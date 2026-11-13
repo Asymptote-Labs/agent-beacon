@@ -78,6 +78,7 @@ type Pipeline struct {
 	pending   sync.WaitGroup
 	closeOnce sync.Once
 	stats     struct{ calls, blocked, failed, refused atomic.Uint64 }
+	history   struct{ checked, memo, store, unmatched, unverified atomic.Uint64 }
 	unrec     unrecordedState
 }
 
@@ -167,6 +168,21 @@ type Stats struct {
 	UnrecordedUnwritten uint64            `json:"unrecorded_unwritten"`
 	// Analyzers holds the counters of analyzers that report their own (StatsReporter).
 	Analyzers map[string]map[string]uint64 `json:"analyzers,omitempty"`
+	// History counts how requests' history was checked (requestDelta).
+	History HistoryStats `json:"history"`
+}
+
+// HistoryStats counts the requests whose history was checked against what their caller recorded:
+// how many matched a prefix this process held in memory, one the store held (another replica's,
+// or this process's before a restart), or none, and how many carried history no call had
+// recorded. In a steady conversation nearly every request matches in memory; one that matches
+// nothing hashes its whole history.
+type HistoryStats struct {
+	Checked    uint64 `json:"checked"`
+	Memo       uint64 `json:"matched_memo"`
+	Store      uint64 `json:"matched_store"`
+	Unmatched  uint64 `json:"unmatched"`
+	Unverified uint64 `json:"unverified"`
 }
 
 // StatsReporter is implemented by analyzers with counters worth exposing, such as work dropped
@@ -187,6 +203,13 @@ func (p *Pipeline) Stats() Stats {
 		BodyBytes:           p.bodies.inUse(),
 		Unrecorded:          p.unrec.stats(),
 		UnrecordedUnwritten: p.unrec.unwritten.Load(),
+		History: HistoryStats{
+			Checked:    p.history.checked.Load(),
+			Memo:       p.history.memo.Load(),
+			Store:      p.history.store.Load(),
+			Unmatched:  p.history.unmatched.Load(),
+			Unverified: p.history.unverified.Load(),
+		},
 	}
 	for _, a := range p.cfg.Analyzers {
 		if r, ok := a.(StatsReporter); ok {
@@ -197,6 +220,25 @@ func (p *Pipeline) Stats() Stats {
 		}
 	}
 	return s
+}
+
+// countHistory counts how a request's history was checked (Stats.History).
+func (p *Pipeline) countHistory(d *Delta) {
+	if !d.checked {
+		return
+	}
+	p.history.checked.Add(1)
+	switch {
+	case d.viaMemo:
+		p.history.memo.Add(1)
+	case d.HistoryMatched:
+		p.history.store.Add(1)
+	default:
+		p.history.unmatched.Add(1)
+	}
+	if len(d.History) > 0 || d.HistoryAssistant > 0 {
+		p.history.unverified.Add(1)
+	}
 }
 
 // Handle implements gateway.Handler.
@@ -287,6 +329,7 @@ func (p *Pipeline) run(ctx context.Context, c *gateway.Call) gateway.Verdict {
 			if t.New, t.claims, err = requestDelta(ctx, &in, c.Request); err != nil {
 				errs = append(errs, fmt.Errorf("store: %w", err))
 			}
+			p.countHistory(&t.New)
 		case gateway.PhaseResponse:
 			t.New = Delta{Output: c.Response}
 		}

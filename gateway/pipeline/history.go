@@ -200,6 +200,8 @@ type historyCheck struct {
 	from int
 	// found reports that a stored head matched.
 	found bool
+	// viaMemo reports that the match came from this process's memo, not the store.
+	viaMemo bool
 	// heads are the chain heads to store, n of them: where this request ends and where its tail
 	// starts.
 	heads [2]chainPos
@@ -262,7 +264,7 @@ func checkHistory(ctx context.Context, s store.Store, memo *chainMemo, scope str
 	var hc historyCheck
 	for k := len(pos) - 1; k >= 0; k-- {
 		if v, ok := memo.get(pos[k].local, now); ok {
-			hc.from, hc.found, pos[k].cached = pos[k].at, true, true
+			hc.from, hc.found, hc.viaMemo, pos[k].cached = pos[k].at, true, true, true
 			foldStable(msgs, hc.from, v, pos)
 			break
 		}

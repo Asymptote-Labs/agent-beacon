@@ -64,6 +64,11 @@ func TestHonestConversationQuiet(t *testing.T) {
 		send(p, fmt.Sprintf("c%d", i), convo(turns...))
 		turns = append(turns, fmt.Sprintf("answer %d", i))
 	}
+	// From the third call each request matches the previous one's tail start in memory; the
+	// second misses, its first message having lost the cache marker the first call sent.
+	if h := p.Stats().History; h.Checked != 20 || h.Unverified != 0 || h.Memo < 18 {
+		t.Errorf("history stats %+v, want 20 checked, none unverified, at least 18 matched in memory", h)
+	}
 	p.Close()
 	actions, prompts := recorded(s)
 	if slices.Contains(actions, "gateway.history_unverified") {

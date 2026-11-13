@@ -65,8 +65,12 @@ These apply whichever gateway you attach to.
 - **Health and counters.** `/healthz` and `/stats` are served on the admin listener
   (`admin: 127.0.0.1:4029`). `/stats` counts calls, calls let through unanalyzed when admission
   was full, analysis failures, records dropped per output, and calls that went through
-  unrecorded, by reason (`unrecorded`). `debug.pprof` needs a loopback admin address; reach it
-  with `kubectl port-forward` or `docker exec`. A profile or trace runs at most 60 seconds.
+  unrecorded, by reason (`unrecorded`). `history` counts the requests whose resent history was
+  checked: how many matched what this process recorded in memory (`matched_memo`), what the store
+  held (`matched_store`), or nothing (`unmatched`), and how many carried history no call had
+  recorded (`unverified`). In a steady conversation nearly every request matches in memory.
+  `debug.pprof` needs a loopback admin address; reach it with `kubectl port-forward` or
+  `docker exec`. A profile or trace runs at most 60 seconds.
 - **Configuration.** `${VAR}` in a value is replaced by the variable's value, taken as it is, never
   read as YAML. A variable that is unset or empty is an error, so a secret that failed to load
   stops `beacon-gateway` rather than leaving a setting empty.

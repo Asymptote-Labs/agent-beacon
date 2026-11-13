@@ -79,6 +79,9 @@ type Delta struct {
 	// message. Unset, HistoryFrom is 0 and all the history was checked.
 	HistoryMatched bool
 	HistoryFrom    int
+	// checked and viaMemo say the history was checked, and matched in this process's memo
+	// (Stats.History).
+	checked, viaMemo bool
 	// Output is the model's reply, on the response phase.
 	Output *llm.Response
 }
@@ -166,6 +169,7 @@ func requestDelta(ctx context.Context, in *deltaInput, r *llm.Request) (Delta, *
 	var hc historyCheck
 	region := -1
 	if !r.Stateful() && chainable(r) {
+		d.checked = true
 		var err error
 		if hc, err = checkHistory(ctx, in.store, in.chains, in.scope, r, now); err != nil {
 			return d, cl, err
@@ -227,6 +231,7 @@ func requestDelta(ctx context.Context, in *deltaInput, r *llm.Request) (Delta, *
 		d.TailReported = true
 	}
 	d.HistoryMatched, d.HistoryFrom = hc.found, hc.from
+	d.viaMemo = hc.viaMemo
 	if region >= 0 {
 		// A model turn after history the scope never recorded, or in a history that matched
 		// nothing it recorded, is one the client sent as the model's.
