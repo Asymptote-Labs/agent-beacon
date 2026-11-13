@@ -97,18 +97,22 @@ type response struct {
 }
 
 func (a *adapter) guardrail(w http.ResponseWriter, r *http.Request, h gateway.Handler) {
-	release, refused, ok := h.Admit(r.Context(), gateway.BodySize(r, maxBody))
-	if !ok {
-		h.Unrecorded(a.unread(), gateway.Overloaded, "body budget")
-		gateway.DiscardBody(r, maxBody)
-		writeVerdict(w, refused)
-		return
-	}
-	defer release()
-	body, free, err := gateway.ReadBody(r, maxBody)
+	var res gateway.Reservation
+	defer res.Release()
+	body, free, err := gateway.ReadBody(r, maxBody, h, &res)
 	if err != nil {
-		h.Unrecorded(a.unread(), gateway.Unreadable, "read body: "+err.Error())
-		http.Error(w, "read body: "+err.Error(), http.StatusBadRequest)
+		switch {
+		case errors.Is(err, gateway.ErrRefused):
+			h.Unrecorded(a.unread(), gateway.Overloaded, "body budget")
+			gateway.DiscardBody(r, maxBody)
+			writeVerdict(w, res.Refused())
+		case errors.Is(err, gateway.ErrTooLarge):
+			h.Unrecorded(a.unread(), gateway.TooLarge, err.Error())
+			http.Error(w, "read body: "+err.Error(), http.StatusRequestEntityTooLarge)
+		default:
+			h.Unrecorded(a.unread(), gateway.Unreadable, "read body: "+err.Error())
+			http.Error(w, "read body: "+err.Error(), http.StatusBadRequest)
+		}
 		return
 	}
 	// The pipeline returns the body's buffer once it has read the call (Call.Release); a payload

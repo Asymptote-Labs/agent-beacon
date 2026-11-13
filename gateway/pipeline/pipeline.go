@@ -15,6 +15,8 @@ package pipeline
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -374,18 +376,18 @@ func decode(c *gateway.Call) error {
 func (p *Pipeline) sessionID(c *gateway.Call) (session string, named bool, previous string) {
 	for _, h := range p.cfg.SessionHeaders {
 		if v := c.Client.Headers[h]; v != "" {
-			return v, true, decodedPrevious(c)
+			return boundSession(v), true, decodedPrevious(c)
 		}
 	}
 	if c.Client.Session != "" {
-		return c.Client.Session, true, decodedPrevious(c)
+		return boundSession(c.Client.Session), true, decodedPrevious(c)
 	}
-	own := c.Gateway + ":" + c.ID
+	own := boundSession(c.Gateway + ":" + c.ID)
 	root, ok := callRoot(c)
 	switch {
 	case !ok:
 	case root.Conversation != "":
-		return root.Conversation, true, root.PreviousResponse
+		return boundSession(root.Conversation), true, root.PreviousResponse
 	case root.PreviousResponse != "":
 		return own, false, root.PreviousResponse
 	default:
@@ -394,6 +396,22 @@ func (p *Pipeline) sessionID(c *gateway.Call) (session string, named bool, previ
 		}
 	}
 	return own, false, ""
+}
+
+// maxSessionID is the longest session id kept as the client or gateway sent it. Harnesses send
+// UUIDs and the like; a longer one is a client's choice, and was copied into every store key and
+// memo entry of its session (one call with a 60 KiB id and 20,000 tools allocated 1.2 GiB) and
+// into every event.
+const maxSessionID = 256
+
+// boundSession is s, or, when longer than maxSessionID, "sha256:" and the hex SHA-256 of s:
+// fixed-size, and the same for every call that sends s, so a session stays one session.
+func boundSession(s string) string {
+	if len(s) <= maxSessionID {
+		return s
+	}
+	sum := sha256.Sum256([]byte(s))
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 // decodedPrevious is the response a decoded request continues. A reply whose session a header

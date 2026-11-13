@@ -57,14 +57,22 @@ func (e *Event) ID() string {
 	return e.id
 }
 
-// MarshalJSON writes the event as a runtime.jsonl line, with its id.
+// MarshalJSON writes the event as a runtime.jsonl line, with its id, within Beacon's event size
+// limit (asymptoteobserve.FitEventLine), as the endpoint's writers fit theirs. Without the limit
+// one call could write a line of megabytes, which readers that cap their lines (beacon scan, log
+// shippers) reject, and with it the rest of the file. The id is the whole event's, which findings
+// cite, whatever the line had to drop.
 func (e *Event) MarshalJSON() ([]byte, error) {
 	ev := *e.Written()
 	ev.Event.ID = e.ID()
 	if e.MetadataOnly {
 		obs.StripToMetadata(&ev)
 	}
-	return json.Marshal(ev)
+	line, err := json.Marshal(ev)
+	if err != nil {
+		return nil, err
+	}
+	return obs.FitEventLine(line, obs.DefaultMaxEventBytes, nil)
 }
 
 // Resent is content a session already reported that a request sends again: a system message or

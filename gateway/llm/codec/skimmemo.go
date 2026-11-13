@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json/jsontext"
 	"errors"
+	"fmt"
 	"hash/maphash"
 	"math"
 	"math/bits"
@@ -215,6 +216,16 @@ func resetSkimMemo() {
 
 var errInvalidElement = errors.New("skim: invalid message")
 
+// maxMessages bounds the elements of a request's message array. Decoding allocates per element
+// whatever its size: a 3 MiB body of a million empty messages allocated 720 MB, against an
+// admission budget that counts the body's 3 MiB. A bound keeps one call's decoding within a
+// large body's size (about 35 MB at worst); real sessions run to a few thousand messages. A
+// request past it is not analyzed, and is recorded as having gone through unrecorded.
+const maxMessages = 50_000
+
+// errTooManyMessages is the skim's error for a message array past maxMessages.
+var errTooManyMessages = fmt.Errorf("skim: more than %d messages", maxMessages)
+
 // elemSource is how an element of the message array reached the skim.
 type elemSource uint8
 
@@ -228,6 +239,9 @@ const (
 // before anything else; one the caller split is first checked as the boundary scan checks
 // what it cuts.
 func (sk *skimmer) add(raw []byte, from elemSource) error {
+	if sk.elems++; sk.elems > maxMessages {
+		return errTooManyMessages
+	}
 	if len(raw) > math.MaxUint32 {
 		return sk.skim(raw, 0, false)
 	}

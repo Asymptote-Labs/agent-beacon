@@ -58,7 +58,9 @@ not part of the root, as reading it would mean reading past the whole history. S
 header, or Portkey `session_id` metadata, where that matters.
 
 Naming a session reads no store: a call's two phases are named by the same function from the same
-request body, so they always agree, in any order and on any replica.
+request body, so they always agree, in any order and on any replica. A session id longer than 256
+bytes, from any of these, is recorded as `sha256:` and its digest, which every call that sends it
+shares.
 
 A resent tail is taken for a client's retry, analyzed but not recorded again, only in a session
 the client or the gateway named: a session header, the gateway's conversation id, a provider

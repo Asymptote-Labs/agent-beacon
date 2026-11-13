@@ -123,11 +123,7 @@ func decodeResponsesRequest(body []byte, skim *skimInput) (*llm.Request, error) 
 		return nil, err
 	}
 	req.Unknown, req.Format = unknown, formats.list()
-	for _, typ := range itemTypes {
-		if name := "input.item=" + typ; !slices.Contains(req.Unknown, name) {
-			req.Unknown = append(req.Unknown, name)
-		}
-	}
+	req.Unknown = appendItemTypes(req.Unknown, itemTypes)
 	var lead []llm.Message
 	if !instrCut {
 		instrParts = appendText(nil, llm.PartText, instructions)
@@ -141,6 +137,31 @@ func decodeResponsesRequest(body []byte, skim *skimInput) (*llm.Request, error) 
 	req.Messages = slices.Insert(input, 0, lead...)
 	req.Tools = tools
 	return req, nil
+}
+
+// maxUnknownItemTypes bounds how many distinct input item types the codec does not know a
+// request lists in Unknown. Each was checked against every one listed before it, which was
+// quadratic in the number of items: 32,000 items of distinct types took a second.
+const maxUnknownItemTypes = 32
+
+// appendItemTypes lists the distinct item types in types as "input.item=<type>", in order of
+// first appearance, up to maxUnknownItemTypes.
+func appendItemTypes(unknown, types []string) []string {
+	if len(types) == 0 {
+		return unknown
+	}
+	seen := make(map[string]struct{}, min(len(types), maxUnknownItemTypes))
+	for _, typ := range types {
+		if _, ok := seen[typ]; ok {
+			continue
+		}
+		if len(seen) == maxUnknownItemTypes {
+			break
+		}
+		seen[typ] = struct{}{}
+		unknown = append(unknown, "input.item="+typ)
+	}
+	return unknown
 }
 
 // readConversation reads Responses' conversation parameter: an id, or an object naming one, or

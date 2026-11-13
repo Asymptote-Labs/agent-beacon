@@ -75,10 +75,17 @@ type Call struct {
 	Tool    string // MCP
 }
 
+// maxToolName bounds a tool name as a bound call carries it, and with it the MCP server and tool
+// parsed from it. Providers allow 64 or 128 characters; a longer name is the client's choice, and
+// was copied into the events of every call and result that named it, each re-encoded whole when
+// its size was checked: one name of a megabyte answered by a thousand results cost gigabytes.
+const maxToolName = 256
+
 // Bind recovers the neutral action of a tool call from its name and JSON arguments, using the
 // tool names and argument keys of Claude Code, Codex, omp and OpenCode. Bindings key on the tool
 // name, not the harness, because the names do not collide.
 func Bind(name, arguments string) Call {
+	name = obs.TruncateString(name, maxToolName)
 	c := Call{Name: name}
 	switch {
 	case strings.HasPrefix(name, "mcp__"):

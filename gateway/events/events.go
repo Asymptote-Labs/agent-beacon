@@ -49,6 +49,50 @@ import (
 // maxEventBytes is the size Beacon's writers cap an event at.
 const maxEventBytes = 65536
 
+// maxIdentifier bounds each identifier an event carries: the caller, the harness, the model, a
+// tool's name and target, an MCP server, a call or response id. They come from the call, which a
+// client or a reply writes, and the blocks holding them are the ones an oversized line keeps
+// (asymptoteobserve.FitEventLine): a long enough one left an event that could not be written at
+// all. Content is bounded by sanitizing; identifiers are bounded here, so every event fits.
+const maxIdentifier = 1024
+
+// boundIdentifiers cuts e's identifiers to maxIdentifier.
+func boundIdentifiers(e *obs.Event) {
+	cut := func(s *string) {
+		if len(*s) > maxIdentifier {
+			*s = obs.TruncateString(*s, maxIdentifier)
+		}
+	}
+	cut(&e.User.Name)
+	cut(&e.User.UID)
+	cut(&e.Harness.Name)
+	cut(&e.Harness.Version)
+	cut(&e.Model)
+	if e.Tool != nil {
+		cut(&e.Tool.Name)
+		cut(&e.Tool.Path)
+	}
+	if e.File != nil {
+		cut(&e.File.Path)
+	}
+	if e.MCP != nil {
+		cut(&e.MCP.Server)
+		cut(&e.MCP.Tool)
+	}
+	if e.GenAI != nil {
+		if t := e.GenAI.Tool; t != nil {
+			cut(&t.Name)
+			if t.Call != nil {
+				cut(&t.Call.ID)
+			}
+		}
+		if r := e.GenAI.Response; r != nil {
+			cut(&r.ID)
+			cut(&r.Model)
+		}
+	}
+}
+
 // Retention values: what recorded events keep of the content they describe. They are
 // asymptoteobserve's content retention values.
 const (
@@ -206,7 +250,7 @@ func (b *builder) request() {
 		text := strings.Join(prompt, "\n")
 		e := b.event("prompt.submitted", "prompt", obs.FidelityObserved)
 		e.Prompt = &obs.PromptInfo{Text: text}
-		b.addCompleted(e, record, retained(text, true))
+		b.addCompleted(e, record, retained(text, true), len(text))
 	}
 }
 
@@ -257,7 +301,7 @@ func (b *builder) result(r *llm.ToolResult, record bool) {
 	}
 	e.GenAI.Tool = &obs.GenAIToolInfo{Name: call.Name, Call: &obs.GenAIToolCallInfo{ID: r.CallID, Result: text}}
 	if targetless && found {
-		b.addCompleted(e, record, arguments(tc.Arguments))
+		b.addCompleted(e, record, arguments(tc.Arguments), len(tc.Arguments))
 		return
 	}
 	b.add(e, record)
@@ -278,7 +322,7 @@ func (b *builder) response() {
 	if text := llm.JoinText(resp.Parts); text != "" {
 		e := b.event("agent.message", "agent", obs.FidelityObserved)
 		e.GenAI.Response = info
-		b.addCompleted(e, true, retained(text, false))
+		b.addCompleted(e, true, retained(text, false), len(text))
 	}
 	if usage := b.usage(resp.Usage); usage != nil {
 		e := b.event("token.usage", "metric", obs.FidelityObserved)
@@ -304,7 +348,7 @@ func (b *builder) response() {
 		}
 		e.Tool = target(call)
 		e.GenAI.Tool = &obs.GenAIToolInfo{Name: call.Name, Call: &obs.GenAIToolCallInfo{ID: tc.ID}}
-		b.addCompleted(e, true, arguments(tc.Arguments))
+		b.addCompleted(e, true, arguments(tc.Arguments), len(tc.Arguments))
 	}
 }
 
@@ -404,6 +448,7 @@ func (b *builder) rawBlock() (map[string]interface{}, int) {
 func (b *builder) finish(e obs.Event, record bool) *pipeline.Event {
 	raw, rawBytes := b.rawBlock()
 	// The size check that sets field_truncated runs without raw, against the room raw leaves.
+	boundIdentifiers(&e)
 	e = obs.SanitizeEvent(e, maxEventBytes-rawBytes)
 	e.Raw = raw
 	if record {
@@ -416,10 +461,20 @@ func (b *builder) add(e obs.Event, record bool) {
 	b.events = append(b.events, b.finish(e, record))
 }
 
-// addCompleted adds an event whose written form complete finishes (pipeline.Event.Complete).
-func (b *builder) addCompleted(e obs.Event, record bool, complete func(*obs.Event)) {
+// addCompleted adds an event whose written form complete finishes (pipeline.Event.Complete), from
+// text of size bytes. A recorded event's completion is left to its writer, off the call path, when
+// the text is small; one from larger text is completed here, and the text let go: a completion
+// holds its text until it runs, and a record waits in its output's queue (up to 16,384 of them)
+// after the call's body budget is released, so a stalled output held every queued prompt whole
+// (forty 8 MiB prompts held 320 MiB that the budget counted as free). A record holds at most
+// truncationCheckFrom bytes of text it does not write.
+func (b *builder) addCompleted(e obs.Event, record bool, complete func(*obs.Event), size int) {
 	ev := b.finish(e, record)
 	ev.Complete = complete
+	if record && size >= truncationCheckFrom {
+		ev.Written()
+		ev.Complete = nil
+	}
 	b.events = append(b.events, ev)
 }
 

@@ -105,7 +105,7 @@ func (p *Pipeline) unrecorded(c *gateway.Call, session string, why gateway.Unrec
 		call.ID = rand.Text()
 	}
 	if session == "" {
-		session = call.Gateway + ":" + call.ID
+		session = boundSession(call.Gateway + ":" + call.ID)
 	}
 	u := &UnrecordedCall{Call: call, SessionID: session, Harness: harness.Identify(c.Client.UserAgent), Why: why, Detail: truncate(detail, unrecordedDetailMax)}
 	var recs []Record
@@ -123,10 +123,10 @@ func (p *Pipeline) unrecorded(c *gateway.Call, session string, why gateway.Unrec
 func (p *Pipeline) namedSession(c *gateway.Call) string {
 	for _, h := range p.cfg.SessionHeaders {
 		if v := c.Client.Headers[h]; v != "" {
-			return v
+			return boundSession(v)
 		}
 	}
-	return c.Client.Session
+	return boundSession(c.Client.Session)
 }
 
 // truncate cuts s to at most n bytes on a rune boundary.

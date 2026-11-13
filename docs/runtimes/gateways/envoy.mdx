@@ -58,8 +58,9 @@ outputs:
     kinds: [beacon.event]
 ```
 
-A body larger than `max_body` passes through unrecorded. The listener speaks plain gRPC with no
-authentication, so expose it only to Envoy.
+A body larger than `max_body` passes through unrecorded, as a `gateway.call_unrecorded` event. Memory
+is reserved for a body as it arrives, not for the length its headers declare. The listener speaks
+plain gRPC with no authentication, so expose it only to Envoy.
 
 ## Deploy with Envoy
 

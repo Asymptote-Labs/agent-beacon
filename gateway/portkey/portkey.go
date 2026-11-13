@@ -28,6 +28,7 @@ import (
 	jsonv1 "encoding/json"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
+	"errors"
 	"fmt"
 	"hash/crc32"
 	"log/slog"
@@ -144,18 +145,22 @@ func (a *adapter) handler(h gateway.Handler) http.Handler {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		release, refused, admitted := h.Admit(r.Context(), gateway.BodySize(r, maxBody))
-		if !admitted {
-			h.Unrecorded(a.unread(), gateway.Overloaded, "body budget")
-			gateway.DiscardBody(r, maxBody)
-			writeVerdict(w, refused)
-			return
-		}
-		defer release()
-		body, free, err := gateway.ReadBody(r, maxBody)
+		var res gateway.Reservation
+		defer res.Release()
+		body, free, err := gateway.ReadBody(r, maxBody, h, &res)
 		if err != nil {
-			h.Unrecorded(a.unread(), gateway.Unreadable, "read body: "+err.Error())
-			http.Error(w, "read body: "+err.Error(), http.StatusBadRequest)
+			switch {
+			case errors.Is(err, gateway.ErrRefused):
+				h.Unrecorded(a.unread(), gateway.Overloaded, "body budget")
+				gateway.DiscardBody(r, maxBody)
+				writeVerdict(w, res.Refused())
+			case errors.Is(err, gateway.ErrTooLarge):
+				h.Unrecorded(a.unread(), gateway.TooLarge, err.Error())
+				http.Error(w, "read body: "+err.Error(), http.StatusRequestEntityTooLarge)
+			default:
+				h.Unrecorded(a.unread(), gateway.Unreadable, "read body: "+err.Error())
+				http.Error(w, "read body: "+err.Error(), http.StatusBadRequest)
+			}
 			return
 		}
 		// The pipeline returns the body's buffer once it has read the call (Call.Release); a

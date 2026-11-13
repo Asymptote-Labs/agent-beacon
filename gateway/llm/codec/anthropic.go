@@ -286,6 +286,11 @@ func (sk *skimmer) anthropicBlock(s *rawScan, ps *partSum, top bool) bool {
 				early = s.value()
 				break
 			}
+			// A tool result nested in a tool result's content is read as text by the decoder
+			// (anthropicBlock.decodeContent), which the measurer does not mirror.
+			if !top && string(typ) == "tool_result" {
+				return false
+			}
 			ok = sk.anthropicBlockContent(s, typ, &content)
 		default:
 			s.skip()
@@ -295,6 +300,9 @@ func (sk *skimmer) anthropicBlock(s *rawScan, ps *partSum, top bool) bool {
 		}
 	}
 	if early != nil {
+		if !top && string(typ) == "tool_result" {
+			return false
+		}
 		es := rawScan{b: early}
 		if !sk.anthropicBlockContent(&es, typ, &content) {
 			return false
@@ -379,31 +387,37 @@ func (sk *skimmer) anthropicSource(s *rawScan) bool {
 type anthropicContent []llm.Part
 
 func (c *anthropicContent) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	parts, err := decodeAnthropicContent(dec, false)
+	*c = parts
+	return err
+}
+
+// decodeAnthropicContent decodes a content field. nested is set for a tool result's content, whose
+// blocks are themselves inside a block.
+func decodeAnthropicContent(dec *jsontext.Decoder, nested bool) ([]llm.Part, error) {
 	switch dec.PeekKind() {
 	case 'n':
 		_, err := dec.ReadToken()
-		return err
+		return nil, err
 	case '"':
 		s, err := readString(dec)
-		*c = appendText(nil, llm.PartText, s)
-		return err
+		return appendText(nil, llm.PartText, s), err
 	case '[':
 		if _, err := dec.ReadToken(); err != nil {
-			return err
+			return nil, err
 		}
 		var parts []llm.Part
 		for dec.PeekKind() != ']' {
-			var b anthropicBlock
+			b := anthropicBlock{nested: nested}
 			if err := b.decode(dec); err != nil {
-				return err
+				return nil, err
 			}
 			parts = b.appendParts(parts)
 		}
-		*c = parts
 		_, err := dec.ReadToken()
-		return err
+		return parts, err
 	}
-	return fmt.Errorf("content is neither a string nor an array")
+	return nil, fmt.Errorf("content is neither a string nor an array")
 }
 
 // anthropicBlock is any content block; fields are shared across block types. Content holds a
@@ -419,6 +433,8 @@ type anthropicBlock struct {
 	IsError   bool
 	Content   []llm.Part
 	Source    *anthropicSource
+	// nested is set for a block inside a tool result's content (decodeContent).
+	nested bool
 }
 
 type anthropicSource struct {
@@ -477,15 +493,20 @@ func (b *anthropicBlock) decode(dec *jsontext.Decoder) error {
 
 // decodeContent decodes a tool result's content; other blocks' content is not read by the model
 // as content (a search result's is carried by its own fields) and is skipped.
+//
+// A tool result nested in a tool result's content (which the API does not define) has its text
+// read in one pass rather than decoded as blocks. Decoded as blocks, each level's content, read
+// ahead of its type, was scanned once to hold and again to decode, at every level: a body of a
+// few thousand such levels took seconds per megabyte, and held an analysis slot for it.
 func (b *anthropicBlock) decodeContent(dec *jsontext.Decoder) error {
 	switch {
-	case b.Type == "tool_result":
-		var c anthropicContent
-		if err := c.UnmarshalJSONFrom(dec); err != nil {
+	case b.Type == "tool_result" && !b.nested:
+		parts, err := decodeAnthropicContent(dec, true)
+		if err != nil {
 			return fmt.Errorf("tool_result %s: %w", b.ToolUseID, err)
 		}
-		b.Content = c
-	case strings.HasSuffix(b.Type, "_tool_result"):
+		b.Content = parts
+	case b.Type == "tool_result", strings.HasSuffix(b.Type, "_tool_result"):
 		v, err := dec.ReadValue()
 		if err != nil {
 			return err

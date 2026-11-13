@@ -2,6 +2,8 @@ package pipeline
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -156,6 +158,8 @@ func TestSeenContentAcrossCalls(t *testing.T) {
 func TestSessionID(t *testing.T) {
 	p := New(Config{})
 	defer p.Close()
+	long := strings.Repeat("a", maxSessionID+1)
+	longSum := sha256.Sum256([]byte(long))
 	for _, tc := range []struct {
 		name string
 		c    gateway.Call
@@ -165,6 +169,12 @@ func TestSessionID(t *testing.T) {
 			gateway.Call{Gateway: "g", ID: "c", Client: gateway.Client{Session: "trace", Headers: map[string]string{"session_id": "codex-1"}}}, "codex-1"},
 		{"gateway's conversation id", gateway.Call{Gateway: "g", ID: "c", Client: gateway.Client{Session: "trace"}}, "trace"},
 		{"no session and no conversation: the call is its own", gateway.Call{Gateway: "g", ID: "c", Phase: gateway.PhaseRequest}, "g:c"},
+		{"a session id of the longest kept length is kept",
+			gateway.Call{Gateway: "g", ID: "c", Client: gateway.Client{Headers: map[string]string{"session_id": long[:maxSessionID]}}}, long[:maxSessionID]},
+		{"a longer session id is its digest, the same on every call",
+			gateway.Call{Gateway: "g", ID: "c", Client: gateway.Client{Headers: map[string]string{"session_id": long}}}, "sha256:" + hex.EncodeToString(longSum[:])},
+		{"a longer gateway conversation id too",
+			gateway.Call{Gateway: "g", ID: "c", Client: gateway.Client{Session: long}}, "sha256:" + hex.EncodeToString(longSum[:])},
 	} {
 		if got, _, _ := p.sessionID(&tc.c); got != tc.want {
 			t.Errorf("%s: sessionID = %q, want %q", tc.name, got, tc.want)

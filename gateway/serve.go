@@ -3,7 +3,6 @@ package gateway
 import (
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"math/bits"
@@ -73,45 +72,79 @@ func DiscardBody(r *http.Request, limit int64) {
 	_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, limit))
 }
 
-// BodySize is what an HTTP adapter reserves at admission for a body it reads up to limit bytes of:
-// the buffer ReadBody reads a body of that declared length into, which a pooled buffer rounds up,
-// or limit when the length is unknown (chunked) or over the limit.
-func BodySize(r *http.Request, limit int64) int64 {
-	if r.ContentLength < 0 || r.ContentLength > limit {
-		return limit
-	}
-	if class, pooled := bodyClass(r.ContentLength); pooled {
-		return 1 << class
-	}
-	return r.ContentLength
-}
+// firstRead is the most a body reserves and allocates before it has sent that much: a body that
+// declares 64 MiB and sends nothing holds 1 MiB, not 64. Most callout bodies are smaller, and are
+// read into one buffer of their declared length as before.
+const firstRead = 1 << 20
 
-// ReadBody reads a request body of up to limit bytes into one buffer of its declared length, when
-// it declares one: io.ReadAll grows by doubling, which copied a body of a megabyte several times
-// over. A body longer than declared, or than limit, is an error.
+// growthFactor is how much larger each buffer is than the last once a body has filled its first:
+// a body that shows it is coming gets room for four times what it sent, so a large one is copied
+// in a few steps (at most a third of its size in all) and never holds more than four times what
+// it has sent.
+const growthFactor = 4
+
+// ReadBody reads a request body of up to limit bytes, reserving the memory it reads into from h's
+// body budget as the body arrives (Reservation). A body of declared length is read into a buffer
+// of that length once it has sent firstRead bytes, or at once when it is smaller: io.ReadAll grows
+// by doubling, which copied a body of a megabyte several times over. A body longer than declared
+// is an error; one over limit, or declaring more, is ErrTooLarge; a refused reservation is
+// ErrRefused, with res.Refused the verdict to answer with.
 //
-// A body of declared length is read into a pooled buffer: allocating one per call was most of
-// what a callout adapter allocated, and the collections it cost. free returns the buffer to the
-// pool once nothing reads the body or anything sliced from it; an adapter that hands the body to
-// Handle passes free on as Call.Release, and otherwise calls it itself. Calls after the first do
-// nothing. On error the buffer is already returned and free is nil.
-func ReadBody(r *http.Request, limit int64) (body []byte, free func(), err error) {
-	if n := r.ContentLength; n >= 0 && n <= limit {
-		buf, free := bodyBuffer(n)
-		if _, err := io.ReadFull(r.Body, buf); err != nil {
-			free()
+// Buffers are pooled: allocating one per call was most of what a callout adapter allocated, and
+// the collections it cost. free returns the buffer to the pool once nothing reads the body or
+// anything sliced from it; an adapter that hands the body to Handle passes free on as
+// Call.Release, and otherwise calls it itself. Calls after the first do nothing. On error the
+// buffer is already returned and free is nil; the reservation is the caller's to release.
+func ReadBody(r *http.Request, limit int64, h Handler, res *Reservation) (body []byte, free func(), err error) {
+	declared := r.ContentLength
+	if declared > limit {
+		return nil, nil, ErrTooLarge
+	}
+	// A body of unknown length is read to one byte past the limit, to tell it is too long.
+	want := limit + 1
+	if declared >= 0 {
+		want = declared
+	}
+	var (
+		buf []byte
+		put = func() {}
+		n   int64
+	)
+	for n < want {
+		if n == int64(len(buf)) {
+			size := min(want, max(firstRead, growthFactor*int64(len(buf))))
+			next, nextPut := bodyBuffer(size)
+			next = next[:cap(next)]
+			if !res.Reserve(r.Context(), h, int64(cap(next))) {
+				nextPut()
+				put()
+				return nil, nil, ErrRefused
+			}
+			copy(next, buf[:n])
+			put()
+			buf, put = next, nextPut
+		}
+		m, err := r.Body.Read(buf[n:min(int64(len(buf)), want)])
+		n += int64(m)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			put()
 			return nil, nil, err
 		}
-		return buf, free, nil
 	}
-	buf, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
-	if err == nil && int64(len(buf)) > limit {
-		err = fmt.Errorf("body exceeds %d bytes", limit)
+	switch {
+	case declared >= 0 && n != declared:
+		put()
+		return nil, nil, io.ErrUnexpectedEOF
+	case n > limit:
+		put()
+		return nil, nil, ErrTooLarge
 	}
-	if err != nil {
-		return nil, nil, err
-	}
-	return buf, func() {}, nil
+	// The body keeps its buffer's capacity: an adapter counts it as what the call holds
+	// (Call.BodyBytes), and may build the call over the buffer.
+	return buf[:n], put, nil
 }
 
 // Body buffers are pooled in power-of-two size classes from 4 KiB to 16 MiB; a larger body is

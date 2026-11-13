@@ -204,8 +204,8 @@ type exchange struct {
 
 // body accumulates one direction's body.
 type body struct {
-	// skip marks a body that is not analyzed: not a model call, an error reply, or refused at
-	// admission.
+	// skip marks a body that is not analyzed: not a model call, an error reply, or refused for
+	// want of memory.
 	skip bool
 	// streamed records that chunks arrived before the end, so Envoy already forwarded them.
 	streamed bool
@@ -214,58 +214,96 @@ type body struct {
 	buf      []byte
 	// declared is the length the body's headers declared, -1 when they declared none.
 	declared int64
-	// held is the memory reserved for the body at admission, released by free.
-	held     int64
-	releases []func()
+	// res is the memory reserved for the body as it arrived, released by free.
+	res gateway.Reservation
 }
 
-// free releases the body's admission reservations.
-func (b *body) free() {
-	for _, r := range b.releases {
-		r()
+// free releases the body's reservation.
+func (b *body) free() { b.res.Release() }
+
+// firstChunk is the most a body that declares its length reserves and allocates before it has
+// sent that much, as gateway.ReadBody does for a callout: a body declaring 32 MiB that sends
+// nothing holds 1 MiB.
+const firstChunk = 1 << 20
+
+// grownSize is the capacity a body's buffer grows to for need bytes. A body of declared length
+// gets room for all of it once it is small or has sent firstChunk, and for four times what it has
+// sent otherwise; one of unknown length (a streamed reply, usually small) grows by doubling, as
+// append does. Never past limit.
+func grownSize(have, need int, declared int64, limit int) int {
+	size := max(need, 2*have)
+	if declared >= int64(need) {
+		size = int(min(declared, int64(max(need, firstChunk, 4*have))))
 	}
-	b.releases, b.held = nil, 0
+	return min(size, limit)
 }
 
-// add appends a chunk and reports whether it completed a body to analyze. A chunk is the bytes of
-// its message, which gRPC decodes into a buffer of their own that nothing else holds: a body that
-// arrives whole (BUFFERED) is kept as that buffer rather than copied, and one that arrives in
-// chunks is gathered in a buffer sized to its declared length.
-func (b *body) add(chunk []byte, end bool, limit int) bool {
+// receive takes one chunk of b, reserving the memory it is kept in before keeping it: memory is
+// reserved for bytes that arrived, never for a length only declared. Reserving the declared
+// length at the headers let a client that declared large bodies and sent them slowly (Envoy
+// buffers a body before sending it) hold the whole budget, so every other call was refused and
+// went through unrecorded. complete reports a body to analyze; ok is false when b was refused
+// for want of memory, with the overload verdict.
+//
+// A chunk is the bytes of its message, which gRPC decodes into a buffer of their own that nothing
+// else holds: a body that arrives whole (BUFFERED) is kept as that buffer rather than copied, and
+// one that arrives in chunks is gathered in a buffer that grows as they arrive.
+func (x *exchange) receive(ctx context.Context, b *body, chunk []byte, end bool) (complete bool, refused gateway.Verdict, ok bool) {
 	if b.skip || b.done {
-		return false
+		return false, gateway.Verdict{}, true
 	}
 	if !end {
 		b.streamed = true
 	}
+	limit := x.a.cfg.MaxBody
 	switch {
 	case b.overflow:
 	case len(b.buf)+len(chunk) > limit:
 		b.overflow, b.buf = true, nil
+		b.free()
 	case b.buf == nil && end:
+		if !b.res.Reserve(ctx, x.h, int64(len(chunk))) {
+			return false, x.refuse(b), false
+		}
 		b.buf = chunk
 	default:
-		if b.buf == nil && b.declared > 0 {
-			b.buf = make([]byte, 0, min(b.declared, int64(limit)))
+		if need := len(b.buf) + len(chunk); need > cap(b.buf) {
+			size := grownSize(cap(b.buf), need, b.declared, limit)
+			if !b.res.Reserve(ctx, x.h, int64(size-cap(b.buf))) {
+				return false, x.refuse(b), false
+			}
+			b.buf = append(make([]byte, 0, size), b.buf...)
 		}
 		b.buf = append(b.buf, chunk...)
 	}
 	b.done = end
-	return end
+	return end, gateway.Verdict{}, true
+}
+
+// refuse skips b, refused for want of memory: what it held is released, Envoy's remaining chunks
+// are dropped as they arrive, and the call is reported as gone through unrecorded. It returns the
+// overload verdict.
+func (x *exchange) refuse(b *body) gateway.Verdict {
+	refused := b.res.Refused()
+	b.skip, b.buf = true, nil
+	b.free()
+	x.unrecorded(b, gateway.Overloaded, "body budget")
+	return refused
 }
 
 func (x *exchange) process(ctx context.Context, req *extprocv3.ProcessingRequest) (*extprocv3.ProcessingResponse, error) {
 	switch r := req.Request.(type) {
 	case *extprocv3.ProcessingRequest_RequestHeaders:
-		n := x.requestHeaders(r.RequestHeaders)
-		if v, ok := x.admit(ctx, &x.request, n); !ok && v.Action == gateway.Block {
-			return x.blocked(v.Reason), nil
-		}
+		x.declare(&x.request, x.requestHeaders(r.RequestHeaders))
 		return &extprocv3.ProcessingResponse{Response: &extprocv3.ProcessingResponse_RequestHeaders{
 			RequestHeaders: &extprocv3.HeadersResponse{},
 		}}, nil
 	case *extprocv3.ProcessingRequest_RequestBody:
-		if x.request.add(r.RequestBody.GetBody(), r.RequestBody.GetEndOfStream(), x.a.cfg.MaxBody) {
+		complete, refused, ok := x.receive(ctx, &x.request, r.RequestBody.GetBody(), r.RequestBody.GetEndOfStream())
+		switch {
+		case !ok && refused.Action == gateway.Block:
+			return x.blocked(refused.Reason), nil
+		case complete:
 			if v, ok := x.finish(ctx, gateway.PhaseRequest, &x.request); ok && v.Action == gateway.Block {
 				return x.blocked(v.Reason), nil
 			}
@@ -274,15 +312,16 @@ func (x *exchange) process(ctx context.Context, req *extprocv3.ProcessingRequest
 			RequestBody: &extprocv3.BodyResponse{},
 		}}, nil
 	case *extprocv3.ProcessingRequest_ResponseHeaders:
-		n := x.responseHeaders(r.ResponseHeaders)
-		if v, ok := x.admit(ctx, &x.response, n); !ok && v.Action == gateway.Block {
-			return x.blocked(v.Reason), nil
-		}
+		x.declare(&x.response, x.responseHeaders(r.ResponseHeaders))
 		return &extprocv3.ProcessingResponse{Response: &extprocv3.ProcessingResponse_ResponseHeaders{
 			ResponseHeaders: &extprocv3.HeadersResponse{},
 		}}, nil
 	case *extprocv3.ProcessingRequest_ResponseBody:
-		if x.response.add(r.ResponseBody.GetBody(), r.ResponseBody.GetEndOfStream(), x.a.cfg.MaxBody) {
+		complete, refused, ok := x.receive(ctx, &x.response, r.ResponseBody.GetBody(), r.ResponseBody.GetEndOfStream())
+		switch {
+		case !ok && refused.Action == gateway.Block && !x.response.streamed:
+			return x.blocked(refused.Reason), nil
+		case complete:
 			if v, ok := x.finish(ctx, gateway.PhaseResponse, &x.response); ok && v.Action == gateway.Block && !x.response.streamed {
 				return x.blocked(v.Reason), nil
 			}
@@ -358,46 +397,13 @@ func contentLength(headers map[string]string) int64 {
 	return n
 }
 
-// unknownBody is what a body that declares no length reserves at its headers; the rest is
-// reserved when it is complete.
-const unknownBody = 1 << 20
-
-// admit reserves memory for a body before its headers are answered. Envoy sends a BUFFERED body
-// only after the headers' answer, so an admitted body is within the pipeline's budget before it
-// reaches this process, and one that waits for admission waits in Envoy. A refused body is
-// skipped: Envoy still sends it, and it is dropped as it arrives. ok is false when refused, with
-// the overload verdict.
-//
-// (A mode override could stop Envoy sending a refused body at all, but it replaces the whole
-// processing mode, the reply's included, and the adapter does not know how Envoy is configured.)
-func (x *exchange) admit(ctx context.Context, b *body, declared int64) (gateway.Verdict, bool) {
-	if b.skip {
-		return gateway.Verdict{}, true
-	}
-	n := declared
+// declare records the length a body's headers declared: nothing is reserved for it (receive). A
+// body that declares more than max_body is not analyzed, and is reported when it ends.
+func (x *exchange) declare(b *body, declared int64) {
 	b.declared = declared
-	switch {
-	case declared < 0:
-		n = min(unknownBody, int64(x.a.cfg.MaxBody))
-	case declared > int64(x.a.cfg.MaxBody):
-		b.overflow = true // not analyzed; reported when it ends
-		return gateway.Verdict{}, true
+	if !b.skip && declared > int64(x.a.cfg.MaxBody) {
+		b.overflow = true
 	}
-	return x.reserve(ctx, b, n)
-}
-
-// reserve takes n more bytes of the pipeline's body budget for b; a refusal skips the body, which
-// is reported as gone through unrecorded.
-func (x *exchange) reserve(ctx context.Context, b *body, n int64) (gateway.Verdict, bool) {
-	release, refused, ok := x.h.Admit(ctx, n)
-	if !ok {
-		b.skip = true
-		x.unrecorded(b, gateway.Overloaded, "body budget")
-		return refused, false
-	}
-	b.releases = append(b.releases, release)
-	b.held += n
-	return gateway.Verdict{}, true
 }
 
 // unrecorded reports b's phase of the exchange as gone through unrecorded, with what is known of
@@ -412,29 +418,31 @@ func (x *exchange) unrecorded(b *body, why gateway.Unrecorded, detail string) {
 	}, why, detail)
 }
 
-// finish hands a completed body to the pipeline; ok is false when the body was not analyzed. The
-// body's reservation, taken at its headers, grows to its actual size here (a body that declared
-// no length, or more than it sent), and is released when analysis ends. A call refused here gets
-// the overload verdict.
+// finish hands a completed body to the pipeline; ok is false when the body was not analyzed. A
+// reply's reservation is released when analysis ends; a request's is held until the exchange ends,
+// as its body is kept for the reply (requestBody). A reply inflated from gzip reserves its inflated
+// size first; a call refused there gets the overload verdict.
 func (x *exchange) finish(ctx context.Context, phase gateway.Phase, b *body) (v gateway.Verdict, ok bool) {
-	defer b.free()
+	if phase == gateway.PhaseResponse {
+		defer b.free()
+	}
 	if b.overflow {
 		x.a.log.Warn("body exceeds max_body, not analyzed", "gateway", x.a.cfg.Name, "call", x.id, "phase", phase.String(), "max_body", x.a.cfg.MaxBody)
 		x.unrecorded(b, gateway.TooLarge, "max_body "+strconv.Itoa(x.a.cfg.MaxBody))
 		return v, false
 	}
-	if need := int64(len(b.buf)) - b.held; need > 0 {
-		if refused, ok := x.reserve(ctx, b, need); !ok {
-			return refused, true
-		}
-	}
 	data := b.buf
 	var requestBody []byte
 	if phase == gateway.PhaseResponse {
-		if data, ok = x.decode(data); !ok {
+		decoded, ok := x.decode(data)
+		if !ok {
 			x.unrecorded(b, gateway.TooLarge, "decompressed body over max_body "+strconv.Itoa(x.a.cfg.MaxBody))
 			return v, false
 		}
+		if !sameBuffer(decoded, data) && !b.res.Reserve(ctx, x.h, int64(cap(decoded))) {
+			return x.refuse(b), true
+		}
+		data = decoded
 		requestBody = x.requestBody
 	} else {
 		// The model the client asked for names both phases' events; the reply names the
@@ -462,6 +470,12 @@ func (x *exchange) finish(ctx context.Context, phase gateway.Phase, b *body) (v 
 		x.a.log.Warn("call blocked", "gateway", x.a.cfg.Name, "call", x.id, "phase", phase.String(), "rules", v.Rules, "enforced", enforce)
 	}
 	return v, true
+}
+
+// sameBuffer reports whether b is a slice of the same memory as a: decode returns the body itself
+// unless it inflated it into a buffer of its own.
+func sameBuffer(a, b []byte) bool {
+	return len(a) == 0 || len(b) == 0 || &a[0] == &b[0]
 }
 
 // decode undoes the reply's content encoding, so the pipeline sees the JSON or SSE text.

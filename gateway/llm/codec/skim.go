@@ -238,6 +238,8 @@ type skimmer struct {
 	measured volumes
 	// unknown lists the types of elements the codec does not know, in order.
 	unknown []string
+	// elems counts the elements added (maxMessages).
+	elems int
 }
 
 var skimmers = sync.Pool{New: func() any { return new(skimmer) }}
