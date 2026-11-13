@@ -9,6 +9,7 @@ package perf
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"sync/atomic"
 	"testing"
@@ -134,6 +135,51 @@ func BenchmarkParallel(b *testing.B) {
 			sid := fmt.Sprint("s", i%2048)
 			p.Handle(ctx, call("c", gateway.PhaseRequest, req, sid))
 			p.Handle(ctx, call("c", gateway.PhaseResponse, resp, sid))
+		}
+	})
+}
+
+// holder takes the pipeline's only analysis slot and keeps it until released, so every other call
+// is refused.
+type holder struct{ entered, release chan struct{} }
+
+func (h *holder) Name() string { return "holder" }
+func (h *holder) Analyze(context.Context, *pipeline.Turn) (pipeline.Report, error) {
+	h.entered <- struct{}{}
+	<-h.release
+	return pipeline.Report{}, nil
+}
+
+// BenchmarkRefused is a call refused for want of an analysis slot, across all CPUs: the path every
+// call takes while the gateway is saturated, by load or on purpose. A refused call goes through
+// unanalyzed, and is recorded as having done so (rate-limited); the queue wait is a microsecond,
+// so the benchmark measures the refusal, not the wait a deployment configures.
+func BenchmarkRefused(b *testing.B) {
+	req, _ := session(10)
+	ev, err := events.New(events.Config{})
+	if err != nil {
+		b.Fatal(err)
+	}
+	h := &holder{entered: make(chan struct{}), release: make(chan struct{})}
+	p := pipeline.New(pipeline.Config{
+		Analyzers:   []pipeline.Analyzer{ev, h, onPath{}},
+		Routes:      []pipeline.Route{{Name: "all", Sink: discard{}}},
+		MaxInFlight: 1,
+		QueueWait:   time.Microsecond,
+		Log:         slog.New(slog.DiscardHandler),
+	})
+	ctx := context.Background()
+	go p.Handle(ctx, call("held", gateway.PhaseRequest, req, "s"))
+	<-h.entered
+	b.Cleanup(func() {
+		close(h.release)
+		p.Close()
+	})
+	b.ReportAllocs()
+	b.RunParallel(func(pb *testing.PB) {
+		c := call("c", gateway.PhaseRequest, req, "s")
+		for pb.Next() {
+			p.Handle(ctx, c)
 		}
 	})
 }
