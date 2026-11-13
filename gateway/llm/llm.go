@@ -99,6 +99,10 @@ type Message struct {
 	// message no element holds (system instructions sent apart) and in a full decode.
 	Raw     []byte
 	RawHash uint64
+	// ChainHash is the hash, under the same seed, of Raw without its prompt-cache markers
+	// (codec.WithoutCacheMarkers): RawHash when it has none. Clients move their markers on every
+	// call, so it is what the history chain hashes. Set with Raw.
+	ChainHash uint64
 }
 
 // PartKind is what a part holds.

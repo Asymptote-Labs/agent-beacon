@@ -90,7 +90,7 @@ func compareSkim(t testing.TB, p llm.Protocol, body []byte) (int, *llm.Request) 
 			t.Fatalf("%s: message %d has no element\nbody: %s", p, i, body)
 		}
 		bare := m
-		bare.Raw, bare.RawHash = nil, 0
+		bare.Raw, bare.RawHash, bare.ChainHash = nil, 0, 0
 		switch {
 		case m.Elided && must:
 			t.Fatalf("%s: message %d elided, but analysis reads it\nbody: %s", p, i, body)

@@ -15,6 +15,7 @@ import (
 	"unsafe"
 
 	"github.com/asymptote-labs/agent-beacon/gateway/llm"
+	"github.com/asymptote-labs/agent-beacon/gateway/llm/codec"
 	"github.com/asymptote-labs/agent-beacon/gateway/store"
 )
 
@@ -257,7 +258,7 @@ func checkHistory(ctx context.Context, s store.Store, memo *chainMemo, scope str
 			break
 		}
 		if msgs[i].Raw != nil && startsElement(msgs, i) {
-			h = memo.step(h, msgs[i].RawHash)
+			h = memo.step(h, msgs[i].ChainHash)
 		}
 	}
 	// The longest prefix the memo knows: the request itself when it is a retry.
@@ -311,9 +312,18 @@ func foldStable(msgs []llm.Message, from int, v stableChain, pos []chainPos) {
 			return
 		}
 		if msgs[i].Raw != nil && startsElement(msgs, i) {
-			v = stableStep(v, msgs[i].Raw)
+			v = stableStep(v, chainBytes(&msgs[i]))
 		}
 	}
+}
+
+// chainBytes is what the chain hashes of m's element: its bytes without prompt-cache markers,
+// which clients move from turn to turn (llm.Message.ChainHash).
+func chainBytes(m *llm.Message) []byte {
+	if m.ChainHash == m.RawHash {
+		return m.Raw
+	}
+	return codec.WithoutCacheMarkers(m.Raw)
 }
 
 // msgEntry is the store entry marking one message as recorded in a scope: a digest of its role

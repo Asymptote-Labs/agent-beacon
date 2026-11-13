@@ -25,7 +25,7 @@ func TestExpand(t *testing.T) {
 	}
 	same := func(r *llm.Request, i int) bool {
 		m := r.Messages[i]
-		m.Raw, m.RawHash = nil, 0
+		m.Raw, m.RawHash, m.ChainHash = nil, 0, 0
 		return reflect.DeepEqual(m, full.Messages[i])
 	}
 	r, err := SkimRequest(llm.AnthropicMessages, body)

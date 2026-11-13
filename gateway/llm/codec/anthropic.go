@@ -167,7 +167,7 @@ func (anthropic) decode(raw []byte, msgs []llm.Message) ([]llm.Message, bool, st
 
 // measure mirrors anthropicMessage's decoding.
 func (anthropic) measure(sk *skimmer, raw []byte) bool {
-	s := rawScan{b: raw}
+	s := rawScan{b: raw, marked: &sk.sawMarker}
 	var (
 		role    []byte
 		content partSum
@@ -303,7 +303,7 @@ func (sk *skimmer) anthropicBlock(s *rawScan, ps *partSum, top bool) bool {
 		if !top && string(typ) == "tool_result" {
 			return false
 		}
-		es := rawScan{b: early}
+		es := rawScan{b: early, marked: s.marked}
 		if !sk.anthropicBlockContent(&es, typ, &content) {
 			return false
 		}

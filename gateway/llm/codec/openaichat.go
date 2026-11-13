@@ -235,7 +235,7 @@ func (openAIChat) decode(raw []byte, msgs []llm.Message) ([]llm.Message, bool, s
 
 // measure mirrors chatMessage's decoding and decode.
 func (openAIChat) measure(sk *skimmer, raw []byte) bool {
-	s := rawScan{b: raw}
+	s := rawScan{b: raw, marked: &sk.sawMarker}
 	var (
 		role                              []byte
 		content, calls                    partSum

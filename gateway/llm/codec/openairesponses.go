@@ -321,7 +321,7 @@ var responsesArgFields = [...]string{"arguments", "input", "action", "operation"
 // measure mirrors responsesItem's decoding and appendMessages. It gives up on item types the
 // codec does not know, so that decoding records them.
 func (openAIResponses) measure(sk *skimmer, raw []byte) bool {
-	s := rawScan{b: raw}
+	s := rawScan{b: raw, marked: &sk.sawMarker}
 	var (
 		typ, role, id, callID                           []byte
 		nameLen, labelLen                               int
