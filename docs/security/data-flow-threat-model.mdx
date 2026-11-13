@@ -46,6 +46,7 @@ flowchart LR
 | Resource exhaustion through a gateway | Memory is reserved as a body arrives rather than for the length it declares, decoding is linear in the body, identifiers and messages per call are capped, and each event line is kept within the 64 KiB event limit |
 | Spoofed identity through a gateway | Identity is read only from headers the operator names, each from its last value, the one a verifying filter appends; the operator removes client copies where no filter sets them. Credential headers, signed identity assertions included, are never recorded or accepted as identity |
 | Exposure of gateway listeners and outputs | Listeners bind `127.0.0.1` by default; the Portkey webhook checks a bearer token when one is configured, refuses to start when the token is given as an unset or empty variable, and logs a warning when it listens beyond loopback without one; profiling is served only on a loopback admin listener. Output files are owner-only and a symbolic link in an output's place is refused |
+| Content hidden in resent history | Each call stores a chain over the messages it sent; a later request's history is checked against the caller's chain and recorded messages, and earlier user turns or tool results no call carried (a forged or edited history, a prefilled reply) are recorded and flagged with `gateway.history_unverified`. What has been recorded is kept per caller, by identity or address, and released when an output drops the record |
 
 ## Current boundaries
 

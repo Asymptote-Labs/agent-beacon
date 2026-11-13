@@ -33,7 +33,7 @@ passes through untouched.
 | Token usage | Yes, from the provider's reply (`token.usage`). |
 | Sessions | A session header the client sends (`x-claude-code-session-id`, `session_id`, `x-session-id`, `conversation_id`), else a digest of the conversation's root when an identity is known, else one session per call. Claude Code sends `x-claude-code-session-id`. |
 | Identity | From request headers you name in `identity_headers`, typically set by Envoy's `jwt_authn` (`claim_to_headers`) or the gateway in front. A header repeated on a request is read from its last value, the one a filter appends after verifying the caller. Without identity headers and without a session header, every call is its own session. |
-| Client address | The first address in `x-forwarded-for` (set `use_remote_address: true` on the connection manager). |
+| Client address | Recorded as `client.address`: Envoy's `source.address` attribute, which the example configuration sends (`request_attributes: ["source.address"]`), else `x-forwarded-for` read from the right, where Envoy appends the peer it saw (`use_remote_address: true`). Behind other proxies, set `xff_trusted_hops` to their number, as Envoy's `xff_num_trusted_hops`. The first entry, which the client writes, is never used. |
 | Call id | `x-request-id`, which Envoy sets on every request. |
 
 <Note>
@@ -52,6 +52,7 @@ gateways:
       user: x-user-id      # any request header; credential headers are refused
       email: x-user-email
       team: x-team-id
+    # xff_trusted_hops: 1  # proxies in front of Envoy that append to x-forwarded-for
     # max_body: 33554432   # bytes held per body after decompression (default 32 MiB)
 outputs:
   - jsonl: /var/log/beacon/gateway-events.jsonl
@@ -105,6 +106,7 @@ http_filters:
         response_body_mode: STREAMED
         request_trailer_mode: SKIP
         response_trailer_mode: SKIP
+      request_attributes: ["source.address"]   # the caller's address, for client.address
   - name: envoy.filters.http.router
 ```
 

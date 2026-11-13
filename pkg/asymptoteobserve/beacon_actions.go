@@ -18,6 +18,12 @@ const (
 	// analyzing or recording its content: refused under load, too large, or unreadable. Its
 	// error.type names which.
 	ActionGatewayCallUnrecorded = "gateway.call_unrecorded"
+	// ActionGatewayHistoryUnverified records that a model call carried history its scope had not
+	// recorded: user turns and tool results no earlier call carried, which beacon-gateway then
+	// recorded with raw gateway.history "unverified", and model turns the client sent as the
+	// model's. A resumed or compacted conversation sends such history, and so does a client
+	// writing earlier turns itself.
+	ActionGatewayHistoryUnverified = "gateway.history_unverified"
 )
 
 // IsBeaconOnlyAction reports whether action is one only Beacon itself writes. Telemetry that
@@ -26,7 +32,7 @@ const (
 // bookkeeping about it with the same test.
 func IsBeaconOnlyAction(action string) bool {
 	switch strings.ToLower(strings.TrimSpace(action)) {
-	case ActionSessionShared, ActionShareRequested, ActionCommitLinked, ActionGitHookBudgetExceeded, ActionGatewayCallUnrecorded:
+	case ActionSessionShared, ActionShareRequested, ActionCommitLinked, ActionGitHookBudgetExceeded, ActionGatewayCallUnrecorded, ActionGatewayHistoryUnverified:
 		return true
 	}
 	return false

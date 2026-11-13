@@ -63,6 +63,8 @@ var metadataOnlyKept = []string{
 	"network.protocol.name", "network.protocol.version", "network.transport",
 	"rpc.response.status_code",
 	"server.address",
+	// The caller's address an LLM gateway saw.
+	"client.address",
 	// The command line is kept: the docs list commands among what Metadata-only keeps.
 	"tool.name", "tool.command", "tool.path",
 	"file.path", "file.operation", "file.language", "file.diff_hash",

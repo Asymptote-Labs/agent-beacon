@@ -20,6 +20,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/asymptote-labs/agent-beacon/gateway"
 	"github.com/asymptote-labs/agent-beacon/gateway/internal/gatewaytest"
@@ -387,8 +388,37 @@ func TestRequestClient(t *testing.T) {
 	if !maps.Equal(c.Headers, want) {
 		t.Errorf("headers %v, want %v", c.Headers, want)
 	}
-	if c.UserAgent != "claude-cli/2.0.1 (external, cli)" || c.Address != "10.0.0.7" || c.Identity.User != "alice" {
+	// The last X-Forwarded-For entry is the peer Envoy appended; the first is the client's to write.
+	if c.UserAgent != "claude-cli/2.0.1 (external, cli)" || c.Address != "172.17.0.1" || c.Identity.User != "alice" {
 		t.Errorf("client %+v", c)
+	}
+}
+
+// The caller's address is Envoy's source.address attribute, or X-Forwarded-For read from the
+// right past the trusted proxies; never the first entry, which the client writes.
+func TestClientAddress(t *testing.T) {
+	attrs := func(addr string) map[string]*structpb.Struct {
+		s, _ := structpb.NewStruct(map[string]any{"source.address": addr})
+		return map[string]*structpb.Struct{extProcFilter: s}
+	}
+	for _, tc := range []struct {
+		hops  int
+		attrs map[string]*structpb.Struct
+		xff   string
+		want  string
+	}{
+		{0, nil, "6.6.6.6, 10.0.0.7", "10.0.0.7"},
+		{1, nil, "6.6.6.6, 203.0.113.9, 10.0.0.7", "203.0.113.9"},
+		{3, nil, "203.0.113.9, 10.0.0.7", "203.0.113.9"},
+		{0, attrs("198.51.100.4:51234"), "6.6.6.6", "198.51.100.4"},
+		{0, attrs("[2001:db8::1]:443"), "", "2001:db8::1"},
+		{1, attrs("10.0.0.7:1"), "6.6.6.6, 203.0.113.9, 10.0.0.7", "203.0.113.9"},
+		{0, nil, "", ""},
+	} {
+		a := &Adapter{cfg: Config{XFFTrustedHops: tc.hops}}
+		if got := a.clientAddress(tc.attrs, tc.xff); got != tc.want {
+			t.Errorf("hops %d, attrs %v, X-Forwarded-For %q: %q, want %q", tc.hops, tc.attrs, tc.xff, got, tc.want)
+		}
 	}
 }
 

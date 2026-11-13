@@ -71,6 +71,9 @@ static_resources:
                         response_body_mode: STREAMED
                         request_trailer_mode: SKIP
                         response_trailer_mode: SKIP
+                      # The client connection's peer, which beacon-gateway records as the
+                      # caller's address (client.address).
+                      request_attributes: ["source.address"]
                   - name: envoy.filters.http.router
                     typed_config:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router

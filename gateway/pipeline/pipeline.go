@@ -68,6 +68,7 @@ type Pipeline struct {
 	slots  chan struct{}
 	out    *output
 	seen   *seenMemo
+	chains *chainMemo
 	log    *slog.Logger
 	// answerFirst is set when no verdict depends on analysis: Handle answers at admission.
 	answerFirst bool
@@ -113,6 +114,7 @@ func New(cfg Config) *Pipeline {
 		slots:  make(chan struct{}, cfg.MaxInFlight),
 		out:    newOutput(cfg.Routes, cfg.Log),
 		seen:   newSeenMemo(),
+		chains: newChainMemo(),
 		log:    cfg.Log,
 	}
 	for _, a := range cfg.Analyzers {
@@ -277,8 +279,12 @@ func (p *Pipeline) run(ctx context.Context, c *gateway.Call) gateway.Verdict {
 			// named, and never for a stateful request, whose tail is only its new turn: a root
 			// shared by two conversations, or a repeated "yes", must never lose a prompt.
 			retries := named && !c.Request.Stateful()
+			in := deltaInput{
+				store: p.cfg.Store, seen: p.seen, chains: p.chains, scope: callScope(&c.Client), session: t.SessionID,
+				ttl: p.cfg.SeenTTL, retries: retries, protocol: c.Protocol,
+			}
 			var err error
-			if t.New, err = requestDelta(ctx, p.cfg.Store, p.seen, t.SessionID, c.Request, p.cfg.SeenTTL, retries); err != nil {
+			if t.New, t.claims, err = requestDelta(ctx, &in, c.Request); err != nil {
 				errs = append(errs, fmt.Errorf("store: %w", err))
 			}
 		case gateway.PhaseResponse:
@@ -318,6 +324,11 @@ func (p *Pipeline) run(ctx context.Context, c *gateway.Call) gateway.Verdict {
 		o := &Observation{Turn: t, Findings: findings, Standing: standing, Verdict: v, Errors: errs, Elapsed: time.Since(start)}
 		for _, obs := range p.cfg.Observers {
 			recs = append(recs, obs.Observe(o)...)
+		}
+	}
+	if t.claims != nil {
+		for i := range recs {
+			recs[i].claims = t.claims
 		}
 	}
 	p.out.emit(recs...)

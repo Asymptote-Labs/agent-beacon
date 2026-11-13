@@ -92,6 +92,13 @@ type Message struct {
 	// skimmed request decodes what is new and measures the history it resends (Request.Elided).
 	// Parts is nil.
 	Elided bool
+	// Raw is the element of the request's message array the message came from, as the client
+	// sent it (a slice of the body), and RawHash its hash under the codec's per-process seed:
+	// equal bytes hash equal within a process, and nothing outside it can predict the hash. An
+	// element can stand for two messages, which then share both. Set by a skim; nil for a
+	// message no element holds (system instructions sent apart) and in a full decode.
+	Raw     []byte
+	RawHash uint64
 }
 
 // PartKind is what a part holds.

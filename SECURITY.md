@@ -98,6 +98,10 @@ operator names. Its boundary is the network between the gateway and `beacon-gate
   64 KiB limit and secret redaction as the endpoint's writers.
 - Identity comes from request headers only when the operator names them, and is only as trusted
   as the filter that sets them; credential headers are never recorded or accepted as identity.
+- The history a client resends is checked against what that caller's earlier calls carried, not
+  trusted: earlier turns no call carried are recorded and flagged (`gateway.history_unverified`).
+  What has been recorded is tracked per caller, and a record an output drops is not counted as
+  recorded.
 - Output files are created owner-only, existing ones lose other users' access, and a symbolic
   link in an output's place is refused.
 

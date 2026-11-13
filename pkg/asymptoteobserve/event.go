@@ -771,6 +771,12 @@ type ServerInfo struct {
 	Port    *int   `json:"port,omitempty"`
 }
 
+// ClientInfo is the client a request came from (OpenTelemetry's client.*): beacon-gateway records
+// the address of a model call's caller, as the proxy in front of it determined it.
+type ClientInfo struct {
+	Address string `json:"address,omitempty"`
+}
+
 type Event struct {
 	Timestamp string `json:"timestamp"`
 	// Sequence is the emitting writer's monotonic emission counter for this event,
@@ -804,6 +810,7 @@ type Event struct {
 	Network       *NetworkInfo           `json:"network,omitempty"`
 	RPC           *RPCInfo               `json:"rpc,omitempty"`
 	Server        *ServerInfo            `json:"server,omitempty"`
+	Client        *ClientInfo            `json:"client,omitempty"`
 	Tool          *ToolInfo              `json:"tool,omitempty"`
 	File          *FileInfo              `json:"file,omitempty"`
 	Command       *CommandInfo           `json:"command,omitempty"`

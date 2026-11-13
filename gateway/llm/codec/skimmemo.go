@@ -237,15 +237,24 @@ const (
 
 // add skims one array element. An element the decoder did not read is validated here, on a miss,
 // before anything else; one the caller split is first checked as the boundary scan checks
-// what it cuts.
+// what it cuts. Every message the element yields carries its hash (llm.Message.RawHash).
 func (sk *skimmer) add(raw []byte, from elemSource) error {
 	if sk.elems++; sk.elems > maxMessages {
 		return errTooManyMessages
 	}
+	key := maphash.Bytes(sk.seed, raw)
+	lo := len(sk.msgs)
+	err := sk.addHashed(raw, key, from)
+	for i := lo; i < len(sk.msgs); i++ {
+		sk.msgs[i].hash = key
+	}
+	return err
+}
+
+func (sk *skimmer) addHashed(raw []byte, key uint64, from elemSource) error {
 	if len(raw) > math.MaxUint32 {
 		return sk.skim(raw, 0, false)
 	}
-	key := maphash.Bytes(sk.seed, raw)
 	if e, ok := memoGet(key, len(raw)); ok {
 		return sk.replay(&e, raw)
 	}

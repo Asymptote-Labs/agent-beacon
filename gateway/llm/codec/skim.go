@@ -218,7 +218,9 @@ func (v *volumes) inventory() llm.Inventory {
 type skimMsg struct {
 	role llm.Role
 	// raw is the array element the message comes from; an element can stand for two messages.
-	raw []byte
+	// hash is its hash under the skimmer's seed.
+	raw  []byte
+	hash uint64
 	// ids are the message's call IDs, sk.ids[idLo:idHi].
 	idLo, idHi int32
 	// parts is 1 + the index in sk.parts of the message's decoded content, 0 before decoding.
@@ -433,7 +435,7 @@ func (sk *skimmer) finish() ([]llm.Message, llm.Inventory, []string, error) {
 	out := make([]llm.Message, n, n+1)
 	for i := range sk.msgs {
 		m := &sk.msgs[i]
-		out[i].Role = m.role
+		out[i].Role, out[i].Raw, out[i].RawHash = m.role, m.raw, m.hash
 		var parts []llm.Part
 		if m.parts != 0 {
 			parts = sk.parts[m.parts-1]

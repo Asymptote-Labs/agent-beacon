@@ -7,6 +7,7 @@
 package perf
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"log/slog"
@@ -98,6 +99,64 @@ func BenchmarkRequest(b *testing.B) {
 			}
 		})
 	}
+}
+
+// conversation renders the request bodies a Claude Code conversation sends, call by call: each
+// resends the history and adds the model's last turn and its tool's ~3 KB result. The last
+// message carries a cache_control marker, which the next request moves on to its own last
+// message, so a resent message's bytes change once after it is first sent.
+func conversation(turns int) [][]byte {
+	r := rand.New(rand.NewPCG(1, 2))
+	prefix := synth.AnthropicPrefix("user_perf_0001")
+	elems := [][]byte{synth.UserMessage(synth.FirstPrompt)}
+	out := make([][]byte, 0, turns)
+	for k := 1; k <= turns; k++ {
+		if k > 1 {
+			t := synth.RandomTool(r, synth.ToolID(r))
+			elems = append(elems, synth.AssistantMessage(synth.Narration(t), t), synth.ResultMessage(t, synth.ToolResult(r, t, 3000)))
+		}
+		body := append([]byte{}, prefix...)
+		for i, e := range elems {
+			if i > 0 {
+				body = append(body, ',')
+			}
+			if i == len(elems)-1 {
+				// The marker goes on the message's last block.
+				j := bytes.LastIndex(e, []byte("}]}"))
+				e = append(append(append([]byte{}, e[:j]...), `,"cache_control":{"type":"ephemeral"}`...), e[j:]...)
+			}
+			body = append(body, e...)
+		}
+		out = append(out, append(body, "]}"...))
+	}
+	return out
+}
+
+// BenchmarkConversation replays a conversation call by call, as a gateway sees one: one op is
+// one request phase, averaged over a 60-turn conversation, every conversation its own caller and
+// session. It is the cost of what a request adds to its history, where BenchmarkRequest is that
+// of a request resent.
+func BenchmarkConversation(b *testing.B) {
+	const turns = 60
+	reqs := conversation(turns)
+	total := 0
+	for _, r := range reqs {
+		total += len(r)
+	}
+	b.Run(fmt.Sprintf("turns=%d/%dKB", turns, len(reqs[turns-1])>>10), func(b *testing.B) {
+		p := newPipeline(b)
+		ctx := context.Background()
+		b.SetBytes(int64(total / turns))
+		b.ReportAllocs()
+		i := 0
+		for b.Loop() {
+			who := fmt.Sprintf("conv-%d", i/turns)
+			c := call("c", gateway.PhaseRequest, reqs[i%turns], who)
+			c.Client.Identity.User = who
+			p.Handle(ctx, c)
+			i++
+		}
+	})
 }
 
 // BenchmarkResponse is one response phase: the model's reply with a tool call, as JSON and as SSE.

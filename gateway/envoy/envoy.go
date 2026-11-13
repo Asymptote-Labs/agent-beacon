@@ -31,6 +31,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/asymptote-labs/agent-beacon/gateway"
 	"github.com/asymptote-labs/agent-beacon/gateway/internal/jsonscan"
@@ -66,6 +67,10 @@ type Config struct {
 	// IdentityHeaders names the request headers that carry the caller's identity, as set by
 	// Envoy (jwt_authn claim_to_headers) or the gateway in front of it.
 	IdentityHeaders IdentityHeaders `yaml:"identity_headers"`
+	// XFFTrustedHops is how many proxies in front of Envoy append to X-Forwarded-For, as
+	// Envoy's own xff_num_trusted_hops: the caller's address is that many entries left of the
+	// last. With none, the address is Envoy's source.address attribute when ext_proc sends it.
+	XFFTrustedHops int `yaml:"xff_trusted_hops"`
 }
 
 // IdentityHeaders names a request header per identity field; empty names are not read.
@@ -106,6 +111,9 @@ func New(cfg Config, log *slog.Logger) (gateway.Adapter, error) {
 		cfg.MaxBody = defaultMaxBody
 	case cfg.MaxBody < 0:
 		return nil, fmt.Errorf("envoy %s: max_body %d is negative", cfg.Name, cfg.MaxBody)
+	}
+	if cfg.XFFTrustedHops < 0 {
+		return nil, fmt.Errorf("envoy %s: xff_trusted_hops %d is negative", cfg.Name, cfg.XFFTrustedHops)
 	}
 	ids := &cfg.IdentityHeaders
 	for _, name := range []*string{&ids.User, &ids.Email, &ids.Team, &ids.Org, &ids.Key} {
@@ -299,7 +307,7 @@ func (x *exchange) refuse(b *body) gateway.Verdict {
 func (x *exchange) process(ctx context.Context, req *extprocv3.ProcessingRequest) (*extprocv3.ProcessingResponse, error) {
 	switch r := req.Request.(type) {
 	case *extprocv3.ProcessingRequest_RequestHeaders:
-		x.declare(&x.request, x.requestHeaders(r.RequestHeaders))
+		x.declare(&x.request, x.requestHeaders(r.RequestHeaders, req.GetAttributes()))
 		return &extprocv3.ProcessingResponse{Response: &extprocv3.ProcessingResponse_RequestHeaders{
 			RequestHeaders: x.requestHeadersResponse(),
 		}}, nil
@@ -349,7 +357,7 @@ func (x *exchange) process(ctx context.Context, req *extprocv3.ProcessingRequest
 
 // requestHeaders reads the request's identity and protocol and returns its declared body length,
 // -1 when it declares none.
-func (x *exchange) requestHeaders(h *extprocv3.HttpHeaders) int64 {
+func (x *exchange) requestHeaders(h *extprocv3.HttpHeaders, attrs map[string]*structpb.Struct) int64 {
 	pseudo, headers := splitHeaders(h.GetHeaders())
 	x.id = headers["x-request-id"]
 	if x.id == "" {
@@ -359,10 +367,7 @@ func (x *exchange) requestHeaders(h *extprocv3.HttpHeaders) int64 {
 		UserAgent: headers["user-agent"],
 		Headers:   gateway.ClientHeaders(headers, ""),
 		Identity:  x.a.identity(h.GetHeaders()),
-	}
-	if xff := headers["x-forwarded-for"]; xff != "" {
-		first, _, _ := strings.Cut(xff, ",")
-		x.client.Address = strings.TrimSpace(first)
+		Address:   x.a.clientAddress(attrs, headers["x-forwarded-for"]),
 	}
 	// Only a POST with a body to a model endpoint is a model call: GET on the same paths lists
 	// stored completions, and everything else (models, token counting, embeddings) passes.
@@ -655,4 +660,35 @@ func (a *Adapter) identity(m *corev3.HeaderMap) gateway.Identity {
 		}
 	}
 	return id
+}
+
+// extProcFilter is the name Envoy keys ext_proc's request attributes by.
+const extProcFilter = "envoy.filters.http.ext_proc"
+
+// clientAddress is the address of a call's caller. With no trusted proxies in front of Envoy it is
+// Envoy's source.address attribute, the peer of the client connection, when ext_proc is
+// configured to send it (request_attributes). Otherwise it is read from X-Forwarded-For from the
+// right: Envoy (use_remote_address) appends the peer it saw, and each trusted proxy before it the
+// one it saw, so the caller is XFFTrustedHops entries left of the last. The first entry, which
+// was taken for the address, is whatever the client wrote.
+func (a *Adapter) clientAddress(attrs map[string]*structpb.Struct, xff string) string {
+	if a.cfg.XFFTrustedHops == 0 {
+		if s := attrs[extProcFilter].GetFields()["source.address"].GetStringValue(); s != "" {
+			if host, _, err := net.SplitHostPort(s); err == nil {
+				return host
+			}
+			return s
+		}
+	}
+	if xff == "" {
+		return ""
+	}
+	end := len(xff)
+	for hop := 0; ; hop++ {
+		i := strings.LastIndexByte(xff[:end], ',')
+		if hop == a.cfg.XFFTrustedHops || i < 0 {
+			return strings.TrimSpace(xff[i+1 : end])
+		}
+		end = i
+	}
 }

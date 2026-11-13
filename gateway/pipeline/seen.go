@@ -24,8 +24,11 @@ type seenMemo struct {
 
 type seenShard struct {
 	mu sync.Mutex
-	m  map[string]seenMark
+	m  map[seenKey]seenMark
 }
+
+// seenKey is a session of a scope (callScope): the memo is the caller's, as the store's keys are.
+type seenKey struct{ scope, session string }
 
 type seenMark struct {
 	fingerprint uint64
@@ -40,7 +43,7 @@ const (
 func newSeenMemo() *seenMemo {
 	s := &seenMemo{seed: maphash.MakeSeed()}
 	for i := range s.shards {
-		s.shards[i].m = map[string]seenMark{}
+		s.shards[i].m = map[seenKey]seenMark{}
 	}
 	return s
 }
@@ -74,26 +77,34 @@ func (s *seenMemo) fingerprint(r *llm.Request) uint64 {
 	return h.Sum64()
 }
 
-func (s *seenMemo) shard(session string) *seenShard {
-	return &s.shards[maphash.String(s.seed, session)%seenShards]
+func (s *seenMemo) shard(k seenKey) *seenShard {
+	return &s.shards[maphash.String(s.seed, k.session)%seenShards]
 }
 
 // known reports whether the session's set had this fingerprint when last confirmed, still valid at now.
-func (s *seenMemo) known(session string, fp uint64, now time.Time) bool {
-	sh := s.shard(session)
+func (s *seenMemo) known(k seenKey, fp uint64, now time.Time) bool {
+	sh := s.shard(k)
 	sh.mu.Lock()
-	mark, ok := sh.m[session]
+	mark, ok := sh.m[k]
 	sh.mu.Unlock()
 	return ok && mark.fingerprint == fp && now.Before(mark.until)
 }
 
 // confirm records that the store now holds every seen key of the set with this fingerprint.
-func (s *seenMemo) confirm(session string, fp uint64, until time.Time) {
-	sh := s.shard(session)
+func (s *seenMemo) confirm(k seenKey, fp uint64, until time.Time) {
+	sh := s.shard(k)
 	sh.mu.Lock()
 	if len(sh.m) >= seenPerShard {
 		clear(sh.m)
 	}
-	sh.m[session] = seenMark{fingerprint: fp, until: until}
+	sh.m[k] = seenMark{fingerprint: fp, until: until}
+	sh.mu.Unlock()
+}
+
+// forget drops what the memo confirmed for a session, so its next request asks the store.
+func (s *seenMemo) forget(k seenKey) {
+	sh := s.shard(k)
+	sh.mu.Lock()
+	delete(sh.m, k)
 	sh.mu.Unlock()
 }

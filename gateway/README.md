@@ -101,6 +101,7 @@ header.
 | A read's or an MCP tool's result | `file.read` / `mcp.tool_invoked`, with `gen_ai.tool.call.result` and the call's arguments |
 | Any other result | `tool.completed` (`tool.failed` for an error), keeping the call's target |
 | A call let through without its content analyzed (refused under load, over `max_body`, undecodable) | `gateway.call_unrecorded`, with the reason in `error.type` and no content |
+| Earlier user turns or tool results the caller's earlier calls did not carry | the events above, with `raw["gateway.history"]` `unverified`, and one `gateway.history_unverified` |
 
 A gateway sees a tool call before the harness acts on it, so a call is recorded as the action it
 asks for, and a rule can judge a read or a command before it happens. A read's or an MCP tool's
@@ -113,10 +114,16 @@ tool): a rule on the target fires once, on the call, and a call and its result n
 System text and tool definitions are resent on every call and recorded once per session, and so is
 a request's new tail (its user text and tool results) in a session the client or the gateway
 named: a client that retries a request sends the same tail, which is analyzed again but not
-recorded again (see Sessions). `model` is the model the client asked
-for on every event of a call; `gen_ai.response.model` is the provider's own name for it. The
-gateway's call id is in `raw["gateway.call_id"]`, and the response a Responses call continues in
-`raw["gateway.previous_response_id"]` (on a reply, when no session header names it).
+recorded again (see Sessions). The history before the tail is checked, not trusted: each call
+stores a chain over the raw messages it sent (`pipeline/history.go`), a later request whose
+history chains to one is checked only from there, and any earlier user turn or tool result no
+call carried is recorded. What has been recorded is kept per caller (identity, else client
+address), and a mark is released when the record it stands for is dropped, so the content is
+recorded when sent again. `model` is the model the client asked for on every event of a call;
+`gen_ai.response.model` is the provider's own name for it; `client.address` is the caller's
+address when the adapter knows it. The gateway's call id is in `raw["gateway.call_id"]`, and the
+response a Responses call continues in `raw["gateway.previous_response_id"]` (on a reply, when no
+session header names it).
 
 ## Extension points
 
@@ -126,7 +133,8 @@ register analyzers, a policy, stores, per-call observers and outputs in
 `cmd/beacon-gateway/extend.go`; each reads its own node of the configuration file. The open build
 registers none beyond the in-memory store and the `jsonl` output: every call is allowed, and with
 nothing that could change a verdict the pipeline answers each call as soon as it is admitted and
-records it afterwards.
+records it afterwards. A store implements `Delete` as well as `Get`, `Set` and `Add`: the pipeline
+deletes the marks of a call whose records an output dropped.
 
 An analyzer, policy or observer sees a call only for the length of its own method: the callout
 adapters read bodies into pooled buffers that the pipeline returns once it has read the call

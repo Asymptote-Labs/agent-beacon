@@ -12,6 +12,7 @@ Regenerate with `beacon rules fields --markdown > spec/threat-rules/FIELDS.md`.
 | `e.approval.reason` | string |
 | `e.approval.required` | bool |
 | `e.branch` | string |
+| `e.client.address` | string |
 | `e.command.command` | string |
 | `e.command.duration_ms` | int |
 | `e.command.exit_code` | int |

@@ -33,6 +33,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"runtime"
 	"slices"
@@ -69,6 +70,9 @@ func boundIdentifiers(e *obs.Event) {
 	cut(&e.Harness.Name)
 	cut(&e.Harness.Version)
 	cut(&e.Model)
+	if e.Client != nil {
+		cut(&e.Client.Address)
+	}
 	if e.Tool != nil {
 		cut(&e.Tool.Name)
 		cut(&e.Tool.Path)
@@ -188,6 +192,11 @@ type builder struct {
 	conversation *obs.GenAIConversationInfo
 	raw          map[string]interface{}
 	rawBytes     int
+	// unverified is set while the call's unverified history is recorded: its events carry
+	// unverifiedRaw, raw with gateway.history "unverified".
+	unverified         bool
+	unverifiedRaw      map[string]interface{}
+	unverifiedRawBytes int
 }
 
 func (b *builder) request() {
@@ -234,6 +243,9 @@ func (b *builder) request() {
 			}))
 		}
 	}
+	// History the scope never recorded comes first, as it did in the conversation, and is
+	// recorded whatever the tail is.
+	b.history()
 	// A tail the session already reported (a client's retry) is analyzed again but not recorded.
 	record := !b.t.New.TailReported
 	var prompt []string
@@ -253,6 +265,45 @@ func (b *builder) request() {
 		e.Prompt = &obs.PromptInfo{Text: text}
 		b.addCompleted(e, record, retained(text, true), len(text))
 	}
+}
+
+// history records the user turns and tool results before the tail that the call's scope never
+// recorded (pipeline.Delta.History) as the tail is recorded, each marked raw gateway.history
+// "unverified", and a gateway.history_unverified event saying how much of the history that was.
+func (b *builder) history() {
+	d := &b.t.New
+	if len(d.History) == 0 && d.HistoryAssistant == 0 {
+		return
+	}
+	b.unverified = true
+	for _, m := range d.History {
+		var prompt []string
+		for _, part := range m.Parts {
+			switch {
+			case part.Kind == llm.PartToolResult:
+				b.result(part.Result, true)
+			case m.Role == llm.RoleUser && part.Kind == llm.PartText && part.Text != "":
+				prompt = append(prompt, part.Text)
+			}
+		}
+		if len(prompt) > 0 {
+			text := strings.Join(prompt, "\n")
+			e := b.event("prompt.submitted", "prompt", obs.FidelityObserved)
+			e.Prompt = &obs.PromptInfo{Text: text}
+			b.addCompleted(e, true, retained(text, true), len(text))
+		}
+	}
+	b.unverified = false
+	e := b.event(obs.ActionGatewayHistoryUnverified, "system", obs.FidelityObserved)
+	e.Event.Kind = "beacon_system"
+	e.Severity = obs.SeverityLow
+	e.Message = fmt.Sprintf("request through %s carried history its caller's earlier calls did not: %d user turns or tool results, recorded now, and %d model turns the client sent", b.t.Call.Gateway, len(d.History), d.HistoryAssistant)
+	if d.HistoryMatched {
+		e.Message += fmt.Sprintf("; its first %d messages matched what was recorded", d.HistoryFrom)
+	} else {
+		e.Message += "; none of it matched what was recorded"
+	}
+	b.add(e, true)
 }
 
 func (b *builder) systemContext(text string) obs.Event {
@@ -461,6 +512,9 @@ func (b *builder) event(action, category, fidelity string) obs.Event {
 	if id := c.Client.Identity; id.User != "" || id.Email != "" {
 		e.User = obs.UserInfo{Name: firstNonEmpty(id.Email, id.User), UID: id.User}
 	}
+	if c.Client.Address != "" {
+		e.Client = &obs.ClientInfo{Address: c.Client.Address}
+	}
 	return e
 }
 
@@ -482,10 +536,27 @@ func (b *builder) rawBlock() (map[string]interface{}, int) {
 	return b.raw, b.rawBytes
 }
 
+// unverifiedRawBlock is the raw block of the events of history the call's scope never recorded:
+// the call's, and gateway.history "unverified", built once per call.
+func (b *builder) unverifiedRawBlock() (map[string]interface{}, int) {
+	if b.unverifiedRaw == nil {
+		raw, _ := b.rawBlock()
+		b.unverifiedRaw = make(map[string]interface{}, len(raw)+1)
+		maps.Copy(b.unverifiedRaw, raw)
+		b.unverifiedRaw["gateway.history"] = "unverified"
+		line, _ := json.Marshal(b.unverifiedRaw)
+		b.unverifiedRawBytes = len(`,"raw":`) + len(line)
+	}
+	return b.unverifiedRaw, b.unverifiedRawBytes
+}
+
 // finish sanitizes the event as Beacon's writers do, with the call's raw block, sanitized once. A
 // recorded event is stamped with its sequence; its id is derived when it is written or cited.
 func (b *builder) finish(e obs.Event, record bool) *pipeline.Event {
 	raw, rawBytes := b.rawBlock()
+	if b.unverified {
+		raw, rawBytes = b.unverifiedRawBlock()
+	}
 	// The size check that sets field_truncated runs without raw, against the room raw leaves.
 	boundIdentifiers(&e)
 	e = obs.SanitizeEvent(e, maxEventBytes-rawBytes)

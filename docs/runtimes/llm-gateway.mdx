@@ -108,6 +108,11 @@ These apply whichever gateway you attach to.
 - **Sessions.** Clients that send a session header get one session per conversation. Claude Code
   sends `x-claude-code-session-id`; other clients can send `session_id`, `x-session-id` or
   `conversation_id`, or set `pipeline.session_headers`.
+- **Callers.** What `beacon-gateway` remembers having recorded is kept per caller: per identity
+  when the adapter resolves one (identity headers, Portkey metadata), else per client address
+  (Envoy), so content one caller sends first is never taken as recorded for another who sends
+  the same session id. Without either, every caller shares one record of what was recorded;
+  configure identity headers to tell them apart.
 
 ## What gets recorded
 
@@ -122,10 +127,25 @@ These apply whichever gateway you attach to.
 | A fetch or any other tool call | `tool.invoked` |
 | A read's or MCP tool's result | `file.read`, `mcp.tool_invoked`, with the result and the call's arguments but not its path or MCP server, which the call carries |
 | Any other tool result | `tool.completed`, or `tool.failed` for an error |
+| Earlier user turns or tool results the caller's earlier calls did not carry | The same events, with `raw["gateway.history"]` `unverified`, and one `gateway.history_unverified` |
 
-Tool calls are recorded when the model makes them, before the agent acts on them. Replies carry
-`gen_ai.response.id`, the provider's message id, which is the same id the endpoint's session
-readers record, so a gateway's and an endpoint's record of one model call can be matched.
+Every event of a call names its caller's address in `client.address` when the adapter knows it
+(Envoy). Tool calls are recorded when the model makes them, before the agent acts on them.
+Replies carry `gen_ai.response.id`, the provider's message id, which is the same id the
+endpoint's session readers record, so a gateway's and an endpoint's record of one model call can
+be matched.
+
+### History a request resends
+
+A client resends the whole conversation with every call. `beacon-gateway` checks that history
+against what the caller's earlier calls carried, and records any earlier user turn or tool result
+none of them did, as if it were new: the model reads all of it, whatever the client claims about
+its past. Such a call also writes one `gateway.history_unverified` event (`event.kind:
+beacon_system`, severity `low`) saying how many turns it recorded from the history, how many model
+turns the client sent among them, and how much of the history matched. A resumed or compacted
+conversation, a restarted `beacon-gateway`, or a call reaching a replica that has not seen the
+conversation sends such history; so does a client that writes earlier turns, or prefills the
+model's reply, itself. Model turns the client sends are counted, not recorded as the model's.
 
 ### Calls that go through unrecorded
 
@@ -138,6 +158,9 @@ nothing. `error.type` says why, and survives Metadata-only retention:
 | `overloaded` | refused because the bodies being read or the calls being analyzed filled `beacon-gateway`'s capacity |
 | `too_large` | larger than the adapter's limit (`max_body`), before or after decompression |
 | `unreadable` | not readable or decodable as the protocol its path names; for a streamed reply, events of it that did not decode, the rest being recorded |
+
+A record an output drops (its queue full, or the write failed) is not taken as recorded: the
+content is recorded when a later call sends it again.
 
 The event names the call's gateway and call id (`raw`), its session, caller, harness and model as
 far as they were known when it went through, and nothing of its content. Envoy knows a call's

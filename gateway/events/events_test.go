@@ -138,7 +138,12 @@ func checkCommon(t *testing.T, e *pipeline.Event) {
 	if b.Prompt != nil && b.Prompt.ID != "" {
 		t.Errorf("%s: prompt.id %q carries the gateway's call id", b.Event.Action, b.Prompt.ID)
 	}
-	if len(b.Raw) != 2 || b.Raw["gateway.name"] != "test" || b.Raw["gateway.call_id"] == "" {
+	// History no earlier call carried is marked, and nothing else is added.
+	n := 2
+	if h, ok := b.Raw["gateway.history"]; ok && h == "unverified" {
+		n = 3
+	}
+	if len(b.Raw) != n || b.Raw["gateway.name"] != "test" || b.Raw["gateway.call_id"] == "" {
 		t.Errorf("%s: raw %v", b.Event.Action, b.Raw)
 	}
 	if b.Model != "claude-sonnet-4-5" {
@@ -168,15 +173,19 @@ func TestRequestEvents(t *testing.T) {
 	p.Handle(context.Background(), anthropic("c1", gateway.PhaseRequest, "", request))
 	p.Close()
 	evs := s.events()
-	// Read and MCP results repeat their call's action, without its target.
-	want := []string{"session.context", "mcp.tool_listed", "file.read", "mcp.tool_invoked", "tool.completed", "tool.completed", "tool.failed", "prompt.submitted"}
+	// A first call's history no earlier call carried is recorded before its tail, with the
+	// marker saying so. Read and MCP results repeat their call's action, without its target.
+	want := []string{"session.context", "mcp.tool_listed", "prompt.submitted", "gateway.history_unverified", "file.read", "mcp.tool_invoked", "tool.completed", "tool.completed", "tool.failed", "prompt.submitted"}
 	if got := actions(evs); !slices.Equal(got, want) {
 		t.Fatalf("actions %v, want %v", got, want)
 	}
 	for _, e := range evs {
 		checkCommon(t, e)
 	}
-	read, mcp, shell, fetch, failed, prompt := evs[2].Beacon, evs[3].Beacon, evs[4].Beacon, evs[5].Beacon, evs[6].Beacon, *evs[7].Written()
+	if h := evs[2].Beacon; h.Prompt == nil || h.Prompt.Text != "summarize note 7" || evs[2].Written().Raw["gateway.history"] != "unverified" {
+		t.Errorf("history prompt: %+v raw %v", h.Prompt, evs[2].Written().Raw)
+	}
+	read, mcp, shell, fetch, failed, prompt := evs[4].Beacon, evs[5].Beacon, evs[6].Beacon, evs[7].Beacon, evs[8].Beacon, *evs[9].Written()
 	if read.File != nil || read.GenAI.Tool.Call.Result != "# readme" || read.GenAI.Tool.Call.ID != "t_read" {
 		t.Errorf("read result: file %+v tool %+v", read.File, read.GenAI.Tool)
 	}
