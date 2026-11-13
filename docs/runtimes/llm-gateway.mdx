@@ -79,6 +79,15 @@ These apply whichever gateway you attach to.
   same on every call. Identifiers an event carries (the caller, model, tool names and targets, call
   and response ids) are cut to 1 KiB, a tool name to 256 bytes, and every line is kept within
   Beacon's 64 KiB event limit, as the endpoint's writers keep theirs.
+- **Bodies are read as the provider and client read them.** A path is matched after its
+  percent-escapes, dot segments and repeated slashes are resolved, a body led by a UTF-8 byte order
+  mark is read from after it, and a request naming `model` twice is recorded with the last, the
+  one providers use. A streamed reply with an event that does not decode is recorded from the
+  events that do, and the call also writes an `unreadable` `gateway.call_unrecorded` event giving
+  the number skipped. A shell or read tool call is bound from the argument its own tool runs
+  (`cmd` for Codex's `exec_command`, `command` for every other shell tool; `file_path`, `filePath`
+  or `path` by tool); when the call also carries a different value under another of those keys,
+  every value is recorded, one per line.
 - **Outputs.** Write `beacon.event` records to a file your log shipper reads. The file uses the
   runtime JSONL schema, so the same SIEM mappings apply.
 - **Memory.** Size the sidecar by `beacon-gateway`'s own memory. A container's memory usage
@@ -98,7 +107,7 @@ These apply whichever gateway you attach to.
 | The call carries | Event |
 |------------------|-------|
 | System text, the first time a session sends it | `session.context` |
-| An MCP tool definition, the first time | `mcp.tool_listed` |
+| An MCP tool definition, the first time | `mcp.tool_listed`, with the input schema in `gen_ai.tool.definitions` and every description in it after the tool's own in `gen_ai.tool.description` |
 | New user text | `prompt.submitted` |
 | The model's text | `agent.message` |
 | The reply's token counts | `token.usage` (`gen_ai.usage`) |
@@ -121,7 +130,7 @@ nothing. `error.type` says why, and survives Metadata-only retention:
 |--------------|--------------|
 | `overloaded` | refused because the bodies being read or the calls being analyzed filled `beacon-gateway`'s capacity |
 | `too_large` | larger than the adapter's limit (`max_body`), before or after decompression |
-| `unreadable` | not readable or decodable as the protocol its path names |
+| `unreadable` | not readable or decodable as the protocol its path names; for a streamed reply, events of it that did not decode, the rest being recorded |
 
 The event names the call's gateway and call id (`raw`), its session, caller, harness and model as
 far as they were known when it went through, and nothing of its content. Envoy knows a call's

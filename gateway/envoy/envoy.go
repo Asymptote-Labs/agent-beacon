@@ -9,7 +9,9 @@ package envoy
 
 import (
 	"bytes"
+	"compress/flate"
 	"compress/gzip"
+	"compress/zlib"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -194,7 +196,10 @@ type exchange struct {
 	id       string
 	client   gateway.Client
 	protocol llm.Protocol
-	encoding string
+	// encoding and requestEncoding are the reply's and the request's content encodings.
+	encoding, requestEncoding string
+	// accept is the Accept-Encoding the request goes on with, when the adapter narrowed it.
+	accept string
 	// model is the model the request named, and requestBody the request's body, for the reply.
 	model       string
 	requestBody []byte
@@ -296,7 +301,7 @@ func (x *exchange) process(ctx context.Context, req *extprocv3.ProcessingRequest
 	case *extprocv3.ProcessingRequest_RequestHeaders:
 		x.declare(&x.request, x.requestHeaders(r.RequestHeaders))
 		return &extprocv3.ProcessingResponse{Response: &extprocv3.ProcessingResponse_RequestHeaders{
-			RequestHeaders: &extprocv3.HeadersResponse{},
+			RequestHeaders: x.requestHeadersResponse(),
 		}}, nil
 	case *extprocv3.ProcessingRequest_RequestBody:
 		complete, refused, ok := x.receive(ctx, &x.request, r.RequestBody.GetBody(), r.RequestBody.GetEndOfStream())
@@ -373,8 +378,27 @@ func (x *exchange) requestHeaders(h *extprocv3.HttpHeaders) int64 {
 	}
 	if x.protocol == "" {
 		x.request.skip, x.response.skip = true, true
+		return contentLength(headers)
+	}
+	x.requestEncoding = strings.ToLower(strings.TrimSpace(headers["content-encoding"]))
+	if accept, changed := acceptable(headers["accept-encoding"]); changed {
+		x.accept = accept
 	}
 	return contentLength(headers)
+}
+
+// requestHeadersResponse answers a request's headers: unchanged, or with Accept-Encoding narrowed
+// to the codings the adapter reads (acceptable).
+func (x *exchange) requestHeadersResponse() *extprocv3.HeadersResponse {
+	if x.accept == "" {
+		return &extprocv3.HeadersResponse{}
+	}
+	return &extprocv3.HeadersResponse{Response: &extprocv3.CommonResponse{
+		HeaderMutation: &extprocv3.HeaderMutation{SetHeaders: []*corev3.HeaderValueOption{{
+			Header:       &corev3.HeaderValue{Key: "accept-encoding", RawValue: []byte(x.accept)},
+			AppendAction: corev3.HeaderValueOption_OVERWRITE_IF_EXISTS_OR_ADD,
+		}}},
+	}}
 }
 
 // responseHeaders reads the reply's status and encoding and returns its declared body length, -1
@@ -432,24 +456,36 @@ func (x *exchange) finish(ctx context.Context, phase gateway.Phase, b *body) (v 
 		return v, false
 	}
 	data := b.buf
+	encoding := x.requestEncoding
+	if phase == gateway.PhaseResponse {
+		encoding = x.encoding
+	}
+	decoded, ok := x.decode(data, encoding)
+	if !ok {
+		x.unrecorded(b, gateway.TooLarge, "decompressed body over max_body "+strconv.Itoa(x.a.cfg.MaxBody))
+		return v, false
+	}
+	if !sameBuffer(decoded, data) && !b.res.Reserve(ctx, x.h, int64(cap(decoded))) {
+		return x.refuse(b), true
+	}
+	data = decoded
 	var requestBody []byte
 	if phase == gateway.PhaseResponse {
-		decoded, ok := x.decode(data)
-		if !ok {
-			x.unrecorded(b, gateway.TooLarge, "decompressed body over max_body "+strconv.Itoa(x.a.cfg.MaxBody))
-			return v, false
-		}
-		if !sameBuffer(decoded, data) && !b.res.Reserve(ctx, x.h, int64(cap(decoded))) {
-			return x.refuse(b), true
-		}
-		data = decoded
 		requestBody = x.requestBody
 	} else {
 		// The model the client asked for names both phases' events; the reply names the
-		// provider's own model separately. The body goes to the reply too, which the pipeline
-		// names a session from as it named the request's. Neither is modified or reused.
+		// provider's own model separately. The request's is left to the pipeline, which decodes
+		// the body as a provider reads it (of two "model" members, the last). The reply's comes
+		// before that decode, so it is the first member: reading the last means scanning the whole
+		// body, which cost more than half of decoding it. The body goes to the reply too, which
+		// the pipeline names a session from as it named the request's. Neither is modified or
+		// reused.
 		x.model = jsonscan.FirstString(data, "model")
 		x.requestBody = data
+	}
+	model := x.model
+	if phase == gateway.PhaseRequest {
+		model = ""
 	}
 	// A request is held until its last chunk is answered, so a block still stops it; a streamed
 	// reply has already reached the client.
@@ -461,7 +497,7 @@ func (x *exchange) finish(ctx context.Context, phase gateway.Phase, b *body) (v 
 		Enforce:     enforce,
 		Time:        time.Now(),
 		Client:      x.client,
-		Model:       x.model,
+		Model:       model,
 		Protocol:    x.protocol,
 		Body:        data,
 		RequestBody: requestBody,
@@ -478,31 +514,79 @@ func sameBuffer(a, b []byte) bool {
 	return len(a) == 0 || len(b) == 0 || &a[0] == &b[0]
 }
 
-// decode undoes the reply's content encoding, so the pipeline sees the JSON or SSE text.
-func (x *exchange) decode(data []byte) ([]byte, bool) {
-	switch x.encoding {
+// decodable reports whether the adapter reads a body in content encoding enc.
+func decodable(enc string) bool {
+	switch enc {
+	case "", "identity", "gzip", "x-gzip", "deflate":
+		return true
+	}
+	return false
+}
+
+// acceptable is a client's Accept-Encoding with every coding the adapter cannot read removed, and
+// whether that changed it. A reply in such a coding was passed on unread, so a client that asked
+// for br or zstd (which its HTTP library decodes without the agent noticing) kept its replies, and
+// the tool calls in them, out of the record. The codings the client listed that the adapter reads
+// keep their order and weights; when none is left, identity.
+func acceptable(header string) (string, bool) {
+	var kept []string
+	changed := false
+	for tok := range strings.SplitSeq(header, ",") {
+		tok = strings.TrimSpace(tok)
+		if tok == "" {
+			continue
+		}
+		name, _, _ := strings.Cut(tok, ";")
+		if name = strings.ToLower(strings.TrimSpace(name)); name == "" || name == "*" || !decodable(name) {
+			changed = true
+			continue
+		}
+		kept = append(kept, tok)
+	}
+	switch {
+	case !changed:
+		return header, false
+	case len(kept) == 0:
+		return "identity", true
+	}
+	return strings.Join(kept, ", "), true
+}
+
+// decode undoes a body's content encoding, so the pipeline sees the JSON or SSE text. ok is false
+// for a body that inflates past max_body. A body that does not decompress, or in a coding the
+// adapter does not read, goes on raw: the pipeline, not the adapter, decides what an unreadable
+// body means.
+func (x *exchange) decode(data []byte, encoding string) (_ []byte, ok bool) {
+	var zr io.Reader
+	var err error
+	switch encoding {
 	case "", "identity":
 		return data, true
 	case "gzip", "x-gzip":
-		zr, err := gzip.NewReader(bytes.NewReader(data))
-		if err == nil {
-			var out []byte
-			// The cap applies to the inflated size too: a small gzip body can inflate enormously.
-			if out, err = io.ReadAll(io.LimitReader(zr, int64(x.a.cfg.MaxBody)+1)); err == nil {
-				if len(out) > x.a.cfg.MaxBody {
-					x.a.log.Warn("decompressed body exceeds max_body, not analyzed", "gateway", x.a.cfg.Name, "call", x.id, "max_body", x.a.cfg.MaxBody)
-					return nil, false
-				}
-				return out, true
-			}
+		zr, err = gzip.NewReader(bytes.NewReader(data))
+	case "deflate":
+		// HTTP's deflate is zlib-wrapped, and some servers send it raw.
+		if zr, err = zlib.NewReader(bytes.NewReader(data)); err != nil {
+			zr, err = flate.NewReader(bytes.NewReader(data)), nil
 		}
-		// The raw bytes go on so the pipeline, not the adapter, decides what an undecodable reply means.
-		x.a.log.Warn("gzip reply body does not decompress, passing it raw", "gateway", x.a.cfg.Name, "call", x.id, "err", err)
+	default:
+		if _, seen := x.a.encodings.LoadOrStore(encoding, struct{}{}); !seen {
+			x.a.log.Debug("content encoding not decoded, passing raw bytes", "gateway", x.a.cfg.Name, "encoding", encoding)
+		}
 		return data, true
 	}
-	if _, seen := x.a.encodings.LoadOrStore(x.encoding, struct{}{}); !seen {
-		x.a.log.Debug("reply content encoding not decoded, passing raw bytes", "gateway", x.a.cfg.Name, "encoding", x.encoding)
+	if err == nil {
+		var out []byte
+		// The cap applies to the inflated size too: a small body can inflate enormously.
+		if out, err = io.ReadAll(io.LimitReader(zr, int64(x.a.cfg.MaxBody)+1)); err == nil {
+			if len(out) > x.a.cfg.MaxBody {
+				x.a.log.Warn("decompressed body exceeds max_body, not analyzed", "gateway", x.a.cfg.Name, "call", x.id, "max_body", x.a.cfg.MaxBody)
+				return nil, false
+			}
+			return out, true
+		}
 	}
+	x.a.log.Warn("body does not decompress, passing it raw", "gateway", x.a.cfg.Name, "call", x.id, "encoding", encoding, "err", err)
 	return data, true
 }
 

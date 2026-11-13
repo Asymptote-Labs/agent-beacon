@@ -63,11 +63,17 @@ func (r *Request) Stateful() bool { return r.Conversation != "" || r.PreviousRes
 
 // Response is a model reply: text, reasoning and tool calls.
 type Response struct {
-	ID         string
-	Model      string
-	Parts      []Part
-	StopReason string
-	Usage      Usage
+	ID    string
+	Model string
+	Parts []Part
+	// Unread counts the events of a streamed reply that did not decode (invalid JSON, a delta for
+	// a block never started) and were skipped, and UnreadReason says why the first did not. The
+	// rest of the reply is what the other events assembled: clients act on each event as it
+	// arrives, so one bad event does not undo the tool calls the others carried.
+	Unread       int
+	UnreadReason string
+	StopReason   string
+	Usage        Usage
 }
 
 // Usage is token accounting as the provider reported it.

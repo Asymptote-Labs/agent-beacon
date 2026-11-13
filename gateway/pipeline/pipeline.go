@@ -262,6 +262,10 @@ func (p *Pipeline) run(ctx context.Context, c *gateway.Call) gateway.Verdict {
 	t := &Turn{Call: c, SessionID: session, PreviousResponse: previous, Harness: harness.Identify(c.Client.UserAgent), Store: p.cfg.Store, wantsResent: p.resent}
 	if decodeErr != nil {
 		p.unrecorded(c, session, gateway.Unreadable, decodeErr.Error())
+	} else if r := c.Response; c.Phase == gateway.PhaseResponse && r.Unread > 0 {
+		// The reply is analyzed and recorded from the events that decoded; the ones that did
+		// not are recorded as having gone through unread.
+		p.unrecorded(c, session, gateway.Unreadable, fmt.Sprintf("%d stream events did not decode, the rest is recorded; first: %s", r.Unread, r.UnreadReason))
 	}
 
 	var findings, standing []Finding

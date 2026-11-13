@@ -635,6 +635,7 @@ type chatStream struct {
 	calls                    map[int]*chatStreamCall
 	legacy                   *chatStreamCall
 	ops                      []chatOp // the fast path's reading of the current chunk
+	unread                   unreadEvents
 }
 
 // chatStreamCall is a tool call being assembled from its fragments.
@@ -1053,7 +1054,8 @@ func decodeChatStream(body []byte) (*llm.Response, error) {
 		}
 		var chunk chatResponse
 		if err := unmarshal(s.data, &chunk); err != nil {
-			return nil, fmt.Errorf("chunk: %w", err)
+			st.unread.skip(fmt.Errorf("chunk: %w", err))
+			continue
 		}
 		if err := st.apply(&chunk); err != nil {
 			return nil, err
@@ -1073,5 +1075,5 @@ func decodeChatStream(body []byte) (*llm.Response, error) {
 	}
 	resp := st.resp
 	resp.Parts = m.assistantParts(appendText(nil, llm.PartText, bytesString(st.text)))
-	return resp, nil
+	return st.unread.record(resp), nil
 }

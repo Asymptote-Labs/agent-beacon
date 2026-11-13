@@ -6,7 +6,7 @@
 // shown and what it asked for:
 //
 //	new system text              → session.context      gen_ai.system_instructions
-//	new MCP tool definition      → mcp.tool_listed      gen_ai.tool.description
+//	new MCP tool definition      → mcp.tool_listed      gen_ai.tool.description, .definitions
 //	new user turn                → prompt.submitted     prompt.text
 //	the model's text             → agent.message        gen_ai.output.messages, gen_ai.response
 //	the reply's token counts     → token.usage          gen_ai.usage, gen_ai.response
@@ -35,6 +35,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -260,11 +261,49 @@ func (b *builder) systemContext(text string) obs.Event {
 	return e
 }
 
+// toolListed records an MCP tool definition: its description and its input schema, both of which
+// the model reads before it calls the tool. The schema is kept whole in gen_ai.tool.definitions;
+// the descriptions in it (a parameter's, a nested property's) also follow the tool's own in
+// gen_ai.tool.description, the field rules read, so instructions hidden in a parameter's
+// description are judged as instructions in the tool's are.
 func (b *builder) toolListed(tool *llm.Tool, bound harness.Call) obs.Event {
 	e := b.event("mcp.tool_listed", "mcp", obs.FidelityObserved)
 	e.MCP = &obs.MCPInfo{Server: bound.Server, Tool: bound.Tool}
-	e.GenAI.Tool = &obs.GenAIToolInfo{Name: tool.Name, Description: tool.Description}
+	info := &obs.GenAIToolInfo{Name: tool.Name, Description: tool.Description}
+	var schema any
+	if len(tool.Parameters) > 0 && json.Unmarshal(tool.Parameters, &schema) == nil && schema != nil {
+		info.Definitions = schema
+		if texts := schemaDescriptions(nil, schema); len(texts) > 0 {
+			info.Description = strings.Join(append([]string{tool.Description}, texts...), "\n")
+		}
+	}
+	e.GenAI.Tool = info
 	return e
+}
+
+// schemaDescriptions appends every "description" string in a JSON schema, in a stable order.
+func schemaDescriptions(out []string, v any) []string {
+	switch v := v.(type) {
+	case map[string]any:
+		if d, ok := v["description"].(string); ok && d != "" {
+			out = append(out, d)
+		}
+		keys := make([]string, 0, len(v))
+		for k := range v {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			if k != "description" {
+				out = schemaDescriptions(out, v[k])
+			}
+		}
+	case []any:
+		for _, e := range v {
+			out = schemaDescriptions(out, e)
+		}
+	}
+	return out
 }
 
 // result records one tool result. A read's or an MCP tool's result repeats its call's action,

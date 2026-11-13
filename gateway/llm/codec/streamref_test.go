@@ -55,6 +55,7 @@ func refSSEEvents(body []byte) iter.Seq[refSSEEvent] {
 		)
 		dispatch := func() bool {
 			if !pending {
+				name = ""
 				return true
 			}
 			ev := refSSEEvent{name: name, data: data.String()}
@@ -78,7 +79,7 @@ func refSSEEvents(body []byte) iter.Seq[refSSEEvent] {
 			value = bytes.TrimPrefix(value, []byte(" "))
 			switch string(field) {
 			case "event":
-				name, pending = string(value), true
+				name = string(value)
 			case "data":
 				if hasData {
 					data.WriteByte('\n')
@@ -110,6 +111,7 @@ type refAnthropicStreamBlock struct {
 
 func refAnthropicStream(body []byte) (*llm.Response, error) {
 	resp := &llm.Response{}
+	var unread unreadEvents
 	blocks := map[int]*refAnthropicStreamBlock{}
 	for ev := range refSSEEvents(body) {
 		var e struct {
@@ -131,7 +133,8 @@ func refAnthropicStream(body []byte) (*llm.Response, error) {
 			Error *apiError       `json:"error"`
 		}
 		if err := unmarshal([]byte(ev.data), &e); err != nil {
-			return nil, fmt.Errorf("event %q: %w", ev.name, err)
+			unread.skip(fmt.Errorf("event %q: %w", ev.name, err))
+			continue
 		}
 		switch e.Type {
 		case "message_start":
@@ -141,7 +144,8 @@ func refAnthropicStream(body []byte) (*llm.Response, error) {
 			}
 		case "content_block_start":
 			if e.ContentBlock == nil {
-				return nil, fmt.Errorf("content_block_start %d without content_block", e.Index)
+				unread.skip(fmt.Errorf("content_block_start %d without content_block", e.Index))
+				continue
 			}
 			b := &refAnthropicStreamBlock{start: *e.ContentBlock}
 			b.text.WriteString(e.ContentBlock.Text)
@@ -150,7 +154,8 @@ func refAnthropicStream(body []byte) (*llm.Response, error) {
 		case "content_block_delta":
 			b, ok := blocks[e.Index]
 			if !ok {
-				return nil, fmt.Errorf("content_block_delta for unstarted block %d", e.Index)
+				unread.skip(fmt.Errorf("content_block_delta for unstarted block %d", e.Index))
+				continue
 			}
 			b.text.WriteString(e.Delta.Text)
 			b.text.WriteString(e.Delta.Thinking)
@@ -172,7 +177,7 @@ func refAnthropicStream(body []byte) (*llm.Response, error) {
 	for _, i := range slices.Sorted(maps.Keys(blocks)) {
 		resp.Parts = blocks[i].appendParts(resp.Parts)
 	}
-	return resp, nil
+	return unread.record(resp), nil
 }
 
 func (b *refAnthropicStreamBlock) appendParts(parts []llm.Part) []llm.Part {
@@ -193,6 +198,7 @@ func (b *refAnthropicStreamBlock) appendParts(parts []llm.Part) []llm.Part {
 
 func refChatStream(body []byte) (*llm.Response, error) {
 	resp := &llm.Response{}
+	var unread unreadEvents
 	var reasoning, text, refusal strings.Builder
 	calls := map[int]*chatToolCall{}
 	var legacy *chatFunction
@@ -202,7 +208,8 @@ func refChatStream(body []byte) (*llm.Response, error) {
 		}
 		var chunk chatResponse
 		if err := unmarshal([]byte(ev.data), &chunk); err != nil {
-			return nil, fmt.Errorf("chunk: %w", err)
+			unread.skip(fmt.Errorf("chunk: %w", err))
+			continue
 		}
 		if chunk.Error != nil {
 			return nil, chunk.Error.err()
@@ -255,7 +262,7 @@ func refChatStream(body []byte) (*llm.Response, error) {
 		m.ToolCalls = append(m.ToolCalls, *calls[i])
 	}
 	resp.Parts = m.assistantParts(appendText(nil, llm.PartText, text.String()))
-	return resp, nil
+	return unread.record(resp), nil
 }
 
 func refMergeCall(c *chatToolCall, f chatToolCall) {
@@ -279,6 +286,7 @@ func refMergeCall(c *chatToolCall, f chatToolCall) {
 
 func refResponsesStream(body []byte) (*llm.Response, error) {
 	var created, final *responsesResponse
+	var unread unreadEvents
 	items := map[int]responsesItem{}
 	for ev := range refSSEEvents(body) {
 		var e struct {
@@ -291,7 +299,8 @@ func refResponsesStream(body []byte) (*llm.Response, error) {
 			Error       *apiError          `json:"error"`
 		}
 		if err := unmarshal([]byte(ev.data), &e); err != nil {
-			return nil, fmt.Errorf("event %q: %w", ev.name, err)
+			unread.skip(fmt.Errorf("event %q: %w", ev.name, err))
+			continue
 		}
 		switch e.Type {
 		case "response.created", "response.in_progress":
@@ -319,11 +328,11 @@ func refResponsesStream(body []byte) (*llm.Response, error) {
 		}
 	}
 	if len(r.Output) > 0 {
-		return r.response(r.Output), nil
+		return unread.record(r.response(r.Output)), nil
 	}
 	var done []responsesItem
 	for _, i := range slices.Sorted(maps.Keys(items)) {
 		done = append(done, items[i])
 	}
-	return r.response(done), nil
+	return unread.record(r.response(done)), nil
 }

@@ -5,7 +5,10 @@
 package codec
 
 import (
+	"bytes"
 	"fmt"
+	"net/url"
+	"path"
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/gateway/llm"
@@ -43,11 +46,25 @@ func For(p llm.Protocol) (Codec, bool) {
 // routes of other resources that end the same way (notDecoded). The query is ignored. Token
 // counting, batches, model listing, embeddings, and Responses' retrieval, input items, cancel and
 // compaction endpoints do not end in an endpoint and are "".
-func Detect(path string) llm.Protocol {
-	path, _, _ = strings.Cut(path, "?")
-	path = strings.TrimSuffix(path, "/")
+//
+// The path is read as a server routes it: percent-escapes decoded, dot segments resolved and
+// repeated slashes merged. Matched raw, "/v1/messag%65s" or "/v1/messages/." were no model call,
+// so neither phase was recorded, while an upstream that normalizes its paths served them as one.
+func Detect(rawPath string) llm.Protocol {
+	p, _, _ := strings.Cut(rawPath, "?")
+	if unescaped, err := url.PathUnescape(p); err == nil {
+		p = unescaped
+	}
+	if p != "" {
+		if p[0] != '/' {
+			p = "/" + p
+		}
+		// A path that is already clean comes back as it is, without a copy.
+		p = path.Clean(p)
+	}
+	p = strings.TrimSuffix(p, "/")
 	for _, e := range endpoints {
-		if parent, ok := strings.CutSuffix(path, e.suffix); ok && !notDecoded(parent) {
+		if parent, ok := strings.CutSuffix(p, e.suffix); ok && !notDecoded(parent) {
 			return e.protocol
 		}
 	}
@@ -85,6 +102,7 @@ func DecodeRequest(p llm.Protocol, body []byte) (*llm.Request, error) {
 	if !ok {
 		return nil, fmt.Errorf("codec: unknown protocol %q", p)
 	}
+	body, _ = trimBOM(body)
 	return c.DecodeRequest(body)
 }
 
@@ -94,5 +112,14 @@ func DecodeResponse(p llm.Protocol, body []byte) (*llm.Response, error) {
 	if !ok {
 		return nil, fmt.Errorf("codec: unknown protocol %q", p)
 	}
+	body, _ = trimBOM(body)
 	return c.DecodeResponse(body)
+}
+
+// trimBOM drops a leading UTF-8 byte order mark. Servers and SDKs that read a body as UTF-8 text
+// drop it too, so a body led by one was a model call to them and, refused by the JSON decoder
+// here, a body that did not decode.
+func trimBOM(body []byte) ([]byte, bool) {
+	rest, ok := bytes.CutPrefix(body, []byte("\xef\xbb\xbf"))
+	return rest, ok
 }

@@ -65,9 +65,14 @@ func TestSSEEvents(t *testing.T) {
 			want: []sseEvent{{"", ""}},
 		},
 		{
-			name: "three data lines, mixed endings, an event without data",
-			body: "data: a\ndata:\ndata: c\n\ndata: d\ndata: e\r\n\r\nevent: x\n\n",
-			want: []sseEvent{{"", "a\n\nc"}, {"", "d\ne"}, {"x", ""}},
+			name: "three data lines, mixed endings, an event without data not dispatched",
+			body: "data: a\ndata:\ndata: c\n\ndata: d\ndata: e\r\n\r\nevent: x\n\nevent: y\n",
+			want: []sseEvent{{"", "a\n\nc"}, {"", "d\ne"}},
+		},
+		{
+			name: "a name without data does not carry over",
+			body: "event: x\n\ndata: z\n\n",
+			want: []sseEvent{{"", "z"}},
 		},
 	}
 	for _, tt := range tests {
@@ -96,6 +101,8 @@ func TestIsSSE(t *testing.T) {
 		{"data: {}\n\n", true},
 		{"\r\n  data: {}\n\n", true},
 		{": comment\n\ndata: {}\n\n", true},
+		{"retry: 1000\nevent: message_start\ndata: {}\n\n", true},
+		{"id: 1\ndata: {}\n\n", true},
 		{`{"id":"msg_1"}`, false},
 		{"  \n{\"data\": 1}", false},
 		{"", false},

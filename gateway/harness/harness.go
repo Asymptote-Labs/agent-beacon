@@ -94,10 +94,10 @@ func Bind(name, arguments string) Call {
 		c.Server, c.Tool, _ = strings.Cut(strings.TrimPrefix(name, "mcp__"), "__")
 	case name == "Bash" || name == "bash" || name == "shell" || name == "local_shell" || name == "exec_command":
 		c.Kind = Shell
-		c.Command = command(parseArgs(arguments))
+		c.Command = command(name, parseArgs(arguments))
 	case name == "Read" || name == "read" || name == "view_image":
-		target := firstString(parseArgs(arguments), "file_path", "filePath", "path")
-		if isURL(target) {
+		target := readTarget(name, parseArgs(arguments))
+		if first, _, _ := strings.Cut(target, "\n"); isURL(first) {
 			// omp's read takes a URL as well as a path and returns the page.
 			c.Kind, c.URL = Fetch, target
 		} else {
@@ -122,19 +122,66 @@ func parseArgs(arguments string) map[string]any {
 	return args
 }
 
-// command reads a shell call's command: a string, or Codex's argv list.
-func command(args map[string]any) string {
-	if s := firstString(args, "command", "cmd"); s != "" {
-		return s
+// command reads a shell call's command: a string, or Codex's argv list, from the key the named
+// tool runs (exec_command's cmd, every other's command) and then the other. Bound in one fixed
+// order for every tool, a call could carry the command it ran under one key and a decoy under the
+// other, and only the decoy was recorded. A command under both keys that differs is recorded as
+// both, one per line, so a rule sees the one that ran whichever it was.
+func command(name string, args map[string]any) string {
+	first, second := argText(args["command"]), argText(args["cmd"])
+	if name == "exec_command" {
+		first, second = second, first
 	}
-	argv, _ := args["command"].([]any)
-	parts := make([]string, 0, len(argv))
-	for _, a := range argv {
-		if s, ok := a.(string); ok {
-			parts = append(parts, s)
+	return addLine(first, second)
+}
+
+// argText is a command argument as text: a string, or an argv list joined by spaces.
+func argText(v any) string {
+	switch v := v.(type) {
+	case string:
+		return v
+	case []any:
+		parts := make([]string, 0, len(v))
+		for _, a := range v {
+			if s, ok := a.(string); ok {
+				parts = append(parts, s)
+			}
+		}
+		return strings.Join(parts, " ")
+	}
+	return ""
+}
+
+// readTarget reads a read call's path from the key the named tool takes it under, then the others:
+// Claude Code's Read file_path, OpenCode's read filePath and omp's read path. Paths under several
+// keys that differ are all kept, one per line, as command keeps differing commands.
+func readTarget(name string, args map[string]any) string {
+	k1, k2, k3 := "path", "file_path", "filePath"
+	switch name {
+	case "Read":
+		k1, k2, k3 = "file_path", "filePath", "path"
+	case "read":
+		k1, k2, k3 = "filePath", "path", "file_path"
+	}
+	str := func(k string) string { s, _ := args[k].(string); return s }
+	return addLine(addLine(str(k1), str(k2)), str(k3))
+}
+
+// addLine appends v to lines as a line of its own, unless it is empty or already one of them. Only
+// a call that names different values under two keys pays for the join.
+func addLine(lines, v string) string {
+	if v == "" {
+		return lines
+	}
+	if lines == "" {
+		return v
+	}
+	for line := range strings.SplitSeq(lines, "\n") {
+		if line == v {
+			return lines
 		}
 	}
-	return strings.Join(parts, " ")
+	return lines + "\n" + v
 }
 
 func firstString(args map[string]any, keys ...string) string {

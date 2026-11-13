@@ -59,6 +59,11 @@ func skimRequest(p llm.Protocol, body []byte, split [][]byte) (*llm.Request, err
 	}
 	rc := c.(requestCodec)
 	seeds := memoSeeds[p]
+	if trimmed, ok := trimBOM(body); ok {
+		// The split elements were found in the body as it came; a rare body led by a byte order
+		// mark is skimmed without them rather than trust offsets it no longer starts at.
+		body, split = trimmed, nil
+	}
 	// Content this process decoded before (history, tools, system prompt) is cut out of the
 	// body and taken from the cache (see planSkim). Anything that goes wrong on that path, an
 	// invalid body included, is decided by the plain skim of the body itself, which also

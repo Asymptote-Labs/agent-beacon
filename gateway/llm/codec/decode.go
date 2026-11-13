@@ -151,6 +151,16 @@ func readString(dec *jsontext.Decoder) (string, error) {
 	return "", fmt.Errorf("want a JSON string, got %v", v.Kind())
 }
 
+// readText reads a member that is text when it is a string, and skips it otherwise: a member the
+// codec reads only for its text (a document's title or context) must not fail a whole request over
+// a shape the codec does not expect.
+func readText(dec *jsontext.Decoder) (string, error) {
+	if dec.PeekKind() != '"' {
+		return "", dec.SkipValue()
+	}
+	return readString(dec)
+}
+
 // unquote decodes a validated JSON string with one allocation; jsontext.Token.String takes two
 // for a string with escapes, and message text is most of a body. The buffer is never written
 // again, so it can back the string. AppendUnquote fails only on invalid UTF-8, which it

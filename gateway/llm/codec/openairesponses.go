@@ -460,9 +460,9 @@ func (sk *skimmer) responsesContent(s *rawScan, ps *partSum) (set, ok bool) {
 // responsesPartLen measures a responsesPart and what append appends.
 func responsesPartLen(s *rawScan, ps *partSum) bool {
 	var (
-		typ                 []byte
-		textLen, refusalLen int
-		audio, audioSeen    bool
+		typ                                       []byte
+		textLen, refusalLen, stdoutLen, stderrLen int
+		audio, audioSeen                          bool
 	)
 	if !s.object(func(name []byte) bool {
 		var n int
@@ -473,6 +473,10 @@ func responsesPartLen(s *rawScan, ps *partSum) bool {
 			return s.strLen(&textLen)
 		case "refusal":
 			return s.strLen(&refusalLen)
+		case "stdout":
+			return s.strLen(&stdoutLen)
+		case "stderr":
+			return s.strLen(&stderrLen)
 		case "image_url", "file_id", "file_data", "file_url":
 			return s.strLen(&n)
 		case "input_audio":
@@ -506,6 +510,8 @@ func responsesPartLen(s *rawScan, ps *partSum) bool {
 		ps.addReasoning(textLen)
 	default:
 		ps.addText(textLen)
+		ps.addText(stdoutLen)
+		ps.addText(stderrLen)
 	}
 	return true
 }
@@ -575,6 +581,9 @@ type responsesPart struct {
 		Data   string `json:"data"`
 		Format string `json:"format"`
 	} `json:"input_audio"`
+	// Stdout and Stderr are a shell call's output (shell_call_output), which the model reads.
+	Stdout string `json:"stdout"`
+	Stderr string `json:"stderr"`
 }
 
 func (p responsesPart) append(parts []llm.Part) []llm.Part {
@@ -601,7 +610,7 @@ func (p responsesPart) append(parts []llm.Part) []llm.Part {
 	case "reasoning_text":
 		return appendText(parts, llm.PartReasoning, p.Text)
 	}
-	return appendText(parts, llm.PartText, p.Text)
+	return appendText(appendText(appendText(parts, llm.PartText, p.Text), llm.PartText, p.Stdout), llm.PartText, p.Stderr)
 }
 
 type responsesResponse struct {
@@ -671,6 +680,7 @@ func decodeResponsesResponse(body []byte) (*llm.Response, error) {
 // with an empty output.
 func decodeResponsesStream(body []byte) (*llm.Response, error) {
 	var created, final *responsesResponse
+	var unread unreadEvents
 	items := map[int]responsesItem{}
 	for s := newSSEScanner(body); s.next(); {
 		if inertResponsesEvent(s.data) {
@@ -686,7 +696,8 @@ func decodeResponsesStream(body []byte) (*llm.Response, error) {
 			Error       *apiError          `json:"error"`
 		}
 		if err := unmarshal(s.data, &e); err != nil {
-			return nil, fmt.Errorf("event %q: %w", s.name, err)
+			unread.skip(fmt.Errorf("event %q: %w", s.name, err))
+			continue
 		}
 		switch e.Type {
 		case "response.created", "response.in_progress":
@@ -715,13 +726,13 @@ func decodeResponsesStream(body []byte) (*llm.Response, error) {
 		}
 	}
 	if len(r.Output) > 0 {
-		return r.response(r.Output), nil
+		return unread.record(r.response(r.Output)), nil
 	}
 	var done []responsesItem
 	for _, i := range slices.Sorted(maps.Keys(items)) {
 		done = append(done, items[i])
 	}
-	return r.response(done), nil
+	return unread.record(r.response(done)), nil
 }
 
 // inertResponsesEvent is the fast path: it reports that an event is one the decoder reads and

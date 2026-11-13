@@ -28,7 +28,7 @@ passes through untouched.
 
 | | |
 |---|---|
-| Protocols | Anthropic Messages, OpenAI Chat Completions and OpenAI Responses, JSON and server-sent events. Gzip replies are decompressed. |
+| Protocols | Anthropic Messages, OpenAI Chat Completions and OpenAI Responses, JSON and server-sent events. Gzip and deflate bodies are decompressed, requests and replies alike, and a model call's `Accept-Encoding` is narrowed to them. |
 | Streaming | Yes. With the reply body `STREAMED`, chunks reach the client as they arrive and `beacon-gateway` records the reply when it ends. |
 | Token usage | Yes, from the provider's reply (`token.usage`). |
 | Sessions | A session header the client sends (`x-claude-code-session-id`, `session_id`, `x-session-id`, `conversation_id`), else a digest of the conversation's root when an identity is known, else one session per call. Claude Code sends `x-claude-code-session-id`. |
@@ -92,6 +92,15 @@ http_filters:
   conversation.
 - **Reply `STREAMED`.** Each chunk is forwarded as soon as `beacon-gateway` acknowledges it, which
   it does at once, so streaming keeps its token-by-token latency.
+- **Encodings.** `beacon-gateway` reads bodies in `gzip`, `deflate` or no encoding, in either
+  direction. On a model call it narrows the request's `Accept-Encoding` to those codings (keeping
+  the client's own order and weights; `identity` when none is left), so a reply the client asked
+  for in `br` or `zstd` comes back in one it can read. Leave Envoy free to mutate request headers
+  from `ext_proc` (no `mutation_rules` that forbid it). A reply in a coding it cannot read is
+  recorded as having gone through unrecorded.
+- **Paths.** Set `normalize_path: true` and `merge_slashes: true` on the connection manager, as the
+  example does, so Envoy routes the path the provider reads. `beacon-gateway` normalizes the paths
+  it is handed the same way before deciding what is a model call.
 - **The `beacon_gateway` cluster needs HTTP/2** (`http2_protocol_options`), as every gRPC
   cluster does.
 - **Route timeout.** Long generations outlast Envoy's 15 s default; the example sets `600s`.

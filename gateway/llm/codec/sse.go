@@ -2,22 +2,49 @@ package codec
 
 import (
 	"bytes"
+
+	"github.com/asymptote-labs/agent-beacon/gateway/llm"
 )
 
-// isSSE tells a complete event stream from a JSON body by its first bytes. Streaming and
-// non-streaming replies share a status and often a content type once a gateway has buffered them,
-// so the body is the reliable signal.
+// unreadEvents counts the events of a stream that did not decode. Clients act on each event as it
+// arrives (Codex runs a function call when its item is done, before the stream ends), so one that
+// does not decode is skipped rather than undo the reply: failing the whole decode took the tool
+// calls the other events carried out of the record.
+type unreadEvents struct {
+	n     int
+	first string
+}
+
+func (u *unreadEvents) skip(err error) {
+	if u.n == 0 {
+		u.first = err.Error()
+	}
+	u.n++
+}
+
+func (u *unreadEvents) record(r *llm.Response) *llm.Response {
+	r.Unread, r.UnreadReason = u.n, u.first
+	return r
+}
+
+// isSSE tells a complete event stream from a JSON body by its first bytes: a comment or any of the
+// standard's fields, since a stream may open with its id or retry before its first event. Streaming
+// and non-streaming replies share a status and often a content type once a gateway has buffered
+// them, so the body is the reliable signal.
 func isSSE(body []byte) bool {
 	b := bytes.TrimLeft(body, " \t\r\n")
 	return bytes.HasPrefix(b, []byte("event:")) ||
 		bytes.HasPrefix(b, []byte("data:")) ||
+		bytes.HasPrefix(b, []byte("id:")) ||
+		bytes.HasPrefix(b, []byte("retry:")) ||
 		bytes.HasPrefix(b, []byte(":"))
 }
 
 // sseScanner splits a complete stream into events: an event's name (empty when the stream names
 // none, as OpenAI Chat's does) and its data lines joined with \n. It accepts CRLF, LF and CR line
-// endings, ignores comments and fields other than event and data, and dispatches a final event
-// that lacks its terminating blank line, since a buffered body may have been cut there.
+// endings, ignores comments and fields other than event and data, dispatches no event without
+// data, and dispatches a final event that lacks its terminating blank line, since a buffered body
+// may have been cut there.
 //
 // It allocates nothing per event: name and data alias the body, except the data of an event with
 // several data lines, which is joined in a buffer the scanner reuses. Both are valid until the
@@ -81,6 +108,9 @@ func (s *sseScanner) next() bool {
 			if pending {
 				return true
 			}
+			// An event without data is not dispatched (as in the SSE standard), and its name
+			// does not carry over to the next.
+			s.name = nil
 			continue
 		}
 		if line[0] == ':' {
@@ -89,7 +119,7 @@ func (s *sseScanner) next() bool {
 		field, value := sseField(line)
 		switch field {
 		case sseEventField:
-			s.name, pending = value, true
+			s.name = value
 		case sseDataField:
 			switch {
 			case !hasData:

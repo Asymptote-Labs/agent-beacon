@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"time"
 
@@ -78,6 +79,29 @@ func TestUnrecordedWhenUndecodable(t *testing.T) {
 	}
 	if st := p.Stats(); st.Unrecorded[string(gateway.Unreadable)] != 1 || st.Failed != 1 {
 		t.Errorf("stats %+v, want one unreadable, one failed", st)
+	}
+}
+
+// A stream with an event that does not decode is analyzed from the events that did, and the one
+// that did not is recorded as unreadable.
+func TestPartlyUnreadableStream(t *testing.T) {
+	// The reply is analyzed, so the reporter's analysis must not block.
+	release := make(chan struct{})
+	close(release)
+	r, s := &recorder{}, &memSink{}
+	p := New(Config{Analyzers: []Analyzer{r, &gapReporter{blocker{entered: make(chan struct{}, 1), release: release}}}, Routes: []Route{{Name: "s", Sink: s}}})
+	body := "data: {\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"t\",\"function\":{\"name\":\"Bash\",\"arguments\":\"{}\"}}]}}]}\n\n" +
+		"data: {\"id\":\n\ndata: [DONE]\n\n"
+	p.Handle(context.Background(), &gateway.Call{Gateway: "test", ID: "c1", Phase: gateway.PhaseResponse, Protocol: llm.OpenAIChat, Body: []byte(body)})
+	p.Close()
+	if len(r.turns) != 1 || len(llm.ToolCalls(r.turns[0].New.Output.Parts)) != 1 {
+		t.Fatalf("analyzed %d turns, want the reply with its tool call", len(r.turns))
+	}
+	if got := gaps(s); len(got) != 1 || got[0].Why != gateway.Unreadable || !strings.Contains(got[0].Detail, "1 stream events") {
+		t.Errorf("reported %+v, want the unread event", got)
+	}
+	if st := p.Stats(); st.Failed != 0 {
+		t.Errorf("stats %+v, want no failed call", st)
 	}
 }
 

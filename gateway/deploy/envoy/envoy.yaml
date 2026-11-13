@@ -36,6 +36,10 @@ static_resources:
                 stat_prefix: models
                 # Appends the client's address to x-forwarded-for, which beacon-gateway records.
                 use_remote_address: true
+                # Route, and hand beacon-gateway, the path as the provider reads it: escapes
+                # decoded, dot segments resolved, repeated slashes merged.
+                normalize_path: true
+                merge_slashes: true
                 route_config:
                   name: models
                   virtual_hosts:

@@ -496,6 +496,7 @@ func TestBlockRenderedThroughPipeline(t *testing.T) {
 }
 
 // The reply's call names the model the request asked for, so both phases' events name one model.
+// The request's call leaves it to the pipeline's decode, which reads a body as a provider does.
 func TestModelSpansPhases(t *testing.T) {
 	rec := &recorder{}
 	exchangeWith(t, Config{}, rec, []*extprocv3.ProcessingRequest{
@@ -504,7 +505,7 @@ func TestModelSpansPhases(t *testing.T) {
 		respHeaders(":status", "200"),
 		respBody(`{"id":"m","model":"claude-x-20260101","content":[]}`, true),
 	})
-	if len(rec.calls) != 2 || rec.calls[0].Model != "claude-x" || rec.calls[1].Model != "claude-x" {
+	if len(rec.calls) != 2 || rec.calls[0].Model != "" || rec.calls[1].Model != "claude-x" {
 		t.Errorf("calls %+v", rec.calls)
 	}
 }

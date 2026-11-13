@@ -90,7 +90,7 @@ header.
 | What the call carries | Event |
 |---|---|
 | New system text | `session.context` (`gen_ai.system_instructions`) |
-| New MCP tool definition | `mcp.tool_listed` |
+| New MCP tool definition | `mcp.tool_listed` (`gen_ai.tool.description` with the input schema's descriptions after the tool's, `gen_ai.tool.definitions`) |
 | New user text | `prompt.submitted` |
 | The model's text | `agent.message` (`gen_ai.output.messages`, `gen_ai.response`) |
 | The reply's token counts | `token.usage` (`gen_ai.usage`, `gen_ai.response`) |
