@@ -14,6 +14,10 @@ const (
 	ActionCommitLinked = "session.commit_linked"
 	// ActionGitHookBudgetExceeded records that one of Beacon's git hooks ran out of its time budget.
 	ActionGitHookBudgetExceeded = "git.hook_budget_exceeded"
+	// ActionGatewayCallUnrecorded records that beacon-gateway let a model call through without
+	// analyzing or recording its content: refused under load, too large, or unreadable. Its
+	// error.type names which.
+	ActionGatewayCallUnrecorded = "gateway.call_unrecorded"
 )
 
 // IsBeaconOnlyAction reports whether action is one only Beacon itself writes. Telemetry that
@@ -22,7 +26,7 @@ const (
 // bookkeeping about it with the same test.
 func IsBeaconOnlyAction(action string) bool {
 	switch strings.ToLower(strings.TrimSpace(action)) {
-	case ActionSessionShared, ActionShareRequested, ActionCommitLinked, ActionGitHookBudgetExceeded:
+	case ActionSessionShared, ActionShareRequested, ActionCommitLinked, ActionGitHookBudgetExceeded, ActionGatewayCallUnrecorded:
 		return true
 	}
 	return false

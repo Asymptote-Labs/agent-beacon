@@ -31,6 +31,8 @@ func (f *fakeHandler) Handle(_ context.Context, c *gateway.Call) gateway.Verdict
 	return f.verdict
 }
 
+func (f *fakeHandler) Unrecorded(*gateway.Call, gateway.Unrecorded, string) {}
+
 const (
 	chatRequest  = `{"model":"gpt-4o","messages":[{"role":"user","content":"list files"}],"stream":false}`
 	chatResponse = `{"id":"chatcmpl-1","object":"chat.completion","model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"Bash","arguments":"{\"command\":\"ls\"}"}}]},"finish_reason":"tool_calls"}]}`

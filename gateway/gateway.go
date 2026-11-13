@@ -158,10 +158,32 @@ type Verdict struct {
 // to (Body, Client.Headers, Request, Response) and never modifies or reuses them afterwards; it
 // reuses the Body's buffer only once the Handler calls Release, which it does exactly once for
 // every Call handed to Handle.
+//
+// A call that goes through without reaching Handle (refused at admission, larger than the
+// adapter's limit, unreadable) is reported to Unrecorded, with what the adapter knows of it at
+// that point: at least Gateway and Time, and Phase, ID, Client and Model once known. Nothing it
+// carries is content, and the Handler reads no Body; the call is not recorded, but that it went
+// through unrecorded is.
 type Handler interface {
 	Admit(ctx context.Context, size int64) (release func(), refused Verdict, ok bool)
 	Handle(ctx context.Context, c *Call) Verdict
+	Unrecorded(c *Call, why Unrecorded, detail string)
 }
+
+// Unrecorded is why a call went through without its content being analyzed or recorded.
+type Unrecorded string
+
+// Reasons a call goes unrecorded. They are written as the event's error.type, which survives
+// metadata-only retention, so they are a stable, closed set.
+const (
+	// Overloaded: refused because the bodies being read or the calls being analyzed filled the
+	// pipeline's capacity.
+	Overloaded Unrecorded = "overloaded"
+	// TooLarge: the body, or its decompressed form, exceeded the adapter's limit.
+	TooLarge Unrecorded = "too_large"
+	// Unreadable: the body could not be read or decoded.
+	Unreadable Unrecorded = "unreadable"
+)
 
 // Adapter connects one gateway to a Handler. Serve runs until ctx is cancelled or the adapter's
 // listener fails, and returns nil on cancellation.

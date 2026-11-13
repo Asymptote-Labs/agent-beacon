@@ -112,6 +112,27 @@ func (a *Analyzer) Analyze(_ context.Context, t *pipeline.Turn) (pipeline.Report
 	return rep, nil
 }
 
+// ReportUnrecorded implements pipeline.UnrecordedReporter: a gateway.call_unrecorded event,
+// Beacon's own, naming the call (gateway and call id in raw), its session, caller and model, and
+// why its content went unrecorded, in error.type, which metadata-only retention keeps. It carries
+// no content: the call's body was never read for it.
+func (a *Analyzer) ReportUnrecorded(u *pipeline.UnrecordedCall) []pipeline.Record {
+	b := builder{a: a, t: &pipeline.Turn{Call: u.Call, SessionID: u.SessionID, Harness: u.Harness}}
+	e := b.event(obs.ActionGatewayCallUnrecorded, "system", obs.FidelityObserved)
+	e.Event.Kind = "beacon_system"
+	e.Severity = obs.SeverityLow
+	e.Error = &obs.ErrorInfo{Type: string(u.Why)}
+	what := "call"
+	if p := u.Call.Phase; p == gateway.PhaseRequest || p == gateway.PhaseResponse {
+		what = p.String()
+	}
+	e.Message = what + " went through " + u.Call.Gateway + " unrecorded: " + string(u.Why)
+	if u.Detail != "" {
+		e.Message += " (" + u.Detail + ")"
+	}
+	return []pipeline.Record{{Kind: pipeline.KindEvent, Value: b.finish(e, true)}}
+}
+
 // builder builds one call's events.
 type builder struct {
 	a      *Analyzer

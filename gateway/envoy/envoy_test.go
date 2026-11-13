@@ -31,6 +31,19 @@ type recorder struct {
 	mu      sync.Mutex
 	calls   []gateway.Call
 	verdict func(*gateway.Call) gateway.Verdict
+	// unrecorded are the calls reported as gone through unrecorded, with why.
+	unrecorded []unrecordedCall
+}
+
+type unrecordedCall struct {
+	call gateway.Call
+	why  gateway.Unrecorded
+}
+
+func (r *recorder) Unrecorded(c *gateway.Call, why gateway.Unrecorded, _ string) {
+	r.mu.Lock()
+	r.unrecorded = append(r.unrecorded, unrecordedCall{*c, why})
+	r.mu.Unlock()
 }
 
 func (r *recorder) Admit(context.Context, int64) (func(), gateway.Verdict, bool) {

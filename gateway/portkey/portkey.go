@@ -144,8 +144,12 @@ func (a *adapter) handler(h gateway.Handler) http.Handler {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
+		// What a webhook says about its call is in its payload: one that goes unrecorded before the
+		// payload is read names only the gateway.
+		unread := &gateway.Call{Gateway: a.cfg.Name, Time: time.Now()}
 		release, refused, admitted := h.Admit(r.Context(), gateway.BodySize(r, maxBody))
 		if !admitted {
+			h.Unrecorded(unread, gateway.Overloaded, "body budget")
 			gateway.DiscardBody(r, maxBody)
 			writeVerdict(w, refused)
 			return
@@ -153,6 +157,7 @@ func (a *adapter) handler(h gateway.Handler) http.Handler {
 		defer release()
 		body, free, err := gateway.ReadBody(r, maxBody)
 		if err != nil {
+			h.Unrecorded(unread, gateway.Unreadable, "read body: "+err.Error())
 			http.Error(w, "read body: "+err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -167,6 +172,7 @@ func (a *adapter) handler(h gateway.Handler) http.Handler {
 		}()
 		var env envelope
 		if err := decodeEnvelope(body, &env); err != nil {
+			h.Unrecorded(unread, gateway.Unreadable, "decode payload: "+err.Error())
 			http.Error(w, "bad webhook payload: "+err.Error(), http.StatusBadRequest)
 			return
 		}

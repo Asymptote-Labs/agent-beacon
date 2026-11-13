@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/asymptote-labs/agent-beacon/gateway"
 	"github.com/asymptote-labs/agent-beacon/gateway/internal/jsonscan"
@@ -97,8 +98,12 @@ type response struct {
 }
 
 func (a *adapter) guardrail(w http.ResponseWriter, r *http.Request, h gateway.Handler) {
+	// What a callout says about its call is in its payload: one that goes unrecorded before the
+	// payload is read names only the gateway (the request's own headers are LiteLLM's).
+	unread := &gateway.Call{Gateway: a.cfg.Name, Time: time.Now()}
 	release, refused, ok := h.Admit(r.Context(), gateway.BodySize(r, maxBody))
 	if !ok {
+		h.Unrecorded(unread, gateway.Overloaded, "body budget")
 		gateway.DiscardBody(r, maxBody)
 		writeVerdict(w, refused)
 		return
@@ -106,6 +111,7 @@ func (a *adapter) guardrail(w http.ResponseWriter, r *http.Request, h gateway.Ha
 	defer release()
 	body, free, err := gateway.ReadBody(r, maxBody)
 	if err != nil {
+		h.Unrecorded(unread, gateway.Unreadable, "read body: "+err.Error())
 		http.Error(w, "read body: "+err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -119,11 +125,16 @@ func (a *adapter) guardrail(w http.ResponseWriter, r *http.Request, h gateway.Ha
 	}()
 	var req request
 	if err := decodeRequest(body, &req); err != nil {
+		h.Unrecorded(unread, gateway.Unreadable, "decode body: "+err.Error())
 		http.Error(w, "decode body: "+err.Error(), http.StatusBadRequest)
 		return
 	}
 	c, err := a.call(req, body)
 	if err != nil {
+		if c == nil {
+			c = unread
+		}
+		h.Unrecorded(c, gateway.Unreadable, err.Error())
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}

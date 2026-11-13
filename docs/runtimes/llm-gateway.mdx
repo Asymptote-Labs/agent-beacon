@@ -60,10 +60,12 @@ These apply whichever gateway you attach to.
 
 - **Fail open.** Every shipped configuration lets model calls through unrecorded when
   `beacon-gateway` is down or slow. Keep it that way: the open build observes only and never
-  blocks a call.
+  blocks a call. A call the running gateway lets through without recording its content is
+  recorded as having gone through unrecorded (see below); a gateway that is down records nothing.
 - **Health and counters.** `/healthz` and `/stats` are served on the admin listener
   (`admin: 127.0.0.1:4029`). `/stats` counts calls, calls let through unanalyzed when admission
-  was full, analysis failures and records dropped per output.
+  was full, analysis failures, records dropped per output, and calls that went through
+  unrecorded, by reason (`unrecorded`).
 - **Replicas.** The open build's `store` is in memory and per process. Run one `beacon-gateway`
   per gateway replica (a sidecar), and expect a session whose calls land on several replicas to
   record its system text and tool definitions once per replica.
@@ -101,6 +103,29 @@ These apply whichever gateway you attach to.
 Tool calls are recorded when the model makes them, before the agent acts on them. Replies carry
 `gen_ai.response.id`, the provider's message id, which is the same id the endpoint's session
 readers record, so a gateway's and an endpoint's record of one model call can be matched.
+
+### Calls that go through unrecorded
+
+A call the gateway lets through without analyzing its content writes one
+`gateway.call_unrecorded` event (`event.kind: beacon_system`, severity `low`) instead of
+nothing. `error.type` says why, and survives Metadata-only retention:
+
+| `error.type` | The call was |
+|--------------|--------------|
+| `overloaded` | refused because the bodies being read or the calls being analyzed filled `beacon-gateway`'s capacity |
+| `too_large` | larger than the adapter's limit (`max_body`), before or after decompression |
+| `unreadable` | not readable or decodable as the protocol its path names |
+
+The event names the call's gateway and call id (`raw`), its session, caller, harness and model as
+far as they were known when it went through, and nothing of its content. Envoy knows a call's
+headers before its body, so its events carry the caller and session; a LiteLLM or Portkey callout
+refused before its payload was read names only the gateway. The bundled
+`gateway-call-unrecorded` rule fires on each one. Load and unusual clients produce them, and so
+does a client keeping calls out of the record on purpose, so a stream of them, or one in a session
+under review, is worth a look. Past 100 a second, with bursts of 1,000, the rest are counted
+(`unrecorded_unwritten` in `/stats`) rather than written. A body that declares no protocol the
+gateway reads, such as a `GET` or a path that is not a model endpoint, is not a model call and is
+not reported.
 
 ## Related
 

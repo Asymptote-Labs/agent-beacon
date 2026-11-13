@@ -139,6 +139,8 @@ Changes on `main` since v1.3.61. They ship in the next release.
 
 - **Parsed commands carry their arguments as text** · `args`, new with spec `threat-rules/v2.0`, is the words after a parsed command's name as one string, one word per line. A rule could ask whether `auth` and `token` both appear in `argv`, but not whether one follows the other, so a subcommand such as `gh auth token` or `kubectl create token` was matched with a regular expression over the whole command line that had to account for `sudo`, options and quoting itself. Now it is `c.name == "gh" && c.args.matches("(?m)^auth\ntoken$")`: a line is always one whole word, so `gh issue create --title "auth token"` does not match.
 
+- **The LLM gateway records the calls it lets through unrecorded** · `beacon-gateway` fails open: a model call it refused under load, one over the adapter's size limit and one it could not decode went through to the model and left nothing in the record but a counter. Each now writes a `gateway.call_unrecorded` event naming the call's gateway and call id, its session, caller and model as far as they were known, and why (`error.type`: `overloaded`, `too_large` or `unreadable`), and none of its content. The bundled `gateway-call-unrecorded` rule fires on them, `/stats` counts them by reason, and the OTLP collector ignores the action when it arrives from outside, as it does Beacon's other own actions. See [LLM gateways](/runtimes/llm-gateway#calls-that-go-through-unrecorded).
+
 ## November 2026
 
 ### v1.3.61 · November 13, 2026

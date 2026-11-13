@@ -98,6 +98,7 @@ header.
 | A fetch or any other tool call | `tool.invoked` (`tool.path` is a fetch's URL) |
 | A read's or an MCP tool's result | `file.read` / `mcp.tool_invoked`, with `gen_ai.tool.call.result` and the call's arguments |
 | Any other result | `tool.completed` (`tool.failed` for an error), keeping the call's target |
+| A call let through without its content analyzed (refused under load, over `max_body`, undecodable) | `gateway.call_unrecorded`, with the reason in `error.type` and no content |
 
 A gateway sees a tool call before the harness acts on it, so a call is recorded as the action it
 asks for, and a rule can judge a read or a command before it happens. A read's or an MCP tool's

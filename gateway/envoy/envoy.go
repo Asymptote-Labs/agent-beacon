@@ -386,16 +386,30 @@ func (x *exchange) admit(ctx context.Context, b *body, declared int64) (gateway.
 	return x.reserve(ctx, b, n)
 }
 
-// reserve takes n more bytes of the pipeline's body budget for b; a refusal skips the body.
+// reserve takes n more bytes of the pipeline's body budget for b; a refusal skips the body, which
+// is reported as gone through unrecorded.
 func (x *exchange) reserve(ctx context.Context, b *body, n int64) (gateway.Verdict, bool) {
 	release, refused, ok := x.h.Admit(ctx, n)
 	if !ok {
 		b.skip = true
+		x.unrecorded(b, gateway.Overloaded, "body budget")
 		return refused, false
 	}
 	b.releases = append(b.releases, release)
 	b.held += n
 	return gateway.Verdict{}, true
+}
+
+// unrecorded reports b's phase of the exchange as gone through unrecorded, with what is known of
+// the call: its headers, and the model once the request was read.
+func (x *exchange) unrecorded(b *body, why gateway.Unrecorded, detail string) {
+	phase := gateway.PhaseRequest
+	if b == &x.response {
+		phase = gateway.PhaseResponse
+	}
+	x.h.Unrecorded(&gateway.Call{
+		Gateway: x.a.cfg.Name, ID: x.id, Phase: phase, Time: time.Now(), Client: x.client, Model: x.model, Protocol: x.protocol,
+	}, why, detail)
 }
 
 // finish hands a completed body to the pipeline; ok is false when the body was not analyzed. The
@@ -406,6 +420,7 @@ func (x *exchange) finish(ctx context.Context, phase gateway.Phase, b *body) (v 
 	defer b.free()
 	if b.overflow {
 		x.a.log.Warn("body exceeds max_body, not analyzed", "gateway", x.a.cfg.Name, "call", x.id, "phase", phase.String(), "max_body", x.a.cfg.MaxBody)
+		x.unrecorded(b, gateway.TooLarge, "max_body "+strconv.Itoa(x.a.cfg.MaxBody))
 		return v, false
 	}
 	if need := int64(len(b.buf)) - b.held; need > 0 {
@@ -417,6 +432,7 @@ func (x *exchange) finish(ctx context.Context, phase gateway.Phase, b *body) (v 
 	var requestBody []byte
 	if phase == gateway.PhaseResponse {
 		if data, ok = x.decode(data); !ok {
+			x.unrecorded(b, gateway.TooLarge, "decompressed body over max_body "+strconv.Itoa(x.a.cfg.MaxBody))
 			return v, false
 		}
 		requestBody = x.requestBody

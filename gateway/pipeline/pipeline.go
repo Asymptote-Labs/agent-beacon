@@ -75,6 +75,7 @@ type Pipeline struct {
 	pending   sync.WaitGroup
 	closeOnce sync.Once
 	stats     struct{ calls, blocked, failed, refused atomic.Uint64 }
+	unrec     unrecordedState
 }
 
 // New builds a pipeline, starts its output routes and its background analyzers.
@@ -155,6 +156,11 @@ type Stats struct {
 	InFlight int    `json:"in_flight"`
 	// BodyBytes is the bytes of call bodies admitted and not yet released.
 	BodyBytes int64 `json:"body_bytes"`
+	// Unrecorded counts calls that went through without their content being analyzed or
+	// recorded, by reason (gateway.Unrecorded); UnrecordedUnwritten, those of them not recorded
+	// as such either, past the rate at which they are written.
+	Unrecorded          map[string]uint64 `json:"unrecorded"`
+	UnrecordedUnwritten uint64            `json:"unrecorded_unwritten"`
 	// Analyzers holds the counters of analyzers that report their own (StatsReporter).
 	Analyzers map[string]map[string]uint64 `json:"analyzers,omitempty"`
 }
@@ -168,13 +174,15 @@ type StatsReporter interface {
 // Stats returns the pipeline's counters.
 func (p *Pipeline) Stats() Stats {
 	s := Stats{
-		Calls:     p.stats.calls.Load(),
-		Blocked:   p.stats.blocked.Load(),
-		Failed:    p.stats.failed.Load(),
-		Dropped:   p.out.stats(),
-		Refused:   p.stats.refused.Load(),
-		InFlight:  len(p.slots),
-		BodyBytes: p.bodies.inUse(),
+		Calls:               p.stats.calls.Load(),
+		Blocked:             p.stats.blocked.Load(),
+		Failed:              p.stats.failed.Load(),
+		Dropped:             p.out.stats(),
+		Refused:             p.stats.refused.Load(),
+		InFlight:            len(p.slots),
+		BodyBytes:           p.bodies.inUse(),
+		Unrecorded:          p.unrec.stats(),
+		UnrecordedUnwritten: p.unrec.unwritten.Load(),
 	}
 	for _, a := range p.cfg.Analyzers {
 		if r, ok := a.(StatsReporter); ok {
@@ -190,8 +198,10 @@ func (p *Pipeline) Stats() Stats {
 // Handle implements gateway.Handler.
 func (p *Pipeline) Handle(ctx context.Context, c *gateway.Call) gateway.Verdict {
 	if !p.analyze(ctx) {
+		v := p.overloaded("analysis slots")
+		p.Unrecorded(c, gateway.Overloaded, "analysis slots")
 		released(c)
-		return p.overloaded("analysis slots")
+		return v
 	}
 	if c.Time.IsZero() {
 		c.Time = time.Now()
@@ -242,11 +252,15 @@ func (p *Pipeline) run(ctx context.Context, c *gateway.Call) gateway.Verdict {
 	p.stats.calls.Add(1)
 
 	var errs []error
-	if err := decode(c); err != nil {
-		errs = append(errs, err)
+	decodeErr := decode(c)
+	if decodeErr != nil {
+		errs = append(errs, decodeErr)
 	}
 	session, named, previous := p.sessionID(c)
 	t := &Turn{Call: c, SessionID: session, PreviousResponse: previous, Harness: harness.Identify(c.Client.UserAgent), Store: p.cfg.Store, wantsResent: p.resent}
+	if decodeErr != nil {
+		p.unrecorded(c, session, gateway.Unreadable, decodeErr.Error())
+	}
 
 	var findings, standing []Finding
 	var recs []Record
