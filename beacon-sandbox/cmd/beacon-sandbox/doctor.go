@@ -137,6 +137,16 @@ func cmdDoctor(args []string) error {
 				Fix:    "beacon-sandbox doctor --fix    (downloads it from the latest release)"})
 		}
 
+		// --- beacon-gateway, for the gateway scenarios only ---
+		gatewayPath := image.GatewayPath(root)
+		if fi, err := os.Stat(gatewayPath); err == nil && fi.Size() > 0 {
+			add(doctorCheck{Name: "gateway_binary", Status: statusOK, Detail: gatewayPath})
+		} else {
+			add(doctorCheck{Name: "gateway_binary", Status: statusWarn,
+				Detail: "missing " + gatewayPath + "; only the gateway scenarios (g*) need it",
+				Fix:    image.BuildGatewayHint})
+		}
+
 		// --- the trap: local exporter changes a downloaded collector will not contain ---
 		stale, reason := image.CollectorIsStale(root)
 		add(freshnessCheck(stale, reason))
