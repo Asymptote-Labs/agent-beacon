@@ -1,11 +1,13 @@
 # beacon-gateway configuration. Run: beacon-gateway -config deploy/beacon-gateway.yaml
-# ${VAR} references are expanded from the environment.
+# ${VAR} references in values are expanded from the environment, each value taken as it is; an
+# unset or empty variable is an error.
 
 # /healthz and /stats (calls, refused, analysis failures, records dropped per output, Go
 # runtime). "off" disables it.
 admin: 127.0.0.1:4029
 
-# Profiling on the admin listener. pprof exposes internals: keep the listener on localhost.
+# Profiling on the admin listener. pprof exposes internals, so it needs a loopback admin address
+# (reach it with kubectl port-forward or docker exec); a profile or trace runs at most 60 seconds.
 # debug:
 #   pprof: true
 #   mutex_profile_fraction: 100      # sample 1 in n contended locks
@@ -25,7 +27,7 @@ gateways:
     addr: 127.0.0.1:4019
   # - type: envoy             # Envoy ext_proc: Envoy, Envoy Gateway, Istio (deploy/envoy/envoy.yaml)
   #   addr: 0.0.0.0:4021
-  #   identity_headers: { user: x-user-id, team: x-team-id }   # set by jwt_authn or the gateway
+  #   identity_headers: { user: x-user-id, team: x-team-id }   # set by jwt_authn or the gateway; strip the client's copies first
   # - type: portkey           # Portkey default.webhook guardrail
   #   addr: 127.0.0.1:4022
   #   token: ${PORTKEY_WEBHOOK_TOKEN}

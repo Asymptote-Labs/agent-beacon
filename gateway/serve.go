@@ -59,6 +59,21 @@ func ServeHTTP(ctx context.Context, addr string, h http.Handler, log *slog.Logge
 	}
 }
 
+// Loopback reports whether a listen address ("host:port") is reachable only from this host: a
+// loopback IP or "localhost". An empty host and the unspecified addresses (0.0.0.0, ::) listen on
+// every interface, and any other name is taken to be reachable.
+func Loopback(addr string) bool {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return false
+	}
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
+}
+
 // DiscardBody reads and drops what is left of a request body (up to limit bytes), for a handler
 // that answers without reading it, such as a call refused at admission. On HTTP/1.1, Go's server
 // closes a connection whose handler left more than 256 KiB unread, and callout bodies are usually

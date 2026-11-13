@@ -2554,7 +2554,7 @@ func SanitizeEventWith(event Event, maxBytes int, opts EventSanitizeOptions) Eve
 	event.Message = CleanString(event.Message, DefaultStringLimit, redact)
 	if event.Tool != nil {
 		event.Tool.Command = CleanString(event.Tool.Command, DefaultStringLimit, redact)
-		event.Tool.Path = TruncateString(event.Tool.Path, DefaultRawStringLimit)
+		event.Tool.Path = toolPath(event.Tool.Path, redact)
 	}
 	if event.Command != nil {
 		event.Command.Command = CleanString(event.Command.Command, DefaultStringLimit, redact)
@@ -2611,4 +2611,16 @@ func SanitizeEventWith(event Event, maxBytes int, opts EventSanitizeOptions) Eve
 		}
 	}
 	return event
+}
+
+// toolPath caps a tool's target. A URL (a fetch tool's) is redacted as a command line is, since
+// its userinfo and query carry credentials (https://user:<token>@host/?access_token=…) that were
+// written as they came, Metadata-only included. A file path is kept as written: rules match
+// paths exactly, and a path is not where a credential's value goes.
+func toolPath(p string, redact bool) string {
+	// Only something with a scheme can be a URL; a file path is not parsed.
+	if redact && strings.Contains(p, "://") && IngestedContentTarget(p) {
+		return CleanString(p, DefaultRawStringLimit, true)
+	}
+	return TruncateString(p, DefaultRawStringLimit)
 }

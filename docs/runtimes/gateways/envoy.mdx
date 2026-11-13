@@ -32,7 +32,7 @@ passes through untouched.
 | Streaming | Yes. With the reply body `STREAMED`, chunks reach the client as they arrive and `beacon-gateway` records the reply when it ends. |
 | Token usage | Yes, from the provider's reply (`token.usage`). |
 | Sessions | A session header the client sends (`x-claude-code-session-id`, `session_id`, `x-session-id`, `conversation_id`), else a digest of the conversation's root when an identity is known, else one session per call. Claude Code sends `x-claude-code-session-id`. |
-| Identity | From request headers you name in `identity_headers`, typically set by Envoy's `jwt_authn` (`claim_to_headers`) or the gateway in front. Without identity headers and without a session header, every call is its own session. |
+| Identity | From request headers you name in `identity_headers`, typically set by Envoy's `jwt_authn` (`claim_to_headers`) or the gateway in front. A header repeated on a request is read from its last value, the one a filter appends after verifying the caller. Without identity headers and without a session header, every call is its own session. |
 | Client address | The first address in `x-forwarded-for` (set `use_remote_address: true` on the connection manager). |
 | Call id | `x-request-id`, which Envoy sets on every request. |
 
@@ -61,6 +61,28 @@ outputs:
 A body larger than `max_body` passes through unrecorded, as a `gateway.call_unrecorded` event. Memory
 is reserved for a body as it arrives, not for the length its headers declare. The listener speaks
 plain gRPC with no authentication, so expose it only to Envoy.
+
+<Warning>
+Envoy passes request headers on as the client sent them. An identity header names the caller only
+when a filter you trust sets it on every request that reaches `ext_proc`. `jwt_authn` appends its
+claims after any copy the client sent, and `beacon-gateway` reads the last one, but a request that
+carries no JWT (`allow_missing`, a route without `requires`) keeps the client's copy, as do older
+Envoy releases on routes the filter skips. Where that can happen, remove the headers before the
+filter that sets them:
+
+```yaml title="envoy.yaml (first HTTP filter)"
+- name: envoy.filters.http.header_mutation
+  typed_config:
+    "@type": type.googleapis.com/envoy.extensions.filters.http.header_mutation.v3.HeaderMutation
+    mutations:
+      request_mutations:
+        - remove: x-user-id
+        - remove: x-user-email
+        - remove: x-team-id
+```
+
+Route-level `request_headers_to_remove` is applied by the router, after `ext_proc` has read them.
+</Warning>
 
 ## Deploy with Envoy
 

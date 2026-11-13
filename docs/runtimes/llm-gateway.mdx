@@ -65,7 +65,11 @@ These apply whichever gateway you attach to.
 - **Health and counters.** `/healthz` and `/stats` are served on the admin listener
   (`admin: 127.0.0.1:4029`). `/stats` counts calls, calls let through unanalyzed when admission
   was full, analysis failures, records dropped per output, and calls that went through
-  unrecorded, by reason (`unrecorded`).
+  unrecorded, by reason (`unrecorded`). `debug.pprof` needs a loopback admin address; reach it
+  with `kubectl port-forward` or `docker exec`. A profile or trace runs at most 60 seconds.
+- **Configuration.** `${VAR}` in a value is replaced by the variable's value, taken as it is, never
+  read as YAML. A variable that is unset or empty is an error, so a secret that failed to load
+  stops `beacon-gateway` rather than leaving a setting empty.
 - **Replicas.** The open build's `store` is in memory and per process. Run one `beacon-gateway`
   per gateway replica (a sidecar), and expect a session whose calls land on several replicas to
   record its system text and tool definitions once per replica.
@@ -89,7 +93,10 @@ These apply whichever gateway you attach to.
   or `path` by tool); when the call also carries a different value under another of those keys,
   every value is recorded, one per line.
 - **Outputs.** Write `beacon.event` records to a file your log shipper reads. The file uses the
-  runtime JSONL schema, so the same SIEM mappings apply.
+  runtime JSONL schema, so the same SIEM mappings apply. The path must name the file itself: a
+  symbolic link there is refused. A new file is created readable by its owner only; an existing
+  one keeps its owner's and group's permissions and loses other users', so a shipper can read it
+  as a member of the file's group.
 - **Memory.** Size the sidecar by `beacon-gateway`'s own memory. A container's memory usage
   also counts the page cache of files written inside it, which Linux keeps until the container
   runs short. On Linux the `jsonl` output tells the kernel to drop what it has written once it is

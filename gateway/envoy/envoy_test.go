@@ -510,6 +510,22 @@ func TestModelSpansPhases(t *testing.T) {
 	}
 }
 
+// A filter that verifies the caller appends its identity header after any copy the client sent
+// (jwt_authn's claim_to_headers), so the identity is the last value, never the client's or both.
+func TestIdentityFromLastHeader(t *testing.T) {
+	rec := &recorder{}
+	exchangeWith(t, Config{IdentityHeaders: IdentityHeaders{User: "X-User-Id", Team: "x-team-id"}}, rec, []*extprocv3.ProcessingRequest{
+		reqHeaders(":method", "POST", ":path", "/v1/chat/completions", "x-user-id", "mallory", "x-team-id", "red", "x-user-id", "alice@corp"),
+		reqBody(`{"model":"m","messages":[{"role":"user","content":"x"}]}`),
+	})
+	if len(rec.calls) != 1 {
+		t.Fatalf("%d calls", len(rec.calls))
+	}
+	if id := rec.calls[0].Client.Identity; id.User != "alice@corp" || id.Team != "red" {
+		t.Errorf("identity %+v, want user alice@corp, team red", id)
+	}
+}
+
 func TestNewValidates(t *testing.T) {
 	cases := []struct {
 		name string

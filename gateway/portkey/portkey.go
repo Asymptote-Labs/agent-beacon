@@ -93,7 +93,11 @@ func New(cfg Config, log *slog.Logger) (gateway.Adapter, error) {
 	if log == nil {
 		log = slog.Default()
 	}
-	return &adapter{cfg: cfg, log: log.With("gateway", cfg.Name)}, nil
+	log = log.With("gateway", cfg.Name)
+	if cfg.Token == "" && !gateway.Loopback(cfg.Addr) {
+		log.Warn("portkey webhook listens beyond loopback without a token: anything that reaches it can submit calls to record or block; set token", "addr", cfg.Addr)
+	}
+	return &adapter{cfg: cfg, log: log}, nil
 }
 
 func (a *adapter) Name() string { return a.cfg.Name }

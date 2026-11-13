@@ -47,7 +47,10 @@ outputs:
 ```
 
 Set `token` whenever the webhook is reachable by anything other than Portkey; `${VAR}` is
-expanded from the environment, so the token stays out of the file.
+expanded from the environment, so the token stays out of the file. The variable's value is taken
+as it is (a token may hold `#`, `&` or `$`), and a variable that is unset or empty stops
+`beacon-gateway` from starting rather than leaving the webhook without a token. Listening beyond
+loopback without a token logs a warning at startup.
 
 ## Deploy
 

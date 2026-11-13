@@ -355,17 +355,10 @@ func (x *exchange) requestHeaders(h *extprocv3.HttpHeaders) int64 {
 	if x.id == "" {
 		x.id = rand.Text()
 	}
-	ids := x.a.cfg.IdentityHeaders
 	x.client = gateway.Client{
 		UserAgent: headers["user-agent"],
 		Headers:   gateway.ClientHeaders(headers, ""),
-		Identity: gateway.Identity{
-			User:  headers[ids.User],
-			Email: headers[ids.Email],
-			Team:  headers[ids.Team],
-			Org:   headers[ids.Org],
-			Key:   headers[ids.Key],
-		},
+		Identity:  x.a.identity(h.GetHeaders()),
 	}
 	if xff := headers["x-forwarded-for"]; xff != "" {
 		first, _, _ := strings.Cut(xff, ",")
@@ -617,11 +610,7 @@ func (x *exchange) blocked(reason string) *extprocv3.ProcessingResponse {
 func splitHeaders(m *corev3.HeaderMap) (pseudo, headers map[string]string) {
 	pseudo, headers = map[string]string{}, map[string]string{}
 	for _, h := range m.GetHeaders() {
-		// Envoy fills raw_value; value is only set by older releases.
-		v := string(h.GetRawValue())
-		if v == "" {
-			v = h.GetValue()
-		}
+		v := headerValue(h)
 		k := strings.ToLower(h.GetKey())
 		dst := headers
 		if strings.HasPrefix(k, ":") {
@@ -633,4 +622,37 @@ func splitHeaders(m *corev3.HeaderMap) (pseudo, headers map[string]string) {
 		dst[k] = v
 	}
 	return pseudo, headers
+}
+
+// headerValue is a header's value: Envoy fills raw_value; value is only set by older releases.
+func headerValue(h *corev3.HeaderValue) string {
+	if v := h.GetRawValue(); len(v) > 0 {
+		return string(v)
+	}
+	return h.GetValue()
+}
+
+// identity reads the caller's identity from the configured headers, each from its last
+// occurrence. A filter that sets one after verifying the caller appends it (jwt_authn's
+// claim_to_headers adds a header rather than replacing it), so a copy the client sent comes
+// first: joined, as other headers are, "alice@corp, mallory" named a caller of the client's
+// choosing.
+func (a *Adapter) identity(m *corev3.HeaderMap) gateway.Identity {
+	ids := &a.cfg.IdentityHeaders
+	var id gateway.Identity
+	if *ids == (IdentityHeaders{}) {
+		return id
+	}
+	for _, h := range m.GetHeaders() {
+		k := h.GetKey()
+		for _, f := range [...]struct {
+			name string
+			dst  *string
+		}{{ids.User, &id.User}, {ids.Email, &id.Email}, {ids.Team, &id.Team}, {ids.Org, &id.Org}, {ids.Key, &id.Key}} {
+			if f.name != "" && strings.EqualFold(k, f.name) {
+				*f.dst = headerValue(h)
+			}
+		}
+	}
+	return id
 }
