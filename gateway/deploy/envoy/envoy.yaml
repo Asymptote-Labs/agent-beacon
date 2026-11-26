@@ -54,6 +54,20 @@ static_resources:
                             # For a real provider, rewrite Host to the provider's name:
                             # auto_host_rewrite: true
                 http_filters:
+                  # Envoy passes request headers on as the client sent them, so a client could name
+                  # itself in an identity header. Remove the client's copies of every header
+                  # beacon-gateway reads as identity_headers, first, ahead of ext_proc and of any
+                  # filter that sets them from a verified credential. Add a jwt_authn filter
+                  # (claim_to_headers) after this one to set them; keep this list and
+                  # identity_headers in step.
+                  - name: envoy.filters.http.header_mutation
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.header_mutation.v3.HeaderMutation
+                      mutations:
+                        request_mutations:
+                          - remove: x-user-id
+                          - remove: x-user-email
+                          - remove: x-team-id
                   - name: envoy.filters.http.ext_proc
                     typed_config:
                       "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor

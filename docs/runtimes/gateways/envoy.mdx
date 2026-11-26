@@ -68,8 +68,9 @@ Envoy passes request headers on as the client sent them. An identity header name
 when a filter you trust sets it on every request that reaches `ext_proc`. `jwt_authn` appends its
 claims after any copy the client sent, and `beacon-gateway` reads the last one, but a request that
 carries no JWT (`allow_missing`, a route without `requires`) keeps the client's copy, as do older
-Envoy releases on routes the filter skips. Where that can happen, remove the headers before the
-filter that sets them:
+Envoy releases on routes the filter skips. So remove the headers before the filter that sets them.
+The example configuration does, as its first HTTP filter, for the headers named above; keep its
+list and `identity_headers` in step:
 
 ```yaml title="envoy.yaml (first HTTP filter)"
 - name: envoy.filters.http.header_mutation
@@ -80,6 +81,7 @@ filter that sets them:
         - remove: x-user-id
         - remove: x-user-email
         - remove: x-team-id
+# then jwt_authn (claim_to_headers), if you use it, then ext_proc
 ```
 
 Route-level `request_headers_to_remove` is applied by the router, after `ext_proc` has read them.
@@ -92,6 +94,7 @@ matter:
 
 ```yaml title="envoy.yaml (excerpt)"
 http_filters:
+  - name: envoy.filters.http.header_mutation   # removes the client's identity headers (above)
   - name: envoy.filters.http.ext_proc
     typed_config:
       "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor
@@ -110,6 +113,10 @@ http_filters:
   - name: envoy.filters.http.router
 ```
 
+- **Identity headers.** The first filter removes client-sent `x-user-id`, `x-user-email` and
+  `x-team-id`, so the example records no caller a client claimed. Put the filter that sets them
+  from a verified credential (`jwt_authn`) between it and `ext_proc`, and change its list when you
+  name other headers in `identity_headers`.
 - **Request `BUFFERED`.** The request arrives whole and is sent in one message. Raise
   `per_connection_buffer_limit_bytes` on the listener and the provider cluster to match
   `max_body` (the example uses 32 MiB); Envoy's 1 MiB default is too small for a long agent

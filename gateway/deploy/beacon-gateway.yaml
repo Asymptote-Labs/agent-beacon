@@ -27,7 +27,7 @@ gateways:
     addr: 127.0.0.1:4019
   # - type: envoy             # Envoy ext_proc: Envoy, Envoy Gateway, Istio (deploy/envoy/envoy.yaml)
   #   addr: 0.0.0.0:4021
-  #   identity_headers: { user: x-user-id, team: x-team-id }   # set by jwt_authn or the gateway; strip the client's copies first
+  #   identity_headers: { user: x-user-id, team: x-team-id }   # set by jwt_authn or the gateway; envoy.yaml strips the client's copies
   # - type: portkey           # Portkey default.webhook guardrail
   #   addr: 127.0.0.1:4022
   #   token: ${PORTKEY_WEBHOOK_TOKEN}
