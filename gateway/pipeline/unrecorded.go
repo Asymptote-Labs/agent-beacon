@@ -2,6 +2,8 @@ package pipeline
 
 import (
 	"crypto/rand"
+	"hash/maphash"
+	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -36,14 +38,39 @@ type UnrecordedReporter interface {
 	ReportUnrecorded(u *UnrecordedCall) []Record
 }
 
-// unrecordedRate and unrecordedBurst bound how many calls a second are recorded as unrecorded.
-// Each is one small record, but a stream of junk calls that are cheap to send (refused, or
-// undecodable) would otherwise fill the output queues with them and push other calls' records
-// out. Past the bound, the calls are counted (Stats.UnrecordedUnwritten) and not written: the
-// first of them were, which is what shows the stream.
+// An unrecorded call's record is one small event, but a stream of junk calls that are cheap to
+// send (refused, or undecodable) would otherwise fill the output queues with them and push other
+// calls' records out. Each caller (callScope: its identity, else its address, else the one scope
+// of callers naming neither) has its records written at unrecordedRate a second, in bursts of
+// unrecordedBurst; past that its calls are counted (Stats.UnrecordedUnwritten) and not written:
+// the first of them were, which is what shows the stream. One allowance shared by every caller,
+// as it once was, let one caller's stream use it up, and every other caller's calls then went
+// through without a record either.
+//
+// Callers still share the output queues, and one client can be many callers (addresses, or
+// identities it holds), so all callers together have theirs written at unrecordedCeilingRate a
+// second, in bursts of unrecordedCeilingBurst (Stats.UnrecordedCeiling counts the calls past
+// it). The burst is a quarter of a route's queue: a sink stalled through a whole burst keeps
+// three quarters of its queue for other calls' records. The rate is ten callers at their full
+// allowance, about a megabyte of events a second.
 const (
-	unrecordedRate  = 100
-	unrecordedBurst = 1000
+	unrecordedRate         = 100
+	unrecordedBurst        = 1000
+	unrecordedCeilingRate  = 1000
+	unrecordedCeilingBurst = routeQueue / 4
+)
+
+// The allowances are held in a table of unrecordedShards shards of at most unrecordedPerShard
+// callers (32,768 in all, about a megabyte) however many callers appear: their addresses and
+// identities may be theirs to choose. A caller leaves the table only once its allowance has
+// refilled, when it holds what a caller new to the table would, so no caller can have what it
+// spent forgotten, by crowding itself out with other callers or otherwise. A new caller that finds
+// its shard full of callers still refilling shares the shard's overflow allowance until one of
+// them has refilled. A full shard is swept for refilled callers only for a new caller's call, and
+// only once one of its callers may have refilled: a sweep reads at most unrecordedPerShard entries.
+const (
+	unrecordedShards   = 64
+	unrecordedPerShard = 512
 )
 
 // unrecordedDetailMax bounds an unrecorded call's detail: an error's message, which may quote what
@@ -56,7 +83,36 @@ var unrecordedReasons = [...]gateway.Unrecorded{gateway.Overloaded, gateway.TooL
 type unrecordedState struct {
 	counts    [len(unrecordedReasons)]atomic.Uint64
 	unwritten atomic.Uint64
-	limit     tokenBucket
+	// pastCeiling counts those of unwritten past the ceiling rather than their caller's allowance.
+	pastCeiling atomic.Uint64
+	// epoch starts the buckets' clock: a monotonic duration is a third of a time.Time.
+	epoch   time.Time
+	seed    maphash.Seed
+	callers [unrecordedShards]callerShard
+	ceiling struct {
+		mu sync.Mutex
+		b  bucket
+	}
+}
+
+type callerShard struct {
+	mu sync.Mutex
+	m  map[uint64]bucket
+	// overflow is the allowance of new callers while the shard is full.
+	overflow bucket
+	// sweepAt is the earliest any caller in the full shard may have refilled.
+	sweepAt time.Duration
+}
+
+// An unrecorded call's record is written, or not for one of two limits.
+const (
+	unrecordedWritten = iota
+	pastCaller
+	pastCeiling
+)
+
+func newUnrecordedState() *unrecordedState {
+	return &unrecordedState{epoch: time.Now(), seed: maphash.MakeSeed()}
 }
 
 func (s *unrecordedState) count(why gateway.Unrecorded) {
@@ -77,6 +133,85 @@ func (s *unrecordedState) stats() map[string]uint64 {
 	return m
 }
 
+// caller is the caller callScope names, as a seeded hash: no digest or string is made for it, and
+// a caller cannot choose its key to share another's without knowing the seed.
+func (s *unrecordedState) caller(c *gateway.Client) uint64 {
+	var h maphash.Hash
+	h.SetSeed(s.seed)
+	if id := &c.Identity; *id != (gateway.Identity{}) {
+		h.WriteByte('i')
+		for _, f := range [...]string{id.User, id.Email, id.Team, id.Org, id.Key} {
+			maphash.WriteComparable(&h, len(f))
+			h.WriteString(f)
+		}
+	} else if c.Address != "" {
+		h.WriteByte('a')
+		h.WriteString(c.Address)
+	}
+	return h.Sum64()
+}
+
+// allow takes a token for a record of caller's at now, on the state's clock, from the caller's
+// allowance and the ceiling, and says which stopped it if one did. The shard's lock is held
+// across the ceiling's, so a call the ceiling stops costs its caller nothing.
+func (s *unrecordedState) allow(caller uint64, now time.Duration) int {
+	sh := &s.callers[caller%unrecordedShards]
+	sh.mu.Lock()
+	defer sh.mu.Unlock()
+	b, known := sh.m[caller]
+	overflow := !known && !sh.room(now)
+	if overflow {
+		b = sh.overflow
+	}
+	b.refill(unrecordedRate, now)
+	if b.spent+1 > unrecordedBurst {
+		return pastCaller
+	}
+	s.ceiling.mu.Lock()
+	ok := s.ceiling.b.take(unrecordedCeilingRate, unrecordedCeilingBurst, now)
+	s.ceiling.mu.Unlock()
+	if !ok {
+		return pastCeiling
+	}
+	b.spent++
+	switch {
+	case overflow:
+		sh.overflow = b
+	case known:
+		sh.m[caller] = b
+	default:
+		if sh.m == nil {
+			sh.m = map[uint64]bucket{}
+		}
+		sh.m[caller] = b
+		// A new caller refills sooner than any the last sweep kept.
+		sh.sweepAt = min(sh.sweepAt, now+time.Second/unrecordedRate)
+	}
+	return unrecordedWritten
+}
+
+// room reports whether the shard has room for a new caller at now, sweeping out the callers whose
+// allowance has refilled if it is full and one may have.
+func (sh *callerShard) room(now time.Duration) bool {
+	if len(sh.m) < unrecordedPerShard {
+		return true
+	}
+	if now < sh.sweepAt {
+		return false
+	}
+	next := time.Duration(math.MaxInt64)
+	for k, b := range sh.m {
+		b.refill(unrecordedRate, now)
+		if b.spent == 0 {
+			delete(sh.m, k)
+			continue
+		}
+		next = min(next, b.at+time.Duration(math.Ceil(b.spent/unrecordedRate*float64(time.Second))))
+	}
+	sh.sweepAt = next
+	return len(sh.m) < unrecordedPerShard
+}
+
 // Unrecorded implements gateway.Handler: it records that the call went through unrecorded.
 func (p *Pipeline) Unrecorded(c *gateway.Call, why gateway.Unrecorded, detail string) {
 	p.unrecorded(c, p.namedSession(c), why, detail)
@@ -86,9 +221,14 @@ func (p *Pipeline) Unrecorded(c *gateway.Call, why gateway.Unrecorded, detail st
 // kept: the record is built from a copy of what names the call.
 func (p *Pipeline) unrecorded(c *gateway.Call, session string, why gateway.Unrecorded, detail string) {
 	p.unrec.count(why)
-	if !p.unrec.limit.allow(time.Now()) {
+	if limit := p.unrec.allow(p.unrec.caller(&c.Client), time.Since(p.unrec.epoch)); limit != unrecordedWritten {
+		past := "caller"
+		if limit == pastCeiling {
+			p.unrec.pastCeiling.Add(1)
+			past = "ceiling"
+		}
 		if n := p.unrec.unwritten.Add(1); n&(n-1) == 0 {
-			p.log.Warn("calls going unrecorded faster than they are written; counting the rest", "unwritten", n, "per_second", unrecordedRate)
+			p.log.Warn("calls going unrecorded faster than they are written; counting the rest", "unwritten", n, "past", past)
 		}
 		return
 	}
@@ -140,25 +280,28 @@ func truncate(s string, n int) string {
 	return s[:n]
 }
 
-// tokenBucket allows unrecordedRate events a second, in bursts of up to unrecordedBurst.
-type tokenBucket struct {
-	mu     sync.Mutex
-	tokens float64
-	last   time.Time
+// bucket is a token bucket's state. It holds the tokens spent rather than those left, so its zero
+// value is full.
+type bucket struct {
+	spent float64
+	// at is when spent was brought up to date, on the state's clock.
+	at time.Duration
 }
 
-func (b *tokenBucket) allow(now time.Time) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if b.last.IsZero() {
-		b.tokens = unrecordedBurst
-	} else if dt := now.Sub(b.last); dt > 0 {
-		b.tokens = min(unrecordedBurst, b.tokens+dt.Seconds()*unrecordedRate)
+// refill returns rate tokens a second spent since the bucket was brought up to date.
+func (b *bucket) refill(rate float64, now time.Duration) {
+	if dt := now - b.at; dt > 0 {
+		b.spent = max(0, b.spent-dt.Seconds()*rate)
+		b.at = now
 	}
-	b.last = now
-	if b.tokens < 1 {
+}
+
+// take takes a token at now if the bucket, refilled at rate up to burst, holds one.
+func (b *bucket) take(rate, burst float64, now time.Duration) bool {
+	b.refill(rate, now)
+	if b.spent+1 > burst {
 		return false
 	}
-	b.tokens--
+	b.spent++
 	return true
 }

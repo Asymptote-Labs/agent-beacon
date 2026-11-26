@@ -129,19 +129,158 @@ func TestUnrecordedRateLimited(t *testing.T) {
 	}
 }
 
-func TestTokenBucket(t *testing.T) {
-	var b tokenBucket
-	now := time.Unix(0, 0)
+// One caller's stream of unrecorded calls uses up its own allowance, not another caller's.
+func TestUnrecordedPerCaller(t *testing.T) {
+	s := &memSink{}
+	p := New(Config{Analyzers: []Analyzer{&gapReporter{}}, Routes: []Route{{Name: "s", Sink: s}}})
+	const n = unrecordedBurst + 500
+	for range n {
+		p.Unrecorded(&gateway.Call{Gateway: "test", Client: gateway.Client{Identity: gateway.Identity{User: "mallory"}}}, gateway.Overloaded, "body budget")
+	}
+	p.Unrecorded(&gateway.Call{Gateway: "test", ID: "alice", Client: gateway.Client{Identity: gateway.Identity{User: "alice"}}}, gateway.Overloaded, "body budget")
+	p.Unrecorded(&gateway.Call{Gateway: "test", ID: "addr", Client: gateway.Client{Address: "10.0.0.2"}}, gateway.TooLarge, "max_body")
+	p.Close()
+	var mallory int
+	others := map[string]bool{}
+	for _, g := range gaps(s) {
+		if g.Call.Client.Identity.User == "mallory" {
+			mallory++
+		} else {
+			others[g.Call.ID] = true
+		}
+	}
+	if !others["alice"] || !others["addr"] {
+		t.Errorf("other callers' unrecorded calls written: %v, want alice and addr", others)
+	}
+	if mallory > unrecordedBurst+unrecordedRate || mallory < unrecordedBurst {
+		t.Errorf("%d of mallory's %d written, want about the burst of %d", mallory, n, unrecordedBurst)
+	}
+	if st := p.Stats(); st.UnrecordedUnwritten != uint64(n-mallory) || st.UnrecordedCeiling != 0 {
+		t.Errorf("stats %+v, want %d unwritten, none past the ceiling", st, n-mallory)
+	}
+}
+
+// The caller is callScope's: the identity, else the address, else one caller for all who name
+// neither.
+func TestUnrecordedCaller(t *testing.T) {
+	s := newUnrecordedState()
+	key := func(c gateway.Client) uint64 { return s.caller(&c) }
+	if key(gateway.Client{Identity: gateway.Identity{User: "u"}, Address: "a"}) != key(gateway.Client{Identity: gateway.Identity{User: "u"}, Address: "b"}) {
+		t.Error("one identity at two addresses is two callers")
+	}
+	if key(gateway.Client{Address: "a"}) == key(gateway.Client{Address: "b"}) {
+		t.Error("two addresses are one caller")
+	}
+	if key(gateway.Client{Identity: gateway.Identity{User: "ab"}}) == key(gateway.Client{Identity: gateway.Identity{User: "a", Email: "b"}}) {
+		t.Error("identity fields run together")
+	}
+	if key(gateway.Client{Identity: gateway.Identity{User: "a"}}) == key(gateway.Client{Address: "a"}) {
+		t.Error("an identity is the caller of the same address")
+	}
+	if key(gateway.Client{UserAgent: "x"}) != key(gateway.Client{UserAgent: "y"}) {
+		t.Error("callers naming no identity or address are not one")
+	}
+}
+
+// All callers together are held to the ceiling, and a record the ceiling stops costs its caller
+// nothing.
+func TestUnrecordedCeiling(t *testing.T) {
+	s := newUnrecordedState()
+	const callers = 5
+	var written, ceiling int
+	for c := range uint64(callers) {
+		for range unrecordedBurst {
+			switch s.allow(c+1, 0) {
+			case unrecordedWritten:
+				written++
+			case pastCeiling:
+				ceiling++
+			default:
+				t.Fatalf("caller %d stopped at its own allowance within its burst", c+1)
+			}
+		}
+	}
+	if written != unrecordedCeilingBurst || ceiling != callers*unrecordedBurst-unrecordedCeilingBurst {
+		t.Errorf("%d written, %d past the ceiling, want %d and %d", written, ceiling, unrecordedCeilingBurst, callers*unrecordedBurst-unrecordedCeilingBurst)
+	}
+	last := s.callers[callers%unrecordedShards].m[callers]
+	if want := float64(unrecordedCeilingBurst - (callers-1)*unrecordedBurst); last.spent != want {
+		t.Errorf("the last caller spent %v, want the %v the ceiling let through", last.spent, want)
+	}
+	// A tenth of a second refills a tenth of the ceiling's rate.
 	n := 0
-	for b.allow(now) {
+	for c := uint64(100); s.allow(c, 100*time.Millisecond) == unrecordedWritten; c++ {
+		n++
+	}
+	if n != unrecordedCeilingRate/10 {
+		t.Errorf("%d written after 100ms, want %d", n, unrecordedCeilingRate/10)
+	}
+}
+
+// A shard holds at most unrecordedPerShard callers. A caller leaves it only once its allowance
+// has refilled: crowding it with other callers does not give a drained caller a new one.
+func TestUnrecordedTable(t *testing.T) {
+	s := newUnrecordedState()
+	inShard := func(i int) uint64 { return uint64(i) * unrecordedShards } // all in shard 0
+	attacker := inShard(0)
+	for range unrecordedBurst {
+		s.allow(attacker, 0)
+	}
+	for i := 1; i < unrecordedPerShard+100; i++ {
+		if got := s.allow(inShard(i), 0); got != unrecordedWritten {
+			t.Fatalf("new caller %d: %d, want written", i, got)
+		}
+	}
+	sh := &s.callers[0]
+	if len(sh.m) != unrecordedPerShard {
+		t.Fatalf("shard holds %d callers, want %d", len(sh.m), unrecordedPerShard)
+	}
+	if s.allow(attacker, 0) != pastCaller {
+		t.Error("a drained caller crowded by others is allowed again")
+	}
+	// The 100 callers past a full shard share its overflow allowance.
+	if sh.overflow.spent != 100 {
+		t.Errorf("overflow spent %v, want 100", sh.overflow.spent)
+	}
+	// Once the one-call callers have refilled, a new caller sweeps them out and has its own.
+	now := 25 * time.Millisecond
+	if s.allow(inShard(unrecordedPerShard+100), now) != unrecordedWritten {
+		t.Fatal("new caller refused after the shard's callers refilled")
+	}
+	if len(sh.m) != 2 {
+		t.Errorf("shard holds %d callers after the sweep, want the attacker and the new one", len(sh.m))
+	}
+	if s.allow(attacker, now) != unrecordedWritten || s.allow(attacker, now) != unrecordedWritten || s.allow(attacker, now) != pastCaller {
+		t.Error("the drained caller has other than the 2.5 tokens 25ms refilled")
+	}
+
+	// However many callers appear, the table stays bounded.
+	for i := range uint64(200_000) {
+		s.allow(i*0x9e3779b97f4a7c15, time.Second+time.Duration(i)*time.Millisecond)
+	}
+	total := 0
+	for i := range s.callers {
+		if n := len(s.callers[i].m); n > unrecordedPerShard {
+			t.Errorf("shard %d holds %d callers", i, n)
+		}
+		total += len(s.callers[i].m)
+	}
+	if total > unrecordedShards*unrecordedPerShard {
+		t.Errorf("table holds %d callers", total)
+	}
+}
+
+func TestBucket(t *testing.T) {
+	var b bucket
+	n := 0
+	for b.take(unrecordedRate, unrecordedBurst, 0) {
 		n++
 	}
 	if n != unrecordedBurst {
 		t.Errorf("burst %d, want %d", n, unrecordedBurst)
 	}
-	now = now.Add(100 * time.Millisecond)
 	n = 0
-	for b.allow(now) {
+	for b.take(unrecordedRate, unrecordedBurst, 100*time.Millisecond) {
 		n++
 	}
 	if n != unrecordedRate/10 {

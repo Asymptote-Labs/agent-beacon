@@ -79,7 +79,7 @@ type Pipeline struct {
 	closeOnce sync.Once
 	stats     struct{ calls, blocked, failed, refused atomic.Uint64 }
 	history   struct{ checked, memo, store, unmatched, unverified atomic.Uint64 }
-	unrec     unrecordedState
+	unrec     *unrecordedState
 }
 
 // New builds a pipeline, starts its output routes and its background analyzers.
@@ -116,6 +116,7 @@ func New(cfg Config) *Pipeline {
 		out:    newOutput(cfg.Routes, cfg.Log),
 		seen:   newSeenMemo(),
 		chains: newChainMemo(),
+		unrec:  newUnrecordedState(),
 		log:    cfg.Log,
 	}
 	for _, a := range cfg.Analyzers {
@@ -163,9 +164,11 @@ type Stats struct {
 	BodyBytes int64 `json:"body_bytes"`
 	// Unrecorded counts calls that went through without their content being analyzed or
 	// recorded, by reason (gateway.Unrecorded); UnrecordedUnwritten, those of them not recorded
-	// as such either, past the rate at which they are written.
+	// as such either, past the rate at which their caller's are written or all callers' are;
+	// UnrecordedCeiling, those of UnrecordedUnwritten past the rate of all callers'.
 	Unrecorded          map[string]uint64 `json:"unrecorded"`
 	UnrecordedUnwritten uint64            `json:"unrecorded_unwritten"`
+	UnrecordedCeiling   uint64            `json:"unrecorded_ceiling"`
 	// Analyzers holds the counters of analyzers that report their own (StatsReporter).
 	Analyzers map[string]map[string]uint64 `json:"analyzers,omitempty"`
 	// History counts how requests' history was checked (requestDelta).
@@ -203,6 +206,7 @@ func (p *Pipeline) Stats() Stats {
 		BodyBytes:           p.bodies.inUse(),
 		Unrecorded:          p.unrec.stats(),
 		UnrecordedUnwritten: p.unrec.unwritten.Load(),
+		UnrecordedCeiling:   p.unrec.pastCeiling.Load(),
 		History: HistoryStats{
 			Checked:    p.history.checked.Load(),
 			Memo:       p.history.memo.Load(),

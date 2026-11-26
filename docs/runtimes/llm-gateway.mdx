@@ -172,10 +172,13 @@ headers before its body, so its events carry the caller and session; a LiteLLM o
 refused before its payload was read names only the gateway. The bundled
 `gateway-call-unrecorded` rule fires on each one. Load and unusual clients produce them, and so
 does a client keeping calls out of the record on purpose, so a stream of them, or one in a session
-under review, is worth a look. Past 100 a second, with bursts of 1,000, the rest are counted
-(`unrecorded_unwritten` in `/stats`) rather than written. A body that declares no protocol the
-gateway reads, such as a `GET` or a path that is not a model endpoint, is not a model call and is
-not reported.
+under review, is worth a look. Each caller (its identity, else its address) has 100 written a
+second, with bursts of 1,000, so one caller's stream does not silence another's, and all callers
+together 1,000 a second, with bursts of 4,096, so the stream cannot crowd other calls' records out
+of the outputs. Past either, the rest are counted (`unrecorded_unwritten` in `/stats`, and of them
+`unrecorded_ceiling` past the limit of all callers) rather than written. A body that declares no
+protocol the gateway reads, such as a `GET` or a path that is not a model endpoint, is not a model
+call and is not reported.
 
 ## Related
 
