@@ -4,7 +4,6 @@ import (
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -699,19 +698,41 @@ func decodeResponsesResponse(body []byte) (*llm.Response, error) {
 type responsesEvent struct {
 	Type        string             `json:"type"`
 	Response    *responsesResponse `json:"response"`
-	OutputIndex *int               `json:"output_index"`
+	OutputIndex optIndex           `json:"output_index"`
 	Item        *responsesItem     `json:"item"`
 	Code        string             `json:"code"`
 	Message     string             `json:"message"`
 	Error       *apiError          `json:"error"`
 }
 
-// index is the event's output index, 0 when it names none.
-func (e *responsesEvent) index() int {
-	if e.OutputIndex == nil {
-		return 0
+// optIndex is an integer member that may be absent or null, read without allocating.
+type optIndex struct {
+	n   int
+	set bool
+}
+
+func (o *optIndex) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	if dec.PeekKind() == 'n' {
+		_, err := dec.ReadToken()
+		return err
 	}
-	return *e.OutputIndex
+	var n int
+	if err := json.UnmarshalDecode(dec, &n); err != nil {
+		return err
+	}
+	*o = optIndex{n: n, set: true}
+	return nil
+}
+
+// index is the event's output index, 0 when it names none.
+func (e *responsesEvent) index() int { return e.OutputIndex.n }
+
+// markStreamed adds index to the output indexes streamed, once per run of events.
+func markStreamed(streamed []int, index int) []int {
+	if index >= 0 && (len(streamed) == 0 || streamed[len(streamed)-1] != index) {
+		streamed = append(streamed, index)
+	}
+	return streamed
 }
 
 // decodeResponsesStream records what each reader of the stream acts on (scripts/differential):
@@ -725,17 +746,14 @@ func decodeResponsesStream(body []byte) (*llm.Response, error) {
 	var created, final *responsesResponse
 	var unread unreadEvents
 	items := map[int]responsesItem{}
-	// streamed are the output indexes delta events named, each once per run of events.
-	var streamed []int
-	stream := func(index int) {
-		if index >= 0 && (len(streamed) == 0 || streamed[len(streamed)-1] != index) {
-			streamed = append(streamed, index)
-		}
-	}
+	// streamed are the output indexes delta events named, each once per run of events; a
+	// reply's few items fit the array.
+	var streamedBuf [8]int
+	streamed := streamedBuf[:0]
 events:
 	for s := newSSEScanner(body); s.next(); {
 		if inert, index := inertResponsesEvent(s.data); inert {
-			stream(index)
+			streamed = markStreamed(streamed, index)
 			continue
 		}
 		var e responsesEvent
@@ -766,8 +784,8 @@ events:
 			break events
 		default:
 			// An event the fast path would have taken as inert, had its shape not sent it here.
-			if e.OutputIndex != nil {
-				stream(*e.OutputIndex)
+			if e.OutputIndex.set {
+				streamed = markStreamed(streamed, e.OutputIndex.n)
 			}
 		}
 	}
@@ -779,13 +797,22 @@ events:
 			r.ID, r.Model = created.ID, created.Model
 		}
 	}
-	out := r.Output
-	for _, i := range slices.Sorted(maps.Keys(items)) {
-		it := items[i]
-		if i < len(r.Output) && sameItem(&r.Output[i], &it) || slices.ContainsFunc(r.Output, func(o responsesItem) bool { return sameItem(&o, &it) }) {
+	// Done items the terminal response holds are recorded with it; the others after it, in
+	// index order. Most replies have none: nothing is sorted or copied for them.
+	var unmatched []int
+	for i, it := range items {
+		if i >= 0 && i < len(r.Output) && sameItem(&r.Output[i], &it) || containsItem(r.Output, &it) {
 			continue
 		}
-		out = append(slices.Clip(out), it)
+		unmatched = append(unmatched, i)
+	}
+	out := r.Output
+	if unmatched != nil {
+		slices.Sort(unmatched)
+		out = slices.Clip(out)
+		for _, i := range unmatched {
+			out = append(out, items[i])
+		}
 	}
 	resp := r.response(out)
 	var missing []int
@@ -800,11 +827,30 @@ events:
 	return unread.record(resp), nil
 }
 
-// sameItem reports that two output items stand for the same messages.
+// containsItem reports that items holds an item the same as it.
+func containsItem(items []responsesItem, it *responsesItem) bool {
+	for i := range items {
+		if sameItem(&items[i], it) {
+			return true
+		}
+	}
+	return false
+}
+
+// sameItem reports that two output items hold the same values in every member appendMessages
+// reads, so that they stand for the same messages. It compares in place and allocates nothing.
 func sameItem(a, b *responsesItem) bool {
-	am, _ := a.appendMessages(nil)
-	bm, _ := b.appendMessages(nil)
-	return slices.EqualFunc(am, bm, func(x, y llm.Message) bool { return x.Role == y.Role && sameParts(x.Parts, y.Parts) })
+	return a.Type == b.Type && a.Role == b.Role && a.ID == b.ID && a.CallID == b.CallID && a.Name == b.Name &&
+		a.ServerLabel == b.ServerLabel && sameContent(&a.Content, &b.Content) && sameContent(&a.Output, &b.Output) &&
+		sameJSONText(&a.Arguments, &b.Arguments) && sameJSONText(&a.Input, &b.Input) && sameJSONText(&a.Action, &b.Action) &&
+		sameJSONText(&a.Operation, &b.Operation) && sameJSONText(&a.Queries, &b.Queries) && sameJSONText(&a.Code, &b.Code) &&
+		slices.Equal(a.Summary, b.Summary)
+}
+
+func sameContent(a, b *responsesContent) bool { return a.set == b.set && sameParts(a.parts, b.parts) }
+
+func sameJSONText(a, b *jsonText) bool {
+	return a.text == b.text && a.set == b.set && slices.Equal(a.more, b.more)
 }
 
 // appendStreamedItems appends the output items at indexes, which no done event or terminal

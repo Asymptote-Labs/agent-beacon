@@ -135,13 +135,13 @@ func refAnthropicStream(body []byte) (*llm.Response, error) {
 events:
 	for ev := range refSSEEvents(body) {
 		var e anthropicEvent
-		if err := unmarshalStream([]byte(ev.data), &e); err != nil {
+		if err := unmarshalExact([]byte(ev.data), &e); err != nil {
 			unread.skip(fmt.Errorf("event %q: %w", ev.name, err))
 			continue
 		}
-		var l anthropicEvent
+		var l anthropicLenientEvent
 		if (e.Type == "content_block_delta" || e.Type == "") && unmarshal([]byte(ev.data), &l) == nil && l.Type == "content_block_delta" &&
-			(e.Type != "content_block_delta" || l.Index != e.Index || l.Delta.Text != e.Delta.Text || l.Delta.Thinking != e.Delta.Thinking || l.Delta.PartialJSON != e.Delta.PartialJSON) {
+			(e.Type != "content_block_delta" || l.Index != e.Index || string(l.Delta.Text) != e.Delta.Text || string(l.Delta.Thinking) != e.Delta.Thinking || string(l.Delta.PartialJSON) != e.Delta.PartialJSON) {
 			extra = appendText(extra, llm.PartText, string(l.Delta.Text))
 			extra = appendText(extra, llm.PartText, string(l.Delta.Thinking))
 			extra = appendText(extra, llm.PartText, string(l.Delta.PartialJSON))
@@ -408,8 +408,8 @@ func refResponsesStream(body []byte) (*llm.Response, error) {
 		if e.Type == "error" {
 			break
 		}
-		if e.OutputIndex != nil && !slices.Contains(streamed, *e.OutputIndex) {
-			streamed = append(streamed, *e.OutputIndex)
+		if e.OutputIndex.set && !slices.Contains(streamed, e.OutputIndex.n) {
+			streamed = append(streamed, e.OutputIndex.n)
 		}
 	}
 	r := final

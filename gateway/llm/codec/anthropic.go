@@ -758,13 +758,17 @@ func decodeAnthropicResponse(body []byte) (*llm.Response, error) {
 // anthropicStreamBlock is a content block being assembled from its start event and deltas.
 type anthropicStreamBlock struct {
 	start anthropicBlock
+	index int    // the index it started at
 	text  []byte // text or thinking
 	args  []byte // tool input JSON fragments
 }
 
 // anthropicBlocks are a stream's content blocks in the order they started.
 type anthropicBlocks struct {
-	order   []*anthropicStreamBlock
+	order []*anthropicStreamBlock // made with room for a few: most replies have one to three blocks
+	// byIndex is the block last started at each index, built only once a block starts at an
+	// index other than its position (a reused or skipped index); until then a block's index
+	// is its position in order, and order answers both lookups.
 	byIndex map[int]*anthropicStreamBlock
 	// Deltas run block by block: the blocks the last delta's index named are kept at hand.
 	cached       bool
@@ -773,8 +777,17 @@ type anthropicBlocks struct {
 }
 
 func (bs *anthropicBlocks) start(index int, b *anthropicStreamBlock) {
+	b.index = index
+	if bs.byIndex == nil && index != len(bs.order) {
+		bs.byIndex = make(map[int]*anthropicStreamBlock, len(bs.order)+1)
+		for _, o := range bs.order {
+			bs.byIndex[o.index] = o
+		}
+	}
+	if bs.byIndex != nil {
+		bs.byIndex[index] = b
+	}
 	bs.order = append(bs.order, b)
-	bs.byIndex[index] = b
 	bs.cached = false
 }
 
@@ -788,16 +801,21 @@ func (bs *anthropicBlocks) at(index int) (byIndex, atPosition *anthropicStreamBl
 	if bs.cached && bs.lastIndex == index {
 		return bs.last, bs.lastAt
 	}
-	byIndex = bs.byIndex[index]
-	if index >= 0 && index < len(bs.order) && bs.order[index] != byIndex {
-		atPosition = bs.order[index]
+	switch {
+	case bs.byIndex != nil:
+		byIndex = bs.byIndex[index]
+		if index >= 0 && index < len(bs.order) && bs.order[index] != byIndex {
+			atPosition = bs.order[index]
+		}
+	case index >= 0 && index < len(bs.order):
+		byIndex = bs.order[index]
 	}
 	bs.cached, bs.lastIndex, bs.last, bs.lastAt = true, index, byIndex, atPosition
 	return byIndex, atPosition
 }
 
-// anthropicEvent is a stream event as the decoder reads one the fast path leaves to it. It is an
-// unnamed struct type, as errors decoding an event have always named it.
+// anthropicEvent is a stream event as the decoder reads one the fast path leaves to it, with
+// exactOptions. It is an unnamed struct type, as errors decoding an event have always named it.
 type anthropicEvent = struct {
 	Type    string `json:"type"`
 	Message *struct {
@@ -808,13 +826,25 @@ type anthropicEvent = struct {
 	Index        int             `json:"index"`
 	ContentBlock *anthropicBlock `json:"content_block"`
 	Delta        struct {
-		Text        allText `json:"text"`
-		PartialJSON allText `json:"partial_json"`
-		Thinking    allText `json:"thinking"`
-		StopReason  string  `json:"stop_reason"`
+		Text        string `json:"text"`
+		PartialJSON string `json:"partial_json"`
+		Thinking    string `json:"thinking"`
+		StopReason  string `json:"stop_reason"`
 	} `json:"delta"`
 	Usage *anthropicUsage `json:"usage"`
 	Error *apiError       `json:"error"`
+}
+
+// anthropicLenientEvent is a delta event as decodeOptions read it: names in any letter case,
+// every value of a repeated member kept (anthropicLenientDelta).
+type anthropicLenientEvent struct {
+	Type  string `json:"type"`
+	Index int    `json:"index"`
+	Delta struct {
+		Text        allText `json:"text"`
+		PartialJSON allText `json:"partial_json"`
+		Thinking    allText `json:"thinking"`
+	} `json:"delta"`
 }
 
 // anthropicDelta is what the fast path reads of an event: a content_block_delta's index and its
@@ -894,7 +924,7 @@ func readAnthropicDelta(data []byte) (d anthropicDelta, ok bool) {
 }
 
 // decodeAnthropicStream assembles a stream as the SDKs do (anthropic-sdk-python's MessageStream,
-// scripts/differential): blocks in the order they started, each event read with streamOptions.
+// scripts/differential): blocks in the order they started, each event read with exactOptions.
 // Where a reading differs, both are recorded: a delta goes to every block it may name
 // (anthropicBlocks.at), a delta a lenient decoder reads differently (a name in another letter
 // case, a repeated member) adds what it reads as its own part after the reply, and a tool's
@@ -907,7 +937,7 @@ func decodeAnthropicStream(body []byte) (*llm.Response, error) {
 		unread unreadEvents
 		extra  []llm.Part
 	)
-	blocks := anthropicBlocks{byIndex: map[int]*anthropicStreamBlock{}}
+	blocks := anthropicBlocks{order: make([]*anthropicStreamBlock, 0, 4)}
 events:
 	for s := newSSEScanner(body); s.next(); {
 		if d, ok := readAnthropicDelta(s.data); ok {
@@ -936,7 +966,7 @@ events:
 			continue
 		}
 		var e anthropicEvent
-		if err := unmarshalStream(s.data, &e); err != nil {
+		if err := unmarshalExact(s.data, &e); err != nil {
 			unread.skip(fmt.Errorf("event %q: %w", s.name, err))
 			continue
 		}
@@ -996,15 +1026,15 @@ events:
 }
 
 // anthropicLenientDelta appends what decodeOptions, which match names in any letter case and
-// keep every value of a repeated member, read in a delta event beyond what streamOptions read
+// keep every value of a repeated member, read in a delta event beyond what exactOptions read
 // (e): its text as text parts of their own.
 func anthropicLenientDelta(extra []llm.Part, data []byte, e *anthropicEvent) []llm.Part {
-	var l anthropicEvent
+	var l anthropicLenientEvent
 	if unmarshal(data, &l) != nil || l.Type != "content_block_delta" {
 		return extra
 	}
-	if e.Type == "content_block_delta" && l.Index == e.Index && l.Delta.Text == e.Delta.Text &&
-		l.Delta.Thinking == e.Delta.Thinking && l.Delta.PartialJSON == e.Delta.PartialJSON {
+	if e.Type == "content_block_delta" && l.Index == e.Index && string(l.Delta.Text) == e.Delta.Text &&
+		string(l.Delta.Thinking) == e.Delta.Thinking && string(l.Delta.PartialJSON) == e.Delta.PartialJSON {
 		return extra
 	}
 	for _, s := range [...]allText{l.Delta.Text, l.Delta.Thinking, l.Delta.PartialJSON} {

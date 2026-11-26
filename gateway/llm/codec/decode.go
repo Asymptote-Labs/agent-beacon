@@ -311,12 +311,20 @@ func joinInventory(inv, more llm.Inventory) llm.Inventory {
 	return inv
 }
 
-// streamOptions decode a stream event as the SDKs that reassemble streams read one (Python's
-// and TypeScript's JSON, Rust's serde): member names match exactly and a repeated member's last
+// exactOptions decode a stream event as the SDKs that reassemble streams read one (Python's and
+// TypeScript's JSON, Rust's serde): member names match exactly and a repeated member's last
 // value wins, so that a delta's text joins the text around it as it does in the client. What
 // decodeOptions read differently in the same event (a name in another letter case, an earlier
-// value) is recorded beside the reply, not spliced into it (see the stream decoders).
-var streamOptions = json.JoinOptions(decodeOptions, json.MatchCaseInsensitiveNames(false),
+// value) is recorded beside the reply, not spliced into it (see the stream decoders). They
+// carry no unmarshalers: with any set, json/v2 looks each decoded field's type up in a
+// sync.Map, which cost short streams several percent; event types whose fields are plain
+// strings take them.
+var exactOptions = json.JoinOptions(decodeOptions, json.MatchCaseInsensitiveNames(false))
+
+// streamOptions are exactOptions for event types whose fields keep every value of a repeated
+// member under decodeOptions (allText, chatContent, chatToolCalls, jsonText): each value
+// replaces the last instead. Only events a fast path leaves to the decoder pay for them.
+var streamOptions = json.JoinOptions(exactOptions,
 	json.WithUnmarshalers(json.JoinUnmarshalers(
 		json.UnmarshalFromFunc(func(dec *jsontext.Decoder, t *allText) error {
 			s, err := readString(dec)
@@ -338,6 +346,8 @@ var streamOptions = json.JoinOptions(decodeOptions, json.MatchCaseInsensitiveNam
 	)))
 
 func unmarshalStream(b []byte, v any) error { return json.Unmarshal(b, v, streamOptions) }
+
+func unmarshalExact(b []byte, v any) error { return json.Unmarshal(b, v, exactOptions) }
 
 // sameParts reports that two decodings of a value hold the same parts.
 func sameParts(a, b []llm.Part) bool {

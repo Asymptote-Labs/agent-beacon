@@ -665,8 +665,12 @@ func decodeChatResponse(body []byte) (*llm.Response, error) {
 // chatStream is a Chat Completions reply being assembled from its chunks: every choice, as
 // openai-python's ChatCompletionStreamState assembles them (scripts/differential).
 type chatStream struct {
-	resp    *llm.Response
-	choices map[int]*chatChoice
+	resp *llm.Response
+	// first is choice 0, the only one of nearly every reply, held here rather than in others,
+	// which is made only for a reply with another choice (n > 1).
+	first    chatChoice
+	hasFirst bool
+	others   map[int]*chatChoice
 	// cur is the choice the fast path's ops apply to, kept at hand: chunks carry one choice.
 	cur      *chatChoice
 	curIndex int
@@ -680,7 +684,7 @@ type chatStream struct {
 // chatChoice is one choice being assembled.
 type chatChoice struct {
 	reasoning, text, refusal []byte
-	calls                    map[int]*chatStreamCall
+	calls                    map[int]*chatStreamCall // made with the choice's first call
 	legacy                   *chatStreamCall
 	finish                   string
 }
@@ -756,13 +760,29 @@ func (st *chatStream) choice(index int) *chatChoice {
 	if st.cur != nil && st.curIndex == index {
 		return st.cur
 	}
-	c, ok := st.choices[index]
-	if !ok {
-		c = &chatChoice{calls: map[int]*chatStreamCall{}}
-		st.choices[index] = c
+	var c *chatChoice
+	if index == 0 {
+		c, st.hasFirst = &st.first, true
+	} else {
+		c = st.others[index]
+		if c == nil {
+			if st.others == nil {
+				st.others = map[int]*chatChoice{}
+			}
+			c = &chatChoice{}
+			st.others[index] = c
+		}
 	}
 	st.cur, st.curIndex = c, index
 	return c
+}
+
+// setCall puts c at index.
+func (ch *chatChoice) setCall(index int, c *chatStreamCall) {
+	if ch.calls == nil {
+		ch.calls = map[int]*chatStreamCall{}
+	}
+	ch.calls[index] = c
 }
 
 // call returns the call a fragment at index with call ID id (empty when it names none) goes to.
@@ -774,10 +794,10 @@ func (ch *chatChoice) call(index int, id string) *chatStreamCall {
 	switch {
 	case !ok:
 		c = &chatStreamCall{}
-		ch.calls[index] = c
+		ch.setCall(index, c)
 	case id != "" && c.id != "" && id != c.id:
 		c = &chatStreamCall{prev: c}
-		ch.calls[index] = c
+		ch.setCall(index, c)
 	}
 	return c
 }
@@ -857,7 +877,7 @@ func (st *chatStream) lenient(data []byte, exact *chatResponse) {
 }
 
 // empty reports that nothing of the reply has been assembled.
-func (st *chatStream) empty() bool { return len(st.choices) == 0 && st.extra == nil }
+func (st *chatStream) empty() bool { return !st.hasFirst && len(st.others) == 0 && st.extra == nil }
 
 // chatOp is one effect of a chunk, as the fast path reads it: q is a string as in the input.
 type chatOp struct {
@@ -1194,10 +1214,10 @@ func (ch *chatChoice) callAt(index int, id jsonString) *chatStreamCall {
 	switch {
 	case !ok:
 		c = &chatStreamCall{}
-		ch.calls[index] = c
+		ch.setCall(index, c)
 	case named && c.id != "" && !id.equals(c.id):
 		c = &chatStreamCall{prev: c}
-		ch.calls[index] = c
+		ch.setCall(index, c)
 	}
 	if named {
 		id.set(&c.id)
@@ -1211,7 +1231,7 @@ func (ch *chatChoice) callAt(index int, id jsonString) *chatStreamCall {
 // discarding it: the client was shown that content, and the error is counted as a chunk the
 // reply could not be recorded from.
 func decodeChatStream(body []byte) (*llm.Response, error) {
-	st := &chatStream{resp: &llm.Response{}, choices: map[int]*chatChoice{}}
+	st := &chatStream{resp: &llm.Response{}}
 	for s := newSSEScanner(body); s.next(); {
 		if bytes.Equal(bytes.TrimSpace(s.data), []byte("[DONE]")) {
 			break
@@ -1236,12 +1256,29 @@ func decodeChatStream(body []byte) (*llm.Response, error) {
 		st.lenient(s.data, &chunk)
 	}
 	resp := st.resp
-	for k, i := range slices.Sorted(maps.Keys(st.choices)) {
-		ch := st.choices[i]
+	// Choices in index order; the first appended names the reply's stop reason, unless it has
+	// none. Choice 0 is inline: a reply with only it sorts nothing.
+	k := 0
+	add := func(ch *chatChoice) {
 		resp.Parts = ch.appendParts(resp.Parts)
 		if k == 0 || resp.StopReason == "" {
 			resp.StopReason = ch.finish
 		}
+		k++
+	}
+	var keys []int
+	if st.others != nil {
+		keys = slices.Sorted(maps.Keys(st.others))
+	}
+	i := 0
+	for ; i < len(keys) && keys[i] < 0; i++ {
+		add(st.others[keys[i]])
+	}
+	if st.hasFirst {
+		add(&st.first)
+	}
+	for ; i < len(keys); i++ {
+		add(st.others[keys[i]])
 	}
 	resp.Parts = append(resp.Parts, st.extra...)
 	return st.unread.record(resp), nil
