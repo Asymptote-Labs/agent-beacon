@@ -234,26 +234,127 @@ func (c compactText) params() []byte {
 
 // jsonText is a field protocols send either as a string (taken as is: free-form tool input, JSON
 // arguments already encoded) or as a JSON value (compacted). set reports that the field was
-// present and not null.
+// present and not null. A field sent more than once keeps its first value in text and the others
+// in more (see allText).
 type jsonText struct {
 	text string
 	set  bool
+	more []string
 }
 
 func (t *jsonText) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
-	var err error
+	var (
+		s   string
+		err error
+	)
 	switch dec.PeekKind() {
 	case 'n':
 		_, err = dec.ReadToken()
-		*t = jsonText{}
+		return err
 	case '"':
-		t.text, err = readString(dec)
-		t.set = true
+		s, err = readString(dec)
 	default:
-		t.text, err = readCompact(dec)
-		t.set = true
+		s, err = readCompact(dec)
+	}
+	if t.set {
+		t.more = append(t.more, s)
+	} else {
+		t.text, t.set = s, true
 	}
 	return err
+}
+
+// A body may carry a member twice, or under names that differ only in letter case, which
+// decodeOptions match to the same field. Readers do not agree on which value counts: of the
+// providers scripts/differential measured, Anthropic keeps the last and OpenAI's Responses refuses
+// the body, encoding/json keeps the last whatever its case, other parsers the first. The content a
+// reader reads must be on record whichever reader it is, so a member that carries content keeps
+// every value it is given: text joined (allText), parts and messages appended, a call's input
+// repeated as a call of its own. A member sent once decodes as before, at no extra cost.
+
+// allText is a text member that keeps every value it is given, joined by newlines; empty values
+// add nothing, as appendText drops empty text.
+type allText string
+
+func (t *allText) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	s, err := readString(dec)
+	*t = allText(joinText(string(*t), s))
+	return err
+}
+
+// joinText joins a member's next value to the values it had.
+func joinText(have, s string) string {
+	switch {
+	case have == "":
+		return s
+	case s == "":
+		return have
+	}
+	return have + "\n" + s
+}
+
+// joinParts appends more to parts without writing into parts' array, which may be shared (a
+// memoized system prompt or tool catalog).
+func joinParts[T any](parts, more []T) []T {
+	if len(parts) == 0 {
+		return more
+	}
+	return slices.Concat(parts, more)
+}
+
+// joinInventory adds the elided volume of a message array sent again.
+func joinInventory(inv, more llm.Inventory) llm.Inventory {
+	if inv == nil {
+		return more
+	}
+	inv.AddInventory(more)
+	return inv
+}
+
+// streamOptions decode a stream event as the SDKs that reassemble streams read one (Python's
+// and TypeScript's JSON, Rust's serde): member names match exactly and a repeated member's last
+// value wins, so that a delta's text joins the text around it as it does in the client. What
+// decodeOptions read differently in the same event (a name in another letter case, an earlier
+// value) is recorded beside the reply, not spliced into it (see the stream decoders).
+var streamOptions = json.JoinOptions(decodeOptions, json.MatchCaseInsensitiveNames(false),
+	json.WithUnmarshalers(json.JoinUnmarshalers(
+		json.UnmarshalFromFunc(func(dec *jsontext.Decoder, t *allText) error {
+			s, err := readString(dec)
+			*t = allText(s)
+			return err
+		}),
+		json.UnmarshalFromFunc(func(dec *jsontext.Decoder, c *chatContent) error {
+			*c = nil
+			return c.UnmarshalJSONFrom(dec)
+		}),
+		json.UnmarshalFromFunc(func(dec *jsontext.Decoder, c *chatToolCalls) error {
+			*c = nil
+			return c.UnmarshalJSONFrom(dec)
+		}),
+		json.UnmarshalFromFunc(func(dec *jsontext.Decoder, t *jsonText) error {
+			*t = jsonText{}
+			return t.UnmarshalJSONFrom(dec)
+		}),
+	)))
+
+func unmarshalStream(b []byte, v any) error { return json.Unmarshal(b, v, streamOptions) }
+
+// sameParts reports that two decodings of a value hold the same parts.
+func sameParts(a, b []llm.Part) bool {
+	return slices.EqualFunc(a, b, func(x, y llm.Part) bool {
+		switch {
+		case x.Kind != y.Kind || x.Text != y.Text:
+			return false
+		case (x.Media == nil) != (y.Media == nil) || x.Media != nil && *x.Media != *y.Media:
+			return false
+		case (x.Call == nil) != (y.Call == nil) || x.Call != nil && *x.Call != *y.Call:
+			return false
+		case (x.Result == nil) != (y.Result == nil):
+			return false
+		}
+		return x.Result == nil || x.Result.CallID == y.Result.CallID && x.Result.IsError == y.Result.IsError &&
+			sameParts(x.Result.Parts, y.Result.Parts)
+	})
 }
 
 // formatFields decodes the response-shaping fields of a request. They are listed in the order

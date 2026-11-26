@@ -76,7 +76,7 @@ func compareSkim(t testing.TB, p llm.Protocol, body []byte) (int, *llm.Request) 
 		}
 	}
 	elided := 0
-	array := slices.ContainsFunc(skim.Messages, func(m llm.Message) bool { return m.Raw != nil })
+	array := slices.IndexFunc(skim.Messages, func(m llm.Message) bool { return m.Raw != nil })
 	for i, m := range skim.Messages {
 		fm := full.Messages[i]
 		must := i >= start || fm.Role == llm.RoleSystem
@@ -84,9 +84,9 @@ func compareSkim(t testing.TB, p llm.Protocol, body []byte) (int, *llm.Request) 
 			must = must || referenced[c.ID]
 		}
 		// The element a message came from is the skim's alone. In a request with a message
-		// array, only system instructions sent apart from it have none (a Responses input given
-		// as text has no array at all).
-		if array && m.Raw == nil && m.Role != llm.RoleSystem {
+		// array, only the messages sent apart from it, ahead of it, have none: system
+		// instructions, and a Responses input given as text as well as an array.
+		if array >= 0 && i > array && m.Raw == nil && m.Role != llm.RoleSystem {
 			t.Fatalf("%s: message %d has no element\nbody: %s", p, i, body)
 		}
 		bare := m

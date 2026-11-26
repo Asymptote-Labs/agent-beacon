@@ -47,13 +47,11 @@ func (openAIResponses) request(body []byte, skim *skimInput) (*llm.Request, erro
 func decodeResponsesRequest(body []byte, skim *skimInput) (*llm.Request, error) {
 	req := &llm.Request{}
 	var (
-		instructions string
-		instrParts   []llm.Part // the instructions, when cut from the body
-		instrCut     bool
-		inputText    *string // input sent as a string
-		input        []llm.Message
-		itemTypes    []string // input item types the codec does not know
-		tools        []llm.Tool
+		instrParts []llm.Part // the instructions' parts
+		inputText  *string    // input sent as a string
+		input      []llm.Message
+		itemTypes  []string // input item types the codec does not know
+		tools      []llm.Tool
 	)
 	formats := newFormats("text", "tool_choice", "response_format")
 	unknown, err := decodeRequestObject(body, responsesRequestFields, func(dec *jsontext.Decoder, name []byte) (bool, error) {
@@ -63,26 +61,32 @@ func decodeResponsesRequest(body []byte, skim *skimInput) (*llm.Request, error) 
 		case "stream":
 			return true, json.UnmarshalDecode(dec, &req.Stream)
 		case "instructions":
+			// instructions, input and tools sent twice keep both values (see allText).
 			if v, ok, err := skim.member(dec, "instructions"); ok {
-				instrParts, _ = v.([]llm.Part)
-				instrCut = true
+				parts, _ := v.([]llm.Part)
+				instrParts = joinParts(instrParts, parts)
 				return true, err
 			}
-			return true, json.UnmarshalDecode(dec, &instructions)
+			var s string
+			err := json.UnmarshalDecode(dec, &s)
+			instrParts = joinParts(instrParts, appendText(nil, llm.PartText, s))
+			return true, err
 		case "input":
-			inputText, input, itemTypes, req.Elided = nil, nil, nil, nil
 			switch dec.PeekKind() {
 			case 'n':
 				_, err := dec.ReadToken()
 				return true, err
 			case '"':
 				s, err := readString(dec)
+				if inputText != nil {
+					s = joinText(*inputText, s)
+				}
 				inputText = &s
 				return true, err
 			case '[':
 				if skim != nil {
-					var err error
-					input, req.Elided, itemTypes, err = skim.messages(dec, openAIResponses{})
+					msgs, elided, types, err := skim.messages(dec, openAIResponses{})
+					input, req.Elided, itemTypes = joinParts(input, msgs), joinInventory(req.Elided, elided), append(itemTypes, types...)
 					return true, err
 				}
 				var it responsesItem
@@ -109,12 +113,13 @@ func decodeResponsesRequest(body []byte, skim *skimInput) (*llm.Request, error) 
 			return true, err
 		case "tools":
 			if v, ok, err := skim.member(dec, "tools"); ok {
-				tools, _ = v.([]llm.Tool)
+				ts, _ := v.([]llm.Tool)
+				tools = joinParts(tools, ts)
 				return true, err
 			}
 			var ts []responsesTool
 			err := json.UnmarshalDecode(dec, &ts)
-			tools = appendResponsesTools(nil, ts, "")
+			tools = joinParts(tools, appendResponsesTools(nil, ts, ""))
 			return true, err
 		}
 		return formats.read(dec, name)
@@ -125,9 +130,6 @@ func decodeResponsesRequest(body []byte, skim *skimInput) (*llm.Request, error) 
 	req.Unknown, req.Format = unknown, formats.list()
 	req.Unknown = appendItemTypes(req.Unknown, itemTypes)
 	var lead []llm.Message
-	if !instrCut {
-		instrParts = appendText(nil, llm.PartText, instructions)
-	}
 	if instrParts != nil {
 		lead = append(lead, llm.Message{Role: llm.RoleSystem, Parts: instrParts})
 	}
@@ -246,9 +248,21 @@ type responsesItem struct {
 	Queries     jsonText         `json:"queries"`
 	Code        jsonText         `json:"code"`
 	Output      responsesContent `json:"output"`
-	Summary     []struct {
-		Text string `json:"text"`
-	} `json:"summary"`
+	Summary     responsesSummary `json:"summary"`
+}
+
+// responsesSummary is a reasoning item's summary; a summary member sent again appends its parts
+// (see allText).
+type responsesSummary []struct {
+	Text allText `json:"text"`
+}
+
+func (s *responsesSummary) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	var more responsesSummary
+	type plain responsesSummary
+	err := json.UnmarshalDecode(dec, (*plain)(&more))
+	*s = joinParts(*s, more)
+	return err
 }
 
 // appendMessages appends the conversation an item stands for, classified by item type: calls of
@@ -261,7 +275,7 @@ func (it *responsesItem) appendMessages(msgs []llm.Message) (_ []llm.Message, ok
 	case it.Type == "reasoning":
 		var parts []llm.Part
 		for _, s := range it.Summary {
-			parts = appendText(parts, llm.PartReasoning, s.Text)
+			parts = appendText(parts, llm.PartReasoning, string(s.Text))
 		}
 		parts = append(parts, it.Content.parts...)
 		return append(msgs, llm.Message{Role: llm.RoleAssistant, Parts: parts}), true
@@ -269,9 +283,7 @@ func (it *responsesItem) appendMessages(msgs []llm.Message) (_ []llm.Message, ok
 		// A pointer to a stored item: its content is not in the request.
 		return msgs, true
 	case it.Type == "mcp_call":
-		msgs = append(msgs, llm.Message{Role: llm.RoleAssistant, Parts: []llm.Part{
-			callPart(it.ID, "mcp__"+it.ServerLabel+"__"+it.Name, it.Arguments.text),
-		}})
+		msgs = append(msgs, llm.Message{Role: llm.RoleAssistant, Parts: appendCalls(nil, it.ID, "mcp__"+it.ServerLabel+"__"+it.Name, &it.Arguments)})
 		if it.Output.set {
 			msgs = append(msgs, llm.Message{Role: llm.RoleTool, Parts: []llm.Part{resultPart(it.ID, it.Output.parts, false)}})
 		}
@@ -281,7 +293,7 @@ func (it *responsesItem) appendMessages(msgs []llm.Message) (_ []llm.Message, ok
 		if name == "" {
 			name = strings.TrimSuffix(it.Type, "_call")
 		}
-		return append(msgs, llm.Message{Role: llm.RoleAssistant, Parts: []llm.Part{callPart(it.callID(), name, it.args())}}), true
+		return append(msgs, llm.Message{Role: llm.RoleAssistant, Parts: appendCalls(nil, it.callID(), name, it.args())}), true
 	case strings.HasSuffix(it.Type, "_output"):
 		return append(msgs, llm.Message{Role: llm.RoleTool, Parts: []llm.Part{resultPart(it.callID(), it.Output.parts, false)}}), true
 	}
@@ -297,14 +309,17 @@ func (it *responsesItem) callID() string {
 }
 
 // args is a call's input, from whichever field its tool kind carries it in.
-func (it *responsesItem) args() string {
+func (it *responsesItem) args() *jsonText {
 	for _, f := range []*jsonText{&it.Arguments, &it.Input, &it.Action, &it.Operation, &it.Queries, &it.Code} {
 		if f.set {
-			return f.text
+			return f
 		}
 	}
-	return ""
+	return &noArgs
 }
+
+// noArgs is the input of a call that has none; it is never written.
+var noArgs jsonText
 
 func (openAIResponses) decode(raw []byte, msgs []llm.Message) ([]llm.Message, bool, string, error) {
 	var it responsesItem
@@ -370,7 +385,7 @@ func (openAIResponses) measure(sk *skimmer, raw []byte) bool {
 				var n int
 				ok := s.isNull() || s.object(func(name []byte) bool {
 					if string(name) == "text" {
-						return s.strLen(&n)
+						return s.strJoinLen(&n)
 					}
 					s.skip()
 					return true
@@ -470,13 +485,13 @@ func responsesPartLen(s *rawScan, ps *partSum) bool {
 		case "type":
 			return s.strVal(&typ)
 		case "text":
-			return s.strLen(&textLen)
+			return s.strJoinLen(&textLen)
 		case "refusal":
-			return s.strLen(&refusalLen)
+			return s.strJoinLen(&refusalLen)
 		case "stdout":
-			return s.strLen(&stdoutLen)
+			return s.strJoinLen(&stdoutLen)
 		case "stderr":
-			return s.strLen(&stderrLen)
+			return s.strJoinLen(&stderrLen)
 		case "image_url", "file_id", "file_data", "file_url":
 			return s.strLen(&n)
 		case "input_audio":
@@ -534,24 +549,25 @@ type responsesContent struct {
 	set   bool
 }
 
+// UnmarshalJSONFrom decodes the field; a field sent again appends its parts (see allText).
 func (c *responsesContent) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
-	*c = responsesContent{set: true}
+	var parts []llm.Part
 	switch dec.PeekKind() {
 	case 'n':
-		c.set = false
 		_, err := dec.ReadToken()
 		return err
 	case '"':
 		s, err := readString(dec)
-		c.parts = appendText(nil, llm.PartText, s)
-		return err
+		if err != nil {
+			return err
+		}
+		parts = appendText(nil, llm.PartText, s)
 	case '{':
 		var p responsesPart
 		if err := json.UnmarshalDecode(dec, &p); err != nil {
 			return err
 		}
-		c.parts = p.append(nil)
-		return nil
+		parts = p.append(nil)
 	case '[':
 		if _, err := dec.ReadToken(); err != nil {
 			return err
@@ -561,29 +577,33 @@ func (c *responsesContent) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 			if err := json.UnmarshalDecode(dec, &p); err != nil {
 				return err
 			}
-			c.parts = p.append(c.parts)
+			parts = p.append(parts)
 		}
-		_, err := dec.ReadToken()
-		return err
+		if _, err := dec.ReadToken(); err != nil {
+			return err
+		}
+	default:
+		return fmt.Errorf("content is neither a string, an object nor an array")
 	}
-	return fmt.Errorf("content is neither a string, an object nor an array")
+	c.parts, c.set = joinParts(c.parts, parts), true
+	return nil
 }
 
 type responsesPart struct {
-	Type       string `json:"type"`
-	Text       string `json:"text"`
-	Refusal    string `json:"refusal"`
-	ImageURL   string `json:"image_url"`
-	FileID     string `json:"file_id"`
-	FileData   string `json:"file_data"`
-	FileURL    string `json:"file_url"`
+	Type       string  `json:"type"`
+	Text       allText `json:"text"`
+	Refusal    allText `json:"refusal"`
+	ImageURL   string  `json:"image_url"`
+	FileID     string  `json:"file_id"`
+	FileData   string  `json:"file_data"`
+	FileURL    string  `json:"file_url"`
 	InputAudio *struct {
 		Data   string `json:"data"`
 		Format string `json:"format"`
 	} `json:"input_audio"`
 	// Stdout and Stderr are a shell call's output (shell_call_output), which the model reads.
-	Stdout string `json:"stdout"`
-	Stderr string `json:"stderr"`
+	Stdout allText `json:"stdout"`
+	Stderr allText `json:"stderr"`
 }
 
 func (p responsesPart) append(parts []llm.Part) []llm.Part {
@@ -606,11 +626,11 @@ func (p responsesPart) append(parts []llm.Part) []llm.Part {
 			return append(parts, mediaPart(&llm.Media{Type: "audio", MIME: "audio/" + p.InputAudio.Format, Data: p.InputAudio.Data}))
 		}
 	case "refusal":
-		return appendText(parts, llm.PartText, p.Refusal)
+		return appendText(parts, llm.PartText, string(p.Refusal))
 	case "reasoning_text":
-		return appendText(parts, llm.PartReasoning, p.Text)
+		return appendText(parts, llm.PartReasoning, string(p.Text))
 	}
-	return appendText(appendText(appendText(parts, llm.PartText, p.Text), llm.PartText, p.Stdout), llm.PartText, p.Stderr)
+	return appendText(appendText(appendText(parts, llm.PartText, string(p.Text)), llm.PartText, string(p.Stdout)), llm.PartText, string(p.Stderr))
 }
 
 type responsesResponse struct {
@@ -675,26 +695,50 @@ func decodeResponsesResponse(body []byte) (*llm.Response, error) {
 	return r.response(r.Output), nil
 }
 
-// decodeResponsesStream prefers the full response a terminal event carries and falls back to
-// the items streamed as done: some backends (Codex's, with store=false) send a terminal response
-// with an empty output.
+// responsesEvent is a stream event as the decoder reads one the fast path leaves to it.
+type responsesEvent struct {
+	Type        string             `json:"type"`
+	Response    *responsesResponse `json:"response"`
+	OutputIndex *int               `json:"output_index"`
+	Item        *responsesItem     `json:"item"`
+	Code        string             `json:"code"`
+	Message     string             `json:"message"`
+	Error       *apiError          `json:"error"`
+}
+
+// index is the event's output index, 0 when it names none.
+func (e *responsesEvent) index() int {
+	if e.OutputIndex == nil {
+		return 0
+	}
+	return *e.OutputIndex
+}
+
+// decodeResponsesStream records what each reader of the stream acts on (scripts/differential):
+// the terminal event's response, which openai-python's ResponseStream reports; every item a
+// response.output_item.done event carried that the terminal response does not hold, which
+// Codex runs as it arrives (some backends, Codex's with store=false, send a terminal response
+// with an empty output); and, for an item neither holds (a stream cut short), the text and
+// arguments its deltas streamed to the client. An error event after any of that ends the reply
+// rather than discarding it, and is counted as an event the reply could not be recorded from.
 func decodeResponsesStream(body []byte) (*llm.Response, error) {
 	var created, final *responsesResponse
 	var unread unreadEvents
 	items := map[int]responsesItem{}
+	// streamed are the output indexes delta events named, each once per run of events.
+	var streamed []int
+	stream := func(index int) {
+		if index >= 0 && (len(streamed) == 0 || streamed[len(streamed)-1] != index) {
+			streamed = append(streamed, index)
+		}
+	}
+events:
 	for s := newSSEScanner(body); s.next(); {
-		if inertResponsesEvent(s.data) {
+		if inert, index := inertResponsesEvent(s.data); inert {
+			stream(index)
 			continue
 		}
-		var e struct {
-			Type        string             `json:"type"`
-			Response    *responsesResponse `json:"response"`
-			OutputIndex int                `json:"output_index"`
-			Item        *responsesItem     `json:"item"`
-			Code        string             `json:"code"`
-			Message     string             `json:"message"`
-			Error       *apiError          `json:"error"`
-		}
+		var e responsesEvent
 		if err := unmarshal(s.data, &e); err != nil {
 			unread.skip(fmt.Errorf("event %q: %w", s.name, err))
 			continue
@@ -706,15 +750,25 @@ func decodeResponsesStream(body []byte) (*llm.Response, error) {
 			}
 		case "response.output_item.done":
 			if e.Item != nil {
-				items[e.OutputIndex] = *e.Item
+				items[e.index()] = *e.Item
 			}
 		case "response.completed", "response.incomplete", "response.failed":
 			final = e.Response
 		case "error":
+			err := (&apiError{Type: e.Code, Message: e.Message}).err()
 			if e.Error != nil {
-				return nil, e.Error.err()
+				err = e.Error.err()
 			}
-			return nil, (&apiError{Type: e.Code, Message: e.Message}).err()
+			if final == nil && len(items) == 0 && len(streamed) == 0 {
+				return nil, err
+			}
+			unread.skip(err)
+			break events
+		default:
+			// An event the fast path would have taken as inert, had its shape not sent it here.
+			if e.OutputIndex != nil {
+				stream(*e.OutputIndex)
+			}
 		}
 	}
 	r := final
@@ -725,24 +779,98 @@ func decodeResponsesStream(body []byte) (*llm.Response, error) {
 			r.ID, r.Model = created.ID, created.Model
 		}
 	}
-	if len(r.Output) > 0 {
-		return unread.record(r.response(r.Output)), nil
-	}
-	var done []responsesItem
+	out := r.Output
 	for _, i := range slices.Sorted(maps.Keys(items)) {
-		done = append(done, items[i])
+		it := items[i]
+		if i < len(r.Output) && sameItem(&r.Output[i], &it) || slices.ContainsFunc(r.Output, func(o responsesItem) bool { return sameItem(&o, &it) }) {
+			continue
+		}
+		out = append(slices.Clip(out), it)
 	}
-	return unread.record(r.response(done)), nil
+	resp := r.response(out)
+	var missing []int
+	for _, i := range streamed {
+		if _, done := items[i]; !done && i >= len(r.Output) && !slices.Contains(missing, i) {
+			missing = append(missing, i)
+		}
+	}
+	if missing != nil {
+		resp.Parts = appendStreamedItems(resp.Parts, body, missing)
+	}
+	return unread.record(resp), nil
+}
+
+// sameItem reports that two output items stand for the same messages.
+func sameItem(a, b *responsesItem) bool {
+	am, _ := a.appendMessages(nil)
+	bm, _ := b.appendMessages(nil)
+	return slices.EqualFunc(am, bm, func(x, y llm.Message) bool { return x.Role == y.Role && sameParts(x.Parts, y.Parts) })
+}
+
+// appendStreamedItems appends the output items at indexes, which no done event or terminal
+// response carried, as their delta events streamed them: reasoning, text, then the call the item
+// announced with the arguments streamed for it. Events are read as the SDKs read them
+// (streamOptions).
+func appendStreamedItems(parts []llm.Part, body []byte, indexes []int) []llm.Part {
+	slices.Sort(indexes)
+	type streamedItem struct {
+		item                  *responsesItem
+		reasoning, text, args []byte
+	}
+	st := make([]streamedItem, len(indexes))
+	for s := newSSEScanner(body); s.next(); {
+		var e struct {
+			Type        string         `json:"type"`
+			OutputIndex *int           `json:"output_index"`
+			Item        *responsesItem `json:"item"`
+			Delta       string         `json:"delta"`
+		}
+		if unmarshalStream(s.data, &e) != nil || e.OutputIndex == nil {
+			continue
+		}
+		k, ok := slices.BinarySearch(indexes, *e.OutputIndex)
+		if !ok {
+			continue
+		}
+		it := &st[k]
+		switch e.Type {
+		case "response.output_item.added":
+			it.item = e.Item
+		case "response.output_text.delta", "response.refusal.delta":
+			it.text = append(it.text, e.Delta...)
+		case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
+			it.reasoning = append(it.reasoning, e.Delta...)
+		case "response.function_call_arguments.delta", "response.custom_tool_call_input.delta",
+			"response.mcp_call_arguments.delta", "response.code_interpreter_call_code.delta":
+			it.args = append(it.args, e.Delta...)
+		}
+	}
+	for _, it := range st {
+		parts = appendText(parts, llm.PartReasoning, bytesString(it.reasoning))
+		parts = appendText(parts, llm.PartText, bytesString(it.text))
+		if it.item == nil || !strings.HasSuffix(it.item.Type, "_call") {
+			parts = appendText(parts, llm.PartText, bytesString(it.args))
+			continue
+		}
+		name := it.item.Name
+		if name == "" {
+			name = strings.TrimSuffix(it.item.Type, "_call")
+		}
+		parts = append(parts, callPart(it.item.callID(), name, bytesString(it.args)))
+	}
+	return parts
 }
 
 // inertResponsesEvent is the fast path: it reports that an event is one the decoder reads and
 // ignores (text and argument deltas, part and item announcements: every type but the ones
 // decodeResponsesStream acts on), checking what decoding it would check, so that it is skipped
-// without being decoded. Anything else goes to the decoder.
-func inertResponsesEvent(data []byte) bool {
+// without being decoded. Anything else goes to the decoder. index is the event's output_index,
+// -1 when it names none.
+func inertResponsesEvent(data []byte) (inert bool, index int) {
 	s := newJSONReader(data)
 	var typ []byte
 	var seen uint8
+	index = -1
 	ok := s.object(func(name []byte) bool {
 		switch string(name) {
 		case "type":
@@ -761,7 +889,8 @@ func inertResponsesEvent(data []byte) bool {
 			if s.isNull() {
 				return true
 			}
-			_, ok := s.intValue()
+			var ok bool
+			index, ok = s.intValue()
 			return ok
 		case "response", "item", "code", "message", "error":
 			return s.isNull()
@@ -769,12 +898,12 @@ func inertResponsesEvent(data []byte) bool {
 		return s.skip()
 	}, false)
 	if !ok || !s.done() {
-		return false
+		return false, -1
 	}
 	switch string(unquotedType(typ)) {
 	case "response.created", "response.in_progress", "response.output_item.done",
 		"response.completed", "response.incomplete", "response.failed", "error":
-		return false
+		return false, -1
 	}
-	return true
+	return true, index
 }

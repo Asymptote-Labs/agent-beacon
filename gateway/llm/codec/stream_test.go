@@ -454,7 +454,7 @@ func TestStreamFastPaths(t *testing.T) {
 		}
 	}
 	for sc := newSSEScanner(responsesSSE(text, call)); sc.next(); {
-		if !inertResponsesEvent(sc.data) {
+		if inert, _ := inertResponsesEvent(sc.data); !inert {
 			slow[llm.OpenAIResponses]++
 		}
 	}

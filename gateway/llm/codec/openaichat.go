@@ -65,12 +65,12 @@ func decodeChatRequest(body []byte, skim *skimInput) (*llm.Request, error) {
 		case "stream":
 			return true, json.UnmarshalDecode(dec, &req.Stream)
 		case "messages":
+			// messages, tools and functions sent twice keep both values (see allText).
 			if skim != nil {
-				var err error
-				req.Messages, req.Elided, _, err = skim.messages(dec, openAIChat{})
+				msgs, elided, _, err := skim.messages(dec, openAIChat{})
+				req.Messages, req.Elided = joinParts(req.Messages, msgs), joinInventory(req.Elided, elided)
 				return true, err
 			}
-			req.Messages = nil
 			var m chatMessage
 			return true, readArray(dec, func() error {
 				m = chatMessage{}
@@ -82,16 +82,19 @@ func decodeChatRequest(body []byte, skim *skimInput) (*llm.Request, error) {
 			})
 		case "tools":
 			if v, ok, err := skim.member(dec, "tools"); ok {
-				tools, _ = v.([]llm.Tool)
+				ts, _ := v.([]llm.Tool)
+				tools = joinParts(tools, ts)
 				return true, err
 			}
 			var ts []chatTool
 			err := json.UnmarshalDecode(dec, &ts)
-			tools = chatTools(ts)
+			tools = joinParts(tools, chatTools(ts))
 			return true, err
 		case "functions":
-			functions = nil
-			return true, json.UnmarshalDecode(dec, &functions)
+			var fs []chatFunction
+			err := json.UnmarshalDecode(dec, &fs)
+			functions = append(functions, fs...)
+			return true, err
 		}
 		return formats.read(dec, name)
 	})
@@ -143,11 +146,25 @@ type chatFunction struct {
 	Name        string         `json:"name"`
 	Description string         `json:"description"`
 	Parameters  jsontext.Value `json:"parameters"`
-	Arguments   string         `json:"arguments"`
+	Arguments   jsonText       `json:"arguments"`
 }
 
 func (f chatFunction) tool() llm.Tool {
 	return llm.Tool{Name: f.Name, Description: f.Description, Parameters: f.Parameters, Kind: "function"}
+}
+
+// appendCalls appends a call of the function with its arguments, and one more for each value of
+// an arguments member sent again (see allText).
+func (f chatFunction) appendCalls(parts []llm.Part, id string) []llm.Part {
+	return appendCalls(parts, id, f.Name, &f.Arguments)
+}
+
+func appendCalls(parts []llm.Part, id, name string, args *jsonText) []llm.Part {
+	parts = append(parts, callPart(id, name, args.text))
+	for _, a := range args.more {
+		parts = append(parts, callPart(id, name, a))
+	}
+	return parts
 }
 
 type chatToolCall struct {
@@ -160,36 +177,38 @@ type chatToolCall struct {
 
 // chatCustomCall is a call to a custom tool, whose input is free text rather than JSON.
 type chatCustomCall struct {
-	Name  string `json:"name"`
-	Input string `json:"input"`
+	Name  string   `json:"name"`
+	Input jsonText `json:"input"`
 }
 
-// name and args are the call's tool name and input, whether it calls a function or a custom
-// (free-text input) tool.
-func (c chatToolCall) name() string {
+// appendCalls appends the call, whether it calls a function or a custom (free-text input) tool.
+func (c *chatToolCall) appendCalls(parts []llm.Part) []llm.Part {
 	if c.Custom != nil {
-		return c.Custom.Name
+		return appendCalls(parts, c.ID, c.Custom.Name, &c.Custom.Input)
 	}
-	return c.Function.Name
+	return c.Function.appendCalls(parts, c.ID)
 }
 
-func (c chatToolCall) args() string {
-	if c.Custom != nil {
-		return c.Custom.Input
-	}
-	return c.Function.Arguments
+// chatToolCalls are a message's tool calls; a tool_calls member sent again appends its calls.
+type chatToolCalls []chatToolCall
+
+func (c *chatToolCalls) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	var calls []chatToolCall
+	err := json.UnmarshalDecode(dec, &calls)
+	*c = joinParts(*c, calls)
+	return err
 }
 
 // chatMessage is a request message, a response message, or a stream delta.
 type chatMessage struct {
-	Role             string         `json:"role"`
-	Content          chatContent    `json:"content"`
-	Name             string         `json:"name"`
-	ToolCallID       string         `json:"tool_call_id"`
-	ToolCalls        []chatToolCall `json:"tool_calls"`
-	FunctionCall     *chatFunction  `json:"function_call"`
-	ReasoningContent string         `json:"reasoning_content"`
-	Refusal          string         `json:"refusal"`
+	Role             string        `json:"role"`
+	Content          chatContent   `json:"content"`
+	Name             string        `json:"name"`
+	ToolCallID       string        `json:"tool_call_id"`
+	ToolCalls        chatToolCalls `json:"tool_calls"`
+	FunctionCall     *chatFunction `json:"function_call"`
+	ReasoningContent allText       `json:"reasoning_content"`
+	Refusal          allText       `json:"refusal"`
 }
 
 func (m chatMessage) decode() llm.Message {
@@ -213,14 +232,14 @@ func (m chatMessage) assistantParts(content []llm.Part) []llm.Part {
 	if m.ReasoningContent == "" && m.Refusal == "" && len(m.ToolCalls) == 0 && m.FunctionCall == nil {
 		return content
 	}
-	parts := appendText(nil, llm.PartReasoning, m.ReasoningContent)
+	parts := appendText(nil, llm.PartReasoning, string(m.ReasoningContent))
 	parts = append(parts, content...)
-	parts = appendText(parts, llm.PartText, m.Refusal)
-	for _, c := range m.ToolCalls {
-		parts = append(parts, callPart(c.ID, c.name(), c.args()))
+	parts = appendText(parts, llm.PartText, string(m.Refusal))
+	for i := range m.ToolCalls {
+		parts = m.ToolCalls[i].appendCalls(parts)
 	}
 	if m.FunctionCall != nil {
-		parts = append(parts, callPart("", m.FunctionCall.Name, m.FunctionCall.Arguments))
+		parts = m.FunctionCall.appendCalls(parts, "")
 	}
 	return parts
 }
@@ -271,9 +290,9 @@ func (openAIChat) measure(sk *skimmer, raw []byte) bool {
 			fcall = true
 			return chatFunctionLen(&s, &fcallName, &fcallArgs)
 		case "reasoning_content":
-			return s.strLen(&reasoningLen)
+			return s.strJoinLen(&reasoningLen)
 		case "refusal":
-			return s.strLen(&refusalLen)
+			return s.strJoinLen(&refusalLen)
 		}
 		s.skip()
 		return true
@@ -347,12 +366,16 @@ func (sk *skimmer) chatToolCalls(s *rawScan, calls *partSum) bool {
 					return true
 				}
 				custom = true
+				inSeen := false
 				return s.object(func(name []byte) bool {
 					switch string(name) {
 					case "name":
 						return s.strLen(&customName)
 					case "input":
-						return s.strLen(&customIn)
+						// A repeated input is a call of its own (jsonText): give up.
+						ok := !inSeen && s.strLen(&customIn)
+						inSeen = true
+						return ok
 					}
 					s.skip()
 					return true
@@ -372,8 +395,10 @@ func (sk *skimmer) chatToolCalls(s *rawScan, calls *partSum) bool {
 	return true
 }
 
-// chatFunctionLen measures a chatFunction object's name and arguments.
+// chatFunctionLen measures a chatFunction object's name and arguments. It gives up on repeated
+// arguments, each a call of its own (jsonText).
 func chatFunctionLen(s *rawScan, nameLen, argsLen *int) bool {
+	argsSeen := false
 	return s.object(func(name []byte) bool {
 		var n int
 		switch string(name) {
@@ -382,7 +407,9 @@ func chatFunctionLen(s *rawScan, nameLen, argsLen *int) bool {
 		case "description":
 			return s.strLen(&n)
 		case "arguments":
-			return s.strLen(argsLen)
+			ok := !argsSeen && s.strLen(argsLen)
+			argsSeen = true
+			return ok
 		}
 		s.skip() // parameters, a raw value, among them
 		return true
@@ -434,9 +461,9 @@ func (sk *skimmer) chatContent(s *rawScan, ps *partSum) bool {
 			case "type":
 				return s.strVal(&typ)
 			case "text":
-				return s.strLen(&textLen)
+				return s.strJoinLen(&textLen)
 			case "refusal":
-				return s.strLen(&refusalLen)
+				return s.strJoinLen(&refusalLen)
 			case "image_url":
 				if !imageSeen && s.peek() == '"' {
 					imageSeen, image = true, true
@@ -484,7 +511,8 @@ func (sk *skimmer) chatContent(s *rawScan, ps *partSum) bool {
 	return true
 }
 
-// chatContent is a content field, null, a string or an array of parts, decoded into parts.
+// chatContent is a content field, null, a string or an array of parts, decoded into parts. A
+// content member sent again appends its parts (see allText).
 type chatContent []llm.Part
 
 func (c *chatContent) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
@@ -494,7 +522,7 @@ func (c *chatContent) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 		return err
 	case '"':
 		s, err := readString(dec)
-		*c = appendText(nil, llm.PartText, s)
+		*c = joinParts(*c, appendText(nil, llm.PartText, s))
 		return err
 	case '[':
 		if _, err := dec.ReadToken(); err != nil {
@@ -508,7 +536,7 @@ func (c *chatContent) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 			}
 			parts = p.append(parts)
 		}
-		*c = parts
+		*c = joinParts(*c, parts)
 		_, err := dec.ReadToken()
 		return err
 	}
@@ -517,8 +545,8 @@ func (c *chatContent) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 
 type chatContentPart struct {
 	Type       string        `json:"type"`
-	Text       string        `json:"text"`
-	Refusal    string        `json:"refusal"`
+	Text       allText       `json:"text"`
+	Refusal    allText       `json:"refusal"`
 	ImageURL   *chatImageURL `json:"image_url"`
 	InputAudio *struct {
 		Data   string `json:"data"`
@@ -564,9 +592,9 @@ func (p chatContentPart) append(parts []llm.Part) []llm.Part {
 			return append(parts, mediaPart(fileMedia("file", p.File.FileID)))
 		}
 	case "refusal":
-		return appendText(parts, llm.PartText, p.Refusal)
+		return appendText(parts, llm.PartText, string(p.Refusal))
 	}
-	return appendText(parts, llm.PartText, p.Text)
+	return appendText(parts, llm.PartText, string(p.Text))
 }
 
 type chatUsage struct {
@@ -607,7 +635,9 @@ func (openAIChat) DecodeResponse(body []byte) (*llm.Response, error) {
 	return resp, nil
 }
 
-// decodeChatResponse decodes the first choice; gateways and agents ask for one (n=1).
+// decodeChatResponse decodes every choice, in order: gateways and agents ask for one (n=1), but a
+// client that asks for more is shown, and may act on, any of them. The first choice's finish
+// reason is the reply's.
 func decodeChatResponse(body []byte) (*llm.Response, error) {
 	var r chatResponse
 	if err := unmarshal(body, &r); err != nil {
@@ -620,38 +650,134 @@ func decodeChatResponse(body []byte) (*llm.Response, error) {
 	if r.Usage != nil {
 		resp.Usage = r.Usage.usage()
 	}
-	if len(r.Choices) > 0 {
-		c := r.Choices[0]
-		resp.Parts = c.Message.assistantParts(c.Message.Content)
-		resp.StopReason = c.FinishReason
+	for i := range r.Choices {
+		c := &r.Choices[i]
+		if i == 0 {
+			resp.Parts = c.Message.assistantParts(c.Message.Content)
+			resp.StopReason = c.FinishReason
+			continue
+		}
+		resp.Parts = append(resp.Parts, c.Message.assistantParts(c.Message.Content)...)
 	}
 	return resp, nil
 }
 
-// chatStream is a Chat Completions reply being assembled from its chunks.
+// chatStream is a Chat Completions reply being assembled from its chunks: every choice, as
+// openai-python's ChatCompletionStreamState assembles them (scripts/differential).
 type chatStream struct {
-	resp                     *llm.Response
+	resp    *llm.Response
+	choices map[int]*chatChoice
+	// cur is the choice the fast path's ops apply to, kept at hand: chunks carry one choice.
+	cur      *chatChoice
+	curIndex int
+	// extra is what a lenient reading of the chunks read beyond what the SDKs read
+	// (chatStream.lenient).
+	extra  []llm.Part
+	ops    []chatOp // the fast path's reading of the current chunk
+	unread unreadEvents
+}
+
+// chatChoice is one choice being assembled.
+type chatChoice struct {
 	reasoning, text, refusal []byte
 	calls                    map[int]*chatStreamCall
 	legacy                   *chatStreamCall
-	ops                      []chatOp // the fast path's reading of the current chunk
-	unread                   unreadEvents
+	finish                   string
 }
 
 // chatStreamCall is a tool call being assembled from its fragments.
 type chatStreamCall struct {
-	id, name    string
+	id          string
+	name        callName
 	args        []byte
 	custom      bool
-	customName  string
+	customName  callName
 	customInput []byte
+	// prev is the call assembled at the same index before a fragment with another call ID
+	// started this one.
+	prev *chatStreamCall
 }
 
-func (st *chatStream) call(index int) *chatStreamCall {
-	c, ok := st.calls[index]
+// callName is a call's tool name assembled from fragments as the SDKs read it: joined, as
+// openai-python appends every fragment ("ba" then "sh" is "bash"), and the last fragment, which
+// the openai TypeScript SDK keeps ("sh"). The call is recorded under both when they differ. A
+// fragment repeating the joined name changes neither: a provider that resends the name with
+// every fragment names one tool, and the Python SDK's "bashbash" names none a client could run.
+type callName struct{ joined, last string }
+
+func (n *callName) add(s string) {
+	switch {
+	case s == "":
+		return
+	case n.joined == "":
+		n.joined = s
+	case s != n.joined:
+		n.joined += s
+	}
+	n.last = s
+}
+
+// addFragment is add for a fragment the fast path read, allocating only for a new one.
+func (n *callName) addFragment(s jsonString) {
+	switch {
+	case s.empty():
+	case n.joined == "":
+		s.set(&n.joined)
+		n.last = n.joined
+	case s.equals(n.joined):
+		n.last = n.joined
+	default:
+		var v string
+		s.set(&v)
+		n.joined += v
+		n.last = v
+	}
+}
+
+// appendTo appends the call assembled at index, then the same call under the last name fragment
+// when that differs from the joined name (callName).
+func (c *chatStreamCall) appendTo(calls []chatToolCall, index int) []chatToolCall {
+	tc := chatToolCall{Index: index, ID: c.id, Function: chatFunction{Name: c.name.joined, Arguments: jsonText{text: bytesString(c.args)}}}
+	if c.custom {
+		tc.Custom = &chatCustomCall{Name: c.customName.joined, Input: jsonText{text: bytesString(c.customInput)}}
+	}
+	calls = append(calls, tc)
+	if c.name.last != c.name.joined || c.custom && c.customName.last != c.customName.joined {
+		tc.Function.Name = c.name.last
+		if c.custom {
+			tc.Custom = &chatCustomCall{Name: c.customName.last, Input: tc.Custom.Input}
+		}
+		calls = append(calls, tc)
+	}
+	return calls
+}
+
+func (st *chatStream) choice(index int) *chatChoice {
+	if st.cur != nil && st.curIndex == index {
+		return st.cur
+	}
+	c, ok := st.choices[index]
 	if !ok {
+		c = &chatChoice{calls: map[int]*chatStreamCall{}}
+		st.choices[index] = c
+	}
+	st.cur, st.curIndex = c, index
+	return c
+}
+
+// call returns the call a fragment at index with call ID id (empty when it names none) goes to.
+// A fragment naming an ID other than the one assembled at its index starts a new call there:
+// clients that key fragments by ID read two calls, and the first call's arguments must not run
+// into the second's.
+func (ch *chatChoice) call(index int, id string) *chatStreamCall {
+	c, ok := ch.calls[index]
+	switch {
+	case !ok:
 		c = &chatStreamCall{}
-		st.calls[index] = c
+		ch.calls[index] = c
+	case id != "" && c.id != "" && id != c.id:
+		c = &chatStreamCall{prev: c}
+		ch.calls[index] = c
 	}
 	return c
 }
@@ -662,24 +788,17 @@ func (c *chatStreamCall) merge(f *chatToolCall) {
 	if f.ID != "" {
 		c.id = f.ID
 	}
-	if f.Function.Name != "" {
-		c.name = f.Function.Name
-	}
-	c.args = append(c.args, f.Function.Arguments...)
+	c.name.add(f.Function.Name)
+	c.args = append(c.args, f.Function.Arguments.text...)
 	if f.Custom != nil {
 		c.custom = true
-		if f.Custom.Name != "" {
-			c.customName = f.Custom.Name
-		}
-		c.customInput = append(c.customInput, f.Custom.Input...)
+		c.customName.add(f.Custom.Name)
+		c.customInput = append(c.customInput, f.Custom.Input.text...)
 	}
 }
 
 // apply folds in a chunk the decoder decoded.
-func (st *chatStream) apply(chunk *chatResponse) error {
-	if chunk.Error != nil {
-		return chunk.Error.err()
-	}
+func (st *chatStream) apply(chunk *chatResponse) {
 	if chunk.ID != "" {
 		st.resp.ID = chunk.ID
 	}
@@ -690,35 +809,55 @@ func (st *chatStream) apply(chunk *chatResponse) error {
 		st.resp.Usage = chunk.Usage.usage()
 	}
 	for _, c := range chunk.Choices {
-		if c.Index != 0 {
-			continue
-		}
+		ch := st.choice(c.Index)
 		d := c.Delta
-		st.reasoning = append(st.reasoning, d.ReasoningContent...)
-		st.refusal = append(st.refusal, d.Refusal...)
+		ch.reasoning = append(ch.reasoning, d.ReasoningContent...)
+		ch.refusal = append(ch.refusal, d.Refusal...)
 		for _, p := range d.Content {
 			if p.Kind == llm.PartText {
-				st.text = append(st.text, p.Text...)
+				ch.text = append(ch.text, p.Text...)
 			}
 		}
 		for i := range d.ToolCalls {
-			st.call(d.ToolCalls[i].Index).merge(&d.ToolCalls[i])
+			tc := &d.ToolCalls[i]
+			ch.call(tc.Index, tc.ID).merge(tc)
 		}
 		if d.FunctionCall != nil {
-			if st.legacy == nil {
-				st.legacy = &chatStreamCall{}
+			if ch.legacy == nil {
+				ch.legacy = &chatStreamCall{}
 			}
-			if d.FunctionCall.Name != "" {
-				st.legacy.name = d.FunctionCall.Name
-			}
-			st.legacy.args = append(st.legacy.args, d.FunctionCall.Arguments...)
+			ch.legacy.name.add(d.FunctionCall.Name)
+			ch.legacy.args = append(ch.legacy.args, d.FunctionCall.Arguments.text...)
 		}
 		if c.FinishReason != "" {
-			st.resp.StopReason = c.FinishReason
+			ch.finish = c.FinishReason
 		}
 	}
-	return nil
 }
+
+// lenient appends what decodeOptions, which match names in any letter case and keep every value
+// of a repeated member, read in a chunk's choices beyond what streamOptions read (exact): each
+// such choice delta's parts, after the reply, rather than spliced into the text around them.
+func (st *chatStream) lenient(data []byte, exact *chatResponse) {
+	var l chatResponse
+	if unmarshal(data, &l) != nil {
+		return
+	}
+	for i := range l.Choices {
+		lc := &l.Choices[i]
+		parts := lc.Delta.assistantParts(lc.Delta.Content)
+		if i < len(exact.Choices) {
+			ec := &exact.Choices[i]
+			if ec.Index == lc.Index && sameParts(parts, ec.Delta.assistantParts(ec.Delta.Content)) {
+				continue
+			}
+		}
+		st.extra = append(st.extra, parts...)
+	}
+}
+
+// empty reports that nothing of the reply has been assembled.
+func (st *chatStream) empty() bool { return len(st.choices) == 0 && st.extra == nil }
 
 // chatOp is one effect of a chunk, as the fast path reads it: q is a string as in the input.
 type chatOp struct {
@@ -737,8 +876,8 @@ const (
 	chatReasoning
 	chatRefusal
 	chatText
-	chatCallTouch // a tool call fragment at index; the ops after it carry its fields
-	chatCallID
+	chatChoiceTouch // a choice at index; the ops after it apply to it
+	chatCallTouch   // a tool call fragment at index naming call ID s; the ops after it carry its fields
 	chatCallName
 	chatCallArgs
 	chatFinish
@@ -833,9 +972,10 @@ func intOrNull(s *jsonReader, n *int64, seen *uint8, bit uint8) bool {
 }
 
 func (st *chatStream) readChatChoice(s *jsonReader) bool {
-	index, mark := 0, len(st.ops)
+	touch := len(st.ops)
+	st.ops = append(st.ops, chatOp{kind: chatChoiceTouch})
 	var seen uint8
-	ok := s.object(func(name []byte) bool {
+	return s.object(func(name []byte) bool {
 		switch string(name) {
 		case "index":
 			if seen&1 != 0 {
@@ -846,7 +986,7 @@ func (st *chatStream) readChatChoice(s *jsonReader) bool {
 				return true
 			}
 			var ok bool
-			index, ok = s.intValue()
+			st.ops[touch].index, ok = s.intValue()
 			return ok
 		case "delta":
 			if seen&2 != 0 {
@@ -872,10 +1012,6 @@ func (st *chatStream) readChatChoice(s *jsonReader) bool {
 		}
 		return s.skip()
 	}, false)
-	if index != 0 {
-		st.ops = st.ops[:mark] // another choice: read for its validity, not applied
-	}
-	return ok
 }
 
 func (st *chatStream) readChatDelta(s *jsonReader) bool {
@@ -955,7 +1091,16 @@ func (st *chatStream) readChatCall(s *jsonReader) bool {
 			st.ops[touch].index, ok = s.intValue()
 			return ok
 		case "id":
-			return str(2, chatCallID)
+			if seen&2 != 0 {
+				return false
+			}
+			seen |= 2
+			if s.isNull() {
+				return true
+			}
+			var ok bool
+			st.ops[touch].s, ok = s.string()
+			return ok
 		case "type":
 			return str(4, 0)
 		case "function":
@@ -1002,7 +1147,10 @@ func (st *chatStream) readChatCall(s *jsonReader) bool {
 
 // applyOps folds in a chunk the fast path read, as apply would the decoded chunk.
 func (st *chatStream) applyOps() {
-	var call *chatStreamCall
+	var (
+		ch   *chatChoice
+		call *chatStreamCall
+	)
 	for i := range st.ops {
 		op := &st.ops[i]
 		switch op.kind {
@@ -1016,34 +1164,54 @@ func (st *chatStream) applyOps() {
 			}
 		case chatUsageOp:
 			st.resp.Usage = op.usage
+		case chatChoiceTouch:
+			ch = st.choice(op.index)
 		case chatReasoning:
-			st.reasoning = op.s.appendTo(st.reasoning)
+			ch.reasoning = op.s.appendTo(ch.reasoning)
 		case chatRefusal:
-			st.refusal = op.s.appendTo(st.refusal)
+			ch.refusal = op.s.appendTo(ch.refusal)
 		case chatText:
-			st.text = op.s.appendTo(st.text)
+			ch.text = op.s.appendTo(ch.text)
 		case chatCallTouch:
-			call = st.call(op.index)
-		case chatCallID:
-			if !op.s.empty() {
-				op.s.set(&call.id)
-			}
+			call = ch.callAt(op.index, op.s)
 		case chatCallName:
-			if !op.s.empty() {
-				op.s.set(&call.name)
-			}
+			call.name.addFragment(op.s)
 		case chatCallArgs:
 			call.args = op.s.appendTo(call.args)
 		case chatFinish:
 			if !op.s.empty() {
-				op.s.set(&st.resp.StopReason)
+				op.s.set(&ch.finish)
 			}
 		}
 	}
 }
 
+// callAt is call for a fragment the fast path read, whose call ID is id as in the input (q nil
+// when it names none).
+func (ch *chatChoice) callAt(index int, id jsonString) *chatStreamCall {
+	named := id.q != nil && !id.empty()
+	c, ok := ch.calls[index]
+	switch {
+	case !ok:
+		c = &chatStreamCall{}
+		ch.calls[index] = c
+	case named && c.id != "" && !id.equals(c.id):
+		c = &chatStreamCall{prev: c}
+		ch.calls[index] = c
+	}
+	if named {
+		id.set(&c.id)
+	}
+	return c
+}
+
+// decodeChatStream assembles every choice of a stream. Each chunk is read as the SDKs read it
+// (streamOptions), and what a lenient reading adds is recorded after the reply
+// (chatStream.lenient). An error chunk after content has streamed ends the reply rather than
+// discarding it: the client was shown that content, and the error is counted as a chunk the
+// reply could not be recorded from.
 func decodeChatStream(body []byte) (*llm.Response, error) {
-	st := &chatStream{resp: &llm.Response{}, calls: map[int]*chatStreamCall{}}
+	st := &chatStream{resp: &llm.Response{}, choices: map[int]*chatChoice{}}
 	for s := newSSEScanner(body); s.next(); {
 		if bytes.Equal(bytes.TrimSpace(s.data), []byte("[DONE]")) {
 			break
@@ -1053,27 +1221,60 @@ func decodeChatStream(body []byte) (*llm.Response, error) {
 			continue
 		}
 		var chunk chatResponse
-		if err := unmarshal(s.data, &chunk); err != nil {
+		if err := unmarshalStream(s.data, &chunk); err != nil {
 			st.unread.skip(fmt.Errorf("chunk: %w", err))
 			continue
 		}
-		if err := st.apply(&chunk); err != nil {
-			return nil, err
+		if chunk.Error != nil {
+			if st.empty() {
+				return nil, chunk.Error.err()
+			}
+			st.unread.skip(chunk.Error.err())
+			break
 		}
-	}
-	m := chatMessage{ReasoningContent: bytesString(st.reasoning), Refusal: bytesString(st.refusal)}
-	if st.legacy != nil {
-		m.FunctionCall = &chatFunction{Name: st.legacy.name, Arguments: bytesString(st.legacy.args)}
-	}
-	for _, i := range slices.Sorted(maps.Keys(st.calls)) {
-		c := st.calls[i]
-		tc := chatToolCall{Index: i, ID: c.id, Function: chatFunction{Name: c.name, Arguments: bytesString(c.args)}}
-		if c.custom {
-			tc.Custom = &chatCustomCall{Name: c.customName, Input: bytesString(c.customInput)}
-		}
-		m.ToolCalls = append(m.ToolCalls, tc)
+		st.apply(&chunk)
+		st.lenient(s.data, &chunk)
 	}
 	resp := st.resp
-	resp.Parts = m.assistantParts(appendText(nil, llm.PartText, bytesString(st.text)))
+	for k, i := range slices.Sorted(maps.Keys(st.choices)) {
+		ch := st.choices[i]
+		resp.Parts = ch.appendParts(resp.Parts)
+		if k == 0 || resp.StopReason == "" {
+			resp.StopReason = ch.finish
+		}
+	}
+	resp.Parts = append(resp.Parts, st.extra...)
 	return st.unread.record(resp), nil
+}
+
+// appendParts appends the choice as the model produced it: reasoning, text, then calls, in the
+// order of their indexes.
+func (ch *chatChoice) appendParts(parts []llm.Part) []llm.Part {
+	m := chatMessage{ReasoningContent: allText(bytesString(ch.reasoning)), Refusal: allText(bytesString(ch.refusal))}
+	if ch.legacy != nil {
+		m.FunctionCall = &chatFunction{Name: ch.legacy.name.joined, Arguments: jsonText{text: bytesString(ch.legacy.args)}}
+		if ch.legacy.name.last != ch.legacy.name.joined {
+			// The call under its last name fragment (callName), recorded with the calls.
+			m.ToolCalls = append(m.ToolCalls, chatToolCall{Function: chatFunction{Name: ch.legacy.name.last, Arguments: m.FunctionCall.Arguments}})
+		}
+	}
+	for _, i := range slices.Sorted(maps.Keys(ch.calls)) {
+		c := ch.calls[i]
+		if c.prev == nil {
+			m.ToolCalls = c.appendTo(m.ToolCalls, i)
+			continue
+		}
+		var chain []*chatStreamCall
+		for ; c != nil; c = c.prev {
+			chain = append(chain, c)
+		}
+		for k := len(chain) - 1; k >= 0; k-- {
+			m.ToolCalls = chain[k].appendTo(m.ToolCalls, i)
+		}
+	}
+	own := m.assistantParts(appendText(nil, llm.PartText, bytesString(ch.text)))
+	if len(parts) == 0 {
+		return own
+	}
+	return append(parts, own...)
 }

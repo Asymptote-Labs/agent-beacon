@@ -684,6 +684,21 @@ func (s *rawScan) strLen(n *int) bool {
 	return false
 }
 
+// strJoinLen reads a string member into *n as allText joins it: its decoded length, added after
+// a newline to a non-empty *n.
+func (s *rawScan) strJoinLen(n *int) bool {
+	var m int
+	if !s.strLen(&m) {
+		return false
+	}
+	if *n == 0 {
+		*n = m
+	} else if m > 0 {
+		*n += 1 + m
+	}
+	return true
+}
+
 // strVal reads a string member into *v, decoded; null leaves *v as is.
 func (s *rawScan) strVal(v *[]byte) bool {
 	switch s.peek() {
