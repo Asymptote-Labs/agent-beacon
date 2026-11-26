@@ -71,6 +71,11 @@ type Call struct {
 	// Normalized reports that the content is the gateway's translation of what the client sent,
 	// not the bytes themselves: fields the gateway does not translate are absent.
 	Normalized bool
+	// Truncated, on a response-phase call, reports that Body is only the start of a streamed
+	// reply that ran past the adapter's limit, cut where its last whole event ended. The
+	// pipeline analyzes and records the events Body holds, and records that the rest of the reply
+	// went through unrecorded (TooLarge).
+	Truncated bool
 	// RequestBody is, on a response-phase call, the body of the request it answers, in Protocol,
 	// when the adapter has it (Envoy holds both on one stream; Portkey's reply payload carries the
 	// request). When nothing else names the call's session, the pipeline names the reply's from

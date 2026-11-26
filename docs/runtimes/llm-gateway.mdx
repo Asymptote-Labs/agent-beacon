@@ -160,7 +160,7 @@ nothing. `error.type` says why, and survives Metadata-only retention:
 | `error.type` | The call was |
 |--------------|--------------|
 | `overloaded` | refused because the bodies being read or the calls being analyzed filled `beacon-gateway`'s capacity |
-| `too_large` | larger than the adapter's limit (`max_body`), before or after decompression |
+| `too_large` | larger than the adapter's limit (`max_body`), before or after decompression; for a streamed reply, the part past the limit, the events before it being recorded |
 | `unreadable` | not readable or decodable as the protocol its path names; for a streamed reply, events of it that did not decode, the rest being recorded |
 
 A record an output drops (its queue full, or the write failed) is not taken as recorded: the

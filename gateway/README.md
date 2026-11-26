@@ -101,6 +101,7 @@ header.
 | A read's or an MCP tool's result | `file.read` / `mcp.tool_invoked`, with `gen_ai.tool.call.result` and the call's arguments |
 | Any other result | `tool.completed` (`tool.failed` for an error), keeping the call's target |
 | A call let through without its content analyzed (refused under load, over `max_body`, undecodable) | `gateway.call_unrecorded`, with the reason in `error.type` and no content |
+| A streamed reply past `max_body` | the events above for what arrived within `max_body`, and a `too_large` `gateway.call_unrecorded` for the rest |
 | Earlier user turns or tool results the caller's earlier calls did not carry | the events above, with `raw["gateway.history"]` `unverified`, and one `gateway.history_unverified` |
 
 A gateway sees a tool call before the harness acts on it, so a call is recorded as the action it

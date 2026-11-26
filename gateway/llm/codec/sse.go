@@ -40,6 +40,39 @@ func isSSE(body []byte) bool {
 		bytes.HasPrefix(b, []byte(":"))
 }
 
+// CutStream is what of body, the start of a reply cut at an arbitrary byte (an adapter's size
+// limit), decodes as the stream it is the start of: body up to the end of its last whole event,
+// the blank line that dispatches it. The event the cut went through is left out with everything
+// after it, rather than dispatched cut short: its truncated JSON would count as an event that did
+// not decode, and its partial text or tool input as what the model sent. ok is false when body is
+// not an event stream, or no event in it ended.
+func CutStream(body []byte) (events []byte, ok bool) {
+	if rest, _ := trimBOM(body); !isSSE(rest) {
+		return nil, false
+	}
+	end := eventsEnd(body)
+	return body[:end], end > 0
+}
+
+// eventsEnd is the offset just past body's last blank line, 0 when it has none. A line ends at
+// CRLF, LF or CR, so a blank line follows a line ending at "\n\n", "\n\r" or "\r\r" ("\r\n\r\n"
+// holds "\n\r"); one ending in CR ends at CRLF when an LF follows.
+func eventsEnd(body []byte) int {
+	end := 0
+	for _, sep := range [...]string{"\n\n", "\n\r", "\r\r"} {
+		i := bytes.LastIndex(body, []byte(sep))
+		if i < 0 {
+			continue
+		}
+		e := i + 2
+		if sep[1] == '\r' && e < len(body) && body[e] == '\n' {
+			e++
+		}
+		end = max(end, e)
+	}
+	return end
+}
+
 // sseScanner splits a complete stream into events: an event's name (empty when the stream names
 // none, as OpenAI Chat's does) and its data lines joined with \n. It accepts CRLF, LF and CR line
 // endings, ignores comments and fields other than event and data, dispatches no event without

@@ -61,8 +61,8 @@ type Config struct {
 	Addr string `yaml:"addr"`
 	// BlockStatus is the HTTP status of the reply that replaces a blocked call.
 	BlockStatus int `yaml:"block_status"`
-	// MaxBody caps the bytes held per body (after decompression); larger bodies pass unanalyzed
-	// rather than letting one exchange exhaust memory.
+	// MaxBody caps the bytes held per body (after decompression), so that one exchange cannot
+	// exhaust memory: larger bodies pass unanalyzed, except a streamed reply, analyzed up to it.
 	MaxBody int `yaml:"max_body"`
 	// IdentityHeaders names the request headers that carry the caller's identity, as set by
 	// Envoy (jwt_authn claim_to_headers) or the gateway in front of it.
@@ -223,16 +223,19 @@ type body struct {
 	// streamed records that chunks arrived before the end, so Envoy already forwarded them.
 	streamed bool
 	overflow bool
-	done     bool
-	buf      []byte
+	// cut marks a reply kept only up to max_body and analyzed there (finish); Envoy's remaining
+	// chunks pass unread.
+	cut  bool
+	done bool
+	buf  []byte
 	// declared is the length the body's headers declared, -1 when they declared none.
 	declared int64
 	// res is the memory reserved for the body as it arrived, released by free.
 	res gateway.Reservation
 }
 
-// free releases the body's reservation.
-func (b *body) free() { b.res.Release() }
+// free lets go of the body's buffer and releases its reservation.
+func (b *body) free() { b.res.Release(); b.buf = nil }
 
 // firstChunk is the most a body that declares its length reserves and allocates before it has
 // sent that much, as gateway.ReadBody does for a callout: a body declaring 32 MiB that sends
@@ -261,6 +264,10 @@ func grownSize(have, need int, declared int64, limit int) int {
 // A chunk is the bytes of its message, which gRPC decodes into a buffer of their own that nothing
 // else holds: a body that arrives whole (BUFFERED) is kept as that buffer rather than copied, and
 // one that arrives in chunks is gathered in a buffer that grows as they arrive.
+//
+// A request past max_body is let go and not analyzed. A reply is kept up to max_body and complete
+// there, so its buffer, and what is reserved for it, never grows past max_body: finish analyzes
+// the events of a stream that ended before the cut.
 func (x *exchange) receive(ctx context.Context, b *body, chunk []byte, end bool) (complete bool, refused gateway.Verdict, ok bool) {
 	if b.skip || b.done {
 		return false, gateway.Verdict{}, true
@@ -269,12 +276,20 @@ func (x *exchange) receive(ctx context.Context, b *body, chunk []byte, end bool)
 		b.streamed = true
 	}
 	limit := x.a.cfg.MaxBody
+	if !b.overflow && len(b.buf)+len(chunk) > limit {
+		if b == &x.response {
+			// A reply is kept up to max_body and analyzed now, as far as its events go; the
+			// rest passes as it arrives (done). Dropping it whole let a client that asked for
+			// enough output (n, logprobs) keep the model's tool calls out of the record.
+			chunk, b.cut, end = chunk[:limit-len(b.buf)], true, true
+		} else {
+			b.overflow = true
+			b.free()
+		}
+	}
 	switch {
 	case b.overflow:
-	case len(b.buf)+len(chunk) > limit:
-		b.overflow, b.buf = true, nil
-		b.free()
-	case b.buf == nil && end:
+	case b.buf == nil && end && !b.cut:
 		if !b.res.Reserve(ctx, x.h, int64(len(chunk))) {
 			return false, x.refuse(b), false
 		}
@@ -298,7 +313,7 @@ func (x *exchange) receive(ctx context.Context, b *body, chunk []byte, end bool)
 // overload verdict.
 func (x *exchange) refuse(b *body) gateway.Verdict {
 	refused := b.res.Refused()
-	b.skip, b.buf = true, nil
+	b.skip = true
 	b.free()
 	x.unrecorded(b, gateway.Overloaded, "body budget")
 	return refused
@@ -307,7 +322,7 @@ func (x *exchange) refuse(b *body) gateway.Verdict {
 func (x *exchange) process(ctx context.Context, req *extprocv3.ProcessingRequest) (*extprocv3.ProcessingResponse, error) {
 	switch r := req.Request.(type) {
 	case *extprocv3.ProcessingRequest_RequestHeaders:
-		x.declare(&x.request, x.requestHeaders(r.RequestHeaders, req.GetAttributes()))
+		x.declare(&x.request, x.requestHeaders(r.RequestHeaders, req.GetAttributes()), true)
 		return &extprocv3.ProcessingResponse{Response: &extprocv3.ProcessingResponse_RequestHeaders{
 			RequestHeaders: x.requestHeadersResponse(),
 		}}, nil
@@ -325,7 +340,8 @@ func (x *exchange) process(ctx context.Context, req *extprocv3.ProcessingRequest
 			RequestBody: &extprocv3.BodyResponse{},
 		}}, nil
 	case *extprocv3.ProcessingRequest_ResponseHeaders:
-		x.declare(&x.response, x.responseHeaders(r.ResponseHeaders))
+		declared, json := x.responseHeaders(r.ResponseHeaders)
+		x.declare(&x.response, declared, json)
 		return &extprocv3.ProcessingResponse{Response: &extprocv3.ProcessingResponse_ResponseHeaders{
 			ResponseHeaders: &extprocv3.HeadersResponse{},
 		}}, nil
@@ -400,15 +416,22 @@ func (x *exchange) requestHeadersResponse() *extprocv3.HeadersResponse {
 }
 
 // responseHeaders reads the reply's status and encoding and returns its declared body length, -1
-// when it declares none (a streamed reply usually does not).
-func (x *exchange) responseHeaders(h *extprocv3.HttpHeaders) int64 {
+// when it declares none (a streamed reply usually does not), and whether its content type is JSON.
+func (x *exchange) responseHeaders(h *extprocv3.HttpHeaders) (declared int64, json bool) {
 	pseudo, headers := splitHeaders(h.GetHeaders())
 	// Error replies are the provider's, not model output.
 	if code, err := strconv.Atoi(pseudo[":status"]); err != nil || code < 200 || code > 299 {
 		x.response.skip = true
 	}
 	x.encoding = strings.ToLower(strings.TrimSpace(headers["content-encoding"]))
-	return contentLength(headers)
+	return contentLength(headers), isJSON(headers["content-type"])
+}
+
+// isJSON reports that a content type names JSON (application/json, or a +json type).
+func isJSON(contentType string) bool {
+	t, _, _ := strings.Cut(contentType, ";")
+	t = strings.TrimSpace(t)
+	return strings.EqualFold(t, "application/json") || len(t) > 5 && strings.EqualFold(t[len(t)-5:], "+json")
 }
 
 func contentLength(headers map[string]string) int64 {
@@ -420,10 +443,14 @@ func contentLength(headers map[string]string) int64 {
 }
 
 // declare records the length a body's headers declared: nothing is reserved for it (receive). A
-// body that declares more than max_body is not analyzed, and is reported when it ends.
-func (x *exchange) declare(b *body, declared int64) {
+// body that declares more than max_body and is analyzed only whole (a request, a JSON reply) is
+// not read, and is reported when it ends. Any other reply is read up to max_body, as a stream is
+// analyzed up to there (finish). A stream declares a length only once something in front of
+// Envoy buffered it, and such a proxy may label it text/plain or not at all, so a reply is skipped
+// at its headers only when they name JSON.
+func (x *exchange) declare(b *body, declared int64, whole bool) {
 	b.declared = declared
-	if !b.skip && declared > int64(x.a.cfg.MaxBody) {
+	if !b.skip && whole && declared > int64(x.a.cfg.MaxBody) {
 		b.overflow = true
 	}
 }
@@ -441,9 +468,14 @@ func (x *exchange) unrecorded(b *body, why gateway.Unrecorded, detail string) {
 }
 
 // finish hands a completed body to the pipeline; ok is false when the body was not analyzed. A
-// reply's reservation is released when analysis ends; a request's is held until the exchange ends,
-// as its body is kept for the reply (requestBody). A reply inflated from gzip reserves its inflated
-// size first; a call refused there gets the overload verdict.
+// reply's buffer and reservation are let go when analysis ends; a request's are held until the
+// exchange ends, as its body is kept for the reply (requestBody). A reply inflated from gzip
+// reserves its inflated size first; a call refused there gets the overload verdict.
+//
+// A reply that ran past max_body, before or after decompression, is analyzed up to there when it
+// is an event stream: the events that ended before the cut carry the text and tool calls the
+// client acted on as they arrived, and the pipeline records that the rest went unread
+// (Call.Truncated). A JSON body does not decode in part, so one over max_body is not analyzed.
 func (x *exchange) finish(ctx context.Context, phase gateway.Phase, b *body) (v gateway.Verdict, ok bool) {
 	if phase == gateway.PhaseResponse {
 		defer b.free()
@@ -458,10 +490,23 @@ func (x *exchange) finish(ctx context.Context, phase gateway.Phase, b *body) (v 
 	if phase == gateway.PhaseResponse {
 		encoding = x.encoding
 	}
-	decoded, ok := x.decode(data, encoding)
-	if !ok {
-		x.unrecorded(b, gateway.TooLarge, "decompressed body over max_body "+strconv.Itoa(x.a.cfg.MaxBody))
-		return v, false
+	decoded, inflatedOver := x.decode(data, encoding, b.cut)
+	if b.cut || inflatedOver {
+		events, ok := []byte(nil), false
+		if phase == gateway.PhaseResponse {
+			events, ok = codec.CutStream(decoded)
+		}
+		if !ok {
+			x.a.log.Warn("body exceeds max_body, not analyzed", "gateway", x.a.cfg.Name, "call", x.id, "phase", phase.String(), "max_body", x.a.cfg.MaxBody, "decompressed", inflatedOver)
+			detail := "max_body " + strconv.Itoa(x.a.cfg.MaxBody)
+			if inflatedOver {
+				detail = "decompressed body over " + detail
+			}
+			x.unrecorded(b, gateway.TooLarge, detail)
+			return v, false
+		}
+		x.a.log.Warn("reply exceeds max_body, analyzed up to it", "gateway", x.a.cfg.Name, "call", x.id, "max_body", x.a.cfg.MaxBody, "analyzed", len(events))
+		decoded = events
 	}
 	if !sameBuffer(decoded, data) && !b.res.Reserve(ctx, x.h, int64(cap(decoded))) {
 		return x.refuse(b), true
@@ -498,6 +543,7 @@ func (x *exchange) finish(ctx context.Context, phase gateway.Phase, b *body) (v 
 		Model:       model,
 		Protocol:    x.protocol,
 		Body:        data,
+		Truncated:   b.cut || inflatedOver,
 		RequestBody: requestBody,
 	})
 	if v.Action == gateway.Block {
@@ -550,16 +596,18 @@ func acceptable(header string) (string, bool) {
 	return strings.Join(kept, ", "), true
 }
 
-// decode undoes a body's content encoding, so the pipeline sees the JSON or SSE text. ok is false
-// for a body that inflates past max_body. A body that does not decompress, or in a coding the
+// decode undoes a body's content encoding, so the pipeline sees the JSON or SSE text. A body that
+// inflates past max_body is cut there, and over reports it: the cap applies to the inflated size
+// too, as a small body can inflate enormously. A cut body (the start of a reply, kept up to
+// max_body) inflates as far as its bytes go. A body that does not decompress, or in a coding the
 // adapter does not read, goes on raw: the pipeline, not the adapter, decides what an unreadable
 // body means.
-func (x *exchange) decode(data []byte, encoding string) (_ []byte, ok bool) {
+func (x *exchange) decode(data []byte, encoding string, cut bool) (_ []byte, over bool) {
 	var zr io.Reader
 	var err error
 	switch encoding {
 	case "", "identity":
-		return data, true
+		return data, false
 	case "gzip", "x-gzip":
 		zr, err = gzip.NewReader(bytes.NewReader(data))
 	case "deflate":
@@ -571,21 +619,21 @@ func (x *exchange) decode(data []byte, encoding string) (_ []byte, ok bool) {
 		if _, seen := x.a.encodings.LoadOrStore(encoding, struct{}{}); !seen {
 			x.a.log.Debug("content encoding not decoded, passing raw bytes", "gateway", x.a.cfg.Name, "encoding", encoding)
 		}
-		return data, true
+		return data, false
 	}
 	if err == nil {
 		var out []byte
-		// The cap applies to the inflated size too: a small body can inflate enormously.
-		if out, err = io.ReadAll(io.LimitReader(zr, int64(x.a.cfg.MaxBody)+1)); err == nil {
-			if len(out) > x.a.cfg.MaxBody {
-				x.a.log.Warn("decompressed body exceeds max_body, not analyzed", "gateway", x.a.cfg.Name, "call", x.id, "max_body", x.a.cfg.MaxBody)
-				return nil, false
-			}
-			return out, true
+		limit := x.a.cfg.MaxBody
+		out, err = io.ReadAll(io.LimitReader(zr, int64(limit)+1))
+		switch {
+		case len(out) > limit:
+			return out[:limit], true
+		case err == nil, cut && errors.Is(err, io.ErrUnexpectedEOF):
+			return out, false
 		}
 	}
 	x.a.log.Warn("body does not decompress, passing it raw", "gateway", x.a.cfg.Name, "call", x.id, "encoding", encoding, "err", err)
-	return data, true
+	return data, false
 }
 
 // blocked replaces the exchange's reply with an error in the provider's own shape, so the client

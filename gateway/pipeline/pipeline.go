@@ -315,6 +315,11 @@ func (p *Pipeline) run(ctx context.Context, c *gateway.Call) gateway.Verdict {
 		// not are recorded as having gone through unread.
 		p.unrecorded(c, session, gateway.Unreadable, fmt.Sprintf("%d stream events did not decode, the rest is recorded; first: %s", r.Unread, r.UnreadReason))
 	}
+	if c.Truncated {
+		// The reply is analyzed and recorded up to where the adapter cut it; what followed went
+		// through unread.
+		p.unrecorded(c, session, gateway.TooLarge, fmt.Sprintf("streamed reply cut at the adapter's limit: its first %d bytes are recorded, the rest is not", len(c.Body)))
+	}
 
 	var findings, standing []Finding
 	var recs []Record

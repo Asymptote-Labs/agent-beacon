@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -102,6 +103,27 @@ func TestPartlyUnreadableStream(t *testing.T) {
 	}
 	if st := p.Stats(); st.Failed != 0 {
 		t.Errorf("stats %+v, want no failed call", st)
+	}
+}
+
+// A reply an adapter cut at its size limit is analyzed from the events before the cut, and the
+// rest is recorded as too large, in the reply's session, saying how much was recorded.
+func TestTruncatedStream(t *testing.T) {
+	release := make(chan struct{})
+	close(release)
+	r, s := &recorder{}, &memSink{}
+	p := New(Config{Analyzers: []Analyzer{r, &gapReporter{blocker{entered: make(chan struct{}, 1), release: release}}}, Routes: []Route{{Name: "s", Sink: s}}})
+	body := "data: {\"id\":\"c\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"t\",\"function\":{\"name\":\"Bash\",\"arguments\":\"{}\"}}]}}]}\n\n"
+	c := &gateway.Call{Gateway: "test", ID: "c1", Phase: gateway.PhaseResponse, Protocol: llm.OpenAIChat, Body: []byte(body), Truncated: true}
+	c.Client.Session = "s9"
+	p.Handle(context.Background(), c)
+	p.Close()
+	if len(r.turns) != 1 || len(llm.ToolCalls(r.turns[0].New.Output.Parts)) != 1 {
+		t.Fatalf("analyzed %d turns, want the reply with its tool call", len(r.turns))
+	}
+	want := fmt.Sprintf("first %d bytes are recorded", len(body))
+	if got := gaps(s); len(got) != 1 || got[0].Why != gateway.TooLarge || got[0].SessionID != r.turns[0].SessionID || !strings.Contains(got[0].Detail, want) {
+		t.Errorf("reported %+v, want too_large in the reply's session %q saying %q", got, r.turns[0].SessionID, want)
 	}
 }
 
