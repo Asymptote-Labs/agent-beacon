@@ -116,7 +116,11 @@ These apply whichever gateway you attach to.
   when the adapter resolves one (identity headers, Portkey metadata), else per client address
   (Envoy), so content one caller sends first is never taken as recorded for another who sends
   the same session id. Without either, every caller shares one record of what was recorded;
-  configure identity headers to tell them apart.
+  configure identity headers to tell them apart. An identity is only as trustworthy as its
+  source: strip clients' copies of identity headers before the filter that sets them (Envoy),
+  and pin Portkey's identity metadata on the API key
+  ([Portkey](/runtimes/gateways/portkey#identity-you-can-trust)), or a caller can name itself as
+  another.
 
 ## What gets recorded
 

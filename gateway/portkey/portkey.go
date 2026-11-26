@@ -11,7 +11,10 @@
 // and reading {"verdict": bool} back (plugins/default/webhook.ts). request.json is the body the
 // client sent, before Portkey translates it for the provider; response.json is Portkey's
 // client-format reply (OpenAI chat for chatComplete, Anthropic for messages). Portkey deletes the
-// client's headers from the payload, and metadata is the client's x-portkey-metadata header.
+// client's headers from the payload. metadata is the client's x-portkey-metadata header, merged
+// on Portkey's platform with the API key's and workspace's metadata, which win over the
+// request's from gateway 1.10.20; nothing in the payload names the key, workspace or user Portkey
+// authenticated (Config.IdentityPinned).
 //
 // Portkey only blocks on a false verdict when the guardrail is configured with deny: true; it
 // then answers the client 446 with error.type "hooks_failed" and the hook results. A webhook that
@@ -51,6 +54,13 @@ type Config struct {
 	Token string `yaml:"token"`
 	// IdentityMetadata names the x-portkey-metadata keys that carry the caller's identity.
 	IdentityMetadata IdentityMetadata `yaml:"identity_metadata"`
+	// IdentityPinned declares that a client cannot set the keys IdentityMetadata names: they are
+	// pinned in the metadata of every Portkey API key or workspace that calls the webhook, which
+	// Portkey (gateway 1.10.20 and later) lets win over a request's own, or a proxy in front of
+	// Portkey replaces the client's x-portkey-metadata. The webhook payload carries only the
+	// merged metadata, never the API key, workspace or user Portkey authenticated, so nothing in
+	// it tells a pinned value from one the client sent: the operator has to say which it is.
+	IdentityPinned bool `yaml:"identity_pinned"`
 }
 
 // IdentityMetadata maps identity fields to metadata keys; an empty key leaves the field unset.
@@ -59,6 +69,17 @@ type IdentityMetadata struct {
 	Team string `yaml:"team"`
 	Org  string `yaml:"org"`
 	Key  string `yaml:"key"`
+}
+
+// keys lists the metadata keys m reads.
+func (m IdentityMetadata) keys() []string {
+	keys := make([]string, 0, 4)
+	for _, k := range [...]string{m.User, m.Team, m.Org, m.Key} {
+		if k != "" {
+			keys = append(keys, k)
+		}
+	}
+	return keys
 }
 
 // sessionKey is the metadata key read as the client's session id.
@@ -74,6 +95,10 @@ type adapter struct {
 
 // New validates cfg and applies defaults. Portkey's own `_user` metadata key is the default
 // user identity, since Portkey documents it as the field for the end user.
+//
+// An identity that is not pinned is warned about whatever the listener's address: clients reach
+// Portkey, not the webhook, so a webhook on loopback beside a self-hosted Portkey reads metadata
+// that is wholly the client's (the open-source gateway has no API key or workspace metadata).
 func New(cfg Config, log *slog.Logger) (gateway.Adapter, error) {
 	if cfg.Name == "" {
 		cfg.Name = "portkey"
@@ -96,6 +121,9 @@ func New(cfg Config, log *slog.Logger) (gateway.Adapter, error) {
 	log = log.With("gateway", cfg.Name)
 	if cfg.Token == "" && !gateway.Loopback(cfg.Addr) {
 		log.Warn("portkey webhook listens beyond loopback without a token: anything that reaches it can submit calls to record or block; set token", "addr", cfg.Addr)
+	}
+	if !cfg.IdentityPinned {
+		log.Warn("portkey identity comes from x-portkey-metadata, which a client sets per request: a caller can record its calls as another user's and share that user's record of what was recorded; pin the keys in each Portkey API key's or workspace's metadata and set identity_pinned", "metadata_keys", cfg.IdentityMetadata.keys())
 	}
 	return &adapter{cfg: cfg, log: log}, nil
 }

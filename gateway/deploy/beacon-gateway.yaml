@@ -31,6 +31,8 @@ gateways:
   # - type: portkey           # Portkey default.webhook guardrail
   #   addr: 127.0.0.1:4022
   #   token: ${PORTKEY_WEBHOOK_TOKEN}
+  #   identity_metadata: { user: _user }   # default; a client sets it in x-portkey-metadata
+  #   identity_pinned: true                # only once _user is pinned on every Portkey API key (docs: Identity you can trust)
 
 pipeline:
   # Request headers naming the conversation, in order of preference. Default:
