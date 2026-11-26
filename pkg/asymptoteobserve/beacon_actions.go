@@ -19,9 +19,10 @@ const (
 	// error.type names which.
 	ActionGatewayCallUnrecorded = "gateway.call_unrecorded"
 	// ActionGatewayHistoryUnverified records that a model call carried history its scope had not
-	// recorded: user turns and tool results no earlier call carried, which beacon-gateway then
-	// recorded with raw gateway.history "unverified", and model turns the client sent as the
-	// model's. A resumed or compacted conversation sends such history, and so does a client
+	// recorded: user turns and tool results no earlier call carried, and model turns the client
+	// sent as the model's after them, which beacon-gateway then recorded with raw gateway.history
+	// "unverified" (a model turn as prompt.submitted, input the client sent, never as the model's
+	// output). A resumed or compacted conversation sends such history, and so does a client
 	// writing earlier turns itself.
 	ActionGatewayHistoryUnverified = "gateway.history_unverified"
 )

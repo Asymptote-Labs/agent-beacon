@@ -65,14 +65,15 @@ type Delta struct {
 	// TailReported reports that the session already reported this tail: the request is a
 	// client's retry of one it sent before. Its tail is still analyzed, but not recorded again.
 	TailReported bool
-	// History holds the user turns and tool results before the tail that the call's scope never
-	// recorded: history no earlier call of the scope carried, as a resumed or compacted
-	// conversation sends, and as a client writing earlier turns itself does. It is recorded as
-	// the tail is.
+	// History holds the messages before the tail that the call's scope never recorded, in order:
+	// the user turns and tool results no earlier call of the scope carried, as a resumed or
+	// compacted conversation sends, and as a client writing earlier turns itself does, and the
+	// model turns the client sent among them. A user turn or tool result is recorded as the tail
+	// is; a model turn is recorded as input the client sent, never as the model's output.
 	History []llm.Message
-	// HistoryAssistant counts the model turns among that history: turns the client sent as the
-	// model's, after user turns or results the scope never recorded, or anywhere in a history
-	// that matched nothing it recorded.
+	// HistoryAssistant counts the model turns in History: turns the client sent as the model's,
+	// after user turns or results the scope never recorded, or anywhere in a history that matched
+	// nothing it recorded.
 	HistoryAssistant int
 	// HistoryMatched reports that the request resent a prefix an earlier call of its scope
 	// carried, and HistoryFrom is where it ends: the history after it was checked message by
@@ -234,7 +235,9 @@ func requestDelta(ctx context.Context, in *deltaInput, r *llm.Request) (Delta, *
 	d.viaMemo = hc.viaMemo
 	if region >= 0 {
 		// A model turn after history the scope never recorded, or in a history that matched
-		// nothing it recorded, is one the client sent as the model's.
+		// nothing it recorded, is one the client sent as the model's. The model reads it as its
+		// own, so an instruction placed there, or in a reply the client prefilled, is recorded
+		// with the rest. Expand decoded every message of the region.
 		after, k := !hc.found, region
 		for i := hc.from; i < start; i++ {
 			switch m := &r.Messages[i]; m.Role {
@@ -242,6 +245,7 @@ func requestDelta(ctx context.Context, in *deltaInput, r *llm.Request) (Delta, *
 			case llm.RoleAssistant:
 				if after {
 					d.HistoryAssistant++
+					d.History = append(d.History, *m)
 				}
 			default:
 				after = isNew(k)

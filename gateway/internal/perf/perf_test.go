@@ -159,6 +159,30 @@ func BenchmarkConversation(b *testing.B) {
 	})
 }
 
+// BenchmarkResumed is the request of a conversation the gateway first sees mid-way (a resume, a
+// restart, another replica), every op its own caller: none of its history matches what was
+// recorded, so all of it is recorded as unverified history, model turns included. It is what a
+// forged history costs, where BenchmarkConversation is the honest steady state.
+func BenchmarkResumed(b *testing.B) {
+	for _, turns := range []int{10, 100} {
+		req, _ := session(turns)
+		b.Run(fmt.Sprintf("turns=%d/%dKB", turns, len(req)>>10), func(b *testing.B) {
+			p := newPipeline(b)
+			ctx := context.Background()
+			b.SetBytes(int64(len(req)))
+			b.ReportAllocs()
+			i := 0
+			for b.Loop() {
+				who := fmt.Sprintf("resumed-%d", i)
+				c := call("c", gateway.PhaseRequest, req, who)
+				c.Client.Identity.User = who
+				p.Handle(ctx, c)
+				i++
+			}
+		})
+	}
+}
+
 // BenchmarkResponse is one response phase: the model's reply with a tool call, as JSON and as SSE.
 func BenchmarkResponse(b *testing.B) {
 	_, resp := session(10)

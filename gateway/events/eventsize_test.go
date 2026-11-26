@@ -69,9 +69,10 @@ func TestEventsFitTheLineLimit(t *testing.T) {
 	if err := sc.Err(); err != nil {
 		t.Fatalf("reading the log as beacon scan does: %v", err)
 	}
-	// c1's tail is its tool result; its first user message is history no earlier call carried,
-	// recorded first with the marker; its reply is a read; then c2.
-	want := []string{"prompt.submitted", "gateway.history_unverified", "tool.completed", "file.read", "prompt.submitted"}
+	// c1's tail is its tool result; its first user message and the model turn holding the call
+	// are history no earlier call carried, recorded first with the marker; its reply is a read;
+	// then c2.
+	want := []string{"prompt.submitted", "prompt.submitted", "gateway.history_unverified", "tool.completed", "file.read", "prompt.submitted"}
 	if strings.Join(actions, ",") != strings.Join(want, ",") {
 		t.Errorf("wrote %v, want %v", actions, want)
 	}

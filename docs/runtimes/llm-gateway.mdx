@@ -132,6 +132,7 @@ These apply whichever gateway you attach to.
 | A read's or MCP tool's result | `file.read`, `mcp.tool_invoked`, with the result and the call's arguments but not its path or MCP server, which the call carries |
 | Any other tool result | `tool.completed`, or `tool.failed` for an error |
 | Earlier user turns or tool results the caller's earlier calls did not carry | The same events, with `raw["gateway.history"]` `unverified`, and one `gateway.history_unverified` |
+| A model turn the client sent among them, or a reply it prefilled | `prompt.submitted`, with `raw["gateway.history"]` `unverified` and the turn in `gen_ai.input.messages` under the `assistant` role |
 
 Every event of a call names its caller's address in `client.address` when the adapter knows it
 (Envoy). Tool calls are recorded when the model makes them, before the agent acts on them.
@@ -149,7 +150,18 @@ beacon_system`, severity `low`) saying how many turns it recorded from the histo
 turns the client sent among them, and how much of the history matched. A resumed or compacted
 conversation, a restarted `beacon-gateway`, or a call reaching a replica that has not seen the
 conversation sends such history; so does a client that writes earlier turns, or prefills the
-model's reply, itself. Model turns the client sends are counted, not recorded as the model's.
+model's reply, itself.
+
+The model reads a model turn the client sends as its own, so an instruction placed in one steers
+it as one in a user turn does. Each such turn is recorded too, as input the client sent, never as
+the model's `agent.message`: a `prompt.submitted` event whose `prompt.text` holds the turn's text,
+then each tool call's name and its arguments' member names and strings (decoded, one per line),
+which the prompt-injection rules read; `gen_ai.input.messages` holds the turn itself under the
+`assistant` role. Its tool calls are not recorded as the commands, reads or MCP calls they ask
+for, because nothing says the model asked for them or that they ran; a call's result in the same
+history is recorded with the call's target, as any result is. Metadata-only retention drops the
+turn's text and calls, as it does a prompt's. A model turn that follows history the caller's
+earlier calls carried is taken to be the reply those calls recorded, and is not recorded again.
 
 ### Calls that go through unrecorded
 

@@ -240,7 +240,7 @@ func (p *Pipeline) countHistory(d *Delta) {
 	default:
 		p.history.unmatched.Add(1)
 	}
-	if len(d.History) > 0 || d.HistoryAssistant > 0 {
+	if len(d.History) > 0 {
 		p.history.unverified.Add(1)
 	}
 }

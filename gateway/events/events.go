@@ -8,6 +8,8 @@
 //	new system text              → session.context      gen_ai.system_instructions
 //	new MCP tool definition      → mcp.tool_listed      gen_ai.tool.description, .definitions
 //	new user turn                → prompt.submitted     prompt.text
+//	a model turn the client sent → prompt.submitted     prompt.text, gen_ai.input.messages (role
+//	  in unverified history                             assistant), raw gateway.history
 //	the model's text             → agent.message        gen_ai.output.messages, gen_ai.response
 //	the reply's token counts     → token.usage          gen_ai.usage, gen_ai.response
 //	the model's tool call        → command.executed (shell), file.read (read), mcp.tool_invoked
@@ -267,16 +269,22 @@ func (b *builder) request() {
 	}
 }
 
-// history records the user turns and tool results before the tail that the call's scope never
-// recorded (pipeline.Delta.History) as the tail is recorded, each marked raw gateway.history
-// "unverified", and a gateway.history_unverified event saying how much of the history that was.
+// history records the messages before the tail that the call's scope never recorded
+// (pipeline.Delta.History), each marked raw gateway.history "unverified": user turns and tool
+// results as the tail is recorded, model turns the client sent as input it sent (sentTurn), and a
+// gateway.history_unverified event saying how much of the history that was.
 func (b *builder) history() {
 	d := &b.t.New
-	if len(d.History) == 0 && d.HistoryAssistant == 0 {
+	if len(d.History) == 0 {
 		return
 	}
 	b.unverified = true
-	for _, m := range d.History {
+	for i := range d.History {
+		m := &d.History[i]
+		if m.Role == llm.RoleAssistant {
+			b.sentTurn(m)
+			continue
+		}
 		var prompt []string
 		for _, part := range m.Parts {
 			switch {
@@ -297,13 +305,106 @@ func (b *builder) history() {
 	e := b.event(obs.ActionGatewayHistoryUnverified, "system", obs.FidelityObserved)
 	e.Event.Kind = "beacon_system"
 	e.Severity = obs.SeverityLow
-	e.Message = fmt.Sprintf("request through %s carried history its caller's earlier calls did not: %d user turns or tool results, recorded now, and %d model turns the client sent", b.t.Call.Gateway, len(d.History), d.HistoryAssistant)
+	e.Message = fmt.Sprintf("request through %s carried history its caller's earlier calls did not: %d user turns or tool results and %d model turns the client sent, recorded now", b.t.Call.Gateway, len(d.History)-d.HistoryAssistant, d.HistoryAssistant)
 	if d.HistoryMatched {
 		e.Message += fmt.Sprintf("; its first %d messages matched what was recorded", d.HistoryFrom)
 	} else {
 		e.Message += "; none of it matched what was recorded"
 	}
 	b.add(e, true)
+}
+
+// sentTurn records a model turn the client sent in history its scope never recorded: a turn it
+// forged, or a reply it prefilled. The model reads it as its own, so an instruction placed there
+// steers it as surely as one in a user turn. It is recorded as what it is, input the client sent:
+// prompt.submitted, whose prompt.text the content rules read, with the turn in
+// gen_ai.input.messages under the assistant role. Never agent.message, which would say the model
+// wrote it.
+//
+// Its tool calls are in the same event: each call's name and the strings its arguments carry
+// follow the turn's text in prompt.text, and the calls are in its message. They are not recorded
+// as the actions they ask for (command.executed, file.read and the rest), which would say the
+// model asked for calls it may never have made, and have rules judge a command or a read no one
+// ran; and, in a resumed conversation's history, judge again every call the model did make,
+// which its reply recorded then. A call's result, which the history carries too, is recorded with
+// its call's target, as any result is.
+func (b *builder) sentTurn(m *llm.Message) {
+	var lines []string
+	parts := make([]interface{}, 0, len(m.Parts))
+	size := 0
+	for _, part := range m.Parts {
+		switch part.Kind {
+		case llm.PartText, llm.PartReasoning:
+			if part.Text == "" {
+				continue
+			}
+			kind := obs.GenAIPartTypeText
+			if part.Kind == llm.PartReasoning {
+				kind = obs.GenAIPartTypeReasoning
+			}
+			lines = append(lines, part.Text)
+			parts = append(parts, map[string]interface{}{"type": kind, "content": part.Text})
+		case llm.PartToolCall:
+			c := part.Call
+			if c.Name != "" {
+				lines = append(lines, c.Name)
+			}
+			lines = argumentStrings(lines, c.Arguments)
+			parts = append(parts, map[string]interface{}{"type": partToolCall, "id": c.ID, "name": c.Name, "arguments": c.Arguments})
+			size += len(c.Arguments)
+		}
+	}
+	text := strings.Join(lines, "\n")
+	if text == "" {
+		return
+	}
+	size += len(text)
+	e := b.event("prompt.submitted", "prompt", obs.FidelityObserved)
+	e.Prompt = &obs.PromptInfo{Text: text}
+	input := []interface{}{map[string]interface{}{"role": obs.RoleAssistant, "parts": parts}}
+	b.addCompleted(e, true, func(ev *obs.Event) {
+		retain(ev, text, size, &obs.GenAIInfo{Input: &obs.GenAIInputInfo{Messages: input}})
+	}, size)
+}
+
+// partToolCall is the OpenTelemetry GenAI part type of a tool call in a message.
+const partToolCall = "tool_call"
+
+// argumentStrings appends the strings a tool call's arguments carry, member names and values,
+// decoded: the text the model reads in them, without JSON escapes a client could spell an
+// instruction in to keep it from the rules. Arguments that are not JSON (a custom tool's free
+// text) are appended whole.
+func argumentStrings(out []string, args string) []string {
+	if args == "" {
+		return out
+	}
+	var v any
+	if json.Unmarshal([]byte(args), &v) != nil {
+		return append(out, args)
+	}
+	return jsonStrings(out, v)
+}
+
+// jsonStrings appends every non-empty member name and string in v, in a stable order.
+func jsonStrings(out []string, v any) []string {
+	switch v := v.(type) {
+	case string:
+		if v != "" {
+			out = append(out, v)
+		}
+	case map[string]any:
+		for _, k := range slices.Sorted(maps.Keys(v)) {
+			if k != "" {
+				out = append(out, k)
+			}
+			out = jsonStrings(out, v[k])
+		}
+	case []any:
+		for _, e := range v {
+			out = jsonStrings(out, e)
+		}
+	}
+	return out
 }
 
 func (b *builder) systemContext(text string) obs.Event {
@@ -601,25 +702,31 @@ const truncationCheckFrom = 4096
 // both are left to the written record (pipeline.Event.Written).
 func retained(text string, input bool) func(*obs.Event) {
 	return func(ev *obs.Event) {
-		ev.Content = obs.RetainedContent(text, obs.DefaultRawStringLimit)
 		var add obs.GenAIInfo
 		if input {
 			add.Input = &obs.GenAIInputInfo{Messages: obs.TextInputMessages(text)}
 		} else {
 			add.Output = &obs.GenAIOutputInfo{Messages: obs.TextOutputMessages(text)}
 		}
-		clean := obs.SanitizeGenAI(&add, rawGenAI)
-		genAI := *ev.GenAI
-		if input {
-			genAI.Input = clean.Input
-		} else {
-			genAI.Output = clean.Output
-		}
-		ev.GenAI = &genAI
-		if !ev.Truncated && len(text) >= truncationCheckFrom {
-			if line, err := json.Marshal(ev); err == nil && len(line) > maxEventBytes {
-				ev.Truncated = true
-			}
+		retain(ev, text, len(text), &add)
+	}
+}
+
+// retain adds to ev the content marker of text and add's input or output messages, sanitized as
+// SanitizeEvent sanitizes gen_ai. size is what the messages hold, at least text's length.
+func retain(ev *obs.Event, text string, size int, add *obs.GenAIInfo) {
+	ev.Content = obs.RetainedContent(text, obs.DefaultRawStringLimit)
+	clean := obs.SanitizeGenAI(add, rawGenAI)
+	genAI := *ev.GenAI
+	if add.Input != nil {
+		genAI.Input = clean.Input
+	} else {
+		genAI.Output = clean.Output
+	}
+	ev.GenAI = &genAI
+	if !ev.Truncated && size >= truncationCheckFrom {
+		if line, err := json.Marshal(ev); err == nil && len(line) > maxEventBytes {
+			ev.Truncated = true
 		}
 	}
 }
