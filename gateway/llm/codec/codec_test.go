@@ -45,6 +45,15 @@ func TestDetect(t *testing.T) {
 		{"/v1/messages/.", llm.AnthropicMessages},
 		{"/threads/../v1/messages", llm.AnthropicMessages},
 		{"/v1/chat%2Fcompletions", llm.OpenAIChat},
+		// In any letter case, as a server that routes case-insensitively reads it.
+		{"/V1/MESSAGES", llm.AnthropicMessages},
+		{"/v1/Messages?beta=true", llm.AnthropicMessages},
+		{"/v1/Chat/Completions/", llm.OpenAIChat},
+		{"/OpenAI/Deployments/gpt-4o/CHAT/completions", llm.OpenAIChat},
+		{"/v1/RESPONSES", llm.OpenAIResponses},
+		{"/v1/MESSAG%45S", llm.AnthropicMessages},
+		{"/v1/me%C5%BF%C5%BFages", llm.AnthropicMessages}, // "ſ" folds to "s"
+		{"/v1/threadſ/x/messages", llm.AnthropicMessages}, // only ASCII case exempts a route
 		// Routes that are not model calls.
 		{"/v1/messages/count_tokens", ""},
 		{"/v1/messages/batches", ""},
@@ -63,10 +72,28 @@ func TestDetect(t *testing.T) {
 		{"/v1/embeddings", ""},
 		{"/v1/models", ""},
 		{"/v1/completions", ""},
+		{"/V1/MESSAGES/COUNT_TOKENS", ""},
+		{"/v1/Messages/Batches", ""},
+		{"/v1/THREADS/thread_abc/messages", ""},
+		{"/v1/Threads/thread_abc/Runs", ""},
+		{"/v1/Chat/Completions/chatcmpl-1/Messages", ""},
+		{"/v1/RESPONSES/resp_123", ""},
+		{"/v1/messagesx", ""},
+		{"/v1/xmessages", ""},
 	}
 	for _, tt := range tests {
 		if got := Detect(tt.path); got != tt.want {
 			t.Errorf("Detect(%q) = %q, want %q", tt.path, got, tt.want)
+		}
+	}
+}
+
+// TestDetectAllocs checks that reading a clean path, in any letter case, copies nothing: Detect
+// runs on every request the gateway sees.
+func TestDetectAllocs(t *testing.T) {
+	for _, path := range []string{"/v1/messages?beta=true", "/V1/Chat/Completions", "/v1/threads/t/messages", "/v1/models"} {
+		if n := testing.AllocsPerRun(100, func() { Detect(path) }); n != 0 {
+			t.Errorf("Detect(%q) allocates %v times", path, n)
 		}
 	}
 }

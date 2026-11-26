@@ -13,7 +13,7 @@ reply headers and bodies. Anything built on Envoy's HTTP filter chain can use it
 
 Envoy carries the provider's own wire format, so `beacon-gateway` decodes the bodies the client
 sent and the provider returned. Only a `POST` with a body to a model endpoint is decoded. The
-path decides the protocol:
+path, in any letter case, decides the protocol:
 
 | Path ends in | Protocol |
 |--------------|----------|

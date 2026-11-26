@@ -87,10 +87,10 @@ These apply whichever gateway you attach to.
   same on every call. Identifiers an event carries (the caller, model, tool names and targets, call
   and response ids) are cut to 1 KiB, a tool name to 256 bytes, and every line is kept within
   Beacon's 64 KiB event limit, as the endpoint's writers keep theirs.
-- **Bodies are read as the provider and client read them.** A path is matched after its
-  percent-escapes, dot segments and repeated slashes are resolved, a body led by a UTF-8 byte order
-  mark is read from after it, and a request naming `model` twice is recorded with the last, the
-  one providers use. A streamed reply with an event that does not decode is recorded from the
+- **Bodies are read as the provider and client read them.** A path is matched in any letter case
+  after its percent-escapes, dot segments and repeated slashes are resolved, a body led by a UTF-8
+  byte order mark is read from after it, and a request naming `model` twice is recorded with the
+  last, the one providers use. A streamed reply with an event that does not decode is recorded from the
   events that do, and the call also writes an `unreadable` `gateway.call_unrecorded` event giving
   the number skipped. A shell or read tool call is bound from the argument its own tool runs
   (`cmd` for Codex's `exec_command`, `command` for every other shell tool; `file_path`, `filePath`
