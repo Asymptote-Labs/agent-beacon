@@ -92,16 +92,23 @@ operator names. Its boundary is the network between the gateway and `beacon-gate
   listening beyond loopback without one logs a warning.
 - It fails open, so a model call is never blocked by Beacon being down, overloaded or unable to
   read it. A call it lets through without analyzing its content writes a
-  `gateway.call_unrecorded` event, which a bundled rule reports, up to 100 a second in bursts of
-  1,000; past that such calls are counted in `/stats` (`unrecorded_unwritten`).
+  `gateway.call_unrecorded` event, which a bundled rule reports: up to 100 a second, in bursts of
+  1,000, for each caller (its identity, else its address), and 1,000 a second, in bursts of
+  4,096, for all callers together; past that such calls are counted in `/stats`
+  (`unrecorded_unwritten`, `unrecorded_ceiling`). A streamed reply past the size limit is
+  recorded up to it, and the rest reported the same way.
 - Memory is reserved as a body arrives, decoding is bounded, and every event line fits the same
   64 KiB limit and secret redaction as the endpoint's writers.
-- Identity comes from request headers only when the operator names them, and is only as trusted
-  as the filter that sets them; credential headers are never recorded or accepted as identity.
+- Identity comes from request headers or gateway metadata only when the operator names them, and
+  is only as trusted as what sets them. The shipped Envoy configuration removes client-sent
+  copies of the identity headers it names; Portkey identity metadata is the client's unless it is
+  pinned on the Portkey API key or workspace (`identity_pinned`), and `beacon-gateway` warns at
+  startup when it is not. Credential headers are never recorded or accepted as identity.
 - The history a client resends is checked against what that caller's earlier calls carried, not
-  trusted: earlier turns no call carried are recorded and flagged (`gateway.history_unverified`).
-  What has been recorded is tracked per caller, and a record an output drops is not counted as
-  recorded.
+  trusted: earlier turns no call carried are recorded and flagged (`gateway.history_unverified`),
+  and a model turn the client sent among them is recorded as input the client sent
+  (`prompt.submitted`, role `assistant`), never as the model's output. What has been recorded is
+  tracked per caller, and a record an output drops is not counted as recorded.
 - Output files are created owner-only, existing ones lose other users' access, and a symbolic
   link in an output's place is refused.
 
