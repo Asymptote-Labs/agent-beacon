@@ -151,12 +151,13 @@ func TestRepairInstalledEndpointUserConfigConfiguresNamedAccounts(t *testing.T) 
 	writeNativeConfigInProcess(t)
 	oldOpts, oldUsers, oldLookup := endpointOpts, activeConsoleUsers, lookupConsoleUser
 	oldLookupOSAccount := lookupOSAccount
-	oldRunHooks, oldLoadConfig := runHookRepairAsUser, loadConfigForUserRepair
+	oldRunHooks, oldLoadConfig, oldGOOS := runHookRepairAsUser, loadConfigForUserRepair, userConfigGOOS
 	t.Cleanup(func() {
 		endpointOpts, activeConsoleUsers, lookupConsoleUser = oldOpts, oldUsers, oldLookup
 		lookupOSAccount = oldLookupOSAccount
-		runHookRepairAsUser, loadConfigForUserRepair = oldRunHooks, oldLoadConfig
+		runHookRepairAsUser, loadConfigForUserRepair, userConfigGOOS = oldRunHooks, oldLoadConfig, oldGOOS
 	})
+	userConfigGOOS = "linux"
 
 	toorHome := t.TempDir()
 	tests := []struct {
@@ -255,6 +256,33 @@ func TestRepairInstalledEndpointUserConfigConfiguresNamedAccounts(t *testing.T) 
 				}
 			}
 		})
+	}
+}
+
+func TestRepairInstalledEndpointUserConfigRejectsAccountOnWindows(t *testing.T) {
+	oldOpts, oldLookup, oldGOOS := endpointOpts, lookupConsoleUser, userConfigGOOS
+	t.Cleanup(func() {
+		endpointOpts, lookupConsoleUser, userConfigGOOS = oldOpts, oldLookup, oldGOOS
+	})
+
+	endpointOpts = oldOpts
+	endpointOpts.userMode, endpointOpts.systemMode = true, true
+	endpointOpts.configAccounts = []string{"alice"}
+	userConfigGOOS = "windows"
+	lookupConsoleUser = func(string) (consoleUserInfo, bool, error) {
+		t.Fatal("lookupConsoleUser was called for --account on Windows")
+		return consoleUserInfo{}, false, nil
+	}
+
+	result, err := repairInstalledEndpointUserConfig()
+	if err == nil || err.Error() != "--account is supported on Linux and macOS only" {
+		t.Fatalf("error = %v, want the Windows platform error", err)
+	}
+	if result.Error != err.Error() {
+		t.Fatalf("result error = %q, want %q", result.Error, err)
+	}
+	if strings.Contains(err.Error(), "no such account") {
+		t.Fatalf("error = %q, must not say the account does not exist", err)
 	}
 }
 

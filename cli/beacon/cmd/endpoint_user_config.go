@@ -57,7 +57,10 @@ type userConfigTargets struct {
 	hooks  []string
 }
 
-var loadConfigForUserRepair = loadConfigForMode
+var (
+	loadConfigForUserRepair = loadConfigForMode
+	userConfigGOOS          = runtime.GOOS
+)
 
 func runEndpointUserConfigRepairInstalled(cmd *cobra.Command, args []string) error {
 	result, err := repairInstalledEndpointUserConfig()
@@ -100,6 +103,10 @@ func reportUserConfigRepair(w io.Writer, result endpointUserConfigRepairResult) 
 }
 
 func repairInstalledEndpointUserConfig() (endpointUserConfigRepairResult, error) {
+	if len(endpointOpts.configAccounts) > 0 && userConfigGOOS == "windows" {
+		err := fmt.Errorf("--account is supported on Linux and macOS only")
+		return endpointUserConfigRepairResult{Error: err.Error()}, err
+	}
 	if endpointUserMode() {
 		return endpointUserConfigRepairResult{SkippedReason: "requires_system_endpoint"}, fmt.Errorf("endpoint user-config repair-installed is intended for system endpoint installs; pass --system")
 	}
