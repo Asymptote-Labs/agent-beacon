@@ -2124,21 +2124,12 @@ body[data-page="session-detail"] .drawer pre {
   margin: 0 auto;
 }
 
-.analytics-hero .range-pills {
-  position: absolute;
-  right: 0;
-  top: 50%;
-  transform: translateY(-50%);
-}
-
-.range-pills,
 .inventory-tabs {
   display: inline-flex;
   flex-wrap: wrap;
   gap: 0.35rem;
 }
 
-.range-pills span,
 .inventory-tabs a {
   display: inline-flex;
   align-items: center;
@@ -2154,7 +2145,6 @@ body[data-page="session-detail"] .drawer pre {
   box-shadow: var(--shadow-sm);
 }
 
-.range-pills span.active,
 .inventory-tabs a:hover {
   border-color: rgba(3, 106, 162, 0.22);
   background: var(--accent-soft);
@@ -3335,12 +3325,6 @@ pre {
   .analytics-grid,
   .token-breakdown-row {
     grid-template-columns: 1fr;
-  }
-
-  .analytics-hero .range-pills {
-    position: static;
-    transform: none;
-    margin: 0 auto;
   }
 
   .session-filter-grid {
