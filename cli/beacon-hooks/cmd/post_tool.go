@@ -223,15 +223,20 @@ func parseClaudeCopilotInput(input map[string]interface{}, logger *logging.Logge
 	// missing the event: the log would assert a file changed when it did not.
 	//
 	// Returning nil hands the payload back to emitPostToolObserved, which classifies it as
-	// `tool.failed` at high severity. Antigravity guards the same way just above, and Grok just
-	// below, for the same reason. Scoped to the platform rather than applied to every runtime
-	// because the branch above establishes that each runtime's failure signal is its own; widening
-	// it would change Claude Code's recorded behavior with no fixture to say what that behavior
-	// should become.
+	// `tool.failed` at high severity. Antigravity guards the same way just above, and Grok and
+	// Claude Code just below, for the same reason. Scoped to each platform rather than applied to
+	// every runtime because the branch above establishes that each runtime's failure signal is its
+	// own.
 	if platformFlag == "qwen" && qwenToolFailed(input) {
 		return nil
 	}
-	if platformFlag == "grok" && reportedPostToolFailure(getFirstStr(input, "hook_event_name", "hookEventName"), input) {
+	// Claude Code reports a failed call with `PostToolUseFailure`, which `beacon endpoint install`
+	// binds to this subcommand: the same tool_name and tool_input as a success, an `error`,
+	// `is_interrupt`, and no tool_response (claudeFailedEditPayload pins the shape). An Edit that
+	// found its file changed since it was read, or a Write refused for permission, changed nothing,
+	// and recording it as file.modified with a diff gave commit links and rules a change that never
+	// landed.
+	if (platformFlag == "grok" || platformFlag == "claude") && reportedPostToolFailure(getFirstStr(input, "hook_event_name", "hookEventName"), input) {
 		return nil
 	}
 

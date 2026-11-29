@@ -215,9 +215,16 @@ func readLine(r *bufio.Reader, max int) ([]byte, error) {
 
 // writtenPaths returns the paths an event says were written, as recorded (absolute, or relative
 // to the session's working directory).
+//
+// A tool call that failed wrote nothing, though its tool.failed event still names the file it was
+// aimed at with the operation it attempted, and a failed apply_patch still carries its patch: an
+// Edit that found its file changed since it was read, or a Write refused for permission, is not
+// the session writing the file a commit changed. A shell command is the exception: one that failed
+// may have written before it did (`make && false`), so the files its command line writes count.
 func writtenPaths(event schema.Event) []string {
 	var paths []string
-	if event.File != nil && event.File.Path != "" {
+	failed := event.Event.Action == "tool.failed"
+	if event.File != nil && event.File.Path != "" && !failed {
 		op := strings.ToLower(strings.TrimSpace(event.File.Operation))
 		if writeActions[event.Event.Action] || writeOperations[op] {
 			paths = append(paths, event.File.Path)
@@ -228,7 +235,7 @@ func writtenPaths(event schema.Event) []string {
 	} else if event.Tool != nil && event.Tool.Command != "" {
 		paths = append(paths, ShellWrittenPaths(event.Tool.Command)...)
 	}
-	if event.GenAI != nil && event.GenAI.Tool != nil && event.GenAI.Tool.Call != nil {
+	if !failed && event.GenAI != nil && event.GenAI.Tool != nil && event.GenAI.Tool.Call != nil {
 		paths = append(paths, patchPathsIn(event.GenAI.Tool.Call.Arguments)...)
 	}
 	return paths
