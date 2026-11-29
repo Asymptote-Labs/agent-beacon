@@ -2,12 +2,15 @@
 // Beacon endpoint telemetry plugin for opencode.
 // Managed by beacon endpoint hooks install --harness opencode.
 
+import { realpathSync } from "node:fs"
 import { appendFile, mkdir } from "node:fs/promises"
 import { homedir } from "node:os"
-import { dirname, join } from "node:path"
+import { dirname, join, posix } from "node:path"
 
 const beaconCommand = "__BEACON_COMMAND__"
 const pluginID = "beacon.endpoint"
+const cleanupV1SessionSymbol = Symbol("beacon.opencode.cleanupSession")
+const maxTrackedV2Sessions = 2048
 const debugEnabled = process.env.BEACON_OPENCODE_DEBUG === "1"
 // OpenCode 2.x gives plugins no logger and discards the server's stderr unless it runs
 // standalone with --print-logs, so debug lines without client.app.log go to this file.
@@ -432,7 +435,176 @@ export const BeaconEndpointPlugin = async ({ project, directory, worktree, clien
       )
       if (type === "session.deleted") void queued.finally(() => cleanupSession(sid))
     },
+    [cleanupV1SessionSymbol]: (sid) => {
+      if (sid) cleanupSession(sid)
+    },
   }
+}
+
+// Tracks active V2 instances loaded in the same JS module realm so direct hooks
+// can hand off ownership after missed moves and projectID-only events can avoid
+// duplicating across worktrees of the same project. When instances live in separate
+// module realms or processes, per-instance state and move events still isolate them.
+const liveV2Instances = new Set()
+
+function setBounded(map, key, value, limit = maxTrackedV2Sessions) {
+  if (map.has(key)) map.delete(key)
+  map.set(key, value)
+  while (map.size > limit) {
+    const oldest = map.keys().next().value
+    if (oldest === undefined) break
+    map.delete(oldest)
+  }
+}
+
+function nonEmptyString(value) {
+  return typeof value === "string" && value.trim() ? value.trim() : ""
+}
+
+function firstNonEmpty(...values) {
+  for (const value of values) {
+    const trimmed = nonEmptyString(value)
+    if (trimmed) return trimmed
+  }
+  return ""
+}
+
+function looksLikeDirectoryPath(value) {
+  const trimmed = nonEmptyString(value)
+  return Boolean(trimmed && /^([/\\~]|[A-Za-z]:[\\/])/.test(trimmed))
+}
+
+function normalizeDirectory(value) {
+  let trimmed = nonEmptyString(value)
+  if (!trimmed) return ""
+  const isUNC = trimmed.startsWith("\\\\") || trimmed.startsWith("//")
+  if (!isUNC) {
+    try {
+      trimmed = realpathSync(trimmed)
+    } catch {
+      // Non-existent or synthetic paths stay as normalized strings.
+    }
+  }
+  if (/^[A-Za-z]:[\\/]/.test(trimmed)) {
+    const normalized = posix.normalize(trimmed.slice(2).replace(/\\/g, "/"))
+    const drive = trimmed[0].toLowerCase() + ":"
+    if (normalized === "/" || normalized === ".") return drive + "/"
+    return drive + normalized.replace(/\/+$/, "")
+  }
+  if (trimmed.startsWith("\\\\") || trimmed.startsWith("//")) {
+    const normalized = posix.normalize(trimmed.slice(2).replace(/\\/g, "/")).replace(/\/+$/, "")
+    return normalized ? "//" + normalized.replace(/^\/+/, "") : "//"
+  }
+  const normalized = posix.normalize(trimmed)
+  if (normalized === "/") return "/"
+  return normalized.replace(/\/+$/, "")
+}
+
+function v2InstanceIdentity(location) {
+  const project = location?.project
+  const projectID = nonEmptyString(typeof project === "string" ? project : project?.id)
+  const directory = normalizeDirectory(location?.directory)
+  const projectDirs = new Set(
+    [normalizeDirectory(project?.directory), normalizeDirectory(project?.canonical)].filter(Boolean),
+  )
+  return { projectID, directory, projectDirs }
+}
+
+function v2SessionID(event) {
+  const data = event?.data || {}
+  const direct = firstNonEmpty(data.sessionID, data.session_id, data.session?.id, data.info?.sessionID)
+  if (direct) return direct
+  if (
+    event?.type === "session.created" ||
+    event?.type === "session.moved" ||
+    event?.type === "session.next.moved" ||
+    event?.type === "session.deleted"
+  ) {
+    return firstNonEmpty(data.info?.id, data.id)
+  }
+  return ""
+}
+
+function v2OwnerFromObject(obj) {
+  if (!obj) return { projectID: "", directory: "", worktree: "" }
+  if (typeof obj === "string") {
+    return { projectID: "", directory: looksLikeDirectoryPath(obj) ? normalizeDirectory(obj) : "", worktree: "" }
+  }
+  if (typeof obj !== "object") return { projectID: "", directory: "", worktree: "" }
+  const projectID = firstNonEmpty(
+    obj.projectID,
+    obj.project_id,
+    obj.project?.id,
+    typeof obj.project === "string" ? obj.project : "",
+    obj.location?.projectID,
+    obj.location?.project?.id,
+    typeof obj.location?.project === "string" ? obj.location.project : "",
+    obj.info?.projectID,
+    obj.info?.project_id,
+    obj.info?.project?.id,
+  )
+  const directory = normalizeDirectory(
+    firstNonEmpty(
+      obj.location?.directory,
+      typeof obj.location === "string" && looksLikeDirectoryPath(obj.location) ? obj.location : "",
+      obj.directory,
+      obj.cwd,
+      obj.info?.location?.directory,
+      obj.info?.directory,
+      obj.info?.cwd,
+    ),
+  )
+  const worktree = normalizeDirectory(firstNonEmpty(obj.worktree, obj.info?.worktree))
+  return { projectID, directory, worktree }
+}
+
+function v2EventOwner(event, isMove = false) {
+  const data = event?.data || {}
+  if (isMove) {
+    const destination = data.destination ?? data.to ?? data.target
+    if (destination !== undefined && destination !== null) {
+      // Read destination exclusively from the nested target so outer source fields cannot mix in.
+      const target = v2OwnerFromObject(destination)
+      return { projectID: target.projectID, directory: target.directory || target.worktree }
+    }
+    // On move events the envelope location may still name the source location.
+    const fromData = v2OwnerFromObject(data)
+    return { projectID: fromData.projectID, directory: fromData.directory || fromData.worktree }
+  }
+  const fromData = v2OwnerFromObject(data)
+  const fromEnvelope = v2OwnerFromObject(event?.location)
+  return {
+    projectID: fromData.projectID || fromEnvelope.projectID,
+    directory: fromData.directory || fromEnvelope.directory || fromData.worktree,
+  }
+}
+
+function v2HasOwner(owner) {
+  return Boolean(owner.projectID || owner.directory)
+}
+
+function v2HasUniqueProjectOwner(projectID) {
+  if (!projectID) return false
+  let matches = 0
+  for (const instance of liveV2Instances) {
+    if (instance.projectID === projectID) {
+      matches++
+      if (matches > 1) return false
+    }
+  }
+  return matches === 1
+}
+
+function v2MatchesInstance(owner, identity) {
+  if (!v2HasOwner(owner)) return false
+  if (owner.projectID && identity.projectID && owner.projectID !== identity.projectID) return false
+  if (owner.directory) {
+    if (identity.directory) return owner.directory === identity.directory
+    return identity.projectDirs.has(owner.directory)
+  }
+  if (!owner.projectID || !identity.projectID || owner.projectID !== identity.projectID) return false
+  // A projectID-only event cannot distinguish multiple loaded worktrees of the same project.
+  return v2HasUniqueProjectOwner(owner.projectID)
 }
 
 // OpenCode 2.x loads only a default definition with an id and a setup
@@ -440,8 +612,18 @@ export const BeaconEndpointPlugin = async ({ project, directory, worktree, clien
 // the V2 hooks and event stream onto the V1 handlers above, so both runtimes
 // send the same payloads to beacon-hooks.
 function v2Model(ref) {
-  if (!ref?.id) return undefined
-  return ref.providerID ? { providerID: ref.providerID, modelID: ref.id } : { modelID: ref.id }
+  if (typeof ref === "string") {
+    const trimmed = ref.trim()
+    if (!trimmed) return undefined
+    const slash = trimmed.indexOf("/")
+    return slash > 0 && slash < trimmed.length - 1
+      ? { providerID: trimmed.slice(0, slash), modelID: trimmed.slice(slash + 1) }
+      : { modelID: trimmed }
+  }
+  const id = firstNonEmpty(ref?.id, ref?.modelID)
+  if (!id) return undefined
+  const providerID = nonEmptyString(ref?.providerID)
+  return providerID ? { providerID, modelID: id } : { modelID: id }
 }
 
 function v2PromptParts(prompt) {
@@ -472,7 +654,7 @@ function v2ToolResponse(result) {
 // understands. Tool success and failure arrive through the tool hooks instead.
 function v2Events(event, models) {
   const data = event?.data || {}
-  const sid = data.sessionID
+  const sid = v2SessionID(event)
   const created = typeof event?.created === "number" ? event.created : Date.now()
   switch (event?.type) {
     case "session.created":
@@ -480,12 +662,33 @@ function v2Events(event, models) {
     // The step is the one event that always names the model: OpenCode often creates a session
     // before the plugin's event stream is subscribed, and a default model is never "selected".
     case "session.step.started": {
-      const model = v2Model(data.model)
-      if (sid && model) models.set(sid, model)
+      const model =
+        v2Model(data.model) ||
+        v2Model(data.info?.model) ||
+        v2Model(data.info?.modelID ? data.info : undefined) ||
+        v2Model(data.modelID ? data : undefined)
+      if (sid && model) setBounded(models, sid, model)
       if (event.type !== "session.created") return []
-      return [{ type: "session.created", properties: { ...data, info: { ...data, id: sid, ...(model || {}) } } }]
+      const { info: rawInfo, ...restData } = data
+      const nestedInfo = rawInfo && typeof rawInfo === "object" ? rawInfo : {}
+      return [
+        {
+          type: "session.created",
+          properties: {
+            ...data,
+            ...(sid && !nonEmptyString(data.sessionID) ? { sessionID: sid } : {}),
+            info: { ...nestedInfo, ...restData, id: sid, ...(model || {}) },
+          },
+        },
+      ]
     }
     case "session.deleted":
+      return [
+        {
+          type: event.type,
+          properties: nonEmptyString(data.sessionID) || !sid ? data : { ...data, sessionID: sid },
+        },
+      ]
     case "session.idle":
     case "session.status":
     case "permission.replied":
@@ -563,13 +766,120 @@ export default {
   server: BeaconEndpointPlugin,
   async setup(ctx) {
     const location = ctx?.location || {}
+    const identity = v2InstanceIdentity(location)
     const hooks = await BeaconEndpointPlugin({
       project: location.project,
       directory: location.directory,
       worktree: location.project?.canonical || location.project?.directory || location.directory,
       client: ctx,
     })
+    let disposed = false
     const models = new Map()
+    const sessions = new Map()
+    const takePeerModel = (sid) => {
+      if (!sid || models.has(sid)) return
+      for (const peer of liveV2Instances) {
+        if (peer === instanceHandle) continue
+        const model = peer.getModel(sid)
+        if (model) {
+          setBounded(models, sid, model)
+          return
+        }
+      }
+    }
+    const instanceHandle = {
+      projectID: identity.projectID,
+      getModel(sid) {
+        return models.get(sid)
+      },
+      seedModel(sid, model) {
+        if (disposed || !sid || !model || models.has(sid)) return
+        setBounded(models, sid, model)
+      },
+      matchesOwner(owner) {
+        return !disposed && v2MatchesInstance(owner, identity)
+      },
+      releaseSession(sid) {
+        if (disposed || !sid) return
+        const wasOwned = sessions.get(sid)?.owned === true
+        setBounded(sessions, sid, { owned: false, locked: true, createdForwarded: true })
+        models.delete(sid)
+        if (wasOwned) hooks[cleanupV1SessionSymbol]?.(sid)
+      },
+    }
+    liveV2Instances.add(instanceHandle)
+    const claimSession = (sid) => {
+      if (disposed) return
+      const id = nonEmptyString(sid)
+      if (!id) return
+      takePeerModel(id)
+      const existing = sessions.get(id)
+      setBounded(sessions, id, {
+        owned: true,
+        locked: true,
+        createdForwarded: Boolean(existing?.createdForwarded),
+      })
+      for (const peer of liveV2Instances) {
+        if (peer !== instanceHandle) peer.releaseSession(id)
+      }
+    }
+    const routeV2Event = (event) => {
+      const sid = v2SessionID(event)
+      if (!sid) return { forward: false, sid: "" }
+      const type = event?.type
+      if (type === "session.moved" || type === "session.next.moved") {
+        const owner = v2EventOwner(event, true)
+        const existing = sessions.get(sid)
+        const wasOwned = existing?.owned === true
+        if (!v2HasOwner(owner)) {
+          if (existing) {
+            setBounded(sessions, sid, { owned: false, locked: true, createdForwarded: true })
+            models.delete(sid)
+            if (wasOwned) hooks[cleanupV1SessionSymbol]?.(sid)
+          }
+          return { forward: false, sid }
+        }
+        const owned = v2MatchesInstance(owner, identity)
+        if (owned) {
+          takePeerModel(sid)
+          setBounded(sessions, sid, { owned: true, locked: true, createdForwarded: true })
+        } else {
+          if (wasOwned) {
+            const model = models.get(sid)
+            if (model) {
+              for (const peer of liveV2Instances) {
+                if (peer !== instanceHandle && peer.matchesOwner(owner)) peer.seedModel(sid, model)
+              }
+            }
+          }
+          setBounded(sessions, sid, { owned: false, locked: true, createdForwarded: true })
+          models.delete(sid)
+          if (wasOwned) hooks[cleanupV1SessionSymbol]?.(sid)
+        }
+        return { forward: false, sid }
+      }
+      if (type === "session.created") {
+        const owner = v2EventOwner(event, false)
+        if (!v2HasOwner(owner)) return { forward: false, sid }
+        const matches = v2MatchesInstance(owner, identity)
+        const existing = sessions.get(sid)
+        if (existing?.locked) {
+          if (existing.owned && matches && !existing.createdForwarded) {
+            setBounded(sessions, sid, { owned: true, locked: true, createdForwarded: true })
+            return { forward: true, sid }
+          }
+          return { forward: false, sid }
+        }
+        if (existing?.owned && matches && existing.createdForwarded) {
+          return { forward: false, sid }
+        }
+        setBounded(sessions, sid, { owned: matches, locked: false, createdForwarded: matches })
+        if (!matches) models.delete(sid)
+        return { forward: matches, sid }
+      }
+      const existing = sessions.get(sid)
+      return { forward: existing?.owned === true, sid }
+    }
     const registrations = []
     const registered = []
     const register = async (domain, name, callback) => {
@@ -594,22 +904,28 @@ export default {
       }
     }
 
-    await register(ctx?.session, "prompt", (input) =>
-      hooks["chat.message"](
-        { sessionID: input?.sessionID, messageID: input?.messageID, ...(models.get(input?.sessionID) || {}) },
+    await register(ctx?.session, "prompt", (input) => {
+      const sid = firstNonEmpty(input?.sessionID, input?.session_id)
+      claimSession(sid)
+      return hooks["chat.message"](
+        { sessionID: sid, messageID: input?.messageID, ...(models.get(sid) || {}) },
         { message: { id: input?.messageID }, parts: v2PromptParts(input?.prompt) },
-      ),
-    )
-    await register(ctx?.tool, "execute.before", (input) =>
-      hooks["tool.execute.before"](
-        { sessionID: input?.sessionID, tool: input?.tool, callID: input?.id },
+      )
+    })
+    await register(ctx?.tool, "execute.before", (input) => {
+      const sid = firstNonEmpty(input?.sessionID, input?.session_id)
+      claimSession(sid)
+      return hooks["tool.execute.before"](
+        { sessionID: sid, tool: input?.tool, callID: input?.id },
         { args: structuredClone(input?.input ?? {}) },
-      ),
-    )
+      )
+    })
     await register(ctx?.tool, "execute.after", async (input) => {
+      const sid = firstNonEmpty(input?.sessionID, input?.session_id)
+      claimSession(sid)
       if (input?.status === "completed") {
         await hooks["tool.execute.after"](
-          { sessionID: input.sessionID, tool: input.tool, callID: input.id, args: input.input ?? {} },
+          { sessionID: sid, tool: input.tool, callID: input.id, args: input.input ?? {} },
           v2ToolResponse(input.result),
         )
         return
@@ -619,11 +935,11 @@ export default {
         event: {
           type: "message.part.updated",
           properties: {
-            sessionID: input?.sessionID,
+            sessionID: sid,
             part: {
               id: `${input?.messageID}:tool:${input?.id}`,
               messageID: input?.messageID,
-              sessionID: input?.sessionID,
+              sessionID: sid,
               callID: input?.id,
               type: "tool",
               tool: input?.tool,
@@ -649,23 +965,37 @@ export default {
       if (typeof ctx?.event?.subscribe !== "function") return
       for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
         if (controller.signal.aborted) break
-        for (const translated of v2Events(event, models)) {
-          try {
-            await hooks.event({ event: translated })
-          } catch (err) {
-            await debugLog(ctx, "Beacon V2 event failed", { type: translated.type, error: String(err) })
+        try {
+          const { forward, sid } = routeV2Event(event)
+          if (forward) {
+            for (const translated of v2Events(event, models)) {
+              try {
+                await hooks.event({ event: translated })
+              } catch (err) {
+                await debugLog(ctx, "Beacon V2 event failed", { type: translated.type, error: String(err) })
+              }
+            }
           }
+          if (event?.type === "session.deleted" && sid) {
+            models.delete(sid)
+            sessions.delete(sid)
+          }
+        } catch (err) {
+          await debugLog(ctx, "Beacon V2 event routing failed", { type: event?.type, error: String(err) })
         }
-        if (event?.type === "session.deleted") models.delete(event?.data?.sessionID)
       }
     })().catch((err) => {
       if (!controller.signal.aborted) void debugLog(ctx, "Beacon V2 event subscription failed", { error: String(err) })
     })
 
     return async () => {
+      disposed = true
+      liveV2Instances.delete(instanceHandle)
       controller.abort()
-      await consuming
       await Promise.all(registrations.map((item) => Promise.resolve().then(() => item.dispose?.()).catch(() => undefined)))
+      await consuming
+      sessions.clear()
+      models.clear()
     }
   },
 }
