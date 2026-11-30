@@ -66,6 +66,32 @@ root or its own, or is not a plan it can read. If the file later changes into on
 it logs a warning and uses the built-in plan until the file changes again; each event's
 `content.excerpt_scan.plan` names the plan it was searched with.
 
+Metadata-only events still carry a SHA-256 of each text they leave out (`content.hash`), its exact
+size (`content.bytes`), an `event.id` derived from the whole event, and, for a conversation no
+header names, a `root:` session id that is a digest of its system text and first message. Beside
+the command line or the name of an internal app, which stay, any of them confirms a guessed text:
+a command's output, a short prompt, the first question someone asked an HR assistant. To key them,
+give the gateway a key and choose `keyed` or `omit`:
+
+```yaml title="Metadata only, keyed"
+content:
+  retention: metadata
+  metadata_hash: keyed            # or omit
+  metadata_hash_key_file: ${BEACON_GATEWAY_METADATA_HASH_KEY_FILE}
+```
+
+| `metadata_hash` | Digests (`content.hash`, `file.diff_hash`) | Sizes (`content.bytes`, `file.diff_bytes`) | `event.id`, `root:` session ids |
+|---|---|---|---|
+| `plain` (default) | SHA-256 | exact | as derived |
+| `keyed` | `hmac:` and an HMAC-SHA-256 under the key | rounded up to a power of two, at least 64 | HMAC under the key (`event.id` stays UUID-shaped) |
+| `omit` | left out | left out | HMAC under the key |
+
+The key file holds 64 hexadecimal digits on a line (`openssl rand -hex 32 > key`). Equal values
+stay equal under one key, so deduplication and session grouping still work. Every replica must read
+the same key, or one conversation gets a different `root:` session on each; changing the key starts
+new `root:` sessions and new ids.
+Findings cite the keyed `event.id` the written event carries.
+
 ## Deployment notes
 
 These apply whichever gateway you attach to.

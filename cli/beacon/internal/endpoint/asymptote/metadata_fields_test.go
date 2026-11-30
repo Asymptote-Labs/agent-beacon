@@ -313,7 +313,7 @@ func TestStripToMetadataRemovesExactlyWhatTheTransformRemoves(t *testing.T) {
 	if err := json.Unmarshal(data, &event); err != nil {
 		t.Fatal(err)
 	}
-	asymptoteobserve.StripToMetadata(&event)
+	asymptoteobserve.StripToMetadata(&event, nil)
 	stripped, err := json.Marshal(event)
 	if err != nil {
 		t.Fatal(err)

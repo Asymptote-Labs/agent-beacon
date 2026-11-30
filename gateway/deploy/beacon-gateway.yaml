@@ -63,6 +63,12 @@ store:
 content:
   retention: full
   # excerpt_plan: /etc/beacon/rules/.excerpt-plan.json
+  # With metadata retention, what is written for the digests, sizes and ids that stay: plain
+  # (default; SHA-256 and exact sizes), keyed (HMACs under the key file's key, sizes rounded up to a
+  # power of two, event and root: session ids keyed) or omit (no digests or sizes, ids keyed). The
+  # key file holds 64 hex digits on a line (openssl rand -hex 32); replicas must share it.
+  # metadata_hash: keyed
+  # metadata_hash_key_file: ${BEACON_GATEWAY_METADATA_HASH_KEY_FILE}
 
 # Each output receives the record kinds listed (all kinds if none): beacon.event (lines in
 # runtime.jsonl's schema; `beacon scan --log-path` reads them) and finding.

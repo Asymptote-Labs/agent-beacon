@@ -192,11 +192,13 @@ type ShareOptions struct {
 	BeaconVersion string
 	// GeneratedAt is the provenance timestamp; zero means now.
 	GeneratedAt time.Time
-	// MetadataOnly removes from every event what Metadata-only forwarding removes (StripToMetadata):
-	// prompts, answers, reasoning, tool arguments and results, command output, diffs, raw payloads
-	// and reasons. Event ids are derived before, so a trace shared in either mode names its events
-	// the same way.
-	MetadataOnly bool
+	// Metadata, when set, removes from every event what Metadata-only forwarding removes
+	// (StripToMetadata): prompts, answers, reasoning, tool arguments and results, command output,
+	// diffs, raw payloads and reasons, and writes digests, sizes and event ids as its mode says.
+	// Nil shares the content. Event ids are derived before stripping and then go through the same
+	// digest forwarding applies to them, so a trace shared in either mode names its events the way
+	// the endpoint's forwarded copy of each one is named.
+	Metadata *MetadataDigest
 }
 
 // ShareEventsAfter is what a re-share or refresh uploads of a bundle's events, given the last event
@@ -289,12 +291,13 @@ func ShareEventID(event Event) string {
 // session's directory becomes ".", the home directory "~" -- in every field the projection reads:
 // the message, prompt text, retained assistant output, command line and output, file path and diff,
 // tool command, path, arguments and result, MCP fields, approval and policy reasons, error, the
-// working directory and the repository. With MetadataOnly, every event is then cut down to what
+// working directory and the repository. With Metadata, every event is then cut down to what
 // Metadata-only forwarding keeps (StripToMetadata). Events ShareProjects rejects are left out. The
 // rest are ordered by timestamp, then with tool invocations ahead of everything else at one instant (a
 // pre-tool and a post-tool hook can share a timestamp), then by ID; events that cannot be timed keep
 // their input order after every timed one. An event that appears twice (the same ID) is carried
-// once. Each event's ID is ShareEventID, so re-sharing upserts rather than duplicates.
+// once. Each event's ID is ShareEventID (keyed as Metadata keys event ids), so re-sharing upserts
+// rather than duplicates.
 //
 // The summary is folded from the carried events, as the dashboard folds a trace, with these
 // differences for publication: session.working_directory and repository.path are dropped,
@@ -334,9 +337,10 @@ func BuildShareBundle(events []Event, opts ShareOptions) TraceBundleV1 {
 		id := ShareEventID(clone)
 		event := scrub.event(SanitizeEvent(clone, 1<<30))
 		NormalizeTraceEvent(&event)
-		if opts.MetadataOnly {
+		if opts.Metadata != nil {
 			// After the id and after normalizing, which names a metric datapoint from its message.
-			StripToMetadata(&event)
+			id = opts.Metadata.EventID(id)
+			StripToMetadata(&event, opts.Metadata)
 		}
 		te := TraceEventFromEvent(event, id, 0)
 		if te.Tool != nil && te.Tool.Arguments == nil {
