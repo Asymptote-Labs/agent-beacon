@@ -25,7 +25,12 @@ transform first, removing retained prompts, responses, reasoning, tool
 arguments/results, tool descriptions and definitions, retrieval queries and
 documents, approval and policy reasons, command output, raw fields, diffs, inventory content, and MCP
 definitions while preserving stable ids, hashes, counts, actions, paths, token
-usage, and other structured metadata. Beacon's [retention and
+usage, and other structured metadata. How the ids, hashes and byte counts are
+written is the connect's [`--metadata-hash`](/cli/endpoint-connect#metadata-hashes)
+choice: `plain` (the default) keeps SHA-256 hashes, exact byte counts and the local
+`event.id`; `keyed` writes the hashes as `hmac:` values under a key that never leaves
+the machine, rounds byte counts up to a power of two and keys `event.id`; `omit` drops
+the hashes and byte counts and keys `event.id`. Beacon's [retention and
 redaction](/security/retention-redaction) controls still run before either mode.
 The ingest service adds tenant identity server-side.
 
