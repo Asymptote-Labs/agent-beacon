@@ -614,9 +614,11 @@ func sanitizeSystemContext(in *SystemContextInfo, opts PrivacyOptions) *SystemCo
 // SanitizeGenAI returns a sanitized copy of a gen_ai block, as SanitizeEvent sanitizes it: every
 // field converted as genericSanitizer describes and cleaned with opts, the semconv values
 // (messages, tool arguments and results, system instructions, definitions, documents) as
-// SanitizeMap cleans a decoded object. A tool's description is text the model reads, so it gets the
-// prompt-text limit (DefaultStringLimit) rather than opts.StringLimit: under 2 KB a padded
-// description would hide its instructions past the point the poisoning rule sees.
+// SanitizeMap cleans a decoded object. A tool's description and its call's result are text the
+// model reads, so they get the prompt-text limit (DefaultStringLimit) rather than opts.StringLimit:
+// under 2 KB, a padded description would hide its instructions past the point the poisoning rule
+// sees, and a padded result its injection past what e.gen_ai.tool.call.result_text shows the rules
+// (threatrules.ToolResultTextLimit) and what the hooks' records keep.
 func SanitizeGenAI(in *GenAIInfo, opts PrivacyOptions) *GenAIInfo {
 	if in == nil {
 		return nil
@@ -696,7 +698,8 @@ func SanitizeGenAI(in *GenAIInfo, opts PrivacyOptions) *GenAIInfo {
 			out.Tool.Description = CleanString(t.Description, DefaultStringLimit, opts.RedactSecrets)
 		}
 		if c := t.Call; c != nil {
-			out.Tool.Call = &GenAIToolCallInfo{Arguments: g.field(c.Arguments), ID: g.text(c.ID), Result: g.field(c.Result)}
+			read := newGenericSanitizer(PrivacyOptions{RedactSecrets: opts.RedactSecrets, StringLimit: DefaultStringLimit})
+			out.Tool.Call = &GenAIToolCallInfo{Arguments: g.field(c.Arguments), ID: g.text(c.ID), Result: read.field(c.Result)}
 		}
 	}
 	if u := in.Usage; u != nil {

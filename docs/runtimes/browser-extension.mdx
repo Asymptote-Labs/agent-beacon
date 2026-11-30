@@ -172,7 +172,8 @@ Retention is enforced in the browser before anything is sent, so under `metadata
 |-------------|-----------------|
 | `prompt.text` | The first 4 KB of the prompt |
 | `gen_ai.output.messages` | The first 16 KB of the response |
-| `gen_ai.tool.call.arguments`, `gen_ai.tool.call.result` | The first 2 KB of each value |
+| `gen_ai.tool.call.arguments` | The first 2 KB of each value |
+| `gen_ai.tool.call.result` | The first 4 KB of each value |
 
 A value that was cut ends in `...[truncated]`. The response's full length is in `raw.attributes["beacon.response.chars"]`.
 

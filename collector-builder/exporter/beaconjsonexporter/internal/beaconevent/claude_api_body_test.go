@@ -220,7 +220,8 @@ func TestClaudeUserTextReadsEveryUserTextPartInAnyKeyOrder(t *testing.T) {
 }
 
 // splunk_hec forwards what the processor leaves, so the page leaves it redacted and capped the way
-// the runtime log stores it, and converting with or without the processor records the same thing.
+// the runtime log stores a tool result, and converting with or without the processor records the
+// same thing.
 func TestClaudeWebFetchInputIsRedactedAndCappedOnEveryPath(t *testing.T) {
 	secret := "sk-" + strings.Repeat("a", 32)
 	page := "Web page content:\n---\nPAGE-CANARY api_key=" + secret + "\n" + strings.Repeat("x", 3*asymptoteobserve.DefaultRawStringLimit)
@@ -241,8 +242,9 @@ func TestClaudeWebFetchInputIsRedactedAndCappedOnEveryPath(t *testing.T) {
 	}
 	value, _ := record.Attributes().Get(ClaudeWebFetchInputAttr)
 	forwarded := value.Str()
-	if !strings.Contains(forwarded, "PAGE-CANARY") || strings.Contains(forwarded, secret) || len(forwarded) > asymptoteobserve.DefaultRawStringLimit {
-		t.Fatalf("forwarded input (%d bytes) = %.120q, want the page prefix, redacted and capped at %d", len(forwarded), forwarded, asymptoteobserve.DefaultRawStringLimit)
+	if !strings.Contains(forwarded, "PAGE-CANARY") || strings.Contains(forwarded, secret) || len(forwarded) > asymptoteobserve.DefaultStringLimit ||
+		len(forwarded) <= asymptoteobserve.DefaultRawStringLimit {
+		t.Fatalf("forwarded input (%d bytes) = %.120q, want the page prefix, redacted and capped at %d", len(forwarded), forwarded, asymptoteobserve.DefaultStringLimit)
 	}
 	for _, key := range []string{ClaudeWebFetchInputTruncatedAttr, ClaudeWebFetchInputRedactedAttr} {
 		if flag, ok := record.Attributes().Get(key); !ok || !flag.Bool() {

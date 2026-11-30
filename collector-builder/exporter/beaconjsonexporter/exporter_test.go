@@ -322,8 +322,8 @@ func TestJSONLWriterSanitizesGenAIHoldingUnrepresentableValues(t *testing.T) {
 			t.Fatalf("redact %v: sanitized event does not marshal: %v", redact, err)
 		}
 		result := sanitized.GenAI.Tool.Call.Result.(string)
-		if len(result) > asymptoteobserve.DefaultRawStringLimit {
-			t.Errorf("redact %v: result = %d bytes, want at most %d", redact, len(result), asymptoteobserve.DefaultRawStringLimit)
+		if len(result) > asymptoteobserve.DefaultStringLimit || !strings.HasSuffix(result, "...[truncated]") {
+			t.Errorf("redact %v: result = %d bytes, want it cut at %d", redact, len(result), asymptoteobserve.DefaultStringLimit)
 		}
 		if redact && strings.Contains(result, "abcdefgh12345678") {
 			t.Errorf("credential left in %.80q", result)

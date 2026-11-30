@@ -17,7 +17,7 @@ const (
 
 	// ClaudeWebFetchInputAttr holds the user-role text of Claude Code's WebFetch summarizer
 	// request -- the fetched page and the summarizer prompt -- once the request body itself is
-	// gone, with secrets redacted and capped at DefaultRawStringLimit. The Truncated attribute
+	// gone, with secrets redacted and capped at DefaultStringLimit. The Truncated attribute
 	// says the text is a prefix, because Claude Code cut the body or the cap did; the Redacted
 	// one says secrets were replaced.
 	ClaudeWebFetchInputAttr          = "beacon.web_fetch.input"
@@ -61,10 +61,11 @@ type claudeWebFetchInput struct {
 }
 
 // retainedClaudeWebFetchInput is the page text as Beacon keeps it at every destination, Splunk
-// included: secrets redacted, then capped at the limit gen_ai is stored at.
+// included: secrets redacted, then capped at the limit a tool result is stored at, which is what
+// e.gen_ai.tool.call.result_text shows the rules.
 func retainedClaudeWebFetchInput(text string, partial bool) claudeWebFetchInput {
 	redacted := asymptoteobserve.RedactString(text)
-	kept := asymptoteobserve.TruncateString(redacted, asymptoteobserve.DefaultRawStringLimit)
+	kept := asymptoteobserve.TruncateString(redacted, asymptoteobserve.DefaultStringLimit)
 	return claudeWebFetchInput{text: kept, truncated: partial || kept != redacted, redacted: redacted != text}
 }
 
@@ -190,7 +191,7 @@ func normalizeClaudeWebFetchInput(event *Event, input claudeWebFetchInput) {
 	event.GenAI.Tool.Call.Result = input.text
 	// The text is already redacted and capped, so the marker describes the stored copy and the
 	// flags carry what was done to it.
-	event.Content = asymptoteobserve.RetainedContent(input.text, asymptoteobserve.DefaultRawStringLimit)
+	event.Content = asymptoteobserve.RetainedContent(input.text, asymptoteobserve.DefaultStringLimit)
 	event.Content.Truncated = event.Content.Truncated || input.truncated
 	event.Content.Redacted = event.Content.Redacted || input.redacted
 }
