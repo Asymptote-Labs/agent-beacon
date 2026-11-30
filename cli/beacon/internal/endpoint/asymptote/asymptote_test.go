@@ -381,14 +381,21 @@ func TestRenderedPrivacyConfigsValidateWithVector(t *testing.T) {
 	if vector == "" {
 		t.Skip("set BEACON_TEST_VECTOR_BIN to validate rendered configs with Vector")
 	}
-	for _, mode := range []string{"standard", "metadata_only"} {
+	keyFile := writeTestHashKey(t)
+	for _, mode := range []string{"standard", "metadata_only", "keyed", "omit"} {
 		t.Run(mode, func(t *testing.T) {
+			privacy, hash := mode, ""
+			if mode == "keyed" || mode == "omit" {
+				privacy, hash = "metadata_only", mode
+			}
 			rendered, err := RenderVectorConfig(RenderOptions{
-				LogPath:     filepath.Join(t.TempDir(), "runtime.jsonl"),
-				IngestURL:   "https://ingest.example.test",
-				SecretsFile: filepath.Join(t.TempDir(), "secrets.json"),
-				DataDir:     t.TempDir(),
-				PrivacyMode: mode,
+				LogPath:             filepath.Join(t.TempDir(), "runtime.jsonl"),
+				IngestURL:           "https://ingest.example.test",
+				SecretsFile:         filepath.Join(t.TempDir(), "secrets.json"),
+				DataDir:             t.TempDir(),
+				PrivacyMode:         privacy,
+				MetadataHash:        hash,
+				MetadataHashKeyFile: keyFile,
 			})
 			if err != nil {
 				t.Fatal(err)

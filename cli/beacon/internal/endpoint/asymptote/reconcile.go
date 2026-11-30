@@ -9,6 +9,7 @@ import (
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/managedprivacy"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // ReconcileOptions drives ReconcileForwarder.
@@ -35,6 +36,7 @@ type ReconcileOptions struct {
 type ReconcileResult struct {
 	VectorConfig string `json:"vector_config,omitempty"`
 	PrivacyMode  string `json:"privacy_mode,omitempty"`
+	MetadataHash string `json:"metadata_hash,omitempty"`
 	// Skipped names why nothing was checked: the endpoint is not connected, the forwarder is not
 	// installed, or the service manager cannot run it here.
 	Skipped string `json:"skipped,omitempty"`
@@ -92,14 +94,16 @@ func (r ReconcileResult) Message() string {
 // endpoint that was connected by an older version without a re-connect, which would rotate the
 // device key. Install, repair and the package upgrade call it.
 //
-// It uses only what connect recorded: the enrollment's ingest URL, its privacy mode (changing
-// the mode is a connect-time decision, because connect clears the buffer when it does), and the
-// endpoint's runtime log. It never enrolls, never reads the device key or rewrites the secrets
-// file, makes no network request, and leaves the Vector data directory and its checkpoints
-// alone. The new config is validated by Vector exactly as connect validates it before it
-// replaces the old one, and a running forwarder is restarted when the config or launchd log paths
-// changed, or always when opts.Restart is set. A config Vector rejects is reported as a warning and
-// the running forwarder keeps the old one.
+// It uses only what connect recorded: the enrollment's ingest URL, its privacy mode and metadata
+// hash mode (changing either is a connect-time decision, because connect clears the buffer or
+// holds back the backfill when it does), and the endpoint's runtime log. It never enrolls, never
+// reads the device key or rewrites the secrets file, makes no network request, and leaves the
+// Vector data directory and its checkpoints alone; it gives the metadata hash key the runtime
+// log's access, and makes one only where a keyed endpoint has lost its own. The new config is
+// validated by Vector exactly as connect validates it before it replaces the old one, and a
+// running forwarder is restarted when the config or launchd log paths changed, or always when
+// opts.Restart is set. A config Vector rejects is reported as a warning and the running forwarder
+// keeps the old one.
 //
 // On Windows it also registers a missing service again and starts it (unless opts.NoStart): the
 // MSI's uninstall step removes the service on every upgrade so vector.exe can be replaced, and keeps
@@ -223,6 +227,18 @@ func reconcileFiles(opts ReconcileOptions, manager Forwarder, unitMissing bool) 
 		}
 	}
 	result.PrivacyMode = privacyMode
+	metadataHash, err := asymptoteobserve.NormalizeMetadataHash(enrollment.MetadataHash)
+	if err != nil {
+		result.Warning = fmt.Sprintf("kept the existing config: the enrollment record's metadata hash mode is not valid: %v", err)
+		return result, nil
+	}
+	if cfgErr == nil && cfg.ManagedIngest != nil && cfg.ManagedIngest.MetadataHash != "" {
+		if recorded, err := asymptoteobserve.NormalizeMetadataHash(cfg.ManagedIngest.MetadataHash); err != nil || recorded != metadataHash {
+			result.Warning = fmt.Sprintf("kept the existing config: config.json records metadata hash mode %q but the enrollment records %q; run `beacon endpoint connect --metadata-hash <mode>` to choose one", cfg.ManagedIngest.MetadataHash, enrollment.MetadataHash)
+			return result, nil
+		}
+	}
+	result.MetadataHash = metadataHash
 	logPath := opts.LogPath
 	if logPath == "" && cfgErr == nil {
 		logPath = cfg.LogPath
@@ -244,14 +260,26 @@ func reconcileFiles(opts ReconcileOptions, manager Forwarder, unitMissing bool) 
 		result.Warning = fmt.Sprintf("kept the existing config: %v", err)
 		return result, nil
 	}
-
+	// The key stays the install's; this gives it the access the runtime log has now (install and
+	// repair may have switched the log between shared and restricted), and makes it again only if
+	// it is gone, without which the forwarder could not start at all.
+	keyFile := ""
+	if metadataHashKeyed(privacyMode, metadataHash) {
+		keyFile = MetadataHashKeyPath(opts.UserMode)
+		if _, err := EnsureMetadataHashKey(opts.UserMode, logPath); err != nil {
+			result.Warning = fmt.Sprintf("kept the existing config: %v", err)
+			return result, nil
+		}
+	}
 	dataDir := DataDir(opts.UserMode)
 	rendered, err := RenderVectorConfig(RenderOptions{
-		LogPath:     logPath,
-		IngestURL:   enrollment.IngestURL,
-		SecretsFile: SecretsPath(opts.UserMode),
-		DataDir:     dataDir,
-		PrivacyMode: privacyMode,
+		LogPath:             logPath,
+		IngestURL:           enrollment.IngestURL,
+		SecretsFile:         SecretsPath(opts.UserMode),
+		DataDir:             dataDir,
+		PrivacyMode:         privacyMode,
+		MetadataHash:        metadataHash,
+		MetadataHashKeyFile: keyFile,
 	})
 	if err != nil {
 		result.Warning = fmt.Sprintf("kept the existing config: %v", err)

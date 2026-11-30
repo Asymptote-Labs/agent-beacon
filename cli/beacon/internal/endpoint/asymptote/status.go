@@ -11,6 +11,7 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/managedprivacy"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 var randRead = rand.Read
@@ -23,17 +24,20 @@ type ManagedIngestStatus struct {
 	Enabled bool `json:"enabled"`
 	// Unknown is true when this account lacked the permission to read the enrollment, so Enabled
 	// is false only because nothing could be read. Message carries the reason.
-	Unknown          bool           `json:"unknown,omitempty"`
-	IngestURL        string         `json:"ingest_url,omitempty"`
-	DeviceID         string         `json:"device_id,omitempty"`
-	KeyPrefix        string         `json:"key_prefix,omitempty"`
-	OrganizationID   string         `json:"organization_id,omitempty"`
-	OrganizationName string         `json:"organization_name,omitempty"`
-	Email            string         `json:"email,omitempty"`
-	EnrolledAt       string         `json:"enrolled_at,omitempty"`
-	VectorBin        string         `json:"vector_bin,omitempty"`
-	PrivacyMode      string         `json:"privacy_mode,omitempty"`
-	Forwarder        service.Status `json:"forwarder"`
+	Unknown          bool   `json:"unknown,omitempty"`
+	IngestURL        string `json:"ingest_url,omitempty"`
+	DeviceID         string `json:"device_id,omitempty"`
+	KeyPrefix        string `json:"key_prefix,omitempty"`
+	OrganizationID   string `json:"organization_id,omitempty"`
+	OrganizationName string `json:"organization_name,omitempty"`
+	Email            string `json:"email,omitempty"`
+	EnrolledAt       string `json:"enrolled_at,omitempty"`
+	VectorBin        string `json:"vector_bin,omitempty"`
+	PrivacyMode      string `json:"privacy_mode,omitempty"`
+	// MetadataHash is the recorded metadata hash mode (plain, keyed or omit), which applies to
+	// Metadata-only forwarding.
+	MetadataHash string         `json:"metadata_hash,omitempty"`
+	Forwarder    service.Status `json:"forwarder"`
 	// Credential is "valid", "revoked", "unknown" (network unavailable) or "" when not
 	// enabled. Revoked covers every 401 cause: revoked or expired key, or the approving
 	// user leaving the organization.
@@ -112,6 +116,7 @@ func Status(userMode bool, opts StatusOptions) ManagedIngestStatus {
 		}
 	}
 	privacyMode, _ := managedprivacy.Normalize(enrollment.PrivacyMode)
+	metadataHash, _ := asymptoteobserve.NormalizeMetadataHash(enrollment.MetadataHash)
 	status := ManagedIngestStatus{
 		Enabled:          true,
 		IngestURL:        enrollment.IngestURL,
@@ -123,6 +128,7 @@ func Status(userMode bool, opts StatusOptions) ManagedIngestStatus {
 		EnrolledAt:       enrollment.EnrolledAt.UTC().Format(time.RFC3339),
 		VectorBin:        enrollment.VectorBin,
 		PrivacyMode:      privacyMode,
+		MetadataHash:     metadataHash,
 		Forwarder:        ForwarderStatus(userMode),
 		BufferBytes:      BufferBytes(userMode),
 	}

@@ -12,12 +12,16 @@ package asymptote
 import (
 	"embed"
 	"encoding/json"
+	"fmt"
 	"io/fs"
+	"path/filepath"
+	"regexp"
 	"strings"
 
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/siempack"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/managedprivacy"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 //go:embed pack/*
@@ -58,6 +62,10 @@ const (
 	smokeTestAsset         = "pack/asymptote-ingest-smoke-test.sh.tmpl"
 	privacyTransformAsset  = "pack/metadata-transforms.toml"
 	privacyTransformMarker = "# BEACON_PRIVACY_TRANSFORMS"
+	metadataHashKeyAsset   = "pack/metadata-hash-key.vrl"
+	// metadataHashMarker, then RUNTIME or INVENTORY, is where each Metadata-only transform takes
+	// its metadata hash mode's code.
+	metadataHashMarker = "# BEACON_METADATA_HASH_"
 )
 
 // File is the installable pack-file type, shared with siempack.
@@ -101,6 +109,15 @@ type RenderOptions struct {
 	SecretsFile string
 	DataDir     string
 	PrivacyMode string
+	// MetadataHash is what Metadata-only forwarding writes for digests, sizes and event ids
+	// (asymptoteobserve.MetadataHashPlain, Keyed or Omit); empty is plain. Standard mode forwards
+	// the text itself and ignores it.
+	MetadataHash string
+	// MetadataHashKeyFile is the key keyed and omit read through Vector's secret backend
+	// (MetadataHashKeyPath). It must already hold a key: Vector reads it only when it starts, and
+	// `vector validate` never does, so nothing else would notice a missing one before the
+	// forwarder fails to start.
+	MetadataHashKeyFile string
 }
 
 // RenderVectorConfig returns vector.toml with every environment reference replaced
@@ -134,11 +151,11 @@ func RenderVectorConfig(opts RenderOptions) (string, error) {
 		content = strings.ReplaceAll(content, r.from, r.to)
 	}
 	if privacyMode == managedprivacy.MetadataOnly {
-		transforms, err := fs.ReadFile(packFS, privacyTransformAsset)
+		transforms, err := metadataTransforms(opts.MetadataHash, opts.MetadataHashKeyFile)
 		if err != nil {
 			return "", err
 		}
-		content = strings.Replace(content, privacyTransformMarker, strings.TrimSpace(string(transforms)), 1)
+		content = strings.Replace(content, privacyTransformMarker, transforms, 1)
 		content = strings.Replace(content,
 			"[sinks.asymptote_runtime]\ntype = \"http\"\ninputs = [\"beacon_runtime_shippable\"]",
 			"[sinks.asymptote_runtime]\ntype = \"http\"\ninputs = [\"beacon_runtime_metadata\"]", 1)
@@ -152,12 +169,69 @@ func RenderVectorConfig(opts RenderOptions) (string, error) {
 	} else {
 		content = strings.Replace(content, privacyTransformMarker, "# Privacy mode: standard (byte-for-byte forwarding)", 1)
 	}
-	if strings.Contains(content, privacyTransformMarker) ||
+	if strings.Contains(content, privacyTransformMarker) || strings.Contains(content, metadataHashMarker) ||
 		strings.Contains(content, "${"+EnvIngestURL) || strings.Contains(content, "${"+EnvSecretsFile) || strings.Contains(content, "${"+EnvDataDir) {
 		return "", ErrIncompleteRender
 	}
 	return content, nil
 }
+
+// metadataTransforms is the Metadata-only transforms with the metadata hash mode's code in place
+// (metadata-hash-*.vrl), and, for keyed and omit, the secret backend that reads the key, after
+// checking that keyFile holds one.
+//
+// The key reaches VRL as a string literal on a line of its own, interpolated by Vector from the
+// file. Vector prints the source line of an expression that fails, so that line holds nothing
+// else, and the key is checked to be hex, which a string literal never needs to escape: a key
+// that broke the literal would turn into a compile error printing the line it is on.
+func metadataTransforms(metadataHash, keyFile string) (string, error) {
+	mode, err := asymptoteobserve.NormalizeMetadataHash(metadataHash)
+	if err != nil {
+		return "", err
+	}
+	transforms, err := fs.ReadFile(packFS, privacyTransformAsset)
+	if err != nil {
+		return "", err
+	}
+	content := strings.TrimSpace(string(transforms))
+	if mode == asymptoteobserve.MetadataHashPlain {
+		for _, stream := range []string{"runtime", "inventory"} {
+			content = strings.Replace(content, metadataHashMarker+strings.ToUpper(stream), "# Metadata hash plain: digests, sizes and ids as written.", 1)
+		}
+		return content, nil
+	}
+	secret := filepath.Base(keyFile)
+	if keyFile == "" || !secretName.MatchString(secret) {
+		return "", fmt.Errorf("metadata hash %s needs a key file whose name Vector can read as a secret, not %q", mode, keyFile)
+	}
+	if _, err := ReadMetadataHashKey(keyFile); err != nil {
+		return "", fmt.Errorf("metadata hash %s needs its key: %w", mode, err)
+	}
+	key, err := fs.ReadFile(packFS, metadataHashKeyAsset)
+	if err != nil {
+		return "", err
+	}
+	keyed := strings.NewReplacer(
+		"{{METADATA_HASH}}", mode,
+		"{{METADATA_HASH_SECRET}}", "SECRET["+metadataHashSecretBackend+"."+secret+"]",
+	).Replace(string(key))
+	for _, stream := range []string{"runtime", "inventory"} {
+		code, err := fs.ReadFile(packFS, "pack/metadata-hash-"+stream+"-"+mode+".vrl")
+		if err != nil {
+			return "", err
+		}
+		content = strings.Replace(content, metadataHashMarker+strings.ToUpper(stream), keyed+strings.TrimSpace(string(code)), 1)
+	}
+	backend := "# The metadata hash key: 64 hex digits on a line of its own, read by name from its directory.\n" +
+		"[secret." + metadataHashSecretBackend + "]\n" +
+		"type = \"directory\"\n" +
+		"path = " + tomlString(filepath.Dir(keyFile)) + "\n" +
+		"remove_trailing_whitespace = true\n\n"
+	return backend + content, nil
+}
+
+// secretName is what Vector reads as the key in SECRET[backend.key].
+var secretName = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
 // tomlString quotes s as a TOML basic string.
 func tomlString(s string) string {

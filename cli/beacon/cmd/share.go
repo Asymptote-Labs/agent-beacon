@@ -21,7 +21,6 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/handoff"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/managedprivacy"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/tokens"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/version"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -858,15 +857,6 @@ func shareHasProjectable(events []schema.Event) bool {
 	return false
 }
 
-// shareMetadataOnly reports whether this endpoint forwards to Beacon Cloud in Metadata-only mode
-// (user or system mode), or has a system-mode privacy mode this user cannot read. A share then
-// leaves out what forwarding leaves out, so publishing a session never sends more than the
-// endpoint's privacy mode allows.
-func shareMetadataOnly() bool {
-	_, mode := shareAutoCloud()
-	return mode == managedprivacy.MetadataOnly
-}
-
 func buildSharePayload(subject shareSubject) (sharePayload, error) {
 	subject, events, err := shareEvents(subject)
 	if err != nil {
@@ -874,11 +864,13 @@ func buildSharePayload(subject shareSubject) (sharePayload, error) {
 	}
 	session := subject.session
 	sort.SliceStable(events, func(i, j int) bool { return shareEventTime(events[i]).Before(shareEventTime(events[j])) })
-	metadataOnly := shareMetadataOnly()
-	var metadata *asymptoteobserve.MetadataDigest
-	if metadataOnly {
-		metadata = &asymptoteobserve.MetadataDigest{}
+	// A Metadata-only endpoint shares what its forwarding leaves of each event, so publishing a
+	// session never sends more than the endpoint's privacy mode allows.
+	metadata, err := shareMetadata()
+	if err != nil {
+		return sharePayload{}, err
 	}
+	metadataOnly := metadata != nil
 	bundle := asymptoteobserve.BuildShareBundle(events, asymptoteobserve.ShareOptions{
 		WorkingDirectory: session.Directory,
 		BeaconVersion:    version.GetVersion(),
