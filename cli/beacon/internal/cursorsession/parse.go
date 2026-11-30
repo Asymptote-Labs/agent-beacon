@@ -1,7 +1,6 @@
 package cursorsession
 
 import (
-	"bufio"
 	"bytes"
 	"database/sql"
 	"encoding/json"
@@ -16,6 +15,10 @@ import (
 	"strings"
 	"time"
 )
+
+// Keep the scanner's prior limit: a line of 16 MiB or more without its newline
+// stopped reading; it is now skipped instead.
+const maxTranscriptLineSize = 16*1024*1024 - 1
 
 func composerPreview(c composerData) string {
 	for _, value := range []string{c.Name, c.Text, c.RichText} {
@@ -84,15 +87,23 @@ func parseTranscriptRecords(data []byte) []transcriptRecord {
 		}
 	}
 	var out []transcriptRecord
-	scanner := bufio.NewScanner(bytes.NewReader(data))
-	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
-	for scanner.Scan() {
-		line := strings.TrimSpace(scanner.Text())
-		if line == "" {
+	for len(data) > 0 {
+		line := data
+		if i := bytes.IndexByte(data, '\n'); i >= 0 {
+			line = data[:i]
+			data = data[i+1:]
+		} else {
+			data = nil
+		}
+		if len(line) > maxTranscriptLineSize {
+			continue
+		}
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) == 0 {
 			continue
 		}
 		var v interface{}
-		if err := json.Unmarshal([]byte(line), &v); err != nil {
+		if err := json.Unmarshal(trimmed, &v); err != nil {
 			continue
 		}
 		if rec := asMap(v); rec != nil {
