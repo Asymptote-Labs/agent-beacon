@@ -515,7 +515,7 @@ func readChatRecords(t *testing.T, path string) []ChatMessage {
 // drop the rest of the file and report a line count below the cursor, which the shrink check reads
 // as a compacted rewrite: it would clear the cursor and append the whole session to the runtime log
 // again on the next sweep that could read it.
-func TestAnUnreadableLogDoesNotResetTheCursor(t *testing.T) {
+func TestCollectOnceReadsPastAnOversizedLine(t *testing.T) {
 	root := t.TempDir()
 	sessionDir := writeFixtureSession(t, root, "/tmp/grok project", "session-1")
 	chatPath := filepath.Join(sessionDir, "chat_history.jsonl")
@@ -530,36 +530,32 @@ func TestAnUnreadableLogDoesNotResetTheCursor(t *testing.T) {
 	if first.EventsEmitted == 0 {
 		t.Fatal("first CollectOnce emitted no events")
 	}
-	collected := countLines(t, logPath)
 
-	// A line the scanner cannot hold, with an ordinary record after it.
 	appendLine(t, chatPath, `{"type":"user","content":"`+strings.Repeat("x", 2*1024*1024)+`"}`)
 	appendLine(t, chatPath, `{"type":"user","content":[{"type":"text","text":"after the huge line"}]}`)
 	touchNewer(t, sessionDir)
 
-	// The sweep says it failed rather than reporting a successful read of a file it could not
-	// finish, and writes nothing.
-	if _, err := CollectOnce(opts); err == nil {
-		t.Fatal("CollectOnce reported success for a session whose chat log could not be read through")
+	second, err := CollectOnce(opts)
+	if err != nil {
+		t.Fatalf("CollectOnce after an oversized line: %v", err)
 	}
-	if lines := countLines(t, logPath); lines != collected {
-		t.Fatalf("runtime lines = %d, want %d -- nothing should have been written", lines, collected)
+	if second.EventsEmitted != 1 {
+		t.Fatalf("sweep emitted %d events, want the 1 record after the oversized line", second.EventsEmitted)
 	}
-
-	// Grok replaces the oversized line with an ordinary one, in place, so the lines after it keep
-	// their numbers.
-	rewriteLine(t, chatPath, 5, `{"type":"user","content":[{"type":"text","text":"the replaced line"}]}`)
-	touchNewer(t, sessionDir)
+	actions := logActions(t, logPath)
+	if actions["session.started"] != 1 {
+		t.Fatalf("session.started written %d times, want 1 -- the cursor was reset", actions["session.started"])
+	}
+	if actions["prompt.submitted"] != 2 {
+		t.Fatalf("prompt.submitted written %d times, want 2", actions["prompt.submitted"])
+	}
 
 	third, err := CollectOnce(opts)
 	if err != nil {
-		t.Fatalf("CollectOnce after the log became readable: %v", err)
+		t.Fatalf("third CollectOnce returned error: %v", err)
 	}
-	if third.EventsEmitted != 2 {
-		t.Fatalf("sweep after the read failure emitted %d events, want the 2 new lines -- a reset cursor would re-emit the session", third.EventsEmitted)
-	}
-	if actions := logActions(t, logPath); actions["session.started"] != 1 {
-		t.Fatalf("session.started written %d times, want 1 -- the cursor was reset", actions["session.started"])
+	if third.EventsEmitted != 0 {
+		t.Fatalf("third sweep emitted %d events, want none", third.EventsEmitted)
 	}
 }
 
