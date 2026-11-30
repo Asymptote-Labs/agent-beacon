@@ -1,10 +1,12 @@
 package codec
 
 import (
+	"cmp"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/gateway/llm"
@@ -712,16 +714,28 @@ type optIndex struct {
 }
 
 func (o *optIndex) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
-	if dec.PeekKind() == 'n' {
+	switch dec.PeekKind() {
+	case 'n':
 		_, err := dec.ReadToken()
 		return err
+	case '0':
+		// An integer is parsed in place: json.UnmarshalDecode would look int's unmarshaler up
+		// on every call. Another number fails as the int unmarshaler fails it; the caller fills
+		// in the error's position, as it does for UnmarshalDecode's.
+		v, err := dec.ReadValue()
+		if err != nil {
+			return err
+		}
+		n, err := strconv.ParseInt(string(v), 10, 0)
+		if err != nil {
+			return json.Unmarshal(v, &o.n)
+		}
+		*o = optIndex{n: int(n), set: true}
+		return nil
 	}
-	var n int
-	if err := json.UnmarshalDecode(dec, &n); err != nil {
-		return err
-	}
-	*o = optIndex{n: n, set: true}
-	return nil
+	// Not a number: the event fails as it fails to decode into an int. o.n is on the heap
+	// already, where a local int would escape to.
+	return json.UnmarshalDecode(dec, &o.n)
 }
 
 // index is the event's output index, 0 when it names none.
@@ -745,18 +759,23 @@ func markStreamed(streamed []int, index int) []int {
 func decodeResponsesStream(body []byte) (*llm.Response, error) {
 	var created, final *responsesResponse
 	var unread unreadEvents
-	items := map[int]responsesItem{}
-	// streamed are the output indexes delta events named, each once per run of events; a
-	// reply's few items fit the array.
+	// done are the items output_item.done events carried, in arrival order until the stream
+	// ends; streamed are the output indexes delta events named, each once per run of events. A
+	// reply's few items fit the arrays.
+	var doneBuf [4]doneItem
+	done := doneBuf[:0]
 	var streamedBuf [8]int
 	streamed := streamedBuf[:0]
+	// e is decoded into for every event, reset first: decoding merges into what it holds. The
+	// response and item it points to are each event's own.
+	var e responsesEvent
 events:
 	for s := newSSEScanner(body); s.next(); {
 		if inert, index := inertResponsesEvent(s.data); inert {
 			streamed = markStreamed(streamed, index)
 			continue
 		}
-		var e responsesEvent
+		e = responsesEvent{}
 		if err := unmarshal(s.data, &e); err != nil {
 			unread.skip(fmt.Errorf("event %q: %w", s.name, err))
 			continue
@@ -768,7 +787,7 @@ events:
 			}
 		case "response.output_item.done":
 			if e.Item != nil {
-				items[e.index()] = *e.Item
+				done = append(done, doneItem{e.index(), e.Item})
 			}
 		case "response.completed", "response.incomplete", "response.failed":
 			final = e.Response
@@ -777,7 +796,7 @@ events:
 			if e.Error != nil {
 				err = e.Error.err()
 			}
-			if final == nil && len(items) == 0 && len(streamed) == 0 {
+			if final == nil && len(done) == 0 && len(streamed) == 0 {
 				return nil, err
 			}
 			unread.skip(err)
@@ -797,27 +816,24 @@ events:
 			r.ID, r.Model = created.ID, created.Model
 		}
 	}
+	done = lastDone(done)
 	// Done items the terminal response holds are recorded with it; the others after it, in
-	// index order. Most replies have none: nothing is sorted or copied for them.
-	var unmatched []int
-	for i, it := range items {
-		if i >= 0 && i < len(r.Output) && sameItem(&r.Output[i], &it) || containsItem(r.Output, &it) {
+	// index order. Most replies have none: nothing is copied for them.
+	out := r.Output
+	copied := false
+	for _, d := range done {
+		if d.index >= 0 && d.index < len(r.Output) && sameItem(&r.Output[d.index], d.item) || containsItem(r.Output, d.item) {
 			continue
 		}
-		unmatched = append(unmatched, i)
-	}
-	out := r.Output
-	if unmatched != nil {
-		slices.Sort(unmatched)
-		out = slices.Clip(out)
-		for _, i := range unmatched {
-			out = append(out, items[i])
+		if !copied {
+			out, copied = slices.Clip(out), true
 		}
+		out = append(out, *d.item)
 	}
 	resp := r.response(out)
 	var missing []int
 	for _, i := range streamed {
-		if _, done := items[i]; !done && i >= len(r.Output) && !slices.Contains(missing, i) {
+		if !hasDone(done, i) && i >= len(r.Output) && !slices.Contains(missing, i) {
 			missing = append(missing, i)
 		}
 	}
@@ -825,6 +841,34 @@ events:
 		resp.Parts = appendStreamedItems(resp.Parts, body, missing)
 	}
 	return unread.record(resp), nil
+}
+
+// doneItem is the item an output_item.done event carried, at the output index it named.
+type doneItem struct {
+	index int
+	item  *responsesItem
+}
+
+// lastDone sorts done items by index and keeps the last carried at each index, as a reader
+// keeping items by index does. Items are kept as they arrive rather than looked up in a map, which
+// would cost every stream the map and a copy of each item; done is mostly sorted already.
+func lastDone(done []doneItem) []doneItem {
+	slices.SortStableFunc(done, func(a, b doneItem) int { return cmp.Compare(a.index, b.index) })
+	n := 0
+	for i, d := range done {
+		if i+1 < len(done) && done[i+1].index == d.index {
+			continue
+		}
+		done[n] = d
+		n++
+	}
+	return done[:n]
+}
+
+// hasDone reports that done, sorted by lastDone, holds an item at index.
+func hasDone(done []doneItem, index int) bool {
+	_, ok := slices.BinarySearchFunc(done, index, func(d doneItem, i int) int { return cmp.Compare(d.index, i) })
+	return ok
 }
 
 // containsItem reports that items holds an item the same as it.
