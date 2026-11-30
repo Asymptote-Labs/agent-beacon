@@ -39,6 +39,9 @@ var metadataOnlyRemoved = []string{
 	"gen_ai.request.stop_sequences",
 	"approval.reason",
 	"policy.reason",
+	// Excerpts are retained text; their scan says a content rule matched.
+	"content.excerpts",
+	"content.excerpt_scan",
 }
 
 // metadataOnlyKept is every text-shaped event field (string, list, map or untyped value) that

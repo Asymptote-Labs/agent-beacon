@@ -409,6 +409,12 @@ const (
 // size, both before truncation, so events keep a stable identifier and size
 // even when the stored text was cut down, and the hash confirms nothing
 // redaction removed.
+//
+// Excerpts are what a writer kept, past its cut, of the texts a content rule
+// reads (prompt.text, the tool result text, the tool description): a piece
+// around each match a rule needed, and only when the rule's whole condition
+// held of the whole redacted text (see Excerpter). ExcerptScan says the cut
+// texts were searched, and how far.
 type ContentInfo struct {
 	Retention string `json:"retention"`
 	Included  bool   `json:"included"`
@@ -416,6 +422,40 @@ type ContentInfo struct {
 	Truncated bool   `json:"truncated,omitempty"`
 	Hash      string `json:"hash,omitempty"`
 	Bytes     int    `json:"bytes,omitempty"`
+	// Rules cannot select the excerpts or their scan yet (cel:"-"): the engine does not present them.
+	Excerpts    []ContentExcerpt `json:"excerpts,omitempty" cel:"-"`
+	ExcerptScan *ExcerptScanInfo `json:"excerpt_scan,omitempty" cel:"-"`
+	// redaction is the text the marker was computed over and its redaction, kept in memory (never
+	// written) so a writer keeping excerpts of the same text does not redact it again.
+	redaction *redaction
+}
+
+// ContentExcerpt is a piece of a field's whole redacted text a writer kept past its cut.
+type ContentExcerpt struct {
+	// Field is the CEL path the excerpt extends: prompt.text, gen_ai.tool.call.result_text or
+	// gen_ai.tool.description.
+	Field string `json:"field"`
+	// Offset is the byte offset of the excerpt in the field's whole redacted text, the text
+	// content.hash covers when the marker describes that field.
+	Offset int `json:"offset"`
+	// Text is that text from Offset; when Folded, every run of white space in it longer than
+	// 64 bytes was cut to its first 64.
+	Text   string `json:"text"`
+	Folded bool   `json:"folded,omitempty"`
+}
+
+// ExcerptScanInfo records the search for excerpts of an event's cut texts.
+type ExcerptScanInfo struct {
+	// Plan is the first 12 hex digits of the digest of the excerpt plan the writer searched with.
+	Plan string `json:"plan"`
+	// Scanned is how many bytes of the cut texts were read; less than their length when the
+	// writer's budget stopped the read.
+	Scanned int `json:"scanned"`
+	// Complete is false when a budget stopped the search before every rule's condition was
+	// decided, or an excerpt was left out: an excerpt did not fit, or the line did not.
+	Complete bool `json:"complete"`
+	// Candidates counts the regions the rules' patterns were confirmed in.
+	Candidates int `json:"candidates,omitempty"`
 }
 
 const (

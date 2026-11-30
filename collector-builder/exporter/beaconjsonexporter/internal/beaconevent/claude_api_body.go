@@ -9,6 +9,7 @@ import (
 	"go.opentelemetry.io/collector/pdata/plog"
 
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
 )
 
 const (
@@ -23,6 +24,11 @@ const (
 	ClaudeWebFetchInputAttr          = "beacon.web_fetch.input"
 	ClaudeWebFetchInputTruncatedAttr = "beacon.web_fetch.input_truncated"
 	ClaudeWebFetchInputRedactedAttr  = "beacon.web_fetch.input_redacted"
+	// ClaudeWebFetchInputExcerptsAttr and ClaudeWebFetchInputExcerptScanAttr hold the excerpts of
+	// the page past the cap that the active rules match on, and the search for them
+	// (asymptoteobserve.ContentInfo.Excerpts and ExcerptScan), found where the page is cut.
+	ClaudeWebFetchInputExcerptsAttr    = "beacon.web_fetch.input_excerpts"
+	ClaudeWebFetchInputExcerptScanAttr = "beacon.web_fetch.input_excerpt_scan"
 
 	// Claude Code 2.1.291 sends the fetched page to a separate summarizer model call and tags that
 	// call's body events with this query_source; the main model only ever gets the summary.
@@ -58,15 +64,20 @@ type claudeWebFetchInput struct {
 	text      string
 	truncated bool
 	redacted  bool
+	excerpts  []asymptoteobserve.ContentExcerpt
+	scan      *asymptoteobserve.ExcerptScanInfo
 }
 
 // retainedClaudeWebFetchInput is the page text as Beacon keeps it at every destination, Splunk
 // included: secrets redacted, then capped at the limit a tool result is stored at, which is what
-// e.gen_ai.tool.call.result_text shows the rules.
-func retainedClaudeWebFetchInput(text string, partial bool) claudeWebFetchInput {
+// e.gen_ai.tool.call.result_text shows the rules, with the excerpts of the redacted page past the
+// cap that excerpts finds the active rules match on.
+func retainedClaudeWebFetchInput(text string, partial bool, excerpts *asymptoteobserve.Excerpter) claudeWebFetchInput {
 	redacted := asymptoteobserve.RedactString(text)
 	kept := asymptoteobserve.TruncateString(redacted, asymptoteobserve.DefaultStringLimit)
-	return claudeWebFetchInput{text: kept, truncated: partial || kept != redacted, redacted: redacted != text}
+	input := claudeWebFetchInput{text: kept, truncated: partial || kept != redacted, redacted: redacted != text}
+	input.excerpts, input.scan = excerpts.ExcerptsOf(textscan.FieldToolResultText, kept, redacted)
+	return input
 }
 
 // claudeAPIBodyKept is what Beacon keeps from one API body event.
@@ -80,7 +91,7 @@ type claudeAPIBodyKept struct {
 // MCP tools a request advertised, or nothing. isBody reports whether eventName is a body event at
 // all. A record the claude_api_body processor already rewrote carries what it kept in
 // ClaudeWebFetchInputAttr and ClaudeMCPToolsAttr, so its body is not parsed again.
-func takeClaudeAPIBody(attrs map[string]interface{}, eventName string, capture bool) (kept claudeAPIBodyKept, isBody bool) {
+func takeClaudeAPIBody(attrs map[string]interface{}, eventName string, capture bool, excerpts *asymptoteobserve.Excerpter) (kept claudeAPIBodyKept, isBody bool) {
 	if !isClaudeAPIBody(eventName) {
 		return claudeAPIBodyKept{}, false
 	}
@@ -89,6 +100,7 @@ func takeClaudeAPIBody(attrs map[string]interface{}, eventName string, capture b
 	input.text, _ = attrs[ClaudeWebFetchInputAttr].(string)
 	input.truncated, _ = BoolAttr(attrs, ClaudeWebFetchInputTruncatedAttr)
 	input.redacted, _ = BoolAttr(attrs, ClaudeWebFetchInputRedactedAttr)
+	input.excerpts, input.scan = excerptsFromAttrs(attrs, ClaudeWebFetchInputExcerptsAttr, ClaudeWebFetchInputExcerptScanAttr, textscan.FieldToolResultText)
 	kept.mcpTools = claudeMCPToolsFromAttr(attrs[ClaudeMCPToolsAttr])
 	for _, key := range claudeAPIBodyAttrs {
 		delete(attrs, key)
@@ -97,7 +109,7 @@ func takeClaudeAPIBody(attrs map[string]interface{}, eventName string, capture b
 		return claudeAPIBodyKept{}, true
 	}
 	if kept.mcpTools == nil {
-		kept.mcpTools = claudeMCPTools(body)
+		kept.mcpTools = claudeMCPTools(body, excerpts)
 	}
 	if !isClaudeWebFetchSummarizerRequest(eventName, FirstString(attrs, "query_source")) {
 		return kept, true
@@ -108,22 +120,23 @@ func takeClaudeAPIBody(attrs map[string]interface{}, eventName string, capture b
 	}
 	bodyTruncated, _ := BoolAttr(attrs, "body_truncated")
 	if text, partial, ok := claudeUserText(body, bodyTruncated); ok {
-		kept.webFetch = retainedClaudeWebFetchInput(text, partial)
+		kept.webFetch = retainedClaudeWebFetchInput(text, partial, excerpts)
 	}
 	return kept, true
 }
 
 // claudeAPIBodyAttrs are the attributes that carry body content, removed from every body event.
-var claudeAPIBodyAttrs = []string{"body", "body_ref", ClaudeWebFetchInputAttr, ClaudeWebFetchInputTruncatedAttr, ClaudeWebFetchInputRedactedAttr, ClaudeMCPToolsAttr}
+var claudeAPIBodyAttrs = []string{"body", "body_ref", ClaudeWebFetchInputAttr, ClaudeWebFetchInputTruncatedAttr, ClaudeWebFetchInputRedactedAttr, ClaudeWebFetchInputExcerptsAttr, ClaudeWebFetchInputExcerptScanAttr, ClaudeMCPToolsAttr}
 
 // SanitizeClaudeAPIBodyRecord applies the API body policy to a log record in place, and reports
 // whether the record is dropped. With capture on, a kept summarizer request leaves with its text in
 // ClaudeWebFetchInputAttr, and a request that advertised MCP tools with the ones listings has not
 // seen for its session in ClaudeMCPToolsAttr, in place of body and body_ref; with it off, every
-// body event is dropped. The claude_api_body processor calls it so the policy holds before any
-// exporter sees the record, including ones such as splunk_hec that forward OTLP attributes as they
-// arrive.
-func SanitizeClaudeAPIBodyRecord(record plog.LogRecord, capture bool, listings *MCPListings) (drop bool) {
+// body event is dropped. The excerpts of a page or description past its cut go with it, found
+// with excerpts (nil keeps none). The claude_api_body processor calls it so the policy holds before
+// any exporter sees the record, including ones such as splunk_hec that forward OTLP attributes as
+// they arrive.
+func SanitizeClaudeAPIBodyRecord(record plog.LogRecord, capture bool, listings *MCPListings, excerpts *asymptoteobserve.Excerpter) (drop bool) {
 	attrs := record.Attributes()
 	eventName := ""
 	if value, ok := attrs.Get("event.name"); ok {
@@ -134,7 +147,7 @@ func SanitizeClaudeAPIBodyRecord(record plog.LogRecord, capture bool, listings *
 		return false
 	}
 	fields := AttrsToMap(attrs)
-	kept, _ := takeClaudeAPIBody(fields, name, capture)
+	kept, _ := takeClaudeAPIBody(fields, name, capture, excerpts)
 	session := FirstString(fields, "session.id")
 	var tools []claudeMCPToolDescription
 	for _, tool := range kept.mcpTools {
@@ -158,6 +171,7 @@ func SanitizeClaudeAPIBodyRecord(record plog.LogRecord, capture bool, listings *
 	if input.redacted {
 		attrs.PutBool(ClaudeWebFetchInputRedactedAttr, true)
 	}
+	putExcerpts(attrs, ClaudeWebFetchInputExcerptsAttr, ClaudeWebFetchInputExcerptScanAttr, input.excerpts, input.scan)
 	if len(tools) > 0 {
 		putClaudeMCPTools(attrs, tools)
 	}
@@ -194,6 +208,7 @@ func normalizeClaudeWebFetchInput(event *Event, input claudeWebFetchInput) {
 	event.Content = asymptoteobserve.RetainedContent(input.text, asymptoteobserve.DefaultStringLimit)
 	event.Content.Truncated = event.Content.Truncated || input.truncated
 	event.Content.Redacted = event.Content.Redacted || input.redacted
+	withExcerpts(event.Content, input.excerpts, input.scan)
 }
 
 // claudeUserText returns the text parts of the user messages in an Anthropic Messages request

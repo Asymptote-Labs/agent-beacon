@@ -17,15 +17,19 @@ import (
 	"go.opentelemetry.io/collector/processor/processorhelper"
 
 	"github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter/internal/beaconevent"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 var componentType = component.MustNewType("claude_api_body")
 
 // Config is rendered by `beacon endpoint install`. CaptureModelContext is the
 // --claude-capture-model-context opt-in; without it every API body event is dropped, whoever
-// turned the bodies on.
+// turned the bodies on. ExcerptPlan is the excerpt plan of the endpoint's rules store
+// (.excerpt-plan.json), which finds the excerpts of a page or tool description past where the
+// policy cuts it; empty uses the plan of the rules embedded in Beacon.
 type Config struct {
-	CaptureModelContext bool `mapstructure:"capture_model_context"`
+	CaptureModelContext bool   `mapstructure:"capture_model_context"`
+	ExcerptPlan         string `mapstructure:"excerpt_plan"`
 }
 
 func NewFactory() processor.Factory {
@@ -37,16 +41,18 @@ func NewFactory() processor.Factory {
 }
 
 func createLogs(ctx context.Context, set processor.Settings, cfg component.Config, next consumer.Logs) (processor.Logs, error) {
-	capture := cfg.(*Config).CaptureModelContext
-	return processorhelper.NewLogs(ctx, set, cfg, next, processLogs(capture, &beaconevent.MCPListings{}),
+	c := cfg.(*Config)
+	excerpts := asymptoteobserve.ExcerptsFor(c.ExcerptPlan, asymptoteobserve.BackgroundExcerptBudget)
+	return processorhelper.NewLogs(ctx, set, cfg, next, processLogs(c.CaptureModelContext, &beaconevent.MCPListings{}, excerpts),
 		processorhelper.WithCapabilities(consumer.Capabilities{MutatesData: true}))
 }
 
 // processLogs applies the policy with listings remembering, for the life of the processor, which MCP
-// tools each session has already been sent.
-func processLogs(capture bool, listings *beaconevent.MCPListings) processorhelper.ProcessLogsFunc {
+// tools each session has already been sent, and excerpts finding what a cut page or description
+// keeps past its cut.
+func processLogs(capture bool, listings *beaconevent.MCPListings, excerpts *asymptoteobserve.Excerpter) processorhelper.ProcessLogsFunc {
 	drop := func(record plog.LogRecord) bool {
-		return beaconevent.SanitizeClaudeAPIBodyRecord(record, capture, listings)
+		return beaconevent.SanitizeClaudeAPIBodyRecord(record, capture, listings, excerpts)
 	}
 	return func(_ context.Context, logs plog.Logs) (plog.Logs, error) {
 		logs.ResourceLogs().RemoveIf(func(resource plog.ResourceLogs) bool {

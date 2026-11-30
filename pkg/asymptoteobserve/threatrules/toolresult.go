@@ -43,7 +43,7 @@ func ToolResultText(event asymptoteobserve.Event) string {
 		return ""
 	}
 	result := event.GenAI.Tool.Call.Result
-	if result == nil || !toolResultIsIngestedContent(event) || !contentRetained(event.Content) {
+	if result == nil || !asymptoteobserve.IngestedToolResult(event) || !contentRetained(event.Content) {
 		return ""
 	}
 	text := asymptoteobserve.ToolResultPlainText(result)
@@ -104,33 +104,4 @@ func contentRetained(content *asymptoteobserve.ContentInfo) bool {
 		return true
 	}
 	return content.Included && content.Retention != asymptoteobserve.ContentRetentionMetadata
-}
-
-func toolResultIsIngestedContent(event asymptoteobserve.Event) bool {
-	if asymptoteobserve.IngestedContentAction(event.Event.Action) {
-		return true
-	}
-	if event.MCP != nil && (event.MCP.Server != "" || event.MCP.Tool != "") {
-		return true
-	}
-	if event.Tool != nil && asymptoteobserve.IngestedContentTarget(event.Tool.Path) {
-		return true
-	}
-	for _, name := range toolNames(event) {
-		if asymptoteobserve.IngestedContentToolName(name) {
-			return true
-		}
-	}
-	return false
-}
-
-func toolNames(event asymptoteobserve.Event) []string {
-	var names []string
-	if event.Tool != nil && event.Tool.Name != "" {
-		names = append(names, event.Tool.Name)
-	}
-	if event.GenAI != nil && event.GenAI.Tool != nil && event.GenAI.Tool.Name != "" {
-		names = append(names, event.GenAI.Tool.Name)
-	}
-	return names
 }

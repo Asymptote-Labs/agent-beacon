@@ -1,0 +1,331 @@
+package asymptoteobserve
+
+import (
+	"os"
+	"sync"
+	"time"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
+)
+
+// A writer keeps the first DefaultStringLimit bytes of a prompt and of a tool description, and
+// cuts every string of a tool result, and the threat rules read only what it kept. Before it cuts
+// one of those texts, a writer with an Excerpter keeps beside the event, in its content marker,
+// the excerpts of the whole redacted text that the active rules would match on past the cut
+// (textscan.Finder): one around each match a rule needs, only when that rule's whole condition
+// holds of the whole text. The engine reads each field as its text followed by its excerpts.
+
+// The budgets a writer reads a cut text with, past what it keeps (Excerpter.Budget). The hooks
+// and the gateway answer while an agent waits, and read less; session sync and the collector work
+// after the fact. A text longer than its budget is searched as far as the budget reaches, and the
+// event says the search was not complete.
+const (
+	InlineExcerptBudget     = 256 << 10
+	BackgroundExcerptBudget = 1 << 20
+)
+
+// Excerpter finds the excerpts of the texts a writer cuts, with the excerpt plan at PlanPath
+// (textscan.PlanPath of the rules store), or with the plan of the rules embedded in this Beacon
+// when there is none or it cannot be trusted. The plan is read only when a text is cut, and read
+// again when the file changes. It is safe for concurrent use.
+type Excerpter struct {
+	PlanPath string
+	Budget   int
+
+	mu     sync.Mutex
+	finder *textscan.Finder
+	stamp  planStamp
+}
+
+// planStamp is what says the plan file changed.
+type planStamp struct {
+	ok      bool
+	modTime time.Time
+	size    int64
+}
+
+var (
+	excerpters    sync.Map // excerpterKey -> *Excerpter
+	baselineScans = sync.OnceValue(func() *textscan.Finder {
+		f, err := textscan.NewFinder(textscan.BaselinePlan())
+		if err != nil {
+			panic("asymptoteobserve: the embedded excerpt plan: " + err.Error())
+		}
+		return f
+	})
+)
+
+type excerpterKey struct {
+	path   string
+	budget int
+}
+
+// ExcerptsFor returns the process's Excerpter for a plan path and budget, so a long-lived writer
+// reads its plan once and again only when it changes.
+func ExcerptsFor(planPath string, budget int) *Excerpter {
+	key := excerpterKey{planPath, budget}
+	if x, ok := excerpters.Load(key); ok {
+		return x.(*Excerpter)
+	}
+	x, _ := excerpters.LoadOrStore(key, &Excerpter{PlanPath: planPath, Budget: budget})
+	return x.(*Excerpter)
+}
+
+// scans returns the finder of the current plan.
+func (x *Excerpter) scans() *textscan.Finder {
+	var stamp planStamp
+	if x.PlanPath != "" {
+		if info, err := os.Stat(x.PlanPath); err == nil {
+			stamp = planStamp{ok: true, modTime: info.ModTime(), size: info.Size()}
+		}
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if x.finder != nil && stamp == x.stamp {
+		return x.finder
+	}
+	f := baselineScans()
+	if stamp.ok {
+		if plan, err := textscan.ReadPlanFile(x.PlanPath); err == nil {
+			if planned, err := textscan.NewFinder(plan); err == nil {
+				f = planned
+			}
+		}
+	}
+	x.finder, x.stamp = f, stamp
+	return f
+}
+
+// cutText is one text a writer cut: the field, the whole text as it was, its redaction when a
+// marker already computed it, and the text the writer kept (head), as rules read it.
+type cutText struct {
+	field, whole, redacted, head string
+}
+
+// excerptsOf searches the cut texts and returns the excerpts and scan the marker records, or no
+// scan when there was nothing to search. Each text is searched first as it was, and redacted
+// whole only when a rule's condition holds of it: redaction is what costs, and most long texts are
+// no finding. The excerpts kept are always of the redacted text. (Redaction can shorten a gap a
+// bounded pattern spans, so a match it makes possible is not seen; the head has the same limit.)
+func (x *Excerpter) excerptsOf(texts []cutText, redact bool) ([]ContentExcerpt, *ExcerptScanInfo) {
+	if len(texts) == 0 {
+		return nil, nil
+	}
+	f := x.scans()
+	var excerpts []ContentExcerpt
+	var scan *ExcerptScanInfo
+	room := textscan.MaxExcerptBytes
+	for _, t := range texts {
+		if !f.Reads(t.field) {
+			continue
+		}
+		full := t.redacted
+		if full == "" {
+			full = t.whole
+		}
+		res, _ := f.Find(t.field, t.head, full, x.Budget, room)
+		if t.redacted == "" && redact && res.Matched {
+			res, _ = f.Find(t.field, t.head, RedactString(t.whole), x.Budget, room)
+		}
+		if scan == nil {
+			scan = &ExcerptScanInfo{Plan: f.Plan(), Complete: true}
+		}
+		scan.Scanned += res.Scanned
+		scan.Complete = scan.Complete && res.Complete
+		scan.Candidates += res.Candidates
+		if t.redacted == "" && redact && !res.Matched {
+			continue // the excerpts of a text not redacted are never kept
+		}
+		for _, e := range res.Excerpts {
+			room -= textscan.EscapedLen(e.Text)
+			excerpts = append(excerpts, ContentExcerpt{Field: e.Field, Offset: e.Offset, Text: e.Text, Folded: e.Folded})
+		}
+	}
+	return excerpts, scan
+}
+
+// ExcerptsOf searches one text a writer cuts itself, already redacted whole (redacted), past what it
+// keeps of it (head, as rules read it), and returns the excerpts and scan the event's content
+// marker records: no scan when the plan reads no such field. A nil Excerpter finds none. It is
+// for a writer that cuts a text before the event is built (the collector's Claude Code API body
+// policy), where Excerpt has no whole text left to search.
+func (x *Excerpter) ExcerptsOf(field, head, redacted string) ([]ContentExcerpt, *ExcerptScanInfo) {
+	if x == nil || len(redacted) <= len(head) {
+		return nil, nil
+	}
+	return x.excerptsOf([]cutText{{field: field, whole: redacted, redacted: redacted, head: head}}, true)
+}
+
+// ExcerptCut is what an Excerpter needs of an event's texts before a writer cuts them: each text
+// a rule reads that is longer than the writer keeps, whole. The zero value holds none.
+type ExcerptCut struct {
+	prompt, description, result string
+}
+
+// Size is how many bytes of text the cut holds.
+func (c ExcerptCut) Size() int { return len(c.prompt) + len(c.description) + len(c.result) }
+
+// Cut records an event's texts a rule reads that its writer is about to cut, for Excerpt to search
+// once the event is sanitized. A nil Excerpter, or an event whose content is not retained,
+// records none.
+func (x *Excerpter) Cut(event *Event) ExcerptCut {
+	var c ExcerptCut
+	if x == nil || event.Content != nil && (!event.Content.Included || event.Content.Retention == ContentRetentionMetadata) {
+		return c
+	}
+	if event.Prompt != nil && len(event.Prompt.Text) > DefaultStringLimit {
+		c.prompt = event.Prompt.Text
+	}
+	if g := event.GenAI; g != nil && g.Tool != nil {
+		if len(g.Tool.Description) > DefaultStringLimit {
+			c.description = g.Tool.Description
+		}
+		if g.Tool.Call != nil && g.Tool.Call.Result != nil && IngestedToolResult(*event) {
+			if whole := ToolResultPlainText(g.Tool.Call.Result); len(whole) > DefaultStringLimit {
+				c.result = whole
+			}
+		}
+	}
+	return c
+}
+
+// Excerpt adds to event, as its writer sanitized it, the excerpts of what the cut c recorded
+// removed, and their scan, reusing the redaction the event's content marker computed of the same
+// text. It then lets go of that redaction, which the marker holds only for this: an event a writer
+// keeps in memory after it is written (the gateway's queued records) must not keep a whole text
+// alive. A nil Excerpter keeps no excerpts.
+func (x *Excerpter) Excerpt(event *Event, c ExcerptCut, redact bool) {
+	var texts []cutText
+	if c.prompt != "" && event.Prompt != nil {
+		texts = append(texts, textCut(event, textscan.FieldPromptText, c.prompt, event.Prompt.Text))
+	}
+	if c.result != "" && event.GenAI != nil && event.GenAI.Tool != nil && event.GenAI.Tool.Call != nil {
+		head := CleanString(ToolResultPlainText(event.GenAI.Tool.Call.Result), DefaultStringLimit, true)
+		texts = append(texts, textCut(event, textscan.FieldToolResultText, c.result, head))
+	}
+	if c.description != "" && event.GenAI != nil && event.GenAI.Tool != nil {
+		texts = append(texts, textCut(event, textscan.FieldToolDescription, c.description, event.GenAI.Tool.Description))
+	}
+	var excerpts []ContentExcerpt
+	var scan *ExcerptScanInfo
+	if x != nil {
+		excerpts, scan = x.excerptsOf(texts, redact)
+	}
+	if scan == nil && (event.Content == nil || event.Content.redaction == nil) {
+		return
+	}
+	content := ContentInfo{Retention: ContentRetentionFull, Included: true}
+	if event.Content != nil {
+		content = *event.Content
+	}
+	content.redaction = nil
+	if scan != nil {
+		content.Excerpts, content.ExcerptScan = excerpts, scan
+	}
+	event.Content = &content
+}
+
+// textCut is the cutText of field, with the redaction of whole the event's content marker holds.
+func textCut(event *Event, field, whole, head string) cutText {
+	redacted, _ := event.Content.redactionOf(whole)
+	return cutText{field: field, whole: whole, redacted: redacted, head: head}
+}
+
+// ExcerptEventMap is SanitizeEventWith's excerpts for an event in the map form the hook adapter
+// assembles, before it sanitizes the map: the texts are read as they are, the heads are what the
+// sanitizer will keep, and the excerpts and scan go in the event's content marker, made when the
+// event has none, exactly as the typed marker writes them.
+func (x *Excerpter) ExcerptEventMap(event map[string]interface{}) {
+	content, _ := event["content"].(map[string]interface{})
+	if content != nil {
+		if retention, _ := content["retention"].(string); retention == ContentRetentionMetadata {
+			return
+		}
+		if included, ok := content["included"].(bool); ok && !included {
+			return
+		}
+	}
+	child := func(m map[string]interface{}, key string) map[string]interface{} {
+		v, _ := m[key].(map[string]interface{})
+		return v
+	}
+	str := func(m map[string]interface{}, key string) string {
+		v, _ := m[key].(string)
+		return v
+	}
+	var texts []cutText
+	if text := str(child(event, "prompt"), "text"); len(text) > DefaultStringLimit {
+		texts = append(texts, cutText{field: textscan.FieldPromptText, whole: text, head: CleanString(text, DefaultStringLimit, true)})
+	}
+	genAI := child(event, "gen_ai")
+	tool := child(genAI, "tool")
+	if result, ok := child(tool, "call")["result"]; ok && result != nil && ingestedToolResultOfMap(event) {
+		if whole := ToolResultPlainText(result); len(whole) > DefaultStringLimit {
+			cut := SanitizeSlice([]interface{}{result}, PrivacyOptions{RedactSecrets: true, StringLimit: DefaultStringLimit})[0]
+			head := CleanString(ToolResultPlainText(cut), DefaultStringLimit, true)
+			texts = append(texts, cutText{field: textscan.FieldToolResultText, whole: whole, head: head})
+		}
+	}
+	if text := str(tool, "description"); len(text) > DefaultStringLimit {
+		texts = append(texts, cutText{field: textscan.FieldToolDescription, whole: text, head: CleanString(text, DefaultStringLimit, true)})
+	}
+	excerpts, scan := x.excerptsOf(texts, true)
+	if scan == nil {
+		return
+	}
+	if content == nil {
+		content = map[string]interface{}{"retention": ContentRetentionFull, "included": true}
+		event["content"] = content
+	}
+	delete(content, "excerpts")
+	setExcerptFields(content, excerpts, scan)
+}
+
+// ingestedToolResultOfMap is IngestedToolResult of an event in map form.
+func ingestedToolResultOfMap(event map[string]interface{}) bool {
+	str := func(v interface{}, keys ...string) string {
+		for _, key := range keys {
+			m, _ := v.(map[string]interface{})
+			v = m[key]
+		}
+		s, _ := v.(string)
+		return s
+	}
+	return IngestedToolResult(Event{
+		Event: EventInfo{Action: str(event, "event", "action")},
+		MCP:   &MCPInfo{Server: str(event, "mcp", "server"), Tool: str(event, "mcp", "tool")},
+		Tool:  &ToolInfo{Name: str(event, "tool", "name"), Path: str(event, "tool", "path")},
+		GenAI: &GenAIInfo{Tool: &GenAIToolInfo{Name: str(event, "gen_ai", "tool", "name")}},
+	})
+}
+
+// cleanExcerpts sanitizes excerpts an event already carries, as an event read back from a log and
+// sanitized again (share, handoff) does: only the fields excerpts extend, each text redacted and
+// cut, at most textscan.MaxExcerpts a field and textscan.MaxExcerptBytes in all. What is dropped
+// leaves the scan not complete.
+func cleanExcerpts(content *ContentInfo, redact bool) {
+	if len(content.Excerpts) == 0 {
+		return
+	}
+	kept := make([]ContentExcerpt, 0, len(content.Excerpts))
+	perField := map[string]int{}
+	room := textscan.MaxExcerptBytes
+	dropped := false
+	for _, x := range content.Excerpts {
+		x.Text = CleanString(x.Text, textscan.MaxExcerptText, redact)
+		size := textscan.EscapedLen(x.Text)
+		if !textscan.IsField(x.Field) || perField[x.Field] >= textscan.MaxExcerpts || size > room {
+			dropped = true
+			continue
+		}
+		perField[x.Field]++
+		room -= size
+		kept = append(kept, x)
+	}
+	content.Excerpts = kept
+	if dropped && content.ExcerptScan != nil {
+		scan := *content.ExcerptScan
+		scan.Complete = false
+		content.ExcerptScan = &scan
+	}
+}

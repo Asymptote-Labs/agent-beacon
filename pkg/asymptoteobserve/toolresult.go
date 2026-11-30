@@ -64,6 +64,24 @@ func IngestedContentTarget(target string) bool {
 	return strings.EqualFold(parsed.Scheme, "http") || strings.EqualFold(parsed.Scheme, "https")
 }
 
+// IngestedToolResult reports whether an event's tool result is content from outside the agent:
+// its action is one (IngestedContentAction), it names an MCP server or tool, its tool.path is a
+// web address (IngestedContentTarget), or its tool is named as one (IngestedContentToolName). The
+// engine exposes e.gen_ai.tool.call.result_text for these events only, and a writer keeps
+// excerpts of their cut results.
+func IngestedToolResult(event Event) bool {
+	if IngestedContentAction(event.Event.Action) {
+		return true
+	}
+	if event.MCP != nil && (event.MCP.Server != "" || event.MCP.Tool != "") {
+		return true
+	}
+	if event.Tool != nil && (IngestedContentTarget(event.Tool.Path) || event.Tool.Name != "" && IngestedContentToolName(event.Tool.Name)) {
+		return true
+	}
+	return event.GenAI != nil && event.GenAI.Tool != nil && event.GenAI.Tool.Name != "" && IngestedContentToolName(event.GenAI.Tool.Name)
+}
+
 // ToolResultPlainText renders a tool result as text: a string as is; for an object or list (a
 // hook's tool_response, an MCP content-block list), every string it contains, with maps in sorted
 // key order, one per line. Numbers, booleans and nulls are sizes, counts and flags rather than

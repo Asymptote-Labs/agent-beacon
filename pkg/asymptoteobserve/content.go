@@ -201,7 +201,22 @@ func RetainedContent(text string, storeLimit int) *ContentInfo {
 	if redacted != text {
 		info.Redacted = true
 	}
+	// A text a writer can cut is one it may search for excerpts, over this same redaction.
+	if len(text) > DefaultRawStringLimit {
+		info.redaction = &redaction{text: text, redacted: redacted}
+	}
 	return info
+}
+
+// redaction is a text and RedactString of it.
+type redaction struct{ text, redacted string }
+
+// redactionOf returns the marker's redaction of text, when it was computed over exactly that text.
+func (c *ContentInfo) redactionOf(text string) (string, bool) {
+	if c == nil || c.redaction == nil || c.redaction.text != text {
+		return "", false
+	}
+	return c.redaction.redacted, true
 }
 
 // RetainedDiff is RetainedContent for a retained diff, together with the
@@ -252,5 +267,29 @@ func contentFields(info *ContentInfo) map[string]interface{} {
 	if info.Redacted {
 		fields["redacted"] = true
 	}
+	setExcerptFields(fields, info.Excerpts, info.ExcerptScan)
 	return fields
+}
+
+// setExcerptFields puts excerpts and their scan in a content marker of the map form, as the
+// typed marker serializes them.
+func setExcerptFields(fields map[string]interface{}, excerpts []ContentExcerpt, scan *ExcerptScanInfo) {
+	if len(excerpts) > 0 {
+		list := make([]interface{}, len(excerpts))
+		for i, x := range excerpts {
+			entry := map[string]interface{}{"field": x.Field, "offset": x.Offset, "text": x.Text}
+			if x.Folded {
+				entry["folded"] = true
+			}
+			list[i] = entry
+		}
+		fields["excerpts"] = list
+	}
+	if scan != nil {
+		entry := map[string]interface{}{"plan": scan.Plan, "scanned": scan.Scanned, "complete": scan.Complete}
+		if scan.Candidates > 0 {
+			entry["candidates"] = scan.Candidates
+		}
+		fields["excerpt_scan"] = entry
+	}
 }

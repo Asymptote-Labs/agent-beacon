@@ -2539,6 +2539,9 @@ type EventSanitizeOptions struct {
 	// raw-attribute limit the rest of gen_ai keeps. The exporter raises it for a browser chat answer,
 	// which is what that event is about.
 	GenAIOutputLimit int
+	// Excerpts, when set, keeps in the content marker the excerpts of what the cut of prompt.text,
+	// the tool result and the tool description removed that the active rules would match on.
+	Excerpts *Excerpter
 }
 
 // SanitizeEvent is SanitizeEventWith with secret redaction on and the default limits, which is what
@@ -2551,6 +2554,7 @@ func SanitizeEvent(event Event, maxBytes int) Event {
 // when the result would still not fit in maxBytes.
 func SanitizeEventWith(event Event, maxBytes int, opts EventSanitizeOptions) Event {
 	redact := opts.RedactSecrets
+	cut := opts.Excerpts.Cut(&event)
 	event.Message = CleanString(event.Message, DefaultStringLimit, redact)
 	if event.Tool != nil {
 		event.Tool.Command = CleanString(event.Tool.Command, DefaultStringLimit, redact)
@@ -2604,6 +2608,12 @@ func SanitizeEventWith(event Event, maxBytes int, opts EventSanitizeOptions) Eve
 	if event.Raw != nil {
 		event.Raw = SanitizeMap(event.Raw, metadata)
 	}
+	if event.Content != nil && len(event.Content.Excerpts) > 0 {
+		content := *event.Content
+		cleanExcerpts(&content, redact)
+		event.Content = &content
+	}
+	opts.Excerpts.Excerpt(&event, cut, redact)
 	// Marshaling the event only to measure it was a third of SanitizeEvent's cost. A bound on its
 	// size decides most events without it; a marshal that fails leaves Truncated as it was.
 	if n, ok := jsonSizeBound(&event, maxBytes); !ok || n > maxBytes {

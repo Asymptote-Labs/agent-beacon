@@ -20,6 +20,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/filelock"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/localingest"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/shareauto"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
 )
 
 // endpointSequence numbers the endpoint events emitted by this hook process, in the order
@@ -709,9 +710,12 @@ func writeEndpointJSONFile(path string, event map[string]interface{}) error {
 	return deliverEndpointLine(path, data)
 }
 
-// encodeEndpointLine is the line an endpoint event is written as: sanitized, then fitted to the
-// event size limit and stamped with its event.id the way every writer does (FitEventLine).
+// encodeEndpointLine is the line an endpoint event is written as: its cut texts' excerpts kept,
+// sanitized, then fitted to the event size limit and stamped with its event.id the way every
+// writer does (FitEventLine). Excerpts are found once, before the first sanitize, since the stamp
+// sanitizes the map again.
 func encodeEndpointLine(event map[string]interface{}) ([]byte, error) {
+	asymptoteobserve.ExcerptsFor(excerptPlanPath(), asymptoteobserve.InlineExcerptBudget).ExcerptEventMap(event)
 	data, err := json.Marshal(sanitizeEndpointMap(event))
 	if err != nil {
 		return nil, err
@@ -792,6 +796,19 @@ func sanitizeEndpointMap(input map[string]interface{}) map[string]interface{} {
 		RedactSecrets: true,
 		StringLimit:   asymptoteobserve.DefaultStringLimit,
 	})
+}
+
+// excerptPlanPath is the excerpt plan of the endpoint's rules store: rules/ beside the endpoint
+// config the hook was given, or the user's own store. It is read only when a hook cuts a text.
+func excerptPlanPath() string {
+	if config := strings.TrimSpace(os.Getenv("BEACON_ENDPOINT_CONFIG")); config != "" {
+		return textscan.PlanPath(filepath.Join(filepath.Dir(config), "rules"))
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return textscan.PlanPath(filepath.Join(home, ".beacon", "endpoint", "rules"))
 }
 
 func sanitizeEndpointSlice(input []interface{}) []interface{} {

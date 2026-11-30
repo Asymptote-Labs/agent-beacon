@@ -68,6 +68,7 @@ func newExporter(raw component.Config, set exporter.Settings) (*beaconExporter, 
 		return nil, err
 	}
 	codexSurfaces, release := beaconevent.AcquireCodexSurfaces(cfg)
+	excerpts := asymptoteobserve.ExcerptsFor(cfg.ExcerptPlan, asymptoteobserve.BackgroundExcerptBudget)
 	return &beaconExporter{
 		cfg: cfg,
 		writer: jsonlWriter{
@@ -76,6 +77,7 @@ func newExporter(raw component.Config, set exporter.Settings) (*beaconExporter, 
 			rotateBytes:    cfg.RotateBytes,
 			rotateArchives: cfg.RotateArchives,
 			redactSecrets:  cfg.RedactSecrets,
+			excerpts:       excerpts,
 		},
 		logger:               set.Logger,
 		sequence:             &asymptoteobserve.Sequencer{},
@@ -88,6 +90,7 @@ func newExporter(raw component.Config, set exporter.Settings) (*beaconExporter, 
 			CaptureModelContext:   cfg.CaptureModelContext,
 			PeerUser:              cfg.PeerUser,
 			CodexSurfaces:         codexSurfaces,
+			Excerpts:              excerpts,
 		}),
 	}, nil
 }

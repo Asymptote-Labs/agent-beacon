@@ -15,6 +15,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/filelock"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/localingest"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
 )
 
 const (
@@ -85,7 +86,10 @@ func AppendEvent(event schema.Event, opts Options) (string, error) {
 		opts.RotateArchives = DefaultRotateArchives
 	}
 	asymptoteobserve.AttachDerivedTrace(&event)
-	event = SanitizeEvent(event, opts.MaxBytes)
+	event = asymptoteobserve.SanitizeEventWith(event, opts.MaxBytes, asymptoteobserve.EventSanitizeOptions{
+		RedactSecrets: true,
+		Excerpts:      Excerpts(opts.UserMode),
+	})
 	if err := event.Validate(); err != nil {
 		return "", err
 	}
@@ -251,6 +255,14 @@ func LastLine(path string) (string, error) {
 
 func SanitizeEvent(event schema.Event, maxBytes int) schema.Event {
 	return asymptoteobserve.SanitizeEvent(event, maxBytes)
+}
+
+// Excerpts is how the CLI's writers keep the excerpts of the texts they cut (session sync and
+// every other event the CLI appends): with the excerpt plan of the endpoint's rules store, and
+// the budget of a writer that works after the fact.
+func Excerpts(userMode bool) *asymptoteobserve.Excerpter {
+	plan := textscan.PlanPath(filepath.Join(endpointconfig.BaseDir(userMode), "rules"))
+	return asymptoteobserve.ExcerptsFor(plan, asymptoteobserve.BackgroundExcerptBudget)
 }
 
 // Keep this file-mode contract mirrored with the hook adapter and beaconjson exporter; the rotation

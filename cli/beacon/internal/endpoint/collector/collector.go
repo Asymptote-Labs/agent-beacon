@@ -15,6 +15,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/brewpath"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sysacl"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
 )
 
 const (
@@ -319,6 +320,7 @@ func ConfigYAMLWithPeer(cfg endpointconfig.Config, peer bool) string {
 		ingestYAML = fmt.Sprintf("  %s:\n    log_path: %q\n    rotate_bytes: 10485760\n    rotate_archives: 5\n", IngestExtension, cfg.LogPath)
 		extensions = "[health_check, loopback_host, " + IngestExtension + "]"
 	}
+	excerptPlan := excerptPlanYAML(cfg)
 	return fmt.Sprintf(`receivers:
   otlp:
     protocols:
@@ -366,13 +368,20 @@ service:
       receivers: %s
       processors: [memory_limiter, %s%sbatch]
       exporters: %s
-%s`, cfg.Collector.GRPCPort, grpcLimitYAML, otlpHTTPYAML, httpReceiverYAML, modelContextYAML, privacyYAML, peerYAML, cfg.LogPath,
-		runtimeMetricsYAML+codexSpansYAML+modelContextYAML+peerExporterYAML+splunkExporter+falconExporter+forwardExporter,
+%s`, cfg.Collector.GRPCPort, grpcLimitYAML, otlpHTTPYAML, httpReceiverYAML, modelContextYAML+excerptPlan, privacyYAML, peerYAML, cfg.LogPath,
+		runtimeMetricsYAML+codexSpansYAML+modelContextYAML+peerExporterYAML+excerptPlan+splunkExporter+falconExporter+forwardExporter,
 		endpointconfig.HealthCheckPort(cfg.Collector), ingestYAML, extensions,
 		receivers, peerStep, privacyStep, exporters,
 		receivers, peerStep, privacyStep, exporters,
 		receivers, peerStep, privacyStep, exporters,
 		forwardPipelines)
+}
+
+// excerptPlanYAML points claude_api_body and beaconjson, the two that cut text rules read, at the
+// excerpt plan of the endpoint's rules store, which `beacon rules` and every install rewrite; each
+// reads it again when it changes.
+func excerptPlanYAML(cfg endpointconfig.Config) string {
+	return fmt.Sprintf("    excerpt_plan: %q\n", textscan.PlanPath(filepath.Join(endpointconfig.BaseDir(cfg.UserMode), "rules")))
 }
 
 // loopbackHostAuthYAML attaches the loopback_host authenticator to an OTLP HTTP receiver, at the
