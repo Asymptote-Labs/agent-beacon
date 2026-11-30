@@ -1102,6 +1102,104 @@ describe("OpenCode 2.x plugin definition", () => {
     }
   })
 
+  test("reads a flat info.modelID without taking the session id as the model", async () => {
+    const v2 = v2Context()
+    const cleanup = await BeaconDefinition.setup(v2.ctx as any)
+    try {
+      v2.emit("session.created", {
+        sessionID: "ses_flat",
+        projectID: "project-1",
+        info: { id: "ses_flat", providerID: "anthropic", modelID: "claude-sonnet-4" },
+      })
+      v2.emit("session.created", {
+        sessionID: "ses_top",
+        id: "ses_top",
+        projectID: "project-1",
+        providerID: "openai",
+        modelID: "gpt-5",
+      })
+      await nextTurn()
+
+      expect(payloads.map((item) => [item.type, item.session_id, item.model])).toEqual([
+        ["session.created", "ses_flat", "anthropic/claude-sonnet-4"],
+        ["session.created", "ses_top", "openai/gpt-5"],
+      ])
+    } finally {
+      await (cleanup as any)()
+    }
+  })
+
+  test("replays an ambiguous projectID-only session.created once a direct hook claims the session", async () => {
+    const cluster = v2Cluster([
+      { directory: "/repo/a", project: { id: "project-a", directory: "/repo/a", canonical: "/repo/a" } },
+      { directory: "/repo/a-wt", project: { id: "project-a", directory: "/repo/a", canonical: "/repo/a" } },
+    ])
+    const cleanups = await Promise.all(cluster.nodes.map((node) => BeaconDefinition.setup(node.ctx as any)))
+    try {
+      cluster.emit("session.created", {
+        sessionID: "ses_ambig",
+        projectID: "project-a",
+        model: { id: "kimi-k3", providerID: "moonshotai" },
+      })
+      await nextTurn()
+      expect(payloads).toEqual([])
+
+      await cluster.nodes[1].fire("session.prompt", { sessionID: "ses_ambig", messageID: "msg_user", prompt: { text: "hi" } })
+      // A later prompt must not replay the creation again.
+      await cluster.nodes[1].fire("session.prompt", { sessionID: "ses_ambig", messageID: "msg_user_2", prompt: { text: "again" } })
+      await nextTurn()
+
+      expect(payloads.map((item) => [item.type, item.directory, item.model])).toEqual([
+        ["session.created", "/repo/a-wt", "moonshotai/kimi-k3"],
+        ["chat.message", "/repo/a-wt", "moonshotai/kimi-k3"],
+        ["chat.message", "/repo/a-wt", "moonshotai/kimi-k3"],
+      ])
+    } finally {
+      await Promise.all(cleanups.map((dispose) => (dispose as any)()))
+    }
+  })
+
+  test("replays an ambiguous session.created when a move names the owning worktree", async () => {
+    const cluster = v2Cluster([
+      { directory: "/repo/a", project: { id: "project-a", directory: "/repo/a", canonical: "/repo/a" } },
+      { directory: "/repo/a-wt", project: { id: "project-a", directory: "/repo/a", canonical: "/repo/a" } },
+    ])
+    const cleanups = await Promise.all(cluster.nodes.map((node) => BeaconDefinition.setup(node.ctx as any)))
+    try {
+      cluster.emit("session.created", { sessionID: "ses_move", projectID: "project-a" })
+      cluster.emit("session.moved", { sessionID: "ses_move", destination: { projectID: "project-a", directory: "/repo/a" } })
+      cluster.emit("session.text.ended", { sessionID: "ses_move", assistantMessageID: "msg_1", ordinal: 0, text: "ok" })
+      await nextTurn()
+
+      expect(payloads.map((item) => [item.type, item.directory, item.session_id])).toEqual([
+        ["session.created", "/repo/a", "ses_move"],
+        ["message.part.updated", "/repo/a", "ses_move"],
+      ])
+    } finally {
+      await Promise.all(cleanups.map((dispose) => (dispose as any)()))
+    }
+  })
+
+  test("forwards deletion of a session untouched since the plugin loaded to the instance that owns it", async () => {
+    const cluster = v2Cluster([
+      { directory: "/repo/a", project: { id: "project-a", directory: "/repo/a", canonical: "/repo/a" } },
+      { directory: "/repo/b", project: { id: "project-b", directory: "/repo/b", canonical: "/repo/b" } },
+    ])
+    const cleanups = await Promise.all(cluster.nodes.map((node) => BeaconDefinition.setup(node.ctx as any)))
+    try {
+      cluster.emit("session.deleted", { sessionID: "ses_old", info: { id: "ses_old", projectID: "project-b", directory: "/repo/b" } })
+      // Without owner metadata the deletion stays unrouted rather than guessed.
+      cluster.emit("session.deleted", { sessionID: "ses_unknown" })
+      await nextTurn()
+
+      expect(payloads.map((item) => [item.type, item.directory, item.session_id])).toEqual([
+        ["session.deleted", "/repo/b", "ses_old"],
+      ])
+    } finally {
+      await Promise.all(cleanups.map((dispose) => (dispose as any)()))
+    }
+  })
+
   test("reads the V2 creation model nested under data.info.model even when data.model is empty", async () => {
     const v2 = v2Context()
     const cleanup = await BeaconDefinition.setup(v2.ctx as any)

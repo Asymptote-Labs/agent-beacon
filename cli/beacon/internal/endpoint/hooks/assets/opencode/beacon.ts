@@ -595,6 +595,17 @@ function v2HasUniqueProjectOwner(projectID) {
   return matches === 1
 }
 
+// True when a projectID-only owner names this instance's project but cannot pick
+// between several loaded worktrees of it.
+function v2AmbiguousForInstance(owner, identity) {
+  return Boolean(
+    owner.projectID &&
+      !owner.directory &&
+      identity.projectID === owner.projectID &&
+      !v2HasUniqueProjectOwner(owner.projectID),
+  )
+}
+
 function v2MatchesInstance(owner, identity) {
   if (!v2HasOwner(owner)) return false
   if (owner.projectID && identity.projectID && owner.projectID !== identity.projectID) return false
@@ -624,6 +635,13 @@ function v2Model(ref) {
   if (!id) return undefined
   const providerID = nonEmptyString(ref?.providerID)
   return providerID ? { providerID, modelID: id } : { modelID: id }
+}
+
+// A flat modelID sits beside the container's own id (the session id), so it is
+// read on its own rather than handing the container to v2Model.
+function v2FlatModel(obj) {
+  if (!obj || typeof obj !== "object" || !nonEmptyString(obj.modelID)) return undefined
+  return v2Model({ id: obj.modelID, providerID: obj.providerID })
 }
 
 function v2PromptParts(prompt) {
@@ -665,8 +683,8 @@ function v2Events(event, models) {
       const model =
         v2Model(data.model) ||
         v2Model(data.info?.model) ||
-        v2Model(data.info?.modelID ? data.info : undefined) ||
-        v2Model(data.modelID ? data : undefined)
+        v2FlatModel(data.info) ||
+        v2FlatModel(data)
       if (sid && model) setBounded(models, sid, model)
       if (event.type !== "session.created") return []
       const { info: rawInfo, ...restData } = data
@@ -776,6 +794,14 @@ export default {
     let disposed = false
     const models = new Map()
     const sessions = new Map()
+    // session.created events dropped because their projectID-only owner matched several
+    // loaded worktrees; replayed once when a direct hook or a move makes this instance owner.
+    const pendingCreated = new Map()
+    const takePendingCreated = (sid) => {
+      const event = pendingCreated.get(sid)
+      pendingCreated.delete(sid)
+      return event
+    }
     const takePeerModel = (sid) => {
       if (!sid || models.has(sid)) return
       for (const peer of liveV2Instances) {
@@ -804,6 +830,7 @@ export default {
         const wasOwned = sessions.get(sid)?.owned === true
         setBounded(sessions, sid, { owned: false, locked: true, createdForwarded: true })
         models.delete(sid)
+        pendingCreated.delete(sid)
         if (wasOwned) hooks[cleanupV1SessionSymbol]?.(sid)
       },
     }
@@ -814,14 +841,16 @@ export default {
       if (!id) return
       takePeerModel(id)
       const existing = sessions.get(id)
+      const replay = existing?.createdForwarded ? undefined : takePendingCreated(id)
       setBounded(sessions, id, {
         owned: true,
         locked: true,
-        createdForwarded: Boolean(existing?.createdForwarded),
+        createdForwarded: Boolean(existing?.createdForwarded || replay),
       })
       for (const peer of liveV2Instances) {
         if (peer !== instanceHandle) peer.releaseSession(id)
       }
+      return replay
     }
     const routeV2Event = (event) => {
       const sid = v2SessionID(event)
@@ -842,7 +871,9 @@ export default {
         const owned = v2MatchesInstance(owner, identity)
         if (owned) {
           takePeerModel(sid)
+          const replay = existing?.createdForwarded ? undefined : takePendingCreated(sid)
           setBounded(sessions, sid, { owned: true, locked: true, createdForwarded: true })
+          if (replay) return { forward: false, sid, replay }
         } else {
           if (wasOwned) {
             const model = models.get(sid)
@@ -854,6 +885,7 @@ export default {
           }
           setBounded(sessions, sid, { owned: false, locked: true, createdForwarded: true })
           models.delete(sid)
+          pendingCreated.delete(sid)
           if (wasOwned) hooks[cleanupV1SessionSymbol]?.(sid)
         }
         return { forward: false, sid }
@@ -864,7 +896,8 @@ export default {
         const matches = v2MatchesInstance(owner, identity)
         const existing = sessions.get(sid)
         if (existing?.locked) {
-          if (existing.owned && matches && !existing.createdForwarded) {
+          // A claimed session also takes the creation event whose projectID-only owner is ambiguous.
+          if (existing.owned && (matches || v2AmbiguousForInstance(owner, identity)) && !existing.createdForwarded) {
             setBounded(sessions, sid, { owned: true, locked: true, createdForwarded: true })
             return { forward: true, sid }
           }
@@ -874,11 +907,35 @@ export default {
           return { forward: false, sid }
         }
         setBounded(sessions, sid, { owned: matches, locked: false, createdForwarded: matches })
-        if (!matches) models.delete(sid)
+        if (matches) {
+          pendingCreated.delete(sid)
+        } else {
+          models.delete(sid)
+          if (v2AmbiguousForInstance(owner, identity)) setBounded(pendingCreated, sid, event)
+          else pendingCreated.delete(sid)
+        }
         return { forward: matches, sid }
       }
       const existing = sessions.get(sid)
+      if (type === "session.deleted" && !existing) {
+        // A session untouched since the plugin loaded has no routing entry, and deleting it fires
+        // no direct hook, so its owner is read from the event as for session.created.
+        return { forward: v2MatchesInstance(v2EventOwner(event, false), identity), sid }
+      }
       return { forward: existing?.owned === true, sid }
+    }
+    const forwardV2Event = async (event) => {
+      for (const translated of v2Events(event, models)) {
+        try {
+          await hooks.event({ event: translated })
+        } catch (err) {
+          await debugLog(ctx, "Beacon V2 event failed", { type: translated.type, error: String(err) })
+        }
+      }
+    }
+    const claimAndReplay = async (sid) => {
+      const replay = claimSession(sid)
+      if (replay) await forwardV2Event(replay)
     }
     const registrations = []
     const registered = []
@@ -904,17 +961,17 @@ export default {
       }
     }
 
-    await register(ctx?.session, "prompt", (input) => {
+    await register(ctx?.session, "prompt", async (input) => {
       const sid = firstNonEmpty(input?.sessionID, input?.session_id)
-      claimSession(sid)
+      await claimAndReplay(sid)
       return hooks["chat.message"](
         { sessionID: sid, messageID: input?.messageID, ...(models.get(sid) || {}) },
         { message: { id: input?.messageID }, parts: v2PromptParts(input?.prompt) },
       )
     })
-    await register(ctx?.tool, "execute.before", (input) => {
+    await register(ctx?.tool, "execute.before", async (input) => {
       const sid = firstNonEmpty(input?.sessionID, input?.session_id)
-      claimSession(sid)
+      await claimAndReplay(sid)
       return hooks["tool.execute.before"](
         { sessionID: sid, tool: input?.tool, callID: input?.id },
         { args: structuredClone(input?.input ?? {}) },
@@ -922,7 +979,7 @@ export default {
     })
     await register(ctx?.tool, "execute.after", async (input) => {
       const sid = firstNonEmpty(input?.sessionID, input?.session_id)
-      claimSession(sid)
+      await claimAndReplay(sid)
       if (input?.status === "completed") {
         await hooks["tool.execute.after"](
           { sessionID: sid, tool: input.tool, callID: input.id, args: input.input ?? {} },
@@ -966,19 +1023,13 @@ export default {
       for await (const event of ctx.event.subscribe({ signal: controller.signal })) {
         if (controller.signal.aborted) break
         try {
-          const { forward, sid } = routeV2Event(event)
-          if (forward) {
-            for (const translated of v2Events(event, models)) {
-              try {
-                await hooks.event({ event: translated })
-              } catch (err) {
-                await debugLog(ctx, "Beacon V2 event failed", { type: translated.type, error: String(err) })
-              }
-            }
-          }
+          const { forward, sid, replay } = routeV2Event(event)
+          if (replay) await forwardV2Event(replay)
+          if (forward) await forwardV2Event(event)
           if (event?.type === "session.deleted" && sid) {
             models.delete(sid)
             sessions.delete(sid)
+            pendingCreated.delete(sid)
           }
         } catch (err) {
           await debugLog(ctx, "Beacon V2 event routing failed", { type: event?.type, error: String(err) })
@@ -996,6 +1047,7 @@ export default {
       await consuming
       sessions.clear()
       models.clear()
+      pendingCreated.clear()
     }
   },
 }
