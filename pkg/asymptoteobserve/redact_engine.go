@@ -4,11 +4,9 @@ import (
 	"iter"
 	"math/bits"
 	"regexp"
-	"regexp/syntax"
 	"slices"
 	"strings"
 	"sync"
-	"unicode/utf8"
 )
 
 // This file is how redaction finds the matches of its rules (privacy.go). The rules, their order,
@@ -26,15 +24,16 @@ import (
 //     pattern does (see redactionRule.matches).
 //   - Redaction stays linear in the text whatever the text holds. A pattern anchored at one place
 //     can read on to the end of its line or run, so many places on one long line could cost a
-//     quadratic amount; past a budget a rule runs its whole pattern once instead, from a start
-//     where it finds the same matches (redactSlot.safeStart). TestRedactionWorkIsLinear counts the
-//     work on texts built for the worst case.
+//     quadratic amount; past a budget a rule runs its whole pattern in one pass that starts it only
+//     at those places and skips the text where nothing it started is alive (redact_seeded.go).
+//     TestRedactionWorkIsLinear counts the work on texts built for the worst case.
 //
 // Text holding a character Go's case folding equates with an ASCII letter (U+017F folds to s,
-// U+212A to k) can match a case-insensitive pattern where no needle occurs, so on such text the
-// case-insensitive rules run their whole patterns, as they always did. redactString(value, false)
-// runs every rule's whole pattern on any text, and TestRedactGateNeverChangesAResult and
-// FuzzRedactGate hold the two to the same result.
+// U+212A to k) can match a case-insensitive pattern where no needle occurs as written, so on such
+// text the case-insensitive rules start their whole patterns around the needles of the text as it
+// reads with those characters written s and k (redactFolded). redactString(value, false) runs
+// every rule's whole pattern through Go's regexp on any text, and TestRedactGateNeverChangesAResult
+// and FuzzRedactGate hold the two to the same result.
 //
 // A shape rule's matches also take in the secrets written right after them (redact_adjacent.go),
 // the same way whichever way the matches are found.
@@ -76,9 +75,6 @@ type redactSlot struct {
 	once     sync.Once
 	anchored *regexp.Regexp
 	boundary bool
-	// The assertions the whole pattern makes, which decide where it can be run on a suffix of the
-	// text with the same result (safeStart): \b or \B, (?m)^, and ^ or \A.
-	wordAssert, lineStart, textStart bool
 	// index is the rule's index in redactionRules, or -1.
 	index int
 }
@@ -103,49 +99,7 @@ func (s *redactSlot) prepare(rule redactionRule) {
 			panic("asymptoteobserve: a label or scheme redaction rule must open with \\b: " + rule.expr)
 		}
 		s.anchored = regexp.MustCompile(`^` + expr)
-		parsed, err := syntax.Parse(rule.expr, syntax.Perl)
-		if err != nil {
-			panic(err)
-		}
-		var walk func(re *syntax.Regexp)
-		walk = func(re *syntax.Regexp) {
-			switch re.Op {
-			case syntax.OpWordBoundary, syntax.OpNoWordBoundary:
-				s.wordAssert = true
-			case syntax.OpBeginLine:
-				s.lineStart = true
-			case syntax.OpBeginText:
-				s.textStart = true
-			}
-			for _, sub := range re.Sub {
-				walk(sub)
-			}
-		}
-		walk(parsed)
 	})
-}
-
-// safeStart returns the latest position at or before q where the rule's whole pattern can run on
-// the rest of the text and find what it finds there in the whole text: a position whose assertions
-// read the same with the text before it cut off. It is the start of the text, or a position after
-// an ASCII byte (so a character boundary however the text before it decodes) that is not a word
-// character when the pattern tests word boundaries, and a newline when it tests line starts; a
-// pattern that tests the start of the text can only run from it.
-func (s *redactSlot) safeStart(t string, q int) int {
-	if s.textStart {
-		return 0
-	}
-	from := q
-	for ; from > 0; from-- {
-		c := t[from-1]
-		if c < utf8.RuneSelf && (!s.wordAssert || !isWordByte(c)) && (!s.lineStart || c == '\n') {
-			break
-		}
-	}
-	if redactWork != nil {
-		redactWork(q - from)
-	}
-	return from
 }
 
 // Anchored matching tries one place per occurrence of a rule's needles, and a pattern anchored at
@@ -153,14 +107,15 @@ func (s *redactSlot) safeStart(t string, q int) int {
 // A text with many occurrences could make that quadratic. So before trying any, a rule adds up the
 // text it would hand the pattern, from each place to the end, and when that passes
 // redactAnchoredPerByte times the text's length plus redactAnchoredBase, it runs its whole pattern
-// once instead, from a safe start before the first place. Either way the matches are the same, and
-// the regexp engine reads at most that budget plus the text once: linear in the text, whatever it
-// holds. TestRedactionWorkIsLinear holds this.
+// in one pass seeded at the places instead (redact_seeded.go), which reads each byte at most once
+// per match it looks for. Either way the matches are the same, and redaction is linear in the
+// text, whatever it holds. TestRedactionWorkIsLinear holds this.
 var (
 	redactAnchoredPerByte = 8
 	redactAnchoredBase    = 16 << 10
-	// redactWork, when set (by tests), is told the length of every text redaction hands a pattern
-	// and of every run it scans back over to find where a match starts.
+	// redactWork, when set (by tests), is told the length of every text redaction hands a pattern,
+	// of every stretch a seeded pass reads, and of every run it scans back over to find where a
+	// match starts.
 	redactWork func(n int)
 )
 
@@ -248,11 +203,14 @@ type redactGate struct {
 	// copies are the assigned values whose copies are removed after every rule has run, and what
 	// the chains of this pass found of them in the text (copyIndex).
 	copies *copyIndex
+	// folded is the text in the spelling a folded rule's needles are found in when it holds U+017F
+	// or U+212A, built the first time such a rule asks.
+	folded *redactFolded
 }
 
 func (g *redactGate) set(value string) {
 	if value != g.value {
-		g.value, g.scanned, g.known, g.present = value, false, idSet{}, idSet{}
+		g.value, g.scanned, g.known, g.present, g.folded = value, false, idSet{}, idSet{}, nil
 		if g.copies != nil {
 			g.copies.lo, g.copies.at = 0, g.copies.at[:0]
 		}
@@ -278,6 +236,15 @@ func (g *redactGate) scan() {
 func (g *redactGate) unfoldable() bool {
 	g.scan()
 	return g.found.meets(&g.e().scanner.unfoldable)
+}
+
+// foldedSpelling returns the text with U+017F and U+212A written as the ASCII letters they fold to,
+// and the needles in it.
+func (g *redactGate) foldedSpelling() *redactFolded {
+	if g.folded == nil {
+		g.folded = newRedactFolded(g.e(), g.value)
+	}
+	return g.folded
 }
 
 // holdsNothing reports whether the text holds no needle at all, and so no set: no rule can match
@@ -355,8 +322,8 @@ func (set *redactNeedles) passes(engine *redactEngine, t string, h redactHit, wi
 // startParam rule tries the `?` or `&` before the run first, then that place.
 //
 // When the places would hand the pattern more text than the budget allows (redactAnchoredPerByte),
-// the whole pattern runs once from a safe start before the first of them instead. No match starts
-// before the first place, and from a safe start the pattern finds what it finds in the whole text.
+// the whole pattern runs in one pass seeded at the places instead (redact_seeded.go), which finds
+// what FindAll does for the same reason: no match begins anywhere else.
 //
 // A shape rule's match is followed by the secrets written right after it (redactChain.run), each
 // yielded with the rule it is a match of, and the next match is looked for from where they end,
@@ -374,36 +341,18 @@ func (rule redactionRule) matches(text *redactGate, slot *redactSlot) iter.Seq2[
 				text.hidden = text.hidden || chain.hid || chain.slashed && strings.Contains(t, "://")
 			}()
 		}
-		whole := func(from int) {
-			re := rule.pattern()
-			use := redactUse{re, &rule}
-			if chain == nil {
-				redactWorked(len(t) - from)
-				for _, m := range re.FindAllStringSubmatchIndex(t[from:], -1) {
-					for i := range m {
-						if m[i] >= 0 {
-							m[i] += from
-						}
-					}
-					if !yield(m, use) {
-						return
-					}
-				}
-				return
-			}
-			// FindAll's loop, from where each chain ends. The pattern run on t[pos:] takes pos for
-			// the start of a word; where t does not, the search goes on from the next byte. The
-			// first match from aheadFrom on (nil: none) stays the first from any later pos up to
-			// its start, so a rescued match before it does not make the search read on to it again.
+		// chained is FindAll's loop for a shape rule, from where each chain ends; search(pos)
+		// returns the first match of the whole pattern at or after pos. The first match from
+		// aheadFrom on (nil: none) stays the first from any later pos up to its start, so a rescued
+		// match before it does not make the search read on to it again.
+		chained := func(search func(pos int) []int) {
+			use := redactUse{rule.pattern(), &rule}
 			si := chain.adj.byRule[slot.index]
 			var ahead []int
 			aheadFrom := -1
-			for pos := from; pos < len(t); {
+			for pos := 0; pos < len(t); {
 				if aheadFrom < 0 || ahead != nil && ahead[0] < pos {
-					ahead, aheadFrom = chain.search(re, pos), pos
-					if ahead != nil && ahead[0] == pos && pos > from && slot.boundary && !wordBoundary(t, pos) {
-						ahead = chain.search(re, pos+1)
-					}
+					ahead, aheadFrom = search(pos), pos
 				}
 				m, limit := ahead, len(t)
 				if m != nil {
@@ -422,25 +371,61 @@ func (rule redactionRule) matches(text *redactGate, slot *redactSlot) iter.Seq2[
 				pos = end
 			}
 		}
-		if !text.enabled || rule.needles.folded && text.unfoldable() {
-			whole(0)
+		if !text.enabled {
+			// Every rule's whole pattern as Go's regexp runs it, which the tests hold the rest to.
+			re := rule.pattern()
+			if chain != nil {
+				// The pattern run on t[pos:] takes pos for the start of a word; where t does not,
+				// the search goes on from the next byte.
+				chained(func(pos int) []int {
+					m := chain.search(re, pos)
+					if m != nil && m[0] == pos && pos > 0 && slot.boundary && !wordBoundary(t, pos) {
+						m = chain.search(re, pos+1)
+					}
+					return m
+				})
+				return
+			}
+			redactWorked(len(t))
+			use := redactUse{re, &rule}
+			for _, m := range re.FindAllStringSubmatchIndex(t, -1) {
+				if !yield(m, use) {
+					return
+				}
+			}
 			return
+		}
+		// seeded yields the matches of the rule's whole pattern started only at seeds.
+		seeded := func(seeds redactSeeds) {
+			prog := redactProgramFor(rule.expr)
+			if chain != nil {
+				m := prog.machine()
+				defer prog.machines.Put(m)
+				chained(func(pos int) []int { return m.find(t, pos, seeds) })
+				return
+			}
+			use := redactUse{rule.pattern(), &rule}
+			prog.all(t, seeds, func(m []int) bool { return yield(m, use) })
 		}
 		text.scan()
 		engine := text.e()
 		mask := &engine.setMasks[rule.needles.id]
+		if rule.needles.folded && text.unfoldable() {
+			if folded := text.foldedSpelling(); folded.found.meets(mask) {
+				seeded(&redactFoldedPlaces{rule: &rule, engine: engine, folded: folded, mask: mask})
+			}
+			return
+		}
 		if !text.found.meets(mask) {
 			return
 		}
 		if rule.start == startLine {
-			if from, ok := lineStart(engine, t, text.hits, mask, rule.needles); ok {
-				whole(from)
-			}
+			seeded(&redactLines{engine: engine, t: t, hits: text.hits, mask: mask, set: rule.needles})
 			return
 		}
 		slot.prepare(rule)
 		// What the anchored attempts would hand the pattern, at most: each place, to the end.
-		first, handed, last := -1, 0, -1
+		found, handed, last := false, 0, -1
 		budget := redactAnchoredPerByte*len(t) + redactAnchoredBase
 		for _, h := range text.hits {
 			if !mask.has(h.id) || !rule.needles.passes(engine, t, h, true) {
@@ -450,10 +435,7 @@ func (rule redactionRule) matches(text *redactGate, slot *redactSlot) iter.Seq2[
 			if q < 0 || q == last {
 				continue
 			}
-			if first < 0 || q < first {
-				first = q
-			}
-			last = q
+			found, last = true, q
 			places := 1
 			if rule.opensParam(t, q) {
 				places = 2 // the label after it, where the parameter does not match
@@ -462,11 +444,11 @@ func (rule redactionRule) matches(text *redactGate, slot *redactSlot) iter.Seq2[
 				break
 			}
 		}
-		if first < 0 {
+		if !found {
 			return
 		}
 		if handed > budget {
-			whole(slot.safeStart(t, first))
+			seeded(&redactPlaces{rule: &rule, engine: engine, t: t, hits: text.hits, mask: mask, boundary: slot.boundary})
 			return
 		}
 		anchoredAt := func(q int) []int {
@@ -578,33 +560,6 @@ func (rule redactionRule) startFor(t string, h redactHit, pos int, boundary bool
 // query parameter opens with, rather than its label's place: a label holds neither.
 func (rule redactionRule) opensParam(t string, q int) bool {
 	return rule.start == startParam && (t[q] == '?' || t[q] == '&')
-}
-
-// lineStart returns the start of a line at or before every place a startLine match holding one of
-// the needles can begin: before the needle, an optional `set-`, a quote, whitespace across lines,
-// and a few bytes (`=`, `--header`) more.
-func lineStart(engine *redactEngine, t string, hits []redactHit, mask *idSet, set *redactNeedles) (int, bool) {
-	from, ok := len(t), false
-	for _, h := range hits {
-		if !mask.has(h.id) || !set.passes(engine, t, h, true) {
-			continue
-		}
-		b := h.start
-		if b >= 4 && strings.EqualFold(t[b-4:b], "set-") {
-			b -= 4
-		}
-		if b > 0 && strings.IndexByte(redactQuotes, t[b-1]) >= 0 {
-			b--
-		}
-		for b > 0 && isRegexpSpace(t[b-1]) {
-			b--
-		}
-		from, ok = min(from, max(0, b-10)), true
-	}
-	for from > 0 && t[from-1] != '\n' {
-		from--
-	}
-	return from, ok
 }
 
 func isRegexpSpace(c byte) bool {
