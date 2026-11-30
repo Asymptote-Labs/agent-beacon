@@ -42,7 +42,16 @@ the gateway is down).
 
 `content.retention: metadata` writes events as Beacon's Metadata-only forwarding does: identifiers,
 names, paths, command lines, model and token usage, and no prompt, reply, system instructions, tool
-arguments or results.
+arguments or results. What it keeps of each text by default is its SHA-256 (`content.hash`), its
+exact size (`content.bytes`) and an `event.id` derived from the whole event, and the `root:`
+session id below is a SHA-256 of the conversation's opening: beside a command line or an app's
+known system text, each one confirms a guessed output, prompt or first message.
+`content.metadata_hash: keyed` writes each digest as `hmac:` and an HMAC-SHA-256 under the key in
+`content.metadata_hash_key_file` (64 hex digits on a line; `openssl rand -hex 32`), each size
+rounded up to a power of two (at least 64), and `event.id` and `root:` session ids keyed the same
+way, so values still compare equal to each other but nobody without the key can test a guess
+against them. `omit` leaves the digests and sizes out and keys the ids. Every replica must read the
+same key, or one conversation gets a different `root:` session on each; a new key starts new ones.
 
 ## Sessions
 

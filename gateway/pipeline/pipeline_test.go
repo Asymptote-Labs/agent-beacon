@@ -264,6 +264,52 @@ func TestRootSession(t *testing.T) {
 	}
 }
 
+// keyedRecorder is a recorder that keys sessions, as the events analyzer does with keyed metadata.
+type keyedRecorder struct {
+	recorder
+	key []byte
+}
+
+func (r *keyedRecorder) SessionKey() []byte { return r.key }
+
+// With a session key (the events analyzer's keyed metadata), a root session id is an HMAC under it:
+// still one id for every call of a conversation, the same on every replica that shares the key, and
+// not the unkeyed digest anyone could compute from a guessed first message.
+func TestRootSessionKeyed(t *testing.T) {
+	body := []byte(`{"model":"m","system":"You are the HR assistant.","messages":[{"role":"user","content":"am I being laid off"}]}`)
+	sessions := func(analyzer Analyzer, rec *recorder) []string {
+		p := New(Config{Analyzers: []Analyzer{analyzer}})
+		for _, id := range []string{"c1", "c2"} {
+			p.Handle(context.Background(), &gateway.Call{Gateway: "pk", ID: id, Phase: gateway.PhaseRequest, Protocol: llm.AnthropicMessages, Body: body,
+				Client: gateway.Client{Identity: gateway.Identity{User: "alice"}}})
+		}
+		p.Close()
+		out := make([]string, len(rec.turns))
+		for i, turn := range rec.turns {
+			out[i] = turn.SessionID
+		}
+		return out
+	}
+	plainRec := &recorder{}
+	plain := sessions(plainRec, plainRec)
+	key := []byte(strings.Repeat("0123456789abcdef", 4))
+	keyed1 := &keyedRecorder{key: key}
+	keyed := sessions(keyed1, &keyed1.recorder)
+	replica := &keyedRecorder{key: key}
+	again := sessions(replica, &replica.recorder)
+	other := &keyedRecorder{key: []byte(strings.Repeat("fedcba9876543210", 4))}
+	otherKey := sessions(other, &other.recorder)
+	if len(keyed) != 2 || !strings.HasPrefix(keyed[0], "root:") || keyed[1] != keyed[0] || len(keyed[0]) != len(plain[0]) {
+		t.Fatalf("keyed sessions %v, plain %v", keyed, plain)
+	}
+	if keyed[0] == plain[0] || otherKey[0] == keyed[0] {
+		t.Errorf("keyed %s, plain %s, other key %s: want three different roots", keyed[0], plain[0], otherKey[0])
+	}
+	if again[0] != keyed[0] {
+		t.Errorf("a replica with the same key named the conversation %s, not %s", again[0], keyed[0])
+	}
+}
+
 // A reply is named from the request body it carries, so it joins its request's session even while
 // the request's analysis is still running (an analyzer that is slow, or a store that is): the two
 // phases of an answer-first call are analyzed concurrently.

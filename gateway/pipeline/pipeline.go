@@ -80,6 +80,8 @@ type Pipeline struct {
 	answerFirst bool
 	// resent is set when an analyzer reads resent content.
 	resent bool
+	// sessionKey keys root: session ids (SessionKeyer); nil leaves them SHA-256.
+	sessionKey []byte
 	// pending counts analyses still running after their call was answered.
 	pending   sync.WaitGroup
 	closeOnce sync.Once
@@ -134,6 +136,9 @@ func New(cfg Config) *Pipeline {
 		}
 		if b, ok := a.(Background); ok {
 			b.Start(Env{Emit: p.out.emit, Store: cfg.Store, Log: cfg.Log})
+		}
+		if k, ok := a.(SessionKeyer); ok && k.SessionKey() != nil {
+			p.sessionKey = k.SessionKey()
 		}
 	}
 	p.answerFirst = answerFirst
@@ -501,7 +506,7 @@ func (p *Pipeline) sessionID(c *gateway.Call) (session string, named bool, previ
 	case root.PreviousResponse != "":
 		return own, false, root.PreviousResponse
 	default:
-		if s, ok := rootSession(c, &root); ok {
+		if s, ok := rootSession(c, &root, p.sessionKey); ok {
 			return s, false, ""
 		}
 	}
@@ -552,7 +557,9 @@ func callRoot(c *gateway.Call) (codec.Root, bool) {
 // with every call: a digest of the gateway, the client's harness, the caller's identity (every
 // field the gateway resolved), the system text sent ahead of the conversation, as written, and
 // its first non-system message, as "root:<hex>". A call with no identity at all gets no root: the
-// root would then merge different people's conversations that open alike.
+// root would then merge different people's conversations that open alike. With key, the digest is
+// an HMAC-SHA-256 under it: the id is written on every event, and a plain one, for an app whose
+// system text and callers are known, confirms a guessed first message.
 //
 // It is a heuristic. Two conversations of one caller in one harness with the same system text
 // that open with the same message are one session; they share a session.id, and lose nothing, as
@@ -560,12 +567,12 @@ func callRoot(c *gateway.Call) (codec.Root, bool) {
 // through a conversation splits it into two sessions there. System text sent after the messages
 // (an Anthropic body may send it last) is not read, as that would mean reading past the whole
 // history. A stateful request has no root (sessionID).
-func rootSession(c *gateway.Call, root *codec.Root) (string, bool) {
+func rootSession(c *gateway.Call, root *codec.Root, key []byte) (string, bool) {
 	id := c.Client.Identity
 	if id == (gateway.Identity{}) || root.First == nil {
 		return "", false
 	}
-	d := newDigest()
+	d := newDigest(key)
 	d.field(c.Gateway)
 	d.field(harness.Identify(c.Client.UserAgent).Name)
 	for _, f := range [...]string{id.User, id.Email, id.Team, id.Org, id.Key} {

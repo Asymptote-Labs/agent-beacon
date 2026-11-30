@@ -35,6 +35,14 @@ type ResentReader interface {
 	ReadsResent() bool
 }
 
+// SessionKeyer is implemented by an analyzer that keys the session ids the pipeline derives from
+// content: the events analyzer, when it writes metadata with keyed digests. With a key, a root:
+// session id is an HMAC under it (rootSession) rather than a SHA-256 that, beside an app's known
+// system text, confirms a guessed first message. A nil key leaves them as they are.
+type SessionKeyer interface {
+	SessionKey() []byte
+}
+
 // Observer is called once per analyzed call, after its verdict, with everything the pipeline
 // knows of it, and returns records of its own for the call's batch. It runs on the analysis path
 // and must be fast.

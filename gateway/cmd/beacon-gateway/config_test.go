@@ -168,6 +168,24 @@ func TestOpenBuild(t *testing.T) {
 	}
 }
 
+// The metadata hash key file can come from the environment, as any value can, and the events
+// analyzer that reads it keys the pipeline's root session ids.
+func TestMetadataHashKeyFileFromEnvironment(t *testing.T) {
+	key := filepath.Join(t.TempDir(), "key")
+	if err := os.WriteFile(key, []byte(strings.Repeat("0123456789abcdef", 4)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TEST_METADATA_HASH_KEY_FILE", key)
+	cfg := parse(t, "gateways: [{type: litellm}]\ncontent:\n  retention: metadata\n  metadata_hash: keyed\n  metadata_hash_key_file: ${TEST_METADATA_HASH_KEY_FILE}\n")
+	as, err := cfg.analyzers(env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if k, ok := as[0].(pipeline.SessionKeyer); !ok || k.SessionKey() == nil {
+		t.Errorf("the events analyzer %T gives the pipeline no session key", as[0])
+	}
+}
+
 type namedAnalyzer struct {
 	name string
 	node map[string]any

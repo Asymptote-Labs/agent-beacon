@@ -875,11 +875,15 @@ func buildSharePayload(subject shareSubject) (sharePayload, error) {
 	session := subject.session
 	sort.SliceStable(events, func(i, j int) bool { return shareEventTime(events[i]).Before(shareEventTime(events[j])) })
 	metadataOnly := shareMetadataOnly()
+	var metadata *asymptoteobserve.MetadataDigest
+	if metadataOnly {
+		metadata = &asymptoteobserve.MetadataDigest{}
+	}
 	bundle := asymptoteobserve.BuildShareBundle(events, asymptoteobserve.ShareOptions{
 		WorkingDirectory: session.Directory,
 		BeaconVersion:    version.GetVersion(),
 		GeneratedAt:      shareNow(),
-		MetadataOnly:     metadataOnly,
+		Metadata:         metadata,
 	})
 	if len(bundle.Events) == 0 {
 		return sharePayload{}, fmt.Errorf("%s session %s %w", session.Harness, session.ID, errShareNothingYet)

@@ -892,6 +892,103 @@ func TestMetadataRetention(t *testing.T) {
 	}
 }
 
+// testMetadataKey is a fixed key for tests, not a credential.
+const testMetadataKey = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+
+func writeMetadataKey(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "metadata-hash-key")
+	if err := os.WriteFile(path, []byte(testMetadataKey+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// Keyed metadata writes every digest as an HMAC, every size rounded up to a power of two and every
+// id keyed, the id findings cite included; omit writes no digest or size and keys ids the same way.
+// Analyzers still read the whole event.
+func TestMetadataHashKeyedAndOmit(t *testing.T) {
+	keyFile := writeMetadataKey(t)
+	digest, err := obs.NewMetadataDigest(obs.MetadataHashKeyed, []byte(testMetadataKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{obs.MetadataHashKeyed, obs.MetadataHashOmit} {
+		var shared []*pipeline.Event
+		p, s := newPipeline(t, Config{Retention: RetentionMetadata, MetadataHash: mode, MetadataHashKeyFile: keyFile}, reader{seen: &shared})
+		p.Handle(context.Background(), anthropic("c1", gateway.PhaseRequest, "", request))
+		p.Close()
+		hashed := 0
+		for _, e := range s.events() {
+			var line obs.Event
+			if err := json.Unmarshal(mustJSON(t, e), &line); err != nil {
+				t.Fatal(err)
+			}
+			if want := digest.EventID(lineID(t, *e.Written())); line.Event.ID != want || e.ID() != want {
+				t.Errorf("%s %s: written id %s, cited id %s, want %s", mode, line.Event.Action, line.Event.ID, e.ID(), want)
+			}
+			whole := e.Written().Content
+			if whole == nil || whole.Hash == "" {
+				continue
+			}
+			hashed++
+			c := line.Content
+			switch mode {
+			case obs.MetadataHashKeyed:
+				if c.Hash != digest.Hash(whole.Hash) || c.Bytes != digest.Size(whole.Bytes) || c.Bytes%64 != 0 {
+					t.Errorf("keyed %s: content %+v, whole %+v", line.Event.Action, c, whole)
+				}
+			case obs.MetadataHashOmit:
+				if c.Hash != "" || c.Bytes != 0 {
+					t.Errorf("omit %s: content %+v", line.Event.Action, c)
+				}
+			}
+		}
+		if hashed == 0 {
+			t.Fatalf("%s: no event carried a content hash to key", mode)
+		}
+		if prompt := shared[len(shared)-1].Beacon; prompt.Prompt.Text != "thanks, continue" {
+			t.Errorf("%s: analyzers read a stripped prompt: %+v", mode, prompt.Prompt)
+		}
+	}
+}
+
+func TestMetadataHashConfig(t *testing.T) {
+	keyFile := writeMetadataKey(t)
+	badKey := filepath.Join(t.TempDir(), "bad")
+	if err := os.WriteFile(badKey, []byte("secret-not-hex\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, cfg := range map[string]Config{
+		"keyed with full retention": {MetadataHash: obs.MetadataHashKeyed, MetadataHashKeyFile: keyFile},
+		"key file with full":        {MetadataHashKeyFile: keyFile},
+		"keyed without a key file":  {Retention: RetentionMetadata, MetadataHash: obs.MetadataHashKeyed},
+		"a key file with plain":     {Retention: RetentionMetadata, MetadataHashKeyFile: keyFile},
+		"unknown mode":              {Retention: RetentionMetadata, MetadataHash: "salted", MetadataHashKeyFile: keyFile},
+		"missing key file":          {Retention: RetentionMetadata, MetadataHash: obs.MetadataHashOmit, MetadataHashKeyFile: filepath.Join(t.TempDir(), "none")},
+		"a key that is not hex":     {Retention: RetentionMetadata, MetadataHash: obs.MetadataHashKeyed, MetadataHashKeyFile: badKey},
+	} {
+		_, err := New(cfg)
+		if err == nil {
+			t.Errorf("%s: accepted", name)
+			continue
+		}
+		if strings.Contains(err.Error(), "secret-not-hex") {
+			t.Errorf("%s: the error quotes the key file: %v", name, err)
+		}
+	}
+	for _, cfg := range []Config{{}, {Retention: RetentionMetadata}, {Retention: RetentionMetadata, MetadataHash: obs.MetadataHashPlain}} {
+		a, err := New(cfg)
+		if err != nil || a.SessionKey() != nil {
+			t.Errorf("%+v: %v, session key %v", cfg, err, a.SessionKey() != nil)
+		}
+	}
+	a, err := New(Config{Retention: RetentionMetadata, MetadataHash: obs.MetadataHashOmit, MetadataHashKeyFile: keyFile})
+	if err != nil || string(a.SessionKey()) != testMetadataKey {
+		t.Errorf("omit: %v, session key set %v", err, a != nil && a.SessionKey() != nil)
+	}
+}
+
 // reader is an analyzer after the events analyzer; it keeps the events it was shown.
 type reader struct{ seen *[]*pipeline.Event }
 
