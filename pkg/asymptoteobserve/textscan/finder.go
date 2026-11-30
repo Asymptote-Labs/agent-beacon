@@ -85,6 +85,8 @@ const (
 	// MaxExcerpts their number in one field. An engine drops what is over either.
 	MaxExcerptBytes = 8 << 10
 	MaxExcerpts     = 16
+	// MaxExcerptText bounds one excerpt's text: the string limit a writer cuts every string at.
+	MaxExcerptText = 4 << 10
 	// regexPerByte bounds the regex input of a search at this multiple of the bytes it read.
 	regexPerByte = 4
 )
@@ -736,13 +738,17 @@ func addWindow(windows []window, w window) []window {
 	return out
 }
 
-// excerptsSize is the size of the excerpts' text as JSON escapes it.
+// excerptsSize is the size of the excerpts' text as JSON escapes it, or more than any room when one
+// is longer than MaxExcerptText.
 func excerptsSize(full string, windows []window) int {
 	total := 0
 	for _, w := range windows {
 		text := full[w.start:w.end]
 		if w.fold {
 			text, _ = foldSpaces(text)
+		}
+		if len(text) > MaxExcerptText {
+			return 1 << 30
 		}
 		total += EscapedLen(text)
 	}
