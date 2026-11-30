@@ -19,6 +19,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/dshsession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/embedded"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/asymptote"
 	endpointcollector "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/collector"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/detect"
@@ -34,6 +35,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sysacl"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/managedprivacy"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/version"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -193,6 +195,9 @@ func buildDoctorResult(status lifecycle.Status, generatedAt time.Time) doctorRes
 		}
 	}
 	if check, ok := gitHookBudgetCheck(status.LogPath, generatedAt); ok {
+		checks = append(checks, check)
+	}
+	if check, ok := metadataHashKeyCheck(status.RuntimeLog.EffectiveUserMode); ok {
 		checks = append(checks, check)
 	}
 	var spoolRoots []string
@@ -848,7 +853,7 @@ func runEndpointBundleDiagnostics(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	if endpointOpts.includeEventSummaries || endpointOpts.includeRawEvents {
-		if err := writeEventBundleFiles(out, cfg.LogPath, endpointOpts.includeRawEvents); err != nil {
+		if err := writeEventBundleFiles(out, cfg.LogPath, endpointOpts.includeRawEvents, bundleLineHash()); err != nil {
 			return err
 		}
 	}
@@ -1969,7 +1974,50 @@ func writeJSONFile(path string, value interface{}) error {
 	return os.WriteFile(path, append(data, '\n'), 0644)
 }
 
-func writeEventBundleFiles(out, logPath string, includeRaw bool) error {
+// metadataHashKeyCheck reports, for an endpoint whose Metadata-only forwarding writes keyed or
+// omitted hashes, the mode and whether its key is there: Vector reads the key only when it starts
+// and `vector validate` never does, so a lost key shows up as a forwarder that will not start.
+func metadataHashKeyCheck(userMode bool) (diagnostics.Check, bool) {
+	if !asymptote.Connected(userMode) {
+		return diagnostics.Check{}, false
+	}
+	enrollment, err := asymptote.LoadEnrollment(userMode)
+	if err != nil || enrollment.PrivacyMode != managedprivacy.MetadataOnly {
+		return diagnostics.Check{}, false
+	}
+	mode := recordedMetadataHash(enrollment.MetadataHash)
+	if mode == asymptoteobserve.MetadataHashPlain {
+		return diagnostics.Check{}, false
+	}
+	path := asymptote.MetadataHashKeyPath(userMode)
+	check := diagnostics.Check{Name: "metadata_hash_key", Target: path, Evidence: "metadata_hash_" + mode}
+	if _, err := asymptote.ReadMetadataHashKey(path); err != nil {
+		check.Status, check.Severity = diagnostics.StatusFail, "high"
+		check.Message = fmt.Sprintf("Metadata-only forwarding writes %s hashes, but its key cannot be read, so the forwarder cannot start: %v", mode, err)
+		check.Action = "run `beacon endpoint repair` to make a new key; event ids and hashes forwarded from then on differ from earlier ones"
+		return check, true
+	}
+	check.Status, check.Severity = diagnostics.StatusOK, "info"
+	check.Message = fmt.Sprintf("Metadata-only forwarding writes %s hashes with this endpoint's key", mode)
+	return check, true
+}
+
+// bundleLineHash names a runtime line in event-summaries.json: by its SHA-256, or, when this
+// endpoint forwards Metadata-only with keyed hashes, by an HMAC under its key, and not at all with
+// omitted ones or a key this account cannot read. A digest of a whole line, content included,
+// confirms a guessed line just as a plain event.id does.
+func bundleLineHash() func(line string) string {
+	digest, err := shareMetadata()
+	switch {
+	case err != nil:
+		return func(string) string { return "" }
+	case digest.Mode() == asymptoteobserve.MetadataHashPlain:
+		return func(line string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(line))) }
+	}
+	return digest.Hash
+}
+
+func writeEventBundleFiles(out, logPath string, includeRaw bool, lineHash func(string) string) error {
 	data, err := os.ReadFile(logPath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -1987,15 +2035,17 @@ func writeEventBundleFiles(out, logPath string, includeRaw bool) error {
 		if err := json.Unmarshal([]byte(line), &event); err != nil {
 			continue
 		}
-		hash := fmt.Sprintf("%x", sha256.Sum256([]byte(line)))
-		summaries = append(summaries, map[string]interface{}{
+		summary := map[string]interface{}{
 			"timestamp": event.Timestamp,
 			"category":  event.Event.Category,
 			"action":    event.Event.Action,
 			"severity":  event.Severity,
 			"harness":   event.Harness.Name,
-			"hash":      hash,
-		})
+		}
+		if hash := lineHash(line); hash != "" {
+			summary["hash"] = hash
+		}
+		summaries = append(summaries, summary)
 	}
 	if err := writeJSONFile(filepath.Join(out, "event-summaries.json"), summaries); err != nil {
 		return err

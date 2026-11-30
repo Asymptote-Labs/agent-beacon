@@ -19,7 +19,18 @@ import (
 // there is no moment in which it carries what the directory passes on, and the rename keeps that
 // descriptor. Like atomicfile.Write, a reader never sees a half-written file.
 func WriteSecretFile(path string, data []byte) error {
-	sd, err := windows.SecurityDescriptorFromString(SDDL(sidAdministrators, true, SecretFileDACL()))
+	return writeProtectedFile(path, data, SecretFileDACL())
+}
+
+// WriteReadableSecretFile replaces path with data, as a file SYSTEM and Administrators control and
+// readersSID may only read (ReadableSecretFileDACL), created with that security as WriteSecretFile
+// creates its files.
+func WriteReadableSecretFile(path string, data []byte, readersSID string) error {
+	return writeProtectedFile(path, data, ReadableSecretFileDACL(readersSID))
+}
+
+func writeProtectedFile(path string, data []byte, dacl []ACE) error {
+	sd, err := windows.SecurityDescriptorFromString(SDDL(sidAdministrators, true, dacl))
 	if err != nil {
 		return fmt.Errorf("build the security descriptor: %w", err)
 	}

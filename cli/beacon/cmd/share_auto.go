@@ -84,6 +84,71 @@ func unreadableCloudConnection(enrollmentPath, configPath string) (bool, string)
 	return true, recordedPrivacyMode(cfg.ManagedIngest.PrivacyMode)
 }
 
+// shareMetadataHash is the metadata hash mode of this endpoint's Beacon Cloud forwarding and the
+// key file it uses, so a Metadata-only share writes digests, sizes and event ids exactly as
+// forwarding does: the connected enrollment's mode, else the system config.json's, which everyone
+// can read when the system enrollment is not readable. With neither readable the mode is omit when
+// a system key exists, the strictest mode a key serves, and plain when none was ever made. A seam
+// for tests.
+var shareMetadataHash = func() (mode, keyPath string) {
+	for _, userMode := range []bool{true, false} {
+		if asymptote.Connected(userMode) {
+			enrollment, err := asymptote.LoadEnrollment(userMode)
+			if err != nil {
+				return asymptoteobserve.MetadataHashOmit, asymptote.MetadataHashKeyPath(userMode)
+			}
+			return recordedMetadataHash(enrollment.MetadataHash), asymptote.MetadataHashKeyPath(userMode)
+		}
+	}
+	return unreadableMetadataHash(endpointconfig.SystemConfigPath(), asymptote.MetadataHashKeyPath(false)), asymptote.MetadataHashKeyPath(false)
+}
+
+// recordedMetadataHash reads a stored metadata hash mode. None means the record predates the
+// setting, when every endpoint forwarded plain hashes; one Beacon does not know is omit.
+func recordedMetadataHash(value string) string {
+	mode, err := asymptoteobserve.NormalizeMetadataHash(value)
+	if err != nil {
+		return asymptoteobserve.MetadataHashOmit
+	}
+	return mode
+}
+
+// unreadableMetadataHash is the system endpoint's metadata hash mode for an account that cannot
+// read its enrollment: config.json's managed_ingest record, or, without one, omit when the key
+// file exists (readable or not) and plain when it does not.
+func unreadableMetadataHash(configPath, keyPath string) string {
+	if data, err := os.ReadFile(configPath); err == nil {
+		var cfg endpointconfig.Config
+		if json.Unmarshal(data, &cfg) == nil && cfg.ManagedIngest != nil {
+			return recordedMetadataHash(cfg.ManagedIngest.MetadataHash)
+		}
+	}
+	if _, err := os.Stat(keyPath); errors.Is(err, fs.ErrNotExist) {
+		return asymptoteobserve.MetadataHashPlain
+	}
+	return asymptoteobserve.MetadataHashOmit
+}
+
+// shareMetadata is the digest a share from this endpoint writes with: nil when it forwards in
+// Standard mode, which shares content; otherwise the endpoint's metadata hash mode with its key, so
+// a shared trace carries the values and event ids Beacon Cloud forwarding sends, and a re-share
+// names every event as the last one did. A keyed mode whose key this account cannot read is an
+// error, never a share with plain values.
+func shareMetadata() (*asymptoteobserve.MetadataDigest, error) {
+	if _, privacyMode := shareAutoCloud(); privacyMode != managedprivacy.MetadataOnly {
+		return nil, nil
+	}
+	mode, keyPath := shareMetadataHash()
+	if mode == asymptoteobserve.MetadataHashPlain {
+		return asymptoteobserve.NewMetadataDigest(mode, nil)
+	}
+	key, err := asymptote.ReadMetadataHashKey(keyPath)
+	if err != nil {
+		return nil, fmt.Errorf("this endpoint forwards Metadata-only with %s hashes, which a share writes the same way, but its key cannot be read (%w); share from an account that can read the runtime log", mode, err)
+	}
+	return asymptoteobserve.NewMetadataDigest(mode, key)
+}
+
 type shareAutoOptions struct {
 	visibility string
 	project    string

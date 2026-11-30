@@ -15,6 +15,7 @@ import (
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/managedprivacy"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // Forwarder is the service-manager surface Connect and Disconnect need. service.ForwarderManager
@@ -51,6 +52,10 @@ type ConnectOptions struct {
 	InstallID string
 	// PrivacyMode controls the Vector-side transform before managed upload.
 	PrivacyMode string
+	// MetadataHash is what Metadata-only forwarding writes for digests, sizes and event ids
+	// (asymptoteobserve.MetadataHashPlain, Keyed or Omit; empty is plain). It is recorded in
+	// Standard mode too, so a later switch to Metadata-only keeps the choice.
+	MetadataHash string
 	// Backfill, when set, ships recent session history on this connect, first or not. Nil ships
 	// nothing recorded before the connection point.
 	Backfill *ConnectBackfill
@@ -125,6 +130,11 @@ func Connect(ctx context.Context, opts ConnectOptions) (_ *ConnectResult, err er
 	if err != nil {
 		return nil, err
 	}
+	metadataHash, err := asymptoteobserve.NormalizeMetadataHash(opts.MetadataHash)
+	if err != nil {
+		return nil, err
+	}
+	keyed := metadataHashKeyed(privacyMode, metadataHash)
 	manager := opts.Forwarder
 	if manager == nil {
 		manager = service.ForwarderManager{UserMode: opts.UserMode}
@@ -184,10 +194,21 @@ func Connect(ctx context.Context, opts ConnectOptions) (_ *ConnectResult, err er
 	if err := ensureDir(opts.UserMode); err != nil {
 		return nil, err
 	}
+	// The key is made on the first connect that needs it, before the preflight that renders it,
+	// and kept afterwards: it belongs to the install id pinned below, not to this connect's key.
+	keyFile, keyCreated := "", false
+	if keyed {
+		keyFile = MetadataHashKeyPath(opts.UserMode)
+		if keyCreated, err = EnsureMetadataHashKey(opts.UserMode, logPath); err != nil {
+			return nil, err
+		}
+	}
 	if err := preflightVectorConfig(vector.Path, Dir(opts.UserMode), RenderOptions{
-		LogPath:     logPath,
-		IngestURL:   preflightURL,
-		PrivacyMode: privacyMode,
+		LogPath:             logPath,
+		IngestURL:           preflightURL,
+		PrivacyMode:         privacyMode,
+		MetadataHash:        metadataHash,
+		MetadataHashKeyFile: keyFile,
 	}); err != nil {
 		return nil, err
 	}
@@ -257,11 +278,13 @@ func Connect(ctx context.Context, opts ConnectOptions) (_ *ConnectResult, err er
 	// server's ingest URL and the secrets file just written. Vector refuses a data_dir that
 	// does not exist, so create it first; a mode change clears and recreates it below.
 	rendered, err := RenderVectorConfig(RenderOptions{
-		LogPath:     logPath,
-		IngestURL:   result.IngestURL,
-		SecretsFile: SecretsPath(opts.UserMode),
-		DataDir:     dataDir,
-		PrivacyMode: privacyMode,
+		LogPath:             logPath,
+		IngestURL:           result.IngestURL,
+		SecretsFile:         SecretsPath(opts.UserMode),
+		DataDir:             dataDir,
+		PrivacyMode:         privacyMode,
+		MetadataHash:        metadataHash,
+		MetadataHashKeyFile: keyFile,
 	})
 	if err != nil {
 		return nil, err
@@ -274,7 +297,7 @@ func Connect(ctx context.Context, opts ConnectOptions) (_ *ConnectResult, err er
 		return nil, err
 	}
 
-	dropStaged := false
+	dropStaged, rekeyed := false, false
 	if previous != nil {
 		previousMode, _ := managedprivacy.Normalize(previous.PrivacyMode)
 		if previousMode != privacyMode {
@@ -293,14 +316,25 @@ func Connect(ctx context.Context, opts ConnectOptions) (_ *ConnectResult, err er
 			// first would free the inode for the restage to reuse.
 			dropStaged = true
 		}
+		// Event ids change when keying starts or stops, or when the key is new: Beacon Cloud
+		// and MDR deduplicate by id, so a restaged backfill would arrive a second time under
+		// new ids. Nothing is restaged then, and what was forwarded keeps the ids it had.
+		previousHash, _ := asymptoteobserve.NormalizeMetadataHash(previous.MetadataHash)
+		rekeyed = metadataHashKeyed(previousMode, previousHash) != keyed || keyCreated
 	}
 	// Staged before the forwarder (re)starts, so on a first connect the runtime source's connection
 	// point falls after every line staged here. A re-connect stages too: the runtime source resumes
 	// from its checkpoint, and the backfill source reads the restaged file as a new one, so history
 	// the agents wrote while the endpoint was not connected, or before a system endpoint could read
-	// it, still arrives. Lines the forwarder already shipped carry the same deterministic event.id.
+	// it, still arrives. Lines the forwarder already shipped carry the same deterministic event.id,
+	// unless this connect changes how ids are keyed, which is why it then stages nothing.
 	var backfill *BackfillResult
-	if opts.Backfill != nil {
+	switch {
+	case opts.Backfill == nil:
+	case rekeyed:
+		fmt.Fprintln(out, "Session backfill was not staged: this connect changes how event ids are written (--metadata-hash), so history already uploaded would arrive again under new ids.")
+		dropStaged = true
+	default:
 		staged, err := StageBackfill(logPath, opts.Backfill.Options)
 		if err != nil {
 			fmt.Fprintf(out, "Session backfill was not staged: %v\n", err)
@@ -343,6 +377,7 @@ func Connect(ctx context.Context, opts ConnectOptions) (_ *ConnectResult, err er
 		VectorBin:        vector.Path,
 		VectorVersion:    vector.Version,
 		PrivacyMode:      privacyMode,
+		MetadataHash:     metadataHash,
 	}
 	if result.ExpiresAt != nil {
 		enrollment.ExpiresAt = *result.ExpiresAt
@@ -356,6 +391,7 @@ func Connect(ctx context.Context, opts ConnectOptions) (_ *ConnectResult, err er
 		DeviceID:       result.DeviceID,
 		OrganizationID: result.OrganizationID,
 		PrivacyMode:    privacyMode,
+		MetadataHash:   metadataHash,
 	}); err != nil {
 		return nil, err
 	}

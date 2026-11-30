@@ -891,6 +891,82 @@ func TestShareFromAMetadataOnlyEndpointLeavesContentOut(t *testing.T) {
 	}
 }
 
+// From an endpoint whose Metadata-only forwarding writes keyed hashes, a share names every event
+// with the keyed id forwarding sends, the same on every re-share; without the key it refuses rather
+// than share plain values.
+func TestShareFromAKeyedEndpointUsesTheEndpointsKey(t *testing.T) {
+	env := newShareEnv(t)
+	prevCloud, prevHash := shareAutoCloud, shareMetadataHash
+	t.Cleanup(func() { shareAutoCloud, shareMetadataHash = prevCloud, prevHash })
+	shareAutoCloud = func() (bool, string) { return true, managedprivacy.MetadataOnly }
+	plainOut, _, err := runShareCommand(t, "--cwd", env.projectDir, "--print", "--log-path", env.logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plain sharePayload
+	if err := json.Unmarshal([]byte(plainOut), &plain); err != nil {
+		t.Fatal(err)
+	}
+
+	const key = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+	keyPath := filepath.Join(t.TempDir(), "metadata-hash-key")
+	if err := os.WriteFile(keyPath, []byte(key+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	shareMetadataHash = func() (string, string) { return asymptoteobserve.MetadataHashKeyed, keyPath }
+	digest, err := asymptoteobserve.NewMetadataDigest(asymptoteobserve.MetadataHashKeyed, []byte(key))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		stdout, _, err := runShareCommand(t, "--cwd", env.projectDir, "--print", "--log-path", env.logPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var keyed sharePayload
+		if err := json.Unmarshal([]byte(stdout), &keyed); err != nil || len(keyed.Events) != len(plain.Events) {
+			t.Fatalf("keyed payload: %v, %d events, plain %d", err, len(keyed.Events), len(plain.Events))
+		}
+		for i := range keyed.Events {
+			if want := digest.EventID(plain.Events[i].ID); keyed.Events[i].ID != want {
+				t.Errorf("event %d id %s, want %s", i, keyed.Events[i].ID, want)
+			}
+		}
+	}
+
+	shareMetadataHash = func() (string, string) {
+		return asymptoteobserve.MetadataHashKeyed, filepath.Join(t.TempDir(), "absent")
+	}
+	if _, _, err := runShareCommand(t, "--cwd", env.projectDir, "--print", "--log-path", env.logPath); err == nil || !strings.Contains(err.Error(), "key cannot be read") {
+		t.Fatalf("share without the key: %v", err)
+	}
+}
+
+// The diagnostics bundle names lines by keyed digests on a keyed endpoint and by none when hashes
+// are omitted, since a plain digest of a line confirms a guessed line.
+func TestEventSummariesFollowTheMetadataHashMode(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "runtime.jsonl")
+	if err := os.WriteFile(logPath, []byte(`{"timestamp":"2026-11-30T10:00:00Z","event":{"action":"prompt.submitted"}}`+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	key := []byte("00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff")
+	for mode, want := range map[string]string{asymptoteobserve.MetadataHashKeyed: `"hash": "hmac:`, asymptoteobserve.MetadataHashOmit: ""} {
+		digest, err := asymptoteobserve.NewMetadataDigest(mode, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := t.TempDir()
+		if err := writeEventBundleFiles(out, logPath, false, digest.Hash); err != nil {
+			t.Fatal(err)
+		}
+		data, _ := os.ReadFile(filepath.Join(out, "event-summaries.json"))
+		if (want == "" && strings.Contains(string(data), `"hash"`)) || (want != "" && !strings.Contains(string(data), want)) {
+			t.Errorf("%s summaries:\n%s", mode, data)
+		}
+	}
+}
+
 // A service with no trace API at the URL used answers with a web 404 page. The share stops there
 // with that error instead of reading it as "not shared yet" and going on to create the trace.
 func TestShareStopsWhenTheServiceHasNoTraceAPI(t *testing.T) {
