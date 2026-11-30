@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "digest": "sha256:e8c94fe14f6155508a4a4e961b95fa2de96243fd5a15a117cbddea764d905364",
+  "engine_spec": "threat-rules/v2.1",
+  "fields": {}
+}

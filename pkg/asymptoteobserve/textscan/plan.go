@@ -1,0 +1,256 @@
+package textscan
+
+import (
+	"crypto/sha256"
+	_ "embed"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+)
+
+// The text fields a writer cuts and a content rule reads, by their CEL path after "e.": the only
+// fields an excerpt extends.
+const (
+	FieldPromptText      = "prompt.text"
+	FieldToolResultText  = "gen_ai.tool.call.result_text"
+	FieldToolDescription = "gen_ai.tool.description"
+)
+
+// Fields lists the fields an excerpt may extend, in the order a writer reads them.
+var Fields = []string{FieldPromptText, FieldToolResultText, FieldToolDescription}
+
+// IsField reports whether name is one of Fields.
+func IsField(name string) bool {
+	switch name {
+	case FieldPromptText, FieldToolResultText, FieldToolDescription:
+		return true
+	}
+	return false
+}
+
+// PlanVersion is the version of the plan format this package reads and writes.
+const PlanVersion = 1
+
+// PlanFileName is the excerpt plan's file in a rules store. It is hidden, so a pack load, which
+// reads only pack files and skips hidden entries, never takes it for part of the corpus.
+const PlanFileName = ".excerpt-plan.json"
+
+// PlanPath is the excerpt plan of the rules store at storeDir.
+func PlanPath(storeDir string) string { return filepath.Join(storeDir, PlanFileName) }
+
+// A Plan is what a writer needs to keep the excerpts the active rules would match on: for each
+// field a content rule reads, the patterns the rules ask of it and each rule's condition on that
+// field as an and/or of those patterns. The threat-rules engine generates it from the checked
+// rules (threatrules.ExcerptPlan) whenever a rules store changes, so a writer that cannot link
+// the engine still reads what it means.
+type Plan struct {
+	Version int `json:"version"`
+	// Digest is "sha256:" and the hex SHA-256 of the plan's other fields as Seal encodes them;
+	// events cut under the plan carry its first 12 hex digits (Short).
+	Digest     string                `json:"digest"`
+	EngineSpec string                `json:"engine_spec"`
+	Fields     map[string]*PlanField `json:"fields"`
+}
+
+// PlanField is what the rules ask of one field.
+type PlanField struct {
+	Patterns []string   `json:"patterns"`
+	Rules    []PlanRule `json:"rules"`
+}
+
+// PlanRule is one rule's condition on a field.
+type PlanRule struct {
+	ID   string `json:"id"`
+	When Cond   `json:"when"`
+}
+
+// Cond is a monotone condition over a field's patterns: exactly one of P (the pattern with that
+// index matches the field), And or Or is set.
+type Cond struct {
+	P   *int   `json:"p,omitempty"`
+	And []Cond `json:"and,omitempty"`
+	Or  []Cond `json:"or,omitempty"`
+}
+
+// Pattern is the condition that pattern i matches.
+func Pattern(i int) Cond { return Cond{P: &i} }
+
+// Seal sets the plan's version and digest from its contents.
+func (p *Plan) Seal() {
+	p.Version = PlanVersion
+	p.Digest = p.digest()
+}
+
+func (p *Plan) digest() string {
+	data, _ := json.Marshal(struct {
+		Version    int                   `json:"version"`
+		EngineSpec string                `json:"engine_spec"`
+		Fields     map[string]*PlanField `json:"fields"`
+	}{p.Version, p.EngineSpec, p.Fields})
+	sum := sha256.Sum256(data)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+// Short is the plan's digest as an event records it: the first 12 hex digits.
+func (p *Plan) Short() string { return ShortDigest(p.Digest) }
+
+// ShortDigest is the first 12 hex digits of a plan digest, the form an event records.
+func ShortDigest(digest string) string {
+	digest = strings.TrimPrefix(digest, "sha256:")
+	if len(digest) > 12 {
+		digest = digest[:12]
+	}
+	return digest
+}
+
+// Encode is the plan as its file holds it.
+func (p *Plan) Encode() ([]byte, error) {
+	data, err := json.MarshalIndent(p, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
+}
+
+// ParsePlan reads a plan and checks it: its version, its digest, and that every field is one
+// excerpts extend, every pattern compiles and every condition names a pattern of its field.
+func ParsePlan(data []byte) (*Plan, error) {
+	var p Plan
+	if err := json.Unmarshal(data, &p); err != nil {
+		return nil, fmt.Errorf("excerpt plan: %w", err)
+	}
+	if p.Version != PlanVersion {
+		return nil, fmt.Errorf("excerpt plan: version %d, this Beacon reads %d", p.Version, PlanVersion)
+	}
+	if p.Digest != p.digest() {
+		return nil, errors.New("excerpt plan: the digest does not match the plan")
+	}
+	for name, field := range p.Fields {
+		if !IsField(name) {
+			return nil, fmt.Errorf("excerpt plan: %q is not a field excerpts extend", name)
+		}
+		if field == nil {
+			return nil, fmt.Errorf("excerpt plan: %s: empty", name)
+		}
+		for _, pattern := range field.Patterns {
+			if _, err := regexp.Compile(pattern); err != nil {
+				return nil, fmt.Errorf("excerpt plan: %s: %w", name, err)
+			}
+		}
+		for _, rule := range field.Rules {
+			if err := rule.When.check(len(field.Patterns)); err != nil {
+				return nil, fmt.Errorf("excerpt plan: %s: rule %s: %w", name, rule.ID, err)
+			}
+		}
+	}
+	return &p, nil
+}
+
+func (c Cond) check(patterns int) error {
+	set := 0
+	if c.P != nil {
+		set++
+		if *c.P < 0 || *c.P >= patterns {
+			return fmt.Errorf("pattern %d out of range", *c.P)
+		}
+	}
+	for _, list := range [][]Cond{c.And, c.Or} {
+		if len(list) == 0 {
+			continue
+		}
+		set++
+		for _, sub := range list {
+			if err := sub.check(patterns); err != nil {
+				return err
+			}
+		}
+	}
+	if set != 1 {
+		return errors.New("a condition sets exactly one of p, and, or")
+	}
+	return nil
+}
+
+// maxPlanBytes bounds a plan file. The corpus's is a few kilobytes.
+const maxPlanBytes = 4 << 20
+
+// ReadPlanFile reads the plan at path, after checking that the file may be trusted: a regular
+// file, not a link, owned by root or by this process's account, and writable by nobody else.
+// A plan is read by every writer of the runtime log, root's included, and decides what of the
+// texts they cut they keep, so a plan someone else could have written is refused.
+func ReadPlanFile(path string) (*Plan, error) {
+	f, err := openPlan(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("excerpt plan %s: not a regular file", path)
+	}
+	if err := trustedPlanFile(info); err != nil {
+		return nil, fmt.Errorf("excerpt plan %s: %w", path, err)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxPlanBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxPlanBytes {
+		return nil, fmt.Errorf("excerpt plan %s: larger than %d bytes", path, maxPlanBytes)
+	}
+	return ParsePlan(data)
+}
+
+// WritePlanFile writes plan to path through a temporary file in the same directory. The file is
+// readable by everyone (0644): it holds only the patterns of open rules, and in a system store
+// the hooks that read it run as each person at the keyboard.
+func WritePlanFile(path string, plan *Plan) error {
+	data, err := plan.Encode()
+	if err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), PlanFileName+".tmp-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(0o644); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+//go:embed baseline-plan.json
+var baselinePlanJSON []byte
+
+// BaselinePlanJSON is the excerpt plan of the rules embedded with this Beacon, as its file holds
+// it. rulestore's TestEmbeddedExcerptPlanInSync holds it to what the engine generates from them.
+func BaselinePlanJSON() []byte { return baselinePlanJSON }
+
+// BaselinePlan is the excerpt plan of the rules embedded with this Beacon: what a writer uses
+// when no store has written one, or the one it finds cannot be trusted or read.
+var BaselinePlan = sync.OnceValue(func() *Plan {
+	plan, err := ParsePlan(baselinePlanJSON)
+	if err != nil {
+		panic("textscan: the embedded baseline plan: " + err.Error())
+	}
+	return plan
+})

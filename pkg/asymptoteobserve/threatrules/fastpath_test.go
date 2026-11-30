@@ -17,6 +17,7 @@ import (
 	"github.com/google/cel-go/interpreter"
 
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
 )
 
 // The engine's fast path (prefiltered regexes, indexed field access, one activation per event and
@@ -623,17 +624,17 @@ func TestPrefilterIsSound(t *testing.T) {
 				for i := shard; i < len(patterns); i += shards {
 					p := patterns[i]
 					re := regexp.MustCompile(p)
-					pf, err := compilePrefilter(p)
+					pf, err := textscan.CompilePrefilter(p)
 					if err != nil {
 						t.Fatal(err)
 					}
-					if pf.op != pfTrue {
+					if pf.Op != textscan.OpTrue {
 						constrained.Add(1)
 					}
 					for _, v := range variants {
 						if re.MatchString(v) {
 							checked.Add(1)
-							if !pf.holds(plainText(v)) {
+							if !holds(pf, plainText(v)) {
 								t.Errorf("pattern %q matches %q but its prefilter rejects it", p, v)
 							}
 						}
@@ -657,11 +658,11 @@ func FuzzPrefilterIsSound(f *testing.F) {
 		if err != nil {
 			return
 		}
-		pf, err := compilePrefilter(pattern)
+		pf, err := textscan.CompilePrefilter(pattern)
 		if err != nil {
 			t.Fatalf("%q compiles but its prefilter does not: %v", pattern, err)
 		}
-		if re.MatchString(text) && !pf.holds(plainText(text)) {
+		if re.MatchString(text) && !holds(pf, plainText(text)) {
 			t.Fatalf("pattern %q matches %q but its prefilter rejects it", pattern, text)
 		}
 	})
@@ -686,11 +687,11 @@ func TestPrefilterRejectsAndKeeps(t *testing.T) {
 		{`[\x{200B}\x{FEFF}]`, "plain", false}, // 3-byte runes are atoms
 		{`[\x{200B}\x{FEFF}]`, "pla\u200bin", true},
 	} {
-		pf, err := compilePrefilter(tc.pattern)
+		pf, err := textscan.CompilePrefilter(tc.pattern)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := pf.holds(plainText(tc.text)); got != tc.holds {
+		if got := holds(pf, plainText(tc.text)); got != tc.holds {
 			t.Errorf("%q on %q: prefilter %v, want %v", tc.pattern, tc.text, got, tc.holds)
 		}
 		if regexp.MustCompile(tc.pattern).MatchString(tc.text) && !tc.holds {

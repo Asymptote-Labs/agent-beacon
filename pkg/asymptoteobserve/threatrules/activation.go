@@ -8,6 +8,7 @@ import (
 	"github.com/google/cel-go/interpreter"
 
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
 )
 
 // eventInput is one event as the rules of a scan read it. Its activations are built on first use:
@@ -41,7 +42,7 @@ type eventActivation struct {
 	// their records and bit sets are cut from.
 	texts    map[string]*textAtoms
 	lastText *textAtoms
-	atoms    *automaton
+	atoms    *textscan.Automaton
 	textSlab []textAtoms
 	bitSlab  []uint64
 	// The class of sizes the event is within (matcher.go), measured on first use.
@@ -93,7 +94,7 @@ func (a *eventActivation) readText(s string) *textAtoms {
 	if a.atoms == nil {
 		a.atoms = atomsFor()
 	}
-	words := (a.atoms.n + 63) / 64
+	words := (a.atoms.N() + 63) / 64
 	if len(a.textSlab) == 0 {
 		n := min(max(len(a.texts), 4), 32)
 		a.textSlab = make([]textAtoms, n)
@@ -102,9 +103,9 @@ func (a *eventActivation) readText(s string) *textAtoms {
 	t := &a.textSlab[0]
 	t.text, t.auto, t.present = s, a.atoms, a.bitSlab[:words:words]
 	a.textSlab, a.bitSlab = a.textSlab[1:], a.bitSlab[words:]
-	if !a.atoms.read(s, true, t.present) {
+	if !a.atoms.Read(s, true, t.present) {
 		clear(t.present)
-		a.atoms.read(t.canonical(), false, t.present)
+		a.atoms.Read(t.canonical(), false, t.present)
 	}
 	return t
 }

@@ -1,0 +1,31 @@
+//go:build unix
+
+package textscan
+
+import (
+	"errors"
+	"os"
+	"syscall"
+)
+
+// openPlan opens a plan without following a link in the last component and without blocking on
+// a FIFO someone left in its place.
+func openPlan(path string) (*os.File, error) {
+	return os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+}
+
+// trustedPlanFile accepts a plan owned by root or by this process's account (root only accepts
+// its own), with no write bit for group or others.
+func trustedPlanFile(info os.FileInfo) error {
+	if info.Mode().Perm()&0o022 != 0 {
+		return errors.New("writable by group or others")
+	}
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	if !ok {
+		return errors.New("owner unknown")
+	}
+	if stat.Uid != 0 && int(stat.Uid) != os.Geteuid() {
+		return errors.New("owned by another account")
+	}
+	return nil
+}

@@ -4,6 +4,8 @@ import (
 	"math/rand/v2"
 	"strings"
 	"testing"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
 )
 
 // tableAtoms returns the atoms of every pattern stored so far.
@@ -21,7 +23,7 @@ func tableAtoms() []string {
 // that knows none.
 func TestTextAtomsAgreeWithPrefilter(t *testing.T) {
 	rules := corpusRules(t)
-	var filters []*prefilter
+	var filters []*textscan.Prefilter
 	for _, p := range corpusPatterns(t, rules) {
 		if stored := compiledPattern(p); stored != nil && stored.pf != nil {
 			filters = append(filters, stored.pf)
@@ -39,7 +41,7 @@ func TestTextAtomsAgreeWithPrefilter(t *testing.T) {
 	for i, text := range texts {
 		want[i] = make([]bool, len(filters))
 		for j, pf := range filters {
-			want[i][j] = pf.holds(plainText(text))
+			want[i][j] = holds(pf, plainText(text))
 		}
 	}
 	atoms := tableAtoms()
@@ -53,12 +55,12 @@ func TestTextAtomsAgreeWithPrefilter(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			auto := buildAutomaton(tc.known)
+			auto := textscan.BuildAutomaton(tc.known)
 			failures := 0
 			for i, text := range texts {
 				read := (&eventActivation{atoms: auto}).atomsOf(text)
 				for j, pf := range filters {
-					if got := pf.holds(read); got != want[i][j] {
+					if got := holds(pf, read); got != want[i][j] {
 						t.Errorf("prefilter %d on %q: %v by the automaton, %v by the search", j, text, got, want[i][j])
 						if failures++; failures > 10 {
 							t.FailNow()
@@ -88,12 +90,12 @@ func TestAutomatonFindsEveryAtom(t *testing.T) {
 		var atoms []string
 		seen := map[string]bool{}
 		for range 1 + rng.IntN(40) {
-			if atom := canon(random(5)); !seen[atom] {
+			if atom := textscan.Canon(random(5)); !seen[atom] {
 				seen[atom] = true
 				atoms = append(atoms, atom)
 			}
 		}
-		auto := buildAutomaton(atoms)
+		auto := textscan.BuildAutomaton(atoms)
 		act := &eventActivation{atoms: auto}
 		for range 50 {
 			text := random(30)
@@ -107,7 +109,7 @@ func TestAutomatonFindsEveryAtom(t *testing.T) {
 				}
 				for id, atom := range atoms {
 					got := read.present[id>>6]&(1<<(id&63)) != 0
-					if want := strings.Contains(canon(part), atom); got != want {
+					if want := strings.Contains(textscan.Canon(part), atom); got != want {
 						t.Fatalf("round %d: atom %q in %q: automaton %v, search %v (atoms %q)", round, atom, part, got, want, atoms)
 					}
 				}
@@ -118,20 +120,20 @@ func TestAutomatonFindsEveryAtom(t *testing.T) {
 
 // An atom numbered after the automaton was built is not in it, and is searched for.
 func TestAtomNewerThanTheAutomatonIsSearchedFor(t *testing.T) {
-	auto := buildAutomaton(tableAtoms())
+	auto := textscan.BuildAutomaton(tableAtoms())
 	stored := compiledPattern(`zqxjkv-newer-than-the-automaton`)
 	if stored == nil || stored.pf == nil {
 		t.Fatal("the pattern has no prefilter")
 	}
 	pf := stored.pf
-	if pf.op != pfAtom || int(pf.id) <= auto.n {
-		t.Fatalf("prefilter %+v is not one atom numbered after the automaton's %d", pf, auto.n)
+	if pf.Op != textscan.OpAtom || int(pf.ID) <= auto.N() {
+		t.Fatalf("prefilter %+v is not one atom numbered after the automaton's %d", pf, auto.N())
 	}
 	for text, want := range map[string]bool{
 		"echo ZQXJKV-newer-than-the-AUTOMATON": true,
 		"echo zqxjkv-newer":                    false,
 	} {
-		if got := pf.holds((&eventActivation{atoms: auto}).atomsOf(text)); got != want {
+		if got := holds(pf, (&eventActivation{atoms: auto}).atomsOf(text)); got != want {
 			t.Errorf("%q: %v, want %v", text, got, want)
 		}
 	}
@@ -140,13 +142,13 @@ func TestAtomNewerThanTheAutomatonIsSearchedFor(t *testing.T) {
 // An atom past maxAtoms keeps number 0 and is searched for in the text, so the bound on the
 // table never changes what matches.
 func TestAtomWithoutANumberIsSearchedFor(t *testing.T) {
-	auto := buildAutomaton(tableAtoms())
-	pf := &prefilter{op: pfAtom, atom: canon("zqxjkv-past-the-bound")}
+	auto := textscan.BuildAutomaton(tableAtoms())
+	pf := &textscan.Prefilter{Op: textscan.OpAtom, Atom: textscan.Canon("zqxjkv-past-the-bound")}
 	for text, want := range map[string]bool{
 		"echo ZQXJKV-past-the-BOUND": true,
 		"echo zqxjkv-past":           false,
 	} {
-		if got := pf.holds((&eventActivation{atoms: auto}).atomsOf(text)); got != want {
+		if got := holds(pf, (&eventActivation{atoms: auto}).atomsOf(text)); got != want {
 			t.Errorf("%q: %v, want %v", text, got, want)
 		}
 	}

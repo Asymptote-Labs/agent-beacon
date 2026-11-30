@@ -3,7 +3,8 @@ package threatrules
 import (
 	"regexp"
 	"strings"
-	"unicode/utf8"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
 )
 
 // A prefilter asks whether a text contains each of a pattern's literals (atoms), and a scan asks
@@ -11,29 +12,15 @@ import (
 // pattern questions an event about twenty distinct texts (the line, a few spans, the words),
 // each answered by its own substring searches, which together read a hundred times the text
 // there was. Here the question is turned round. Every atom of every stored pattern is numbered
-// in the pattern table (regexcall.go), and a text is read once, by an automaton that reports
-// which atoms it holds (textAtoms). A prefilter is then a few bit tests.
-
-// automaton is an Aho-Corasick automaton over the first n atoms of the table: it reads a
-// canonical text a byte at a time and reports every atom that ends at each byte. It is built
-// with every transition filled in, so a byte is one table lookup, over the bytes the atoms use
-// (class) rather than all 256. A lowercase ASCII letter reads as its uppercase, which is its
-// canonical form, so a text of ASCII alone is read as it is written.
-type automaton struct {
-	n       int
-	classes int32
-	class   [256]uint16
-	next    []int32  // next[state*classes+class]
-	ends    []bool   // ends[state]: an atom ends here
-	first   []int32  // first[state]..first[state+1] in found
-	found   []uint32 // the atoms that end at each state, numbered from 0
-}
+// in the pattern table (regexcall.go), and a text is read once, by an automaton over the table
+// (textscan.Automaton) that reports which atoms it holds (textAtoms). A prefilter is then a few
+// bit tests.
 
 // atomsFor returns an automaton to read texts with. Atoms numbered after it was built are not
 // in it and are searched for in the text instead (textAtoms.holds), so it is rebuilt only when
 // enough have been added (stale): a process compiles its rules and then evaluates, and a test
 // that compiles a pattern between evaluations does not rebuild for each.
-func atomsFor() *automaton {
+func atomsFor() *textscan.Automaton {
 	if a := patternTable.built.Load(); !stale(a, int(patternTable.count.Load())) {
 		return a
 	}
@@ -42,105 +29,14 @@ func atomsFor() *automaton {
 	if a := patternTable.built.Load(); !stale(a, len(patternTable.atoms)) {
 		return a
 	}
-	a := buildAutomaton(patternTable.atoms)
+	a := textscan.BuildAutomaton(patternTable.atoms)
 	patternTable.built.Store(a)
 	return a
 }
 
 // stale reports whether an automaton misses enough of the n atoms numbered to be rebuilt.
-func stale(a *automaton, n int) bool {
-	return a == nil || n-a.n >= max(32, a.n/8)
-}
-
-func buildAutomaton(atoms []string) *automaton {
-	a := &automaton{n: len(atoms), classes: 1}
-	for _, atom := range atoms {
-		for i := 0; i < len(atom); i++ {
-			if b := atom[i]; a.class[b] == 0 {
-				a.class[b] = uint16(a.classes)
-				a.classes++
-			}
-		}
-	}
-	for b := byte('a'); b <= 'z'; b++ {
-		a.class[b] = a.class[b-'a'+'A']
-	}
-	// The trie: state 0 is the start, and a transition not yet known is -1.
-	nc := a.classes
-	row := func() {
-		for range nc {
-			a.next = append(a.next, -1)
-		}
-	}
-	row()
-	var own [][]uint32
-	own = append(own, nil)
-	for id, atom := range atoms {
-		state := int32(0)
-		for i := 0; i < len(atom); i++ {
-			at := state*nc + int32(a.class[atom[i]])
-			if a.next[at] < 0 {
-				a.next[at] = int32(len(own))
-				row()
-				own = append(own, nil)
-			}
-			state = a.next[at]
-		}
-		own[state] = append(own[state], uint32(id))
-	}
-	// Breadth first: a state's failure state is nearer the start, so it is complete when the
-	// state is reached, and the state takes over its transitions and its atoms.
-	states := int32(len(own))
-	fail := make([]int32, states)
-	queue := make([]int32, 0, states)
-	for c := range nc {
-		if s := a.next[c]; s < 0 {
-			a.next[c] = 0
-		} else {
-			queue = append(queue, s)
-		}
-	}
-	for head := 0; head < len(queue); head++ {
-		s := queue[head]
-		own[s] = append(own[s], own[fail[s]]...)
-		for c := range nc {
-			t := a.next[s*nc+c]
-			if t < 0 {
-				a.next[s*nc+c] = a.next[fail[s]*nc+c]
-				continue
-			}
-			fail[t] = a.next[fail[s]*nc+c]
-			queue = append(queue, t)
-		}
-	}
-	a.ends, a.first = make([]bool, states), make([]int32, states+1)
-	for s, ids := range own {
-		a.ends[s] = len(ids) > 0
-		a.first[s] = int32(len(a.found))
-		a.found = append(a.found, ids...)
-	}
-	a.first[states] = int32(len(a.found))
-	return a
-}
-
-// read sets, in present, the bit of every atom canonical text holds. With raw set, text is as
-// it is written and is read only while it is ASCII: at the first other byte read stops and
-// reports false, and the caller reads the text's canonical form instead.
-func (a *automaton) read(text string, raw bool, present []uint64) bool {
-	state, nc := int32(0), a.classes
-	for i := 0; i < len(text); i++ {
-		b := text[i]
-		if raw && b >= utf8.RuneSelf {
-			return false
-		}
-		state = a.next[state*nc+int32(a.class[b])]
-		if a.ends[state] {
-			for _, id := range a.found[a.first[state]:a.first[state+1]] {
-				present[id>>6] |= 1 << (id & 63)
-			}
-		}
-	}
-	return true
+func stale(a *textscan.Automaton, n int) bool {
+	return a == nil || n-a.N() >= max(32, a.N()/8)
 }
 
 // textAtoms is what a scan knows of one text of one event: which atoms it holds, and the answer
@@ -148,7 +44,7 @@ func (a *automaton) read(text string, raw bool, present []uint64) bool {
 // same pattern on the same text from another rule.
 type textAtoms struct {
 	text string
-	auto *automaton
+	auto *textscan.Automaton
 	// present has a bit for each atom of auto the text holds, by number from 0.
 	present []uint64
 	// canon is the text's canonical form, worked out when the text is not ASCII, or when an atom
@@ -165,16 +61,16 @@ type patternRun struct {
 
 func (t *textAtoms) canonical() string {
 	if !t.canonOK {
-		t.canon, t.canonOK = canon(t.text), true
+		t.canon, t.canonOK = textscan.Canon(t.text), true
 	}
 	return t.canon
 }
 
 // holds reports whether the text holds the atom of a prefilter.
-func (t *textAtoms) holds(p *prefilter) bool {
-	id := p.id
-	if id == 0 || int(id) > t.auto.n {
-		return strings.Contains(t.canonical(), p.atom)
+func (t *textAtoms) holds(p *textscan.Prefilter) bool {
+	id := p.ID
+	if id == 0 || int(id) > t.auto.N() {
+		return strings.Contains(t.canonical(), p.Atom)
 	}
 	id--
 	return t.present[id>>6]&(1<<(id&63)) != 0
@@ -200,4 +96,4 @@ func plainText(s string) *textAtoms {
 }
 
 // noAtoms is an automaton that knows no atom.
-var noAtoms automaton
+var noAtoms textscan.Automaton
