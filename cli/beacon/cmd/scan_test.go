@@ -8,6 +8,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/dashboard"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/detect"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/threatrules"
@@ -162,6 +164,40 @@ func TestScanSkipsNewerSpecRuleWithWarning(t *testing.T) {
 	want := `rule "scan-future-rule" requires threat-rules/v3, but this Beacon supports up to ` + threatrules.SupportedSpec + `; upgrade Beacon to load it`
 	if !strings.Contains(stderr.String(), "warning: skipped ") || !strings.Contains(stderr.String(), want) {
 		t.Fatalf("want the skip warning on stderr, got %q", stderr.String())
+	}
+}
+
+// Events whose writer searched what it cut with another excerpt plan than the scan's rules get
+// one warning on stderr, however many there are; events searched with the rules' own plan get
+// none.
+func TestScanWarnsOnceAboutAnotherExcerptPlan(t *testing.T) {
+	searched := func(plan string) string {
+		return `{"timestamp":"2026-06-13T10:00:00Z","event":{"action":"prompt.submitted"},"prompt":{"text":"notes"},"content":{"retention":"full","included":true,"excerpt_scan":{"plan":"` + plan + `","scanned":9000,"complete":true}},"session":{"id":"s1"}}`
+	}
+	run := func() string {
+		t.Helper()
+		stderr := &strings.Builder{}
+		cmd, _ := newCmd()
+		cmd.SetOut(&strings.Builder{})
+		cmd.SetErr(stderr)
+		if err := runScan(cmd, nil); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		return stderr.String()
+	}
+	scanFixture(t, []string{evSecretRead, searched("000000000000"), searched("000000000000")})
+	report, err := detect.Scan(scanOpts.userMode, scanOpts.rulesDir, func() ([]asymptoteobserve.Event, error) {
+		return dashboard.ReadScanEvents(scanOpts.logPath, "")
+	})
+	if err != nil || report.ExcerptPlan == "" || report.OtherPlans != 2 {
+		t.Fatalf("report plan %q, other %d, err %v", report.ExcerptPlan, report.OtherPlans, err)
+	}
+	if stderr := run(); strings.Count(stderr, "excerpt plan") != 1 || !strings.Contains(stderr, "2 event(s)") || !strings.Contains(stderr, report.ExcerptPlan) {
+		t.Fatalf("want one warning naming 2 events and the rules' plan, got %q", stderr)
+	}
+	scanFixture(t, []string{evSecretRead, searched(report.ExcerptPlan)})
+	if stderr := run(); strings.Contains(stderr, "excerpt plan") {
+		t.Fatalf("warned about the rules' own plan: %q", stderr)
 	}
 }
 

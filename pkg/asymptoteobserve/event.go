@@ -416,15 +416,14 @@ const (
 // held of the whole redacted text (see Excerpter). ExcerptScan says the cut
 // texts were searched, and how far.
 type ContentInfo struct {
-	Retention string `json:"retention"`
-	Included  bool   `json:"included"`
-	Redacted  bool   `json:"redacted,omitempty"`
-	Truncated bool   `json:"truncated,omitempty"`
-	Hash      string `json:"hash,omitempty"`
-	Bytes     int    `json:"bytes,omitempty"`
-	// Rules cannot select the excerpts or their scan yet (cel:"-"): the engine does not present them.
-	Excerpts    []ContentExcerpt `json:"excerpts,omitempty" cel:"-"`
-	ExcerptScan *ExcerptScanInfo `json:"excerpt_scan,omitempty" cel:"-"`
+	Retention   string           `json:"retention"`
+	Included    bool             `json:"included"`
+	Redacted    bool             `json:"redacted,omitempty"`
+	Truncated   bool             `json:"truncated,omitempty"`
+	Hash        string           `json:"hash,omitempty"`
+	Bytes       int              `json:"bytes,omitempty"`
+	Excerpts    []ContentExcerpt `json:"excerpts,omitempty" spec:"v2.1"`
+	ExcerptScan *ExcerptScanInfo `json:"excerpt_scan,omitempty" spec:"v2.1"`
 	// redaction is the text the marker was computed over and its redaction, kept in memory (never
 	// written) so a writer keeping excerpts of the same text does not redact it again.
 	redaction *redaction

@@ -1,4 +1,4 @@
-# Threat Rules — Specification (v2.0)
+# Threat Rules — Specification (v2.1)
 
 An open detection-rule format for AI-agent security threats, native to the Beacon
 endpoint event schema. A rule is a YAML document whose match conditions are
@@ -81,7 +81,7 @@ Exactly one of `match` or `correlation` must be present. Required:
 | Field | Required | Type / values | Meaning |
 |---|---|---|---|
 | `id` | yes | string `^[a-z0-9][a-z0-9-]*$` | Stable unique identity. Unique across the pack. Flows to `policy.id` on a finding. |
-| `spec` | no | `threat-rules/v<major>[.<minor>]` (default `threat-rules/v1`) | Minimum spec version the rule needs. Required when the rule uses a feature added after v1: v1.1 or later for `correlation.order`, v1.2 or later for `e.command.parsed_commands`, v2.0 or later for its `args`, `cwd`, `file_reads`, `file_writes`, `script_sends`, `socket_redirects`, `runs_read`, `span`, `earlier_stages` and `later_stages`, for `e.command.parsed_incomplete`, and for a call to a [predicate](#predicates). See [Versioning](#versioning). |
+| `spec` | no | `threat-rules/v<major>[.<minor>]` (default `threat-rules/v1`) | Minimum spec version the rule needs. Required when the rule uses a feature added after v1: v1.1 or later for `correlation.order`, v1.2 or later for `e.command.parsed_commands`, v2.0 or later for its `args`, `cwd`, `file_reads`, `file_writes`, `script_sends`, `socket_redirects`, `runs_read`, `span`, `earlier_stages` and `later_stages`, for `e.command.parsed_incomplete`, and for a call to a [predicate](#predicates), v2.1 or later for `e.content.excerpts` and `e.content.excerpt_scan`. See [Versioning](#versioning). |
 | `version` | yes | int ≥ 1 | Rule content revision; bump on logic change. |
 | `title` | yes | string | Human-readable name. Flows to `policy.name`. |
 | `description` | no | string | Documentation only; never evaluated. |
@@ -151,7 +151,8 @@ the steps in both orders still fires once. A single event never satisfies two st
   the open corpus spends under 50,000 (a hundredth of the limit) on its fixtures, and under
   1,000,000 (a fifth) on a pessimistic event whose every string field is 64 KiB. A rule
   should stay orders of magnitude below the limit on any event the writer can produce (at
-  most 64 KiB).
+  most 64 KiB). Presented fields (below) hold at most 4 KiB of text and 8 KiB of excerpts,
+  well within the 64 KiB a string field is budgeted at.
 - Derived fields. `e.gen_ai.tool.call.result_text` is not on the wire: an engine MUST
   compute it from the event before evaluation, and MUST ignore any value an input
   claims for it. It is `gen_ai.tool.call.result` as text (a string as is; for an object
@@ -168,6 +169,24 @@ the steps in both orders still fires once. A single event never satisfies two st
   `http` or `https` URL with a host — and its `content`
   marker, if present, is `included` with a `retention` other than `metadata`. The
   reference derivation is `threatrules.ToolResultText`.
+- Presented fields (v2.1). A writer keeps only the first 4 KiB of `prompt.text` and
+  `gen_ai.tool.description` and cuts each string of `gen_ai.tool.call.result`; it may keep, in
+  `content.excerpts`, pieces of the whole redacted text past its cut, each
+  `{field, offset, text, folded}`, where `field` is one of `prompt.text`,
+  `gen_ai.tool.call.result_text` or `gen_ai.tool.description`. An engine MUST present each of
+  those three fields as its text (for `result_text`, the derivation above) followed, for every
+  excerpt of that field in `offset` order, by the separator `"\n…\n"` (newline, U+2026,
+  newline) and the excerpt's `text` passed through the writer's secret redaction. A field
+  whose text is empty presents no excerpts, and excerpts are ignored unless the `content`
+  marker is `included` with a `retention` other than `metadata`. An engine MUST drop the
+  excerpts of a field past the 16th, or past 8 KiB counted as JSON escapes them, and MUST
+  NOT fail on them. A writer keeps an excerpt only around a match of a pattern a rule's
+  condition on the field needs, and only when that condition holds of the whole redacted
+  text, so a rule whose condition on the field is an and/or of positive `matches()` with
+  patterns that cannot match into the separator has the verdict it would have on the whole
+  text whenever `content.excerpt_scan.complete` is true. `beacon rules lint` warns about a
+  rule that is not of that form. An event without excerpts presents exactly what is on the
+  wire. The reference is `threatrules.PresentedText`.
 - `e.gen_ai.system_instructions_text` is derived under the same rules (computed, never
   read from input, secret redaction, empty unless the `content` marker, if present, is
   `included` with a `retention` other than `metadata`). It is `gen_ai.system_instructions`
@@ -813,6 +832,11 @@ v1.2 set a rule that declares v2.0 aside like any newer rule.
 
 ### Changelog
 
+- **v2.1**: `e.prompt.text`, `e.gen_ai.tool.description` and
+  `e.gen_ai.tool.call.result_text` are presented with the excerpts a writer kept past its cut
+  ([CEL contract](#cel-contract)), and `e.content.excerpts` and `e.content.excerpt_scan`
+  (`plan`, `scanned`, `complete`, `candidates`) may be selected. A v2.0 rule needs no change
+  to benefit; only a rule that selects the new fields declares v2.1.
 - **v2.0**: `args`, `cwd`, `file_reads`, `file_writes`, `script_sends`, `socket_redirects`,
   `runs_read`, `span`, `earlier_stages` and `later_stages` on each entry of
   `e.command.parsed_commands`, and `e.command.parsed_incomplete`.

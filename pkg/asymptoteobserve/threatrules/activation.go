@@ -20,7 +20,9 @@ type eventInput struct {
 }
 
 func (in *eventInput) activation(derived bool) *eventActivation {
-	if derived {
+	// An event with excerpts presents prompt.text and the tool description with them, which only
+	// the derived form does; such events are the few a writer kept excerpts for.
+	if derived || in.event.Content != nil && len(in.event.Content.Excerpts) > 0 {
 		if in.derived == nil {
 			in.derived = newEventActivation(withDerivedFields(*in.event))
 		}

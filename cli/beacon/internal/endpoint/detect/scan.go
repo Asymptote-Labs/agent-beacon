@@ -23,6 +23,12 @@ type ScanReport struct {
 	// Failed are the rules the scan could not evaluate on some events, in the order each first
 	// failed. Their verdict on those events is unknown.
 	Failed []threatrules.RuleFailures
+	// ExcerptPlan is the digest (textscan.Plan.Short) of the excerpt plan of the rules, and
+	// OtherPlans counts the events whose writer searched the text it cut with another plan
+	// (content.excerpt_scan.plan): past that cut, those events hold only what the other plan's
+	// rules matched, so a rule this one adds can miss there.
+	ExcerptPlan string
+	OtherPlans  int
 }
 
 // Scan is the scan `beacon scan`, the dashboard's findings page and a lens's findings run: it
@@ -62,13 +68,45 @@ func Scan(userMode bool, rulesDir string, read func() ([]asymptoteobserve.Event,
 	threatrules.SortEvents(events)
 	result := threatrules.Scan(rules, events)
 	threatrules.SortFindings(result.Findings)
-	return ScanReport{
+	report := ScanReport{
 		Rules:    rules,
 		Skipped:  skipped,
 		Scanned:  len(events),
 		Findings: result.Findings,
 		Failed:   threatrules.FailuresByRule(result.Failures),
-	}, nil
+	}
+	report.ExcerptPlan, report.OtherPlans = excerptPlanOf(loaded, events)
+	return report, nil
+}
+
+// excerptPlanOf returns the digest of the excerpt plan of the rules and how many events were
+// searched with another one. The plan is made only for a log holding a searched event, and none
+// is returned when it cannot be made.
+func excerptPlanOf(loaded []LoadedRule, events []asymptoteobserve.Event) (string, int) {
+	var plans []string
+	for i := range events {
+		if c := events[i].Content; c != nil && c.ExcerptScan != nil {
+			plans = append(plans, c.ExcerptScan.Plan)
+		}
+	}
+	if len(plans) == 0 {
+		return "", 0
+	}
+	rules := make([]*threatrules.Rule, len(loaded))
+	for i, lr := range loaded {
+		rules[i] = lr.Rule
+	}
+	plan, _, err := threatrules.ExcerptPlan(rules)
+	if err != nil {
+		return "", 0
+	}
+	digest, other := plan.Short(), 0
+	for _, p := range plans {
+		if p != digest {
+			other++
+		}
+	}
+	return digest, other
 }
 
 // ParseSeverity reads a severity threshold (--min-severity, --fail-on, min_severity) as a rank

@@ -177,6 +177,8 @@ Retention is enforced in the browser before anything is sent, so under `metadata
 
 A value that was cut ends in `...[truncated]`. The response's full length is in `raw.attributes["beacon.response.chars"]`.
 
+When the endpoint cuts a prompt or a tool result, it keeps, beside the event, the excerpts of the rest that a detection rule matches, so a rule still sees an instruction placed past the first 4 KB. For the extension's events that search reaches only the first 48,000 bytes of a field, the most the extension sends: an instruction placed later in a long prompt or page is not seen.
+
 Change the mode in the extension's popup before enabling it on a machine where the same browser profile is used for personal conversations.
 
 ## Confirm it is working

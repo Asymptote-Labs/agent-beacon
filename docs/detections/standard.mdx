@@ -1,6 +1,6 @@
 ---
 title: "Detection Standard"
-description: "The threat-rules/v2.0 standard for portable AI-agent security detections"
+description: "The threat-rules/v2.1 standard for portable AI-agent security detections"
 ---
 
 ## Standard overview
@@ -11,7 +11,9 @@ This makes the format portable. Any engine that loads the same rule pack and pro
 
 ## Version
 
-The current rule format is `threat-rules/v2.0`. `threat-rules/v1.1` added `correlation.order` to `threat-rules/v1`, v1.2 the derived field `e.command.parsed_commands`, and v2.0 adds fields to each parsed command and `e.command.parsed_incomplete` ([Field paths](/detections/yaml-schema#field-paths) names the version each field needs), finds the command behind `timeout`, `nice` and similar wrappers, reads the here-document a shell takes its script from, and adds [predicates](/detections/yaml-schema#predicates), named expressions a rule pack defines once for all its rules. Every v1, v1.1 and v1.2 rule is still a valid v2.0 rule, but v2.0 is a major version: it changes what v1.2 defined `name` and the list of parsed commands to hold, so a v1.2 rule on `e.command.parsed_commands` can change its verdict. Re-run its fixtures with `beacon rules lint` and compare with `beacon rules diff`.
+The current rule format is `threat-rules/v2.1`. `threat-rules/v1.1` added `correlation.order` to `threat-rules/v1`, v1.2 the derived field `e.command.parsed_commands`, and v2.0 adds fields to each parsed command and `e.command.parsed_incomplete` ([Field paths](/detections/yaml-schema#field-paths) names the version each field needs), finds the command behind `timeout`, `nice` and similar wrappers, reads the here-document a shell takes its script from, and adds [predicates](/detections/yaml-schema#predicates), named expressions a rule pack defines once for all its rules. Every v1, v1.1 and v1.2 rule is still a valid v2.0 rule, but v2.0 is a major version: it changes what v1.2 defined `name` and the list of parsed commands to hold, so a v1.2 rule on `e.command.parsed_commands` can change its verdict. Re-run its fixtures with `beacon rules lint` and compare with `beacon rules diff`.
+
+v2.1 presents `e.prompt.text`, `e.gen_ai.tool.description` and `e.gen_ai.tool.call.result_text` with the excerpts a writer kept past its cut (see [Text past a writer's cut](#text-past-a-writers-cut)) and adds the fields `e.content.excerpts` and `e.content.excerpt_scan`. It is a minor version: every v2.0 rule keeps its meaning and needs no change to benefit, and only a rule that selects the new fields declares `spec: threat-rules/v2.1`.
 
 The version covers the rule document shape, required metadata, CEL contract, correlation model, and fixture semantics. Rule files also include their own integer `version` field, which is the content revision for that individual rule.
 
@@ -49,6 +51,14 @@ The CEL contract has a few important requirements:
 - Regular expressions use RE2 semantics through CEL `.matches(...)`.
 - Invalid CEL is rejected when the rule loads, before scanning begins.
 - A predicate a rule calls is expanded before the expression is checked, so the rule is checked and evaluated as if it carried the predicate's body.
+
+## Text past a writer's cut
+
+A Beacon writer keeps the first 4 KB of a prompt and of a tool description, and cuts each string of a tool result, so the line it writes stays small. Before it cuts one of those texts, it searches the whole text, after secret redaction, with the patterns the active rules match on that field. Where a rule's whole condition on the field holds of the whole text, the writer keeps a short excerpt around each match the rule needs that is not in the kept text, in the event's `content.excerpts`, and records the search in `content.excerpt_scan`.
+
+An engine presents each of the three fields as its kept text followed, for each excerpt of that field in offset order, by a newline, `…` (U+2026) and a newline, and the excerpt redacted again. At most 16 excerpts and 8 KB of them are presented per field. So a rule such as `e.prompt.text.matches("(?i)ignore\\s+all\\s+previous\\s+instructions")` matches an instruction placed after 50 KB of padding, without being rewritten.
+
+For a rule whose condition on the field is an and/or of positive `.matches(...)` calls, the verdict is the one it would have on the whole text whenever `content.excerpt_scan.complete` is true. `beacon rules lint` warns about a rule that is not of that form: a negated match, `size()` or another read of the field, a pattern that is not a constant, an `||` that holds without the field, a line or text anchor, or a pattern that could match across the separator. The search is bounded: past the kept text, the hooks and the gateway read 256 KB, session sync and the collector 1 MB, and an event whose search a bound stopped says `complete: false`. Metadata-only forwarding removes both fields. `beacon scan` warns when events were searched with the excerpt plan of other rules than the ones it runs.
 
 ## Maturity ladder
 

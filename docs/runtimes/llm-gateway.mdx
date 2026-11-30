@@ -54,6 +54,14 @@ content:
   retention: metadata
 ```
 
+With full retention, a prompt, tool description or tool result longer than an event keeps (4 KB of
+a prompt or description, 2 KB of a tool result) carries the excerpts of the rest that a threat rule
+matches on, so `beacon scan` still sees
+an instruction placed past the cut. They are found with the excerpt plan of the rules you scan
+with: point `content.excerpt_plan` at `.excerpt-plan.json` in that rules store, which
+`beacon rules` keeps current. Without it, the plan of the rules built into Beacon is used. The
+gateway reads 256 KB of each text past the cut.
+
 ## Deployment notes
 
 These apply whichever gateway you attach to.

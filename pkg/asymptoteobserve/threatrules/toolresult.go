@@ -1,7 +1,11 @@
 package threatrules
 
 import (
+	"slices"
+	"strings"
+
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
 )
 
 // ToolResultTextPath is the CEL path of the derived tool-result text, after the "e." prefix.
@@ -57,9 +61,11 @@ func ToolResultText(event asymptoteobserve.Event) string {
 // which set it to count how often an event's fields are derived.
 var deriveObserver func()
 
-// withDerivedFields returns event with the engine-derived fields filled in. The sub-objects on
-// the path are copied rather than written through, so the caller's event -- which is shared
-// across rules and may be evidence in a Finding -- is never mutated.
+// withDerivedFields returns event with the engine-derived fields filled in, and with its presented
+// fields (prompt.text, gen_ai.tool.description, gen_ai.tool.call.result_text) followed by the
+// excerpts its content marker keeps of them (PresentedText). The sub-objects on the path are
+// copied rather than written through, so the caller's event -- which is shared across rules and
+// may be evidence in a Finding -- is never mutated.
 func withDerivedFields(event asymptoteobserve.Event) asymptoteobserve.Event {
 	if deriveObserver != nil {
 		deriveObserver()
@@ -73,28 +79,82 @@ func withDerivedFields(event asymptoteobserve.Event) asymptoteobserve.Event {
 			event.Command = &command
 		}
 	}
+	var excerpts []asymptoteobserve.ContentExcerpt
+	if event.Content != nil && contentRetained(event.Content) {
+		excerpts = event.Content.Excerpts
+	}
+	if len(excerpts) > 0 && event.Prompt != nil && event.Prompt.Text != "" {
+		prompt := *event.Prompt
+		prompt.Text = PresentedText(prompt.Text, textscan.FieldPromptText, excerpts)
+		event.Prompt = &prompt
+	}
 	if event.GenAI == nil {
 		return event
 	}
-	resultText := ToolResultText(event)
+	resultText := PresentedText(ToolResultText(event), textscan.FieldToolResultText, excerpts)
 	instructionsText := SystemInstructionsText(event)
 	callAsserted := event.GenAI.Tool != nil && event.GenAI.Tool.Call != nil && event.GenAI.Tool.Call.ResultText != ""
-	if resultText == "" && !callAsserted && instructionsText == "" && event.GenAI.SystemInstructionsText == "" {
+	describes := len(excerpts) > 0 && event.GenAI.Tool != nil && event.GenAI.Tool.Description != ""
+	if resultText == "" && !callAsserted && instructionsText == "" && event.GenAI.SystemInstructionsText == "" && !describes {
 		return event
 	}
 	// Either there is text to set or an in-process caller set a field itself; the fields are
 	// derived, never asserted, so the second case is cleared.
 	genAI := *event.GenAI
 	genAI.SystemInstructionsText = instructionsText
-	if resultText != "" || callAsserted {
+	if resultText != "" || callAsserted || describes {
 		tool := *genAI.Tool
-		call := *tool.Call
-		call.ResultText = resultText
-		tool.Call = &call
+		if resultText != "" || callAsserted {
+			call := *tool.Call
+			call.ResultText = resultText
+			tool.Call = &call
+		}
+		if describes {
+			tool.Description = PresentedText(tool.Description, textscan.FieldToolDescription, excerpts)
+		}
 		genAI.Tool = &tool
 	}
 	event.GenAI = &genAI
 	return event
+}
+
+// ExcerptSeparator, between a presented field's text and each of its excerpts, is a newline,
+// U+2026 and a newline: no pattern an excerpt plan holds can match across it
+// (ExcerptPlanWarnings names a rule that has one).
+//
+// PresentedText returns a field's text as rules read it: the text, then each excerpt the content
+// marker keeps of that field, in offset order, after the separator and redacted again (a writer
+// that is not Beacon's may have written it). Excerpts past textscan.MaxExcerpts, or past
+// textscan.MaxExcerptBytes as JSON escapes them, are dropped. A field with no text presents none:
+// an excerpt only ever extends a text that was kept.
+//
+// It is exported so that another engine implementing the Threat Rules contract can present the
+// fields the same way.
+func PresentedText(text, field string, excerpts []asymptoteobserve.ContentExcerpt) string {
+	if text == "" || len(excerpts) == 0 {
+		return text
+	}
+	var mine []asymptoteobserve.ContentExcerpt
+	for _, x := range excerpts {
+		if x.Field == field && x.Text != "" {
+			mine = append(mine, x)
+		}
+	}
+	if len(mine) == 0 {
+		return text
+	}
+	slices.SortStableFunc(mine, func(a, b asymptoteobserve.ContentExcerpt) int { return a.Offset - b.Offset })
+	var b strings.Builder
+	b.WriteString(text)
+	size := 0
+	for i, x := range mine {
+		if size += textscan.EscapedLen(x.Text); i == textscan.MaxExcerpts || size > textscan.MaxExcerptBytes {
+			break
+		}
+		b.WriteString(ExcerptSeparator)
+		b.WriteString(asymptoteobserve.RedactString(x.Text))
+	}
+	return b.String()
 }
 
 func contentRetained(content *asymptoteobserve.ContentInfo) bool {

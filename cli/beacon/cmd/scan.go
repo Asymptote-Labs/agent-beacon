@@ -72,6 +72,7 @@ func runScan(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	detect.WarnSkipped(cmd.ErrOrStderr(), report.Skipped)
+	warnOtherExcerptPlans(cmd, report)
 	findings := report.Findings
 	// The --fail-on gate is a CI signal that must reflect every detection in the
 	// scan, so count it before --min-severity (a display-only filter) drops
@@ -125,6 +126,16 @@ func warnFailures(cmd *cobra.Command, failed []threatrules.RuleFailures) {
 		fmt.Fprintf(w, "warning: rule %q could not be evaluated on %d event(s), so its verdict there is unknown (first: event %s, session %s): %v\n",
 			f.RuleID, f.Events, event, session, f.First.Err)
 	}
+}
+
+// warnOtherExcerptPlans says, once, that some events had the text past their writer's cut searched
+// for other rules than these: an instruction there that only a rule added since would match was not
+// kept, so the scan cannot see it.
+func warnOtherExcerptPlans(cmd *cobra.Command, report detect.ScanReport) {
+	if report.OtherPlans == 0 {
+		return
+	}
+	fmt.Fprintf(cmd.ErrOrStderr(), "warning: %d event(s) were cut by writers using another excerpt plan than these rules' (%s): past the first 4 KiB of a prompt, page or tool result they keep only what the rules active then matched\n", report.OtherPlans, report.ExcerptPlan)
 }
 
 func printFindings(cmd *cobra.Command, findings []threatrules.Finding, scanned int, logPath string) {
