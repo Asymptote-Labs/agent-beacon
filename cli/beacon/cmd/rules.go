@@ -635,6 +635,10 @@ func lintRulesPath(cmd *cobra.Command, path string) error {
 			failures++
 			fmt.Fprintf(out, "FAIL %s: it writes out the body of the predicate %s; call %s instead, so that the rule changes when the predicate does\n", rule.ID, name, name)
 		}
+		// A warning, not a failure: the rule still runs, on what a writer kept of the text.
+		for _, warning := range threatrules.ExcerptPlanWarnings(rule) {
+			fmt.Fprintf(out, "WARN %s: %s\n", rule.ID, warning)
+		}
 		if !ruleFailed {
 			fmt.Fprintf(out, "ok   %s (%d fixtures)\n", rule.ID, len(results))
 		}

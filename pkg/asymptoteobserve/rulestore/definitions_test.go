@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/threatrules"
 )
 
@@ -86,6 +87,7 @@ func tokenPack(t *testing.T) string {
 	})
 }
 
+// storeFiles lists the pack files a store holds; the excerpt plan beside them is not one.
 func storeFiles(t *testing.T, store string) string {
 	t.Helper()
 	entries, err := os.ReadDir(store)
@@ -94,7 +96,9 @@ func storeFiles(t *testing.T, store string) string {
 	}
 	var names []string
 	for _, e := range entries {
-		names = append(names, e.Name())
+		if e.Name() != textscan.PlanFileName {
+			names = append(names, e.Name())
+		}
 	}
 	return strings.Join(names, " ")
 }

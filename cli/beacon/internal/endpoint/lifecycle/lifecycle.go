@@ -15,6 +15,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/asymptote"
 	endpointcollector "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/collector"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/detect"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/diagnostics"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/harness"
 	endpointinventory "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/inventory"
@@ -898,6 +899,10 @@ func Install(opts InstallOptions) (InstallResult, error) {
 		}
 		sentinelForwarder = &reconciled
 	}
+	// Write the excerpt plan of this version's engine and baseline beside the rules store, which
+	// a package upgrade reaches through Repair, so writers do not keep cutting text under a plan
+	// an older Beacon generated. Best effort: a writer with no plan uses the embedded baseline's.
+	_, _ = detect.EnsureStore(cfg.UserMode)
 	return InstallResult{
 		ManagedForwarder:       managedForwarder,
 		SentinelForwarder:      sentinelForwarder,

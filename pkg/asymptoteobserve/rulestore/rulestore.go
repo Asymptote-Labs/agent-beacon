@@ -34,6 +34,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/threatrules"
 )
 
@@ -63,12 +64,54 @@ type Installed struct {
 	Definitions bool
 }
 
-// EnsureStore creates the store directory if needed and returns its path.
+// EnsureStore creates the store directory if needed, writes the excerpt plan of its active
+// rules (WriteExcerptPlan), and returns its path. An install or a package upgrade calls it, so a
+// plan an older Beacon wrote is replaced by this engine's.
 func EnsureStore(storeDir string) (string, error) {
+	if _, err := ensureDir(storeDir); err != nil {
+		return "", err
+	}
+	if err := WriteExcerptPlan(storeDir); err != nil {
+		return "", fmt.Errorf("write the excerpt plan: %w", err)
+	}
+	return storeDir, nil
+}
+
+func ensureDir(storeDir string) (string, error) {
 	if err := os.MkdirAll(storeDir, 0o755); err != nil {
 		return "", fmt.Errorf("create rules store: %w", err)
 	}
 	return storeDir, nil
+}
+
+// WriteExcerptPlan writes the excerpt plan of the store's active rules, its own and the
+// baseline's, to textscan.PlanPath(storeDir): what every writer of the runtime log reads to keep
+// the excerpts of a cut text those rules would match on (textscan.Finder). The file is readable
+// by everyone, because in a system store the hooks that read it run as each person at the
+// keyboard, and it holds only the patterns of the rules.
+func WriteExcerptPlan(storeDir string) error {
+	loaded, _, err := LoadActiveSkipping(storeDir, "")
+	if err != nil {
+		return err
+	}
+	rules := make([]*threatrules.Rule, len(loaded))
+	for i, r := range loaded {
+		rules[i] = r.Rule
+	}
+	plan, _, err := threatrules.ExcerptPlan(rules)
+	if err != nil {
+		return err
+	}
+	return textscan.WritePlanFile(textscan.PlanPath(storeDir), plan)
+}
+
+// refreshExcerptPlan writes the plan after a change to the store. A plan that cannot be written
+// is removed rather than left to describe rules the store no longer holds: a writer without one
+// uses the baseline's.
+func refreshExcerptPlan(storeDir string) {
+	if WriteExcerptPlan(storeDir) != nil {
+		_ = os.Remove(textscan.PlanPath(storeDir))
+	}
 }
 
 // baseline is the embedded pack, loaded once: it never changes, and what is compiled for its
@@ -233,7 +276,7 @@ func installFiles(storeDir, src string, force bool, skipped *[]threatrules.Skipp
 			threatrules.RuleFileSuffix, threatrules.CatalogFileSuffix, threatrules.PredicatesFileSuffix, src)
 	}
 
-	store, err := EnsureStore(storeDir)
+	store, err := ensureDir(storeDir)
 	if err != nil {
 		return nil, err
 	}
@@ -346,7 +389,11 @@ func installFiles(storeDir, src string, force bool, skipped *[]threatrules.Skipp
 			return nil, fmt.Errorf("these definitions would break %w (install the rules they belong to with them, or remove the rule)", err)
 		}
 	}
-	return write(store, todo)
+	installed, err := write(store, todo)
+	if err == nil {
+		refreshExcerptPlan(store)
+	}
+	return installed, err
 }
 
 // checkRule runs a rule's fixtures, and fails it when one does not give its verdict.
@@ -461,7 +508,11 @@ func Remove(storeDir, id string) (string, error) {
 		return "", err
 	}
 	if kind, ok := threatrules.PackFileKind(id); ok && kind.Definitions() {
-		return removeDefinitions(storeDir, held, id)
+		target, err := removeDefinitions(storeDir, held, id)
+		if err == nil {
+			refreshExcerptPlan(storeDir)
+		}
+		return target, err
 	}
 	if !threatrules.ValidID(id) {
 		return "", fmt.Errorf("invalid rule id %q", id)
@@ -474,6 +525,7 @@ func Remove(storeDir, id string) (string, error) {
 	if err := os.Remove(target); err != nil {
 		return "", err
 	}
+	refreshExcerptPlan(storeDir)
 	return target, nil
 }
 
