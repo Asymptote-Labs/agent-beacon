@@ -1,6 +1,8 @@
 import { expect, test } from '@playwright/test';
+import { shownRulesEvaluated } from './rules-evaluated';
 
 test('security review: findings grouped by risk, the combination flagged, evidence resolved', async ({ page }) => {
+  const lensData = page.waitForResponse((r) => r.url().includes('/api/lens-data?'));
   await page.goto('/session.html?id=risky&lens=security-review');
   const frame = page.frameLocator('iframe.lens-frame');
   // The host stays hidden until /api/status finishes local runtime discovery.
@@ -8,7 +10,8 @@ test('security review: findings grouped by risk, the combination flagged, eviden
 
   // credential-file-read matches twice: the file.read event, and `curl -d @/home/dev/.aws/credentials`,
   // whose @file argument curl reads (a parsed command's file_reads, since threat-rules v2.0).
-  await expect(frame.locator('#root > p').first()).toHaveText('7 findings across 87 rules evaluated.');
+  const evaluated = await shownRulesEvaluated(page, (await (await lensData).json()).findings.rules_evaluated);
+  await expect(frame.locator('#root > p').first()).toHaveText(`7 findings across ${evaluated} rules evaluated.`);
   await expect(frame.locator('.alert')).toContainText('combines untrusted input, sensitive access and a consequential action');
 
   const rows = frame.locator('tbody tr');
