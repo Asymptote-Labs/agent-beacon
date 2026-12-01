@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"fmt"
+	"math"
 	mrand "math/rand/v2"
 	"regexp"
 	"regexp/syntax"
@@ -269,6 +270,20 @@ var (
 	key      = sync.OnceValue(func() uint64 { var b [8]byte; _, _ = rand.Read(b[:]); return binary.LittleEndian.Uint64(b[:]) })
 	searches atomic.Uint64
 )
+
+// Reach is how far into full a Find with head and budget reads, the excerpts it keeps included.
+// Past it Find reads only whether full goes on, so a prefix of full's redaction that runs past
+// Reach, and agrees with the whole redaction that far (asymptoteobserve redacts a prefix so for
+// CleanString), gives the result the whole redaction does. 0 means all of full, as a budget of 0
+// does.
+func Reach(head string, budget int) int {
+	if budget <= 0 || budget > math.MaxInt-len(head)-excerptMargin {
+		return 0
+	}
+	// The text read ends at len(head)+budget, and an excerpt at most excerptMargin past the match
+	// it is kept for (window).
+	return len(head) + budget + excerptMargin
+}
 
 // Find returns the excerpts of full, the whole redacted text of a field, that the plan's rules on
 // the field need beside head, the text of the field as the writer keeps it (cut, and redacted as

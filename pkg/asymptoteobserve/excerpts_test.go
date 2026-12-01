@@ -2,6 +2,7 @@ package asymptoteobserve
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -82,6 +83,48 @@ func TestExcerptsAreOfTheRedactedText(t *testing.T) {
 	data, _ := json.Marshal(out.Content)
 	if len(out.Content.Excerpts) != 1 || strings.Contains(string(data), secret) {
 		t.Fatalf("content = %s", data)
+	}
+}
+
+// A writer that answers while an agent waits (the hooks, the gateway) redacts a text it keeps
+// excerpts of only as far as its budget reads it: its work does not grow with the text, and what
+// it keeps is what the whole text's redaction gives, offsets included.
+func TestExcerptRedactionStopsWhereTheSearchDoes(t *testing.T) {
+	secret := "ghp_" + strings.Repeat("a", 36)
+	x := &Excerpter{Budget: 64 << 10}
+	text := func(tail int) string { return padding(8<<10) + payload + "token " + secret + " " + padding(tail) }
+	hook := func(text string) (work int, content interface{}) {
+		fields := map[string]interface{}{"prompt": map[string]interface{}{"text": text}}
+		redactWork = func(n int) { work += n }
+		defer func() { redactWork = nil }()
+		x.ExcerptEventMap(fields)
+		return work, fields["content"]
+	}
+	shortWork, short := hook(text(1 << 20))
+	longWork, long := hook(text(4 << 20))
+	if longWork != shortWork {
+		t.Errorf("redaction work %d for a 4 MiB tail, %d for a 1 MiB one: it grows with the text", longWork, shortWork)
+	}
+	got, _ := json.Marshal(long)
+	if want, _ := json.Marshal(short); string(got) != string(want) {
+		t.Errorf("content %s for a 4 MiB tail, %s for a 1 MiB one", got, want)
+	}
+	// The typed writer reuses the marker's redaction of the whole text.
+	whole := text(4 << 20)
+	typed := SanitizeEventWith(Event{Prompt: &PromptInfo{Text: whole}, Content: RetainedContent(whole, DefaultStringLimit)},
+		DefaultMaxEventBytes, EventSanitizeOptions{RedactSecrets: true, Excerpts: x})
+	if len(typed.Content.Excerpts) != 1 || strings.Contains(typed.Content.Excerpts[0].Text, secret) || !strings.Contains(typed.Content.Excerpts[0].Text, "[REDACTED]") {
+		t.Fatalf("typed content = %+v", typed.Content)
+	}
+	var excerpts struct {
+		Excerpts    []ContentExcerpt `json:"excerpts"`
+		ExcerptScan *ExcerptScanInfo `json:"excerpt_scan"`
+	}
+	if err := json.Unmarshal(got, &excerpts); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(excerpts.Excerpts, typed.Content.Excerpts) || !reflect.DeepEqual(excerpts.ExcerptScan, typed.Content.ExcerptScan) {
+		t.Errorf("hook kept %s; the whole text's redaction gives %+v %+v", got, typed.Content.Excerpts, *typed.Content.ExcerptScan)
 	}
 }
 

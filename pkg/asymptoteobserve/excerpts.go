@@ -104,9 +104,12 @@ type cutText struct {
 
 // excerptsOf searches the cut texts and returns the excerpts and scan the marker records, or no
 // scan when there was nothing to search. Each text is searched first as it was, and redacted
-// whole only when a rule's condition holds of it: redaction is what costs, and most long texts are
-// no finding. The excerpts kept are always of the redacted text. (Redaction can shorten a gap a
-// bounded pattern spans, so a match it makes possible is not seen; the head has the same limit.)
+// only when a rule's condition holds of it: redaction is what costs, and most long texts are no
+// finding. It is then redacted only as far as the search reads it (textscan.Reach), which is the
+// whole text's redaction that far, so a writer that answers while an agent waits does work
+// bounded by its budget however long the text. The excerpts kept are always of the redacted text.
+// (Redaction can shorten a gap a bounded pattern spans, so a match it makes possible is not seen;
+// the head has the same limit.)
 func (x *Excerpter) excerptsOf(texts []cutText, redact bool) ([]ContentExcerpt, *ExcerptScanInfo) {
 	if len(texts) == 0 {
 		return nil, nil
@@ -125,7 +128,7 @@ func (x *Excerpter) excerptsOf(texts []cutText, redact bool) ([]ContentExcerpt, 
 		}
 		res, _ := f.Find(t.field, t.head, full, x.Budget, room)
 		if t.redacted == "" && redact && res.Matched {
-			res, _ = f.Find(t.field, t.head, RedactString(t.whole), x.Budget, room)
+			res, _ = f.Find(t.field, t.head, redactBeforeCut(t.whole, textscan.Reach(t.head, x.Budget)), x.Budget, room)
 		}
 		if scan == nil {
 			scan = &ExcerptScanInfo{Plan: f.Plan(), Complete: true}
