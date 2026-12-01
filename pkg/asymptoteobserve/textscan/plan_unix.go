@@ -11,7 +11,11 @@ import (
 // openPlan opens a plan without following a link in the last component and without blocking on
 // a FIFO someone left in its place.
 func openPlan(path string) (*os.File, error) {
-	return os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if errors.Is(err, syscall.ELOOP) {
+		return nil, &os.PathError{Op: "open", Path: path, Err: errors.New("a symbolic link, which a plan may not be")}
+	}
+	return f, err
 }
 
 // trustedPlanFile accepts a plan owned by root or by this process's account (root only accepts

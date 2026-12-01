@@ -2,6 +2,7 @@ package asymptoteobserve
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"sync"
 	"time"
@@ -35,15 +36,22 @@ const (
 
 // Excerpter finds the excerpts of the texts a writer cuts, with the excerpt plan at PlanPath
 // (textscan.PlanPath of the rules store), or with the plan of the rules embedded in this Beacon
-// when there is none or it cannot be trusted. The plan is read only when a text is cut, and read
-// again when the file changes. It is safe for concurrent use.
+// when PlanPath is empty, or names a plan it cannot use. The plan is read only when a text is cut
+// (or Load is called), and read again when the file changes. It is safe for concurrent use.
+//
+// A plan it cannot use is never passed over in silence: Load returns why, for the writer that was
+// given PlanPath to refuse it where it is configured, and ReportPlanErrors tells a long-lived
+// writer when a plan it was using changes into one it cannot. Each event's excerpt_scan.plan
+// names the plan it was searched with.
 type Excerpter struct {
 	PlanPath string
 	Budget   int
 
-	mu     sync.Mutex
-	finder *textscan.Finder
-	stamp  planStamp
+	mu      sync.Mutex
+	finder  *textscan.Finder
+	stamp   planStamp
+	planErr error
+	reports map[*func(error)]struct{}
 }
 
 // planStamp is what says the plan file changed.
@@ -51,6 +59,7 @@ type planStamp struct {
 	ok      bool
 	modTime time.Time
 	size    int64
+	mode    os.FileMode
 }
 
 var (
@@ -82,27 +91,89 @@ func ExcerptsFor(planPath string, budget int) *Excerpter {
 
 // scans returns the finder of the current plan.
 func (x *Excerpter) scans() *textscan.Finder {
+	f, _ := x.load()
+	return f
+}
+
+// Load reads the plan at PlanPath, unless it was read and has not changed since, and returns why
+// the Excerpter cannot search with it, if it cannot: the file is missing (the error matches
+// fs.ErrNotExist), refused (textscan.ReadPlanFile) or not a plan this Beacon searches with. The
+// Excerpter then searches with the plan of the rules embedded in Beacon until the file changes.
+// An empty PlanPath is that plan, and no error.
+func (x *Excerpter) Load() error {
+	_, err := x.load()
+	return err
+}
+
+// ReportPlanErrors calls report with why the Excerpter cannot use the plan at PlanPath: at once,
+// when the plan it last read is one it cannot use, then each time a search or Load finds that the
+// file changed into one it cannot, once a change, until stop is called. A long-lived writer that
+// calls it and then Load hears of every plan it cannot use, once.
+func (x *Excerpter) ReportPlanErrors(report func(error)) (stop func()) {
+	key := &report
+	x.mu.Lock()
+	if x.reports == nil {
+		x.reports = map[*func(error)]struct{}{}
+	}
+	x.reports[key] = struct{}{}
+	current := x.planErr
+	x.mu.Unlock()
+	if current != nil {
+		report(current)
+	}
+	return func() {
+		x.mu.Lock()
+		delete(x.reports, key)
+		x.mu.Unlock()
+	}
+}
+
+// load returns the finder of the current plan and the error Load returns.
+func (x *Excerpter) load() (*textscan.Finder, error) {
 	var stamp planStamp
+	var statErr error
 	if x.PlanPath != "" {
-		if info, err := os.Stat(x.PlanPath); err == nil {
-			stamp = planStamp{ok: true, modTime: info.ModTime(), size: info.Size()}
+		if info, err := os.Lstat(x.PlanPath); err == nil {
+			stamp = planStamp{ok: true, modTime: info.ModTime(), size: info.Size(), mode: info.Mode()}
+		} else {
+			statErr = fmt.Errorf("excerpt plan: %w", err)
 		}
 	}
 	x.mu.Lock()
-	defer x.mu.Unlock()
 	if x.finder != nil && stamp == x.stamp {
-		return x.finder
+		f, err := x.finder, x.planErr
+		x.mu.Unlock()
+		return f, err
 	}
-	f := baselineScans()
+	f, err := baselineScans(), statErr
 	if stamp.ok {
-		if plan, err := textscan.ReadPlanFile(x.PlanPath); err == nil {
-			if planned, err := textscan.NewFinder(plan); err == nil {
-				f = planned
-			}
+		f, err = readScans(x.PlanPath)
+	}
+	x.finder, x.stamp, x.planErr = f, stamp, err
+	var reports []func(error)
+	if err != nil {
+		for report := range x.reports {
+			reports = append(reports, *report)
 		}
 	}
-	x.finder, x.stamp = f, stamp
-	return f
+	x.mu.Unlock()
+	for _, report := range reports {
+		report(err)
+	}
+	return f, err
+}
+
+// readScans is the finder of the plan at path, or the baseline's and why that plan cannot be used.
+func readScans(path string) (*textscan.Finder, error) {
+	plan, err := textscan.ReadPlanFile(path)
+	if err != nil {
+		return baselineScans(), err
+	}
+	f, err := textscan.NewFinder(plan)
+	if err != nil {
+		return baselineScans(), fmt.Errorf("excerpt plan %s: %w", path, err)
+	}
+	return f, nil
 }
 
 // cutText is one text a writer cut: the field, the whole text as it was, its redaction when a

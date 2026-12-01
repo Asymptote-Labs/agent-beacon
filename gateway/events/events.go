@@ -119,7 +119,9 @@ type Config struct {
 	// ExcerptPlan is the excerpt plan of the rules the recorded events are scanned with
 	// (<rules store>/.excerpt-plan.json); empty uses the plan of the rules embedded in Beacon.
 	// With full retention, an event whose prompt, tool description or tool result is cut keeps
-	// the excerpts of the cut text those rules would match on (asymptoteobserve.Excerpter).
+	// the excerpts of the cut text those rules would match on (asymptoteobserve.Excerpter). New
+	// refuses a plan the gateway cannot use; one that becomes unusable while it runs is logged,
+	// and events are then searched with the embedded plan, which their excerpt_scan.plan names.
 	ExcerptPlan string `yaml:"excerpt_plan"`
 	// Version stamps endpoint.agent_version.
 	Version string `yaml:"-"`
@@ -131,7 +133,9 @@ type Analyzer struct {
 	metadataOnly bool
 	// excerpts is nil under metadata retention, which records no content to extend.
 	excerpts *obs.Excerpter
-	seq      atomic.Uint64
+	// stopPlanReports ends the reports of an excerpt plan that becomes unusable (Start).
+	stopPlanReports func()
+	seq             atomic.Uint64
 }
 
 // New validates cfg.
@@ -146,8 +150,33 @@ func New(cfg Config) (*Analyzer, error) {
 	a := &Analyzer{cfg: cfg, metadataOnly: cfg.Retention == RetentionMetadata}
 	if !a.metadataOnly {
 		a.excerpts = obs.ExcerptsFor(cfg.ExcerptPlan, obs.InlineExcerptBudget)
+		// A plan the operator named and the gateway cannot use is refused here, rather than
+		// passed over for the embedded one on every event it records.
+		if err := a.excerpts.Load(); err != nil {
+			return nil, fmt.Errorf("content.excerpt_plan: %w", err)
+		}
 	}
 	return a, nil
+}
+
+// Start implements pipeline.Background: an excerpt plan that becomes unusable while the gateway
+// runs is logged, once each time its file changes.
+func (a *Analyzer) Start(env pipeline.Env) {
+	if a.excerpts == nil || a.cfg.ExcerptPlan == "" || env.Log == nil {
+		return
+	}
+	log := env.Log
+	a.stopPlanReports = a.excerpts.ReportPlanErrors(func(err error) {
+		log.Warn("content.excerpt_plan cannot be used; recorded events are searched with the plan of the rules built into Beacon until it changes", "error", err)
+	})
+}
+
+// Stop implements pipeline.Background.
+func (a *Analyzer) Stop() {
+	if a.stopPlanReports != nil {
+		a.stopPlanReports()
+		a.stopPlanReports = nil
+	}
 }
 
 // Name implements pipeline.Analyzer.

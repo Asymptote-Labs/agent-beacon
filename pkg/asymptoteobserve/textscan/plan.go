@@ -122,31 +122,40 @@ func (p *Plan) Encode() ([]byte, error) {
 // ParsePlan reads a plan and checks it: its version, its digest, and that every field is one
 // excerpts extend, every pattern compiles and every condition names a pattern of its field.
 func ParsePlan(data []byte) (*Plan, error) {
-	var p Plan
-	if err := json.Unmarshal(data, &p); err != nil {
+	p, err := parsePlan(data)
+	if err != nil {
 		return nil, fmt.Errorf("excerpt plan: %w", err)
 	}
+	return p, nil
+}
+
+// parsePlan is ParsePlan, its errors without the prefix that says they are a plan's.
+func parsePlan(data []byte) (*Plan, error) {
+	var p Plan
+	if err := json.Unmarshal(data, &p); err != nil {
+		return nil, err
+	}
 	if p.Version != PlanVersion {
-		return nil, fmt.Errorf("excerpt plan: version %d, this Beacon reads %d", p.Version, PlanVersion)
+		return nil, fmt.Errorf("version %d, this Beacon reads %d", p.Version, PlanVersion)
 	}
 	if p.Digest != p.digest() {
-		return nil, errors.New("excerpt plan: the digest does not match the plan")
+		return nil, errors.New("the digest does not match the plan")
 	}
 	for name, field := range p.Fields {
 		if !IsField(name) {
-			return nil, fmt.Errorf("excerpt plan: %q is not a field excerpts extend", name)
+			return nil, fmt.Errorf("%q is not a field excerpts extend", name)
 		}
 		if field == nil {
-			return nil, fmt.Errorf("excerpt plan: %s: empty", name)
+			return nil, fmt.Errorf("%s: empty", name)
 		}
 		for _, pattern := range field.Patterns {
 			if _, err := regexp.Compile(pattern); err != nil {
-				return nil, fmt.Errorf("excerpt plan: %s: %w", name, err)
+				return nil, fmt.Errorf("%s: %w", name, err)
 			}
 		}
 		for _, rule := range field.Rules {
 			if err := rule.When.check(len(field.Patterns)); err != nil {
-				return nil, fmt.Errorf("excerpt plan: %s: rule %s: %w", name, rule.ID, err)
+				return nil, fmt.Errorf("%s: rule %s: %w", name, rule.ID, err)
 			}
 		}
 	}
@@ -184,16 +193,17 @@ const maxPlanBytes = 4 << 20
 // ReadPlanFile reads the plan at path, after checking that the file may be trusted: a regular
 // file, not a link, owned by root or by this process's account, and writable by nobody else.
 // A plan is read by every writer of the runtime log, root's included, and decides what of the
-// texts they cut they keep, so a plan someone else could have written is refused.
+// texts they cut they keep, so a plan someone else could have written is refused. Every error
+// names the file; a missing one matches fs.ErrNotExist.
 func ReadPlanFile(path string) (*Plan, error) {
 	f, err := openPlan(path)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("excerpt plan: %w", err)
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("excerpt plan: %w", err)
 	}
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("excerpt plan %s: not a regular file", path)
@@ -203,12 +213,16 @@ func ReadPlanFile(path string) (*Plan, error) {
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxPlanBytes+1))
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("excerpt plan: %w", err)
 	}
 	if len(data) > maxPlanBytes {
 		return nil, fmt.Errorf("excerpt plan %s: larger than %d bytes", path, maxPlanBytes)
 	}
-	return ParsePlan(data)
+	plan, err := parsePlan(data)
+	if err != nil {
+		return nil, fmt.Errorf("excerpt plan %s: %w", path, err)
+	}
+	return plan, nil
 }
 
 // WritePlanFile writes plan to path through a temporary file in the same directory. The file is

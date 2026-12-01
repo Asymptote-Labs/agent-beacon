@@ -26,7 +26,8 @@ var componentType = component.MustNewType("claude_api_body")
 // --claude-capture-model-context opt-in; without it every API body event is dropped, whoever
 // turned the bodies on. ExcerptPlan is the excerpt plan of the endpoint's rules store
 // (.excerpt-plan.json), which finds the excerpts of a page or tool description past where the
-// policy cuts it; empty uses the plan of the rules embedded in Beacon.
+// policy cuts it; empty uses the plan of the rules embedded in Beacon, as does one the processor
+// cannot use, which it logs (beaconevent.WatchExcerptPlan).
 type Config struct {
 	CaptureModelContext bool   `mapstructure:"capture_model_context"`
 	ExcerptPlan         string `mapstructure:"excerpt_plan"`
@@ -43,8 +44,17 @@ func NewFactory() processor.Factory {
 func createLogs(ctx context.Context, set processor.Settings, cfg component.Config, next consumer.Logs) (processor.Logs, error) {
 	c := cfg.(*Config)
 	excerpts := asymptoteobserve.ExcerptsFor(c.ExcerptPlan, asymptoteobserve.BackgroundExcerptBudget)
+	stopPlanReports := func() {}
 	return processorhelper.NewLogs(ctx, set, cfg, next, processLogs(c.CaptureModelContext, &beaconevent.MCPListings{}, excerpts),
-		processorhelper.WithCapabilities(consumer.Capabilities{MutatesData: true}))
+		processorhelper.WithCapabilities(consumer.Capabilities{MutatesData: true}),
+		processorhelper.WithStart(func(context.Context, component.Host) error {
+			stopPlanReports = beaconevent.WatchExcerptPlan(excerpts, set.Logger)
+			return nil
+		}),
+		processorhelper.WithShutdown(func(context.Context) error {
+			stopPlanReports()
+			return nil
+		}))
 }
 
 // processLogs applies the policy with listings remembering, for the life of the processor, which MCP

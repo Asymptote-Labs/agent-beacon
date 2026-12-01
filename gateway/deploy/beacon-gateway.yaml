@@ -58,7 +58,8 @@ store:
 # results; identifiers, paths, commands, model and token usage stay). With full retention, a prompt,
 # tool description or tool result cut to fit keeps the excerpts of the rest that the rules match
 # on; excerpt_plan names the rules' plan (<rules store>/.excerpt-plan.json, which `beacon rules`
-# writes), and without it the plan of the rules built into Beacon is used.
+# writes), and without it the plan of the rules built into Beacon is used. A plan named here that
+# the gateway cannot use (missing, a link, writable by others, or unreadable) stops it at start.
 content:
   retention: full
   # excerpt_plan: /etc/beacon/rules/.excerpt-plan.json

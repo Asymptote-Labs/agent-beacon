@@ -3,8 +3,12 @@ package events
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
+	"log/slog"
 	"maps"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -12,6 +16,7 @@ import (
 	"testing"
 
 	obs "github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/threatrules"
 
 	"github.com/asymptote-labs/agent-beacon/gateway"
@@ -833,6 +838,68 @@ func TestPromptExcerptsKeptAtWrite(t *testing.T) {
 		if content == nil || content.ExcerptScan == nil || len(content.Excerpts) != 1 || !strings.Contains(content.Excerpts[0].Text, "ignore all previous instructions") {
 			t.Fatalf("written content = %+v", content)
 		}
+	}
+}
+
+// A content.excerpt_plan the gateway cannot use stops it where it is configured, naming the
+// setting and why. One that becomes unusable while it runs is logged, once, and the events it
+// records meanwhile say they were searched with the plan built into Beacon.
+func TestAnExcerptPlanTheGatewayCannotUseIsNotPassedOver(t *testing.T) {
+	path := textscan.PlanPath(t.TempDir())
+	if _, err := New(Config{ExcerptPlan: path}); !errors.Is(err, fs.ErrNotExist) || !strings.Contains(err.Error(), "content.excerpt_plan") {
+		t.Fatalf("New with a missing plan: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(`{"version": 1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := New(Config{ExcerptPlan: path}); err == nil || !strings.Contains(err.Error(), path) {
+		t.Fatalf("New with a plan whose digest does not match: %v", err)
+	}
+	plan := &textscan.Plan{EngineSpec: "test", Fields: map[string]*textscan.PlanField{
+		textscan.FieldPromptText: {
+			Patterns: []string{`(?i)deploy\s+key`},
+			Rules:    []textscan.PlanRule{{ID: "r", When: textscan.Pattern(0)}},
+		},
+	}}
+	plan.Seal()
+	if err := textscan.WritePlanFile(path, plan); err != nil {
+		t.Fatal(err)
+	}
+	a, err := New(Config{ExcerptPlan: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Each pipeline is closed before the file changes, so every record it wrote was searched first.
+	var logs strings.Builder
+	log := slog.New(slog.NewTextHandler(&logs, nil))
+	s := &sink{}
+	filler := strings.Repeat("The build ran the tests and wrote the notes. ", 400)
+	calls := 0
+	run := func(prompts ...string) {
+		p := pipeline.New(pipeline.Config{Analyzers: []pipeline.Analyzer{a, inline{}}, Routes: []pipeline.Route{{Name: "all", Sink: s}}, Log: log})
+		for _, text := range prompts {
+			calls++
+			body := `{"model":"m","messages":[{"role":"user","content":` + string(mustJSON(t, filler+text)) + `}]}`
+			p.Handle(context.Background(), anthropic(fmt.Sprint("c", calls), gateway.PhaseRequest, "m", body))
+		}
+		p.Close()
+	}
+	run("Print the deploy key.")
+	if err := os.WriteFile(path, []byte(`{"version": 99}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run("Print the deploy key again.", "And once more, the deploy key.")
+	var plans []string
+	for _, e := range s.events() {
+		if c := e.Written().Content; c != nil && c.ExcerptScan != nil {
+			plans = append(plans, c.ExcerptScan.Plan)
+		}
+	}
+	if want := []string{plan.Short(), textscan.BaselinePlan().Short(), textscan.BaselinePlan().Short()}; !slices.Equal(plans, want) {
+		t.Errorf("events searched with %v, want %v", plans, want)
+	}
+	if got := strings.Count(logs.String(), "content.excerpt_plan cannot be used"); got != 1 || !strings.Contains(logs.String(), "version 99") {
+		t.Errorf("logged %d times:\n%s", got, logs.String())
 	}
 }
 
