@@ -113,9 +113,10 @@ func (s *redactSlot) prepare(rule redactionRule) {
 var (
 	redactAnchoredPerByte = 8
 	redactAnchoredBase    = 16 << 10
-	// redactWork, when set (by tests), is told the length of every text redaction hands a pattern,
-	// of every stretch a seeded pass reads, and of every run it scans back over to find where a
-	// match starts.
+	// redactWork, when set (by tests), is told how much of the text each pattern reads: all of what
+	// FindAll is handed, what a pattern anchored at a place reads before every thread it started has
+	// died (redactReach), and every stretch a seeded pass reads; and of every run redaction scans
+	// back over to find where a match starts.
 	redactWork func(n int)
 )
 
@@ -453,7 +454,7 @@ func (rule redactionRule) matches(text *redactGate, slot *redactSlot) iter.Seq2[
 		}
 		anchoredAt := func(q int) []int {
 			if redactWork != nil {
-				redactWork(len(t) - q)
+				redactWork(redactReach(slot.anchored, t[q:]))
 			}
 			m := slot.anchored.FindStringSubmatchIndex(t[q:])
 			for i := range m {

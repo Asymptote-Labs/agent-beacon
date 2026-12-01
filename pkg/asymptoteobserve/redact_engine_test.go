@@ -204,9 +204,10 @@ func TestRedactSeededNeverChangesAResult(t *testing.T) {
 // try many places, each of which a pattern could read on from to the end of a long line or run:
 // many curl commands on one line, JWT-shaped and private-key-shaped fragments that never complete,
 // assignments and flags without values, long runs of label words, URL schemes. The work counted
-// is every byte redaction hands a pattern, and every byte it scans back over to find where a match
-// starts: an upper bound on what the regexp engine and the needle checks read. Doubling the text
-// must not more than double it, give or take, at every size.
+// (redactWork) is every byte a pattern reads, which for a pattern anchored at a place is what it
+// reads before every thread it started has died, and every byte redaction scans back over to find
+// where a match starts: what the regexp engine and the needle checks read. Doubling the text must
+// not more than double it, give or take, at every size.
 func TestRedactionWorkIsLinear(t *testing.T) {
 	families := map[string]string{
 		"curl words on one line":       "curl x ",

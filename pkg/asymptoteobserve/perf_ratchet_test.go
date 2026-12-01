@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 // TestOrdinaryTextReachesNoRedactionPattern holds the redaction gate: text with no credential
@@ -37,48 +36,41 @@ func TestOrdinaryTextReachesNoRedactionPattern(t *testing.T) {
 	}
 }
 
-// TestRedactStringTimeGrowsLinearly holds what redacting a large text costs to the text's length.
-// Every writer redacts a tool result or a pasted file whole before it hashes it, and so does the
-// Collector. Past a budget a rule used to run Go's regexp over the rest of the text, at hundreds of
-// nanoseconds a byte, and any text of a few hundred kilobytes with a few dozen needles went past
-// it: 8 MiB of this repository's documentation took 24 s, 4 MiB about 2.6 times as long a byte as
-// 256 KiB. 4 MiB may now cost 1.5 times as much a byte. The sizes are timed in turn, three rounds,
-// and each keeps its fastest, so a load on a shared machine slows both rather than one.
-func TestRedactStringTimeGrowsLinearly(t *testing.T) {
-	if testing.Short() || raceEnabled {
-		t.Skip("times the redaction of megabytes of text")
-	}
-	corpora := map[string]func(n int) string{
-		"secret-shaped output": redactLargeOutput,
+// TestRedactionWorkGrowsLinearlyOnLargeText holds what redacting a large text costs to the text's
+// length. Every writer redacts a tool result or a pasted file whole before it hashes it, and so does
+// the Collector. The work counted is what TestRedactionWorkIsLinear counts, every byte a pattern
+// reads and every byte redaction scans back over, on the texts a hook meets rather than texts built
+// for the worst case. Each text is redacted once and then as sixteen copies of itself in a row, so
+// the larger holds exactly what the smaller does sixteen times over: work that grows with the text
+// is sixteen times as much on it, where a pattern that reads on to the end of the text after each
+// of its matches does over a hundred times as much. Counting rather than timing, it does not depend
+// on the machine or its load.
+func TestRedactionWorkGrowsLinearlyOnLargeText(t *testing.T) {
+	const size, copies = 256 << 10, 16
+	texts := map[string]string{
+		"secret-shaped output": redactLargeOutput(size),
 		// The same with a U+212A, which makes the case-insensitive rules look for their needles in
 		// the spelling that folds it to k.
-		"secret-shaped output with a Kelvin sign": func(n int) string { return "\u212a " + redactLargeOutput(n-4) },
+		"secret-shaped output with a Kelvin sign": "\u212a " + redactLargeOutput(size-4),
 	}
 	if docs := redactLargeDocs(); docs != "" {
-		corpora["documentation"] = func(n int) string { return repeatTo(docs, n) }
+		texts["documentation"] = repeatTo(docs, size)
 	} else {
-		t.Log("no documentation found under ../../docs; timing generated output only")
+		t.Log("no documentation found under ../../docs; counting generated output only")
 	}
-	fastest := func(runs int, text string) time.Duration {
-		best := time.Duration(1<<63 - 1)
-		for range runs {
-			start := time.Now()
-			RedactString(text)
-			best = min(best, time.Since(start))
-		}
-		return best
+	work := func(text string) int {
+		total := 0
+		redactWork = func(n int) { total += n }
+		defer func() { redactWork = nil }()
+		redactString(text, true)
+		return total
 	}
-	for name, text := range corpora {
-		small, large := text(256<<10), text(4<<20)
-		RedactString(small) // compiles the patterns the text reaches
-		smallTime, largeTime := time.Duration(1<<63-1), time.Duration(1<<63-1)
-		for range 3 {
-			smallTime, largeTime = min(smallTime, fastest(2, small)), min(largeTime, fastest(1, large))
-		}
-		ratio := float64(largeTime) / float64(smallTime)
-		t.Logf("%s: 256 KiB %v, 4 MiB %v: %.1f times as long", name, smallTime, largeTime, ratio)
-		if ratio > 24 {
-			t.Errorf("%s: 4 MiB took %v, 256 KiB %v: %.1f times as long for 16 times the text", name, largeTime, smallTime, ratio)
+	for name, text := range texts {
+		one, many := work(text), work(strings.Repeat(text, copies))
+		t.Logf("%s: work %d on %d bytes, %d on %d copies", name, one, len(text), many, copies)
+		if many > copies*one*3/2 {
+			t.Errorf("%s: work %d on %d copies of a text, %d on one: %.1f times as much for %d times the text",
+				name, many, copies, one, float64(many)/float64(one), copies)
 		}
 	}
 }
