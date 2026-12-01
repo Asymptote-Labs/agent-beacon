@@ -119,8 +119,10 @@ func New(cfg Config, log *slog.Logger) (gateway.Adapter, error) {
 	for _, name := range []*string{&ids.User, &ids.Email, &ids.Team, &ids.Org, &ids.Key} {
 		*name = strings.ToLower(*name)
 		// Identity is recorded with every call; a credential header would put the secret there.
-		if *name != "" && gateway.IsSecretHeader(*name) {
-			return nil, fmt.Errorf("envoy %s: identity header %q carries credentials", cfg.Name, *name)
+		// Only a header that carries one by definition is refused: a verified claim's header
+		// (x-jwt-claim-sub) is what jwt_authn's claim_to_headers names the caller with.
+		if *name != "" && gateway.IsCredentialHeader(*name) {
+			return nil, fmt.Errorf("envoy %s: identity header %q carries a credential", cfg.Name, *name)
 		}
 	}
 	return &Adapter{cfg: cfg, log: log}, nil

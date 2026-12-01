@@ -556,6 +556,33 @@ func TestIdentityFromLastHeader(t *testing.T) {
 	}
 }
 
+// The headers jwt_authn's claim_to_headers and Istio's outputClaimToHeaders put a verified
+// caller's claims on, named as their documentation names them, are identity headers: the adapter
+// starts with them and records their values as the caller. Headers that carry a credential or a
+// signed assertion themselves are never recorded, whatever the identity headers.
+func TestIdentityFromVerifiedClaims(t *testing.T) {
+	rec := &recorder{}
+	cfg := Config{IdentityHeaders: IdentityHeaders{User: "x-jwt-claim-sub", Email: "X-Jwt-Claim-Email", Team: "x-jwt-claim-groups"}}
+	exchangeWith(t, cfg, rec, []*extprocv3.ProcessingRequest{
+		reqHeaders(":method", "POST", ":path", "/v1/chat/completions",
+			"authorization", "Bearer eyJ.sig", "cf-access-jwt-assertion", "eyJ.cf", "x-goog-iap-jwt-assertion", "eyJ.iap", "x-amzn-oidc-data", "eyJ.alb",
+			"x-jwt-claim-sub", "u-123", "x-jwt-claim-email", "alice@corp", "x-jwt-claim-groups", "red"),
+		reqBody(`{"model":"m","messages":[{"role":"user","content":"x"}]}`),
+	})
+	if len(rec.calls) != 1 {
+		t.Fatalf("%d calls", len(rec.calls))
+	}
+	c := rec.calls[0].Client
+	if c.Identity.User != "u-123" || c.Identity.Email != "alice@corp" || c.Identity.Team != "red" {
+		t.Errorf("identity %+v, want user u-123, email alice@corp, team red", c.Identity)
+	}
+	for k, v := range c.Headers {
+		if strings.HasPrefix(v, "Bearer") || strings.HasPrefix(v, "eyJ") {
+			t.Errorf("recorded header %s: %q", k, v)
+		}
+	}
+}
+
 func TestNewValidates(t *testing.T) {
 	cases := []struct {
 		name string
@@ -565,6 +592,11 @@ func TestNewValidates(t *testing.T) {
 		{"undefined status", Config{BlockStatus: 499}},
 		{"negative max_body", Config{MaxBody: -1}},
 		{"credential identity header", Config{IdentityHeaders: IdentityHeaders{Key: "X-Api-Key"}}},
+		{"authorization identity header", Config{IdentityHeaders: IdentityHeaders{User: "authorization"}}},
+		{"cookie identity header", Config{IdentityHeaders: IdentityHeaders{Team: "Cookie"}}},
+		{"Cloudflare Access assertion identity header", Config{IdentityHeaders: IdentityHeaders{User: "cf-access-jwt-assertion"}}},
+		{"Google IAP assertion identity header", Config{IdentityHeaders: IdentityHeaders{Email: "x-goog-iap-jwt-assertion"}}},
+		{"AWS ALB assertion identity header", Config{IdentityHeaders: IdentityHeaders{Org: "x-amzn-oidc-data"}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
