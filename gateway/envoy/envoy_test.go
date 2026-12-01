@@ -47,7 +47,7 @@ func (r *recorder) Unrecorded(c *gateway.Call, why gateway.Unrecorded, _ string)
 	r.mu.Unlock()
 }
 
-func (r *recorder) Admit(context.Context, int64) (func(), gateway.Verdict, bool) {
+func (r *recorder) Admit(context.Context, int64, int64) (func(), gateway.Verdict, bool) {
 	return func() {}, gateway.Verdict{}, true
 }
 

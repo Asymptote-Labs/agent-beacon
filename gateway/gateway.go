@@ -148,15 +148,17 @@ type Verdict struct {
 // Handler processes calls. It never fails: when analysis cannot complete, the pipeline's policy
 // decides the verdict, so an adapter always has an answer to give its gateway.
 //
-// An adapter calls Admit before it reads a call's content, with the most bytes it will read (the
-// content's size, or the adapter's own limit when the size is not known; see BodySize), and
-// Handle only if admitted. Admit reserves memory for the body: when the bodies being read and
-// analyzed fill the pipeline's budget, it waits briefly, then refuses with the verdict the policy
-// gives an overloaded call, and the adapter answers its gateway with that verdict at once,
-// without reading the body. Handle in turn waits for capacity to analyze, and gives the same
-// verdict when there is none. Memory and processors are rationed separately so that a call being
-// uploaded never holds a processor, and neither lets calls queue until the gateway gives up on
-// them. An admitted adapter calls release when Handle returns.
+// An adapter reserves memory for a body's content as it arrives, through a Reservation, and calls
+// Handle only once the body is in. Admit grows one call's reservation from held bytes, what its
+// bodies were admitted for so far (0 for a new call), to size, and release gives that growth back.
+// The pipeline counts a call for at most its whole budget, however far it grows, so that one call
+// larger than the budget can still run, alone. When the bodies being read and analyzed fill the
+// budget, Admit waits briefly, then refuses with the verdict the policy gives an overloaded call,
+// and the adapter answers its gateway with that verdict at once, reading no further. Handle in
+// turn waits for capacity to analyze, and gives the same verdict when there is none. Memory and
+// processors are rationed separately so that a call being uploaded never holds a processor, and
+// neither lets calls queue until the gateway gives up on them. An admitted adapter releases its
+// reservation when Handle returns.
 //
 // Handle may answer before analysis ends, when nothing analysis finds could change the verdict;
 // the pipeline then keeps reading the Call. An adapter hands over a Call and everything it points
@@ -170,7 +172,7 @@ type Verdict struct {
 // carries is content, and the Handler reads no Body; the call is not recorded, but that it went
 // through unrecorded is.
 type Handler interface {
-	Admit(ctx context.Context, size int64) (release func(), refused Verdict, ok bool)
+	Admit(ctx context.Context, held, size int64) (release func(), refused Verdict, ok bool)
 	Handle(ctx context.Context, c *Call) Verdict
 	Unrecorded(c *Call, why Unrecorded, detail string)
 }

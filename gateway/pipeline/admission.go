@@ -70,11 +70,15 @@ func (b *budget) release(n int64) {
 	b.mu.Unlock()
 }
 
-// hold counts n more bytes as in use without waiting, clamped to the budget like a reservation:
-// for a body an analysis keeps reading after its adapter released the reservation it was read
-// under. It returns what to release.
+// share is what the budget counts for a body of n bytes: all of them, up to the whole budget, so
+// that one body larger than the budget can still run, alone. Every count of a body goes through it.
+func (b *budget) share(n int64) int64 { return min(max(n, 0), b.size) }
+
+// hold counts n more bytes as in use without waiting, a body's share like a reservation: for a
+// body an analysis keeps reading after its adapter released the reservation it was read under. It
+// returns what to release.
 func (b *budget) hold(n int64) int64 {
-	n = min(max(n, 0), b.size)
+	n = b.share(n)
 	b.mu.Lock()
 	b.used += n
 	b.mu.Unlock()
@@ -106,10 +110,18 @@ func (b *budget) waiting() int {
 	return b.waiters.Len()
 }
 
-// Admit implements gateway.Handler: it reserves size bytes, clamped to the whole budget so that
-// one body larger than the budget can still run, alone.
-func (p *Pipeline) Admit(ctx context.Context, size int64) (func(), gateway.Verdict, bool) {
-	n := min(max(size, 0), p.cfg.MaxBodyBytes)
+// Admit implements gateway.Handler: it grows a call's reservation from held bytes to size,
+// counting the call for at most the whole budget in all, so that one call larger than the budget
+// can still run, alone. The clamp is on the call's total, not on each growth: a body grows in
+// steps, and clamping each step let the steps add up to more than the budget, which no wait
+// could grant. A growth past the budget therefore reserves nothing more and never waits, and a
+// growth that waits needs at most what the other calls hold, so it is granted once they release
+// it, and the calls queued behind it in turn.
+func (p *Pipeline) Admit(ctx context.Context, held, size int64) (func(), gateway.Verdict, bool) {
+	n := p.bodies.share(size) - p.bodies.share(held)
+	if n <= 0 {
+		return func() {}, gateway.Verdict{}, true
+	}
 	if !p.bodies.acquire(ctx, n, p.cfg.QueueWait) {
 		return nil, p.overloaded("body budget"), false
 	}

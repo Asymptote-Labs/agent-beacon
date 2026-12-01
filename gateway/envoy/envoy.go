@@ -176,6 +176,9 @@ type processor struct {
 // Process runs one HTTP exchange: Envoy sends a message per phase and waits for each answer.
 func (p *processor) Process(stream extprocv3.ExternalProcessor_ProcessServer) error {
 	x := &exchange{a: p.a, h: p.h}
+	// The request is kept for the reply until the exchange ends (requestBody), so the budget
+	// counts the two as one call, and a request holding the whole budget leaves room for its reply.
+	x.response.res.After(&x.request.res)
 	defer x.request.free()
 	defer x.response.free()
 	ctx := stream.Context()
@@ -290,14 +293,14 @@ func (x *exchange) receive(ctx context.Context, b *body, chunk []byte, end bool)
 	switch {
 	case b.overflow:
 	case b.buf == nil && end && !b.cut:
-		if !b.res.Reserve(ctx, x.h, int64(len(chunk))) {
+		if !b.res.Grow(ctx, x.h, int64(len(chunk))) {
 			return false, x.refuse(b), false
 		}
 		b.buf = chunk
 	default:
 		if need := len(b.buf) + len(chunk); need > cap(b.buf) {
 			size := grownSize(cap(b.buf), need, b.declared, limit)
-			if !b.res.Reserve(ctx, x.h, int64(size-cap(b.buf))) {
+			if !b.res.Grow(ctx, x.h, int64(size)) {
 				return false, x.refuse(b), false
 			}
 			b.buf = append(make([]byte, 0, size), b.buf...)
@@ -508,7 +511,7 @@ func (x *exchange) finish(ctx context.Context, phase gateway.Phase, b *body) (v 
 		x.a.log.Warn("reply exceeds max_body, analyzed up to it", "gateway", x.a.cfg.Name, "call", x.id, "max_body", x.a.cfg.MaxBody, "analyzed", len(events))
 		decoded = events
 	}
-	if !sameBuffer(decoded, data) && !b.res.Reserve(ctx, x.h, int64(cap(decoded))) {
+	if !sameBuffer(decoded, data) && !b.res.Grow(ctx, x.h, b.res.Held()+int64(cap(decoded))) {
 		return x.refuse(b), true
 	}
 	data = decoded

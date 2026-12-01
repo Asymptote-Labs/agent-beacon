@@ -388,16 +388,16 @@ func TestBodyAdmission(t *testing.T) {
 	ctx := context.Background()
 	{
 		p := New(Config{MaxBodyBytes: 100, QueueWait: 20 * time.Millisecond})
-		release, _, ok := p.Admit(ctx, 60)
+		release, _, ok := p.Admit(ctx, 0, 60)
 		if !ok {
 			t.Fatal("idle pipeline refused a body")
 		}
-		_, refused, ok := p.Admit(ctx, 60)
+		_, refused, ok := p.Admit(ctx, 0, 60)
 		if ok || refused.Action != gateway.Allow {
 			t.Errorf("over budget answered ok=%v %v, want a refusal that allows", ok, refused.Action)
 		}
 		release()
-		if release, _, ok := p.Admit(ctx, 1000); !ok {
+		if release, _, ok := p.Admit(ctx, 0, 1000); !ok {
 			t.Error("a body over the whole budget never runs")
 		} else {
 			release()
@@ -410,10 +410,10 @@ func TestBodyAdmission(t *testing.T) {
 
 	p := New(Config{MaxBodyBytes: 100, QueueWait: time.Second})
 	defer p.Close()
-	hold, _, _ := p.Admit(ctx, 60)
+	hold, _, _ := p.Admit(ctx, 0, 60)
 	large := make(chan bool)
 	go func() {
-		release, _, ok := p.Admit(ctx, 60)
+		release, _, ok := p.Admit(ctx, 0, 60)
 		if ok {
 			defer release()
 		}
@@ -424,7 +424,7 @@ func TestBodyAdmission(t *testing.T) {
 	}
 	small, cancel := context.WithTimeout(ctx, 20*time.Millisecond)
 	defer cancel()
-	if _, _, ok := p.Admit(small, 10); ok {
+	if _, _, ok := p.Admit(small, 0, 10); ok {
 		t.Error("a small body overtook a large one waiting before it")
 	}
 	hold()
@@ -531,8 +531,8 @@ func TestPolicyDecidesEveryVerdict(t *testing.T) {
 	if v := p.Handle(ctx, broken); v.Action != gateway.Allow || len(pol.incomplete) != 2 {
 		t.Errorf("unenforced undecodable call: %+v (incomplete asked %d times)", v, len(pol.incomplete))
 	}
-	hold, _, _ := p.Admit(ctx, 10)
-	if _, v, ok := p.Admit(ctx, 5); ok || v.Reason != "test: overloaded" {
+	hold, _, _ := p.Admit(ctx, 0, 10)
+	if _, v, ok := p.Admit(ctx, 0, 5); ok || v.Reason != "test: overloaded" {
 		t.Errorf("refused at admission: ok=%v %+v", ok, v)
 	}
 	hold()
@@ -566,7 +566,7 @@ func TestAnswersFirst(t *testing.T) {
 	}
 	body := []byte(`{"messages":[{"role":"user","content":"hi"}]}`)
 	c := &gateway.Call{Gateway: "g", ID: "c", Phase: gateway.PhaseRequest, Enforce: true, Protocol: llm.OpenAIChat, Body: body}
-	release, _, _ := p.Admit(context.Background(), int64(len(body)))
+	release, _, _ := p.Admit(context.Background(), 0, int64(len(body)))
 	if v := p.Handle(context.Background(), c); v.Action != gateway.Allow {
 		t.Fatalf("answered %+v", v)
 	}

@@ -80,8 +80,10 @@ These apply whichever gateway you attach to.
 - **Load.** `pipeline.max_in_flight` (default two per CPU), `pipeline.max_body_bytes` and
   `pipeline.queue_wait` bound the work in progress; a call that waits longer than `queue_wait`
   goes through unrecorded. Memory is reserved for a body as it arrives, never for the length it
-  only declares: a body holds at most 1 MiB until it has sent that much, and at most four times
-  what it has sent after. `gc.memory_limit` defaults to 80% of the container's memory limit.
+  only declares: a body holds the one buffer it is read into, at most 1 MiB until it has sent that
+  much and at most four times what it has sent after. A call (an Envoy request and its reply
+  together) counts for at most the whole `max_body_bytes`, so one larger than that still runs,
+  alone. `gc.memory_limit` defaults to 80% of the container's memory limit.
 - **Limits on what a call can carry.** A request of more than 50,000 messages is not analyzed
   (`unreadable`). A session id longer than 256 bytes is recorded as `sha256:` and its digest, the
   same on every call. Identifiers an event carries (the caller, model, tool names and targets, call

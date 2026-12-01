@@ -28,7 +28,7 @@ type unrecorded struct {
 	why  gateway.Unrecorded
 }
 
-func (f *fakeHandler) Admit(context.Context, int64) (func(), gateway.Verdict, bool) {
+func (f *fakeHandler) Admit(context.Context, int64, int64) (func(), gateway.Verdict, bool) {
 	if f.refuse != nil {
 		return nil, *f.refuse, false
 	}

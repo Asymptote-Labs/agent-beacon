@@ -1,15 +1,20 @@
 package envoy
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	extprocv3 "github.com/envoyproxy/go-control-plane/envoy/service/ext_proc/v3"
 
 	"github.com/asymptote-labs/agent-beacon/gateway"
+	"github.com/asymptote-labs/agent-beacon/gateway/pipeline"
 )
 
 // budget is a Handler that accounts for admission: what each Admit reserved, what is still held,
@@ -22,12 +27,13 @@ type budget struct {
 	outstanding int64
 }
 
-func (b *budget) Admit(_ context.Context, n int64) (func(), gateway.Verdict, bool) {
+func (b *budget) Admit(_ context.Context, held, size int64) (func(), gateway.Verdict, bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.refuse != nil {
 		return nil, *b.refuse, false
 	}
+	n := size - held
 	b.admits = append(b.admits, n)
 	b.outstanding += n
 	return func() {
@@ -115,5 +121,83 @@ func TestNothingReservedForHeaders(t *testing.T) {
 	exchangeWith(t, Config{}, h, []*extprocv3.ProcessingRequest{reqHeaders(":method", "POST", ":path", "/v1/messages", "content-length", "4096")})
 	if admits, outstanding := h.state(); len(admits) != 0 || outstanding != 0 {
 		t.Errorf("admitted %v with %d bytes still held, want nothing", admits, outstanding)
+	}
+}
+
+// metered is a pipeline's body budget under a recorder, noting the most it held after any
+// admission.
+type metered struct {
+	recorder
+	p    *pipeline.Pipeline
+	mu   sync.Mutex
+	peak int64
+}
+
+func (m *metered) Admit(ctx context.Context, held, size int64) (func(), gateway.Verdict, bool) {
+	release, refused, ok := m.p.Admit(ctx, held, size)
+	m.mu.Lock()
+	m.peak = max(m.peak, m.p.Stats().BodyBytes)
+	m.mu.Unlock()
+	return release, refused, ok
+}
+
+// However an exchange's bodies arrive (whole, streamed with or without a declared length,
+// compressed, or a request and then its reply), the pipeline's budget counts the exchange for
+// what it keeps up to the whole budget and never more: every body up to max_body is analyzed on
+// an idle gateway whatever the budget, the request it keeps included, and all of it is released
+// when the exchange ends.
+func TestExchangeHoldsItsShareOfTheBudget(t *testing.T) {
+	const limit = 6 << 20
+	chunks := func(body []byte, last func([]byte) *extprocv3.ProcessingRequest, more func([]byte) *extprocv3.ProcessingRequest) []*extprocv3.ProcessingRequest {
+		var out []*extprocv3.ProcessingRequest
+		for len(body) > 512<<10 {
+			out = append(out, more(body[:512<<10]))
+			body = body[512<<10:]
+		}
+		return append(out, last(body))
+	}
+	reqLast := func(b []byte) *extprocv3.ProcessingRequest { return reqBody(string(b)) }
+	reqMore := func(b []byte) *extprocv3.ProcessingRequest { return reqBodyChunk(string(b)) }
+	respLast := func(b []byte) *extprocv3.ProcessingRequest { return respBody(string(b), true) }
+	respMore := func(b []byte) *extprocv3.ProcessingRequest { return respBody(string(b), false) }
+	post := []string{":method", "POST", ":path", "/v1/messages"}
+	type exchangeCase struct {
+		name   string
+		msgs   []*extprocv3.ProcessingRequest
+		phases int
+		keeps  int // the bytes the exchange keeps at once
+	}
+
+	for _, budget := range []int64{3 << 20, 64 << 20} {
+		p := pipeline.New(pipeline.Config{MaxBodyBytes: budget, QueueWait: 100 * time.Millisecond})
+		for _, n := range []int{1, firstChunk, firstChunk + 1, 5<<20 + 3, limit} {
+			body := bytes.Repeat([]byte("a"), n)
+			var zipped bytes.Buffer
+			zw := gzip.NewWriter(&zipped)
+			zw.Write(body)
+			zw.Close()
+			cases := []exchangeCase{
+				{"streamed, declared", append([]*extprocv3.ProcessingRequest{reqHeaders(append(post, "content-length", strconv.Itoa(n))...)}, chunks(body, reqLast, reqMore)...), 1, n},
+				{"streamed", append([]*extprocv3.ProcessingRequest{reqHeaders(post...)}, chunks(body, reqLast, reqMore)...), 1, n},
+				{"gzip", []*extprocv3.ProcessingRequest{reqHeaders(append(post, "content-encoding", "gzip")...), reqBody(zipped.String())}, 1, n + zipped.Len()},
+				{"request and reply", append(append(append([]*extprocv3.ProcessingRequest{reqHeaders(post...)}, chunks(body, reqLast, reqMore)...),
+					respHeaders(":status", "200")), chunks(body, respLast, respMore)...), 2, 2 * n},
+			}
+			if n <= 3<<20 { // gRPC's default message limit is 4 MiB
+				cases = append(cases, exchangeCase{"whole", []*extprocv3.ProcessingRequest{reqHeaders(post...), reqBody(string(body))}, 1, n})
+			}
+			for _, tc := range cases {
+				m := &metered{p: p}
+				exchangeWith(t, Config{MaxBody: limit}, m, tc.msgs)
+				if len(m.calls) != tc.phases || len(m.unrecorded) != 0 || m.peak > budget || m.peak < min(int64(tc.keeps), budget) {
+					t.Errorf("budget %d, %d bytes %s: %d of %d phases analyzed, %d unrecorded, budget held at most %d; want at least %d and at most the budget",
+						budget, n, tc.name, len(m.calls), tc.phases, len(m.unrecorded), m.peak, min(int64(tc.keeps), budget))
+				}
+				if held := p.Stats().BodyBytes; held != 0 {
+					t.Errorf("budget %d, %d bytes %s: %d held after the exchange", budget, n, tc.name, held)
+				}
+			}
+		}
+		p.Close()
 	}
 }

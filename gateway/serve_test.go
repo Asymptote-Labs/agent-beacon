@@ -15,7 +15,8 @@ type budgetHandler struct {
 	reserved, max int64
 }
 
-func (b *budgetHandler) Admit(_ context.Context, n int64) (func(), Verdict, bool) {
+func (b *budgetHandler) Admit(_ context.Context, held, size int64) (func(), Verdict, bool) {
+	n := size - held
 	if b.max > 0 && b.reserved+n > b.max {
 		return nil, Verdict{Action: Allow, Reason: "overloaded"}, false
 	}
@@ -25,28 +26,30 @@ func (b *budgetHandler) Admit(_ context.Context, n int64) (func(), Verdict, bool
 func (b *budgetHandler) Handle(context.Context, *Call) Verdict { return Verdict{} }
 func (b *budgetHandler) Unrecorded(*Call, Unrecorded, string)  {}
 
-// A body is read whole, into a buffer whose capacity is what is held: one buffer when it is no
-// larger than firstRead, and a few growing ones past it, never more than growthFactor times what
-// the body sent.
+// A body is read whole, into one buffer whose capacity is what is held: the buffers it outgrew on
+// the way are given back, and none of them is held beside it.
 func TestReadBodyReservesWhatItReads(t *testing.T) {
 	const limit = 64 << 20
 	for _, n := range []int{0, 1, 4096, 4097, 300_000, firstRead, firstRead + 1, 3 << 20, 17 << 20} {
-		h := &budgetHandler{}
-		var res Reservation
-		body, free, err := ReadBody(httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(make([]byte, n))), limit, h, &res)
-		if err != nil {
-			t.Fatalf("%d bytes: %v", n, err)
-		}
-		if len(body) != n || res.Held() != h.reserved || res.Held() < int64(cap(body)) || res.Held() > growthFactor*int64(max(n, firstRead)) {
-			t.Errorf("%d bytes: read %d into a buffer of %d, holding %d", n, len(body), cap(body), res.Held())
-		}
-		if n <= firstRead && res.Held() != int64(cap(body)) {
-			t.Errorf("%d bytes: holding %d for one buffer of %d", n, res.Held(), cap(body))
-		}
-		free()
-		res.Release()
-		if h.reserved != 0 {
-			t.Errorf("%d bytes: %d still reserved after Release", n, h.reserved)
+		for _, chunked := range []bool{false, true} {
+			h := &budgetHandler{}
+			var res Reservation
+			r := httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(make([]byte, n)))
+			if chunked {
+				r.ContentLength = -1
+			}
+			body, free, err := ReadBody(r, limit, h, &res)
+			if err != nil {
+				t.Fatalf("%d bytes (chunked %t): %v", n, chunked, err)
+			}
+			if len(body) != n || res.Held() != h.reserved || res.Held() != int64(cap(body)) {
+				t.Errorf("%d bytes (chunked %t): read %d into a buffer of %d, holding %d", n, chunked, len(body), cap(body), res.Held())
+			}
+			free()
+			res.Release()
+			if h.reserved != 0 {
+				t.Errorf("%d bytes (chunked %t): %d still reserved after Release", n, chunked, h.reserved)
+			}
 		}
 	}
 }

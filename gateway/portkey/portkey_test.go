@@ -22,7 +22,7 @@ type fakeHandler struct {
 	calls   []*gateway.Call
 }
 
-func (f *fakeHandler) Admit(context.Context, int64) (func(), gateway.Verdict, bool) {
+func (f *fakeHandler) Admit(context.Context, int64, int64) (func(), gateway.Verdict, bool) {
 	return func() {}, gateway.Verdict{}, true
 }
 

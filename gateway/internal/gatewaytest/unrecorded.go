@@ -47,7 +47,7 @@ func (u *Unrecorded) Users() map[string]int {
 
 type refusing struct{ *pipeline.Pipeline }
 
-func (refusing) Admit(context.Context, int64) (func(), gateway.Verdict, bool) {
+func (refusing) Admit(context.Context, int64, int64) (func(), gateway.Verdict, bool) {
 	return nil, gateway.Verdict{Action: gateway.Allow}, false
 }
 

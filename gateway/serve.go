@@ -101,9 +101,11 @@ const growthFactor = 4
 // ReadBody reads a request body of up to limit bytes, reserving the memory it reads into from h's
 // body budget as the body arrives (Reservation). A body of declared length is read into a buffer
 // of that length once it has sent firstRead bytes, or at once when it is smaller: io.ReadAll grows
-// by doubling, which copied a body of a megabyte several times over. A body longer than declared
-// is an error; one over limit, or declaring more, is ErrTooLarge; a refused reservation is
-// ErrRefused, with res.Refused the verdict to answer with.
+// by doubling, which copied a body of a megabyte several times over. The reservation grows with
+// the buffer to its capacity, the one buffer the body keeps; the buffer it outgrew is returned to
+// its pool as the body moves on. A body longer than declared is an error; one over limit, or
+// declaring more, is ErrTooLarge; a refused reservation is ErrRefused, with res.Refused the
+// verdict to answer with.
 //
 // Buffers are pooled: allocating one per call was most of what a callout adapter allocated, and
 // the collections it cost. free returns the buffer to the pool once nothing reads the body or
@@ -130,7 +132,7 @@ func ReadBody(r *http.Request, limit int64, h Handler, res *Reservation) (body [
 			size := min(want, max(firstRead, growthFactor*int64(len(buf))))
 			next, nextPut := bodyBuffer(size)
 			next = next[:cap(next)]
-			if !res.Reserve(r.Context(), h, int64(cap(next))) {
+			if !res.Grow(r.Context(), h, int64(cap(next))) {
 				nextPut()
 				put()
 				return nil, nil, ErrRefused
