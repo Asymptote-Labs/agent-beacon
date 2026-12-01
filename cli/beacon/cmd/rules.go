@@ -98,7 +98,7 @@ replaces. Then lists the definitions files the store holds (*.catalog.yaml and
 			fmt.Fprintf(out, "; %d definitions file(s) in the store", len(definitions))
 		}
 		fmt.Fprintf(out, ". Store: %s\n", detect.StoreDir(rulesUserMode()))
-		return nil
+		return detect.InvalidRulesError(skipped)
 	},
 }
 
@@ -673,7 +673,7 @@ func lintRulesPath(cmd *cobra.Command, path string) error {
 func skippedFiles(skipped []threatrules.SkippedRule) string {
 	definitions := 0
 	for _, s := range skipped {
-		if s.Err.Definitions != "" {
+		if s.Err != nil && s.Err.Definitions != "" {
 			definitions++
 		}
 	}

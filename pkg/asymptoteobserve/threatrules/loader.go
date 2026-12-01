@@ -37,15 +37,23 @@ func LoadRule(path string) (*Rule, error) {
 	return (*Library)(nil).LoadRule(path)
 }
 
-// SkippedRule is a file a loader left out because it needs a newer spec than this engine
-// supports: a rule, a rule that calls a predicate of definitions left out, or a definitions
-// file (Err.Definitions is set for one).
+// SkippedRule is a file a loader left out. Err is set for one that needs a newer spec than this
+// engine supports: a rule, a rule that calls a predicate of definitions left out, or a definitions
+// file (Err.Definitions is set for one). Invalid is set instead for a rule a store load set aside
+// because it does not load (LoadStoreDir): it does not decode or validate, or its id is another
+// rule's. Invalid names the file.
 type SkippedRule struct {
-	Path string
-	Err  *UnsupportedSpecError
+	Path    string
+	Err     *UnsupportedSpecError
+	Invalid error
 }
 
-func (s SkippedRule) String() string { return s.Path + ": " + s.Err.Error() }
+func (s SkippedRule) String() string {
+	if s.Invalid != nil {
+		return s.Invalid.Error()
+	}
+	return s.Path + ": " + s.Err.Error()
+}
 
 // LoadDir loads the pack under root (LoadPackDir) and returns its rules, in the order of their
 // paths. A rule that fails to load fails it, naming the file, and so do a duplicate id and a

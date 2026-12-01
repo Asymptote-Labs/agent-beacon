@@ -15,7 +15,7 @@ Beacon validates rules before installing them. Installed rules become active for
 
 A directory is installed as a pack: the definitions found beside the rules (`*.catalog.yaml` and `*.predicates.yaml`, which say what the [predicates](/detections/yaml-schema#predicates) the rules call mean) are installed with them, and the rules are validated against them. A rule that calls a predicate needs those definitions, so add the pack's directory rather than one of its rule files, unless the store already has them. Definitions that differ from the ones the store already has under the same name are refused without `--force`, and with it only if every rule already installed still validates against them.
 
-The store keeps `.excerpt-plan.json`, the patterns its rules match on, which Beacon's writers search the text past their 4 KB cut with. `beacon rules add` writes it with the rules; when it cannot, the command fails with the reason and installs nothing.
+The store keeps `.excerpt-plan.json`, the patterns its rules match on, which Beacon's writers search the text past their 4 KB cut with. `beacon rules add` writes it with the rules; when it cannot, the command fails with the reason and installs nothing. A rule already in the store that no longer loads does not stop an install, and `--force` with a fixed copy of it mends it.
 
 ## Examples
 

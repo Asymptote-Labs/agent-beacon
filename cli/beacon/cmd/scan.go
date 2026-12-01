@@ -106,6 +106,11 @@ func runScan(cmd *cobra.Command, args []string) error {
 		warnFailures(cmd, failed)
 		errs = append(errs, fmt.Errorf("scan incomplete: %d rule(s) could not be evaluated on every event", len(failed)))
 	}
+	// The store's rules that do not load were set aside and named above (WarnSkipped); the rest
+	// ran, and the scan says it is incomplete.
+	if err := detect.InvalidRulesError(report.Skipped); err != nil {
+		errs = append(errs, fmt.Errorf("scan incomplete: %w", err))
+	}
 	if failRank >= 0 && failCount > 0 {
 		errs = append(errs, fmt.Errorf("scan found %d finding(s) at or above %q", failCount, scanOpts.failOn))
 	}

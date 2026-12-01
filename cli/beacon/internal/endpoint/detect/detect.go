@@ -76,9 +76,9 @@ func InstallFilesSkipping(userMode bool, src string, force bool) ([]Installed, [
 	return rulestore.InstallFilesSkipping(StoreDir(userMode), src, force)
 }
 
-// NoRulesError reports that no rules are left to run. Skipped holds what was set aside for
-// needing a newer spec (rules, and definitions with the rules that call them); when it is
-// empty, the store is empty and the baseline is missing.
+// NoRulesError reports that no rules are left to run. Skipped holds what was set aside: rules and
+// definitions needing a newer spec, with the rules that call them, and store rules that do not
+// load; when it is empty, the store is empty and the baseline is missing.
 type NoRulesError struct {
 	Skipped []threatrules.SkippedRule
 }
@@ -87,8 +87,11 @@ func (e *NoRulesError) Error() string {
 	if len(e.Skipped) == 0 {
 		return "no rules to run (store is empty and baseline missing)"
 	}
-	return fmt.Sprintf("no rules to run: every rule needs a newer Beacon (this one supports up to %s): %s",
-		threatrules.SupportedSpec, strings.Join(SkippedStrings(e.Skipped), "; "))
+	if len(invalidRules(e.Skipped)) == 0 {
+		return fmt.Sprintf("no rules to run: every rule needs a newer Beacon (this one supports up to %s): %s",
+			threatrules.SupportedSpec, strings.Join(SkippedStrings(e.Skipped), "; "))
+	}
+	return "no rules to run: every rule was set aside: " + strings.Join(SkippedStrings(e.Skipped), "; ")
 }
 
 // SkippedStrings renders skipped rules as one line each, for JSON payloads.
@@ -109,6 +112,29 @@ func WarnSkipped(w io.Writer, skipped []threatrules.SkippedRule) {
 	for _, s := range skipped {
 		fmt.Fprintf(w, "warning: skipped %s\n", s)
 	}
+}
+
+// invalidRules are the store rules among skipped that were set aside because they do not load
+// (threatrules.SkippedRule.Invalid), rather than for needing a newer Beacon.
+func invalidRules(skipped []threatrules.SkippedRule) []threatrules.SkippedRule {
+	var out []threatrules.SkippedRule
+	for _, s := range skipped {
+		if s.Invalid != nil {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// InvalidRulesError is the error a command that ran the store's rules returns, after doing its
+// work with the rest, when some of them do not load: what it did is incomplete, and a script must
+// see it. Nil when every store rule loaded.
+func InvalidRulesError(skipped []threatrules.SkippedRule) error {
+	invalid := invalidRules(skipped)
+	if len(invalid) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%d rule file(s) in the store do not load and were left out (fix or remove them with `beacon rules add --force` or `beacon rules remove`)", len(invalid))
 }
 
 // Remove deletes a rule, by id, or a definitions file, by the name the store keeps it under,

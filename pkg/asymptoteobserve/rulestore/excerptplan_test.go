@@ -174,6 +174,88 @@ func TestAChangeWhosePlanCannotBeWrittenIsNotMade(t *testing.T) {
 	}
 }
 
+// A store with two rules that no longer load is mended one rule at a time: each is set aside by
+// every load of the store, with its error, and left out of the plan, so removing one, or
+// installing a fixed copy over it, is not refused for the other.
+func TestAStoreWithBrokenRulesIsMendedOneAtATime(t *testing.T) {
+	store := filepath.Join(t.TempDir(), "rules")
+	if _, err := EnsureStore(store); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"zebra", "okapi", "lemur"} {
+		src := filepath.Join(t.TempDir(), id+".rule.yaml")
+		if err := os.WriteFile(src, []byte(strings.ReplaceAll(contentRule, "%ID%", id)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := InstallFiles(store, src, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Two of them stop loading, as after a hand edit.
+	for _, id := range []string{"zebra", "okapi"} {
+		if err := os.WriteFile(filepath.Join(store, id+".rule.yaml"), []byte("id: "+id+"\nversion: 1\nmatch: 'e.no_such_field == 1'\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	loaded, skipped, err := LoadActiveSkipping(store, "")
+	if err != nil {
+		t.Fatalf("the store does not load around its broken rules: %v", err)
+	}
+	var setAside []string
+	for _, s := range skipped {
+		if s.Invalid == nil || !strings.Contains(s.String(), s.Path) {
+			t.Fatalf("set aside %+v, want the file and why", s)
+		}
+		setAside = append(setAside, filepath.Base(s.Path))
+	}
+	if !slices.Equal(setAside, []string{"okapi.rule.yaml", "zebra.rule.yaml"}) || !slices.ContainsFunc(loaded, func(r LoadedRule) bool { return r.Rule.ID == "lemur" }) {
+		t.Fatalf("set aside %v, loaded %d rules; want the two broken ones out and lemur in", setAside, len(loaded))
+	}
+	if _, err := LoadActive(store, ""); err == nil || !strings.Contains(err.Error(), "okapi.rule.yaml") {
+		t.Fatalf("LoadActive = %v, want the first broken rule", err)
+	}
+
+	if _, err := Remove(store, "okapi"); err != nil {
+		t.Fatalf("removing one broken rule was refused for the other: %v", err)
+	}
+	// The plan written is of what the store runs: zebra, still broken, is left out of it.
+	if got := planRules(t, store); slices.Contains(got, "zebra") || slices.Contains(got, "okapi") || !slices.Contains(got, "lemur") {
+		t.Fatalf("the plan has %v; want what the store runs", got)
+	}
+	fixed := filepath.Join(t.TempDir(), "zebra.rule.yaml")
+	if err := os.WriteFile(fixed, []byte(strings.ReplaceAll(contentRule, "%ID%", "zebra")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InstallFiles(store, fixed, true); err != nil {
+		t.Fatalf("installing a fixed copy over the broken rule: %v", err)
+	}
+	if _, err := LoadActive(store, ""); err != nil {
+		t.Fatalf("the mended store: %v", err)
+	}
+	if got := planRules(t, store); !slices.Contains(got, "zebra") || !slices.Contains(got, "lemur") || slices.Contains(got, "okapi") {
+		t.Fatalf("the mended store's plan has %v", got)
+	}
+
+	// Definitions that do not load stop every load of the store, and so its plan. A change that
+	// did not cause that is still made: removing a rule, then the broken definitions, which mends
+	// the store and writes its plan again.
+	if err := os.WriteFile(filepath.Join(store, "broken.catalog.yaml"), []byte("catalog: broken\nstores: [[[\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := LoadActiveSkipping(store, ""); err == nil {
+		t.Fatal("the store loads around definitions that do not load")
+	}
+	if _, err := Remove(store, "lemur"); err != nil {
+		t.Fatalf("removing a rule from a store whose definitions were already broken: %v", err)
+	}
+	if _, err := Remove(store, "broken.catalog.yaml"); err != nil {
+		t.Fatalf("removing the broken definitions: %v", err)
+	}
+	if got := planRules(t, store); slices.Contains(got, "lemur") || !slices.Contains(got, "zebra") {
+		t.Fatalf("the plan after the definitions were removed has %v", got)
+	}
+}
+
 // A writer refuses a plan another account could have written.
 func TestAPlanOthersCanWriteIsRefused(t *testing.T) {
 	if runtime.GOOS == "windows" {

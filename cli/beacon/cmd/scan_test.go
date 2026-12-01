@@ -201,6 +201,51 @@ func TestScanWarnsOnceAboutAnotherExcerptPlan(t *testing.T) {
 	}
 }
 
+// A store rule that no longer loads does not stop the store's other rules: the scan reports what
+// they found, names the broken file on stderr, and exits non-zero, since what it ran is not the
+// whole store. A directory given with --rules stays strict.
+func TestScanOfAStoreWithABrokenRuleRunsTheRest(t *testing.T) {
+	testenv.SetHome(t, t.TempDir())
+	scanFixture(t, []string{evSecretRead})
+	store := detect.StoreDir(true)
+	if err := os.MkdirAll(store, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(store, "secret.rule.yaml"), []byte(scanTestRule), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	broken := filepath.Join(store, "broken.rule.yaml")
+	if err := os.WriteFile(broken, []byte("id: broken\nversion: 1\nmatch: 'e.no_such_field == 1'\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rulesDir := scanOpts.rulesDir
+	scanOpts.rulesDir = ""
+	stdout, stderr := &strings.Builder{}, &strings.Builder{}
+	cmd, _ := newCmd()
+	cmd.SetOut(stdout)
+	cmd.SetErr(stderr)
+	err := runScan(cmd, nil)
+	if err == nil || !strings.Contains(err.Error(), "scan incomplete") || !strings.Contains(err.Error(), "1 rule file(s) in the store do not load") {
+		t.Fatalf("scan = %v, want a non-zero exit for the broken rule", err)
+	}
+	if !strings.Contains(stdout.String(), "scan-test-secret-read") {
+		t.Fatalf("the store's other rule found nothing:\n%s", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "warning: skipped "+broken) {
+		t.Fatalf("stderr does not name the broken rule: %q", stderr.String())
+	}
+
+	// The same broken file in a directory given with --rules fails the scan before it runs.
+	if err := os.WriteFile(filepath.Join(rulesDir, "broken.rule.yaml"), []byte("id: broken\nversion: 1\nmatch: 'e.no_such_field == 1'\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	scanOpts.rulesDir = rulesDir
+	cmd, out := newCmd()
+	if err := runScan(cmd, nil); err == nil || strings.Contains(out.String(), "scan-test-secret-read") {
+		t.Fatalf("--rules with a broken rule = %v, output %q; want the load to fail", err, out.String())
+	}
+}
+
 // runawayRule is a rule whose match passes the engine's cost limit on every file.read event:
 // ten million comprehension steps.
 func runawayRule(id string) string {

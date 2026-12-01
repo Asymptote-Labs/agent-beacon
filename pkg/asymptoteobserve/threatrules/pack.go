@@ -203,7 +203,21 @@ func LoadPackDir(root string) (*Pack, error) {
 	if err != nil {
 		return nil, err
 	}
-	return loadPack(files, root)
+	return loadPack(files, root, false)
+}
+
+// LoadStoreDir is LoadPackDir for a rule store, which holds rules that were each checked when
+// they were installed and can stop loading later (a hand edit, an engine that changed): a rule
+// that does not load, or declares the id of a rule loaded before it, is set aside in Skipped with
+// its error (SkippedRule.Invalid) rather than failing the load, so it does not stop every other
+// rule. Definitions that do not load still fail it: no rule of the store can be read without them.
+// Every reader of a store loads it this way, so they all run, and plan for, the same rules.
+func LoadStoreDir(root string) (*Pack, error) {
+	files, err := ReadPackFS(os.DirFS(root))
+	if err != nil {
+		return nil, err
+	}
+	return loadPack(files, root, true)
 }
 
 // LoadPackFS loads the pack in fsys, naming files by their paths within it.
@@ -212,14 +226,15 @@ func LoadPackFS(fsys fs.FS) (*Pack, error) {
 	if err != nil {
 		return nil, err
 	}
-	return loadPack(files, "")
+	return loadPack(files, "", false)
 }
 
 // loadPack loads a pack's files: its definitions first, then each rule, decoded and validated
 // against them, once. A file that needs a newer spec than this engine supports is set aside, and
 // so is a rule that calls a predicate of definitions set aside; any other failure fails the load,
-// naming the file, and so does a rule id declared twice. Files are named under root.
-func loadPack(files []PackFile, root string) (*Pack, error) {
+// naming the file, and so does a rule id declared twice, unless setAside sets those rules aside
+// too (LoadStoreDir). Files are named under root.
+func loadPack(files []PackFile, root string, setAside bool) (*Pack, error) {
 	at := func(path string) string {
 		if root == "" {
 			return path
@@ -255,10 +270,19 @@ func loadPack(files []PackFile, root string) (*Pack, error) {
 			continue
 		}
 		if err != nil {
+			if setAside {
+				pack.Skipped = append(pack.Skipped, SkippedRule{Path: path, Invalid: err})
+				continue
+			}
 			return nil, err
 		}
 		if prev, dup := seen[rule.ID]; dup {
-			return nil, fmt.Errorf("duplicate rule id %q in %s and %s", rule.ID, prev, path)
+			err := fmt.Errorf("duplicate rule id %q in %s and %s", rule.ID, prev, path)
+			if setAside {
+				pack.Skipped = append(pack.Skipped, SkippedRule{Path: path, Invalid: err})
+				continue
+			}
+			return nil, err
 		}
 		seen[rule.ID] = path
 		pack.Rules = append(pack.Rules, rule)
