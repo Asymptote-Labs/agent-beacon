@@ -111,7 +111,11 @@ result repeats its call's action, which is where Beacon's rules read content fro
 agent. The result never carries the target the call carried (the path, or the MCP server and
 tool): a rule on the target fires once, on the call, and a call and its result never share an
 `event.id`, whichever replica saw the call. The call's arguments are on the result's
-`gen_ai.tool.call.arguments`, so a reader can still see what it answers.
+`gen_ai.tool.call.arguments`, so a reader can still see what it answers. Rules read `file.path`,
+`tool.path` and `command.command` as one value, so a call whose arguments name several targets
+(paths under two of the keys a read tool takes, commands under both `command` and `cmd`) is
+recorded as one event per target, each with the call's `gen_ai.tool.call.id` and an `event.id`
+of its own; a `tool.completed` or `tool.failed` result keeps the target its tool acts on.
 
 System text and tool definitions are resent on every call and recorded once per session, and so is
 a request's new tail (its user text and tool results) in a session the client or the gateway

@@ -13,7 +13,8 @@
 //	the model's text             → agent.message        gen_ai.output.messages, gen_ai.response
 //	the reply's token counts     → token.usage          gen_ai.usage, gen_ai.response
 //	the model's tool call        → command.executed (shell), file.read (read), mcp.tool_invoked
-//	                               (MCP), tool.invoked (fetch, anything else)
+//	                               (MCP), tool.invoked (fetch, anything else); one for each
+//	                               target its arguments name (harness.Bind)
 //	the tool's result            → file.read (read), mcp.tool_invoked (MCP), tool.completed
 //	                               (shell, fetch, anything else), tool.failed (an error result)
 //
@@ -232,7 +233,7 @@ func (b *builder) request() {
 	}
 	for i := range r.Tools {
 		tool := &r.Tools[i]
-		bound := harness.Bind(tool.Name, "")
+		bound, _ := harness.Bind(tool.Name, "") // a definition has no arguments, so no targets
 		if bound.Kind != harness.MCP {
 			continue
 		}
@@ -463,10 +464,13 @@ func schemaDescriptions(out []string, v any) []string {
 // path, and no MCP server, tool or tool name, which are what Beacon's call identity and duplicate
 // suppression key on (dedupeTarget). Its call's arguments go on the written record instead. Every
 // other result completes its call as tool.completed (tool.failed for an error), a different
-// action from any call's, keeping the call's target so the result says what it answers.
+// action from any call's, keeping the call's target so the result says what it answers: the one
+// its tool acts on. A call that names others records each in an event of its own, which the
+// result answers by its call id; one result per target would be one output recorded several
+// times under one tool.completed identity.
 func (b *builder) result(r *llm.ToolResult, record bool) {
 	tc, found := b.t.ToolCall(r.CallID)
-	call := harness.Bind(tc.Name, tc.Arguments)
+	call, _ := harness.Bind(tc.Name, tc.Arguments)
 	text := llm.JoinText(r.Parts)
 	var e obs.Event
 	targetless := false
@@ -522,25 +526,35 @@ func (b *builder) response() {
 		b.add(e, true)
 	}
 	for _, tc := range llm.ToolCalls(resp.Parts) {
-		call := harness.Bind(tc.Name, tc.Arguments)
-		var e obs.Event
-		switch call.Kind {
-		case harness.Shell:
-			e = b.event("command.executed", "command", obs.FidelityInferred)
-			e.Command = &obs.CommandInfo{Command: call.Command}
-		case harness.Read:
-			e = b.event("file.read", "file", obs.FidelityInferred)
-			e.File = &obs.FileInfo{Path: call.Path, Operation: "read"}
-		case harness.MCP:
-			e = b.event("mcp.tool_invoked", "mcp", obs.FidelityInferred)
-			e.MCP = mcpTarget(call)
-		default:
-			e = b.event("tool.invoked", "tool", obs.FidelityObserved)
+		// A call whose arguments name several targets is an event for each, each judged alone
+		// (harness.Bind). They share the call's id; their targets keep their identities apart.
+		call, others := harness.Bind(tc.Name, tc.Arguments)
+		b.toolCall(tc, call)
+		for _, other := range others {
+			b.toolCall(tc, other)
 		}
-		e.Tool = target(call)
-		e.GenAI.Tool = &obs.GenAIToolInfo{Name: call.Name, Call: &obs.GenAIToolCallInfo{ID: tc.ID}}
-		b.addCompleted(e, true, arguments(tc.Arguments), len(tc.Arguments))
 	}
+}
+
+// toolCall records a tool call the model made, bound to one of its targets.
+func (b *builder) toolCall(tc llm.ToolCall, call harness.Call) {
+	var e obs.Event
+	switch call.Kind {
+	case harness.Shell:
+		e = b.event("command.executed", "command", obs.FidelityInferred)
+		e.Command = &obs.CommandInfo{Command: call.Command}
+	case harness.Read:
+		e = b.event("file.read", "file", obs.FidelityInferred)
+		e.File = &obs.FileInfo{Path: call.Path, Operation: "read"}
+	case harness.MCP:
+		e = b.event("mcp.tool_invoked", "mcp", obs.FidelityInferred)
+		e.MCP = mcpTarget(call)
+	default:
+		e = b.event("tool.invoked", "tool", obs.FidelityObserved)
+	}
+	e.Tool = target(call)
+	e.GenAI.Tool = &obs.GenAIToolInfo{Name: call.Name, Call: &obs.GenAIToolCallInfo{ID: tc.ID}}
+	b.addCompleted(e, true, arguments(tc.Arguments), len(tc.Arguments))
 }
 
 // usage is the reply's token counts as gen_ai.usage counts them: input, cache reads and cache
