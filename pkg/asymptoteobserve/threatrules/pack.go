@@ -185,14 +185,17 @@ func ReadPackFS(fsys fs.FS) ([]PackFile, error) {
 	return files, nil
 }
 
-// Pack is a loaded rule pack: its rules, validated against its definitions, and what was set
-// aside for needing a newer spec than this engine supports (rules, definitions, and the rules
-// that call a predicate of definitions set aside).
+// Pack is a loaded rule pack: its rules, validated against its definitions, what was set aside
+// for needing a newer spec than this engine supports (rules, definitions, and the rules that call
+// a predicate of definitions set aside), and, for a store, the rules set aside because they do not
+// load.
 type Pack struct {
 	Rules []*Rule
 	// Library is the pack's definitions; nil for a pack that has none.
 	Library *Library
 	Skipped []SkippedRule
+	// Invalid is set only by LoadStoreDir.
+	Invalid []InvalidRule
 }
 
 // LoadPackDir loads the pack under root. A file it names, one set aside or one that fails, is
@@ -208,10 +211,10 @@ func LoadPackDir(root string) (*Pack, error) {
 
 // LoadStoreDir is LoadPackDir for a rule store, which holds rules that were each checked when
 // they were installed and can stop loading later (a hand edit, an engine that changed): a rule
-// that does not load, or declares the id of a rule loaded before it, is set aside in Skipped with
-// its error (SkippedRule.Invalid) rather than failing the load, so it does not stop every other
-// rule. Definitions that do not load still fail it: no rule of the store can be read without them.
-// Every reader of a store loads it this way, so they all run, and plan for, the same rules.
+// that does not load, or declares the id of a rule loaded before it, is set aside in Invalid with
+// its error rather than failing the load, so it does not stop every other rule. Definitions that
+// do not load still fail it: no rule of the store can be read without them. Every reader of a
+// store loads it this way, so they all run, and plan for, the same rules.
 func LoadStoreDir(root string) (*Pack, error) {
 	files, err := ReadPackFS(os.DirFS(root))
 	if err != nil {
@@ -271,7 +274,7 @@ func loadPack(files []PackFile, root string, setAside bool) (*Pack, error) {
 		}
 		if err != nil {
 			if setAside {
-				pack.Skipped = append(pack.Skipped, SkippedRule{Path: path, Invalid: err})
+				pack.Invalid = append(pack.Invalid, InvalidRule{Path: path, Err: err})
 				continue
 			}
 			return nil, err
@@ -279,7 +282,7 @@ func loadPack(files []PackFile, root string, setAside bool) (*Pack, error) {
 		if prev, dup := seen[rule.ID]; dup {
 			err := fmt.Errorf("duplicate rule id %q in %s and %s", rule.ID, prev, path)
 			if setAside {
-				pack.Skipped = append(pack.Skipped, SkippedRule{Path: path, Invalid: err})
+				pack.Invalid = append(pack.Invalid, InvalidRule{Path: path, Err: err})
 				continue
 			}
 			return nil, err

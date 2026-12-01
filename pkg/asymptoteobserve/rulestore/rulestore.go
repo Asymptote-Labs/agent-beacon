@@ -102,7 +102,7 @@ func WriteExcerptPlan(storeDir string) error {
 // excerptPlanOf makes the excerpt plan of the store's active rules, or says why it cannot: the
 // store does not load as a whole (its definitions do not), or no plan can be made of its rules.
 func excerptPlanOf(storeDir string) (*textscan.Plan, error) {
-	loaded, _, err := LoadActiveSkipping(storeDir, "")
+	loaded, _, _, err := LoadActiveSkipping(storeDir, "")
 	if err != nil {
 		return nil, fmt.Errorf("make the excerpt plan of %s: %w", storeDir, err)
 	}
@@ -220,14 +220,14 @@ func Baseline() ([]*threatrules.Rule, error) {
 // rule that needs a newer spec than this engine supports, or a store rule that no longer loads,
 // fails the load; LoadActiveSkipping is the variant that sets them aside instead.
 func LoadActive(storeDir, rulesDir string) ([]LoadedRule, error) {
-	loaded, skipped, err := LoadActiveSkipping(storeDir, rulesDir)
+	loaded, skipped, invalid, err := LoadActiveSkipping(storeDir, rulesDir)
 	if err != nil {
 		return nil, err
 	}
+	if len(invalid) > 0 {
+		return nil, invalid[0].Err
+	}
 	if len(skipped) > 0 {
-		if skipped[0].Invalid != nil {
-			return nil, skipped[0].Invalid
-		}
 		return nil, fmt.Errorf("%s: %w", skipped[0].Path, skipped[0].Err)
 	}
 	return loaded, nil
@@ -235,27 +235,27 @@ func LoadActive(storeDir, rulesDir string) ([]LoadedRule, error) {
 
 // LoadActiveSkipping is LoadActive, except that store or override files declaring a spec
 // newer than threatrules.SupportedSpec are left out and returned in skipped, with the
-// rules that call their predicates, so the rest of the corpus still runs; and so is a store rule
-// that does not load (threatrules.LoadStoreDir), with its error. Callers surface skipped as
-// warnings, and fail what they run for a rule that does not load (Invalid). A directory given as
-// rulesDir is not a store: a rule there that does not load fails the load. The embedded baseline
-// is never skipped: it ships with the engine that evaluates it.
-func LoadActiveSkipping(storeDir, rulesDir string) ([]LoadedRule, []threatrules.SkippedRule, error) {
+// rules that call their predicates, so the rest of the corpus still runs; and a store rule that
+// does not load (threatrules.LoadStoreDir) is left out and returned in invalid, with its error.
+// Callers surface both as warnings, each for what it is, and fail what they run for an invalid
+// rule. A directory given as rulesDir is not a store: a rule there that does not load fails the
+// load. The embedded baseline is never skipped: it ships with the engine that evaluates it.
+func LoadActiveSkipping(storeDir, rulesDir string) (loaded []LoadedRule, skipped []threatrules.SkippedRule, invalid []threatrules.InvalidRule, err error) {
 	if rulesDir != "" {
 		pack, err := threatrules.LoadPackDir(rulesDir)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
-		return tag(pack.Rules, SourceStore), pack.Skipped, nil
+		return tag(pack.Rules, SourceStore), pack.Skipped, nil, nil
 	}
 
 	base, err := Baseline()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	stored, err := loadStore(storeDir)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	active := tag(stored.Rules, SourceStore)
 	defined := make(map[string]bool, len(stored.Rules))
@@ -267,7 +267,7 @@ func LoadActiveSkipping(storeDir, rulesDir string) ([]LoadedRule, []threatrules.
 			active = append(active, LoadedRule{Rule: r, Source: SourceBaseline})
 		}
 	}
-	return active, stored.Skipped, nil
+	return active, stored.Skipped, stored.Invalid, nil
 }
 
 // loadStore loads the store as a pack (threatrules.LoadStoreDir); an absent store is an empty

@@ -468,7 +468,7 @@ func TestDefinitionsANewerSpecCallsAreNotRemoved(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if _, skipped, err := LoadActiveSkipping(store, ""); err != nil || len(skipped) == 0 {
+			if _, skipped, _, err := LoadActiveSkipping(store, ""); err != nil || len(skipped) == 0 {
 				t.Fatalf("LoadActiveSkipping = %d set aside, %v; want the newer file set aside", len(skipped), err)
 			}
 			if _, err := Remove(store, tc.remove); err == nil || !strings.Contains(err.Error(), tc.want) {

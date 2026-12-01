@@ -58,7 +58,7 @@ replaces. Then lists the definitions files the store holds (*.catalog.yaml and
 'beacon rules remove' takes, with what it declares and the predicates it provides.`,
 	SilenceUsage: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		loaded, skipped, err := detect.LoadActiveSkipping(rulesUserMode(), "")
+		loaded, skipped, invalid, err := detect.LoadActiveSkipping(rulesUserMode(), "")
 		if err != nil {
 			return err
 		}
@@ -66,7 +66,7 @@ replaces. Then lists the definitions files the store holds (*.catalog.yaml and
 		if err != nil {
 			return err
 		}
-		detect.WarnSkipped(cmd.ErrOrStderr(), skipped)
+		detect.WarnSkipped(cmd.ErrOrStderr(), skipped, invalid)
 		out := cmd.OutOrStdout()
 		if len(loaded) == 0 {
 			fmt.Fprintln(out, "No rules.")
@@ -98,7 +98,7 @@ replaces. Then lists the definitions files the store holds (*.catalog.yaml and
 			fmt.Fprintf(out, "; %d definitions file(s) in the store", len(definitions))
 		}
 		fmt.Fprintf(out, ". Store: %s\n", detect.StoreDir(rulesUserMode()))
-		return detect.InvalidRulesError(skipped)
+		return detect.InvalidRulesError(invalid)
 	},
 }
 
@@ -116,7 +116,7 @@ pack's directory rather than one of its rule files, unless the store already has
 		if err != nil {
 			return err
 		}
-		detect.WarnSkipped(cmd.ErrOrStderr(), skipped)
+		detect.WarnSkipped(cmd.ErrOrStderr(), skipped, nil)
 		printInstalled(cmd.OutOrStdout(), installed)
 		return nil
 	},
@@ -343,7 +343,7 @@ func runRulesPull(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	detect.WarnSkipped(cmd.ErrOrStderr(), skipped)
+	detect.WarnSkipped(cmd.ErrOrStderr(), skipped, nil)
 	printInstalled(out, installed)
 	return nil
 }

@@ -197,13 +197,16 @@ func TestAStoreWithBrokenRulesIsMendedOneAtATime(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	loaded, skipped, err := LoadActiveSkipping(store, "")
+	loaded, skipped, invalid, err := LoadActiveSkipping(store, "")
 	if err != nil {
 		t.Fatalf("the store does not load around its broken rules: %v", err)
 	}
+	if len(skipped) != 0 {
+		t.Fatalf("broken rules were taken for ones that need a newer Beacon: %v", skipped)
+	}
 	var setAside []string
-	for _, s := range skipped {
-		if s.Invalid == nil || !strings.Contains(s.String(), s.Path) {
+	for _, s := range invalid {
+		if !strings.Contains(s.String(), s.Path) {
 			t.Fatalf("set aside %+v, want the file and why", s)
 		}
 		setAside = append(setAside, filepath.Base(s.Path))
@@ -242,7 +245,7 @@ func TestAStoreWithBrokenRulesIsMendedOneAtATime(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(store, "broken.catalog.yaml"), []byte("catalog: broken\nstores: [[[\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := LoadActiveSkipping(store, ""); err == nil {
+	if _, _, _, err := LoadActiveSkipping(store, ""); err == nil {
 		t.Fatal("the store loads around definitions that do not load")
 	}
 	if _, err := Remove(store, "lemur"); err != nil {

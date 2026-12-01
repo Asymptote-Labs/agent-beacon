@@ -801,9 +801,9 @@ func TestRulesPullInstallsAPacksDefinitions(t *testing.T) {
 			t.Errorf("want %q in:\n%s", want, buf.String())
 		}
 	}
-	loaded, skipped, err := detect.LoadActiveSkipping(true, "")
-	if err != nil || len(skipped) != 0 {
-		t.Fatalf("load the store: %v, skipped %v", err, skipped)
+	loaded, skipped, invalid, err := detect.LoadActiveSkipping(true, "")
+	if err != nil || len(skipped) != 0 || len(invalid) != 0 {
+		t.Fatalf("load the store: %v, skipped %v, invalid %v", err, skipped, invalid)
 	}
 	found := false
 	for _, lr := range loaded {

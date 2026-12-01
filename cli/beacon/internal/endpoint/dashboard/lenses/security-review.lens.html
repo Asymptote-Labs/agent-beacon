@@ -127,11 +127,12 @@
       (byGroup[g] = byGroup[g] || []).push(f);
     });
 
-    // A rule that failed on some event, or was skipped, has no verdict there: with either, an empty
-    // result is "no findings", not "no rule matched", and the scan says what it did not judge.
+    // A rule that failed on some event, or was set aside, has no verdict there: with either, an
+    // empty result is "no findings", not "no rule matched", and the scan says what it did not judge.
     var failed = Array.isArray(scan.failed) ? scan.failed : [];
     var skipped = Array.isArray(scan.skipped) ? scan.skipped : [];
-    var none = failed.length || skipped.length ? "No findings" : "No rule matched";
+    var invalid = Array.isArray(scan.invalid) ? scan.invalid : [];
+    var none = failed.length || skipped.length || invalid.length ? "No findings" : "No rule matched";
     root.appendChild(el("p", (items.length ? number.format(items.length) + (items.length === 1 ? " finding" : " findings") : none) +
       " across " + number.format(scan.rules_evaluated || 0) + " rules evaluated."));
     if (failed.length) {
@@ -141,6 +142,11 @@
     if (skipped.length) {
       root.appendChild(el("p", number.format(skipped.length) + (skipped.length === 1 ? " rule was" : " rules were") +
         " skipped because " + (skipped.length === 1 ? "it needs" : "they need") + " a newer Beacon.", "incomplete"));
+    }
+    if (invalid.length) {
+      root.appendChild(el("p", "The scan is incomplete: " + number.format(invalid.length) + (invalid.length === 1 ? " rule file" : " rule files") +
+        " in the rules store " + (invalid.length === 1 ? "does" : "do") + " not load and " + (invalid.length === 1 ? "was" : "were") +
+        " left out: " + invalid.join("; "), "incomplete"));
     }
     if (GROUPS.every(function (g) { return byGroup[g.id]; })) {
       root.appendChild(el("p", "This trace combines untrusted input, sensitive access and a consequential action. Review it first: that combination is how an injected instruction turns into stolen data.", "alert"));

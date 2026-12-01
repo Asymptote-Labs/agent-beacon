@@ -46,11 +46,11 @@ Nothing leaves the machine. The output holds file paths from your log.`,
 	SilenceUsage: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		userMode := rulesUserMode()
-		loaded, skipped, err := detect.LoadActiveSkipping(userMode, strings.TrimSpace(rulesCandidatesOpts.rulesDir))
+		loaded, skipped, invalid, err := detect.LoadActiveSkipping(userMode, strings.TrimSpace(rulesCandidatesOpts.rulesDir))
 		if err != nil {
 			return fmt.Errorf("load rules: %w", err)
 		}
-		detect.WarnSkipped(cmd.ErrOrStderr(), skipped)
+		detect.WarnSkipped(cmd.ErrOrStderr(), skipped, invalid)
 		var catalogs []*concepts.Catalog
 		report := candidatesReport{}
 		for _, lr := range loaded {

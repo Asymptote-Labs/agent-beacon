@@ -231,7 +231,7 @@ func TestScanOfAStoreWithABrokenRuleRunsTheRest(t *testing.T) {
 	if !strings.Contains(stdout.String(), "scan-test-secret-read") {
 		t.Fatalf("the store's other rule found nothing:\n%s", stdout.String())
 	}
-	if !strings.Contains(stderr.String(), "warning: skipped "+broken) {
+	if !strings.Contains(stderr.String(), "warning: left out a rule that does not load: "+broken) || strings.Contains(stderr.String(), "newer Beacon") {
 		t.Fatalf("stderr does not name the broken rule: %q", stderr.String())
 	}
 

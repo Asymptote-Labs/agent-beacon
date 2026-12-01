@@ -148,22 +148,17 @@ func checkCollectorHealth(cfg endpointconfig.Config) Check {
 type rulesStore struct {
 	dir      string
 	rules    int
-	setAside []threatrules.SkippedRule
+	setAside []threatrules.InvalidRule
 	err      error
 }
 
 func loadRulesStore(userMode bool) rulesStore {
 	store := rulesStore{dir: detect.StoreDir(userMode)}
-	loaded, skipped, err := detect.LoadActiveSkipping(userMode, "")
-	store.err = err
+	loaded, _, invalid, err := detect.LoadActiveSkipping(userMode, "")
+	store.err, store.setAside = err, invalid
 	for _, lr := range loaded {
 		if lr.Source == detect.SourceStore {
 			store.rules++
-		}
-	}
-	for _, s := range skipped {
-		if s.Invalid != nil {
-			store.setAside = append(store.setAside, s)
 		}
 	}
 	return store

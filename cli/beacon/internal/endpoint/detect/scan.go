@@ -9,13 +9,15 @@ import (
 )
 
 // ScanReport is one scan of a log with the active rules: what they found, and what they did not
-// judge. A scan is complete only when Skipped and Failed are both empty; every surface that shows
-// findings shows those two as well, or it would call an unjudged event clean.
+// judge. A scan is complete only when Skipped, Invalid and Failed are all empty; every surface
+// that shows findings shows those as well, or it would call an unjudged event clean.
 type ScanReport struct {
 	// Rules are the compiled active rules, in load order.
 	Rules []*threatrules.CompiledRule
 	// Skipped are the rules set aside because they need a newer spec than this binary supports.
 	Skipped []threatrules.SkippedRule
+	// Invalid are the store rules set aside because they do not load.
+	Invalid []threatrules.InvalidRule
 	// Scanned is how many events the rules ran over.
 	Scanned int
 	// Findings are highest severity first, then by rule id.
@@ -44,12 +46,12 @@ type ScanReport struct {
 //
 // read's slice is reordered in place.
 func Scan(userMode bool, rulesDir string, read func() ([]asymptoteobserve.Event, error)) (ScanReport, error) {
-	loaded, skipped, err := LoadActiveSkipping(userMode, strings.TrimSpace(rulesDir))
+	loaded, skipped, invalid, err := LoadActiveSkipping(userMode, strings.TrimSpace(rulesDir))
 	if err != nil {
 		return ScanReport{}, fmt.Errorf("load rules: %w", err)
 	}
 	if len(loaded) == 0 {
-		return ScanReport{}, &NoRulesError{Skipped: skipped}
+		return ScanReport{}, &NoRulesError{Skipped: skipped, Invalid: invalid}
 	}
 	rules := make([]*threatrules.CompiledRule, 0, len(loaded))
 	for _, lr := range loaded {
@@ -73,6 +75,7 @@ func Scan(userMode bool, rulesDir string, read func() ([]asymptoteobserve.Event,
 	report := ScanReport{
 		Rules:    rules,
 		Skipped:  skipped,
+		Invalid:  invalid,
 		Scanned:  len(events),
 		Findings: result.Findings,
 		Failed:   threatrules.FailuresByRule(result.Failures),

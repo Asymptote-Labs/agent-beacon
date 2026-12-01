@@ -125,6 +125,32 @@ func TestFindingsSomeRulesSkippedRunsTheRest(t *testing.T) {
 	}
 }
 
+// A store rule that does not load is named as one, never as a rule that needs a newer Beacon: an
+// upgrade would not bring it back, a fix or a removal would.
+func TestFindingsNameAStoreRuleThatDoesNotLoadForWhatItIs(t *testing.T) {
+	rec := findingsFixture(t, map[string]string{
+		"current-rule": storeRule("current-rule", ""),
+		"future-rule":  storeRule("future-rule", testenv.FutureSpec()),
+		"broken-rule":  "id: broken-rule\nversion: 1\nmatch: 'e.no_such_field == 1'\n",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body %s", rec.Code, rec.Body.String())
+	}
+	var resp FindingsResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Count != 1 || resp.Findings[0].RuleID != "current-rule" {
+		t.Fatalf("want the current rule's finding, got %+v", resp.Findings)
+	}
+	if len(resp.Skipped) != 1 || !strings.Contains(resp.Skipped[0], "future-rule.rule.yaml") {
+		t.Fatalf("skipped = %v, want only the rule that needs a newer Beacon", resp.Skipped)
+	}
+	if len(resp.Invalid) != 1 || !strings.Contains(resp.Invalid[0], "broken-rule.rule.yaml") {
+		t.Fatalf("invalid = %v, want the rule that does not load", resp.Invalid)
+	}
+}
+
 func TestFindingsNothingSkippedOmitsSkipList(t *testing.T) {
 	rec := findingsFixture(t, map[string]string{"current-rule": storeRule("current-rule", "")})
 	if rec.Code != http.StatusOK {

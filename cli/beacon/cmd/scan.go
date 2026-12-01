@@ -71,7 +71,7 @@ func runScan(cmd *cobra.Command, args []string) error {
 		// A *detect.NoRulesError names any skipped rules itself, so they are not also warned about.
 		return err
 	}
-	detect.WarnSkipped(cmd.ErrOrStderr(), report.Skipped)
+	detect.WarnSkipped(cmd.ErrOrStderr(), report.Skipped, report.Invalid)
 	warnOtherExcerptPlans(cmd, report)
 	findings := report.Findings
 	// The --fail-on gate is a CI signal that must reflect every detection in the
@@ -108,7 +108,7 @@ func runScan(cmd *cobra.Command, args []string) error {
 	}
 	// The store's rules that do not load were set aside and named above (WarnSkipped); the rest
 	// ran, and the scan says it is incomplete.
-	if err := detect.InvalidRulesError(report.Skipped); err != nil {
+	if err := detect.InvalidRulesError(report.Invalid); err != nil {
 		errs = append(errs, fmt.Errorf("scan incomplete: %w", err))
 	}
 	if failRank >= 0 && failCount > 0 {

@@ -380,7 +380,7 @@ func TestLoadActiveSkippingRunsTheRestOfTheStore(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(store, "future-rule.rule.yaml"), []byte(futureRule), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	loaded, skipped, err := LoadActiveSkipping(store, "")
+	loaded, skipped, invalid, err := LoadActiveSkipping(store, "")
 	if err != nil {
 		t.Fatalf("load: %v", err)
 	}
@@ -388,7 +388,7 @@ func TestLoadActiveSkippingRunsTheRestOfTheStore(t *testing.T) {
 	if len(fromStore) != 1 || fromStore[0].ID != "current-rule" {
 		t.Fatalf("want only current-rule from the store, got %d store rules", len(fromStore))
 	}
-	if len(skipped) != 1 || skipped[0].Err.RuleID != "future-rule" {
+	if len(skipped) != 1 || skipped[0].Err.RuleID != "future-rule" || len(invalid) != 0 {
 		t.Fatalf("want future-rule skipped, got %+v", skipped)
 	}
 	if _, err := LoadActive(store, ""); err == nil {

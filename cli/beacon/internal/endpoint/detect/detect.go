@@ -59,8 +59,9 @@ func LoadActive(userMode bool, rulesDir string) ([]LoadedRule, error) {
 }
 
 // LoadActiveSkipping is LoadActive, setting aside rules that need a newer spec than this
-// binary supports. See rulestore.LoadActiveSkipping.
-func LoadActiveSkipping(userMode bool, rulesDir string) ([]LoadedRule, []threatrules.SkippedRule, error) {
+// binary supports (skipped) and store rules that do not load (invalid). See
+// rulestore.LoadActiveSkipping.
+func LoadActiveSkipping(userMode bool, rulesDir string) ([]LoadedRule, []threatrules.SkippedRule, []threatrules.InvalidRule, error) {
 	return rulestore.LoadActiveSkipping(StoreDir(userMode), rulesDir)
 }
 
@@ -76,25 +77,32 @@ func InstallFilesSkipping(userMode bool, src string, force bool) ([]Installed, [
 	return rulestore.InstallFilesSkipping(StoreDir(userMode), src, force)
 }
 
-// NoRulesError reports that no rules are left to run. Skipped holds what was set aside: rules and
-// definitions needing a newer spec, with the rules that call them, and store rules that do not
-// load; when it is empty, the store is empty and the baseline is missing.
+// NoRulesError reports that no rules are left to run. Skipped holds the rules and definitions set
+// aside for needing a newer spec, with the rules that call them, and Invalid the store rules set
+// aside because they do not load; when both are empty, the store is empty and the baseline is
+// missing.
 type NoRulesError struct {
 	Skipped []threatrules.SkippedRule
+	Invalid []threatrules.InvalidRule
 }
 
 func (e *NoRulesError) Error() string {
-	if len(e.Skipped) == 0 {
+	var why []string
+	if len(e.Skipped) > 0 {
+		why = append(why, fmt.Sprintf("needs a newer Beacon (this one supports up to %s): %s",
+			threatrules.SupportedSpec, strings.Join(SkippedStrings(e.Skipped), "; ")))
+	}
+	if len(e.Invalid) > 0 {
+		why = append(why, "does not load: "+strings.Join(InvalidStrings(e.Invalid), "; "))
+	}
+	if len(why) == 0 {
 		return "no rules to run (store is empty and baseline missing)"
 	}
-	if len(invalidRules(e.Skipped)) == 0 {
-		return fmt.Sprintf("no rules to run: every rule needs a newer Beacon (this one supports up to %s): %s",
-			threatrules.SupportedSpec, strings.Join(SkippedStrings(e.Skipped), "; "))
-	}
-	return "no rules to run: every rule was set aside: " + strings.Join(SkippedStrings(e.Skipped), "; ")
+	return "no rules to run: every rule was set aside: " + strings.Join(why, "; ")
 }
 
-// SkippedStrings renders skipped rules as one line each, for JSON payloads.
+// SkippedStrings renders rules set aside for needing a newer Beacon as one line each, for JSON
+// payloads.
 func SkippedStrings(skipped []threatrules.SkippedRule) []string {
 	if len(skipped) == 0 {
 		return nil
@@ -106,31 +114,33 @@ func SkippedStrings(skipped []threatrules.SkippedRule) []string {
 	return out
 }
 
-// WarnSkipped writes one warning line per skipped rule. Commands send it to stderr so
-// JSON on stdout stays parseable.
-func WarnSkipped(w io.Writer, skipped []threatrules.SkippedRule) {
+// InvalidStrings renders store rules that do not load as one line each, for JSON payloads.
+func InvalidStrings(invalid []threatrules.InvalidRule) []string {
+	if len(invalid) == 0 {
+		return nil
+	}
+	out := make([]string, len(invalid))
+	for i, r := range invalid {
+		out[i] = r.String()
+	}
+	return out
+}
+
+// WarnSkipped writes one warning line per rule set aside, saying for each why: it needs a newer
+// Beacon, or it does not load. Commands send it to stderr so JSON on stdout stays parseable.
+func WarnSkipped(w io.Writer, skipped []threatrules.SkippedRule, invalid []threatrules.InvalidRule) {
 	for _, s := range skipped {
 		fmt.Fprintf(w, "warning: skipped %s\n", s)
 	}
-}
-
-// invalidRules are the store rules among skipped that were set aside because they do not load
-// (threatrules.SkippedRule.Invalid), rather than for needing a newer Beacon.
-func invalidRules(skipped []threatrules.SkippedRule) []threatrules.SkippedRule {
-	var out []threatrules.SkippedRule
-	for _, s := range skipped {
-		if s.Invalid != nil {
-			out = append(out, s)
-		}
+	for _, r := range invalid {
+		fmt.Fprintf(w, "warning: left out a rule that does not load: %s\n", r)
 	}
-	return out
 }
 
 // InvalidRulesError is the error a command that ran the store's rules returns, after doing its
 // work with the rest, when some of them do not load: what it did is incomplete, and a script must
 // see it. Nil when every store rule loaded.
-func InvalidRulesError(skipped []threatrules.SkippedRule) error {
-	invalid := invalidRules(skipped)
+func InvalidRulesError(invalid []threatrules.InvalidRule) error {
 	if len(invalid) == 0 {
 		return nil
 	}

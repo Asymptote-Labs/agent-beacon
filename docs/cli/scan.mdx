@@ -17,7 +17,7 @@ Use this command after endpoint telemetry is flowing when you want a local risk 
 
 Beacon runs the rules in the local rule store plus every built-in baseline rule the store does not replace by id; with no store installed, that is the baseline alone. You can also point a scan at an explicit rule directory with `--rules`, which runs only that directory.
 
-A rule in the store that no longer loads (edited by hand, or written for something this Beacon no longer reads) is left out: the scan prints a `warning: skipped` line on stderr naming the file and why, runs every other rule, prints their findings, and exits non-zero because it did not run the whole store. Fix the rule with `beacon rules add --force`, or remove it with `beacon rules remove`. A directory given with `--rules` is not a store: a rule there that does not load stops the scan before it reads the log.
+A rule in the store that no longer loads (edited by hand, or written for something this Beacon no longer reads) is left out: the scan prints a `warning: left out a rule that does not load` line on stderr naming the file and why, runs every other rule, prints their findings, and exits non-zero because it did not run the whole store. Fix the rule with `beacon rules add --force`, or remove it with `beacon rules remove`. A directory given with `--rules` is not a store: a rule there that does not load stops the scan before it reads the log.
 
 Rules are YAML documents with CEL expressions over the Beacon [Endpoint Event Schema](/telemetry-schema/event-schema). Rules can match one event or correlate multiple ordered events within one session window.
 
