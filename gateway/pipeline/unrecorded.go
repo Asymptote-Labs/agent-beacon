@@ -40,12 +40,11 @@ type UnrecordedReporter interface {
 
 // An unrecorded call's record is one small event, but a stream of junk calls that are cheap to
 // send (refused, or undecodable) would otherwise fill the output queues with them and push other
-// calls' records out. Each caller (callScope: its identity, else its address, else the one scope
-// of callers naming neither) has its records written at unrecordedRate a second, in bursts of
-// unrecordedBurst; past that its calls are counted (Stats.UnrecordedUnwritten) and not written:
-// the first of them were, which is what shows the stream. One allowance shared by every caller,
-// as it once was, let one caller's stream use it up, and every other caller's calls then went
-// through without a record either.
+// calls' records out. Each caller a call names (callScope: its identity, else its address) has
+// its records written at unrecordedRate a second, in bursts of unrecordedBurst; past that its
+// calls are counted (Stats.UnrecordedUnwritten) and not written: the first of them were, which is
+// what shows the stream. One allowance shared by every caller, as it once was, let one caller's
+// stream use it up, and every other caller's calls then went through without a record either.
 //
 // Callers still share the output queues, and one client can be many callers (addresses, or
 // identities it holds), so all callers together have theirs written at unrecordedCeilingRate a
@@ -53,11 +52,22 @@ type UnrecordedReporter interface {
 // it). The burst is a quarter of a route's queue: a sink stalled through a whole burst keeps
 // three quarters of its queue for other calls' records. The rate is ten callers at their full
 // allowance, about a megabyte of events a second.
+//
+// A call that names neither identity nor address may be any caller's: a LiteLLM or Portkey
+// callout refused, or too large, before its payload was read, as the peer is the gateway in front
+// and who the call is from is in the payload. Such calls have no allowance of one caller's to
+// share, which made every caller of a callout gateway one caller, whose stream silenced all the
+// others'. They are held to the ceiling alone, less unnamedReserve, which the ceiling keeps for
+// the callers that are told apart: a stream of calls nothing tells apart can take the rest of the
+// ceiling, and no more.
 const (
 	unrecordedRate         = 100
 	unrecordedBurst        = 1000
 	unrecordedCeilingRate  = 1000
 	unrecordedCeilingBurst = routeQueue / 4
+	// unnamedReserve is one caller's burst: named callers keep at least that much of the ceiling
+	// while calls naming no caller stream in, and what refills below it is theirs first.
+	unnamedReserve = unrecordedBurst
 )
 
 // The allowances are held in a table of unrecordedShards shards of at most unrecordedPerShard
@@ -133,8 +143,15 @@ func (s *unrecordedState) stats() map[string]uint64 {
 	return m
 }
 
-// caller is the caller callScope names, as a seeded hash: no digest or string is made for it, and
-// a caller cannot choose its key to share another's without knowing the seed.
+// unnamed reports whether c names neither an identity nor an address: nothing tells such callers
+// apart (callScope's noScope).
+func unnamed(c *gateway.Client) bool {
+	return c.Identity == (gateway.Identity{}) && c.Address == ""
+}
+
+// caller is the caller callScope names for a client that is not unnamed, as a seeded hash: no
+// digest or string is made for it, and a caller cannot choose its key to share another's without
+// knowing the seed.
 func (s *unrecordedState) caller(c *gateway.Client) uint64 {
 	var h maphash.Hash
 	h.SetSeed(s.seed)
@@ -144,11 +161,24 @@ func (s *unrecordedState) caller(c *gateway.Client) uint64 {
 			maphash.WriteComparable(&h, len(f))
 			h.WriteString(f)
 		}
-	} else if c.Address != "" {
+	} else {
 		h.WriteByte('a')
 		h.WriteString(c.Address)
 	}
 	return h.Sum64()
+}
+
+// admit takes a token for a record of c's at now, on the state's clock, and says which limit
+// stopped it if one did: the caller's allowance and the ceiling for a named caller, the ceiling
+// less unnamedReserve for a call naming none.
+func (s *unrecordedState) admit(c *gateway.Client, now time.Duration) int {
+	if !unnamed(c) {
+		return s.allow(s.caller(c), now)
+	}
+	if !s.takeCeiling(unnamedReserve, now) {
+		return pastCeiling
+	}
+	return unrecordedWritten
 }
 
 // allow takes a token for a record of caller's at now, on the state's clock, from the caller's
@@ -167,10 +197,7 @@ func (s *unrecordedState) allow(caller uint64, now time.Duration) int {
 	if b.spent+1 > unrecordedBurst {
 		return pastCaller
 	}
-	s.ceiling.mu.Lock()
-	ok := s.ceiling.b.take(unrecordedCeilingRate, unrecordedCeilingBurst, now)
-	s.ceiling.mu.Unlock()
-	if !ok {
+	if !s.takeCeiling(0, now) {
 		return pastCeiling
 	}
 	b.spent++
@@ -188,6 +215,13 @@ func (s *unrecordedState) allow(caller uint64, now time.Duration) int {
 		sh.sweepAt = min(sh.sweepAt, now+time.Second/unrecordedRate)
 	}
 	return unrecordedWritten
+}
+
+// takeCeiling takes a token from the ceiling at now if it holds more than reserve.
+func (s *unrecordedState) takeCeiling(reserve float64, now time.Duration) bool {
+	s.ceiling.mu.Lock()
+	defer s.ceiling.mu.Unlock()
+	return s.ceiling.b.take(unrecordedCeilingRate, unrecordedCeilingBurst-reserve, now)
 }
 
 // room reports whether the shard has room for a new caller at now, sweeping out the callers whose
@@ -221,7 +255,7 @@ func (p *Pipeline) Unrecorded(c *gateway.Call, why gateway.Unrecorded, detail st
 // kept: the record is built from a copy of what names the call.
 func (p *Pipeline) unrecorded(c *gateway.Call, session string, why gateway.Unrecorded, detail string) {
 	p.unrec.count(why)
-	if limit := p.unrec.allow(p.unrec.caller(&c.Client), time.Since(p.unrec.epoch)); limit != unrecordedWritten {
+	if limit := p.unrec.admit(&c.Client, time.Since(p.unrec.epoch)); limit != unrecordedWritten {
 		past := "caller"
 		if limit == pastCeiling {
 			p.unrec.pastCeiling.Add(1)

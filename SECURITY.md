@@ -93,10 +93,12 @@ operator names. Its boundary is the network between the gateway and `beacon-gate
 - It fails open, so a model call is never blocked by Beacon being down, overloaded or unable to
   read it. A call it lets through without analyzing its content writes a
   `gateway.call_unrecorded` event, which a bundled rule reports: up to 100 a second, in bursts of
-  1,000, for each caller (its identity, else its address), and 1,000 a second, in bursts of
-  4,096, for all callers together; past that such calls are counted in `/stats`
-  (`unrecorded_unwritten`, `unrecorded_ceiling`). A streamed reply past the size limit is
-  recorded up to it, and the rest reported the same way.
+  1,000, for each caller the event names (its identity, else its address); up to 1,000 a second,
+  in bursts of 3,096, shared by the events naming none (LiteLLM and Portkey callouts refused or
+  too large before their payload was read, which carries the caller), leaving named callers one
+  caller's burst; and 1,000 a second, in bursts of 4,096, for all callers together. Past that such
+  calls are counted in `/stats` (`unrecorded_unwritten`, `unrecorded_ceiling`). A streamed reply
+  past the size limit is recorded up to it, and the rest reported the same way.
 - Memory is reserved as a body arrives, decoding is bounded, and every event line fits the same
   64 KiB limit and secret redaction as the endpoint's writers.
 - Identity comes from request headers or gateway metadata only when the operator names them, and

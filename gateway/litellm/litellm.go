@@ -125,15 +125,12 @@ func (a *adapter) guardrail(w http.ResponseWriter, r *http.Request, h gateway.Ha
 	}()
 	var req request
 	if err := decodeRequest(body, &req); err != nil {
-		h.Unrecorded(a.unread(), gateway.Unreadable, "decode body: "+err.Error())
+		h.Unrecorded(a.named(&req), gateway.Unreadable, "decode body: "+err.Error())
 		http.Error(w, "decode body: "+err.Error(), http.StatusBadRequest)
 		return
 	}
 	c, err := a.call(req, body)
 	if err != nil {
-		if c == nil {
-			c = a.unread()
-		}
 		h.Unrecorded(c, gateway.Unreadable, err.Error())
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -151,10 +148,45 @@ func (a *adapter) guardrail(w http.ResponseWriter, r *http.Request, h gateway.Ha
 	writeVerdict(w, h.Handle(r.Context(), c))
 }
 
-// unread is a callout that goes unrecorded before its payload is read: what it says about its
-// call is in the payload, so it names only the gateway (the request's own headers are LiteLLM's).
-// It is built only for such a callout, never on the way to Handle.
+// unread is a callout that goes unrecorded before its payload is read (refused, too large, cut
+// short): who made the call is in the payload, so it names only the gateway (the request's own
+// headers are LiteLLM's), and the pipeline holds it to what calls naming no caller share. It is
+// built only for such a callout, never on the way to Handle.
 func (a *adapter) unread() *gateway.Call { return &gateway.Call{Gateway: a.cfg.Name} }
+
+// named is the call as far as req names it: its callout id, phase, model, caller and session. A
+// payload that does not decode names as much as it decoded (decodeRequest), so that its
+// unrecorded call is its caller's, held to that caller's allowance of unrecorded-call events
+// rather than to what every call naming no caller shares.
+func (a *adapter) named(req *request) *gateway.Call {
+	rd := &req.RequestData
+	c := &gateway.Call{
+		Gateway: a.cfg.Name,
+		ID:      req.CallID,
+		Model:   req.Model,
+		Client: gateway.Client{
+			Headers: gateway.ClientHeaders(req.RequestHeaders, withheld),
+			Session: req.TraceID,
+			Identity: gateway.Identity{
+				User:  rd.UserID,
+				Email: rd.UserEmail,
+				Team:  rd.TeamID,
+				Org:   rd.OrgID,
+				Key:   firstNonEmpty(rd.KeyAlias, rd.KeyHash),
+			},
+		},
+	}
+	// From the filtered headers: names lowercased, and a value LiteLLM withheld ("[present]") is
+	// not taken for the user agent.
+	c.Client.UserAgent = c.Client.Headers["user-agent"]
+	switch req.InputType {
+	case "request":
+		c.Phase = gateway.PhaseRequest
+	case "response":
+		c.Phase = gateway.PhaseResponse
+	}
+	return c
+}
 
 // decodeRequest decodes LiteLLM's payload. The conversation members are taken as bytes of the
 // payload, neither decoded nor validated here: the codec validates what it reads, and a payload
@@ -187,10 +219,25 @@ func decodeRequest(body []byte, req *request) error {
 		}
 		return nil
 	})
-	if err != nil {
-		return err
+	small = append(small, '}')
+	if err == nil {
+		if err = json.Unmarshal(small, req, decodeOptions); err == nil {
+			return nil
+		}
 	}
-	return json.Unmarshal(append(small, '}'), req, decodeOptions)
+	decodeEach(small, req)
+	return err
+}
+
+// decodeEach decodes each member of the object small into req as far as it decodes, ignoring
+// those that do not: the members a payload that failed to decode named before it failed, or
+// beside the one that failed, still name its call (named).
+func decodeEach(small []byte, req *request) {
+	_ = jsonscan.Object(small, func(name string, value []byte) error {
+		member, _ := jsontext.AppendQuote([]byte{'{'}, name)
+		_ = json.Unmarshal(append(append(append(member, ':'), value...), '}'), req, decodeOptions)
+		return nil
+	})
 }
 
 // smallMembers are the payload members decodeRequest decodes.
@@ -208,36 +255,13 @@ func writeVerdict(w http.ResponseWriter, v gateway.Verdict) {
 // call builds the call from the decoded payload; a request's body is built over the payload's
 // buffer (requestBody), so nothing may read req's raw members, or the payload, afterwards.
 func (a *adapter) call(req request, payload []byte) (*gateway.Call, error) {
-	rd := req.RequestData
-	c := &gateway.Call{
-		Gateway:    a.cfg.Name,
-		ID:         req.CallID,
-		Enforce:    true,
-		Model:      req.Model,
-		Protocol:   llm.OpenAIChat,
-		Normalized: true,
-		Client: gateway.Client{
-			Headers: gateway.ClientHeaders(req.RequestHeaders, withheld),
-			Session: req.TraceID,
-			Identity: gateway.Identity{
-				User:  rd.UserID,
-				Email: rd.UserEmail,
-				Team:  rd.TeamID,
-				Org:   rd.OrgID,
-				Key:   firstNonEmpty(rd.KeyAlias, rd.KeyHash),
-			},
-		},
-	}
-	// From the filtered headers: names lowercased, and a value LiteLLM withheld ("[present]") is
-	// not taken for the user agent.
-	c.Client.UserAgent = c.Client.Headers["user-agent"]
+	c := a.named(&req)
+	c.Enforce, c.Protocol, c.Normalized = true, llm.OpenAIChat, true
 	var err error
-	switch req.InputType {
-	case "request":
-		c.Phase = gateway.PhaseRequest
+	switch c.Phase {
+	case gateway.PhaseRequest:
 		c.Body, c.BodyMessages, err = requestBody(req, payload)
-	case "response":
-		c.Phase = gateway.PhaseResponse
+	case gateway.PhaseResponse:
 		c.Body, err = responseBody(req)
 		// LiteLLM names the session by its trace id on both phases, and the pipeline reads a
 		// reply's request only when nothing names its session: a reply payload that also carries
@@ -247,7 +271,7 @@ func (a *adapter) call(req request, payload []byte) (*gateway.Call, error) {
 			c.RequestBody, _, err = requestBody(req, nil)
 		}
 	default:
-		return nil, errors.New("unknown input_type " + req.InputType)
+		err = errors.New("unknown input_type " + req.InputType)
 	}
 	return c, err
 }

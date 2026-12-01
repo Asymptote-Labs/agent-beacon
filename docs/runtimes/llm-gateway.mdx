@@ -184,17 +184,25 @@ content is recorded when a later call sends it again.
 
 The event names the call's gateway and call id (`raw`), its session, caller, harness and model as
 far as they were known when it went through, and nothing of its content. Envoy knows a call's
-headers before its body, so its events carry the caller and session; a LiteLLM or Portkey callout
-refused before its payload was read names only the gateway. The bundled
-`gateway-call-unrecorded` rule fires on each one. Load and unusual clients produce them, and so
-does a client keeping calls out of the record on purpose, so a stream of them, or one in a session
-under review, is worth a look. Each caller (its identity, else its address) has 100 written a
-second, with bursts of 1,000, so one caller's stream does not silence another's, and all callers
-together 1,000 a second, with bursts of 4,096, so the stream cannot crowd other calls' records out
-of the outputs. Past either, the rest are counted (`unrecorded_unwritten` in `/stats`, and of them
-`unrecorded_ceiling` past the limit of all callers) rather than written. A body that declares no
-protocol the gateway reads, such as a `GET` or a path that is not a model endpoint, is not a model
-call and is not reported.
+headers before its body, so its events carry the caller and session. A LiteLLM or Portkey callout
+carries them in its payload: one whose payload did not decode names the caller and session as far
+as it decoded, and one refused under load or over the size limit before its payload was read
+names only the gateway. The bundled `gateway-call-unrecorded` rule fires on each one. Load and
+unusual clients produce them, and so does a client keeping calls out of the record on purpose, so
+a stream of them, or one in a session under review, is worth a look.
+
+Each caller an event names (its identity, else its address) has 100 written a second, with
+bursts of 1,000, so one caller's stream does not silence another's. Events that name no caller
+(the LiteLLM and Portkey callouts refused or too large before their payload was read) cannot be
+told apart by caller, so they share one allowance sized for every caller: up to 1,000 a second,
+with bursts of 3,096, the limit of all callers less one caller's burst, which is kept for the
+callers that are named. A stream of them can use up what the other unnamed callouts share, but
+not what a named caller has. All callers together have 1,000 a second, with bursts of 4,096, so
+the stream cannot crowd other calls' records out of the outputs. Past any of these, the rest are
+counted (`unrecorded_unwritten` in `/stats`, and of them `unrecorded_ceiling` past the limit of
+all callers or of unnamed ones) rather than written. A body that declares no protocol the gateway
+reads, such as a `GET` or a path that is not a model endpoint, is not a model call and is not
+reported.
 
 ## Related
 

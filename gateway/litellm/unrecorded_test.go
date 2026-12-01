@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/asymptote-labs/agent-beacon/gateway"
+	"github.com/asymptote-labs/agent-beacon/gateway/internal/gatewaytest"
 )
 
 // A callout refused at admission, or whose payload does not decode, goes through unanalyzed and
@@ -35,5 +37,43 @@ func TestUnrecordedCallouts(t *testing.T) {
 		if u.why != gateway.Unreadable {
 			t.Errorf("bad payload reported %s, want unreadable", u.why)
 		}
+	}
+}
+
+// The events of callouts that go unrecorded are written per caller, through the real pipeline.
+// A callout refused before its payload is read names no caller, as LiteLLM, not the client, is
+// the peer: one client's stream of them, past what one caller is allowed, does not silence
+// another client's. A payload read but not decoded names its caller as far as it decoded, and
+// that caller keeps its own allowance once the stream has taken all the unnamed calls may.
+func TestUnrecordedCallersApart(t *testing.T) {
+	p := gatewaytest.NewUnrecorded(t)
+	a, _ := New(Config{}, nil)
+	send := func(h gateway.Handler, payload string, declared int64) {
+		r := httptest.NewRequest(http.MethodPost, Path, strings.NewReader(payload))
+		if declared > 0 {
+			r.ContentLength = declared
+		}
+		a.(*adapter).guardrail(httptest.NewRecorder(), r, h)
+	}
+	// One client's callouts refused for want of body budget, twice one caller's burst of 1,000,
+	// then another client's callout over the size limit.
+	const flood = 2000
+	for range flood {
+		send(p.Refusing(), requestPayload, 0)
+	}
+	send(p, "{}", maxBody+1)
+	if st := p.Stats(); st.UnrecordedUnwritten != 0 {
+		t.Fatalf("%d of %d unnamed callouts not written, want all: they are not one caller", st.UnrecordedUnwritten, flood+1)
+	}
+	// The stream goes on until the unnamed calls have taken all they may.
+	for p.Stats().UnrecordedUnwritten < 100 {
+		send(p.Refusing(), requestPayload, 0)
+	}
+	const carol = `{"request_data":{"user_api_key_user_id":"carol"},"litellm_call_id":"c1","input_type":`
+	for range 3 {
+		send(p, carol, 0)
+	}
+	if users := p.Users(); users["carol"] != 3 || users[""] < flood+1 {
+		t.Errorf("unrecorded-call events by user %v, want carol's 3 and at least %d naming none", users, flood+1)
 	}
 }

@@ -128,21 +128,23 @@ func TestTruncatedStream(t *testing.T) {
 }
 
 // A stream of calls going unrecorded writes a bounded number of records; the rest are counted.
+// Calls naming no caller share the ceiling less what it keeps for named callers.
 func TestUnrecordedRateLimited(t *testing.T) {
 	s := &memSink{}
 	p := New(Config{Analyzers: []Analyzer{&gapReporter{}}, Routes: []Route{{Name: "s", Sink: s}}})
-	const n = unrecordedBurst + 500
+	const pool = unrecordedCeilingBurst - unnamedReserve
+	const n = pool + 500
 	for range n {
 		p.Unrecorded(&gateway.Call{Gateway: "test"}, gateway.Overloaded, "body budget")
 	}
 	p.Close()
 	written := len(gaps(s))
 	st := p.Stats()
-	if written > unrecordedBurst+unrecordedRate || written < unrecordedBurst {
-		t.Errorf("%d of %d written, want about the burst of %d", written, n, unrecordedBurst)
+	if written > pool+unrecordedCeilingRate || written < pool {
+		t.Errorf("%d of %d written, want about the pool of %d", written, n, pool)
 	}
-	if st.Unrecorded[string(gateway.Overloaded)] != n || st.UnrecordedUnwritten != uint64(n-written) {
-		t.Errorf("stats %+v, want %d overloaded and %d unwritten", st, n, n-written)
+	if st.Unrecorded[string(gateway.Overloaded)] != n || st.UnrecordedUnwritten != uint64(n-written) || st.UnrecordedCeiling != uint64(n-written) {
+		t.Errorf("stats %+v, want %d overloaded and %d unwritten past the ceiling", st, n, n-written)
 	}
 	// A call refused before its id was read is its own session, not one shared with every other.
 	g := gaps(s)
@@ -182,8 +184,7 @@ func TestUnrecordedPerCaller(t *testing.T) {
 	}
 }
 
-// The caller is callScope's: the identity, else the address, else one caller for all who name
-// neither.
+// The caller is callScope's: the identity, else the address; a client naming neither is no caller.
 func TestUnrecordedCaller(t *testing.T) {
 	s := newUnrecordedState()
 	key := func(c gateway.Client) uint64 { return s.caller(&c) }
@@ -199,8 +200,40 @@ func TestUnrecordedCaller(t *testing.T) {
 	if key(gateway.Client{Identity: gateway.Identity{User: "a"}}) == key(gateway.Client{Address: "a"}) {
 		t.Error("an identity is the caller of the same address")
 	}
-	if key(gateway.Client{UserAgent: "x"}) != key(gateway.Client{UserAgent: "y"}) {
-		t.Error("callers naming no identity or address are not one")
+	if !unnamed(&gateway.Client{UserAgent: "x", Session: "s"}) || unnamed(&gateway.Client{Address: "a"}) || unnamed(&gateway.Client{Identity: gateway.Identity{Key: "k"}}) {
+		t.Error("a client is unnamed other than when it names neither identity nor address")
+	}
+}
+
+// Calls naming no caller may be any caller's, so they are not held to one caller's allowance: a
+// stream of them past one caller's burst still has others written. They are held to the ceiling,
+// less a named caller's burst that it keeps: a named caller still has its own allowance, and no
+// more.
+func TestUnrecordedUnnamed(t *testing.T) {
+	s := newUnrecordedState()
+	anyone := &gateway.Client{UserAgent: "litellm"}
+	n := 0
+	for s.admit(anyone, 0) == unrecordedWritten {
+		n++
+	}
+	if n <= unrecordedBurst || n > unrecordedCeilingBurst {
+		t.Fatalf("%d unnamed calls written, want more than one caller's burst of %d and at most the ceiling's %d", n, unrecordedBurst, unrecordedCeilingBurst)
+	}
+	if got := s.admit(anyone, 0); got != pastCeiling {
+		t.Errorf("unnamed call past the pool: %d, want past the ceiling", got)
+	}
+	alice := &gateway.Client{Identity: gateway.Identity{User: "alice"}}
+	for i := range unrecordedBurst {
+		if got := s.admit(alice, 0); got != unrecordedWritten {
+			t.Fatalf("named call %d after the unnamed stream: %d, want written", i, got)
+		}
+	}
+	if got := s.admit(alice, 0); got != pastCaller {
+		t.Errorf("named call past its burst: %d, want past its own allowance", got)
+	}
+	// What refills below the reserve is the named callers' first.
+	if s.admit(anyone, 10*time.Millisecond) != pastCeiling || s.admit(&gateway.Client{Address: "10.0.0.2"}, 10*time.Millisecond) != unrecordedWritten {
+		t.Error("a refilled token went to an unnamed call ahead of a named caller")
 	}
 }
 

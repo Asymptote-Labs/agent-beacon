@@ -165,7 +165,8 @@ type Stats struct {
 	// Unrecorded counts calls that went through without their content being analyzed or
 	// recorded, by reason (gateway.Unrecorded); UnrecordedUnwritten, those of them not recorded
 	// as such either, past the rate at which their caller's are written or all callers' are;
-	// UnrecordedCeiling, those of UnrecordedUnwritten past the rate of all callers'.
+	// UnrecordedCeiling, those of UnrecordedUnwritten past the rate of all callers', or of the
+	// calls naming no caller.
 	Unrecorded          map[string]uint64 `json:"unrecorded"`
 	UnrecordedUnwritten uint64            `json:"unrecorded_unwritten"`
 	UnrecordedCeiling   uint64            `json:"unrecorded_ceiling"`
