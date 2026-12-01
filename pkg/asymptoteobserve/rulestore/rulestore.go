@@ -805,8 +805,9 @@ type storedDefinitions struct {
 	head threatrules.Head
 }
 
-// readStore indexes the store. An absent store holds nothing. A file whose head does not read
-// is indexed under its file name.
+// readStore indexes the store. An absent store holds nothing. A rule is indexed under the id the
+// store holds it under, at the file that is the store's copy of it (threatrules.StoreRuleID): the
+// one a load of the store runs.
 func readStore(store string) (storeIndex, error) {
 	held := storeIndex{rules: map[string]string{}, definitions: map[string]storedDefinitions{}}
 	files, err := threatrules.ReadPackFS(os.DirFS(store))
@@ -818,12 +819,9 @@ func readStore(store string) (storeIndex, error) {
 	}
 	for _, f := range files {
 		if f.Kind == threatrules.RuleFile {
-			head, _ := threatrules.ReadHead(f.Path, f.Data)
-			id := head.Name
-			if !threatrules.ValidID(id) {
-				id = strings.TrimSuffix(path.Base(f.Path), threatrules.RuleFileSuffix)
+			if id := threatrules.StoreRuleID(f); held.rules[id] == "" {
+				held.rules[id] = f.Path
 			}
-			held.rules[id] = f.Path
 			continue
 		}
 		file, head, err := threatrules.ReadDefinitionFile(f.Path, f.Data)

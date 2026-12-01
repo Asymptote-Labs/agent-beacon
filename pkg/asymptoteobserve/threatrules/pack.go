@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	pathpkg "path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -267,6 +268,17 @@ func loadPack(files []PackFile, root string, setAside bool) (*Pack, error) {
 			continue
 		}
 		path := at(f.Path)
+		// A store's copy of a rule is the first file by path that names its id, whether or not
+		// it loads (StoreRuleID); the store installs over and removes that one, so it is the one
+		// that runs, and a later file naming the id is set aside.
+		if setAside {
+			id := StoreRuleID(f)
+			if prev, dup := seen[id]; dup {
+				pack.Invalid = append(pack.Invalid, InvalidRule{Path: path, Err: fmt.Errorf("duplicate rule id %q in %s and %s", id, prev, path)})
+				continue
+			}
+			seen[id] = path
+		}
 		rule, err := lib.decodeValid(path, f.Data)
 		if unsupported, ok := AsUnsupportedSpec(err); ok {
 			pack.Skipped = append(pack.Skipped, SkippedRule{Path: path, Err: unsupported})
@@ -279,16 +291,28 @@ func loadPack(files []PackFile, root string, setAside bool) (*Pack, error) {
 			}
 			return nil, err
 		}
+		if setAside {
+			pack.Rules = append(pack.Rules, rule)
+			continue
+		}
 		if prev, dup := seen[rule.ID]; dup {
-			err := fmt.Errorf("duplicate rule id %q in %s and %s", rule.ID, prev, path)
-			if setAside {
-				pack.Invalid = append(pack.Invalid, InvalidRule{Path: path, Err: err})
-				continue
-			}
-			return nil, err
+			return nil, fmt.Errorf("duplicate rule id %q in %s and %s", rule.ID, prev, path)
 		}
 		seen[rule.ID] = path
 		pack.Rules = append(pack.Rules, rule)
 	}
 	return pack, nil
+}
+
+// StoreRuleID is the id a rule store holds the rule file f under: the id its head declares, or,
+// where the head does not read or declares no valid id, its file name without RuleFileSuffix. Of
+// several files a store holds under one id, the first by path (the order ReadPackFS gives) is the
+// store's copy of the rule: the one LoadStoreDir loads, and the one rulestore installs over and
+// removes. The others are set aside as duplicates.
+func StoreRuleID(f PackFile) string {
+	head, _ := ReadHead(f.Path, f.Data)
+	if ValidID(head.Name) {
+		return head.Name
+	}
+	return strings.TrimSuffix(pathpkg.Base(f.Path), RuleFileSuffix)
 }
