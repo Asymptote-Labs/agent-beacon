@@ -55,17 +55,18 @@ func (m *mapper) consumeAttachment(record Record, attachment map[string]interfac
 			textList(attachment["addedLines"]), map[string]interface{}{"is_initial": attachment["isInitial"] == true})
 	case "session_context":
 		context := mapValue(attachment["context"])
-		keys := make([]string, 0, len(context))
-		for key := range context {
-			keys = append(keys, key)
+		sections := make([]string, 0, len(context))
+		for section := range context {
+			sections = append(sections, section)
 		}
-		sort.Strings(keys)
-		texts := make([]string, len(keys))
-		for i, key := range keys {
-			texts[i] = stringValue(context[key])
+		sort.Strings(sections)
+		texts := make([]string, len(sections))
+		for i, section := range sections {
+			texts[i] = stringValue(context[section])
 		}
+		// "sections", not "keys": the writers redact the value of any field named like a secret.
 		m.emitContext(record, kind, asymptoteobserve.SystemContextWorkspaceState, texts,
-			map[string]interface{}{"keys": keys})
+			map[string]interface{}{"sections": sections})
 	case "mcp_instructions_delta":
 		m.emitContext(record, kind, asymptoteobserve.SystemContextMCPInstructions,
 			textList(attachment["addedBlocks"]), map[string]interface{}{"servers": textList(attachment["addedNames"])})

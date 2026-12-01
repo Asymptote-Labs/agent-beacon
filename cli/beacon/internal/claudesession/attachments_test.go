@@ -82,7 +82,7 @@ func TestMapContextAttachmentsAsSystemContext(t *testing.T) {
 			line:       `{"type":"attachment","attachment":{"type":"session_context","context":{"gitStatus":"This is the git status at the start of the conversation. Note that this status is a snapshot in time, and will not update during the conversation.\n\nCurrent branch: master\n\nMain branch (you will usually use this for PRs): main\n\nStatus:\n(clean)\n\nRecent commits:\na89461f Commit subject marker BCN-RBHKSA-G03.\na27dacd fixture"}},"uuid":"bf389ba5-3a81-4663-bb93-caac9ec9e607","timestamp":"2026-11-30T18:10:39.762Z","sessionId":"25300d8e-124c-4c94-8738-f6e6c0fa2222","cwd":"/home/agent/project","version":"2.1.332"}`,
 			kind:       asymptoteobserve.SystemContextWorkspaceState,
 			parts:      []string{"This is the git status at the start of the conversation. Note that this status is a snapshot in time, and will not update during the conversation.\n\nCurrent branch: master\n\nMain branch (you will usually use this for PRs): main\n\nStatus:\n(clean)\n\nRecent commits:\na89461f Commit subject marker BCN-RBHKSA-G03.\na27dacd fixture"},
-			provenance: map[string]interface{}{"type": "session_context", "keys": []string{"gitStatus"}},
+			provenance: map[string]interface{}{"type": "session_context", "sections": []string{"gitStatus"}},
 		},
 		{
 			name:       "MCP server instructions",

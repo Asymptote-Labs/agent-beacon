@@ -210,7 +210,7 @@ stays in `raw.claude_attachment`.
 | `nested_memory` | `instructions` | A nested `CLAUDE.md` or path-scoped rule loaded when a matching file is read | `path`, `scope`, `is_rule` |
 | `hook_success`, `hook_additional_context`, `hook_blocking_error` | `hook_output` | A hook's output, the context it added, or the reason it blocked | `hook_event`, `hook_name` |
 | `agent_listing_delta` | `agent_listing` | Each subagent the model may spawn, with its description | `is_initial` |
-| `session_context` | `workspace_state` | Git status and recent commit subjects | `keys` |
+| `session_context` | `workspace_state` | Git status and recent commit subjects | `sections` |
 | `mcp_instructions_delta` | `mcp_instructions` | The instructions an MCP server sent when it connected | `servers` |
 | `file` | `attached_file` | An @-mentioned file Claude Code attached whole | `path` |
 
