@@ -2179,7 +2179,7 @@ func TruncateUTF8(value string, limit int) string {
 }
 
 // TruncateString cuts value to at most limit bytes on a character boundary, marking the cut
-// when limit leaves room for the marker.
+// when limit leaves room for the marker (truncatedMark).
 func TruncateString(value string, limit int) string {
 	if len(value) <= limit {
 		return value
@@ -2187,8 +2187,11 @@ func TruncateString(value string, limit int) string {
 	if limit < 32 {
 		return TruncateUTF8(value, limit)
 	}
-	return TruncateUTF8(value, limit-15) + "...[truncated]"
+	return TruncateUTF8(value, limit-15) + truncatedMark
 }
+
+// truncatedMark ends a string TruncateString cut.
+const truncatedMark = "...[truncated]"
 
 // CleanString redacts before it truncates, so a cut can never leave part of a secret behind.
 // Redaction reads only a window past the limit, which keeps a multi-megabyte command output as

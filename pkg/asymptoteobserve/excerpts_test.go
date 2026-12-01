@@ -263,6 +263,32 @@ func TestWritingAnEventAgainKeepsItsExcerpts(t *testing.T) {
 			t.Errorf("%s writer with the rule: %s, want %s", name, show(got), show(before))
 		}
 	}
+
+	// A line a writer cut before excerpts existed carries its cut texts and no scan: the text past
+	// that cut is gone, so a later writer says its scan is not complete, and searches nothing.
+	old, err := json.Marshal(SanitizeMap(fresh(), PrivacyOptions{RedactSecrets: true, StringLimit: DefaultStringLimit}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompt := map[string]interface{}{"event": map[string]interface{}{"action": "prompt.submitted"}, "prompt": map[string]interface{}{"text": padding(20 << 10)}}
+	oldPrompt, err := json.Marshal(SanitizeMap(prompt, PrivacyOptions{RedactSecrets: true, StringLimit: DefaultStringLimit}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range [][]byte{old, oldPrompt} {
+		for name, rewrite := range map[string]func(*Excerpter, []byte) []byte{"hook": hookRewrite, "typed": typedRewrite} {
+			got := markerOf(rewrite(withRule, line))
+			if len(got.Excerpts) != 0 || got.ExcerptScan == nil || got.ExcerptScan.Complete || got.ExcerptScan.Plan != plan.Short() || got.ExcerptScan.Scanned != 0 {
+				t.Errorf("%s writer, a line cut without a scan: %s, want a scan that is not complete", name, show(got))
+			}
+		}
+	}
+	// A text that merely ends as a cut does, at another length, is not one.
+	short := map[string]interface{}{"prompt": map[string]interface{}{"text": "see the log...[truncated]"}}
+	withRule.ExcerptEventMap(short)
+	if short["content"] != nil {
+		t.Errorf("a short text ending in the mark was taken for a cut one: %v", short["content"])
+	}
 }
 
 // A plan the Excerpter cannot use is never passed over in silence. Load says why, so the writer

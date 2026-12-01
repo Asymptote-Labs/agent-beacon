@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
 )
@@ -23,7 +25,9 @@ import (
 // hook's line, a re-sanitize) holds only what was kept, so a writer keeps the excerpts and scan an
 // event carries, cleaned (cleanExcerpts), and never searches what is left of its texts as if they
 // were whole: a Read result's strings each cut to the limit still join past what rules read, and
-// searching that would replace what the first writer found and say the search was complete.
+// searching that would replace what the first writer found and say the search was complete. A
+// line cut by a writer that recorded no scan (one from before excerpts) shows its cut by the mark
+// TruncateString leaves (cutBefore): it gets a scan that is not complete, and no search.
 
 // The budgets a writer reads a cut text with, past what it keeps (Excerpter.Budget). The hooks
 // and the gateway answer while an agent waits, and read less; session sync and the collector work
@@ -237,9 +241,11 @@ func (x *Excerpter) ExcerptsOf(field, head, redacted string) ([]ContentExcerpt, 
 }
 
 // ExcerptCut is what an Excerpter needs of an event's texts before a writer cuts them: each text
-// a rule reads that is longer than the writer keeps, whole. The zero value holds none.
+// a rule reads that is longer than the writer keeps, whole, or whether an earlier writer already
+// cut them (precut). The zero value holds none.
 type ExcerptCut struct {
 	prompt, description, result string
+	precut                      bool
 }
 
 // Size is how many bytes of text the cut holds.
@@ -248,26 +254,74 @@ func (c ExcerptCut) Size() int { return len(c.prompt) + len(c.description) + len
 // Cut records an event's texts a rule reads that its writer is about to cut, for Excerpt to search
 // once the event is sanitized. A nil Excerpter, an event whose content is not retained, or one an
 // earlier writer already cut, whose marker records its scan, records none: what the event holds of
-// its texts is no longer whole, and it keeps the excerpts that writer found.
+// its texts is no longer whole, and it keeps the excerpts that writer found. An event an earlier
+// writer cut without recording a scan (one that kept no excerpts) records that it was cut, and
+// Excerpt says its scan is not complete: the text past that cut is gone.
 func (x *Excerpter) Cut(event *Event) ExcerptCut {
 	var c ExcerptCut
 	if x == nil || event.Content != nil && (!event.Content.Included || event.Content.Retention == ContentRetentionMetadata || event.Content.ExcerptScan != nil) {
 		return c
 	}
+	g := event.GenAI
+	var tool *GenAIToolInfo
+	if g != nil {
+		tool = g.Tool
+	}
+	ingested := tool != nil && tool.Call != nil && tool.Call.Result != nil && IngestedToolResult(*event)
+	if event.Prompt != nil && cutBefore(event.Prompt.Text) || tool != nil && cutBefore(tool.Description) || ingested && anyCutBefore(tool.Call.Result) {
+		c.precut = true
+		return c
+	}
 	if event.Prompt != nil && len(event.Prompt.Text) > DefaultStringLimit {
 		c.prompt = event.Prompt.Text
 	}
-	if g := event.GenAI; g != nil && g.Tool != nil {
-		if len(g.Tool.Description) > DefaultStringLimit {
-			c.description = g.Tool.Description
+	if tool != nil {
+		if len(tool.Description) > DefaultStringLimit {
+			c.description = tool.Description
 		}
-		if g.Tool.Call != nil && g.Tool.Call.Result != nil && IngestedToolResult(*event) {
-			if whole := ToolResultPlainText(g.Tool.Call.Result); len(whole) > DefaultStringLimit {
+		if ingested {
+			if whole := ToolResultPlainText(tool.Call.Result); len(whole) > DefaultStringLimit {
 				c.result = whole
 			}
 		}
 	}
 	return c
+}
+
+// cutBefore reports whether text is what a writer's cut at DefaultStringLimit left of a longer
+// one: it ends with the mark TruncateString leaves, at the length that cut leaves. A line a writer
+// wrote before excerpt_scan existed (a spool line a hook staged before an upgrade) carries its cut
+// texts so, and no scan.
+func cutBefore(text string) bool {
+	n := len(text)
+	return n <= DefaultStringLimit && n >= DefaultStringLimit-len(truncatedMark)-utf8.UTFMax && strings.HasSuffix(text, truncatedMark)
+}
+
+// anyCutBefore reports whether a string in v, a tool result as JSON decodes one, is cutBefore.
+func anyCutBefore(v interface{}) bool {
+	switch t := v.(type) {
+	case string:
+		return cutBefore(t)
+	case map[string]interface{}:
+		for _, item := range t {
+			if anyCutBefore(item) {
+				return true
+			}
+		}
+	case []interface{}:
+		for _, item := range t {
+			if anyCutBefore(item) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// precutScan is the scan of an event an earlier writer cut without searching it: this writer's
+// plan, nothing read, and not complete.
+func (x *Excerpter) precutScan() *ExcerptScanInfo {
+	return &ExcerptScanInfo{Plan: x.scans().Plan()}
 }
 
 // Excerpt adds to event, as its writer sanitized it, the excerpts of what the cut c recorded
@@ -290,7 +344,11 @@ func (x *Excerpter) Excerpt(event *Event, c ExcerptCut, redact bool) {
 	var excerpts []ContentExcerpt
 	var scan *ExcerptScanInfo
 	if x != nil {
-		excerpts, scan = x.excerptsOf(texts, redact)
+		if c.precut {
+			scan = x.precutScan()
+		} else {
+			excerpts, scan = x.excerptsOf(texts, redact)
+		}
 	}
 	if scan == nil && (event.Content == nil || event.Content.redaction == nil) {
 		return
@@ -341,6 +399,15 @@ func (x *Excerpter) ExcerptEventMap(event map[string]interface{}) {
 	str := func(m map[string]interface{}, key string) string {
 		v, _ := m[key].(string)
 		return v
+	}
+	if ingested := ingestedToolResultOfMap(event); cutBefore(str(child(event, "prompt"), "text")) || cutBefore(str(child(child(event, "gen_ai"), "tool"), "description")) ||
+		ingested && anyCutBefore(child(child(child(event, "gen_ai"), "tool"), "call")["result"]) {
+		if content == nil {
+			content = map[string]interface{}{"retention": ContentRetentionFull, "included": true}
+			event["content"] = content
+		}
+		setExcerptFields(content, nil, x.precutScan())
+		return
 	}
 	var texts []cutText
 	if text := str(child(event, "prompt"), "text"); len(text) > DefaultStringLimit {
