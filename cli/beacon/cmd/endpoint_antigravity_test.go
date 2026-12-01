@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -41,6 +42,10 @@ func TestEndpointAntigravityStatusJSONIncludesDefaultBrainDirs(t *testing.T) {
 }
 
 func TestEndpointAntigravityStatusErrorNamesTheFailingDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		// Reading a regular file as a directory is not-exist there, which List treats as no conversations.
+		t.Skip("a file in place of the brain directory reads as not-exist on Windows")
+	}
 	home := t.TempDir()
 	testenv.SetHome(t, home)
 	brain := filepath.Join(home, "not-a-directory")
