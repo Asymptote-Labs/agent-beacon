@@ -597,6 +597,10 @@ func TestNewValidates(t *testing.T) {
 		{"Cloudflare Access assertion identity header", Config{IdentityHeaders: IdentityHeaders{User: "cf-access-jwt-assertion"}}},
 		{"Google IAP assertion identity header", Config{IdentityHeaders: IdentityHeaders{Email: "x-goog-iap-jwt-assertion"}}},
 		{"AWS ALB assertion identity header", Config{IdentityHeaders: IdentityHeaders{Org: "x-amzn-oidc-data"}}},
+		{"token identity header", Config{IdentityHeaders: IdentityHeaders{User: "x-auth-token"}}},
+		{"Azure token identity header", Config{IdentityHeaders: IdentityHeaders{User: "X-MS-TOKEN-AAD-ID-TOKEN"}}},
+		{"gateway key identity header", Config{IdentityHeaders: IdentityHeaders{Key: "x-litellm-api-key"}}},
+		{"secret identity header", Config{IdentityHeaders: IdentityHeaders{Team: "x-vault-secret-id"}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

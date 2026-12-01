@@ -49,7 +49,7 @@ gateways:
   - type: envoy
     addr: 0.0.0.0:4021
     identity_headers:
-      user: x-user-id      # any header, x-jwt-claim-sub too; credential and assertion headers are refused
+      user: x-user-id      # any header, x-jwt-claim-sub too; credential and assertion headers, and any with token, secret, password or api-key in its name, are refused
       email: x-user-email
       team: x-team-id
     # xff_trusted_hops: 1  # proxies in front of Envoy that append to x-forwarded-for

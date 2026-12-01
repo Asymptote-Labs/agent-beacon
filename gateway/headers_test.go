@@ -6,9 +6,10 @@ import (
 )
 
 // Recorded headers leave out every header that may carry a credential, judged broadly by its
-// name; only a header that carries a credential or a signed assertion by definition is refused as
-// an identity header, so a verified claim's header (Envoy's and Istio's x-jwt-claim-*) can name
-// the caller. Every header refused as identity is also left out of records.
+// name. A header that carries a credential or a signed assertion by definition, or one with a key,
+// token, secret or password word anywhere in its name, is refused as an identity header, whose
+// value every record would carry as the caller; a verified claim's header (Envoy's and Istio's
+// x-jwt-claim-*) can name the caller. Every header refused as identity is also left out of records.
 func TestHeaderClassifiers(t *testing.T) {
 	for name, want := range map[string]struct{ dropped, credential bool }{
 		"Authorization":             {true, true},
@@ -23,13 +24,22 @@ func TestHeaderClassifiers(t *testing.T) {
 		"x-amzn-oidc-accesstoken":   {true, true},
 		"x-forwarded-access-token":  {true, true},
 
-		"api_key":           {true, false},
-		"x-db-password":     {true, false},
-		"x-aws-access-key":  {true, false},
-		"x-foo-token":       {true, false},
-		"x-jwt-claim-sub":   {true, false},
-		"X-Jwt-Claim-Email": {true, false},
-		"x-jwt-payload":     {true, false},
+		"api_key":                 {true, true},
+		"x-db-password":           {true, true},
+		"x-aws-access-key":        {true, true},
+		"x-foo-token":             {true, true},
+		"x-auth-token":            {true, true},
+		"X-Vault-Token":           {true, true},
+		"x-ms-token-aad-id-token": {true, true},
+		"x-litellm-api-key":       {true, true},
+		"x-client-secret":         {true, true},
+
+		"x-jwt-claim-sub":    {true, false},
+		"X-Jwt-Claim-Email":  {true, false},
+		"x-jwt-payload":      {true, false},
+		"x-user-credential":  {true, false},
+		"x-saml-assertion":   {true, false},
+		"x-jwt-claim-groups": {true, false},
 
 		"x-auth-request-user":                {false, false},
 		"cf-access-authenticated-user-email": {false, false},
