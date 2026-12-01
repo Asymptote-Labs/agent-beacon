@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1836,6 +1837,27 @@ func TestDoctorFixWritesTheExcerptPlan(t *testing.T) {
 	}
 	if _, err := textscan.ReadPlanFile(plan); err != nil {
 		t.Fatalf("the plan doctor --fix wrote: %v", err)
+	}
+}
+
+// A collector config that leaves out the plan the collector takes is repaired; one for a collector
+// that does not take a plan is not, since repair would write it the same way: replacing the
+// collector is the operator's.
+func TestDoctorFixRepairsOnlyACollectorConfigRepairChanges(t *testing.T) {
+	testenv.SetHome(t, t.TempDir())
+	plan := textscan.PlanPath(detect.StoreDir(true))
+	status := lifecycle.Status{RuntimeLog: lifecycle.RuntimeLogSource{EffectiveUserMode: true}}
+	stale := planDoctorFixes(doctorResult{Checks: []diagnostics.Check{
+		{Name: "excerpt_plan", Target: plan, Status: diagnostics.StatusWarn, Evidence: "excerpt_plan_not_in_collector_config", Action: "beacon endpoint repair --user"},
+	}}, status)
+	if len(stale.Fixes)+len(stale.Skipped) != 1 || !slices.ContainsFunc(append(stale.Fixes, stale.Skipped...), func(a plannedAction) bool { return a.Action == "repair_collector_service" }) {
+		t.Fatalf("a stale collector config: %#v", stale)
+	}
+	old := planDoctorFixes(doctorResult{Checks: []diagnostics.Check{
+		{Name: "excerpt_plan", Target: plan, Status: diagnostics.StatusWarn, Evidence: "excerpt_plan_collector_predates_excerpts", Action: "replace the collector with the beacon-otelcol shipped with this Beacon"},
+	}}, status)
+	if len(old.Fixes) != 0 || len(old.Skipped) != 1 || old.Skipped[0].Action != "manual_fix" || !strings.Contains(old.Skipped[0].Message, "replace the collector") {
+		t.Fatalf("a collector that predates excerpts: %#v", old)
 	}
 }
 

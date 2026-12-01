@@ -64,6 +64,14 @@ func capabilitiesForConfig(cfg endpointconfig.Config) capabilities {
 	return capabilitiesFor(binary)
 }
 
+// TakesExcerptPlan reports whether the config install and repair render for cfg gives the
+// collector the excerpt plan: whether the collector cfg runs lists ExcerptPlanExtension. When it
+// does not (it predates excerpts, or cannot list its components), rendering the config again
+// leaves the plan out again; only another collector binary changes that.
+func TakesExcerptPlan(cfg endpointconfig.Config) bool {
+	return capabilitiesForConfig(cfg).ExcerptPlan
+}
+
 // listComponents runs `beacon-otelcol components`, which prints what the binary was built with.
 var listComponents = func(ctx context.Context, binary string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, binary, "components")

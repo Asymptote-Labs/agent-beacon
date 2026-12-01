@@ -189,9 +189,12 @@ func checkRulesStore(store rulesStore) Check {
 // checkExcerptPlan says whether the writers search past their cut with the plan of the store's
 // rules: the plan, read as the account the collector runs as (root on a system endpoint, which
 // every hook also accepts a plan of; this account on a user one), and the collector's config,
-// which names the plan only for a collector that takes it. A store with no rules of its own needs
-// no plan: the writers then search with the plan of the built-in rules, and say nothing of it
-// (writer.Excerpts), so neither does doctor.
+// which names the plan only for a collector that takes it. A config without it was either written
+// for another collector binary than the one there now, and repair writes it again with the plan,
+// or is for a collector that does not take one (collector.TakesExcerptPlan), which repair cannot
+// change: only a newer collector can. A store with no rules of its own needs no plan: the writers
+// then search with the plan of the built-in rules, and say nothing of it (writer.Excerpts), so
+// neither does doctor.
 func checkExcerptPlan(cfg endpointconfig.Config, store rulesStore) Check {
 	path := textscan.PlanPath(store.dir)
 	reader, who, repair := os.Geteuid(), "this account", "beacon endpoint repair --user"
@@ -199,11 +202,13 @@ func checkExcerptPlan(cfg endpointconfig.Config, store rulesStore) Check {
 		reader, who, repair = 0, "root, which the collector runs as,", repairSystemAction
 	}
 	searches, known := collectorSearchesWith(cfg, path)
+	// Whether the collector there takes a plan is asked only of a config that gives it none.
+	takes := !known || searches || collectorTakesExcerptPlan(cfg)
 	_, err := textscan.ReadPlanFileAs(path, reader)
 	switch {
 	case errors.Is(err, fs.ErrNotExist) && store.rules == 0 && store.err == nil:
 		message := "the store has no rules of its own, so the writers search past their cut with the plan of the built-in rules"
-		if known && !searches {
+		if !takes {
 			message += "; the collector predates excerpts and does not search past its cut"
 		}
 		return Check{Name: "excerpt_plan", Target: path, Status: StatusOK, Severity: SeverityInfo, Message: message, Evidence: "excerpt_plan_built_in"}
@@ -215,11 +220,15 @@ func checkExcerptPlan(cfg endpointconfig.Config, store rulesStore) Check {
 		return Check{Name: "excerpt_plan", Target: path, Status: StatusWarn, Severity: SeverityMedium,
 			Message:  fmt.Sprintf("%s cannot use the excerpt plan (%v), so the writers search past their cut with the plan of the built-in rules, not of the rules installed in the store", who, err),
 			Evidence: "excerpt_plan_unusable", Action: repair}
-	case known && !searches && store.rules > 0:
+	case known && !searches && takes && store.rules > 0:
 		return Check{Name: "excerpt_plan", Target: path, Status: StatusWarn, Severity: SeverityLow,
-			Message:  "the hooks and session sync search past their cut with the plan of the store's rules, but the collector's config gives it none: it was written for a collector that predates excerpts, so the text the collector cuts is not searched for the store's rules",
-			Evidence: "excerpt_plan_not_in_collector", Action: repair}
-	case known && !searches:
+			Message:  "the hooks and session sync search past their cut with the plan of the store's rules, but the collector's config gives the collector none, though it takes one: the config was written for another collector, so the text the collector cuts is searched only for the built-in rules",
+			Evidence: "excerpt_plan_not_in_collector_config", Action: repair}
+	case !takes && store.rules > 0:
+		return Check{Name: "excerpt_plan", Target: path, Status: StatusWarn, Severity: SeverityLow,
+			Message:  "the hooks and session sync search past their cut with the plan of the store's rules, but the collector predates excerpts (it does not list " + collector.ExcerptPlanExtension + "), so the text it cuts is not searched; repair writes its config the same way",
+			Evidence: "excerpt_plan_collector_predates_excerpts", Action: "replace the collector with the beacon-otelcol shipped with this Beacon, then run `" + repair + "`"}
+	case !takes:
 		return Check{Name: "excerpt_plan", Target: path, Status: StatusOK, Severity: SeverityInfo,
 			Message:  "the hooks and session sync search past their cut with the plan of the store's rules; the collector predates excerpts and does not search past its cut",
 			Evidence: "excerpt_plan_usable"}
@@ -227,6 +236,10 @@ func checkExcerptPlan(cfg endpointconfig.Config, store rulesStore) Check {
 	return Check{Name: "excerpt_plan", Target: path, Status: StatusOK, Severity: SeverityInfo,
 		Message: "the writers search past their cut with the plan of the store's rules", Evidence: "excerpt_plan_usable"}
 }
+
+// collectorTakesExcerptPlan is collector.TakesExcerptPlan; tests replace it rather than build a
+// collector binary for each answer.
+var collectorTakesExcerptPlan = collector.TakesExcerptPlan
 
 // collectorSearchesWith reports whether the collector's config gives its beaconjson exporter the
 // plan at path, which `beacon endpoint install` writes only for a collector that takes it. known

@@ -202,8 +202,9 @@ func TestLaunchAgentVolumeCheck(t *testing.T) {
 
 // Doctor says whether the writers search past their cut with the plan of the store's rules, and
 // how to write it again when they cannot. It is quiet where the writers are: a store with no
-// rules of its own needs no plan. It says when the collector's config gives it none, and it names
-// the store rules that do not load, which scan and the plan leave out.
+// rules of its own needs no plan. When the collector's config gives it none, it says whether
+// repair fixes that (the collector there takes a plan) or only a newer collector does, and it
+// names the store rules that do not load, which scan and the plan leave out.
 func TestDoctorChecksTheExcerptPlan(t *testing.T) {
 	home := t.TempDir()
 	testenv.SetHome(t, home)
@@ -260,10 +261,20 @@ func TestDoctorChecksTheExcerptPlan(t *testing.T) {
 	if check := checkNamed("excerpt_plan"); check.Status != StatusOK || check.Evidence != "excerpt_plan_usable" {
 		t.Fatalf("the plan install writes: %#v", check)
 	}
-	// A config written for a collector that predates excerpts gives it no plan.
+	// A config written for another collector than the one there now, which takes a plan, gives it
+	// none: repair writes the config again.
+	takes := true
+	defer func(f func(endpointconfig.Config) bool) { collectorTakesExcerptPlan = f }(collectorTakesExcerptPlan)
+	collectorTakesExcerptPlan = func(endpointconfig.Config) bool { return takes }
 	writeCollectorConfig(false)
-	if check := checkNamed("excerpt_plan"); check.Status != StatusWarn || check.Evidence != "excerpt_plan_not_in_collector" || !strings.Contains(check.Message, "collector") {
-		t.Fatalf("a collector config without the plan: %#v", check)
+	if check := checkNamed("excerpt_plan"); check.Status != StatusWarn || check.Evidence != "excerpt_plan_not_in_collector_config" || check.Action != "beacon endpoint repair --user" {
+		t.Fatalf("a stale collector config: %#v", check)
+	}
+	// A collector that predates excerpts gets the same config from repair: only replacing it helps.
+	takes = false
+	if check := checkNamed("excerpt_plan"); check.Status != StatusWarn || check.Evidence != "excerpt_plan_collector_predates_excerpts" ||
+		!strings.Contains(check.Action, "replace the collector") || !strings.Contains(check.Message, "beacon_excerpt_plan") {
+		t.Fatalf("a collector that predates excerpts: %#v", check)
 	}
 
 	if check := checkNamed("rules_store"); check.Status != StatusOK {

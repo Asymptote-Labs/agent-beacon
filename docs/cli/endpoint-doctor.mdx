@@ -162,9 +162,10 @@ Checks the rules store's excerpt plan (`.excerpt-plan.json`), which Beacon's wri
 | `excerpt_plan_built_in` | ok | The store has no rules of its own, so the writers search with the plan of the built-in rules and need no file |
 | `excerpt_plan_missing` | warn (low) | The store has rules but no plan, so the writers search only for the built-in rules |
 | `excerpt_plan_unusable` | warn (medium) | The plan is refused (a link, writable by others, owned by another account) or is not one this Beacon reads; the message says why |
-| `excerpt_plan_not_in_collector` | warn (low) | The collector's config gives it no plan: it was written for a collector that predates excerpts, so the text the collector cuts is not searched for the store's rules, while the hooks and session sync are |
+| `excerpt_plan_not_in_collector_config` | warn (low) | The collector's config gives it no plan, though the collector installed now takes one: the config was written for another collector, so the text the collector cuts is searched only for the built-in rules, while the hooks and session sync search for the store's |
+| `excerpt_plan_collector_predates_excerpts` | warn (low) | The collector installed now predates excerpts (it does not list `beacon_excerpt_plan` in `beacon-otelcol components`), so the text it cuts is not searched, while the hooks and session sync search for the store's rules. Repair writes its config the same way; replace the collector with the `beacon-otelcol` shipped with this Beacon, then run repair |
 
-`--fix` writes the plan again, as install and repair do, for a missing or unusable one, and writes the collector's configuration again for the collector installed now when it has none.
+`--fix` writes the plan again, as install and repair do, for a missing or unusable one, and writes the collector's configuration again when the collector installed now takes the plan its config leaves out. A collector that predates excerpts is listed as a manual fix: writing its configuration again would not change it.
 
 ## Fix mode
 

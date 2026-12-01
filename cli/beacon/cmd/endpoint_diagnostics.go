@@ -1681,15 +1681,18 @@ func planDoctorFixes(result doctorResult, status lifecycle.Status) doctorFixPlan
 		// landed.
 		case "collector_config", "launchd_plist", "systemd_unit", "collector_health", "collector_reachability", "service":
 			repairCollector()
-		// The plan is what install and repair write beside the rules store; a collector config
-		// written for a collector that predates excerpts gives it none until it is written again
-		// for the collector there now.
+		// The plan is what install and repair write beside the rules store. A collector config
+		// that gives the collector none, though the collector there takes one, was written for
+		// another binary, and repair writes it again; for a collector that does not take one,
+		// repair would write the same config, and only replacing the collector helps.
 		case "excerpt_plan":
 			switch check.Evidence {
 			case "excerpt_plan_missing", "excerpt_plan_unusable":
 				addFix(plannedAction{Action: "write_excerpt_plan", Target: check.Target, Message: "write the excerpt plan of the store's rules again"})
-			case "excerpt_plan_not_in_collector":
+			case "excerpt_plan_not_in_collector_config":
 				repairCollector()
+			case "excerpt_plan_collector_predates_excerpts":
+				addSkip(plannedAction{Action: "manual_fix", Target: check.Target, Message: check.Action})
 			}
 		// A rule file that does not load is the operator's to fix or remove; doctor names them.
 		case "rules_store":
