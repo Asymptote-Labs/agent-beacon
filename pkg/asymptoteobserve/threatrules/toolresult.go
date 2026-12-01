@@ -61,11 +61,9 @@ func ToolResultText(event asymptoteobserve.Event) string {
 // which set it to count how often an event's fields are derived.
 var deriveObserver func()
 
-// withDerivedFields returns event with the engine-derived fields filled in, and with its presented
-// fields (prompt.text, gen_ai.tool.description, gen_ai.tool.call.result_text) followed by the
-// excerpts its content marker keeps of them (PresentedText). The sub-objects on the path are
-// copied rather than written through, so the caller's event -- which is shared across rules and
-// may be evidence in a Finding -- is never mutated.
+// withDerivedFields returns event with the engine-derived fields filled in. The sub-objects on
+// the path are copied rather than written through, so the caller's event -- which is shared
+// across rules and may be evidence in a Finding -- is never mutated.
 func withDerivedFields(event asymptoteobserve.Event) asymptoteobserve.Event {
 	if deriveObserver != nil {
 		deriveObserver()
@@ -79,43 +77,74 @@ func withDerivedFields(event asymptoteobserve.Event) asymptoteobserve.Event {
 			event.Command = &command
 		}
 	}
-	var excerpts []asymptoteobserve.ContentExcerpt
-	if event.Content != nil && contentRetained(event.Content) {
-		excerpts = event.Content.Excerpts
-	}
-	if len(excerpts) > 0 && event.Prompt != nil && event.Prompt.Text != "" {
-		prompt := *event.Prompt
-		prompt.Text = PresentedText(prompt.Text, textscan.FieldPromptText, excerpts)
-		event.Prompt = &prompt
-	}
 	if event.GenAI == nil {
 		return event
 	}
-	resultText := PresentedText(ToolResultText(event), textscan.FieldToolResultText, excerpts)
+	resultText := ToolResultText(event)
 	instructionsText := SystemInstructionsText(event)
 	callAsserted := event.GenAI.Tool != nil && event.GenAI.Tool.Call != nil && event.GenAI.Tool.Call.ResultText != ""
-	describes := len(excerpts) > 0 && event.GenAI.Tool != nil && event.GenAI.Tool.Description != ""
-	if resultText == "" && !callAsserted && instructionsText == "" && event.GenAI.SystemInstructionsText == "" && !describes {
+	if resultText == "" && !callAsserted && instructionsText == "" && event.GenAI.SystemInstructionsText == "" {
 		return event
 	}
 	// Either there is text to set or an in-process caller set a field itself; the fields are
 	// derived, never asserted, so the second case is cleared.
 	genAI := *event.GenAI
 	genAI.SystemInstructionsText = instructionsText
-	if resultText != "" || callAsserted || describes {
+	if resultText != "" || callAsserted {
 		tool := *genAI.Tool
-		if resultText != "" || callAsserted {
-			call := *tool.Call
-			call.ResultText = resultText
-			tool.Call = &call
-		}
-		if describes {
-			tool.Description = PresentedText(tool.Description, textscan.FieldToolDescription, excerpts)
-		}
+		call := *tool.Call
+		call.ResultText = resultText
+		tool.Call = &call
 		genAI.Tool = &tool
 	}
 	event.GenAI = &genAI
 	return event
+}
+
+// withPresented returns event with its derived fields filled in and each presented field of
+// fields followed by the excerpts its content marker keeps of it (PresentedText): the event as
+// an expression that reads those fields with their excerpts (matcher.presents) reads it. fields
+// are among those excerptFields reports of the event. It copies what it changes as
+// withDerivedFields does.
+func withPresented(event asymptoteobserve.Event, fields fieldSet) asymptoteobserve.Event {
+	event = withDerivedFields(event)
+	excerpts := event.Content.Excerpts
+	if fields.has(textscan.FieldPromptText) && event.Prompt != nil && event.Prompt.Text != "" {
+		prompt := *event.Prompt
+		prompt.Text = PresentedText(prompt.Text, textscan.FieldPromptText, excerpts)
+		event.Prompt = &prompt
+	}
+	if event.GenAI == nil || event.GenAI.Tool == nil {
+		return event
+	}
+	tool := *event.GenAI.Tool
+	if fields.has(textscan.FieldToolResultText) && tool.Call != nil && tool.Call.ResultText != "" {
+		call := *tool.Call
+		call.ResultText = PresentedText(call.ResultText, textscan.FieldToolResultText, excerpts)
+		tool.Call = &call
+	}
+	if fields.has(textscan.FieldToolDescription) {
+		tool.Description = PresentedText(tool.Description, textscan.FieldToolDescription, excerpts)
+	}
+	genAI := *event.GenAI
+	genAI.Tool = &tool
+	event.GenAI = &genAI
+	return event
+}
+
+// excerptFields returns the presented fields an event's content marker keeps excerpts of, when it
+// is retained (contentRetained): the fields an expression can read other than as written.
+func excerptFields(content *asymptoteobserve.ContentInfo) fieldSet {
+	var s fieldSet
+	if content == nil || len(content.Excerpts) == 0 || !contentRetained(content) {
+		return 0
+	}
+	for _, x := range content.Excerpts {
+		if x.Text != "" && slices.Contains(textscan.Fields, x.Field) {
+			s |= fieldBit(x.Field)
+		}
+	}
+	return s
 }
 
 // ExcerptSeparator, between a presented field's text and each of its excerpts, is a newline,

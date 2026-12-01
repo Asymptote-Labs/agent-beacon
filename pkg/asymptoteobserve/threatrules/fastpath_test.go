@@ -84,15 +84,15 @@ func referenceRule(t testing.TB, rule *Rule) *CompiledRule {
 	if err != nil {
 		t.Fatalf("%s: %v", rule.ID, err)
 	}
-	ref := func(expr string) matcher {
-		return matcher{prog: referenceProgram{nativeProgram(t, rule.lib, expr, cel.OptimizeRegex(referenceRegex))}, derived: c.derived}
+	ref := func(m matcher, expr string) matcher {
+		return matcher{prog: referenceProgram{nativeProgram(t, rule.lib, expr, cel.OptimizeRegex(referenceRegex))}, derived: c.derived, presents: m.presents}
 	}
 	if rule.Correlation != nil {
 		for i, step := range rule.Correlation.Steps {
-			c.steps[i] = ref(step.Match)
+			c.steps[i] = ref(c.steps[i], step.Match)
 		}
 	} else {
-		c.match = ref(rule.Match)
+		c.match = ref(c.match, rule.Match)
 	}
 	return c
 }

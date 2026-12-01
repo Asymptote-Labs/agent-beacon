@@ -173,20 +173,27 @@ the steps in both orders still fires once. A single event never satisfies two st
   `gen_ai.tool.description` and cuts each string of `gen_ai.tool.call.result`; it may keep, in
   `content.excerpts`, pieces of the whole redacted text past its cut, each
   `{field, offset, text, folded}`, where `field` is one of `prompt.text`,
-  `gen_ai.tool.call.result_text` or `gen_ai.tool.description`. An engine MUST present each of
-  those three fields as its text (for `result_text`, the derivation above) followed, for every
-  excerpt of that field in `offset` order, by the separator `"\n…\n"` (newline, U+2026,
-  newline) and the excerpt's `text` passed through the writer's secret redaction. A field
-  whose text is empty presents no excerpts, and excerpts are ignored unless the `content`
-  marker is `included` with a `retention` other than `metadata`. An engine MUST drop the
-  excerpts of a field past the 16th, or past 8 KiB counted as JSON escapes them, and MUST
-  NOT fail on them. A writer keeps an excerpt only around a match of a pattern a rule's
-  condition on the field needs, and only when that condition holds of the whole redacted
-  text, so a rule whose condition on the field is an and/or of positive `matches()` with
-  patterns that cannot match into the separator has the verdict it would have on the whole
-  text whenever `content.excerpt_scan.complete` is true. `beacon rules lint` warns about a
-  rule that is not of that form. An event without excerpts presents exactly what is on the
-  wire. The reference is `threatrules.PresentedText`.
+  `gen_ai.tool.call.result_text` or `gen_ai.tool.description`. To an expression whose
+  condition on one of those fields is presentable (below), an engine MUST present that field as
+  its text (for `result_text`, the derivation above) followed, for every excerpt of that field
+  in `offset` order, by the separator `"\n…\n"` (newline, U+2026, newline) and the excerpt's
+  `text` passed through the writer's secret redaction. A field whose text is empty presents no
+  excerpts, and excerpts are ignored unless the `content` marker is `included` with a
+  `retention` other than `metadata`. An engine MUST drop the excerpts of a field past the 16th,
+  or past 8 KiB counted as JSON escapes them, and MUST NOT fail on them. An expression's
+  condition on a field is presentable when, taking every other part of the expression to hold
+  (a comparison of the field with `""` and `has()` of it included), it is an and/or of positive
+  `matches()` or `contains()` of the field with constant patterns, at least one of which it
+  needs, and none of those patterns asserts a line or text start or end (`^`, `$`, `\A`, `\z`)
+  or can match into the separator. To every other expression, an
+  engine MUST present the field as written, without excerpts, so its verdict is the one it has
+  on an event without them; each field of an expression is decided on its own, and
+  `e.content.excerpts` is unaffected. A writer keeps an excerpt only around a match of a
+  pattern a presentable condition needs, and only when that condition holds of the whole
+  redacted text, so an expression has the verdict it would have on the whole text whenever
+  `content.excerpt_scan.complete` is true. `beacon rules lint` warns about a condition that is
+  not presentable. An event without excerpts presents exactly what is on the wire. The
+  references are `threatrules.PresentedText` and `threatrules.ExcerptPlan`.
 - `e.gen_ai.system_instructions_text` is derived under the same rules (computed, never
   read from input, secret redaction, empty unless the `content` marker, if present, is
   `included` with a `retention` other than `metadata`). It is `gen_ai.system_instructions`
@@ -834,9 +841,11 @@ v1.2 set a rule that declares v2.0 aside like any newer rule.
 
 - **v2.1**: `e.prompt.text`, `e.gen_ai.tool.description` and
   `e.gen_ai.tool.call.result_text` are presented with the excerpts a writer kept past its cut
+  to an expression whose condition on the field is presentable, and as written to any other
   ([CEL contract](#cel-contract)), and `e.content.excerpts` and `e.content.excerpt_scan`
   (`plan`, `scanned`, `complete`, `candidates`) may be selected. A v2.0 rule needs no change
-  to benefit; only a rule that selects the new fields declares v2.1.
+  to benefit, and one whose condition is not presentable keeps its v2.0 verdict; only a rule
+  that selects the new fields declares v2.1.
 - **v2.0**: `args`, `cwd`, `file_reads`, `file_writes`, `script_sends`, `socket_redirects`,
   `runs_read`, `span`, `earlier_stages` and `later_stages` on each entry of
   `e.command.parsed_commands`, and `e.command.parsed_incomplete`.

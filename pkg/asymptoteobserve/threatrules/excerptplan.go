@@ -20,11 +20,13 @@ import (
 // patterns. Everything else a rule asks (e.event.action == ..., another field) is taken to hold,
 // which can only make a writer keep an excerpt the rule then does not need.
 //
-// The engine reads a presented field as the text kept followed by its excerpts
-// (withDerivedFields). That gives a rule the verdict it would have on the whole text only when
-// its condition on the field is monotone, a match making it no less true, and when none of its
-// patterns can match across the separator between the text and an excerpt. A rule for which
-// either does not hold is left out of the plan, and ExcerptPlanWarnings says why.
+// The engine reads a presented field as the text kept followed by its excerpts (withPresented).
+// That gives an expression the verdict it would have on the whole text only when its condition
+// on the field is monotone, a match making it no less true, and when none of its patterns can
+// match across the separator between the text and an excerpt. A condition for which either does
+// not hold is left out of the plan, ExcerptPlanWarnings says why, and the engine shows that
+// expression the field as written, without excerpts: whether an expression reads a field's
+// excerpts is decided here, by fieldCondition, for the plan and for evaluation alike.
 
 // presentedFields are the fields excerpts extend, by their path from the event variable.
 var presentedFields = map[string][]string{
@@ -43,7 +45,11 @@ type ExcerptPlanSkip struct {
 }
 
 func (s ExcerptPlanSkip) String() string {
-	return fmt.Sprintf("%s: its condition on e.%s %s, so no excerpt is kept for it past a writer's cut", s.RuleID, s.Field, s.Reason)
+	return fmt.Sprintf("%s: %s", s.RuleID, s.warning())
+}
+
+func (s ExcerptPlanSkip) warning() string {
+	return fmt.Sprintf("its condition on e.%s %s, so it reads the field as written: no excerpt is kept for it past a writer's cut", s.Field, s.Reason)
 }
 
 // ExcerptPlan generates the excerpt plan of rules, which must have been validated (every rule a
@@ -80,7 +86,7 @@ func ExcerptPlanWarnings(rule *Rule) ([]string, error) {
 	}
 	out := make([]string, len(skipped))
 	for i, s := range skipped {
-		out[i] = fmt.Sprintf("its condition on e.%s %s, so no excerpt is kept for it past a writer's cut", s.Field, s.Reason)
+		out[i] = s.warning()
 	}
 	return out, nil
 }
@@ -93,23 +99,13 @@ type planBuilder struct {
 
 // add adds what the expression of rule id asks of field.
 func (b *planBuilder) add(id, field string, e celast.Expr) {
-	r := condReader{path: presentedFields[field]}
-	cond := r.read(e, true)
+	cond, reads, skip := fieldCondition(field, e)
 	switch {
-	case !r.reads:
+	case !reads:
 		return
-	case r.problem != "":
-		b.skipped = append(b.skipped, ExcerptPlanSkip{RuleID: id, Field: field, Reason: r.problem})
+	case skip != "":
+		b.skipped = append(b.skipped, ExcerptPlanSkip{RuleID: id, Field: field, Reason: skip})
 		return
-	case cond.always:
-		b.skipped = append(b.skipped, ExcerptPlanSkip{RuleID: id, Field: field, Reason: "can hold without any of its patterns matching"})
-		return
-	}
-	for _, p := range r.patterns {
-		if reason := unpresentable(p); reason != "" {
-			b.skipped = append(b.skipped, ExcerptPlanSkip{RuleID: id, Field: field, Reason: fmt.Sprintf("uses the pattern %q, which %s", p, reason)})
-			return
-		}
 	}
 	pf := b.fields[field]
 	if pf == nil {
@@ -118,6 +114,53 @@ func (b *planBuilder) add(id, field string, e celast.Expr) {
 		b.index[field] = map[string]int{}
 	}
 	pf.Rules = append(pf.Rules, textscan.PlanRule{ID: id, When: b.when(field, cond)})
+}
+
+// fieldCondition reads expression e's condition on a presented field. reads reports whether e
+// reads the field at all; skip, when it does, is why the plan leaves the condition out, or "".
+// It is the one decision of which expressions see a field's excerpts: the plan holds e's
+// condition, so a writer keeps excerpts for it, exactly when the engine presents the field to e
+// with its excerpts (presentedTo).
+func fieldCondition(field string, e celast.Expr) (c cond, reads bool, skip string) {
+	r := condReader{path: presentedFields[field]}
+	c = r.read(e, true)
+	switch {
+	case !r.reads:
+		return c, false, ""
+	case r.problem != "":
+		return c, true, r.problem
+	case c.always:
+		return c, true, "can hold without any of its patterns matching"
+	}
+	for _, p := range r.patterns {
+		if reason := unpresentable(p); reason != "" {
+			return c, true, fmt.Sprintf("uses the pattern %q, which %s", p, reason)
+		}
+	}
+	return c, true, ""
+}
+
+// fieldSet is a set of presented fields, a bit for each by its place in textscan.Fields.
+type fieldSet uint8
+
+func (s fieldSet) has(field string) bool {
+	return s&fieldBit(field) != 0
+}
+
+func fieldBit(field string) fieldSet {
+	return 1 << slices.Index(textscan.Fields, field)
+}
+
+// presentedTo returns the fields expression e reads with their excerpts: those whose condition
+// the plan holds. e reads every other field as written.
+func presentedTo(e celast.Expr) fieldSet {
+	var s fieldSet
+	for _, field := range textscan.Fields {
+		if _, reads, skip := fieldCondition(field, e); reads && skip == "" {
+			s |= fieldBit(field)
+		}
+	}
+	return s
 }
 
 // when is a condition with its patterns numbered in the field's list.

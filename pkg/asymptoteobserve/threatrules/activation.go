@@ -12,17 +12,40 @@ import (
 )
 
 // eventInput is one event as the rules of a scan read it. Its activations are built on first use:
-// one over the event as given, for the rules that read no derived field, and one over a copy with
-// the derived fields filled (withDerivedFields), for the rules that do.
+// one over the event as given, for the rules that read no derived field, one over a copy with
+// the derived fields filled (withDerivedFields), for the rules that do, and, on an event that
+// has excerpts, one for each set of presented fields expressions read with them (withPresented).
 type eventInput struct {
 	event          *asymptoteobserve.Event
 	plain, derived *eventActivation
+	// excerpts is the presented fields the event has excerpts of, once excerptsRead is set.
+	excerpts     fieldSet
+	excerptsRead bool
+	presented    map[fieldSet]*eventActivation
 }
 
-func (in *eventInput) activation(derived bool) *eventActivation {
-	// An event with excerpts presents prompt.text and the tool description with them, which only
-	// the derived form does; such events are the few a writer kept excerpts for.
-	if derived || in.event.Content != nil && len(in.event.Content.Excerpts) > 0 {
+// activation returns the event as m reads it. An expression reads a presented field with its
+// excerpts only where the excerpt plan holds its condition on the field (matcher.presents), and
+// every other field as written, so one that the plan leaves out has the verdict it has without
+// excerpts, whatever other rules had a writer keep.
+func (in *eventInput) activation(m *matcher) *eventActivation {
+	if m.presents != 0 {
+		if !in.excerptsRead {
+			in.excerpts, in.excerptsRead = excerptFields(in.event.Content), true
+		}
+		if fields := m.presents & in.excerpts; fields != 0 {
+			a := in.presented[fields]
+			if a == nil {
+				if in.presented == nil {
+					in.presented = map[fieldSet]*eventActivation{}
+				}
+				a = newEventActivation(withPresented(*in.event, fields))
+				in.presented[fields] = a
+			}
+			return a
+		}
+	}
+	if m.derived {
 		if in.derived == nil {
 			in.derived = newEventActivation(withDerivedFields(*in.event))
 		}
