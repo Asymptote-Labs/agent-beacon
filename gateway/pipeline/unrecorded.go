@@ -49,17 +49,25 @@ type UnrecordedReporter interface {
 // Callers still share the output queues, and one client can be many callers (addresses, or
 // identities it holds), so all callers together have theirs written at unrecordedCeilingRate a
 // second, in bursts of unrecordedCeilingBurst (Stats.UnrecordedCeiling counts the calls past
-// it). The burst is a quarter of a route's queue: a sink stalled through a whole burst keeps
-// three quarters of its queue for other calls' records. The rate is ten callers at their full
-// allowance, about a megabyte of events a second.
+// it), beside the floor of the calls that name no caller (below). The burst is a quarter of a
+// route's queue: a sink stalled through a whole burst keeps three quarters of its queue for other
+// calls' records. The rate is ten callers at their full allowance, about a megabyte of events a
+// second.
 //
 // A call that names neither identity nor address may be any caller's: a LiteLLM or Portkey
 // callout refused, or too large, before its payload was read, as the peer is the gateway in front
 // and who the call is from is in the payload. Such calls have no allowance of one caller's to
 // share, which made every caller of a callout gateway one caller, whose stream silenced all the
-// others'. They are held to the ceiling alone, less unnamedReserve, which the ceiling keeps for
-// the callers that are told apart: a stream of calls nothing tells apart can take the rest of the
-// ceiling, and no more.
+// others'. They have a floor of their own, one caller's allowance (unrecordedRate a second, in
+// bursts of unrecordedBurst) that no named caller takes from, and past it share the ceiling less
+// unnamedReserve, which the ceiling keeps for the callers that are told apart. Held to the
+// ceiling alone, they were written only while named callers left it more than the reserve: a
+// flood of named callers, each within its own allowance, kept it full and no call naming none was
+// written at all. So named callers keep one caller's burst of the ceiling however many calls
+// naming none arrive, and those calls keep unrecordedRate a second however many named callers
+// stream: at most unrecordedCeilingRate+unrecordedRate records a second are written in all (1,100),
+// in bursts of at most unrecordedCeilingBurst+unrecordedBurst (5,096, under a third of a route's
+// queue).
 const (
 	unrecordedRate         = 100
 	unrecordedBurst        = 1000
@@ -102,6 +110,9 @@ type unrecordedState struct {
 	ceiling struct {
 		mu sync.Mutex
 		b  bucket
+		// unnamed is the floor of the calls naming no caller, under the ceiling's lock so that
+		// such a call takes one lock for both.
+		unnamed bucket
 	}
 }
 
@@ -169,13 +180,16 @@ func (s *unrecordedState) caller(c *gateway.Client) uint64 {
 }
 
 // admit takes a token for a record of c's at now, on the state's clock, and says which limit
-// stopped it if one did: the caller's allowance and the ceiling for a named caller, the ceiling
-// less unnamedReserve for a call naming none.
+// stopped it if one did: the caller's allowance and the ceiling for a named caller; for a call
+// naming none, its floor, else the ceiling less unnamedReserve.
 func (s *unrecordedState) admit(c *gateway.Client, now time.Duration) int {
 	if !unnamed(c) {
 		return s.allow(s.caller(c), now)
 	}
-	if !s.takeCeiling(unnamedReserve, now) {
+	s.ceiling.mu.Lock()
+	defer s.ceiling.mu.Unlock()
+	if !s.ceiling.unnamed.take(unrecordedRate, unrecordedBurst, now) &&
+		!s.ceiling.b.take(unrecordedCeilingRate, unrecordedCeilingBurst-unnamedReserve, now) {
 		return pastCeiling
 	}
 	return unrecordedWritten
@@ -197,7 +211,7 @@ func (s *unrecordedState) allow(caller uint64, now time.Duration) int {
 	if b.spent+1 > unrecordedBurst {
 		return pastCaller
 	}
-	if !s.takeCeiling(0, now) {
+	if !s.takeCeiling(now) {
 		return pastCeiling
 	}
 	b.spent++
@@ -217,11 +231,11 @@ func (s *unrecordedState) allow(caller uint64, now time.Duration) int {
 	return unrecordedWritten
 }
 
-// takeCeiling takes a token from the ceiling at now if it holds more than reserve.
-func (s *unrecordedState) takeCeiling(reserve float64, now time.Duration) bool {
+// takeCeiling takes a token from the ceiling at now.
+func (s *unrecordedState) takeCeiling(now time.Duration) bool {
 	s.ceiling.mu.Lock()
 	defer s.ceiling.mu.Unlock()
-	return s.ceiling.b.take(unrecordedCeilingRate, unrecordedCeilingBurst-reserve, now)
+	return s.ceiling.b.take(unrecordedCeilingRate, unrecordedCeilingBurst, now)
 }
 
 // room reports whether the shard has room for a new caller at now, sweeping out the callers whose

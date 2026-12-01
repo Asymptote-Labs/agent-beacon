@@ -154,11 +154,12 @@ func TestTruncatedStream(t *testing.T) {
 }
 
 // A stream of calls going unrecorded writes a bounded number of records; the rest are counted.
-// Calls naming no caller share the ceiling less what it keeps for named callers.
+// Calls naming no caller have their floor and share the ceiling less what it keeps for named
+// callers.
 func TestUnrecordedRateLimited(t *testing.T) {
 	s := &memSink{}
 	p := New(Config{Analyzers: []Analyzer{&gapReporter{}}, Routes: []Route{{Name: "s", Sink: s}}})
-	const pool = unrecordedCeilingBurst - unnamedReserve
+	const pool = unrecordedBurst + unrecordedCeilingBurst - unnamedReserve
 	const n = pool + 500
 	for range n {
 		p.Unrecorded(&gateway.Call{Gateway: "test"}, gateway.Overloaded, "body budget")
@@ -166,7 +167,7 @@ func TestUnrecordedRateLimited(t *testing.T) {
 	p.Close()
 	written := len(gaps(s))
 	st := p.Stats()
-	if written > pool+unrecordedCeilingRate || written < pool {
+	if written > pool+unrecordedRate+unrecordedCeilingRate || written < pool {
 		t.Errorf("%d of %d written, want about the pool of %d", written, n, pool)
 	}
 	if st.Unrecorded[string(gateway.Overloaded)] != n || st.UnrecordedUnwritten != uint64(n-written) || st.UnrecordedCeiling != uint64(n-written) {
@@ -232,9 +233,9 @@ func TestUnrecordedCaller(t *testing.T) {
 }
 
 // Calls naming no caller may be any caller's, so they are not held to one caller's allowance: a
-// stream of them past one caller's burst still has others written. They are held to the ceiling,
-// less a named caller's burst that it keeps: a named caller still has its own allowance, and no
-// more.
+// stream of them past one caller's burst still has others written. They have a floor of their own
+// and share the ceiling less a named caller's burst that it keeps: a named caller still has its
+// own allowance, and no more.
 func TestUnrecordedUnnamed(t *testing.T) {
 	s := newUnrecordedState()
 	anyone := &gateway.Client{UserAgent: "litellm"}
@@ -242,8 +243,8 @@ func TestUnrecordedUnnamed(t *testing.T) {
 	for s.admit(anyone, 0) == unrecordedWritten {
 		n++
 	}
-	if n <= unrecordedBurst || n > unrecordedCeilingBurst {
-		t.Fatalf("%d unnamed calls written, want more than one caller's burst of %d and at most the ceiling's %d", n, unrecordedBurst, unrecordedCeilingBurst)
+	if most := unrecordedBurst + unrecordedCeilingBurst - unnamedReserve; n <= unrecordedBurst || n > most {
+		t.Fatalf("%d unnamed calls written, want more than one caller's burst of %d and at most their floor and the ceiling's rest, %d", n, unrecordedBurst, most)
 	}
 	if got := s.admit(anyone, 0); got != pastCeiling {
 		t.Errorf("unnamed call past the pool: %d, want past the ceiling", got)
@@ -257,9 +258,52 @@ func TestUnrecordedUnnamed(t *testing.T) {
 	if got := s.admit(alice, 0); got != pastCaller {
 		t.Errorf("named call past its burst: %d, want past its own allowance", got)
 	}
-	// What refills below the reserve is the named callers' first.
-	if s.admit(anyone, 10*time.Millisecond) != pastCeiling || s.admit(&gateway.Client{Address: "10.0.0.2"}, 10*time.Millisecond) != unrecordedWritten {
-		t.Error("a refilled token went to an unnamed call ahead of a named caller")
+	// What refills of the ceiling below the reserve is the named callers' first; what refills of
+	// the floor is the unnamed calls'.
+	const later = 10 * time.Millisecond // a token of the floor, ten of the ceiling
+	if s.admit(anyone, later) != unrecordedWritten || s.admit(anyone, later) != pastCeiling {
+		t.Error("an unnamed call was not written from its refilled floor alone")
+	}
+	if s.admit(&gateway.Client{Address: "10.0.0.2"}, later) != unrecordedWritten {
+		t.Error("a refilled token of the ceiling went to an unnamed call ahead of a named caller")
+	}
+}
+
+// A flood of named callers, each within its own allowance and together past the ceiling, does not
+// silence the calls naming no caller: they keep being written at their floor's rate however long
+// the flood lasts, and the named callers keep the ceiling's.
+func TestUnrecordedUnnamedFloor(t *testing.T) {
+	s := newUnrecordedState()
+	const (
+		named  = 2 * unrecordedCeilingRate / unrecordedRate // callers enough for twice the ceiling
+		length = 30 * time.Second
+		window = 10 * time.Second // the flood's last seconds, long past every burst
+	)
+	anyone := &gateway.Client{UserAgent: "litellm"}
+	callers := make([]*gateway.Client, named)
+	for i := range callers {
+		callers[i] = &gateway.Client{Address: fmt.Sprintf("10.0.0.%d", i+1)}
+	}
+	var unnamedWritten, namedWritten int
+	// Every millisecond, a tenth of the named callers calls (each at its full rate), and every
+	// five milliseconds a call naming none (twice the floor's rate).
+	for now := time.Duration(0); now < length; now += time.Millisecond {
+		ms := int(now / time.Millisecond)
+		for i := ms % 10; i < named; i += 10 {
+			if s.admit(callers[i], now) == unrecordedWritten && now >= length-window {
+				namedWritten++
+			}
+		}
+		if ms%5 == 0 && s.admit(anyone, now) == unrecordedWritten && now >= length-window {
+			unnamedWritten++
+		}
+	}
+	seconds := int(window / time.Second)
+	if want := unrecordedRate * seconds; unnamedWritten < want-1 || unnamedWritten > want+1 {
+		t.Errorf("%d calls naming no caller written in the flood's last %ds, want their floor's %d", unnamedWritten, seconds, want)
+	}
+	if want := unrecordedCeilingRate * seconds; namedWritten < want-1 || namedWritten > want+1 {
+		t.Errorf("%d named calls written in the flood's last %ds, want the ceiling's %d", namedWritten, seconds, want)
 	}
 }
 
