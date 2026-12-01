@@ -98,6 +98,27 @@ func TestSanitizeEventWithHonorsRedactionAndTheAnswerLimit(t *testing.T) {
 	}
 }
 
+// A fetch tool's URL is redacted as a command line is: its userinfo and query carry credentials.
+// A file path, and a URL without one, are kept as written, and a redacted URL is still taken for
+// outside content.
+func TestSanitizeEventRedactsToolURL(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://deploy:ghp_abcdefghijklmnopqrstuvwxyz0123456789@github.com/org/repo?access_token=sk-live-abcdef123456": "https://deploy:[REDACTED]@github.com/org/repo?access_token=[REDACTED]",
+		"https://example.com/docs?page=2": "https://example.com/docs?page=2",
+		"/home/u/.aws/credentials":        "/home/u/.aws/credentials",
+	} {
+		event := NewEvent(NewEventOptions{Action: "tool.invoked", Harness: HarnessInfo{Name: "test"}})
+		event.Tool = &ToolInfo{Name: "WebFetch", Path: in}
+		got := SanitizeEvent(event, DefaultMaxEventBytes).Tool.Path
+		if got != want {
+			t.Errorf("tool.path %q written as %q, want %q", in, got, want)
+		}
+		if IngestedContentTarget(got) != IngestedContentTarget(in) {
+			t.Errorf("tool.path %q: redaction changed whether it is outside content", in)
+		}
+	}
+}
+
 func TestSanitizeEventRedactsAndTruncates(t *testing.T) {
 	event := NewEvent(NewEventOptions{
 		Action:  "tool.invoked",

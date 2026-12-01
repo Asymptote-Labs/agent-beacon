@@ -60,18 +60,57 @@ These apply whichever gateway you attach to.
 
 - **Fail open.** Every shipped configuration lets model calls through unrecorded when
   `beacon-gateway` is down or slow. Keep it that way: the open build observes only and never
-  blocks a call.
+  blocks a call. A call the running gateway lets through without recording its content is
+  recorded as having gone through unrecorded (see below); a gateway that is down records nothing.
 - **Health and counters.** `/healthz` and `/stats` are served on the admin listener
   (`admin: 127.0.0.1:4029`). `/stats` counts calls, calls let through unanalyzed when admission
-  was full, analysis failures and records dropped per output.
+  was full, analysis failures, records dropped per output, and calls that went through
+  unrecorded, by reason (`unrecorded`). `history` counts the requests whose resent history was
+  checked: how many matched what this process recorded in memory (`matched_memo`), what the store
+  held (`matched_store`), or nothing (`unmatched`), and how many carried history no call had
+  recorded (`unverified`). In a steady conversation nearly every request matches in memory.
+  `debug.pprof` needs a loopback admin address; reach it with `kubectl port-forward` or
+  `docker exec`. A profile or trace runs at most 60 seconds.
+- **Configuration.** `${VAR}` in a value is replaced by the variable's value, taken as it is, never
+  read as YAML. A variable that is unset or empty is an error, so a secret that failed to load
+  stops `beacon-gateway` rather than leaving a setting empty.
 - **Replicas.** The open build's `store` is in memory and per process. Run one `beacon-gateway`
   per gateway replica (a sidecar), and expect a session whose calls land on several replicas to
   record its system text and tool definitions once per replica.
 - **Load.** `pipeline.max_in_flight` (default two per CPU), `pipeline.max_body_bytes` and
   `pipeline.queue_wait` bound the work in progress; a call that waits longer than `queue_wait`
-  goes through unrecorded. `gc.memory_limit` defaults to 80% of the container's memory limit.
+  goes through unrecorded. Memory is reserved for a body as it arrives, never for the length it
+  only declares: a body holds the one buffer it is read into, at most 1 MiB until it has sent that
+  much and at most four times what it has sent after. A call (an Envoy request and its reply
+  together) counts for at most the whole `max_body_bytes`, so one larger than that still runs,
+  alone. Only a call's first reservation waits for memory, up to `queue_wait`. A body's later
+  growth, and an Envoy reply, which grows on its request's reservation, never wait: they are
+  granted free memory at once, ahead of calls still waiting for their first reservation, so calls
+  under way finish first; when the budget is full, they are refused at once and the call goes
+  through unrecorded (`overloaded`), releasing what it held, so calls that hold memory never wait
+  for each other. `gc.memory_limit` defaults to 80% of the container's memory limit.
+- **Limits on what a call can carry.** A request of more than 50,000 messages is not analyzed
+  (`unreadable`). A session id longer than 256 bytes is recorded as `sha256:` and its digest, the
+  same on every call. Identifiers an event carries (the caller, model, tool names and targets, call
+  and response ids) are cut to 1 KiB, a tool name to 256 bytes, and every line is kept within
+  Beacon's 64 KiB event limit, as the endpoint's writers keep theirs.
+- **Bodies are read as the provider and client read them.** A path is matched in any letter case
+  after its percent-escapes, dot segments and repeated slashes are resolved, a body led by a UTF-8
+  byte order mark is read from after it, and a request naming `model` twice is recorded with the
+  last, the one providers use. A streamed reply with an event that does not decode is recorded from the
+  events that do, and the call also writes an `unreadable` `gateway.call_unrecorded` event giving
+  the number skipped. A shell or read tool call is bound from the argument its own tool runs
+  (`cmd` for Codex's `exec_command`, `command` for every other shell tool; `file_path`, `filePath`
+  or `path` by tool); when the call also carries a different value under another of those keys,
+  each value is recorded as an event of its own, with the call's `gen_ai.tool.call.id`, so a rule
+  judges each path or command alone. Values that differ only in case or surrounding space are
+  different values; each event but the tool's own carries the key it was read from in
+  `tool.argument`, which gives it an `event.id` of its own.
 - **Outputs.** Write `beacon.event` records to a file your log shipper reads. The file uses the
-  runtime JSONL schema, so the same SIEM mappings apply.
+  runtime JSONL schema, so the same SIEM mappings apply. The path must name the file itself: a
+  symbolic link there is refused. A new file is created readable by its owner only; an existing
+  one keeps its owner's and group's permissions and loses other users', so a shipper can read it
+  as a member of the file's group.
 - **Memory.** Size the sidecar by `beacon-gateway`'s own memory. A container's memory usage
   also counts the page cache of files written inside it, which Linux keeps until the container
   runs short. On Linux the `jsonl` output tells the kernel to drop what it has written once it is
@@ -83,13 +122,22 @@ These apply whichever gateway you attach to.
 - **Sessions.** Clients that send a session header get one session per conversation. Claude Code
   sends `x-claude-code-session-id`; other clients can send `session_id`, `x-session-id` or
   `conversation_id`, or set `pipeline.session_headers`.
+- **Callers.** What `beacon-gateway` remembers having recorded is kept per caller: per identity
+  when the adapter resolves one (identity headers, Portkey metadata), else per client address
+  (Envoy), so content one caller sends first is never taken as recorded for another who sends
+  the same session id. Without either, every caller shares one record of what was recorded;
+  configure identity headers to tell them apart. An identity is only as trustworthy as its
+  source: strip clients' copies of identity headers before the filter that sets them (Envoy),
+  and pin Portkey's identity metadata on the API key
+  ([Portkey](/runtimes/gateways/portkey#identity-you-can-trust)), or a caller can name itself as
+  another.
 
 ## What gets recorded
 
 | The call carries | Event |
 |------------------|-------|
 | System text, the first time a session sends it | `session.context` |
-| An MCP tool definition, the first time | `mcp.tool_listed` |
+| An MCP tool definition, the first time | `mcp.tool_listed`, with the input schema in `gen_ai.tool.definitions` and every description in it after the tool's own in `gen_ai.tool.description` |
 | New user text | `prompt.submitted` |
 | The model's text | `agent.message` |
 | The reply's token counts | `token.usage` (`gen_ai.usage`) |
@@ -97,10 +145,78 @@ These apply whichever gateway you attach to.
 | A fetch or any other tool call | `tool.invoked` |
 | A read's or MCP tool's result | `file.read`, `mcp.tool_invoked`, with the result and the call's arguments but not its path or MCP server, which the call carries |
 | Any other tool result | `tool.completed`, or `tool.failed` for an error |
+| Earlier user turns or tool results the caller's earlier calls did not carry | The same events, with `raw["gateway.history"]` `unverified`, and one `gateway.history_unverified` |
+| A model turn the client sent among them, or a reply it prefilled | `prompt.submitted`, with `raw["gateway.history"]` `unverified` and the turn in `gen_ai.input.messages` under the `assistant` role |
 
-Tool calls are recorded when the model makes them, before the agent acts on them. Replies carry
-`gen_ai.response.id`, the provider's message id, which is the same id the endpoint's session
-readers record, so a gateway's and an endpoint's record of one model call can be matched.
+Every event of a call names its caller's address in `client.address` when the adapter knows it
+(Envoy). Tool calls are recorded when the model makes them, before the agent acts on them.
+Replies carry `gen_ai.response.id`, the provider's message id, which is the same id the
+endpoint's session readers record, so a gateway's and an endpoint's record of one model call can
+be matched.
+
+### History a request resends
+
+A client resends the whole conversation with every call. `beacon-gateway` checks that history
+against what the caller's earlier calls carried, and records any earlier user turn or tool result
+none of them did, as if it were new: the model reads all of it, whatever the client claims about
+its past. Such a call also writes one `gateway.history_unverified` event (`event.kind:
+beacon_system`, severity `low`) saying how many turns it recorded from the history, how many model
+turns the client sent among them, and how much of the history matched. A resumed or compacted
+conversation, a restarted `beacon-gateway`, or a call reaching a replica that has not seen the
+conversation sends such history; so does a client that writes earlier turns, or prefills the
+model's reply, itself.
+
+The model reads a model turn the client sends as its own, so an instruction placed in one steers
+it as one in a user turn does. Each such turn is recorded too, as input the client sent, never as
+the model's `agent.message`: a `prompt.submitted` event whose `prompt.text` holds the turn's text,
+then each tool call's name and its arguments' member names and strings (decoded, one per line),
+which the prompt-injection rules read; `gen_ai.input.messages` holds the turn itself under the
+`assistant` role. Its tool calls are not recorded as the commands, reads or MCP calls they ask
+for, because nothing says the model asked for them or that they ran; a call's result in the same
+history is recorded with the call's target, as any result is. Metadata-only retention drops the
+turn's text and calls, as it does a prompt's. A model turn that follows history the caller's
+earlier calls carried is taken to be the reply those calls recorded, and is not recorded again.
+
+### Calls that go through unrecorded
+
+A call the gateway lets through without analyzing its content writes one
+`gateway.call_unrecorded` event (`event.kind: beacon_system`, severity `low`) instead of
+nothing. `error.type` says why, and survives Metadata-only retention:
+
+| `error.type` | The call was |
+|--------------|--------------|
+| `overloaded` | refused because the bodies being read or the calls being analyzed filled `beacon-gateway`'s capacity |
+| `too_large` | larger than the adapter's limit (`max_body`), before or after decompression; for a streamed reply, the part past the limit, the events before it being recorded |
+| `unreadable` | not readable or decodable as the protocol its path names; for a streamed reply, events of it that did not decode, the rest being recorded; for a request, messages of the history it resends that did not decode, the rest being recorded. Such a message is reported once per caller, by the first call resending it, and the model turns after it are recorded with that call; later calls resending it report it again only if that report was not written |
+
+A record an output drops (its queue full, or the write failed) is not taken as recorded: the
+content is recorded when a later call sends it again. A store that fails is never taken as saying
+content was recorded: whatever it cannot answer for (the call's system text, tool definitions and
+resent history) is recorded as new.
+
+The event names the call's gateway and call id (`raw`), its session, caller, harness and model as
+far as they were known when it went through, and nothing of its content. Envoy knows a call's
+headers before its body, so its events carry the caller and session. A LiteLLM or Portkey callout
+carries them in its payload: one whose payload did not decode names the caller and session as far
+as it decoded, and one refused under load or over the size limit before its payload was read
+names only the gateway. The bundled `gateway-call-unrecorded` rule fires on each one. Load and
+unusual clients produce them, and so does a client keeping calls out of the record on purpose, so
+a stream of them, or one in a session under review, is worth a look.
+
+Each caller an event names (its identity, else its address) has 100 written a second, with
+bursts of 1,000, so one caller's stream does not silence another's. All named callers together
+have 1,000 a second, with bursts of 4,096, so their streams cannot crowd other calls' records out
+of the outputs. Events that name no caller (the LiteLLM and Portkey callouts refused or too large
+before their payload was read) cannot be told apart by caller, so they share an allowance of
+their own: 100 a second, with bursts of 1,000, that no named caller uses, so a flood of named
+callers never silences them. Past it they share the named callers' limit, less one caller's burst
+that is kept for the callers that are named: up to 1,100 a second in all, with bursts of 4,096.
+A stream of them can use up what the other unnamed callouts share, but not what a named caller
+has. At most 1,100 events are written a second, in bursts of at most 5,096. Past any of these, the
+rest are counted (`unrecorded_unwritten` in `/stats`, and of them `unrecorded_ceiling` past the
+limit of all callers or of unnamed ones) rather than written. A body that declares no protocol
+the gateway reads, such as a `GET` or a path that is not a model endpoint, is not a model call
+and is not reported.
 
 ## Related
 

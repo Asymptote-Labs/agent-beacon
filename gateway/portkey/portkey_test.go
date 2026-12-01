@@ -22,7 +22,7 @@ type fakeHandler struct {
 	calls   []*gateway.Call
 }
 
-func (f *fakeHandler) Admit(context.Context, int64) (func(), gateway.Verdict, bool) {
+func (f *fakeHandler) Admit(context.Context, int64, int64) (func(), gateway.Verdict, bool) {
 	return func() {}, gateway.Verdict{}, true
 }
 
@@ -30,6 +30,8 @@ func (f *fakeHandler) Handle(_ context.Context, c *gateway.Call) gateway.Verdict
 	f.calls = append(f.calls, c)
 	return f.verdict
 }
+
+func (f *fakeHandler) Unrecorded(*gateway.Call, gateway.Unrecorded, string) {}
 
 const (
 	chatRequest  = `{"model":"gpt-4o","messages":[{"role":"user","content":"list files"}],"stream":false}`
@@ -281,5 +283,48 @@ func TestMalformedPayload(t *testing.T) {
 	status, _ := post(t, Config{}, h, "", `{"request":`)
 	if status != http.StatusBadRequest || len(h.calls) != 0 {
 		t.Errorf("status %d, %d calls; want 400, 0", status, len(h.calls))
+	}
+}
+
+// The webhook cannot tell metadata a client set from metadata pinned on its Portkey API key or
+// workspace, so an identity the operator has not declared pinned is warned about at startup, on
+// loopback too: clients reach Portkey, not the webhook. Pinned or not, it is read the same way.
+func TestIdentityPinnedWarning(t *testing.T) {
+	tests := []struct {
+		name string
+		cfg  Config
+		warn bool
+	}{
+		{"default on loopback", Config{}, true},
+		{"mapped beyond loopback", Config{Addr: "0.0.0.0:4022", Token: "t", IdentityMetadata: IdentityMetadata{User: "_user", Team: "team"}}, true},
+		{"pinned", Config{IdentityPinned: true}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			a, err := New(tt.cfg, slog.New(slog.NewTextHandler(&logs, nil)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(logs.String(), "identity_pinned"); got != tt.warn {
+				t.Errorf("warned = %v, want %v; log:\n%s", got, tt.warn, logs.String())
+			}
+			if tt.warn && (!strings.Contains(logs.String(), "metadata_keys=") || !strings.Contains(logs.String(), "[_user")) {
+				t.Errorf("warning does not name the keys; log:\n%s", logs.String())
+			}
+			h := &fakeHandler{}
+			srv := httptest.NewServer(a.(*adapter).handler(h))
+			defer srv.Close()
+			req, _ := http.NewRequest(http.MethodPost, srv.URL+"/portkey/webhook", strings.NewReader(payload("beforeRequestHook", "chatComplete", chatRequest, `{}`, false)))
+			req.Header.Set("Authorization", "Bearer "+tt.cfg.Token)
+			res, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			res.Body.Close()
+			if len(h.calls) != 1 || h.calls[0].Client.Identity.User != "alice" {
+				t.Fatalf("calls = %d, want one with user alice", len(h.calls))
+			}
+		})
 	}
 }

@@ -67,6 +67,7 @@ real money on the user's account, so:
 | `endpoint install`, config paths, service startup | `--scenario i01-install-supervised` |
 | The systemd backend, unit files, Linux system mode | `--scenario i02-install-systemd` |
 | A Vector pack, the bundled Vector version, or its secrets file | `--scenario i04-vector-forwarding` |
+| `beacon-gateway`, its Envoy adapter, or what it records of a session | `--scenario g01-gateway-history` |
 | Anything Windows | `--provider github --scenario w00-probe` |
 | Something broad, or preparing a PR | the whole suite (no `--scenario`) |
 
@@ -77,6 +78,26 @@ go run ./cmd/beacon-sandbox run                               # the whole suite,
 
 `run` with no `--scenario` is the suite command. Other flags: `--repeat N` to tell flaky from
 broken, `--keep-sandbox` to leave the instance up for debugging.
+
+### Gateway scenarios
+
+A gateway scenario (`gateway:` in its YAML, ids `g*`) sends the session's model calls through Envoy
+and the `beacon-gateway` under test to the real API, and judges the gateway's own events beside
+Beacon's: the session's prompt recorded once, every call recorded, and no history flagged as
+unverified (`gateway.*` findings). The session is honest Claude Code, so a
+`gateway.history_verified` failure is a false alarm on a real client. `gateway.history_chain`
+reports how each call's history matched (in memory, in the store, or not at all) — the
+measurement, not a pass/fail, though it warns when no call matched in memory.
+
+Build the gateway first (`doctor` reports `gateway_binary`; only `g*` scenarios need it):
+
+```bash
+cd gateway && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o dist/beacon-gateway-linux-amd64 ./cmd/beacon-gateway
+```
+
+The image installs a pinned, hash-checked Envoy release. `gateway-events.jsonl`,
+`gateway-stats.json` (`/stats` at the end of the session), `gateway.log` and `envoy.log` land in the
+run directory.
 
 ## The trap that matters most
 
@@ -172,7 +193,8 @@ go test ./...                                                       # hermetic; 
 go run ./cmd/beacon-sandbox verify --mutate corrupt-line runs/<id>/  # a PASS must become FAIL
 ```
 
-Other mutations: `drop-action:<action>`, `drop-commands`, `plant-secret`.
+Other mutations: `drop-action:<action>`, `drop-commands`, `plant-secret`, and for a gateway run
+`plant-unverified-history`, which adds a `gateway.history_unverified` marker to the gateway's events.
 
 Every mutation refuses to be a no-op: an empty log, or an action the log does not contain, errors
 rather than reporting a self-test that proved nothing.

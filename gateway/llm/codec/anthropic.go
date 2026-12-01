@@ -4,8 +4,8 @@ import (
 	"bytes"
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
+	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 
@@ -65,19 +65,22 @@ func decodeAnthropicRequest(body []byte, skim *skimInput) (*llm.Request, error) 
 		case "stream":
 			return true, json.UnmarshalDecode(dec, &req.Stream)
 		case "system":
+			// system, messages and tools sent twice keep both values (see allText).
 			if v, ok, err := skim.member(dec, "system"); ok {
-				system, _ = v.([]llm.Part)
+				parts, _ := v.([]llm.Part)
+				system = joinParts(system, parts)
 				return true, err
 			}
-			system = nil
-			return true, json.UnmarshalDecode(dec, &system)
+			var parts anthropicContent
+			err := json.UnmarshalDecode(dec, &parts)
+			system = joinParts(system, parts)
+			return true, err
 		case "messages":
 			if skim != nil {
-				var err error
-				req.Messages, req.Elided, _, err = skim.messages(dec, anthropic{})
+				msgs, elided, _, err := skim.messages(dec, anthropic{})
+				req.Messages, req.Elided = joinParts(req.Messages, msgs), joinInventory(req.Elided, elided)
 				return true, err
 			}
-			req.Messages = nil
 			var m anthropicMessage
 			return true, readArray(dec, func() error {
 				m = anthropicMessage{}
@@ -89,12 +92,13 @@ func decodeAnthropicRequest(body []byte, skim *skimInput) (*llm.Request, error) 
 			})
 		case "tools":
 			if v, ok, err := skim.member(dec, "tools"); ok {
-				tools, _ = v.([]llm.Tool)
+				ts, _ := v.([]llm.Tool)
+				tools = joinParts(tools, ts)
 				return true, err
 			}
 			var ts []anthropicTool
 			err := json.UnmarshalDecode(dec, &ts)
-			tools = anthropicTools(ts)
+			tools = joinParts(tools, anthropicTools(ts))
 			return true, err
 		}
 		return formats.read(dec, name)
@@ -167,7 +171,7 @@ func (anthropic) decode(raw []byte, msgs []llm.Message) ([]llm.Message, bool, st
 
 // measure mirrors anthropicMessage's decoding.
 func (anthropic) measure(sk *skimmer, raw []byte) bool {
-	s := rawScan{b: raw}
+	s := rawScan{b: raw, marked: &sk.sawMarker}
 	var (
 		role    []byte
 		content partSum
@@ -229,8 +233,8 @@ func (sk *skimmer) anthropicContent(s *rawScan, ps *partSum, top bool) bool {
 }
 
 // anthropicBlock measures what anthropicBlock decodes and appendParts appends. It gives up on
-// a repeated type or content, whose decoding depends on member order, on documents and server
-// tool results, whose content it does not mirror.
+// a repeated type, content or input, whose decoding depends on member order or adds parts, on
+// documents and server tool results, whose content it does not mirror.
 func (sk *skimmer) anthropicBlock(s *rawScan, ps *partSum, top bool) bool {
 	if s.peek() != '{' {
 		return false
@@ -238,7 +242,7 @@ func (sk *skimmer) anthropicBlock(s *rawScan, ps *partSum, top bool) bool {
 	s.open()
 	var (
 		typ, id                                 []byte
-		typSeen, contentSeen                    bool
+		typSeen, contentSeen, inputSeen         bool
 		textLen, thinkingLen, nameLen, inputLen int
 		content                                 partSum
 		early                                   []byte // content before type
@@ -257,11 +261,9 @@ func (sk *skimmer) anthropicBlock(s *rawScan, ps *partSum, top bool) bool {
 			ok = !typSeen && s.strVal(&typ)
 			typSeen = true
 		case "text":
-			textLen = 0
-			ok = s.strLen(&textLen)
+			ok = s.strJoinLen(&textLen)
 		case "thinking":
-			thinkingLen = 0
-			ok = s.strLen(&thinkingLen)
+			ok = s.strJoinLen(&thinkingLen)
 		case "id":
 			id = nil
 			ok = s.strVal(&id)
@@ -274,6 +276,10 @@ func (sk *skimmer) anthropicBlock(s *rawScan, ps *partSum, top bool) bool {
 		case "is_error":
 			ok = s.boolVal()
 		case "input":
+			if inputSeen {
+				return false
+			}
+			inputSeen = true
 			inputLen = s.compactValLen()
 		case "source":
 			ok = sk.anthropicSource(s)
@@ -286,6 +292,11 @@ func (sk *skimmer) anthropicBlock(s *rawScan, ps *partSum, top bool) bool {
 				early = s.value()
 				break
 			}
+			// A tool result nested in a tool result's content is read as text by the decoder
+			// (anthropicBlock.decodeContent), which the measurer does not mirror.
+			if !top && string(typ) == "tool_result" {
+				return false
+			}
 			ok = sk.anthropicBlockContent(s, typ, &content)
 		default:
 			s.skip()
@@ -295,7 +306,10 @@ func (sk *skimmer) anthropicBlock(s *rawScan, ps *partSum, top bool) bool {
 		}
 	}
 	if early != nil {
-		es := rawScan{b: early}
+		if !top && string(typ) == "tool_result" {
+			return false
+		}
+		es := rawScan{b: early, marked: s.marked}
 		if !sk.anthropicBlockContent(&es, typ, &content) {
 			return false
 		}
@@ -308,7 +322,7 @@ func (sk *skimmer) anthropicBlock(s *rawScan, ps *partSum, top bool) bool {
 	case "redacted_thinking":
 	case "image":
 		ps.media++
-	case "document":
+	case "document", "search_result":
 		return false
 	case "tool_use", "server_tool_use", "mcp_tool_use":
 		ps.addCall(nameLen, inputLen)
@@ -318,7 +332,9 @@ func (sk *skimmer) anthropicBlock(s *rawScan, ps *partSum, top bool) bool {
 	case "tool_result":
 		ps.addResult(&content)
 	default:
-		if bytes.HasSuffix(typ, []byte("_tool_result")) {
+		// A type the codec does not know has its content's text read by the decoder
+		// (anthropicBlock.decodeContent), which the measurer does not mirror.
+		if bytes.HasSuffix(typ, []byte("_tool_result")) || contentSeen {
 			return false
 		}
 		ps.addText(textLen)
@@ -375,56 +391,71 @@ func (sk *skimmer) anthropicSource(s *rawScan) bool {
 	}
 }
 
-// anthropicContent is a content field, a string or an array of blocks, decoded into parts.
+// anthropicContent is a content field, a string or an array of blocks, decoded into parts. A
+// content member sent again appends its parts (see allText).
 type anthropicContent []llm.Part
 
 func (c *anthropicContent) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
+	parts, err := decodeAnthropicContent(dec, false)
+	*c = joinParts(*c, parts)
+	return err
+}
+
+// decodeAnthropicContent decodes a content field. nested is set for a tool result's content, whose
+// blocks are themselves inside a block.
+func decodeAnthropicContent(dec *jsontext.Decoder, nested bool) ([]llm.Part, error) {
 	switch dec.PeekKind() {
 	case 'n':
 		_, err := dec.ReadToken()
-		return err
+		return nil, err
 	case '"':
 		s, err := readString(dec)
-		*c = appendText(nil, llm.PartText, s)
-		return err
+		return appendText(nil, llm.PartText, s), err
 	case '[':
 		if _, err := dec.ReadToken(); err != nil {
-			return err
+			return nil, err
 		}
 		var parts []llm.Part
 		for dec.PeekKind() != ']' {
-			var b anthropicBlock
+			b := anthropicBlock{nested: nested}
 			if err := b.decode(dec); err != nil {
-				return err
+				return nil, err
 			}
 			parts = b.appendParts(parts)
 		}
-		*c = parts
 		_, err := dec.ReadToken()
-		return err
+		return parts, err
 	}
-	return fmt.Errorf("content is neither a string nor an array")
+	return nil, fmt.Errorf("content is neither a string nor an array")
 }
 
 // anthropicBlock is any content block; fields are shared across block types. Content holds a
 // tool result's parts, decoded as the block's type requires.
 type anthropicBlock struct {
-	Type      string
-	Text      string
-	Thinking  string
-	ID        string
-	Name      string
-	Input     string // compact JSON
+	Type     string
+	Text     string
+	Thinking string
+	ID       string
+	Name     string
+	Input    string // compact JSON
+	// MoreInput are the values of an input member sent again, each read as a call of its own.
+	MoreInput []string
 	ToolUseID string
 	IsError   bool
 	Content   []llm.Part
 	Source    *anthropicSource
+	// SourceText is a source given as a string: a search result's URL or citation.
+	SourceText string
+	// Title and Context are a document's or search result's, which the model reads with it.
+	Title, Context string
+	// nested is set for a block inside a tool result's content (decodeContent).
+	nested bool
 }
 
 type anthropicSource struct {
 	Type      string           `json:"type"`
 	MediaType string           `json:"media_type"`
-	Data      string           `json:"data"`
+	Data      allText          `json:"data"`
 	URL       string           `json:"url"`
 	FileID    string           `json:"file_id"`
 	Content   anthropicContent `json:"content"`
@@ -434,18 +465,28 @@ func (b *anthropicBlock) UnmarshalJSONFrom(dec *jsontext.Decoder) error { return
 
 // decode reads a block by hand because how its content decodes depends on its type. Clients put
 // type first; content that precedes it is decoded once the type is known, from the input it
-// still aliases (see unmarshal).
+// still aliases (see unmarshal). Text, input and content sent more than once keep every value
+// (see allText).
 func (b *anthropicBlock) decode(dec *jsontext.Decoder) error {
-	var early jsontext.Value
+	var (
+		early     jsontext.Value
+		moreEarly []jsontext.Value
+		inputSeen bool
+	)
 	err := readObject(dec, func(name []byte) error {
-		var err error
+		var (
+			s   string
+			err error
+		)
 		switch string(foldName(name)) {
 		case "type":
 			b.Type, err = readString(dec)
 		case "text":
-			b.Text, err = readString(dec)
+			s, err = readString(dec)
+			b.Text = joinText(b.Text, s)
 		case "thinking":
-			b.Thinking, err = readString(dec)
+			s, err = readString(dec)
+			b.Thinking = joinText(b.Thinking, s)
 		case "id":
 			b.ID, err = readString(dec)
 		case "name":
@@ -455,14 +496,35 @@ func (b *anthropicBlock) decode(dec *jsontext.Decoder) error {
 		case "is_error":
 			err = json.UnmarshalDecode(dec, &b.IsError)
 		case "input":
-			b.Input, err = readCompact(dec)
+			s, err = readCompact(dec)
+			if inputSeen {
+				b.MoreInput = append(b.MoreInput, s)
+			} else {
+				b.Input, inputSeen = s, true
+			}
 		case "source":
+			if dec.PeekKind() == '"' {
+				s, err = readString(dec)
+				b.SourceText = joinText(b.SourceText, s)
+				break
+			}
 			err = json.UnmarshalDecode(dec, &b.Source)
+		case "title":
+			s, err = readText(dec)
+			b.Title = joinText(b.Title, s)
+		case "context":
+			s, err = readText(dec)
+			b.Context = joinText(b.Context, s)
 		case "content":
 			if b.Type != "" {
 				return b.decodeContent(dec)
 			}
-			early, err = dec.ReadValue()
+			var v jsontext.Value
+			if v, err = dec.ReadValue(); early == nil {
+				early = v
+			} else {
+				moreEarly = append(moreEarly, v)
+			}
 		default:
 			err = dec.SkipValue()
 		}
@@ -472,31 +534,56 @@ func (b *anthropicBlock) decode(dec *jsontext.Decoder) error {
 		return err
 	}
 	f := decodeFunc(b.decodeContent)
-	return unmarshal(early, &f)
+	if err := unmarshal(early, &f); err != nil {
+		return err
+	}
+	for _, v := range moreEarly {
+		if err := unmarshal(v, &f); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-// decodeContent decodes a tool result's content; other blocks' content is not read by the model
-// as content (a search result's is carried by its own fields) and is skipped.
+// decodeContent decodes the content of a block whose content the model reads: a tool result's, a
+// search result's, and that of a block type this codec does not know, whose text is collected
+// rather than dropped. Other blocks' content is skipped.
+//
+// A tool result nested in a tool result's content (which the API does not define) has its text
+// read in one pass rather than decoded as blocks. Decoded as blocks, each level's content, read
+// ahead of its type, was scanned once to hold and again to decode, at every level: a body of a
+// few thousand such levels took seconds per megabyte, and held an analysis slot for it.
 func (b *anthropicBlock) decodeContent(dec *jsontext.Decoder) error {
 	switch {
-	case b.Type == "tool_result":
-		var c anthropicContent
-		if err := c.UnmarshalJSONFrom(dec); err != nil {
-			return fmt.Errorf("tool_result %s: %w", b.ToolUseID, err)
+	case (b.Type == "tool_result" || b.Type == "search_result") && !b.nested:
+		parts, err := decodeAnthropicContent(dec, true)
+		if err != nil {
+			return fmt.Errorf("%s %s: %w", b.Type, b.ToolUseID, err)
 		}
-		b.Content = c
-	case strings.HasSuffix(b.Type, "_tool_result"):
+		b.Content = joinParts(b.Content, parts)
+	case knownAnthropicBlocks[b.Type]:
+		return dec.SkipValue()
+	default:
+		// Server tool results, a nested tool result, and block types this codec predates: the
+		// text the model reads in them, however they nest it.
 		v, err := dec.ReadValue()
 		if err != nil {
 			return err
 		}
-		if b.Content, err = serverResultText(v); err != nil {
+		parts, err := serverResultText(v)
+		if err != nil {
 			return fmt.Errorf("%s %s: %w", b.Type, b.ToolUseID, err)
 		}
-	default:
-		return dec.SkipValue()
+		b.Content = joinParts(b.Content, parts)
 	}
 	return nil
+}
+
+// knownAnthropicBlocks are the block types whose content, when they have any, the model does not
+// read as content: their text is in their own fields.
+var knownAnthropicBlocks = map[string]bool{
+	"text": true, "thinking": true, "redacted_thinking": true, "image": true, "document": true,
+	"tool_use": true, "server_tool_use": true, "mcp_tool_use": true,
 }
 
 // appendParts classifies the block by its type, whatever role carries it.
@@ -512,22 +599,32 @@ func (b *anthropicBlock) appendParts(parts []llm.Part) []llm.Part {
 	case "image":
 		return append(parts, mediaPart(anthropicMedia("image", b.Source)))
 	case "document":
-		// A plain-text or content document is read by the model as text, so it is text here too.
+		// A plain-text or content document is read by the model as text, so it is text here too,
+		// with its title and context, which the model reads with it.
+		parts = appendText(appendText(parts, llm.PartText, b.Title), llm.PartText, b.Context)
 		switch {
 		case b.Source != nil && b.Source.Type == "text":
-			return appendText(parts, llm.PartText, b.Source.Data)
+			return appendText(parts, llm.PartText, string(b.Source.Data))
 		case b.Source != nil && b.Source.Type == "content":
 			return append(parts, b.Source.Content...)
 		}
 		return append(parts, mediaPart(anthropicMedia("document", b.Source)))
+	case "search_result":
+		// A search result is text the model reads: its title, where it came from, and its content.
+		parts = appendText(appendText(parts, llm.PartText, b.Title), llm.PartText, b.SourceText)
+		return append(parts, b.Content...)
 	case "tool_use", "server_tool_use", "mcp_tool_use":
-		return append(parts, callPart(b.ID, b.Name, b.Input))
+		parts = append(parts, callPart(b.ID, b.Name, b.Input))
+		for _, in := range b.MoreInput {
+			parts = append(parts, callPart(b.ID, b.Name, in))
+		}
+		return parts
 	}
 	if b.Type == "tool_result" || strings.HasSuffix(b.Type, "_tool_result") {
 		return append(parts, resultPart(b.ToolUseID, b.Content, b.IsError))
 	}
 	// A block type this codec predates still puts its text in front of the model.
-	return appendText(parts, llm.PartText, b.Text)
+	return append(appendText(parts, llm.PartText, b.Text), b.Content...)
 }
 
 func anthropicMedia(typ string, s *anthropicSource) *llm.Media {
@@ -537,7 +634,7 @@ func anthropicMedia(typ string, s *anthropicSource) *llm.Media {
 	}
 	switch s.Type {
 	case "base64":
-		m.MIME, m.Data = s.MediaType, s.Data
+		m.MIME, m.Data = s.MediaType, string(s.Data)
 	case "url":
 		m.URL = s.URL
 	case "file":
@@ -661,12 +758,64 @@ func decodeAnthropicResponse(body []byte) (*llm.Response, error) {
 // anthropicStreamBlock is a content block being assembled from its start event and deltas.
 type anthropicStreamBlock struct {
 	start anthropicBlock
+	index int    // the index it started at
 	text  []byte // text or thinking
 	args  []byte // tool input JSON fragments
 }
 
-// anthropicEvent is a stream event as the decoder reads one the fast path leaves to it. It is an
-// unnamed struct type, as errors decoding an event have always named it.
+// anthropicBlocks are a stream's content blocks in the order they started.
+type anthropicBlocks struct {
+	order []*anthropicStreamBlock // made with room for a few: most replies have one to three blocks
+	// byIndex is the block last started at each index, built only once a block starts at an
+	// index other than its position (a reused or skipped index); until then a block's index
+	// is its position in order, and order answers both lookups.
+	byIndex map[int]*anthropicStreamBlock
+	// Deltas run block by block: the blocks the last delta's index named are kept at hand.
+	cached       bool
+	lastIndex    int
+	last, lastAt *anthropicStreamBlock
+}
+
+func (bs *anthropicBlocks) start(index int, b *anthropicStreamBlock) {
+	b.index = index
+	if bs.byIndex == nil && index != len(bs.order) {
+		bs.byIndex = make(map[int]*anthropicStreamBlock, len(bs.order)+1)
+		for _, o := range bs.order {
+			bs.byIndex[o.index] = o
+		}
+	}
+	if bs.byIndex != nil {
+		bs.byIndex[index] = b
+	}
+	bs.order = append(bs.order, b)
+	bs.cached = false
+}
+
+// at returns the blocks a delta for index goes to: the block last started at index, as this
+// decoder has always read it, and the block at that position in start order, as the SDKs read
+// it (MessageStream appends each started block to its content list and indexes the list with a
+// delta's index). The two are the same block, returned once, unless the stream reuses or skips
+// indexes: then the delta goes to both, so that whichever a client follows is on record. Either
+// may be nil.
+func (bs *anthropicBlocks) at(index int) (byIndex, atPosition *anthropicStreamBlock) {
+	if bs.cached && bs.lastIndex == index {
+		return bs.last, bs.lastAt
+	}
+	switch {
+	case bs.byIndex != nil:
+		byIndex = bs.byIndex[index]
+		if index >= 0 && index < len(bs.order) && bs.order[index] != byIndex {
+			atPosition = bs.order[index]
+		}
+	case index >= 0 && index < len(bs.order):
+		byIndex = bs.order[index]
+	}
+	bs.cached, bs.lastIndex, bs.last, bs.lastAt = true, index, byIndex, atPosition
+	return byIndex, atPosition
+}
+
+// anthropicEvent is a stream event as the decoder reads one the fast path leaves to it, with
+// exactOptions. It is an unnamed struct type, as errors decoding an event have always named it.
 type anthropicEvent = struct {
 	Type    string `json:"type"`
 	Message *struct {
@@ -684,6 +833,18 @@ type anthropicEvent = struct {
 	} `json:"delta"`
 	Usage *anthropicUsage `json:"usage"`
 	Error *apiError       `json:"error"`
+}
+
+// anthropicLenientEvent is a delta event as decodeOptions read it: names in any letter case,
+// every value of a repeated member kept (anthropicLenientDelta).
+type anthropicLenientEvent struct {
+	Type  string `json:"type"`
+	Index int    `json:"index"`
+	Delta struct {
+		Text        allText `json:"text"`
+		PartialJSON allText `json:"partial_json"`
+		Thinking    allText `json:"thinking"`
+	} `json:"delta"`
 }
 
 // anthropicDelta is what the fast path reads of an event: a content_block_delta's index and its
@@ -762,37 +923,55 @@ func readAnthropicDelta(data []byte) (d anthropicDelta, ok bool) {
 	return d, true
 }
 
+// decodeAnthropicStream assembles a stream as the SDKs do (anthropic-sdk-python's MessageStream,
+// scripts/differential): blocks in the order they started, each event read with exactOptions.
+// Where a reading differs, both are recorded: a delta goes to every block it may name
+// (anthropicBlocks.at), a delta a lenient decoder reads differently (a name in another letter
+// case, a repeated member) adds what it reads as its own part after the reply, and a tool's
+// input sent whole in content_block_start is its input when no delta follows. An error event
+// after content has streamed ends the reply rather than discarding it: the client was shown that
+// content, and the error is counted as an event the reply could not be recorded from.
 func decodeAnthropicStream(body []byte) (*llm.Response, error) {
 	resp := &llm.Response{}
-	blocks := map[int]*anthropicStreamBlock{}
-	// Deltas run block by block: the last block looked up is kept at hand.
-	lastIndex, last := 0, (*anthropicStreamBlock)(nil)
+	var (
+		unread unreadEvents
+		extra  []llm.Part
+	)
+	blocks := anthropicBlocks{order: make([]*anthropicStreamBlock, 0, 4)}
+events:
 	for s := newSSEScanner(body); s.next(); {
 		if d, ok := readAnthropicDelta(s.data); ok {
 			if d.inert {
 				continue
 			}
-			b := last
-			if b == nil || lastIndex != d.index {
-				if b, ok = blocks[d.index]; !ok {
-					return nil, fmt.Errorf("content_block_delta for unstarted block %d", d.index)
+			a, b := blocks.at(d.index)
+			if a == nil && b == nil {
+				unread.skip(fmt.Errorf("content_block_delta for unstarted block %d", d.index))
+				continue
+			}
+			for _, blk := range [2]*anthropicStreamBlock{a, b} {
+				if blk == nil {
+					continue
 				}
-				lastIndex, last = d.index, b
-			}
-			if d.text.q != nil {
-				b.text = d.text.appendTo(b.text)
-			}
-			if d.thinking.q != nil {
-				b.text = d.thinking.appendTo(b.text)
-			}
-			if d.partial.q != nil {
-				b.args = d.partial.appendTo(b.args)
+				if d.text.q != nil {
+					blk.text = d.text.appendTo(blk.text)
+				}
+				if d.thinking.q != nil {
+					blk.text = d.thinking.appendTo(blk.text)
+				}
+				if d.partial.q != nil {
+					blk.args = d.partial.appendTo(blk.args)
+				}
 			}
 			continue
 		}
 		var e anthropicEvent
-		if err := unmarshal(s.data, &e); err != nil {
-			return nil, fmt.Errorf("event %q: %w", s.name, err)
+		if err := unmarshalExact(s.data, &e); err != nil {
+			unread.skip(fmt.Errorf("event %q: %w", s.name, err))
+			continue
+		}
+		if e.Type == "content_block_delta" || e.Type == "" {
+			extra = anthropicLenientDelta(extra, s.data, &e)
 		}
 		switch e.Type {
 		case "message_start":
@@ -802,19 +981,24 @@ func decodeAnthropicStream(body []byte) (*llm.Response, error) {
 			}
 		case "content_block_start":
 			if e.ContentBlock == nil {
-				return nil, fmt.Errorf("content_block_start %d without content_block", e.Index)
+				unread.skip(fmt.Errorf("content_block_start %d without content_block", e.Index))
+				continue
 			}
 			b := &anthropicStreamBlock{start: *e.ContentBlock}
 			b.text = append(append(b.text, e.ContentBlock.Text...), e.ContentBlock.Thinking...)
-			blocks[e.Index] = b
-			last = nil
+			blocks.start(e.Index, b)
 		case "content_block_delta":
-			b, ok := blocks[e.Index]
-			if !ok {
-				return nil, fmt.Errorf("content_block_delta for unstarted block %d", e.Index)
+			a, b := blocks.at(e.Index)
+			if a == nil && b == nil {
+				unread.skip(fmt.Errorf("content_block_delta for unstarted block %d", e.Index))
+				continue
 			}
-			b.text = append(append(b.text, e.Delta.Text...), e.Delta.Thinking...)
-			b.args = append(b.args, e.Delta.PartialJSON...)
+			for _, blk := range [2]*anthropicStreamBlock{a, b} {
+				if blk != nil {
+					blk.text = append(append(blk.text, e.Delta.Text...), e.Delta.Thinking...)
+					blk.args = append(blk.args, e.Delta.PartialJSON...)
+				}
+			}
 		case "message_delta":
 			if e.Delta.StopReason != "" {
 				resp.StopReason = e.Delta.StopReason
@@ -823,16 +1007,40 @@ func decodeAnthropicStream(body []byte) (*llm.Response, error) {
 				e.Usage.merge(&resp.Usage)
 			}
 		case "error":
-			if e.Error == nil {
-				return nil, fmt.Errorf("stream error without detail")
+			err := errors.New("stream error without detail")
+			if e.Error != nil {
+				err = e.Error.err()
 			}
-			return nil, e.Error.err()
+			if len(blocks.order) == 0 && extra == nil {
+				return nil, err
+			}
+			unread.skip(err)
+			break events
 		}
 	}
-	for _, i := range slices.Sorted(maps.Keys(blocks)) {
-		resp.Parts = blocks[i].appendParts(resp.Parts)
+	for _, b := range blocks.order {
+		resp.Parts = b.appendParts(resp.Parts)
 	}
-	return resp, nil
+	resp.Parts = append(resp.Parts, extra...)
+	return unread.record(resp), nil
+}
+
+// anthropicLenientDelta appends what decodeOptions, which match names in any letter case and
+// keep every value of a repeated member, read in a delta event beyond what exactOptions read
+// (e): its text as text parts of their own.
+func anthropicLenientDelta(extra []llm.Part, data []byte, e *anthropicEvent) []llm.Part {
+	var l anthropicLenientEvent
+	if unmarshal(data, &l) != nil || l.Type != "content_block_delta" {
+		return extra
+	}
+	if e.Type == "content_block_delta" && l.Index == e.Index && string(l.Delta.Text) == e.Delta.Text &&
+		string(l.Delta.Thinking) == e.Delta.Thinking && string(l.Delta.PartialJSON) == e.Delta.PartialJSON {
+		return extra
+	}
+	for _, s := range [...]allText{l.Delta.Text, l.Delta.Thinking, l.Delta.PartialJSON} {
+		extra = appendText(extra, llm.PartText, string(s))
+	}
+	return extra
 }
 
 func (b *anthropicStreamBlock) appendParts(parts []llm.Part) []llm.Part {
@@ -842,11 +1050,24 @@ func (b *anthropicStreamBlock) appendParts(parts []llm.Part) []llm.Part {
 	case "thinking":
 		return appendText(parts, llm.PartReasoning, bytesString(b.text))
 	case "tool_use", "server_tool_use", "mcp_tool_use":
-		args := bytesString(b.args)
-		if args == "" {
+		// The input streams as deltas after an empty input in the start event; an input sent
+		// whole in the start event is the input when no delta follows (as the SDKs read it),
+		// and a call of its own beside the streamed one when deltas do.
+		args, start := bytesString(b.args), b.start.Input
+		switch {
+		case args == "" && start == "":
 			args = "{}"
+		case args == "":
+			args, start = start, ""
 		}
-		return append(parts, callPart(b.start.ID, b.start.Name, args))
+		parts = append(parts, callPart(b.start.ID, b.start.Name, args))
+		if start != "" && start != "{}" && start != args {
+			parts = append(parts, callPart(b.start.ID, b.start.Name, start))
+		}
+		for _, in := range b.start.MoreInput {
+			parts = append(parts, callPart(b.start.ID, b.start.Name, in))
+		}
+		return parts
 	}
 	// Blocks that stream no deltas (server tool results) arrive whole in their start event.
 	return b.start.appendParts(parts)

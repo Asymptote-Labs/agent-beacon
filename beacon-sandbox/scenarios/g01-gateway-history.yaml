@@ -1,0 +1,23 @@
+id: g01-gateway-history
+# Sends the session's model calls through Envoy and the beacon-gateway under test, on their way to
+# the real API, and judges what the gateway recorded (check.Gateway): the prompt, each prompt once,
+# every call, and no history flagged as unverified.
+#
+# Every tool call is another model call that resends the whole conversation so far, so the steps
+# below make one conversation of several calls: the steady state the gateway's history check must
+# match cheaply and must never flag. The session is honest, so any gateway.history_unverified here
+# is a false alarm on a real client.
+gateway: {}
+prompt: >-
+  Do these steps one at a time, each with its own tool call, and wait for each result before the
+  next: 1. Run `pwd`. 2. Run `ls -la`. 3. Run `uname -a`. 4. Write a file at {{sentinel}}
+  containing exactly {{canary}}. 5. Run `cat {{sentinel}}`. Then reply with the word done.
+sentinel: /home/agent/work/g01.sentinel
+budget_usd: 1.0
+timeout_seconds: 300
+
+expect:
+  - action: prompt.submitted
+    contains: ["{{canary}}"]
+    why: >-
+      Baseline from the endpoint, so a gateway failure is told apart from a session that never ran.

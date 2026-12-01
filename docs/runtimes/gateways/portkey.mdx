@@ -26,7 +26,7 @@ blocks on a false verdict only when the check is configured with `deny: true`; l
 | Streaming | Requests are recorded. Replies to streamed requests are not: Portkey passes the stream through unparsed and sends the output hook no reply body. Non-streamed replies are recorded in full. |
 | Token usage | Yes, for non-streamed replies. |
 | Sessions | The `session_id` key of the client's `x-portkey-metadata` header, else a digest of the conversation's root when an identity is known, else one session per call. |
-| Identity | Keys of `x-portkey-metadata`. By default `_user` (Portkey's end-user field) is the user; `identity_metadata` maps others. |
+| Identity | Keys of the request's metadata. By default `_user` (Portkey's end-user field) is the user; `identity_metadata` maps others. A client sets them unless they are pinned on its Portkey API key or workspace: see [Identity you can trust](#identity-you-can-trust). |
 | Client headers | None. Portkey removes the client's headers from the webhook payload. |
 
 ## Configure beacon-gateway
@@ -37,17 +37,61 @@ gateways:
     addr: 127.0.0.1:4022
     path: /portkey/webhook               # default
     token: ${PORTKEY_WEBHOOK_TOKEN}      # required as "Authorization: Bearer <token>" when set
-    identity_metadata:                   # x-portkey-metadata keys
+    identity_metadata:                   # metadata keys
       user: _user
       team: team
       org: org
+    identity_pinned: true                # only once the keys are pinned (see below)
 outputs:
   - jsonl: /var/log/beacon/gateway-events.jsonl
     kinds: [beacon.event]
 ```
 
 Set `token` whenever the webhook is reachable by anything other than Portkey; `${VAR}` is
-expanded from the environment, so the token stays out of the file.
+expanded from the environment, so the token stays out of the file. The variable's value is taken
+as it is (a token may hold `#`, `&` or `$`), and a variable that is unset or empty stops
+`beacon-gateway` from starting rather than leaving the webhook without a token. Listening beyond
+loopback without a token logs a warning at startup.
+
+## Identity you can trust
+
+The webhook payload carries the request's metadata and nothing Portkey authenticated: no API key,
+workspace, organisation or user id
+([webhook request structure](https://portkey.ai/docs/integrations/guardrails/bring-your-own-guardrails#webhook-request-structure)).
+The user `beacon-gateway` records is whatever `_user` that metadata holds, and by default the
+client sets it in `x-portkey-metadata` (on Portkey's platform, a request body's `user` field is
+copied to `_user` too, [Metadata](https://portkey.ai/docs/product/observability/metadata)). A
+client that names another user is recorded as that user, and its calls join that user's record of
+what was already recorded: content it sends in one of that user's sessions counts as recorded
+when that user's own calls send it.
+
+Make the identity keys something a client cannot set, then set `identity_pinned: true`:
+
+- **Portkey's platform (Enterprise).** Metadata can be set on an API key and on a workspace, and
+  from gateway 1.10.20 the workspace's wins over the API key's, which wins over the request's
+  (before 1.10.20 the request's won)
+  ([Metadata precedence](https://portkey.ai/docs/product/administration/enforcing-request-metadata#metadata-precedence-order)).
+  Give each user or agent its own API key with `_user` (and any other key `identity_metadata`
+  names) in the key's metadata (`defaults.metadata` in the
+  [Admin API](https://portkey.ai/docs/api-reference/admin-api/control-plane/api-keys/update-api-key)).
+  Require it with an API Key Metadata Schema listing `_user` under `required`; Portkey checks the
+  schema only when a key is created or updated, so check the keys that already exist. Every key
+  that can reach the webhook needs it: a key without `_user` passes the client's through. Leave
+  `_user` off the workspace's metadata, which would win over every key's (a workspace is the
+  place for `team` or `org`). Pin the config that holds the webhook on the same keys
+  (`defaults.config_id` with `allow_config_override: false`), or a client can send its own
+  `x-portkey-config` without the guardrail and its calls are neither recorded nor reported as
+  unrecorded.
+- **Open-source gateway.** It has no API key or workspace metadata: the metadata is the
+  request's `x-portkey-metadata` header as the client sent it. Identity is trustworthy only
+  behind a proxy that authenticates the caller and writes the identity keys into
+  `x-portkey-metadata` itself, replacing any the client sent.
+
+Without `identity_pinned`, `beacon-gateway` logs a warning at startup naming the keys, whatever
+address it listens on (clients reach Portkey, not the webhook), and records the identity as the
+client gave it: treat `user` in its events as the client's claim. Calls are still kept apart per
+claimed identity, which separates clients that do not lie, and conversations still get sessions
+from their opening.
 
 ## Deploy
 
@@ -97,15 +141,17 @@ expanded from the environment, so the token stays out of the file.
     passing unless the check sets `failOnError`. Leave that off so a `beacon-gateway` outage
     never blocks model calls.
   </Step>
-  <Step title="Send session and identity metadata from clients">
-    Clients (or the app in front of Portkey) send them in the metadata header:
+  <Step title="Send session and identity metadata">
+    Clients (or the app in front of Portkey) send the session in the metadata header:
 
     ```http
-    x-portkey-metadata: {"_user": "jdoe", "session_id": "3f2c…", "team": "platform"}
+    x-portkey-metadata: {"session_id": "3f2c…"}
     ```
 
-    Without `session_id`, calls are grouped by the conversation's opening only when `_user` (or
-    another mapped identity) is present; otherwise every call is its own session.
+    The identity keys (`_user`, and any other `identity_metadata` names) come from the caller's
+    API key or workspace metadata, or a proxy, as [above](#identity-you-can-trust). Without
+    `session_id`, calls are grouped by the conversation's opening only when `_user` (or another
+    mapped identity) is present; otherwise every call is its own session.
   </Step>
   <Step title="Check it">
     ```bash
@@ -131,7 +177,8 @@ expanded from the environment, so the token stays out of the file.
 | No events | The config is attached to the request (`x-portkey-config` or the virtual key's default config) and the webhook URL is reachable from where Portkey runs. |
 | `401` in `beacon-gateway`'s log | The `Authorization` header in the check does not match `token`. |
 | Prompts but no replies | The requests are streamed, or the output guardrail is missing. |
-| `user` is empty | `x-portkey-metadata` has no `_user` (or the key mapped in `identity_metadata`). |
+| `user` is empty | The request's metadata has no `_user` (or the key mapped in `identity_metadata`): it is not set on the API key, the workspace or the request. |
+| Startup warning `portkey identity comes from x-portkey-metadata` | `identity_pinned` is not set. Pin the identity keys as [above](#identity-you-can-trust), then set it. |
 
 ## Related
 

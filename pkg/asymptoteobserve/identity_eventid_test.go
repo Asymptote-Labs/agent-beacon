@@ -105,7 +105,7 @@ func randomEvent(r *rand.Rand) obs.Event {
 		e.MCP = &obs.MCPInfo{Server: pick(spellings), Tool: pick(spellings)}
 	}
 	if r.IntN(2) == 0 {
-		e.Tool = &obs.ToolInfo{Name: pick(spellings), Command: pick(spellings), Path: pick(spellings)}
+		e.Tool = &obs.ToolInfo{Name: pick(spellings), Command: pick(spellings), Path: pick(spellings), Argument: pick(spellings)}
 	}
 	if r.IntN(2) == 0 {
 		e.Command = &obs.CommandInfo{Command: pick(spellings)}
@@ -130,22 +130,78 @@ func TestEventIDMatchesEventIDForLineOnRandomEvents(t *testing.T) {
 	}
 }
 
+// One call's events for targets that differ only in case or surrounding space (two files on a
+// case-sensitive filesystem) get ids of their own and are not one another's duplicates once each
+// but the tool's own names the argument it was read from; the target alone folds them together,
+// as it must to name one action reported by two capture paths that spell it differently.
+func TestToolArgumentKeepsCallTargetsApart(t *testing.T) {
+	event := func(action, target, argument string) obs.Event {
+		e := obs.Event{
+			Timestamp: "2026-11-09T10:00:00.000000000Z", Vendor: obs.Vendor, Product: obs.Product, SchemaVersion: obs.SchemaVersion,
+			Event:    obs.EventInfo{Kind: "agent_runtime", Action: action},
+			Severity: obs.SeverityInfo, Harness: obs.HarnessInfo{Name: "claude_code", CollectionMethod: obs.CollectionMethodGateway},
+			Session: &obs.SessionInfo{ID: "s1"},
+			Tool:    &obs.ToolInfo{Name: "Read", Argument: argument},
+			GenAI:   &obs.GenAIInfo{Tool: &obs.GenAIToolInfo{Name: "Read", Call: &obs.GenAIToolCallInfo{ID: "toolu_1"}}},
+		}
+		if action == "command.executed" {
+			e.Command = &obs.CommandInfo{Command: target}
+			e.Tool.Command = target
+		} else {
+			e.File = &obs.FileInfo{Path: target, Operation: "read"}
+			e.Tool.Path = target
+		}
+		return e
+	}
+	line := func(e obs.Event) []byte {
+		b, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	for _, tc := range []struct{ action, own, other string }{
+		{"file.read", "/home/u/.SSH/id_rsa", "/home/u/.ssh/id_rsa"},
+		{"file.read", "/home/u/.ssh/id_rsa ", "/home/u/.ssh/id_rsa"},
+		{"command.executed", "cat /tmp/A", "cat /tmp/a"},
+		{"command.executed", "ls ", "ls"},
+	} {
+		own := event(tc.action, tc.own, "")
+		if folded := event(tc.action, tc.other, ""); obs.EventID(own) != obs.EventID(folded) {
+			t.Fatalf("%s %q and %q: the call-keyed id no longer folds case and space", tc.action, tc.own, tc.other)
+		}
+		for _, argument := range []string{"path", "file_path", "cmd"} {
+			other := event(tc.action, tc.other, argument)
+			if obs.EventID(own) == obs.EventID(other) || lineID(t, own) == lineID(t, other) {
+				t.Errorf("%s %q and %q under %s share an id", tc.action, tc.own, tc.other, argument)
+			}
+			if obs.DuplicateEndpointLines(line(own), line(other), obs.EndpointDuplicateWindow) {
+				t.Errorf("%s %q and %q under %s are one another's duplicates", tc.action, tc.own, tc.other, argument)
+			}
+		}
+		if a, b := event(tc.action, tc.other, "path"), event(tc.action, tc.other, "file_path"); obs.EventID(a) == obs.EventID(b) {
+			t.Errorf("%s %q under two arguments shares an id", tc.action, tc.other)
+		}
+	}
+}
+
 func FuzzEventID(f *testing.F) {
-	f.Add("file.read", "toolu_1", "s1", "", "", "Read", "", "", "/etc/passwd", "", "")
-	f.Add("mcp.tool_invoked", " c ", "s\xc3", "srv", "", "mcp__srv__get", "", "", "", "m\xff", " MCP__x ")
-	f.Add("command.executed", "c", "", "", "", "", "a__b", "rm -rf /", "", "", "")
-	f.Fuzz(func(t *testing.T, action, callID, session, server, mcpTool, toolName, toolCommand, command, path, model, message string) {
+	f.Add("file.read", "toolu_1", "s1", "", "", "Read", "", "", "/etc/passwd", "", "", "")
+	f.Add("mcp.tool_invoked", " c ", "s\xc3", "srv", "", "mcp__srv__get", "", "", "", "m\xff", " MCP__x ", "")
+	f.Add("command.executed", "c", "", "", "", "", "a__b", "rm -rf /", "", "", "", "cmd")
+	f.Add("file.read", "toolu_1", "s1", "", "", "Read", "", "", "/etc/PASSWD ", "", "", " path\xff")
+	f.Fuzz(func(t *testing.T, action, callID, session, server, mcpTool, toolName, toolCommand, command, path, model, message, argument string) {
 		e := obs.Event{
 			Timestamp: "2026-11-09T10:00:00.000000000Z", Vendor: obs.Vendor, Product: obs.Product, SchemaVersion: obs.SchemaVersion,
 			Event:    obs.EventInfo{Kind: "agent_runtime", Action: action},
 			Severity: obs.SeverityInfo, Harness: obs.HarnessInfo{Name: "x"},
-			Session:  &obs.SessionInfo{ID: session},
-			MCP:      &obs.MCPInfo{Server: server, Tool: mcpTool},
-			Tool:     &obs.ToolInfo{Name: toolName, Command: toolCommand, Path: path},
-			Command:  &obs.CommandInfo{Command: command},
-			File:     &obs.FileInfo{Path: path},
-			GenAI:    &obs.GenAIInfo{Tool: &obs.GenAIToolInfo{Call: &obs.GenAIToolCallInfo{ID: callID}}},
-			Model:    model, Message: message,
+			Session: &obs.SessionInfo{ID: session},
+			MCP:     &obs.MCPInfo{Server: server, Tool: mcpTool},
+			Tool:    &obs.ToolInfo{Name: toolName, Command: toolCommand, Path: path, Argument: argument},
+			Command: &obs.CommandInfo{Command: command},
+			File:    &obs.FileInfo{Path: path},
+			GenAI:   &obs.GenAIInfo{Tool: &obs.GenAIToolInfo{Call: &obs.GenAIToolCallInfo{ID: callID}}},
+			Model:   model, Message: message,
 		}
 		if got, want := obs.EventID(e), lineID(t, e); got != want {
 			t.Fatalf("EventID %s, EventIDForLine %s", got, want)

@@ -52,18 +52,47 @@ type JSONL struct {
 const releaseEvery = 8 << 20
 
 // OpenJSONL opens path for appending, creating it with owner-only permissions: records carry
-// prompts and tool output.
+// prompts and tool output. The path must name the file itself. A symbolic link was followed, and
+// the partial line cut from the end of the file on opening was cut from whatever it pointed at.
+// An existing file is restricted the same way: the mode applied only to a file the open created,
+// so one created world-readable beforehand stayed that way while prompts were written to it. Its
+// group's permissions are kept, for a log shipper that reads it as a group member; other users'
+// are removed.
 func OpenJSONL(path string) (*JSONL, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_RDWR, 0o600)
+	f, err := openOutput(path)
 	if err != nil {
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
-	s, err := newJSONL(f)
+	var s *JSONL
+	err = restrict(f)
+	if err == nil {
+		s, err = newJSONL(f)
+	}
 	if err != nil {
 		f.Close()
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
 	return s, nil
+}
+
+// errSymlink is the error for an output path that names a symbolic link.
+var errSymlink = errors.New("is a symbolic link; name the file itself")
+
+// restrict refuses anything but a regular file and removes other users' permissions from it.
+func restrict(f *os.File) error {
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("is not a regular file (%s)", info.Mode().Type())
+	}
+	if perm := info.Mode().Perm(); perm&0o007 != 0 {
+		if err := f.Chmod(perm &^ 0o007); err != nil {
+			return fmt.Errorf("is readable by other users and cannot be restricted: %w", err)
+		}
+	}
+	return nil
 }
 
 // newJSONL writes to f after its last complete line: a line a crash left unfinished is cut off,

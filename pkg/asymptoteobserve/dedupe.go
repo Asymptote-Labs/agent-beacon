@@ -268,6 +268,22 @@ func dedupeAction(action string) bool {
 }
 
 func dedupeTarget(action string, event map[string]interface{}) string {
+	return withArgument(actionTarget(action, event), nestedString(event, "tool", "argument"))
+}
+
+// withArgument keys target to the argument it was read from (tool.argument), when the event names
+// one. A call whose arguments name several targets is recorded as one event per target under the
+// call's id; the target alone, case folded and space trimmed, cannot tell apart two that differ
+// only in those, though they are two files or two commands. An event without an argument keeps
+// the target as it was, so no other event's identity changes.
+func withArgument(target, argument string) string {
+	if target == "" || argument == "" {
+		return target
+	}
+	return target + "\x00argument:" + argument
+}
+
+func actionTarget(action string, event map[string]interface{}) string {
 	switch strings.ToLower(strings.TrimSpace(action)) {
 	case "mcp.tool_invoked":
 		return canonicalTarget("mcp",

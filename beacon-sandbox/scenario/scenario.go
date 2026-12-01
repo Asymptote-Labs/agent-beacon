@@ -176,7 +176,17 @@ type Scenario struct {
 	// model call, since Claude Code needs the API.
 	BlockEgress bool     `yaml:"block_egress,omitempty"`
 	Expect      []Expect `yaml:"expect"`
+	// Gateway, when set, sends the session's model calls through Envoy and the beacon-gateway
+	// under test on their way to the API, and judges what the gateway recorded (check.Gateway).
+	Gateway *Gateway `yaml:"gateway,omitempty"`
 }
+
+// Gateway configures a gateway scenario. It has no options yet: its presence is the switch, and
+// what the gateway must have recorded is the same for every session (check.Gateway).
+type Gateway struct{}
+
+// RoutesThroughGateway reports whether the session's model calls go through beacon-gateway.
+func (s Scenario) RoutesThroughGateway() bool { return s.Gateway != nil }
 
 // Suite is an ordered set of scenarios loaded from a directory.
 type Suite struct {
@@ -223,6 +233,12 @@ func (s Scenario) Validate() error {
 	case PlatformLinux, PlatformWindows:
 	default:
 		return fmt.Errorf("%s: platform %q must be linux or windows", s.ID, s.Platform)
+	}
+	if s.RoutesThroughGateway() && s.TargetPlatform() == PlatformWindows {
+		return fmt.Errorf("%s: gateway is Linux-only; the Linux image installs Envoy and beacon-gateway", s.ID)
+	}
+	if s.RoutesThroughGateway() && s.Install != nil {
+		return fmt.Errorf("%s: gateway runs the session under beacon ci exec, so it cannot be combined with install", s.ID)
 	}
 	if s.TargetPlatform() == PlatformWindows {
 		// Vector is installed by the Linux image. The Windows runner is provisioned by CI and has

@@ -52,8 +52,12 @@ func IngestedContentToolName(name string) bool {
 // It exists for the runtimes whose general-purpose tools also fetch: Oh My Pi's `read` takes a URL
 // as well as a path and returns the page, recorded as a `read` with the URL as its target, which
 // neither the action nor the tool's name places in scope.
+//
+// A URL whose credentials Beacon redacted (https://user:[REDACTED]@host/) is still the address it
+// was: the marker's brackets read as an IPv6 literal to a URL parser, so it is read in their place.
 func IngestedContentTarget(target string) bool {
-	parsed, err := url.Parse(strings.TrimSpace(target))
+	target = strings.ReplaceAll(strings.TrimSpace(target), redactedValue, "REDACTED")
+	parsed, err := url.Parse(target)
 	if err != nil || parsed.Host == "" {
 		return false
 	}

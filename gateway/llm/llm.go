@@ -63,11 +63,17 @@ func (r *Request) Stateful() bool { return r.Conversation != "" || r.PreviousRes
 
 // Response is a model reply: text, reasoning and tool calls.
 type Response struct {
-	ID         string
-	Model      string
-	Parts      []Part
-	StopReason string
-	Usage      Usage
+	ID    string
+	Model string
+	Parts []Part
+	// Unread counts the events of a streamed reply that did not decode (invalid JSON, a delta for
+	// a block never started) and were skipped, and UnreadReason says why the first did not. The
+	// rest of the reply is what the other events assembled: clients act on each event as it
+	// arrives, so one bad event does not undo the tool calls the others carried.
+	Unread       int
+	UnreadReason string
+	StopReason   string
+	Usage        Usage
 }
 
 // Usage is token accounting as the provider reported it.
@@ -86,6 +92,17 @@ type Message struct {
 	// skimmed request decodes what is new and measures the history it resends (Request.Elided).
 	// Parts is nil.
 	Elided bool
+	// Raw is the element of the request's message array the message came from, as the client
+	// sent it (a slice of the body), and RawHash its hash under the codec's per-process seed:
+	// equal bytes hash equal within a process, and nothing outside it can predict the hash. An
+	// element can stand for two messages, which then share both. Set by a skim; nil for a
+	// message no element holds (system instructions sent apart) and in a full decode.
+	Raw     []byte
+	RawHash uint64
+	// ChainHash is the hash, under the same seed, of Raw without its prompt-cache markers
+	// (codec.WithoutCacheMarkers): RawHash when it has none. Clients move their markers on every
+	// call, so it is what the history chain hashes. Set with Raw.
+	ChainHash uint64
 }
 
 // PartKind is what a part holds.

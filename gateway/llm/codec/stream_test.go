@@ -349,6 +349,8 @@ var streamAdversarial = map[llm.Protocol][]string{
 			`{"type":"response.output_text.delta","delta":"unterminated}`,
 			`{"type":"response.output_text.delta","delta":"x"} {}`,
 			`{"type":"response.output_item.done","output_index":3,"item":{"type":"function_call","call_id":"c9","name":"shell","arguments":"{}"}}`,
+			`{"type":"response.output_item.done","output_index":0,"item":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Bye"}]}}`,
+			`{"type":"response.output_item.done","output_index":-1,"item":{"type":"function_call","call_id":"c8","name":"neg","arguments":"{}"}}`,
 			`{"type":"response.output_item.done","output_index":0,"item":null}`,
 			`{"type":"response.output_item.done","output_index":0,"item":{"type":"message","content":5}}`,
 			`{"type":"response.in_progress","response":{"id":"resp_2","model":"gpt-5.1"}}`,
@@ -454,7 +456,7 @@ func TestStreamFastPaths(t *testing.T) {
 		}
 	}
 	for sc := newSSEScanner(responsesSSE(text, call)); sc.next(); {
-		if !inertResponsesEvent(sc.data) {
+		if inert, _ := inertResponsesEvent(sc.data); !inert {
 			slow[llm.OpenAIResponses]++
 		}
 	}

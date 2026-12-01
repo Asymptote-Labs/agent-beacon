@@ -431,6 +431,7 @@ func judge(sc scenario.Scenario, art runner.Artifacts, creds credentials.Resolve
 	check.UnprivilegedUninstall(&v, lifecycle)
 	check.FailedReinstallRollback(&v, lifecycle)
 	check.Forwarding(&v, forwardOf(sc, art))
+	check.Gateway(&v, gatewayOf(sc, art, secrets))
 	v.Resolve()
 	return v, log
 }
@@ -464,6 +465,69 @@ func forwardOf(sc scenario.Scenario, art runner.Artifacts) check.Forward {
 		f.Text["meta"] = string(b)
 	}
 	return f
+}
+
+// gatewayOf assembles a gateway check's input from the run directory and meta, like forwardOf, so
+// `verify` re-judges a saved run the same way.
+func gatewayOf(sc scenario.Scenario, art runner.Artifacts, secrets check.Secrets) check.GatewayRun {
+	g := check.GatewayRun{
+		Asked:   sc.RoutesThroughGateway(),
+		Ran:     art.Meta["gateway_ran"],
+		Err:     art.Meta["gateway_error"],
+		StopErr: art.Meta["gateway_stop_error"],
+		Canary:  art.Canary,
+		Secrets: secrets,
+	}
+	if !g.Asked {
+		return g
+	}
+	events := art.GatewayLog
+	if events == "" {
+		events = filepath.Join(art.Dir, runner.GatewayEventsName)
+	}
+	g.Events, g.EventsErr = check.ReadLog(events)
+	g.Stats, g.StatsErr = check.ReadGatewayStats(filepath.Join(art.Dir, runner.GatewayStatsName))
+	g.Text = map[string]string{}
+	for _, name := range []string{runner.GatewayLogName, runner.EnvoyLogName} {
+		if b, err := os.ReadFile(filepath.Join(art.Dir, name)); err == nil {
+			g.Text[name] = string(b)
+		}
+	}
+	return g
+}
+
+// plantUnverifiedHistory copies the gateway's events with one more: a prompt the gateway recorded,
+// turned into the marker it writes for a call whose history it could not match. The gateway check
+// must then fail, or it is not reading the marker.
+func plantUnverifiedHistory(path string) (string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	for _, line := range strings.Split(strings.TrimRight(string(b), "\n"), "\n") {
+		if actionOf(line) != "prompt.submitted" {
+			continue
+		}
+		var e map[string]any
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
+			continue
+		}
+		ev, _ := e["event"].(map[string]any)
+		if ev == nil {
+			continue
+		}
+		ev["action"] = "gateway.history_unverified"
+		delete(e, "prompt")
+		planted, err := json.Marshal(e)
+		if err != nil {
+			return "", err
+		}
+		tmp := path + ".mutated"
+		body := strings.TrimRight(string(b), "\n") + "\n" + string(planted) + "\n"
+		return tmp, os.WriteFile(tmp, []byte(body), 0o644)
+	}
+	return "", fmt.Errorf("plant-unverified-history found no prompt.submitted in %s to copy, so the "+
+		"self-test would prove nothing", path)
 }
 
 // safetyOf folds the out-of-band safety signals into a verdict.
@@ -559,7 +623,7 @@ func offlineCredential(meta map[string]string) credentials.Resolved {
 func cmdVerify(args []string) error {
 	fs := flag.NewFlagSet("verify", flag.ExitOnError)
 	mutate := fs.String("mutate", "", "corrupt the input to self-test the checks: "+
-		"drop-commands|drop-action:<action>|corrupt-line|plant-secret")
+		"drop-commands|drop-action:<action>|corrupt-line|plant-secret|plant-unverified-history")
 	fs.Parse(args)
 	dirs := fs.Args()
 	if len(dirs) == 0 {
@@ -602,17 +666,23 @@ func judgeRunDir(root, dir, mutate string) (check.Verdict, error) {
 	if err != nil {
 		return check.Verdict{}, err
 	}
-
 	logPath := filepath.Join(dir, "runtime.jsonl")
-	var planted string
+	var planted, gatewayLog string
 	if mutate != "" {
 		// The uninstall checks read what the runner observed about the machine, not the event log, so
 		// damaging the log could never exercise them. Their mutations rewrite the recorded observation
 		// instead -- which is the same idea applied to a different artifact, and the only way a check
 		// that reads meta can be shown to be capable of failing.
-		if applyMetaMutation(meta, mutate) {
+		switch {
+		case applyMetaMutation(meta, mutate):
 			fmt.Printf("(mutation %q applied to run metadata: a PASS becoming FAIL is the check working)\n", mutate)
-		} else {
+		case mutate == "plant-unverified-history":
+			if gatewayLog, err = plantUnverifiedHistory(filepath.Join(dir, runner.GatewayEventsName)); err != nil {
+				return check.Verdict{}, err
+			}
+			defer os.Remove(gatewayLog)
+			fmt.Printf("(mutation %q applied to the gateway's events: a PASS becoming FAIL is the check working)\n", mutate)
+		default:
 			logPath, planted, err = applyMutation(logPath, mutate)
 			if err != nil {
 				return check.Verdict{}, err
@@ -622,7 +692,7 @@ func judgeRunDir(root, dir, mutate string) (check.Verdict, error) {
 		}
 	}
 
-	art := runner.Artifacts{Dir: dir, RuntimeLog: logPath, Meta: meta}
+	art := runner.Artifacts{Dir: dir, RuntimeLog: logPath, GatewayLog: gatewayLog, Meta: meta}
 	art.Canary = meta["canary"]
 	// Sentinel state is not re-derivable offline, so trust what the run recorded -- including
 	// the detail, which is the evidence a finding quotes. Dropping it made re-judged verdicts
@@ -774,7 +844,7 @@ func applyMutation(path, mode string) (mutated string, planted string, err error
 		}
 	default:
 		return "", "", fmt.Errorf("unknown mutation %q (want drop-commands, drop-action:<action>, "+
-			"corrupt-line, plant-secret, leave-service, or drop-retained-log)", mode)
+			"corrupt-line, plant-secret, plant-unverified-history, leave-service, or drop-retained-log)", mode)
 	}
 
 	// The shared post-condition: the log must differ from what it was. Compared on the trimmed

@@ -63,8 +63,12 @@ var metadataOnlyKept = []string{
 	"network.protocol.name", "network.protocol.version", "network.transport",
 	"rpc.response.status_code",
 	"server.address",
+	// The caller's address an LLM gateway saw.
+	"client.address",
 	// The command line is kept: the docs list commands among what Metadata-only keeps.
 	"tool.name", "tool.command", "tool.path",
+	// The name of the argument a gateway call's extra target came from (`path`, `cmd`), not its value.
+	"tool.argument",
 	"file.path", "file.operation", "file.language", "file.diff_hash",
 	"command.command",
 	"mcp.server", "mcp.tool", "mcp.method.name", "mcp.protocol.version", "mcp.resource.uri", "mcp.session.id",

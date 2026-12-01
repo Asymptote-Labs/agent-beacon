@@ -6,12 +6,15 @@
 // shown and what it asked for:
 //
 //	new system text              → session.context      gen_ai.system_instructions
-//	new MCP tool definition      → mcp.tool_listed      gen_ai.tool.description
+//	new MCP tool definition      → mcp.tool_listed      gen_ai.tool.description, .definitions
 //	new user turn                → prompt.submitted     prompt.text
+//	a model turn the client sent → prompt.submitted     prompt.text, gen_ai.input.messages (role
+//	  in unverified history                             assistant), raw gateway.history
 //	the model's text             → agent.message        gen_ai.output.messages, gen_ai.response
 //	the reply's token counts     → token.usage          gen_ai.usage, gen_ai.response
 //	the model's tool call        → command.executed (shell), file.read (read), mcp.tool_invoked
-//	                               (MCP), tool.invoked (fetch, anything else)
+//	                               (MCP), tool.invoked (fetch, anything else); one for each
+//	                               target its arguments name (harness.Bind)
 //	the tool's result            → file.read (read), mcp.tool_invoked (MCP), tool.completed
 //	                               (shell, fetch, anything else), tool.failed (an error result)
 //
@@ -33,8 +36,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 
@@ -48,6 +53,53 @@ import (
 
 // maxEventBytes is the size Beacon's writers cap an event at.
 const maxEventBytes = 65536
+
+// maxIdentifier bounds each identifier an event carries: the caller, the harness, the model, a
+// tool's name and target, an MCP server, a call or response id. They come from the call, which a
+// client or a reply writes, and the blocks holding them are the ones an oversized line keeps
+// (asymptoteobserve.FitEventLine): a long enough one left an event that could not be written at
+// all. Content is bounded by sanitizing; identifiers are bounded here, so every event fits.
+const maxIdentifier = 1024
+
+// boundIdentifiers cuts e's identifiers to maxIdentifier.
+func boundIdentifiers(e *obs.Event) {
+	cut := func(s *string) {
+		if len(*s) > maxIdentifier {
+			*s = obs.TruncateString(*s, maxIdentifier)
+		}
+	}
+	cut(&e.User.Name)
+	cut(&e.User.UID)
+	cut(&e.Harness.Name)
+	cut(&e.Harness.Version)
+	cut(&e.Model)
+	if e.Client != nil {
+		cut(&e.Client.Address)
+	}
+	if e.Tool != nil {
+		cut(&e.Tool.Name)
+		cut(&e.Tool.Path)
+	}
+	if e.File != nil {
+		cut(&e.File.Path)
+	}
+	if e.MCP != nil {
+		cut(&e.MCP.Server)
+		cut(&e.MCP.Tool)
+	}
+	if e.GenAI != nil {
+		if t := e.GenAI.Tool; t != nil {
+			cut(&t.Name)
+			if t.Call != nil {
+				cut(&t.Call.ID)
+			}
+		}
+		if r := e.GenAI.Response; r != nil {
+			cut(&r.ID)
+			cut(&r.Model)
+		}
+	}
+}
 
 // Retention values: what recorded events keep of the content they describe. They are
 // asymptoteobserve's content retention values.
@@ -112,6 +164,27 @@ func (a *Analyzer) Analyze(_ context.Context, t *pipeline.Turn) (pipeline.Report
 	return rep, nil
 }
 
+// ReportUnrecorded implements pipeline.UnrecordedReporter: a gateway.call_unrecorded event,
+// Beacon's own, naming the call (gateway and call id in raw), its session, caller and model, and
+// why its content went unrecorded, in error.type, which metadata-only retention keeps. It carries
+// no content: the call's body was never read for it.
+func (a *Analyzer) ReportUnrecorded(u *pipeline.UnrecordedCall) []pipeline.Record {
+	b := builder{a: a, t: &pipeline.Turn{Call: u.Call, SessionID: u.SessionID, Harness: u.Harness}}
+	e := b.event(obs.ActionGatewayCallUnrecorded, "system", obs.FidelityObserved)
+	e.Event.Kind = "beacon_system"
+	e.Severity = obs.SeverityLow
+	e.Error = &obs.ErrorInfo{Type: string(u.Why)}
+	what := "call"
+	if p := u.Call.Phase; p == gateway.PhaseRequest || p == gateway.PhaseResponse {
+		what = p.String()
+	}
+	e.Message = what + " went through " + u.Call.Gateway + " unrecorded: " + string(u.Why)
+	if u.Detail != "" {
+		e.Message += " (" + u.Detail + ")"
+	}
+	return []pipeline.Record{{Kind: pipeline.KindEvent, Value: b.finish(e, true)}}
+}
+
 // builder builds one call's events.
 type builder struct {
 	a      *Analyzer
@@ -122,6 +195,11 @@ type builder struct {
 	conversation *obs.GenAIConversationInfo
 	raw          map[string]interface{}
 	rawBytes     int
+	// unverified is set while the call's unverified history is recorded: its events carry
+	// unverifiedRaw, raw with gateway.history "unverified".
+	unverified         bool
+	unverifiedRaw      map[string]interface{}
+	unverifiedRawBytes int
 }
 
 func (b *builder) request() {
@@ -155,7 +233,7 @@ func (b *builder) request() {
 	}
 	for i := range r.Tools {
 		tool := &r.Tools[i]
-		bound := harness.Bind(tool.Name, "")
+		bound, _ := harness.Bind(tool.Name, "") // a definition has no arguments, so no targets
 		if bound.Kind != harness.MCP {
 			continue
 		}
@@ -168,6 +246,9 @@ func (b *builder) request() {
 			}))
 		}
 	}
+	// History the scope never recorded comes first, as it did in the conversation, and is
+	// recorded whatever the tail is.
+	b.history()
 	// A tail the session already reported (a client's retry) is analyzed again but not recorded.
 	record := !b.t.New.TailReported
 	var prompt []string
@@ -185,8 +266,146 @@ func (b *builder) request() {
 		text := strings.Join(prompt, "\n")
 		e := b.event("prompt.submitted", "prompt", obs.FidelityObserved)
 		e.Prompt = &obs.PromptInfo{Text: text}
-		b.addCompleted(e, record, retained(text, true))
+		b.addCompleted(e, record, retained(text, true), len(text))
 	}
+}
+
+// history records the messages before the tail that the call's scope never recorded
+// (pipeline.Delta.History), each marked raw gateway.history "unverified": user turns and tool
+// results as the tail is recorded, model turns the client sent as input it sent (sentTurn), and a
+// gateway.history_unverified event saying how much of the history that was.
+func (b *builder) history() {
+	d := &b.t.New
+	if len(d.History) == 0 {
+		return
+	}
+	b.unverified = true
+	for i := range d.History {
+		m := &d.History[i]
+		if m.Role == llm.RoleAssistant {
+			b.sentTurn(m)
+			continue
+		}
+		var prompt []string
+		for _, part := range m.Parts {
+			switch {
+			case part.Kind == llm.PartToolResult:
+				b.result(part.Result, true)
+			case m.Role == llm.RoleUser && part.Kind == llm.PartText && part.Text != "":
+				prompt = append(prompt, part.Text)
+			}
+		}
+		if len(prompt) > 0 {
+			text := strings.Join(prompt, "\n")
+			e := b.event("prompt.submitted", "prompt", obs.FidelityObserved)
+			e.Prompt = &obs.PromptInfo{Text: text}
+			b.addCompleted(e, true, retained(text, true), len(text))
+		}
+	}
+	b.unverified = false
+	e := b.event(obs.ActionGatewayHistoryUnverified, "system", obs.FidelityObserved)
+	e.Event.Kind = "beacon_system"
+	e.Severity = obs.SeverityLow
+	e.Message = fmt.Sprintf("request through %s carried history its caller's earlier calls did not: %d user turns or tool results and %d model turns the client sent, recorded now", b.t.Call.Gateway, len(d.History)-d.HistoryAssistant, d.HistoryAssistant)
+	if d.HistoryMatched {
+		e.Message += fmt.Sprintf("; its first %d messages matched what was recorded", d.HistoryFrom)
+	} else {
+		e.Message += "; none of it matched what was recorded"
+	}
+	b.add(e, true)
+}
+
+// sentTurn records a model turn the client sent in history its scope never recorded: a turn it
+// forged, or a reply it prefilled. The model reads it as its own, so an instruction placed there
+// steers it as surely as one in a user turn. It is recorded as what it is, input the client sent:
+// prompt.submitted, whose prompt.text the content rules read, with the turn in
+// gen_ai.input.messages under the assistant role. Never agent.message, which would say the model
+// wrote it.
+//
+// Its tool calls are in the same event: each call's name and the strings its arguments carry
+// follow the turn's text in prompt.text, and the calls are in its message. They are not recorded
+// as the actions they ask for (command.executed, file.read and the rest), which would say the
+// model asked for calls it may never have made, and have rules judge a command or a read no one
+// ran; and, in a resumed conversation's history, judge again every call the model did make,
+// which its reply recorded then. A call's result, which the history carries too, is recorded with
+// its call's target, as any result is.
+func (b *builder) sentTurn(m *llm.Message) {
+	var lines []string
+	parts := make([]interface{}, 0, len(m.Parts))
+	size := 0
+	for _, part := range m.Parts {
+		switch part.Kind {
+		case llm.PartText, llm.PartReasoning:
+			if part.Text == "" {
+				continue
+			}
+			kind := obs.GenAIPartTypeText
+			if part.Kind == llm.PartReasoning {
+				kind = obs.GenAIPartTypeReasoning
+			}
+			lines = append(lines, part.Text)
+			parts = append(parts, map[string]interface{}{"type": kind, "content": part.Text})
+		case llm.PartToolCall:
+			c := part.Call
+			if c.Name != "" {
+				lines = append(lines, c.Name)
+			}
+			lines = argumentStrings(lines, c.Arguments)
+			parts = append(parts, map[string]interface{}{"type": partToolCall, "id": c.ID, "name": c.Name, "arguments": c.Arguments})
+			size += len(c.Arguments)
+		}
+	}
+	text := strings.Join(lines, "\n")
+	if text == "" {
+		return
+	}
+	size += len(text)
+	e := b.event("prompt.submitted", "prompt", obs.FidelityObserved)
+	e.Prompt = &obs.PromptInfo{Text: text}
+	input := []interface{}{map[string]interface{}{"role": obs.RoleAssistant, "parts": parts}}
+	b.addCompleted(e, true, func(ev *obs.Event) {
+		retain(ev, text, size, &obs.GenAIInfo{Input: &obs.GenAIInputInfo{Messages: input}})
+	}, size)
+}
+
+// partToolCall is the OpenTelemetry GenAI part type of a tool call in a message.
+const partToolCall = "tool_call"
+
+// argumentStrings appends the strings a tool call's arguments carry, member names and values,
+// decoded: the text the model reads in them, without JSON escapes a client could spell an
+// instruction in to keep it from the rules. Arguments that are not JSON (a custom tool's free
+// text) are appended whole.
+func argumentStrings(out []string, args string) []string {
+	if args == "" {
+		return out
+	}
+	var v any
+	if json.Unmarshal([]byte(args), &v) != nil {
+		return append(out, args)
+	}
+	return jsonStrings(out, v)
+}
+
+// jsonStrings appends every non-empty member name and string in v, in a stable order.
+func jsonStrings(out []string, v any) []string {
+	switch v := v.(type) {
+	case string:
+		if v != "" {
+			out = append(out, v)
+		}
+	case map[string]any:
+		for _, k := range slices.Sorted(maps.Keys(v)) {
+			if k != "" {
+				out = append(out, k)
+			}
+			out = jsonStrings(out, v[k])
+		}
+	case []any:
+		for _, e := range v {
+			out = jsonStrings(out, e)
+		}
+	}
+	return out
 }
 
 func (b *builder) systemContext(text string) obs.Event {
@@ -195,11 +414,49 @@ func (b *builder) systemContext(text string) obs.Event {
 	return e
 }
 
+// toolListed records an MCP tool definition: its description and its input schema, both of which
+// the model reads before it calls the tool. The schema is kept whole in gen_ai.tool.definitions;
+// the descriptions in it (a parameter's, a nested property's) also follow the tool's own in
+// gen_ai.tool.description, the field rules read, so instructions hidden in a parameter's
+// description are judged as instructions in the tool's are.
 func (b *builder) toolListed(tool *llm.Tool, bound harness.Call) obs.Event {
 	e := b.event("mcp.tool_listed", "mcp", obs.FidelityObserved)
 	e.MCP = &obs.MCPInfo{Server: bound.Server, Tool: bound.Tool}
-	e.GenAI.Tool = &obs.GenAIToolInfo{Name: tool.Name, Description: tool.Description}
+	info := &obs.GenAIToolInfo{Name: tool.Name, Description: tool.Description}
+	var schema any
+	if len(tool.Parameters) > 0 && json.Unmarshal(tool.Parameters, &schema) == nil && schema != nil {
+		info.Definitions = schema
+		if texts := schemaDescriptions(nil, schema); len(texts) > 0 {
+			info.Description = strings.Join(append([]string{tool.Description}, texts...), "\n")
+		}
+	}
+	e.GenAI.Tool = info
 	return e
+}
+
+// schemaDescriptions appends every "description" string in a JSON schema, in a stable order.
+func schemaDescriptions(out []string, v any) []string {
+	switch v := v.(type) {
+	case map[string]any:
+		if d, ok := v["description"].(string); ok && d != "" {
+			out = append(out, d)
+		}
+		keys := make([]string, 0, len(v))
+		for k := range v {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			if k != "description" {
+				out = schemaDescriptions(out, v[k])
+			}
+		}
+	case []any:
+		for _, e := range v {
+			out = schemaDescriptions(out, e)
+		}
+	}
+	return out
 }
 
 // result records one tool result. A read's or an MCP tool's result repeats its call's action,
@@ -207,10 +464,13 @@ func (b *builder) toolListed(tool *llm.Tool, bound harness.Call) obs.Event {
 // path, and no MCP server, tool or tool name, which are what Beacon's call identity and duplicate
 // suppression key on (dedupeTarget). Its call's arguments go on the written record instead. Every
 // other result completes its call as tool.completed (tool.failed for an error), a different
-// action from any call's, keeping the call's target so the result says what it answers.
+// action from any call's, keeping the call's target so the result says what it answers: the one
+// its tool acts on. A call that names others records each in an event of its own, which the
+// result answers by its call id; one result per target would be one output recorded several
+// times under one tool.completed identity.
 func (b *builder) result(r *llm.ToolResult, record bool) {
 	tc, found := b.t.ToolCall(r.CallID)
-	call := harness.Bind(tc.Name, tc.Arguments)
+	call, _ := harness.Bind(tc.Name, tc.Arguments)
 	text := llm.JoinText(r.Parts)
 	var e obs.Event
 	targetless := false
@@ -236,7 +496,7 @@ func (b *builder) result(r *llm.ToolResult, record bool) {
 	}
 	e.GenAI.Tool = &obs.GenAIToolInfo{Name: call.Name, Call: &obs.GenAIToolCallInfo{ID: r.CallID, Result: text}}
 	if targetless && found {
-		b.addCompleted(e, record, arguments(tc.Arguments))
+		b.addCompleted(e, record, arguments(tc.Arguments), len(tc.Arguments))
 		return
 	}
 	b.add(e, record)
@@ -257,7 +517,7 @@ func (b *builder) response() {
 	if text := llm.JoinText(resp.Parts); text != "" {
 		e := b.event("agent.message", "agent", obs.FidelityObserved)
 		e.GenAI.Response = info
-		b.addCompleted(e, true, retained(text, false))
+		b.addCompleted(e, true, retained(text, false), len(text))
 	}
 	if usage := b.usage(resp.Usage); usage != nil {
 		e := b.event("token.usage", "metric", obs.FidelityObserved)
@@ -266,25 +526,36 @@ func (b *builder) response() {
 		b.add(e, true)
 	}
 	for _, tc := range llm.ToolCalls(resp.Parts) {
-		call := harness.Bind(tc.Name, tc.Arguments)
-		var e obs.Event
-		switch call.Kind {
-		case harness.Shell:
-			e = b.event("command.executed", "command", obs.FidelityInferred)
-			e.Command = &obs.CommandInfo{Command: call.Command}
-		case harness.Read:
-			e = b.event("file.read", "file", obs.FidelityInferred)
-			e.File = &obs.FileInfo{Path: call.Path, Operation: "read"}
-		case harness.MCP:
-			e = b.event("mcp.tool_invoked", "mcp", obs.FidelityInferred)
-			e.MCP = mcpTarget(call)
-		default:
-			e = b.event("tool.invoked", "tool", obs.FidelityObserved)
+		// A call whose arguments name several targets is an event for each, each judged alone
+		// (harness.Bind). They share the call's id; their targets, and tool.argument on all but the
+		// one the tool acts on, keep their identities apart.
+		call, others := harness.Bind(tc.Name, tc.Arguments)
+		b.toolCall(tc, call)
+		for _, other := range others {
+			b.toolCall(tc, other)
 		}
-		e.Tool = target(call)
-		e.GenAI.Tool = &obs.GenAIToolInfo{Name: call.Name, Call: &obs.GenAIToolCallInfo{ID: tc.ID}}
-		b.addCompleted(e, true, arguments(tc.Arguments))
 	}
+}
+
+// toolCall records a tool call the model made, bound to one of its targets.
+func (b *builder) toolCall(tc llm.ToolCall, call harness.Call) {
+	var e obs.Event
+	switch call.Kind {
+	case harness.Shell:
+		e = b.event("command.executed", "command", obs.FidelityInferred)
+		e.Command = &obs.CommandInfo{Command: call.Command}
+	case harness.Read:
+		e = b.event("file.read", "file", obs.FidelityInferred)
+		e.File = &obs.FileInfo{Path: call.Path, Operation: "read"}
+	case harness.MCP:
+		e = b.event("mcp.tool_invoked", "mcp", obs.FidelityInferred)
+		e.MCP = mcpTarget(call)
+	default:
+		e = b.event("tool.invoked", "tool", obs.FidelityObserved)
+	}
+	e.Tool = target(call)
+	e.GenAI.Tool = &obs.GenAIToolInfo{Name: call.Name, Call: &obs.GenAIToolCallInfo{ID: tc.ID}}
+	b.addCompleted(e, true, arguments(tc.Arguments), len(tc.Arguments))
 }
 
 // usage is the reply's token counts as gen_ai.usage counts them: input, cache reads and cache
@@ -306,9 +577,10 @@ func (b *builder) usage(u llm.Usage) *obs.GenAIUsageInfo {
 	}
 }
 
-// target is the tool block of a bound call: its name and what it acts on.
+// target is the tool block of a bound call: its name, what it acts on, and for a target other than
+// the one the tool acts on the argument it was read from.
 func target(call harness.Call) *obs.ToolInfo {
-	t := &obs.ToolInfo{Name: call.Name}
+	t := &obs.ToolInfo{Name: call.Name, Argument: call.Argument}
 	switch call.Kind {
 	case harness.Shell:
 		t.Command = call.Command
@@ -357,6 +629,9 @@ func (b *builder) event(action, category, fidelity string) obs.Event {
 	if id := c.Client.Identity; id.User != "" || id.Email != "" {
 		e.User = obs.UserInfo{Name: firstNonEmpty(id.Email, id.User), UID: id.User}
 	}
+	if c.Client.Address != "" {
+		e.Client = &obs.ClientInfo{Address: c.Client.Address}
+	}
 	return e
 }
 
@@ -378,11 +653,29 @@ func (b *builder) rawBlock() (map[string]interface{}, int) {
 	return b.raw, b.rawBytes
 }
 
+// unverifiedRawBlock is the raw block of the events of history the call's scope never recorded:
+// the call's, and gateway.history "unverified", built once per call.
+func (b *builder) unverifiedRawBlock() (map[string]interface{}, int) {
+	if b.unverifiedRaw == nil {
+		raw, _ := b.rawBlock()
+		b.unverifiedRaw = make(map[string]interface{}, len(raw)+1)
+		maps.Copy(b.unverifiedRaw, raw)
+		b.unverifiedRaw["gateway.history"] = "unverified"
+		line, _ := json.Marshal(b.unverifiedRaw)
+		b.unverifiedRawBytes = len(`,"raw":`) + len(line)
+	}
+	return b.unverifiedRaw, b.unverifiedRawBytes
+}
+
 // finish sanitizes the event as Beacon's writers do, with the call's raw block, sanitized once. A
 // recorded event is stamped with its sequence; its id is derived when it is written or cited.
 func (b *builder) finish(e obs.Event, record bool) *pipeline.Event {
 	raw, rawBytes := b.rawBlock()
+	if b.unverified {
+		raw, rawBytes = b.unverifiedRawBlock()
+	}
 	// The size check that sets field_truncated runs without raw, against the room raw leaves.
+	boundIdentifiers(&e)
 	e = obs.SanitizeEvent(e, maxEventBytes-rawBytes)
 	e.Raw = raw
 	if record {
@@ -395,10 +688,20 @@ func (b *builder) add(e obs.Event, record bool) {
 	b.events = append(b.events, b.finish(e, record))
 }
 
-// addCompleted adds an event whose written form complete finishes (pipeline.Event.Complete).
-func (b *builder) addCompleted(e obs.Event, record bool, complete func(*obs.Event)) {
+// addCompleted adds an event whose written form complete finishes (pipeline.Event.Complete), from
+// text of size bytes. A recorded event's completion is left to its writer, off the call path, when
+// the text is small; one from larger text is completed here, and the text let go: a completion
+// holds its text until it runs, and a record waits in its output's queue (up to 16,384 of them)
+// after the call's body budget is released, so a stalled output held every queued prompt whole
+// (forty 8 MiB prompts held 320 MiB that the budget counted as free). A record holds at most
+// truncationCheckFrom bytes of text it does not write.
+func (b *builder) addCompleted(e obs.Event, record bool, complete func(*obs.Event), size int) {
 	ev := b.finish(e, record)
 	ev.Complete = complete
+	if record && size >= truncationCheckFrom {
+		ev.Written()
+		ev.Complete = nil
+	}
 	b.events = append(b.events, ev)
 }
 
@@ -415,25 +718,31 @@ const truncationCheckFrom = 4096
 // both are left to the written record (pipeline.Event.Written).
 func retained(text string, input bool) func(*obs.Event) {
 	return func(ev *obs.Event) {
-		ev.Content = obs.RetainedContent(text, obs.DefaultRawStringLimit)
 		var add obs.GenAIInfo
 		if input {
 			add.Input = &obs.GenAIInputInfo{Messages: obs.TextInputMessages(text)}
 		} else {
 			add.Output = &obs.GenAIOutputInfo{Messages: obs.TextOutputMessages(text)}
 		}
-		clean := obs.SanitizeGenAI(&add, rawGenAI)
-		genAI := *ev.GenAI
-		if input {
-			genAI.Input = clean.Input
-		} else {
-			genAI.Output = clean.Output
-		}
-		ev.GenAI = &genAI
-		if !ev.Truncated && len(text) >= truncationCheckFrom {
-			if line, err := json.Marshal(ev); err == nil && len(line) > maxEventBytes {
-				ev.Truncated = true
-			}
+		retain(ev, text, len(text), &add)
+	}
+}
+
+// retain adds to ev the content marker of text and add's input or output messages, sanitized as
+// SanitizeEvent sanitizes gen_ai. size is what the messages hold, at least text's length.
+func retain(ev *obs.Event, text string, size int, add *obs.GenAIInfo) {
+	ev.Content = obs.RetainedContent(text, obs.DefaultRawStringLimit)
+	clean := obs.SanitizeGenAI(add, rawGenAI)
+	genAI := *ev.GenAI
+	if add.Input != nil {
+		genAI.Input = clean.Input
+	} else {
+		genAI.Output = clean.Output
+	}
+	ev.GenAI = &genAI
+	if !ev.Truncated && size >= truncationCheckFrom {
+		if line, err := json.Marshal(ev); err == nil && len(line) > maxEventBytes {
+			ev.Truncated = true
 		}
 	}
 }
