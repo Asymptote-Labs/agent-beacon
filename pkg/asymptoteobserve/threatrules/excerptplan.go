@@ -72,17 +72,17 @@ func ExcerptPlan(rules []*Rule) (*textscan.Plan, []ExcerptPlanSkip, error) {
 }
 
 // ExcerptPlanWarnings returns what of rule's conditions on presented fields an excerpt plan
-// leaves out, for `beacon rules lint`.
-func ExcerptPlanWarnings(rule *Rule) []string {
+// leaves out, for `beacon rules lint`, or why no plan can be made of the rule.
+func ExcerptPlanWarnings(rule *Rule) ([]string, error) {
 	_, skipped, err := ExcerptPlan([]*Rule{rule})
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("no excerpt plan can be made of it: %w", err)
 	}
 	out := make([]string, len(skipped))
 	for i, s := range skipped {
 		out[i] = fmt.Sprintf("its condition on e.%s %s, so no excerpt is kept for it past a writer's cut", s.Field, s.Reason)
 	}
-	return out
+	return out, nil
 }
 
 type planBuilder struct {

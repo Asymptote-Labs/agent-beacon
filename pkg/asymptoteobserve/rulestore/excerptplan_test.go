@@ -122,6 +122,58 @@ func TestTheStorePlanFollowsItsRules(t *testing.T) {
 	}
 }
 
+// A change the store cannot write the plan of is not made: the rules stay as they were, and the
+// error says the plan could not be written, and where. Nothing is left describing other rules.
+func TestAChangeWhosePlanCannotBeWrittenIsNotMade(t *testing.T) {
+	store := filepath.Join(t.TempDir(), "rules")
+	if _, err := EnsureStore(store); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(t.TempDir(), "zebra.rule.yaml")
+	if err := os.WriteFile(src, []byte(strings.ReplaceAll(contentRule, "%ID%", "zebra")), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	installed := func() bool {
+		loaded, err := LoadActive(store, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.ContainsFunc(loaded, func(r LoadedRule) bool { return r.Rule.ID == "zebra" })
+	}
+	// A directory where the plan goes: no plan can be written there.
+	plan := textscan.PlanPath(store)
+	block := func() {
+		t.Helper()
+		if err := os.RemoveAll(plan); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(filepath.Join(plan, "in-the-way"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	block()
+	if _, err := InstallFiles(store, src, false); err == nil || !strings.Contains(err.Error(), plan) || !strings.Contains(err.Error(), "nothing was installed") {
+		t.Fatalf("install = %v, want the plan's error", err)
+	}
+	if installed() {
+		t.Fatal("the rule was installed without its plan")
+	}
+
+	if err := os.RemoveAll(plan); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InstallFiles(store, src, false); err != nil {
+		t.Fatal(err)
+	}
+	block()
+	if _, err := Remove(store, "zebra"); err == nil || !strings.Contains(err.Error(), plan) || !strings.Contains(err.Error(), "nothing was removed") {
+		t.Fatalf("remove = %v, want the plan's error", err)
+	}
+	if !installed() {
+		t.Fatal("the rule was removed without its plan")
+	}
+}
+
 // A writer refuses a plan another account could have written.
 func TestAPlanOthersCanWriteIsRefused(t *testing.T) {
 	if runtime.GOOS == "windows" {
@@ -147,5 +199,15 @@ func TestAPlanOthersCanWriteIsRefused(t *testing.T) {
 	}
 	if _, err := textscan.ReadPlanFile(link); err == nil {
 		t.Fatal("a plan reached through a link was read")
+	}
+	// Root, which a system collector runs as, refuses a plan this account wrote, which this
+	// account itself reads.
+	if os.Geteuid() != 0 {
+		if _, err := textscan.ReadPlanFile(path); err != nil {
+			t.Fatalf("this account's own plan: %v", err)
+		}
+		if _, err := textscan.ReadPlanFileAs(path, 0); err == nil || !strings.Contains(err.Error(), "owned by another account") {
+			t.Fatalf("root read a plan another account owns: %v", err)
+		}
 	}
 }

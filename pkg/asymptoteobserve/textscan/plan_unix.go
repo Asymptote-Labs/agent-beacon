@@ -18,9 +18,9 @@ func openPlan(path string) (*os.File, error) {
 	return f, err
 }
 
-// trustedPlanFile accepts a plan owned by root or by this process's account (root only accepts
-// its own), with no write bit for group or others.
-func trustedPlanFile(info os.FileInfo) error {
+// trustedPlanFile accepts, for the account with user id uid, a plan owned by root or by that
+// account (root only accepts its own), with no write bit for group or others.
+func trustedPlanFile(info os.FileInfo, uid int) error {
 	if info.Mode().Perm()&0o022 != 0 {
 		return errors.New("writable by group or others")
 	}
@@ -28,7 +28,7 @@ func trustedPlanFile(info os.FileInfo) error {
 	if !ok {
 		return errors.New("owner unknown")
 	}
-	if stat.Uid != 0 && int(stat.Uid) != os.Geteuid() {
+	if stat.Uid != 0 && int(stat.Uid) != uid {
 		return errors.New("owned by another account")
 	}
 	return nil

@@ -10,6 +10,8 @@ import (
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/rulestore"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
 )
 
 func TestCheckFileRequiredOptionalAndDirectory(t *testing.T) {
@@ -194,5 +196,42 @@ func TestLaunchAgentVolumeCheck(t *testing.T) {
 		!strings.Contains(unstaged.Action, "--no-start") || !strings.Contains(unstaged.Action, "launchctl bootstrap gui/") ||
 		!strings.Contains(unstaged.Message, "mode 770") {
 		t.Fatalf("unstaged external-volume check = %#v", unstaged)
+	}
+}
+
+// Doctor says whether the writers can use the rules store's excerpt plan, and how to write it
+// again when they cannot: a store with none, one with a plan they refuse, and one repair wrote.
+func TestDoctorChecksTheExcerptPlan(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	cfg := endpointconfig.Default(true, filepath.Join(home, ".beacon", "endpoint", "logs", "runtime.jsonl"))
+	store := filepath.Join(endpointconfig.BaseDir(true), "rules")
+	planCheck := func() Check {
+		t.Helper()
+		for _, check := range Run(cfg) {
+			if check.Name == "excerpt_plan" {
+				return check
+			}
+		}
+		t.Fatal("doctor ran no excerpt_plan check")
+		return Check{}
+	}
+	if check := planCheck(); check.Status != StatusWarn || check.Evidence != "excerpt_plan_missing" || check.Action != "beacon endpoint repair --user" {
+		t.Fatalf("no plan: %#v", check)
+	}
+	if err := os.MkdirAll(store, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(textscan.PlanPath(store), []byte(`{"version": 99}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if check := planCheck(); check.Status != StatusWarn || check.Evidence != "excerpt_plan_unusable" || !strings.Contains(check.Message, "version 99") {
+		t.Fatalf("a plan of another format: %#v", check)
+	}
+	if _, err := rulestore.EnsureStore(store); err != nil {
+		t.Fatal(err)
+	}
+	if check := planCheck(); check.Status != StatusOK {
+		t.Fatalf("the plan install writes: %#v", check)
 	}
 }

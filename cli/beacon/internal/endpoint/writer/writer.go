@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"testing"
 
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
@@ -259,11 +262,29 @@ func SanitizeEvent(event schema.Event, maxBytes int) schema.Event {
 
 // Excerpts is how the CLI's writers keep the excerpts of the texts they cut (session sync and
 // every other event the CLI appends): with the excerpt plan of the endpoint's rules store, and
-// the budget of a writer that works after the fact.
+// the budget of a writer that works after the fact. A plan the store holds that they cannot use
+// is warned about on PlanWarnings, once a run and again if the file changes into another one
+// they cannot use; the events then name the plan of the built-in rules they were searched with.
+// A store with no plan is the built-in rules' plan, and says nothing.
 func Excerpts(userMode bool) *asymptoteobserve.Excerpter {
 	plan := textscan.PlanPath(filepath.Join(endpointconfig.BaseDir(userMode), "rules"))
-	return asymptoteobserve.ExcerptsFor(plan, asymptoteobserve.BackgroundExcerptBudget)
+	x := asymptoteobserve.ExcerptsFor(plan, asymptoteobserve.BackgroundExcerptBudget)
+	if _, watched := watchedPlans.LoadOrStore(x, true); !watched {
+		x.ReportPlanErrors(func(err error) {
+			if errors.Is(err, fs.ErrNotExist) {
+				return
+			}
+			fmt.Fprintf(PlanWarnings, "beacon: warning: %v; past the first 4 KB of a prompt, tool description or tool result, events keep only what the built-in rules match until it is fixed (`beacon endpoint repair` writes it again)\n", err)
+		})
+	}
+	return x
 }
+
+// PlanWarnings is where Excerpts warns of a plan it cannot use; tests point it elsewhere.
+var PlanWarnings io.Writer = os.Stderr
+
+// watchedPlans holds each Excerpter whose plan errors this process already reports.
+var watchedPlans sync.Map
 
 // Keep this file-mode contract mirrored with the hook adapter and beaconjson exporter; the rotation
 // itself is asymptoteobserve.RotateRuntimeLog for all three.

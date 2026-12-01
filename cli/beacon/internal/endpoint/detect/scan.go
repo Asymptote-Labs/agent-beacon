@@ -26,9 +26,11 @@ type ScanReport struct {
 	// ExcerptPlan is the digest (textscan.Plan.Short) of the excerpt plan of the rules, and
 	// OtherPlans counts the events whose writer searched the text it cut with another plan
 	// (content.excerpt_scan.plan): past that cut, those events hold only what the other plan's
-	// rules matched, so a rule this one adds can miss there.
-	ExcerptPlan string
-	OtherPlans  int
+	// rules matched, so a rule this one adds can miss there. ExcerptPlanError says why the plan of
+	// the rules could not be made, when it could not, so the events cannot be compared with it.
+	ExcerptPlan      string
+	OtherPlans       int
+	ExcerptPlanError error
 }
 
 // Scan is the scan `beacon scan`, the dashboard's findings page and a lens's findings run: it
@@ -75,14 +77,14 @@ func Scan(userMode bool, rulesDir string, read func() ([]asymptoteobserve.Event,
 		Findings: result.Findings,
 		Failed:   threatrules.FailuresByRule(result.Failures),
 	}
-	report.ExcerptPlan, report.OtherPlans = excerptPlanOf(loaded, events)
+	report.ExcerptPlan, report.OtherPlans, report.ExcerptPlanError = excerptPlanOf(loaded, events)
 	return report, nil
 }
 
 // excerptPlanOf returns the digest of the excerpt plan of the rules and how many events were
-// searched with another one. The plan is made only for a log holding a searched event, and none
-// is returned when it cannot be made.
-func excerptPlanOf(loaded []LoadedRule, events []asymptoteobserve.Event) (string, int) {
+// searched with another one. The plan is made only for a log holding a searched event; the error
+// says why it could not be made.
+func excerptPlanOf(loaded []LoadedRule, events []asymptoteobserve.Event) (string, int, error) {
 	var plans []string
 	for i := range events {
 		if c := events[i].Content; c != nil && c.ExcerptScan != nil {
@@ -90,7 +92,7 @@ func excerptPlanOf(loaded []LoadedRule, events []asymptoteobserve.Event) (string
 		}
 	}
 	if len(plans) == 0 {
-		return "", 0
+		return "", 0, nil
 	}
 	rules := make([]*threatrules.Rule, len(loaded))
 	for i, lr := range loaded {
@@ -98,7 +100,7 @@ func excerptPlanOf(loaded []LoadedRule, events []asymptoteobserve.Event) (string
 	}
 	plan, _, err := threatrules.ExcerptPlan(rules)
 	if err != nil {
-		return "", 0
+		return "", 0, fmt.Errorf("the excerpt plan of these rules: %w", err)
 	}
 	digest, other := plan.Short(), 0
 	for _, p := range plans {
@@ -106,7 +108,7 @@ func excerptPlanOf(loaded []LoadedRule, events []asymptoteobserve.Event) (string
 			other++
 		}
 	}
-	return digest, other
+	return digest, other, nil
 }
 
 // ParseSeverity reads a severity threshold (--min-severity, --fail-on, min_severity) as a rank

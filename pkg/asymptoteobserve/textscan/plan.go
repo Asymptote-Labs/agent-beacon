@@ -196,6 +196,13 @@ const maxPlanBytes = 4 << 20
 // texts they cut they keep, so a plan someone else could have written is refused. Every error
 // names the file; a missing one matches fs.ErrNotExist.
 func ReadPlanFile(path string) (*Plan, error) {
+	return ReadPlanFileAs(path, os.Geteuid())
+}
+
+// ReadPlanFileAs is ReadPlanFile as the account with user id uid would read it, for a check run
+// on behalf of the writers that read a plan (the collector runs as root on a system endpoint).
+// It reads the file with this process's own access. A platform without POSIX owners ignores uid.
+func ReadPlanFileAs(path string, uid int) (*Plan, error) {
 	f, err := openPlan(path)
 	if err != nil {
 		return nil, fmt.Errorf("excerpt plan: %w", err)
@@ -208,7 +215,7 @@ func ReadPlanFile(path string) (*Plan, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("excerpt plan %s: not a regular file", path)
 	}
-	if err := trustedPlanFile(info); err != nil {
+	if err := trustedPlanFile(info, uid); err != nil {
 		return nil, fmt.Errorf("excerpt plan %s: %w", path, err)
 	}
 	data, err := io.ReadAll(io.LimitReader(f, maxPlanBytes+1))

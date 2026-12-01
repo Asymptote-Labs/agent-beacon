@@ -1,7 +1,9 @@
 package diagnostics
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -13,6 +15,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/localingest"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
 )
 
 type Check struct {
@@ -43,6 +46,7 @@ func Run(cfg endpointconfig.Config) []Check {
 		checkFile("runtime_log", cfg.LogPath, false),
 		checkLogPermissionsFor(cfg),
 		checkCollectorHealth(cfg),
+		checkExcerptPlan(cfg),
 	}
 	if !cfg.UserMode {
 		checks = append(checks, checkLogAccess(cfg, localingest.Deliverer{}))
@@ -132,6 +136,31 @@ func checkCollectorHealth(cfg endpointconfig.Config) Check {
 		message = "collector health check is not ready"
 	}
 	return Check{Name: "collector_health", Target: fmt.Sprintf("127.0.0.1:%d", status.HealthPort), Status: StatusWarn, Severity: SeverityMedium, Message: message, Evidence: "health_check_unavailable"}
+}
+
+// checkExcerptPlan says whether the writers can use the rules store's excerpt plan: read as the
+// account the collector runs as (root on a system endpoint, which every hook also accepts a plan
+// of; this account on a user one). A plan they cannot use has them search past their cut with the
+// plan of the built-in rules, so a rule installed in the store is not searched for there.
+func checkExcerptPlan(cfg endpointconfig.Config) Check {
+	path := textscan.PlanPath(filepath.Join(endpointconfig.BaseDir(cfg.UserMode), "rules"))
+	reader, who, action := os.Geteuid(), "this account", "beacon endpoint repair --user"
+	if !cfg.UserMode {
+		reader, who, action = 0, "root, which the collector runs as,", repairSystemAction
+	}
+	_, err := textscan.ReadPlanFileAs(path, reader)
+	switch {
+	case err == nil:
+		return Check{Name: "excerpt_plan", Target: path, Status: StatusOK, Severity: SeverityInfo,
+			Message: "the writers search past their cut with the plan of the store's rules", Evidence: "excerpt_plan_usable"}
+	case errors.Is(err, fs.ErrNotExist):
+		return Check{Name: "excerpt_plan", Target: path, Status: StatusWarn, Severity: SeverityLow,
+			Message:  "the rules store has no excerpt plan, so the writers search past their cut with the plan of the built-in rules, not of the rules installed in the store",
+			Evidence: "excerpt_plan_missing", Action: action}
+	}
+	return Check{Name: "excerpt_plan", Target: path, Status: StatusWarn, Severity: SeverityMedium,
+		Message:  fmt.Sprintf("%s cannot use the excerpt plan (%v), so the writers search past their cut with the plan of the built-in rules, not of the rules installed in the store", who, err),
+		Evidence: "excerpt_plan_unusable", Action: action}
 }
 
 func HasFailures(checks []Check) bool {

@@ -130,8 +130,13 @@ func warnFailures(cmd *cobra.Command, failed []threatrules.RuleFailures) {
 
 // warnOtherExcerptPlans says, once, that some events had the text past their writer's cut searched
 // for other rules than these: an instruction there that only a rule added since would match was not
-// kept, so the scan cannot see it.
+// kept, so the scan cannot see it. When the plan of these rules cannot be made, it says that
+// instead: then no event can be checked.
 func warnOtherExcerptPlans(cmd *cobra.Command, report detect.ScanReport) {
+	if report.ExcerptPlanError != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: cannot tell which events were cut by writers using another excerpt plan than these rules': %v\n", report.ExcerptPlanError)
+		return
+	}
 	if report.OtherPlans == 0 {
 		return
 	}

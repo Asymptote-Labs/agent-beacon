@@ -88,11 +88,12 @@ func ensureDir(storeDir string) (string, error) {
 // baseline's, to textscan.PlanPath(storeDir): what every writer of the runtime log reads to keep
 // the excerpts of a cut text those rules would match on (textscan.Finder). The file is readable
 // by everyone, because in a system store the hooks that read it run as each person at the
-// keyboard, and it holds only the patterns of the rules.
+// keyboard, and it holds only the patterns of the rules. The error names the plan.
 func WriteExcerptPlan(storeDir string) error {
+	path := textscan.PlanPath(storeDir)
 	loaded, _, err := LoadActiveSkipping(storeDir, "")
 	if err != nil {
-		return err
+		return fmt.Errorf("write the excerpt plan %s: %w", path, err)
 	}
 	rules := make([]*threatrules.Rule, len(loaded))
 	for i, r := range loaded {
@@ -100,18 +101,39 @@ func WriteExcerptPlan(storeDir string) error {
 	}
 	plan, _, err := threatrules.ExcerptPlan(rules)
 	if err != nil {
-		return err
+		return fmt.Errorf("write the excerpt plan %s: %w", path, err)
 	}
-	return textscan.WritePlanFile(textscan.PlanPath(storeDir), plan)
+	if err := textscan.WritePlanFile(path, plan); err != nil {
+		return fmt.Errorf("write the excerpt plan %s: %w", path, err)
+	}
+	return nil
 }
 
-// refreshExcerptPlan writes the plan after a change to the store. A plan that cannot be written
-// is removed rather than left to describe rules the store no longer holds: a writer without one
-// uses the baseline's.
-func refreshExcerptPlan(storeDir string) {
-	if WriteExcerptPlan(storeDir) != nil {
-		_ = os.Remove(textscan.PlanPath(storeDir))
+// A change to the store's rules and the plan of them is made whole or not at all: a store whose
+// plan cannot be written for its new rules is put back as it was, its old plan with it (the plan
+// file is replaced only once it is written), and the change fails with why, as a rule that cannot
+// be written does. A plan left describing other rules, or none left at all, would have every
+// writer keep the excerpts of rules that are not the store's without anyone being told.
+
+// removeWithPlan removes the file at target from the store and writes the plan of what is left,
+// or leaves both as they were.
+func removeWithPlan(store, target string) error {
+	aside, err := os.MkdirTemp(store, ".remove-*")
+	if err != nil {
+		return err
 	}
+	defer os.RemoveAll(aside)
+	kept := filepath.Join(aside, "file")
+	if err := os.Rename(target, kept); err != nil {
+		return err
+	}
+	if err := WriteExcerptPlan(store); err != nil {
+		if restoreErr := os.Rename(kept, target); restoreErr != nil {
+			return fmt.Errorf("%w; and %s could not be put back: %v", err, target, restoreErr)
+		}
+		return fmt.Errorf("%w; nothing was removed", err)
+	}
+	return nil
 }
 
 // baseline is the embedded pack, loaded once: it never changes, and what is compiled for its
@@ -389,11 +411,7 @@ func installFiles(storeDir, src string, force bool, skipped *[]threatrules.Skipp
 			return nil, fmt.Errorf("these definitions would break %w (install the rules they belong to with them, or remove the rule)", err)
 		}
 	}
-	installed, err := write(store, todo)
-	if err == nil {
-		refreshExcerptPlan(store)
-	}
-	return installed, err
+	return write(store, todo)
 }
 
 // checkRule runs a rule's fixtures, and fails it when one does not give its verdict.
@@ -426,8 +444,9 @@ func checkStoreRules(lib *threatrules.Library, store string, held storeIndex, ex
 	return nil
 }
 
-// write moves each pending file into the store, through a temporary directory inside it, and
-// puts back every file it replaced when one cannot be moved.
+// write moves each pending file into the store, through a temporary directory inside it, then
+// writes the plan of the store's rules (see removeWithPlan), and puts back every file it
+// replaced when one cannot be moved or the plan cannot be written.
 func write(store string, todo []pending) ([]Installed, error) {
 	tmpDir, err := os.MkdirTemp(store, ".install-*")
 	if err != nil {
@@ -458,6 +477,10 @@ func write(store string, todo []pending) ([]Installed, error) {
 			return nil, err
 		}
 		installed = append(installed, Installed{ID: p.id, Path: dest, Definitions: p.definitions})
+	}
+	if err := WriteExcerptPlan(store); err != nil {
+		rollbackInstall(installed, tmpDir)
+		return nil, fmt.Errorf("%w; nothing was installed", err)
 	}
 	return installed, nil
 }
@@ -508,11 +531,7 @@ func Remove(storeDir, id string) (string, error) {
 		return "", err
 	}
 	if kind, ok := threatrules.PackFileKind(id); ok && kind.Definitions() {
-		target, err := removeDefinitions(storeDir, held, id)
-		if err == nil {
-			refreshExcerptPlan(storeDir)
-		}
-		return target, err
+		return removeDefinitions(storeDir, held, id)
 	}
 	if !threatrules.ValidID(id) {
 		return "", fmt.Errorf("invalid rule id %q", id)
@@ -522,10 +541,9 @@ func Remove(storeDir, id string) (string, error) {
 		return "", fmt.Errorf("rule %q is not installed in the store", id)
 	}
 	target := filepath.Join(storeDir, filepath.FromSlash(file))
-	if err := os.Remove(target); err != nil {
+	if err := removeWithPlan(storeDir, target); err != nil {
 		return "", err
 	}
-	refreshExcerptPlan(storeDir)
 	return target, nil
 }
 
@@ -604,7 +622,7 @@ func removeDefinitions(store string, held storeIndex, name string) (string, erro
 		}
 	}
 	target := filepath.Join(store, filepath.FromSlash(gone.file.Name))
-	if err := os.Remove(target); err != nil {
+	if err := removeWithPlan(store, target); err != nil {
 		return "", err
 	}
 	return target, nil
