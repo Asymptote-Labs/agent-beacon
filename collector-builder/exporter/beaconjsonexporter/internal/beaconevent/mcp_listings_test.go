@@ -4,12 +4,16 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
+// listing is the mcp.tool_listed the converter makes of a description short enough to keep whole.
 func listing(session, tool, description string) Event {
 	event := NewEvent("mcp.tool_listed", "mcp", "info", "claude_code", time.Unix(1, 0).UTC())
 	event.Session = &SessionInfo{ID: session}
 	event.GenAI = &GenAIInfo{Tool: &GenAIToolInfo{Name: tool, Description: description}}
+	event.Content = asymptoteobserve.RetainedContent(description, asymptoteobserve.DefaultStringLimit)
 	return event
 }
 

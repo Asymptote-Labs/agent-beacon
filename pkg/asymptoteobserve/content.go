@@ -188,24 +188,48 @@ func RetainedContent(text string, storeLimit int) *ContentInfo {
 		return nil
 	}
 	redacted := RedactString(text)
-	sum := sha256.Sum256([]byte(redacted))
-	info := &ContentInfo{
-		Retention: ContentRetentionFull,
-		Included:  true,
-		Hash:      hex.EncodeToString(sum[:]),
-		Bytes:     len(text),
-	}
+	info := wholeContent(text, redacted)
 	if storeLimit > 0 && len(text) > storeLimit {
 		info.Truncated = true
-	}
-	if redacted != text {
-		info.Redacted = true
 	}
 	// A text a writer can cut is one it may search for excerpts, over this same redaction.
 	if len(text) > DefaultRawStringLimit {
 		info.redaction = &redaction{text: text, redacted: redacted}
 	}
 	return info
+}
+
+// CutContent is RetainedContent for a writer that cuts text itself before it builds the event, and
+// hands on only the copy it keeps (the collector's Claude Code API body policy, whose processor
+// forwards that copy in place of the body). It returns that copy, text redacted and cut at limit
+// (head); the whole redacted text, for the excerpts past the cut; and the marker of the whole text,
+// with Truncated set when the cut removed anything.
+//
+// The marker is the one to keep with head wherever head goes: a marker computed later over head
+// would hash and size the copy rather than the text, so two texts that differ only past the cut
+// would carry one identity, and the same text would not carry the identity every other writer
+// gives it. Returns nil for empty text, as RetainedContent does.
+func CutContent(text string, limit int) (head, redacted string, content *ContentInfo) {
+	if text == "" {
+		return "", "", nil
+	}
+	redacted = RedactString(text)
+	head = TruncateString(redacted, limit)
+	content = wholeContent(text, redacted)
+	content.Truncated = head != redacted
+	return head, redacted, content
+}
+
+// wholeContent is the marker of text, whose redaction is redacted, before any cut.
+func wholeContent(text, redacted string) *ContentInfo {
+	sum := sha256.Sum256([]byte(redacted))
+	return &ContentInfo{
+		Retention: ContentRetentionFull,
+		Included:  true,
+		Redacted:  redacted != text,
+		Hash:      hex.EncodeToString(sum[:]),
+		Bytes:     len(text),
+	}
 }
 
 // redaction is a text and RedactString of it.

@@ -7,9 +7,50 @@ import (
 )
 
 // The Claude Code API body policy cuts a fetched page and each MCP tool description before any
-// exporter sees the record, so it is the one that holds the whole text to find the excerpts past
-// the cut in (asymptoteobserve.Excerpter.ExcerptsOf). It carries them beside the text it kept, as
-// attributes that beaconjson reads back into the event's content marker.
+// exporter sees the record, so it is the one that holds the whole text. It computes the content
+// marker of the whole text there (asymptoteobserve.CutContent, with the excerpts past the cut from
+// Excerpter.ExcerptsOf) and carries that marker beside the copy it kept, as attributes beaconjson
+// reads back as the event's marker. Nothing after the cut computes a marker over the copy: that
+// would hash and size a head, so two texts differing only past the cut would carry one
+// content.hash, and the listings keyed on it would take a changed description for a repeat.
+
+// contentAttrs names the attributes a content marker travels in.
+type contentAttrs struct{ truncated, redacted, hash, bytes, excerpts, scan string }
+
+// keys lists every attribute the marker can occupy.
+func (k contentAttrs) keys() []string {
+	return []string{k.truncated, k.redacted, k.hash, k.bytes, k.excerpts, k.scan}
+}
+
+// putContent writes content in m under keys; nothing for no marker.
+func putContent(m pcommon.Map, keys contentAttrs, content *asymptoteobserve.ContentInfo) {
+	if content == nil {
+		return
+	}
+	if content.Truncated {
+		m.PutBool(keys.truncated, true)
+	}
+	if content.Redacted {
+		m.PutBool(keys.redacted, true)
+	}
+	m.PutStr(keys.hash, content.Hash)
+	m.PutInt(keys.bytes, int64(content.Bytes))
+	putExcerpts(m, keys.excerpts, keys.scan, content.Excerpts, content.ExcerptScan)
+}
+
+// contentFromAttrs reads back the marker putContent wrote, its excerpts as excerpts of field.
+func contentFromAttrs(attrs map[string]interface{}, keys contentAttrs, field string) *asymptoteobserve.ContentInfo {
+	content := &asymptoteobserve.ContentInfo{
+		Retention: asymptoteobserve.ContentRetentionFull,
+		Included:  true,
+		Hash:      FirstString(attrs, keys.hash),
+	}
+	content.Bytes, _ = IntAttr(attrs, keys.bytes)
+	content.Truncated, _ = BoolAttr(attrs, keys.truncated)
+	content.Redacted, _ = BoolAttr(attrs, keys.redacted)
+	content.Excerpts, content.ExcerptScan = excerptsFromAttrs(attrs, keys.excerpts, keys.scan, field)
+	return content
+}
 
 // putExcerpts writes excerpts and their scan in m under excerptsKey and scanKey; nothing without
 // a scan.
@@ -61,12 +102,4 @@ func excerptsFromAttrs(attrs map[string]interface{}, excerptsKey, scanKey, field
 		excerpts = append(excerpts, x)
 	}
 	return excerpts, scan
-}
-
-// withExcerpts sets a content marker's excerpts and scan, which describe the whole text the marker
-// is computed over only a head of.
-func withExcerpts(content *asymptoteobserve.ContentInfo, excerpts []asymptoteobserve.ContentExcerpt, scan *asymptoteobserve.ExcerptScanInfo) {
-	if scan != nil {
-		content.Excerpts, content.ExcerptScan = excerpts, scan
-	}
 }
