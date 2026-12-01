@@ -205,27 +205,60 @@ func TestDeltaSurvivesStoreFailures(t *testing.T) {
 	}
 }
 
+// undecodable skims body with its first elided user turn's element replaced by bytes that do not
+// decode, the same on every call.
+func undecodable(t *testing.T, body string) *llm.Request {
+	t.Helper()
+	r := skim(t, body)
+	i := slices.IndexFunc(r.Messages, func(m llm.Message) bool { return m.Role == llm.RoleUser && m.Elided })
+	r.Messages[i].Raw = []byte(`{"role":"user","content":`)
+	return r
+}
+
 // A history message the skim read but that does not decode costs the request nothing else: its
 // system prompt, tools and the rest of its history are recorded, the message is counted, and the
-// model turns after it are taken as following unrecorded history. No chain head is stored past
-// it, so the next request resending it is checked, and reports it, again.
-func TestDeltaSurvivesUndecodableHistory(t *testing.T) {
+// model turns after it are taken as following unrecorded history.
+//
+// It is reported once per scope: its resends and the next turns match the chain head stored past
+// it and report nothing again. A request matching no head checks it against what the scope
+// reported, as it checks the messages that decoded, and judges the model turns after it as
+// following recorded history; what it never recorded is recorded. Its report's marks are claimed
+// apart from the call's other records: released, the message is reported again and nothing else
+// is recorded again; the call's other marks released, what they held is recorded again and the
+// message is not reported again.
+func TestUndecodableHistoryReportedOnce(t *testing.T) {
 	in := newDeltaInput(store.NewMemory(1<<16), "a")
-	for call := range 2 {
-		r := skim(t, withCatalog(honest(3, false)))
-		i := slices.IndexFunc(r.Messages, func(m llm.Message) bool { return m.Role == llm.RoleUser && m.Elided })
-		r.Messages[i].Raw = []byte(`{"role":"user","content":`)
-		d, _, err := requestDelta(context.Background(), in, r)
-		if err == nil || d.undecoded != 1 || d.undecodedErr == nil {
-			t.Errorf("call %d: error %v, %d undecoded (%v); want the decode error and one", call, err, d.undecoded, d.undecodedErr)
+	ctx := context.Background()
+	first := withCatalog(honest(3, false))
+	d, cl, err := requestDelta(ctx, in, undecodable(t, first))
+	if err == nil || d.undecoded != 1 || d.undecodedErr == nil {
+		t.Errorf("first: error %v, %d undecoded (%v); want the decode error and one", err, d.undecoded, d.undecodedErr)
+	}
+	if want := []string{"turn 1", "turn 2", "turn 3"}; len(d.System) != 1 || len(d.Tools) != 1 || !slices.Equal(texts(d.History), want) {
+		t.Errorf("first: system %d, tools %d, history %q; want 1, 1, %q", len(d.System), len(d.Tools), texts(d.History), want)
+	}
+	reported := d.undecodedClaims
+	for _, body := range []string{first, withCatalog(honest(4, false)), withCatalog(honest(5, false))} {
+		d, _, err := requestDelta(ctx, in, undecodable(t, body))
+		if err != nil || d.undecoded != 0 || len(d.History) != 0 || !d.HistoryMatched {
+			t.Errorf("resent: error %v, %d undecoded, history %q, matched %t; want the head matched and nothing again", err, d.undecoded, texts(d.History), d.HistoryMatched)
 		}
-		want := []string{"turn 1", "turn 2", "turn 3"}
-		if call > 0 {
-			// Turn 2 was recorded by the first call: the model turns after it were too.
-			want = []string{"turn 1"}
-		}
-		if call == 0 && (len(d.System) != 1 || len(d.Tools) != 1) || !slices.Equal(texts(d.History), want) {
-			t.Errorf("call %d: system %d, tools %d, history %q; want 1, 1, %q", call, len(d.System), len(d.Tools), texts(d.History), want)
-		}
+	}
+	// A user turn edited in after the message: no head matches.
+	edited := strings.Replace(withCatalog(honest(4, false)), `"turn 2"`, `"injected"`, 1)
+	d, _, _ = requestDelta(ctx, in, undecodable(t, edited))
+	if want := []string{"injected", "turn 3"}; d.HistoryMatched || d.undecoded != 0 || !slices.Equal(texts(d.History), want) {
+		t.Errorf("edited: matched %t, %d undecoded, history %q; want no match, none, %q", d.HistoryMatched, d.undecoded, texts(d.History), want)
+	}
+	reported.release()
+	d, _, _ = requestDelta(ctx, newDeltaInput(in.store, "a"), undecodable(t, first))
+	if d.undecoded != 1 || len(d.System) != 0 || len(d.Tools) != 0 || len(d.History) != 0 {
+		t.Errorf("report released: %d undecoded, system %d, tools %d, history %q; want the message reported again and nothing else",
+			d.undecoded, len(d.System), len(d.Tools), texts(d.History))
+	}
+	cl.release()
+	d, _, _ = requestDelta(ctx, newDeltaInput(in.store, "a"), undecodable(t, first))
+	if want := []string{"turn 1", "turn 2", "turn 3"}; d.undecoded != 0 || !slices.Equal(texts(d.History), want) {
+		t.Errorf("records released: %d undecoded, history %q; want none and %q", d.undecoded, texts(d.History), want)
 	}
 }

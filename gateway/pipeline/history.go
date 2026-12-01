@@ -341,6 +341,25 @@ func msgEntry(scope string, ttl time.Duration, m *llm.Message) store.Entry {
 	return store.Entry{Key: storeKey("msg/", scope, "", d.h.Sum(d.buf[:0])), Value: seenValue, TTL: ttl}
 }
 
+// undecodedEntries are the store entries marking, in a scope, the element holding a message that
+// did not decode: a digest of the bytes the chain hashes (chainBytes), as its content cannot be
+// read to digest. judged says the model turns after it were judged, and is claimed with the call's
+// records; reported says it was reported unreadable, and is claimed with that report alone
+// (Delta.undecodedClaims). A request resending the element reports it again only once reported
+// is released or expires, and records the model turns after it again only once judged is, as a
+// decoded message's mark.
+func undecodedEntries(scope string, ttl time.Duration, m *llm.Message) (judged, reported store.Entry) {
+	sum := sha256.Sum256(chainBytes(m))
+	return store.Entry{Key: storeKey("undecoded/", scope, "", sum[:]), Value: seenValue, TTL: ttl},
+		store.Entry{Key: storeKey("unreadable/", scope, "", sum[:]), Value: seenValue, TTL: ttl}
+}
+
+// sameElided reports that message i of msgs is elided and comes from the element of the elided
+// message before it, within the history checked from from: the element was marked with it.
+func sameElided(msgs []llm.Message, from, i int) bool {
+	return i > from && msgs[i].Elided && msgs[i-1].Elided && sameRaw(&msgs[i-1], &msgs[i])
+}
+
 // claims are the marks a call added that say content was recorded, released when the call's
 // records are dropped instead (Record.claims) so that the content is recorded when it is sent
 // again. Before, content was marked reported before its record was queued, so a record a full

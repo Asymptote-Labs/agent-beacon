@@ -186,7 +186,7 @@ nothing. `error.type` says why, and survives Metadata-only retention:
 |--------------|--------------|
 | `overloaded` | refused because the bodies being read or the calls being analyzed filled `beacon-gateway`'s capacity |
 | `too_large` | larger than the adapter's limit (`max_body`), before or after decompression; for a streamed reply, the part past the limit, the events before it being recorded |
-| `unreadable` | not readable or decodable as the protocol its path names; for a streamed reply, events of it that did not decode, the rest being recorded; for a request, messages of the history it resends that did not decode, the rest being recorded |
+| `unreadable` | not readable or decodable as the protocol its path names; for a streamed reply, events of it that did not decode, the rest being recorded; for a request, messages of the history it resends that did not decode, the rest being recorded. Such a message is reported once per caller, by the first call resending it, and the model turns after it are recorded with that call; later calls resending it report it again only if that report was not written |
 
 A record an output drops (its queue full, or the write failed) is not taken as recorded: the
 content is recorded when a later call sends it again. A store that fails is never taken as saying

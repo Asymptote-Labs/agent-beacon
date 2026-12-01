@@ -274,6 +274,13 @@ func (p *Pipeline) Unrecorded(c *gateway.Call, why gateway.Unrecorded, detail st
 // unrecorded records that c went through unrecorded, in session. Nothing of c's content is read or
 // kept: the record is built from a copy of what names the call.
 func (p *Pipeline) unrecorded(c *gateway.Call, session string, why gateway.Unrecorded, detail string) {
+	recs, _ := p.unrecordedRecords(c, session, why, detail)
+	p.out.emit(recs...)
+}
+
+// unrecordedRecords returns the records saying c went through unrecorded, in session, for the
+// caller to emit, and whether its caller's allowance let them be written.
+func (p *Pipeline) unrecordedRecords(c *gateway.Call, session string, why gateway.Unrecorded, detail string) ([]Record, bool) {
 	p.unrec.count(why)
 	if limit := p.unrec.admit(&c.Client, p.unrec.clock()); limit != unrecordedWritten {
 		past := "caller"
@@ -284,7 +291,7 @@ func (p *Pipeline) unrecorded(c *gateway.Call, session string, why gateway.Unrec
 		if n := p.unrec.unwritten.Add(1); n&(n-1) == 0 {
 			p.log.Warn("calls going unrecorded faster than they are written; counting the rest", "unwritten", n, "past", past)
 		}
-		return
+		return nil, false
 	}
 	call := &gateway.Call{
 		Gateway: c.Gateway, ID: c.ID, Phase: c.Phase, Enforce: c.Enforce, Time: c.Time, Model: c.Model, Protocol: c.Protocol,
@@ -308,7 +315,7 @@ func (p *Pipeline) unrecorded(c *gateway.Call, session string, why gateway.Unrec
 			recs = append(recs, r.ReportUnrecorded(u)...)
 		}
 	}
-	p.out.emit(recs...)
+	return recs, true
 }
 
 // namedSession is the session a header or the gateway names, read without the call's body: an

@@ -85,10 +85,15 @@ type Delta struct {
 	// checked and viaMemo say the history was checked, and matched in this process's memo
 	// (Stats.History).
 	checked, viaMemo bool
-	// undecoded counts the history messages that did not decode (codec.Expand), whose content
-	// went unrecorded, and undecodedErr says why the first did not.
-	undecoded    int
-	undecodedErr error
+	// undecoded counts the history messages that did not decode (codec.Expand) and that the
+	// scope never reported: their content went unrecorded, and undecodedErr says why the first
+	// did not. One the scope reported before is not counted again (undecodedEntries).
+	// undecodedClaims are the marks saying they were reported, with the chain heads stored past
+	// them, to be released if the report is not written; the call's other marks stay with its
+	// other records.
+	undecoded       int
+	undecodedErr    error
+	undecodedClaims *claims
 	// Output is the model's reply, on the response phase.
 	Output *llm.Response
 }
@@ -135,9 +140,10 @@ type deltaInput struct {
 // An error never cuts the delta short: whatever the store or the codec could not answer counts as
 // new, and the errors are returned with the delta. A record reported twice is better than one
 // never reported. A lookup that failed checks the whole history; a history message that did not
-// decode is counted (Delta.undecoded) and what follows it taken as new; an Add that failed makes
-// everything new. Returning early instead, as the lookup and the decode once did, dropped the
-// call's new system prompt, tool definitions and unrecorded history with nothing but a log line.
+// decode is marked as reported, and counted (Delta.undecoded) when the scope never reported it,
+// with what follows it then taken as new; an Add that failed makes everything new. Returning
+// early instead, as the lookup and the decode once did, dropped the call's new system prompt, tool
+// definitions and unrecorded history with nothing but a log line.
 func requestDelta(ctx context.Context, in *deltaInput, r *llm.Request) (Delta, *claims, error) {
 	var d Delta
 	var cl *claims
@@ -146,6 +152,12 @@ func requestDelta(ctx context.Context, in *deltaInput, r *llm.Request) (Delta, *
 			cl = &claims{store: in.store, seen: in.seen, chains: in.chains}
 		}
 		return cl
+	}
+	reportClaim := func() *claims {
+		if d.undecodedClaims == nil {
+			d.undecodedClaims = &claims{store: in.store, chains: in.chains}
+		}
+		return d.undecodedClaims
 	}
 	now := time.Now()
 	start := llm.TailStart(r.Messages)
@@ -181,7 +193,10 @@ func requestDelta(ctx context.Context, in *deltaInput, r *llm.Request) (Delta, *
 	}
 	var hc historyCheck
 	var errs []error
-	region := -1
+	region, headsAt := -1, -1
+	// reports are the indexes in entries of the marks saying an element that did not decode was
+	// reported, in order.
+	var reports []int
 	if !r.Stateful() && chainable(r) {
 		d.checked = true
 		var err error
@@ -198,13 +213,19 @@ func requestDelta(ctx context.Context, in *deltaInput, r *llm.Request) (Delta, *
 					break
 				}
 			}
-			// A message still elided did not decode: it has no content to mark as recorded.
+			// A message still elided did not decode: it has no content to mark as recorded, so
+			// its element's bytes are marked as judged and as reported instead, once for all the
+			// messages the element holds.
 			region = len(entries)
 			for i := hc.from; i < start; i++ {
 				switch m := &r.Messages[i]; {
 				case m.Role == llm.RoleSystem:
 				case m.Elided:
-					d.undecoded++
+					if !sameElided(r.Messages, hc.from, i) {
+						judged, reported := undecodedEntries(in.scope, in.ttl, m)
+						reports = append(reports, len(entries)+1)
+						entries = append(entries, judged, reported)
+					}
 				case m.Role != llm.RoleAssistant:
 					entries = append(entries, msgEntry(in.scope, in.ttl, m))
 				}
@@ -213,11 +234,14 @@ func requestDelta(ctx context.Context, in *deltaInput, r *llm.Request) (Delta, *
 		for i := range d.Tail {
 			entries = append(entries, msgEntry(in.scope, in.ttl, &d.Tail[i]))
 		}
-		// A head says everything before it was recorded: none is stored past a message that
-		// did not decode, so the next request resending it is checked, and reported, again.
-		if d.undecoded > 0 {
-			hc.n = 0
-		}
+		// A head says everything before it was recorded, or reported as unreadable: it is
+		// stored past a message that did not decode too, as the message is marked reported with
+		// it, so the next request resending the message matches the head and reports nothing
+		// again. Stored only while no message was unreadable, as it once was, every later
+		// request of the conversation reported the message again, and the model turns after it
+		// with it. It is claimed with the report as well as with the call's records: a report
+		// not written releases it, so the next request reaches the message and reports it.
+		headsAt = len(entries)
 		for _, h := range hc.heads[:hc.n] {
 			entries = append(entries, store.Entry{Key: chainKey(h.stable), Value: seenValue, TTL: in.ttl})
 		}
@@ -231,10 +255,23 @@ func requestDelta(ctx context.Context, in *deltaInput, r *llm.Request) (Delta, *
 	}
 	if err == nil {
 		for i := range entries {
-			if added[i] {
-				c := claim()
+			if len(reports) > 0 && reports[0] == i {
+				reports = reports[1:]
+				if added[i] {
+					c := reportClaim()
+					c.keys = append(c.keys, entries[i].Key)
+				}
+				continue
+			}
+			if !added[i] {
+				continue
+			}
+			if headsAt >= 0 && i >= headsAt && d.undecodedClaims != nil {
+				c := reportClaim()
 				c.keys = append(c.keys, entries[i].Key)
 			}
+			c := claim()
+			c.keys = append(c.keys, entries[i].Key)
 		}
 	}
 	isNew := func(i int) bool { return err != nil || added[i] }
@@ -264,15 +301,25 @@ func requestDelta(ctx context.Context, in *deltaInput, r *llm.Request) (Delta, *
 		// A model turn after history the scope never recorded, or in a history that matched
 		// nothing it recorded, is one the client sent as the model's. The model reads it as its
 		// own, so an instruction placed there, or in a reply the client prefilled, is recorded
-		// with the rest. A message that did not decode holds what no one can tell was recorded,
-		// so what follows it is taken as following unrecorded history.
+		// with the rest. A message that did not decode holds what no one can tell was recorded:
+		// what follows it the first time the scope judges it is taken as following unrecorded
+		// history, and after that as following any history the scope recorded, so the model
+		// turns after it are judged once, whether or not its report was written.
 		after, k := !hc.found, region
+		judged, reported := false, false
 		for i := hc.from; i < start; i++ {
 			m := &r.Messages[i]
 			switch {
 			case m.Role == llm.RoleSystem:
 			case m.Elided:
-				after = true
+				if !sameElided(r.Messages, hc.from, i) {
+					judged, reported = isNew(k), isNew(k+1)
+					k += 2
+				}
+				if reported {
+					d.undecoded++
+				}
+				after = judged
 			case m.Role == llm.RoleAssistant:
 				if after {
 					d.HistoryAssistant++
@@ -295,6 +342,9 @@ func requestDelta(ctx context.Context, in *deltaInput, r *llm.Request) (Delta, *
 			in.chains.put(h.local, h.stable, now.Add(in.ttl))
 			c := claim()
 			c.heads = append(c.heads, h.local)
+			if d.undecodedClaims != nil {
+				d.undecodedClaims.heads = append(d.undecodedClaims.heads, h.local)
+			}
 		}
 	}
 	return d, cl, errors.Join(errs...)

@@ -3,12 +3,16 @@ package pipeline
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/gateway"
 	"github.com/asymptote-labs/agent-beacon/gateway/llm"
+	"github.com/asymptote-labs/agent-beacon/gateway/store"
 )
 
 // gapReporter records each unrecorded call it is told of, as the events analyzer would.
@@ -107,28 +111,90 @@ func TestPartlyUnreadableStream(t *testing.T) {
 }
 
 // A request whose resent history holds a message that does not decode is analyzed with
-// everything else it adds, and the message is recorded as unreadable.
+// everything else it adds, and the message is recorded as unreadable, once: the next request
+// resending it reports nothing again and records no history again. A report the sink drops
+// releases its own marks alone, so the next request resending the message reports it, and
+// records nothing the first call's written records hold.
 func TestPartlyUnreadableHistory(t *testing.T) {
 	release := make(chan struct{})
 	close(release)
-	r, s := &recorder{}, &memSink{}
-	p := New(Config{Analyzers: []Analyzer{r, &gapReporter{blocker{entered: make(chan struct{}, 1), release: release}}}, Routes: []Route{{Name: "s", Sink: s}}})
-	req := skim(t, withCatalog(honest(3, false)))
-	for i := range req.Messages {
-		if req.Messages[i].Elided && req.Messages[i].Role == llm.RoleUser {
-			req.Messages[i].Raw = []byte(`{"role":"user","content":`)
-			break
+	shared := store.NewMemory(1 << 16)
+	run := func(routes []Route, ids ...string) []Turn {
+		r := &recorder{}
+		p := New(Config{Analyzers: []Analyzer{r, &gapReporter{blocker{entered: make(chan struct{}, len(ids)), release: release}}},
+			Routes: routes, Store: shared, Log: slog.New(slog.DiscardHandler)})
+		for _, id := range ids {
+			c := call(id, undecodable(t, withCatalog(honest(3, false))))
+			c.Protocol = llm.AnthropicMessages
+			p.Handle(context.Background(), c)
+		}
+		p.Close()
+		return r.turns
+	}
+	turns := run([]Route{{Name: "gaps", Sink: failingSink{}, Kinds: []string{"gap"}}, {Name: "rest", Sink: &memSink{}, Kinds: []string{"test.event"}}}, "c1")
+	if len(turns) != 1 || len(turns[0].New.System) != 1 || len(turns[0].New.Tools) != 1 || len(turns[0].New.History) == 0 {
+		t.Fatalf("analyzed %d turns, want the first with its system prompt, tool and decoded history", len(turns))
+	}
+	s := &memSink{}
+	turns = run([]Route{{Name: "s", Sink: s}}, "c2", "c3")
+	for i, tn := range turns {
+		if len(tn.New.System) != 0 || len(tn.New.Tools) != 0 || len(tn.New.History) != 0 {
+			t.Errorf("call %d: system %d, tools %d, history %q; want nothing recorded again", i+2, len(tn.New.System), len(tn.New.Tools), texts(tn.New.History))
 		}
 	}
-	c := call("c1", req)
-	c.Protocol = llm.AnthropicMessages
-	p.Handle(context.Background(), c)
-	p.Close()
-	if len(r.turns) != 1 || len(r.turns[0].New.System) != 1 || len(r.turns[0].New.Tools) != 1 || len(r.turns[0].New.History) == 0 {
-		t.Fatalf("analyzed %d turns, want one with its system prompt, tool and decoded history", len(r.turns))
+	if got := gaps(s); len(got) != 1 || got[0].Call.ID != "c2" || got[0].Why != gateway.Unreadable || !strings.Contains(got[0].Detail, "1 messages of the history") {
+		t.Errorf("reported %+v, want the undecoded history message as unreadable, once", got)
 	}
-	if got := gaps(s); len(got) != 1 || got[0].Why != gateway.Unreadable || !strings.Contains(got[0].Detail, "1 messages of the history") {
-		t.Errorf("reported %+v, want the undecoded history message as unreadable", got)
+}
+
+// A caller past its allowance for unrecorded calls' records has the report of an undecodable
+// history message go unwritten, and nothing else of its calls: its later calls resending the
+// message try to report it again, and record nothing else again, until the allowance lets the
+// report be written, once.
+func TestUnreadableHistoryPastAllowance(t *testing.T) {
+	release := make(chan struct{})
+	close(release)
+	var now atomic.Int64
+	r, s := &recorder{}, &memSink{}
+	p := New(Config{Analyzers: []Analyzer{r, &gapReporter{blocker{entered: make(chan struct{}, 8), release: release}}},
+		Routes: []Route{{Name: "s", Sink: s}}, Log: slog.New(slog.DiscardHandler), Clock: func() time.Duration { return time.Duration(now.Load()) }})
+	caller := gateway.Identity{User: "u"}
+	for n := 0; p.Stats().UnrecordedUnwritten == 0; n++ {
+		if n == 1<<20 {
+			t.Fatal("the caller's unrecorded calls are all written")
+		}
+		p.Unrecorded(&gateway.Call{Gateway: "test", Client: gateway.Client{Identity: caller}}, gateway.Overloaded, "")
+	}
+	handle := func(id string) {
+		c := call(id, undecodable(t, withCatalog(honest(3, false))))
+		c.Protocol, c.Client.Identity = llm.AnthropicMessages, caller
+		p.Handle(context.Background(), c)
+	}
+	for _, id := range []string{"c1", "c2", "c3"} {
+		handle(id)
+	}
+	now.Store(int64(time.Hour))
+	handle("c4")
+	p.Close()
+	if len(r.turns) != 4 || len(r.turns[0].New.System) != 1 || len(r.turns[0].New.Tools) != 1 || len(r.turns[0].New.History) == 0 {
+		t.Fatalf("analyzed %d turns, want four, the first with its system prompt, tool and decoded history", len(r.turns))
+	}
+	for i, tn := range r.turns[1:] {
+		if len(tn.New.System) != 0 || len(tn.New.Tools) != 0 || len(tn.New.History) != 0 {
+			t.Errorf("call %d: system %d, tools %d, history %q; want nothing recorded again", i+2, len(tn.New.System), len(tn.New.Tools), texts(tn.New.History))
+		}
+	}
+	var reported []string
+	for _, g := range gaps(s) {
+		if g.Why == gateway.Unreadable {
+			reported = append(reported, g.Call.ID)
+		}
+	}
+	if !slices.Equal(reported, []string{"c4"}) {
+		t.Errorf("unreadable reports written for %q, want the one call the allowance let through", reported)
+	}
+	if got := p.Stats().Unrecorded[string(gateway.Unreadable)]; got != 4 {
+		t.Errorf("%d unreadable calls counted, want every call that reported the message", got)
 	}
 }
 

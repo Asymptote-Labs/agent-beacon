@@ -329,7 +329,7 @@ func (p *Pipeline) run(ctx context.Context, c *gateway.Call) gateway.Verdict {
 	}
 
 	var findings, standing []Finding
-	var recs []Record
+	var recs, report []Record
 	if len(errs) == 0 {
 		switch c.Phase {
 		case gateway.PhaseRequest:
@@ -347,8 +347,16 @@ func (p *Pipeline) run(ctx context.Context, c *gateway.Call) gateway.Verdict {
 			}
 			if d := &t.New; d.undecoded > 0 {
 				// The request is analyzed and recorded from the history that decoded; the
-				// messages that did not went through unread.
-				p.unrecorded(c, session, gateway.Unreadable, fmt.Sprintf("%d messages of the history it resends did not decode, the rest is recorded; first: %v", d.undecoded, d.undecodedErr))
+				// messages that did not went through unread. They are now marked reported, so
+				// the report carries those marks (and the chain heads stored past them) apart
+				// from the call's other records: dropped, or past its caller's allowance, it
+				// releases them, and the next request resending the messages reports them,
+				// while what the call's other records hold stays recorded.
+				var written bool
+				report, written = p.unrecordedRecords(c, session, gateway.Unreadable, fmt.Sprintf("%d messages of the history it resends did not decode, the rest is recorded; first: %v", d.undecoded, d.undecodedErr))
+				if !written {
+					d.undecodedClaims.release()
+				}
 			}
 			p.countHistory(&t.New)
 		case gateway.PhaseResponse:
@@ -395,7 +403,10 @@ func (p *Pipeline) run(ctx context.Context, c *gateway.Call) gateway.Verdict {
 			recs[i].claims = t.claims
 		}
 	}
-	p.out.emit(recs...)
+	for i := range report {
+		report[i].claims = t.New.undecodedClaims
+	}
+	p.out.emit(append(recs, report...)...)
 	return v
 }
 
