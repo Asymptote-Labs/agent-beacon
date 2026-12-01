@@ -106,6 +106,32 @@ func TestPartlyUnreadableStream(t *testing.T) {
 	}
 }
 
+// A request whose resent history holds a message that does not decode is analyzed with
+// everything else it adds, and the message is recorded as unreadable.
+func TestPartlyUnreadableHistory(t *testing.T) {
+	release := make(chan struct{})
+	close(release)
+	r, s := &recorder{}, &memSink{}
+	p := New(Config{Analyzers: []Analyzer{r, &gapReporter{blocker{entered: make(chan struct{}, 1), release: release}}}, Routes: []Route{{Name: "s", Sink: s}}})
+	req := skim(t, withCatalog(honest(3, false)))
+	for i := range req.Messages {
+		if req.Messages[i].Elided && req.Messages[i].Role == llm.RoleUser {
+			req.Messages[i].Raw = []byte(`{"role":"user","content":`)
+			break
+		}
+	}
+	c := call("c1", req)
+	c.Protocol = llm.AnthropicMessages
+	p.Handle(context.Background(), c)
+	p.Close()
+	if len(r.turns) != 1 || len(r.turns[0].New.System) != 1 || len(r.turns[0].New.Tools) != 1 || len(r.turns[0].New.History) == 0 {
+		t.Fatalf("analyzed %d turns, want one with its system prompt, tool and decoded history", len(r.turns))
+	}
+	if got := gaps(s); len(got) != 1 || got[0].Why != gateway.Unreadable || !strings.Contains(got[0].Detail, "1 messages of the history") {
+		t.Errorf("reported %+v, want the undecoded history message as unreadable", got)
+	}
+}
+
 // A reply an adapter cut at its size limit is analyzed from the events before the cut, and the
 // rest is recorded as too large, in the reply's session, saying how much was recorded.
 func TestTruncatedStream(t *testing.T) {

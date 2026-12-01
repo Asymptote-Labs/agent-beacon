@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"hash"
 	"time"
 	"unsafe"
@@ -83,6 +85,10 @@ type Delta struct {
 	// checked and viaMemo say the history was checked, and matched in this process's memo
 	// (Stats.History).
 	checked, viaMemo bool
+	// undecoded counts the history messages that did not decode (codec.Expand), whose content
+	// went unrecorded, and undecodedErr says why the first did not.
+	undecoded    int
+	undecodedErr error
 	// Output is the model's reply, on the response phase.
 	Output *llm.Response
 }
@@ -124,8 +130,14 @@ type deltaInput struct {
 // which a client's retry sends again, when retries is set (a session the client or the gateway
 // named, a request that resends its history). The history before the tail is checked against what
 // the scope recorded (checkHistory), and what it never recorded is added. Everything is asked in
-// one batch. When the store fails, everything counts as new: a record reported twice is better
-// than one never reported.
+// one batch.
+//
+// An error never cuts the delta short: whatever the store or the codec could not answer counts as
+// new, and the errors are returned with the delta. A record reported twice is better than one
+// never reported. A lookup that failed checks the whole history; a history message that did not
+// decode is counted (Delta.undecoded) and what follows it taken as new; an Add that failed makes
+// everything new. Returning early instead, as the lookup and the decode once did, dropped the
+// call's new system prompt, tool definitions and unrecorded history with nothing but a log line.
 func requestDelta(ctx context.Context, in *deltaInput, r *llm.Request) (Delta, *claims, error) {
 	var d Delta
 	var cl *claims
@@ -168,25 +180,32 @@ func requestDelta(ctx context.Context, in *deltaInput, r *llm.Request) (Delta, *
 		entries = append(entries, tailEntry(in.scope, in.session, in.ttl, r.Messages, start, d.Tail))
 	}
 	var hc historyCheck
+	var errs []error
 	region := -1
 	if !r.Stateful() && chainable(r) {
 		d.checked = true
 		var err error
 		if hc, err = checkHistory(ctx, in.store, in.chains, in.scope, r, now); err != nil {
-			return d, cl, err
+			errs = append(errs, fmt.Errorf("store: %w", err))
 		}
 		if hc.from < start {
 			for i := hc.from; i < start; i++ {
 				if r.Messages[i].Elided {
 					if err := codec.Expand(in.protocol, r, hc.from); err != nil {
-						return d, cl, err
+						d.undecodedErr = err
+						errs = append(errs, fmt.Errorf("history: %w", err))
 					}
 					break
 				}
 			}
+			// A message still elided did not decode: it has no content to mark as recorded.
 			region = len(entries)
 			for i := hc.from; i < start; i++ {
-				if m := &r.Messages[i]; m.Role != llm.RoleSystem && m.Role != llm.RoleAssistant {
+				switch m := &r.Messages[i]; {
+				case m.Role == llm.RoleSystem:
+				case m.Elided:
+					d.undecoded++
+				case m.Role != llm.RoleAssistant:
 					entries = append(entries, msgEntry(in.scope, in.ttl, m))
 				}
 			}
@@ -194,14 +213,22 @@ func requestDelta(ctx context.Context, in *deltaInput, r *llm.Request) (Delta, *
 		for i := range d.Tail {
 			entries = append(entries, msgEntry(in.scope, in.ttl, &d.Tail[i]))
 		}
+		// A head says everything before it was recorded: none is stored past a message that
+		// did not decode, so the next request resending it is checked, and reported, again.
+		if d.undecoded > 0 {
+			hc.n = 0
+		}
 		for _, h := range hc.heads[:hc.n] {
 			entries = append(entries, store.Entry{Key: chainKey(h.stable), Value: seenValue, TTL: in.ttl})
 		}
 	}
-	if len(entries) == 0 {
-		return d, cl, nil
+	if len(entries) == 0 && region < 0 {
+		return d, cl, errors.Join(errs...)
 	}
 	added, err := in.store.Add(ctx, entries...)
+	if err != nil {
+		errs = append(errs, fmt.Errorf("store: %w", err))
+	}
 	if err == nil {
 		for i := range entries {
 			if added[i] {
@@ -237,12 +264,16 @@ func requestDelta(ctx context.Context, in *deltaInput, r *llm.Request) (Delta, *
 		// A model turn after history the scope never recorded, or in a history that matched
 		// nothing it recorded, is one the client sent as the model's. The model reads it as its
 		// own, so an instruction placed there, or in a reply the client prefilled, is recorded
-		// with the rest. Expand decoded every message of the region.
+		// with the rest. A message that did not decode holds what no one can tell was recorded,
+		// so what follows it is taken as following unrecorded history.
 		after, k := !hc.found, region
 		for i := hc.from; i < start; i++ {
-			switch m := &r.Messages[i]; m.Role {
-			case llm.RoleSystem:
-			case llm.RoleAssistant:
+			m := &r.Messages[i]
+			switch {
+			case m.Role == llm.RoleSystem:
+			case m.Elided:
+				after = true
+			case m.Role == llm.RoleAssistant:
 				if after {
 					d.HistoryAssistant++
 					d.History = append(d.History, *m)
@@ -266,7 +297,7 @@ func requestDelta(ctx context.Context, in *deltaInput, r *llm.Request) (Delta, *
 			c.heads = append(c.heads, h.local)
 		}
 	}
-	return d, cl, err
+	return d, cl, errors.Join(errs...)
 }
 
 // tailEntry is the store entry marking a request's tail as reported in a session: a digest of

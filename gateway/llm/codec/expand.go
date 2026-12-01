@@ -14,6 +14,10 @@ import (
 // model's last turn; a caller that finds more of the history new (history it cannot match to what
 // it saw before) expands the request from there. r.Elided keeps the volume of what stays elided.
 // A message no element holds, and a request a full decode produced, are left as they are.
+//
+// An element that does not decode as its skim read it is left elided, whole, and the rest are
+// still decoded: the error, the first such element's, does not cost the caller the messages
+// that did decode. A caller tells the ones that did not by Message.Elided.
 func Expand(p llm.Protocol, r *llm.Request, from int) error {
 	c, ok := For(p)
 	if !ok {
@@ -28,9 +32,12 @@ func Expand(p llm.Protocol, r *llm.Request, from int) error {
 		x.Bytes += v.Bytes
 	}
 	changed := false
-	decode := func(i int) error {
+	var failed error
+	// decode decodes the element holding message i, and returns the index after it: an element
+	// that fails is decoded once, not once for each message it holds.
+	decode := func(i int) int {
 		if !msgs[i].Elided || msgs[i].Raw == nil {
-			return nil
+			return i + 1
 		}
 		lo, hi := i, i+1
 		for lo > 0 && sameRaw(&msgs[lo-1], &msgs[i]) {
@@ -40,28 +47,31 @@ func Expand(p llm.Protocol, r *llm.Request, from int) error {
 			hi++
 		}
 		decoded, _, _, err := sc.decode(msgs[i].Raw, nil)
-		if err != nil {
-			return err
+		if err == nil && len(decoded) != hi-lo {
+			err = fmt.Errorf("codec: expand: an element decodes to %d messages, skimmed %d", len(decoded), hi-lo)
 		}
-		if len(decoded) != hi-lo {
-			return fmt.Errorf("codec: expand: an element decodes to %d messages, skimmed %d", len(decoded), hi-lo)
+		for k := 0; err == nil && k < len(decoded); k++ {
+			if decoded[k].Role != msgs[lo+k].Role {
+				err = fmt.Errorf("codec: expand: an element decodes to role %s, skimmed %s", decoded[k].Role, msgs[lo+k].Role)
+			}
+		}
+		if err != nil {
+			if failed == nil {
+				failed = err
+			}
+			return hi
 		}
 		for k := range decoded {
 			m := &msgs[lo+k]
-			if decoded[k].Role != m.Role {
-				return fmt.Errorf("codec: expand: an element decodes to role %s, skimmed %s", decoded[k].Role, m.Role)
-			}
 			m.Parts, m.Elided = decoded[k].Parts, false
 			vol.addParts(m.Role, m.Parts, -1)
 		}
 		changed = true
-		return nil
+		return hi
 	}
 	from = max(from, 0)
-	for i := from; i < len(msgs); i++ {
-		if err := decode(i); err != nil {
-			return err
-		}
+	for i := from; i < len(msgs); {
+		i = decode(i)
 	}
 	// The calls the expanded tool results answer, when no decoded message holds them.
 	var want map[string]bool
@@ -88,8 +98,11 @@ func Expand(p llm.Protocol, r *llm.Request, from int) error {
 		if !m.Elided || m.Raw == nil || !holdsAny(m.Raw, want) {
 			continue
 		}
-		if err := decode(i); err != nil {
-			return err
+		if decode(i); m.Elided {
+			for i > 0 && sameRaw(&msgs[i-1], m) {
+				i--
+			}
+			continue
 		}
 		for _, p := range m.Parts {
 			if p.Kind == llm.PartToolCall {
@@ -100,7 +113,7 @@ func Expand(p llm.Protocol, r *llm.Request, from int) error {
 	if changed {
 		r.Elided = vol.inventory()
 	}
-	return nil
+	return failed
 }
 
 // sameRaw reports that two messages come from the same element.

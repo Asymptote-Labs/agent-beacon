@@ -337,7 +337,12 @@ func (p *Pipeline) run(ctx context.Context, c *gateway.Call) gateway.Verdict {
 			}
 			var err error
 			if t.New, t.claims, err = requestDelta(ctx, &in, c.Request); err != nil {
-				errs = append(errs, fmt.Errorf("store: %w", err))
+				errs = append(errs, err)
+			}
+			if d := &t.New; d.undecoded > 0 {
+				// The request is analyzed and recorded from the history that decoded; the
+				// messages that did not went through unread.
+				p.unrecorded(c, session, gateway.Unreadable, fmt.Sprintf("%d messages of the history it resends did not decode, the rest is recorded; first: %v", d.undecoded, d.undecodedErr))
 			}
 			p.countHistory(&t.New)
 		case gateway.PhaseResponse:

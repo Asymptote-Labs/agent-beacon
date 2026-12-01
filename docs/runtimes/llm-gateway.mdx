@@ -177,10 +177,12 @@ nothing. `error.type` says why, and survives Metadata-only retention:
 |--------------|--------------|
 | `overloaded` | refused because the bodies being read or the calls being analyzed filled `beacon-gateway`'s capacity |
 | `too_large` | larger than the adapter's limit (`max_body`), before or after decompression; for a streamed reply, the part past the limit, the events before it being recorded |
-| `unreadable` | not readable or decodable as the protocol its path names; for a streamed reply, events of it that did not decode, the rest being recorded |
+| `unreadable` | not readable or decodable as the protocol its path names; for a streamed reply, events of it that did not decode, the rest being recorded; for a request, messages of the history it resends that did not decode, the rest being recorded |
 
 A record an output drops (its queue full, or the write failed) is not taken as recorded: the
-content is recorded when a later call sends it again.
+content is recorded when a later call sends it again. A store that fails is never taken as saying
+content was recorded: whatever it cannot answer for (the call's system text, tool definitions and
+resent history) is recorded as new.
 
 The event names the call's gateway and call id (`raw`), its session, caller, harness and model as
 far as they were known when it went through, and nothing of its content. Envoy knows a call's

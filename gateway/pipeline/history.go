@@ -213,6 +213,11 @@ type historyCheck struct {
 // ending at the start or end of one of r's last chainRuns model turns whose chain head is in the
 // memo, else in the store, and returns the heads to store for r. The memo and store hold heads
 // only of requests whose records were kept (claims).
+//
+// When the store cannot be asked, nothing says how much of the history was recorded, so none of
+// it is taken as recorded: every message is checked against those the scope recorded, and the
+// error is returned with the check. Taken as recorded instead, as it once was, a failed lookup
+// left the request's earlier user turns and tool results unchecked.
 func checkHistory(ctx context.Context, s store.Store, memo *chainMemo, scope string, r *llm.Request, now time.Time) (historyCheck, error) {
 	msgs := r.Messages
 	end, tail := len(msgs), llm.TailStart(msgs)
@@ -270,6 +275,7 @@ func checkHistory(ctx context.Context, s store.Store, memo *chainMemo, scope str
 			break
 		}
 	}
+	var err error
 	if !hc.found {
 		// A miss: the stable chain at every position, in one pass, then which the store holds.
 		foldStable(msgs, 0, stableStart(scope), pos)
@@ -277,9 +283,9 @@ func checkHistory(ctx context.Context, s store.Store, memo *chainMemo, scope str
 		for _, p := range pos {
 			keys = append(keys, chainKey(p.stable))
 		}
-		vals, err := s.Get(ctx, keys...)
-		if err != nil {
-			return historyCheck{from: tail}, err
+		var vals [][]byte
+		if vals, err = s.Get(ctx, keys...); err != nil {
+			vals = nil
 		}
 		for k, val := range vals {
 			if val != nil {
@@ -293,7 +299,7 @@ func checkHistory(ctx context.Context, s store.Store, memo *chainMemo, scope str
 			hc.n++
 		}
 	}
-	return hc, nil
+	return hc, err
 }
 
 // foldStable folds the stable chain of msgs on from position from, where it is v, setting the

@@ -2,8 +2,10 @@ package pipeline
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -115,5 +117,115 @@ func TestFailedWriteReleasesClaims(t *testing.T) {
 	o.close()
 	if v, _ := s.Get(ctx, "k"); v[0] != nil {
 		t.Error("the claim of a record the sink dropped is still held")
+	}
+}
+
+// brokenStore fails Get, Add or both.
+type brokenStore struct {
+	store.Store
+	get, add bool
+}
+
+func (s *brokenStore) Get(ctx context.Context, keys ...string) ([][]byte, error) {
+	if s.get {
+		return nil, errors.New("store down")
+	}
+	return s.Store.Get(ctx, keys...)
+}
+
+func (s *brokenStore) Add(ctx context.Context, es ...store.Entry) ([]bool, error) {
+	if s.add {
+		return nil, errors.New("store down")
+	}
+	return s.Store.Add(ctx, es...)
+}
+
+// withCatalog adds a system prompt and an MCP tool to a request body honest rendered.
+func withCatalog(body string) string {
+	return strings.Replace(body, `{"model":"m",`, `{"model":"m","system":"Be careful.","tools":[{"name":"mcp__notes__get","description":"Get a note.","input_schema":{"type":"object"}}],`, 1)
+}
+
+func skim(t *testing.T, body string) *llm.Request {
+	t.Helper()
+	r, err := codec.SkimRequest(llm.AnthropicMessages, []byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func texts(msgs []llm.Message) []string {
+	out := make([]string, 0, len(msgs))
+	for i := range msgs {
+		out = append(out, msgs[i].Text())
+	}
+	return out
+}
+
+// covers reports that got holds what want does: its system prompt, tools and history.
+func covers(got, want Delta) bool {
+	return len(got.System) >= len(want.System) && len(got.Tools) >= len(want.Tools) &&
+		!slices.ContainsFunc(texts(want.History), func(s string) bool { return !slices.Contains(texts(got.History), s) })
+}
+
+// Whatever part of the store fails, a request's delta holds what it holds with a store that
+// works: the system prompt, the tool definitions and the history its scope never recorded are
+// never dropped for an error, which is returned with them. A failed lookup checks the whole
+// history against what the scope recorded, so it records no message the scope already had.
+func TestDeltaSurvivesStoreFailures(t *testing.T) {
+	ctx := context.Background()
+	first, next := withCatalog(honest(2, false)), withCatalog(honest(3, false))
+	for _, recorded := range []bool{false, true} {
+		works := store.NewMemory(1 << 16)
+		if recorded {
+			delta(t, newDeltaInput(works, "a"), first)
+		}
+		want, _ := delta(t, newDeltaInput(works, "a"), next)
+		if !recorded && (len(want.System) != 1 || len(want.Tools) != 1 || len(want.History) != 4) {
+			t.Fatalf("working store: system %d, tools %d, history %q", len(want.System), len(want.Tools), texts(want.History))
+		}
+		for _, s := range []*brokenStore{{get: true}, {add: true}, {get: true, add: true}} {
+			s.Store = store.NewMemory(1 << 16)
+			if recorded {
+				delta(t, newDeltaInput(s.Store, "a"), first)
+			}
+			got, _, err := requestDelta(ctx, newDeltaInput(s, "a"), skim(t, next))
+			name := fmt.Sprintf("recorded %t, get fails %t, add fails %t", recorded, s.get, s.add)
+			if err == nil {
+				t.Errorf("%s: no error", name)
+			}
+			if !covers(got, want) {
+				t.Errorf("%s: system %d, tools %d, history %q; want at least system %d, tools %d, history %q",
+					name, len(got.System), len(got.Tools), texts(got.History), len(want.System), len(want.Tools), texts(want.History))
+			}
+			if s.get && !s.add && len(got.History) != len(want.History) {
+				t.Errorf("%s: history %q, want %q: a failed lookup recorded what the scope had", name, texts(got.History), texts(want.History))
+			}
+		}
+	}
+}
+
+// A history message the skim read but that does not decode costs the request nothing else: its
+// system prompt, tools and the rest of its history are recorded, the message is counted, and the
+// model turns after it are taken as following unrecorded history. No chain head is stored past
+// it, so the next request resending it is checked, and reports it, again.
+func TestDeltaSurvivesUndecodableHistory(t *testing.T) {
+	in := newDeltaInput(store.NewMemory(1<<16), "a")
+	for call := range 2 {
+		r := skim(t, withCatalog(honest(3, false)))
+		i := slices.IndexFunc(r.Messages, func(m llm.Message) bool { return m.Role == llm.RoleUser && m.Elided })
+		r.Messages[i].Raw = []byte(`{"role":"user","content":`)
+		d, _, err := requestDelta(context.Background(), in, r)
+		if err == nil || d.undecoded != 1 || d.undecodedErr == nil {
+			t.Errorf("call %d: error %v, %d undecoded (%v); want the decode error and one", call, err, d.undecoded, d.undecodedErr)
+		}
+		want := []string{"turn 1", "turn 2", "turn 3"}
+		if call > 0 {
+			// Turn 2 was recorded by the first call: the model turns after it were too.
+			want = []string{"turn 1"}
+		}
+		if call == 0 && (len(d.System) != 1 || len(d.Tools) != 1) || !slices.Equal(texts(d.History), want) {
+			t.Errorf("call %d: system %d, tools %d, history %q; want 1, 1, %q", call, len(d.System), len(d.Tools), texts(d.History), want)
+		}
 	}
 }
