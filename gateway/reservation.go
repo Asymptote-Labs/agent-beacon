@@ -46,11 +46,11 @@ func (r *Reservation) After(prev *Reservation) { r.after = prev }
 
 // Grow grows the body's reservation to size bytes in all, and does nothing when it already holds
 // that much. Only a reservation that holds nothing, its own or its call's (After), waits for room,
-// as Admit waits; a growth of one that holds some is granted at once or refused, as a body that
-// waited to grow kept what it held from the calls queued ahead of it, which could be waiting for
-// exactly that. Grow reports false when refused, with Refused set to the verdict to answer with,
-// and the body's reservation released: a refused body reads no further, and what it held goes to
-// the calls waiting for it.
+// as Admit waits; a growth of one that holds some is granted at once if the bytes are free, ahead
+// of calls queued for their first reservation, or refused, as a body that waited to grow kept what
+// it held from the calls queued ahead of it, which could be waiting for exactly that. Grow reports
+// false when refused, with Refused set to the verdict to answer with, and the body's reservation
+// released: a refused body reads no further, and what it held goes to the calls waiting for it.
 func (r *Reservation) Grow(ctx context.Context, h Handler, size int64) bool {
 	if size <= r.size {
 		return true

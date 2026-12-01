@@ -105,17 +105,19 @@ func TestGrowthNeverWaits(t *testing.T) {
 	}
 }
 
-// A growth that fits is still refused while a call waits for its first reservation: granting it
-// out of turn keeps from the call at the head of the queue what it waits for. The refusal releases
-// what the growing body held, and the call at the head is admitted with it.
-func TestGrowthDoesNotJumpTheQueue(t *testing.T) {
+// A growth that fits is granted while a call waits for its first reservation: a call under way,
+// such as an Envoy reply growing on its request's reservation, finishes ahead of the queue rather
+// than going through unrecorded whenever anyone is queued. The queued call is admitted once the
+// bytes it needs come back, and a growth past what is free is still refused at once.
+func TestGrowthAheadOfTheQueue(t *testing.T) {
 	ctx := context.Background()
 	p := New(Config{MaxBodyBytes: 64, QueueWait: time.Hour})
 	defer p.Close()
-	var held gateway.Reservation
-	defer held.Release()
-	if !held.Grow(ctx, p, 16) {
-		t.Fatal("a body that fits was refused")
+	var a, b gateway.Reservation
+	defer a.Release()
+	defer b.Release()
+	if !a.Grow(ctx, p, 16) || !b.Grow(ctx, p, 16) {
+		t.Fatal("bodies that fit were refused")
 	}
 	whole := make(chan bool)
 	go func() {
@@ -126,11 +128,15 @@ func TestGrowthDoesNotJumpTheQueue(t *testing.T) {
 		whole <- ok
 	}()
 	waitFor(t, p, 1)
-	if held.Grow(ctx, p, 32) {
-		t.Fatal("a growth was granted ahead of the call waiting at the head of the queue")
+	if !a.Grow(ctx, p, 32) || p.bodies.inUse() != 48 {
+		t.Fatalf("a growth that fits was refused while a call was queued: %d held", p.bodies.inUse())
 	}
+	if b.Grow(ctx, p, 64) {
+		t.Fatal("a body grew past what the budget had free")
+	}
+	a.Release()
 	if !<-whole {
-		t.Error("the call at the head of the queue was refused")
+		t.Error("the queued call was refused once the growing bodies released")
 	}
 }
 

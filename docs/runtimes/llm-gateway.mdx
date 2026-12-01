@@ -84,8 +84,9 @@ These apply whichever gateway you attach to.
   much and at most four times what it has sent after. A call (an Envoy request and its reply
   together) counts for at most the whole `max_body_bytes`, so one larger than that still runs,
   alone. Only a call's first reservation waits for memory, up to `queue_wait`. A body's later
-  growth, and an Envoy reply, which grows on its request's reservation, never wait: when the
-  budget is full, or other calls are queued for it, they are refused at once and the call goes
+  growth, and an Envoy reply, which grows on its request's reservation, never wait: they are
+  granted free memory at once, ahead of calls still waiting for their first reservation, so calls
+  under way finish first; when the budget is full, they are refused at once and the call goes
   through unrecorded (`overloaded`), releasing what it held, so calls that hold memory never wait
   for each other. `gc.memory_limit` defaults to 80% of the container's memory limit.
 - **Limits on what a call can carry.** A request of more than 50,000 messages is not analyzed
