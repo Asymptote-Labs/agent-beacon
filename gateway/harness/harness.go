@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	obs "github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -65,9 +66,8 @@ const (
 	MCP
 )
 
-// Call is a tool call bound to its neutral action, and to one target of it: every field holds one
-// value, as a rule reads it (a path pattern anchored at the end of file.path, a command parsed
-// from command.command). A call whose arguments name several targets binds to a Call for each.
+// Call is a tool call bound to one neutral action and target. A call whose arguments name several
+// targets binds to a Call for each.
 type Call struct {
 	Kind    Kind
 	Name    string
@@ -76,9 +76,9 @@ type Call struct {
 	URL     string // Fetch
 	Server  string // MCP
 	Tool    string // MCP
-	// Argument is the argument key a target other than the one the tool acts on was read from
-	// (one of the others Bind returns), "" on the call itself. It is recorded in tool.argument,
-	// which keeps the event's call-keyed event.id apart from those of the call's other targets.
+	// Argument locates an additional target within the call's arguments, for example "cmd" or
+	// "include[2]". The primary target leaves this empty. It is recorded in tool.argument so each
+	// target has a distinct event.id.
 	Argument string
 }
 
@@ -88,18 +88,19 @@ type Call struct {
 // its size was checked: one name of a megabyte answered by a thousand results cost gigabytes.
 const maxToolName = 256
 
-// Bind recovers the neutral action of a tool call from its name and JSON arguments, using the
-// tool names and argument keys of Claude Code, Codex, omp and OpenCode. Bindings key on the tool
-// name, not the harness, because the names do not collide.
-//
-// call is the call as its tool runs it: bound from the key the named tool takes its target under
-// (exec_command's cmd and every other shell's command; Read's file_path, OpenCode's read
-// filePath, omp's read path). others holds a Call for each different target the arguments name
-// under another of those keys, nil when there is none. The harness may run any of them, so each
-// is recorded, and recorded alone: joined into one value, one per line, as they once were, a
-// credential path followed by a decoy matched no path rule (their patterns end at the end of the
-// value), and a command beside another was judged as one script.
+// Bind binds a tool call when the client harness is unknown.
 func Bind(name, arguments string) (call Call, others []Call) {
+	return Harness{}.Bind(name, arguments)
+}
+
+// Bind recovers the neutral action of a tool call from its name and JSON arguments, using the
+// schemas of Claude Code, Codex, omp, OpenCode, Gemini CLI, and VS Code Copilot Chat. The shared
+// read_file binding accepts the path keys used by both Gemini CLI and VS Code Copilot Chat.
+//
+// call carries the first target in the binding's argument order. others holds a Call for each
+// additional distinct target. Keeping targets separate lets rules match one path or command at
+// a time.
+func (h Harness) Bind(name, arguments string) (call Call, others []Call) {
 	name = obs.TruncateString(name, maxToolName)
 	c := Call{Name: name}
 	switch {
@@ -107,7 +108,23 @@ func Bind(name, arguments string) (call Call, others []Call) {
 		// Claude Code and Codex: mcp__<server>__<tool>.
 		c.Kind = MCP
 		c.Server, c.Tool, _ = strings.Cut(strings.TrimPrefix(name, "mcp__"), "__")
-	case name == "Bash" || name == "bash" || name == "shell" || name == "local_shell" || name == "exec_command":
+	case strings.HasPrefix(name, "mcp_"):
+		// Gemini CLI and VS Code Copilot Chat: mcp_<server>_<tool>.
+		const gitHubServer = "github_mcp_se"
+		server, tool, _ := strings.Cut(strings.TrimPrefix(name, "mcp_"), "_")
+		if h.Name == "vscode_copilot" {
+			// VS Code 1.148.0 normalizes and truncates "GitHub MCP Server" to this
+			// prefix. Other single-underscore names keep the first-separator split
+			// because the model-facing name has no distinct server/tool delimiter.
+			if rest, ok := strings.CutPrefix(name, "mcp_"+gitHubServer+"_"); ok {
+				server, tool = gitHubServer, rest
+			}
+		}
+		if server != "" && tool != "" {
+			c.Kind, c.Server, c.Tool = MCP, server, tool
+		}
+	case name == "Bash" || name == "bash" || name == "shell" || name == "local_shell" || name == "exec_command",
+		name == "run_shell_command" || name == "run_in_terminal":
 		k1, k2 := "command", "cmd"
 		if name == "exec_command" {
 			k1, k2 = k2, k1
@@ -122,6 +139,10 @@ func Bind(name, arguments string) (call Call, others []Call) {
 			k1, k2, k3 = "filePath", "path", "file_path"
 		}
 		return bindEach(c, parseArgs(arguments), argString, readTarget, k1, k2, k3)
+	case name == "read_file":
+		return bindEach(c, parseArgs(arguments), argString, fileTarget, "file_path", "filePath", "absolute_path")
+	case name == "read_many_files":
+		return bindReadMany(c, parseArgs(arguments))
 	case name == "WebFetch" || name == "webfetch" || name == "fetch" || name == "web_fetch":
 		c.Kind = Fetch
 		c.URL = argString(parseArgs(arguments)["url"])
@@ -176,6 +197,31 @@ func bindEach(c Call, args map[string]any, text func(any) string, target func(Ca
 	return target(c, first), others
 }
 
+func bindReadMany(c Call, args map[string]any) (Call, []Call) {
+	c.Kind = Read
+	seen := make(map[string]bool)
+	var others []Call
+	// Older Gemini CLI versions accepted paths plus an optional include list.
+	for _, key := range []string{"paths", "include"} {
+		values, _ := args[key].([]any)
+		for i, value := range values {
+			path := argString(value)
+			if path == "" || seen[path] {
+				continue
+			}
+			seen[path] = true
+			if c.Path == "" {
+				c.Path = path
+				continue
+			}
+			other := fileTarget(c, path)
+			other.Argument = key + "[" + strconv.Itoa(i) + "]"
+			others = append(others, other)
+		}
+	}
+	return c, others
+}
+
 func shellTarget(c Call, command string) Call {
 	c.Kind, c.Command = Shell, command
 	return c
@@ -186,9 +232,13 @@ func shellTarget(c Call, command string) Call {
 func readTarget(c Call, target string) Call {
 	if isURL(target) {
 		c.Kind, c.URL = Fetch, target
-	} else {
-		c.Kind, c.Path = Read, target
+		return c
 	}
+	return fileTarget(c, target)
+}
+
+func fileTarget(c Call, path string) Call {
+	c.Kind, c.Path = Read, path
 	return c
 }
 
