@@ -2555,6 +2555,7 @@ func SanitizeEventWith(event Event, maxBytes int, opts EventSanitizeOptions) Eve
 	if event.Tool != nil {
 		event.Tool.Command = CleanString(event.Tool.Command, DefaultStringLimit, redact)
 		event.Tool.Path = toolPath(event.Tool.Path, redact)
+		event.Tool.Argument = CleanString(event.Tool.Argument, DefaultStringLimit, redact)
 	}
 	if event.Command != nil {
 		event.Command.Command = CleanString(event.Command.Command, DefaultStringLimit, redact)

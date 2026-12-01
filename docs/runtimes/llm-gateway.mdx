@@ -102,7 +102,9 @@ These apply whichever gateway you attach to.
   (`cmd` for Codex's `exec_command`, `command` for every other shell tool; `file_path`, `filePath`
   or `path` by tool); when the call also carries a different value under another of those keys,
   each value is recorded as an event of its own, with the call's `gen_ai.tool.call.id`, so a rule
-  judges each path or command alone.
+  judges each path or command alone. Values that differ only in case or surrounding space are
+  different values; each event but the tool's own carries the key it was read from in
+  `tool.argument`, which gives it an `event.id` of its own.
 - **Outputs.** Write `beacon.event` records to a file your log shipper reads. The file uses the
   runtime JSONL schema, so the same SIEM mappings apply. The path must name the file itself: a
   symbolic link there is refused. A new file is created readable by its owner only; an existing

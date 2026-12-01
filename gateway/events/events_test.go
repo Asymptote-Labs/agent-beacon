@@ -518,8 +518,10 @@ func TestRulesJudgeEachTargetOfACall(t *testing.T) {
 // The fields rules read as one target (file.path, tool.path, command.command, tool.command) hold
 // one value of the call's arguments on every event a call or its result records, never several
 // joined; every value the arguments name under a key the tool may run is the target of a call
-// event; and no two events share an id, so the events of one call's targets, and a call and its
-// result, stay apart.
+// event, values that differ only in case or surrounding space too (another file on a
+// case-sensitive filesystem, or a path a rule anchored at its end reads otherwise); and no two
+// events share an id, so the events of one call's targets, and a call and its result, stay apart,
+// though the call-keyed id folds case and trims space.
 func TestEachTargetIsOneValue(t *testing.T) {
 	keys := map[string][]string{
 		"Bash": {"command", "cmd"}, "bash": {"command", "cmd"}, "shell": {"command", "cmd"},
@@ -527,29 +529,40 @@ func TestEachTargetIsOneValue(t *testing.T) {
 		"Read": {"file_path", "filePath", "path"}, "read": {"file_path", "filePath", "path"},
 		"view_image": {"file_path", "filePath", "path"},
 	}
+	// Each spelling gives the value under the j-th key of a call (j = 0, 1, 2) from one base value.
+	spellings := map[string]func(base string, j int) string{
+		"distinct": func(base string, j int) string { return fmt.Sprintf("%s %d", base, j) },
+		"case": func(base string, j int) string {
+			return [...]string{base, strings.ToUpper(base), strings.ToUpper(base[:3]) + base[3:]}[j]
+		},
+		"space": func(base string, j int) string { return [...]string{base, base + " ", " " + base}[j] },
+	}
 	var calls []any
 	var results []any
 	named := map[string][]string{} // call id → the values its arguments name
 	n := 0
 	for _, name := range slices.Sorted(maps.Keys(keys)) {
 		ks := keys[name]
-		for first := range ks {
-			n++
-			id := fmt.Sprintf("t%d", n)
-			input := map[string]any{}
-			for i, k := range ks {
-				v := fmt.Sprintf("/w/%s/%d", name, (i+first)%len(ks))
-				if len(ks) == 2 {
-					v = fmt.Sprintf("echo %s %d", name, (i+first)%len(ks))
+		base := "/w/" + name + "/f"
+		if len(ks) == 2 {
+			base = "echo " + name
+		}
+		for _, spelling := range slices.Sorted(maps.Keys(spellings)) {
+			for first := range ks {
+				n++
+				id := fmt.Sprintf("t%d", n)
+				input := map[string]any{}
+				for i, k := range ks {
+					v := spellings[spelling](base, (i+first)%len(ks))
+					if name == "read" && k == "path" {
+						v = "https://example.com/" + id // omp's read of a URL
+					}
+					input[k] = v
+					named[id] = append(named[id], v)
 				}
-				if name == "read" && k == "path" {
-					v = "https://example.com/" + id // omp's read of a URL
-				}
-				input[k] = v
-				named[id] = append(named[id], v)
+				calls = append(calls, map[string]any{"type": "tool_use", "id": id, "name": name, "input": input})
+				results = append(results, map[string]any{"type": "tool_result", "tool_use_id": id, "content": "out", "is_error": n%2 == 0})
 			}
-			calls = append(calls, map[string]any{"type": "tool_use", "id": id, "name": name, "input": input})
-			results = append(results, map[string]any{"type": "tool_result", "tool_use_id": id, "content": "out", "is_error": n%2 == 0})
 		}
 	}
 	reply := mustJSON(t, map[string]any{"id": "msg_1", "model": "m", "content": calls})

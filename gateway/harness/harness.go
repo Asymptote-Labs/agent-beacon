@@ -76,6 +76,10 @@ type Call struct {
 	URL     string // Fetch
 	Server  string // MCP
 	Tool    string // MCP
+	// Argument is the argument key a target other than the one the tool acts on was read from
+	// (one of the others Bind returns), "" on the call itself. It is recorded in tool.argument,
+	// which keeps the event's call-keyed event.id apart from those of the call's other targets.
+	Argument string
 }
 
 // maxToolName bounds a tool name as a bound call carries it, and with it the MCP server and tool
@@ -138,8 +142,18 @@ func parseArgs(arguments string) map[string]any {
 }
 
 // bindEach binds c to the value under each of keys in args, read by text and bound by target, in
-// the order of keys: the first value that is set is the call's, and every later one that differs
-// from those before it is another call. A call with no value under any key is c bound to "".
+// the order of keys: the first value that is set is the call's, and every later one that is not
+// identical to one before it is another call, bound with the key it was read from (Argument). A
+// call with no value under any key is c bound to "".
+//
+// Values are compared exactly. Two that differ only in case or in surrounding space are two
+// targets: a path in another case is another file on a case-sensitive filesystem, a path with a
+// trailing space another file, and a rule reads the value as written (a path pattern anchored at
+// its end misses "id_rsa "), so keeping either one alone could leave the one the harness runs
+// unjudged. The call-keyed event.id folds case and trims space, so it cannot tell such targets
+// apart by the value; the argument key is what keeps their ids apart (as it does for values that
+// a size limit cuts to one prefix), and the call's own target carries none, so its id stays the
+// one every capture path derives for the call.
 func bindEach(c Call, args map[string]any, text func(any) string, target func(Call, string) Call, keys ...string) (Call, []Call) {
 	var buf [4]string
 	seen := buf[:0]
@@ -150,7 +164,9 @@ func bindEach(c Call, args map[string]any, text func(any) string, target func(Ca
 			continue
 		}
 		if seen = append(seen, v); len(seen) > 1 {
-			others = append(others, target(c, v))
+			other := target(c, v)
+			other.Argument = k
+			others = append(others, other)
 		}
 	}
 	first := ""

@@ -527,7 +527,8 @@ func (b *builder) response() {
 	}
 	for _, tc := range llm.ToolCalls(resp.Parts) {
 		// A call whose arguments name several targets is an event for each, each judged alone
-		// (harness.Bind). They share the call's id; their targets keep their identities apart.
+		// (harness.Bind). They share the call's id; their targets, and tool.argument on all but the
+		// one the tool acts on, keep their identities apart.
 		call, others := harness.Bind(tc.Name, tc.Arguments)
 		b.toolCall(tc, call)
 		for _, other := range others {
@@ -576,9 +577,10 @@ func (b *builder) usage(u llm.Usage) *obs.GenAIUsageInfo {
 	}
 }
 
-// target is the tool block of a bound call: its name and what it acts on.
+// target is the tool block of a bound call: its name, what it acts on, and for a target other than
+// the one the tool acts on the argument it was read from.
 func target(call harness.Call) *obs.ToolInfo {
-	t := &obs.ToolInfo{Name: call.Name}
+	t := &obs.ToolInfo{Name: call.Name, Argument: call.Argument}
 	switch call.Kind {
 	case harness.Shell:
 		t.Command = call.Command

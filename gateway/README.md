@@ -115,7 +115,10 @@ tool): a rule on the target fires once, on the call, and a call and its result n
 `tool.path` and `command.command` as one value, so a call whose arguments name several targets
 (paths under two of the keys a read tool takes, commands under both `command` and `cmd`) is
 recorded as one event per target, each with the call's `gen_ai.tool.call.id` and an `event.id`
-of its own; a `tool.completed` or `tool.failed` result keeps the target its tool acts on.
+of its own: values that differ at all, in case or surrounding space too, are separate targets, and
+each but the one the tool acts on carries the argument key it was read from in `tool.argument`,
+which keeps its `event.id` apart where the target alone would not (the id folds case and trims
+space). A `tool.completed` or `tool.failed` result keeps the target its tool acts on.
 
 System text and tool definitions are resent on every call and recorded once per session, and so is
 a request's new tail (its user text and tool results) in a session the client or the gateway

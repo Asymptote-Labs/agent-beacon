@@ -125,14 +125,20 @@ Every event carries two identity fields, and both are filled on the hook path an
 attribute that runtime uses: Claude Code writes `tool_use_id`, Codex and OpenCode write `call_id`,
 Cline writes `callId`, and Qwen Code writes `tool_use_id` or `tool_call_id`. It is what links a tool call to its result, an approval to the execution it
 approved, and a hook event to the OTLP event describing the same action. Where two events share
-one, they describe one call, and the writer records that call once rather than twice.
+one and name the same target, they describe one call, and the writer records that call once rather
+than twice. One call can name several targets: the LLM gateway records a call whose arguments hold
+a path under two of the keys a read tool takes as one event per path, each with the call's ID, and
+every event but the one for the target the tool acts on carries the argument key it was read from
+in `tool.argument`.
 
 `event.id` is Beacon's own identity for the event: a deterministic UUID, so the same event is
 named the same way in any process and any release. Where the runtime named the action itself, the
-UUID is derived from the session, action, target, and call ID, and nothing else, so the hook's
-report and the collector's report of one action carry one `event.id` even though they are written
-seconds apart with different fields. Otherwise it is derived from the event's own content, which
-makes re-reading a log produce the IDs it already had.
+UUID is derived from the session, action, target (with `tool.argument`, when the event carries
+one), and call ID, and nothing else, so the hook's report and the collector's report of one action
+carry one `event.id` even though they are written seconds apart with different fields. The target
+is compared without case or surrounding space; `tool.argument` keeps apart the targets of one call
+that differ only in those. Otherwise it is derived from the event's own content, which makes
+re-reading a log produce the IDs it already had.
 
 ## OpenTelemetry GenAI fields
 

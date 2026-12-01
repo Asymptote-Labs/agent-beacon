@@ -249,6 +249,14 @@ func jsonFieldString(s string) string {
 
 // eventDedupeTarget is dedupeTarget over the struct. action is already trimmed.
 func eventDedupeTarget(action string, event *Event) string {
+	var argument string
+	if event.Tool != nil {
+		argument = jsonFieldString(event.Tool.Argument)
+	}
+	return withArgument(eventActionTarget(action, event), argument)
+}
+
+func eventActionTarget(action string, event *Event) string {
 	str := jsonFieldString
 	switch strings.ToLower(action) {
 	case "mcp.tool_invoked":

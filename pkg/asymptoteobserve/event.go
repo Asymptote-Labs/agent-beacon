@@ -156,6 +156,13 @@ type ToolInfo struct {
 	Name    string `json:"name,omitempty"`
 	Command string `json:"command,omitempty"`
 	Path    string `json:"path,omitempty"`
+	// Argument is the argument key a call's target was read from, on an event recorded for a
+	// target other than the one its tool acts on: a gateway records a call whose arguments name
+	// several targets (a path under two keys a read tool takes) as one event per target, each with
+	// the call's id. It is part of the call-keyed event.id (EventIDForLine), which folds case and
+	// trims space, so targets that differ only in those still get ids of their own. Rules do not
+	// read it.
+	Argument string `json:"argument,omitempty" cel:"-"`
 }
 
 type FileInfo struct {

@@ -23,7 +23,7 @@ Beacon models each event as an action plus a set of typed entities. The [`event`
 | `rpc` | RPC response context | `response.status_code` |
 | `server` | Peer server context when available | `address`, `port` |
 | `client` | The caller of a model call, from the LLM gateway | `address` |
-| `tool` | Tool invocation context, including shell-like tools | `name`, `command`, `path` |
+| `tool` | Tool invocation context, including shell-like tools | `name`, `command`, `path`, `argument` (on an LLM gateway event for a value a tool call carries besides the one its tool runs, the argument key it was read from) |
 | `file` | File activity context | `path`, `operation`, `language`, `diff_hash`, `diff_bytes` |
 | `command` | Shell or process execution context | `command`, `exit_code`, `duration_ms` |
 | `mcp` | MCP server, tool, method, protocol, resource, and session context | `server`, `tool`, `method.name`, `protocol.version`, `resource.uri`, `session.id` |
