@@ -13,6 +13,8 @@ Stay up to date with the latest changes to the Agent Beacon CLI.
 
 Changes on `main` since v1.3.61. They ship in the next release.
 
+- **Claude Code PowerShell commands now reach pre-tool hooks** · On Windows, commands run through Claude Code's native `PowerShell` tool bypassed Beacon's pre-tool observation and policy enforcement because the installed `PreToolUse` matcher listed `Bash` but not `PowerShell`. It now lists `PowerShell` too; `beacon endpoint repair` or reinstalling the hooks rewrites the matcher for an existing install, and `beacon endpoint hooks status` reports `needs_reinstall` until then. ([#1390](https://github.com/Asymptote-Labs/agent-beacon/issues/1390))
+
 - **A very long line no longer stops a Grok Build or Antigravity CLI session** · A Grok `chat_history.jsonl` or `events.jsonl` line of 1 MiB or more, or an Antigravity transcript line of 16 MiB or more, such as a pasted file or a large tool result, made the session's sync fail on every sweep, so nothing after that line was ever collected. The line is now skipped and counted under malformed lines, and every record before and after it is collected, as the Cursor, Prime Agent, Factory Droid and OpenClaw collectors already do.
 
 - **A very long line no longer ends a Cursor session** · A Cursor transcript line of 16 MiB or more, such as a pasted image or a large tool result, stopped the reader silently, so every record after it was missing from every sync and from the transcript preview. The oversized line is now skipped and every record before and after it is collected.

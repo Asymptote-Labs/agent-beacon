@@ -50,7 +50,7 @@
         ]
       },
       {
-        "matcher": "Bash|Edit|Write|MultiEdit|Read|Glob|Grep|WebFetch|WebSearch|Agent|mcp__.*",
+        "matcher": "Bash|PowerShell|Edit|Write|MultiEdit|Read|Glob|Grep|WebFetch|WebSearch|Agent|mcp__.*",
         "hooks": [
           {
             "type": "command",
