@@ -638,16 +638,7 @@ func usableCollectorBinary(cfg endpointconfig.Config) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var extensions []string
-	if cfg.RestrictedLogAccess() {
-		extensions = append(extensions, endpointcollector.IngestExtension)
-	}
-	var processors, exporters []string
-	if cfg.Destinations != nil && cfg.Destinations.OTLPForward != nil && cfg.Destinations.OTLPForward.Enabled {
-		processors = append(processors, endpointcollector.ForwardFilterProcessor)
-		exporters = append(exporters, endpointcollector.OTLPForwardExporters[cfg.Destinations.OTLPForward.Protocol])
-	}
-	if err := endpointcollector.CheckComponentsFor(collectorBinary, extensions, processors, exporters); err != nil {
+	if err := endpointcollector.CheckComponents(collectorBinary, cfg); err != nil {
 		return "", err
 	}
 	return collectorBinary, nil
