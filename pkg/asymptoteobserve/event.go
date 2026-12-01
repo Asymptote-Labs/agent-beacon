@@ -395,6 +395,21 @@ const (
 	// SystemContextSkillListing is a skill index: each skill's name and description, which the
 	// runtime lists so the model can choose one. A skill's body is not part of it.
 	SystemContextSkillListing = "skill_listing"
+	// SystemContextInstructions is an instruction or memory file the runtime loaded on its own:
+	// CLAUDE.md, AGENTS.md, a rule file, or a file one of them imports.
+	SystemContextInstructions = "instructions"
+	// SystemContextHookOutput is text a hook returned that the runtime handed the model: a hook's
+	// output, the context it added, or the reason it blocked.
+	SystemContextHookOutput = "hook_output"
+	// SystemContextAgentListing is the list of subagents the model may spawn, with their descriptions.
+	SystemContextAgentListing = "agent_listing"
+	// SystemContextWorkspaceState is the workspace state the runtime attached, such as git status
+	// and recent commit subjects.
+	SystemContextWorkspaceState = "workspace_state"
+	// SystemContextMCPInstructions is the instructions an MCP server sent when it connected.
+	SystemContextMCPInstructions = "mcp_instructions"
+	// SystemContextAttachedFile is a file the user referenced that the runtime attached whole.
+	SystemContextAttachedFile = "attached_file"
 )
 
 // SystemContextInfo.Source values: where the runtime exposed the context to Beacon. With
