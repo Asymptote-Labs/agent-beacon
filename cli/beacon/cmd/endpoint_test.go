@@ -17,6 +17,7 @@ import (
 
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/dashboard"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/detect"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/diagnostics"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/harness"
 	endpointinventory "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/inventory"
@@ -25,6 +26,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/updatecheck"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
 )
 
 func TestSplitCSV(t *testing.T) {
@@ -1806,6 +1808,34 @@ func TestPlanDoctorFixesTreatsLaunchAgentsVolumeAsManual(t *testing.T) {
 	if len(unstaged.Fixes) != 0 || len(unstaged.Skipped) != 1 || unstaged.Skipped[0].Action != "manual_fix" ||
 		!strings.Contains(unstaged.Skipped[0].Message, "--no-start") {
 		t.Fatalf("an unstaged external-volume home should be a manual skip: %#v", unstaged)
+	}
+}
+
+// doctor --fix writes a plan the writers cannot use again, as install and repair do, and the check
+// it was planned from then passes; a rule file that does not load is the operator's to fix.
+func TestDoctorFixWritesTheExcerptPlan(t *testing.T) {
+	testenv.SetHome(t, t.TempDir())
+	store := detect.StoreDir(true)
+	if err := os.MkdirAll(store, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	plan := textscan.PlanPath(store)
+	if err := os.WriteFile(plan, []byte(`{"version": 99}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	status := lifecycle.Status{RuntimeLog: lifecycle.RuntimeLogSource{EffectiveUserMode: true}}
+	fixes := planDoctorFixes(doctorResult{Checks: []diagnostics.Check{
+		{Name: "excerpt_plan", Target: plan, Status: diagnostics.StatusWarn, Evidence: "excerpt_plan_unusable"},
+		{Name: "rules_store", Target: store, Status: diagnostics.StatusWarn, Evidence: "rules_store_rules_set_aside", Action: "fix or remove them"},
+	}}, status)
+	if len(fixes.Fixes) != 1 || fixes.Fixes[0].Action != "write_excerpt_plan" || len(fixes.Skipped) != 1 || fixes.Skipped[0].Action != "manual_fix" {
+		t.Fatalf("planned %#v", fixes)
+	}
+	if err := applyDoctorFixes(fixes, status); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := textscan.ReadPlanFile(plan); err != nil {
+		t.Fatalf("the plan doctor --fix wrote: %v", err)
 	}
 }
 

@@ -1,6 +1,7 @@
 package diagnostics
 
 import (
+	"fmt"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -199,39 +200,98 @@ func TestLaunchAgentVolumeCheck(t *testing.T) {
 	}
 }
 
-// Doctor says whether the writers can use the rules store's excerpt plan, and how to write it
-// again when they cannot: a store with none, one with a plan they refuse, and one repair wrote.
+// Doctor says whether the writers search past their cut with the plan of the store's rules, and
+// how to write it again when they cannot. It is quiet where the writers are: a store with no
+// rules of its own needs no plan. It says when the collector's config gives it none, and it names
+// the store rules that do not load, which scan and the plan leave out.
 func TestDoctorChecksTheExcerptPlan(t *testing.T) {
 	home := t.TempDir()
 	testenv.SetHome(t, home)
 	cfg := endpointconfig.Default(true, filepath.Join(home, ".beacon", "endpoint", "logs", "runtime.jsonl"))
 	store := filepath.Join(endpointconfig.BaseDir(true), "rules")
-	planCheck := func() Check {
+	plan := textscan.PlanPath(store)
+	checkNamed := func(name string) Check {
 		t.Helper()
 		for _, check := range Run(cfg) {
-			if check.Name == "excerpt_plan" {
+			if check.Name == name {
 				return check
 			}
 		}
-		t.Fatal("doctor ran no excerpt_plan check")
+		t.Fatalf("doctor ran no %s check", name)
 		return Check{}
 	}
-	if check := planCheck(); check.Status != StatusWarn || check.Evidence != "excerpt_plan_missing" || check.Action != "beacon endpoint repair --user" {
-		t.Fatalf("no plan: %#v", check)
+	writeCollectorConfig := func(withPlan bool) {
+		t.Helper()
+		config := "exporters:\n  beaconjson:\n    path: /tmp/runtime.jsonl\n"
+		if withPlan {
+			config += fmt.Sprintf("    excerpt_plan: %q\n", plan)
+		}
+		if err := os.MkdirAll(filepath.Dir(cfg.Collector.ConfigPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(cfg.Collector.ConfigPath, []byte(config), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if check := checkNamed("excerpt_plan"); check.Status != StatusOK || check.Evidence != "excerpt_plan_built_in" {
+		t.Fatalf("no store and no plan: %#v", check)
 	}
 	if err := os.MkdirAll(store, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(textscan.PlanPath(store), []byte(`{"version": 99}`), 0o644); err != nil {
+	rule := strings.ReplaceAll(storeRule, "%ID%", "zebra")
+	if err := os.WriteFile(filepath.Join(store, "zebra.rule.yaml"), []byte(rule), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if check := planCheck(); check.Status != StatusWarn || check.Evidence != "excerpt_plan_unusable" || !strings.Contains(check.Message, "version 99") {
+	if check := checkNamed("excerpt_plan"); check.Status != StatusWarn || check.Evidence != "excerpt_plan_missing" || check.Action != "beacon endpoint repair --user" {
+		t.Fatalf("store rules and no plan: %#v", check)
+	}
+	if err := os.WriteFile(plan, []byte(`{"version": 99}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if check := checkNamed("excerpt_plan"); check.Status != StatusWarn || check.Evidence != "excerpt_plan_unusable" || !strings.Contains(check.Message, "version 99") {
 		t.Fatalf("a plan of another format: %#v", check)
 	}
 	if _, err := rulestore.EnsureStore(store); err != nil {
 		t.Fatal(err)
 	}
-	if check := planCheck(); check.Status != StatusOK {
+	writeCollectorConfig(true)
+	if check := checkNamed("excerpt_plan"); check.Status != StatusOK || check.Evidence != "excerpt_plan_usable" {
 		t.Fatalf("the plan install writes: %#v", check)
 	}
+	// A config written for a collector that predates excerpts gives it no plan.
+	writeCollectorConfig(false)
+	if check := checkNamed("excerpt_plan"); check.Status != StatusWarn || check.Evidence != "excerpt_plan_not_in_collector" || !strings.Contains(check.Message, "collector") {
+		t.Fatalf("a collector config without the plan: %#v", check)
+	}
+
+	if check := checkNamed("rules_store"); check.Status != StatusOK {
+		t.Fatalf("a store whose rules load: %#v", check)
+	}
+	broken := filepath.Join(store, "broken.rule.yaml")
+	if err := os.WriteFile(broken, []byte("id: broken\nversion: 1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if check := checkNamed("rules_store"); check.Status != StatusWarn || check.Evidence != "rules_store_rules_set_aside" || !strings.Contains(check.Message, broken) {
+		t.Fatalf("a store with a rule that does not load: %#v", check)
+	}
 }
+
+const storeRule = `
+id: %ID%
+version: 1
+title: T
+severity: low
+status: experimental
+posture: detect
+match: 'e.event.action == "prompt.submitted" && e.prompt.text.matches("(?i)zebra\\s+crossing")'
+emit:
+  reason: ok
+tests:
+  - name: p
+    verdict: match
+    events:
+      - event: { action: prompt.submitted }
+        prompt: { text: "a zebra crossing" }
+`

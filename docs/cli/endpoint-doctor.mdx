@@ -140,9 +140,35 @@ workspace_spool: warn target=workspace_spool (2 session(s) have hook events stag
 
 DeepSeek Harness sessions are left out: [`dsh_spool_pending_drain`](#dsh_hook_capture) already reports them.
 
+### `rules_store`
+
+Loads the local rules store as `beacon scan` does. A rule file in it that no longer loads (edited by hand, or written for something this Beacon no longer reads) is left out of every scan and of the excerpt plan; the check names each one and why.
+
+| Evidence | Status | Meaning |
+|----------|--------|---------|
+| `rules_store_loads` | ok | Every rule in the store loads |
+| `rules_store_rules_set_aside` | warn (medium) | Some rule files do not load and are left out; the message names them |
+| `rules_store_unloadable` | warn (medium) | The store's definitions do not load, so none of its rules run |
+
+Fixing or removing a rule is the operator's step (`beacon rules add --force`, `beacon rules remove`), so `--fix` lists the check as a manual skip.
+
+### `excerpt_plan`
+
+Checks the rules store's excerpt plan (`.excerpt-plan.json`), which Beacon's writers search the text past their 4 KB cut with (see [Text past a writer's cut](/detections/standard#text-past-a-writers-cut)). The plan is read as the account the collector runs as: root on a system endpoint, whose plan every hook also accepts, and your own account on a user one.
+
+| Evidence | Status | Meaning |
+|----------|--------|---------|
+| `excerpt_plan_usable` | ok | The writers search with the plan of the store's rules (when the collector predates excerpts and the store has no rules of its own, the message says the collector does not search past its cut) |
+| `excerpt_plan_built_in` | ok | The store has no rules of its own, so the writers search with the plan of the built-in rules and need no file |
+| `excerpt_plan_missing` | warn (low) | The store has rules but no plan, so the writers search only for the built-in rules |
+| `excerpt_plan_unusable` | warn (medium) | The plan is refused (a link, writable by others, owned by another account) or is not one this Beacon reads; the message says why |
+| `excerpt_plan_not_in_collector` | warn (low) | The collector's config gives it no plan: it was written for a collector that predates excerpts, so the text the collector cuts is not searched for the store's rules, while the hooks and session sync are |
+
+`--fix` writes the plan again, as install and repair do, for a missing or unusable one, and writes the collector's configuration again for the collector installed now when it has none.
+
 ## Fix mode
 
-`beacon endpoint doctor --fix` plans and applies safe remediations for supported findings. It can create a missing runtime log, and recreate managed collector configuration and the service definition (a launchd plist or a systemd unit) when the endpoint configuration is valid. On a Windows system install it also resets the log directory ACL, from an elevated shell, when interactive users cannot append to the runtime log or when they hold more than append (an older install's Modify grant): the same ACL a fresh install applies, described in [Windows](/platforms/windows#what-the-install-does).
+`beacon endpoint doctor --fix` plans and applies safe remediations for supported findings. It can create a missing runtime log, write the rules store's excerpt plan again, and recreate managed collector configuration and the service definition (a launchd plist or a systemd unit) when the endpoint configuration is valid. On a Windows system install it also resets the log directory ACL, from an elevated shell, when interactive users cannot append to the runtime log or when they hold more than append (an older install's Modify grant): the same ACL a fresh install applies, described in [Windows](/platforms/windows#what-the-install-does).
 
 Fix mode deliberately skips cases that need operator intent, such as invalid endpoint configuration, missing harness setup, missing observed runtime events, unsafe runtime log permissions, or service repair on a host with no service manager to repair. If a collector service repair fails, Beacon rolls back the files and service state it changed where possible, then refreshes doctor results so the printed checks reflect any partial fixes that succeeded.
 
