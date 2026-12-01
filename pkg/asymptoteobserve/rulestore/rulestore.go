@@ -65,14 +65,14 @@ type Installed struct {
 }
 
 // EnsureStore creates the store directory if needed, writes the excerpt plan of its active
-// rules (WriteExcerptPlan), and returns its path. An install or a package upgrade calls it, so a
-// plan an older Beacon wrote is replaced by this engine's.
+// rules (WriteExcerptPlan, whose error names the plan), and returns its path. An install or a
+// package upgrade calls it, so a plan an older Beacon wrote is replaced by this engine's.
 func EnsureStore(storeDir string) (string, error) {
 	if _, err := ensureDir(storeDir); err != nil {
 		return "", err
 	}
 	if err := WriteExcerptPlan(storeDir); err != nil {
-		return "", fmt.Errorf("write the excerpt plan: %w", err)
+		return "", err
 	}
 	return storeDir, nil
 }

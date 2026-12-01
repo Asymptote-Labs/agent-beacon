@@ -49,7 +49,7 @@ func TestInstallReportsAnExcerptPlanItCannotWrite(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(plan, "in-the-way"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if got := install().ExcerptPlanError; !strings.Contains(got, plan) {
+	if got := install().ExcerptPlanError; !strings.Contains(got, plan) || strings.Count(got, "excerpt plan") != 1 {
 		t.Fatalf("ExcerptPlanError = %q, want why %s was not written", got, plan)
 	}
 	if err := os.RemoveAll(plan); err != nil {
