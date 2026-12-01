@@ -2,10 +2,16 @@ package collector
 
 import (
 	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -142,29 +148,128 @@ func renderedSettings(t *testing.T, text string) map[string]bool {
 	return out
 }
 
-// renderMatrix is a config with nothing optional, and configs with every option the renderer reads,
-// once for each OTLP forward protocol.
+// renderMatrix is every config the guard renders, built from the shape of endpointconfig.Config
+// rather than from a list of the options the renderer reads today, so an option added later is
+// exercised without anyone adding it here. Besides the zero config and testConfig, every exported
+// field is filled, recursively: each pointer set, each slice and map given one element, each number
+// non-zero, each string one of configStrings, and the bools all on, all off, or all on but one.
+// Every string candidate is crossed with every bool assignment, so a branch that needs a string
+// value and a bool together (LogAccess "restricted" with UserMode off) is taken too.
 func renderMatrix(t *testing.T) map[string]endpointconfig.Config {
 	t.Helper()
-	matrix := map[string]endpointconfig.Config{"minimal": testConfig(t)}
-	for _, protocol := range []string{endpointconfig.OTLPForwardProtocolGRPC, endpointconfig.OTLPForwardProtocolHTTP} {
-		cfg := testConfig(t)
-		cfg.UserMode = false
-		cfg.LogAccess = "restricted"
-		cfg.ClaudeCaptureModelContext = true
-		cfg.Collector.IncludeRuntimeMetrics = true
-		cfg.Collector.IncludeCodexSpans = true
-		cfg.Destinations = &endpointconfig.Destinations{
-			SplunkHEC: &endpointconfig.SplunkHEC{Endpoint: "https://splunk.example/services/collector", Token: "t", Index: "i", InsecureSkipVerify: true, CAFile: "/ca.pem"},
-			FalconHEC: &endpointconfig.FalconHEC{Endpoint: "https://falcon.example/api/v1/ingest/hec", Token: "t", Index: "i", InsecureSkipVerify: true, CAFile: "/ca.pem"},
-			OTLPForward: &endpointconfig.OTLPForward{
-				Endpoint: "https://otel.backend.example", Protocol: protocol, Headers: map[string]string{"authorization": "Bearer t"},
-				Insecure: true, InsecureSkipVerify: true, CAFile: "/ca.pem",
-			},
+	matrix := map[string]endpointconfig.Config{"minimal": testConfig(t), "zero": {}}
+	var bools []string
+	var probe endpointconfig.Config
+	configFill{on: func(string) bool { return true }, str: "x", bools: &bools}.set(reflect.ValueOf(&probe).Elem(), "cfg", 0)
+	if len(bools) == 0 {
+		t.Fatal("endpointconfig.Config has no bool field: the fill no longer reaches its fields")
+	}
+	assignments := map[string]func(string) bool{
+		"all on":  func(string) bool { return true },
+		"all off": func(string) bool { return false },
+	}
+	for _, off := range bools {
+		assignments["all on but "+off] = func(path string) bool { return path != off }
+	}
+	for _, value := range configStrings(t) {
+		for name, on := range assignments {
+			var cfg endpointconfig.Config
+			configFill{on: on, str: value}.set(reflect.ValueOf(&cfg).Elem(), "cfg", 0)
+			matrix[fmt.Sprintf("%s, strings %q", name, value)] = cfg
 		}
-		matrix["every option, "+protocol] = cfg
 	}
 	return matrix
+}
+
+// configFill fills a config value: bools from on (by field path), strings with str.
+type configFill struct {
+	on    func(path string) bool
+	str   string
+	bools *[]string // when set, collects the path of every bool filled
+}
+
+func (f configFill) set(v reflect.Value, path string, depth int) {
+	if depth > 8 {
+		return
+	}
+	switch v.Kind() {
+	case reflect.Bool:
+		if f.bools != nil {
+			*f.bools = append(*f.bools, path)
+		}
+		v.SetBool(f.on(path))
+	case reflect.String:
+		v.SetString(f.str)
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		v.SetInt(1)
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		v.SetUint(1)
+	case reflect.Float32, reflect.Float64:
+		v.SetFloat(1)
+	case reflect.Pointer:
+		p := reflect.New(v.Type().Elem())
+		f.set(p.Elem(), path, depth+1)
+		v.Set(p)
+	case reflect.Struct:
+		for i := range v.NumField() {
+			if field := v.Type().Field(i); field.IsExported() {
+				f.set(v.Field(i), path+"."+field.Name, depth+1)
+			}
+		}
+	case reflect.Slice:
+		s := reflect.MakeSlice(v.Type(), 1, 1)
+		f.set(s.Index(0), path+"[]", depth+1)
+		v.Set(s)
+	case reflect.Map:
+		key, elem := reflect.New(v.Type().Key()).Elem(), reflect.New(v.Type().Elem()).Elem()
+		f.set(key, path+"{key}", depth+1)
+		f.set(elem, path+"{}", depth+1)
+		m := reflect.MakeMap(v.Type())
+		m.SetMapIndex(key, elem)
+		v.Set(m)
+	}
+}
+
+// enumLike is a string literal a config value could be compared with: one short token, not a
+// format string or a message.
+var enumLike = regexp.MustCompile(`^[A-Za-z0-9_./:-]{1,40}$`)
+
+// configStrings are the values the string fields are filled with: a placeholder, and every
+// enumLike literal in the non-test sources of this package and the config package, where the
+// values a renderer branches on are written (LogAccess "restricted", the OTLP forward protocols).
+func configStrings(t *testing.T) []string {
+	t.Helper()
+	set := map[string]bool{"x": true}
+	fset := token.NewFileSet()
+	for _, dir := range []string{".", "../config"} {
+		files, err := filepath.Glob(filepath.Join(dir, "*.go"))
+		if err != nil || len(files) == 0 {
+			t.Fatalf("no Go sources in %s (%v): the config package moved", dir, err)
+		}
+		for _, file := range files {
+			if strings.HasSuffix(file, "_test.go") {
+				continue
+			}
+			parsed, err := parser.ParseFile(fset, file, nil, parser.SkipObjectResolution)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ast.Inspect(parsed, func(n ast.Node) bool {
+				if lit, ok := n.(*ast.BasicLit); ok && lit.Kind == token.STRING {
+					if s, err := strconv.Unquote(lit.Value); err == nil && enumLike.MatchString(s) {
+						set[s] = true
+					}
+				}
+				return true
+			})
+		}
+	}
+	values := make([]string, 0, len(set))
+	for value := range set {
+		values = append(values, value)
+	}
+	sort.Strings(values)
+	return values
 }
 
 // A collector refuses a whole config that names a setting it does not have, and then records
@@ -191,43 +296,55 @@ func TestEveryOptionalSettingIsRenderedOnlyForACollectorThatCanTakeIt(t *testing
 	cases = append(cases, capabilityCase{"all", all})
 
 	for _, tc := range cases {
-		allowed := map[string]bool{}
-		for path := range baselineSettings {
-			allowed[path] = true
-		}
-		enabled := reflect.ValueOf(tc.caps)
-		for i, field := range fields {
-			if enabled.Field(i).Bool() {
+		t.Run(tc.name, func(t *testing.T) {
+			// Each case renders a matrix of its own: rendering normalizes the destinations in place.
+			t.Parallel()
+			allowed := map[string]bool{}
+			for path := range baselineSettings {
+				allowed[path] = true
+			}
+			enabled := reflect.ValueOf(tc.caps)
+			for i, field := range fields {
+				if enabled.Field(i).Bool() {
+					for path := range capabilitySettings[field.Name] {
+						allowed[path] = true
+					}
+				}
+			}
+			seen := map[string]bool{}
+			unexpected := map[string]string{} // setting -> a config that renders it
+			for name, cfg := range renderMatrix(t) {
+				for path := range renderedSettings(t, renderConfig(cfg, tc.caps)) {
+					seen[path] = true
+					if !allowed[path] && (unexpected[path] == "" || name < unexpected[path]) {
+						unexpected[path] = name
+					}
+				}
+			}
+			for path, name := range unexpected {
+				t.Errorf("renders %s (config %s), which a collector without that capability may refuse; "+
+					"gate it on a field of capabilities", path, name)
+			}
+			if tc.name == "none" {
+				// The matrix reaches every branch the baseline has, so the fill still takes the
+				// branches an option guards.
+				for path := range baselineSettings {
+					if !seen[path] {
+						t.Errorf("no config in the matrix renders %s", path)
+					}
+				}
+			}
+			for i, field := range fields {
+				if !enabled.Field(i).Bool() {
+					continue
+				}
 				for path := range capabilitySettings[field.Name] {
-					allowed[path] = true
+					if !seen[path] {
+						t.Errorf("%s is never rendered with %s on", path, field.Name)
+					}
 				}
 			}
-		}
-		seen := map[string]bool{}
-		for name, cfg := range renderMatrix(t) {
-			var unexpected []string
-			for path := range renderedSettings(t, renderConfig(cfg, tc.caps)) {
-				seen[path] = true
-				if !allowed[path] {
-					unexpected = append(unexpected, path)
-				}
-			}
-			if len(unexpected) > 0 {
-				sort.Strings(unexpected)
-				t.Errorf("capabilities %s, config %s: renders %s, which a collector without that capability may refuse; "+
-					"gate it on a field of capabilities", tc.name, name, strings.Join(unexpected, ", "))
-			}
-		}
-		for i, field := range fields {
-			if !enabled.Field(i).Bool() {
-				continue
-			}
-			for path := range capabilitySettings[field.Name] {
-				if !seen[path] {
-					t.Errorf("capabilities %s: %s is never rendered with %s on", tc.name, path, field.Name)
-				}
-			}
-		}
+		})
 	}
 }
 
