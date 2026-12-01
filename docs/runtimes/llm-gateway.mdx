@@ -83,7 +83,11 @@ These apply whichever gateway you attach to.
   only declares: a body holds the one buffer it is read into, at most 1 MiB until it has sent that
   much and at most four times what it has sent after. A call (an Envoy request and its reply
   together) counts for at most the whole `max_body_bytes`, so one larger than that still runs,
-  alone. `gc.memory_limit` defaults to 80% of the container's memory limit.
+  alone. Only a call's first reservation waits for memory, up to `queue_wait`. A body's later
+  growth, and an Envoy reply, which grows on its request's reservation, never wait: when the
+  budget is full, or other calls are queued for it, they are refused at once and the call goes
+  through unrecorded (`overloaded`), releasing what it held, so calls that hold memory never wait
+  for each other. `gc.memory_limit` defaults to 80% of the container's memory limit.
 - **Limits on what a call can carry.** A request of more than 50,000 messages is not analyzed
   (`unreadable`). A session id longer than 256 bytes is recorded as `sha256:` and its digest, the
   same on every call. Identifiers an event carries (the caller, model, tool names and targets, call

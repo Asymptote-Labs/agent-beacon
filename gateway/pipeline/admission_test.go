@@ -61,65 +61,85 @@ func TestReadBodyHoldsItsShareOfTheBudget(t *testing.T) {
 	}
 }
 
-// A body growing past the whole budget waits only for what the other bodies hold, and is admitted
-// as soon as they release it; a call queued behind it waits its turn, first come, first served,
-// and is admitted once the body ahead of it is done, not held for the whole queue wait by a growth
-// no release could grant.
-func TestGrowingBodyKeepsTheQueueMoving(t *testing.T) {
+// A call that holds part of the budget never waits to grow. Two bodies holding a quarter each,
+// both growing to the whole budget, waited for each other while each held what the other needed,
+// and every call queued behind them waited out the queue wait and went through unrecorded. The
+// first growth that cannot be granted is refused at once and releases what its body held, the
+// other is granted it, and a call queued behind is admitted when that body is done. The queue
+// wait is an hour: a growth that waited, or a queued call left waiting, hangs the test.
+func TestGrowthNeverWaits(t *testing.T) {
 	ctx := context.Background()
-	const wait = 10 * time.Second
-	p := New(Config{MaxBodyBytes: 100, QueueWait: wait})
+	p := New(Config{MaxBodyBytes: 64, QueueWait: time.Hour})
 	defer p.Close()
-	waiters := func(n int) {
-		t.Helper()
-		for deadline := time.Now().Add(time.Second); p.bodies.waiting() != n; time.Sleep(time.Millisecond) {
-			if time.Now().After(deadline) {
-				t.Fatalf("%d waiting, want %d", p.bodies.waiting(), n)
-			}
-		}
+	var a, b gateway.Reservation
+	defer a.Release()
+	defer b.Release()
+	if !a.Grow(ctx, p, 16) || !b.Grow(ctx, p, 16) {
+		t.Fatal("bodies that fit were refused")
+	}
+	if a.Grow(ctx, p, 64) {
+		t.Fatal("a body grew past what the budget had left")
+	}
+	if a.Held() != 0 || p.bodies.inUse() != 16 {
+		t.Fatalf("refused body holding %d, budget holding %d; want its share released", a.Held(), p.bodies.inUse())
+	}
+	if !b.Grow(ctx, p, 64) || p.bodies.inUse() != 64 {
+		t.Fatalf("the other body was not granted what the refused one released: %d held", p.bodies.inUse())
 	}
 
-	other, _, _ := p.Admit(ctx, 0, 30)
-	var large gateway.Reservation
-	defer large.Release()
-	if !large.Grow(ctx, p, 50) {
-		t.Fatal("a body that fits was refused")
-	}
-	grown := make(chan bool)
-	go func() { grown <- large.Grow(ctx, p, 1000) }()
-	waiters(1)
 	small := make(chan bool)
 	go func() {
-		release, _, ok := p.Admit(ctx, 0, 10)
+		release, _, ok := p.Admit(ctx, 0, 8)
 		if ok {
 			defer release()
 		}
 		small <- ok
 	}()
-	waiters(2)
-
-	other()
-	select {
-	case ok := <-grown:
-		if !ok {
-			t.Fatal("a body growing past the budget was refused when the other bodies released")
-		}
-	case <-time.After(wait / 2):
-		t.Fatal("a body growing past the budget was not admitted when the other bodies released")
-	}
-	if p.bodies.waiting() != 1 {
-		t.Error("a call queued behind a growing body was admitted while it holds the whole budget")
-	}
-	if !large.Grow(ctx, p, 1<<40) || p.bodies.inUse() != 100 {
+	waitFor(t, p, 1)
+	if !b.Grow(ctx, p, 1<<40) || p.bodies.inUse() != 64 {
 		t.Errorf("a body holding the whole budget grew further: %d held", p.bodies.inUse())
 	}
-	large.Release()
-	select {
-	case ok := <-small:
-		if !ok {
-			t.Error("the call queued behind a growing body was refused")
+	b.Release()
+	if !<-small {
+		t.Error("the call queued behind the growing bodies was refused")
+	}
+}
+
+// A growth that fits is still refused while a call waits for its first reservation: granting it
+// out of turn keeps from the call at the head of the queue what it waits for. The refusal releases
+// what the growing body held, and the call at the head is admitted with it.
+func TestGrowthDoesNotJumpTheQueue(t *testing.T) {
+	ctx := context.Background()
+	p := New(Config{MaxBodyBytes: 64, QueueWait: time.Hour})
+	defer p.Close()
+	var held gateway.Reservation
+	defer held.Release()
+	if !held.Grow(ctx, p, 16) {
+		t.Fatal("a body that fits was refused")
+	}
+	whole := make(chan bool)
+	go func() {
+		release, _, ok := p.Admit(ctx, 0, 64)
+		if ok {
+			defer release()
 		}
-	case <-time.After(wait / 2):
-		t.Error("the call queued behind a growing body waited past its release")
+		whole <- ok
+	}()
+	waitFor(t, p, 1)
+	if held.Grow(ctx, p, 32) {
+		t.Fatal("a growth was granted ahead of the call waiting at the head of the queue")
+	}
+	if !<-whole {
+		t.Error("the call at the head of the queue was refused")
+	}
+}
+
+// waitFor waits until n calls wait for the budget.
+func waitFor(t *testing.T, p *Pipeline, n int) {
+	t.Helper()
+	for deadline := time.Now().Add(10 * time.Second); p.bodies.waiting() != n; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d waiting, want %d", p.bodies.waiting(), n)
+		}
 	}
 }

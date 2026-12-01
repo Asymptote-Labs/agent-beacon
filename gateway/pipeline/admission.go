@@ -16,8 +16,10 @@ import (
 // the network while the processors idled, and refusals rose with throughput half what the
 // processors could do.
 
-// budget is a weighted semaphore over bytes, granted first come, first served, so a large body is
-// not starved by a stream of small ones.
+// budget is a weighted semaphore over bytes, granted first come, first served, so a body's first
+// reservation is not starved by a stream of small ones. Growth is not so protected: a call growing
+// what it holds never waits (take), but is granted at once or refused, so a stream of small calls
+// can refuse a large body the growth it needs, which then goes through unrecorded.
 type budget struct {
 	mu      sync.Mutex
 	size    int64
@@ -28,6 +30,18 @@ type budget struct {
 type budgetWaiter struct {
 	n     int64
 	ready chan struct{}
+}
+
+// take reserves n bytes if they can be granted at once: within the budget, and with no call
+// waiting ahead, which a grant out of turn would starve.
+func (b *budget) take(n int64) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.used+n > b.size || b.waiters.Len() != 0 {
+		return false
+	}
+	b.used += n
+	return true
 }
 
 // acquire reserves n bytes (at most the whole budget), waiting up to wait.
@@ -114,15 +128,27 @@ func (b *budget) waiting() int {
 // counting the call for at most the whole budget in all, so that one call larger than the budget
 // can still run, alone. The clamp is on the call's total, not on each growth: a body grows in
 // steps, and clamping each step let the steps add up to more than the budget, which no wait
-// could grant. A growth past the budget therefore reserves nothing more and never waits, and a
-// growth that waits needs at most what the other calls hold, so it is granted once they release
-// it, and the calls queued behind it in turn.
+// could grant. A growth past the budget therefore reserves nothing more.
+//
+// Only a call that holds nothing waits, for its first reservation; a call that holds part of the
+// budget is granted a growth at once or refused. A holder that waited kept what it held from the
+// calls queued ahead of it, which could be waiting for exactly that: two bodies each holding a
+// part and each growing past what the other left waited for each other, and every call queued
+// behind them waited out QueueWait and went through unrecorded. A waiter now holds nothing, and
+// every holder either grows or is refused and releases (gateway.Reservation), so the head of the
+// queue is granted as soon as the holders' bytes come back.
 func (p *Pipeline) Admit(ctx context.Context, held, size int64) (func(), gateway.Verdict, bool) {
 	n := p.bodies.share(size) - p.bodies.share(held)
 	if n <= 0 {
 		return func() {}, gateway.Verdict{}, true
 	}
-	if !p.bodies.acquire(ctx, n, p.cfg.QueueWait) {
+	var granted bool
+	if held > 0 {
+		granted = p.bodies.take(n)
+	} else {
+		granted = p.bodies.acquire(ctx, n, p.cfg.QueueWait)
+	}
+	if !granted {
 		return nil, p.overloaded("body budget"), false
 	}
 	return func() { p.bodies.release(n) }, gateway.Verdict{}, true

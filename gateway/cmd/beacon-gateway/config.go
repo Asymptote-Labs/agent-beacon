@@ -54,7 +54,8 @@ type config struct {
 		SeenTTL        time.Duration `yaml:"seen_ttl"`
 		// MaxBodyBytes bounds the bytes of call bodies read and analyzed at once ("1GiB"; default
 		// a quarter of the GC memory limit, else 1GiB); MaxInFlight bounds the calls analyzed at
-		// once (default 2 per CPU). A call waits up to QueueWait for either before it is refused.
+		// once (default 2 per CPU). A call waits up to QueueWait for either before it is refused;
+		// a call that holds memory and needs more for a growing body is refused without waiting.
 		MaxBodyBytes string        `yaml:"max_body_bytes"`
 		MaxInFlight  int           `yaml:"max_in_flight"`
 		QueueWait    time.Duration `yaml:"queue_wait"`

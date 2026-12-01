@@ -201,3 +201,64 @@ func TestExchangeHoldsItsShareOfTheBudget(t *testing.T) {
 		p.Close()
 	}
 }
+
+// ledger is a pipeline's body budget under a recorder, keeping what the adapter holds of it and
+// what it held when it reported a call unrecorded.
+type ledger struct {
+	recorder
+	p                  *pipeline.Pipeline
+	held, atUnrecorded int64
+}
+
+func (l *ledger) Admit(ctx context.Context, held, size int64) (func(), gateway.Verdict, bool) {
+	release, refused, ok := l.p.Admit(ctx, held, size)
+	if !ok {
+		return release, refused, ok
+	}
+	n := size - held
+	l.mu.Lock()
+	l.held += n
+	l.mu.Unlock()
+	return func() {
+		l.mu.Lock()
+		l.held -= n
+		l.mu.Unlock()
+		release()
+	}, refused, ok
+}
+
+func (l *ledger) Unrecorded(c *gateway.Call, why gateway.Unrecorded, detail string) {
+	l.mu.Lock()
+	l.atUnrecorded = l.held
+	l.mu.Unlock()
+	l.recorder.Unrecorded(c, why, detail)
+}
+
+// A reply whose room cannot be granted while its request is held, the budget being full, is
+// refused at once rather than left waiting for the other calls, and the exchange releases the
+// request with it: the request was kept only for the reply. The queue wait is an hour, so a reply
+// that waited hangs the test.
+func TestRefusedReplyReleasesItsCall(t *testing.T) {
+	ctx := context.Background()
+	p := pipeline.New(pipeline.Config{MaxBodyBytes: 100, QueueWait: time.Hour})
+	defer p.Close()
+	l := &ledger{p: p}
+	req := `{"model":"m","messages":[],"pad":"` + strings.Repeat("a", 30) + `"}`
+	other, _, ok := p.Admit(ctx, 0, 100-int64(len(req)))
+	if !ok {
+		t.Fatal("the other call was refused on an idle gateway")
+	}
+	defer other()
+	exchangeWith(t, Config{}, l, []*extprocv3.ProcessingRequest{
+		reqHeaders(":method", "POST", ":path", "/v1/messages"),
+		reqBody(req),
+		respHeaders(":status", "200"),
+		respBody(`{"id":"r"}`, true),
+	})
+	if len(l.calls) != 1 || len(l.unrecorded) != 1 || l.unrecorded[0].why != gateway.Overloaded || l.unrecorded[0].call.Phase != gateway.PhaseResponse {
+		t.Fatalf("%d phases analyzed, unrecorded %+v; want the request analyzed and the reply reported overloaded", len(l.calls), l.unrecorded)
+	}
+	if l.atUnrecorded != 0 {
+		t.Errorf("the exchange held %d bytes when its reply was refused, want its request released", l.atUnrecorded)
+	}
+}

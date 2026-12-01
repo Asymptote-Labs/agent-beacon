@@ -313,13 +313,17 @@ func (x *exchange) receive(ctx context.Context, b *body, chunk []byte, end bool)
 	return end, gateway.Verdict{}, true
 }
 
-// refuse skips b, refused for want of memory: what it held is released, Envoy's remaining chunks
-// are dropped as they arrive, and the call is reported as gone through unrecorded. It returns the
-// overload verdict.
+// refuse skips b, refused for want of memory: what the call held is released (a refused reply's
+// request was kept only for it), Envoy's remaining chunks are dropped as they arrive, and the call
+// is reported as gone through unrecorded. It returns the overload verdict.
 func (x *exchange) refuse(b *body) gateway.Verdict {
 	refused := b.res.Refused()
 	b.skip = true
 	b.free()
+	if b == &x.response {
+		x.request.free()
+		x.requestBody = nil
+	}
 	x.unrecorded(b, gateway.Overloaded, "body budget")
 	return refused
 }

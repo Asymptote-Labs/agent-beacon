@@ -51,7 +51,9 @@ type Config struct {
 	// MaxBodyBytes bounds the bytes of call bodies being read and analyzed at once (default
 	// 1 GiB); MaxInFlight bounds the calls being analyzed at once (default 2 per CPU). A call
 	// waits up to QueueWait (default 250ms) for either, and is then refused with the policy's
-	// Overloaded verdict, so overload costs a gateway a fast answer rather than a timeout.
+	// Overloaded verdict, so overload costs a gateway a fast answer rather than a timeout. Only a
+	// call's first body reservation waits: one that holds some of the budget and needs more is
+	// refused at once when it cannot be granted (Admit).
 	MaxBodyBytes int64
 	MaxInFlight  int
 	QueueWait    time.Duration

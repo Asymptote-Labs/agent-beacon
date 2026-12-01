@@ -153,12 +153,14 @@ type Verdict struct {
 // bodies were admitted for so far (0 for a new call), to size, and release gives that growth back.
 // The pipeline counts a call for at most its whole budget, however far it grows, so that one call
 // larger than the budget can still run, alone. When the bodies being read and analyzed fill the
-// budget, Admit waits briefly, then refuses with the verdict the policy gives an overloaded call,
-// and the adapter answers its gateway with that verdict at once, reading no further. Handle in
-// turn waits for capacity to analyze, and gives the same verdict when there is none. Memory and
-// processors are rationed separately so that a call being uploaded never holds a processor, and
-// neither lets calls queue until the gateway gives up on them. An admitted adapter releases its
-// reservation when Handle returns.
+// budget, a call's first reservation waits briefly, and a growth of a call that already holds
+// some of the budget does not wait at all, as a holder that waited could hold what the calls
+// queued ahead of it wait for. Admit then refuses with the verdict the policy gives an overloaded
+// call, and the adapter releases what the call holds and answers its gateway with that verdict at
+// once, reading no further. Handle in turn waits for capacity to analyze, and gives the same
+// verdict when there is none. Memory and processors are rationed separately so that a call being
+// uploaded never holds a processor, and neither lets calls queue until the gateway gives up on
+// them. An admitted adapter releases its reservation when Handle returns.
 //
 // Handle may answer before analysis ends, when nothing analysis finds could change the verdict;
 // the pipeline then keeps reading the Call. An adapter hands over a Call and everything it points

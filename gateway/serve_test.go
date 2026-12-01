@@ -95,17 +95,16 @@ func TestReadBodyTooLarge(t *testing.T) {
 	}
 }
 
-// A refusal part-way through stops the read with ErrRefused and the refusal's verdict, keeping what
-// was reserved until Release.
+// A refusal part-way through stops the read with ErrRefused and the refusal's verdict, and gives
+// back what the body held at once, for the calls waiting for it.
 func TestReadBodyRefused(t *testing.T) {
 	h := &budgetHandler{max: 2 << 20}
 	var res Reservation
 	_, _, err := ReadBody(httptest.NewRequest(http.MethodPost, "/", bytes.NewReader(make([]byte, 8<<20))), 64<<20, h, &res)
-	if !errors.Is(err, ErrRefused) || res.Refused().Reason != "overloaded" || res.Held() != firstRead {
-		t.Errorf("err %v, refused %+v, held %d; want ErrRefused with its verdict, holding %d", err, res.Refused(), res.Held(), firstRead)
+	if !errors.Is(err, ErrRefused) || res.Refused().Reason != "overloaded" {
+		t.Errorf("err %v, refused %+v; want ErrRefused with its verdict", err, res.Refused())
 	}
-	res.Release()
-	if h.reserved != 0 {
-		t.Errorf("%d still reserved after Release", h.reserved)
+	if res.Held() != 0 || h.reserved != 0 {
+		t.Errorf("refused body holding %d, %d reserved; want all released", res.Held(), h.reserved)
 	}
 }
