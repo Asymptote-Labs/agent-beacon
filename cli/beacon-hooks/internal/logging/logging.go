@@ -294,7 +294,7 @@ func (l *Logger) stageInWorkspaceSpool(event map[string]interface{}, logPath str
 	if !ok || rootInAnotherAccountsWorkspace(workspace) || asymptoteobserve.OnSandboxRoot(dir) || !spoolPathIsReal(dir, true) {
 		return false
 	}
-	line, err := encodeEndpointLine(event)
+	line, err := encodeEndpointLine(event, false)
 	if err != nil {
 		return false
 	}
@@ -431,7 +431,7 @@ func (l *Logger) drainOwnWorkspaceSpool(path string, event map[string]interface{
 			if err := json.Unmarshal(line, &staged); err != nil {
 				continue
 			}
-			encoded, err := encodeEndpointLine(staged)
+			encoded, err := encodeEndpointLine(staged, true)
 			if err != nil {
 				continue
 			}
@@ -703,7 +703,7 @@ func writeEndpointJSONFile(path string, event map[string]interface{}) error {
 			return err
 		}
 	}
-	data, err := encodeEndpointLine(event)
+	data, err := encodeEndpointLine(event, false)
 	if err != nil {
 		return err
 	}
@@ -713,9 +713,15 @@ func writeEndpointJSONFile(path string, event map[string]interface{}) error {
 // encodeEndpointLine is the line an endpoint event is written as: its cut texts' excerpts kept,
 // sanitized, then fitted to the event size limit and stamped with its event.id the way every
 // writer does (FitEventLine). Excerpts are found once, before the first sanitize, since the stamp
-// sanitizes the map again.
-func encodeEndpointLine(event map[string]interface{}) ([]byte, error) {
-	asymptoteobserve.ExcerptsFor(excerptPlanPath(), asymptoteobserve.InlineExcerptBudget).ExcerptEventMap(event)
+// sanitizes the map again. written says the event was decoded from a line a hook already wrote (a
+// staged one), whose texts are what that hook kept (Excerpter.ExcerptWrittenEventMap).
+func encodeEndpointLine(event map[string]interface{}, written bool) ([]byte, error) {
+	excerpts := asymptoteobserve.ExcerptsFor(excerptPlanPath(), asymptoteobserve.InlineExcerptBudget)
+	if written {
+		excerpts.ExcerptWrittenEventMap(event)
+	} else {
+		excerpts.ExcerptEventMap(event)
+	}
 	data, err := json.Marshal(sanitizeEndpointMap(event))
 	if err != nil {
 		return nil, err

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/localingest"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
 )
@@ -267,6 +268,72 @@ func TestDrainedEventKeepsTheExcerptsItWasStagedWith(t *testing.T) {
 		return
 	}
 	t.Fatalf("the staged event was not drained into the log:\n%s", logData)
+}
+
+// A line staged by a hook from before excerpts carries its prompt cut and no scan. The next hook
+// that drains it writes it saying its scan is not complete: the text past that cut is gone.
+func TestDrainedLineCutWithoutAScanSaysItsScanIsNotComplete(t *testing.T) {
+	isolateHookHome(t)
+	t.Setenv("BEACON_ENDPOINT_CONFIG", "")
+	t.Setenv("BEACON_ENDPOINT_LOG", unwritableEndpointLog(t))
+	workspace := t.TempDir()
+	const sessionID = "sess-old-line-1"
+	emit := func(message string) error {
+		return NewSessionLogger("tool-use", "opencode", sessionID).EndpointEvent("tool.invoked", "tool", "info", message,
+			map[string]interface{}{"session": map[string]interface{}{"id": sessionID, "working_directory": workspace}})
+	}
+	var writeErr error
+	captureStderr(t, func() { writeErr = emit("staged") })
+	if writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	spool := stagedSpoolFile(workspace, "opencode", sessionID)
+	data, err := os.ReadFile(spool)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The same line as a hook from before excerpts wrote a prompt it cut.
+	var old map[string]interface{}
+	if err := json.Unmarshal([]byte(strings.TrimSpace(string(data))), &old); err != nil {
+		t.Fatal(err)
+	}
+	old["event"].(map[string]interface{})["action"] = "prompt.submitted"
+	old["message"] = "old prompt"
+	old["prompt"] = map[string]interface{}{"text": asymptoteobserve.TruncateString(strings.Repeat("The build ran the tests. ", 2000), asymptoteobserve.DefaultStringLimit)}
+	delete(old, "content")
+	line, err := json.Marshal(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (localingest.Spool{Dir: filepath.Dir(spool)}).Append([][]byte{line}); err != nil {
+		t.Fatal(err)
+	}
+
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
+	if err := emit("written directly"); err != nil {
+		t.Fatal(err)
+	}
+	logData, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range strings.Split(strings.TrimSpace(string(logData)), "\n") {
+		if !strings.Contains(l, `"old prompt"`) {
+			continue
+		}
+		var event struct {
+			Content *asymptoteobserve.ContentInfo `json:"content"`
+		}
+		if err := json.Unmarshal([]byte(l), &event); err != nil {
+			t.Fatal(err)
+		}
+		if c := event.Content; c == nil || c.ExcerptScan == nil || c.ExcerptScan.Complete || c.ExcerptScan.Scanned != 0 || len(c.Excerpts) != 0 {
+			t.Fatalf("drained content %+v, want a scan that is not complete", event.Content)
+		}
+		return
+	}
+	t.Fatalf("the old line was not drained:\n%s", logData)
 }
 
 // A rootful container sandbox runs the agent as uid 0 over the user's bind-mounted checkout. Staged

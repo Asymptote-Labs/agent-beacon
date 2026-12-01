@@ -25,9 +25,12 @@ import (
 // hook's line, a re-sanitize) holds only what was kept, so a writer keeps the excerpts and scan an
 // event carries, cleaned (cleanExcerpts), and never searches what is left of its texts as if they
 // were whole: a Read result's strings each cut to the limit still join past what rules read, and
-// searching that would replace what the first writer found and say the search was complete. A
-// line cut by a writer that recorded no scan (one from before excerpts) shows its cut by the mark
-// TruncateString leaves (cutBefore): it gets a scan that is not complete, and no search.
+// searching that would replace what the first writer found and say the search was complete. Only
+// the caller knows it is writing again a line that was already written, and says so
+// (DecodeWrittenEvent, ExcerptWrittenEventMap); a fresh event's texts are always searched, so
+// nothing in them can stop the search. A written line with no scan comes from a writer that kept
+// no excerpts: where its cut shows (cutByWriter), it gets a scan that is not complete, and no
+// search.
 
 // The budgets a writer reads a cut text with, past what it keeps (Excerpter.Budget). The hooks
 // and the gateway answer while an agent waits, and read less; session sync and the collector work
@@ -254,9 +257,10 @@ func (c ExcerptCut) Size() int { return len(c.prompt) + len(c.description) + len
 // Cut records an event's texts a rule reads that its writer is about to cut, for Excerpt to search
 // once the event is sanitized. A nil Excerpter, an event whose content is not retained, or one an
 // earlier writer already cut, whose marker records its scan, records none: what the event holds of
-// its texts is no longer whole, and it keeps the excerpts that writer found. An event an earlier
-// writer cut without recording a scan (one that kept no excerpts) records that it was cut, and
-// Excerpt says its scan is not complete: the text past that cut is gone.
+// its texts is no longer whole, and it keeps the excerpts that writer found. An event decoded from
+// a line a writer wrote without a scan (DecodeWrittenEvent), whose texts show that writer's cut,
+// records that it was cut, and Excerpt says its scan is not complete: the text past that cut is
+// gone.
 func (x *Excerpter) Cut(event *Event) ExcerptCut {
 	var c ExcerptCut
 	if x == nil || event.Content != nil && (!event.Content.Included || event.Content.Retention == ContentRetentionMetadata || event.Content.ExcerptScan != nil) {
@@ -268,7 +272,7 @@ func (x *Excerpter) Cut(event *Event) ExcerptCut {
 		tool = g.Tool
 	}
 	ingested := tool != nil && tool.Call != nil && tool.Call.Result != nil && IngestedToolResult(*event)
-	if event.Prompt != nil && cutBefore(event.Prompt.Text) || tool != nil && cutBefore(tool.Description) || ingested && anyCutBefore(tool.Call.Result) {
+	if event.written && (event.Prompt != nil && cutByWriter(event.Prompt.Text) || tool != nil && cutByWriter(tool.Description) || ingested && anyCutByWriter(tool.Call.Result)) {
 		c.precut = true
 		return c
 	}
@@ -288,29 +292,42 @@ func (x *Excerpter) Cut(event *Event) ExcerptCut {
 	return c
 }
 
-// cutBefore reports whether text is what a writer's cut at DefaultStringLimit left of a longer
-// one: it ends with the mark TruncateString leaves, at the length that cut leaves. A line a writer
-// wrote before excerpt_scan existed (a spool line a hook staged before an upgrade) carries its cut
-// texts so, and no scan.
-func cutBefore(text string) bool {
+// DecodeWrittenEvent decodes an event from a line a writer already wrote (a line staged in a
+// workspace spool), so that the writer that writes it again knows what its texts are: what that
+// writer kept, not whole (Cut). A fresh event is never decoded this way.
+func DecodeWrittenEvent(line []byte) (Event, error) {
+	var event Event
+	if err := json.Unmarshal(line, &event); err != nil {
+		return Event{}, err
+	}
+	event.written = true
+	return event, nil
+}
+
+// cutByWriter reports whether text, of a line a writer wrote, is what that writer's cut at
+// DefaultStringLimit left of a longer one: it ends with the mark TruncateString leaves, at the
+// length that cut leaves. It is asked only of a written line that carries no scan, which says
+// whether that writer cut anything; never of a fresh event, whose text is whatever its source
+// sent, and could end so on purpose to look already cut.
+func cutByWriter(text string) bool {
 	n := len(text)
 	return n <= DefaultStringLimit && n >= DefaultStringLimit-len(truncatedMark)-utf8.UTFMax && strings.HasSuffix(text, truncatedMark)
 }
 
-// anyCutBefore reports whether a string in v, a tool result as JSON decodes one, is cutBefore.
-func anyCutBefore(v interface{}) bool {
+// anyCutByWriter reports whether a string in v, a tool result as JSON decodes one, is cutByWriter.
+func anyCutByWriter(v interface{}) bool {
 	switch t := v.(type) {
 	case string:
-		return cutBefore(t)
+		return cutByWriter(t)
 	case map[string]interface{}:
 		for _, item := range t {
-			if anyCutBefore(item) {
+			if anyCutByWriter(item) {
 				return true
 			}
 		}
 	case []interface{}:
 		for _, item := range t {
-			if anyCutBefore(item) {
+			if anyCutByWriter(item) {
 				return true
 			}
 		}
@@ -377,6 +394,16 @@ func textCut(event *Event, field, whole, head string) cutText {
 // a scan keeps it and its excerpts, cleaned as SanitizeEventWith cleans them, and is not searched
 // again (see above).
 func (x *Excerpter) ExcerptEventMap(event map[string]interface{}) {
+	x.excerptEventMap(event, false)
+}
+
+// ExcerptWrittenEventMap is ExcerptEventMap for an event decoded from a line a writer already wrote
+// (a line staged in a workspace spool), as DecodeWrittenEvent is for the typed writers.
+func (x *Excerpter) ExcerptWrittenEventMap(event map[string]interface{}) {
+	x.excerptEventMap(event, true)
+}
+
+func (x *Excerpter) excerptEventMap(event map[string]interface{}, written bool) {
 	content, _ := event["content"].(map[string]interface{})
 	if content != nil {
 		if content["excerpts"] != nil || content["excerpt_scan"] != nil {
@@ -400,8 +427,8 @@ func (x *Excerpter) ExcerptEventMap(event map[string]interface{}) {
 		v, _ := m[key].(string)
 		return v
 	}
-	if ingested := ingestedToolResultOfMap(event); cutBefore(str(child(event, "prompt"), "text")) || cutBefore(str(child(child(event, "gen_ai"), "tool"), "description")) ||
-		ingested && anyCutBefore(child(child(child(event, "gen_ai"), "tool"), "call")["result"]) {
+	if ingested := ingestedToolResultOfMap(event); written && (cutByWriter(str(child(event, "prompt"), "text")) || cutByWriter(str(child(child(event, "gen_ai"), "tool"), "description")) ||
+		ingested && anyCutByWriter(child(child(child(event, "gen_ai"), "tool"), "call")["result"])) {
 		if content == nil {
 			content = map[string]interface{}{"retention": ContentRetentionFull, "included": true}
 			event["content"] = content

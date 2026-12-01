@@ -878,6 +878,9 @@ type Event struct {
 	Message       string                 `json:"message,omitempty"`
 	Raw           map[string]interface{} `json:"raw,omitempty"`
 	Truncated     bool                   `json:"field_truncated,omitempty"`
+	// written says the event was decoded from a line a writer already wrote (DecodeWrittenEvent),
+	// kept in memory and never written: its texts are what that writer kept (Excerpter.Cut).
+	written bool
 }
 
 type NewEventOptions struct {
