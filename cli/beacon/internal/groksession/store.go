@@ -2,16 +2,20 @@ package groksession
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 )
+
+const maxLineBytes = 1024*1024 - 1
 
 type Store struct {
 	Dir string
@@ -162,16 +166,26 @@ func readJSONLines[T any](path string) ([]T, int, int, error) {
 	var out []T
 	malformed := 0
 	lineNo := 0
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	for scanner.Scan() {
+	br := bufio.NewReaderSize(f, 64*1024)
+	for {
+		raw, status, readErr := readLine(br, maxLineBytes)
+		if status == lineEOF {
+			break
+		}
+		if status == lineError {
+			return out, lineNo, malformed, fmt.Errorf("read %s: %w", path, readErr)
+		}
 		// Index is the physical line number rather than the position among the lines that parsed.
 		// Grok appends to these files while a session runs, so a sweep can catch a line that is only
 		// half written; it is counted as malformed now and parses on the next sweep. Numbering by
 		// parse position would renumber every line after it once it parsed, and the collector's
 		// cursor -- which is a line number -- would skip or repeat records it had already read.
 		lineNo++
-		line := strings.TrimSpace(scanner.Text())
+		if status == lineOversized {
+			malformed++
+			continue
+		}
+		line := strings.TrimSpace(string(raw))
 		if line == "" {
 			continue
 		}
@@ -187,14 +201,6 @@ func readJSONLines[T any](path string) ([]T, int, int, error) {
 			v.Index = lineNo
 		}
 		out = append(out, item)
-	}
-	// A scan that stops on an error is a read failure, not a malformed line. It leaves lineNo short
-	// of the file's real length -- a line over the buffer limit, an I/O error partway through --
-	// and a short line count is exactly what the collector reads as a compacted rewrite. Counting
-	// it as one bad line would drop the rest of the file silently and invite that reset, so the
-	// sweep fails for this session instead and its cursor is left untouched.
-	if err := scanner.Err(); err != nil {
-		return out, lineNo, malformed, fmt.Errorf("read %s: %w", path, err)
 	}
 	return out, lineNo, malformed, nil
 }
@@ -228,4 +234,47 @@ func readTerminalLogs(dir string, logs map[string]string) error {
 func fileExists(path string) bool {
 	info, err := sessionfs.Stat(path)
 	return err == nil && !info.IsDir()
+}
+
+type lineStatus int
+
+const (
+	lineOK        lineStatus = iota
+	lineOversized            // longer than the limit, consumed and discarded
+	lineEOF
+	lineError
+)
+
+// readLine reads one line from br, as bufio.Scanner did, except that a line longer than limit is
+// consumed without being held in memory and reported as oversized, so the lines after it are still
+// read. An unterminated last line is returned like any other.
+func readLine(br *bufio.Reader, limit int) ([]byte, lineStatus, error) {
+	var buf []byte
+	oversized := false
+	for {
+		chunk, err := br.ReadSlice('\n')
+		if oversized || len(buf)+len(bytes.TrimSuffix(chunk, []byte("\n"))) > limit {
+			oversized, buf = true, nil
+		} else {
+			buf = append(buf, chunk...)
+		}
+		switch {
+		case errors.Is(err, bufio.ErrBufferFull):
+			continue
+		case errors.Is(err, io.EOF):
+			if oversized {
+				return nil, lineOversized, nil
+			}
+			if len(buf) > 0 {
+				return bytes.TrimSuffix(buf, []byte("\r")), lineOK, nil
+			}
+			return nil, lineEOF, nil
+		case err != nil:
+			return nil, lineError, err
+		}
+		if oversized {
+			return nil, lineOversized, nil
+		}
+		return bytes.TrimSuffix(bytes.TrimSuffix(buf, []byte("\n")), []byte("\r")), lineOK, nil
+	}
 }
