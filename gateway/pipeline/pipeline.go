@@ -58,6 +58,10 @@ type Config struct {
 	MaxInFlight  int
 	QueueWait    time.Duration
 	Log          *slog.Logger
+	// Clock is the time the limits on writing unrecorded calls' records read, as a duration
+	// since any fixed start; nil is the system's monotonic clock. A test sets it to hold the
+	// limits still, so that what it sends is written up to them however slowly it sends.
+	Clock func() time.Duration
 }
 
 // DefaultSessionHeaders are the session headers harnesses are known to send.
@@ -118,7 +122,7 @@ func New(cfg Config) *Pipeline {
 		out:    newOutput(cfg.Routes, cfg.Log),
 		seen:   newSeenMemo(),
 		chains: newChainMemo(),
-		unrec:  newUnrecordedState(),
+		unrec:  newUnrecordedState(cfg.Clock),
 		log:    cfg.Log,
 	}
 	for _, a := range cfg.Analyzers {

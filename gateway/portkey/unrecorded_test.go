@@ -31,25 +31,29 @@ func TestUnrecordedCallersApart(t *testing.T) {
 		a.(*adapter).handler(h).ServeHTTP(httptest.NewRecorder(), r)
 	}
 	refused := payload("beforeRequestHook", "chatComplete", chatRequest, "null", false)
-	// One client's webhooks refused for want of body budget, twice one caller's burst of 1,000,
-	// then another client's webhook over the size limit.
-	const flood = 2000
-	for range flood {
+	unnamed, caller := p.UnnamedAllowance(), p.CallerAllowance()
+	if unnamed <= caller {
+		t.Fatalf("calls naming no caller are written %d records, one caller %d: they are one caller", unnamed, caller)
+	}
+	// One client's webhooks refused for want of body budget, past one caller's allowance, then
+	// another client's webhook over the size limit: all that the unnamed calls may write.
+	for range unnamed - 1 {
 		send(p.Refusing(), refused, 0)
 	}
 	send(p, "{}", maxBody+1)
 	if st := p.Stats(); st.UnrecordedUnwritten != 0 {
-		t.Fatalf("%d of %d unnamed webhooks not written, want all: they are not one caller", st.UnrecordedUnwritten, flood+1)
+		t.Fatalf("%d of %d unnamed webhooks not written, want all: they are not one caller", st.UnrecordedUnwritten, unnamed)
 	}
-	// The stream goes on until the unnamed calls have taken all they may.
-	for p.Stats().UnrecordedUnwritten < 100 {
-		send(p.Refusing(), refused, 0)
+	// The stream goes on past what the unnamed calls may write.
+	send(p.Refusing(), refused, 0)
+	if st := p.Stats(); st.UnrecordedUnwritten != 1 {
+		t.Fatalf("%d unnamed webhooks past their allowance not written, want 1", st.UnrecordedUnwritten)
 	}
 	const carol = `{"metadata":{"_user":"carol","session_id":"s-9"},"eventType":"beforeRequestHook","request":`
 	for range 3 {
 		send(p, carol, 0)
 	}
-	if users := p.Users(); users["carol"] != 3 || users[""] < flood+1 {
-		t.Errorf("unrecorded-call events by user %v, want carol's 3 and at least %d naming none", users, flood+1)
+	if users := p.Users(); users["carol"] != 3 || users[""] != unnamed {
+		t.Errorf("unrecorded-call events by user %v, want carol's 3 and %d naming none", users, unnamed)
 	}
 }

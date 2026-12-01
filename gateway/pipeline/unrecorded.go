@@ -103,8 +103,9 @@ type unrecordedState struct {
 	unwritten atomic.Uint64
 	// pastCeiling counts those of unwritten past the ceiling rather than their caller's allowance.
 	pastCeiling atomic.Uint64
-	// epoch starts the buckets' clock: a monotonic duration is a third of a time.Time.
-	epoch   time.Time
+	// clock is the buckets' clock (Config.Clock): a duration since a fixed start, a third of the
+	// size of a time.Time.
+	clock   func() time.Duration
 	seed    maphash.Seed
 	callers [unrecordedShards]callerShard
 	ceiling struct {
@@ -132,8 +133,13 @@ const (
 	pastCeiling
 )
 
-func newUnrecordedState() *unrecordedState {
-	return &unrecordedState{epoch: time.Now(), seed: maphash.MakeSeed()}
+// newUnrecordedState is the limits' state on clock, nil for the system's monotonic clock.
+func newUnrecordedState(clock func() time.Duration) *unrecordedState {
+	if clock == nil {
+		epoch := time.Now()
+		clock = func() time.Duration { return time.Since(epoch) }
+	}
+	return &unrecordedState{clock: clock, seed: maphash.MakeSeed()}
 }
 
 func (s *unrecordedState) count(why gateway.Unrecorded) {
@@ -269,7 +275,7 @@ func (p *Pipeline) Unrecorded(c *gateway.Call, why gateway.Unrecorded, detail st
 // kept: the record is built from a copy of what names the call.
 func (p *Pipeline) unrecorded(c *gateway.Call, session string, why gateway.Unrecorded, detail string) {
 	p.unrec.count(why)
-	if limit := p.unrec.admit(&c.Client, time.Since(p.unrec.epoch)); limit != unrecordedWritten {
+	if limit := p.unrec.admit(&c.Client, p.unrec.clock()); limit != unrecordedWritten {
 		past := "caller"
 		if limit == pastCeiling {
 			p.unrec.pastCeiling.Add(1)

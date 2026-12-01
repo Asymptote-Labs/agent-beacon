@@ -55,25 +55,29 @@ func TestUnrecordedCallersApart(t *testing.T) {
 		}
 		a.(*adapter).guardrail(httptest.NewRecorder(), r, h)
 	}
-	// One client's callouts refused for want of body budget, twice one caller's burst of 1,000,
-	// then another client's callout over the size limit.
-	const flood = 2000
-	for range flood {
+	unnamed, caller := p.UnnamedAllowance(), p.CallerAllowance()
+	if unnamed <= caller {
+		t.Fatalf("calls naming no caller are written %d records, one caller %d: they are one caller", unnamed, caller)
+	}
+	// One client's callouts refused for want of body budget, past one caller's allowance, then
+	// another client's callout over the size limit: all that the unnamed calls may write.
+	for range unnamed - 1 {
 		send(p.Refusing(), requestPayload, 0)
 	}
 	send(p, "{}", maxBody+1)
 	if st := p.Stats(); st.UnrecordedUnwritten != 0 {
-		t.Fatalf("%d of %d unnamed callouts not written, want all: they are not one caller", st.UnrecordedUnwritten, flood+1)
+		t.Fatalf("%d of %d unnamed callouts not written, want all: they are not one caller", st.UnrecordedUnwritten, unnamed)
 	}
-	// The stream goes on until the unnamed calls have taken all they may.
-	for p.Stats().UnrecordedUnwritten < 100 {
-		send(p.Refusing(), requestPayload, 0)
+	// The stream goes on past what the unnamed calls may write.
+	send(p.Refusing(), requestPayload, 0)
+	if st := p.Stats(); st.UnrecordedUnwritten != 1 {
+		t.Fatalf("%d unnamed callouts past their allowance not written, want 1", st.UnrecordedUnwritten)
 	}
 	const carol = `{"request_data":{"user_api_key_user_id":"carol"},"litellm_call_id":"c1","input_type":`
 	for range 3 {
 		send(p, carol, 0)
 	}
-	if users := p.Users(); users["carol"] != 3 || users[""] < flood+1 {
-		t.Errorf("unrecorded-call events by user %v, want carol's 3 and at least %d naming none", users, flood+1)
+	if users := p.Users(); users["carol"] != 3 || users[""] != unnamed {
+		t.Errorf("unrecorded-call events by user %v, want carol's 3 and %d naming none", users, unnamed)
 	}
 }

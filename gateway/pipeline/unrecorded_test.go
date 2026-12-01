@@ -158,7 +158,7 @@ func TestTruncatedStream(t *testing.T) {
 // callers.
 func TestUnrecordedRateLimited(t *testing.T) {
 	s := &memSink{}
-	p := New(Config{Analyzers: []Analyzer{&gapReporter{}}, Routes: []Route{{Name: "s", Sink: s}}})
+	p := New(Config{Analyzers: []Analyzer{&gapReporter{}}, Routes: []Route{{Name: "s", Sink: s}}, Clock: stopped})
 	const pool = unrecordedBurst + unrecordedCeilingBurst - unnamedReserve
 	const n = pool + 500
 	for range n {
@@ -167,8 +167,8 @@ func TestUnrecordedRateLimited(t *testing.T) {
 	p.Close()
 	written := len(gaps(s))
 	st := p.Stats()
-	if written > pool+unrecordedRate+unrecordedCeilingRate || written < pool {
-		t.Errorf("%d of %d written, want about the pool of %d", written, n, pool)
+	if written != pool {
+		t.Errorf("%d of %d written, want the pool of %d", written, n, pool)
 	}
 	if st.Unrecorded[string(gateway.Overloaded)] != n || st.UnrecordedUnwritten != uint64(n-written) || st.UnrecordedCeiling != uint64(n-written) {
 		t.Errorf("stats %+v, want %d overloaded and %d unwritten past the ceiling", st, n, n-written)
@@ -180,10 +180,13 @@ func TestUnrecordedRateLimited(t *testing.T) {
 	}
 }
 
+// stopped is a clock that does not move: the limits refill nothing while a test runs.
+func stopped() time.Duration { return 0 }
+
 // One caller's stream of unrecorded calls uses up its own allowance, not another caller's.
 func TestUnrecordedPerCaller(t *testing.T) {
 	s := &memSink{}
-	p := New(Config{Analyzers: []Analyzer{&gapReporter{}}, Routes: []Route{{Name: "s", Sink: s}}})
+	p := New(Config{Analyzers: []Analyzer{&gapReporter{}}, Routes: []Route{{Name: "s", Sink: s}}, Clock: stopped})
 	const n = unrecordedBurst + 500
 	for range n {
 		p.Unrecorded(&gateway.Call{Gateway: "test", Client: gateway.Client{Identity: gateway.Identity{User: "mallory"}}}, gateway.Overloaded, "body budget")
@@ -203,8 +206,8 @@ func TestUnrecordedPerCaller(t *testing.T) {
 	if !others["alice"] || !others["addr"] {
 		t.Errorf("other callers' unrecorded calls written: %v, want alice and addr", others)
 	}
-	if mallory > unrecordedBurst+unrecordedRate || mallory < unrecordedBurst {
-		t.Errorf("%d of mallory's %d written, want about the burst of %d", mallory, n, unrecordedBurst)
+	if mallory != unrecordedBurst {
+		t.Errorf("%d of mallory's %d written, want the burst of %d", mallory, n, unrecordedBurst)
 	}
 	if st := p.Stats(); st.UnrecordedUnwritten != uint64(n-mallory) || st.UnrecordedCeiling != 0 {
 		t.Errorf("stats %+v, want %d unwritten, none past the ceiling", st, n-mallory)
@@ -213,7 +216,7 @@ func TestUnrecordedPerCaller(t *testing.T) {
 
 // The caller is callScope's: the identity, else the address; a client naming neither is no caller.
 func TestUnrecordedCaller(t *testing.T) {
-	s := newUnrecordedState()
+	s := newUnrecordedState(nil)
 	key := func(c gateway.Client) uint64 { return s.caller(&c) }
 	if key(gateway.Client{Identity: gateway.Identity{User: "u"}, Address: "a"}) != key(gateway.Client{Identity: gateway.Identity{User: "u"}, Address: "b"}) {
 		t.Error("one identity at two addresses is two callers")
@@ -237,7 +240,7 @@ func TestUnrecordedCaller(t *testing.T) {
 // and share the ceiling less a named caller's burst that it keeps: a named caller still has its
 // own allowance, and no more.
 func TestUnrecordedUnnamed(t *testing.T) {
-	s := newUnrecordedState()
+	s := newUnrecordedState(nil)
 	anyone := &gateway.Client{UserAgent: "litellm"}
 	n := 0
 	for s.admit(anyone, 0) == unrecordedWritten {
@@ -273,7 +276,7 @@ func TestUnrecordedUnnamed(t *testing.T) {
 // silence the calls naming no caller: they keep being written at their floor's rate however long
 // the flood lasts, and the named callers keep the ceiling's.
 func TestUnrecordedUnnamedFloor(t *testing.T) {
-	s := newUnrecordedState()
+	s := newUnrecordedState(nil)
 	const (
 		named  = 2 * unrecordedCeilingRate / unrecordedRate // callers enough for twice the ceiling
 		length = 30 * time.Second
@@ -310,7 +313,7 @@ func TestUnrecordedUnnamedFloor(t *testing.T) {
 // All callers together are held to the ceiling, and a record the ceiling stops costs its caller
 // nothing.
 func TestUnrecordedCeiling(t *testing.T) {
-	s := newUnrecordedState()
+	s := newUnrecordedState(nil)
 	const callers = 5
 	var written, ceiling int
 	for c := range uint64(callers) {
@@ -345,7 +348,7 @@ func TestUnrecordedCeiling(t *testing.T) {
 // A shard holds at most unrecordedPerShard callers. A caller leaves it only once its allowance
 // has refilled: crowding it with other callers does not give a drained caller a new one.
 func TestUnrecordedTable(t *testing.T) {
-	s := newUnrecordedState()
+	s := newUnrecordedState(nil)
 	inShard := func(i int) uint64 { return uint64(i) * unrecordedShards } // all in shard 0
 	attacker := inShard(0)
 	for range unrecordedBurst {
