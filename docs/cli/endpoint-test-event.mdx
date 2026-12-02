@@ -13,6 +13,8 @@ beacon endpoint test-event
 
 Use a test event to validate local write permissions and downstream file-tail pipelines before relying on real agent activity. The command checks that the configured runtime log is writable, appends a known-good Beacon endpoint event, and reports the validation stages. `beacon endpoint validate-pipeline` is an alias.
 
+The event stays in your local log and any SIEM pipeline tailing it; the managed Beacon Cloud forwarder does not ship it. To check delivery to Beacon Cloud, use [`beacon endpoint asymptote validate`](/cli/asymptote#beacon-endpoint-asymptote-validate).
+
 For destination-specific validation guidance, use the SIEM commands such as [`beacon endpoint wazuh validate`](/cli/wazuh#beacon-endpoint-wazuh-validate), [`beacon endpoint datadog validate`](/cli/datadog#beacon-endpoint-datadog-validate), [`beacon endpoint sumo validate`](/cli/sumo#beacon-endpoint-sumo-validate), or [`beacon endpoint rapid7 validate`](/cli/rapid7#beacon-endpoint-rapid7-validate).
 
 ## Flags
