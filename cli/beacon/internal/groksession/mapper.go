@@ -305,14 +305,23 @@ func (m *mapper) append(ev schema.Event, kind SourceKind, line int) {
 // session, the line, and its place among that line's events. A chat line carries no time, so the
 // event is stamped with the time of the sync, and the id the writer would derive from its bytes
 // would differ on every sync; a resend after a sync stopped partway through a session would then
-// be a second event rather than the same one. The line is immutable and the whole session is
-// mapped on every sweep, so the same line always yields the same events in the same order.
+// be a second event rather than the same one. A line is immutable until Grok rewrites the file,
+// compacting the session or migrating its format, and the whole session is mapped on every sweep,
+// so within one version of the file the same line always yields the same events in the same order.
+// A rewritten file's lines are new records at old positions, so once the file has been rewritten
+// the count of rewrites is part of the key: without it the first line of a compacted session took
+// the id of the old first line's event, and two different prompts carried one id. A file never
+// rewritten keeps the key it always had.
 func (m *mapper) chatEventID(ev schema.Event, line int) string {
 	if line != m.chatLine {
 		m.chatLine, m.chatOrdinal = line, 0
 	}
 	m.chatOrdinal++
-	return grokEventID(fmt.Sprintf("%s:%s:%d:%d:%s", m.data.Ref.ID, m.data.Ref.SourcePath, line, m.chatOrdinal, ev.Event.Action))
+	key := fmt.Sprintf("%s:%s:%d:%d:%s", m.data.Ref.ID, m.data.Ref.SourcePath, line, m.chatOrdinal, ev.Event.Action)
+	if m.opts.ChatRewrites > 0 {
+		key += fmt.Sprintf(":rewrite:%d", m.opts.ChatRewrites)
+	}
+	return grokEventID(key)
 }
 
 func (m *mapper) collected(kind SourceKind, line int) bool {

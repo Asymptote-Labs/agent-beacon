@@ -37,6 +37,11 @@ type Cursor struct {
 	// Started records that session.started was written. It has no line of its own, being derived
 	// from summary.json and the first turn_started row.
 	Started bool `json:"started,omitempty"`
+	// ChatRewrites counts the times chat_history.jsonl came back shorter than ChatLine: Grok
+	// rewrote it, compacting the session or migrating its format, and its lines are new records
+	// at old positions. It is part of their event ids (MapOptions.ChatRewrites), so an event of
+	// the rewritten file never takes the id of the one the old line at its position produced.
+	ChatRewrites int `json:"chat_rewrites,omitempty"`
 }
 
 type State struct {
@@ -202,6 +207,7 @@ func collectSession(store *Store, ref SessionRef, state *State, opts CollectOpti
 	if data.ChatLines > 0 && data.ChatLines < cursor.ChatLine {
 		minChat = 0
 		cursor.ChatLine = 0
+		cursor.ChatRewrites++
 	}
 	if data.LifecycleLines > 0 && data.LifecycleLines < cursor.LifecycleLine {
 		minLifecycle = 0
@@ -211,6 +217,7 @@ func collectSession(store *Store, ref SessionRef, state *State, opts CollectOpti
 		MinChatLine:      minChat,
 		MinLifecycleLine: minLifecycle,
 		SkipStarted:      cursor.Started,
+		ChatRewrites:     cursor.ChatRewrites,
 	})
 	if len(mapped) == 0 {
 		cursor.UpdatedAtMS = ref.ModTimeUnixMS
