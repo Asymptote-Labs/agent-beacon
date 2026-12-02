@@ -40,13 +40,27 @@ type Cursor struct {
 	// ChatRewrites counts the times chat_history.jsonl came back shorter than ChatLine: Grok
 	// rewrote it, compacting the session or migrating its format, and its lines are new records
 	// at old positions. It is part of their event ids (MapOptions.ChatRewrites), so an event of
-	// the rewritten file never takes the id of the one the old line at its position produced.
+	// the rewritten file never takes the id of the one the old line at its position produced. It
+	// lives only here: a sync started over from no state counts from zero and names the current
+	// file's events as a file never rewritten.
 	ChatRewrites int `json:"chat_rewrites,omitempty"`
 }
 
 type State struct {
 	Version  int                `json:"version"`
 	Sessions map[string]*Cursor `json:"sessions"`
+}
+
+// ChatRewrites is the number of times the sync whose cursors are at statePath has seen the
+// session's chat_history.jsonl rewritten (Cursor.ChatRewrites), or 0 when it has none: what a
+// caller that maps the session itself passes as MapOptions.ChatRewrites, so its events carry the
+// ids the sync wrote. `beacon share` is one: shared events are upserted by id.
+func ChatRewrites(statePath, sessionID string) int {
+	state, err := LoadState(statePath)
+	if err != nil || state.Sessions[sessionID] == nil {
+		return 0
+	}
+	return state.Sessions[sessionID].ChatRewrites
 }
 
 func DefaultStatePath() string {

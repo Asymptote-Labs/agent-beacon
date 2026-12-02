@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // logPrompts reads the runtime log and returns the prompt text of every prompt.submitted event by
@@ -162,5 +164,40 @@ func TestChatEventIdsAreStableWithinOneVersionOfTheFile(t *testing.T) {
 		if first[i] == rewritten[i] {
 			t.Errorf("chat event %d has the same id in two versions of the file: %s", i, first[i])
 		}
+	}
+}
+
+// A handoff link is named by its prompt's position too, so it takes the rewrite count like every
+// other chat event: a rewritten file's link never takes the id of the link the old line produced
+// (#1419 review). A file never rewritten keeps the link's original key.
+func TestHandoffLinkIdsTakeTheRewriteCount(t *testing.T) {
+	root := t.TempDir()
+	sessionDir := writeFixtureSession(t, root, "/tmp/project", "session-handoff")
+	writeFile(t, filepath.Join(sessionDir, "chat_history.jsonl"),
+		`{"type":"user","content":"pick this up `+asymptoteobserve.HandoffMarker("claude_code", "abc")+`"}`+"\n")
+	store := &Store{Dir: root}
+	refs, err := store.List()
+	if err != nil || len(refs) != 1 {
+		t.Fatalf("List = %v, %v", refs, err)
+	}
+	data, _, err := store.Read(refs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	link := func(rewrites int) string {
+		for _, item := range MapSession(data, MapOptions{ChatRewrites: rewrites}) {
+			if item.Event.Event.Action == "session.handoff" {
+				return item.Event.Event.ID
+			}
+		}
+		t.Fatalf("no session.handoff mapped with %d rewrites", rewrites)
+		return ""
+	}
+	original := grokEventID(fmt.Sprintf("%s:%s:%d:handoff", "session-handoff", sessionDir, 1))
+	if got := link(0); got != original {
+		t.Errorf("never rewritten: handoff link id = %s, want the unchanged %s", got, original)
+	}
+	if link(1) == link(0) || link(2) == link(1) {
+		t.Errorf("handoff link ids are the same across versions of the file: %s %s %s", link(0), link(1), link(2))
 	}
 }

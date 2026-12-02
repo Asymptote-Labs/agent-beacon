@@ -102,7 +102,7 @@ func (m *mapper) consumeChat(msg ChatMessage) {
 			// The writer derives an event's id from its bytes, and a chat line carries no time, so
 			// this link is stamped with the time of the sync. It names its id from where it was
 			// read instead, so reading the prompt again always yields the same link.
-			link.Event.ID = grokEventID(fmt.Sprintf("%s:%s:%d:handoff", m.data.Ref.ID, m.data.Ref.SourcePath, msg.Index))
+			link.Event.ID = grokEventID(m.rewriteKey(fmt.Sprintf("%s:%s:%d:handoff", m.data.Ref.ID, m.data.Ref.SourcePath, msg.Index)))
 			m.append(link, SourceChat, msg.Index)
 		}
 	case "assistant":
@@ -317,11 +317,17 @@ func (m *mapper) chatEventID(ev schema.Event, line int) string {
 		m.chatLine, m.chatOrdinal = line, 0
 	}
 	m.chatOrdinal++
-	key := fmt.Sprintf("%s:%s:%d:%d:%s", m.data.Ref.ID, m.data.Ref.SourcePath, line, m.chatOrdinal, ev.Event.Action)
+	return grokEventID(m.rewriteKey(fmt.Sprintf("%s:%s:%d:%d:%s", m.data.Ref.ID, m.data.Ref.SourcePath, line, m.chatOrdinal, ev.Event.Action)))
+}
+
+// rewriteKey adds the count of chat_history.jsonl rewrites to the key of an id named by a chat
+// line's position, once there has been one, so every such id (chatEventID's and the handoff
+// link's) names a line of one version of the file. A file never rewritten keeps its keys.
+func (m *mapper) rewriteKey(key string) string {
 	if m.opts.ChatRewrites > 0 {
 		key += fmt.Sprintf(":rewrite:%d", m.opts.ChatRewrites)
 	}
-	return grokEventID(key)
+	return key
 }
 
 func (m *mapper) collected(kind SourceKind, line int) bool {
