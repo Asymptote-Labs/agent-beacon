@@ -46,10 +46,13 @@ func ScanCodexUsageSignals(logPath string) CodexUsageSignals {
 			asymptoteobserve.NormalizeHarnessName(event.Harness.Name) != "codex_cli" {
 			continue
 		}
-		if event.Event.Action == "session.context" {
+		source, _ := event.Raw["source"].(string)
+		// The SessionStart hook's event only: sync records the context Codex sent the model as
+		// session.context too, and a session synced from its rollout says nothing about the hook.
+		if event.Event.Action == "session.context" && source == "codex_session_start_hook" {
 			signals.SessionContexts++
 		}
-		if source, _ := event.Raw["source"].(string); source == "codex_turn_span" {
+		if source == "codex_turn_span" {
 			signals.TurnSpans++
 		}
 		if metric, _ := event.Raw["metric_name"].(string); metric == "codex.turn.token_usage" {

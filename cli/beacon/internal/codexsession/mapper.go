@@ -171,6 +171,8 @@ func (m *mapper) consumeMessage(record Record, item *ResponseItem, emit bool) {
 		if text := strings.TrimSpace(textFromContent(item.Content)); text != "" {
 			m.emitAgentMessage(record, text, item.ID)
 		}
+	case "developer":
+		m.consumeDeveloperMessage(record, item)
 	}
 }
 

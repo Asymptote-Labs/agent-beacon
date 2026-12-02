@@ -40,6 +40,17 @@ This reads committed files under `$CODEX_HOME/sessions` when `CODEX_HOME` is non
 
 Use `beacon endpoint codex sync --print` to preview mapped events without writing the runtime log or advancing the cursor. Use `beacon endpoint codex status` to see which session files are present and how far Beacon has read each one.
 
+Sync also records the context Codex sends the model on its own in developer-role messages, which carry nothing the person typed. Each block is a `session.context` event with the text in `gen_ai.system_instructions`, matched by rules as `e.gen_ai.system_instructions_text`, and `system_context.source: transcript`. Codex's name for the block is kept in `raw.codex_context.content_item_kind`.
+
+| Codex block | `system_context.kind` | Text |
+|---|---|---|
+| `generic.developer_instructions` | `instructions` | `developer_instructions` from config or `-c`, and a custom agent's instructions |
+| `host_skills.instructions` | `skill_listing` | The skill index, one part per skill, with the skills named in `system_context.skills`. Codex's guide to using skills after the list is not recorded |
+| `tools.deferred_namespaces` | `mcp_instructions` | The deferred tool namespaces, with the instructions each MCP server sent |
+| `hooks.additional_context` | `hook_output` | Context a hook added |
+
+Codex's sandbox and approval text (`permissions.instructions`) is not recorded. A block Codex names some other way is recorded as `instructions`, and a rollout from a build that names no blocks is read by the tag each block opens with.
+
 Codex rollout files can contain prompts, assistant responses, tool inputs, command output, and code. Sync is therefore explicit: Beacon does not read `~/.codex/sessions` during normal Codex hook execution, and it never reads `~/.codex/auth.json`.
 
 Install, hook install, discovery, inventory, session status, sync, handoff, and `beacon mcp connect` honor Codex's literal `CODEX_HOME` directory: it must exist, and relative paths resolve from the current working directory. Unlike shell syntax, `~` and environment-variable references in the value are not expanded. Project-level `.codex` files are not affected. Pass `--codex-dir <path>` to select a session store explicitly.
@@ -119,6 +130,7 @@ Codex runs a non-managed hook only after you review and trust its exact definiti
 | Agent responses | Supported live through the Stop hook (`last_assistant_message`, recorded as `agent.message`); Codex's OTLP export carries no response text. `beacon endpoint codex sync` also recovers every committed assistant message |
 | Turn identity | Supported. Codex's `turn_id` from hooks, `turn.id` from OTLP, and the turn bracket in `beacon endpoint codex sync` are promoted to `prompt.id` |
 | Command, tool, and file telemetry | Supported live from `codex.tool_result`. A shell call is `command.executed` with `command.output` and the exit code from the header Codex writes above the output (`Process exited with code N`, or `Exit code: N`); an MCP server's tool is `mcp.tool_invoked` named `mcp__<server>__<tool>`, with its reply as `gen_ai.tool.call.result`; any other tool is `tool.completed` or `tool.failed`, with its output as `gen_ai.tool.call.result`. `beacon endpoint codex sync` records the same call the same way, as a second event with `harness.collection_method=poll` |
+| Model-visible injected context | Supported through `beacon endpoint codex sync`: developer instructions, the skill index, MCP server instructions and hook context from Codex's developer-role messages, each as `session.context`; see [Session-file recovery](#session-file-recovery) |
 | Token usage | Supported per turn through a selective OTLP trace (input, output, cache read, cache creation, reasoning) |
 | Cost attribution | Not available; Codex emits no cost signal |
 | Per-session attribution | Supported from `thread.id` on the turn span |
