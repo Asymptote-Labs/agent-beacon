@@ -14,6 +14,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/auth"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/dashboard"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/diagnostics"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/harness"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lifecycle"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
@@ -435,62 +436,99 @@ func runEndpointStatus(cmd *cobra.Command, args []string) error {
 			Enforcement bool `json:"enforcement"`
 		}{status, enforcementOn()})
 	}
-	fmt.Printf("Beacon Endpoint Agent %s\n", status.Version)
-	fmt.Printf("Config: %s\n", status.ConfigPath)
-	fmt.Printf("Runtime log: %s\n", status.LogPath)
+	return writeEndpointStatus(os.Stdout, status)
+}
+
+func writeEndpointStatus(w io.Writer, status lifecycle.Status) error {
+	fmt.Fprintf(w, "Beacon Endpoint Agent %s\n", status.Version)
+	if statusHasUnknown(status) {
+		fmt.Fprintln(w, unknownStatusHint(endpointUserMode()))
+	}
+	fmt.Fprintf(w, "Config: %s\n", status.ConfigPath)
+	fmt.Fprintf(w, "Runtime log: %s\n", status.LogPath)
 	if status.RuntimeLog.Warning != "" {
-		fmt.Printf("Runtime log source: %s\n", status.RuntimeLog.Warning)
+		fmt.Fprintf(w, "Runtime log source: %s\n", status.RuntimeLog.Warning)
 	}
-	fmt.Printf("Collector: grpc=%t http=%t", status.Collector.GRPCReady, status.Collector.HTTPReady)
+	fmt.Fprintf(w, "Collector: grpc=%t http=%t", status.Collector.GRPCReady, status.Collector.HTTPReady)
 	if status.Collector.Message != "" {
-		fmt.Printf(" (%s)", status.Collector.Message)
+		fmt.Fprintf(w, " (%s)", status.Collector.Message)
 	}
-	fmt.Println()
-	fmt.Printf("Service: loaded=%t running=%t", status.Service.Loaded, status.Service.Running)
+	fmt.Fprintln(w)
+	fmt.Fprintf(w, "Service: %s", loadedRunning(status.Service))
 	if status.Service.Message != "" {
-		fmt.Printf(" (%s)", status.Service.Message)
+		fmt.Fprintf(w, " (%s)", status.Service.Message)
 	}
-	fmt.Println()
+	fmt.Fprintln(w)
 	for _, h := range status.Harnesses {
 		if h.Detected {
-			fmt.Printf("Harness: %s %s telemetry=%s\n", h.DisplayName, h.Version, h.TelemetryStatus)
+			fmt.Fprintf(w, "Harness: %s %s telemetry=%s\n", h.DisplayName, h.Version, h.TelemetryStatus)
 		}
 	}
 	for _, check := range status.Diagnostics {
 		if check.Status != "ok" {
-			fmt.Printf("Diagnostic: %s %s (%s)\n", check.Name, check.Status, check.Message)
+			fmt.Fprintf(w, "Diagnostic: %s %s (%s)\n", check.Name, check.Status, check.Message)
 		}
 	}
 	if status.LogAccess != "" {
-		fmt.Printf("Runtime log access: %s\n", status.LogAccess)
+		fmt.Fprintf(w, "Runtime log access: %s\n", status.LogAccess)
 	}
-	fmt.Println(dashboardStatusLine(status))
+	fmt.Fprintln(w, dashboardStatusLine(status))
 	switch {
 	case status.LastEvent != "":
-		fmt.Println("Last event: present")
+		fmt.Fprintln(w, "Last event: present")
 	case status.LogAccess == asymptoteobserve.LogAccessRestricted && !readable(status.LogPath):
 		// A restricted log is unreadable to an account outside its readers group, which is not the
 		// same as empty.
-		fmt.Printf("Last event: unknown (this account cannot read the restricted log; run %s)\n", elevatedRunHint())
+		fmt.Fprintf(w, "Last event: unknown (this account cannot read the restricted log; run %s)\n", elevatedRunHint())
 	default:
-		fmt.Println("Last event: none")
+		fmt.Fprintln(w, "Last event: none")
 	}
 	for _, forwarder := range status.ScriptForwarders {
-		fmt.Println(scriptForwarderStatusLine(forwarder))
+		fmt.Fprintln(w, scriptForwarderStatusLine(forwarder))
 	}
 	if status.SentinelForwarder != nil {
-		fmt.Println(sentinelForwarderStatusLine(*status.SentinelForwarder))
+		fmt.Fprintln(w, sentinelForwarderStatusLine(*status.SentinelForwarder))
 	}
 	otherForwarders := len(status.ScriptForwarders) > 0 || status.SentinelForwarder != nil
 	if line := cloudStatusLine(status.ManagedIngest, endpointUserMode(), otherForwarders); line != "" {
-		fmt.Println(line)
+		fmt.Fprintln(w, line)
 	}
 	if line := enforcementStatusLine(); line != "" {
-		fmt.Println(line)
+		fmt.Fprintln(w, line)
 	}
-	fmt.Println(inventoryHeartbeatStatusLine(status.InventoryHeartbeat))
-	fmt.Println(sessionSyncStatusLine(status.SessionSync))
+	fmt.Fprintln(w, inventoryHeartbeatStatusLine(status.InventoryHeartbeat))
+	fmt.Fprintln(w, sessionSyncStatusLine(status.SessionSync))
 	return nil
+}
+
+// loadedRunning is a service's state as a status line prints it: "unknown" when this account could
+// not ask, rather than the false the zero values would read as.
+func loadedRunning(st service.Status) string {
+	if st.Unknown {
+		return "unknown"
+	}
+	return fmt.Sprintf("loaded=%t running=%t", st.Loaded, st.Running)
+}
+
+// statusHasUnknown reports whether any part of status could not be read for want of permission.
+func statusHasUnknown(status lifecycle.Status) bool {
+	if status.Service.Unknown || status.ManagedIngest.Unknown || status.ManagedIngest.Forwarder.Unknown {
+		return true
+	}
+	for _, check := range status.Diagnostics {
+		if check.Status == diagnostics.StatusUnknown {
+			return true
+		}
+	}
+	return false
+}
+
+func unknownStatusHint(userMode bool) string {
+	command := "beacon endpoint status"
+	if !userMode {
+		command += " --system"
+	}
+	return fmt.Sprintf("Some checks are unknown because this account cannot read them; run `%s` %s for a full status.", command, elevatedRunHint())
 }
 
 func runEndpointDiscover(cmd *cobra.Command, args []string) error {

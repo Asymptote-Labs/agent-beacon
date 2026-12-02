@@ -217,7 +217,7 @@ func runSentinelForwarderStatus(cmd *cobra.Command, args []string) error {
 
 // sentinelForwarderStatusLine is the one line `beacon endpoint status` prints for it.
 func sentinelForwarderStatusLine(status sentinel.Status) string {
-	line := fmt.Sprintf("Sentinel forwarder: loaded=%t running=%t", status.Service.Loaded, status.Service.Running)
+	line := "Sentinel forwarder: " + loadedRunning(status.Service)
 	if !status.Service.Loaded && status.Service.Message != "" {
 		line += " (" + status.Service.Message + ")"
 	}

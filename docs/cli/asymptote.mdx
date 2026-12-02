@@ -123,7 +123,7 @@ vector --config ./beacon-asymptote-pack/vector.toml
 beacon endpoint asymptote validate
 ```
 
-The command writes the local event only. If the forwarder is running, the event reaches the ingest service within its batch window (10 seconds) and appears on the dashboard telemetry page within about 15 seconds of being written. Search for the message `Beacon endpoint Beacon validation event`.
+The command writes the local event only. Of the validation events Beacon writes, only this one is shipped to Beacon Cloud, because it is addressed to this destination; the managed forwarder drops the ones written by [`beacon endpoint test-event`](/cli/endpoint-test-event) and the other destinations' `validate` commands, so they never appear as user telemetry. Endpoints pick this up when the forwarder config is next re-rendered (install, repair or a package upgrade). If the forwarder is running, the event reaches the ingest service within its batch window (10 seconds) and appears on the dashboard telemetry page within about 15 seconds of being written. Search for the message `Beacon endpoint Beacon validation event`.
 
 Expected validation fields:
 
