@@ -153,6 +153,36 @@ func TestAggregateAttributesAuxiliaryCodexSessionToUniqueEndpointUser(t *testing
 	}
 }
 
+// Codex sync writes session.context for the context in a rollout, as the sync process: same user
+// name, no UID. Written after the hook's, it must neither take the session from the hook's user nor
+// make the endpoint's user ambiguous for the sessions that fall back to it.
+func TestAggregateKeepsTheHookUserWhenSyncAddsSessionContext(t *testing.T) {
+	hookContext := schema.Event{
+		Timestamp: "2026-06-11T09:59:00Z",
+		Event:     schema.EventInfo{Kind: "agent_runtime", Action: "session.context", Category: "session"},
+		Endpoint:  schema.EndpointInfo{Hostname: "host-a", OS: "darwin"},
+		User:      schema.UserInfo{Name: "shukan", UID: "501"},
+		Harness:   schema.HarnessInfo{Name: "codex_cli", CollectionMethod: schema.CollectionMethodHook},
+		Session:   &schema.SessionInfo{ID: "main-session"},
+	}
+	syncedContext := hookContext
+	syncedContext.Timestamp = "2026-06-11T09:59:01Z"
+	syncedContext.User = schema.UserInfo{Name: "shukan"}
+	syncedContext.Harness.CollectionMethod = schema.CollectionMethodPoll
+	usage := func(session string, input int64) schema.Event {
+		return usageEventFixture("2026-06-11T10:00:05Z", "codex_cli", session, "gpt-5.6-sol", func(e *schema.Event) {
+			e.Endpoint = schema.EndpointInfo{Hostname: "host-a", OS: "darwin"}
+			e.User = schema.UserInfo{Name: "root", UID: "0"}
+			e.Harness.CollectionMethod = schema.CollectionMethodOTLP
+			e.GenAI.Usage.InputTokens = int64Ptr(input)
+		})
+	}
+	report := Aggregate([]schema.Event{hookContext, syncedContext, usage("main-session", 10), usage("title-session", 20)}, Options{})
+	if len(report.ByUser) != 1 || report.ByUser[0].Key != "shukan [501]" || report.ByUser[0].Usage.InputTokens != 30 {
+		t.Fatalf("by_user = %#v, want all Codex usage on the hook's user", report.ByUser)
+	}
+}
+
 func TestAggregateDedupesDualChannelUsage(t *testing.T) {
 	// Claude Code reports each request's usage on both a claude_code.api_request
 	// log record (no metric_name) and the claude_code.token.usage metric, under

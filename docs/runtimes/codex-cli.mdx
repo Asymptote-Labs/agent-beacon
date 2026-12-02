@@ -49,7 +49,7 @@ Sync also records the context Codex sends the model on its own in developer-role
 | `tools.deferred_namespaces` | `mcp_instructions` | The deferred tool namespaces, with the instructions each MCP server sent |
 | `hooks.additional_context` | `hook_output` | Context a hook added |
 
-Codex's sandbox and approval text (`permissions.instructions`) is not recorded. A block Codex names some other way is recorded as `instructions`, and a rollout from a build that names no blocks is read by the tag each block opens with.
+Codex's sandbox and approval text is not recorded when Codex names the block `permissions.instructions`. A block Codex names some other way is recorded as `instructions`, and a rollout from a build that names no blocks is read by the tag each block opens with; there, a block that opens with `<permissions instructions>` is recorded as `instructions`, since developer instructions or hook context can open with that tag too.
 
 Codex rollout files can contain prompts, assistant responses, tool inputs, command output, and code. Sync is therefore explicit: Beacon does not read `~/.codex/sessions` during normal Codex hook execution, and it never reads `~/.codex/auth.json`.
 

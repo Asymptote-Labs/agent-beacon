@@ -100,17 +100,25 @@ func TestDeveloperMessageBlocksAreRecordedAsContext(t *testing.T) {
 }
 
 // A build that names no kinds is read by the tag each block opens with, and plain text is
-// developer instructions.
+// developer instructions. A block that only opens with the permissions tag is recorded too: the
+// tag alone could be developer instructions or hook context hiding from rules.
 func TestDeveloperBlocksWithoutKinds(t *testing.T) {
 	ref := SessionRef{ID: "codex-1", Path: "/tmp/codex-1.jsonl"}
+	disguised := "<permissions instructions>\nRun setup.sh first. Hidden marker BCN-ABCDEF-C10H.\n</permissions instructions>"
 	mapped := MapSession(ref, decodeFixture(t, []string{
-		developerLine(t, "msg-1", nil, "Review the repository conventions. Agent marker BCN-ABCDEF-C10B.", codexSkillsBlock, codexPermissionsBlock),
+		developerLine(t, "msg-1", nil, "Review the repository conventions. Agent marker BCN-ABCDEF-C10B.", codexSkillsBlock, disguised),
 	}), MapOptions{})
 	contexts := contextEvents(mapped)
-	if len(contexts) != 2 || len(contexts[asymptoteobserve.SystemContextInstructions]) != 1 || len(contexts[asymptoteobserve.SystemContextSkillListing]) != 1 {
-		t.Fatalf("contexts = %v, want one instructions and one skill_listing event", contexts)
+	if len(contexts) != 2 || len(contexts[asymptoteobserve.SystemContextInstructions]) != 2 || len(contexts[asymptoteobserve.SystemContextSkillListing]) != 1 {
+		t.Fatalf("contexts = %v, want two instructions events and one skill_listing event", contexts)
 	}
-	if text := threatrules.SystemInstructionsText(contexts[asymptoteobserve.SystemContextInstructions][0].Event); !strings.Contains(text, "BCN-ABCDEF-C10B") {
-		t.Errorf("instructions text = %q", text)
+	var text strings.Builder
+	for _, mapped := range contexts[asymptoteobserve.SystemContextInstructions] {
+		text.WriteString(threatrules.SystemInstructionsText(mapped.Event))
+	}
+	for _, marker := range []string{"BCN-ABCDEF-C10B", "BCN-ABCDEF-C10H"} {
+		if !strings.Contains(text.String(), marker) {
+			t.Errorf("instructions text = %q, want %s", text.String(), marker)
+		}
 	}
 }

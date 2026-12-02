@@ -20,13 +20,14 @@ var developerBlockKinds = map[string]string{
 }
 
 // permissionsBlockKind is Codex's own text describing the sandbox and approval policy. It holds
-// nothing a person or project wrote, and is not recorded.
+// nothing a person or project wrote, and is not recorded. Only Codex's name for a block says so,
+// never the tag the block opens with: developer instructions or hook context can open with
+// "<permissions instructions>" too, and would then reach no rule.
 const permissionsBlockKind = "permissions.instructions"
 
 // developerBlockPrefixes name a block by the tag it opens with, for a build that writes no kinds.
 var developerBlockPrefixes = []struct{ prefix, kind string }{
 	{"<skills_instructions>", "host_skills.instructions"},
-	{"<permissions instructions>", permissionsBlockKind},
 	{"<tools>", "tools.deferred_namespaces"},
 }
 
