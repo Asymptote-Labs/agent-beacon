@@ -13,7 +13,9 @@
 package service
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -170,9 +172,24 @@ type Status struct {
 	Loaded  bool   `json:"loaded"`
 	Running bool   `json:"running"`
 	Message string `json:"message,omitempty"`
+	// Unknown is true when this account lacked the permission to ask, so Loaded and Running are
+	// false only because nothing could be read. Message carries the reason.
+	Unknown bool `json:"unknown,omitempty"`
 	// Kind records which backend produced this status, so `status --json` and doctor output
 	// are interpretable on a mixed fleet.
 	Kind string `json:"kind,omitempty"`
+}
+
+// UnknownIfDenied reports whether err says this account lacks the permission to ask, which leaves
+// status unread rather than negative. It then clears Loaded and Running, sets Unknown, and puts
+// the failure in Message.
+func (s *Status) UnknownIfDenied(err error) bool {
+	if !errors.Is(err, fs.ErrPermission) {
+		return false
+	}
+	s.Loaded, s.Running, s.Unknown = false, false, true
+	s.Message = strings.TrimSpace(err.Error())
+	return true
 }
 
 // backend is the per-platform implementation. Methods take userMode rather than closing over

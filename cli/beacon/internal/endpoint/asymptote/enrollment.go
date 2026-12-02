@@ -46,6 +46,13 @@ func ConnectPendingPath(userMode bool) string {
 	return filepath.Join(Dir(userMode), ConnectPendingFileName)
 }
 
+// readFile and statFile are the seams tests use to make this account unable to read the files in the
+// system install's directory, which they cannot do by permissions when they run as root.
+var (
+	readFile = os.ReadFile
+	statFile = os.Stat
+)
+
 // ConnectIncomplete reports whether a connect got as far as the key exchange and then failed
 // before finishing. On a re-connect the server has already rotated the device key by then, so
 // the forwarder still running with the previous key cannot upload until connect is run again.
@@ -149,7 +156,7 @@ var ErrNotEnrolled = errors.New("this endpoint is not connected to Asymptote man
 
 // LoadEnrollment reads the enrollment record.
 func LoadEnrollment(userMode bool) (*Enrollment, error) {
-	data, err := os.ReadFile(EnrollmentPath(userMode))
+	data, err := readFile(EnrollmentPath(userMode))
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, ErrNotEnrolled
