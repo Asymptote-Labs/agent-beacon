@@ -603,8 +603,11 @@ the steps in both orders still fires once. A single event never satisfies two st
   `pipeline` and `stage` of every pair of entries grows with the square of the line's
   commands. The reference derivation is `threatrules.ParsedCommands`.
 - `e.system_context` is on the wire, not derived: on `session.context` it names what the
-  runtime gave the model. `kind` is `skill_listing` for a skill index, `source` is where
-  Beacon read it (`system_prompt`, `transcript`), and `skills` names each listed skill as
+  runtime gave the model. `kind` is `skill_listing` for a skill index, `instructions` for an
+  instruction or rule file, `hook_output` for text a hook returned, `agent_listing` for the
+  subagents the model may spawn, `workspace_state` for git status, `mcp_instructions` for an
+  MCP server's instructions and `attached_file` for a file the user referenced. `source` is
+  where Beacon read it (`system_prompt`, `transcript`), and `skills` names each listed skill as
   `skill_name` and `skill_name_hash`, so a rule can select an index without matching its
   text: `e.system_context.skills.exists(s, s.skill_name == "deploy")`.
 - An engine MUST reject (at load) any rule whose CEL expression fails to compile or does
