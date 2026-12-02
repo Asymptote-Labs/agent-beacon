@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -596,7 +597,11 @@ func TestShareAlignSwitchesFromTheLogToTheStore(t *testing.T) {
 	stubHandoffSources(t, pathMatchingSource{stubHandoffSource{harness: handoff.HarnessClaude, sessions: []handoff.Session{storeSession}, events: shareFixtureEvents(env.projectDir)}})
 	shareOpts = shareOptions{logPath: env.logPath}
 
-	stored, err := buildSharePayload(shareSubject{session: storeSession})
+	storePlan, err := prepareShare(shareSubject{session: storeSession})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := storePlan.payload()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -607,17 +612,21 @@ func TestShareAlignSwitchesFromTheLogToTheStore(t *testing.T) {
 	}
 	// Found in the log: no store path.
 	logSubject := shareSubject{session: handoff.Session{Harness: handoff.HarnessClaude, ID: shareTestSession, Directory: env.projectDir}, fromLog: true, logEvents: logEvents}
-	logPayload, err := buildSharePayload(logSubject)
+	logPlan, err := prepareShare(logSubject)
 	if err != nil {
 		t.Fatal(err)
 	}
-	state := &asymptoteobserve.ShareTraceStateV1{LastEventID: stored.Events[len(stored.Events)-1].ID}
-	subject, payload, err := alignShareSource(logSubject, logPayload, state)
+	last := stored.Events[len(stored.Events)-1].ID
+	aligned, changed, err := alignShare(logPlan, "claude_code:"+shareTestSession, &asymptoteobserve.ShareTraceStateV1{LastEventID: last})
 	if err != nil {
 		t.Fatalf("align: %v", err)
 	}
-	if subject.fromLog || !hasShareEvent(payload.Events, state.LastEventID) {
-		t.Fatalf("did not switch to the store copy: fromLog=%v", subject.fromLog)
+	payload, err := aligned.payload()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !changed || aligned.subject.fromLog || !slices.ContainsFunc(payload.Events, func(e asymptoteobserve.TraceEventV1) bool { return e.ID == last }) {
+		t.Fatalf("did not switch to the store copy: changed=%v fromLog=%v", changed, aligned.subject.fromLog)
 	}
 }
 
@@ -891,14 +900,61 @@ func TestShareFromAMetadataOnlyEndpointLeavesContentOut(t *testing.T) {
 	}
 }
 
-// From an endpoint whose Metadata-only forwarding writes keyed hashes, a share names every event
-// with the keyed id forwarding sends, the same on every re-share; without the key it refuses rather
-// than share plain values.
-func TestShareFromAKeyedEndpointUsesTheEndpointsKey(t *testing.T) {
+// shareKeyFile writes a metadata hash key file and returns its path.
+func shareKeyFile(t *testing.T, path, key string) string {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(key+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// eventIDs is the ids of the events the fake beacon.sh holds, in its order.
+func (f *fakeShareServer) eventIDs() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ids := make([]string, len(f.events))
+	for i, e := range f.events {
+		ids[i] = e.ID
+	}
+	return ids
+}
+
+// writesSince lists the requests after the first n that change something on beacon.sh.
+func (f *fakeShareServer) writesSince(n int) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var writes []string
+	for _, r := range f.requests[n:] {
+		if !strings.HasPrefix(r, http.MethodGet+" ") {
+			writes = append(writes, r)
+		}
+	}
+	return writes
+}
+
+// dropTail leaves beacon.sh holding only the first two events, as before the session went on.
+func (f *fakeShareServer) dropTail() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.events = f.events[:2]
+}
+
+const (
+	shareTestKey      = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+	shareTestOtherKey = "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
+)
+
+// A trace shared from an endpoint whose Metadata-only forwarding keys ids is named under the
+// forwarding key it had then, so its ids are the ones forwarding sends. Every later upload (re-share,
+// refresh, the --follow and pre-push path) keeps that naming after the endpoint gets a new key:
+// nothing is refused and nothing is uploaded twice. Without the local record, the trace is still
+// continued while the endpoint holds the key its ids are named under, and refused, saying why, when
+// nothing here holds it.
+func TestSharedTraceKeepsItsEventIDsWhenTheEndpointKeyChanges(t *testing.T) {
 	env := newShareEnv(t)
-	prevCloud, prevHash := shareAutoCloud, shareMetadataHash
-	t.Cleanup(func() { shareAutoCloud, shareMetadataHash = prevCloud, prevHash })
-	shareAutoCloud = func() (bool, string) { return true, managedprivacy.MetadataOnly }
+	srv := newFakeShareServer(t)
+	srv.signIn(account.ScopeTracesWrite)
 	plainOut, _, err := runShareCommand(t, "--cwd", env.projectDir, "--print", "--log-path", env.logPath)
 	if err != nil {
 		t.Fatal(err)
@@ -908,37 +964,175 @@ func TestShareFromAKeyedEndpointUsesTheEndpointsKey(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	const key = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
-	keyPath := filepath.Join(t.TempDir(), "metadata-hash-key")
-	if err := os.WriteFile(keyPath, []byte(key+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	prevCloud, prevHash := shareAutoCloud, shareMetadataHash
+	t.Cleanup(func() { shareAutoCloud, shareMetadataHash = prevCloud, prevHash })
+	shareAutoCloud = func() (bool, string) { return true, managedprivacy.MetadataOnly }
+	keyPath := shareKeyFile(t, filepath.Join(t.TempDir(), "metadata-hash-key"), shareTestKey)
 	shareMetadataHash = func() (string, string) { return asymptoteobserve.MetadataHashKeyed, keyPath }
-	digest, err := asymptoteobserve.NewMetadataDigest(asymptoteobserve.MetadataHashKeyed, []byte(key))
+	forwarding, err := asymptoteobserve.NewMetadataDigest(asymptoteobserve.MetadataHashKeyed, []byte(shareTestKey))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for range 2 {
-		stdout, _, err := runShareCommand(t, "--cwd", env.projectDir, "--print", "--log-path", env.logPath)
-		if err != nil {
-			t.Fatal(err)
+	if _, stderr, err := runShareCommand(t, "--cwd", env.projectDir, "--log-path", env.logPath); err != nil {
+		t.Fatalf("share: %v\n%s", err, stderr)
+	}
+	shared := srv.eventIDs()
+	if len(shared) != len(plain.Events) {
+		t.Fatalf("shared %d events, the session has %d", len(shared), len(plain.Events))
+	}
+	for i, id := range shared {
+		if want := forwarding.EventID(plain.Events[i].ID); id != want {
+			t.Errorf("event %d is %s, want %s, the id forwarding sends", i, id, want)
 		}
-		var keyed sharePayload
-		if err := json.Unmarshal([]byte(stdout), &keyed); err != nil || len(keyed.Events) != len(plain.Events) {
-			t.Fatalf("keyed payload: %v, %d events, plain %d", err, len(keyed.Events), len(plain.Events))
-		}
-		for i := range keyed.Events {
-			if want := digest.EventID(plain.Events[i].ID); keyed.Events[i].ID != want {
-				t.Errorf("event %d id %s, want %s", i, keyed.Events[i].ID, want)
-			}
+	}
+	unchanged := func(step string) {
+		t.Helper()
+		if got := srv.eventIDs(); !slices.Equal(got, shared) {
+			t.Fatalf("%s: beacon.sh holds %v, want %v", step, got, shared)
 		}
 	}
 
-	shareMetadataHash = func() (string, string) {
-		return asymptoteobserve.MetadataHashKeyed, filepath.Join(t.TempDir(), "absent")
+	// The endpoint gets a new key (a repair, or a disconnect and reconnect).
+	shareKeyFile(t, keyPath, shareTestOtherKey)
+	srv.dropTail()
+	if _, _, err := runShareCommand(t, "refresh", "claude_code:"+shareTestSession, "--log-path", env.logPath); err != nil {
+		t.Fatalf("refresh after the key changed: %v", err)
 	}
-	if _, _, err := runShareCommand(t, "--cwd", env.projectDir, "--print", "--log-path", env.logPath); err == nil || !strings.Contains(err.Error(), "key cannot be read") {
-		t.Fatalf("share without the key: %v", err)
+	unchanged("refresh")
+	if _, _, err := runShareCommand(t, "--cwd", env.projectDir, "--log-path", env.logPath); err != nil {
+		t.Fatalf("re-share after the key changed: %v", err)
+	}
+	unchanged("re-share")
+	srv.dropTail()
+	subject, err := resolveShareSubject(handoff.HarnessClaude, shareTestSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := newShareClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := shareUpload(context.Background(), client, subject, shareUploadOptions{}); err != nil {
+		t.Fatalf("upload after the key changed: %v", err)
+	}
+	unchanged("upload")
+
+	// Without the record (another machine, a new home), the trace's key is nowhere here.
+	if err := os.Remove(filepath.Join(env.home, ".beacon", "endpoint", shareKeysFileName)); err != nil {
+		t.Fatal(err)
+	}
+	srv.dropTail()
+	before := len(srv.requests)
+	_, _, err = runShareCommand(t, "refresh", "claude_code:"+shareTestSession, "--log-path", env.logPath)
+	if err == nil || !strings.Contains(err.Error(), "names its events under a key Beacon does not hold here") {
+		t.Fatalf("refresh without the trace's key: %v", err)
+	}
+	if writes := srv.writesSince(before); len(writes) != 0 {
+		t.Fatalf("a refused refresh wrote %v", writes)
+	}
+
+	// The endpoint's own key names the trace (as it names a trace Beacon Cloud built from the
+	// forwarded events): it is continued under that key, and keeps it once the endpoint's changes.
+	shareKeyFile(t, keyPath, shareTestKey)
+	if _, _, err := runShareCommand(t, "refresh", "claude_code:"+shareTestSession, "--log-path", env.logPath); err != nil {
+		t.Fatalf("refresh under the endpoint's key: %v", err)
+	}
+	unchanged("refresh under the endpoint's key")
+	shareKeyFile(t, keyPath, shareTestOtherKey)
+	srv.dropTail()
+	if _, _, err := runShareCommand(t, "refresh", "claude_code:"+shareTestSession, "--log-path", env.logPath); err != nil {
+		t.Fatalf("refresh after the key changed again: %v", err)
+	}
+	unchanged("refresh after the key changed again")
+}
+
+// Someone who cannot read the endpoint's key (a restricted system log) still shares from a keyed
+// or omit endpoint: the trace is named under a key of its own, so no event carries a plain id, and
+// every later upload keeps that naming, also once that person can read the endpoint's key.
+func TestShareWithoutTheEndpointKeyNamesEventsUnderTheTracesOwnKey(t *testing.T) {
+	env := newShareEnv(t)
+	srv := newFakeShareServer(t)
+	srv.signIn(account.ScopeTracesWrite)
+	plainOut, _, err := runShareCommand(t, "--cwd", env.projectDir, "--print", "--log-path", env.logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plain sharePayload
+	if err := json.Unmarshal([]byte(plainOut), &plain); err != nil {
+		t.Fatal(err)
+	}
+
+	prevCloud, prevHash := shareAutoCloud, shareMetadataHash
+	t.Cleanup(func() { shareAutoCloud, shareMetadataHash = prevCloud, prevHash })
+	shareAutoCloud = func() (bool, string) { return true, managedprivacy.MetadataOnly }
+	unreadable := filepath.Join(t.TempDir(), "metadata-hash-key")
+	shareMetadataHash = func() (string, string) { return asymptoteobserve.MetadataHashOmit, unreadable }
+	if _, stderr, err := runShareCommand(t, "--cwd", env.projectDir, "--log-path", env.logPath); err != nil {
+		t.Fatalf("share without the endpoint's key: %v\n%s", err, stderr)
+	}
+	shared := srv.eventIDs()
+	if len(shared) != len(plain.Events) {
+		t.Fatalf("shared %d events, the session has %d", len(shared), len(plain.Events))
+	}
+	for i, id := range shared {
+		if id == plain.Events[i].ID || !shareKeyedIDShape(id) {
+			t.Errorf("event %d is named %s, not by a keyed id", i, id)
+		}
+	}
+
+	if _, _, err := runShareCommand(t, "--cwd", env.projectDir, "--log-path", env.logPath); err != nil {
+		t.Fatalf("re-share: %v", err)
+	}
+	if got := srv.eventIDs(); !slices.Equal(got, shared) {
+		t.Fatalf("re-share: beacon.sh holds %v, want %v", got, shared)
+	}
+
+	keyPath := shareKeyFile(t, unreadable, shareTestKey)
+	shareMetadataHash = func() (string, string) { return asymptoteobserve.MetadataHashKeyed, keyPath }
+	srv.dropTail()
+	if _, _, err := runShareCommand(t, "refresh", "claude_code:"+shareTestSession, "--log-path", env.logPath); err != nil {
+		t.Fatalf("refresh once the endpoint's key is readable: %v", err)
+	}
+	if got := srv.eventIDs(); !slices.Equal(got, shared) {
+		t.Fatalf("refresh: beacon.sh holds %v, want %v", got, shared)
+	}
+}
+
+// A trace named by plain ids is not added to once the endpoint's Metadata-only forwarding keys
+// ids, since every event added would carry a plain id; the refusal says so and nothing is written.
+// Forwarding that keeps plain ids continues it.
+func TestSharePlainTraceIsNotContinuedOnceForwardingKeysIDs(t *testing.T) {
+	env := newShareEnv(t)
+	srv := newFakeShareServer(t)
+	srv.signIn(account.ScopeTracesWrite)
+	if _, stderr, err := runShareCommand(t, "--cwd", env.projectDir, "--log-path", env.logPath); err != nil {
+		t.Fatalf("share: %v\n%s", err, stderr)
+	}
+	shared := srv.eventIDs()
+
+	prevCloud, prevHash := shareAutoCloud, shareMetadataHash
+	t.Cleanup(func() { shareAutoCloud, shareMetadataHash = prevCloud, prevHash })
+	shareAutoCloud = func() (bool, string) { return true, managedprivacy.MetadataOnly }
+	keyPath := shareKeyFile(t, filepath.Join(t.TempDir(), "metadata-hash-key"), shareTestKey)
+	shareMetadataHash = func() (string, string) { return asymptoteobserve.MetadataHashKeyed, keyPath }
+	before := len(srv.requests)
+	for _, args := range [][]string{{"refresh", "claude_code:" + shareTestSession}, {"--cwd", env.projectDir}} {
+		_, _, err := runShareCommand(t, append(args, "--log-path", env.logPath)...)
+		if err == nil || !strings.Contains(err.Error(), "names its events by their plain ids") {
+			t.Fatalf("%v once forwarding keys ids: %v", args, err)
+		}
+	}
+	if writes := srv.writesSince(before); len(writes) != 0 {
+		t.Fatalf("a refused upload wrote %v", writes)
+	}
+
+	shareMetadataHash = func() (string, string) { return asymptoteobserve.MetadataHashPlain, "" }
+	srv.dropTail()
+	if _, _, err := runShareCommand(t, "refresh", "claude_code:"+shareTestSession, "--log-path", env.logPath); err != nil {
+		t.Fatalf("refresh with plain hashes: %v", err)
+	}
+	if got := srv.eventIDs(); !slices.Equal(got, shared) {
+		t.Fatalf("refresh: beacon.sh holds %v, want %v", got, shared)
 	}
 }
 

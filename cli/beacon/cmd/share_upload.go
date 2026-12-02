@@ -34,12 +34,18 @@ func (e *shareRecordError) Unwrap() error { return e.err }
 
 // shareUpload creates or updates subject's shared trace, sending only what beacon.sh lacks. It is
 // the path every non-interactive upload takes (the pre-push hook, --follow), so it applies the same
-// rules as `beacon share refresh`: an existing trace is checked against this copy of the session
-// (alignShareSource) and only the events after the last one beacon.sh holds are sent
-// (ShareEventsAfter), which re-sends that last event and any tool call still open.
+// rules as `beacon share refresh`: an existing trace is continued from the copy of the session and
+// under the key its last event is named by (alignShare), and only the events after the last one
+// beacon.sh holds are sent (ShareEventsAfter), which re-sends that last event and any tool call
+// still open.
 func shareUpload(ctx context.Context, client *account.ShareClient, subject shareSubject, opts shareUploadOptions) (shareResult, shareSubject, error) {
 	readAt := shareNow()
-	payload, err := buildSharePayload(subject)
+	plan, err := prepareShare(subject)
+	if err != nil {
+		return shareResult{}, subject, err
+	}
+	subject = plan.subject
+	payload, err := plan.payload()
 	if err != nil {
 		return shareResult{}, subject, err
 	}
@@ -49,8 +55,15 @@ func shareUpload(ctx context.Context, client *account.ShareClient, subject share
 	}
 	pending := payload.Events
 	if found {
-		if subject, payload, err = alignShareSource(subject, payload, state); err != nil {
+		plan, changed, err := alignShare(plan, payload.ExternalID, state)
+		if err != nil {
 			return shareResult{}, subject, err
+		}
+		if changed {
+			subject = plan.subject
+			if payload, err = plan.payload(); err != nil {
+				return shareResult{}, subject, err
+			}
 		}
 		if opts.ExplicitVisibility && opts.Visibility != "" {
 			payload.Trace.Visibility = opts.Visibility

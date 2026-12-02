@@ -129,24 +129,51 @@ func unreadableMetadataHash(configPath, keyPath string) string {
 	return asymptoteobserve.MetadataHashOmit
 }
 
-// shareMetadata is the digest a share from this endpoint writes with: nil when it forwards in
-// Standard mode, which shares content; otherwise the endpoint's metadata hash mode with its key, so
-// a shared trace carries the values and event ids Beacon Cloud forwarding sends, and a re-share
-// names every event as the last one did. A keyed mode whose key this account cannot read is an
-// error, never a share with plain values.
-func shareMetadata() (*asymptoteobserve.MetadataDigest, error) {
+// shareForwarding is what this endpoint's Beacon Cloud forwarding does with content, which a share
+// follows so that publishing a session never sends more than forwarding does: Standard shares the
+// content; Metadata-only leaves it out and writes digests and sizes as its metadata hash mode says.
+type shareForwarding struct {
+	metadataOnly bool
+	// hash is the metadata hash mode, plain outside Metadata-only.
+	hash string
+	// key is the forwarding key when hash keys values and this account can read it; keyErr says
+	// why it could not be read.
+	key    []byte
+	keyErr error
+}
+
+func currentShareForwarding() shareForwarding {
 	if _, privacyMode := shareAutoCloud(); privacyMode != managedprivacy.MetadataOnly {
-		return nil, nil
+		return shareForwarding{hash: asymptoteobserve.MetadataHashPlain}
 	}
 	mode, keyPath := shareMetadataHash()
-	if mode == asymptoteobserve.MetadataHashPlain {
-		return asymptoteobserve.NewMetadataDigest(mode, nil)
+	f := shareForwarding{metadataOnly: true, hash: mode}
+	if mode != asymptoteobserve.MetadataHashPlain {
+		f.key, f.keyErr = asymptote.ReadMetadataHashKey(keyPath)
 	}
-	key, err := asymptote.ReadMetadataHashKey(keyPath)
-	if err != nil {
-		return nil, fmt.Errorf("this endpoint forwards Metadata-only with %s hashes, which a share writes the same way, but its key cannot be read (%w); share from an account that can read the runtime log", mode, err)
+	return f
+}
+
+// keysIDs reports whether forwarding keys event ids (Metadata-only keyed or omit): a plain event id
+// is derived from the whole event, text included, so it confirms a guessed prompt or output as a
+// plain digest does, and a share then never publishes one.
+func (f shareForwarding) keysIDs() bool {
+	return f.metadataOnly && f.hash != asymptoteobserve.MetadataHashPlain
+}
+
+// forwardingMetadata is the digest this endpoint's Metadata-only forwarding writes with: nil in
+// Standard mode, and an error for a keyed or omit mode whose key this account cannot read.
+func forwardingMetadata() (*asymptoteobserve.MetadataDigest, error) {
+	f := currentShareForwarding()
+	switch {
+	case !f.metadataOnly:
+		return nil, nil
+	case f.hash == asymptoteobserve.MetadataHashPlain:
+		return asymptoteobserve.NewMetadataDigest(f.hash, nil)
+	case f.keyErr != nil:
+		return nil, fmt.Errorf("this endpoint forwards Metadata-only with %s hashes, but its key cannot be read: %w", f.hash, f.keyErr)
 	}
-	return asymptoteobserve.NewMetadataDigest(mode, key)
+	return asymptoteobserve.NewMetadataDigest(f.hash, f.key)
 }
 
 type shareAutoOptions struct {

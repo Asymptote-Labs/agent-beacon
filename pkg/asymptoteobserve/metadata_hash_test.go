@@ -136,8 +136,9 @@ func TestStripToMetadataKeysDigestsSizesAndID(t *testing.T) {
 	}
 }
 
-// A keyed share names each event as the endpoint's keyed forwarding names it (the full share's id,
-// keyed), the same way on every re-share, and carries keyed digests and bucketed sizes.
+// A keyed share names each event under its key (the full share's id, keyed), as the endpoint's
+// keyed forwarding names it under the same key, the same way on every re-share, and carries keyed
+// digests and bucketed sizes.
 func TestShareBundleKeyedIsStableAndMatchesForwarding(t *testing.T) {
 	events := shareFieldEvents()
 	events[0].Content = &ContentInfo{Retention: ContentRetentionFull, Included: true, Hash: testContentHash, Bytes: 29}
@@ -145,6 +146,7 @@ func TestShareBundleKeyedIsStableAndMatchesForwarding(t *testing.T) {
 	full := BuildShareBundle(events, shareTestOpts)
 	opts := shareTestOpts
 	opts.Metadata = testMetadataDigest(t, MetadataHashKeyed)
+	opts.EventIDs = opts.Metadata
 	first := BuildShareBundle(events, opts)
 	again := BuildShareBundle(events, opts)
 	if len(first.Events) != len(full.Events) || len(first.Events) == 0 {
