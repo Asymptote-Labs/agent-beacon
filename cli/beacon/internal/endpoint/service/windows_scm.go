@@ -443,7 +443,9 @@ func queryService(name string) Status {
 	err := withManager(func(m *mgr.Mgr) error {
 		s, err := m.OpenService(name)
 		if err != nil {
-			status.Message = "service not installed"
+			if !status.UnknownIfDenied(fmt.Errorf("open the %s service: %w", name, err)) {
+				status.Message = "service not installed"
+			}
 			return nil
 		}
 		defer s.Close()
@@ -453,10 +455,14 @@ func queryService(name string) Status {
 		cfg, cerr := s.Config()
 		if cerr == nil {
 			status.Loaded = cfg.StartType == mgr.StartAutomatic || cfg.StartType == mgr.StartManual
+		} else if status.UnknownIfDenied(fmt.Errorf("read the %s service configuration: %w", name, cerr)) {
+			return nil
 		}
 		st, qerr := s.Query()
 		if qerr != nil {
-			status.Message = "could not query the service: " + qerr.Error()
+			if !status.UnknownIfDenied(fmt.Errorf("query the %s service: %w", name, qerr)) {
+				status.Message = "could not query the service: " + qerr.Error()
+			}
 			return nil
 		}
 		status.Running = st.State == svc.Running
@@ -468,7 +474,7 @@ func queryService(name string) Status {
 		}
 		return nil
 	})
-	if err != nil {
+	if err != nil && !status.UnknownIfDenied(err) {
 		status.Message = firstLineOf(err.Error())
 	}
 	return status
