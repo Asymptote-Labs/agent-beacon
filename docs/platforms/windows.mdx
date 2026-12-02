@@ -66,20 +66,6 @@ Each step has a time limit: 10 minutes for the install, 5 for configuring the si
 & "$env:ProgramFiles\Beacon\bin\beacon.exe" endpoint status --system
 ```
 
-The MSI does not add Beacon to `PATH`, so `beacon` on its own is not recognized in a new terminal. `%ProgramFiles%\Beacon\bin` also holds `vector.exe` and `beacon-otelcol.exe`, and a machine `PATH` entry would put them ahead of any `vector` or `beacon` you installed yourself. Call `C:\Program Files\Beacon\bin\beacon.exe` by its full path, or opt in for your own account:
-
-```powershell title="A function for this session; put the same line in your $PROFILE to keep it"
-function beacon { & "$env:ProgramFiles\Beacon\bin\beacon.exe" @args }
-```
-
-```powershell title="Or add the folder to your user PATH"
-$bin = Join-Path $env:ProgramFiles 'Beacon\bin'
-$user = [Environment]::GetEnvironmentVariable('Path', 'User')
-[Environment]::SetEnvironmentVariable('Path', "$user;$bin", 'User')
-```
-
-The user `PATH` entry applies to new terminals only. It is appended after your existing entries, and Windows searches the machine `PATH` before the user one, so a `vector` or `beacon` you already have keeps priority; otherwise `vector` resolves to the packaged Vector.
-
 ```
 Beacon Endpoint Agent 1.0.6
 Config: C:\ProgramData\Beacon\Endpoint\config.json
@@ -93,7 +79,7 @@ Last event: present
 `running=true` alone does not tell you which backend you got. Beacon falls back to a supervised background collector when it cannot register a service, and the fallback also reports `running=true`. The JSON output names the backend:
 
 ```powershell title="Confirm you have a real service, not the fallback"
-beacon endpoint status --system --json | Select-String '"kind"'
+& "$env:ProgramFiles\Beacon\bin\beacon.exe" endpoint status --system --json | Select-String '"kind"'
 ```
 
 ```
@@ -124,6 +110,16 @@ beacon endpoint test-event --system
 <Note>
   Pass `--system` here. Without it the command targets the user-mode log under your profile, which is not the log a system install writes to, so it would report success against the wrong file.
 </Note>
+
+### Running `beacon` without the full path
+
+The MSI does not add Beacon to `PATH`, so `beacon` on its own is not recognized in a new terminal. `%ProgramFiles%\Beacon\bin` also holds `vector.exe` and `beacon-otelcol.exe`, and a machine `PATH` entry would put them ahead of any `vector` or `beacon` you installed yourself. Call `C:\Program Files\Beacon\bin\beacon.exe` by its full path, or opt in for your own account with a function:
+
+```powershell title="A function for this session; put the same line in your $PROFILE to keep it"
+function beacon { & "$env:ProgramFiles\Beacon\bin\beacon.exe" @args }
+```
+
+To put the folder on your `PATH` instead, add `C:\Program Files\Beacon\bin` to your user `Path` in **Settings → System → About → Advanced system settings → Environment Variables**, and add it after the existing entries. It applies to new terminals only. Windows searches the machine `PATH` before the user one, so a `vector` or `beacon` you already have keeps priority; otherwise `vector` resolves to the packaged Vector.
 
 ## Using it
 
