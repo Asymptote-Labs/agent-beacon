@@ -35,6 +35,9 @@ const (
 	StatusOK   = "ok"
 	StatusWarn = "warn"
 	StatusFail = "fail"
+	// StatusUnknown means this account lacked the permission to look, so the check says nothing
+	// about the thing itself.
+	StatusUnknown = "unknown"
 
 	SeverityInfo   = "info"
 	SeverityLow    = "low"
@@ -271,7 +274,14 @@ func HasFailures(checks []Check) bool {
 
 func checkFile(name, path string, required bool) Check {
 	info, err := os.Stat(path)
+	return fileCheck(name, path, required, info, err)
+}
+
+func fileCheck(name, path string, required bool, info os.FileInfo, err error) Check {
 	if err != nil {
+		if errors.Is(err, fs.ErrPermission) {
+			return permissionUnknown(name, path, err)
+		}
 		if os.IsNotExist(err) && !required {
 			return Check{Name: name, Target: path, Status: StatusWarn, Severity: SeverityLow, Message: fmt.Sprintf("%s does not exist yet", path), Evidence: "missing_optional_file"}
 		}
@@ -283,9 +293,22 @@ func checkFile(name, path string, required bool) Check {
 	return Check{Name: name, Target: path, Status: StatusOK, Severity: SeverityInfo, Message: path, Evidence: "file_exists"}
 }
 
+// permissionUnknown is the check for a path this account may not look at.
+func permissionUnknown(name, path string, err error) Check {
+	return Check{Name: name, Target: path, Status: StatusUnknown, Severity: SeverityLow,
+		Message: err.Error() + " (this account cannot read it, so its state is unknown)", Evidence: "permission_denied"}
+}
+
 func checkLogPermissions(path string, userMode bool) Check {
 	info, err := os.Stat(path)
+	return logPermissionsCheck(path, userMode, info, err)
+}
+
+func logPermissionsCheck(path string, userMode bool, info os.FileInfo, err error) Check {
 	if err != nil {
+		if errors.Is(err, fs.ErrPermission) {
+			return permissionUnknown("runtime_log_permissions", path, err)
+		}
 		return Check{Name: "runtime_log_permissions", Target: path, Status: StatusWarn, Severity: SeverityLow, Message: "runtime log not created yet", Evidence: "runtime_log_missing"}
 	}
 	if runtime.GOOS == "windows" {

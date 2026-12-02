@@ -217,6 +217,7 @@ func printDoctorResult(result doctorResult) error {
 	fmt.Printf("Beacon endpoint doctor: %s\n", result.Status)
 	printDoctorChecks(result.Checks, diagnostics.StatusFail)
 	printDoctorChecks(result.Checks, diagnostics.StatusWarn)
+	printDoctorChecks(result.Checks, diagnostics.StatusUnknown)
 	if len(result.Fixes) > 0 {
 		fmt.Println("Applied fixes:")
 		for _, fix := range result.Fixes {
@@ -1288,7 +1289,7 @@ func aggregateCheckStatus(checks []diagnostics.Check) string {
 		if check.Status == diagnostics.StatusFail {
 			return diagnostics.StatusFail
 		}
-		if check.Status == diagnostics.StatusWarn {
+		if check.Status == diagnostics.StatusWarn || check.Status == diagnostics.StatusUnknown {
 			out = diagnostics.StatusWarn
 		}
 	}
@@ -1309,6 +1310,9 @@ func collectorCheck(status lifecycle.Status) diagnostics.Check {
 }
 
 func serviceCheck(status lifecycle.Status) diagnostics.Check {
+	if status.Service.Unknown {
+		return diagnostics.Check{Name: "service", Status: diagnostics.StatusUnknown, Severity: diagnostics.SeverityLow, Message: status.Service.Message, Evidence: "service_state_unknown"}
+	}
 	if status.Service.Running {
 		return diagnostics.Check{Name: "service", Status: diagnostics.StatusOK, Severity: diagnostics.SeverityInfo, Message: status.Service.Message, Evidence: "service_running"}
 	}
@@ -1572,7 +1576,7 @@ func checkCounts(checks []diagnostics.Check) (int, int) {
 		switch check.Status {
 		case diagnostics.StatusFail:
 			failures++
-		case diagnostics.StatusWarn:
+		case diagnostics.StatusWarn, diagnostics.StatusUnknown:
 			warnings++
 		}
 	}
@@ -1640,7 +1644,8 @@ func planDoctorFixes(result doctorResult, status lifecycle.Status) doctorFixPlan
 		}
 	}
 	for _, check := range result.Checks {
-		if check.Status == diagnostics.StatusOK {
+		// An unreadable path is not a damaged one, and a repair here would only fail the same way.
+		if check.Status == diagnostics.StatusOK || check.Status == diagnostics.StatusUnknown {
 			continue
 		}
 		switch check.Name {

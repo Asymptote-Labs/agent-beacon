@@ -34,6 +34,8 @@ Doctor verifies:
 
 The runtime log itself can be missing before the first event is written. In that case, doctor reports a warning instead of a hard failure.
 
+A path or service this account is not permitted to read is reported as `unknown` (evidence `permission_denied` or `service_state_unknown`), not as missing or failed. Doctor counts it as a warning, plans no repair for it, and the right next step is to run doctor again from an elevated shell.
+
 ### `runtime_log_access`
 
 System mode only. Reports whether the system log is shared or [restricted](/cli/endpoint-install#restricted-log-access), and in the restricted mode whether everything it depends on is in place.
