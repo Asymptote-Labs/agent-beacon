@@ -33,3 +33,37 @@ func TestSystemMetadataHashKeyHasTheLogsReaders(t *testing.T) {
 		}
 	}
 }
+
+// Settling the key follows the log's access both ways and keeps the key itself; with no key there
+// is nothing to settle and none is made.
+func TestSettlingTheSystemMetadataHashKeyFollowsTheLogWithoutMakingOne(t *testing.T) {
+	gid := os.Getgid()
+	prev := logReadersGID
+	logReadersGID = func() (int, error) { return gid, nil }
+	t.Cleanup(func() { logReadersGID = prev })
+	path := filepath.Join(t.TempDir(), MetadataHashKeyFileName)
+	if created, err := settleMetadataHashKey(path, false, false, false); err != nil || created {
+		t.Fatalf("settle without a key = %t, %v", created, err)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("settling made a key: %v", err)
+	}
+	if err := writeSystemMetadataHashKey(path, []byte(testHashKey+"\n"), false); err != nil {
+		t.Fatal(err)
+	}
+	for _, restricted := range []bool{true, false, true} {
+		if _, err := settleMetadataHashKey(path, false, restricted, false); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := map[bool]os.FileMode{false: 0o644, true: 0o640}[restricted]; info.Mode().Perm() != want {
+			t.Fatalf("restricted=%t: mode %o, want %o", restricted, info.Mode().Perm(), want)
+		}
+		if key, err := ReadMetadataHashKey(path); err != nil || string(key) != testHashKey {
+			t.Fatalf("restricted=%t: the key changed: %q, %v", restricted, key, err)
+		}
+	}
+}

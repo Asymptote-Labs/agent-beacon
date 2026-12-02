@@ -7,6 +7,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/asymptote"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/loggroup"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
@@ -22,7 +23,20 @@ var (
 	removeStaleIngestSocket = localingest.RemoveStale
 	restrictSystemLog       = writer.RestrictSystemLog
 	shareSystemLog          = writer.ShareSystemLog
+	settleMetadataHashKey   = asymptote.SettleMetadataHashKeyAccess
 )
+
+// restrictLog and shareLog switch the system log's access mode. They are the only way install
+// changes it, because the metadata hash key Beacon Cloud forwarding keys with is readable by exactly
+// the log's readers: each settles the key's access on what the log's is afterwards, also when the
+// switch failed part way and a rollback will switch it back.
+func restrictLog(logPath string, gid int) error {
+	return errors.Join(restrictSystemLog(logPath, gid), settleMetadataHashKey(false, logPath))
+}
+
+func shareLog(logPath string) error {
+	return errors.Join(shareSystemLog(logPath), settleMetadataHashKey(false, logPath))
+}
 
 // validateLogAccess refuses a log access mode the endpoint cannot have, before install writes
 // anything.
@@ -64,13 +78,13 @@ func prepareSystemLog(cfg endpointconfig.Config) (groupCreated bool, err error) 
 		// A collector that was killed while restricted leaves its socket behind. Hooks fall back
 		// to appending directly either way, but each would try the dead socket first.
 		_ = removeStaleIngestSocket(localingest.DefaultSocketPath)
-		return false, shareSystemLog(cfg.LogPath)
+		return false, shareLog(cfg.LogPath)
 	}
 	gid, created, err := ensureLogReadersGroup(loggroup.Name)
 	if err != nil {
 		return false, fmt.Errorf("the %s group: %w", loggroup.Name, err)
 	}
-	if err := restrictSystemLog(cfg.LogPath, gid); err != nil {
+	if err := restrictLog(cfg.LogPath, gid); err != nil {
 		return created, err
 	}
 	return created, nil
@@ -100,11 +114,11 @@ func logAccessRestorer(cfg endpointconfig.Config) func() {
 		}
 		if wasRestricted {
 			if gid, _, err := ensureLogReadersGroup(loggroup.Name); err == nil {
-				_ = restrictSystemLog(cfg.LogPath, gid)
+				_ = restrictLog(cfg.LogPath, gid)
 			}
 			return
 		}
-		_ = shareSystemLog(cfg.LogPath)
+		_ = shareLog(cfg.LogPath)
 	}
 }
 

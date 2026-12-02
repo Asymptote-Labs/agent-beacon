@@ -58,15 +58,34 @@ func ReadMetadataHashKey(path string) ([]byte, error) {
 }
 
 // EnsureMetadataHashKey makes sure the endpoint has its key, minting one when there is none, and
-// gives the file the access the runtime log at logPath has (see MetadataHashKeyFileName). Install
-// and repair, which may have switched the log between shared and restricted access, settle it
-// again through the forwarder's reconcile. A file that holds no key is an error, never replaced:
-// the key names every event this endpoint has forwarded.
+// gives the file the access the runtime log at logPath has (see MetadataHashKeyFileName). A file
+// that holds no key is an error, never replaced: the key names every event this endpoint has
+// forwarded.
 func EnsureMetadataHashKey(userMode bool, logPath string) (created bool, err error) {
-	path := MetadataHashKeyPath(userMode)
+	return settleMetadataHashKey(MetadataHashKeyPath(userMode), userMode, logAccessRestricted(userMode, logPath), true)
+}
+
+// SettleMetadataHashKeyAccess gives the endpoint's key, when it has one, the access the runtime log
+// at logPath has now, and makes none. Whatever changes the log's access calls it right after, so the
+// key is never readable by an account the log has stopped letting in.
+func SettleMetadataHashKeyAccess(userMode bool, logPath string) error {
+	_, err := settleMetadataHashKey(MetadataHashKeyPath(userMode), userMode, logAccessRestricted(userMode, logPath), false)
+	return err
+}
+
+func logAccessRestricted(userMode bool, logPath string) bool {
+	return !userMode && asymptoteobserve.RuntimeLogAccessRestricted(logPath)
+}
+
+// settleMetadataHashKey rewrites the key at path with the access userMode and restricted call for,
+// minting it first when it is missing and mint is set; a missing key without mint is left missing.
+func settleMetadataHashKey(path string, userMode, restricted, mint bool) (created bool, err error) {
 	key, err := ReadMetadataHashKey(path)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
+		if !mint {
+			return false, nil
+		}
 		minted, mintErr := asymptoteobserve.NewMetadataHashKey()
 		if mintErr != nil {
 			return false, fmt.Errorf("make the metadata hash key: %w", mintErr)
@@ -82,7 +101,7 @@ func EnsureMetadataHashKey(userMode bool, logPath string) (created bool, err err
 	if userMode {
 		err = sysacl.WriteUserSecretFile(path, data)
 	} else {
-		err = writeSystemMetadataHashKey(path, data, asymptoteobserve.RuntimeLogAccessRestricted(logPath))
+		err = writeSystemMetadataHashKey(path, data, restricted)
 	}
 	if err != nil {
 		return false, fmt.Errorf("write the metadata hash key %s: %w", path, err)

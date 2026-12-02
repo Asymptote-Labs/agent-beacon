@@ -130,7 +130,10 @@ The key is 32 random bytes made on this machine by the first keyed or omit conne
 sent anywhere. It is stored as hex in `metadata-hash-key` in the endpoint's directory
 (`~/.beacon/endpoint` in user mode), readable by exactly the accounts that can read the runtime
 log (everyone for a shared system log, root and `beacon-log` for a restricted one, the account
-itself in user mode); a system endpoint's key is writable only by root. Vector reads it through its secret backend.
+itself in user mode); a system endpoint's key is writable only by root. Whenever install or
+repair switches the system log between shared and restricted access, including with `--no-start`
+and when a failed install puts the log back, it gives the key the log's new access in the same
+step. Vector reads the key through its secret backend.
 It is kept across re-connects, repairs and upgrades, so ids stay stable, and removed by
 `disconnect` without `--keep-credentials` and by uninstall, with the install id it belongs to.
 `beacon share` from a Metadata-only endpoint and the diagnostics bundle use the same key, so a
