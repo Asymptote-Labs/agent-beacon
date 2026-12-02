@@ -44,7 +44,7 @@ import (
 //
 // It is bounded twice. The window keeps it to recent sessions, and the byte budget keeps it to a
 // fraction of the runtime log's rotation window (DefaultRotateBytes times the live file and
-// DefaultRotateArchives archives, 60 MiB), so a machine with years of history cannot rotate out
+// DefaultRotateArchives archives, about 510 MiB), so a machine with years of history cannot rotate out
 // the live telemetry the log already holds. No one runtime may take more than its share, so a
 // heavy Claude Code history still leaves room for Codex. Whatever does not fit is not lost: the
 // cursors move only past what was written, and a manual sync reads the rest.

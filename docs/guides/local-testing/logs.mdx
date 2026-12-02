@@ -63,15 +63,14 @@ Keep user-mode and system-mode checks separate. A dashboard opened against a use
 
 ## 3. Understand log rotation
 
-Beacon keeps the active `runtime.jsonl` path stable and rotates it when the next write would exceed 10 MiB. By default, it keeps five numbered local archives next to the active file:
+Beacon keeps the active `runtime.jsonl` path stable and rotates it when the next write would exceed 10 MiB. By default, it keeps 50 numbered local archives next to the active file, about 510 MiB in all, which is also how much an endpoint connected to Beacon Cloud can hold while it cannot upload:
 
 ```text
 runtime.jsonl
 runtime.jsonl.1
 runtime.jsonl.2
-runtime.jsonl.3
-runtime.jsonl.4
-runtime.jsonl.5
+...
+runtime.jsonl.50
 ```
 
 Session-file sync commands write through the same rotation. `beacon endpoint claude sync` stops before a rotation would discard its own output and leaves the rest pending; see [large backfills](/runtimes/claude-code#large-backfills-and-log-rotation).

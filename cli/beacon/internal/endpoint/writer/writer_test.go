@@ -18,10 +18,13 @@ import (
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
 )
 
-func TestAppendEventPrunesNumberedArchives(t *testing.T) {
+// A rotation drops the oldest archive past the log's count, never one inside it, even for a writer
+// that asks for fewer: every writer rotates the same log.
+func TestAppendEventPrunesOnlyArchivesPastTheLogsCount(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "runtime.jsonl")
-	for i := 0; i <= 3; i++ {
+	n := DefaultRotateArchives
+	for i := 0; i <= n; i++ {
 		target := path
 		if i > 0 {
 			target = path + "." + strconv.Itoa(i)
@@ -39,14 +42,13 @@ func TestAppendEventPrunesNumberedArchives(t *testing.T) {
 	if _, err := AppendEvent(event, Options{Path: path, RotateSize: 1, RotateArchives: 2}); err != nil {
 		t.Fatalf("AppendEvent returned error: %v", err)
 	}
-	if _, err := os.Stat(path + ".3"); !os.IsNotExist(err) {
-		t.Fatalf("expected .3 archive to be pruned, err=%v", err)
+	if _, err := os.Stat(path + "." + strconv.Itoa(n+1)); !os.IsNotExist(err) {
+		t.Fatalf("expected the archive past the count to be pruned, err=%v", err)
 	}
-	if data, err := os.ReadFile(path + ".1"); err != nil || string(data) != "log-0" {
-		t.Fatalf(".1 = %q err=%v, want prior active log", string(data), err)
-	}
-	if data, err := os.ReadFile(path + ".2"); err != nil || string(data) != "log-1" {
-		t.Fatalf(".2 = %q err=%v, want prior .1 archive", string(data), err)
+	for i := 1; i <= n; i++ {
+		if data, err := os.ReadFile(path + "." + strconv.Itoa(i)); err != nil || string(data) != "log-"+strconv.Itoa(i-1) {
+			t.Fatalf(".%d = %q err=%v, want what was log-%d", i, data, err, i-1)
+		}
 	}
 }
 

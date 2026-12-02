@@ -27,7 +27,7 @@ Beacon uses the same JSONL source for:
 - Validation events written by forwarding commands.
 - Customer-managed shippers that tail the active `runtime.jsonl` path.
 
-Beacon rotates the active log at 10 MiB and keeps five numbered archives such as `runtime.jsonl.1`. The active `runtime.jsonl` path remains the stable handoff point for the local dashboard and external shippers.
+Beacon rotates the active log at 10 MiB and keeps 50 numbered archives such as `runtime.jsonl.1`, about 510 MiB in all. The active `runtime.jsonl` path remains the stable handoff point for the local dashboard and external shippers.
 
 ### Reading the log on Windows
 

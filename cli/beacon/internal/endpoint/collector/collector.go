@@ -15,6 +15,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/brewpath"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sysacl"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
 )
 
@@ -283,7 +284,7 @@ func renderConfig(cfg endpointconfig.Config, caps capabilities) string {
 	forwardPipelines = strings.ReplaceAll(forwardPipelines, "receivers: [otlp]", "receivers: "+receivers)
 	ingestYAML, extensions := "", "[health_check, loopback_host]"
 	if cfg.RestrictedLogAccess() {
-		ingestYAML = fmt.Sprintf("  %s:\n    log_path: %q\n    rotate_bytes: 10485760\n    rotate_archives: 5\n", IngestExtension, cfg.LogPath)
+		ingestYAML = fmt.Sprintf("  %s:\n    log_path: %q\n    rotate_bytes: %d\n", IngestExtension, cfg.LogPath, writer.DefaultRotateBytes)
 		extensions = "[health_check, loopback_host, " + IngestExtension + "]"
 	}
 	excerptPlan := ""
@@ -310,8 +311,7 @@ processors:
   beaconjson:
     path: %q
     max_event_bytes: 65536
-    rotate_bytes: 10485760
-    rotate_archives: 5
+    rotate_bytes: %d
     redact_secrets: true
 %s
 extensions:
@@ -338,6 +338,7 @@ service:
       processors: [memory_limiter, %s%sbatch]
       exporters: %s
 %s`, cfg.Collector.GRPCPort, grpcLimitYAML, otlpHTTPYAML, httpReceiverYAML, modelContextYAML+excerptPlan, privacyYAML, peerYAML, cfg.LogPath,
+		writer.DefaultRotateBytes,
 		runtimeMetricsYAML+codexSpansYAML+modelContextYAML+peerExporterYAML+excerptPlan+splunkExporter+falconExporter+forwardExporter,
 		endpointconfig.HealthCheckPort(cfg.Collector), ingestYAML, extensions,
 		receivers, peerStep, privacyStep, exporters,

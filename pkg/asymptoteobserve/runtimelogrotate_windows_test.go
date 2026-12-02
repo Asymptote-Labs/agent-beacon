@@ -28,27 +28,26 @@ func holdWithoutDeleteSharing(t *testing.T, path string) windows.Handle {
 // The real thing the seam stands in for: an archive held open by another reader defers the
 // rotation with every file where it was, and the rotation goes through once the reader lets go.
 func TestRotateRuntimeLogWaitsForAReaderWithoutDeleteSharing(t *testing.T) {
+	n := DefaultRuntimeLogRotateArchives
 	for _, held := range []string{"", ".2"} {
 		t.Run("held"+held, func(t *testing.T) {
-			path := rotationFixture(t, 5)
-			before := rotationState(t, path, 5)
+			path := rotationFixture(t, n)
+			before := rotationState(t, path, n)
 			h := holdWithoutDeleteSharing(t, path+held)
-			err := RotateRuntimeLog(path, 4, 5, 1)
+			err := RotateRuntimeLog(path, 4, n, 1)
 			if !errors.Is(err, ErrRuntimeLogRotationDeferred) {
 				_ = windows.CloseHandle(h)
 				t.Fatalf("RotateRuntimeLog = %v, want ErrRuntimeLogRotationDeferred", err)
 			}
-			assertRotationState(t, rotationState(t, path, 5), before)
+			assertRotationState(t, rotationState(t, path, n), before)
 
 			if err := windows.CloseHandle(h); err != nil {
 				t.Fatal(err)
 			}
-			if err := RotateRuntimeLog(path, 4, 5, 1); err != nil {
+			if err := RotateRuntimeLog(path, 4, n, 1); err != nil {
 				t.Fatal(err)
 			}
-			assertRotationState(t, rotationState(t, path, 5), map[string]string{
-				"1": "live", "2": "1", "3": "2", "4": "3", "5": "4",
-			})
+			assertRotationState(t, rotationState(t, path, n), rotated(n))
 		})
 	}
 }

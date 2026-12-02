@@ -5,7 +5,7 @@ description: "Review Beacon user-mode and system-mode paths, ports, and hook loc
 
 ## File locations
 
-Beacon manages different paths depending on whether you install in user mode or system mode. The active runtime log stays at `runtime.jsonl` and rotates at 10 MiB, retaining five numbered local archives by default.
+Beacon manages different paths depending on whether you install in user mode or system mode. The active runtime log stays at `runtime.jsonl` and rotates at 10 MiB, retaining 50 numbered local archives (about 510 MiB in all) by default.
 
 | Item | User mode | System mode (macOS) | System mode (Linux) | System mode (Windows) |
 |------|-----------|---------------------|---------------------|-----------------------|
@@ -13,7 +13,8 @@ Beacon manages different paths depending on whether you install in user mode or 
 | Base directory | `~/.beacon/endpoint` | `/Library/Application Support/Beacon/Endpoint` | `/etc/beacon/endpoint` | `%ProgramData%\Beacon\Endpoint` |
 | Runtime log | `~/.beacon/endpoint/logs/runtime.jsonl` | `/var/log/beacon-agent/runtime.jsonl` | `/var/log/beacon-agent/runtime.jsonl` | `%ProgramData%\Beacon\Endpoint\logs\runtime.jsonl` |
 | Staged Beacon Cloud session backfill (written by each connect) | `~/.beacon/endpoint/logs/cloud-backfill.jsonl` | `/var/log/beacon-agent/cloud-backfill.jsonl` | `/var/log/beacon-agent/cloud-backfill.jsonl` | `%ProgramData%\Beacon\Endpoint\logs\cloud-backfill.jsonl` |
-| Rotated runtime archives | `~/.beacon/endpoint/logs/runtime.jsonl.1` through `.5` | `/var/log/beacon-agent/runtime.jsonl.1` through `.5` | `/var/log/beacon-agent/runtime.jsonl.1` through `.5` | `%ProgramData%\Beacon\Endpoint\logs\runtime.jsonl.1` through `.5` |
+| Beacon Cloud forwarding ledger (written by `disconnect`, read and cleared by the next connect to the same organization) | `~/.beacon/endpoint/logs/cloud-forwarded.json`, with `cloud-forwarded-<id>.jsonl` per organization | `/var/log/beacon-agent/cloud-forwarded.json`, `cloud-forwarded-<id>.jsonl` | `/var/log/beacon-agent/cloud-forwarded.json`, `cloud-forwarded-<id>.jsonl` | `%ProgramData%\Beacon\Endpoint\logs\cloud-forwarded.json`, `cloud-forwarded-<id>.jsonl` |
+| Rotated runtime archives | `~/.beacon/endpoint/logs/runtime.jsonl.1` through `.50` | `/var/log/beacon-agent/runtime.jsonl.1` through `.50` | `/var/log/beacon-agent/runtime.jsonl.1` through `.50` | `%ProgramData%\Beacon\Endpoint\logs\runtime.jsonl.1` through `.50` |
 | Threat rule store | `~/.beacon/endpoint/rules` | `/Library/Application Support/Beacon/Endpoint/rules` | `/etc/beacon/endpoint/rules` | `%ProgramData%\Beacon\Endpoint\rules` |
 | Collector config | `~/.beacon/endpoint/otelcol.yaml` | `/Library/Application Support/Beacon/Endpoint/otelcol.yaml` | `/etc/beacon/endpoint/otelcol.yaml` | `%ProgramData%\Beacon\Endpoint\otelcol.yaml` |
 | Managed-ingest state (`beacon endpoint connect`) | `~/.beacon/endpoint/asymptote/` (`enrollment.json`, `install-id`, `vector-secrets.json`, `vector.toml`, `vector-data/`) | `/Library/Application Support/Beacon/Endpoint/asymptote/` | `/etc/beacon/endpoint/asymptote/` | Not yet supported |
