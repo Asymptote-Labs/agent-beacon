@@ -1060,15 +1060,6 @@ jobs:
             Write-Output $status
             throw "status does not report the windows-service backend; the install picked a different one"
           }
-          # beacon must resolve from a new shell (#1391). This step's own PATH was captured before the
-          # install, so the machine PATH is read from the registry and a fresh session's PATH built from it.
-          $binDir = Join-Path $env:ProgramFiles 'Beacon\bin'
-          $onPath = @([Environment]::GetEnvironmentVariable('Path', 'Machine') -split ';' |
-            Where-Object { $_.TrimEnd('\') -ieq $binDir }).Count
-          if ($onPath -ne 1) { throw "expected one $binDir entry on the machine PATH after install, found $onPath" }
-          $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
-          $resolved = (Get-Command beacon -CommandType Application -ErrorAction Stop).Source
-          if ($resolved -ine (Join-Path $binDir 'beacon.exe')) { throw "beacon resolved to $resolved, not the installed beacon.exe" }
           Write-Output "installed, running, backend=windows-service"
           exit 0
 
@@ -1149,12 +1140,6 @@ jobs:
           if ($entries[0].DisplayVersion -ne '0.0.2') {
             throw "the registered product reports version $($entries[0].DisplayVersion), not the 0.0.2 that was just installed"
           }
-
-          # The upgrade removes the old product's PATH entry and adds the new one's: still exactly one.
-          $binDir = Join-Path $env:ProgramFiles 'Beacon\bin'
-          $onPath = @([Environment]::GetEnvironmentVariable('Path', 'Machine') -split ';' |
-            Where-Object { $_.TrimEnd('\') -ieq $binDir }).Count
-          if ($onPath -ne 1) { throw "expected one $binDir entry on the machine PATH after the upgrade, found $onPath" }
           exit 0
 
       # The restricted log access mode against a real ordinary account on the installed endpoint: its
@@ -1225,11 +1210,6 @@ jobs:
               throw "the payload was not removed: $name is still installed"
             }
           }
-
-          $binDir = Join-Path $env:ProgramFiles 'Beacon\bin'
-          $onPath = @([Environment]::GetEnvironmentVariable('Path', 'Machine') -split ';' |
-            Where-Object { $_.TrimEnd('\') -ieq $binDir }).Count
-          if ($onPath -ne 0) { throw "$binDir is still on the machine PATH after uninstall" }
 
           # Retention, which is a contract rather than an accident: an uninstall is often the first
           # half of an upgrade, and destroying an operator's configuration and collected telemetry is

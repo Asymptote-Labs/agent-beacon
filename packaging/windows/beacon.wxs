@@ -54,13 +54,6 @@
     <ComponentGroup Id="BeaconPayload">
       <Component Id="BeaconCli" Directory="BinFolder">
         <File Id="BeaconExeFile" Source="$(var.StageDir)\bin\beacon.exe" KeyPath="yes" />
-        <!--
-          Puts [BinFolder] on the machine PATH so `beacon` resolves in a new shell. Part="last" appends rather than replacing PATH, and
-          Permanent="no" takes the entry out again on removal. It lives in this component so it is
-          installed and removed with beacon.exe, and an upgrade's remove-then-install leaves one entry.
-          Shells already open keep the PATH they started with.
-        -->
-        <Environment Id="BeaconBinOnPath" Name="PATH" Value="[BinFolder]" Action="set" Part="last" System="yes" Permanent="no" />
       </Component>
       <!--
         The hook adapter ships as its own file even though the CLI also embeds a copy. The embedded
