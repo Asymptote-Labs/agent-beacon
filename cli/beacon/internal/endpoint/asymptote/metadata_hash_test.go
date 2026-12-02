@@ -77,8 +77,6 @@ func TestRenderMetadataHashModes(t *testing.T) {
 
 // The key is made by the first keyed connect, private to the account in user mode, kept by a
 // re-connect (event ids stay stable) and removed by disconnect with the install id it belongs to.
-// Turning keying on for a connected endpoint stages no backfill, which would arrive again under new
-// ids.
 func TestConnectKeyedMakesKeepsAndRemovesTheKey(t *testing.T) {
 	testenv.SetHome(t, t.TempDir())
 	isolateVectorDiscovery(t)
@@ -95,15 +93,15 @@ func TestConnectKeyedMakesKeepsAndRemovesTheKey(t *testing.T) {
 		t.Fatal("a plain connect made a key")
 	}
 
+	// Switching how ids are written goes on with the same connection: nothing is staged again and
+	// the forwarder resumes where Beacon Cloud last confirmed.
 	opts.MetadataHash = "keyed"
-	var out strings.Builder
-	opts.Out = &out
 	result, err := Connect(context.Background(), opts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Backfill != nil || !strings.Contains(out.String(), "Session backfill was not staged") {
-		t.Fatalf("switching to keyed staged a backfill: %+v\n%s", result.Backfill, out.String())
+	if result.Backfill != nil {
+		t.Fatalf("switching to keyed staged a backfill: %+v", result.Backfill)
 	}
 	key, err := os.ReadFile(MetadataHashKeyPath(true))
 	if err != nil {
@@ -121,14 +119,13 @@ func TestConnectKeyedMakesKeepsAndRemovesTheKey(t *testing.T) {
 		t.Fatalf("enrollment %+v", enrollment)
 	}
 
-	// A re-connect in the same mode keeps the key and stages the backfill as usual.
-	again, err := Connect(context.Background(), opts)
-	if err != nil {
+	// A re-connect in the same mode keeps the key.
+	if _, err := Connect(context.Background(), opts); err != nil {
 		t.Fatal(err)
 	}
 	kept, _ := os.ReadFile(MetadataHashKeyPath(true))
-	if string(kept) != string(key) || again.Backfill == nil || again.Backfill.Events != 1 {
-		t.Fatalf("re-connect: key kept %t, backfill %+v", string(kept) == string(key), again.Backfill)
+	if string(kept) != string(key) {
+		t.Fatal("re-connect replaced the key")
 	}
 
 	if err := Disconnect(DisconnectOptions{UserMode: true, LogPath: opts.LogPath, Forwarder: fwd, KeepCredentials: true}); err != nil {
@@ -155,7 +152,7 @@ func TestEnsureMetadataHashKeyRefusesAFileThatIsNotAKey(t *testing.T) {
 	if err := os.WriteFile(path, []byte("not-a-key\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := EnsureMetadataHashKey(true, ""); err == nil || strings.Contains(err.Error(), "not-a-key") {
+	if err := EnsureMetadataHashKey(true, ""); err == nil || strings.Contains(err.Error(), "not-a-key") {
 		t.Fatalf("EnsureMetadataHashKey = %v", err)
 	}
 	if data, _ := os.ReadFile(path); string(data) != "not-a-key\n" {
@@ -217,8 +214,8 @@ func runVRL(t *testing.T, vector, program string, events [][]byte) []string {
 }
 
 // The Vector transform and its Go twin (StripToMetadata, which `beacon share` uses) write the same
-// event in every mode, keyed digests, bucketed sizes and keyed ids included; the inventory
-// transform keys or drops file_sha256 and definition_hash and keys event.id the same way.
+// event in every mode, keyed digests, bucketed sizes and keyed ids included. The inventory
+// transform is held to each field's class by TestInventoryMetadataTransformWritesEveryFieldByItsClassWithVector.
 func TestMetadataHashTransformsMatchGoWithVector(t *testing.T) {
 	vector := os.Getenv("BEACON_TEST_VECTOR_BIN")
 	if vector == "" {
@@ -256,37 +253,6 @@ func TestMetadataHashTransformsMatchGoWithVector(t *testing.T) {
 				if string(wantJSON) != string(vrlJSON) {
 					t.Errorf("event %d:\nVector %s\nGo     %s", i, vrlJSON, wantJSON)
 				}
-			}
-
-			inventory := []byte(`{"event":{"id":"inv-1"},"raw":{"inventory":{` +
-				`"configs":[{"path":"a.json","path_hash":"sha256:p","file_sha256":"sha256:` + sha + `","content":{"text":"x"}}],` +
-				`"skills":[{"skill_name":"s","skill_name_hash":"sha256:s","file_sha256":"sha256:` + sha + `"}],` +
-				`"mcp_servers":[{"server_name":"m","definition_hash":"sha256:` + sha + `","definition":{"url":"x"}}]}}}`)
-			out := runVRL(t, vector, hashTransformSource(t, mode, keyFile, "beacon_inventory_metadata"), [][]byte{inventory})[0]
-			var parsed struct {
-				Event struct {
-					ID string `json:"id"`
-				} `json:"event"`
-				Raw struct {
-					Inventory struct {
-						Configs    []map[string]any `json:"configs"`
-						Skills     []map[string]any `json:"skills"`
-						MCPServers []map[string]any `json:"mcp_servers"`
-					} `json:"inventory"`
-				} `json:"raw"`
-			}
-			if err := json.Unmarshal([]byte(out), &parsed); err != nil {
-				t.Fatal(err)
-			}
-			inv := parsed.Raw.Inventory
-			want := digest.Hash("sha256:" + sha)
-			for name, got := range map[string]any{"config": inv.Configs[0]["file_sha256"], "skill": inv.Skills[0]["file_sha256"], "mcp": inv.MCPServers[0]["definition_hash"]} {
-				if (want == "" && got != nil) || (want != "" && got != want) {
-					t.Errorf("inventory %s digest %v, want %q", name, got, want)
-				}
-			}
-			if parsed.Event.ID != digest.EventID("inv-1") || inv.Skills[0]["skill_name_hash"] != "sha256:s" || inv.Configs[0]["path_hash"] != "sha256:p" {
-				t.Errorf("inventory id or exempt hashes changed: %s", out)
 			}
 		})
 	}

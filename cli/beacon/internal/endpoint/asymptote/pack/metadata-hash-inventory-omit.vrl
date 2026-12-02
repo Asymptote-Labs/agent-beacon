@@ -1,4 +1,13 @@
 # A config's or skill's file_sha256 and an MCP server's definition_hash are left out.
+# The snapshot digests are a SHA-256 over every entry, file_sha256 and definition_hash included, so
+# they are keyed in omit mode too: equal digests stay equal, which is how a reader tells whether
+# anything changed.
+if is_string(event.raw.inventory.snapshot_digest) && event.raw.inventory.snapshot_digest != "" {
+  event.raw.inventory.snapshot_digest = "hmac:" + encode_base16(hmac(string!(event.raw.inventory.snapshot_digest), key))
+}
+if is_string(event.raw.inventory.previous_snapshot_digest) && event.raw.inventory.previous_snapshot_digest != "" {
+  event.raw.inventory.previous_snapshot_digest = "hmac:" + encode_base16(hmac(string!(event.raw.inventory.previous_snapshot_digest), key))
+}
 if is_array(event.raw.inventory.configs) {
   event.raw.inventory.configs = map_values(array!(event.raw.inventory.configs)) -> |value| {
     item = object!(value)

@@ -128,7 +128,7 @@ type Config struct {
 	// under MetadataHashKeyFile's key, sizes rounded up to a power of two) or "omit" (digests and
 	// sizes left out, ids keyed). A plain content.hash beside a command line or the name of an app
 	// confirms a guessed output or prompt, and so does a plain event.id or root: session id. Keyed
-	// and omit also key the root: session ids (SessionKey).
+	// and omit also key the session and call ids the pipeline derives (SessionKey).
 	MetadataHash string `yaml:"metadata_hash"`
 	// MetadataHashKeyFile is the file holding the key keyed and omit need: 64 hexadecimal digits on
 	// a line (`openssl rand -hex 32`). Every replica must read the same key, or one conversation
@@ -219,7 +219,7 @@ func (a *Analyzer) Stop() {
 }
 
 // SessionKey implements pipeline.SessionKeyer: the metadata hash key in keyed and omit modes, so
-// the root: session ids the pipeline names conversations by are keyed too; nil otherwise.
+// the root: and call session ids and the call ids the pipeline writes are keyed too; nil otherwise.
 func (a *Analyzer) SessionKey() []byte { return a.sessionKey }
 
 // Name implements pipeline.Analyzer.
