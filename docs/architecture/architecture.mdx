@@ -92,7 +92,7 @@ Beacon writes one JSON object per line to the [runtime JSONL log](/concepts/core
 | User mode | `~/.beacon/endpoint/logs/runtime.jsonl` |
 | System mode | `/var/log/beacon-agent/runtime.jsonl` |
 
-`runtime.jsonl` is the stable handoff boundary. Beacon rotates the active file at 10 MiB and keeps five numbered local archives, and the active path stays stable so dashboards and shippers can follow it. Most downstream integrations read from that preserved output, so the local audit trail stays intact regardless of what is forwarded.
+`runtime.jsonl` is the stable handoff boundary. Beacon rotates the active file at 10 MiB and keeps 50 numbered local archives (about 510 MiB in all), and the active path stays stable so dashboards and shippers can follow it. Most downstream integrations read from that preserved output, so the local audit trail stays intact regardless of what is forwarded.
 
 ### Correlate
 

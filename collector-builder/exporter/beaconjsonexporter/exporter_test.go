@@ -162,10 +162,13 @@ func TestNewExporterNormalizesRotationDefaults(t *testing.T) {
 	}
 }
 
+// A rotation prunes what is past the log's archive count and never what is inside it, even when the
+// exporter is configured with fewer: every writer rotates the same log.
 func TestJSONLWriterRotatesAndPrunesArchives(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "runtime.jsonl")
-	for i := 0; i <= 3; i++ {
+	n := defaultRotateArchives
+	for i := 0; i <= n; i++ {
 		target := path
 		if i > 0 {
 			target = path + "." + strconv.Itoa(i)
@@ -187,11 +190,13 @@ func TestJSONLWriterRotatesAndPrunesArchives(t *testing.T) {
 	if err := writer.append(event); err != nil {
 		t.Fatalf("append returned error: %v", err)
 	}
-	if _, err := os.Stat(path + ".3"); !os.IsNotExist(err) {
-		t.Fatalf("expected .3 archive to be pruned, err=%v", err)
+	if _, err := os.Stat(path + "." + strconv.Itoa(n+1)); !os.IsNotExist(err) {
+		t.Fatalf("expected the archive past the count to be pruned, err=%v", err)
 	}
-	if data, err := os.ReadFile(path + ".1"); err != nil || string(data) != "log-0" {
-		t.Fatalf(".1 = %q err=%v, want prior active log", string(data), err)
+	for i := 1; i <= n; i++ {
+		if data, err := os.ReadFile(path + "." + strconv.Itoa(i)); err != nil || string(data) != "log-"+strconv.Itoa(i-1) {
+			t.Fatalf(".%d = %q err=%v, want what was log-%d", i, data, err, i-1)
+		}
 	}
 	if data, err := os.ReadFile(path); err != nil || !strings.Contains(string(data), "new event") {
 		t.Fatalf("current log = %q err=%v, want new event", string(data), err)

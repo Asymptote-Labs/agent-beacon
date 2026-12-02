@@ -1,11 +1,15 @@
 package beaconjsonexporter
 
-import "fmt"
+import (
+	"fmt"
+
+	"github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter/internal/runtimelog"
+)
 
 const (
 	defaultMaxEventBytes  = 64 * 1024
 	defaultRotateBytes    = 10 * 1024 * 1024
-	defaultRotateArchives = 5
+	defaultRotateArchives = runtimelog.DefaultRotateArchives
 )
 
 // Config controls local JSONL export for Beacon endpoint events.

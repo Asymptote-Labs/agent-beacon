@@ -12,21 +12,21 @@ func appendForRotationTest(path string, line []byte) error {
 	return appendJSONL(path, line, 8, DefaultRotateArchives, nil, nil)
 }
 
-// rotationBlockedFixture is a log over its size limit with archives .1 to .4 and, where the oldest
-// archive goes, a directory that is not empty. A rotation would have to remove it first, which
-// every platform refuses, so this blocks rotation the way a held file does on Windows.
+// rotationBlockedFixture is a log over its size limit with every archive but the oldest and, where
+// the oldest archive goes, a directory that is not empty. A rotation would have to remove it first,
+// which every platform refuses, so this blocks rotation the way a held file does on Windows.
 func rotationBlockedFixture(t *testing.T) (path, blocker string) {
 	t.Helper()
 	path = filepath.Join(t.TempDir(), "runtime.jsonl")
 	if err := os.WriteFile(path, []byte("{\"existing\":true}\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	for i := 1; i <= 4; i++ {
+	for i := 1; i < DefaultRotateArchives; i++ {
 		if err := os.WriteFile(fmt.Sprintf("%s.%d", path, i), []byte(fmt.Sprintf("{\"archive\":%d}\n", i)), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
-	blocker = path + ".5"
+	blocker = fmt.Sprintf("%s.%d", path, DefaultRotateArchives)
 	if err := os.MkdirAll(filepath.Join(blocker, "keep"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func TestAppendKeepsTheLineWhenRotationCannotHappen(t *testing.T) {
 	if got, want := readRotationFile(t, path), "{\"existing\":true}\n{\"next\":true}\n"; got != want {
 		t.Fatalf("log = %q, want the new line appended past the limit", got)
 	}
-	for i := 1; i <= 4; i++ {
+	for i := 1; i < DefaultRotateArchives; i++ {
 		if got, want := readRotationFile(t, fmt.Sprintf("%s.%d", path, i)), fmt.Sprintf("{\"archive\":%d}\n", i); got != want {
 			t.Fatalf("archive %d = %q after a rotation that could not happen, want %q", i, got, want)
 		}
@@ -71,7 +71,7 @@ func TestAppendKeepsTheLineWhenRotationCannotHappen(t *testing.T) {
 	if got, want := readRotationFile(t, path+".1"), "{\"existing\":true}\n{\"next\":true}\n"; got != want {
 		t.Fatalf("archive 1 = %q, want the rotated log", got)
 	}
-	if got, want := readRotationFile(t, path+".5"), "{\"archive\":4}\n"; got != want {
-		t.Fatalf("archive 5 = %q, want what was archive 4", got)
+	if got, want := readRotationFile(t, blocker), fmt.Sprintf("{\"archive\":%d}\n", DefaultRotateArchives-1); got != want {
+		t.Fatalf("oldest archive = %q, want what was the one before it", got)
 	}
 }

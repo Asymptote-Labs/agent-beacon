@@ -32,7 +32,7 @@ var endpointClaudeSyncCmd = &cobra.Command{
 	Short: "Read new Claude Code session records into the runtime log",
 	Long: `Read new Claude Code session records into the runtime log.
 
-The runtime log keeps the live file plus five archives, 10 MiB each by default, and every
+The runtime log keeps the live file plus 50 archives, 10 MiB each by default, and every
 rotation deletes the oldest. A sweep never rotates out its own output: when writing more would
 delete a log file holding the sweep's output, it stops, reports how many sessions are still
 pending, and leaves their cursors where they were, so the next sweep picks them up. Between

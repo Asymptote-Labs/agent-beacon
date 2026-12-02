@@ -19,8 +19,9 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 )
 
-// SmallWindow is a rotation size a few dozen fixture sessions overflow many times over.
-const SmallWindow = 4096
+// SmallWindow is a rotation size a few dozen fixture sessions overflow many times over: the live
+// file and every archive together hold about 24 KiB, however many archives the rotation keeps.
+const SmallWindow = (24 << 10) / (writer.DefaultRotateArchives + 1)
 
 // roomyWindow holds any fixture in one sweep.
 const roomyWindow = 1 << 30
