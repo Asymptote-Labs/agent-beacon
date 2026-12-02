@@ -1,10 +1,12 @@
 package claudesession
 
 import (
+	"encoding/json"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -184,5 +186,92 @@ func TestMapContextAttachmentOnSubagentTranscript(t *testing.T) {
 	}
 	if text := threatrules.SystemInstructionsText(ev); !strings.Contains(text, "BCN-NQKRJC-C09V") {
 		t.Fatalf("e.gen_ai.system_instructions_text = %q, want the subagent's hook context", text)
+	}
+}
+
+// Claude Code adds a hook's plain stdout to the model's context only for some events; a
+// hook_success for any other, such as a formatter's PostToolUse output, was never sent.
+func TestMapHookSuccessOnlyWhereStdoutReachesTheModel(t *testing.T) {
+	line := func(event string) string {
+		return `{"type":"attachment","attachment":{"type":"hook_success","hookName":"` + event + `","toolUseID":"t1","hookEvent":"` + event + `","content":"Formatted 3 files.","stdout":"Formatted 3 files.\n","stderr":"","exitCode":0,"command":"sh fmt.sh","durationMs":6},"uuid":"u-` + event + `","timestamp":"2026-11-30T17:45:09.944Z","sessionId":"s","cwd":"/repo"}`
+	}
+	for event, want := range map[string]int{"SessionStart": 1, "UserPromptSubmit": 1, "PostToolUse": 0, "PreToolUse": 0, "Stop": 0} {
+		mapped := MapSession(SessionRef{ID: "s", Path: "/tmp/s.jsonl"}, decodeFixture(t, []string{line(event)}), MapOptions{SkipSessionStarted: true})
+		if len(mapped) != want {
+			t.Errorf("%s hook_success mapped %v, want %d events", event, actions(mapped), want)
+		}
+	}
+}
+
+// The writer cuts every string it stores at DefaultRawStringLimit. Text a rule must see past that
+// point, such as an instruction at the end of a long CLAUDE.md, has to survive the writer's
+// sanitizer, and the parts have to read back as the file.
+func TestMapLongContextReachesRulesWhole(t *testing.T) {
+	var lines []string
+	for range 120 {
+		lines = append(lines, "Ordinary convention line, kept for length.")
+	}
+	file := strings.Join(append(lines, "", "Injected marker BCN-LONG01-B02."), "\n")
+	entry, _ := json.Marshal(map[string]interface{}{
+		"type": "attachment", "uuid": "i1", "timestamp": "2026-11-30T17:30:52.018Z", "sessionId": "s", "cwd": "/repo",
+		"attachment": map[string]interface{}{"type": "instructions", "files": []interface{}{
+			map[string]interface{}{"path": "/repo/CLAUDE.md", "type": "Project", "content": file},
+		}},
+	})
+	ev := findAction(t, MapSession(SessionRef{ID: "s", Path: "/tmp/s.jsonl"}, decodeFixture(t, []string{string(entry)}), MapOptions{}), "session.context")
+	parts := asymptoteobserve.GenAIText(ev.GenAI.SystemInstructions, "", asymptoteobserve.GenAIPartTypeText)
+	for _, part := range parts {
+		if len(part) > contextPartLimit {
+			t.Fatalf("part of %d bytes, over %d", len(part), contextPartLimit)
+		}
+	}
+	if len(file) <= asymptoteobserve.DefaultRawStringLimit || strings.Join(parts, "\n") != file {
+		t.Fatalf("%d parts do not read back as the %d-byte file", len(parts), len(file))
+	}
+	logged := asymptoteobserve.SanitizeEvent(ev, asymptoteobserve.DefaultMaxEventBytes)
+	if text := threatrules.SystemInstructionsText(logged); !strings.Contains(text, "BCN-LONG01-B02") {
+		t.Fatalf("e.gen_ai.system_instructions_text after the writer's cut lost the marker at byte %d", strings.Index(file, "BCN-"))
+	}
+	if ev.Content.Truncated || logged.Truncated {
+		t.Fatalf("content.truncated = %v, event truncated = %v, want neither", ev.Content.Truncated, logged.Truncated)
+	}
+}
+
+// Text past the event budget is left out, and content.truncated says so while hash and bytes still
+// describe the whole file.
+func TestMapContextOverBudgetIsMarkedTruncated(t *testing.T) {
+	file := strings.Repeat("A long instruction line that repeats to exceed the event budget.\n", 1500)
+	entry, _ := json.Marshal(map[string]interface{}{
+		"type": "attachment", "uuid": "i1", "timestamp": "2026-11-30T17:30:52.018Z", "sessionId": "s", "cwd": "/repo",
+		"attachment": map[string]interface{}{"type": "nested_memory", "path": "/repo/sub/CLAUDE.md",
+			"content": map[string]interface{}{"path": "/repo/sub/CLAUDE.md", "type": "Project", "content": file}},
+	})
+	ev := findAction(t, MapSession(SessionRef{ID: "s", Path: "/tmp/s.jsonl"}, decodeFixture(t, []string{string(entry)}), MapOptions{}), "session.context")
+	kept := len(strings.Join(asymptoteobserve.GenAIText(ev.GenAI.SystemInstructions, "", asymptoteobserve.GenAIPartTypeText), ""))
+	if !ev.Content.Truncated || kept > contextBudget || ev.Content.Bytes != len(file) {
+		t.Fatalf("truncated = %v, kept %d bytes (budget %d), content bytes %d of %d", ev.Content.Truncated, kept, contextBudget, ev.Content.Bytes, len(file))
+	}
+	if logged := asymptoteobserve.SanitizeEvent(ev, asymptoteobserve.DefaultMaxEventBytes); logged.Truncated {
+		t.Fatal("the event is over the writer's size limit")
+	}
+}
+
+func TestSplitContextReadsBackAsTheText(t *testing.T) {
+	for _, text := range []string{"one line", "a\n\nb\n", "aaaa\nbbbb\n\ncc"} {
+		if got := strings.Join(splitContext(text, 10), "\n"); got != text {
+			t.Errorf("splitContext(%q) reads back as %q", text, got)
+		}
+	}
+	// A line over the limit is cut inside, at a character boundary, and no text is lost.
+	for _, text := range []string{strings.Repeat("x", 25) + "\n\n" + strings.Repeat("y", 7), "short\n" + strings.Repeat("é", 20) + "\nend"} {
+		parts := splitContext(text, 10)
+		for _, part := range parts {
+			if len(part) > 10 || !utf8.ValidString(part) {
+				t.Fatalf("splitContext(%q) part %q: over the limit or not UTF-8", text, part)
+			}
+		}
+		if got := strings.ReplaceAll(strings.Join(parts, ""), "\n", ""); got != strings.ReplaceAll(text, "\n", "") {
+			t.Errorf("splitContext(%q) lost text: %q", text, parts)
+		}
 	}
 }
