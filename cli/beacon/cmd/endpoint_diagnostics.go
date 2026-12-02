@@ -1245,6 +1245,11 @@ func actionForCheck(check diagnostics.Check, runtimeLog lifecycle.RuntimeLogSour
 	// This account could not look, so nothing below applies: a chmod or --fix would act on a state
 	// nobody has seen. The one useful step is to ask again with the permission the check lacked.
 	if check.Status == diagnostics.StatusUnknown {
+		if runtimeLog.EffectiveUserMode {
+			// A user install is this account's own files, so elevating is not the remedy; a root-owned
+			// file left by an earlier sudo run is the usual cause.
+			return "check that this account owns " + check.Target + ", then run beacon endpoint doctor again"
+		}
 		return diagnostics.ElevatedCommand("beacon endpoint doctor --system")
 	}
 	switch check.Name {

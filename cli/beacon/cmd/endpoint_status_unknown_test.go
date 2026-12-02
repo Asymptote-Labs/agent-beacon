@@ -151,12 +151,14 @@ func TestDoctorTreatsUnknownAsAWarningWithoutARepair(t *testing.T) {
 // An unreadable log is not a log with the wrong mode: the advice for it must never be a chmod, and
 // --fix plans nothing for it.
 func TestActionForUnknownChecksAsksToRerunElevated(t *testing.T) {
-	want := diagnostics.ElevatedCommand("beacon endpoint doctor --system")
 	for _, name := range []string{"runtime_log", "runtime_log_permissions", "collector_config"} {
-		for _, userMode := range []bool{false, true} {
-			check := diagnostics.Check{Name: name, Target: "/var/log/beacon/runtime.jsonl", Status: diagnostics.StatusUnknown, Evidence: "permission_denied"}
+		check := diagnostics.Check{Name: name, Target: "/var/log/beacon/runtime.jsonl", Status: diagnostics.StatusUnknown, Evidence: "permission_denied"}
+		for userMode, want := range map[bool]string{
+			false: diagnostics.ElevatedCommand("beacon endpoint doctor --system"),
+			true:  "check that this account owns /var/log/beacon/runtime.jsonl, then run beacon endpoint doctor again",
+		} {
 			got := actionForCheck(check, lifecycle.RuntimeLogSource{EffectiveUserMode: userMode})
-			if got != want || strings.Contains(got, "chmod") || strings.Contains(got, "--fix") {
+			if got != want || strings.Contains(got, "chmod") || strings.Contains(got, "--fix") || (userMode && strings.Contains(got, "--system")) {
 				t.Errorf("%s (user mode %t): action = %q, want %q", name, userMode, got, want)
 			}
 		}
