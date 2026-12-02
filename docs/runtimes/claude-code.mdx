@@ -219,7 +219,9 @@ hook events whose plain stdout Claude Code adds to the model's context; for any 
 the model never saw it. Its date, environment, model and mode attachments are not recorded.
 
 Each text is split at line ends into parts of at most 1 KiB, so the writer's per-string limit
-does not hide the end of a long file from rules. An event carries at most 48 KiB of text as
+does not hide the end of a long file from rules. A single line longer than 1 KiB is cut into
+pieces that each start halfway into the one before, so any stretch of that line up to about
+512 bytes is whole in one piece wherever the cut falls. An event carries at most 48 KiB of text as
 written, with JSON escapes counted, so markup such as HTML leaves room for less; past that, the
 rest is left out and `content.truncated` is set.
 

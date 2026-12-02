@@ -153,8 +153,10 @@ func encodedLen(part string) int {
 }
 
 // splitContext cuts text into parts of at most limit bytes at line ends, so the parts joined with
-// "\n", as rules read them, are the text again. Only a line longer than limit is cut inside, at a
-// character boundary.
+// "\n", as rules read them, are the text again. A line longer than limit is the exception: it is
+// cut at character boundaries into pieces that each start halfway into the one before. Rules read
+// a "\n" at every cut, so a match that crossed a cut would be lost; with the overlap, any span of
+// the line up to about limit/2 bytes is whole in one piece, wherever padding puts the cut.
 func splitContext(text string, limit int) []string {
 	var parts []string
 	var part strings.Builder
@@ -174,7 +176,7 @@ func splitContext(text string, limit int) []string {
 			flush()
 			head := asymptoteobserve.TruncateUTF8(line, limit)
 			parts = append(parts, head)
-			line = line[len(head):]
+			line = line[len(asymptoteobserve.TruncateUTF8(head, len(head)/2)):]
 		}
 		if open {
 			part.WriteByte('\n')
