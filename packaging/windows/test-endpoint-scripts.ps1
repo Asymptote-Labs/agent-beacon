@@ -212,6 +212,26 @@ $fetch = Get-Content -Raw -LiteralPath (Join-Path $scriptDir 'fetch-vector.ps1')
 if ($fetch -notmatch [regex]::Escape('packaging\vector\vector-$Version-SHA256SUMS') -or $fetch -match '(?i)timber\.io[^\n]*SHA256SUMS') {
     Fail "fetch-vector.ps1 must check the archive against the checksums committed in packaging\vector, not a downloaded file"
 }
+# `beacon` has to resolve in a new shell after the install (#1391). The PATH entry must be machine
+# scope, appended rather than replacing PATH, removed with the product, and live in the component
+# that installs beacon.exe so the two cannot be installed or removed apart.
+$wxsXml = [xml]$wxs
+$ns = New-Object System.Xml.XmlNamespaceManager($wxsXml.NameTable)
+$ns.AddNamespace('w', 'http://wixtoolset.org/schemas/v4/wxs')
+$pathEntries = @($wxsXml.SelectNodes("//w:Component[@Directory='BinFolder'][w:File[@Id='BeaconExeFile']]/w:Environment[@Name='PATH']", $ns))
+if ($pathEntries.Count -ne 1) {
+    Fail "beacon.wxs must have exactly one PATH Environment in the component that installs beacon.exe, found $($pathEntries.Count)"
+} else {
+    $entry = $pathEntries[0]
+    $want = [ordered]@{ System = 'yes'; Part = 'last'; Action = 'set'; Permanent = 'no'; Value = '[BinFolder]' }
+    foreach ($attr in $want.Keys) {
+        if ($entry.GetAttribute($attr) -ne $want[$attr]) {
+            Fail "beacon.wxs PATH Environment $attr is '$($entry.GetAttribute($attr))', want '$($want[$attr])'"
+        }
+    }
+    Write-Output 'ok: beacon.wxs adds [BinFolder] to the machine PATH from the beacon.exe component'
+}
+
 if ($wxs -match 'ExeCommand="[^"]*beacon\.exe') {
     Fail "beacon.wxs invokes beacon.exe directly; the install contract belongs in one place, not two"
 }

@@ -63,8 +63,10 @@ Each step has a time limit: 10 minutes for the install, 5 for configuring the si
 ## Confirm it worked
 
 ```powershell title="Verify the install"
-& "$env:ProgramFiles\Beacon\bin\beacon.exe" endpoint status --system
+beacon endpoint status --system
 ```
+
+Open a new terminal first: a shell that was already open when you installed keeps the `PATH` it started with. In that shell, run `& "$env:ProgramFiles\Beacon\bin\beacon.exe"` instead.
 
 ```
 Beacon Endpoint Agent 1.0.6
@@ -145,6 +147,7 @@ See the [event schema](/telemetry-schema/event-schema) for the full field refere
 | Step | Result |
 |---|---|
 | Unpack | `beacon.exe`, `beacon-hooks.exe`, `beacon-otelcol.exe`, and `vector.exe` under `%ProgramFiles%\Beacon\bin` |
+| PATH | `%ProgramFiles%\Beacon\bin` is appended to the machine `PATH`, so `beacon` works from a new terminal. Removing the package takes the entry out again |
 | System install | Config and collector config under `%ProgramData%\Beacon\Endpoint`, with `%ProgramData%\Beacon` owned by Administrators and locked down |
 | Service | `BeaconCollector`, registered with the SCM, automatic start, restart on failure |
 | Runtime log | `%ProgramData%\Beacon\Endpoint\logs\runtime.jsonl` |
