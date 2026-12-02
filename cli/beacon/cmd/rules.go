@@ -58,7 +58,7 @@ replaces. Then lists the definitions files the store holds (*.catalog.yaml and
 'beacon rules remove' takes, with what it declares and the predicates it provides.`,
 	SilenceUsage: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		loaded, skipped, err := detect.LoadActiveSkipping(rulesUserMode(), "")
+		loaded, skipped, invalid, err := detect.LoadActiveSkipping(rulesUserMode(), "")
 		if err != nil {
 			return err
 		}
@@ -66,7 +66,7 @@ replaces. Then lists the definitions files the store holds (*.catalog.yaml and
 		if err != nil {
 			return err
 		}
-		detect.WarnSkipped(cmd.ErrOrStderr(), skipped)
+		detect.WarnSkipped(cmd.ErrOrStderr(), skipped, invalid)
 		out := cmd.OutOrStdout()
 		if len(loaded) == 0 {
 			fmt.Fprintln(out, "No rules.")
@@ -98,7 +98,7 @@ replaces. Then lists the definitions files the store holds (*.catalog.yaml and
 			fmt.Fprintf(out, "; %d definitions file(s) in the store", len(definitions))
 		}
 		fmt.Fprintf(out, ". Store: %s\n", detect.StoreDir(rulesUserMode()))
-		return nil
+		return detect.InvalidRulesError(invalid)
 	},
 }
 
@@ -116,7 +116,7 @@ pack's directory rather than one of its rule files, unless the store already has
 		if err != nil {
 			return err
 		}
-		detect.WarnSkipped(cmd.ErrOrStderr(), skipped)
+		detect.WarnSkipped(cmd.ErrOrStderr(), skipped, nil)
 		printInstalled(cmd.OutOrStdout(), installed)
 		return nil
 	},
@@ -343,7 +343,7 @@ func runRulesPull(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	detect.WarnSkipped(cmd.ErrOrStderr(), skipped)
+	detect.WarnSkipped(cmd.ErrOrStderr(), skipped, nil)
 	printInstalled(out, installed)
 	return nil
 }
@@ -635,6 +635,17 @@ func lintRulesPath(cmd *cobra.Command, path string) error {
 			failures++
 			fmt.Fprintf(out, "FAIL %s: it writes out the body of the predicate %s; call %s instead, so that the rule changes when the predicate does\n", rule.ID, name, name)
 		}
+		// A warning, not a failure: the rule still runs, on what a writer kept of the text. A rule
+		// no plan can be made of would leave the store without one, so it fails.
+		warnings, err := threatrules.ExcerptPlanWarnings(rule)
+		if err != nil {
+			ruleFailed = true
+			failures++
+			fmt.Fprintf(out, "FAIL %s: %v\n", rule.ID, err)
+		}
+		for _, warning := range warnings {
+			fmt.Fprintf(out, "WARN %s: %s\n", rule.ID, warning)
+		}
 		if !ruleFailed {
 			fmt.Fprintf(out, "ok   %s (%d fixtures)\n", rule.ID, len(results))
 		}
@@ -662,7 +673,7 @@ func lintRulesPath(cmd *cobra.Command, path string) error {
 func skippedFiles(skipped []threatrules.SkippedRule) string {
 	definitions := 0
 	for _, s := range skipped {
-		if s.Err.Definitions != "" {
+		if s.Err != nil && s.Err.Definitions != "" {
 			definitions++
 		}
 	}

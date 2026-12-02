@@ -9,6 +9,7 @@ import (
 	"go.opentelemetry.io/collector/pdata/plog"
 
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
 )
 
 const maxClaudeMCPDescriptionsPerRequest = 256
@@ -18,10 +19,20 @@ var errInvalidClaudeToolKey = errors.New("invalid Claude MCP tool JSON key")
 type claudeMCPToolDescription struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
-	// Truncated and Redacted say what claudeMCPTools did to Description, which is the stored copy
-	// rather than what the server sent, so a listing's content marker can say so.
-	Truncated bool `json:"-"`
-	Redacted  bool `json:"-"`
+	// Content is the content marker of the whole description, while Description is the stored
+	// copy: claudeMCPTools computes it before the cut, and it travels with the copy (see
+	// contentAttrs), so the listing's content.hash and the listings keyed on it tell apart two
+	// descriptions that differ only past the cut.
+	Content *asymptoteobserve.ContentInfo `json:"-"`
+}
+
+var mcpToolContentAttrs = contentAttrs{
+	truncated: "truncated",
+	redacted:  "redacted",
+	hash:      "hash",
+	bytes:     "bytes",
+	excerpts:  "excerpts",
+	scan:      "excerpt_scan",
 }
 
 // extractClaudeMCPToolDescriptions reads only MCP tool identity and description from a Claude Code
@@ -149,28 +160,29 @@ func skipJSONValue(decoder *json.Decoder) error {
 
 // ClaudeMCPToolsAttr holds the MCP tools a Claude Code request body advertised to the model once the
 // body itself is gone: a list of {name, description}, each description redacted and capped at
-// DefaultStringLimit, the limit gen_ai.tool.description is stored at, with truncated and redacted
-// set on an entry whose description that changed. The claude_api_body processor leaves only the
-// tools new to their session in it, so each destination is sent a tool once.
+// DefaultStringLimit, the limit gen_ai.tool.description is stored at, with the content marker of
+// the whole description beside it (mcpToolContentAttrs): hash and bytes, truncated and redacted on
+// an entry whose description that changed, and excerpts and excerpt_scan on one cut past where
+// the active rules match. The claude_api_body processor leaves only the tools new to their session
+// in it, so each destination is sent a tool once.
 const ClaudeMCPToolsAttr = "beacon.mcp.tools"
 
 // claudeMCPTools reads the MCP tools a request body advertised, redacted and capped the way every
-// destination keeps them. A body with no MCP tool name in it is not walked: every model request
-// carries one, and most sessions connect no MCP server.
+// destination keeps them, each with the content marker of its whole description and the excerpts
+// past the cap excerpts finds (nil keeps none). A body with no MCP tool name in it is not walked:
+// every model request carries one, and most sessions connect no MCP server.
 //
 // Secrets are replaced before the cap, as for the WebFetch page, so a secret that straddles the cut
 // cannot survive as a prefix.
-func claudeMCPTools(body string) []claudeMCPToolDescription {
+func claudeMCPTools(body string, excerpts *asymptoteobserve.Excerpter) []claudeMCPToolDescription {
 	if !strings.Contains(body, `"mcp__`) {
 		return nil
 	}
 	tools := extractClaudeMCPToolDescriptions(body)
 	for i := range tools {
-		redacted := asymptoteobserve.RedactString(tools[i].Description)
-		kept := asymptoteobserve.TruncateString(redacted, asymptoteobserve.DefaultStringLimit)
-		tools[i].Redacted = redacted != tools[i].Description
-		tools[i].Truncated = kept != redacted
-		tools[i].Description = kept
+		kept, redacted, content := asymptoteobserve.CutContent(tools[i].Description, asymptoteobserve.DefaultStringLimit)
+		content.Excerpts, content.ExcerptScan = excerpts.ExcerptsOf(textscan.FieldToolDescription, kept, redacted)
+		tools[i].Description, tools[i].Content = kept, content
 	}
 	return tools
 }
@@ -182,9 +194,8 @@ func claudeMCPToolsFromAttr(value interface{}) []claudeMCPToolDescription {
 	for _, entry := range entries {
 		fields, _ := entry.(map[string]interface{})
 		tool := claudeMCPToolDescription{Name: FirstString(fields, "name"), Description: FirstString(fields, "description")}
-		tool.Truncated, _ = BoolAttr(fields, "truncated")
-		tool.Redacted, _ = BoolAttr(fields, "redacted")
 		if tool.Name != "" && tool.Description != "" {
+			tool.Content = contentFromAttrs(fields, mcpToolContentAttrs, textscan.FieldToolDescription)
 			tools = append(tools, tool)
 		}
 	}
@@ -197,12 +208,7 @@ func putClaudeMCPTools(attrs pcommon.Map, tools []claudeMCPToolDescription) {
 		entry := list.AppendEmpty().SetEmptyMap()
 		entry.PutStr("name", tool.Name)
 		entry.PutStr("description", tool.Description)
-		if tool.Truncated {
-			entry.PutBool("truncated", true)
-		}
-		if tool.Redacted {
-			entry.PutBool("redacted", true)
-		}
+		putContent(entry, mcpToolContentAttrs, tool.Content)
 	}
 }
 
@@ -226,11 +232,9 @@ func (c Converter) claudeMCPToolListings(attrs map[string]interface{}, record pl
 			event.GenAI = &GenAIInfo{}
 		}
 		event.GenAI.Tool = &GenAIToolInfo{Name: tool.Name, Description: tool.Description}
-		// The description is already redacted and capped, so the marker describes the stored copy and
-		// the flags carry what was done to it.
-		event.Content = asymptoteobserve.RetainedContent(tool.Description, asymptoteobserve.DefaultStringLimit)
-		event.Content.Truncated = event.Content.Truncated || tool.Truncated
-		event.Content.Redacted = event.Content.Redacted || tool.Redacted
+		// The description is already redacted and capped; its marker is the whole description's,
+		// computed where the description was cut.
+		event.Content = tool.Content
 		event.Raw = map[string]interface{}{
 			"otel_signal":     "logs",
 			"source":          ClaudeAPIRequestBody,

@@ -52,12 +52,34 @@ func IngestedContentToolName(name string) bool {
 // It exists for the runtimes whose general-purpose tools also fetch: Oh My Pi's `read` takes a URL
 // as well as a path and returns the page, recorded as a `read` with the URL as its target, which
 // neither the action nor the tool's name places in scope.
+//
+// A URL whose credentials Beacon redacted (https://user:[REDACTED]@host/) is still the address it
+// was: the marker's brackets read as an IPv6 literal to a URL parser, so it is read in their place.
 func IngestedContentTarget(target string) bool {
-	parsed, err := url.Parse(strings.TrimSpace(target))
+	target = strings.ReplaceAll(strings.TrimSpace(target), redactedValue, "REDACTED")
+	parsed, err := url.Parse(target)
 	if err != nil || parsed.Host == "" {
 		return false
 	}
 	return strings.EqualFold(parsed.Scheme, "http") || strings.EqualFold(parsed.Scheme, "https")
+}
+
+// IngestedToolResult reports whether an event's tool result is content from outside the agent:
+// its action is one (IngestedContentAction), it names an MCP server or tool, its tool.path is a
+// web address (IngestedContentTarget), or its tool is named as one (IngestedContentToolName). The
+// engine exposes e.gen_ai.tool.call.result_text for these events only, and a writer keeps
+// excerpts of their cut results.
+func IngestedToolResult(event Event) bool {
+	if IngestedContentAction(event.Event.Action) {
+		return true
+	}
+	if event.MCP != nil && (event.MCP.Server != "" || event.MCP.Tool != "") {
+		return true
+	}
+	if event.Tool != nil && (IngestedContentTarget(event.Tool.Path) || event.Tool.Name != "" && IngestedContentToolName(event.Tool.Name)) {
+		return true
+	}
+	return event.GenAI != nil && event.GenAI.Tool != nil && event.GenAI.Tool.Name != "" && IngestedContentToolName(event.GenAI.Tool.Name)
 }
 
 // ToolResultPlainText renders a tool result as text: a string as is; for an object or list (a

@@ -46,11 +46,11 @@ Nothing leaves the machine. The output holds file paths from your log.`,
 	SilenceUsage: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		userMode := rulesUserMode()
-		loaded, skipped, err := detect.LoadActiveSkipping(userMode, strings.TrimSpace(rulesCandidatesOpts.rulesDir))
+		loaded, skipped, invalid, err := detect.LoadActiveSkipping(userMode, strings.TrimSpace(rulesCandidatesOpts.rulesDir))
 		if err != nil {
 			return fmt.Errorf("load rules: %w", err)
 		}
-		detect.WarnSkipped(cmd.ErrOrStderr(), skipped)
+		detect.WarnSkipped(cmd.ErrOrStderr(), skipped, invalid)
 		var catalogs []*concepts.Catalog
 		report := candidatesReport{}
 		for _, lr := range loaded {
@@ -81,16 +81,22 @@ Nothing leaves the machine. The output holds file paths from your log.`,
 		if rulesCandidatesOpts.jsonOutput {
 			enc := json.NewEncoder(out)
 			enc.SetIndent("", " ")
-			return enc.Encode(report)
+			if err := enc.Encode(report); err != nil {
+				return err
+			}
+		} else {
+			for _, candidate := range report.Candidates {
+				fmt.Fprintf(out, "%4d  %-32s %s\n", candidate.Reads, candidate.Name, candidate.Example)
+			}
+			if len(report.Candidates) > 0 {
+				fmt.Fprintln(out)
+			}
+			fmt.Fprintf(out, "%d candidate(s) for %s among %d file(s) read in %s\n", len(report.Candidates), strings.Join(report.Catalogs, ", "), report.FilesRead, runtimeLog.EffectiveLogPath)
 		}
-		for _, candidate := range report.Candidates {
-			fmt.Fprintf(out, "%4d  %-32s %s\n", candidate.Reads, candidate.Name, candidate.Example)
-		}
-		if len(report.Candidates) > 0 {
-			fmt.Fprintln(out)
-		}
-		fmt.Fprintf(out, "%d candidate(s) for %s among %d file(s) read in %s\n", len(report.Candidates), strings.Join(report.Catalogs, ", "), report.FilesRead, runtimeLog.EffectiveLogPath)
-		return nil
+		// The store's rules that do not load were left out (named above), and with them any
+		// catalog only they use, whose files the list may then name: it exits non-zero, as
+		// `beacon scan` and `beacon rules list` do.
+		return detect.InvalidRulesError(invalid)
 	},
 }
 

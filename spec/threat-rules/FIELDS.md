@@ -12,6 +12,7 @@ Regenerate with `beacon rules fields --markdown > spec/threat-rules/FIELDS.md`.
 | `e.approval.reason` | string |
 | `e.approval.required` | bool |
 | `e.branch` | string |
+| `e.client.address` | string |
 | `e.command.command` | string |
 | `e.command.duration_ms` | int |
 | `e.command.exit_code` | int |
@@ -19,6 +20,11 @@ Regenerate with `beacon rules fields --markdown > spec/threat-rules/FIELDS.md`.
 | `e.command.parsed_commands` | list(asymptoteobserve.ParsedCommand) |
 | `e.command.parsed_incomplete` | bool |
 | `e.content.bytes` | int |
+| `e.content.excerpt_scan.candidates` | int |
+| `e.content.excerpt_scan.complete` | bool |
+| `e.content.excerpt_scan.plan` | string |
+| `e.content.excerpt_scan.scanned` | int |
+| `e.content.excerpts` | list(asymptoteobserve.ContentExcerpt) |
 | `e.content.hash` | string |
 | `e.content.included` | bool |
 | `e.content.redacted` | bool |

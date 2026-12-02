@@ -71,6 +71,11 @@ type Call struct {
 	// Normalized reports that the content is the gateway's translation of what the client sent,
 	// not the bytes themselves: fields the gateway does not translate are absent.
 	Normalized bool
+	// Truncated, on a response-phase call, reports that Body is only the start of a streamed
+	// reply that ran past the adapter's limit, cut where its last whole event ended. The
+	// pipeline analyzes and records the events Body holds, and records that the rest of the reply
+	// went through unrecorded (TooLarge).
+	Truncated bool
 	// RequestBody is, on a response-phase call, the body of the request it answers, in Protocol,
 	// when the adapter has it (Envoy holds both on one stream; Portkey's reply payload carries the
 	// request). When nothing else names the call's session, the pipeline names the reply's from
@@ -143,25 +148,51 @@ type Verdict struct {
 // Handler processes calls. It never fails: when analysis cannot complete, the pipeline's policy
 // decides the verdict, so an adapter always has an answer to give its gateway.
 //
-// An adapter calls Admit before it reads a call's content, with the most bytes it will read (the
-// content's size, or the adapter's own limit when the size is not known; see BodySize), and
-// Handle only if admitted. Admit reserves memory for the body: when the bodies being read and
-// analyzed fill the pipeline's budget, it waits briefly, then refuses with the verdict the policy
-// gives an overloaded call, and the adapter answers its gateway with that verdict at once,
-// without reading the body. Handle in turn waits for capacity to analyze, and gives the same
+// An adapter reserves memory for a body's content as it arrives, through a Reservation, and calls
+// Handle only once the body is in. Admit grows one call's reservation from held bytes, what its
+// bodies were admitted for so far (0 for a new call), to size, and release gives that growth back.
+// The pipeline counts a call for at most its whole budget, however far it grows, so that one call
+// larger than the budget can still run, alone. When the bodies being read and analyzed fill the
+// budget, a call's first reservation waits briefly, and a growth of a call that already holds
+// some of the budget does not wait at all, as a holder that waited could hold what the calls
+// queued ahead of it wait for. Admit then refuses with the verdict the policy gives an overloaded
+// call, and the adapter releases what the call holds and answers its gateway with that verdict at
+// once, reading no further. Handle in turn waits for capacity to analyze, and gives the same
 // verdict when there is none. Memory and processors are rationed separately so that a call being
 // uploaded never holds a processor, and neither lets calls queue until the gateway gives up on
-// them. An admitted adapter calls release when Handle returns.
+// them. An admitted adapter releases its reservation when Handle returns.
 //
 // Handle may answer before analysis ends, when nothing analysis finds could change the verdict;
 // the pipeline then keeps reading the Call. An adapter hands over a Call and everything it points
 // to (Body, Client.Headers, Request, Response) and never modifies or reuses them afterwards; it
 // reuses the Body's buffer only once the Handler calls Release, which it does exactly once for
 // every Call handed to Handle.
+//
+// A call that goes through without reaching Handle (refused at admission, larger than the
+// adapter's limit, unreadable) is reported to Unrecorded, with what the adapter knows of it at
+// that point: at least Gateway and Time, and Phase, ID, Client and Model once known. Nothing it
+// carries is content, and the Handler reads no Body; the call is not recorded, but that it went
+// through unrecorded is.
 type Handler interface {
-	Admit(ctx context.Context, size int64) (release func(), refused Verdict, ok bool)
+	Admit(ctx context.Context, held, size int64) (release func(), refused Verdict, ok bool)
 	Handle(ctx context.Context, c *Call) Verdict
+	Unrecorded(c *Call, why Unrecorded, detail string)
 }
+
+// Unrecorded is why a call went through without its content being analyzed or recorded.
+type Unrecorded string
+
+// Reasons a call goes unrecorded. They are written as the event's error.type, which survives
+// metadata-only retention, so they are a stable, closed set.
+const (
+	// Overloaded: refused because the bodies being read or the calls being analyzed filled the
+	// pipeline's capacity.
+	Overloaded Unrecorded = "overloaded"
+	// TooLarge: the body, or its decompressed form, exceeded the adapter's limit.
+	TooLarge Unrecorded = "too_large"
+	// Unreadable: the body could not be read or decoded.
+	Unreadable Unrecorded = "unreadable"
+)
 
 // Adapter connects one gateway to a Handler. Serve runs until ctx is cancelled or the adapter's
 // listener fails, and returns nil on cancellation.

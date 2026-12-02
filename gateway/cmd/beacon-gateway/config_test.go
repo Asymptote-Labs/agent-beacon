@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -44,6 +46,66 @@ func TestOutputsShareNoFile(t *testing.T) {
 	}
 	for _, r := range routes {
 		r.Sink.Close()
+	}
+}
+
+// An environment variable's value is one setting, never YAML: a token that begins with & or #, or
+// holds " #" or "$", is kept whole. A variable that is unset or empty is an error, not an empty
+// token that turns authentication off. Numbers can come from the environment; comments are not
+// expanded.
+func TestConfigEnv(t *testing.T) {
+	const file = "# token: ${BGW_TEST_UNSET_IN_COMMENT}\ngateways:\n  - type: portkey\n    addr: 0.0.0.0:4022\n    token: ${BGW_TEST_TOKEN}\npipeline:\n  max_in_flight: ${BGW_TEST_N}\n"
+	t.Setenv("BGW_TEST_N", "7")
+	for _, token := range []string{"&Qx7secret", "#Qx7secret", "Qx7 #secret", "Qx7$HOMEsecret", "*alias", "a\n  addr: 1.2.3.4:1"} {
+		t.Setenv("BGW_TEST_TOKEN", token)
+		cfg := parse(t, file)
+		var gw struct {
+			Addr  string `yaml:"addr"`
+			Token string `yaml:"token"`
+		}
+		if err := cfg.Gateways[0].Decode(&gw); err != nil || gw.Token != token || gw.Addr != "0.0.0.0:4022" {
+			t.Errorf("token %q loaded as %+v, %v", token, gw, err)
+		}
+		if cfg.Pipeline.MaxInFlight != 7 {
+			t.Errorf("max_in_flight = %d, want 7 from the environment", cfg.Pipeline.MaxInFlight)
+		}
+	}
+	for _, val := range []string{"unset", ""} {
+		if val == "unset" {
+			t.Setenv("BGW_TEST_TOKEN", "")
+			os.Unsetenv("BGW_TEST_TOKEN")
+		} else {
+			t.Setenv("BGW_TEST_TOKEN", val)
+		}
+		path := filepath.Join(t.TempDir(), "c.yaml")
+		if err := os.WriteFile(path, []byte(file), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := loadConfig(path); err == nil || !strings.Contains(err.Error(), "BGW_TEST_TOKEN") {
+			t.Errorf("%s token: loadConfig = %v, want an error naming the variable", val, err)
+		}
+	}
+}
+
+// pprof is served only where the admin listener is loopback, and a profile or trace asks for at
+// most maxProfileSeconds.
+func TestPprofBounded(t *testing.T) {
+	for admin, ok := range map[string]bool{"127.0.0.1:4029": true, "localhost:4029": true, "off": true, "0.0.0.0:4029": false, ":4029": false} {
+		path := filepath.Join(t.TempDir(), "c.yaml")
+		if err := os.WriteFile(path, []byte("admin: \""+admin+"\"\ndebug: {pprof: true}\ngateways: [{type: litellm}]\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := loadConfig(path); (err == nil) != ok {
+			t.Errorf("admin %s with pprof: loadConfig = %v, want ok %t", admin, err, ok)
+		}
+	}
+	h := capSeconds(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	for query, want := range map[string]int{"": http.StatusNoContent, "?seconds=30": http.StatusNoContent, "?seconds=3600": http.StatusBadRequest, "?seconds=x": http.StatusBadRequest} {
+		w := httptest.NewRecorder()
+		h(w, httptest.NewRequest(http.MethodGet, "/debug/pprof/profile"+query, nil))
+		if w.Code != want {
+			t.Errorf("profile%s: status %d, want %d", query, w.Code, want)
+		}
 	}
 }
 

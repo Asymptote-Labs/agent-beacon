@@ -67,18 +67,18 @@ var evalObserver func()
 
 // evaluate evaluates, in order, each expression that can be true for the action of the event in
 // (the rest are false having evaluated nothing that could fail: eventActions) and that ask wants,
-// every one when ask is nil. Each reads the event in the form it is compiled for (matcher.derived),
-// through in, so an event's derived fields are worked out once for every expression that reads
-// them. Each answer goes to answer: whether the expression held, or the error that stopped it, in
-// which case it did not hold. answer returns whether to go on; evaluate reports whether it did
-// until the last expression.
+// every one when ask is nil. Each reads the event in the form it is compiled for (matcher.derived,
+// matcher.presents), through in, so an event's derived fields are worked out once for every
+// expression that reads them. Each answer goes to answer: whether the expression held, or the
+// error that stopped it, in which case it did not hold. answer returns whether to go on; evaluate
+// reports whether it did until the last expression.
 func (x *expressions) evaluate(in *eventInput, ask func(i int) bool, answer func(i int, held bool, err error) bool) bool {
 	for _, i := range x.index.of(in.event.Event.Action) {
 		if ask != nil && !ask(i) {
 			continue
 		}
 		m := &x.match[i]
-		act := in.activation(m.derived)
+		act := in.activation(m)
 		if evalObserver != nil {
 			evalObserver()
 		}

@@ -13,7 +13,7 @@ reply headers and bodies. Anything built on Envoy's HTTP filter chain can use it
 
 Envoy carries the provider's own wire format, so `beacon-gateway` decodes the bodies the client
 sent and the provider returned. Only a `POST` with a body to a model endpoint is decoded. The
-path decides the protocol:
+path, in any letter case, decides the protocol:
 
 | Path ends in | Protocol |
 |--------------|----------|
@@ -28,12 +28,12 @@ passes through untouched.
 
 | | |
 |---|---|
-| Protocols | Anthropic Messages, OpenAI Chat Completions and OpenAI Responses, JSON and server-sent events. Gzip replies are decompressed. |
+| Protocols | Anthropic Messages, OpenAI Chat Completions and OpenAI Responses, JSON and server-sent events. Gzip and deflate bodies are decompressed, requests and replies alike, and a model call's `Accept-Encoding` is narrowed to them. |
 | Streaming | Yes. With the reply body `STREAMED`, chunks reach the client as they arrive and `beacon-gateway` records the reply when it ends. |
 | Token usage | Yes, from the provider's reply (`token.usage`). |
 | Sessions | A session header the client sends (`x-claude-code-session-id`, `session_id`, `x-session-id`, `conversation_id`), else a digest of the conversation's root when an identity is known, else one session per call. Claude Code sends `x-claude-code-session-id`. |
-| Identity | From request headers you name in `identity_headers`, typically set by Envoy's `jwt_authn` (`claim_to_headers`) or the gateway in front. Without identity headers and without a session header, every call is its own session. |
-| Client address | The first address in `x-forwarded-for` (set `use_remote_address: true` on the connection manager). |
+| Identity | From request headers you name in `identity_headers`, typically set by Envoy's `jwt_authn` (`claim_to_headers`) or the gateway in front. A header repeated on a request is read from its last value, the one a filter appends after verifying the caller. Without identity headers and without a session header, every call is its own session. |
+| Client address | Recorded as `client.address`: Envoy's `source.address` attribute, which the example configuration sends (`request_attributes: ["source.address"]`), else `x-forwarded-for` read from the right, where Envoy appends the peer it saw (`use_remote_address: true`). Behind other proxies, set `xff_trusted_hops` to their number, as Envoy's `xff_num_trusted_hops`. The first entry, which the client writes, is never used. |
 | Call id | `x-request-id`, which Envoy sets on every request. |
 
 <Note>
@@ -49,17 +49,48 @@ gateways:
   - type: envoy
     addr: 0.0.0.0:4021
     identity_headers:
-      user: x-user-id      # any request header; credential headers are refused
+      user: x-user-id      # any header, x-jwt-claim-sub too; credential and assertion headers, and any with token, secret, password or api-key in its name, are refused
       email: x-user-email
       team: x-team-id
+    # xff_trusted_hops: 1  # proxies in front of Envoy that append to x-forwarded-for
     # max_body: 33554432   # bytes held per body after decompression (default 32 MiB)
 outputs:
   - jsonl: /var/log/beacon/gateway-events.jsonl
     kinds: [beacon.event]
 ```
 
-A body larger than `max_body` passes through unrecorded. The listener speaks plain gRPC with no
-authentication, so expose it only to Envoy.
+A body larger than `max_body` passes through unrecorded, as a `gateway.call_unrecorded` event. A
+streamed (SSE) reply is the exception: the events that arrived within `max_body` (after
+decompression) are analyzed and recorded, with their text and tool calls, and the rest passes
+unread, recorded as a `too_large` `gateway.call_unrecorded` event that says how much was recorded.
+A client can make a reply that long by asking for more output (`n`, `logprobs`). Memory is
+reserved for a body as it arrives, not for the length its headers declare, and a reply's buffer
+never grows past `max_body`. The listener speaks plain gRPC with no authentication, so expose it
+only to Envoy.
+
+<Warning>
+Envoy passes request headers on as the client sent them. An identity header names the caller only
+when a filter you trust sets it on every request that reaches `ext_proc`. `jwt_authn` appends its
+claims after any copy the client sent, and `beacon-gateway` reads the last one, but a request that
+carries no JWT (`allow_missing`, a route without `requires`) keeps the client's copy, as do older
+Envoy releases on routes the filter skips. So remove the headers before the filter that sets them.
+The example configuration does, as its first HTTP filter, for the headers named above; keep its
+list and `identity_headers` in step:
+
+```yaml title="envoy.yaml (first HTTP filter)"
+- name: envoy.filters.http.header_mutation
+  typed_config:
+    "@type": type.googleapis.com/envoy.extensions.filters.http.header_mutation.v3.HeaderMutation
+    mutations:
+      request_mutations:
+        - remove: x-user-id
+        - remove: x-user-email
+        - remove: x-team-id
+# then jwt_authn (claim_to_headers), if you use it, then ext_proc
+```
+
+Route-level `request_headers_to_remove` is applied by the router, after `ext_proc` has read them.
+</Warning>
 
 ## Deploy with Envoy
 
@@ -68,6 +99,7 @@ matter:
 
 ```yaml title="envoy.yaml (excerpt)"
 http_filters:
+  - name: envoy.filters.http.header_mutation   # removes the client's identity headers (above)
   - name: envoy.filters.http.ext_proc
     typed_config:
       "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor
@@ -82,15 +114,29 @@ http_filters:
         response_body_mode: STREAMED
         request_trailer_mode: SKIP
         response_trailer_mode: SKIP
+      request_attributes: ["source.address"]   # the caller's address, for client.address
   - name: envoy.filters.http.router
 ```
 
+- **Identity headers.** The first filter removes client-sent `x-user-id`, `x-user-email` and
+  `x-team-id`, so the example records no caller a client claimed. Put the filter that sets them
+  from a verified credential (`jwt_authn`) between it and `ext_proc`, and change its list when you
+  name other headers in `identity_headers`.
 - **Request `BUFFERED`.** The request arrives whole and is sent in one message. Raise
   `per_connection_buffer_limit_bytes` on the listener and the provider cluster to match
   `max_body` (the example uses 32 MiB); Envoy's 1 MiB default is too small for a long agent
   conversation.
 - **Reply `STREAMED`.** Each chunk is forwarded as soon as `beacon-gateway` acknowledges it, which
   it does at once, so streaming keeps its token-by-token latency.
+- **Encodings.** `beacon-gateway` reads bodies in `gzip`, `deflate` or no encoding, in either
+  direction. On a model call it narrows the request's `Accept-Encoding` to those codings (keeping
+  the client's own order and weights; `identity` when none is left), so a reply the client asked
+  for in `br` or `zstd` comes back in one it can read. Leave Envoy free to mutate request headers
+  from `ext_proc` (no `mutation_rules` that forbid it). A reply in a coding it cannot read is
+  recorded as having gone through unrecorded.
+- **Paths.** Set `normalize_path: true` and `merge_slashes: true` on the connection manager, as the
+  example does, so Envoy routes the path the provider reads. `beacon-gateway` normalizes the paths
+  it is handed the same way before deciding what is a model call.
 - **The `beacon_gateway` cluster needs HTTP/2** (`http2_protocol_options`), as every gRPC
   cluster does.
 - **Route timeout.** Long generations outlast Envoy's 15 s default; the example sets `600s`.

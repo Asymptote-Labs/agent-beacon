@@ -17,6 +17,17 @@ import (
 type Record struct {
 	Kind  string
 	Value any
+	// claims are the marks the call that emitted the record added, released when the record is
+	// dropped (see claims).
+	claims *claims
+}
+
+// releaseClaims releases the claims of every record in recs. Records of one call share theirs,
+// which release once.
+func releaseClaims(recs []Record) {
+	for i := range recs {
+		recs[i].claims.release()
+	}
 }
 
 // KindFinding is the record kind of a finding, which the pipeline emits for every analyzer.
@@ -90,6 +101,8 @@ func newOutput(routes []Route, log *slog.Logger) *output {
 				n := droppedBy(err, len(batch))
 				rt.failed.Add(uint64(n))
 				log.Error("sink write", "sink", rt.Name, "records", len(batch), "dropped", n, "err", err)
+				// A sink says how many it dropped, not which: every record's call is released.
+				releaseClaims(batch)
 			}
 		})
 		o.routes = append(o.routes, rt)
@@ -101,6 +114,7 @@ func newOutput(routes []Route, log *slog.Logger) *output {
 func (o *output) emit(recs ...Record) {
 	for _, r := range o.routes {
 		var dropped int
+		put := recs
 		if len(r.Kinds) == 0 {
 			dropped = r.q.Put(recs...)
 		} else {
@@ -114,8 +128,11 @@ func (o *output) emit(recs ...Record) {
 			if len(sel) > 0 {
 				dropped = r.q.Put(sel...)
 			}
+			put = sel
 		}
 		if dropped > 0 {
+			// A full queue takes what fits and drops the rest.
+			releaseClaims(put[len(put)-dropped:])
 			// Log when the running count crosses a power of two: often at first, then rarely.
 			if n := r.q.Dropped(); bits.Len64(n-uint64(dropped)) != bits.Len64(n) {
 				o.log.Warn("output queue full; records dropped", "sink", r.Name, "dropped", n)

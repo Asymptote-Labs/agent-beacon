@@ -131,8 +131,10 @@ func drainSpool(spool localingest.Spool, s Session, emit Emit, summary *Summary,
 				summary.Rejected++
 				continue
 			}
-			var event schema.Event
-			if err := json.Unmarshal(line, &event); err != nil || event.Validate() != nil {
+			// A staged line is one a hook already wrote: its texts are what the hook kept, which
+			// the writer that appends it must know (asymptoteobserve.DecodeWrittenEvent).
+			event, err := asymptoteobserve.DecodeWrittenEvent(line)
+			if err != nil || event.Validate() != nil {
 				summary.Rejected++
 				continue
 			}

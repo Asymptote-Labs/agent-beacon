@@ -38,14 +38,28 @@ func LoadRule(path string) (*Rule, error) {
 }
 
 // SkippedRule is a file a loader left out because it needs a newer spec than this engine
-// supports: a rule, a rule that calls a predicate of definitions left out, or a definitions
-// file (Err.Definitions is set for one).
+// supports: a rule, a rule that calls a predicate of definitions left out, or a definitions file
+// (Err.Definitions is set for one).
 type SkippedRule struct {
 	Path string
 	Err  *UnsupportedSpecError
 }
 
-func (s SkippedRule) String() string { return s.Path + ": " + s.Err.Error() }
+func (s SkippedRule) String() string {
+	return s.Path + ": " + s.Err.Error()
+}
+
+// InvalidRule is a rule a store load set aside because it does not load (LoadStoreDir): it does
+// not decode or validate, or its id is another rule's. A newer Beacon would not load it either;
+// it needs fixing or removing. Err names the file.
+type InvalidRule struct {
+	Path string
+	Err  error
+}
+
+func (r InvalidRule) String() string {
+	return r.Err.Error()
+}
 
 // LoadDir loads the pack under root (LoadPackDir) and returns its rules, in the order of their
 // paths. A rule that fails to load fails it, naming the file, and so do a duplicate id and a

@@ -21,7 +21,7 @@ import (
 func stubRepo(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
-	for _, rel := range []string{beaconRelPath, collectorRelPath} {
+	for _, rel := range []string{beaconRelPath, collectorRelPath, gatewayRelPath} {
 		p := filepath.Join(root, rel)
 		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
 			t.Fatal(err)
@@ -131,7 +131,7 @@ func TestFilesMatchPostPushLayers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	post := PostPushLayers()
+	post := PostPushLayers(spec.Files)
 	if len(spec.Files) == 0 {
 		t.Fatal("expected artifact files in the spec")
 	}
@@ -144,6 +144,41 @@ func TestFilesMatchPostPushLayers(t *testing.T) {
 		if _, ok := spec.Files[want]; !ok {
 			t.Errorf("expected %q among the staged files, got %v", want, keys(spec.Files))
 		}
+	}
+}
+
+// Only a gateway scenario stages beacon-gateway and installs Envoy, from a hash-checked release
+// download; every other scenario keeps its image. Whatever is staged is made executable.
+func TestBuildWithGateway(t *testing.T) {
+	root := stubRepo(t)
+	plain, err := Build(Spec{RepoRoot: root}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := plain.Files[BeaconDir+"/beacon-gateway"]; ok || strings.Contains(strings.Join(plain.Layers, "\n"), "envoy") {
+		t.Fatal("a scenario without a gateway staged beacon-gateway or installed Envoy")
+	}
+	spec, err := Build(Spec{RepoRoot: root, WithGateway: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := spec.Files[BeaconDir+"/beacon-gateway"]; got != GatewayPath(root) {
+		t.Errorf("beacon-gateway staged from %q, want %q", got, GatewayPath(root))
+	}
+	layer := spec.Layers[len(spec.Layers)-1]
+	for _, want := range []string{"envoy-" + EnvoyVersion + "-linux-x86_64", EnvoySHA256, "sha256sum -c", "checksums.txt", EnvoyPath + " --version"} {
+		if !strings.Contains(layer, want) {
+			t.Errorf("Envoy layer lacks %q:\n%s", want, layer)
+		}
+	}
+	if post := PostPushLayers(spec.Files); !strings.Contains(post, "chmod 0755 "+BeaconDir+"/beacon-gateway") {
+		t.Errorf("beacon-gateway is staged but never made executable:\n%s", post)
+	}
+	if err := os.Remove(GatewayPath(root)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Build(Spec{RepoRoot: root, WithGateway: true}, nil); err == nil || !strings.Contains(err.Error(), BuildGatewayHint) {
+		t.Errorf("a missing beacon-gateway build: %v, want the build hint", err)
 	}
 }
 

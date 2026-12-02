@@ -71,7 +71,8 @@ func runScan(cmd *cobra.Command, args []string) error {
 		// A *detect.NoRulesError names any skipped rules itself, so they are not also warned about.
 		return err
 	}
-	detect.WarnSkipped(cmd.ErrOrStderr(), report.Skipped)
+	detect.WarnSkipped(cmd.ErrOrStderr(), report.Skipped, report.Invalid)
+	warnOtherExcerptPlans(cmd, report)
 	findings := report.Findings
 	// The --fail-on gate is a CI signal that must reflect every detection in the
 	// scan, so count it before --min-severity (a display-only filter) drops
@@ -105,6 +106,11 @@ func runScan(cmd *cobra.Command, args []string) error {
 		warnFailures(cmd, failed)
 		errs = append(errs, fmt.Errorf("scan incomplete: %d rule(s) could not be evaluated on every event", len(failed)))
 	}
+	// The store's rules that do not load were set aside and named above (WarnSkipped); the rest
+	// ran, and the scan says it is incomplete.
+	if err := detect.InvalidRulesError(report.Invalid); err != nil {
+		errs = append(errs, fmt.Errorf("scan incomplete: %w", err))
+	}
 	if failRank >= 0 && failCount > 0 {
 		errs = append(errs, fmt.Errorf("scan found %d finding(s) at or above %q", failCount, scanOpts.failOn))
 	}
@@ -125,6 +131,21 @@ func warnFailures(cmd *cobra.Command, failed []threatrules.RuleFailures) {
 		fmt.Fprintf(w, "warning: rule %q could not be evaluated on %d event(s), so its verdict there is unknown (first: event %s, session %s): %v\n",
 			f.RuleID, f.Events, event, session, f.First.Err)
 	}
+}
+
+// warnOtherExcerptPlans says, once, that some events had the text past their writer's cut searched
+// for other rules than these: an instruction there that only a rule added since would match was not
+// kept, so the scan cannot see it. When the plan of these rules cannot be made, it says that
+// instead: then no event can be checked.
+func warnOtherExcerptPlans(cmd *cobra.Command, report detect.ScanReport) {
+	if report.ExcerptPlanError != nil {
+		fmt.Fprintf(cmd.ErrOrStderr(), "warning: cannot tell which events were cut by writers using another excerpt plan than these rules': %v\n", report.ExcerptPlanError)
+		return
+	}
+	if report.OtherPlans == 0 {
+		return
+	}
+	fmt.Fprintf(cmd.ErrOrStderr(), "warning: %d event(s) were cut by writers using another excerpt plan than these rules' (%s): past the first 4 KiB of a prompt, page or tool result they keep only what the rules active then matched\n", report.OtherPlans, report.ExcerptPlan)
 }
 
 func printFindings(cmd *cobra.Command, findings []threatrules.Finding, scanned int, logPath string) {

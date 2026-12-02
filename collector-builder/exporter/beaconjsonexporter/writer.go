@@ -15,6 +15,9 @@ type jsonlWriter struct {
 	rotateBytes    int64
 	rotateArchives int
 	redactSecrets  bool
+	// excerpts keeps the excerpts of the texts the writer cuts that the rules would match on;
+	// nil keeps none.
+	excerpts *asymptoteobserve.Excerpter
 }
 
 func (w jsonlWriter) append(event beaconEvent) error {
@@ -45,7 +48,7 @@ func (w jsonlWriter) append(event beaconEvent) error {
 // configured (redact_secrets), and a browser chat answer kept to browserResponseStringLimit with its
 // duplicate in raw dropped.
 func (w jsonlWriter) sanitize(event beaconEvent) beaconEvent {
-	opts := asymptoteobserve.EventSanitizeOptions{RedactSecrets: w.redactSecrets}
+	opts := asymptoteobserve.EventSanitizeOptions{RedactSecrets: w.redactSecrets, Excerpts: w.excerpts}
 	if event.GenAI != nil && event.GenAI.Output != nil && browserChatHarnesses[event.Harness.Name] {
 		opts.GenAIOutputLimit = browserResponseStringLimit
 		event.Raw = withoutRawAnswer(event.Raw)

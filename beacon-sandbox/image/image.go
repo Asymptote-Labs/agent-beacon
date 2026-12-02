@@ -9,7 +9,9 @@ package image
 import (
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/beacon-sandbox/sandbox"
@@ -44,6 +46,14 @@ const (
 	// VectorPath is where the Linux packages install Vector, and the first fixed location Beacon's
 	// Vector discovery tries after --vector-bin and BEACON_VECTOR_BIN.
 	VectorPath = BeaconDir + "/vector"
+
+	// EnvoyVersion and EnvoySHA256 pin the Envoy that WithGateway installs: the release's
+	// linux-x86_64 binary (glibc, which the base image has), the minor the gateway's shipped
+	// configuration is validated against. The
+	// hash is the one the release's checksums.txt lists for that asset.
+	EnvoyVersion = "1.37.11"
+	EnvoySHA256  = "b9ebeed3ba6febcc0943810bddc27f66807ceaf9b1538d3e6db14284fbcb1ce8"
+	EnvoyPath    = "/usr/local/bin/envoy"
 
 	// DefaultBase is the only distro in the matrix today. M0 established that Modal
 	// offers no arch selection, so this is amd64.
@@ -207,12 +217,18 @@ type Spec struct {
 	// WithVector installs the release Vector at VectorPath, where the Linux packages put it. See
 	// scenario.Install.VerifyVectorForwarding.
 	WithVector bool
+
+	// WithGateway stages the beacon-gateway under test and installs the release Envoy, so the
+	// session's model calls can run through them. See scenario.Gateway.
+	WithGateway bool
 }
 
 // LinuxArtifacts are the binaries the sandbox needs, as host paths.
 type LinuxArtifacts struct {
 	Beacon    string
 	Collector string
+	// Gateway is the beacon-gateway build, resolved only for a gateway scenario.
+	Gateway string
 }
 
 // Artifacts resolves the Linux build outputs, with actionable errors since these are produced
@@ -223,15 +239,8 @@ type LinuxArtifacts struct {
 // exporter itself changed.
 func Artifacts(repoRoot string, log func(string, ...any)) (LinuxArtifacts, error) {
 	a := LinuxArtifacts{Beacon: BeaconPath(repoRoot)}
-	fi, err := os.Stat(a.Beacon)
-	if err != nil {
-		return a, fmt.Errorf("missing %s -- build it with: %s", a.Beacon, BuildBeaconHint)
-	}
-	// A zero-byte file is what an interrupted or failed build leaves behind. Rejecting it here
-	// beats a confusing exec failure inside the sandbox.
-	if fi.Size() == 0 {
-		return a, fmt.Errorf("%s is empty, so the build did not complete -- rebuild with: %s",
-			a.Beacon, BuildBeaconHint)
+	if err := builtArtifact(a.Beacon, BuildBeaconHint); err != nil {
+		return a, err
 	}
 	collector, err := EnsureCollector(repoRoot, log)
 	if err != nil {
@@ -239,6 +248,20 @@ func Artifacts(repoRoot string, log func(string, ...any)) (LinuxArtifacts, error
 	}
 	a.Collector = collector
 	return a, nil
+}
+
+// builtArtifact checks that a local build output exists and is not empty.
+func builtArtifact(path, hint string) error {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return fmt.Errorf("missing %s -- build it with: %s", path, hint)
+	}
+	// A zero-byte file is what an interrupted or failed build leaves behind. Rejecting it here
+	// beats a confusing exec failure inside the sandbox.
+	if fi.Size() == 0 {
+		return fmt.Errorf("%s is empty, so the build did not complete -- rebuild with: %s", path, hint)
+	}
+	return nil
 }
 
 // Build returns the provider-neutral image spec.
@@ -260,6 +283,14 @@ func Build(spec Spec, log func(string, ...any)) (sandbox.ImageSpec, error) {
 	art, err := Artifacts(spec.RepoRoot, log)
 	if err != nil {
 		return sandbox.ImageSpec{}, err
+	}
+	if spec.WithGateway {
+		// Like the Beacon binary, beacon-gateway must come from the working tree: it is the thing
+		// the gateway scenarios test.
+		art.Gateway = GatewayPath(spec.RepoRoot)
+		if err := builtArtifact(art.Gateway, BuildGatewayHint); err != nil {
+			return sandbox.ImageSpec{}, err
+		}
 	}
 
 	pkgs := "curl ca-certificates git tar ripgrep procps sudo python3 jq"
@@ -306,6 +337,9 @@ func Build(spec Spec, log func(string, ...any)) (sandbox.ImageSpec, error) {
 	if spec.WithVector {
 		layers = append(layers, vectorLayer())
 	}
+	if spec.WithGateway {
+		layers = append(layers, envoyLayer())
+	}
 
 	if spec.WithDocker {
 		// Group membership is set at image build time; adding it later would need a re-login to
@@ -314,13 +348,17 @@ func Build(spec Spec, log func(string, ...any)) (sandbox.ImageSpec, error) {
 			fmt.Sprintf("RUN usermod -aG docker %s", AgentUser))
 	}
 
+	files := map[string]string{
+		BeaconDir + "/beacon":         art.Beacon,
+		BeaconDir + "/beacon-otelcol": art.Collector,
+	}
+	if art.Gateway != "" {
+		files[BeaconDir+"/beacon-gateway"] = art.Gateway
+	}
 	return sandbox.ImageSpec{
 		Base:   spec.Base,
 		Layers: layers,
-		Files: map[string]string{
-			BeaconDir + "/beacon":         art.Beacon,
-			BeaconDir + "/beacon-otelcol": art.Collector,
-		},
+		Files:  files,
 	}, nil
 }
 
@@ -397,13 +435,38 @@ func vectorLayer() string {
 		VectorPath + " --version"
 }
 
-// PostPushLayers are the commands that must run after the artifact files land. The
-// provider snapshots after Put, so these run in the first launched instance instead.
-func PostPushLayers() string {
-	return fmt.Sprintf("chmod 0755 %s/beacon %s/beacon-otelcol && "+
-		"ln -sf %s/beacon /usr/local/bin/beacon && "+
-		"ln -sf %s/beacon-otelcol /usr/local/bin/beacon-otelcol",
-		BeaconDir, BeaconDir, BeaconDir, BeaconDir)
+// envoyLayer downloads the release Envoy and installs it at EnvoyPath.
+//
+// At image build, the only moment with unrestricted egress, and appended after the shared layers
+// so every other scenario keeps its cached image. The binary must match the pinned hash, and the
+// release's own checksums file must list the same hash, so a typo in the pin is caught along with a
+// bad download; the layer ends by running `envoy --version`.
+func envoyLayer() string {
+	asset := fmt.Sprintf("envoy-%s-linux-x86_64", EnvoyVersion)
+	base := "https://github.com/envoyproxy/envoy/releases/download/v" + EnvoyVersion
+	return "RUN set -e; cd /tmp; " +
+		fmt.Sprintf("curl -fsSL -o %s %s/%s; ", asset, base, asset) +
+		fmt.Sprintf("curl -fsSL -o envoy-sums %s/checksums.txt.asc; ", base) +
+		fmt.Sprintf("echo '%s  %s' | sha256sum -c -; ", EnvoySHA256, asset) +
+		fmt.Sprintf("grep -q '^%s  %s$' envoy-sums; ", EnvoySHA256, asset) +
+		fmt.Sprintf("install -m 0755 %s %s; rm -f %s envoy-sums; ", asset, EnvoyPath, asset) +
+		EnvoyPath + " --version"
+}
+
+// PostPushLayers are the commands that must run after the artifact files land, for the files an
+// image staged: each is made executable and linked into /usr/local/bin. The provider snapshots
+// after Put, so these run in the first launched instance instead.
+func PostPushLayers(files map[string]string) string {
+	remotes := make([]string, 0, len(files))
+	for remote := range files {
+		remotes = append(remotes, remote)
+	}
+	sort.Strings(remotes)
+	cmds := make([]string, 0, 2*len(remotes))
+	for _, remote := range remotes {
+		cmds = append(cmds, "chmod 0755 "+remote, "ln -sf "+remote+" /usr/local/bin/"+path.Base(remote))
+	}
+	return strings.Join(cmds, " && ")
 }
 
 // PathPrepend is the PATH the agent user needs to reach both claude and beacon.

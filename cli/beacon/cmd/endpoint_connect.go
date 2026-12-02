@@ -344,7 +344,7 @@ func scriptForwarderStatusLine(status service.Status) string {
 	case "com.beacon.endpoint.falcon-forwarder":
 		name = "Falcon LogScale forwarder"
 	}
-	line := fmt.Sprintf("%s: loaded=%t running=%t", name, status.Loaded, status.Running)
+	line := fmt.Sprintf("%s: %s", name, loadedRunning(status))
 	if !status.Loaded && status.Message != "" {
 		line += " (" + status.Message + ")"
 	}
@@ -364,6 +364,9 @@ func dashboardHomeURL(base string) string {
 }
 
 func managedIngestStatusLine(status asymptote.ManagedIngestStatus) string {
+	if status.Unknown {
+		return "Beacon Cloud: unknown (" + status.Message + ")"
+	}
 	if !status.Enabled {
 		if status.Message != "" {
 			return "Beacon Cloud: not connected (" + status.Message + ")"
@@ -376,7 +379,7 @@ func managedIngestStatusLine(status asymptote.ManagedIngestStatus) string {
 		fmt.Fprintf(&b, " to %s", status.OrganizationName)
 	}
 	fmt.Fprintf(&b, " as device %s", status.DeviceID)
-	fmt.Fprintf(&b, "; forwarder loaded=%t running=%t", status.Forwarder.Loaded, status.Forwarder.Running)
+	fmt.Fprintf(&b, "; forwarder %s", loadedRunning(status.Forwarder))
 	if status.PrivacyMode != "" {
 		fmt.Fprintf(&b, "; privacy %s", managedprivacy.Label(status.PrivacyMode))
 	}

@@ -154,6 +154,19 @@ func (m *Memory) Add(_ context.Context, entries ...Entry) ([]bool, error) {
 	return added, nil
 }
 
+// Delete implements Store.
+func (m *Memory) Delete(_ context.Context, keys ...string) error {
+	for _, k := range keys {
+		h, s := m.hash(k)
+		s.mu.Lock()
+		if g, _, ok := s.find(h); ok {
+			s.delete(g, h)
+		}
+		s.mu.Unlock()
+	}
+	return nil
+}
+
 // pack is e's entry, written at now (Unix nanoseconds). Its expiry is rounded up to the
 // millisecond, so a key never expires before it should, and outlives its TTL by less than one.
 func pack(e Entry, now int64) entry {

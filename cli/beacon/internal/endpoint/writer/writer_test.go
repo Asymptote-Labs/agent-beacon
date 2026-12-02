@@ -3,6 +3,7 @@ package writer
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -11,8 +12,10 @@ import (
 	"sync"
 	"testing"
 
+	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
 )
 
 func TestAppendEventPrunesNumberedArchives(t *testing.T) {
@@ -434,5 +437,50 @@ func TestLastLineReadsAMaxSizedEvent(t *testing.T) {
 	}
 	if line != string(payload) {
 		t.Fatalf("LastLine returned %d bytes, want %d", len(line), len(payload))
+	}
+}
+
+// A rules store plan the CLI's writers cannot use is warned about once a run, not passed over:
+// the events are searched with the plan of the built-in rules, which each names.
+func TestAppendEventWarnsOnceOfAPlanItCannotUse(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	rules := filepath.Join(endpointconfig.BaseDir(true), "rules")
+	if err := os.MkdirAll(rules, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	plan := textscan.PlanPath(rules)
+	if err := os.WriteFile(plan, []byte(`{"version": 99}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var warnings bytes.Buffer
+	PlanWarnings = &warnings
+	t.Cleanup(func() { PlanWarnings = os.Stderr })
+
+	path := filepath.Join(t.TempDir(), "runtime.jsonl")
+	for i := range 2 {
+		event := schema.NewEvent(schema.NewEventOptions{Action: "prompt.submitted", Harness: schema.HarnessInfo{Name: "test"}, Message: "prompt"})
+		event.Session = &schema.SessionInfo{ID: fmt.Sprint("s", i)}
+		event.Prompt = &schema.PromptInfo{Text: strings.Repeat("The build ran the tests and wrote the notes. ", 400)}
+		if _, err := AppendEvent(event, Options{Path: path, UserMode: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := warnings.String(); strings.Count(got, "beacon: warning:") != 1 || !strings.Contains(got, plan) || !strings.Contains(got, "version 99") {
+		t.Fatalf("warnings %q, want the refused plan once", got)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var event asymptoteobserve.Event
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			t.Fatal(err)
+		}
+		if event.Content == nil || event.Content.ExcerptScan == nil || event.Content.ExcerptScan.Plan != textscan.BaselinePlan().Short() {
+			t.Fatalf("event content %+v, want a scan with the built-in rules' plan", event.Content)
+		}
 	}
 }

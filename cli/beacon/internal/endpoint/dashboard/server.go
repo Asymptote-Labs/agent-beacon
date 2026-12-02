@@ -375,12 +375,12 @@ func Handler(opts Options) (http.Handler, error) {
 		q := r.URL.Query()
 		resp, err := RunScan(rulesUserMode, opts.LogPath, "", q.Get("session"), q.Get("min_severity"))
 		var noRules *detect.NoRulesError
-		if errors.As(err, &noRules) && len(noRules.Skipped) > 0 {
-			// Every rule needs a newer Beacon: keep the error status, and carry the
-			// skip list so the UI can say which rules and versions.
+		if errors.As(err, &noRules) && (len(noRules.Skipped) > 0 || len(noRules.Invalid) > 0) {
+			// Every rule was set aside: keep the error status, and carry what was set aside and
+			// why, so the UI can say which rules need a newer Beacon and which do not load.
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
-			_ = json.NewEncoder(w).Encode(map[string]any{"error": err.Error(), "skipped": detect.SkippedStrings(noRules.Skipped)})
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": err.Error(), "skipped": detect.SkippedStrings(noRules.Skipped), "invalid": detect.InvalidStrings(noRules.Invalid)})
 			return
 		}
 		if err != nil {

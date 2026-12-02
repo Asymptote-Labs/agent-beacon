@@ -5,8 +5,13 @@
 package codec
 
 import (
+	"bytes"
 	"fmt"
+	"net/url"
+	"path"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/asymptote-labs/agent-beacon/gateway/llm"
 )
@@ -43,15 +48,81 @@ func For(p llm.Protocol) (Codec, bool) {
 // routes of other resources that end the same way (notDecoded). The query is ignored. Token
 // counting, batches, model listing, embeddings, and Responses' retrieval, input items, cancel and
 // compaction endpoints do not end in an endpoint and are "".
-func Detect(path string) llm.Protocol {
-	path, _, _ = strings.Cut(path, "?")
-	path = strings.TrimSuffix(path, "/")
+//
+// The path is read as a server routes it: percent-escapes decoded, dot segments resolved,
+// repeated slashes merged and letter case ignored. Matched raw, "/v1/messag%65s", "/v1/messages/."
+// or "/V1/MESSAGES" were no model call, so neither phase was recorded, while an upstream that
+// normalizes its paths, or routes them case-insensitively, served them as one.
+func Detect(rawPath string) llm.Protocol {
+	p, _, _ := strings.Cut(rawPath, "?")
+	if unescaped, err := url.PathUnescape(p); err == nil {
+		p = unescaped
+	}
+	if p != "" {
+		if p[0] != '/' {
+			p = "/" + p
+		}
+		// A path that is already clean comes back as it is, without a copy.
+		p = path.Clean(p)
+	}
+	p = strings.TrimSuffix(p, "/")
 	for _, e := range endpoints {
-		if parent, ok := strings.CutSuffix(path, e.suffix); ok && !notDecoded(parent) {
+		if parent, ok := cutSuffixFold(p, e.suffix); ok && !notDecoded(parent) {
 			return e.protocol
 		}
 	}
 	return ""
+}
+
+// cutSuffixFold is strings.CutSuffix under Unicode simple case folding, as strings.EqualFold
+// compares: suffix is ASCII, and s may end in any rune that folds to its letters ("ſ" to "s",
+// Kelvin's "K" to "k"), since a router that folds case by Unicode rules serves those too. Reading
+// one more path as a model call costs a decode; reading one fewer drops a call from the record.
+// It compares in place and allocates nothing.
+func cutSuffixFold(s, suffix string) (string, bool) {
+	for i := len(suffix) - 1; i >= 0; i-- {
+		r, n := utf8.DecodeLastRuneInString(s)
+		if n == 0 || !foldsTo(r, suffix[i]) {
+			return "", false
+		}
+		s = s[:len(s)-n]
+	}
+	return s, true
+}
+
+// foldsTo reports whether r is the ASCII byte b under Unicode simple case folding.
+func foldsTo(r rune, b byte) bool {
+	if r < utf8.RuneSelf {
+		return lowerASCII(byte(r)) == lowerASCII(b)
+	}
+	for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+		if f < utf8.RuneSelf && lowerASCII(byte(f)) == lowerASCII(b) {
+			return true
+		}
+	}
+	return false
+}
+
+func lowerASCII(b byte) byte {
+	if 'A' <= b && b <= 'Z' {
+		return b + 'a' - 'A'
+	}
+	return b
+}
+
+// equalFoldASCII reports whether s and t are equal ignoring ASCII letter case only. Exempting a
+// route from decoding (notDecoded) takes the narrower match, so that a lookalike rune such as "ſ"
+// in "threadſ" never exempts a model call.
+func equalFoldASCII(s, t string) bool {
+	if len(s) != len(t) {
+		return false
+	}
+	for i := range len(s) {
+		if lowerASCII(s[i]) != lowerASCII(t[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 var endpoints = []struct {
@@ -65,18 +136,21 @@ var endpoints = []struct {
 
 // notDecoded reports that an endpoint under parent belongs to another resource: OpenAI Assistants'
 // thread messages and runs ("/v1/threads/<id>/messages", also under Azure's "/openai/threads/"),
-// and a stored chat completion's messages ("/v1/chat/completions/<id>/messages").
+// and a stored chat completion's messages ("/v1/chat/completions/<id>/messages"), in any letter case.
 func notDecoded(parent string) bool {
-	segs := strings.Split(strings.Trim(parent, "/"), "/")
-	for i, s := range segs {
+	var prev string
+	for rest := strings.Trim(parent, "/"); ; {
+		s, after, more := strings.Cut(rest, "/")
 		switch {
-		case s == "threads":
+		case equalFoldASCII(s, "threads"):
 			return true
-		case s == "completions" && i > 0 && segs[i-1] == "chat" && i < len(segs)-1:
+		case more && equalFoldASCII(s, "completions") && equalFoldASCII(prev, "chat"):
 			return true
+		case !more:
+			return false
 		}
+		prev, rest = s, after
 	}
-	return false
 }
 
 // DecodeRequest decodes a request body of protocol p.
@@ -85,6 +159,7 @@ func DecodeRequest(p llm.Protocol, body []byte) (*llm.Request, error) {
 	if !ok {
 		return nil, fmt.Errorf("codec: unknown protocol %q", p)
 	}
+	body, _ = trimBOM(body)
 	return c.DecodeRequest(body)
 }
 
@@ -94,5 +169,14 @@ func DecodeResponse(p llm.Protocol, body []byte) (*llm.Response, error) {
 	if !ok {
 		return nil, fmt.Errorf("codec: unknown protocol %q", p)
 	}
+	body, _ = trimBOM(body)
 	return c.DecodeResponse(body)
+}
+
+// trimBOM drops a leading UTF-8 byte order mark. Servers and SDKs that read a body as UTF-8 text
+// drop it too, so a body led by one was a model call to them and, refused by the JSON decoder
+// here, a body that did not decode.
+func trimBOM(body []byte) ([]byte, bool) {
+	rest, ok := bytes.CutPrefix(body, []byte("\xef\xbb\xbf"))
+	return rest, ok
 }

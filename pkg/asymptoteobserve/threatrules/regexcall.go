@@ -8,6 +8,8 @@ import (
 	"github.com/google/cel-go/common/types"
 	"github.com/google/cel-go/common/types/ref"
 	"github.com/google/cel-go/interpreter"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
 )
 
 // prefilteredMatches compiles the constant pattern of a matches() call once, when the program is
@@ -33,7 +35,7 @@ var prefilteredMatches = &interpreter.RegexOptimization{
 // pattern is a compiled pattern and its prefilter, nil when the pattern implies no literal.
 type pattern struct {
 	re *regexp.Regexp
-	pf *prefilter
+	pf *textscan.Prefilter
 }
 
 // patternTable holds every pattern compiled so far, by its text, and numbers the atoms of their
@@ -55,7 +57,7 @@ var patternTable struct {
 	ids    map[string]uint32   // a canonical atom -> its number, from 1
 	atoms  []string            // atoms[number-1]
 	count  atomic.Int32        // len(atoms), read without the lock
-	built  atomic.Pointer[automaton]
+	built  atomic.Pointer[textscan.Automaton]
 }
 
 // maxSharedPatterns bounds the pattern table, and maxAtoms the atoms it numbers. A pack has a
@@ -74,8 +76,8 @@ func compiledPattern(text string) *pattern {
 		return p
 	}
 	if re, err := regexp.Compile(text); err == nil {
-		if pf, err := compilePrefilter(text); err == nil {
-			if pf.op == pfTrue {
+		if pf, err := textscan.CompilePrefilter(text); err == nil {
+			if pf.Op == textscan.OpTrue {
 				pf = nil
 			}
 			p = &pattern{re: re, pf: pf}
@@ -102,18 +104,18 @@ func compiledPattern(text string) *pattern {
 // numberAtoms gives every atom of a prefilter being stored its number, numbering the atoms the
 // table does not have yet while it holds fewer than maxAtoms; an atom past that keeps number 0.
 // The table's lock is held.
-func numberAtoms(pf *prefilter) {
-	if pf.op == pfAtom {
-		id, ok := patternTable.ids[pf.atom]
+func numberAtoms(pf *textscan.Prefilter) {
+	if pf.Op == textscan.OpAtom {
+		id, ok := patternTable.ids[pf.Atom]
 		if !ok && len(patternTable.atoms) < maxAtoms {
-			patternTable.atoms = append(patternTable.atoms, pf.atom)
+			patternTable.atoms = append(patternTable.atoms, pf.Atom)
 			id = uint32(len(patternTable.atoms))
-			patternTable.ids[pf.atom] = id
+			patternTable.ids[pf.Atom] = id
 			patternTable.count.Store(int32(id))
 		}
-		pf.id = id
+		pf.ID = id
 	}
-	for _, sub := range pf.subs {
+	for _, sub := range pf.Subs {
 		numberAtoms(sub)
 	}
 }
@@ -127,7 +129,7 @@ type matchesCall struct {
 	overload string
 	args     []interpreter.InterpretableV2
 	re       *regexp.Regexp
-	pf       *prefilter // nil when the pattern implies no literal
+	pf       *textscan.Prefilter // nil when the pattern implies no literal
 }
 
 func (m *matchesCall) ID() int64                           { return m.id }
@@ -180,7 +182,7 @@ func (m *matchesCall) match(frame *interpreter.ExecutionFrame, vals []ref.Val) r
 	} else {
 		t = plainText(s)
 	}
-	if m.pf != nil && !m.pf.holds(t) {
+	if m.pf != nil && !holds(m.pf, t) {
 		return types.False
 	}
 	return types.Bool(t.matches(m.re))

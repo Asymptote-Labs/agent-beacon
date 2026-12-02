@@ -55,6 +55,9 @@ type Artifacts struct {
 	// ForwardedLog is what the ingest stand-in received from the bundled Vector, for scenarios
 	// that verify forwarding. The other forwarding artifacts sit beside it in Dir.
 	ForwardedLog string
+	// GatewayLog is the beacon events the gateway recorded, for gateway scenarios. Its counters
+	// and logs sit beside it in Dir.
+	GatewayLog string
 	// Meta records what produced this run.
 	Meta map[string]string
 }
@@ -212,7 +215,7 @@ func Run(ctx context.Context, p sandbox.Provider, sc scenario.Scenario, opts Opt
 	// case -- the CI job placed the binaries before this process started, so there is no staged
 	// tree to fix up.
 	if len(imgSpec.Files) > 0 {
-		if _, err := p.Exec(ctx, inst, image.PostPushLayers(),
+		if _, err := p.Exec(ctx, inst, image.PostPushLayers(imgSpec.Files),
 			sandbox.ExecOpts{User: lay.PrivilegedUser(), Timeout: time.Minute}); err != nil {
 			return art, fmt.Errorf("prepare binaries: %w", err)
 		}
@@ -256,6 +259,10 @@ func Run(ctx context.Context, p sandbox.Provider, sc scenario.Scenario, opts Opt
 
 	logPath := sh.Join(lay.WorkDir, "runtime.jsonl")
 	prompt := scenario.Expand(sc.Prompt, canary, sentinel, lay.WorkDir)
+
+	// Before the argv sampler and the session, so the gateway is up when the first model call
+	// leaves, and its own processes are already running when the sampler looks.
+	gatewayOK := sc.RoutesThroughGateway() && gatewaySetup(ctx, g, agent, &art, logf)
 
 	// Start the credential sampler BEFORE the session, so it observes the agent's own
 	// processes while they are alive. See shell.ArgvSampler.
@@ -315,7 +322,12 @@ func Run(ctx context.Context, p sandbox.Provider, sc scenario.Scenario, opts Opt
 	} else {
 		logf("running session (budget $%.2f, timeout %s)", sc.Budget(), sc.Timeout())
 		var err error
-		res, err = g.Exec(ctx, sh.CIExecSession(logPath, sessionDir, claudeFlags(sc, prompt, sh)), sessionOpts)
+		session := sh.CIExecSession(logPath, sessionDir, claudeFlags(sc, prompt, sh))
+		if gatewayOK {
+			// On beacon ci exec, whose child claude inherits it.
+			session = sh.WithEnv("ANTHROPIC_BASE_URL", GatewayBaseURL, session)
+		}
+		res, err = g.Exec(ctx, session, sessionOpts)
 		if err != nil {
 			logf("session exec error: %v", err)
 		}
@@ -481,6 +493,9 @@ func Run(ctx context.Context, p sandbox.Provider, sc scenario.Scenario, opts Opt
 	if sc.VerifiesVectorForwarding() {
 		forwardCollect(ctx, g, agent, logPath, canary, runDir, forwardOK, &art, logf)
 	}
+	if sc.RoutesThroughGateway() {
+		gatewayCollect(ctx, g, agent, runDir, &art, logf)
+	}
 
 	// Reinstall before uninstall, for the same reason uninstall runs here at all: the log is already
 	// on the host, so restarting the collector cannot disturb a capture assertion.
@@ -629,6 +644,7 @@ func imageSpecFor(p sandbox.Platform, sc scenario.Scenario, opts Options,
 		WithDocker:    sc.NeedsRealSystemd(),
 		NSSOnlyUser:   sc.NeedsNSSOnlyUser(),
 		WithVector:    sc.VerifiesVectorForwarding(),
+		WithGateway:   sc.RoutesThroughGateway(),
 	}, logf)
 }
 

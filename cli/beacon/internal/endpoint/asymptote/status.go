@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"time"
 
@@ -19,7 +20,10 @@ const CredentialCheckTimeout = 3 * time.Second
 
 // ManagedIngestStatus is what `beacon endpoint status` reports about managed forwarding.
 type ManagedIngestStatus struct {
-	Enabled          bool           `json:"enabled"`
+	Enabled bool `json:"enabled"`
+	// Unknown is true when this account lacked the permission to read the enrollment, so Enabled
+	// is false only because nothing could be read. Message carries the reason.
+	Unknown          bool           `json:"unknown,omitempty"`
 	IngestURL        string         `json:"ingest_url,omitempty"`
 	DeviceID         string         `json:"device_id,omitempty"`
 	KeyPrefix        string         `json:"key_prefix,omitempty"`
@@ -58,6 +62,9 @@ func Status(userMode bool, opts StatusOptions) ManagedIngestStatus {
 	if err != nil {
 		status := ManagedIngestStatus{Enabled: false, ConnectIncomplete: incomplete}
 		switch {
+		case errors.Is(err, fs.ErrPermission):
+			status.Unknown = true
+			status.Message = err.Error()
 		case !errors.Is(err, ErrNotEnrolled):
 			status.Message = err.Error()
 		case incomplete:
@@ -87,6 +94,9 @@ func Status(userMode bool, opts StatusOptions) ManagedIngestStatus {
 			Forwarder:         ForwarderStatus(userMode),
 			Message:           message,
 		}
+	}
+	if _, err := statFile(VectorConfigPath(userMode)); errors.Is(err, fs.ErrPermission) {
+		return ManagedIngestStatus{Unknown: true, DeviceID: enrollment.DeviceID, Message: err.Error()}
 	}
 	if !Connected(userMode) {
 		privacyMode, _ := managedprivacy.Normalize(enrollment.PrivacyMode)

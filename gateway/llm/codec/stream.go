@@ -370,3 +370,11 @@ func (s jsonString) set(dst *string) {
 
 // empty reports that the string decodes to "".
 func (s jsonString) empty() bool { return len(s.q) == 2 }
+
+// equals reports that the string decodes to t, allocating only for one with escapes.
+func (s jsonString) equals(t string) bool {
+	if s.plain {
+		return string(s.q[1:len(s.q)-1]) == t
+	}
+	return unquote(s.q) == t
+}
