@@ -12,6 +12,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/asymptote"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/siempack"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/vectorcheckpoint"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 )
 
@@ -118,7 +119,7 @@ func TestForwarderInstallWritesStateValidatesThenRunsTheService(t *testing.T) {
 		"azure_client_secret = '''SECRET[beacon_sentinel.client_secret]'''",
 		`[secret.beacon_sentinel]`,
 		`read_from = "beginning"`,
-		`include = ["/var/log/beacon-agent/runtime.jsonl", "/var/log/beacon-agent/runtime.jsonl.1"]`,
+		`include = ["/var/log/beacon-agent/runtime.jsonl", "/var/log/beacon-agent/runtime.jsonl.1", "/var/log/beacon-agent/runtime.jsonl.2", `,
 		`data_dir = "` + siempack.TOMLEscape(filepath.Join(f.dir, dataDirName)) + `"`,
 		`type = "internal_logs"`,
 	} {
@@ -388,7 +389,7 @@ func TestManualVectorConfigKeepsItsEnvironmentContract(t *testing.T) {
 		}
 	}
 	for _, unwanted := range []string{"{{", "SECRET[", "internal_logs"} {
-		if strings.Contains(strings.ReplaceAll(manual, "{{LOG_PATH}}", ""), unwanted) {
+		if strings.Contains(strings.NewReplacer("{{LOG_PATH}}", "", "{{RETAINED_LOG_PATHS}}", "").Replace(manual), unwanted) {
 			t.Errorf("manual vector.toml contains %q", unwanted)
 		}
 	}
@@ -562,5 +563,110 @@ func TestForwarderRefusesACredentialVectorCannotTake(t *testing.T) {
 		if _, err := Install(o); err == nil || !strings.Contains(err.Error(), "secret store") {
 			t.Errorf("secret %q: %v", secret, err)
 		}
+	}
+}
+
+// An upgrade from a pack that read only the live log and its newest archive records the older
+// archives as sent, with the forwarder stopped, before the pack that reads every archive first
+// runs, so they are not sent again; what the older forwarder had positions for stays where it was.
+// An upgrade that may not stop a running forwarder keeps the previous config instead.
+func TestForwarderUpgradeDoesNotResendTheArchivesAnOlderPackSent(t *testing.T) {
+	f := newForwarderFixture(t)
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	for i, suffix := range []string{"", ".1", ".2", ".3"} {
+		if err := os.WriteFile(logPath+suffix, []byte(`{"n":`+string(rune('0'+i))+`}`+"\n"+`{"more":true}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	o := validInstall()
+	o.LogPath = logPath
+	if _, err := Install(o); err != nil {
+		t.Fatal(err)
+	}
+	dataDir := filepath.Join(f.dir, dataDirName)
+	configPath := filepath.Join(f.dir, configFileName)
+	files, err := vectorcheckpoint.RetainedFiles(logPath)
+	if err != nil || len(files) != 4 {
+		t.Fatalf("retained files %v, %v", files, err)
+	}
+	// A new install sends what installs always sent: the live log and its newest archive, from
+	// read_from; the older archives already on disk start at their end.
+	installed, err := vectorcheckpoint.Read(dataDir, runtimeSourceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		position, ok := vectorcheckpoint.ByChecksum(installed)[file.Checksum]
+		if file.Index < 2 && ok || file.Index >= 2 && position != file.End {
+			t.Fatalf("after a new install %s has checkpoint %d (%t)", file.Path, position, ok)
+		}
+	}
+	// What an older Beacon's forwarder left: positions in the live log and its newest archive only.
+	olderForwarder := func() {
+		t.Helper()
+		if err := os.Remove(filepath.Join(dataDir, retainedArchivesMarker)); err != nil && !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		var entries []vectorcheckpoint.Checkpoint
+		for _, file := range files {
+			if file.Index < 2 {
+				entries = append(entries, vectorcheckpoint.AtChecksum(file.Checksum, 3, now()))
+			}
+		}
+		if err := vectorcheckpoint.Write(dataDir, runtimeSourceID, entries); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(configPath, []byte("# the older pack\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		f.svc.running = true
+	}
+
+	olderForwarder()
+	result, err := Reconcile(ReconcileOptions{NoStart: true})
+	if err != nil || result.Warning == "" {
+		t.Fatalf("no-start upgrade of a running forwarder = %+v, %v; want the previous config kept", result, err)
+	}
+	if readFile(t, configPath) != "# the older pack\n" || retainedArchivesSettled(dataDir) {
+		t.Fatal("a no-start upgrade put the new pack in place under a running forwarder")
+	}
+
+	// Checkpoints that cannot be made ready keep the previous config running.
+	if err := os.WriteFile(vectorcheckpoint.Path(dataDir, runtimeSourceID), []byte("not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result, err = Reconcile(ReconcileOptions{})
+	if err != nil || result.Warning == "" || !f.svc.running {
+		t.Fatalf("upgrade that could not record the archives = %+v, %v, running %t", result, err, f.svc.running)
+	}
+	if readFile(t, configPath) != "# the older pack\n" || retainedArchivesSettled(dataDir) {
+		t.Fatal("the new pack was put in place before its archives were recorded")
+	}
+	olderForwarder()
+
+	unloads := f.svc.unloads
+	result, err = Reconcile(ReconcileOptions{})
+	if err != nil || result.Warning != "" || !result.Restarted {
+		t.Fatalf("upgrade = %+v, %v", result, err)
+	}
+	if f.svc.unloads != unloads+1 || !f.svc.running {
+		t.Fatalf("unloads %d->%d running %t; want stopped once and started again", unloads, f.svc.unloads, f.svc.running)
+	}
+	entries, err := vectorcheckpoint.Read(dataDir, runtimeSourceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	positions := vectorcheckpoint.ByChecksum(entries)
+	for _, file := range files {
+		want := file.End
+		if file.Index < 2 {
+			want = 3
+		}
+		if positions[file.Checksum] != want {
+			t.Fatalf("%s: position %d, want %d", file.Path, positions[file.Checksum], want)
+		}
+	}
+	if !retainedArchivesSettled(dataDir) {
+		t.Fatal("the upgrade was not recorded")
 	}
 }

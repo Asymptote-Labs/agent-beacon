@@ -56,7 +56,7 @@ The ingest service checks three things on every request: the key is known and no
 
 ## Offline behavior
 
-Vector keeps reading into a disk buffer (512 MiB for runtime, 256 MiB for inventory) while the network is unavailable and drains it when connectivity returns. The service accepts events with old timestamps, so a laptop that was asleep or on a flight catches up without loss, up to the buffer size. A batch whose acknowledgement was lost is re-sent; the dashboard's storage collapses duplicates on Beacon's deterministic event id.
+The forwarder keeps no buffer of its own: Vector's read position in the runtime log moves past a line only once the service has accepted it, so while the network is unavailable the log itself holds the backlog (the live file and its 50 archives, about 510 MiB) and Vector reads on from the last accepted line when connectivity returns. The service accepts events with old timestamps, so a laptop that was asleep or on a flight catches up without loss, up to that size. A batch whose acknowledgement was lost is re-sent under the same event ids; the dashboard's storage collapses duplicates on Beacon's deterministic event id.
 
 ## Install the pack
 

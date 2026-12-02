@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"time"
 
+	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/managedprivacy"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -43,8 +44,10 @@ type ManagedIngestStatus struct {
 	// user leaving the organization.
 	Credential        string `json:"credential,omitempty"`
 	CredentialMessage string `json:"credential_message,omitempty"`
-	BufferBytes       int64  `json:"buffer_bytes"`
-	Message           string `json:"message,omitempty"`
+	// UnsentBytes is how much the forwarder has to send that Beacon Cloud has not confirmed yet:
+	// its backlog, held in the runtime and inventory logs themselves (see UnsentBytes).
+	UnsentBytes int64  `json:"unsent_bytes"`
+	Message     string `json:"message,omitempty"`
 	// ConnectIncomplete is true when a connect received a key from the server and then
 	// failed before finishing. Enabled is false then: on a re-connect the server has rotated
 	// the key the running forwarder holds, so it cannot upload until connect is run again.
@@ -130,13 +133,21 @@ func Status(userMode bool, opts StatusOptions) ManagedIngestStatus {
 		PrivacyMode:      privacyMode,
 		MetadataHash:     metadataHash,
 		Forwarder:        ForwarderStatus(userMode),
-		BufferBytes:      BufferBytes(userMode),
+		UnsentBytes:      UnsentBytes(userMode, statusLogPath(userMode), enrollment),
 	}
 	if opts.SkipCredentialCheck {
 		return status
 	}
 	status.Credential, status.CredentialMessage = CheckCredential(userMode, enrollment.IngestURL, opts.HTTPClient)
 	return status
+}
+
+// statusLogPath is the runtime log the endpoint's config names, or the mode's default.
+func statusLogPath(userMode bool) string {
+	if cfg, err := endpointconfig.Load(userMode); err == nil && cfg.LogPath != "" {
+		return cfg.LogPath
+	}
+	return endpointconfig.Default(userMode, "").LogPath
 }
 
 // CheckCredential asks the ingest service whether the stored key is still accepted.

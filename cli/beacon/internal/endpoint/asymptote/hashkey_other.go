@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/atomicfile"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/loggroup"
@@ -61,4 +62,35 @@ func writeSystemMetadataHashKey(path string, data []byte, restricted bool) error
 		_ = os.Remove(name)
 	}
 	return err
+}
+
+// setSystemMetadataHashKeyAccess gives the existing key file at path the access writeSystemMetadataHashKey
+// would: 0644 beside a shared log, 0640 and the readers group beside a restricted one, narrowing to
+// 0600 before it changes the group so it is never readable more widely on the way. It does not
+// follow a link and does not read the file.
+func setSystemMetadataHashKeyAccess(path string, restricted bool) error {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if info, err := f.Stat(); err != nil {
+		return err
+	} else if !info.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", path)
+	}
+	if !restricted {
+		return f.Chmod(0o644)
+	}
+	gid, err := logReadersGID()
+	if err != nil {
+		return err
+	}
+	if err := f.Chmod(0o600); err != nil {
+		return err
+	}
+	if err := f.Chown(-1, gid); err != nil {
+		return err
+	}
+	return f.Chmod(asymptoteobserve.RestrictedRuntimeLogFileMode)
 }

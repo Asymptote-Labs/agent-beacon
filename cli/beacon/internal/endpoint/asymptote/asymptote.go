@@ -124,6 +124,11 @@ type RenderOptions struct {
 // by a literal value, for a forwarder unit that must not depend on its
 // environment. It applies IsSecureURL, so a downgraded endpoint can never receive
 // a device key while a loopback development server still works.
+//
+// The managed forwarder reads a runtime log file it has no checkpoint for from its beginning: it
+// only ever runs on a connection whose start is recorded in its checkpoints (recordConnection,
+// adoptConnection), so such a file was written after that. Connect and reconcile record it, with
+// the forwarder stopped, before this config first runs.
 func RenderVectorConfig(opts RenderOptions) (string, error) {
 	if !IsSecureURL(opts.IngestURL) {
 		return "", ErrInsecureIngestURL
@@ -169,6 +174,11 @@ func RenderVectorConfig(opts RenderOptions) (string, error) {
 	} else {
 		content = strings.Replace(content, privacyTransformMarker, "# Privacy mode: standard (byte-for-byte forwarding)", 1)
 	}
+	const fromEnd = "\nread_from = \"end\"\n"
+	if strings.Count(content, fromEnd) != 1 {
+		return "", ErrIncompleteRender
+	}
+	content = strings.Replace(content, fromEnd, "\nread_from = \"beginning\"\n", 1)
 	if strings.Contains(content, privacyTransformMarker) || strings.Contains(content, metadataHashMarker) ||
 		strings.Contains(content, "${"+EnvIngestURL) || strings.Contains(content, "${"+EnvSecretsFile) || strings.Contains(content, "${"+EnvDataDir) {
 		return "", ErrIncompleteRender

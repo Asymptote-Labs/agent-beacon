@@ -1,0 +1,548 @@
+package asymptote
+
+import (
+	"bufio"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/vectorcheckpoint"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
+)
+
+// forwardLine is a runtime log line the tests recognize by its timestamp, which Metadata-only
+// forwarding keeps: the second offset i from base, collected by method ("hook" or "poll").
+func forwardLine(base time.Time, i int, method string) string {
+	return `{"timestamp":"` + base.Add(time.Duration(i)*time.Second).Format(time.RFC3339) + `","vendor":"beacon",` +
+		`"event":{"id":"` + method + `-` + jsonInt(i) + `","action":"prompt.submitted"},"harness":{"name":"codex","collection_method":"` + method + `"},` +
+		`"session":{"id":"s1"},"content":{"retention":"full","included":true,"hash":"9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08","bytes":5}}`
+}
+
+func appendLines(t *testing.T, path string, lines ...string) {
+	t.Helper()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString(strings.Join(lines, "\n") + "\n"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func fileSize(t *testing.T, path string) int64 {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return info.Size()
+}
+
+// confirm writes the checkpoints the forwarder writes once Beacon Cloud has accepted the runtime
+// log up to runtimeUpTo and the staged backfill up to backfillUpTo.
+func confirm(t *testing.T, logPath string, runtimeUpTo, backfillUpTo int64) {
+	t.Helper()
+	log, ok, err := vectorcheckpoint.ReadFile(logPath)
+	if err != nil || !ok {
+		t.Fatalf("read the log: %v", err)
+	}
+	if err := vectorcheckpoint.Write(DataDir(true), runtimeSourceID, []vectorcheckpoint.Checkpoint{vectorcheckpoint.AtChecksum(log.Checksum, runtimeUpTo, time.Now())}); err != nil {
+		t.Fatal(err)
+	}
+	id, err := vectorcheckpoint.DevInode(BackfillLogPath(logPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := vectorcheckpoint.Write(DataDir(true), backfillSourceID, []vectorcheckpoint.Checkpoint{vectorcheckpoint.AtDevInode(id, backfillUpTo, time.Now())}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func assertNoLedger(t *testing.T, logPath string) {
+	t.Helper()
+	left, _ := filepath.Glob(filepath.Join(filepath.Dir(logPath), "cloud-forwarded*"))
+	if len(left) > 0 {
+		t.Fatalf("the ledger outlived the connect that used it: %v", left)
+	}
+}
+
+// A connect after a disconnect sends exactly what the earlier connection never had confirmed,
+// whether it was staged or written to the log while connected, and the session-store history
+// written since; nothing it had confirmed, and no live event written while disconnected. That holds
+// however the new connection writes event ids, so switching to keyed hashes, which keys every id
+// under a key the full disconnect deleted, sends nothing twice.
+func TestConnectAfterDisconnectSendsExactlyWhatWasNeverConfirmed(t *testing.T) {
+	testenv.SetHome(t, t.TempDir())
+	isolateVectorDiscovery(t)
+	fd := newFakeDashboard(t)
+	fwd := &fakeForwarder{supported: true}
+	vector := fakeVector(t, "0.56.0", 0)
+	base := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	window := BackfillOptions{Since: base.Add(-24 * time.Hour)}
+
+	opts := connectOptions(t, fd, fwd, vector)
+	opts.PrivacyMode = "metadata-only"
+	opts.Backfill = &ConnectBackfill{Options: window}
+	writeLines(t, opts.LogPath, forwardLine(base, 0, "hook"), forwardLine(base, 1, "poll"), forwardLine(base, 2, "poll"))
+	first, err := Connect(context.Background(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := stagedIDs(t, first.Backfill.Path); !slices.Equal(got, []string{"poll-1", "poll-2"}) {
+		t.Fatalf("first connect staged %v", got)
+	}
+	appendLines(t, opts.LogPath, forwardLine(base, 3, "hook"))
+	confirmedTo := fileSize(t, opts.LogPath)
+	appendLines(t, opts.LogPath, forwardLine(base, 4, "poll"), forwardLine(base, 5, "hook"))
+	// Beacon Cloud accepted the first staged line and the live log up to hook-3.
+	confirm(t, opts.LogPath, confirmedTo, int64(len(forwardLine(base, 1, "poll"))+1))
+
+	if err := Disconnect(DisconnectOptions{UserMode: true, LogPath: opts.LogPath, Forwarder: fwd}); err != nil {
+		t.Fatal(err)
+	}
+	appendLines(t, opts.LogPath, forwardLine(base, 6, "hook"), forwardLine(base, 7, "poll"))
+
+	again := connectOptions(t, fd, fwd, vector)
+	again.LogPath = opts.LogPath
+	again.PrivacyMode, again.MetadataHash = "metadata-only", "keyed"
+	again.Backfill = &ConnectBackfill{Options: window}
+	result, err := Connect(context.Background(), again)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Backfill == nil {
+		t.Fatal("the connect after disconnect staged nothing")
+	}
+	want := []string{"poll-2", "poll-4", "hook-5", "poll-7"}
+	if got := stagedIDs(t, result.Backfill.Path); !slices.Equal(got, want) {
+		t.Fatalf("staged %v, want %v", got, want)
+	}
+	assertNoLedger(t, opts.LogPath)
+}
+
+// Each organization keeps its own ledger: disconnecting from a second organization does not
+// overwrite what the first one had confirmed, so going back to the first stages only what it never
+// had confirmed and the session history since, not its whole window again.
+func TestEachOrganizationKeepsItsOwnLedger(t *testing.T) {
+	testenv.SetHome(t, t.TempDir())
+	isolateVectorDiscovery(t)
+	fd := newFakeDashboard(t)
+	fwd := &fakeForwarder{supported: true}
+	vector := fakeVector(t, "0.56.0", 0)
+	base := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	window := BackfillOptions{Since: base.Add(-24 * time.Hour)}
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	connectTo := func(org string) *ConnectResult {
+		t.Helper()
+		fd.mu.Lock()
+		fd.orgID = org
+		fd.mu.Unlock()
+		opts := connectOptions(t, fd, fwd, vector)
+		opts.LogPath = logPath
+		opts.Backfill = &ConnectBackfill{Options: window}
+		result, err := Connect(context.Background(), opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	disconnect := func() {
+		t.Helper()
+		if err := Disconnect(DisconnectOptions{UserMode: true, LogPath: logPath, Forwarder: fwd}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeLines(t, logPath, forwardLine(base, 1, "poll"))
+	connectTo("org-a")
+	appendLines(t, logPath, forwardLine(base, 2, "poll"))
+	confirm(t, logPath, fileSize(t, logPath), fileSize(t, BackfillLogPath(logPath)))
+	disconnect()
+
+	connectTo("org-b")
+	confirm(t, logPath, fileSize(t, logPath), fileSize(t, BackfillLogPath(logPath)))
+	disconnect()
+
+	appendLines(t, logPath, forwardLine(base, 3, "poll"))
+	back := connectTo("org-a")
+	if back.Backfill == nil {
+		t.Fatal("going back to the first organization staged nothing")
+	}
+	if got := stagedIDs(t, back.Backfill.Path); !slices.Equal(got, []string{"poll-3"}) {
+		t.Fatalf("going back to the first organization staged %v, want only what was written since", got)
+	}
+}
+
+// Recording a connection that stopped after it had moved the unconfirmed staged lines beside the
+// ledger, but before it removed the connection's state, keeps those lines when it runs again.
+func TestLedgeringAConnectionAgainKeepsTheLinesAnEarlierRunMoved(t *testing.T) {
+	testenv.SetHome(t, t.TempDir())
+	isolateVectorDiscovery(t)
+	fd := newFakeDashboard(t)
+	fwd := &fakeForwarder{supported: true}
+	vector := fakeVector(t, "0.56.0", 0)
+	base := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	opts := connectOptions(t, fd, fwd, vector)
+	opts.Backfill = &ConnectBackfill{Options: BackfillOptions{Since: base.Add(-24 * time.Hour)}}
+	writeLines(t, opts.LogPath, forwardLine(base, 1, "poll"), forwardLine(base, 2, "poll"))
+	if _, err := Connect(context.Background(), opts); err != nil {
+		t.Fatal(err)
+	}
+	dataDir := DataDir(true)
+	kept := filepath.Join(t.TempDir(), "data")
+	if err := os.CopyFS(kept, os.DirFS(dataDir)); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledgerConnection(dataDir, opts.LogPath, "org-1", true); err != nil {
+		t.Fatal(err)
+	}
+	// Stopped before the connection's state was removed.
+	if err := os.Rename(kept, dataDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := ledgerConnection(dataDir, opts.LogPath, "org-1", true); err != nil {
+		t.Fatal(err)
+	}
+	if got := stagedIDs(t, forwardLedgerLinesPath(opts.LogPath, "org-1")); !slices.Equal(got, []string{"poll-1", "poll-2"}) {
+		t.Fatalf("the ledger kept %v, want the unconfirmed staged lines", got)
+	}
+	ledgers, err := loadForwardLedgers(opts.LogPath)
+	if err != nil || ledgers.Organizations["org-1"] == nil || !ledgers.Organizations["org-1"].Lines {
+		t.Fatalf("ledger %+v, %v; want its lines recorded", ledgers, err)
+	}
+}
+
+// A connection an older Beacon's forwarder kept goes on where it was: connect records where it
+// started for the files the forwarder had no position for (where that forwarder would have started
+// them), drops its disk buffers, and stages nothing.
+func TestConnectAdoptsAConnectionAnOlderForwarderKept(t *testing.T) {
+	testenv.SetHome(t, t.TempDir())
+	isolateVectorDiscovery(t)
+	fd := newFakeDashboard(t)
+	fwd := &fakeForwarder{supported: true}
+	vector := fakeVector(t, "0.56.0", 0)
+	opts := connectOptions(t, fd, fwd, vector)
+	opts.Backfill = &ConnectBackfill{}
+	if _, err := Connect(context.Background(), opts); err != nil {
+		t.Fatal(err)
+	}
+	live, archive := olderForwarderState(t, opts.LogPath)
+
+	result, err := Connect(context.Background(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Backfill != nil {
+		t.Fatalf("adopting a connection staged %+v", result.Backfill)
+	}
+	assertAdopted(t, live, archive)
+}
+
+// An upgrade records a connection an older Beacon made before the new pack first runs, with the
+// forwarder stopped, and starts it again: a forwarder that reads every file without a checkpoint
+// from its beginning never runs on checkpoints that do not say where the connection started.
+func TestReconcileAdoptsAConnectionAnOlderForwarderKeptWithTheForwarderStopped(t *testing.T) {
+	f := newReconcileFixture(t, "metadata-only")
+	cfg, err := endpointconfig.Load(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, archive := olderForwarderState(t, cfg.LogPath)
+	writeStaleConfig(t)
+	var recordedWhileStopped bool
+	loads, unloads := f.fwd.loads, f.fwd.unloads
+	f.fwd.onLoad = func() { recordedWhileStopped = ConnectionRecorded(true) && f.fwd.unloads == unloads+1 }
+
+	result, err := ReconcileForwarder(ReconcileOptions{UserMode: true, Forwarder: f.fwd})
+	if err != nil || result.Warning != "" || !result.Updated || !result.Restarted {
+		t.Fatalf("result = %+v, %v", result, err)
+	}
+	if f.fwd.loads != loads+1 || !recordedWhileStopped {
+		t.Fatalf("loads %d->%d, recorded while stopped %t", loads, f.fwd.loads, recordedWhileStopped)
+	}
+	assertAdopted(t, live, archive)
+
+	// With services not to be started, a running forwarder keeps its old config rather than run
+	// the new pack on checkpoints that were never recorded.
+	live, archive = olderForwarderState(t, cfg.LogPath)
+	writeStaleConfig(t)
+	stale, _ := os.ReadFile(VectorConfigPath(true))
+	result, err = ReconcileForwarder(ReconcileOptions{UserMode: true, Forwarder: f.fwd, NoStart: true})
+	if err != nil || result.Warning == "" || result.Updated {
+		t.Fatalf("no-start result = %+v, %v", result, err)
+	}
+	if now, _ := os.ReadFile(VectorConfigPath(true)); string(now) != string(stale) || ConnectionRecorded(true) {
+		t.Fatal("a no-start reconcile installed the new pack on an unrecorded connection")
+	}
+}
+
+// olderForwarderState leaves what an older Beacon's forwarder leaves for the log at logPath: no
+// record of the connection, a disk buffer, and a checkpoint only for the live log, not its archive.
+func olderForwarderState(t *testing.T, logPath string) (live, archive vectorcheckpoint.File) {
+	t.Helper()
+	base := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	writeLines(t, logPath+".1", forwardLine(base, 0, "poll"))
+	writeLines(t, logPath, forwardLine(base, 1, "poll"), forwardLine(base, 2, "hook"))
+	if err := os.RemoveAll(DataDir(true)); err != nil {
+		t.Fatal(err)
+	}
+	live, _, _ = vectorcheckpoint.ReadFile(logPath)
+	archive, _, _ = vectorcheckpoint.ReadFile(logPath + ".1")
+	if err := vectorcheckpoint.Write(DataDir(true), runtimeSourceID, []vectorcheckpoint.Checkpoint{vectorcheckpoint.AtChecksum(live.Checksum, 7, time.Now())}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(DataDir(true), legacyBufferDir, "v2", "asymptote_runtime"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return live, archive
+}
+
+// assertAdopted checks the connection is recorded, the live log kept its position, the archive got
+// one at its end (where the older forwarder would have started it), and the disk buffer is gone.
+// Status then agrees: the archive is nothing to send.
+func assertAdopted(t *testing.T, live, archive vectorcheckpoint.File) {
+	t.Helper()
+	if !ConnectionRecorded(true) {
+		t.Fatal("the connection was not recorded")
+	}
+	entries, err := vectorcheckpoint.Read(DataDir(true), runtimeSourceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	positions := vectorcheckpoint.ByChecksum(entries)
+	if positions[live.Checksum] != 7 || positions[archive.Checksum] != archive.End {
+		t.Fatalf("checkpoints %v, want the live log kept at 7 and the archive at its end %d", positions, archive.End)
+	}
+	if _, err := os.Stat(filepath.Join(DataDir(true), legacyBufferDir)); !os.IsNotExist(err) {
+		t.Fatalf("the old disk buffer was kept: %v", err)
+	}
+}
+
+// ingestRecorder is a Beacon Cloud ingest service that answers runtime uploads with status and
+// records each line it accepted.
+type ingestRecorder struct {
+	server *httptest.Server
+	status atomic.Int32
+	mu     sync.Mutex
+	lines  []map[string]any
+}
+
+func newIngestRecorder(t *testing.T) *ingestRecorder {
+	t.Helper()
+	in := &ingestRecorder{}
+	in.status.Store(http.StatusOK)
+	in.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != RuntimeIngestPath {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		status := int(in.status.Load())
+		var body io.Reader = r.Body
+		if r.Header.Get("Content-Encoding") == "gzip" {
+			gz, err := gzip.NewReader(r.Body)
+			if err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			body = gz
+		}
+		data, _ := io.ReadAll(body)
+		if status == http.StatusOK {
+			in.mu.Lock()
+			scanner := bufio.NewScanner(strings.NewReader(string(data)))
+			scanner.Buffer(make([]byte, 0, 64*1024), 1<<20)
+			for scanner.Scan() {
+				var line map[string]any
+				if json.Unmarshal(scanner.Bytes(), &line) == nil {
+					in.lines = append(in.lines, line)
+				}
+			}
+			in.mu.Unlock()
+		}
+		w.WriteHeader(status)
+	}))
+	t.Cleanup(in.server.Close)
+	return in
+}
+
+// received counts the accepted lines by timestamp.
+func (in *ingestRecorder) received() map[string]int {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	out := map[string]int{}
+	for _, line := range in.lines {
+		ts, _ := line["timestamp"].(string)
+		out[ts]++
+	}
+	return out
+}
+
+func (in *ingestRecorder) line(ts string) map[string]any {
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	for _, line := range in.lines {
+		if line["timestamp"] == ts {
+			return line
+		}
+	}
+	return nil
+}
+
+func (in *ingestRecorder) waitFor(t *testing.T, timestamps ...string) {
+	t.Helper()
+	deadline := time.Now().Add(45 * time.Second)
+	for time.Now().Before(deadline) {
+		got := in.received()
+		if !slices.ContainsFunc(timestamps, func(ts string) bool { return got[ts] == 0 }) {
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatalf("Beacon Cloud did not receive %v; received %v", timestamps, in.received())
+}
+
+// vectorService runs the forwarder config with a real Vector, as the service manager does: Load
+// restarts it, Unload stops it gracefully. The batch timeout is cut to a second so a test waits
+// seconds, not tens of seconds.
+type vectorService struct {
+	t      *testing.T
+	bin    string
+	config string
+	cmd    *exec.Cmd
+	output strings.Builder
+}
+
+func (v *vectorService) Supported() bool                          { return true }
+func (v *vectorService) UnsupportedReason() string                { return "" }
+func (v *vectorService) Label() string                            { return "vector.test" }
+func (v *vectorService) UnitPath() (string, error)                { return "", nil }
+func (v *vectorService) UnitCurrent(string, string) (bool, error) { return true, nil }
+func (v *vectorService) RemoveUnits()                             {}
+func (v *vectorService) WriteUnit(_, config string) (string, error) {
+	v.config = config
+	return "", nil
+}
+func (v *vectorService) Status() service.Status {
+	return service.Status{Label: "vector.test", Loaded: v.cmd != nil, Running: v.cmd != nil}
+}
+
+func (v *vectorService) Load() error {
+	if err := v.Unload(); err != nil {
+		return err
+	}
+	data, err := os.ReadFile(v.config)
+	if err != nil {
+		return err
+	}
+	fast := filepath.Join(v.t.TempDir(), "vector.toml")
+	if err := os.WriteFile(fast, []byte(strings.ReplaceAll(string(data), "timeout_secs = 10\n", "timeout_secs = 1\n")), 0o600); err != nil {
+		return err
+	}
+	v.cmd = exec.Command(v.bin, "--quiet", "--graceful-shutdown-limit-secs", "3", "--config", fast)
+	v.cmd.Stdout, v.cmd.Stderr = &v.output, &v.output
+	return v.cmd.Start()
+}
+
+func (v *vectorService) Unload() error {
+	if v.cmd == nil {
+		return nil
+	}
+	_ = v.cmd.Process.Signal(syscall.SIGTERM)
+	_ = v.cmd.Wait()
+	v.cmd = nil
+	return nil
+}
+
+// End to end with Vector: the forwarder's checkpoints move only as Beacon Cloud accepts lines, so
+// lines written during an outage survive a disconnect and arrive once after the next connect (under
+// the new connection's id scheme), live events written while disconnected never do, and lines
+// queued during an outage when a connect changes the metadata hash arrive written the new way. No
+// line arrives twice.
+func TestForwarderSendsEachLineOnceAcrossOutagesDisconnectsAndHashChangesWithVector(t *testing.T) {
+	bin := os.Getenv("BEACON_TEST_VECTOR_BIN")
+	if bin == "" {
+		t.Skip("set BEACON_TEST_VECTOR_BIN to run the forwarder with Vector")
+	}
+	testenv.SetHome(t, t.TempDir())
+	isolateVectorDiscovery(t)
+	ingest := newIngestRecorder(t)
+	fd := newFakeDashboard(t)
+	fd.ingestURL = ingest.server.URL
+	vector := &vectorService{t: t, bin: bin}
+	t.Cleanup(func() {
+		_ = vector.Unload()
+		if t.Failed() {
+			t.Logf("vector output:\n%s", vector.output.String())
+		}
+	})
+	base := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	ts := func(i int) string { return base.Add(time.Duration(i) * time.Second).Format(time.RFC3339) }
+	connect := func(logPath, mode string) {
+		t.Helper()
+		opts := connectOptions(t, fd, nil, bin)
+		opts.Forwarder = vector
+		opts.LogPath = logPath
+		opts.PrivacyMode, opts.MetadataHash = "metadata-only", mode
+		opts.Backfill = &ConnectBackfill{Options: BackfillOptions{Since: base.Add(-24 * time.Hour)}}
+		if _, err := Connect(context.Background(), opts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	writeLines(t, logPath, forwardLine(base, 0, "hook"), forwardLine(base, 1, "poll"))
+
+	connect(logPath, "plain")
+	ingest.waitFor(t, ts(1))
+
+	// An outage: what is written now is not confirmed when the endpoint disconnects.
+	ingest.status.Store(http.StatusServiceUnavailable)
+	appendLines(t, logPath, forwardLine(base, 2, "hook"), forwardLine(base, 3, "poll"))
+	time.Sleep(3 * time.Second)
+	if err := Disconnect(DisconnectOptions{UserMode: true, LogPath: logPath, Forwarder: vector}); err != nil {
+		t.Fatal(err)
+	}
+	appendLines(t, logPath, forwardLine(base, 4, "hook"), forwardLine(base, 5, "poll"))
+
+	// Back online, connected again with keyed hashes.
+	ingest.status.Store(http.StatusOK)
+	connect(logPath, "keyed")
+	appendLines(t, logPath, forwardLine(base, 6, "hook"))
+	ingest.waitFor(t, ts(2), ts(3), ts(5), ts(6))
+	if id, _ := ingest.line(ts(6))["event"].(map[string]any)["id"].(string); id == "hook-6" {
+		t.Fatalf("a keyed connection forwarded the plain id %q", id)
+	}
+
+	// Another outage, and a connect that switches to omit while lines are queued.
+	ingest.status.Store(http.StatusServiceUnavailable)
+	appendLines(t, logPath, forwardLine(base, 7, "hook"))
+	time.Sleep(3 * time.Second)
+	connect(logPath, "omit")
+	ingest.status.Store(http.StatusOK)
+	ingest.waitFor(t, ts(7))
+	if content, _ := ingest.line(ts(7))["content"].(map[string]any); content["hash"] != nil || content["bytes"] != nil {
+		t.Fatalf("a line queued before the switch to omit arrived with %v", content)
+	}
+
+	_ = vector.Unload()
+	got := ingest.received()
+	for i, want := range map[int]int{0: 0, 1: 1, 2: 1, 3: 1, 4: 0, 5: 1, 6: 1, 7: 1} {
+		if got[ts(i)] != want {
+			t.Errorf("line %d arrived %d time(s), want %d (received %v)", i, got[ts(i)], want, got)
+		}
+	}
+}

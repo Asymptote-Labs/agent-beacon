@@ -44,14 +44,19 @@ Connecting a system-mode endpoint to Asymptote managed ingest
 (`sudo /opt/beacon/bin/beacon endpoint connect --system`) opens the approval page
 in the active console user's browser and then adds a second resident service,
 `com.beacon.endpoint.asymptote-forwarder` (`/Library/LaunchDaemons/…plist`),
-running the bundled `/opt/beacon/bin/vector` with the config, disk buffer,
+running the bundled `/opt/beacon/bin/vector` with the config, Vector's checkpoints,
 enrollment record and `0600` device key below
-`/Library/Application Support/Beacon/Endpoint/asymptote/`. `beacon endpoint
-disconnect --system` and `beacon endpoint uninstall --system` remove it. A package
-upgrade keeps it and runs `beacon endpoint asymptote reconcile --system`, which
-re-renders its `vector.toml` from the new version's pack with the recorded privacy
-mode, validates it with Vector, and restarts a running forwarder so it runs the new
-Vector and reads the current runtime log, which the upgrade may have replaced; the device key, the enrollment and Vector's checkpoints are left as they are.
+`/Library/Application Support/Beacon/Endpoint/asymptote/`. It keeps no buffer of
+its own: what Beacon Cloud has not accepted stays in the runtime log and its
+archives. `beacon endpoint disconnect --system` and `beacon endpoint uninstall
+--system` remove it. A package upgrade keeps it and runs `beacon endpoint asymptote
+reconcile --system`, which re-renders its `vector.toml` from the new version's pack
+with the recorded privacy mode, validates it with Vector, and restarts a running
+forwarder so it runs the new Vector and reads the current runtime log, which the
+upgrade may have replaced; the device key, the enrollment and Vector's checkpoints
+are left as they are, except that the first upgrade from a version that kept a disk
+buffer records where the connection is in the checkpoints, with the forwarder
+stopped, and removes that buffer.
 
 The package postinstall also repairs endpoint user configuration for the active
 console user when one is logged in. This user-context step points Claude Code and
