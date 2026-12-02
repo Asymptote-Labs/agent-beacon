@@ -80,8 +80,8 @@ func (m *mapper) consume(record Record) {
 	case "assistant":
 		m.consumeAssistant(record, emit)
 	case "attachment":
-		if emit && stringValue(entry.Attachment["type"]) == "skill_listing" {
-			m.emitSkillListing(record, entry.Attachment)
+		if emit {
+			m.consumeAttachment(record, entry.Attachment)
 		}
 	case "summary":
 		if emit {
