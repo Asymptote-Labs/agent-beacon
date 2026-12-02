@@ -217,6 +217,7 @@ func printDoctorResult(result doctorResult) error {
 	fmt.Printf("Beacon endpoint doctor: %s\n", result.Status)
 	printDoctorChecks(result.Checks, diagnostics.StatusFail)
 	printDoctorChecks(result.Checks, diagnostics.StatusWarn)
+	printDoctorChecks(result.Checks, diagnostics.StatusUnknown)
 	if len(result.Fixes) > 0 {
 		fmt.Println("Applied fixes:")
 		for _, fix := range result.Fixes {
@@ -1245,6 +1246,16 @@ func actionableChecks(checks []diagnostics.Check, runtimeLog lifecycle.RuntimeLo
 }
 
 func actionForCheck(check diagnostics.Check, runtimeLog lifecycle.RuntimeLogSource) string {
+	// This account could not look, so nothing below applies: a chmod or --fix would act on a state
+	// nobody has seen. The one useful step is to ask again with the permission the check lacked.
+	if check.Status == diagnostics.StatusUnknown {
+		if runtimeLog.EffectiveUserMode {
+			// A user install is this account's own files, so elevating is not the remedy; a root-owned
+			// file left by an earlier sudo run is the usual cause.
+			return "check that this account owns " + check.Target + ", then run beacon endpoint doctor again"
+		}
+		return diagnostics.ElevatedCommand("beacon endpoint doctor --system")
+	}
 	switch check.Name {
 	case "config", "collector_config", "launchd_plist", "collector_health":
 		return doctorRepairCommand(runtimeLog.EffectiveUserMode)
@@ -1292,7 +1303,7 @@ func aggregateCheckStatus(checks []diagnostics.Check) string {
 		if check.Status == diagnostics.StatusFail {
 			return diagnostics.StatusFail
 		}
-		if check.Status == diagnostics.StatusWarn {
+		if check.Status == diagnostics.StatusWarn || check.Status == diagnostics.StatusUnknown {
 			out = diagnostics.StatusWarn
 		}
 	}
@@ -1313,6 +1324,9 @@ func collectorCheck(status lifecycle.Status) diagnostics.Check {
 }
 
 func serviceCheck(status lifecycle.Status) diagnostics.Check {
+	if status.Service.Unknown {
+		return diagnostics.Check{Name: "service", Status: diagnostics.StatusUnknown, Severity: diagnostics.SeverityLow, Message: status.Service.Message, Evidence: "service_state_unknown"}
+	}
 	if status.Service.Running {
 		return diagnostics.Check{Name: "service", Status: diagnostics.StatusOK, Severity: diagnostics.SeverityInfo, Message: status.Service.Message, Evidence: "service_running"}
 	}
@@ -1576,7 +1590,7 @@ func checkCounts(checks []diagnostics.Check) (int, int) {
 		switch check.Status {
 		case diagnostics.StatusFail:
 			failures++
-		case diagnostics.StatusWarn:
+		case diagnostics.StatusWarn, diagnostics.StatusUnknown:
 			warnings++
 		}
 	}
@@ -1644,7 +1658,8 @@ func planDoctorFixes(result doctorResult, status lifecycle.Status) doctorFixPlan
 		}
 	}
 	for _, check := range result.Checks {
-		if check.Status == diagnostics.StatusOK {
+		// An unreadable path is not a damaged one, and a repair here would only fail the same way.
+		if check.Status == diagnostics.StatusOK || check.Status == diagnostics.StatusUnknown {
 			continue
 		}
 		switch check.Name {

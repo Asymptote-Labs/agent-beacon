@@ -119,16 +119,18 @@ func TestVectorConfigReadsTheStagedBackfillFromTheBeginningInEveryPrivacyMode(t 
 		if !strings.Contains(got, source) {
 			t.Fatalf("%s config has no backfill source:\n%s", mode, got)
 		}
-		want := `inputs = ["beacon_runtime", "beacon_backfill"]`
+		// The backfill goes through the same filter and transform as live lines, never around them.
+		if !strings.Contains(got, "[transforms.beacon_runtime_shippable]\ntype = \"filter\"\ninputs = [\"beacon_runtime\", \"beacon_backfill\"]") ||
+			strings.Count(got, `"beacon_backfill"`) != 1 {
+			t.Fatalf("%s config lets the backfill bypass the filter:\n%s", mode, got)
+		}
 		if mode == "metadata-only" {
-			// The backfill goes through the same transform as live lines, never around it.
-			if !strings.Contains(got, "[transforms.beacon_runtime_metadata]\ntype = \"remap\"\n"+want) ||
-				strings.Count(got, `"beacon_backfill"`) != 1 {
+			if !strings.Contains(got, "[transforms.beacon_runtime_metadata]\ntype = \"remap\"\ninputs = [\"beacon_runtime_shippable\"]") {
 				t.Fatalf("metadata-only config lets the backfill bypass the transform:\n%s", got)
 			}
 			continue
 		}
-		if !strings.Contains(got, "[sinks.asymptote_runtime]\ntype = \"http\"\n"+want) {
+		if !strings.Contains(got, "[sinks.asymptote_runtime]\ntype = \"http\"\ninputs = [\"beacon_runtime_shippable\"]") {
 			t.Fatalf("standard config does not ship the backfill:\n%s", got)
 		}
 	}
