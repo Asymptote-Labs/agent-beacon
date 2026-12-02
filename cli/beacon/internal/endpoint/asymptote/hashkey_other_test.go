@@ -34,25 +34,28 @@ func TestSystemMetadataHashKeyHasTheLogsReaders(t *testing.T) {
 	}
 }
 
-// Settling the key follows the log's access both ways and keeps the key itself; with no key there
-// is nothing to settle and none is made.
-func TestSettlingTheSystemMetadataHashKeyFollowsTheLogWithoutMakingOne(t *testing.T) {
+// Settling the key's access follows the log both ways by changing only the file's mode and group:
+// it neither reads nor rewrites the file, so a key that is damaged still gets the log's access (and
+// an install that switches the log never fails over it), and the file stays the same file.
+func TestSettlingTheSystemMetadataHashKeyChangesOnlyItsAccess(t *testing.T) {
 	gid := os.Getgid()
 	prev := logReadersGID
 	logReadersGID = func() (int, error) { return gid, nil }
 	t.Cleanup(func() { logReadersGID = prev })
 	path := filepath.Join(t.TempDir(), MetadataHashKeyFileName)
-	if created, err := settleMetadataHashKey(path, false, false, false); err != nil || created {
-		t.Fatalf("settle without a key = %t, %v", created, err)
+	if err := setSystemMetadataHashKeyAccess(path, true); !os.IsNotExist(err) {
+		t.Fatalf("settle without a key = %v, want not-exist", err)
 	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("settling made a key: %v", err)
+	const damaged = "not a key, edited by hand\n"
+	if err := os.WriteFile(path, []byte(damaged), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	if err := writeSystemMetadataHashKey(path, []byte(testHashKey+"\n"), false); err != nil {
+	before, err := os.Stat(path)
+	if err != nil {
 		t.Fatal(err)
 	}
 	for _, restricted := range []bool{true, false, true} {
-		if _, err := settleMetadataHashKey(path, false, restricted, false); err != nil {
+		if err := setSystemMetadataHashKeyAccess(path, restricted); err != nil {
 			t.Fatal(err)
 		}
 		info, err := os.Stat(path)
@@ -62,8 +65,8 @@ func TestSettlingTheSystemMetadataHashKeyFollowsTheLogWithoutMakingOne(t *testin
 		if want := map[bool]os.FileMode{false: 0o644, true: 0o640}[restricted]; info.Mode().Perm() != want {
 			t.Fatalf("restricted=%t: mode %o, want %o", restricted, info.Mode().Perm(), want)
 		}
-		if key, err := ReadMetadataHashKey(path); err != nil || string(key) != testHashKey {
-			t.Fatalf("restricted=%t: the key changed: %q, %v", restricted, key, err)
+		if data, _ := os.ReadFile(path); string(data) != damaged || !os.SameFile(before, info) {
+			t.Fatalf("restricted=%t: the file was rewritten", restricted)
 		}
 	}
 }

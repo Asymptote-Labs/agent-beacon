@@ -666,36 +666,6 @@ func TestLoopbackIngestURLIsAcceptedEndToEnd(t *testing.T) {
 	}
 }
 
-func TestConnectClearsBufferOnPrivacyModeChange(t *testing.T) {
-	home := t.TempDir()
-	testenv.SetHome(t, home)
-	isolateVectorDiscovery(t)
-	fd := newFakeDashboard(t)
-	fwd := &fakeForwarder{supported: true}
-	vector := fakeVector(t, "0.56.0", 0)
-
-	opts := connectOptions(t, fd, fwd, vector)
-	if _, err := Connect(context.Background(), opts); err != nil {
-		t.Fatal(err)
-	}
-	sentinel := filepath.Join(DataDir(true), "buffered-event")
-	if err := os.WriteFile(sentinel, []byte("old-standard-data"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	opts2 := connectOptions(t, fd, fwd, vector)
-	opts2.PrivacyMode = "metadata-only"
-	if _, err := Connect(context.Background(), opts2); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
-		t.Fatal("switching to metadata-only must clear the buffer directory")
-	}
-	if _, err := os.Stat(DataDir(true)); os.IsNotExist(err) {
-		t.Fatal("data directory must be recreated after clearing")
-	}
-}
-
 func TestConnectRejectedConfigOnPrivacyChangeRotatesNoKeyAndKeepsForwarderRunning(t *testing.T) {
 	home := t.TempDir()
 	testenv.SetHome(t, home)
@@ -761,7 +731,11 @@ func TestConnectRejectedConfigOnPrivacyChangeRotatesNoKeyAndKeepsForwarderRunnin
 	}
 }
 
-func TestConnectPreservesBufferWhenPrivacyModeUnchanged(t *testing.T) {
+// A re-connect goes on with the same connection whatever it changes about what is forwarded: the
+// forwarder's checkpoints are kept, so it resumes where Beacon Cloud last confirmed and writes
+// whatever it has not sent yet as configured now. Nothing shaped under the previous settings waits
+// on disk to be sent.
+func TestReconnectKeepsTheForwardersPositionWhateverItChanges(t *testing.T) {
 	home := t.TempDir()
 	testenv.SetHome(t, home)
 	isolateVectorDiscovery(t)
@@ -773,17 +747,29 @@ func TestConnectPreservesBufferWhenPrivacyModeUnchanged(t *testing.T) {
 	if _, err := Connect(context.Background(), opts); err != nil {
 		t.Fatal(err)
 	}
-	sentinel := filepath.Join(DataDir(true), "buffered-event")
-	if err := os.WriteFile(sentinel, []byte("in-flight-data"), 0o600); err != nil {
+	sentinel := filepath.Join(DataDir(true), runtimeSourceID, "checkpoints.json")
+	if err := os.WriteFile(sentinel, []byte(`{"version":"1","checkpoints":[]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-
-	opts2 := connectOptions(t, fd, fwd, vector)
-	if _, err := Connect(context.Background(), opts2); err != nil {
-		t.Fatal(err)
+	for _, change := range []func(*ConnectOptions){
+		func(o *ConnectOptions) {},
+		func(o *ConnectOptions) { o.PrivacyMode = "metadata-only" },
+		func(o *ConnectOptions) { o.PrivacyMode, o.MetadataHash = "metadata-only", "keyed" },
+		func(o *ConnectOptions) { o.PrivacyMode, o.MetadataHash = "metadata-only", "omit" },
+		func(o *ConnectOptions) { o.PrivacyMode = "standard" },
+	} {
+		again := connectOptions(t, fd, fwd, vector)
+		again.LogPath = opts.LogPath
+		change(&again)
+		if _, err := Connect(context.Background(), again); err != nil {
+			t.Fatal(err)
+		}
+		if data, err := os.ReadFile(sentinel); err != nil || string(data) != `{"version":"1","checkpoints":[]}` {
+			t.Fatalf("a re-connect (%s, %s) replaced the forwarder's checkpoints: %q %v", again.PrivacyMode, again.MetadataHash, data, err)
+		}
 	}
-	if _, err := os.Stat(sentinel); err != nil {
-		t.Fatal("re-connect with the same privacy mode must not clear the buffer")
+	if fwd.unloads != 0 {
+		t.Fatalf("a re-connect stopped the forwarder %d time(s) instead of restarting it", fwd.unloads)
 	}
 }
 
@@ -841,7 +827,7 @@ func TestConnectWithRealVectorOnAFreshMachine(t *testing.T) {
 	if _, err := Connect(context.Background(), opts); err != nil {
 		t.Fatalf("switch to metadata-only: %v", err)
 	}
-	if fwd.loads != 2 || fwd.unloads != 1 {
+	if fwd.loads != 2 || fwd.unloads != 0 {
 		t.Fatalf("loads=%d unloads=%d", fwd.loads, fwd.unloads)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -307,6 +308,62 @@ func TestRootSessionKeyed(t *testing.T) {
 	}
 	if again[0] != keyed[0] {
 		t.Errorf("a replica with the same key named the conversation %s, not %s", again[0], keyed[0])
+	}
+}
+
+// With a session key, a log line about a call names it by the id the gateway sent, which finds it
+// in the gateway's logs, and by the keyed id its findings and own session carry, which joins those
+// records to the line; so does the line of a call whose analysis failed and found nothing. Without a key it names the
+// call by the id the gateway sent alone.
+func TestCallLogLinesJoinKeyedFindings(t *testing.T) {
+	type line struct {
+		Msg         string `json:"msg"`
+		CallID      string `json:"call_id"`
+		KeyedCallID string `json:"keyed_call_id"`
+	}
+	run := func(key []byte) ([]line, []Finding) {
+		var logged strings.Builder
+		rec := &keyedRecorder{key: key, recorder: recorder{findings: []Finding{{Rule: "r", Severity: SeverityHigh}}}}
+		sink := &memSink{}
+		p := New(Config{Analyzers: []Analyzer{rec}, Policy: &policyFake{}, Routes: []Route{{Name: "all", Sink: sink}},
+			Log: slog.New(slog.NewJSONHandler(&logged, nil))})
+		req := &llm.Request{Messages: []llm.Message{text(llm.RoleUser, "hi")}}
+		p.Handle(context.Background(), call("portkey-0123", req))
+		rec.findings, rec.err = nil, errors.New("boom")
+		p.Handle(context.Background(), call("portkey-0123", req))
+		p.Close()
+		var lines []line
+		for _, l := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
+			var parsed line
+			if json.Unmarshal([]byte(l), &parsed) == nil && parsed.CallID != "" {
+				lines = append(lines, parsed)
+			}
+		}
+		var findings []Finding
+		for _, r := range sink.got {
+			if f, ok := r.Value.(Finding); ok {
+				findings = append(findings, f)
+			}
+		}
+		return lines, findings
+	}
+	lines, findings := run([]byte(strings.Repeat("0123456789abcdef", 4)))
+	if len(lines) != 3 || len(findings) != 1 || !strings.HasPrefix(findings[0].CallID, "hmac:") {
+		t.Fatalf("keyed: log lines %+v, findings %+v", lines, findings)
+	}
+	for _, l := range lines {
+		if l.CallID != "portkey-0123" || l.KeyedCallID != findings[0].CallID {
+			t.Errorf("keyed: %s names the call %q and %q, want portkey-0123 and the finding's %q", l.Msg, l.CallID, l.KeyedCallID, findings[0].CallID)
+		}
+	}
+	lines, findings = run(nil)
+	if len(lines) != 3 || len(findings) != 1 || findings[0].CallID != "portkey-0123" {
+		t.Fatalf("plain: log lines %+v, findings %+v", lines, findings)
+	}
+	for _, l := range lines {
+		if l.CallID != "portkey-0123" || l.KeyedCallID != "" {
+			t.Errorf("plain: %s names the call %q and %q", l.Msg, l.CallID, l.KeyedCallID)
+		}
 	}
 }
 

@@ -417,8 +417,8 @@ func managedIngestStatusLine(status asymptote.ManagedIngestStatus) string {
 	case "unknown":
 		b.WriteString("; credential unknown (" + status.CredentialMessage + ")")
 	}
-	if status.BufferBytes > 0 {
-		fmt.Fprintf(&b, "; buffer %s", humanBytes(status.BufferBytes))
+	if status.UnsentBytes > 0 {
+		fmt.Fprintf(&b, "; %s not yet confirmed by Beacon Cloud", humanBytes(status.UnsentBytes))
 	}
 	return b.String()
 }

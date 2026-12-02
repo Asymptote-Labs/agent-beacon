@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/atomicfile"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
@@ -55,6 +56,10 @@ type ReconcileResult struct {
 	// Warning explains a refused check/update or a failed restart. Updated and UnitUpdated
 	// report any changes already written; a warning does not imply those were rolled back.
 	Warning string `json:"warning,omitempty"`
+
+	// stopped is set when reconcileFiles stopped a running forwarder to record its connection, so
+	// it is started again whatever else happened.
+	stopped bool
 }
 
 // Message is a one-line description of the outcome for install, repair and the package scripts.
@@ -95,15 +100,16 @@ func (r ReconcileResult) Message() string {
 // device key. Install, repair and the package upgrade call it.
 //
 // It uses only what connect recorded: the enrollment's ingest URL, its privacy mode and metadata
-// hash mode (changing either is a connect-time decision, because connect clears the buffer or
-// holds back the backfill when it does), and the endpoint's runtime log. It never enrolls, never
-// reads the device key or rewrites the secrets file, makes no network request, and leaves the
-// Vector data directory and its checkpoints alone; it gives the metadata hash key the runtime
-// log's access, and makes one only where a keyed endpoint has lost its own. The new config is
-// validated by Vector exactly as connect validates it before it replaces the old one, and a
-// running forwarder is restarted when the config or launchd log paths changed, or always when
-// opts.Restart is set. A config Vector rejects is reported as a warning and the running forwarder
-// keeps the old one.
+// hash mode (changing either is a connect-time decision), and the endpoint's runtime log. It never
+// enrolls, never reads the device key or rewrites the secrets file, and makes no network request;
+// it gives the metadata hash key the runtime log's access, and makes one only where a keyed endpoint
+// has lost its own. Vector's checkpoints stay as they are, except on a connection an older Beacon
+// made: before this pack first runs there, it stops a running forwarder and records the connection
+// (adoptConnection), so no forwarder of this pack ever starts a file at its end, and starts it
+// again. The new config is validated by Vector exactly as connect validates it before it replaces
+// the old one, and a running forwarder is restarted when the config or launchd log paths changed,
+// or always when opts.Restart is set. A config Vector rejects is reported as a warning and the
+// running forwarder keeps the old one.
 //
 // On Windows it also registers a missing service again and starts it (unless opts.NoStart): the
 // MSI's uninstall step removes the service on every upgrade so vector.exe can be replaced, and keeps
@@ -138,7 +144,17 @@ func ReconcileForwarder(opts ReconcileOptions) (ReconcileResult, error) {
 	}
 	result, err := reconcileFiles(opts, manager, !installed)
 	if err != nil {
+		if result.stopped {
+			_ = manager.Load()
+		}
 		return result, err
+	}
+	if result.stopped && result.Warning != "" {
+		// Stopped to record the connection, then something failed: start it again as it was.
+		if err := manager.Load(); err != nil {
+			result.Warning += fmt.Sprintf("; the forwarder could not be started again: %v", err)
+		}
+		return result, nil
 	}
 	if !installed {
 		// The Windows package's uninstall step removed the service so vector.exe could be replaced,
@@ -176,7 +192,7 @@ func ReconcileForwarder(opts ReconcileOptions) (ReconcileResult, error) {
 	// the supervised user-mode forwarder on Windows, which nothing stops on purpose but disconnect:
 	// one that is not running was ended by a sign-out or a crash, and install and repair restart it
 	// as they restart the collector beside it.
-	if !manager.Status().Running && !(opts.Restart && startsWhenStopped(manager)) {
+	if !result.stopped && !manager.Status().Running && !(opts.Restart && startsWhenStopped(manager)) {
 		return result, nil
 	}
 	if err := manager.Load(); err != nil {
@@ -266,7 +282,7 @@ func reconcileFiles(opts ReconcileOptions, manager Forwarder, unitMissing bool) 
 	keyFile := ""
 	if metadataHashKeyed(privacyMode, metadataHash) {
 		keyFile = MetadataHashKeyPath(opts.UserMode)
-		if _, err := EnsureMetadataHashKey(opts.UserMode, logPath); err != nil {
+		if err := EnsureMetadataHashKey(opts.UserMode, logPath); err != nil {
 			result.Warning = fmt.Sprintf("kept the existing config: %v", err)
 			return result, nil
 		}
@@ -328,6 +344,26 @@ func reconcileFiles(opts ReconcileOptions, manager Forwarder, unitMissing bool) 
 		if err := preValidateVectorConfig(vector.Path, configPath, []byte(rendered)); err != nil {
 			result.Warning = fmt.Sprintf("kept the existing config because Vector rejected the new one: %v", err)
 			return result, nil
+		}
+		// This pack reads a file it has no checkpoint for from its beginning, so a connection an
+		// older Beacon made is recorded first, with the forwarder stopped (adoptConnection); a
+		// forwarder of this pack never starts a file at its end.
+		if !ConnectionRecorded(opts.UserMode) {
+			if manager.Status().Running {
+				if opts.NoStart {
+					result.Warning = "kept the existing config: this version records where the forwarder's connection is before its first run, which needs the running forwarder stopped; run `beacon endpoint repair` to update it"
+					return result, nil
+				}
+				if err := manager.Unload(); err != nil {
+					result.Warning = fmt.Sprintf("kept the existing config: could not stop the forwarder to record where its connection is: %v", err)
+					return result, nil
+				}
+				result.stopped = true
+			}
+			if err := adoptConnection(dataDir, enrollment.OrganizationID, logPath, time.Now()); err != nil {
+				result.Warning = fmt.Sprintf("kept the existing config: could not record where the forwarder's connection is: %v", err)
+				return result, nil
+			}
 		}
 		if err := atomicfile.Write(configPath, []byte(rendered), 0o644); err != nil {
 			return result, fmt.Errorf("could not write the validated forwarder config %s: %w", configPath, err)
