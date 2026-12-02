@@ -24,6 +24,10 @@ type Config struct {
 	// PeerUser records each event under the account the beacon_peer processor resolved; set only
 	// together with that processor in the pipeline. See beaconevent.Options.PeerUser.
 	PeerUser bool `mapstructure:"peer_user"`
+	// ExcerptPlan is the excerpt plan of the endpoint's rules store (.excerpt-plan.json); empty
+	// uses the plan of the rules embedded in Beacon, as does one the exporter cannot use, which it
+	// logs (beaconevent.WatchExcerptPlan). See asymptoteobserve.Excerpter.
+	ExcerptPlan string `mapstructure:"excerpt_plan"`
 }
 
 func createDefaultConfig() *Config {

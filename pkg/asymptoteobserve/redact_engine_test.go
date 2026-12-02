@@ -112,8 +112,8 @@ func isASCII(s string) bool {
 }
 
 // Every rule opens where its start says it does: running a rule's whole pattern over text built
-// around its needles, running it anchored where its start names, and running it whole from the safe
-// start before the first of those places (what it does past its budget), find the same matches.
+// around its needles, running it anchored where its start names, and running it in one pass
+// seeded at those places (what it does past its budget), find the same matches.
 // TestRedactGateNeverChangesAResult checks the same through RedactString; this names the rule.
 func TestEveryRuleMatchesAsItsWholePattern(t *testing.T) {
 	engine := redactEngineFor()
@@ -165,7 +165,7 @@ func TestEveryRuleMatchesAsItsWholePattern(t *testing.T) {
 				got = collect(&redactGate{value: text, enabled: true, engine: engine})
 			})
 			if !slices.EqualFunc(got, want, slices.Equal[[]int]) {
-				t.Fatalf("rule %d (%s) on %q: from a safe start %v, whole pattern %v", i, rule.expr, text, got, want)
+				t.Fatalf("rule %d (%s) on %q: seeded %v, whole pattern %v", i, rule.expr, text, got, want)
 			}
 			matched += len(want)
 		}
@@ -177,7 +177,7 @@ func TestEveryRuleMatchesAsItsWholePattern(t *testing.T) {
 }
 
 // withBudget runs f with the anchored-matching budget set to perByte times the text plus base: 0
-// and -1 make every rule run its whole pattern from a safe start.
+// and -1 make every rule run its whole pattern in a seeded pass.
 func withBudget(t *testing.T, perByte, base int, f func()) {
 	t.Helper()
 	savedPerByte, savedBase := redactAnchoredPerByte, redactAnchoredBase
@@ -186,16 +186,15 @@ func withBudget(t *testing.T, perByte, base int, f func()) {
 	f()
 }
 
-// Redaction from safe starts gives what every rule's whole pattern gives, on the gate test's own
-// random inputs: the safe start is exact for every rule, whatever comes before its first place.
-// (randomRedactInput takes the legacy math/rand generator the gate test uses.)
-func TestRedactFromSafeStartsNeverChangesAResult(t *testing.T) {
+// Redaction in seeded passes gives what every rule's whole pattern gives, on the gate test's own
+// random inputs. (randomRedactInput takes the legacy math/rand generator the gate test uses.)
+func TestRedactSeededNeverChangesAResult(t *testing.T) {
 	r := mrand.New(mrand.NewSource(7))
 	withBudget(t, 0, -1, func() {
 		for range 5000 {
 			input := randomRedactInput(r)
 			if gated, all := redactString(input, true), redactString(input, false); gated != all {
-				t.Fatalf("redaction from safe starts of %q = %q, every rule gives %q", input, gated, all)
+				t.Fatalf("seeded redaction of %q = %q, every rule gives %q", input, gated, all)
 			}
 		}
 	})
@@ -205,9 +204,10 @@ func TestRedactFromSafeStartsNeverChangesAResult(t *testing.T) {
 // try many places, each of which a pattern could read on from to the end of a long line or run:
 // many curl commands on one line, JWT-shaped and private-key-shaped fragments that never complete,
 // assignments and flags without values, long runs of label words, URL schemes. The work counted
-// is every byte redaction hands a pattern, and every byte it scans back over to find where a match
-// starts: an upper bound on what the regexp engine and the needle checks read. Doubling the text
-// must not more than double it, give or take, at every size.
+// (redactWork) is every byte a pattern reads, which for a pattern anchored at a place is what it
+// reads before every thread it started has died, and every byte redaction scans back over to find
+// where a match starts: what the regexp engine and the needle checks read. Doubling the text must
+// not more than double it, give or take, at every size.
 func TestRedactionWorkIsLinear(t *testing.T) {
 	families := map[string]string{
 		"curl words on one line":       "curl x ",
@@ -279,12 +279,20 @@ func TestRedactionWorkIsLinear(t *testing.T) {
 		"keys glued to curl over blank lines": "sk-abcdefghijklmnopqrstuvwxyz0123curl x\n   \n\n",
 		"curl lines chained after keys":       "npm_abcdefghijklmnopqrstuvwxyz0123456789curl x\n",
 		"tokens glued to URL scheme runs":     "ghp_0123456789abcdefghijklmnopqrstuvwxyza.b",
+		// Needles spelled with U+017F and U+212A, which fold to s and k: the folded rules are seeded
+		// over the run or line before each one.
+		"labels spelled with Kelvin signs":        "\u212aey=,",
+		"quoted labels spelled with a long s":     "\"\u017fecret\": ,",
+		"flags spelled with a long s":             " --\u017fecret ''",
+		"cookie headers spelled with Kelvin sign": "\ncoo\u212aie: ",
+		"URL schemes after a long s":              "\u017fa://",
 	}
 	texts := map[string]func(n int) string{}
 	for name, unit := range families {
 		texts[name] = func(n int) string { return repeatTo(unit, n) }
 	}
 	texts["one long flag"] = func(n int) string { return "-" + repeatTo("token", n) + " x" }
+	texts["one long label run of long s"] = func(n int) string { return "-" + strings.Repeat("\u017f_", n/3) + "token=x" }
 	// Texts that are not one unit repeated: many places on one long line or run that all reach the
 	// same far end (a curl flag, a URL's `://`), and copies of assigned values that a token runs
 	// into.

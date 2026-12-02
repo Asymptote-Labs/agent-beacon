@@ -188,20 +188,59 @@ func RetainedContent(text string, storeLimit int) *ContentInfo {
 		return nil
 	}
 	redacted := RedactString(text)
-	sum := sha256.Sum256([]byte(redacted))
-	info := &ContentInfo{
-		Retention: ContentRetentionFull,
-		Included:  true,
-		Hash:      hex.EncodeToString(sum[:]),
-		Bytes:     len(text),
-	}
+	info := wholeContent(text, redacted)
 	if storeLimit > 0 && len(text) > storeLimit {
 		info.Truncated = true
 	}
-	if redacted != text {
-		info.Redacted = true
+	// A text a writer can cut is one it may search for excerpts, over this same redaction.
+	if len(text) > DefaultRawStringLimit {
+		info.redaction = &redaction{text: text, redacted: redacted}
 	}
 	return info
+}
+
+// CutContent is RetainedContent for a writer that cuts text itself before it builds the event, and
+// hands on only the copy it keeps (the collector's Claude Code API body policy, whose processor
+// forwards that copy in place of the body). It returns that copy, text redacted and cut at limit
+// (head); the whole redacted text, for the excerpts past the cut; and the marker of the whole text,
+// with Truncated set when the cut removed anything.
+//
+// The marker is the one to keep with head wherever head goes: a marker computed later over head
+// would hash and size the copy rather than the text, so two texts that differ only past the cut
+// would carry one identity, and the same text would not carry the identity every other writer
+// gives it. Returns nil for empty text, as RetainedContent does.
+func CutContent(text string, limit int) (head, redacted string, content *ContentInfo) {
+	if text == "" {
+		return "", "", nil
+	}
+	redacted = RedactString(text)
+	head = TruncateString(redacted, limit)
+	content = wholeContent(text, redacted)
+	content.Truncated = head != redacted
+	return head, redacted, content
+}
+
+// wholeContent is the marker of text, whose redaction is redacted, before any cut.
+func wholeContent(text, redacted string) *ContentInfo {
+	sum := sha256.Sum256([]byte(redacted))
+	return &ContentInfo{
+		Retention: ContentRetentionFull,
+		Included:  true,
+		Redacted:  redacted != text,
+		Hash:      hex.EncodeToString(sum[:]),
+		Bytes:     len(text),
+	}
+}
+
+// redaction is a text and RedactString of it.
+type redaction struct{ text, redacted string }
+
+// redactionOf returns the marker's redaction of text, when it was computed over exactly that text.
+func (c *ContentInfo) redactionOf(text string) (string, bool) {
+	if c == nil || c.redaction == nil || c.redaction.text != text {
+		return "", false
+	}
+	return c.redaction.redacted, true
 }
 
 // RetainedDiff is RetainedContent for a retained diff, together with the
@@ -252,5 +291,29 @@ func contentFields(info *ContentInfo) map[string]interface{} {
 	if info.Redacted {
 		fields["redacted"] = true
 	}
+	setExcerptFields(fields, info.Excerpts, info.ExcerptScan)
 	return fields
+}
+
+// setExcerptFields puts excerpts and their scan in a content marker of the map form, as the
+// typed marker serializes them.
+func setExcerptFields(fields map[string]interface{}, excerpts []ContentExcerpt, scan *ExcerptScanInfo) {
+	if len(excerpts) > 0 {
+		list := make([]interface{}, len(excerpts))
+		for i, x := range excerpts {
+			entry := map[string]interface{}{"field": x.Field, "offset": x.Offset, "text": x.Text}
+			if x.Folded {
+				entry["folded"] = true
+			}
+			list[i] = entry
+		}
+		fields["excerpts"] = list
+	}
+	if scan != nil {
+		entry := map[string]interface{}{"plan": scan.Plan, "scanned": scan.Scanned, "complete": scan.Complete}
+		if scan.Candidates > 0 {
+			entry["candidates"] = scan.Candidates
+		}
+		fields["excerpt_scan"] = entry
+	}
 }

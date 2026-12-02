@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	pathpkg "path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -185,14 +186,17 @@ func ReadPackFS(fsys fs.FS) ([]PackFile, error) {
 	return files, nil
 }
 
-// Pack is a loaded rule pack: its rules, validated against its definitions, and what was set
-// aside for needing a newer spec than this engine supports (rules, definitions, and the rules
-// that call a predicate of definitions set aside).
+// Pack is a loaded rule pack: its rules, validated against its definitions, what was set aside
+// for needing a newer spec than this engine supports (rules, definitions, and the rules that call
+// a predicate of definitions set aside), and, for a store, the rules set aside because they do not
+// load.
 type Pack struct {
 	Rules []*Rule
 	// Library is the pack's definitions; nil for a pack that has none.
 	Library *Library
 	Skipped []SkippedRule
+	// Invalid is set only by LoadStoreDir.
+	Invalid []InvalidRule
 }
 
 // LoadPackDir loads the pack under root. A file it names, one set aside or one that fails, is
@@ -203,7 +207,21 @@ func LoadPackDir(root string) (*Pack, error) {
 	if err != nil {
 		return nil, err
 	}
-	return loadPack(files, root)
+	return loadPack(files, root, false)
+}
+
+// LoadStoreDir is LoadPackDir for a rule store, which holds rules that were each checked when
+// they were installed and can stop loading later (a hand edit, an engine that changed): a rule
+// that does not load, or declares the id of a rule loaded before it, is set aside in Invalid with
+// its error rather than failing the load, so it does not stop every other rule. Definitions that
+// do not load still fail it: no rule of the store can be read without them. Every reader of a
+// store loads it this way, so they all run, and plan for, the same rules.
+func LoadStoreDir(root string) (*Pack, error) {
+	files, err := ReadPackFS(os.DirFS(root))
+	if err != nil {
+		return nil, err
+	}
+	return loadPack(files, root, true)
 }
 
 // LoadPackFS loads the pack in fsys, naming files by their paths within it.
@@ -212,14 +230,15 @@ func LoadPackFS(fsys fs.FS) (*Pack, error) {
 	if err != nil {
 		return nil, err
 	}
-	return loadPack(files, "")
+	return loadPack(files, "", false)
 }
 
 // loadPack loads a pack's files: its definitions first, then each rule, decoded and validated
 // against them, once. A file that needs a newer spec than this engine supports is set aside, and
 // so is a rule that calls a predicate of definitions set aside; any other failure fails the load,
-// naming the file, and so does a rule id declared twice. Files are named under root.
-func loadPack(files []PackFile, root string) (*Pack, error) {
+// naming the file, and so does a rule id declared twice, unless setAside sets those rules aside
+// too (LoadStoreDir). Files are named under root.
+func loadPack(files []PackFile, root string, setAside bool) (*Pack, error) {
 	at := func(path string) string {
 		if root == "" {
 			return path
@@ -249,13 +268,32 @@ func loadPack(files []PackFile, root string) (*Pack, error) {
 			continue
 		}
 		path := at(f.Path)
+		// A store's copy of a rule is the first file by path that names its id, whether or not
+		// it loads (StoreRuleID); the store installs over and removes that one, so it is the one
+		// that runs, and a later file naming the id is set aside.
+		if setAside {
+			id := StoreRuleID(f)
+			if prev, dup := seen[id]; dup {
+				pack.Invalid = append(pack.Invalid, InvalidRule{Path: path, Err: fmt.Errorf("duplicate rule id %q in %s and %s", id, prev, path)})
+				continue
+			}
+			seen[id] = path
+		}
 		rule, err := lib.decodeValid(path, f.Data)
 		if unsupported, ok := AsUnsupportedSpec(err); ok {
 			pack.Skipped = append(pack.Skipped, SkippedRule{Path: path, Err: unsupported})
 			continue
 		}
 		if err != nil {
+			if setAside {
+				pack.Invalid = append(pack.Invalid, InvalidRule{Path: path, Err: err})
+				continue
+			}
 			return nil, err
+		}
+		if setAside {
+			pack.Rules = append(pack.Rules, rule)
+			continue
 		}
 		if prev, dup := seen[rule.ID]; dup {
 			return nil, fmt.Errorf("duplicate rule id %q in %s and %s", rule.ID, prev, path)
@@ -264,4 +302,17 @@ func loadPack(files []PackFile, root string) (*Pack, error) {
 		pack.Rules = append(pack.Rules, rule)
 	}
 	return pack, nil
+}
+
+// StoreRuleID is the id a rule store holds the rule file f under: the id its head declares, or,
+// where the head does not read or declares no valid id, its file name without RuleFileSuffix. Of
+// several files a store holds under one id, the first by path (the order ReadPackFS gives) is the
+// store's copy of the rule: the one LoadStoreDir loads, and the one rulestore installs over and
+// removes. The others are set aside as duplicates.
+func StoreRuleID(f PackFile) string {
+	head, _ := ReadHead(f.Path, f.Data)
+	if ValidID(head.Name) {
+		return head.Name
+	}
+	return strings.TrimSuffix(pathpkg.Base(f.Path), RuleFileSuffix)
 }

@@ -8,18 +8,44 @@ import (
 	"github.com/google/cel-go/interpreter"
 
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
 )
 
 // eventInput is one event as the rules of a scan read it. Its activations are built on first use:
-// one over the event as given, for the rules that read no derived field, and one over a copy with
-// the derived fields filled (withDerivedFields), for the rules that do.
+// one over the event as given, for the rules that read no derived field, one over a copy with
+// the derived fields filled (withDerivedFields), for the rules that do, and, on an event that
+// has excerpts, one for each set of presented fields expressions read with them (withPresented).
 type eventInput struct {
 	event          *asymptoteobserve.Event
 	plain, derived *eventActivation
+	// excerpts is the presented fields the event has excerpts of, once excerptsRead is set.
+	excerpts     fieldSet
+	excerptsRead bool
+	presented    map[fieldSet]*eventActivation
 }
 
-func (in *eventInput) activation(derived bool) *eventActivation {
-	if derived {
+// activation returns the event as m reads it. An expression reads a presented field with its
+// excerpts only where the excerpt plan holds its condition on the field (matcher.presents), and
+// every other field as written, so one that the plan leaves out has the verdict it has without
+// excerpts, whatever other rules had a writer keep.
+func (in *eventInput) activation(m *matcher) *eventActivation {
+	if m.presents != 0 {
+		if !in.excerptsRead {
+			in.excerpts, in.excerptsRead = excerptFields(in.event.Content), true
+		}
+		if fields := m.presents & in.excerpts; fields != 0 {
+			a := in.presented[fields]
+			if a == nil {
+				if in.presented == nil {
+					in.presented = map[fieldSet]*eventActivation{}
+				}
+				a = newEventActivation(withPresented(*in.event, fields))
+				in.presented[fields] = a
+			}
+			return a
+		}
+	}
+	if m.derived {
 		if in.derived == nil {
 			in.derived = newEventActivation(withDerivedFields(*in.event))
 		}
@@ -41,7 +67,7 @@ type eventActivation struct {
 	// their records and bit sets are cut from.
 	texts    map[string]*textAtoms
 	lastText *textAtoms
-	atoms    *automaton
+	atoms    *textscan.Automaton
 	textSlab []textAtoms
 	bitSlab  []uint64
 	// The class of sizes the event is within (matcher.go), measured on first use.
@@ -93,7 +119,7 @@ func (a *eventActivation) readText(s string) *textAtoms {
 	if a.atoms == nil {
 		a.atoms = atomsFor()
 	}
-	words := (a.atoms.n + 63) / 64
+	words := (a.atoms.N() + 63) / 64
 	if len(a.textSlab) == 0 {
 		n := min(max(len(a.texts), 4), 32)
 		a.textSlab = make([]textAtoms, n)
@@ -102,9 +128,9 @@ func (a *eventActivation) readText(s string) *textAtoms {
 	t := &a.textSlab[0]
 	t.text, t.auto, t.present = s, a.atoms, a.bitSlab[:words:words]
 	a.textSlab, a.bitSlab = a.textSlab[1:], a.bitSlab[words:]
-	if !a.atoms.read(s, true, t.present) {
+	if !a.atoms.Read(s, true, t.present) {
 		clear(t.present)
-		a.atoms.read(t.canonical(), false, t.present)
+		a.atoms.Read(t.canonical(), false, t.present)
 	}
 	return t
 }

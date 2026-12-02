@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/json/jsontext"
 	"errors"
+	"fmt"
 	"hash/maphash"
 	"math"
 	"math/bits"
@@ -153,9 +154,33 @@ type memoEntry struct {
 	cost   uint32 // bytes charged to the shard
 	n      uint8  // the messages an element stands for: 0 to 2
 	gaveUp bool   // the measurer gave up on the element; it is decoded
+	mark   cacheMark
 	first  memoMsg
 	second *memoMsg
 	value  any // a member's decoded value
+}
+
+// cacheMark says whether an element holds prompt-cache markers, and its hash without them
+// (llm.Message.ChainHash). Finding them reads the element, so it is done once, on a miss.
+type cacheMark struct {
+	chain  uint64
+	marked bool
+}
+
+// hash is the element's chain hash, given its hash.
+func (m cacheMark) hash(key uint64) uint64 {
+	if m.marked {
+		return m.chain
+	}
+	return key
+}
+
+// markOf finds raw's cache markers (WithoutCacheMarkers).
+func (sk *skimmer) markOf(raw []byte) cacheMark {
+	if s := WithoutCacheMarkers(raw); len(s) != len(raw) {
+		return cacheMark{chain: maphash.Bytes(sk.seed, s), marked: true}
+	}
+	return cacheMark{}
 }
 
 type memoShard struct {
@@ -215,6 +240,16 @@ func resetSkimMemo() {
 
 var errInvalidElement = errors.New("skim: invalid message")
 
+// maxMessages bounds the elements of a request's message array. Decoding allocates per element
+// whatever its size: a 3 MiB body of a million empty messages allocated 720 MB, against an
+// admission budget that counts the body's 3 MiB. A bound keeps one call's decoding within a
+// large body's size (about 35 MB at worst); real sessions run to a few thousand messages. A
+// request past it is not analyzed, and is recorded as having gone through unrecorded.
+const maxMessages = 50_000
+
+// errTooManyMessages is the skim's error for a message array past maxMessages.
+var errTooManyMessages = fmt.Errorf("skim: more than %d messages", maxMessages)
+
 // elemSource is how an element of the message array reached the skim.
 type elemSource uint8
 
@@ -226,51 +261,75 @@ const (
 
 // add skims one array element. An element the decoder did not read is validated here, on a miss,
 // before anything else; one the caller split is first checked as the boundary scan checks
-// what it cuts.
+// what it cuts. Every message the element yields carries its hash (llm.Message.RawHash) and its
+// chain hash.
 func (sk *skimmer) add(raw []byte, from elemSource) error {
-	if len(raw) > math.MaxUint32 {
-		return sk.skim(raw, 0, false)
+	if sk.elems++; sk.elems > maxMessages {
+		return errTooManyMessages
 	}
 	key := maphash.Bytes(sk.seed, raw)
+	lo := len(sk.msgs)
+	chain, err := sk.addHashed(raw, key, from)
+	for i := lo; i < len(sk.msgs); i++ {
+		sk.msgs[i].hash, sk.msgs[i].chain = key, chain
+	}
+	return err
+}
+
+// addHashed skims an element whose hash is key, and returns its chain hash.
+func (sk *skimmer) addHashed(raw []byte, key uint64, from elemSource) (uint64, error) {
+	if len(raw) > math.MaxUint32 {
+		mark, err := sk.skim(raw, 0, false)
+		return mark.hash(key), err
+	}
 	if e, ok := memoGet(key, len(raw)); ok {
-		return sk.replay(&e, raw)
+		return e.mark.hash(key), sk.replay(&e, raw)
 	}
 	if from == fromSplit {
 		if end, depth := scanValue(raw, 0); end != len(raw) || depth > maxPlanDepth {
-			return errInvalidElement
+			return 0, errInvalidElement
 		}
 	}
 	if from != fromDecoder && !jsontext.Value(raw).IsValid(decodeOptions) {
-		return errInvalidElement
+		return 0, errInvalidElement
 	}
-	return sk.skim(raw, key, true)
+	mark, err := sk.skim(raw, key, true)
+	return mark.hash(key), err
 }
 
-// skim measures or decodes a valid element, caching the result when remember is set.
-func (sk *skimmer) skim(raw []byte, key uint64, remember bool) error {
+// skim measures or decodes a valid element, caching the result when remember is set, and returns
+// its cache mark. A measured element is looked at for markers only when measuring read one; one
+// the measurer gave up on, which it may not have read through, always is.
+func (sk *skimmer) skim(raw []byte, key uint64, remember bool) (cacheMark, error) {
 	sk.raw = raw
 	sk.vols = sk.vols[:0]
+	sk.sawMarker = false
 	msgs, ids, measured := len(sk.msgs), len(sk.ids), sk.measured
 	if sk.codec.measure(sk, raw) {
-		if remember {
-			sk.remember(key, raw, msgs)
+		var mark cacheMark
+		if sk.sawMarker {
+			mark = sk.markOf(raw)
 		}
-		return nil
+		if remember {
+			sk.remember(key, raw, msgs, mark)
+		}
+		return mark, nil
 	}
 	sk.msgs, sk.ids, sk.measured = sk.msgs[:msgs], sk.ids[:ids], measured
 	if err := sk.parse(raw); err != nil {
-		return err
+		return cacheMark{}, err
 	}
+	mark := sk.markOf(raw)
 	if remember {
-		memoPut(key, memoEntry{size: uint32(len(raw)), gaveUp: true})
+		memoPut(key, memoEntry{size: uint32(len(raw)), gaveUp: true, mark: mark})
 	}
-	return nil
+	return mark, nil
 }
 
 // remember caches the messages measuring raw appended, sk.msgs[lo:], unless one does not fit an
 // entry.
-func (sk *skimmer) remember(key uint64, raw []byte, lo int) {
-	e := memoEntry{size: uint32(len(raw)), n: uint8(len(sk.msgs) - lo)}
+func (sk *skimmer) remember(key uint64, raw []byte, lo int, mark cacheMark) {
+	e := memoEntry{size: uint32(len(raw)), n: uint8(len(sk.msgs) - lo), mark: mark}
 	if e.n > 2 {
 		return
 	}

@@ -20,6 +20,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/test/bufconn"
+	"google.golang.org/protobuf/types/known/structpb"
 
 	"github.com/asymptote-labs/agent-beacon/gateway"
 	"github.com/asymptote-labs/agent-beacon/gateway/internal/gatewaytest"
@@ -31,9 +32,22 @@ type recorder struct {
 	mu      sync.Mutex
 	calls   []gateway.Call
 	verdict func(*gateway.Call) gateway.Verdict
+	// unrecorded are the calls reported as gone through unrecorded, with why.
+	unrecorded []unrecordedCall
 }
 
-func (r *recorder) Admit(context.Context, int64) (func(), gateway.Verdict, bool) {
+type unrecordedCall struct {
+	call gateway.Call
+	why  gateway.Unrecorded
+}
+
+func (r *recorder) Unrecorded(c *gateway.Call, why gateway.Unrecorded, _ string) {
+	r.mu.Lock()
+	r.unrecorded = append(r.unrecorded, unrecordedCall{*c, why})
+	r.mu.Unlock()
+}
+
+func (r *recorder) Admit(context.Context, int64, int64) (func(), gateway.Verdict, bool) {
 	return func() {}, gateway.Verdict{}, true
 }
 
@@ -374,8 +388,37 @@ func TestRequestClient(t *testing.T) {
 	if !maps.Equal(c.Headers, want) {
 		t.Errorf("headers %v, want %v", c.Headers, want)
 	}
-	if c.UserAgent != "claude-cli/2.0.1 (external, cli)" || c.Address != "10.0.0.7" || c.Identity.User != "alice" {
+	// The last X-Forwarded-For entry is the peer Envoy appended; the first is the client's to write.
+	if c.UserAgent != "claude-cli/2.0.1 (external, cli)" || c.Address != "172.17.0.1" || c.Identity.User != "alice" {
 		t.Errorf("client %+v", c)
+	}
+}
+
+// The caller's address is Envoy's source.address attribute, or X-Forwarded-For read from the
+// right past the trusted proxies; never the first entry, which the client writes.
+func TestClientAddress(t *testing.T) {
+	attrs := func(addr string) map[string]*structpb.Struct {
+		s, _ := structpb.NewStruct(map[string]any{"source.address": addr})
+		return map[string]*structpb.Struct{extProcFilter: s}
+	}
+	for _, tc := range []struct {
+		hops  int
+		attrs map[string]*structpb.Struct
+		xff   string
+		want  string
+	}{
+		{0, nil, "6.6.6.6, 10.0.0.7", "10.0.0.7"},
+		{1, nil, "6.6.6.6, 203.0.113.9, 10.0.0.7", "203.0.113.9"},
+		{3, nil, "203.0.113.9, 10.0.0.7", "203.0.113.9"},
+		{0, attrs("198.51.100.4:51234"), "6.6.6.6", "198.51.100.4"},
+		{0, attrs("[2001:db8::1]:443"), "", "2001:db8::1"},
+		{1, attrs("10.0.0.7:1"), "6.6.6.6, 203.0.113.9, 10.0.0.7", "203.0.113.9"},
+		{0, nil, "", ""},
+	} {
+		a := &Adapter{cfg: Config{XFFTrustedHops: tc.hops}}
+		if got := a.clientAddress(tc.attrs, tc.xff); got != tc.want {
+			t.Errorf("hops %d, attrs %v, X-Forwarded-For %q: %q, want %q", tc.hops, tc.attrs, tc.xff, got, tc.want)
+		}
 	}
 }
 
@@ -483,6 +526,7 @@ func TestBlockRenderedThroughPipeline(t *testing.T) {
 }
 
 // The reply's call names the model the request asked for, so both phases' events name one model.
+// The request's call leaves it to the pipeline's decode, which reads a body as a provider does.
 func TestModelSpansPhases(t *testing.T) {
 	rec := &recorder{}
 	exchangeWith(t, Config{}, rec, []*extprocv3.ProcessingRequest{
@@ -491,8 +535,51 @@ func TestModelSpansPhases(t *testing.T) {
 		respHeaders(":status", "200"),
 		respBody(`{"id":"m","model":"claude-x-20260101","content":[]}`, true),
 	})
-	if len(rec.calls) != 2 || rec.calls[0].Model != "claude-x" || rec.calls[1].Model != "claude-x" {
+	if len(rec.calls) != 2 || rec.calls[0].Model != "" || rec.calls[1].Model != "claude-x" {
 		t.Errorf("calls %+v", rec.calls)
+	}
+}
+
+// A filter that verifies the caller appends its identity header after any copy the client sent
+// (jwt_authn's claim_to_headers), so the identity is the last value, never the client's or both.
+func TestIdentityFromLastHeader(t *testing.T) {
+	rec := &recorder{}
+	exchangeWith(t, Config{IdentityHeaders: IdentityHeaders{User: "X-User-Id", Team: "x-team-id"}}, rec, []*extprocv3.ProcessingRequest{
+		reqHeaders(":method", "POST", ":path", "/v1/chat/completions", "x-user-id", "mallory", "x-team-id", "red", "x-user-id", "alice@corp"),
+		reqBody(`{"model":"m","messages":[{"role":"user","content":"x"}]}`),
+	})
+	if len(rec.calls) != 1 {
+		t.Fatalf("%d calls", len(rec.calls))
+	}
+	if id := rec.calls[0].Client.Identity; id.User != "alice@corp" || id.Team != "red" {
+		t.Errorf("identity %+v, want user alice@corp, team red", id)
+	}
+}
+
+// The headers jwt_authn's claim_to_headers and Istio's outputClaimToHeaders put a verified
+// caller's claims on, named as their documentation names them, are identity headers: the adapter
+// starts with them and records their values as the caller. Headers that carry a credential or a
+// signed assertion themselves are never recorded, whatever the identity headers.
+func TestIdentityFromVerifiedClaims(t *testing.T) {
+	rec := &recorder{}
+	cfg := Config{IdentityHeaders: IdentityHeaders{User: "x-jwt-claim-sub", Email: "X-Jwt-Claim-Email", Team: "x-jwt-claim-groups"}}
+	exchangeWith(t, cfg, rec, []*extprocv3.ProcessingRequest{
+		reqHeaders(":method", "POST", ":path", "/v1/chat/completions",
+			"authorization", "Bearer eyJ.sig", "cf-access-jwt-assertion", "eyJ.cf", "x-goog-iap-jwt-assertion", "eyJ.iap", "x-amzn-oidc-data", "eyJ.alb",
+			"x-jwt-claim-sub", "u-123", "x-jwt-claim-email", "alice@corp", "x-jwt-claim-groups", "red"),
+		reqBody(`{"model":"m","messages":[{"role":"user","content":"x"}]}`),
+	})
+	if len(rec.calls) != 1 {
+		t.Fatalf("%d calls", len(rec.calls))
+	}
+	c := rec.calls[0].Client
+	if c.Identity.User != "u-123" || c.Identity.Email != "alice@corp" || c.Identity.Team != "red" {
+		t.Errorf("identity %+v, want user u-123, email alice@corp, team red", c.Identity)
+	}
+	for k, v := range c.Headers {
+		if strings.HasPrefix(v, "Bearer") || strings.HasPrefix(v, "eyJ") {
+			t.Errorf("recorded header %s: %q", k, v)
+		}
 	}
 }
 
@@ -505,6 +592,15 @@ func TestNewValidates(t *testing.T) {
 		{"undefined status", Config{BlockStatus: 499}},
 		{"negative max_body", Config{MaxBody: -1}},
 		{"credential identity header", Config{IdentityHeaders: IdentityHeaders{Key: "X-Api-Key"}}},
+		{"authorization identity header", Config{IdentityHeaders: IdentityHeaders{User: "authorization"}}},
+		{"cookie identity header", Config{IdentityHeaders: IdentityHeaders{Team: "Cookie"}}},
+		{"Cloudflare Access assertion identity header", Config{IdentityHeaders: IdentityHeaders{User: "cf-access-jwt-assertion"}}},
+		{"Google IAP assertion identity header", Config{IdentityHeaders: IdentityHeaders{Email: "x-goog-iap-jwt-assertion"}}},
+		{"AWS ALB assertion identity header", Config{IdentityHeaders: IdentityHeaders{Org: "x-amzn-oidc-data"}}},
+		{"token identity header", Config{IdentityHeaders: IdentityHeaders{User: "x-auth-token"}}},
+		{"Azure token identity header", Config{IdentityHeaders: IdentityHeaders{User: "X-MS-TOKEN-AAD-ID-TOKEN"}}},
+		{"gateway key identity header", Config{IdentityHeaders: IdentityHeaders{Key: "x-litellm-api-key"}}},
+		{"secret identity header", Config{IdentityHeaders: IdentityHeaders{Team: "x-vault-secret-id"}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

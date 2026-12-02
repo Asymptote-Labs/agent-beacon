@@ -67,6 +67,9 @@ if is_object(event.content) {
   event.content.retention = "metadata"
   event.content.included = false
   event.content.redacted = true
+  # Excerpts are retained text, and that a scan kept any says a content rule matched.
+  del(event.content.excerpts)
+  del(event.content.excerpt_scan)
 }
 .message = encode_json(event)
 '''

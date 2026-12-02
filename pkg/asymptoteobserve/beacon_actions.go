@@ -14,6 +14,17 @@ const (
 	ActionCommitLinked = "session.commit_linked"
 	// ActionGitHookBudgetExceeded records that one of Beacon's git hooks ran out of its time budget.
 	ActionGitHookBudgetExceeded = "git.hook_budget_exceeded"
+	// ActionGatewayCallUnrecorded records that beacon-gateway let a model call through without
+	// analyzing or recording its content: refused under load, too large, or unreadable. Its
+	// error.type names which.
+	ActionGatewayCallUnrecorded = "gateway.call_unrecorded"
+	// ActionGatewayHistoryUnverified records that a model call carried history its scope had not
+	// recorded: user turns and tool results no earlier call carried, and model turns the client
+	// sent as the model's after them, which beacon-gateway then recorded with raw gateway.history
+	// "unverified" (a model turn as prompt.submitted, input the client sent, never as the model's
+	// output). A resumed or compacted conversation sends such history, and so does a client
+	// writing earlier turns itself.
+	ActionGatewayHistoryUnverified = "gateway.history_unverified"
 )
 
 // IsBeaconOnlyAction reports whether action is one only Beacon itself writes. Telemetry that
@@ -22,7 +33,7 @@ const (
 // bookkeeping about it with the same test.
 func IsBeaconOnlyAction(action string) bool {
 	switch strings.ToLower(strings.TrimSpace(action)) {
-	case ActionSessionShared, ActionShareRequested, ActionCommitLinked, ActionGitHookBudgetExceeded:
+	case ActionSessionShared, ActionShareRequested, ActionCommitLinked, ActionGitHookBudgetExceeded, ActionGatewayCallUnrecorded, ActionGatewayHistoryUnverified:
 		return true
 	}
 	return false

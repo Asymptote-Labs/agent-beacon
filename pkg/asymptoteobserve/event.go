@@ -156,6 +156,13 @@ type ToolInfo struct {
 	Name    string `json:"name,omitempty"`
 	Command string `json:"command,omitempty"`
 	Path    string `json:"path,omitempty"`
+	// Argument is the argument key a call's target was read from, on an event recorded for a
+	// target other than the one its tool acts on: a gateway records a call whose arguments name
+	// several targets (a path under two keys a read tool takes) as one event per target, each with
+	// the call's id. It is part of the call-keyed event.id (EventIDForLine), which folds case and
+	// trims space, so targets that differ only in those still get ids of their own. Rules do not
+	// read it.
+	Argument string `json:"argument,omitempty" cel:"-"`
 }
 
 type FileInfo struct {
@@ -402,13 +409,52 @@ const (
 // size, both before truncation, so events keep a stable identifier and size
 // even when the stored text was cut down, and the hash confirms nothing
 // redaction removed.
+//
+// Excerpts are what a writer kept, past its cut, of the texts a content rule
+// reads (prompt.text, the tool result text, the tool description): a piece
+// around each match a rule needed, and only when the rule's whole condition
+// held of the whole redacted text (see Excerpter). ExcerptScan says the cut
+// texts were searched, and how far.
 type ContentInfo struct {
-	Retention string `json:"retention"`
-	Included  bool   `json:"included"`
-	Redacted  bool   `json:"redacted,omitempty"`
-	Truncated bool   `json:"truncated,omitempty"`
-	Hash      string `json:"hash,omitempty"`
-	Bytes     int    `json:"bytes,omitempty"`
+	Retention   string           `json:"retention"`
+	Included    bool             `json:"included"`
+	Redacted    bool             `json:"redacted,omitempty"`
+	Truncated   bool             `json:"truncated,omitempty"`
+	Hash        string           `json:"hash,omitempty"`
+	Bytes       int              `json:"bytes,omitempty"`
+	Excerpts    []ContentExcerpt `json:"excerpts,omitempty" spec:"v2.1"`
+	ExcerptScan *ExcerptScanInfo `json:"excerpt_scan,omitempty" spec:"v2.1"`
+	// redaction is the text the marker was computed over and its redaction, kept in memory (never
+	// written) so a writer keeping excerpts of the same text does not redact it again.
+	redaction *redaction
+}
+
+// ContentExcerpt is a piece of a field's whole redacted text a writer kept past its cut.
+type ContentExcerpt struct {
+	// Field is the CEL path the excerpt extends: prompt.text, gen_ai.tool.call.result_text or
+	// gen_ai.tool.description.
+	Field string `json:"field"`
+	// Offset is the byte offset of the excerpt in the field's whole redacted text, the text
+	// content.hash covers when the marker describes that field.
+	Offset int `json:"offset"`
+	// Text is that text from Offset; when Folded, every run of white space in it longer than
+	// 64 bytes was cut to its first 64.
+	Text   string `json:"text"`
+	Folded bool   `json:"folded,omitempty"`
+}
+
+// ExcerptScanInfo records the search for excerpts of an event's cut texts.
+type ExcerptScanInfo struct {
+	// Plan is the first 12 hex digits of the digest of the excerpt plan the writer searched with.
+	Plan string `json:"plan"`
+	// Scanned is how many bytes of the cut texts were read; less than their length when the
+	// writer's budget stopped the read.
+	Scanned int `json:"scanned"`
+	// Complete is false when a budget stopped the search before every rule's condition was
+	// decided, or an excerpt was left out: an excerpt did not fit, or the line did not.
+	Complete bool `json:"complete"`
+	// Candidates counts the regions the rules' patterns were confirmed in.
+	Candidates int `json:"candidates,omitempty"`
 }
 
 const (
@@ -771,6 +817,12 @@ type ServerInfo struct {
 	Port    *int   `json:"port,omitempty"`
 }
 
+// ClientInfo is the client a request came from (OpenTelemetry's client.*): beacon-gateway records
+// the address of a model call's caller, as the proxy in front of it determined it.
+type ClientInfo struct {
+	Address string `json:"address,omitempty"`
+}
+
 type Event struct {
 	Timestamp string `json:"timestamp"`
 	// Sequence is the emitting writer's monotonic emission counter for this event,
@@ -804,6 +856,7 @@ type Event struct {
 	Network       *NetworkInfo           `json:"network,omitempty"`
 	RPC           *RPCInfo               `json:"rpc,omitempty"`
 	Server        *ServerInfo            `json:"server,omitempty"`
+	Client        *ClientInfo            `json:"client,omitempty"`
 	Tool          *ToolInfo              `json:"tool,omitempty"`
 	File          *FileInfo              `json:"file,omitempty"`
 	Command       *CommandInfo           `json:"command,omitempty"`
@@ -825,6 +878,9 @@ type Event struct {
 	Message       string                 `json:"message,omitempty"`
 	Raw           map[string]interface{} `json:"raw,omitempty"`
 	Truncated     bool                   `json:"field_truncated,omitempty"`
+	// written says the event was decoded from a line a writer already wrote (DecodeWrittenEvent),
+	// kept in memory and never written: its texts are what that writer kept (Excerpter.Cut).
+	written bool
 }
 
 type NewEventOptions struct {

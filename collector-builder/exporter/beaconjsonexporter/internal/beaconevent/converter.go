@@ -100,6 +100,9 @@ type Options struct {
 	// processor removes whatever a sender put under those names and writes the account the kernel
 	// says owns the sending socket, so without it the attributes are only what the sender claimed.
 	PeerUser bool
+	// Excerpts finds the excerpts past the cut of a Claude Code API body's page or MCP tool
+	// description, when no claude_api_body processor cut it first; nil keeps none.
+	Excerpts *asymptoteobserve.Excerpter
 }
 
 const (
@@ -352,7 +355,7 @@ func (c Converter) EventFromLog(resourceAttrs map[string]interface{}, record plo
 func (c Converter) eventFromLog(resourceAttrs map[string]interface{}, record plog.LogRecord) (event Event, keep bool, listings []Event) {
 	attrs := mergeSignalAttrs(resourceAttrs, AttrsToMap(record.Attributes()))
 	body := record.Body().AsString()
-	kept, isAPIBody := takeClaudeAPIBody(attrs, ClaudeLogEventName(attrs, body), c.opts.CaptureModelContext)
+	kept, isAPIBody := takeClaudeAPIBody(attrs, ClaudeLogEventName(attrs, body), c.opts.CaptureModelContext, c.opts.Excerpts)
 	ts := Timestamp(record.Timestamp().AsTime())
 	// An action the record states outright is observed by definition; only the fallback has to
 	// account for how it got there.

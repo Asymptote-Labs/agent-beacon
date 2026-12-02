@@ -1,7 +1,6 @@
 package collector
 
 import (
-	"context"
 	"strings"
 	"testing"
 
@@ -63,20 +62,18 @@ func TestConfigYAMLLeavesTheIngestSocketOutOtherwise(t *testing.T) {
 	}
 }
 
-func TestCheckComponentsRequiresTheIngestExtensionWhenAsked(t *testing.T) {
-	prev := listComponents
-	t.Cleanup(func() { listComponents = prev })
-	listed := "processors:\n  - name: claude_api_body\n  - name: beacon_privacy\nextensions:\n  - name: health_check\n  - name: loopback_host\n"
-	listComponents = func(context.Context, string) ([]byte, error) { return []byte(listed), nil }
-	if err := CheckComponents("/opt/beacon/bin/beacon-otelcol"); err != nil {
+func TestCheckComponentsRequiresTheIngestExtensionInTheRestrictedMode(t *testing.T) {
+	const binary = "/opt/beacon/bin/beacon-otelcol"
+	stubComponents(t, baselineComponents, nil)
+	if err := CheckComponents(binary, endpointconfig.Default(false, "/var/log/beacon-agent/runtime.jsonl")); err != nil {
 		t.Fatalf("shared mode: %v", err)
 	}
-	err := CheckComponents("/opt/beacon/bin/beacon-otelcol", IngestExtension)
-	if err == nil || !strings.Contains(err.Error(), IngestExtension) {
+	err := CheckComponents(binary, restrictedConfig(false))
+	if err == nil || !strings.Contains(err.Error(), `"`+IngestExtension+`" extension`) {
 		t.Fatalf("an old collector without %s = %v", IngestExtension, err)
 	}
-	listed += "  - name: beacon_ingest\n"
-	if err := CheckComponents("/opt/beacon/bin/beacon-otelcol", IngestExtension); err != nil {
+	stubComponents(t, withComponent(baselineComponents, "extensions", IngestExtension), nil)
+	if err := CheckComponents(binary, restrictedConfig(false)); err != nil {
 		t.Fatalf("a collector with %s: %v", IngestExtension, err)
 	}
 }

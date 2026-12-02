@@ -129,8 +129,7 @@ var evalCostLimit = MaxEvalCost
 // Constant matches() patterns are compiled once, here, and run behind a prefilter (see
 // prefilter.go). Neither changes a result, an error or a CEL cost.
 func CompileMatch(expr string) (cel.Program, error) {
-	prog, _, err := compileMatch(expr)
-	return prog, err
+	return (*Library)(nil).CompileMatch(expr)
 }
 
 // compileMatch is CompileMatch, also returning the checked expression.
@@ -139,10 +138,21 @@ func compileMatch(expr string) (cel.Program, *cel.Ast, error) {
 }
 
 // compileMatch compiles expr against the library's environment: the engine's, with the
-// library's predicates expanded where expr calls them (compileMatcher).
+// library's predicates expanded where expr calls them (compileMatcher). The program carries
+// which fields the expression reads with their excerpts, for EvalMatch.
 func (l *Library) compileMatch(expr string) (cel.Program, *cel.Ast, error) {
 	m, err := compileMatcher(l, expr)
-	return m.prog, m.ast, err
+	if err != nil {
+		return nil, nil, err
+	}
+	return matchProgram{Program: m.prog, presents: m.presents}, m.ast, nil
+}
+
+// matchProgram is a program as CompileMatch returns it: one that evaluates as any other, and
+// tells EvalMatch which presented fields to show it with their excerpts.
+type matchProgram struct {
+	cel.Program
+	presents fieldSet
 }
 
 // compileMatcherUncached parses, checks and plans expr, tracked and untracked.
@@ -166,7 +176,8 @@ func (l *Library) compileMatcherUncached(expr string) (matcher, error) {
 	if err != nil {
 		return matcher{}, fmt.Errorf("build CEL program: %w", err)
 	}
-	return matcher{prog: prog, ast: ast, actions: eventActions(ast.NativeRep().Expr()), derived: selectsDerivedField(ast), untracked: u}, nil
+	checked := ast.NativeRep().Expr()
+	return matcher{prog: prog, ast: ast, actions: eventActions(checked), derived: selectsDerivedField(ast), presents: presentedTo(checked), untracked: u}, nil
 }
 
 // matchCache holds what compiling an expression gave, for one set of definitions: the matcher,
@@ -238,12 +249,17 @@ func selectsField(ast *cel.Ast, name string) bool {
 // EvalMatch runs a compiled match program against one event and reports whether it
 // matched. A non-bool result is treated as an evaluation error.
 //
-// The program reads the event with its derived fields (see DerivedFields) filled, so a caller
-// holding only a program sees the same values a CompiledRule does; a rule that never reads a
+// The program reads the event with its derived fields (see DerivedFields) filled, and the
+// presented fields with their excerpts where the rule's expression would, so a caller holding only
+// a program from CompileMatch sees the same values a CompiledRule does; a rule that never reads a
 // derived field skips that step, and a scan does it once per event for all the rules that do.
 // It is evaluated as a scan evaluates a rule (expressions.evaluate), with no action to skip.
 func EvalMatch(prog cel.Program, event asymptoteobserve.Event) (bool, error) {
-	return evalAlone(matcher{prog: prog, derived: true}, event)
+	m := matcher{prog: prog, derived: true}
+	if p, ok := prog.(matchProgram); ok {
+		m.prog, m.presents = p.Program, p.presents
+	}
+	return evalAlone(m, event)
 }
 
 func evalMatch(prog cel.Program, act *eventActivation) (bool, error) {

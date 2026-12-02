@@ -131,7 +131,7 @@ func loadPackForDiff(cmd *cobra.Command, path string) ([]*threatrules.Rule, erro
 	if err != nil {
 		return nil, err
 	}
-	detect.WarnSkipped(cmd.ErrOrStderr(), skipped)
+	detect.WarnSkipped(cmd.ErrOrStderr(), skipped, nil)
 	if len(rules) == 0 {
 		return nil, fmt.Errorf("no rule files (*.rule.yaml) found in %s", path)
 	}

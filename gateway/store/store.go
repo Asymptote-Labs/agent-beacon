@@ -5,7 +5,7 @@
 //
 // The interface is batch-first so a networked implementation costs one round trip per operation
 // a call makes, however many keys it touches: Get is a multi-key read, Set a batch of writes with
-// expiry, Add a batch of set-if-absent writes with expiry.
+// expiry, Add a batch of set-if-absent writes with expiry, Delete a batch of removals.
 package store
 
 import (
@@ -22,6 +22,10 @@ type Store interface {
 	Set(ctx context.Context, entries ...Entry) error
 	// Add stores each entry whose key is absent and reports, per entry, whether it was stored.
 	Add(ctx context.Context, entries ...Entry) ([]bool, error)
+	// Delete removes every key; a key that is absent is not an error. The pipeline deletes the
+	// marks a call added when its records were dropped, so the content is recorded when it is
+	// sent again.
+	Delete(ctx context.Context, keys ...string) error
 }
 
 // Entry is one key to write. TTL must be positive: every key the pipeline writes describes a

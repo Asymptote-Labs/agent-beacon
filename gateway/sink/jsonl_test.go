@@ -190,3 +190,49 @@ func TestOpenCutsUnfinishedLine(t *testing.T) {
 		t.Errorf("file holds %d bytes, want the %d of its complete line", len(got), len(long))
 	}
 }
+
+// An output path names the file itself: a symbolic link there is refused, and the file it points
+// at is left alone. An existing file loses other users' permissions, keeping its group's; anything
+// but a regular file is refused.
+func TestOpenJSONLPath(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim.conf")
+	const content = "line one\nline two, no newline"
+	if err := os.WriteFile(victim, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "events.jsonl")
+	if err := os.Symlink(victim, link); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := OpenJSONL(link); err == nil || !strings.Contains(err.Error(), "symbolic link") {
+		if s != nil {
+			s.Close()
+		}
+		t.Errorf("OpenJSONL(symlink) = %v, want it refused", err)
+	}
+	if b, _ := os.ReadFile(victim); string(b) != content {
+		t.Errorf("link target now %q", b)
+	}
+
+	shared := filepath.Join(dir, "shared.jsonl")
+	if err := os.WriteFile(shared, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(shared, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := OpenJSONL(shared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if st, _ := os.Stat(shared); st.Mode().Perm() != 0o640 {
+		t.Errorf("existing 0644 file left %v, want 0640", st.Mode().Perm())
+	}
+
+	if s, err := OpenJSONL(dir); err == nil {
+		s.Close()
+		t.Error("OpenJSONL(directory) succeeded")
+	}
+}

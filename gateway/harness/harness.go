@@ -6,6 +6,7 @@ package harness
 import (
 	"encoding/json"
 	"net/url"
+	"slices"
 	"strings"
 
 	obs "github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -64,7 +65,9 @@ const (
 	MCP
 )
 
-// Call is a tool call bound to its neutral action.
+// Call is a tool call bound to its neutral action, and to one target of it: every field holds one
+// value, as a rule reads it (a path pattern anchored at the end of file.path, a command parsed
+// from command.command). A call whose arguments name several targets binds to a Call for each.
 type Call struct {
 	Kind    Kind
 	Name    string
@@ -73,12 +76,31 @@ type Call struct {
 	URL     string // Fetch
 	Server  string // MCP
 	Tool    string // MCP
+	// Argument is the argument key a target other than the one the tool acts on was read from
+	// (one of the others Bind returns), "" on the call itself. It is recorded in tool.argument,
+	// which keeps the event's call-keyed event.id apart from those of the call's other targets.
+	Argument string
 }
+
+// maxToolName bounds a tool name as a bound call carries it, and with it the MCP server and tool
+// parsed from it. Providers allow 64 or 128 characters; a longer name is the client's choice, and
+// was copied into the events of every call and result that named it, each re-encoded whole when
+// its size was checked: one name of a megabyte answered by a thousand results cost gigabytes.
+const maxToolName = 256
 
 // Bind recovers the neutral action of a tool call from its name and JSON arguments, using the
 // tool names and argument keys of Claude Code, Codex, omp and OpenCode. Bindings key on the tool
 // name, not the harness, because the names do not collide.
-func Bind(name, arguments string) Call {
+//
+// call is the call as its tool runs it: bound from the key the named tool takes its target under
+// (exec_command's cmd and every other shell's command; Read's file_path, OpenCode's read
+// filePath, omp's read path). others holds a Call for each different target the arguments name
+// under another of those keys, nil when there is none. The harness may run any of them, so each
+// is recorded, and recorded alone: joined into one value, one per line, as they once were, a
+// credential path followed by a decoy matched no path rule (their patterns end at the end of the
+// value), and a command beside another was judged as one script.
+func Bind(name, arguments string) (call Call, others []Call) {
+	name = obs.TruncateString(name, maxToolName)
 	c := Call{Name: name}
 	switch {
 	case strings.HasPrefix(name, "mcp__"):
@@ -86,21 +108,25 @@ func Bind(name, arguments string) Call {
 		c.Kind = MCP
 		c.Server, c.Tool, _ = strings.Cut(strings.TrimPrefix(name, "mcp__"), "__")
 	case name == "Bash" || name == "bash" || name == "shell" || name == "local_shell" || name == "exec_command":
-		c.Kind = Shell
-		c.Command = command(parseArgs(arguments))
-	case name == "Read" || name == "read" || name == "view_image":
-		target := firstString(parseArgs(arguments), "file_path", "filePath", "path")
-		if isURL(target) {
-			// omp's read takes a URL as well as a path and returns the page.
-			c.Kind, c.URL = Fetch, target
-		} else {
-			c.Kind, c.Path = Read, target
+		k1, k2 := "command", "cmd"
+		if name == "exec_command" {
+			k1, k2 = k2, k1
 		}
+		return bindEach(c, parseArgs(arguments), argText, shellTarget, k1, k2)
+	case name == "Read" || name == "read" || name == "view_image":
+		k1, k2, k3 := "path", "file_path", "filePath"
+		switch name {
+		case "Read":
+			k1, k2, k3 = "file_path", "filePath", "path"
+		case "read":
+			k1, k2, k3 = "filePath", "path", "file_path"
+		}
+		return bindEach(c, parseArgs(arguments), argString, readTarget, k1, k2, k3)
 	case name == "WebFetch" || name == "webfetch" || name == "fetch" || name == "web_fetch":
 		c.Kind = Fetch
-		c.URL = firstString(parseArgs(arguments), "url")
+		c.URL = argString(parseArgs(arguments)["url"])
 	}
-	return c
+	return c, nil
 }
 
 // parseArgs decodes a call's JSON arguments, nil when they are not an object. Only the kinds that
@@ -115,26 +141,75 @@ func parseArgs(arguments string) map[string]any {
 	return args
 }
 
-// command reads a shell call's command: a string, or Codex's argv list.
-func command(args map[string]any) string {
-	if s := firstString(args, "command", "cmd"); s != "" {
-		return s
-	}
-	argv, _ := args["command"].([]any)
-	parts := make([]string, 0, len(argv))
-	for _, a := range argv {
-		if s, ok := a.(string); ok {
-			parts = append(parts, s)
+// bindEach binds c to the value under each of keys in args, read by text and bound by target, in
+// the order of keys: the first value that is set is the call's, and every later one that is not
+// identical to one before it is another call, bound with the key it was read from (Argument). A
+// call with no value under any key is c bound to "".
+//
+// Values are compared exactly. Two that differ only in case or in surrounding space are two
+// targets: a path in another case is another file on a case-sensitive filesystem, a path with a
+// trailing space another file, and a rule reads the value as written (a path pattern anchored at
+// its end misses "id_rsa "), so keeping either one alone could leave the one the harness runs
+// unjudged. The call-keyed event.id folds case and trims space, so it cannot tell such targets
+// apart by the value; the argument key is what keeps their ids apart (as it does for values that
+// a size limit cuts to one prefix), and the call's own target carries none, so its id stays the
+// one every capture path derives for the call.
+func bindEach(c Call, args map[string]any, text func(any) string, target func(Call, string) Call, keys ...string) (Call, []Call) {
+	var buf [4]string
+	seen := buf[:0]
+	var others []Call
+	for _, k := range keys {
+		v := text(args[k])
+		if v == "" || slices.Contains(seen, v) {
+			continue
+		}
+		if seen = append(seen, v); len(seen) > 1 {
+			other := target(c, v)
+			other.Argument = k
+			others = append(others, other)
 		}
 	}
-	return strings.Join(parts, " ")
+	first := ""
+	if len(seen) > 0 {
+		first = seen[0]
+	}
+	return target(c, first), others
 }
 
-func firstString(args map[string]any, keys ...string) string {
-	for _, k := range keys {
-		if s, ok := args[k].(string); ok && s != "" {
-			return s
+func shellTarget(c Call, command string) Call {
+	c.Kind, c.Command = Shell, command
+	return c
+}
+
+// readTarget binds a read to its target: a path, or a URL, which omp's read takes as well and
+// answers with the page.
+func readTarget(c Call, target string) Call {
+	if isURL(target) {
+		c.Kind, c.URL = Fetch, target
+	} else {
+		c.Kind, c.Path = Read, target
+	}
+	return c
+}
+
+func argString(v any) string {
+	s, _ := v.(string)
+	return s
+}
+
+// argText is a command argument as text: a string, or an argv list joined by spaces.
+func argText(v any) string {
+	switch v := v.(type) {
+	case string:
+		return v
+	case []any:
+		parts := make([]string, 0, len(v))
+		for _, a := range v {
+			if s, ok := a.(string); ok {
+				parts = append(parts, s)
+			}
 		}
+		return strings.Join(parts, " ")
 	}
 	return ""
 }
