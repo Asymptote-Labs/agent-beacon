@@ -40,6 +40,8 @@ type beaconExporter struct {
 	// stopCodexRelease ends the loop start runs; codexReleaseDone closes once it has.
 	stopCodexRelease chan struct{}
 	codexReleaseDone chan struct{}
+	// stopPlanReports ends the reports of an excerpt plan this exporter cannot use (start).
+	stopPlanReports func()
 }
 
 // codexReleaseEvery is how often the exporter writes the Codex records whose wait for their
@@ -68,6 +70,7 @@ func newExporter(raw component.Config, set exporter.Settings) (*beaconExporter, 
 		return nil, err
 	}
 	codexSurfaces, release := beaconevent.AcquireCodexSurfaces(cfg)
+	excerpts := asymptoteobserve.ExcerptsFor(cfg.ExcerptPlan, asymptoteobserve.BackgroundExcerptBudget)
 	return &beaconExporter{
 		cfg: cfg,
 		writer: jsonlWriter{
@@ -76,6 +79,7 @@ func newExporter(raw component.Config, set exporter.Settings) (*beaconExporter, 
 			rotateBytes:    cfg.RotateBytes,
 			rotateArchives: cfg.RotateArchives,
 			redactSecrets:  cfg.RedactSecrets,
+			excerpts:       excerpts,
 		},
 		logger:               set.Logger,
 		sequence:             &asymptoteobserve.Sequencer{},
@@ -88,6 +92,7 @@ func newExporter(raw component.Config, set exporter.Settings) (*beaconExporter, 
 			CaptureModelContext:   cfg.CaptureModelContext,
 			PeerUser:              cfg.PeerUser,
 			CodexSurfaces:         codexSurfaces,
+			Excerpts:              excerpts,
 		}),
 	}, nil
 }
@@ -97,8 +102,10 @@ func (e *beaconExporter) lifecycle() []exporterhelper.Option {
 	return []exporterhelper.Option{exporterhelper.WithStart(e.start), exporterhelper.WithShutdown(e.shutdown)}
 }
 
-// start runs the loop that writes Codex records once their wait runs out.
+// start logs an excerpt plan the exporter cannot use (beaconevent.WatchExcerptPlan), now and when
+// it changes, and runs the loop that writes Codex records once their wait runs out.
 func (e *beaconExporter) start(context.Context, component.Host) error {
+	e.stopPlanReports = beaconevent.WatchExcerptPlan(e.writer.excerpts, e.logger)
 	e.stopCodexRelease = make(chan struct{})
 	e.codexReleaseDone = make(chan struct{})
 	go func() {
@@ -122,6 +129,10 @@ func (e *beaconExporter) start(context.Context, component.Host) error {
 // shutdown writes the Codex records still waiting for their conversation's surface, as they
 // stand, and gives up this exporter's share of the memory.
 func (e *beaconExporter) shutdown(context.Context) error {
+	if e.stopPlanReports != nil {
+		e.stopPlanReports()
+		e.stopPlanReports = nil
+	}
 	if e.stopCodexRelease != nil {
 		close(e.stopCodexRelease)
 		<-e.codexReleaseDone

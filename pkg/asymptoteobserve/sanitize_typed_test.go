@@ -181,8 +181,8 @@ func TestSanitizeGenAIUnrepresentable(t *testing.T) {
 					t.Errorf("credential left in %.300s", text)
 				}
 				result := got.Tool.Call.Result.(string)
-				if len(result) > DefaultRawStringLimit || !strings.HasSuffix(result, "...[truncated]") {
-					t.Errorf("result not cut to %d bytes: %d", DefaultRawStringLimit, len(result))
+				if len(result) > DefaultStringLimit || len(result) <= DefaultRawStringLimit || !strings.HasSuffix(result, "...[truncated]") {
+					t.Errorf("result not cut to %d bytes: %d", DefaultStringLimit, len(result))
 				}
 				if path := got.Tool.Call.Arguments.(map[string]any)["path"].(string); len(path) > DefaultRawStringLimit {
 					t.Errorf("argument not cut: %d bytes", len(path))
@@ -194,7 +194,7 @@ func TestSanitizeGenAIUnrepresentable(t *testing.T) {
 			}
 			// With redaction off, as the collector can be configured, text is still cut.
 			got := SanitizeGenAI(build(), PrivacyOptions{StringLimit: DefaultRawStringLimit})
-			if result := got.Tool.Call.Result.(string); len(result) > DefaultRawStringLimit {
+			if result := got.Tool.Call.Result.(string); len(result) > DefaultStringLimit {
 				t.Errorf("result not cut with redaction off: %d bytes", len(result))
 			}
 			tc.check(t, got)

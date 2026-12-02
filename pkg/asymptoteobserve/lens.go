@@ -75,6 +75,10 @@ type LensFindingsV1 struct {
 	Items          []LensFindingV1 `json:"items"`
 	// Skipped names rules that were not evaluated because they need a newer spec.
 	Skipped []string `json:"skipped,omitempty"`
+	// Invalid names the store's rules that were not evaluated because they do not load (a hand
+	// edit, an engine that changed): a newer Beacon would not load them either. Each entry names
+	// the file and why.
+	Invalid []string `json:"invalid,omitempty"`
 	// Failed names rules that could not be evaluated on some events of the trace (most often
 	// one past its cost limit): their verdict there is unknown, and Items leaves it out.
 	Failed []string `json:"failed,omitempty"`

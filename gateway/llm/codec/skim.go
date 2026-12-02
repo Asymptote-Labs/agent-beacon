@@ -59,6 +59,11 @@ func skimRequest(p llm.Protocol, body []byte, split [][]byte) (*llm.Request, err
 	}
 	rc := c.(requestCodec)
 	seeds := memoSeeds[p]
+	if trimmed, ok := trimBOM(body); ok {
+		// The split elements were found in the body as it came; a rare body led by a byte order
+		// mark is skimmed without them rather than trust offsets it no longer starts at.
+		body, split = trimmed, nil
+	}
 	// Content this process decoded before (history, tools, system prompt) is cut out of the
 	// body and taken from the cache (see planSkim). Anything that goes wrong on that path, an
 	// invalid body included, is decided by the plain skim of the body itself, which also
@@ -213,7 +218,11 @@ func (v *volumes) inventory() llm.Inventory {
 type skimMsg struct {
 	role llm.Role
 	// raw is the array element the message comes from; an element can stand for two messages.
-	raw []byte
+	// hash is its hash under the skimmer's seed, and chain the hash of raw without its cache
+	// markers (llm.Message.ChainHash).
+	raw   []byte
+	hash  uint64
+	chain uint64
 	// ids are the message's call IDs, sk.ids[idLo:idHi].
 	idLo, idHi int32
 	// parts is 1 + the index in sk.parts of the message's decoded content, 0 before decoding.
@@ -238,6 +247,10 @@ type skimmer struct {
 	measured volumes
 	// unknown lists the types of elements the codec does not know, in order.
 	unknown []string
+	// elems counts the elements added (maxMessages).
+	elems int
+	// sawMarker is set when measuring the element read a cache_control member (rawScan.marked).
+	sawMarker bool
 }
 
 var skimmers = sync.Pool{New: func() any { return new(skimmer) }}
@@ -426,7 +439,7 @@ func (sk *skimmer) finish() ([]llm.Message, llm.Inventory, []string, error) {
 	out := make([]llm.Message, n, n+1)
 	for i := range sk.msgs {
 		m := &sk.msgs[i]
-		out[i].Role = m.role
+		out[i].Role, out[i].Raw, out[i].RawHash, out[i].ChainHash = m.role, m.raw, m.hash, m.chain
 		var parts []llm.Part
 		if m.parts != 0 {
 			parts = sk.parts[m.parts-1]
@@ -451,6 +464,8 @@ func (sk *skimmer) finish() ([]llm.Message, llm.Inventory, []string, error) {
 type rawScan struct {
 	b []byte
 	i int
+	// marked, when set, is set true on reading a member named cache_control (cacheMark).
+	marked *bool
 }
 
 func (s *rawScan) ws() {
@@ -620,6 +635,9 @@ func (s *rawScan) member() (name []byte, ok bool) {
 	if esc {
 		return nil, true // never a plain name
 	}
+	if s.marked != nil && len(q) == len(cacheMarker) && string(q) == string(cacheMarker) {
+		*s.marked = true
+	}
 	return q[1 : len(q)-1], true
 }
 
@@ -664,6 +682,21 @@ func (s *rawScan) strLen(n *int) bool {
 		return true
 	}
 	return false
+}
+
+// strJoinLen reads a string member into *n as allText joins it: its decoded length, added after
+// a newline to a non-empty *n.
+func (s *rawScan) strJoinLen(n *int) bool {
+	var m int
+	if !s.strLen(&m) {
+		return false
+	}
+	if *n == 0 {
+		*n = m
+	} else if m > 0 {
+		*n += 1 + m
+	}
+	return true
 }
 
 // strVal reads a string member into *v, decoded; null leaves *v as is.

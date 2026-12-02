@@ -21,6 +21,7 @@ import (
 
 	endpointcollector "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/collector"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/detect"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/diagnostics"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/harness"
 	endpointhooks "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
@@ -1631,6 +1632,17 @@ func planDoctorFixes(result doctorResult, status lifecycle.Status) doctorFixPlan
 		}
 	}
 
+	repairCollector := func() {
+		mgr := service.Manager{UserMode: status.RuntimeLog.EffectiveUserMode}
+		switch {
+		case !mgr.Available():
+			addSkip(plannedAction{Action: "repair_collector_service", Target: endpointconfig.ConfigPath(status.RuntimeLog.EffectiveUserMode), Message: mgr.UnsupportedReason()})
+		case configUsable:
+			addFix(plannedAction{Action: "repair_collector_service", Target: endpointconfig.ConfigPath(status.RuntimeLog.EffectiveUserMode), Message: "recreate managed collector config and " + mgr.ResolvedKind().ServiceNoun()})
+		default:
+			addSkip(plannedAction{Action: "repair_collector_service", Target: endpointconfig.ConfigPath(status.RuntimeLog.EffectiveUserMode), Message: "skipped because endpoint config is invalid"})
+		}
+	}
 	for _, check := range result.Checks {
 		if check.Status == diagnostics.StatusOK {
 			continue
@@ -1672,15 +1684,23 @@ func planDoctorFixes(result doctorResult, status lifecycle.Status) doctorFixPlan
 		// repair is only available on macOS", which stopped being true when systemd support
 		// landed.
 		case "collector_config", "launchd_plist", "systemd_unit", "collector_health", "collector_reachability", "service":
-			mgr := service.Manager{UserMode: status.RuntimeLog.EffectiveUserMode}
-			switch {
-			case !mgr.Available():
-				addSkip(plannedAction{Action: "repair_collector_service", Target: endpointconfig.ConfigPath(status.RuntimeLog.EffectiveUserMode), Message: mgr.UnsupportedReason()})
-			case configUsable:
-				addFix(plannedAction{Action: "repair_collector_service", Target: endpointconfig.ConfigPath(status.RuntimeLog.EffectiveUserMode), Message: "recreate managed collector config and " + mgr.ResolvedKind().ServiceNoun()})
-			default:
-				addSkip(plannedAction{Action: "repair_collector_service", Target: endpointconfig.ConfigPath(status.RuntimeLog.EffectiveUserMode), Message: "skipped because endpoint config is invalid"})
+			repairCollector()
+		// The plan is what install and repair write beside the rules store. A collector config
+		// that gives the collector none, though the collector there takes one, was written for
+		// another binary, and repair writes it again; for a collector that does not take one,
+		// repair would write the same config, and only replacing the collector helps.
+		case "excerpt_plan":
+			switch check.Evidence {
+			case "excerpt_plan_missing", "excerpt_plan_unusable":
+				addFix(plannedAction{Action: "write_excerpt_plan", Target: check.Target, Message: "write the excerpt plan of the store's rules again"})
+			case "excerpt_plan_not_in_collector_config":
+				repairCollector()
+			case "excerpt_plan_collector_predates_excerpts":
+				addSkip(plannedAction{Action: "manual_fix", Target: check.Target, Message: check.Action})
 			}
+		// A rule file that does not load is the operator's to fix or remove; doctor names them.
+		case "rules_store":
+			addSkip(plannedAction{Action: "manual_fix", Target: check.Target, Message: check.Action})
 		case "config", "config_valid":
 			if check.Status == diagnostics.StatusFail {
 				addSkip(plannedAction{Action: "manual_fix", Target: check.Target, Message: "review endpoint config or run " + doctorInstallCommand(status.RuntimeLog.EffectiveUserMode)})
@@ -1730,6 +1750,11 @@ func applyDoctorFixes(plan doctorFixPlan, status lifecycle.Status) error {
 			// The same call install makes, so a repaired endpoint and a fresh one end up with the
 			// same ACL rather than two grants that drift.
 			if err := writer.EnsureSystemLogWritable(action.Target); err != nil {
+				errs = append(errs, fmt.Errorf("%s %s: %w", action.Action, action.Target, err))
+			}
+		// What install and repair do for the plan: write it again from the store's rules.
+		case "write_excerpt_plan":
+			if _, err := detect.EnsureStore(status.RuntimeLog.EffectiveUserMode); err != nil {
 				errs = append(errs, fmt.Errorf("%s %s: %w", action.Action, action.Target, err))
 			}
 		}

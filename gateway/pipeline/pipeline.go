@@ -15,6 +15,8 @@ package pipeline
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -49,11 +51,17 @@ type Config struct {
 	// MaxBodyBytes bounds the bytes of call bodies being read and analyzed at once (default
 	// 1 GiB); MaxInFlight bounds the calls being analyzed at once (default 2 per CPU). A call
 	// waits up to QueueWait (default 250ms) for either, and is then refused with the policy's
-	// Overloaded verdict, so overload costs a gateway a fast answer rather than a timeout.
+	// Overloaded verdict, so overload costs a gateway a fast answer rather than a timeout. Only a
+	// call's first body reservation waits: one that holds some of the budget and needs more is
+	// refused at once when it cannot be granted (Admit).
 	MaxBodyBytes int64
 	MaxInFlight  int
 	QueueWait    time.Duration
 	Log          *slog.Logger
+	// Clock is the time the limits on writing unrecorded calls' records read, as a duration
+	// since any fixed start; nil is the system's monotonic clock. A test sets it to hold the
+	// limits still, so that what it sends is written up to them however slowly it sends.
+	Clock func() time.Duration
 }
 
 // DefaultSessionHeaders are the session headers harnesses are known to send.
@@ -66,6 +74,7 @@ type Pipeline struct {
 	slots  chan struct{}
 	out    *output
 	seen   *seenMemo
+	chains *chainMemo
 	log    *slog.Logger
 	// answerFirst is set when no verdict depends on analysis: Handle answers at admission.
 	answerFirst bool
@@ -75,6 +84,8 @@ type Pipeline struct {
 	pending   sync.WaitGroup
 	closeOnce sync.Once
 	stats     struct{ calls, blocked, failed, refused atomic.Uint64 }
+	history   struct{ checked, memo, store, unmatched, unverified atomic.Uint64 }
+	unrec     *unrecordedState
 }
 
 // New builds a pipeline, starts its output routes and its background analyzers.
@@ -110,6 +121,8 @@ func New(cfg Config) *Pipeline {
 		slots:  make(chan struct{}, cfg.MaxInFlight),
 		out:    newOutput(cfg.Routes, cfg.Log),
 		seen:   newSeenMemo(),
+		chains: newChainMemo(),
+		unrec:  newUnrecordedState(cfg.Clock),
 		log:    cfg.Log,
 	}
 	for _, a := range cfg.Analyzers {
@@ -155,8 +168,31 @@ type Stats struct {
 	InFlight int    `json:"in_flight"`
 	// BodyBytes is the bytes of call bodies admitted and not yet released.
 	BodyBytes int64 `json:"body_bytes"`
+	// Unrecorded counts calls that went through without their content being analyzed or
+	// recorded, by reason (gateway.Unrecorded); UnrecordedUnwritten, those of them not recorded
+	// as such either, past the rate at which their caller's are written or all callers' are;
+	// UnrecordedCeiling, those of UnrecordedUnwritten past the rate of all callers', or of the
+	// calls naming no caller.
+	Unrecorded          map[string]uint64 `json:"unrecorded"`
+	UnrecordedUnwritten uint64            `json:"unrecorded_unwritten"`
+	UnrecordedCeiling   uint64            `json:"unrecorded_ceiling"`
 	// Analyzers holds the counters of analyzers that report their own (StatsReporter).
 	Analyzers map[string]map[string]uint64 `json:"analyzers,omitempty"`
+	// History counts how requests' history was checked (requestDelta).
+	History HistoryStats `json:"history"`
+}
+
+// HistoryStats counts the requests whose history was checked against what their caller recorded:
+// how many matched a prefix this process held in memory, one the store held (another replica's,
+// or this process's before a restart), or none, and how many carried history no call had
+// recorded. In a steady conversation nearly every request matches in memory; one that matches
+// nothing hashes its whole history.
+type HistoryStats struct {
+	Checked    uint64 `json:"checked"`
+	Memo       uint64 `json:"matched_memo"`
+	Store      uint64 `json:"matched_store"`
+	Unmatched  uint64 `json:"unmatched"`
+	Unverified uint64 `json:"unverified"`
 }
 
 // StatsReporter is implemented by analyzers with counters worth exposing, such as work dropped
@@ -168,13 +204,23 @@ type StatsReporter interface {
 // Stats returns the pipeline's counters.
 func (p *Pipeline) Stats() Stats {
 	s := Stats{
-		Calls:     p.stats.calls.Load(),
-		Blocked:   p.stats.blocked.Load(),
-		Failed:    p.stats.failed.Load(),
-		Dropped:   p.out.stats(),
-		Refused:   p.stats.refused.Load(),
-		InFlight:  len(p.slots),
-		BodyBytes: p.bodies.inUse(),
+		Calls:               p.stats.calls.Load(),
+		Blocked:             p.stats.blocked.Load(),
+		Failed:              p.stats.failed.Load(),
+		Dropped:             p.out.stats(),
+		Refused:             p.stats.refused.Load(),
+		InFlight:            len(p.slots),
+		BodyBytes:           p.bodies.inUse(),
+		Unrecorded:          p.unrec.stats(),
+		UnrecordedUnwritten: p.unrec.unwritten.Load(),
+		UnrecordedCeiling:   p.unrec.pastCeiling.Load(),
+		History: HistoryStats{
+			Checked:    p.history.checked.Load(),
+			Memo:       p.history.memo.Load(),
+			Store:      p.history.store.Load(),
+			Unmatched:  p.history.unmatched.Load(),
+			Unverified: p.history.unverified.Load(),
+		},
 	}
 	for _, a := range p.cfg.Analyzers {
 		if r, ok := a.(StatsReporter); ok {
@@ -187,11 +233,32 @@ func (p *Pipeline) Stats() Stats {
 	return s
 }
 
+// countHistory counts how a request's history was checked (Stats.History).
+func (p *Pipeline) countHistory(d *Delta) {
+	if !d.checked {
+		return
+	}
+	p.history.checked.Add(1)
+	switch {
+	case d.viaMemo:
+		p.history.memo.Add(1)
+	case d.HistoryMatched:
+		p.history.store.Add(1)
+	default:
+		p.history.unmatched.Add(1)
+	}
+	if len(d.History) > 0 {
+		p.history.unverified.Add(1)
+	}
+}
+
 // Handle implements gateway.Handler.
 func (p *Pipeline) Handle(ctx context.Context, c *gateway.Call) gateway.Verdict {
 	if !p.analyze(ctx) {
+		v := p.overloaded("analysis slots")
+		p.Unrecorded(c, gateway.Overloaded, "analysis slots")
 		released(c)
-		return p.overloaded("analysis slots")
+		return v
 	}
 	if c.Time.IsZero() {
 		c.Time = time.Now()
@@ -242,14 +309,27 @@ func (p *Pipeline) run(ctx context.Context, c *gateway.Call) gateway.Verdict {
 	p.stats.calls.Add(1)
 
 	var errs []error
-	if err := decode(c); err != nil {
-		errs = append(errs, err)
+	decodeErr := decode(c)
+	if decodeErr != nil {
+		errs = append(errs, decodeErr)
 	}
 	session, named, previous := p.sessionID(c)
 	t := &Turn{Call: c, SessionID: session, PreviousResponse: previous, Harness: harness.Identify(c.Client.UserAgent), Store: p.cfg.Store, wantsResent: p.resent}
+	if decodeErr != nil {
+		p.unrecorded(c, session, gateway.Unreadable, decodeErr.Error())
+	} else if r := c.Response; c.Phase == gateway.PhaseResponse && r.Unread > 0 {
+		// The reply is analyzed and recorded from the events that decoded; the ones that did
+		// not are recorded as having gone through unread.
+		p.unrecorded(c, session, gateway.Unreadable, fmt.Sprintf("%d stream events did not decode, the rest is recorded; first: %s", r.Unread, r.UnreadReason))
+	}
+	if c.Truncated {
+		// The reply is analyzed and recorded up to where the adapter cut it; what followed went
+		// through unread.
+		p.unrecorded(c, session, gateway.TooLarge, fmt.Sprintf("streamed reply cut at the adapter's limit: its first %d bytes are recorded, the rest is not", len(c.Body)))
+	}
 
 	var findings, standing []Finding
-	var recs []Record
+	var recs, report []Record
 	if len(errs) == 0 {
 		switch c.Phase {
 		case gateway.PhaseRequest:
@@ -257,10 +337,28 @@ func (p *Pipeline) run(ctx context.Context, c *gateway.Call) gateway.Verdict {
 			// named, and never for a stateful request, whose tail is only its new turn: a root
 			// shared by two conversations, or a repeated "yes", must never lose a prompt.
 			retries := named && !c.Request.Stateful()
-			var err error
-			if t.New, err = requestDelta(ctx, p.cfg.Store, p.seen, t.SessionID, c.Request, p.cfg.SeenTTL, retries); err != nil {
-				errs = append(errs, fmt.Errorf("store: %w", err))
+			in := deltaInput{
+				store: p.cfg.Store, seen: p.seen, chains: p.chains, scope: callScope(&c.Client), session: t.SessionID,
+				ttl: p.cfg.SeenTTL, retries: retries, protocol: c.Protocol,
 			}
+			var err error
+			if t.New, t.claims, err = requestDelta(ctx, &in, c.Request); err != nil {
+				errs = append(errs, err)
+			}
+			if d := &t.New; d.undecoded > 0 {
+				// The request is analyzed and recorded from the history that decoded; the
+				// messages that did not went through unread. They are now marked reported, so
+				// the report carries those marks (and the chain heads stored past them) apart
+				// from the call's other records: dropped, or past its caller's allowance, it
+				// releases them, and the next request resending the messages reports them,
+				// while what the call's other records hold stays recorded.
+				var written bool
+				report, written = p.unrecordedRecords(c, session, gateway.Unreadable, fmt.Sprintf("%d messages of the history it resends did not decode, the rest is recorded; first: %v", d.undecoded, d.undecodedErr))
+				if !written {
+					d.undecodedClaims.release()
+				}
+			}
+			p.countHistory(&t.New)
 		case gateway.PhaseResponse:
 			t.New = Delta{Output: c.Response}
 		}
@@ -300,7 +398,15 @@ func (p *Pipeline) run(ctx context.Context, c *gateway.Call) gateway.Verdict {
 			recs = append(recs, obs.Observe(o)...)
 		}
 	}
-	p.out.emit(recs...)
+	if t.claims != nil {
+		for i := range recs {
+			recs[i].claims = t.claims
+		}
+	}
+	for i := range report {
+		report[i].claims = t.New.undecodedClaims
+	}
+	p.out.emit(append(recs, report...)...)
 	return v
 }
 
@@ -360,18 +466,18 @@ func decode(c *gateway.Call) error {
 func (p *Pipeline) sessionID(c *gateway.Call) (session string, named bool, previous string) {
 	for _, h := range p.cfg.SessionHeaders {
 		if v := c.Client.Headers[h]; v != "" {
-			return v, true, decodedPrevious(c)
+			return boundSession(v), true, decodedPrevious(c)
 		}
 	}
 	if c.Client.Session != "" {
-		return c.Client.Session, true, decodedPrevious(c)
+		return boundSession(c.Client.Session), true, decodedPrevious(c)
 	}
-	own := c.Gateway + ":" + c.ID
+	own := boundSession(c.Gateway + ":" + c.ID)
 	root, ok := callRoot(c)
 	switch {
 	case !ok:
 	case root.Conversation != "":
-		return root.Conversation, true, root.PreviousResponse
+		return boundSession(root.Conversation), true, root.PreviousResponse
 	case root.PreviousResponse != "":
 		return own, false, root.PreviousResponse
 	default:
@@ -380,6 +486,22 @@ func (p *Pipeline) sessionID(c *gateway.Call) (session string, named bool, previ
 		}
 	}
 	return own, false, ""
+}
+
+// maxSessionID is the longest session id kept as the client or gateway sent it. Harnesses send
+// UUIDs and the like; a longer one is a client's choice, and was copied into every store key and
+// memo entry of its session (one call with a 60 KiB id and 20,000 tools allocated 1.2 GiB) and
+// into every event.
+const maxSessionID = 256
+
+// boundSession is s, or, when longer than maxSessionID, "sha256:" and the hex SHA-256 of s:
+// fixed-size, and the same for every call that sends s, so a session stays one session.
+func boundSession(s string) string {
+	if len(s) <= maxSessionID {
+		return s
+	}
+	sum := sha256.Sum256([]byte(s))
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 // decodedPrevious is the response a decoded request continues. A reply whose session a header

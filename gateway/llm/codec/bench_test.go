@@ -151,6 +151,21 @@ func benchChatRequest(b *testing.B) []byte {
 	})
 }
 
+// BenchmarkDetect reads the protocol of the paths a model call is usually made on, and of one in
+// another letter case.
+func BenchmarkDetect(b *testing.B) {
+	for _, path := range []string{"/v1/messages?beta=true", "/openai/deployments/gpt-4o/chat/completions", "/V1/RESPONSES"} {
+		b.Run(path, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				if Detect(path) == "" {
+					b.Fatal("not detected")
+				}
+			}
+		})
+	}
+}
+
 func BenchmarkDecodeRequest(b *testing.B) {
 	for _, bc := range []struct {
 		protocol llm.Protocol

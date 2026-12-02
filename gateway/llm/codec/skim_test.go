@@ -76,12 +76,21 @@ func compareSkim(t testing.TB, p llm.Protocol, body []byte) (int, *llm.Request) 
 		}
 	}
 	elided := 0
+	array := slices.IndexFunc(skim.Messages, func(m llm.Message) bool { return m.Raw != nil })
 	for i, m := range skim.Messages {
 		fm := full.Messages[i]
 		must := i >= start || fm.Role == llm.RoleSystem
 		for _, c := range llm.ToolCalls(fm.Parts) {
 			must = must || referenced[c.ID]
 		}
+		// The element a message came from is the skim's alone. In a request with a message
+		// array, only the messages sent apart from it, ahead of it, have none: system
+		// instructions, and a Responses input given as text as well as an array.
+		if array >= 0 && i > array && m.Raw == nil && m.Role != llm.RoleSystem {
+			t.Fatalf("%s: message %d has no element\nbody: %s", p, i, body)
+		}
+		bare := m
+		bare.Raw, bare.RawHash, bare.ChainHash = nil, 0, 0
 		switch {
 		case m.Elided && must:
 			t.Fatalf("%s: message %d elided, but analysis reads it\nbody: %s", p, i, body)
@@ -90,7 +99,7 @@ func compareSkim(t testing.TB, p llm.Protocol, body []byte) (int, *llm.Request) 
 			if m.Parts != nil {
 				t.Fatalf("%s: elided message %d has parts", p, i)
 			}
-		case !reflect.DeepEqual(m, fm):
+		case !reflect.DeepEqual(bare, fm):
 			t.Fatalf("%s: message %d\nskim %s\nfull %s\nbody: %s", p, i, describeMessages([]llm.Message{m}), describeMessages([]llm.Message{fm}), body)
 		}
 	}

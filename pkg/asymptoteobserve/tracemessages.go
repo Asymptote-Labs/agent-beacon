@@ -3,6 +3,7 @@ package asymptoteobserve
 import (
 	"encoding/json"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -173,7 +174,11 @@ type TraceErrorContentV1 struct {
 //     no call id, by tool name with the most recent unanswered invocation. A call or result
 //     reported twice (a hook and an OTLP copy of one action) is written once, with the second copy
 //     only filling fields the first lacked. A completion with no invocation gets a tool_call
-//     message of its own just before it, so every result has a call;
+//     message of its own just before it, so every result has a call. One call can name several
+//     targets (the LLM gateway records a read naming two paths as a file.read for each, under the
+//     call's id): an invocation or a phase-less event that names a command or path other than the
+//     call's is a tool_call of its own, not the call's result, and a result naming that command or
+//     path answers it;
 //   - one prompt captured by two paths (a hook and the OTLP export) is written once;
 //   - approvals, policy decisions and session lifecycle are system messages with a system_event
 //     part; failures that are not a tool's are system messages with an error part.
@@ -189,6 +194,8 @@ func TraceMessages(bundle TraceBundleV1) []TraceMessageV1 {
 		calls:       map[string]*TraceToolCallContentV1{},
 		results:     map[string]*TraceToolResultContentV1{},
 		callMessage: map[string]*TraceMessageV1{},
+		targets:     map[string]traceToolTarget{},
+		targetCalls: map[string]string{},
 		prompts:     map[string]*TraceMessageV1{},
 	}
 	for _, event := range events {
@@ -209,6 +216,11 @@ type traceMessageBuilder struct {
 	calls       map[string]*TraceToolCallContentV1
 	results     map[string]*TraceToolResultContentV1
 	callMessage map[string]*TraceMessageV1
+	// targets holds the command and path of the call held under a key, as the events that wrote it
+	// recorded them. targetCalls holds the key of a call keyed apart for another target of a call
+	// id, by the call id and that target (targetKey).
+	targets     map[string]traceToolTarget
+	targetCalls map[string]string
 	// pending holds call ids of invocations that named no runtime call id, newest last, waiting for
 	// a completion to pair with by tool name.
 	pending []string
@@ -500,9 +512,13 @@ func (b *traceMessageBuilder) addTool(event TraceEventV1) {
 
 	if !invocation && !completion {
 		// Neither phase is explicit (a file read a hook observed, an MCP call a transcript recorded).
-		// It completes a call already on the trace, and is a call of its own otherwise.
+		// It completes a call already on the trace that it names no other target of, and is a call
+		// of its own otherwise: one call can name several targets, each recorded as an event under
+		// the call's id (the LLM gateway records a read naming a path under two of its keys as a
+		// file.read for each), and the second is not the first's result.
 		if callID != "" && b.calls[callID] != nil {
-			completion = true
+			callID = b.targetKey(callID, event, true)
+			completion = b.calls[callID] != nil
 		} else if callID == "" {
 			if paired := b.pairPending(event, toolName); paired != "" {
 				callID = paired
@@ -515,8 +531,12 @@ func (b *traceMessageBuilder) addTool(event TraceEventV1) {
 	}
 
 	if invocation {
+		// An invocation of another target of a call on the trace is a call of its own too (the
+		// gateway records omp's read naming a URL under two keys as a tool.invoked for each).
+		callID = b.targetKey(callID, event, true)
 		if callID != "" && b.calls[callID] != nil {
 			mergeTraceToolCall(b.calls[callID], traceToolCallContent(event, callID, toolName))
+			b.noteTarget(callID, event)
 			return
 		}
 		named := callID != ""
@@ -527,6 +547,7 @@ func (b *traceMessageBuilder) addTool(event TraceEventV1) {
 		message := b.append(event, TraceRoleAssistant, TraceMessageKindToolCall, traceToolCallText(call), TraceMessagePartV1{Type: TracePartToolCall, Content: call})
 		b.calls[callID] = call
 		b.callMessage[callID] = message
+		b.noteTarget(callID, event)
 		// Only an explicit invocation waits for a result. A phase-less event promoted to a call is
 		// already whole; queuing it would turn the next read of the same file into its result.
 		if !named && explicit {
@@ -535,14 +556,19 @@ func (b *traceMessageBuilder) addTool(event TraceEventV1) {
 		return
 	}
 
-	// A completion.
+	// A completion. One naming another target of a call that is on the trace apart answers that
+	// call; any other answers the call held under its id.
 	if callID == "" {
 		callID = b.pairPending(event, toolName)
+	} else if apart := b.targetKey(callID, event, false); b.calls[apart] != nil {
+		callID = apart
 	}
+
 	if callID != "" && b.results[callID] != nil {
 		mergeTraceToolResult(b.results[callID], traceToolResultContent(event, callID, toolName))
 		if call := b.calls[callID]; call != nil {
 			mergeTraceToolCall(call, traceToolCallContent(event, callID, toolName))
+			b.noteTarget(callID, event)
 		}
 		return
 	}
@@ -562,12 +588,81 @@ func (b *traceMessageBuilder) addTool(event TraceEventV1) {
 		// The completion often carries what the invocation did not: the diff, the command line.
 		mergeTraceToolCall(b.calls[callID], traceToolCallContent(event, callID, toolName))
 	}
+	b.noteTarget(callID, event)
 	if toolName == "" {
 		toolName = b.calls[callID].ToolName
 	}
 	result := traceToolResultContent(event, callID, toolName)
 	b.append(event, TraceRoleAssistant, TraceMessageKindToolResult, traceToolResultText(result), TraceMessagePartV1{Type: TracePartToolResult, Content: result})
 	b.results[callID] = result
+}
+
+// targetKey is the key of the call an event that names callID's call belongs to: callID itself
+// when the event names no target other than the call held there (no command or path, or the same
+// ones), and otherwise the key of a call of its own for that target under callID, which register
+// reserves when the event is to write that call. A command is compared with a command and a path
+// with a path, as pairPending does, so a capture path that records only one of them still
+// completes a call another recorded with both. They are compared as recorded: the gateway records
+// values that differ only in case or surrounding space as separate targets, which may be separate
+// files.
+func (b *traceMessageBuilder) targetKey(callID string, event TraceEventV1, register bool) string {
+	if callID == "" || b.calls[callID] == nil {
+		return callID
+	}
+	target := traceToolTargetOf(event)
+	held := b.targets[callID]
+	if !target.conflicts(held) {
+		return callID
+	}
+	k := callID + "\x00" + target.command + "\x00" + target.path
+	if key, ok := b.targetCalls[k]; ok || !register {
+		return key
+	}
+	key := callID + "#" + strconv.Itoa(len(b.targetCalls)+2)
+	b.targetCalls[k] = key
+	return key
+}
+
+// noteTarget records the command and path of the call held under key, each from the first event
+// of it that names one.
+func (b *traceMessageBuilder) noteTarget(key string, event TraceEventV1) {
+	held, target := b.targets[key], traceToolTargetOf(event)
+	if held.command == "" {
+		held.command = target.command
+	}
+	if held.path == "" {
+		held.path = target.path
+	}
+	if held != (traceToolTarget{}) {
+		b.targets[key] = held
+	}
+}
+
+// traceToolTarget is what a tool event acts on, as recorded: its command and its path, each ""
+// when it names none.
+type traceToolTarget struct{ command, path string }
+
+func traceToolTargetOf(event TraceEventV1) traceToolTarget {
+	var t traceToolTarget
+	switch {
+	case event.Command != nil && strings.TrimSpace(event.Command.Command) != "":
+		t.command = event.Command.Command
+	case event.Tool != nil && strings.TrimSpace(event.Tool.Command) != "":
+		t.command = event.Tool.Command
+	}
+	switch {
+	case event.File != nil && strings.TrimSpace(event.File.Path) != "":
+		t.path = event.File.Path
+	case event.Tool != nil && strings.TrimSpace(event.Tool.Path) != "":
+		t.path = event.Tool.Path
+	}
+	return t
+}
+
+// conflicts reports whether t names a command or a path other than held's.
+func (t traceToolTarget) conflicts(held traceToolTarget) bool {
+	return (t.command != "" && held.command != "" && t.command != held.command) ||
+		(t.path != "" && held.path != "" && t.path != held.path)
 }
 
 // pairPending finds the most recent unanswered invocation without a runtime call id for the same

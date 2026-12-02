@@ -8,6 +8,8 @@ import (
 	"testing"
 	"unicode/utf8"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/dashboard"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/detect"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/threatrules"
@@ -162,6 +164,85 @@ func TestScanSkipsNewerSpecRuleWithWarning(t *testing.T) {
 	want := `rule "scan-future-rule" requires threat-rules/v3, but this Beacon supports up to ` + threatrules.SupportedSpec + `; upgrade Beacon to load it`
 	if !strings.Contains(stderr.String(), "warning: skipped ") || !strings.Contains(stderr.String(), want) {
 		t.Fatalf("want the skip warning on stderr, got %q", stderr.String())
+	}
+}
+
+// Events whose writer searched what it cut with another excerpt plan than the scan's rules get
+// one warning on stderr, however many there are; events searched with the rules' own plan get
+// none.
+func TestScanWarnsOnceAboutAnotherExcerptPlan(t *testing.T) {
+	searched := func(plan string) string {
+		return `{"timestamp":"2026-06-13T10:00:00Z","event":{"action":"prompt.submitted"},"prompt":{"text":"notes"},"content":{"retention":"full","included":true,"excerpt_scan":{"plan":"` + plan + `","scanned":9000,"complete":true}},"session":{"id":"s1"}}`
+	}
+	run := func() string {
+		t.Helper()
+		stderr := &strings.Builder{}
+		cmd, _ := newCmd()
+		cmd.SetOut(&strings.Builder{})
+		cmd.SetErr(stderr)
+		if err := runScan(cmd, nil); err != nil {
+			t.Fatalf("scan: %v", err)
+		}
+		return stderr.String()
+	}
+	scanFixture(t, []string{evSecretRead, searched("000000000000"), searched("000000000000")})
+	report, err := detect.Scan(scanOpts.userMode, scanOpts.rulesDir, func() ([]asymptoteobserve.Event, error) {
+		return dashboard.ReadScanEvents(scanOpts.logPath, "")
+	})
+	if err != nil || report.ExcerptPlan == "" || report.OtherPlans != 2 {
+		t.Fatalf("report plan %q, other %d, err %v", report.ExcerptPlan, report.OtherPlans, err)
+	}
+	if stderr := run(); strings.Count(stderr, "excerpt plan") != 1 || !strings.Contains(stderr, "2 event(s)") || !strings.Contains(stderr, report.ExcerptPlan) {
+		t.Fatalf("want one warning naming 2 events and the rules' plan, got %q", stderr)
+	}
+	scanFixture(t, []string{evSecretRead, searched(report.ExcerptPlan)})
+	if stderr := run(); strings.Contains(stderr, "excerpt plan") {
+		t.Fatalf("warned about the rules' own plan: %q", stderr)
+	}
+}
+
+// A store rule that no longer loads does not stop the store's other rules: the scan reports what
+// they found, names the broken file on stderr, and exits non-zero, since what it ran is not the
+// whole store. A directory given with --rules stays strict.
+func TestScanOfAStoreWithABrokenRuleRunsTheRest(t *testing.T) {
+	testenv.SetHome(t, t.TempDir())
+	scanFixture(t, []string{evSecretRead})
+	store := detect.StoreDir(true)
+	if err := os.MkdirAll(store, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(store, "secret.rule.yaml"), []byte(scanTestRule), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	broken := filepath.Join(store, "broken.rule.yaml")
+	if err := os.WriteFile(broken, []byte("id: broken\nversion: 1\nmatch: 'e.no_such_field == 1'\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rulesDir := scanOpts.rulesDir
+	scanOpts.rulesDir = ""
+	stdout, stderr := &strings.Builder{}, &strings.Builder{}
+	cmd, _ := newCmd()
+	cmd.SetOut(stdout)
+	cmd.SetErr(stderr)
+	err := runScan(cmd, nil)
+	if err == nil || !strings.Contains(err.Error(), "scan incomplete") || !strings.Contains(err.Error(), "1 rule file(s) in the store do not load") {
+		t.Fatalf("scan = %v, want a non-zero exit for the broken rule", err)
+	}
+	if !strings.Contains(stdout.String(), "scan-test-secret-read") {
+		t.Fatalf("the store's other rule found nothing:\n%s", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "warning: left out a rule that does not load: "+broken) || strings.Contains(stderr.String(), "newer Beacon") {
+		t.Fatalf("stderr does not name the broken rule: %q", stderr.String())
+	}
+
+	// The same broken file in a directory given with --rules fails the scan before it runs.
+	if err := os.WriteFile(filepath.Join(rulesDir, "broken.rule.yaml"), []byte("id: broken\nversion: 1\nmatch: 'e.no_such_field == 1'\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	scanOpts.rulesDir = rulesDir
+	cmd, out := newCmd()
+	if err := runScan(cmd, nil); err == nil || strings.Contains(out.String(), "scan-test-secret-read") {
+		t.Fatalf("--rules with a broken rule = %v, output %q; want the load to fail", err, out.String())
 	}
 }
 

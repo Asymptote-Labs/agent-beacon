@@ -2179,7 +2179,7 @@ func TruncateUTF8(value string, limit int) string {
 }
 
 // TruncateString cuts value to at most limit bytes on a character boundary, marking the cut
-// when limit leaves room for the marker.
+// when limit leaves room for the marker (truncatedMark).
 func TruncateString(value string, limit int) string {
 	if len(value) <= limit {
 		return value
@@ -2187,8 +2187,11 @@ func TruncateString(value string, limit int) string {
 	if limit < 32 {
 		return TruncateUTF8(value, limit)
 	}
-	return TruncateUTF8(value, limit-15) + "...[truncated]"
+	return TruncateUTF8(value, limit-15) + truncatedMark
 }
+
+// truncatedMark ends a string TruncateString cut.
+const truncatedMark = "...[truncated]"
 
 // CleanString redacts before it truncates, so a cut can never leave part of a secret behind.
 // Redaction reads only a window past the limit, which keeps a multi-megabyte command output as
@@ -2539,6 +2542,9 @@ type EventSanitizeOptions struct {
 	// raw-attribute limit the rest of gen_ai keeps. The exporter raises it for a browser chat answer,
 	// which is what that event is about.
 	GenAIOutputLimit int
+	// Excerpts, when set, keeps in the content marker the excerpts of what the cut of prompt.text,
+	// the tool result and the tool description removed that the active rules would match on.
+	Excerpts *Excerpter
 }
 
 // SanitizeEvent is SanitizeEventWith with secret redaction on and the default limits, which is what
@@ -2551,10 +2557,12 @@ func SanitizeEvent(event Event, maxBytes int) Event {
 // when the result would still not fit in maxBytes.
 func SanitizeEventWith(event Event, maxBytes int, opts EventSanitizeOptions) Event {
 	redact := opts.RedactSecrets
+	cut := opts.Excerpts.Cut(&event)
 	event.Message = CleanString(event.Message, DefaultStringLimit, redact)
 	if event.Tool != nil {
 		event.Tool.Command = CleanString(event.Tool.Command, DefaultStringLimit, redact)
-		event.Tool.Path = TruncateString(event.Tool.Path, DefaultRawStringLimit)
+		event.Tool.Path = toolPath(event.Tool.Path, redact)
+		event.Tool.Argument = CleanString(event.Tool.Argument, DefaultStringLimit, redact)
 	}
 	if event.Command != nil {
 		event.Command.Command = CleanString(event.Command.Command, DefaultStringLimit, redact)
@@ -2603,6 +2611,12 @@ func SanitizeEventWith(event Event, maxBytes int, opts EventSanitizeOptions) Eve
 	if event.Raw != nil {
 		event.Raw = SanitizeMap(event.Raw, metadata)
 	}
+	if event.Content != nil && len(event.Content.Excerpts) > 0 {
+		content := *event.Content
+		cleanExcerpts(&content, redact)
+		event.Content = &content
+	}
+	opts.Excerpts.Excerpt(&event, cut, redact)
 	// Marshaling the event only to measure it was a third of SanitizeEvent's cost. A bound on its
 	// size decides most events without it; a marshal that fails leaves Truncated as it was.
 	if n, ok := jsonSizeBound(&event, maxBytes); !ok || n > maxBytes {
@@ -2611,4 +2625,16 @@ func SanitizeEventWith(event Event, maxBytes int, opts EventSanitizeOptions) Eve
 		}
 	}
 	return event
+}
+
+// toolPath caps a tool's target. A URL (a fetch tool's) is redacted as a command line is, since
+// its userinfo and query carry credentials (https://user:<token>@host/?access_token=…) that were
+// written as they came, Metadata-only included. A file path is kept as written: rules match
+// paths exactly, and a path is not where a credential's value goes.
+func toolPath(p string, redact bool) string {
+	// Only something with a scheme can be a URL; a file path is not parsed.
+	if redact && strings.Contains(p, "://") && IngestedContentTarget(p) {
+		return CleanString(p, DefaultRawStringLimit, true)
+	}
+	return TruncateString(p, DefaultRawStringLimit)
 }

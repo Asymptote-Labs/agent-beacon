@@ -2863,7 +2863,7 @@ function renderFindings(resp) {
   state.findingsExpanded = remapFindingExpansions(state.findings, findings, state.findingsExpanded);
   state.findings = findings;
   setText("#findings-meta", `${findings.length} finding${findings.length === 1 ? "" : "s"} across ${resp?.scanned || 0} events`);
-  renderFindingsNotice(resp?.failed || [], resp?.skipped || []);
+  renderFindingsNotice(resp?.failed || [], resp?.skipped || [], resp?.invalid || []);
   const tbody = $("#findings-rows");
   if (!tbody) return;
   if (!findings.length) {
@@ -2888,10 +2888,11 @@ function renderFindings(resp) {
   applyFindingExpansions();
 }
 
-// The scan judged everything but two kinds of rule: one that could not be evaluated on some events
-// (most often a command line that took it past its cost limit) has no verdict there, and one that
-// needs a newer Beacon was not run at all. The findings above leave both out, so say so.
-function renderFindingsNotice(failed, skipped) {
+// The scan judged everything but three kinds of rule: one that could not be evaluated on some
+// events (most often a command line that took it past its cost limit) has no verdict there, one
+// that needs a newer Beacon was not run at all, and neither was a store rule that does not load,
+// which needs fixing, not an upgrade. The findings above leave them out, so say so.
+function renderFindingsNotice(failed, skipped, invalid) {
   const notice = $("#findings-notice");
   if (!notice) return;
   const parts = [];
@@ -2902,6 +2903,9 @@ function renderFindingsNotice(failed, skipped) {
   }
   if (skipped.length) {
     parts.push(`${skipped.length === 1 ? "A rule was" : `${skipped.length} rules were`} skipped because ${skipped.length === 1 ? "it needs" : "they need"} a newer Beacon: ${skipped.join("; ")}.`);
+  }
+  if (invalid.length) {
+    parts.push(`${invalid.length === 1 ? "A rule file" : `${invalid.length} rule files`} in the store ${invalid.length === 1 ? "does" : "do"} not load and ${invalid.length === 1 ? "was" : "were"} left out; fix ${invalid.length === 1 ? "it" : "them"} with \`beacon rules add --force\` or remove ${invalid.length === 1 ? "it" : "them"} with \`beacon rules remove\`: ${invalid.join("; ")}.`);
   }
   if (!parts.length) {
     notice.hidden = true;

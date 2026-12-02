@@ -57,6 +57,10 @@ func StripToMetadata(ev *Event) {
 		content.Retention = ContentRetentionMetadata
 		content.Included = false
 		content.Redacted = true
+		// Excerpts are retained text, and that a scan kept any says a content rule matched.
+		content.Excerpts = nil
+		content.ExcerptScan = nil
+		content.redaction = nil
 		ev.Content = &content
 	}
 }

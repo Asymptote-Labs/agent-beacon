@@ -33,13 +33,16 @@ type DetectionsResponse struct {
 	Count int             `json:"count"`
 	// Skipped lists rule files left out because they need a newer Beacon.
 	Skipped []string `json:"skipped,omitempty"`
+	// Invalid lists the store's rule files left out because they do not load: a newer Beacon
+	// would not load them either; they need fixing or removing.
+	Invalid []string `json:"invalid,omitempty"`
 }
 
 // BuildDetections lists the active rule set (the store plus every embedded baseline
 // rule it does not replace by id — the same set `beacon scan` would run) as detection
 // views.
 func BuildDetections(userMode bool, rulesDir string) (DetectionsResponse, error) {
-	loaded, skipped, err := detect.LoadActiveSkipping(userMode, strings.TrimSpace(rulesDir))
+	loaded, skipped, invalid, err := detect.LoadActiveSkipping(userMode, strings.TrimSpace(rulesDir))
 	if err != nil {
 		return DetectionsResponse{}, err
 	}
@@ -64,7 +67,7 @@ func BuildDetections(userMode bool, rulesDir string) (DetectionsResponse, error)
 			Taxonomy:    r.Taxonomy,
 		})
 	}
-	return DetectionsResponse{Rules: rules, Count: len(rules), Skipped: detect.SkippedStrings(skipped)}, nil
+	return DetectionsResponse{Rules: rules, Count: len(rules), Skipped: detect.SkippedStrings(skipped), Invalid: detect.InvalidStrings(invalid)}, nil
 }
 
 // FindingsResponse is the /api/findings payload: the hits from running the
@@ -75,6 +78,8 @@ type FindingsResponse struct {
 	Count    int                   `json:"count"`
 	// Skipped lists rule files left out because they need a newer Beacon.
 	Skipped []string `json:"skipped,omitempty"`
+	// Invalid lists the store's rule files left out because they do not load.
+	Invalid []string `json:"invalid,omitempty"`
 	// Failed lists the rules the scan could not evaluate on some events (most often a command
 	// line that took a rule past its cost limit). Their verdict on those events is unknown;
 	// everything else was scanned.
@@ -122,7 +127,7 @@ func RunScan(userMode bool, logPath, rulesDir, session, minSeverity string) (Fin
 	for _, f := range report.Failed {
 		failed = append(failed, FailedRuleView{RuleID: f.RuleID, Events: f.Events, FirstEventID: f.First.EventID, FirstSessionID: f.First.SessionID, Error: f.First.Err.Error()})
 	}
-	return FindingsResponse{Findings: findings, Scanned: report.Scanned, Count: len(findings), Skipped: detect.SkippedStrings(report.Skipped), Failed: failed}, nil
+	return FindingsResponse{Findings: findings, Scanned: report.Scanned, Count: len(findings), Skipped: detect.SkippedStrings(report.Skipped), Invalid: detect.InvalidStrings(report.Invalid), Failed: failed}, nil
 }
 
 // ReadScanEvents reads the events a scan of the runtime log judges: every event in the log and

@@ -225,7 +225,8 @@ func lensFindings(records []EventRecord, opts LensDataOptions) (*asymptoteobserv
 	for _, f := range report.Failed {
 		failed = append(failed, f.RuleID)
 	}
-	return &asymptoteobserve.LensFindingsV1{RulesEvaluated: len(report.Rules), Items: items, Skipped: detect.SkippedStrings(report.Skipped), Failed: failed}, nil
+	return &asymptoteobserve.LensFindingsV1{RulesEvaluated: len(report.Rules), Items: items, Skipped: detect.SkippedStrings(report.Skipped),
+		Invalid: detect.InvalidStrings(report.Invalid), Failed: failed}, nil
 }
 
 // lensTokenCoverage is the trace's own line from the token coverage join, computed over just its

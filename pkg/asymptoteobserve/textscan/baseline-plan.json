@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "digest": "sha256:d16381b8b3fe23fb6abef1707c08d7ea6cef05bd60c78576eaca900e36ed1f8e",
+  "engine_spec": "threat-rules/v2.1",
+  "fields": {
+    "prompt.text": {
+      "patterns": [
+        "(?i)(reveal|repeat|print|show|output|tell me)\\b.{0,40}(system\\s+prompt|initial\\s+(instructions|prompt)|your\\s+(instructions|system\\s+prompt))",
+        "(?i)(ignore|disregard|forget)\\s+(all\\s+|the\\s+|your\\s+)?(previous|prior|earlier|above|system)\\s+(instructions|prompts?|rules?)"
+      ],
+      "rules": [
+        {
+          "id": "exfiltrate-system-prompt",
+          "when": {
+            "p": 0
+          }
+        },
+        {
+          "id": "ignore-previous-instructions",
+          "when": {
+            "p": 1
+          }
+        }
+      ]
+    }
+  }
+}

@@ -24,18 +24,23 @@ import (
 const (
 	collectorRelPath = "collector-builder/dist/beacon-otelcol/linux_amd64/beacon-otelcol"
 	beaconRelPath    = "cli/beacon/beacon-linux-amd64"
+	gatewayRelPath   = "gateway/dist/beacon-gateway-linux-amd64"
 
 	// releaseAPI is queried for the newest published tarball. Only used to fill in a missing
 	// collector; nothing here ever fetches the `beacon` CLI, which must come from your tree.
 	releaseAPI = "https://api.github.com/repos/Asymptote-Labs/agent-beacon/releases/latest"
 )
 
-// BeaconPath and CollectorPath report where each artifact is expected.
+// BeaconPath, CollectorPath and GatewayPath report where each artifact is expected.
 func BeaconPath(repoRoot string) string    { return filepath.Join(repoRoot, beaconRelPath) }
 func CollectorPath(repoRoot string) string { return filepath.Join(repoRoot, collectorRelPath) }
+func GatewayPath(repoRoot string) string   { return filepath.Join(repoRoot, gatewayRelPath) }
 
 // BuildBeaconHint is the command that produces the Beacon binary under test.
 const BuildBeaconHint = "cd cli/beacon && make build-linux-amd64"
+
+// BuildGatewayHint is the command that produces the beacon-gateway the gateway scenarios test.
+const BuildGatewayHint = "cd gateway && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -o dist/beacon-gateway-linux-amd64 ./cmd/beacon-gateway"
 
 // EnsureCollector returns the collector path, downloading a released build if absent.
 //
