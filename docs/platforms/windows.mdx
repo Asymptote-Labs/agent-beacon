@@ -78,7 +78,7 @@ $user = [Environment]::GetEnvironmentVariable('Path', 'User')
 [Environment]::SetEnvironmentVariable('Path', "$user;$bin", 'User')
 ```
 
-The user `PATH` entry applies to new terminals only, and it comes before the machine `PATH`, so `vector` there resolves to the packaged Vector.
+The user `PATH` entry applies to new terminals only. It is appended after your existing entries, and Windows searches the machine `PATH` before the user one, so a `vector` or `beacon` you already have keeps priority; otherwise `vector` resolves to the packaged Vector.
 
 ```
 Beacon Endpoint Agent 1.0.6
