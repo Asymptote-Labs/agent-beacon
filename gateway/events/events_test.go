@@ -989,6 +989,73 @@ func TestMetadataHashConfig(t *testing.T) {
 	}
 }
 
+// finder reports one finding on every call it is shown.
+type finder struct{}
+
+func (finder) Name() string { return "finder" }
+func (finder) Analyze(context.Context, *pipeline.Turn) (pipeline.Report, error) {
+	return pipeline.Report{Findings: []pipeline.Finding{{Rule: "r", Severity: pipeline.SeverityLow}}}, nil
+}
+
+// A call that no header, gateway conversation or caller identity names is its own session, named by
+// the gateway's call id, which Portkey derives from the request body. With keyed or omit metadata no
+// record the gateway writes carries that id as sent, neither the call's session, nor its findings,
+// nor the record of a call that went through unrecorded; the call's two phases and a replica with
+// the same key still agree on its keyed session, and its findings carry the same keyed id.
+func TestMetadataHashKeysCallIDs(t *testing.T) {
+	keyFile := writeMetadataKey(t)
+	otherKey := filepath.Join(t.TempDir(), "other-key")
+	if err := os.WriteFile(otherKey, []byte(strings.Repeat("fedcba98", 8)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const id = "portkey-9f86d081884c7d659a2feaa0c55ad015"
+	anonymous := gateway.Client{UserAgent: "claude-cli/2.1.306"}
+	record := func(mode, key string) (written string, sessions []string, callIDs []string) {
+		t.Helper()
+		p, s := newPipeline(t, Config{Retention: RetentionMetadata, MetadataHash: mode, MetadataHashKeyFile: key}, finder{})
+		ctx := context.Background()
+		req := anthropic(id, gateway.PhaseRequest, "", request)
+		req.Client = anonymous
+		reply := anthropic(id, gateway.PhaseResponse, "", response)
+		reply.Client, reply.RequestBody, reply.Truncated = anonymous, []byte(request), true
+		p.Handle(ctx, req)
+		p.Handle(ctx, reply)
+		p.Unrecorded(&gateway.Call{Gateway: "test", ID: id, Phase: gateway.PhaseRequest, Client: gateway.Client{Address: "10.0.0.9"}}, gateway.Overloaded, "analysis slots")
+		p.Close()
+		var all strings.Builder
+		for _, r := range s.recs {
+			all.Write(mustJSON(t, r.Value))
+			if f, ok := r.Value.(pipeline.Finding); ok {
+				callIDs = append(callIDs, f.CallID)
+			}
+		}
+		for _, e := range s.events() {
+			sessions = append(sessions, e.Beacon.Session.ID)
+		}
+		return all.String(), slices.Compact(sessions), slices.Compact(callIDs)
+	}
+	written, sessions, callIDs := record(obs.MetadataHashPlain, "")
+	if !strings.Contains(written, id) || !slices.Equal(sessions, []string{"test:" + id}) || !slices.Equal(callIDs, []string{id}) {
+		t.Fatalf("plain: sessions %v, call ids %v", sessions, callIDs)
+	}
+	for _, mode := range []string{obs.MetadataHashKeyed, obs.MetadataHashOmit} {
+		written, sessions, callIDs := record(mode, keyFile)
+		if strings.Contains(written, strings.TrimPrefix(id, "portkey-")) {
+			t.Errorf("%s: a record carries the call id as sent: %s", mode, written)
+		}
+		if len(sessions) != 1 || len(callIDs) != 1 || sessions[0] != "test:"+callIDs[0] || !strings.HasPrefix(callIDs[0], obs.MetadataHashPrefix) {
+			t.Errorf("%s: sessions %v, call ids %v: want one session, test: and the findings' keyed call id", mode, sessions, callIDs)
+			continue
+		}
+		if _, replica, _ := record(mode, keyFile); !slices.Equal(replica, sessions) {
+			t.Errorf("%s: a replica with the same key named the call %v, not %v", mode, replica, sessions)
+		}
+		if _, other, _ := record(mode, otherKey); slices.Equal(other, sessions) {
+			t.Errorf("%s: another key named the call %v too", mode, other)
+		}
+	}
+}
+
 // reader is an analyzer after the events analyzer; it keeps the events it was shown.
 type reader struct{ seen *[]*pipeline.Event }
 

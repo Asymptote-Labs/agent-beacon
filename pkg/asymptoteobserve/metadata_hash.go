@@ -24,7 +24,9 @@ import (
 // HMAC under a key that never leaves its machine (or gateway deployment), so values still compare
 // equal to one another and nobody without the key can test a guess against them, and rounds each
 // size up to a power of two. Omit drops the digests and sizes, and still keys event.id, since
-// every consumer deduplicates by it.
+// every consumer deduplicates by it, and the inventory's snapshot digests (DigestID), which say
+// whether anything changed. A value derived from a digest is never written plain where the digest
+// is not.
 const (
 	MetadataHashPlain = "plain"
 	MetadataHashKeyed = "keyed"
@@ -176,14 +178,21 @@ func (d *MetadataDigest) EventID(id string) string {
 // an HMAC of a SHA-256 is as good a keyed function of the text. Equal digests stay equal, so a diff
 // whose diff_hash equals its content.hash still does. An empty value stays empty.
 func (d *MetadataDigest) Hash(value string) string {
-	switch d.Mode() {
-	case MetadataHashOmit:
+	if d.Mode() == MetadataHashOmit {
 		return ""
-	case MetadataHashKeyed:
-		if value == "" {
-			return ""
-		}
-	default:
+	}
+	return d.DigestID(value)
+}
+
+// DigestID is the value an output writes for a digest that is how a reader tells one thing from
+// another rather than a fingerprint of one text: an inventory's snapshot_digest, a SHA-256 over
+// every entry the scan found, file hashes included, by which a reader tells whether anything
+// changed. It is the value in plain mode and, in keyed and omit modes alike, MetadataHashPrefix and
+// the hex HMAC-SHA-256 of the value, as Hash writes it in keyed mode: equal digests stay equal, so
+// it still tells changed from unchanged, and nobody without the key can test a guessed inventory
+// against it. An empty value stays empty.
+func (d *MetadataDigest) DigestID(value string) string {
+	if !d.keyed() || value == "" {
 		return value
 	}
 	var h [sha256.Size * 2]byte

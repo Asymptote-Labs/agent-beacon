@@ -29,6 +29,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/gateway/harness"
 	"github.com/asymptote-labs/agent-beacon/gateway/llm/codec"
 	"github.com/asymptote-labs/agent-beacon/gateway/store"
+	obs "github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // Config assembles a pipeline.
@@ -80,7 +81,9 @@ type Pipeline struct {
 	answerFirst bool
 	// resent is set when an analyzer reads resent content.
 	resent bool
-	// sessionKey keys root: session ids (SessionKeyer); nil leaves them SHA-256.
+	// sessionKey keys every id the pipeline derives and writes (SessionKeyer): root: session ids,
+	// and the call ids findings carry and a call's own session is named by (callID). Nil leaves
+	// root: ids SHA-256 and call ids as the gateway sent them.
 	sessionKey []byte
 	// pending counts analyses still running after their call was answered.
 	pending   sync.WaitGroup
@@ -352,6 +355,8 @@ func (p *Pipeline) run(ctx context.Context, c *gateway.Call) gateway.Verdict {
 
 	var findings, standing []Finding
 	var recs, report []Record
+	// callID is derived once, for the first finding: few calls have any.
+	var callID string
 	if len(errs) == 0 {
 		switch c.Phase {
 		case gateway.PhaseRequest:
@@ -391,8 +396,11 @@ func (p *Pipeline) run(ctx context.Context, c *gateway.Call) gateway.Verdict {
 			}
 			for _, fs := range [][]Finding{rep.Findings, rep.Standing} {
 				for i := range fs {
+					if callID == "" {
+						callID = p.callID(c)
+					}
 					f := &fs[i]
-					f.Analyzer, f.Session, f.Gateway, f.CallID, f.Phase = a.Name(), t.SessionID, c.Gateway, c.ID, c.Phase.String()
+					f.Analyzer, f.Session, f.Gateway, f.CallID, f.Phase = a.Name(), t.SessionID, c.Gateway, callID, c.Phase.String()
 				}
 			}
 			findings = append(findings, rep.Findings...)
@@ -404,12 +412,12 @@ func (p *Pipeline) run(ctx context.Context, c *gateway.Call) gateway.Verdict {
 	v := p.cfg.Policy.Decide(t, append(findings[:len(findings):len(findings)], standing...))
 	if len(errs) > 0 {
 		p.stats.failed.Add(1)
-		p.log.Error("analysis incomplete", "gateway", c.Gateway, "call_id", c.ID, "phase", c.Phase, "err", errors.Join(errs...))
+		p.log.Error("analysis incomplete", append(p.callAttrs(c, callID), "phase", c.Phase, "err", errors.Join(errs...))...)
 		v = p.cfg.Policy.Incomplete(t, v, errs)
 	}
 	if v.Action == gateway.Block && c.Enforce {
 		p.stats.blocked.Add(1)
-		p.log.Warn("blocked", "gateway", c.Gateway, "call_id", c.ID, "phase", c.Phase, "session", t.SessionID, "rules", v.Rules)
+		p.log.Warn("blocked", append(p.callAttrs(c, callID), "phase", c.Phase, "session", t.SessionID, "rules", v.Rules)...)
 	}
 	for _, f := range findings {
 		recs = append(recs, Record{Kind: KindFinding, Value: f})
@@ -483,11 +491,12 @@ func decode(c *gateway.Call) error {
 // The session is a session header the client sent, or the gateway's own conversation id; failing
 // both, what the request's body says (callRoot; a reply reads the body of the request it answers,
 // Call.RequestBody): the provider's conversation id, or the conversation's root (rootSession);
-// failing those, the call itself. named reports that the client, the gateway or the provider named
-// it (a header, the gateway's conversation id, the provider's conversation id), not the pipeline:
-// only there is a resent tail taken for a retry. A request that continues previous_response_id,
-// with nothing else naming its conversation, is its own session: the response it continues is on
-// its events, and on its reply's, for whoever stitches the turns of such a chain together.
+// failing those, the call itself (callSession). named reports that the client, the gateway or the
+// provider named it (a header, the gateway's conversation id, the provider's conversation id), not
+// the pipeline: only there is a resent tail taken for a retry. A request that continues
+// previous_response_id, with nothing else naming its conversation, is its own session: the response
+// it continues is on its events, and on its reply's, for whoever stitches the turns of such a chain
+// together.
 func (p *Pipeline) sessionID(c *gateway.Call) (session string, named bool, previous string) {
 	for _, h := range p.cfg.SessionHeaders {
 		if v := c.Client.Headers[h]; v != "" {
@@ -497,20 +506,59 @@ func (p *Pipeline) sessionID(c *gateway.Call) (session string, named bool, previ
 	if c.Client.Session != "" {
 		return boundSession(c.Client.Session), true, decodedPrevious(c)
 	}
-	own := boundSession(c.Gateway + ":" + c.ID)
 	root, ok := callRoot(c)
 	switch {
 	case !ok:
 	case root.Conversation != "":
 		return boundSession(root.Conversation), true, root.PreviousResponse
 	case root.PreviousResponse != "":
-		return own, false, root.PreviousResponse
+		return p.callSession(c), false, root.PreviousResponse
 	default:
 		if s, ok := rootSession(c, &root, p.sessionKey); ok {
 			return s, false, ""
 		}
 	}
-	return own, false, ""
+	return p.callSession(c), false, ""
+}
+
+// callID is the id the pipeline writes for a call: on its findings, and in its own session's name
+// (callSession). Without a session key it is the gateway's id as the gateway sent it. With one it
+// is MetadataHashPrefix and an HMAC-SHA-256 under the key of the gateway and the id: an adapter may
+// have nothing but the call's content to correlate its two phases by (Portkey's id is checksums
+// and the length of the request body), and a plain digest of a request, beside an app whose
+// system text is known, confirms a guessed message. Keyed, both phases of a call and every replica
+// sharing the key still write the same id. The gateway's own log lines keep the id as sent, which
+// is how an operator finds a call in the gateway's logs.
+func (p *Pipeline) callID(c *gateway.Call) string {
+	if p.sessionKey == nil {
+		return c.ID
+	}
+	d := newDigest(p.sessionKey)
+	d.field("call")
+	d.field(c.Gateway)
+	d.field(c.ID)
+	return obs.MetadataHashPrefix + d.hex()
+}
+
+// callAttrs are the log attributes naming a call: the gateway, and the call's id as the gateway sent
+// it, which finds the call in the gateway's own logs. With a session key they add the keyed id its
+// findings and its own session carry (callID; written, when the run derived it already), which
+// joins those records to the line. The plain id stays in the operator's logs.
+func (p *Pipeline) callAttrs(c *gateway.Call, written string) []any {
+	attrs := []any{"gateway", c.Gateway, "call_id", c.ID}
+	if p.sessionKey == nil {
+		return attrs
+	}
+	if written == "" {
+		written = p.callID(c)
+	}
+	return append(attrs, "keyed_call_id", written)
+}
+
+// callSession is the session of a call nothing else names: the call's own, "<gateway>:<call id>",
+// by the id the pipeline writes for it (callID).
+func (p *Pipeline) callSession(c *gateway.Call) string {
+	return boundSession(c.Gateway + ":" + p.callID(c))
 }
 
 // maxSessionID is the longest session id kept as the client or gateway sent it. Harnesses send
