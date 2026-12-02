@@ -119,6 +119,9 @@ func runEndpointHarness2Sync(cmd *cobra.Command, args []string) error {
 	}
 
 	summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, endpointSweepLockWait, harness2session.CollectOnce, opts)
+	if sweepDidNotRun(err) {
+		return err
+	}
 	// Reported even when the sweep hit an error: a sweep that read nine rollouts and failed on the
 	// tenth did nine rollouts' worth of work.
 	reportHarness2Sweep(cmd, summary)

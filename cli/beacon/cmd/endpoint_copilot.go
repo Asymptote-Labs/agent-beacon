@@ -103,6 +103,9 @@ func runEndpointCopilotSync(cmd *cobra.Command, args []string) error {
 		return watchCopilot(ctx, cmd, opts)
 	}
 	summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, endpointSweepLockWait, copilotsession.CollectOnce, opts)
+	if sweepDidNotRun(err) {
+		return err
+	}
 	reportCopilotSweep(cmd, summary)
 	return err
 }

@@ -108,6 +108,9 @@ func runEndpointCursorSync(cmd *cobra.Command, args []string) error {
 		return watchCursor(ctx, cmd, opts)
 	}
 	summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, endpointSweepLockWait, cursorsession.CollectOnce, opts)
+	if sweepDidNotRun(err) {
+		return err
+	}
 	reportCursorSweep(cmd, summary)
 	return err
 }

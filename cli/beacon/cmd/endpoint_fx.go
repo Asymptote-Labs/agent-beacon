@@ -113,6 +113,9 @@ func runEndpointFxSync(cmd *cobra.Command, args []string) error {
 	}
 
 	summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, endpointSweepLockWait, fxsession.CollectOnce, opts)
+	if sweepDidNotRun(err) {
+		return err
+	}
 	// The summary is reported even when the sweep hit an error, because a sweep that collected
 	// nine sessions and failed on the tenth did nine sessions' worth of work.
 	reportFxSweep(cmd, summary)

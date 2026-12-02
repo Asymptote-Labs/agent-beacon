@@ -98,6 +98,9 @@ func runEndpointPiSync(cmd *cobra.Command, args []string) error {
 		return watchPi(ctx, cmd, opts)
 	}
 	summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, endpointSweepLockWait, pisession.CollectOnce, opts)
+	if sweepDidNotRun(err) {
+		return err
+	}
 	reportPiSweep(cmd, summary)
 	return err
 }

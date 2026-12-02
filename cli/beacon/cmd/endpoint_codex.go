@@ -99,6 +99,9 @@ func runEndpointCodexSync(cmd *cobra.Command, args []string) error {
 	}
 
 	summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, endpointSweepLockWait, codexsession.CollectOnce, opts)
+	if sweepDidNotRun(err) {
+		return err
+	}
 	reportCodexSweep(cmd, summary)
 	return err
 }

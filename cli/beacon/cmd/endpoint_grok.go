@@ -98,6 +98,9 @@ func runEndpointGrokSync(cmd *cobra.Command, args []string) error {
 		return watchGrok(ctx, cmd, opts)
 	}
 	summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, endpointSweepLockWait, groksession.CollectOnce, opts)
+	if sweepDidNotRun(err) {
+		return err
+	}
 	reportGrokSweep(cmd, summary)
 	return err
 }

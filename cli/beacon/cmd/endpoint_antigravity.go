@@ -110,6 +110,9 @@ func runEndpointAntigravitySync(cmd *cobra.Command, args []string) error {
 		return watchAntigravity(ctx, cmd, opts)
 	}
 	summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, endpointSweepLockWait, antigravitysession.CollectOnce, opts)
+	if sweepDidNotRun(err) {
+		return err
+	}
 	reportAntigravitySweep(cmd, summary)
 	return err
 }

@@ -103,6 +103,9 @@ func runEndpointDshSync(cmd *cobra.Command, args []string) error {
 		return watchDsh(ctx, cmd, opts)
 	}
 	summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, endpointSweepLockWait, dshsession.CollectOnce, opts)
+	if sweepDidNotRun(err) {
+		return err
+	}
 	reportDshSweep(cmd, summary)
 	return err
 }

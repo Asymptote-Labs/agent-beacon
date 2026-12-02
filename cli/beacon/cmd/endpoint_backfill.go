@@ -490,10 +490,23 @@ func collectUnderSweepLock[O, S any](write, userMode bool, wait time.Duration, c
 	release, err := acquireEndpointSweepLock(userMode, wait)
 	if err != nil {
 		var zero S
-		return zero, err
+		return zero, &sweepNotRunError{err}
 	}
 	defer release()
 	return collect(opts)
+}
+
+// sweepNotRunError is a sync that never started because it could not take the sweep lock.
+type sweepNotRunError struct{ err error }
+
+func (e *sweepNotRunError) Error() string { return e.err.Error() }
+func (e *sweepNotRunError) Unwrap() error { return e.err }
+
+// sweepDidNotRun reports whether err says the sync never started, so a one-shot sync prints no
+// summary: its zero counts would read as a clean run that found nothing.
+func sweepDidNotRun(err error) bool {
+	var notRun *sweepNotRunError
+	return errors.As(err, &notRun)
 }
 
 // endpointSweepLockWait bounds how long an install, connect or manual sync waits for a sweep that
@@ -512,11 +525,11 @@ var endpointSweepLockPath = func(userMode bool) string {
 func acquireEndpointSweepLock(userMode bool, wait time.Duration) (func(), error) {
 	path := endpointSweepLockPath(userMode)
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, fmt.Errorf("could not create the session sync lock directory: %w", err)
+		return nil, withSystemPrivilegeHint(fmt.Errorf("could not create the session sync lock directory: %w", err), userMode)
 	}
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
-		return nil, fmt.Errorf("could not open the session sync lock: %w", err)
+		return nil, withSystemPrivilegeHint(fmt.Errorf("could not open the session sync lock: %w", err), userMode)
 	}
 	var lock *filelock.Lock
 	if wait <= 0 {
