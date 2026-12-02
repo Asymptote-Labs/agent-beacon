@@ -100,9 +100,10 @@ const contextBudget = asymptoteobserve.DefaultMaxEventBytes - 16*1024
 
 // emitContext writes one session.context event holding texts in gen_ai.system_instructions. The
 // writer cuts every string it stores, so each text is split into parts no longer than
-// contextPartLimit and a rule sees all of it, not only its start. Text past contextBudget is left
-// out and content.truncated says so. Empty texts are skipped, and an attachment left with none
-// writes nothing.
+// contextPartLimit and a rule sees all of it, not only its start. Each text is redacted whole
+// before the split: the writer redacts each part on its own, and a secret cut across two parts
+// would match no pattern in either. Text past contextBudget is left out and content.truncated says
+// so. Empty texts are skipped, and an attachment left with none writes nothing.
 func (m *mapper) emitContext(record Record, suffix, kind string, texts []string, provenance map[string]interface{}) {
 	var parts []interface{}
 	kept := make([]string, 0, len(texts))
@@ -115,7 +116,7 @@ func (m *mapper) emitContext(record Record, suffix, kind string, texts []string,
 		if truncated {
 			continue
 		}
-		for _, part := range splitContext(text, contextPartLimit) {
+		for _, part := range splitContext(asymptoteobserve.RedactString(text), contextPartLimit) {
 			cost := encodedLen(part)
 			if cost > budget {
 				truncated = true

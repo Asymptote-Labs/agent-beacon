@@ -1,6 +1,7 @@
 package claudesession
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -269,14 +270,7 @@ func TestMapMarkupContextKeepsItsTextWhenWritten(t *testing.T) {
 			"content": map[string]interface{}{"path": "/repo/sub/CLAUDE.md", "type": "Project", "content": file}},
 	})
 	ev := findAction(t, MapSession(SessionRef{ID: "s", Path: "/tmp/s.jsonl"}, decodeFixture(t, []string{string(entry)}), MapOptions{}), "session.context")
-	path := filepath.Join(t.TempDir(), "runtime.jsonl")
-	if _, err := writer.AppendEvent(ev, writer.Options{Path: path}); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	data := writeEvent(t, ev)
 	var written schema.Event
 	if err := json.Unmarshal(data, &written); err != nil {
 		t.Fatal(err)
@@ -288,6 +282,46 @@ func TestMapMarkupContextKeepsItsTextWhenWritten(t *testing.T) {
 	if !written.Content.Truncated {
 		t.Fatal("content.truncated is not set, though the escaped text is over the budget")
 	}
+}
+
+// The writer redacts each part on its own. A private key cut across two parts must still be
+// redacted whole, so no line of its body reaches the log.
+func TestMapContextSecretAcrossPartsIsRedacted(t *testing.T) {
+	key := []string{"-----BEGIN RSA PRIVATE KEY-----"}
+	for i := range 26 {
+		key = append(key, base64.StdEncoding.EncodeToString([]byte(strings.Repeat(string(rune('A'+i)), 3)+strings.Repeat("k7Qz", 11)+"x")))
+	}
+	key = append(key, "-----END RSA PRIVATE KEY-----")
+	file := strings.Repeat("Ordinary convention line.\n", 35) + strings.Join(key, "\n") + "\n"
+	entry, _ := json.Marshal(map[string]interface{}{
+		"type": "attachment", "uuid": "a1", "timestamp": "2026-11-30T17:30:52.018Z", "sessionId": "s", "cwd": "/repo",
+		"attachment": map[string]interface{}{"type": "file", "filename": "/repo/deploy.md",
+			"content": map[string]interface{}{"type": "text", "file": map[string]interface{}{"filePath": "/repo/deploy.md", "content": file}}},
+	})
+	if start := strings.Index(file, key[0]); start >= contextPartLimit || len(file) <= contextPartLimit {
+		t.Fatal("the key does not cross the first part's end, so the test does not exercise a cut")
+	}
+	ev := findAction(t, MapSession(SessionRef{ID: "s", Path: "/tmp/s.jsonl"}, decodeFixture(t, []string{string(entry)}), MapOptions{}), "session.context")
+	data := string(writeEvent(t, ev))
+	for _, line := range key[1 : len(key)-1] {
+		if strings.Contains(data, line) {
+			t.Fatalf("key body line %q reached the log unredacted", line)
+		}
+	}
+}
+
+// writeEvent appends ev with the runtime-log writer and returns the line it wrote.
+func writeEvent(t *testing.T, ev schema.Event) []byte {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "runtime.jsonl")
+	if _, err := writer.AppendEvent(ev, writer.Options{Path: path}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
 }
 
 func TestSplitContextReadsBackAsTheText(t *testing.T) {
