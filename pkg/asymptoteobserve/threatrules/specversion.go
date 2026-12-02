@@ -8,7 +8,7 @@ import (
 
 // SupportedSpec is the newest Threat Rules spec version this engine implements. It must
 // equal spec/threat-rules/VERSION (a test pins the two together).
-const SupportedSpec = "threat-rules/v2.0"
+const SupportedSpec = "threat-rules/v2.1"
 
 // The versions that added a rule feature. A field an event gained carries its version in a spec
 // tag instead (specFields).

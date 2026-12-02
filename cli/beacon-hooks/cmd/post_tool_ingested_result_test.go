@@ -104,9 +104,9 @@ func TestPostToolRecordsIngestedContentToolResults(t *testing.T) {
 			if ev.GenAI.Operation == nil || ev.GenAI.Operation.Name != "execute_tool" {
 				t.Fatalf("gen_ai.operation = %+v, want execute_tool", ev.GenAI.Operation)
 			}
-			want := asymptoteobserve.RetainedContent(asymptoteobserve.ToolResultPlainText(tc.response), asymptoteobserve.DefaultStringLimit)
-			if ev.Content == nil || *ev.Content != *want {
-				t.Fatalf("content = %+v, want %+v", ev.Content, want)
+			want, _ := json.Marshal(asymptoteobserve.RetainedContent(asymptoteobserve.ToolResultPlainText(tc.response), asymptoteobserve.DefaultStringLimit))
+			if got, _ := json.Marshal(ev.Content); ev.Content == nil || string(got) != string(want) {
+				t.Fatalf("content = %s, want %s", got, want)
 			}
 			if ev.Harness.CollectionMethod != asymptoteobserve.CollectionMethodHook || ev.Event.Fidelity != asymptoteobserve.FidelityObserved {
 				t.Fatalf("provenance = %q/%q, want hook/observed", ev.Harness.CollectionMethod, ev.Event.Fidelity)

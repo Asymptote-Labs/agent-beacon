@@ -296,6 +296,7 @@ func runEndpointInstall(cmd *cobra.Command, args []string) error {
 	reportManagedForwarder(details, cmd.ErrOrStderr(), result.ManagedForwarder)
 	reportSentinelForwarder(details, cmd.ErrOrStderr(), result.SentinelForwarder)
 	printLingerGap(cmd.ErrOrStderr(), result)
+	reportExcerptPlanError(cmd.ErrOrStderr(), result)
 	installHookTargetsFromEndpointInstall(details, cmd.ErrOrStderr(), selection.Hooks)
 	refreshAgentSkills(cmd.ErrOrStderr())
 	installAgentSkillsFromOnboarding(cmd, onboarded)
@@ -601,6 +602,7 @@ func runEndpointRepair(cmd *cobra.Command, args []string) error {
 	reportManagedForwarder(os.Stdout, cmd.ErrOrStderr(), result.ManagedForwarder)
 	reportSentinelForwarder(os.Stdout, cmd.ErrOrStderr(), result.SentinelForwarder)
 	printLingerGap(cmd.ErrOrStderr(), result)
+	reportExcerptPlanError(cmd.ErrOrStderr(), result)
 	installHookTargetsFromEndpointInstall(os.Stdout, cmd.ErrOrStderr(), selection.Hooks)
 	refreshAgentSkills(cmd.ErrOrStderr())
 	return nil
@@ -615,6 +617,16 @@ func reportSessionSyncJob(out io.Writer, result lifecycle.InstallResult) {
 	case result.SessionSyncJobDetail != "":
 		fmt.Fprintf(out, "Scheduled session sync job not installed: %s\n", result.SessionSyncJobDetail)
 	}
+}
+
+// reportExcerptPlanError warns that install or repair could not write the rules store's excerpt
+// plan, which it never fails for.
+func reportExcerptPlanError(errOut io.Writer, result lifecycle.InstallResult) {
+	if result.ExcerptPlanError == "" {
+		return
+	}
+	fmt.Fprintf(errOut, "warning: %s\n", result.ExcerptPlanError)
+	fmt.Fprintln(errOut, "warning: past the first 4 KB of a prompt, tool description or tool result, Beacon's writers keep only what an older plan, or the plan of the built-in rules, matches; fix the cause and run `beacon endpoint repair`.")
 }
 
 func reportEndpointTargetSelection(cmd *cobra.Command, selection endpointTargetSelection) {

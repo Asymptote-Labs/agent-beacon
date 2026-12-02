@@ -83,6 +83,7 @@ const data = await window.beacon.getTrace();
     "rules_evaluated": 42,
     "items": [ /* LensFindingV1 */ ],
     "skipped": ["rule-needing-a-newer-spec"],
+    "invalid": ["store rule file that does not load, and why"],
     "failed": ["rule-stopped-on-some-event"]
   },
   "token_coverage": {           // absent: unknown
@@ -132,7 +133,10 @@ trace view uses. Its main parts:
 own events: `rule_id`, `title`, `severity` (`info` … `critical`), `posture`,
 `reason`, `taxonomy`, and `event_ids`. The evidence is referenced by
 `trace.events[].id`, not copied. `findings.skipped` names rules not evaluated
-because they need a newer spec, and `findings.failed` rules that could not be
+because they need a newer spec; `findings.invalid` names rule files in the
+user's rules store not evaluated because they do not load (a hand edit, an
+engine that changed: they need fixing or removing, not a newer Beacon), each
+with the file and why; and `findings.failed` names rules that could not be
 evaluated on some of the trace's events (most often one stopped at its cost
 limit): their verdict there is unknown, and `items` leaves it out. Findings,
 `token_coverage` and `token_usage` are computed from the live runtime log. For

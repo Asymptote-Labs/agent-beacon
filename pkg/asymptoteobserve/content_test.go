@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -64,7 +65,7 @@ func TestRetainedContentHashesTheRedactedText(t *testing.T) {
 	}
 
 	content, diffHash, diffBytes := RetainedDiff(secretBearingText, DefaultStringLimit)
-	if *content != *info || diffHash != info.Hash || diffBytes != info.Bytes {
+	if !reflect.DeepEqual(content, info) || diffHash != info.Hash || diffBytes != info.Bytes {
 		t.Fatalf("RetainedDiff = %#v %q %d, want the RetainedContent marker and its hash and size", content, diffHash, diffBytes)
 	}
 	fields, fieldsHash, fieldsBytes := RetainedDiffFields(secretBearingText, DefaultStringLimit)

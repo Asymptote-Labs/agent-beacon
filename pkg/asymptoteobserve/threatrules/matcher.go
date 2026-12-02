@@ -23,6 +23,10 @@ type matcher struct {
 	// compileMatcher sets it when the expression selects one, and Compile when its rule does
 	// anywhere, which is the form a rule has always read every expression on.
 	derived bool
+	// presents is the presented fields the expression reads with their excerpts, on an event that
+	// has some: the fields whose condition the excerpt plan holds (presentedTo). It reads any
+	// other as written.
+	presents fieldSet
 	// untracked, when set, is the expression without cost tracking, for events within a tier of
 	// sizes where its cost cannot reach the limit (matcher.go).
 	untracked *untracked

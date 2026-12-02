@@ -15,6 +15,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/asymptote"
 	endpointcollector "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/collector"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/detect"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/diagnostics"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/harness"
 	endpointinventory "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/inventory"
@@ -415,6 +416,10 @@ type InstallResult struct {
 	// SentinelForwarder reports the managed Sentinel forwarder reconcile on a system install. Like
 	// ManagedForwarder it never fails the install.
 	SentinelForwarder *sentinel.ReconcileResult `json:"sentinel_forwarder,omitempty"`
+	// ExcerptPlanError says why the rules store's excerpt plan could not be written for this
+	// version's rules. It never fails the install: the writers then search past their cut with
+	// the plan they find, or the one built into Beacon, and say which in each event.
+	ExcerptPlanError string `json:"excerpt_plan_error,omitempty"`
 }
 
 type Status struct {
@@ -637,16 +642,7 @@ func usableCollectorBinary(cfg endpointconfig.Config) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	var extensions []string
-	if cfg.RestrictedLogAccess() {
-		extensions = append(extensions, endpointcollector.IngestExtension)
-	}
-	var processors, exporters []string
-	if cfg.Destinations != nil && cfg.Destinations.OTLPForward != nil && cfg.Destinations.OTLPForward.Enabled {
-		processors = append(processors, endpointcollector.ForwardFilterProcessor)
-		exporters = append(exporters, endpointcollector.OTLPForwardExporters[cfg.Destinations.OTLPForward.Protocol])
-	}
-	if err := endpointcollector.CheckComponentsFor(collectorBinary, extensions, processors, exporters); err != nil {
+	if err := endpointcollector.CheckComponents(collectorBinary, cfg); err != nil {
 		return "", err
 	}
 	return collectorBinary, nil
@@ -898,6 +894,13 @@ func Install(opts InstallOptions) (InstallResult, error) {
 		}
 		sentinelForwarder = &reconciled
 	}
+	// Write the excerpt plan of this version's engine and baseline beside the rules store, which
+	// a package upgrade reaches through Repair, so writers do not keep cutting text under a plan
+	// an older Beacon generated. A plan that cannot be written is reported, not a failed install.
+	var excerptPlanError string
+	if _, err := detect.EnsureStore(cfg.UserMode); err != nil {
+		excerptPlanError = err.Error()
+	}
 	return InstallResult{
 		ManagedForwarder:       managedForwarder,
 		SentinelForwarder:      sentinelForwarder,
@@ -916,6 +919,7 @@ func Install(opts InstallOptions) (InstallResult, error) {
 		SessionSyncJobPath:     sessionSyncResult.UnitPath,
 		SessionSyncJobDetail:   sessionSyncResult.Skipped,
 		LogAccess:              logAccessOf(cfg),
+		ExcerptPlanError:       excerptPlanError,
 		LogReadersGroupCreated: logReadersGroupCreated,
 		LogReadersAdded:        logReadersAdded,
 		LogReaderErrors:        logReaderErrors,

@@ -45,10 +45,15 @@ extensions:
   - gomod: github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter v0.0.0
     import: github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter/beaconingestextension
     path: ./exporter/beaconjsonexporter
-  # A marker no config names: listed by `beacon-otelcol components`, it tells the CLI this
-  # collector's beacon_peer can identify senders on macOS and Windows as well as Linux.
+  # Markers no config names: listed by `beacon-otelcol components`, each tells the CLI this
+  # collector can take a part of the config older ones refuse (see internal/marker).
+  # beacon_peer_lookup: beacon_peer can identify senders on macOS and Windows as well as Linux.
   - gomod: github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter v0.0.0
     import: github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter/peerlookupextension
+    path: ./exporter/beaconjsonexporter
+  # beacon_excerpt_plan: claude_api_body and beaconjson take excerpt_plan.
+  - gomod: github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter v0.0.0
+    import: github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter/excerptplanextension
     path: ./exporter/beaconjsonexporter
 
 replaces:

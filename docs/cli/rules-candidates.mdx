@@ -28,6 +28,8 @@ Each line is the number of distinct paths with that name, the name, and one of t
 
 The names are a guess, for a person to review. A file listed here may hold no credential, and one that does may not be listed. To make the rules see one, add a store for it to a catalog of your rule pack and reinstall the pack.
 
+A store rule that no longer loads is left out, as in [`beacon scan`](/cli/scan): a `warning: left out a rule that does not load` line on stderr names its file and why, and the command exits non-zero after listing the candidates, since a catalog only that rule used was not consulted.
+
 Nothing leaves the machine. The output holds file paths from your log.
 
 ## Flags

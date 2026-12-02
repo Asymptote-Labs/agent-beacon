@@ -116,6 +116,13 @@ type Config struct {
 	// names, paths, command lines, model and token usage, no prompt, reply, instructions,
 	// tool arguments or results. Analyzers still read the whole event.
 	Retention string `yaml:"retention"`
+	// ExcerptPlan is the excerpt plan of the rules the recorded events are scanned with
+	// (<rules store>/.excerpt-plan.json); empty uses the plan of the rules embedded in Beacon.
+	// With full retention, an event whose prompt, tool description or tool result is cut keeps
+	// the excerpts of the cut text those rules would match on (asymptoteobserve.Excerpter). New
+	// refuses a plan the gateway cannot use; one that becomes unusable while it runs is logged,
+	// and events are then searched with the embedded plan, which their excerpt_scan.plan names.
+	ExcerptPlan string `yaml:"excerpt_plan"`
 	// Version stamps endpoint.agent_version.
 	Version string `yaml:"-"`
 }
@@ -124,7 +131,11 @@ type Config struct {
 type Analyzer struct {
 	cfg          Config
 	metadataOnly bool
-	seq          atomic.Uint64
+	// excerpts is nil under metadata retention, which records no content to extend.
+	excerpts *obs.Excerpter
+	// stopPlanReports ends the reports of an excerpt plan that becomes unusable (Start).
+	stopPlanReports func()
+	seq             atomic.Uint64
 }
 
 // New validates cfg.
@@ -136,7 +147,36 @@ func New(cfg Config) (*Analyzer, error) {
 	default:
 		return nil, fmt.Errorf("content.retention %q: want %s or %s", cfg.Retention, RetentionFull, RetentionMetadata)
 	}
-	return &Analyzer{cfg: cfg, metadataOnly: cfg.Retention == RetentionMetadata}, nil
+	a := &Analyzer{cfg: cfg, metadataOnly: cfg.Retention == RetentionMetadata}
+	if !a.metadataOnly {
+		a.excerpts = obs.ExcerptsFor(cfg.ExcerptPlan, obs.InlineExcerptBudget)
+		// A plan the operator named and the gateway cannot use is refused here, rather than
+		// passed over for the embedded one on every event it records.
+		if err := a.excerpts.Load(); err != nil {
+			return nil, fmt.Errorf("content.excerpt_plan: %w", err)
+		}
+	}
+	return a, nil
+}
+
+// Start implements pipeline.Background: an excerpt plan that becomes unusable while the gateway
+// runs is logged, once each time its file changes.
+func (a *Analyzer) Start(env pipeline.Env) {
+	if a.excerpts == nil || a.cfg.ExcerptPlan == "" || env.Log == nil {
+		return
+	}
+	log := env.Log
+	a.stopPlanReports = a.excerpts.ReportPlanErrors(func(err error) {
+		log.Warn("content.excerpt_plan cannot be used; recorded events are searched with the plan of the rules built into Beacon until it changes", "error", err)
+	})
+}
+
+// Stop implements pipeline.Background.
+func (a *Analyzer) Stop() {
+	if a.stopPlanReports != nil {
+		a.stopPlanReports()
+		a.stopPlanReports = nil
+	}
 }
 
 // Name implements pipeline.Analyzer.
@@ -685,7 +725,7 @@ func (b *builder) finish(e obs.Event, record bool) *pipeline.Event {
 }
 
 func (b *builder) add(e obs.Event, record bool) {
-	b.events = append(b.events, b.finish(e, record))
+	b.addCompleted(e, record, nil, 0)
 }
 
 // addCompleted adds an event whose written form complete finishes (pipeline.Event.Complete), from
@@ -695,7 +735,16 @@ func (b *builder) add(e obs.Event, record bool) {
 // after the call's body budget is released, so a stalled output held every queued prompt whole
 // (forty 8 MiB prompts held 320 MiB that the budget counted as free). A record holds at most
 // truncationCheckFrom bytes of text it does not write.
+//
+// The excerpts of a prompt, tool description or tool result the event's cut removed
+// (asymptoteobserve.Excerpter) are kept on the written record too, as its content marker is,
+// whose redaction of the same text they reuse.
 func (b *builder) addCompleted(e obs.Event, record bool, complete func(*obs.Event), size int) {
+	cut := b.a.excerpts.Cut(&e)
+	if complete != nil || cut.Size() > 0 {
+		complete = excerpted(complete, b.a.excerpts, cut)
+		size = max(size, cut.Size())
+	}
 	ev := b.finish(e, record)
 	ev.Complete = complete
 	if record && size >= truncationCheckFrom {
@@ -703,6 +752,23 @@ func (b *builder) addCompleted(e obs.Event, record bool, complete func(*obs.Even
 		ev.Complete = nil
 	}
 	b.events = append(b.events, ev)
+}
+
+// excerpted completes an event as complete does, then keeps the excerpts of what cut recorded,
+// and lets go of the whole text the content marker redacted (asymptoteobserve.Excerpter.Excerpt),
+// which a queued record would otherwise hold.
+func excerpted(complete func(*obs.Event), x *obs.Excerpter, cut obs.ExcerptCut) func(*obs.Event) {
+	return func(ev *obs.Event) {
+		if complete != nil {
+			complete(ev)
+		}
+		x.Excerpt(ev, cut, true)
+		if !ev.Truncated && cut.Size() > 0 {
+			if line, err := json.Marshal(ev); err == nil && len(line) > maxEventBytes {
+				ev.Truncated = true
+			}
+		}
+	}
 }
 
 // rawGenAI are the options SanitizeEvent sanitizes gen_ai with.

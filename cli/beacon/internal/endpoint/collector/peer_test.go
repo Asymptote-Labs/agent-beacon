@@ -196,14 +196,14 @@ func TestAnOlderCollectorKeepsThePreviousConfigWhereTheMarkerIsRequired(t *testi
 	cfg.Collector.BinaryPath = fakeCollector(t)
 
 	stubComponents(t, peerComponents, nil) // beacon_peer and beacon_otlp_http, no marker
-	if PeerAttributionFor(cfg.Collector.BinaryPath) {
-		t.Fatal("PeerAttributionFor an unmarked collector = true")
+	if capabilitiesFor(cfg.Collector.BinaryPath).PeerAttribution {
+		t.Fatal("an unmarked collector can take peer attribution")
 	}
 	text := ConfigYAML(cfg)
 	if rendersPeer(text) {
 		t.Fatalf("config for an unmarked collector renders peer attribution:\n%s", text)
 	}
-	if text != ConfigYAMLWithPeer(cfg, false) {
+	if text != renderConfig(cfg, capabilities{}) {
 		t.Fatalf("config for an unmarked collector differs from the previous config:\n%s", text)
 	}
 	if err := WriteConfig(cfg); err != nil {
@@ -212,12 +212,12 @@ func TestAnOlderCollectorKeepsThePreviousConfigWhereTheMarkerIsRequired(t *testi
 	if written, err := os.ReadFile(cfg.Collector.ConfigPath); err != nil || rendersPeer(string(written)) {
 		t.Fatalf("WriteConfig wrote peer attribution for an unmarked collector (%v):\n%s", err, written)
 	}
-	if err := CheckComponents(cfg.Collector.BinaryPath); err != nil {
+	if err := CheckComponents(cfg.Collector.BinaryPath, cfg); err != nil {
 		t.Fatalf("CheckComponents = %v, want an unmarked collector accepted", err)
 	}
 	// Even one without the peer components at all: the config it gets does not name them.
 	stubComponents(t, strings.Replace(strings.Replace(peerComponents, "    - name: beacon_peer\n", "", 1), "    - name: beacon_otlp_http\n", "", 1), nil)
-	if err := CheckComponents(cfg.Collector.BinaryPath); err != nil {
+	if err := CheckComponents(cfg.Collector.BinaryPath, cfg); err != nil {
 		t.Fatalf("CheckComponents = %v; a collector that gets no peer attribution needs neither component", err)
 	}
 	if rendersPeer(ConfigYAML(cfg)) {
@@ -226,7 +226,7 @@ func TestAnOlderCollectorKeepsThePreviousConfigWhereTheMarkerIsRequired(t *testi
 
 	// A collector that cannot list its components is not judged, and gets the previous config.
 	stubComponents(t, "", errors.New("unknown command"))
-	if rendersPeer(ConfigYAML(cfg)) || CheckComponents(cfg.Collector.BinaryPath) != nil {
+	if rendersPeer(ConfigYAML(cfg)) || CheckComponents(cfg.Collector.BinaryPath, cfg) != nil {
 		t.Fatal("a collector that cannot list its components got peer attribution or was refused")
 	}
 	// As does a config whose collector cannot be found.
@@ -243,11 +243,11 @@ func TestAMarkedCollectorGetsPeerAttributionWhereTheMarkerIsRequired(t *testing.
 	cfg := testConfig(t)
 	cfg.Collector.BinaryPath = fakeCollector(t)
 	stubComponents(t, markedPeerComponents, nil)
-	if !PeerAttributionFor(cfg.Collector.BinaryPath) {
-		t.Fatal("PeerAttributionFor a marked collector = false")
+	if !capabilitiesFor(cfg.Collector.BinaryPath).PeerAttribution {
+		t.Fatal("a marked collector cannot take peer attribution")
 	}
 	text := ConfigYAML(cfg)
-	if text != ConfigYAMLWithPeer(cfg, true) {
+	if text != renderConfig(cfg, capabilities{PeerAttribution: true}) {
 		t.Fatalf("config for a marked collector is not the peer config:\n%s", text)
 	}
 	out := render(t, cfg)
@@ -257,11 +257,11 @@ func TestAMarkedCollectorGetsPeerAttributionWhereTheMarkerIsRequired(t *testing.
 	if out.Exporters["beaconjson"].(map[string]any)["peer_user"] != true {
 		t.Fatalf("beaconjson peer_user missing:\n%s", text)
 	}
-	if err := CheckComponents(cfg.Collector.BinaryPath); err != nil {
+	if err := CheckComponents(cfg.Collector.BinaryPath, cfg); err != nil {
 		t.Fatalf("CheckComponents = %v, want a marked collector accepted", err)
 	}
 	stubComponents(t, strings.Replace(markedPeerComponents, "    - name: beacon_peer\n", "", 1), nil)
-	if err := CheckComponents(cfg.Collector.BinaryPath); err == nil || !strings.Contains(err.Error(), `"beacon_peer" processor`) {
+	if err := CheckComponents(cfg.Collector.BinaryPath, cfg); err == nil || !strings.Contains(err.Error(), `"beacon_peer" processor`) {
 		t.Fatalf("CheckComponents = %v, want the missing processor named", err)
 	}
 }
@@ -273,7 +273,7 @@ func TestLinuxNeedsNoMarker(t *testing.T) {
 	cfg.Collector.BinaryPath = fakeCollector(t)
 	for _, listing := range []string{peerComponents, markedPeerComponents} {
 		stubComponents(t, listing, nil)
-		if !PeerAttributionFor(cfg.Collector.BinaryPath) || ConfigYAML(cfg) != ConfigYAMLWithPeer(cfg, true) {
+		if !capabilitiesFor(cfg.Collector.BinaryPath).PeerAttribution || ConfigYAML(cfg) != renderConfig(cfg, capabilities{PeerAttribution: true}) {
 			t.Fatalf("Linux config without peer attribution for listing:\n%s", listing)
 		}
 	}
@@ -282,7 +282,7 @@ func TestLinuxNeedsNoMarker(t *testing.T) {
 		t.Fatal("Linux config lost peer attribution for a collector that cannot list its components")
 	}
 	stubComponents(t, strings.Replace(peerComponents, "    - name: beacon_peer\n", "", 1), nil)
-	if err := CheckComponents(cfg.Collector.BinaryPath); err == nil {
+	if err := CheckComponents(cfg.Collector.BinaryPath, cfg); err == nil {
 		t.Fatal("Linux accepted a collector without beacon_peer")
 	}
 }
@@ -312,6 +312,8 @@ processors:
     - name: claude_api_body
     - name: beacon_privacy
     - name: beacon_peer
+exporters:
+    - name: beaconjson
 extensions:
     - name: health_check
     - name: loopback_host
@@ -324,22 +326,23 @@ var markedPeerComponents = strings.Replace(peerComponents, "    - name: loopback
 // first, as it does for every other component.
 func TestCheckComponentsRequiresPeerAttributionWhereItIsRendered(t *testing.T) {
 	withPeerAttribution(t)
+	cfg := testConfig(t)
 	stubComponents(t, peerComponents, nil)
-	if err := CheckComponents("/opt/beacon/bin/beacon-otelcol"); err != nil {
+	if err := CheckComponents("/opt/beacon/bin/beacon-otelcol", cfg); err != nil {
 		t.Fatalf("CheckComponents = %v, want a current collector accepted", err)
 	}
 	stubComponents(t, strings.Replace(peerComponents, "    - name: beacon_otlp_http\n", "", 1), nil)
-	if err := CheckComponents("/opt/beacon/bin/beacon-otelcol"); err == nil || !strings.Contains(err.Error(), `"beacon_otlp_http" receiver`) {
+	if err := CheckComponents("/opt/beacon/bin/beacon-otelcol", cfg); err == nil || !strings.Contains(err.Error(), `"beacon_otlp_http" receiver`) {
 		t.Fatalf("CheckComponents = %v, want the missing receiver named", err)
 	}
 	stubComponents(t, strings.Replace(peerComponents, "    - name: beacon_peer\n", "", 1), nil)
-	if err := CheckComponents("/opt/beacon/bin/beacon-otelcol"); err == nil || !strings.Contains(err.Error(), `"beacon_peer" processor`) {
+	if err := CheckComponents("/opt/beacon/bin/beacon-otelcol", cfg); err == nil || !strings.Contains(err.Error(), `"beacon_peer" processor`) {
 		t.Fatalf("CheckComponents = %v, want the missing processor named", err)
 	}
 
 	PeerAttribution = false
 	stubComponents(t, strings.Replace(strings.Replace(peerComponents, "    - name: beacon_peer\n", "", 1), "    - name: beacon_otlp_http\n", "", 1), nil)
-	if err := CheckComponents("/opt/beacon/bin/beacon-otelcol"); err != nil {
+	if err := CheckComponents("/opt/beacon/bin/beacon-otelcol", cfg); err != nil {
 		t.Fatalf("CheckComponents = %v; without peer attribution neither is needed", err)
 	}
 }

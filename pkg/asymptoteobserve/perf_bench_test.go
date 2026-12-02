@@ -47,6 +47,23 @@ func BenchmarkRedactCodeWithAssignments(b *testing.B) {
 	}
 }
 
+// BenchmarkRedactLargeText is a whole tool result or pasted file: a megabyte of the secret-shaped
+// output and of the documentation TestRedactionWorkGrowsLinearlyOnLargeText counts the work of.
+func BenchmarkRedactLargeText(b *testing.B) {
+	texts := map[string]string{"output": redactLargeOutput(1 << 20)}
+	if docs := redactLargeDocs(); docs != "" {
+		texts["docs"] = repeatTo(docs, 1<<20)
+	}
+	for name, text := range texts {
+		b.Run(name, func(b *testing.B) {
+			b.SetBytes(int64(len(text)))
+			for b.Loop() {
+				benchSink = RedactString(text)
+			}
+		})
+	}
+}
+
 // benchmarkDedupe checks a candidate against a log whose tail is full, as a long-lived install's
 // always is. sessions is how many sessions the tail's lines are spread across.
 func benchmarkDedupe(b *testing.B, sessions int) {

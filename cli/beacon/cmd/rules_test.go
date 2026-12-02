@@ -527,6 +527,37 @@ func TestRulesListAndRemoveShowBaseline(t *testing.T) {
 	}
 }
 
+// `rules candidates` reads the store as `beacon scan` and `rules list` do: a store rule that does
+// not load is named on stderr, the candidates of the rest are listed, and the command exits
+// non-zero, as they do, since what it judged with is not the whole store.
+func TestRulesCandidatesExitsNonZeroForAStoreRuleThatDoesNotLoad(t *testing.T) {
+	pullTestSetup(t)
+	prev := rulesCandidatesOpts
+	t.Cleanup(func() { rulesCandidatesOpts = prev })
+	store := detect.StoreDir(true)
+	broken := writeRuleFile(t, store, "broken.rule.yaml", "id: broken\nversion: 1\nmatch: 'e.no_such_field == 1'\n")
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	line := `{"timestamp":"2026-06-11T10:00:00Z","vendor":"beacon","product":"endpoint-agent","schema_version":"1.0","event":{"kind":"agent_runtime","action":"file.read","category":"file"},"severity":"info","endpoint":{"os":"darwin"},"session":{"id":"s1"},"file":{"path":"/home/u/.config/acme/token"},"message":"file.read"}`
+	if err := os.WriteFile(logPath, []byte(line+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rulesCandidatesOpts.logPath, rulesCandidatesOpts.rulesDir, rulesCandidatesOpts.jsonOutput = logPath, "", false
+	stdout, stderr := &strings.Builder{}, &strings.Builder{}
+	cmd, _ := newCmd()
+	cmd.SetOut(stdout)
+	cmd.SetErr(stderr)
+	err := rulesCandidatesCmd.RunE(cmd, nil)
+	if err == nil || !strings.Contains(err.Error(), "do not load") {
+		t.Fatalf("rules candidates = %v, want a non-zero exit for the broken rule", err)
+	}
+	if !strings.Contains(stdout.String(), "among 1 file(s) read") {
+		t.Fatalf("the candidates of the other rules were not listed:\n%s", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "warning: left out a rule that does not load: "+broken) {
+		t.Fatalf("stderr does not name the broken rule: %q", stderr.String())
+	}
+}
+
 // A pack whose rule calls a predicate: a catalog, a predicate defined over it, and the rule.
 var packWithDefinitions = map[string]string{
 	"rules/concepts/tokens.catalog.yaml": `
@@ -801,9 +832,9 @@ func TestRulesPullInstallsAPacksDefinitions(t *testing.T) {
 			t.Errorf("want %q in:\n%s", want, buf.String())
 		}
 	}
-	loaded, skipped, err := detect.LoadActiveSkipping(true, "")
-	if err != nil || len(skipped) != 0 {
-		t.Fatalf("load the store: %v, skipped %v", err, skipped)
+	loaded, skipped, invalid, err := detect.LoadActiveSkipping(true, "")
+	if err != nil || len(skipped) != 0 || len(invalid) != 0 {
+		t.Fatalf("load the store: %v, skipped %v, invalid %v", err, skipped, invalid)
 	}
 	found := false
 	for _, lr := range loaded {

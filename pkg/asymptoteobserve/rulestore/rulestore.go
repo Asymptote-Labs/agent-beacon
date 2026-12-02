@@ -34,6 +34,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/threatrules"
 )
 
@@ -63,12 +64,119 @@ type Installed struct {
 	Definitions bool
 }
 
-// EnsureStore creates the store directory if needed and returns its path.
+// EnsureStore creates the store directory if needed, writes the excerpt plan of its active
+// rules (WriteExcerptPlan, whose error names the plan), and returns its path. An install or a
+// package upgrade calls it, so a plan an older Beacon wrote is replaced by this engine's.
 func EnsureStore(storeDir string) (string, error) {
+	if _, err := ensureDir(storeDir); err != nil {
+		return "", err
+	}
+	if err := WriteExcerptPlan(storeDir); err != nil {
+		return "", err
+	}
+	return storeDir, nil
+}
+
+func ensureDir(storeDir string) (string, error) {
 	if err := os.MkdirAll(storeDir, 0o755); err != nil {
 		return "", fmt.Errorf("create rules store: %w", err)
 	}
 	return storeDir, nil
+}
+
+// WriteExcerptPlan writes the excerpt plan of the store's active rules, its own and the
+// baseline's, to textscan.PlanPath(storeDir): what every writer of the runtime log reads to keep
+// the excerpts of a cut text those rules would match on (textscan.Finder). The rules are the ones
+// every reader of the store runs (LoadActiveSkipping): a store rule that does not load is left out
+// of the plan as it is left out of a scan. The file is readable by everyone, because in a system
+// store the hooks that read it run as each person at the keyboard, and it holds only the patterns
+// of the rules. The error names the plan.
+func WriteExcerptPlan(storeDir string) error {
+	plan, err := excerptPlanOf(storeDir)
+	if err != nil {
+		return err
+	}
+	return writePlan(storeDir, plan)
+}
+
+// excerptPlanOf makes the excerpt plan of the store's active rules, or says why it cannot: the
+// store does not load as a whole (its definitions do not), or no plan can be made of its rules.
+func excerptPlanOf(storeDir string) (*textscan.Plan, error) {
+	loaded, _, _, err := LoadActiveSkipping(storeDir, "")
+	if err != nil {
+		return nil, fmt.Errorf("make the excerpt plan of %s: %w", storeDir, err)
+	}
+	rules := make([]*threatrules.Rule, len(loaded))
+	for i, r := range loaded {
+		rules[i] = r.Rule
+	}
+	plan, _, err := threatrules.ExcerptPlan(rules)
+	if err != nil {
+		return nil, fmt.Errorf("make the excerpt plan of %s: %w", storeDir, err)
+	}
+	return plan, nil
+}
+
+// writePlan writes plan as the store's.
+func writePlan(storeDir string, plan *textscan.Plan) error {
+	path := textscan.PlanPath(storeDir)
+	if err := textscan.WritePlanFile(path, plan); err != nil {
+		return fmt.Errorf("write the excerpt plan %s: %w", path, err)
+	}
+	return nil
+}
+
+// A change to the store's rules and the plan of them is made whole or not at all: a change whose
+// plan cannot be written, or whose rules no plan can be made of, is put back as it was, its old
+// plan with it (the plan file is replaced only once it is written), and fails with why, as a rule
+// that cannot be written does. A plan left describing other rules, or none left at all, would
+// have every writer keep the excerpts of rules that are not the store's without anyone being
+// told. Only a failure the change causes undoes it: a store whose plan could not be made before
+// the change either (its definitions do not load, which every reader of the store reports) takes
+// the change, so that removing or replacing what broke it mends it, and keeps its plan until a
+// plan can be made. A store rule that does not load is no such failure: it is left out of the
+// store's rules, and of their plan (LoadActiveSkipping).
+
+// planBefore is what replan needs of the store before a change: why its plan could not be made,
+// or nil.
+func planBefore(store string) error {
+	_, err := excerptPlanOf(store)
+	return err
+}
+
+// replan writes the plan of the store as a change left it, and returns the failure that undoes
+// the change, if there is one. before is planBefore of the store before the change.
+func replan(store string, before error) error {
+	plan, err := excerptPlanOf(store)
+	if err != nil {
+		if before != nil {
+			return nil
+		}
+		return err
+	}
+	return writePlan(store, plan)
+}
+
+// removeWithPlan removes the file at target from the store and writes the plan of what is left,
+// or leaves both as they were.
+func removeWithPlan(store, target string) error {
+	before := planBefore(store)
+	aside, err := os.MkdirTemp(store, ".remove-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(aside)
+	kept := filepath.Join(aside, "file")
+	if err := os.Rename(target, kept); err != nil {
+		return err
+	}
+	if err := replan(store, before); err != nil {
+		if restoreErr := os.Rename(kept, target); restoreErr != nil {
+			return fmt.Errorf("%w; and %s could not be put back: %v", err, target, restoreErr)
+		}
+		return fmt.Errorf("%w; nothing was removed", err)
+	}
+	return nil
 }
 
 // baseline is the embedded pack, loaded once: it never changes, and what is compiled for its
@@ -108,13 +216,16 @@ func Baseline() ([]*threatrules.Rule, error) {
 // The baseline stays active alongside the store so that installing one rule can never
 // silently switch the baseline off; a store rule overrides a baseline rule only by id.
 //
-// Every returned rule has passed validation (via threatrules.LoadPackDir / Baseline). A
-// rule that needs a newer spec than this engine supports fails the load; LoadActiveSkipping
-// is the variant that sets it aside instead.
+// Every returned rule has passed validation (via threatrules.LoadStoreDir / Baseline). A
+// rule that needs a newer spec than this engine supports, or a store rule that no longer loads,
+// fails the load; LoadActiveSkipping is the variant that sets them aside instead.
 func LoadActive(storeDir, rulesDir string) ([]LoadedRule, error) {
-	loaded, skipped, err := LoadActiveSkipping(storeDir, rulesDir)
+	loaded, skipped, invalid, err := LoadActiveSkipping(storeDir, rulesDir)
 	if err != nil {
 		return nil, err
+	}
+	if len(invalid) > 0 {
+		return nil, invalid[0].Err
 	}
 	if len(skipped) > 0 {
 		return nil, fmt.Errorf("%s: %w", skipped[0].Path, skipped[0].Err)
@@ -124,25 +235,27 @@ func LoadActive(storeDir, rulesDir string) ([]LoadedRule, error) {
 
 // LoadActiveSkipping is LoadActive, except that store or override files declaring a spec
 // newer than threatrules.SupportedSpec are left out and returned in skipped, with the
-// rules that call their predicates, so the rest of the corpus still runs. Callers surface
-// skipped as warnings. The embedded baseline is never skipped: it ships with the engine
-// that evaluates it.
-func LoadActiveSkipping(storeDir, rulesDir string) ([]LoadedRule, []threatrules.SkippedRule, error) {
+// rules that call their predicates, so the rest of the corpus still runs; and a store rule that
+// does not load (threatrules.LoadStoreDir) is left out and returned in invalid, with its error.
+// Callers surface both as warnings, each for what it is, and fail what they run for an invalid
+// rule. A directory given as rulesDir is not a store: a rule there that does not load fails the
+// load. The embedded baseline is never skipped: it ships with the engine that evaluates it.
+func LoadActiveSkipping(storeDir, rulesDir string) (loaded []LoadedRule, skipped []threatrules.SkippedRule, invalid []threatrules.InvalidRule, err error) {
 	if rulesDir != "" {
 		pack, err := threatrules.LoadPackDir(rulesDir)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, nil, err
 		}
-		return tag(pack.Rules, SourceStore), pack.Skipped, nil
+		return tag(pack.Rules, SourceStore), pack.Skipped, nil, nil
 	}
 
 	base, err := Baseline()
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	stored, err := loadStore(storeDir)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	active := tag(stored.Rules, SourceStore)
 	defined := make(map[string]bool, len(stored.Rules))
@@ -154,15 +267,16 @@ func LoadActiveSkipping(storeDir, rulesDir string) ([]LoadedRule, []threatrules.
 			active = append(active, LoadedRule{Rule: r, Source: SourceBaseline})
 		}
 	}
-	return active, stored.Skipped, nil
+	return active, stored.Skipped, stored.Invalid, nil
 }
 
-// loadStore loads the store as a pack; an absent store is an empty one.
+// loadStore loads the store as a pack (threatrules.LoadStoreDir); an absent store is an empty
+// one.
 func loadStore(storeDir string) (*threatrules.Pack, error) {
 	if _, err := os.Stat(storeDir); errors.Is(err, fs.ErrNotExist) {
 		return &threatrules.Pack{}, nil
 	}
-	return threatrules.LoadPackDir(storeDir)
+	return threatrules.LoadStoreDir(storeDir)
 }
 
 // IsBaselineID reports whether id names a rule in the embedded baseline.
@@ -233,7 +347,7 @@ func installFiles(storeDir, src string, force bool, skipped *[]threatrules.Skipp
 			threatrules.RuleFileSuffix, threatrules.CatalogFileSuffix, threatrules.PredicatesFileSuffix, src)
 	}
 
-	store, err := EnsureStore(storeDir)
+	store, err := ensureDir(storeDir)
 	if err != nil {
 		return nil, err
 	}
@@ -365,23 +479,40 @@ func checkRule(rule *threatrules.Rule) ([]threatrules.FixtureResult, error) {
 
 // checkStoreRules requires every rule the store holds, but the ones in except, to validate with
 // lib's definitions. A rule that needs a newer spec than this engine supports is set aside on
-// every load, and is not asked.
+// every load, and is not asked; nor is one that does not load under the store's own definitions
+// either, which every load of the store sets aside (threatrules.LoadStoreDir): these definitions
+// do not break it, and refusing them for it would keep a broken store from being mended.
 func checkStoreRules(lib *threatrules.Library, store string, held storeIndex, except map[string]bool) error {
+	own := make([]threatrules.DefinitionFile, 0, len(held.definitions))
+	for _, d := range held.definitions {
+		own = append(own, d.file)
+	}
+	before, _, beforeErr := threatrules.NewLibrary(own)
 	for id, file := range held.rules {
 		if except[id] {
 			continue
 		}
-		_, err := lib.LoadRule(filepath.Join(store, filepath.FromSlash(file)))
-		if _, tooNew := threatrules.AsUnsupportedSpec(err); err != nil && !tooNew {
-			return fmt.Errorf("the installed rule %q: %w", id, err)
+		path := filepath.Join(store, filepath.FromSlash(file))
+		_, err := lib.LoadRule(path)
+		if _, tooNew := threatrules.AsUnsupportedSpec(err); err == nil || tooNew {
+			continue
 		}
+		if beforeErr != nil {
+			continue
+		}
+		if _, err := before.LoadRule(path); err != nil {
+			continue
+		}
+		return fmt.Errorf("the installed rule %q: %w", id, err)
 	}
 	return nil
 }
 
-// write moves each pending file into the store, through a temporary directory inside it, and
-// puts back every file it replaced when one cannot be moved.
+// write moves each pending file into the store, through a temporary directory inside it, then
+// writes the plan of the store's rules (see replan), and puts back every file it replaced when one
+// cannot be moved or the plan cannot be.
 func write(store string, todo []pending) ([]Installed, error) {
+	before := planBefore(store)
 	tmpDir, err := os.MkdirTemp(store, ".install-*")
 	if err != nil {
 		return nil, err
@@ -411,6 +542,10 @@ func write(store string, todo []pending) ([]Installed, error) {
 			return nil, err
 		}
 		installed = append(installed, Installed{ID: p.id, Path: dest, Definitions: p.definitions})
+	}
+	if err := replan(store, before); err != nil {
+		rollbackInstall(installed, tmpDir)
+		return nil, fmt.Errorf("%w; nothing was installed", err)
 	}
 	return installed, nil
 }
@@ -471,7 +606,7 @@ func Remove(storeDir, id string) (string, error) {
 		return "", fmt.Errorf("rule %q is not installed in the store", id)
 	}
 	target := filepath.Join(storeDir, filepath.FromSlash(file))
-	if err := os.Remove(target); err != nil {
+	if err := removeWithPlan(storeDir, target); err != nil {
 		return "", err
 	}
 	return target, nil
@@ -552,7 +687,7 @@ func removeDefinitions(store string, held storeIndex, name string) (string, erro
 		}
 	}
 	target := filepath.Join(store, filepath.FromSlash(gone.file.Name))
-	if err := os.Remove(target); err != nil {
+	if err := removeWithPlan(store, target); err != nil {
 		return "", err
 	}
 	return target, nil
@@ -670,8 +805,9 @@ type storedDefinitions struct {
 	head threatrules.Head
 }
 
-// readStore indexes the store. An absent store holds nothing. A file whose head does not read
-// is indexed under its file name.
+// readStore indexes the store. An absent store holds nothing. A rule is indexed under the id the
+// store holds it under, at the file that is the store's copy of it (threatrules.StoreRuleID): the
+// one a load of the store runs.
 func readStore(store string) (storeIndex, error) {
 	held := storeIndex{rules: map[string]string{}, definitions: map[string]storedDefinitions{}}
 	files, err := threatrules.ReadPackFS(os.DirFS(store))
@@ -683,12 +819,9 @@ func readStore(store string) (storeIndex, error) {
 	}
 	for _, f := range files {
 		if f.Kind == threatrules.RuleFile {
-			head, _ := threatrules.ReadHead(f.Path, f.Data)
-			id := head.Name
-			if !threatrules.ValidID(id) {
-				id = strings.TrimSuffix(path.Base(f.Path), threatrules.RuleFileSuffix)
+			if id := threatrules.StoreRuleID(f); held.rules[id] == "" {
+				held.rules[id] = f.Path
 			}
-			held.rules[id] = f.Path
 			continue
 		}
 		file, head, err := threatrules.ReadDefinitionFile(f.Path, f.Data)
