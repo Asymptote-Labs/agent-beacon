@@ -2,6 +2,8 @@ package claudesession
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -9,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/threatrules"
 )
@@ -253,6 +256,37 @@ func TestMapContextOverBudgetIsMarkedTruncated(t *testing.T) {
 	}
 	if logged := asymptoteobserve.SanitizeEvent(ev, asymptoteobserve.DefaultMaxEventBytes); logged.Truncated {
 		t.Fatal("the event is over the writer's size limit")
+	}
+}
+
+// The writer escapes <, > and & to six bytes each. A markup-dense file under the budget in raw bytes
+// must still be written with its text, not cut down to the event's identity.
+func TestMapMarkupContextKeepsItsTextWhenWritten(t *testing.T) {
+	file := strings.Repeat(`<div class="note">a &amp; b</div>`+"\n", 1350)
+	entry, _ := json.Marshal(map[string]interface{}{
+		"type": "attachment", "uuid": "i1", "timestamp": "2026-11-30T17:30:52.018Z", "sessionId": "s", "cwd": "/repo",
+		"attachment": map[string]interface{}{"type": "nested_memory", "path": "/repo/sub/CLAUDE.md",
+			"content": map[string]interface{}{"path": "/repo/sub/CLAUDE.md", "type": "Project", "content": file}},
+	})
+	ev := findAction(t, MapSession(SessionRef{ID: "s", Path: "/tmp/s.jsonl"}, decodeFixture(t, []string{string(entry)}), MapOptions{}), "session.context")
+	path := filepath.Join(t.TempDir(), "runtime.jsonl")
+	if _, err := writer.AppendEvent(ev, writer.Options{Path: path}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var written schema.Event
+	if err := json.Unmarshal(data, &written); err != nil {
+		t.Fatal(err)
+	}
+	if len(file) > contextBudget || written.GenAI == nil || written.SystemContext == nil ||
+		len(asymptoteobserve.GenAIText(written.GenAI.SystemInstructions, "", asymptoteobserve.GenAIPartTypeText)) == 0 {
+		t.Fatalf("a %d-byte markup file was written without its text: gen_ai %v, system_context %v", len(file), written.GenAI, written.SystemContext)
+	}
+	if !written.Content.Truncated {
+		t.Fatal("content.truncated is not set, though the escaped text is over the budget")
 	}
 }
 

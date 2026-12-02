@@ -1,6 +1,7 @@
 package claudesession
 
 import (
+	"encoding/json"
 	"sort"
 	"strings"
 
@@ -93,8 +94,8 @@ var hookStdoutReachesModel = map[string]bool{
 // per-string limit, so redaction that lengthens a part cannot push its end past the cut.
 const contextPartLimit = asymptoteobserve.DefaultRawStringLimit / 2
 
-// contextBudget bounds the text one event carries, under the writer's event limit with room for the
-// rest of the event.
+// contextBudget bounds the encoded size of the text one event carries, under the writer's event
+// limit with room for the rest of the event.
 const contextBudget = asymptoteobserve.DefaultMaxEventBytes - 16*1024
 
 // emitContext writes one session.context event holding texts in gen_ai.system_instructions. The
@@ -115,11 +116,12 @@ func (m *mapper) emitContext(record Record, suffix, kind string, texts []string,
 			continue
 		}
 		for _, part := range splitContext(text, contextPartLimit) {
-			if len(part) > budget {
+			cost := encodedLen(part)
+			if cost > budget {
 				truncated = true
 				break
 			}
-			budget -= len(part)
+			budget -= cost
 			parts = append(parts, map[string]interface{}{"type": asymptoteobserve.GenAIPartTypeText, "content": part})
 		}
 	}
@@ -140,6 +142,13 @@ func (m *mapper) emitContext(record Record, suffix, kind string, texts []string,
 	provenance["type"] = stringValue(record.Entry.Attachment["type"])
 	ev.Raw = map[string]interface{}{"claude_session": m.raw(record), "claude_attachment": provenance}
 	m.append(record, "session.context:"+suffix, ev)
+}
+
+// encodedLen is part's size in the written line. The writer encodes with json.Marshal, which writes
+// each <, > and & as a six-byte escape, so markup can take more than half again its own length.
+func encodedLen(part string) int {
+	data, _ := json.Marshal(part)
+	return len(data)
 }
 
 // splitContext cuts text into parts of at most limit bytes at line ends, so the parts joined with
