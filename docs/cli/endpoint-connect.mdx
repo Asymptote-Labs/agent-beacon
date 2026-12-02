@@ -62,14 +62,21 @@ the beginning into the same runtime upload, through the same privacy transform a
 Metadata-only strips the backfill exactly as it strips live telemetry. Hook, OTLP and plugin events
 recorded before the connection stay local.
 
-A re-connect stages the backfill again, so sessions the agents wrote while the endpoint was
-disconnected, or before a system endpoint had a console user to read for, still arrive. The runtime
-upload resumes from the forwarder's checkpoints, and the forwarder reads each newly staged file as a
-new file from the beginning (it fingerprints the file by inode). That can resend events the
-forwarder already shipped; every event keeps the deterministic event id it was written with, and
-the dashboard collapses a re-sent event on it. A privacy-mode change clears the checkpoints and
-replaces the staged file, so the backfill is resent in the new mode. `disconnect` removes the file.
-`--no-backfill` or `BEACON_BACKFILL=0` connects without uploading any history.
+The backfill belongs to a new connection: a first connect, any connect after `disconnect`, and a
+connect to another organization. A re-connect that goes on with the same connection stages nothing
+and keeps the forwarder's read positions, so it resumes exactly where Beacon Cloud last confirmed
+(sessions the sweep writes are new runtime events, forwarded as usual), whatever it changes about
+privacy mode or metadata hash. `disconnect` first records what Beacon Cloud had confirmed in
+`cloud-forwarded.json` beside the runtime log, one entry per organization (with any staged lines it
+had not, in a `cloud-forwarded-<id>.jsonl` file per organization). The next connect to the same
+organization stages exactly what was recorded while connected and never confirmed, plus the
+session-store history written since, and never an event that was confirmed, so a reconnect does
+not send an event twice even when the new connection writes event ids differently; live hook, OTLP
+and plugin events recorded while disconnected stay local. Connecting to another organization in
+between keeps the first organization's record. `disconnect` removes the staged file, and uninstall
+without `--keep-logs` removes the ledger files with the logs.
+`--no-backfill` or `BEACON_BACKFILL=0` connects without uploading the session history; what an
+earlier connection never had confirmed is still sent.
 
 Once the connect has finished, Beacon also tells Beacon Cloud how much history it staged: one
 `POST /v1/ingest/backfill` with `{"session_count": N, "event_count": M}`, authenticated with the
@@ -81,7 +88,7 @@ network, is retried with backoff, honoring `Retry-After` up to five seconds, for
 attempts and fifteen seconds before the report is dropped. Enrollment also sends the device's privacy mode
 (`standard` or `metadata_only`).
 
-The backfill is a one-time upload per connect. With the
+The backfill is a one-time upload per connection. With the
 [scheduled session sync](/cli/endpoint-install#scheduled-session-sync) on, the job keeps reading the
 session stores every 15 minutes, and the forwarder ships what it writes as ordinary new runtime
 events. When the backfill stopped at its size limit, the job's first runs also read the rest of the
@@ -97,12 +104,12 @@ The onboarding wizard records one of two modes. `connect` uses that choice unles
 | `standard` | The complete locally sanitized event, including retained prompts, responses, reasoning, tool arguments/results, command output, and diffs, and the redacted excerpts of a cut prompt, page or tool result that a detection rule matched (`content.excerpts`, at most 8 KB per event). Existing local redaction and size limits still apply. |
 | `metadata-only` | Omits prompts, responses, reasoning, tool arguments/results, command output, raw event fields, diffs, inventory file contents, and MCP definitions. It also removes tool descriptions and definitions (`gen_ai.tool.description`, `gen_ai.tool.definitions`), retrieval queries and documents (`gen_ai.retrieval`), evaluation explanations, agent descriptions, request stop sequences, the excerpts kept of text past a writer's cut and the record of that search (`content.excerpts`, `content.excerpt_scan`), and the free-text reason on approvals and policy decisions (`approval.reason`, `policy.reason`), which can hold an operator's typed feedback; the decision itself remains. Stable ids, hashes, byte counts, actions, timestamps, harness/session/trace identity, the `prompt.id` that groups a turn, token usage, commands, file paths, and other structured metadata remain; `--metadata-hash` (below) decides how the ids, hashes and byte counts are written. |
 
-The transform runs locally in Vector before batching, buffering, or HTTPS upload.
-Changing modes requires rerunning `beacon endpoint connect`; install, repair and package
-upgrades re-render the config but always keep the recorded mode. The rendered config and
-status output record the active choice. A mode change stops the forwarder and clears its
-disk buffer before the new config is installed, so events queued under the previous mode
-are not uploaded under the new one.
+The transform runs locally in Vector before batching or HTTPS upload, and nothing it wrote is kept
+on disk: a line counts as sent only once Beacon Cloud has accepted it, and until then Vector reads it
+from the log again after any restart. Changing modes requires rerunning `beacon endpoint connect`;
+install, repair and package upgrades re-render the config but always keep the recorded mode. The
+rendered config and status output record the active choice. Everything not yet accepted when the
+mode changes is uploaded in the new mode, and nothing is resent.
 
 ### Metadata hashes
 
@@ -113,15 +120,17 @@ keeps, any of them lets someone holding the forwarded events confirm a guess: a 
 output, a short prompt, which version of a file was read. `--metadata-hash` chooses what
 Metadata-only forwarding writes instead:
 
-| `--metadata-hash` | `content.hash`, `file.diff_hash`, inventory `file_sha256`, `definition_hash` | `content.bytes`, `file.diff_bytes` | `event.id` |
-|---|---|---|---|
-| `plain` (default) | SHA-256 | exact | as written locally |
-| `keyed` | `hmac:` and an HMAC-SHA-256 under this endpoint's key | rounded up to a power of two, at least 64 | HMAC under the key, still a UUID |
-| `omit` | left out | left out | HMAC under the key, still a UUID |
+| `--metadata-hash` | `content.hash`, `file.diff_hash`, inventory `file_sha256`, `definition_hash` | `content.bytes`, `file.diff_bytes` | `event.id` | inventory `snapshot_digest`, `previous_snapshot_digest` |
+|---|---|---|---|---|
+| `plain` (default) | SHA-256 | exact | as written locally | SHA-256 |
+| `keyed` | `hmac:` and an HMAC-SHA-256 under this endpoint's key | rounded up to a power of two, at least 64 | HMAC under the key, still a UUID | `hmac:` and an HMAC-SHA-256 under the key |
+| `omit` | left out | left out | HMAC under the key, still a UUID | `hmac:` and an HMAC-SHA-256 under the key |
 
 Equal values stay equal under one key, so Beacon Cloud and MDR still deduplicate by `event.id`
 and a diff's `diff_hash` still equals its `content.hash`; keyed values start with `hmac:`, which
-is how they can be told apart. `skill_name_hash` and the path, name and home hashes in inventory
+is how they can be told apart. An inventory's snapshot digests are a SHA-256 over every entry the
+scan found, file hashes included, so they are keyed in `omit` mode too: they still tell whether
+anything on the machine changed. `skill_name_hash` and the path, name and home hashes in inventory
 stay plain, because each sits beside its own cleartext. In keyed mode the Beacon Cloud and MDR
 "Manifest SHA" and "Definition SHA" columns show keyed values, which no longer match a file's
 published SHA-256.
@@ -137,14 +146,15 @@ step. Vector reads the key through its secret backend.
 It is kept across re-connects, repairs and upgrades, so ids stay stable, and removed by
 `disconnect` without `--keep-credentials` and by uninstall, with the install id it belongs to.
 `beacon share` from a Metadata-only endpoint and the diagnostics bundle use the same key, so a
-shared trace names its events as forwarding does; without read access to the key, `share`
-refuses rather than share plain values.
+shared trace names its events as forwarding does; an account that cannot read the key shares
+under a random key of the trace's own instead (see
+[Event ids of a shared trace](/cli/share#event-ids-of-a-shared-trace)).
 
 The choice is recorded, so a later connect, repair or upgrade keeps it, and status shows it.
-Switching an endpoint that already forwards to `keyed` or `omit` (or back to `plain`) does not
-upload the session backfill again, which would arrive a second time under new ids. Events
-already forwarded, or already queued in Vector's buffer, keep the values they were sent with;
-shared traces made before the switch get new event ids when they are shared again.
+Switching an endpoint that already forwards to `keyed` or `omit` (or back to `plain`) resends
+nothing: events already accepted keep the values they were sent with, and everything not yet
+accepted, including what queued during an outage, is sent once, written the new way. A shared
+trace keeps the ids it was first shared with, under the key recorded for it.
 
 ## Keeping the forwarder config current
 
@@ -168,9 +178,10 @@ which would rotate the device key. The re-render:
   never started, and a forwarder whose config was refused, or whose Vector is missing, keeps running
   as it was.
 
-The forwarder also reads the first rotated log (`runtime.jsonl.1`), as the Sentinel forwarder
-does, so lines written to a replaced log before a restart are picked up at the next rotation
-instead of lost. It still ships nothing written before the device was connected.
+The forwarder reads every rotated log the runtime log keeps (`runtime.jsonl.1` through `.50`), as
+the Sentinel forwarder does, so lines written to a replaced log before a restart, or not yet
+accepted when the log rotated, are still read. It still ships nothing written before the device was
+connected.
 
 It does nothing on an endpoint that is not connected, after a connect that did not finish, when
 the forwarder service is not installed, or where the service manager cannot run it (supervised
@@ -277,13 +288,13 @@ beacon endpoint disconnect
 
 ## Checking the connection
 
-`beacon endpoint status` prints one line for managed ingest: whether this endpoint is connected, organization and device identity, active privacy mode, forwarder state, credential validity, and disk-buffer size. `--json` exposes the same under `managed_ingest`. A system install that was never connected, usually an MDM rollout, leaves the line out, as does any install that forwards to its own S3, GCS or Falcon LogScale; status lists those forwarders instead.
+`beacon endpoint status` prints one line for managed ingest: whether this endpoint is connected, organization and device identity, active privacy mode, forwarder state, credential validity, and how much recorded telemetry Beacon Cloud has not yet confirmed (`unsent_bytes` in `--json`, which replaces `buffer_bytes`). `--json` exposes the same under `managed_ingest`. A system install that was never connected, usually an MDM rollout, leaves the line out, as does any install that forwards to its own S3, GCS or Falcon LogScale; status lists those forwarders instead.
 
 ```text
 Beacon Cloud: connected to Beacon Test as device 807c6a11-…; forwarder loaded=true running=true; privacy Metadata only; credential valid
 ```
 
-`credential revoked` means the key was revoked or expired, or the approving user is no longer a member of the organization; Vector is logging 401s and dropping batches. Run `beacon endpoint connect --dashboard-url https://beacon.sh` again to re-enroll.
+`credential revoked` means the key was revoked or expired, or the approving user is no longer a member of the organization; Vector is logging 401s, and what it could not upload stays unconfirmed in the log. Run `beacon endpoint connect --dashboard-url https://beacon.sh` again to re-enroll; the re-connect sends it.
 
 ## Revocation and disconnect
 
@@ -291,7 +302,7 @@ Revoke a device, or every device a person approved, from the dashboard's **Beaco
 
 ## Offline behavior
 
-Vector keeps reading into an on-disk buffer (512 MiB for runtime, 256 MiB for inventory) while the network is unavailable and drains it when connectivity returns. The ingest service accepts old timestamps and the dashboard collapses re-sent duplicates on Beacon's deterministic event id, so a laptop that was asleep or offline catches up without loss or double counting, up to the buffer size.
+The forwarder keeps no buffer of its own. Its read positions move past a line only once Beacon Cloud has accepted it, so while the network or the ingest service is unavailable the runtime log itself holds the backlog: the live file and its 50 archives, about 510 MiB, as much as the log keeps. When connectivity returns Vector reads on from where Beacon Cloud last confirmed, so a laptop that was asleep or offline catches up without loss, up to that size; a backlog the log rotates past is lost. Vector records its read positions about once a second, so a forced stop (a crash, power loss, or a kill that does not let it finish) between Beacon Cloud accepting a batch and that record sends the batch again after the restart, with the same event ids; a normal stop or restart sends nothing twice. While uploads are failing, Vector keeps open an archive it has not finished when the log rotates it out, so its disk space is freed only once Vector finishes it or restarts, and the log can briefly use more than its 510 MiB. An endpoint upgraded from an earlier version drops whatever its old on-disk buffer still held at the upgrade (normally nothing on a machine that was online).
 
 ## Related
 
