@@ -660,28 +660,7 @@ func writeInventoryHeartbeat(cfg endpointconfig.Config, settings endpointconfig.
 }
 
 func writeInventorySnapshotEvents(cfg endpointconfig.Config, settings endpointconfig.InventorySettings, result endpointinventory.Result, trigger, digest, previousDigest string, writeSnapshot bool) (inventoryHeartbeatWriteResult, error) {
-	counts := endpointinventory.CountsFor(result)
-	inventoryMeta := map[string]interface{}{
-		"generated_at":             result.GeneratedAt,
-		"runtimes":                 settings.Runtimes,
-		"trigger":                  trigger,
-		"snapshot_digest":          digest,
-		"previous_snapshot_digest": previousDigest,
-		"counts":                   counts,
-		// Metadata only (mode and hashes). It is what distinguishes a liveness heartbeat written
-		// with nobody at the console from one for an unchanged inventory.
-		"user_scope": result.UserScope,
-	}
-	if edition := version.ReportedEdition(); edition != "" {
-		inventoryMeta["edition"] = edition
-	}
-	if previousDigest == "" {
-		inventoryMeta["change_reason"] = "initial"
-	} else if previousDigest != digest {
-		inventoryMeta["change_reason"] = "changed"
-	} else {
-		inventoryMeta["change_reason"] = "unchanged"
-	}
+	run := endpointinventory.Run{Runtimes: settings.Runtimes, Trigger: trigger, Digest: digest, PreviousDigest: previousDigest, Edition: version.ReportedEdition()}
 	heartbeat := schema.NewEvent(schema.NewEventOptions{
 		Action:       "inventory.heartbeat",
 		Category:     "inventory",
@@ -690,7 +669,7 @@ func writeInventorySnapshotEvents(cfg endpointconfig.Config, settings endpointco
 		Harness:      schema.HarnessInfo{Name: "endpoint"},
 		Message:      "Agent configuration inventory heartbeat observed",
 	})
-	heartbeat.Raw = map[string]interface{}{"inventory": inventoryMeta}
+	heartbeat.Raw = map[string]interface{}{"inventory": endpointinventory.HeartbeatRaw(result, run)}
 	inventoryLogPath := endpointinventory.LogPath(cfg.LogPath, cfg.UserMode)
 	if _, err := writer.AppendEvent(heartbeat, writer.Options{Path: inventoryLogPath, UserMode: cfg.UserMode}); err != nil {
 		return inventoryHeartbeatWriteResult{SnapshotDigest: digest, PreviousDigest: previousDigest}, err
@@ -707,53 +686,12 @@ func writeInventorySnapshotEvents(cfg endpointconfig.Config, settings endpointco
 		Harness:      schema.HarnessInfo{Name: "endpoint"},
 		Message:      "Agent configuration inventory snapshot observed",
 	})
-	// The scanner has already redacted what it captures and cut file contents to max_content_bytes;
-	// an MCP server definition, whose keys come from the user's config, had the field-name and flag
-	// rules applied (inventory.redactStructured). CleanValue redacts every string in them again and
-	// leaves our own field names such as env_keys, a list of variable names, as they are. Its limit
-	// is max_content_bytes, so captured contents are not cut again, but never below the raw-field
-	// limit the event writer applies to other raw strings, so a small max_content_bytes does not cut
-	// paths, names and hashes.
-	contentLimit := max(endpointinventory.ContentLimit(settings.MaxContentBytes), asymptoteobserve.DefaultRawStringLimit)
-	snapshot.Raw = map[string]interface{}{
-		"inventory": map[string]interface{}{
-			"generated_at":             result.GeneratedAt,
-			"runtimes":                 settings.Runtimes,
-			"trigger":                  trigger,
-			"snapshot_digest":          digest,
-			"previous_snapshot_digest": previousDigest,
-			"counts":                   counts,
-			"user_scope":               result.UserScope,
-			"configs":                  asymptoteobserve.CleanValue(existingInventoryConfigs(result.Configs), contentLimit),
-			"mcp_servers":              asymptoteobserve.CleanValue(result.MCPServers, contentLimit),
-			"skills":                   asymptoteobserve.CleanValue(existingInventorySkills(result.Skills), contentLimit),
-		},
-	}
+	snapshot.Raw = map[string]interface{}{"inventory": endpointinventory.SnapshotRaw(result, run, settings.MaxContentBytes)}
 	if _, err := writer.AppendEvent(snapshot, writer.Options{Path: inventoryLogPath, UserMode: cfg.UserMode}); err != nil {
 		return out, err
 	}
 	out.SnapshotWritten = true
 	return out, nil
-}
-
-func existingInventoryConfigs(configs []endpointinventory.Config) []endpointinventory.Config {
-	out := make([]endpointinventory.Config, 0, len(configs))
-	for _, config := range configs {
-		if config.Exists {
-			out = append(out, config)
-		}
-	}
-	return out
-}
-
-func existingInventorySkills(skills []endpointinventory.Skill) []endpointinventory.Skill {
-	out := make([]endpointinventory.Skill, 0, len(skills))
-	for _, skill := range skills {
-		if skill.Exists {
-			out = append(out, skill)
-		}
-	}
-	return out
 }
 
 func filterInventoryResult(result endpointinventory.Result, runtimes []string) endpointinventory.Result {
@@ -2026,7 +1964,7 @@ func metadataHashKeyCheck(userMode bool) (diagnostics.Check, bool) {
 // omitted ones or a key this account cannot read. A digest of a whole line, content included,
 // confirms a guessed line just as a plain event.id does.
 func bundleLineHash() func(line string) string {
-	digest, err := shareMetadata()
+	digest, err := forwardingMetadata()
 	switch {
 	case err != nil:
 		return func(string) string { return "" }
