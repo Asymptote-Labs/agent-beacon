@@ -772,6 +772,20 @@ func TestAggregatePrefersLiveCaptureOverPollBackfill(t *testing.T) {
 			suppressed: 2,
 		},
 		{
+			// With hooks on as well, the writer keeps the hook's copy of the prompt and drops the
+			// export's, so the session's first OTLP record is a usage record. The hook's prompt
+			// marks where live capture started.
+			name: "claude hook prompt, otlp api_request log and claude sync",
+			events: []schema.Event{
+				event("2026-06-11T10:00:00.100Z", "claude_code", hook, "c1h", "prompt.submitted", nil, nil),
+				event("2026-06-11T10:00:03.900Z", "claude_code", poll, "c1h", "agent.response", &tokens{input: 6, output: 410, cacheRead: 21000, cacheCreation: 3100}, model("claude-opus-4-6")),
+				event("2026-06-11T10:00:05.200Z", "claude_code", otlp, "c1h", "tool.invoked", &tokens{input: 6, output: 410, cacheRead: 21000, cacheCreation: 3100, cost: 0.0421}, model("claude-opus-4-6")),
+			},
+			want:       tokens{input: 6, output: 410, cacheRead: 21000, cacheCreation: 3100, cost: 0.0421},
+			wantEvents: 1,
+			suppressed: 1,
+		},
+		{
 			// Three channels for one session: the api_request log, the token.usage/cost.usage
 			// metrics, and the transcript. The log wins over the metric for tokens (the existing
 			// channel dedupe), cost survives once on the metric, and the poll copy goes.

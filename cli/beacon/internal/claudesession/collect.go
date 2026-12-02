@@ -259,6 +259,8 @@ func advanceCursorPartial(cursor *Cursor, mapped []MappedEvent, failedIdx int) {
 	cursor.LastLine = lastCompleteLine
 }
 
+// sink writes each tool call under its call identity: Claude Code's toolu_ ids are unique, and the
+// hook and the OTLP export name the same call by them.
 func (o CollectOptions) sink() sessionsync.Sink {
-	return sessionsync.Sink{Print: o.Print, Out: o.Out, Write: o.Write, Log: writer.Options{Path: o.LogPath, UserMode: o.UserMode, RotateSize: o.RotateBytes, Budget: o.Budget}}
+	return sessionsync.Sink{Print: o.Print, Out: o.Out, Write: o.Write, Log: writer.Options{Path: o.LogPath, UserMode: o.UserMode, RotateSize: o.RotateBytes, Budget: o.Budget, CallEventIDs: true}}
 }

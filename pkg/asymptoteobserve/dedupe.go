@@ -16,13 +16,19 @@ const (
 	endpointDedupeTailBytes = 256 * 1024
 )
 
+// endpointDedupeEvent is one line as duplicate suppression compares it.
 type endpointDedupeEvent struct {
 	action    string
 	harness   string
+	method    string
 	sessionID string
-	key       string
-	callID    string
-	ts        time.Time
+	// key is what the timing heuristic compares: action, session, workspace and target.
+	key string
+	// call is the call identity event.id is derived from, "" when the runtime named no call.
+	call string
+	// prompt is set for a prompt.submitted that carries the runtime's prompt id.
+	prompt PromptReport
+	ts     time.Time
 }
 
 // IsDuplicateEndpointEvent reports whether candidateLine duplicates a recently
@@ -83,29 +89,45 @@ func DuplicateEndpointLines(existing, candidate []byte, window time.Duration) bo
 // kept on parsed events so the tail scan does not reparse the candidate for
 // every line it compares it against.
 func duplicateEndpointEvents(existing, candidate endpointDedupeEvent, effectiveWindow time.Duration) bool {
-	if existing.key != candidate.key {
+	if existing.action != candidate.action || existing.sessionID != candidate.sessionID {
 		return false
 	}
-	// An equal, non-empty tool call ID is the runtime's own statement that these
-	// two lines describe one call, and it settles the question on its own: no
-	// window, and no interest in which capture path reported it.
+	// A prompt is identified by the runtime's prompt id, by the rule every reader folds prompts
+	// with (samePromptByID): the hook and the OTLP export of one Claude Code prompt carry the same
+	// one. A prompt without an id is never suppressed -- nothing says which turn it is; readers
+	// pair it with its keyed copy (PromptFold).
+	if candidate.prompt.ID != "" {
+		return samePromptByID(existing.prompt, candidate.prompt)
+	}
+	// An equal call identity is the runtime's own statement that these two lines
+	// describe one call, and it settles the question on its own: no window, no
+	// workspace, and no interest in which capture path reported it. It is the
+	// identity event.id is derived from, so the log keeps one line per event.id:
+	// the first report written, whichever path wrote it.
 	//
 	// The window is deliberately not applied here. A hook writes when the tool
 	// runs and the collector writes when its batch flushes, so the two reports
 	// of one call routinely land five seconds apart -- past the two-second
 	// window that is the only thing that ever collapsed them.
-	if existing.callID != "" && existing.callID == candidate.callID {
+	if candidate.call != "" && candidate.call == existing.call {
 		return true
+	}
+	if existing.key != candidate.key {
+		return false
 	}
 	// Without matching IDs, only the timing heuristic is left, and only across
 	// capture paths: two adjacent calls from one path can legitimately touch the
-	// same file or command, so same-harness lookalikes are preserved.
+	// same file or command, so lookalikes from one harness's one capture path are
+	// preserved. A path is the harness and how it was collected: Claude Code's
+	// hook and its OTLP export both report harness claude_code.
 	//
-	// Unequal IDs are not evidence of two calls unless one path assigned both.
-	// Beacon's paths do not share an ID space -- OpenCode's own call ID and the
-	// span ID the collector sees for the same call are simply different names --
-	// so across harnesses the IDs are ignored rather than trusted to disagree.
-	if existing.harness == candidate.harness {
+	// Unequal IDs are not evidence of two calls unless one runtime assigned both.
+	// Across harnesses Beacon's paths do not share an ID space -- OpenCode's own
+	// call ID and the span ID the collector sees for the same call are simply
+	// different names -- so there the IDs are ignored rather than trusted to
+	// disagree. Within one harness every path reports the runtime's own call ID,
+	// so two different ones are two calls.
+	if existing.harness == candidate.harness && (existing.method == candidate.method || (existing.call != "" && candidate.call != "")) {
 		return false
 	}
 	diff := candidate.ts.Sub(existing.ts)
@@ -143,39 +165,41 @@ func endpointDedupeCandidate(line []byte) (endpointDedupeEvent, bool) {
 	if len(line) == 0 {
 		return endpointDedupeEvent{}, false
 	}
-	var event map[string]interface{}
-	if err := json.Unmarshal(line, &event); err != nil {
+	facts, ok := decodeEventFacts(line)
+	if !ok {
 		return endpointDedupeEvent{}, false
 	}
-	action := nestedString(event, "event", "action")
+	action := facts.action()
 	if !dedupeAction(action) {
 		return endpointDedupeEvent{}, false
 	}
-	sessionID := nestedString(event, "session", "id")
+	sessionID := string(facts.Session.ID)
 	if sessionID == "" {
 		return endpointDedupeEvent{}, false
 	}
-	ts, err := ParseTimestamp(stringValue(event["timestamp"]))
+	ts, err := ParseTimestamp(string(facts.Timestamp))
 	if err != nil || ts.IsZero() {
 		return endpointDedupeEvent{}, false
 	}
-	harness := strings.ToLower(nestedString(event, "harness", "name"))
-	callID := nestedString(event, "gen_ai", "tool", "call", "id")
-	target := dedupeTarget(action, event)
+	event := endpointDedupeEvent{
+		action:    action,
+		harness:   strings.ToLower(string(facts.Harness.Name)),
+		method:    strings.ToLower(string(facts.Harness.CollectionMethod)),
+		sessionID: sessionID,
+		call:      facts.callIdentity(),
+		ts:        ts.UTC(),
+	}
+	if action == "prompt.submitted" {
+		event.prompt = facts.promptReport()
+		return event, event.prompt.ID != ""
+	}
+	target := facts.target()
 	if target == "" {
 		return endpointDedupeEvent{}, false
 	}
-	workspace := firstNonEmptyString(
-		nestedString(event, "session", "working_directory"),
-		stringValue(event["repository"]),
-	)
-	key := strings.Join([]string{
-		strings.ToLower(action),
-		sessionID,
-		strings.ToLower(workspace),
-		target,
-	}, "\x00")
-	return endpointDedupeEvent{action: strings.ToLower(action), harness: harness, sessionID: sessionID, key: key, callID: callID, ts: ts.UTC()}, true
+	workspace := firstNonEmptyString(string(facts.Session.WorkingDirectory), string(facts.Repository))
+	event.key = strings.Join([]string{action, sessionID, strings.ToLower(workspace), target}, "\x00")
+	return event, true
 }
 
 // dedupeSessionNeedle is the bytes every log line describing sessionID holds, or nil when there is
@@ -260,15 +284,12 @@ func dedupeAction(action string) bool {
 		"file.modified",
 		"tool.invoked",
 		"tool.completed",
-		"tool.failed":
+		"tool.failed",
+		"prompt.submitted":
 		return true
 	default:
 		return false
 	}
-}
-
-func dedupeTarget(action string, event map[string]interface{}) string {
-	return withArgument(actionTarget(action, event), nestedString(event, "tool", "argument"))
 }
 
 // withArgument keys target to the argument it was read from (tool.argument), when the event names
@@ -281,42 +302,6 @@ func withArgument(target, argument string) string {
 		return target
 	}
 	return target + "\x00argument:" + argument
-}
-
-func actionTarget(action string, event map[string]interface{}) string {
-	switch strings.ToLower(strings.TrimSpace(action)) {
-	case "mcp.tool_invoked":
-		return canonicalTarget("mcp",
-			nestedString(event, "mcp", "server"),
-			firstNonEmptyString(
-				nestedString(event, "mcp", "tool"),
-				nestedString(event, "tool", "name"),
-				stringValue(event["message"]),
-			),
-		)
-	case "command.executed":
-		return canonicalLiteralTarget("command", nestedString(event, "command", "command"), nestedString(event, "tool", "command"))
-	case "file.read", "file.modified":
-		// The path alone, deliberately. file.operation is the one part of a file
-		// event the two capture paths describe differently for the same action:
-		// a Claude Code Write reaches the hook through diffFields, which records
-		// "modify", and reaches the collector as "create". Including it in the
-		// target let one action fail to match itself, so every Write stayed in
-		// the log twice however well the two events were identified otherwise.
-		//
-		// Nothing is lost by dropping it. The action already separates a read
-		// from a write, and within file.modified the operation only ever varies
-		// between two words for the same event -- so it discriminated nothing
-		// and disagreed often. The sandbox checker's mirror of this key has
-		// always used the path alone.
-		return canonicalLiteralTarget("file", nestedString(event, "file", "path"))
-	case "tool.completed":
-		return canonicalTarget("tool.completed", stringValue(event["model"]), stringValue(event["message"]))
-	case "tool.invoked", "tool.failed":
-		return canonicalTarget("tool", nestedString(event, "tool", "name"), nestedString(event, "tool", "path"), stringValue(event["message"]))
-	default:
-		return ""
-	}
 }
 
 // canonicalTarget builds a dedupe key from values that name an MCP server or
@@ -358,18 +343,6 @@ func joinCanonicalTarget(prefix string, values []string, aliasMCPNames bool) str
 		return ""
 	}
 	return prefix + ":" + strings.Join(parts, "|")
-}
-
-func nestedString(root map[string]interface{}, keys ...string) string {
-	var current interface{} = root
-	for _, key := range keys {
-		next, ok := current.(map[string]interface{})
-		if !ok {
-			return ""
-		}
-		current = next[key]
-	}
-	return stringValue(current)
 }
 
 func stringValue(value interface{}) string {

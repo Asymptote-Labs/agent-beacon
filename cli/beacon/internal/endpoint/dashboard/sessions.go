@@ -3,6 +3,7 @@ package dashboard
 import (
 	"encoding/json"
 	"sort"
+	"strconv"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
@@ -186,6 +187,37 @@ type sessionAccumulator struct {
 	lastActivity time.Time
 	lastShared   time.Time
 	share        shareActivity
+	// units and prompts recognize a further report of an event the session already counted, as
+	// the shared trace's messages do (asymptoteobserve.TraceMessages): one event.id is one event,
+	// and the copies of one prompt are folded by asymptoteobserve.PromptFold. units maps an
+	// event.id to the event or prompt it reports; flagged holds those counted for review.
+	units   map[string]string
+	prompts *asymptoteobserve.PromptFold
+	flagged map[string]bool
+}
+
+// unit names the event or prompt event reports, and whether the session already counted it. An
+// event with neither an event.id nor a prompt to fold into is unnamed, "", and never a repeat.
+func (acc *sessionAccumulator) unit(event schema.Event) (string, bool) {
+	id := event.Event.ID
+	if key, ok := acc.units[id]; ok && id != "" {
+		return key, true
+	}
+	key, repeat := id, false
+	if event.Event.Category == "prompt" {
+		if acc.prompts == nil {
+			acc.prompts = asymptoteobserve.NewPromptFold()
+		}
+		i, first := acc.prompts.Add(asymptoteobserve.PromptReportOf(event))
+		key, repeat = "prompt\x00"+strconv.Itoa(i), !first
+	}
+	if id != "" {
+		if acc.units == nil {
+			acc.units = map[string]string{}
+		}
+		acc.units[id] = key
+	}
+	return key, repeat
 }
 
 // noteSharing reads a session.shared record, and otherwise notes when the session last did
@@ -243,9 +275,20 @@ func (acc *sessionAccumulator) finish() {
 func (acc *sessionAccumulator) add(record EventRecord) {
 	event := record.Event
 	acc.noteSharing(record)
-	acc.record.EventCount++
-	if isNeedsReview(record) {
+	key, repeat := acc.unit(event)
+	if !repeat {
+		acc.record.EventCount++
+	}
+	// An event is counted for review once, when any of its reports is flagged: the copy written
+	// first can lack what raised a later copy's severity, such as a failed command's exit code.
+	if isNeedsReview(record) && (key == "" || !acc.flagged[key]) {
 		acc.record.ReviewCount++
+		if key != "" {
+			if acc.flagged == nil {
+				acc.flagged = map[string]bool{}
+			}
+			acc.flagged[key] = true
+		}
 	}
 	acc.record.MaxSeverity = maxSeverity(acc.record.MaxSeverity, string(event.Severity))
 	if event.Harness.Name != "" && acc.record.Harness == "" {
@@ -266,18 +309,19 @@ func (acc *sessionAccumulator) add(record EventRecord) {
 	if acc.record.OriginalPrompt == "" && isPromptEvent(event) {
 		acc.record.OriginalPrompt = promptText(event)
 	}
-	switch event.Event.Category {
-	case "prompt":
+	switch category := event.Event.Category; {
+	case repeat: // counted with the report that came first
+	case category == "prompt":
 		acc.record.PromptCount++
-	case "tool":
+	case category == "tool":
 		acc.record.ToolCount++
-	case "command":
+	case category == "command":
 		acc.record.CommandCount++
-	case "file":
+	case category == "file":
 		acc.record.FileCount++
-	case "mcp":
+	case category == "mcp":
 		acc.record.MCPCount++
-	case "approval":
+	case category == "approval":
 		acc.record.ApprovalCount++
 	}
 	if record.Parsed.IsZero() {

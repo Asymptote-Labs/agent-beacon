@@ -96,6 +96,79 @@ func TestIsDuplicateEndpointEvent(t *testing.T) {
 			candidate: `{"timestamp":"2026-08-21T18:00:01Z","event":{"action":"command.executed"},"harness":{"name":"cursor"},"session":{"id":"s1","working_directory":"/repo"},"command":{"command":"printf a"}}`,
 			want:      true,
 		},
+		// One harness's hook and export each report a call of the same command moments apart; the
+		// runtime's own call ids say they are two calls.
+		{
+			name:      "two calls of one command named by different call ids",
+			existing:  `{"timestamp":"2026-08-21T18:00:01Z","event":{"action":"command.executed"},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"s1","working_directory":"/repo"},"command":{"command":"go test ./..."},"gen_ai":{"tool":{"call":{"id":"toolu_1"}}}}`,
+			candidate: `{"timestamp":"2026-08-21T18:00:02Z","event":{"action":"command.executed"},"harness":{"name":"claude_code","collection_method":"poll"},"session":{"id":"s1","working_directory":"/repo"},"command":{"command":"go test ./..."},"gen_ai":{"tool":{"call":{"id":"toolu_2"}}}}`,
+		},
+		// Issue #1394: Claude Code reports each prompt from its UserPromptSubmit hook and from its
+		// OTLP user_prompt log, both naming the turn by prompt.id. The export carries no working
+		// directory and flushes seconds later.
+		{
+			name:      "one prompt from the hook and the export",
+			existing:  `{"timestamp":"2026-12-01T18:24:00Z","event":{"action":"prompt.submitted"},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"s1","working_directory":"/repo"},"repository":"/repo","prompt":{"id":"p-1","text":"fix it"},"message":"Prompt submitted to agent"}`,
+			candidate: `{"timestamp":"2026-12-01T18:24:06Z","event":{"action":"prompt.submitted"},"harness":{"name":"claude_code","collection_method":"otlp"},"session":{"id":"s1"},"prompt":{"id":"p-1","text":"fix it"},"message":"claude_code.user_prompt"}`,
+			want:      true,
+		},
+		{
+			name:      "two prompts with the same text",
+			existing:  `{"timestamp":"2026-12-01T18:24:00Z","event":{"action":"prompt.submitted"},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"s1"},"prompt":{"id":"p-1","text":"continue"}}`,
+			candidate: `{"timestamp":"2026-12-01T18:24:00Z","event":{"action":"prompt.submitted"},"harness":{"name":"claude_code","collection_method":"otlp"},"session":{"id":"s1"},"prompt":{"id":"p-2","text":"continue"}}`,
+		},
+		// Releases whose hook payload had no prompt_id: which turn the hook's copy opened is unknown.
+		{
+			name:      "a prompt without an id",
+			existing:  `{"timestamp":"2026-12-01T18:24:00Z","event":{"action":"prompt.submitted"},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"s1"},"prompt":{"text":"fix it"}}`,
+			candidate: `{"timestamp":"2026-12-01T18:24:00Z","event":{"action":"prompt.submitted"},"harness":{"name":"claude_code","collection_method":"otlp"},"session":{"id":"s1"},"prompt":{"id":"p-1","text":"fix it"}}`,
+		},
+		// A runtime reusing a turn number for another prompt: the texts tell them apart.
+		{
+			name:      "one prompt id on two different prompts",
+			existing:  `{"timestamp":"2026-12-01T18:24:00Z","event":{"action":"prompt.submitted"},"harness":{"name":"kimi_code","collection_method":"hook"},"session":{"id":"s1"},"prompt":{"id":"3","text":"first"},"content":{"hash":"h-first"}}`,
+			candidate: `{"timestamp":"2026-12-01T18:30:00Z","event":{"action":"prompt.submitted"},"harness":{"name":"kimi_code","collection_method":"hook"},"session":{"id":"s1"},"prompt":{"id":"3","text":"second"},"content":{"hash":"h-second"}}`,
+		},
+		{
+			name:      "the same prompt id in another session",
+			existing:  `{"timestamp":"2026-12-01T18:24:00Z","event":{"action":"prompt.submitted"},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"s1"},"prompt":{"id":"p-1"}}`,
+			candidate: `{"timestamp":"2026-12-01T18:24:00Z","event":{"action":"prompt.submitted"},"harness":{"name":"claude_code","collection_method":"otlp"},"session":{"id":"s2"},"prompt":{"id":"p-1"}}`,
+		},
+		// The hook knows the working directory and Claude Code's export does not; the call
+		// identity, which event.id is derived from, names the call regardless.
+		{
+			name:      "one call reported with and without a workspace",
+			existing:  `{"timestamp":"2026-12-01T18:24:00Z","event":{"action":"command.executed"},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"s1","working_directory":"/work/proj"},"repository":"/work/proj","command":{"command":"echo hi","output":"hi\n"},"content":{"hash":"h-out"},"gen_ai":{"tool":{"call":{"id":"toolu_1"}}}}`,
+			candidate: `{"timestamp":"2026-12-01T18:24:05Z","event":{"action":"command.executed"},"harness":{"name":"claude_code","collection_method":"otlp"},"session":{"id":"s1"},"command":{"command":"echo hi"},"gen_ai":{"tool":{"call":{"id":"toolu_1"}}}}`,
+			want:      true,
+		},
+		// The same call the other way round: the export's copy, which has no output, landed first.
+		// The log keeps one line per call; the first written stands.
+		{
+			name:      "an export copy written before the hook's",
+			existing:  `{"timestamp":"2026-12-01T18:24:00Z","event":{"action":"command.executed"},"harness":{"name":"claude_code","collection_method":"otlp"},"session":{"id":"s1"},"command":{"command":"echo hi"},"gen_ai":{"tool":{"call":{"id":"toolu_1"}}}}`,
+			candidate: `{"timestamp":"2026-12-01T18:24:00Z","event":{"action":"command.executed"},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"s1","working_directory":"/work/proj"},"command":{"command":"echo hi","output":"hi\n"},"content":{"hash":"h-out"},"gen_ai":{"tool":{"call":{"id":"toolu_1"}}}}`,
+			want:      true,
+		},
+		// A session sync's copy of a call the hook recorded with its output adds nothing.
+		{
+			name:      "a session sync copy of a recorded call",
+			existing:  `{"timestamp":"2026-12-01T18:24:00Z","event":{"action":"command.executed"},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"s1","working_directory":"/work/proj"},"command":{"command":"echo hi","output":"hi\n"},"content":{"hash":"h-out"},"gen_ai":{"tool":{"call":{"id":"toolu_1"}}}}`,
+			candidate: `{"timestamp":"2026-12-01T18:30:00Z","event":{"action":"command.executed"},"harness":{"name":"claude_code","collection_method":"poll"},"session":{"id":"s1","working_directory":"/work/proj"},"command":{"command":"echo hi","output":"hi\n"},"content":{"hash":"h-out"},"gen_ai":{"tool":{"call":{"id":"toolu_1"}}}}`,
+			want:      true,
+		},
+		// Two capture paths of one harness are two paths: the timing heuristic compares them.
+		{
+			name:      "one harness's hook and export without call IDs",
+			existing:  `{"timestamp":"2026-12-01T18:24:00Z","event":{"action":"file.read"},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"s1"},"file":{"path":"/repo/a.go"}}`,
+			candidate: `{"timestamp":"2026-12-01T18:24:01Z","event":{"action":"file.read"},"harness":{"name":"claude_code","collection_method":"otlp"},"session":{"id":"s1"},"file":{"path":"/repo/a.go"}}`,
+			want:      true,
+		},
+		{
+			name:      "one capture path reading a file twice",
+			existing:  `{"timestamp":"2026-12-01T18:24:00Z","event":{"action":"file.read"},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"s1"},"file":{"path":"/repo/a.go"}}`,
+			candidate: `{"timestamp":"2026-12-01T18:24:01Z","event":{"action":"file.read"},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"s1"},"file":{"path":"/repo/a.go"}}`,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "runtime.jsonl")
@@ -112,14 +185,9 @@ func TestIsDuplicateEndpointEvent(t *testing.T) {
 // The alias rules still have to apply where they came from, or an MCP call reported as
 // "mcp__server__tool" by the hook stops matching the collector's separate server and tool fields.
 func TestDedupeTargetStillAliasesMCPNames(t *testing.T) {
-	hook := map[string]interface{}{
-		"mcp":  map[string]interface{}{"server": "clickhouse"},
-		"tool": map[string]interface{}{"name": "mcp__clickhouse__execute_sql"},
-	}
-	collector := map[string]interface{}{
-		"mcp": map[string]interface{}{"server": "clickhouse", "tool": "clickhouse:execute_sql"},
-	}
-	if hookTarget, collectorTarget := dedupeTarget("mcp.tool_invoked", hook), dedupeTarget("mcp.tool_invoked", collector); hookTarget != collectorTarget {
+	hook, _ := decodeEventFacts([]byte(`{"event":{"action":"mcp.tool_invoked"},"mcp":{"server":"clickhouse"},"tool":{"name":"mcp__clickhouse__execute_sql"}}`))
+	collector, _ := decodeEventFacts([]byte(`{"event":{"action":"mcp.tool_invoked"},"mcp":{"server":"clickhouse","tool":"clickhouse:execute_sql"}}`))
+	if hookTarget, collectorTarget := hook.target(), collector.target(); hookTarget == "" || hookTarget != collectorTarget {
 		t.Fatalf("MCP targets diverged: hook %q, collector %q", hookTarget, collectorTarget)
 	}
 }

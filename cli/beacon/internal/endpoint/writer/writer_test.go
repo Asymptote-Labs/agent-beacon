@@ -302,6 +302,64 @@ func TestAppendEventCollapsesTheHookAndCollectorReportsOfOneCall(t *testing.T) {
 	}
 }
 
+// A session sync names its events by their place in the runtime's store. With CallEventIDs, its
+// copy of a call is written under the call's identity instead, the id the live paths derive for
+// the same call -- including when redaction rewrote the command, since every writer reads the
+// identity after it. Without it, the collector's id stands.
+func TestAppendEventNamesASyncCopyOfACallAsTheLivePathsDo(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runtime.jsonl")
+	sync := schema.NewEvent(schema.NewEventOptions{
+		Action:  "command.executed",
+		Harness: schema.HarnessInfo{Name: "claude_code", CollectionMethod: schema.CollectionMethodPoll},
+		Message: "Claude Code command executed",
+	})
+	sync.Timestamp = "2026-08-21T18:00:01Z"
+	sync.Event.ID = "00000000-0000-5000-8000-000000000001" // the collector's transcript coordinate
+	sync.Session = &schema.SessionInfo{ID: "s1", WorkingDirectory: "/repo"}
+	sync.Command = &schema.CommandInfo{Command: "curl -H 'Authorization: Bearer abc.def.ghi' x", Output: "ok"}
+	sync.GenAI = &schema.GenAIInfo{Tool: &schema.GenAIToolInfo{Call: &schema.GenAIToolCallInfo{ID: "toolu_1"}}}
+
+	live := sync
+	live.Event.ID = ""
+	live.Harness.CollectionMethod = schema.CollectionMethodOTLP
+	live.Session = &schema.SessionInfo{ID: "s1"}
+	live.Command = &schema.CommandInfo{Command: sync.Command.Command}
+	want := asymptoteobserve.EventID(SanitizeEvent(live, MaxEventBytes))
+
+	if _, err := AppendEvent(sync, Options{Path: path, CallEventIDs: true}); err != nil {
+		t.Fatalf("AppendEvent returned error: %v", err)
+	}
+	line, err := LastLine(path)
+	if err != nil {
+		t.Fatalf("read last line: %v", err)
+	}
+	var decoded schema.Event
+	if err := json.Unmarshal([]byte(line), &decoded); err != nil {
+		t.Fatalf("decode written event: %v", err)
+	}
+	if decoded.Event.ID != want {
+		t.Fatalf("event.id = %s, want the call's id %s", decoded.Event.ID, want)
+	}
+	if strings.Contains(line, "abc.def.ghi") {
+		t.Fatalf("the secret reached the log: %s", line)
+	}
+
+	kept := filepath.Join(t.TempDir(), "runtime.jsonl")
+	if _, err := AppendEvent(sync, Options{Path: kept}); err != nil {
+		t.Fatalf("AppendEvent returned error: %v", err)
+	}
+	line, err = LastLine(kept)
+	if err != nil {
+		t.Fatalf("read last line: %v", err)
+	}
+	if err := json.Unmarshal([]byte(line), &decoded); err != nil {
+		t.Fatalf("decode written event: %v", err)
+	}
+	if decoded.Event.ID != sync.Event.ID {
+		t.Fatalf("event.id = %s, want the collector's %s", decoded.Event.ID, sync.Event.ID)
+	}
+}
+
 // RetainedLogPaths must name exactly the files rotation keeps: a reader walking it for history
 // older than the live file (doctor's dsh_hook_capture looks for the last hook event) would
 // otherwise miss an archive, or look for one that can never exist.

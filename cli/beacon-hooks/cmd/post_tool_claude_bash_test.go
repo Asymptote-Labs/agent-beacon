@@ -175,26 +175,6 @@ func TestClaudeBashInterruptedOutputIsMarked(t *testing.T) {
 	})
 }
 
-// Claude Code's OTLP tool_result for the same call carries no output. The collector writes it
-// without a working directory, so its dedupe key differs from the hook's and the hook's output
-// reaches the log even when the collector's report is written first.
-func TestClaudeBashOutputSurvivesAnEarlierCollectorReport(t *testing.T) {
-	payload := postToolPayload("Bash", map[string]interface{}{"command": "npm test"},
-		map[string]interface{}{"stdout": "ok\n", "stderr": "", "interrupted": false})
-	otlp := claudeCommandLine(t, map[string]interface{}{
-		"harness": map[string]interface{}{"name": "claude_code", "collection_method": "otlp"},
-		"session": map[string]interface{}{"id": "s-743"},
-		"command": map[string]interface{}{"command": "npm test", "duration_ms": 24},
-	})
-	_, events := runClaudePostTool(t, payload, otlp)
-	if len(events) != 2 {
-		t.Fatalf("events = %d, want the collector's report and the hook's", len(events))
-	}
-	if got := nested(t, events[1], "command")["output"]; got != "ok\n" {
-		t.Fatalf("hook command.output = %v, want the output kept", got)
-	}
-}
-
 // The transcript copy of a failed command is command.executed with the same call id and output. The
 // hook's copy matches it, so `claude sync` does not store the output a second time.
 func TestClaudeBashFailureMatchesTheTranscriptCopy(t *testing.T) {

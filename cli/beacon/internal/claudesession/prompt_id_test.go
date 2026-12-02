@@ -50,6 +50,20 @@ func TestMappedEventsCarryTheirPromptsID(t *testing.T) {
 	}
 }
 
+// In an IDE session the transcript's user entry carries the IDE's context as text blocks beside the
+// prompt. The hook and the OTLP export record only what the user typed, and a copy whose text
+// differs is not recognized as the same prompt, so the sync records that text too.
+func TestPromptTextLeavesOutIDEContext(t *testing.T) {
+	ref := SessionRef{ID: "sess-1", Path: "/tmp/sess-1.jsonl", ProjectPath: "/tmp/repo"}
+	blocks := `[{"type":"text","text":"<ide_opened_file>The user opened the file /tmp/repo/main.go in the IDE.</ide_opened_file>"},{"type":"text","text":"<system-reminder>\nThe file is open.\n</system-reminder>"},{"type":"text","text":"add a health endpoint"}]`
+	line := strings.Replace(userLine("sess-1", "u1", "placeholder"), `"content":"placeholder"`, `"content":`+blocks, 1)
+	mapped := MapSession(ref, decodeFixture(t, []string{withPromptID(line, "p-1")}), MapOptions{})
+
+	if prompt := findAction(t, mapped, "prompt.submitted"); prompt.Prompt.Text != "add a health endpoint" {
+		t.Fatalf("prompt text = %q, want only what the user typed", prompt.Prompt.Text)
+	}
+}
+
 // A sync reads the whole file and emits only past its cursor, so the first records past the cursor
 // still learn which prompt they belong to from the records before it.
 func TestIncrementalMapKeepsThePromptFromBeforeTheCursor(t *testing.T) {

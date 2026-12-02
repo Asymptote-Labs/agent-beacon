@@ -13,6 +13,8 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/state"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 var stopCmd = &cobra.Command{
@@ -404,25 +406,12 @@ func extractTextFromBlocks(blocks []interface{}, filterIDEContext bool) string {
 		if !ok || text == "" {
 			continue
 		}
-		if filterIDEContext && isIDEContextBlock(text) {
+		if filterIDEContext && asymptoteobserve.InjectedPromptBlock(text) {
 			continue
 		}
 		parts = append(parts, text)
 	}
 	return strings.Join(parts, " ")
-}
-
-// isIDEContextBlock checks if a text block is IDE-injected context
-// (e.g. <ide_opened_file>...</ide_opened_file> or <system-reminder>...</system-reminder>)
-func isIDEContextBlock(text string) bool {
-	trimmed := strings.TrimSpace(text)
-	return strings.HasPrefix(trimmed, "<ide_") ||
-		strings.HasPrefix(trimmed, "<system-reminder>") ||
-		strings.HasPrefix(trimmed, "<system_instruction>") ||
-		strings.HasPrefix(trimmed, "<system-instruction>") ||
-		strings.HasPrefix(trimmed, "<local-command-caveat>") ||
-		strings.HasPrefix(trimmed, "<command-name>") ||
-		strings.HasPrefix(trimmed, "<local-command-stdout>")
 }
 
 // isStopHookFeedback checks if a transcript entry is stop hook feedback from Beacon.

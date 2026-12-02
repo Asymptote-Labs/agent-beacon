@@ -37,13 +37,14 @@ func TestDedupeShortcutsNeverChangeTheAnswer(t *testing.T) {
 	r := rand.New(rand.NewSource(4))
 	base := time.Date(2026, 10, 12, 3, 47, 36, 0, time.UTC)
 	sessions := []interface{}{"abc-123", "other", "ABC-123", "abc-123 ", 42.0, "a\"b", "séance", "<x>"}
-	actions := []string{"tool.invoked", "TOOL.INVOKED", "command.executed", "tool.completed", "file.read", "tool.İnvoked", "tool.invoKed"}
+	actions := []string{"tool.invoked", "TOOL.INVOKED", "command.executed", "tool.completed", "file.read", "tool.İnvoked", "tool.invoKed", "prompt.submitted"}
 	harnesses := []string{"claude_code", "codex", "Claude_Code"}
+	methods := []string{"hook", "otlp", ""}
 	line := func() []byte {
 		event := map[string]interface{}{
 			"event":     map[string]interface{}{"action": actions[r.Intn(len(actions))]},
 			"session":   map[string]interface{}{"id": sessions[r.Intn(len(sessions))], "working_directory": "/repo"},
-			"harness":   map[string]interface{}{"name": harnesses[r.Intn(len(harnesses))]},
+			"harness":   map[string]interface{}{"name": harnesses[r.Intn(len(harnesses))], "collection_method": methods[r.Intn(len(methods))]},
 			"timestamp": base.Add(time.Duration(r.Intn(20)) * time.Second).Format(time.RFC3339Nano),
 			"tool":      map[string]interface{}{"name": []string{"Bash", "Read"}[r.Intn(2)]},
 			"command":   map[string]interface{}{"command": "ls"},
@@ -52,6 +53,9 @@ func TestDedupeShortcutsNeverChangeTheAnswer(t *testing.T) {
 		}
 		if r.Intn(2) == 0 {
 			event["gen_ai"] = map[string]interface{}{"tool": map[string]interface{}{"call": map[string]interface{}{"id": fmt.Sprintf("toolu_%d", r.Intn(3))}}}
+		}
+		if r.Intn(2) == 0 {
+			event["prompt"] = map[string]interface{}{"id": fmt.Sprintf("p-%d", r.Intn(2))}
 		}
 		data, _ := json.Marshal(event)
 		return data

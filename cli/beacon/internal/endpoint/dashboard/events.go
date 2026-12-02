@@ -129,10 +129,10 @@ func ReadEventsAppendOrder(path string, query EventQuery) ([]schema.Event, error
 // time/model/session slice while session-level facts can reach back past it:
 //
 //   - every session.context event, so user attribution reaches back to SessionStart;
-//   - for each session and live collection method, the earliest event that arrived
-//     over that method (tokens.LiveCaptureKey), so the live/poll cutover is where the
-//     live channel started capturing the session rather than where the window starts
-//     or where its first usage record landed.
+//   - for each session, the earliest event that arrived over a live collection method
+//     (tokens.LiveCaptureKey), so the live/poll cutover is where live capture of the
+//     session started rather than where the window starts or where its first usage
+//     record landed.
 func ReadTokenEventsAppendOrder(path string, query EventQuery) ([]schema.Event, []schema.Event, error) {
 	query, err := resolveSessionState(path, query)
 	if err != nil {

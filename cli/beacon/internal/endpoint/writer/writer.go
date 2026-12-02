@@ -52,6 +52,12 @@ type Options struct {
 	// validation, sets it; telemetry writers leave it unset, because a spooled line is late, not
 	// lost.
 	RequireWritten bool
+	// CallEventIDs names each tool call by its call identity (asymptoteobserve.CallEventID), the
+	// id the hook and the OTLP export derive for the same call, rather than the id it carries. A
+	// session sync whose runtime names every call uniquely within a session sets it, so its copy
+	// of a call the live paths recorded is the same event. A runtime that reuses call ids for
+	// different calls (Devin) must not: its calls would share one id.
+	CallEventIDs bool
 }
 
 // ErrSpooled reports that a restricted log refused a line while its collector was unreachable, so
@@ -93,6 +99,14 @@ func AppendEvent(event schema.Event, opts Options) (string, error) {
 		RedactSecrets: true,
 		Excerpts:      Excerpts(opts.UserMode),
 	})
+	// A session sync names its events by their place in the runtime's store, and its copy of a
+	// call is otherwise an event.id the hook and the OTLP export never derive. Read after
+	// sanitizing, as the live writers read it.
+	if opts.CallEventIDs {
+		if id := asymptoteobserve.CallEventID(event); id != "" {
+			event.Event.ID = id
+		}
+	}
 	if err := event.Validate(); err != nil {
 		return "", err
 	}

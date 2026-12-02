@@ -125,9 +125,9 @@ Managed-ingest privacy is a separate forwarding policy and does not switch off l
 
 | Area | Support |
 |------|---------|
-| Prompt telemetry | Supported when emitted through Claude Code OTLP or hooks |
+| Prompt telemetry | Supported when emitted through Claude Code OTLP or hooks. With both enabled, a prompt is recorded once when the hook's copy carries the prompt's id; releases that send no `prompt_id` in the hook payload record it twice |
 | Agent responses | Supported live. The `Stop` hook records the turn's final reply from the payload's `last_assistant_message` as `agent.message`, with the text in `gen_ai.output.messages`; nothing is written for a turn that ended without one. `beacon endpoint claude sync` also recovers every committed assistant message from transcripts |
-| Turn identity | Supported. Claude Code's `prompt.id` is kept as `prompt.id` on OTLP events; hook events after the prompt read the same id from the session transcript, and `beacon endpoint claude sync` reads it from `promptId`. The hook-recorded prompt itself takes its id from the OTLP `user_prompt` event, because the hook runs before Claude Code records the prompt |
+| Turn identity | Supported. Claude Code's `prompt.id` is kept as `prompt.id` on OTLP events, and hook events take it from the payload's `prompt_id`, which Claude Code sends in every hook payload (2.1.302 does). On a release that does not send it, hook events after the prompt read the same id from the session transcript, and the hook-recorded prompt has none, because the hook runs before Claude Code records the prompt. `beacon endpoint claude sync` reads it from `promptId` |
 | Command, tool, and file telemetry | Supported through Claude Code OTLP with detailed tool inputs enabled. Command output requires hooks |
 | Token usage and cost | Supported through OTLP token and cost metrics, with per-model and per-session attribution |
 | Hook lifecycle and tool telemetry | Supported. `beacon endpoint install` writes the hooks whenever the `claude` harness is selected; `beacon endpoint hooks install --harness claude` and `beacon endpoint hooks uninstall --harness claude` manage them separately |
@@ -178,6 +178,18 @@ separately, so Beacon stores stdout first and stderr after it. When a command
 exits with a non-zero status, Beacon also records the exit code in
 `command.exit_code` and sets the event's severity to `high`. Output is redacted
 and size-limited like other retained content.
+
+With both hooks and OTLP enabled, Claude Code reports each prompt and each tool
+call twice. Each is recorded once, by the copy written first: a tool call's
+copies carry Claude's tool call ID and get the same `event.id`, and a prompt's
+copies carry its `prompt.id` and the same text. The hook usually writes first,
+so its copy, with the command output or diff, is the one kept. `beacon endpoint
+claude sync` writes its copy of a tool call under the same `event.id` as the
+live copies, so a call already recorded live is not recorded again; on an
+install with OTLP and no hooks, that means the transcript's command output is
+not added to a call the export already recorded. A prompt from a Claude Code
+release whose hook payload has no `prompt_id` is still written twice; the
+dashboard's session counts and shared traces count it once.
 
 Detailed tool inputs can contain sensitive command arguments, paths, URLs, search terms, and MCP request data. Beacon sends this telemetry only to the configured local collector during normal endpoint execution; apply the same access, retention, and redaction controls used for other retained prompt and tool data.
 

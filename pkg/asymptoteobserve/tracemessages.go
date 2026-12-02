@@ -196,7 +196,7 @@ func TraceMessages(bundle TraceBundleV1) []TraceMessageV1 {
 		callMessage: map[string]*TraceMessageV1{},
 		targets:     map[string]traceToolTarget{},
 		targetCalls: map[string]string{},
-		prompts:     map[string]*TraceMessageV1{},
+		promptFold:  NewPromptFold(),
 	}
 	for _, event := range events {
 		b.add(event)
@@ -224,24 +224,11 @@ type traceMessageBuilder struct {
 	// pending holds call ids of invocations that named no runtime call id, newest last, waiting for
 	// a completion to pair with by tool name.
 	pending []string
-	// prompts holds user messages by prompt id, so one prompt captured by two paths (a hook and the
-	// OTLP export) is written once. lastPrompt is the newest user message, for the copy that carries
-	// no prompt id (Claude Code's UserPromptSubmit hook runs before the prompt is recorded, so it
-	// has none).
-	prompts    map[string]*TraceMessageV1
-	lastPrompt *tracePromptRef
+	// promptFold recognizes the copies of one prompt that several capture paths reported, and
+	// promptMessages holds the user message written for each prompt it counted, by its index.
+	promptFold     *PromptFold
+	promptMessages []*TraceMessageV1
 }
-
-type tracePromptRef struct {
-	message *TraceMessageV1
-	keyed   bool
-	ts      time.Time
-	hasTS   bool
-}
-
-// tracePromptPairWindow is how far apart two captures of one prompt may be. The hook and the
-// export record the same submission within moments of each other.
-const tracePromptPairWindow = 10 * time.Second
 
 const tracePromptNotRetained = "(prompt text not retained)"
 
@@ -402,11 +389,18 @@ func (b *traceMessageBuilder) add(event TraceEventV1) {
 	switch class {
 	case traceMessagePrompt:
 		text := tracePromptText(event)
-		key := strings.TrimSpace(event.PromptID)
-		if existing := b.samePrompt(event, key, text); existing != nil {
+		report := PromptReport{ID: event.PromptID, Text: text}
+		if event.Content != nil {
+			report.TextHash = event.Content.Hash
+		}
+		if ts, ok := traceEventTime(event); ok {
+			report.Time = ts
+		}
+		index, first := b.promptFold.Add(report)
+		if !first {
 			// The same prompt from a second capture path: fill in the text if the first copy had
 			// none, and write nothing new.
-			if existing.Text == tracePromptNotRetained && text != "" {
+			if existing := b.promptMessages[index]; existing.Text == tracePromptNotRetained && text != "" {
 				existing.Text = text
 				existing.Parts = []TraceMessagePartV1{{Type: TracePartText, Order: 1, Content: TraceTextContentV1{Text: text}}}
 			}
@@ -415,12 +409,7 @@ func (b *traceMessageBuilder) add(event TraceEventV1) {
 		if text == "" {
 			text = tracePromptNotRetained
 		}
-		message := b.appendText(event, TraceRoleUser, TraceMessageKindPrompt, TracePartText, text)
-		if key != "" {
-			b.prompts[key] = message
-		}
-		ts, hasTS := traceEventTime(event)
-		b.lastPrompt = &tracePromptRef{message: message, keyed: key != "", ts: ts, hasTS: hasTS}
+		b.promptMessages = append(b.promptMessages, b.appendText(event, TraceRoleUser, TraceMessageKindPrompt, TracePartText, text))
 	case traceMessageAgentText:
 		if text := traceAssistantText(event, "agent_message"); text != "" {
 			b.appendText(event, TraceRoleAssistant, TraceMessageKindAssistant, TracePartText, text)
@@ -439,38 +428,6 @@ func (b *traceMessageBuilder) add(event TraceEventV1) {
 	default:
 		b.addSystem(event)
 	}
-}
-
-// samePrompt finds the user message an earlier capture of this prompt wrote. A prompt id match is
-// exact. Without one, the newest prompt counts as the same submission only when exactly one of the
-// two copies carries a prompt id (they came from different capture paths), they are within
-// tracePromptPairWindow, and their texts agree or one of them retained none.
-func (b *traceMessageBuilder) samePrompt(event TraceEventV1, key, text string) *TraceMessageV1 {
-	if key != "" {
-		if existing := b.prompts[key]; existing != nil {
-			return existing
-		}
-	}
-	last := b.lastPrompt
-	ts, hasTS := traceEventTime(event)
-	if last == nil || last.keyed == (key != "") || !last.hasTS || !hasTS {
-		return nil
-	}
-	gap := ts.Sub(last.ts)
-	if gap < 0 {
-		gap = -gap
-	}
-	if gap > tracePromptPairWindow {
-		return nil
-	}
-	if text != "" && last.message.Text != tracePromptNotRetained && text != last.message.Text {
-		return nil
-	}
-	if key != "" {
-		b.prompts[key] = last.message
-	}
-	last.keyed = true
-	return last.message
 }
 
 func (b *traceMessageBuilder) newMessage(event TraceEventV1, id, role, kind, text string, parts ...TraceMessagePartV1) *TraceMessageV1 {

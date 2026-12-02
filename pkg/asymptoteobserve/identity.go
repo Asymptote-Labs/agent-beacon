@@ -156,68 +156,49 @@ var eventIDNamespace = [16]byte{
 // Two identities are possible and the event decides which it gets:
 //
 //   - When the runtime named the action itself -- a tool call ID plus a
-//     resolvable target -- the ID is derived from session, action, target and
-//     call ID alone. Timestamps and content are deliberately excluded, so the
-//     hook report and the OTLP report of one real action derive one ID even
-//     though they are written seconds apart with different fields.
+//     resolvable target -- the ID is derived from its call identity (session,
+//     action, target and call ID; see eventFacts.callIdentity). Timestamps,
+//     content and the working directory are deliberately excluded, so the hook
+//     report and the OTLP report of one real action derive one ID even though
+//     they are written seconds apart with different fields.
 //   - Otherwise the ID is a digest of the event itself, which is unique to the
 //     extent the event is. Two events that agree on every recorded byte,
 //     including the timestamp, are indistinguishable in the log and get one ID;
 //     a per-session sequence number would separate them, and when events carry
 //     one this derivation picks it up for free.
 //
-// The writer does not suppress duplicates on this field. Equality under the
-// content digest means "nothing recorded tells these apart", which is a weaker
-// claim than "this is the same action" and not one to drop an event over. The
-// call ID carries that claim, and duplicate suppression keys on it directly.
+// The writer does not suppress duplicates on a content digest. Equality there
+// means "nothing recorded tells these apart", which is a weaker claim than
+// "this is the same action" and not one to drop an event over. The runtime's
+// own ids carry that claim, and duplicate suppression keys on the same call
+// identity this ID is derived from (and on a prompt's prompt.id): the first
+// report of a call is written, and every later one is dropped.
 //
 // line must be the event's JSON with event.id absent; passing a line that
 // already carries one derives an ID for a different event than the caller
 // meant, so callers marshal with the field empty and fill it afterwards.
 func EventIDForLine(line []byte) string {
-	var event map[string]interface{}
-	if err := json.Unmarshal(line, &event); err != nil {
+	facts, ok := decodeEventFacts(line)
+	if !ok {
 		// An event Beacon cannot parse is still an event Beacon is about to
 		// write, so it gets a content identity rather than no identity.
 		return eventUUID("content", string(line))
 	}
-	action := nestedString(event, "event", "action")
-	callID := nestedString(event, "gen_ai", "tool", "call", "id")
-	target := dedupeTarget(action, event)
-	if callID != "" && target != "" {
-		return eventUUID("call", strings.Join([]string{
-			nestedString(event, "session", "id"),
-			strings.ToLower(strings.TrimSpace(action)),
-			target,
-			callID,
-		}, "\x00"))
+	if call := facts.callIdentity(); call != "" {
+		return eventUUID("call", call)
 	}
 	return eventUUID("content", string(line))
 }
 
 // EventID is EventIDForLine over event serialized with event.id absent, without the round trip
-// where it can be avoided. EventIDForLine parses the line back into a map to find the action, call
-// id and target, which costs more than writing the line did; most events a call-keyed identity
-// names (tool calls and results) are named by session, action, target and call id alone, and those
-// fields are read from the struct here, as the serialized form would present them: invalid UTF-8
-// replaced by U+FFFD byte by byte, and surrounding space trimmed. Any other event is marshaled
-// and digested as EventIDForLine digests it.
+// where it can be avoided: a call identity is read from the struct (CallEventID), and only any
+// other event is marshaled and digested as EventIDForLine digests it.
 //
 // An event that does not serialize has no line to name; it gets a call identity when it has one
 // and the empty string otherwise.
 func EventID(event Event) string {
-	action := jsonFieldString(event.Event.Action)
-	var callID, session string
-	if g := event.GenAI; g != nil && g.Tool != nil && g.Tool.Call != nil {
-		callID = jsonFieldString(g.Tool.Call.ID)
-	}
-	if callID != "" {
-		if target := eventDedupeTarget(action, &event); target != "" {
-			if event.Session != nil {
-				session = jsonFieldString(event.Session.ID)
-			}
-			return eventUUID("call", session+"\x00"+strings.ToLower(action)+"\x00"+target+"\x00"+callID)
-		}
+	if id := CallEventID(event); id != "" {
+		return id
 	}
 	event.Event.ID = ""
 	line, err := json.Marshal(event)
@@ -227,8 +208,23 @@ func EventID(event Event) string {
 	return eventUUID("content", string(line))
 }
 
+// CallEventID is the event.id of an event that names a runtime tool call, derived from its call
+// identity, or "" for any other event. Every report of one call has this id, whichever path wrote
+// it: the live writers derive it when they stamp a line, and a writer that receives an event
+// already named some other way -- a session sync names events by their place in the runtime's
+// store -- names a call by this instead, so its copy of a call is the same event as the live ones.
+func CallEventID(event Event) string {
+	if g := event.GenAI; g == nil || g.Tool == nil || g.Tool.Call == nil || g.Tool.Call.ID == "" {
+		return ""
+	}
+	if call := factsFromEvent(&event).callIdentity(); call != "" {
+		return eventUUID("call", call)
+	}
+	return ""
+}
+
 // jsonFieldString is a string field as EventIDForLine reads it back from the serialized event.
-// encoding/json writes each byte of invalid UTF-8 as U+FFFD, and nestedString trims.
+// encoding/json writes each byte of invalid UTF-8 as U+FFFD, and looseString trims.
 func jsonFieldString(s string) string {
 	if !utf8.ValidString(s) {
 		var b strings.Builder
@@ -245,54 +241,6 @@ func jsonFieldString(s string) string {
 		s = b.String()
 	}
 	return strings.TrimSpace(s)
-}
-
-// eventDedupeTarget is dedupeTarget over the struct. action is already trimmed.
-func eventDedupeTarget(action string, event *Event) string {
-	var argument string
-	if event.Tool != nil {
-		argument = jsonFieldString(event.Tool.Argument)
-	}
-	return withArgument(eventActionTarget(action, event), argument)
-}
-
-func eventActionTarget(action string, event *Event) string {
-	str := jsonFieldString
-	switch strings.ToLower(action) {
-	case "mcp.tool_invoked":
-		var server, tool, toolName string
-		if event.MCP != nil {
-			server, tool = str(event.MCP.Server), str(event.MCP.Tool)
-		}
-		if event.Tool != nil {
-			toolName = str(event.Tool.Name)
-		}
-		return canonicalTarget("mcp", server, firstNonEmptyString(tool, toolName, str(event.Message)))
-	case "command.executed":
-		var command, toolCommand string
-		if event.Command != nil {
-			command = str(event.Command.Command)
-		}
-		if event.Tool != nil {
-			toolCommand = str(event.Tool.Command)
-		}
-		return canonicalLiteralTarget("command", command, toolCommand)
-	case "file.read", "file.modified":
-		var path string
-		if event.File != nil {
-			path = str(event.File.Path)
-		}
-		return canonicalLiteralTarget("file", path)
-	case "tool.completed":
-		return canonicalTarget("tool.completed", str(event.Model), str(event.Message))
-	case "tool.invoked", "tool.failed":
-		var name, path string
-		if event.Tool != nil {
-			name, path = str(event.Tool.Name), str(event.Tool.Path)
-		}
-		return canonicalTarget("tool", name, path, str(event.Message))
-	}
-	return ""
 }
 
 // eventUUID renders a name under eventIDNamespace as an RFC 4122 version 5

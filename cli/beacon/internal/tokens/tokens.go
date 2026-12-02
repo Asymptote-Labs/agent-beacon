@@ -721,16 +721,15 @@ func isLiveCollectionMethod(method string) bool {
 	return false
 }
 
-// liveCaptureIndex records, per session scope and live collection method, the earliest timestamp
-// any event arrived over that method -- whether or not the event carried usage.
-type liveCaptureIndex map[liveScope]map[string]time.Time
+// liveCaptureIndex records, per session scope, the earliest timestamp any event arrived over a
+// live collection method -- whether or not the event carried usage.
+type liveCaptureIndex map[liveScope]time.Time
 
-// LiveCaptureKey names the (endpoint, harness, session, live collection method) an event marks the
-// start of, and reports false for an event that marks none: one without a session, a parseable
-// timestamp, or a live collection method. The live/poll cutover is the earliest such event per
-// key, so a reader that hands the aggregator a reduced context set (see
-// dashboard.ReadTokenEventsAppendOrder) needs to keep only the earliest event per key, not every
-// live event in the log.
+// LiveCaptureKey names the (endpoint, harness, session) an event marks the live capture start of,
+// and reports false for an event that marks none: one without a session, a parseable timestamp,
+// or a live collection method. The live/poll cutover is the earliest such event per key, so a
+// reader that hands the aggregator a reduced context set (see dashboard.ReadTokenEventsAppendOrder)
+// needs to keep only the earliest event per key, not every live event in the log.
 func LiveCaptureKey(event schema.Event) (string, time.Time, bool) {
 	method := strings.ToLower(strings.TrimSpace(event.Harness.CollectionMethod))
 	if !isLiveCollectionMethod(method) || event.Session == nil {
@@ -744,7 +743,7 @@ func LiveCaptureKey(event schema.Event) (string, time.Time, bool) {
 	if err != nil || ts.IsZero() {
 		return "", time.Time{}, false
 	}
-	return strings.Join([]string{scope.endpoint, scope.harness, scope.session, method}, "\x00"), ts, true
+	return strings.Join([]string{scope.endpoint, scope.harness, scope.session}, "\x00"), ts, true
 }
 
 // liveCaptureStarts reads the cutover inputs from every source it is given. aggregate passes both
@@ -757,12 +756,8 @@ func liveCaptureStarts(sources ...[]schema.Event) liveCaptureIndex {
 		for _, event := range events {
 			if _, ts, ok := LiveCaptureKey(event); ok {
 				scope, _ := liveScopeFor(event.Endpoint.Hostname, event.Harness.Name, event.Session.ID)
-				method := strings.ToLower(strings.TrimSpace(event.Harness.CollectionMethod))
-				if index[scope] == nil {
-					index[scope] = map[string]time.Time{}
-				}
-				if current, seen := index[scope][method]; !seen || ts.Before(current) {
-					index[scope][method] = ts
+				if current, seen := index[scope]; !seen || ts.Before(current) {
+					index[scope] = ts
 				}
 			}
 		}
@@ -780,14 +775,16 @@ func liveCaptureStarts(sources ...[]schema.Event) liveCaptureIndex {
 // write time collapses the two -- a usage event carries no tool-call id, so each path's event.id
 // is a digest of its own line -- so without this step every such session counts double.
 //
-// Per session scope where live events report usage, the cutover is the moment the live channel
-// that reported it started capturing the session: the earliest event of any kind over that
-// collection method (the unfiltered liveStarts), or the earliest live usage event or Codex turn
-// start if that is sooner. It is deliberately not the first live usage timestamp. A live usage
-// record is written when its request completes, while the session store stamps the same request
-// when it began or as it streamed, so a cutover on the live record would leave every session's
-// first request on both sides of it. The earliest same-channel event -- Claude's user_prompt log,
-// a plugin's session start -- precedes the first request instead.
+// Per session scope where live events report usage, the cutover is the moment live capture of the
+// session started: the earliest event of any kind over any live collection method (liveStarts),
+// or the earliest live usage event or Codex turn start if that is sooner. It is deliberately not
+// the first live usage timestamp. A live usage record is written when its request completes,
+// while the session store stamps the same request when it began or as it streamed, so a cutover
+// on the live record would leave every session's first request on both sides of it. The earliest
+// live event -- a prompt, a plugin's session start -- precedes the first request instead. It is
+// read across live methods, not only the one that reported usage, because a channel's first event
+// can be absent from the log: the writer drops Claude Code's OTLP user_prompt when the hook
+// recorded the same prompt first.
 //
 // Poll usage at or after the cutover gives up the fields the live channel reports in that scope
 // and is dropped once nothing is left, the same field-wise rule the log/metric dedupe uses: a
@@ -802,7 +799,6 @@ func liveCaptureStarts(sources ...[]schema.Event) liveCaptureIndex {
 func preferLiveOverPoll(events []*usageEvent, liveStarts liveCaptureIndex) ([]*usageEvent, int) {
 	type liveCoverage struct {
 		fields  usageFieldSet
-		methods map[string]bool
 		cutover time.Time
 	}
 	earlier := func(current, candidate time.Time) time.Time {
@@ -830,11 +826,10 @@ func preferLiveOverPoll(events []*usageEvent, liveStarts liveCaptureIndex) ([]*u
 		}
 		c := coverage[scope]
 		if c == nil {
-			c = &liveCoverage{methods: map[string]bool{}}
+			c = &liveCoverage{}
 			coverage[scope] = c
 		}
 		c.fields.mark(ue.usage)
-		c.methods[ue.collectionMethod] = true
 		c.cutover = earlier(c.cutover, ue.ts)
 		c.cutover = earlier(c.cutover, ue.sourceStart)
 	}
@@ -842,9 +837,7 @@ func preferLiveOverPoll(events []*usageEvent, liveStarts liveCaptureIndex) ([]*u
 		return events, 0
 	}
 	for scope, c := range coverage {
-		for method := range c.methods {
-			c.cutover = earlier(c.cutover, liveStarts[scope][method])
-		}
+		c.cutover = earlier(c.cutover, liveStarts[scope])
 	}
 	suppressed := 0
 	out := events[:0]

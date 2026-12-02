@@ -517,9 +517,12 @@ func fallbackTimestamp(ref SessionRef, records []Record, minLine int) string {
 	return ""
 }
 
+// cleanUserText is a user text block as the prompt the user typed: "" for a block Claude Code
+// injected, such as IDE context or a system reminder, which the hook's and the export's copies of
+// the prompt do not carry.
 func cleanUserText(text string) string {
 	text = strings.TrimSpace(text)
-	if strings.Contains(text, "<local-command-caveat>") || strings.Contains(text, "<command-name>") {
+	if strings.Contains(text, "<local-command-caveat>") || strings.Contains(text, "<command-name>") || asymptoteobserve.InjectedPromptBlock(text) {
 		return ""
 	}
 	return text
