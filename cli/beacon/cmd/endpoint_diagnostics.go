@@ -1242,6 +1242,11 @@ func actionableChecks(checks []diagnostics.Check, runtimeLog lifecycle.RuntimeLo
 }
 
 func actionForCheck(check diagnostics.Check, runtimeLog lifecycle.RuntimeLogSource) string {
+	// This account could not look, so nothing below applies: a chmod or --fix would act on a state
+	// nobody has seen. The one useful step is to ask again with the permission the check lacked.
+	if check.Status == diagnostics.StatusUnknown {
+		return diagnostics.ElevatedCommand("beacon endpoint doctor --system")
+	}
 	switch check.Name {
 	case "config", "collector_config", "launchd_plist", "collector_health":
 		return doctorRepairCommand(runtimeLog.EffectiveUserMode)

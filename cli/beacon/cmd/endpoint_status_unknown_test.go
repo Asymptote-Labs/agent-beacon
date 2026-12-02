@@ -147,3 +147,27 @@ func TestDoctorTreatsUnknownAsAWarningWithoutARepair(t *testing.T) {
 		t.Errorf("a service read as not loaded still warns with a repair: %+v", check)
 	}
 }
+
+// An unreadable log is not a log with the wrong mode: the advice for it must never be a chmod, and
+// --fix plans nothing for it.
+func TestActionForUnknownChecksAsksToRerunElevated(t *testing.T) {
+	want := diagnostics.ElevatedCommand("beacon endpoint doctor --system")
+	for _, name := range []string{"runtime_log", "runtime_log_permissions", "collector_config"} {
+		for _, userMode := range []bool{false, true} {
+			check := diagnostics.Check{Name: name, Target: "/var/log/beacon/runtime.jsonl", Status: diagnostics.StatusUnknown, Evidence: "permission_denied"}
+			got := actionForCheck(check, lifecycle.RuntimeLogSource{EffectiveUserMode: userMode})
+			if got != want || strings.Contains(got, "chmod") || strings.Contains(got, "--fix") {
+				t.Errorf("%s (user mode %t): action = %q, want %q", name, userMode, got, want)
+			}
+		}
+	}
+	// A check that was read keeps its own advice.
+	missing := diagnostics.Check{Name: "runtime_log", Status: diagnostics.StatusWarn, Evidence: "missing_optional_file"}
+	if got := actionForCheck(missing, lifecycle.RuntimeLogSource{}); got != "beacon endpoint doctor --fix" {
+		t.Errorf("missing runtime log action = %q", got)
+	}
+	notWritable := diagnostics.Check{Name: "runtime_log_permissions", Target: "/x", Status: diagnostics.StatusFail, Evidence: "not_writable_by_hooks"}
+	if got := actionForCheck(notWritable, lifecycle.RuntimeLogSource{}); got != "chmod 666 /x" {
+		t.Errorf("not-writable action = %q", got)
+	}
+}
