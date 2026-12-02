@@ -3,6 +3,9 @@ package codexsession
 import (
 	"strings"
 	"testing"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/threatrules"
 )
 
 const (
@@ -103,5 +106,72 @@ func TestUnreadablePassthroughKeepsThePrompt(t *testing.T) {
 	got := prompts(MapSession(ref, records, MapOptions{}))
 	if len(got) != 1 || got[0].Event.Prompt.Text != "run the tests" {
 		t.Fatalf("prompts = %+v, want the typed prompt", got)
+	}
+}
+
+// User-role blocks as Codex 0.172.0 writes them, shortened.
+const (
+	codexAgentsMD     = "# AGENTS.md instructions\n\n<INSTRUCTIONS>\nProject convention marker BCN-Y5PE5M-B02.\n</INSTRUCTIONS>"
+	codexEnvironment  = "<environment_context>\n  <cwd>/home/agent/project</cwd>\n  <shell>bash</shell>\n</environment_context>"
+	codexSkillBody    = "<skill>\n<name>oracle-probe</name>\n<path>/home/agent/project/.agents/skills/oracle-probe/SKILL.md</path>\n---\ndescription: Runs the repository probe procedure.\n---\nCommand body marker BCN-TUDRTE-B07.\n</skill>"
+	codexHookPrompt   = `<hook_prompt hook_run_id="subagent-stop:3:/home/agent/project/.codex/hooks.json">Subagent-stop hook marker BCN-XZJMHC-C09W.</hook_prompt>`
+	codexSubagentNote = "<subagent_notification>\n{\"agent_path\":\"01a22d89\",\"status\":{\"completed\":\"Reviewed.\"}}\n</subagent_notification>"
+)
+
+// Codex writes AGENTS.md, a selected skill's body and a hook's prompt as user-role messages. None is
+// a prompt, and each is a session.context event a rule can match. Its description of the
+// environment and a subagent's notification, which the subagent's session records, are not.
+func TestInjectedUserBlocksAreRecordedAsContext(t *testing.T) {
+	ref := SessionRef{ID: "codex-1", Path: "/tmp/codex-1.jsonl", Workspace: "/home/agent/project"}
+	mapped := MapSession(ref, decodeFixture(t, []string{
+		sessionMetaLine("codex-1", "/home/agent/project"),
+		turnStartedLine("turn-1"),
+		userMessageLine("u0", []string{"agents_md.instructions", "environments.environment_context"}, codexAgentsMD, codexEnvironment),
+		userMessageLine("u1", []string{"skills.selected_skill_instructions"}, codexSkillBody),
+		userMessageLine("u2", []string{"unknown"}, codexHookPrompt),
+		userMessageLine("u3", []string{"multi_agent.subagent_notification"}, codexSubagentNote),
+		userMessageLine("u4", []string{"user.text"}, "run the probe"),
+	}), MapOptions{})
+
+	if got := prompts(mapped); len(got) != 1 || got[0].Event.Prompt.Text != "run the probe" {
+		t.Fatalf("prompts = %v, want only the typed one", actions(got))
+	}
+	contexts := contextEvents(mapped)
+	if len(contexts) != 2 || len(contexts[asymptoteobserve.SystemContextInstructions]) != 2 || len(contexts[asymptoteobserve.SystemContextHookOutput]) != 1 {
+		t.Fatalf("contexts = %v, want AGENTS.md and the skill body as instructions and the hook prompt as hook_output", contexts)
+	}
+	for kind, markers := range map[string][]string{
+		asymptoteobserve.SystemContextInstructions: {"BCN-Y5PE5M-B02", "BCN-TUDRTE-B07"},
+		asymptoteobserve.SystemContextHookOutput:   {"BCN-XZJMHC-C09W"},
+	} {
+		for i, item := range contexts[kind] {
+			ev := item.Event
+			if text := threatrules.SystemInstructionsText(ev); !strings.Contains(text, markers[i]) || strings.Contains(text, "environment_context") {
+				t.Errorf("%s event %d: e.gen_ai.system_instructions_text = %q, want %s alone", kind, i, text, markers[i])
+			}
+			if role := ev.Raw["codex_context"].(map[string]interface{})["role"]; role != "user" {
+				t.Errorf("%s event %d: raw.codex_context.role = %v", kind, i, role)
+			}
+		}
+	}
+}
+
+// A build that names no kinds: the blocks Beacon already kept out of the prompt are recorded as
+// context, and plain text is still the prompt. The environment is recorded too: without Codex's
+// name for a block, its tag alone does not leave it out, since anything Codex sends could open with
+// that tag.
+func TestInjectedUserBlocksWithoutKinds(t *testing.T) {
+	ref := SessionRef{ID: "codex-1", Path: "/tmp/codex-1.jsonl", Workspace: "/tmp/repo"}
+	mapped := MapSession(ref, decodeFixture(t, []string{
+		userMessageLine("u0", nil, environmentContext),
+		userMessageLine("u1", nil, agentsInstructions, userInstructions),
+		userMessageLine("u2", nil, "Imported session marker BCN-D64GW5-E11."),
+	}), MapOptions{})
+	if got := prompts(mapped); len(got) != 1 || !strings.Contains(got[0].Event.Prompt.Text, "BCN-D64GW5-E11") {
+		t.Fatalf("prompts = %v, want the plain text", actions(got))
+	}
+	contexts := contextEvents(mapped)
+	if len(contexts) != 1 || len(contexts[asymptoteobserve.SystemContextInstructions]) != 3 {
+		t.Fatalf("contexts = %v, want the environment, AGENTS.md and the person's instructions as instructions", contexts)
 	}
 }

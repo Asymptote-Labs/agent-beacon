@@ -1,0 +1,156 @@
+package codexsession
+
+import (
+	"strings"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+)
+
+// contextBlockKinds maps the kind Codex names a content block it wrote itself with (content_item_kinds
+// in the message's passthrough metadata) to the system_context kind Beacon records it as. "" means
+// the block is not recorded. A kind not listed here is read by the tag its text opens with
+// (contextBlockPrefixes), and failing that recorded as instructions, so text Codex starts sending is
+// not lost.
+var contextBlockKinds = map[string]string{
+	// Developer-role blocks. developer_instructions come from config or -c, or are a custom agent's
+	// instructions.
+	"generic.developer_instructions": asymptoteobserve.SystemContextInstructions,
+	"host_skills.instructions":       asymptoteobserve.SystemContextSkillListing,
+	"hooks.additional_context":       asymptoteobserve.SystemContextHookOutput,
+	// The deferred tool namespaces, each MCP server with the instructions it sent.
+	"tools.deferred_namespaces": asymptoteobserve.SystemContextMCPInstructions,
+	// Codex's own text describing the sandbox and approval policy.
+	"permissions.instructions": "",
+
+	// User-role blocks Codex writes itself.
+	"agents_md.instructions": asymptoteobserve.SystemContextInstructions,
+	// The body of a skill the person selected, which Codex sends whole.
+	"skills.selected_skill_instructions": asymptoteobserve.SystemContextInstructions,
+	// The working directory, shell, date and sandbox Codex describes on its own.
+	"environments.environment_context": "",
+	// A subagent's final reply, already recorded as the subagent session's agent.message.
+	"multi_agent.subagent_notification": "",
+}
+
+// contextBlockPrefixes name a block by the tag it opens with, for a build that writes no kinds and
+// for a kind Codex reports as "unknown", such as a hook's <hook_prompt>. None leaves a block out:
+// only Codex's own name for a block does that (contextBlockKinds), since developer instructions or
+// hook context can open with any tag, and would then reach no rule.
+var contextBlockPrefixes = []struct{ prefix, kind string }{
+	{"<skills_instructions>", asymptoteobserve.SystemContextSkillListing},
+	{"<tools>", asymptoteobserve.SystemContextMCPInstructions},
+	{"<hook_prompt", asymptoteobserve.SystemContextHookOutput},
+}
+
+// contextKind is the system_context kind a block Codex wrote itself is recorded as, and false for a
+// block that is not recorded.
+func contextKind(codexKind, text string) (string, bool) {
+	if kind, ok := contextBlockKinds[codexKind]; ok {
+		return kind, kind != ""
+	}
+	text = strings.TrimSpace(text)
+	for _, block := range contextBlockPrefixes {
+		if strings.HasPrefix(text, block.prefix) {
+			return block.kind, true
+		}
+	}
+	return asymptoteobserve.SystemContextInstructions, true
+}
+
+// contextBlock is one content block of a message, with the kind Codex named it with, if any.
+type contextBlock struct {
+	index     int
+	codexKind string
+	text      string
+}
+
+func messageBlocks(item *ResponseItem) []contextBlock {
+	raw, ok := item.Content.([]interface{})
+	if !ok {
+		return []contextBlock{{text: textFromContent(item.Content)}}
+	}
+	kinds := item.contentItemKinds()
+	blocks := make([]contextBlock, len(raw))
+	for i, value := range raw {
+		block, _ := value.(map[string]interface{})
+		blocks[i] = contextBlock{index: i, text: firstString(block, "text", "content")}
+		if len(kinds) == len(raw) {
+			blocks[i].codexKind = kinds[i]
+		}
+	}
+	return blocks
+}
+
+// injectedUserBlocks are the blocks of a user-role message that userPromptText leaves out of the
+// prompt: the whole message when its kinds hold no "user.text", otherwise the blocks opening with
+// one of the injectedContextPrefixes.
+func injectedUserBlocks(item *ResponseItem) []contextBlock {
+	blocks := messageBlocks(item)
+	if kinds := item.contentItemKinds(); len(kinds) > 0 && !containsString(kinds, "user.text") {
+		return blocks
+	}
+	injected := blocks[:0]
+	for _, block := range blocks {
+		if injectedContext(block.text) {
+			injected = append(injected, block)
+		}
+	}
+	return injected
+}
+
+// emitContextBlocks records the blocks Codex wrote itself into a message, never anything the person
+// typed: developer instructions, the skill index and a selected skill's body, the MCP server list,
+// AGENTS.md, and what hooks returned. Each becomes a session.context event, which rules read as
+// e.gen_ai.system_instructions_text, with the message's role and Codex's name for the block in
+// raw.codex_context.
+func (m *mapper) emitContextBlocks(record Record, role string, blocks []contextBlock) {
+	for _, block := range blocks {
+		kind, recorded := contextKind(block.codexKind, block.text)
+		if !recorded {
+			continue
+		}
+		ev := m.base(record, "session.context", "session", schema.SeverityInfo, schema.FidelityObserved, "Codex context exposed to the model")
+		if kind == asymptoteobserve.SystemContextSkillListing {
+			listing := codexSkillListing(block.text)
+			if len(listing.Entries) == 0 {
+				continue
+			}
+			listing.Apply(&ev, asymptoteobserve.DefaultRawStringLimit)
+		} else if !asymptoteobserve.ApplyContext(&ev, kind, asymptoteobserve.SystemContextSourceTranscript, []string{block.text}) {
+			continue
+		}
+		provenance := map[string]interface{}{"role": role}
+		if block.codexKind != "" {
+			provenance["content_item_kind"] = block.codexKind
+		}
+		ev.Raw = map[string]interface{}{"codex_session": m.raw(record), "codex_context": provenance}
+		m.append(record, "session.context."+itoa(block.index), ev)
+	}
+}
+
+// codexSkillListing reads Codex's <skills_instructions> block. The skills are the
+// "- <name>: <description>" lines under "### Available skills", and naming them keeps a bullet in
+// the surrounding text from reading as a skill. What follows the next heading is Codex's own guide
+// to using skills and is not recorded. A block without that heading is parsed whole.
+func codexSkillListing(text string) asymptoteobserve.SkillListing {
+	lines := strings.Split(text, "\n")
+	var names []string
+	listing, end := false, len(lines)
+	for i, line := range lines {
+		if strings.HasPrefix(line, "### ") {
+			if listing {
+				end = i
+				break
+			}
+			listing = strings.TrimSpace(line) == "### Available skills"
+			continue
+		}
+		if entry, ok := strings.CutPrefix(line, "- "); listing && ok {
+			if name, _, ok := strings.Cut(entry, ": "); ok && name != "" {
+				names = append(names, name)
+			}
+		}
+	}
+	return asymptoteobserve.ParseSkillListing(asymptoteobserve.SystemContextSourceTranscript, strings.Join(lines[:end], "\n"), names)
+}

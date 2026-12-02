@@ -164,6 +164,7 @@ func (m *mapper) consumeMessage(record Record, item *ResponseItem, emit bool) {
 	}
 	switch strings.ToLower(item.Role) {
 	case "user":
+		m.emitContextBlocks(record, "user", injectedUserBlocks(item))
 		if text := userPromptText(item); text != "" {
 			m.emitPrompt(record, text)
 		}
@@ -172,7 +173,7 @@ func (m *mapper) consumeMessage(record Record, item *ResponseItem, emit bool) {
 			m.emitAgentMessage(record, text, item.ID)
 		}
 	case "developer":
-		m.consumeDeveloperMessage(record, item)
+		m.emitContextBlocks(record, "developer", messageBlocks(item))
 	}
 }
 
