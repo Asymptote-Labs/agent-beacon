@@ -62,15 +62,19 @@ Each step has a time limit: 10 minutes for the install, 5 for configuring the si
 
 ## Running `beacon` without the full path
 
-The MSI does not add Beacon to `PATH`, so `beacon` on its own is not recognized in a new terminal. `%ProgramFiles%\Beacon\bin` also holds `vector.exe` and `beacon-otelcol.exe`, and a machine `PATH` entry would put them ahead of any `vector` or `beacon` you installed yourself. Call `C:\Program Files\Beacon\bin\beacon.exe` by its full path, or opt in for your own account. Commands later on this page, and in the rest of these docs, write `beacon` for short.
+The MSI does not change `PATH`, so `beacon` on its own is not recognized in a new terminal. `%ProgramFiles%\Beacon\bin` also holds `vector.exe` and `beacon-otelcol.exe`, and a `PATH` entry for that folder could put them ahead of a `vector` or `beacon` you installed yourself. Run Beacon by its full path, `C:\Program Files\Beacon\bin\beacon.exe`:
 
-In PowerShell, a function gives you the short name. Put the same line in your `$PROFILE` (create it with `New-Item -Force $PROFILE` if it does not exist) to keep it:
-
-```powershell title="A function for this session"
-function beacon { & "$env:ProgramFiles\Beacon\bin\beacon.exe" @args }
+```powershell title="Run Beacon by its full path"
+& "$env:ProgramFiles\Beacon\bin\beacon.exe" version
 ```
 
-To put the folder on your `PATH` for every shell instead, search Windows for "Edit environment variables for your account", add `C:\Program Files\Beacon\bin` to your user `Path`, and put it after the existing entries. It applies to new terminals only. Windows searches the machine `PATH` before the user one, so a `vector` or `beacon` you already have keeps priority; otherwise `vector` resolves to the packaged Vector.
+For the current PowerShell window only, this alias lets you type `beacon` instead. It is gone when you close the window:
+
+```powershell title="Session-only alias"
+Set-Alias beacon "$env:ProgramFiles\Beacon\bin\beacon.exe"
+```
+
+The commands later on this page write `beacon` for short; run them through the full path or the alias. To keep Beacon's folder on your `PATH` permanently, add `C:\Program Files\Beacon\bin` to your user `Path` in **Settings → System → About → Advanced system settings → Environment Variables**. Add it after the existing entries, so a `vector` you already have keeps priority. The folder also contains `vector.exe`, so with no other `vector` on `PATH` that one is the packaged Vector.
 
 ## Confirm it worked
 
