@@ -154,8 +154,8 @@ func TestAggregateAttributesAuxiliaryCodexSessionToUniqueEndpointUser(t *testing
 }
 
 // Codex sync writes session.context for the context in a rollout, as the sync process: same user
-// name, no UID. Written after the hook's, it must neither take the session from the hook's user nor
-// make the endpoint's user ambiguous for the sessions that fall back to it.
+// name, no UID. It must neither take a session from the hook's user, nor claim a session no hook
+// named, nor make the endpoint's user ambiguous for the sessions that fall back to it.
 func TestAggregateKeepsTheHookUserWhenSyncAddsSessionContext(t *testing.T) {
 	hookContext := schema.Event{
 		Timestamp: "2026-06-11T09:59:00Z",
@@ -177,9 +177,12 @@ func TestAggregateKeepsTheHookUserWhenSyncAddsSessionContext(t *testing.T) {
 			e.GenAI.Usage.InputTokens = int64Ptr(input)
 		})
 	}
-	report := Aggregate([]schema.Event{hookContext, syncedContext, usage("main-session", 10), usage("title-session", 20)}, Options{})
-	if len(report.ByUser) != 1 || report.ByUser[0].Key != "shukan [501]" || report.ByUser[0].Usage.InputTokens != 30 {
-		t.Fatalf("by_user = %#v, want all Codex usage on the hook's user", report.ByUser)
+	for name, synced := range map[string]string{"the hook's session": "main-session", "a session no hook named": "title-session"} {
+		syncedContext.Session = &schema.SessionInfo{ID: synced}
+		report := Aggregate([]schema.Event{hookContext, syncedContext, usage("main-session", 10), usage("title-session", 20)}, Options{})
+		if len(report.ByUser) != 1 || report.ByUser[0].Key != "shukan [501]" || report.ByUser[0].Usage.InputTokens != 30 {
+			t.Errorf("synced context for %s: by_user = %#v, want all Codex usage on the hook's user", name, report.ByUser)
+		}
 	}
 }
 
