@@ -24,8 +24,9 @@ var endpointAntigravityCmd = &cobra.Command{
 
 The live Antigravity hook integration remains available through
 'beacon endpoint hooks install --harness antigravity'. This command reads the
-transcripts Antigravity commits under ~/.gemini/antigravity-cli/brain, with each
-conversation's working directory from conversation_summaries.db beside it, and
+transcripts Antigravity commits under ~/.gemini/antigravity-cli/brain and
+~/.gemini/antigravity/brain, with each conversation's working directory from
+conversation_summaries.db beside its brain directory, and
 converts them into endpoint events marked harness.collection_method=poll, so it
 can backfill historical conversations and the agent messages, reasoning and
 token usage the hook payloads do not carry, but cannot hold, allow, or deny
@@ -65,7 +66,7 @@ func init() {
 
 	for _, c := range []*cobra.Command{endpointAntigravitySyncCmd, endpointAntigravityStatusCmd} {
 		f := c.Flags()
-		f.StringVar(&endpointAntigravityOpts.brainDir, "brain-dir", "", "Antigravity CLI brain directory; conversation_summaries.db is read from beside it (default ~/.gemini/antigravity-cli/brain)")
+		f.StringVar(&endpointAntigravityOpts.brainDir, "brain-dir", "", "Antigravity CLI brain directory; conversation_summaries.db is read from beside it (default both ~/.gemini/antigravity-cli/brain and ~/.gemini/antigravity/brain)")
 		f.StringVar(&endpointAntigravityOpts.statePath, "state", "", "Collector cursor file (default ~/.beacon/endpoint/state/antigravity-sessions.json)")
 		f.BoolVar(&endpointOpts.jsonOutput, "json", false, "Print the result as JSON")
 		f.BoolVar(&endpointOpts.userMode, "user", true, "Use per-user endpoint paths")
@@ -113,7 +114,7 @@ func runEndpointAntigravitySync(cmd *cobra.Command, args []string) error {
 	if sweepDidNotRun(err) {
 		return err
 	}
-	reportAntigravitySweep(cmd, summary)
+	reportAntigravitySweep(cmd, summary, antigravitysession.NewStores(opts.BrainDir).Dirs())
 	return err
 }
 
@@ -130,7 +131,7 @@ func watchAntigravity(ctx context.Context, cmd *cobra.Command, opts antigravitys
 		if err != nil {
 			fmt.Fprintf(cmd.ErrOrStderr(), "antigravity sync error: %v\n", err)
 		}
-		reportAntigravitySweep(cmd, summary)
+		reportAntigravitySweep(cmd, summary, antigravitysession.NewStores(opts.BrainDir).Dirs())
 		select {
 		case <-ctx.Done():
 			return nil
@@ -139,7 +140,7 @@ func watchAntigravity(ctx context.Context, cmd *cobra.Command, opts antigravitys
 	}
 }
 
-func reportAntigravitySweep(cmd *cobra.Command, summary antigravitysession.SummaryResult) {
+func reportAntigravitySweep(cmd *cobra.Command, summary antigravitysession.SummaryResult, dirs []string) {
 	if endpointAntigravityOpts.print {
 		return
 	}
@@ -149,6 +150,9 @@ func reportAntigravitySweep(cmd *cobra.Command, summary antigravitysession.Summa
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "antigravity sync: %d conversations, %d changed, %d events, %d errors\n",
 		summary.Sessions, summary.SessionsChanged, summary.EventsEmitted, summary.Errors)
+	if summary.Sessions == 0 {
+		fmt.Fprintf(cmd.OutOrStdout(), "  checked: %s\n", strings.Join(dirs, ", "))
+	}
 	reportSyncRetention(cmd.OutOrStdout(), summary.Retention)
 	if summary.MalformedLines > 0 {
 		fmt.Fprintf(cmd.OutOrStdout(), "  %d unreadable line(s) in Antigravity CLI transcripts\n", summary.MalformedLines)
@@ -161,7 +165,8 @@ func reportAntigravitySweep(cmd *cobra.Command, summary antigravitysession.Summa
 func runEndpointAntigravityStatus(cmd *cobra.Command, args []string) error {
 	// The conversations come back even when the summaries database could not be read; the status
 	// is still right about them, so the error is a warning here.
-	refs, listErr := antigravitysession.NewStore(endpointAntigravityOpts.brainDir).List()
+	stores := antigravitysession.NewStores(endpointAntigravityOpts.brainDir)
+	refs, listErr := stores.List()
 	if listErr != nil && len(refs) == 0 {
 		return listErr
 	}
@@ -174,11 +179,12 @@ func runEndpointAntigravityStatus(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	type status struct {
-		Sessions  int    `json:"sessions"`
-		Collected int    `json:"collected"`
-		StatePath string `json:"state_path"`
+		Sessions  int      `json:"sessions"`
+		Collected int      `json:"collected"`
+		StatePath string   `json:"state_path"`
+		BrainDirs []string `json:"brain_dirs"`
 	}
-	out := status{Sessions: len(refs), StatePath: statePath}
+	out := status{Sessions: len(refs), StatePath: statePath, BrainDirs: stores.Dirs()}
 	for _, ref := range refs {
 		cursor := state.Sessions[ref.ID]
 		if cursor != nil && cursor.UpdatedAtMS >= ref.ModTimeUnixMS && cursor.Events > 0 {
@@ -189,6 +195,9 @@ func runEndpointAntigravityStatus(cmd *cobra.Command, args []string) error {
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(out)
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "antigravity conversations: %d found, %d collected\n", out.Sessions, out.Collected)
+	if out.Sessions == 0 {
+		fmt.Fprintf(cmd.OutOrStdout(), "  checked: %s\n", strings.Join(out.BrainDirs, ", "))
+	}
 	if out.Collected < out.Sessions {
 		fmt.Fprintln(cmd.OutOrStdout(), "  run `beacon endpoint antigravity sync` to collect new committed conversations")
 	}

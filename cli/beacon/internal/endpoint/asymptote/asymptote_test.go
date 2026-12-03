@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -51,7 +52,7 @@ func TestVectorConfigForwardsBothStreamsOverHTTPWithABearerSecret(t *testing.T) 
 			t.Fatalf("vector config missing %q:\n%s", want, got)
 		}
 	}
-	for _, forbidden := range []string{"{{LOG_PATH}}", "{{INVENTORY_LOG_PATH}}", "bcn_device", "parse_json"} {
+	for _, forbidden := range []string{"{{LOG_PATH}}", "{{INVENTORY_LOG_PATH}}", "bcn_device", `type = "remap"`, "del("} {
 		if strings.Contains(got, forbidden) {
 			t.Fatalf("vector config must not contain %q:\n%s", forbidden, got)
 		}
@@ -278,6 +279,100 @@ func TestRenderVectorConfigSelectsMetadataOnlyTransforms(t *testing.T) {
 	}
 	if strings.Contains(got, "[sinks.asymptote_runtime]\ntype = \"http\"\ninputs = [\"beacon_runtime\"]") {
 		t.Fatal("runtime sink bypasses metadata transform")
+	}
+}
+
+// Pipeline validation events are not user activity, so the managed forwarder filters them out ahead
+// of both privacy modes, and the one addressed to this destination (the delivery check of
+// `beacon endpoint asymptote validate`) and every other line still ship.
+func TestRuntimeSinkShipsOnlyWhatTheValidationFilterAdmits(t *testing.T) {
+	for _, mode := range []string{"standard", "metadata_only"} {
+		got, err := RenderVectorConfig(RenderOptions{
+			LogPath:     "/tmp/runtime.jsonl",
+			IngestURL:   "https://ingest.example.test",
+			SecretsFile: "/tmp/secrets.json",
+			DataDir:     "/tmp/vector-data",
+			PrivacyMode: mode,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		filter := "[transforms.beacon_runtime_shippable]\ntype = \"filter\"\ninputs = [\"beacon_runtime\", \"beacon_backfill\"]\n"
+		if !strings.Contains(got, filter) {
+			t.Fatalf("%s config has no validation filter over the runtime and backfill sources:\n%s", mode, got)
+		}
+		sinkInput := "[sinks.asymptote_runtime]\ntype = \"http\"\ninputs = [\"beacon_runtime_shippable\"]"
+		if mode == "metadata_only" {
+			sinkInput = "[sinks.asymptote_runtime]\ntype = \"http\"\ninputs = [\"beacon_runtime_metadata\"]"
+			if !strings.Contains(got, "[transforms.beacon_runtime_metadata]\ntype = \"remap\"\ninputs = [\"beacon_runtime_shippable\"]") {
+				t.Fatalf("metadata transform reads around the validation filter:\n%s", got)
+			}
+		}
+		if !strings.Contains(got, sinkInput) {
+			t.Fatalf("%s runtime sink reads around the validation filter:\n%s", mode, got)
+		}
+	}
+}
+
+func TestValidationFilterDropsOnlyOtherDestinationsValidationEventsWithVector(t *testing.T) {
+	vector := os.Getenv("BEACON_TEST_VECTOR_BIN")
+	if vector == "" {
+		t.Skip("set BEACON_TEST_VECTOR_BIN to run the validation filter with Vector")
+	}
+	var config struct {
+		Transforms map[string]struct {
+			Condition string `toml:"condition"`
+		} `toml:"transforms"`
+	}
+	if err := toml.Unmarshal([]byte(mustRead(vectorAsset)), &config); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	program := filepath.Join(dir, "filter.vrl")
+	if err := os.WriteFile(program, []byte(config.Transforms["beacon_runtime_shippable"].Condition), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name string
+		line string
+		ship bool
+	}{
+		{"generic test-event", `{"event":{"category":"validation"},"destination":{"type":"pipeline"}}`, false},
+		{"another destination's validate", `{"event":{"category":"validation"},"destination":{"type":"wazuh"}}`, false},
+		{"validation without a destination", `{"event":{"category":"validation"}}`, false},
+		{"asymptote validate", `{"event":{"category":"validation"},"destination":{"type":"asymptote"}}`, true},
+		{"real event", `{"event":{"category":"command"},"harness":{"name":"claude-code"}}`, true},
+		{"prompt quoting the word", `{"event":{"category":"prompt"},"prompt":{"text":"\"validation\""}}`, true},
+		{"validation key outside event.category", `{"event":{"category":"command"},"raw":{"category":"validation"}}`, true},
+		{"not JSON", `plain "validation" text`, true},
+		{"JSON that is not an object", `5 "validation"`, true},
+	}
+	var input strings.Builder
+	for _, c := range cases {
+		wrapped, _ := json.Marshal(map[string]string{"message": c.line})
+		input.Write(append(wrapped, '\n'))
+	}
+	inputPath := filepath.Join(dir, "input.jsonl")
+	if err := os.WriteFile(inputPath, []byte(input.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(vector, "vrl", "--input", inputPath, "--program", program).Output()
+	if err != nil {
+		t.Fatalf("vector vrl: %v", err)
+	}
+	var got []string
+	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		if line == "true" || line == "false" {
+			got = append(got, line)
+		}
+	}
+	if len(got) != len(cases) {
+		t.Fatalf("got %d results for %d cases:\n%s", len(got), len(cases), out)
+	}
+	for i, c := range cases {
+		if want := fmt.Sprint(c.ship); got[i] != want {
+			t.Errorf("%s: filter = %s, want %s", c.name, got[i], want)
+		}
 	}
 }
 

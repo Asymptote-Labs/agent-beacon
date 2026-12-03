@@ -35,13 +35,22 @@ type Store struct {
 	DBPath string
 }
 
-// DefaultBrainDir is ~/.gemini/antigravity-cli/brain.
+// DefaultBrainDir is the first of Antigravity's default brain directories. NewStores reads both
+// ~/.gemini/antigravity-cli/brain and ~/.gemini/antigravity/brain by default.
 func DefaultBrainDir() string {
+	return DefaultBrainDirs()[0]
+}
+
+// DefaultBrainDirs are the brain directories used by Antigravity CLI installations.
+func DefaultBrainDirs() []string {
 	home, err := os.UserHomeDir()
 	if err != nil || strings.TrimSpace(home) == "" {
-		return filepath.Join(".", ".gemini", "antigravity-cli", "brain")
+		home = "."
 	}
-	return filepath.Join(home, ".gemini", "antigravity-cli", "brain")
+	return []string{
+		filepath.Join(home, ".gemini", "antigravity-cli", "brain"),
+		filepath.Join(home, ".gemini", "antigravity", "brain"),
+	}
 }
 
 // NewStore reads dir as the brain directory, or DefaultBrainDir when dir is empty. The summaries
@@ -51,6 +60,69 @@ func NewStore(dir string) *Store {
 		dir = DefaultBrainDir()
 	}
 	return &Store{BrainDir: dir, DBPath: filepath.Join(filepath.Dir(dir), summariesDBName)}
+}
+
+// Stores reads conversations from every brain directory Antigravity may use.
+type Stores []*Store
+
+// NewStores reads an explicit brain directory, or every default brain directory when dir is empty.
+func NewStores(dir string) Stores {
+	if strings.TrimSpace(dir) != "" {
+		return Stores{NewStore(dir)}
+	}
+	dirs := DefaultBrainDirs()
+	stores := make(Stores, 0, len(dirs))
+	for _, dir := range dirs {
+		stores = append(stores, NewStore(dir))
+	}
+	return stores
+}
+
+// Dirs returns the brain directories these stores read, in search order.
+func (s Stores) Dirs() []string {
+	dirs := make([]string, 0, len(s))
+	for _, store := range s {
+		dirs = append(dirs, store.BrainDir)
+	}
+	return dirs
+}
+
+// List returns every conversation across the stores, oldest first. A conversation found in more
+// than one brain directory is read from the first directory that has it, in search order, and only
+// takes the summary of a later one when its own directory has none. The choice is fixed rather than
+// by modification time because the collector's cursor is keyed by conversation id: a copy that
+// changed from sweep to sweep would apply one file's line position to the other's lines.
+func (s Stores) List() ([]SessionRef, error) {
+	byID := map[string]SessionRef{}
+	var errs []error
+	for _, store := range s {
+		refs, err := store.List()
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", store.BrainDir, err))
+		}
+		for _, ref := range refs {
+			first, ok := byID[ref.ID]
+			if !ok {
+				byID[ref.ID] = ref
+				continue
+			}
+			if first.Summary == nil && ref.Summary != nil {
+				first.Summary = ref.Summary
+				byID[ref.ID] = first
+			}
+		}
+	}
+	refs := make([]SessionRef, 0, len(byID))
+	for _, ref := range byID {
+		refs = append(refs, ref)
+	}
+	sort.Slice(refs, func(i, j int) bool {
+		if refs[i].ModTimeUnixMS == refs[j].ModTimeUnixMS {
+			return refs[i].ID < refs[j].ID
+		}
+		return refs[i].ModTimeUnixMS < refs[j].ModTimeUnixMS
+	})
+	return refs, errors.Join(errs...)
 }
 
 func (s *Store) Exists() bool {
@@ -188,6 +260,10 @@ func firstWorkspacePath(raw string) string {
 
 // Read parses the conversation's transcript.
 func (s *Store) Read(ref SessionRef) (SessionData, Stats, error) {
+	return readSession(ref)
+}
+
+func readSession(ref SessionRef) (SessionData, Stats, error) {
 	data := SessionData{Ref: ref}
 	steps, lines, malformed, err := readTranscript(ref.TranscriptPath, ref.Full)
 	data.Steps, data.Lines = steps, lines

@@ -49,11 +49,32 @@ type = "file"
 include = ["{{INVENTORY_LOG_PATH}}"]
 read_from = "beginning"
 
+# Pipeline validation events (`beacon endpoint test-event` and the other destinations' `validate`
+# verbs) are not user activity, so they are not shipped. `beacon endpoint asymptote validate` writes
+# one addressed to this destination (destination.type = "asymptote"), which is the delivery check it
+# promises, and ships. A line that is not a JSON object ships unchanged.
+[transforms.beacon_runtime_shippable]
+type = "filter"
+inputs = ["beacon_runtime", "beacon_backfill"]
+condition = '''
+raw = string(.message) ?? ""
+if !contains(raw, "\"validation\"") {
+  true
+} else {
+  event, err = parse_json(raw)
+  if err != null || !is_object(event) {
+    true
+  } else {
+    event.event.category != "validation" || event.destination.type == "asymptote"
+  }
+}
+'''
+
 # BEACON_PRIVACY_TRANSFORMS
 
 [sinks.asymptote_runtime]
 type = "http"
-inputs = ["beacon_runtime", "beacon_backfill"]
+inputs = ["beacon_runtime_shippable"]
 uri = "${BEACON_ASYMPTOTE_INGEST_URL}/v1/ingest/runtime"
 method = "post"
 compression = "gzip"
