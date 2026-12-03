@@ -77,8 +77,8 @@ func (s *State) cursor(id string) *Cursor {
 }
 
 type CollectOptions struct {
-	// BrainDir is Antigravity's brain directory; empty is DefaultBrainDir. The summaries database
-	// is read from beside it.
+	// BrainDir is an explicit Antigravity brain directory; empty reads every one of DefaultBrainDirs.
+	// Each summaries database is read from beside its brain directory.
 	BrainDir  string
 	StatePath string
 	LogPath   string
@@ -122,8 +122,7 @@ func CollectOnce(opts CollectOptions) (summary SummaryResult, err error) {
 	if opts.Print && !opts.Write {
 		opts.StatePath = ""
 	}
-	store := NewStore(opts.BrainDir)
-	refs, listErr := store.List()
+	refs, listErr := NewStores(opts.BrainDir).List()
 	if listErr != nil && len(refs) == 0 {
 		return summary, listErr
 	}
@@ -150,7 +149,7 @@ func CollectOnce(opts CollectOptions) (summary SummaryResult, err error) {
 	opts.guard = sessionsync.NewRetentionGuard(opts.Print, opts.Write)
 	var stopErr error
 	for _, ref := range refs {
-		changed, collectErr := collectSession(store, ref, state, opts, &summary)
+		changed, collectErr := collectSession(ref, state, opts, &summary)
 		if sessionsync.Stopped(collectErr) {
 			// Not a failed conversation: this one and the rest are left for a later sync, with
 			// cursors that have not moved past anything that was not written.
@@ -179,12 +178,12 @@ func CollectOnce(opts CollectOptions) (summary SummaryResult, err error) {
 	return summary, nil
 }
 
-func collectSession(store *Store, ref SessionRef, state *State, opts CollectOptions, summary *SummaryResult) (bool, error) {
+func collectSession(ref SessionRef, state *State, opts CollectOptions, summary *SummaryResult) (bool, error) {
 	cursor := state.cursor(ref.ID)
 	if cursor.UpdatedAtMS >= ref.ModTimeUnixMS && cursor.Events > 0 {
 		return false, nil
 	}
-	data, stats, err := store.Read(ref)
+	data, stats, err := readSession(ref)
 	summary.MalformedLines += stats.Malformed
 	if err != nil {
 		return false, err
