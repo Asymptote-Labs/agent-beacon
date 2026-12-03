@@ -1,10 +1,12 @@
 // Package antigravitysession reads the conversations Antigravity CLI (`agy`) commits under
-// ~/.gemini/antigravity-cli and maps them to endpoint events marked
+// ~/.gemini/antigravity-cli and ~/.gemini/antigravity and maps them to endpoint events marked
 // harness.collection_method=poll.
 //
-// One conversation is one brain directory, ~/.gemini/antigravity-cli/brain/<conversationId>/, whose
-// .system_generated/logs/transcript_full.jsonl holds one step per line. The conversation's working
-// directory, title and parent conversation live beside it in conversation_summaries.db.
+// One conversation is one directory under a brain directory, <brain>/<conversationId>/, whose
+// .system_generated/logs/transcript_full.jsonl holds one step per line. A conversation found under
+// both brain directories is read once, from the first one (antigravity-cli). The working
+// directory, title and parent conversation come from the conversation_summaries.db beside each
+// brain directory.
 package antigravitysession
 
 import (
