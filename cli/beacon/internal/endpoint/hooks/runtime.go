@@ -160,6 +160,39 @@ func endpointCommandPrefix(platform, binaryPath, logPath, configPath string) str
 	return strings.Join(args, " ")
 }
 
+// cmdExeCommandPrefix builds a hook command for a runtime that uses cmd.exe on Windows and a
+// POSIX shell elsewhere.
+//
+// Double quotes are what cmd.exe reads, and a Windows path cannot contain one -- `"` is an illegal
+// filename character -- so there is nothing to escape. The one case this does not cover is stated
+// rather than hidden: cmd.exe still expands `%VAR%` inside double quotes, so a Beacon install
+// under a directory whose name contains a percent sign would have that fragment substituted away.
+// There is no command-line escape for it, and the alternative -- leaving the path unquoted --
+// fails on the far more common space.
+func cmdExeCommandPrefix(platform, binaryPath, logPath, configPath string) string {
+	if runtime.GOOS != "windows" {
+		return endpointCommandPrefix(platform, binaryPath, logPath, configPath)
+	}
+	return windowsCmdCommandPrefix(platform, binaryPath, logPath, configPath)
+}
+
+// windowsCmdCommandPrefix is the OS-independent half of cmdExeCommandPrefix so cmd.exe quoting can
+// be tested on every platform.
+func windowsCmdCommandPrefix(platform, binaryPath, logPath, configPath string) string {
+	args := []string{windowsCmdQuote(binaryPath), "--platform", platform}
+	if logPath != "" {
+		args = append(args, "--log", windowsCmdQuote(logPath))
+	}
+	if configPath != "" {
+		args = append(args, "--config", windowsCmdQuote(configPath))
+	}
+	return strings.Join(args, " ")
+}
+
+func windowsCmdQuote(value string) string {
+	return `"` + value + `"`
+}
+
 // hookCommandQuote quotes one value for the shell that will parse this command.
 //
 // Single quotes, on every platform. In a POSIX shell they are fully literal, which is what a Windows
@@ -169,9 +202,8 @@ func endpointCommandPrefix(platform, binaryPath, logPath, configPath string) str
 // is what makes them the right choice there too.
 //
 // The cost is stated rather than hidden: this is not valid quoting in cmd.exe, and in PowerShell a
-// quoted string in command position is an expression rather than a command. A Windows runtime that
-// invokes hooks through either would need a different form -- so if one turns up, this is the function
-// that grows a per-runtime branch, and the detection side already accepts both spellings.
+// quoted string in command position is an expression rather than a command. Runtimes that invoke
+// hooks through cmd.exe use cmdExeCommandPrefix instead; the detection side accepts both spellings.
 func hookCommandQuote(value string) string {
 	return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'"
 }

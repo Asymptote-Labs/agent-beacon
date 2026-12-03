@@ -218,40 +218,12 @@ func kimiStatusFromRuntime(status runtimeStatus) KimiStatus {
 }
 
 // kimiCommandPrefix builds the command Kimi Code will execute, quoted for the shell that will
-// parse it on this machine.
-//
-// This is the per-runtime branch hookCommandQuote's own comment anticipates. Kimi Code runs a hook
-// through Node's `spawn(command, [], {shell: true})`, which is `/bin/sh -c` on POSIX and
-// `%ComSpec% /d /s /c` -- cmd.exe -- on Windows. Single quotes are not quoting in cmd.exe: they
-// are ordinary characters, so a quoted path under `C:\Program Files\` would be looked up verbatim
-// with the quotes in it, the spawn would fail, and Kimi Code is fail-open on a hook that cannot
-// start. The install would report success and collect nothing, with no error anywhere.
-//
-// Double quotes are what cmd.exe reads, and a Windows path cannot contain one -- `"` is an illegal
-// filename character -- so there is nothing to escape. The one case this does not cover is stated
-// rather than hidden: cmd.exe still expands `%VAR%` inside double quotes, so a Beacon install
-// under a directory whose name contains a percent sign would have that fragment substituted away.
-// There is no command-line escape for it, and the alternative -- leaving the path unquoted --
-// fails on the far more common space.
-//
-// The detection side needs no matching change: hookcmd.Fields already accepts both quote
-// characters, precisely so a command written for either shell can be recognized.
+// parse it on this machine. Kimi Code runs a hook through Node's `spawn(command, [], {shell: true})`,
+// which is `/bin/sh -c` on POSIX and `%ComSpec% /d /s /c` -- cmd.exe -- on Windows. With single
+// quotes the spawn would fail there, and Kimi Code is fail-open on a hook that cannot start: the
+// install would report success and collect nothing, with no error anywhere.
 func kimiCommandPrefix(binaryPath, logPath, configPath string) string {
-	if runtime.GOOS != "windows" {
-		return endpointCommandPrefix("kimi", binaryPath, logPath, configPath)
-	}
-	args := []string{kimiWindowsQuote(binaryPath), "--platform", "kimi"}
-	if logPath != "" {
-		args = append(args, "--log", kimiWindowsQuote(logPath))
-	}
-	if configPath != "" {
-		args = append(args, "--config", kimiWindowsQuote(configPath))
-	}
-	return strings.Join(args, " ")
-}
-
-func kimiWindowsQuote(value string) string {
-	return `"` + value + `"`
+	return cmdExeCommandPrefix("kimi", binaryPath, logPath, configPath)
 }
 
 // kimiBlock renders the `[[hooks]]` entries Beacon appends, as TOML text.

@@ -62,6 +62,54 @@ func TestEndpointCommandArgsMatchPrefix(t *testing.T) {
 	}
 }
 
+func TestWindowsCmdCommandPrefix(t *testing.T) {
+	const (
+		binaryPath = `C:\Program Files\Beacon\beacon-hooks.exe`
+		logPath    = `C:\ProgramData\Beacon\runtime.jsonl`
+		configPath = `C:\ProgramData\Beacon\config.json`
+	)
+	tests := []struct {
+		name       string
+		logPath    string
+		configPath string
+		want       string
+	}{
+		{
+			name:       "all paths",
+			logPath:    logPath,
+			configPath: configPath,
+			want:       `"C:\Program Files\Beacon\beacon-hooks.exe" --platform antigravity --log "C:\ProgramData\Beacon\runtime.jsonl" --config "C:\ProgramData\Beacon\config.json"`,
+		},
+		{
+			name:       "empty log",
+			configPath: configPath,
+			want:       `"C:\Program Files\Beacon\beacon-hooks.exe" --platform antigravity --config "C:\ProgramData\Beacon\config.json"`,
+		},
+		{
+			name:    "empty config",
+			logPath: logPath,
+			want:    `"C:\Program Files\Beacon\beacon-hooks.exe" --platform antigravity --log "C:\ProgramData\Beacon\runtime.jsonl"`,
+		},
+		{
+			name: "empty log and config",
+			want: `"C:\Program Files\Beacon\beacon-hooks.exe" --platform antigravity`,
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got := windowsCmdCommandPrefix("antigravity", binaryPath, tc.logPath, tc.configPath)
+			if got != tc.want {
+				t.Fatalf("windowsCmdCommandPrefix() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	command := windowsCmdCommandPrefix("antigravity", binaryPath, logPath, configPath) + " pre-tool"
+	if !hookcmd.IsEndpointHook(command, "antigravity") {
+		t.Fatalf("hookcmd.IsEndpointHook(%q, antigravity) = false", command)
+	}
+}
+
 // Inventory is written by the scheduled job, so the hook command no longer carries a path to the
 // CLI. Emitting it again would be harmless but would re-open the door to hook-driven inventory.
 func TestEndpointCommandBuildersNoLongerEmitCLI(t *testing.T) {

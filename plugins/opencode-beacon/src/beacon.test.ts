@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import BeaconDefinition, { BeaconEndpointPlugin } from "./beacon"
 
 const payloads: any[] = []
@@ -594,21 +597,19 @@ describe("BeaconEndpointPlugin", () => {
 
 // A minimal OpenCode 2.x promise-plugin context: hooks are captured so the test
 // can fire them, and the event stream yields whatever the test pushes.
-function v2Context() {
+function v2Context(location: any = { directory: "/repo", project: { id: "project-1", directory: "/repo", canonical: "/repo" } }) {
   const hooks = new Map<string, (input: any) => Promise<void> | void>()
   const queue: any[] = []
   let wake: (() => void) | undefined
   let closed = false
+  let consumed = 0
   const disposed: string[] = []
   const hook = (domain: string) => async (name: string, callback: any) => {
     hooks.set(`${domain}.${name}`, callback)
     return { dispose: async () => void disposed.push(`${domain}.${name}`) }
   }
   const ctx = {
-    location: {
-      directory: "/repo",
-      project: { id: "project-1", directory: "/repo", canonical: "/repo" },
-    },
+    location,
     session: { hook: hook("session") },
     tool: { hook: hook("tool") },
     event: {
@@ -620,7 +621,10 @@ function v2Context() {
           })
           while (!closed) {
             if (queue.length === 0) await new Promise<void>((resolve) => (wake = resolve))
-            while (queue.length > 0) yield queue.shift()
+            while (queue.length > 0) {
+              consumed++
+              yield queue.shift()
+            }
           }
         },
       }),
@@ -629,10 +633,27 @@ function v2Context() {
   return {
     ctx,
     disposed,
+    consumed: () => consumed,
     fire: async (name: string, input: any) => hooks.get(name)!(input),
-    emit: (type: string, data: any, created = 5) => {
-      queue.push({ id: `evt_${queue.length}`, type, created, data })
+    push: (event: any) => {
+      queue.push(event)
       wake?.()
+    },
+    emit: (type: string, data: any, created = 5, extra: Record<string, any> = {}) => {
+      queue.push({ id: `evt_${queue.length}`, type, created, data, ...extra })
+      wake?.()
+    },
+  }
+}
+
+function v2Cluster(locations: any[]) {
+  const nodes = locations.map((loc) => v2Context(loc))
+  let seq = 0
+  return {
+    nodes,
+    emit: (type: string, data: any, created = 5, extra: Record<string, any> = {}) => {
+      const event = { id: `evt_${seq++}`, type, created, data, ...extra }
+      for (const node of nodes) node.push(event)
     },
   }
 }
@@ -778,6 +799,486 @@ describe("OpenCode 2.x plugin definition", () => {
       ["message.updated", "opencode/big-pickle"],
       ["chat.message", "opencode/big-pickle"],
     ])
+  })
+
+  test("routes shared V2 stream events to the single project instance that owns the session", async () => {
+    const cluster = v2Cluster([
+      { directory: "/repo/a", project: { id: "project-a", directory: "/repo/a", canonical: "/repo/a" } },
+      { directory: "/repo/b", project: { id: "project-b", directory: "/repo/b", canonical: "/repo/b" } },
+      { directory: "/repo/a-wt", project: { id: "project-a", directory: "/repo/a", canonical: "/repo/a" } },
+    ])
+    const cleanups = await Promise.all(cluster.nodes.map((node) => BeaconDefinition.setup(node.ctx as any)))
+    try {
+      cluster.emit("session.created", {
+        sessionID: "ses_a",
+        projectID: "project-a",
+        location: { directory: "/repo/a/" },
+        model: { id: "kimi-k3", providerID: "moonshotai" },
+      })
+      cluster.emit("session.text.ended", { sessionID: "ses_a", assistantMessageID: "msg_1", ordinal: 0, text: "hello" })
+      cluster.emit("session.step.ended", {
+        sessionID: "ses_a",
+        assistantMessageID: "msg_1",
+        finish: "stop",
+        cost: 0,
+        tokens: { input: 1, output: 1 },
+      })
+      await nextTurn()
+
+      expect(payloads.map((item) => [item.type, item.directory])).toEqual([
+        ["session.created", "/repo/a"],
+        ["message.part.updated", "/repo/a"],
+        ["message.updated", "/repo/a"],
+      ])
+    } finally {
+      await Promise.all(cleanups.map((dispose) => (dispose as any)()))
+    }
+  })
+
+  test("recovers session ownership from direct hooks after subscription gaps and missed moves", async () => {
+    const cluster = v2Cluster([
+      { directory: "/repo/a", project: { id: "project-a", directory: "/repo/a", canonical: "/repo/a" } },
+      { directory: "/repo/b", project: { id: "project-b", directory: "/repo/b", canonical: "/repo/b" } },
+    ])
+    const cleanups = await Promise.all(cluster.nodes.map((node) => BeaconDefinition.setup(node.ctx as any)))
+    try {
+      // Unknown session before any direct hook is dropped rather than attributed arbitrarily.
+      cluster.emit("session.execution.started", { sessionID: "ses_gap" })
+      await nextTurn()
+      expect(payloads).toEqual([])
+
+      // Direct tool hook on project B establishes ownership for ses_gap.
+      await cluster.nodes[1].fire("tool.execute.before", {
+        sessionID: "ses_gap",
+        tool: "read",
+        id: "call_1",
+        input: { filePath: "/repo/b/file.ts" },
+      })
+      cluster.emit("session.text.ended", { sessionID: "ses_gap", assistantMessageID: "msg_1", ordinal: 0, text: "in b" })
+      await nextTurn()
+
+      // Direct prompt hook on project A transfers ownership away from B after a missed move.
+      await cluster.nodes[0].fire("session.prompt", {
+        sessionID: "ses_gap",
+        messageID: "msg_user",
+        prompt: { text: "continue in a" },
+      })
+      cluster.emit("session.text.ended", { sessionID: "ses_gap", assistantMessageID: "msg_2", ordinal: 0, text: "in a" })
+      await nextTurn()
+
+      expect(payloads.map((item) => [item.type, item.directory])).toEqual([
+        ["tool.execute.before", "/repo/b"],
+        ["message.part.updated", "/repo/b"],
+        ["chat.message", "/repo/a"],
+        ["message.part.updated", "/repo/a"],
+      ])
+    } finally {
+      await Promise.all(cleanups.map((dispose) => (dispose as any)()))
+    }
+  })
+
+  test.each(["session.moved", "session.next.moved"])(
+    "transfers ownership on %s and ignores stale session.created broadcasts",
+    async (moveType) => {
+      const cluster = v2Cluster([
+        { directory: "/repo/a", project: { id: "project-a", directory: "/repo/a", canonical: "/repo/a" } },
+        { directory: "/repo/b", project: { id: "project-b", directory: "/repo/b", canonical: "/repo/b" } },
+      ])
+      const cleanups = await Promise.all(cluster.nodes.map((node) => BeaconDefinition.setup(node.ctx as any)))
+      try {
+        cluster.emit("session.created", {
+          sessionID: "ses_move",
+          projectID: "project-a",
+          location: { directory: "/repo/a" },
+        })
+        await nextTurn()
+
+        // Envelope location may still point to the source while data names the destination.
+        cluster.emit(
+          moveType,
+          { sessionID: "ses_move", location: { directory: "/repo/b" } },
+          6,
+          { location: { directory: "/repo/a" } },
+        )
+        cluster.emit("session.text.ended", { sessionID: "ses_move", assistantMessageID: "msg_1", ordinal: 0, text: "moved" })
+        // Stale creation broadcast for the old project must not move ownership back or duplicate creation.
+        cluster.emit("session.created", {
+          sessionID: "ses_move",
+          projectID: "project-a",
+          location: { directory: "/repo/a" },
+        })
+        cluster.emit("session.text.ended", { sessionID: "ses_move", assistantMessageID: "msg_2", ordinal: 0, text: "still b" })
+        await nextTurn()
+
+        expect(payloads.map((item) => [item.type, item.directory])).toEqual([
+          ["session.created", "/repo/a"],
+          ["message.part.updated", "/repo/b"],
+          ["message.part.updated", "/repo/b"],
+        ])
+      } finally {
+        await Promise.all(cleanups.map((dispose) => (dispose as any)()))
+      }
+    },
+  )
+
+  test("releases routing state on session.deleted and drops unowned or sessionless events without stalling", async () => {
+    const cluster = v2Cluster([
+      { directory: "/repo/a", project: { id: "project-a", directory: "/repo/a", canonical: "/repo/a" } },
+      { directory: "/repo/b", project: { id: "project-b", directory: "/repo/b", canonical: "/repo/b" } },
+    ])
+    const cleanups = await Promise.all(cluster.nodes.map((node) => BeaconDefinition.setup(node.ctx as any)))
+    try {
+      // Unowned and sessionless events are consumed cleanly without emitting payloads.
+      cluster.emit("session.text.ended", { assistantMessageID: "msg_no_sid", ordinal: 0, text: "orphan" })
+      cluster.emit("permission.asked", { id: "per_no_sid", action: "bash", resources: ["ls"] })
+      cluster.emit("session.text.ended", { sessionID: "ses_unknown", assistantMessageID: "msg_u", ordinal: 0, text: "unknown" })
+      await nextTurn()
+      expect(payloads).toEqual([])
+      expect(cluster.nodes.map((node) => node.consumed())).toEqual([3, 3])
+
+      // Owned session emits deletion once, then releases routing state on every instance.
+      cluster.emit("session.created", {
+        sessionID: "ses_del",
+        projectID: "project-a",
+        location: { directory: "/repo/a" },
+      })
+      cluster.emit("session.deleted", { sessionID: "  ", info: { id: "ses_del" } })
+      // Trailing post-delete events do not resurrect ownership even if they carry owner metadata.
+      cluster.emit(
+        "session.text.ended",
+        { sessionID: "ses_del", projectID: "project-a", assistantMessageID: "msg_after", ordinal: 0, text: "late" },
+        7,
+        { location: { directory: "/repo/a" } },
+      )
+      await nextTurn()
+
+      expect(payloads.map((item) => [item.type, item.directory, item.session_id])).toEqual([
+        ["session.created", "/repo/a", "ses_del"],
+        ["session.deleted", "/repo/a", "ses_del"],
+      ])
+      expect(cluster.nodes.map((node) => node.consumed())).toEqual([6, 6])
+    } finally {
+      await Promise.all(cleanups.map((dispose) => (dispose as any)()))
+    }
+  })
+
+  test("forwards session.created when a direct hook arrives first on the owning instance", async () => {
+    const cluster = v2Cluster([
+      { directory: "/repo/a", project: { id: "project-a", directory: "/repo/a", canonical: "/repo/a" } },
+      { directory: "/repo/b", project: { id: "project-b", directory: "/repo/b", canonical: "/repo/b" } },
+    ])
+    const cleanups = await Promise.all(cluster.nodes.map((node) => BeaconDefinition.setup(node.ctx as any)))
+    try {
+      await cluster.nodes[0].fire("session.prompt", {
+        sessionID: "ses_early",
+        messageID: "msg_user",
+        prompt: { text: "first" },
+      })
+      cluster.emit("session.created", {
+        sessionID: "ses_early",
+        projectID: "project-a",
+        location: { directory: "/repo/a" },
+        model: { id: "kimi-k3", providerID: "moonshotai" },
+      })
+      // A duplicate creation broadcast after forwarding must be ignored.
+      cluster.emit("session.created", {
+        sessionID: "ses_early",
+        projectID: "project-a",
+        location: { directory: "/repo/a" },
+        model: { id: "kimi-k3", providerID: "moonshotai" },
+      })
+      cluster.emit("session.text.ended", { sessionID: "ses_early", assistantMessageID: "msg_1", ordinal: 0, text: "ok" })
+      await nextTurn()
+
+      expect(payloads.map((item) => [item.type, item.directory, item.model])).toEqual([
+        ["chat.message", "/repo/a", ""],
+        ["session.created", "/repo/a", "moonshotai/kimi-k3"],
+        ["message.part.updated", "/repo/a", "moonshotai/kimi-k3"],
+      ])
+    } finally {
+      await Promise.all(cleanups.map((dispose) => (dispose as any)()))
+    }
+  })
+
+  test("disambiguates worktrees sharing a projectID and prefers event.location.directory over worktree", async () => {
+    const cluster = v2Cluster([
+      { directory: "/repo/a", project: { id: "project-a", directory: "/repo/a", canonical: "/repo/a" } },
+      { directory: "/repo/a-wt", project: { id: "project-a", directory: "/repo/a", canonical: "/repo/a" } },
+    ])
+    const cleanups = await Promise.all(cluster.nodes.map((node) => BeaconDefinition.setup(node.ctx as any)))
+    try {
+      // A projectID-only broadcast is ambiguous across two loaded worktrees and is dropped.
+      cluster.emit("session.created", { sessionID: "ses_ambig", projectID: "project-a" })
+      // event.location.directory names the active worktree and takes precedence over data.worktree.
+      cluster.emit(
+        "session.created",
+        { sessionID: "ses_wt", projectID: "project-a", worktree: "/repo/a" },
+        5,
+        { location: { directory: "/repo/a-wt" } },
+      )
+      cluster.emit("session.text.ended", { sessionID: "ses_wt", assistantMessageID: "msg_1", ordinal: 0, text: "wt" })
+      await nextTurn()
+
+      expect(payloads.map((item) => [item.type, item.directory, item.session_id])).toEqual([
+        ["session.created", "/repo/a-wt", "ses_wt"],
+        ["message.part.updated", "/repo/a-wt", "ses_wt"],
+      ])
+    } finally {
+      await Promise.all(cleanups.map((dispose) => (dispose as any)()))
+    }
+  })
+
+  test("handles destination-object moves without mixing source fields, preserves model, and cleans V1 state on round-trip moves", async () => {
+    const cluster = v2Cluster([
+      { directory: "/repo/a", project: { id: "project-a", directory: "/repo/a", canonical: "/repo/a" } },
+      { directory: "/repo/b", project: { id: "project-b", directory: "/repo/b", canonical: "/repo/b" } },
+    ])
+    const cleanups = await Promise.all(cluster.nodes.map((node) => BeaconDefinition.setup(node.ctx as any)))
+    try {
+      cluster.emit("session.created", {
+        sessionID: "ses_rt",
+        projectID: "project-a",
+        location: { directory: "/repo/a" },
+        model: { id: "kimi-k3", providerID: "moonshotai" },
+      })
+      cluster.emit("session.execution.started", { sessionID: "ses_rt" })
+      await nextTurn()
+
+      // Outer source projectID must not mix with nested destination directory.
+      cluster.emit("session.next.moved", {
+        sessionID: "ses_rt",
+        projectID: "project-a",
+        to: { directory: "/repo/b" },
+      })
+      cluster.emit("session.text.ended", { sessionID: "ses_rt", assistantMessageID: "msg_b", ordinal: 0, text: "in b" })
+      await nextTurn()
+
+      // Move back to A: V1 sessionStates in A was cleared on move-out so busy is emitted again.
+      cluster.emit("session.moved", {
+        sessionID: "ses_rt",
+        projectID: "project-a",
+        location: { directory: "/repo/a" },
+      })
+      cluster.emit("session.execution.started", { sessionID: "ses_rt" })
+      cluster.emit("session.text.ended", { sessionID: "ses_rt", assistantMessageID: "msg_a2", ordinal: 0, text: "back in a" })
+      await nextTurn()
+
+      expect(payloads.map((item) => [item.type, item.directory, item.model])).toEqual([
+        ["session.created", "/repo/a", "moonshotai/kimi-k3"],
+        ["session.status", "/repo/a", ""],
+        ["message.part.updated", "/repo/b", "moonshotai/kimi-k3"],
+        ["session.status", "/repo/a", ""],
+        ["message.part.updated", "/repo/a", "moonshotai/kimi-k3"],
+      ])
+    } finally {
+      await Promise.all(cleanups.map((dispose) => (dispose as any)()))
+    }
+  })
+
+  test("normalizes symlinked project paths when matching ownership", async () => {
+    const root = mkdtempSync(join(tmpdir(), "beacon-v2-symlink-"))
+    const realDir = join(root, "real-proj")
+    const linkDir = join(root, "link-proj")
+    mkdirSync(realDir)
+    symlinkSync(realDir, linkDir)
+    const v2 = v2Context({
+      directory: linkDir,
+      project: { id: "project-sym", directory: linkDir, canonical: linkDir },
+    })
+    const cleanup = await BeaconDefinition.setup(v2.ctx as any)
+    try {
+      v2.emit("session.created", {
+        sessionID: "ses_sym",
+        projectID: "project-sym",
+        location: { directory: realDir },
+      })
+      v2.emit("session.text.ended", { sessionID: "ses_sym", assistantMessageID: "msg_1", ordinal: 0, text: "ok" })
+      await nextTurn()
+
+      expect(payloads.map((item) => item.type)).toEqual(["session.created", "message.part.updated"])
+    } finally {
+      await (cleanup as any)()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+
+  test("reads a flat info.modelID without taking the session id as the model", async () => {
+    const v2 = v2Context()
+    const cleanup = await BeaconDefinition.setup(v2.ctx as any)
+    try {
+      v2.emit("session.created", {
+        sessionID: "ses_flat",
+        projectID: "project-1",
+        info: { id: "ses_flat", providerID: "anthropic", modelID: "claude-sonnet-4" },
+      })
+      v2.emit("session.created", {
+        sessionID: "ses_top",
+        id: "ses_top",
+        projectID: "project-1",
+        providerID: "openai",
+        modelID: "gpt-5",
+      })
+      await nextTurn()
+
+      expect(payloads.map((item) => [item.type, item.session_id, item.model])).toEqual([
+        ["session.created", "ses_flat", "anthropic/claude-sonnet-4"],
+        ["session.created", "ses_top", "openai/gpt-5"],
+      ])
+    } finally {
+      await (cleanup as any)()
+    }
+  })
+
+  test("replays an ambiguous projectID-only session.created once a direct hook claims the session", async () => {
+    const cluster = v2Cluster([
+      { directory: "/repo/a", project: { id: "project-a", directory: "/repo/a", canonical: "/repo/a" } },
+      { directory: "/repo/a-wt", project: { id: "project-a", directory: "/repo/a", canonical: "/repo/a" } },
+    ])
+    const cleanups = await Promise.all(cluster.nodes.map((node) => BeaconDefinition.setup(node.ctx as any)))
+    try {
+      cluster.emit("session.created", {
+        sessionID: "ses_ambig",
+        projectID: "project-a",
+        model: { id: "kimi-k3", providerID: "moonshotai" },
+      })
+      await nextTurn()
+      expect(payloads).toEqual([])
+
+      await cluster.nodes[1].fire("session.prompt", { sessionID: "ses_ambig", messageID: "msg_user", prompt: { text: "hi" } })
+      // A later prompt must not replay the creation again.
+      await cluster.nodes[1].fire("session.prompt", { sessionID: "ses_ambig", messageID: "msg_user_2", prompt: { text: "again" } })
+      await nextTurn()
+
+      expect(payloads.map((item) => [item.type, item.directory, item.model])).toEqual([
+        ["session.created", "/repo/a-wt", "moonshotai/kimi-k3"],
+        ["chat.message", "/repo/a-wt", "moonshotai/kimi-k3"],
+        ["chat.message", "/repo/a-wt", "moonshotai/kimi-k3"],
+      ])
+    } finally {
+      await Promise.all(cleanups.map((dispose) => (dispose as any)()))
+    }
+  })
+
+  test("replays an ambiguous session.created when a move names the owning worktree", async () => {
+    const cluster = v2Cluster([
+      { directory: "/repo/a", project: { id: "project-a", directory: "/repo/a", canonical: "/repo/a" } },
+      { directory: "/repo/a-wt", project: { id: "project-a", directory: "/repo/a", canonical: "/repo/a" } },
+    ])
+    const cleanups = await Promise.all(cluster.nodes.map((node) => BeaconDefinition.setup(node.ctx as any)))
+    try {
+      cluster.emit("session.created", { sessionID: "ses_move", projectID: "project-a" })
+      cluster.emit("session.moved", { sessionID: "ses_move", destination: { projectID: "project-a", directory: "/repo/a" } })
+      cluster.emit("session.text.ended", { sessionID: "ses_move", assistantMessageID: "msg_1", ordinal: 0, text: "ok" })
+      await nextTurn()
+
+      expect(payloads.map((item) => [item.type, item.directory, item.session_id])).toEqual([
+        ["session.created", "/repo/a", "ses_move"],
+        ["message.part.updated", "/repo/a", "ses_move"],
+      ])
+    } finally {
+      await Promise.all(cleanups.map((dispose) => (dispose as any)()))
+    }
+  })
+
+  test("forwards deletion of a session untouched since the plugin loaded to the instance that owns it", async () => {
+    const cluster = v2Cluster([
+      { directory: "/repo/a", project: { id: "project-a", directory: "/repo/a", canonical: "/repo/a" } },
+      { directory: "/repo/b", project: { id: "project-b", directory: "/repo/b", canonical: "/repo/b" } },
+    ])
+    const cleanups = await Promise.all(cluster.nodes.map((node) => BeaconDefinition.setup(node.ctx as any)))
+    try {
+      cluster.emit("session.deleted", { sessionID: "ses_old", info: { id: "ses_old", projectID: "project-b", directory: "/repo/b" } })
+      // Without owner metadata the deletion stays unrouted rather than guessed.
+      cluster.emit("session.deleted", { sessionID: "ses_unknown" })
+      await nextTurn()
+
+      expect(payloads.map((item) => [item.type, item.directory, item.session_id])).toEqual([
+        ["session.deleted", "/repo/b", "ses_old"],
+      ])
+    } finally {
+      await Promise.all(cleanups.map((dispose) => (dispose as any)()))
+    }
+  })
+
+  test("reads the V2 creation model nested under data.info.model even when data.model is empty", async () => {
+    const v2 = v2Context()
+    const cleanup = await BeaconDefinition.setup(v2.ctx as any)
+    try {
+      v2.emit("session.created", {
+        sessionID: "ses_nested",
+        projectID: "project-1",
+        model: {},
+        info: {
+          id: "ses_nested",
+          model: { id: "claude-sonnet-4", providerID: "anthropic" },
+        },
+      })
+      await nextTurn()
+      await v2.fire("session.prompt", {
+        sessionID: "ses_nested",
+        messageID: "msg_user",
+        prompt: { text: "hi" },
+      })
+      v2.emit("session.text.ended", { sessionID: "ses_nested", assistantMessageID: "msg_1", ordinal: 0, text: "hello" })
+      await nextTurn()
+
+      expect(payloads.map((item) => [item.type, item.model])).toEqual([
+        ["session.created", "anthropic/claude-sonnet-4"],
+        ["chat.message", "anthropic/claude-sonnet-4"],
+        ["message.part.updated", "anthropic/claude-sonnet-4"],
+      ])
+      expect(payloads[0].properties.info).not.toHaveProperty("info")
+    } finally {
+      await (cleanup as any)()
+    }
+  })
+
+  test("cleans V1 state synchronously on move-out so rapid round-trip moves do not race with queued sends", async () => {
+    const releaseFirst = deferred()
+    const firstStarted = deferred()
+    const allDelivered = deferred()
+    const sent: any[] = []
+    ;(globalThis as any)[senderKey] = async (value: any) => {
+      if (sent.length === 0) {
+        firstStarted.resolve()
+        await releaseFirst.promise
+      }
+      sent.push(structuredClone(value))
+      if (sent.length === 4) allDelivered.resolve()
+    }
+    const cluster = v2Cluster([
+      { directory: "/repo/a", project: { id: "project-a", directory: "/repo/a", canonical: "/repo/a" } },
+      { directory: "/repo/b", project: { id: "project-b", directory: "/repo/b", canonical: "/repo/b" } },
+    ])
+    const cleanups = await Promise.all(cluster.nodes.map((node) => BeaconDefinition.setup(node.ctx as any)))
+    try {
+      cluster.emit("session.created", {
+        sessionID: "ses_fast",
+        projectID: "project-a",
+        location: { directory: "/repo/a" },
+      })
+      await firstStarted.promise
+      cluster.emit("session.execution.started", { sessionID: "ses_fast" })
+      // Move A -> B -> A while A's send queue is still blocked on the first payload.
+      cluster.emit("session.moved", { sessionID: "ses_fast", projectID: "project-b", location: { directory: "/repo/b" } })
+      cluster.emit("session.moved", { sessionID: "ses_fast", projectID: "project-a", location: { directory: "/repo/a" } })
+      cluster.emit("session.execution.started", { sessionID: "ses_fast" })
+      cluster.emit("session.text.ended", { sessionID: "ses_fast", assistantMessageID: "msg_after", ordinal: 0, text: "kept" })
+      await nextTurn()
+      releaseFirst.resolve()
+      await allDelivered.promise
+      await nextTurn()
+
+      expect(sent.map((item) => [item.type, item.directory])).toEqual([
+        ["session.created", "/repo/a"],
+        ["session.status", "/repo/a"],
+        ["session.status", "/repo/a"],
+        ["message.part.updated", "/repo/a"],
+      ])
+    } finally {
+      releaseFirst.resolve()
+      await Promise.all(cleanups.map((dispose) => (dispose as any)()))
+    }
   })
 })
 
