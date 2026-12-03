@@ -156,6 +156,40 @@ func TestInjectedUserBlocksAreRecordedAsContext(t *testing.T) {
 	}
 }
 
+// When Codex names each block, its names decide, not the text: in a message that mixes typed text
+// with blocks Codex wrote, every block not named "user.text" is context, and typed text that opens
+// like injected context is still the prompt.
+func TestMixedUserMessageIsSplitByKind(t *testing.T) {
+	typed := "<user_instructions>pasted from the wiki</user_instructions> now run the probe"
+	ref := SessionRef{ID: "codex-1", Path: "/tmp/codex-1.jsonl", Workspace: "/home/agent/project"}
+	mapped := MapSession(ref, decodeFixture(t, []string{
+		userMessageLine("u0", []string{"user.text", "agents_md.instructions", "skills.selected_skill_instructions", "unknown"},
+			typed, codexAgentsMD, codexSkillBody, codexHookPrompt),
+	}), MapOptions{})
+	got := prompts(mapped)
+	if len(got) != 1 || got[0].Event.Prompt.Text != typed {
+		t.Fatalf("prompts = %v, want only the typed block", got)
+	}
+	contexts := contextEvents(mapped)
+	if len(contexts) != 2 || len(contexts[asymptoteobserve.SystemContextInstructions]) != 2 || len(contexts[asymptoteobserve.SystemContextHookOutput]) != 1 {
+		t.Fatalf("contexts = %v, want AGENTS.md and the skill body as instructions and the hook prompt as hook_output", contexts)
+	}
+	var text strings.Builder
+	for _, items := range contexts {
+		for _, item := range items {
+			text.WriteString(threatrules.SystemInstructionsText(item.Event))
+		}
+	}
+	for _, marker := range []string{"BCN-Y5PE5M-B02", "BCN-TUDRTE-B07", "BCN-XZJMHC-C09W"} {
+		if !strings.Contains(text.String(), marker) {
+			t.Errorf("context text has no %s", marker)
+		}
+	}
+	if strings.Contains(text.String(), "pasted from the wiki") {
+		t.Error("typed text was recorded as context")
+	}
+}
+
 // A build that names no kinds: the blocks Beacon already kept out of the prompt are recorded as
 // context, and plain text is still the prompt. The environment is recorded too: without Codex's
 // name for a block, its tag alone does not leave it out, since anything Codex sends could open with

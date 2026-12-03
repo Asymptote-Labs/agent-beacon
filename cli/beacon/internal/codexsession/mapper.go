@@ -164,8 +164,9 @@ func (m *mapper) consumeMessage(record Record, item *ResponseItem, emit bool) {
 	}
 	switch strings.ToLower(item.Role) {
 	case "user":
-		m.emitContextBlocks(record, "user", injectedUserBlocks(item))
-		if text := userPromptText(item); text != "" {
+		typed, injected := splitUserMessage(item)
+		m.emitContextBlocks(record, "user", injected)
+		if text := textFromContent(typed); text != "" {
 			m.emitPrompt(record, text)
 		}
 	case "assistant":
@@ -194,33 +195,6 @@ func injectedContext(text string) bool {
 		}
 	}
 	return false
-}
-
-// userPromptText is what the person typed in a user-role message, or "" when the message is only
-// context Codex injected. Recording that context as a prompt titled every backfilled session after
-// its environment or AGENTS.md. Newer builds name each block's kind, and a message with kinds but
-// no "user.text" among them is injected context whatever its text says; blocks are otherwise
-// recognized by the prefixes Codex writes.
-func userPromptText(item *ResponseItem) string {
-	if kinds := item.contentItemKinds(); len(kinds) > 0 && !containsString(kinds, "user.text") {
-		return ""
-	}
-	blocks, ok := item.Content.([]interface{})
-	if !ok {
-		text := textFromContent(item.Content)
-		if injectedContext(text) {
-			return ""
-		}
-		return text
-	}
-	kept := make([]interface{}, 0, len(blocks))
-	for _, raw := range blocks {
-		if block, ok := raw.(map[string]interface{}); ok && injectedContext(firstString(block, "text", "content")) {
-			continue
-		}
-		kept = append(kept, raw)
-	}
-	return textFromContent(kept)
 }
 
 func containsString(values []string, want string) bool {

@@ -82,21 +82,37 @@ func messageBlocks(item *ResponseItem) []contextBlock {
 	return blocks
 }
 
-// injectedUserBlocks are the blocks of a user-role message that userPromptText leaves out of the
-// prompt: the whole message when its kinds hold no "user.text", otherwise the blocks opening with
-// one of the injectedContextPrefixes.
-func injectedUserBlocks(item *ResponseItem) []contextBlock {
+// splitUserMessage divides a user-role message into what the person typed, as content for
+// textFromContent, and the blocks Codex wrote itself. Recording Codex's blocks as a prompt titled
+// every backfilled session after its environment or AGENTS.md. Newer builds name each block's kind:
+// "user.text" is typed and any other kind is Codex's, whatever the block's text opens with, and a
+// message whose kinds hold no "user.text" is all Codex's. Without kinds that line up with the
+// blocks, a block is Codex's when it opens with one of the injectedContextPrefixes.
+func splitUserMessage(item *ResponseItem) (typed interface{}, injected []contextBlock) {
 	blocks := messageBlocks(item)
 	if kinds := item.contentItemKinds(); len(kinds) > 0 && !containsString(kinds, "user.text") {
-		return blocks
+		return nil, blocks
 	}
-	injected := blocks[:0]
+	raw, isList := item.Content.([]interface{})
+	if !isList {
+		if injectedContext(blocks[0].text) {
+			return nil, blocks
+		}
+		return item.Content, nil
+	}
+	kept := make([]interface{}, 0, len(raw))
 	for _, block := range blocks {
-		if injectedContext(block.text) {
+		codex := injectedContext(block.text)
+		if block.codexKind != "" {
+			codex = block.codexKind != "user.text"
+		}
+		if codex {
 			injected = append(injected, block)
+		} else {
+			kept = append(kept, raw[block.index])
 		}
 	}
-	return injected
+	return kept, injected
 }
 
 // emitContextBlocks records the blocks Codex wrote itself into a message, never anything the person
