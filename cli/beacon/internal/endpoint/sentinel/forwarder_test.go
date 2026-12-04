@@ -683,10 +683,11 @@ func TestForwarderUpgradeDoesNotResendTheArchivesAnOlderPackSent(t *testing.T) {
 	}
 }
 
-// A forwarder moved to another runtime log starts it as an install would, never sending its older
-// archives; and one whose checkpoints were lost gets them back from where it started, with the
-// forwarder stopped, so what it had not sent is still sent and those archives still are not.
-func TestForwarderStartsAnotherLogAsAnInstallWouldAndRestoresLostCheckpoints(t *testing.T) {
+// A forwarder moved to another runtime log starts every file that log already holds at its end, so
+// nothing written before the move is sent (an install's read_from applies only to the first log it
+// reads); and one whose checkpoints were lost gets them back from where it started, with the
+// forwarder stopped.
+func TestForwarderStartsAnotherLogAtItsEndAndRestoresLostCheckpoints(t *testing.T) {
 	f := newForwarderFixture(t)
 	if _, err := Install(validInstall()); err != nil {
 		t.Fatal(err)
@@ -709,9 +710,8 @@ func TestForwarderStartsAnotherLogAsAnInstallWouldAndRestoresLostCheckpoints(t *
 			t.Fatal(err)
 		}
 		for _, file := range files {
-			position, ok := vectorcheckpoint.ByChecksum(entries)[file.Checksum]
-			if file.Index < 2 && ok || file.Index >= 2 && position != file.End {
-				t.Fatalf("%s: %s has checkpoint %d (%t)", stage, file.Path, position, ok)
+			if position, ok := vectorcheckpoint.ByChecksum(entries)[file.Checksum]; !ok || position != file.End {
+				t.Fatalf("%s: %s has checkpoint %d (%t), want its end %d", stage, file.Path, position, ok, file.End)
 			}
 		}
 	}

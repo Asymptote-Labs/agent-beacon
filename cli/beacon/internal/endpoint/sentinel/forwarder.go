@@ -754,24 +754,27 @@ func Reconcile(opts ReconcileOptions) (ReconcileResult, error) {
 // settleOrigin makes Vector's checkpoints in dataDir say where the forwarder starts in every file of
 // the runtime log at logPath that existed when it started reading that log, before it runs a config
 // that reads every archive the log keeps and reads a file without a checkpoint as read_from says.
-// That point is recorded once, as the origin, when the forwarder first reads a log (an install,
-// the first run of this pack, or a move to another log): the live log and its newest archive start
-// where readFrom says, as they did when the pack read only those two, and every older archive at
-// its end. So an install or upgrade sends no more of the past than before, and a move to another
-// log does not send that log's history. A file written later is read whole. Checkpoints lost or
-// damaged later are written again from the origin. Nothing is written when the checkpoints already
-// say all this, which is the steady state.
+// That point is recorded once, as the origin, when the forwarder first reads a log. On an install
+// or the first run of this pack (no origin yet) the live log and its newest archive start where
+// readFrom says, as they did when the pack read only those two, and every older archive at its
+// end, so an install or upgrade sends no more of the past than before. On a move to another log
+// every file that log already holds starts at its end, as Beacon Cloud's forwarder starts one, so
+// nothing written to it before the move is sent. A file written later is read whole. Checkpoints
+// lost or damaged later are written again from the origin. Nothing is written when the checkpoints
+// already say all this, which is the steady state.
 //
 // Vector rewrites its checkpoints from memory, so a running forwarder is stopped first (stopped
 // reports it); one that may not be restarted now (noStart) is an error, as is a failure, and either
 // way the config that needs them must not be put in place.
 func settleOrigin(manager forwarderService, dataDir, logPath, readFrom string, noStart bool) (stopped bool, err error) {
-	plan, err := vectorcheckpoint.LoadPlan(dataDir, runtimeSourceID, logPath, readOrigin(dataDir), func(file vectorcheckpoint.File) int64 {
-		if file.Index >= 2 || readFrom == "end" {
+	origin := readOrigin(dataDir)
+	before := func(file vectorcheckpoint.File) int64 {
+		if origin != nil || file.Index >= 2 || readFrom == "end" {
 			return file.End
 		}
 		return 0
-	})
+	}
+	plan, err := vectorcheckpoint.LoadPlan(dataDir, runtimeSourceID, logPath, origin, before)
 	if err != nil || !plan.Needed() {
 		return false, err
 	}
