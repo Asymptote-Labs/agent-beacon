@@ -18,7 +18,7 @@ For the full enterprise review package, see the
 | Hosted dependency | None required for normal endpoint collection or hook execution |
 | LLM gateway (optional) | `beacon-gateway` listeners bind `127.0.0.1` by default; calls it lets through unanalyzed are recorded as `gateway.call_unrecorded` |
 | Removal | Endpoint uninstall removes managed service and configuration files, with explicit flags to keep logs or config |
-| Storage | Local `runtime.jsonl` on the endpoint, bounded by rotation at 10 MiB with five numbered archives |
+| Storage | Local `runtime.jsonl` on the endpoint, bounded by rotation at 10 MiB with 50 numbered archives (about 510 MiB) |
 
 ## Data Flow and Threat Model
 
@@ -65,7 +65,7 @@ Review the controls in
 Beacon endpoint operations are local to the managed machine. User-mode installs
 use per-user paths, while system-mode installs use root-managed configuration,
 log paths, and a local macOS LaunchDaemon. Runtime log storage is bounded: the
-active log rotates at 10 MiB and Beacon keeps up to five numbered local
+active log rotates at 10 MiB and Beacon keeps up to 50 numbered local
 archives. Normal endpoint collection does not require a hosted account, remote
 policy fetch, MDM API credentials, or external network connection.
 

@@ -156,14 +156,14 @@ func dshHookCaptureCheckAt(logPath, hooksPath, dshHome string) diagnostics.Check
 		return unreadable("dsh_sessions_unreadable", "the DeepSeek Harness session store "+store.SessionsDir, err)
 	}
 
-	// Every retained archive is read, newest first, stopping at the first that holds a hook event:
-	// archives are strictly older than the file before them, so that event is the latest one. Poll
-	// backfill writes into the same log, so on a busy machine the last hook event can sit several
-	// rotations back while capture is working fine.
+	// The local view of the log (writer.LocalViewLogPaths) is read, newest first, stopping at the
+	// first file that holds a hook event: archives are strictly older than the file before them, so
+	// that event is the latest one. Poll backfill writes into the same log, so on a busy machine the
+	// last hook event can sit several rotations back while capture is working fine.
 	//
 	var lastHook time.Time
 	hookSeen := false
-	paths := writer.RetainedLogPaths(logPath)
+	paths := writer.LocalViewLogPaths(logPath)
 	for _, path := range paths {
 		if ts, ok := endpointintegrations.LastHarnessEventByCollectionMethod(path, dshsession.Harness, asymptoteobserve.CollectionMethodHook); ok {
 			hookSeen = true
@@ -171,10 +171,11 @@ func dshHookCaptureCheckAt(logPath, hooksPath, dshHome string) diagnostics.Check
 			break
 		}
 	}
-	// Once the oldest archive slot is occupied, rotation has started discarding history, and a
-	// session last written before the oldest retained event has no evidence either way: its hook
-	// events, if it had any, are gone. Such sessions are not counted. Before that slot fills,
-	// nothing has been discarded and every session since install is fair evidence.
+	// Once the oldest archive slot of the view is occupied, the history before it is not read (it
+	// is past the view, or rotation has discarded it), and a session last written before the oldest
+	// event read has no evidence either way: its hook events, if it had any, are out of sight. Such
+	// sessions are not counted. Before that slot fills, nothing has left the view and every session
+	// since install is fair evidence.
 	var oldestRetained time.Time
 	if len(paths) > 0 {
 		if first, ok := endpointintegrations.FirstEventTime(paths[len(paths)-1]); ok {

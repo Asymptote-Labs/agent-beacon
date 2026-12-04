@@ -1,0 +1,38 @@
+# A config's or skill's file_sha256 and an MCP server's definition_hash become "hmac:" and the HMAC
+# of the digest. The name, path and home hashes stay: each sits beside its own cleartext.
+# The snapshot digests are a SHA-256 over every entry, file_sha256 and definition_hash included,
+# and become "hmac:" and the HMAC of the digest the same way: equal digests stay equal, which is
+# how a reader tells whether anything changed.
+if is_string(event.raw.inventory.snapshot_digest) && event.raw.inventory.snapshot_digest != "" {
+  event.raw.inventory.snapshot_digest = "hmac:" + encode_base16(hmac(string!(event.raw.inventory.snapshot_digest), key))
+}
+if is_string(event.raw.inventory.previous_snapshot_digest) && event.raw.inventory.previous_snapshot_digest != "" {
+  event.raw.inventory.previous_snapshot_digest = "hmac:" + encode_base16(hmac(string!(event.raw.inventory.previous_snapshot_digest), key))
+}
+if is_array(event.raw.inventory.configs) {
+  event.raw.inventory.configs = map_values(array!(event.raw.inventory.configs)) -> |value| {
+    item = object!(value)
+    if is_string(item.file_sha256) && item.file_sha256 != "" {
+      item.file_sha256 = "hmac:" + encode_base16(hmac(string!(item.file_sha256), key))
+    }
+    item
+  }
+}
+if is_array(event.raw.inventory.skills) {
+  event.raw.inventory.skills = map_values(array!(event.raw.inventory.skills)) -> |value| {
+    item = object!(value)
+    if is_string(item.file_sha256) && item.file_sha256 != "" {
+      item.file_sha256 = "hmac:" + encode_base16(hmac(string!(item.file_sha256), key))
+    }
+    item
+  }
+}
+if is_array(event.raw.inventory.mcp_servers) {
+  event.raw.inventory.mcp_servers = map_values(array!(event.raw.inventory.mcp_servers)) -> |value| {
+    item = object!(value)
+    if is_string(item.definition_hash) && item.definition_hash != "" {
+      item.definition_hash = "hmac:" + encode_base16(hmac(string!(item.definition_hash), key))
+    }
+    item
+  }
+}

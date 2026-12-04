@@ -35,6 +35,16 @@ type ResentReader interface {
 	ReadsResent() bool
 }
 
+// SessionKeyer is implemented by an analyzer that keys the ids the pipeline derives and writes:
+// the events analyzer, when it writes metadata with keyed digests. With a key, a root: session id
+// is an HMAC under it (rootSession) rather than a SHA-256 that, beside an app's known system text,
+// confirms a guessed first message, and so is the call id findings carry and a call's own session
+// is named by (callID), which an adapter may derive from the request body. A nil key leaves them
+// as they are.
+type SessionKeyer interface {
+	SessionKey() []byte
+}
+
 // Observer is called once per analyzed call, after its verdict, with everything the pipeline
 // knows of it, and returns records of its own for the call's batch. It runs on the analysis path
 // and must be fast.
@@ -91,8 +101,10 @@ type Finding struct {
 	Reason   string   `json:"reason"`
 	Session  string   `json:"session,omitempty"`
 	Gateway  string   `json:"gateway"`
-	CallID   string   `json:"call_id"`
-	Phase    string   `json:"phase"`
+	// CallID is the gateway's id for the call, keyed as a call's own session is when the pipeline
+	// has a session key (SessionKeyer).
+	CallID string `json:"call_id"`
+	Phase  string `json:"phase"`
 	// Evidence identifies what matched, in the analyzer's own terms (Beacon: event ids).
 	Evidence []string `json:"evidence,omitempty"`
 }

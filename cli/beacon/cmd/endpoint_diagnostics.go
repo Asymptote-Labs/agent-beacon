@@ -19,6 +19,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/dshsession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/embedded"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/asymptote"
 	endpointcollector "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/collector"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/detect"
@@ -34,6 +35,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sysacl"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/managedprivacy"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/version"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -193,6 +195,9 @@ func buildDoctorResult(status lifecycle.Status, generatedAt time.Time) doctorRes
 		}
 	}
 	if check, ok := gitHookBudgetCheck(status.LogPath, generatedAt); ok {
+		checks = append(checks, check)
+	}
+	if check, ok := metadataHashKeyCheck(status.RuntimeLog.EffectiveUserMode); ok {
 		checks = append(checks, check)
 	}
 	var spoolRoots []string
@@ -525,11 +530,32 @@ func runEndpointInventoryHeartbeat(cmd *cobra.Command, args []string) error {
 		// The inventory job is on by default and runs as the user, so it is where a local-only
 		// endpoint's live sessions are counted.
 		recordLiveTraces(cfg.LogPath, cfg.UserMode)
+		switchLegacyForwarder(cfg.UserMode)
 	}
 	if endpointOpts.jsonOutput {
 		_ = json.NewEncoder(os.Stdout).Encode(result)
 	}
 	return err
+}
+
+// switchLegacyForwarder finishes, from the scheduled inventory job, an upgrade that left the Beacon
+// Cloud forwarder on an earlier version's config because stopping it left events queued in its
+// disk buffer (uploads were failing then). The reconcile it runs does what the upgrade did: waits
+// for the queue while the forwarder runs, stops it and switches it over if nothing is left, and
+// otherwise starts it again on its config. It costs a stat on every other endpoint, and nothing
+// once the forwarder has switched.
+func switchLegacyForwarder(userMode bool) {
+	if !asymptote.Connected(userMode) || !asymptote.LegacyForwarderRunning(userMode) {
+		return
+	}
+	result, err := asymptote.ReconcileForwarder(asymptote.ReconcileOptions{UserMode: userMode})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: could not switch the Beacon Cloud forwarder over: %v\n", err)
+		return
+	}
+	if msg := result.Message(); msg != "" {
+		fmt.Fprintln(os.Stderr, msg)
+	}
 }
 
 // systemHeartbeatScope resolves the console user a system-mode heartbeat should inventory. A
@@ -655,28 +681,7 @@ func writeInventoryHeartbeat(cfg endpointconfig.Config, settings endpointconfig.
 }
 
 func writeInventorySnapshotEvents(cfg endpointconfig.Config, settings endpointconfig.InventorySettings, result endpointinventory.Result, trigger, digest, previousDigest string, writeSnapshot bool) (inventoryHeartbeatWriteResult, error) {
-	counts := endpointinventory.CountsFor(result)
-	inventoryMeta := map[string]interface{}{
-		"generated_at":             result.GeneratedAt,
-		"runtimes":                 settings.Runtimes,
-		"trigger":                  trigger,
-		"snapshot_digest":          digest,
-		"previous_snapshot_digest": previousDigest,
-		"counts":                   counts,
-		// Metadata only (mode and hashes). It is what distinguishes a liveness heartbeat written
-		// with nobody at the console from one for an unchanged inventory.
-		"user_scope": result.UserScope,
-	}
-	if edition := version.ReportedEdition(); edition != "" {
-		inventoryMeta["edition"] = edition
-	}
-	if previousDigest == "" {
-		inventoryMeta["change_reason"] = "initial"
-	} else if previousDigest != digest {
-		inventoryMeta["change_reason"] = "changed"
-	} else {
-		inventoryMeta["change_reason"] = "unchanged"
-	}
+	run := endpointinventory.Run{Runtimes: settings.Runtimes, Trigger: trigger, Digest: digest, PreviousDigest: previousDigest, Edition: version.ReportedEdition()}
 	heartbeat := schema.NewEvent(schema.NewEventOptions{
 		Action:       "inventory.heartbeat",
 		Category:     "inventory",
@@ -685,7 +690,7 @@ func writeInventorySnapshotEvents(cfg endpointconfig.Config, settings endpointco
 		Harness:      schema.HarnessInfo{Name: "endpoint"},
 		Message:      "Agent configuration inventory heartbeat observed",
 	})
-	heartbeat.Raw = map[string]interface{}{"inventory": inventoryMeta}
+	heartbeat.Raw = map[string]interface{}{"inventory": endpointinventory.HeartbeatRaw(result, run)}
 	inventoryLogPath := endpointinventory.LogPath(cfg.LogPath, cfg.UserMode)
 	if _, err := writer.AppendEvent(heartbeat, writer.Options{Path: inventoryLogPath, UserMode: cfg.UserMode}); err != nil {
 		return inventoryHeartbeatWriteResult{SnapshotDigest: digest, PreviousDigest: previousDigest}, err
@@ -702,53 +707,12 @@ func writeInventorySnapshotEvents(cfg endpointconfig.Config, settings endpointco
 		Harness:      schema.HarnessInfo{Name: "endpoint"},
 		Message:      "Agent configuration inventory snapshot observed",
 	})
-	// The scanner has already redacted what it captures and cut file contents to max_content_bytes;
-	// an MCP server definition, whose keys come from the user's config, had the field-name and flag
-	// rules applied (inventory.redactStructured). CleanValue redacts every string in them again and
-	// leaves our own field names such as env_keys, a list of variable names, as they are. Its limit
-	// is max_content_bytes, so captured contents are not cut again, but never below the raw-field
-	// limit the event writer applies to other raw strings, so a small max_content_bytes does not cut
-	// paths, names and hashes.
-	contentLimit := max(endpointinventory.ContentLimit(settings.MaxContentBytes), asymptoteobserve.DefaultRawStringLimit)
-	snapshot.Raw = map[string]interface{}{
-		"inventory": map[string]interface{}{
-			"generated_at":             result.GeneratedAt,
-			"runtimes":                 settings.Runtimes,
-			"trigger":                  trigger,
-			"snapshot_digest":          digest,
-			"previous_snapshot_digest": previousDigest,
-			"counts":                   counts,
-			"user_scope":               result.UserScope,
-			"configs":                  asymptoteobserve.CleanValue(existingInventoryConfigs(result.Configs), contentLimit),
-			"mcp_servers":              asymptoteobserve.CleanValue(result.MCPServers, contentLimit),
-			"skills":                   asymptoteobserve.CleanValue(existingInventorySkills(result.Skills), contentLimit),
-		},
-	}
+	snapshot.Raw = map[string]interface{}{"inventory": endpointinventory.SnapshotRaw(result, run, settings.MaxContentBytes)}
 	if _, err := writer.AppendEvent(snapshot, writer.Options{Path: inventoryLogPath, UserMode: cfg.UserMode}); err != nil {
 		return out, err
 	}
 	out.SnapshotWritten = true
 	return out, nil
-}
-
-func existingInventoryConfigs(configs []endpointinventory.Config) []endpointinventory.Config {
-	out := make([]endpointinventory.Config, 0, len(configs))
-	for _, config := range configs {
-		if config.Exists {
-			out = append(out, config)
-		}
-	}
-	return out
-}
-
-func existingInventorySkills(skills []endpointinventory.Skill) []endpointinventory.Skill {
-	out := make([]endpointinventory.Skill, 0, len(skills))
-	for _, skill := range skills {
-		if skill.Exists {
-			out = append(out, skill)
-		}
-	}
-	return out
 }
 
 func filterInventoryResult(result endpointinventory.Result, runtimes []string) endpointinventory.Result {
@@ -848,7 +812,7 @@ func runEndpointBundleDiagnostics(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	if endpointOpts.includeEventSummaries || endpointOpts.includeRawEvents {
-		if err := writeEventBundleFiles(out, cfg.LogPath, endpointOpts.includeRawEvents); err != nil {
+		if err := writeEventBundleFiles(out, cfg.LogPath, endpointOpts.includeRawEvents, bundleLineHash()); err != nil {
 			return err
 		}
 	}
@@ -1969,7 +1933,50 @@ func writeJSONFile(path string, value interface{}) error {
 	return os.WriteFile(path, append(data, '\n'), 0644)
 }
 
-func writeEventBundleFiles(out, logPath string, includeRaw bool) error {
+// metadataHashKeyCheck reports, for an endpoint whose Metadata-only forwarding writes keyed or
+// omitted hashes, the mode and whether its key is there: Vector reads the key only when it starts
+// and `vector validate` never does, so a lost key shows up as a forwarder that will not start.
+func metadataHashKeyCheck(userMode bool) (diagnostics.Check, bool) {
+	if !asymptote.Connected(userMode) {
+		return diagnostics.Check{}, false
+	}
+	enrollment, err := asymptote.LoadEnrollment(userMode)
+	if err != nil || enrollment.PrivacyMode != managedprivacy.MetadataOnly {
+		return diagnostics.Check{}, false
+	}
+	mode := recordedMetadataHash(enrollment.MetadataHash)
+	if mode == asymptoteobserve.MetadataHashPlain {
+		return diagnostics.Check{}, false
+	}
+	path := asymptote.MetadataHashKeyPath(userMode)
+	check := diagnostics.Check{Name: "metadata_hash_key", Target: path, Evidence: "metadata_hash_" + mode}
+	if _, err := asymptote.ReadMetadataHashKey(path); err != nil {
+		check.Status, check.Severity = diagnostics.StatusFail, "high"
+		check.Message = fmt.Sprintf("Metadata-only forwarding writes %s hashes, but its key cannot be read, so the forwarder cannot start: %v", mode, err)
+		check.Action = "run `beacon endpoint repair` to make a new key; event ids and hashes forwarded from then on differ from earlier ones"
+		return check, true
+	}
+	check.Status, check.Severity = diagnostics.StatusOK, "info"
+	check.Message = fmt.Sprintf("Metadata-only forwarding writes %s hashes with this endpoint's key", mode)
+	return check, true
+}
+
+// bundleLineHash names a runtime line in event-summaries.json: by its SHA-256, or, when this
+// endpoint forwards Metadata-only with keyed hashes, by an HMAC under its key, and not at all with
+// omitted ones or a key this account cannot read. A digest of a whole line, content included,
+// confirms a guessed line just as a plain event.id does.
+func bundleLineHash() func(line string) string {
+	digest, err := forwardingMetadata()
+	switch {
+	case err != nil:
+		return func(string) string { return "" }
+	case digest.Mode() == asymptoteobserve.MetadataHashPlain:
+		return func(line string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(line))) }
+	}
+	return digest.Hash
+}
+
+func writeEventBundleFiles(out, logPath string, includeRaw bool, lineHash func(string) string) error {
 	data, err := os.ReadFile(logPath)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -1987,15 +1994,17 @@ func writeEventBundleFiles(out, logPath string, includeRaw bool) error {
 		if err := json.Unmarshal([]byte(line), &event); err != nil {
 			continue
 		}
-		hash := fmt.Sprintf("%x", sha256.Sum256([]byte(line)))
-		summaries = append(summaries, map[string]interface{}{
+		summary := map[string]interface{}{
 			"timestamp": event.Timestamp,
 			"category":  event.Event.Category,
 			"action":    event.Event.Action,
 			"severity":  event.Severity,
 			"harness":   event.Harness.Name,
-			"hash":      hash,
-		})
+		}
+		if hash := lineHash(line); hash != "" {
+			summary["hash"] = hash
+		}
+		summaries = append(summaries, summary)
 	}
 	if err := writeJSONFile(filepath.Join(out, "event-summaries.json"), summaries); err != nil {
 		return err

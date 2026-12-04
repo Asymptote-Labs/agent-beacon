@@ -30,17 +30,11 @@ func TestStageBackfillCountsTheSessionsItStages(t *testing.T) {
 		sessionLine("2026-09-21T00:00:02Z", "claude_code", "s1", "e3"),
 		backfillTestLine("2026-09-21T00:00:03Z", "poll", "no-session"),
 	)
-	full, err := StageBackfill(logPath, BackfillOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	full := stageHistory(t, logPath, BackfillOptions{})
 	if full.Events != 5 || full.Sessions != 3 {
 		t.Fatalf("full = %+v, want 5 events in 3 sessions", full)
 	}
-	cut, err := StageBackfill(logPath, BackfillOptions{MaxBytes: full.Bytes - int64(len(trimmed)+1)})
-	if err != nil {
-		t.Fatal(err)
-	}
+	cut := stageHistory(t, logPath, BackfillOptions{MaxBytes: full.Bytes - int64(len(trimmed)+1)})
 	if !cut.Trimmed || cut.Events != 4 || cut.Sessions != 2 {
 		t.Fatalf("trimmed = %+v, want 4 events in 2 sessions", cut)
 	}

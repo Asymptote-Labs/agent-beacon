@@ -1,0 +1,36 @@
+# A digest becomes "hmac:" and the HMAC of it, so equal digests stay equal (a diff's diff_hash
+# still equals its content.hash).
+if is_string(event.content.hash) && event.content.hash != "" {
+  event.content.hash = "hmac:" + encode_base16(hmac(string!(event.content.hash), key))
+}
+if is_string(event.file.diff_hash) && event.file.diff_hash != "" {
+  event.file.diff_hash = "hmac:" + encode_base16(hmac(string!(event.file.diff_hash), key))
+}
+# A size rounds up to a power of two, at least 64, at most 2^62. VRL has no logarithm: the bit
+# length of size - 1 is the power, read back from a one followed by zeros.
+if is_integer(event.content.bytes) && int!(event.content.bytes) > 0 {
+  size = int!(event.content.bytes)
+  if size <= 64 {
+    size = 64
+  } else {
+    bits = strlen(string!(format_int!(size - 1, base: 2)))
+    if bits > 62 {
+      bits = 62
+    }
+    size = parse_int!(slice!("100000000000000000000000000000000000000000000000000000000000000", 0, bits + 1), base: 2)
+  }
+  event.content.bytes = size
+}
+if is_integer(event.file.diff_bytes) && int!(event.file.diff_bytes) > 0 {
+  size = int!(event.file.diff_bytes)
+  if size <= 64 {
+    size = 64
+  } else {
+    bits = strlen(string!(format_int!(size - 1, base: 2)))
+    if bits > 62 {
+      bits = 62
+    }
+    size = parse_int!(slice!("100000000000000000000000000000000000000000000000000000000000000", 0, bits + 1), base: 2)
+  }
+  event.file.diff_bytes = size
+}

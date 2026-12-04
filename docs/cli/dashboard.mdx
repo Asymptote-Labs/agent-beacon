@@ -19,8 +19,9 @@ beacon endpoint dashboard
 
 The dashboard reads the configured runtime JSONL log and provides a read-only view
 of local Beacon events. It follows Beacon's local rotation pattern, so session
-lists and event details can include the active file and numbered archives such as
-`runtime.jsonl.1`. In the default CLI setup, it reads the same per-user log used
+lists and event details can include the active file and its five newest numbered
+archives (`runtime.jsonl.1` through `runtime.jsonl.5`, about 60 MiB); the older
+archives the log keeps are there for forwarding and the local trace history. In the default CLI setup, it reads the same per-user log used
 by Antigravity CLI, Claude Code, Cline, Cursor, Devin CLI, Devin Desktop, Factory
 Droid, Grok Build, Hermes Agent, OpenCode, and the other supported hook, plugin,
 poll, and OTLP collection paths.
@@ -98,7 +99,7 @@ individual session's timeline; Beacon does not merge the group.
 beacon endpoint dashboard
 ```
 
-The dashboard binds to loopback by default and reads the configured runtime log and its local rotated archives. It is intended for local investigation, not remote administration.
+The dashboard binds to loopback by default and reads the configured runtime log and its five newest rotated archives. It is intended for local investigation, not remote administration.
 
 The command prints the address to open, including a secret for this run:
 

@@ -3,12 +3,14 @@ package asymptote
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/vectorcheckpoint"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 )
 
@@ -40,6 +42,21 @@ func stagedIDs(t *testing.T, path string) []string {
 	return ids
 }
 
+// stageHistory stages what a first connection to an organization sends from before it: the
+// session-store history opts bounds.
+func stageHistory(t *testing.T, logPath string, opts BackfillOptions) BackfillResult {
+	t.Helper()
+	files, err := vectorcheckpoint.RetainedFiles(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := stageConnection(logPath, stagePlan{files: files, history: &opts})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return *result
+}
+
 func TestStageBackfillCopiesRecentPollLinesOldestFileFirst(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
 	writeLines(t, logPath+".1",
@@ -52,10 +69,7 @@ func TestStageBackfillCopiesRecentPollLinesOldestFileFirst(t *testing.T) {
 		backfillTestLine("2026-09-22T00:00:00Z", "poll", "recent"),
 	)
 
-	result, err := StageBackfill(logPath, BackfillOptions{Since: time.Date(2026, 9, 10, 0, 0, 0, 0, time.UTC)})
-	if err != nil {
-		t.Fatal(err)
-	}
+	result := stageHistory(t, logPath, BackfillOptions{Since: time.Date(2026, 9, 10, 0, 0, 0, 0, time.UTC)})
 	if result.Path != filepath.Join(filepath.Dir(logPath), BackfillLogName) || result.Events != 2 || result.Trimmed {
 		t.Fatalf("result = %+v", result)
 	}
@@ -75,10 +89,7 @@ func TestStageBackfillKeepsTheNewestLinesThatFit(t *testing.T) {
 	newer := backfillTestLine("2026-09-21T00:00:00Z", "poll", "newer")
 	writeLines(t, logPath, older, newer)
 
-	result, err := StageBackfill(logPath, BackfillOptions{MaxBytes: int64(len(newer) + 1)})
-	if err != nil {
-		t.Fatal(err)
-	}
+	result := stageHistory(t, logPath, BackfillOptions{MaxBytes: int64(len(newer) + 1)})
 	if !result.Trimmed || result.Events != 1 || result.Bytes != int64(len(newer)+1) {
 		t.Fatalf("result = %+v", result)
 	}
@@ -90,10 +101,7 @@ func TestStageBackfillKeepsTheNewestLinesThatFit(t *testing.T) {
 func TestStageBackfillWritesNothingWithoutBackfill(t *testing.T) {
 	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
 	writeLines(t, logPath, backfillTestLine("2026-09-21T00:00:00Z", "otlp", "live"))
-	result, err := StageBackfill(logPath, BackfillOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	result := stageHistory(t, logPath, BackfillOptions{})
 	if result.Events != 0 {
 		t.Fatalf("result = %+v", result)
 	}
@@ -143,7 +151,11 @@ func TestVectorConfigReadsTheStagedBackfillFromTheBeginningInEveryPrivacyMode(t 
 	}
 }
 
-func TestEveryConnectStagesTheBackfillBeforeTheForwarderStarts(t *testing.T) {
+// A new connection stages its history before the forwarder starts. A connect that goes on with the
+// same connection stages nothing: the runtime source resumes at its checkpoints, which already
+// cover what the session sweep wrote since, and the staged file is left for the backfill source to
+// finish where it was.
+func TestOnlyANewConnectionStagesTheBackfillBeforeTheForwarderStarts(t *testing.T) {
 	testenv.SetHome(t, t.TempDir())
 	isolateVectorDiscovery(t)
 	fd := newFakeDashboard(t)
@@ -161,12 +173,7 @@ func TestEveryConnectStagesTheBackfillBeforeTheForwarderStarts(t *testing.T) {
 				t.Error("backfill sync ran after the device key was stored")
 			}
 			now := time.Now().UTC().Format(time.RFC3339)
-			lines := []string{backfillTestLine(now, "poll", "fresh")}
-			if synced > 1 {
-				// Written while the endpoint was connected or not; the re-connect stages it too.
-				lines = append(lines, backfillTestLine(now, "poll", "later"))
-			}
-			writeLines(t, opts.LogPath, lines...)
+			writeLines(t, opts.LogPath, backfillTestLine(now, "poll", fmt.Sprintf("sweep-%d", synced)))
 			return errors.New("one runtime could not be read")
 		},
 	}
@@ -183,84 +190,18 @@ func TestEveryConnectStagesTheBackfillBeforeTheForwarderStarts(t *testing.T) {
 	if synced != 1 || result.Backfill == nil || result.Backfill.Events != 1 || loadsAtStage != 1 {
 		t.Fatalf("synced=%d backfill=%+v staged-before-load=%d", synced, result.Backfill, loadsAtStage)
 	}
-
-	// A re-connect sweeps and stages again, as a new file the backfill source reads from the
-	// beginning, so history written while the endpoint was not connected still arrives.
 	first, err := os.Stat(staged)
 	if err != nil {
 		t.Fatal(err)
 	}
-	loadsAtStage = 0
+
 	again, err := Connect(context.Background(), opts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if synced != 2 || again.Backfill == nil || again.Backfill.Events != 2 || loadsAtStage != 1 {
-		t.Fatalf("re-connect synced=%d backfill=%+v staged-before-load=%d", synced, again.Backfill, loadsAtStage)
-	}
 	second, err := os.Stat(staged)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if os.SameFile(first, second) {
-		t.Fatal("re-connect rewrote the staged backfill in place; the inode-fingerprinted source would resume at the old offset")
-	}
-}
-
-func TestPrivacyModeChangeRestagesTheBackfillInTheNewMode(t *testing.T) {
-	testenv.SetHome(t, t.TempDir())
-	isolateVectorDiscovery(t)
-	fd := newFakeDashboard(t)
-	vector := fakeVector(t, "0.56.0", 0)
-	fwd := &fakeForwarder{supported: true}
-	opts := connectOptions(t, fd, fwd, vector)
-	writeLines(t, opts.LogPath, backfillTestLine(time.Now().UTC().Format(time.RFC3339), "poll", "fresh"))
-	opts.Backfill = &ConnectBackfill{}
-	if _, err := Connect(context.Background(), opts); err != nil {
-		t.Fatal(err)
-	}
-	staged := BackfillLogPath(opts.LogPath)
-	first, err := os.Stat(staged)
-	if err != nil {
-		t.Fatalf("first connect did not stage: %v", err)
-	}
-	opts.PrivacyMode = "metadata-only"
-	result, err := Connect(context.Background(), opts)
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, err := os.Stat(staged)
-	if err != nil || result.Backfill == nil || result.Backfill.Events != 1 {
-		t.Fatalf("a privacy mode change did not restage the backfill: %v %+v", err, result.Backfill)
-	}
-	if os.SameFile(first, second) {
-		t.Fatal("a privacy mode change kept the old staged backfill")
-	}
-}
-
-func TestPrivacyModeChangeWithNothingToRestageDropsTheOldStagedBackfill(t *testing.T) {
-	testenv.SetHome(t, t.TempDir())
-	isolateVectorDiscovery(t)
-	fd := newFakeDashboard(t)
-	fwd := &fakeForwarder{supported: true}
-	opts := connectOptions(t, fd, fwd, fakeVector(t, "0.56.0", 0))
-	writeLines(t, opts.LogPath, backfillTestLine(time.Now().UTC().Format(time.RFC3339), "poll", "fresh"))
-	opts.Backfill = &ConnectBackfill{}
-	if _, err := Connect(context.Background(), opts); err != nil {
-		t.Fatal(err)
-	}
-	staged := BackfillLogPath(opts.LogPath)
-	if _, err := os.Stat(staged); err != nil {
-		t.Fatalf("first connect did not stage: %v", err)
-	}
-	// The window now holds nothing, so no new-mode copy replaces the old one.
-	opts.Backfill = &ConnectBackfill{Options: BackfillOptions{Since: time.Now().Add(time.Hour)}}
-	opts.PrivacyMode = "metadata-only"
-	if _, err := Connect(context.Background(), opts); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(staged); !os.IsNotExist(err) {
-		t.Fatal("a privacy mode change left the old-mode staged backfill for the forwarder to ship")
+	if err != nil || synced != 2 || again.Backfill != nil || !os.SameFile(first, second) {
+		t.Fatalf("re-connect synced=%d backfill=%+v kept the staged file=%t (%v)", synced, again.Backfill, err == nil && os.SameFile(first, second), err)
 	}
 }
 

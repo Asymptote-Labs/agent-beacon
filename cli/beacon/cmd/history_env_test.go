@@ -10,6 +10,7 @@ import (
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/telemetry"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // Every test in this package runs with the local history pointed at a path that does not exist, so
@@ -50,6 +51,7 @@ func TestMain(m *testing.M) {
 	_ = os.Setenv(telemetry.EnvTelemetry, "0")
 	_ = os.Unsetenv(telemetry.EnvDoNotTrack)
 	shareAutoCloud = func() (bool, string) { return false, "" }
+	shareMetadataHash = func() (string, string) { return asymptoteobserve.MetadataHashPlain, "" }
 	// The dashboard commands must not depend on the system config of the machine running the tests.
 	dashboardSystemDisabled = func() (bool, error) { return false, nil }
 	code := m.Run()

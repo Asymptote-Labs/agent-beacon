@@ -44,7 +44,7 @@ import (
 //
 // It is bounded twice. The window keeps it to recent sessions, and the byte budget keeps it to a
 // fraction of the runtime log's rotation window (DefaultRotateBytes times the live file and
-// DefaultRotateArchives archives, 60 MiB), so a machine with years of history cannot rotate out
+// DefaultRotateArchives archives, about 510 MiB), so a machine with years of history cannot rotate out
 // the live telemetry the log already holds. No one runtime may take more than its share, so a
 // heavy Claude Code history still leaves room for Codex. Whatever does not fit is not lost: the
 // cursors move only past what was written, and a manual sync reads the rest.
@@ -198,8 +198,8 @@ type endpointBackfillRuntimeResult struct {
 	Sync    string
 	Events  int
 	Limited bool
-	// RetentionLimited says the runtime stopped before log rotation would discard what it had
-	// written, rather than at its share of the size budget.
+	// RetentionLimited says the runtime stopped before log rotation would move what it had written
+	// out of the local view of the log, rather than at its share of the size budget.
 	RetentionLimited bool
 	Err              error
 	// Oversized names the databases a system backfill would not copy because they are too large;
@@ -662,7 +662,7 @@ func drainWorkspaceSpools(logPath string, total *writer.Budget) (endpointBackfil
 }
 
 // onlyStopped reports whether err says nothing but that the sweep stopped early: the budget ran
-// out, or writing more would have rotated the sweep's own output out of the log. Either way the
+// out, or writing more would have rotated the sweep's own output out of the local view. Either way the
 // collector's cursors stop at what was written and the runtime's sync reads the rest.
 func onlyStopped(err error) bool {
 	if joined, ok := err.(interface{ Unwrap() []error }); ok {
@@ -717,7 +717,7 @@ func reportSessionSweep(out io.Writer, label string, result endpointBackfillResu
 		case r.Err != nil:
 			fmt.Fprintf(out, "  %s: %v; retry with `%s`.\n", r.Name, r.Err, r.Sync)
 		case r.RetentionLimited:
-			fmt.Fprintf(out, "  %s: stopped before log rotation would discard what it wrote; `%s` reads the rest.\n", r.Name, r.Sync)
+			fmt.Fprintf(out, "  %s: stopped before log rotation would move what it wrote out of the local view; `%s` reads the rest.\n", r.Name, r.Sync)
 		case r.Limited:
 			fmt.Fprintf(out, "  %s: stopped at the backfill size limit; `%s` reads the rest.\n", r.Name, r.Sync)
 		}

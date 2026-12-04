@@ -1,6 +1,7 @@
 package asymptote
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -29,6 +30,8 @@ type fakeDashboard struct {
 	// deviceKey overrides the key the exchange mints, so a test can tell a rotated key
 	// from the one it replaced.
 	deviceKey string
+	// orgID overrides the organization the exchange enrolls into.
+	orgID string
 }
 
 func newFakeDashboard(t *testing.T) *fakeDashboard {
@@ -74,7 +77,7 @@ func newFakeDashboard(t *testing.T) *fakeDashboard {
 				"device_key":        key,
 				"key_prefix":        "bcn_device_abcdefgh",
 				"ingest_url":        ingest,
-				"organization_id":   "org-1",
+				"organization_id":   cmp.Or(fd.orgID, "org-1"),
 				"organization_name": "Asymptote Test",
 				"email":             "person@example.com",
 				"scopes":            []string{"ingest:write"},
