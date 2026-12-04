@@ -135,7 +135,9 @@ func coerceTranscriptCandidates(v interface{}) []transcriptRecord {
 					out = append(out, child)
 				}
 			}
-			return out
+			if len(out) > 0 {
+				return out
+			}
 		}
 	}
 	return []transcriptRecord{rec}
