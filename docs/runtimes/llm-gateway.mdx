@@ -185,8 +185,9 @@ For Copilot Chat, the gateway recognizes VS Code's default GitHub MCP Server pre
 `mcp_`, so server titles with underscores can be ambiguous.
 
 The gateway matches tool names across clients and records an unrecognized tool as `tool.invoked`.
-For Gemini CLI's `read_many_files`, each distinct requested path or glob gets its own
-`file.read` event. The gateway records the patterns as supplied by the client.
+For Gemini CLI's `read_many_files`, the gateway emits a `file.read` event for the first 65
+distinct paths or globs in each call. It reads `paths` before `include` and records the patterns
+as supplied by the client.
 
 ### History a request resends
 

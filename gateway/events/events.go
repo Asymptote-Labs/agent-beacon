@@ -566,9 +566,9 @@ func (b *builder) response() {
 		b.add(e, true)
 	}
 	for _, tc := range llm.ToolCalls(resp.Parts) {
-		// A call whose arguments name several targets is an event for each, each judged alone
-		// (Harness.Bind). They share the call's id. The targets and tool.argument on the additional
-		// targets keep the event IDs distinct.
+		// Record one event per target returned by Harness.Bind so each can be judged on its own.
+		// The events share the call's id. The targets and tool.argument on the additional targets
+		// keep the event IDs distinct.
 		call, others := b.t.Harness.Bind(tc.Name, tc.Arguments)
 		complete := arguments(tc.Arguments, len(others) > 0)
 		b.toolCall(tc, call, complete)
