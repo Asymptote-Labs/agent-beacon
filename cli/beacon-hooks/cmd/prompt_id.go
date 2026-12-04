@@ -20,8 +20,9 @@ import (
 // model-authored, and an argument that happened to be named turn_id is not the runtime naming its
 // turn.
 //
-// Claude Code's hook payloads carry no prompt id, but they carry the transcript path, and Claude
-// Code writes the prompt's id into that transcript; see claudeTranscriptPromptID.
+// Claude Code's UserPromptSubmit payload carries the prompt's own id as prompt_id (2.1.302 sends
+// it). Its other hooks are given the id from the transcript Claude Code writes it into; see
+// claudeTranscriptPromptID.
 //
 // Every event a payload produces gets the id -- a tool call and the file edits it caused belong to
 // the same prompt -- and an id a mapper already set is left alone.
@@ -49,8 +50,9 @@ func applyPromptID(fields, input map[string]interface{}) {
 //
 // UserPromptSubmit is excluded deliberately. It runs before Claude Code records the prompt it is
 // about, so the newest id in the transcript at that moment is the previous prompt's, and stamping
-// it would put the new prompt in the old turn. That event's id comes from Claude Code's own OTLP
-// user_prompt event, which carries it. Session start and end are not part of any one turn.
+// it would put the new prompt in the old turn. That event's id comes from its own payload's
+// prompt_id, which the hook and Claude Code's OTLP user_prompt event share, so the two reports of
+// one prompt get one event.id. Session start and end are not part of any one turn.
 func claudeTurnScopedHook(input map[string]interface{}) bool {
 	switch getFirstStr(input, "hook_event_name", "hookEventName") {
 	case "PreToolUse", "PostToolUse", "PostToolUseFailure", "PermissionRequest", "PermissionDenied",

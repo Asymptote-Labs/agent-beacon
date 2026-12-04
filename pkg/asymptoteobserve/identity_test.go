@@ -102,6 +102,27 @@ func TestEventIDForLineIsStableAcrossReleases(t *testing.T) {
 	}
 }
 
+// Issue #1394: Claude Code reports each prompt from its UserPromptSubmit hook and from its OTLP
+// user_prompt event. The two agree on the session and prompt.id and on little else, and must name
+// one event. A runtime whose prompt ids are only turn numbers keeps one event per report.
+func TestEventIDForLineNamesAPromptByItsPromptID(t *testing.T) {
+	prompt := func(harness, method, timestamp, promptID, rest string) []byte {
+		return []byte(`{"timestamp":"` + timestamp + `","event":{"action":"prompt.submitted"},"harness":{"name":"` + harness +
+			`","collection_method":"` + method + `"},"session":{"id":"s1"` + rest + `},"prompt":{"id":"` + promptID + `","text":"fix it"}}`)
+	}
+	hook := EventIDForLine(prompt("claude_code", "hook", "2026-12-01T18:24:00Z", "p-1", `,"working_directory":"/repo"`))
+	if export := EventIDForLine(prompt("claude_code", "otlp", "2026-12-01T18:24:00.4Z", "p-1", "")); export != hook {
+		t.Fatalf("one prompt reported by the hook and the export derived two IDs: %s and %s", hook, export)
+	}
+	if next := EventIDForLine(prompt("claude_code", "hook", "2026-12-01T18:24:00Z", "p-2", `,"working_directory":"/repo"`)); next == hook {
+		t.Fatal("two prompts derived one ID")
+	}
+	first := EventIDForLine(prompt("kimi_code", "hook", "2026-12-01T18:24:00Z", "3", ""))
+	if again := EventIDForLine(prompt("kimi_code", "hook", "2026-12-01T18:30:00Z", "3", "")); again == first {
+		t.Fatal("a turn number named two Kimi Code prompts as one")
+	}
+}
+
 // Cursor's export is the only path that carries a Grok Bot tool-call id, and it carries it under
 // a vendor-prefixed key no other runtime writes. The alias belongs in this list rather than in
 // the exporter's Grok Bot normalizer so that gen_ai.tool.call.id is promoted the same way on

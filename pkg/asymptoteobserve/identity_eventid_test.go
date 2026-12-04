@@ -95,8 +95,11 @@ func randomEvent(r *rand.Rand) obs.Event {
 	e := obs.Event{
 		Timestamp: "2026-11-09T10:00:00.000000000Z", Vendor: obs.Vendor, Product: obs.Product, SchemaVersion: obs.SchemaVersion,
 		Event:    obs.EventInfo{Kind: "agent_runtime", Action: pick(actions)},
-		Severity: obs.SeverityInfo, Harness: obs.HarnessInfo{Name: "claude_code"},
+		Severity: obs.SeverityInfo, Harness: obs.HarnessInfo{Name: pick([]string{"claude_code", " Claude-Code ", "kimi_code"})},
 		Model: pick(spellings), Message: pick(spellings),
+	}
+	if r.IntN(2) == 0 {
+		e.Prompt = &obs.PromptInfo{ID: pick(spellings)}
 	}
 	if r.IntN(4) > 0 {
 		e.Session = &obs.SessionInfo{ID: pick(spellings)}
