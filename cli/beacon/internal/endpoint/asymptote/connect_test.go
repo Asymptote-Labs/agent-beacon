@@ -97,6 +97,8 @@ func TestMain(m *testing.M) {
 	// Connect reports its backfill to the ingest host the fake enrollment names; tests that check
 	// the report record it themselves.
 	sendBackfillReport = func(context.Context, bool, string, BackfillReport) {}
+	// A fake forwarder sends nothing while it runs; tests that drive a real one set their own wait.
+	legacyDrainWait = 0
 	run := runCommandOutput
 	runCommandOutput = func(bin string, args ...string) ([]byte, error) {
 		if spec, ok := readFakeVector(bin); ok {

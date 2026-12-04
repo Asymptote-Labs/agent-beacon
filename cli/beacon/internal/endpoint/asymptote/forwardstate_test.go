@@ -356,6 +356,10 @@ func TestReconcileSwitchesAnOlderForwarderOnceAStopLeavesItsQueueEmpty(t *testin
 		if queued := Status(true, StatusOptions{SkipCredentialCheck: true}).LegacyQueuedEvents; queued != 4 {
 			t.Fatalf("status reports %d queued, want 4", queued)
 		}
+		// What the scheduled inventory job checks before it runs the reconcile that finishes this.
+		if !LegacyForwarderRunning(true) {
+			t.Fatal("a forwarder kept on its older config is not reported as such")
+		}
 
 		f.fwd.onUnload = func() {
 			writeLegacyQueue(t, "asymptote_runtime", 0)
@@ -366,6 +370,9 @@ func TestReconcileSwitchesAnOlderForwarderOnceAStopLeavesItsQueueEmpty(t *testin
 			t.Fatalf("result once drained = %+v, %v", result, err)
 		}
 		assertAdopted(t, live, archive)
+		if LegacyForwarderRunning(true) {
+			t.Fatal("a switched forwarder is still reported as running an older config")
+		}
 	}
 }
 
@@ -983,12 +990,22 @@ func runLegacyForwarder(t *testing.T, ingest *ingestRecorder, fd *fakeDashboard,
 	return logPath
 }
 
+// withLegacyDrainWait sets how long a switch waits for an older forwarder to send its queue.
+func withLegacyDrainWait(t *testing.T, wait time.Duration) {
+	prev := legacyDrainWait
+	legacyDrainWait = wait
+	t.Cleanup(func() { legacyDrainWait = prev })
+}
+
 // End to end with Vector: on an endpoint whose agents are active, the older forwarder always has
-// events waiting in its disk queue for the next batch. The upgrade stops it gracefully, which
-// sends them within the stop budget, and switches it over at once, losing and repeating nothing.
-func TestUpgradeSwitchesAnActiveOlderForwarderAfterItsStopSendsTheQueueWithVector(t *testing.T) {
+// events waiting in its disk queue for the next batch, and its service manager allows its stop less
+// time than that batch's timer, as launchd and the Windows service manager do for the older pack's
+// inventory batches. The upgrade waits while it runs for the batch to go, stops it, and switches it
+// over at once, losing and repeating nothing.
+func TestUpgradeSwitchesAnActiveOlderForwarderAfterItsQueueIsSentWithVector(t *testing.T) {
 	ingest, fd, vector, bin := vectorForwarder(t)
-	vector.shutdownSecs = 60
+	vector.shutdownSecs = 2
+	withLegacyDrainWait(t, 20*time.Second)
 	base := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
 	ts := func(i int) string { return base.Add(time.Duration(i) * time.Second).Format(time.RFC3339) }
 	logPath := runLegacyForwarder(t, ingest, fd, vector, bin, base, 8)
@@ -1011,6 +1028,7 @@ func TestUpgradeSwitchesAnActiveOlderForwarderAfterItsStopSendsTheQueueWithVecto
 // the next reconcile switches it over without losing or repeating a line.
 func TestUpgradeLetsAnOlderForwarderSendItsDiskQueueBeforeSwitchingWithVector(t *testing.T) {
 	ingest, fd, vector, bin := vectorForwarder(t)
+	withLegacyDrainWait(t, 2*time.Second)
 	base := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
 	ts := func(i int) string { return base.Add(time.Duration(i) * time.Second).Format(time.RFC3339) }
 	ingest.status.Store(http.StatusServiceUnavailable)

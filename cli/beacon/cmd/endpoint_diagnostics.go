@@ -530,11 +530,32 @@ func runEndpointInventoryHeartbeat(cmd *cobra.Command, args []string) error {
 		// The inventory job is on by default and runs as the user, so it is where a local-only
 		// endpoint's live sessions are counted.
 		recordLiveTraces(cfg.LogPath, cfg.UserMode)
+		switchLegacyForwarder(cfg.UserMode)
 	}
 	if endpointOpts.jsonOutput {
 		_ = json.NewEncoder(os.Stdout).Encode(result)
 	}
 	return err
+}
+
+// switchLegacyForwarder finishes, from the scheduled inventory job, an upgrade that left the Beacon
+// Cloud forwarder on an earlier version's config because stopping it left events queued in its
+// disk buffer (uploads were failing then). The reconcile it runs does what the upgrade did: waits
+// for the queue while the forwarder runs, stops it and switches it over if nothing is left, and
+// otherwise starts it again on its config. It costs a stat on every other endpoint, and nothing
+// once the forwarder has switched.
+func switchLegacyForwarder(userMode bool) {
+	if !asymptote.Connected(userMode) || !asymptote.LegacyForwarderRunning(userMode) {
+		return
+	}
+	result, err := asymptote.ReconcileForwarder(asymptote.ReconcileOptions{UserMode: userMode})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "warning: could not switch the Beacon Cloud forwarder over: %v\n", err)
+		return
+	}
+	if msg := result.Message(); msg != "" {
+		fmt.Fprintln(os.Stderr, msg)
+	}
 }
 
 // systemHeartbeatScope resolves the console user a system-mode heartbeat should inventory. A
