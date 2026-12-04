@@ -247,9 +247,17 @@ type errLegacyQueue struct {
 
 func (e errLegacyQueue) Error() string {
 	if e.err != nil {
-		return fmt.Sprintf("kept the forwarder's previous config: could not tell whether the forwarder an earlier Beacon version set up still has events queued on disk: %v", e.err)
+		return "kept the forwarder's previous config: " + e.held()
 	}
-	return fmt.Sprintf("kept the forwarder's previous config: stopped, the forwarder an earlier Beacon version set up still had %d events queued on disk that it could not send, so it runs that config again to send them; the next `beacon endpoint repair`, upgrade or connect switches it over once a stop leaves nothing queued", e.events)
+	return fmt.Sprintf("kept the forwarder's previous config: %s, so it runs that config again to send them; the next `beacon endpoint repair`, upgrade or connect switches it over once a stop leaves nothing queued", e.held())
+}
+
+// held says what the older forwarder's disk buffers held once it was stopped.
+func (e errLegacyQueue) held() string {
+	if e.err != nil {
+		return fmt.Sprintf("could not tell whether the forwarder an earlier Beacon version set up still has events queued on disk: %v", e.err)
+	}
+	return fmt.Sprintf("stopped, the forwarder an earlier Beacon version set up still had %d events queued on disk that it could not send", e.events)
 }
 
 // checkLegacyQueue returns errLegacyQueue when the older forwarder's buffers in dataDir hold
