@@ -337,13 +337,6 @@ func reconcileFiles(opts ReconcileOptions, manager Forwarder, unitMissing bool) 
 	if org == "" {
 		org = enrollment.OrganizationID
 	}
-	if rec == nil {
-		// A connection an older Beacon made: while its forwarder still has events in its disk
-		// buffer, which nothing else holds, it keeps the config it has.
-		if err := checkLegacyQueue(dataDir); err != nil {
-			return keepDrainingConfig(result, err.Error(), manager, vector.Path, configPath, unitMissing, unitCurrent)
-		}
-	}
 	plan, err := connectionPlan(dataDir, logPath, rec)
 	if err != nil {
 		result.Warning = fmt.Sprintf("kept the existing config: could not read where the forwarder's connection is: %v", err)
@@ -382,9 +375,12 @@ func reconcileFiles(opts ReconcileOptions, manager Forwarder, unitMissing bool) 
 	// This pack reads a file it has no checkpoint for from its beginning, so before it runs, every
 	// file that existed when the connection started reading this log gets its checkpoint, with the
 	// forwarder stopped (settleConnection): the files of a log the endpoint was just pointed at, of
-	// a connection an older Beacon made, or whose checkpoints were lost. An older forwarder is
-	// always stopped first: it keeps moving lines into its disk buffer while it runs, so the buffer
-	// is known to be empty only once it has stopped.
+	// a connection an older Beacon made, or whose checkpoints were lost.
+	//
+	// An older forwarder is always stopped first, and only then is its disk queue read: while it
+	// runs, events wait there for the next batch as a matter of course, and a graceful stop sends
+	// what it can. If the stop leaves anything queued (uploads are failing), that forwarder keeps
+	// its config and is started again, so it sends the rest; nothing else holds those events.
 	if plan.Needed() {
 		if (plan.RewritesCheckpoints() || rec == nil) && manager.Status().Running {
 			if opts.NoStart {
@@ -396,10 +392,10 @@ func reconcileFiles(opts ReconcileOptions, manager Forwarder, unitMissing bool) 
 				return result, nil
 			}
 			result.stopped = true
-			if rec == nil {
-				if err := checkLegacyQueue(dataDir); err != nil {
-					return keepDrainingConfig(result, err.Error(), manager, vector.Path, configPath, unitMissing, unitCurrent)
-				}
+		}
+		if rec == nil {
+			if err := checkLegacyQueue(dataDir); err != nil {
+				return keepDrainingConfig(result, err.Error(), manager, vector.Path, configPath, unitMissing, unitCurrent)
 			}
 		}
 		if err := settleConnection(dataDir, org, rec, plan, time.Now()); err != nil {

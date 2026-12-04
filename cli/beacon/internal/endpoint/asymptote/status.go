@@ -47,9 +47,10 @@ type ManagedIngestStatus struct {
 	// UnsentBytes is how much the forwarder has to send that Beacon Cloud has not confirmed yet:
 	// its backlog, held in the runtime and inventory logs themselves (see UnsentBytes).
 	UnsentBytes int64 `json:"unsent_bytes"`
-	// LegacyQueuedEvents is how many events the forwarder an earlier Beacon version set up still
-	// has in its disk buffer. While there are any, it keeps that version's config so it can send
-	// them; `beacon endpoint repair` switches it over once there are none.
+	// LegacyQueuedEvents is how many events the forwarder an earlier Beacon version set up has in
+	// its disk buffer, and so whether it still runs that version's config. While it runs, events
+	// wait there for their batch; a repair stops it, which sends what it can, and switches it over
+	// when the stop leaves nothing queued.
 	LegacyQueuedEvents int64  `json:"legacy_queued_events,omitempty"`
 	Message            string `json:"message,omitempty"`
 	// ConnectIncomplete is true when a connect received a key from the server and then

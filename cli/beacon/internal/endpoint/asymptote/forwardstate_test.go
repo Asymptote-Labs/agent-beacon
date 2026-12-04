@@ -2,6 +2,7 @@ package asymptote
 
 import (
 	"bufio"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"encoding/binary"
@@ -14,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -310,83 +312,133 @@ func writeLegacyQueue(t *testing.T, sink string, queued uint64) {
 	}
 }
 
-// An older forwarder moved its checkpoints past what it had put in its disk buffer, so the upgrade
-// keeps its config, buffer and checkpoints while the buffer holds anything: the forwarder sends
-// those events first. Once it has, the next reconcile switches it over. Status says what is left.
-func TestReconcileKeepsAnOlderConfigUntilItsDiskQueueIsSent(t *testing.T) {
-	f := newReconcileFixture(t, "metadata-only")
-	cfg, err := endpointconfig.Load(true)
-	if err != nil {
-		t.Fatal(err)
-	}
-	live, archive := olderForwarderState(t, cfg.LogPath)
-	writeLegacyQueue(t, "asymptote_runtime", 3)
-	writeLegacyQueue(t, "asymptote_inventory", 0)
-	stale := writeStaleConfig(t)
-	loads, unloads := f.fwd.loads, f.fwd.unloads
+// The upgrade decides on an older forwarder's disk queue only once it has stopped it: while it
+// runs, events wait there for their batch, and a graceful stop sends them. A stop that empties the
+// queue switches the forwarder over at once; one that leaves events behind (uploads failing) keeps
+// the old config, buffer and checkpoints and starts that forwarder again so it sends them, and the
+// next reconcile whose stop leaves nothing switches it.
+func TestReconcileSwitchesAnOlderForwarderOnceAStopLeavesItsQueueEmpty(t *testing.T) {
+	for _, sends := range []bool{true, false} {
+		f := newReconcileFixture(t, "metadata-only")
+		cfg, err := endpointconfig.Load(true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		live, archive := olderForwarderState(t, cfg.LogPath)
+		writeLegacyQueue(t, "asymptote_runtime", 3)
+		writeLegacyQueue(t, "asymptote_inventory", 1)
+		f.fwd.onUnload = func() {
+			if sends {
+				writeLegacyQueue(t, "asymptote_runtime", 0)
+				writeLegacyQueue(t, "asymptote_inventory", 0)
+			}
+		}
+		stale := writeStaleConfig(t)
+		loads, unloads := f.fwd.loads, f.fwd.unloads
 
-	result, err := ReconcileForwarder(ReconcileOptions{UserMode: true, Forwarder: f.fwd})
-	if err != nil || result.Warning != "" || result.Draining == "" || result.Updated {
-		t.Fatalf("result = %+v, %v; want the old config kept while it drains", result, err)
-	}
-	if now, _ := os.ReadFile(VectorConfigPath(true)); string(now) != string(stale) || ConnectionRecorded(true) {
-		t.Fatal("the upgrade switched a forwarder that still had events queued on disk")
-	}
-	if f.fwd.loads != loads || f.fwd.unloads != unloads {
-		t.Fatal("the draining forwarder was stopped or restarted")
-	}
-	if queued := Status(true, StatusOptions{SkipCredentialCheck: true}).LegacyQueuedEvents; queued != 3 {
-		t.Fatalf("status reports %d queued, want 3", queued)
-	}
+		result, err := ReconcileForwarder(ReconcileOptions{UserMode: true, Forwarder: f.fwd})
+		if err != nil || result.Warning != "" || f.fwd.unloads != unloads+1 || f.fwd.loads != loads+1 {
+			t.Fatalf("sends=%t: result = %+v, %v, unloads %d->%d, loads %d->%d", sends, result, err, unloads, f.fwd.unloads, loads, f.fwd.loads)
+		}
+		if sends {
+			if result.Draining != "" || !result.Updated || !result.ConnectionSettled {
+				t.Fatalf("a stop that sent the queue did not switch: %+v", result)
+			}
+			assertAdopted(t, live, archive)
+			continue
+		}
+		if result.Draining == "" || result.Updated {
+			t.Fatalf("result = %+v; want the old config kept while it drains", result)
+		}
+		if now, _ := os.ReadFile(VectorConfigPath(true)); string(now) != string(stale) || ConnectionRecorded(true) {
+			t.Fatal("the upgrade switched a forwarder whose stop left events queued")
+		}
+		if queued := Status(true, StatusOptions{SkipCredentialCheck: true}).LegacyQueuedEvents; queued != 4 {
+			t.Fatalf("status reports %d queued, want 4", queued)
+		}
 
-	writeLegacyQueue(t, "asymptote_runtime", 0)
-	result, err = ReconcileForwarder(ReconcileOptions{UserMode: true, Forwarder: f.fwd})
-	if err != nil || result.Warning != "" || result.Draining != "" || !result.Updated || !result.ConnectionSettled {
-		t.Fatalf("result once drained = %+v, %v", result, err)
+		f.fwd.onUnload = func() {
+			writeLegacyQueue(t, "asymptote_runtime", 0)
+			writeLegacyQueue(t, "asymptote_inventory", 0)
+		}
+		result, err = ReconcileForwarder(ReconcileOptions{UserMode: true, Forwarder: f.fwd})
+		if err != nil || result.Warning != "" || result.Draining != "" || !result.Updated || !result.ConnectionSettled {
+			t.Fatalf("result once drained = %+v, %v", result, err)
+		}
+		assertAdopted(t, live, archive)
 	}
-	assertAdopted(t, live, archive)
 }
 
-// A re-connect of a connection an older Beacon made whose forwarder still has events queued keeps
-// that forwarder's config and starts it with the new key, so it sends them; one that would change
-// how they are written is refused before anything changes.
+// A connect that would change how an older forwarder's queued events are forwarded reads the queue
+// only once a stop has sent what it can, and starts the forwarder again either way: a queue the
+// stop empties is no reason to refuse, one it leaves (or cannot read) is. A connect with the same
+// settings keeps that forwarder's config and starts it with the new key, so it sends them.
 func TestConnectLetsAnOlderForwarderSendItsDiskQueueFirst(t *testing.T) {
-	testenv.SetHome(t, t.TempDir())
-	isolateVectorDiscovery(t)
-	fd := newFakeDashboard(t)
-	fwd := &fakeForwarder{supported: true}
-	vector := fakeVector(t, "0.56.0", 0)
-	opts := connectOptions(t, fd, fwd, vector)
-	if _, err := Connect(context.Background(), opts); err != nil {
-		t.Fatal(err)
-	}
-	olderForwarderState(t, opts.LogPath)
-	writeLegacyQueue(t, "asymptote_runtime", 2)
-	if err := os.WriteFile(VectorConfigPath(true), []byte("# the older pack\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	reshaped := opts
-	reshaped.PrivacyMode = "metadata-only"
-	if _, err := Connect(context.Background(), reshaped); err == nil || !strings.Contains(err.Error(), "2 events") {
-		t.Fatalf("a connect that changes the privacy mode of queued events = %v, want refused", err)
+	setup := func(t *testing.T) (*fakeDashboard, *fakeForwarder, ConnectOptions) {
+		testenv.SetHome(t, t.TempDir())
+		isolateVectorDiscovery(t)
+		fd := newFakeDashboard(t)
+		fwd := &fakeForwarder{supported: true}
+		opts := connectOptions(t, fd, fwd, fakeVector(t, "0.56.0", 0))
+		if _, err := Connect(context.Background(), opts); err != nil {
+			t.Fatal(err)
+		}
+		olderForwarderState(t, opts.LogPath)
+		writeLegacyQueue(t, "asymptote_runtime", 2)
+		if err := os.WriteFile(VectorConfigPath(true), []byte("# the older pack\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return fd, fwd, opts
 	}
 
-	var out strings.Builder
-	opts.Out = &out
-	loads := fwd.loads
-	if _, err := Connect(context.Background(), opts); err != nil {
-		t.Fatal(err)
-	}
-	if now, _ := os.ReadFile(VectorConfigPath(true)); string(now) != "# the older pack\n" || ConnectionRecorded(true) {
-		t.Fatal("connect switched a forwarder that still had events queued on disk")
-	}
-	if fwd.loads != loads+1 || !strings.Contains(out.String(), "2 events") {
-		t.Fatalf("loads %d->%d, output %q; want the old config started with the new key", loads, fwd.loads, out.String())
-	}
-	if LegacyQueuedEvents(true) != 2 {
-		t.Fatal("the queue was removed")
-	}
+	t.Run("a stop sends the queue", func(t *testing.T) {
+		_, fwd, opts := setup(t)
+		fwd.onUnload = func() { writeLegacyQueue(t, "asymptote_runtime", 0) }
+		reshaped := opts
+		reshaped.PrivacyMode = "metadata-only"
+		if _, err := Connect(context.Background(), reshaped); err != nil {
+			t.Fatalf("a connect after an active agent's queue was sent on stop: %v", err)
+		}
+		if !ConnectionRecorded(true) {
+			t.Fatal("the forwarder was not switched over")
+		}
+	})
+
+	t.Run("a stop leaves the queue", func(t *testing.T) {
+		_, fwd, opts := setup(t)
+		before, _ := LoadEnrollment(true)
+		reshaped := opts
+		reshaped.PrivacyMode = "metadata-only"
+		loads, unloads := fwd.loads, fwd.unloads
+		if _, err := Connect(context.Background(), reshaped); err == nil || !strings.Contains(err.Error(), "queued on disk") {
+			t.Fatalf("a connect that changes the privacy mode of queued events = %v, want refused", err)
+		}
+		if fwd.unloads != unloads+1 || fwd.loads != loads+1 {
+			t.Fatalf("unloads %d->%d loads %d->%d; want stopped to read the queue and started again", unloads, fwd.unloads, loads, fwd.loads)
+		}
+		if after, _ := LoadEnrollment(true); after.KeyPrefix != before.KeyPrefix || after.PrivacyMode != before.PrivacyMode {
+			t.Fatal("a refused connect enrolled or recorded the new mode")
+		}
+	})
+
+	t.Run("same settings", func(t *testing.T) {
+		_, fwd, opts := setup(t)
+		var out strings.Builder
+		opts.Out = &out
+		loads := fwd.loads
+		if _, err := Connect(context.Background(), opts); err != nil {
+			t.Fatal(err)
+		}
+		if now, _ := os.ReadFile(VectorConfigPath(true)); string(now) != "# the older pack\n" || ConnectionRecorded(true) {
+			t.Fatal("connect switched a forwarder whose stop left events queued")
+		}
+		if fwd.loads != loads+1 || !strings.Contains(out.String(), "2 events") {
+			t.Fatalf("loads %d->%d, output %q; want the old config started with the new key", loads, fwd.loads, out.String())
+		}
+		if LegacyQueuedEvents(true) != 2 {
+			t.Fatal("the queue was removed")
+		}
+	})
 }
 
 // Pointing a connected endpoint at another runtime log starts the connection at that log's end:
@@ -545,14 +597,16 @@ func (in *ingestRecorder) waitFor(t *testing.T, timestamps ...string) {
 }
 
 // vectorService runs the forwarder config with a real Vector, as the service manager does: Load
-// restarts it, Unload stops it gracefully. The batch timeout is cut to a second so a test waits
+// restarts it, Unload stops it gracefully, giving Vector shutdownSecs (3 when zero) to finish, as a
+// service manager's stop budget does. The batch timeout is cut to a second so a test waits
 // seconds, not tens of seconds.
 type vectorService struct {
-	t      *testing.T
-	bin    string
-	config string
-	cmd    *exec.Cmd
-	output strings.Builder
+	t            *testing.T
+	bin          string
+	config       string
+	cmd          *exec.Cmd
+	output       strings.Builder
+	shutdownSecs int
 }
 
 func (v *vectorService) Supported() bool                          { return true }
@@ -581,7 +635,7 @@ func (v *vectorService) Load() error {
 	if err := os.WriteFile(fast, []byte(strings.ReplaceAll(string(data), "timeout_secs = 10\n", "timeout_secs = 1\n")), 0o600); err != nil {
 		return err
 	}
-	v.cmd = exec.Command(v.bin, "--quiet", "--graceful-shutdown-limit-secs", "3", "--config", fast)
+	v.cmd = exec.Command(v.bin, "--quiet", "--graceful-shutdown-limit-secs", strconv.Itoa(cmp.Or(v.shutdownSecs, 3)), "--config", fast)
 	v.cmd.Stdout, v.cmd.Stderr = &v.output, &v.output
 	return v.cmd.Start()
 }
@@ -784,8 +838,8 @@ func TestForwarderSendsNothingFromBeforeTheConnectionWhenTheLogMovesOrItsCheckpo
 
 // legacyVectorConfig is the shape of the forwarder config an older Beacon wrote: the runtime log
 // read from its end into a disk buffer, without acknowledgements, so a line's checkpoint moved
-// once it was in the buffer.
-func legacyVectorConfig(logPath, ingestURL string) string {
+// once it was in the buffer. Its batches go out every batchSecs seconds.
+func legacyVectorConfig(logPath, ingestURL string, batchSecs int) string {
 	return fmt.Sprintf(`data_dir = %q
 
 [sources.beacon_runtime]
@@ -801,7 +855,7 @@ method = "post"
 encoding.codec = "text"
 framing.method = "newline_delimited"
 healthcheck.enabled = false
-batch.timeout_secs = 1
+batch.timeout_secs = %d
 request.retry_initial_backoff_secs = 1
 request.retry_max_duration_secs = 1
 
@@ -809,16 +863,13 @@ request.retry_max_duration_secs = 1
 type = "disk"
 max_size = 268435488
 when_full = "block"
-`, DataDir(true), logPath, logPath+".1", strings.TrimRight(ingestURL, "/")+RuntimeIngestPath)
+`, DataDir(true), logPath, logPath+".1", strings.TrimRight(ingestURL, "/")+RuntimeIngestPath, batchSecs)
 }
 
-// End to end with Vector: an upgrade while the older forwarder has events queued in its disk buffer
-// (uploads failing) keeps that forwarder running until it has sent them, and the reconcile after
-// that switches it over without losing or repeating a line.
-func TestUpgradeLetsAnOlderForwarderSendItsDiskQueueBeforeSwitchingWithVector(t *testing.T) {
-	ingest, fd, vector, bin := vectorForwarder(t)
-	base := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
-	ts := func(i int) string { return base.Add(time.Duration(i) * time.Second).Format(time.RFC3339) }
+// runLegacyForwarder leaves what an older Beacon left running on a connected endpoint: its config,
+// a data directory without a record, and lines 1 and 2 of the log queued in its disk buffer.
+func runLegacyForwarder(t *testing.T, ingest *ingestRecorder, fd *fakeDashboard, vector *vectorService, bin string, base time.Time, batchSecs int) string {
+	t.Helper()
 	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
 	writeLines(t, logPath, forwardLine(base, 0, "hook"))
 	opts := connectOptions(t, fd, nil, bin)
@@ -827,8 +878,6 @@ func TestUpgradeLetsAnOlderForwarderSendItsDiskQueueBeforeSwitchingWithVector(t 
 	if _, err := Connect(context.Background(), opts); err != nil {
 		t.Fatal(err)
 	}
-	// What an older Beacon left running: its config, a data directory without a record, and
-	// uploads failing while lines are written.
 	if err := vector.Unload(); err != nil {
 		t.Fatal(err)
 	}
@@ -838,10 +887,9 @@ func TestUpgradeLetsAnOlderForwarderSendItsDiskQueueBeforeSwitchingWithVector(t 
 	if err := os.MkdirAll(DataDir(true), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(VectorConfigPath(true), []byte(legacyVectorConfig(logPath, ingest.server.URL)), 0o644); err != nil {
+	if err := os.WriteFile(VectorConfigPath(true), []byte(legacyVectorConfig(logPath, ingest.server.URL, batchSecs)), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	ingest.status.Store(http.StatusServiceUnavailable)
 	if err := vector.Load(); err != nil {
 		t.Fatal(err)
 	}
@@ -854,31 +902,61 @@ func TestUpgradeLetsAnOlderForwarderSendItsDiskQueueBeforeSwitchingWithVector(t 
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+	return logPath
+}
+
+// End to end with Vector: on an endpoint whose agents are active, the older forwarder always has
+// events waiting in its disk queue for the next batch. The upgrade stops it gracefully, which
+// sends them within the stop budget, and switches it over at once, losing and repeating nothing.
+func TestUpgradeSwitchesAnActiveOlderForwarderAfterItsStopSendsTheQueueWithVector(t *testing.T) {
+	ingest, fd, vector, bin := vectorForwarder(t)
+	vector.shutdownSecs = 60
+	base := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	ts := func(i int) string { return base.Add(time.Duration(i) * time.Second).Format(time.RFC3339) }
+	logPath := runLegacyForwarder(t, ingest, fd, vector, bin, base, 8)
+	if got := ingest.received(); got[ts(1)]+got[ts(2)] != 0 {
+		t.Fatalf("fixture: the queued lines were sent before the upgrade: %v", got)
+	}
+
+	result, err := ReconcileForwarder(ReconcileOptions{UserMode: true, Forwarder: vector})
+	if err != nil || result.Warning != "" || result.Draining != "" || !result.Updated || !result.ConnectionSettled || !result.Restarted {
+		t.Fatalf("upgrade of an active forwarder = %+v, %v; want it switched over", result, err)
+	}
+	appendLines(t, logPath, forwardLine(base, 3, "hook"))
+	ingest.waitFor(t, ts(1), ts(2), ts(3))
+	_ = vector.Unload()
+	ingest.assertCounts(t, ts, map[int]int{0: 0, 1: 1, 2: 1, 3: 1})
+}
+
+// End to end with Vector: an upgrade while uploads fail stops the older forwarder, finds events its
+// stop could not send, and starts it again on its own config so it sends them once uploads work;
+// the next reconcile switches it over without losing or repeating a line.
+func TestUpgradeLetsAnOlderForwarderSendItsDiskQueueBeforeSwitchingWithVector(t *testing.T) {
+	ingest, fd, vector, bin := vectorForwarder(t)
+	base := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	ts := func(i int) string { return base.Add(time.Duration(i) * time.Second).Format(time.RFC3339) }
+	ingest.status.Store(http.StatusServiceUnavailable)
+	logPath := runLegacyForwarder(t, ingest, fd, vector, bin, base, 8)
 	legacy, _ := os.ReadFile(VectorConfigPath(true))
 
 	result, err := ReconcileForwarder(ReconcileOptions{UserMode: true, Forwarder: vector})
-	if err != nil || result.Warning != "" || result.Draining == "" || result.Updated {
-		t.Fatalf("upgrade with events queued = %+v, %v; want the old config kept", result, err)
+	if err != nil || result.Warning != "" || result.Draining == "" || result.Updated || !result.Restarted {
+		t.Fatalf("upgrade with events its stop could not send = %+v, %v; want the old config started again", result, err)
 	}
-	if now, _ := os.ReadFile(VectorConfigPath(true)); string(now) != string(legacy) {
-		t.Fatal("the upgrade replaced the config of a forwarder with events queued")
+	if now, _ := os.ReadFile(VectorConfigPath(true)); string(now) != string(legacy) || vector.cmd == nil {
+		t.Fatal("the older forwarder was not kept running on its config")
 	}
 
+	// Uploads work again: the older forwarder sends what it kept, and the next reconcile, whose
+	// stop leaves nothing queued, switches it over.
 	ingest.status.Store(http.StatusOK)
 	ingest.waitFor(t, ts(1), ts(2))
-	deadline = time.Now().Add(30 * time.Second)
-	for LegacyQueuedEvents(true) > 0 {
-		if time.Now().After(deadline) {
-			t.Fatalf("the older forwarder still has %d events queued", LegacyQueuedEvents(true))
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
 	result, err = ReconcileForwarder(ReconcileOptions{UserMode: true, Forwarder: vector})
 	if err != nil || result.Warning != "" || result.Draining != "" || !result.Updated || !result.ConnectionSettled || !result.Restarted {
-		t.Fatalf("upgrade once drained = %+v, %v", result, err)
+		t.Fatalf("upgrade once uploads work = %+v, %v", result, err)
 	}
 	appendLines(t, logPath, forwardLine(base, 3, "hook"))
-	ingest.waitFor(t, ts(3))
+	ingest.waitFor(t, ts(1), ts(2), ts(3))
 	_ = vector.Unload()
 	ingest.assertCounts(t, ts, map[int]int{0: 0, 1: 1, 2: 1, 3: 1})
 	if _, err := os.Stat(filepath.Join(DataDir(true), legacyBufferDir)); !os.IsNotExist(err) {

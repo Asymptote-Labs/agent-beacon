@@ -221,15 +221,17 @@ func legacyQueuedEvents(dataDir string) (int64, error) {
 }
 
 // LegacyQueuedEvents is legacyQueuedEvents for the endpoint's forwarder: what a forwarder an older
-// Beacon set up still has to send from its disk buffer before this version switches it over. Zero
+// Beacon set up has in its disk buffer right now. While it runs, events wait there for their batch
+// as a matter of course; only what a stop leaves behind keeps it from being switched over. Zero
 // when there is none or it cannot be read.
 func LegacyQueuedEvents(userMode bool) int64 {
 	queued, _ := legacyQueuedEvents(DataDir(userMode))
 	return queued
 }
 
-// errLegacyQueue is why a connection an older Beacon kept was not switched over to this pack: its
-// forwarder still has events in its disk buffer, or what the buffer holds cannot be read (err).
+// errLegacyQueue is why a connection an older Beacon kept was not switched over to this pack: once
+// stopped, its forwarder still had events in its disk buffer, or what the buffer holds cannot be
+// read (err).
 type errLegacyQueue struct {
 	events int64
 	err    error
@@ -239,11 +241,12 @@ func (e errLegacyQueue) Error() string {
 	if e.err != nil {
 		return fmt.Sprintf("kept the forwarder's previous config: could not tell whether the forwarder an earlier Beacon version set up still has events queued on disk: %v", e.err)
 	}
-	return fmt.Sprintf("kept the forwarder's previous config while it sends the %d events an earlier Beacon version queued on disk; once `beacon endpoint status` shows none queued, `beacon endpoint repair` (or the next upgrade or connect) switches it over", e.events)
+	return fmt.Sprintf("kept the forwarder's previous config: stopped, the forwarder an earlier Beacon version set up still had %d events queued on disk that it could not send, so it runs that config again to send them; the next `beacon endpoint repair`, upgrade or connect switches it over once a stop leaves nothing queued", e.events)
 }
 
 // checkLegacyQueue returns errLegacyQueue when the older forwarder's buffers in dataDir hold
-// anything, or cannot be read.
+// anything, or cannot be read. The forwarder must be stopped: a running one always has events
+// waiting for their batch, and a graceful stop sends what it can.
 func checkLegacyQueue(dataDir string) error {
 	queued, err := legacyQueuedEvents(dataDir)
 	if err != nil || queued > 0 {
@@ -255,8 +258,9 @@ func checkLegacyQueue(dataDir string) error {
 // refuseReshapingLegacyQueue refuses, before enrollment changes anything, a connect that would
 // change the privacy mode or metadata hash of a connection whose older forwarder still has events
 // queued on disk: they were written as the old settings say and would be sent that way, or not at
-// all. Connecting with the old settings lets them go first.
-func refuseReshapingLegacyQueue(userMode bool, previous *Enrollment, privacyMode, metadataHash string) error {
+// all. The queue is read only after a graceful stop, which sends what it can, and the forwarder is
+// started again either way. Connecting with the old settings lets the events go first.
+func refuseReshapingLegacyQueue(userMode bool, previous *Enrollment, privacyMode, metadataHash, logPath string, manager Forwarder) error {
 	if previous == nil {
 		return nil
 	}
@@ -264,8 +268,7 @@ func refuseReshapingLegacyQueue(userMode bool, previous *Enrollment, privacyMode
 	if _, rec, ok := connectionState(dataDir, previous); !ok || rec != nil {
 		return nil
 	}
-	queued, err := legacyQueuedEvents(dataDir)
-	if err != nil || queued == 0 {
+	if _, err := os.Stat(filepath.Join(dataDir, legacyBufferDir)); errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	oldPrivacy, _ := managedprivacy.Normalize(previous.PrivacyMode)
@@ -273,7 +276,17 @@ func refuseReshapingLegacyQueue(userMode bool, previous *Enrollment, privacyMode
 	if oldPrivacy == privacyMode && (privacyMode != managedprivacy.MetadataOnly || oldHash == metadataHash) {
 		return nil
 	}
-	return fmt.Errorf("the forwarder an earlier Beacon version set up still has %d events queued on disk, written for %s, and they would be sent that way; connect with those settings first, change them once `beacon endpoint status` shows none queued, or remove %s to discard them",
+	if manager.Status().Running {
+		if err := manager.Unload(); err != nil {
+			return fmt.Errorf("could not stop the forwarder to see whether it still has events queued on disk: %w", err)
+		}
+		defer func() { _ = manager.Load() }()
+	}
+	queued, err := legacyQueuedEvents(dataDir)
+	if err != nil || queued == 0 {
+		return nil
+	}
+	return fmt.Errorf("the forwarder an earlier Beacon version set up still has %d events queued on disk that it could not send, written for %s; connect with those settings first so they are sent, change them once a connect or repair has switched the forwarder over, or remove %s to discard them",
 		queued, managedprivacy.LabelWithHash(oldPrivacy, oldHash), filepath.Join(dataDir, legacyBufferDir))
 }
 
