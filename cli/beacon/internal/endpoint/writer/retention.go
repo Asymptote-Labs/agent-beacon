@@ -179,7 +179,7 @@ func (g *RetentionGuard) record(path string, archives int, line []byte, info os.
 	})
 }
 
-// retainedPaths is RetainedLogPaths for an explicit archive count.
+// retainedPaths is the runtime log at path followed by its archives path.1 .. path.archives.
 func retainedPaths(path string, archives int) []string {
 	if path == "" {
 		return nil

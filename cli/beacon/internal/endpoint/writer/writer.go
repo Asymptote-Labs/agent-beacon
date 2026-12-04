@@ -30,6 +30,12 @@ const (
 	// MaxLineBytes bounds a scanner reading the runtime log. It has to hold a full-size event
 	// and the newline AppendEvent writes after it; at MaxEventBytes a legal line reads as too long.
 	MaxLineBytes = MaxEventBytes + 1024
+	// LocalViewArchives is how many archives beside the live file Beacon's local views of the
+	// runtime log read: path.1 through path.5, the newest ~60 MiB at DefaultRotateBytes. It is what
+	// the log kept in all before it became Beacon Cloud forwarding's queue; the archives past it
+	// (up to DefaultRotateArchives) exist for forwarding, and a local view that walked them all
+	// would read and hold eight times as much for no view of its own. See LocalViewLogPaths.
+	LocalViewArchives = 5
 	// runtimeFileMode is the shared (system-mode) log's mode. A log inside the current user's home
 	// is private instead; asymptoteobserve.RuntimeLogModes decides, identically in all three writers.
 	runtimeFileMode = asymptoteobserve.SharedRuntimeLogFileMode
@@ -377,10 +383,18 @@ func openRuntimeFileAs(path, logPath string, flag int) (*os.File, error) {
 }
 
 // RetainedLogPaths returns the runtime log at path followed by every archive the rotation contract
-// keeps for it, newest first: path, path.1, ..., path.N for N = DefaultRotateArchives. Readers that
-// need history older than the live file -- the last event of some kind, say -- walk this list
-// rather than guessing how many archives exist. The hook adapter and the beaconjson exporter rotate
-// with the same count, so the list covers whichever process wrote the log.
+// keeps for it, newest first: path, path.1, ..., path.N for N = DefaultRotateArchives, about
+// 510 MiB. This is forwarding's queue: Beacon Cloud forwarding and the SIEM packs read all of it,
+// and a test that ships the log away moves all of it. A local view of the log -- the dashboard, a
+// report, a doctor check, anything a person waits on -- reads LocalViewLogPaths instead.
 func RetainedLogPaths(path string) []string {
 	return retainedPaths(path, DefaultRotateArchives)
+}
+
+// LocalViewLogPaths returns the part of the runtime log at path that Beacon's local views read,
+// newest first: path, path.1, ..., path.N for N = LocalViewArchives. Element i is archive i (0 the
+// live file). It is the newest part of RetainedLogPaths; every local reader of the log walks this
+// list rather than the files it finds, so what it reads does not grow with forwarding's retention.
+func LocalViewLogPaths(path string) []string {
+	return retainedPaths(path, LocalViewArchives)
 }
