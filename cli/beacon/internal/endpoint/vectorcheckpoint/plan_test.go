@@ -42,7 +42,7 @@ func TestAPlanRestoresDamagedCheckpointsFromTheOrigin(t *testing.T) {
 	if err != nil || !plan.Needed() || plan.OriginChanged() {
 		t.Fatalf("plan %+v, %v", plan, err)
 	}
-	if err := plan.Apply(data, "src", time.Now()); err != nil {
+	if _, err := plan.Apply(data, "src", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	entries, err := Read(data, "src")
@@ -57,5 +57,51 @@ func TestAPlanRestoresDamagedCheckpointsFromTheOrigin(t *testing.T) {
 	again, err := LoadPlan(data, "src", logPath, &origin, nil)
 	if err != nil || again.Needed() {
 		t.Fatalf("a second plan = %+v, %v; want nothing to do", again, err)
+	}
+}
+
+// A plan made while Vector ran is older than the checkpoints Vector saves when it stops. Applying
+// it afterwards keeps what Vector saved, and seeds only files that still have no checkpoint, so
+// nothing Vector sent after the plan was made is read again.
+func TestApplyingAPlanKeepsWhatVectorSavedSinceItWasMade(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "runtime.jsonl")
+	writeLog(t, logPath+".2", "{\"old\":2}\n")
+	writeLog(t, logPath+".1", "{\"old\":1}\n")
+	writeLog(t, logPath, "{\"live\":1}\n{\"live\":2}\n")
+	files, err := RetainedFiles(logPath)
+	if err != nil || len(files) != 3 {
+		t.Fatalf("files %v, %v", files, err)
+	}
+	live := files[2]
+	data := filepath.Join(dir, "data")
+	// While Vector ran: the live log at its first line, nothing for the archives.
+	if err := Write(data, "src", []Checkpoint{AtChecksum(live.Checksum, 11, time.Now())}); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := LoadPlan(data, "src", logPath, nil, func(f File) int64 { return f.End })
+	if err != nil || !plan.RewritesCheckpoints() {
+		t.Fatalf("plan %+v, %v", plan, err)
+	}
+	// Vector stops, having sent the live log to its end and the newest archive whole.
+	if err := Write(data, "src", []Checkpoint{AtChecksum(live.Checksum, live.End, time.Now()), AtChecksum(files[1].Checksum, files[1].End, time.Now())}); err != nil {
+		t.Fatal(err)
+	}
+	applied, err := plan.Apply(data, "src", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := Read(data, "src")
+	if err != nil {
+		t.Fatal(err)
+	}
+	positions := ByChecksum(entries)
+	for _, file := range files {
+		if positions[file.Checksum] != file.End || applied.Origin.Starts[file.Checksum] != file.End {
+			t.Fatalf("%s: checkpoint %d, origin %d, want its end %d", file.Path, positions[file.Checksum], applied.Origin.Starts[file.Checksum], file.End)
+		}
+	}
+	if len(entries) != len(files) {
+		t.Fatalf("checkpoints %v, want one per file", entries)
 	}
 }
