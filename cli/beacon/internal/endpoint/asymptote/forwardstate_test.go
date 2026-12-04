@@ -460,8 +460,9 @@ func TestConnectLetsAnOlderForwarderSendItsDiskQueueFirst(t *testing.T) {
 		reshaped := opts
 		reshaped.PrivacyMode = "metadata-only"
 		loads := fwd.loads
-		if _, err := Connect(context.Background(), reshaped); err == nil || !strings.Contains(err.Error(), "did not record") {
-			t.Fatalf("connect = %v, want it to fail without recording the new mode", err)
+		_, err := Connect(context.Background(), reshaped)
+		if err == nil || !strings.Contains(err.Error(), "did not record") || !strings.Contains(err.Error(), "run `beacon endpoint connect` again") || strings.Contains(err.Error(), "repair") {
+			t.Fatalf("connect = %v, want it to fail without recording the new mode, naming connect as what finishes it", err)
 		}
 		if now, _ := os.ReadFile(VectorConfigPath(true)); string(now) != "# the older pack\n" || ConnectionRecorded(true) {
 			t.Fatal("connect replaced the config of a forwarder whose stop left events queued")
@@ -474,6 +475,15 @@ func TestConnectLetsAnOlderForwarderSendItsDiskQueueFirst(t *testing.T) {
 		}
 		if cfg, _ := endpointconfig.Load(true); cfg.ManagedIngest == nil || cfg.ManagedIngest.PrivacyMode != "standard" {
 			t.Fatalf("config.json records %+v", cfg.ManagedIngest)
+		}
+
+		// What the error says finishes it: connect again once a stop leaves nothing queued.
+		fwd.onUnload = func() { writeLegacyQueue(t, "asymptote_runtime", 0) }
+		if _, err := Connect(context.Background(), reshaped); err != nil {
+			t.Fatalf("the connect the error names: %v", err)
+		}
+		if after, _ := LoadEnrollment(true); after.PrivacyMode != "metadata_only" || !ConnectionRecorded(true) || ConnectIncomplete(true) {
+			t.Fatalf("after the second connect: privacy %q, recorded %t, incomplete %t", after.PrivacyMode, ConnectionRecorded(true), ConnectIncomplete(true))
 		}
 	})
 }

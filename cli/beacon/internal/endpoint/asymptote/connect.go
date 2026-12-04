@@ -323,8 +323,10 @@ func Connect(ctx context.Context, opts ConnectOptions) (_ *ConnectResult, err er
 	switch {
 	case errors.As(err, &queue):
 		if !keptConfigFits(opts.UserMode, previous, privacyMode, metadataHash, result.IngestURL, logPath) {
+			// The connect stays pending, so nothing but another connect finishes it: repair and
+			// the upgrade leave an endpoint whose connect did not finish alone.
 			loadErr := manager.Load()
-			return nil, errors.Join(fmt.Errorf("%w; that config forwards with the previous connection's settings, so this connect did not record the new ones: run it again once a `beacon endpoint repair` has switched the forwarder over", queue), loadErr)
+			return nil, errors.Join(fmt.Errorf("%s; that config forwards with the previous connection's settings, so this connect did not record the new ones. The forwarder runs it again with the new key to send them: run `beacon endpoint connect` again, which switches it over once stopping it leaves nothing queued, or connect with the previous settings to finish now", queue.held()), loadErr)
 		}
 		fmt.Fprintf(out, "Beacon Cloud: %s.\n", queue.Error())
 	case err != nil:
