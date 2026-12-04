@@ -70,6 +70,7 @@ func TestVSCodeAndCopilotCLIRemainDistinct(t *testing.T) {
 func TestScanCodexUsageSignalsSeparatesAttributionSources(t *testing.T) {
 	log := writeLog(t,
 		`{"event":{"action":"session.context"},"harness":{"name":"codex"},"raw":{"source":"codex_session_start_hook"}}`,
+		`{"event":{"action":"session.context"},"harness":{"name":"codex_cli","collection_method":"poll"},"raw":{"codex_context":{"role":"developer"}}}`,
 		`{"event":{"action":"token.usage"},"harness":{"name":"codex_cli"},"raw":{"source":"codex_turn_span","turn_id":"turn-1"}}`,
 		`{"event":{"action":"token.usage"},"harness":{"name":"codex_cli"},"raw":{"metric_name":"codex.turn.token_usage"}}`,
 		`{"event":{"action":"token.usage"},"harness":{"name":"claude_code"},"raw":{"metric_name":"claude_code.token.usage"}}`,
