@@ -32,6 +32,8 @@ type fakeForwarder struct {
 	loadErr   error
 	writeErr  error
 	onLoad    func()
+	// onUnload runs on every stop, as a graceful stop's effects do.
+	onUnload func()
 }
 
 func (f *fakeForwarder) Supported() bool           { return f.supported }
@@ -60,7 +62,13 @@ func (f *fakeForwarder) Load() error {
 	}
 	return f.loadErr
 }
-func (f *fakeForwarder) Unload() error { f.unloads++; return nil }
+func (f *fakeForwarder) Unload() error {
+	f.unloads++
+	if f.onUnload != nil {
+		f.onUnload()
+	}
+	return nil
+}
 func (f *fakeForwarder) RemoveUnits() {
 	f.removed++
 	if f.unitPath != "" {

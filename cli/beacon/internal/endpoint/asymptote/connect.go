@@ -213,7 +213,7 @@ func Connect(ctx context.Context, opts ConnectOptions) (_ *ConnectResult, err er
 	}); err != nil {
 		return nil, err
 	}
-	if err := refuseReshapingLegacyQueue(opts.UserMode, previous, privacyMode, metadataHash); err != nil {
+	if err := refuseReshapingLegacyQueue(opts.UserMode, previous, privacyMode, metadataHash, logPath, manager); err != nil {
 		return nil, err
 	}
 
@@ -304,8 +304,8 @@ func Connect(ctx context.Context, opts ConnectOptions) (_ *ConnectResult, err er
 	// Settle where the forwarder resumes or starts, and stage what it sends from before that,
 	// before it (re)starts. Nothing here depends on how this connect writes event ids: lines Beacon
 	// Cloud confirmed are never sent again, and the rest are sent once, shaped as configured now.
-	// A forwarder an earlier version set up that still has events queued on disk keeps its config,
-	// which reads the key just written, until it has sent them.
+	// A forwarder an earlier version set up that, once stopped, still has events queued on disk
+	// keeps its config, which reads the key just written, until it has sent them.
 	backfill, err := startForwarding(forwarding{
 		userMode: opts.UserMode,
 		logPath:  logPath,
