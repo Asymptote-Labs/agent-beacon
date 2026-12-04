@@ -146,8 +146,8 @@ func recordConnection(dataDir, orgID, logPath string, files []vectorcheckpoint.F
 	if err := os.MkdirAll(staging, 0o700); err != nil {
 		return err
 	}
-	plan := vectorcheckpoint.NewPlan(logPath, files, nil, nil, func(f vectorcheckpoint.File) int64 { return f.End })
-	if err := plan.Apply(staging, runtimeSourceID, now); err != nil {
+	plan, err := vectorcheckpoint.NewPlan(logPath, files, nil, nil, func(f vectorcheckpoint.File) int64 { return f.End }).Apply(staging, runtimeSourceID, now)
+	if err != nil {
 		return err
 	}
 	if len(inventory) > 0 {
@@ -174,19 +174,21 @@ func writeConnection(dataDir string, c connection) error {
 
 // settleConnection writes plan, made by connectionPlan for the connection rec records (nil: one an
 // older Beacon kept, which this records), into dataDir: the checkpoints the forwarder needs before
-// it runs and the origin. An older Beacon's empty disk buffers go with it; the caller has made sure
-// they are empty (legacyQueuedEvents). The forwarder must be stopped.
+// it runs and the origin, as they stand once the forwarder has stopped (Plan.Apply). An older
+// Beacon's empty disk buffers go with it; the caller has made sure they are empty
+// (legacyQueuedEvents). The forwarder must be stopped.
 func settleConnection(dataDir, orgID string, rec *connection, plan vectorcheckpoint.Plan, now time.Time) error {
-	if err := plan.Apply(dataDir, runtimeSourceID, now); err != nil {
+	applied, err := plan.Apply(dataDir, runtimeSourceID, now)
+	if err != nil {
 		return err
 	}
-	if rec != nil && !plan.OriginChanged() {
+	if rec != nil && !applied.OriginChanged() {
 		return nil
 	}
 	if err := os.RemoveAll(filepath.Join(dataDir, legacyBufferDir)); err != nil {
 		return err
 	}
-	return writeConnection(dataDir, connection{OrganizationID: orgID, Origin: &plan.Origin})
+	return writeConnection(dataDir, connection{OrganizationID: orgID, Origin: &applied.Origin})
 }
 
 // legacyQueuedEvents is how many events the disk buffers an older forwarder config kept in dataDir

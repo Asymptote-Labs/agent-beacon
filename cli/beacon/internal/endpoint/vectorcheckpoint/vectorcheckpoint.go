@@ -142,6 +142,10 @@ type Plan struct {
 	seeds         []Checkpoint
 	corrupt       bool
 	originChanged bool
+
+	logPath string
+	origin  *Origin
+	before  func(File) int64
 }
 
 // LoadPlan plans the source in dataDir for the runtime log at logPath. origin is the recorded one,
@@ -168,7 +172,7 @@ func LoadPlan(dataDir, source, logPath string, origin *Origin, before func(File)
 func NewPlan(logPath string, files []File, entries []Checkpoint, origin *Origin, before func(File) int64) Plan {
 	covered := origin != nil && origin.LogPath == logPath
 	known := ByChecksum(entries)
-	plan := Plan{Files: files, Positions: make([]int64, len(files)), entries: entries, originChanged: !covered}
+	plan := Plan{Files: files, Positions: make([]int64, len(files)), entries: entries, originChanged: !covered, logPath: logPath, origin: origin, before: before}
 	for i, file := range files {
 		if position, ok := known[file.Checksum]; ok {
 			plan.Positions[i] = min(position, file.End)
@@ -212,21 +216,26 @@ func (p Plan) OriginChanged() bool { return p.originChanged }
 // origin alone touches no file Vector writes.
 func (p Plan) RewritesCheckpoints() bool { return len(p.seeds) > 0 || p.corrupt }
 
-// Apply writes the plan's checkpoints: the ones the source has, and one at its start for every file
-// that needs one. Vector must not be running: it rewrites its checkpoints from memory.
-func (p Plan) Apply(dataDir, source string, now time.Time) error {
-	if len(p.seeds) == 0 && !p.corrupt {
-		return nil
+// Apply writes the plan into the source's checkpoints in dataDir: the ones the source has, and one
+// at its start for every file that needs one. Vector must not be running: it rewrites its
+// checkpoints from memory. A plan made while Vector ran is older than the checkpoints it saves when
+// it stops, so Apply plans again from the files and checkpoints as they are now, with the same
+// origin and rule, and returns that plan, whose Origin is the one to record: what Vector saved is
+// never written over, and only files that still have no checkpoint get one.
+func (p Plan) Apply(dataDir, source string, now time.Time) (Plan, error) {
+	fresh, err := LoadPlan(dataDir, source, p.logPath, p.origin, p.before)
+	if err != nil || !fresh.RewritesCheckpoints() {
+		return fresh, err
 	}
-	entries := slices.Clone(p.entries)
-	if p.corrupt {
+	entries := slices.Clone(fresh.entries)
+	if fresh.corrupt {
 		entries = nil
 	}
-	for _, seed := range p.seeds {
+	for _, seed := range fresh.seeds {
 		seed.Modified = now.UTC()
 		entries = append(entries, seed)
 	}
-	return Write(dataDir, source, entries)
+	return fresh, Write(dataDir, source, entries)
 }
 
 // crc64ECMA182 is the table of CRC-64/ECMA-182 as Vector computes it: polynomial 0x42F0E1EBA9EA3693,

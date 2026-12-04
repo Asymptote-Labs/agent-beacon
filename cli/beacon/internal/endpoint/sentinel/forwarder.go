@@ -790,13 +790,11 @@ func settleOrigin(manager forwarderService, dataDir, logPath, readFrom string, n
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return stopped, err
 	}
-	if err := plan.Apply(dataDir, runtimeSourceID, now()); err != nil {
+	applied, err := plan.Apply(dataDir, runtimeSourceID, now())
+	if err != nil || !applied.OriginChanged() {
 		return stopped, err
 	}
-	if !plan.OriginChanged() {
-		return stopped, nil
-	}
-	data, err := json.Marshal(plan.Origin)
+	data, err := json.Marshal(applied.Origin)
 	if err != nil {
 		return stopped, err
 	}
