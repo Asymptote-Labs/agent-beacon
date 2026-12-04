@@ -380,11 +380,19 @@ func sessionUserContexts(events []schema.Event) sessionUserIndex {
 		if user == "" {
 			continue
 		}
+		// A session.context names the session's user: a hook writes it as the person running the
+		// agent. One sync recovered from a session file carries the sync process's identity instead,
+		// which can lack the hook's UID, so it says nothing about who the user is: it neither takes
+		// a session, even one no hook named, nor makes the endpoint's user ambiguous.
+		isContext := event.Event.Action == "session.context"
+		if isContext && strings.EqualFold(strings.TrimSpace(event.Harness.CollectionMethod), schema.CollectionMethodPoll) {
+			continue
+		}
 		key := sessionKey(event)
-		if event.Event.Action == "session.context" || contexts.bySession[key] == "" {
+		if isContext || contexts.bySession[key] == "" {
 			contexts.bySession[key] = user
 		}
-		if event.Event.Action != "session.context" {
+		if !isContext {
 			continue
 		}
 		endpointKey := endpointKey(event)
