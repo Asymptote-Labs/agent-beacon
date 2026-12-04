@@ -305,7 +305,9 @@ func Connect(ctx context.Context, opts ConnectOptions) (_ *ConnectResult, err er
 	// before it (re)starts. Nothing here depends on how this connect writes event ids: lines Beacon
 	// Cloud confirmed are never sent again, and the rest are sent once, shaped as configured now.
 	// A forwarder an earlier version set up that, once stopped, still has events queued on disk
-	// keeps its config, which reads the key just written, until it has sent them.
+	// keeps its config, which reads the key just written, until it has sent them. That config
+	// forwards as the previous connect set it up, so a connect that changes how it forwards fails
+	// rather than record settings nothing runs.
 	backfill, err := startForwarding(forwarding{
 		userMode: opts.UserMode,
 		logPath:  logPath,
@@ -320,6 +322,10 @@ func Connect(ctx context.Context, opts ConnectOptions) (_ *ConnectResult, err er
 	var queue errLegacyQueue
 	switch {
 	case errors.As(err, &queue):
+		if !keptConfigFits(opts.UserMode, previous, privacyMode, metadataHash, result.IngestURL, logPath) {
+			loadErr := manager.Load()
+			return nil, errors.Join(fmt.Errorf("%w; that config forwards with the previous connection's settings, so this connect did not record the new ones: run it again once a `beacon endpoint repair` has switched the forwarder over", queue), loadErr)
+		}
 		fmt.Fprintf(out, "Beacon Cloud: %s.\n", queue.Error())
 	case err != nil:
 		return nil, err

@@ -404,22 +404,29 @@ func TestConnectLetsAnOlderForwarderSendItsDiskQueueFirst(t *testing.T) {
 		}
 	})
 
-	t.Run("a stop leaves the queue", func(t *testing.T) {
-		_, fwd, opts := setup(t)
-		before, _ := LoadEnrollment(true)
-		reshaped := opts
-		reshaped.PrivacyMode = "metadata-only"
-		loads, unloads := fwd.loads, fwd.unloads
-		if _, err := Connect(context.Background(), reshaped); err == nil || !strings.Contains(err.Error(), "queued on disk") {
-			t.Fatalf("a connect that changes the privacy mode of queued events = %v, want refused", err)
-		}
-		if fwd.unloads != unloads+1 || fwd.loads != loads+1 {
-			t.Fatalf("unloads %d->%d loads %d->%d; want stopped to read the queue and started again", unloads, fwd.unloads, loads, fwd.loads)
-		}
-		if after, _ := LoadEnrollment(true); after.KeyPrefix != before.KeyPrefix || after.PrivacyMode != before.PrivacyMode {
-			t.Fatal("a refused connect enrolled or recorded the new mode")
-		}
-	})
+	for _, unreadable := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a stop leaves the queue, unreadable=%t", unreadable), func(t *testing.T) {
+			_, fwd, opts := setup(t)
+			if unreadable {
+				if err := os.WriteFile(filepath.Join(DataDir(true), legacyBufferDir, "v2", "asymptote_runtime", "buffer.db"), []byte("short"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, _ := LoadEnrollment(true)
+			reshaped := opts
+			reshaped.PrivacyMode = "metadata-only"
+			loads, unloads := fwd.loads, fwd.unloads
+			if _, err := Connect(context.Background(), reshaped); err == nil || !strings.Contains(err.Error(), "queued on disk") {
+				t.Fatalf("a connect that changes the privacy mode of queued events = %v, want refused", err)
+			}
+			if fwd.unloads != unloads+1 || fwd.loads != loads+1 {
+				t.Fatalf("unloads %d->%d loads %d->%d; want stopped to read the queue and started again", unloads, fwd.unloads, loads, fwd.loads)
+			}
+			if after, _ := LoadEnrollment(true); after.KeyPrefix != before.KeyPrefix || after.PrivacyMode != before.PrivacyMode {
+				t.Fatal("a refused connect enrolled or recorded the new mode")
+			}
+		})
+	}
 
 	t.Run("same settings", func(t *testing.T) {
 		_, fwd, opts := setup(t)
@@ -437,6 +444,36 @@ func TestConnectLetsAnOlderForwarderSendItsDiskQueueFirst(t *testing.T) {
 		}
 		if LegacyQueuedEvents(true) != 2 {
 			t.Fatal("the queue was removed")
+		}
+	})
+
+	// The queue was empty when the connect began, and the forwarder, started again, queued more
+	// that its next stop could not send. It keeps its config, which forwards with the previous
+	// settings, so the connect fails rather than record settings nothing runs.
+	t.Run("settings the kept config does not have", func(t *testing.T) {
+		_, fwd, opts := setup(t)
+		stops := 0
+		fwd.onUnload = func() {
+			stops++
+			writeLegacyQueue(t, "asymptote_runtime", map[bool]uint64{true: 0, false: 5}[stops == 1])
+		}
+		reshaped := opts
+		reshaped.PrivacyMode = "metadata-only"
+		loads := fwd.loads
+		if _, err := Connect(context.Background(), reshaped); err == nil || !strings.Contains(err.Error(), "did not record") {
+			t.Fatalf("connect = %v, want it to fail without recording the new mode", err)
+		}
+		if now, _ := os.ReadFile(VectorConfigPath(true)); string(now) != "# the older pack\n" || ConnectionRecorded(true) {
+			t.Fatal("connect replaced the config of a forwarder whose stop left events queued")
+		}
+		if fwd.loads <= loads || LegacyQueuedEvents(true) != 5 {
+			t.Fatalf("loads %d->%d, queued %d; want the old forwarder running with its queue", loads, fwd.loads, LegacyQueuedEvents(true))
+		}
+		if after, _ := LoadEnrollment(true); after.PrivacyMode != "standard" {
+			t.Fatalf("the enrollment records %q, which nothing forwards with", after.PrivacyMode)
+		}
+		if cfg, _ := endpointconfig.Load(true); cfg.ManagedIngest == nil || cfg.ManagedIngest.PrivacyMode != "standard" {
+			t.Fatalf("config.json records %+v", cfg.ManagedIngest)
 		}
 	})
 }
