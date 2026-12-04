@@ -13,11 +13,11 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 )
 
-// The dashboard and everything built on it (token usage, sessions, traces and the local history,
-// beacon memory, handoff, the MCP activity tools) read the local view of the runtime log: the live
-// file and the newest writer.LocalViewArchives archives, not every archive forwarding keeps. Each
-// reader runs here against a log holding all of those archives, one session to a file, and must
-// see exactly the sessions of the view.
+// The dashboard and everything built on it (token usage, sessions, traces, beacon memory, handoff,
+// the MCP activity tools) read the local view of the runtime log: the live file and the newest
+// writer.LocalViewArchives archives, not every archive forwarding keeps. Each reader runs here
+// against a log holding all of those archives, one session to a file, and must see exactly the
+// sessions of the view. The local history store is the durable record and reads them all.
 func TestDashboardReadersReadOnlyTheLocalView(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "logs", "runtime.jsonl")
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -29,11 +29,15 @@ func TestDashboardReadersReadOnlyTheLocalView(t *testing.T) {
 		at := base.Add(time.Duration(writer.DefaultRotateArchives-archive) * time.Minute).Format(time.RFC3339)
 		writeTestLog(t, p, marshalEvents(t, recurringTestEvent(at, session(archive), "prompt "+session(archive), "cursor", "repo-a", "dev"))...)
 	}
-	var want []string
-	for archive := range writer.LocalViewArchives + 1 {
-		want = append(want, session(archive))
+	var want, retained []string
+	for archive := range writer.DefaultRotateArchives + 1 {
+		if archive <= writer.LocalViewArchives {
+			want = append(want, session(archive))
+		}
+		retained = append(retained, session(archive))
 	}
 	slices.Sort(want)
+	slices.Sort(retained)
 
 	sessionsOf := func(events []schema.Event) []string {
 		var ids []string
@@ -97,11 +101,6 @@ func TestDashboardReadersReadOnlyTheLocalView(t *testing.T) {
 			withoutHistory(t)
 			return traceList(t)
 		},
-		"ReadTraceList from the local history": func(t *testing.T) []string {
-			withHistory(t)
-			optIn(t, path)
-			return traceList(t)
-		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := read(t)
@@ -111,6 +110,16 @@ func TestDashboardReadersReadOnlyTheLocalView(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("the local history", func(t *testing.T) {
+		withHistory(t)
+		optIn(t, path)
+		got := traceList(t)
+		slices.Sort(got)
+		if !slices.Equal(got, retained) {
+			t.Fatalf("the history holds sessions %v, want every one the rotation keeps %v", got, retained)
+		}
+	})
 
 	for archive, found := range map[int]bool{writer.LocalViewArchives: true, writer.LocalViewArchives + 1: false} {
 		id := fmt.Sprintf("archive-%d-line-1", archive)

@@ -26,13 +26,20 @@ func checkSyncRotateBytes(n int64) error {
 	return nil
 }
 
+// syncRetentionAdvice follows the line saying a sweep stopped at the local view.
+const syncRetentionAdvice = "  The next sweep's events will push these out of the local view (the runtime log's newest ~60 MiB); its older archives\n" +
+	"  still hold them for forwarding and the local history. To keep every event in view, sync in one sweep with a larger --rotate-bytes.\n"
+
+// syncRotatedOutReport counts the events another writer's rotations moved out of the local view
+// during a sweep.
+const syncRotatedOutReport = "  %d event(s) this sweep wrote were rotated out of the local view (the runtime log's newest ~60 MiB) by another writer before it finished; its older archives still hold them\n"
+
 func reportSyncRetention(out io.Writer, r sessionsync.Retention) {
 	if r.RetentionLimited {
-		fmt.Fprint(out, "  stopped before log rotation would discard this sweep's own events; the rest is left for the next sweep.\n"+
-			"  Ship or copy the runtime log before the next sweep to keep every event, or sync in one sweep with a larger --rotate-bytes.\n")
+		fmt.Fprint(out, "  stopped before log rotation would move this sweep's own events out of the local view; the rest is left for the next sweep.\n"+
+			syncRetentionAdvice)
 	}
 	if r.EventsRotatedOut > 0 {
-		fmt.Fprintf(out, "  %d event(s) this sweep wrote were rotated out of the runtime log by another writer before it finished\n",
-			r.EventsRotatedOut)
+		fmt.Fprintf(out, syncRotatedOutReport, r.EventsRotatedOut)
 	}
 }

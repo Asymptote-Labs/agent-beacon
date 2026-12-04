@@ -51,14 +51,15 @@ type fileCheckpoint struct {
 	archive int
 }
 
-// snapshotLogFiles opens every file of a runtime log's local view (eventSources) while holding the
-// writers' lock shared, so no rotation can land between listing the files and opening them. The
-// files are read after the lock is released, each up to the size it had here.
+// snapshotLogFiles opens every file the rotation keeps of a runtime log (retainedSources), not
+// only the local view, while holding the writers' lock shared, so no rotation can land between
+// listing the files and opening them. The files are read after the lock is released, each up to
+// the size it had here, and a catch-up reads only what each gained since the last one.
 func snapshotLogFiles(logPath string) ([]logFile, error) {
 	unlock := lockLogShared(logPath)
 	defer unlock()
 	var files []logFile
-	for _, source := range eventSources(logPath) {
+	for _, source := range retainedSources(logPath) {
 		f, err := openLogFile(source.path)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
@@ -291,13 +292,12 @@ func (s *historyStore) catchUp(logPath string, progress func(done, total int64),
 			return 0, err
 		}
 	}
-	// A file leaves what the store reads when rotation moves it past the local view
-	// (writer.LocalViewLogPaths); the archives forwarding keeps beyond it are not read. An archive
-	// read to its end leaving is normal. A file that was the live log at the last catch-up and is
-	// gone now went through every archive slot of the view in between, so the log rotated past the
-	// store and whatever was written to that file after it was read, and to any file that passed
-	// through the view since, is lost to it. Its size is unknown, so it is counted as a gap; unread
-	// bytes known at the last catch-up are added to gap_bytes as a lower bound.
+	// A file leaves the log when rotation deletes the oldest archive. An archive read to its end
+	// leaving is normal. A file that was the live log at the last catch-up and is gone now went
+	// through every archive slot in between, so the log rotated past the store and whatever was
+	// written to that file after it was read, and to any file created and deleted since, is lost.
+	// Its size is unknown, so it is counted as a gap; unread bytes known at the last catch-up are
+	// added to gap_bytes as a lower bound.
 	var gaps, gap int64
 	for key, cp := range checkpoints {
 		if seen[key] {
