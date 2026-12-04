@@ -26,15 +26,25 @@ import (
 // accepted just before Vector was killed, before it wrote the checkpoint, is sent again after the
 // restart (under the ids it is written with then). A graceful stop writes the checkpoints first.
 //
-// The checkpoints leave three moments uncovered, and this file covers them:
-//   - A new connection has no checkpoints. Connect records where it starts, the end of every runtime
-//     log file, as the runtime source's checkpoints before the forwarder first runs
-//     (recordConnection), so the forwarder reads every file it has no position for from its
-//     beginning: such a file was written after the connection started.
+// The checkpoints leave four moments uncovered, and this file covers them. Each one is the same
+// question, where the connection starts in a runtime log file the forwarder has no checkpoint for,
+// and connectionPlan answers all of them from the connection's recorded origin
+// (vectorcheckpoint.Origin): the log it read when it started and where it started in each file
+// that log held then.
+//   - A new connection has no checkpoints. Connect records the end of every runtime log file as
+//     its origin and its checkpoints before the forwarder first runs (recordConnection), so the
+//     forwarder reads every file it has no position for from its beginning: such a file was written
+//     after the connection started.
+//   - The checkpoints no longer cover the log: the endpoint was pointed at another runtime log, or
+//     the checkpoints file was removed or damaged. Before the forwarder runs again, reconcile (or
+//     connect) writes, with the forwarder stopped, a checkpoint at the connection's start for each
+//     file that existed when it started: the new log's files at their end, because the connection
+//     starts there now, and a file the origin lists where the origin says (settleConnection).
+//     Files written since are read whole, so nothing from before the connection is sent and
+//     nothing after it is lost; lines the destination had confirmed may be sent again.
 //   - A connection an older Beacon made kept its checkpoints in Vector's way (a file read from its
-//     end when it had none). Before this pack first runs on it, connect or reconcile records it
-//     (adoptConnection), with the forwarder stopped, so no forwarder of this pack ever starts a file
-//     at its end.
+//     end when it had none) and no origin. It is recorded the same way, its files at the position
+//     its checkpoints give or else their end, where that forwarder started them.
 //   - Disconnect deletes the forwarder's state. Before it does, it writes what the checkpoints say to
 //     a ledger beside the runtime log (forwardLedgers), kept per organization, so the next connect to
 //     the same organization stages exactly what was recorded while connected and never confirmed,
@@ -47,8 +57,8 @@ const (
 	inventorySourceID = "beacon_inventory"
 )
 
-// connectionFileName, in the forwarder's data directory, records that connect or reconcile recorded
-// where this connection starts, and for which organization.
+// connectionFileName, in the forwarder's data directory, records the connection: its organization
+// and its origin.
 const connectionFileName = "beacon-connection.json"
 
 // legacyBufferDir is where an older forwarder config kept its disk buffers, in the data directory.
@@ -75,71 +85,54 @@ func forwardLedgerLinesPath(logPath, org string) string {
 
 // connection is what connectionFileName holds.
 type connection struct {
-	OrganizationID string `json:"organization_id"`
+	OrganizationID string                   `json:"organization_id"`
+	Origin         *vectorcheckpoint.Origin `json:"origin,omitempty"`
 }
 
-// connectionState says whose connection the forwarder's data directory holds: recorded when this
-// Beacon recorded where it started, and otherwise, for a data directory an older Beacon's forwarder
-// filled, the organization of the enrollment that is still on disk. ok is false when there is none;
-// an empty data directory (connect makes one before Vector validates the config) holds none.
-func connectionState(dataDir string, enrollment *Enrollment) (org string, recorded, ok bool) {
+// connectionState says whose connection the forwarder's data directory holds, and its record: nil
+// for a data directory an older Beacon's forwarder filled, whose organization is the one of the
+// enrollment that is still on disk. ok is false when there is none; an empty data directory
+// (connect makes one before Vector validates the config) holds none.
+func connectionState(dataDir string, enrollment *Enrollment) (org string, rec *connection, ok bool) {
 	data, err := os.ReadFile(filepath.Join(dataDir, connectionFileName))
 	if err == nil {
 		var c connection
 		if json.Unmarshal(data, &c) == nil && c.OrganizationID != "" {
-			return c.OrganizationID, true, true
+			return c.OrganizationID, &c, true
 		}
 	}
 	if entries, err := os.ReadDir(dataDir); err != nil || len(entries) == 0 || enrollment == nil || enrollment.OrganizationID == "" {
-		return "", false, false
+		return "", nil, false
 	}
-	return enrollment.OrganizationID, false, true
+	return enrollment.OrganizationID, nil, true
 }
 
 // ConnectionRecorded reports whether the connection the forwarder's data directory holds was
-// recorded by this Beacon (recordConnection or adoptConnection).
+// recorded by this Beacon (recordConnection or settleConnection).
 func ConnectionRecorded(userMode bool) bool {
-	_, recorded, _ := connectionState(DataDir(userMode), nil)
-	return recorded
+	_, rec, _ := connectionState(DataDir(userMode), nil)
+	return rec != nil
 }
 
-// runtimePositions is, for each of files, where the lines the runtime source is done with end: its
-// checkpoint where it has one. Without one, a recorded connection has not read the file at all (it
-// was written since the connection started, and is read from its beginning), and a connection an
-// older Beacon kept started it at its end, as the forwarder it ran did with every file it had no
-// checkpoint for when it started. adoptConnection writes this rule into the checkpoints, so it is
-// the one answer to "what has this connection done with this file".
-func runtimePositions(entries []vectorcheckpoint.Checkpoint, files []vectorcheckpoint.File, recorded bool) []int64 {
-	positions := vectorcheckpoint.ByChecksum(entries)
-	out := make([]int64, len(files))
-	for i, file := range files {
-		switch position, ok := positions[file.Checksum]; {
-		case ok:
-			out[i] = min(position, file.End)
-		case recorded:
-			out[i] = 0
-		default:
-			out[i] = file.End
-		}
+// connectionPlan plans the runtime source of the connection rec records in dataDir (nil: one an
+// older Beacon kept) for the runtime log at logPath. A file the origin does not cover starts at its
+// end: it existed before the connection started reading this log, or an older forwarder, which
+// started every file it had no checkpoint for at its end, is done with it. It is the one answer to
+// "what has this connection done with this file", for the forwarder, disconnect's ledger and status.
+func connectionPlan(dataDir, logPath string, rec *connection) (vectorcheckpoint.Plan, error) {
+	var origin *vectorcheckpoint.Origin
+	if rec != nil {
+		origin = rec.Origin
 	}
-	return out
-}
-
-// confirmedRuntime is runtimePositions for the connection in dataDir.
-func confirmedRuntime(dataDir string, files []vectorcheckpoint.File, recorded bool) ([]int64, error) {
-	entries, err := vectorcheckpoint.Read(dataDir, runtimeSourceID)
-	if err != nil {
-		return nil, err
-	}
-	return runtimePositions(entries, files, recorded), nil
+	return vectorcheckpoint.LoadPlan(dataDir, runtimeSourceID, logPath, origin, func(f vectorcheckpoint.File) int64 { return f.End })
 }
 
 // recordConnection starts a new connection in dataDir: it replaces whatever the directory held with
-// the end of every runtime log file as the runtime source's checkpoints, inventory as the inventory
-// source's (nil reads the inventory log from its beginning), and the record of the connection. The
-// directory is built beside and renamed into place, so a connect that fails part way leaves either
-// the old state or the new one.
-func recordConnection(dataDir, orgID string, files []vectorcheckpoint.File, inventory []vectorcheckpoint.Checkpoint, now time.Time) error {
+// the end of every runtime log file as the connection's origin and the runtime source's
+// checkpoints, inventory as the inventory source's (nil reads the inventory log from its beginning),
+// and the record of the connection. The directory is built beside and renamed into place, so a
+// connect that fails part way leaves either the old state or the new one.
+func recordConnection(dataDir, orgID, logPath string, files []vectorcheckpoint.File, inventory []vectorcheckpoint.Checkpoint, now time.Time) error {
 	staging := dataDir + ".new"
 	if err := os.RemoveAll(staging); err != nil {
 		return err
@@ -147,11 +140,8 @@ func recordConnection(dataDir, orgID string, files []vectorcheckpoint.File, inve
 	if err := os.MkdirAll(staging, 0o700); err != nil {
 		return err
 	}
-	entries := make([]vectorcheckpoint.Checkpoint, 0, len(files))
-	for _, file := range files {
-		entries = append(entries, vectorcheckpoint.AtChecksum(file.Checksum, file.End, now))
-	}
-	if err := vectorcheckpoint.Write(staging, runtimeSourceID, entries); err != nil {
+	plan := vectorcheckpoint.NewPlan(logPath, files, nil, nil, func(f vectorcheckpoint.File) int64 { return f.End })
+	if err := plan.Apply(staging, runtimeSourceID, now); err != nil {
 		return err
 	}
 	if len(inventory) > 0 {
@@ -159,7 +149,7 @@ func recordConnection(dataDir, orgID string, files []vectorcheckpoint.File, inve
 			return err
 		}
 	}
-	if err := writeConnection(staging, orgID); err != nil {
+	if err := writeConnection(staging, connection{OrganizationID: orgID, Origin: &plan.Origin}); err != nil {
 		return err
 	}
 	if err := os.RemoveAll(dataDir); err != nil {
@@ -168,30 +158,28 @@ func recordConnection(dataDir, orgID string, files []vectorcheckpoint.File, inve
 	return os.Rename(staging, dataDir)
 }
 
-func writeConnection(dataDir, orgID string) error {
-	data, err := json.Marshal(connection{OrganizationID: orgID})
+func writeConnection(dataDir string, c connection) error {
+	data, err := json.Marshal(c)
 	if err != nil {
 		return err
 	}
 	return atomicfile.Write(filepath.Join(dataDir, connectionFileName), data, 0o600)
 }
 
-// adoptConnection records a connection an older Beacon's forwarder kept, so this pack, which reads a
-// file without a checkpoint from its beginning, can run on it: every runtime log file without a
-// checkpoint gets one where runtimePositions says the old forwarder is with it (its end), and the
-// old disk buffers go. The forwarder must be stopped.
-func adoptConnection(dataDir, orgID, logPath string, now time.Time) error {
-	files, err := vectorcheckpoint.RetainedFiles(logPath)
-	if err != nil {
+// settleConnection writes plan, made by connectionPlan for the connection rec records (nil: one an
+// older Beacon kept, which this records), into dataDir: the checkpoints the forwarder needs before
+// it runs and the origin. An older Beacon's disk buffers go with it. The forwarder must be stopped.
+func settleConnection(dataDir, orgID string, rec *connection, plan vectorcheckpoint.Plan, now time.Time) error {
+	if err := plan.Apply(dataDir, runtimeSourceID, now); err != nil {
 		return err
 	}
-	if err := vectorcheckpoint.SeedAtEnd(dataDir, runtimeSourceID, files, func(vectorcheckpoint.File) bool { return true }, now); err != nil {
-		return err
+	if rec != nil && !plan.OriginChanged() {
+		return nil
 	}
 	if err := os.RemoveAll(filepath.Join(dataDir, legacyBufferDir)); err != nil {
 		return err
 	}
-	return writeConnection(dataDir, orgID)
+	return writeConnection(dataDir, connection{OrganizationID: orgID, Origin: &plan.Origin})
 }
 
 // unconfirmedBackfill is where in the staged backfill at logPath the lines Beacon Cloud has not
@@ -287,18 +275,14 @@ func (l *forwardLedgers) save(logPath string) error {
 // still to be ledgered, is removed last. A live connection's organization has no entry (startForwarding
 // deletes it), so an entry that says it has lines while the staged file is gone is an earlier run of
 // this one that moved them.
-func ledgerConnection(dataDir, logPath, org string, recorded bool) error {
-	files, err := vectorcheckpoint.RetainedFiles(logPath)
+func ledgerConnection(dataDir, logPath, org string, rec *connection) error {
+	plan, err := connectionPlan(dataDir, logPath, rec)
 	if err != nil {
 		return err
 	}
-	confirmed, err := confirmedRuntime(dataDir, files, recorded)
-	if err != nil {
-		return err
-	}
-	ledger := &forwardLedger{Runtime: make([]ledgerFile, 0, len(files))}
-	for i, file := range files {
-		ledger.Runtime = append(ledger.Runtime, ledgerFile{Checksum: file.Checksum, Confirmed: confirmed[i], End: file.End})
+	ledger := &forwardLedger{Runtime: make([]ledgerFile, 0, len(plan.Files))}
+	for i, file := range plan.Files {
+		ledger.Runtime = append(ledger.Runtime, ledgerFile{Checksum: file.Checksum, Confirmed: plan.Positions[i], End: file.End})
 	}
 	if ledger.Inventory, err = vectorcheckpoint.Read(dataDir, inventorySourceID); err != nil {
 		return err
@@ -411,22 +395,40 @@ type forwarding struct {
 //
 // A connect that goes on with the connection the data directory holds (same organization) changes
 // nothing: every source resumes where Beacon Cloud last confirmed, whatever this connect changed
-// about how lines are written, and the staged backfill finishes where it was. Any other connect
-// starts a new connection at the current end of the runtime log and stages, for an organization
-// whose earlier connection left a ledger, what that connection never had confirmed and the
-// session-store history written since it ended; for any other organization, the session-store
+// about how lines are written, and the staged backfill finishes where it was. Only what a
+// forwarder of this pack needs before it runs is written, with it stopped (settleConnection): the
+// origin of a connection an older Beacon kept, or checkpoints for files the recorded origin covers
+// that have none.
+//
+// Any other connect starts a new connection at the current end of the runtime log and stages, for an
+// organization whose earlier connection left a ledger, what that connection never had confirmed and
+// the session-store history written since it ended; for any other organization, the session-store
 // history of the backfill window. A connection to another organization that the data directory
 // still holds is ledgered first, as a disconnect would, so a later connect back to it loses nothing.
 func startForwarding(f forwarding) (*BackfillResult, error) {
-	org, recorded, exists := connectionState(f.dataDir, f.previous)
+	org, rec, exists := connectionState(f.dataDir, f.previous)
 	if exists && org == f.orgID {
-		if !recorded {
+		if rec == nil {
+			// An older forwarder's config starts a file at its end; it is stopped before its
+			// connection is recorded.
 			if err := stopForwarder(f); err != nil {
 				return nil, err
 			}
-			if err := adoptConnection(f.dataDir, f.orgID, f.logPath, f.now); err != nil {
-				return nil, fmt.Errorf("could not record where the forwarder's connection started: %w", err)
+		}
+		plan, err := connectionPlan(f.dataDir, f.logPath, rec)
+		if err != nil {
+			return nil, fmt.Errorf("could not read where the forwarder's connection is: %w", err)
+		}
+		if !plan.Needed() {
+			return nil, nil
+		}
+		if rec != nil && plan.RewritesCheckpoints() {
+			if err := stopForwarder(f); err != nil {
+				return nil, err
 			}
+		}
+		if err := settleConnection(f.dataDir, f.orgID, rec, plan, f.now); err != nil {
+			return nil, fmt.Errorf("could not record where the forwarder's connection is: %w", err)
 		}
 		return nil, nil
 	}
@@ -434,7 +436,7 @@ func startForwarding(f forwarding) (*BackfillResult, error) {
 		return nil, err
 	}
 	if exists {
-		if err := ledgerConnection(f.dataDir, f.logPath, org, recorded); err != nil {
+		if err := ledgerConnection(f.dataDir, f.logPath, org, rec); err != nil {
 			return nil, fmt.Errorf("could not record what the forwarder sent to the previous organization: %w", err)
 		}
 	}
@@ -468,7 +470,7 @@ func startForwarding(f forwarding) (*BackfillResult, error) {
 	if ledger != nil {
 		inventory = ledger.Inventory
 	}
-	if err := recordConnection(f.dataDir, f.orgID, files, inventory, f.now); err != nil {
+	if err := recordConnection(f.dataDir, f.orgID, f.logPath, files, inventory, f.now); err != nil {
 		return nil, fmt.Errorf("could not record where the forwarder's connection starts: %w", err)
 	}
 	if ledger != nil {
@@ -511,11 +513,11 @@ func ledgerDisconnect(userMode bool, logPath string) error {
 	if err != nil && !errors.Is(err, ErrNotEnrolled) {
 		return err
 	}
-	org, recorded, ok := connectionState(DataDir(userMode), enrollment)
+	org, rec, ok := connectionState(DataDir(userMode), enrollment)
 	if !ok {
 		return nil
 	}
-	return ledgerConnection(DataDir(userMode), logPath, org, recorded)
+	return ledgerConnection(DataDir(userMode), logPath, org, rec)
 }
 
 // UnsentBytes is how much of what the forwarder of the connection enrollment belongs to reads Beacon
@@ -524,16 +526,14 @@ func ledgerDisconnect(userMode bool, logPath string) error {
 // be read (a system endpoint's, by anyone but root).
 func UnsentBytes(userMode bool, logPath string, enrollment *Enrollment) int64 {
 	dataDir := DataDir(userMode)
-	_, recorded, ok := connectionState(dataDir, enrollment)
+	_, rec, ok := connectionState(dataDir, enrollment)
 	if !ok || logPath == "" {
 		return 0
 	}
 	var total int64
-	if files, err := vectorcheckpoint.RetainedFiles(logPath); err == nil {
-		if confirmed, err := confirmedRuntime(dataDir, files, recorded); err == nil {
-			for i, file := range files {
-				total += file.End - confirmed[i]
-			}
+	if plan, err := connectionPlan(dataDir, logPath, rec); err == nil {
+		for i, file := range plan.Files {
+			total += file.End - plan.Positions[i]
 		}
 	}
 	if offset, size, err := unconfirmedBackfill(dataDir, logPath); err == nil {

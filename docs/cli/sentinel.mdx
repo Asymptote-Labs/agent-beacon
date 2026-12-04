@@ -202,7 +202,7 @@ sudo /opt/beacon/bin/beacon endpoint sentinel forwarder remove --system
 | `--client-certificate <path>` | Authenticate with this PFX certificate. Its password, if any, comes from `AZURE_CLIENT_CERTIFICATE_PASSWORD` or stdin with `--certificate-password-stdin` |
 | `--client-secret-stdin` | Read the client secret from stdin. Without it the secret comes from `AZURE_CLIENT_SECRET` |
 | `--authority-host <url>` | Entra authority for a sovereign cloud, such as `https://login.microsoftonline.us` |
-| `--read-from beginning\|end` | Where to start in a log not read before. `beginning`, the default, sends the current log and its newest archive (`runtime.jsonl.1`) once. Older archives already on disk at install are never sent; from then on the forwarder reads every archive the log keeps, so lines written while it was stopped or could not upload are still sent after the log rotated past them |
+| `--read-from beginning\|end` | Where to start in a log not read before. `beginning`, the default, sends the current log and its newest archive (`runtime.jsonl.1`) once. Older archives already on disk at install are never sent; from then on the forwarder reads every archive the log keeps, so lines written while it was stopped or could not upload are still sent after the log rotated past them. Moving the forwarder to another log (`--log-path`) starts that log the same way, and read positions that were lost are put back from where the forwarder started, with Vector stopped, so those archives are never sent and later lines are |
 | `--vector <path>` | Vector binary to run. Defaults to the one Beacon's package installed |
 | `--json` | Print the result as JSON |
 

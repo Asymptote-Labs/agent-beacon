@@ -57,7 +57,12 @@ type ReconcileResult struct {
 	// report any changes already written; a warning does not imply those were rolled back.
 	Warning string `json:"warning,omitempty"`
 
-	// stopped is set when reconcileFiles stopped a running forwarder to record its connection, so
+	// ConnectionSettled is true when the forwarder's checkpoints were brought back in line with
+	// where its connection is in the runtime log (the endpoint reads another log, the checkpoints
+	// were lost, or an older Beacon's connection was recorded), with the forwarder stopped.
+	ConnectionSettled bool `json:"connection_settled,omitempty"`
+
+	// stopped is set when reconcileFiles stopped a running forwarder to settle its connection, so
 	// it is started again whatever else happened.
 	stopped bool
 }
@@ -67,6 +72,8 @@ func (r ReconcileResult) Message() string {
 	switch {
 	case r.Warning != "":
 		return "Beacon Cloud forwarder: " + r.Warning
+	case r.ConnectionSettled && r.Restarted:
+		return "Beacon Cloud forwarder: recorded where its connection is in the runtime log and restarted it."
 	case r.Reregistered && r.Restarted:
 		return "Beacon Cloud forwarder service registered again and started."
 	case r.Reregistered:
@@ -103,13 +110,16 @@ func (r ReconcileResult) Message() string {
 // hash mode (changing either is a connect-time decision), and the endpoint's runtime log. It never
 // enrolls, never reads the device key or rewrites the secrets file, and makes no network request;
 // it gives the metadata hash key the runtime log's access, and makes one only where a keyed endpoint
-// has lost its own. Vector's checkpoints stay as they are, except on a connection an older Beacon
-// made: before this pack first runs there, it stops a running forwarder and records the connection
-// (adoptConnection), so no forwarder of this pack ever starts a file at its end, and starts it
-// again. The new config is validated by Vector exactly as connect validates it before it replaces
-// the old one, and a running forwarder is restarted when the config or launchd log paths changed,
-// or always when opts.Restart is set. A config Vector rejects is reported as a warning and the
-// running forwarder keeps the old one.
+// has lost its own. Vector's checkpoints stay as they are unless they do not cover the runtime log
+// the way the connection's recorded origin says (the endpoint now reads another log, they were lost,
+// or an older Beacon made the connection and recorded no origin): then, before this pack runs, it
+// stops a running forwarder, gives every file that existed when the connection started reading
+// this log its checkpoint (settleConnection), and starts it again, so the forwarder never sends what
+// was written before the connection. The new config is
+// validated by Vector exactly as connect validates it before it replaces the old one, and a running
+// forwarder is restarted when the config or launchd log paths changed, or always when opts.Restart
+// is set. A config Vector rejects is reported as a warning and the running forwarder keeps the old
+// one.
 //
 // On Windows it also registers a missing service again and starts it (unless opts.NoStart): the
 // MSI's uninstall step removes the service on every upgrade so vector.exe can be replaced, and keeps
@@ -183,7 +193,7 @@ func ReconcileForwarder(opts ReconcileOptions) (ReconcileResult, error) {
 	// never restarts. Otherwise a changed config or unit is loaded, and an unchanged one is restarted
 	// only when the caller asked.
 	changed := result.Updated || result.UnitUpdated
-	if result.Warning != "" || (!changed && !opts.Restart) {
+	if result.Warning != "" || (!changed && !opts.Restart && !result.stopped) {
 		return result, nil
 	}
 	// Restart only a forwarder that is running, so reconcile never starts one an operator stopped.
@@ -316,7 +326,16 @@ func reconcileFiles(opts ReconcileOptions, manager Forwarder, unitMissing bool) 
 			return result, nil
 		}
 	}
-	if configCurrent && unitCurrent {
+	org, rec, _ := connectionState(dataDir, enrollment)
+	if org == "" {
+		org = enrollment.OrganizationID
+	}
+	plan, err := connectionPlan(dataDir, logPath, rec)
+	if err != nil {
+		result.Warning = fmt.Sprintf("kept the existing config: could not read where the forwarder's connection is: %v", err)
+		return result, nil
+	}
+	if configCurrent && unitCurrent && !plan.Needed() {
 		result.Unchanged = true
 		// A restart loads this config into the Vector the service runs now, which an upgrade may
 		// have replaced, so it must still accept it. If not, the running forwarder is left alone.
@@ -345,26 +364,38 @@ func reconcileFiles(opts ReconcileOptions, manager Forwarder, unitMissing bool) 
 			result.Warning = fmt.Sprintf("kept the existing config because Vector rejected the new one: %v", err)
 			return result, nil
 		}
-		// This pack reads a file it has no checkpoint for from its beginning, so a connection an
-		// older Beacon made is recorded first, with the forwarder stopped (adoptConnection); a
-		// forwarder of this pack never starts a file at its end.
-		if !ConnectionRecorded(opts.UserMode) {
-			if manager.Status().Running {
-				if opts.NoStart {
-					result.Warning = "kept the existing config: this version records where the forwarder's connection is before its first run, which needs the running forwarder stopped; run `beacon endpoint repair` to update it"
-					return result, nil
-				}
-				if err := manager.Unload(); err != nil {
-					result.Warning = fmt.Sprintf("kept the existing config: could not stop the forwarder to record where its connection is: %v", err)
-					return result, nil
-				}
-				result.stopped = true
-			}
-			if err := adoptConnection(dataDir, enrollment.OrganizationID, logPath, time.Now()); err != nil {
-				result.Warning = fmt.Sprintf("kept the existing config: could not record where the forwarder's connection is: %v", err)
+	}
+	// This pack reads a file it has no checkpoint for from its beginning, so before it runs, every
+	// file that existed when the connection started reading this log gets its checkpoint, with the
+	// forwarder stopped (settleConnection): the files of a log the endpoint was just pointed at, of
+	// a connection an older Beacon made, or whose checkpoints were lost. An older forwarder is
+	// always stopped first, so its disk buffers can go.
+	if plan.Needed() {
+		if (plan.RewritesCheckpoints() || rec == nil) && manager.Status().Running {
+			if opts.NoStart {
+				result.Warning = "kept the existing config: the forwarder's checkpoints have to be brought in line with the runtime log it reads, which needs the running forwarder stopped; run `beacon endpoint repair` to do it"
 				return result, nil
 			}
+			if err := manager.Unload(); err != nil {
+				result.Warning = fmt.Sprintf("kept the existing config: could not stop the forwarder to record where its connection is: %v", err)
+				return result, nil
+			}
+			result.stopped = true
 		}
+		if err := settleConnection(dataDir, org, rec, plan, time.Now()); err != nil {
+			if configCurrent {
+				// This config would read the files the checkpoints were to cover from their
+				// beginning, so the forwarder is not started on it.
+				result.stopped = false
+				result.Warning = fmt.Sprintf("left the forwarder stopped: could not record where its connection is in the runtime log, and started without that it would send what was written before the connection; run `beacon endpoint repair`: %v", err)
+				return result, nil
+			}
+			result.Warning = fmt.Sprintf("kept the existing config: could not record where the forwarder's connection is: %v", err)
+			return result, nil
+		}
+		result.ConnectionSettled = true
+	}
+	if !configCurrent {
 		if err := atomicfile.Write(configPath, []byte(rendered), 0o644); err != nil {
 			return result, fmt.Errorf("could not write the validated forwarder config %s: %w", configPath, err)
 		}

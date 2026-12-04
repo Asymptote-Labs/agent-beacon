@@ -16,6 +16,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/atomicfile"
@@ -67,7 +68,11 @@ func Path(dataDir, source string) string {
 	return filepath.Join(dataDir, source, "checkpoints.json")
 }
 
-// Read reads a source's checkpoints; a source that has none yet has no file.
+// ErrCorrupt reports a checkpoints file that exists but cannot be read as one.
+var ErrCorrupt = errors.New("the checkpoints file cannot be read")
+
+// Read reads a source's checkpoints; a source that has none yet has no file. A file that does not
+// parse is ErrCorrupt.
 func Read(dataDir, source string) ([]Checkpoint, error) {
 	data, err := os.ReadFile(Path(dataDir, source))
 	if errors.Is(err, os.ErrNotExist) {
@@ -78,7 +83,7 @@ func Read(dataDir, source string) ([]Checkpoint, error) {
 	}
 	var file checkpointFile
 	if err := json.Unmarshal(data, &file); err != nil {
-		return nil, fmt.Errorf("%s: %w", Path(dataDir, source), err)
+		return nil, fmt.Errorf("%w: %s: %v", ErrCorrupt, Path(dataDir, source), err)
 	}
 	return file.Checkpoints, nil
 }
@@ -110,19 +115,116 @@ func ByChecksum(entries []Checkpoint) map[uint64]int64 {
 	return out
 }
 
-// SeedAtEnd gives each of files the source has no checkpoint for, and for which seed says so, a
-// checkpoint at its end: Vector then reads only what is written to it from now on. Entries it has
-// stay as they are. Vector must not be running: it rewrites its checkpoints from memory.
-func SeedAtEnd(dataDir, source string, files []File, seed func(File) bool, now time.Time) error {
-	entries, err := Read(dataDir, source)
+// Origin is where a forwarder's connection to its destination started in the runtime log: the log
+// it was reading then, and for each file of that log that already existed (by Vector's checksum
+// fingerprint, which follows a file through rotation and through the copy a log access switch
+// makes), the position from which its lines are the connection's to send. A file of that log the
+// origin does not list was written after the connection started, and all of it is the
+// connection's. Files of any other log are not covered.
+type Origin struct {
+	LogPath string           `json:"log_path"`
+	Starts  map[uint64]int64 `json:"starts"`
+}
+
+// Plan is what a file source's checkpoints have to say before a forwarder that reads every file it
+// has no checkpoint for from its beginning runs on a runtime log: one rule, written into the
+// checkpoints, for what the connection has done with each file.
+type Plan struct {
+	Files []File
+	// Positions is, for each of Files, where the lines the source is done with end: its checkpoint
+	// where it has one, and otherwise where the connection starts in the file.
+	Positions []int64
+	// Origin is the origin to record: the one the plan was made with when it covers the log, or a
+	// new one for this log, starting each of its files where Positions does.
+	Origin Origin
+
+	entries       []Checkpoint
+	seeds         []Checkpoint
+	corrupt       bool
+	originChanged bool
+}
+
+// LoadPlan plans the source in dataDir for the runtime log at logPath. origin is the recorded one,
+// nil for none. A file without a checkpoint starts where origin says when origin covers the log,
+// and otherwise where before says: before is where a connection that starts now (or one that a
+// forwarder recorded no origin for) is with a file that already exists. A checkpoints file that does
+// not parse counts as none, and is replaced.
+func LoadPlan(dataDir, source, logPath string, origin *Origin, before func(File) int64) (Plan, error) {
+	files, err := RetainedFiles(logPath)
 	if err != nil {
-		return err
+		return Plan{}, err
 	}
+	entries, err := Read(dataDir, source)
+	corrupt := errors.Is(err, ErrCorrupt)
+	if err != nil && !corrupt {
+		return Plan{}, err
+	}
+	plan := NewPlan(logPath, files, entries, origin, before)
+	plan.corrupt = corrupt
+	return plan, nil
+}
+
+// NewPlan is LoadPlan for files and entries already read.
+func NewPlan(logPath string, files []File, entries []Checkpoint, origin *Origin, before func(File) int64) Plan {
+	covered := origin != nil && origin.LogPath == logPath
 	known := ByChecksum(entries)
-	for _, file := range files {
-		if _, ok := known[file.Checksum]; !ok && seed(file) {
-			entries = append(entries, AtChecksum(file.Checksum, file.End, now))
+	plan := Plan{Files: files, Positions: make([]int64, len(files)), entries: entries, originChanged: !covered}
+	for i, file := range files {
+		if position, ok := known[file.Checksum]; ok {
+			plan.Positions[i] = min(position, file.End)
+			continue
 		}
+		var start int64
+		switch {
+		case !covered:
+			start = min(before(file), file.End)
+		default:
+			start = min(origin.Starts[file.Checksum], file.End)
+		}
+		plan.Positions[i] = start
+		if start > 0 {
+			plan.seeds = append(plan.seeds, AtChecksum(file.Checksum, start, time.Time{}))
+		}
+	}
+	if covered {
+		plan.Origin = *origin
+	} else {
+		plan.Origin = Origin{LogPath: logPath, Starts: make(map[uint64]int64, len(files))}
+		for i, file := range files {
+			plan.Origin.Starts[file.Checksum] = plan.Positions[i]
+		}
+	}
+	return plan
+}
+
+// Needed reports whether the checkpoints or the origin have to change before the forwarder runs:
+// a file the connection is not to read from its beginning has no checkpoint, the checkpoints file
+// does not parse, or the origin does not cover the log. Steady state needs nothing.
+func (p Plan) Needed() bool {
+	return len(p.seeds) > 0 || p.corrupt || p.originChanged
+}
+
+// OriginChanged reports whether Origin differs from the origin the plan was made with.
+func (p Plan) OriginChanged() bool { return p.originChanged }
+
+// RewritesCheckpoints reports whether Apply writes the source's checkpoints, which a running
+// Vector would overwrite from memory: only then must the forwarder be stopped. Recording a changed
+// origin alone touches no file Vector writes.
+func (p Plan) RewritesCheckpoints() bool { return len(p.seeds) > 0 || p.corrupt }
+
+// Apply writes the plan's checkpoints: the ones the source has, and one at its start for every file
+// that needs one. Vector must not be running: it rewrites its checkpoints from memory.
+func (p Plan) Apply(dataDir, source string, now time.Time) error {
+	if len(p.seeds) == 0 && !p.corrupt {
+		return nil
+	}
+	entries := slices.Clone(p.entries)
+	if p.corrupt {
+		entries = nil
+	}
+	for _, seed := range p.seeds {
+		seed.Modified = now.UTC()
+		entries = append(entries, seed)
 	}
 	return Write(dataDir, source, entries)
 }
