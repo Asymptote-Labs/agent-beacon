@@ -136,10 +136,12 @@ func connectionPlan(dataDir, logPath string, rec *connection) (vectorcheckpoint.
 }
 
 // recordConnection starts a new connection in dataDir: it replaces whatever the directory held with
-// the end of every runtime log file as the connection's origin and the runtime source's
-// checkpoints, inventory as the inventory source's (nil reads the inventory log from its beginning),
-// and the record of the connection. The directory is built beside and renamed into place, so a
-// connect that fails part way leaves either the old state or the new one.
+// the end of each of files, the runtime log files as the caller listed them when it staged what the
+// connection sends from before it, as the connection's origin and the runtime source's checkpoints,
+// inventory as the inventory source's (nil reads the inventory log from its beginning), and the
+// record of the connection. Lines written to those files after the caller listed them belong to the
+// connection, so the files are not listed again here. The directory is built beside and renamed
+// into place, so a connect that fails part way leaves either the old state or the new one.
 func recordConnection(dataDir, orgID, logPath string, files []vectorcheckpoint.File, inventory []vectorcheckpoint.Checkpoint, now time.Time) error {
 	staging := dataDir + ".new"
 	if err := os.RemoveAll(staging); err != nil {
@@ -148,10 +150,14 @@ func recordConnection(dataDir, orgID, logPath string, files []vectorcheckpoint.F
 	if err := os.MkdirAll(staging, 0o700); err != nil {
 		return err
 	}
-	plan, err := vectorcheckpoint.NewPlan(logPath, files, nil, nil, func(f vectorcheckpoint.File) int64 { return f.End }).Apply(staging, runtimeSourceID, now)
-	if err != nil {
+	entries := make([]vectorcheckpoint.Checkpoint, 0, len(files))
+	for _, file := range files {
+		entries = append(entries, vectorcheckpoint.AtChecksum(file.Checksum, file.End, now))
+	}
+	if err := vectorcheckpoint.Write(staging, runtimeSourceID, entries); err != nil {
 		return err
 	}
+	plan := vectorcheckpoint.NewPlan(logPath, files, entries, nil, func(f vectorcheckpoint.File) int64 { return f.End })
 	if len(inventory) > 0 {
 		if err := vectorcheckpoint.Write(staging, inventorySourceID, inventory); err != nil {
 			return err

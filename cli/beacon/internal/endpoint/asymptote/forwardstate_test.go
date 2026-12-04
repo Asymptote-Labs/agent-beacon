@@ -508,6 +508,37 @@ func TestReconcileStartsAnotherLogAtItsEnd(t *testing.T) {
 	}
 }
 
+// A new connection starts where the connect listed the log when it staged what it sends from before
+// it: a line written after that listing, before the connection was recorded, is the connection's,
+// so the forwarder reads it rather than start past it.
+func TestANewConnectionStartsWhereItsConnectListedTheLog(t *testing.T) {
+	testenv.SetHome(t, t.TempDir())
+	base := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	writeLines(t, logPath, forwardLine(base, 0, "hook"))
+	files, err := vectorcheckpoint.RetainedFiles(logPath)
+	if err != nil || len(files) != 1 {
+		t.Fatalf("files %v, %v", files, err)
+	}
+	listedEnd := files[0].End
+	appendLines(t, logPath, forwardLine(base, 1, "hook"))
+
+	if err := recordConnection(DataDir(true), "org-1", logPath, files, nil, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := vectorcheckpoint.Read(DataDir(true), runtimeSourceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if position := vectorcheckpoint.ByChecksum(entries)[files[0].Checksum]; position != listedEnd {
+		t.Fatalf("the connection starts at %d, want %d where the connect listed the log", position, listedEnd)
+	}
+	_, rec, _ := connectionState(DataDir(true), nil)
+	if rec == nil || rec.Origin == nil || rec.Origin.Starts[files[0].Checksum] != listedEnd {
+		t.Fatalf("origin %+v, want the listed end", rec)
+	}
+}
+
 // olderForwarderState leaves what an older Beacon's forwarder leaves for the log at logPath: no
 // record of the connection, a disk buffer, and a checkpoint only for the live log, not its archive.
 func olderForwarderState(t *testing.T, logPath string) (live, archive vectorcheckpoint.File) {
