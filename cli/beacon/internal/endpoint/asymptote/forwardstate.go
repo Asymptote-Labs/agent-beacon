@@ -2,6 +2,7 @@ package asymptote
 
 import (
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/atomicfile"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/vectorcheckpoint"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/managedprivacy"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // What the forwarder has sent, and where a connection starts.
@@ -44,7 +47,10 @@ import (
 //     nothing after it is lost; lines the destination had confirmed may be sent again.
 //   - A connection an older Beacon made kept its checkpoints in Vector's way (a file read from its
 //     end when it had none) and no origin. It is recorded the same way, its files at the position
-//     its checkpoints give or else their end, where that forwarder started them.
+//     its checkpoints give or else their end, where that forwarder started them. Its forwarder
+//     queued what it read in a disk buffer, and moved its checkpoints past it, so what that buffer
+//     still holds is in nothing else: it is recorded, and the old buffer removed, only once the old
+//     forwarder has sent all of it (legacyQueuedEvents). Until then the old config keeps running.
 //   - Disconnect deletes the forwarder's state. Before it does, it writes what the checkpoints say to
 //     a ledger beside the runtime log (forwardLedgers), kept per organization, so the next connect to
 //     the same organization stages exactly what was recorded while connected and never confirmed,
@@ -168,7 +174,8 @@ func writeConnection(dataDir string, c connection) error {
 
 // settleConnection writes plan, made by connectionPlan for the connection rec records (nil: one an
 // older Beacon kept, which this records), into dataDir: the checkpoints the forwarder needs before
-// it runs and the origin. An older Beacon's disk buffers go with it. The forwarder must be stopped.
+// it runs and the origin. An older Beacon's empty disk buffers go with it; the caller has made sure
+// they are empty (legacyQueuedEvents). The forwarder must be stopped.
 func settleConnection(dataDir, orgID string, rec *connection, plan vectorcheckpoint.Plan, now time.Time) error {
 	if err := plan.Apply(dataDir, runtimeSourceID, now); err != nil {
 		return err
@@ -180,6 +187,92 @@ func settleConnection(dataDir, orgID string, rec *connection, plan vectorcheckpo
 		return err
 	}
 	return writeConnection(dataDir, connection{OrganizationID: orgID, Origin: &plan.Origin})
+}
+
+// legacyQueuedEvents is how many events the disk buffers an older forwarder config kept in dataDir
+// still hold unsent. That forwarder moved its checkpoints past a line once the line was in its
+// buffer, so these events are in nothing else. Each buffer's ledger (buffer.db) is Vector's disk
+// buffer v2 ledger: the id of the next record the writer will write and, eight bytes on, the id of
+// the last record the reader had acknowledged. A ledger that cannot be read is an error, never
+// taken for empty.
+func legacyQueuedEvents(dataDir string) (int64, error) {
+	ledgers, err := filepath.Glob(filepath.Join(dataDir, legacyBufferDir, "v2", "*", "buffer.db"))
+	if err != nil {
+		return 0, err
+	}
+	var queued int64
+	for _, ledger := range ledgers {
+		data, err := os.ReadFile(ledger)
+		if err != nil {
+			return 0, err
+		}
+		if len(data) != 24 {
+			return 0, fmt.Errorf("%s is not a Vector disk buffer ledger this Beacon can read; remove %s to discard what it holds", ledger, filepath.Dir(ledger))
+		}
+		next := binary.LittleEndian.Uint64(data[0:8])
+		acknowledged := binary.LittleEndian.Uint64(data[16:24])
+		if next > acknowledged+1 {
+			queued += int64(next - acknowledged - 1)
+		}
+	}
+	return queued, nil
+}
+
+// LegacyQueuedEvents is legacyQueuedEvents for the endpoint's forwarder: what a forwarder an older
+// Beacon set up still has to send from its disk buffer before this version switches it over. Zero
+// when there is none or it cannot be read.
+func LegacyQueuedEvents(userMode bool) int64 {
+	queued, _ := legacyQueuedEvents(DataDir(userMode))
+	return queued
+}
+
+// errLegacyQueue is why a connection an older Beacon kept was not switched over to this pack: its
+// forwarder still has events in its disk buffer, or what the buffer holds cannot be read (err).
+type errLegacyQueue struct {
+	events int64
+	err    error
+}
+
+func (e errLegacyQueue) Error() string {
+	if e.err != nil {
+		return fmt.Sprintf("kept the forwarder's previous config: could not tell whether the forwarder an earlier Beacon version set up still has events queued on disk: %v", e.err)
+	}
+	return fmt.Sprintf("kept the forwarder's previous config while it sends the %d events an earlier Beacon version queued on disk; once `beacon endpoint status` shows none queued, `beacon endpoint repair` (or the next upgrade or connect) switches it over", e.events)
+}
+
+// checkLegacyQueue returns errLegacyQueue when the older forwarder's buffers in dataDir hold
+// anything, or cannot be read.
+func checkLegacyQueue(dataDir string) error {
+	queued, err := legacyQueuedEvents(dataDir)
+	if err != nil || queued > 0 {
+		return errLegacyQueue{events: queued, err: err}
+	}
+	return nil
+}
+
+// refuseReshapingLegacyQueue refuses, before enrollment changes anything, a connect that would
+// change the privacy mode or metadata hash of a connection whose older forwarder still has events
+// queued on disk: they were written as the old settings say and would be sent that way, or not at
+// all. Connecting with the old settings lets them go first.
+func refuseReshapingLegacyQueue(userMode bool, previous *Enrollment, privacyMode, metadataHash string) error {
+	if previous == nil {
+		return nil
+	}
+	dataDir := DataDir(userMode)
+	if _, rec, ok := connectionState(dataDir, previous); !ok || rec != nil {
+		return nil
+	}
+	queued, err := legacyQueuedEvents(dataDir)
+	if err != nil || queued == 0 {
+		return nil
+	}
+	oldPrivacy, _ := managedprivacy.Normalize(previous.PrivacyMode)
+	oldHash, _ := asymptoteobserve.NormalizeMetadataHash(previous.MetadataHash)
+	if oldPrivacy == privacyMode && (privacyMode != managedprivacy.MetadataOnly || oldHash == metadataHash) {
+		return nil
+	}
+	return fmt.Errorf("the forwarder an earlier Beacon version set up still has %d events queued on disk, written for %s, and they would be sent that way; connect with those settings first, change them once `beacon endpoint status` shows none queued, or remove %s to discard them",
+		queued, managedprivacy.LabelWithHash(oldPrivacy, oldHash), filepath.Join(dataDir, legacyBufferDir))
 }
 
 // unconfirmedBackfill is where in the staged backfill at logPath the lines Beacon Cloud has not
@@ -398,7 +491,8 @@ type forwarding struct {
 // about how lines are written, and the staged backfill finishes where it was. Only what a
 // forwarder of this pack needs before it runs is written, with it stopped (settleConnection): the
 // origin of a connection an older Beacon kept, or checkpoints for files the recorded origin covers
-// that have none.
+// that have none. While the older forwarder of such a connection still has events in its disk
+// buffer, it returns errLegacyQueue and changes nothing, and that forwarder keeps its config.
 //
 // Any other connect starts a new connection at the current end of the runtime log and stages, for an
 // organization whose earlier connection left a ledger, what that connection never had confirmed and
@@ -409,9 +503,12 @@ func startForwarding(f forwarding) (*BackfillResult, error) {
 	org, rec, exists := connectionState(f.dataDir, f.previous)
 	if exists && org == f.orgID {
 		if rec == nil {
-			// An older forwarder's config starts a file at its end; it is stopped before its
-			// connection is recorded.
+			// The older forwarder keeps moving lines into its disk buffer while it runs, so the
+			// buffer is known to be empty only once it is stopped.
 			if err := stopForwarder(f); err != nil {
+				return nil, err
+			}
+			if err := checkLegacyQueue(f.dataDir); err != nil {
 				return nil, err
 			}
 		}
@@ -431,6 +528,11 @@ func startForwarding(f forwarding) (*BackfillResult, error) {
 			return nil, fmt.Errorf("could not record where the forwarder's connection is: %w", err)
 		}
 		return nil, nil
+	}
+	if exists && rec == nil {
+		if queued, err := legacyQueuedEvents(f.dataDir); err == nil && queued > 0 {
+			fmt.Fprintf(f.out, "%d events the forwarder had queued on disk for the previous organization were not sent: this connect replaced that organization's key.\n", queued)
+		}
 	}
 	if err := stopForwarder(f); err != nil {
 		return nil, err

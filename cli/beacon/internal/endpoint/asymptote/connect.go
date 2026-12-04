@@ -213,6 +213,9 @@ func Connect(ctx context.Context, opts ConnectOptions) (_ *ConnectResult, err er
 	}); err != nil {
 		return nil, err
 	}
+	if err := refuseReshapingLegacyQueue(opts.UserMode, previous, privacyMode, metadataHash); err != nil {
+		return nil, err
+	}
 
 	// The session-store sweep is local and can take a while on a machine with a lot of history,
 	// so it runs here, after every check that could refuse the connect and before a key exists.
@@ -301,6 +304,8 @@ func Connect(ctx context.Context, opts ConnectOptions) (_ *ConnectResult, err er
 	// Settle where the forwarder resumes or starts, and stage what it sends from before that,
 	// before it (re)starts. Nothing here depends on how this connect writes event ids: lines Beacon
 	// Cloud confirmed are never sent again, and the rest are sent once, shaped as configured now.
+	// A forwarder an earlier version set up that still has events queued on disk keeps its config,
+	// which reads the key just written, until it has sent them.
 	backfill, err := startForwarding(forwarding{
 		userMode: opts.UserMode,
 		logPath:  logPath,
@@ -312,11 +317,16 @@ func Connect(ctx context.Context, opts ConnectOptions) (_ *ConnectResult, err er
 		out:      out,
 		now:      now(),
 	})
-	if err != nil {
+	var queue errLegacyQueue
+	switch {
+	case errors.As(err, &queue):
+		fmt.Fprintf(out, "Beacon Cloud: %s.\n", queue.Error())
+	case err != nil:
 		return nil, err
-	}
-	if err := atomicfile.Write(configPath, []byte(rendered), 0o644); err != nil {
-		return nil, err
+	default:
+		if err := atomicfile.Write(configPath, []byte(rendered), 0o644); err != nil {
+			return nil, err
+		}
 	}
 	firstConnectForwarderTouched = !reconnect
 	unitPath, err := manager.WriteUnit(vector.Path, configPath)

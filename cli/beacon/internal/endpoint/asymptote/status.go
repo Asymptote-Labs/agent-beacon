@@ -46,8 +46,12 @@ type ManagedIngestStatus struct {
 	CredentialMessage string `json:"credential_message,omitempty"`
 	// UnsentBytes is how much the forwarder has to send that Beacon Cloud has not confirmed yet:
 	// its backlog, held in the runtime and inventory logs themselves (see UnsentBytes).
-	UnsentBytes int64  `json:"unsent_bytes"`
-	Message     string `json:"message,omitempty"`
+	UnsentBytes int64 `json:"unsent_bytes"`
+	// LegacyQueuedEvents is how many events the forwarder an earlier Beacon version set up still
+	// has in its disk buffer. While there are any, it keeps that version's config so it can send
+	// them; `beacon endpoint repair` switches it over once there are none.
+	LegacyQueuedEvents int64  `json:"legacy_queued_events,omitempty"`
+	Message            string `json:"message,omitempty"`
 	// ConnectIncomplete is true when a connect received a key from the server and then
 	// failed before finishing. Enabled is false then: on a re-connect the server has rotated
 	// the key the running forwarder holds, so it cannot upload until connect is run again.
@@ -121,19 +125,20 @@ func Status(userMode bool, opts StatusOptions) ManagedIngestStatus {
 	privacyMode, _ := managedprivacy.Normalize(enrollment.PrivacyMode)
 	metadataHash, _ := asymptoteobserve.NormalizeMetadataHash(enrollment.MetadataHash)
 	status := ManagedIngestStatus{
-		Enabled:          true,
-		IngestURL:        enrollment.IngestURL,
-		DeviceID:         enrollment.DeviceID,
-		KeyPrefix:        enrollment.KeyPrefix,
-		OrganizationID:   enrollment.OrganizationID,
-		OrganizationName: enrollment.OrganizationName,
-		Email:            enrollment.Email,
-		EnrolledAt:       enrollment.EnrolledAt.UTC().Format(time.RFC3339),
-		VectorBin:        enrollment.VectorBin,
-		PrivacyMode:      privacyMode,
-		MetadataHash:     metadataHash,
-		Forwarder:        ForwarderStatus(userMode),
-		UnsentBytes:      UnsentBytes(userMode, statusLogPath(userMode), enrollment),
+		Enabled:            true,
+		IngestURL:          enrollment.IngestURL,
+		DeviceID:           enrollment.DeviceID,
+		KeyPrefix:          enrollment.KeyPrefix,
+		OrganizationID:     enrollment.OrganizationID,
+		OrganizationName:   enrollment.OrganizationName,
+		Email:              enrollment.Email,
+		EnrolledAt:         enrollment.EnrolledAt.UTC().Format(time.RFC3339),
+		VectorBin:          enrollment.VectorBin,
+		PrivacyMode:        privacyMode,
+		MetadataHash:       metadataHash,
+		Forwarder:          ForwarderStatus(userMode),
+		UnsentBytes:        UnsentBytes(userMode, statusLogPath(userMode), enrollment),
+		LegacyQueuedEvents: LegacyQueuedEvents(userMode),
 	}
 	if opts.SkipCredentialCheck {
 		return status

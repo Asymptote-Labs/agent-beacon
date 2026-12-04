@@ -57,6 +57,10 @@ type ReconcileResult struct {
 	// report any changes already written; a warning does not imply those were rolled back.
 	Warning string `json:"warning,omitempty"`
 
+	// Draining says why the config an older Beacon wrote was kept: its forwarder still has events
+	// queued in its disk buffer. It is not a warning: the forwarder runs (and a removed Windows
+	// service is registered again) on that config until it has sent them.
+	Draining string `json:"draining,omitempty"`
 	// ConnectionSettled is true when the forwarder's checkpoints were brought back in line with
 	// where its connection is in the runtime log (the endpoint reads another log, the checkpoints
 	// were lost, or an older Beacon's connection was recorded), with the forwarder stopped.
@@ -72,6 +76,8 @@ func (r ReconcileResult) Message() string {
 	switch {
 	case r.Warning != "":
 		return "Beacon Cloud forwarder: " + r.Warning
+	case r.Draining != "":
+		return "Beacon Cloud forwarder: " + r.Draining + "."
 	case r.ConnectionSettled && r.Restarted:
 		return "Beacon Cloud forwarder: recorded where its connection is in the runtime log and restarted it."
 	case r.Reregistered && r.Restarted:
@@ -115,7 +121,8 @@ func (r ReconcileResult) Message() string {
 // or an older Beacon made the connection and recorded no origin): then, before this pack runs, it
 // stops a running forwarder, gives every file that existed when the connection started reading
 // this log its checkpoint (settleConnection), and starts it again, so the forwarder never sends what
-// was written before the connection. The new config is
+// was written before the connection. A connection an older Beacon made whose forwarder still has
+// events in its disk buffer keeps its config until they are sent (Draining). The new config is
 // validated by Vector exactly as connect validates it before it replaces the old one, and a running
 // forwarder is restarted when the config or launchd log paths changed, or always when opts.Restart
 // is set. A config Vector rejects is reported as a warning and the running forwarder keeps the old
@@ -330,6 +337,13 @@ func reconcileFiles(opts ReconcileOptions, manager Forwarder, unitMissing bool) 
 	if org == "" {
 		org = enrollment.OrganizationID
 	}
+	if rec == nil {
+		// A connection an older Beacon made: while its forwarder still has events in its disk
+		// buffer, which nothing else holds, it keeps the config it has.
+		if err := checkLegacyQueue(dataDir); err != nil {
+			return keepDrainingConfig(result, err.Error(), manager, vector.Path, configPath, unitMissing, unitCurrent)
+		}
+	}
 	plan, err := connectionPlan(dataDir, logPath, rec)
 	if err != nil {
 		result.Warning = fmt.Sprintf("kept the existing config: could not read where the forwarder's connection is: %v", err)
@@ -369,7 +383,8 @@ func reconcileFiles(opts ReconcileOptions, manager Forwarder, unitMissing bool) 
 	// file that existed when the connection started reading this log gets its checkpoint, with the
 	// forwarder stopped (settleConnection): the files of a log the endpoint was just pointed at, of
 	// a connection an older Beacon made, or whose checkpoints were lost. An older forwarder is
-	// always stopped first, so its disk buffers can go.
+	// always stopped first: it keeps moving lines into its disk buffer while it runs, so the buffer
+	// is known to be empty only once it has stopped.
 	if plan.Needed() {
 		if (plan.RewritesCheckpoints() || rec == nil) && manager.Status().Running {
 			if opts.NoStart {
@@ -381,6 +396,11 @@ func reconcileFiles(opts ReconcileOptions, manager Forwarder, unitMissing bool) 
 				return result, nil
 			}
 			result.stopped = true
+			if rec == nil {
+				if err := checkLegacyQueue(dataDir); err != nil {
+					return keepDrainingConfig(result, err.Error(), manager, vector.Path, configPath, unitMissing, unitCurrent)
+				}
+			}
 		}
 		if err := settleConnection(dataDir, org, rec, plan, time.Now()); err != nil {
 			if configCurrent {
@@ -411,5 +431,28 @@ func reconcileFiles(opts ReconcileOptions, manager Forwarder, unitMissing bool) 
 		}
 		result.UnitUpdated = true
 	}
+	return result, nil
+}
+
+// keepDrainingConfig leaves the config an older Beacon wrote in place while its forwarder sends what
+// its disk buffer still holds (why says so), and keeps that forwarder able to run: the unit is
+// brought up to date, and a service the Windows upgrade removed is registered again once the
+// Vector it now runs accepts the kept config.
+func keepDrainingConfig(result ReconcileResult, why string, manager Forwarder, vectorBin, configPath string, unitMissing, unitCurrent bool) (ReconcileResult, error) {
+	result.Draining = why
+	if unitCurrent {
+		return result, nil
+	}
+	if unitMissing {
+		if err := ValidateVectorConfig(vectorBin, configPath); err != nil {
+			result.Warning = fmt.Sprintf("did not register the forwarder service again because its Vector rejects the config an earlier version wrote, and that forwarder still has events queued on disk: %v", err)
+			return result, nil
+		}
+	}
+	if _, err := manager.WriteUnit(vectorBin, configPath); err != nil {
+		result.Warning = fmt.Sprintf("could not update the forwarder service unit: %v", err)
+		return result, nil
+	}
+	result.UnitUpdated = true
 	return result, nil
 }
