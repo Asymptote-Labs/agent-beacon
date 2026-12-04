@@ -10,9 +10,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/atomicfile"
+	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/vectorcheckpoint"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/managedprivacy"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -255,11 +257,28 @@ func checkLegacyQueue(dataDir string) error {
 	return nil
 }
 
+// keptConfigFits reports whether the config an older Beacon wrote forwards as a connect with these
+// settings would: the same privacy mode, the same metadata hash where it applies, the same runtime
+// log and the same ingest URL. Only then may connect leave it running, and record the connection,
+// in place of the config it renders.
+func keptConfigFits(userMode bool, previous *Enrollment, privacyMode, metadataHash, ingestURL, logPath string) bool {
+	oldPrivacy, _ := managedprivacy.Normalize(previous.PrivacyMode)
+	oldHash, _ := asymptoteobserve.NormalizeMetadataHash(previous.MetadataHash)
+	oldLog := endpointconfig.Default(userMode, "").LogPath
+	if cfg, err := endpointconfig.Load(userMode); err == nil && cfg.LogPath != "" {
+		oldLog = cfg.LogPath
+	}
+	return oldPrivacy == privacyMode && (privacyMode != managedprivacy.MetadataOnly || oldHash == metadataHash) &&
+		oldLog == logPath && strings.TrimRight(previous.IngestURL, "/") == strings.TrimRight(ingestURL, "/")
+}
+
 // refuseReshapingLegacyQueue refuses, before enrollment changes anything, a connect that would
-// change the privacy mode or metadata hash of a connection whose older forwarder still has events
-// queued on disk: they were written as the old settings say and would be sent that way, or not at
-// all. The queue is read only after a graceful stop, which sends what it can, and the forwarder is
-// started again either way. Connecting with the old settings lets the events go first.
+// change how a connection an older Beacon made forwards (privacy mode, metadata hash or runtime log)
+// while its forwarder still has events queued on disk: they were written as the old settings say,
+// and the old config, the only one that can send them, cannot record the new ones. The queue is
+// read only after a graceful stop, which sends what it can, and the forwarder is started again
+// either way; a queue that cannot be read refuses too. Connecting with the old settings lets the
+// events go first.
 func refuseReshapingLegacyQueue(userMode bool, previous *Enrollment, privacyMode, metadataHash, logPath string, manager Forwarder) error {
 	if previous == nil {
 		return nil
@@ -271,9 +290,7 @@ func refuseReshapingLegacyQueue(userMode bool, previous *Enrollment, privacyMode
 	if _, err := os.Stat(filepath.Join(dataDir, legacyBufferDir)); errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	oldPrivacy, _ := managedprivacy.Normalize(previous.PrivacyMode)
-	oldHash, _ := asymptoteobserve.NormalizeMetadataHash(previous.MetadataHash)
-	if oldPrivacy == privacyMode && (privacyMode != managedprivacy.MetadataOnly || oldHash == metadataHash) {
+	if keptConfigFits(userMode, previous, privacyMode, metadataHash, previous.IngestURL, logPath) {
 		return nil
 	}
 	if manager.Status().Running {
@@ -283,11 +300,16 @@ func refuseReshapingLegacyQueue(userMode bool, previous *Enrollment, privacyMode
 		defer func() { _ = manager.Load() }()
 	}
 	queued, err := legacyQueuedEvents(dataDir)
-	if err != nil || queued == 0 {
-		return nil
+	switch {
+	case err != nil:
+		return fmt.Errorf("could not tell whether the forwarder an earlier Beacon version set up still has events queued on disk, which this connect would send under other settings: %w; connect with its settings, or remove %s to discard what it holds", err, filepath.Join(dataDir, legacyBufferDir))
+	case queued > 0:
+		oldPrivacy, _ := managedprivacy.Normalize(previous.PrivacyMode)
+		oldHash, _ := asymptoteobserve.NormalizeMetadataHash(previous.MetadataHash)
+		return fmt.Errorf("the forwarder an earlier Beacon version set up still has %d events queued on disk that it could not send, written for %s; connect with its settings (privacy mode, metadata hash and log path) first so they are sent, change them once a connect or repair has switched the forwarder over, or remove %s to discard them",
+			queued, managedprivacy.LabelWithHash(oldPrivacy, oldHash), filepath.Join(dataDir, legacyBufferDir))
 	}
-	return fmt.Errorf("the forwarder an earlier Beacon version set up still has %d events queued on disk that it could not send, written for %s; connect with those settings first so they are sent, change them once a connect or repair has switched the forwarder over, or remove %s to discard them",
-		queued, managedprivacy.LabelWithHash(oldPrivacy, oldHash), filepath.Join(dataDir, legacyBufferDir))
+	return nil
 }
 
 // unconfirmedBackfill is where in the staged backfill at logPath the lines Beacon Cloud has not
