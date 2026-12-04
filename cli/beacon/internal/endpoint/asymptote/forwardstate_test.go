@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -208,14 +209,15 @@ func TestLedgeringAConnectionAgainKeepsTheLinesAnEarlierRunMoved(t *testing.T) {
 	if err := os.CopyFS(kept, os.DirFS(dataDir)); err != nil {
 		t.Fatal(err)
 	}
-	if err := ledgerConnection(dataDir, opts.LogPath, "org-1", true); err != nil {
+	_, rec, _ := connectionState(dataDir, nil)
+	if err := ledgerConnection(dataDir, opts.LogPath, "org-1", rec); err != nil {
 		t.Fatal(err)
 	}
 	// Stopped before the connection's state was removed.
 	if err := os.Rename(kept, dataDir); err != nil {
 		t.Fatal(err)
 	}
-	if err := ledgerConnection(dataDir, opts.LogPath, "org-1", true); err != nil {
+	if err := ledgerConnection(dataDir, opts.LogPath, "org-1", rec); err != nil {
 		t.Fatal(err)
 	}
 	if got := stagedIDs(t, forwardLedgerLinesPath(opts.LogPath, "org-1")); !slices.Equal(got, []string{"poll-1", "poll-2"}) {
@@ -288,6 +290,36 @@ func TestReconcileAdoptsAConnectionAnOlderForwarderKeptWithTheForwarderStopped(t
 	}
 	if now, _ := os.ReadFile(VectorConfigPath(true)); string(now) != string(stale) || ConnectionRecorded(true) {
 		t.Fatal("a no-start reconcile installed the new pack on an unrecorded connection")
+	}
+}
+
+// Pointing a connected endpoint at another runtime log starts the connection at that log's end:
+// its existing files get checkpoints there, with the forwarder stopped, and the connection's origin
+// moves to it, so status counts nothing of that log's history as unsent.
+func TestReconcileStartsAnotherLogAtItsEnd(t *testing.T) {
+	f := newReconcileFixture(t, "metadata-only")
+	base := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	other := filepath.Join(t.TempDir(), "runtime.jsonl")
+	writeLines(t, other+".2", forwardLine(base, 20, "hook"))
+	writeLines(t, other+".1", forwardLine(base, 21, "hook"))
+	writeLines(t, other, forwardLine(base, 22, "hook"))
+	unloads := f.fwd.unloads
+	result, err := ReconcileForwarder(ReconcileOptions{UserMode: true, Forwarder: f.fwd, LogPath: other})
+	if err != nil || result.Warning != "" || !result.ConnectionSettled || !result.Restarted || f.fwd.unloads != unloads+1 {
+		t.Fatalf("result = %+v, %v", result, err)
+	}
+	enrollment, _ := LoadEnrollment(true)
+	if unsent := UnsentBytes(true, other, enrollment); unsent != 0 {
+		t.Fatalf("the other log's history counts %d bytes as unsent", unsent)
+	}
+	_, rec, _ := connectionState(DataDir(true), nil)
+	if rec == nil || rec.Origin == nil || rec.Origin.LogPath != other || len(rec.Origin.Starts) != 3 {
+		t.Fatalf("origin %+v, want the other log's three files", rec)
+	}
+	// Nothing to do the next time.
+	result, err = ReconcileForwarder(ReconcileOptions{UserMode: true, Forwarder: f.fwd, LogPath: other})
+	if err != nil || !result.Unchanged || result.ConnectionSettled {
+		t.Fatalf("second result = %+v, %v; want unchanged", result, err)
 	}
 }
 
@@ -543,6 +575,113 @@ func TestForwarderSendsEachLineOnceAcrossOutagesDisconnectsAndHashChangesWithVec
 	for i, want := range map[int]int{0: 0, 1: 1, 2: 1, 3: 1, 4: 0, 5: 1, 6: 1, 7: 1} {
 		if got[ts(i)] != want {
 			t.Errorf("line %d arrived %d time(s), want %d (received %v)", i, got[ts(i)], want, got)
+		}
+	}
+}
+
+func (v *vectorService) Installed() bool { return true }
+
+// vectorForwarder sets up a fake dashboard whose ingest is in, and a forwarder that runs the real
+// Vector at BEACON_TEST_VECTOR_BIN, skipping the test without one.
+func vectorForwarder(t *testing.T) (*ingestRecorder, *fakeDashboard, *vectorService, string) {
+	t.Helper()
+	bin := os.Getenv("BEACON_TEST_VECTOR_BIN")
+	if bin == "" {
+		t.Skip("set BEACON_TEST_VECTOR_BIN to run the forwarder with Vector")
+	}
+	testenv.SetHome(t, t.TempDir())
+	isolateVectorDiscovery(t)
+	ingest := newIngestRecorder(t)
+	fd := newFakeDashboard(t)
+	fd.ingestURL = ingest.server.URL
+	vector := &vectorService{t: t, bin: bin}
+	t.Cleanup(func() {
+		_ = vector.Unload()
+		if t.Failed() {
+			t.Logf("vector output:\n%s", vector.output.String())
+		}
+	})
+	return ingest, fd, vector, bin
+}
+
+func (in *ingestRecorder) assertCounts(t *testing.T, ts func(int) string, want map[int]int) {
+	t.Helper()
+	got := in.received()
+	for i, n := range want {
+		if got[ts(i)] != n {
+			t.Errorf("line %d arrived %d time(s), want %d (received %v)", i, got[ts(i)], n, got)
+		}
+	}
+}
+
+// End to end with Vector: an endpoint pointed at another runtime log sends nothing of that log's
+// history and everything written to it since, through a rotation; and one whose checkpoints were
+// lost sends nothing from before the connection and everything after it.
+func TestForwarderSendsNothingFromBeforeTheConnectionWhenTheLogMovesOrItsCheckpointsAreLostWithVector(t *testing.T) {
+	ingest, fd, vector, bin := vectorForwarder(t)
+	base := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	ts := func(i int) string { return base.Add(time.Duration(i) * time.Second).Format(time.RFC3339) }
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	writeLines(t, logPath, forwardLine(base, 0, "hook"))
+	opts := connectOptions(t, fd, nil, bin)
+	opts.Forwarder = vector
+	opts.LogPath = logPath
+	if _, err := Connect(context.Background(), opts); err != nil {
+		t.Fatal(err)
+	}
+	appendLines(t, logPath, forwardLine(base, 1, "hook"))
+	ingest.waitFor(t, ts(1))
+
+	// Another log, with history of its own.
+	other := filepath.Join(t.TempDir(), "runtime.jsonl")
+	writeLines(t, other+".2", forwardLine(base, 20, "hook"))
+	writeLines(t, other+".1", forwardLine(base, 21, "hook"))
+	writeLines(t, other, forwardLine(base, 22, "hook"))
+	result, err := ReconcileForwarder(ReconcileOptions{UserMode: true, Forwarder: vector, LogPath: other})
+	if err != nil || result.Warning != "" || !result.ConnectionSettled || !result.Restarted {
+		t.Fatalf("reconcile onto another log = %+v, %v", result, err)
+	}
+	appendLines(t, other, forwardLine(base, 23, "hook"))
+	ingest.waitFor(t, ts(23))
+	// A rotation: the live file and its archives move up, and a new live file starts.
+	for i := 2; i >= 1; i-- {
+		if err := os.Rename(fmt.Sprintf("%s.%d", other, i), fmt.Sprintf("%s.%d", other, i+1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Rename(other, other+".1"); err != nil {
+		t.Fatal(err)
+	}
+	writeLines(t, other, forwardLine(base, 24, "hook"))
+	ingest.waitFor(t, ts(24))
+
+	// The checkpoints Vector kept since cover the log: the next reconcile stops nothing.
+	if err := vector.Unload(); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := ReconcileForwarder(ReconcileOptions{UserMode: true, Forwarder: vector, LogPath: other}); err != nil || !result.Unchanged {
+		t.Fatalf("reconcile in the steady state = %+v, %v; want unchanged", result, err)
+	}
+
+	// The checkpoints are lost while the forwarder is stopped; more is written meanwhile.
+	appendLines(t, other, forwardLine(base, 25, "hook"))
+	if err := os.RemoveAll(filepath.Join(DataDir(true), runtimeSourceID)); err != nil {
+		t.Fatal(err)
+	}
+	result, err = ReconcileForwarder(ReconcileOptions{UserMode: true, Forwarder: vector, LogPath: other})
+	if err != nil || result.Warning != "" || !result.ConnectionSettled {
+		t.Fatalf("reconcile after the checkpoints were lost = %+v, %v", result, err)
+	}
+	if err := vector.Load(); err != nil {
+		t.Fatal(err)
+	}
+	appendLines(t, other, forwardLine(base, 26, "hook"))
+	ingest.waitFor(t, ts(25), ts(26))
+	_ = vector.Unload()
+	ingest.assertCounts(t, ts, map[int]int{0: 0, 20: 0, 21: 0, 22: 0})
+	for _, i := range []int{1, 23, 24, 25, 26} {
+		if ingest.received()[ts(i)] == 0 {
+			t.Errorf("line %d, written after the connection, never arrived", i)
 		}
 	}
 }

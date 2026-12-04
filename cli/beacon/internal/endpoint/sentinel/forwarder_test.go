@@ -604,7 +604,7 @@ func TestForwarderUpgradeDoesNotResendTheArchivesAnOlderPackSent(t *testing.T) {
 	// What an older Beacon's forwarder left: positions in the live log and its newest archive only.
 	olderForwarder := func() {
 		t.Helper()
-		if err := os.Remove(filepath.Join(dataDir, retainedArchivesMarker)); err != nil && !os.IsNotExist(err) {
+		if err := os.RemoveAll(filepath.Join(dataDir, originFileName)); err != nil {
 			t.Fatal(err)
 		}
 		var entries []vectorcheckpoint.Checkpoint
@@ -612,6 +612,9 @@ func TestForwarderUpgradeDoesNotResendTheArchivesAnOlderPackSent(t *testing.T) {
 			if file.Index < 2 {
 				entries = append(entries, vectorcheckpoint.AtChecksum(file.Checksum, 3, now()))
 			}
+		}
+		if err := os.RemoveAll(vectorcheckpoint.Path(dataDir, runtimeSourceID)); err != nil {
+			t.Fatal(err)
 		}
 		if err := vectorcheckpoint.Write(dataDir, runtimeSourceID, entries); err != nil {
 			t.Fatal(err)
@@ -621,25 +624,29 @@ func TestForwarderUpgradeDoesNotResendTheArchivesAnOlderPackSent(t *testing.T) {
 		}
 		f.svc.running = true
 	}
+	recorded := func() bool { return readOrigin(dataDir) != nil }
 
 	olderForwarder()
 	result, err := Reconcile(ReconcileOptions{NoStart: true})
 	if err != nil || result.Warning == "" {
 		t.Fatalf("no-start upgrade of a running forwarder = %+v, %v; want the previous config kept", result, err)
 	}
-	if readFile(t, configPath) != "# the older pack\n" || retainedArchivesSettled(dataDir) {
+	if readFile(t, configPath) != "# the older pack\n" || recorded() {
 		t.Fatal("a no-start upgrade put the new pack in place under a running forwarder")
 	}
 
-	// Checkpoints that cannot be made ready keep the previous config running.
-	if err := os.WriteFile(vectorcheckpoint.Path(dataDir, runtimeSourceID), []byte("not json"), 0o600); err != nil {
+	// Checkpoints that cannot be read keep the previous config running.
+	if err := os.Remove(vectorcheckpoint.Path(dataDir, runtimeSourceID)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(vectorcheckpoint.Path(dataDir, runtimeSourceID), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	result, err = Reconcile(ReconcileOptions{})
 	if err != nil || result.Warning == "" || !f.svc.running {
 		t.Fatalf("upgrade that could not record the archives = %+v, %v, running %t", result, err, f.svc.running)
 	}
-	if readFile(t, configPath) != "# the older pack\n" || retainedArchivesSettled(dataDir) {
+	if readFile(t, configPath) != "# the older pack\n" || recorded() {
 		t.Fatal("the new pack was put in place before its archives were recorded")
 	}
 	olderForwarder()
@@ -666,7 +673,62 @@ func TestForwarderUpgradeDoesNotResendTheArchivesAnOlderPackSent(t *testing.T) {
 			t.Fatalf("%s: position %d, want %d", file.Path, positions[file.Checksum], want)
 		}
 	}
-	if !retainedArchivesSettled(dataDir) {
+	if !recorded() {
 		t.Fatal("the upgrade was not recorded")
 	}
+	// Nothing to do the next time.
+	unloads = f.svc.unloads
+	if result, err := Reconcile(ReconcileOptions{}); err != nil || !result.Unchanged || f.svc.unloads != unloads {
+		t.Fatalf("second reconcile = %+v, %v; want unchanged", result, err)
+	}
+}
+
+// A forwarder moved to another runtime log starts it as an install would, never sending its older
+// archives; and one whose checkpoints were lost gets them back from where it started, with the
+// forwarder stopped, so what it had not sent is still sent and those archives still are not.
+func TestForwarderStartsAnotherLogAsAnInstallWouldAndRestoresLostCheckpoints(t *testing.T) {
+	f := newForwarderFixture(t)
+	if _, err := Install(validInstall()); err != nil {
+		t.Fatal(err)
+	}
+	dataDir := filepath.Join(f.dir, dataDirName)
+	other := filepath.Join(t.TempDir(), "runtime.jsonl")
+	for i, suffix := range []string{"", ".1", ".2", ".3"} {
+		if err := os.WriteFile(other+suffix, []byte(`{"n":`+string(rune('0'+i))+`}`+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	files, err := vectorcheckpoint.RetainedFiles(other)
+	if err != nil || len(files) != 4 {
+		t.Fatalf("retained files %v, %v", files, err)
+	}
+	check := func(stage string) {
+		t.Helper()
+		entries, err := vectorcheckpoint.Read(dataDir, runtimeSourceID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, file := range files {
+			position, ok := vectorcheckpoint.ByChecksum(entries)[file.Checksum]
+			if file.Index < 2 && ok || file.Index >= 2 && position != file.End {
+				t.Fatalf("%s: %s has checkpoint %d (%t)", stage, file.Path, position, ok)
+			}
+		}
+	}
+	unloads := f.svc.unloads
+	if result, err := Reconcile(ReconcileOptions{LogPath: other}); err != nil || result.Warning != "" || !result.Restarted || f.svc.unloads != unloads+1 {
+		t.Fatalf("move = %+v, %v", result, err)
+	}
+	check("after the move")
+	if origin := readOrigin(dataDir); origin == nil || origin.LogPath != other {
+		t.Fatalf("origin %+v, want the other log", origin)
+	}
+
+	if err := os.RemoveAll(filepath.Join(dataDir, runtimeSourceID)); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := Reconcile(ReconcileOptions{LogPath: other}); err != nil || result.Warning != "" || !result.Restarted {
+		t.Fatalf("reconcile after the checkpoints were lost = %+v, %v", result, err)
+	}
+	check("after the checkpoints were lost")
 }

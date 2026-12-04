@@ -54,9 +54,11 @@ reconcile --system`, which re-renders its `vector.toml` from the new version's p
 with the recorded privacy mode, validates it with Vector, and restarts a running
 forwarder so it runs the new Vector and reads the current runtime log, which the
 upgrade may have replaced; the device key, the enrollment and Vector's checkpoints
-are left as they are, except that the first upgrade from a version that kept a disk
-buffer records where the connection is in the checkpoints, with the forwarder
-stopped, and removes that buffer.
+are left as they are, except that the checkpoints are brought back in line with
+where the connection started in the runtime log (with the forwarder stopped) when
+they no longer are: the first upgrade from a version that kept a disk buffer
+(which removes that buffer), a log moved with `--log-path`, or checkpoints that
+were lost.
 
 The package postinstall also repairs endpoint user configuration for the active
 console user when one is logged in. This user-context step points Claude Code and

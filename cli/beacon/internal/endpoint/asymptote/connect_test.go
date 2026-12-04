@@ -748,6 +748,9 @@ func TestReconnectKeepsTheForwardersPositionWhateverItChanges(t *testing.T) {
 		t.Fatal(err)
 	}
 	sentinel := filepath.Join(DataDir(true), runtimeSourceID, "checkpoints.json")
+	if err := os.MkdirAll(filepath.Dir(sentinel), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(sentinel, []byte(`{"version":"1","checkpoints":[]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
