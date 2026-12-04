@@ -1,6 +1,8 @@
 package harness
 
 import (
+	"encoding/json"
+	"fmt"
 	"slices"
 	"testing"
 )
@@ -69,6 +71,40 @@ func TestBind(t *testing.T) {
 		if got != tc.want || !slices.Equal(others, tc.others) {
 			t.Errorf("Bind(%s, %s) = %+v, %+v; want %+v, %+v", tc.name, tc.args, got, others, tc.want, tc.others)
 		}
+	}
+}
+
+func TestBindReadManyTargetLimit(t *testing.T) {
+	const name = "read_many_files"
+	const wantExtras = 64
+	paths := make([]string, wantExtras)
+	for i := range paths {
+		paths[i] = fmt.Sprintf("src/file%d.go", i)
+	}
+	const keptGlob = "docs/**/*.md"
+	args, err := json.Marshal(map[string][]string{
+		"paths":   paths,
+		"include": {paths[0], keptGlob, "other/**/*.md"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	primary, others := Bind(name, string(args))
+	if want := (Call{Kind: Read, Name: name, Path: paths[0]}); primary != want {
+		t.Errorf("primary = %+v, want %+v", primary, want)
+	}
+	if len(others) != wantExtras {
+		t.Fatalf("got %d additional targets, want %d", len(others), wantExtras)
+	}
+	for i, path := range paths[1:] {
+		want := Call{Kind: Read, Name: name, Path: path, Argument: fmt.Sprintf("paths[%d]", i+1)}
+		if others[i] != want {
+			t.Errorf("target %d = %+v, want %+v", i+1, others[i], want)
+		}
+	}
+	if got, want := others[wantExtras-1], (Call{Kind: Read, Name: name, Path: keptGlob, Argument: "include[1]"}); got != want {
+		t.Errorf("last target = %+v, want %+v", got, want)
 	}
 }
 

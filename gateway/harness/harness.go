@@ -66,8 +66,8 @@ const (
 	MCP
 )
 
-// Call is a tool call bound to one neutral action and target. A call whose arguments name several
-// targets binds to a Call for each.
+// Call represents one neutral action and target from a tool call. A tool call produces one
+// Call per bound target.
 type Call struct {
 	Kind    Kind
 	Name    string
@@ -98,8 +98,8 @@ func Bind(name, arguments string) (call Call, others []Call) {
 // read_file binding accepts the path keys used by both Gemini CLI and VS Code Copilot Chat.
 //
 // call carries the first target in the binding's argument order. others holds a Call for each
-// additional distinct target. Keeping targets separate lets rules match one path or command at
-// a time.
+// additional distinct target, up to maxReadManyExtraTargets for read_many_files. Keeping targets
+// separate lets rules match one path or command at a time.
 func (h Harness) Bind(name, arguments string) (call Call, others []Call) {
 	name = obs.TruncateString(name, maxToolName)
 	c := Call{Name: name}
@@ -197,6 +197,9 @@ func bindEach(c Call, args map[string]any, text func(any) string, target func(Ca
 	return target(c, first), others
 }
 
+// Each additional target produces an event, so bound the number of events per call.
+const maxReadManyExtraTargets = 64
+
 func bindReadMany(c Call, args map[string]any) (Call, []Call) {
 	c.Kind = Read
 	seen := make(map[string]bool)
@@ -217,6 +220,9 @@ func bindReadMany(c Call, args map[string]any) (Call, []Call) {
 			other := fileTarget(c, path)
 			other.Argument = key + "[" + strconv.Itoa(i) + "]"
 			others = append(others, other)
+			if len(others) == maxReadManyExtraTargets {
+				return c, others
+			}
 		}
 	}
 	return c, others
