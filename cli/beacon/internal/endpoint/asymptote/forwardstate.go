@@ -201,31 +201,94 @@ func settleConnection(dataDir, orgID string, rec *connection, plan vectorcheckpo
 
 // legacyQueuedEvents is how many events the disk buffers an older forwarder config kept in dataDir
 // still hold unsent. That forwarder moved its checkpoints past a line once the line was in its
-// buffer, so these events are in nothing else. Each buffer's ledger (buffer.db) is Vector's disk
-// buffer v2 ledger: the id of the next record the writer will write and, eight bytes on, the id of
-// the last record the reader had acknowledged. A ledger that cannot be read is an error, never
+// buffer, so these events are in nothing else. A ledger that cannot be read is an error, never
 // taken for empty.
 func legacyQueuedEvents(dataDir string) (int64, error) {
-	ledgers, err := filepath.Glob(filepath.Join(dataDir, legacyBufferDir, "v2", "*", "buffer.db"))
+	ledgers, err := readLegacyLedgers(dataDir)
 	if err != nil {
 		return 0, err
 	}
 	var queued int64
-	for _, ledger := range ledgers {
-		data, err := os.ReadFile(ledger)
-		if err != nil {
-			return 0, err
-		}
-		if len(data) != 24 {
-			return 0, fmt.Errorf("%s is not a Vector disk buffer ledger this Beacon can read; remove %s to discard what it holds", ledger, filepath.Dir(ledger))
-		}
-		next := binary.LittleEndian.Uint64(data[0:8])
-		acknowledged := binary.LittleEndian.Uint64(data[16:24])
-		if next > acknowledged+1 {
-			queued += int64(next - acknowledged - 1)
+	for _, l := range ledgers {
+		if l.next > l.acknowledged+1 {
+			queued += int64(l.next - l.acknowledged - 1)
 		}
 	}
 	return queued, nil
+}
+
+// legacyLedger is one disk buffer's Vector disk buffer v2 ledger (buffer.db): the id of the next
+// record the writer will write and, eight bytes on, the id of the last record the reader had
+// acknowledged.
+type legacyLedger struct{ next, acknowledged uint64 }
+
+// readLegacyLedgers reads the ledger of every disk buffer an older forwarder config kept in
+// dataDir, by path.
+func readLegacyLedgers(dataDir string) (map[string]legacyLedger, error) {
+	paths, err := filepath.Glob(filepath.Join(dataDir, legacyBufferDir, "v2", "*", "buffer.db"))
+	if err != nil {
+		return nil, err
+	}
+	ledgers := make(map[string]legacyLedger, len(paths))
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		if len(data) != 24 {
+			return nil, fmt.Errorf("%s is not a Vector disk buffer ledger this Beacon can read; remove %s to discard what it holds", path, filepath.Dir(path))
+		}
+		ledgers[path] = legacyLedger{next: binary.LittleEndian.Uint64(data[0:8]), acknowledged: binary.LittleEndian.Uint64(data[16:24])}
+	}
+	return ledgers, nil
+}
+
+// legacyDrainWait bounds awaitLegacyQueue: longer than the older pack's longest batch timer (60 s,
+// its inventory sink's), so working uploads send everything queued within it. A variable so tests
+// can shorten it.
+var legacyDrainWait = 65 * time.Second
+
+// awaitLegacyQueue waits, while the older forwarder in dataDir runs, until it has sent everything
+// its disk buffers held when the wait began, or legacyDrainWait has passed. Its batches go out on
+// their timers (10 s runtime, 60 s inventory), and a graceful stop waits for those timers too,
+// longer than service managers let a stop take (launchd 20 s, the Windows service 30 s, the
+// supervised Windows forwarder 10 s), so a stop alone would often be cut short with the queue
+// still full. After this wait the stop has at most what arrived during it left to send. It decides
+// nothing: the check after the stop does, and a ledger that cannot be read ends the wait.
+func awaitLegacyQueue(dataDir string) {
+	start, err := readLegacyLedgers(dataDir)
+	if err != nil {
+		return
+	}
+	deadline := time.Now().Add(legacyDrainWait)
+	for {
+		now, err := readLegacyLedgers(dataDir)
+		if err != nil {
+			return
+		}
+		sent := true
+		for path, was := range start {
+			if l, ok := now[path]; ok && l.acknowledged+1 < was.next {
+				sent = false
+			}
+		}
+		if sent || !time.Now().Before(deadline) {
+			return
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
+// LegacyForwarderRunning reports whether the endpoint's forwarder still runs the config of an
+// earlier Beacon version, which kept a disk buffer: its data directory records no connection and
+// holds that buffer. A reconcile switches it over once a stop leaves the buffer empty.
+func LegacyForwarderRunning(userMode bool) bool {
+	dataDir := DataDir(userMode)
+	if _, rec, _ := connectionState(dataDir, nil); rec != nil {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(dataDir, legacyBufferDir))
+	return err == nil
 }
 
 // LegacyQueuedEvents is legacyQueuedEvents for the endpoint's forwarder: what a forwarder an older
@@ -308,6 +371,7 @@ func refuseReshapingLegacyQueue(userMode bool, previous *Enrollment, privacyMode
 		return nil
 	}
 	if manager.Status().Running {
+		awaitLegacyQueue(dataDir)
 		if err := manager.Unload(); err != nil {
 			return fmt.Errorf("could not stop the forwarder to see whether it still has events queued on disk: %w", err)
 		}
@@ -555,7 +619,11 @@ func startForwarding(f forwarding) (*BackfillResult, error) {
 	if exists && org == f.orgID {
 		if rec == nil {
 			// The older forwarder keeps moving lines into its disk buffer while it runs, so the
-			// buffer is known to be empty only once it is stopped.
+			// buffer is known to be empty only once it is stopped; it is given its batch window
+			// to send what is queued first, which a stop cut short by its service manager may not.
+			if f.manager.Status().Running {
+				awaitLegacyQueue(f.dataDir)
+			}
 			if err := stopForwarder(f); err != nil {
 				return nil, err
 			}

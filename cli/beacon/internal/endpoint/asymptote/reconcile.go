@@ -378,14 +378,19 @@ func reconcileFiles(opts ReconcileOptions, manager Forwarder, unitMissing bool) 
 	// a connection an older Beacon made, or whose checkpoints were lost.
 	//
 	// An older forwarder is always stopped first, and only then is its disk queue read: while it
-	// runs, events wait there for the next batch as a matter of course, and a graceful stop sends
-	// what it can. If the stop leaves anything queued (uploads are failing), that forwarder keeps
-	// its config and is started again, so it sends the rest; nothing else holds those events.
+	// runs, events wait there for the next batch as a matter of course. It is first given its batch
+	// window to send them (awaitLegacyQueue), because its stop waits for the same timers and a
+	// service manager may cut it short. If the stop leaves anything queued (uploads are failing),
+	// that forwarder keeps its config and is started again, so it sends the rest; nothing else
+	// holds those events.
 	if plan.Needed() {
 		if (plan.RewritesCheckpoints() || rec == nil) && manager.Status().Running {
 			if opts.NoStart {
 				result.Warning = "kept the existing config: the forwarder's checkpoints have to be brought in line with the runtime log it reads, which needs the running forwarder stopped; run `beacon endpoint repair` to do it"
 				return result, nil
+			}
+			if rec == nil {
+				awaitLegacyQueue(dataDir)
 			}
 			if err := manager.Unload(); err != nil {
 				result.Warning = fmt.Sprintf("kept the existing config: could not stop the forwarder to record where its connection is: %v", err)
