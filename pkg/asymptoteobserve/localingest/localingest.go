@@ -190,17 +190,18 @@ func StampLine(line []byte, peer Peer, lookupName func(uid string) string) ([]by
 // and withoutID the stamped line, both without an id.
 //
 //   - No id, or the id derived from the stamped line: that derived id. This is every hook event
-//     whose sender claimed the account it is, and every call-keyed id (EventIDForLine names a tool
-//     call by its session, action, target and call id, not by account, so the hook and OTLP paths
-//     give one call one id).
+//     whose sender claimed the account it is, and every call- or prompt-keyed id (EventIDForLine
+//     names a tool call by its session, action, target and call id, and a Claude Code prompt by
+//     its session and prompt id, not by account, so the hook and OTLP paths give one action one id).
 //   - The id derived from the sender's own claims but not from the stamped line: the line named an
 //     account it is not, so the id is derived again from what is written.
 //   - Any other id is one the sender chose, as session-store importers do from their source
 //     records. It is kept stable for that account, so a re-swept record keeps its id, but scoped to
 //     the verified account, so one account cannot write under an id another account's events carry.
 //
-// A call-keyed id stays as strong as the session and call ids it is built from: an account that
-// knows another session's ids can name the same call, as it could over the loopback OTLP port.
+// A call- or prompt-keyed id stays as strong as the session and runtime ids it is built from: an
+// account that knows another session's ids can name the same action, as it could over the loopback
+// OTLP port.
 func stampEventID(sentID string, claimed, withoutID []byte, peer Peer) string {
 	derived := asymptoteobserve.EventIDForLine(withoutID)
 	switch {
