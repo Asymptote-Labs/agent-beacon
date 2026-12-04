@@ -95,7 +95,7 @@ func readUpTo(logPath string, pos *telemetry.LiveTracePosition, set *bool) {
 // rotate moves the log to path.1, the newer archives up first, as RotateRuntimeLog does.
 func rotate(t *testing.T, logPath string) {
 	t.Helper()
-	for i := maxLiveTraceArchives - 1; i >= 1; i-- {
+	for i := writer.DefaultRotateArchives - 1; i >= 1; i-- {
 		from := fmt.Sprintf("%s.%d", logPath, i)
 		if _, err := os.Stat(from); err == nil {
 			if err := os.Rename(from, fmt.Sprintf("%s.%d", logPath, i+1)); err != nil {
@@ -207,6 +207,35 @@ func TestRecordLiveTracesReadsEveryArchiveNewerThanTheLastRead(t *testing.T) {
 
 	recordLiveTraces(logPath, true)
 	want := []string{"live:claude_code/middle", "live:claude_code/newest"}
+	if !reflect.DeepEqual(*calls, want) {
+		t.Fatalf("recorded %v, want %v", *calls, want)
+	}
+}
+
+// The scan reads only the local view of the log. When the file it last read has rotated past the
+// view, every archive in the view is new to it, and the rest of that file, still kept for
+// forwarding, is not read.
+func TestRecordLiveTracesReadsOnlyTheLocalView(t *testing.T) {
+	calls, pos, set := liveTraceHarness(t, false)
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	appendSessionEvent(t, logPath, "claude_code", schema.CollectionMethodHook, "history")
+	readUpTo(logPath, pos, set)
+	appendSessionEvent(t, logPath, "claude_code", schema.CollectionMethodHook, "past-the-view")
+	var want []string
+	for i := 1; i <= writer.LocalViewArchives; i++ {
+		rotate(t, logPath)
+		session := fmt.Sprintf("archive-%d", writer.LocalViewArchives+1-i)
+		appendSessionEvent(t, logPath, "claude_code", schema.CollectionMethodHook, session)
+		want = append(want, "live:claude_code/"+session)
+	}
+	rotate(t, logPath)
+	appendSessionEvent(t, logPath, "claude_code", schema.CollectionMethodHook, "live")
+	want = append(want, "live:claude_code/live")
+	if runtimeLogID(fmt.Sprintf("%s.%d", logPath, writer.LocalViewArchives+1)) != pos.LogID {
+		t.Fatal("the file last read is not the first archive past the view")
+	}
+
+	recordLiveTraces(logPath, true)
 	if !reflect.DeepEqual(*calls, want) {
 		t.Fatalf("recorded %v, want %v", *calls, want)
 	}

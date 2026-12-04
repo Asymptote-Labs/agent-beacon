@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -347,6 +348,20 @@ func TestRetainedLogPathsMatchesWhatRotationKeeps(t *testing.T) {
 	}
 	if got := RetainedLogPaths(""); got != nil {
 		t.Fatalf("RetainedLogPaths(\"\") = %v, want nil", got)
+	}
+}
+
+// The local view is the newest part of what rotation keeps: the live log and the archives numbered
+// up to LocalViewArchives, each at its own index, so a local reader that walks it reads the newest
+// events forwarding still holds and nothing older.
+func TestLocalViewLogPathsIsTheNewestPartOfTheRetainedLog(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runtime.jsonl")
+	retained, view := RetainedLogPaths(path), LocalViewLogPaths(path)
+	if !slices.Equal(view, retained[:LocalViewArchives+1]) {
+		t.Fatalf("LocalViewLogPaths = %v, want the newest %d entries of %v", view, LocalViewArchives+1, retained)
+	}
+	if got := LocalViewLogPaths(""); got != nil {
+		t.Fatalf("LocalViewLogPaths(\"\") = %v, want nil", got)
 	}
 }
 

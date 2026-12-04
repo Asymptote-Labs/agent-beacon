@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 )
 
 func TestSearchReturnsTruncationSummary(t *testing.T) {
@@ -133,6 +135,27 @@ func hasValue(values []ValueCount, want string) bool {
 		}
 	}
 	return false
+}
+
+// The activity tools answer from the local view of the runtime log, so the doctor counts only its
+// archives, however many more forwarding keeps beside it.
+func TestInspectLogCountsTheArchivesOfTheLocalView(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runtime.jsonl")
+	for _, p := range writer.RetainedLogPaths(path) {
+		writeLog(t, p, testEvent("2026-05-13T01:00:00Z", "claude", "prompt.submitted", "prompt"))
+	}
+	if err := os.WriteFile(path+".lock", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	sampled, malformed, archives, err := InspectLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := writer.LocalViewLogPaths(path)
+	if sampled != len(view) || malformed != 0 || !slices.Equal(archives, view[1:]) {
+		t.Fatalf("sampled %d malformed %d archives %v, want %d events and the archives %v", sampled, malformed, archives, len(view), view[1:])
+	}
 }
 
 func writeLog(t *testing.T, path string, events ...schema.Event) {
