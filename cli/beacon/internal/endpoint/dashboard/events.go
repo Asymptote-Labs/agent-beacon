@@ -767,7 +767,20 @@ func (s eventSource) lineID(line int) string {
 // and then its archives, newest first: writer.LocalViewLogPaths, skipping archives that do not
 // exist. An archive keeps its own number, which event IDs carry, even with a gap below it.
 func eventSources(path string) []eventSource {
-	paths := writer.LocalViewLogPaths(path)
+	return logSources(path, writer.LocalViewLogPaths(path))
+}
+
+// retainedSources is eventSources over every file the rotation keeps (writer.RetainedLogPaths).
+// Only the local history store reads it: it is the durable local record, and its catch-up reads
+// each file once, so it can follow the log as far as rotation keeps it rather than record a gap
+// whenever a file leaves the local view before a catch-up reached it.
+func retainedSources(path string) []eventSource {
+	return logSources(path, writer.RetainedLogPaths(path))
+}
+
+// logSources is the live log at path and, of paths (path's archives numbered by their index), those
+// that exist.
+func logSources(path string, paths []string) []eventSource {
 	sources := make([]eventSource, 0, len(paths))
 	sources = append(sources, eventSource{path: path})
 	for archive := 1; archive < len(paths); archive++ {

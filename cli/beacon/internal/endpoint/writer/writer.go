@@ -34,7 +34,8 @@ const (
 	// runtime log read: path.1 through path.5, the newest ~60 MiB at DefaultRotateBytes. It is what
 	// the log kept in all before it became Beacon Cloud forwarding's queue; the archives past it
 	// (up to DefaultRotateArchives) exist for forwarding, and a local view that walked them all
-	// would read and hold eight times as much for no view of its own. See LocalViewLogPaths.
+	// would read and hold eight times as much for no view of its own. A guarded sweep
+	// (RetentionGuard) keeps its output inside this window too. See LocalViewLogPaths.
 	LocalViewArchives = 5
 	// runtimeFileMode is the shared (system-mode) log's mode. A log inside the current user's home
 	// is private instead; asymptoteobserve.RuntimeLogModes decides, identically in all three writers.
@@ -385,8 +386,10 @@ func openRuntimeFileAs(path, logPath string, flag int) (*os.File, error) {
 // RetainedLogPaths returns the runtime log at path followed by every archive the rotation contract
 // keeps for it, newest first: path, path.1, ..., path.N for N = DefaultRotateArchives, about
 // 510 MiB. This is forwarding's queue: Beacon Cloud forwarding and the SIEM packs read all of it,
-// and a test that ships the log away moves all of it. A local view of the log -- the dashboard, a
-// report, a doctor check, anything a person waits on -- reads LocalViewLogPaths instead.
+// and a test that ships the log away moves all of it. The local history store reads it as well:
+// it is the durable local record, and its catch-up reads each file once. A local view of the log
+// -- the dashboard, a report, a doctor check, anything a person waits on -- reads
+// LocalViewLogPaths instead.
 func RetainedLogPaths(path string) []string {
 	return retainedPaths(path, DefaultRotateArchives)
 }

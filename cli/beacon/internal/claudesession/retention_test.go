@@ -49,8 +49,9 @@ func shipAway(t *testing.T, logPath string, batch int) []schema.Event {
 	return events
 }
 
-// smallWindow rotates the log so the live file and every archive together hold about 24 KiB.
-const smallWindow = (24 << 10) / (writer.DefaultRotateArchives + 1)
+// smallWindow rotates the log so the guard's window, the live file and the archives of the local
+// view, holds about 24 KiB.
+const smallWindow = (24 << 10) / (writer.LocalViewArchives + 1)
 
 // #619: a backfill larger than the rotation window used to rotate its own output away and report
 // errors: 0. The sweep now stops before the rotation that would discard what it wrote, says so,
