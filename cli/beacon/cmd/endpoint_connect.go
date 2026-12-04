@@ -420,6 +420,13 @@ func managedIngestStatusLine(status asymptote.ManagedIngestStatus) string {
 	if status.UnsentBytes > 0 {
 		fmt.Fprintf(&b, "; %s not yet confirmed by Beacon Cloud", humanBytes(status.UnsentBytes))
 	}
+	if status.LegacyQueuedEvents > 0 {
+		fmt.Fprintf(&b, "; %d events an earlier Beacon version queued on disk still to send, so the forwarder keeps that version's config (run `beacon endpoint repair` once none are left", status.LegacyQueuedEvents)
+		if status.Credential == "revoked" {
+			b.WriteString("; with a revoked credential they cannot be sent until `beacon endpoint connect` gives it a new key, keeping the privacy mode")
+		}
+		b.WriteString(")")
+	}
 	return b.String()
 }
 

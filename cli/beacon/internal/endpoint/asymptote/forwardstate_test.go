@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"compress/gzip"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -290,6 +291,101 @@ func TestReconcileAdoptsAConnectionAnOlderForwarderKeptWithTheForwarderStopped(t
 	}
 	if now, _ := os.ReadFile(VectorConfigPath(true)); string(now) != string(stale) || ConnectionRecorded(true) {
 		t.Fatal("a no-start reconcile installed the new pack on an unrecorded connection")
+	}
+}
+
+// writeLegacyQueue gives the older forwarder's disk buffer for sink a Vector disk buffer ledger in
+// which queued events were written and not yet acknowledged.
+func writeLegacyQueue(t *testing.T, sink string, queued uint64) {
+	t.Helper()
+	dir := filepath.Join(DataDir(true), legacyBufferDir, "v2", sink)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	ledger := make([]byte, 24)
+	binary.LittleEndian.PutUint64(ledger[0:8], 41+queued)
+	binary.LittleEndian.PutUint64(ledger[16:24], 40)
+	if err := os.WriteFile(filepath.Join(dir, "buffer.db"), ledger, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// An older forwarder moved its checkpoints past what it had put in its disk buffer, so the upgrade
+// keeps its config, buffer and checkpoints while the buffer holds anything: the forwarder sends
+// those events first. Once it has, the next reconcile switches it over. Status says what is left.
+func TestReconcileKeepsAnOlderConfigUntilItsDiskQueueIsSent(t *testing.T) {
+	f := newReconcileFixture(t, "metadata-only")
+	cfg, err := endpointconfig.Load(true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, archive := olderForwarderState(t, cfg.LogPath)
+	writeLegacyQueue(t, "asymptote_runtime", 3)
+	writeLegacyQueue(t, "asymptote_inventory", 0)
+	stale := writeStaleConfig(t)
+	loads, unloads := f.fwd.loads, f.fwd.unloads
+
+	result, err := ReconcileForwarder(ReconcileOptions{UserMode: true, Forwarder: f.fwd})
+	if err != nil || result.Warning != "" || result.Draining == "" || result.Updated {
+		t.Fatalf("result = %+v, %v; want the old config kept while it drains", result, err)
+	}
+	if now, _ := os.ReadFile(VectorConfigPath(true)); string(now) != string(stale) || ConnectionRecorded(true) {
+		t.Fatal("the upgrade switched a forwarder that still had events queued on disk")
+	}
+	if f.fwd.loads != loads || f.fwd.unloads != unloads {
+		t.Fatal("the draining forwarder was stopped or restarted")
+	}
+	if queued := Status(true, StatusOptions{SkipCredentialCheck: true}).LegacyQueuedEvents; queued != 3 {
+		t.Fatalf("status reports %d queued, want 3", queued)
+	}
+
+	writeLegacyQueue(t, "asymptote_runtime", 0)
+	result, err = ReconcileForwarder(ReconcileOptions{UserMode: true, Forwarder: f.fwd})
+	if err != nil || result.Warning != "" || result.Draining != "" || !result.Updated || !result.ConnectionSettled {
+		t.Fatalf("result once drained = %+v, %v", result, err)
+	}
+	assertAdopted(t, live, archive)
+}
+
+// A re-connect of a connection an older Beacon made whose forwarder still has events queued keeps
+// that forwarder's config and starts it with the new key, so it sends them; one that would change
+// how they are written is refused before anything changes.
+func TestConnectLetsAnOlderForwarderSendItsDiskQueueFirst(t *testing.T) {
+	testenv.SetHome(t, t.TempDir())
+	isolateVectorDiscovery(t)
+	fd := newFakeDashboard(t)
+	fwd := &fakeForwarder{supported: true}
+	vector := fakeVector(t, "0.56.0", 0)
+	opts := connectOptions(t, fd, fwd, vector)
+	if _, err := Connect(context.Background(), opts); err != nil {
+		t.Fatal(err)
+	}
+	olderForwarderState(t, opts.LogPath)
+	writeLegacyQueue(t, "asymptote_runtime", 2)
+	if err := os.WriteFile(VectorConfigPath(true), []byte("# the older pack\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	reshaped := opts
+	reshaped.PrivacyMode = "metadata-only"
+	if _, err := Connect(context.Background(), reshaped); err == nil || !strings.Contains(err.Error(), "2 events") {
+		t.Fatalf("a connect that changes the privacy mode of queued events = %v, want refused", err)
+	}
+
+	var out strings.Builder
+	opts.Out = &out
+	loads := fwd.loads
+	if _, err := Connect(context.Background(), opts); err != nil {
+		t.Fatal(err)
+	}
+	if now, _ := os.ReadFile(VectorConfigPath(true)); string(now) != "# the older pack\n" || ConnectionRecorded(true) {
+		t.Fatal("connect switched a forwarder that still had events queued on disk")
+	}
+	if fwd.loads != loads+1 || !strings.Contains(out.String(), "2 events") {
+		t.Fatalf("loads %d->%d, output %q; want the old config started with the new key", loads, fwd.loads, out.String())
+	}
+	if LegacyQueuedEvents(true) != 2 {
+		t.Fatal("the queue was removed")
 	}
 }
 
@@ -683,5 +779,109 @@ func TestForwarderSendsNothingFromBeforeTheConnectionWhenTheLogMovesOrItsCheckpo
 		if ingest.received()[ts(i)] == 0 {
 			t.Errorf("line %d, written after the connection, never arrived", i)
 		}
+	}
+}
+
+// legacyVectorConfig is the shape of the forwarder config an older Beacon wrote: the runtime log
+// read from its end into a disk buffer, without acknowledgements, so a line's checkpoint moved
+// once it was in the buffer.
+func legacyVectorConfig(logPath, ingestURL string) string {
+	return fmt.Sprintf(`data_dir = %q
+
+[sources.beacon_runtime]
+type = "file"
+include = [%q, %q]
+read_from = "end"
+
+[sinks.asymptote_runtime]
+type = "http"
+inputs = ["beacon_runtime"]
+uri = %q
+method = "post"
+encoding.codec = "text"
+framing.method = "newline_delimited"
+healthcheck.enabled = false
+batch.timeout_secs = 1
+request.retry_initial_backoff_secs = 1
+request.retry_max_duration_secs = 1
+
+[sinks.asymptote_runtime.buffer]
+type = "disk"
+max_size = 268435488
+when_full = "block"
+`, DataDir(true), logPath, logPath+".1", strings.TrimRight(ingestURL, "/")+RuntimeIngestPath)
+}
+
+// End to end with Vector: an upgrade while the older forwarder has events queued in its disk buffer
+// (uploads failing) keeps that forwarder running until it has sent them, and the reconcile after
+// that switches it over without losing or repeating a line.
+func TestUpgradeLetsAnOlderForwarderSendItsDiskQueueBeforeSwitchingWithVector(t *testing.T) {
+	ingest, fd, vector, bin := vectorForwarder(t)
+	base := time.Now().UTC().Add(-time.Hour).Truncate(time.Second)
+	ts := func(i int) string { return base.Add(time.Duration(i) * time.Second).Format(time.RFC3339) }
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	writeLines(t, logPath, forwardLine(base, 0, "hook"))
+	opts := connectOptions(t, fd, nil, bin)
+	opts.Forwarder = vector
+	opts.LogPath = logPath
+	if _, err := Connect(context.Background(), opts); err != nil {
+		t.Fatal(err)
+	}
+	// What an older Beacon left running: its config, a data directory without a record, and
+	// uploads failing while lines are written.
+	if err := vector.Unload(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(DataDir(true)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(DataDir(true), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(VectorConfigPath(true), []byte(legacyVectorConfig(logPath, ingest.server.URL)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ingest.status.Store(http.StatusServiceUnavailable)
+	if err := vector.Load(); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Second)
+	appendLines(t, logPath, forwardLine(base, 1, "hook"), forwardLine(base, 2, "hook"))
+	deadline := time.Now().Add(30 * time.Second)
+	for LegacyQueuedEvents(true) < 2 {
+		if time.Now().After(deadline) {
+			t.Fatalf("the older forwarder queued %d events", LegacyQueuedEvents(true))
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	legacy, _ := os.ReadFile(VectorConfigPath(true))
+
+	result, err := ReconcileForwarder(ReconcileOptions{UserMode: true, Forwarder: vector})
+	if err != nil || result.Warning != "" || result.Draining == "" || result.Updated {
+		t.Fatalf("upgrade with events queued = %+v, %v; want the old config kept", result, err)
+	}
+	if now, _ := os.ReadFile(VectorConfigPath(true)); string(now) != string(legacy) {
+		t.Fatal("the upgrade replaced the config of a forwarder with events queued")
+	}
+
+	ingest.status.Store(http.StatusOK)
+	ingest.waitFor(t, ts(1), ts(2))
+	deadline = time.Now().Add(30 * time.Second)
+	for LegacyQueuedEvents(true) > 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("the older forwarder still has %d events queued", LegacyQueuedEvents(true))
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	result, err = ReconcileForwarder(ReconcileOptions{UserMode: true, Forwarder: vector})
+	if err != nil || result.Warning != "" || result.Draining != "" || !result.Updated || !result.ConnectionSettled || !result.Restarted {
+		t.Fatalf("upgrade once drained = %+v, %v", result, err)
+	}
+	appendLines(t, logPath, forwardLine(base, 3, "hook"))
+	ingest.waitFor(t, ts(3))
+	_ = vector.Unload()
+	ingest.assertCounts(t, ts, map[int]int{0: 0, 1: 1, 2: 1, 3: 1})
+	if _, err := os.Stat(filepath.Join(DataDir(true), legacyBufferDir)); !os.IsNotExist(err) {
+		t.Fatalf("the drained disk buffer was kept: %v", err)
 	}
 }
