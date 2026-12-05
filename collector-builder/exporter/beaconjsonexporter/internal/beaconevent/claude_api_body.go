@@ -43,11 +43,13 @@ const (
 // under another service name is held to it too.
 //
 // A body can carry the system prompt, the whole conversation, tool schemas and tool results. Beacon
-// keeps two things from request bodies, the model context no other Claude Code event reports: the
-// user-role text of the WebFetch summarizer request, the only model call that carries the fetched
-// page, and the name and description of each MCP tool a request advertised. Every other body event,
-// request or response, is dropped -- claude_code.api_request already records the call -- and so is
-// a request with nothing left to keep.
+// keeps from request bodies the model context no other Claude Code event reports: the user-role
+// text of the WebFetch summarizer request, the only model call that carries the fetched page; the
+// name and description of each MCP tool a request advertised, with the descriptions in its input
+// schema; the system prompt; and Claude Code's own tool definitions (claude_request_context.go).
+// The conversation is never kept. Every other body event, request or response, is dropped --
+// claude_code.api_request already records the call -- and so is a request with nothing left to
+// keep.
 //
 // Even those are kept only when the endpoint was installed with --claude-capture-model-context,
 // which the collector config carries as capture_model_context. Claude Code sends bodies whenever
@@ -92,13 +94,15 @@ func retainedClaudeWebFetchInput(text string, partial bool, excerpts *asymptoteo
 type claudeAPIBodyKept struct {
 	webFetch claudeWebFetchInput
 	mcpTools []claudeMCPToolDescription
+	context  claudeRequestContext
 }
 
 // takeClaudeAPIBody removes the body, body_ref and kept context of a Claude Code API body event from
 // attrs, and returns what Beacon keeps when capture is on: the summarizer request's user text, the
-// MCP tools a request advertised, or nothing. isBody reports whether eventName is a body event at
-// all. A record the claude_api_body processor already rewrote carries what it kept in
-// ClaudeWebFetchInputAttr and ClaudeMCPToolsAttr, so its body is not parsed again.
+// MCP tools a request advertised, its system prompt sections and Claude Code's own tools, or
+// nothing. isBody reports whether eventName is a body event at all. A record the claude_api_body
+// processor already rewrote carries what it kept in ClaudeWebFetchInputAttr, ClaudeMCPToolsAttr,
+// ClaudeSystemPromptAttr and ClaudeToolDefinitionsAttr, and no body to parse again.
 func takeClaudeAPIBody(attrs map[string]interface{}, eventName string, capture bool, excerpts *asymptoteobserve.Excerpter) (kept claudeAPIBodyKept, isBody bool) {
 	if !isClaudeAPIBody(eventName) {
 		return claudeAPIBodyKept{}, false
@@ -109,14 +113,23 @@ func takeClaudeAPIBody(attrs map[string]interface{}, eventName string, capture b
 		input.content = contentFromAttrs(attrs, webFetchInputContentAttrs, textscan.FieldToolResultText)
 	}
 	kept.mcpTools = claudeMCPToolsFromAttr(attrs[ClaudeMCPToolsAttr])
+	kept.context = claudeRequestContextFromAttrs(attrs)
 	for _, key := range claudeAPIBodyAttrs {
 		delete(attrs, key)
 	}
 	if !capture || eventName != ClaudeAPIRequestBody {
 		return claudeAPIBodyKept{}, true
 	}
-	if kept.mcpTools == nil {
-		kept.mcpTools = claudeMCPTools(body, excerpts)
+	if body != "" {
+		sections, tools := readClaudeRequest(body)
+		kept.context.sections = sections
+		for _, tool := range tools {
+			if mcp, ok := claudeMCPTool(tool, excerpts); ok {
+				kept.mcpTools = append(kept.mcpTools, mcp)
+			} else {
+				kept.context.tools = append(kept.context.tools, tool)
+			}
+		}
 	}
 	if !isClaudeWebFetchSummarizerRequest(eventName, FirstString(attrs, "query_source")) {
 		return kept, true
@@ -133,17 +146,18 @@ func takeClaudeAPIBody(attrs map[string]interface{}, eventName string, capture b
 }
 
 // claudeAPIBodyAttrs are the attributes that carry body content, removed from every body event.
-var claudeAPIBodyAttrs = append([]string{"body", "body_ref", ClaudeWebFetchInputAttr, ClaudeMCPToolsAttr}, webFetchInputContentAttrs.keys()...)
+var claudeAPIBodyAttrs = append([]string{"body", "body_ref", ClaudeWebFetchInputAttr, ClaudeMCPToolsAttr, ClaudeSystemPromptAttr, ClaudeToolDefinitionsAttr}, webFetchInputContentAttrs.keys()...)
 
 // SanitizeClaudeAPIBodyRecord applies the API body policy to a log record in place, and reports
 // whether the record is dropped. With capture on, a kept summarizer request leaves with its text in
-// ClaudeWebFetchInputAttr, and a request that advertised MCP tools with the ones listings has not
-// seen for its session in ClaudeMCPToolsAttr, in place of body and body_ref; with it off, every
-// body event is dropped. Each page or description goes with the content marker of its whole text,
-// and the excerpts past its cut found with excerpts (nil keeps none). The claude_api_body
-// processor calls it so the policy holds before any exporter sees the record, including ones such
-// as splunk_hec that forward OTLP attributes as they arrive.
-func SanitizeClaudeAPIBodyRecord(record plog.LogRecord, capture bool, listings *MCPListings, excerpts *asymptoteobserve.Excerpter) (drop bool) {
+// ClaudeWebFetchInputAttr, and a request with the MCP tools, system prompt sections and Claude
+// Code's own tools listings has not seen for its session in ClaudeMCPToolsAttr,
+// ClaudeSystemPromptAttr and ClaudeToolDefinitionsAttr, in place of body and body_ref; with it
+// off, every body event is dropped. Each page or description goes with the content marker of its
+// whole text, and the excerpts past its cut found with excerpts (nil keeps none); every text is
+// redacted. The claude_api_body processor calls it so the policy holds before any exporter sees the
+// record, including ones such as splunk_hec that forward OTLP attributes as they arrive.
+func SanitizeClaudeAPIBodyRecord(record plog.LogRecord, capture bool, listings *ContextListings, excerpts *asymptoteobserve.Excerpter) (drop bool) {
 	attrs := record.Attributes()
 	eventName := ""
 	if value, ok := attrs.Get("event.name"); ok {
@@ -158,12 +172,17 @@ func SanitizeClaudeAPIBodyRecord(record plog.LogRecord, capture bool, listings *
 	session := FirstString(fields, "session.id")
 	var tools []claudeMCPToolDescription
 	for _, tool := range kept.mcpTools {
-		if listings.Fresh(session, tool.Name, tool.Content) {
+		digest := ""
+		if tool.Content != nil {
+			digest = tool.Content.Hash
+		}
+		if listings.Fresh(session, toolListingKey+tool.Name, digest) {
 			tools = append(tools, tool)
 		}
 	}
+	context := freshClaudeRequestContext(listings, session, redactedClaudeRequestContext(kept.context))
 	input := kept.webFetch
-	if input.text == "" && len(tools) == 0 {
+	if input.text == "" && len(tools) == 0 && context.empty() {
 		return true
 	}
 	for _, key := range claudeAPIBodyAttrs {
@@ -176,6 +195,7 @@ func SanitizeClaudeAPIBodyRecord(record plog.LogRecord, capture bool, listings *
 	if len(tools) > 0 {
 		putClaudeMCPTools(attrs, tools)
 	}
+	putClaudeRequestContext(attrs, context)
 	return false
 }
 

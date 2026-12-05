@@ -31,8 +31,9 @@ func appendBody(records plog.LogRecordSlice, eventName, querySource, body string
 }
 
 // Every exporter downstream sees what this processor forwards, so what it forwards is the whole
-// policy: no API body, no body file path, and the summarizer input under its own attribute.
-func TestProcessorForwardsOnlyTheSummarizerInput(t *testing.T) {
+// policy: no API body, no body file path, no conversation, and what Beacon keeps -- the summarizer
+// input and the system prompt -- under attributes of their own.
+func TestProcessorForwardsOnlyWhatBeaconKeeps(t *testing.T) {
 	sink := new(consumertest.LogsSink)
 	proc, err := NewFactory().CreateLogs(context.Background(), processortest.NewNopSettings(componentType), &Config{CaptureModelContext: true}, sink)
 	if err != nil {
@@ -41,7 +42,7 @@ func TestProcessorForwardsOnlyTheSummarizerInput(t *testing.T) {
 
 	logs := plog.NewLogs()
 	records := logs.ResourceLogs().AppendEmpty().ScopeLogs().AppendEmpty().LogRecords()
-	appendBody(records, "api_request_body", "sdk", `{"system":"system-private"}`)
+	appendBody(records, "api_request_body", "sdk", `{"messages":[{"role":"user","content":"conversation-private"}]}`)
 	appendBody(records, "api_response_body", "web_fetch_apply", `{"content":"summary-private"}`)
 	appendBody(records, "api_request_body", "web_fetch_apply", summarizerBody)
 	prompt := records.AppendEmpty()
@@ -66,6 +67,9 @@ func TestProcessorForwardsOnlyTheSummarizerInput(t *testing.T) {
 	}
 	if input, ok := summarizer.Get("beacon.web_fetch.input"); !ok || !strings.Contains(input.Str(), "PAGE-CANARY") || strings.Contains(input.Str(), "system-private") {
 		t.Fatalf("summarizer input = %v, want the user text only", input.AsRaw())
+	}
+	if system, ok := summarizer.Get(beaconevent.ClaudeSystemPromptAttr); !ok || fmt.Sprint(system.AsRaw()) != "[system-private]" {
+		t.Fatalf("summarizer system prompt = %v, want its one section", summarizer.AsRaw())
 	}
 	if forwarded.At(1).Body().Str() != "claude_code.user_prompt" {
 		t.Fatalf("the prompt record was not forwarded unchanged")
