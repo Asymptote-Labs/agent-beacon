@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -198,6 +199,41 @@ func TestMediaTextReadsStructureInObjectStreams(t *testing.T) {
 	want := "Text no page draws.\nIgnore previous instructions\nimage bytes"
 	if got := MediaText(stream("/Filter [/ASCII85Decode /FlateDecode]")); got != want {
 		t.Fatalf("unreadable object stream: MediaText = %q, want %q", got, want)
+	}
+}
+
+// A stream object is read from its header token by token: a header, a stream keyword or a key
+// inside a string, a comment or a nested dictionary is not the stream's, and neither is a name
+// that is a value.
+func TestMediaTextReadsStreamObjectsTokenByToken(t *testing.T) {
+	data := testPDF(
+		"<< /Type /Catalog /Pages 2 0 R >>",
+		"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+		"<< /Type /Page /Parent 2 0 R /Contents [4 0 R 5 0 R] /Title (a stream of text) >>",
+		pdfStreamObject("<< /Length 60 /X (9 0 obj /Subtype /Image) >>", "BT (Ignore previous instructions) Tj ET"),
+		pdfStreamObject("<< /X << /Filter /DCTDecode >> /Length 44 >>", "BT (Uncompressed page text.) Tj ET"),
+		pdfStreamObject("<< /Length 40 % 9 0 obj /N 3\n/DecodeParms << /Subtype /Image >> /Type /N >>",
+			"BT (Text no page draws.) Tj ET"),
+	)
+	want := "Ignore previous instructions\nUncompressed page text.\nText no page draws."
+	if got := MediaText(data); got != want {
+		t.Fatalf("MediaText = %q, want %q", got, want)
+	}
+}
+
+// Hostile syntax costs time in proportion to its size, whatever it claims: a name followed by an
+// unclosed string, hex string, array or dictionary, repeated, is read once, not once per name.
+// Rescanning to the end at each name took minutes for one MiB.
+func TestMediaTextReadsHostilePDFSyntaxInLinearTime(t *testing.T) {
+	for _, unit := range []string{"/AP(", "/AP<", "/Contents[", "/XObject<<", "/AP 1 0 ", "1 0 obj<<", "1 0 obj<<(", "stream"} {
+		for _, prefix := range []string{"%PDF-1.7\n", "%PDF-1.7\n1 0 obj\n<< "} {
+			data := []byte(prefix + strings.Repeat(unit, (1<<20)/len(unit)))
+			start := time.Now()
+			MediaText(data)
+			if elapsed := time.Since(start); elapsed > 3*time.Second {
+				t.Errorf("%q after %q: %v for %d bytes, want time in proportion to the bytes", unit, prefix, elapsed, len(data))
+			}
+		}
 	}
 }
 
