@@ -141,7 +141,8 @@ func TestCollectionMethodForPlatform(t *testing.T) {
 		// deliberately does not use it, because a plugin install needs an interactive step and a
 		// `/reload`, and choosing it would have changed this field as a side effect of an install
 		// mechanic rather than of what runs on each event.
-		"kimi": CollectionMethodHook,
+		"kimi":   CollectionMethodHook,
+		"cortex": CollectionMethodHook,
 		// vscode is the case that justifies keying on --platform rather than on the normalized
 		// harness name: its hook and OTLP telemetry both normalize to vscode_copilot, so the
 		// harness name cannot distinguish them and only the flag can.
