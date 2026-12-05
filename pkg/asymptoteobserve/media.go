@@ -804,13 +804,17 @@ func pdfValueIs(value []byte, want string) bool {
 
 // pdfKey returns what follows the name key at the top level of dict, and reports whether dict has
 // it. dict is read token by token, so neither a string's bytes nor a key of a dictionary nested in
-// it is a key, and neither is a name that is a value (/Type /N).
+// it is a key, and neither is a name that is a value (/Type /N). A key written twice has its last
+// value, as renderers read it (pdf.js Dict.set, PDFium SetFor overwrite an earlier entry).
 func pdfKey(dict []byte, key string) ([]byte, bool) {
-	depth, isKey := 0, false
+	depth, isKey, last := 0, false, -1
 	for i := 0; ; {
 		start, end := pdfToken(dict, i)
 		if start == len(dict) {
-			return nil, false
+			if last < 0 {
+				return nil, false
+			}
+			return dict[last:], true
 		}
 		token := dict[start:end]
 		i = end
@@ -831,7 +835,7 @@ func pdfKey(dict []byte, key string) ([]byte, bool) {
 		}
 		if token[0] == '/' && isKey {
 			if pdfNameIs(token, key) {
-				return dict[end:], true
+				last = end
 			}
 			isKey = false
 			continue
