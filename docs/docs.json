@@ -341,6 +341,7 @@
                 "pages": [
                   "cli/endpoint-install",
                   "cli/endpoint-connect",
+                  "cli/endpoint-enforcement",
                   "cli/endpoint-status",
                   "cli/endpoint-doctor",
                   "cli/endpoint-inventory",
@@ -420,6 +421,7 @@
               "cli/intel",
               "cli/handoff",
               "cli/share",
+              "cli/feedback",
               "cli/lenses",
               "cli/git",
               "cli/token-usage",
