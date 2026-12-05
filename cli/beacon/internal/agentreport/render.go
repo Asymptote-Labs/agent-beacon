@@ -80,19 +80,12 @@ func countRisky(r Report) int {
 	return n
 }
 
-// flaggedByIntel counts the MCP servers and skills Intel gave a verdict other than clean or
-// unknown. Unknown is not clean, but it is not a flag either.
+// flaggedByIntel counts the MCP servers and skills Intel rated high or medium risk. Not found and
+// ambiguous are not clean, but they are not a flag either.
 func flaggedByIntel(r Report) int {
 	n := 0
 	flagged := func(v *IntelVerdict) bool {
-		if v == nil {
-			return false
-		}
-		switch strings.ToLower(v.Verdict) {
-		case "", "unknown", "clean", "ok", "safe", "pass", "not_found":
-			return false
-		}
-		return true
+		return v != nil && IntelFlagged(v.Verdict)
 	}
 	for _, s := range r.MCPServers {
 		if flagged(s.Intel) {
@@ -258,4 +251,13 @@ func compact(n int64) string {
 	default:
 		return fmt.Sprintf("%d", n)
 	}
+}
+
+// IntelFlagged reports whether a verdict is one the report calls out.
+func IntelFlagged(verdict string) bool {
+	switch strings.ToLower(strings.TrimSpace(verdict)) {
+	case "high", "medium", "critical", "malicious":
+		return true
+	}
+	return false
 }

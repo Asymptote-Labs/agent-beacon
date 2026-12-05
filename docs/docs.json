@@ -424,6 +424,7 @@
               "cli/lenses",
               "cli/git",
               "cli/token-usage",
+              "cli/report",
               "cli/pricing",
               "cli/version",
               "cli/telemetry"

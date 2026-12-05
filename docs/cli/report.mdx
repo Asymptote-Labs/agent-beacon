@@ -1,0 +1,43 @@
+---
+title: "beacon report"
+description: "Summarize what your AI agents did: agents, models, spend, MCP servers, skills, credential reads and findings"
+---
+
+## Command overview
+
+`beacon report` summarizes the local runtime log over the last 30 days. That is the same window the session backfill reads when you install or connect Beacon, so the report works on day one, before any agent runs again.
+
+```bash title="Command syntax"
+beacon report [flags]
+```
+
+## What it covers
+
+| Section | Where it comes from |
+| --- | --- |
+| Agents | Every runtime with activity in the window, with its session and event counts |
+| Models and spend | [`beacon token-usage`](/cli/token-usage): reported cost where the agent reports it, otherwise a list-price estimate, labeled as such |
+| MCP servers | MCP tool calls, counted once per call id |
+| Skills | The skills runtimes offered their model |
+| Credential stores read | Files and commands in the active rules' credential catalog (`credential-stores.catalog.yaml`), the same definition [`beacon scan`](/cli/scan) uses |
+| Risky commands | Findings of rules in the `risky-command` category |
+| Top findings | The three highest-severity rules that fired, one row per rule, with the latest session to open |
+
+The report names credential stores, rules and MCP servers. It never quotes a file path, a command line, a prompt or an output, so you can paste `--json` into a ticket.
+
+## Beacon Intel
+
+`--intel` also checks the MCP servers and skills configured on this machine against [Beacon Intel](/cli/intel), and shows each verdict next to the server or skill. This is the one network request the command can make. It sends what `beacon intel` sends by default: public npm and PyPI packages named in launch commands, and the keys of skills installed from GitHub. A server or skill Intel does not know shows `not_found`, which never means safe. `BEACON_INTEL=0` refuses the request.
+
+## Flags
+
+| Flag | Default | Description |
+| --- | --- | --- |
+| `--days` | `30` | How many days back to summarize |
+| `--json` | off | Print the `beacon.agent_report.v1` report as JSON |
+| `--intel` | off | Check configured MCP servers and skills against Beacon Intel |
+| `--top` | `5` | Rows per section in the text output |
+| `--rules` | store plus baseline | Rule directory to scan with, instead of the active rules. Credential reads come from that directory's catalog, if it has one |
+| `--pricing-file` | endpoint overrides | [Pricing overrides](/cli/pricing) for the spend estimate |
+| `--log-path` | from config | Runtime JSONL log |
+| `--user` / `--system` | `--user` | Endpoint paths to use |
