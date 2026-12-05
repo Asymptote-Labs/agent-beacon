@@ -2,7 +2,7 @@
 name: beacon-feedback
 description: Draft a bug report or feedback about Beacon with the user and send it to the Beacon team with the Beacon CLI, only after the user has read exactly what will be sent and said yes. Use when the user asks to "report a bug in Beacon", "send feedback to Beacon", "tell the Beacon team", "file a Beacon issue", or says Beacon is missing events, failing to install, or behaving wrongly and wants the team to know. Also use to offer (never to send unasked) a report when you hit a clear defect in Beacon itself while working.
 license: MIT
-compatibility: Requires the Beacon CLI (beacon) on PATH with the feedback command (beacon feedback). Sends one report to Beacon Cloud, only after the user approves its exact text. A beacon login sign-in is optional; reports are anonymous without one.
+compatibility: Requires the Beacon CLI (beacon) on PATH with the feedback command (beacon feedback). Sends one report to Beacon Cloud, only after the user approves its exact text. Reports are anonymous unless the Beacon sign-in can sign them, which beacon login does not grant yet.
 metadata:
   author: asymptote-labs
   homepage: https://docs.beacon.sh/cli/feedback
@@ -79,16 +79,20 @@ from `mktemp`:
 beacon feedback send --file <draft> --print
 ```
 
-Show the user the whole output, unchanged, in a code block: every answer, the environment the
-CLI added, where it goes, and whether it is signed or anonymous. Then ask whether to send it.
+If the user asked not to be identified, add `--anonymous` here, so the preview says what will go
+out. Show the user the whole output, unchanged, in a code block: every answer, the environment
+the CLI added, where it goes, and whether it is signed or anonymous. Then ask whether to send it.
+Adding or dropping `--anonymous` after that changes the report: print it again first.
 
 If the CLI refuses the draft, its error names the key at fault. Fix the draft and print again;
 do not work around a refusal.
 
 ### Attaching the session (only if the user wants it)
 
-For a bug that happened in this session, you may offer to attach the session so the team can see
-exactly what happened. Say plainly that this uploads the whole conversation (prompts, answers,
+Offer this only when the step 5 output says the report is signed: attaching needs a sign-in that
+can both sign reports and share traces, which `beacon login` does not grant yet, so an anonymous
+report cannot attach one. For a bug that happened in this session, you may then offer to attach
+the session so the team can see exactly what happened. Say plainly that this uploads the whole conversation (prompts, answers,
 tool calls and their output, after redaction) to beacon.sh as a trace anyone with its link can
 open. Only if the user agrees, print again with the session included and show that output:
 
@@ -97,8 +101,8 @@ beacon feedback send --file <draft> --attach-share --share-harness <runtime> --p
 ```
 
 `<runtime>` is your own runtime's name as `beacon share --help` lists it (`claude_code`,
-`codex`, `cursor`, ...). Attaching needs a `beacon login` sign-in that can send feedback and
-share traces; if the CLI says it cannot, send the report without it.
+`codex`, `cursor`, ...). If the CLI says it cannot attach the session, send the report without
+it.
 
 ## Step 6: send only after a yes
 
@@ -108,8 +112,8 @@ When the user has said yes to the report you showed, send exactly that draft:
 beacon feedback send --file <draft> --yes --json
 ```
 
-Add `--attach-share --share-harness <runtime>` only if the user agreed to attach the session in
-step 5. Add `--anonymous` if the user asked not to be identified.
+Use the same flags as the output the user approved: `--attach-share --share-harness <runtime>`
+only if they agreed to attach the session, and `--anonymous` only if it was in that preview.
 
 Then delete the draft file, and tell the user the report was sent with its `id` (and the trace
 link, `shared_url`, if one was attached). If the output says `"duplicate": true`, the same report
@@ -121,13 +125,12 @@ was already sent; nothing more is needed.
 Do not change those settings. Offer the user the report text to paste into
 https://github.com/Asymptote-Labs/agent-beacon/issues instead.
 
-**Not signed in.** The report goes anonymously, which is fine. If the user wants the team to be
-able to follow up, they can run `beacon login` in their own terminal (it opens a browser, so do
-not run it for them) and you send again. Never ask the user to paste a token into the
-conversation.
+**The report is anonymous.** That is fine, and for now it is the usual case: `beacon login`
+does not yet grant the permission to sign reports, so do not send the user to sign in for it.
+Never ask the user to paste a token into the conversation.
 
-**The sign-in was refused.** Ask the user to run `beacon login` again, or send with `--anonymous`
-if they prefer.
+**The sign-in was refused.** Print the report again with `--anonymous`, show it, and send that
+only after the user says yes.
 
 **Too many reports.** The error says when to try again. Do not retry in a loop.
 

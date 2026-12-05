@@ -36,8 +36,8 @@ control of every write to memory.
   compatible evaluator. Recall and promote need no key.
 - For `beacon-trace-share` only: a `beacon login` sign-in with the `traces:write`
   permission, or a Beacon API key in `BEACON_API_KEY`.
-- For `beacon-feedback`: nothing more; reports are anonymous without a sign-in. Attaching the
-  session needs a `beacon login` sign-in that can send feedback and share traces.
+- For `beacon-feedback`: nothing more; reports are anonymous. Signed reports and attaching the
+  session need a sign-in that can sign reports, which `beacon login` does not grant yet.
 
 The plugin also registers Beacon's local MCP server (`beacon mcp serve`) in harnesses
 that accept MCP servers from plugins. When the server is available, recall uses the
