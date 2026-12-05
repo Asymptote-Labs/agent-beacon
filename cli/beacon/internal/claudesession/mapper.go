@@ -44,6 +44,10 @@ type mapper struct {
 	opts  MapOptions
 	out   []MappedEvent
 	tools map[string]toolCall
+	// results is the content of each tool_result by its tool_use_id: what the model was given for
+	// the call, after any PostToolUse hook rewrote it. Claude Code writes the hook's attachment
+	// after the result, so the attachment reads the result from here.
+	results map[string]interface{}
 	usage map[int]usagePlan
 	// promptID is the prompt the records being read belong to. Claude Code stamps promptId on a
 	// prompt and on every tool result that follows it, but not on assistant entries, which belong
@@ -55,7 +59,7 @@ type mapper struct {
 }
 
 func MapSession(ref SessionRef, records []Record, opts MapOptions) []MappedEvent {
-	m := &mapper{ref: ref, opts: opts, tools: map[string]toolCall{}}
+	m := &mapper{ref: ref, opts: opts, tools: map[string]toolCall{}, results: map[string]interface{}{}}
 	m.fallbackTimestamp = fallbackTimestamp(ref, records, opts.MinLine)
 	m.usage = planUsage(ref, records, opts.MinLine, opts.responses)
 	for i := range records {
@@ -119,6 +123,9 @@ func (m *mapper) consumeUser(record Record, emit bool) {
 				textParts = append(textParts, text)
 			}
 		case "tool_result":
+			if id := stringValue(block["tool_use_id"]); id != "" {
+				m.results[id] = block["content"]
+			}
 			if emit {
 				m.emitToolResult(record, i, block)
 			}

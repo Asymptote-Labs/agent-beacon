@@ -1,6 +1,7 @@
 package claudesession
 
 import (
+	"encoding/json"
 	"sort"
 	"strings"
 
@@ -16,7 +17,8 @@ import (
 //
 // The text is read from the attachment's own fields, not from the `rendered` copy newer releases
 // add, so a transcript written by an older Claude Code reads the same. An attachment with no text
-// records nothing, and a hook_success only for the events whose stdout reaches the model.
+// records nothing, and a hook_success only for the events whose stdout reaches the model or a
+// PostToolUse hook that replaced a tool's output.
 // Attachment types that carry Claude Code's own boilerplate (date, environment, model, mode) are
 // not recorded.
 func (m *mapper) consumeAttachment(record Record, attachment map[string]interface{}) {
@@ -44,6 +46,7 @@ func (m *mapper) consumeAttachment(record Record, attachment map[string]interfac
 			})
 	case "hook_success", "hook_additional_context", "hook_blocking_error":
 		if kind == "hook_success" && !hookStdoutReachesModel[stringValue(attachment["hookEvent"])] {
+			m.emitReplacedToolOutput(record, attachment)
 			return
 		}
 		texts := textList(attachment["content"])
@@ -84,22 +87,71 @@ func (m *mapper) consumeAttachment(record Record, attachment map[string]interfac
 
 // hookStdoutReachesModel are the hook events whose plain stdout Claude Code adds to the model's
 // context (hooks reference, "Exit code 0"). For any other event a hook_success holds output the
-// model never saw; what such a hook hands the model arrives as hook_additional_context instead.
+// model never saw; what such a hook hands the model arrives as hook_additional_context instead,
+// or, for a PostToolUse hook that replaced the tool's output, as the call's tool_result.
 var hookStdoutReachesModel = map[string]bool{
 	"SessionStart": true, "UserPromptSubmit": true, "UserPromptExpansion": true, "PostModelSwitch": true,
+}
+
+// emitReplacedToolOutput records the tool output a PostToolUse hook handed the model in place of
+// the tool's own: hookSpecificOutput.updatedToolOutput, or updatedMCPToolOutput for an MCP tool,
+// in the hook's stdout. Beacon's own PostToolUse hook runs beside that hook and is given the
+// tool's output from before the rewrite, so the text the model read is in no other event. The
+// transcript's tool_result for the call is what the model was sent; the hook's replacement stands
+// in when the transcript holds no result for the call. The event is hook output flagged
+// replaced_tool_output, and gen_ai.tool names the call it replaced and holds the result as sent.
+func (m *mapper) emitReplacedToolOutput(record Record, attachment map[string]interface{}) {
+	if stringValue(attachment["hookEvent"]) != "PostToolUse" {
+		return
+	}
+	var output struct {
+		HookSpecificOutput map[string]interface{} `json:"hookSpecificOutput"`
+	}
+	if json.Unmarshal([]byte(stringValue(attachment["stdout"])), &output) != nil {
+		return
+	}
+	call, found := m.tools[stringValue(attachment["toolUseID"])]
+	replacement := output.HookSpecificOutput["updatedToolOutput"]
+	if replacement == nil && found && strings.HasPrefix(call.Name, "mcp__") {
+		// Claude Code honors updatedMCPToolOutput only for an MCP tool and ignores it otherwise.
+		replacement = output.HookSpecificOutput["updatedMCPToolOutput"]
+	}
+	if replacement == nil {
+		return
+	}
+	call.ID = stringValue(attachment["toolUseID"])
+	text := toolResultText(m.results[call.ID])
+	if text == "" {
+		text = toolResultText(replacement)
+	}
+	ev, ok := m.contextEvent(record, asymptoteobserve.SystemContextHookOutput, []string{text}, map[string]interface{}{
+		"hook_event": "PostToolUse", "hook_name": stringValue(attachment["hookName"]), "replaced_tool_output": true,
+	})
+	if !ok {
+		return
+	}
+	ev.GenAI.Tool = toolResultGenAI(call, text).Tool
+	m.append(record, "session.context:hook_success", ev)
 }
 
 // emitContext writes one session.context event holding texts, as asymptoteobserve.ApplyContext
 // records them. An attachment with no text writes nothing.
 func (m *mapper) emitContext(record Record, suffix, kind string, texts []string, provenance map[string]interface{}) {
+	if ev, ok := m.contextEvent(record, kind, texts, provenance); ok {
+		m.append(record, "session.context:"+suffix, ev)
+	}
+}
+
+// contextEvent is the session.context event emitContext writes, or false when texts hold no text.
+func (m *mapper) contextEvent(record Record, kind string, texts []string, provenance map[string]interface{}) (schema.Event, bool) {
 	ev := m.base(record, "session.context", "session", schema.SeverityInfo, schema.FidelityObserved,
 		"Claude Code context exposed to the model")
 	if !asymptoteobserve.ApplyContext(&ev, kind, asymptoteobserve.SystemContextSourceTranscript, texts) {
-		return
+		return ev, false
 	}
 	provenance["type"] = stringValue(record.Entry.Attachment["type"])
 	ev.Raw = map[string]interface{}{"claude_session": m.raw(record), "claude_attachment": provenance}
-	m.append(record, "session.context:"+suffix, ev)
+	return ev, true
 }
 
 // emitAttachedMedia records an image or document block of a person's message: an image pasted or
