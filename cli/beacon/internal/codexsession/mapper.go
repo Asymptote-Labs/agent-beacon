@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -44,6 +45,9 @@ type mapper struct {
 	model     string
 	turnID    string
 	started   bool
+	// listed holds the MCP tool definitions, name and description, already recorded as
+	// mcp.tool_listed, so a tool search that returns the same definition again adds nothing.
+	listed map[string]bool
 
 	tokenRecordTurns map[string]bool
 	// lastSessionTotal remembers the last cumulative total_token_usage seen
@@ -64,6 +68,7 @@ func MapSession(ref SessionRef, records []Record, opts MapOptions) []MappedEvent
 		ref:              ref,
 		opts:             opts,
 		tools:            map[string]codexToolCall{},
+		listed:           map[string]bool{},
 		sessionID:        ref.ID,
 		harness:          asymptoteobserve.CodexSurface(""),
 		workspace:        ref.Workspace,
@@ -143,7 +148,7 @@ func (m *mapper) consumeResponseItem(record Record, emit bool) {
 			m.emitToolResult(record, item)
 		}
 	case "function_call":
-		input := parseFunctionArguments(item.Arguments, item.Input)
+		input := parseFunctionArguments(string(item.Arguments), item.Input)
 		call := codexToolCall{ID: item.CallID, Name: item.Name, Namespace: item.Namespace, Input: input}
 		if call.ID != "" {
 			m.tools[call.ID] = call
@@ -155,6 +160,87 @@ func (m *mapper) consumeResponseItem(record Record, emit bool) {
 		if emit {
 			m.emitToolResult(record, item)
 		}
+	case "tool_search_output":
+		m.consumeToolSearchOutput(record, item, emit)
+	}
+}
+
+// consumeToolSearchOutput records each MCP tool a tool search loaded for the model as one
+// mcp.tool_listed. The search result is the only place a deferred MCP tool's description and
+// parameter descriptions reach the model, and the only place the rollout holds them. A definition
+// the session already listed is not listed again; records before MinLine only remember theirs.
+func (m *mapper) consumeToolSearchOutput(record Record, item *ResponseItem, emit bool) {
+	for _, group := range item.Tools {
+		server, ok := strings.CutPrefix(group.Name, "mcp__")
+		if group.Type != "namespace" || !ok || server == "" {
+			continue
+		}
+		for _, tool := range group.Tools {
+			description := searchToolDescription(tool)
+			if tool.Name == "" || description == "" {
+				continue
+			}
+			name := asymptoteobserve.CodexToolName(tool.Name, group.Name)
+			key := name + "\x00" + description
+			if m.listed[key] {
+				continue
+			}
+			m.listed[key] = true
+			if !emit {
+				continue
+			}
+			kept, _, content := asymptoteobserve.CutContent(description, asymptoteobserve.DefaultStringLimit)
+			ev := m.base(record, "mcp.tool_listed", "mcp", schema.SeverityInfo, schema.FidelityObserved, "Codex MCP tool advertised to the model")
+			ev.MCP = &schema.MCPInfo{Server: server, Tool: tool.Name}
+			ev.GenAI = mergeGenAI(ev.GenAI, &schema.GenAIInfo{Tool: &schema.GenAIToolInfo{Name: name, Description: kept}})
+			ev.Content = content
+			raw := m.raw(record)
+			raw["item_type"] = item.Type
+			raw["call_id"] = item.CallID
+			ev.Raw = map[string]interface{}{"codex_session": raw}
+			m.append(record, "mcp.tool_listed."+name, ev)
+		}
+	}
+}
+
+// searchToolDescription is everything a tool definition tells the model in prose: its own
+// description, then each parameter's, which the model reads just the same.
+func searchToolDescription(tool SearchTool) string {
+	description := strings.TrimSpace(tool.Description)
+	var params []string
+	collectParameterDescriptions(tool.Parameters, "", &params)
+	if len(params) == 0 {
+		return description
+	}
+	return strings.TrimSpace(description + "\n\nParameters:\n" + strings.Join(params, "\n"))
+}
+
+// collectParameterDescriptions appends "- path: description" for each described property of a
+// JSON schema, nested object properties under a dotted path, in key order.
+func collectParameterDescriptions(schemaJSON json.RawMessage, prefix string, out *[]string) {
+	if len(schemaJSON) == 0 {
+		return
+	}
+	var node struct {
+		Properties map[string]json.RawMessage `json:"properties"`
+	}
+	if json.Unmarshal(schemaJSON, &node) != nil {
+		return
+	}
+	keys := make([]string, 0, len(node.Properties))
+	for key := range node.Properties {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		var prop struct {
+			Description string `json:"description"`
+		}
+		_ = json.Unmarshal(node.Properties[key], &prop)
+		if text := strings.TrimSpace(prop.Description); text != "" {
+			*out = append(*out, "- "+prefix+key+": "+text)
+		}
+		collectParameterDescriptions(node.Properties[key], prefix+key+".", out)
 	}
 }
 
