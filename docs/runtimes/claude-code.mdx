@@ -135,8 +135,8 @@ Managed-ingest privacy is a separate forwarding policy and does not switch off l
 | Hook lifecycle and tool telemetry | Supported. `beacon endpoint install` writes the hooks whenever the `claude` harness is selected; `beacon endpoint hooks install --harness claude` and `beacon endpoint hooks uninstall --harness claude` manage them separately |
 | Historical session sync | Supported through `beacon endpoint claude sync`; marked as poll collection |
 | Claude Code cloud agent sessions | Supported through cloud sandbox hooks with GCS upload |
-| Model-visible skill listings | Supported through Claude transcript `attachment.type=skill_listing`, one part per skill in `gen_ai.system_instructions`, with the skills named in `system_context`; invoked skill file bodies remain excluded |
-| Model-visible injected context | Supported through Claude transcript attachments: loaded instruction and rule files, hook output, the subagent listing, MCP server instructions, git status and @-mentioned files, each as `session.context` with the text in `gen_ai.system_instructions`; see [Session-file sync](#session-file-sync) |
+| Model-visible skill listings | Supported through Claude transcript `attachment.type=skill_listing`, one part per skill in `gen_ai.system_instructions`, with the skills named in `system_context` |
+| Model-visible injected context | Supported through Claude transcript attachments: loaded instruction and rule files, hook output, the subagent listing, MCP server instructions, git status and @-mentioned files, each as `session.context` with the text in `gen_ai.system_instructions`; also the bodies Claude Code expands for a typed custom command, an MCP server prompt, an invoked skill or a skill preloaded into a subagent; see [Session-file sync](#session-file-sync) |
 | Model-visible MCP tool descriptions | Opt-in with `--claude-capture-model-context`. One `mcp.tool_listed` per MCP tool per session; see [MCP tool descriptions](#mcp-tool-descriptions) |
 | Local JSONL and dashboard | Supported |
 | MDM deployment | Supported through the system-mode package or MDM-managed settings |
@@ -197,7 +197,8 @@ split on the skill names the attachment reports, and a `system_context` block
 `skill_name_hash` the configuration inventory records. Rules match the text as
 `e.gen_ai.system_instructions_text`. This is the model-visible index (skill
 names and descriptions), not an operator prompt, so it is never written to
-`prompt` or `gen_ai.input`. Invoked skill bodies are not captured by this mapping.
+`prompt` or `gen_ai.input`. An invoked skill's body is recorded separately (see
+[Command and skill bodies](#command-and-skill-bodies)).
 Metadata-only managed forwarding removes the listing text before upload and keeps
 `system_context`.
 
@@ -224,6 +225,27 @@ hook that replaced a tool's output; for any other the model never saw it. Beacon
 from before the rewrite, so its `command.executed` or `tool.completed` keeps the original and
 the `hook_output` event holds what the model read. Its date, environment, model and mode
 attachments are not recorded.
+
+### Command and skill bodies
+
+When a custom command, an MCP server's prompt or a skill runs, Claude Code writes the text it
+expanded (the command file with its arguments substituted, the server's prompt text, the
+`SKILL.md` body) as a user entry it marks `isMeta`. The model reads it as part of the turn, but
+the person did not type it, so sync records it as `session.context` with `system_context.kind:
+instructions` and the text in `gen_ai.system_instructions`, never as `prompt.submitted`. The
+command it came from is in `raw.claude_command`:
+
+| `via` | When | Other fields |
+|---|---|---|
+| `typed` | The person typed the command, such as `/deploy prod` | `command`, `args` |
+| `tool` | The model loaded it with a tool call, such as the `Skill` tool | `command` (the skill, or the first word of a command line such as `/review-pr 123`), `args` (the rest of that line, or the call's `args`), `tool`, `tool_use_id` |
+| `preloaded` | A subagent's definition preloaded the skill into its first turn | `command` |
+
+A command named `mcp__<server>__<prompt>` also carries `mcp_server` and `mcp_prompt`. The typed
+command's own entry holds only its tags, so it is not recorded as a prompt and never becomes the
+session's title. Claude Code's own `isMeta` notes (the caveat before a local command's output,
+reminders, image paths, and the `Stop hook feedback` copy of a hook's block reason, which the
+`hook_blocking_error` attachment already records) are not recorded.
 
 Each text is split at line ends into parts of at most 1 KiB, so the writer's per-string limit
 does not hide the end of a long file from rules. A single line longer than 1 KiB is cut into
