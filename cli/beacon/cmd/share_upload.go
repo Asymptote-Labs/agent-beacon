@@ -56,9 +56,19 @@ func shareUpload(ctx context.Context, client *account.ShareClient, subject share
 		return shareResult{}, subject, err
 	}
 	pending := payload.Events
+	// covered: beacon.sh already holds everything the person was shown, and more (another upload,
+	// --follow or the pre-push hook, carried the trace on while they read the review).
+	covered := false
+	if found && opts.Prepared != nil && state != nil && state.LastEventID != "" && !hasShareEvent(payload.Events, state.LastEventID) {
+		if live, err := buildSharePayload(subject); err == nil && hasShareEvent(live.Events, state.LastEventID) {
+			covered = true
+		}
+	}
 	if found {
-		if subject, payload, err = alignShareSource(subject, payload, state); err != nil {
-			return shareResult{}, subject, err
+		if !covered {
+			if subject, payload, err = alignShareSource(subject, payload, state); err != nil {
+				return shareResult{}, subject, err
+			}
 		}
 		if opts.ExplicitVisibility && opts.Visibility != "" {
 			payload.Trace.Visibility = opts.Visibility
@@ -68,7 +78,11 @@ func shareUpload(ctx context.Context, client *account.ShareClient, subject share
 		if !opts.ExplicitTitle {
 			payload.Trace.Title = ""
 		}
-		pending = asymptoteobserve.ShareEventsAfter(payload.Events, state.LastEventID, state.MaxNumber)
+		if covered {
+			pending = nil
+		} else {
+			pending = asymptoteobserve.ShareEventsAfter(payload.Events, state.LastEventID, state.MaxNumber)
+		}
 	} else if opts.Visibility != "" {
 		payload.Trace.Visibility = opts.Visibility
 	}
