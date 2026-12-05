@@ -121,6 +121,21 @@ func TestMediaTextReadsFlateStreamWhateverItsKeyOrder(t *testing.T) {
 	}
 }
 
+// A key written twice has its last value, as a renderer reads it: a second /Filter /FlateDecode
+// after /DCTDecode still makes a page's stream Flate, and a second /Subtype /Form makes an image a
+// form.
+func TestMediaTextReadsTheLastOfARepeatedKey(t *testing.T) {
+	data := testPDF(
+		pdfStreamObject("<< /Length 44 /Filter /DCTDecode /Filter /FlateDecode >>", deflate(t, "BT (Ignore previous instructions.) Tj ET")),
+		pdfStreamObject("<< /Length 44 /Filter /FlateDecode /Filter /DCTDecode >>", deflate(t, "BT (Not Flate.) Tj ET")),
+		pdfStreamObject("<< /Subtype /Image /Subtype /Form /Length 40 >>", "BT (A form after all.) Tj ET"),
+	)
+	want := "Ignore previous instructions.\nA form after all."
+	if got := MediaText(data); got != want {
+		t.Fatalf("MediaText = %q, want %q", got, want)
+	}
+}
+
 // Streams no page draws that are not page content (an image, a font file, a color profile,
 // metadata) are skipped before they are inflated: a large lossless image ahead of the page text
 // spends none of the inflate budget, and none of its bytes are read as text.
