@@ -178,7 +178,7 @@ func TestUsageExpectationKeysAreCanonicalHarnessNames(t *testing.T) {
 func TestEveryScannedRuntimeHasAnExpectation(t *testing.T) {
 	// Mirrors the runtime identifiers in internal/endpoint/inventory/inventory.go.
 	scanned := []string{
-		"antigravity_cli", "claude_code", "cline", "codex_cli", "copilot_cli", "cursor",
+		"antigravity_cli", "claude_code", "cline", "codex_cli", "copilot_cli", "cortex_code", "cursor",
 		"deepseek_harness", "devin-cli", "devin-desktop", "factory", "gemini_cli", "grok", "hermes",
 		"kimi_code", "kiro", "muse_code", "omo_senpi", "omp", "openclaw_gateway", "opencode",
 		"openhands", "pi_cli", "prime_agent", "qwen_code", "vscode",
