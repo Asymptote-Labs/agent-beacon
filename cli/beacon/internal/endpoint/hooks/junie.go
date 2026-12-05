@@ -1,6 +1,8 @@
 package hooks
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -118,11 +120,39 @@ func junieEndpointHooks(binaryPath, logPath, configPath string) map[string]setti
 }
 
 func installJunieHooks(path, binaryPath, logPath, configPath string) error {
-	return installSettingsEndpointHooks(path, "junie", junieEndpointHooks(binaryPath, logPath, configPath))
+	return junieConfigError(path, installSettingsEndpointHooks(path, "junie", junieEndpointHooks(binaryPath, logPath, configPath)))
 }
 
 func removeJunieHooks(path string) (bool, error) {
-	return removeSettingsEndpointHooks(path, "junie")
+	removed, err := removeSettingsEndpointHooks(path, "junie")
+	return removed, junieConfigError(path, err)
+}
+
+// UnreadableConfigError is returned when a runtime's own config file is not JSON Beacon can
+// parse, so it was left untouched. Like DshBridgeUnavailableError it is a property of the machine
+// rather than a failed write: named explicitly it is an error, and a --all sweep skips the runtime
+// with a warning instead of aborting every target after it.
+type UnreadableConfigError struct {
+	Runtime string
+	Path    string
+	Err     error
+}
+
+func (e *UnreadableConfigError) Error() string {
+	return fmt.Sprintf("%s config %s could not be parsed and was left unchanged: %v", e.Runtime, e.Path, e.Err)
+}
+
+func (e *UnreadableConfigError) Unwrap() error { return e.Err }
+
+// junieConfigError marks a JSON decoding failure of Junie's config as an UnreadableConfigError and
+// passes every other error through.
+func junieConfigError(path string, err error) error {
+	var syntax *json.SyntaxError
+	var typeErr *json.UnmarshalTypeError
+	if errors.As(err, &syntax) || errors.As(err, &typeErr) {
+		return &UnreadableConfigError{Runtime: "Junie CLI", Path: path, Err: err}
+	}
+	return err
 }
 
 func isJunieInstalledAt(path string) bool {

@@ -69,21 +69,35 @@ func runEndpointHooksInstall(cmd *cobra.Command, args []string) error {
 }
 
 // installEndpointHookTargets installs each target in turn and stops at the first error, except
-// that a DeepSeek Harness which cannot load the hook bridge is skipped with a warning when it was
-// swept up by --all rather than named. That is a property of the machine, not a failed write:
-// named explicitly it is an error, and in a sweep it must not abort every target after it.
+// that a target refused for a property of the machine rather than a failed write (a DeepSeek
+// Harness that cannot load the hook bridge, a runtime config Beacon cannot parse) is skipped with a
+// warning when it was swept up by --all rather than named. Named explicitly it is an error, and in
+// a sweep it must not abort every target after it.
 func installEndpointHookTargets(warnings io.Writer, targets []string, cfg endpointconfig.Config, sweep bool) error {
 	for _, name := range targets {
 		if err := installEndpointHookTarget(name, cfg); err != nil {
-			var unavailable *endpointhooks.DshBridgeUnavailableError
-			if sweep && errors.As(err, &unavailable) {
-				fmt.Fprintf(warnings, "Warning: skipped DeepSeek Harness: %v\n", err)
+			if sweep && skipInHookSweep(warnings, err) {
 				continue
 			}
 			return err
 		}
 	}
 	return nil
+}
+
+// skipInHookSweep reports whether a --all sweep should go on past err, and warns when it does.
+func skipInHookSweep(warnings io.Writer, err error) bool {
+	var unavailable *endpointhooks.DshBridgeUnavailableError
+	if errors.As(err, &unavailable) {
+		fmt.Fprintf(warnings, "Warning: skipped DeepSeek Harness: %v\n", err)
+		return true
+	}
+	var unreadable *endpointhooks.UnreadableConfigError
+	if errors.As(err, &unreadable) {
+		fmt.Fprintf(warnings, "Warning: skipped %s: %v\n", unreadable.Runtime, err)
+		return true
+	}
+	return false
 }
 
 func installEndpointHookTarget(name string, cfg endpointconfig.Config) error {
@@ -442,9 +456,17 @@ func runEndpointHooksUninstall(cmd *cobra.Command, args []string) error {
 		}
 		return printPlannedActions(actions)
 	}
-	cfg := loadOrDefaultConfig()
+	return uninstallEndpointHookTargets(os.Stderr, targets, loadOrDefaultConfig(), endpointOpts.allTargets)
+}
+
+// uninstallEndpointHookTargets removes each target in turn and stops at the first error, with the
+// same sweep exceptions as installEndpointHookTargets.
+func uninstallEndpointHookTargets(warnings io.Writer, targets []string, cfg endpointconfig.Config, sweep bool) error {
 	for _, name := range targets {
 		if err := uninstallEndpointHookTarget(name, cfg); err != nil {
+			if sweep && skipInHookSweep(warnings, err) {
+				continue
+			}
 			return err
 		}
 	}
