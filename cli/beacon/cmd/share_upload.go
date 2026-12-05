@@ -60,7 +60,16 @@ func shareUpload(ctx context.Context, client *account.ShareClient, subject share
 	// --follow or the pre-push hook, carried the trace on while they read the review).
 	covered := false
 	if found && opts.Prepared != nil && state != nil && state.LastEventID != "" && !hasShareEvent(payload.Events, state.LastEventID) {
-		if live, err := buildSharePayload(subject); err == nil && hasShareEvent(live.Events, state.LastEventID) {
+		// A session read from the runtime log holds the events it was read with, so read the log
+		// again to see the session as it is now (as --follow does).
+		current := subject
+		if subject.fromLog {
+			if fresh, err := resolveShareLog(subject.session); err == nil {
+				fresh.selectedBy = subject.selectedBy
+				current = fresh
+			}
+		}
+		if live, err := buildSharePayload(current); err == nil && hasShareEvent(live.Events, state.LastEventID) {
 			covered = true
 		}
 	}
