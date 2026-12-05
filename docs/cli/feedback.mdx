@@ -61,8 +61,10 @@ whether endpoint capture is installed, whether it forwards to Beacon Cloud, the 
 access mode, the configured runtimes, and whether the report is signed. Each value is a short
 token; no path, hostname, user name, repository, device or organization ID is ever included.
 
-Each report has an id derived from its answers, so sending the same draft again after a lost
-response is stored once.
+Each report has an id derived from exactly what it sends, keyed with a secret kept in
+`~/.beacon/feedback/report-id.key` that never leaves your machine. Sending the same report again
+after a lost response is stored once, the same words from two people are two reports, and the id
+reveals nothing about text that redaction removed.
 
 ## Signed and anonymous reports
 
@@ -86,8 +88,10 @@ Uploading a whole session is a bigger step than sending a few answers, so it is 
 opt-in:
 
 - `--print` names the session and how many events it holds, and shows the trace the report
-  will link, before anything is sent.
-- At a terminal, sharing the session is its own question, asked before the report's.
+  will link, before anything is sent. A later `--yes` shares the session as it is by then,
+  which includes what was recorded after the review.
+- At a terminal, sharing the session is its own question, asked before the report's, and the
+  upload sends exactly the events the question named.
 - A new trace can be opened by anyone with its link (`direct`), never listed publicly. A
   session you shared before keeps its visibility, so a private trace stays private.
 - If the share fails, the report is not sent; running the same command again resumes it.

@@ -2,15 +2,22 @@ package cmd
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httputil"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/account"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/handoff"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // feedbackShareFixture is a feedback environment whose API host also serves the shared-trace API,
@@ -38,6 +45,8 @@ func newFeedbackShareFixture(t *testing.T, scopes ...string) *feedbackShareFixtu
 		toTraces.ServeHTTP(w, r)
 	}))
 	t.Cleanup(combined.Close)
+	// The share uploads go through beacon share's client (restored by newShareEnv's cleanup).
+	shareHTTPClient = &http.Client{Timeout: 5 * time.Second}
 	delete(fe.env, account.APIURLEnv)
 	if len(scopes) == 0 {
 		scopes = []string{account.ScopeFeedbackWrite, account.ScopeTracesWrite}
@@ -298,5 +307,73 @@ func TestFeedbackAttachShareRefusesATraceOnAnotherServiceThanTheReport(t *testin
 	}
 	if requests, _ := f.uploaded(); requests != 0 || len(f.sent()) != 0 {
 		t.Fatal("reached the network")
+	}
+}
+
+// growingStdin answers the share question, and before the answer arrives the session records
+// another turn, as the agent session a report is sent from keeps doing.
+type growingStdin struct {
+	r    io.Reader
+	grow func()
+	once sync.Once
+}
+
+func (g *growingStdin) Read(p []byte) (int, error) {
+	g.once.Do(g.grow)
+	return g.r.Read(p)
+}
+
+// The person agrees to share "N events": the upload sends those N, not what the session holds by
+// the time it runs.
+func TestFeedbackAttachShareUploadsOnlyWhatWasShown(t *testing.T) {
+	f := newFeedbackShareFixture(t)
+	home, _ := os.UserHomeDir()
+	dir := filepath.Join(home, "src", "app")
+	events := shareFixtureEvents(dir)
+	later := events[len(events)-1]
+	later.Timestamp = "2026-10-01T10:05:00.000000000Z"
+	later.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages("Sent the report.")}}
+	feedbackIsTTY = func() bool { return true }
+	feedbackStdin = &growingStdin{r: strings.NewReader("y\ny\n"), grow: func() {
+		handoffSources = func(handoff.StoreDirs) []handoff.Source {
+			return []handoff.Source{stubHandoffSource{
+				harness: handoff.HarnessClaude,
+				sessions: []handoff.Session{{Harness: handoff.HarnessClaude, ID: shareTestSession, Directory: dir,
+					SourcePath: filepath.Join(home, "store", shareTestSession+".jsonl"), UpdatedAt: time.Now()}},
+				events: append(append([]schema.Event(nil), events...), later),
+			}}
+		}
+	}}
+	_, errOut, err := f.run(f.attach(feedbackOptions{}))
+	if err != nil {
+		t.Fatalf("%v\n%s", err, errOut)
+	}
+	if !strings.Contains(errOut, "(4 events)") {
+		t.Fatalf("the question did not name 4 events:\n%s", errOut)
+	}
+	if _, uploaded := f.uploaded(); uploaded != 4 {
+		t.Fatalf("uploaded %d events, the person agreed to 4", uploaded)
+	}
+}
+
+// A report sent without the session and sent again with --attach-share is a new report that links
+// the trace; sending that one again is stored once.
+func TestFeedbackAttachShareAfterAPlainSendIsANewReport(t *testing.T) {
+	f := newFeedbackShareFixture(t)
+	draft := f.bugDraft()
+	if _, _, err := f.run(feedbackOptions{file: draft, yes: true}); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if _, _, err := f.run(f.attach(feedbackOptions{file: draft, yes: true})); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ids := sentReportIDs(t, f.feedbackEnv)
+	if len(ids) != 3 || ids[0] == ids[1] || ids[1] != ids[2] {
+		t.Fatalf("report ids = %v", ids)
+	}
+	if sentSharedTrace(t, f.sent()[0].body) != "" || sentSharedTrace(t, f.sent()[1].body) == "" {
+		t.Fatal("the shared trace is not on the second report alone")
 	}
 }

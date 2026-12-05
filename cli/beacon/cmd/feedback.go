@@ -3,13 +3,18 @@ package cmd
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -37,14 +42,15 @@ const feedbackIssuesURL = "https://github.com/Asymptote-Labs/agent-beacon/issues
 const feedbackMaxDraftBytes = 256 << 10
 
 var (
-	feedbackAccountLoad           = account.Load
-	feedbackHTTPClient            = &http.Client{Timeout: 30 * time.Second}
-	feedbackNow                   = time.Now
-	feedbackGetenv                = os.Getenv
-	feedbackIsTTY                 = func() bool { return isTerminal(os.Stdin) }
-	feedbackStdin       io.Reader = os.Stdin
-	feedbackHome                  = os.UserHomeDir
-	feedbackEnvironment           = currentFeedbackEnvironment
+	feedbackAccountLoad                  = account.Load
+	feedbackHTTPClient                   = &http.Client{Timeout: 30 * time.Second}
+	feedbackNow                          = time.Now
+	feedbackGetenv                       = os.Getenv
+	feedbackIsTTY                        = func() bool { return isTerminal(os.Stdin) }
+	feedbackStdin              io.Reader = os.Stdin
+	feedbackHome                         = os.UserHomeDir
+	feedbackLoadEndpointConfig           = endpointconfig.Load
+	feedbackEnvironment                  = currentFeedbackEnvironment
 )
 
 type feedbackOptions struct {
@@ -246,7 +252,7 @@ func runFeedbackSend(ctx context.Context, out, errOut io.Writer) error {
 		env.SignedIn = "yes"
 	}
 	home, _ := feedbackHome()
-	report, err := feedback.Prepare(draft, feedback.PrepareOptions{Home: home, Environment: env, ID: feedback.ReportIDFor(draft)})
+	report, err := feedback.Prepare(draft, feedback.PrepareOptions{Home: home, Environment: env})
 	if err != nil {
 		return fmt.Errorf("draft %s: %w", feedbackDraftName(feedbackOpts.file), err)
 	}
@@ -256,6 +262,13 @@ func runFeedbackSend(ctx context.Context, out, errOut io.Writer) error {
 			return err
 		}
 		report.SharedTraceExternalID = share.payload.ExternalID
+	}
+	if key, err := feedbackReportIDKey(home); err == nil {
+		report.ID = feedback.ReportIDFor(key, report)
+	} else {
+		// Without the key the report keeps its random id: it is still sent, but a --print before
+		// the send shows a different id, and a resend is stored again.
+		fmt.Fprintf(errOut, "warning: %v; this report gets a one-time id\n", err)
 	}
 	body, err := report.Wire()
 	if err != nil {
@@ -273,7 +286,7 @@ func runFeedbackSend(ctx context.Context, out, errOut io.Writer) error {
 		}
 		fmt.Fprint(out, report.Review())
 		if share != nil {
-			fmt.Fprintf(out, "\nWould first share %s to %s and link it to the report.\n", share.describe(), share.client.BaseURL())
+			fmt.Fprintf(out, "\nWould first share %s to %s and link it to the report. The send shares the session as it is then, which includes anything recorded after this review.\n", share.describe(), share.client.BaseURL())
 		}
 		fmt.Fprintf(out, "\nWould be sent to %s as %s.\n", destination, feedbackSenderPhrase(sender))
 		if optedOut {
@@ -391,7 +404,15 @@ func currentFeedbackEnvironment() feedback.Environment {
 		env.InstallMode = telemetry.InstallModeSystem
 	}
 	for _, userMode := range []bool{true, false} {
-		cfg, err := endpointconfig.Load(userMode)
+		cfg, err := feedbackLoadEndpointConfig(userMode)
+		if !userMode && errors.Is(err, fs.ErrPermission) {
+			// A system config that holds a destination secret is root-only: the endpoint is
+			// installed, and what it is configured with cannot be read from this account.
+			env.Endpoint = "installed"
+			env.Destination = "unknown"
+			env.LogAccess = "unknown"
+			break
+		}
 		if err != nil {
 			continue
 		}
@@ -410,4 +431,54 @@ func currentFeedbackEnvironment() feedback.Environment {
 		break
 	}
 	return env
+}
+
+// feedbackReportIDKeyName is where, under the home directory, the key report ids are derived with
+// is kept. It never leaves the machine; see feedback.ReportIDFor.
+const feedbackReportIDKeyName = ".beacon/feedback/report-id.key"
+
+// feedbackReportIDKey returns this account's report id key, making it the first time.
+func feedbackReportIDKey(home string) ([]byte, error) {
+	if home == "" {
+		return nil, errors.New("no home directory to keep the report id key in")
+	}
+	path := filepath.Join(home, filepath.FromSlash(feedbackReportIDKeyName))
+	read := func() ([]byte, error) {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, err
+		}
+		key, err := hex.DecodeString(strings.TrimSpace(string(data)))
+		if err != nil || len(key) < 32 {
+			return nil, fmt.Errorf("the report id key %s is not valid; remove it to make a new one", path)
+		}
+		return key, nil
+	}
+	if key, err := read(); !errors.Is(err, fs.ErrNotExist) {
+		return key, err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, fmt.Errorf("keep the report id key: %w", err)
+	}
+	key := make([]byte, 32)
+	if _, err := rand.Read(key); err != nil {
+		return nil, fmt.Errorf("make the report id key: %w", err)
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, fs.ErrExist) {
+		// Another send made it first.
+		return read()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("keep the report id key: %w", err)
+	}
+	_, werr := f.WriteString(hex.EncodeToString(key) + "\n")
+	if cerr := f.Close(); werr == nil {
+		werr = cerr
+	}
+	if werr != nil {
+		_ = os.Remove(path)
+		return nil, fmt.Errorf("keep the report id key: %w", werr)
+	}
+	return key, nil
 }

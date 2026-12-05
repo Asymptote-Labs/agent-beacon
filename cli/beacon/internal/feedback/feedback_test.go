@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"unicode"
 )
 
 const bugDraft = `{
@@ -263,14 +264,17 @@ func TestEnvironmentValuesAreTokensOnly(t *testing.T) {
 		got[e.Key] = e.Value
 		keys = append(keys, e.Key)
 	}
-	if got["beacon_version"] != "1.4.0-rc.1+abc" || got["os"] != "darwinInjected:yes" || got["install_method"] != "Usersannbinbeacon" {
+	if got["beacon_version"] != "1.4.0-rc.1+abc" || got["harnesses"] != "claude_code,cursor" {
 		t.Errorf("values = %v", got)
+	}
+	// A value that is not a token is left out whole, never filtered down to its letters.
+	for _, key := range []string{"os", "install_method", "invoking_agent"} {
+		if value, ok := got[key]; ok {
+			t.Errorf("%s = %q was sent", key, value)
+		}
 	}
 	if _, ok := got["edition"]; ok {
 		t.Error("an empty value is sent")
-	}
-	if len(got["invoking_agent"]) != maxEnvironmentValue {
-		t.Errorf("invoking_agent is %d bytes", len(got["invoking_agent"]))
 	}
 	for i := 1; i < len(keys); i++ {
 		if keys[i-1] > keys[i] {
@@ -331,23 +335,103 @@ func itoa(n int) string {
 	return string(b)
 }
 
-func TestReportIDForIsStableAndDistinct(t *testing.T) {
-	a := Draft{Kind: KindGeneral, Answers: map[string]string{"feedback": "nice", "area": "share"}}
-	same := Draft{Kind: KindGeneral, Answers: map[string]string{"area": "share", "feedback": "nice"}}
-	if ReportIDFor(a) != ReportIDFor(same) {
-		t.Fatal("the same draft got two ids")
-	}
-	pattern := regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
-	if !pattern.MatchString(ReportIDFor(a)) {
-		t.Fatalf("id %q is not a version 5 style UUID", ReportIDFor(a))
-	}
-	for _, other := range []Draft{
-		{Kind: KindGeneral, Answers: map[string]string{"feedback": "nice"}},
-		{Kind: KindGeneral, Answers: map[string]string{"feedback": "nice!", "area": "share"}},
-		{Kind: KindBug, Answers: map[string]string{"feedback": "nice", "area": "share"}},
-	} {
-		if ReportIDFor(other) == ReportIDFor(a) {
-			t.Fatalf("%+v got the same id", other)
+// Nothing a terminal draws as nothing may reach an answer: the person approves what they see.
+func TestDraftRefusesInvisibleCharacters(t *testing.T) {
+	invisible := []rune{0x200B, 0x200C, 0x200D, 0x2060, 0x2061, 0x2064, 0xFEFF, 0x00AD, 0xE0001, 0xE0020, 0xE0041, 0xE007F,
+		0xE0100, 0xE01EF, 0x3164, 0x115F, 0x2800, 0x202E, 0x2066, 0x061C}
+	// Every format character, whichever block it is in.
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		if unicode.Is(unicode.Cf, r) {
+			invisible = append(invisible, r)
 		}
+	}
+	for _, r := range invisible {
+		answer := "looks fine" + string(r) + "but is not"
+		data, _ := json.Marshal(map[string]string{"kind": "general", "feedback": answer})
+		if _, err := ParseDraft(data); err == nil || keyOf(err) != "feedback" {
+			t.Errorf("%U was accepted (err %v)", r, err)
+		}
+	}
+	// Variation selectors: one after the character it styles is fine; a run of them, or one with
+	// nothing to style, smuggles text.
+	for answer, ok := range map[string]bool{
+		"love it \u2764\uFE0F":         true,
+		"\uFE0Fhidden":                 false,
+		"ok \uFE0F":                    false,
+		"a\uFE0F\uFE01\uFE02 smuggled": false,
+		"line\n\uFE0Fsmuggled":         false,
+	} {
+		data, _ := json.Marshal(map[string]string{"kind": "general", "feedback": answer})
+		if _, err := ParseDraft(data); (err == nil) != ok {
+			t.Errorf("%q: err = %v, want accepted %v", answer, err, ok)
+		}
+	}
+}
+
+func TestScrubHomeWholePathsOnly(t *testing.T) {
+	cases := []struct{ home, in, want string }{
+		{"/home/ann", "files under /home/ann.", "files under ~."},
+		{"/home/ann", "see /home/ann. Then", "see ~. Then"},
+		{"/home/ann", "(/home/ann/x)", "(~/x)"},
+		{"/home/ann", `"/home/ann"`, `"~"`},
+		{"/home/ann", "file:///home/ann/x", "file://~/x"},
+		{"/home/ann", "/home/ann.bak/x", "/home/ann.bak/x"},
+		{"/home/ann", "/home/anna/x", "/home/anna/x"},
+		{"/home/ann", "/mnt/backup/home/ann/app", "/mnt/backup/home/ann/app"},
+		{"/home/ann", "/home/Ann/x", "/home/Ann/x"},
+		{`C:\Users\Ann`, `C:\Users\Ann\.beacon`, `~\.beacon`},
+		{`C:\Users\Ann`, `C:/Users/Ann/.beacon/endpoint/config.json`, `~/.beacon/endpoint/config.json`},
+		{`C:\Users\Ann`, `c:\users\ann\x`, `~\x`},
+		{`C:\Users\Ann`, `{"path":"C:\\Users\\Ann\\x"}`, `{"path":"~\\x"}`},
+		{`C:\Users\Ann`, `cd /c/Users/Ann/src`, `cd ~/src`},
+		{`C:\Users\Ann`, `/mnt/c/Users/Ann/src`, `~/src`},
+		{`C:\Users\Ann`, `/cygdrive/c/Users/Ann`, `~`},
+		{`C:\Users\Ann`, `C:\Users\Annie\x`, `C:\Users\Annie\x`},
+	}
+	for _, c := range cases {
+		if got := scrubHome(c.in, c.home); got != c.want {
+			t.Errorf("scrubHome(%q, %q) = %q, want %q", c.in, c.home, got, c.want)
+		}
+	}
+}
+
+func TestReportIDForCoversWhatIsSentAndTheKey(t *testing.T) {
+	key := []byte("0123456789abcdef0123456789abcdef")
+	base := Report{Kind: KindGeneral, Answers: []Answer{{Name: "feedback", Text: "nice"}, {Name: "area", Text: "share"}},
+		Environment: []EnvironmentEntry{{Key: "os", Value: "linux"}}}
+	id := ReportIDFor(key, base)
+	if !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(id) {
+		t.Fatalf("id %q is not a version 5 style UUID", id)
+	}
+	if ReportIDFor(key, base) != id {
+		t.Fatal("the same report got two ids")
+	}
+	withID := base
+	withID.ID, withID.SharedTraceURL = "ignored", "https://beacon.sh/t/x"
+	if ReportIDFor(key, withID) != id {
+		t.Fatal("the id depends on what is not sent")
+	}
+	change := func(f func(*Report)) Report {
+		r := base
+		r.Answers = append([]Answer(nil), base.Answers...)
+		r.Environment = append([]EnvironmentEntry(nil), base.Environment...)
+		f(&r)
+		return r
+	}
+	for name, other := range map[string]Report{
+		"answer":      change(func(r *Report) { r.Answers[0].Text = "nice!" }),
+		"answer name": change(func(r *Report) { r.Answers[1].Name = "areas" }),
+		"kind":        change(func(r *Report) { r.Kind = KindBug }),
+		"environment": change(func(r *Report) { r.Environment[0].Value = "darwin" }),
+		"trace":       change(func(r *Report) { r.SharedTraceExternalID = "claude_code:abc" }),
+		// Length prefixes keep text from moving between parts unnoticed.
+		"boundary": change(func(r *Report) { r.Answers[0].Text, r.Answers[1].Name = "nice5:area", "" }),
+	} {
+		if ReportIDFor(key, other) == id {
+			t.Errorf("a different %s got the same id", name)
+		}
+	}
+	if ReportIDFor([]byte("another key, another machine...."), base) == id {
+		t.Fatal("two keys gave one id")
 	}
 }

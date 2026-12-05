@@ -102,34 +102,40 @@ func ResolveFeedbackSender(opts ResolveFeedbackSenderOptions) (FeedbackSender, e
 	if !secureURL(sender.APIBase) {
 		return FeedbackSender{}, fmt.Errorf("refusing to send feedback to an insecure URL (%s)", sender.APIBase)
 	}
-	if opts.Anonymous {
-		sender.Anonymous = AnonymousRequested
-		return sender, nil
-	}
 	load := opts.Load
 	if load == nil {
 		load = Load
 	}
 	session, err := load()
 	switch {
+	case opts.Anonymous && err != nil:
+		sender.Anonymous = AnonymousRequested
+		return sender, nil
 	case errors.Is(err, ErrNotSignedIn):
 		sender.Anonymous = AnonymousNoSignIn
+		return sender, nil
 	case err != nil:
 		sender.Anonymous = AnonymousUnread
-	case session.Expired(opts.Now):
-		sender.Anonymous = AnonymousExpired
-	case !hasScope(session.Scopes, ScopeFeedbackWrite):
-		sender.Anonymous = AnonymousNoScope
-	case explicit && !sameBaseURL(target, session.BaseURL):
-		sender.Anonymous = AnonymousOtherHost
-	case !explicit && !sameBaseURL(session.BaseURL, DefaultBaseURL):
-		// Signed in to another service with nothing naming it: send there, where the sign-in is
-		// valid, rather than to beacon.sh anonymously.
+		return sender, nil
+	}
+	// Where the report goes depends only on which service the person uses, never on whether the
+	// sign-in can be sent: signed in to another service with nothing naming one, a report goes
+	// there, anonymously if it must, rather than to beacon.sh.
+	if !explicit && !sameBaseURL(session.BaseURL, DefaultBaseURL) {
 		sender.APIBase = ShareAPIBaseURL(session.BaseURL, getenv)
 		if !secureURL(sender.APIBase) {
 			return FeedbackSender{}, fmt.Errorf("refusing to send feedback to an insecure URL (%s)", sender.APIBase)
 		}
-		sender.Token, sender.User = session.AccessToken, session.User
+	}
+	switch {
+	case opts.Anonymous:
+		sender.Anonymous = AnonymousRequested
+	case explicit && !sameBaseURL(target, session.BaseURL):
+		sender.Anonymous = AnonymousOtherHost
+	case session.Expired(opts.Now):
+		sender.Anonymous = AnonymousExpired
+	case !hasScope(session.Scopes, ScopeFeedbackWrite):
+		sender.Anonymous = AnonymousNoScope
 	default:
 		sender.Token, sender.User = session.AccessToken, session.User
 	}

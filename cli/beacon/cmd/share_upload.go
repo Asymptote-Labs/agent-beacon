@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/account"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -20,6 +21,10 @@ type shareUploadOptions struct {
 	ExplicitTitle bool
 	// Record writes the session.shared event after the upload.
 	Record bool
+	// Prepared, when set, is uploaded instead of a payload built now: what the person was shown
+	// and agreed to, read at PreparedAt, and nothing the session recorded since.
+	Prepared   *sharePayload
+	PreparedAt time.Time
 }
 
 // shareRecordError is shareUpload's error when the upload succeeded and only writing the
@@ -39,8 +44,11 @@ func (e *shareRecordError) Unwrap() error { return e.err }
 // (ShareEventsAfter), which re-sends that last event and any tool call still open.
 func shareUpload(ctx context.Context, client *account.ShareClient, subject shareSubject, opts shareUploadOptions) (shareResult, shareSubject, error) {
 	readAt := shareNow()
-	payload, err := buildSharePayload(subject)
-	if err != nil {
+	var payload sharePayload
+	var err error
+	if opts.Prepared != nil {
+		payload, readAt = *opts.Prepared, opts.PreparedAt
+	} else if payload, err = buildSharePayload(subject); err != nil {
 		return shareResult{}, subject, err
 	}
 	state, found, err := client.GetTrace(ctx, payload.ExternalID)

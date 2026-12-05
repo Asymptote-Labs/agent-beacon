@@ -17,6 +17,7 @@ package feedback
 
 import (
 	"bytes"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
@@ -165,9 +166,9 @@ func checkAnswer(field Field, value string) error {
 	// The person approves the report from how a terminal shows it, so nothing in an answer may
 	// change what the terminal shows: no carriage return or escape sequence that overwrites text,
 	// and no bidirectional override that reorders it.
-	if i := strings.IndexFunc(value, hidesText); i >= 0 {
+	if i := hiddenTextAt(value); i >= 0 {
 		r, _ := utf8.DecodeRuneInString(value[i:])
-		return draftErrorf(field.Name, "%q contains the control character %U, which could hide text from the review", field.Name, r)
+		return draftErrorf(field.Name, "%q contains the invisible character %U, which could hide text from the review", field.Name, r)
 	}
 	if field.SingleLine && strings.ContainsAny(value, "\r\n") {
 		return draftErrorf(field.Name, "%q must be one line", field.Name)
@@ -179,17 +180,44 @@ func checkAnswer(field Field, value string) error {
 }
 
 // hidesText reports characters a terminal does not show as themselves: control characters other
-// than newline and tab, and the bidirectional embedding, override and isolate characters.
+// than newline and tab; every format character (Unicode category Cf: the bidirectional marks,
+// zero-width spaces and joiners, word joiners, the byte order mark and the tag characters, which
+// can spell out a whole hidden message); the supplementary variation selectors; and the blank
+// letters some terminals draw as nothing. A zero-width joiner inside an emoji sequence is refused
+// too: an answer can say the same in words.
 func hidesText(r rune) bool {
 	switch {
 	case r == '\n' || r == '\t':
 		return false
-	case unicode.IsControl(r):
+	case unicode.IsControl(r), unicode.Is(unicode.Cf, r):
 		return true
-	case r >= 0x202A && r <= 0x202E, r >= 0x2066 && r <= 0x2069, r == 0x200E, r == 0x200F, r == 0x061C:
+	case r >= 0xE0100 && r <= 0xE01EF:
+		return true
+	case r == 0x115F, r == 0x1160, r == 0x3164, r == 0xFFA0, r == 0x2800:
 		return true
 	}
 	return false
+}
+
+// isVariationSelector reports the basic variation selectors, which choose how the character before
+// them is drawn (U+FE0F asks for an emoji) and are invisible themselves.
+func isVariationSelector(r rune) bool { return r >= 0xFE00 && r <= 0xFE0F }
+
+// hiddenTextAt returns the byte offset of the first character in value that a terminal would not
+// show, or -1. A basic variation selector is allowed only straight after a character it can apply
+// to: a run of them, or one at the start or after whitespace, is an invisible message.
+func hiddenTextAt(value string) int {
+	prev := rune(-1)
+	for i, r := range value {
+		if hidesText(r) {
+			return i
+		}
+		if isVariationSelector(r) && (prev < 0 || isVariationSelector(prev) || unicode.IsSpace(prev)) {
+			return i
+		}
+		prev = r
+	}
+	return -1
 }
 
 func fieldNamed(fields []Field, name string) (Field, bool) {
@@ -311,30 +339,111 @@ func cleanAnswer(value, home string) string {
 	return scrubHome(value, home)
 }
 
-// scrubHome writes home as ~ where it starts a path: followed by a separator, or by the end of a
-// path-like word. A longer name that merely begins with it (/Users/ann and /Users/anna) is left.
+// scrubHome writes home as ~ wherever an answer names it as a whole path: not as the tail of a
+// longer path (/mnt/backup/home/ann), and not as the start of a longer name (/home/anna), though a
+// sentence may end straight after it (/home/ann.). Every spelling an agent is likely to write is
+// looked for (homeSpellings): on Windows that is both separators, JSON's doubled backslash, the
+// Git Bash and WSL forms, and any letter case, since Windows paths are not case-sensitive.
 func scrubHome(value, home string) string {
-	home = strings.TrimRight(home, `/\`)
-	if len(home) < 2 {
+	spellings, fold := homeSpellings(home)
+	if len(spellings) == 0 {
 		return value
 	}
-	var b strings.Builder
-	for {
-		i := strings.Index(value, home)
-		if i < 0 {
-			b.WriteString(value)
-			return b.String()
-		}
-		end := i + len(home)
-		next, _ := utf8.DecodeRuneInString(value[end:])
-		if end == len(value) || next == '/' || next == '\\' || !(unicode.IsLetter(next) || unicode.IsDigit(next) || next == '_' || next == '-' || next == '.') {
-			b.WriteString(value[:i])
-			b.WriteString("~")
-		} else {
-			b.WriteString(value[:end])
-		}
-		value = value[end:]
+	haystack := value
+	if fold {
+		haystack = asciiLower(value)
 	}
+	var b strings.Builder
+	last := 0
+	for i := 0; i < len(value); {
+		matched := 0
+		for _, spelling := range spellings {
+			if len(spelling) > matched && strings.HasPrefix(haystack[i:], spelling) && homeBoundaries(value, i, i+len(spelling)) {
+				matched = len(spelling)
+			}
+		}
+		if matched == 0 {
+			_, size := utf8.DecodeRuneInString(value[i:])
+			i += size
+			continue
+		}
+		b.WriteString(value[last:i])
+		b.WriteString("~")
+		i += matched
+		last = i
+	}
+	b.WriteString(value[last:])
+	return b.String()
+}
+
+// homeSpellings lists the ways an answer may write home, longest first, and whether to compare
+// them without regard to (ASCII) letter case.
+func homeSpellings(home string) ([]string, bool) {
+	home = strings.TrimRight(home, `/\`)
+	if len(home) < 2 {
+		return nil, false
+	}
+	windows := len(home) >= 2 && home[1] == ':' && ('a' <= home[0]|0x20 && home[0]|0x20 <= 'z')
+	if !windows && !strings.Contains(home, `\`) {
+		return []string{home}, false
+	}
+	home = asciiLower(home)
+	forward := strings.ReplaceAll(home, `\`, "/")
+	set := map[string]bool{
+		home:                                true,
+		forward:                             true,
+		strings.ReplaceAll(home, `\`, `\\`): true,
+	}
+	if windows {
+		rest := forward[2:]
+		set["/"+forward[:1]+rest] = true          // Git Bash, MSYS: /c/Users/ann
+		set["/mnt/"+forward[:1]+rest] = true      // WSL: /mnt/c/Users/ann
+		set["/cygdrive/"+forward[:1]+rest] = true // Cygwin
+	}
+	spellings := make([]string, 0, len(set))
+	for spelling := range set {
+		spellings = append(spellings, spelling)
+	}
+	sort.Slice(spellings, func(i, j int) bool { return len(spellings[i]) > len(spellings[j]) })
+	return spellings, true
+}
+
+// homeBoundaries reports whether value[start:end] stands as a whole path: nothing that continues a
+// path name before it, and after it the end, a separator, or anything but a name character. A full
+// stop continues the name only when a name character follows it.
+func homeBoundaries(value string, start, end int) bool {
+	if start > 0 {
+		before, _ := utf8.DecodeLastRuneInString(value[:start])
+		if isNameRune(before) || before == '.' {
+			return false
+		}
+	}
+	if end == len(value) {
+		return true
+	}
+	next, size := utf8.DecodeRuneInString(value[end:])
+	switch {
+	case next == '/' || next == '\\':
+		return true
+	case next == '.':
+		after, _ := utf8.DecodeRuneInString(value[end+size:])
+		return end+size == len(value) || !(isNameRune(after) || after == '.')
+	}
+	return !isNameRune(next)
+}
+
+func isNameRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-'
+}
+
+// asciiLower lowers ASCII letters only, so byte offsets stay the same.
+func asciiLower(value string) string {
+	return strings.Map(func(r rune) rune {
+		if 'A' <= r && r <= 'Z' {
+			return r + 'a' - 'A'
+		}
+		return r
+	}, value)
 }
 
 // NewReportID returns a random (version 4) UUID in lowercase.
@@ -348,20 +457,29 @@ func NewReportID() (string, error) {
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
 }
 
-// ReportIDFor derives a report id from a draft's kind and answers: a version 5 style UUID over
-// their SHA-256. The same draft always gets the same id, so `beacon feedback send --print` shows
-// the id the send will use, and a send that is repeated after a lost answer is stored once.
-func ReportIDFor(draft Draft) string {
-	h := sha256.New()
-	h.Write([]byte(SchemaVersion))
-	h.Write([]byte{0})
-	h.Write([]byte(draft.Kind))
-	for _, name := range sortedKeys(draft.Answers) {
-		h.Write([]byte{0})
-		h.Write([]byte(name))
-		h.Write([]byte{0})
-		h.Write([]byte(draft.Answers[name]))
+// ReportIDFor derives a prepared report's id from exactly what it sends (the kind, the redacted
+// answers, the environment and the attached trace), keyed with a secret that never leaves the
+// machine: an HMAC-SHA256, written as a version 5 style UUID. So the same report from the same
+// machine always gets the same id (`beacon feedback send --print` shows the id the send will use,
+// and a send repeated after a lost answer is stored once), two people who write the same words get
+// different ids, adding a trace to a report already sent makes a new report, and the id says
+// nothing about text redaction took out, which never reaches the hash.
+func ReportIDFor(key []byte, r Report) string {
+	h := hmac.New(sha256.New, key)
+	field := func(parts ...string) {
+		for _, part := range parts {
+			// Every part is length-prefixed, so no two different reports hash the same bytes.
+			fmt.Fprintf(h, "%d:%s", len(part), part)
+		}
 	}
+	field(SchemaVersion, r.Kind)
+	for _, answer := range r.Answers {
+		field("answer", answer.Name, answer.Text)
+	}
+	for _, entry := range r.Environment {
+		field("environment", entry.Key, entry.Value)
+	}
+	field("shared_trace", r.SharedTraceExternalID)
 	b := h.Sum(nil)[:16]
 	b[6] = b[6]&0x0f | 0x50
 	b[8] = b[8]&0x3f | 0x80
