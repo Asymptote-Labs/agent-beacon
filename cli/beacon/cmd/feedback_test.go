@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -419,9 +420,77 @@ func TestFeedbackSendJSON(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &result); err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
-	parsed, _ := feedback.ParseDraft(mustRead(t, draft))
-	if result.ID == "" || result.ReportID != feedback.ReportIDFor(parsed) {
+	if result.ID == "" || result.ReportID == "" || result.ReportID != sentReportIDs(t, e)[0] {
 		t.Fatalf("result = %+v", result)
+	}
+}
+
+func sentReportIDs(t *testing.T, e *feedbackEnv) []string {
+	t.Helper()
+	var ids []string
+	for _, r := range e.sent() {
+		var body struct {
+			ReportID string `json:"report_id"`
+		}
+		if err := json.Unmarshal(r.body, &body); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, body.ReportID)
+	}
+	return ids
+}
+
+// The report id is keyed with a secret kept on this machine, so the same words from two people are
+// two reports, and it is taken over the redacted answers, so it says nothing about what redaction
+// took out.
+func TestFeedbackReportIDIsKeyedAndOverWhatIsSent(t *testing.T) {
+	e := newFeedbackEnv(t)
+	same := e.draft(`{"kind":"general","feedback":"love it"}`)
+	if _, _, err := e.run(feedbackOptions{file: same, yes: true}); err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(e.home, filepath.FromSlash(feedbackReportIDKeyName))
+	info, err := os.Stat(keyPath)
+	if err != nil {
+		t.Fatalf("no key was kept: %v", err)
+	}
+	if testenv.HasPOSIXFileModes() && info.Mode().Perm() != 0o600 {
+		t.Errorf("key mode = %v", info.Mode().Perm())
+	}
+	// Another person: another home, another key.
+	firstHome := e.home
+	e.home = t.TempDir()
+	if _, _, err := e.run(feedbackOptions{file: same, yes: true}); err != nil {
+		t.Fatal(err)
+	}
+	e.home = firstHome
+	// Two drafts that differ only in a secret redaction removes, and in how home is spelled.
+	for _, text := range []string{
+		`export GITHUB_TOKEN=ghp_0123456789abcdefghijklmnopqrstuvwxyzAB in ` + filepath.ToSlash(firstHome) + `/x`,
+		`export GITHUB_TOKEN=ghp_ZYXWVUTSRQPONMLKJIHGFEDCBA9876543210ab in ~/x`,
+	} {
+		data, _ := json.Marshal(map[string]string{"kind": "general", "feedback": text})
+		if _, _, err := e.run(feedbackOptions{file: e.draft(string(data)), yes: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ids := sentReportIDs(t, e)
+	if len(ids) != 4 || ids[0] == ids[1] {
+		t.Fatalf("the same words from two machines got one id: %v", ids)
+	}
+	if ids[2] != ids[3] {
+		t.Fatalf("the id depends on text redaction removed: %v", ids)
+	}
+	// A broken key is never replaced behind the person's back; the report still goes, once.
+	if err := os.WriteFile(keyPath, []byte("not hex\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, errOut, err := e.run(feedbackOptions{file: same, yes: true})
+	if err != nil || !strings.Contains(errOut, "one-time id") {
+		t.Fatalf("errOut = %q, err = %v", errOut, err)
+	}
+	if data, _ := os.ReadFile(keyPath); string(data) != "not hex\n" {
+		t.Fatal("the broken key was replaced")
 	}
 }
 
@@ -500,5 +569,26 @@ func TestCurrentFeedbackEnvironmentReadsTheUserEndpoint(t *testing.T) {
 		if strings.Contains(entry.Value, "device-secret-id") || strings.Contains(entry.Value, "org-id") || strings.Contains(entry.Value, home) {
 			t.Fatalf("environment carries %s=%s", entry.Key, entry.Value)
 		}
+	}
+}
+
+// A system config that holds a HEC token is root-only; an ordinary account still reports the
+// endpoint as installed, with what it cannot read as unknown.
+func TestCurrentFeedbackEnvironmentUnreadableSystemConfig(t *testing.T) {
+	prev := feedbackLoadEndpointConfig
+	t.Cleanup(func() { feedbackLoadEndpointConfig = prev })
+	feedbackLoadEndpointConfig = func(userMode bool) (endpointconfig.Config, error) {
+		if userMode {
+			return endpointconfig.Config{}, fs.ErrNotExist
+		}
+		return endpointconfig.Config{}, &fs.PathError{Op: "open", Path: "/etc/beacon/endpoint/config.json", Err: fs.ErrPermission}
+	}
+	env := currentFeedbackEnvironment()
+	if env.Endpoint != "installed" || env.Destination != "unknown" || env.LogAccess != "unknown" {
+		t.Fatalf("env = %+v", env)
+	}
+	feedbackLoadEndpointConfig = func(bool) (endpointconfig.Config, error) { return endpointconfig.Config{}, fs.ErrNotExist }
+	if env := currentFeedbackEnvironment(); env.Endpoint != "not_installed" || env.Destination != "" {
+		t.Fatalf("env = %+v", env)
 	}
 }

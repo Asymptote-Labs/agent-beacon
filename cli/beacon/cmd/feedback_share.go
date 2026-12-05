@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/account"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/handoff"
@@ -26,7 +27,10 @@ import (
 type feedbackShare struct {
 	subject shareSubject
 	payload sharePayload
-	client  *account.ShareClient
+	// readAt is when payload was read: the upload sends payload, the events the person was
+	// told about, and none the session recorded after.
+	readAt time.Time
+	client *account.ShareClient
 }
 
 // feedbackShareSummary is the attachment as `send --print --json` describes it.
@@ -80,7 +84,9 @@ func prepareFeedbackShare(sender account.FeedbackSender) (*feedbackShare, error)
 	if cred.Source != account.CredentialSourceLogin || cred.User.ID != sender.User.ID {
 		return nil, errors.New("--attach-share shares with the same Beacon sign-in that sends the report")
 	}
-	client, err := account.NewShareClient(cred, feedbackHTTPClient)
+	// The share client gets beacon share's own per-request budget: a batch of a large session can
+	// take longer than a feedback post.
+	client, err := account.NewShareClient(cred, shareHTTPClient)
 	if err != nil {
 		return nil, fmt.Errorf("--attach-share: %w", err)
 	}
@@ -97,11 +103,12 @@ func prepareFeedbackShare(sender account.FeedbackSender) (*feedbackShare, error)
 	if err != nil {
 		return nil, fmt.Errorf("--attach-share: %w", err)
 	}
+	readAt := shareNow()
 	payload, err := buildSharePayload(subject)
 	if err != nil {
 		return nil, fmt.Errorf("--attach-share: %w", err)
 	}
-	return &feedbackShare{subject: subject, payload: payload, client: client}, nil
+	return &feedbackShare{subject: subject, payload: payload, readAt: readAt, client: client}, nil
 }
 
 func sameAPIBase(a, b string) bool {
@@ -110,7 +117,12 @@ func sameAPIBase(a, b string) bool {
 
 // upload shares the session and returns the trace's external id and URL.
 func (s *feedbackShare) upload(ctx context.Context, errOut io.Writer) (string, string, error) {
-	result, _, err := shareUpload(ctx, s.client, s.subject, shareUploadOptions{Visibility: asymptoteobserve.ShareVisibilityDirect, Record: true})
+	result, _, err := shareUpload(ctx, s.client, s.subject, shareUploadOptions{
+		Visibility: asymptoteobserve.ShareVisibilityDirect,
+		Record:     true,
+		Prepared:   &s.payload,
+		PreparedAt: s.readAt,
+	})
 	var recordErr *shareRecordError
 	if errors.As(err, &recordErr) {
 		fmt.Fprintf(errOut, "warning: %v\n", err)

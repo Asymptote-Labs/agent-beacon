@@ -67,20 +67,20 @@ func (e Environment) Entries() []EnvironmentEntry {
 	return entries
 }
 
-// environmentValue keeps letters, digits and a few separators, so a value can never carry text
-// that reads as anything but a token, and bounds it.
+// environmentValue returns value when it is a plain token (ASCII letters, digits and ._-+,:) of
+// at most 200 bytes, and "" otherwise. A value is never filtered down to its letters: a path
+// stripped of its separators still spells out the user and directory names, so anything that is
+// not already a token is left out whole.
 func environmentValue(value string) string {
-	var b strings.Builder
+	if len(value) > maxEnvironmentValue {
+		return ""
+	}
 	for _, r := range value {
-		switch {
-		case r < unicode.MaxASCII && (unicode.IsLetter(r) || unicode.IsDigit(r)), strings.ContainsRune("._-+,:", r):
-			b.WriteRune(r)
-		}
-		if b.Len() >= maxEnvironmentValue {
-			break
+		if !(r < unicode.MaxASCII && (unicode.IsLetter(r) || unicode.IsDigit(r)) || strings.ContainsRune("._-+,:", r)) {
+			return ""
 		}
 	}
-	return b.String()
+	return value
 }
 
 func sortedCopy(values []string) []string {
