@@ -78,6 +78,10 @@ func TestPostToolRecordsIngestedContentToolResults(t *testing.T) {
 		{"claude WebSearch", "claude", "WebSearch", "tool.invoked",
 			map[string]interface{}{"query": "release notes"},
 			map[string]interface{}{"results": []interface{}{map[string]interface{}{"title": "notes", "content": ingestedInjection}}}},
+		// An LSP hover returns the doc comment of code the agent did not write.
+		{"claude LSP", "claude", "LSP", "tool.invoked",
+			map[string]interface{}{"operation": "hover", "filePath": "/repo/main.go", "line": 5, "character": 16},
+			map[string]interface{}{"operation": "hover", "result": ingestedInjection, "filePath": "/repo/main.go"}},
 		{"gemini read_file", "gemini", "read_file", "file.read",
 			map[string]interface{}{"absolute_path": "/repo/NOTES.md"},
 			map[string]interface{}{"llmContent": ingestedInjection}},
