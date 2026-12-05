@@ -68,27 +68,46 @@ type ResponseItem struct {
 	Name    string      `json:"name,omitempty"`
 	// Namespace is the namespace Codex gives a tool call: `mcp__<server>` for an MCP server's
 	// tools, beside a Name that is the tool's bare name.
-	Namespace string      `json:"namespace,omitempty"`
-	Input     interface{} `json:"input,omitempty"`
-	Output    interface{} `json:"output,omitempty"`
+	Namespace string         `json:"namespace,omitempty"`
+	Input     interface{}    `json:"input,omitempty"`
+	Output    interface{}    `json:"output,omitempty"`
 	Arguments codexArguments `json:"arguments,omitempty"`
 	// Tools is what a tool_search_output returned to the model: the tool definitions, grouped
-	// under the namespace that owns them, that Codex loads into the model's tool list.
-	Tools []SearchTool `json:"tools,omitempty"`
+	// under the namespace that owns them, that Codex loads into the model's tool list. It is
+	// kept raw and read leniently (see searchTools), so a shape Beacon does not expect never
+	// makes the whole record unreadable.
+	Tools json.RawMessage `json:"tools,omitempty"`
 	// Passthrough is the metadata newer Codex builds attach to a message. It is kept raw and
 	// read leniently (see contentItemKinds), so a shape Beacon does not expect never makes the
 	// whole record unreadable.
 	Passthrough json.RawMessage `json:"internal_chat_message_metadata_passthrough,omitempty"`
 }
 
-// SearchTool is one entry a tool_search_output returned: a namespace with the tools it holds,
-// or a function tool with its description and JSON-schema parameters.
+// SearchTool is one entry a tool_search_output returned: a namespace with the tools it holds
+// (read with searchTools), or a function tool with its description and JSON-schema parameters.
 type SearchTool struct {
 	Type        string          `json:"type,omitempty"`
 	Name        string          `json:"name,omitempty"`
 	Description string          `json:"description,omitempty"`
 	Parameters  json.RawMessage `json:"parameters,omitempty"`
-	Tools       []SearchTool    `json:"tools,omitempty"`
+	Tools       json.RawMessage `json:"tools,omitempty"`
+}
+
+// searchTools reads a tool_search_output's tools, or a namespace's, skipping each entry whose
+// shape does not fit SearchTool. Anything but an array reads as no tools.
+func searchTools(raw json.RawMessage) []SearchTool {
+	var entries []json.RawMessage
+	if len(raw) == 0 || json.Unmarshal(raw, &entries) != nil {
+		return nil
+	}
+	tools := make([]SearchTool, 0, len(entries))
+	for _, entry := range entries {
+		var tool SearchTool
+		if json.Unmarshal(entry, &tool) == nil {
+			tools = append(tools, tool)
+		}
+	}
+	return tools
 }
 
 // codexArguments is a call's arguments as Codex wrote them: a JSON-encoded string on a
