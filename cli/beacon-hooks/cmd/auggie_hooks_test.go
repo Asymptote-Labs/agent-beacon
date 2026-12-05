@@ -292,12 +292,14 @@ func TestAuggieResolvePathExpandsHome(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	t.Cleanup(func() { currentAuggieCall = auggieCall{} })
 	currentAuggieCall = auggieCall{cwd: "/repo"}
+	// An absolute path in this OS's own form: "/abs/x.go" is relative on Windows.
+	abs := filepath.Join(t.TempDir(), "abs", "x.go")
 	for path, want := range map[string]string{
 		"~/notes.md":  filepath.Join(home, "notes.md"),
-		"/abs/x.go":   "/abs/x.go",
+		abs:           abs,
 		"rel/y.go":    filepath.Join("/repo", "rel/y.go"),
 		"":            "",
-		"~otheruser/": "/repo/~otheruser",
+		"~otheruser/": filepath.Join("/repo", "~otheruser"),
 	} {
 		if got := auggieResolvePath(path); got != want {
 			t.Errorf("auggieResolvePath(%q) = %q, want %q", path, got, want)
@@ -329,7 +331,7 @@ func TestAuggieWriteIsACreateWithTheWholeFile(t *testing.T) {
 	if got := leaf(event, "file", "operation"); got != "create" {
 		t.Fatalf("file.operation = %q, want create", got)
 	}
-	if got := leaf(event, "file", "path"); got != "/repo/src/Foo.ts" {
+	if got := leaf(event, "file", "path"); got != filepath.Join("/repo", "src", "Foo.ts") {
 		t.Fatalf("file.path = %q, want the path resolved against cwd", got)
 	}
 	if diff := leaf(event, "file", "diff"); !strings.Contains(diff, "+export const foo = 1;") || !strings.Contains(diff, "@@ -0,0 +1,1 @@") {
