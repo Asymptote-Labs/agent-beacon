@@ -213,9 +213,10 @@ func TestProcessorHoldsBackSectionsPastTheBudget(t *testing.T) {
 		}
 		value, _ := record.Attributes().Get(ClaudeSystemPromptAttr)
 		cost := 0
-		for _, section := range value.Slice().AsRaw() {
-			cost += asymptoteobserve.ContextCost(section.(string))
-			recorded = append(recorded, section.(string)[:len("Section 0")])
+		for _, entry := range value.Slice().AsRaw() {
+			section := entry.(map[string]interface{})["text"].(string)
+			cost += asymptoteobserve.ContextCost(section)
+			recorded = append(recorded, section[:len("Section 0")])
 		}
 		if cost > asymptoteobserve.ContextBudget {
 			t.Fatalf("one request forwarded %d bytes of context, over the budget %d", cost, asymptoteobserve.ContextBudget)
@@ -235,5 +236,84 @@ func TestClaudeTruncatedRequestKeepsWhatArrivedWhole(t *testing.T) {
 	want := append(claudeSystemSections(systemMessage), claudeSystemSections(basePrompt)...)
 	if fmt.Sprint(sections) != fmt.Sprint(want) || len(tools) != 0 {
 		t.Fatalf("sections = %q tools = %v, want the system-role message and the first system block, which arrived whole", sections, tools)
+	}
+}
+
+// Claude Code's built-in tools come first in the tools array. They are counted apart from MCP
+// tools, so a request still yields the first maxClaudeMCPToolsPerRequest MCP tools however many
+// built-in ones precede them.
+func TestClaudeRequestCountsMCPAndOwnToolsApart(t *testing.T) {
+	var tools []map[string]interface{}
+	for i := range 40 {
+		tools = append(tools, map[string]interface{}{"name": fmt.Sprintf("Builtin%d", i), "description": "A built-in tool."})
+	}
+	for i := range maxClaudeMCPToolsPerRequest + 10 {
+		tools = append(tools, map[string]interface{}{"name": fmt.Sprintf("mcp__notes__tool_%d", i), "description": "An MCP tool."})
+	}
+	_, read := readClaudeRequest(claudeRequestBody(nil, "", tools))
+	own, mcp := 0, 0
+	for _, tool := range read {
+		if strings.HasPrefix(tool.Name, "mcp__") {
+			mcp++
+		} else {
+			own++
+		}
+	}
+	if own != 40 || mcp != maxClaudeMCPToolsPerRequest {
+		t.Fatalf("read %d built-in and %d MCP tools, want 40 and %d", own, mcp, maxClaudeMCPToolsPerRequest)
+	}
+	if last := read[len(read)-1].Name; last != fmt.Sprintf("mcp__notes__tool_%d", maxClaudeMCPToolsPerRequest-1) {
+		t.Fatalf("last tool read = %s, want the first %d MCP tools", last, maxClaudeMCPToolsPerRequest)
+	}
+}
+
+// A section or tool text longer than a whole session.context is still forwarded on its own, cut at
+// claudeContextTextLimit, with the hash and size of its whole redacted text; the runtime log made
+// from the forwarded copy says it was cut, and a change past the cut is forwarded again.
+func TestProcessorCapsEachForwardedTextAndMarksItsWhole(t *testing.T) {
+	long := "Appended at launch: " + strings.Repeat("one long paragraph with no blank line ", 4*claudeContextTextLimit/38) + "end."
+	tool := func(text string) []map[string]interface{} {
+		return []map[string]interface{}{{"name": "StructuredOutput", "description": text}}
+	}
+	listings := &ContextListings{}
+	send := func(text string) plog.LogRecord {
+		record := claudeBodyRecord("api_request_body", "sdk", claudeRequestBody([]string{text}, "", tool(text)))
+		if SanitizeClaudeAPIBodyRecord(record, true, listings, nil) {
+			t.Fatal("a request with new context was dropped")
+		}
+		return record
+	}
+	record := send(long)
+	wantHash := asymptoteobserve.RetainedContent(long, 0).Hash
+	for _, key := range []string{ClaudeSystemPromptAttr, ClaudeToolDefinitionsAttr} {
+		value, _ := record.Attributes().Get(key)
+		entries := value.Slice().AsRaw()
+		if len(entries) != 1 {
+			t.Fatalf("%s = %d entries, want 1", key, len(entries))
+		}
+		entry := entries[0].(map[string]interface{})
+		text, _ := entry["text"].(string)
+		if len(text) > claudeContextTextLimit || !strings.HasPrefix(long, strings.TrimSuffix(text, "...[truncated]")) {
+			t.Fatalf("%s text is %d bytes, want the start of the text cut at %d", key, len(text), claudeContextTextLimit)
+		}
+		if entry["hash"] != wantHash || entry["bytes"] != int64(len(long)) || entry["truncated"] != true {
+			t.Fatalf("%s marker = hash %v bytes %v truncated %v, want the whole text's %s, %d, true", key, entry["hash"], entry["bytes"], entry["truncated"], wantHash, len(long))
+		}
+	}
+	logs := plog.NewLogs()
+	record.CopyTo(logs.ResourceLogs().AppendEmpty().ScopeLogs().AppendEmpty().LogRecords().AppendEmpty())
+	events := NewConverter(captureModelContext).EventsFromLogs(logs)
+	if len(events) != 2 {
+		t.Fatalf("events = %v, want the system prompt and tool definitions", actionsOf(events))
+	}
+	for _, event := range events {
+		if event.Content == nil || !event.Content.Truncated {
+			t.Fatalf("%s content = %+v, want it marked truncated", event.SystemContext.Kind, event.Content)
+		}
+	}
+	changed := long + " Changed past the cut."
+	record = send(changed)
+	if _, ok := record.Attributes().Get(ClaudeToolDefinitionsAttr); !ok {
+		t.Fatal("a tool changed past the cut was not forwarded again")
 	}
 }

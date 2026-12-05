@@ -68,7 +68,7 @@ func TestProcessorForwardsOnlyWhatBeaconKeeps(t *testing.T) {
 	if input, ok := summarizer.Get("beacon.web_fetch.input"); !ok || !strings.Contains(input.Str(), "PAGE-CANARY") || strings.Contains(input.Str(), "system-private") {
 		t.Fatalf("summarizer input = %v, want the user text only", input.AsRaw())
 	}
-	if system, ok := summarizer.Get(beaconevent.ClaudeSystemPromptAttr); !ok || fmt.Sprint(system.AsRaw()) != "[system-private]" {
+	if system, ok := summarizer.Get(beaconevent.ClaudeSystemPromptAttr); !ok || system.Slice().Len() != 1 || system.Slice().At(0).Map().AsRaw()["text"] != "system-private" {
 		t.Fatalf("summarizer system prompt = %v, want its one section", summarizer.AsRaw())
 	}
 	if forwarded.At(1).Body().Str() != "claude_code.user_prompt" {

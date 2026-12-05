@@ -122,7 +122,9 @@ func takeClaudeAPIBody(attrs map[string]interface{}, eventName string, capture b
 	}
 	if body != "" {
 		sections, tools := readClaudeRequest(body)
-		kept.context.sections = sections
+		for _, section := range sections {
+			kept.context.sections = append(kept.context.sections, claudeContextText{Text: section})
+		}
 		for _, tool := range tools {
 			if mcp, ok := claudeMCPTool(tool, excerpts); ok {
 				kept.mcpTools = append(kept.mcpTools, mcp)
@@ -180,7 +182,7 @@ func SanitizeClaudeAPIBodyRecord(record plog.LogRecord, capture bool, listings *
 			tools = append(tools, tool)
 		}
 	}
-	context := freshClaudeRequestContext(listings, session, redactedClaudeRequestContext(kept.context))
+	context := freshClaudeRequestContext(listings, session, retainedClaudeRequestContext(kept.context))
 	input := kept.webFetch
 	if input.text == "" && len(tools) == 0 && context.empty() {
 		return true

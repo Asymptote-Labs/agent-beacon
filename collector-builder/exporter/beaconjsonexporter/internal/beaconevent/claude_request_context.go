@@ -22,13 +22,15 @@ import (
 
 const (
 	// ClaudeSystemPromptAttr holds, once the body is gone, the sections of the system prompt a
-	// Claude Code request body carried that its session had not been sent: a list of strings,
-	// secrets redacted.
+	// Claude Code request body carried that its session had not been sent: a list of {text}, each
+	// text redacted and capped at claudeContextTextLimit, with the content marker of the whole text
+	// beside it (claudeContextContentAttrs): hash and bytes, and truncated and redacted on an entry
+	// whose text was cut or had secrets replaced.
 	ClaudeSystemPromptAttr = "beacon.system_prompt"
 	// ClaudeToolDefinitionsAttr holds, once the body is gone, Claude Code's own tools a request
 	// body advertised that its session had not been sent, or whose text changed: a list of
-	// {name, text}, the text being what the model reads of the tool (claudeToolText), secrets
-	// redacted. MCP tools are in ClaudeMCPToolsAttr.
+	// {name, text}, the text being what the model reads of the tool (claudeToolText), redacted,
+	// capped and marked as ClaudeSystemPromptAttr's. MCP tools are in ClaudeMCPToolsAttr.
 	ClaudeToolDefinitionsAttr = "beacon.tool_definitions"
 
 	// claudeBillingHeaderPrefix starts the system block Claude Code fills with its version and
@@ -36,15 +38,43 @@ const (
 	// request, so it is not recorded.
 	claudeBillingHeaderPrefix = "x-anthropic-billing-header:"
 
-	// maxClaudeToolsPerRequest bounds the tools read from one request body.
-	maxClaudeToolsPerRequest = 256
+	// maxClaudeMCPToolsPerRequest bounds the MCP tools read from one request body, and
+	// maxClaudeToolsPerRequest Claude Code's own. They are counted apart, so Claude Code's built-in
+	// tools, which come first in the same array, never use up the MCP tools' share.
+	maxClaudeMCPToolsPerRequest = 256
+	maxClaudeToolsPerRequest    = 256
+
+	// claudeContextTextLimit caps each system prompt section and tool text the processor forwards.
+	// It is ContextBudget, the most text one session.context records, so the cap never cuts what
+	// the runtime log, which converts the forwarded copy, would have kept; it bounds a single
+	// section or tool that is longer than a whole event on its own.
+	claudeContextTextLimit = asymptoteobserve.ContextBudget
 )
 
 // claudeToolDefinition is a tool a request advertised: its name, and Text, what the model reads of
-// it (claudeToolText).
+// it (claudeToolText). Content is the marker of the whole text once Text is the copy the processor
+// forwards (retainedClaudeRequestContext), and nil until then.
 type claudeToolDefinition struct {
-	Name string
-	Text string
+	Name    string
+	Text    string
+	Content *asymptoteobserve.ContentInfo
+}
+
+// claudeContextText is a section of the system prompt, with the marker of its whole text as
+// claudeToolDefinition has it.
+type claudeContextText struct {
+	Text    string
+	Content *asymptoteobserve.ContentInfo
+}
+
+// claudeContextContentAttrs are the keys of the content marker beside each forwarded section and
+// tool text. They are not searched for excerpts: the runtime log records far more of a text than it
+// is cut at.
+var claudeContextContentAttrs = contentAttrs{
+	truncated: "truncated",
+	redacted:  "redacted",
+	hash:      "hash",
+	bytes:     "bytes",
 }
 
 // readClaudeRequest reads a Claude Code request body for the context Beacon keeps from it: the
@@ -99,6 +129,7 @@ func readClaudeRequest(body string) (sections []string, tools []claudeToolDefini
 				return nil
 			})
 		case "tools":
+			mcpTools, ownTools := 0, 0
 			err = eachJSONElement(decoder, func() error {
 				var tool struct {
 					Name        string          `json:"name"`
@@ -108,7 +139,16 @@ func readClaudeRequest(body string) (sections []string, tools []claudeToolDefini
 				if err := decoder.Decode(&tool); err != nil {
 					return err
 				}
-				if text := claudeToolText(tool.Description, tool.InputSchema); tool.Name != "" && text != "" && len(tools) < maxClaudeToolsPerRequest {
+				text := claudeToolText(tool.Description, tool.InputSchema)
+				if tool.Name == "" || text == "" {
+					return nil
+				}
+				count, limit := &ownTools, maxClaudeToolsPerRequest
+				if _, leaf := deriveMCPServerToolFromName(tool.Name); leaf != "" {
+					count, limit = &mcpTools, maxClaudeMCPToolsPerRequest
+				}
+				if *count < limit {
+					*count++
 					tools = append(tools, claudeToolDefinition{Name: tool.Name, Text: text})
 				}
 				return nil
@@ -263,7 +303,7 @@ func skipJSONValue(decoder *json.Decoder) error {
 // claudeRequestContext is the system prompt sections and Claude Code's own tools Beacon keeps from
 // one request body.
 type claudeRequestContext struct {
-	sections []string
+	sections []claudeContextText
 	tools    []claudeToolDefinition
 }
 
@@ -278,23 +318,23 @@ func (k claudeRequestContext) empty() bool {
 // (content.truncated).
 func freshClaudeRequestContext(listings *ContextListings, session string, request claudeRequestContext) claudeRequestContext {
 	return claudeRequestContext{
-		sections: freshWithinBudget(listings, session, request.sections, func(section string) (string, string) {
-			return section, sectionListingKey + textDigest(section)
+		sections: freshWithinBudget(listings, session, request.sections, func(section claudeContextText) (string, string, string) {
+			digest := contextDigest(section.Text, section.Content)
+			return section.Text, sectionListingKey + digest, digest
 		}),
-		tools: freshWithinBudget(listings, session, request.tools, func(tool claudeToolDefinition) (string, string) {
-			return tool.Text, toolListingKey + tool.Name
+		tools: freshWithinBudget(listings, session, request.tools, func(tool claudeToolDefinition) (string, string, string) {
+			return tool.Text, toolListingKey + tool.Name, contextDigest(tool.Text, tool.Content)
 		}),
 	}
 }
 
-// freshWithinBudget returns the entries whose text is new to session under its key, in order, as
-// many as fit in asymptoteobserve.ContextBudget, and remembers them as sent.
-func freshWithinBudget[T any](listings *ContextListings, session string, entries []T, describe func(T) (text, key string)) []T {
+// freshWithinBudget returns the entries whose digest is new to session under its key, in order, as
+// many as their text fits in asymptoteobserve.ContextBudget, and remembers them as sent.
+func freshWithinBudget[T any](listings *ContextListings, session string, entries []T, describe func(T) (text, key, digest string)) []T {
 	var kept []T
 	budget := asymptoteobserve.ContextBudget
 	for _, entry := range entries {
-		text, key := describe(entry)
-		digest := textDigest(text)
+		text, key, digest := describe(entry)
 		if listings.Listed(session, key, digest) {
 			continue
 		}
@@ -310,20 +350,27 @@ func freshWithinBudget[T any](listings *ContextListings, session string, entries
 	return kept
 }
 
-// textDigest tells texts apart for ContextListings.
-func textDigest(text string) string {
+// contextDigest tells texts apart for ContextListings: the hash of the whole redacted text, which
+// content carries once text is the cut copy, so a change past the cut is told apart too.
+func contextDigest(text string, content *asymptoteobserve.ContentInfo) string {
+	if content != nil && content.Hash != "" {
+		return content.Hash
+	}
 	sum := sha256.Sum256([]byte(text))
 	return hex.EncodeToString(sum[:])
 }
 
-// redactedClaudeRequestContext is request with secrets redacted, the copy every destination gets.
-func redactedClaudeRequestContext(request claudeRequestContext) claudeRequestContext {
-	out := claudeRequestContext{sections: make([]string, len(request.sections)), tools: make([]claudeToolDefinition, len(request.tools))}
+// retainedClaudeRequestContext is request as every destination gets it: each text redacted whole,
+// then capped at claudeContextTextLimit, with the marker of the whole text.
+func retainedClaudeRequestContext(request claudeRequestContext) claudeRequestContext {
+	out := claudeRequestContext{sections: make([]claudeContextText, len(request.sections)), tools: make([]claudeToolDefinition, len(request.tools))}
 	for i, section := range request.sections {
-		out.sections[i] = asymptoteobserve.RedactString(section)
+		text, _, content := asymptoteobserve.CutContent(section.Text, claudeContextTextLimit)
+		out.sections[i] = claudeContextText{Text: text, Content: content}
 	}
 	for i, tool := range request.tools {
-		out.tools[i] = claudeToolDefinition{Name: tool.Name, Text: asymptoteobserve.RedactString(tool.Text)}
+		text, _, content := asymptoteobserve.CutContent(tool.Text, claudeContextTextLimit)
+		out.tools[i] = claudeToolDefinition{Name: tool.Name, Text: text, Content: content}
 	}
 	return out
 }
@@ -332,7 +379,9 @@ func putClaudeRequestContext(attrs pcommon.Map, request claudeRequestContext) {
 	if len(request.sections) > 0 {
 		list := attrs.PutEmptySlice(ClaudeSystemPromptAttr)
 		for _, section := range request.sections {
-			list.AppendEmpty().SetStr(section)
+			entry := list.AppendEmpty().SetEmptyMap()
+			entry.PutStr("text", section.Text)
+			putContent(entry, claudeContextContentAttrs, section.Content)
 		}
 	}
 	if len(request.tools) > 0 {
@@ -341,6 +390,7 @@ func putClaudeRequestContext(attrs pcommon.Map, request claudeRequestContext) {
 			entry := list.AppendEmpty().SetEmptyMap()
 			entry.PutStr("name", tool.Name)
 			entry.PutStr("text", tool.Text)
+			putContent(entry, claudeContextContentAttrs, tool.Content)
 		}
 	}
 }
@@ -350,15 +400,17 @@ func putClaudeRequestContext(attrs pcommon.Map, request claudeRequestContext) {
 func claudeRequestContextFromAttrs(attrs map[string]interface{}) claudeRequestContext {
 	var request claudeRequestContext
 	sections, _ := attrs[ClaudeSystemPromptAttr].([]interface{})
-	for _, section := range sections {
-		if text, _ := section.(string); text != "" {
-			request.sections = append(request.sections, text)
+	for _, entry := range sections {
+		fields, _ := entry.(map[string]interface{})
+		if text := FirstString(fields, "text"); text != "" {
+			request.sections = append(request.sections, claudeContextText{Text: text, Content: contentFromAttrs(fields, claudeContextContentAttrs, "")})
 		}
 	}
 	tools, _ := attrs[ClaudeToolDefinitionsAttr].([]interface{})
 	for _, entry := range tools {
 		fields, _ := entry.(map[string]interface{})
 		if tool := (claudeToolDefinition{Name: FirstString(fields, "name"), Text: FirstString(fields, "text")}); tool.Name != "" && tool.Text != "" {
+			tool.Content = contentFromAttrs(fields, claudeContextContentAttrs, "")
 			request.tools = append(request.tools, tool)
 		}
 	}
@@ -373,27 +425,48 @@ func claudeRequestContextFromAttrs(attrs map[string]interface{}) claudeRequestCo
 func (c Converter) claudeRequestContextEvents(attrs map[string]interface{}, record plog.LogRecord, request claudeRequestContext) []Event {
 	var events []Event
 	if len(request.sections) > 0 {
+		texts := make([]string, len(request.sections))
+		contents := make([]*asymptoteobserve.ContentInfo, len(request.sections))
+		for i, section := range request.sections {
+			texts[i], contents[i] = section.Text, section.Content
+		}
 		event := c.claudeRequestBodyEvent(attrs, record, "session.context", "session", "Claude Code system prompt sent to the model")
-		if asymptoteobserve.ApplyContext(&event.Base, asymptoteobserve.SystemContextSystemPrompt, asymptoteobserve.SystemContextSourceAPIRequest, request.sections) {
+		if asymptoteobserve.ApplyContext(&event.Base, asymptoteobserve.SystemContextSystemPrompt, asymptoteobserve.SystemContextSourceAPIRequest, texts) {
 			event.Event.Fidelity = asymptoteobserve.FidelityObserved
+			markCutContext(event.Content, contents)
 			events = append(events, event)
 		}
 	}
 	if len(request.tools) > 0 {
 		names := make([]interface{}, len(request.tools))
 		texts := make([]string, len(request.tools))
+		contents := make([]*asymptoteobserve.ContentInfo, len(request.tools))
 		for i, tool := range request.tools {
-			names[i], texts[i] = tool.Name, tool.Text
+			names[i], texts[i], contents[i] = tool.Name, tool.Text, tool.Content
 		}
 		event := c.claudeRequestBodyEvent(attrs, record, "session.context", "session", "Claude Code tool definitions sent to the model")
 		if asymptoteobserve.ApplyContext(&event.Base, asymptoteobserve.SystemContextToolDefinitions, asymptoteobserve.SystemContextSourceAPIRequest, texts) {
 			event.Event.Fidelity = asymptoteobserve.FidelityObserved
 			// The texts are in gen_ai.system_instructions in this order, one or more parts each.
 			event.Raw["tools"] = names
+			markCutContext(event.Content, contents)
 			events = append(events, event)
 		}
 	}
 	return events
+}
+
+// markCutContext marks content, the marker ApplyContext gave the event of the texts it recorded,
+// truncated or redacted when the whole text of any of them was: the processor forwards each text
+// cut at claudeContextTextLimit and already redacted, with its own marker in contents.
+func markCutContext(content *asymptoteobserve.ContentInfo, contents []*asymptoteobserve.ContentInfo) {
+	for _, whole := range contents {
+		if content == nil || whole == nil {
+			continue
+		}
+		content.Truncated = content.Truncated || whole.Truncated
+		content.Redacted = content.Redacted || whole.Redacted
+	}
 }
 
 // claudeRequestBodyEvent is an event recording context a request body carried, with the request's
