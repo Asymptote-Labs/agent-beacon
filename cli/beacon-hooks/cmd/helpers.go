@@ -32,6 +32,9 @@ func readStdinJSON() (map[string]interface{}, error) {
 		applyPayloadPlatformOverride(input)
 		duplicateCursorRun = declaredPlatform == "claude" && platformFlag == "cursor" && cursorRecordsThisHook(hookCommand, input)
 		relayedCloudRun = platformFlag == "cursor" && cursorRelaysCloudAgent(input)
+		if platformFlag == "claude" {
+			recordClaudeTranscriptsOutsideStore(input)
+		}
 	}
 	logging.SuppressEndpointEvents(duplicateCursorRun || relayedCloudRun)
 	return input, err
