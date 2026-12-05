@@ -218,6 +218,13 @@ func TestMediaTextReadsStructureInObjectStreams(t *testing.T) {
 	if got := MediaText(stream("/Filter [/ASCII85Decode /FlateDecode]")); got != want {
 		t.Fatalf("unreadable object stream: MediaText = %q, want %q", got, want)
 	}
+	// Copies of /N or /First that disagree leave the objects untold apart, so the structure is
+	// incomplete and every stream is read, as for a stream that cannot be inflated.
+	for _, dict := range []string{"/Filter /FlateDecode /N 0", "/Filter /FlateDecode /First 0", "/Filter /FlateDecode /N x"} {
+		if got := MediaText(stream(dict)); got != want {
+			t.Fatalf("object stream %q: MediaText = %q, want %q", dict, got, want)
+		}
+	}
 }
 
 // A stream object is read from its header token by token: a header, a stream keyword or a key
