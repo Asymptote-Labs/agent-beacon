@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bufio"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -60,6 +61,10 @@ type feedbackOptions struct {
 	json      bool
 	authURL   string
 	kind      string
+
+	attachShare  bool
+	shareSession string
+	shareHarness string
 }
 
 var feedbackOpts feedbackOptions
@@ -98,7 +103,13 @@ var feedbackSendCmd = &cobra.Command{
 The draft is one JSON object: "kind" ("bug" or "general") and that kind's answers by name.
 --print shows the exact report and sends nothing. --yes sends without asking, for an agent
 whose person has already approved what --print showed; without it, send asks at a terminal
-and refuses elsewhere.`,
+and refuses elsewhere.
+
+--attach-share first shares the agent session the report is about to beacon.sh, as
+"beacon share" would (the session this command runs inside, or --share-session), and links
+the trace to the report. --print names the session and how many events it holds; at a
+terminal, sharing it is a question of its own. A new trace can be opened by anyone with its
+link; a session already shared keeps its visibility.`,
 	Args:         cobra.NoArgs,
 	SilenceUsage: true,
 	RunE: func(cmd *cobra.Command, _ []string) error {
@@ -116,6 +127,9 @@ func init() {
 	feedbackSendCmd.Flags().BoolVar(&feedbackOpts.anonymous, "anonymous", false, "Send without the Beacon sign-in")
 	feedbackSendCmd.Flags().BoolVar(&feedbackOpts.json, "json", false, "Print JSON")
 	feedbackSendCmd.Flags().StringVar(&feedbackOpts.authURL, "auth-url", "", "Beacon service to send to (defaults to BEACON_AUTH_URL, then https://beacon.sh)")
+	feedbackSendCmd.Flags().BoolVar(&feedbackOpts.attachShare, "attach-share", false, "Share the agent session to beacon.sh first and link it to the report")
+	feedbackSendCmd.Flags().StringVar(&feedbackOpts.shareSession, "share-session", "", "With --attach-share, the session id (or a unique prefix) to share instead of the current one")
+	feedbackSendCmd.Flags().StringVar(&feedbackOpts.shareHarness, "share-harness", "", "With --attach-share, only sessions of this runtime")
 	_ = feedbackSendCmd.MarkFlagRequired("file")
 
 	feedbackCmd.AddCommand(feedbackSchemaCmd, feedbackSendCmd)
@@ -187,6 +201,8 @@ type feedbackPrinted struct {
 	Anonymous   string          `json:"anonymous_reason,omitempty"`
 	Review      string          `json:"review"`
 	Payload     json.RawMessage `json:"payload"`
+	// Share is the session --attach-share would share first.
+	Share *feedbackShareSummary `json:"share,omitempty"`
 }
 
 // feedbackSent is what `send --json` prints after sending.
@@ -195,6 +211,7 @@ type feedbackSent struct {
 	ReportID   string `json:"report_id"`
 	Attributed bool   `json:"attributed"`
 	Duplicate  bool   `json:"duplicate"`
+	SharedURL  string `json:"shared_url,omitempty"`
 }
 
 func runFeedbackSend(ctx context.Context, out, errOut io.Writer) error {
@@ -207,6 +224,9 @@ func runFeedbackSend(ctx context.Context, out, errOut io.Writer) error {
 	}
 	if feedbackOpts.print && feedbackOpts.yes {
 		return errors.New("--print sends nothing; drop --print to send with --yes")
+	}
+	if !feedbackOpts.attachShare && (feedbackOpts.shareSession != "" || feedbackOpts.shareHarness != "") {
+		return errors.New("--share-session and --share-harness go with --attach-share")
 	}
 	data, err := readFeedbackDraft(feedbackOpts.file)
 	if err != nil {
@@ -236,6 +256,13 @@ func runFeedbackSend(ctx context.Context, out, errOut io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("draft %s: %w", feedbackDraftName(feedbackOpts.file), err)
 	}
+	var share *feedbackShare
+	if feedbackOpts.attachShare {
+		if share, err = prepareFeedbackShare(sender); err != nil {
+			return err
+		}
+		report.SharedTraceExternalID = share.payload.ExternalID
+	}
 	if key, err := feedbackReportIDKey(home); err == nil {
 		report.ID = feedback.ReportIDFor(key, report)
 	} else {
@@ -250,9 +277,17 @@ func runFeedbackSend(ctx context.Context, out, errOut io.Writer) error {
 	destination := sender.APIBase + account.FeedbackPath
 	if feedbackOpts.print {
 		if feedbackOpts.json {
-			return writeIndentedJSON(out, feedbackPrinted{Destination: destination, Sender: sender.String(), Anonymous: sender.Anonymous, Review: report.Review(), Payload: body})
+			printed := feedbackPrinted{Destination: destination, Sender: sender.String(), Anonymous: sender.Anonymous, Review: report.Review(), Payload: body}
+			if share != nil {
+				summary := share.summary()
+				printed.Share = &summary
+			}
+			return writeIndentedJSON(out, printed)
 		}
 		fmt.Fprint(out, report.Review())
+		if share != nil {
+			fmt.Fprintf(out, "\nWould first share %s to %s and link it to the report. The send shares the session as it is then, which includes anything recorded after this review.\n", share.describe(), share.client.BaseURL())
+		}
 		fmt.Fprintf(out, "\nWould be sent to %s as %s.\n", destination, feedbackSenderPhrase(sender))
 		if optedOut {
 			fmt.Fprintf(out, "Telemetry is turned off, so this report will not be sent; open an issue at %s instead.\n", feedbackIssuesURL)
@@ -266,9 +301,26 @@ func runFeedbackSend(ctx context.Context, out, errOut io.Writer) error {
 			return errors.New("nothing was sent: show the report with --print, and once the person approves it, send it with --yes")
 		}
 		fmt.Fprint(errOut, report.Review())
-		fmt.Fprintf(errOut, "\nSend this report to %s as %s? [y/N] ", destination, feedbackSenderPhrase(sender))
-		if !confirmNo(feedbackStdin) {
+		answers := bufio.NewReader(feedbackStdin)
+		if share != nil {
+			fmt.Fprintln(errOut)
+			if !feedbackAsk(errOut, answers, fmt.Sprintf("Share %s to %s so the report can link it? Anyone with the link can open a new trace.", share.describe(), share.client.BaseURL())) {
+				return errors.New("not sent: drop --attach-share to send the report without the session")
+			}
+		}
+		fmt.Fprintln(errOut)
+		if !feedbackAsk(errOut, answers, fmt.Sprintf("Send this report to %s as %s?", destination, feedbackSenderPhrase(sender))) {
 			return errors.New("not sent")
+		}
+	}
+	if share != nil {
+		externalID, url, err := share.upload(ctx, errOut)
+		if err != nil {
+			return err
+		}
+		report.SharedTraceExternalID, report.SharedTraceURL = externalID, url
+		if body, err = report.Wire(); err != nil {
+			return err
 		}
 	}
 	result, err := account.SendFeedback(ctx, sender, body, feedbackHTTPClient)
@@ -276,7 +328,10 @@ func runFeedbackSend(ctx context.Context, out, errOut io.Writer) error {
 		return err
 	}
 	if feedbackOpts.json {
-		return writeIndentedJSON(out, feedbackSent{ID: result.ID, ReportID: report.ID, Attributed: result.Attributed, Duplicate: result.Duplicate})
+		return writeIndentedJSON(out, feedbackSent{ID: result.ID, ReportID: report.ID, Attributed: result.Attributed, Duplicate: result.Duplicate, SharedURL: report.SharedTraceURL})
+	}
+	if report.SharedTraceURL != "" {
+		fmt.Fprintf(out, "Shared the session: %s\n", report.SharedTraceURL)
 	}
 	switch {
 	case result.Duplicate:
