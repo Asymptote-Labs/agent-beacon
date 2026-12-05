@@ -231,7 +231,7 @@ command it came from is in `raw.claude_command`:
 | `via` | When | Other fields |
 |---|---|---|
 | `typed` | The person typed the command, such as `/deploy prod` | `command`, `args` |
-| `tool` | The model loaded it with a tool call, such as the `Skill` tool | `command` (the skill), `tool`, `tool_use_id` |
+| `tool` | The model loaded it with a tool call, such as the `Skill` tool | `command` (the skill, or the first word of a command line such as `/review-pr 123`), `args` (the rest of that line, or the call's `args`), `tool`, `tool_use_id` |
 | `preloaded` | A subagent's definition preloaded the skill into its first turn | `command` |
 
 A command named `mcp__<server>__<prompt>` also carries `mcp_server` and `mcp_prompt`. The typed

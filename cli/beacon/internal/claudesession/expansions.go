@@ -2,6 +2,7 @@ package claudesession
 
 import (
 	"strings"
+	"unicode"
 
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
@@ -33,9 +34,11 @@ func parseTypedCommand(content interface{}) *typedCommand {
 // raw.claude_command names where it came from:
 //
 //   - the command the person typed just before it (via "typed", with its args);
-//   - the tool call that loaded it, such as the Skill tool (via "tool", the skill from the call);
-//   - the command tags the entry opens with, which is how a skill preloaded into a subagent arrives
-//     (via "preloaded").
+//   - the tool call that loaded it, such as the Skill tool (via "tool", the skill from the call, or
+//     the command and its args from a call that runs a command line such as "/review-pr 123");
+//   - the command tags in the entry's first text block, ahead of the body's own blocks, which is
+//     how a skill preloaded into a subagent arrives (via "preloaded"). A body that only quotes the
+//     tags is still a body: tags count only as a leading block of their own.
 //
 // Claude Code also marks its own notes isMeta: the caveat before a local command's output, reminders,
 // image paths, and the "Stop hook feedback" copy of a hook's block reason, which its
@@ -44,18 +47,15 @@ func parseTypedCommand(content interface{}) *typedCommand {
 func (m *mapper) consumeExpansion(record Record) {
 	entry := record.Entry
 	var provenance map[string]interface{}
-	var texts []string
-	for _, text := range contentTexts(entry.Message["content"]) {
-		if name, ok := tagText(text, "command-name"); ok {
-			if provenance == nil && name != "" {
-				provenance = map[string]interface{}{"command": strings.TrimPrefix(name, "/"), "via": "preloaded"}
-				if args, ok := tagText(text, "command-args"); ok && args != "" {
-					provenance["args"] = args
-				}
+	texts := contentTexts(entry.Message["content"])
+	if len(texts) > 1 && commandTagBlock(texts[0]) {
+		if name, _ := tagText(texts[0], "command-name"); name != "" {
+			provenance = map[string]interface{}{"command": strings.TrimPrefix(name, "/"), "via": "preloaded"}
+			if args, ok := tagText(texts[0], "command-args"); ok && args != "" {
+				provenance["args"] = args
 			}
-			continue
 		}
-		texts = append(texts, text)
+		texts = texts[1:]
 	}
 	switch {
 	case provenance != nil:
@@ -65,11 +65,25 @@ func (m *mapper) consumeExpansion(record Record) {
 		if call.Name != "" {
 			provenance["tool"] = call.Name
 		}
-		if name := strings.TrimPrefix(firstString(call.Input, "skill", "command"), "/"); name != "" {
+		name := firstString(call.Input, "skill")
+		var lineArgs string
+		if name == "" {
+			// A command line such as SlashCommand's {"command": "/review-pr 123"}: the name is its
+			// first word, the rest its args.
+			line := strings.TrimSpace(firstString(call.Input, "command"))
+			if i := strings.IndexFunc(line, unicode.IsSpace); i >= 0 {
+				name, lineArgs = line[:i], strings.TrimSpace(line[i:])
+			} else {
+				name = line
+			}
+		}
+		if name = strings.TrimPrefix(name, "/"); name != "" {
 			provenance["command"] = name
 		}
 		if args := firstString(call.Input, "args"); args != "" {
 			provenance["args"] = args
+		} else if lineArgs != "" {
+			provenance["args"] = lineArgs
 		}
 	case m.command != nil:
 		provenance = map[string]interface{}{"command": m.command.name, "via": "typed"}
@@ -83,6 +97,13 @@ func (m *mapper) consumeExpansion(record Record) {
 		provenance["mcp_server"], provenance["mcp_prompt"] = server, prompt
 	}
 	m.emitContextEvent(record, "expansion", asymptoteobserve.SystemContextInstructions, texts, "claude_command", provenance)
+}
+
+// commandTagBlock reports whether a text block is command tags rather than a body: it opens with
+// <command-message> or <command-name>.
+func commandTagBlock(text string) bool {
+	text = strings.TrimSpace(text)
+	return strings.HasPrefix(text, "<command-message>") || strings.HasPrefix(text, "<command-name>")
 }
 
 // contentTexts is the text of a message's content: the string, or each text block.

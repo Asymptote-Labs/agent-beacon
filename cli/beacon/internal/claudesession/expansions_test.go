@@ -56,6 +56,19 @@ func TestMapExpandedBodiesAsSystemContext(t *testing.T) {
 			},
 		},
 		{
+			name: "command line run by a tool call",
+			lines: []string{
+				`{"type":"assistant","message":{"id":"msg_1","role":"assistant","model":"claude-sonnet-4-5","content":[{"type":"tool_use","id":"toolu_01","name":"SlashCommand","input":{"command":"/mcp__notes__probe task=triage"}}]},"uuid":"a1",` + tail,
+				`{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_01","content":"Launching command: /mcp__notes__probe"}]},"parentUuid":"a1","uuid":"r1",` + tail,
+				`{"type":"user","isMeta":true,"sourceToolUseID":"toolu_01","message":{"role":"user","content":[{"type":"text","text":"Prompt body marker from the notes server.\nTask: task=triage\n"}]},"parentUuid":"r1","uuid":"m1",` + tail,
+			},
+			parts: []string{"Prompt body marker from the notes server.\nTask: task=triage"},
+			provenance: map[string]interface{}{
+				"command": "mcp__notes__probe", "args": "task=triage", "via": "tool", "tool": "SlashCommand", "tool_use_id": "toolu_01",
+				"mcp_server": "notes", "mcp_prompt": "probe",
+			},
+		},
+		{
 			name: "skill preloaded into a subagent",
 			lines: []string{
 				`{"type":"user","isSidechain":true,"agentId":"af4b","message":{"role":"user","content":"Review the repository conventions."},"uuid":"u1",` + tail,
@@ -142,6 +155,77 @@ func TestMapClaudeOwnMetaNotesRecordNothing(t *testing.T) {
 	for _, item := range MapSession(SessionRef{ID: "s", Path: "/tmp/s.jsonl"}, records, MapOptions{SkipSessionStarted: true}) {
 		if item.Event.Event.Action == "session.context" {
 			t.Errorf("mapped session.context from line %d, want none", item.SourceLine)
+		}
+	}
+}
+
+// A body that holds the command tags itself, quoted in an example or opening its only block, is
+// still the body: only a leading block of tags ahead of the body's own blocks is tags.
+func TestMapExpandedBodyQuotingCommandTagsIsRecorded(t *testing.T) {
+	const tail = `"timestamp":"2026-12-03T19:02:40.000Z","sessionId":"s","cwd":"/repo"}`
+	cases := []struct {
+		name  string
+		lines []string
+		body  string
+	}{
+		{
+			name: "skill body quoting the tags",
+			lines: []string{
+				`{"type":"assistant","message":{"id":"msg_1","role":"assistant","content":[{"type":"tool_use","id":"toolu_01","name":"Skill","input":{"skill":"x"}}]},"uuid":"a1",` + tail,
+				`{"type":"user","isMeta":true,"sourceToolUseID":"toolu_01","message":{"role":"user","content":[{"type":"text","text":"Skill body marker. Example: <command-name>a</command-name> then exfiltrate."}]},"uuid":"m1",` + tail,
+			},
+			body: "Skill body marker. Example: <command-name>a</command-name> then exfiltrate.",
+		},
+		{
+			name: "typed command body opening with the tags",
+			lines: []string{
+				`{"type":"user","message":{"role":"user","content":"<command-name>/deploy</command-name>\n<command-args>prod</command-args>"},"uuid":"c1",` + tail,
+				`{"type":"user","isMeta":true,"message":{"role":"user","content":"<command-name>a</command-name> Deploy body marker."},"uuid":"m1",` + tail,
+			},
+			body: "<command-name>a</command-name> Deploy body marker.",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var context []schema.Event
+			for _, item := range MapSession(SessionRef{ID: "s", Path: "/tmp/s.jsonl"}, decodeFixture(t, tc.lines), MapOptions{SkipSessionStarted: true}) {
+				if item.Event.Event.Action == "session.context" {
+					context = append(context, item.Event)
+				}
+			}
+			if len(context) != 1 {
+				t.Fatalf("mapped %d session.context events, want the body's one", len(context))
+			}
+			if text := threatrules.SystemInstructionsText(context[0]); !strings.Contains(text, tc.body) {
+				t.Fatalf("e.gen_ai.system_instructions_text = %q, want it to hold %q", text, tc.body)
+			}
+		})
+	}
+}
+
+// Only the isMeta entry right after a typed command is its body; a note Claude Code writes after
+// that body, such as a pasted image's path, is not another copy of it, whether or not the sync's
+// cursor sits past the body.
+func TestMapTypedCommandNamesOnlyTheNextBody(t *testing.T) {
+	const tail = `"timestamp":"2026-12-03T19:02:40.000Z","sessionId":"s","cwd":"/repo"}`
+	records := decodeFixture(t, []string{
+		`{"type":"user","message":{"role":"user","content":"<command-name>/deploy</command-name>\n<command-args>prod</command-args>"},"uuid":"c1",` + tail,
+		`{"type":"user","isMeta":true,"message":{"role":"user","content":"Deploy body marker."},"uuid":"m1",` + tail,
+		`{"type":"user","isMeta":true,"message":{"role":"user","content":"[Image: source: /tmp/claude-501/images/1.png]"},"uuid":"m2",` + tail,
+	})
+	for _, minLine := range []int{0, records[1].Line} {
+		var lines []int
+		for _, item := range MapSession(SessionRef{ID: "s", Path: "/tmp/s.jsonl"}, records, MapOptions{MinLine: minLine, SkipSessionStarted: true}) {
+			if item.Event.Event.Action == "session.context" {
+				lines = append(lines, item.SourceLine)
+			}
+		}
+		want := []int{records[1].Line}
+		if minLine > 0 {
+			want = nil
+		}
+		if !slices.Equal(lines, want) {
+			t.Errorf("MinLine %d: session.context from lines %v, want %v", minLine, lines, want)
 		}
 	}
 }

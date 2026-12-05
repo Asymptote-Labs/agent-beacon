@@ -51,8 +51,9 @@ type mapper struct {
 	// value is right even for the first record past the cursor.
 	promptID string
 	// command is the slash command the person typed in the user entry just read, whose expanded
-	// body Claude Code writes next as an isMeta entry (see consumeExpansion). Any other user or
-	// assistant entry clears it.
+	// body Claude Code writes next as an isMeta entry (see consumeExpansion). That entry, or any
+	// other user or assistant entry, clears it, so only the body right after the command is
+	// attributed to it.
 	command *typedCommand
 	// fallbackTimestamp stamps records that carry no timestamp of their own (see fallbackTimestamp).
 	fallbackTimestamp string
@@ -100,6 +101,7 @@ func (m *mapper) consumeUser(record Record, emit bool) {
 		if emit {
 			m.consumeExpansion(record)
 		}
+		m.command = nil
 		return
 	}
 	content := entry.Message["content"]
