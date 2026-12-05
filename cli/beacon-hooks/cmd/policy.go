@@ -87,9 +87,18 @@ func enforcePolicy(logger *logging.Logger, input map[string]interface{}, session
 	if len(candidates) == 0 {
 		candidates = []policyCandidate{candidate}
 	}
+	// One deadline for the whole call, however many files it changes: the hook must answer inside
+	// the runtime's own timeout, and a provider that is slow on every file would otherwise cost the
+	// per-call Timeout once per file. When the budget runs out the remaining files go unasked and
+	// the call is allowed -- the same fail-open a single timed-out request gets.
+	ctx, cancel := context.WithTimeout(context.Background(), policy.Timeout)
+	defer cancel()
 	var resp policycontract.Response
 	for _, next := range candidates {
-		resp = policy.Evaluate(context.Background(), policy.Request{
+		if ctx.Err() != nil {
+			break
+		}
+		resp = policy.Evaluate(ctx, policy.Request{
 			Phase:    phase,
 			Platform: platformFlag,
 			Event:    next.event(),
