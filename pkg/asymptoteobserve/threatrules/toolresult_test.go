@@ -78,6 +78,13 @@ func TestToolResultTextMatchesRetainedReadTypeResults(t *testing.T) {
 		"mcp-named tool.completed": toolResultEvent("tool.completed", "mcp__tickets__get_issue", injectedNotes),
 		"webfetch tool.invoked":    toolResultEvent("tool.invoked", "WebFetch", map[string]interface{}{"code": 200.0, "result": injectedNotes}),
 		"web_fetch tool.completed": toolResultEvent("tool.completed", "web_fetch", injectedNotes),
+		// Codex records an MCP resource read under its own tool name, without the mcp__ prefix.
+		"read_mcp_resource tool.completed": toolResultEvent("tool.completed", "read_mcp_resource", map[string]interface{}{
+			"contents": []interface{}{map[string]interface{}{"uri": "notes://item", "mimeType": "text/plain", "text": injectedNotes}},
+		}),
+		// Claude Code's LSP hover returns the doc comment of code the agent did not write.
+		"LSP tool.invoked":   toolResultEvent("tool.invoked", "LSP", map[string]interface{}{"operation": "hover", "result": injectedNotes}),
+		"LSP tool.completed": toolResultEvent("tool.completed", "LSP", injectedNotes),
 	}
 	for name, event := range cases {
 		t.Run(name, func(t *testing.T) {

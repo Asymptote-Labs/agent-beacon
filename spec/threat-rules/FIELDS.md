@@ -209,8 +209,10 @@ A field marked with a spec version needs a rule that declares that version or la
   runtime-provided instructions such as a skill index, never operator prompt text.
   Each part is capped at 4096 bytes and secret-redacted like other retained text; empty otherwise.
 - `e.gen_ai.tool.call.result_text`: `gen_ai.tool.call.result` as text, only on read-type tool
-  results (`file.read`, `mcp.tool_invoked`, MCP-named tools, web fetch/search tools, a
-  `tool.path` that is an http(s) URL) whose content was retained. String leaves of an
+  results (`file.read`, `mcp.tool_invoked`, MCP-named tools, web fetch/search tools, MCP
+  resource tools (`read_mcp_resource`, `list_mcp_resources`, `list_mcp_resource_templates`),
+  the language-server tool `LSP`, a `tool.path` that is an http(s) URL) whose content was
+  retained. String leaves of an
   object or list result are joined one per line;
   content blocks in a list contribute their text without metadata or encoded bytes.
   Capped at 4096 bytes and secret-redacted like other retained text; empty otherwise.
