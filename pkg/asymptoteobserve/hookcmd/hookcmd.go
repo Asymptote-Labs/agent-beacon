@@ -126,6 +126,12 @@ func binaries(fields []string) (beacon, legacy bool) {
 	return strings.HasSuffix(name, BinaryStem), strings.HasSuffix(name, LegacyBinaryStem)
 }
 
+// Executable returns the program a hook command runs, unquoted, with the same prefixes skipped
+// as executable: the path a runtime will start. It is "" when the command names no program.
+func Executable(command string) string {
+	return executable(Fields(command))
+}
+
 // executable returns the program a command runs, skipping the `env` and `VAR=value` prefixes
 // POSIX hook commands have been written with (Hermes's were `env BEACON_ENDPOINT_MODE=1 ...`).
 func executable(fields []string) string {

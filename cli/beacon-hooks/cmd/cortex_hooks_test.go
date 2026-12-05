@@ -397,6 +397,19 @@ func writeCortexHooks(t *testing.T, hooks map[string][]map[string]interface{}) {
 	original := cortexHooksPath
 	cortexHooksPath = func() string { return path }
 	t.Cleanup(func() { cortexHooksPath = original })
+	runAsBeaconCortexBinary(t)
+}
+
+// beaconCortexBinary is the binary beaconCortexHook names.
+const beaconCortexBinary = "/Users/dev/.beacon/endpoint/hooks/beacon-hooks"
+
+// runAsBeaconCortexBinary makes this run the binary beaconCortexHook names, so an entry it wrote
+// is this binary's own.
+func runAsBeaconCortexBinary(t *testing.T) {
+	t.Helper()
+	original := cortexOwnBinary
+	cortexOwnBinary = func() string { return resolvedBinaryPath(beaconCortexBinary) }
+	t.Cleanup(func() { cortexOwnBinary = original })
 }
 
 func cortexGroup(command string) map[string]interface{} {
