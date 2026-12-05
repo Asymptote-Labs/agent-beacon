@@ -123,6 +123,19 @@ func runPostTool(cmd *cobra.Command, args []string) {
 		// is a read, a shell command, an MCP call or a rejected write -- and it falls through to
 		// the observing path below, which still records the call.
 		params = parseKimiEdit(input, logger)
+	} else if platformFlag == juniePlatform {
+		// Junie gets its own reader for `apply_patch`, which changes several files in one call and
+		// is recorded as one edit per file, and so that the operation a Write and an Edit record
+		// comes from the same table the action classifier reads. An empty result is not a failure
+		// -- it means this payload is a read, a shell command or an MCP call -- and it falls
+		// through to the observing path below, which still records the call.
+		if edits := parseJunieEdits(input, logger); len(edits) > 0 {
+			for _, edit := range edits {
+				recordLocalEdit(edit, input, logger)
+			}
+			outputJSON(emptyResponse)
+			return
+		}
 	} else if platformFlag == goosePlatform {
 		// goose gets its own reader rather than riding parseClaudeCopilotInput for two reasons the
 		// shared reader cannot be told about: its edit tool names the replaced span `before` and
@@ -489,6 +502,12 @@ func emitPostToolObserved(logger *logging.Logger, input map[string]interface{}) 
 	if platformFlag == kimiPlatform {
 		applyKimiToolResult(fields, toolName, toolInput, input)
 	}
+	// Junie's shell result carries its merged output under `stdout` and the real exit code beside
+	// it, neither of which the shared reader writes. Junie sends no failure event and no `error`,
+	// so the shared failure branch below never fires for it.
+	if platformFlag == juniePlatform {
+		applyJunieToolResult(fields, toolName, toolResponse)
+	}
 	if reportedPostToolFailure(hookEvent, input) {
 		emitHookEvent(logger, "tool.failed", "tool", "high", "Tool execution failed", input, fields)
 		return
@@ -691,6 +710,11 @@ func isFileEditTool(platform, toolName string) bool {
 	// difference that does not exist.
 	if platform == kimiPlatform {
 		return isKimiFileEditTool(toolName, nil)
+	}
+	// Junie's `apply_patch` and its case-insensitive names are not in the Claude Code fallback
+	// below; the taxonomy answers from the table the action classifier reads.
+	if platform == juniePlatform {
+		return isJunieFileEditTool(toolName)
 	}
 	// Muse Code's tool names are not published, and the fallback below is Claude Code's PascalCase
 	// set, which a snake_case runtime never matches -- so without a branch here a Muse file edit

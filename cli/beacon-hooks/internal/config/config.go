@@ -27,6 +27,7 @@ var (
 	KiroDir        = filepath.Join(BeaconDir, "kiro")
 	DshDir         = filepath.Join(BeaconDir, "dsh")
 	KimiDir        = filepath.Join(BeaconDir, "kimi")
+	JunieDir       = filepath.Join(BeaconDir, "junie")
 	ClineDir       = filepath.Join(BeaconDir, "cline")
 )
 
@@ -118,6 +119,8 @@ func GetStateDir(platform string) string {
 		return DshDir
 	case "kimi":
 		return KimiDir
+	case "junie":
+		return JunieDir
 	case "cline":
 		return ClineDir
 	default:
