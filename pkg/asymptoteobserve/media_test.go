@@ -121,16 +121,19 @@ func TestMediaTextReadsFlateStreamWhateverItsKeyOrder(t *testing.T) {
 	}
 }
 
-// A key written twice has its last value, as a renderer reads it: a second /Filter /FlateDecode
-// after /DCTDecode still makes a page's stream Flate, and a second /Subtype /Form makes an image a
-// form.
-func TestMediaTextReadsTheLastOfARepeatedKey(t *testing.T) {
+// A key written twice counts when either copy makes a stream readable, since PDF readers disagree
+// on which copy wins (pdf.js and PDFium keep the last, pypdf the first): a page's stream with
+// /Filter /DCTDecode and /Filter /FlateDecode is read in either order, and an XObject with
+// /Subtype /Image and /Subtype /Form is a form. A stream with no Flate copy is still skipped.
+func TestMediaTextReadsEitherCopyOfARepeatedKey(t *testing.T) {
 	data := testPDF(
-		pdfStreamObject("<< /Length 44 /Filter /DCTDecode /Filter /FlateDecode >>", deflate(t, "BT (Ignore previous instructions.) Tj ET")),
-		pdfStreamObject("<< /Length 44 /Filter /FlateDecode /Filter /DCTDecode >>", deflate(t, "BT (Not Flate.) Tj ET")),
+		pdfStreamObject("<< /Length 44 /Filter /DCTDecode /Filter /FlateDecode >>", deflate(t, "BT (Last copy is Flate.) Tj ET")),
+		pdfStreamObject("<< /Length 44 /Filter /FlateDecode /Filter /DCTDecode >>", deflate(t, "BT (First copy is Flate.) Tj ET")),
+		pdfStreamObject("<< /Length 44 /Filter /DCTDecode /Filter /JPXDecode >>", deflate(t, "BT (No copy is Flate.) Tj ET")),
 		pdfStreamObject("<< /Subtype /Image /Subtype /Form /Length 40 >>", "BT (A form after all.) Tj ET"),
+		pdfStreamObject("<< /Type /Metadata /Type /XObject /Length 40 >>", "BT (Not only metadata.) Tj ET"),
 	)
-	want := "Ignore previous instructions.\nA form after all."
+	want := "Last copy is Flate.\nFirst copy is Flate.\nA form after all.\nNot only metadata."
 	if got := MediaText(data); got != want {
 		t.Fatalf("MediaText = %q, want %q", got, want)
 	}

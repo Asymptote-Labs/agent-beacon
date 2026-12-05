@@ -246,8 +246,8 @@ func (t *mediaTextReader) pdf(data []byte) {
 		case pdfDrawn:
 			return true
 		case pdfXObject:
-			subtype, _ := pdfKey(o.value, "/Subtype")
-			return pdfValueIs(subtype, "/Form")
+			// A repeated /Subtype is a form when any copy says so: readers differ on which copy wins.
+			return pdfAnyKey(o.value, "/Subtype", func(v []byte) bool { return pdfValueIs(v, "/Form") })
 		}
 		return false
 	})
@@ -536,13 +536,13 @@ func (t *mediaTextReader) pdfObjectStream(dict, data []byte) ([]byte, bool) {
 // the next one's offset. It reports false when the offsets do not increase, as PDF 1.7 §7.5.7
 // requires, so the objects cannot all be told apart.
 func pdfCompressedObjects(dict, objects []byte, fn func(num int, value []byte)) bool {
-	n, _ := pdfKey(dict, "/N")
-	count, ok := pdfUintValue(n)
+	count, ok := 0, false
+	pdfAnyKey(dict, "/N", func(v []byte) bool { count, ok = pdfUintValue(v); return ok })
 	if !ok {
 		return true
 	}
-	first, _ := pdfKey(dict, "/First")
-	start, ok := pdfUintValue(first)
+	start := 0
+	pdfAnyKey(dict, "/First", func(v []byte) bool { start, ok = pdfUintValue(v); return ok })
 	if !ok || start > len(objects) {
 		return true
 	}
@@ -708,19 +708,21 @@ func pdfUint(digits []byte) (int, bool) {
 
 // pdfFlateOnly reports whether a stream dictionary names FlateDecode as its one filter, written
 // either as a name or as a one-element array. Only another name inside the array is a second
-// filter; a name after a bare /FlateDecode is the dictionary's next key.
+// filter; a name after a bare /FlateDecode is the dictionary's next key. A /Filter written twice
+// counts when either copy does: pdf.js and PDFium keep the last copy, pypdf the first.
 func pdfFlateOnly(dict []byte) bool {
-	filter, _ := pdfKey(dict, "/Filter")
-	start, end := pdfToken(filter, 0)
-	if string(filter[start:end]) != "[" {
-		return pdfNameIs(filter[start:end], "/FlateDecode")
-	}
-	start, end = pdfToken(filter, end)
-	if !pdfNameIs(filter[start:end], "/FlateDecode") {
-		return false
-	}
-	start, end = pdfToken(filter, end)
-	return string(filter[start:end]) == "]"
+	return pdfAnyKey(dict, "/Filter", func(filter []byte) bool {
+		start, end := pdfToken(filter, 0)
+		if string(filter[start:end]) != "[" {
+			return pdfNameIs(filter[start:end], "/FlateDecode")
+		}
+		start, end = pdfToken(filter, end)
+		if !pdfNameIs(filter[start:end], "/FlateDecode") {
+			return false
+		}
+		start, end = pdfToken(filter, end)
+		return string(filter[start:end]) == "]"
+	})
 }
 
 const pdfWhitespace = " \t\r\n\f\x00"
@@ -802,19 +804,18 @@ func pdfValueIs(value []byte, want string) bool {
 	return pdfNameIs(value[start:end], want)
 }
 
-// pdfKey returns what follows the name key at the top level of dict, and reports whether dict has
-// it. dict is read token by token, so neither a string's bytes nor a key of a dictionary nested in
-// it is a key, and neither is a name that is a value (/Type /N). A key written twice has its last
-// value, as renderers read it (pdf.js Dict.set, PDFium SetFor overwrite an earlier entry).
-func pdfKey(dict []byte, key string) ([]byte, bool) {
-	depth, isKey, last := 0, false, -1
+// pdfAnyKey calls fn with what follows each top-level copy of the name key in dict, in order, and
+// reports whether fn returned true for one (it stops there). dict is read token by token, once, so
+// neither a string's bytes nor a key of a dictionary nested in it is a key, and neither is a name
+// that is a value (/Type /N). Every copy of a repeated key is offered because PDF readers disagree
+// on which one counts (pdf.js and PDFium keep the last, pypdf the first): a stream is read when any
+// copy makes it readable.
+func pdfAnyKey(dict []byte, key string, fn func(value []byte) bool) bool {
+	depth, isKey := 0, false
 	for i := 0; ; {
 		start, end := pdfToken(dict, i)
 		if start == len(dict) {
-			if last < 0 {
-				return nil, false
-			}
-			return dict[last:], true
+			return false
 		}
 		token := dict[start:end]
 		i = end
@@ -834,8 +835,8 @@ func pdfKey(dict []byte, key string) ([]byte, bool) {
 			continue
 		}
 		if token[0] == '/' && isKey {
-			if pdfNameIs(token, key) {
-				last = end
+			if pdfNameIs(token, key) && fn(dict[end:]) {
+				return true
 			}
 			isKey = false
 			continue
@@ -846,18 +847,18 @@ func pdfKey(dict []byte, key string) ([]byte, bool) {
 }
 
 func pdfHasKey(dict []byte, key string) bool {
-	_, ok := pdfKey(dict, key)
-	return ok
+	return pdfAnyKey(dict, key, func([]byte) bool { return true })
 }
 
 // pdfNotContent reports whether a stream dictionary marks its stream as something other than text
 // a page draws: any /Subtype but a form XObject's (an image, a Type1C or OpenType font file, XML
 // metadata), the /Length1, /Length2 or /Length3 of an embedded font file, the /N of an ICC color
 // profile, or a /Type of metadata, an embedded file, an object stream or a cross-reference stream.
+// A repeated /Subtype or /Type marks it only when no copy leaves it content, as pdfAnyKey explains.
 // It decides only for a stream the structure does not name: a renderer checks none of these keys
 // on a stream a page draws, so on one they hide nothing.
 func pdfNotContent(dict []byte) bool {
-	if value, ok := pdfKey(dict, "/Subtype"); ok && !pdfValueIs(value, "/Form") {
+	if pdfHasKey(dict, "/Subtype") && !pdfAnyKey(dict, "/Subtype", func(v []byte) bool { return pdfValueIs(v, "/Form") }) {
 		return true
 	}
 	for _, key := range []string{"/Length1", "/Length2", "/Length3", "/N"} {
@@ -865,14 +866,15 @@ func pdfNotContent(dict []byte) bool {
 			return true
 		}
 	}
-	if value, ok := pdfKey(dict, "/Type"); ok {
+	notContentType := func(v []byte) bool {
 		for _, name := range []string{"/Metadata", "/EmbeddedFile", "/ObjStm", "/XRef"} {
-			if pdfValueIs(value, name) {
+			if pdfValueIs(v, name) {
 				return true
 			}
 		}
+		return false
 	}
-	return false
+	return pdfHasKey(dict, "/Type") && !pdfAnyKey(dict, "/Type", func(v []byte) bool { return !notContentType(v) })
 }
 
 // pdfStrings reads the strings of one content stream: literal ("(...)", with their escapes) and
