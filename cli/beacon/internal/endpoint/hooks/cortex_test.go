@@ -53,7 +53,13 @@ func TestInstallCortexRegistersEveryEventTheHooksBinaryReads(t *testing.T) {
 		if !strings.Contains(hook.Command, "--log '/tmp/runtime.jsonl'") || !strings.Contains(hook.Command, "--config '/tmp/config.json'") {
 			t.Errorf("%s command = %q, want the endpoint log and config flags", event, hook.Command)
 		}
-		if !strings.HasPrefix(hook.Command, "'/tmp/beacon hooks/beacon-hooks'") {
+		// Windows runs the command through PowerShell, which needs the call operator in front of a
+		// quoted path (see cortexCommandPrefix); the path is quoted the same way on every platform.
+		wantPrefix := "'/tmp/beacon hooks/beacon-hooks' "
+		if runtime.GOOS == "windows" {
+			wantPrefix = "& " + wantPrefix
+		}
+		if !strings.HasPrefix(hook.Command, wantPrefix) {
 			t.Errorf("%s command = %q, want the binary path quoted", event, hook.Command)
 		}
 	}
