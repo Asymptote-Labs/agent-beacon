@@ -21,15 +21,16 @@ const (
 	FieldPromptText      = "prompt.text"
 	FieldToolResultText  = "gen_ai.tool.call.result_text"
 	FieldToolDescription = "gen_ai.tool.description"
+	FieldCommandOutput   = "command.output"
 )
 
 // Fields lists the fields an excerpt may extend, in the order a writer reads them.
-var Fields = []string{FieldPromptText, FieldToolResultText, FieldToolDescription}
+var Fields = []string{FieldPromptText, FieldToolResultText, FieldToolDescription, FieldCommandOutput}
 
 // IsField reports whether name is one of Fields.
 func IsField(name string) bool {
 	switch name {
-	case FieldPromptText, FieldToolResultText, FieldToolDescription:
+	case FieldPromptText, FieldToolResultText, FieldToolDescription, FieldCommandOutput:
 		return true
 	}
 	return false

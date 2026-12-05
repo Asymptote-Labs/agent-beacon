@@ -2543,7 +2543,8 @@ type EventSanitizeOptions struct {
 	// which is what that event is about.
 	GenAIOutputLimit int
 	// Excerpts, when set, keeps in the content marker the excerpts of what the cut of prompt.text,
-	// the tool result and the tool description removed that the active rules would match on.
+	// the tool result, the tool description and command.output removed that the active rules
+	// would match on.
 	Excerpts *Excerpter
 }
 
