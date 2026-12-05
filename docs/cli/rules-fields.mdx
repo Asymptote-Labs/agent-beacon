@@ -31,7 +31,7 @@ Threat-rule expressions bind each Beacon event as `e`. Field paths mirror the ev
 | `e.gen_ai.tool.description` | Match a tool's description, with the excerpts kept past the cut |
 | `e.content.excerpts`, `e.content.excerpt_scan` | Read the excerpts a writer kept past its cut and how far it searched (needs `spec: threat-rules/v2.1`) |
 | `e.gen_ai.system_instructions_text` | Match runtime-provided context, such as the skill index or a loaded `CLAUDE.md` on `session.context`, when retained (derived by the engine from text parts) |
-| `e.system_context.kind` | Tell what a `session.context` event holds: a skill index (`skill_listing`), an instruction file (`instructions`), hook output (`hook_output`), the subagent listing (`agent_listing`), git status (`workspace_state`), MCP server instructions (`mcp_instructions`) or an attached file (`attached_file`) |
+| `e.system_context.kind` | Tell what a `session.context` event holds: a skill index (`skill_listing`), an instruction file (`instructions`), hook output (`hook_output`), the subagent listing (`agent_listing`), git status (`workspace_state`), MCP server instructions (`mcp_instructions`), an attached file (`attached_file`), the system prompt (`system_prompt`) or the runtime's own tool definitions (`tool_definitions`) |
 | `e.gen_ai.usage.input_tokens` | Match normalized token usage fields |
 
 ## Examples
