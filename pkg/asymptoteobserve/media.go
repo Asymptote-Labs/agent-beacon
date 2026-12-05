@@ -533,18 +533,20 @@ func (t *mediaTextReader) pdfObjectStream(dict, data []byte) ([]byte, bool) {
 
 // pdfCompressedObjects calls fn with the number and value of each object an object stream holds:
 // its /N pairs of an object number and the offset of its value from /First, each value running to
-// the next one's offset. It reports false when the offsets do not increase, as PDF 1.7 §7.5.7
-// requires, so the objects cannot all be told apart.
+// the next one's offset. It reports false when the objects cannot all be told apart: the offsets
+// do not increase, as PDF 1.7 §7.5.7 requires, /First lies past the stream's bytes, or copies of a
+// repeated /N or /First disagree (readers differ on which copy wins).
 func pdfCompressedObjects(dict, objects []byte, fn func(num int, value []byte)) bool {
-	count, ok := 0, false
-	pdfAnyKey(dict, "/N", func(v []byte) bool { count, ok = pdfUintValue(v); return ok })
-	if !ok {
+	count, found, agree := pdfUintKey(dict, "/N")
+	if !agree {
+		return false
+	}
+	if !found {
 		return true
 	}
-	start := 0
-	pdfAnyKey(dict, "/First", func(v []byte) bool { start, ok = pdfUintValue(v); return ok })
-	if !ok || start > len(objects) {
-		return true
+	start, foundFirst, agreeFirst := pdfUintKey(dict, "/First")
+	if !agree || !foundFirst || !agreeFirst || start > len(objects) {
+		return false
 	}
 	header, values := objects[:start], objects[start:]
 	num, offset, i, ok := pdfObjectPair(header, 0)
@@ -561,6 +563,22 @@ func pdfCompressedObjects(dict, objects []byte, fn func(num int, value []byte)) 
 		num, offset, i, ok = nextNum, nextOffset, next, more
 	}
 	return true
+}
+
+// pdfUintKey reads a key whose value is a non-negative integer. agree is false when a copy of a
+// repeated key is not such an integer or names a different one than another copy.
+func pdfUintKey(dict []byte, key string) (value int, found, agree bool) {
+	agree = true
+	pdfAnyKey(dict, key, func(v []byte) bool {
+		n, ok := pdfUintValue(v)
+		if !ok || (found && n != value) {
+			agree = false
+			return true
+		}
+		value, found = n, true
+		return false
+	})
+	return value, found, agree
 }
 
 // pdfObjectPair reads an object stream's pair of object number and offset at i.
