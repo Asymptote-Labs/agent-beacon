@@ -1,0 +1,1 @@
+{"idiom": 0, "why": "The Set-NetFirewallProfile branch matches `-Enabled False` against the whole raw command line (e.command.command) instead of that parsed command's own args. That breaks the corpus idiom of asking parsed_commands, and a separate `-Enabled False` elsewhere on the line, such as in an echo after `Set-NetFirewallProfile -Enabled True`, would wrongly fire."}

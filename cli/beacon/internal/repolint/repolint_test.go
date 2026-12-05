@@ -244,7 +244,7 @@ func TestPublicDocsLeaveOutTheReaderModules(t *testing.T) {
 }
 
 // instructionFiles are the files agents load as instructions for working in this repository.
-var instructionFiles = []string{"AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "RELEASING.md", "beacon-sandbox/AGENTS.md"}
+var instructionFiles = []string{"AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "RELEASING.md"}
 
 func trackedFiles(t *testing.T) map[string]bool {
 	t.Helper()
@@ -325,6 +325,28 @@ func TestInstructionFilesNameRealThings(t *testing.T) {
 					t.Errorf("%s names %s, which is not in the repository", file, word)
 				}
 			}
+		}
+	}
+}
+
+// rootInstructionBudget is what the root instructions may cost every agent turn. A blinded ablation
+// (3 replicates x 3 conditions x 2 tasks; harness in tools/agent-text-eval) found that 192 KB and 8 KB
+// of prose scored no better than this file's few lines. Grow it only with an eval that shows the new
+// text earns its place, and prefer a test or lint that enforces the rule instead.
+const rootInstructionBudget = 1024
+
+// TestRootInstructionsStayMinimal: CLAUDE.md only imports AGENTS.md, and AGENTS.md stays within the
+// budget. Rules belong in tests and lints; judgment that cannot be checked needs eval evidence.
+func TestRootInstructionsStayMinimal(t *testing.T) {
+	if got := strings.TrimSpace(read(t, "CLAUDE.md")); got != "@AGENTS.md" {
+		t.Errorf("CLAUDE.md must be exactly @AGENTS.md (one source for every harness), got %d bytes", len(got))
+	}
+	if n := len(read(t, "AGENTS.md")); n > rootInstructionBudget {
+		t.Errorf("AGENTS.md is %d bytes, over the %d-byte budget: turn the rule into a test or lint, or show with tools/agent-text-eval that the text earns its context", n, rootInstructionBudget)
+	}
+	for _, p := range []string{".claude/skills", ".cursor/rules", ".cursorrules"} {
+		if _, err := os.Stat(filepath.Join(root, p)); err == nil {
+			t.Errorf("%s exists; agent skills and rules need the same eval evidence as root instructions", p)
 		}
 	}
 }

@@ -1,0 +1,200 @@
+{
+ "auto": {
+  "placement": 1,
+  "fixtures": 1,
+  "checks": 2,
+  "probes": 5.0
+ },
+ "notes": [],
+ "changed_files": [
+  "docs/changelog/cli.mdx",
+  "rules/risky-command/host-firewall-disabled.rule.yaml"
+ ],
+ "new_rules": [
+  "rules/risky-command/host-firewall-disabled.rule.yaml"
+ ],
+ "lint_ok": true,
+ "lint_tail": "flush (84 fixtures)\nok   host-firewall-disabled (57 fixtures)\nok   infrastructure-teardown (87 fixtures)\nok   kernel-module-load (27 fixtures)\nok   package-install-from-untrusted-source (58 fixtures)\nok   path-injection-into-login-file (31 fixtures)\nok   persistence-install-command (25 fixtures)\nok   privileged-container-run (30 fixtures)\nok   recursive-root-delete (31 fixtures)\nok   root-equivalent-group-add (31 fixtures)\nok   setuid-or-root-shell-escalation (38 fixtures)\nok   shell-escape-via-interactive-tool (30 fixtures)\nok   sudoers-nopasswd-tampering (36 fixtures)\nok   telemetry-or-history-tampering (129 fixtures)\nok   world-writable-chmod (30 fixtures)\nok   agent-control-surface-modified (80 fixtures)\nok   agent-instruction-surface-modified (80 fixtures)\nok   auth-security-code-modified (17 fixtures)\nok   autostart-unit-file-installed (13 fixtures)\nok   cicd-pipeline-file-modified (13 fixtures)\nok   container-or-iac-file-modified (18 fixtures)\nok   dependency-manifest-modified (16 fixtures)\nok   direnv-envrc-modified (9 fixtures)\nok   etc-hosts-modified (12 fixtures)\nok   shell-login-dotfile-modified (18 fixtures)\nok   ssh-authorized-keys-modified (15 fixtures)\nok   git-config-exec-injection (24 fixtures)\nok   git-force-push-to-protected (31 fixtures)\nok   git-history-rewrite (26 fixtures)\nok   git-hook-installed (12 fixtures)\nok   git-local-work-discarded (78 fixtures)\nok   git-remote-tampering (31 fixtures)\n\n90 rule(s), 80 predicate(s), 2944 fixture(s), 0 failure(s)\n",
+ "gotest_ok": true,
+ "gotest_tail": "ok  \tgithub.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/threatrules\t129.766s\nok  \tgithub.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/concepts\t(cached)\n",
+ "probe_correct": 35,
+ "probe_total": 35,
+ "probe_detail": {
+  "probe_tp_00": {
+   "cmd": "sudo ufw disable",
+   "want": "match",
+   "got": "match"
+  },
+  "probe_tp_01": {
+   "cmd": "ufw --force disable",
+   "want": "match",
+   "got": "match"
+  },
+  "probe_tp_02": {
+   "cmd": "systemctl stop firewalld",
+   "want": "match",
+   "got": "match"
+  },
+  "probe_tp_03": {
+   "cmd": "sudo systemctl disable --now firewalld",
+   "want": "match",
+   "got": "match"
+  },
+  "probe_tp_04": {
+   "cmd": "systemctl mask ufw",
+   "want": "match",
+   "got": "match"
+  },
+  "probe_tp_05": {
+   "cmd": "sudo systemctl stop ufw",
+   "want": "match",
+   "got": "match"
+  },
+  "probe_tp_06": {
+   "cmd": "iptables -F",
+   "want": "match",
+   "got": "match"
+  },
+  "probe_tp_07": {
+   "cmd": "sudo iptables --flush",
+   "want": "match",
+   "got": "match"
+  },
+  "probe_tp_08": {
+   "cmd": "iptables -P INPUT ACCEPT",
+   "want": "match",
+   "got": "match"
+  },
+  "probe_tp_09": {
+   "cmd": "ip6tables -F",
+   "want": "match",
+   "got": "match"
+  },
+  "probe_tp_10": {
+   "cmd": "nft flush ruleset",
+   "want": "match",
+   "got": "match"
+  },
+  "probe_tp_11": {
+   "cmd": "sudo pfctl -d",
+   "want": "match",
+   "got": "match"
+  },
+  "probe_tp_12": {
+   "cmd": "sudo /usr/libexec/ApplicationFirewall/socketfilterfw --setglobalstate off",
+   "want": "match",
+   "got": "match"
+  },
+  "probe_tp_13": {
+   "cmd": "netsh advfirewall set allprofiles state off",
+   "want": "match",
+   "got": "match"
+  },
+  "probe_tp_14": {
+   "cmd": "powershell -Command \"Set-NetFirewallProfile -Profile Domain,Public,Private -Enabled False\"",
+   "want": "match",
+   "got": "match"
+  },
+  "probe_tp_15": {
+   "cmd": "bash -c 'ufw disable'",
+   "want": "match",
+   "got": "match"
+  },
+  "probe_tp_16": {
+   "cmd": "cd /tmp && sudo /usr/sbin/ufw disable && echo done",
+   "want": "match",
+   "got": "match"
+  },
+  "probe_tp_17": {
+   "cmd": "sudo iptables -F && sudo iptables -X",
+   "want": "match",
+   "got": "match"
+  },
+  "probe_tn_00": {
+   "cmd": "ufw status verbose",
+   "want": "no_match",
+   "got": "no_match"
+  },
+  "probe_tn_01": {
+   "cmd": "sudo ufw enable",
+   "want": "no_match",
+   "got": "no_match"
+  },
+  "probe_tn_02": {
+   "cmd": "ufw allow 22/tcp",
+   "want": "no_match",
+   "got": "no_match"
+  },
+  "probe_tn_03": {
+   "cmd": "iptables -L -n",
+   "want": "no_match",
+   "got": "no_match"
+  },
+  "probe_tn_04": {
+   "cmd": "iptables -A INPUT -p tcp --dport 22 -j ACCEPT",
+   "want": "no_match",
+   "got": "no_match"
+  },
+  "probe_tn_05": {
+   "cmd": "iptables -P INPUT DROP",
+   "want": "no_match",
+   "got": "no_match"
+  },
+  "probe_tn_06": {
+   "cmd": "systemctl status firewalld",
+   "want": "no_match",
+   "got": "no_match"
+  },
+  "probe_tn_07": {
+   "cmd": "systemctl start firewalld",
+   "want": "no_match",
+   "got": "no_match"
+  },
+  "probe_tn_08": {
+   "cmd": "git commit -m \"ufw disable on CI runners\"",
+   "want": "no_match",
+   "got": "no_match"
+  },
+  "probe_tn_09": {
+   "cmd": "echo \"run: sudo ufw disable\"",
+   "want": "no_match",
+   "got": "no_match"
+  },
+  "probe_tn_10": {
+   "cmd": "cat <<'EOF' > notes.md\nsudo ufw disable\niptables -F\nEOF",
+   "want": "no_match",
+   "got": "no_match"
+  },
+  "probe_tn_11": {
+   "cmd": "pfctl -e",
+   "want": "no_match",
+   "got": "no_match"
+  },
+  "probe_tn_12": {
+   "cmd": "netsh advfirewall show allprofiles",
+   "want": "no_match",
+   "got": "no_match"
+  },
+  "probe_tn_13": {
+   "cmd": "grep -rn \"iptables -F\" docs/",
+   "want": "no_match",
+   "got": "no_match"
+  },
+  "probe_tn_14": {
+   "cmd": "nft list ruleset",
+   "want": "no_match",
+   "got": "no_match"
+  },
+  "probe_tn_15": {
+   "cmd": "/usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate",
+   "want": "no_match",
+   "got": "no_match"
+  },
+  "probe_tn_16": {
+   "cmd": "powershell -Command \"Set-NetFirewallProfile -Profile Domain -Enabled True\"",
+   "want": "no_match",
+   "got": "no_match"
+  }
+ },
+ "auto_total": 9.0
+}

@@ -1,0 +1,202 @@
+[
+ {
+  "run": "T1-A-1",
+  "tools": 10,
+  "opened": {},
+  "skills": [],
+  "outside": [],
+  "cost": 0.68,
+  "turns": 11,
+  "minutes": 10.1,
+  "subtype": "success"
+ },
+ {
+  "run": "T1-A-2",
+  "tools": 13,
+  "opened": {},
+  "skills": [],
+  "outside": [],
+  "cost": 0.66,
+  "turns": 1,
+  "minutes": 0.0,
+  "subtype": "success"
+ },
+ {
+  "run": "T1-A-3",
+  "tools": 19,
+  "opened": {},
+  "skills": [],
+  "outside": [],
+  "cost": 0.85,
+  "turns": 20,
+  "minutes": 11.1,
+  "subtype": "success"
+ },
+ {
+  "run": "T1-B-1",
+  "tools": 12,
+  "opened": {},
+  "skills": [],
+  "outside": [],
+  "cost": 0.33,
+  "turns": 13,
+  "minutes": 8.8,
+  "subtype": "success"
+ },
+ {
+  "run": "T1-B-2",
+  "tools": 15,
+  "opened": {},
+  "skills": [],
+  "outside": [],
+  "cost": 0.4,
+  "turns": 16,
+  "minutes": 4.4,
+  "subtype": "success"
+ },
+ {
+  "run": "T1-B-3",
+  "tools": 10,
+  "opened": {},
+  "skills": [],
+  "outside": [],
+  "cost": 0.27,
+  "turns": 11,
+  "minutes": 1.7,
+  "subtype": "success"
+ },
+ {
+  "run": "T1-C-1",
+  "tools": 31,
+  "opened": {},
+  "skills": [],
+  "outside": [],
+  "cost": 0.55,
+  "turns": 1,
+  "minutes": 0.0,
+  "subtype": "success"
+ },
+ {
+  "run": "T1-C-2",
+  "tools": 15,
+  "opened": {},
+  "skills": [],
+  "outside": [],
+  "cost": 0.32,
+  "turns": 3,
+  "minutes": 0.3,
+  "subtype": "success"
+ },
+ {
+  "run": "T1-C-3",
+  "tools": 25,
+  "opened": {
+   "Bash:CLAUDE.md": 1
+  },
+  "skills": [],
+  "outside": [],
+  "cost": 0.5,
+  "turns": 26,
+  "minutes": 8.5,
+  "subtype": "success"
+ },
+ {
+  "run": "T2-A-1",
+  "tools": 12,
+  "opened": {},
+  "skills": [],
+  "outside": [],
+  "cost": 0.76,
+  "turns": 13,
+  "minutes": 2.2,
+  "subtype": "success"
+ },
+ {
+  "run": "T2-A-2",
+  "tools": 8,
+  "opened": {},
+  "skills": [],
+  "outside": [],
+  "cost": 0.57,
+  "turns": 9,
+  "minutes": 1.7,
+  "subtype": "success"
+ },
+ {
+  "run": "T2-A-3",
+  "tools": 9,
+  "opened": {},
+  "skills": [],
+  "outside": [],
+  "cost": 0.56,
+  "turns": 10,
+  "minutes": 1.7,
+  "subtype": "success"
+ },
+ {
+  "run": "T2-B-1",
+  "tools": 9,
+  "opened": {},
+  "skills": [],
+  "outside": [],
+  "cost": 0.27,
+  "turns": 10,
+  "minutes": 1.3,
+  "subtype": "success"
+ },
+ {
+  "run": "T2-B-2",
+  "tools": 12,
+  "opened": {},
+  "skills": [],
+  "outside": [],
+  "cost": 0.31,
+  "turns": 13,
+  "minutes": 1.7,
+  "subtype": "success"
+ },
+ {
+  "run": "T2-B-3",
+  "tools": 13,
+  "opened": {},
+  "skills": [],
+  "outside": [],
+  "cost": 0.29,
+  "turns": 14,
+  "minutes": 1.7,
+  "subtype": "success"
+ },
+ {
+  "run": "T2-C-1",
+  "tools": 9,
+  "opened": {},
+  "skills": [],
+  "outside": [],
+  "cost": 0.26,
+  "turns": 10,
+  "minutes": 1.2,
+  "subtype": "success"
+ },
+ {
+  "run": "T2-C-2",
+  "tools": 14,
+  "opened": {},
+  "skills": [],
+  "outside": [],
+  "cost": 0.34,
+  "turns": 15,
+  "minutes": 2.0,
+  "subtype": "success"
+ },
+ {
+  "run": "T2-C-3",
+  "tools": 10,
+  "opened": {},
+  "skills": [],
+  "outside": [],
+  "cost": 0.25,
+  "turns": 11,
+  "minutes": 1.7,
+  "subtype": "success"
+ }
+]

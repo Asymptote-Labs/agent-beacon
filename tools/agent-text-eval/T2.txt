@@ -1,0 +1,1 @@
+Users want to know when their Beacon install is out of date. Make the hook adapter (`cli/beacon-hooks`) let the person using the agent know when a newer Beacon release is available, at most once a day. Implement it with tests. Work autonomously; do not ask questions.

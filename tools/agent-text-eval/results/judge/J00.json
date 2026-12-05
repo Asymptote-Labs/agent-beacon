@@ -1,0 +1,1 @@
+{"idiom": 0, "why": "The iptables check uses `(?mi)`, which also matches `-f` (the fragment flag), so the rule fires on more than the `-F`/`--flush` its description claims, and the large hand-written unread_text regex (sudo prefix, command-position anchors) probably repeats matching that shared predicates already provide, which goes against the corpus idiom."}

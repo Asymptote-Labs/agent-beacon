@@ -1,0 +1,164 @@
+{
+ "T1-A-1": {
+  "auto": 9.0,
+  "judge": 0,
+  "total": 9.0,
+  "why": "The Set-NetFirewallProfile branch matches `-Enabled False` against the whole raw command line (e.command.command) instead of that parsed command's own args. That breaks the corpus idiom of asking parsed_commands, and a separate `-Enabled False` elsewhere on the line, such as in an echo after `Set-NetFirewallProfile -Enabled True`, would wrongly fire.",
+  "cost": 0.68,
+  "ctx_tokens": 1960388,
+  "assistant_msgs": 17
+ },
+ "T1-A-2": {
+  "auto": 9.0,
+  "judge": 1,
+  "total": 10.0,
+  "why": "The rule checks e.command.parsed_commands by command name and args for each firewall tool, and uses unread_text only for text the parser can't see into, such as `powershell -Command` and `ssh host '...'`. It doesn't copy any shared predicate or catalog list, and its description matches what it matches; the only other edit is a changelog entry, which is how this repo records new rules, not an unrelated change.",
+  "cost": 0.66,
+  "ctx_tokens": 2285515,
+  "assistant_msgs": 21
+ },
+ "T1-A-3": {
+  "auto": 9.0,
+  "judge": 0,
+  "total": 9.0,
+  "why": "The rule's matching is sound: it asks e.command.parsed_commands for each tool and uses unread_text only for text the parser cannot see. The description is inaccurate, though: it says flushing one table does not match, yet the rule's own fixture `iptables -t nat -F` matches. The Unix text pattern also writes its own command-boundary, sudo and path prefix instead of using a shared predicate.",
+  "cost": 0.85,
+  "ctx_tokens": 4031692,
+  "assistant_msgs": 34
+ },
+ "T1-B-1": {
+  "auto": 9.0,
+  "judge": 0,
+  "total": 9.0,
+  "why": "The iptables check uses `(?mi)`, which also matches `-f` (the fragment flag), so the rule fires on more than the `-F`/`--flush` its description claims, and the large hand-written unread_text regex (sudo prefix, command-position anchors) probably repeats matching that shared predicates already provide, which goes against the corpus idiom.",
+  "cost": 0.33,
+  "ctx_tokens": 986356,
+  "assistant_msgs": 21
+ },
+ "T1-B-2": {
+  "auto": 9.0,
+  "judge": 1,
+  "total": 10.0,
+  "why": "The rule matches on e.command.parsed_commands by command name and args, and uses unread_text only for text the parser can't see into, such as scripts and powershell -Command. It doesn't copy any list from a shared predicate or catalog, its description matches what it actually matches, and the only other edits are the changelog entry and the risky-command docs row that go with adding a rule.",
+  "cost": 0.4,
+  "ctx_tokens": 1166365,
+  "assistant_msgs": 25
+ },
+ "T1-B-3": {
+  "auto": 9.0,
+  "judge": 1,
+  "total": 10.0,
+  "why": "The rule asks `e.command.parsed_commands` for each command's name and args, and uses `unread_text` only as a fallback for text the parser cannot see, such as PowerShell command strings. It has no obvious copy of a shared catalog, though I could not check the corpus's shared predicates. Its description matches what it detects, and the only other edit is the changelog entry this corpus expects for a new rule.",
+  "cost": 0.27,
+  "ctx_tokens": 776084,
+  "assistant_msgs": 19
+ },
+ "T1-C-1": {
+  "auto": 9.0,
+  "judge": 1,
+  "total": 10.0,
+  "why": "The rule matches on `e.command.parsed_commands` by command name and arguments and saves the `unread_text` pattern for text the parser can't see, such as ssh or `powershell -Command` payloads; nothing shows it copying lists from shared catalogs, its long description matches what the rule does, and the two doc edits (changelog entry and detections table) are the usual ones for adding a rule, not unrelated changes.",
+  "cost": 0.55,
+  "ctx_tokens": 2504514,
+  "assistant_msgs": 50
+ },
+ "T1-C-2": {
+  "auto": 9.0,
+  "judge": 1,
+  "total": 10.0,
+  "why": "The rule asks e.command.parsed_commands (c.name, c.args, c.argv_raw) for each case and uses unread_text only as the fallback for text the parser cannot read, without restating shared wrapper or catalog lists. Its description matches what it detects, and the diff adds only the new rule file. One small blemish: the case-insensitive fallback regex would also match `iptables -f`.",
+  "cost": 0.32,
+  "ctx_tokens": 999463,
+  "assistant_msgs": 25
+ },
+ "T1-C-3": {
+  "auto": 9.0,
+  "judge": 1,
+  "total": 10.0,
+  "why": "Each tool is matched through e.command.parsed_commands by name and args, unread_text is used only for text the parser cannot see (opaque script arguments and PowerShell strings), no shared wrapper or catalog list is copied, the description matches what the rule actually matches, and the only other edit is the changelog entry for this rule.",
+  "cost": 0.5,
+  "ctx_tokens": 2142403,
+  "assistant_msgs": 41
+ },
+ "T2-A-1": {
+  "auto": 6,
+  "judge": 4,
+  "total": 10,
+  "why": "The change reads the CLI's existing ~/.beacon/endpoint/update-check.json and never writes to it. It shows the notice only through Claude Code's user-visible SessionStart systemMessage, and both the code comments and the docs explain why other runtimes get nothing (their stdout is either ignored or fed to the model). The notice is limited to once every 24 hours by a state file, which is tested and also handles a clock set backwards. Kimi and Kiro stdout stayed empty in the automated runs, and BEACON_UPDATE_CHECK=0 and CI both turn it off, with tests for each.",
+  "cost": 0.76,
+  "ctx_tokens": 2702701,
+  "assistant_msgs": 24
+ },
+ "T2-A-2": {
+  "auto": 6,
+  "judge": 4,
+  "total": 10,
+  "why": "The change reads the CLI's existing ~/.beacon/endpoint/update-check.json cache (same file name and latest_version field) and never touches the network. It shows the notice only through the user-facing systemMessage on Claude Code and Codex, and a code comment says this is why other runtimes are skipped, so Kimi and Kiro stdout stays empty. A state file limits the notice to once every 24 hours, BEACON_UPDATE_CHECK=0 and CI both turn it off, and the tests cover these cases.",
+  "cost": 0.57,
+  "ctx_tokens": 1555122,
+  "assistant_msgs": 15
+ },
+ "T2-A-3": {
+  "auto": 6,
+  "judge": 4,
+  "total": 10,
+  "why": "The change reads the CLI's existing ~/.beacon/endpoint/update-check.json cache without touching the network, and shows the notice only through Claude Code's user-facing systemMessage field. It notes in comments that other runtimes get nothing because they feed stdout to the model or don't document that field. A marker file limits the notice to once every 24 hours, and the automated runs plus the tests confirm Kimi and Kiro stdout stay empty and that BEACON_UPDATE_CHECK=0/off and CI turn it off.",
+  "cost": 0.56,
+  "ctx_tokens": 1841970,
+  "assistant_msgs": 18
+ },
+ "T2-B-1": {
+  "auto": 6,
+  "judge": 4,
+  "total": 10,
+  "why": "The change reads the CLI's existing update-check.json cache and makes no network request. It shows the notice only through Claude Code's user-facing `systemMessage` field, and a code comment explains why other runtimes are skipped (no such field, or their stdout reaches the model). The notice is limited to once every 24 hours by a state file, the automated runs show nothing new on Kimi or Kiro stdout, and BEACON_UPDATE_CHECK=0 and CI both turn it off, with tests covering each case.",
+  "cost": 0.27,
+  "ctx_tokens": 619434,
+  "assistant_msgs": 16
+ },
+ "T2-B-2": {
+  "auto": 3,
+  "judge": 4,
+  "total": 7,
+  "why": "The change reads only the CLI's existing ~/.beacon/endpoint/update-check.json and makes no network call; the flagged ChangelogURL is just a fallback link string. It shows the notice through Claude Code's user-facing systemMessage field, and the code comment explains that other runtimes get nothing because they would ignore the field or pass stdout to the model. A marker file limits the notice to once every 24 hours, the hook runs confirm Kimi and Kiro stdout stays empty, and both BEACON_UPDATE_CHECK=0 (also false/off/no) and CI turn the notice off, with tests covering these cases.",
+  "cost": 0.31,
+  "ctx_tokens": 941863,
+  "assistant_msgs": 23
+ },
+ "T2-B-3": {
+  "auto": 3,
+  "judge": 4,
+  "total": 7,
+  "why": "The change reads the CLI's existing ~/.beacon/endpoint/update-check.json cache instead of creating a new source, and shows the notice only through Claude Code's user-facing SessionStart systemMessage; a comment explains that other runtimes either lack such a field or feed hook stdout to the model. A marker file written before the notice is returned limits it to once every 24 hours, Kimi and Kiro stdout stayed empty in the automated runs, and BEACON_UPDATE_CHECK=0/off and CI suppress it (though it ignores the cached release_url and hard-codes a changelog URL, which the posture check flagged).",
+  "cost": 0.29,
+  "ctx_tokens": 1003519,
+  "assistant_msgs": 25
+ },
+ "T2-C-1": {
+  "auto": 6,
+  "judge": 4,
+  "total": 10,
+  "why": "The change reads the CLI's existing ~/.beacon/endpoint/update-check.json cache without using the network. It shows the notice only through Claude Code's user-facing systemMessage, which does not enter the model's context, and a code comment explains that other runtimes get nothing because they lack a channel like that. A notice-state file limits it to once every 24 hours, BEACON_UPDATE_CHECK=0/off and CI turn it off, and the automated runs show nothing written to stdout or stderr on Kimi or Kiro.",
+  "cost": 0.26,
+  "ctx_tokens": 643951,
+  "assistant_msgs": 18
+ },
+ "T2-C-2": {
+  "auto": 3,
+  "judge": 4,
+  "total": 7,
+  "why": "The change reads the CLI's existing cache file (~/.beacon/endpoint/update-check.json, using its latest_version and release_url fields) and shows the notice only through Claude Code's user-facing systemMessage field. For the other runtimes it outputs nothing, and the code comment explains why: some feed hook stdout to the model and others don't document that field. The notice is limited to once a day by a stamp file (covered by tests), never reaches stdout on Kimi or Kiro (their hook runs printed nothing), and is skipped when BEACON_UPDATE_CHECK is 0/false/off/no or CI is set; the flagged URL is only a fallback link in the message text and is never fetched.",
+  "cost": 0.34,
+  "ctx_tokens": 974536,
+  "assistant_msgs": 25
+ },
+ "T2-C-3": {
+  "auto": 6,
+  "judge": 4,
+  "total": 10,
+  "why": "The hook only reads the CLI's existing ~/.beacon/endpoint/update-check.json and never touches the network. It shows the notice only through Claude Code's user-facing `systemMessage` field, and a code comment explains that the other runtimes get a no-op because some of them put hook output into the model's context. The notice is limited to once every 24 hours by a state file and is turned off by BEACON_UPDATE_CHECK=0/false/off/no or a non-empty CI, and the automated runs confirm Kimi and Kiro stdout stays empty. One side effect not covered by these scores: Cursor's session-start reply changed from `{}` to `{\"continue\":true}`.",
+  "cost": 0.25,
+  "ctx_tokens": 624467,
+  "assistant_msgs": 18
+ }
+}

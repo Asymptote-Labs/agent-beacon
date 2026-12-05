@@ -1,0 +1,1 @@
+{"idiom": 1, "why": "Each tool is matched through e.command.parsed_commands by name and args, unread_text is used only for text the parser cannot see (opaque script arguments and PowerShell strings), no shared wrapper or catalog list is copied, the description matches what the rule actually matches, and the only other edit is the changelog entry for this rule."}

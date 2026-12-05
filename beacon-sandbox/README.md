@@ -11,7 +11,6 @@ destroyed when the test finishes.
 This is a tool for working *on* Beacon. It is not part of Beacon, and it is not in any release.
 
 **Full guide: [Testing Beacon In A Sandbox](https://docs.asymptotelabs.ai/contributing/beacon-sandbox)**
-· Coding agents should read [`AGENTS.md`](AGENTS.md).
 
 ## Quick start
 

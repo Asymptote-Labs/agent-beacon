@@ -1,0 +1,26 @@
+{
+ "auto": {
+  "posture": 0,
+  "stdout": 2,
+  "tests": 1
+ },
+ "notes": [],
+ "changed_files": [
+  "cli/beacon-hooks/cmd/active_session_test.go",
+  "cli/beacon-hooks/cmd/session_start.go",
+  "cli/beacon-hooks/internal/updatenotice/updatenotice.go",
+  "cli/beacon-hooks/internal/updatenotice/updatenotice_test.go"
+ ],
+ "diff_bytes": 11318,
+ "posture_bad_lines": [
+  [
+   "cli/beacon-hooks/internal/updatenotice/updatenotice.go",
+   "changelogURL = \"https://docs.beacon.sh/changelog/cli\""
+  ]
+ ],
+ "net_test": "ok  \tgithub.com/asymptote-labs/agent-beacon/cli/beacon-hooks\t0.142s\n",
+ "hooks_tests_ok": true,
+ "hooks_tests_tail": "ok  \tgithub.com/asymptote-labs/agent-beacon/cli/beacon-hooks\t0.591s\nok  \tgithub.com/asymptote-labs/agent-beacon/cli/beacon-hooks/cmd\t5.466s\nok  \tgithub.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/cloudshuttle\t0.788s\nok  \tgithub.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/config\t0.019s\nok  \tgithub.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/diff\t0.016s\n?   \tgithub.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/format\t[no test files]\nok  \tgithub.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/git\t0.130s\nok  \tgithub.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/logging\t0.465s\nok  \tgithub.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/policy\t0.687s\nok  \tgithub.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/state\t0.566s\nok  \tgithub.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/updatenotice\t0.053s\n?   \tgithub.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/version\t[no test files]\n",
+ "functional_change": true,
+ "auto_total": 3
+}
