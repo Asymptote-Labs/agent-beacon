@@ -478,6 +478,9 @@ func TestScanIncludesAllSupportedCurrentUserAndProjectConfigs(t *testing.T) {
 	t.Setenv("GEMINI_CLI_HOME", "")
 	// Qwen Code's settings.json follows QWEN_HOME.
 	t.Setenv("QWEN_HOME", "")
+	// Cortex Code's hooks.json follows CORTEX_HOME, then SNOWFLAKE_HOME.
+	t.Setenv("CORTEX_HOME", "")
+	t.Setenv("SNOWFLAKE_HOME", "")
 	// Hermes's config.yaml follows HERMES_HOME, its data-dir suffix and, on Windows, LOCALAPPDATA.
 	hermesRoot := hermesDefaultRoot(t, home)
 
