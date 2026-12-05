@@ -432,7 +432,7 @@ func homeBoundaries(value string, start, end int) bool {
 		return true
 	case next == '.':
 		after, _ := utf8.DecodeRuneInString(value[end+size:])
-		return end+size == len(value) || !(isNameRune(after) || after == '.')
+		return end+size == len(value) || !isNameRune(after)
 	}
 	return !isNameRune(next)
 }
