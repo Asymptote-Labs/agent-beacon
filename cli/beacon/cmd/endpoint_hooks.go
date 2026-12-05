@@ -242,8 +242,9 @@ func installEndpointHookTargetTo(report, notes io.Writer, name string, cfg endpo
 		}
 		fmt.Fprintf(report, "Amp plugin installed: %s\n", status.PluginPath)
 		// Amp loads plugins at startup and on its "plugins: reload" command, so a running Amp does
-		// not record anything until one of the two happens.
-		fmt.Fprintln(report, "Restart Amp, or run \"plugins: reload\" from its command palette, to load it.")
+		// not record anything until one of the two happens. It goes to notes, which is still printed
+		// when the onboarding wizard's short close discards the report of files written.
+		fmt.Fprintln(notes, "Restart Amp, or run \"plugins: reload\" from its command palette, to load it.")
 	case "openclaw":
 		status, err := endpointhooks.InstallOpenClaw(endpointhooks.OpenClawOptions{
 			Level:    endpointhooks.Level(endpointOpts.hookLevel),

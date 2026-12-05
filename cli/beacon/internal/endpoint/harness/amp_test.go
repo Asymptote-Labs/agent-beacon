@@ -3,6 +3,7 @@ package harness
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
@@ -40,13 +41,70 @@ func TestDiscoverAmpReportsNothingWithoutAmp(t *testing.T) {
 	}
 }
 
-func TestDiscoverAmpDetectsTheSettingsDirectory(t *testing.T) {
-	home := setupAmpDiscovery(t)
-	if err := os.MkdirAll(filepath.Join(home, ".config", "amp"), 0o755); err != nil {
+func writeFile(t *testing.T, path, contents string, mode os.FileMode) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(path, []byte(contents), mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDiscoverAmpDetectsItsSettingsFile(t *testing.T) {
+	home := setupAmpDiscovery(t)
+	writeFile(t, filepath.Join(home, ".config", "amp", "settings.json"), "{}", 0o644)
 	if h := DiscoverAmp(); !h.Detected {
-		t.Fatal("DiscoverAmp missed an Amp settings directory")
+		t.Fatal("DiscoverAmp missed Amp's settings.json")
+	}
+}
+
+// The amp text editor keeps config.yml in the same ~/.config/amp directory. That directory alone,
+// or an `amp` on PATH that is not Sourcegraph's, must not read as Amp, or auto install would write a
+// plugin into the editor's config.
+func TestDiscoverAmpIgnoresTheAmpTextEditor(t *testing.T) {
+	testenv.RequirePOSIXExecutableFixtures(t)
+	home := setupAmpDiscovery(t)
+	writeFile(t, filepath.Join(home, ".config", "amp", "config.yml"), "theme: solarized\n", 0o644)
+	bin := filepath.Join(t.TempDir(), "bin")
+	writeFile(t, filepath.Join(bin, "amp"), "#!/bin/sh\necho amp 0.7.1\n", 0o755)
+	t.Setenv("PATH", bin)
+	h := DiscoverAmp()
+	if h.Detected {
+		t.Fatalf("DiscoverAmp took the amp text editor for Sourcegraph Amp: %#v", h)
+	}
+	if !strings.Contains(h.Message, "text editor") {
+		t.Fatalf("message = %q, want it to say the executable may be the text editor", h.Message)
+	}
+}
+
+func TestDiscoverAmpDetectsTheInstallersExecutable(t *testing.T) {
+	testenv.RequirePOSIXExecutableFixtures(t)
+	home := setupAmpDiscovery(t)
+	bin := filepath.Join(home, ".amp", "bin")
+	writeFile(t, filepath.Join(bin, "amp"), "#!/bin/sh\necho 0.0.1\n", 0o755)
+	t.Setenv("PATH", bin)
+	if h := DiscoverAmp(); !h.Detected {
+		t.Fatal("DiscoverAmp missed an amp in the installer's ~/.amp/bin")
+	}
+}
+
+func TestDiscoverAmpDetectsTheNpmPackagesExecutable(t *testing.T) {
+	testenv.RequirePOSIXExecutableFixtures(t)
+	setupAmpDiscovery(t)
+	prefix := t.TempDir()
+	target := filepath.Join(prefix, "lib", "node_modules", "@sourcegraph", "amp", "dist", "main.js")
+	writeFile(t, target, "#!/bin/sh\necho 0.0.1\n", 0o755)
+	bin := filepath.Join(prefix, "bin")
+	if err := os.MkdirAll(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(bin, "amp")); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	if h := DiscoverAmp(); !h.Detected {
+		t.Fatal("DiscoverAmp missed an amp linked into the @sourcegraph/amp package")
 	}
 }
 
