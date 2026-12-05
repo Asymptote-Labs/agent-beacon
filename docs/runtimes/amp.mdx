@@ -17,7 +17,7 @@ beacon endpoint hooks install --harness amp
 
 Before enabling Amp telemetry, make sure:
 
-- Amp is installed and available as the `amp` executable, or has a settings directory at `~/.config/amp`.
+- Amp is installed: its settings file `~/.config/amp/settings.json` exists, or the `amp` on `PATH` is Sourcegraph's (linked from the `@sourcegraph/amp` npm package or installed in `~/.amp/bin`).
 - `beacon endpoint install` has run so shared endpoint config and runtime log paths exist.
 - Amp is restarted, or runs **plugins: reload** from its command palette, after install or removal, so it loads the updated plugin.
 
@@ -52,7 +52,7 @@ Every event carries the Amp thread id (`T-...`) as `session.id`, so one thread i
 
 ## Discovery and status
 
-Beacon detects Amp through the `amp` executable, and treats the `~/.config/amp` settings directory as an additional signal for an Amp the process's `PATH` does not reach.
+Beacon detects Amp by a signal only Sourcegraph's Amp leaves: its `~/.config/amp/settings.json`, its `plugins` directory there, or an `amp` executable that resolves into the `@sourcegraph/amp` npm package or the installer's `~/.amp/bin`. `amp` is also the name of an unrelated terminal text editor that keeps its `config.yml` in the same `~/.config/amp` directory, so neither a bare `amp` on `PATH` nor that directory counts on its own; discovery then reports the executable it found and that it may be the text editor, and the default install leaves it alone.
 
 ```bash title="Show Amp discovery state"
 beacon endpoint discover --all --json
@@ -85,7 +85,7 @@ beacon endpoint hooks uninstall --harness amp
 
 | Area | Support |
 |------|---------|
-| Runtime discovery | Supported through executable and `~/.config/amp` detection, the managed plugin path, and telemetry status |
+| Runtime discovery | Supported through Amp's `settings.json`, a Sourcegraph `amp` executable, the managed plugin path, and telemetry status |
 | Harness attribution | Supported. `amp`, `ampcode`, `amp cli`, `sourcegraph amp` and similar spellings normalize to `amp`; lookalikes such as `ampere` or `amplify` do not |
 | Plugin install, status, uninstall and repair | Supported |
 | Session lifecycle | Session start only. Amp threads are resumable and the plugin API has no session-end event, so none is invented |
