@@ -102,6 +102,9 @@ func runEndpointHermesSync(cmd *cobra.Command, args []string) error {
 		return watchHermes(ctx, cmd, opts)
 	}
 	summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, endpointSweepLockWait, hermessession.CollectOnce, opts)
+	if sweepDidNotRun(err) {
+		return err
+	}
 	reportHermesSweep(cmd, summary)
 	return err
 }

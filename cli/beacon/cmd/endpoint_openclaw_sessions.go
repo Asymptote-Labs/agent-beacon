@@ -100,6 +100,9 @@ func runEndpointOpenClawSessionsSync(cmd *cobra.Command, args []string) error {
 		return watchOpenClawSessions(ctx, cmd, opts)
 	}
 	summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, endpointSweepLockWait, openclawsession.CollectOnce, opts)
+	if sweepDidNotRun(err) {
+		return err
+	}
 	reportOpenClawSessionsSweep(cmd, summary)
 	return err
 }

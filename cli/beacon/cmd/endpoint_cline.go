@@ -98,6 +98,9 @@ func runEndpointClineSync(cmd *cobra.Command, args []string) error {
 		return watchCline(ctx, cmd, opts)
 	}
 	summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, endpointSweepLockWait, clinesession.CollectOnce, opts)
+	if sweepDidNotRun(err) {
+		return err
+	}
 	reportClineSweep(cmd, summary)
 	return err
 }

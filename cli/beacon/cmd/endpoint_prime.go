@@ -101,6 +101,9 @@ func runEndpointPrimeSync(cmd *cobra.Command, args []string) error {
 		return watchPrime(ctx, cmd, opts)
 	}
 	summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, endpointSweepLockWait, primesession.CollectOnce, opts)
+	if sweepDidNotRun(err) {
+		return err
+	}
 	reportPrimeSweep(cmd, summary)
 	return err
 }

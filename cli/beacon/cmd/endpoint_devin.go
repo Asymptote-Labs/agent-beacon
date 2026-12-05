@@ -128,6 +128,9 @@ func runEndpointDevinSync(cmd *cobra.Command, args []string) error {
 	}
 
 	summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, endpointSweepLockWait, devinsession.CollectOnce, opts)
+	if sweepDidNotRun(err) {
+		return err
+	}
 	reportEndpointDevinSweep(cmd, summary)
 	return err
 }

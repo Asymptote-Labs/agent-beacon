@@ -65,7 +65,7 @@ func runEndpointHooksInstall(cmd *cobra.Command, args []string) error {
 		}
 		return nil
 	}
-	return installEndpointHookTargets(os.Stderr, targets, cfg, endpointOpts.allTargets)
+	return withSystemPrivilegeHint(installEndpointHookTargets(os.Stderr, targets, cfg, endpointOpts.allTargets), cfg.UserMode)
 }
 
 // installEndpointHookTargets installs each target in turn and stops at the first error, except

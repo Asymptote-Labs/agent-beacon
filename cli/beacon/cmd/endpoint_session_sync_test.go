@@ -142,8 +142,8 @@ func TestPerRuntimeSyncWaitsForTheSweepLock(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := runClaudeSync(t); !errors.Is(err, errEndpointSweepBusy) {
-		t.Fatalf("sync during a sweep = %v, want busy", err)
+	if out, err := runClaudeSync(t); !errors.Is(err, errEndpointSweepBusy) || strings.Contains(out, "sync:") {
+		t.Fatalf("sync during a sweep = %v, output %q; want busy and no summary", err, out)
 	}
 	if _, statErr := os.Stat(f.logPath); !os.IsNotExist(statErr) {
 		t.Fatal("a sync that could not take the lock wrote the runtime log")

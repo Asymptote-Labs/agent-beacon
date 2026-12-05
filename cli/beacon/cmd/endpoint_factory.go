@@ -98,6 +98,9 @@ func runEndpointFactorySync(cmd *cobra.Command, args []string) error {
 		return watchFactory(ctx, cmd, opts)
 	}
 	summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, endpointSweepLockWait, factorysession.CollectOnce, opts)
+	if sweepDidNotRun(err) {
+		return err
+	}
 	reportFactorySweep(cmd, summary)
 	return err
 }
