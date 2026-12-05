@@ -210,7 +210,7 @@ func TestExporterListsAToolAgainAfterAFailedWrite(t *testing.T) {
 		cfg:      &Config{CaptureModelContext: true},
 		writer:   jsonlWriter{path: path, maxEventBytes: defaultMaxEventBytes, rotateBytes: defaultRotateBytes, rotateArchives: defaultRotateArchives, redactSecrets: true},
 		sequence: &asymptoteobserve.Sequencer{},
-		listings: &beaconevent.MCPListings{},
+		listings: &beaconevent.ContextListings{},
 	}
 	request := func() plog.Logs {
 		logs := plog.NewLogs()
