@@ -225,8 +225,10 @@ not type it. Its text is what Beacon reads from the bytes: a PNG's text chunks (
 `iTXt`, where captions, comments and generator prompts live; pixels are not read) and a PDF's text
 layer (the literal and hex strings of its uncompressed or FlateDecode content streams, read as a
 simple font's single-byte codes; text a composite font such as Identity-H draws as glyph IDs is
-not read, and image, font, color-profile and metadata streams are skipped). A document whose source
-is `text` (its `data`) or `content` (its text blocks) is recorded with that text.
+not read. A stream a page's `/Contents`, an annotation's appearance or a form XObject names is
+read whatever keys its own dictionary carries, and image, font, color-profile and metadata
+streams no page draws are skipped). A document whose source is `text` (its `data`) or `content`
+(its text blocks) is recorded with that text.
 `raw.claude_attachment` holds the block's `type` (`image` or `document`), `media_type`, `bytes` and
 `sha256`, and for a text document its `source_type` (`text` or `content`), with `bytes` and
 `sha256` taken over its text; encoded bytes themselves are not kept. Media with no text Beacon reads
