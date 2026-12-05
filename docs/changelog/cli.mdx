@@ -11,6 +11,10 @@ Stay up to date with the latest changes to the Agent Beacon CLI.
 
 ## December 2026
 
+### Unreleased
+
+- **Augment Auggie CLI support** · `beacon endpoint hooks install --harness auggie` merges Beacon's hooks into Auggie's own `settings.json` (in `$AUGGIE_CODING_AGENT_DIR`, `$AUGMENT_CACHE_DIR` or `~/.augment`), or with `--level project` into a workspace's `.augment/settings.json`, and the default install picks Auggie up when it finds it. Beacon records session start and end, prompts, tool activity and failed tools, commands with their output and non-zero exit code, file reads and edits with diffs, and MCP tool calls with their server names, under the harness name `auggie`. It records no approvals or agent replies, and writes nothing to the hook's stdout, which Auggie hands to the session. See [Auggie CLI](/runtimes/auggie).
+
 ### v1.3.69 · December 5, 2026
 
 - **Send Beacon a bug report or feedback from your agent** · `beacon feedback send` sends the Beacon team a bug report (`bug`: a one-line summary, what you were trying, what you expected and what happened) or general feedback (`general`), drafted as JSON with your coding agent. `--print` shows exactly what will be sent and sends nothing, and a report leaves your machine only after you confirm it at the terminal or your agent passes `--yes` for the report you approved. Every answer goes through Beacon's secret redaction, your home directory is written as `~`, and a draft with a character that could hide text in the review is refused. `--attach-share` first shares the session as a trace and links it to the report. `beacon feedback schema` lists the questions, `BEACON_TELEMETRY=0` and `DO_NOT_TRACK` refuse it, and nothing is ever sent by a hook, plugin or background job. The new `beacon-feedback` Agent Skill walks an agent through drafting one with you. See [`beacon feedback`](/cli/feedback).
