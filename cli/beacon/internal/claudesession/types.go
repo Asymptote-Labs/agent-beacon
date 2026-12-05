@@ -29,6 +29,7 @@ type Entry struct {
 	Version          string                 `json:"version,omitempty"`
 	GitBranch        string                 `json:"gitBranch,omitempty"`
 	IsMeta           bool                   `json:"isMeta,omitempty"`
+	SourceToolUseID  string                 `json:"sourceToolUseID,omitempty"`
 	Message          map[string]interface{} `json:"message,omitempty"`
 	Attachment       map[string]interface{} `json:"attachment,omitempty"`
 	RequestID        string                 `json:"requestId,omitempty"`
