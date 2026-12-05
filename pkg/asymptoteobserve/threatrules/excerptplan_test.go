@@ -70,6 +70,47 @@ func TestExcerptPlanOfTheCorpus(t *testing.T) {
 	}
 }
 
+// A rule on a command's output is planned for command.output, and matches a marker that only the
+// excerpts past the writer's cut hold.
+func TestExcerptPlanOfACommandOutputRule(t *testing.T) {
+	const match = `e.event.action == "command.executed" && e.command.output.matches("PROBE-MARK-[0-9]+")`
+	rule := snapshotRule(t, "output-marker", "match: '"+match+"'\n")
+	plan, skipped, err := ExcerptPlan([]*Rule{rule})
+	if err != nil || len(skipped) > 0 {
+		t.Fatalf("plan: %v, left out %v", err, skipped)
+	}
+	field := plan.Fields[textscan.FieldCommandOutput]
+	if len(plan.Fields) != 1 || field == nil || !slices.Equal(field.Patterns, []string{"PROBE-MARK-[0-9]+"}) {
+		t.Fatalf("plan fields = %+v", plan.Fields)
+	}
+	compiled, err := Compile(rule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := func(excerpts ...asymptoteobserve.ContentExcerpt) asymptoteobserve.Event {
+		return asymptoteobserve.Event{
+			Event:   asymptoteobserve.EventInfo{Action: "command.executed", Category: "command"},
+			Command: &asymptoteobserve.CommandInfo{Command: "./build.sh", Output: strings.Repeat("filler line\n", 340) + "...[truncated]"},
+			Session: &asymptoteobserve.SessionInfo{ID: "s"},
+			Content: &asymptoteobserve.ContentInfo{Retention: asymptoteobserve.ContentRetentionFull, Included: true, Excerpts: excerpts},
+		}
+	}
+	marker := asymptoteobserve.ContentExcerpt{Field: textscan.FieldCommandOutput, Offset: 8400, Text: "PROBE-MARK-42"}
+	for _, tc := range []struct {
+		name  string
+		event asymptoteobserve.Event
+		want  Verdict
+	}{
+		{"past the cut", event(marker), VerdictMatch},
+		{"no excerpt", event(), VerdictNoMatch},
+		{"another field", event(asymptoteobserve.ContentExcerpt{Field: textscan.FieldPromptText, Offset: 8400, Text: "PROBE-MARK-42"}), VerdictNoMatch},
+	} {
+		if got, err := compiled.Evaluate([]asymptoteobserve.Event{tc.event}); err != nil || got != tc.want {
+			t.Errorf("%s: %s, %v; want %s", tc.name, got, err, tc.want)
+		}
+	}
+}
+
 func TestExcerptPlanReadsConditions(t *testing.T) {
 	for _, tc := range []struct {
 		match string
