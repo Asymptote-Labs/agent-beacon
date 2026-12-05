@@ -210,7 +210,8 @@ A field marked with a spec version needs a rule that declares that version or la
   Each part is capped at 4096 bytes and secret-redacted like other retained text; empty otherwise.
 - `e.gen_ai.tool.call.result_text`: `gen_ai.tool.call.result` as text, only on read-type tool
   results (`file.read`, `mcp.tool_invoked`, MCP-named tools, web fetch/search tools, MCP
-  resource tools (`read_mcp_resource`, `list_mcp_resources`, `list_mcp_resource_templates`),
+  resource tools (`read_mcp_resource`, `list_mcp_resources`, `list_mcp_resource_templates`,
+  `ReadMcpResourceTool`, `ListMcpResourcesTool`),
   the language-server tool `LSP`, a `tool.path` that is an http(s) URL) whose content was
   retained. String leaves of an
   object or list result are joined one per line;

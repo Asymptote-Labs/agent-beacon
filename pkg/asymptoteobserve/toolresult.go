@@ -45,7 +45,8 @@ func IngestedContentToolName(name string) bool {
 	}
 	switch toolNameSeparators.Replace(lower) {
 	case "webfetch", "websearch", "fetch", "fetchurl", "readurl",
-		"readmcpresource", "listmcpresources", "listmcpresourcetemplates", "lsp":
+		"readmcpresource", "listmcpresources", "listmcpresourcetemplates", "lsp",
+		"readmcpresourcetool", "listmcpresourcestool":
 		return true
 	}
 	return false

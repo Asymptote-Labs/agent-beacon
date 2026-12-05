@@ -166,7 +166,8 @@ the steps in both orders still fires once. A single event never satisfies two st
   the empty string unless the event is a read-type tool result — `event.action` is
   `file.read` or `mcp.tool_invoked`, `mcp.server`/`mcp.tool` is set, or the tool is named
   as an MCP tool (`mcp__…`, `MCP:…`), a web fetch/search tool, an MCP resource tool
-  (`read_mcp_resource`, `list_mcp_resources`, `list_mcp_resource_templates`) or the
+  (`read_mcp_resource`, `list_mcp_resources`, `list_mcp_resource_templates`,
+  `ReadMcpResourceTool`, `ListMcpResourcesTool`) or the
   language-server tool `LSP` (names compared without case, `_` or `-`), or `tool.path` is an
   `http` or `https` URL with a host — and its `content`
   marker, if present, is `included` with a `retention` other than `metadata`. The

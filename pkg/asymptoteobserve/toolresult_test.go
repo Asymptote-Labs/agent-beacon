@@ -22,6 +22,7 @@ func TestIngestedContentScope(t *testing.T) {
 		"WebFetch": true, "web_fetch": true, "web-fetch": true, "WebSearch": true, "web_search": true,
 		"fetch": true, "fetch_url": true, "read_url": true, "mcp__tickets__get_issue": true, "MCP:get_organizations": true,
 		"read_mcp_resource": true, "list_mcp_resources": true, "list_mcp_resource_templates": true, "LSP": true,
+		"ReadMcpResourceTool": true, "ListMcpResourcesTool": true,
 		"Read": false, "Bash": false, "Write": false, "TodoWrite": false, "Task": false, "": false, "prefetch": false, "lsp_restart": false,
 	} {
 		if got := IngestedContentToolName(name); got != want {
