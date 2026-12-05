@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/policy"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/policycontract"
@@ -393,6 +394,44 @@ func TestJunieApplyPatchReachesThePolicyProviderPerFile(t *testing.T) {
 	platformFlag = "claude"
 	if extra := junieApplyPatchCandidates(input, base); extra != nil {
 		t.Fatalf("a non-Junie platform produced per-file candidates: %v", extra)
+	}
+}
+
+// A provider that is slow on every file must not hold a many-file patch for the per-call timeout
+// once per file: the whole call shares one budget and fails open when it runs out, inside Junie's
+// hook timeout.
+func TestJuniePatchPolicyShareOneDeadline(t *testing.T) {
+	setupPolicyTest(t, juniePlatform, denyResponse)
+	if runtime.GOOS == "windows" {
+		t.Skip("provider script requires a POSIX shell")
+	}
+	script := filepath.Join(t.TempDir(), "slow-provider.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\nexec sleep 5\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(policy.ProviderEnv, script)
+	previous := policy.Timeout
+	policy.Timeout = 300 * time.Millisecond
+	t.Cleanup(func() { policy.Timeout = previous })
+
+	var lines []string
+	for i := 0; i < 20; i++ {
+		lines = append(lines, fmt.Sprintf("*** Update File: src/f%d.go\n@@\n-a\n+b", i))
+	}
+	input := junieEvent("PreToolUse", "j-slow-policy", map[string]interface{}{
+		"tool_name":  "apply_patch",
+		"tool_input": map[string]interface{}{"patch": "*** Begin Patch\n" + strings.Join(lines, "\n") + "\n*** End Patch"},
+	})
+	start := time.Now()
+	denial := enforcePolicy(nil, input, "j-slow-policy", policycontract.PhasePreTool)
+	elapsed := time.Since(start)
+	if denial != nil {
+		t.Fatalf("a provider that never answered denied the call: %#v", denial)
+	}
+	// 20 files at the per-call timeout would be 6 s; one shared budget is 300 ms plus the time a
+	// killed provider takes to be reaped.
+	if elapsed > 2*time.Second {
+		t.Fatalf("policy check took %v for a 20-file patch; want one shared deadline, not one per file", elapsed)
 	}
 }
 
