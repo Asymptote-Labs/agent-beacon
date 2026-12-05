@@ -621,6 +621,67 @@ func TestShareAlignSwitchesFromTheLogToTheStore(t *testing.T) {
 	}
 }
 
+// A session read from the runtime log that another upload carried on while the person reviewed it
+// is already covered: the log is read again to see that, rather than the copy the review was built
+// from, which never holds the newer last event.
+func TestShareUploadOfALogSessionTheTraceMovedOnFrom(t *testing.T) {
+	env := newShareEnv(t)
+	srv := newFakeShareServer(t)
+	srv.signIn(account.ScopeTracesWrite)
+	denied := fmt.Errorf("open store: %w", os.ErrPermission)
+	stubHandoffSources(t, stubHandoffSource{harness: handoff.HarnessClaude, err: denied, eventsErr: denied})
+	shareFixtureInLog(t, env)
+	prevOpts := shareOpts
+	shareOpts = shareOptions{logPath: env.logPath}
+	t.Cleanup(func() { shareOpts = prevOpts })
+
+	subject, err := resolveShareSubject(handoff.HarnessClaude, shareTestSession)
+	if err != nil || !subject.fromLog {
+		t.Fatalf("subject fromLog=%v err=%v", subject.fromLog, err)
+	}
+	reviewed, err := buildSharePayload(subject)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The session goes on, and another uploader shares it as it is now.
+	later := shareFixtureEvents(env.projectDir)[3]
+	later.Harness.CollectionMethod = schema.CollectionMethodHook
+	later.Timestamp = "2026-10-01T10:05:00.000000000Z"
+	later.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages("Sent the report.")}}
+	if _, err := writer.AppendEvent(later, writer.Options{Path: env.logPath, UserMode: true}); err != nil {
+		t.Fatal(err)
+	}
+	grown, err := resolveShareLog(subject.session)
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := buildSharePayload(grown)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(current.Events) <= len(reviewed.Events) {
+		t.Fatalf("the grown session has %d events, the reviewed %d", len(current.Events), len(reviewed.Events))
+	}
+	trace := current.Trace
+	srv.mu.Lock()
+	srv.trace, srv.events, srv.created = &trace, append([]asymptoteobserve.TraceEventV1(nil), current.Events...), "2026-10-01T10:06:00Z"
+	srv.mu.Unlock()
+
+	client, err := newShareClient()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := shareUpload(context.Background(), client, subject, shareUploadOptions{Prepared: &reviewed, PreparedAt: time.Now()}); err != nil {
+		t.Fatalf("upload: %v", err)
+	}
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	if len(srv.events) != len(current.Events) {
+		t.Fatalf("the trace holds %d events, want the other upload's %d and nothing more", len(srv.events), len(current.Events))
+	}
+}
+
 // The session.shared record says what the upload covered: shared_through is when the session was
 // read, which precedes the record's own timestamp (taken after the upload). Share, refresh and the
 // non-interactive upload path all write it.
