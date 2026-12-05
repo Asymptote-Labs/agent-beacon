@@ -379,7 +379,13 @@ func TestIsBeaconShareCommand(t *testing.T) {
 		`echo beacon share`:                                       false,
 		`beacon shares`:                                           false,
 		`beacon git setup --share-sessions`:                       false,
-		``:                                                        false,
+		`beacon feedback send --file d.json --attach-share --yes`: true,
+		`beacon feedback send --attach-share=true --yes`:          true,
+		`beacon feedback send --file d.json --yes`:                false,
+		`beacon feedback send --attach-share=false`:               false,
+		`beacon feedback schema --attach-share`:                   false,
+		`echo beacon feedback send --attach-share`:                false,
+		``: false,
 	} {
 		if got := isBeaconShareCommand(command); got != want {
 			t.Errorf("isBeaconShareCommand(%q) = %v, want %v", command, got, want)
