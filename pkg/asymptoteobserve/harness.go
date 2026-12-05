@@ -391,6 +391,19 @@ func NormalizeHarnessName(name string) string {
 		lower == "kimi_code_acp" || lower == "kimi-code-acp" ||
 		lower == "moonshot_kimi_code" || lower == "moonshot-kimi-code":
 		return "kimi_code"
+	// Auggie is Augment Code's terminal coding agent (`auggie`, npm @augmentcode/auggie). Auggie
+	// 1.x is a rewrite on top of the pi coding agent, but it keeps its own binary, settings and
+	// hook system (`~/.augment/settings.json`), so it is its own harness rather than pi_cli. The
+	// canonical spelling is the binary's name, which is also the `--platform` value Beacon's
+	// installer writes. `augment` and `augment code` are the vendor's names for the same agent.
+	//
+	// Equality against a closed set rather than Contains(lower, "augment"): "augment" is an
+	// ordinary English word that turns up in tool names, models and products that are not this
+	// agent ("augmented", "augmentation", retrieval-augmented anything).
+	case lower == "auggie" || lower == "auggie_cli" || lower == "auggie-cli" || lower == "auggie cli" ||
+		lower == "augment" || lower == "augment_code" || lower == "augment-code" || lower == "augment code" ||
+		lower == "augmentcode" || lower == "@augmentcode/auggie" || lower == "augmentcode/auggie":
+		return "auggie"
 	// Harness² (google-research/harness2) is a framework that drives other agents rather than
 	// being one: it refines an OpenCode or Codex executor's harness by running that executor over
 	// benchmark tasks, many times per task. Beacon reads the trajectories it records under its runs
