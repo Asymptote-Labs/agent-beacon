@@ -201,6 +201,7 @@ func decodeGeminiRequest(body []byte, skim *skimInput) (*llm.Request, error) {
 		resultNames [][]string
 		formats     [3]string
 		partTypes   []string
+		contents    []*geminiContent
 	)
 	unknown, err := decodeRequestObject(body, geminiRequestFields, func(dec *jsontext.Decoder, name []byte) (bool, error) {
 		switch string(name) {
@@ -210,6 +211,7 @@ func decodeGeminiRequest(body []byte, skim *skimInput) (*llm.Request, error) {
 				req.Messages, req.Elided = joinParts(req.Messages, msgs), joinInventory(req.Elided, elided)
 				resultNames = append(resultNames, make([][]string, len(msgs))...)
 				partTypes = append(partTypes, splitGeminiPartTypes(types)...)
+				contents = append(contents, make([]*geminiContent, len(msgs))...)
 				return true, err
 			}
 			var c geminiContent
@@ -221,6 +223,8 @@ func decodeGeminiRequest(body []byte, skim *skimInput) (*llm.Request, error) {
 				req.Messages = append(req.Messages, c.message())
 				resultNames = append(resultNames, geminiResultNames(c.Parts))
 				partTypes = append(partTypes, geminiUnknownParts(c.Parts)...)
+				content := c
+				contents = append(contents, &content)
 				return nil
 			}
 			if dec.PeekKind() == '{' {
@@ -274,6 +278,7 @@ func decodeGeminiRequest(body []byte, skim *skimInput) (*llm.Request, error) {
 	if err != nil {
 		return nil, err
 	}
+	indexGeminiRequestCalls(req.Messages, contents, 0)
 	if len(system) > 0 {
 		req.Messages = append([]llm.Message{{Role: llm.RoleSystem, Parts: system}}, req.Messages...)
 		resultNames = append([][]string{nil}, resultNames...)
@@ -288,6 +293,43 @@ func decodeGeminiRequest(body []byte, skim *skimInput) (*llm.Request, error) {
 	return req, nil
 }
 
+func geminiContentsLen(body []byte) (int, bool) {
+	count, found := 0, false
+	f := decodeFunc(func(dec *jsontext.Decoder) error {
+		return readObject(dec, func(name []byte) error {
+			if string(name) != "contents" {
+				return dec.SkipValue()
+			}
+			found = true
+			switch dec.PeekKind() {
+			case '{':
+				count++
+				return dec.SkipValue()
+			case '[':
+				if _, err := dec.ReadToken(); err != nil {
+					return eofUnexpected(err)
+				}
+				for dec.PeekKind() != ']' {
+					if err := dec.SkipValue(); err != nil {
+						return eofUnexpected(err)
+					}
+					count++
+				}
+				_, err := dec.ReadToken()
+				return eofUnexpected(err)
+			case 'n':
+				return dec.SkipValue()
+			default:
+				return fmt.Errorf("want contents as a JSON array or object, got %v", dec.PeekKind())
+			}
+		})
+	})
+	if len(body) == 0 || unmarshal(body, &f) != nil {
+		return 0, false
+	}
+	return count, found
+}
+
 func (c geminiContent) message() llm.Message {
 	role := llm.RoleUser
 	if c.Role == "model" {
@@ -296,12 +338,12 @@ func (c geminiContent) message() llm.Message {
 	return llm.Message{Role: role, Parts: geminiParts(c.Parts, newGeminiTurn(c.Parts))}
 }
 
-// geminiCallID supplies an element-local ID where Gemini carries none. A thought signature makes
-// identical calls in different model turns distinct while remaining stable when that turn is
-// resent as history. Older turns without a signature necessarily fall back to name and canonical
-// arguments, so identical calls in different such turns cannot be distinguished. The suffix
-// separates repeated identical calls within one turn.
-func geminiCallID(name string, args jsontext.Value, signature string, occurrence int) string {
+// geminiCallID supplies an ID where Gemini carries none. A thought signature, when present, makes
+// the turn distinct without depending on its position. Signature-less turns are instead told apart
+// by their position in contents, so a client that removes earlier turns changes those turns' IDs.
+// A nil turn index leaves a signature-less reply unindexed, as when the adapter had no parseable
+// request body. The suffix separates repeated identical calls within one turn.
+func geminiCallID(name string, args jsontext.Value, signature string, turnIndex *int, occurrence int) string {
 	var value any
 	canonical := []byte("null")
 	if len(args) > 0 && string(args) != "null" {
@@ -314,6 +356,9 @@ func geminiCallID(name string, args jsontext.Value, signature string, occurrence
 	if signature != "" {
 		canonical = append(append(canonical, 0), signature...)
 	}
+	if signature == "" && turnIndex != nil {
+		canonical = strconv.AppendInt(append(canonical, 0), int64(*turnIndex), 10)
+	}
 	sum := sha256.Sum256(canonical)
 	id := "gemini:" + name + ":" + hex.EncodeToString(sum[:8])
 	if occurrence > 1 {
@@ -324,6 +369,7 @@ func geminiCallID(name string, args jsontext.Value, signature string, occurrence
 
 type geminiTurn struct {
 	signature   string
+	index       *int
 	occurrences map[string]int
 }
 
@@ -353,9 +399,9 @@ func geminiParts(in []geminiPart, turn *geminiTurn) []llm.Part {
 			}
 			id := c.ID
 			if id == "" {
-				base := geminiCallID(c.Name, c.Args, turn.signature, 1)
+				base := geminiCallID(c.Name, c.Args, turn.signature, turn.index, 1)
 				turn.occurrences[base]++
-				id = geminiCallID(c.Name, c.Args, turn.signature, turn.occurrences[base])
+				id = geminiCallID(c.Name, c.Args, turn.signature, turn.index, turn.occurrences[base])
 			}
 			out = append(out, callPart(id, c.Name, args))
 		case p.FunctionResponse != nil:
@@ -380,6 +426,67 @@ func geminiParts(in []geminiPart, turn *geminiTurn) []llm.Part {
 		}
 	}
 	return out
+}
+
+// indexGeminiRequestCalls applies contents positions to decoded messages from start onward. A skim
+// keeps an entry for every element, including elided ones, so the absolute position after leading
+// system messages is the original array position on cache hits too. Full decoding supplies contents
+// directly; expansion reparses only the decoded suffix it may have changed. Signature-less turns
+// are told apart by their position in contents, so a client that removes earlier turns changes
+// those turns' IDs. Reapplying the pass at the same positions assigns the same generated IDs.
+func indexGeminiRequestCalls(messages []llm.Message, contents []*geminiContent, start int) {
+	contentsOffset := 0
+	for contentsOffset < len(messages) && messages[contentsOffset].Role == llm.RoleSystem {
+		contentsOffset++
+	}
+	for i := max(start, 0); i < len(messages); i++ {
+		contentsIndex := i - contentsOffset
+		if contentsIndex < 0 {
+			continue
+		}
+		if messages[i].Elided {
+			continue
+		}
+		var content geminiContent
+		switch {
+		case contentsIndex < len(contents) && contents[contentsIndex] != nil:
+			content = *contents[contentsIndex]
+		case len(messages[i].Raw) > 0:
+			if err := unmarshal(messages[i].Raw, &content); err != nil {
+				continue
+			}
+		default:
+			continue
+		}
+		index := contentsIndex
+		indexed := geminiParts(content.Parts, &geminiTurn{
+			signature: newGeminiTurn(content.Parts).signature, index: &index, occurrences: map[string]int{},
+		})
+		actualCall, sourceCall := 0, 0
+		for _, want := range indexed {
+			if want.Kind != llm.PartToolCall {
+				continue
+			}
+			for actualCall < len(messages[i].Parts) && messages[i].Parts[actualCall].Kind != llm.PartToolCall {
+				actualCall++
+			}
+			if actualCall == len(messages[i].Parts) {
+				break
+			}
+			for sourceCall < len(content.Parts) && content.Parts[sourceCall].FunctionCall == nil {
+				sourceCall++
+			}
+			if sourceCall == len(content.Parts) {
+				break
+			}
+			if content.Parts[sourceCall].FunctionCall.ID == "" {
+				call := *messages[i].Parts[actualCall].Call
+				call.ID = want.Call.ID
+				messages[i].Parts[actualCall].Call = &call
+			}
+			actualCall, sourceCall = actualCall+1, sourceCall+1
+		}
+	}
 }
 
 func geminiUnknownParts(parts []geminiPart) []string {
@@ -649,18 +756,22 @@ type geminiResponse struct {
 	Error *geminiError `json:"error"`
 }
 
-func (gemini) DecodeResponse(body []byte) (*llm.Response, error) {
+func (g gemini) DecodeResponse(body []byte) (*llm.Response, error) {
+	return g.decodeResponse(body, nil)
+}
+
+func (gemini) decodeResponse(body []byte, turnIndex *int) (*llm.Response, error) {
 	var (
 		resp *llm.Response
 		err  error
 	)
 	switch {
 	case isSSE(body):
-		resp, err = decodeGeminiStream(body)
+		resp, err = decodeGeminiStream(body, turnIndex)
 	case len(bytes.TrimSpace(body)) > 0 && bytes.TrimSpace(body)[0] == '[':
-		resp, err = decodeGeminiArray(body)
+		resp, err = decodeGeminiArray(body, turnIndex)
 	default:
-		resp, err = decodeGeminiResponse(body)
+		resp, err = decodeGeminiResponse(body, turnIndex)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("codec: gemini response: %w", err)
@@ -668,7 +779,7 @@ func (gemini) DecodeResponse(body []byte) (*llm.Response, error) {
 	return resp, nil
 }
 
-func decodeGeminiResponse(body []byte) (*llm.Response, error) {
+func decodeGeminiResponse(body []byte, turnIndex *int) (*llm.Response, error) {
 	var r geminiResponse
 	if err := unmarshal(body, &r); err != nil {
 		return nil, err
@@ -677,7 +788,9 @@ func decodeGeminiResponse(body []byte) (*llm.Response, error) {
 		return nil, r.Error.err()
 	}
 	resp := &llm.Response{}
-	applyGeminiResponse(resp, &r, newGeminiResponseTurn([]geminiResponse{r}))
+	turn := newGeminiResponseTurn([]geminiResponse{r})
+	turn.index = turnIndex
+	applyGeminiResponse(resp, &r, turn)
 	return resp, nil
 }
 
@@ -756,8 +869,8 @@ func appendGeminiDeltas(dst, src []llm.Part) []llm.Part {
 	return dst
 }
 
-func decodeGeminiStream(body []byte) (*llm.Response, error) {
-	turn := &geminiTurn{occurrences: map[string]int{}}
+func decodeGeminiStream(body []byte, turnIndex *int) (*llm.Response, error) {
+	turn := &geminiTurn{index: turnIndex, occurrences: map[string]int{}}
 	// The signature can precede calls in another event. Scan once before assembly so streamed
 	// and buffered representations of the same turn derive the same IDs.
 	for s := newSSEScanner(body); s.next() && turn.signature == ""; {
@@ -786,20 +899,26 @@ func decodeGeminiStream(body []byte) (*llm.Response, error) {
 	return unread.record(resp), nil
 }
 
-func decodeGeminiArray(body []byte) (*llm.Response, error) {
+func decodeGeminiArray(body []byte, turnIndex *int) (*llm.Response, error) {
 	var chunks []geminiResponse
 	if err := unmarshal(body, &chunks); err != nil {
 		return nil, err
 	}
 	resp := &llm.Response{}
 	turn := newGeminiResponseTurn(chunks)
+	turn.index = turnIndex
+	var unread unreadEvents
 	for i := range chunks {
 		if chunks[i].Error != nil {
-			return nil, chunks[i].Error.err()
+			if len(resp.Parts) == 0 {
+				return nil, chunks[i].Error.err()
+			}
+			unread.skip(chunks[i].Error.err())
+			break
 		}
 		applyGeminiResponse(resp, &chunks[i], turn)
 	}
-	return resp, nil
+	return unread.record(resp), nil
 }
 
 func googleStatus(status int) string {

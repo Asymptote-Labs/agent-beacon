@@ -86,6 +86,33 @@ func TestGeminiThoughtSignatureSeparatesTurns(t *testing.T) {
 	}
 }
 
+func TestGeminiTurnIndexSeparatesIdenticalCalls(t *testing.T) {
+	body := []byte(`{"contents":[` +
+		`{"role":"model","parts":[{"functionCall":{"name":"run_shell_command","args":{"command":"npm test"}}}]},` +
+		`{"role":"user","parts":[{"text":"again"}]},` +
+		`{"role":"model","parts":[{"functionCall":{"name":"run_shell_command","args":{"command":"npm test"}}}]}` +
+		`]}`)
+	req, err := DecodeRequest(llm.GeminiGenerateContent, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls, _ := geminiMessageIDs(req.Messages)
+	if len(calls) != 2 || calls[0] == calls[1] {
+		t.Fatalf("identical calls in different turns = %v, want distinct IDs", calls)
+	}
+	skimmed, err := SkimRequest(llm.GeminiGenerateContent, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Expand(llm.GeminiGenerateContent, skimmed, 0); err != nil {
+		t.Fatal(err)
+	}
+	skimCalls, _ := geminiMessageIDs(skimmed.Messages)
+	if !reflect.DeepEqual(skimCalls, calls) {
+		t.Fatalf("skim calls %v, full calls %v", skimCalls, calls)
+	}
+}
+
 func TestGeminiStreamCallIDsMatchResentTurn(t *testing.T) {
 	single, err := DecodeResponse(llm.GeminiGenerateContent, []byte(`{"candidates":[{"content":{"parts":[{"function_call":{"name":"read","args":{"path":"a.go"}}}]}}]}`))
 	if err != nil || len(single.Parts) != 1 {
@@ -96,7 +123,7 @@ func TestGeminiStreamCallIDsMatchResentTurn(t *testing.T) {
 	if events := collectSSE([]byte(stream)); len(events) != 2 {
 		t.Fatalf("SSE events = %q", events)
 	}
-	reply, err := DecodeResponse(llm.GeminiGenerateContent, []byte(stream))
+	reply, err := DecodeResponseWithRequest(llm.GeminiGenerateContent, []byte(stream), []byte(`{"contents":[]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +144,7 @@ func TestGeminiStreamCallIDsMatchResentTurn(t *testing.T) {
 	}
 	array := `[{"candidates":[{"content":{"parts":[{"function_call":{"name":"read","args":{"path":"a.go"}},"thought_signature":"turn"}]}}]},` +
 		`{"candidates":[{"content":{"parts":[{"function_call":{"name":"read","args":{"path":"a.go"}}}]}}]}]`
-	arrayReply, err := DecodeResponse(llm.GeminiGenerateContent, []byte(array))
+	arrayReply, err := DecodeResponseWithRequest(llm.GeminiGenerateContent, []byte(array), []byte(`{"contents":[]}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,8 +182,8 @@ func TestGeminiRequest(t *testing.T) {
 		`user Media media image mime=image/png url= data=AAA`,
 		`user Media media document mime=application/pdf url=gs://bucket/a.pdf data=`,
 		`assistant Assistant reasoning "I should inspect them."`,
-		`assistant Assistant call id=gemini:inspect:11a28c186fb7fa59 name=inspect args={"path":"a.pdf"}`,
-		`user Result result call=gemini:inspect:11a28c186fb7fa59 error=false [text "{\"result\":\"safe\"}"]`,
+		`assistant Assistant call id=gemini:inspect:ead479a201698e42 name=inspect args={"path":"a.pdf"}`,
+		`user Result result call=gemini:inspect:ead479a201698e42 error=false [text "{\"result\":\"safe\"}"]`,
 		`assistant Assistant call id=provider-id name=inspect args={"path":"b.pdf"}`,
 		`user Result result call=provider-id error=false [text "{\"result\":\"also safe\"}"]`,
 	})
@@ -224,25 +251,123 @@ func TestGeminiArrayResponse(t *testing.T) {
 	}
 }
 
-func TestGeminiReplyCallMatchesHistoryResult(t *testing.T) {
-	reply := `{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"read","args":{"path":"a.go","line":7}}}]}}]}`
-	resp, err := DecodeResponse(llm.GeminiGenerateContent, []byte(reply))
+func TestGeminiArrayKeepsPartsBeforeError(t *testing.T) {
+	body := `[{"candidates":[{"content":{"parts":[{"text":"working"},{"functionCall":{"name":"read","args":{"path":"a.go"}}}]}}]},` +
+		`{"error":{"code":429,"message":"quota exceeded","status":"RESOURCE_EXHAUSTED"}}]`
+	resp, err := DecodeResponse(llm.GeminiGenerateContent, []byte(body))
 	if err != nil {
 		t.Fatal(err)
 	}
-	replyID := resp.Parts[0].Call.ID
+	if len(resp.Parts) != 2 || resp.Unread != 1 || !strings.Contains(resp.UnreadReason, "RESOURCE_EXHAUSTED") {
+		t.Fatalf("partial array response = %+v", resp)
+	}
+	if _, err := DecodeResponse(llm.GeminiGenerateContent, []byte(`[{"error":{"code":429,"message":"quota exceeded","status":"RESOURCE_EXHAUSTED"}}]`)); err == nil {
+		t.Fatal("array beginning with an error succeeded")
+	}
+}
 
-	body := `{"contents":[` +
-		`{"role":"model","parts":[{"functionCall":{"name":"read","args":{"path":"a.go","line":7}}}]},` +
-		`{"role":"user","parts":[{"functionResponse":{"name":"read","response":{"text":"ok"}}}]}` +
-		`]}`
-	req, err := DecodeRequest(llm.GeminiGenerateContent, []byte(body))
+func TestGeminiReplyCallMatchesHistoryResult(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		system string
+	}{
+		{name: "without system instruction"},
+		{name: "with system instruction", system: `"systemInstruction":{"parts":[{"text":"Use tools"}]},`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			reply := `{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"read","args":{"path":"a.go","line":7}}}]}}]}`
+			prior := `{` + tt.system + `"contents":[` +
+				`{"role":"model","parts":[{"functionCall":{"name":"read","args":{"path":"a.go","line":7}}}]},` +
+				`{"role":"user","parts":[{"functionResponse":{"name":"read","response":{"text":"first"}}}]}` +
+				`]}`
+			resp, err := DecodeResponseWithRequest(llm.GeminiGenerateContent, []byte(reply), []byte(prior))
+			if err != nil {
+				t.Fatal(err)
+			}
+			replyID := resp.Parts[0].Call.ID
+
+			body := `{` + tt.system + `"contents":[` +
+				`{"role":"model","parts":[{"functionCall":{"name":"read","args":{"path":"a.go","line":7}}}]},` +
+				`{"role":"user","parts":[{"functionResponse":{"name":"read","response":{"text":"first"}}}]},` +
+				`{"role":"model","parts":[{"functionCall":{"name":"read","args":{"path":"a.go","line":7}}}]},` +
+				`{"role":"user","parts":[{"functionResponse":{"name":"read","response":{"text":"ok"}}}]}` +
+				`]}`
+			req, err := DecodeRequest(llm.GeminiGenerateContent, []byte(body))
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls, results := geminiMessageIDs(req.Messages)
+			if len(calls) != 2 || len(results) != 2 || calls[0] == replyID || calls[1] != replyID || results[1] != replyID {
+				t.Fatalf("history calls, results, and reply ID = %v, %v, %q", calls, results, replyID)
+			}
+		})
+	}
+}
+
+func TestGeminiSignedCallIDIsPositionIndependent(t *testing.T) {
+	call := `{"functionCall":{"name":"read","args":{"path":"a.go"}},"thoughtSignature":"signed-turn"}`
+	reply := []byte(`{"candidates":[{"content":{"role":"model","parts":[` + call + `]}}]}`)
+
+	withoutRequest, err := DecodeResponse(llm.GeminiGenerateContent, reply)
 	if err != nil {
 		t.Fatal(err)
 	}
-	callID, resultID := req.Messages[0].Parts[0].Call.ID, req.Messages[1].Parts[0].Result.CallID
-	if callID != replyID || resultID != replyID {
-		t.Fatalf("reply, history call, result IDs = %q, %q, %q", replyID, callID, resultID)
+	withRequest, err := DecodeResponseWithRequest(llm.GeminiGenerateContent, reply,
+		[]byte(`{"contents":[{"role":"user","parts":[{"text":"earlier"}]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, body := range []string{
+		`{"contents":[{"role":"model","parts":[` + call + `]}]}`,
+		`{"contents":[{"role":"user","parts":[{"text":"earlier"}]},{"role":"model","parts":[` + call + `]}]}`,
+	} {
+		req, err := DecodeRequest(llm.GeminiGenerateContent, []byte(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		calls, _ := geminiMessageIDs(req.Messages)
+		if len(calls) != 1 || calls[0] != withoutRequest.Parts[0].Call.ID {
+			t.Fatalf("history call IDs = %v, reply ID = %q", calls, withoutRequest.Parts[0].Call.ID)
+		}
+	}
+	if got, want := withRequest.Parts[0].Call.ID, withoutRequest.Parts[0].Call.ID; got != want {
+		t.Fatalf("signed reply IDs with and without request = %q, %q", got, want)
+	}
+}
+
+func TestGeminiContentsLen(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		body string
+		want int
+		ok   bool
+	}{
+		{name: "array", body: `{"ignored":{"contents":[1,2]},"contents":[{"role":"user"},{"role":"model"}]}`, want: 2, ok: true},
+		{name: "object", body: `{"contents":{"role":"user"}}`, want: 1, ok: true},
+		{name: "null", body: `{"contents":null}`, ok: true},
+		{name: "missing", body: `{"Contents":[]}`},
+		{name: "wrong type", body: `{"contents":"message"}`},
+		{name: "malformed other member", body: `{"contents":[],"other":[}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := geminiContentsLen([]byte(tt.body))
+			if got != tt.want || ok != tt.ok {
+				t.Fatalf("geminiContentsLen = %d, %t, want %d, %t", got, ok, tt.want, tt.ok)
+			}
+		})
+	}
+}
+
+func TestGeminiRequestAwareResponseKeepsProviderID(t *testing.T) {
+	resp, err := DecodeResponseWithRequest(llm.GeminiGenerateContent,
+		[]byte(`{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read","args":{},"id":"provider-id"}}]}}]}`),
+		[]byte(`{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := resp.Parts[0].Call.ID; got != "provider-id" {
+		t.Fatalf("provider call ID = %q", got)
 	}
 }
 

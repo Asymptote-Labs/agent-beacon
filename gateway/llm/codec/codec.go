@@ -227,6 +227,26 @@ func DecodeResponse(p llm.Protocol, body []byte) (*llm.Response, error) {
 	return c.DecodeResponse(body)
 }
 
+// DecodeResponseWithRequest decodes a response with the request it answers when the adapter kept
+// one. Gemini uses the request's contents length to distinguish signature-less turns by position,
+// so a client that removes earlier turns changes those turns' IDs. When the adapter has no parseable
+// request body, a signature-less reply is unindexed and will not equal its ID when resent as
+// history. Signed turns are position-independent and keep the same ID with or without a request
+// body. The fallback otherwise behaves exactly as DecodeResponse, which remains useful to callers
+// that see replies alone.
+func DecodeResponseWithRequest(p llm.Protocol, body, requestBody []byte) (*llm.Response, error) {
+	if p != llm.GeminiGenerateContent {
+		return DecodeResponse(p, body)
+	}
+	body, _ = trimBOM(body)
+	requestBody, _ = trimBOM(requestBody)
+	index, ok := geminiContentsLen(requestBody)
+	if !ok {
+		return gemini{}.DecodeResponse(body)
+	}
+	return gemini{}.decodeResponse(body, &index)
+}
+
 // trimBOM drops a leading UTF-8 byte order mark. Servers and SDKs that read a body as UTF-8 text
 // drop it too, so a body led by one was a model call to them and, refused by the JSON decoder
 // here, a body that did not decode.

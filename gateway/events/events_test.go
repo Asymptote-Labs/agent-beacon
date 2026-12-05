@@ -285,6 +285,31 @@ func TestResponseEvents(t *testing.T) {
 	}
 }
 
+func TestGeminiRepeatedCommandTurnsHaveDistinctEventIDs(t *testing.T) {
+	p, s := newPipeline(t, Config{})
+	reply := []byte(`{"candidates":[{"content":{"parts":[{"functionCall":{"name":"exec_command","args":{"cmd":"npm test"}}}]}}]}`)
+	requests := [][]byte{
+		[]byte(`{"contents":[{"role":"user","parts":[{"text":"test"}]}]}`),
+		[]byte(`{"contents":[{"role":"user","parts":[{"text":"test"}]},{"role":"model","parts":[{"functionCall":{"name":"exec_command","args":{"cmd":"npm test"}}}]},{"role":"user","parts":[{"functionResponse":{"name":"exec_command","response":{"output":"ok"}}}]}]}`),
+	}
+	for i, request := range requests {
+		p.Handle(context.Background(), &gateway.Call{
+			Gateway: "test", ID: fmt.Sprintf("g%d", i), Phase: gateway.PhaseResponse, Protocol: llm.GeminiGenerateContent,
+			Body: reply, RequestBody: request, Client: gateway.Client{UserAgent: "gemini-cli", Session: "s1"},
+		})
+	}
+	p.Close()
+	var ids []string
+	for _, event := range s.events() {
+		if event.Beacon.Event.Action == "command.executed" {
+			ids = append(ids, event.ID())
+		}
+	}
+	if len(ids) != 2 || ids[0] == ids[1] {
+		t.Fatalf("command.executed event IDs = %v, want two distinct IDs", ids)
+	}
+}
+
 // A streamed reply carries its token counts in its last chunk; OpenAI counts cached tokens inside
 // the input, and gen_ai.usage counts them apart.
 func TestStreamedReplyUsage(t *testing.T) {

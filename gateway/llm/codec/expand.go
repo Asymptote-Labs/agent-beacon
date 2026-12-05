@@ -89,7 +89,9 @@ func Expand(p llm.Protocol, r *llm.Request, from int) error {
 				decode(i - 1)
 			}
 		}
-		bindGeminiResults(msgs[max(from-1, 0):], nil)
+		start := max(from-1, 0)
+		indexGeminiRequestCalls(msgs, nil, start)
+		bindGeminiResults(msgs[start:], nil)
 	}
 	// The calls the expanded tool results answer, when no decoded message holds them.
 	var want map[string]bool
