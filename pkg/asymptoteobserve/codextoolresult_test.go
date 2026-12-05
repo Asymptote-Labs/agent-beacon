@@ -78,7 +78,11 @@ func TestCodexViewImageIsAFileRead(t *testing.T) {
 	if !IngestedToolResult(ev) || got.GenAITool.Call.Result != "Chart caption." {
 		t.Fatalf("ingested %v, result %v; want the output a rule reads", IngestedToolResult(ev), got.GenAITool.Call.Result)
 	}
-	if failed := NormalizeCodexToolResult(CodexToolResult{Name: "view_image", Arguments: map[string]interface{}{"path": "/missing.png"}, Failed: true}); failed.Action != "file.read" || failed.Severity != SeverityMedium {
-		t.Fatalf("failed view_image = %s/%s, want a file.read of medium severity", failed.Action, failed.Severity)
+	failed := NormalizeCodexToolResult(CodexToolResult{Name: "view_image", Arguments: map[string]interface{}{"path": "/missing.png"}, Failed: true})
+	if failed.Action != "tool.failed" || failed.Severity != SeverityMedium {
+		t.Fatalf("failed view_image = %s/%s, want tool.failed of medium severity", failed.Action, failed.Severity)
+	}
+	if failed.Tool.Path != "/missing.png" || failed.File == nil || failed.File.Path != "/missing.png" {
+		t.Fatalf("failed view_image tool %+v file %+v, want the image's path kept", failed.Tool, failed.File)
 	}
 }

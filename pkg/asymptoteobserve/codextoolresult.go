@@ -72,6 +72,7 @@ const codexViewImageTool = "view_image"
 //     runtime reported none, because the rollout records no success flag at all.
 //   - view_image, which shows the model an image file, is file.read with file.path and tool.path,
 //     the action every runtime's file reads have, so its result is in the ingested-content scope.
+//     A failed one is tool.failed, as any failed tool is, and keeps both paths.
 //   - Any other tool is tool.completed, or tool.failed when it failed.
 //
 // Every result but a shell command's is gen_ai.tool.call.result, which a shell command's output
@@ -110,6 +111,9 @@ func NormalizeCodexToolResult(r CodexToolResult) CodexToolResultFields {
 		out.Content = codexRetainedOutput(r.Output, DefaultStringLimit, r.OutputTruncated)
 	case name == codexViewImageTool:
 		out.Action, out.Category, out.Message = "file.read", "file", "Codex file read"
+		if r.Failed {
+			out.Action, out.Category, out.Message = "tool.failed", "tool", "Codex tool failed"
+		}
 		if object, ok := args.(map[string]interface{}); ok {
 			if path, _ := object["path"].(string); strings.TrimSpace(path) != "" {
 				out.Tool.Path = strings.TrimSpace(path)
