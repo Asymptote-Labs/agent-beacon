@@ -48,7 +48,7 @@ type mapper struct {
 	// the call, after any PostToolUse hook rewrote it. Claude Code writes the hook's attachment
 	// after the result, so the attachment reads the result from here.
 	results map[string]interface{}
-	usage map[int]usagePlan
+	usage   map[int]usagePlan
 	// promptID is the prompt the records being read belong to. Claude Code stamps promptId on a
 	// prompt and on every tool result that follows it, but not on assistant entries, which belong
 	// to the same prompt by their place in the file. The whole file is read on every sync, so the
