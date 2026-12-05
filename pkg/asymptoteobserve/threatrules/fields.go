@@ -204,8 +204,11 @@ var derivedFieldDocs = map[string]string{
 		"  `e.command.parsed_commands` then lists the commands before that point only, so a rule\n" +
 		"  that concludes something from a command's absence asks this first.",
 	ToolResultTextPath: "`gen_ai.tool.call.result` as text, only on read-type tool\n" +
-		"  results (`file.read`, `mcp.tool_invoked`, MCP-named tools, web fetch/search tools, a\n" +
-		"  `tool.path` that is an http(s) URL) whose content was retained. String leaves of an\n" +
+		"  results (`file.read`, `mcp.tool_invoked`, MCP-named tools, web fetch/search tools, MCP\n" +
+		"  resource tools (`read_mcp_resource`, `list_mcp_resources`, `list_mcp_resource_templates`,\n" +
+		"  `ReadMcpResourceTool`, `ListMcpResourcesTool`),\n" +
+		"  the language-server tool `LSP`, a `tool.path` that is an http(s) URL) whose content was\n" +
+		"  retained. String leaves of an\n" +
 		"  object or list result are joined one per line;\n" +
 		"  content blocks in a list contribute their text without metadata or encoded bytes.\n" +
 		fmt.Sprintf("  Capped at %d bytes and secret-redacted like other retained text; empty otherwise.", ToolResultTextLimit),

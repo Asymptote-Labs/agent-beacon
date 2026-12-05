@@ -848,7 +848,11 @@ func runEndpointHooksStatus(cmd *cobra.Command, args []string) error {
 			fmt.Println(status.Message)
 		case "claude":
 			status := statuses["claude"].(endpointhooks.ClaudeStatus)
-			fmt.Printf("Claude Code hooks: installed=%t path=%s\n", status.Installed, status.SettingsPath)
+			fmt.Printf("Claude Code hooks: installed=%t", status.Installed)
+			if status.NeedsReinstall {
+				fmt.Print(" needs_reinstall=true")
+			}
+			fmt.Printf(" path=%s\n", status.SettingsPath)
 			fmt.Println(status.Message)
 		case "vscode":
 			status := statuses["vscode"].(endpointhooks.VSCodeStatus)

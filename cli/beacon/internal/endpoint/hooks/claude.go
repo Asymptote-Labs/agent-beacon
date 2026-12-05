@@ -6,7 +6,12 @@ import (
 	"path/filepath"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/claudesession"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
+
+// ClaudePreToolUseMatcher includes PowerShell because Claude Code uses its native PowerShell tool
+// instead of Bash by default on Windows. Sharing it keeps endpoint and web hook setup in step.
+const ClaudePreToolUseMatcher = "Bash|PowerShell|Edit|Write|MultiEdit|Read|Glob|Grep|WebFetch|WebSearch|Agent|mcp__.*"
 
 type ClaudeOptions struct {
 	Level    Level
@@ -15,10 +20,13 @@ type ClaudeOptions struct {
 }
 
 type ClaudeStatus struct {
-	Installed    bool   `json:"installed"`
-	BinaryPath   string `json:"binary_path,omitempty"`
-	SettingsPath string `json:"settings_path,omitempty"`
-	Message      string `json:"message,omitempty"`
+	Installed bool `json:"installed"`
+	// NeedsReinstall reports that Beacon's pre-tool hook uses an older matcher. Installed stays
+	// true so repair still rewrites the hook group with the current matcher.
+	NeedsReinstall bool   `json:"needs_reinstall,omitempty"`
+	BinaryPath     string `json:"binary_path,omitempty"`
+	SettingsPath   string `json:"settings_path,omitempty"`
+	Message        string `json:"message,omitempty"`
 }
 
 var claudeRuntime = hookRuntime{
@@ -46,7 +54,37 @@ func UninstallClaude(opts ClaudeOptions) (ClaudeStatus, error) {
 }
 
 func ClaudeHookStatus(opts ClaudeOptions) ClaudeStatus {
-	return claudeStatusFromRuntime(runtimeHookStatus(claudeRuntime, RuntimeOptions(opts)))
+	status := claudeStatusFromRuntime(runtimeHookStatus(claudeRuntime, RuntimeOptions(opts)))
+	if status.Installed && claudePreToolMatcherNeedsReinstall(status.SettingsPath) {
+		status.NeedsReinstall = true
+		status.Message = ClaudeOutdatedHooksMessage(opts.Level)
+	}
+	return status
+}
+
+// ClaudeOutdatedHooksMessage explains an installed Beacon pre-tool hook whose matcher is older
+// than the one Beacon currently writes and names the command that rewrites it at level.
+func ClaudeOutdatedHooksMessage(level Level) string {
+	command := "beacon endpoint hooks install --harness claude"
+	if level == LevelProject {
+		command += " --level project"
+	}
+	return "Beacon's Claude Code pre-tool hook uses an older matcher; rerun " + command + " to rewrite it"
+}
+
+func claudePreToolMatcherNeedsReinstall(path string) bool {
+	settings, err := readSettingsHooks(path)
+	if err != nil {
+		return false
+	}
+	for _, group := range settings.hooks["PreToolUse"] {
+		for _, hook := range group.Hooks {
+			if isSettingsEndpointHookCommand(hook.Command, "claude") && hookcmd.Runs(hook.Command, "claude", "pre-tool") && group.Matcher != ClaudePreToolUseMatcher {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func IsClaudeInstalled(opts ClaudeOptions) bool {
@@ -84,7 +122,7 @@ func installClaudeSettings(path, binaryPath, logPath, configPath string) error {
 	endpointHooks := map[string]settingsHookGroup{
 		"SessionStart":       {Hooks: []settingsHookRef{{Type: "command", Command: prefix + " session-start"}}},
 		"UserPromptSubmit":   {Hooks: []settingsHookRef{{Type: "command", Command: prefix + " prompt-submit", Timeout: 30}}},
-		"PreToolUse":         {Matcher: "Bash|Edit|Write|MultiEdit|Read|Glob|Grep|WebFetch|WebSearch|Agent|mcp__.*", Hooks: []settingsHookRef{{Type: "command", Command: prefix + " pre-tool"}}},
+		"PreToolUse":         {Matcher: ClaudePreToolUseMatcher, Hooks: []settingsHookRef{{Type: "command", Command: prefix + " pre-tool"}}},
 		"PostToolUse":        {Matcher: "*", Hooks: []settingsHookRef{{Type: "command", Command: prefix + " post-tool"}}},
 		"PostToolUseFailure": {Matcher: "*", Hooks: []settingsHookRef{{Type: "command", Command: prefix + " post-tool"}}},
 		"Stop":               {Hooks: []settingsHookRef{{Type: "command", Command: prefix + " stop", Timeout: 45}}},
