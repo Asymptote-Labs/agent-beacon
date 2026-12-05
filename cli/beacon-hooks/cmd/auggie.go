@@ -345,15 +345,24 @@ func applyAuggieToolResult(fields map[string]interface{}, toolName string, input
 	return exited
 }
 
+// auggieFieldPath is the path Auggie acts on for a path argument, in the form file events carry.
+func auggieFieldPath(path string) string {
+	if resolved := hookdiff.NormalizePath(auggieResolvePath(path)); resolved != "" {
+		return resolved
+	}
+	return path
+}
+
 // auggieResolveFieldPaths rewrites the file path the shared reader took from the tool's arguments
-// into the path Auggie acted on.
+// into the path Auggie acted on. toolFieldsWithResponse already resolves it, so this is a no-op for
+// fields it built; it stays for fields assembled another way.
 func auggieResolveFieldPaths(fields map[string]interface{}) {
 	file, ok := fields["file"].(map[string]interface{})
 	if !ok {
 		return
 	}
 	path, _ := file["path"].(string)
-	resolved := hookdiff.NormalizePath(auggieResolvePath(path))
+	resolved := auggieFieldPath(path)
 	if resolved == "" || resolved == path {
 		return
 	}

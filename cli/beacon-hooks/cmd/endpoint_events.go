@@ -356,6 +356,13 @@ func toolFieldsWithResponse(toolName string, toolInput, toolResponse map[string]
 	if path == "" && platformFlag == "antigravity" {
 		path = asymptoteobserve.AntigravityToolPath(toolInput)
 	}
+	// Auggie's file tools take a path relative to the workspace or under `~/`. Resolved here, in
+	// the one builder every caller shares, so the policy candidate, the pre-tool event and the
+	// post-tool event all carry the file Auggie acts on, and a rule written against absolute
+	// paths matches before the call as well as after it.
+	if path != "" && platformFlag == auggiePlatform {
+		path = auggieFieldPath(path)
+	}
 	if path != "" {
 		fields["file"] = map[string]interface{}{
 			"path":      path,
