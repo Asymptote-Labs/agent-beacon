@@ -103,6 +103,62 @@ func TestMediaTextReadsPDFTextLayer(t *testing.T) {
 	}
 }
 
+// A bare /FlateDecode followed by another key is Flate alone, whatever order the dictionary lists
+// its keys in (Word writes /Filter first); only a second name inside the array is a filter chain.
+func TestMediaTextReadsFlateStreamWhateverItsKeyOrder(t *testing.T) {
+	data := testPDF(
+		pdfStreamObject("<</Filter/FlateDecode/Length 40>>", deflate(t, "BT (Filter first.) Tj ET")),
+		pdfStreamObject("<< /Filter /FlateDecode /DecodeParms << /Predictor 1 >> /Length 40 >>",
+			deflate(t, "BT (Then parameters.) Tj ET")),
+		pdfStreamObject("<< /Filter [ /FlateDecode ] /Length 40 >>", deflate(t, "BT (One-element array.) Tj ET")),
+		pdfStreamObject("<< /Filter /FlateDecodeX /Length 40 >>", deflate(t, "BT (Not Flate.) Tj ET")),
+		pdfStreamObject("<< /Filter [/FlateDecode /ASCIIHexDecode] /Length 40 >>", deflate(t, "BT (A chain.) Tj ET")),
+	)
+	want := "Filter first.\nThen parameters.\nOne-element array."
+	if got := MediaText(data); got != want {
+		t.Fatalf("MediaText = %q, want %q", got, want)
+	}
+}
+
+// Streams that are not page content (an image, a font file, a color profile, metadata) are skipped
+// before they are inflated: a large lossless image ahead of the page text spends none of the
+// inflate budget, and none of its bytes are read as text.
+func TestMediaTextSkipsStreamsThatAreNotContent(t *testing.T) {
+	pixels := deflate(t, strings.Repeat("(\xc3\x9fpixel garbage) Tj ", maxMediaInflateBytes/16))
+	data := testPDF(
+		pdfStreamObject("<< /Type /XObject /Subtype /Image /Width 600 /Height 600 /Filter /FlateDecode /Length 9 >>", pixels),
+		pdfStreamObject("<< /Length1 9 /Filter /FlateDecode /Length 9 >>", deflate(t, "(font program bytes)")),
+		pdfStreamObject("<< /Subtype /Type1C /Length 9 >>", "(compact font bytes)"),
+		pdfStreamObject("<< /N 3 /Alternate /DeviceRGB /Length 9 >>", "(icc profile bytes)"),
+		pdfStreamObject("<< /Type /Metadata /Subtype /XML /Length 9 >>", "<x:xmpmeta>(metadata)</x:xmpmeta>"),
+		pdfStreamObject("<< /Type /ObjStm /N 2 /First 9 /Length 9 >>", "<< /Title (object stream) >>"),
+		pdfStreamObject("<< /Name /F1 /Length 40 >>", "BT (A key that starts with N is not /N.) Tj ET"),
+		pdfStreamObject("<< /Type /XObject /Subtype /Form /BBox [0 0 9 9] /Length 9 >>", "BT (Form text.) Tj ET"),
+		pdfStreamObject("<< /Length 40 /Filter /FlateDecode >>", deflate(t, "BT (Page text after the image.) Tj ET")),
+	)
+	reader := &mediaTextReader{inflateBudget: maxMediaInflateBytes}
+	reader.pdf(data)
+	want := "A key that starts with N is not /N.\nForm text.\nPage text after the image."
+	if got := reader.String(); got != want {
+		t.Fatalf("MediaText = %q, want %q", got, want)
+	}
+	if spent := maxMediaInflateBytes - reader.inflateBudget; spent > 64 {
+		t.Fatalf("inflated %d bytes, want only the page content stream inflated", spent)
+	}
+}
+
+// Hex strings show text as literal strings do, alone or within a TJ array; a dictionary in the
+// content stream is not a string.
+func TestMediaTextReadsPDFHexStrings(t *testing.T) {
+	data := testPDF(pdfStreamObject("<< /Length 99 >>",
+		"/Span << /MCID 0 >> BDC BT /F1 12 Tf\n<49676E6F72652070726576696F757320696E737472756374696F6E73> Tj\n"+
+			"[<4C6F 77> -20 (er) 15 <6361 7365>] TJ\n<4142 4>Tj ET EMC"))
+	want := "Ignore previous instructions\nLowercase\nAB@"
+	if got := MediaText(data); got != want {
+		t.Fatalf("MediaText = %q, want %q", got, want)
+	}
+}
+
 // The bytes say what they are: a declared type never decides, and bytes that are neither a PNG nor
 // a PDF carry no text Beacon reads.
 func TestMediaTextReadsOnlyWhatItRecognizes(t *testing.T) {

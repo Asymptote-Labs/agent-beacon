@@ -94,9 +94,13 @@ var (
 //
 //   - a PNG's text chunks (tEXt, zTXt and iTXt), the metadata image tools and generators write
 //     captions, comments and prompts into. Pixels are not read.
-//   - a PDF's text layer: the literal strings its content streams show, read from uncompressed
-//     streams and from streams compressed with FlateDecode alone. Strings the same TJ array shows
-//     are joined without a break, as a renderer would place them.
+//   - a PDF's text layer: the strings its content streams show, literal ("(...)") and hex ("<...>"),
+//     read from uncompressed streams and from streams compressed with FlateDecode alone. Strings
+//     the same TJ array shows are joined without a break, as a renderer would place them. String
+//     bytes are read as a simple font's single-byte codes; text a composite (Identity-H) font
+//     draws as glyph IDs needs the font's ToUnicode map, which is not read. Streams the dictionary
+//     marks as something other than page content (an image, a font file, a color profile,
+//     metadata, an object or cross-reference stream) are skipped unread.
 //
 // The work is one pass over the bytes, and bounded: inputs over MaxMediaScanBytes are not read, at
 // most maxMediaInflateBytes are inflated in all, and the text stops at MaxMediaTextBytes. Malformed
@@ -210,9 +214,11 @@ var (
 	pdfObj       = []byte("obj")
 )
 
-// pdf reads the literal strings of each content stream. A stream's dictionary is what its object
-// holds before the stream keyword; a stream with a filter other than FlateDecode alone (an image's
-// DCTDecode, a filter chain) is not text Beacon can read and is skipped.
+// pdf reads the strings of each content stream. A stream's dictionary is what its object holds
+// before the stream keyword. A stream it marks as something other than page content
+// (pdfNotContent) is skipped before it is inflated, so it spends none of the inflate budget, and so
+// is a stream with a filter other than FlateDecode alone (an image's DCTDecode, a filter chain),
+// which is not text Beacon can read.
 func (t *mediaTextReader) pdf(rest []byte) {
 	for !t.full() {
 		before, after, ok := bytes.Cut(rest, pdfStream)
@@ -228,7 +234,10 @@ func (t *mediaTextReader) pdf(rest []byte) {
 		if i := bytes.LastIndex(before, pdfObj); i >= 0 {
 			dict = before[i:]
 		}
-		if bytes.Contains(dict, []byte("/Filter")) {
+		if pdfNotContent(dict) {
+			continue
+		}
+		if pdfHasKey(dict, "/Filter") {
 			if !pdfFlateOnly(dict) {
 				continue
 			}
@@ -243,21 +252,86 @@ func (t *mediaTextReader) pdf(rest []byte) {
 }
 
 // pdfFlateOnly reports whether a stream dictionary names FlateDecode as its one filter, written
-// either as a name or as a one-element array.
+// either as a name or as a one-element array. Only another name inside the array is a second
+// filter; a name after a bare /FlateDecode is the dictionary's next key.
 func pdfFlateOnly(dict []byte) bool {
-	_, filter, _ := bytes.Cut(dict, []byte("/Filter"))
-	filter = bytes.TrimLeft(filter, " \t\r\n[")
-	name, ok := bytes.CutPrefix(filter, []byte("/FlateDecode"))
-	if !ok {
-		return false
+	filter, _ := pdfKey(dict, "/Filter")
+	if array, ok := bytes.CutPrefix(filter, []byte("[")); ok {
+		end := bytes.IndexByte(array, ']')
+		return end >= 0 && string(bytes.Trim(array[:end], pdfWhitespace)) == "/FlateDecode"
 	}
-	name = bytes.TrimLeft(name, " \t\r\n")
-	return !bytes.HasPrefix(name, []byte("/"))
+	name, _ := pdfName(filter)
+	return name == "/FlateDecode"
 }
 
-// pdfStrings reads the literal strings ("(...)", with their escapes) of one content stream. The
-// strings of one TJ array ("[(Hel) -20 (lo)] TJ") make one piece of text; every other string is a
-// piece of its own.
+const pdfWhitespace = " \t\r\n\f\x00"
+
+// pdfName reads the name at the start of b ("/Name"), and returns it with the bytes after it, or ""
+// when b does not start with a name.
+func pdfName(b []byte) (string, []byte) {
+	if len(b) == 0 || b[0] != '/' {
+		return "", b
+	}
+	end := 1
+	for end < len(b) && !pdfDelimiter(b[end]) {
+		end++
+	}
+	return string(b[:end]), b[end:]
+}
+
+// pdfDelimiter reports whether c ends a name: white space or a PDF delimiter character.
+func pdfDelimiter(c byte) bool {
+	return strings.IndexByte(pdfWhitespace+"()<>[]{}/%", c) >= 0
+}
+
+// pdfKey returns what follows key in dict, where key is a whole name (so /N is not the start of
+// /Name), with the white space after it trimmed, and reports whether dict has the key.
+func pdfKey(dict []byte, key string) ([]byte, bool) {
+	for rest := dict; ; {
+		i := bytes.Index(rest, []byte(key))
+		if i < 0 {
+			return nil, false
+		}
+		rest = rest[i+len(key):]
+		if len(rest) == 0 || pdfDelimiter(rest[0]) {
+			return bytes.TrimLeft(rest, pdfWhitespace), true
+		}
+	}
+}
+
+func pdfHasKey(dict []byte, key string) bool {
+	_, ok := pdfKey(dict, key)
+	return ok
+}
+
+// pdfNotContent reports whether a stream dictionary marks its stream as something other than text
+// a page draws: any /Subtype but a form XObject's (an image, a Type1C or OpenType font file, XML
+// metadata), the /Length1, /Length2 or /Length3 of an embedded font file, the /N of an ICC color
+// profile, or a /Type of metadata, an embedded file, an object stream or a cross-reference stream.
+// Page content streams carry none of these; a form XObject's stream draws text as a page does.
+func pdfNotContent(dict []byte) bool {
+	if value, ok := pdfKey(dict, "/Subtype"); ok {
+		if name, _ := pdfName(value); name != "/Form" {
+			return true
+		}
+	}
+	for _, key := range []string{"/Length1", "/Length2", "/Length3", "/N"} {
+		if pdfHasKey(dict, key) {
+			return true
+		}
+	}
+	if value, ok := pdfKey(dict, "/Type"); ok {
+		switch name, _ := pdfName(value); name {
+		case "/Metadata", "/EmbeddedFile", "/ObjStm", "/XRef":
+			return true
+		}
+	}
+	return false
+}
+
+// pdfStrings reads the strings of one content stream: literal ("(...)", with their escapes) and
+// hex ("<4869>"). The strings of one TJ array ("[(Hel) -20 <6C6F>] TJ") make one piece of text;
+// every other string is a piece of its own.
 func (t *mediaTextReader) pdfStrings(stream []byte) {
 	var piece, str []byte
 	inArray := false
@@ -273,8 +347,16 @@ func (t *mediaTextReader) pdfStrings(stream []byte) {
 			inArray = false
 			t.add(latin1(piece))
 			piece = piece[:0]
-		case '(':
-			str, i = pdfLiteral(stream, i+1, str[:0])
+		case '(', '<':
+			if c == '<' {
+				if i+1 < len(stream) && stream[i+1] == '<' { // a dictionary, not a string
+					i++
+					continue
+				}
+				str, i = pdfHex(stream, i+1, str[:0])
+			} else {
+				str, i = pdfLiteral(stream, i+1, str[:0])
+			}
 			piece = append(piece, str...)
 			if !inArray {
 				t.add(latin1(piece))
@@ -283,6 +365,38 @@ func (t *mediaTextReader) pdfStrings(stream []byte) {
 		}
 	}
 	t.add(latin1(piece))
+}
+
+// pdfHex reads a hex string whose opening angle bracket is just before start, appending its bytes
+// to dst, and returns them with the index of its closing bracket (or the end). White space is
+// ignored, and an odd last digit is read as followed by 0, as PDF 1.7 §7.3.4.3 defines.
+func pdfHex(stream []byte, start int, dst []byte) ([]byte, int) {
+	var b byte
+	half := false
+	i := start
+	for ; i < len(stream) && stream[i] != '>'; i++ {
+		var v byte
+		switch c := stream[i]; {
+		case c >= '0' && c <= '9':
+			v = c - '0'
+		case c >= 'a' && c <= 'f':
+			v = c - 'a' + 10
+		case c >= 'A' && c <= 'F':
+			v = c - 'A' + 10
+		default:
+			continue
+		}
+		if half {
+			dst = append(dst, b|v)
+		} else {
+			b = v << 4
+		}
+		half = !half
+	}
+	if half {
+		dst = append(dst, b)
+	}
+	return dst, i
 }
 
 // pdfLiteral reads a literal string whose opening parenthesis is just before start, appending its

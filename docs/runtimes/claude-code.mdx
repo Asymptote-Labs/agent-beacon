@@ -218,14 +218,19 @@ An attachment with no text records nothing. A `hook_success` is recorded only fo
 hook events whose plain stdout Claude Code adds to the model's context; for any other event
 the model never saw it. Its date, environment, model and mode attachments are not recorded.
 
-An image or PDF sent in the person's message, as an Agent SDK program or a stream-json message
-sends one beside the prompt's text, is recorded the same way: a `session.context` of kind
-`attached_file`, never part of `prompt.submitted`, because the person did not type it. Its text is
-what Beacon reads from the bytes: a PNG's text chunks (`tEXt`, `zTXt`, `iTXt`, where captions,
-comments and generator prompts live; pixels are not read) and a PDF's text layer (the literal
-strings of its uncompressed or FlateDecode content streams). `raw.claude_attachment` holds the
-block's `type` (`image` or `document`), `media_type`, `bytes` and `sha256`; the bytes themselves are
-not kept. Media with no text Beacon reads is still recorded, without text.
+An image, PDF or plain-text document sent in the person's message, as an Agent SDK program or a
+stream-json message sends one beside the prompt's text, is recorded the same way: a
+`session.context` of kind `attached_file`, never part of `prompt.submitted`, because the person did
+not type it. Its text is what Beacon reads from the bytes: a PNG's text chunks (`tEXt`, `zTXt`,
+`iTXt`, where captions, comments and generator prompts live; pixels are not read) and a PDF's text
+layer (the literal and hex strings of its uncompressed or FlateDecode content streams, read as a
+simple font's single-byte codes; text a composite font such as Identity-H draws as glyph IDs is
+not read, and image, font, color-profile and metadata streams are skipped). A document whose source
+is `text` (its `data`) or `content` (its text blocks) is recorded with that text.
+`raw.claude_attachment` holds the block's `type` (`image` or `document`), `media_type`, `bytes` and
+`sha256`, and for a text document its `source_type` (`text` or `content`), with `bytes` and
+`sha256` taken over its text; encoded bytes themselves are not kept. Media with no text Beacon reads
+is still recorded, without text.
 
 Each text is split at line ends into parts of at most 1 KiB, so the writer's per-string limit
 does not hide the end of a long file from rules. A single line longer than 1 KiB is cut into
