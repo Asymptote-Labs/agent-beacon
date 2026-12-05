@@ -22,14 +22,20 @@ var declaredPlatform string
 // provider; see cursorRecordsThisHook.
 var duplicateCursorRun bool
 
+// duplicateCortexRun is the Cortex Code counterpart: Cortex Code running Beacon's Claude Code hook
+// for an event Beacon's own Cortex Code hook records too. Like the Cursor case it writes no events
+// and consults no policy provider, so one tool call is never evaluated twice and a deny is never
+// raised by the run that leaves no record; see cortexRecordsThisHook.
+var duplicateCortexRun bool
+
 // readStdinJSON decodes JSON from stdin into a map.
 func readStdinJSON() (map[string]interface{}, error) {
 	declaredPlatform = platformFlag
 	duplicateCursorRun = false
+	duplicateCortexRun = false
 	relayedCloudRun := false
 	var input map[string]interface{}
 	err := json.NewDecoder(os.Stdin).Decode(&input)
-	duplicateCortexRun := false
 	if err == nil {
 		applyPayloadPlatformOverride(input)
 		duplicateCursorRun = declaredPlatform == "claude" && platformFlag == "cursor" && cursorRecordsThisHook(hookCommand, input)

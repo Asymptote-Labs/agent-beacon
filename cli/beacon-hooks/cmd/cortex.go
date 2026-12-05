@@ -247,6 +247,14 @@ func applyCortexToolResult(fields map[string]interface{}, toolName string, input
 // parseClaudeCopilotInput. `Write` and `Edit` and their argument names are ones that reader
 // already knows, so it would build a correct diff for a write Cortex Code refused -- an Edit whose
 // `old_string` was not found arrives with the same arguments as one that landed.
+// cortexRootedPath reports whether a tool's path already names a file without the working
+// directory. Besides filepath.IsAbs, that includes a path rooted at a separator: on Windows
+// `/repo/x.py` is not "absolute" (it has no drive), yet joining it to cwd would name
+// `\repo\repo\x.py`, a file that does not exist.
+func cortexRootedPath(path string) bool {
+	return filepath.IsAbs(path) || strings.HasPrefix(path, "/") || strings.HasPrefix(path, `\`)
+}
+
 func parseCortexEdit(input map[string]interface{}, logger *logging.Logger) *evaluationParams {
 	toolName := getFirstStr(input, "tool_name")
 	if !isCortexFileEditTool(toolName) || cortexToolFailed(input) {
@@ -254,7 +262,7 @@ func parseCortexEdit(input map[string]interface{}, logger *logging.Logger) *eval
 	}
 	toolInput := resolveToolInput(input)
 	filePath := firstToolString(toolInput, "file_path", "path")
-	if filePath != "" && !filepath.IsAbs(filePath) {
+	if filePath != "" && !cortexRootedPath(filePath) {
 		if cwd := getFirstStr(input, "cwd"); cwd != "" {
 			filePath = filepath.Join(cwd, filePath)
 		}
@@ -353,6 +361,11 @@ var cortexHooksPath = func() string {
 // cortexRecordsThisHook reports whether Beacon's own Cortex Code hooks run command, so that a run
 // of Beacon's Claude Code hook that Cortex Code started is a second recording of the same event.
 //
+// Beacon installs those hooks in one of two places: the user hooks.json, which every Cortex Code
+// session reads, and a project's `.cortex/settings.json`, which Cortex Code reads only in a folder
+// the person has trusted (cortexProjectTrusted). A project file in an untrusted folder does not
+// count, because its hooks do not run there and suppressing this run would lose the event.
+//
 // Only an entry under the event Beacon's installer wires the subcommand to counts, and Beacon's
 // Cortex Code entries carry no matcher, so they select every tool. A file that cannot be read or
 // parsed counts as not installed: a duplicate beats a lost event.
@@ -361,7 +374,21 @@ func cortexRecordsThisHook(command string) bool {
 	if event == "" {
 		return false
 	}
-	path := cortexHooksPath()
+	userPath := cortexHooksPath()
+	if cortexFileRunsHook(userPath, event, command) {
+		return true
+	}
+	project := strings.TrimSpace(os.Getenv("CORTEX_PROJECT_DIR"))
+	if project == "" || !cortexProjectTrusted(userPath, project) {
+		return false
+	}
+	return cortexFileRunsHook(filepath.Join(project, ".cortex", "settings.json"), event, command)
+}
+
+// cortexFileRunsHook reports whether a Cortex Code hooks file (hooks.json or a settings.json, both
+// with a top-level `hooks` object) has an enabled, matcher-less Beacon entry running command under
+// event.
+func cortexFileRunsHook(path, event, command string) bool {
 	if path == "" {
 		return false
 	}
@@ -395,4 +422,40 @@ func cortexRecordsThisHook(command string) bool {
 		}
 	}
 	return false
+}
+
+// cortexProjectTrusted mirrors Cortex Code's own trust check: cortex.json, in the same directory as
+// the user hooks.json, lists projects by absolute path, and a folder is trusted when it or any
+// folder above it has `hasTrustDialogAccepted: true`. A missing or unreadable file trusts nothing,
+// as it does for Cortex Code.
+func cortexProjectTrusted(userHooksPath, project string) bool {
+	if userHooksPath == "" {
+		return false
+	}
+	data, err := os.ReadFile(filepath.Join(filepath.Dir(userHooksPath), "cortex.json"))
+	if err != nil {
+		return false
+	}
+	var config struct {
+		Projects map[string]struct {
+			HasTrustDialogAccepted bool `json:"hasTrustDialogAccepted"`
+		} `json:"projects"`
+	}
+	if json.Unmarshal(data, &config) != nil {
+		return false
+	}
+	dir, err := filepath.Abs(project)
+	if err != nil {
+		return false
+	}
+	for {
+		if config.Projects[dir].HasTrustDialogAccepted {
+			return true
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+		dir = parent
+	}
 }
