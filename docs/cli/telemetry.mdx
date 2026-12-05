@@ -34,6 +34,9 @@ Set either variable in the environment the CLI runs in:
 | `BEACON_TELEMETRY=0` | Turns CLI telemetry off. `false`, `no` and `off` work too. |
 | `DO_NOT_TRACK=1` | The [cross-tool convention](https://consoledonottrack.com). Any value other than `0` or `false` turns it off. |
 
+Either variable also stops [`beacon feedback send`](/cli/feedback) from sending bug reports
+and feedback.
+
 ## System mode
 
 CLI telemetry is off by default for `--system` commands and for any command run as root
