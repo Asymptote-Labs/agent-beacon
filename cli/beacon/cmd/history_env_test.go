@@ -35,6 +35,8 @@ func TestMain(m *testing.M) {
 	}
 	_ = os.Setenv(endpointconfig.HistoryStoreEnv, filepath.Join(dir, "absent", "history.db"))
 	_ = os.Setenv(endpointBackfillEnv, "0")
+	// Connect's agent report reads the rule store under the home; tests of it turn it back on.
+	_ = os.Setenv(connectReportEnv, "0")
 	endpointSweepLockPath = func(userMode bool) string {
 		if userMode {
 			return filepath.Join(dir, "sweep-lock", "user", "session-sweep.lock")
