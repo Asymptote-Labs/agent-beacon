@@ -155,7 +155,7 @@ Managed-ingest privacy is a separate forwarding policy and does not switch off l
 | Local JSONL and dashboard | Supported |
 | MDM deployment | Supported through the system-mode package or MDM-managed settings |
 
-Claude Code hooks cover `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `Stop`, `SubagentStart`, `SubagentStop`, `PermissionRequest`, and `SessionEnd`. Pre-tool matching includes common Claude tools such as `Bash`, `Edit`, `Write`, `MultiEdit`, `Read`, `Glob`, `Grep`, `WebFetch`, `WebSearch`, `Agent`, and `mcp__.*`.
+Claude Code hooks cover `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `Stop`, `SubagentStart`, `SubagentStop`, `PermissionRequest`, and `SessionEnd`. Pre-tool matching includes common Claude tools such as `Bash`, `PowerShell`, `Edit`, `Write`, `MultiEdit`, `Read`, `Glob`, `Grep`, `WebFetch`, `WebSearch`, `Agent`, and `mcp__.*`. `beacon endpoint hooks status` reports `needs_reinstall` when Beacon's pre-tool hook was written with an older matcher.
 
 The `SessionStart` hook also appends `export BEACON_SESSION_ID=<id>` and `export BEACON_HARNESS=claude_code` to the file Claude Code names in `CLAUDE_ENV_FILE`, so the shell commands of the session know which session they belong to and [`beacon share --current`](/cli/share#sharing-this-session) can share it. Nothing else is written there, and an id that is not a plain identifier is never written.
 
@@ -225,14 +225,19 @@ stays in `raw.claude_attachment`.
 | `instructions` (one event per file) | `instructions` | The file's content, such as `CLAUDE.md`, a rule or an imported file | `path`, `scope` (as Claude Code reports it, such as `User`, `Project` or `AutoMem`), `reason` |
 | `nested_memory` | `instructions` | A nested `CLAUDE.md` or path-scoped rule loaded when a matching file is read | `path`, `scope`, `is_rule` |
 | `hook_success` (only `SessionStart`, `UserPromptSubmit`, `UserPromptExpansion` and `PostModelSwitch`), `hook_additional_context`, `hook_blocking_error` | `hook_output` | A hook's output, the context it added, or the reason it blocked | `hook_event`, `hook_name` |
+| `hook_success` of a `PostToolUse` hook that replaced the tool's output (`updatedToolOutput`, `updatedMCPToolOutput`) | `hook_output` | The tool result the model was given in place of the tool's own output, also in `gen_ai.tool.call.result` with the call's `gen_ai.tool.name` and `gen_ai.tool.call.id` | `hook_event`, `hook_name`, `replaced_tool_output: true` |
 | `agent_listing_delta` | `agent_listing` | Each subagent the model may spawn, with its description | `is_initial` |
 | `session_context` | `workspace_state` | Git status and recent commit subjects | `sections` |
 | `mcp_instructions_delta` | `mcp_instructions` | The instructions an MCP server sent when it connected | `servers` |
 | `file` | `attached_file` | An @-mentioned file Claude Code attached whole | `path` |
 
 An attachment with no text records nothing. A `hook_success` is recorded only for the
-hook events whose plain stdout Claude Code adds to the model's context; for any other event
-the model never saw it. Its date, environment, model and mode attachments are not recorded.
+hook events whose plain stdout Claude Code adds to the model's context, and for a `PostToolUse`
+hook that replaced a tool's output; for any other the model never saw it. Beacon's own
+`PostToolUse` hook runs beside the one that rewrites the output and is given the tool's output
+from before the rewrite, so its `command.executed` or `tool.completed` keeps the original and
+the `hook_output` event holds what the model read. Its date, environment, model and mode
+attachments are not recorded.
 
 Each text is split at line ends into parts of at most 1 KiB, so the writer's per-string limit
 does not hide the end of a long file from rules. A single line longer than 1 KiB is cut into

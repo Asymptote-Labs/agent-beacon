@@ -32,15 +32,21 @@ var toolNameSeparators = strings.NewReplacer("_", "", "-", "")
 
 // IngestedContentToolName reports whether a tool's name says it brings outside content into the
 // agent's context whatever action it was classified as: an MCP tool (mcp__server__tool,
-// MCP:tool), or a web fetch or search. Those are recorded as tool.invoked or tool.completed on
-// most capture paths, so the action alone misses them.
+// MCP:tool), a web fetch or search, an MCP resource read or listing (Codex's
+// read_mcp_resource, list_mcp_resources, list_mcp_resource_templates: the server's resource
+// text, names and descriptions), or a language-server query (Claude Code's LSP: the hover text,
+// symbols and references of files the agent did not write, a dependency's doc comment among
+// them). Those are recorded as tool.invoked or tool.completed on most capture paths, so the
+// action alone misses them.
 func IngestedContentToolName(name string) bool {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	if strings.HasPrefix(lower, "mcp__") || strings.HasPrefix(lower, "mcp:") {
 		return true
 	}
 	switch toolNameSeparators.Replace(lower) {
-	case "webfetch", "websearch", "fetch", "fetchurl", "readurl":
+	case "webfetch", "websearch", "fetch", "fetchurl", "readurl",
+		"readmcpresource", "listmcpresources", "listmcpresourcetemplates", "lsp",
+		"readmcpresourcetool", "listmcpresourcestool":
 		return true
 	}
 	return false
