@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/account"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -20,6 +21,10 @@ type shareUploadOptions struct {
 	ExplicitTitle bool
 	// Record writes the session.shared event after the upload.
 	Record bool
+	// Prepared, when set, is uploaded instead of a payload built now: what the person was shown
+	// and agreed to, read at PreparedAt, and nothing the session recorded since.
+	Prepared   *sharePayload
+	PreparedAt time.Time
 }
 
 // shareRecordError is shareUpload's error when the upload succeeded and only writing the
@@ -39,8 +44,11 @@ func (e *shareRecordError) Unwrap() error { return e.err }
 // (ShareEventsAfter), which re-sends that last event and any tool call still open.
 func shareUpload(ctx context.Context, client *account.ShareClient, subject shareSubject, opts shareUploadOptions) (shareResult, shareSubject, error) {
 	readAt := shareNow()
-	payload, err := buildSharePayload(subject)
-	if err != nil {
+	var payload sharePayload
+	var err error
+	if opts.Prepared != nil {
+		payload, readAt = *opts.Prepared, opts.PreparedAt
+	} else if payload, err = buildSharePayload(subject); err != nil {
 		return shareResult{}, subject, err
 	}
 	state, found, err := client.GetTrace(ctx, payload.ExternalID)
@@ -48,9 +56,28 @@ func shareUpload(ctx context.Context, client *account.ShareClient, subject share
 		return shareResult{}, subject, err
 	}
 	pending := payload.Events
+	// covered: beacon.sh already holds everything the person was shown, and more (another upload,
+	// --follow or the pre-push hook, carried the trace on while they read the review).
+	covered := false
+	if found && opts.Prepared != nil && state != nil && state.LastEventID != "" && !hasShareEvent(payload.Events, state.LastEventID) {
+		// A session read from the runtime log holds the events it was read with, so read the log
+		// again to see the session as it is now (as --follow does).
+		current := subject
+		if subject.fromLog {
+			if fresh, err := resolveShareLog(subject.session); err == nil {
+				fresh.selectedBy = subject.selectedBy
+				current = fresh
+			}
+		}
+		if live, err := buildSharePayload(current); err == nil && hasShareEvent(live.Events, state.LastEventID) {
+			covered = true
+		}
+	}
 	if found {
-		if subject, payload, err = alignShareSource(subject, payload, state); err != nil {
-			return shareResult{}, subject, err
+		if !covered {
+			if subject, payload, err = alignShareSource(subject, payload, state); err != nil {
+				return shareResult{}, subject, err
+			}
 		}
 		if opts.ExplicitVisibility && opts.Visibility != "" {
 			payload.Trace.Visibility = opts.Visibility
@@ -60,7 +87,11 @@ func shareUpload(ctx context.Context, client *account.ShareClient, subject share
 		if !opts.ExplicitTitle {
 			payload.Trace.Title = ""
 		}
-		pending = asymptoteobserve.ShareEventsAfter(payload.Events, state.LastEventID, state.MaxNumber)
+		if covered {
+			pending = nil
+		} else {
+			pending = asymptoteobserve.ShareEventsAfter(payload.Events, state.LastEventID, state.MaxNumber)
+		}
 	} else if opts.Visibility != "" {
 		payload.Trace.Visibility = opts.Visibility
 	}
