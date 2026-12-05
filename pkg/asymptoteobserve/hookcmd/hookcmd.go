@@ -27,6 +27,22 @@ var CursorEvents = map[string][]string{
 	"session-end":    {"sessionEnd"},
 }
 
+// CortexEvents names the Snowflake Cortex Code hook event the installer wires each beacon-hooks
+// subcommand to. The installer writes Cortex Code's hooks from it, and the hooks binary reads it
+// to decide whether Beacon's Cortex Code hooks already record an event that Cortex Code is also
+// handing to Beacon's Claude Code hook: Cortex Code runs the hooks in ~/.claude/settings.json too.
+var CortexEvents = map[string]string{
+	"session-start":  "SessionStart",
+	"prompt-submit":  "UserPromptSubmit",
+	"pre-tool":       "PreToolUse",
+	"post-tool":      "PostToolUse",
+	"stop":           "Stop",
+	"session-end":    "SessionEnd",
+	"subagent-start": "SubagentStart",
+	"subagent-stop":  "SubagentStop",
+	"pre-compact":    "PreCompact",
+}
+
 // IsEndpointHook decides whether command is one an endpoint install wrote for platform ("" for
 // any platform).
 //

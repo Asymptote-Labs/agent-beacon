@@ -229,8 +229,12 @@ const kiroMCPToolPrefix = "@"
 // would be pasted in front of the model once per prompt. Silence costs Beacon nothing there
 // because the deny shape it needs on Kimi Code is an exit code rather than an object, which is
 // checked before stdout is read at all; see kimiPolicyDenial.
+//
+// Cortex Code is another. It appends a hook's plain stdout to the model's context on
+// UserPromptSubmit and SessionStart, reads the first `{...}` anywhere in stdout as a decision, and
+// takes exit code 2 as its deny; see cortexPolicyDenial.
 func hookStdoutIsConsumedAsAgentContext(platform string) bool {
-	return platform == kiroPlatform || platform == kimiPlatform
+	return platform == kiroPlatform || platform == kimiPlatform || platform == cortexPlatform
 }
 
 // kiroToolKindFor classifies a Kiro tool by name, and reports whether the name is known at all.

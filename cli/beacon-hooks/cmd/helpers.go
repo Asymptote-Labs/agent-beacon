@@ -13,7 +13,8 @@ import (
 // declaredPlatform is the --platform value this hook was invoked with, which names the runtime
 // whose configuration holds the hook entry. readStdinJSON may then switch platformFlag to the
 // runtime the payload came from: Cursor runs Claude Code's user-level hooks with Cursor payloads,
-// so a hook installed for Claude Code can be handling a Cursor event.
+// so a hook installed for Claude Code can be handling a Cursor event, and Cortex Code runs them
+// with its own payloads.
 var declaredPlatform string
 
 // duplicateCursorRun is set when this run is Cursor running Beacon's Claude Code hook for an event
@@ -28,12 +29,14 @@ func readStdinJSON() (map[string]interface{}, error) {
 	relayedCloudRun := false
 	var input map[string]interface{}
 	err := json.NewDecoder(os.Stdin).Decode(&input)
+	duplicateCortexRun := false
 	if err == nil {
 		applyPayloadPlatformOverride(input)
 		duplicateCursorRun = declaredPlatform == "claude" && platformFlag == "cursor" && cursorRecordsThisHook(hookCommand, input)
 		relayedCloudRun = platformFlag == "cursor" && cursorRelaysCloudAgent(input)
+		duplicateCortexRun = declaredPlatform == "claude" && platformFlag == cortexPlatform && cortexRecordsThisHook(hookCommand)
 	}
-	logging.SuppressEndpointEvents(duplicateCursorRun || relayedCloudRun)
+	logging.SuppressEndpointEvents(duplicateCursorRun || relayedCloudRun || duplicateCortexRun)
 	return input, err
 }
 
@@ -86,10 +89,18 @@ func isCascadePlatform(platform string) bool {
 }
 
 func applyPayloadPlatformOverride(input map[string]interface{}) {
-	if platformFlag != "claude" || !looksLikeCursorPayload(input) {
+	if platformFlag != "claude" {
 		return
 	}
-	platformFlag = "cursor"
+	switch {
+	case looksLikeCursorPayload(input):
+		platformFlag = "cursor"
+	// Cortex Code runs the hooks in ~/.claude/settings.json with its own payloads; see
+	// runsUnderCortex. Read as Claude Code, its events were attributed to the wrong runtime and a
+	// failed Write or Edit was recorded as a file change.
+	case runsUnderCortex(input):
+		platformFlag = cortexPlatform
+	}
 }
 
 func looksLikeCursorPayload(input map[string]interface{}) bool {
