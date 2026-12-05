@@ -111,12 +111,14 @@ A reinstall replaces Beacon's entries instead of adding a second copy. Uninstall
 | `Read`, `Grep`, `Glob` | `file.read` |
 | `Write` | `file.modified`, operation `create` |
 | `Edit` | `file.modified`, operation `modify` |
-| `apply_patch` | One `file.modified` per file in the patch: `create` for an added file, `modify` for an updated one, `delete` for a removed one, and the destination path for a move |
+| `apply_patch` | One `file.modified` per file in the patch: `create` for an added file, `modify` for an updated one, `delete` for a removed one. A move is two events, a `modify` of the destination carrying the diff and a `delete` of the source. Every file is recorded; the diff is attached only for the file types Beacon keeps diffs for, as with `Write` and `Edit` |
 | `Bash`, `powershell` | `command.executed`, with `command.output` |
 | `mcp_<server>_<tool>` | `mcp.tool_invoked` |
 | `WebFetch`, `WebSearch`, `AskUserQuestion`, `Agent`, `ExitPlanMode`, and the rest | `tool.invoked` |
 
 Junie names MCP tools `mcp_<server>_<tool>`, with the server name sanitized and joined to the tool name by an underscore. A server name can itself contain an underscore, so the split between server and tool cannot be read back reliably. Beacon records the whole name after `mcp_` as the MCP tool and leaves the server empty, rather than guess.
+
+A policy provider is asked about an `apply_patch` once per file it changes, with that file's path and operation, so a rule that denies a write to a path also denies a patch that changes it.
 
 ### Command output and exit codes
 

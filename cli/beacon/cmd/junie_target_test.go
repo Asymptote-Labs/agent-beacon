@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -73,6 +75,51 @@ func TestEndpointHooksInstallAndUninstallJunie(t *testing.T) {
 	gotJSON, _ := json.Marshal(got)
 	if string(wantJSON) != string(gotJSON) {
 		t.Fatalf("uninstall did not give the config back:\nwant %s\ngot  %s", wantJSON, gotJSON)
+	}
+}
+
+// Named explicitly, a Junie config Beacon cannot parse is an error; swept up by --all it is
+// skipped with a warning, and the targets after it still install and uninstall.
+func TestHooksSweepSkipsAnUnparsableJunieConfig(t *testing.T) {
+	home, configPath, cfg := junieCLIHome(t)
+	t.Setenv("KIRO_HOME", "")
+	if err := os.MkdirAll(filepath.Dir(configPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, []byte(`{"model": `), 0600); err != nil {
+		t.Fatal(err)
+	}
+	kiroHooks := filepath.Join(home, ".kiro", "hooks", "beacon-endpoint.json")
+
+	var warnings bytes.Buffer
+	var unreadable *endpointhooks.UnreadableConfigError
+	if err := installEndpointHookTargets(&warnings, []string{"junie", "kiro"}, cfg, false); !errors.As(err, &unreadable) {
+		t.Fatalf("explicit install err = %v, want UnreadableConfigError", err)
+	}
+	if err := uninstallEndpointHookTargets(&warnings, []string{"junie"}, cfg, false); !errors.As(err, &unreadable) {
+		t.Fatalf("explicit uninstall err = %v, want UnreadableConfigError", err)
+	}
+	if warnings.Len() != 0 {
+		t.Fatalf("explicit targets warned instead of failing: %q", warnings.String())
+	}
+
+	if err := installEndpointHookTargets(&warnings, []string{"junie", "kiro"}, cfg, true); err != nil {
+		t.Fatalf("install sweep err = %v, want junie skipped", err)
+	}
+	if _, err := os.Stat(kiroHooks); err != nil {
+		t.Fatalf("the target after junie was not installed: %v", err)
+	}
+	if err := uninstallEndpointHookTargets(&warnings, []string{"junie", "kiro"}, cfg, true); err != nil {
+		t.Fatalf("uninstall sweep err = %v, want junie skipped", err)
+	}
+	if _, err := os.Stat(kiroHooks); !os.IsNotExist(err) {
+		t.Fatalf("the target after junie was not uninstalled: %v", err)
+	}
+	if got := strings.Count(warnings.String(), "Warning: skipped Junie CLI"); got != 2 {
+		t.Fatalf("warnings = %q, want one per sweep", warnings.String())
+	}
+	if data, _ := os.ReadFile(configPath); string(data) != `{"model": ` {
+		t.Fatalf("the unparsable config was rewritten: %q", data)
 	}
 }
 

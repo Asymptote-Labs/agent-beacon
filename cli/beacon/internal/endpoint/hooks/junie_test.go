@@ -2,6 +2,7 @@ package hooks
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -204,8 +205,12 @@ func TestJunieInstallRefusesAnUnparsableConfig(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"model": `), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := installJunieHooks(path, "/tmp/beacon-hooks", "/tmp/runtime.jsonl", "/tmp/config.json"); err == nil {
-		t.Fatal("installJunieHooks accepted a config that is not JSON")
+	var unreadable *UnreadableConfigError
+	if err := installJunieHooks(path, "/tmp/beacon-hooks", "/tmp/runtime.jsonl", "/tmp/config.json"); !errors.As(err, &unreadable) {
+		t.Fatalf("installJunieHooks err = %v, want UnreadableConfigError", err)
+	}
+	if _, err := removeJunieHooks(path); !errors.As(err, &unreadable) {
+		t.Fatalf("removeJunieHooks err = %v, want UnreadableConfigError", err)
 	}
 	if data, _ := os.ReadFile(path); string(data) != `{"model": ` {
 		t.Fatalf("config rewritten after a refused install: %q", data)

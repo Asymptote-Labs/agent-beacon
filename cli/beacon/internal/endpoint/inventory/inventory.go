@@ -756,6 +756,17 @@ func kimiCandidates(home string) []candidate {
 	}
 }
 
+// junieCandidates covers Junie CLI's user config, `$JUNIE_HOME/config.json`, which is where Junie
+// reads every hook it runs, Beacon's among them. Like Kimi Code's config.toml it is the runtime's
+// own file and Beacon's hooks are a minority of it, so it is KindNativeConfig and the tell is the
+// hook command. No project row: Junie ignores the hooks in a project's .junie/config.json as
+// untrusted.
+func junieCandidates(home string) []candidate {
+	return []candidate{
+		{runtime: "junie_cli", path: filepath.Join(hooks.JunieHomeDirForHome(home), "config.json"), scope: ScopeUser, format: formatJSON, kind: KindNativeConfig},
+	}
+}
+
 // kimiUserDir resolves the Kimi Code data root, mirroring the installer.
 //
 // Exported to the test as a function rather than restated there as a literal path, so the
@@ -766,23 +777,6 @@ func kimiUserDir(home string) string {
 		return base
 	}
 	return filepath.Join(home, ".kimi-code")
-}
-
-// junieCandidates covers Junie CLI's user config.json, the file Beacon's hooks are merged into.
-//
-// KindNativeConfig rather than KindHookConfig because the file is Junie's whole user config --
-// its model, provider and proxy settings beside the hooks -- so the tell is the hook command, not
-// the file existing. No project scope: Junie ignores a project's `.junie/config.json` hooks as
-// untrusted, so nothing in a repository can carry Beacon's install.
-func junieCandidates(home string) []candidate {
-	return []candidate{
-		{runtime: "junie_cli", path: filepath.Join(junieUserDir(home), "config.json"), scope: ScopeUser, format: formatJSON, kind: KindNativeConfig},
-	}
-}
-
-// junieUserDir resolves Junie's data directory, mirroring the installer (JUNIE_HOME, then ~/.junie).
-func junieUserDir(home string) string {
-	return hooks.JunieHomeDirForHome(home)
 }
 
 // dshUserDir resolves the Harness home, mirroring the installer.
@@ -1307,7 +1301,8 @@ func beaconManaged(item candidate, data []byte) bool {
 	// is still running.
 	case "kimi_code":
 		return strings.Contains(text, "--platform kimi") || strings.Contains(text, "--platform=kimi")
-	// Junie's config.json is the user's whole config; only Beacon's hook command marks it managed.
+	// Matched on the hook command, as Qwen's and Kimi's are: Beacon merges into Junie's own
+	// config.json and has no file of its own there to stamp.
 	case "junie_cli":
 		return strings.Contains(text, "--platform junie") || strings.Contains(text, "--platform=junie")
 	}

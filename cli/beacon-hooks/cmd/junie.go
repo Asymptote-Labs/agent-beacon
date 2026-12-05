@@ -302,42 +302,127 @@ func junieEdit(input map[string]interface{}, toolName, filePath, operation, diff
 	}
 }
 
-// junieApplyPatchEdits records one edit per file an `apply_patch` call changed.
+// junieFileChange is one file an `apply_patch` call changes: its resolved path, the operation, and
+// the diff of that file alone ("" when there is none to build, as for the source of a move).
+type junieFileChange struct {
+	path      string
+	operation string
+	diff      string
+}
+
+// junieApplyPatchChanges reads every file an `apply_patch` call changes.
 //
 // The patch is the OpenAI apply_patch format: `*** Begin Patch`, then one section per file headed
 // `*** Add File: <path>`, `*** Update File: <path>` (optionally followed by `*** Move to: <path>`)
 // or `*** Delete File: <path>`, then `*** End Patch`. Each section is handed to the shared patch
-// converter on its own, so each event carries the diff of its own file and nothing of the others.
+// converter on its own, so each change carries the diff of its own file and nothing of the others.
 //
 // Paths in the patch are relative to the agent's directory, which Junie sends as `cwd`, so they
-// are resolved against it; a relative path with no `cwd` to resolve against is recorded as
-// written. A rename is recorded against the destination, the file that exists afterwards.
+// are resolved against it; a relative path with no `cwd` to resolve against is kept as written. A
+// rename is two changes: the destination, which carries the section's diff, and the source, which
+// is gone afterwards and is recorded as a delete with no diff, so a rule or a reviewer watching the
+// source path still sees it change.
 //
-// Junie reports the input only -- the result is a text summary -- so these edits say what the
-// patch asked for. PostToolUse fires only when the call completed, which is what makes that the
-// same as what landed.
-func junieApplyPatchEdits(input map[string]interface{}, toolName string, toolInput map[string]interface{}, logger *logging.Logger) []*evaluationParams {
+// Both the post-tool recorder and the pre-tool policy candidate read this one list, so a policy
+// provider is asked about exactly the files the log will say were changed.
+func junieApplyPatchChanges(input map[string]interface{}, toolInput map[string]interface{}) []junieFileChange {
 	patch := firstToolString(toolInput, "patch", "input")
 	if patch == "" {
 		return nil
 	}
 	cwd := getFirstStr(input, "cwd", "project_path")
-	var edits []*evaluationParams
+	var changes []junieFileChange
 	for _, section := range junieSplitPatch(patch) {
-		filePath := section.path
+		filePath := junieResolvePath(cwd, section.path)
 		if section.movedTo != "" {
-			filePath = section.movedTo
+			destination := junieResolvePath(cwd, section.movedTo)
+			changes = append(changes, junieFileChange{
+				path:      destination,
+				operation: section.operation,
+				diff:      hookdiff.FromToolResponse("apply_patch", map[string]interface{}{"input": section.text, "file_path": destination}, nil),
+			})
+			if filePath != "" && filePath != destination {
+				changes = append(changes, junieFileChange{path: filePath, operation: "delete"})
+			}
+			continue
 		}
-		if !filepath.IsAbs(filePath) && cwd != "" {
-			filePath = filepath.Join(cwd, filePath)
+		if filePath == "" {
+			continue
 		}
-		filePath = hookdiff.NormalizePath(filePath)
-		diffStr := hookdiff.FromToolResponse("apply_patch", map[string]interface{}{"input": section.text, "file_path": filePath}, nil)
-		if edit := junieEdit(input, toolName, filePath, section.operation, diffStr, logger); edit != nil {
-			edits = append(edits, edit)
+		changes = append(changes, junieFileChange{
+			path:      filePath,
+			operation: section.operation,
+			diff:      hookdiff.FromToolResponse("apply_patch", map[string]interface{}{"input": section.text, "file_path": filePath}, nil),
+		})
+	}
+	return changes
+}
+
+// junieResolvePath resolves a patch path against the agent's directory.
+//
+// A path that is rooted in the way the patch wrote it -- absolute for this OS, or starting with a
+// slash or backslash -- is kept as written: on Windows `/abs/f.go` is not filepath.IsAbs, and
+// joining it to `cwd` would invent a file under the project that the patch never named.
+func junieResolvePath(cwd, path string) string {
+	path = hookdiff.NormalizePath(path)
+	if path == "" || cwd == "" || filepath.IsAbs(path) || strings.HasPrefix(path, "/") || strings.HasPrefix(path, `\`) {
+		return path
+	}
+	return filepath.Join(cwd, path)
+}
+
+// junieApplyPatchEdits records one edit per file an `apply_patch` call changed.
+//
+// Every file gets a `file.modified` event with its path and operation, whatever its type: a patch
+// that touches a YAML file or a README changed that file, and dropping it would leave no trace of
+// the change. A diff is attached only to the files the endpoint retains diffs for
+// (config.IsScannableFile), the same rule a Write or Edit follows.
+//
+// Junie reports the input only -- the result is a text summary -- so these edits say what the
+// patch asked for. PostToolUse fires only when the call completed, which is what makes that the
+// same as what landed.
+func junieApplyPatchEdits(input map[string]interface{}, toolName string, toolInput map[string]interface{}, logger *logging.Logger) []*evaluationParams {
+	var edits []*evaluationParams
+	for _, change := range junieApplyPatchChanges(input, toolInput) {
+		diffStr := change.diff
+		if !config.IsScannableFile(change.path) {
+			logger.Debug("Recording non-scannable patched file without its diff: " + change.path)
+			diffStr = ""
 		}
+		edits = append(edits, &evaluationParams{
+			sessionID:     resolveSessionID(input, juniePlatform),
+			toolName:      toolName,
+			filePath:      change.path,
+			diffStr:       diffStr,
+			fileOperation: change.operation,
+		})
 	}
 	return edits
+}
+
+// junieApplyPatchCandidates is the policy seam's view of an `apply_patch` call: one candidate per
+// file it changes, each carrying that file's path, operation and diff, so a rule that denies a
+// write to a path denies it whether the agent used Write, Edit or a patch. Nil when the call is not
+// a Junie patch, and the caller asks about the call as a whole.
+func junieApplyPatchCandidates(input map[string]interface{}, base policyCandidate) []policyCandidate {
+	if platformFlag != juniePlatform || !strings.EqualFold(strings.TrimSpace(getFirstStr(input, "tool_name", "toolName")), "apply_patch") {
+		return nil
+	}
+	var candidates []policyCandidate
+	for _, change := range junieApplyPatchChanges(input, resolveToolInput(input)) {
+		fields := map[string]interface{}{}
+		for key, value := range base.fields {
+			fields[key] = value
+		}
+		for key, value := range diffFields(change.path, change.diff) {
+			fields[key] = value
+		}
+		if file, ok := fields["file"].(map[string]interface{}); ok {
+			file["operation"] = change.operation
+		}
+		candidates = append(candidates, policyCandidate{action: "file.modified", category: "file", fields: fields})
+	}
+	return candidates
 }
 
 // junieSection is one file's part of an apply_patch body.
@@ -375,8 +460,8 @@ func junieSplitPatch(patch string) []junieSection {
 			body = []string{trimmed}
 		case current != nil && strings.HasPrefix(trimmed, "*** Move to:"):
 			current.movedTo = strings.TrimSpace(strings.TrimPrefix(trimmed, "*** Move to:"))
-			// A move is recorded against its destination, so the header the converter reads
-			// names the destination too.
+			// The diff is recorded against the destination, so the header the converter reads
+			// names the destination too. The source is recorded as a delete of its own.
 			body[0] = "*** Update File: " + current.movedTo
 		case trimmed == "*** End Patch" || trimmed == "*** Begin Patch":
 			continue
