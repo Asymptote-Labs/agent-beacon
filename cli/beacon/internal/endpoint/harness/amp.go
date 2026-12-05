@@ -26,15 +26,49 @@ func DiscoverAmp() Harness {
 	}
 	h.ConfigPath = pluginPath
 
-	// Amp installed somewhere this process's PATH does not reach (a version manager, an editor
-	// extension's bundled CLI) still keeps its settings directory, the one the plugin directory
-	// lives under.
-	if !h.Detected && dirExists(filepath.Dir(filepath.Dir(pluginPath))) {
-		h.Detected = true
+	// "amp" is also the name of an unrelated terminal text editor, which keeps its own config.yml in
+	// the same ~/.config/amp directory. Neither an `amp` on PATH nor that directory says which one
+	// is installed, so Amp counts as present only on a signal unique to Sourcegraph's: its
+	// settings.json, its plugins directory, or an executable that resolves into its npm package or
+	// its installer's ~/.amp/bin. Otherwise auto install would write a plugin into the editor's
+	// config directory.
+	configDir := filepath.Dir(filepath.Dir(pluginPath))
+	sourcegraph := fileExists(filepath.Join(configDir, "settings.json")) ||
+		dirExists(filepath.Dir(pluginPath)) ||
+		(h.ExecutablePath != "" && ampExecutableIsSourcegraphs(h.ExecutablePath))
+	if !sourcegraph {
+		if h.Detected {
+			h.Detected = false
+			h.TelemetryStatus = TelemetryMissing
+			h.Message = "an `amp` executable was found at " + h.ExecutablePath + ", but nothing identifies it as Sourcegraph Amp (no " +
+				filepath.Join(configDir, "settings.json") + "); it may be the amp text editor"
+			return h
+		}
+		h.TelemetryStatus, h.Message = TelemetryMissing, "Amp was not found"
+		return h
 	}
+	// Amp installed somewhere this process's PATH does not reach (a version manager, an editor
+	// extension's bundled CLI) is still found by its settings.
+	h.Detected = true
 
 	h.TelemetryStatus, h.Message = ampStatus(pluginPath)
 	return h
+}
+
+// ampExecutableIsSourcegraphs reports whether an `amp` on PATH is Sourcegraph's: npm links it into
+// the @sourcegraph/amp package, and the native installer puts it in ~/.amp/bin.
+func ampExecutableIsSourcegraphs(path string) bool {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		resolved = path
+	}
+	for _, p := range []string{path, resolved} {
+		slashed := filepath.ToSlash(p)
+		if strings.Contains(slashed, "/@sourcegraph/amp/") || strings.Contains(slashed, "/.amp/bin/") {
+			return true
+		}
+	}
+	return false
 }
 
 // ampStatus classifies the plugin file at path. A beacon.ts without Beacon's marker is somebody
