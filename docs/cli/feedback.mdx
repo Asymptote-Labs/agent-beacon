@@ -68,10 +68,11 @@ reveals nothing about text that redaction removed.
 
 ## Signed and anonymous reports
 
-Reports go to Beacon Cloud (`https://api.beacon.sh/v1/feedback` for beacon.sh). When you are
-signed in with `beacon login` and the sign-in allows sending feedback, the report is signed, so
-the team can follow up; otherwise it is anonymous, and `--print` says why. `--anonymous` never
-sends the sign-in.
+Reports go to Beacon Cloud (`https://api.beacon.sh/v1/feedback` for beacon.sh), or to the Beacon
+service you signed in to. A report is signed, so the team can follow up, only when your sign-in
+allows sending feedback; otherwise it is anonymous, and `--print` says why. `beacon login` does
+not ask for that permission yet, so for now reports are anonymous, and attaching the session
+(below) is not available yet. `--anonymous` never sends the sign-in.
 
 ## Attach the session
 

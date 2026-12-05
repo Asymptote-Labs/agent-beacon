@@ -62,7 +62,7 @@ const (
 	AnonymousRequested = "--anonymous was given"
 	AnonymousNoSignIn  = "not signed in to Beacon"
 	AnonymousExpired   = "the Beacon sign-in has expired"
-	AnonymousNoScope   = "this Beacon sign-in cannot send feedback (run `beacon login` again to sign reports)"
+	AnonymousNoScope   = "this Beacon sign-in cannot sign reports"
 	AnonymousOtherHost = "the Beacon sign-in is for another service"
 	AnonymousUnread    = "the Beacon sign-in could not be read"
 )
