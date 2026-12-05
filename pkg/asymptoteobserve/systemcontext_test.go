@@ -32,3 +32,31 @@ func TestSplitContextReadsBackAsTheText(t *testing.T) {
 		}
 	}
 }
+
+// ContextCost is what ApplyContext charges a text against ContextBudget: texts whose costs add up
+// to the budget are recorded whole, and one byte more of text is cut.
+func TestContextCostIsWhatApplyContextCharges(t *testing.T) {
+	line := strings.Repeat("<instruction> & ", 200) // escaped and over ContextPartLimit
+	var texts []string
+	used := 0
+	for used+ContextCost(line) <= ContextBudget {
+		texts = append(texts, line)
+		used += ContextCost(line)
+	}
+	// Fill the rest with texts of one part each, which cost their length plus two quotes.
+	for ContextBudget-used > 1002+100 {
+		texts = append(texts, strings.Repeat("y", 1000))
+		used += 1002
+	}
+	filler := strings.Repeat("x", ContextBudget-used-2)
+	if ContextCost(filler) != ContextBudget-used {
+		t.Fatalf("ContextCost(filler) = %d, want %d", ContextCost(filler), ContextBudget-used)
+	}
+	var whole, over Event
+	if !ApplyContext(&whole, SystemContextSystemPrompt, SystemContextSourceAPIRequest, append(slices.Clone(texts), filler)) || whole.Content.Truncated {
+		t.Fatalf("texts costing exactly the budget were cut: %+v", whole.Content)
+	}
+	if !ApplyContext(&over, SystemContextSystemPrompt, SystemContextSourceAPIRequest, append(slices.Clone(texts), filler+"x")) || !over.Content.Truncated {
+		t.Fatalf("texts costing one byte over the budget were recorded whole: %+v", over.Content)
+	}
+}

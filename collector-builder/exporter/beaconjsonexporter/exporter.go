@@ -29,9 +29,9 @@ type beaconExporter struct {
 	// instant; the counter is what recovers their emission order without falling back
 	// to where the lines landed in the file.
 	sequence *asymptoteobserve.Sequencer
-	// listings keeps one mcp.tool_listed per tool per session out of the copy Claude Code sends
-	// with every model request.
-	listings *beaconevent.MCPListings
+	// listings keeps each MCP tool, system prompt section and tool definition once per session out
+	// of the copy Claude Code sends with every model request.
+	listings *beaconevent.ContextListings
 	// codexSurfaces remembers which Codex surface each conversation runs in. It is shared with
 	// the other signals' exporters built from this config, so a usage span that doesn't name its
 	// surface gets the one its conversation's logs did.
@@ -83,7 +83,7 @@ func newExporter(raw component.Config, set exporter.Settings) (*beaconExporter, 
 		},
 		logger:               set.Logger,
 		sequence:             &asymptoteobserve.Sequencer{},
-		listings:             &beaconevent.MCPListings{},
+		listings:             &beaconevent.ContextListings{},
 		codexSurfaces:        codexSurfaces,
 		releaseCodexSurfaces: release,
 		converter: beaconevent.NewConverter(beaconevent.Options{
