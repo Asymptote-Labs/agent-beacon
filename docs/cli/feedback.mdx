@@ -71,6 +71,31 @@ signed in with `beacon login` and the sign-in allows sending feedback, the repor
 the team can follow up; otherwise it is anonymous, and `--print` says why. `--anonymous` never
 sends the sign-in.
 
+## Attach the session
+
+`--attach-share` first shares the agent session the report is about to beacon.sh, exactly as
+[`beacon share`](/cli/share) would, and links the shared trace to the report, so the Beacon
+team can read what happened. By default it is the session the command runs inside; name
+another with `--share-session <id>` (and `--share-harness` to pick a runtime).
+
+```bash
+beacon feedback send --file draft.json --attach-share --print
+```
+
+Uploading a whole session is a bigger step than sending a few answers, so it is a separate
+opt-in:
+
+- `--print` names the session and how many events it holds, and shows the trace the report
+  will link, before anything is sent.
+- At a terminal, sharing the session is its own question, asked before the report's.
+- A new trace can be opened by anyone with its link (`direct`), never listed publicly. A
+  session you shared before keeps its visibility, so a private trace stays private.
+- If the share fails, the report is not sent; running the same command again resumes it.
+
+It needs a `beacon login` sign-in that can both send feedback and share traces, because
+beacon.sh links a report only to a trace of the person who sent it. An API key from
+`BEACON_API_KEY` is never used for it.
+
 ## Telemetry opt-out
 
 `BEACON_TELEMETRY=0` and `DO_NOT_TRACK` turn sending off: `send` refuses and points to
@@ -88,6 +113,9 @@ sends the sign-in.
 | `--anonymous` | Send without the Beacon sign-in. |
 | `--json` | Print JSON. |
 | `--auth-url <url>` | The Beacon service to send to; defaults to `BEACON_AUTH_URL`, then `https://beacon.sh`. |
+| `--attach-share` | Share the agent session to beacon.sh first and link it to the report. |
+| `--share-session <id>` | With `--attach-share`, the session id (or a unique prefix) to share instead of the current one. |
+| `--share-harness <runtime>` | With `--attach-share`, only sessions of this runtime. |
 
 Without `--yes`, `send` asks at a terminal and refuses without one or in CI.
 
