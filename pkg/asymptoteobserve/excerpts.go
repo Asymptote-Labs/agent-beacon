@@ -2,7 +2,9 @@ package asymptoteobserve
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"strings"
 	"sync"
@@ -44,8 +46,12 @@ const (
 
 // Excerpter finds the excerpts of the texts a writer cuts, with the excerpt plan at PlanPath
 // (textscan.PlanPath of the rules store), or with the plan of the rules embedded in this Beacon
-// when PlanPath is empty, or names a plan it cannot use. The plan is read only when a text is cut
-// (or Load is called), and read again when the file changes. It is safe for concurrent use.
+// when PlanPath is empty, or names a plan it cannot use. A store's PlanPath that does not exist
+// yet, as after an upgrade from a Beacon that wrote only the plan of textscan.CompatFields, is
+// read as the store's compat plan when that one exists (textscan.CompatPlanFor), so the store's
+// rules keep their excerpts on those fields until install, repair or `beacon rules` writes the
+// whole plan. The plan is read only when a text is cut (or Load is called), and read again when
+// the file changes. It is safe for concurrent use.
 //
 // A plan it cannot use is never passed over in silence: Load returns why, for the writer that was
 // given PlanPath to refuse it where it is configured, and ReportPlanErrors tells a long-lived
@@ -62,9 +68,11 @@ type Excerpter struct {
 	reports map[*func(error)]struct{}
 }
 
-// planStamp is what says the plan file changed.
+// planStamp is what says the plan file changed: which file was read (PlanPath or its compat
+// plan), and its state.
 type planStamp struct {
 	ok      bool
+	path    string
 	modTime time.Time
 	size    int64
 	mode    os.FileMode
@@ -103,11 +111,12 @@ func (x *Excerpter) scans() *textscan.Finder {
 	return f
 }
 
-// Load reads the plan at PlanPath, unless it was read and has not changed since, and returns why
-// the Excerpter cannot search with it, if it cannot: the file is missing (the error matches
-// fs.ErrNotExist), refused (textscan.ReadPlanFile) or not a plan this Beacon searches with. The
-// Excerpter then searches with the plan of the rules embedded in Beacon until the file changes.
-// An empty PlanPath is that plan, and no error.
+// Load reads the plan at PlanPath, or its store's compat plan when PlanPath does not exist and that
+// one does, unless it was read and has not changed since, and returns why the Excerpter cannot
+// search with it, if it cannot: neither file exists (the error matches fs.ErrNotExist), it is
+// refused (textscan.ReadPlanFile) or it is not a plan this Beacon searches with. The Excerpter
+// then searches with the plan of the rules embedded in Beacon until the file changes. An empty
+// PlanPath is that plan, and no error.
 func (x *Excerpter) Load() error {
 	_, err := x.load()
 	return err
@@ -141,8 +150,17 @@ func (x *Excerpter) load() (*textscan.Finder, error) {
 	var stamp planStamp
 	var statErr error
 	if x.PlanPath != "" {
-		if info, err := os.Lstat(x.PlanPath); err == nil {
-			stamp = planStamp{ok: true, modTime: info.ModTime(), size: info.Size(), mode: info.Mode()}
+		path := x.PlanPath
+		info, err := os.Lstat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			if compat := textscan.CompatPlanFor(path); compat != "" {
+				if compatInfo, compatErr := os.Lstat(compat); compatErr == nil {
+					path, info, err = compat, compatInfo, nil
+				}
+			}
+		}
+		if err == nil {
+			stamp = planStamp{ok: true, path: path, modTime: info.ModTime(), size: info.Size(), mode: info.Mode()}
 		} else {
 			statErr = fmt.Errorf("excerpt plan: %w", err)
 		}
@@ -155,7 +173,7 @@ func (x *Excerpter) load() (*textscan.Finder, error) {
 	}
 	f, err := baselineScans(), statErr
 	if stamp.ok {
-		f, err = readScans(x.PlanPath)
+		f, err = readScans(stamp.path)
 	}
 	x.finder, x.stamp, x.planErr = f, stamp, err
 	var reports []func(error)

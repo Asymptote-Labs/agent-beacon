@@ -248,6 +248,14 @@ func TestDoctorChecksTheExcerptPlan(t *testing.T) {
 	if check := checkNamed("excerpt_plan"); check.Status != StatusWarn || check.Evidence != "excerpt_plan_missing" || check.Action != "beacon endpoint repair --user" {
 		t.Fatalf("store rules and no plan: %#v", check)
 	}
+	// Only the plan an earlier Beacon wrote, as after an upgrade alone: the writers search with it.
+	compat := (&textscan.Plan{EngineSpec: "test", Fields: map[string]*textscan.PlanField{}}).Only(textscan.CompatFields)
+	if err := textscan.WritePlanFile(textscan.CompatPlanPath(store), compat); err != nil {
+		t.Fatal(err)
+	}
+	if check := checkNamed("excerpt_plan"); check.Status != StatusWarn || check.Evidence != "excerpt_plan_missing" || !strings.Contains(check.Message, "earlier Beacon wrote") {
+		t.Fatalf("store rules and only the compat plan: %#v", check)
+	}
 	if err := os.WriteFile(plan, []byte(`{"version": 99}`), 0o644); err != nil {
 		t.Fatal(err)
 	}

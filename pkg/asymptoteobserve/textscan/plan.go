@@ -66,6 +66,18 @@ func PlanPath(storeDir string) string { return filepath.Join(storeDir, PlanFileN
 // before command.output was a field.
 func CompatPlanPath(storeDir string) string { return filepath.Join(storeDir, CompatPlanFileName) }
 
+// CompatPlanFor is the compat plan (CompatPlanPath) of the store whose plan is at planPath, when
+// planPath is a store's PlanPath, and "" otherwise. A reader of PlanPath reads it when PlanPath
+// does not exist: a store last written by a Beacon from before command.output was a field holds
+// only that file until install, repair or `beacon rules` writes the whole plan, and its rules on
+// the other fields still need their excerpts meanwhile.
+func CompatPlanFor(planPath string) string {
+	if filepath.Base(planPath) != PlanFileName {
+		return ""
+	}
+	return CompatPlanPath(filepath.Dir(planPath))
+}
+
 // A Plan is what a writer needs to keep the excerpts the active rules would match on: for each
 // field a content rule reads, the patterns the rules ask of it and each rule's condition on that
 // field as an and/or of those patterns. The threat-rules engine generates it from the checked

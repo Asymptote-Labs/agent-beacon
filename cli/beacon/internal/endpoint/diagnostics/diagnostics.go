@@ -216,9 +216,13 @@ func checkExcerptPlan(cfg endpointconfig.Config, store rulesStore) Check {
 		}
 		return Check{Name: "excerpt_plan", Target: path, Status: StatusOK, Severity: SeverityInfo, Message: message, Evidence: "excerpt_plan_built_in"}
 	case errors.Is(err, fs.ErrNotExist):
+		message := "the rules store has no excerpt plan, so the writers search past their cut with the plan of the built-in rules, not of the rules installed in the store"
+		if _, compatErr := textscan.ReadPlanFileAs(textscan.CompatPlanPath(store.dir), reader); compatErr == nil {
+			// The writers read the plan an earlier Beacon wrote (asymptoteobserve.Excerpter).
+			message = "the rules store has only the excerpt plan an earlier Beacon wrote, without the rules on command.output, so the writers search past a command's output cut only for the built-in rules"
+		}
 		return Check{Name: "excerpt_plan", Target: path, Status: StatusWarn, Severity: SeverityLow,
-			Message:  "the rules store has no excerpt plan, so the writers search past their cut with the plan of the built-in rules, not of the rules installed in the store",
-			Evidence: "excerpt_plan_missing", Action: repair}
+			Message: message, Evidence: "excerpt_plan_missing", Action: repair}
 	case err != nil:
 		return Check{Name: "excerpt_plan", Target: path, Status: StatusWarn, Severity: SeverityMedium,
 			Message:  fmt.Sprintf("%s cannot use the excerpt plan (%v), so the writers search past their cut with the plan of the built-in rules, not of the rules installed in the store", who, err),
