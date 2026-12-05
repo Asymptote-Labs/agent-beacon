@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/homepath"
 )
 
 // Augment Auggie CLI hook installer.
@@ -103,7 +105,7 @@ func auggieEndpointHooks(binaryPath, logPath, configPath string) map[string]sett
 			Type:               "command",
 			Command:            prefix + " " + subcommand,
 			Timeout:            timeoutMillis,
-			IncludeMCPMetadata: mcpMetadata,
+			IncludeMCPMetadata: lenientBool(mcpMetadata),
 		}}}
 	}
 	return map[string]settingsHookGroup{
@@ -164,13 +166,13 @@ func AuggieAgentDirForHome(home string) string {
 	return filepath.Join(home, auggieHomeDirName)
 }
 
+// auggieExpandHome expands `~`, `~/` and `~\` through the shared homepath rule, so the installer,
+// discovery and the inventory job resolve an override to the same directory on every OS. With no
+// home to expand against, the path is kept as written.
 func auggieExpandHome(path, home string) string {
-	switch {
-	case path == "~":
-		return home
-	case strings.HasPrefix(path, "~/"):
-		return filepath.Join(home, path[2:])
-	default:
+	expanded, err := homepath.ExpandTilde(path, home)
+	if err != nil {
 		return path
 	}
+	return expanded
 }
