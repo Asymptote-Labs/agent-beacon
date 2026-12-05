@@ -145,6 +145,8 @@ The `SessionStart` hook also appends `export BEACON_SESSION_ID=<id>` and `export
 
 The `PostToolUse` hook records an MCP tool's result on its live `mcp.tool_invoked` event, in `gen_ai.tool.call.result.content`. Claude Code rewrites the server's result before the hook sees it: an image stays an image, and text, audio, embedded resources and resource links arrive as text blocks, with audio and binary resources as notes naming the file Claude Code saved them to. Beacon stores an image as its media type, decoded size and SHA-256 rather than its bytes. Detection rules match the text blocks.
 
+A `Read` of an image or PDF returns its bytes as base64 in the hook's `tool_response.file`. Beacon records the live `file.read` with `gen_ai.tool.call.result.file` holding the file's decoded size (`bytes`), SHA-256 and the text it carries (`text`: a PNG's `tEXt`, `zTXt` and `iTXt` chunks, a PDF's text layer) in place of the base64, so `e.gen_ai.tool.call.result_text` matches an instruction hidden in the file. `beacon endpoint claude sync` reads the image or document block of the `tool_result` the same way.
+
 ## Normalized OTLP events
 
 Beacon maps Claude Code's OTLP logs into canonical endpoint actions instead of
