@@ -66,3 +66,33 @@ func TestExpand(t *testing.T) {
 		t.Errorf("elided %v after expanding everything", r.Elided)
 	}
 }
+
+func TestExpandGeminiBindsGeneratedCallIDs(t *testing.T) {
+	body := []byte(`{"contents":[` +
+		`{"role":"user","parts":{"text":"start"}},` +
+		`{"role":"model","parts":{"functionCall":{"name":"read","args":{"path":"a.go"}},"thoughtSignature":"turn-a"}},` +
+		`{"role":"user","parts":{"functionResponse":{"name":"read","response":{"text":"a"}}}},` +
+		`{"role":"model","parts":{"functionCall":{"name":"read","args":{"path":"b.go"}},"thoughtSignature":"turn-b"}},` +
+		`{"role":"user","parts":{"functionResponse":{"name":"read","response":{"text":"b"}}}}` +
+		`]}`)
+	full, err := DecodeRequest(llm.GeminiGenerateContent, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := SkimRequest(llm.GeminiGenerateContent, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Expand(llm.GeminiGenerateContent, got, 0); err != nil {
+		t.Fatal(err)
+	}
+	for i := range got.Messages {
+		got.Messages[i].Raw = nil
+		got.Messages[i].RawHash = 0
+		got.Messages[i].ChainHash = 0
+	}
+	got.Elided = nil
+	if !reflect.DeepEqual(got, full) {
+		t.Fatalf("expanded request differs from full decode:\nexpanded: %+v\nfull: %+v", got, full)
+	}
+}

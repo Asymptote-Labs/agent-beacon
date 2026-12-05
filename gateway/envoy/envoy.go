@@ -215,6 +215,7 @@ type exchange struct {
 	accept string
 	// model is the model the request named, and requestBody the request's body, for the reply.
 	model       string
+	stream      bool
 	requestBody []byte
 	request     body
 	response    body
@@ -397,7 +398,12 @@ func (x *exchange) requestHeaders(h *extprocv3.HttpHeaders, attrs map[string]*st
 	// Only a POST with a body to a model endpoint is a model call: GET on the same paths lists
 	// stored completions, and everything else (models, token counting, embeddings) passes.
 	if pseudo[":method"] == http.MethodPost && !h.GetEndOfStream() {
-		x.protocol = codec.Detect(pseudo[":path"])
+		requestPath := pseudo[":path"]
+		x.protocol = codec.Detect(requestPath)
+		if x.protocol == llm.GeminiGenerateContent {
+			x.model = codec.PathModel(requestPath)
+			x.stream = codec.PathStream(requestPath)
+		}
 	}
 	if x.protocol == "" {
 		x.request.skip, x.response.skip = true, true
@@ -484,7 +490,8 @@ func (x *exchange) unrecorded(b *body, why gateway.Unrecorded, detail string) {
 // A reply that ran past max_body, before or after decompression, is analyzed up to there when it
 // is an event stream: the events that ended before the cut carry the text and tool calls the
 // client acted on as they arrived, and the pipeline records that the rest went unread
-// (Call.Truncated). A JSON body does not decode in part, so one over max_body is not analyzed.
+// (Call.Truncated). A JSON body does not decode in part, so one over max_body is not analyzed;
+// that includes Gemini's non-SSE JSON-array streaming form, for which there is no array cutter.
 func (x *exchange) finish(ctx context.Context, phase gateway.Phase, b *body) (v gateway.Verdict, ok bool) {
 	if phase == gateway.PhaseResponse {
 		defer b.free()
@@ -526,17 +533,20 @@ func (x *exchange) finish(ctx context.Context, phase gateway.Phase, b *body) (v 
 		requestBody = x.requestBody
 	} else {
 		// The model the client asked for names both phases' events; the reply names the
-		// provider's own model separately. The request's is left to the pipeline, which decodes
-		// the body as a provider reads it (of two "model" members, the last). The reply's comes
+		// provider's own model separately. Most request models are left to the pipeline, which
+		// decodes the body as a provider reads it (of two "model" members, the last). Gemini is
+		// different: its model is in the path, which the pipeline never sees. The reply's comes
 		// before that decode, so it is the first member: reading the last means scanning the whole
 		// body, which cost more than half of decoding it. The body goes to the reply too, which
 		// the pipeline names a session from as it named the request's. Neither is modified or
 		// reused.
-		x.model = jsonscan.FirstString(data, "model")
+		if x.protocol != llm.GeminiGenerateContent {
+			x.model = jsonscan.FirstString(data, "model")
+		}
 		x.requestBody = data
 	}
 	model := x.model
-	if phase == gateway.PhaseRequest {
+	if phase == gateway.PhaseRequest && x.protocol != llm.GeminiGenerateContent {
 		model = ""
 	}
 	// A request is held until its last chunk is answered, so a block still stops it; a streamed
@@ -551,6 +561,7 @@ func (x *exchange) finish(ctx context.Context, phase gateway.Phase, b *body) (v 
 		Client:      x.client,
 		Model:       model,
 		Protocol:    x.protocol,
+		Stream:      x.stream,
 		Body:        data,
 		Truncated:   b.cut || inflatedOver,
 		RequestBody: requestBody,

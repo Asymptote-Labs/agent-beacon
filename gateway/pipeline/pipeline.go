@@ -427,6 +427,9 @@ func decode(c *gateway.Call) error {
 			return fmt.Errorf("decode request: %w", err)
 		}
 		c.Request = r
+		if c.Stream {
+			r.Stream = true
+		}
 		if c.Model == "" {
 			c.Model = r.Model
 		}

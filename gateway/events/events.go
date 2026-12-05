@@ -605,7 +605,7 @@ func (b *builder) usage(u llm.Usage) *obs.GenAIUsageInfo {
 		return nil
 	}
 	input := u.InputTokens
-	if b.t.Call.Protocol == llm.OpenAIChat || b.t.Call.Protocol == llm.OpenAIResponses {
+	if b.t.Call.Protocol == llm.GeminiGenerateContent || b.t.Call.Protocol == llm.OpenAIChat || b.t.Call.Protocol == llm.OpenAIResponses {
 		input = max(input-u.CacheRead, 0)
 	}
 	output, read, write := u.OutputTokens, u.CacheRead, u.CacheWrite

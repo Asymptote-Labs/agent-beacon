@@ -73,6 +73,24 @@ func Expand(p llm.Protocol, r *llm.Request, from int) error {
 	for i := from; i < len(msgs); {
 		i = decode(i)
 	}
+	if p == llm.GeminiGenerateContent {
+		// Gemini results usually name a call rather than carrying its ID. Decode the immediately
+		// preceding assistant element even though its generated ID does not occur verbatim in the
+		// result bytes, then run the same name-and-order binding as a full request decode.
+		for i := from; i < len(msgs); i++ {
+			unresolved := false
+			for _, part := range msgs[i].Parts {
+				if part.Kind == llm.PartToolResult && part.Result.CallID == "" {
+					unresolved = true
+					break
+				}
+			}
+			if unresolved && i > 0 && msgs[i-1].Role == llm.RoleAssistant {
+				decode(i - 1)
+			}
+		}
+		bindGeminiResults(msgs[max(from-1, 0):], nil)
+	}
 	// The calls the expanded tool results answer, when no decoded message holds them.
 	var want map[string]bool
 	for i := from; i < len(msgs); i++ {

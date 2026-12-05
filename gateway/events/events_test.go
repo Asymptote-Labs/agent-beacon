@@ -312,6 +312,25 @@ func TestStreamedReplyUsage(t *testing.T) {
 	}
 }
 
+func TestGeminiReplyUsage(t *testing.T) {
+	body := `{"responseId":"r1","modelVersion":"gemini-2.5-pro-001","candidates":[{"content":{"parts":[{"text":"done"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":5,"cachedContentTokenCount":8,"thoughtsTokenCount":2,"toolUsePromptTokenCount":3,"totalTokenCount":30}}`
+	p, s := newPipeline(t, Config{})
+	p.Handle(context.Background(), &gateway.Call{Gateway: "test", ID: "c", Phase: gateway.PhaseResponse, Protocol: llm.GeminiGenerateContent, Model: "gemini-2.5-pro", Body: []byte(body),
+		Client: gateway.Client{Headers: map[string]string{"session_id": "s"}}})
+	p.Close()
+	evs := s.events()
+	if got := actions(evs); !slices.Equal(got, []string{"agent.message", "token.usage"}) {
+		t.Fatalf("actions %v", got)
+	}
+	u := evs[1].Beacon.GenAI.Usage
+	if *u.InputTokens != 15 || *u.CacheRead.InputTokens != 8 || *u.OutputTokens != 7 {
+		t.Errorf("usage %s", mustJSON(t, u))
+	}
+	if evs[1].Beacon.Model != "gemini-2.5-pro" || evs[1].Beacon.GenAI.Response.Model != "gemini-2.5-pro-001" {
+		t.Errorf("model %q response %+v", evs[1].Beacon.Model, evs[1].Beacon.GenAI.Response)
+	}
+}
+
 func mustJSON(t *testing.T, v any) []byte {
 	t.Helper()
 	b, err := json.Marshal(v)

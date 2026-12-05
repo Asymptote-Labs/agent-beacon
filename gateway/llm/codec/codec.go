@@ -30,9 +30,10 @@ type Codec interface {
 }
 
 var codecs = map[llm.Protocol]Codec{
-	llm.AnthropicMessages: anthropic{},
-	llm.OpenAIChat:        openAIChat{},
-	llm.OpenAIResponses:   openAIResponses{},
+	llm.AnthropicMessages:     anthropic{},
+	llm.GeminiGenerateContent: gemini{},
+	llm.OpenAIChat:            openAIChat{},
+	llm.OpenAIResponses:       openAIResponses{},
 }
 
 // For returns the codec for a protocol.
@@ -42,8 +43,9 @@ func For(p llm.Protocol) (Codec, bool) {
 }
 
 // Detect names the protocol of a model request from its URL path: any path that ends in a model
-// call's endpoint (/messages, /chat/completions, /responses), whatever prefix a gateway, provider
-// or proxy mounts it under ("/anthropic/v1/messages?beta=true", Azure AI Foundry's
+// call's endpoint (/messages, /chat/completions, /responses, or Gemini's model method suffix),
+// whatever prefix a gateway, provider or proxy mounts it under
+// ("/anthropic/v1/messages?beta=true", Azure AI Foundry's
 // "/models/chat/completions", Vertex AI's ".../endpoints/openapi/chat/completions"), except the
 // routes of other resources that end the same way (notDecoded). The query is ignored. Token
 // counting, batches, model listing, embeddings, and Responses' retrieval, input items, cancel and
@@ -54,6 +56,51 @@ func For(p llm.Protocol) (Codec, bool) {
 // or "/V1/MESSAGES" were no model call, so neither phase was recorded, while an upstream that
 // normalizes its paths, or routes them case-insensitively, served them as one.
 func Detect(rawPath string) llm.Protocol {
+	p := normalizedPath(rawPath)
+	if geminiEndpoint(p) {
+		return llm.GeminiGenerateContent
+	}
+	for _, e := range endpoints {
+		if parent, ok := cutSuffixFold(p, e.suffix); ok && !notDecoded(parent) {
+			return e.protocol
+		}
+	}
+	return ""
+}
+
+// PathModel returns the model named by a Gemini GenerateContent path. The model is the segment
+// after models (or tunedModels) and before the method suffix; other paths name none.
+func PathModel(rawPath string) string {
+	p := normalizedPath(rawPath)
+	if !geminiEndpoint(p) {
+		return ""
+	}
+	segments := strings.Split(strings.Trim(p, "/"), "/")
+	if len(segments) < 2 {
+		return ""
+	}
+	model, _, _ := strings.Cut(segments[len(segments)-1], ":")
+	parent := segments[len(segments)-2]
+	if !equalFoldASCII(parent, "models") && !equalFoldASCII(parent, "tunedModels") {
+		return ""
+	}
+	return model
+}
+
+// PathStream reports that a Gemini GenerateContent path names its streaming method.
+func PathStream(rawPath string) bool {
+	p := normalizedPath(rawPath)
+	if !geminiEndpoint(p) {
+		return false
+	}
+	last := p[strings.LastIndexByte(p, '/')+1:]
+	_, method, _ := strings.Cut(last, ":")
+	return equalFoldASCII(method, "streamGenerateContent")
+}
+
+// normalizedPath reads a request path as Detect reads it: without its query, with percent
+// escapes decoded, dot segments resolved, repeated slashes merged and a trailing slash removed.
+func normalizedPath(rawPath string) string {
 	p, _, _ := strings.Cut(rawPath, "?")
 	if unescaped, err := url.PathUnescape(p); err == nil {
 		p = unescaped
@@ -65,13 +112,20 @@ func Detect(rawPath string) llm.Protocol {
 		// A path that is already clean comes back as it is, without a copy.
 		p = path.Clean(p)
 	}
-	p = strings.TrimSuffix(p, "/")
-	for _, e := range endpoints {
-		if parent, ok := cutSuffixFold(p, e.suffix); ok && !notDecoded(parent) {
-			return e.protocol
-		}
+	return strings.TrimSuffix(p, "/")
+}
+
+// geminiEndpoint reports that the last segment names one of Gemini's two model calls. Requiring
+// the models parent keeps similarly named methods on other Google resources out.
+func geminiEndpoint(p string) bool {
+	last := p[strings.LastIndexByte(p, '/')+1:]
+	model, method, ok := strings.Cut(last, ":")
+	if !ok || model == "" || !equalFoldASCII(method, "generateContent") && !equalFoldASCII(method, "streamGenerateContent") {
+		return false
 	}
-	return ""
+	parent := strings.TrimSuffix(p[:len(p)-len(last)], "/")
+	parent = parent[strings.LastIndexByte(parent, '/')+1:]
+	return equalFoldASCII(parent, "models") || equalFoldASCII(parent, "tunedModels")
 }
 
 // cutSuffixFold is strings.CutSuffix under Unicode simple case folding, as strings.EqualFold
