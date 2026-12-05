@@ -39,7 +39,7 @@ func FuzzDraftToWire(f *testing.F) {
 		}
 		fields, _ := Fields(report.Kind)
 		review := report.Review()
-		if i := strings.IndexFunc(review, hidesText); i >= 0 {
+		if i := hiddenTextAt(review); i >= 0 {
 			t.Fatalf("the review holds a character that hides text at %d: %q", i, review)
 		}
 		for name, text := range body.Answers {

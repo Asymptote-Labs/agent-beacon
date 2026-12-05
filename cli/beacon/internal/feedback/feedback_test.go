@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"unicode"
 )
 
 const bugDraft = `{
@@ -263,14 +264,17 @@ func TestEnvironmentValuesAreTokensOnly(t *testing.T) {
 		got[e.Key] = e.Value
 		keys = append(keys, e.Key)
 	}
-	if got["beacon_version"] != "1.4.0-rc.1+abc" || got["os"] != "darwinInjected:yes" || got["install_method"] != "Usersannbinbeacon" {
+	if got["beacon_version"] != "1.4.0-rc.1+abc" || got["harnesses"] != "claude_code,cursor" {
 		t.Errorf("values = %v", got)
+	}
+	// A value that is not a token is left out whole, never filtered down to its letters.
+	for _, key := range []string{"os", "install_method", "invoking_agent"} {
+		if value, ok := got[key]; ok {
+			t.Errorf("%s = %q was sent", key, value)
+		}
 	}
 	if _, ok := got["edition"]; ok {
 		t.Error("an empty value is sent")
-	}
-	if len(got["invoking_agent"]) != maxEnvironmentValue {
-		t.Errorf("invoking_agent is %d bytes", len(got["invoking_agent"]))
 	}
 	for i := 1; i < len(keys); i++ {
 		if keys[i-1] > keys[i] {
@@ -329,4 +333,64 @@ func TestFieldsMatchTheServerContract(t *testing.T) {
 func itoa(n int) string {
 	b, _ := json.Marshal(n)
 	return string(b)
+}
+
+// Nothing a terminal draws as nothing may reach an answer: the person approves what they see.
+func TestDraftRefusesInvisibleCharacters(t *testing.T) {
+	invisible := []rune{0x200B, 0x200C, 0x200D, 0x2060, 0x2061, 0x2064, 0xFEFF, 0x00AD, 0xE0001, 0xE0020, 0xE0041, 0xE007F,
+		0xE0100, 0xE01EF, 0x3164, 0x115F, 0x2800, 0x202E, 0x2066, 0x061C}
+	// Every format character, whichever block it is in.
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		if unicode.Is(unicode.Cf, r) {
+			invisible = append(invisible, r)
+		}
+	}
+	for _, r := range invisible {
+		answer := "looks fine" + string(r) + "but is not"
+		data, _ := json.Marshal(map[string]string{"kind": "general", "feedback": answer})
+		if _, err := ParseDraft(data); err == nil || keyOf(err) != "feedback" {
+			t.Errorf("%U was accepted (err %v)", r, err)
+		}
+	}
+	// Variation selectors: one after the character it styles is fine; a run of them, or one with
+	// nothing to style, smuggles text.
+	for answer, ok := range map[string]bool{
+		"love it \u2764\uFE0F":         true,
+		"\uFE0Fhidden":                 false,
+		"ok \uFE0F":                    false,
+		"a\uFE0F\uFE01\uFE02 smuggled": false,
+		"line\n\uFE0Fsmuggled":         false,
+	} {
+		data, _ := json.Marshal(map[string]string{"kind": "general", "feedback": answer})
+		if _, err := ParseDraft(data); (err == nil) != ok {
+			t.Errorf("%q: err = %v, want accepted %v", answer, err, ok)
+		}
+	}
+}
+
+func TestScrubHomeWholePathsOnly(t *testing.T) {
+	cases := []struct{ home, in, want string }{
+		{"/home/ann", "files under /home/ann.", "files under ~."},
+		{"/home/ann", "see /home/ann. Then", "see ~. Then"},
+		{"/home/ann", "(/home/ann/x)", "(~/x)"},
+		{"/home/ann", `"/home/ann"`, `"~"`},
+		{"/home/ann", "file:///home/ann/x", "file://~/x"},
+		{"/home/ann", "/home/ann.bak/x", "/home/ann.bak/x"},
+		{"/home/ann", "/home/anna/x", "/home/anna/x"},
+		{"/home/ann", "/mnt/backup/home/ann/app", "/mnt/backup/home/ann/app"},
+		{"/home/ann", "/home/Ann/x", "/home/Ann/x"},
+		{`C:\Users\Ann`, `C:\Users\Ann\.beacon`, `~\.beacon`},
+		{`C:\Users\Ann`, `C:/Users/Ann/.beacon/endpoint/config.json`, `~/.beacon/endpoint/config.json`},
+		{`C:\Users\Ann`, `c:\users\ann\x`, `~\x`},
+		{`C:\Users\Ann`, `{"path":"C:\\Users\\Ann\\x"}`, `{"path":"~\\x"}`},
+		{`C:\Users\Ann`, `cd /c/Users/Ann/src`, `cd ~/src`},
+		{`C:\Users\Ann`, `/mnt/c/Users/Ann/src`, `~/src`},
+		{`C:\Users\Ann`, `/cygdrive/c/Users/Ann`, `~`},
+		{`C:\Users\Ann`, `C:\Users\Annie\x`, `C:\Users\Annie\x`},
+	}
+	for _, c := range cases {
+		if got := scrubHome(c.in, c.home); got != c.want {
+			t.Errorf("scrubHome(%q, %q) = %q, want %q", c.in, c.home, got, c.want)
+		}
+	}
 }
