@@ -124,7 +124,8 @@ func (m *mapper) emitReplacedToolOutput(record Record, attachment map[string]int
 	if text == "" {
 		text = toolResultText(replacement)
 	}
-	ev, ok := m.contextEvent(record, asymptoteobserve.SystemContextHookOutput, []string{text}, map[string]interface{}{
+	ev, ok := m.contextEvent(record, asymptoteobserve.SystemContextHookOutput, []string{text}, "claude_attachment", map[string]interface{}{
+		"type":       stringValue(record.Entry.Attachment["type"]),
 		"hook_event": "PostToolUse", "hook_name": stringValue(attachment["hookName"]), "replaced_tool_output": true,
 	})
 	if !ok {
@@ -134,23 +135,29 @@ func (m *mapper) emitReplacedToolOutput(record Record, attachment map[string]int
 	m.append(record, "session.context:hook_success", ev)
 }
 
-// emitContext writes one session.context event holding texts, as asymptoteobserve.ApplyContext
-// records them. An attachment with no text writes nothing.
+// emitContext records an attachment's texts, with its source in raw.claude_attachment.
 func (m *mapper) emitContext(record Record, suffix, kind string, texts []string, provenance map[string]interface{}) {
-	if ev, ok := m.contextEvent(record, kind, texts, provenance); ok {
+	provenance["type"] = stringValue(record.Entry.Attachment["type"])
+	m.emitContextEvent(record, suffix, kind, texts, "claude_attachment", provenance)
+}
+
+// emitContextEvent writes one session.context event holding texts, as asymptoteobserve.ApplyContext
+// records them, with where they came from in raw[rawKey]. No text writes nothing.
+func (m *mapper) emitContextEvent(record Record, suffix, kind string, texts []string, rawKey string, provenance map[string]interface{}) {
+	if ev, ok := m.contextEvent(record, kind, texts, rawKey, provenance); ok {
 		m.append(record, "session.context:"+suffix, ev)
 	}
 }
 
-// contextEvent is the session.context event emitContext writes, or false when texts hold no text.
-func (m *mapper) contextEvent(record Record, kind string, texts []string, provenance map[string]interface{}) (schema.Event, bool) {
+// contextEvent is the session.context event emitContextEvent writes, or false when texts hold no
+// text.
+func (m *mapper) contextEvent(record Record, kind string, texts []string, rawKey string, provenance map[string]interface{}) (schema.Event, bool) {
 	ev := m.base(record, "session.context", "session", schema.SeverityInfo, schema.FidelityObserved,
 		"Claude Code context exposed to the model")
 	if !asymptoteobserve.ApplyContext(&ev, kind, asymptoteobserve.SystemContextSourceTranscript, texts) {
 		return ev, false
 	}
-	provenance["type"] = stringValue(record.Entry.Attachment["type"])
-	ev.Raw = map[string]interface{}{"claude_session": m.raw(record), "claude_attachment": provenance}
+	ev.Raw = map[string]interface{}{"claude_session": m.raw(record), rawKey: provenance}
 	return ev, true
 }
 
