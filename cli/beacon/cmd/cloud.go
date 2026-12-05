@@ -210,7 +210,7 @@ func renderClaudeWebHooks(binaryPath, logPath string) string {
 			{"hooks": []map[string]interface{}{{"type": "command", "command": prefix + " prompt-submit", "timeout": 30}}},
 		},
 		"PreToolUse": {
-			{"matcher": "Bash|Edit|Write|MultiEdit|Read|Glob|Grep|WebFetch|WebSearch|Agent|mcp__.*", "hooks": []map[string]interface{}{{"type": "command", "command": prefix + " pre-tool"}}},
+			{"matcher": endpointhooks.ClaudePreToolUseMatcher, "hooks": []map[string]interface{}{{"type": "command", "command": prefix + " pre-tool"}}},
 		},
 		"PostToolUse": {
 			{"matcher": "*", "hooks": []map[string]interface{}{{"type": "command", "command": prefix + " post-tool"}}},
