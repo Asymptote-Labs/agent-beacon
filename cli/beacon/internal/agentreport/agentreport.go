@@ -188,6 +188,8 @@ type FindingCounts struct {
 	Medium   int `json:"medium"`
 	Low      int `json:"low"`
 	Info     int `json:"info"`
+	// HighSessions counts the distinct sessions with a high or critical finding.
+	HighSessions int `json:"high_or_critical_sessions"`
 }
 
 // TopFinding is one of the findings the report leads with.
@@ -629,6 +631,7 @@ type ruleAcc struct {
 
 func (b *builder) fillFindings(r *Report) {
 	rules := map[string]*ruleAcc{}
+	highSessions := map[sessionKey]bool{}
 	for _, f := range b.in.Findings {
 		at, ok := b.findingTime(f)
 		if !ok {
@@ -664,11 +667,15 @@ func (b *builder) fillFindings(r *Report) {
 		}
 		if f.SessionID != "" {
 			acc.sessions[sessionKey{harness, f.SessionID}] = true
+			if f.Severity == asymptoteobserve.SeverityHigh || f.Severity == asymptoteobserve.SeverityCritical {
+				highSessions[sessionKey{harness, f.SessionID}] = true
+			}
 		}
 		if !at.Before(acc.lastAt) {
 			acc.lastAt, acc.lastSession, acc.lastHarness = at, f.SessionID, harness
 		}
 	}
+	r.Findings.HighSessions = len(highSessions)
 	all := make([]*ruleAcc, 0, len(rules))
 	for _, acc := range rules {
 		acc.count.Sessions = len(acc.sessions)

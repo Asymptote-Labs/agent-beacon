@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/tokens"
-	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // highlights are the report's headline sentences, ordered by how much a reader would want to
@@ -17,7 +16,7 @@ func highlights(r Report) []string {
 	var out []string
 	if f := r.Findings; f.Critical+f.High > 0 {
 		out = append(out, fmt.Sprintf("%s at high or critical severity across %s.",
-			plural(f.Critical+f.High, "finding", "findings"), plural(sessionsOfTop(r), "session", "sessions")))
+			plural(f.Critical+f.High, "finding", "findings"), plural(f.HighSessions, "session", "sessions")))
 	}
 	if c := r.CredentialReads; c.Reads > 0 {
 		titles := make([]string, 0, 3)
@@ -60,16 +59,6 @@ func highlights(r Report) []string {
 		out = []string{}
 	}
 	return out
-}
-
-func sessionsOfTop(r Report) int {
-	n := 0
-	for _, f := range r.TopFindings {
-		if f.Severity == asymptoteobserve.SeverityHigh || f.Severity == asymptoteobserve.SeverityCritical {
-			n += f.Sessions
-		}
-	}
-	return n
 }
 
 func countRisky(r Report) int {

@@ -202,7 +202,7 @@ func TestBuildLeadsWithTheHighestFindingsOnePerRule(t *testing.T) {
 	}
 	r := Build(nil, Inputs{Since: since, Until: until, Findings: findings, Categories: categories})
 
-	wantCounts := FindingCounts{Total: 5, Critical: 1, High: 2, Medium: 1, Low: 1}
+	wantCounts := FindingCounts{Total: 5, Critical: 1, High: 2, Medium: 1, Low: 1, HighSessions: 3}
 	if r.Findings != wantCounts {
 		t.Errorf("Findings = %+v, want %+v", r.Findings, wantCounts)
 	}
@@ -355,5 +355,20 @@ func TestRenderText(t *testing.T) {
 	}
 	if !strings.Contains(full.String(), "MCP servers\n  github: 1 call in 1 session") || !strings.Contains(full.String(), "beacon report --intel") {
 		t.Errorf("full report:\n%s", full.String())
+	}
+}
+
+// Two rules firing in one session is one session, not two.
+func TestHighlightCountsASessionWithSeveralFindingsOnce(t *testing.T) {
+	r := Build(nil, Inputs{Findings: []threatrules.Finding{
+		finding("a", "A", asymptoteobserve.SeverityHigh, "s1", t0),
+		finding("b", "B", asymptoteobserve.SeverityCritical, "s1", t0),
+		finding("c", "C", asymptoteobserve.SeverityMedium, "s2", t0),
+	}})
+	if r.Findings.HighSessions != 1 {
+		t.Errorf("HighSessions = %d, want 1", r.Findings.HighSessions)
+	}
+	if len(r.Highlights) == 0 || r.Highlights[0] != "2 findings at high or critical severity across 1 session." {
+		t.Errorf("Highlights = %q", r.Highlights)
 	}
 }
