@@ -329,10 +329,26 @@ func antigravityPromptFromTranscript(input map[string]interface{}, sessionID str
 	return ""
 }
 
+// defaultAntigravityTranscriptPath is the transcript to read when a hook payload names none.
+// Antigravity keeps conversations under ~/.gemini/antigravity-cli/brain or ~/.gemini/antigravity/brain
+// depending on the install, so the first of them that has this conversation's transcript is used.
+// When neither has it yet, the antigravity-cli path is returned and the read fails, which leaves the
+// prompt unclaimed so a later tool call tries again.
 func defaultAntigravityTranscriptPath(sessionID string) string {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(home, ".gemini", "antigravity-cli", "brain", sessionID, ".system_generated", "logs", "transcript.jsonl")
+	// Keep this order in sync with antigravitysession.DefaultBrainDirs.
+	var defaultPath string
+	for _, brainDir := range []string{"antigravity-cli", "antigravity"} {
+		path := filepath.Join(home, ".gemini", brainDir, "brain", sessionID, ".system_generated", "logs", "transcript.jsonl")
+		if defaultPath == "" {
+			defaultPath = path
+		}
+		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+			return path
+		}
+	}
+	return defaultPath
 }

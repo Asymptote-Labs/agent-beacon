@@ -713,6 +713,69 @@ func TestRunPreToolRetriesAntigravityPromptUntilTranscriptExists(t *testing.T) {
 	}
 }
 
+func TestAntigravityTranscriptFallbackReadsAlternateBrainDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	sessionID := "ag-alternate-brain"
+	preferredPath := filepath.Join(home, ".gemini", "antigravity-cli", "brain", sessionID, ".system_generated", "logs", "transcript.jsonl")
+	if err := os.MkdirAll(preferredPath, 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeAntigravityTranscript(t, home, "antigravity", sessionID, "prompt from alternate brain")
+
+	if got := antigravityPromptFromTranscript(map[string]interface{}{}, sessionID); got != "prompt from alternate brain" {
+		t.Fatalf("prompt = %q, want prompt from alternate brain", got)
+	}
+}
+
+func TestAntigravityTranscriptFallbackPrefersCLIBrainDir(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	sessionID := "ag-both-brains"
+	writeAntigravityTranscript(t, home, "antigravity-cli", sessionID, "prompt from cli brain")
+	writeAntigravityTranscript(t, home, "antigravity", sessionID, "prompt from alternate brain")
+
+	if got := antigravityPromptFromTranscript(map[string]interface{}{}, sessionID); got != "prompt from cli brain" {
+		t.Fatalf("prompt = %q, want prompt from cli brain", got)
+	}
+}
+
+func TestAntigravityTranscriptFallbackKeepsMissingCLIPath(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	sessionID := "ag-missing-transcript"
+	wantPath := filepath.Join(home, ".gemini", "antigravity-cli", "brain", sessionID, ".system_generated", "logs", "transcript.jsonl")
+
+	if got := antigravityPromptFromTranscript(map[string]interface{}{}, sessionID); got != "" {
+		t.Fatalf("prompt = %q, want empty for a missing transcript", got)
+	}
+	if got := defaultAntigravityTranscriptPath(sessionID); got != wantPath {
+		t.Fatalf("default transcript path = %q, want %q", got, wantPath)
+	}
+}
+
+func writeAntigravityTranscript(t testing.TB, home, brainDir, sessionID, prompt string) {
+	t.Helper()
+	path := filepath.Join(home, ".gemini", brainDir, "brain", sessionID, ".system_generated", "logs", "transcript.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	entry, err := json.Marshal(map[string]interface{}{
+		"source":  "USER_EXPLICIT",
+		"type":    "USER_INPUT",
+		"content": prompt,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(entry, '\n'), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestRunSessionLifecycleEmitsDevinEventsWithoutSession(t *testing.T) {
 	setupHookConfigDirs(t)
 	platformFlag = "devin"

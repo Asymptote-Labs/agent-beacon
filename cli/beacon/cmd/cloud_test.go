@@ -124,6 +124,21 @@ func TestRenderCursorCloudSetupWritesExcludedHooks(t *testing.T) {
 
 func TestRenderClaudeWebHooks(t *testing.T) {
 	got := renderClaudeWebHooks("/tmp/beacon/bin/beacon-hooks", "/tmp/beacon/runtime.jsonl")
+	var rendered struct {
+		Hooks map[string][]struct {
+			Matcher string `json:"matcher"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal([]byte(got), &rendered); err != nil {
+		t.Fatalf("decode rendered hooks: %v", err)
+	}
+	preToolUse := rendered.Hooks["PreToolUse"]
+	if len(preToolUse) != 1 {
+		t.Fatalf("PreToolUse groups = %d, want 1: %s", len(preToolUse), got)
+	}
+	if preToolUse[0].Matcher != endpointhooks.ClaudePreToolUseMatcher {
+		t.Fatalf("PreToolUse matcher = %q, want %q", preToolUse[0].Matcher, endpointhooks.ClaudePreToolUseMatcher)
+	}
 	for _, want := range []string{
 		`"SessionStart"`,
 		`"UserPromptSubmit"`,
