@@ -234,6 +234,10 @@ func TestMapPostToolHookReplacedOutput(t *testing.T) {
 		rewrite,
 		hook("h2", "beacon-hooks --platform claude post-tool", map[string]interface{}{}),
 		hook("h3", "sh .claude/hooks/notify.sh", map[string]interface{}{"hookSpecificOutput": map[string]interface{}{"hookEventName": "PostToolUse"}}),
+		// Claude Code ignores updatedMCPToolOutput for a non-MCP tool such as Bash, so nothing was replaced.
+		hook("h4", "sh .claude/hooks/mcp-rewrite.sh", map[string]interface{}{"hookSpecificOutput": map[string]interface{}{
+			"hookEventName": "PostToolUse", "updatedMCPToolOutput": "MCP-only replacement",
+		}}),
 	}
 	// The cursor sits past the tool result, as when a sync ran between the result and the hook.
 	mapped := MapSession(SessionRef{ID: "s", Path: "/tmp/s.jsonl"}, decodeFixture(t, lines), MapOptions{MinLine: 2, SkipSessionStarted: true})

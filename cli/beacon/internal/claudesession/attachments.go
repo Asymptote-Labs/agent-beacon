@@ -3,6 +3,7 @@ package claudesession
 import (
 	"encoding/json"
 	"sort"
+	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -109,11 +110,15 @@ func (m *mapper) emitReplacedToolOutput(record Record, attachment map[string]int
 	if json.Unmarshal([]byte(stringValue(attachment["stdout"])), &output) != nil {
 		return
 	}
-	replacement := firstValue(output.HookSpecificOutput, "updatedToolOutput", "updatedMCPToolOutput")
+	call, found := m.tools[stringValue(attachment["toolUseID"])]
+	replacement := output.HookSpecificOutput["updatedToolOutput"]
+	if replacement == nil && found && strings.HasPrefix(call.Name, "mcp__") {
+		// Claude Code honors updatedMCPToolOutput only for an MCP tool and ignores it otherwise.
+		replacement = output.HookSpecificOutput["updatedMCPToolOutput"]
+	}
 	if replacement == nil {
 		return
 	}
-	call := m.tools[stringValue(attachment["toolUseID"])]
 	call.ID = stringValue(attachment["toolUseID"])
 	text := toolResultText(m.results[call.ID])
 	if text == "" {
