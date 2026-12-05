@@ -71,6 +71,16 @@ func ApplyAttachedMedia(ev *Event, source string, media Media) {
 	}
 }
 
+// ContextCost is what text takes of ContextBudget when ApplyContext records it, so a caller can
+// hold back for a later event the texts that would not fit in this one.
+func ContextCost(text string) int {
+	cost := 0
+	for _, part := range splitContext(RedactString(text), ContextPartLimit) {
+		cost += encodedLen(part)
+	}
+	return cost
+}
+
 // encodedLen is part's size in the written line. The writer encodes with json.Marshal, which writes
 // each <, > and & as a six-byte escape, so markup can take more than half again its own length.
 func encodedLen(part string) int {
