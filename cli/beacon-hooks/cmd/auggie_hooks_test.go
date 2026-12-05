@@ -137,6 +137,39 @@ func TestAuggiePreToolObservesWithoutSynthesizingAnApproval(t *testing.T) {
 	}
 }
 
+// The pre-tool event and the policy provider see the same file the post-tool event records: the
+// path Auggie acts on, not the relative or `~/` argument it was given. Otherwise a rule written
+// against an absolute path matches the call only after it has run.
+func TestAuggiePreToolAndPolicyGetTheResolvedPath(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	logPath := auggieTestSetup(t)
+	payload := func(path string) map[string]interface{} {
+		return auggieEvent("PreToolUse", "a-prepath", map[string]interface{}{
+			"tool_name":   "write",
+			"tool_input":  map[string]interface{}{"path": path, "content": "x"},
+			"is_mcp_tool": false,
+		})
+	}
+	for path, want := range map[string]string{
+		"deploy/prod.yaml": filepath.Join("/repo", "deploy", "prod.yaml"),
+		"~/.ssh/config":    filepath.Join(home, ".ssh", "config"),
+	} {
+		runHookWithInput(t, runPreTool, payload(path))
+		if got := leaf(lastEndpointEvent(t, logPath), "file", "path"); got != want {
+			t.Errorf("pre-tool file.path for %q = %q, want %q", path, got, want)
+		}
+
+		noteAuggiePayload(payload(path))
+		candidate := newPolicyCandidate(payload(path), "a-prepath")
+		event := candidate.event()
+		if event.File == nil || event.File.Path != want {
+			t.Errorf("policy candidate file for %q = %#v, want path %q", path, event.File, want)
+		}
+	}
+}
+
 func TestAuggiePolicyDenialIsExitCodeTwoInThePreToolPhaseOnly(t *testing.T) {
 	if denial := auggiePolicyDenial("no", policycontract.PhasePermissionRequest); denial != nil {
 		t.Fatalf("auggiePolicyDenial(permission_request) = %#v, want nil; Auggie has no such hook", denial)
