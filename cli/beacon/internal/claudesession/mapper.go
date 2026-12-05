@@ -50,6 +50,10 @@ type mapper struct {
 	// to the same prompt by their place in the file. The whole file is read on every sync, so the
 	// value is right even for the first record past the cursor.
 	promptID string
+	// command is the slash command the person typed in the user entry just read, whose expanded
+	// body Claude Code writes next as an isMeta entry (see consumeExpansion). Any other user or
+	// assistant entry clears it.
+	command *typedCommand
 	// fallbackTimestamp stamps records that carry no timestamp of their own (see fallbackTimestamp).
 	fallbackTimestamp string
 }
@@ -93,9 +97,15 @@ func (m *mapper) consume(record Record) {
 func (m *mapper) consumeUser(record Record, emit bool) {
 	entry := record.Entry
 	if entry.IsMeta {
+		if emit {
+			m.consumeExpansion(record)
+		}
 		return
 	}
 	content := entry.Message["content"]
+	// A typed command's entry is its tags, which cleanUserText drops; it is recorded with the body
+	// that follows it.
+	m.command = parseTypedCommand(content)
 	if text, ok := content.(string); ok {
 		text = cleanUserText(text)
 		if emit && text != "" {
@@ -133,6 +143,7 @@ func (m *mapper) consumeUser(record Record, emit bool) {
 
 func (m *mapper) consumeAssistant(record Record, emit bool) {
 	entry := record.Entry
+	m.command = nil
 	blocks, _ := entry.Message["content"].([]interface{})
 	var textParts []string
 	var reasoningParts []string

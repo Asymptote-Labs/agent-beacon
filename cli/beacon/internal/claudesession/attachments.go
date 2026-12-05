@@ -88,16 +88,21 @@ var hookStdoutReachesModel = map[string]bool{
 	"SessionStart": true, "UserPromptSubmit": true, "UserPromptExpansion": true, "PostModelSwitch": true,
 }
 
-// emitContext writes one session.context event holding texts, as asymptoteobserve.ApplyContext
-// records them. An attachment with no text writes nothing.
+// emitContext records an attachment's texts, with its source in raw.claude_attachment.
 func (m *mapper) emitContext(record Record, suffix, kind string, texts []string, provenance map[string]interface{}) {
+	provenance["type"] = stringValue(record.Entry.Attachment["type"])
+	m.emitContextEvent(record, suffix, kind, texts, "claude_attachment", provenance)
+}
+
+// emitContextEvent writes one session.context event holding texts, as asymptoteobserve.ApplyContext
+// records them, with where they came from in raw[rawKey]. No text writes nothing.
+func (m *mapper) emitContextEvent(record Record, suffix, kind string, texts []string, rawKey string, provenance map[string]interface{}) {
 	ev := m.base(record, "session.context", "session", schema.SeverityInfo, schema.FidelityObserved,
 		"Claude Code context exposed to the model")
 	if !asymptoteobserve.ApplyContext(&ev, kind, asymptoteobserve.SystemContextSourceTranscript, texts) {
 		return
 	}
-	provenance["type"] = stringValue(record.Entry.Attachment["type"])
-	ev.Raw = map[string]interface{}{"claude_session": m.raw(record), "claude_attachment": provenance}
+	ev.Raw = map[string]interface{}{"claude_session": m.raw(record), rawKey: provenance}
 	m.append(record, "session.context:"+suffix, ev)
 }
 
