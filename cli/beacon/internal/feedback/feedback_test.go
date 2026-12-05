@@ -383,6 +383,8 @@ func TestScrubHomeWholePathsOnly(t *testing.T) {
 	cases := []struct{ home, in, want string }{
 		{"/home/ann", "files under /home/ann.", "files under ~."},
 		{"/home/ann", "see /home/ann. Then", "see ~. Then"},
+		{"/home/ann", "my config lives in /home/ann...", "my config lives in ~..."},
+		{"/home/ann", "home is /home/ann..", "home is ~.."},
 		{"/home/ann", "(/home/ann/x)", "(~/x)"},
 		{"/home/ann", `"/home/ann"`, `"~"`},
 		{"/home/ann", "file:///home/ann/x", "file://~/x"},
