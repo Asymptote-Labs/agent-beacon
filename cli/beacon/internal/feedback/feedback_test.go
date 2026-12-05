@@ -407,3 +407,44 @@ func TestScrubHomeWholePathsOnly(t *testing.T) {
 		}
 	}
 }
+
+func TestReportIDForCoversWhatIsSentAndTheKey(t *testing.T) {
+	key := []byte("0123456789abcdef0123456789abcdef")
+	base := Report{Kind: KindGeneral, Answers: []Answer{{Name: "feedback", Text: "nice"}, {Name: "area", Text: "share"}},
+		Environment: []EnvironmentEntry{{Key: "os", Value: "linux"}}}
+	id := ReportIDFor(key, base)
+	if !regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`).MatchString(id) {
+		t.Fatalf("id %q is not a version 5 style UUID", id)
+	}
+	if ReportIDFor(key, base) != id {
+		t.Fatal("the same report got two ids")
+	}
+	withID := base
+	withID.ID, withID.SharedTraceURL = "ignored", "https://beacon.sh/t/x"
+	if ReportIDFor(key, withID) != id {
+		t.Fatal("the id depends on what is not sent")
+	}
+	change := func(f func(*Report)) Report {
+		r := base
+		r.Answers = append([]Answer(nil), base.Answers...)
+		r.Environment = append([]EnvironmentEntry(nil), base.Environment...)
+		f(&r)
+		return r
+	}
+	for name, other := range map[string]Report{
+		"answer":      change(func(r *Report) { r.Answers[0].Text = "nice!" }),
+		"answer name": change(func(r *Report) { r.Answers[1].Name = "areas" }),
+		"kind":        change(func(r *Report) { r.Kind = KindBug }),
+		"environment": change(func(r *Report) { r.Environment[0].Value = "darwin" }),
+		"trace":       change(func(r *Report) { r.SharedTraceExternalID = "claude_code:abc" }),
+		// Length prefixes keep text from moving between parts unnoticed.
+		"boundary": change(func(r *Report) { r.Answers[0].Text, r.Answers[1].Name = "nice5:area", "" }),
+	} {
+		if ReportIDFor(key, other) == id {
+			t.Errorf("a different %s got the same id", name)
+		}
+	}
+	if ReportIDFor([]byte("another key, another machine...."), base) == id {
+		t.Fatal("two keys gave one id")
+	}
+}

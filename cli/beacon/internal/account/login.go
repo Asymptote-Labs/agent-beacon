@@ -42,6 +42,11 @@ const (
 	// /v1/traces on the sign-in's API (api.beacon.sh for a beacon.sh sign-in; see
 	// ShareAPIBaseURL). A session from an older `beacon login` lacks it.
 	ScopeTracesWrite = "traces:write"
+	// ScopeFeedbackWrite lets the account token sign the bug reports and feedback the person
+	// sends with `beacon feedback send` (POST /v1/feedback on the same API). It reads nothing.
+	// LoginScopes does not ask for it yet: beacon.sh's sign-in page must list it first, or a
+	// sign-in that asks for it is refused. Until then reports go anonymously.
+	ScopeFeedbackWrite = "feedback:write"
 )
 
 // LoginScopes are the permissions every `beacon login` asks for.

@@ -17,7 +17,9 @@ package feedback
 
 import (
 	"bytes"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -458,6 +460,35 @@ func NewReportID() (string, error) {
 	b[6] = b[6]&0x0f | 0x40
 	b[8] = b[8]&0x3f | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
+}
+
+// ReportIDFor derives a prepared report's id from exactly what it sends (the kind, the redacted
+// answers, the environment and the attached trace), keyed with a secret that never leaves the
+// machine: an HMAC-SHA256, written as a version 5 style UUID. So the same report from the same
+// machine always gets the same id (`beacon feedback send --print` shows the id the send will use,
+// and a send repeated after a lost answer is stored once), two people who write the same words get
+// different ids, adding a trace to a report already sent makes a new report, and the id says
+// nothing about text redaction took out, which never reaches the hash.
+func ReportIDFor(key []byte, r Report) string {
+	h := hmac.New(sha256.New, key)
+	field := func(parts ...string) {
+		for _, part := range parts {
+			// Every part is length-prefixed, so no two different reports hash the same bytes.
+			fmt.Fprintf(h, "%d:%s", len(part), part)
+		}
+	}
+	field(SchemaVersion, r.Kind)
+	for _, answer := range r.Answers {
+		field("answer", answer.Name, answer.Text)
+	}
+	for _, entry := range r.Environment {
+		field("environment", entry.Key, entry.Value)
+	}
+	field("shared_trace", r.SharedTraceExternalID)
+	b := h.Sum(nil)[:16]
+	b[6] = b[6]&0x0f | 0x50
+	b[8] = b[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
 // Wire is the body sent to POST /v1/feedback, beacon.feedback.v1.
