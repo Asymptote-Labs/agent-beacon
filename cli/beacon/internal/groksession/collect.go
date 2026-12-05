@@ -37,11 +37,30 @@ type Cursor struct {
 	// Started records that session.started was written. It has no line of its own, being derived
 	// from summary.json and the first turn_started row.
 	Started bool `json:"started,omitempty"`
+	// ChatRewrites counts the times chat_history.jsonl came back shorter than ChatLine: Grok
+	// rewrote it, compacting the session or migrating its format, and its lines are new records
+	// at old positions. It is part of their event ids (MapOptions.ChatRewrites), so an event of
+	// the rewritten file never takes the id of the one the old line at its position produced. It
+	// lives only here: a sync started over from no state counts from zero and names the current
+	// file's events as a file never rewritten.
+	ChatRewrites int `json:"chat_rewrites,omitempty"`
 }
 
 type State struct {
 	Version  int                `json:"version"`
 	Sessions map[string]*Cursor `json:"sessions"`
+}
+
+// ChatRewrites is the number of times the sync whose cursors are at statePath has seen the
+// session's chat_history.jsonl rewritten (Cursor.ChatRewrites), or 0 when it has none: what a
+// caller that maps the session itself passes as MapOptions.ChatRewrites, so its events carry the
+// ids the sync wrote. `beacon share` is one: shared events are upserted by id.
+func ChatRewrites(statePath, sessionID string) int {
+	state, err := LoadState(statePath)
+	if err != nil || state.Sessions[sessionID] == nil {
+		return 0
+	}
+	return state.Sessions[sessionID].ChatRewrites
 }
 
 func DefaultStatePath() string {
@@ -202,6 +221,7 @@ func collectSession(store *Store, ref SessionRef, state *State, opts CollectOpti
 	if data.ChatLines > 0 && data.ChatLines < cursor.ChatLine {
 		minChat = 0
 		cursor.ChatLine = 0
+		cursor.ChatRewrites++
 	}
 	if data.LifecycleLines > 0 && data.LifecycleLines < cursor.LifecycleLine {
 		minLifecycle = 0
@@ -211,6 +231,7 @@ func collectSession(store *Store, ref SessionRef, state *State, opts CollectOpti
 		MinChatLine:      minChat,
 		MinLifecycleLine: minLifecycle,
 		SkipStarted:      cursor.Started,
+		ChatRewrites:     cursor.ChatRewrites,
 	})
 	if len(mapped) == 0 {
 		cursor.UpdatedAtMS = ref.ModTimeUnixMS

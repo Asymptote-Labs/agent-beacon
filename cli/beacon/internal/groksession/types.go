@@ -127,6 +127,9 @@ type MapOptions struct {
 	MinLifecycleLine int
 	// SkipStarted suppresses session.started once it has been written for this session.
 	SkipStarted bool
+	// ChatRewrites is how many times chat_history.jsonl has been rewritten (Cursor.ChatRewrites).
+	// Zero, a file never rewritten, leaves chat event ids as they always were.
+	ChatRewrites int
 }
 
 type MappedEvent struct {
