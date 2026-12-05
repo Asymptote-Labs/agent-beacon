@@ -101,6 +101,41 @@ func (m *mapper) emitContext(record Record, suffix, kind string, texts []string,
 	m.append(record, "session.context:"+suffix, ev)
 }
 
+// emitAttachedMedia records an image or document block of a person's message: an image pasted or
+// sent with the prompt (an Agent SDK program, a stream-json message), or a PDF attached the same
+// way. It is not what they typed, so it is no part of prompt.submitted; it is attached_file context
+// (asymptoteobserve.ApplyAttachedMedia) with the text the media carries, which is where an
+// instruction hidden in an image's metadata or a PDF's text is, and the block's type, media type,
+// size and digest in raw.claude_attachment. The bytes are not kept. A block that holds no bytes
+// (a URL or file reference) records nothing.
+func (m *mapper) emitAttachedMedia(record Record, block int, content map[string]interface{}) {
+	media, ok := blockMedia(content)
+	if !ok {
+		return
+	}
+	ev := m.base(record, "session.context", "session", schema.SeverityInfo, schema.FidelityObserved,
+		"Claude Code context exposed to the model")
+	asymptoteobserve.ApplyAttachedMedia(&ev, asymptoteobserve.SystemContextSourceTranscript, media)
+	provenance := media.Summary()
+	provenance["type"] = stringValue(content["type"])
+	ev.Raw = map[string]interface{}{"claude_session": m.raw(record), "claude_attachment": provenance}
+	m.append(record, "session.context:media."+itoa(block), ev)
+}
+
+// blockMedia decodes the bytes of an image or document content block whose source is base64, and
+// reports false for any other block.
+func blockMedia(content map[string]interface{}) (asymptoteobserve.Media, bool) {
+	source := mapValue(content["source"])
+	if stringValue(source["type"]) != "base64" {
+		return asymptoteobserve.Media{}, false
+	}
+	switch stringValue(content["type"]) {
+	case "image", "document":
+		return asymptoteobserve.DecodeBase64Media(stringValue(source["data"]), stringValue(source["media_type"]))
+	}
+	return asymptoteobserve.Media{}, false
+}
+
 // textList reads a string or a list of strings, which is how attachments hold their text.
 func textList(value interface{}) []string {
 	switch v := value.(type) {

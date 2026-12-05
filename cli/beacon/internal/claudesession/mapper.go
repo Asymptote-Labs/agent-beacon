@@ -122,6 +122,10 @@ func (m *mapper) consumeUser(record Record, emit bool) {
 			if emit {
 				m.emitToolResult(record, i, block)
 			}
+		case "image", "document":
+			if emit {
+				m.emitAttachedMedia(record, i, block)
+			}
 		}
 	}
 	if emit {

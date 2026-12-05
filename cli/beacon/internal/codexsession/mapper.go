@@ -166,6 +166,7 @@ func (m *mapper) consumeMessage(record Record, item *ResponseItem, emit bool) {
 	case "user":
 		typed, injected := splitUserMessage(item)
 		m.emitContextBlocks(record, "user", injected)
+		m.emitAttachedImages(record, item)
 		if text := textFromContent(typed); text != "" {
 			m.emitPrompt(record, text)
 		}
