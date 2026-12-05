@@ -71,11 +71,39 @@ type ResponseItem struct {
 	Namespace string      `json:"namespace,omitempty"`
 	Input     interface{} `json:"input,omitempty"`
 	Output    interface{} `json:"output,omitempty"`
-	Arguments string      `json:"arguments,omitempty"`
+	Arguments codexArguments `json:"arguments,omitempty"`
+	// Tools is what a tool_search_output returned to the model: the tool definitions, grouped
+	// under the namespace that owns them, that Codex loads into the model's tool list.
+	Tools []SearchTool `json:"tools,omitempty"`
 	// Passthrough is the metadata newer Codex builds attach to a message. It is kept raw and
 	// read leniently (see contentItemKinds), so a shape Beacon does not expect never makes the
 	// whole record unreadable.
 	Passthrough json.RawMessage `json:"internal_chat_message_metadata_passthrough,omitempty"`
+}
+
+// SearchTool is one entry a tool_search_output returned: a namespace with the tools it holds,
+// or a function tool with its description and JSON-schema parameters.
+type SearchTool struct {
+	Type        string          `json:"type,omitempty"`
+	Name        string          `json:"name,omitempty"`
+	Description string          `json:"description,omitempty"`
+	Parameters  json.RawMessage `json:"parameters,omitempty"`
+	Tools       []SearchTool    `json:"tools,omitempty"`
+}
+
+// codexArguments is a call's arguments as Codex wrote them: a JSON-encoded string on a
+// function_call, an object on a tool_search_call. An object is kept as its JSON text, so both
+// read the same way and neither makes the record unreadable.
+type codexArguments string
+
+func (a *codexArguments) UnmarshalJSON(data []byte) error {
+	var text string
+	if err := json.Unmarshal(data, &text); err == nil {
+		*a = codexArguments(text)
+		return nil
+	}
+	*a = codexArguments(data)
+	return nil
 }
 
 // contentItemKinds is what Codex says each content block of a message is, such as "user.text"
