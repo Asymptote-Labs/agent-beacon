@@ -377,3 +377,50 @@ func TestFeedbackAttachShareAfterAPlainSendIsANewReport(t *testing.T) {
 		t.Fatal("the shared trace is not on the second report alone")
 	}
 }
+
+// While the person reads the review, another upload (--follow, the pre-push hook) carries the
+// trace past what they were shown. The trace already holds everything they agreed to share, so
+// nothing more is uploaded and the report is sent, linked to it.
+func TestFeedbackAttachShareWhenTheTraceMovedOnDuringTheReview(t *testing.T) {
+	f := newFeedbackShareFixture(t)
+	home, _ := os.UserHomeDir()
+	dir := filepath.Join(home, "src", "app")
+	events := shareFixtureEvents(dir)
+	later := events[len(events)-1]
+	later.Timestamp = "2026-10-01T10:05:00.000000000Z"
+	later.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages("Sent the report.")}}
+	feedbackIsTTY = func() bool { return true }
+	feedbackStdin = &growingStdin{r: strings.NewReader("y\ny\n"), grow: func() {
+		handoffSources = func(handoff.StoreDirs) []handoff.Source {
+			return []handoff.Source{stubHandoffSource{
+				harness: handoff.HarnessClaude,
+				sessions: []handoff.Session{{Harness: handoff.HarnessClaude, ID: shareTestSession, Directory: dir,
+					SourcePath: filepath.Join(home, "store", shareTestSession+".jsonl"), UpdatedAt: time.Now()}},
+				events: append(append([]schema.Event(nil), events...), later),
+			}}
+		}
+		// Another uploader shares the grown session.
+		subject, err := resolveShareSubject(handoff.HarnessClaude, shareTestSession)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload, err := buildSharePayload(subject)
+		if err != nil {
+			t.Fatal(err)
+		}
+		trace := payload.Trace
+		f.share.mu.Lock()
+		f.share.trace, f.share.events, f.share.created = &trace, append([]asymptoteobserve.TraceEventV1(nil), payload.Events...), "2026-10-01T10:06:00Z"
+		f.share.mu.Unlock()
+	}}
+	_, errOut, err := f.run(f.attach(feedbackOptions{}))
+	if err != nil {
+		t.Fatalf("%v\n%s", err, errOut)
+	}
+	if _, events := f.uploaded(); events != 5 {
+		t.Fatalf("the trace holds %d events, want the other upload's 5 and nothing more", events)
+	}
+	if len(f.sent()) != 1 || sentSharedTrace(t, f.sent()[0].body) == "" {
+		t.Fatal("the report was not sent linked to the trace")
+	}
+}
