@@ -30,8 +30,13 @@ type Head struct {
 // index entry needs the cwd its transcript records. A missing or unreadable file yields an empty
 // Head.
 func ReadHead(path string) Head {
+	return readHead(sessionfs.Open, path)
+}
+
+// readHead is ReadHead with the transcript opened by open.
+func readHead(open opener, path string) Head {
 	var head Head
-	f, err := sessionfs.Open(path)
+	f, err := open(path)
 	if err != nil {
 		return head
 	}

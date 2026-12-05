@@ -21,7 +21,9 @@ var endpointClaudeCmd = &cobra.Command{
 Beacon's normal Claude Code integration uses hooks and OpenTelemetry for live capture.
 This command reads Claude's committed JSONL session files under $CLAUDE_CONFIG_DIR/projects (default ~/.claude/projects) so
 historical sessions and sessions that ran without Beacon hooks can still be represented
-in the local endpoint log. Every emitted event is marked harness.collection_method=poll:
+in the local endpoint log. It also reads the transcripts Beacon's hooks saw Claude Code write
+outside that directory (a session resumed from a transcript elsewhere writes its own beside it),
+unless --projects-dir names a directory. Every emitted event is marked harness.collection_method=poll:
 Beacon sees what Claude already wrote, so nothing here can hold or deny a tool call.`,
 }
 
