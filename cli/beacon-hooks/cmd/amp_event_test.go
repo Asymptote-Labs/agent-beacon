@@ -292,11 +292,14 @@ func TestAmpEventApplyPatchIsOneEventPerFile(t *testing.T) {
 		"tool": "apply_patch", "toolUseId": "toolu_1", "status": "done", "input": map[string]interface{}{"patchText": patch},
 	}))
 	edits := ampEventsByAction(t, logPath)["file.modified"]
+	// Relative patch paths resolve against the cwd with the OS's own separator.
+	repoPath := func(rel string) string { return filepath.Join("/repo", filepath.FromSlash(rel)) }
+	mainGo, newMd, newName := repoPath("src/main.go"), repoPath("docs/new.md"), repoPath("src/new_name.go")
 	want := map[string]string{
-		"/repo/docs/new.md":     "create",
-		"/repo/src/main.go":     "modify",
-		"/repo/src/new_name.go": "modify",
-		"/repo/tmp/scratch.txt": "delete",
+		newMd:                       "create",
+		mainGo:                      "modify",
+		newName:                     "modify",
+		repoPath("tmp/scratch.txt"): "delete",
 	}
 	if len(edits) != len(want) {
 		t.Fatalf("%d file.modified events, want %d", len(edits), len(want))
@@ -307,13 +310,13 @@ func TestAmpEventApplyPatchIsOneEventPerFile(t *testing.T) {
 		if want[path] != file["operation"] {
 			t.Errorf("%s operation = %v, want %s", path, file["operation"], want[path])
 		}
-		if path == "/repo/src/main.go" && !strings.Contains(fmt.Sprint(file["diff"]), "+new") {
+		if path == mainGo &&!strings.Contains(fmt.Sprint(file["diff"]), "+new") {
 			t.Errorf("main.go diff = %v, want its own hunk", file["diff"])
 		}
-		if path == "/repo/docs/new.md" && strings.Contains(fmt.Sprint(file["diff"]), "+new") {
+		if path == newMd &&strings.Contains(fmt.Sprint(file["diff"]), "+new") {
 			t.Errorf("new.md diff carries another file's hunk: %v", file["diff"])
 		}
-		if path == "/repo/src/new_name.go" {
+		if path == newName {
 			raw := nested(t, edit, "raw")
 			if raw["amp_moved_from"] != "src/old_name.go" {
 				t.Errorf("moved file raw = %v, want amp_moved_from", raw)
