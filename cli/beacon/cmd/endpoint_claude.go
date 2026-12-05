@@ -115,6 +115,9 @@ func runEndpointClaudeSync(cmd *cobra.Command, args []string) error {
 	}
 
 	summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, endpointSweepLockWait, claudesession.CollectOnce, opts)
+	if sweepDidNotRun(err) {
+		return err
+	}
 	reportClaudeSweep(cmd, summary)
 	return err
 }

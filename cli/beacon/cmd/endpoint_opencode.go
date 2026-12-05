@@ -97,6 +97,9 @@ func runEndpointOpenCodeSync(cmd *cobra.Command, args []string) error {
 		return watchOpenCode(ctx, cmd, opts)
 	}
 	summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, endpointSweepLockWait, opencodesession.CollectOnce, opts)
+	if sweepDidNotRun(err) {
+		return err
+	}
 	reportOpenCodeSweep(cmd, summary)
 	return err
 }
