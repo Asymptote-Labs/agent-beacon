@@ -62,7 +62,7 @@ func (s *feedbackShare) describe() string {
 // same service.
 func prepareFeedbackShare(sender account.FeedbackSender) (*feedbackShare, error) {
 	if !sender.Signed() {
-		return nil, fmt.Errorf("--attach-share needs a Beacon sign-in that can send feedback, because beacon.sh links a report only to its sender's trace (the report would go anonymously: %s); run `beacon login`, or drop --attach-share", sender.Anonymous)
+		return nil, fmt.Errorf("--attach-share needs a Beacon sign-in that can send feedback, because beacon.sh links a report only to its sender's trace (the report would go anonymously: %s); send the report without --attach-share", sender.Anonymous)
 	}
 	cred, err := account.ResolveShareCredential(account.ResolveShareCredentialOptions{
 		BaseURL: feedbackOpts.authURL,

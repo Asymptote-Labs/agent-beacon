@@ -79,7 +79,8 @@ not ask for that permission yet, so for now reports are anonymous, and attaching
 `--attach-share` first shares the agent session the report is about to beacon.sh, exactly as
 [`beacon share`](/cli/share) would, and links the shared trace to the report, so the Beacon
 team can read what happened. By default it is the session the command runs inside; name
-another with `--share-session <id>` (and `--share-harness` to pick a runtime).
+another with `--share-session <id>` (and `--share-harness` to pick a runtime). It needs a
+sign-in that can both sign reports and share traces, which `beacon login` does not grant yet.
 
 ```bash
 beacon feedback send --file draft.json --attach-share --print
