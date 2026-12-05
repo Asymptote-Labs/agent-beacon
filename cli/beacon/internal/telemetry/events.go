@@ -213,3 +213,34 @@ func traceHarness(name string) string {
 	}
 	return TraceHarnessOther
 }
+
+// EventAgentReportShown is sent when the CLI summarizes what agents did (`beacon report`, and the
+// brief report `beacon endpoint connect` prints right after enrollment). From connect, its
+// duration_ms is the time from the start of connect to the report on screen: time to first value.
+// It carries counts only, never a name, a path, a rule id or a model.
+const EventAgentReportShown = "cli_agent_report_shown"
+
+// Agent report event properties. PropSource says which command showed it (a ReportSource value),
+// and PropDurationMS is, from connect, the time to first value.
+const (
+	// PropHasActivity is false when the window held no agent activity, so connect printed nothing.
+	PropHasActivity         = "has_activity"
+	PropAgentsCount         = "agents_count"
+	PropSessionsCount       = "sessions_count"
+	PropModelsCount         = "models_count"
+	PropMCPServersCount     = "mcp_servers_count"
+	PropSkillsCount         = "skills_count"
+	PropFindingsCount       = "findings_count"
+	PropHighFindingsCount   = "high_findings_count"
+	PropCredentialReadCount = "credential_read_count"
+	PropRiskyCommandCount   = "risky_command_count"
+	PropHasSpend            = "has_spend"
+	PropIntelChecked        = "intel_checked"
+	PropIntelFlaggedCount   = "intel_flagged_count"
+)
+
+// Values of source on cli_agent_report_shown.
+const (
+	ReportSourceConnect = "connect"
+	ReportSourceCommand = "command"
+)

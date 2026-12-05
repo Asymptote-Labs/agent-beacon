@@ -261,3 +261,9 @@ func IntelFlagged(verdict string) bool {
 	}
 	return false
 }
+
+// IntelFlaggedCount counts the MCP servers and skills Intel rated as a risk worth calling out.
+func IntelFlaggedCount(r Report) int { return flaggedByIntel(r) }
+
+// RiskyCommandCount counts the risky-command findings.
+func RiskyCommandCount(r Report) int { return countRisky(r) }

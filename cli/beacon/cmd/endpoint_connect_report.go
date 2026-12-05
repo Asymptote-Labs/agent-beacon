@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/agentreport"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/telemetry"
 )
 
 // The first impression of Beacon Cloud should not wait for the next finding. Connect has just read
@@ -28,23 +29,31 @@ func connectReportEnabled() bool {
 // printConnectReport prints the brief agent report over the backfill window, then how to see the
 // whole of it. It never fails connect: the device is enrolled and forwarding by now, and a report
 // that cannot be built only costs this one view. It reports whether it printed one, and the report.
-func printConnectReport(out io.Writer, userMode bool, logPath string) (agentreport.Report, bool) {
+//
+// started is when connect began, so cli_agent_report_shown can say how long the person waited
+// from running connect to seeing what their agents did.
+func printConnectReport(out io.Writer, userMode bool, logPath string, started time.Time) (agentreport.Report, bool) {
 	if !connectReportEnabled() || strings.TrimSpace(logPath) == "" {
 		return agentreport.Report{}, false
 	}
-	until := time.Now()
+	until := installTelemetryNow()
 	report, err := connectReportBuild(agentReportRequest{
 		UserMode: userMode,
 		LogPath:  logPath,
 		Since:    until.Add(-endpointBackfillWindow),
 		Until:    until,
 	})
-	if err != nil || report.Events == 0 {
+	if err != nil {
+		return report, false
+	}
+	if report.Events == 0 {
+		agentReportTelemetry(telemetry.ReportSourceConnect, report, false, installTelemetryNow().Sub(started))
 		return report, false
 	}
 	_, _ = io.WriteString(out, "\n")
 	agentreport.RenderText(out, report, agentreport.RenderOptions{Brief: true})
 	_, _ = io.WriteString(out, "Full report: beacon report"+systemFlagSuffix(userMode)+" (add --intel to check MCP servers and skills against Beacon Intel)\n")
+	agentReportTelemetry(telemetry.ReportSourceConnect, report, true, installTelemetryNow().Sub(started))
 	return report, true
 }
 

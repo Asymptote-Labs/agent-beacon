@@ -106,6 +106,7 @@ func connectEndpoint(cmd *cobra.Command, userMode bool, logPath string, backfill
 // when summary is non-nil: it says one line for the connection, then the install's backfill report,
 // and leaves the dashboard and what comes next to finishCloudSetup.
 func connectEndpointFor(cmd *cobra.Command, userMode bool, logPath string, backfilled bool, summary *cloudSummary) error {
+	started := installTelemetryNow()
 	hostname, _ := os.Hostname()
 	out := cmd.OutOrStdout()
 	if endpointOpts.jsonOutput {
@@ -171,7 +172,7 @@ func connectEndpointFor(cmd *cobra.Command, userMode bool, logPath string, backf
 	if summary != nil {
 		fmt.Fprintln(out, connectedSummaryLine(result.Enrollment, signedInAs))
 		_, _ = summary.backfill.WriteTo(out)
-		printConnectReport(out, userMode, logPath)
+		printConnectReport(out, userMode, logPath, started)
 		summary.dashboardURL = dashboardHomeURL(result.Enrollment.DashboardURL)
 		if result.Backfill != nil {
 			summary.uploading = result.Backfill.Events
@@ -187,7 +188,7 @@ func connectEndpointFor(cmd *cobra.Command, userMode bool, logPath string, backf
 	fmt.Fprintf(out, "Managed privacy: %s\n", managedprivacy.Label(result.Enrollment.PrivacyMode))
 	fmt.Fprintf(out, "Vector config: %s\n", result.VectorConfig)
 	fmt.Fprintf(out, "Device key: %s (never printed; the Vector forwarder reads it)\n", result.SecretsFile)
-	printConnectReport(out, userMode, logPath)
+	printConnectReport(out, userMode, logPath, started)
 	// Close on what to do next rather than on more state. Setup is finished here,
 	// and this is the moment the user has the most intent and the least idea what
 	// happens now. The runtime source starts at the connection point, so apart from
