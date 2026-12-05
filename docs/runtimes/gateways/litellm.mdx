@@ -27,7 +27,7 @@ Both calls are `POST <api_base>/beta/litellm_basic_guardrail_api`. `beacon-gatew
 | Sessions | LiteLLM's `litellm_trace_id` names the session on both phases, unless the client sends a session header (`x-claude-code-session-id`, `session_id`, `x-session-id`, `conversation_id`) that LiteLLM forwards. |
 | Identity | From the LiteLLM virtual key: user id, user email, team id, org id, and the key's alias (or its hash). |
 | Client headers | Only headers on the guardrail's `extra_headers` list. LiteLLM sends the others as `[present]`, and Beacon ignores those. Credential headers are never recorded. |
-| Token usage | Not recorded. LiteLLM's guardrail payload carries the reply's text and tool calls, not its token counts. Use LiteLLM's own spend logs, or endpoint collection, for usage. |
+| Token usage | Optional. Enable the LiteLLM success callback below to record `token.usage` for observed model calls. |
 
 ## Deploy
 
@@ -99,6 +99,36 @@ Both calls are `POST <api_base>/beta/litellm_basic_guardrail_api`. `beacon-gatew
     ```
   </Step>
 </Steps>
+
+### Token usage
+
+LiteLLM sends token counts in its success log. To attach it to the request
+observed by the guardrail, enable the receiver on the same gateway:
+
+```yaml title="beacon-gateway.yaml"
+gateways:
+  - type: litellm
+    addr: 127.0.0.1:4019
+    usage_callback: true
+```
+
+Add `generic_api` to the proxy's `litellm_settings.success_callback` list
+and set `GENERIC_LOGGER_ENDPOINT=http://127.0.0.1:4019/litellm/usage` in
+the proxy environment. The receiver expects the generic logger's default
+JSON array of standard logging records with `litellm_call_id`, as emitted by
+LiteLLM 1.112.2. Keep this destination on a trusted
+connection: a success log can contain the prompt and reply, although the
+receiver reads only identifiers, model, and usage fields.
+
+The callback matches the guardrail's virtual-key hash and `litellm_call_id`.
+It reuses the request's client identity, session headers, and model, and
+deduplicates retries while the corresponding store entry is retained. The
+correlation and deduplication entries expire after one hour and can be evicted
+earlier by a bounded store. Logs for unknown or expired calls are skipped.
+Each matched report adds an observed response callback to the gateway counters.
+If the callback and guardrail reach different gateway replicas,
+both must use the same store. The callback observes finished calls and returns
+no guardrail verdict.
 
 ### Kubernetes
 
