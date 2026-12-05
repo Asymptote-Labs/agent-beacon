@@ -27,6 +27,7 @@ type Entry struct {
 	ResponseItem     *ResponseItem
 	EventMessage     *EventMessage
 	TokenUsageRecord *TokenUsageRecord
+	Compacted        *Compacted
 }
 
 type Record struct {
@@ -45,6 +46,40 @@ type SessionMeta struct {
 	ThreadSource  string                 `json:"thread_source,omitempty"`
 	ModelProvider string                 `json:"model_provider,omitempty"`
 	Git           map[string]interface{} `json:"git,omitempty"`
+	// BaseInstructions is the system prompt Codex sends the model for the whole thread. It is kept
+	// raw and read leniently (customBaseInstructions), so a shape Beacon does not expect never
+	// makes the session_meta line unreadable.
+	BaseInstructions json.RawMessage `json:"base_instructions,omitempty"`
+}
+
+// customBaseInstructions is the text of base instructions someone configured in place of the
+// model's own prompt (a file model_instructions_file names in a user or repository config.toml, or
+// base_instructions), and false for the prompt Codex builds from the model's template. Codex says
+// which in the provenance it stores beside the text, "custom" or "model". A rollout written before
+// Codex stored provenance cannot be told apart from the stock prompt, so nothing is read from it.
+func (meta *SessionMeta) customBaseInstructions() (string, bool) {
+	if len(meta.BaseInstructions) == 0 {
+		return "", false
+	}
+	var base struct {
+		Text       string `json:"text"`
+		Provenance struct {
+			Type string `json:"type"`
+		} `json:"provenance"`
+	}
+	if err := json.Unmarshal(meta.BaseInstructions, &base); err != nil || base.Provenance.Type != "custom" {
+		return "", false
+	}
+	return base.Text, base.Text != ""
+}
+
+// Compacted is the line Codex writes when it compacts a thread. ReplacementHistory is the history
+// the thread continues from, which Codex sends the model in place of everything before it: the
+// context it rebuilt (AGENTS.md and the rest, read again), the person's earlier prompts and the
+// summary. Its items are response items, kept raw and decoded one by one, so one Beacon cannot
+// read does not lose the rest.
+type Compacted struct {
+	ReplacementHistory []json.RawMessage `json:"replacement_history,omitempty"`
 }
 
 type TurnContext struct {
@@ -171,6 +206,12 @@ func decodeEntry(line []byte) (*Entry, error) {
 			return nil, fmt.Errorf("codex token_usage_record: %w", err)
 		}
 		entry.TokenUsageRecord = &payload
+	case "compacted":
+		var payload Compacted
+		if err := json.Unmarshal(entry.Payload, &payload); err != nil {
+			return nil, fmt.Errorf("codex compacted: %w", err)
+		}
+		entry.Compacted = &payload
 	}
 	return &entry, nil
 }
