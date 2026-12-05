@@ -44,6 +44,12 @@ func TestResolveFeedbackSender(t *testing.T) {
 		{"sign-in for another service than the flag names", ResolveFeedbackSenderOptions{BaseURL: "https://beacon.example.com", Load: feedbackSession(DefaultBaseURL, ScopeFeedbackWrite)}, "https://beacon.example.com", false, AnonymousOtherHost},
 		{"sign-in for another service than the env names", ResolveFeedbackSenderOptions{Getenv: envOf(map[string]string{BaseURLEnv: "https://beacon.example.com"}), Load: feedbackSession(DefaultBaseURL, ScopeFeedbackWrite)}, "https://beacon.example.com", false, AnonymousOtherHost},
 		{"self-hosted sign-in with nothing named goes to its own service", ResolveFeedbackSenderOptions{Load: feedbackSession("https://beacon.example.com/", ScopeFeedbackWrite)}, "https://beacon.example.com", true, ""},
+		{"self-hosted sign-in without the scope still goes to its own service", ResolveFeedbackSenderOptions{Load: feedbackSession("https://beacon.example.com", ScopeTracesWrite)}, "https://beacon.example.com", false, AnonymousNoScope},
+		{"expired self-hosted sign-in still goes to its own service", ResolveFeedbackSenderOptions{Load: func() (*Session, error) {
+			return &Session{BaseURL: "https://beacon.example.com", AccessToken: feedbackTestToken, Scopes: []string{ScopeFeedbackWrite}, ExpiresAt: now.Add(-time.Minute)}, nil
+		}}, "https://beacon.example.com", false, AnonymousExpired},
+		{"--anonymous with a self-hosted sign-in still goes to its own service", ResolveFeedbackSenderOptions{Anonymous: true, Load: feedbackSession("https://beacon.example.com", ScopeFeedbackWrite)}, "https://beacon.example.com", false, AnonymousRequested},
+		{"--anonymous without a readable sign-in", ResolveFeedbackSenderOptions{Anonymous: true, Load: func() (*Session, error) { return nil, errors.New("bad json") }}, DefaultAPIURL, false, AnonymousRequested},
 		{"API URL override", ResolveFeedbackSenderOptions{Getenv: envOf(map[string]string{APIURLEnv: "https://api.example.com/"}), Load: feedbackSession(DefaultBaseURL, ScopeFeedbackWrite)}, "https://api.example.com", true, ""},
 	}
 	for _, tc := range cases {
