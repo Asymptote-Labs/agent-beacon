@@ -339,9 +339,13 @@ func itoa(n int) string {
 func TestDraftRefusesInvisibleCharacters(t *testing.T) {
 	invisible := []rune{0x200B, 0x200C, 0x200D, 0x2060, 0x2061, 0x2064, 0xFEFF, 0x00AD, 0xE0001, 0xE0020, 0xE0041, 0xE007F,
 		0xE0100, 0xE01EF, 0x3164, 0x115F, 0x2800, 0x202E, 0x2066, 0x061C}
-	// Every format character, whichever block it is in.
+	// Every format character, default-ignorable character and variation selector, whichever block
+	// it is in, except the emoji presentation selectors checked below.
 	for r := rune(0); r <= unicode.MaxRune; r++ {
-		if unicode.Is(unicode.Cf, r) {
+		if r == 0xFE0E || r == 0xFE0F {
+			continue
+		}
+		if unicode.In(r, unicode.Cf, unicode.Other_Default_Ignorable_Code_Point, unicode.Variation_Selector) {
 			invisible = append(invisible, r)
 		}
 	}
@@ -352,14 +356,21 @@ func TestDraftRefusesInvisibleCharacters(t *testing.T) {
 			t.Errorf("%U was accepted (err %v)", r, err)
 		}
 	}
-	// Variation selectors: one after the character it styles is fine; a run of them, or one with
-	// nothing to style, smuggles text.
+	// Presentation selectors: one straight after a symbol is fine; one after a letter, a run of
+	// them, one with nothing to style, or any other variation selector smuggles text.
 	for answer, ok := range map[string]bool{
-		"love it \u2764\uFE0F":         true,
-		"\uFE0Fhidden":                 false,
-		"ok \uFE0F":                    false,
-		"a\uFE0F\uFE01\uFE02 smuggled": false,
-		"line\n\uFE0Fsmuggled":         false,
+		"love it \u2764\uFE0F":          true,
+		"text form \u2764\uFE0E":        true,
+		"\uFE0Fhidden":                  false,
+		"ok \uFE0F":                     false,
+		"a\uFE0F\uFE01\uFE02 smuggled":  false,
+		"line\n\uFE0Fsmuggled":          false,
+		"h\uFE0Fe\uFE0El\uFE0Fl\uFE0Eo": false,
+		"\u2764\uFE0F\uFE0F":            false,
+		"\u2764\uFE00 other selector":   false,
+		"grapheme\u034Fjoiner":          false,
+		"mongolian\u180Bselector":       false,
+		"khmer\u17B4vowel":              false,
 	} {
 		data, _ := json.Marshal(map[string]string{"kind": "general", "feedback": answer})
 		if _, err := ParseDraft(data); (err == nil) != ok {
@@ -372,6 +383,8 @@ func TestScrubHomeWholePathsOnly(t *testing.T) {
 	cases := []struct{ home, in, want string }{
 		{"/home/ann", "files under /home/ann.", "files under ~."},
 		{"/home/ann", "see /home/ann. Then", "see ~. Then"},
+		{"/home/ann", "my config lives in /home/ann...", "my config lives in ~..."},
+		{"/home/ann", "home is /home/ann..", "home is ~.."},
 		{"/home/ann", "(/home/ann/x)", "(~/x)"},
 		{"/home/ann", `"/home/ann"`, `"~"`},
 		{"/home/ann", "file:///home/ann/x", "file://~/x"},
