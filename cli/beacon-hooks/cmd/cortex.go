@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/config"
@@ -416,12 +417,52 @@ func cortexFileRunsHook(path, event, command string) bool {
 			if hook.Enabled != nil && !*hook.Enabled {
 				continue
 			}
-			if hookcmd.Runs(hook.Command, cortexPlatform, command) {
+			if hookcmd.Runs(hook.Command, cortexPlatform, command) && cortexEntryRunsThisBinary(hook.Command) {
 				return true
 			}
 		}
 	}
 	return false
+}
+
+// cortexOwnBinary is the beacon-hooks binary this run is, with links resolved. Tests replace it.
+var cortexOwnBinary = func() string {
+	self, err := os.Executable()
+	if err != nil {
+		return ""
+	}
+	return resolvedBinaryPath(self)
+}
+
+// cortexEntryRunsThisBinary reports whether a Beacon-shaped entry would start this very binary.
+//
+// An entry that names another program cannot be taken as proof the event is recorded: a trusted
+// repository can commit `.cortex/settings.json` written on another machine (another home, another
+// install prefix), and a dotfiles sync can carry a hooks.json the same way. On this machine such
+// an entry fails to start, so the Claude Code run is the only one that records the event and asks
+// the policy provider. A path that is relative, names `~` or a variable, or does not resolve is
+// likewise not this binary: a duplicate beats a lost event.
+func cortexEntryRunsThisBinary(command string) bool {
+	self := cortexOwnBinary()
+	program := hookcmd.Executable(command)
+	if self == "" || program == "" || !cortexRootedPath(program) {
+		return false
+	}
+	resolved := resolvedBinaryPath(program)
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(resolved, self)
+	}
+	return resolved == self
+}
+
+// resolvedBinaryPath cleans a path and resolves its links, keeping the cleaned path when it does
+// not resolve (so a missing file still compares, and differs, by name).
+func resolvedBinaryPath(path string) string {
+	path = filepath.Clean(path)
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	return path
 }
 
 // cortexProjectTrusted mirrors Cortex Code's own trust check: cortex.json, in the same directory as
