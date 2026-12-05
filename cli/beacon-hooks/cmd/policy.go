@@ -80,11 +80,25 @@ func enforcePolicy(logger *logging.Logger, input map[string]interface{}, session
 		return nil
 	}
 	candidate := newPolicyCandidate(input, sessionID)
-	resp := policy.Evaluate(context.Background(), policy.Request{
-		Phase:    phase,
-		Platform: platformFlag,
-		Event:    candidate.event(),
-	})
+	// A call that changes several files is asked about once per file, and the first denial
+	// decides: a rule that blocks a write to one path must not be bypassed by patching that path
+	// alongside others.
+	candidates := junieApplyPatchCandidates(input, candidate)
+	if len(candidates) == 0 {
+		candidates = []policyCandidate{candidate}
+	}
+	var resp policycontract.Response
+	for _, next := range candidates {
+		resp = policy.Evaluate(context.Background(), policy.Request{
+			Phase:    phase,
+			Platform: platformFlag,
+			Event:    next.event(),
+		})
+		if resp.Denied() {
+			candidate = next
+			break
+		}
+	}
 	if !resp.Denied() {
 		return nil
 	}

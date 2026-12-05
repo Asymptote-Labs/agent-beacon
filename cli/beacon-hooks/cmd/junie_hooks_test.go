@@ -2,9 +2,13 @@ package cmd
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/policy"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/policycontract"
 	"github.com/spf13/cobra"
 )
@@ -263,9 +267,9 @@ func TestJunieEditIsAModifyWithBothSides(t *testing.T) {
 	}
 }
 
-// One apply_patch call that adds, updates, moves and deletes must be four events, each with its
-// own path, operation and diff -- never one event claiming the first file, and never a diff that
-// carries another file's lines.
+// One apply_patch call that adds, updates, moves, deletes and touches a non-code file must be one
+// event per file, each with its own path, operation and diff -- never one event claiming the first
+// file, never a diff that carries another file's lines, and never a file left out of the log.
 func TestJunieApplyPatchIsOneEditPerFile(t *testing.T) {
 	logPath := junieTestSetup(t)
 	patch := strings.Join([]string{
@@ -281,6 +285,10 @@ func TestJunieApplyPatchIsOneEditPerFile(t *testing.T) {
 		"@@",
 		"-aLine",
 		"+bLine",
+		"*** Update File: docs/README.md",
+		"@@",
+		"-Old intro",
+		"+New intro",
 		"*** Delete File: /abs/gone.go",
 		"*** End Patch",
 	}, "\n")
@@ -291,15 +299,22 @@ func TestJunieApplyPatchIsOneEditPerFile(t *testing.T) {
 		"tool_use_id":   "call_p",
 	}))
 
+	// The cwd is "/repo"; relative paths are joined to it with the OS's separator, and a path the
+	// patch wrote rooted stays as written on every OS.
+	repo := func(rel string) string { return filepath.Join("/repo", filepath.FromSlash(rel)) }
 	events := endpointEvents(t, logPath)
-	if len(events) != 4 {
-		t.Fatalf("got %d events, want one per file in the patch (4): %#v", len(events), events)
-	}
 	want := []struct{ path, operation, has, hasNot string }{
-		{"/repo/src/new.go", "create", "+package src", "newLine"},
-		{"/repo/src/old.go", "modify", "+newLine", "package src"},
-		{"/repo/src/b.go", "modify", "+bLine", "newLine"},
+		{repo("src/new.go"), "create", "+package src", "newLine"},
+		{repo("src/old.go"), "modify", "+newLine", "package src"},
+		// A move: the destination carries the diff, and the source is recorded as gone.
+		{repo("src/b.go"), "modify", "+bLine", "newLine"},
+		{repo("src/a.go"), "delete", "", "bLine"},
+		// Not a file the endpoint keeps diffs for, but it changed, so it is in the log.
+		{repo("docs/README.md"), "modify", "", "intro"},
 		{"/abs/gone.go", "delete", "/dev/null", "bLine"},
+	}
+	if len(events) != len(want) {
+		t.Fatalf("got %d events, want one per file the patch changed (%d): %#v", len(events), len(want), events)
 	}
 	for i, w := range want {
 		event := events[i]
@@ -307,18 +322,104 @@ func TestJunieApplyPatchIsOneEditPerFile(t *testing.T) {
 			t.Errorf("event %d action = %q, want file.modified", i, got)
 		}
 		if got := leaf(event, "file", "path"); got != w.path {
-			t.Errorf("event %d file.path = %q, want %q (relative paths resolve against cwd; a move records its destination)", i, got, w.path)
+			t.Errorf("event %d file.path = %q, want %q (relative paths resolve against cwd)", i, got, w.path)
 		}
 		if got := leaf(event, "file", "operation"); got != w.operation {
 			t.Errorf("event %d file.operation = %q, want %q", i, got, w.operation)
 		}
 		diff := leaf(event, "file", "diff")
-		if !strings.Contains(diff, w.has) || strings.Contains(diff, w.hasNot) {
+		if !strings.Contains(diff, w.has) || (w.hasNot != "" && strings.Contains(diff, w.hasNot)) {
 			t.Errorf("event %d file.diff = %q, want %q and not %q", i, diff, w.has, w.hasNot)
 		}
 		if got := leaf(event, "gen_ai", "tool", "call", "id"); got != "call_p" {
 			t.Errorf("event %d gen_ai.tool.call.id = %q, want call_p on every file of the call", i, got)
 		}
+		// Edits are written outside emitHookEvent; the Junie payload must still ride along.
+		if got := leaf(event, "raw", "junie", "project_path"); got != "/repo" {
+			t.Errorf("event %d raw.junie.project_path = %q, want the hook payload kept on edits", i, got)
+		}
+	}
+}
+
+// A policy rule about one path must hold whichever tool the agent changes it with: an apply_patch
+// reaches the provider once per file it changes, with that file's path and operation.
+func TestJunieApplyPatchReachesThePolicyProviderPerFile(t *testing.T) {
+	platformFlag = juniePlatform
+	t.Cleanup(func() { platformFlag = "" })
+	input := junieEvent("PreToolUse", "j-patch-policy", map[string]interface{}{
+		"tool_name": "apply_patch",
+		"tool_input": map[string]interface{}{"patch": strings.Join([]string{
+			"*** Begin Patch",
+			"*** Update File: src/main.go",
+			"@@",
+			"-a",
+			"+b",
+			"*** Update File: deploy/prod.yaml",
+			"*** Move to: deploy/prod-old.yaml",
+			"@@",
+			"-x",
+			"+y",
+			"*** End Patch",
+		}, "\n")},
+	})
+	base := newPolicyCandidate(input, "j-patch-policy")
+	candidates := junieApplyPatchCandidates(input, base)
+	type seen struct{ path, operation string }
+	var got []seen
+	for _, candidate := range candidates {
+		event := candidate.event()
+		if event.Event.Action != "file.modified" {
+			t.Errorf("candidate action = %q, want file.modified", event.Event.Action)
+		}
+		if event.File == nil {
+			t.Fatalf("candidate carries no file: %#v", candidate.fields)
+		}
+		got = append(got, seen{event.File.Path, event.File.Operation})
+	}
+	repo := func(rel string) string { return filepath.Join("/repo", filepath.FromSlash(rel)) }
+	want := []seen{
+		{repo("src/main.go"), "modify"},
+		{repo("deploy/prod-old.yaml"), "modify"},
+		{repo("deploy/prod.yaml"), "delete"},
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("policy candidates = %v, want %v", got, want)
+	}
+
+	// Any other call, and any other runtime, is asked about as a whole.
+	if extra := junieApplyPatchCandidates(junieEvent("PreToolUse", "s", map[string]interface{}{"tool_name": "Write"}), base); extra != nil {
+		t.Fatalf("Write produced per-file candidates: %v", extra)
+	}
+	platformFlag = "claude"
+	if extra := junieApplyPatchCandidates(input, base); extra != nil {
+		t.Fatalf("a non-Junie platform produced per-file candidates: %v", extra)
+	}
+}
+
+// End to end: a provider that denies only one path blocks the patch that touches it among others.
+func TestJuniePolicyDeniesAPatchThatTouchesADeniedPath(t *testing.T) {
+	logPath := setupPolicyTest(t, juniePlatform, `{"decision":"allow"}`)
+	if runtime.GOOS == "windows" {
+		t.Skip("provider script requires a POSIX shell")
+	}
+	script := filepath.Join(t.TempDir(), "path-provider.sh")
+	body := "#!/bin/sh\nif grep -q 'prod.yaml'; then printf '%s' '" + denyResponse + "'; else printf '{\"decision\":\"allow\"}'; fi\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(policy.ProviderEnv, script)
+
+	code, stderr, _ := runExitCodePolicyDeny(t, runPreTool, junieEvent("PreToolUse", "j-policy-patch", map[string]interface{}{
+		"tool_name": "apply_patch",
+		"tool_input": map[string]interface{}{"patch": "*** Begin Patch\n*** Update File: README.md\n@@\n-a\n+b\n" +
+			"*** Update File: deploy/prod.yaml\n@@\n-x\n+y\n*** End Patch"},
+	}), true)
+	if code != 2 || !strings.Contains(stderr, "blocked by test") {
+		t.Fatalf("exit code = %d, stderr = %q; want the patch blocked because one of its files is denied", code, stderr)
+	}
+	assertDenialEvent(t, logPath)
+	if got := leaf(lastEndpointEvent(t, logPath), "file", "path"); !strings.HasSuffix(filepath.ToSlash(got), "deploy/prod.yaml") {
+		t.Fatalf("denial file.path = %q, want the denied file", got)
 	}
 }
 

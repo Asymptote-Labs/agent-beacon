@@ -337,7 +337,7 @@ func recordLocalEdit(params *evaluationParams, input map[string]interface{}, log
 	applyToolCallID(fields, input)
 	// The same gap costs runtimes with raw payload retention their raw payload: emitHookEvent is
 	// what attaches it, and it lands on exactly the events these runtimes' taxonomies exist to
-	// produce. Successful Qwen and dsh edits are classified `file.modified` and routed here, so
+	// produce. Successful Qwen, dsh and Junie edits are classified `file.modified` and routed here, so
 	// runtime-native context would survive on failed and non-edit tools and vanish on successful
 	// edits unless this path restores it.
 	//
@@ -350,6 +350,9 @@ func recordLocalEdit(params *evaluationParams, input map[string]interface{}, log
 	}
 	if platformFlag == "dsh" {
 		fields["raw"] = mergeNested(fields["raw"], map[string]interface{}{"dsh": input})
+	}
+	if platformFlag == juniePlatform {
+		fields["raw"] = mergeNested(fields["raw"], map[string]interface{}{"junie": input})
 	}
 	applyPromptID(fields, input)
 	logger.EndpointEvent("file.modified", "file", "info", "File edit observed", fields)
