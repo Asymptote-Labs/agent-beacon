@@ -145,6 +145,40 @@ func (m *mapper) emitContextBlocks(record Record, role string, blocks []contextB
 	}
 }
 
+// emitAttachedImages records each image of a user-role message: an image the person attached
+// (`codex exec --image`, a pasted image), which Codex sends as an input_image part holding a
+// base64 data URL. It is not what they typed, so it is no part of prompt.submitted; it is
+// attached_file context (asymptoteobserve.ApplyAttachedMedia) with the text the image carries,
+// where an instruction hidden in its metadata is, and the image's media type, size and digest in
+// raw.codex_context beside the role and Codex's name for the part. The bytes are not kept. An
+// image given by URL holds no bytes and records nothing.
+func (m *mapper) emitAttachedImages(record Record, item *ResponseItem) {
+	raw, ok := item.Content.([]interface{})
+	if !ok {
+		return
+	}
+	kinds := item.contentItemKinds()
+	for i, value := range raw {
+		block, _ := value.(map[string]interface{})
+		if stringValue(block["type"]) != "input_image" {
+			continue
+		}
+		media, ok := asymptoteobserve.DecodeDataURLMedia(stringValue(block["image_url"]))
+		if !ok {
+			continue
+		}
+		ev := m.base(record, "session.context", "session", schema.SeverityInfo, schema.FidelityObserved, "Codex context exposed to the model")
+		asymptoteobserve.ApplyAttachedMedia(&ev, asymptoteobserve.SystemContextSourceTranscript, media)
+		provenance := media.Summary()
+		provenance["role"] = "user"
+		if len(kinds) == len(raw) && kinds[i] != "" {
+			provenance["content_item_kind"] = kinds[i]
+		}
+		ev.Raw = map[string]interface{}{"codex_session": m.raw(record), "codex_context": provenance}
+		m.append(record, "session.context."+itoa(i), ev)
+	}
+}
+
 // codexSkillListing reads Codex's <skills_instructions> block. The skills are the
 // "- <name>: <description>" lines under "### Available skills", and naming them keeps a bullet in
 // the surrounding text from reading as a skill. What follows the next heading is Codex's own guide
