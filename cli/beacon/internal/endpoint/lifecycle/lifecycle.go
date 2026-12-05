@@ -230,6 +230,8 @@ func inventoryJobEnv(userMode bool) map[string]string {
 var inventoryJobPathEnv = []string{
 	"KIRO_HOME",
 	"KIMI_CODE_HOME",
+	"CORTEX_HOME",    // Cortex Code's hooks.json
+	"SNOWFLAKE_HOME", // Cortex Code, when CORTEX_HOME is unset
 	"DSH_HOME",
 	"OH_PERSISTENCE_DIR",
 	"OPENCLAW_STATE_DIR",

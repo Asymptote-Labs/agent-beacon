@@ -333,6 +333,19 @@ func installEndpointHookTargetTo(report, notes io.Writer, name string, cfg endpo
 		// session will not pick these up, and the symptom is a successful install collecting
 		// nothing until the next `kimi`, which reads as a broken install.
 		fmt.Fprintln(notes, "Start a new Kimi Code session (or run /reload) for the hooks to take effect.")
+	case "cortex":
+		status, err := endpointhooks.InstallCortex(endpointhooks.CortexOptions{
+			Level:    endpointhooks.Level(endpointOpts.hookLevel),
+			LogPath:  cfg.LogPath,
+			UserMode: cfg.UserMode,
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(report, "Cortex Code hooks installed: %s\n", status.HooksPath)
+		// Cortex Code reads its hooks when a session starts, so a running session keeps the
+		// hooks it started with.
+		fmt.Fprintln(notes, "Start a new Cortex Code session for the hooks to take effect.")
 	case "kiro":
 		status, err := endpointhooks.InstallKiro(endpointhooks.KiroOptions{
 			Level:    endpointhooks.Level(endpointOpts.hookLevel),
@@ -610,6 +623,16 @@ func uninstallEndpointHookTarget(name string, cfg endpointconfig.Config) error {
 			return err
 		}
 		fmt.Println(status.Message)
+	case "cortex":
+		status, err := endpointhooks.UninstallCortex(endpointhooks.CortexOptions{
+			Level:    endpointhooks.Level(endpointOpts.hookLevel),
+			LogPath:  cfg.LogPath,
+			UserMode: cfg.UserMode,
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Println(status.Message)
 	case "kiro":
 		status, err := endpointhooks.UninstallKiro(endpointhooks.KiroOptions{
 			Level:    endpointhooks.Level(endpointOpts.hookLevel),
@@ -788,6 +811,12 @@ func runEndpointHooksStatus(cmd *cobra.Command, args []string) error {
 				LogPath:  cfg.LogPath,
 				UserMode: cfg.UserMode,
 			})
+		case "cortex":
+			statuses["cortex"] = endpointhooks.CortexHookStatus(endpointhooks.CortexOptions{
+				Level:    endpointhooks.Level(endpointOpts.hookLevel),
+				LogPath:  cfg.LogPath,
+				UserMode: cfg.UserMode,
+			})
 		case "kiro":
 			statuses["kiro"] = endpointhooks.KiroHookStatus(endpointhooks.KiroOptions{
 				Level:    endpointhooks.Level(endpointOpts.hookLevel),
@@ -918,6 +947,10 @@ func runEndpointHooksStatus(cmd *cobra.Command, args []string) error {
 		case "kimi":
 			status := statuses["kimi"].(endpointhooks.KimiStatus)
 			fmt.Printf("Kimi Code hooks: installed=%t path=%s\n", status.Installed, status.HooksPath)
+			fmt.Println(status.Message)
+		case "cortex":
+			status := statuses["cortex"].(endpointhooks.CortexStatus)
+			fmt.Printf("Cortex Code hooks: installed=%t path=%s\n", status.Installed, status.HooksPath)
 			fmt.Println(status.Message)
 		case "kiro":
 			status := statuses["kiro"].(endpointhooks.KiroStatus)

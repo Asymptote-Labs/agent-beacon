@@ -122,6 +122,8 @@ func TestIsEndpointHookRecognizesEveryWrittenShape(t *testing.T) {
 		{"Claude web", `BEACON_ENDPOINT_MODE=1 BEACON_ENDPOINT_LOG='/tmp/runtime.jsonl' '/opt/beacon/beacon-hooks' --platform claude session-start`, "claude"},
 		{"renamed binary as the executable", `BEACON_ENDPOINT_MODE=1 old-beacon-hooks --platform claude post-tool`, "claude"},
 		{"legacy binary", `/tmp/asym-hooks --platform claude post-tool`, "claude"},
+		{"Cortex Code on Windows, through PowerShell's call operator", `& 'C:\Users\dev\.beacon\endpoint\hooks\beacon-hooks.exe' --platform cortex --log 'C:\Users\dev\.beacon\endpoint\logs\runtime.jsonl' --config 'C:\Users\dev\.beacon\endpoint\config.json' pre-tool`, "cortex"},
+		{"PowerShell, a doubled quote in the path", `& 'C:\Users\o''brien\beacon-hooks.exe' --platform cortex --log 'C:\r.jsonl' stop`, "cortex"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

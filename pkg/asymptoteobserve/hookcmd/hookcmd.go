@@ -127,9 +127,14 @@ func binaries(fields []string) (beacon, legacy bool) {
 }
 
 // executable returns the program a command runs, skipping the `env` and `VAR=value` prefixes
-// POSIX hook commands have been written with (Hermes's were `env BEACON_ENDPOINT_MODE=1 ...`).
+// POSIX hook commands have been written with (Hermes's were `env BEACON_ENDPOINT_MODE=1 ...`), and
+// PowerShell's call operator `&`, which a Windows command for a runtime that runs hooks through
+// PowerShell (Cortex Code) starts with so that the quoted path is run rather than printed.
 func executable(fields []string) string {
 	i := 0
+	if i < len(fields) && fields[i] == "&" {
+		i++
+	}
 	if i < len(fields) && fields[i][strings.LastIndex(fields[i], "/")+1:] == "env" {
 		i++
 	}
