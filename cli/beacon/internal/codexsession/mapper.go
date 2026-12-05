@@ -44,6 +44,9 @@ type mapper struct {
 	model     string
 	turnID    string
 	started   bool
+	// sent is the text of every context block the session has sent the model so far, read or
+	// emitted, so a compaction's replacement history records only what it sends anew.
+	sent map[string]bool
 
 	tokenRecordTurns map[string]bool
 	// lastSessionTotal remembers the last cumulative total_token_usage seen
@@ -68,6 +71,7 @@ func MapSession(ref SessionRef, records []Record, opts MapOptions) []MappedEvent
 		harness:          asymptoteobserve.CodexSurface(""),
 		workspace:        ref.Workspace,
 		tokenRecordTurns: tokenRecordTurns,
+		sent:             map[string]bool{},
 	}
 	for i := range records {
 		m.consume(records[i])
@@ -90,6 +94,8 @@ func (m *mapper) consume(record Record) {
 		m.consumeEventMessage(record, emit)
 	case entry.TokenUsageRecord != nil:
 		m.consumeTokenUsageRecord(record, emit)
+	case entry.Compacted != nil:
+		m.consumeCompacted(record, emit)
 	}
 }
 
@@ -109,6 +115,12 @@ func (m *mapper) consumeSessionMeta(record Record, emit bool) {
 		ev.Raw = map[string]interface{}{"codex_session": m.raw(record)}
 		m.append(record, "session.started", ev)
 		m.started = true
+	}
+	if text, ok := meta.customBaseInstructions(); ok && !m.sent[text] {
+		m.sent[text] = true
+		if emit {
+			m.emitBaseInstructions(record, text)
+		}
 	}
 }
 
@@ -159,23 +171,26 @@ func (m *mapper) consumeResponseItem(record Record, emit bool) {
 }
 
 func (m *mapper) consumeMessage(record Record, item *ResponseItem, emit bool) {
-	if !emit {
-		return
-	}
 	switch strings.ToLower(item.Role) {
 	case "user":
 		typed, injected := splitUserMessage(item)
-		m.emitContextBlocks(record, "user", injected)
+		m.emitContextBlocks(record, "user", "session.context.", injected, emit)
+		if !emit {
+			return
+		}
 		m.emitAttachedImages(record, item)
 		if text := textFromContent(typed); text != "" {
 			m.emitPrompt(record, text)
 		}
 	case "assistant":
+		if !emit {
+			return
+		}
 		if text := strings.TrimSpace(textFromContent(item.Content)); text != "" {
 			m.emitAgentMessage(record, text, item.ID)
 		}
 	case "developer":
-		m.emitContextBlocks(record, "developer", messageBlocks(item))
+		m.emitContextBlocks(record, "developer", "session.context.", messageBlocks(item), emit)
 	}
 }
 

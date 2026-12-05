@@ -1,6 +1,7 @@
 package codexsession
 
 import (
+	"encoding/json"
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
@@ -31,6 +32,8 @@ var contextBlockKinds = map[string]string{
 	"environments.environment_context": "",
 	// A subagent's final reply, already recorded as the subagent session's agent.message.
 	"multi_agent.subagent_notification": "",
+	// The summary a compaction puts in place of the conversation, which the model wrote itself.
+	"compaction.summary": "",
 }
 
 // contextBlockPrefixes name a block by the tag it opens with, for a build that writes no kinds and
@@ -119,9 +122,15 @@ func splitUserMessage(item *ResponseItem) (typed interface{}, injected []context
 // typed: developer instructions, the skill index and a selected skill's body, the MCP server list,
 // AGENTS.md, and what hooks returned. Each becomes a session.context event, which rules read as
 // e.gen_ai.system_instructions_text, with the message's role and Codex's name for the block in
-// raw.codex_context.
-func (m *mapper) emitContextBlocks(record Record, role string, blocks []contextBlock) {
+// raw.codex_context. Each block's text is remembered as sent whether or not this sync emits it, so
+// a compaction's replacement history records only what it sends anew (consumeCompacted). suffix
+// opens the dedup id of each block's event.
+func (m *mapper) emitContextBlocks(record Record, role, suffix string, blocks []contextBlock, emit bool) {
 	for _, block := range blocks {
+		m.sent[block.text] = true
+		if !emit {
+			continue
+		}
 		kind, recorded := contextKind(block.codexKind, block.text)
 		if !recorded {
 			continue
@@ -141,7 +150,7 @@ func (m *mapper) emitContextBlocks(record Record, role string, blocks []contextB
 			provenance["content_item_kind"] = block.codexKind
 		}
 		ev.Raw = map[string]interface{}{"codex_session": m.raw(record), "codex_context": provenance}
-		m.append(record, "session.context."+itoa(block.index), ev)
+		m.append(record, suffix+itoa(block.index), ev)
 	}
 }
 
@@ -177,6 +186,51 @@ func (m *mapper) emitAttachedImages(record Record, item *ResponseItem) {
 		ev.Raw = map[string]interface{}{"codex_session": m.raw(record), "codex_context": provenance}
 		m.append(record, "session.context."+itoa(i), ev)
 	}
+}
+
+// consumeCompacted records the context a compaction sends the model anew. Codex rebuilds the
+// history a compacted thread continues from (replacement_history) and reads AGENTS.md and the rest
+// again for it, so an instruction file that changed since the session last read it reaches the
+// model only here. A block the session already sent unchanged is not recorded again. Nor is what
+// the person typed, which is already a prompt and is not typed again, or the summary.
+func (m *mapper) consumeCompacted(record Record, emit bool) {
+	for i, raw := range record.Entry.Compacted.ReplacementHistory {
+		var item ResponseItem
+		if err := json.Unmarshal(raw, &item); err != nil || item.Type != "message" {
+			continue
+		}
+		role := strings.ToLower(item.Role)
+		var blocks []contextBlock
+		switch role {
+		case "user":
+			_, blocks = splitUserMessage(&item)
+		case "developer":
+			blocks = messageBlocks(&item)
+		}
+		fresh := blocks[:0]
+		for _, block := range blocks {
+			if !m.sent[block.text] {
+				m.sent[block.text] = true
+				fresh = append(fresh, block)
+			}
+		}
+		m.emitContextBlocks(record, role, "compacted."+itoa(i)+".session.context.", fresh, emit)
+	}
+}
+
+// emitBaseInstructions records base instructions someone configured in place of Codex's own system
+// prompt (SessionMeta.customBaseInstructions) as a session.context event, with raw.codex_context
+// naming the system role and the base_instructions they came from.
+func (m *mapper) emitBaseInstructions(record Record, text string) {
+	ev := m.base(record, "session.context", "session", schema.SeverityInfo, schema.FidelityObserved, "Codex context exposed to the model")
+	if !asymptoteobserve.ApplyContext(&ev, asymptoteobserve.SystemContextInstructions, asymptoteobserve.SystemContextSourceTranscript, []string{text}) {
+		return
+	}
+	ev.Raw = map[string]interface{}{
+		"codex_session": m.raw(record),
+		"codex_context": map[string]interface{}{"role": "system", "base_instructions": "custom"},
+	}
+	m.append(record, "session.context.base_instructions", ev)
 }
 
 // codexSkillListing reads Codex's <skills_instructions> block. The skills are the
