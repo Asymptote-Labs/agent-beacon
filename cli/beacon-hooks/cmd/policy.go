@@ -248,6 +248,9 @@ func policyDenyFor(reason string, phase policycontract.Phase) *policyDenial {
 	if platformFlag == kimiPlatform {
 		return kimiPolicyDenial(reason, phase)
 	}
+	if platformFlag == juniePlatform {
+		return juniePolicyDenial(reason, phase)
+	}
 	if response := policyDenyResponse(reason, phase); response != nil {
 		return &policyDenial{response: response}
 	}

@@ -229,8 +229,12 @@ const kiroMCPToolPrefix = "@"
 // would be pasted in front of the model once per prompt. Silence costs Beacon nothing there
 // because the deny shape it needs on Kimi Code is an exit code rather than an object, which is
 // checked before stdout is read at all; see kimiPolicyDenial.
+//
+// Junie CLI is the third. Its runner appends a hook's plain stdout to the model's context on
+// PreToolUse, PostToolUse and UserPromptSubmit, and its deny is exit code 2, read whatever stdout
+// says; see juniePolicyDenial.
 func hookStdoutIsConsumedAsAgentContext(platform string) bool {
-	return platform == kiroPlatform || platform == kimiPlatform
+	return platform == kiroPlatform || platform == kimiPlatform || platform == juniePlatform
 }
 
 // kiroToolKindFor classifies a Kiro tool by name, and reports whether the name is known at all.
