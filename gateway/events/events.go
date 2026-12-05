@@ -41,6 +41,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	obs "github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -273,7 +274,7 @@ func (b *builder) request() {
 	}
 	for i := range r.Tools {
 		tool := &r.Tools[i]
-		bound, _ := harness.Bind(tool.Name, "") // a definition has no arguments, so no targets
+		bound, _ := b.t.Harness.Bind(tool.Name, "") // a definition has no arguments, so no targets
 		if bound.Kind != harness.MCP {
 			continue
 		}
@@ -504,13 +505,11 @@ func schemaDescriptions(out []string, v any) []string {
 // path, and no MCP server, tool or tool name, which are what Beacon's call identity and duplicate
 // suppression key on (dedupeTarget). Its call's arguments go on the written record instead. Every
 // other result completes its call as tool.completed (tool.failed for an error), a different
-// action from any call's, keeping the call's target so the result says what it answers: the one
-// its tool acts on. A call that names others records each in an event of its own, which the
-// result answers by its call id; one result per target would be one output recorded several
-// times under one tool.completed identity.
+// action from any call's, keeping the call's primary target. A call that names several targets
+// records each in an event of its own. One result answers all those events by their shared call ID.
 func (b *builder) result(r *llm.ToolResult, record bool) {
 	tc, found := b.t.ToolCall(r.CallID)
-	call, _ := harness.Bind(tc.Name, tc.Arguments)
+	call, _ := b.t.Harness.Bind(tc.Name, tc.Arguments)
 	text := llm.JoinText(r.Parts)
 	var e obs.Event
 	targetless := false
@@ -536,7 +535,7 @@ func (b *builder) result(r *llm.ToolResult, record bool) {
 	}
 	e.GenAI.Tool = &obs.GenAIToolInfo{Name: call.Name, Call: &obs.GenAIToolCallInfo{ID: r.CallID, Result: text}}
 	if targetless && found {
-		b.addCompleted(e, record, arguments(tc.Arguments), len(tc.Arguments))
+		b.addCompleted(e, record, arguments(tc.Arguments, false), len(tc.Arguments))
 		return
 	}
 	b.add(e, record)
@@ -566,19 +565,20 @@ func (b *builder) response() {
 		b.add(e, true)
 	}
 	for _, tc := range llm.ToolCalls(resp.Parts) {
-		// A call whose arguments name several targets is an event for each, each judged alone
-		// (harness.Bind). They share the call's id; their targets, and tool.argument on all but the
-		// one the tool acts on, keep their identities apart.
-		call, others := harness.Bind(tc.Name, tc.Arguments)
-		b.toolCall(tc, call)
+		// Record one event per target returned by Harness.Bind so each can be judged on its own.
+		// The events share the call's id. The targets and tool.argument on the additional targets
+		// keep the event IDs distinct.
+		call, others := b.t.Harness.Bind(tc.Name, tc.Arguments)
+		complete := arguments(tc.Arguments, len(others) > 0)
+		b.toolCall(tc, call, complete)
 		for _, other := range others {
-			b.toolCall(tc, other)
+			b.toolCall(tc, other, complete)
 		}
 	}
 }
 
 // toolCall records a tool call the model made, bound to one of its targets.
-func (b *builder) toolCall(tc llm.ToolCall, call harness.Call) {
+func (b *builder) toolCall(tc llm.ToolCall, call harness.Call, complete func(*obs.Event)) {
 	var e obs.Event
 	switch call.Kind {
 	case harness.Shell:
@@ -595,7 +595,7 @@ func (b *builder) toolCall(tc llm.ToolCall, call harness.Call) {
 	}
 	e.Tool = target(call)
 	e.GenAI.Tool = &obs.GenAIToolInfo{Name: call.Name, Call: &obs.GenAIToolCallInfo{ID: tc.ID}}
-	b.addCompleted(e, true, arguments(tc.Arguments), len(tc.Arguments))
+	b.addCompleted(e, true, complete, len(tc.Arguments))
 }
 
 // usage is the reply's token counts as gen_ai.usage counts them: input, cache reads and cache
@@ -816,23 +816,29 @@ func retain(ev *obs.Event, text string, size int, add *obs.GenAIInfo) {
 // arguments completes a tool call's event with its arguments, sanitized as SanitizeEvent
 // sanitizes gen_ai. gen_ai.tool.call.arguments is not a field rules can address (what rules match
 // is bound into command, file, tool and mcp), so it is left to the written record.
-func arguments(args string) func(*obs.Event) {
-	return func(ev *obs.Event) {
-		if args == "" {
-			return
-		}
+func arguments(args string, shared bool) func(*obs.Event) {
+	size := len(args)
+	if size == 0 {
+		return nil
+	}
+	sanitized := func() any {
 		add := obs.GenAIInfo{Tool: &obs.GenAIToolInfo{Call: &obs.GenAIToolCallInfo{Arguments: args}}}
 		clean := obs.SanitizeGenAI(&add, rawGenAI)
+		return clean.Tool.Call.Arguments
+	}
+	if shared {
+		// A list of file targets can produce many events from one set of arguments.
+		sanitized = sync.OnceValue(sanitized)
+	}
+	return func(ev *obs.Event) {
 		genAI := *ev.GenAI
 		tool := *genAI.Tool
 		call := *tool.Call
-		if clean != nil && clean.Tool != nil && clean.Tool.Call != nil {
-			call.Arguments = clean.Tool.Call.Arguments
-		}
+		call.Arguments = sanitized()
 		tool.Call = &call
 		genAI.Tool = &tool
 		ev.GenAI = &genAI
-		if !ev.Truncated && len(args) >= truncationCheckFrom {
+		if !ev.Truncated && size >= truncationCheckFrom {
 			if line, err := json.Marshal(ev); err == nil && len(line) > maxEventBytes {
 				ev.Truncated = true
 			}

@@ -285,6 +285,83 @@ func TestResponseEvents(t *testing.T) {
 	}
 }
 
+func TestGeminiAndCopilotToolEvents(t *testing.T) {
+	const command = "git status"
+	const path = "/repo/My Notes.txt"
+	for _, tc := range []struct {
+		harness, ua, shell, readArgs, mcp, server, tool string
+		batch                                           string
+	}{
+		{
+			harness: "gemini_cli", ua: "GeminiCLI/0.9", shell: "run_shell_command",
+			readArgs: `{"file_path":"` + path + `"}`, mcp: "mcp_notes_get_note", server: "notes", tool: "get_note",
+			batch: `,{"id":"batch","type":"function","function":{"name":"read_many_files","arguments":"{\"include\":[\"docs/*.md\",\"/repo/.env\"]}"}}`,
+		},
+		{
+			harness: "vscode_copilot", ua: "GitHubCopilotChat/0.30.0", shell: "run_in_terminal",
+			readArgs: `{"filePath":"` + path + `"}`, mcp: "mcp_github_mcp_se_list_issues", server: "github_mcp_se", tool: "list_issues",
+		},
+	} {
+		t.Run(tc.harness, func(t *testing.T) {
+			p, s := newPipeline(t, Config{})
+			client := gateway.Client{UserAgent: tc.ua}
+			request := fmt.Sprintf(`{"tools":[{"type":"function","function":{"name":%q,"description":"Look up records.","parameters":{"type":"object"}}}],"messages":[{"role":"user","content":"List the records."}]}`, tc.mcp)
+			p.Handle(context.Background(), &gateway.Call{
+				Gateway: "test", ID: "c1", Phase: gateway.PhaseRequest, Protocol: llm.OpenAIChat,
+				Body: []byte(request), Client: client,
+			})
+			body := fmt.Sprintf(`{"id":"reply","choices":[{"message":{"role":"assistant","tool_calls":[
+				{"id":"cmd","type":"function","function":{"name":%q,"arguments":%q}},
+				{"id":"read","type":"function","function":{"name":"read_file","arguments":%q}},
+				{"id":"mcp","type":"function","function":{"name":%q,"arguments":"{}"}},
+				{"id":"other","type":"function","function":{"name":"custom_tool","arguments":"{}"}}%s
+			]}}]}`, tc.shell, `{"command":"`+command+`"}`, tc.readArgs, tc.mcp, tc.batch)
+			p.Handle(context.Background(), &gateway.Call{
+				Gateway: "test", ID: "c1", Phase: gateway.PhaseResponse, Protocol: llm.OpenAIChat,
+				Body: []byte(body), Client: client,
+			})
+			p.Close()
+			evs := s.events()
+			wantRequest := []string{"mcp.tool_listed", "prompt.submitted"}
+			if len(evs) < len(wantRequest) || !slices.Equal(actions(evs[:len(wantRequest)]), wantRequest) {
+				t.Fatalf("request actions in %v, want prefix %v", actions(evs), wantRequest)
+			}
+			if mcp := evs[0].Written().MCP; mcp == nil || mcp.Server != tc.server || mcp.Tool != tc.tool {
+				t.Errorf("listed MCP %+v, want %s/%s", mcp, tc.server, tc.tool)
+			}
+			evs = evs[len(wantRequest):]
+			want := []string{"command.executed", "file.read", "mcp.tool_invoked", "tool.invoked"}
+			if tc.batch != "" {
+				want = append(want, "file.read", "file.read")
+			}
+			if got := actions(evs); !slices.Equal(got, want) {
+				t.Fatalf("actions %v, want %v", got, want)
+			}
+			for _, e := range evs {
+				if e.Beacon.Harness.Name != tc.harness {
+					t.Errorf("harness %q, want %q", e.Beacon.Harness.Name, tc.harness)
+				}
+			}
+			if cmd := evs[0].Beacon.Command; cmd == nil || cmd.Command != command {
+				t.Errorf("command %+v, want %q", cmd, command)
+			}
+			if file := evs[1].Beacon.File; file == nil || file.Path != path {
+				t.Errorf("file %+v, want %q", file, path)
+			}
+			if mcp := evs[2].Written().MCP; mcp == nil || mcp.Server != tc.server || mcp.Tool != tc.tool {
+				t.Errorf("MCP %+v, want %s/%s", mcp, tc.server, tc.tool)
+			}
+			if tc.batch != "" {
+				first, second := evs[4].Written(), evs[5].Written()
+				if first.File == nil || second.File == nil || first.File.Path != "docs/*.md" || second.File.Path != "/repo/.env" ||
+					obs.ToolCallID(first) != "batch" || obs.ToolCallID(second) != "batch" || evs[4].ID() == evs[5].ID() {
+					t.Errorf("multi-file read events: %s, %s", mustJSON(t, first), mustJSON(t, second))
+				}
+			}
+		})
+	}
+}
+
 // A streamed reply carries its token counts in its last chunk; OpenAI counts cached tokens inside
 // the input, and gen_ai.usage counts them apart.
 func TestStreamedReplyUsage(t *testing.T) {
