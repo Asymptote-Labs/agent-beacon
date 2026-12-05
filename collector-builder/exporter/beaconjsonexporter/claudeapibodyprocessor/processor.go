@@ -25,7 +25,7 @@ var componentType = component.MustNewType("claude_api_body")
 // Config is rendered by `beacon endpoint install`. CaptureModelContext is the
 // --claude-capture-model-context opt-in; without it every API body event is dropped, whoever
 // turned the bodies on. ExcerptPlan is the excerpt plan of the endpoint's rules store
-// (.excerpt-plan.json), which finds the excerpts of a page or tool description past where the
+// (.excerpt-plan-2.json), which finds the excerpts of a page or tool description past where the
 // policy cuts it; empty uses the plan of the rules embedded in Beacon, as does one the processor
 // cannot use, which it logs (beaconevent.WatchExcerptPlan).
 type Config struct {

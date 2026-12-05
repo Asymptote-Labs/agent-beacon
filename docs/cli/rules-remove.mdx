@@ -17,7 +17,7 @@ Built-in baseline rules are not in the store and cannot be removed. When the rem
 
 A definitions file (`*.catalog.yaml` or `*.predicates.yaml`) is installed with the rules that call its predicates, and stays in the store when those rules are removed. Remove it by the name `beacon rules list` shows, such as `tokens.catalog.yaml`. Beacon refuses while a rule in the store still calls one of its predicates, directly or through another predicate, and names each rule and predicate; it also refuses while a predicate left in the store calls one of them. Remove those rules, or those definitions, first.
 
-Removing a rule or definitions file rewrites the store's excerpt plan (`.excerpt-plan.json`). When the plan cannot be written, the command fails with the reason and removes nothing. Rules in the store that no longer load are left out of the plan and do not stop a removal, so a store with several of them is mended one at a time.
+Removing a rule or definitions file rewrites the store's excerpt plan (`.excerpt-plan-2.json`, and `.excerpt-plan.json` for an earlier release's writers). When the plan cannot be written, the command fails with the reason and removes nothing. Rules in the store that no longer load are left out of the plan and do not stop a removal, so a store with several of them is mended one at a time.
 
 ## Examples
 

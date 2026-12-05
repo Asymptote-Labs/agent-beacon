@@ -110,6 +110,8 @@ var capabilitySettings = map[string]map[string]bool{
 		"processors.claude_api_body.excerpt_plan",
 		"exporters.beaconjson.excerpt_plan",
 	),
+	// CommandOutputPlan changes which file excerpt_plan names, and renders nothing of its own.
+	"CommandOutputPlan": setOf(),
 }
 
 func setOf(paths ...string) map[string]bool {
@@ -371,7 +373,9 @@ func excerptPlanOf(t *testing.T, text string) (processor, exporter string) {
 
 // A collector from before excerpts has no excerpt_plan, and would refuse a config that set it: the
 // config written for it leaves it out, and install accepts it. One that lists the marker is pointed
-// at the plan `beacon rules` keeps in the endpoint's rules store.
+// at the plan `beacon rules` keeps in the endpoint's rules store: the plan of the fields it takes,
+// unless it lists the marker of a plan that may hold command.output too, which it would otherwise
+// refuse whole, with the excerpts of every rule.
 func TestExcerptPlanIsRenderedOnlyForACollectorThatListsItsMarker(t *testing.T) {
 	cfg := testConfig(t)
 	cfg.Collector.BinaryPath = fakeCollector(t)
@@ -403,14 +407,22 @@ func TestExcerptPlanIsRenderedOnlyForACollectorThatListsItsMarker(t *testing.T) 
 		}
 	}
 
-	stubComponents(t, withComponent(baselineComponents, "extensions", ExcerptPlanExtension), nil)
-	text := written()
-	want := textscan.PlanPath(detect.StoreDir(cfg.UserMode))
-	if processor, exporter := excerptPlanOf(t, text); processor != want || exporter != want {
-		t.Fatalf("excerpt_plan = %q (claude_api_body), %q (beaconjson), want the rules store's plan %q:\n%s", processor, exporter, want, text)
-	}
-	if err := CheckComponents(cfg.Collector.BinaryPath, cfg); err != nil {
-		t.Fatalf("CheckComponents = %v, want a marked collector accepted", err)
+	store := detect.StoreDir(cfg.UserMode)
+	for _, tc := range []struct {
+		name, listing, want string
+	}{
+		{"a collector from before command.output", withComponent(baselineComponents, "extensions", ExcerptPlanExtension), textscan.CompatPlanPath(store)},
+		{"a collector that takes command.output",
+			withComponent(withComponent(baselineComponents, "extensions", ExcerptPlanExtension), "extensions", CommandOutputPlanExtension), textscan.PlanPath(store)},
+	} {
+		stubComponents(t, tc.listing, nil)
+		text := written()
+		if processor, exporter := excerptPlanOf(t, text); processor != tc.want || exporter != tc.want {
+			t.Fatalf("%s: excerpt_plan = %q (claude_api_body), %q (beaconjson), want the rules store's plan %q:\n%s", tc.name, processor, exporter, tc.want, text)
+		}
+		if err := CheckComponents(cfg.Collector.BinaryPath, cfg); err != nil {
+			t.Fatalf("%s: CheckComponents = %v, want a marked collector accepted", tc.name, err)
+		}
 	}
 
 	// A config whose collector cannot be found is written for the oldest collector it might be.

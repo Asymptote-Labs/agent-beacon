@@ -169,11 +169,12 @@ the steps in both orders still fires once. A single event never satisfies two st
   `http` or `https` URL with a host — and its `content`
   marker, if present, is `included` with a `retention` other than `metadata`. The
   reference derivation is `threatrules.ToolResultText`.
-- Presented fields (v2.1). A writer keeps only the first 4 KiB of `prompt.text` and
-  `gen_ai.tool.description` and cuts each string of `gen_ai.tool.call.result`; it may keep, in
-  `content.excerpts`, pieces of the whole redacted text past its cut, each
-  `{field, offset, text, folded}`, where `field` is one of `prompt.text`,
-  `gen_ai.tool.call.result_text` or `gen_ai.tool.description`. To an expression whose
+- Presented fields (v2.1). A writer keeps only the first 4 KiB of `prompt.text`,
+  `gen_ai.tool.description` and `command.output` and cuts each string of
+  `gen_ai.tool.call.result`; it may keep, in `content.excerpts`, pieces of the whole redacted
+  text past its cut, each `{field, offset, text, folded}`, where `field` is one of
+  `prompt.text`, `gen_ai.tool.call.result_text`, `gen_ai.tool.description` or
+  `command.output`. To an expression whose
   condition on one of those fields is presentable (below), an engine MUST present that field as
   its text (for `result_text`, the derivation above) followed, for every excerpt of that field
   in `offset` order, by the separator `"\n…\n"` (newline, U+2026, newline) and the excerpt's
@@ -842,8 +843,8 @@ v1.2 set a rule that declares v2.0 aside like any newer rule.
 
 ### Changelog
 
-- **v2.1**: `e.prompt.text`, `e.gen_ai.tool.description` and
-  `e.gen_ai.tool.call.result_text` are presented with the excerpts a writer kept past its cut
+- **v2.1**: `e.prompt.text`, `e.gen_ai.tool.description`, `e.gen_ai.tool.call.result_text`
+  and `e.command.output` are presented with the excerpts a writer kept past its cut
   to an expression whose condition on the field is presentable, and as written to any other
   ([CEL contract](#cel-contract)), and `e.content.excerpts` and `e.content.excerpt_scan`
   (`plan`, `scanned`, `complete`, `candidates`) may be selected. A v2.0 rule needs no change

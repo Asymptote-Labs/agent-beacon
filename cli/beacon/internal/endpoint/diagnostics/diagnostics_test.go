@@ -221,11 +221,11 @@ func TestDoctorChecksTheExcerptPlan(t *testing.T) {
 		t.Fatalf("doctor ran no %s check", name)
 		return Check{}
 	}
-	writeCollectorConfig := func(withPlan bool) {
+	writeCollectorConfig := func(planPath string) {
 		t.Helper()
 		config := "exporters:\n  beaconjson:\n    path: /tmp/runtime.jsonl\n"
-		if withPlan {
-			config += fmt.Sprintf("    excerpt_plan: %q\n", plan)
+		if planPath != "" {
+			config += fmt.Sprintf("    excerpt_plan: %q\n", planPath)
 		}
 		if err := os.MkdirAll(filepath.Dir(cfg.Collector.ConfigPath), 0o755); err != nil {
 			t.Fatal(err)
@@ -257,16 +257,21 @@ func TestDoctorChecksTheExcerptPlan(t *testing.T) {
 	if _, err := rulestore.EnsureStore(store); err != nil {
 		t.Fatal(err)
 	}
-	writeCollectorConfig(true)
+	writeCollectorConfig(plan)
 	if check := checkNamed("excerpt_plan"); check.Status != StatusOK || check.Evidence != "excerpt_plan_usable" {
 		t.Fatalf("the plan install writes: %#v", check)
+	}
+	// A collector from before command.output is given the store's plan of the fields it takes.
+	writeCollectorConfig(textscan.CompatPlanPath(store))
+	if check := checkNamed("excerpt_plan"); check.Status != StatusOK || check.Evidence != "excerpt_plan_usable" {
+		t.Fatalf("the plan install writes for a collector from before command.output: %#v", check)
 	}
 	// A config written for another collector than the one there now, which takes a plan, gives it
 	// none: repair writes the config again.
 	takes := true
 	defer func(f func(endpointconfig.Config) bool) { collectorTakesExcerptPlan = f }(collectorTakesExcerptPlan)
 	collectorTakesExcerptPlan = func(endpointconfig.Config) bool { return takes }
-	writeCollectorConfig(false)
+	writeCollectorConfig("")
 	if check := checkNamed("excerpt_plan"); check.Status != StatusWarn || check.Evidence != "excerpt_plan_not_in_collector_config" || check.Action != "beacon endpoint repair --user" {
 		t.Fatalf("a stale collector config: %#v", check)
 	}

@@ -2,6 +2,8 @@ package threatrules
 
 import (
 	"math/rand/v2"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -107,6 +109,39 @@ func TestExcerptPlanOfACommandOutputRule(t *testing.T) {
 	} {
 		if got, err := compiled.Evaluate([]asymptoteobserve.Event{tc.event}); err != nil || got != tc.want {
 			t.Errorf("%s: %s, %v; want %s", tc.name, got, err, tc.want)
+		}
+	}
+}
+
+// The spec names every field the engine presents with its excerpts, in "Presented fields" and in
+// the v2.1 changelog, so an engine written to it presents the same fields and passes the
+// conformance fixtures that depend on them.
+func TestSpecNamesEveryPresentedField(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), "spec", "threat-rules", "SPEC.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := string(data)
+	_, section, _ := strings.Cut(spec, "- Presented fields (v2.1).")
+	_, section, _ = strings.Cut(section, "`field` is one of")
+	section, _, _ = strings.Cut(section, "To an expression")
+	_, entry, _ := strings.Cut(spec, "- **v2.1**:")
+	entry, _, _ = strings.Cut(entry, "are presented with")
+	if section == "" || entry == "" {
+		t.Fatal("SPEC.md has no presented fields section or no v2.1 changelog entry")
+	}
+	if len(presentedFields) != len(textscan.Fields) {
+		t.Fatalf("the engine presents %d fields, textscan.Fields lists %d", len(presentedFields), len(textscan.Fields))
+	}
+	for _, field := range textscan.Fields {
+		if _, ok := presentedFields[field]; !ok {
+			t.Errorf("the engine does not present %s", field)
+		}
+		if !strings.Contains(section, "`"+field+"`") {
+			t.Errorf("SPEC.md's presented fields do not list `%s`", field)
+		}
+		if !strings.Contains(entry, "`e."+field+"`") {
+			t.Errorf("SPEC.md's v2.1 changelog entry does not list `e.%s`", field)
 		}
 	}
 }
