@@ -233,88 +233,225 @@ var (
 // are drawn (pdfStructure), whatever their dictionaries say, since a renderer checks none of
 // their keys but a form XObject's /Subtype; then the streams it does not name that their
 // dictionaries do not mark as something other than content (pdfNotContent); and, only when the
-// structure could not be read whole, the rest. So a stream a page draws is never skipped for a key
-// its dictionary carries, and no image, font or other stream the structure does not draw is
-// inflated before one it does.
+// structure could not be read whole, the rest (pdfRest). So a stream a page draws is never skipped
+// for a key its dictionary carries, and no image, font or other stream the structure does not
+// draw is inflated before one it does.
+//
+// Every pass reads each byte a bounded number of times, whatever the bytes claim: tokens are read
+// forward, never rescanned from an earlier point.
 func (t *mediaTextReader) pdf(data []byte) {
 	s := t.pdfStructure(data)
-	t.pdfStreams(data, func(num int, dict []byte) bool {
-		switch s.refs[num] {
+	t.pdfStreams(data, func(o pdfObject) bool {
+		switch s.refs[o.num] {
 		case pdfDrawn:
 			return true
 		case pdfXObject:
-			subtype, _ := pdfKey(dict, "/Subtype")
+			subtype, _ := pdfKey(o.value, "/Subtype")
 			return pdfValueIs(subtype, "/Form")
 		}
 		return false
 	})
-	t.pdfStreams(data, func(num int, dict []byte) bool { return s.refs[num] == 0 && !pdfNotContent(dict) })
+	t.pdfStreams(data, func(o pdfObject) bool { return s.refs[o.num] == 0 && !pdfNotContent(o.value) })
 	if s.incomplete {
-		t.pdfStreams(data, func(num int, dict []byte) bool { return s.refs[num] == 0 && pdfNotContent(dict) })
+		t.pdfRest(data, s)
 	}
 }
 
-// pdfStreams reads the strings of each stream read chooses, by its object number and dictionary.
-// A stream with a filter other than FlateDecode alone (an image's DCTDecode, a filter chain) is
-// not text Beacon can read, and is skipped before it is inflated.
-func (t *mediaTextReader) pdfStreams(data []byte, read func(num int, dict []byte) bool) {
-	pdfSections(data, func(s pdfSection) bool {
-		if !s.stream || !read(s.num, s.dict) {
-			return true
+// pdfStreams reads the strings of each stream object read chooses.
+func (t *mediaTextReader) pdfStreams(data []byte, read func(pdfObject) bool) {
+	pdfObjects(data, func(o pdfObject) bool {
+		if o.stream && read(o) {
+			t.pdfStreamText(o.value, o.data)
 		}
-		stream := s.data
-		if pdfHasKey(s.dict, "/Filter") {
-			if !pdfFlateOnly(s.dict) {
-				return true
-			}
-			inflated, ok := inflate(bytes.TrimLeft(stream, "\r\n"), &t.inflateBudget)
-			if !ok {
-				return true
-			}
-			stream = inflated
-		}
-		t.pdfStrings(stream)
 		return !t.full()
 	})
 }
 
-// pdfSection is the object syntax of a PDF up to one stream, and the stream.
-type pdfSection struct {
-	// syntax is the object syntax since the previous stream: whole objects, then the stream's
-	// header and dictionary. objects is the whole objects alone.
-	syntax, objects []byte
-	// num is the stream's object number, or -1 when its header is not found. dict is what its
-	// object holds before the stream keyword, and data the stream's bytes.
-	num        int
-	dict, data []byte
-	// stream is false for the syntax after the last stream.
+// pdfRest reads, when the structure is not known whole, the streams the passes before left: the
+// stream objects the structure does not name that their dictionaries mark as something other
+// than content, and the bytes between any other stream and endstream keywords that no stream
+// object holds, such as a stream after a malformed object. Each is read once, in the order of the
+// bytes.
+func (t *mediaTextReader) pdfRest(data []byte, s *pdfStructure) {
+	raw := pdfRawStreams{rest: data}
+	dict, stream, ok := raw.next()
+	// readRaw passes the raw streams that start before offset, reading those that end by end.
+	readRaw := func(offset, end int) {
+		for ok && pdfOffset(data, stream) < offset {
+			if pdfOffset(data, stream)+len(stream) <= end {
+				t.pdfStreamText(dict, stream)
+			}
+			dict, stream, ok = raw.next()
+		}
+	}
+	pdfObjects(data, func(o pdfObject) bool {
+		if !o.stream {
+			return true
+		}
+		start := pdfOffset(data, o.data)
+		readRaw(start, start)
+		// A raw stream that starts within this one is this one, or a keyword in its bytes.
+		readRaw(start+len(o.data)+1, -1)
+		if s.refs[o.num] == 0 && pdfNotContent(o.value) {
+			t.pdfStreamText(o.value, o.data)
+		}
+		return !t.full()
+	})
+	readRaw(len(data)+1, len(data))
+}
+
+// pdfOffset returns the offset in data of sub, a slice of it.
+func pdfOffset(data, sub []byte) int { return cap(data) - cap(sub) }
+
+// pdfRawStreams finds streams by their keywords alone, as the bytes between "stream" and
+// "endstream", for a PDF whose objects cannot all be read.
+type pdfRawStreams struct{ rest []byte }
+
+func (r *pdfRawStreams) next() (dict, stream []byte, ok bool) {
+	before, after, found := bytes.Cut(r.rest, pdfStream)
+	if !found {
+		return nil, nil, false
+	}
+	stream, next, closed := bytes.Cut(after, pdfEndStream)
+	if !closed {
+		next = after[len(after):]
+	}
+	r.rest = next
+	dict = before
+	if i := bytes.LastIndex(before, pdfObj); i >= 0 {
+		dict = before[i:]
+	}
+	return dict, stream, true
+}
+
+// pdfStreamText reads the strings of one stream. A stream with a filter other than FlateDecode
+// alone (an image's DCTDecode, a filter chain) is not text Beacon can read, and is skipped before
+// it is inflated.
+func (t *mediaTextReader) pdfStreamText(dict, stream []byte) {
+	if t.full() {
+		return
+	}
+	if pdfHasKey(dict, "/Filter") {
+		if !pdfFlateOnly(dict) {
+			return
+		}
+		inflated, ok := inflate(bytes.TrimLeft(stream, "\r\n"), &t.inflateBudget)
+		if !ok {
+			return
+		}
+		stream = inflated
+	}
+	t.pdfStrings(stream)
+}
+
+// pdfObject is one indirect object of a PDF.
+type pdfObject struct {
+	num int
+	// value is the object's value; for a stream, its dictionary.
+	value []byte
+	// data is a stream's bytes, from its stream keyword to endstream.
+	data   []byte
 	stream bool
 }
 
-// pdfSections calls fn with each stream of data in order, and last with the syntax after the last
-// stream, until fn returns false.
-func pdfSections(data []byte, fn func(pdfSection) bool) {
-	for rest := data; ; {
-		before, after, ok := bytes.Cut(rest, pdfStream)
-		if !ok {
-			fn(pdfSection{syntax: rest, objects: rest, num: -1})
-			return
+// pdfObjects reads the indirect objects of data in order, token by token, calling fn with each
+// until fn returns false. An object starts at an "N G obj" header outside any string, comment,
+// dictionary or stream; a stream is the stream keyword right after the object's dictionary, and
+// runs to the next endstream. It reports whether every object read whole: false when a string,
+// array or dictionary is not closed, or holds a keyword only object syntax has (obj, endobj,
+// stream, endstream), since what follows is then not read as a renderer reads it.
+func pdfObjects(data []byte, fn func(pdfObject) bool) (whole bool) {
+	whole = true
+	var before1, before2 []byte // the two tokens before this one
+	for i := 0; ; {
+		start, end := pdfToken(data, i)
+		if start == len(data) {
+			return whole
 		}
-		stream, next, closed := bytes.Cut(after, pdfEndStream)
-		if !closed {
-			next = nil
+		token := data[start:end]
+		i = end
+		if string(token) != "obj" {
+			if !pdfTokenClosed(token) {
+				whole = false
+			}
+			before2, before1 = before1, token
+			continue
 		}
-		rest = next
-		s := pdfSection{syntax: before, objects: before, num: -1, dict: before, data: stream, stream: true}
-		if num, at, ok := pdfLastHeader(before); ok {
-			s.num, s.dict, s.objects = num, before[at+len(pdfObj):], before[:at]
-		} else if i := bytes.LastIndex(before, pdfObj); i >= 0 {
-			s.dict = before[i:]
+		num, isNum := pdfUint(before2)
+		_, isGen := pdfUint(before1)
+		before2, before1 = nil, nil
+		if !isNum || !isGen {
+			continue
 		}
-		if !fn(s) {
-			return
+		o, next, ok := pdfReadObject(data, end, num)
+		whole = whole && ok
+		i = next
+		if !fn(o) {
+			return whole
 		}
 	}
+}
+
+// pdfReadObject reads the value of object num, which starts at i, and its stream when it has one,
+// and returns them with the index after them, and whether they read whole.
+func pdfReadObject(data []byte, i, num int) (pdfObject, int, bool) {
+	start, end := pdfToken(data, i)
+	token := data[start:end]
+	if string(token) != "<<" && string(token) != "[" {
+		return pdfObject{num: num, value: token}, end, pdfTokenClosed(token)
+	}
+	end, ok := pdfContainerEnd(data, end)
+	o := pdfObject{num: num, value: data[start:end]}
+	if !ok || string(token) != "<<" {
+		return o, end, ok
+	}
+	keyword, after := pdfToken(data, end)
+	if string(data[keyword:after]) != "stream" {
+		return o, end, true
+	}
+	o.data, o.stream = data[after:], true
+	if n := bytes.Index(o.data, pdfEndStream); n >= 0 {
+		o.data = o.data[:n]
+		return o, after + n + len(pdfEndStream), true
+	}
+	return o, len(data), false
+}
+
+// pdfContainerEnd returns the index after the close of the array or dictionary whose opening is
+// just before i, and true; or, when it is not closed before a keyword only object syntax has or
+// the end of data, the index of that keyword (or the end) and false.
+func pdfContainerEnd(data []byte, i int) (int, bool) {
+	for depth := 1; ; {
+		start, end := pdfToken(data, i)
+		if start == len(data) {
+			return start, false
+		}
+		switch string(data[start:end]) {
+		case "<<", "[":
+			depth++
+		case ">>", "]":
+			if depth--; depth == 0 {
+				return end, true
+			}
+		case "obj", "endobj", "stream", "endstream":
+			return start, false
+		}
+		i = end
+	}
+}
+
+// pdfTokenClosed reports whether a token pdfToken read is whole: a string closed before the end of
+// the bytes, or any other token.
+func pdfTokenClosed(token []byte) bool {
+	switch {
+	case len(token) == 0:
+		return true
+	case token[0] == '(':
+		return pdfLiteralEnd(token, 1) < len(token)
+	case token[0] == '<' && string(token) != "<<":
+		return token[len(token)-1] == '>'
+	}
+	return true
 }
 
 // pdfUse is what the structure of a PDF says an object is.
@@ -334,8 +471,9 @@ type pdfStructure struct {
 	refs map[int]pdfUse
 	// objectStreams are the object streams read, each as its dictionary and its objects.
 	objectStreams [][2][]byte
-	// incomplete is set when some of the structure is not read: an object stream that cannot be
-	// inflated whole, or more than maxPDFRefs objects named.
+	// incomplete is set when some of the structure is not read: an object that does not read
+	// whole, an object stream that cannot be inflated whole or whose offsets do not increase, or
+	// more than maxPDFRefs objects named.
 	incomplete bool
 }
 
@@ -344,33 +482,30 @@ type pdfStructure struct {
 // streams (/Contents 7 0 R), an XObject resource dictionary or an appearance's states.
 func (t *mediaTextReader) pdfStructure(data []byte) *pdfStructure {
 	s := &pdfStructure{refs: map[int]pdfUse{}}
-	pdfSections(data, func(sec pdfSection) bool {
-		s.collect(sec.syntax)
+	whole := pdfObjects(data, func(o pdfObject) bool {
+		s.collect(o.value)
 		// An object stream is known by the /First a reader needs to read it, not by its /Type.
-		if sec.stream && pdfHasKey(sec.dict, "/First") {
-			if objects, ok := t.pdfObjectStream(sec.dict, sec.data); ok {
+		if o.stream && pdfHasKey(o.value, "/First") {
+			if objects, ok := t.pdfObjectStream(o.value, o.data); ok {
 				s.collect(objects)
-				s.objectStreams = append(s.objectStreams, [2][]byte{sec.dict, objects})
+				s.objectStreams = append(s.objectStreams, [2][]byte{o.value, objects})
 			} else {
 				s.incomplete = true
 			}
 		}
 		return true
 	})
-	pdfSections(data, func(sec pdfSection) bool {
-		for rest := sec.objects; ; {
-			at := bytes.Index(rest, pdfObj)
-			if at < 0 {
-				return true
-			}
-			if num, ok := pdfHeaderAt(rest, at); ok {
-				s.resolve(num, rest[at+len(pdfObj):])
-			}
-			rest = rest[at+len(pdfObj):]
+	s.incomplete = s.incomplete || !whole
+	pdfObjects(data, func(o pdfObject) bool {
+		if !o.stream {
+			s.resolve(o.num, o.value)
 		}
+		return true
 	})
 	for _, objectStream := range s.objectStreams {
-		pdfCompressedObjects(objectStream[0], objectStream[1], s.resolve)
+		if !pdfCompressedObjects(objectStream[0], objectStream[1], s.resolve) {
+			s.incomplete = true
+		}
 	}
 	return s
 }
@@ -397,59 +532,105 @@ func (t *mediaTextReader) pdfObjectStream(dict, data []byte) ([]byte, bool) {
 }
 
 // pdfCompressedObjects calls fn with the number and value of each object an object stream holds:
-// its /N pairs of an object number and the offset of its value from /First.
-func pdfCompressedObjects(dict, objects []byte, fn func(num int, value []byte)) {
+// its /N pairs of an object number and the offset of its value from /First, each value running to
+// the next one's offset. It reports false when the offsets do not increase, as PDF 1.7 §7.5.7
+// requires, so the objects cannot all be told apart.
+func pdfCompressedObjects(dict, objects []byte, fn func(num int, value []byte)) bool {
 	n, _ := pdfKey(dict, "/N")
 	count, ok := pdfUintValue(n)
 	if !ok {
-		return
+		return true
 	}
 	first, _ := pdfKey(dict, "/First")
 	start, ok := pdfUintValue(first)
 	if !ok || start > len(objects) {
-		return
+		return true
 	}
 	header, values := objects[:start], objects[start:]
-	for i := 0; count > 0; count-- {
-		num, end, ok := pdfUintToken(header, i)
-		if !ok {
-			return
+	num, offset, i, ok := pdfObjectPair(header, 0)
+	for ; ok && count > 0 && offset <= len(values); count-- {
+		nextNum, nextOffset, next, more := pdfObjectPair(header, i)
+		end := len(values)
+		if more && count > 1 {
+			if nextOffset < offset {
+				return false
+			}
+			end = min(nextOffset, end)
 		}
-		offset, end, ok := pdfUintToken(header, end)
-		if !ok {
-			return
-		}
-		i = end
-		if offset < len(values) {
-			fn(num, values[offset:])
-		}
+		fn(num, values[offset:end])
+		num, offset, i, ok = nextNum, nextOffset, next, more
 	}
+	return true
 }
 
-// collect adds the objects that syntax's /Contents, /AP and /XObject entries name. Names are
-// found wherever they are, so a string that only looks like one (/Title (/Contents 4 0 R)) names
-// a stream too many, never one too few.
+// pdfObjectPair reads an object stream's pair of object number and offset at i.
+func pdfObjectPair(header []byte, i int) (num, offset, end int, ok bool) {
+	if num, end, ok = pdfUintToken(header, i); !ok {
+		return 0, 0, 0, false
+	}
+	offset, end, ok = pdfUintToken(header, end)
+	return num, offset, end, ok
+}
+
+// collect adds the objects that the /Contents, /AP and /XObject entries in syntax name: a
+// reference, or every reference in the array or dictionary that follows the name. It reads each
+// token once.
 func (s *pdfStructure) collect(syntax []byte) {
+	var before1, before2 []byte // the two tokens before this one
+	// pending is the use of the name just read, while what follows may still be its value, and
+	// pendingTokens counts the tokens read since; active is the use of the array or dictionary
+	// being read, opened at activeDepth.
+	var pending, active pdfUse
+	pendingTokens, depth, activeDepth := 0, 0, 0
 	for i := 0; ; {
-		j := bytes.IndexByte(syntax[i:], '/')
-		if j < 0 {
+		start, end := pdfToken(syntax, i)
+		if start == len(syntax) {
 			return
 		}
-		start := i + j
-		i = start + 1
-		for i < len(syntax) && !pdfDelimiter(syntax[i]) {
-			i++
+		token := syntax[start:end]
+		i = end
+		switch string(token) {
+		case "<<", "[":
+			depth++
+			if pending != 0 && pendingTokens == 0 {
+				active, activeDepth = pending, depth
+			}
+			pending = 0
+		case ">>", "]":
+			if active != 0 && depth == activeDepth {
+				active = 0
+			}
+			depth = max(depth-1, 0)
+			pending = 0
+		case "R":
+			if num, ok := pdfRef(before2, before1); ok {
+				if pending != 0 && pendingTokens == 2 {
+					s.add(num, pending)
+				} else if active != 0 {
+					s.add(num, active)
+				}
+			}
+			pending = 0
+		default:
+			if _, ok := pdfUint(token); ok && pending != 0 && pendingTokens < 2 {
+				pendingTokens++
+			} else {
+				pending = 0
+			}
+			if pending == 0 && active == 0 {
+				switch {
+				case pdfNameIs(token, "/Contents"), pdfNameIs(token, "/AP"):
+					pending, pendingTokens = pdfDrawn, 0
+				case pdfNameIs(token, "/XObject"):
+					pending, pendingTokens = pdfXObject, 0
+				}
+			}
 		}
-		switch name := syntax[start:i]; {
-		case pdfNameIs(name, "/Contents"), pdfNameIs(name, "/AP"):
-			i = s.addValue(syntax, i, pdfDrawn)
-		case pdfNameIs(name, "/XObject"):
-			i = s.addValue(syntax, i, pdfXObject)
-		}
+		before2, before1 = before1, token
 	}
 }
 
-// resolve adds, for an object the structure names that is not a stream, the objects its array or
+// resolve adds, for an object the structure names that is not a stream, every object its array or
 // dictionary names, as the same use.
 func (s *pdfStructure) resolve(num int, value []byte) {
 	use := s.refs[num]
@@ -457,47 +638,23 @@ func (s *pdfStructure) resolve(num int, value []byte) {
 		return
 	}
 	start, end := pdfToken(value, 0)
-	if token := string(value[start:end]); token == "[" || token == "<<" {
-		s.addContainer(value, end, use)
+	if string(value[start:end]) != "[" && string(value[start:end]) != "<<" {
+		return
 	}
-}
-
-// addValue adds the objects the value at i names, a reference ("4 0 R") or an array or dictionary
-// holding references, and returns the index after it; for any other value, i.
-func (s *pdfStructure) addValue(b []byte, i int, use pdfUse) int {
-	start, end := pdfToken(b, i)
-	if token := string(b[start:end]); token == "[" || token == "<<" {
-		return s.addContainer(b, end, use)
-	}
-	if num, end, ok := pdfRefAt(b, start); ok {
-		s.add(num, use)
-		return end
-	}
-	return i
-}
-
-// addContainer adds every reference in the array or dictionary whose opening bracket is just
-// before i, nested ones included, and returns the index after its closing bracket.
-func (s *pdfStructure) addContainer(b []byte, i int, use pdfUse) int {
-	for depth := 1; ; {
-		start, end := pdfToken(b, i)
-		if start == len(b) {
-			return start
+	var before1, before2 []byte
+	for i := end; ; {
+		start, end := pdfToken(value, i)
+		if start == len(value) {
+			return
 		}
-		switch string(b[start:end]) {
-		case "[", "<<":
-			depth++
-		case "]", ">>":
-			if depth--; depth == 0 {
-				return end
-			}
-		default:
-			if num, refEnd, ok := pdfRefAt(b, start); ok {
-				s.add(num, use)
-				end = refEnd
-			}
-		}
+		token := value[start:end]
 		i = end
+		if string(token) == "R" {
+			if ref, ok := pdfRef(before2, before1); ok {
+				s.add(ref, use)
+			}
+		}
+		before2, before1 = before1, token
 	}
 }
 
@@ -511,18 +668,13 @@ func (s *pdfStructure) add(num int, use pdfUse) {
 	s.refs[num] = max(old, use)
 }
 
-// pdfRefAt reads the indirect reference ("4 0 R") at i, and returns its object number and the
-// index after it.
-func pdfRefAt(b []byte, i int) (num, end int, ok bool) {
-	num, end, ok = pdfUintToken(b, i)
-	if !ok {
-		return 0, 0, false
+// pdfRef reads the two tokens before an R keyword as an indirect reference ("4 0 R"), and returns
+// its object number.
+func pdfRef(num, gen []byte) (int, bool) {
+	if _, ok := pdfUint(gen); !ok {
+		return 0, false
 	}
-	if _, end, ok = pdfUintToken(b, end); !ok {
-		return 0, 0, false
-	}
-	start, end := pdfToken(b, end)
-	return num, end, string(b[start:end]) == "R"
+	return pdfUint(num)
 }
 
 // pdfUintToken reads the token at or after i as a non-negative integer, and returns it with the
@@ -552,55 +704,6 @@ func pdfUint(digits []byte) (int, bool) {
 		n = n*10 + int(c-'0')
 	}
 	return n, true
-}
-
-// pdfLastHeader finds the last object header ("12 0 obj") in b, and returns the object's number
-// and the index of its obj keyword.
-func pdfLastHeader(b []byte) (num, at int, ok bool) {
-	for end := len(b); ; {
-		at = bytes.LastIndex(b[:end], pdfObj)
-		if at < 0 {
-			return 0, 0, false
-		}
-		if num, ok = pdfHeaderAt(b, at); ok {
-			return num, at, true
-		}
-		end = at
-	}
-}
-
-// pdfHeaderAt reports whether the obj keyword at b[at:] ends an object header: an object number
-// and a generation number, each after white space or a delimiter, and returns the object number.
-// The keyword that ends an object (endobj) is not one.
-func pdfHeaderAt(b []byte, at int) (int, bool) {
-	if end := at + len(pdfObj); end < len(b) && !pdfDelimiter(b[end]) {
-		return 0, false
-	}
-	genEnd := pdfSpaceBefore(b, at)
-	genStart := pdfDigitsBefore(b, genEnd)
-	numEnd := pdfSpaceBefore(b, genStart)
-	numStart := pdfDigitsBefore(b, numEnd)
-	if genEnd == at || genStart == genEnd || numEnd == genStart || numStart == numEnd ||
-		numStart > 0 && !pdfDelimiter(b[numStart-1]) {
-		return 0, false
-	}
-	return pdfUint(b[numStart:numEnd])
-}
-
-// pdfSpaceBefore returns the start of the white space that ends at i.
-func pdfSpaceBefore(b []byte, i int) int {
-	for i > 0 && strings.IndexByte(pdfWhitespace, b[i-1]) >= 0 {
-		i--
-	}
-	return i
-}
-
-// pdfDigitsBefore returns the start of the digits that end at i.
-func pdfDigitsBefore(b []byte, i int) int {
-	for i > 0 && b[i-1] >= '0' && b[i-1] <= '9' {
-		i--
-	}
-	return i
 }
 
 // pdfFlateOnly reports whether a stream dictionary names FlateDecode as its one filter, written
@@ -699,18 +802,42 @@ func pdfValueIs(value []byte, want string) bool {
 	return pdfNameIs(value[start:end], want)
 }
 
-// pdfKey returns what follows the name key in dict, read token by token so a string's bytes are
-// never a key, and reports whether dict has it.
+// pdfKey returns what follows the name key at the top level of dict, and reports whether dict has
+// it. dict is read token by token, so neither a string's bytes nor a key of a dictionary nested in
+// it is a key, and neither is a name that is a value (/Type /N).
 func pdfKey(dict []byte, key string) ([]byte, bool) {
+	depth, isKey := 0, false
 	for i := 0; ; {
 		start, end := pdfToken(dict, i)
 		if start == len(dict) {
 			return nil, false
 		}
-		if pdfNameIs(dict[start:end], key) {
-			return dict[end:], true
-		}
+		token := dict[start:end]
 		i = end
+		switch string(token) {
+		case "<<", "[":
+			if depth++; depth == 1 {
+				isKey = string(token) == "<<"
+			}
+			continue
+		case ">>", "]":
+			if depth = max(depth-1, 0); depth == 1 {
+				isKey = true
+			}
+			continue
+		}
+		if depth != 1 {
+			continue
+		}
+		if token[0] == '/' && isKey {
+			if pdfNameIs(token, key) {
+				return dict[end:], true
+			}
+			isKey = false
+			continue
+		}
+		// Any other token at the top level is a value, or the rest of a reference ("4 0 R").
+		isKey = true
 	}
 }
 
