@@ -419,6 +419,9 @@ func applyIngestedToolResult(fields map[string]interface{}, action, toolName str
 	if _, exists := call["result"]; exists {
 		return
 	}
+	// An image or PDF a read returned is kept as its size, digest and the text it carries, not
+	// as base64 no rule can read.
+	toolResponse = asymptoteobserve.SummarizeFileMedia(toolResponse)
 	call["result"] = toolResponse
 	tool["call"] = call
 	if _, exists := tool["name"]; !exists && toolName != "" {

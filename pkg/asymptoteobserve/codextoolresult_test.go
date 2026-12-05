@@ -63,3 +63,22 @@ func TestCodexNonShellResultKeepsItsOutput(t *testing.T) {
 		t.Fatalf("fields = %#v, want tool.completed keeping the output as the result", got)
 	}
 }
+
+// view_image shows the model an image file, so it is a file read, in the ingested-content scope
+// a rule reads results from, whichever path recorded it.
+func TestCodexViewImageIsAFileRead(t *testing.T) {
+	got := NormalizeCodexToolResult(CodexToolResult{Name: "view_image", Namespace: "functions", CallID: "call_1", Arguments: `{"path":"images/chart.png"}`, Output: "Chart caption."})
+	if got.Action != "file.read" || got.Category != "file" {
+		t.Fatalf("action = %s/%s, want file.read", got.Action, got.Category)
+	}
+	if got.Tool.Path != "images/chart.png" || got.File == nil || got.File.Path != "images/chart.png" || got.File.Operation != "read" {
+		t.Fatalf("tool %+v file %+v, want the image's path", got.Tool, got.File)
+	}
+	ev := Event{Event: EventInfo{Action: got.Action}, Tool: got.Tool, File: got.File, GenAI: &GenAIInfo{Tool: got.GenAITool}}
+	if !IngestedToolResult(ev) || got.GenAITool.Call.Result != "Chart caption." {
+		t.Fatalf("ingested %v, result %v; want the output a rule reads", IngestedToolResult(ev), got.GenAITool.Call.Result)
+	}
+	if failed := NormalizeCodexToolResult(CodexToolResult{Name: "view_image", Arguments: map[string]interface{}{"path": "/missing.png"}, Failed: true}); failed.Action != "file.read" || failed.Severity != SeverityMedium {
+		t.Fatalf("failed view_image = %s/%s, want a file.read of medium severity", failed.Action, failed.Severity)
+	}
+}
