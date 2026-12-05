@@ -96,7 +96,7 @@ never undo each other's change; an update that cannot get the lock within a seco
 
 | Event | When | Properties |
 |-------|------|------------|
-| `$create_alias`, `$set` | The CLI learns your email | Your email, `has_beacon`, your Beacon account ID when signed in, and `first_product`/`first_surface` set once, all as person properties |
+| `$create_alias`, `$set` | The CLI learns your email | Your `email`, `has_beacon`, your Beacon account ID (`beacon_user_id`) when signed in, and `first_product`/`first_surface` set once, all as person properties |
 | `cli_sign_in_completed` | A sign-in succeeds, sent after `$create_alias` and `$set` as the signed-in person | `trigger` (`wizard` or `login_command`) |
 | `cli_email_submitted` | `beacon endpoint install` is given an email with `--email` or `BEACON_EMAIL` and no valid sign-in, or in the wizard's optional email question, sent after `$create_alias` and `$set` as that person | `email_source` (`flag`, `env` or `prompt`), `email_domain_kind` (`work` or `free`); never the address |
 | `cli_email_prompt_skipped` | The wizard's optional email question is left blank | None |
