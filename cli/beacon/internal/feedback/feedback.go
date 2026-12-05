@@ -18,6 +18,7 @@ package feedback
 import (
 	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -345,6 +346,26 @@ func NewReportID() (string, error) {
 	b[6] = b[6]&0x0f | 0x40
 	b[8] = b[8]&0x3f | 0x80
 	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]), nil
+}
+
+// ReportIDFor derives a report id from a draft's kind and answers: a version 5 style UUID over
+// their SHA-256. The same draft always gets the same id, so `beacon feedback send --print` shows
+// the id the send will use, and a send that is repeated after a lost answer is stored once.
+func ReportIDFor(draft Draft) string {
+	h := sha256.New()
+	h.Write([]byte(SchemaVersion))
+	h.Write([]byte{0})
+	h.Write([]byte(draft.Kind))
+	for _, name := range sortedKeys(draft.Answers) {
+		h.Write([]byte{0})
+		h.Write([]byte(name))
+		h.Write([]byte{0})
+		h.Write([]byte(draft.Answers[name]))
+	}
+	b := h.Sum(nil)[:16]
+	b[6] = b[6]&0x0f | 0x50
+	b[8] = b[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
 }
 
 // Wire is the body sent to POST /v1/feedback, beacon.feedback.v1.

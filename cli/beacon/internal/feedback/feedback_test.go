@@ -330,3 +330,24 @@ func itoa(n int) string {
 	b, _ := json.Marshal(n)
 	return string(b)
 }
+
+func TestReportIDForIsStableAndDistinct(t *testing.T) {
+	a := Draft{Kind: KindGeneral, Answers: map[string]string{"feedback": "nice", "area": "share"}}
+	same := Draft{Kind: KindGeneral, Answers: map[string]string{"area": "share", "feedback": "nice"}}
+	if ReportIDFor(a) != ReportIDFor(same) {
+		t.Fatal("the same draft got two ids")
+	}
+	pattern := regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-5[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+	if !pattern.MatchString(ReportIDFor(a)) {
+		t.Fatalf("id %q is not a version 5 style UUID", ReportIDFor(a))
+	}
+	for _, other := range []Draft{
+		{Kind: KindGeneral, Answers: map[string]string{"feedback": "nice"}},
+		{Kind: KindGeneral, Answers: map[string]string{"feedback": "nice!", "area": "share"}},
+		{Kind: KindBug, Answers: map[string]string{"feedback": "nice", "area": "share"}},
+	} {
+		if ReportIDFor(other) == ReportIDFor(a) {
+			t.Fatalf("%+v got the same id", other)
+		}
+	}
+}
