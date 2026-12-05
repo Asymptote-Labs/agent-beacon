@@ -319,6 +319,19 @@ func installEndpointHookTargetTo(report, notes io.Writer, name string, cfg endpo
 		// profile enabled HMR -- and the symptom otherwise is a successful install collecting
 		// nothing until the next restart, which reads as a broken install.
 		fmt.Fprintln(notes, "Restart dsh (or rely on its config watcher, if your profile enables HMR) for the hooks to take effect.")
+	case "junie":
+		status, err := endpointhooks.InstallJunie(endpointhooks.JunieOptions{
+			Level:    endpointhooks.Level(endpointOpts.hookLevel),
+			LogPath:  cfg.LogPath,
+			UserMode: cfg.UserMode,
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(report, "Junie CLI hooks installed: %s\n", status.ConfigPath)
+		// Junie reloads config.json when it changes, so a running session picks the hooks up. What
+		// is worth saying is the one event Beacon leaves alone on purpose.
+		fmt.Fprintln(notes, "Junie CLI: no PermissionRequest hook is installed, because on Junie a hook there that exits 0 approves the action; approvals are not recorded on this runtime.")
 	case "kimi":
 		status, err := endpointhooks.InstallKimi(endpointhooks.KimiOptions{
 			Level:    endpointhooks.Level(endpointOpts.hookLevel),
@@ -600,6 +613,16 @@ func uninstallEndpointHookTarget(name string, cfg endpointconfig.Config) error {
 			return err
 		}
 		fmt.Println(status.Message)
+	case "junie":
+		status, err := endpointhooks.UninstallJunie(endpointhooks.JunieOptions{
+			Level:    endpointhooks.Level(endpointOpts.hookLevel),
+			LogPath:  cfg.LogPath,
+			UserMode: cfg.UserMode,
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Println(status.Message)
 	case "kimi":
 		status, err := endpointhooks.UninstallKimi(endpointhooks.KimiOptions{
 			Level:    endpointhooks.Level(endpointOpts.hookLevel),
@@ -782,6 +805,12 @@ func runEndpointHooksStatus(cmd *cobra.Command, args []string) error {
 				LogPath:  cfg.LogPath,
 				UserMode: cfg.UserMode,
 			})
+		case "junie":
+			statuses["junie"] = endpointhooks.JunieHookStatus(endpointhooks.JunieOptions{
+				Level:    endpointhooks.Level(endpointOpts.hookLevel),
+				LogPath:  cfg.LogPath,
+				UserMode: cfg.UserMode,
+			})
 		case "kimi":
 			statuses["kimi"] = endpointhooks.KimiHookStatus(endpointhooks.KimiOptions{
 				Level:    endpointhooks.Level(endpointOpts.hookLevel),
@@ -915,6 +944,10 @@ func runEndpointHooksStatus(cmd *cobra.Command, args []string) error {
 			if status.Bridge != nil && !status.Installed {
 				fmt.Println(status.Bridge.Summary())
 			}
+		case "junie":
+			status := statuses["junie"].(endpointhooks.JunieStatus)
+			fmt.Printf("Junie CLI hooks: installed=%t path=%s\n", status.Installed, status.ConfigPath)
+			fmt.Println(status.Message)
 		case "kimi":
 			status := statuses["kimi"].(endpointhooks.KimiStatus)
 			fmt.Printf("Kimi Code hooks: installed=%t path=%s\n", status.Installed, status.HooksPath)

@@ -230,6 +230,7 @@ func inventoryJobEnv(userMode bool) map[string]string {
 var inventoryJobPathEnv = []string{
 	"KIRO_HOME",
 	"KIMI_CODE_HOME",
+	"JUNIE_HOME",
 	"DSH_HOME",
 	"OH_PERSISTENCE_DIR",
 	"OPENCLAW_STATE_DIR",
