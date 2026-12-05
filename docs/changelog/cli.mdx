@@ -11,6 +11,10 @@ Stay up to date with the latest changes to the Agent Beacon CLI.
 
 ## December 2026
 
+### Unreleased
+
+- **Amp support** · `beacon endpoint hooks install --harness amp` installs a Beacon-managed plugin into Amp's plugin directory (`~/.config/amp/plugins`, or a workspace's `.amp/plugins`), and `beacon endpoint install` installs it when it finds Amp. It records session start, prompts, tool calls and results, shell commands with output, file reads and edits with diffs (one event per file for `apply_patch`), local MCP tool calls, assistant replies and reasoning, and token usage per assistant message, under the `amp` harness. The plugin only observes: it always lets a tool run, and gives up on a send after two seconds. Amp's plugin API exposes no approval decisions and does not see tools Amp runs on its servers, so neither is recorded. Restart Amp, or run **plugins: reload**, after installing. See [Amp](/runtimes/amp).
+
 ### v1.3.69 · December 5, 2026
 
 - **Send Beacon a bug report or feedback from your agent** · `beacon feedback send` sends the Beacon team a bug report (`bug`: a one-line summary, what you were trying, what you expected and what happened) or general feedback (`general`), drafted as JSON with your coding agent. `--print` shows exactly what will be sent and sends nothing, and a report leaves your machine only after you confirm it at the terminal or your agent passes `--yes` for the report you approved. Every answer goes through Beacon's secret redaction, your home directory is written as `~`, and a draft with a character that could hide text in the review is refused. `--attach-share` first shares the session as a trace and links it to the report. `beacon feedback schema` lists the questions, `BEACON_TELEMETRY=0` and `DO_NOT_TRACK` refuse it, and nothing is ever sent by a hook, plugin or background job. The new `beacon-feedback` Agent Skill walks an agent through drafting one with you. See [`beacon feedback`](/cli/feedback).
