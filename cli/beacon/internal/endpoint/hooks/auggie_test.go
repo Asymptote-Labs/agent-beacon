@@ -71,6 +71,10 @@ func TestAuggieSettingsPathFollowsAuggiesOwnOrder(t *testing.T) {
 		{"cache dir", "", cacheDir, filepath.Join(cacheDir, "settings.json")},
 		{"agent dir wins over the cache dir", agentDir, cacheDir, filepath.Join(agentDir, "settings.json")},
 		{"a leading ~ is the home", "~/agent", "", filepath.Join(home, "agent", "settings.json")},
+		// Windows writes the separator after the tilde as a backslash; it is the home there too,
+		// rather than a literal `~` directory beside the working directory.
+		{`a leading ~\ is the home`, `~\agent`, "", filepath.Join(home, "agent", "settings.json")},
+		{`the cache dir's ~\ is the home`, "", `~\cache`, filepath.Join(home, "cache", "settings.json")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("AUGGIE_CODING_AGENT_DIR", tc.agent)
@@ -279,5 +283,35 @@ func TestIncludeMCPMetadataIsOmittedUnlessSet(t *testing.T) {
 	}
 	if strings.Contains(string(data), "includeMCPMetadata") {
 		t.Fatalf("an entry without the opt-in encodes it: %s", data)
+	}
+}
+
+// A user's own hook with an includeMCPMetadata that is not a JSON boolean is not Beacon's to judge.
+// It must not stop install, status and uninstall from reading the file, and it is written back as
+// the user wrote it.
+func TestAuggieToleratesANonBooleanIncludeMCPMetadata(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "settings.json")
+	existing := `{"hooks":{"PostToolUse":[{"hooks":[{"type":"command","command":"~/mine.sh","includeMCPMetadata":"true"},{"type":"command","command":"~/other.sh","includeMCPMetadata":1}]}]}}`
+	if err := os.WriteFile(path, []byte(existing), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := installAuggieHooks(path, "/tmp/beacon-hooks", "/tmp/runtime.jsonl", "/tmp/config.json"); err != nil {
+		t.Fatalf("install refused a settings file with a non-boolean includeMCPMetadata: %v", err)
+	}
+	if !isAuggieInstalledAt(path) {
+		t.Fatal("isAuggieInstalledAt = false after install")
+	}
+	data, _ := os.ReadFile(path)
+	for _, want := range []string{`"includeMCPMetadata":"true"`, `"includeMCPMetadata":1`} {
+		if !strings.Contains(strings.ReplaceAll(string(data), " ", ""), want) {
+			t.Fatalf("install rewrote the user's %s:\n%s", want, data)
+		}
+	}
+	if removed, err := removeAuggieHooks(path); err != nil || !removed {
+		t.Fatalf("removeAuggieHooks = %v, %v; want true, nil", removed, err)
+	}
+	data, _ = os.ReadFile(path)
+	if !strings.Contains(strings.ReplaceAll(string(data), " ", ""), `"includeMCPMetadata":"true"`) {
+		t.Fatalf("uninstall rewrote the user's value:\n%s", data)
 	}
 }
