@@ -231,6 +231,19 @@ func installEndpointHookTargetTo(report, notes io.Writer, name string, cfg endpo
 			return err
 		}
 		fmt.Fprintf(report, "Senpi extension installed: %s\n", status.ExtensionPath)
+	case "amp":
+		status, err := endpointhooks.InstallAmp(endpointhooks.AmpOptions{
+			Level:    endpointhooks.Level(endpointOpts.hookLevel),
+			LogPath:  cfg.LogPath,
+			UserMode: cfg.UserMode,
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(report, "Amp plugin installed: %s\n", status.PluginPath)
+		// Amp loads plugins at startup and on its "plugins: reload" command, so a running Amp does
+		// not record anything until one of the two happens.
+		fmt.Fprintln(report, "Restart Amp, or run \"plugins: reload\" from its command palette, to load it.")
 	case "openclaw":
 		status, err := endpointhooks.InstallOpenClaw(endpointhooks.OpenClawOptions{
 			Level:    endpointhooks.Level(endpointOpts.hookLevel),
@@ -560,6 +573,16 @@ func uninstallEndpointHookTarget(name string, cfg endpointconfig.Config) error {
 			return err
 		}
 		fmt.Println(status.Message)
+	case "amp":
+		status, err := endpointhooks.UninstallAmp(endpointhooks.AmpOptions{
+			Level:    endpointhooks.Level(endpointOpts.hookLevel),
+			LogPath:  cfg.LogPath,
+			UserMode: cfg.UserMode,
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Println(status.Message)
 	case "openclaw":
 		status, err := endpointhooks.UninstallOpenClaw(endpointhooks.OpenClawOptions{
 			Level:    endpointhooks.Level(endpointOpts.hookLevel),
@@ -758,6 +781,12 @@ func runEndpointHooksStatus(cmd *cobra.Command, args []string) error {
 				LogPath:  cfg.LogPath,
 				UserMode: cfg.UserMode,
 			})
+		case "amp":
+			statuses["amp"] = endpointhooks.AmpHookStatus(endpointhooks.AmpOptions{
+				Level:    endpointhooks.Level(endpointOpts.hookLevel),
+				LogPath:  cfg.LogPath,
+				UserMode: cfg.UserMode,
+			})
 		case "openclaw":
 			statuses["openclaw"] = endpointhooks.OpenClawHookStatus(endpointhooks.OpenClawOptions{
 				Level:    endpointhooks.Level(endpointOpts.hookLevel),
@@ -885,6 +914,10 @@ func runEndpointHooksStatus(cmd *cobra.Command, args []string) error {
 		case "omo":
 			status := statuses["omo"].(endpointhooks.OmoStatus)
 			fmt.Printf("Senpi extension: installed=%t path=%s\n", status.Installed, status.ExtensionPath)
+			fmt.Println(status.Message)
+		case "amp":
+			status := statuses["amp"].(endpointhooks.AmpStatus)
+			fmt.Printf("Amp plugin: installed=%t path=%s\n", status.Installed, status.PluginPath)
 			fmt.Println(status.Message)
 		case "openclaw":
 			status := statuses["openclaw"].(endpointhooks.OpenClawStatus)
