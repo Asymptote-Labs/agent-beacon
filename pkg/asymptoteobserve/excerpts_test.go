@@ -165,6 +165,60 @@ func TestSanitizeKeepsTheExcerptOfAnIngestedToolResult(t *testing.T) {
 	}
 }
 
+// A command's output is cut like a prompt: a marker past the cut that a rule on command.output
+// matches is kept as an excerpt by the typed writers (session sync, the collector) and by the
+// hooks' map form alike, and a line a writer already cut without a scan is not searched again.
+func TestSanitizeKeepsTheExcerptOfACommandsOutput(t *testing.T) {
+	plan := &textscan.Plan{EngineSpec: "test", Fields: map[string]*textscan.PlanField{
+		textscan.FieldCommandOutput: {
+			Patterns: []string{`PROBE-MARK-[0-9]+`},
+			Rules:    []textscan.PlanRule{{ID: "r", When: textscan.Pattern(0)}},
+		},
+	}}
+	plan.Seal()
+	path := textscan.PlanPath(t.TempDir())
+	if err := textscan.WritePlanFile(path, plan); err != nil {
+		t.Fatal(err)
+	}
+	excerpts := &Excerpter{PlanPath: path, Budget: InlineExcerptBudget}
+	output := padding(8<<10) + "\nPROBE-MARK-42\n"
+	event := Event{Event: EventInfo{Action: "command.executed"}, Command: &CommandInfo{Command: "./build.sh", Output: output}}
+	typed := SanitizeEventWith(event, DefaultMaxEventBytes, EventSanitizeOptions{RedactSecrets: true, Excerpts: excerpts})
+	if strings.Contains(typed.Command.Output, "PROBE-MARK") {
+		t.Fatal("the head holds the marker; the test cuts nothing")
+	}
+	c := typed.Content
+	if c == nil || c.ExcerptScan == nil || !c.ExcerptScan.Complete || c.ExcerptScan.Plan != plan.Short() || len(c.Excerpts) != 1 {
+		t.Fatalf("content = %+v", c)
+	}
+	if x := c.Excerpts[0]; x.Field != textscan.FieldCommandOutput || !strings.Contains(x.Text, "PROBE-MARK-42") || output[x.Offset:x.Offset+len(x.Text)] != x.Text {
+		t.Fatalf("excerpt = %+v", x)
+	}
+
+	fields := map[string]interface{}{
+		"event":   map[string]interface{}{"action": "command.executed"},
+		"command": map[string]interface{}{"command": "./build.sh", "output": output},
+	}
+	excerpts.ExcerptEventMap(fields)
+	want, _ := json.Marshal(typed.Content)
+	var decoded interface{}
+	_ = json.Unmarshal(want, &decoded)
+	want, _ = json.Marshal(decoded)
+	if got, _ := json.Marshal(fields["content"]); string(got) != string(want) {
+		t.Fatalf("map marker %s, typed marker %s", got, want)
+	}
+
+	line, _ := json.Marshal(Event{Event: EventInfo{Action: "command.executed"}, Command: &CommandInfo{Command: "./build.sh", Output: typed.Command.Output}})
+	written, err := DecodeWrittenEvent(line)
+	if err != nil {
+		t.Fatal(err)
+	}
+	again := SanitizeEventWith(written, DefaultMaxEventBytes, EventSanitizeOptions{RedactSecrets: true, Excerpts: excerpts})
+	if s := again.Content; s == nil || s.ExcerptScan == nil || s.ExcerptScan.Complete || s.ExcerptScan.Scanned != 0 || len(s.Excerpts) != 0 {
+		t.Fatalf("written again: content = %+v", again.Content)
+	}
+}
+
 // An event written once is written again as it was by every writer: a hook's line staged in a
 // workspace spool and drained by the next hook (the map writer) or by `beacon endpoint spool
 // drain` (the typed writer), the collector reading a hook's line, a re-sanitize. A Read result's
