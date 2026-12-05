@@ -180,37 +180,42 @@ func checkAnswer(field Field, value string) error {
 // hidesText reports characters a terminal does not show as themselves: control characters other
 // than newline and tab; every format character (Unicode category Cf: the bidirectional marks,
 // zero-width spaces and joiners, word joiners, the byte order mark and the tag characters, which
-// can spell out a whole hidden message); the supplementary variation selectors; and the blank
-// letters some terminals draw as nothing. A zero-width joiner inside an emoji sequence is refused
-// too: an answer can say the same in words.
+// can spell out a whole hidden message); every other default-ignorable character (the combining
+// grapheme joiner, Hangul fillers, Khmer inherent vowels, the reserved tag-plane code points); every
+// variation selector except the two emoji presentation selectors, which hiddenTextAt allows in their
+// one place; and the braille blank, which terminals draw as nothing. A zero-width joiner inside an
+// emoji sequence is refused too: an answer can say the same in words.
 func hidesText(r rune) bool {
 	switch {
 	case r == '\n' || r == '\t':
 		return false
+	case isPresentationSelector(r):
+		return false
 	case unicode.IsControl(r), unicode.Is(unicode.Cf, r):
 		return true
-	case r >= 0xE0100 && r <= 0xE01EF:
+	case unicode.Is(unicode.Other_Default_Ignorable_Code_Point, r), unicode.Is(unicode.Variation_Selector, r):
 		return true
-	case r == 0x115F, r == 0x1160, r == 0x3164, r == 0xFFA0, r == 0x2800:
+	case r == 0x2800:
 		return true
 	}
 	return false
 }
 
-// isVariationSelector reports the basic variation selectors, which choose how the character before
-// them is drawn (U+FE0F asks for an emoji) and are invisible themselves.
-func isVariationSelector(r rune) bool { return r >= 0xFE00 && r <= 0xFE0F }
+// isPresentationSelector reports U+FE0E and U+FE0F, which ask for the text or emoji form of the
+// symbol before them and are invisible themselves.
+func isPresentationSelector(r rune) bool { return r == 0xFE0E || r == 0xFE0F }
 
 // hiddenTextAt returns the byte offset of the first character in value that a terminal would not
-// show, or -1. A basic variation selector is allowed only straight after a character it can apply
-// to: a run of them, or one at the start or after whitespace, is an invisible message.
+// show, or -1. A presentation selector is allowed only straight after a symbol (category So, which
+// every emoji that takes one is), so it can carry no message: anywhere else, including after
+// another selector or after a letter, it would be an invisible bit of one.
 func hiddenTextAt(value string) int {
 	prev := rune(-1)
 	for i, r := range value {
 		if hidesText(r) {
 			return i
 		}
-		if isVariationSelector(r) && (prev < 0 || isVariationSelector(prev) || unicode.IsSpace(prev)) {
+		if isPresentationSelector(r) && (prev < 0 || !unicode.Is(unicode.So, prev)) {
 			return i
 		}
 		prev = r
