@@ -40,6 +40,10 @@ type settingsHookRef struct {
 	// picks the matching one.
 	Shell      string `json:"shell,omitempty"`
 	ShowOutput *bool  `json:"show_output,omitempty"`
+	// IncludeMCPMetadata is Augment Auggie's opt-in for an MCP call's server and tool names
+	// (`mcp_metadata`) on its PreToolUse and PostToolUse payloads. Omitted by default, so no other
+	// runtime's entries change.
+	IncludeMCPMetadata bool `json:"includeMCPMetadata,omitempty"`
 
 	raw json.RawMessage
 }

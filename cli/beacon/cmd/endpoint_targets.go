@@ -61,6 +61,7 @@ var autoEndpointTargets = map[string]autoEndpointTarget{
 	"deepseek_harness": {Hooks: []string{"dsh"}},
 	"qwen_code":        {Hooks: []string{"qwen"}},
 	"kimi_code":        {Hooks: []string{"kimi"}},
+	"auggie":           {Hooks: []string{"auggie"}},
 	"kiro":             {Hooks: []string{"kiro"}},
 	"muse_code":        {Hooks: []string{"muse"}},
 	"openhands":        {Skip: "the CLI and GUI require project-level hooks installed from inside each repository"},
@@ -174,6 +175,10 @@ var harnessTargets = []harnessTarget{
 	// unmapped. Bare "kimi" is accepted here and not there for the same reason it is accepted in
 	// the harness normalizer: it is the name of the thing the operator runs.
 	{name: "kimi", endpointKind: endpointTargetHook, endpointAliases: []string{"kimi", "kimi-code", "kimi-code-cli"}, hookAliases: []string{"kimi", "kimi-code", "kimi-code-cli"}},
+	// Augment's Auggie CLI. "auggie" is the binary, the --platform value and the canonical harness
+	// name; "auggie-cli" is the product's name. Bare "augment" is not an alias: it names the
+	// company and its IDE extensions, which this installer does not configure.
+	{name: "auggie", endpointKind: endpointTargetHook, endpointAliases: []string{"auggie", "auggie-cli", "auggie_cli"}, hookAliases: []string{"auggie", "auggie-cli", "auggie_cli"}},
 	// OpenClaw Gateway. One row, and it is the plugin row: `--harness openclaw` installs the
 	// Beacon-managed plugin, which is the path that collects the agent's work. The gateway's other
 	// surface, its own diagnostics-otel plugin, is configured inside OpenClaw rather than by
