@@ -177,6 +177,7 @@
                       "runtimes/claude-code",
                       "runtimes/cline",
                       "runtimes/codex-cli",
+                      "runtimes/cortex-code",
                       "runtimes/cursor",
                       "runtimes/deepseek-harness",
                       "runtimes/devin",

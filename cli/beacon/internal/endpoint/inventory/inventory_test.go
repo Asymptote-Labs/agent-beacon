@@ -579,6 +579,9 @@ func TestScanIncludesAllSupportedCurrentUserAndProjectConfigs(t *testing.T) {
 		// rather than the file existing. The project scope is absent because Kimi Code reads one
 		// user-level config file and has no project-level config mechanism at all.
 		{runtime: "kimi_code", path: filepath.Join(kimiUserDir(home), "config.toml"), scope: ScopeUser, format: formatTOML, kind: KindNativeConfig},
+		// Cortex Code's user hooks.json and its own project settings file.
+		{runtime: "cortex_code", path: filepath.Join(home, ".snowflake", "cortex", "hooks.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
+		{runtime: "cortex_code", path: filepath.Join(work, ".cortex", "settings.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
 		// fx has no Beacon-written file, so all three are its own configuration. The two MCP files
 		// are the ones that carry information nothing else here reports: fx's profile server list
 		// and the workspace servers it shares with Claude-compatible runtimes.
