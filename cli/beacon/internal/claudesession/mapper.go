@@ -48,12 +48,17 @@ type mapper struct {
 	// the call, after any PostToolUse hook rewrote it. Claude Code writes the hook's attachment
 	// after the result, so the attachment reads the result from here.
 	results map[string]interface{}
-	usage map[int]usagePlan
+	usage   map[int]usagePlan
 	// promptID is the prompt the records being read belong to. Claude Code stamps promptId on a
 	// prompt and on every tool result that follows it, but not on assistant entries, which belong
 	// to the same prompt by their place in the file. The whole file is read on every sync, so the
 	// value is right even for the first record past the cursor.
 	promptID string
+	// command is the slash command the person typed in the user entry just read, whose expanded
+	// body Claude Code writes next as an isMeta entry (see consumeExpansion). That entry, or any
+	// other user or assistant entry, clears it, so only the body right after the command is
+	// attributed to it.
+	command *typedCommand
 	// fallbackTimestamp stamps records that carry no timestamp of their own (see fallbackTimestamp).
 	fallbackTimestamp string
 }
@@ -97,9 +102,16 @@ func (m *mapper) consume(record Record) {
 func (m *mapper) consumeUser(record Record, emit bool) {
 	entry := record.Entry
 	if entry.IsMeta {
+		if emit {
+			m.consumeExpansion(record)
+		}
+		m.command = nil
 		return
 	}
 	content := entry.Message["content"]
+	// A typed command's entry is its tags, which cleanUserText drops; it is recorded with the body
+	// that follows it.
+	m.command = parseTypedCommand(content)
 	if text, ok := content.(string); ok {
 		text = cleanUserText(text)
 		if emit && text != "" {
@@ -140,6 +152,7 @@ func (m *mapper) consumeUser(record Record, emit bool) {
 
 func (m *mapper) consumeAssistant(record Record, emit bool) {
 	entry := record.Entry
+	m.command = nil
 	blocks, _ := entry.Message["content"].([]interface{})
 	var textParts []string
 	var reasoningParts []string
