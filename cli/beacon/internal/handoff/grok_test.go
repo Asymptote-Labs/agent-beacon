@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/groksession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 )
 
@@ -195,4 +196,51 @@ func TestListKeepsAGrokSummaryThatOnlyNamesItsKind(t *testing.T) {
 		}
 	}
 	t.Fatalf("child session not listed: %v", sessionKeys(sessions))
+}
+
+// `beacon share` maps a Grok session itself, and shared events are upserted by id, so it must use
+// the sync's count of chat file rewrites: with none, a compacted session's first prompt took the id
+// of the earlier version's first prompt already on beacon.sh, and replaced it (#1419 review).
+func TestGrokEventsTakeTheSyncsChatRewriteCount(t *testing.T) {
+	dirs, _ := grokFixture(t)
+	source := &grokSource{dir: dirs[HarnessGrok]}
+	sessions, err := source.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var session Session
+	for _, s := range sessions {
+		if s.ID == grokSessionID {
+			session = s
+		}
+	}
+	ids := func() []string {
+		events, err := source.Events(session)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []string
+		for _, ev := range events {
+			out = append(out, ev.Event.ID)
+		}
+		return out
+	}
+	before := ids()
+	state := &groksession.State{Version: groksession.StateVersion, Sessions: map[string]*groksession.Cursor{grokSessionID: {ChatRewrites: 1}}}
+	if err := state.Save(groksession.DefaultStatePath()); err != nil {
+		t.Fatal(err)
+	}
+	after := ids()
+	if len(before) == 0 || len(before) != len(after) {
+		t.Fatalf("events before %d, after %d", len(before), len(after))
+	}
+	changed := 0
+	for i := range before {
+		if before[i] != after[i] {
+			changed++
+		}
+	}
+	if changed == 0 {
+		t.Fatalf("no event id changed with the sync's chat_rewrites set: share would reuse the earlier version's ids")
+	}
 }
