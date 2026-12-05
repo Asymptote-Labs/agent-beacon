@@ -96,7 +96,9 @@ func (e *feedbackEnv) draft(content string) string {
 }
 
 func (e *feedbackEnv) bugDraft() string {
-	return e.draft(`{"kind":"bug","summary":"scan crashes on an empty log","trying":"beacon scan in ` + e.home + `/src/app","expected":"no findings","actual":"panic: token=abc123"}`)
+	// The home path goes in JSON-encoded: on Windows it is full of backslashes.
+	trying, _ := json.Marshal("beacon scan in " + e.home + "/src/app")
+	return e.draft(`{"kind":"bug","summary":"scan crashes on an empty log","trying":` + string(trying) + `,"expected":"no findings","actual":"panic: token=abc123"}`)
 }
 
 func (e *feedbackEnv) run(opts feedbackOptions) (string, string, error) {
