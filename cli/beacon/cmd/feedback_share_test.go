@@ -175,7 +175,7 @@ func TestFeedbackAttachShareNeedsBothPermissions(t *testing.T) {
 			f := newFeedbackShareFixture(t, scopes...)
 			for _, print := range []bool{true, false} {
 				_, _, err := f.run(f.attach(feedbackOptions{yes: !print, print: print}))
-				if err == nil || !!strings.HasPrefix(err.Error(), "--attach-share") {
+				if err == nil || !strings.HasPrefix(err.Error(), "--attach-share") {
 					t.Fatalf("print=%v: err = %v", print, err)
 				}
 			}
