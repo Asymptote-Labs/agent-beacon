@@ -358,6 +358,7 @@ func candidates(home, wd string) []candidate {
 	items = append(items, kiroCandidates(home, wd)...)
 	items = append(items, dshCandidates(home)...)
 	items = append(items, kimiCandidates(home)...)
+	items = append(items, junieCandidates(home)...)
 	items = append(items, fxCandidates(home, wd)...)
 	seen := map[string]bool{}
 	out := make([]candidate, 0, len(items))
@@ -765,6 +766,23 @@ func kimiUserDir(home string) string {
 		return base
 	}
 	return filepath.Join(home, ".kimi-code")
+}
+
+// junieCandidates covers Junie CLI's user config.json, the file Beacon's hooks are merged into.
+//
+// KindNativeConfig rather than KindHookConfig because the file is Junie's whole user config --
+// its model, provider and proxy settings beside the hooks -- so the tell is the hook command, not
+// the file existing. No project scope: Junie ignores a project's `.junie/config.json` hooks as
+// untrusted, so nothing in a repository can carry Beacon's install.
+func junieCandidates(home string) []candidate {
+	return []candidate{
+		{runtime: "junie_cli", path: filepath.Join(junieUserDir(home), "config.json"), scope: ScopeUser, format: formatJSON, kind: KindNativeConfig},
+	}
+}
+
+// junieUserDir resolves Junie's data directory, mirroring the installer (JUNIE_HOME, then ~/.junie).
+func junieUserDir(home string) string {
+	return hooks.JunieHomeDirForHome(home)
 }
 
 // dshUserDir resolves the Harness home, mirroring the installer.
@@ -1289,6 +1307,9 @@ func beaconManaged(item candidate, data []byte) bool {
 	// is still running.
 	case "kimi_code":
 		return strings.Contains(text, "--platform kimi") || strings.Contains(text, "--platform=kimi")
+	// Junie's config.json is the user's whole config; only Beacon's hook command marks it managed.
+	case "junie_cli":
+		return strings.Contains(text, "--platform junie") || strings.Contains(text, "--platform=junie")
 	}
 	if item.runtime == "claude_code" || item.runtime == "codex_cli" {
 		if strings.Contains(text, "OTEL_EXPORTER_OTLP_ENDPOINT") && localEndpointText(text) {

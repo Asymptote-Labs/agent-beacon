@@ -188,6 +188,7 @@
                       "runtimes/goose",
                       "runtimes/grok-build",
                       "runtimes/harness2",
+                      "runtimes/junie-cli",
                       "runtimes/kimi-code",
                       "runtimes/kiro",
                       "runtimes/muse-code",

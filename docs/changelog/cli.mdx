@@ -11,6 +11,10 @@ Stay up to date with the latest changes to the Agent Beacon CLI.
 
 ## December 2026
 
+### Unreleased
+
+- **JetBrains Junie CLI support** · `beacon endpoint hooks install --harness junie` merges Beacon's hooks into Junie's own `$JUNIE_HOME/config.json` (default `~/.junie/config.json`), and the default install picks Junie up when it finds it. Beacon records session start and end, prompts, tool activity, commands with their output and exit code, file reads and edits with diffs (each file of a multi-file `apply_patch` separately), MCP tool calls and the agent's final reply, under the harness name `junie_cli`. Beacon never registers Junie's `PermissionRequest` hook, because on Junie a hook that exits 0 there approves the action. It records no approvals and writes nothing to the hook's stdout, which Junie would add to the model's context. Install is user-scope only, because Junie ignores project hooks as untrusted. See [Junie CLI](/runtimes/junie-cli).
+
 ### v1.3.69 · December 5, 2026
 
 - **Send Beacon a bug report or feedback from your agent** · `beacon feedback send` sends the Beacon team a bug report (`bug`: a one-line summary, what you were trying, what you expected and what happened) or general feedback (`general`), drafted as JSON with your coding agent. `--print` shows exactly what will be sent and sends nothing, and a report leaves your machine only after you confirm it at the terminal or your agent passes `--yes` for the report you approved. Every answer goes through Beacon's secret redaction, your home directory is written as `~`, and a draft with a character that could hide text in the review is refused. `--attach-share` first shares the session as a trace and links it to the report. `beacon feedback schema` lists the questions, `BEACON_TELEMETRY=0` and `DO_NOT_TRACK` refuse it, and nothing is ever sent by a hook, plugin or background job. The new `beacon-feedback` Agent Skill walks an agent through drafting one with you. See [`beacon feedback`](/cli/feedback).
