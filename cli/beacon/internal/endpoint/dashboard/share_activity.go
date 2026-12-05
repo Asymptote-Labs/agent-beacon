@@ -34,7 +34,8 @@ type shareActivity struct {
 }
 
 // isBeaconShareCommand reports whether a shell command runs `beacon share` (any subcommand or
-// flags): a command of the line (shellcmd.Parse: after `;`, `&&`, `||`, `|`, a newline, inside a
+// flags), or `beacon feedback send --attach-share`, which shares the session it runs in the same
+// way: a command of the line (shellcmd.Parse: after `;`, `&&`, `||`, `|`, a newline, inside a
 // subshell or a substitution), after the wrappers shellcmd.Command.Unwrapped skips (environment
 // assignments, sudo, env, exec, command, nohup, time), is `beacon` -- optionally with a path
 // (`/opt/beacon/bin/beacon`, `./beacon`, `C:\Tools\beacon.exe`) -- followed by `share`. A mention
@@ -46,8 +47,19 @@ func isBeaconShareCommand(command string) bool {
 	commands, _ := shellcmd.Parse(command)
 	for _, c := range commands {
 		words, _ := c.Unwrapped()
-		if len(words) > 1 && isBeaconExecutable(words[0].Raw) && words[1].Known && words[1].Text == "share" {
+		if len(words) < 2 || !isBeaconExecutable(words[0].Raw) || !words[1].Known {
+			continue
+		}
+		if words[1].Text == "share" {
 			return true
+		}
+		// `beacon feedback send --attach-share` shares the session it runs in, too.
+		if words[1].Text == "feedback" && len(words) > 2 && words[2].Known && words[2].Text == "send" {
+			for _, w := range words[3:] {
+				if w.Known && (w.Text == "--attach-share" || strings.HasPrefix(w.Text, "--attach-share=")) && w.Text != "--attach-share=false" {
+					return true
+				}
+			}
 		}
 	}
 	return false
