@@ -44,7 +44,7 @@ Use --platform to specify the calling platform (default: claude).`,
 }
 
 func init() {
-	rootCmd.PersistentFlags().StringVar(&platformFlag, "platform", "claude", "Platform context: claude, cline, codex, antigravity, copilot, cursor, dsh, vscode, devin, devin-cli, devin-desktop, factory, goose, grok, hermes, kimi, kiro, muse, opencode, openhands, or qwen")
+	rootCmd.PersistentFlags().StringVar(&platformFlag, "platform", "claude", "Platform context: claude, amp, cline, codex, antigravity, copilot, cursor, dsh, vscode, devin, devin-cli, devin-desktop, factory, goose, grok, hermes, kimi, kiro, muse, opencode, openhands, or qwen")
 	rootCmd.PersistentFlags().StringVar(&logFlag, "log", "", "Endpoint runtime log to append to (same value as BEACON_ENDPOINT_LOG)")
 	rootCmd.PersistentFlags().StringVar(&configFlag, "config", "", "Endpoint config to read (same value as BEACON_ENDPOINT_CONFIG)")
 	// --cli is ignored. Every hook command written before inventory became a scheduled job
