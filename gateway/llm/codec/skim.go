@@ -392,7 +392,8 @@ func (sk *skimmer) finish() ([]llm.Message, llm.Inventory, []string, error) {
 		return nil, nil, sk.unknown, nil
 	}
 	// Kept: the final run of assistant messages and everything after it (all of it when the
-	// model has not spoken), and system messages.
+	// model has not spoken), and system messages. Thus a result in the tail always has its
+	// preceding assistant turn decoded, which Gemini's name-and-order result binding relies on.
 	start := n
 	for start > 0 && sk.msgs[start-1].role != llm.RoleAssistant {
 		start--

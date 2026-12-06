@@ -18,6 +18,7 @@ path, in any letter case, decides the protocol:
 | Path ends in | Protocol |
 |--------------|----------|
 | `/messages` | Anthropic Messages |
+| `/models/<model>:generateContent` or `/models/<model>:streamGenerateContent` | Google Gemini GenerateContent |
 | `/chat/completions` | OpenAI Chat Completions |
 | `/responses` | OpenAI Responses |
 
@@ -28,7 +29,7 @@ passes through untouched.
 
 | | |
 |---|---|
-| Protocols | Anthropic Messages, OpenAI Chat Completions and OpenAI Responses, JSON and server-sent events. Gzip and deflate bodies are decompressed, requests and replies alike, and a model call's `Accept-Encoding` is narrowed to them. |
+| Protocols | Anthropic Messages, Google Gemini GenerateContent, OpenAI Chat Completions and OpenAI Responses, JSON and server-sent events. Gzip and deflate bodies are decompressed, requests and replies alike, and a model call's `Accept-Encoding` is narrowed to them. |
 | Streaming | Yes. With the reply body `STREAMED`, chunks reach the client as they arrive and `beacon-gateway` records the reply when it ends. |
 | Token usage | Yes, from the provider's reply (`token.usage`). |
 | Sessions | A session header the client sends (`x-claude-code-session-id`, `session_id`, `x-session-id`, `conversation_id`), else a digest of the conversation's root when an identity is known, else one session per call. Claude Code sends `x-claude-code-session-id`. |
@@ -63,6 +64,8 @@ A body larger than `max_body` passes through unrecorded, as a `gateway.call_unre
 streamed (SSE) reply is the exception: the events that arrived within `max_body` (after
 decompression) are analyzed and recorded, with their text and tool calls, and the rest passes
 unread, recorded as a `too_large` `gateway.call_unrecorded` event that says how much was recorded.
+A Gemini `streamGenerateContent` reply sent as a JSON array instead of SSE is not cut and is
+recorded as `too_large` without content when it exceeds `max_body`.
 A client can make a reply that long by asking for more output (`n`, `logprobs`). Memory is
 reserved for a body as it arrives, not for the length its headers declare, and a reply's buffer
 never grows past `max_body`. The listener speaks plain gRPC with no authentication, so expose it

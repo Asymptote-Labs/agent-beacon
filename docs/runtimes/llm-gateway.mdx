@@ -23,15 +23,15 @@ resolved for the call.
 | Gateway | Hook | Protocols | Streamed replies | Token usage |
 |---------|------|-----------|------------------|-------------|
 | [LiteLLM proxy](/runtimes/gateways/litellm) | `generic_guardrail_api` guardrail, `pre_call` and `post_call` | All LiteLLM serves | Yes | No |
-| [Envoy, Envoy Gateway, Istio](/runtimes/gateways/envoy) | External Processing (`ext_proc`) filter | Anthropic Messages, Chat Completions, Responses | Yes | Yes |
+| [Envoy, Envoy Gateway, Istio](/runtimes/gateways/envoy) | External Processing (`ext_proc`) filter | Anthropic Messages, Gemini GenerateContent, Chat Completions, Responses | Yes | Yes |
 | [Portkey AI Gateway](/runtimes/gateways/portkey) | `default.webhook` guardrail | Chat Completions, Anthropic Messages | No | Yes (non-streamed) |
 
 Each page covers what that gateway exposes, how sessions and identity are named, and how to
 deploy it. One `beacon-gateway` process can serve several gateways at once: list one entry per
 gateway under `gateways`.
 
-Model protocols: Anthropic Messages, OpenAI Chat Completions and OpenAI Responses, as JSON or
-server-sent events.
+Model protocols: Anthropic Messages, Google Gemini GenerateContent, OpenAI Chat Completions and
+OpenAI Responses, as JSON or server-sent events.
 
 ## Run it
 
