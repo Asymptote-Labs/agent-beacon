@@ -96,6 +96,30 @@ func TestEvaluateFailsOpenOnTimeout(t *testing.T) {
 	}
 }
 
+// EvaluateAnswered tells a real answer from every fail-open path, so a caller asking about several
+// files at once can tell "the provider allowed it" from "the provider could not be asked".
+func TestEvaluateAnsweredSaysWhetherTheProviderAnswered(t *testing.T) {
+	// The default Timeout: "sleep" (3 s) outlasts it, and the others answer inside it even under the
+	// race detector, where starting the helper process alone takes about a second.
+	for behavior, want := range map[string]bool{
+		"allow": true, "deny": true, "exit-error": false, "garbage": false, "sleep": false,
+	} {
+		t.Run(behavior, func(t *testing.T) {
+			t.Setenv(ProviderEnv, "fake")
+			fakeProvider(t, behavior)
+			if _, answered := EvaluateAnswered(context.Background(), sampleRequest()); answered != want {
+				t.Fatalf("answered = %v for %q, want %v", answered, behavior, want)
+			}
+		})
+	}
+	t.Run("no provider", func(t *testing.T) {
+		t.Setenv(ProviderEnv, "")
+		if _, answered := EvaluateAnswered(context.Background(), sampleRequest()); answered {
+			t.Fatal("answered = true with no provider")
+		}
+	})
+}
+
 // TestEvaluateDoesNotWaitForChildHoldingStdout covers a provider that starts a
 // child which inherits its stdout (a shell script's commands are such
 // children). The pipe then stays open after the provider has exited or been

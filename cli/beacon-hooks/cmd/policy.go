@@ -148,14 +148,18 @@ const errPatchTooLargeToCheck = "Beacon could not ask the policy provider about 
 //
 //   - The provider failed or timed out on it. That allows the file, as it allows a single call:
 //     the seam fails open on provider errors.
-//   - Beacon never asked, because the call named more files than fit in the budget. That is not a
-//     provider error, and allowing it would let an agent pad a patch until a denied path is never
-//     asked about, so the call is refused, with a reason that tells the agent to split it.
+//   - Beacon never asked, because the call named more files than fit in the budget. When the
+//     provider answered every file it was asked about, that is not a provider error, and allowing
+//     it would let an agent pad a patch until a denied path is never asked about, so the call is
+//     refused, with a reason that tells the agent to split it. When the provider failed or timed
+//     out on any file it was asked about, it is not working, and the call fails open as any call
+//     to a broken provider does.
 //
 // One candidate is a call as it always was: asked once, never refused for size.
 func evaluateCandidates(phase policycontract.Phase, candidates []policyCandidate) (policycontract.Response, int) {
 	responses := make([]policycontract.Response, len(candidates))
 	asked := make([]bool, len(candidates))
+	answered := make([]bool, len(candidates))
 	deadline := time.Now().Add(policyCallBudget)
 	slots := make(chan struct{}, policyConcurrency())
 	var wg sync.WaitGroup
@@ -169,7 +173,7 @@ func evaluateCandidates(phase policycontract.Phase, candidates []policyCandidate
 				return
 			}
 			asked[i] = true
-			responses[i] = policy.Evaluate(context.Background(), policy.Request{
+			responses[i], answered[i] = policy.EvaluateAnswered(context.Background(), policy.Request{
 				Phase:    phase,
 				Platform: platformFlag,
 				Event:    candidates[i].event(),
@@ -182,10 +186,20 @@ func evaluateCandidates(phase policycontract.Phase, candidates []policyCandidate
 			return resp, i
 		}
 	}
-	for _, wasAsked := range asked {
-		if !wasAsked {
-			return policycontract.Response{Decision: policycontract.DecisionDeny, Reason: errPatchTooLargeToCheck}, -1
+	// Files left unasked refuse the call only when the provider answered every file it was asked
+	// about. A provider that timed out or failed on any of them is not working, and a call to a
+	// provider that is not working fails open, however many files it names: the budget ran out
+	// because the provider was slow, not because the agent padded the patch past a healthy one.
+	unasked, providerFailed := false, false
+	for i := range candidates {
+		if !asked[i] {
+			unasked = true
+		} else if !answered[i] {
+			providerFailed = true
 		}
+	}
+	if unasked && !providerFailed {
+		return policycontract.Response{Decision: policycontract.DecisionDeny, Reason: errPatchTooLargeToCheck}, -1
 	}
 	if len(responses) == 0 {
 		return policycontract.Response{}, -1
