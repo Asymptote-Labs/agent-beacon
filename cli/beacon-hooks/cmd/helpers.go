@@ -33,6 +33,7 @@ func readStdinJSON() (map[string]interface{}, error) {
 		duplicateCursorRun = declaredPlatform == "claude" && platformFlag == "cursor" && cursorRecordsThisHook(hookCommand, input)
 		relayedCloudRun = platformFlag == "cursor" && cursorRelaysCloudAgent(input)
 	}
+	noteAuggiePayload(input)
 	logging.SuppressEndpointEvents(duplicateCursorRun || relayedCloudRun)
 	return input, err
 }
@@ -150,6 +151,10 @@ func resolveSessionID(input map[string]interface{}, platform string) string {
 	// documented as common to both.
 	case "cline":
 		return getFirstStr(input, "taskId", "task_id", "sessionId", "session_id")
+	// Auggie's envelope names the session `conversation_id`, the id of pi's session file, and
+	// sends no `session_id`.
+	case auggiePlatform:
+		return getFirstStr(input, "conversation_id", "session_id")
 	// The Beacon extension lifts the session id onto the envelope as `sessionId`, reading it from
 	// the handler context's session manager per event. The snake_case spellings are a fallback for
 	// a payload that reached this command by some other route.
@@ -221,6 +226,10 @@ func resolveSessionIDWithTranscript(input map[string]interface{}, platform strin
 	// arrive and read as an oversight.
 	case "cline":
 		sessionID = getFirstStr(input, "taskId", "task_id", "sessionId", "session_id")
+		return
+	// No transcript path: Auggie does not hand hooks one.
+	case auggiePlatform:
+		sessionID = getFirstStr(input, "conversation_id", "session_id")
 		return
 	default:
 		sessionID, _ = input["session_id"].(string)
