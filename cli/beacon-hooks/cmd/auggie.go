@@ -243,6 +243,12 @@ func isAuggieFileEditTool(toolName string) bool {
 	return known && (kind == auggieToolCreate || kind == auggieToolModify)
 }
 
+// auggieRooted reports whether path starts at the root of a drive: `/` everywhere, and also `\`
+// on Windows.
+func auggieRooted(path string) bool {
+	return strings.HasPrefix(path, "/") || (filepath.Separator == '\\' && strings.HasPrefix(path, `\`))
+}
+
 // auggieResolvePath resolves a tool's path the way Auggie does before it touches the file: `~` is
 // the home directory and a relative path is relative to the session's working directory. A
 // relative path with no working directory to resolve against is returned as written.
@@ -257,7 +263,10 @@ func auggieResolvePath(path string) string {
 		}
 		return path
 	}
-	if !filepath.IsAbs(path) && currentAuggieCall.cwd != "" {
+	// A rooted path is not joined to the working directory, as Node's path.resolve does not: on
+	// Windows `\repo\a.go` has no drive but is rooted. This also keeps resolution idempotent, which
+	// matters because a path is resolved once when the fields are built and checked again later.
+	if !filepath.IsAbs(path) && !auggieRooted(path) && currentAuggieCall.cwd != "" {
 		return filepath.Join(currentAuggieCall.cwd, path)
 	}
 	return path
