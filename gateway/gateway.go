@@ -182,6 +182,16 @@ type Handler interface {
 	Unrecorded(c *Call, why Unrecorded, detail string)
 }
 
+// Reporter is a Handler that can take a finished call reported after the fact, such as a
+// gateway's usage callback, only when it has room for it. A call no model request waits on
+// should not be recorded as gone through unrecorded when the pipeline is full: its reporter can
+// send it again.
+type Reporter interface {
+	// Report handles c as Handle does when an analysis slot frees within the queue wait, and
+	// otherwise records nothing and returns false. Either way c's bodies are released.
+	Report(ctx context.Context, c *Call) bool
+}
+
 // Unrecorded is why a call went through without its content being analyzed or recorded.
 type Unrecorded string
 

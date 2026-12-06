@@ -76,14 +76,6 @@ type config struct {
 	Gateways []yaml.Node `yaml:"gateways"`
 }
 
-// adapters builds each gateway type from its config entry. The table is the whole registry:
-// adding a gateway is one package and one line here.
-var adapters = map[string]func(*yaml.Node, *slog.Logger) (gateway.Adapter, error){
-	"litellm": adapter(litellm.New),
-	"envoy":   adapter(envoy.New),
-	"portkey": adapter(portkey.New),
-}
-
 func adapter[C any](build func(C, *slog.Logger) (gateway.Adapter, error)) func(*yaml.Node, *slog.Logger) (gateway.Adapter, error) {
 	return func(n *yaml.Node, log *slog.Logger) (gateway.Adapter, error) {
 		var cfg C
@@ -330,7 +322,14 @@ func (cfg *config) routes(env Env) ([]pipeline.Route, error) {
 	return out, nil
 }
 
-func (cfg *config) gateways(log *slog.Logger) ([]gateway.Adapter, error) {
+func (cfg *config) gateways(log *slog.Logger, st store.Store) ([]gateway.Adapter, error) {
+	adapters := map[string]func(*yaml.Node, *slog.Logger) (gateway.Adapter, error){
+		"litellm": adapter(func(c litellm.Config, log *slog.Logger) (gateway.Adapter, error) {
+			return litellm.NewWithStore(c, log, st)
+		}),
+		"envoy":   adapter(envoy.New),
+		"portkey": adapter(portkey.New),
+	}
 	out := make([]gateway.Adapter, 0, len(cfg.Gateways))
 	for i := range cfg.Gateways {
 		n := &cfg.Gateways[i]
