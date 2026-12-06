@@ -135,6 +135,25 @@ If the callback and guardrail reach different gateway replicas,
 both must use the same store. The callback observes finished calls and returns
 no guardrail verdict.
 
+If Beacon is busy, the usage receiver returns HTTP 503. LiteLLM 1.112.2
+discards a failed batch with the default `generic_api` callback. To retry
+once, give the callback a name in the LiteLLM proxy config:
+
+```yaml
+litellm_settings:
+  success_callback: [beacon_usage]
+callback_settings:
+  beacon_usage:
+    callback_type: generic_api
+    endpoint: http://127.0.0.1:4019/litellm/usage
+    headers: {}
+    max_retries: 1
+    retry_delay: 1
+```
+
+Keep the existing guardrails enabled. A retry sends the same call ID, so
+Beacon can deduplicate usage reports it already recorded.
+
 ### Kubernetes
 
 Run `beacon-gateway` as a sidecar container in the LiteLLM proxy's pod, listening on
