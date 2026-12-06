@@ -442,15 +442,17 @@ func TestJuniePatchPolicyFailsOpenWhenEveryFileWasAsked(t *testing.T) {
 	}
 }
 
-// A patch with more files than can be asked about inside the call's budget is refused rather than
-// allowed with files never asked: otherwise padding a patch would get a denied path past a working
-// provider. The hook still answers inside the budget, well before Junie's own timeout.
+// A patch with more files than can be asked about inside the call's budget is refused, when the
+// provider is answering, rather than allowed with files never asked: otherwise padding a patch
+// would get a denied path past a working provider. The hook still answers inside the budget, well
+// before Junie's own timeout.
 func TestJuniePatchTooLargeToCheckInTimeIsRefused(t *testing.T) {
 	setupPolicyTest(t, juniePlatform, denyResponse)
-	junieProviderScript(t, "exec sleep 5")
+	// Healthy but slow: allows every file, after 300 ms.
+	junieProviderScript(t, "cat >/dev/null\nsleep 0.3\nprintf '{\"decision\":\"allow\"}'")
 	previousTimeout, previousBudget := policy.Timeout, policyCallBudget
-	policy.Timeout = 300 * time.Millisecond
-	policyCallBudget = 400 * time.Millisecond // room for one batch, not two
+	policy.Timeout = time.Second
+	policyCallBudget = 1200 * time.Millisecond // one batch fits; the next starts with too little left
 	t.Cleanup(func() { policy.Timeout, policyCallBudget = previousTimeout, previousBudget })
 
 	start := time.Now()
@@ -460,6 +462,21 @@ func TestJuniePatchTooLargeToCheckInTimeIsRefused(t *testing.T) {
 	}
 	if elapsed := time.Since(start); elapsed > 3*time.Second {
 		t.Fatalf("refusal took %v; the hook must answer within its budget", elapsed)
+	}
+}
+
+// A provider that hangs is not working, and a call to one fails open however many files it names:
+// the budget ran out because the provider was slow, not because the patch was padded.
+func TestJuniePatchTooLargeForAHungProviderFailsOpen(t *testing.T) {
+	setupPolicyTest(t, juniePlatform, denyResponse)
+	junieProviderScript(t, "exec sleep 5")
+	previousTimeout, previousBudget := policy.Timeout, policyCallBudget
+	policy.Timeout = 300 * time.Millisecond
+	policyCallBudget = 400 * time.Millisecond
+	t.Cleanup(func() { policy.Timeout, policyCallBudget = previousTimeout, previousBudget })
+
+	if denial := enforcePolicy(nil, manyFilePatchInput("j-hung", policyConcurrency()+1, ""), "j-hung", policycontract.PhasePreTool); denial != nil {
+		t.Fatalf("a hung provider got a large patch refused: %#v", denial)
 	}
 }
 
