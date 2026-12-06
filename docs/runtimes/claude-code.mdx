@@ -242,6 +242,22 @@ from before the rewrite, so its `command.executed` or `tool.completed` keeps the
 the `hook_output` event holds what the model read. Its date, environment, model and mode
 attachments are not recorded.
 
+An image, PDF or plain-text document sent in the person's message, as an Agent SDK program or a
+stream-json message sends one beside the prompt's text, is recorded the same way: a
+`session.context` of kind `attached_file`, never part of `prompt.submitted`, because the person did
+not type it. Its text is what Beacon reads from the bytes: a PNG's text chunks (`tEXt`, `zTXt`,
+`iTXt`, where captions, comments and generator prompts live; pixels are not read) and a PDF's text
+layer (the literal and hex strings of its uncompressed or FlateDecode content streams, read as a
+simple font's single-byte codes; text a composite font such as Identity-H draws as glyph IDs is
+not read. A stream a page's `/Contents`, an annotation's appearance or a form XObject names is
+read whatever keys its own dictionary carries, and image, font, color-profile and metadata
+streams no page draws are skipped). A document whose source is `text` (its `data`) or `content`
+(its text blocks) is recorded with that text.
+`raw.claude_attachment` holds the block's `type` (`image` or `document`), `media_type`, `bytes` and
+`sha256`, and for a text document its `source_type` (`text` or `content`), with `bytes` and
+`sha256` taken over its text; encoded bytes themselves are not kept. Media with no text Beacon reads
+is still recorded, without text.
+
 ### Command and skill bodies
 
 When a custom command, an MCP server's prompt or a skill runs, Claude Code writes the text it
