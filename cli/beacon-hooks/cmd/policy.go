@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 
@@ -108,20 +109,37 @@ func enforcePolicy(logger *logging.Logger, input map[string]interface{}, session
 	return deny
 }
 
-// maxConcurrentPolicyRequests bounds how many provider processes one call starts at once.
-const maxConcurrentPolicyRequests = 32
+// policyConcurrency is how many provider processes one call runs at once: the host's CPU count,
+// capped. A provider is judged by whether it answers within policy.Timeout when run alone, so
+// running more copies than the host has cores would make every request slower than that -- and a
+// request that times out fails open, which would let an agent turn a working provider into an
+// allow by padding a patch with files. A queued request's timeout starts only once it runs.
+func policyConcurrency() int {
+	n := runtime.NumCPU()
+	if n < 1 {
+		return 1
+	}
+	if n > maxConcurrentPolicyRequests {
+		return maxConcurrentPolicyRequests
+	}
+	return n
+}
+
+// maxConcurrentPolicyRequests caps policyConcurrency on hosts with many cores.
+const maxConcurrentPolicyRequests = 16
 
 // evaluateCandidates asks the provider about every candidate and returns the first denial in
 // candidate order, with its index, or an allow and -1.
 //
-// The requests run concurrently, each with the provider's own Timeout. Every file of a patch
+// The requests run concurrently, as many at once as policyConcurrency allows, each with the
+// provider's own Timeout. Every file of a patch
 // gets a decision, however many files precede it -- a shared budget asked about in sequence
 // would let an agent push a denied path past it by listing other files first -- and the whole
 // call still answers in about one Timeout rather than one per file, inside the runtime's hook
 // timeout. A request that fails or times out allows its own file only, as a single request does.
 func evaluateCandidates(phase policycontract.Phase, candidates []policyCandidate) (policycontract.Response, int) {
 	responses := make([]policycontract.Response, len(candidates))
-	slots := make(chan struct{}, maxConcurrentPolicyRequests)
+	slots := make(chan struct{}, policyConcurrency())
 	var wg sync.WaitGroup
 	for i := range candidates {
 		wg.Add(1)
