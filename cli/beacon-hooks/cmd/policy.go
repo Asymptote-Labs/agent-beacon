@@ -148,12 +148,12 @@ const errPatchTooLargeToCheck = "Beacon could not ask the policy provider about 
 //
 //   - The provider failed or timed out on it. That allows the file, as it allows a single call:
 //     the seam fails open on provider errors.
-//   - Beacon never asked, because the call named more files than fit in the budget. When the
-//     provider answered every file it was asked about, that is not a provider error, and allowing
-//     it would let an agent pad a patch until a denied path is never asked about, so the call is
-//     refused, with a reason that tells the agent to split it. When the provider failed or timed
-//     out on any file it was asked about, it is not working, and the call fails open as any call
-//     to a broken provider does.
+//   - Beacon never asked, because the call named more files than fit in the budget. That is not a
+//     provider error. When the provider answered any file it was asked about, it is working, and
+//     allowing the unasked files would let an agent pad a patch until a denied path is never asked
+//     about, so the call is refused, with a reason that tells the agent to split it. Only when it
+//     answered none is it not working, and the call fails open as any call to a broken provider
+//     does.
 //
 // One candidate is a call as it always was: asked once, never refused for size.
 func evaluateCandidates(phase policycontract.Phase, candidates []policyCandidate) (policycontract.Response, int) {
@@ -186,19 +186,20 @@ func evaluateCandidates(phase policycontract.Phase, candidates []policyCandidate
 			return resp, i
 		}
 	}
-	// Files left unasked refuse the call only when the provider answered every file it was asked
-	// about. A provider that timed out or failed on any of them is not working, and a call to a
-	// provider that is not working fails open, however many files it names: the budget ran out
-	// because the provider was slow, not because the agent padded the patch past a healthy one.
-	unasked, providerFailed := false, false
+	// Files left unasked refuse the call whenever the provider gave a real answer about any file it
+	// was asked about: it is working, and allowing the unasked files would let an agent pad a patch
+	// -- or add one file the provider fails on -- until a denied path is never asked about. Only a
+	// provider that answered nothing at all is not working, and a call to it fails open however many
+	// files it names, as any call to a broken provider does.
+	unasked, anyAnswered := false, false
 	for i := range candidates {
 		if !asked[i] {
 			unasked = true
-		} else if !answered[i] {
-			providerFailed = true
+		} else if answered[i] {
+			anyAnswered = true
 		}
 	}
-	if unasked && !providerFailed {
+	if unasked && anyAnswered {
 		return policycontract.Response{Decision: policycontract.DecisionDeny, Reason: errPatchTooLargeToCheck}, -1
 	}
 	if len(responses) == 0 {
