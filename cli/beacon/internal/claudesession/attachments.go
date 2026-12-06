@@ -161,6 +161,82 @@ func (m *mapper) contextEvent(record Record, kind string, texts []string, rawKey
 	return ev, true
 }
 
+// emitAttachedMedia records an image or document block of a person's message: an image pasted or
+// sent with the prompt (an Agent SDK program, a stream-json message), or a PDF or plain-text
+// document attached the same way. It is not what they typed, so it is no part of
+// prompt.submitted; it is attached_file context with the text the block carries, which is where an
+// instruction hidden in an image's metadata, a PDF's text or a text document is, and the block's
+// type, media type, size and digest in raw.claude_attachment. Encoded bytes are recorded as
+// asymptoteobserve.ApplyAttachedMedia records them and are not kept; a text document's text as
+// asymptoteobserve.ApplyContext records it, with its source_type. A block that holds no bytes or
+// text (a URL or file reference) records nothing.
+func (m *mapper) emitAttachedMedia(record Record, block int, content map[string]interface{}) {
+	ev := m.base(record, "session.context", "session", schema.SeverityInfo, schema.FidelityObserved,
+		"Claude Code context exposed to the model")
+	var provenance map[string]interface{}
+	if texts, sourceType, ok := documentText(content); ok {
+		if !asymptoteobserve.ApplyContext(&ev, asymptoteobserve.SystemContextAttachedFile,
+			asymptoteobserve.SystemContextSourceTranscript, texts) {
+			return
+		}
+		mediaType := stringValue(mapValue(content["source"])["media_type"])
+		provenance = asymptoteobserve.DecodeMedia([]byte(strings.Join(texts, "\n")), mediaType).Summary()
+		provenance["source_type"] = sourceType
+	} else {
+		media, ok := blockMedia(content)
+		if !ok {
+			return
+		}
+		asymptoteobserve.ApplyAttachedMedia(&ev, asymptoteobserve.SystemContextSourceTranscript, media)
+		provenance = media.Summary()
+	}
+	provenance["type"] = stringValue(content["type"])
+	ev.Raw = map[string]interface{}{"claude_session": m.raw(record), "claude_attachment": provenance}
+	m.append(record, "session.context:media."+itoa(block), ev)
+}
+
+// documentText reads the text of a document block whose source is plain text: a "text" source's
+// data, or the text blocks of a "content" source. It returns the source's type, and reports false
+// for any other block.
+func documentText(content map[string]interface{}) ([]string, string, bool) {
+	if stringValue(content["type"]) != "document" {
+		return nil, "", false
+	}
+	source := mapValue(content["source"])
+	switch sourceType := stringValue(source["type"]); sourceType {
+	case "text":
+		return []string{stringValue(source["data"])}, sourceType, true
+	case "content":
+		var texts []string
+		switch blocks := source["content"].(type) {
+		case string:
+			texts = []string{blocks}
+		case []interface{}:
+			for _, raw := range blocks {
+				if block := mapValue(raw); stringValue(block["type"]) == "text" {
+					texts = append(texts, stringValue(block["text"]))
+				}
+			}
+		}
+		return texts, sourceType, true
+	}
+	return nil, "", false
+}
+
+// blockMedia decodes the bytes of an image or document content block whose source is base64, and
+// reports false for any other block.
+func blockMedia(content map[string]interface{}) (asymptoteobserve.Media, bool) {
+	source := mapValue(content["source"])
+	if stringValue(source["type"]) != "base64" {
+		return asymptoteobserve.Media{}, false
+	}
+	switch stringValue(content["type"]) {
+	case "image", "document":
+		return asymptoteobserve.DecodeBase64Media(stringValue(source["data"]), stringValue(source["media_type"]))
+	}
+	return asymptoteobserve.Media{}, false
+}
+
 // textList reads a string or a list of strings, which is how attachments hold their text.
 func textList(value interface{}) []string {
 	switch v := value.(type) {

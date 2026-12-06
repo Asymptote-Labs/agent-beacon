@@ -59,6 +59,18 @@ func ApplyContext(ev *Event, kind, source string, texts []string) bool {
 	return true
 }
 
+// ApplyAttachedMedia records on ev an image or document the person attached to a prompt, which
+// the model reads on their authority but which is not what they typed: a session.context of kind
+// SystemContextAttachedFile with the text the media carries (Media.Text) in
+// gen_ai.system_instructions, as ApplyContext records it. Media with no text Beacon reads still
+// gets the kind, so the event says the model was given it; its type, size and digest are the
+// caller's to keep with the event's provenance (Media.Summary).
+func ApplyAttachedMedia(ev *Event, source string, media Media) {
+	if !ApplyContext(ev, SystemContextAttachedFile, source, []string{media.Text}) {
+		ev.SystemContext = &SystemContextInfo{Kind: SystemContextAttachedFile, Source: source}
+	}
+}
+
 // ContextCost is what text takes of ContextBudget when ApplyContext records it, so a caller can
 // hold back for a later event the texts that would not fit in this one.
 func ContextCost(text string) int {
