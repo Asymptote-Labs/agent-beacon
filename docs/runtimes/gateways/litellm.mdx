@@ -121,8 +121,13 @@ connection: a success log can contain the prompt and reply, although the
 receiver reads only identifiers, model, and usage fields.
 
 The callback matches the guardrail's virtual-key hash and `litellm_call_id`.
-It reuses the request's client identity, session headers, and model, and
-deduplicates retries while the corresponding store entry is retained. The
+It reuses the request's client identity, session headers, and model, so the
+usage lands in the same session as the call's request and reply, and
+deduplicates retries while the corresponding store entry is retained. Cache
+reads and cache writes are recorded apart from input tokens. Records are read
+one at a time, so a large flush is not refused; a single record over 64 MiB is
+answered with 413. When the gateway has no room to record a report it answers
+503 and records nothing, so LiteLLM's retry is recorded. The
 correlation and deduplication entries expire after one hour and can be evicted
 earlier by a bounded store. Logs for unknown or expired calls are skipped.
 Each matched report adds an observed response callback to the gateway counters.

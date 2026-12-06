@@ -57,6 +57,9 @@ func NewWithStore(cfg Config, log *slog.Logger, st store.Store) (gateway.Adapter
 	if cfg.UsageCallback && st == nil {
 		return nil, errors.New("litellm usage_callback requires a call store")
 	}
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
 	if cfg.Name == "" {
 		cfg.Name = "litellm"
 	}
@@ -159,12 +162,18 @@ func (a *adapter) guardrail(w http.ResponseWriter, r *http.Request, h gateway.Ha
 		c.BodyBytes = int64(cap(c.Body) + cap(c.RequestBody))
 	}
 	handed = true
+	var correlate *store.Entry
 	if a.cfg.UsageCallback && c.ID != "" && c.Phase == gateway.PhaseRequest {
-		if err := a.rememberCall(r.Context(), c, req.RequestData.KeyHash); err != nil {
+		if entry, err := a.callEntry(c, req.RequestData.KeyHash, req.TraceID != ""); err != nil {
 			a.log.Warn("could not correlate LiteLLM token usage", "error", err)
+		} else {
+			correlate = &entry
 		}
 	}
 	writeVerdict(w, h.Handle(r.Context(), c))
+	if correlate != nil {
+		go a.remember(r.Context(), *correlate)
+	}
 }
 
 // unread is a callout that goes unrecorded before its payload is read (refused, too large, cut
