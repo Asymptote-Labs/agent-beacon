@@ -588,6 +588,7 @@ func (b *builder) toolCall(tc llm.ToolCall, call harness.Call, complete func(*ob
 	case harness.Read:
 		e = b.event("file.read", "file", obs.FidelityInferred)
 		e.File = &obs.FileInfo{Path: call.Path, Operation: "read"}
+		e.Truncated = call.TargetsTruncated
 	case harness.MCP:
 		e = b.event("mcp.tool_invoked", "mcp", obs.FidelityInferred)
 		e.MCP = mcpTarget(call)

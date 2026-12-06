@@ -80,6 +80,8 @@ type Call struct {
 	// "include[2]". The primary target leaves this empty. It is recorded in tool.argument so each
 	// target has a distinct event.id.
 	Argument string
+	// TargetsTruncated marks the primary call when the read_many_files cap omits a target.
+	TargetsTruncated bool
 }
 
 // maxToolName bounds a tool name as a bound call carries it, and with it the MCP server and tool
@@ -108,7 +110,7 @@ func (h Harness) Bind(name, arguments string) (call Call, others []Call) {
 		// Claude Code and Codex: mcp__<server>__<tool>.
 		c.Kind = MCP
 		c.Server, c.Tool, _ = strings.Cut(strings.TrimPrefix(name, "mcp__"), "__")
-	case strings.HasPrefix(name, "mcp_"):
+	case (h.Name == "gemini_cli" || h.Name == "vscode_copilot") && strings.HasPrefix(name, "mcp_"):
 		// Gemini CLI and VS Code Copilot Chat: mcp_<server>_<tool>.
 		const gitHubServer = "github_mcp_se"
 		server, tool, _ := strings.Cut(strings.TrimPrefix(name, "mcp_"), "_")
@@ -140,7 +142,7 @@ func (h Harness) Bind(name, arguments string) (call Call, others []Call) {
 		}
 		return bindEach(c, parseArgs(arguments), argString, readTarget, k1, k2, k3)
 	case name == "read_file":
-		return bindEach(c, parseArgs(arguments), argString, fileTarget, "file_path", "filePath", "absolute_path")
+		return bindEach(c, parseArgs(arguments), argString, fileTarget, "file_path", "filePath", "absolute_path", "path")
 	case name == "read_many_files":
 		return bindReadMany(c, parseArgs(arguments))
 	case name == "WebFetch" || name == "webfetch" || name == "fetch" || name == "web_fetch":
@@ -212,6 +214,10 @@ func bindReadMany(c Call, args map[string]any) (Call, []Call) {
 			if path == "" || seen[path] {
 				continue
 			}
+			if len(others) == maxReadManyExtraTargets {
+				c.TargetsTruncated = true
+				return c, others
+			}
 			seen[path] = true
 			if c.Path == "" {
 				c.Path = path
@@ -220,9 +226,6 @@ func bindReadMany(c Call, args map[string]any) (Call, []Call) {
 			other := fileTarget(c, path)
 			other.Argument = key + "[" + strconv.Itoa(i) + "]"
 			others = append(others, other)
-			if len(others) == maxReadManyExtraTargets {
-				return c, others
-			}
 		}
 	}
 	return c, others

@@ -422,6 +422,82 @@ func TestGeminiAndCopilotToolEvents(t *testing.T) {
 	}
 }
 
+func TestSingleUnderscoreToolOutsideGeminiAndCopilot(t *testing.T) {
+	p, s := newPipeline(t, Config{})
+	p.Handle(context.Background(), anthropic("c1", gateway.PhaseResponse, "m",
+		`{"id":"reply","content":[{"type":"tool_use","id":"a","name":"mcp_a_b","input":{}}]}`))
+	p.Close()
+
+	evs := s.events()
+	if got := actions(evs); !slices.Equal(got, []string{"tool.invoked"}) {
+		t.Fatalf("actions %v, want [tool.invoked]", got)
+	}
+	e := evs[0].Written()
+	if e.MCP != nil || e.Tool == nil || e.Tool.Name != "mcp_a_b" {
+		t.Errorf("tool %+v, MCP %+v, want mcp_a_b without MCP metadata", e.Tool, e.MCP)
+	}
+}
+
+func TestRulesSeeReadManyTruncation(t *testing.T) {
+	rule, err := threatrules.Compile(&threatrules.Rule{
+		ID: "read-many-truncated", Version: 1, Title: "Truncated multi-file read",
+		Severity: obs.SeverityLow, Status: threatrules.StatusExperimental, Posture: threatrules.PostureDetect,
+		Emit:  threatrules.Emit{Reason: "The gateway omitted additional read targets"},
+		Match: `e.event.action == "file.read" && e.tool.name == "read_many_files" && e.field_truncated`,
+		Tests: []threatrules.Fixture{{
+			Name: "complete", Verdict: threatrules.VerdictNoMatch,
+			Events: []threatrules.FixtureEvent{{Event: obs.Event{Event: obs.EventInfo{Action: "file.read"}}}},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name         string
+		distinct     int
+		wantFindings int
+	}{
+		{"at_limit_with_duplicates", 65, 0},
+		{"over_limit", 70, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			paths := make([]string, tc.distinct)
+			for i := range paths {
+				paths[i] = fmt.Sprintf("docs/file%d.md", i)
+			}
+			include := append(paths, paths[0], "")
+			reply := fmt.Sprintf(`{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read_many_files","args":{"include":%s}}}]}}]}`, mustJSON(t, include))
+			p, s := newPipeline(t, Config{})
+			p.Handle(context.Background(), &gateway.Call{
+				Gateway: "test", ID: "c1", Phase: gateway.PhaseResponse, Protocol: llm.GeminiGenerateContent,
+				Body: []byte(reply), Client: gateway.Client{UserAgent: "GeminiCLI/0.9"},
+			})
+			p.Close()
+
+			var reads []obs.Event
+			for _, e := range s.events() {
+				if e.Beacon.Event.Action == "file.read" {
+					reads = append(reads, e.Beacon)
+				}
+			}
+			if got := len(reads); got != 65 {
+				t.Fatalf("file.read events = %d, want 65", got)
+			}
+			findings, err := threatrules.ScanEvents([]*threatrules.CompiledRule{rule}, reads)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(findings); got != tc.wantFindings {
+				t.Fatalf("truncation rule matched %d times, want %d", got, tc.wantFindings)
+			}
+			if len(findings) == 1 && findings[0].Events[0].File.Path != paths[0] {
+				t.Errorf("truncation marked path %q, want primary path %q", findings[0].Events[0].File.Path, paths[0])
+			}
+		})
+	}
+}
+
 // A streamed reply carries its token counts in its last chunk; OpenAI counts cached tokens inside
 // the input, and gen_ai.usage counts them apart.
 func TestStreamedReplyUsage(t *testing.T) {
