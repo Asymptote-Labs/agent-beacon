@@ -180,6 +180,10 @@ func resolveSessionID(input map[string]interface{}, platform string) string {
 	// spelling.
 	case "pi", "omp", "prime", "omo":
 		return getFirstStr(input, "sessionId", "session_id", "sessionID")
+	// The Beacon Amp plugin lifts the thread id (`T-...`) onto the envelope as `sessionId`. An Amp
+	// thread is what a session is everywhere else: one conversation, resumable.
+	case ampPlatform:
+		return getFirstStr(input, "sessionId", "session_id")
 	// The Beacon plugin lifts OpenClaw's session id onto the envelope from the hook context,
 	// falling back to the event's own when the context did not carry one. `sessionKey` is
 	// deliberately not read here: it is the *conversation* key, stable across the session-id
@@ -308,6 +312,14 @@ func resolveCwd(input map[string]interface{}, platform string) string {
 	}
 	if platform == "opencode" {
 		if cwd := getFirstStr(input, "cwd", "directory", "worktree"); cwd != "" {
+			return cwd
+		}
+	}
+	if platform == ampPlatform {
+		// The plugin sends the workspace root Amp reports to plugins. Amp running without a
+		// workspace has none, and the field is then left absent rather than filled with the
+		// directory the plugin process happens to be in.
+		if cwd := getFirstStr(input, "cwd"); cwd != "" {
 			return cwd
 		}
 	}

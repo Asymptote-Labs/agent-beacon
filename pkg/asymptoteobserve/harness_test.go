@@ -54,6 +54,9 @@ func TestHarnessSpellingsConvergeOnCanonicalNames(t *testing.T) {
 		// Harness² writes its own name with a superscript; the session collector writes harness2.
 		"harness2": {"harness2", "Harness2", "Harness²", "harness^2", "harness_2", "harness-2", "Harness 2", "harness2_cli",
 			"harness2-cli", "google-research/harness2", "google_research/harness2", "google_harness2", "google-harness2"},
+		// @sourcegraph/amp is the old npm name; @ampcode/cli replaced it.
+		"amp": {"amp", "Amp", "AMP", "amp_cli", "amp-cli", "Amp CLI", "ampcode", "AmpCode", "amp_code", "amp-code", "Amp Code",
+			"sourcegraph_amp", "sourcegraph-amp", "Sourcegraph Amp", "@sourcegraph/amp", "@ampcode/cli", "ampcode/cli"},
 		"": {"", "   ", "\t"},
 	} {
 		for _, in := range spellings {
@@ -96,7 +99,7 @@ func TestCanonicalNamesAreStableUnderRenormalization(t *testing.T) {
 		"claude_code", "codex_cli", "codex_desktop", "gemini_cli", "antigravity_cli", "vscode_copilot",
 		"copilot_cli", "claude_web", "chatgpt_web", "claude_cowork", "claude_agent_sdk",
 		"openclaw_gateway", "pi_cli", "omp", "cline", "qwen_code", "prime_agent", "omo_senpi", "vercel_fx",
-		"muse_code", "openhands", "grok_bot", "kiro", "goose", "deepseek_harness", "kimi_code", "cortex_code", "junie_cli", "harness2",
+		"muse_code", "openhands", "grok_bot", "kiro", "goose", "deepseek_harness", "kimi_code", "cortex_code", "junie_cli", "harness2", "amp",
 	} {
 		if got := NormalizeHarnessName(canonical); got != canonical {
 			t.Errorf("NormalizeHarnessName(%q) = %q; a canonical name must survive being normalized again", canonical, got)
@@ -157,6 +160,9 @@ func TestLookalikeNamesAreNotAttributedToTheHarness(t *testing.T) {
 		// for the code around a model. Harness² drives OpenCode and Codex, which keep their own names.
 		"harness2": {"harness", "Harness", "harness.io", "harness-cli", "harness_cli", "harness-delegate", "harness_ci",
 			"agent-harness", "harness3", "harness22", "harness2-runner", "HARNESS2_RUNS_DIR"},
+		// Three letters live inside many words, so only the exact spellings are Amp.
+		"amp": {"ampere", "amplify", "camp", "example", "timestamp", "champion", "amp_server", "amp-worker", "amps",
+			"ampcode.com", "@ampcode/plugin", "@ampcode/sdk", "sourcegraph", "cody", "google_amp", "~/.config/amp"},
 	} {
 		for _, name := range names {
 			if got := NormalizeHarnessName(name); got == harness {
