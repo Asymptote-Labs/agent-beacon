@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/logging"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/policy"
@@ -109,13 +110,13 @@ func enforcePolicy(logger *logging.Logger, input map[string]interface{}, session
 	return deny
 }
 
-// policyConcurrency is how many provider processes one call runs at once: the host's CPU count,
-// capped. A provider is judged by whether it answers within policy.Timeout when run alone, so
-// running more copies than the host has cores would make every request slower than that -- and a
-// request that times out fails open, which would let an agent turn a working provider into an
-// allow by padding a patch with files. A queued request's timeout starts only once it runs.
+// policyConcurrency is how many provider processes one call runs at once: the CPUs this process
+// may use (GOMAXPROCS, which follows a container's CPU quota), capped. A provider is judged by
+// whether it answers within policy.Timeout when run alone, so running more copies than that would
+// make every request slower than it -- and a request that times out fails open, which would let an
+// agent turn a working provider into an allow by padding a patch with files.
 func policyConcurrency() int {
-	n := runtime.NumCPU()
+	n := runtime.GOMAXPROCS(0)
 	if n < 1 {
 		return 1
 	}
@@ -128,17 +129,34 @@ func policyConcurrency() int {
 // maxConcurrentPolicyRequests caps policyConcurrency on hosts with many cores.
 const maxConcurrentPolicyRequests = 16
 
+// policyCallBudget bounds how long one call may spend asking the provider about its files. It sits
+// well inside the shortest pre-tool hook timeout Beacon installs where a call can name several
+// files (Junie's 30 s), so the hook always answers rather than being killed.
+var policyCallBudget = 20 * time.Second
+
+// errPatchTooLargeToCheck is the reason a call is refused when Beacon could not ask the provider
+// about every one of its files inside policyCallBudget.
+const errPatchTooLargeToCheck = "Beacon could not ask the policy provider about every file of this patch in time; split it into smaller patches"
+
 // evaluateCandidates asks the provider about every candidate and returns the first denial in
-// candidate order, with its index, or an allow and -1.
+// candidate order, with its index; or, when the budget ran out before every candidate was asked,
+// a denial of the whole call with index -1; or an allow and -1.
 //
-// The requests run concurrently, as many at once as policyConcurrency allows, each with the
-// provider's own Timeout. Every file of a patch
-// gets a decision, however many files precede it -- a shared budget asked about in sequence
-// would let an agent push a denied path past it by listing other files first -- and the whole
-// call still answers in about one Timeout rather than one per file, inside the runtime's hook
-// timeout. A request that fails or times out allows its own file only, as a single request does.
+// The requests run concurrently, as many at once as policyConcurrency allows, and each one starts
+// only if a full policy.Timeout still fits in policyCallBudget, so every request that runs gets the
+// time a lone request gets. Two different things can then leave a file without a deny:
+//
+//   - The provider failed or timed out on it. That allows the file, as it allows a single call:
+//     the seam fails open on provider errors.
+//   - Beacon never asked, because the call named more files than fit in the budget. That is not a
+//     provider error, and allowing it would let an agent pad a patch until a denied path is never
+//     asked about, so the call is refused, with a reason that tells the agent to split it.
+//
+// One candidate is a call as it always was: asked once, never refused for size.
 func evaluateCandidates(phase policycontract.Phase, candidates []policyCandidate) (policycontract.Response, int) {
 	responses := make([]policycontract.Response, len(candidates))
+	asked := make([]bool, len(candidates))
+	deadline := time.Now().Add(policyCallBudget)
 	slots := make(chan struct{}, policyConcurrency())
 	var wg sync.WaitGroup
 	for i := range candidates {
@@ -147,6 +165,10 @@ func evaluateCandidates(phase policycontract.Phase, candidates []policyCandidate
 			defer wg.Done()
 			slots <- struct{}{}
 			defer func() { <-slots }()
+			if len(candidates) > 1 && time.Until(deadline) < policy.Timeout {
+				return
+			}
+			asked[i] = true
 			responses[i] = policy.Evaluate(context.Background(), policy.Request{
 				Phase:    phase,
 				Platform: platformFlag,
@@ -158,6 +180,11 @@ func evaluateCandidates(phase policycontract.Phase, candidates []policyCandidate
 	for i, resp := range responses {
 		if resp.Denied() {
 			return resp, i
+		}
+	}
+	for _, wasAsked := range asked {
+		if !wasAsked {
+			return policycontract.Response{Decision: policycontract.DecisionDeny, Reason: errPatchTooLargeToCheck}, -1
 		}
 	}
 	if len(responses) == 0 {
