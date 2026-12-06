@@ -633,6 +633,9 @@ func NormalizeCodexToolResult(event *Event, attrs map[string]interface{}) {
 	if fields.MCP != nil {
 		event.MCP = fields.MCP
 	}
+	if fields.File != nil {
+		event.File = fields.File
+	}
 	event.Content = fields.Content
 	if event.GenAI == nil {
 		event.GenAI = &GenAIInfo{}

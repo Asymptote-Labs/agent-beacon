@@ -511,20 +511,29 @@ func (m *mapper) emitToolResult(record Record, item *ResponseItem) {
 	if call.Name == "" {
 		call.Name, call.Namespace = item.Name, item.Namespace
 	}
+	output, media := toolOutput(item.Output)
 	fields := asymptoteobserve.NormalizeCodexToolResult(asymptoteobserve.CodexToolResult{
 		Name:      call.Name,
 		Namespace: call.Namespace,
 		CallID:    call.ID,
 		Arguments: call.Input,
-		Output:    toolOutputText(item.Output),
+		Output:    output,
 		Failed:    isErrorStatus(item.Status),
 	})
 	ev := m.base(record, fields.Action, fields.Category, fields.Severity, schema.FidelityObserved, fields.Message)
 	ev.Tool = fields.Tool
+	ev.File = fields.File
 	ev.Command = fields.Command
 	ev.MCP = fields.MCP
 	ev.Content = fields.Content
 	ev.GenAI = mergeGenAI(ev.GenAI, &schema.GenAIInfo{Tool: fields.GenAITool})
+	if len(media) > 0 {
+		summaries := make([]interface{}, len(media))
+		for i, item := range media {
+			summaries[i] = item.Summary()
+		}
+		ev.Raw = map[string]interface{}{"codex_session": m.raw(record), "codex_media": summaries}
+	}
 	m.append(record, "tool.result."+firstNonEmpty(call.ID, itoa(record.Line)), ev)
 }
 
@@ -626,16 +635,28 @@ func textFromContent(value interface{}) string {
 	}
 }
 
-func toolOutputText(value interface{}) string {
+// toolOutput reads a tool's output as the text Codex gave the model, and the images among it. An
+// image (view_image's result, an MCP tool's image) is an input_image item holding a base64 data
+// URL; it contributes the text it carries (asymptoteobserve.MediaText), not its bytes, and is
+// returned so its size and digest can be kept.
+func toolOutput(value interface{}) (string, []asymptoteobserve.Media) {
 	switch v := value.(type) {
 	case string:
-		return v
+		return v, nil
 	case []interface{}:
 		var parts []string
+		var media []asymptoteobserve.Media
 		for _, raw := range v {
 			if block, ok := raw.(map[string]interface{}); ok {
 				if text := strings.TrimSpace(firstString(block, "text", "content", "output")); text != "" {
 					parts = append(parts, text)
+				} else if stringValue(block["type"]) == "input_image" {
+					if image, ok := asymptoteobserve.DecodeDataURLMedia(stringValue(block["image_url"])); ok {
+						media = append(media, image)
+						if image.Text != "" {
+							parts = append(parts, image.Text)
+						}
+					}
 				}
 				continue
 			}
@@ -643,13 +664,13 @@ func toolOutputText(value interface{}) string {
 				parts = append(parts, s)
 			}
 		}
-		return strings.TrimSpace(strings.Join(parts, "\n"))
+		return strings.TrimSpace(strings.Join(parts, "\n")), media
 	default:
 		if value == nil {
-			return ""
+			return "", nil
 		}
 		data, _ := json.Marshal(value)
-		return string(data)
+		return string(data), nil
 	}
 }
 

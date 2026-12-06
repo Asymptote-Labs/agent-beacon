@@ -562,6 +562,9 @@ func toolResultText(value interface{}) string {
 			}
 			if text := firstString(block, "text", "content"); text != "" {
 				parts = append(parts, text)
+			} else if media, ok := blockMedia(block); ok && media.Text != "" {
+				// An image or PDF a tool returned, such as a Read of one: its text, not its bytes.
+				parts = append(parts, media.Text)
 			}
 		}
 		return strings.TrimSpace(strings.Join(parts, "\n"))
