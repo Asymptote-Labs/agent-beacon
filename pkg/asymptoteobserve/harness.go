@@ -408,6 +408,21 @@ func NormalizeHarnessName(name string) string {
 		lower == "cortexcode" || lower == "cortex_code_cli" || lower == "cortex-code-cli" ||
 		lower == "snowflake_cortex_code" || lower == "snowflake-cortex-code" || lower == "snowflake cortex code":
 		return "cortex_code"
+	// Junie CLI is JetBrains' terminal coding agent (`junie`, npm @jetbrains/junie). The canonical
+	// spelling is `junie_cli`, after gemini_cli and copilot_cli: the same agent also runs inside
+	// JetBrains IDEs, and the hooks Beacon installs live in the CLI's own `~/.junie/config.json`,
+	// which is the surface this name records.
+	//
+	// Equality against a closed set rather than Contains(lower, "junie"), for the reason every
+	// recent runtime gives: JetBrains names its other AI products beside this one -- the AI
+	// Assistant, Mellum, the IDE-embedded MCP server (`mcp_ijembedded_*` tool names) -- and a
+	// substring rule on the vendor word would file any of them here. Bare `jetbrains` is therefore
+	// not in the set. Bare `junie` is, because it is the binary's name and the `--platform` value
+	// Beacon's own installer writes.
+	case lower == "junie" || lower == "junie_cli" || lower == "junie-cli" || lower == "junie cli" ||
+		lower == "juniecli" || lower == "jetbrains_junie" || lower == "jetbrains-junie" || lower == "jetbrains junie" ||
+		lower == "@jetbrains/junie" || lower == "jetbrains/junie":
+		return "junie_cli"
 	// Harness² (google-research/harness2) is a framework that drives other agents rather than
 	// being one: it refines an OpenCode or Codex executor's harness by running that executor over
 	// benchmark tasks, many times per task. Beacon reads the trajectories it records under its runs

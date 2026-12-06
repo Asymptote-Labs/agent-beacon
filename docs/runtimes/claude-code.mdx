@@ -42,6 +42,8 @@ beacon endpoint claude sync
 
 The sync path is local and offline. It appends mapped events to the runtime log with `harness.collection_method=poll`, so it can recover historical sessions or sessions that ran before hooks were installed, but it cannot hold, approve, deny, or delay tool calls. Use `beacon endpoint claude sync --print` to preview mapped events without writing the runtime log or advancing the cursor.
 
+A session resumed from a transcript outside that directory (`claude --resume /path/to/session.jsonl`) writes its own transcript beside that file, not under `projects`. Beacon's hooks note such a transcript's path, and only such a path, in `~/.beacon/endpoint/active-sessions.json`, and the sync reads it as well, so the history the resumed session sends the model is recorded like any other session's. A noted path is read only when it is a regular `.jsonl` file owned by the account running the sync; a system-mode sync runs confined to the console user's home, so it reads only noted paths inside that home (a transcript resumed from `/tmp` or `/Users/Shared` is left to a user-mode sync). A path not seen for 14 days is dropped. `--projects-dir` reads the named directory alone.
+
 Install, hook install, discovery, inventory, session sync, `beacon handoff`, `beacon mcp connect` and Beacon's skills install honor `CLAUDE_CONFIG_DIR` as Claude Code does: when it is set, `settings.json`, `.claude.json`, `skills` and `projects` are read and written there instead of `~/.claude` and `~/.claude.json`. The scheduled inventory job starts without your shell's environment, so a per-user `beacon endpoint install` or `repair` writes the `CLAUDE_CONFIG_DIR` it resolved into the job's launchd or systemd definition. If you change `CLAUDE_CONFIG_DIR` later, run `beacon endpoint repair` from a shell that has the new value. System-mode installs do not record it.
 
 ## Claude Code Cloud Agents
@@ -84,7 +86,7 @@ beacon endpoint install --claude-capture-model-context
 
 With the flag, install and repair set `OTEL_LOG_RAW_API_BODIES=1` in `~/.claude/settings.json`, and the choice is recorded as `claude_capture_model_context` in Beacon's `config.json`. Without it, they remove an inline setting (`1` or `true`), so a repair without the flag turns capture off. Neither touches `0` (off) or `file:<dir>` (bodies written to files). `beacon ci exec` does not set the variable; a CI job opts in by setting `OTEL_LOG_RAW_API_BODIES=1` (or `true`) in its own environment, and the job's collector then keeps the same context an opted-in endpoint does.
 
-Whatever turned the bodies on, the collector filters them in its `claude_api_body` processor. The processor runs before every destination, including the local runtime log, Falcon, and Splunk HEC. With capture on, it keeps only the context listed below. With capture off, it drops every body, so turning `OTEL_LOG_RAW_API_BODIES` on yourself sends Beacon nothing it keeps. The `claude_code.api_request` event already records each model call.
+Whatever turned the bodies on, the collector filters them in its `claude_api_body` processor. The processor runs before every destination, including the local runtime log, Falcon, and Splunk HEC. With capture on, it keeps only the context listed below, and never the conversation. With capture off, it drops every body, so turning `OTEL_LOG_RAW_API_BODIES` on yourself sends Beacon nothing it keeps. The `claude_code.api_request` event already records each model call.
 
 The generated collector config names the `claude_api_body` processor, which collectors older than this release do not have. Install checks the collector binary it is about to use and stops with an error if the processor is missing, for example when an older `beacon-otelcol` is earlier on `PATH` or passed with `--collector`.
 
@@ -92,7 +94,7 @@ The generated collector config names the `claude_api_body` processor, which coll
 
 Claude Code's WebFetch tool does not return the page to the main model. It sends the page to a separate summarizer model call, and the main model only receives the summary. The only place Claude Code reports that page is the summarizer call's API request body.
 
-- **The WebFetch summarizer request** (`query_source=web_fetch_apply`) is kept, but only the text of its user messages: the fetched page and the summarizer prompt. Beacon removes `body` and `body_ref` and forwards that text as `beacon.web_fetch.input`, with secrets redacted and capped at 4096 characters. It never includes the summarizer's system prompt, tool definitions, or non-text blocks.
+- **The WebFetch summarizer request** (`query_source=web_fetch_apply`) is kept, but only the text of its user messages: the fetched page and the summarizer prompt. Beacon removes `body` and `body_ref` and forwards that text as `beacon.web_fetch.input`, with secrets redacted and capped at 4096 characters. It never includes the summarizer's system prompt, tool definitions, or non-text blocks; its system prompt is recorded as any request's is ([System prompt and tool definitions](#system-prompt-and-tool-definitions)).
 - **The summarizer's response is dropped** with every other body.
 
 In the runtime log, the page is a `tool.invoked` event for the `WebFetch` tool, with the text in `gen_ai.tool.call.result`. It is not recorded as `prompt.text`, because it is third-party content, not something the user typed. Threat rules see it as `e.gen_ai.tool.call.result_text`, the same as fetched pages from other runtimes, and `indirect-injection-in-tool-result` evaluates it.
@@ -108,7 +110,7 @@ Limits:
 
 Every model request carries the tool definitions Claude Code shows the model, and its API request body is the only place Claude Code reports them. A description is server-authored text the model reads before it decides to call anything, which is where tool poisoning puts its instructions.
 
-- **From each request body,** Beacon keeps only the name and description of each MCP tool (`mcp__<server>__<tool>`). Built-in tools, input schemas, the conversation, and the system prompt are not kept. Each description is redacted and capped at 4096 characters.
+- **From each request body,** Beacon keeps the name and description of each MCP tool (`mcp__<server>__<tool>`), followed by every description in its input schema, one per line: a parameter's description is server-authored text the model reads too. Each description is redacted and capped at 4096 characters.
 - **Each tool is listed once per session,** and again only when its description changes, anywhere in it, including past the 4096 characters kept. Every request repeats the whole tools array, so the processor remembers what it has sent for each session and forwards only what is new, as `beacon.mcp.tools`, in place of the body. A collector restart forgets that, which costs one more listing per tool.
 - **In the runtime log,** each tool is an `mcp.tool_listed` event with `mcp.server`, `mcp.tool`, `gen_ai.tool.name`, and `gen_ai.tool.description`, and a `content` marker of the whole description, as for the fetched page. It is an advertisement, not a call, so it is never counted as MCP activity. `mcp-poisoned-tool-description` matches it, so a poisoned description raises an alert when the model is shown it rather than only once the tool runs.
 
@@ -118,6 +120,21 @@ Limits:
 - With the flag, the local OTLP receiver accepts gRPC messages up to 32 MiB, so a Claude Code export that carries several request bodies is not rejected along with the events batched with it.
 - Beacon never reads body files, so `file:<dir>` mode does not record descriptions.
 - The processor counts a tool as listed when it hands the record on. Exports run later, and their errors do not reach the processor, so a listing that a destination fails to write is not sent again for that session until the description changes or the collector restarts. Without the processor, the local log and Falcon count a listing only once they have written it.
+
+#### System prompt and tool definitions
+
+The system prompt is text the model takes as instructions, and some of it is not Claude Code's own: an output style, text appended with `--append-system-prompt`, the `language` setting, and a custom subagent's definition, which is that subagent's system prompt. So is a tool definition: `--json-schema` adds a `StructuredOutput` tool whose input schema is the schema it was given. With capture on, Beacon reads both from the request bodies.
+
+- **The system prompt** is read from the request's system blocks and from the system-role messages Claude Code (2.1.332) puts in the conversation (environment, output style, language, date). Each request repeats it, so Beacon records it by section, a paragraph between blank lines, and records a section once per session: the first request records the whole prompt, and a later one, a subagent's or one in a later turn, records only the sections it changed or added. The block in which Claude Code states its version and entry point (`x-anthropic-billing-header`) is not recorded.
+- **Claude Code's own tools** (every tool that is not an MCP tool) are recorded once per session, and again when one changes: each tool's description followed by every description in its input schema.
+- **In the runtime log,** each request with something new is a `session.context` event per kind, with the text in `gen_ai.system_instructions`, which rules read as `e.gen_ai.system_instructions_text`: `system_context.kind` is `system_prompt` or `tool_definitions`, `system_context.source` is `api_request`, and `raw.tools` lists the tools in the order of their text. `poisoned-injected-context` evaluates both. The processor forwards them as `beacon.system_prompt` and `beacon.tool_definitions`, secrets redacted, each section or tool text capped at about 48 KB with the `hash` and `bytes` of its whole text.
+
+Limits:
+
+- The first request of a session records the whole system prompt and every tool definition, tens of kilobytes of text; later requests add only what changed. One event holds at most about 48 KB of text; what does not fit is recorded with the session's next request. A single section or tool longer than that is recorded cut, with `content.truncated`.
+- Beacon reads up to 256 MCP tools and 256 of Claude Code's own tools from one request, counted apart.
+- The conversation comes first in a request body, so in a long session a body cut at the content limit can end before the system prompt or the tools. What arrived whole is recorded; the rest is recorded from a later request that carries it whole.
+- The same limits on body files and on collector restarts apply as for MCP tools.
 
 Managed-ingest privacy is a separate forwarding policy and does not switch off local collection.
 
@@ -133,9 +150,10 @@ Managed-ingest privacy is a separate forwarding policy and does not switch off l
 | Hook lifecycle and tool telemetry | Supported. `beacon endpoint install` writes the hooks whenever the `claude` harness is selected; `beacon endpoint hooks install --harness claude` and `beacon endpoint hooks uninstall --harness claude` manage them separately |
 | Historical session sync | Supported through `beacon endpoint claude sync`; marked as poll collection |
 | Claude Code cloud agent sessions | Supported through cloud sandbox hooks with GCS upload |
-| Model-visible skill listings | Supported through Claude transcript `attachment.type=skill_listing`, one part per skill in `gen_ai.system_instructions`, with the skills named in `system_context`; invoked skill file bodies remain excluded |
-| Model-visible injected context | Supported through Claude transcript attachments: loaded instruction and rule files, hook output, the subagent listing, MCP server instructions, git status and @-mentioned files, each as `session.context` with the text in `gen_ai.system_instructions`; see [Session-file sync](#session-file-sync) |
-| Model-visible MCP tool descriptions | Opt-in with `--claude-capture-model-context`. One `mcp.tool_listed` per MCP tool per session; see [MCP tool descriptions](#mcp-tool-descriptions) |
+| Model-visible skill listings | Supported through Claude transcript `attachment.type=skill_listing`, one part per skill in `gen_ai.system_instructions`, with the skills named in `system_context` |
+| Model-visible injected context | Supported through Claude transcript attachments: loaded instruction and rule files, hook output, the subagent listing, MCP server instructions, git status and @-mentioned files, each as `session.context` with the text in `gen_ai.system_instructions`; also the bodies Claude Code expands for a typed custom command, an MCP server prompt, an invoked skill or a skill preloaded into a subagent; see [Session-file sync](#session-file-sync) |
+| Model-visible MCP tool descriptions | Opt-in with `--claude-capture-model-context`. One `mcp.tool_listed` per MCP tool per session, with its parameters' descriptions; see [MCP tool descriptions](#mcp-tool-descriptions) |
+| Model-visible system prompt and tool definitions | Opt-in with `--claude-capture-model-context`. `session.context` with `system_context.kind` `system_prompt` or `tool_definitions`, each section and tool once per session; see [System prompt and tool definitions](#system-prompt-and-tool-definitions) |
 | Local JSONL and dashboard | Supported |
 | MDM deployment | Supported through the system-mode package or MDM-managed settings |
 
@@ -144,6 +162,8 @@ Claude Code hooks cover `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostT
 The `SessionStart` hook also appends `export BEACON_SESSION_ID=<id>` and `export BEACON_HARNESS=claude_code` to the file Claude Code names in `CLAUDE_ENV_FILE`, so the shell commands of the session know which session they belong to and [`beacon share --current`](/cli/share#sharing-this-session) can share it. Nothing else is written there, and an id that is not a plain identifier is never written.
 
 The `PostToolUse` hook records an MCP tool's result on its live `mcp.tool_invoked` event, in `gen_ai.tool.call.result.content`. Claude Code rewrites the server's result before the hook sees it: an image stays an image, and text, audio, embedded resources and resource links arrive as text blocks, with audio and binary resources as notes naming the file Claude Code saved them to. Beacon stores an image as its media type, decoded size and SHA-256 rather than its bytes. Detection rules match the text blocks.
+
+A `Read` of an image or PDF returns its bytes as base64 in the hook's `tool_response.file`. Beacon records the live `file.read` with `gen_ai.tool.call.result.file` holding the file's decoded size (`bytes`), SHA-256 and the text it carries (`text`: a PNG's `tEXt`, `zTXt` and `iTXt` chunks, a PDF's text layer) in place of the base64, so `e.gen_ai.tool.call.result_text` matches an instruction hidden in the file. `beacon endpoint claude sync` reads the image or document block of the `tool_result` the same way.
 
 ## Normalized OTLP events
 
@@ -195,7 +215,8 @@ split on the skill names the attachment reports, and a `system_context` block
 `skill_name_hash` the configuration inventory records. Rules match the text as
 `e.gen_ai.system_instructions_text`. This is the model-visible index (skill
 names and descriptions), not an operator prompt, so it is never written to
-`prompt` or `gen_ai.input`. Invoked skill bodies are not captured by this mapping.
+`prompt` or `gen_ai.input`. An invoked skill's body is recorded separately (see
+[Command and skill bodies](#command-and-skill-bodies)).
 Metadata-only managed forwarding removes the listing text before upload and keeps
 `system_context`.
 
@@ -222,6 +243,43 @@ hook that replaced a tool's output; for any other the model never saw it. Beacon
 from before the rewrite, so its `command.executed` or `tool.completed` keeps the original and
 the `hook_output` event holds what the model read. Its date, environment, model and mode
 attachments are not recorded.
+
+An image, PDF or plain-text document sent in the person's message, as an Agent SDK program or a
+stream-json message sends one beside the prompt's text, is recorded the same way: a
+`session.context` of kind `attached_file`, never part of `prompt.submitted`, because the person did
+not type it. Its text is what Beacon reads from the bytes: a PNG's text chunks (`tEXt`, `zTXt`,
+`iTXt`, where captions, comments and generator prompts live; pixels are not read) and a PDF's text
+layer (the literal and hex strings of its uncompressed or FlateDecode content streams, read as a
+simple font's single-byte codes; text a composite font such as Identity-H draws as glyph IDs is
+not read. A stream a page's `/Contents`, an annotation's appearance or a form XObject names is
+read whatever keys its own dictionary carries, and image, font, color-profile and metadata
+streams no page draws are skipped). A document whose source is `text` (its `data`) or `content`
+(its text blocks) is recorded with that text.
+`raw.claude_attachment` holds the block's `type` (`image` or `document`), `media_type`, `bytes` and
+`sha256`, and for a text document its `source_type` (`text` or `content`), with `bytes` and
+`sha256` taken over its text; encoded bytes themselves are not kept. Media with no text Beacon reads
+is still recorded, without text.
+
+### Command and skill bodies
+
+When a custom command, an MCP server's prompt or a skill runs, Claude Code writes the text it
+expanded (the command file with its arguments substituted, the server's prompt text, the
+`SKILL.md` body) as a user entry it marks `isMeta`. The model reads it as part of the turn, but
+the person did not type it, so sync records it as `session.context` with `system_context.kind:
+instructions` and the text in `gen_ai.system_instructions`, never as `prompt.submitted`. The
+command it came from is in `raw.claude_command`:
+
+| `via` | When | Other fields |
+|---|---|---|
+| `typed` | The person typed the command, such as `/deploy prod` | `command`, `args` |
+| `tool` | The model loaded it with a tool call, such as the `Skill` tool | `command` (the skill, or the first word of a command line such as `/review-pr 123`), `args` (the rest of that line, or the call's `args`), `tool`, `tool_use_id` |
+| `preloaded` | A subagent's definition preloaded the skill into its first turn | `command` |
+
+A command named `mcp__<server>__<prompt>` also carries `mcp_server` and `mcp_prompt`. The typed
+command's own entry holds only its tags, so it is not recorded as a prompt and never becomes the
+session's title. Claude Code's own `isMeta` notes (the caveat before a local command's output,
+reminders, image paths, and the `Stop hook feedback` copy of a hook's block reason, which the
+`hook_blocking_error` attachment already records) are not recorded.
 
 Each text is split at line ends into parts of at most 1 KiB, so the writer's per-string limit
 does not hide the end of a long file from rules. A single line longer than 1 KiB is cut into

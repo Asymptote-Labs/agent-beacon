@@ -285,6 +285,66 @@ func TestResponseEvents(t *testing.T) {
 	}
 }
 
+func TestGeminiRepeatedCommandTurnsHaveDistinctEventIDs(t *testing.T) {
+	p, s := newPipeline(t, Config{})
+	reply := []byte(`{"candidates":[{"content":{"parts":[{"functionCall":{"name":"exec_command","args":{"cmd":"npm test"}}}]}}]}`)
+	requests := [][]byte{
+		[]byte(`{"contents":[{"role":"user","parts":[{"text":"test"}]}]}`),
+		[]byte(`{"contents":[{"role":"user","parts":[{"text":"test"}]},{"role":"model","parts":[{"functionCall":{"name":"exec_command","args":{"cmd":"npm test"}}}]},{"role":"user","parts":[{"functionResponse":{"name":"exec_command","response":{"output":"ok"}}}]}]}`),
+	}
+	for i, request := range requests {
+		p.Handle(context.Background(), &gateway.Call{
+			Gateway: "test", ID: fmt.Sprintf("g%d", i), Phase: gateway.PhaseResponse, Protocol: llm.GeminiGenerateContent,
+			Body: reply, RequestBody: request, Client: gateway.Client{UserAgent: "gemini-cli", Session: "s1"},
+		})
+	}
+	p.Close()
+	var ids []string
+	for _, event := range s.events() {
+		if event.Beacon.Event.Action == "command.executed" {
+			ids = append(ids, event.ID())
+		}
+	}
+	if len(ids) != 2 || ids[0] == ids[1] {
+		t.Fatalf("command.executed event IDs = %v, want two distinct IDs", ids)
+	}
+}
+
+func TestGeminiTrimmedHistoryDoesNotRecordResultAgain(t *testing.T) {
+	p, s := newPipeline(t, Config{})
+	contents := []string{
+		`{"role":"user","parts":[{"text":"discard me"}]}`,
+		`{"role":"model","parts":[{"text":"old reply"}]}`,
+		`{"role":"user","parts":[{"text":"run tests"}]}`,
+		`{"role":"model","parts":[{"functionCall":{"name":"exec_command","args":{"cmd":"go test ./..."}}}]}`,
+		`{"role":"user","parts":[{"functionResponse":{"name":"exec_command","response":{"output":"ok"}}}]}`,
+		`{"role":"model","parts":[{"text":"done"}]}`,
+		`{"role":"user","parts":[{"text":"next"}]}`,
+	}
+	send := func(id string, contents []string) {
+		p.Handle(context.Background(), &gateway.Call{
+			Gateway: "test", ID: id, Phase: gateway.PhaseRequest, Protocol: llm.GeminiGenerateContent,
+			Body:   []byte(`{"contents":[` + strings.Join(contents, ",") + `]}`),
+			Client: gateway.Client{UserAgent: "gemini-cli", Session: "s1"},
+		})
+	}
+	send("g1", contents)
+	send("g2", contents[2:])
+	p.Close()
+	var completed []*pipeline.Event
+	for _, event := range s.events() {
+		if event.Beacon.Event.Action == "tool.completed" {
+			completed = append(completed, event)
+		}
+	}
+	if len(completed) != 1 {
+		t.Fatalf("tool.completed events = %d, want the result recorded once", len(completed))
+	}
+	if tool := completed[0].Beacon.Tool; tool == nil || tool.Name != "exec_command" || tool.Command != "go test ./..." {
+		t.Fatalf("tool.completed target = %+v", tool)
+	}
+}
+
 // A streamed reply carries its token counts in its last chunk; OpenAI counts cached tokens inside
 // the input, and gen_ai.usage counts them apart.
 func TestStreamedReplyUsage(t *testing.T) {
@@ -309,6 +369,25 @@ func TestStreamedReplyUsage(t *testing.T) {
 	}
 	if r.ID != "chatcmpl-1" || !slices.Equal(r.FinishReasons, []string{"stop"}) || evs[1].Beacon.Model != "gpt-4o-2024-08-06" {
 		t.Errorf("response %+v, model %q (the reply's, as the call named none)", r, evs[1].Beacon.Model)
+	}
+}
+
+func TestGeminiReplyUsage(t *testing.T) {
+	body := `{"responseId":"r1","modelVersion":"gemini-2.5-pro-001","candidates":[{"content":{"parts":[{"text":"done"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":5,"cachedContentTokenCount":8,"thoughtsTokenCount":2,"toolUsePromptTokenCount":3,"totalTokenCount":30}}`
+	p, s := newPipeline(t, Config{})
+	p.Handle(context.Background(), &gateway.Call{Gateway: "test", ID: "c", Phase: gateway.PhaseResponse, Protocol: llm.GeminiGenerateContent, Model: "gemini-2.5-pro", Body: []byte(body),
+		Client: gateway.Client{Headers: map[string]string{"session_id": "s"}}})
+	p.Close()
+	evs := s.events()
+	if got := actions(evs); !slices.Equal(got, []string{"agent.message", "token.usage"}) {
+		t.Fatalf("actions %v", got)
+	}
+	u := evs[1].Beacon.GenAI.Usage
+	if *u.InputTokens != 15 || *u.CacheRead.InputTokens != 8 || *u.OutputTokens != 7 {
+		t.Errorf("usage %s", mustJSON(t, u))
+	}
+	if evs[1].Beacon.Model != "gemini-2.5-pro" || evs[1].Beacon.GenAI.Response.Model != "gemini-2.5-pro-001" {
+		t.Errorf("model %q response %+v", evs[1].Beacon.Model, evs[1].Beacon.GenAI.Response)
 	}
 }
 

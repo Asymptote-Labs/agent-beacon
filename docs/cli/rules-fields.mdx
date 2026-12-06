@@ -21,6 +21,7 @@ Threat-rule expressions bind each Beacon event as `e`. Field paths mirror the ev
 |------------|-------------|
 | `e.event.action` | Match event type, such as `command.executed` or `file.read` |
 | `e.command.command` | Match executed command text |
+| `e.command.output` | Match what a command printed when retained, with the excerpts kept past the 4 KB cut |
 | `e.command.parsed_commands` | Match the commands a command line runs rather than its text (derived by the engine; needs `spec: threat-rules/v1.2`, and some of each entry's fields need a later spec: `--markdown` lists them with the version each needs) |
 | `e.command.parsed_incomplete` | Tell a command line that was not read to its end, so a missing command proves nothing (derived by the engine; needs `spec: threat-rules/v2.0`) |
 | `e.file.path` | Match a file path |
@@ -30,7 +31,7 @@ Threat-rule expressions bind each Beacon event as `e`. Field paths mirror the ev
 | `e.gen_ai.tool.description` | Match a tool's description, with the excerpts kept past the cut |
 | `e.content.excerpts`, `e.content.excerpt_scan` | Read the excerpts a writer kept past its cut and how far it searched (needs `spec: threat-rules/v2.1`) |
 | `e.gen_ai.system_instructions_text` | Match runtime-provided context, such as the skill index or a loaded `CLAUDE.md` on `session.context`, when retained (derived by the engine from text parts) |
-| `e.system_context.kind` | Tell what a `session.context` event holds: a skill index (`skill_listing`), an instruction file (`instructions`), hook output (`hook_output`), the subagent listing (`agent_listing`), git status (`workspace_state`), MCP server instructions (`mcp_instructions`) or an attached file (`attached_file`) |
+| `e.system_context.kind` | Tell what a `session.context` event holds: a skill index (`skill_listing`), an instruction file (`instructions`), hook output (`hook_output`), the subagent listing (`agent_listing`), git status (`workspace_state`), MCP server instructions (`mcp_instructions`), an attached file (`attached_file`), the system prompt (`system_prompt`) or the runtime's own tool definitions (`tool_definitions`) |
 | `e.gen_ai.usage.input_tokens` | Match normalized token usage fields |
 
 ## Examples

@@ -13,9 +13,10 @@ type Protocol string
 
 // Protocols the codecs understand.
 const (
-	AnthropicMessages Protocol = "anthropic.messages"
-	OpenAIChat        Protocol = "openai.chat"
-	OpenAIResponses   Protocol = "openai.responses"
+	AnthropicMessages     Protocol = "anthropic.messages"
+	GeminiGenerateContent Protocol = "gemini.generate_content"
+	OpenAIChat            Protocol = "openai.chat"
+	OpenAIResponses       Protocol = "openai.responses"
 )
 
 // Role is who a message is from. System covers system and developer instructions wherever the

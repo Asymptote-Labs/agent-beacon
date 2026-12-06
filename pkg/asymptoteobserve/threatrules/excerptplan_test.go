@@ -2,6 +2,8 @@ package threatrules
 
 import (
 	"math/rand/v2"
+	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -67,6 +69,80 @@ func TestExcerptPlanOfTheCorpus(t *testing.T) {
 	}
 	if _, err := textscan.NewFinder(plan); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A rule on a command's output is planned for command.output, and matches a marker that only the
+// excerpts past the writer's cut hold.
+func TestExcerptPlanOfACommandOutputRule(t *testing.T) {
+	const match = `e.event.action == "command.executed" && e.command.output.matches("PROBE-MARK-[0-9]+")`
+	rule := snapshotRule(t, "output-marker", "match: '"+match+"'\n")
+	plan, skipped, err := ExcerptPlan([]*Rule{rule})
+	if err != nil || len(skipped) > 0 {
+		t.Fatalf("plan: %v, left out %v", err, skipped)
+	}
+	field := plan.Fields[textscan.FieldCommandOutput]
+	if len(plan.Fields) != 1 || field == nil || !slices.Equal(field.Patterns, []string{"PROBE-MARK-[0-9]+"}) {
+		t.Fatalf("plan fields = %+v", plan.Fields)
+	}
+	compiled, err := Compile(rule)
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := func(excerpts ...asymptoteobserve.ContentExcerpt) asymptoteobserve.Event {
+		return asymptoteobserve.Event{
+			Event:   asymptoteobserve.EventInfo{Action: "command.executed", Category: "command"},
+			Command: &asymptoteobserve.CommandInfo{Command: "./build.sh", Output: strings.Repeat("filler line\n", 340) + "...[truncated]"},
+			Session: &asymptoteobserve.SessionInfo{ID: "s"},
+			Content: &asymptoteobserve.ContentInfo{Retention: asymptoteobserve.ContentRetentionFull, Included: true, Excerpts: excerpts},
+		}
+	}
+	marker := asymptoteobserve.ContentExcerpt{Field: textscan.FieldCommandOutput, Offset: 8400, Text: "PROBE-MARK-42"}
+	for _, tc := range []struct {
+		name  string
+		event asymptoteobserve.Event
+		want  Verdict
+	}{
+		{"past the cut", event(marker), VerdictMatch},
+		{"no excerpt", event(), VerdictNoMatch},
+		{"another field", event(asymptoteobserve.ContentExcerpt{Field: textscan.FieldPromptText, Offset: 8400, Text: "PROBE-MARK-42"}), VerdictNoMatch},
+	} {
+		if got, err := compiled.Evaluate([]asymptoteobserve.Event{tc.event}); err != nil || got != tc.want {
+			t.Errorf("%s: %s, %v; want %s", tc.name, got, err, tc.want)
+		}
+	}
+}
+
+// The spec names every field the engine presents with its excerpts, in "Presented fields" and in
+// the v2.1 changelog, so an engine written to it presents the same fields and passes the
+// conformance fixtures that depend on them.
+func TestSpecNamesEveryPresentedField(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), "spec", "threat-rules", "SPEC.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec := string(data)
+	_, section, _ := strings.Cut(spec, "- Presented fields (v2.1).")
+	_, section, _ = strings.Cut(section, "`field` is one of")
+	section, _, _ = strings.Cut(section, "To an expression")
+	_, entry, _ := strings.Cut(spec, "- **v2.1**:")
+	entry, _, _ = strings.Cut(entry, "are presented with")
+	if section == "" || entry == "" {
+		t.Fatal("SPEC.md has no presented fields section or no v2.1 changelog entry")
+	}
+	if len(presentedFields) != len(textscan.Fields) {
+		t.Fatalf("the engine presents %d fields, textscan.Fields lists %d", len(presentedFields), len(textscan.Fields))
+	}
+	for _, field := range textscan.Fields {
+		if _, ok := presentedFields[field]; !ok {
+			t.Errorf("the engine does not present %s", field)
+		}
+		if !strings.Contains(section, "`"+field+"`") {
+			t.Errorf("SPEC.md's presented fields do not list `%s`", field)
+		}
+		if !strings.Contains(entry, "`e."+field+"`") {
+			t.Errorf("SPEC.md's v2.1 changelog entry does not list `e.%s`", field)
+		}
 	}
 }
 

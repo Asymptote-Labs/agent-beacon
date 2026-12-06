@@ -58,11 +58,17 @@ func injectionExcerpts(t *testing.T, field string) *asymptoteobserve.Excerpter {
 }
 
 // convertedLog runs record through EventsFromLogs, the path the exporters take, and reports whether
-// it survived as an event.
+// it survived as an event of its own, beside the events for the context a request body carried.
 func convertedLog(record plog.LogRecord) bool {
 	logs := plog.NewLogs()
 	record.CopyTo(logs.ResourceLogs().AppendEmpty().ScopeLogs().AppendEmpty().LogRecords().AppendEmpty())
-	return len(NewConverter(captureModelContext).EventsFromLogs(logs)) == 1
+	own := 0
+	for _, event := range NewConverter(captureModelContext).EventsFromLogs(logs) {
+		if event.Raw["source"] != ClaudeAPIRequestBody {
+			own++
+		}
+	}
+	return own == 1
 }
 
 func encodedEvent(t *testing.T, event Event) string {
