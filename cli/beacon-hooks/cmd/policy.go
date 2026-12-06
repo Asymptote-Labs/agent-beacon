@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/logging"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/policy"
@@ -87,26 +88,9 @@ func enforcePolicy(logger *logging.Logger, input map[string]interface{}, session
 	if len(candidates) == 0 {
 		candidates = []policyCandidate{candidate}
 	}
-	// One deadline for the whole call, however many files it changes: the hook must answer inside
-	// the runtime's own timeout, and a provider that is slow on every file would otherwise cost the
-	// per-call Timeout once per file. When the budget runs out the remaining files go unasked and
-	// the call is allowed -- the same fail-open a single timed-out request gets.
-	ctx, cancel := context.WithTimeout(context.Background(), policy.Timeout)
-	defer cancel()
-	var resp policycontract.Response
-	for _, next := range candidates {
-		if ctx.Err() != nil {
-			break
-		}
-		resp = policy.Evaluate(ctx, policy.Request{
-			Phase:    phase,
-			Platform: platformFlag,
-			Event:    next.event(),
-		})
-		if resp.Denied() {
-			candidate = next
-			break
-		}
+	resp, denied := evaluateCandidates(phase, candidates)
+	if denied >= 0 {
+		candidate = candidates[denied]
 	}
 	if !resp.Denied() {
 		return nil
@@ -122,6 +106,46 @@ func enforcePolicy(logger *logging.Logger, input map[string]interface{}, session
 	}
 	emitPolicyDenied(logger, input, candidate, resp, reason)
 	return deny
+}
+
+// maxConcurrentPolicyRequests bounds how many provider processes one call starts at once.
+const maxConcurrentPolicyRequests = 32
+
+// evaluateCandidates asks the provider about every candidate and returns the first denial in
+// candidate order, with its index, or an allow and -1.
+//
+// The requests run concurrently, each with the provider's own Timeout. Every file of a patch
+// gets a decision, however many files precede it -- a shared budget asked about in sequence
+// would let an agent push a denied path past it by listing other files first -- and the whole
+// call still answers in about one Timeout rather than one per file, inside the runtime's hook
+// timeout. A request that fails or times out allows its own file only, as a single request does.
+func evaluateCandidates(phase policycontract.Phase, candidates []policyCandidate) (policycontract.Response, int) {
+	responses := make([]policycontract.Response, len(candidates))
+	slots := make(chan struct{}, maxConcurrentPolicyRequests)
+	var wg sync.WaitGroup
+	for i := range candidates {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			responses[i] = policy.Evaluate(context.Background(), policy.Request{
+				Phase:    phase,
+				Platform: platformFlag,
+				Event:    candidates[i].event(),
+			})
+		}(i)
+	}
+	wg.Wait()
+	for i, resp := range responses {
+		if resp.Denied() {
+			return resp, i
+		}
+	}
+	if len(responses) == 0 {
+		return policycontract.Response{}, -1
+	}
+	return responses[0], -1
 }
 
 // newPolicyCandidate builds the candidate from hook input the same way the

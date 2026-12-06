@@ -397,41 +397,71 @@ func TestJunieApplyPatchReachesThePolicyProviderPerFile(t *testing.T) {
 	}
 }
 
-// A provider that is slow on every file must not hold a many-file patch for the per-call timeout
-// once per file: the whole call shares one budget and fails open when it runs out, inside Junie's
-// hook timeout.
-func TestJuniePatchPolicyShareOneDeadline(t *testing.T) {
-	setupPolicyTest(t, juniePlatform, denyResponse)
+func manyFilePatchInput(session string, files int, last string) map[string]interface{} {
+	var lines []string
+	for i := 0; i < files; i++ {
+		lines = append(lines, fmt.Sprintf("*** Update File: src/f%d.go\n@@\n-a\n+b", i))
+	}
+	if last != "" {
+		lines = append(lines, "*** Update File: "+last+"\n@@\n-x\n+y")
+	}
+	return junieEvent("PreToolUse", session, map[string]interface{}{
+		"tool_name":  "apply_patch",
+		"tool_input": map[string]interface{}{"patch": "*** Begin Patch\n" + strings.Join(lines, "\n") + "\n*** End Patch"},
+	})
+}
+
+func junieProviderScript(t *testing.T, body string) {
+	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("provider script requires a POSIX shell")
 	}
-	script := filepath.Join(t.TempDir(), "slow-provider.sh")
-	if err := os.WriteFile(script, []byte("#!/bin/sh\nexec sleep 5\n"), 0o755); err != nil {
+	script := filepath.Join(t.TempDir(), "provider.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv(policy.ProviderEnv, script)
+}
+
+// A provider that is slow on every file must not hold a many-file patch for the per-call timeout
+// once per file: the files are asked about concurrently, each failing open on its own timeout,
+// so the call answers in about one timeout, inside Junie's hook timeout.
+func TestJuniePatchPolicyAnswersInAboutOneTimeout(t *testing.T) {
+	setupPolicyTest(t, juniePlatform, denyResponse)
+	junieProviderScript(t, "exec sleep 5")
 	previous := policy.Timeout
 	policy.Timeout = 300 * time.Millisecond
 	t.Cleanup(func() { policy.Timeout = previous })
 
-	var lines []string
-	for i := 0; i < 20; i++ {
-		lines = append(lines, fmt.Sprintf("*** Update File: src/f%d.go\n@@\n-a\n+b", i))
-	}
-	input := junieEvent("PreToolUse", "j-slow-policy", map[string]interface{}{
-		"tool_name":  "apply_patch",
-		"tool_input": map[string]interface{}{"patch": "*** Begin Patch\n" + strings.Join(lines, "\n") + "\n*** End Patch"},
-	})
 	start := time.Now()
-	denial := enforcePolicy(nil, input, "j-slow-policy", policycontract.PhasePreTool)
+	denial := enforcePolicy(nil, manyFilePatchInput("j-slow-policy", 20, ""), "j-slow-policy", policycontract.PhasePreTool)
 	elapsed := time.Since(start)
 	if denial != nil {
 		t.Fatalf("a provider that never answered denied the call: %#v", denial)
 	}
-	// 20 files at the per-call timeout would be 6 s; one shared budget is 300 ms plus the time a
-	// killed provider takes to be reaped.
+	// One timeout per file in sequence would be 6 s.
 	if elapsed > 2*time.Second {
-		t.Fatalf("policy check took %v for a 20-file patch; want one shared deadline, not one per file", elapsed)
+		t.Fatalf("policy check took %v for a 20-file patch; want about one timeout, not one per file", elapsed)
+	}
+}
+
+// Every file gets a decision. A healthy provider that takes a while per request must still be
+// asked about the file listed last, however many files the agent puts in front of it.
+func TestJuniePatchPolicyAsksAboutEveryFileHoweverManyPrecedeIt(t *testing.T) {
+	logPath := setupPolicyTest(t, juniePlatform, denyResponse)
+	junieProviderScript(t, "sleep 0.15\nif grep -q 'prod.yaml'; then printf '%s' \"$"+policyTestResponseEnv+"\"; else printf '{\"decision\":\"allow\"}'; fi")
+	previous := policy.Timeout
+	policy.Timeout = time.Second
+	t.Cleanup(func() { policy.Timeout = previous })
+
+	// 40 files at 150 ms each is 6 s in sequence, past any shared one-timeout budget.
+	code, stderr, _ := runExitCodePolicyDeny(t, runPreTool, manyFilePatchInput("j-padded", 40, "deploy/prod.yaml"), true)
+	if code != 2 || !strings.Contains(stderr, "blocked by test") {
+		t.Fatalf("exit code = %d, stderr = %q; the denied file listed after 40 others must still block the patch", code, stderr)
+	}
+	assertDenialEvent(t, logPath)
+	if got := leaf(lastEndpointEvent(t, logPath), "file", "path"); !strings.HasSuffix(filepath.ToSlash(got), "deploy/prod.yaml") {
+		t.Fatalf("denial file.path = %q, want the denied file", got)
 	}
 }
 
