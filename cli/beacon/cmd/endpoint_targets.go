@@ -61,6 +61,7 @@ var autoEndpointTargets = map[string]autoEndpointTarget{
 	"deepseek_harness": {Hooks: []string{"dsh"}},
 	"qwen_code":        {Hooks: []string{"qwen"}},
 	"kimi_code":        {Hooks: []string{"kimi"}},
+	"cortex_code":      {Hooks: []string{"cortex"}},
 	"kiro":             {Hooks: []string{"kiro"}},
 	"muse_code":        {Hooks: []string{"muse"}},
 	"openhands":        {Skip: "the CLI and GUI require project-level hooks installed from inside each repository"},
@@ -174,6 +175,12 @@ var harnessTargets = []harnessTarget{
 	// unmapped. Bare "kimi" is accepted here and not there for the same reason it is accepted in
 	// the harness normalizer: it is the name of the thing the operator runs.
 	{name: "kimi", endpointKind: endpointTargetHook, endpointAliases: []string{"kimi", "kimi-code", "kimi-code-cli"}, hookAliases: []string{"kimi", "kimi-code", "kimi-code-cli"}},
+	// Snowflake Cortex Code. "cortex" is the binary and the --platform value; "cortex-code" and
+	// "cortex_code" are the product and the canonical harness name, so a row read out of the
+	// runtime log resolves to the runtime it names. Bare "snowflake" is deliberately not an alias:
+	// it is the vendor, and Snowflake ships other things called Cortex (Cortex Analyst, Cortex
+	// Search) that are services, not this agent.
+	{name: "cortex", endpointKind: endpointTargetHook, endpointAliases: []string{"cortex", "cortex-code", "snowflake-cortex-code"}, hookAliases: []string{"cortex", "cortex-code", "snowflake-cortex-code"}},
 	// OpenClaw Gateway. One row, and it is the plugin row: `--harness openclaw` installs the
 	// Beacon-managed plugin, which is the path that collects the agent's work. The gateway's other
 	// surface, its own diagnostics-otel plugin, is configured inside OpenClaw rather than by

@@ -79,6 +79,7 @@ func DiscoverAll() []Harness {
 		DiscoverDsh(),
 		DiscoverQwen(),
 		DiscoverKimi(),
+		DiscoverCortex(),
 		DiscoverKiro(),
 		DiscoverMuse(),
 		DiscoverOpenHands(),
