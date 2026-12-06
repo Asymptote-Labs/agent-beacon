@@ -147,6 +147,7 @@ func TestCollectionMethodForPlatform(t *testing.T) {
 		// built on pi, whose runtimes Beacon reaches through managed extensions (`plugin`), but
 		// Auggie's hooks are a separate system that Beacon uses instead, so this is `hook`.
 		"auggie": CollectionMethodHook,
+		"cortex": CollectionMethodHook,
 		// Junie CLI is hook-shaped: Beacon adds command entries to the `hooks` object of the
 		// runtime's own config.json, and each event runs the beacon-hooks binary. Junie's
 		// extensions can also ship hooks, which Beacon does not use, so this field describes what

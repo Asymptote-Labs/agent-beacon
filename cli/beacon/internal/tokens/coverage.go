@@ -162,6 +162,9 @@ var usageExpectation = map[string]struct {
 	// backfill, there is no poll path here to read usage from: Beacon collects Kimi Code through
 	// hooks only, and the runtime's own session store is not read.
 	"kimi_code": {ExpectNone, "hook payloads carry no token counts; PreCompact reports context only"},
+	// Cortex Code's hook payloads carry no usage on any event, and Beacon reads no Cortex Code
+	// conversation store, so a Cortex Code session reporting no tokens is correct, not a gap.
+	"cortex_code": {ExpectNone, "hook payloads carry no token counts"},
 }
 
 // InstalledConfig is the part of a config-scanner row that install detection reads.

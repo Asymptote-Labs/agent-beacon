@@ -95,6 +95,13 @@ var rawPayloadKeys = map[string]string{
 	// the diff is what survives. Qwen Code, Muse Code and DeepSeek Harness already pay the same
 	// cost for the same reason.
 	"kimi": "kimi",
+	// Cortex Code keeps what the endpoint schema has no field for on the payload:
+	// `permission_mode`, `source` on SessionStart, `reason` on SessionEnd, `trigger` on PreCompact,
+	// `response_metadata` on UserPromptSubmit, a tool result's `status`, and every tool's
+	// arguments, since gen_ai.tool.call.arguments is written for MCP calls only -- including the
+	// SQL a `sql_execute` call ran, which no endpoint field holds. Bounded the same way as every
+	// runtime above: SanitizeMap, and first to go past the 64 KiB ceiling.
+	"cortex": "cortex",
 	// Auggie keeps what the endpoint schema has no field for on the payload: `workspace_roots`,
 	// `is_mcp_tool` and `mcp_metadata`, the content blocks of `tool_result`, `file_changes`, and
 	// `agent_stop_cause`. Bounded like every runtime above: SanitizeMap, and first to go past the
@@ -957,6 +964,16 @@ func fileOperation(toolName string, toolInput map[string]interface{}) string {
 			return ""
 		}
 	}
+	// Cortex Code's known names answer from its table, so `sql_execute` and the other names it does
+	// not rename are not left to the substring rules below.
+	if platformFlag == cortexPlatform {
+		if operation := cortexFileOperation(toolName); operation != "" {
+			return operation
+		}
+		if _, known := cortexToolKindFor(toolName); known {
+			return ""
+		}
+	}
 	// Kimi Code needs the arguments for the reason this function takes them at all: its `Write`
 	// is a create or a modify depending on a `mode` argument. The known-name short circuit below
 	// it is what keeps `CronCreate`, `CronList`, `TaskList` and `TodoList` away from the substring
@@ -1028,6 +1045,12 @@ func actionForTool(hookEvent, toolName string, toolInput, toolResponse map[strin
 		// a different event -- the DeepSeek Harness bridge sends no failure signal at all. See the
 		// note on parseDshEdit.
 		if action := dshToolAction(toolName, toolInput); action != "" {
+			return action
+		}
+	}
+	if platformFlag == cortexPlatform {
+		// A failed call has already been recorded as tool.failed by emitPostToolObserved.
+		if action := cortexToolAction(toolName); action != "" {
 			return action
 		}
 	}

@@ -391,6 +391,23 @@ func NormalizeHarnessName(name string) string {
 		lower == "kimi_code_acp" || lower == "kimi-code-acp" ||
 		lower == "moonshot_kimi_code" || lower == "moonshot-kimi-code":
 		return "kimi_code"
+	// Snowflake Cortex Code ("CoCo"), Snowflake's coding agent CLI, run as `cortex`. Beacon reaches
+	// it only through its hooks, and the `--platform cortex` Beacon's installer writes is the one
+	// writer of this name today: Cortex Code has no OpenTelemetry export.
+	//
+	// Equality against a closed set rather than Contains(lower, "cortex"), because the word names
+	// several other products a log can mention: Snowflake's Cortex AI services (Cortex Analyst,
+	// Cortex Search, the Cortex LLM functions), Palo Alto Networks' Cortex XDR and XSOAR, and the
+	// CNCF Cortex metrics store. None of them is a coding agent, and none is spelled exactly as one
+	// of these. Bare `cortex` is IN the set, as bare `kimi` is above: it is the binary's name and
+	// so the value Beacon's flag carries, and the products above are never spelled as just that
+	// word in a harness field. Bare `snowflake` and `snowflake cortex` are not: they name the
+	// vendor and its AI platform, not this runtime. Nor is `coco`, the product's nickname, which is
+	// an ordinary word.
+	case lower == "cortex" || lower == "cortex_code" || lower == "cortex-code" || lower == "cortex code" ||
+		lower == "cortexcode" || lower == "cortex_code_cli" || lower == "cortex-code-cli" ||
+		lower == "snowflake_cortex_code" || lower == "snowflake-cortex-code" || lower == "snowflake cortex code":
+		return "cortex_code"
 	// Auggie is Augment Code's terminal coding agent (`auggie`, npm @augmentcode/auggie). Auggie
 	// 1.x is a rewrite on top of the pi coding agent, but it keeps its own binary, settings and
 	// hook system (`~/.augment/settings.json`), so it is its own harness rather than pi_cli. The

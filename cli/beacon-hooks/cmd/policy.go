@@ -76,7 +76,7 @@ func (d policyDenial) emit() {
 func enforcePolicy(logger *logging.Logger, input map[string]interface{}, sessionID string, phase policycontract.Phase) *policyDenial {
 	// A duplicate Cursor run records nothing, so it must not decide anything either: a deny here
 	// would block a call with no record of why. Beacon's own Cursor hook asks the provider.
-	if !policy.Enabled() || duplicateCursorRun {
+	if !policy.Enabled() || duplicateCursorRun || duplicateCortexRun {
 		return nil
 	}
 	candidate := newPolicyCandidate(input, sessionID)
@@ -247,6 +247,9 @@ func policyDenyFor(reason string, phase policycontract.Phase) *policyDenial {
 	}
 	if platformFlag == kimiPlatform {
 		return kimiPolicyDenial(reason, phase)
+	}
+	if platformFlag == cortexPlatform {
+		return cortexPolicyDenial(reason, phase)
 	}
 	if platformFlag == auggiePlatform {
 		return auggiePolicyDenial(reason, phase)

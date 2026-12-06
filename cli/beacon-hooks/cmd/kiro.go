@@ -230,11 +230,15 @@ const kiroMCPToolPrefix = "@"
 // because the deny shape it needs on Kimi Code is an exit code rather than an object, which is
 // checked before stdout is read at all; see kimiPolicyDenial.
 //
-// Auggie is the third. A hook's plain stdout becomes `additionalContext` on SessionStart and is
+// Cortex Code is another. It appends a hook's plain stdout to the model's context on
+// UserPromptSubmit and SessionStart, reads the first `{...}` anywhere in stdout as a decision, and
+// takes exit code 2 as its deny; see cortexPolicyDenial.
+//
+// Auggie is another. A hook's plain stdout becomes `additionalContext` on SessionStart and is
 // shown to the user as a hook message on the other events, and its PreToolUse deny is exit code 2;
 // see auggiePolicyDenial.
 func hookStdoutIsConsumedAsAgentContext(platform string) bool {
-	return platform == kiroPlatform || platform == kimiPlatform || platform == auggiePlatform
+	return platform == kiroPlatform || platform == kimiPlatform || platform == cortexPlatform || platform == auggiePlatform
 }
 
 // kiroToolKindFor classifies a Kiro tool by name, and reports whether the name is known at all.

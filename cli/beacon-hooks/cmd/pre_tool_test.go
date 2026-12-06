@@ -931,6 +931,7 @@ func setupHookConfigDirs(t testing.TB) {
 		"hermes":      &hookconfig.HermesDir,
 		"auggie":      &hookconfig.AuggieDir,
 		"kimi":        &hookconfig.KimiDir,
+		"cortex":      &hookconfig.CortexDir,
 		"muse":        &hookconfig.MuseDir,
 		"openhands":   &hookconfig.OpenHandsDir,
 		"opencode":    &hookconfig.OpenCodeDir,
