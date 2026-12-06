@@ -1003,6 +1003,7 @@ func TestDiscoverAllRegistersRuntimesUnderCanonicalNames(t *testing.T) {
 		"pi_cli":      "plugin",
 		"omp":         "plugin",
 		"omo_senpi":   "plugin",
+		"amp":         "plugin",
 		"prime_agent": "plugin",
 		FxName:        "session_log",
 		GrokName:      "hooks+session_log",
