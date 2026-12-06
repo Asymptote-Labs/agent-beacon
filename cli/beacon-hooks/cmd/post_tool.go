@@ -130,6 +130,19 @@ func runPostTool(cmd *cobra.Command, args []string) {
 		// PostToolUse whose result says `status: "error"`, so the failure guard has to be asked
 		// before the diff is built. A nil result falls through to the observing path below.
 		params = parseCortexEdit(input, logger)
+	} else if platformFlag == auggiePlatform {
+		// Auggie reports what `write` and `edit` changed in `file_changes`, one entry per replaced
+		// span, and sends it on a failed call too. Its reader records one edit per file, and only
+		// for a call that succeeded. An empty result is not a failure -- it means this payload is
+		// a read, a shell command, an MCP call or a failed write -- and it falls through to the
+		// observing path below, which still records the call.
+		if edits := parseAuggieEdits(input, logger); len(edits) > 0 {
+			for _, edit := range edits {
+				recordLocalEdit(edit, input, logger)
+			}
+			outputJSON(emptyResponse)
+			return
+		}
 	} else if platformFlag == goosePlatform {
 		// goose gets its own reader rather than riding parseClaudeCopilotInput for two reasons the
 		// shared reader cannot be told about: its edit tool names the replaced span `before` and
@@ -413,6 +426,12 @@ func resolveToolResponse(input map[string]interface{}) map[string]interface{} {
 			}
 		}
 	}
+	// Auggie puts the text of the result under `tool_output`, a plain string beside the tool name.
+	if platformFlag == auggiePlatform {
+		if response := auggieToolResponse(input); response != nil {
+			return response
+		}
+	}
 	// Cursor's postToolUse puts the result under `tool_output`, as a JSON-encoded string. Scoped to
 	// Cursor because Kimi Code uses the same key with its own reader (applyKimiToolResult).
 	if platformFlag == "cursor" {
@@ -502,6 +521,20 @@ func emitPostToolObserved(logger *logging.Logger, input map[string]interface{}) 
 	if platformFlag == cortexPlatform {
 		applyCortexToolResult(fields, toolName, input)
 		if cortexToolFailed(input) {
+			emitHookEvent(logger, "tool.failed", "tool", "high", "Tool execution failed", input, fields)
+			return
+		}
+	}
+	// Auggie says a call failed with `tool_is_error`, which the shared branch below does not read,
+	// and a shell command that exited non-zero is one of those failures. That one is the command
+	// it ran, recorded with its exit code at high severity, as Claude Code's failed Bash is; any
+	// other failure is tool.failed.
+	if platformFlag == auggiePlatform {
+		if applyAuggieToolResult(fields, toolName, input) {
+			emitHookEvent(logger, "command.executed", "command", "high", "Shell command failed", input, fields)
+			return
+		}
+		if auggieToolFailed(input) {
 			emitHookEvent(logger, "tool.failed", "tool", "high", "Tool execution failed", input, fields)
 			return
 		}
@@ -711,6 +744,10 @@ func isFileEditTool(platform, toolName string) bool {
 	}
 	if platform == cortexPlatform {
 		return isCortexFileEditTool(toolName)
+	}
+	// Auggie's write tools are lowercase, and its pre-1.x names are not in the fallback below.
+	if platform == auggiePlatform {
+		return isAuggieFileEditTool(toolName)
 	}
 	// Muse Code's tool names are not published, and the fallback below is Claude Code's PascalCase
 	// set, which a snake_case runtime never matches -- so without a branch here a Muse file edit

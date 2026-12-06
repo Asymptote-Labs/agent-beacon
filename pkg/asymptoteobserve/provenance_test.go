@@ -141,7 +141,12 @@ func TestCollectionMethodForPlatform(t *testing.T) {
 		// deliberately does not use it, because a plugin install needs an interactive step and a
 		// `/reload`, and choosing it would have changed this field as a side effect of an install
 		// mechanic rather than of what runs on each event.
-		"kimi":   CollectionMethodHook,
+		"kimi": CollectionMethodHook,
+		// Auggie is hook-shaped: Beacon adds command entries to the `hooks` object of the
+		// runtime's own settings.json, and each event runs the beacon-hooks binary. Auggie 1.x is
+		// built on pi, whose runtimes Beacon reaches through managed extensions (`plugin`), but
+		// Auggie's hooks are a separate system that Beacon uses instead, so this is `hook`.
+		"auggie": CollectionMethodHook,
 		"cortex": CollectionMethodHook,
 		// Junie CLI is hook-shaped: Beacon adds command entries to the `hooks` object of the
 		// runtime's own config.json, and each event runs the beacon-hooks binary. Junie's

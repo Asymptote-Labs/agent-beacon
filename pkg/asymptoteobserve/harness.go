@@ -408,6 +408,19 @@ func NormalizeHarnessName(name string) string {
 		lower == "cortexcode" || lower == "cortex_code_cli" || lower == "cortex-code-cli" ||
 		lower == "snowflake_cortex_code" || lower == "snowflake-cortex-code" || lower == "snowflake cortex code":
 		return "cortex_code"
+	// Auggie is Augment Code's terminal coding agent (`auggie`, npm @augmentcode/auggie). Auggie
+	// 1.x is a rewrite on top of the pi coding agent, but it keeps its own binary, settings and
+	// hook system (`~/.augment/settings.json`), so it is its own harness rather than pi_cli. The
+	// canonical spelling is the binary's name, which is also the `--platform` value Beacon's
+	// installer writes. `augment` and `augment code` are the vendor's names for the same agent.
+	//
+	// Equality against a closed set rather than Contains(lower, "augment"): "augment" is an
+	// ordinary English word that turns up in tool names, models and products that are not this
+	// agent ("augmented", "augmentation", retrieval-augmented anything).
+	case lower == "auggie" || lower == "auggie_cli" || lower == "auggie-cli" || lower == "auggie cli" ||
+		lower == "augment" || lower == "augment_code" || lower == "augment-code" || lower == "augment code" ||
+		lower == "augmentcode" || lower == "@augmentcode/auggie" || lower == "augmentcode/auggie":
+		return "auggie"
 	// Junie CLI is JetBrains' terminal coding agent (`junie`, npm @jetbrains/junie). The canonical
 	// spelling is `junie_cli`, after gemini_cli and copilot_cli: the same agent also runs inside
 	// JetBrains IDEs, and the hooks Beacon installs live in the CLI's own `~/.junie/config.json`,

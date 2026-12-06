@@ -195,7 +195,7 @@ const TraceHarnessOther = "other"
 // traceHarnesses are the harness names cli_trace_recorded may carry: what NormalizeHarnessName
 // resolves to, and the hook platforms it passes through unchanged.
 var traceHarnesses = map[string]bool{
-	"antigravity_cli": true, "chatgpt_web": true, "claude_agent_sdk": true, "claude_code": true,
+	"antigravity_cli": true, "auggie": true, "chatgpt_web": true, "claude_agent_sdk": true, "claude_code": true,
 	"claude_cowork": true, "claude_web": true, "cline": true, "codex_cli": true, "codex_desktop": true,
 	"copilot_cli": true, "cortex_code": true, "cursor": true, "deepseek_harness": true, "devin": true, "devin-cli": true,
 	"devin-desktop": true, "factory": true, "gemini_cli": true, "goose": true, "grok": true,
