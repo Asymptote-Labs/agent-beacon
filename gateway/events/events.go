@@ -117,11 +117,12 @@ type Config struct {
 	// tool arguments or results. Analyzers still read the whole event.
 	Retention string `yaml:"retention"`
 	// ExcerptPlan is the excerpt plan of the rules the recorded events are scanned with
-	// (<rules store>/.excerpt-plan.json); empty uses the plan of the rules embedded in Beacon.
-	// With full retention, an event whose prompt, tool description or tool result is cut keeps
-	// the excerpts of the cut text those rules would match on (asymptoteobserve.Excerpter). New
-	// refuses a plan the gateway cannot use; one that becomes unusable while it runs is logged,
-	// and events are then searched with the embedded plan, which their excerpt_scan.plan names.
+	// (<rules store>/.excerpt-plan-2.json); empty uses the plan of the rules embedded in Beacon.
+	// With full retention, an event whose prompt, tool description, tool result or command output
+	// is cut keeps the excerpts of the cut text those rules would match on
+	// (asymptoteobserve.Excerpter). New refuses a plan the gateway cannot use; one that becomes
+	// unusable while it runs is logged, and events are then searched with the embedded plan,
+	// which their excerpt_scan.plan names.
 	ExcerptPlan string `yaml:"excerpt_plan"`
 	// Version stamps endpoint.agent_version.
 	Version string `yaml:"-"`

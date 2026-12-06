@@ -664,7 +664,7 @@ func reportExcerptPlanError(errOut io.Writer, result lifecycle.InstallResult) {
 		return
 	}
 	fmt.Fprintf(errOut, "warning: %s\n", result.ExcerptPlanError)
-	fmt.Fprintln(errOut, "warning: past the first 4 KB of a prompt, tool description or tool result, Beacon's writers keep only what an older plan, or the plan of the built-in rules, matches; fix the cause and run `beacon endpoint repair`.")
+	fmt.Fprintln(errOut, "warning: past the first 4 KB of a prompt, tool description, tool result or command output, Beacon's writers keep only what an older plan, or the plan of the built-in rules, matches; fix the cause and run `beacon endpoint repair`.")
 }
 
 func reportEndpointTargetSelection(cmd *cobra.Command, selection endpointTargetSelection) {
