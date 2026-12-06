@@ -3,6 +3,7 @@ package rulestore
 import (
 	"bytes"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -119,6 +120,92 @@ func TestTheStorePlanFollowsItsRules(t *testing.T) {
 	}
 	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o644 {
 		t.Fatalf("plan mode %v, want 0644: the hooks of every account read a system store's", info.Mode().Perm())
+	}
+}
+
+const commandOutputRule = `
+id: %ID%
+version: 1
+title: T
+severity: low
+status: experimental
+posture: detect
+match: 'e.event.action == "command.executed" && e.command.output.matches("PROBE-MARK-[0-9]+")'
+emit:
+  reason: ok
+tests:
+  - name: p
+    verdict: match
+    events:
+      - event: { action: command.executed }
+        command: { command: cat notes.txt, output: "PROBE-MARK-42" }
+`
+
+// acceptedBefore is whether a writer from before command.output was a field (one that reads
+// .excerpt-plan.json and lists beacon_excerpt_plan) takes the plan data holds, as its parsePlan
+// did: a plan this Beacon parses, every field of which was a field then.
+func acceptedBefore(data []byte) (*textscan.Plan, error) {
+	plan, err := textscan.ParsePlan(data)
+	if err != nil {
+		return nil, err
+	}
+	for name := range plan.Fields {
+		if !slices.Contains([]string{"prompt.text", "gen_ai.tool.call.result_text", "gen_ai.tool.description"}, name) {
+			return nil, fmt.Errorf("%q is not a field excerpts extend", name)
+		}
+	}
+	return plan, nil
+}
+
+// A store rule on command.output is in the plan this Beacon's writers read, and kept out of the
+// file a writer a release behind reads, which would refuse the whole plan over it and lose the
+// excerpts of every other store rule; that file still holds them. A store whose rules read no
+// newer field gives both readers the same plan.
+func TestTheCompatPlanHoldsOnlyTheFieldsAWriterFromBeforeTakes(t *testing.T) {
+	store := filepath.Join(t.TempDir(), "rules")
+	if _, err := EnsureStore(store); err != nil {
+		t.Fatal(err)
+	}
+	read := func(path string) []byte {
+		t.Helper()
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	if full, compat := read(textscan.PlanPath(store)), read(textscan.CompatPlanPath(store)); !bytes.Equal(full, compat) {
+		t.Fatalf("a store with no rule on command.output writes two plans:\n%s\n%s", full, compat)
+	}
+	src := t.TempDir()
+	for id, rule := range map[string]string{"zebra": contentRule, "output-marker": commandOutputRule} {
+		if err := os.WriteFile(filepath.Join(src, id+".rule.yaml"), []byte(strings.ReplaceAll(rule, "%ID%", id)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := InstallFiles(store, src, false); err != nil {
+		t.Fatal(err)
+	}
+
+	full, err := textscan.ReadPlanFile(textscan.PlanPath(store))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f := full.Fields[textscan.FieldCommandOutput]; f == nil || len(f.Rules) != 1 || f.Rules[0].ID != "output-marker" {
+		t.Fatalf("the plan's command.output = %+v, want the store's rule on it", f)
+	}
+	if _, err := acceptedBefore(read(textscan.PlanPath(store))); err == nil {
+		t.Fatal("a writer from before command.output takes the whole plan; the test checks nothing")
+	}
+	compat, err := acceptedBefore(read(textscan.CompatPlanPath(store)))
+	if err != nil {
+		t.Fatalf("a writer from before command.output refuses %s: %v", textscan.CompatPlanFileName, err)
+	}
+	if !slices.ContainsFunc(compat.Fields[textscan.FieldPromptText].Rules, func(r textscan.PlanRule) bool { return r.ID == "zebra" }) {
+		t.Fatalf("%s lost the store's rule on prompt.text: %+v", textscan.CompatPlanFileName, compat.Fields)
+	}
+	if want := full.Only(textscan.CompatFields); compat.Digest != want.Digest || compat.Digest == full.Digest {
+		t.Fatalf("%s is %s, want the plan's fields a writer from before takes, %s", textscan.CompatPlanFileName, compat.Digest, want.Digest)
 	}
 }
 

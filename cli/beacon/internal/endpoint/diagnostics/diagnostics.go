@@ -204,7 +204,7 @@ func checkExcerptPlan(cfg endpointconfig.Config, store rulesStore) Check {
 	if !cfg.UserMode {
 		reader, who, repair = 0, "root, which the collector runs as,", repairSystemAction
 	}
-	searches, known := collectorSearchesWith(cfg, path)
+	searches, known := collectorSearchesWith(cfg, store.dir)
 	// Whether the collector there takes a plan is asked only of a config that gives it none.
 	takes := !known || searches || collectorTakesExcerptPlan(cfg)
 	_, err := textscan.ReadPlanFileAs(path, reader)
@@ -216,9 +216,13 @@ func checkExcerptPlan(cfg endpointconfig.Config, store rulesStore) Check {
 		}
 		return Check{Name: "excerpt_plan", Target: path, Status: StatusOK, Severity: SeverityInfo, Message: message, Evidence: "excerpt_plan_built_in"}
 	case errors.Is(err, fs.ErrNotExist):
+		message := "the rules store has no excerpt plan, so the writers search past their cut with the plan of the built-in rules, not of the rules installed in the store"
+		if _, compatErr := textscan.ReadPlanFileAs(textscan.CompatPlanPath(store.dir), reader); compatErr == nil {
+			// The writers read the plan an earlier Beacon wrote (asymptoteobserve.Excerpter).
+			message = "the rules store has only the excerpt plan an earlier Beacon wrote, without the rules on command.output, so the writers search past a command's output cut only for the built-in rules"
+		}
 		return Check{Name: "excerpt_plan", Target: path, Status: StatusWarn, Severity: SeverityLow,
-			Message:  "the rules store has no excerpt plan, so the writers search past their cut with the plan of the built-in rules, not of the rules installed in the store",
-			Evidence: "excerpt_plan_missing", Action: repair}
+			Message: message, Evidence: "excerpt_plan_missing", Action: repair}
 	case err != nil:
 		return Check{Name: "excerpt_plan", Target: path, Status: StatusWarn, Severity: SeverityMedium,
 			Message:  fmt.Sprintf("%s cannot use the excerpt plan (%v), so the writers search past their cut with the plan of the built-in rules, not of the rules installed in the store", who, err),
@@ -245,9 +249,10 @@ func checkExcerptPlan(cfg endpointconfig.Config, store rulesStore) Check {
 var collectorTakesExcerptPlan = collector.TakesExcerptPlan
 
 // collectorSearchesWith reports whether the collector's config gives its beaconjson exporter the
-// plan at path, which `beacon endpoint install` writes only for a collector that takes it. known
-// is false when there is no config to read.
-func collectorSearchesWith(cfg endpointconfig.Config, path string) (searches, known bool) {
+// plan of the store at storeDir, which `beacon endpoint install` writes only for a collector that
+// takes it: the whole plan, or, for a collector from before command.output, the plan of the fields
+// it takes (collector.CommandOutputPlanExtension). known is false when there is no config to read.
+func collectorSearchesWith(cfg endpointconfig.Config, storeDir string) (searches, known bool) {
 	data, err := os.ReadFile(cfg.Collector.ConfigPath)
 	if err != nil {
 		return false, false
@@ -260,7 +265,8 @@ func collectorSearchesWith(cfg endpointconfig.Config, path string) (searches, kn
 	if err := yaml.Unmarshal(data, &config); err != nil {
 		return false, false
 	}
-	return config.Exporters["beaconjson"].ExcerptPlan == path, true
+	plan := config.Exporters["beaconjson"].ExcerptPlan
+	return plan == textscan.PlanPath(storeDir) || plan == textscan.CompatPlanPath(storeDir), true
 }
 
 func HasFailures(checks []Check) bool {

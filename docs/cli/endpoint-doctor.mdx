@@ -156,13 +156,13 @@ Fixing or removing a rule is the operator's step (`beacon rules add --force`, `b
 
 ### `excerpt_plan`
 
-Checks the rules store's excerpt plan (`.excerpt-plan.json`), which Beacon's writers search the text past their 4 KB cut with (see [Text past a writer's cut](/detections/standard#text-past-a-writers-cut)). The plan is read as the account the collector runs as: root on a system endpoint, whose plan every hook also accepts, and your own account on a user one.
+Checks the rules store's excerpt plan (`.excerpt-plan-2.json`), which Beacon's writers search the text past their 4 KB cut with (see [Text past a writer's cut](/detections/standard#text-past-a-writers-cut)). The plan is read as the account the collector runs as: root on a system endpoint, whose plan every hook also accepts, and your own account on a user one. A collector from before command output was searched (it lists `beacon_excerpt_plan` but not `beacon_command_output_plan` in `beacon-otelcol components`) is given `.excerpt-plan.json`, the same plan without the rules on `e.command.output`, and doctor counts that as the store's plan.
 
 | Evidence | Status | Meaning |
 |----------|--------|---------|
 | `excerpt_plan_usable` | ok | The writers search with the plan of the store's rules (when the collector predates excerpts and the store has no rules of its own, the message says the collector does not search past its cut) |
 | `excerpt_plan_built_in` | ok | The store has no rules of its own, so the writers search with the plan of the built-in rules and need no file |
-| `excerpt_plan_missing` | warn (low) | The store has rules but no plan, so the writers search only for the built-in rules |
+| `excerpt_plan_missing` | warn (low) | The store has rules but no plan, so the writers search only for the built-in rules. A store that holds only `.excerpt-plan.json`, as an earlier Beacon left it, is searched with that plan until repair writes `.excerpt-plan-2.json`, so only the rules on `e.command.output` are left out |
 | `excerpt_plan_unusable` | warn (medium) | The plan is refused (a link, writable by others, owned by another account) or is not one this Beacon reads; the message says why |
 | `excerpt_plan_not_in_collector_config` | warn (low) | The collector's config gives it no plan, though the collector installed now takes one: the config was written for another collector, so the text the collector cuts is searched only for the built-in rules, while the hooks and session sync search for the store's |
 | `excerpt_plan_collector_predates_excerpts` | warn (low) | The collector installed now predates excerpts (it does not list `beacon_excerpt_plan` in `beacon-otelcol components`), so the text it cuts is not searched, while the hooks and session sync search for the store's rules. Repair writes its config the same way; replace the collector with the `beacon-otelcol` shipped with this Beacon, then run repair |

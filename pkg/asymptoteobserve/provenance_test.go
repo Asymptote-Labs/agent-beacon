@@ -147,6 +147,11 @@ func TestCollectionMethodForPlatform(t *testing.T) {
 		// built on pi, whose runtimes Beacon reaches through managed extensions (`plugin`), but
 		// Auggie's hooks are a separate system that Beacon uses instead, so this is `hook`.
 		"auggie": CollectionMethodHook,
+		// Junie CLI is hook-shaped: Beacon adds command entries to the `hooks` object of the
+		// runtime's own config.json, and each event runs the beacon-hooks binary. Junie's
+		// extensions can also ship hooks, which Beacon does not use, so this field describes what
+		// runs on each event rather than how the install happened to be packaged.
+		"junie": CollectionMethodHook,
 		// vscode is the case that justifies keying on --platform rather than on the normalized
 		// harness name: its hook and OTLP telemetry both normalize to vscode_copilot, so the
 		// harness name cannot distinguish them and only the flag can.

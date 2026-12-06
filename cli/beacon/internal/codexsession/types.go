@@ -27,6 +27,7 @@ type Entry struct {
 	ResponseItem     *ResponseItem
 	EventMessage     *EventMessage
 	TokenUsageRecord *TokenUsageRecord
+	Compacted        *Compacted
 }
 
 type Record struct {
@@ -45,6 +46,40 @@ type SessionMeta struct {
 	ThreadSource  string                 `json:"thread_source,omitempty"`
 	ModelProvider string                 `json:"model_provider,omitempty"`
 	Git           map[string]interface{} `json:"git,omitempty"`
+	// BaseInstructions is the system prompt Codex sends the model for the whole thread. It is kept
+	// raw and read leniently (customBaseInstructions), so a shape Beacon does not expect never
+	// makes the session_meta line unreadable.
+	BaseInstructions json.RawMessage `json:"base_instructions,omitempty"`
+}
+
+// customBaseInstructions is the text of base instructions someone configured in place of the
+// model's own prompt (a file model_instructions_file names in a user or repository config.toml, or
+// base_instructions), and false for the prompt Codex builds from the model's template. Codex says
+// which in the provenance it stores beside the text, "custom" or "model". A rollout written before
+// Codex stored provenance cannot be told apart from the stock prompt, so nothing is read from it.
+func (meta *SessionMeta) customBaseInstructions() (string, bool) {
+	if len(meta.BaseInstructions) == 0 {
+		return "", false
+	}
+	var base struct {
+		Text       string `json:"text"`
+		Provenance struct {
+			Type string `json:"type"`
+		} `json:"provenance"`
+	}
+	if err := json.Unmarshal(meta.BaseInstructions, &base); err != nil || base.Provenance.Type != "custom" {
+		return "", false
+	}
+	return base.Text, base.Text != ""
+}
+
+// Compacted is the line Codex writes when it compacts a thread. ReplacementHistory is the history
+// the thread continues from, which Codex sends the model in place of everything before it: the
+// context it rebuilt (AGENTS.md and the rest, read again), the person's earlier prompts and the
+// summary. Its items are response items, kept raw and decoded one by one, so one Beacon cannot
+// read does not lose the rest.
+type Compacted struct {
+	ReplacementHistory []json.RawMessage `json:"replacement_history,omitempty"`
 }
 
 type TurnContext struct {
@@ -68,14 +103,61 @@ type ResponseItem struct {
 	Name    string      `json:"name,omitempty"`
 	// Namespace is the namespace Codex gives a tool call: `mcp__<server>` for an MCP server's
 	// tools, beside a Name that is the tool's bare name.
-	Namespace string      `json:"namespace,omitempty"`
-	Input     interface{} `json:"input,omitempty"`
-	Output    interface{} `json:"output,omitempty"`
-	Arguments string      `json:"arguments,omitempty"`
+	Namespace string         `json:"namespace,omitempty"`
+	Input     interface{}    `json:"input,omitempty"`
+	Output    interface{}    `json:"output,omitempty"`
+	Arguments codexArguments `json:"arguments,omitempty"`
+	// Tools is what a tool_search_output returned to the model: the tool definitions, grouped
+	// under the namespace that owns them, that Codex loads into the model's tool list. It is
+	// kept raw and read leniently (see searchTools), so a shape Beacon does not expect never
+	// makes the whole record unreadable.
+	Tools json.RawMessage `json:"tools,omitempty"`
 	// Passthrough is the metadata newer Codex builds attach to a message. It is kept raw and
 	// read leniently (see contentItemKinds), so a shape Beacon does not expect never makes the
 	// whole record unreadable.
 	Passthrough json.RawMessage `json:"internal_chat_message_metadata_passthrough,omitempty"`
+}
+
+// SearchTool is one entry a tool_search_output returned: a namespace with the tools it holds
+// (read with searchTools), or a function tool with its description and JSON-schema parameters.
+type SearchTool struct {
+	Type        string          `json:"type,omitempty"`
+	Name        string          `json:"name,omitempty"`
+	Description string          `json:"description,omitempty"`
+	Parameters  json.RawMessage `json:"parameters,omitempty"`
+	Tools       json.RawMessage `json:"tools,omitempty"`
+}
+
+// searchTools reads a tool_search_output's tools, or a namespace's, skipping each entry whose
+// shape does not fit SearchTool. Anything but an array reads as no tools.
+func searchTools(raw json.RawMessage) []SearchTool {
+	var entries []json.RawMessage
+	if len(raw) == 0 || json.Unmarshal(raw, &entries) != nil {
+		return nil
+	}
+	tools := make([]SearchTool, 0, len(entries))
+	for _, entry := range entries {
+		var tool SearchTool
+		if json.Unmarshal(entry, &tool) == nil {
+			tools = append(tools, tool)
+		}
+	}
+	return tools
+}
+
+// codexArguments is a call's arguments as Codex wrote them: a JSON-encoded string on a
+// function_call, an object on a tool_search_call. An object is kept as its JSON text, so both
+// read the same way and neither makes the record unreadable.
+type codexArguments string
+
+func (a *codexArguments) UnmarshalJSON(data []byte) error {
+	var text string
+	if err := json.Unmarshal(data, &text); err == nil {
+		*a = codexArguments(text)
+		return nil
+	}
+	*a = codexArguments(data)
+	return nil
 }
 
 // contentItemKinds is what Codex says each content block of a message is, such as "user.text"
@@ -171,6 +253,12 @@ func decodeEntry(line []byte) (*Entry, error) {
 			return nil, fmt.Errorf("codex token_usage_record: %w", err)
 		}
 		entry.TokenUsageRecord = &payload
+	case "compacted":
+		var payload Compacted
+		if err := json.Unmarshal(entry.Payload, &payload); err != nil {
+			return nil, fmt.Errorf("codex compacted: %w", err)
+		}
+		entry.Compacted = &payload
 	}
 	return &entry, nil
 }

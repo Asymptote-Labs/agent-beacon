@@ -48,6 +48,9 @@ func TestHarnessSpellingsConvergeOnCanonicalNames(t *testing.T) {
 		// auggie is the binary and the --platform value Beacon's installer writes.
 		"auggie": {"auggie", "Auggie", "auggie_cli", "auggie-cli", "Auggie CLI", "augment", "Augment", "augment_code",
 			"augment-code", "Augment Code", "augmentcode", "@augmentcode/auggie", "augmentcode/auggie"},
+		// junie is the binary and the --platform value Beacon's installer writes.
+		"junie_cli": {"junie", "Junie", "junie_cli", "junie-cli", "Junie CLI", "juniecli", "jetbrains_junie", "jetbrains-junie",
+			"JetBrains Junie", "@jetbrains/junie", "jetbrains/junie"},
 		// Harness² writes its own name with a superscript; the session collector writes harness2.
 		"harness2": {"harness2", "Harness2", "Harness²", "harness^2", "harness_2", "harness-2", "Harness 2", "harness2_cli",
 			"harness2-cli", "google-research/harness2", "google_research/harness2", "google_harness2", "google-harness2"},
@@ -93,7 +96,7 @@ func TestCanonicalNamesAreStableUnderRenormalization(t *testing.T) {
 		"claude_code", "codex_cli", "codex_desktop", "gemini_cli", "antigravity_cli", "vscode_copilot",
 		"copilot_cli", "claude_web", "chatgpt_web", "claude_cowork", "claude_agent_sdk",
 		"openclaw_gateway", "pi_cli", "omp", "cline", "qwen_code", "prime_agent", "omo_senpi", "vercel_fx",
-		"muse_code", "openhands", "grok_bot", "kiro", "goose", "deepseek_harness", "kimi_code", "auggie", "harness2",
+		"muse_code", "openhands", "grok_bot", "kiro", "goose", "deepseek_harness", "kimi_code", "auggie", "junie_cli", "harness2",
 	} {
 		if got := NormalizeHarnessName(canonical); got != canonical {
 			t.Errorf("NormalizeHarnessName(%q) = %q; a canonical name must survive being normalized again", canonical, got)
@@ -146,6 +149,9 @@ func TestLookalikeNamesAreNotAttributedToTheHarness(t *testing.T) {
 		// "augment" is an ordinary word; only Augment's own agent is this harness.
 		"auggie": {"augmented", "augmentation", "retrieval-augmented", "augment_tool", "~/.augment", ".augment/settings.json",
 			"AUGMENT_CACHE_DIR", "augmenter", "auggies", "augment-vscode-extension"},
+		// JetBrains ships other AI products; only the Junie agent is this harness.
+		"junie_cli": {"jetbrains", "JetBrains AI Assistant", "jetbrains_ai_assistant", "mellum", "mcp_ijembedded_xdebug_control_session",
+			"~/.junie", "JUNIE_HOME", ".junie/config.json", "junie-agent-sandbox", "junior"},
 		// Harness (harness.io) is a CI/CD product with its own CLI, and "harness" is the generic word
 		// for the code around a model. Harness² drives OpenCode and Codex, which keep their own names.
 		"harness2": {"harness", "Harness", "harness.io", "harness-cli", "harness_cli", "harness-delegate", "harness_ci",

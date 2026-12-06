@@ -86,9 +86,10 @@ const (
 type memoSeedSet [memoKinds]maphash.Seed
 
 var memoSeeds = map[llm.Protocol]*memoSeedSet{
-	llm.AnthropicMessages: newMemoSeeds(),
-	llm.OpenAIChat:        newMemoSeeds(),
-	llm.OpenAIResponses:   newMemoSeeds(),
+	llm.AnthropicMessages:     newMemoSeeds(),
+	llm.GeminiGenerateContent: newMemoSeeds(),
+	llm.OpenAIChat:            newMemoSeeds(),
+	llm.OpenAIResponses:       newMemoSeeds(),
 }
 
 func newMemoSeeds() *memoSeedSet {
@@ -104,6 +105,9 @@ func arrayMember(p llm.Protocol) string {
 	if p == llm.OpenAIResponses {
 		return "input"
 	}
+	if p == llm.GeminiGenerateContent {
+		return "contents"
+	}
 	return "messages"
 }
 
@@ -116,9 +120,10 @@ type memoMember struct {
 }
 
 var memoMembers = map[llm.Protocol][]memoMember{
-	llm.AnthropicMessages: {{"tools", memoTools, decodeAnthropicTools}, {"system", memoSystem, decodeAnthropicSystem}},
-	llm.OpenAIChat:        {{"tools", memoTools, decodeChatTools}},
-	llm.OpenAIResponses:   {{"tools", memoTools, decodeResponsesTools}, {"instructions", memoSystem, decodeResponsesInstructions}},
+	llm.AnthropicMessages:     {{"tools", memoTools, decodeAnthropicTools}, {"system", memoSystem, decodeAnthropicSystem}},
+	llm.GeminiGenerateContent: {{"tools", memoTools, decodeGeminiTools}, {"systemInstruction", memoSystem, decodeGeminiSystem}},
+	llm.OpenAIChat:            {{"tools", memoTools, decodeChatTools}},
+	llm.OpenAIResponses:       {{"tools", memoTools, decodeResponsesTools}, {"instructions", memoSystem, decodeResponsesInstructions}},
 }
 
 // The cache holds up to memoCapacity entries and about memoMaxBytes in memoShards shards; a

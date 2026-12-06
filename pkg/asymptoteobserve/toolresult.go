@@ -175,6 +175,39 @@ func SummarizeEncodedContent(blocks []interface{}) []interface{} {
 	return out
 }
 
+// SummarizeFileMedia returns a read tool's response with the encoded bytes of the file it read
+// replaced by what they say: "bytes" (the decoded size), "sha256" (of the decoded data) and "text"
+// (MediaText, the text a PNG's text chunks or a PDF's text layer carry), keeping every other field.
+// Claude Code's Read returns an image or a PDF that way, as {"type": "image"|"pdf", "file":
+// {"base64": ..., ...}}, and base64 is no text a rule can read, so without this the text the model
+// was shown reached no rule. A response without base64 file bytes is returned as it is; the input
+// is not modified.
+//
+// The bytes are not kept, for the reason SummarizeEncodedContent gives.
+func SummarizeFileMedia(response map[string]interface{}) map[string]interface{} {
+	file, ok := response["file"].(map[string]interface{})
+	if !ok {
+		return response
+	}
+	encoded, ok := file["base64"].(string)
+	if !ok {
+		return response
+	}
+	media, ok := DecodeBase64Media(encoded, "")
+	if !ok {
+		return response
+	}
+	summary := maps.Clone(file)
+	delete(summary, "base64")
+	summary["bytes"], summary["sha256"] = media.Bytes, media.SHA256
+	if media.Text != "" {
+		summary["text"] = media.Text
+	}
+	out := maps.Clone(response)
+	out["file"] = summary
+	return out
+}
+
 // summarizeEncodedFields returns m with its encoded fields summarized, reporting whether any were.
 // An embedded resource and an Anthropic base64 source hold their bytes one level down, and are
 // summarized the same way. When nothing changes, m itself is returned.
