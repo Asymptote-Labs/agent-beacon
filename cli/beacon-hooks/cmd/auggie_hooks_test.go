@@ -337,6 +337,12 @@ func TestAuggieResolvePathExpandsHome(t *testing.T) {
 		if got := auggieResolvePath(path); got != want {
 			t.Errorf("auggieResolvePath(%q) = %q, want %q", path, got, want)
 		}
+		// A path is resolved when the fields are built and checked again after, so a second pass
+		// must change nothing -- including a path rooted at a working directory with no drive,
+		// which is not filepath.IsAbs on Windows.
+		if once, twice := auggieResolvePath(path), auggieResolvePath(auggieResolvePath(path)); once != twice {
+			t.Errorf("auggieResolvePath is not idempotent for %q: %q then %q", path, once, twice)
+		}
 	}
 }
 
