@@ -427,6 +427,9 @@ func decode(c *gateway.Call) error {
 			return fmt.Errorf("decode request: %w", err)
 		}
 		c.Request = r
+		if c.Stream {
+			r.Stream = true
+		}
 		if c.Model == "" {
 			c.Model = r.Model
 		}
@@ -437,7 +440,7 @@ func decode(c *gateway.Call) error {
 		if c.Body == nil {
 			return errors.New("response call carries no content")
 		}
-		r, err := codec.DecodeResponse(c.Protocol, c.Body)
+		r, err := codec.DecodeResponseWithRequest(c.Protocol, c.Body, c.RequestBody)
 		if err != nil {
 			return fmt.Errorf("decode response: %w", err)
 		}

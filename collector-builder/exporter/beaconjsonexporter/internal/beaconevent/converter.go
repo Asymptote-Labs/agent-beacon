@@ -350,8 +350,9 @@ func (c Converter) EventFromLog(resourceAttrs map[string]interface{}, record plo
 
 // eventFromLog converts a log record, and reports whether the event is worth keeping: it is not
 // for a Claude Code API body event that leaves no page text behind once its body is removed.
-// listings are the mcp.tool_listed events for the MCP tools a Claude Code request body advertised,
-// which are kept in its place.
+// listings are the events for the context a Claude Code request body carried -- an mcp.tool_listed
+// per MCP tool it advertised, and a session.context for its system prompt and for Claude Code's own
+// tools -- which are kept in its place.
 func (c Converter) eventFromLog(resourceAttrs map[string]interface{}, record plog.LogRecord) (event Event, keep bool, listings []Event) {
 	attrs := mergeSignalAttrs(resourceAttrs, AttrsToMap(record.Attributes()))
 	body := record.Body().AsString()
@@ -387,7 +388,7 @@ func (c Converter) eventFromLog(resourceAttrs map[string]interface{}, record plo
 	// than the ones InferAction guessed.
 	c.PromoteRetainedContent(&event, attrs, body)
 	c.opts.CodexSurfaces.settle(&event, attrs)
-	return event, !isAPIBody || kept.webFetch.text != "", c.claudeMCPToolListings(attrs, record, kept.mcpTools)
+	return event, !isAPIBody || kept.webFetch.text != "", append(c.claudeMCPToolListings(attrs, record, kept.mcpTools), c.claudeRequestContextEvents(attrs, record, kept.context)...)
 }
 
 func (c Converter) EventFromSpan(resourceAttrs map[string]interface{}, span ptrace.Span) Event {
@@ -631,6 +632,9 @@ func NormalizeCodexToolResult(event *Event, attrs map[string]interface{}) {
 	event.Command = fields.Command
 	if fields.MCP != nil {
 		event.MCP = fields.MCP
+	}
+	if fields.File != nil {
+		event.File = fields.File
 	}
 	event.Content = fields.Content
 	if event.GenAI == nil {

@@ -26,6 +26,10 @@ type capabilities struct {
 	PeerAttribution bool
 	// ExcerptPlan renders excerpt_plan on claude_api_body and beaconjson; see ExcerptPlanExtension.
 	ExcerptPlan bool
+	// CommandOutputPlan points excerpt_plan at the store's whole plan (textscan.PlanPath) rather
+	// than the plan of the fields a collector from before command.output takes; see
+	// CommandOutputPlanExtension.
+	CommandOutputPlan bool
 }
 
 // ExcerptPlanExtension is the marker a collector lists in `beacon-otelcol components` when its
@@ -34,12 +38,21 @@ type capabilities struct {
 // cuts text as it always did. No config names the marker.
 const ExcerptPlanExtension = "beacon_excerpt_plan"
 
+// CommandOutputPlanExtension is the marker a collector lists in `beacon-otelcol components` when
+// the excerpt plan its claude_api_body and beaconjson read may hold command.output
+// (collector-builder/.../commandoutputplanextension). A collector that lists only
+// ExcerptPlanExtension refuses a whole plan that names that field, and with it the excerpts of
+// every rule, so the config for it names the store's plan of the fields it takes
+// (textscan.CompatPlanPath). No config names the marker.
+const CommandOutputPlanExtension = "beacon_command_output_plan"
+
 // capabilitiesOf is what a collector that lists listing can take. A collector that cannot list its
 // components has the zero listing, and gets only what needs no marker.
 func capabilitiesOf(listing componentListing) capabilities {
 	return capabilities{
-		PeerAttribution: PeerAttribution && (!peerLookupMarkerRequired || listing.has("extension", PeerLookupExtension)),
-		ExcerptPlan:     listing.has("extension", ExcerptPlanExtension),
+		PeerAttribution:   PeerAttribution && (!peerLookupMarkerRequired || listing.has("extension", PeerLookupExtension)),
+		ExcerptPlan:       listing.has("extension", ExcerptPlanExtension),
+		CommandOutputPlan: listing.has("extension", CommandOutputPlanExtension),
 	}
 }
 

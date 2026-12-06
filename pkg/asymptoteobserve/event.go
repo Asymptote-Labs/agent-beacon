@@ -410,6 +410,14 @@ const (
 	SystemContextMCPInstructions = "mcp_instructions"
 	// SystemContextAttachedFile is a file the user referenced that the runtime attached whole.
 	SystemContextAttachedFile = "attached_file"
+	// SystemContextSystemPrompt is the runtime's system prompt as the model received it: the
+	// runtime's own instructions and what was added to them, such as an output style, text a
+	// launch flag appended, the language setting, or a subagent's definition.
+	SystemContextSystemPrompt = "system_prompt"
+	// SystemContextToolDefinitions is the definitions of the runtime's own tools the model was
+	// shown: each tool's description and the descriptions in its input schema, such as a
+	// response schema set at launch. MCP tools are mcp.tool_listed instead.
+	SystemContextToolDefinitions = "tool_definitions"
 )
 
 // SystemContextInfo.Source values: where the runtime exposed the context to Beacon. With
@@ -417,6 +425,9 @@ const (
 const (
 	SystemContextSourceSystemPrompt = "system_prompt"
 	SystemContextSourceTranscript   = "transcript"
+	// SystemContextSourceAPIRequest is the request the runtime sent the model, as the runtime
+	// logged it (Claude Code's API request bodies).
+	SystemContextSourceAPIRequest = "api_request"
 )
 
 // ContentInfo marks how an event's retained raw content was handled. Hash is of

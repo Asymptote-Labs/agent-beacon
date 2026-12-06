@@ -100,6 +100,11 @@ var runtimes = []Runtime{
 				if s.Subagent {
 					return nil, false
 				}
+				// A transcript outside the projects directory is not found by its id; Claude Code
+				// resumes it by path.
+				if s.Store == claudeStoreRecorded {
+					return []string{"--resume", s.SourcePath}, true
+				}
 				return []string{"--resume", s.ID}, true
 			},
 			NewSession: func(prompt string) []string { return []string{prompt} },

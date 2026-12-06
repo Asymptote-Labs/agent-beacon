@@ -3,8 +3,13 @@ package handoff
 import (
 	"bufio"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/claudesession"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/activesession"
 )
 
 func claudeLine(t *testing.T, entry map[string]interface{}) string {
@@ -65,6 +70,50 @@ func TestReadBoundedLine(t *testing.T) {
 		line, _ := readBoundedLine(r, 32)
 		if string(line) != want {
 			t.Fatalf("line = %q, want %q", line, want)
+		}
+	}
+}
+
+// A session resumed from a transcript outside the projects directory (`claude --resume <file>`)
+// writes its own transcript beside that file. The default store lists it from the hooks' record,
+// but Claude Code looks a session id up only under its projects directory, so handoff reopens
+// that session by its transcript path; a session of the store keeps reopening by id.
+func TestClaudeRecordedTranscriptResumesByPath(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	record := filepath.Join(home, ".beacon", "endpoint", activesession.FileName)
+	t.Setenv(activesession.PathEnv, record)
+
+	workspace := t.TempDir()
+	inStore := filepath.Join(home, ".claude", "projects", "-work-app", "sess-in.jsonl")
+	outside := filepath.Join(home, "shared", "sess-out.jsonl")
+	for _, path := range []string{inStore, outside} {
+		writeFixture(t, path, claudeLine(t, map[string]interface{}{"type": "user", "cwd": workspace, "message": map[string]interface{}{"role": "user", "content": "go"}})+"\n")
+	}
+	if err := activesession.RecordTranscript(record, claudesession.Harness, outside, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	sessions, err := (&claudeSource{}).List()
+	if err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	want := map[string][]string{
+		"sess-in":  {"--resume", "sess-in"},
+		"sess-out": {"--resume", outside},
+	}
+	if len(sessions) != len(want) {
+		t.Fatalf("List = %+v, want %d sessions", sessions, len(want))
+	}
+	for _, session := range sessions {
+		plan, err := PlanResume(session, PlanOptions{LookPath: allRuntimes})
+		if err != nil {
+			t.Fatalf("PlanResume(%s): %v", session.ID, err)
+		}
+		if plan.Mode != ModeNative || !reflect.DeepEqual(plan.Args, want[session.ID]) {
+			t.Fatalf("plan(%s) = %v %q, want a native resume %q", session.ID, plan.Mode, plan.Args, want[session.ID])
 		}
 	}
 }

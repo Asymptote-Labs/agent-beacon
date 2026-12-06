@@ -12,13 +12,13 @@ import (
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
 )
 
-// A writer keeps only the first few kilobytes of a prompt, a tool description and a tool result,
-// and keeps beside them excerpts of what it cut that a rule would match on (textscan.Finder). It
-// learns what the rules ask of those fields from an excerpt plan, generated here from the rules
-// as the engine checked them, after their predicates are expanded: for each presented field,
-// the patterns the rules match it with, and each rule's condition on it as an and/or of those
-// patterns. Everything else a rule asks (e.event.action == ..., another field) is taken to hold,
-// which can only make a writer keep an excerpt the rule then does not need.
+// A writer keeps only the first few kilobytes of a prompt, a tool description, a tool result and
+// a command's output, and keeps beside them excerpts of what it cut that a rule would match on
+// (textscan.Finder). It learns what the rules ask of those fields from an excerpt plan, generated
+// here from the rules as the engine checked them, after their predicates are expanded: for each
+// presented field, the patterns the rules match it with, and each rule's condition on it as an
+// and/or of those patterns. Everything else a rule asks (e.event.action == ..., another field) is
+// taken to hold, which can only make a writer keep an excerpt the rule then does not need.
 //
 // The engine reads a presented field as the text kept followed by its excerpts (withPresented).
 // That gives an expression the verdict it would have on the whole text only when its condition
@@ -33,6 +33,7 @@ var presentedFields = map[string][]string{
 	textscan.FieldPromptText:      {"prompt", "text"},
 	textscan.FieldToolResultText:  {"gen_ai", "tool", "call", "result_text"},
 	textscan.FieldToolDescription: {"gen_ai", "tool", "description"},
+	textscan.FieldCommandOutput:   {"command", "output"},
 }
 
 // ExcerptSeparator is what the engine puts between a presented field's text and each of its

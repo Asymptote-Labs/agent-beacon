@@ -86,11 +86,14 @@ func ensureDir(storeDir string) (string, error) {
 
 // WriteExcerptPlan writes the excerpt plan of the store's active rules, its own and the
 // baseline's, to textscan.PlanPath(storeDir): what every writer of the runtime log reads to keep
-// the excerpts of a cut text those rules would match on (textscan.Finder). The rules are the ones
-// every reader of the store runs (LoadActiveSkipping): a store rule that does not load is left out
-// of the plan as it is left out of a scan. The file is readable by everyone, because in a system
-// store the hooks that read it run as each person at the keyboard, and it holds only the patterns
-// of the rules. The error names the plan.
+// the excerpts of a cut text those rules would match on (textscan.Finder). It also writes the
+// plan of the fields a Beacon from before command.output reads to textscan.CompatPlanPath, which
+// such a writer reads, so a rule on a field it does not know does not cost it the store's plan
+// (textscan.WriteStorePlan). The rules are the ones every reader of the store runs
+// (LoadActiveSkipping): a store rule that does not load is left out of the plan as it is left out
+// of a scan. The files are readable by everyone, because in a system store the hooks that read
+// them run as each person at the keyboard, and they hold only the patterns of the rules. The
+// error names the plan.
 func WriteExcerptPlan(storeDir string) error {
 	plan, err := excerptPlanOf(storeDir)
 	if err != nil {
@@ -119,11 +122,7 @@ func excerptPlanOf(storeDir string) (*textscan.Plan, error) {
 
 // writePlan writes plan as the store's.
 func writePlan(storeDir string, plan *textscan.Plan) error {
-	path := textscan.PlanPath(storeDir)
-	if err := textscan.WritePlanFile(path, plan); err != nil {
-		return fmt.Errorf("write the excerpt plan %s: %w", path, err)
-	}
-	return nil
+	return textscan.WriteStorePlan(storeDir, plan)
 }
 
 // A change to the store's rules and the plan of them is made whole or not at all: a change whose

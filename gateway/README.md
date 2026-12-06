@@ -18,7 +18,8 @@ gateway resolved.
 | `envoy` | Envoy External Processing (Envoy, Envoy Gateway, Istio; `deploy/envoy/envoy.yaml`) | filter |
 | `portkey` | Portkey `default.webhook` guardrail | callout |
 
-Protocols: Anthropic Messages, OpenAI Chat Completions and OpenAI Responses, JSON and SSE.
+Protocols: Anthropic Messages, Google Gemini GenerateContent (Envoy adapter), OpenAI Chat
+Completions and OpenAI Responses, JSON and SSE.
 
 ## Running
 

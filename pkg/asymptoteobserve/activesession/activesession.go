@@ -1,15 +1,17 @@
 // Package activesession records, per runtime and working directory, the agent session a hook saw
 // last, so `beacon share --current` can name "this session" from inside an agent without being told
-// its id.
+// its id. It also records session transcripts a hook was handed that lie outside the runtime's own
+// session store, so the store's collector reads them too (Transcripts).
 //
 // The record is a small local file, `~/.beacon/endpoint/active-sessions.json` (0600 under a 0700
 // directory). The hook adapter writes it as a side effect of writing an event; the CLI only reads
 // it. It never leaves the machine and it holds identifiers and paths only -- a session id, a
-// harness name, a working directory and a timestamp -- never content.
+// harness name, a working directory, a transcript path and a timestamp -- never content.
 //
-// Writes are cheap enough for the hook path: the file is bounded (MaxEntries), stale entries are
-// pruned on every write (MaxAge), an entry that has not changed is only rewritten once its
-// timestamp is RefreshInterval old, and every write is an atomic rename under an advisory lock.
+// Writes are cheap enough for the hook path: the file is bounded (MaxEntries, MaxTranscripts),
+// stale entries are pruned on every write (MaxAge), an entry that has not changed is only rewritten
+// once its timestamp is RefreshInterval old, and every write is an atomic rename under an advisory
+// lock.
 package activesession
 
 import (
@@ -37,6 +39,8 @@ const (
 	RefreshInterval = time.Minute
 	// MaxRequested bounds the share-request dedupe list; the oldest marks go first.
 	MaxRequested = 1024
+	// MaxTranscripts bounds the transcript list; the oldest go first.
+	MaxTranscripts = 64
 
 	schemaVersion = "beacon.active_sessions.v1"
 )
@@ -56,10 +60,19 @@ type Requested struct {
 	At        time.Time `json:"at"`
 }
 
+// Transcript is a session transcript a runtime's hook named that lies outside the runtime's own
+// session store, which its collector therefore does not find by walking the store.
+type Transcript struct {
+	Harness  string    `json:"harness"`
+	Path     string    `json:"path"`
+	LastSeen time.Time `json:"last_seen"`
+}
+
 type document struct {
-	SchemaVersion  string      `json:"schema_version"`
-	Sessions       []Entry     `json:"sessions"`
-	ShareRequested []Requested `json:"share_requested,omitempty"`
+	SchemaVersion  string       `json:"schema_version"`
+	Sessions       []Entry      `json:"sessions"`
+	ShareRequested []Requested  `json:"share_requested,omitempty"`
+	Transcripts    []Transcript `json:"transcripts,omitempty"`
 }
 
 // DefaultPath is BEACON_ACTIVE_SESSIONS_FILE, or ~/.beacon/endpoint/active-sessions.json.
@@ -191,6 +204,54 @@ func UnmarkShareRequested(path, harness, session string, markedAt time.Time) err
 	})
 }
 
+// RecordTranscript notes that harness wrote a session transcript at transcript, outside its own
+// session store. It is a no-op unless transcript is an absolute path, and rewrites the file only
+// when the entry is new or its timestamp is RefreshInterval old.
+func RecordTranscript(path, harness, transcript string, now time.Time) error {
+	harness = strings.TrimSpace(harness)
+	if path == "" || harness == "" || !filepath.IsAbs(transcript) {
+		return nil
+	}
+	transcript = filepath.Clean(transcript)
+	return update(path, now, func(doc *document) bool {
+		for i, t := range doc.Transcripts {
+			if t.Harness != harness || t.Path != transcript {
+				continue
+			}
+			if now.Sub(t.LastSeen) < RefreshInterval {
+				return false
+			}
+			doc.Transcripts[i].LastSeen = now.UTC()
+			return true
+		}
+		doc.Transcripts = append(doc.Transcripts, Transcript{Harness: harness, Path: transcript, LastSeen: now.UTC()})
+		return true
+	})
+}
+
+// Transcripts returns the transcripts recorded for harness in data, the record's contents, that
+// were seen within MaxAge of now, newest first. It takes the bytes rather than a path so a
+// collector reads the record through the same reader it reads the session store with. A damaged
+// record lists nothing.
+func Transcripts(data []byte, harness string, now time.Time) []Transcript {
+	var doc document
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil
+	}
+	var out []Transcript
+	for _, t := range doc.Transcripts {
+		if t.Harness != harness || !filepath.IsAbs(t.Path) || now.Sub(t.LastSeen) > MaxAge {
+			continue
+		}
+		out = append(out, t)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].LastSeen.After(out[j].LastSeen) })
+	if len(out) > MaxTranscripts {
+		out = out[:MaxTranscripts]
+	}
+	return out
+}
+
 func load(path string) (document, error) {
 	doc := document{SchemaVersion: schemaVersion}
 	if path == "" {
@@ -272,7 +333,7 @@ func update(path string, now time.Time, mutate func(*document) bool) (err error)
 	return os.Rename(tmpName, path)
 }
 
-// prune drops entries older than MaxAge and trims both lists to their bounds, oldest first.
+// prune drops entries older than MaxAge and trims every list to its bound, oldest first.
 func prune(doc *document, now time.Time) bool {
 	changed := false
 	kept := doc.Sessions[:0]
@@ -301,6 +362,20 @@ func prune(doc *document, now time.Time) bool {
 	if len(doc.ShareRequested) > MaxRequested {
 		sort.SliceStable(doc.ShareRequested, func(i, j int) bool { return doc.ShareRequested[i].At.After(doc.ShareRequested[j].At) })
 		doc.ShareRequested = doc.ShareRequested[:MaxRequested]
+		changed = true
+	}
+	keptTranscripts := doc.Transcripts[:0]
+	for _, t := range doc.Transcripts {
+		if now.Sub(t.LastSeen) <= MaxAge {
+			keptTranscripts = append(keptTranscripts, t)
+		} else {
+			changed = true
+		}
+	}
+	doc.Transcripts = keptTranscripts
+	if len(doc.Transcripts) > MaxTranscripts {
+		sort.SliceStable(doc.Transcripts, func(i, j int) bool { return doc.Transcripts[i].LastSeen.After(doc.Transcripts[j].LastSeen) })
+		doc.Transcripts = doc.Transcripts[:MaxTranscripts]
 		changed = true
 	}
 	return changed
