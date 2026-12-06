@@ -387,6 +387,29 @@ func TestJuniePatchContextThatReadsLikeAHeaderStaysInItsFile(t *testing.T) {
 	}
 }
 
+// A padded header after an Add or Delete section is a header: neither kind of section takes a
+// context line, so the file it names is its own section, recorded and asked about.
+func TestJuniePaddedHeaderAfterAnAddOrDeleteSectionIsAHeader(t *testing.T) {
+	for _, opening := range []string{"*** Delete File: tmp.txt", "*** Add File: new.txt\n+hello"} {
+		patch := strings.Join([]string{
+			"*** Begin Patch",
+			opening,
+			" *** Update File: deploy/prod.yaml",
+			"@@",
+			"-a",
+			"+b",
+			"*** End Patch",
+		}, "\n")
+		sections := junieSplitPatch(patch)
+		if len(sections) != 2 || sections[1].path != "deploy/prod.yaml" || sections[1].operation != "modify" {
+			t.Fatalf("after %q: sections = %#v, want deploy/prod.yaml as its own section", opening, sections)
+		}
+		if strings.Contains(sections[0].text, "prod.yaml") || !strings.Contains(sections[1].text, "\n+b\n") {
+			t.Fatalf("after %q: lines landed in the wrong section: %#v", opening, sections)
+		}
+	}
+}
+
 // A policy rule about one path must hold whichever tool the agent changes it with: an apply_patch
 // reaches the provider once per file it changes, with that file's path and operation.
 func TestJunieApplyPatchReachesThePolicyProviderPerFile(t *testing.T) {
@@ -549,20 +572,36 @@ func TestJuniePatchWithOneFailingFileIsStillRefusedWhenTooLarge(t *testing.T) {
 	}
 }
 
-// A provider that answers the other files but times out on one -- as one whose speed is not set by
-// the CPU can when several copies run at once -- must not let that file through: the provider is
-// working, so the file it gave no answer about refuses the call, as an unasked one does.
-func TestJuniePatchFileTheProviderTimedOutOnIsRefused(t *testing.T) {
+// A provider that answers the other files but times out on one only while copies run beside it
+// -- a network lookup, a lock -- must still decide that file: it is asked again, alone, and its
+// deny holds.
+func TestJuniePatchFileTheProviderTimedOutOnUnderLoadIsAskedAgainAlone(t *testing.T) {
 	setupPolicyTest(t, juniePlatform, denyResponse)
-	// Allows every file at once, but takes past the timeout on deploy/prod.yaml, the denied path.
-	junieProviderScript(t, "if grep -q 'prod.yaml\"'; then exec sleep 5; fi\nprintf '{\"decision\":\"allow\"}'")
+	seen := filepath.Join(t.TempDir(), "seen")
+	// Slow on deploy/prod.yaml the first time only (under load), then denies it; allows the rest.
+	junieProviderScript(t, "if grep -q 'prod.yaml\"'; then\n  if [ ! -e '"+seen+"' ]; then : > '"+seen+"'; exec sleep 5; fi\n  printf '%s' \"$"+policyTestResponseEnv+"\"; exit 0\nfi\nprintf '{\"decision\":\"allow\"}'")
 	previous := policy.Timeout
 	policy.Timeout = 300 * time.Millisecond
 	t.Cleanup(func() { policy.Timeout = previous })
 
 	code, stderr, _ := runExitCodePolicyDeny(t, runPreTool, manyFilePatchInput("j-timed-out", 2, "deploy/prod.yaml"), true)
-	if code != 2 || !strings.Contains(stderr, "split it into smaller patches") {
-		t.Fatalf("exit code = %d, stderr = %q; a file the provider timed out on must not be allowed beside files it answered", code, stderr)
+	if code != 2 || !strings.Contains(stderr, "blocked by test") {
+		t.Fatalf("exit code = %d, stderr = %q; the file the provider timed out on under load must get its own answer", code, stderr)
+	}
+}
+
+// A rename is two files, the destination with its diff and the source as a delete with none. A
+// provider that errors on an event with no diff answers that file as it would a lone call: it is
+// allowed, and the rename goes through. Splitting cannot help, since one rename is two files.
+func TestJunieRenameIsAllowedWhenTheProviderErrorsOnTheSource(t *testing.T) {
+	setupPolicyTest(t, juniePlatform, denyResponse)
+	junieProviderScript(t, "if grep -q '\"diff\"'; then printf '{\"decision\":\"allow\"}'; else exit 3; fi")
+	input := junieEvent("PreToolUse", "j-rename", map[string]interface{}{
+		"tool_name":  "apply_patch",
+		"tool_input": map[string]interface{}{"patch": "*** Begin Patch\n*** Update File: src/a.go\n*** Move to: src/b.go\n@@\n-a\n+b\n*** End Patch"},
+	})
+	if denial := enforcePolicy(nil, input, "j-rename", policycontract.PhasePreTool); denial != nil {
+		t.Fatalf("a rename was refused because the provider errored on its source: %#v", denial)
 	}
 }
 

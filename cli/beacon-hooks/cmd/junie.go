@@ -451,12 +451,13 @@ func junieSplitPatch(patch string) []junieSection {
 		current, body = nil, nil
 	}
 	for _, line := range strings.Split(patch, "\n") {
-		// Inside a file's section a line that opens with a space, `+` or `-` is the file's own
-		// text -- context, an added line, a removed one -- whatever it reads like after that, as
-		// the apply_patch parser takes it. A context line of a file that documents the format
-		// (` *** Update File: foo.go`, ` *** End Patch`) must not close the section or open
-		// another one, which would record an edit of a file never touched and cut the real one.
-		if current != nil && line != "" && strings.ContainsRune(" +-", rune(line[0])) {
+		// A line the open section takes as the file's own text is that, whatever it reads like
+		// after its first character, as the apply_patch parser takes it: a context line of a file
+		// that documents the format (` *** Update File: foo.go`, ` *** End Patch`) must not close
+		// the section or open another, which would record an edit of a file never touched and cut
+		// the real one. Only the lines that kind of section takes count, so a padded header after
+		// an Add or Delete section is still a header and its file is still asked about.
+		if current != nil && junieSectionTakes(current.operation, line) {
 			body = append(body, line)
 			continue
 		}
@@ -480,6 +481,23 @@ func junieSplitPatch(patch string) []junieSection {
 	}
 	flush()
 	return sections
+}
+
+// junieSectionTakes reports whether a section of the given operation takes line as its file's text,
+// as the apply_patch parser reads a hunk: an Update takes context (` `), added (`+`) and removed
+// (`-`) lines, an Add takes only added lines, and a Delete has no body.
+func junieSectionTakes(operation, line string) bool {
+	if line == "" {
+		return false
+	}
+	switch operation {
+	case "modify":
+		return strings.ContainsRune(" +-", rune(line[0]))
+	case "create":
+		return line[0] == '+'
+	default:
+		return false
+	}
 }
 
 // junieFileHeader reads one apply_patch file header, returning the file operation it implies.
