@@ -299,6 +299,7 @@ func (m *mapper) consumeMessage(record Record, item *ResponseItem, emit bool) {
 		if !emit {
 			return
 		}
+		m.emitAttachedImages(record, item)
 		if text := textFromContent(typed); text != "" {
 			m.emitPrompt(record, text)
 		}
