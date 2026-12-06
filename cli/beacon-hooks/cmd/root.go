@@ -34,8 +34,8 @@ var (
 
 var rootCmd = &cobra.Command{
 	Use:   "beacon-hooks",
-	Short: "Beacon hooks for Claude Code, Codex, GitHub Copilot, Cursor, VS Code, Devin, Factory, goose, Grok, Hermes, Antigravity, DeepSeek Harness, Auggie, Cortex Code, Kimi Code, Kiro, opencode, OpenHands, Qwen Code, Muse Code, and Cline",
-	Long: `Beacon hooks binary for Claude Code, Codex, GitHub Copilot, Cursor, VS Code, Devin, Factory, goose, Grok, Hermes, Antigravity, DeepSeek Harness, Auggie, Cortex Code, Kimi Code, Kiro, opencode, OpenHands, Qwen Code, Muse Code, and Cline integration.
+	Short: "Beacon hooks for Claude Code, Codex, GitHub Copilot, Cursor, VS Code, Devin, Factory, goose, Grok, Hermes, Antigravity, DeepSeek Harness, Auggie, Cortex Code, Junie CLI, Kimi Code, Kiro, opencode, OpenHands, Qwen Code, Muse Code, and Cline",
+	Long: `Beacon hooks binary for Claude Code, Codex, GitHub Copilot, Cursor, VS Code, Devin, Factory, goose, Grok, Hermes, Antigravity, DeepSeek Harness, Auggie, Cortex Code, Junie CLI, Kimi Code, Kiro, opencode, OpenHands, Qwen Code, Muse Code, and Cline integration.
 
 This binary provides hook commands that are called by IDE plugin systems
 to evaluate code changes for security violations.
@@ -44,7 +44,7 @@ Use --platform to specify the calling platform (default: claude).`,
 }
 
 func init() {
-	rootCmd.PersistentFlags().StringVar(&platformFlag, "platform", "claude", "Platform context: claude, amp, cline, codex, antigravity, auggie, copilot, cortex, cursor, dsh, vscode, devin, devin-cli, devin-desktop, factory, goose, grok, hermes, kimi, kiro, muse, opencode, openhands, or qwen")
+	rootCmd.PersistentFlags().StringVar(&platformFlag, "platform", "claude", "Platform context: claude, amp, cline, codex, antigravity, auggie, copilot, cortex, cursor, dsh, vscode, devin, devin-cli, devin-desktop, factory, goose, grok, hermes, junie, kimi, kiro, muse, opencode, openhands, or qwen")
 	rootCmd.PersistentFlags().StringVar(&logFlag, "log", "", "Endpoint runtime log to append to (same value as BEACON_ENDPOINT_LOG)")
 	rootCmd.PersistentFlags().StringVar(&configFlag, "config", "", "Endpoint config to read (same value as BEACON_ENDPOINT_CONFIG)")
 	// --cli is ignored. Every hook command written before inventory became a scheduled job

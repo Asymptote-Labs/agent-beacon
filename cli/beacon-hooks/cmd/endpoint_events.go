@@ -95,6 +95,12 @@ var rawPayloadKeys = map[string]string{
 	// the diff is what survives. Qwen Code, Muse Code and DeepSeek Harness already pay the same
 	// cost for the same reason.
 	"kimi": "kimi",
+	// Junie keeps what the endpoint schema has no field for on the payload: `project_path` (the
+	// project root, which can differ from `cwd`), `duration_ms` on a tool result, `source` on
+	// SessionStart and `reason` on SessionEnd, `stop_hook_active` on Stop, and every tool's
+	// arguments, since gen_ai.tool.call.arguments is written for MCP calls only. Bounded the same
+	// way as every runtime above: SanitizeMap, and first to go past the 64 KiB ceiling.
+	"junie": "junie",
 	// Cortex Code keeps what the endpoint schema has no field for on the payload:
 	// `permission_mode`, `source` on SessionStart, `reason` on SessionEnd, `trigger` on PreCompact,
 	// `response_metadata` on UserPromptSubmit, a tool result's `status`, and every tool's
@@ -658,6 +664,11 @@ func mcpToolFields(toolName string, toolInput, toolResponse map[string]interface
 			}
 		}
 	}
+	// Junie's `mcp_<server>_<tool>` has no reversible split; see junieMCPTool. The shared
+	// derivation below reads only `mcp__` and `mcp:`, so without this the tool would be blank.
+	if platformFlag == juniePlatform && tool == "" {
+		tool = junieMCPTool(toolName)
+	}
 	if hasAuggieMCPCall {
 		// The envelope's answer replaces whatever the call's own arguments named: an MCP tool's
 		// arguments are the server's to define, and a `tool` or `server` argument there is data.
@@ -986,6 +997,16 @@ func fileOperation(toolName string, toolInput map[string]interface{}) string {
 			return ""
 		}
 	}
+	// Junie's known names answer from its table, so `powershell` is not left to the substring
+	// rules below, which have no reading of it.
+	if platformFlag == juniePlatform {
+		if operation := junieFileOperation(toolName); operation != "" {
+			return operation
+		}
+		if _, known := junieToolKindFor(toolName); known {
+			return ""
+		}
+	}
 	// Auggie's known names answer from its table, so `web-search`, `view-session` and the other
 	// tools that touch no file are not given an operation by the substring rules below. An MCP
 	// call has none either, whatever its name says.
@@ -1045,6 +1066,12 @@ func actionForTool(hookEvent, toolName string, toolInput, toolResponse map[strin
 		// a different event -- the DeepSeek Harness bridge sends no failure signal at all. See the
 		// note on parseDshEdit.
 		if action := dshToolAction(toolName, toolInput); action != "" {
+			return action
+		}
+	}
+	if platformFlag == juniePlatform {
+		// No failure check: Junie fires PostToolUse only for a call that completed.
+		if action := junieToolAction(toolName); action != "" {
 			return action
 		}
 	}
