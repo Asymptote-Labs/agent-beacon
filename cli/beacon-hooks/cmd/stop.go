@@ -103,6 +103,10 @@ func runStop(cmd *cobra.Command, args []string) {
 // at all rather than a default.
 func stopFields(sessionID string, input map[string]interface{}) map[string]interface{} {
 	fields := sessionFields(sessionID, input)
+	if platformFlag == auggiePlatform {
+		auggieStopFields(fields, input)
+		return fields
+	}
 	if platformFlag != "cursor" {
 		return fields
 	}

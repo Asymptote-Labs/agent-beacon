@@ -230,11 +230,20 @@ const kiroMCPToolPrefix = "@"
 // because the deny shape it needs on Kimi Code is an exit code rather than an object, which is
 // checked before stdout is read at all; see kimiPolicyDenial.
 //
-// Junie CLI is the third. Its runner appends a hook's plain stdout to the model's context on
+// Junie CLI is another. Its runner appends a hook's plain stdout to the model's context on
 // PreToolUse, PostToolUse and UserPromptSubmit, and its deny is exit code 2, read whatever stdout
 // says; see juniePolicyDenial.
+//
+// Cortex Code is another. It appends a hook's plain stdout to the model's context on
+// UserPromptSubmit and SessionStart, reads the first `{...}` anywhere in stdout as a decision, and
+// takes exit code 2 as its deny; see cortexPolicyDenial.
+//
+// Auggie is another. A hook's plain stdout becomes `additionalContext` on SessionStart and is
+// shown to the user as a hook message on the other events, and its PreToolUse deny is exit code 2;
+// see auggiePolicyDenial.
 func hookStdoutIsConsumedAsAgentContext(platform string) bool {
-	return platform == kiroPlatform || platform == kimiPlatform || platform == juniePlatform
+	return platform == kiroPlatform || platform == kimiPlatform || platform == cortexPlatform || platform == auggiePlatform ||
+		platform == juniePlatform
 }
 
 // kiroToolKindFor classifies a Kiro tool by name, and reports whether the name is known at all.

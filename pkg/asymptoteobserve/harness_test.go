@@ -45,6 +45,12 @@ func TestHarnessSpellingsConvergeOnCanonicalNames(t *testing.T) {
 		// kimi_code_cli is the client_type on every Kimi hook payload; it must agree with --platform kimi.
 		"kimi_code": {"kimi", "kimi_code", "kimi-code", "Kimi Code", "kimicode", "kimi_cli", "kimi-cli", "Kimi CLI", "kimi_code_cli",
 			"kimi-code-cli", "Kimi Code CLI", "kimi_code_acp", "kimi-code-acp", "moonshot_kimi_code", "moonshot-kimi-code"},
+		// cortex is the binary and the --platform value Beacon's installer writes.
+		"cortex_code": {"cortex", "Cortex", "cortex_code", "cortex-code", "Cortex Code", "cortexcode", "cortex_code_cli",
+			"cortex-code-cli", "snowflake_cortex_code", "snowflake-cortex-code", "Snowflake Cortex Code"},
+		// auggie is the binary and the --platform value Beacon's installer writes.
+		"auggie": {"auggie", "Auggie", "auggie_cli", "auggie-cli", "Auggie CLI", "augment", "Augment", "augment_code",
+			"augment-code", "Augment Code", "augmentcode", "@augmentcode/auggie", "augmentcode/auggie"},
 		// junie is the binary and the --platform value Beacon's installer writes.
 		"junie_cli": {"junie", "Junie", "junie_cli", "junie-cli", "Junie CLI", "juniecli", "jetbrains_junie", "jetbrains-junie",
 			"JetBrains Junie", "@jetbrains/junie", "jetbrains/junie"},
@@ -96,7 +102,7 @@ func TestCanonicalNamesAreStableUnderRenormalization(t *testing.T) {
 		"claude_code", "codex_cli", "codex_desktop", "gemini_cli", "antigravity_cli", "vscode_copilot",
 		"copilot_cli", "claude_web", "chatgpt_web", "claude_cowork", "claude_agent_sdk",
 		"openclaw_gateway", "pi_cli", "omp", "cline", "qwen_code", "prime_agent", "omo_senpi", "vercel_fx",
-		"muse_code", "openhands", "grok_bot", "kiro", "goose", "deepseek_harness", "kimi_code", "junie_cli", "harness2", "amp",
+		"muse_code", "openhands", "grok_bot", "kiro", "goose", "deepseek_harness", "kimi_code", "auggie", "cortex_code", "junie_cli", "harness2", "amp",
 	} {
 		if got := NormalizeHarnessName(canonical); got != canonical {
 			t.Errorf("NormalizeHarnessName(%q) = %q; a canonical name must survive being normalized again", canonical, got)
@@ -146,6 +152,13 @@ func TestLookalikeNamesAreNotAttributedToTheHarness(t *testing.T) {
 			"deepseek.com", "deepseek_api", "DSH_HOME", "~/.dsh", ".dsh/skills", "dsh-runtime-sandbox", "dshield"},
 		"kimi_code": {"kimi-k2", "kimi-k2.7-code", "kimi-for-coding", "moonshotai/kimi-k2.5", "moonshot-kimi-k2-instruct",
 			"kimi.com", "KIMI_API_KEY", "providers.kimi", "~/.kimi-code", "KIMI_CODE_HOME", "akimi"},
+		// The vendor, its AI platform and services, and other companies' products named Cortex.
+		"cortex_code": {"snowflake", "Snowflake", "snowflake cortex", "snowflake_cortex", "snowflake-cortex", "cortex_analyst",
+			"cortex-analyst", "Cortex Analyst", "cortex_search", "cortex-xdr", "cortex_xsoar", "Cortex XSOAR", "cortexm",
+			"cortex-metrics", "SNOWFLAKE_HOME", "~/.snowflake/cortex", "CORTEX_HOME", "coco"},
+		// "augment" is an ordinary word; only Augment's own agent is this harness.
+		"auggie": {"augmented", "augmentation", "retrieval-augmented", "augment_tool", "~/.augment", ".augment/settings.json",
+			"AUGMENT_CACHE_DIR", "augmenter", "auggies", "augment-vscode-extension"},
 		// JetBrains ships other AI products; only the Junie agent is this harness.
 		"junie_cli": {"jetbrains", "JetBrains AI Assistant", "jetbrains_ai_assistant", "mellum", "mcp_ijembedded_xdebug_control_session",
 			"~/.junie", "JUNIE_HOME", ".junie/config.json", "junie-agent-sandbox", "junior"},
