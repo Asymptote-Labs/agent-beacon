@@ -2,9 +2,14 @@ package cmd
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/policy"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/policycontract"
 	"github.com/spf13/cobra"
 )
@@ -263,9 +268,9 @@ func TestJunieEditIsAModifyWithBothSides(t *testing.T) {
 	}
 }
 
-// One apply_patch call that adds, updates, moves and deletes must be four events, each with its
-// own path, operation and diff -- never one event claiming the first file, and never a diff that
-// carries another file's lines.
+// One apply_patch call that adds, updates, moves, deletes and touches a non-code file must be one
+// event per file, each with its own path, operation and diff -- never one event claiming the first
+// file, never a diff that carries another file's lines, and never a file left out of the log.
 func TestJunieApplyPatchIsOneEditPerFile(t *testing.T) {
 	logPath := junieTestSetup(t)
 	patch := strings.Join([]string{
@@ -281,6 +286,10 @@ func TestJunieApplyPatchIsOneEditPerFile(t *testing.T) {
 		"@@",
 		"-aLine",
 		"+bLine",
+		"*** Update File: docs/README.md",
+		"@@",
+		"-Old intro",
+		"+New intro",
 		"*** Delete File: /abs/gone.go",
 		"*** End Patch",
 	}, "\n")
@@ -291,15 +300,22 @@ func TestJunieApplyPatchIsOneEditPerFile(t *testing.T) {
 		"tool_use_id":   "call_p",
 	}))
 
+	// The cwd is "/repo"; relative paths are joined to it with the OS's separator, and a path the
+	// patch wrote rooted stays as written on every OS.
+	repo := func(rel string) string { return filepath.Join("/repo", filepath.FromSlash(rel)) }
 	events := endpointEvents(t, logPath)
-	if len(events) != 4 {
-		t.Fatalf("got %d events, want one per file in the patch (4): %#v", len(events), events)
-	}
 	want := []struct{ path, operation, has, hasNot string }{
-		{"/repo/src/new.go", "create", "+package src", "newLine"},
-		{"/repo/src/old.go", "modify", "+newLine", "package src"},
-		{"/repo/src/b.go", "modify", "+bLine", "newLine"},
+		{repo("src/new.go"), "create", "+package src", "newLine"},
+		{repo("src/old.go"), "modify", "+newLine", "package src"},
+		// A move: the destination carries the diff, and the source is recorded as gone.
+		{repo("src/b.go"), "modify", "+bLine", "newLine"},
+		{repo("src/a.go"), "delete", "", "bLine"},
+		// Not a file the endpoint keeps diffs for, but it changed, so it is in the log.
+		{repo("docs/README.md"), "modify", "", "intro"},
 		{"/abs/gone.go", "delete", "/dev/null", "bLine"},
+	}
+	if len(events) != len(want) {
+		t.Fatalf("got %d events, want one per file the patch changed (%d): %#v", len(events), len(want), events)
 	}
 	for i, w := range want {
 		event := events[i]
@@ -307,18 +323,240 @@ func TestJunieApplyPatchIsOneEditPerFile(t *testing.T) {
 			t.Errorf("event %d action = %q, want file.modified", i, got)
 		}
 		if got := leaf(event, "file", "path"); got != w.path {
-			t.Errorf("event %d file.path = %q, want %q (relative paths resolve against cwd; a move records its destination)", i, got, w.path)
+			t.Errorf("event %d file.path = %q, want %q (relative paths resolve against cwd)", i, got, w.path)
 		}
 		if got := leaf(event, "file", "operation"); got != w.operation {
 			t.Errorf("event %d file.operation = %q, want %q", i, got, w.operation)
 		}
 		diff := leaf(event, "file", "diff")
-		if !strings.Contains(diff, w.has) || strings.Contains(diff, w.hasNot) {
+		if !strings.Contains(diff, w.has) || (w.hasNot != "" && strings.Contains(diff, w.hasNot)) {
 			t.Errorf("event %d file.diff = %q, want %q and not %q", i, diff, w.has, w.hasNot)
 		}
 		if got := leaf(event, "gen_ai", "tool", "call", "id"); got != "call_p" {
 			t.Errorf("event %d gen_ai.tool.call.id = %q, want call_p on every file of the call", i, got)
 		}
+		// Edits are written outside emitHookEvent; the Junie payload must still ride along.
+		if got := leaf(event, "raw", "junie", "project_path"); got != "/repo" {
+			t.Errorf("event %d raw.junie.project_path = %q, want the hook payload kept on edits", i, got)
+		}
+	}
+}
+
+// A policy rule about one path must hold whichever tool the agent changes it with: an apply_patch
+// reaches the provider once per file it changes, with that file's path and operation.
+func TestJunieApplyPatchReachesThePolicyProviderPerFile(t *testing.T) {
+	platformFlag = juniePlatform
+	t.Cleanup(func() { platformFlag = "" })
+	input := junieEvent("PreToolUse", "j-patch-policy", map[string]interface{}{
+		"tool_name": "apply_patch",
+		"tool_input": map[string]interface{}{"patch": strings.Join([]string{
+			"*** Begin Patch",
+			"*** Update File: src/main.go",
+			"@@",
+			"-a",
+			"+b",
+			"*** Update File: deploy/prod.yaml",
+			"*** Move to: deploy/prod-old.yaml",
+			"@@",
+			"-x",
+			"+y",
+			"*** End Patch",
+		}, "\n")},
+	})
+	base := newPolicyCandidate(input, "j-patch-policy")
+	candidates := junieApplyPatchCandidates(input, base)
+	type seen struct{ path, operation string }
+	var got []seen
+	for _, candidate := range candidates {
+		event := candidate.event()
+		if event.Event.Action != "file.modified" {
+			t.Errorf("candidate action = %q, want file.modified", event.Event.Action)
+		}
+		if event.File == nil {
+			t.Fatalf("candidate carries no file: %#v", candidate.fields)
+		}
+		got = append(got, seen{event.File.Path, event.File.Operation})
+	}
+	repo := func(rel string) string { return filepath.Join("/repo", filepath.FromSlash(rel)) }
+	want := []seen{
+		{repo("src/main.go"), "modify"},
+		{repo("deploy/prod-old.yaml"), "modify"},
+		{repo("deploy/prod.yaml"), "delete"},
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("policy candidates = %v, want %v", got, want)
+	}
+
+	// Any other call, and any other runtime, is asked about as a whole.
+	if extra := junieApplyPatchCandidates(junieEvent("PreToolUse", "s", map[string]interface{}{"tool_name": "Write"}), base); extra != nil {
+		t.Fatalf("Write produced per-file candidates: %v", extra)
+	}
+	platformFlag = "claude"
+	if extra := junieApplyPatchCandidates(input, base); extra != nil {
+		t.Fatalf("a non-Junie platform produced per-file candidates: %v", extra)
+	}
+}
+
+func manyFilePatchInput(session string, files int, last string) map[string]interface{} {
+	var lines []string
+	for i := 0; i < files; i++ {
+		lines = append(lines, fmt.Sprintf("*** Update File: src/f%d.go\n@@\n-a\n+b", i))
+	}
+	if last != "" {
+		lines = append(lines, "*** Update File: "+last+"\n@@\n-x\n+y")
+	}
+	return junieEvent("PreToolUse", session, map[string]interface{}{
+		"tool_name":  "apply_patch",
+		"tool_input": map[string]interface{}{"patch": "*** Begin Patch\n" + strings.Join(lines, "\n") + "\n*** End Patch"},
+	})
+}
+
+func junieProviderScript(t *testing.T, body string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("provider script requires a POSIX shell")
+	}
+	script := filepath.Join(t.TempDir(), "provider.sh")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(policy.ProviderEnv, script)
+}
+
+// A provider that never answers fails open, file by file, when every file was asked about.
+func TestJuniePatchPolicyFailsOpenWhenEveryFileWasAsked(t *testing.T) {
+	setupPolicyTest(t, juniePlatform, denyResponse)
+	junieProviderScript(t, "exec sleep 5")
+	previous := policy.Timeout
+	policy.Timeout = 200 * time.Millisecond
+	t.Cleanup(func() { policy.Timeout = previous })
+
+	files := policyConcurrency() // one batch
+	start := time.Now()
+	denial := enforcePolicy(nil, manyFilePatchInput("j-slow-policy", files, ""), "j-slow-policy", policycontract.PhasePreTool)
+	if denial != nil {
+		t.Fatalf("a provider that never answered denied a call whose every file was asked: %#v", denial)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("one batch took %v; want about one timeout", elapsed)
+	}
+}
+
+// A patch with more files than can be asked about inside the call's budget is refused, when the
+// provider is answering, rather than allowed with files never asked: otherwise padding a patch
+// would get a denied path past a working provider. The hook still answers inside the budget, well
+// before Junie's own timeout.
+func TestJuniePatchTooLargeToCheckInTimeIsRefused(t *testing.T) {
+	setupPolicyTest(t, juniePlatform, denyResponse)
+	// Healthy but slow: allows every file, after 300 ms.
+	junieProviderScript(t, "cat >/dev/null\nsleep 0.3\nprintf '{\"decision\":\"allow\"}'")
+	previousTimeout, previousBudget := policy.Timeout, policyCallBudget
+	policy.Timeout = time.Second
+	policyCallBudget = 1200 * time.Millisecond // one batch fits; the next starts with too little left
+	t.Cleanup(func() { policy.Timeout, policyCallBudget = previousTimeout, previousBudget })
+
+	start := time.Now()
+	code, stderr, _ := runExitCodePolicyDeny(t, runPreTool, manyFilePatchInput("j-too-large", policyConcurrency()+1, ""), true)
+	if code != 2 || !strings.Contains(stderr, "split it into smaller patches") {
+		t.Fatalf("exit code = %d, stderr = %q; want the patch refused with a reason telling the agent to split it", code, stderr)
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("refusal took %v; the hook must answer within its budget", elapsed)
+	}
+}
+
+// A provider that hangs is not working, and a call to one fails open however many files it names:
+// the budget ran out because the provider was slow, not because the patch was padded.
+func TestJuniePatchTooLargeForAHungProviderFailsOpen(t *testing.T) {
+	setupPolicyTest(t, juniePlatform, denyResponse)
+	junieProviderScript(t, "exec sleep 5")
+	previousTimeout, previousBudget := policy.Timeout, policyCallBudget
+	policy.Timeout = 300 * time.Millisecond
+	policyCallBudget = 400 * time.Millisecond
+	t.Cleanup(func() { policy.Timeout, policyCallBudget = previousTimeout, previousBudget })
+
+	if denial := enforcePolicy(nil, manyFilePatchInput("j-hung", policyConcurrency()+1, ""), "j-hung", policycontract.PhasePreTool); denial != nil {
+		t.Fatalf("a hung provider got a large patch refused: %#v", denial)
+	}
+}
+
+// One file the provider fails on does not switch the refusal off: the provider answered the
+// others, so it is working, and the unasked files -- a denied path among them -- stay refused.
+func TestJuniePatchWithOneFailingFileIsStillRefusedWhenTooLarge(t *testing.T) {
+	setupPolicyTest(t, juniePlatform, denyResponse)
+	// Answers every file but one; on poison.go it exits non-zero, a provider error. It matches the
+	// file's own path (`poison.go"` in file.path), since every request also carries the whole patch.
+	junieProviderScript(t, "if grep -q 'poison.go\"'; then exit 3; fi\nsleep 0.3\nprintf '{\"decision\":\"allow\"}'")
+	previousTimeout, previousBudget := policy.Timeout, policyCallBudget
+	policy.Timeout = time.Second
+	policyCallBudget = 1200 * time.Millisecond // one batch fits; the next starts with too little left
+	t.Cleanup(func() { policy.Timeout, policyCallBudget = previousTimeout, previousBudget })
+
+	input := manyFilePatchInput("j-poison", 3*policyConcurrency(), "")
+	// poison.go must be in the first batch for its failure to be seen; put it first.
+	patch := input["tool_input"].(map[string]interface{})["patch"].(string)
+	patch = strings.Replace(patch, "*** Begin Patch\n", "*** Begin Patch\n*** Update File: src/poison.go\n@@\n-p\n+q\n", 1)
+	input["tool_input"] = map[string]interface{}{"patch": patch}
+
+	code, stderr, _ := runExitCodePolicyDeny(t, runPreTool, input, true)
+	if code != 2 || !strings.Contains(stderr, "split it into smaller patches") {
+		t.Fatalf("exit code = %d, stderr = %q; one failing file must not let the unasked files through", code, stderr)
+	}
+}
+
+// The fan-out follows the CPUs this process may use, container quota included, so a padded patch cannot run more provider copies than there are
+// cores and starve every request past its timeout.
+func TestPolicyConcurrencyFollowsTheHost(t *testing.T) {
+	got := policyConcurrency()
+	if got < 1 || got > maxConcurrentPolicyRequests || got > runtime.GOMAXPROCS(0) {
+		t.Fatalf("policyConcurrency() = %d with GOMAXPROCS %d; want 1..min(GOMAXPROCS, %d)", got, runtime.GOMAXPROCS(0), maxConcurrentPolicyRequests)
+	}
+}
+
+// Every file gets a decision. A healthy provider that takes a while per request must still be
+// asked about the file listed last, however many files the agent puts in front of it.
+func TestJuniePatchPolicyAsksAboutEveryFileHoweverManyPrecedeIt(t *testing.T) {
+	logPath := setupPolicyTest(t, juniePlatform, denyResponse)
+	junieProviderScript(t, "sleep 0.15\nif grep -q 'prod.yaml'; then printf '%s' \"$"+policyTestResponseEnv+"\"; else printf '{\"decision\":\"allow\"}'; fi")
+	previous := policy.Timeout
+	policy.Timeout = time.Second
+	t.Cleanup(func() { policy.Timeout = previous })
+
+	// 40 files at 150 ms each is 6 s in sequence, past any shared one-timeout budget.
+	code, stderr, _ := runExitCodePolicyDeny(t, runPreTool, manyFilePatchInput("j-padded", 40, "deploy/prod.yaml"), true)
+	if code != 2 || !strings.Contains(stderr, "blocked by test") {
+		t.Fatalf("exit code = %d, stderr = %q; the denied file listed after 40 others must still block the patch", code, stderr)
+	}
+	assertDenialEvent(t, logPath)
+	if got := leaf(lastEndpointEvent(t, logPath), "file", "path"); !strings.HasSuffix(filepath.ToSlash(got), "deploy/prod.yaml") {
+		t.Fatalf("denial file.path = %q, want the denied file", got)
+	}
+}
+
+// End to end: a provider that denies only one path blocks the patch that touches it among others.
+func TestJuniePolicyDeniesAPatchThatTouchesADeniedPath(t *testing.T) {
+	logPath := setupPolicyTest(t, juniePlatform, `{"decision":"allow"}`)
+	if runtime.GOOS == "windows" {
+		t.Skip("provider script requires a POSIX shell")
+	}
+	script := filepath.Join(t.TempDir(), "path-provider.sh")
+	body := "#!/bin/sh\nif grep -q 'prod.yaml'; then printf '%s' '" + denyResponse + "'; else printf '{\"decision\":\"allow\"}'; fi\n"
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(policy.ProviderEnv, script)
+
+	code, stderr, _ := runExitCodePolicyDeny(t, runPreTool, junieEvent("PreToolUse", "j-policy-patch", map[string]interface{}{
+		"tool_name": "apply_patch",
+		"tool_input": map[string]interface{}{"patch": "*** Begin Patch\n*** Update File: README.md\n@@\n-a\n+b\n" +
+			"*** Update File: deploy/prod.yaml\n@@\n-x\n+y\n*** End Patch"},
+	}), true)
+	if code != 2 || !strings.Contains(stderr, "blocked by test") {
+		t.Fatalf("exit code = %d, stderr = %q; want the patch blocked because one of its files is denied", code, stderr)
+	}
+	assertDenialEvent(t, logPath)
+	if got := leaf(lastEndpointEvent(t, logPath), "file", "path"); !strings.HasSuffix(filepath.ToSlash(got), "deploy/prod.yaml") {
+		t.Fatalf("denial file.path = %q, want the denied file", got)
 	}
 }
 
