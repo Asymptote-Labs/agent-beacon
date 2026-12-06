@@ -28,9 +28,11 @@ const redactedValue = "[REDACTED]"
 
 // redactLabel is the part of a label that marks the value after it as a secret: `token`,
 // `GITHUB_TOKEN`, `api_key`, `AWS_SECRET_ACCESS_KEY`, `"password"`. The label must end in the
-// marker, so `input_tokens: 812` and `max_tokens=4096` stay readable.
+// marker, so `input_tokens: 812` and `max_tokens=4096` stay readable. `_pass` and `_pwd` count only
+// as the last word of a snake_case name (`DB_PASS`, `MYSQL_PWD`), the way environment variables
+// name a password: a bare `PWD` or `OLDPWD` is the working directory.
 const redactLabel = `[A-Za-z0-9_.-]*?(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|client[_-]?secret|` +
-	`token|secret|password|passwd|passphrase|authorization|credentials?)`
+	`token|secret|password|passwd|passphrase|_pass|_pwd|authorization|credentials?)`
 
 // redactAssignOp is the operator between a label and its value: `=`, `:`, Go's `:=`, and make's
 // `::=`, `:::=`, `?=` and `+=`. The longer ones are tried first: read as `:` and a value,
@@ -306,6 +308,46 @@ func curlRule(expr, replacement string) redactionRule {
 	return r
 }
 
+// redactCommandPasswordFlag is a command whose password is a short flag no secret-named flag rule
+// knows, up to where the value starts. The command word must start a word on its line (the match
+// is a startLine one, so it cannot start at the newline before), and the run to the flag stays in
+// the command's own part of the line, before a `;`, `|` or `&`. Case matters: `mysql -P` is a port.
+//
+//   - mysql, mariadb and their tools (`mysqldump`, `mariadb-dump`): `-pVALUE`, attached only. A
+//     bare `-p` makes them prompt, and the next word is the database (`mysql -u root -p app`).
+//   - sshpass: `-p VALUE` or `-pVALUE`, among sshpass's own options (`-f`, `-d` and `-P` take an
+//     argument), so the `-p` of the command it runs (`ssh -p 2222`) is not read as its password.
+//   - redis-cli: `-a VALUE` and `--pass VALUE`, which take the next word.
+//   - docker, podman and nerdctl login: `-p VALUE`, `-pVALUE` and `-p=VALUE`. `--password` is the
+//     secret-named flag rule's.
+const redactCommandPasswordFlag = `(?m)((?:^|[^A-Za-z0-9_.\n-])(?:` +
+	`(?:mysql[a-z]*|mariadb(?:-[a-z]+)?)[ \t](?:[^\n;|&]*?[ \t])?-p` +
+	`|sshpass(?:[ \t]+(?:-[fdP][ \t]*[^\s-]\S*|-[^\sfdPp]\S*))*[ \t]+-p[ \t]*` +
+	`|redis-cli[ \t](?:[^\n;|&]*?[ \t])?(?:-a|--pass)[ \t]+` +
+	`|(?:docker|podman|nerdctl)[ \t]+login[ \t](?:[^\n;|&]*?[ \t])?-p(?:[ \t]+|=)?` +
+	`)`
+
+// redactCommandPasswordNeedles gate the command password rules: each holds its command's name.
+var redactCommandPasswordNeedles = newRedactNeedles(false, "mysql", "mariadb", "sshpass", "redis-cli", "docker", "podman", "nerdctl")
+
+// commandPasswordRules are the rules for redactCommandPasswordFlag's values: one unquoted, and one
+// for each way quotedValues opens a quoted one, each of the kind its quote makes it.
+//
+// It is written as struct literals for the reason lazyPattern gives.
+func commandPasswordRules() []redactionRule {
+	rules := []redactionRule{{
+		expr:        redactCommandPasswordFlag + `)(?P<value>(?:[^\s"'\\]|` + redactEscapedNonQuote + `)+)`,
+		replacement: "${1}" + redactedValue, value: valueUnquoted, needles: redactCommandPasswordNeedles, start: startLine,
+	}}
+	for _, quoted := range quotedValues {
+		rules = append(rules, redactionRule{
+			expr:        redactCommandPasswordFlag + quoted[0] + `)(?P<value>` + quoted[1] + `)`,
+			replacement: "${1}" + redactedValue, value: quotedValueKind(quoted[0]), needles: redactCommandPasswordNeedles, start: startLine,
+		})
+	}
+	return rules
+}
+
 // shapeRule is a rule for a credential recognized by its own shape (redactionRule.shape).
 func shapeRule(expr, replacement string, needles ...string) redactionRule {
 	r := rule(expr, replacement, nil, needles...)
@@ -325,7 +367,7 @@ func lazyPattern(expr string) func() *regexp.Regexp {
 
 // redactLabelWords are the words every redactLabel match ends in, lower-cased: each marker in its
 // alternation ends in one of them (api_key in "key", client_secret in "secret").
-var redactLabelWords = []string{"key", "secret", "token", "password", "passwd", "passphrase", "authorization", "credential", "credentials"}
+var redactLabelWords = []string{"key", "secret", "token", "password", "passwd", "passphrase", "pass", "pwd", "authorization", "credential", "credentials"}
 
 // redactLabelNeedles gate the rules that take a label and redactSeparator. A word that is not
 // followed by a separator (`input_tokens`, `keyboard`) cannot start a match. The rules share the
@@ -1225,6 +1267,18 @@ var redactionRules = concatRules([]redactionRule{
 	// substitution (`-H "Cookie: $(cat ~/.cookie)"`). Only where a header or key can start (a line,
 	// a quote, curl's -H), so prose that says "cookie:" keeps its sentence.
 	foldedRule(`(?im)((?:^\s*|["']\s*|(?:-H|--header)(?:=|\s+)["']?)(?:set-)?cookie["']?\s*:\s*["']?)([^\n"'\\]+)`, "${1}"+redactedValue, isRedactedValue, "cookie").from(startLine).withValue(valueDoubleQuoted),
+}, commandPasswordRules(), []redactionRule{
+	// The key or shared access signature of an Azure Storage, Service Bus or Event Hubs connection
+	// string: `DefaultEndpointsProtocol=https;AccountName=x;AccountKey=…;EndpointSuffix=…`. The
+	// value runs to the `;` of the next setting. `AccountName` and `SharedAccessKeyName` stay.
+	{
+		expr:        `(?i)(\b[A-Za-z0-9_.-]*?(?:AccountKey|SharedAccessKey|SharedAccessSignature)=)(?P<value>[^;\s"'\\]+)`,
+		replacement: "${1}" + redactedValue, value: valueUnquoted, needles: newRedactNeedles(true, "accountkey=", "sharedaccesskey=", "sharedaccesssignature="),
+		start: startLabel,
+	},
+	// A Slack incoming webhook or workflow trigger URL: the path after `/services/`, `/workflows/`
+	// or `/triggers/` is the credential that posts to the channel, so all of it goes.
+	foldedRule(`(?i)(hooks\.slack\.com/(?:services|workflows|triggers)/)([A-Za-z0-9_/-]+)`, "${1}"+redactedValue, nil, "hooks.slack.com/").withValue(valueOther),
 	// The password in a URL's userinfo: `postgres://user:pw@host`, `https://x-access-token:t@github.com`,
 	// and with no user name, the way Redis URLs carry a password: `redis://:pw@host`. The word the
 	// scheme ends can hold an `_`, which no scheme does: of `lsv2_sk_mysql://user:pw@host` the scheme
@@ -2102,6 +2156,11 @@ func secretKeyName(key string) (secret, onlyTokens bool) {
 			tokenPending = true
 			return false
 		}
+		// "pwd" after another word is a password (`MYSQL_PWD`, `dbPwd`); alone it is the working
+		// directory.
+		if string(word) == "pwd" {
+			return len(name) > len(word)
+		}
 		return containsWord(redactKeyWords, word)
 	}
 	for i := range len(key) {
@@ -2148,7 +2207,8 @@ func isLowerOrDigit(c byte) bool { return c >= 'a' && c <= 'z' || c >= '0' && c 
 func isUpper(c byte) bool { return c >= 'A' && c <= 'Z' }
 
 // redactKeyWords are the words of a field name that make it a credential's, with "tokens", which
-// secretKeyName reports apart. "pwd" is not one: PWD is the working directory.
+// secretKeyName reports apart. "pwd" is not one: PWD is the working directory, and secretKeyName
+// counts it only after another word.
 var redactKeyWords = []string{
 	"password", "passwords", "passwd", "pass", "passphrase", "secret", "secrets", "token", "key", "keys", "apikey",
 	"accesskey", "secretkey", "privatekey", "auth", "authorization", "credential", "credentials", "cookie",
