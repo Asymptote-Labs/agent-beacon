@@ -310,6 +310,41 @@ func TestGeminiRepeatedCommandTurnsHaveDistinctEventIDs(t *testing.T) {
 	}
 }
 
+func TestGeminiTrimmedHistoryDoesNotRecordResultAgain(t *testing.T) {
+	p, s := newPipeline(t, Config{})
+	contents := []string{
+		`{"role":"user","parts":[{"text":"discard me"}]}`,
+		`{"role":"model","parts":[{"text":"old reply"}]}`,
+		`{"role":"user","parts":[{"text":"run tests"}]}`,
+		`{"role":"model","parts":[{"functionCall":{"name":"exec_command","args":{"cmd":"go test ./..."}}}]}`,
+		`{"role":"user","parts":[{"functionResponse":{"name":"exec_command","response":{"output":"ok"}}}]}`,
+		`{"role":"model","parts":[{"text":"done"}]}`,
+		`{"role":"user","parts":[{"text":"next"}]}`,
+	}
+	send := func(id string, contents []string) {
+		p.Handle(context.Background(), &gateway.Call{
+			Gateway: "test", ID: id, Phase: gateway.PhaseRequest, Protocol: llm.GeminiGenerateContent,
+			Body:   []byte(`{"contents":[` + strings.Join(contents, ",") + `]}`),
+			Client: gateway.Client{UserAgent: "gemini-cli", Session: "s1"},
+		})
+	}
+	send("g1", contents)
+	send("g2", contents[2:])
+	p.Close()
+	var completed []*pipeline.Event
+	for _, event := range s.events() {
+		if event.Beacon.Event.Action == "tool.completed" {
+			completed = append(completed, event)
+		}
+	}
+	if len(completed) != 1 {
+		t.Fatalf("tool.completed events = %d, want the result recorded once", len(completed))
+	}
+	if tool := completed[0].Beacon.Tool; tool == nil || tool.Name != "exec_command" || tool.Command != "go test ./..." {
+		t.Fatalf("tool.completed target = %+v", tool)
+	}
+}
+
 // A streamed reply carries its token counts in its last chunk; OpenAI counts cached tokens inside
 // the input, and gen_ai.usage counts them apart.
 func TestStreamedReplyUsage(t *testing.T) {

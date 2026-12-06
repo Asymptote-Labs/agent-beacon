@@ -182,8 +182,8 @@ func TestGeminiRequest(t *testing.T) {
 		`user Media media image mime=image/png url= data=AAA`,
 		`user Media media document mime=application/pdf url=gs://bucket/a.pdf data=`,
 		`assistant Assistant reasoning "I should inspect them."`,
-		`assistant Assistant call id=gemini:inspect:ead479a201698e42 name=inspect args={"path":"a.pdf"}`,
-		`user Result result call=gemini:inspect:ead479a201698e42 error=false [text "{\"result\":\"safe\"}"]`,
+		`assistant Assistant call id=gemini:inspect:b94729c1e3c99c42 name=inspect args={"path":"a.pdf"}`,
+		`user Result result call=gemini:inspect:b94729c1e3c99c42 error=false [text "{\"result\":\"safe\"}"]`,
 		`assistant Assistant call id=provider-id name=inspect args={"path":"b.pdf"}`,
 		`user Result result call=provider-id error=false [text "{\"result\":\"also safe\"}"]`,
 	})
@@ -464,14 +464,130 @@ func TestGeminiSkimMemoKeepsElementLocalIDs(t *testing.T) {
 func TestGeminiExplicitResultIDIsUntouched(t *testing.T) {
 	body := `{"contents":[` +
 		`{"role":"model","parts":[{"functionCall":{"name":"read","args":{},"id":"call-id"}}]},` +
-		`{"role":"user","parts":[{"functionResponse":{"name":"read","response":{},"id":"response-id"}}]}` +
+		`{"role":"user","parts":[{"functionResponse":{"name":"read","response":{},"id":"call-id"}}]}` +
 		`]}`
 	req, err := DecodeRequest(llm.GeminiGenerateContent, []byte(body))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := req.Messages[1].Parts[0].Result.CallID; got != "response-id" {
+	if got := req.Messages[1].Parts[0].Result.CallID; got != "call-id" {
 		t.Fatalf("explicit result ID = %q", got)
+	}
+}
+
+func TestGeminiUnmatchedExplicitResultIDAfterTextOnlyModelTurnIsUntouched(t *testing.T) {
+	body := []byte(`{"contents":[` +
+		`{"role":"model","parts":[{"text":"No tool needed."}]},` +
+		`{"role":"user","parts":[{"functionResponse":{"name":"read","response":{},"id":"sent-result-id"}}]}` +
+		`]}`)
+
+	full, err := DecodeRequest(llm.GeminiGenerateContent, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	skimmed, err := SkimRequest(llm.GeminiGenerateContent, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Expand(llm.GeminiGenerateContent, skimmed, 0); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, req := range map[string]*llm.Request{"full": full, "expanded": skimmed} {
+		_, results := geminiMessageIDs(req.Messages)
+		if len(results) != 1 || results[0] != "sent-result-id" {
+			t.Fatalf("%s result IDs = %v", name, results)
+		}
+	}
+}
+
+func TestGeminiCLIResultIDBindsToGeneratedCallID(t *testing.T) {
+	body := []byte(`{"contents":[` +
+		`{"role":"model","parts":[{"functionCall":{"name":"read","args":{"path":"a.go"}}}]},` +
+		`{"role":"user","parts":[{"functionResponse":{"name":"read","response":{"text":"ok"},"id":"read-1730000000000-random"}}]}` +
+		`]}`)
+	full, err := DecodeRequest(llm.GeminiGenerateContent, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls, results := geminiMessageIDs(full.Messages)
+	if len(calls) != 1 || !reflect.DeepEqual(results, calls) {
+		t.Fatalf("full calls and results = %v, %v", calls, results)
+	}
+
+	skimmed, err := SkimRequest(llm.GeminiGenerateContent, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Expand(llm.GeminiGenerateContent, skimmed, 0); err != nil {
+		t.Fatal(err)
+	}
+	skimCalls, skimResults := geminiMessageIDs(skimmed.Messages)
+	if !reflect.DeepEqual(skimCalls, calls) || !reflect.DeepEqual(skimResults, results) {
+		t.Fatalf("skim calls and results = %v, %v; full = %v, %v", skimCalls, skimResults, calls, results)
+	}
+}
+
+func TestGeminiMixedExplicitResultIDsBindByNameAndOrder(t *testing.T) {
+	body := `{"contents":[` +
+		`{"role":"model","parts":[` +
+		`{"functionCall":{"name":"read","args":{"path":"a.go"},"id":"provider-id"}},` +
+		`{"functionCall":{"name":"read","args":{"path":"b.go"}}}` +
+		`]},` +
+		`{"role":"user","parts":[` +
+		`{"functionResponse":{"name":"read","response":{"text":"a"},"id":"provider-id"}},` +
+		`{"functionResponse":{"name":"read","response":{"text":"b"},"id":"read-1730000000000-random"}}` +
+		`]}` +
+		`]}`
+	req, err := DecodeRequest(llm.GeminiGenerateContent, []byte(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls, results := geminiMessageIDs(req.Messages)
+	if len(calls) != 2 || !reflect.DeepEqual(results, calls) || calls[0] != "provider-id" {
+		t.Fatalf("calls and results = %v, %v", calls, results)
+	}
+}
+
+func TestGeminiTrimmedPrefixKeepsPredecessorScopedCallIDs(t *testing.T) {
+	fullBody := []byte(`{"contents":[` +
+		`{"role":"user","parts":[{"text":"discard me"}]},` +
+		`{"role":"model","parts":[{"text":"old reply"}]},` +
+		`{"role":"user","parts":[{"text":"run tests"}]},` +
+		`{"role":"model","parts":[{"functionCall":{"name":"exec_command","args":{"cmd":"go test ./..."}}}]},` +
+		`{"role":"user","parts":[{"functionResponse":{"name":"exec_command","response":{"output":"ok"}}}]}` +
+		`]}`)
+	trimmedBody := []byte(`{"contents":[` +
+		`{"role":"user","parts":[{"text":"run tests"}]},` +
+		`{"role":"model","parts":[{"functionCall":{"name":"exec_command","args":{"cmd":"go test ./..."}}}]},` +
+		`{"role":"user","parts":[{"functionResponse":{"name":"exec_command","response":{"output":"ok"}}}]}` +
+		`]}`)
+	decode := func(body []byte, skim bool) (calls, results []string) {
+		t.Helper()
+		var req *llm.Request
+		var err error
+		if skim {
+			req, err = SkimRequest(llm.GeminiGenerateContent, body)
+		} else {
+			req, err = DecodeRequest(llm.GeminiGenerateContent, body)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if skim {
+			if err := Expand(llm.GeminiGenerateContent, req, 0); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return geminiMessageIDs(req.Messages)
+	}
+	for _, skim := range []bool{false, true} {
+		fullCalls, fullResults := decode(fullBody, skim)
+		trimmedCalls, trimmedResults := decode(trimmedBody, skim)
+		if len(fullCalls) != 1 || !reflect.DeepEqual(trimmedCalls, fullCalls) ||
+			!reflect.DeepEqual(fullResults, fullCalls) || !reflect.DeepEqual(trimmedResults, fullCalls) {
+			t.Fatalf("skim %t: full calls/results %v/%v, trimmed %v/%v", skim, fullCalls, fullResults, trimmedCalls, trimmedResults)
+		}
 	}
 }
 

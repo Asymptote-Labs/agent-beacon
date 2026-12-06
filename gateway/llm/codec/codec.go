@@ -228,23 +228,32 @@ func DecodeResponse(p llm.Protocol, body []byte) (*llm.Response, error) {
 }
 
 // DecodeResponseWithRequest decodes a response with the request it answers when the adapter kept
-// one. Gemini uses the request's contents length to distinguish signature-less turns by position,
-// so a client that removes earlier turns changes those turns' IDs. When the adapter has no parseable
-// request body, a signature-less reply is unindexed and will not equal its ID when resent as
-// history. Signed turns are position-independent and keep the same ID with or without a request
-// body. The fallback otherwise behaves exactly as DecodeResponse, which remains useful to callers
-// that see replies alone.
+// one. Gemini uses the request's last content as the immediate predecessor of a signature-less
+// reply, so the reply gets the same ID when it is resent as history. Dropping a history prefix
+// preserves IDs except for a turn whose immediate predecessor was removed or replaced. When the
+// adapter has no parseable request body, a signature-less reply remains unindexed. Signed turns
+// are context-independent and keep the same ID with or without a request body. The fallback
+// otherwise behaves exactly as DecodeResponse, which remains useful to callers that see replies
+// alone.
 func DecodeResponseWithRequest(p llm.Protocol, body, requestBody []byte) (*llm.Response, error) {
 	if p != llm.GeminiGenerateContent {
 		return DecodeResponse(p, body)
 	}
 	body, _ = trimBOM(body)
 	requestBody, _ = trimBOM(requestBody)
-	index, ok := geminiContentsLen(requestBody)
+	_, last, ok := geminiContentsInfo(requestBody)
 	if !ok {
 		return gemini{}.DecodeResponse(body)
 	}
-	return gemini{}.decodeResponse(body, &index)
+	var predecessor *geminiContent
+	if len(last) > 0 {
+		predecessor = new(geminiContent)
+		if err := unmarshal(last, predecessor); err != nil {
+			return gemini{}.DecodeResponse(body)
+		}
+	}
+	context := newGeminiTurnContext(predecessor)
+	return gemini{}.decodeResponse(body, &context)
 }
 
 // trimBOM drops a leading UTF-8 byte order mark. Servers and SDKs that read a body as UTF-8 text

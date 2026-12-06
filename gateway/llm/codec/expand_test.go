@@ -97,6 +97,34 @@ func TestExpandGeminiBindsGeneratedCallIDs(t *testing.T) {
 	}
 }
 
+func TestExpandGeminiDecodesCallForUnmatchedExplicitResultID(t *testing.T) {
+	body := []byte(`{"contents":[` +
+		`{"role":"model","parts":{"functionCall":{"name":"read","args":{"path":"old.go"}}}},` +
+		`{"role":"user","parts":{"functionResponse":{"name":"read","response":{"text":"old"},"id":"read-1730000000000-random"}}},` +
+		`{"role":"model","parts":{"text":"done"}},` +
+		`{"role":"user","parts":{"text":"next"}}` +
+		`]}`)
+	full, err := DecodeRequest(llm.GeminiGenerateContent, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	skimmed, err := SkimRequest(llm.GeminiGenerateContent, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !skimmed.Messages[0].Elided || !skimmed.Messages[1].Elided {
+		t.Fatalf("old call and result were not elided: %+v", skimmed.Messages[:2])
+	}
+	if err := Expand(llm.GeminiGenerateContent, skimmed, 1); err != nil {
+		t.Fatal(err)
+	}
+	fullCalls, fullResults := geminiMessageIDs(full.Messages)
+	skimCalls, skimResults := geminiMessageIDs(skimmed.Messages)
+	if !reflect.DeepEqual(skimCalls, fullCalls) || !reflect.DeepEqual(skimResults, fullResults) {
+		t.Fatalf("expanded calls/results %v/%v, full %v/%v", skimCalls, skimResults, fullCalls, fullResults)
+	}
+}
+
 func TestExpandGeminiSystemInstructionKeepsContentsCallIndexes(t *testing.T) {
 	call := `{"functionCall":{"name":"run_shell_command","args":{"command":"go test ./..."}}}`
 	priorContents := `{"role":"model","parts":[` + call + `]},` +

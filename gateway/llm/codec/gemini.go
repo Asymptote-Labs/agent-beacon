@@ -293,8 +293,7 @@ func decodeGeminiRequest(body []byte, skim *skimInput) (*llm.Request, error) {
 	return req, nil
 }
 
-func geminiContentsLen(body []byte) (int, bool) {
-	count, found := 0, false
+func geminiContentsInfo(body []byte) (count int, last jsontext.Value, found bool) {
 	f := decodeFunc(func(dec *jsontext.Decoder) error {
 		return readObject(dec, func(name []byte) error {
 			if string(name) != "contents" {
@@ -304,13 +303,16 @@ func geminiContentsLen(body []byte) (int, bool) {
 			switch dec.PeekKind() {
 			case '{':
 				count++
-				return dec.SkipValue()
+				var err error
+				last, err = dec.ReadValue()
+				return eofUnexpected(err)
 			case '[':
 				if _, err := dec.ReadToken(); err != nil {
 					return eofUnexpected(err)
 				}
 				for dec.PeekKind() != ']' {
-					if err := dec.SkipValue(); err != nil {
+					var err error
+					if last, err = dec.ReadValue(); err != nil {
 						return eofUnexpected(err)
 					}
 					count++
@@ -325,8 +327,14 @@ func geminiContentsLen(body []byte) (int, bool) {
 		})
 	})
 	if len(body) == 0 || unmarshal(body, &f) != nil {
-		return 0, false
+		return 0, nil, false
 	}
+	last = bytes.Clone(last)
+	return count, last, found
+}
+
+func geminiContentsLen(body []byte) (int, bool) {
+	count, _, found := geminiContentsInfo(body)
 	return count, found
 }
 
@@ -338,12 +346,33 @@ func (c geminiContent) message() llm.Message {
 	return llm.Message{Role: role, Parts: geminiParts(c.Parts, newGeminiTurn(c.Parts))}
 }
 
+// geminiTurnContext identifies an unsigned turn by the content immediately before it. Dropping a
+// history prefix therefore preserves every generated ID whose predecessor remains; only a turn
+// whose predecessor was removed or replaced (usually the first retained turn) changes. The zero
+// value identifies a turn with no predecessor, while nil leaves a reply unindexed when the adapter
+// had no parseable request body. Identical calls after identical predecessors still share an ID.
+type geminiTurnContext [16]byte
+
+func newGeminiTurnContext(content *geminiContent) geminiTurnContext {
+	var context geminiTurnContext
+	if content == nil {
+		return context
+	}
+	b, err := json.Marshal(content, json.Deterministic(true))
+	if err != nil {
+		return context
+	}
+	sum := sha256.Sum256(b)
+	copy(context[:], sum[:])
+	return context
+}
+
 // geminiCallID supplies an ID where Gemini carries none. A thought signature, when present, makes
-// the turn distinct without depending on its position. Signature-less turns are instead told apart
-// by their position in contents, so a client that removes earlier turns changes those turns' IDs.
-// A nil turn index leaves a signature-less reply unindexed, as when the adapter had no parseable
-// request body. The suffix separates repeated identical calls within one turn.
-func geminiCallID(name string, args jsontext.Value, signature string, turnIndex *int, occurrence int) string {
+// the turn distinct without context. Signature-less turns use their immediate predecessor, so
+// identical calls in separate turns normally remain distinct without depending on an absolute
+// history position. Identical calls after identical predecessors still share an ID. The suffix
+// separates repeated identical calls within one turn.
+func geminiCallID(name string, args jsontext.Value, signature string, context *geminiTurnContext, occurrence int) string {
 	var value any
 	canonical := []byte("null")
 	if len(args) > 0 && string(args) != "null" {
@@ -356,8 +385,8 @@ func geminiCallID(name string, args jsontext.Value, signature string, turnIndex 
 	if signature != "" {
 		canonical = append(append(canonical, 0), signature...)
 	}
-	if signature == "" && turnIndex != nil {
-		canonical = strconv.AppendInt(append(canonical, 0), int64(*turnIndex), 10)
+	if signature == "" && context != nil {
+		canonical = append(append(canonical, 0), context[:]...)
 	}
 	sum := sha256.Sum256(canonical)
 	id := "gemini:" + name + ":" + hex.EncodeToString(sum[:8])
@@ -369,7 +398,7 @@ func geminiCallID(name string, args jsontext.Value, signature string, turnIndex 
 
 type geminiTurn struct {
 	signature   string
-	index       *int
+	context     *geminiTurnContext
 	occurrences map[string]int
 }
 
@@ -399,9 +428,9 @@ func geminiParts(in []geminiPart, turn *geminiTurn) []llm.Part {
 			}
 			id := c.ID
 			if id == "" {
-				base := geminiCallID(c.Name, c.Args, turn.signature, turn.index, 1)
+				base := geminiCallID(c.Name, c.Args, turn.signature, turn.context, 1)
 				turn.occurrences[base]++
-				id = geminiCallID(c.Name, c.Args, turn.signature, turn.index, turn.occurrences[base])
+				id = geminiCallID(c.Name, c.Args, turn.signature, turn.context, turn.occurrences[base])
 			}
 			out = append(out, callPart(id, c.Name, args))
 		case p.FunctionResponse != nil:
@@ -428,12 +457,11 @@ func geminiParts(in []geminiPart, turn *geminiTurn) []llm.Part {
 	return out
 }
 
-// indexGeminiRequestCalls applies contents positions to decoded messages from start onward. A skim
-// keeps an entry for every element, including elided ones, so the absolute position after leading
-// system messages is the original array position on cache hits too. Full decoding supplies contents
-// directly; expansion reparses only the decoded suffix it may have changed. Signature-less turns
-// are told apart by their position in contents, so a client that removes earlier turns changes
-// those turns' IDs. Reapplying the pass at the same positions assigns the same generated IDs.
+// indexGeminiRequestCalls applies predecessor context to decoded messages from start onward. Full
+// decoding supplies contents directly; expansion reparses only the decoded suffix it may have
+// changed. A skim keeps the raw element for every content, including elided ones, so a decoded turn
+// can derive the same context from its immediate predecessor. Reapplying the pass assigns the same
+// generated IDs.
 func indexGeminiRequestCalls(messages []llm.Message, contents []*geminiContent, start int) {
 	contentsOffset := 0
 	for contentsOffset < len(messages) && messages[contentsOffset].Role == llm.RoleSystem {
@@ -458,10 +486,22 @@ func indexGeminiRequestCalls(messages []llm.Message, contents []*geminiContent, 
 		default:
 			continue
 		}
-		index := contentsIndex
-		indexed := geminiParts(content.Parts, &geminiTurn{
-			signature: newGeminiTurn(content.Parts).signature, index: &index, occurrences: map[string]int{},
-		})
+		turn := newGeminiTurn(content.Parts)
+		hasIDlessCall := false
+		for _, part := range content.Parts {
+			if part.FunctionCall != nil && part.FunctionCall.ID == "" {
+				hasIDlessCall = true
+				break
+			}
+		}
+		if !hasIDlessCall {
+			continue
+		}
+		if turn.signature == "" {
+			context := newGeminiTurnContext(geminiContentAt(messages, contents, contentsOffset, contentsIndex-1))
+			turn.context = &context
+		}
+		indexed := geminiParts(content.Parts, turn)
 		actualCall, sourceCall := 0, 0
 		for _, want := range indexed {
 			if want.Kind != llm.PartToolCall {
@@ -487,6 +527,24 @@ func indexGeminiRequestCalls(messages []llm.Message, contents []*geminiContent, 
 			actualCall, sourceCall = actualCall+1, sourceCall+1
 		}
 	}
+}
+
+func geminiContentAt(messages []llm.Message, contents []*geminiContent, offset, index int) *geminiContent {
+	if index < 0 {
+		return nil
+	}
+	if index < len(contents) && contents[index] != nil {
+		return contents[index]
+	}
+	messageIndex := offset + index
+	if messageIndex < 0 || messageIndex >= len(messages) || len(messages[messageIndex].Raw) == 0 {
+		return nil
+	}
+	var content geminiContent
+	if err := unmarshal(messages[messageIndex].Raw, &content); err != nil {
+		return nil
+	}
+	return &content
 }
 
 func geminiUnknownParts(parts []geminiPart) []string {
@@ -532,21 +590,21 @@ func geminiResultNames(in []geminiPart) []string {
 	return names
 }
 
-// bindGeminiResults implements Gemini's name-and-order pairing for responses without IDs. Only
-// the immediately preceding decoded assistant turn is eligible. The containing parts slice and
-// result value are copied before a CallID is filled. When no matching call is available,
-// gemini:<name> is the stable fallback.
+// bindGeminiResults implements Gemini's name-and-order pairing. Gemini CLI gives every response
+// its own ID even when the model call had none, so an explicit result ID that does not identify a
+// call in the immediately preceding decoded assistant turn is rebound only when a name-and-order
+// match exists there. An explicit ID that does identify a call is preserved. When that turn is
+// unavailable or has no same-name call, explicit IDs are left alone and an ID-less result keeps the
+// gemini:<name> fallback. The containing parts slice and result value are copied before a CallID is
+// changed.
 func bindGeminiResults(messages []llm.Message, knownNames [][]string) {
 	for i := range messages {
 		m := &messages[i]
-		unresolved := false
+		hasResults := false
 		for _, p := range m.Parts {
-			if p.Kind == llm.PartToolResult && p.Result.CallID == "" {
-				unresolved = true
-				break
-			}
+			hasResults = hasResults || p.Kind == llm.PartToolResult
 		}
-		if !unresolved {
+		if !hasResults {
 			continue
 		}
 		names := []string(nil)
@@ -560,20 +618,33 @@ func bindGeminiResults(messages []llm.Message, knownNames [][]string) {
 			}
 		}
 		calls := []llm.ToolCall(nil)
-		if i > 0 && messages[i-1].Role == llm.RoleAssistant && !messages[i-1].Elided {
+		callsAvailable := i > 0 && messages[i-1].Role == llm.RoleAssistant && !messages[i-1].Elided
+		if callsAvailable {
 			calls = llm.ToolCalls(messages[i-1].Parts)
 		}
 		used := make([]bool, len(calls))
-		for _, p := range m.Parts {
+		matched := make(map[int]bool)
+		for resultIndex, p := range m.Parts {
 			if p.Kind != llm.PartToolResult || p.Result.CallID == "" {
 				continue
 			}
 			for j := range calls {
 				if !used[j] && calls[j].ID == p.Result.CallID {
 					used[j] = true
+					matched[resultIndex] = true
 					break
 				}
 			}
+		}
+		needsBinding := false
+		for j, p := range m.Parts {
+			if p.Kind == llm.PartToolResult && (p.Result.CallID == "" || callsAvailable && !matched[j]) {
+				needsBinding = true
+				break
+			}
+		}
+		if !needsBinding {
+			continue
 		}
 		parts := append([]llm.Part(nil), m.Parts...)
 		resultIndex := 0
@@ -587,15 +658,20 @@ func bindGeminiResults(messages []llm.Message, knownNames [][]string) {
 				name = names[resultIndex]
 			}
 			resultIndex++
-			if p.Result.CallID != "" {
+			if matched[j] || p.Result.CallID != "" && !callsAvailable {
 				continue
 			}
 			id := "gemini:" + name
+			nameMatched := false
 			for k := range calls {
 				if !used[k] && calls[k].Name == name {
 					id, used[k] = calls[k].ID, true
+					nameMatched = true
 					break
 				}
+			}
+			if p.Result.CallID != "" && !nameMatched {
+				continue
 			}
 			result := *p.Result
 			result.CallID = id
@@ -760,18 +836,18 @@ func (g gemini) DecodeResponse(body []byte) (*llm.Response, error) {
 	return g.decodeResponse(body, nil)
 }
 
-func (gemini) decodeResponse(body []byte, turnIndex *int) (*llm.Response, error) {
+func (gemini) decodeResponse(body []byte, context *geminiTurnContext) (*llm.Response, error) {
 	var (
 		resp *llm.Response
 		err  error
 	)
 	switch {
 	case isSSE(body):
-		resp, err = decodeGeminiStream(body, turnIndex)
+		resp, err = decodeGeminiStream(body, context)
 	case len(bytes.TrimSpace(body)) > 0 && bytes.TrimSpace(body)[0] == '[':
-		resp, err = decodeGeminiArray(body, turnIndex)
+		resp, err = decodeGeminiArray(body, context)
 	default:
-		resp, err = decodeGeminiResponse(body, turnIndex)
+		resp, err = decodeGeminiResponse(body, context)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("codec: gemini response: %w", err)
@@ -779,7 +855,7 @@ func (gemini) decodeResponse(body []byte, turnIndex *int) (*llm.Response, error)
 	return resp, nil
 }
 
-func decodeGeminiResponse(body []byte, turnIndex *int) (*llm.Response, error) {
+func decodeGeminiResponse(body []byte, context *geminiTurnContext) (*llm.Response, error) {
 	var r geminiResponse
 	if err := unmarshal(body, &r); err != nil {
 		return nil, err
@@ -789,7 +865,7 @@ func decodeGeminiResponse(body []byte, turnIndex *int) (*llm.Response, error) {
 	}
 	resp := &llm.Response{}
 	turn := newGeminiResponseTurn([]geminiResponse{r})
-	turn.index = turnIndex
+	turn.context = context
 	applyGeminiResponse(resp, &r, turn)
 	return resp, nil
 }
@@ -869,8 +945,8 @@ func appendGeminiDeltas(dst, src []llm.Part) []llm.Part {
 	return dst
 }
 
-func decodeGeminiStream(body []byte, turnIndex *int) (*llm.Response, error) {
-	turn := &geminiTurn{index: turnIndex, occurrences: map[string]int{}}
+func decodeGeminiStream(body []byte, context *geminiTurnContext) (*llm.Response, error) {
+	turn := &geminiTurn{context: context, occurrences: map[string]int{}}
 	// The signature can precede calls in another event. Scan once before assembly so streamed
 	// and buffered representations of the same turn derive the same IDs.
 	for s := newSSEScanner(body); s.next() && turn.signature == ""; {
@@ -899,14 +975,14 @@ func decodeGeminiStream(body []byte, turnIndex *int) (*llm.Response, error) {
 	return unread.record(resp), nil
 }
 
-func decodeGeminiArray(body []byte, turnIndex *int) (*llm.Response, error) {
+func decodeGeminiArray(body []byte, context *geminiTurnContext) (*llm.Response, error) {
 	var chunks []geminiResponse
 	if err := unmarshal(body, &chunks); err != nil {
 		return nil, err
 	}
 	resp := &llm.Response{}
 	turn := newGeminiResponseTurn(chunks)
-	turn.index = turnIndex
+	turn.context = context
 	var unread unreadEvents
 	for i := range chunks {
 		if chunks[i].Error != nil {
