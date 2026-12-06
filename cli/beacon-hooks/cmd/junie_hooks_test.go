@@ -423,34 +423,52 @@ func junieProviderScript(t *testing.T, body string) {
 	t.Setenv(policy.ProviderEnv, script)
 }
 
-// A provider that never answers fails open, file by file, and the call waits for it in batches of
-// policyConcurrency requests rather than once per file in sequence.
-func TestJuniePatchPolicyWaitsInBatchesOfConcurrency(t *testing.T) {
+// A provider that never answers fails open, file by file, when every file was asked about.
+func TestJuniePatchPolicyFailsOpenWhenEveryFileWasAsked(t *testing.T) {
 	setupPolicyTest(t, juniePlatform, denyResponse)
 	junieProviderScript(t, "exec sleep 5")
 	previous := policy.Timeout
 	policy.Timeout = 200 * time.Millisecond
 	t.Cleanup(func() { policy.Timeout = previous })
 
-	const files = 12
+	files := policyConcurrency() // one batch
 	start := time.Now()
 	denial := enforcePolicy(nil, manyFilePatchInput("j-slow-policy", files, ""), "j-slow-policy", policycontract.PhasePreTool)
-	elapsed := time.Since(start)
 	if denial != nil {
-		t.Fatalf("a provider that never answered denied the call: %#v", denial)
+		t.Fatalf("a provider that never answered denied a call whose every file was asked: %#v", denial)
 	}
-	batches := (files + policyConcurrency() - 1) / policyConcurrency()
-	if limit := time.Duration(batches)*policy.Timeout + 2*time.Second; elapsed > limit {
-		t.Fatalf("policy check took %v for a %d-file patch at concurrency %d; want at most about %v", elapsed, files, policyConcurrency(), limit)
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Fatalf("one batch took %v; want about one timeout", elapsed)
 	}
 }
 
-// The fan-out follows the host, so a padded patch cannot run more provider copies than there are
+// A patch with more files than can be asked about inside the call's budget is refused rather than
+// allowed with files never asked: otherwise padding a patch would get a denied path past a working
+// provider. The hook still answers inside the budget, well before Junie's own timeout.
+func TestJuniePatchTooLargeToCheckInTimeIsRefused(t *testing.T) {
+	setupPolicyTest(t, juniePlatform, denyResponse)
+	junieProviderScript(t, "exec sleep 5")
+	previousTimeout, previousBudget := policy.Timeout, policyCallBudget
+	policy.Timeout = 300 * time.Millisecond
+	policyCallBudget = 400 * time.Millisecond // room for one batch, not two
+	t.Cleanup(func() { policy.Timeout, policyCallBudget = previousTimeout, previousBudget })
+
+	start := time.Now()
+	code, stderr, _ := runExitCodePolicyDeny(t, runPreTool, manyFilePatchInput("j-too-large", policyConcurrency()+1, ""), true)
+	if code != 2 || !strings.Contains(stderr, "split it into smaller patches") {
+		t.Fatalf("exit code = %d, stderr = %q; want the patch refused with a reason telling the agent to split it", code, stderr)
+	}
+	if elapsed := time.Since(start); elapsed > 3*time.Second {
+		t.Fatalf("refusal took %v; the hook must answer within its budget", elapsed)
+	}
+}
+
+// The fan-out follows the CPUs this process may use, container quota included, so a padded patch cannot run more provider copies than there are
 // cores and starve every request past its timeout.
 func TestPolicyConcurrencyFollowsTheHost(t *testing.T) {
 	got := policyConcurrency()
-	if got < 1 || got > maxConcurrentPolicyRequests || got > runtime.NumCPU() {
-		t.Fatalf("policyConcurrency() = %d with %d CPUs; want 1..min(NumCPU, %d)", got, runtime.NumCPU(), maxConcurrentPolicyRequests)
+	if got < 1 || got > maxConcurrentPolicyRequests || got > runtime.GOMAXPROCS(0) {
+		t.Fatalf("policyConcurrency() = %d with GOMAXPROCS %d; want 1..min(GOMAXPROCS, %d)", got, runtime.GOMAXPROCS(0), maxConcurrentPolicyRequests)
 	}
 }
 
