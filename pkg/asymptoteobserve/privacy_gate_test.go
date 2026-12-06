@@ -24,6 +24,9 @@ var redactGateFragments = []string{
 	"AKIAIOSFODNN7EXAMPLE", "ASIAIOSFODNN7EXAMPLE", "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", "|", "/", "+",
 	"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJ", "-----BEGIN RSA PRIVATE KEY-----",
 	"-----BEGIN PRIVATE KEY-----", "-----END RSA PRIVATE KEY-----", "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC",
+	"mysql ", "mariadb-dump ", "sshpass ", "redis-cli ", "docker login ", "podman login ", "-p", " -p", "-a ", "--pass ",
+	"-f ", "-P ", ";", "\\\n", "DB_PASS", "MYSQL_PWD", "PWD", "OLDPWD", "AccountKey=", "SharedAccessSignature=",
+	"hooks.slack.com/services/", "T0/B0/XXXX",
 	"Proc-Type: 4,ENCRYPTED", "\\n", "[REDACTED]", "ſecret", "toKen", "Key", "İ", "ß", "é", "日本",
 }
 
