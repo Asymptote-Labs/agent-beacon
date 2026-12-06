@@ -80,6 +80,9 @@ var usageExpectation = map[string]struct {
 	// family, through the same mapper (cli/beacon-hooks/cmd/pi_family.go). Without its own key it
 	// fell to the unrecognized default and was described as a runtime nobody had looked at.
 	"omo_senpi": {ExpectReported, "extension reports usage and cost"},
+	// The plugin forwards each assistant message's usage from agent.end. Amp hands plugins no
+	// cost, so reports price it at list rates.
+	"amp": {ExpectReported, "plugin reports usage per assistant message; no cost"},
 	// Reported live by the managed plugin's `llm_output` hook, the only OpenClaw hook that carries
 	// usage. It is a conversation hook, so OpenClaw withholds it from a non-bundled plugin until
 	// `plugins.entries.beacon-endpoint.hooks.allowConversationAccess` is set -- which is why an
