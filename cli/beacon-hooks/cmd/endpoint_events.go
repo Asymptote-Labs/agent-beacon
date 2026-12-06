@@ -980,6 +980,11 @@ func fileOperation(toolName string, toolInput map[string]interface{}) string {
 			return ""
 		}
 	}
+	if platformFlag == ampPlatform {
+		if operation, known := ampFileOperation(toolName); known {
+			return operation
+		}
+	}
 	lower := strings.ToLower(toolName)
 	switch {
 	case strings.Contains(lower, "read") || strings.Contains(lower, "view") || strings.Contains(lower, "list") || strings.Contains(lower, "grep") || strings.Contains(lower, "search"):
