@@ -55,6 +55,11 @@ extensions:
   - gomod: github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter v0.0.0
     import: github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter/excerptplanextension
     path: ./exporter/beaconjsonexporter
+  # beacon_command_output_plan: the excerpt plan claude_api_body and beaconjson read may hold
+  # command.output.
+  - gomod: github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter v0.0.0
+    import: github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter/commandoutputplanextension
+    path: ./exporter/beaconjsonexporter
 
 replaces:
   - github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve => ../../../pkg/asymptoteobserve
