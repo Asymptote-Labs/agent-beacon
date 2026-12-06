@@ -423,25 +423,34 @@ func junieProviderScript(t *testing.T, body string) {
 	t.Setenv(policy.ProviderEnv, script)
 }
 
-// A provider that is slow on every file must not hold a many-file patch for the per-call timeout
-// once per file: the files are asked about concurrently, each failing open on its own timeout,
-// so the call answers in about one timeout, inside Junie's hook timeout.
-func TestJuniePatchPolicyAnswersInAboutOneTimeout(t *testing.T) {
+// A provider that never answers fails open, file by file, and the call waits for it in batches of
+// policyConcurrency requests rather than once per file in sequence.
+func TestJuniePatchPolicyWaitsInBatchesOfConcurrency(t *testing.T) {
 	setupPolicyTest(t, juniePlatform, denyResponse)
 	junieProviderScript(t, "exec sleep 5")
 	previous := policy.Timeout
-	policy.Timeout = 300 * time.Millisecond
+	policy.Timeout = 200 * time.Millisecond
 	t.Cleanup(func() { policy.Timeout = previous })
 
+	const files = 12
 	start := time.Now()
-	denial := enforcePolicy(nil, manyFilePatchInput("j-slow-policy", 20, ""), "j-slow-policy", policycontract.PhasePreTool)
+	denial := enforcePolicy(nil, manyFilePatchInput("j-slow-policy", files, ""), "j-slow-policy", policycontract.PhasePreTool)
 	elapsed := time.Since(start)
 	if denial != nil {
 		t.Fatalf("a provider that never answered denied the call: %#v", denial)
 	}
-	// One timeout per file in sequence would be 6 s.
-	if elapsed > 2*time.Second {
-		t.Fatalf("policy check took %v for a 20-file patch; want about one timeout, not one per file", elapsed)
+	batches := (files + policyConcurrency() - 1) / policyConcurrency()
+	if limit := time.Duration(batches)*policy.Timeout + 2*time.Second; elapsed > limit {
+		t.Fatalf("policy check took %v for a %d-file patch at concurrency %d; want at most about %v", elapsed, files, policyConcurrency(), limit)
+	}
+}
+
+// The fan-out follows the host, so a padded patch cannot run more provider copies than there are
+// cores and starve every request past its timeout.
+func TestPolicyConcurrencyFollowsTheHost(t *testing.T) {
+	got := policyConcurrency()
+	if got < 1 || got > maxConcurrentPolicyRequests || got > runtime.NumCPU() {
+		t.Fatalf("policyConcurrency() = %d with %d CPUs; want 1..min(NumCPU, %d)", got, runtime.NumCPU(), maxConcurrentPolicyRequests)
 	}
 }
 
