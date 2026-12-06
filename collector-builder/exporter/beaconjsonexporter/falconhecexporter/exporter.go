@@ -31,7 +31,7 @@ type falconExporter struct {
 	client    *http.Client
 	logger    *zap.Logger
 	converter beaconevent.Converter
-	listings  *beaconevent.MCPListings
+	listings  *beaconevent.ContextListings
 	// releaseCodexSurfaces gives up this exporter's share of the Codex surface memory it holds
 	// with the other signals' exporters built from the same config. Unlike the JSONL exporter it
 	// doesn't hold records back for a conversation's logs (CodexSurfaces.Sort): exporterhelper
@@ -75,7 +75,7 @@ func newExporter(raw component.Config, set exporter.Settings) (*falconExporter, 
 			PeerUser:              cfg.PeerUser,
 			CodexSurfaces:         codexSurfaces,
 		}),
-		listings:             &beaconevent.MCPListings{},
+		listings:             &beaconevent.ContextListings{},
 		releaseCodexSurfaces: release,
 	}, nil
 }
