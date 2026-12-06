@@ -26,6 +26,15 @@ func TestReadRoot(t *testing.T) {
 		{"anthropic, system ahead", llm.AnthropicMessages,
 			`{"model":"m","system":[{"type":"text","text":"sys"}],"tools":[],"messages":[{"role":"user","content":"fix it"}]}`,
 			"fix it", []string{`[{"type":"text","text":"sys"}]`}},
+		{"gemini, system ahead", llm.GeminiGenerateContent,
+			`{"systemInstruction":{"parts":[{"text":"sys"}]},"contents":[{"role":"user","parts":[{"text":"fix it"}]},{"role":"model","parts":[{"text":"ok"}]}]}`,
+			"fix it", []string{`{"parts":[{"text":"sys"}]}`}},
+		{"gemini, snake-case system ahead", llm.GeminiGenerateContent,
+			`{"system_instruction":{"parts":{"text":"sys"}},"contents":[{"role":"user","parts":[{"text":"fix it"}]},{"role":"model","parts":[{"text":"ok"}]}]}`,
+			"fix it", []string{`{"parts":{"text":"sys"}}`}},
+		{"gemini, object contents", llm.GeminiGenerateContent,
+			`{"systemInstruction":{"parts":[{"text":"sys"}]},"contents":{"role":"user","parts":{"text":"fix it"}}}`,
+			"fix it", []string{`{"parts":[{"text":"sys"}]}`}},
 		{"chat skips system messages", llm.OpenAIChat,
 			`{"model":"m","messages":[{"role":"system","content":"sys"},{"role":"developer","content":"dev"},{"role":"user","content":"fix it"},{"role":"assistant","content":"ok"}]}`,
 			"fix it", []string{`{"role":"system","content":"sys"}`, `{"role":"developer","content":"dev"}`}},
@@ -74,6 +83,22 @@ func TestReadRoot(t *testing.T) {
 			}
 			if !reflect.DeepEqual(r.First, want) {
 				t.Errorf("First = %+v, the decode's first message %+v", r.First, want)
+			}
+			if tc.p == llm.GeminiGenerateContent && len(r.System) > 0 {
+				var parts []llm.Part
+				for _, raw := range r.System {
+					decoded, err := decodeGeminiSystem(raw)
+					if err != nil {
+						t.Fatal(err)
+					}
+					parts = append(parts, decoded.(geminiSystemValue).parts...)
+				}
+				if len(req.Messages) == 0 {
+					t.Fatal("decoded request has no system message")
+				}
+				if req.Messages[0].Role != llm.RoleSystem || !reflect.DeepEqual(parts, req.Messages[0].Parts) {
+					t.Errorf("System decodes to %+v, request system %+v", parts, req.Messages[0])
+				}
 			}
 		})
 	}

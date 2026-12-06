@@ -66,6 +66,9 @@ type Call struct {
 	// sets Normalized.
 	Protocol llm.Protocol
 	Body     []byte
+	// Stream is set by a filter adapter when the request path, rather than its body, selects a
+	// streamed reply. The pipeline carries it into a decoded Request.
+	Stream   bool
 	Request  *llm.Request
 	Response *llm.Response
 	// Normalized reports that the content is the gateway's translation of what the client sent,

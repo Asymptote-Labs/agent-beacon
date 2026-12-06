@@ -414,6 +414,8 @@ You can also forward the same normalized session history into infrastructure you
 | AWS S3 | Object storage | Vector, CI upload, or cloud-agent snapshots |
 | Google Cloud Storage | Object storage | Vector, CI upload, or cloud-agent snapshots |
 
+Separately from your agents' telemetry, the `beacon` CLI sends a few product usage events (never prompts, code, file paths or session content), off by default for system-mode and root runs. `BEACON_TELEMETRY=0` or `DO_NOT_TRACK=1` turns it off. See [CLI telemetry](https://docs.beacon.sh/cli/telemetry).
+
 ---
 
 ## Architecture

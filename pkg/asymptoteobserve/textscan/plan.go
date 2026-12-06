@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -21,15 +22,16 @@ const (
 	FieldPromptText      = "prompt.text"
 	FieldToolResultText  = "gen_ai.tool.call.result_text"
 	FieldToolDescription = "gen_ai.tool.description"
+	FieldCommandOutput   = "command.output"
 )
 
 // Fields lists the fields an excerpt may extend, in the order a writer reads them.
-var Fields = []string{FieldPromptText, FieldToolResultText, FieldToolDescription}
+var Fields = []string{FieldPromptText, FieldToolResultText, FieldToolDescription, FieldCommandOutput}
 
 // IsField reports whether name is one of Fields.
 func IsField(name string) bool {
 	switch name {
-	case FieldPromptText, FieldToolResultText, FieldToolDescription:
+	case FieldPromptText, FieldToolResultText, FieldToolDescription, FieldCommandOutput:
 		return true
 	}
 	return false
@@ -38,12 +40,43 @@ func IsField(name string) bool {
 // PlanVersion is the version of the plan format this package reads and writes.
 const PlanVersion = 1
 
-// PlanFileName is the excerpt plan's file in a rules store. It is hidden, so a pack load, which
-// reads only pack files and skips hidden entries, never takes it for part of the corpus.
-const PlanFileName = ".excerpt-plan.json"
+// PlanFileName is the excerpt plan's file in a rules store, holding the plan of every field in
+// Fields: the one this Beacon's writers read. It is hidden, so a pack load, which reads only pack
+// files and skips hidden entries, never takes it for part of the corpus.
+//
+// A store also keeps CompatPlanFileName, the file a Beacon from before command.output was a field
+// reads, with the plan of CompatFields alone (Plan.Only). Such a reader refuses a whole plan that
+// names a field it does not know, and with it the excerpts of every rule, so a hook, collector or
+// gateway a release behind, pointed at that file, still searches for the store's rules on the
+// fields it knows. A field added later gets a file of its own the same way.
+const PlanFileName = ".excerpt-plan-2.json"
+
+// CompatPlanFileName is the file a store keeps the plan of CompatFields in, for the readers from
+// before command.output was a field, which read their plan from it.
+const CompatPlanFileName = ".excerpt-plan.json"
+
+// CompatFields are the fields a plan could hold before command.output was one: all a reader from
+// then accepts.
+var CompatFields = []string{FieldPromptText, FieldToolResultText, FieldToolDescription}
 
 // PlanPath is the excerpt plan of the rules store at storeDir.
 func PlanPath(storeDir string) string { return filepath.Join(storeDir, PlanFileName) }
+
+// CompatPlanPath is the plan of CompatFields of the rules store at storeDir, for a reader from
+// before command.output was a field.
+func CompatPlanPath(storeDir string) string { return filepath.Join(storeDir, CompatPlanFileName) }
+
+// CompatPlanFor is the compat plan (CompatPlanPath) of the store whose plan is at planPath, when
+// planPath is a store's PlanPath, and "" otherwise. A reader of PlanPath reads it when PlanPath
+// does not exist: a store last written by a Beacon from before command.output was a field holds
+// only that file until install, repair or `beacon rules` writes the whole plan, and its rules on
+// the other fields still need their excerpts meanwhile.
+func CompatPlanFor(planPath string) string {
+	if filepath.Base(planPath) != PlanFileName {
+		return ""
+	}
+	return CompatPlanPath(filepath.Dir(planPath))
+}
 
 // A Plan is what a writer needs to keep the excerpts the active rules would match on: for each
 // field a content rule reads, the patterns the rules ask of it and each rule's condition on that
@@ -108,6 +141,19 @@ func ShortDigest(digest string) string {
 		digest = digest[:12]
 	}
 	return digest
+}
+
+// Only is the plan of the named fields alone, sealed. A plan with no other field has the same
+// digest, so a store whose rules read no other field gives every reader one plan.
+func (p *Plan) Only(fields []string) *Plan {
+	only := &Plan{EngineSpec: p.EngineSpec, Fields: map[string]*PlanField{}}
+	for name, field := range p.Fields {
+		if slices.Contains(fields, name) {
+			only.Fields[name] = field
+		}
+	}
+	only.Seal()
+	return only
 }
 
 // Encode is the plan as its file holds it.
@@ -236,27 +282,69 @@ func ReadPlanFileAs(path string, uid int) (*Plan, error) {
 // readable by everyone (0644): it holds only the patterns of open rules, and in a system store
 // the hooks that read it run as each person at the keyboard.
 func WritePlanFile(path string, plan *Plan) error {
-	data, err := plan.Encode()
+	tmp, err := stagePlanFile(path, plan)
 	if err != nil {
 		return err
+	}
+	defer os.Remove(tmp)
+	return os.Rename(tmp, path)
+}
+
+// WriteStorePlan writes plan as the rules store's at storeDir: to PlanPath, and the plan of
+// CompatFields to CompatPlanPath, as WritePlanFile does. Both are written in full before either
+// replaces the file there. The error names the file.
+func WriteStorePlan(storeDir string, plan *Plan) error {
+	files := []struct {
+		path string
+		plan *Plan
+	}{{PlanPath(storeDir), plan}, {CompatPlanPath(storeDir), plan.Only(CompatFields)}}
+	staged := make([]string, 0, len(files))
+	defer func() {
+		for _, tmp := range staged {
+			os.Remove(tmp)
+		}
+	}()
+	for _, f := range files {
+		tmp, err := stagePlanFile(f.path, f.plan)
+		if err != nil {
+			return fmt.Errorf("write the excerpt plan %s: %w", f.path, err)
+		}
+		staged = append(staged, tmp)
+	}
+	for i, f := range files {
+		if err := os.Rename(staged[i], f.path); err != nil {
+			return fmt.Errorf("write the excerpt plan %s: %w", f.path, err)
+		}
+	}
+	return nil
+}
+
+// stagePlanFile writes plan to a temporary file beside path, readable by everyone, and returns
+// its name, for the caller to rename to path.
+func stagePlanFile(path string, plan *Plan) (string, error) {
+	data, err := plan.Encode()
+	if err != nil {
+		return "", err
 	}
 	tmp, err := os.CreateTemp(filepath.Dir(path), PlanFileName+".tmp-*")
 	if err != nil {
-		return err
+		return "", err
 	}
-	defer os.Remove(tmp.Name())
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
-		return err
+		os.Remove(tmp.Name())
+		return "", err
 	}
 	if err := tmp.Chmod(0o644); err != nil {
 		tmp.Close()
-		return err
+		os.Remove(tmp.Name())
+		return "", err
 	}
 	if err := tmp.Close(); err != nil {
-		return err
+		os.Remove(tmp.Name())
+		return "", err
 	}
-	return os.Rename(tmp.Name(), path)
+	return tmp.Name(), nil
 }
 
 //go:embed baseline-plan.json

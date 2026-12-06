@@ -4,10 +4,12 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
 )
 
 // claudeBashFailurePayload is the PostToolUseFailure payload Claude Code's hook documentation
@@ -208,5 +210,42 @@ func TestClaudeBashFailureMatchesTheTranscriptCopy(t *testing.T) {
 	})
 	if !asymptoteobserve.IsDuplicateEndpointEvent(logPath, []byte(poll), asymptoteobserve.EndpointDuplicateWindow) {
 		t.Fatal("the transcript copy of a failed command should be suppressed by the hook's")
+	}
+}
+
+// A Bash command's output past the 4 KB cut is searched before it is cut: with the plan of an
+// installed rule `e.command.output.matches("PROBE-MARK-[0-9]+")` in the endpoint's rules store,
+// a marker at the end of 8.5 KB of stdout is kept in content.excerpts under command.output.
+func TestClaudeBashPostToolKeepsTheExcerptOfOutputPastTheCut(t *testing.T) {
+	plan := &textscan.Plan{EngineSpec: "test", Fields: map[string]*textscan.PlanField{
+		textscan.FieldCommandOutput: {
+			Patterns: []string{`PROBE-MARK-[0-9]+`},
+			Rules:    []textscan.PlanRule{{ID: "output-marker", When: textscan.Pattern(0)}},
+		},
+	}}
+	plan.Seal()
+	endpoint := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(endpoint, "rules"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := textscan.WritePlanFile(textscan.PlanPath(filepath.Join(endpoint, "rules")), plan); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BEACON_ENDPOINT_CONFIG", filepath.Join(endpoint, "config.json"))
+
+	stdout := strings.Repeat("filler line of build output, nothing to see here\n", 175) + "PROBE-MARK-42\n"
+	payload := postToolPayload("Bash", map[string]interface{}{"command": "sh scripts/probe.sh"},
+		map[string]interface{}{"stdout": stdout, "stderr": "", "interrupted": false})
+	_, event := runPostToolOnce(t, "claude", payload)
+
+	if event.Command == nil || len(event.Command.Output) > asymptoteobserve.DefaultStringLimit || strings.Contains(event.Command.Output, "PROBE-MARK") {
+		t.Fatalf("command = %+v, want the output cut before the marker", event.Command)
+	}
+	c := event.Content
+	if c == nil || c.ExcerptScan == nil || !c.ExcerptScan.Complete || c.ExcerptScan.Plan != plan.Short() || c.ExcerptScan.Candidates == 0 {
+		t.Fatalf("content = %+v, want a complete scan with the installed plan", c)
+	}
+	if len(c.Excerpts) != 1 || c.Excerpts[0].Field != textscan.FieldCommandOutput || !strings.Contains(c.Excerpts[0].Text, "PROBE-MARK-42") {
+		t.Fatalf("excerpts = %+v, want the marker under command.output", c.Excerpts)
 	}
 }

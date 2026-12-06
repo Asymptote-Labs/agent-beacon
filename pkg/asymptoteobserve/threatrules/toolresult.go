@@ -115,6 +115,11 @@ func withPresented(event asymptoteobserve.Event, fields fieldSet) asymptoteobser
 		prompt.Text = PresentedText(prompt.Text, textscan.FieldPromptText, excerpts)
 		event.Prompt = &prompt
 	}
+	if fields.has(textscan.FieldCommandOutput) && event.Command != nil && event.Command.Output != "" {
+		command := *event.Command
+		command.Output = PresentedText(command.Output, textscan.FieldCommandOutput, excerpts)
+		event.Command = &command
+	}
 	if event.GenAI == nil || event.GenAI.Tool == nil {
 		return event
 	}

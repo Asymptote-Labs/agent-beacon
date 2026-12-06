@@ -274,7 +274,7 @@ func Excerpts(userMode bool) *asymptoteobserve.Excerpter {
 			if errors.Is(err, fs.ErrNotExist) {
 				return
 			}
-			fmt.Fprintf(PlanWarnings, "beacon: warning: %v; past the first 4 KB of a prompt, tool description or tool result, events keep only what the built-in rules match until it is fixed (`beacon endpoint repair` writes it again)\n", err)
+			fmt.Fprintf(PlanWarnings, "beacon: warning: %v; past the first 4 KB of a prompt, tool description, tool result or command output, events keep only what the built-in rules match until it is fixed (`beacon endpoint repair` writes it again)\n", err)
 		})
 	}
 	return x

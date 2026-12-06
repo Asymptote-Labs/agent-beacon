@@ -24,6 +24,12 @@ func oneLine(s string) string {
 
 type claudeSource struct{ dir string }
 
+// claudeStoreRecorded is the Store of a Claude Code session whose transcript lies outside the
+// projects directory, found through the transcripts Beacon's hooks recorded. Claude Code looks a
+// session id up under its projects directory only, so such a session reopens by its transcript
+// path.
+const claudeStoreRecorded = "recorded"
+
 func (s *claudeSource) Harness() string { return HarnessClaude }
 
 func (s *claudeSource) store() (*claudesession.Store, error) { return claudesession.NewStore(s.dir) }
@@ -50,6 +56,9 @@ func (s *claudeSource) List() ([]Session, error) {
 			UpdatedAt:  unixMS(ref.ModTimeUnixMS),
 			Subagent:   ref.IsSidechain,
 			ParentID:   ref.ParentSessionID,
+		}
+		if ref.Recorded {
+			session.Store = claudeStoreRecorded
 		}
 		if ref.Index != nil {
 			session.Title = oneLine(firstNonEmpty(ref.Index.Summary, ref.Index.FirstPrompt))

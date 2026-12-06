@@ -15,7 +15,9 @@ import (
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/rulestore"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/threatrules"
 )
 
 func TestAppendEventPrunesNumberedArchives(t *testing.T) {
@@ -482,5 +484,80 @@ func TestAppendEventWarnsOnceOfAPlanItCannotUse(t *testing.T) {
 		if event.Content == nil || event.Content.ExcerptScan == nil || event.Content.ExcerptScan.Plan != textscan.BaselinePlan().Short() {
 			t.Fatalf("event content %+v, want a scan with the built-in rules' plan", event.Content)
 		}
+	}
+}
+
+// A command's output longer than the log keeps, as session sync writes a polled command, keeps
+// the excerpt past the cut that an installed rule on command.output matches, and the rule matches
+// the line as written.
+func TestAppendEventKeepsTheExcerptOfACommandsOutput(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	store := filepath.Join(endpointconfig.BaseDir(true), "rules")
+	if _, err := rulestore.EnsureStore(store); err != nil {
+		t.Fatal(err)
+	}
+	src := filepath.Join(t.TempDir(), "output-marker.rule.yaml")
+	rule := `id: output-marker
+version: 1
+title: A marker in a command's output
+severity: low
+status: experimental
+posture: detect
+match: 'e.event.action == "command.executed" && e.command.output.matches("PROBE-MARK-[0-9]+")'
+emit:
+  reason: marker
+tests:
+  - name: marker
+    verdict: match
+    events:
+      - event: { action: command.executed }
+        command: { command: cat notes.txt, output: "PROBE-MARK-42" }
+`
+	if err := os.WriteFile(src, []byte(rule), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rulestore.InstallFiles(store, src, false); err != nil {
+		t.Fatal(err)
+	}
+
+	path := filepath.Join(t.TempDir(), "runtime.jsonl")
+	event := schema.NewEvent(schema.NewEventOptions{Action: "command.executed", Harness: schema.HarnessInfo{Name: "test"}, Message: "Shell command executed"})
+	event.Session = &schema.SessionInfo{ID: "s"}
+	event.Command = &schema.CommandInfo{Command: "cat -- 'docs/large.txt'", Output: strings.Repeat("filler line of a large file\n", 300) + "PROBE-MARK-42\n"}
+	if _, err := AppendEvent(event, Options{Path: path, UserMode: true}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var written asymptoteobserve.Event
+	if err := json.Unmarshal(bytes.TrimSpace(data), &written); err != nil {
+		t.Fatal(err)
+	}
+	if written.Command == nil || strings.Contains(written.Command.Output, "PROBE-MARK") {
+		t.Fatalf("command = %+v, want the output cut before the marker", written.Command)
+	}
+	if c := written.Content; c == nil || len(c.Excerpts) != 1 || c.Excerpts[0].Field != textscan.FieldCommandOutput || !strings.Contains(c.Excerpts[0].Text, "PROBE-MARK-42") {
+		t.Fatalf("content = %+v, want the marker kept under command.output", written.Content)
+	}
+	loaded, err := rulestore.LoadActive(store, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var compiled []*threatrules.CompiledRule
+	for _, r := range loaded {
+		if r.Rule.ID == "output-marker" {
+			c, err := threatrules.Compile(r.Rule)
+			if err != nil {
+				t.Fatal(err)
+			}
+			compiled = append(compiled, c)
+		}
+	}
+	if got := threatrules.Scan(compiled, []asymptoteobserve.Event{written}).Findings; len(compiled) != 1 || len(got) != 1 {
+		t.Fatalf("findings = %+v, want the installed rule to match the line as written", got)
 	}
 }
