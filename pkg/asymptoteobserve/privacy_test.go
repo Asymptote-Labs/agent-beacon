@@ -572,6 +572,36 @@ func TestRedactStringRedactsCommandPasswordsAndServiceSecrets(t *testing.T) {
 	}
 }
 
+func TestRedactCommandPasswordReviewCases(t *testing.T) {
+	cases := []struct{ name, input, want string }{
+		{"argument is not a command", "find . -name mysql -print", "find . -name mysql -print"},
+		{"container name is not a command", "docker run --name mysql -p3306:3306 mysql:8", "docker run --name mysql -p3306:3306 mysql:8"},
+		{"path under wrapper", "sudo env ROLE=test /usr/bin/mysql -uroot -pExampleOnly db", "sudo env ROLE=test /usr/bin/mysql -uroot -p[REDACTED] db"},
+		{"quoted ordinary option", `docker login -u "example user" -p ExampleOnly registry.test`, `docker login -u "example user" -p [REDACTED] registry.test`},
+		{"escaped newline stops flags", `{"command":"docker login registry.test\ndocker run -p 8080:80 demo"}`, `{"command":"docker login registry.test\ndocker run -p 8080:80 demo"}`},
+		{"escaped CRLF stops flags", `{"command":"redis-cli ping\r\nls -a example"}`, `{"command":"redis-cli ping\r\nls -a example"}`},
+		{"command after encoded newline", `{"command":"echo ok\nmysql -pExampleOnly db"}`, `{"command":"echo ok\nmysql -p[REDACTED] db"}`},
+		{"fixed lookup retained", `docker login -p "$(gh auth token)" registry.test`, `docker login -p "$(gh auth token)" registry.test`},
+		{"arbitrary text redacted", `docker login -p "example password" registry.test`, `docker login -p "[REDACTED]" registry.test`},
+		{"working directory", "ORIG_PWD=/tmp/project", "ORIG_PWD=/tmp/project"},
+		{"code name", "render_pass = encoder.begin()", "render_pass = encoder.begin()"},
+		{"database env name", "REDIS_PWD=ExampleOnly", "REDIS_PWD=[REDACTED]"},
+		{"prefixed SAS", "Endpoint=https://example.test;SharedAccessSignature=SharedAccessSignature sr=example&sig=placeholder;EntityPath=demo", "Endpoint=https://example.test;SharedAccessSignature=[REDACTED];EntityPath=demo"},
+		{"JSON prefixed SAS", `{"value":"SharedAccessSignature=SharedAccessSignature sr=example\u0026sig=placeholder;EntityPath=demo"}`, `{"value":"SharedAccessSignature=[REDACTED];EntityPath=demo"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := RedactString(tc.input)
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+			if again := RedactString(got); again != got {
+				t.Fatalf("second pass = %q, want %q", again, got)
+			}
+		})
+	}
+}
+
 // Events are sanitized again on every read path, so a second pass must not change the first one's
 // output.
 func TestRedactStringIsIdempotent(t *testing.T) {
@@ -991,7 +1021,7 @@ func TestSanitizeMapRedactsValuesUnderSecretKeys(t *testing.T) {
 			"env": map[string]interface{}{
 				"GITHUB_TOKEN": "v1", "AWS_SECRET_ACCESS_KEY": "v2", "SECRET_KEY_BASE": "v3", "OPENAI_KEY": "v4",
 				"X_AUTH": "v5", "PGPASSWORD": "v6", "SSH_KEYS": "v7", "GITHUB_TOKENS": "v8", "DB_PASS": "v9",
-				"MYSQL_PWD": "v10", "PWD": "/home/ada", "OLDPWD": "/home/ada/old", "AUTHOR_NAME": "Ada Lovelace",
+				"MYSQL_PWD": "v10", "ORIG_PWD": "/tmp/example", "PWD": "/home/ada", "OLDPWD": "/home/ada/old", "AUTHOR_NAME": "Ada Lovelace",
 				"KEYBOARD": "dvorak", "MAX_TOKENS": "1200",
 			},
 		},
@@ -1010,7 +1040,7 @@ func TestSanitizeMapRedactsValuesUnderSecretKeys(t *testing.T) {
 			t.Fatalf("SanitizeMap leaked %s: %s", secret, text)
 		}
 	}
-	for _, keep := range []string{"application/json", `"PWD":"/home/ada"`, `"OLDPWD":"/home/ada/old"`, `"input_tokens":12`, `"token_type":"Bearer"`, `"author":"Ada"`, "Ada Lovelace", "dvorak", `"MAX_TOKENS":"1200"`} {
+	for _, keep := range []string{"application/json", `"ORIG_PWD":"/tmp/example"`, `"PWD":"/home/ada"`, `"OLDPWD":"/home/ada/old"`, `"input_tokens":12`, `"token_type":"Bearer"`, `"author":"Ada"`, "Ada Lovelace", "dvorak", `"MAX_TOKENS":"1200"`} {
 		if !strings.Contains(text, keep) {
 			t.Fatalf("SanitizeMap dropped %s: %s", keep, text)
 		}

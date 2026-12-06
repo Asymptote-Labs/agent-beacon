@@ -26,13 +26,14 @@ const redactedValue = "[REDACTED]"
 // The redaction tables below are named redact*, not secret*: static analysis treats a variable
 // named for a secret as sensitive data, and these hold patterns, not credentials.
 
-// redactLabel is the part of a label that marks the value after it as a secret: `token`,
-// `GITHUB_TOKEN`, `api_key`, `AWS_SECRET_ACCESS_KEY`, `"password"`. The label must end in the
-// marker, so `input_tokens: 812` and `max_tokens=4096` stay readable. `_pass` and `_pwd` count only
-// as the last word of a snake_case name (`DB_PASS`, `MYSQL_PWD`), the way environment variables
-// name a password: a bare `PWD` or `OLDPWD` is the working directory.
-const redactLabel = `[A-Za-z0-9_.-]*?(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|client[_-]?secret|` +
-	`token|secret|password|passwd|passphrase|_pass|_pwd|authorization|credentials?)`
+// redactLabel ends in a credential marker. Short _PASS names must look like environment
+// variables; _PWD is limited to known password namespaces because it also means working directory.
+const passwordNamespaces = `DB|DATABASE|MYSQL|MARIADB|PG|POSTGRES|POSTGRESQL|REDIS|SMTP`
+const redactPasswordEnv = `(?:(?-i:[A-Z][A-Z0-9_]*_PASS)|(?i:(?:` + passwordNamespaces + `)_PASS|(?:` + passwordNamespaces + `)_PWD))`
+const redactLabel = `(?:[A-Za-z0-9_.-]*?(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|client[_-]?secret|` +
+	`token|secret|password|passwd|passphrase|authorization|credentials?)|` + redactPasswordEnv + `)`
+
+var redactPasswordEnvName = regexp.MustCompile(`(?i)^(?:` + passwordNamespaces + `)_?PWD$`)
 
 // redactAssignOp is the operator between a label and its value: `=`, `:`, Go's `:=`, and make's
 // `::=`, `:::=`, `?=` and `+=`. The longer ones are tried first: read as `:` and a value,
@@ -308,34 +309,27 @@ func curlRule(expr, replacement string) redactionRule {
 	return r
 }
 
-// redactCommandPasswordFlag is a command whose password is a short flag no secret-named flag rule
-// knows, up to where the value starts. The command word must start a word on its line (the match
-// is a startLine one, so it cannot start at the newline before), and the run to the flag stays in
-// the command's own part of the line, before a `;`, `|` or `&`. A backslash at the end of a line
-// continues the command on the next one (redactCommandGap, redactCommandRun), as the shell reads
-// it. Case matters: `mysql -P` is a port.
-//
-//   - mysql, mariadb and their tools (`mysqldump`, `mariadb-dump`): `-pVALUE`, attached only. A
-//     bare `-p` makes them prompt, and the next word is the database (`mysql -u root -p app`).
-//   - sshpass: `-p VALUE` or `-pVALUE`, among sshpass's own options (`-f`, `-d` and `-P` take an
-//     argument), so the `-p` of the command it runs (`ssh -p 2222`) is not read as its password.
-//   - redis-cli: `-a VALUE` and `--pass VALUE`, which take the next word.
-//   - docker, podman and nerdctl login: `-p VALUE`, `-pVALUE` and `-p=VALUE`. `--password` is the
-//     secret-named flag rule's.
-const redactCommandPasswordFlag = `(?m)((?:^|[^A-Za-z0-9_.\n-])(?:` +
+// Start at a command position, not at a word used as an argument. The leading quote can
+// open a command stored in a JSON string. Simple sudo/env wrappers and executable paths
+// are allowed here, but not a search through arbitrary arguments for a command name.
+const redactCommandStart = `(?:^[ \t]*["']?|[;|&($]|:[ \t]*"|\\(?:r\\)?n)[ \t]*` +
+	`(?:(?:sudo|env)[ \t]+)*(?:[A-Za-z_][A-Za-z0-9_]*=[^ \t\r\n;|&]+[ \t]+)*(?:[A-Za-z0-9_./~-]*/)?`
+
+// MySQL uses an attached -p value; sshpass reads only its own options. Redis and
+// container-registry login read the separate value forms of their password flags.
+const redactCommandPasswordFlag = `(?m)(` + redactCommandStart + `(?:` +
 	`(?:mysql[a-z]*|mariadb(?:-[a-z]+)?)` + redactCommandGap + `(?:` + redactCommandRun + `*?` + redactCommandGap + `)?-p` +
-	`|sshpass(?:` + redactCommandGap + `+(?:-[fdP]` + redactCommandGap + `*[^\s-]\S*|-[^\sfdPp]\S*))*` + redactCommandGap + `+-p[ \t]*` +
+	`|sshpass(?:` + redactCommandGap + `+(?:-[fdP]` + redactCommandGap + `*[^\s-]` + redactCommandArg + `*|-[^\sfdPp]` + redactCommandArg + `*))*` + redactCommandGap + `+-p[ \t]*` +
 	`|redis-cli` + redactCommandGap + `(?:` + redactCommandRun + `*?` + redactCommandGap + `)?(?:-a|--pass)[ \t]+` +
 	`|(?:docker|podman|nerdctl)` + redactCommandGap + `+login` + redactCommandGap + `(?:` + redactCommandRun + `*?` + redactCommandGap + `)?-p(?:[ \t]+|=)?` +
 	`)`
 
-// redactCommandGap is the space between two words of one command: a blank, or a backslash that
-// ends the line, which the shell reads as nothing.
+// Follow raw shell line continuations, but don't run across a line break in JSON
+// text. A paired escaped backslash is still a single token, not a line break.
 const redactCommandGap = `(?:[ \t]|\\\r?\n)`
-
-// redactCommandRun is a character of one command's part of its line: anything but a newline, `;`,
-// `|` or `&`, or a backslash that ends the line.
-const redactCommandRun = `(?:[^\n;|&]|\\\r?\n)`
+const redactCommandEscape = `\\[^nr\r\n"']`
+const redactCommandArg = `(?:[^\s;|&"'\\]|` + redactCommandEscape + `)`
+const redactCommandRun = `(?:[^\r\n;|&"'\\]|` + redactCommandEscape + `|"(?:[^"\\\r\n]|\\[^\r\n])*"|'[^'\r\n]*'|\\"|\\\r?\n)`
 
 // redactCommandPasswordNeedles gate the command password rules: each holds its command's name.
 var redactCommandPasswordNeedles = newRedactNeedles(false, "mysql", "mariadb", "sshpass", "redis-cli", "docker", "podman", "nerdctl")
@@ -346,13 +340,17 @@ var redactCommandPasswordNeedles = newRedactNeedles(false, "mysql", "mariadb", "
 // It is written as struct literals for the reason lazyPattern gives.
 func commandPasswordRules() []redactionRule {
 	rules := []redactionRule{{
-		expr:        redactCommandPasswordFlag + `)(?P<value>(?:[^\s"'\\]|` + redactEscapedNonQuote + `)+)`,
+		expr:        redactCommandPasswordFlag + `)(?P<value>(?:[^\s"'\\]|` + redactCommandEscape + `)+)`,
 		replacement: "${1}" + redactedValue, value: valueUnquoted, needles: redactCommandPasswordNeedles, start: startLine,
 	}}
 	for _, quoted := range quotedValues {
+		kind := quotedValueKind(quoted[0])
+		if kind == valueDoubleQuoted {
+			kind = valueCommandPasswordQuoted
+		}
 		rules = append(rules, redactionRule{
 			expr:        redactCommandPasswordFlag + quoted[0] + `)(?P<value>` + quoted[1] + `)`,
-			replacement: "${1}" + redactedValue, value: quotedValueKind(quoted[0]), needles: redactCommandPasswordNeedles, start: startLine,
+			replacement: "${1}" + redactedValue, value: kind, needles: redactCommandPasswordNeedles, start: startLine,
 		})
 	}
 	return rules
@@ -766,6 +764,8 @@ const (
 	// told from its text. Where it is one substitution and literal text goes on with its shell
 	// word after the closing quote (`TOKEN="$(cat f)"hunter2`), the replaced text runs on over it.
 	valueDoubleQuoted
+	// valueCommandPasswordQuoted keeps only known, fixed lookup commands with no literal arguments.
+	valueCommandPasswordQuoted
 	// valueSingleQuoted is a value after a single quote, up to the next one. In single quotes a
 	// substitution is text the shell does not run, and the value is replaced. The quote may close
 	// the quoted text the label stands in (closesSingleQuote), as in
@@ -794,11 +794,17 @@ func (kind valueKind) substitution(t string, re *regexp.Regexp, match []int, g i
 	switch kind {
 	case valueUnquoted:
 		return unquotedSubstitution(t, re, match, g)
-	case valueDoubleQuoted:
+	case valueDoubleQuoted, valueCommandPasswordQuoted:
 		if !isWholeSubstitution(t[start:end]) || end < len(t) && (t[end] == '\'' || t[end] == '`') {
 			return false, noValueRun
 		}
-		return false, quotedRun(match, end, valueTail(t, end))
+		tail := valueTail(t, end)
+		if kind == valueCommandPasswordQuoted && tail < 0 && end < len(t) &&
+			(t[end] == '"' || strings.HasPrefix(t[end:], `\"`)) &&
+			isFixedPasswordLookup(t[start:end]) {
+			return true, noValueRun
+		}
+		return false, quotedRun(match, end, tail)
 	case valueSingleQuoted:
 		if start == 0 || end == len(t) || t[end] != '\'' || !isWholeSubstitution(t[start:end]) || !closesSingleQuote(t, start-1) {
 			return false, noValueRun
@@ -806,6 +812,16 @@ func (kind valueKind) substitution(t string, re *regexp.Regexp, match []int, g i
 		return false, quotedRun(match, end, reopenedTail(t, end))
 	}
 	return false, noValueRun
+}
+
+// Only retain a fixed lookup with no caller-supplied arguments. Arbitrary substitutions can
+// contain literal credentials and must still be redacted.
+func isFixedPasswordLookup(value string) bool {
+	switch strings.Join(strings.Fields(value[2:len(value)-1]), " ") {
+	case "gcloud auth print-access-token", "gh auth token", "security find-generic-password -w", "security find-internet-password -w":
+		return true
+	}
+	return false
 }
 
 // quotedRun is how far the replaced text of a quoted value that is one whole substitution runs,
@@ -1282,9 +1298,16 @@ var redactionRules = concatRules([]redactionRule{
 	// string: `DefaultEndpointsProtocol=https;AccountName=x;AccountKey=…;EndpointSuffix=…`. The
 	// value runs to the `;` of the next setting. `AccountName` and `SharedAccessKeyName` stay.
 	{
-		expr:        `(?i)(\b[A-Za-z0-9_.-]*?(?:AccountKey|SharedAccessKey|SharedAccessSignature)=)(?P<value>[^;\s"'\\]+)`,
-		replacement: "${1}" + redactedValue, value: valueUnquoted, needles: newRedactNeedles(true, "accountkey=", "sharedaccesskey=", "sharedaccesssignature="),
+		expr:        `(?i)(\b[A-Za-z0-9_.-]*?(?:AccountKey|SharedAccessKey)=)(?P<value>[^;\s"'\\]+)`,
+		replacement: "${1}" + redactedValue, value: valueUnquoted, needles: newRedactNeedles(true, "accountkey=", "sharedaccesskey="),
 		start: startLabel,
+	},
+	// A SAS value may start with the scheme followed by a blank. Keep the whole query
+	// together, stopping at the next setting or the surrounding string's boundary.
+	{
+		expr:        `(?i)(\b[A-Za-z0-9_.-]*?SharedAccessSignature=)(?P<value>(?:SharedAccessSignature[ \t]+)?(?:[^;\s"'\\]|\\u0026)+)`,
+		replacement: "${1}" + redactedValue, value: valueUnquoted,
+		needles: newRedactNeedles(true, "sharedaccesssignature="), start: startLabel,
 	},
 	// A Slack incoming webhook or workflow trigger URL: the path after `/services/`, `/workflows/`
 	// or `/triggers/` is the credential that posts to the channel, so all of it goes.
@@ -2136,6 +2159,9 @@ var redactSecretFlagPattern = lazyPattern(`(?i)^` + redactFlagName + `$`)
 // name that runs one into the words before it (`PGPASSWORD`, `githubtoken`) is marked by how it
 // ends. `author`, `keyboard` and `PWD` are not secrets.
 func secretKeyName(key string) (secret, onlyTokens bool) {
+	if len(key) >= 5 && strings.EqualFold(key[len(key)-3:], "pwd") && redactPasswordEnvName.MatchString(key) {
+		return true, false
+	}
 	// The lower-cased name is built in a buffer on the stack: this runs for every field of every
 	// map SanitizeMap sees, and a heap-allocated builder was most of its cost on short names.
 	var buf [64]byte
@@ -2165,11 +2191,6 @@ func secretKeyName(key string) (secret, onlyTokens bool) {
 		if string(word) == "token" {
 			tokenPending = true
 			return false
-		}
-		// "pwd" after another word is a password (`MYSQL_PWD`, `dbPwd`); alone it is the working
-		// directory.
-		if string(word) == "pwd" {
-			return len(name) > len(word)
 		}
 		return containsWord(redactKeyWords, word)
 	}
@@ -2217,8 +2238,7 @@ func isLowerOrDigit(c byte) bool { return c >= 'a' && c <= 'z' || c >= '0' && c 
 func isUpper(c byte) bool { return c >= 'A' && c <= 'Z' }
 
 // redactKeyWords are the words of a field name that make it a credential's, with "tokens", which
-// secretKeyName reports apart. "pwd" is not one: PWD is the working directory, and secretKeyName
-// counts it only after another word.
+// secretKeyName reports apart. The ambiguous PWD suffix is checked separately.
 var redactKeyWords = []string{
 	"password", "passwords", "passwd", "pass", "passphrase", "secret", "secrets", "token", "key", "keys", "apikey",
 	"accesskey", "secretkey", "privatekey", "auth", "authorization", "credential", "credentials", "cookie",
