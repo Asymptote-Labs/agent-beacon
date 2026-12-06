@@ -2,7 +2,9 @@ package asymptoteobserve
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"strings"
 	"sync"
@@ -12,12 +14,13 @@ import (
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/textscan"
 )
 
-// A writer keeps the first DefaultStringLimit bytes of a prompt and of a tool description, and
-// cuts every string of a tool result, and the threat rules read only what it kept. Before it cuts
-// one of those texts, a writer with an Excerpter keeps beside the event, in its content marker,
-// the excerpts of the whole redacted text that the active rules would match on past the cut
-// (textscan.Finder): one around each match a rule needs, only when that rule's whole condition
-// holds of the whole text. The engine reads each field as its text followed by its excerpts.
+// A writer keeps the first DefaultStringLimit bytes of a prompt, of a tool description and of a
+// command's output, and cuts every string of a tool result, and the threat rules read only what it
+// kept. Before it cuts one of those texts, a writer with an Excerpter keeps beside the event, in
+// its content marker, the excerpts of the whole redacted text that the active rules would match
+// on past the cut (textscan.Finder): one around each match a rule needs, only when that rule's
+// whole condition holds of the whole text. The engine reads each field as its text followed by
+// its excerpts.
 //
 // The excerpts and their scan are found once, by the writer that has the whole text: the scan is
 // what says the event's texts were cut, so a writer records it whenever it cuts one, even when its
@@ -43,8 +46,12 @@ const (
 
 // Excerpter finds the excerpts of the texts a writer cuts, with the excerpt plan at PlanPath
 // (textscan.PlanPath of the rules store), or with the plan of the rules embedded in this Beacon
-// when PlanPath is empty, or names a plan it cannot use. The plan is read only when a text is cut
-// (or Load is called), and read again when the file changes. It is safe for concurrent use.
+// when PlanPath is empty, or names a plan it cannot use. A store's PlanPath that does not exist
+// yet, as after an upgrade from a Beacon that wrote only the plan of textscan.CompatFields, is
+// read as the store's compat plan when that one exists (textscan.CompatPlanFor), so the store's
+// rules keep their excerpts on those fields until install, repair or `beacon rules` writes the
+// whole plan. The plan is read only when a text is cut (or Load is called), and read again when
+// the file changes. It is safe for concurrent use.
 //
 // A plan it cannot use is never passed over in silence: Load returns why, for the writer that was
 // given PlanPath to refuse it where it is configured, and ReportPlanErrors tells a long-lived
@@ -61,9 +68,11 @@ type Excerpter struct {
 	reports map[*func(error)]struct{}
 }
 
-// planStamp is what says the plan file changed.
+// planStamp is what says the plan file changed: which file was read (PlanPath or its compat
+// plan), and its state.
 type planStamp struct {
 	ok      bool
+	path    string
 	modTime time.Time
 	size    int64
 	mode    os.FileMode
@@ -102,11 +111,12 @@ func (x *Excerpter) scans() *textscan.Finder {
 	return f
 }
 
-// Load reads the plan at PlanPath, unless it was read and has not changed since, and returns why
-// the Excerpter cannot search with it, if it cannot: the file is missing (the error matches
-// fs.ErrNotExist), refused (textscan.ReadPlanFile) or not a plan this Beacon searches with. The
-// Excerpter then searches with the plan of the rules embedded in Beacon until the file changes.
-// An empty PlanPath is that plan, and no error.
+// Load reads the plan at PlanPath, or its store's compat plan when PlanPath does not exist and that
+// one does, unless it was read and has not changed since, and returns why the Excerpter cannot
+// search with it, if it cannot: neither file exists (the error matches fs.ErrNotExist), it is
+// refused (textscan.ReadPlanFile) or it is not a plan this Beacon searches with. The Excerpter
+// then searches with the plan of the rules embedded in Beacon until the file changes. An empty
+// PlanPath is that plan, and no error.
 func (x *Excerpter) Load() error {
 	_, err := x.load()
 	return err
@@ -140,8 +150,17 @@ func (x *Excerpter) load() (*textscan.Finder, error) {
 	var stamp planStamp
 	var statErr error
 	if x.PlanPath != "" {
-		if info, err := os.Lstat(x.PlanPath); err == nil {
-			stamp = planStamp{ok: true, modTime: info.ModTime(), size: info.Size(), mode: info.Mode()}
+		path := x.PlanPath
+		info, err := os.Lstat(path)
+		if errors.Is(err, fs.ErrNotExist) {
+			if compat := textscan.CompatPlanFor(path); compat != "" {
+				if compatInfo, compatErr := os.Lstat(compat); compatErr == nil {
+					path, info, err = compat, compatInfo, nil
+				}
+			}
+		}
+		if err == nil {
+			stamp = planStamp{ok: true, path: path, modTime: info.ModTime(), size: info.Size(), mode: info.Mode()}
 		} else {
 			statErr = fmt.Errorf("excerpt plan: %w", err)
 		}
@@ -154,7 +173,7 @@ func (x *Excerpter) load() (*textscan.Finder, error) {
 	}
 	f, err := baselineScans(), statErr
 	if stamp.ok {
-		f, err = readScans(x.PlanPath)
+		f, err = readScans(stamp.path)
 	}
 	x.finder, x.stamp, x.planErr = f, stamp, err
 	var reports []func(error)
@@ -247,12 +266,14 @@ func (x *Excerpter) ExcerptsOf(field, head, redacted string) ([]ContentExcerpt, 
 // a rule reads that is longer than the writer keeps, whole, or whether an earlier writer already
 // cut them (precut). The zero value holds none.
 type ExcerptCut struct {
-	prompt, description, result string
-	precut                      bool
+	prompt, description, result, output string
+	precut                              bool
 }
 
 // Size is how many bytes of text the cut holds.
-func (c ExcerptCut) Size() int { return len(c.prompt) + len(c.description) + len(c.result) }
+func (c ExcerptCut) Size() int {
+	return len(c.prompt) + len(c.description) + len(c.result) + len(c.output)
+}
 
 // Cut records an event's texts a rule reads that its writer is about to cut, for Excerpt to search
 // once the event is sanitized. A nil Excerpter, an event whose content is not retained, or one an
@@ -272,12 +293,16 @@ func (x *Excerpter) Cut(event *Event) ExcerptCut {
 		tool = g.Tool
 	}
 	ingested := tool != nil && tool.Call != nil && tool.Call.Result != nil && IngestedToolResult(*event)
-	if event.written && (event.Prompt != nil && cutByWriter(event.Prompt.Text) || tool != nil && cutByWriter(tool.Description) || ingested && anyCutByWriter(tool.Call.Result)) {
+	if event.written && (event.Prompt != nil && cutByWriter(event.Prompt.Text) || tool != nil && cutByWriter(tool.Description) || ingested && anyCutByWriter(tool.Call.Result) ||
+		event.Command != nil && cutByWriter(event.Command.Output)) {
 		c.precut = true
 		return c
 	}
 	if event.Prompt != nil && len(event.Prompt.Text) > DefaultStringLimit {
 		c.prompt = event.Prompt.Text
+	}
+	if event.Command != nil && len(event.Command.Output) > DefaultStringLimit {
+		c.output = event.Command.Output
 	}
 	if tool != nil {
 		if len(tool.Description) > DefaultStringLimit {
@@ -358,6 +383,9 @@ func (x *Excerpter) Excerpt(event *Event, c ExcerptCut, redact bool) {
 	if c.description != "" && event.GenAI != nil && event.GenAI.Tool != nil {
 		texts = append(texts, textCut(event, textscan.FieldToolDescription, c.description, event.GenAI.Tool.Description))
 	}
+	if c.output != "" && event.Command != nil {
+		texts = append(texts, textCut(event, textscan.FieldCommandOutput, c.output, event.Command.Output))
+	}
 	var excerpts []ContentExcerpt
 	var scan *ExcerptScanInfo
 	if x != nil {
@@ -428,7 +456,7 @@ func (x *Excerpter) excerptEventMap(event map[string]interface{}, written bool) 
 		return v
 	}
 	if ingested := ingestedToolResultOfMap(event); written && (cutByWriter(str(child(event, "prompt"), "text")) || cutByWriter(str(child(child(event, "gen_ai"), "tool"), "description")) ||
-		ingested && anyCutByWriter(child(child(child(event, "gen_ai"), "tool"), "call")["result"])) {
+		ingested && anyCutByWriter(child(child(child(event, "gen_ai"), "tool"), "call")["result"]) || cutByWriter(str(child(event, "command"), "output"))) {
 		if content == nil {
 			content = map[string]interface{}{"retention": ContentRetentionFull, "included": true}
 			event["content"] = content
@@ -451,6 +479,9 @@ func (x *Excerpter) excerptEventMap(event map[string]interface{}, written bool) 
 	}
 	if text := str(tool, "description"); len(text) > DefaultStringLimit {
 		texts = append(texts, cutText{field: textscan.FieldToolDescription, whole: text, head: CleanString(text, DefaultStringLimit, true)})
+	}
+	if text := str(child(event, "command"), "output"); len(text) > DefaultStringLimit {
+		texts = append(texts, cutText{field: textscan.FieldCommandOutput, whole: text, head: CleanString(text, DefaultStringLimit, true)})
 	}
 	excerpts, scan := x.excerptsOf(texts, true)
 	if scan == nil {
