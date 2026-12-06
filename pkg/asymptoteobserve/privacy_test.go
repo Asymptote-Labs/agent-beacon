@@ -500,6 +500,11 @@ func TestRedactStringRedactsCommandPasswordsAndServiceSecrets(t *testing.T) {
 		"nerdctl login -u me -p=S3cretPass registry":     "nerdctl login -u me -p=[REDACTED] registry",
 		"docker login -u me --password S3cretPass x":     "docker login -u me --password [REDACTED] x",
 		"docker login -p dckr_oat_Ab3Cd4Ef5Gh6Ab3Cd4Ef5": "docker login -p [REDACTED]",
+		// A command continued on the next line with a backslash is still one command.
+		"docker login \\\n  -u me \\\n  -p S3cretPass ghcr.io": "docker login \\\n  -u me \\\n  -p [REDACTED] ghcr.io",
+		"mysql -uroot \\\r\n  -pS3cretPass app":                "mysql -uroot \\\r\n  -p[REDACTED] app",
+		"redis-cli -h cache \\\n  -a S3cretPass ping":          "redis-cli -h cache \\\n  -a [REDACTED] ping",
+		"sshpass \\\n  -p S3cretPass ssh host":                 "sshpass \\\n  -p [REDACTED] ssh host",
 		// The key or signature of an Azure connection string, up to the next setting.
 		"DefaultEndpointsProtocol=https;AccountName=x;AccountKey=abc123==;EndpointSuffix=core.windows.net": "DefaultEndpointsProtocol=https;AccountName=x;AccountKey=[REDACTED];EndpointSuffix=core.windows.net",
 		`AZURE_STORAGE_CONNECTION_STRING="AccountName=x;AccountKey=a+b/c==" az storage blob list`:          `AZURE_STORAGE_CONNECTION_STRING="AccountName=x;AccountKey=[REDACTED]" az storage blob list`,
@@ -540,6 +545,8 @@ func TestRedactStringRedactsCommandPasswordsAndServiceSecrets(t *testing.T) {
 		"docker login -u me --password-stdin ghcr.io",
 		"docker run -p 8080:80 nginx",
 		"docker login ghcr.io && docker run -p 8080:80 nginx",
+		"docker login ghcr.io\ndocker run -p8080:80 nginx", // a new line without a backslash is a new command
+		"mysql -u root -p app\ncp -pr dir backup",
 		"scp -P 2222 -pr dir host:",
 		"PWD=/tmp OLDPWD=/home/ada cd -",
 		"echo $PWD $MYSQL_PWD",
