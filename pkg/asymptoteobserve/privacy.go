@@ -311,7 +311,9 @@ func curlRule(expr, replacement string) redactionRule {
 // redactCommandPasswordFlag is a command whose password is a short flag no secret-named flag rule
 // knows, up to where the value starts. The command word must start a word on its line (the match
 // is a startLine one, so it cannot start at the newline before), and the run to the flag stays in
-// the command's own part of the line, before a `;`, `|` or `&`. Case matters: `mysql -P` is a port.
+// the command's own part of the line, before a `;`, `|` or `&`. A backslash at the end of a line
+// continues the command on the next one (redactCommandGap, redactCommandRun), as the shell reads
+// it. Case matters: `mysql -P` is a port.
 //
 //   - mysql, mariadb and their tools (`mysqldump`, `mariadb-dump`): `-pVALUE`, attached only. A
 //     bare `-p` makes them prompt, and the next word is the database (`mysql -u root -p app`).
@@ -321,11 +323,19 @@ func curlRule(expr, replacement string) redactionRule {
 //   - docker, podman and nerdctl login: `-p VALUE`, `-pVALUE` and `-p=VALUE`. `--password` is the
 //     secret-named flag rule's.
 const redactCommandPasswordFlag = `(?m)((?:^|[^A-Za-z0-9_.\n-])(?:` +
-	`(?:mysql[a-z]*|mariadb(?:-[a-z]+)?)[ \t](?:[^\n;|&]*?[ \t])?-p` +
-	`|sshpass(?:[ \t]+(?:-[fdP][ \t]*[^\s-]\S*|-[^\sfdPp]\S*))*[ \t]+-p[ \t]*` +
-	`|redis-cli[ \t](?:[^\n;|&]*?[ \t])?(?:-a|--pass)[ \t]+` +
-	`|(?:docker|podman|nerdctl)[ \t]+login[ \t](?:[^\n;|&]*?[ \t])?-p(?:[ \t]+|=)?` +
+	`(?:mysql[a-z]*|mariadb(?:-[a-z]+)?)` + redactCommandGap + `(?:` + redactCommandRun + `*?` + redactCommandGap + `)?-p` +
+	`|sshpass(?:` + redactCommandGap + `+(?:-[fdP]` + redactCommandGap + `*[^\s-]\S*|-[^\sfdPp]\S*))*` + redactCommandGap + `+-p[ \t]*` +
+	`|redis-cli` + redactCommandGap + `(?:` + redactCommandRun + `*?` + redactCommandGap + `)?(?:-a|--pass)[ \t]+` +
+	`|(?:docker|podman|nerdctl)` + redactCommandGap + `+login` + redactCommandGap + `(?:` + redactCommandRun + `*?` + redactCommandGap + `)?-p(?:[ \t]+|=)?` +
 	`)`
+
+// redactCommandGap is the space between two words of one command: a blank, or a backslash that
+// ends the line, which the shell reads as nothing.
+const redactCommandGap = `(?:[ \t]|\\\r?\n)`
+
+// redactCommandRun is a character of one command's part of its line: anything but a newline, `;`,
+// `|` or `&`, or a backslash that ends the line.
+const redactCommandRun = `(?:[^\n;|&]|\\\r?\n)`
 
 // redactCommandPasswordNeedles gate the command password rules: each holds its command's name.
 var redactCommandPasswordNeedles = newRedactNeedles(false, "mysql", "mariadb", "sshpass", "redis-cli", "docker", "podman", "nerdctl")
