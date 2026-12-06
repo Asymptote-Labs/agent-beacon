@@ -425,6 +425,19 @@ func NormalizeHarnessName(name string) string {
 		lower == "google-research/harness2" || lower == "google_research/harness2" ||
 		lower == "google_harness2" || lower == "google-harness2":
 		return "harness2"
+	// Amp (ampcode.com, formerly Sourcegraph Amp) is recorded under `amp`, the binary it installs and
+	// the `--platform` Beacon's managed plugin is written with.
+	//
+	// Equality against a closed set, never Contains(lower, "amp"). Three letters appear inside far
+	// too many unrelated words -- example, camp, champion, timestamp, amplify, ampere -- and a
+	// substring rule would file any harness, model or service name containing one under this runtime.
+	// Amp's server-side services and the model names it reports are not the runtime either, so they
+	// are absent and fall to the passthrough case as themselves.
+	case lower == "amp" || lower == "amp_cli" || lower == "amp-cli" || lower == "amp cli" ||
+		lower == "ampcode" || lower == "amp_code" || lower == "amp-code" || lower == "amp code" ||
+		lower == "sourcegraph_amp" || lower == "sourcegraph-amp" || lower == "sourcegraph amp" ||
+		lower == "@sourcegraph/amp" || lower == "@ampcode/cli" || lower == "ampcode/cli":
+		return "amp"
 	case name != "":
 		// An unrecognized runtime keeps its own name rather than being coerced or dropped. A new
 		// harness should show up in the log as itself, not as "unknown".
