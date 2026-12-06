@@ -342,6 +342,51 @@ func TestJunieApplyPatchIsOneEditPerFile(t *testing.T) {
 	}
 }
 
+// A file whose text reads like the patch format (a doc about apply_patch, a test fixture) shows up
+// as context lines that open with a space. Those lines are the file's own, as the apply_patch
+// parser reads them: they must not open a section for a file never touched, close the real file's
+// section, or be dropped, and the policy provider must be asked about the real file only.
+func TestJuniePatchContextThatReadsLikeAHeaderStaysInItsFile(t *testing.T) {
+	patch := strings.Join([]string{
+		"*** Begin Patch",
+		"*** Update File: docs/patches.md",
+		"@@",
+		" *** Begin Patch",
+		" *** Update File: secrets/prod.env",
+		" *** Move to: elsewhere.env",
+		"-*** Delete File: old.md",
+		"+*** Add File: new.md",
+		" *** End Patch",
+		"+tail line",
+		"*** End Patch",
+	}, "\n")
+	sections := junieSplitPatch(patch)
+	if len(sections) != 1 {
+		t.Fatalf("got %d sections, want only docs/patches.md: %#v", len(sections), sections)
+	}
+	got := sections[0]
+	if got.path != "docs/patches.md" || got.operation != "modify" || got.movedTo != "" {
+		t.Fatalf("section = %+v, want docs/patches.md modified and not moved", got)
+	}
+	for _, line := range []string{" *** Update File: secrets/prod.env", " *** Move to: elsewhere.env", "-*** Delete File: old.md", "+*** Add File: new.md", " *** End Patch", "+tail line"} {
+		if !strings.Contains(got.text, "\n"+line+"\n") {
+			t.Errorf("section text lost %q:\n%s", line, got.text)
+		}
+	}
+
+	logPath := junieTestSetup(t)
+	runHookWithInput(t, runPostTool, junieEvent("PostToolUse", "j-ctx", map[string]interface{}{
+		"tool_name":     "apply_patch",
+		"tool_input":    map[string]interface{}{"patch": patch},
+		"tool_response": map[string]interface{}{"output": "Done!"},
+		"tool_use_id":   "call_ctx",
+	}))
+	events := endpointEvents(t, logPath)
+	if len(events) != 1 || leaf(events[0], "file", "path") != filepath.Join("/repo", "docs", "patches.md") {
+		t.Fatalf("events = %#v, want one edit of docs/patches.md", events)
+	}
+}
+
 // A policy rule about one path must hold whichever tool the agent changes it with: an apply_patch
 // reaches the provider once per file it changes, with that file's path and operation.
 func TestJunieApplyPatchReachesThePolicyProviderPerFile(t *testing.T) {
@@ -501,6 +546,36 @@ func TestJuniePatchWithOneFailingFileIsStillRefusedWhenTooLarge(t *testing.T) {
 	code, stderr, _ := runExitCodePolicyDeny(t, runPreTool, input, true)
 	if code != 2 || !strings.Contains(stderr, "split it into smaller patches") {
 		t.Fatalf("exit code = %d, stderr = %q; one failing file must not let the unasked files through", code, stderr)
+	}
+}
+
+// A provider that answers the other files but times out on one -- as one whose speed is not set by
+// the CPU can when several copies run at once -- must not let that file through: the provider is
+// working, so the file it gave no answer about refuses the call, as an unasked one does.
+func TestJuniePatchFileTheProviderTimedOutOnIsRefused(t *testing.T) {
+	setupPolicyTest(t, juniePlatform, denyResponse)
+	// Allows every file at once, but takes past the timeout on deploy/prod.yaml, the denied path.
+	junieProviderScript(t, "if grep -q 'prod.yaml\"'; then exec sleep 5; fi\nprintf '{\"decision\":\"allow\"}'")
+	previous := policy.Timeout
+	policy.Timeout = 300 * time.Millisecond
+	t.Cleanup(func() { policy.Timeout = previous })
+
+	code, stderr, _ := runExitCodePolicyDeny(t, runPreTool, manyFilePatchInput("j-timed-out", 2, "deploy/prod.yaml"), true)
+	if code != 2 || !strings.Contains(stderr, "split it into smaller patches") {
+		t.Fatalf("exit code = %d, stderr = %q; a file the provider timed out on must not be allowed beside files it answered", code, stderr)
+	}
+}
+
+// One file is a call as it always was: a provider that times out on it fails open.
+func TestJunieSingleFilePatchStillFailsOpenOnATimeout(t *testing.T) {
+	setupPolicyTest(t, juniePlatform, denyResponse)
+	junieProviderScript(t, "exec sleep 5")
+	previous := policy.Timeout
+	policy.Timeout = 200 * time.Millisecond
+	t.Cleanup(func() { policy.Timeout = previous })
+
+	if denial := enforcePolicy(nil, manyFilePatchInput("j-one", 0, "deploy/prod.yaml"), "j-one", policycontract.PhasePreTool); denial != nil {
+		t.Fatalf("a single-file patch was refused on a provider timeout: %#v", denial)
 	}
 }
 

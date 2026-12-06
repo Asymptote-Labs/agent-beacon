@@ -451,6 +451,15 @@ func junieSplitPatch(patch string) []junieSection {
 		current, body = nil, nil
 	}
 	for _, line := range strings.Split(patch, "\n") {
+		// Inside a file's section a line that opens with a space, `+` or `-` is the file's own
+		// text -- context, an added line, a removed one -- whatever it reads like after that, as
+		// the apply_patch parser takes it. A context line of a file that documents the format
+		// (` *** Update File: foo.go`, ` *** End Patch`) must not close the section or open
+		// another one, which would record an edit of a file never touched and cut the real one.
+		if current != nil && line != "" && strings.ContainsRune(" +-", rune(line[0])) {
+			body = append(body, line)
+			continue
+		}
 		trimmed := strings.TrimSpace(line)
 		operation, path, isHeader := junieFileHeader(trimmed)
 		switch {

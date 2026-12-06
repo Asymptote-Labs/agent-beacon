@@ -134,9 +134,9 @@ const maxConcurrentPolicyRequests = 16
 // files (Junie's 30 s), so the hook always answers rather than being killed.
 var policyCallBudget = 20 * time.Second
 
-// errPatchTooLargeToCheck is the reason a call is refused when Beacon could not ask the provider
-// about every one of its files inside policyCallBudget.
-const errPatchTooLargeToCheck = "Beacon could not ask the policy provider about every file of this patch in time; split it into smaller patches"
+// errPatchTooLargeToCheck is the reason a call is refused when Beacon could not get the provider's
+// answer about every one of its files inside policyCallBudget.
+const errPatchTooLargeToCheck = "Beacon could not get the policy provider's answer about every file of this patch in time; split it into smaller patches"
 
 // evaluateCandidates asks the provider about every candidate and returns the first denial in
 // candidate order, with its index; or, when the budget ran out before every candidate was asked,
@@ -144,16 +144,14 @@ const errPatchTooLargeToCheck = "Beacon could not ask the policy provider about 
 //
 // The requests run concurrently, as many at once as policyConcurrency allows, and each one starts
 // only if a full policy.Timeout still fits in policyCallBudget, so every request that runs gets the
-// time a lone request gets. Two different things can then leave a file without a deny:
-//
-//   - The provider failed or timed out on it. That allows the file, as it allows a single call:
-//     the seam fails open on provider errors.
-//   - Beacon never asked, because the call named more files than fit in the budget. That is not a
-//     provider error. When the provider answered any file it was asked about, it is working, and
-//     allowing the unasked files would let an agent pad a patch until a denied path is never asked
-//     about, so the call is refused, with a reason that tells the agent to split it. Only when it
-//     answered none is it not working, and the call fails open as any call to a broken provider
-//     does.
+// time a lone request gets. A file can then be left without an answer two ways: Beacon never asked,
+// because the call named more files than fit in the budget, or the provider failed or timed out on
+// it. The two are treated alike. When the provider answered any other file of the call, it is
+// working, and allowing the unanswered files would let an agent get a denied path past it: by
+// padding a patch until that path is never asked about, or by running enough copies at once that a
+// provider whose speed is not set by the CPU (a network lookup, a lock) times out on it. So the
+// call is refused, with a reason that tells the agent to split it. Only when the provider answered
+// no file at all is it not working, and the call fails open as any call to a broken provider does.
 //
 // One candidate is a call as it always was: asked once, never refused for size.
 func evaluateCandidates(phase policycontract.Phase, candidates []policyCandidate) (policycontract.Response, int) {
@@ -186,20 +184,20 @@ func evaluateCandidates(phase policycontract.Phase, candidates []policyCandidate
 			return resp, i
 		}
 	}
-	// Files left unasked refuse the call whenever the provider gave a real answer about any file it
-	// was asked about: it is working, and allowing the unasked files would let an agent pad a patch
-	// -- or add one file the provider fails on -- until a denied path is never asked about. Only a
-	// provider that answered nothing at all is not working, and a call to it fails open however many
-	// files it names, as any call to a broken provider does.
-	unasked, anyAnswered := false, false
+	// A file with no answer -- never asked, or asked and failed or timed out -- refuses a call of
+	// several files whenever the provider answered any other: it is working, and allowing the file
+	// would let a denied path through (see above). A provider that answered nothing at all is not
+	// working, and a call to it fails open however many files it names. One candidate is never
+	// refused here: its failure is the seam's ordinary fail-open.
+	unanswered, anyAnswered := false, false
 	for i := range candidates {
-		if !asked[i] {
-			unasked = true
-		} else if answered[i] {
+		if asked[i] && answered[i] {
 			anyAnswered = true
+		} else {
+			unanswered = true
 		}
 	}
-	if unasked && anyAnswered {
+	if len(candidates) > 1 && unanswered && anyAnswered {
 		return policycontract.Response{Decision: policycontract.DecisionDeny, Reason: errPatchTooLargeToCheck}, -1
 	}
 	if len(responses) == 0 {
