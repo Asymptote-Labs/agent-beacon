@@ -358,6 +358,7 @@ func candidates(home, wd string) []candidate {
 	items = append(items, kiroCandidates(home, wd)...)
 	items = append(items, dshCandidates(home)...)
 	items = append(items, kimiCandidates(home)...)
+	items = append(items, cortexCandidates(home, wd)...)
 	items = append(items, fxCandidates(home, wd)...)
 	seen := map[string]bool{}
 	out := make([]candidate, 0, len(items))
@@ -752,6 +753,17 @@ func dshCandidates(home string) []candidate {
 func kimiCandidates(home string) []candidate {
 	return []candidate{
 		{runtime: "kimi_code", path: filepath.Join(kimiUserDir(home), "config.toml"), scope: ScopeUser, format: formatTOML, kind: KindNativeConfig},
+	}
+}
+
+// cortexCandidates covers the two files a Cortex Code install writes: hooks.json in its user
+// directory (CORTEX_HOME, else $SNOWFLAKE_HOME/cortex, else ~/.snowflake/cortex), and Cortex Code's
+// own project file, `.cortex/settings.json`. Both hold the person's own hooks beside Beacon's, so
+// only Beacon's hook command marks either one managed.
+func cortexCandidates(home, wd string) []candidate {
+	return []candidate{
+		{runtime: "cortex_code", path: filepath.Join(hooks.CortexHomeDirForHome(home), "hooks.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
+		{runtime: "cortex_code", path: filepath.Join(wd, ".cortex", "settings.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
 	}
 }
 
@@ -1289,6 +1301,10 @@ func beaconManaged(item candidate, data []byte) bool {
 	// is still running.
 	case "kimi_code":
 		return strings.Contains(text, "--platform kimi") || strings.Contains(text, "--platform=kimi")
+	// Cortex Code's hooks.json and project settings.json carry the person's own hooks too; only
+	// Beacon's hook command marks them managed.
+	case "cortex_code":
+		return strings.Contains(text, "--platform cortex") || strings.Contains(text, "--platform=cortex")
 	}
 	if item.runtime == "claude_code" || item.runtime == "codex_cli" {
 		if strings.Contains(text, "OTEL_EXPORTER_OTLP_ENDPOINT") && localEndpointText(text) {

@@ -233,6 +233,8 @@ If you write your own hook commands alongside Beacon's, bash parses those too.
 
 Antigravity CLI and Kimi Code are different: they run hook commands through `cmd.exe`, so Beacon writes their commands with double-quoted paths. Antigravity hooks installed by an earlier Beacon used single quotes, which `cmd.exe` reads as part of the path, so every hook failed and Antigravity blocked every tool call. Rerun `beacon endpoint hooks install --harness antigravity` (or `beacon endpoint hooks repair-installed`) to rewrite them.
 
+Cortex Code runs hook commands through PowerShell (`powershell.exe -NoProfile -Command`), so Beacon starts its Cortex Code commands with PowerShell's call operator: `& 'C:\...\beacon-hooks.exe' --platform cortex ...`.
+
 ## Updates
 
 Download the newer MSI and install it over the top:
