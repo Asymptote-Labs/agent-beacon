@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"testing"
 	"time"
 )
@@ -166,5 +167,82 @@ func TestUnmarkShareRequestedRemovesOnlyItsOwnMark(t *testing.T) {
 	}
 	if ok, err := MarkShareRequested(path, "claude_code", "s1", first.Add(time.Minute)); err != nil || !ok {
 		t.Fatalf("after unmark, mark = %v %v", ok, err)
+	}
+}
+
+func TestRecordTranscriptListsItForItsHarnessUntilItAges(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "endpoint", FileName)
+	now := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+	transcript := filepath.Join(dir, "shared", "sess.jsonl")
+	if err := RecordTranscript(path, "claude_code", transcript, now); err != nil {
+		t.Fatal(err)
+	}
+	// A relative path names nothing a sweep could find again, so it is not recorded.
+	if err := RecordTranscript(path, "claude_code", "shared/other.jsonl", now); err != nil {
+		t.Fatal(err)
+	}
+	// The record keeps its other lists: a transcript does not displace the active session.
+	if err := Record(path, "claude_code", "s1", "/work/repo", now); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := Transcripts(data, "claude_code", now.Add(time.Hour))
+	if len(got) != 1 || got[0].Path != transcript {
+		t.Fatalf("transcripts = %+v, want only %s", got, transcript)
+	}
+	if other := Transcripts(data, "codex_cli", now); len(other) != 0 {
+		t.Fatalf("another runtime's transcripts = %+v, want none", other)
+	}
+	if _, ok := Lookup(path, "claude_code", "/work/repo", 0, now); !ok {
+		t.Fatal("recording a transcript lost the active session")
+	}
+	if stale := Transcripts(data, "claude_code", now.Add(MaxAge+time.Hour)); len(stale) != 0 {
+		t.Fatalf("transcripts past MaxAge = %+v, want none", stale)
+	}
+	if damaged := Transcripts([]byte("{not json"), "claude_code", now); damaged != nil {
+		t.Fatalf("damaged record listed %+v", damaged)
+	}
+}
+
+func TestRecordTranscriptSkipsUnchangedWritesAndBoundsTheList(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, FileName)
+	now := time.Date(2026, 10, 1, 12, 0, 0, 0, time.UTC)
+	transcript := filepath.Join(dir, "sess.jsonl")
+	if err := RecordTranscript(path, "claude_code", transcript, now); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.Stat(path)
+	time.Sleep(10 * time.Millisecond)
+	if err := RecordTranscript(path, "claude_code", transcript, now.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := os.Stat(path)
+	if !after.ModTime().Equal(before.ModTime()) {
+		t.Fatal("an unchanged transcript within RefreshInterval rewrote the record")
+	}
+
+	for i := range MaxTranscripts + 5 {
+		p := filepath.Join(dir, "t", strconv.Itoa(i)+".jsonl")
+		if err := RecordTranscript(path, "claude_code", p, now.Add(time.Duration(i+2)*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, _ := os.ReadFile(path)
+	var doc document
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	if len(doc.Transcripts) != MaxTranscripts {
+		t.Fatalf("record holds %d transcripts, want %d", len(doc.Transcripts), MaxTranscripts)
+	}
+	for _, tr := range doc.Transcripts {
+		if tr.Path == transcript {
+			t.Fatal("the oldest transcript survived the bound")
+		}
 	}
 }

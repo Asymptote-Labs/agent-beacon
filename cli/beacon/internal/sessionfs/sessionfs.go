@@ -212,6 +212,43 @@ func Open(path string) (*os.File, error) {
 	return c.open("open", path)
 }
 
+// OpenOwned opens a file for reading that no store's own layout led to, one a hook recorded, and
+// admits only a regular file owned by the account reading it (confined, the console user). It
+// opens non-blocking and checks the opened file, not the path, so a recorded path can never turn a
+// sweep onto another account's file, a FIFO or a device, whatever replaced it since. Anything else
+// reads as absent.
+func OpenOwned(path string) (*os.File, error) {
+	c := active.Load()
+	var f *os.File
+	var err error
+	if c != nil {
+		// The confinement's open already admits only the console user's regular files and
+		// directories.
+		f, err = c.open("open", path)
+	} else {
+		f, err = os.OpenFile(path, os.O_RDONLY|openNonblock, 0)
+	}
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	owned := info.Mode().IsRegular()
+	if owned && c == nil {
+		if owner, ok := ownerUID(info); ok && owner != os.Getuid() {
+			owned = false
+		}
+	}
+	if !owned {
+		_ = f.Close()
+		return nil, &fs.PathError{Op: "open", Path: path, Err: fs.ErrNotExist}
+	}
+	return f, nil
+}
+
 func (c *Confinement) open(op, path string) (*os.File, error) {
 	rel, ok := c.rel(path)
 	if !ok {
