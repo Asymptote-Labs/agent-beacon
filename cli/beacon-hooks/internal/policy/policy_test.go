@@ -99,11 +99,9 @@ func TestEvaluateFailsOpenOnTimeout(t *testing.T) {
 // EvaluateAnswered tells a real answer from every fail-open path, so a caller asking about several
 // files at once can tell "the provider allowed it" from "the provider could not be asked".
 func TestEvaluateAnsweredSaysWhetherTheProviderAnswered(t *testing.T) {
-	// The default Timeout: "sleep" (3 s) outlasts it, and the others answer inside it even under the
-	// race detector, where starting the helper process alone takes about a second.
-	for behavior, want := range map[string]bool{
-		"allow": true, "deny": true, "exit-error": false, "garbage": false, "sleep": false,
-	} {
+	// The default Timeout for the providers that answer: under the race detector, starting the
+	// helper process alone takes about a second.
+	for behavior, want := range map[string]bool{"allow": true, "deny": true, "exit-error": false, "garbage": false} {
 		t.Run(behavior, func(t *testing.T) {
 			t.Setenv(ProviderEnv, "fake")
 			fakeProvider(t, behavior)
@@ -112,6 +110,18 @@ func TestEvaluateAnsweredSaysWhetherTheProviderAnswered(t *testing.T) {
 			}
 		})
 	}
+	// A short Timeout for the one that never answers, as TestEvaluateFailsOpenOnTimeout uses, so the
+	// killed helper is gone long before the package ends (Windows cannot delete a running test binary).
+	t.Run("timeout", func(t *testing.T) {
+		t.Setenv(ProviderEnv, "fake")
+		fakeProvider(t, "sleep")
+		orig := Timeout
+		Timeout = 20 * time.Millisecond
+		t.Cleanup(func() { Timeout = orig })
+		if _, answered := EvaluateAnswered(context.Background(), sampleRequest()); answered {
+			t.Fatal("answered = true for a provider that timed out")
+		}
+	})
 	t.Run("no provider", func(t *testing.T) {
 		t.Setenv(ProviderEnv, "")
 		if _, answered := EvaluateAnswered(context.Background(), sampleRequest()); answered {

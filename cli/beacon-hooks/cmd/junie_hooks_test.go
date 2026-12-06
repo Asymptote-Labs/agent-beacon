@@ -480,6 +480,30 @@ func TestJuniePatchTooLargeForAHungProviderFailsOpen(t *testing.T) {
 	}
 }
 
+// One file the provider fails on does not switch the refusal off: the provider answered the
+// others, so it is working, and the unasked files -- a denied path among them -- stay refused.
+func TestJuniePatchWithOneFailingFileIsStillRefusedWhenTooLarge(t *testing.T) {
+	setupPolicyTest(t, juniePlatform, denyResponse)
+	// Answers every file but one; on poison.go it exits non-zero, a provider error. It matches the
+	// file's own path (`poison.go"` in file.path), since every request also carries the whole patch.
+	junieProviderScript(t, "if grep -q 'poison.go\"'; then exit 3; fi\nsleep 0.3\nprintf '{\"decision\":\"allow\"}'")
+	previousTimeout, previousBudget := policy.Timeout, policyCallBudget
+	policy.Timeout = time.Second
+	policyCallBudget = 1200 * time.Millisecond // one batch fits; the next starts with too little left
+	t.Cleanup(func() { policy.Timeout, policyCallBudget = previousTimeout, previousBudget })
+
+	input := manyFilePatchInput("j-poison", 3*policyConcurrency(), "")
+	// poison.go must be in the first batch for its failure to be seen; put it first.
+	patch := input["tool_input"].(map[string]interface{})["patch"].(string)
+	patch = strings.Replace(patch, "*** Begin Patch\n", "*** Begin Patch\n*** Update File: src/poison.go\n@@\n-p\n+q\n", 1)
+	input["tool_input"] = map[string]interface{}{"patch": patch}
+
+	code, stderr, _ := runExitCodePolicyDeny(t, runPreTool, input, true)
+	if code != 2 || !strings.Contains(stderr, "split it into smaller patches") {
+		t.Fatalf("exit code = %d, stderr = %q; one failing file must not let the unasked files through", code, stderr)
+	}
+}
+
 // The fan-out follows the CPUs this process may use, container quota included, so a padded patch cannot run more provider copies than there are
 // cores and starve every request past its timeout.
 func TestPolicyConcurrencyFollowsTheHost(t *testing.T) {
