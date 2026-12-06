@@ -106,6 +106,10 @@ header.
 | Earlier user turns or tool results the caller's earlier calls did not carry | the events above, with `raw["gateway.history"]` `unverified`, and one `gateway.history_unverified` |
 | A model turn the client sent among them, or a reply it prefilled | `prompt.submitted`, with `raw["gateway.history"]` `unverified`: the turn's text, then each tool call's name and its arguments' member names and strings, in `prompt.text`; the turn in `gen_ai.input.messages` under the `assistant` role |
 
+The gateway binds tool names from Claude Code, Codex, OpenCode, omp, Gemini CLI, and VS Code
+Copilot Chat. Unrecognized tool names produce `tool.invoked`.
+See the [tool binding reference](../docs/runtimes/llm-gateway.mdx#tool-bindings).
+
 A gateway sees a tool call before the harness acts on it, so a call is recorded as the action it
 asks for, and a rule can judge a read or a command before it happens. A read's or an MCP tool's
 result repeats its call's action, which is where Beacon's rules read content from outside the
@@ -114,12 +118,12 @@ tool): a rule on the target fires once, on the call, and a call and its result n
 `event.id`, whichever replica saw the call. The call's arguments are on the result's
 `gen_ai.tool.call.arguments`, so a reader can still see what it answers. Rules read `file.path`,
 `tool.path` and `command.command` as one value, so a call whose arguments name several targets
-(paths under two of the keys a read tool takes, commands under both `command` and `cmd`) is
+(a list of file patterns, paths under two keys, or commands under both `command` and `cmd`) is
 recorded as one event per target, each with the call's `gen_ai.tool.call.id` and an `event.id`
-of its own: values that differ at all, in case or surrounding space too, are separate targets, and
-each but the one the tool acts on carries the argument key it was read from in `tool.argument`,
-which keeps its `event.id` apart where the target alone would not (the id folds case and trims
-space). A `tool.completed` or `tool.failed` result keeps the target its tool acts on.
+of its own. Differences in case or whitespace produce separate targets. Additional targets carry
+their argument key or array position in `tool.argument`, such as `include[1]`. That field keeps
+event IDs distinct when the IDs fold case or trim spaces in the target. A `tool.completed` or
+`tool.failed` result keeps the primary target.
 
 System text and tool definitions are resent on every call and recorded once per session, and so is
 a request's new tail (its user text and tool results) in a session the client or the gateway
