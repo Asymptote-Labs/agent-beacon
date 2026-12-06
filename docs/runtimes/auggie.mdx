@@ -1,0 +1,155 @@
+---
+title: "Auggie CLI"
+description: "Beacon support details for Augment's Auggie CLI endpoint telemetry"
+---
+
+## Runtime overview
+
+Beacon supports Augment's Auggie CLI (`auggie`, the `@augmentcode/auggie` npm package) through Auggie's own lifecycle hooks, which run `beacon-hooks`.
+
+```bash
+beacon endpoint hooks install --harness auggie
+```
+
+`--harness auggie-cli` and `--harness auggie_cli` do the same install.
+
+Events carry the harness name `auggie` and `harness.collection_method=hook`.
+
+<Note>
+**Auggie has no OpenTelemetry export Beacon can point at the local collector.** Hooks are the whole integration, so this page covers no OTLP settings.
+</Note>
+
+This integration was built against the hook runner in `@augmentcode/auggie` 1.2.3.
+
+## Prerequisites
+
+- `auggie` is installed. It does not need to have run before: Beacon creates `settings.json` if it is missing.
+- `beacon endpoint install` has run, so the shared endpoint config and runtime log exist.
+
+A session that is already running may keep the hooks it loaded when it started. Start a new Auggie session to be sure Beacon's hooks run.
+
+## Collection path
+
+| Scope | File | Purpose |
+|-------|------|---------|
+| User (default) | `settings.json` in Auggie's agent directory: `$AUGGIE_CODING_AGENT_DIR`, else `$AUGMENT_CACHE_DIR`, else `~/.augment` | Auggie's user settings. Beacon merges its own entries into the `hooks` object and changes nothing else |
+| Project (`--level project`) | `.augment/settings.json` in the current directory | The workspace's settings, which Auggie merges in beside the user's |
+
+`settings.json` uses Claude Code's nested hook shape: each event name maps to a list of `{matcher, hooks: [{type, command, timeout}]}`. Beacon's writer keeps:
+
+- every other key in the file, such as `model` and `toolPermissions`
+- every hook entry that is not Beacon's, including Auggie-only fields Beacon does not model
+- Cursor-style event names such as `beforeShellExecution`, which Auggie also accepts
+
+If the file is not valid JSON, the install is refused and the file is left untouched.
+
+<Warning>
+**A workspace's hooks run without a trust prompt.** Auggie loads the hooks in a repository's `.augment/settings.json` as soon as it starts in that directory. That is why project scope is supported, and also why `beacon endpoint inventory` lists that file: a cloned repository can carry hooks, Beacon's or anyone's.
+</Warning>
+
+### Registered events
+
+| Event | Adapter subcommand | Timeout |
+|-------|--------------------|---------|
+| `SessionStart` | `session-start` | 30 s |
+| `PromptSubmit` | `prompt-submit` | 30 s |
+| `PreToolUse` | `pre-tool` | 30 s |
+| `PostToolUse` | `post-tool` | 30 s |
+| `Stop` | `stop` | 30 s |
+| `SessionEnd` | `session-end` | 5 s |
+
+Auggie's prompt event is `PromptSubmit`, not Claude Code's `UserPromptSubmit`. Beacon's hooks have no `matcher`, so they see every tool. `Notification` is not registered, because it carries nothing Beacon records.
+
+<Warning>
+**Timeouts in the nested shape are milliseconds.** Auggie reads the `timeout` of an entry inside `hooks: [...]` in milliseconds, and the `timeout` of a flat `{command, timeout}` entry in seconds. Beacon writes `30000` and `5000`. If you copy one of Beacon's entries into a flat entry of your own, convert the value, or Auggie will wait 30000 seconds.
+</Warning>
+
+`PreToolUse` and `PostToolUse` also set `includeMCPMetadata: true`, so an MCP call carries its server and tool names (see [MCP calls](#mcp-calls)). Beacon does not set `includeConversationData`, which would hand every hook the whole conversation.
+
+Auggie runs hook commands through the shell: `sh -c` on macOS and Linux and `cmd.exe` on Windows. Beacon writes each command quoted for that shell. See [Windows](/platforms/windows#which-shell-your-agent-uses).
+
+## Discovery and status
+
+```bash
+beacon endpoint hooks status --harness auggie
+beacon endpoint discover
+beacon endpoint inventory
+```
+
+Discovery counts Auggie as present when `auggie` is on `PATH` or the user `settings.json` exists. The `~/.augment` directory alone does not count, because Augment's IDE extensions write it too.
+
+`beacon endpoint inventory` lists both settings files as **native** configs rather than hook files. It reports `beacon_managed` only when Beacon's hook command is in the file.
+
+## Install or configuration support
+
+```bash
+beacon endpoint hooks install --harness auggie
+beacon endpoint hooks status --harness auggie
+beacon endpoint hooks uninstall --harness auggie
+```
+
+Add `--level project` to install into, check or remove from the current directory's `.augment/settings.json`.
+
+A reinstall replaces Beacon's entries instead of adding a second copy. Uninstall removes only commands that run `beacon-hooks --platform auggie`. Another runtime's Beacon hook in the same file, and your own hooks, are left in place.
+
+## Telemetry coverage
+
+| Area | Support |
+|------|---------|
+| Runtime discovery | Supported through the user `settings.json` |
+| Harness attribution | Supported. `auggie`, `auggie_cli`, `auggie-cli`, `augment`, `augment_code`, `augment-code`, `augmentcode` and `@augmentcode/auggie` all normalize to `auggie` |
+| Hook install, status, uninstall, and repair | Supported at user and project scope |
+| Session lifecycle | Supported: `session.started` from `SessionStart`, `tool.completed` from `Stop` with Auggie's `agent_stop_cause` as `turn.status`, and `session.ended` from `SessionEnd`. The session id is Auggie's `conversation_id` |
+| Prompts | Supported: `prompt.submitted` from `PromptSubmit` |
+| Agent replies | Not collected. See [Known gaps](#known-gaps) |
+| Tool use | Supported for pre-tool and post-tool activity |
+| Commands | Supported: `command.executed` with the command and its output, and `command.exit_code` when the command exited non-zero |
+| File activity | Supported: `file.read` and `file.modified` with paths resolved against the session directory, operations, and diffs |
+| MCP activity | Supported: `mcp.tool_invoked`, with server and tool names from Auggie's MCP metadata |
+| Failed tools | Supported: `tool.failed` with the tool's error text |
+| Approval decisions | Not collected and not synthesized. See [Approvals and enforcement](#approvals-and-enforcement) |
+| Token usage and cost | Not collected, because no hook payload carries token counts |
+| Local JSONL and dashboard | Supported |
+
+### Tool taxonomy
+
+| Tool | Recorded as |
+|------|-------------|
+| `read`, `grep`, `find`, `ls` | `file.read` |
+| `write` | `file.modified`, operation `create` |
+| `edit` | `file.modified`, operation `modify` |
+| `bash` | `command.executed`, with `command.output` |
+| MCP tools (`is_mcp_tool: true`) | `mcp.tool_invoked` |
+| `web-search`, `web-fetch`, `codebase-retrieval`, `agent`, `view-range-untruncated`, and Augment's other tools | `tool.invoked` |
+
+Tool names from before Auggie 1.x (`launch_process`, `read-file`, `edit_file`, `write-file` and the rest) are classified the same way, for a hook whose matcher still names them.
+
+### File edits
+
+For a successful `write` or `edit`, Beacon records one `file.modified` event per file from the payload's `file_changes`. A `write` is recorded with the whole file as added. An `edit` is recorded with each replaced span as its own hunk, because Auggie reports the spans and not the whole file.
+
+Auggie sends `file_changes` for a failed write too, since it works them out from the call's arguments. Beacon records a failed write as `tool.failed` with no diff, because nothing changed on disk.
+
+### Commands and exit codes
+
+Auggie reports a shell command's output in `tool_output` and reports a non-zero exit as a failed call whose text ends `Command exited with code N`. Beacon records that as `command.executed` with `command.exit_code` set to `N` and severity `high`. A command that succeeded carries no exit code, because Auggie reports none, and Beacon does not write one. A failed `bash` call without that sentence, such as one that was aborted, is recorded as `tool.failed`.
+
+### MCP calls
+
+Auggie names an MCP tool `<tool>_<server>`, and only the payload's `is_mcp_tool` flag says that it is MCP. Beacon decides MCP from that flag alone. With `includeMCPMetadata`, Auggie also sends the server and tool names, and Beacon records them as `mcp.server` and `mcp.tool`. Without them, Beacon records the whole name as the tool and leaves the server empty, because a server name can itself contain an underscore.
+
+## Approvals and enforcement
+
+Auggie fires no hook when it asks for permission, so Beacon records no approval decisions for Auggie and does not synthesize them from `PreToolUse`.
+
+When the optional [policy provider](/cli/hooks) denies a call, Beacon's `PreToolUse` hook exits 2 and writes the reason to stderr. Auggie blocks the tool on that.
+
+Beacon writes nothing to stdout on Auggie. Auggie hands plain hook stdout to the session: as context on `SessionStart`, and as a message on the other events.
+
+## Known gaps
+
+- **No agent replies.** The final reply reaches a hook only with `includeConversationData`, which hands every hook the whole conversation. Beacon does not ask for it.
+- **No session backfill.** Beacon does not read Auggie's own session store, so sessions from before the install are not recorded.
+- **No token usage**, because no hook payload carries it.
+- **No live run verified.** The payloads Beacon's tests use are built from the 1.2.3 package's hook runner, not recorded from a running session.
+- **Augment's IDE extensions are a different surface.** This integration covers the Auggie CLI's hooks. Augment inside VS Code or a JetBrains IDE is not covered.
