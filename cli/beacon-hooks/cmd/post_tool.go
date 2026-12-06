@@ -123,6 +123,13 @@ func runPostTool(cmd *cobra.Command, args []string) {
 		// is a read, a shell command, an MCP call or a rejected write -- and it falls through to
 		// the observing path below, which still records the call.
 		params = parseKimiEdit(input, logger)
+	} else if platformFlag == cortexPlatform {
+		// Cortex Code gets its own reader for the same reason as Kimi Code: the shared reader
+		// knows `Write` and `Edit` and every argument they take, and would build a correct diff
+		// for a write that never landed. Cortex Code sends a failed call as an ordinary
+		// PostToolUse whose result says `status: "error"`, so the failure guard has to be asked
+		// before the diff is built. A nil result falls through to the observing path below.
+		params = parseCortexEdit(input, logger)
 	} else if platformFlag == goosePlatform {
 		// goose gets its own reader rather than riding parseClaudeCopilotInput for two reasons the
 		// shared reader cannot be told about: its edit tool names the replaced span `before` and
@@ -489,6 +496,16 @@ func emitPostToolObserved(logger *logging.Logger, input map[string]interface{}) 
 	if platformFlag == kimiPlatform {
 		applyKimiToolResult(fields, toolName, toolInput, input)
 	}
+	// Cortex Code's result is an object of its own shape, sent for a failed call too, with
+	// `status: "error"` the only sign of the failure; neither the shared reader nor the shared
+	// failure branch below reads it.
+	if platformFlag == cortexPlatform {
+		applyCortexToolResult(fields, toolName, input)
+		if cortexToolFailed(input) {
+			emitHookEvent(logger, "tool.failed", "tool", "high", "Tool execution failed", input, fields)
+			return
+		}
+	}
 	if reportedPostToolFailure(hookEvent, input) {
 		emitHookEvent(logger, "tool.failed", "tool", "high", "Tool execution failed", input, fields)
 		return
@@ -691,6 +708,9 @@ func isFileEditTool(platform, toolName string) bool {
 	// difference that does not exist.
 	if platform == kimiPlatform {
 		return isKimiFileEditTool(toolName, nil)
+	}
+	if platform == cortexPlatform {
+		return isCortexFileEditTool(toolName)
 	}
 	// Muse Code's tool names are not published, and the fallback below is Claude Code's PascalCase
 	// set, which a snake_case runtime never matches -- so without a branch here a Muse file edit
