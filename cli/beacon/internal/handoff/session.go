@@ -50,7 +50,13 @@ type Filter struct {
 	Harness          string
 	Directory        string
 	IncludeSubagents bool
-	Limit            int
+	// PromptlessLogSubagents has ListWithLog take a session only the runtime log has, and that has
+	// no recorded prompt, for a subagent: a child runtime the log names no parent for. `handoff
+	// list` sets it so such children stay behind --subagents. Share does not, because a promptless
+	// log session (its prompt rotated away, or recorded before Beacon was installed) can still be
+	// the one an agent is working in, and dropping it would let an older session stand in for it.
+	PromptlessLogSubagents bool
+	Limit                  int
 }
 
 // SourceError reports a runtime whose store could not be read. The other runtimes still list.

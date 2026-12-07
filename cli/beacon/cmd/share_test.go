@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1030,5 +1031,25 @@ func TestShareListLogErrorCompatibility(t *testing.T) {
 	got, err := shareCandidates([]handoff.Source{source}, "", "", 0)
 	if err != nil || len(got) != 1 || got[0].FromLog {
 		t.Fatalf("got=%+v err=%v", got, err)
+	}
+}
+
+func TestShareCandidatesKeepPromptlessLogSessions(t *testing.T) {
+	newShareEnv(t)
+	dir := t.TempDir()
+	stored := handoff.Session{Harness: handoff.HarnessClaude, ID: "older", Title: "older prompt", Directory: dir, UpdatedAt: time.Date(2026, 9, 25, 8, 0, 0, 0, time.UTC)}
+	stubHandoffSources(t, stubHandoffSource{harness: handoff.HarnessClaude, sessions: []handoff.Session{stored}})
+	prev := shareOpts
+	t.Cleanup(func() { shareOpts = prev })
+	// A newer session whose prompt the log no longer holds (rotated away, or recorded before
+	// Beacon was installed) is still the most recent one here; it must not be taken for a subagent.
+	shareOpts.logPath = filepath.Join(t.TempDir(), "runtime.jsonl")
+	line := `{"timestamp":"2026-09-25T09:00:00Z","harness":{"name":"omp"},"session":{"id":"newer","working_directory":` + strconv.Quote(dir) + `},"event":{"action":"tool.invoked"}}`
+	if err := os.WriteFile(shareOpts.logPath, []byte(line+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := shareCandidates(handoffSources(handoff.StoreDirs{}), "", dir, 1)
+	if err != nil || len(got) != 1 || got[0].ID != "newer" || !got[0].FromLog {
+		t.Fatalf("got=%+v err=%v; want the newer log-only session", got, err)
 	}
 }

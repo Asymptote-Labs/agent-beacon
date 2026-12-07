@@ -36,7 +36,9 @@ func ListWithLog(sources []Source, logPath string, filter Filter) ([]Session, er
 		session.FromLog = true
 		// With no prompt or parent link, log-only child runtimes cannot otherwise
 		// be distinguished. Keep promptless sessions behind the subagents opt-in.
-		session.Subagent = strings.TrimSpace(session.Title) == ""
+		if filter.PromptlessLogSubagents {
+			session.Subagent = strings.TrimSpace(session.Title) == ""
+		}
 		stored = append(stored, session)
 	}
 	if logErr != nil {

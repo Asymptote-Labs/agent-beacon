@@ -100,13 +100,35 @@ func TestListWithLogHidesPromptlessLogSessions(t *testing.T) {
 	if err := os.WriteFile(path, []byte(data), 0600); err != nil {
 		t.Fatal(err)
 	}
-	sessions, err := ListWithLog(nil, path, Filter{})
+	sessions, err := ListWithLog(nil, path, Filter{PromptlessLogSubagents: true})
 	if err != nil || len(sessions) != 0 {
 		t.Fatalf("default sessions=%+v err=%v", sessions, err)
 	}
-	sessions, err = ListWithLog(nil, path, Filter{IncludeSubagents: true})
+	sessions, err = ListWithLog(nil, path, Filter{PromptlessLogSubagents: true, IncludeSubagents: true})
 	if err != nil || len(sessions) != 2 || !sessions[0].Subagent || !sessions[1].Subagent {
 		t.Fatalf("all sessions=%+v err=%v", sessions, err)
+	}
+	// Without the opt-in (share's pickup), a promptless log session is an ordinary session.
+	sessions, err = ListWithLog(nil, path, Filter{})
+	if err != nil || len(sessions) != 2 || sessions[0].Subagent || sessions[1].Subagent {
+		t.Fatalf("share sessions=%+v err=%v", sessions, err)
+	}
+}
+
+func TestListWithLogFoldsCodexDesktopIntoItsStoreSession(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runtime.jsonl")
+	line := `{"timestamp":"2026-11-11T12:00:00Z","harness":{"name":"codex_desktop"},"session":{"id":"rollout"},"event":{"action":"prompt.submitted"},"prompt":{"text":"desktop prompt"}}` + "\n"
+	if err := os.WriteFile(path, []byte(line), 0600); err != nil {
+		t.Fatal(err)
+	}
+	sources := []Source{fakeSource{harness: HarnessCodex, sessions: []Session{{Harness: HarnessCodex, ID: "rollout", Title: "store title"}}}}
+	got, err := ListWithLog(sources, path, Filter{})
+	if err != nil || len(got) != 1 || got[0].Harness != HarnessCodex || got[0].FromLog || got[0].Title != "store title" {
+		t.Fatalf("got=%+v err=%v; want the one store session", got, err)
+	}
+	got, err = ListWithLog(nil, path, Filter{Harness: HarnessCodex})
+	if err != nil || len(got) != 1 || got[0].Harness != HarnessCodex || !got[0].FromLog {
+		t.Fatalf("log-only desktop session: got=%+v err=%v", got, err)
 	}
 }
 
