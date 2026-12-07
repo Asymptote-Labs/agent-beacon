@@ -700,7 +700,8 @@ func (b *builder) rawBlock() (map[string]interface{}, int) {
 func (b *builder) unverifiedRawBlock() (map[string]interface{}, int) {
 	if b.unverifiedRaw == nil {
 		raw, _ := b.rawBlock()
-		b.unverifiedRaw = make(map[string]interface{}, len(raw)+1)
+		// The raw block holds at most three keys; this adds a fourth.
+		b.unverifiedRaw = make(map[string]interface{}, 4)
 		maps.Copy(b.unverifiedRaw, raw)
 		b.unverifiedRaw["gateway.history"] = "unverified"
 		line, _ := json.Marshal(b.unverifiedRaw)

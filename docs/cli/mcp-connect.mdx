@@ -223,7 +223,11 @@ It prints the command or snippet instead, with a `<token>` placeholder for a tok
 - Factory Droid: `droid mcp add beacon-managed <url> --type http --header …`
 - Hermes Agent: `mcp_servers` in `config.yaml` in the [Hermes home](/runtimes/hermes-agent#hermes-home-and-profiles) (`~/.hermes` unless `HERMES_HOME` or a profile is set)
 - Kimi Code: `kimi mcp add --transport http beacon-managed <url> --header …`
-- Antigravity CLI: `~/.gemini/antigravity/mcp_config.json` (`serverUrl`)
+- Antigravity CLI: `~/.gemini/config/mcp_config.json`, or a workspace's `.agents/mcp_config.json`
+  (`serverUrl`). Connect prints an OAuth entry with only the URL: sign in from `agy` by running
+  `/mcp`, selecting `beacon-managed` (marked `[Auth Needed]`), choosing **Authenticate**, and
+  pasting the code from the browser into the terminal. A token header is the alternative; Antigravity
+  stores it as written. See [Antigravity CLI](/runtimes/antigravity-cli#beacon-cloud-mcp).
 
 Other detected runtimes are listed as not connected.
 
@@ -268,7 +272,19 @@ GitHub Copilot CLI  unknown     -                      manual   -          confi
 
 Status reads configs and never changes them. `AUTH` is `oauth`, `token-env` (the entry references
 a variable), or `token` (the entry has a header written outside Beacon, whose value is never
-shown). Status makes no network request unless you pass `--check`, which runs the same URL check
+shown).
+
+Of the harnesses you add by hand, status reads only Antigravity CLI's global
+`~/.gemini/config/mcp_config.json`, and never writes it. Antigravity keeps its own sign-in, which
+Beacon cannot see, so an OAuth entry there is reported as configured with its sign-in step:
+
+```text
+Antigravity CLI: configured; sign-in state is not visible to Beacon.
+Then in Antigravity CLI (agy) run /mcp, select beacon-managed (marked [Auth Needed]), choose
+Authenticate, finish the sign-in in the browser and paste the authorization code into the terminal.
+```
+
+With `--json`, that step is the row's `next_step`. Status makes no network request unless you pass `--check`, which runs the same URL check
 as connect and exits non-zero if it fails.
 
 ## What Beacon Cloud MCP can find

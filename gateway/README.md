@@ -18,6 +18,11 @@ gateway resolved.
 | `envoy` | Envoy External Processing (Envoy, Envoy Gateway, Istio; `deploy/envoy/envoy.yaml`) | filter |
 | `portkey` | Portkey `default.webhook` guardrail | callout |
 
+Portkey sends its webhook neither the client's headers nor a streamed reply: the agent is named
+by the `_agent` key of `x-portkey-metadata` (`agent_metadata`), and the reply side of a streamed
+call (the model's text and tool calls) is not recorded. Coding agents stream by default, so
+rules about tool calls do not see their Portkey traffic.
+
 Protocols: Anthropic Messages, Google Gemini GenerateContent (Envoy adapter), OpenAI Chat
 Completions and OpenAI Responses, JSON and SSE.
 
@@ -111,7 +116,10 @@ Copilot Chat. Unrecognized tool names produce `tool.invoked`.
 See the [tool binding reference](../docs/runtimes/llm-gateway.mdx#tool-bindings).
 
 A gateway sees a tool call before the harness acts on it, so a call is recorded as the action it
-asks for, and a rule can judge a read or a command before it happens. A read's or an MCP tool's
+asks for, and a rule can judge a read or a command before it happens. Such an event is a request,
+not a record that the action ran. It differs from the endpoint's record of the same action only by
+`harness.collection_method: gateway`, which a rule or query about actions that ran must exclude
+(`spec/threat-rules/SPEC.md`, "Requested and executed actions"). A read's or an MCP tool's
 result repeats its call's action, which is where Beacon's rules read content from outside the
 agent. The result never carries the target the call carried (the path, or the MCP server and
 tool): a rule on the target fires once, on the call, and a call and its result never share an

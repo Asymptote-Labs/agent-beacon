@@ -60,6 +60,42 @@ An engine presents each of the four fields as its kept text followed, for each e
 
 For a rule whose condition on the field is an and/or of positive `.matches(...)` calls, the verdict is the one it would have on the whole text whenever `content.excerpt_scan.complete` is true. A rule's condition that is not of that form reads the field as written, without excerpts, whatever excerpts other rules had a writer keep, so it has the verdict it has on the kept text; each field a rule reads is decided on its own. `beacon rules lint` warns about such a condition: a negated match, `size()` or another read of the field, a pattern that is not a constant, an `||` that holds without the field, a line or text anchor, or a pattern that could match across the separator. The search is bounded: past the kept text, the hooks and the gateway read 256 KB, session sync and the collector 1 MB, and an event whose search a bound stopped says `complete: false`. Metadata-only forwarding removes both fields. `beacon scan` warns when events were searched with the excerpt plan of other rules than the ones it runs. A collector older than the excerpts (one that does not list `beacon_excerpt_plan` in `beacon-otelcol components`) is given a config without the plan, so the OTLP events it writes carry neither field. A writer from before `e.command.output` was searched cannot use a plan that holds a rule on that field: it searches with the plan of the built-in rules instead and says so (the collector in its log), until it is upgraded with the rest of Beacon.
 
+## Requested and executed actions
+
+An event's `event.action` names the action the event is about. It does not prove the action happened. Most collection paths record a command, a read or an MCP call when the runtime reports it. The [LLM gateway](/runtimes/llm-gateway) records it earlier, when the model's reply asks for it and before the harness acts on it. The gateway uses the same action an endpoint records once the action has happened:
+
+| The model's reply asks for | Gateway event |
+|---|---|
+| A shell command | `command.executed` |
+| A file read | `file.read` |
+| An MCP tool call | `mcp.tool_invoked` |
+| Any other tool call | `tool.invoked` |
+
+A gateway event of this kind is a request. The harness may refuse it, an operator may deny it, a policy may block it, or it may fail before it starts. Use `e.harness.collection_method == "gateway"` to tell a request from an endpoint record. Don't use `event.fidelity` for this. The gateway writes the first three actions as `inferred` and `tool.invoked` as `observed`, and endpoint paths use both values for their own reasons.
+
+<Warning>
+A rule that tests `e.event.action == "command.executed"` and nothing about the collection method also fires on commands the model asked for and that never ran. For example, an operator denied the command, or the harness refused it.
+</Warning>
+
+How a rule should treat requests:
+
+- **A rule about something that happened**, such as a command that ran, a file that was read or data that left the machine, excludes requests in each step that needs the action:
+
+  ```yaml title="Executed commands only"
+  match: >
+    e.harness.collection_method != "gateway" &&
+    e.event.action == "command.executed" &&
+    e.command.command.matches("\\bwget\\s")
+  ```
+
+  This matters most for correlations. "An approval was denied, then the command ran" also holds when the model asks for the denied command again, because the gateway records the second request as `command.executed`.
+- **A rule that judges the request**, so a gateway can flag or block a command or read before it runs, needs no test on the collection method. Say in its `description` that it fires on requested actions in a gateway log.
+- **A rule that does neither** fires on both. If you scan a gateway log and an endpoint log together, a single-event rule on these actions can fire twice for one tool call: once on the gateway's request and once on the endpoint's record. The two events have different `event.id` values.
+
+To match a request with the endpoint's record of the same call, use `session.id` and `gen_ai.tool.call.id`. The gateway records the provider's tool call id. For runtimes that also record the provider's id, such as Claude Code (`tool_use_id`) and Codex (`call_id`), both records of one call share it. A correlation rule joins steps by session and order, not by field value, so do this pairing in the system that holds both logs, such as your SIEM. A request with no matching endpoint record is a call that did not run, or that ran somewhere Beacon does not record.
+
+The [specification](https://github.com/asymptote-labs/agent-beacon/blob/main/spec/threat-rules/SPEC.md#requested-and-executed-actions) states the same guidance.
+
 ## Maturity ladder
 
 The `status` field communicates how much evidence supports a rule.
@@ -113,6 +149,7 @@ A publishable rule should:
 - choose severity based on the likely impact of the matched behavior
 - keep CEL focused on fields in the Beacon event schema
 - include a plain-language `emit.reason`
+- say whether it is about executed actions or LLM gateway requests, and exclude `harness.collection_method == "gateway"` if it is about executed actions (see [Requested and executed actions](#requested-and-executed-actions))
 - include fixtures that prove both true positives and important false-positive boundaries
 - pass `beacon rules lint`
 

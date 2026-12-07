@@ -10,7 +10,10 @@ BeaconRuntime_CL
 | where Message has "Beacon endpoint Sentinel validation event" or tostring(RawData.message) has "Beacon endpoint Sentinel validation event"
 | project TimeGenerated, HostName, UserName, HarnessName, EventAction, Message
 
-// Agent shell commands.
+// Agent shell commands. An LLM gateway uses the same actions for tool calls the model asked
+// for, before anything ran (harness.collection_method "gateway"). To keep only commands that
+// ran, add:
+// | where tostring(RawData.harness.collection_method) != "gateway"
 BeaconRuntime_CL
 | where TimeGenerated > ago(24h)
 | where EventAction == "command.executed" or isnotempty(CommandLine)
@@ -19,7 +22,9 @@ BeaconRuntime_CL
 
 // Sensitive file edits by local agent runtimes. The path filter is the credential stores
 // Beacon's threat rules use (rules/concepts/credential-stores.md), generated from the same
-// catalog.
+// catalog. An LLM gateway's file.read events are reads the model asked for, before anything ran;
+// to keep only reads that ran, add:
+// | where tostring(RawData.harness.collection_method) != "gateway"
 BeaconRuntime_CL
 | where TimeGenerated > ago(7d)
 | where EventAction startswith "file."

@@ -24,7 +24,13 @@ resolved for the call.
 |---------|------|-----------|------------------|-------------|
 | [LiteLLM proxy](/runtimes/gateways/litellm) | `generic_guardrail_api` guardrail, `pre_call` and `post_call` | All LiteLLM serves | Yes | No |
 | [Envoy, Envoy Gateway, Istio](/runtimes/gateways/envoy) | External Processing (`ext_proc`) filter | Anthropic Messages, Gemini GenerateContent, Chat Completions, Responses | Yes | Yes |
-| [Portkey AI Gateway](/runtimes/gateways/portkey) | `default.webhook` guardrail | Chat Completions, Anthropic Messages | No | Yes (non-streamed) |
+| [Portkey AI Gateway](/runtimes/gateways/portkey) | `default.webhook` guardrail | Chat Completions, Anthropic Messages | No: neither the model's text nor its tool calls | Yes (non-streamed) |
+
+Coding agents stream by default, so on Portkey the reply side of their calls (the model's text,
+the tool calls it makes, token usage) is not recorded, and threat rules about what the model asked
+to run or read do not see Portkey traffic. Portkey also withholds the client's headers, so the
+agent is named only when the client puts it in its metadata
+([Name the agent](/runtimes/gateways/portkey#name-the-agent)).
 
 Each page covers what that gateway exposes, how sessions and identity are named, and how to
 deploy it. One `beacon-gateway` process can serve several gateways at once: list one entry per
@@ -167,6 +173,19 @@ Every event of a call names its caller's address in `client.address` when the ad
 Replies carry `gen_ai.response.id`, the provider's message id, which is the same id the
 endpoint's session readers record, so a gateway's and an endpoint's record of one model call can
 be matched.
+
+<Warning>
+A gateway's `command.executed`, `file.read` and `mcp.tool_invoked` events are the model's
+requests, not proof that anything ran. The harness may refuse the call, an operator may deny it,
+or a policy may block it. They use the same action names an endpoint writes after a command
+runs. Only `harness.collection_method: gateway` tells them apart. `event.fidelity` does not.
+A query or rule about actions that ran should exclude them, for example
+`e.harness.collection_method != "gateway"` in a threat rule. A query or rule that judges
+requests before they run can keep them. To match a request with the endpoint's record of the
+same call, use `session.id` and `gen_ai.tool.call.id`, the provider's tool call id. Claude Code
+and Codex record that id too. See
+[Requested and executed actions](/detections/standard#requested-and-executed-actions).
+</Warning>
 
 ### Tool bindings
 

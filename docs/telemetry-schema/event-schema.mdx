@@ -68,6 +68,13 @@ approval hook, and Beacon turns the former into an `approval.allowed` event so a
 detections still have something to match. Those events are `inferred`: nothing was gated, a tool
 call was seen. Anything counting real operator decisions should exclude them.
 
+LLM gateway tool calls are a similar case. A `gateway` event for `command.executed`, `file.read`
+or `mcp.tool_invoked` is the model's request, recorded before the harness acts on it, under the
+same action an endpoint records once the action has happened. The harness may never run it.
+Use `harness.collection_method`, not `event.fidelity`, to tell the two apart. A detection about
+actions that ran should exclude `harness.collection_method == "gateway"`. See
+[Requested and executed actions](/detections/standard#requested-and-executed-actions).
+
 ## Required fields
 
 | Field | Meaning |

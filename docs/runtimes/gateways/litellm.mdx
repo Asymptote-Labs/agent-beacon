@@ -26,7 +26,8 @@ Both calls are `POST <api_base>/beta/litellm_basic_guardrail_api`. `beacon-gatew
 | Streaming | Yes. With `streaming_buffer_until_moderated: false` the stream reaches the client as it arrives and the reply is recorded when it ends. |
 | Sessions | LiteLLM's `litellm_trace_id` names the session on both phases, unless the client sends a session header (`x-claude-code-session-id`, `session_id`, `x-session-id`, `conversation_id`) that LiteLLM forwards. |
 | Identity | From the LiteLLM virtual key: user id, user email, team id, org id, and the key's alias (or its hash). |
-| Client headers | Only headers on the guardrail's `extra_headers` list. LiteLLM sends the others as `[present]`, and Beacon ignores those. Credential headers are never recorded. |
+| LiteLLM version | 1.82.1 or later. LiteLLM sends the client's headers to the guardrail from 1.81.11, and honors the guardrail's `extra_headers` from 1.82.1; before that the session headers arrive as `[present]`. |
+| Client headers | LiteLLM sends the values of its own allowlist (`user-agent`, `host`, `accept`, `accept-encoding`, `content-type`, `content-length`, `x-stainless-*`, `x-litellm-*`) and of the headers on the guardrail's `extra_headers` list. It sends every other header, credentials included, as `[present]`, and Beacon ignores those. The agent (`harness.name`) comes from `user-agent`, so it needs no `extra_headers` entry. Credential headers are never recorded. |
 | Token usage | Optional. Enable the LiteLLM success callback below to record `token.usage` for observed model calls. |
 
 ## Deploy
@@ -83,8 +84,9 @@ Both calls are `POST <api_base>/beta/litellm_basic_guardrail_api`. `beacon-gatew
     - `default_on: true` runs the guardrail on every call without clients opting in.
     - `unreachable_fallback: fail_open` keeps the model path up when `beacon-gateway` is down;
       those calls go through unrecorded.
-    - `extra_headers` lets the session headers through. Add any other header you want on the
-      event; never add credential headers (Beacon drops them anyway).
+    - `extra_headers` lets the session headers through. LiteLLM already sends `user-agent`, which
+      names the agent, so it is not listed. Add any other header you want on the event; never
+      add credential headers (Beacon drops them anyway).
   </Step>
   <Step title="Restart the proxy and send a call">
     ```bash
@@ -167,8 +169,9 @@ definitions once per replica. Write the output to a volume your log shipper read
 | Symptom | Check |
 |---------|-------|
 | No events | The guardrails have `default_on: true`, and `api_base` reaches the `addr` `beacon-gateway` listens on. `/stats` shows `calls` rising when they do. |
-| Each call is its own session | The client sends no session header, or it is missing from `extra_headers`, and LiteLLM gave no trace id. |
+| Each call is its own session | The client sends no session header, or it is missing from `extra_headers` (which LiteLLM honors from 1.82.1), and LiteLLM gave no trace id. |
 | Replies missing for streamed calls | The `post_call` guardrail is present and its `streaming_buffer_until_moderated` is `false`. |
+| `harness.name` is `unknown` | The client sent no `User-Agent`, or LiteLLM is older than 1.81.11 and sends the guardrail no client headers. |
 | `user` is empty | The call used the proxy's master key or no virtual key; identity comes from the virtual key. |
 
 ## Related
