@@ -204,7 +204,12 @@ func cloudLogPath(p string) (string, error) {
 }
 
 func renderClaudeWebHooks(binaryPath, logPath string) string {
-	prefix := fmt.Sprintf("BEACON_ENDPOINT_MODE=1 BEACON_ENDPOINT_LOG=%s %s --platform claude", shellQuote(logPath), shellQuote(binaryPath))
+	return renderClaudeCloudHooks(fmt.Sprintf("BEACON_ENDPOINT_MODE=1 BEACON_ENDPOINT_LOG=%s %s --platform claude", shellQuote(logPath), shellQuote(binaryPath)))
+}
+
+// renderClaudeCloudHooks is the Claude hook set for a cloud sandbox: every hook runs prefix, the
+// beacon-hooks command line with its environment, followed by the hook's subcommand.
+func renderClaudeCloudHooks(prefix string) string {
 	hooks := map[string][]map[string]interface{}{
 		"SessionStart": {
 			{"hooks": []map[string]interface{}{{"type": "command", "command": prefix + " session-start"}}},
@@ -307,10 +312,8 @@ func renderCursorCloudSetup(version string, safeHooks bool) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	// The hooks go into the script through a quoted here-document, where the shell expands nothing
-	// and quotes are plain text, so only a line that is the delimiter itself could end it early.
-	if !strings.HasSuffix(hooks, "\n") || strings.Contains("\n"+hooks, "\n"+cursorHooksDelimiter+"\n") {
-		return "", fmt.Errorf("cursor hooks cannot be embedded in a %s here-document", cursorHooksDelimiter)
+	if err := checkHereDocBody(hooks, cloudHooksDelimiter); err != nil {
+		return "", err
 	}
 	return fmt.Sprintf(`#!/usr/bin/env bash
 # Beacon for Cursor cloud agents. Paste into the environment's Install script.
@@ -356,11 +359,22 @@ if [ -n "$EXCLUDE" ]; then
   grep -qxF '.cursor/hooks.json' "$EXCLUDE" 2>/dev/null || echo '.cursor/hooks.json' >> "$EXCLUDE"
 fi
 echo "Beacon wrote $REPO_ROOT/.cursor/hooks.json"
-`, version, hooks, cursorHooksDelimiter), nil
+`, version, hooks, cloudHooksDelimiter), nil
 }
 
-// cursorHooksDelimiter ends the here-document that carries the hooks file in the Cursor setup script.
-const cursorHooksDelimiter = "BEACON_HOOKS"
+// cloudHooksDelimiter ends the here-document that carries the hooks file in a setup script.
+const cloudHooksDelimiter = "BEACON_HOOKS"
+
+// checkHereDocBody reports whether body can go into a script through a quoted here-document closed
+// by delimiter. The shell expands nothing there and quotes are plain text, so only a line that is
+// the delimiter itself could end it early, and the body must end in a newline for the delimiter to
+// stand on its own line.
+func checkHereDocBody(body, delimiter string) error {
+	if !strings.HasSuffix(body, "\n") || strings.Contains("\n"+body, "\n"+delimiter+"\n") {
+		return fmt.Errorf("hooks cannot be embedded in a %s here-document", delimiter)
+	}
+	return nil
+}
 
 // cloudReleaseTag is the shape of a Beacon release tag. The setup scripts put the tag inside double
 // quotes, where the shell would still run a $(...) or a backtick, so nothing else is accepted.

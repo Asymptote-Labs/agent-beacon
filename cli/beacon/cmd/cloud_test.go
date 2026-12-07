@@ -537,7 +537,7 @@ func TestS3UploadPolicyScopesToPrefix(t *testing.T) {
 func TestCloudPrintHooksRejectsLogPathOutsideSandbox(t *testing.T) {
 	prev := cloudOpts
 	t.Cleanup(func() { cloudOpts = prev })
-	for _, cmd := range []*cobra.Command{cloudClaudeWebPrintHooksCmd, cloudCursorPrintHooksCmd} {
+	for _, cmd := range []*cobra.Command{cloudClaudeWebPrintHooksCmd, cloudCursorPrintHooksCmd, cloudModalPrintHooksCmd} {
 		cloudOpts.binaryPath = "/tmp/beacon/bin/beacon-hooks"
 		for _, logPath := range []string{"/workspace/.beacon/runtime.jsonl", "/tmp/beacon/../etc/runtime.jsonl", "/tmp/beacon"} {
 			cloudOpts.logPath = logPath
@@ -562,6 +562,9 @@ func TestCloudSetupRefusesVersionsThatAreNotReleaseTags(t *testing.T) {
 		if _, err := renderCursorCloudSetup(version, false); err == nil {
 			t.Errorf("renderCursorCloudSetup(%q) rendered a script", version)
 		}
+		if _, err := renderModalSetup(version); err == nil {
+			t.Errorf("renderModalSetup(%q) rendered a script", version)
+		}
 	}
 }
 
@@ -572,13 +575,13 @@ func TestRenderCursorCloudSetupClosesItsHooksHereDocument(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		opening := "<<'" + cursorHooksDelimiter + "'\n"
+		opening := "<<'" + cloudHooksDelimiter + "'\n"
 		start := strings.Index(got, opening)
 		if start < 0 {
 			t.Fatalf("no quoted here-document in:\n%s", got)
 		}
 		body := got[start+len(opening):]
-		end := strings.Index(body, "\n"+cursorHooksDelimiter+"\n")
+		end := strings.Index(body, "\n"+cloudHooksDelimiter+"\n")
 		if end < 0 {
 			t.Fatalf("here-document never closes:\n%s", got)
 		}

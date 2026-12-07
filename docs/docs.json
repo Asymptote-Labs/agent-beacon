@@ -335,6 +335,8 @@
                   "cli/cloud-claude-web-print-hooks",
                   "cli/cloud-cursor-print-setup",
                   "cli/cloud-cursor-print-hooks",
+                  "cli/cloud-modal-print-setup",
+                  "cli/cloud-modal-print-hooks",
                   "cli/cloud-gcs-setup",
                   "cli/cloud-s3-setup"
                 ]
