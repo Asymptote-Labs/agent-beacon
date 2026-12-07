@@ -144,6 +144,19 @@ run_install
 has_flag --log-access && fail "reinstall over a kept log: passed --log-access $(flag_value --log-access); the kept mode must be kept"
 rm -rf "$TMP_DIR/log"
 
+# Boolean install settings accept 1, true and yes, like the macOS script: a
+# configuration manager that writes true or yes must not silently lose the setting.
+for value in 1 true TRUE yes YES; do
+  run_install BEACON_NO_START="$value"
+  has_flag --no-start || fail "BEACON_NO_START=$value did not pass --no-start"
+  run_install BEACON_SPLUNK_INSECURE_SKIP_VERIFY="$value"
+  has_flag --splunk-insecure-skip-verify || fail "BEACON_SPLUNK_INSECURE_SKIP_VERIFY=$value did not pass --splunk-insecure-skip-verify"
+done
+run_install BEACON_NO_START=0
+has_flag --no-start && fail "BEACON_NO_START=0 passed --no-start"
+run_install BEACON_SPLUNK_INSECURE_SKIP_VERIFY=false
+has_flag --splunk-insecure-skip-verify && fail "BEACON_SPLUNK_INSECURE_SKIP_VERIFY=false passed --splunk-insecure-skip-verify"
+
 # A defaults file supplies settings a configuration manager cannot pass through the environment.
 DEFAULTS="$TMP_DIR/default-beacon"
 cat >"$DEFAULTS" <<'CONF'

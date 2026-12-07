@@ -150,7 +150,11 @@ set -- endpoint install --system \
 [ -n "$BEACON_COLLECTOR" ] && set -- "$@" --collector "$BEACON_COLLECTOR"
 # Empty means auto-detect: systemd when it is PID 1, otherwise a supervised collector.
 [ -n "$BEACON_SERVICE" ] && set -- "$@" --service "$BEACON_SERVICE"
-[ "$BEACON_NO_START" = "1" ] && set -- "$@" --no-start
+case "$BEACON_NO_START" in
+  1|true|TRUE|yes|YES)
+    set -- "$@" --no-start
+    ;;
+esac
 [ -n "$BEACON_LOG_ACCESS" ] && set -- "$@" --log-access "$BEACON_LOG_ACCESS"
 [ -n "$BEACON_LOG_READERS" ] && set -- "$@" --log-readers "$BEACON_LOG_READERS"
 [ -n "$BEACON_DASHBOARD" ] && set -- "$@" --dashboard "$BEACON_DASHBOARD"
@@ -168,7 +172,11 @@ esac
 [ -n "$BEACON_SPLUNK_INDEX" ] && set -- "$@" --splunk-index "$BEACON_SPLUNK_INDEX"
 [ -n "$BEACON_SPLUNK_SOURCE" ] && set -- "$@" --splunk-source "$BEACON_SPLUNK_SOURCE"
 [ -n "$BEACON_SPLUNK_SOURCETYPE" ] && set -- "$@" --splunk-sourcetype "$BEACON_SPLUNK_SOURCETYPE"
-[ "$BEACON_SPLUNK_INSECURE_SKIP_VERIFY" = "1" ] && set -- "$@" --splunk-insecure-skip-verify
+case "$BEACON_SPLUNK_INSECURE_SKIP_VERIFY" in
+  1|true|TRUE|yes|YES)
+    set -- "$@" --splunk-insecure-skip-verify
+    ;;
+esac
 [ -n "$BEACON_SPLUNK_CA_FILE" ] && set -- "$@" --splunk-ca-file "$BEACON_SPLUNK_CA_FILE"
 
 # Tells the CLI this install came from the package, for its install telemetry (setup_path).

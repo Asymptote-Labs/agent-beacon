@@ -57,6 +57,11 @@ if ($install -notmatch "BEACON_LOG_ACCESS" -or $install -notmatch [regex]::Escap
 if ($install -notmatch "BEACON_LOG_READERS" -or $install -notmatch [regex]::Escape("'--log-readers'")) {
     Fail "install-endpoint.ps1 no longer passes BEACON_LOG_READERS on as --log-readers"
 }
+# BEACON_NO_START accepts 1, true and yes, like the macOS and Linux scripts: a
+# configuration manager that writes true or yes must not silently lose the setting.
+if ($install -notmatch [regex]::Escape("-in @('1', 'true', 'yes')")) {
+    Fail "install-endpoint.ps1 no longer accepts true/yes for BEACON_NO_START"
+}
 if ($install -notmatch [regex]::Escape('HKLM:\SOFTWARE\Policies\Beacon\Endpoint')) {
     Fail "install-endpoint.ps1 no longer reads install settings from the HKLM:\SOFTWARE\Policies\Beacon\Endpoint policy key"
 }

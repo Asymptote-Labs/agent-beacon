@@ -160,7 +160,7 @@ if (-not [string]::IsNullOrWhiteSpace($collector)) { $installArgs += @('--collec
 # Empty means auto-detect, which on Windows resolves to the Service Control Manager for a system
 # install. Passing it explicitly is for a fleet that wants the supervised fallback instead.
 if (-not [string]::IsNullOrWhiteSpace($service)) { $installArgs += @('--service', $service) }
-if ($noStart -eq '1') { $installArgs += '--no-start' }
+if ($noStart -in @('1', 'true', 'yes')) { $installArgs += '--no-start' }
 if (-not [string]::IsNullOrWhiteSpace($logAccess)) { $installArgs += @('--log-access', $logAccess) }
 if (-not [string]::IsNullOrWhiteSpace($logReaders)) { $installArgs += @('--log-readers', $logReaders.Trim()) }
 if (-not [string]::IsNullOrWhiteSpace($dashboard)) { $installArgs += @('--dashboard', $dashboard) }
