@@ -68,6 +68,7 @@ Lists sessions from local stores and the runtime log, newest first. Directory an
 beacon handoff list
 beacon handoff list --here            # sessions that ran in this directory or below it
 beacon handoff list --harness codex   # one runtime
+beacon handoff list --since 24h -q flaky
 beacon handoff list --json
 ```
 
@@ -76,6 +77,8 @@ beacon handoff list --json
 | `--harness` | Only this runtime, including log-only runtimes such as `gemini` and `kiro`. See `beacon handoff list --help` for all names. |
 | `--here` | Only sessions that ran in the current directory or below it. |
 | `--dir` | Only sessions that ran in this directory or below it. |
+| `--since` | Only sessions updated at or after a duration ago (`90m`, `24h`, `7d`) or a date (`YYYY-MM-DD` or RFC 3339). |
+| `-q`, `--query` | Only sessions whose title or directory contains this text, case-insensitively. |
 | `--subagents` | Include subagent sessions. They are hidden by default, because resuming one resumes a fragment of its parent's task. |
 | `--limit` | Maximum sessions to list. Default `25`; `0` lists all. |
 | `--json` | Print `{"sessions": [...], "warnings": [...]}`. |

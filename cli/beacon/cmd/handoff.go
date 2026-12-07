@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -23,6 +25,8 @@ type handoffOptions struct {
 	harness          string
 	here             bool
 	directory        string
+	since            string
+	query            string
 	includeSubagents bool
 	limit            int
 	claudeDir        string
@@ -218,9 +222,15 @@ func runHandoffList(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	since, err := parseHandoffSince(handoffOpts.since, handoffNow())
+	if err != nil {
+		return err
+	}
 	filter := handoff.Filter{
 		Harness:          harness,
 		Directory:        strings.TrimSpace(handoffOpts.directory),
+		Since:            since,
+		Query:            strings.TrimSpace(handoffOpts.query),
 		IncludeSubagents: handoffOpts.includeSubagents,
 		Limit:            handoffOpts.limit,
 	}
@@ -264,6 +274,36 @@ func runHandoffList(cmd *cobra.Command, args []string) error {
 	}
 	printHandoffSessions(out, sessions, time.Now())
 	return nil
+}
+
+func parseHandoffSince(value string, now time.Time) (time.Time, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return time.Time{}, nil
+	}
+	if duration, err := time.ParseDuration(value); err == nil {
+		if duration < 0 {
+			return time.Time{}, invalidHandoffSince(value)
+		}
+		return now.Add(-duration), nil
+	}
+	if strings.HasSuffix(value, "d") {
+		days, err := strconv.ParseInt(strings.TrimSuffix(value, "d"), 10, 64)
+		if err == nil && days >= 0 && days <= int64(math.MaxInt64)/int64(24*time.Hour) {
+			return now.Add(-time.Duration(days) * 24 * time.Hour), nil
+		}
+	}
+	if parsed, err := time.ParseInLocation("2006-01-02", value, time.Local); err == nil {
+		return parsed, nil
+	}
+	if parsed, err := parseMemoryTime("--since", value); err == nil {
+		return parsed, nil
+	}
+	return time.Time{}, invalidHandoffSince(value)
+}
+
+func invalidHandoffSince(value string) error {
+	return fmt.Errorf("invalid --since %q: use a duration such as 24h or 7d, a date YYYY-MM-DD, or RFC3339", value)
 }
 
 type handoffListResult struct {
@@ -402,6 +442,8 @@ func init() {
 	f.BoolVar(&handoffOpts.jsonOutput, "json", false, "Print sessions as JSON")
 	f.BoolVar(&handoffOpts.here, "here", false, "Only sessions that ran in the current directory or below it")
 	f.StringVar(&handoffOpts.directory, "dir", "", "Only sessions that ran in this directory or below it")
+	f.StringVar(&handoffOpts.since, "since", "", "Only sessions updated at or after this duration or date")
+	f.StringVarP(&handoffOpts.query, "query", "q", "", "Filter sessions by title or directory")
 	f.BoolVar(&handoffOpts.includeSubagents, "subagents", false, "Include subagent sessions")
 	f.IntVar(&handoffOpts.limit, "limit", 25, "Maximum sessions to list (0 for all)")
 }
