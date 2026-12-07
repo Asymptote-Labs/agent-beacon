@@ -657,9 +657,15 @@ func (s *Store) ListMemories(query Query) ([]asymptoteobserve.LearningMemoryV1, 
 // counts matching records: paging in SQL would count rows the query then drops, returning empty or
 // shifted pages whenever newer non-matching records fill the SQL page.
 func listJSON[T any](s *Store, query Query, selectSQL string, args []interface{}, text func(T) []string) ([]T, error) {
+	// Callers encode the result as JSON, so an empty result is always a non-nil slice: a store
+	// that does not exist yet and a query that matches nothing both print [], never null.
+	out := []T{}
 	db, ok, err := s.readDB()
-	if err != nil || !ok {
+	if err != nil {
 		return nil, err
+	}
+	if !ok {
+		return out, nil
 	}
 	defer db.Close()
 	limit, skip := normalizeLimit(query.Limit), offset(query)
@@ -674,7 +680,6 @@ func listJSON[T any](s *Store, query Query, selectSQL string, args []interface{}
 		return nil, err
 	}
 	defer rows.Close()
-	var out []T
 	matched := 0
 	for rows.Next() {
 		var raw string
