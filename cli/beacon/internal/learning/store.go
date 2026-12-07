@@ -581,7 +581,7 @@ func (s *Store) ListCandidates(query Query) ([]asymptoteobserve.LearningCandidat
 	}
 	where, args := queryWhere(query, "project_id", "state", "kind")
 	return listJSON(s, query, `SELECT candidate_json FROM candidates`+where, args, func(c asymptoteobserve.LearningCandidateV1) []string {
-		return []string{c.ID, c.Title, c.Body, c.Kind, c.State}
+		return append([]string{c.ID, c.Title, c.Body, c.Kind, c.State, c.Applicability}, c.Tags...)
 	})
 }
 
@@ -648,7 +648,7 @@ func (s *Store) ListMemories(query Query) ([]asymptoteobserve.LearningMemoryV1, 
 		where += ` AND (superseded_by IS NULL OR superseded_by = '')`
 	}
 	return listJSON(s, query, `SELECT memory_json FROM memories`+where, args, func(m asymptoteobserve.LearningMemoryV1) []string {
-		return []string{m.ID, m.Title, m.Body, m.Kind}
+		return append([]string{m.ID, m.Title, m.Body, m.Kind, m.Applicability}, m.Tags...)
 	})
 }
 

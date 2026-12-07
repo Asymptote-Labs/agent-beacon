@@ -111,3 +111,49 @@ func learningSearchCollections(store *Store) []struct {
 		}},
 	}
 }
+
+func TestLearningSearchMatchesApplicabilityAndTags(t *testing.T) {
+	store := Open(filepath.Join(t.TempDir(), "memory.db"))
+	project := asymptoteobserve.LearningProjectV1{ID: "project"}
+	for _, row := range []struct {
+		id, applicability string
+		tags              []string
+	}{
+		{id: "by-applicability", applicability: "when package smoke fails on macOS"},
+		{id: "by-tag", tags: []string{"beacon", "xcode"}},
+		{id: "neither", applicability: "when CI is slow", tags: []string{"beacon"}},
+	} {
+		if err := store.PutCandidate(asymptoteobserve.LearningCandidateV1{
+			ID: row.id, Project: project, State: "candidate", Kind: "workflow", Title: "Lesson", Body: "Body",
+			Applicability: row.applicability, Tags: row.tags,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.PutMemory(asymptoteobserve.LearningMemoryV1{
+			ID: row.id, CandidateID: row.id, Project: project, Kind: "workflow", Title: "Lesson", Body: "Body",
+			Applicability: row.applicability, Tags: row.tags,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, tc := range []struct{ query, want string }{
+		{"macos", "by-applicability"},
+		{"XCODE", "by-tag"},
+	} {
+		memories, err := store.ListMemories(Query{ProjectID: "project", Q: tc.query})
+		if err != nil {
+			t.Fatal(err)
+		}
+		candidates, err := store.ListCandidates(Query{ProjectID: "project", Q: tc.query})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(memories) != 1 || memories[0].ID != tc.want {
+			t.Fatalf("memories for %q = %v, want only %s", tc.query, memories, tc.want)
+		}
+		if len(candidates) != 1 || candidates[0].ID != tc.want {
+			t.Fatalf("candidates for %q = %v, want only %s", tc.query, candidates, tc.want)
+		}
+	}
+}
