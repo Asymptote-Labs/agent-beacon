@@ -13,6 +13,8 @@ beacon cloud gcs setup
 
 The helper creates or validates a bucket, creates a dedicated uploader service account, grants object upload access, creates a service-account key, and prints the `BEACON_CLOUD_GCS_*` environment variables for cloud agents.
 
+The uploader gets `roles/storage.objectUser` with an IAM condition (`beacon-prefix-only`) that limits it to objects below `--prefix` (default `agent-traces`), the same condition the [GCS Terraform module](/log-forwarding/gcs-terraform) gives the endpoint writer. It keeps the delete permission because each upload replaces its run's object. IAM conditions need uniform bucket-level access: new buckets are created with it, and for an existing bucket without it `--apply` stops before granting anything and asks you to run `gcloud storage buckets update gs://BUCKET --uniform-bucket-level-access` or to pass another bucket. Running setup again also removes the whole-bucket grant earlier versions of the helper made. With `--prefix ''` the grant covers the whole bucket and the helper prints a warning.
+
 <Warning>
   This self-serve flow passes a scoped Google service-account key into the provider-managed cloud agent environment. Use it for proof-of-concept testing and prototyping. For production enterprise deployments, use [Beacon Cloud](/deployment/managed) or contact Beacon about secure forwarding in customer-managed infrastructure.
 </Warning>
