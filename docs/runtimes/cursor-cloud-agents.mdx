@@ -159,14 +159,19 @@ gcloud storage buckets describe gs://your-beacon-cloud-agent-traces --project yo
 gcloud storage buckets create gs://your-beacon-cloud-agent-traces --project your-gcp-project --location us-central1 --uniform-bucket-level-access
 gcloud iam service-accounts describe beacon-cloud-trace-uploader@your-gcp-project.iam.gserviceaccount.com --project your-gcp-project
 gcloud iam service-accounts create beacon-cloud-trace-uploader --project your-gcp-project --display-name 'Beacon cloud trace uploader'
+gcloud storage buckets get-iam-policy gs://your-beacon-cloud-agent-traces --project your-gcp-project --format=json
 gcloud storage buckets add-iam-policy-binding gs://your-beacon-cloud-agent-traces --member serviceAccount:beacon-cloud-trace-uploader@your-gcp-project.iam.gserviceaccount.com --role roles/storage.objectUser '--condition=expression=resource.name.startsWith("projects/_/buckets/your-beacon-cloud-agent-traces/objects/agent-traces/customer=my-team/"),title=beacon-prefix-only,description=Read and write objects only below the Beacon prefix.'
-gcloud storage buckets remove-iam-policy-binding gs://your-beacon-cloud-agent-traces --member serviceAccount:beacon-cloud-trace-uploader@your-gcp-project.iam.gserviceaccount.com --role roles/storage.objectUser --condition=None
 ```
 
 When you apply them, the `describe` commands check for an existing bucket and
-service account, and the `create` commands run only for what is missing. The
-last command removes a whole-bucket grant an earlier version of the helper
-made, and reports "not found" when there is none.
+service account, and the `create` commands run only for what is missing.
+`get-iam-policy` reads the bucket's grants first: setup stops when the service
+account already holds a grant for another prefix, because every key of the
+account would reach both prefixes (use a separate `--service-account` per
+prefix). A whole-bucket grant left by an earlier version of the helper is kept,
+since keys already handed out may upload elsewhere in the bucket; setup warns
+and prints the `remove-iam-policy-binding … --condition=None` command to run
+once nothing relies on it.
 
 Apply the setup and print the cloud telemetry environment variables:
 
@@ -202,7 +207,7 @@ The helper creates a dedicated uploader service account and grants it
 `roles/storage.objectUser` with an IAM condition that limits it to objects
 below `--prefix`, so the key can read, overwrite, and delete objects under that
 prefix (uploads replace each run's object, which needs delete) and nothing else
-in the bucket. IAM conditions need uniform bucket-level access: a bucket the
+in the bucket, as long as the account has no other grant on it. IAM conditions need uniform bucket-level access: a bucket the
 helper creates has it, and for an existing bucket without it `--apply` stops
 and asks you to enable it with
 `gcloud storage buckets update gs://BUCKET --uniform-bucket-level-access` or to

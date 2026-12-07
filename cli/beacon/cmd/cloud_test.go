@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"encoding/json"
-	"errors"
 	"strings"
 	"testing"
 
@@ -177,15 +176,20 @@ func TestRenderClaudeWebSetupUsesLocalSettings(t *testing.T) {
 
 func TestGCSSetupCommandsScopeTheGrantToThePrefix(t *testing.T) {
 	commands := gcsSetupCommands("asymptote-code", "bucket", "us-central1", "uploader@asymptote-code.iam.gserviceaccount.com", "uploader", "agent-traces/customer=my-team")
-	binding := shellCommand(commands[len(commands)-2]...)
+	binding := shellCommand(commands[len(commands)-1]...)
 	want := `gcloud storage buckets add-iam-policy-binding gs://bucket --member serviceAccount:uploader@asymptote-code.iam.gserviceaccount.com --role roles/storage.objectUser ` +
 		`'--condition=expression=resource.name.startsWith("projects/_/buckets/bucket/objects/agent-traces/customer=my-team/"),title=beacon-prefix-only,description=Read and write objects only below the Beacon prefix.'`
 	if binding != want {
 		t.Fatalf("binding command\n got: %s\nwant: %s", binding, want)
 	}
-	remove := shellCommand(commands[len(commands)-1]...)
-	if remove != "gcloud storage buckets remove-iam-policy-binding gs://bucket --member serviceAccount:uploader@asymptote-code.iam.gserviceaccount.com --role roles/storage.objectUser --condition=None" {
-		t.Fatalf("remove command = %s", remove)
+	policy := shellCommand(commands[len(commands)-2]...)
+	if policy != "gcloud storage buckets get-iam-policy gs://bucket --project asymptote-code --format=json" {
+		t.Fatalf("policy command = %s", policy)
+	}
+	for _, command := range commands {
+		if command[3] == "remove-iam-policy-binding" {
+			t.Fatalf("setup must not remove a grant other prefixes may rely on: %s", shellCommand(command...))
+		}
 	}
 	describe := shellCommand(commands[1]...)
 	if !strings.Contains(describe, "'--format=value(uniform_bucket_level_access)'") {
@@ -202,7 +206,16 @@ func TestGCSSetupCommandsWithoutPrefixGrantTheWholeBucket(t *testing.T) {
 }
 
 func TestGCSUploaderPrefixMatchesTheUploaders(t *testing.T) {
-	for in, want := range map[string]string{"/agent-traces/": "agent-traces", " a/b ": "a/b", "/": "", "": ""} {
+	for in, want := range map[string]string{
+		"/agent-traces/":     "agent-traces",
+		" a/b ":              "a/b",
+		"/":                  "",
+		"":                   "",
+		"agent-traces//team": "agent-traces/team",
+		"a/./b/../c":         "a/b/c",
+		"a / b":              "a/b",
+		`team\a`:             "team-a",
+	} {
 		if got := gcsUploaderPrefix(in); got != want {
 			t.Fatalf("gcsUploaderPrefix(%q) = %q, want %q", in, got, want)
 		}
@@ -223,16 +236,34 @@ func TestGCSConditionFlagEscapes(t *testing.T) {
 	}
 }
 
-func fakeGCloud(t *testing.T, respond func(args []string) ([]byte, error)) *[]string {
+// fakeGCloud answers gcloud with stdout, stderr and an error.
+func fakeGCloud(t *testing.T, respond func(args []string) (string, string, error)) *[]string {
 	t.Helper()
 	var calls []string
-	prev := runGCloudCommand
-	runGCloudCommand = func(args ...string) ([]byte, error) {
+	prev := runGCloudOutput
+	runGCloudOutput = func(args ...string) ([]byte, []byte, error) {
 		calls = append(calls, shellCommand(args...))
-		return respond(args)
+		stdout, stderr, err := respond(args)
+		return []byte(stdout), []byte(stderr), err
 	}
-	t.Cleanup(func() { runGCloudCommand = prev })
+	t.Cleanup(func() { runGCloudOutput = prev })
 	return &calls
+}
+
+const gcsUpdateNotice = "\nUpdates are available for some Google Cloud CLI components.  To install them,\nplease run:\n  $ gcloud components update\n"
+
+// gcsPolicyWithUploader is a bucket policy that grants the test uploader
+// roles/storage.objectUser under condition, or on the whole bucket when nil.
+func gcsPolicyWithUploader(condition *gcsIAMCondition) string {
+	binding := map[string]any{"role": "roles/storage.objectUser", "members": []string{"serviceAccount:uploader@asymptote-code.iam.gserviceaccount.com"}}
+	if condition != nil {
+		binding["condition"] = condition
+	}
+	data, _ := json.Marshal(map[string]any{"bindings": []any{
+		map[string]any{"role": "roles/storage.legacyBucketOwner", "members": []string{"projectOwner:asymptote-code"}},
+		binding,
+	}})
+	return string(data)
 }
 
 func setGCSSetupOpts(t *testing.T, prefix string) {
@@ -251,14 +282,14 @@ func setGCSSetupOpts(t *testing.T, prefix string) {
 
 func TestGCSSetupApplyRunsThePrintedCommands(t *testing.T) {
 	setGCSSetupOpts(t, "/agent-traces/")
-	calls := fakeGCloud(t, func(args []string) ([]byte, error) {
+	calls := fakeGCloud(t, func(args []string) (string, string, error) {
 		if args[3] == "describe" && args[1] == "storage" {
-			return []byte("True\n"), nil
+			return "True\n", gcsUpdateNotice, nil
 		}
-		if args[3] == "remove-iam-policy-binding" {
-			return []byte("ERROR: Policy binding with the specified principal, role, and condition not found!"), errors.New("exit status 1")
+		if args[3] == "get-iam-policy" {
+			return `{"bindings": [], "etag": "CAE="}`, gcsUpdateNotice, nil
 		}
-		return nil, nil
+		return "", "", nil
 	})
 	if err := runCloudGCSSetup(nil, nil); err != nil {
 		t.Fatalf("runCloudGCSSetup: %v", err)
@@ -271,6 +302,9 @@ func TestGCSSetupApplyRunsThePrintedCommands(t *testing.T) {
 		shellCommand(printed[5]...),
 		shellCommand(printed[6]...),
 	}
+	if len(printed) != 7 {
+		t.Fatalf("printed %d commands, want 7", len(printed))
+	}
 	if strings.Join(*calls, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("apply ran\n%s\nwant\n%s", strings.Join(*calls, "\n"), strings.Join(want, "\n"))
 	}
@@ -278,11 +312,11 @@ func TestGCSSetupApplyRunsThePrintedCommands(t *testing.T) {
 
 func TestGCSSetupApplyRefusesABucketWithoutUniformAccess(t *testing.T) {
 	setGCSSetupOpts(t, "agent-traces")
-	calls := fakeGCloud(t, func(args []string) ([]byte, error) {
+	calls := fakeGCloud(t, func(args []string) (string, string, error) {
 		if args[3] == "describe" && args[1] == "storage" {
-			return []byte("False\n"), nil
+			return "False\n", "", nil
 		}
-		return nil, nil
+		return "", "", nil
 	})
 	err := runCloudGCSSetup(nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "gcloud storage buckets update gs://bucket --uniform-bucket-level-access") {
@@ -297,11 +331,11 @@ func TestGCSSetupApplyRefusesABucketWithoutUniformAccess(t *testing.T) {
 
 func TestGCSSetupApplyWithoutPrefixAcceptsAnyBucket(t *testing.T) {
 	setGCSSetupOpts(t, "")
-	calls := fakeGCloud(t, func(args []string) ([]byte, error) {
+	calls := fakeGCloud(t, func(args []string) (string, string, error) {
 		if args[3] == "describe" && args[1] == "storage" {
-			return []byte("False\n"), nil
+			return "False\n", "", nil
 		}
-		return nil, nil
+		return "", "", nil
 	})
 	if err := runCloudGCSSetup(nil, nil); err != nil {
 		t.Fatalf("runCloudGCSSetup: %v", err)
@@ -309,6 +343,70 @@ func TestGCSSetupApplyWithoutPrefixAcceptsAnyBucket(t *testing.T) {
 	last := (*calls)[len(*calls)-1]
 	if strings.Contains(last, "--condition") || !strings.Contains(last, "add-iam-policy-binding") {
 		t.Fatalf("want an unconditioned grant last, got %s", last)
+	}
+}
+
+func TestGCSSetupApplyKeepsAnEarlierWholeBucketGrant(t *testing.T) {
+	setGCSSetupOpts(t, "agent-traces")
+	calls := fakeGCloud(t, func(args []string) (string, string, error) {
+		switch args[3] {
+		case "describe":
+			return "True\n", "", nil
+		case "get-iam-policy":
+			return gcsPolicyWithUploader(nil), "", nil
+		}
+		return "", "", nil
+	})
+	if err := runCloudGCSSetup(nil, nil); err != nil {
+		t.Fatalf("runCloudGCSSetup: %v", err)
+	}
+	for _, call := range *calls {
+		if strings.Contains(call, "remove-iam-policy-binding") {
+			t.Fatalf("keys of the account may upload under other prefixes; the whole-bucket grant must stay: %s", call)
+		}
+	}
+	if last := (*calls)[len(*calls)-1]; !strings.Contains(last, "add-iam-policy-binding") || !strings.Contains(last, "--condition") {
+		t.Fatalf("want the conditioned grant added, got %s", last)
+	}
+}
+
+func TestGCSSetupApplyRefusesASecondPrefixOnOneAccount(t *testing.T) {
+	setGCSSetupOpts(t, "agent-traces/customer=b")
+	other := &gcsIAMCondition{Expression: gcsPrefixConditionExpression("bucket", "agent-traces/customer=a"), Title: gcsPrefixConditionTitle}
+	calls := fakeGCloud(t, func(args []string) (string, string, error) {
+		switch args[3] {
+		case "describe":
+			return "True\n", "", nil
+		case "get-iam-policy":
+			return gcsPolicyWithUploader(other), "", nil
+		}
+		return "", "", nil
+	})
+	err := runCloudGCSSetup(nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "--service-account") || !strings.Contains(err.Error(), "customer=a") {
+		t.Fatalf("want a refusal naming the other prefix and --service-account, got %v", err)
+	}
+	for _, call := range *calls {
+		if strings.Contains(call, "add-iam-policy-binding") {
+			t.Fatalf("no grant should be made: %s", call)
+		}
+	}
+}
+
+func TestGCSSetupApplyRerunsForTheSamePrefix(t *testing.T) {
+	setGCSSetupOpts(t, "agent-traces")
+	same := &gcsIAMCondition{Expression: gcsPrefixConditionExpression("bucket", "agent-traces"), Title: gcsPrefixConditionTitle}
+	fakeGCloud(t, func(args []string) (string, string, error) {
+		switch args[3] {
+		case "describe":
+			return "True\n", "", nil
+		case "get-iam-policy":
+			return gcsPolicyWithUploader(same), "", nil
+		}
+		return "", "", nil
+	})
+	if err := runCloudGCSSetup(nil, nil); err != nil {
+		t.Fatalf("runCloudGCSSetup: %v", err)
 	}
 }
 
