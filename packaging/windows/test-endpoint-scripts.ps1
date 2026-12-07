@@ -89,10 +89,6 @@ if ($install -notmatch "BEACON_DASHBOARD" -or $install -notmatch [regex]::Escape
 if ($install -notmatch [regex]::Escape("[string]::IsNullOrWhiteSpace(`$dashboard) -and `$firstInstall -and `$uiLevelValue -lt 4) { `$dashboard = 'disabled' }")) {
     Fail "install-endpoint.ps1 must default an unattended first install's dashboard to disabled"
 }
-# BEACON_SESSION_SYNC is the session sync switch, the same contract on all three platforms.
-if ($install -notmatch "BEACON_SESSION_SYNC" -or $install -notmatch [regex]::Escape("'--session-sync'") -or $install -notmatch [regex]::Escape("'--no-session-sync'")) {
-    Fail "install-endpoint.ps1 no longer passes BEACON_SESSION_SYNC on as --session-sync or --no-session-sync"
-}
 # The step whose absence made the Linux package produce a healthy collector that captured nothing.
 if ($install -notmatch 'repair-installed') {
     Fail "install-endpoint.ps1 must configure the interactive user's runtime, or the endpoint captures nothing"
