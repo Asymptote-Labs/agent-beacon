@@ -134,9 +134,9 @@ const maxConcurrentPolicyRequests = 16
 // files (Junie's 30 s), so the hook always answers rather than being killed.
 var policyCallBudget = 20 * time.Second
 
-// errPatchTooLargeToCheck is the reason a call is refused when Beacon could not get the provider's
-// answer about every one of its files inside policyCallBudget.
-const errPatchTooLargeToCheck = "Beacon could not get the policy provider's answer about every file of this patch in time; split it into smaller patches"
+// errPatchTooLargeToCheck is the reason a call is refused when Beacon could not ask the provider
+// about every one of its files inside policyCallBudget.
+const errPatchTooLargeToCheck = "Beacon could not ask the policy provider about every file of this patch in time; split it into smaller patches"
 
 // evaluateCandidates asks the provider about every candidate and returns the first denial in
 // candidate order, with its index; or, when the budget ran out before every candidate was asked,
@@ -144,14 +144,18 @@ const errPatchTooLargeToCheck = "Beacon could not get the policy provider's answ
 //
 // The requests run concurrently, as many at once as policyConcurrency allows, and each one starts
 // only if a full policy.Timeout still fits in policyCallBudget, so every request that runs gets the
-// time a lone request gets. A file can then be left without an answer two ways: Beacon never asked,
-// because the call named more files than fit in the budget, or the provider failed or timed out on
-// it. The two are treated alike. When the provider answered any other file of the call, it is
-// working, and allowing the unanswered files would let an agent get a denied path past it: by
-// padding a patch until that path is never asked about, or by running enough copies at once that a
-// provider whose speed is not set by the CPU (a network lookup, a lock) times out on it. So the
-// call is refused, with a reason that tells the agent to split it. Only when the provider answered
-// no file at all is it not working, and the call fails open as any call to a broken provider does.
+// time a lone request gets -- for a provider whose speed is set by the CPU. One whose speed is not
+// (a network lookup, a lock) can still time out because of the copies beside it, so a file the
+// provider failed or timed out on is asked again, alone, while a full timeout still fits. That
+// answer is the file's, with the seam's ordinary fail-open: a provider that errors or times out on
+// a file asked alone allows that file, as it allows any call (a rename's source, which carries no
+// diff, is one such file for some providers).
+//
+// A file Beacon never asked, because the call named more files than fit in the budget, is
+// different. When the provider answered any file of the call, it is working, and allowing the
+// unasked files would let an agent pad a patch until a denied path is never asked about, so the
+// call is refused, with a reason that tells the agent to split it. Only when it answered no file
+// at all is it not working, and the call fails open as any call to a broken provider does.
 //
 // One candidate is a call as it always was: asked once, never refused for size.
 func evaluateCandidates(phase policycontract.Phase, candidates []policyCandidate) (policycontract.Response, int) {
@@ -184,20 +188,46 @@ func evaluateCandidates(phase policycontract.Phase, candidates []policyCandidate
 			return resp, i
 		}
 	}
-	// A file with no answer -- never asked, or asked and failed or timed out -- refuses a call of
-	// several files whenever the provider answered any other: it is working, and allowing the file
-	// would let a denied path through (see above). A provider that answered nothing at all is not
-	// working, and a call to it fails open however many files it names. One candidate is never
-	// refused here: its failure is the seam's ordinary fail-open.
-	unanswered, anyAnswered := false, false
-	for i := range candidates {
-		if asked[i] && answered[i] {
-			anyAnswered = true
-		} else {
-			unanswered = true
+	// A provider that answered no file is not working, and the call fails open below without the
+	// time a retry of every file would cost.
+	answeredAny := false
+	for _, ok := range answered {
+		answeredAny = answeredAny || ok
+	}
+	if len(candidates) > 1 && answeredAny {
+		for i := range candidates {
+			if !asked[i] || answered[i] {
+				continue
+			}
+			// Asked alone, the file gets the time a lone request gets. With no room left for that
+			// it counts as never asked.
+			if time.Until(deadline) < policy.Timeout {
+				asked[i] = false
+				continue
+			}
+			var resp policycontract.Response
+			resp, answered[i] = policy.EvaluateAnswered(context.Background(), policy.Request{
+				Phase:    phase,
+				Platform: platformFlag,
+				Event:    candidates[i].event(),
+			})
+			if resp.Denied() {
+				return resp, i
+			}
 		}
 	}
-	if len(candidates) > 1 && unanswered && anyAnswered {
+	// Files never asked refuse the call whenever the provider gave a real answer about any file:
+	// it is working (see above). A file asked and asked again that still got no answer is allowed
+	// by the seam's fail-open, as a lone call would be.
+	unasked, anyAnswered := false, false
+	for i := range candidates {
+		if !asked[i] {
+			unasked = true
+		} else if answered[i] {
+			anyAnswered = true
+		}
+	}
+	if unasked && anyAnswered {
 		return policycontract.Response{Decision: policycontract.DecisionDeny, Reason: errPatchTooLargeToCheck}, -1
 	}
 	if len(responses) == 0 {
