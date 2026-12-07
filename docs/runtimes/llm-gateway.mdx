@@ -168,6 +168,19 @@ Replies carry `gen_ai.response.id`, the provider's message id, which is the same
 endpoint's session readers record, so a gateway's and an endpoint's record of one model call can
 be matched.
 
+<Warning>
+A gateway's `command.executed`, `file.read` and `mcp.tool_invoked` events are the model's
+requests, not proof that anything ran. The harness may refuse the call, an operator may deny it,
+or a policy may block it. They use the same action names an endpoint writes after a command
+runs. Only `harness.collection_method: gateway` tells them apart. `event.fidelity` does not.
+A query or rule about actions that ran should exclude them, for example
+`e.harness.collection_method != "gateway"` in a threat rule. A query or rule that judges
+requests before they run can keep them. To match a request with the endpoint's record of the
+same call, use `session.id` and `gen_ai.tool.call.id`, the provider's tool call id. Claude Code
+and Codex record that id too. See
+[Requested and executed actions](/detections/standard#requested-and-executed-actions).
+</Warning>
+
 ### Tool bindings
 
 The gateway has built-in tool bindings for Claude Code, Codex, OpenCode, omp, Gemini CLI, and

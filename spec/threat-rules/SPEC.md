@@ -620,6 +620,58 @@ the steps in both orders still fires once. A single event never satisfies two st
   not type to `bool`. Because field paths are checked against the event schema, a typo
   like `e.fil.path` is a load-time error.
 
+## Requested and executed actions
+
+`event.action` names the action an event is about, not proof that the action happened. Most
+writers record a command, a read or an MCP call when the runtime reports it. An LLM gateway
+(`harness.collection_method == "gateway"`) records it earlier: when the model's reply asks for
+it, before the harness acts on it. A gateway records the request under the action it asks for,
+the same action an endpoint writer records once the action has happened:
+
+| The model's reply asks for | Gateway event |
+|---|---|
+| A shell command | `command.executed`, with `command.command` |
+| A file read | `file.read`, with `file.path` |
+| An MCP tool call | `mcp.tool_invoked`, with `mcp.server` and `mcp.tool` |
+| Any other tool call | `tool.invoked` |
+
+Such an event is the model's request. The harness may still refuse it, an operator may deny it,
+a policy may block it, or it may fail before it starts. `harness.collection_method` is the field
+that tells a request from an endpoint record. `event.fidelity` does not: a gateway writes the
+first three of these actions as `inferred` and `tool.invoked` as `observed`, and endpoint
+writers use both values for their own reasons.
+
+A gateway also records a tool's result when the next request carries it back to the model: a
+read's or an MCP tool's result as `file.read` or `mcp.tool_invoked` with
+`gen_ai.tool.call.result` and without the call's `file.path`, `mcp.server` or `mcp.tool`, and any
+other result as `tool.completed`, or `tool.failed` for an error. A result says the client sent a
+result back. It is not the endpoint's own record of the action.
+
+Rules SHOULD treat requested actions as follows:
+
+- A rule about an action that took place (a command ran, a file was read, data left the
+  machine) SHOULD exclude requests from each step that needs the action to have happened:
+  `e.harness.collection_method != "gateway" && e.event.action == "command.executed" && ...`.
+  This matters most for a correlation. An ordered pair such as "an approval was denied, then the
+  command ran" also holds when the model asks for the denied command again, because the gateway
+  records the second request as `command.executed`.
+- A rule meant to judge the request itself, so that a gateway can flag or block a command or
+  read before it runs, needs no test on the collection method. Its `description` SHOULD say that
+  it fires on requested actions in a gateway's log.
+- A rule that tests neither fires on both. When a gateway's log and an endpoint's log are scanned
+  together, a single-event rule on these actions can fire twice for one tool call: once on the
+  gateway's request and once on the endpoint's record. The two events have different `event.id`s.
+
+A gateway event carries the provider's id for the tool call in `gen_ai.tool.call.id`. Endpoint
+writers put the runtime's own id for the call in the same field, and for runtimes that use the
+provider's id (Claude Code's `tool_use_id`, Codex's `call_id`) the two records of one call share
+it. The gateway's reply events (`agent.message`, `token.usage`) carry the provider's message id in
+`gen_ai.response.id`. A correlation in this format joins steps by `scope` and order only, not by
+field value, so a rule cannot require that two steps share a tool call id. Pair a request with
+the endpoint's record of it in the system that holds both logs, by `session.id` and
+`gen_ai.tool.call.id`. A request with no endpoint record is a call that did not run, or ran
+somewhere Beacon does not record.
+
 ## Predicates
 
 Since v2.0. A predicate is a named expression a rule calls like a function:
