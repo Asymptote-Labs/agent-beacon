@@ -351,6 +351,19 @@ jobs:
           go-version-file: beacon-sandbox/go.mod
           modules: |
             beacon-sandbox
+      # Fails when a tracked Go file is not gofmt-formatted, so contributors who run gofmt on
+      # save never produce unrelated diffs. It lists every tracked .go file rather than naming
+      # modules, so a new Go module is covered without editing this step. gofmt needs no module
+      # and no build, and there is no generated Go code to exclude.
+      - name: Check Go formatting
+        run: |
+          unformatted=$(git ls-files -z '*.go' | xargs -0 gofmt -l)
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted Go files (run gofmt -w on them):" >&2
+            echo "$unformatted" >&2
+            echo "$unformatted" | xargs gofmt -d
+            exit 1
+          fi
       # These tests are hermetic: no Modal account, no Anthropic key, no sandbox, and no
       # paid resources. (Go module downloads still happen, as in every other job here.)
       # They gate because they are what makes a green verification run mean
