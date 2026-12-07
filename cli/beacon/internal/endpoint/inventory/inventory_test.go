@@ -498,6 +498,9 @@ func TestScanIncludesAllSupportedCurrentUserAndProjectConfigs(t *testing.T) {
 	t.Setenv("GEMINI_CLI_HOME", "")
 	// Qwen Code's settings.json follows QWEN_HOME.
 	t.Setenv("QWEN_HOME", "")
+	// Cortex Code's hooks.json follows CORTEX_HOME, then SNOWFLAKE_HOME.
+	t.Setenv("CORTEX_HOME", "")
+	t.Setenv("SNOWFLAKE_HOME", "")
 	// Hermes's config.yaml follows HERMES_HOME, its data-dir suffix and, on Windows, LOCALAPPDATA.
 	hermesRoot := hermesDefaultRoot(t, home)
 
@@ -603,6 +606,9 @@ func TestScanIncludesAllSupportedCurrentUserAndProjectConfigs(t *testing.T) {
 		// rather than the file existing. The project scope is absent because Kimi Code reads one
 		// user-level config file and has no project-level config mechanism at all.
 		{runtime: "kimi_code", path: filepath.Join(kimiUserDir(home), "config.toml"), scope: ScopeUser, format: formatTOML, kind: KindNativeConfig},
+		// Cortex Code's user hooks.json and its own project settings file.
+		{runtime: "cortex_code", path: filepath.Join(home, ".snowflake", "cortex", "hooks.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
+		{runtime: "cortex_code", path: filepath.Join(work, ".cortex", "settings.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
 		// Auggie CLI's whole settings, user and workspace; Beacon's hooks are merged into `hooks`.
 		{runtime: "auggie", path: filepath.Join(auggieUserDir(home), "settings.json"), scope: ScopeUser, format: formatJSON, kind: KindNativeConfig},
 		{runtime: "auggie", path: filepath.Join(work, ".augment", "settings.json"), scope: ScopeProject, format: formatJSON, kind: KindNativeConfig},

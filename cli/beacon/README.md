@@ -737,6 +737,20 @@ a deny raised while answering the second cannot take effect, because that event
 is observation-only, so the seam declines to raise one there rather than writing
 denial telemetry for a call that was not denied.
 
+The Snowflake Cortex Code integration merges its entries into the `hooks`
+object of Cortex Code's `hooks.json` (`$CORTEX_HOME`, else
+`$SNOWFLAKE_HOME/cortex`, else `~/.snowflake/cortex`), or at project scope
+`.cortex/settings.json`, which Cortex Code loads only in a trusted folder. The
+shared settings writer keeps every other key and hook. Cortex Code also runs the
+hooks in `~/.claude/settings.json`; Beacon's Claude Code hook recognizes such a
+run (`CORTEX_PROJECT_DIR` set, a `.json` transcript), records it as
+`cortex_code`, and writes nothing when Beacon's own Cortex Code hook runs the
+same subcommand. Beacon never registers `PermissionRequest` there: it carries no
+decision, and any hook for it turns off Cortex Code's headless auto-deny. Beacon
+writes nothing to a Cortex Code hook's stdout, which is added to the model's
+context; the policy seam denies with exit code 2. On Windows the hook command
+starts with PowerShell's call operator.
+
 The Auggie CLI integration merges its entries into the `hooks` object of
 Auggie's own `settings.json` (in `$AUGGIE_CODING_AGENT_DIR`, else
 `$AUGMENT_CACHE_DIR`, else `~/.augment`), or with `--level project` into the

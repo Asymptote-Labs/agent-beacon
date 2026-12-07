@@ -122,6 +122,8 @@ func TestIsEndpointHookRecognizesEveryWrittenShape(t *testing.T) {
 		{"Claude web", `BEACON_ENDPOINT_MODE=1 BEACON_ENDPOINT_LOG='/tmp/runtime.jsonl' '/opt/beacon/beacon-hooks' --platform claude session-start`, "claude"},
 		{"renamed binary as the executable", `BEACON_ENDPOINT_MODE=1 old-beacon-hooks --platform claude post-tool`, "claude"},
 		{"legacy binary", `/tmp/asym-hooks --platform claude post-tool`, "claude"},
+		{"Cortex Code on Windows, through PowerShell's call operator", `& 'C:\Users\dev\.beacon\endpoint\hooks\beacon-hooks.exe' --platform cortex --log 'C:\Users\dev\.beacon\endpoint\logs\runtime.jsonl' --config 'C:\Users\dev\.beacon\endpoint\config.json' pre-tool`, "cortex"},
+		{"PowerShell, a doubled quote in the path", `& 'C:\Users\o''brien\beacon-hooks.exe' --platform cortex --log 'C:\r.jsonl' stop`, "cortex"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -229,5 +231,24 @@ func TestCarriesEndpointSettingsRecognizesBothSpellings(t *testing.T) {
 		if CarriesEndpointSettings(command) {
 			t.Fatalf("endpoint settings falsely detected in %q", command)
 		}
+	}
+}
+
+// A Cortex Code hook on Windows is a PowerShell command: a quote inside a single-quoted path is
+// written twice, and the command ends with `; exit $LASTEXITCODE` so the hook's exit code reaches
+// Cortex Code. Both have to read back as the command Beacon wrote.
+func TestFieldsReadsAPowerShellCommand(t *testing.T) {
+	command := `& 'C:\Users\o''brien\beacon-hooks.exe' --platform cortex --log 'C:\Users\o''brien\runtime.jsonl' pre-tool; exit $LASTEXITCODE`
+	want := []string{"&", `C:\Users\o'brien\beacon-hooks.exe`, "--platform", "cortex", "--log", `C:\Users\o'brien\runtime.jsonl`, "pre-tool"}
+	if got := Fields(command); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Fields =\n  %q\nwant\n  %q", got, want)
+	}
+	if !Runs(command, "cortex", "pre-tool") {
+		t.Fatalf("Runs(%q) = false", command)
+	}
+	// Without the call operator the command is not PowerShell, and a POSIX command keeps its rules:
+	// '' is an empty quoted run there, and a ; inside quotes is text.
+	if got := Fields(`'/opt/a''b/beacon-hooks' --log '/tmp/x;y'`); !reflect.DeepEqual(got, []string{"/opt/ab/beacon-hooks", "--log", "/tmp/x;y"}) {
+		t.Fatalf("POSIX Fields = %q", got)
 	}
 }

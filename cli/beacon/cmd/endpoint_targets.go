@@ -62,6 +62,7 @@ var autoEndpointTargets = map[string]autoEndpointTarget{
 	"deepseek_harness": {Hooks: []string{"dsh"}},
 	"qwen_code":        {Hooks: []string{"qwen"}},
 	"kimi_code":        {Hooks: []string{"kimi"}},
+	"cortex_code":      {Hooks: []string{"cortex"}},
 	"auggie":           {Hooks: []string{"auggie"}},
 	"junie_cli":        {Hooks: []string{"junie"}},
 	"kiro":             {Hooks: []string{"kiro"}},
@@ -181,6 +182,12 @@ var harnessTargets = []harnessTarget{
 	// unmapped. Bare "kimi" is accepted here and not there for the same reason it is accepted in
 	// the harness normalizer: it is the name of the thing the operator runs.
 	{name: "kimi", endpointKind: endpointTargetHook, endpointAliases: []string{"kimi", "kimi-code", "kimi-code-cli"}, hookAliases: []string{"kimi", "kimi-code", "kimi-code-cli"}},
+	// Snowflake Cortex Code. "cortex" is the binary and the --platform value; "cortex-code" and
+	// "cortex_code" are the product and the canonical harness name, so a row read out of the
+	// runtime log resolves to the runtime it names. Bare "snowflake" is deliberately not an alias:
+	// it is the vendor, and Snowflake ships other things called Cortex (Cortex Analyst, Cortex
+	// Search) that are services, not this agent.
+	{name: "cortex", endpointKind: endpointTargetHook, endpointAliases: []string{"cortex", "cortex-code", "snowflake-cortex-code"}, hookAliases: []string{"cortex", "cortex-code", "snowflake-cortex-code"}},
 	// Augment's Auggie CLI. "auggie" is the binary, the --platform value and the canonical harness
 	// name; "auggie-cli" is the product's name. Bare "augment" is not an alias: it names the
 	// company and its IDE extensions, which this installer does not configure.
