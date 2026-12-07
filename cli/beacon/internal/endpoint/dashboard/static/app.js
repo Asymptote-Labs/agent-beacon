@@ -104,6 +104,20 @@ function queryFromFilters() {
   return params.toString();
 }
 
+// Whether the Sessions page has a filter or search applied beyond the defaults
+// (the "Captured sessions" tab and the result limit). It tells "nothing
+// captured yet" apart from "nothing matches the search".
+function hasActiveSessionFilters() {
+  const params = new URLSearchParams(queryFromFilters());
+  for (const [key, value] of params.entries()) {
+    if (key === "limit") continue;
+    if (key === "session_state" && (value === "" || value === "captured")) continue;
+    if (!value) continue;
+    return true;
+  }
+  return false;
+}
+
 function hydrateFiltersFromURL() {
   if (!$("#filters")) return;
   const params = new URLSearchParams(window.location.search);
@@ -1523,7 +1537,10 @@ function renderSessions() {
     return;
   }
   if (!state.sessions.length) {
-    $("#events").innerHTML = `<tr><td colspan="9">No sessions match this search. Clear filters or broaden the query.</td></tr>`;
+    const message = hasActiveSessionFilters()
+      ? "No sessions match this search. Clear filters or broaden the query."
+      : "No sessions captured yet. Run a supported agent, or `beacon endpoint test-event`. If nothing appears, run `beacon endpoint doctor`.";
+    $("#events").innerHTML = `<tr><td colspan="9">${message}</td></tr>`;
     return;
   }
   $("#events").innerHTML = state.sessions
@@ -2776,7 +2793,7 @@ function renderDetections(resp) {
   const tbody = $("#detections-rows");
   if (!tbody) return;
   if (!rules.length) {
-    tbody.innerHTML = `<tr><td colspan="7" class="muted">No active rules.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="7" class="muted">No active rules. Run <code>beacon rules pull</code> to fetch the rule set.</td></tr>`;
     return;
   }
   tbody.innerHTML = rules
@@ -2868,7 +2885,7 @@ function renderFindings(resp) {
   if (!tbody) return;
   if (!findings.length) {
     state.findingsExpanded.clear();
-    tbody.innerHTML = `<tr><td colspan="5" class="muted">No findings.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="5" class="muted">No findings. No rule matched the captured events yet.</td></tr>`;
     return;
   }
   tbody.innerHTML = findings
@@ -3177,7 +3194,7 @@ function renderMemoryTable(selector, items, rowFn) {
     const cell = document.createElement("td");
     cell.colSpan = 5;
     cell.className = "muted";
-    cell.textContent = "No records yet.";
+    cell.innerHTML = `No records yet. See the <a href="https://github.com/Asymptote-Labs/agent-beacon/blob/main/docs/cli/memory.mdx" target="_blank" rel="noopener noreferrer">memory docs</a> to review traces into approved memory.`;
     row.append(cell);
     tbody.append(row);
     return;

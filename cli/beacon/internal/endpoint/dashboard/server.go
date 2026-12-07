@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/auth"
@@ -423,6 +424,9 @@ func ListenAndServe(opts Options) error {
 	}
 	ln, err := net.Listen("tcp", opts.Addr)
 	if err != nil {
+		if errors.Is(err, syscall.EADDRINUSE) {
+			return fmt.Errorf("cannot listen on %s: another dashboard is probably running; stop it or pass --addr 127.0.0.1:0: %w", opts.Addr, err)
+		}
 		return err
 	}
 	if opts.Ready != nil {
