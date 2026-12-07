@@ -257,7 +257,9 @@ esac
 ARCHIVE="beacon_${BEACON_VERSION#v}_${OS}_${ARCH}.tar.gz"
 BASE="https://github.com/asymptote-labs/agent-beacon/releases/download/${BEACON_VERSION}"
 curl -fsSL "${BASE}/${ARCHIVE}" -o "/tmp/beacon/${ARCHIVE}"
-tar -xzf "/tmp/beacon/${ARCHIVE}" -C /tmp/beacon/bin
+# Run as root, tar would keep the owner stored in the archive (a CI uid), and an account with that
+# uid could replace the binaries the hooks run.
+tar --no-same-owner -xzf "/tmp/beacon/${ARCHIVE}" -C /tmp/beacon/bin
 chmod +x /tmp/beacon/bin/beacon /tmp/beacon/bin/beacon-hooks 2>/dev/null || true
 
 REPO_ROOT="${BEACON_CLOUD_REPO_DIR:-}"
@@ -326,7 +328,9 @@ esac
 ARCHIVE="beacon_${BEACON_VERSION#v}_${OS}_${ARCH}.tar.gz"
 BASE="https://github.com/asymptote-labs/agent-beacon/releases/download/${BEACON_VERSION}"
 curl -fsSL "${BASE}/${ARCHIVE}" -o "/tmp/beacon/${ARCHIVE}"
-tar -xzf "/tmp/beacon/${ARCHIVE}" -C /tmp/beacon/bin beacon-hooks
+# Run as root, tar would keep the owner stored in the archive (a CI uid), and an account with that
+# uid could replace the binary every hook runs.
+tar --no-same-owner -xzf "/tmp/beacon/${ARCHIVE}" -C /tmp/beacon/bin beacon-hooks
 rm -f "/tmp/beacon/${ARCHIVE}"
 chmod +x /tmp/beacon/bin/beacon-hooks
 echo "Beacon installed /tmp/beacon/bin/beacon-hooks"
