@@ -57,6 +57,38 @@ if ($install -notmatch "BEACON_LOG_ACCESS" -or $install -notmatch [regex]::Escap
 if ($install -notmatch "BEACON_LOG_READERS" -or $install -notmatch [regex]::Escape("'--log-readers'")) {
     Fail "install-endpoint.ps1 no longer passes BEACON_LOG_READERS on as --log-readers"
 }
+# Splunk and Falcon settings use the same names and flags as macOS. Each one must be read through
+# Get-BeaconSetting so the environment wins over the administrator-controlled policy key.
+$forwardingSettings = @(
+    [pscustomobject]@{ Setting = 'BEACON_SPLUNK_HEC_ENDPOINT'; Flag = '--splunk-hec-endpoint'; Default = '' }
+    [pscustomobject]@{ Setting = 'BEACON_SPLUNK_HEC_TOKEN'; Flag = '--splunk-hec-token'; Default = '' }
+    [pscustomobject]@{ Setting = 'BEACON_SPLUNK_INDEX'; Flag = '--splunk-index'; Default = '' }
+    [pscustomobject]@{ Setting = 'BEACON_SPLUNK_SOURCE'; Flag = '--splunk-source'; Default = '' }
+    [pscustomobject]@{ Setting = 'BEACON_SPLUNK_SOURCETYPE'; Flag = '--splunk-sourcetype'; Default = '' }
+    [pscustomobject]@{ Setting = 'BEACON_SPLUNK_INSECURE_SKIP_VERIFY'; Flag = '--splunk-insecure-skip-verify'; Default = '0' }
+    [pscustomobject]@{ Setting = 'BEACON_SPLUNK_CA_FILE'; Flag = '--splunk-ca-file'; Default = '' }
+    [pscustomobject]@{ Setting = 'BEACON_FALCON_HEC_ENDPOINT'; Flag = '--falcon-hec-endpoint'; Default = '' }
+    [pscustomobject]@{ Setting = 'BEACON_FALCON_HEC_TOKEN'; Flag = '--falcon-hec-token'; Default = '' }
+    [pscustomobject]@{ Setting = 'BEACON_FALCON_INDEX'; Flag = '--falcon-index'; Default = '' }
+    [pscustomobject]@{ Setting = 'BEACON_FALCON_SOURCE'; Flag = '--falcon-source'; Default = '' }
+    [pscustomobject]@{ Setting = 'BEACON_FALCON_SOURCETYPE'; Flag = '--falcon-sourcetype'; Default = '' }
+    [pscustomobject]@{ Setting = 'BEACON_FALCON_INSECURE_SKIP_VERIFY'; Flag = '--falcon-insecure-skip-verify'; Default = '0' }
+    [pscustomobject]@{ Setting = 'BEACON_FALCON_CA_FILE'; Flag = '--falcon-ca-file'; Default = '' }
+)
+foreach ($contract in $forwardingSettings) {
+    $read = "Get-BeaconSetting '$($contract.Setting)' '$($contract.Default)'"
+    if ($install -notmatch [regex]::Escape($read)) {
+        Fail "install-endpoint.ps1 no longer reads $($contract.Setting) through Get-BeaconSetting"
+    }
+    if ($install -notmatch [regex]::Escape("'$($contract.Flag)'")) {
+        Fail "install-endpoint.ps1 no longer passes $($contract.Setting) on as $($contract.Flag)"
+    }
+}
+foreach ($name in @('splunkInsecureSkipVerify', 'falconInsecureSkipVerify')) {
+    if ($install -notmatch [regex]::Escape("`$$name -in @('1', 'true', 'yes')")) {
+        Fail "install-endpoint.ps1 no longer accepts 1, true and yes for $name"
+    }
+}
 # BEACON_NO_START accepts 1, true and yes, like the macOS and Linux scripts: a
 # configuration manager that writes true or yes must not silently lose the setting.
 if ($install -notmatch [regex]::Escape("-in @('1', 'true', 'yes')")) {
@@ -164,6 +196,31 @@ foreach ($entry in $quoting.GetEnumerator()) {
     }
 }
 
+# The package runner logs command lines on start, failure, timeout and exit. Token values are
+# redacted in the shared display string without changing the argument array sent to beacon.exe.
+$redactionSecret = 'windows-package-token-secret'
+$equalsRedactionSecret = 'windows-package-equals-token-secret'
+$redacted = Format-BeaconArgumentsForLog @(
+    'endpoint', 'install', '--splunk-hec-token', $redactionSecret,
+    '--falcon-hec-token', $redactionSecret,
+    "--splunk-hec-token=$equalsRedactionSecret",
+    "--falcon-hec-token=$equalsRedactionSecret",
+    '--falcon-source', 'beacon'
+)
+if ($redacted -match [regex]::Escape($redactionSecret) -or $redacted -match [regex]::Escape($equalsRedactionSecret)) {
+    Fail 'Format-BeaconArgumentsForLog included a Splunk or Falcon token'
+}
+if (([regex]::Matches($redacted, [regex]::Escape('[REDACTED]'))).Count -ne 4) {
+    Fail "Format-BeaconArgumentsForLog did not redact split and equals-form token values: $redacted"
+}
+if ($redacted -notmatch [regex]::Escape('--falcon-source beacon')) {
+    Fail "Format-BeaconArgumentsForLog removed a non-secret forwarding argument: $redacted"
+}
+$protected = Protect-BeaconLogText "before $redactionSecret after" @($redactionSecret)
+if ($protected -match [regex]::Escape($redactionSecret) -or $protected -ne 'before [REDACTED] after') {
+    Fail "Protect-BeaconLogText did not redact a token from process output: $protected"
+}
+
 # A call that outlives its bound is stopped, reported as a timeout and recorded, and an ordinary
 # call returns its own exit code. Windows-only programs stand in for beacon.exe.
 if ($IsWindows -or $env:OS -eq 'Windows_NT') {
@@ -171,6 +228,14 @@ if ($IsWindows -or $env:OS -eq 'Windows_NT') {
     Open-BeaconPackageLog 'selftest'
     $code = Invoke-BeaconBounded -Beacon $cmd -Arguments @('/d', '/c', 'exit 7') -TimeoutSeconds 30
     if ($code -ne 7) { Fail "Invoke-BeaconBounded returned $code for a call that exited 7" }
+    $code = Invoke-BeaconBounded -Beacon $cmd -Arguments @(
+        '/d', '/c', 'echo',
+        '--splunk-hec-token', $redactionSecret,
+        '--falcon-hec-token', $redactionSecret,
+        "--splunk-hec-token=$equalsRedactionSecret",
+        "--falcon-hec-token=$equalsRedactionSecret"
+    ) -TimeoutSeconds 30
+    if ($code -ne 0) { Fail "Invoke-BeaconBounded returned $code for the token redaction log check" }
     $started = Get-Date
     $code = Invoke-BeaconBounded -Beacon $cmd -Arguments @('/d', '/c', 'ping -n 60 127.0.0.1 >nul') -TimeoutSeconds 3
     $elapsed = ((Get-Date) - $started).TotalSeconds
@@ -191,6 +256,11 @@ if ($IsWindows -or $env:OS -eq 'Windows_NT') {
         if ($logText -notmatch 'exit 7:') { Fail "the package log does not record the exit code" }
         if ($logText -notmatch 'could not start') { Fail "the package log does not record a failed start" }
         if (([regex]::Matches($logText, 'TIMEOUT:')).Count -ne 1) { Fail "the package log records a timeout that did not happen" }
+        if ($logText -match [regex]::Escape($redactionSecret)) { Fail "the package log contains a Splunk or Falcon token" }
+        if ($logText -match [regex]::Escape($equalsRedactionSecret)) { Fail "the package log contains an equals-form Splunk or Falcon token" }
+        if (([regex]::Matches($logText, [regex]::Escape('[REDACTED]'))).Count -lt 2) { Fail "the package log did not redact both token values" }
+        $redactedOutput = 'stdout> --splunk-hec-token [REDACTED] --falcon-hec-token [REDACTED] --splunk-hec-token=[REDACTED] --falcon-hec-token=[REDACTED]'
+        if ($logText -notmatch [regex]::Escape($redactedOutput)) { Fail "the package log did not redact echoed split and equals-form tokens" }
         Remove-Item -LiteralPath $logPath -Force
         Write-Output 'ok: Invoke-BeaconBounded returns exit codes, stops a call past its bound, reports a failed start, and logs all three'
     }

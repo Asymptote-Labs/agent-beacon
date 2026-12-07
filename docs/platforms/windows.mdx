@@ -37,6 +37,30 @@ Set-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Beacon\Endpoint' -Name BEACON_LO
 
 An empty `BEACON_LOG_READERS` value means nobody is added to `beacon-log` implicitly. A variable set in the install step's environment wins over the policy value. The values are read on every install and upgrade.
 
+The MSI accepts these optional forwarding settings from the environment or policy key:
+
+| Forwarding setting | Value |
+|---|---|
+| `BEACON_SPLUNK_HEC_ENDPOINT` | Optional Splunk HEC URL |
+| `BEACON_SPLUNK_HEC_TOKEN` | Optional Splunk HEC token |
+| `BEACON_SPLUNK_INDEX` | Optional Splunk index |
+| `BEACON_SPLUNK_SOURCE` | Optional Splunk source |
+| `BEACON_SPLUNK_SOURCETYPE` | Optional Splunk sourcetype |
+| `BEACON_SPLUNK_INSECURE_SKIP_VERIFY` | accepts `1`, `true`, or `yes` |
+| `BEACON_SPLUNK_CA_FILE` | Optional CA certificate path |
+| `BEACON_FALCON_HEC_ENDPOINT` | Optional Falcon LogScale HEC URL |
+| `BEACON_FALCON_HEC_TOKEN` | Optional Falcon LogScale ingest token |
+| `BEACON_FALCON_INDEX` | Optional Falcon LogScale repository |
+| `BEACON_FALCON_SOURCE` | Optional Falcon LogScale source |
+| `BEACON_FALCON_SOURCETYPE` | Optional Falcon LogScale parser or sourcetype |
+| `BEACON_FALCON_INSECURE_SKIP_VERIFY` | accepts `1`, `true`, or `yes` |
+| `BEACON_FALCON_CA_FILE` | Optional Falcon LogScale CA certificate path |
+
+Any local user can read a HEC token from this policy key under its default ACL. Narrow the key's
+ACL to SYSTEM and Administrators, or set the token in the install process's environment instead.
+
+The package logs redact both HEC token values from the recorded command line.
+
 The `/l*v` log records what Windows Installer did, but not what Beacon's own install and uninstall steps printed. Those go to a separate log for each run, in the temporary directory of the account that ran the package (`C:\Windows\Temp` when a management agent installs as SYSTEM):
 
 ```powershell title="Find the logs of Beacon's install and uninstall steps"

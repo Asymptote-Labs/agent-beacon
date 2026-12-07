@@ -80,6 +80,20 @@ $httpPort = Get-BeaconSetting 'BEACON_OTLP_HTTP_PORT' '4318'
 $collector = Get-BeaconSetting 'BEACON_COLLECTOR' ''
 $service = Get-BeaconSetting 'BEACON_SERVICE' ''
 $noStart = Get-BeaconSetting 'BEACON_NO_START' '0'
+$splunkHecEndpoint = Get-BeaconSetting 'BEACON_SPLUNK_HEC_ENDPOINT' ''
+$splunkHecToken = Get-BeaconSetting 'BEACON_SPLUNK_HEC_TOKEN' ''
+$splunkIndex = Get-BeaconSetting 'BEACON_SPLUNK_INDEX' ''
+$splunkSource = Get-BeaconSetting 'BEACON_SPLUNK_SOURCE' ''
+$splunkSourcetype = Get-BeaconSetting 'BEACON_SPLUNK_SOURCETYPE' ''
+$splunkInsecureSkipVerify = Get-BeaconSetting 'BEACON_SPLUNK_INSECURE_SKIP_VERIFY' '0'
+$splunkCaFile = Get-BeaconSetting 'BEACON_SPLUNK_CA_FILE' ''
+$falconHecEndpoint = Get-BeaconSetting 'BEACON_FALCON_HEC_ENDPOINT' ''
+$falconHecToken = Get-BeaconSetting 'BEACON_FALCON_HEC_TOKEN' ''
+$falconIndex = Get-BeaconSetting 'BEACON_FALCON_INDEX' ''
+$falconSource = Get-BeaconSetting 'BEACON_FALCON_SOURCE' ''
+$falconSourcetype = Get-BeaconSetting 'BEACON_FALCON_SOURCETYPE' ''
+$falconInsecureSkipVerify = Get-BeaconSetting 'BEACON_FALCON_INSECURE_SKIP_VERIFY' '0'
+$falconCaFile = Get-BeaconSetting 'BEACON_FALCON_CA_FILE' ''
 # shared or restricted; empty keeps whatever the endpoint already has, so an upgrade never changes
 # the mode. Restricted makes the SYSTEM collector the only writer of the runtime log: hooks send their
 # events to it over a local named pipe, and only SYSTEM, Administrators and the beacon-log group can
@@ -164,6 +178,20 @@ if ($noStart -in @('1', 'true', 'yes')) { $installArgs += '--no-start' }
 if (-not [string]::IsNullOrWhiteSpace($logAccess)) { $installArgs += @('--log-access', $logAccess) }
 if (-not [string]::IsNullOrWhiteSpace($logReaders)) { $installArgs += @('--log-readers', $logReaders.Trim()) }
 if (-not [string]::IsNullOrWhiteSpace($dashboard)) { $installArgs += @('--dashboard', $dashboard) }
+if (-not [string]::IsNullOrWhiteSpace($splunkHecEndpoint)) { $installArgs += @('--splunk-hec-endpoint', $splunkHecEndpoint) }
+if (-not [string]::IsNullOrWhiteSpace($splunkHecToken)) { $installArgs += @('--splunk-hec-token', $splunkHecToken) }
+if (-not [string]::IsNullOrWhiteSpace($splunkIndex)) { $installArgs += @('--splunk-index', $splunkIndex) }
+if (-not [string]::IsNullOrWhiteSpace($splunkSource)) { $installArgs += @('--splunk-source', $splunkSource) }
+if (-not [string]::IsNullOrWhiteSpace($splunkSourcetype)) { $installArgs += @('--splunk-sourcetype', $splunkSourcetype) }
+if ($splunkInsecureSkipVerify -in @('1', 'true', 'yes')) { $installArgs += '--splunk-insecure-skip-verify' }
+if (-not [string]::IsNullOrWhiteSpace($splunkCaFile)) { $installArgs += @('--splunk-ca-file', $splunkCaFile) }
+if (-not [string]::IsNullOrWhiteSpace($falconHecEndpoint)) { $installArgs += @('--falcon-hec-endpoint', $falconHecEndpoint) }
+if (-not [string]::IsNullOrWhiteSpace($falconHecToken)) { $installArgs += @('--falcon-hec-token', $falconHecToken) }
+if (-not [string]::IsNullOrWhiteSpace($falconIndex)) { $installArgs += @('--falcon-index', $falconIndex) }
+if (-not [string]::IsNullOrWhiteSpace($falconSource)) { $installArgs += @('--falcon-source', $falconSource) }
+if (-not [string]::IsNullOrWhiteSpace($falconSourcetype)) { $installArgs += @('--falcon-sourcetype', $falconSourcetype) }
+if ($falconInsecureSkipVerify -in @('1', 'true', 'yes')) { $installArgs += '--falcon-insecure-skip-verify' }
+if (-not [string]::IsNullOrWhiteSpace($falconCaFile)) { $installArgs += @('--falcon-ca-file', $falconCaFile) }
 
 # The access control on %ProgramData%\Beacon is applied by the install itself, not here, so a fleet
 # that runs `beacon endpoint install --system` directly gets the same result as the MSI. It resets the

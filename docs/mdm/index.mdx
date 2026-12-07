@@ -61,7 +61,9 @@ off by default.
 
 Connecting packaged endpoints to Beacon Cloud is a separate, interactive step today: an admin runs `sudo /opt/beacon/bin/beacon endpoint connect --system --dashboard-url https://beacon.sh` on the machine and the approval page opens in the console user's browser. The package never enrolls a device on its own, and there is no headless enrollment for MDM fleets yet; it is a planned follow-up. See [`beacon endpoint connect`](/cli/endpoint-connect).
 
-Environment variables take precedence over MDM script parameters:
+Environment variables take precedence over MDM script parameters. The Splunk and Falcon settings
+below use the same names for the macOS, Linux, and Windows packages; Linux can read them from its
+protected defaults file, and Windows can read them from its administrator-controlled policy key.
 
 | Environment variable | Default |
 |----------------------|---------|
@@ -85,6 +87,10 @@ Environment variables take precedence over MDM script parameters:
 | `BEACON_FALCON_SOURCETYPE` | Optional Falcon LogScale parser or sourcetype |
 | `BEACON_FALCON_INSECURE_SKIP_VERIFY` | accepts `1`, `true`, or `yes` |
 | `BEACON_FALCON_CA_FILE` | Optional Falcon LogScale CA certificate path |
+
+On Windows, any local user can read a HEC token from the policy key under its default ACL. Narrow
+the key's ACL to SYSTEM and Administrators, or set the token in the install process's environment
+instead.
 
 <Note>
   Gemini CLI telemetry is opt-in. Set `BEACON_ENDPOINT_HARNESSES=claude,codex,gemini` when the deployment should manage Gemini's local OTLP settings. Supported hook runtime installation is separate from the base system package because runtime hook configuration is per user or per project. Run hook helpers only when an interactive console user is present. Manage GitHub Copilot CLI's `COPILOT_OTEL_ENABLED=true` and `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318` launch environment through MDM or another customer-owned policy; do the same for Factory Droid's `OTEL_TELEMETRY_ENDPOINT`. For OpenClaw Gateway, install the managed plugin in the account the gateway runs as (`beacon endpoint hooks install --harness openclaw`) and grant `plugins.entries.beacon-endpoint.hooks.allowConversationAccess` in OpenClaw's own config so token usage is collected; Beacon never writes that config. Its separate gateway OTLP/HTTP export is configured in OpenClaw and pointed at the Beacon collector.

@@ -149,13 +149,70 @@ rm -rf "$TMP_DIR/log"
 for value in 1 true TRUE yes YES; do
   run_install BEACON_NO_START="$value"
   has_flag --no-start || fail "BEACON_NO_START=$value did not pass --no-start"
+done
+for value in 1 true TRUE True tRuE yes YES Yes yEs; do
   run_install BEACON_SPLUNK_INSECURE_SKIP_VERIFY="$value"
   has_flag --splunk-insecure-skip-verify || fail "BEACON_SPLUNK_INSECURE_SKIP_VERIFY=$value did not pass --splunk-insecure-skip-verify"
+  run_install BEACON_FALCON_INSECURE_SKIP_VERIFY="$value"
+  has_flag --falcon-insecure-skip-verify || fail "BEACON_FALCON_INSECURE_SKIP_VERIFY=$value did not pass --falcon-insecure-skip-verify"
 done
 run_install BEACON_NO_START=0
 has_flag --no-start && fail "BEACON_NO_START=0 passed --no-start"
-run_install BEACON_SPLUNK_INSECURE_SKIP_VERIFY=false
-has_flag --splunk-insecure-skip-verify && fail "BEACON_SPLUNK_INSECURE_SKIP_VERIFY=false passed --splunk-insecure-skip-verify"
+for value in 0 false FALSE no NO; do
+  run_install BEACON_SPLUNK_INSECURE_SKIP_VERIFY="$value" BEACON_FALCON_INSECURE_SKIP_VERIFY="$value"
+  has_flag --splunk-insecure-skip-verify && fail "BEACON_SPLUNK_INSECURE_SKIP_VERIFY=$value passed --splunk-insecure-skip-verify"
+  has_flag --falcon-insecure-skip-verify && fail "BEACON_FALCON_INSECURE_SKIP_VERIFY=$value passed --falcon-insecure-skip-verify"
+done
+
+# Splunk and Falcon use the same package contract as macOS. Every non-empty setting reaches its
+# matching CLI flag.
+SPLUNK_TOKEN='splunk-secret-for-log-check'
+FALCON_TOKEN='falcon-secret-for-log-check'
+run_install \
+  BEACON_SPLUNK_HEC_ENDPOINT='https://splunk.example/services/collector?channel=beacon' \
+  BEACON_SPLUNK_HEC_TOKEN="$SPLUNK_TOKEN" \
+  BEACON_SPLUNK_INDEX='splunk-index' \
+  BEACON_SPLUNK_SOURCE='splunk-source' \
+  BEACON_SPLUNK_SOURCETYPE='splunk:sourcetype' \
+  BEACON_SPLUNK_INSECURE_SKIP_VERIFY=yes \
+  "BEACON_SPLUNK_CA_FILE=$TMP_DIR/Splunk CA.pem" \
+  BEACON_FALCON_HEC_ENDPOINT='https://falcon.example/api/v1/ingest/hec?channel=beacon' \
+  BEACON_FALCON_HEC_TOKEN="$FALCON_TOKEN" \
+  BEACON_FALCON_INDEX='falcon-repository' \
+  BEACON_FALCON_SOURCE='falcon-source' \
+  BEACON_FALCON_SOURCETYPE='falcon-parser' \
+  BEACON_FALCON_INSECURE_SKIP_VERIFY=true \
+  "BEACON_FALCON_CA_FILE=$TMP_DIR/Falcon CA.pem"
+for check in \
+  '--splunk-hec-endpoint|https://splunk.example/services/collector?channel=beacon' \
+  "--splunk-hec-token|$SPLUNK_TOKEN" \
+  '--splunk-index|splunk-index' \
+  '--splunk-source|splunk-source' \
+  '--splunk-sourcetype|splunk:sourcetype' \
+  "--splunk-ca-file|$TMP_DIR/Splunk CA.pem" \
+  '--falcon-hec-endpoint|https://falcon.example/api/v1/ingest/hec?channel=beacon' \
+  "--falcon-hec-token|$FALCON_TOKEN" \
+  '--falcon-index|falcon-repository' \
+  '--falcon-source|falcon-source' \
+  '--falcon-sourcetype|falcon-parser' \
+  "--falcon-ca-file|$TMP_DIR/Falcon CA.pem"
+do
+  flag="${check%%|*}"
+  want="${check#*|}"
+  got="$(flag_value "$flag")"
+  [ "$got" = "$want" ] || fail "$flag is '$got', want '$want'"
+done
+has_flag --splunk-insecure-skip-verify || fail "Splunk boolean setting did not reach the CLI"
+has_flag --falcon-insecure-skip-verify || fail "Falcon boolean setting did not reach the CLI"
+
+run_install
+for flag in \
+  --splunk-hec-endpoint --splunk-hec-token --splunk-index --splunk-source --splunk-sourcetype \
+  --splunk-insecure-skip-verify --splunk-ca-file --falcon-hec-endpoint --falcon-hec-token \
+  --falcon-index --falcon-source --falcon-sourcetype --falcon-insecure-skip-verify --falcon-ca-file
+do
+  has_flag "$flag" && fail "unset forwarding settings passed $flag"
+done
 
 # A defaults file supplies settings a configuration manager cannot pass through the environment.
 DEFAULTS="$TMP_DIR/default-beacon"
@@ -165,6 +222,20 @@ BEACON_LOG_ACCESS=shared
 export BEACON_ENDPOINT_HARNESSES="claude,codex,cursor"
   BEACON_SESSION_SYNC='1'
 BEACON_OTLP_HTTP_PORT=4319   
+BEACON_SPLUNK_HEC_ENDPOINT=https://splunk-file.example/services/collector
+BEACON_SPLUNK_HEC_TOKEN=splunk-file-secret
+BEACON_SPLUNK_INDEX=splunk-file-index
+BEACON_SPLUNK_SOURCE=splunk-file-source
+BEACON_SPLUNK_SOURCETYPE=splunk:file
+BEACON_SPLUNK_INSECURE_SKIP_VERIFY=yes
+BEACON_SPLUNK_CA_FILE="/etc/beacon/Splunk CA.pem"
+BEACON_FALCON_HEC_ENDPOINT=https://falcon-file.example/api/v1/ingest/hec
+BEACON_FALCON_HEC_TOKEN=falcon-file-secret
+BEACON_FALCON_INDEX=falcon-file-repository
+BEACON_FALCON_SOURCE=falcon-file-source
+BEACON_FALCON_SOURCETYPE=falcon-file-parser
+BEACON_FALCON_INSECURE_SKIP_VERIFY=true
+BEACON_FALCON_CA_FILE="/etc/beacon/Falcon CA.pem"
 NOT_A_BEACON_SETTING=1
 BEACON_BIN=/tmp/evil
 PATH=/tmp/evil
@@ -177,6 +248,27 @@ expect_log_access shared "defaults file"
 [ "$(flag_value --harness)" = "claude,codex,cursor" ] || fail "defaults file: --harness is '$(flag_value --harness)'"
 [ "$(flag_value --otlp-http-port)" = "4319" ] || fail "defaults file: --otlp-http-port is '$(flag_value --otlp-http-port)'"
 has_flag --session-sync || fail "defaults file: BEACON_SESSION_SYNC='1' did not pass --session-sync"
+for check in \
+  '--splunk-hec-endpoint|https://splunk-file.example/services/collector' \
+  '--splunk-hec-token|splunk-file-secret' \
+  '--splunk-index|splunk-file-index' \
+  '--splunk-source|splunk-file-source' \
+  '--splunk-sourcetype|splunk:file' \
+  '--splunk-ca-file|/etc/beacon/Splunk CA.pem' \
+  '--falcon-hec-endpoint|https://falcon-file.example/api/v1/ingest/hec' \
+  '--falcon-hec-token|falcon-file-secret' \
+  '--falcon-index|falcon-file-repository' \
+  '--falcon-source|falcon-file-source' \
+  '--falcon-sourcetype|falcon-file-parser' \
+  '--falcon-ca-file|/etc/beacon/Falcon CA.pem'
+do
+  flag="${check%%|*}"
+  want="${check#*|}"
+  got="$(flag_value "$flag")"
+  [ "$got" = "$want" ] || fail "defaults file: $flag is '$got', want '$want'"
+done
+has_flag --splunk-insecure-skip-verify || fail "defaults file: Splunk boolean setting did not reach the CLI"
+has_flag --falcon-insecure-skip-verify || fail "defaults file: Falcon boolean setting did not reach the CLI"
 # Only documented install settings are taken: the binary still came from the environment, and the
 # command substitution was passed as an inert string rather than run.
 [ -s "$ARGS" ] || fail "defaults file: BEACON_BIN in the file replaced the binary"
@@ -231,7 +323,10 @@ STUB
 chmod 755 "$PI_ROOT/opt/scripts/install-endpoint.sh" "$PI_ROOT/opt/bin/beacon"
 sed "s#/opt/beacon#$PI_ROOT/opt#g; s#/etc/beacon/endpoint/config.json#$PI_ROOT/none.json#g" \
   "$ROOT_DIR/packaging/linux/nfpm/postinstall.sh" >"$PI_ROOT/postinstall.sh"
-printf '%s\n' 'BEACON_ENDPOINT_HARNESSES=claude,codex,cursor' 'BEACON_SPLUNK_HEC_TOKEN=pi-secret-token' >"$DEFAULTS"
+printf '%s\n' \
+  'BEACON_ENDPOINT_HARNESSES=claude,codex,cursor' \
+  'BEACON_SPLUNK_HEC_TOKEN=pi-splunk-secret-token' \
+  'BEACON_FALCON_HEC_TOKEN=pi-falcon-secret-token' >"$DEFAULTS"
 chmod 600 "$DEFAULTS"
 env -i PATH="$PATH" BEACON_DEFAULTS_FILE="$DEFAULTS" BEACON_DEFAULTS_OWNER="$(id -u)" \
   BEACON_TEST_PI_ENV="$PI_ROOT/env" sh "$PI_ROOT/postinstall.sh" >"$TMP_DIR/out" 2>&1 || {
@@ -239,7 +334,8 @@ env -i PATH="$PATH" BEACON_DEFAULTS_FILE="$DEFAULTS" BEACON_DEFAULTS_OWNER="$(id
 if [ -f "$PI_ROOT/env/user-config.args" ]; then
   grep -qx 'claude,codex,cursor' "$PI_ROOT/env/user-config.args" || \
     fail "postinstall: the user-config step did not get the file's harness list: $(tr '\n' ' ' <"$PI_ROOT/env/user-config.args")"
-  grep -rq 'pi-secret-token' "$PI_ROOT/env" && fail "postinstall: the Splunk HEC token reached a command's environment or arguments"
+  grep -rq -e 'pi-splunk-secret-token' -e 'pi-falcon-secret-token' "$PI_ROOT/env" && \
+    fail "postinstall: a Splunk or Falcon HEC token reached a command's environment or arguments"
 else
   fail "postinstall: the user-config step did not run"
 fi
