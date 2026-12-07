@@ -85,6 +85,7 @@ Regenerate with `beacon rules fields --markdown > spec/threat-rules/FIELDS.md`.
 | `e.gen_ai.retrieval.query_text` | string |
 | `e.gen_ai.system_instructions_text` | string |
 | `e.gen_ai.token.type` | string |
+| `e.gen_ai.tool.call.arguments_text` | string |
 | `e.gen_ai.tool.call.id` | string |
 | `e.gen_ai.tool.call.result_text` | string |
 | `e.gen_ai.tool.description` | string |
@@ -208,6 +209,12 @@ A field marked with a spec version needs a rule that declares that version or la
   `text` part, one per line (a bare string as is), when content was retained. These are
   runtime-provided instructions such as a skill index, never operator prompt text.
   Each part is capped at 4096 bytes and secret-redacted like other retained text; empty otherwise.
+- `e.gen_ai.tool.call.arguments_text` (spec v2.2): `gen_ai.tool.call.arguments` as text, only on an event that names
+  the MCP tool it calls (`mcp.server` or `mcp.tool`) and whose content was retained: the
+  events a rule on `mcp.server` and `mcp.tool` reads, so a rule on both fires as often.
+  The JSON text a runtime wrote and the object a hook kept read alike: decoded and encoded
+  again compactly, keys sorted, without HTML escaping; text that is not JSON as is.
+  Capped at 4096 bytes and secret-redacted like other retained text; empty otherwise.
 - `e.gen_ai.tool.call.result_text`: `gen_ai.tool.call.result` as text, only on read-type tool
   results (`file.read`, `mcp.tool_invoked`, MCP-named tools, web fetch/search tools, MCP
   resource tools (`read_mcp_resource`, `list_mcp_resources`, `list_mcp_resource_templates`,

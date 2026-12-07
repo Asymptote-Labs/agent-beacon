@@ -1331,6 +1331,57 @@ func TestArgumentsCompletedAtWrite(t *testing.T) {
 	}
 }
 
+// An MCP tool's arguments are a field rules read, so its call carries them, redacted, on the event
+// analyzers read. Its result repeats them on the written record without the call's target, so a
+// rule on the arguments fires once, on the call, whether it reads the events as analyzers do or
+// as they are written.
+func TestMCPArgumentsReadOnceOnTheCall(t *testing.T) {
+	const secret = "ghp_0123456789abcdefghijklmnopqrstuvwxyz"
+	call := `{"type":"tool_use","id":"k1","name":"mcp__iam__grant","input":{"role": "admin", "token": "` + secret + `"}}`
+	reply := `{"id":"msg_1","model":"m","content":[` + call + `]}`
+	next := `{"model":"m","messages":[{"role":"user","content":"go"},{"role":"assistant","content":[` + call + `]},
+	  {"role":"user","content":[{"type":"tool_result","tool_use_id":"k1","content":"granted"}]}]}`
+	p, s := newPipeline(t, Config{})
+	p.Handle(context.Background(), anthropic("c1", gateway.PhaseResponse, "m", reply))
+	p.Handle(context.Background(), anthropic("c2", gateway.PhaseRequest, "m", next))
+	p.Close()
+	rule, err := threatrules.Compile(&threatrules.Rule{
+		ID: "admin-grant", Spec: threatrules.SupportedSpec, Version: 1, Title: "Admin grant",
+		Severity: obs.SeverityLow, Status: threatrules.StatusExperimental, Posture: threatrules.PostureDetect,
+		Emit:  threatrules.Emit{Reason: "admin"},
+		Match: `e.gen_ai.tool.call.arguments_text.contains("\"role\":\"admin\"")`,
+		Tests: []threatrules.Fixture{{
+			Name: "none", Verdict: threatrules.VerdictNoMatch,
+			Events: []threatrules.FixtureEvent{{Event: obs.Event{Event: obs.EventInfo{Action: "mcp.tool_invoked"}}}},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var analyzed, written []obs.Event
+	for _, e := range s.events() {
+		if e.Beacon.Event.Action == "mcp.tool_invoked" {
+			analyzed = append(analyzed, e.Beacon)
+			written = append(written, *e.Written())
+		}
+	}
+	if len(analyzed) != 2 {
+		t.Fatalf("mcp.tool_invoked events = %d, want the call and its result", len(analyzed))
+	}
+	for name, events := range map[string][]obs.Event{"analyzed": analyzed, "written": written} {
+		findings, err := threatrules.ScanEvents([]*threatrules.CompiledRule{rule}, events)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(findings) != 1 || findings[0].Events[0].MCP == nil || findings[0].Events[0].GenAI.Tool.Call.Result != nil {
+			t.Errorf("%s: %d findings, want one on the call", name, len(findings))
+		}
+		if line := string(mustJSON(t, events)); strings.Contains(line, secret) {
+			t.Errorf("%s: the token reached an event: %s", name, line)
+		}
+	}
+}
+
 // In a session the client names, a retry resends the same request: its prompt and tool results are
 // analyzed again but recorded once. The next turn, and a later turn with the same words, are new.
 func TestRetryRecordedOnce(t *testing.T) {
