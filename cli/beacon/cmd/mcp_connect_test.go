@@ -68,13 +68,26 @@ type mcpFixture struct {
 	auth *requestLog
 }
 
+// mcpFixtureUnsetEnv are the variables newMCPFixture clears so that every harness, Beacon's
+// config writer and the real CLIs alike, resolves its config under the fixture's home: each one
+// moves a harness's config or state elsewhere (Gemini CLI, Copilot CLI and Hermes Agent have
+// homes of their own, and OpenCode keeps its data and state under the XDG base directories), and
+// the CI markers would make `connect` refuse to run.
+var mcpFixtureUnsetEnv = []string{
+	"XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
+	"OPENCODE_CONFIG_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_CLI_HOME", "COPILOT_HOME",
+	"HERMES_HOME", "HERMES_DATA_DIR_SUFFIX",
+	"PI_CODING_AGENT_DIR", "PI_CONFIG_DIR", "OMP_PROFILE", "PI_PROFILE",
+	"CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "JENKINS_URL", "TEAMCITY_VERSION",
+}
+
 // newMCPFixture isolates the home directory, stubs discovery and the terminal, serves resource
 // metadata for the MCP URL, and blocks every other HTTP request made in-process.
 func newMCPFixture(t *testing.T, detected ...string) *mcpFixture {
 	t.Helper()
 	fx := &mcpFixture{home: t.TempDir(), requests: &requestLog{}, strays: &requestLog{}, auth: &requestLog{}}
 	testenv.SetHome(t, fx.home)
-	for _, key := range []string{"XDG_CONFIG_HOME", "OPENCODE_CONFIG_DIR", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PI_CODING_AGENT_DIR", "PI_CONFIG_DIR", "OMP_PROFILE", "PI_PROFILE", "CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "JENKINS_URL", "TEAMCITY_VERSION"} {
+	for _, key := range mcpFixtureUnsetEnv {
 		t.Setenv(key, "")
 		os.Unsetenv(key)
 	}
