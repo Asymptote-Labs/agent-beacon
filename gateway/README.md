@@ -140,7 +140,9 @@ tool): a rule on the target fires once, on the call, and a call and its result n
 decoded from the JSON text the model wrote, as the endpoint's hooks record them, so the 2 KB the
 writers keep of each string is kept of each value. An MCP tool's call carries its arguments as
 well, which rules read as `gen_ai.tool.call.arguments_text` beside the server and tool, so a rule
-on them also fires once, on the call. Rules read `file.path`,
+on them also fires once, on the call. A call too large for one event line is written without its
+arguments and with `field_truncated` set, and analyzers read it the same way, so a rule has the
+same verdict on the call path as over the log. Rules read `file.path`,
 `tool.path` and `command.command` as one value, so a call whose arguments name several targets
 (a list of file patterns, paths under two keys, or commands under both `command` and `cmd`) is
 recorded as one event per target, each with the call's `gen_ai.tool.call.id` and an `event.id`

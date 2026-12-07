@@ -218,7 +218,9 @@ var derivedFieldDocs = map[string]string{
 		"  The JSON text a runtime wrote and the object a hook kept read alike: decoded and encoded\n" +
 		"  again compactly, keys sorted, without HTML escaping; text that is not JSON as is.\n" +
 		fmt.Sprintf("  Each string value is capped at %d bytes and secret-redacted, so padding hides no member;\n", ToolCallArgumentsValueLimit) +
-		fmt.Sprintf("  the whole is capped at %d bytes. Empty otherwise.", ToolCallArgumentsTextLimit),
+		fmt.Sprintf("  the whole is capped at %d bytes. Empty otherwise, and on an event too large to write\n", ToolCallArgumentsTextLimit) +
+		"  whole, which holds its arguments back and sets `field_truncated`: a rule that must not\n" +
+		"  miss a call's arguments also matches an MCP call with `field_truncated` set.",
 	SystemInstructionsTextPath: "`gen_ai.system_instructions` as text: the `content` of each\n" +
 		"  `text` part, one per line (a bare string as is), when content was retained. These are\n" +
 		"  runtime-provided instructions such as a skill index, never operator prompt text.\n" +

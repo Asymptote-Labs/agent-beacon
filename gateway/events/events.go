@@ -809,7 +809,42 @@ func (b *builder) addCompleted(e obs.Event, record bool, complete func(*obs.Even
 		ev.Written()
 		ev.Complete = nil
 	}
+	heldBack(ev)
 	b.events = append(b.events, ev)
+}
+
+// heldBack makes an event whose arguments are on the call path (an MCP tool's call) read there as
+// its line is written. An event over Beacon's size limit has its retained content held back when
+// it is written (asymptoteobserve.FitEventLine), so beacon scan never reads those arguments, and
+// analyzers do not either: a rule has the verdict inline that it has over the log, where the event
+// says it was cut (field_truncated) and has no e.gen_ai.tool.call.arguments_text. The event's id is
+// still the whole event's, as the written line's is.
+func heldBack(ev *pipeline.Event) {
+	if !ev.Beacon.Truncated || ev.Complete != nil || ev.Beacon.GenAI == nil || ev.Beacon.GenAI.Tool == nil ||
+		ev.Beacon.GenAI.Tool.Call == nil || ev.Beacon.GenAI.Tool.Call.Arguments == nil {
+		return
+	}
+	written := *ev.Written()
+	written.Event.ID = ev.ID()
+	line, err := json.Marshal(written)
+	if err != nil {
+		return
+	}
+	line, err = obs.FitEventLine(line, obs.DefaultMaxEventBytes, nil)
+	var fitted obs.Event
+	if err != nil || json.Unmarshal(line, &fitted) != nil {
+		return
+	}
+	if fitted.GenAI != nil && fitted.GenAI.Tool != nil && fitted.GenAI.Tool.Call != nil && fitted.GenAI.Tool.Call.Arguments != nil {
+		return
+	}
+	genAI := *ev.Beacon.GenAI
+	tool := *genAI.Tool
+	call := *tool.Call
+	call.Arguments = nil
+	tool.Call = &call
+	genAI.Tool = &tool
+	ev.Beacon.GenAI = &genAI
 }
 
 // excerpted completes an event as complete does, then keeps the excerpts of what cut recorded,

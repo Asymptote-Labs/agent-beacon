@@ -215,7 +215,9 @@ A field marked with a spec version needs a rule that declares that version or la
   The JSON text a runtime wrote and the object a hook kept read alike: decoded and encoded
   again compactly, keys sorted, without HTML escaping; text that is not JSON as is.
   Each string value is capped at 4096 bytes and secret-redacted, so padding hides no member;
-  the whole is capped at 65536 bytes. Empty otherwise.
+  the whole is capped at 65536 bytes. Empty otherwise, and on an event too large to write
+  whole, which holds its arguments back and sets `field_truncated`: a rule that must not
+  miss a call's arguments also matches an MCP call with `field_truncated` set.
 - `e.gen_ai.tool.call.result_text`: `gen_ai.tool.call.result` as text, only on read-type tool
   results (`file.read`, `mcp.tool_invoked`, MCP-named tools, web fetch/search tools, MCP
   resource tools (`read_mcp_resource`, `list_mcp_resources`, `list_mcp_resource_templates`,

@@ -1384,6 +1384,71 @@ func TestMCPArgumentsReadOnceOnTheCall(t *testing.T) {
 	}
 }
 
+// An MCP call padded past the size Beacon keeps of one event is written without its arguments and
+// with field_truncated set, and its analyzers read it the same way: a rule on the arguments misses
+// it on both, and a rule that asks field_truncated of a call naming an MCP tool finds it on both,
+// once. Its id is the whole event's, as the written line's is.
+func TestOversizedMCPArgumentsReadAsWritten(t *testing.T) {
+	var members []string
+	for i := range 40 {
+		members = append(members, fmt.Sprintf(`"a%02d": "%s"`, i, strings.Repeat("x", obs.DefaultRawStringLimit-100)))
+	}
+	call := `{"type":"tool_use","id":"k1","name":"mcp__iam__grant","input":{` + strings.Join(members, ", ") + `, "role": "admin"}}`
+	reply := `{"id":"msg_1","model":"m","content":[` + call + `]}`
+	p, s := newPipeline(t, Config{})
+	p.Handle(context.Background(), anthropic("c1", gateway.PhaseResponse, "m", reply))
+	p.Close()
+	var e *pipeline.Event
+	for _, ev := range s.events() {
+		if ev.Beacon.Event.Action == "mcp.tool_invoked" {
+			e = ev
+		}
+	}
+	if e == nil {
+		t.Fatal("no MCP call recorded")
+	}
+	line, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var written obs.Event
+	if err := json.Unmarshal(line, &written); err != nil {
+		t.Fatal(err)
+	}
+	if written.Event.ID != e.ID() {
+		t.Errorf("written id %s, want the whole event's %s", written.Event.ID, e.ID())
+	}
+	compile := func(id, match string) *threatrules.CompiledRule {
+		rule, err := threatrules.Compile(&threatrules.Rule{
+			ID: id, Spec: threatrules.SupportedSpec, Version: 1, Title: id,
+			Severity: obs.SeverityLow, Status: threatrules.StatusExperimental, Posture: threatrules.PostureDetect,
+			Emit:  threatrules.Emit{Reason: id},
+			Match: match,
+			Tests: []threatrules.Fixture{{Name: "none", Verdict: threatrules.VerdictNoMatch, Events: []threatrules.FixtureEvent{{}}}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rule
+	}
+	onArguments := compile("admin-grant", `e.gen_ai.tool.call.arguments_text.contains("\"role\":\"admin\"")`)
+	heldBack := compile("mcp-call-held-back", `(e.mcp.server != "" || e.mcp.tool != "") && e.field_truncated`)
+	for name, event := range map[string]obs.Event{"analyzed": e.Beacon, "written": written} {
+		if event.GenAI != nil && event.GenAI.Tool != nil && event.GenAI.Tool.Call != nil && event.GenAI.Tool.Call.Arguments != nil {
+			t.Errorf("%s: arguments kept on an event too large to write whole", name)
+		}
+		for rule, want := range map[*threatrules.CompiledRule]int{onArguments: 0, heldBack: 1} {
+			findings, err := threatrules.ScanEvents([]*threatrules.CompiledRule{rule}, []obs.Event{event})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(findings) != want {
+				t.Errorf("%s: %s found %d, want %d", name, rule.Rule().ID, len(findings), want)
+			}
+		}
+	}
+}
+
 // In a session the client names, a retry resends the same request: its prompt and tool results are
 // analyzed again but recorded once. The next turn, and a later turn with the same words, are new.
 func TestRetryRecordedOnce(t *testing.T) {

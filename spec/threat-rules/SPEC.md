@@ -197,8 +197,14 @@ the steps in both orders still fires once. A single event never satisfies two st
   repeats a call's arguments without its target (a gateway's or a transcript's result of the
   call) gets nothing. Every other tool's arguments are read where they are bound
   (`command.command`, `file.path`, `tool.path`). It is not a presented field: no excerpts
-  extend it. The reference derivation is `threatrules.ToolCallArgumentsText`, and the
-  canonical text `asymptoteobserve.CanonicalToolArguments`.
+  extend it. An event too large for a writer's line holds its arguments back (it is written
+  with `field_truncated` true and without `gen_ai.tool.call.arguments`), and the field is then
+  empty: padding a call past that size hides its arguments from every rule. A rule that must
+  not miss a call's arguments therefore also matches an event that names the MCP tool and has
+  `field_truncated` set, as a rule on `e.command.parsed_commands` asks
+  `e.command.parsed_incomplete` before it concludes anything from what is missing. The
+  reference derivation is `threatrules.ToolCallArgumentsText`, and the canonical text
+  `asymptoteobserve.CanonicalToolArguments`.
 - Presented fields (v2.1). A writer keeps only the first 4 KiB of `prompt.text`,
   `gen_ai.tool.description` and `command.output` and cuts each string of
   `gen_ai.tool.call.result`; it may keep, in `content.excerpts`, pieces of the whole redacted
