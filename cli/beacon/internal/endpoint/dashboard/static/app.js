@@ -2412,6 +2412,7 @@ function renderTokensPage(report, session) {
   renderUsageGroupRows("#token-users", report.by_user || []);
   renderUsageGroupRows("#token-runs", report.by_run || []);
   renderUsageGroupRows("#token-harnesses", report.by_harness || []);
+  renderUsageGroupRows("#token-repositories", report.by_repository || []);
   renderSessionDetail(report.session_detail, session);
 }
 
