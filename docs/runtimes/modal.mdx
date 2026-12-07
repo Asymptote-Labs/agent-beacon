@@ -192,8 +192,6 @@ steps of the image, and attach the Secret wherever the agent runs:
 ```python title="app.py"
 import modal
 
-app = modal.App("my-agents")
-
 image = (
     modal.Image.debian_slim()
     .apt_install("curl", "ca-certificates", "git")
@@ -227,9 +225,13 @@ rebuild the image.
 
 ## 4. Run an agent
 
-In a Sandbox:
+In a Sandbox, from a script next to `app.py` (`python run_sandbox.py`):
 
-```python
+```python title="run_sandbox.py"
+import modal
+from app import image, secrets
+
+app = modal.App.lookup("my-agents", create_if_missing=True)
 sb = modal.Sandbox.create(app=app, image=image, secrets=secrets, timeout=600)
 p = sb.exec(
     "su", "agent", "-c",
@@ -244,13 +246,26 @@ Claude Code refuses `--dangerously-skip-permissions` as root, which is why the
 example runs it as `agent`. `su` without `-` keeps the container's environment,
 so the hooks see the Secret's values and Modal's ids.
 
-In a Function, attach the same image and Secrets:
+In a Function, attach the same image and Secrets. Add to `app.py`:
 
-```python
-@app.function(image=image, secrets=secrets, schedule=modal.Period(hours=1))
+```python title="app.py"
+app = modal.App("my-agents")
+
+
+@app.function(image=image, secrets=secrets, timeout=600, schedule=modal.Period(hours=1))
 def nightly_review():
-    ...
+    import subprocess
+
+    subprocess.run(
+        ["su", "agent", "-c",
+         "cd ~ && ~/.local/bin/claude -p --dangerously-skip-permissions "
+         "'Run pwd, write BEACON_SMOKE_<unique-id> to /tmp/mark.txt, then reply DONE.' < /dev/null"],
+        check=True,
+    )
 ```
+
+Run it once with `modal run app.py::nightly_review`, or deploy the schedule with
+`modal deploy app.py`.
 
 ## 5. Verify the session log
 
