@@ -44,6 +44,13 @@ BEACON_SPLUNK_SOURCE="${BEACON_SPLUNK_SOURCE:-}"
 BEACON_SPLUNK_SOURCETYPE="${BEACON_SPLUNK_SOURCETYPE:-}"
 BEACON_SPLUNK_INSECURE_SKIP_VERIFY="${BEACON_SPLUNK_INSECURE_SKIP_VERIFY:-0}"
 BEACON_SPLUNK_CA_FILE="${BEACON_SPLUNK_CA_FILE:-}"
+BEACON_FALCON_HEC_ENDPOINT="${BEACON_FALCON_HEC_ENDPOINT:-}"
+BEACON_FALCON_HEC_TOKEN="${BEACON_FALCON_HEC_TOKEN:-}"
+BEACON_FALCON_INDEX="${BEACON_FALCON_INDEX:-}"
+BEACON_FALCON_SOURCE="${BEACON_FALCON_SOURCE:-}"
+BEACON_FALCON_SOURCETYPE="${BEACON_FALCON_SOURCETYPE:-}"
+BEACON_FALCON_INSECURE_SKIP_VERIFY="${BEACON_FALCON_INSECURE_SKIP_VERIFY:-0}"
+BEACON_FALCON_CA_FILE="${BEACON_FALCON_CA_FILE:-}"
 # shared or restricted; empty keeps the mode the endpoint already has, so a package upgrade never
 # changes it.
 BEACON_LOG_ACCESS="${BEACON_LOG_ACCESS:-}"
@@ -178,6 +185,18 @@ case "$BEACON_SPLUNK_INSECURE_SKIP_VERIFY" in
     ;;
 esac
 [ -n "$BEACON_SPLUNK_CA_FILE" ] && set -- "$@" --splunk-ca-file "$BEACON_SPLUNK_CA_FILE"
+
+[ -n "$BEACON_FALCON_HEC_ENDPOINT" ] && set -- "$@" --falcon-hec-endpoint "$BEACON_FALCON_HEC_ENDPOINT"
+[ -n "$BEACON_FALCON_HEC_TOKEN" ] && set -- "$@" --falcon-hec-token "$BEACON_FALCON_HEC_TOKEN"
+[ -n "$BEACON_FALCON_INDEX" ] && set -- "$@" --falcon-index "$BEACON_FALCON_INDEX"
+[ -n "$BEACON_FALCON_SOURCE" ] && set -- "$@" --falcon-source "$BEACON_FALCON_SOURCE"
+[ -n "$BEACON_FALCON_SOURCETYPE" ] && set -- "$@" --falcon-sourcetype "$BEACON_FALCON_SOURCETYPE"
+case "$BEACON_FALCON_INSECURE_SKIP_VERIFY" in
+  1|true|TRUE|yes|YES)
+    set -- "$@" --falcon-insecure-skip-verify
+    ;;
+esac
+[ -n "$BEACON_FALCON_CA_FILE" ] && set -- "$@" --falcon-ca-file "$BEACON_FALCON_CA_FILE"
 
 # Tells the CLI this install came from the package, for its install telemetry (setup_path).
 export BEACON_INSTALL_SOURCE=package

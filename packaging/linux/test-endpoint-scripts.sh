@@ -151,11 +151,28 @@ for value in 1 true TRUE yes YES; do
   has_flag --no-start || fail "BEACON_NO_START=$value did not pass --no-start"
   run_install BEACON_SPLUNK_INSECURE_SKIP_VERIFY="$value"
   has_flag --splunk-insecure-skip-verify || fail "BEACON_SPLUNK_INSECURE_SKIP_VERIFY=$value did not pass --splunk-insecure-skip-verify"
+  run_install BEACON_FALCON_INSECURE_SKIP_VERIFY="$value"
+  has_flag --falcon-insecure-skip-verify || fail "BEACON_FALCON_INSECURE_SKIP_VERIFY=$value did not pass --falcon-insecure-skip-verify"
 done
 run_install BEACON_NO_START=0
 has_flag --no-start && fail "BEACON_NO_START=0 passed --no-start"
 run_install BEACON_SPLUNK_INSECURE_SKIP_VERIFY=false
 has_flag --splunk-insecure-skip-verify && fail "BEACON_SPLUNK_INSECURE_SKIP_VERIFY=false passed --splunk-insecure-skip-verify"
+run_install BEACON_FALCON_INSECURE_SKIP_VERIFY=false
+has_flag --falcon-insecure-skip-verify && fail "BEACON_FALCON_INSECURE_SKIP_VERIFY=false passed --falcon-insecure-skip-verify"
+
+# The Falcon HEC destination reaches `endpoint install` from the environment, as the Splunk one
+# does: the Linux package could not set a Falcon destination at all before.
+run_install BEACON_FALCON_HEC_ENDPOINT=https://falcon.example:8088/services/collector \
+  BEACON_FALCON_HEC_TOKEN=falcon-token BEACON_FALCON_INDEX=beacon-repo \
+  BEACON_FALCON_SOURCE=falcon-source BEACON_FALCON_SOURCETYPE=json \
+  BEACON_FALCON_CA_FILE=/tmp/falcon-ca.pem
+[ "$(flag_value --falcon-hec-endpoint)" = "https://falcon.example:8088/services/collector" ] || fail "BEACON_FALCON_HEC_ENDPOINT did not reach --falcon-hec-endpoint: '$(flag_value --falcon-hec-endpoint)'"
+[ "$(flag_value --falcon-hec-token)" = "falcon-token" ] || fail "BEACON_FALCON_HEC_TOKEN did not reach --falcon-hec-token"
+[ "$(flag_value --falcon-index)" = "beacon-repo" ] || fail "BEACON_FALCON_INDEX did not reach --falcon-index: '$(flag_value --falcon-index)'"
+[ "$(flag_value --falcon-source)" = "falcon-source" ] || fail "BEACON_FALCON_SOURCE did not reach --falcon-source: '$(flag_value --falcon-source)'"
+[ "$(flag_value --falcon-sourcetype)" = "json" ] || fail "BEACON_FALCON_SOURCETYPE did not reach --falcon-sourcetype: '$(flag_value --falcon-sourcetype)'"
+[ "$(flag_value --falcon-ca-file)" = "/tmp/falcon-ca.pem" ] || fail "BEACON_FALCON_CA_FILE did not reach --falcon-ca-file: '$(flag_value --falcon-ca-file)'"
 
 # A defaults file supplies settings a configuration manager cannot pass through the environment.
 DEFAULTS="$TMP_DIR/default-beacon"
@@ -165,6 +182,8 @@ BEACON_LOG_ACCESS=shared
 export BEACON_ENDPOINT_HARNESSES="claude,codex,cursor"
   BEACON_SESSION_SYNC='1'
 BEACON_OTLP_HTTP_PORT=4319   
+BEACON_FALCON_HEC_ENDPOINT=https://falcon.example:8088/services/collector
+BEACON_FALCON_HEC_TOKEN=falcon-token
 NOT_A_BEACON_SETTING=1
 BEACON_BIN=/tmp/evil
 PATH=/tmp/evil
@@ -177,6 +196,8 @@ expect_log_access shared "defaults file"
 [ "$(flag_value --harness)" = "claude,codex,cursor" ] || fail "defaults file: --harness is '$(flag_value --harness)'"
 [ "$(flag_value --otlp-http-port)" = "4319" ] || fail "defaults file: --otlp-http-port is '$(flag_value --otlp-http-port)'"
 has_flag --session-sync || fail "defaults file: BEACON_SESSION_SYNC='1' did not pass --session-sync"
+[ "$(flag_value --falcon-hec-endpoint)" = "https://falcon.example:8088/services/collector" ] || fail "defaults file: --falcon-hec-endpoint is '$(flag_value --falcon-hec-endpoint)'"
+[ "$(flag_value --falcon-hec-token)" = "falcon-token" ] || fail "defaults file: --falcon-hec-token is '$(flag_value --falcon-hec-token)'"
 # Only documented install settings are taken: the binary still came from the environment, and the
 # command substitution was passed as an inert string rather than run.
 [ -s "$ARGS" ] || fail "defaults file: BEACON_BIN in the file replaced the binary"
@@ -231,7 +252,7 @@ STUB
 chmod 755 "$PI_ROOT/opt/scripts/install-endpoint.sh" "$PI_ROOT/opt/bin/beacon"
 sed "s#/opt/beacon#$PI_ROOT/opt#g; s#/etc/beacon/endpoint/config.json#$PI_ROOT/none.json#g" \
   "$ROOT_DIR/packaging/linux/nfpm/postinstall.sh" >"$PI_ROOT/postinstall.sh"
-printf '%s\n' 'BEACON_ENDPOINT_HARNESSES=claude,codex,cursor' 'BEACON_SPLUNK_HEC_TOKEN=pi-secret-token' >"$DEFAULTS"
+printf '%s\n' 'BEACON_ENDPOINT_HARNESSES=claude,codex,cursor' 'BEACON_SPLUNK_HEC_TOKEN=pi-secret-token' 'BEACON_FALCON_HEC_TOKEN=pi-falcon-token' >"$DEFAULTS"
 chmod 600 "$DEFAULTS"
 env -i PATH="$PATH" BEACON_DEFAULTS_FILE="$DEFAULTS" BEACON_DEFAULTS_OWNER="$(id -u)" \
   BEACON_TEST_PI_ENV="$PI_ROOT/env" sh "$PI_ROOT/postinstall.sh" >"$TMP_DIR/out" 2>&1 || {
@@ -240,6 +261,7 @@ if [ -f "$PI_ROOT/env/user-config.args" ]; then
   grep -qx 'claude,codex,cursor' "$PI_ROOT/env/user-config.args" || \
     fail "postinstall: the user-config step did not get the file's harness list: $(tr '\n' ' ' <"$PI_ROOT/env/user-config.args")"
   grep -rq 'pi-secret-token' "$PI_ROOT/env" && fail "postinstall: the Splunk HEC token reached a command's environment or arguments"
+  grep -rq 'pi-falcon-token' "$PI_ROOT/env" && fail "postinstall: the Falcon HEC token reached a command's environment or arguments"
 else
   fail "postinstall: the user-config step did not run"
 fi

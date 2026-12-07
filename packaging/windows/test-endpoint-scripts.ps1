@@ -84,6 +84,29 @@ if ($wxs -notmatch [regex]::Escape('-UiLevel &quot;[UILevel]&quot;')) {
 if ($install -notmatch "BEACON_DASHBOARD" -or $install -notmatch [regex]::Escape("'--dashboard'")) {
     Fail "install-endpoint.ps1 no longer passes BEACON_DASHBOARD on as --dashboard"
 }
+# BEACON_SPLUNK_* and BEACON_FALCON_* are the HEC destinations on all three platforms, and the
+# policy key is where Windows fleet tooling sets them, as /etc/default/beacon and the
+# com.beacon.endpoint managed preferences are on Linux and macOS.
+foreach ($pair in @(
+    @('BEACON_SPLUNK_HEC_ENDPOINT', '--splunk-hec-endpoint'),
+    @('BEACON_SPLUNK_HEC_TOKEN', '--splunk-hec-token'),
+    @('BEACON_SPLUNK_INDEX', '--splunk-index'),
+    @('BEACON_SPLUNK_SOURCE', '--splunk-source'),
+    @('BEACON_SPLUNK_SOURCETYPE', '--splunk-sourcetype'),
+    @('BEACON_SPLUNK_INSECURE_SKIP_VERIFY', '--splunk-insecure-skip-verify'),
+    @('BEACON_SPLUNK_CA_FILE', '--splunk-ca-file'),
+    @('BEACON_FALCON_HEC_ENDPOINT', '--falcon-hec-endpoint'),
+    @('BEACON_FALCON_HEC_TOKEN', '--falcon-hec-token'),
+    @('BEACON_FALCON_INDEX', '--falcon-index'),
+    @('BEACON_FALCON_SOURCE', '--falcon-source'),
+    @('BEACON_FALCON_SOURCETYPE', '--falcon-sourcetype'),
+    @('BEACON_FALCON_INSECURE_SKIP_VERIFY', '--falcon-insecure-skip-verify'),
+    @('BEACON_FALCON_CA_FILE', '--falcon-ca-file')
+)) {
+    if ($install -notmatch $pair[0] -or $install -notmatch [regex]::Escape("'$($pair[1])'")) {
+        Fail "install-endpoint.ps1 no longer passes $($pair[0]) on as $($pair[1])"
+    }
+}
 # An unattended first install (below the installer's full interface) defaults the dashboard to
 # disabled, whatever the service mode, as on Linux and macOS.
 if ($install -notmatch [regex]::Escape("[string]::IsNullOrWhiteSpace(`$dashboard) -and `$firstInstall -and `$uiLevelValue -lt 4) { `$dashboard = 'disabled' }")) {
@@ -243,6 +266,136 @@ if ($IsWindows -or $env:OS -eq 'Windows_NT') {
             }
         }
         Write-Output 'ok: BEACON_SESSION_SYNC from the environment or the policy key reaches endpoint install, and unset passes neither flag'
+    } finally {
+        foreach ($name in $vars) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+        if (Test-Path -LiteralPath $testPolicy) { Remove-Item -LiteralPath $testPolicy -Recurse -Force }
+        Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# BEACON_SPLUNK_* and BEACON_FALCON_* from the environment or the policy key reach `endpoint
+# install`, and unset passes none of their flags, so an upgrade keeps the destinations the endpoint
+# already has. The install script runs for real against a stub beacon.exe that records its
+# arguments, with the policy key under HKCU and the system config in a temporary directory, so
+# nothing needs elevation or touches the machine.
+if ($IsWindows -or $env:OS -eq 'Windows_NT') {
+    $work = Join-Path ([System.IO.Path]::GetTempPath()) ('beacon-hec-' + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $work | Out-Null
+    $stub = Join-Path $work 'beacon.cmd'
+    $argsFile = Join-Path $work 'args.txt'
+    Set-Content -LiteralPath $stub -Value '@echo %*>>"%BEACON_TEST_ARGS%"' -Encoding Ascii
+    $testPolicy = 'HKCU:\Software\BeaconPackagingTest-' + [Guid]::NewGuid().ToString('N')
+    $shell = (Get-Process -Id $PID).Path
+    $hecVars = @('BEACON_SPLUNK_HEC_ENDPOINT', 'BEACON_SPLUNK_HEC_TOKEN', 'BEACON_SPLUNK_INDEX', 'BEACON_SPLUNK_SOURCE', 'BEACON_SPLUNK_SOURCETYPE', 'BEACON_SPLUNK_INSECURE_SKIP_VERIFY', 'BEACON_SPLUNK_CA_FILE', 'BEACON_FALCON_HEC_ENDPOINT', 'BEACON_FALCON_HEC_TOKEN', 'BEACON_FALCON_INDEX', 'BEACON_FALCON_SOURCE', 'BEACON_FALCON_SOURCETYPE', 'BEACON_FALCON_INSECURE_SKIP_VERIFY', 'BEACON_FALCON_CA_FILE')
+    $vars = @('BEACON_BIN', 'BEACON_POLICY_KEY', 'BEACON_SYSTEM_CONFIG', 'BEACON_SYSTEM_LOG', 'BEACON_TEST_ARGS', 'BEACON_SERVICE') + $hecVars
+    $saved = @{}
+    foreach ($name in $vars) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
+    try {
+        $env:BEACON_BIN = $stub
+        $env:BEACON_POLICY_KEY = $testPolicy
+        $env:BEACON_SYSTEM_CONFIG = Join-Path $work 'config.json'
+        $env:BEACON_SYSTEM_LOG = Join-Path $work 'runtime.jsonl'
+        $env:BEACON_TEST_ARGS = $argsFile
+        $env:BEACON_SERVICE = 'none'
+        $hecPairs = @(
+            @('--splunk-hec-endpoint', 'https://splunk.example:8088/services/collector'),
+            @('--splunk-hec-token', 'splunk-token'),
+            @('--splunk-index', 'splunk-index'),
+            @('--splunk-source', 'splunk-source'),
+            @('--splunk-sourcetype', 'splunk:sourcetype'),
+            @('--splunk-ca-file', 'C:\splunk-ca.pem'),
+            @('--falcon-hec-endpoint', 'https://falcon.example/services/collector'),
+            @('--falcon-hec-token', 'falcon-token'),
+            @('--falcon-index', 'falcon-repo'),
+            @('--falcon-source', 'falcon-source'),
+            @('--falcon-sourcetype', 'json'),
+            @('--falcon-ca-file', 'C:\falcon-ca.pem')
+        )
+        $hecFlags = @('--splunk-hec-endpoint', '--splunk-hec-token', '--splunk-index', '--splunk-source', '--splunk-sourcetype', '--splunk-insecure-skip-verify', '--splunk-ca-file', '--falcon-hec-endpoint', '--falcon-hec-token', '--falcon-index', '--falcon-source', '--falcon-sourcetype', '--falcon-insecure-skip-verify', '--falcon-ca-file')
+        function Invoke-HecInstall {
+            Remove-Item -LiteralPath $argsFile -ErrorAction SilentlyContinue
+            & $shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $scriptDir 'install-endpoint.ps1') *> $null
+            $call = @(Get-Content -LiteralPath $argsFile -ErrorAction SilentlyContinue) | Where-Object { $_ -match '^endpoint install ' } | Select-Object -First 1
+            if (-not $call) { return $null }
+            return @(-split $call)
+        }
+        function Clear-HecSettings {
+            foreach ($name in $hecVars) { [Environment]::SetEnvironmentVariable($name, $null) }
+            if (Test-Path -LiteralPath $testPolicy) { Remove-Item -LiteralPath $testPolicy -Recurse -Force }
+        }
+        # All fourteen from the environment: every flag reaches endpoint install.
+        Clear-HecSettings
+        [Environment]::SetEnvironmentVariable('BEACON_SPLUNK_HEC_ENDPOINT', 'https://splunk.example:8088/services/collector')
+        [Environment]::SetEnvironmentVariable('BEACON_SPLUNK_HEC_TOKEN', 'splunk-token')
+        [Environment]::SetEnvironmentVariable('BEACON_SPLUNK_INDEX', 'splunk-index')
+        [Environment]::SetEnvironmentVariable('BEACON_SPLUNK_SOURCE', 'splunk-source')
+        [Environment]::SetEnvironmentVariable('BEACON_SPLUNK_SOURCETYPE', 'splunk:sourcetype')
+        [Environment]::SetEnvironmentVariable('BEACON_SPLUNK_INSECURE_SKIP_VERIFY', '1')
+        [Environment]::SetEnvironmentVariable('BEACON_SPLUNK_CA_FILE', 'C:\splunk-ca.pem')
+        [Environment]::SetEnvironmentVariable('BEACON_FALCON_HEC_ENDPOINT', 'https://falcon.example/services/collector')
+        [Environment]::SetEnvironmentVariable('BEACON_FALCON_HEC_TOKEN', 'falcon-token')
+        [Environment]::SetEnvironmentVariable('BEACON_FALCON_INDEX', 'falcon-repo')
+        [Environment]::SetEnvironmentVariable('BEACON_FALCON_SOURCE', 'falcon-source')
+        [Environment]::SetEnvironmentVariable('BEACON_FALCON_SOURCETYPE', 'json')
+        [Environment]::SetEnvironmentVariable('BEACON_FALCON_INSECURE_SKIP_VERIFY', 'yes')
+        [Environment]::SetEnvironmentVariable('BEACON_FALCON_CA_FILE', 'C:\falcon-ca.pem')
+        $tokens = Invoke-HecInstall
+        if ($null -eq $tokens) {
+            Fail "HEC settings (environment): install-endpoint.ps1 did not run endpoint install"
+        } else {
+            foreach ($pair in $hecPairs) {
+                $at = [Array]::IndexOf($tokens, $pair[0])
+                if ($at -lt 0 -or $at + 1 -ge $tokens.Count -or $tokens[$at + 1] -ne $pair[1]) {
+                    Fail "HEC settings (environment): endpoint install got no '$($pair[0]) $($pair[1])'"
+                }
+            }
+            foreach ($flag in @('--splunk-insecure-skip-verify', '--falcon-insecure-skip-verify')) {
+                if ($tokens -notcontains $flag) { Fail "HEC settings (environment): endpoint install got no $flag" }
+            }
+        }
+        # Skip verify off passes neither flag.
+        Clear-HecSettings
+        [Environment]::SetEnvironmentVariable('BEACON_SPLUNK_INSECURE_SKIP_VERIFY', '0')
+        [Environment]::SetEnvironmentVariable('BEACON_FALCON_INSECURE_SKIP_VERIFY', 'false')
+        $tokens = Invoke-HecInstall
+        if ($null -eq $tokens) {
+            Fail "HEC settings (skip verify off): install-endpoint.ps1 did not run endpoint install"
+        } else {
+            foreach ($flag in @('--splunk-insecure-skip-verify', '--falcon-insecure-skip-verify')) {
+                if ($tokens -contains $flag) { Fail "HEC settings (skip verify off): endpoint install passed $flag" }
+            }
+        }
+        # Policy values reach endpoint install.
+        Clear-HecSettings
+        New-Item -Path $testPolicy -Force | Out-Null
+        New-ItemProperty -LiteralPath $testPolicy -Name 'BEACON_SPLUNK_HEC_TOKEN' -Value 'policy-splunk-token' | Out-Null
+        New-ItemProperty -LiteralPath $testPolicy -Name 'BEACON_FALCON_HEC_ENDPOINT' -Value 'https://policy-falcon.example/services/collector' | Out-Null
+        New-ItemProperty -LiteralPath $testPolicy -Name 'BEACON_FALCON_INSECURE_SKIP_VERIFY' -Value 'true' | Out-Null
+        $tokens = Invoke-HecInstall
+        if ($null -eq $tokens) {
+            Fail "HEC settings (policy): install-endpoint.ps1 did not run endpoint install"
+        } else {
+            $at = [Array]::IndexOf($tokens, '--splunk-hec-token')
+            if ($at -lt 0 -or $at + 1 -ge $tokens.Count -or $tokens[$at + 1] -ne 'policy-splunk-token') {
+                Fail "HEC settings (policy): endpoint install got no '--splunk-hec-token policy-splunk-token'"
+            }
+            $at = [Array]::IndexOf($tokens, '--falcon-hec-endpoint')
+            if ($at -lt 0 -or $at + 1 -ge $tokens.Count -or $tokens[$at + 1] -ne 'https://policy-falcon.example/services/collector') {
+                Fail "HEC settings (policy): endpoint install got no '--falcon-hec-endpoint https://policy-falcon.example/services/collector'"
+            }
+            if ($tokens -notcontains '--falcon-insecure-skip-verify') { Fail "HEC settings (policy): endpoint install got no --falcon-insecure-skip-verify" }
+        }
+        # Unset passes none of the flags, so an upgrade keeps the destinations.
+        Clear-HecSettings
+        $tokens = Invoke-HecInstall
+        if ($null -eq $tokens) {
+            Fail "HEC settings (unset): install-endpoint.ps1 did not run endpoint install"
+        } else {
+            foreach ($flag in $hecFlags) {
+                if ($tokens -contains $flag) { Fail "HEC settings (unset): endpoint install passed $flag" }
+            }
+        }
+        Write-Output 'ok: BEACON_SPLUNK_* and BEACON_FALCON_* from the environment or the policy key reach endpoint install, and unset passes none of their flags'
     } finally {
         foreach ($name in $vars) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
         if (Test-Path -LiteralPath $testPolicy) { Remove-Item -LiteralPath $testPolicy -Recurse -Force }
