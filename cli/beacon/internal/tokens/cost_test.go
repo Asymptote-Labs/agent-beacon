@@ -338,6 +338,8 @@ func TestRequestScopedClassifier(t *testing.T) {
 		{"openclaw llm_output turn", usageEvent{harness: "openclaw_gateway", action: "token.usage", collectionMethod: "plugin"}, false},
 		{"openclaw session file", usageEvent{harness: "openclaw_gateway", action: "token.usage", collectionMethod: "poll"}, true},
 		{"deepseek assistant message", usageEvent{harness: "deepseek_harness", tokenSource: "assistant_message"}, true},
+		{"amp assistant message", usageEvent{harness: "amp", action: "token.usage", collectionMethod: "plugin"}, true},
+		{"amp other event", usageEvent{harness: "amp", action: "tool.completed", collectionMethod: "plugin"}, false},
 		{"cline task total", usageEvent{harness: "cline", action: "task.completed", collectionMethod: "plugin"}, false},
 		{"gemini generic span", usageEvent{harness: "gemini_cli", collectionMethod: "otlp"}, false},
 		{"opencode cumulative metric", usageEvent{harness: "opencode", cumulative: true, metricName: "x"}, false},

@@ -173,6 +173,7 @@
                   {
                     "group": "Coding",
                     "pages": [
+                      "runtimes/amp",
                       "runtimes/antigravity-cli",
                       "runtimes/auggie",
                       "runtimes/claude-code",

@@ -415,6 +415,25 @@ func TestScanReadsOpenCodePluginFromXDGConfigHome(t *testing.T) {
 	}
 }
 
+// The Amp plugin inventory reports is the one Amp loads, under XDG_CONFIG_HOME when it is set, and
+// only Beacon's own file counts as managed.
+func TestScanReportsTheAmpPlugin(t *testing.T) {
+	home := t.TempDir()
+	xdg := t.TempDir()
+	work := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	writeFile(t, filepath.Join(xdg, "amp", "plugins", "beacon.ts"), "// beacon-managed-amp-plugin:v1\n")
+	writeFile(t, filepath.Join(work, ".amp", "plugins", "beacon.ts"), "export default function () {}\n")
+
+	result := Scan(Options{HomeDir: home, WorkingDir: work, Now: fixedNow})
+	if got := findConfig(result.Configs, "amp", filepath.Join(xdg, "amp", "plugins", "beacon.ts")); got == nil || !got.BeaconManaged {
+		t.Fatalf("Amp plugin under XDG_CONFIG_HOME not reported as managed: %#v", got)
+	}
+	if got := findConfig(result.Configs, "amp", filepath.Join(work, ".amp", "plugins", "beacon.ts")); got == nil || got.BeaconManaged {
+		t.Fatalf("an unmanaged project Amp plugin was not reported, or was reported as Beacon's: %#v", got)
+	}
+}
+
 // With CLAUDE_CONFIG_DIR set, the Claude Code files inventory reads are the ones Claude Code reads:
 // settings.json, .claude.json and skills all move with it.
 func TestScanReadsClaudeUserFilesFromClaudeConfigDir(t *testing.T) {
@@ -533,6 +552,10 @@ func TestScanIncludesAllSupportedCurrentUserAndProjectConfigs(t *testing.T) {
 		// `agent` segment, the same shape Prime Agent uses and Pi and Oh My Pi do not.
 		{runtime: "omo_senpi", path: filepath.Join(home, ".omo", "agent", "extensions", "beacon.ts"), scope: ScopeUser, format: formatMetadataOnly, kind: KindPlugin},
 		{runtime: "omo_senpi", path: filepath.Join(work, ".omo", "agent", "extensions", "beacon.ts"), scope: ScopeProject, format: formatMetadataOnly, kind: KindPlugin},
+		// Amp keeps its user plugins under ~/.config/amp on every platform, and a workspace's
+		// under .amp/plugins.
+		{runtime: "amp", path: filepath.Join(home, ".config", "amp", "plugins", "beacon.ts"), scope: ScopeUser, format: formatMetadataOnly, kind: KindPlugin},
+		{runtime: "amp", path: filepath.Join(work, ".amp", "plugins", "beacon.ts"), scope: ScopeProject, format: formatMetadataOnly, kind: KindPlugin},
 		// OpenClaw's candidate is the plugin entry rather than its directory, because the entry is
 		// what carries Beacon's marker -- the two manifests beside it are byte-identical for every
 		// install and identify nothing. Both scopes are reported: OpenClaw discovers a workspace

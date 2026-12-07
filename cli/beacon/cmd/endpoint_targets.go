@@ -57,6 +57,7 @@ var autoEndpointTargets = map[string]autoEndpointTarget{
 	"grok":             {Hooks: []string{"grok"}},
 	"prime_agent":      {Hooks: []string{"prime"}},
 	"omo_senpi":        {Hooks: []string{"omo"}},
+	"amp":              {Hooks: []string{"amp"}},
 	"vercel_fx":        {Skip: "collection is enabled by running `beacon endpoint fx sync`"},
 	"deepseek_harness": {Hooks: []string{"dsh"}},
 	"qwen_code":        {Hooks: []string{"qwen"}},
@@ -136,6 +137,10 @@ var harnessTargets = []harnessTarget{
 	// than through this extension -- accepting either spelling here would claim a name that belongs
 	// to a different install, exactly the reason NormalizeHarnessName keeps them unmapped too.
 	{name: "omo", endpointKind: endpointTargetHook, endpointAliases: []string{"omo", "omo_senpi", "omo-senpi"}, hookAliases: []string{"omo", "omo_senpi", "omo-senpi"}},
+	// Amp (Sourcegraph's ampcode). "amp" is the binary, the --platform value and the canonical
+	// harness name; "ampcode" is the product's own domain name. Bare "sourcegraph" and "cody" are
+	// deliberately not aliases: they name the company and its earlier assistant.
+	{name: "amp", endpointKind: endpointTargetHook, endpointAliases: []string{"amp", "ampcode", "amp-code", "amp-cli"}, hookAliases: []string{"amp", "ampcode", "amp-code", "amp-cli"}},
 	// OpenHands. "open-hands" is accepted because the product is written as two words as often as
 	// one, and normalizeHarnessKey folds "open_hands" onto it. "openhands" is also the canonical
 	// harness name events are written under, so a row read out of the runtime log and passed back
