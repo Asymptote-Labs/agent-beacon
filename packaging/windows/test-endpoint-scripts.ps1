@@ -111,6 +111,11 @@ if ($uninstall -notmatch [regex]::Escape("`$env:BEACON_PACKAGE_UPGRADE = '1'")) 
 if ($uninstall -notmatch [regex]::Escape('Stop-BeaconUserProcesses -InstallRoot $installRoot')) {
     Fail "uninstall-endpoint.ps1 no longer stops user-mode processes running the package's binaries"
 }
+# Likewise the user-mode scheduled jobs' Task Scheduler tasks, which would keep starting a beacon.exe
+# the removal deleted.
+if ($uninstall -notmatch [regex]::Escape('Remove-BeaconScheduledTasks -Beacon $beaconBin -IncludeUserTasks')) {
+    Fail "uninstall-endpoint.ps1 no longer removes the scheduled tasks that run the package's beacon.exe"
+}
 
 # Every beacon.exe call a package script makes is bounded and logged (package-common.ps1). A bare
 # `& $beaconBin` would bring back the failure that is for: a call that never returns holds msiexec,

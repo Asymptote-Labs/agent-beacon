@@ -53,7 +53,7 @@ var (
 		updater.RemoveUnits()
 	}
 	// newInventoryJob and removeInventoryJob are the seams tests replace so Install, Uninstall
-	// and Repair can be exercised without touching launchd or systemd.
+	// and Repair can be exercised without touching launchd, systemd or Task Scheduler.
 	newInventoryJob = func(userMode bool, kind service.Kind) service.ScheduledJob {
 		return service.InventoryManager{UserMode: userMode, Kind: kind, Env: inventoryJobEnv(userMode)}
 	}
@@ -167,6 +167,9 @@ func reconcileInventoryJobWith(job service.ScheduledJob, opts InventoryJobOption
 //   - The rest are recorded whenever they are set, even to an empty value, because Oh My Pi's
 //     OMP_PROFILE and OMO's agent-directory overrides treat a set-but-empty variable differently
 //     from an unset one. See inventoryJobPathValue for how a path is recorded.
+//
+// On Windows a Task Scheduler task cannot hold an environment, so the same map is written to a
+// file beside the task's definition, which the task names with --job-env (service.JobEnvFlag).
 //
 // A variable that is unset records nothing, and the job falls back to the default as before.
 // System mode records nothing: this process's environment is root's, not the console user's.

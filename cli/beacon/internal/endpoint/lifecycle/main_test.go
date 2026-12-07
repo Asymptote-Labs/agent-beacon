@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sentinel"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/telemetry"
 )
 
@@ -38,6 +39,8 @@ func TestMain(m *testing.M) {
 	sentinelForwarderStatus = func() sentinel.Status { return sentinel.Status{} }
 	// Status must not depend on whether the machine running the tests has a system config.
 	systemDashboardDisabled = func() (bool, error) { return false, nil }
+	// On Windows the scheduled jobs are Task Scheduler tasks: never register real ones.
+	service.ReplaceTaskSchedulerForTests(service.AbsentTaskScheduler)
 	os.Exit(runWithServiceManagerStandIns(m))
 }
 

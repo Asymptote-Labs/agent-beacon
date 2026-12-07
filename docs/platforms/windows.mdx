@@ -296,6 +296,7 @@ beacon endpoint uninstall --system
 | `beacon endpoint update --apply` | Not supported on Windows. It refuses rather than pretending. Waiting on signing |
 | `beacon ci exec` | Captures intermittently on Windows ([#320](https://github.com/asymptote-labs/agent-beacon/issues/320)). The installed-hook path on this page is unaffected |
 | User-mode collectors | Do not restart and do not survive sign-out, because Windows has no per-user service manager |
+| User-mode scheduled jobs | The inventory heartbeat and the session sync are Task Scheduler tasks that run as the person who installed them, only while that person is signed in, because Beacon stores no password. A system endpoint's tasks run as SYSTEM whether or not anyone is signed in. A user task runs under `conhost.exe --headless` so it opens no window, which needs Windows 10 1809 or later |
 | Windows ARM | No package, because there is no ARM collector build |
 | WSL | A Claude Code running inside WSL writes to the Linux filesystem and needs the Linux build, not this one |
 

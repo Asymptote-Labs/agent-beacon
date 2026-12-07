@@ -76,6 +76,7 @@ func init() {
 	}
 	endpointSessionsSyncCmd.Flags().BoolVar(&endpointSessionsOpts.scheduled, "scheduled", false, "Run as the scheduled job (set by the job's unit)")
 	_ = endpointSessionsSyncCmd.Flags().MarkHidden("scheduled")
+	addJobEnvFlag(endpointSessionsSyncCmd)
 }
 
 // runSessionSweep is the seam tests replace. The scheduled job does not wait for a sweep that is
