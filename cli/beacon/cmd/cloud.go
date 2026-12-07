@@ -665,9 +665,13 @@ func isAlreadyExistsOutput(text string) bool {
 		strings.Contains(lower, "alreadyexists")
 }
 
+// isNotFoundOutput reports whether gcloud or the AWS CLI said the resource is missing. gcloud
+// writes gRPC status codes with an underscore (`NOT_FOUND: Unknown service account`), which "not
+// found" does not match.
 func isNotFoundOutput(text string) bool {
 	lower := strings.ToLower(text)
 	return strings.Contains(lower, "not found") ||
+		strings.Contains(lower, "not_found") ||
 		strings.Contains(lower, "does not exist") ||
 		strings.Contains(lower, "matched no") ||
 		strings.Contains(lower, "no urls matched") ||

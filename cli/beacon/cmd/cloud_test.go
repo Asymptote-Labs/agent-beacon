@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -410,11 +411,34 @@ func TestGCSSetupApplyRerunsForTheSamePrefix(t *testing.T) {
 	}
 }
 
+func TestGCSSetupApplyCreatesAMissingServiceAccount(t *testing.T) {
+	setGCSSetupOpts(t, "agent-traces")
+	calls := fakeGCloud(t, func(args []string) (string, string, error) {
+		switch {
+		case args[1] == "iam" && args[3] == "describe":
+			return "", "ERROR: (gcloud.iam.service-accounts.describe) NOT_FOUND: Unknown service account. This command is authenticated as someone@example.com which is the active account specified by the [core/account] property\n", errors.New("exit status 1")
+		case args[1] == "storage" && args[3] == "describe":
+			return "True\n", "", nil
+		case args[3] == "get-iam-policy":
+			return `{"bindings": [], "etag": "CAE="}`, "", nil
+		}
+		return "", "", nil
+	})
+	if err := runCloudGCSSetup(nil, nil); err != nil {
+		t.Fatalf("runCloudGCSSetup: %v", err)
+	}
+	want := shellCommand("gcloud", "iam", "service-accounts", "create", "uploader", "--project", "asymptote-code", "--display-name", "Beacon cloud trace uploader")
+	if !strings.Contains(strings.Join(*calls, "\n"), want) {
+		t.Fatalf("apply ran\n%s\nwant it to create the account: %s", strings.Join(*calls, "\n"), want)
+	}
+}
+
 func TestGCSSetupClassifiesNotFoundOutput(t *testing.T) {
 	for _, text := range []string{
 		"ERROR: bucket not found",
 		"HTTPError 400: Service account example does not exist.",
 		"One or more URLs matched no objects.",
+		"ERROR: (gcloud.iam.service-accounts.describe) NOT_FOUND: Unknown service account.",
 	} {
 		if !isNotFoundOutput(text) {
 			t.Fatalf("isNotFoundOutput(%q) = false, want true", text)
