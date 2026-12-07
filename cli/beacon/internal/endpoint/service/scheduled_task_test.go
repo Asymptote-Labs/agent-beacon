@@ -251,8 +251,14 @@ func TestWindowsScheduledJobLifecycle(t *testing.T) {
 			t.Fatalf("environment file mode = %v (%v)", info.Mode(), err)
 		}
 	}
-	if len(fake.calls) != 1 || !strings.HasPrefix(fake.calls[0], "/Query") {
-		t.Fatalf("WriteUnit must not register the task, calls = %q", fake.calls)
+	// Writing registers the task without running it, so an install with --no-start still leaves
+	// the schedule in place, and an MSI upgrade puts back the task its uninstall step deleted.
+	wantWrite := []string{"/Query /TN BeaconInventory.CORP_bob /XML", "/Create /TN BeaconInventory.CORP_bob /XML " + wantPath + " /F"}
+	if strings.Join(fake.calls, "\n") != strings.Join(wantWrite, "\n") {
+		t.Fatalf("WriteUnit calls = %q, want %q", fake.calls, wantWrite)
+	}
+	if st := job.Status(); !st.Loaded || !st.Running {
+		t.Fatalf("status after WriteUnit = %+v; the task must be registered", st)
 	}
 
 	fake.calls = nil

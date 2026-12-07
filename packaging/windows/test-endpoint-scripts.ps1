@@ -116,6 +116,11 @@ if ($uninstall -notmatch [regex]::Escape('Stop-BeaconUserProcesses -InstallRoot 
 if ($uninstall -notmatch [regex]::Escape('Remove-BeaconScheduledTasks -Beacon $beaconBin -IncludeUserTasks')) {
     Fail "uninstall-endpoint.ps1 no longer removes the scheduled tasks that run the package's beacon.exe"
 }
+# A user task names beacon.exe by the path it was launched by, whose case can differ from the
+# package's; String.Contains would miss it and leave the task starting a deleted binary.
+if ($uninstall -notmatch [regex]::Escape('$_.Arguments.IndexOf($Beacon, [StringComparison]::OrdinalIgnoreCase)')) {
+    Fail "uninstall-endpoint.ps1 no longer matches a scheduled task's beacon.exe path without regard to case"
+}
 
 # Every beacon.exe call a package script makes is bounded and logged (package-common.ps1). A bare
 # `& $beaconBin` would bring back the failure that is for: a call that never returns holds msiexec,

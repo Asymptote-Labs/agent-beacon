@@ -639,6 +639,13 @@ func (r *installRollback) Rollback(manifest Manifest) {
 	}
 }
 
+// scheduledWithoutLoad reports whether a job an install wrote without loading it (--no-start) is
+// scheduled anyway. On Windows writing a job registers its task, so a rollback has to delete one
+// this install registered, and register again one it replaced, though Load never ran.
+func scheduledWithoutLoad(job service.ScheduledJob, unitPath string, loaded bool) bool {
+	return !loaded && unitPath != "" && job.Status().Loaded
+}
+
 // usableCollectorBinary resolves the collector an install of cfg runs and checks that it has every
 // component cfg's collector config needs.
 func usableCollectorBinary(cfg endpointconfig.Config) (string, error) {
@@ -761,7 +768,7 @@ func Install(opts InstallOptions) (InstallResult, error) {
 		LogPath:  cfg.LogPath,
 		Load:     opts.StartService,
 	})
-	tx.InventoryLoaded = inventoryResult.Loaded
+	tx.InventoryLoaded = inventoryResult.Loaded || scheduledWithoutLoad(inventoryJob, inventoryResult.UnitPath, opts.StartService)
 	inventoryDetail := inventoryResult.Skipped
 	if inventoryErr != nil {
 		// Written but not enabled is not installed: report the failure, not the unit path.
@@ -784,7 +791,7 @@ func Install(opts InstallOptions) (InstallResult, error) {
 		LogPath:  cfg.LogPath,
 		Load:     opts.StartService,
 	})
-	tx.SessionSyncLoaded = sessionSyncResult.Loaded
+	tx.SessionSyncLoaded = sessionSyncResult.Loaded || scheduledWithoutLoad(sessionSyncJob, sessionSyncResult.UnitPath, opts.StartService)
 	tx.SessionSyncRemoved = sessionSyncResult.Removed
 	if sessionSyncErr != nil {
 		sessionSyncResult.UnitPath = ""

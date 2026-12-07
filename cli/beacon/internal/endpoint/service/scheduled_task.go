@@ -23,8 +23,8 @@ import (
 // Mapping from the two backends it joins:
 //
 //	a plist or a .timer/.service pair -> <BaseDir>\scheduled-tasks\<task>.xml, which WriteUnit
-//	                                     writes and Load registers (`schtasks /Create /XML /F`);
-//	                                     the registered copy lives in Task Scheduler's own store
+//	                                     writes and registers (`schtasks /Create /XML /F`); the
+//	                                     registered copy lives in Task Scheduler's own store
 //	StartInterval / OnUnitActiveSec   -> a time trigger repeating every interval, indefinitely,
 //	                                     whose first firing is one interval after the definition
 //	                                     was written
@@ -169,9 +169,18 @@ func ReadJobEnvFile(path string) (map[string]string, error) {
 	return file.Env, nil
 }
 
-// writeTaskUnit writes the job's definition, and its environment file when it has one, and
-// returns the definition's path. Registering it is Load's work, as bootstrapping a plist is.
+// writeTaskUnit writes the job's definition, and its environment file when it has one, registers
+// it, and returns the definition's path. Registering is part of writing, not of Load, because a
+// registered task is what a plist in LaunchDaemons is: the schedule the machine keeps across a
+// reboot. An install with --no-start (BEACON_NO_START=1) writes the unit without loading it, and
+// on an MSI upgrade the old package's uninstall has just deleted the task, so a definition that
+// were only written would leave the machine with no task at all, at boot or ever. Load only runs
+// it, as starting a service registered but left stopped does.
 func (m scheduledJob) writeTaskUnit(program string, args []string) (string, error) {
+	name, err := m.taskName()
+	if err != nil {
+		return "", err
+	}
 	path, err := m.taskDefinitionPath()
 	if err != nil {
 		return "", err
@@ -203,11 +212,22 @@ func (m scheduledJob) writeTaskUnit(program string, args []string) (string, erro
 	if err := os.WriteFile(path, encodeUTF16LE(content), 0o644); err != nil {
 		return "", err
 	}
+	if err := m.registerTask(name, path); err != nil {
+		return path, err
+	}
 	return path, nil
 }
 
-// loadTask registers the definition, replacing any task of the same name, and with runAtLoad runs
-// it once, as launchd's RunAtLoad does.
+// registerTask registers the definition at path, replacing any task of the same name.
+func (m scheduledJob) registerTask(name, path string) error {
+	if out, err := runSchtasksCommand("/Create", "/TN", name, "/XML", path, "/F"); err != nil {
+		return schtasksError(out, err, "register the "+m.spec.name+" task "+name)
+	}
+	return nil
+}
+
+// loadTask registers the definition again, so one a rollback restored takes effect, and with
+// runAtLoad runs it once, as launchd's RunAtLoad does.
 func (m scheduledJob) loadTask() error {
 	name, err := m.taskName()
 	if err != nil {
@@ -217,8 +237,8 @@ func (m scheduledJob) loadTask() error {
 	if err != nil {
 		return err
 	}
-	if out, err := runSchtasksCommand("/Create", "/TN", name, "/XML", path, "/F"); err != nil {
-		return schtasksError(out, err, "register the "+m.spec.name+" task "+name)
+	if err := m.registerTask(name, path); err != nil {
+		return err
 	}
 	if m.spec.runAtLoad {
 		if out, err := runSchtasksCommand("/Run", "/TN", name); err != nil {

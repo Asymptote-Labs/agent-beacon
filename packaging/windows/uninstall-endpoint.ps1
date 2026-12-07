@@ -117,7 +117,9 @@ function Remove-BeaconScheduledTasks {
         Where-Object {
             $isSystemTask = $_.TaskName -notmatch '\.'
             $runsPackage = @($_.Actions | Where-Object {
-                ($_.Execute -eq $Beacon) -or ($_.Arguments -and $_.Arguments.Contains($Beacon))
+                # Windows paths compare without regard to case, and a user task's path is the one
+                # beacon was launched by, so both checks ignore it (String.Contains would not).
+                ($_.Execute -eq $Beacon) -or ($_.Arguments -and $_.Arguments.IndexOf($Beacon, [StringComparison]::OrdinalIgnoreCase) -ge 0)
             }).Count -gt 0
             ($isSystemTask -or $IncludeUserTasks) -and $runsPackage
         } |
