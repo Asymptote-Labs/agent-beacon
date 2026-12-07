@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/asymptote-labs/agent-beacon/gateway"
+	"github.com/asymptote-labs/agent-beacon/gateway/harness"
 	"github.com/asymptote-labs/agent-beacon/gateway/internal/gatewaytest"
 	"github.com/asymptote-labs/agent-beacon/gateway/llm"
 	"github.com/asymptote-labs/agent-beacon/gateway/llm/codec"
@@ -324,6 +325,40 @@ func TestIdentityPinnedWarning(t *testing.T) {
 			res.Body.Close()
 			if len(h.calls) != 1 || h.calls[0].Client.Identity.User != "alice" {
 				t.Fatalf("calls = %d, want one with user alice", len(h.calls))
+			}
+		})
+	}
+}
+
+// Portkey removes the client's headers from the payload, so the agent is named by a metadata key,
+// read as a User-Agent is: by default _agent, or the key agent_metadata names.
+func TestAgentFromMetadata(t *testing.T) {
+	withAgent := func(md string) string {
+		return strings.Replace(payload("beforeRequestHook", "messages", chatRequest, `{}`, false),
+			`"metadata":{`, `"metadata":{`+md, 1)
+	}
+	tests := []struct {
+		name        string
+		cfg         Config
+		body        string
+		wantName    string
+		wantVersion string
+	}{
+		{"claude code user agent", Config{}, withAgent(`"_agent":"claude-cli/2.1.306 (external, cli)",`), "claude_code", "2.1.306"},
+		{"canonical name", Config{}, withAgent(`"_agent":"codex_cli/0.50.0",`), "codex_cli", "0.50.0"},
+		{"configured key", Config{AgentMetadata: "agent"}, withAgent(`"agent":"gemini-cli/0.9.0","_agent":"claude-cli/1",`), "gemini_cli", "0.9.0"},
+		{"none", Config{}, payload("beforeRequestHook", "messages", chatRequest, `{}`, false), "unknown", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h := &fakeHandler{}
+			post(t, tt.cfg, h, "", tt.body)
+			if len(h.calls) != 1 {
+				t.Fatalf("Handle called %d times, want 1", len(h.calls))
+			}
+			got := harness.Identify(h.calls[0].Client.UserAgent)
+			if got.Name != tt.wantName || got.Version != tt.wantVersion {
+				t.Errorf("harness = %+v from %q, want %s %s", got, h.calls[0].Client.UserAgent, tt.wantName, tt.wantVersion)
 			}
 		})
 	}

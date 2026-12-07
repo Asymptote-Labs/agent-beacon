@@ -24,7 +24,13 @@ resolved for the call.
 |---------|------|-----------|------------------|-------------|
 | [LiteLLM proxy](/runtimes/gateways/litellm) | `generic_guardrail_api` guardrail, `pre_call` and `post_call` | All LiteLLM serves | Yes | No |
 | [Envoy, Envoy Gateway, Istio](/runtimes/gateways/envoy) | External Processing (`ext_proc`) filter | Anthropic Messages, Gemini GenerateContent, Chat Completions, Responses | Yes | Yes |
-| [Portkey AI Gateway](/runtimes/gateways/portkey) | `default.webhook` guardrail | Chat Completions, Anthropic Messages | No | Yes (non-streamed) |
+| [Portkey AI Gateway](/runtimes/gateways/portkey) | `default.webhook` guardrail | Chat Completions, Anthropic Messages | No: neither the model's text nor its tool calls | Yes (non-streamed) |
+
+Coding agents stream by default, so on Portkey the reply side of their calls (the model's text,
+the tool calls it makes, token usage) is not recorded, and threat rules about what the model asked
+to run or read do not see Portkey traffic. Portkey also withholds the client's headers, so the
+agent is named only when the client puts it in its metadata
+([Name the agent](/runtimes/gateways/portkey#name-the-agent)).
 
 Each page covers what that gateway exposes, how sessions and identity are named, and how to
 deploy it. One `beacon-gateway` process can serve several gateways at once: list one entry per

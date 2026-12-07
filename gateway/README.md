@@ -18,6 +18,11 @@ gateway resolved.
 | `envoy` | Envoy External Processing (Envoy, Envoy Gateway, Istio; `deploy/envoy/envoy.yaml`) | filter |
 | `portkey` | Portkey `default.webhook` guardrail | callout |
 
+Portkey sends its webhook neither the client's headers nor a streamed reply: the agent is named
+by the `_agent` key of `x-portkey-metadata` (`agent_metadata`), and the reply side of a streamed
+call (the model's text and tool calls) is not recorded. Coding agents stream by default, so
+rules about tool calls do not see their Portkey traffic.
+
 Protocols: Anthropic Messages, Google Gemini GenerateContent (Envoy adapter), OpenAI Chat
 Completions and OpenAI Responses, JSON and SSE.
 
