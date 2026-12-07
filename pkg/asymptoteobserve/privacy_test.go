@@ -325,7 +325,9 @@ func TestRedactStringRedactsProviderTokenShapes(t *testing.T) {
 		{"sendgrid", "SG." + alnum(22) + "." + alnum(43), "SG.[REDACTED]"},
 		{"postman api key", "found PMAK-" + hex(24) + "-" + hex(34), "found PMAK-[REDACTED]"},
 		{"docker hub personal access token", "found dckr_pat_" + alnum(27), "found dckr_pat_[REDACTED]"},
-		{"docker hub organization access token", "docker login -p dckr_oat_" + alnum(32), "docker login -p dckr_oat_[REDACTED]"},
+		// `docker login -p` is a password flag, whose value goes whole as `--password`'s does
+		// (TestRedactStringRedactsCommandPasswordsAndServiceSecrets); the shape is found anywhere else.
+		{"docker hub organization access token", "echo dckr_oat_" + alnum(32) + " | docker login -u me --password-stdin", "echo dckr_oat_[REDACTED] | docker login -u me --password-stdin"},
 		{"supabase personal access token", "found sbp_" + hex(40), "found sbp_[REDACTED]"},
 		{"supabase versioned personal access token", "sbp_v0_" + hex(40), "sbp_v0_[REDACTED]"},
 		{"supabase oauth token", "sbp_oauth_" + hex(40), "sbp_oauth_[REDACTED]"},
@@ -460,6 +462,148 @@ func TestRedactStringKeepsLabelsAndOrdinaryText(t *testing.T) {
 		if got := RedactString(input); got != want {
 			t.Fatalf("RedactString(%q) = %q, want %q", input, got, want)
 		}
+	}
+}
+
+// Passwords given to a command by a short flag no secret-named flag rule knows, the key of an Azure
+// connection string, a Slack webhook URL, and passwords named `_PASS` or `_PWD` in the environment.
+// Each was logged as written before.
+func TestRedactStringRedactsCommandPasswordsAndServiceSecrets(t *testing.T) {
+	for input, want := range map[string]string{
+		// mysql and mariadb take the password attached to -p.
+		"mysql -uroot -pS3cretPass db":                 "mysql -uroot -p[REDACTED] db",
+		"/usr/bin/mysql -h db -u app -pS3cretPass app": "/usr/bin/mysql -h db -u app -p[REDACTED] app",
+		"mysqldump -uroot -pS3cretPass app > app.sql":  "mysqldump -uroot -p[REDACTED] app > app.sql",
+		"mariadb -uroot -pS3cretPass":                  "mariadb -uroot -p[REDACTED]",
+		"mariadb-dump -uroot -pS3cretPass app":         "mariadb-dump -uroot -p[REDACTED] app",
+		"mysql -uroot -p'S3 cret' app":                 "mysql -uroot -p'[REDACTED]' app",
+		`mysql -uroot -p"S3 cret" app`:                 `mysql -uroot -p"[REDACTED]" app`,
+		"mysql -u root --password=S3cretPass db":       "mysql -u root --password=[REDACTED] db",
+		"mysql -u root --password S3cretPass db":       "mysql -u root --password [REDACTED] db",
+		"cd /srv && mysql -uroot -pS3cretPass app":     "cd /srv && mysql -uroot -p[REDACTED] app",
+		`{"command":"mysql -uroot -pS3cretPass app"}`:  `{"command":"mysql -uroot -p[REDACTED] app"}`,
+		`{"command":"mysql -uroot -p\"S3 cret\" app"}`: `{"command":"mysql -uroot -p\"[REDACTED]\" app"}`,
+		// sshpass takes it after -p, attached or not, before the command it runs.
+		"sshpass -p S3cretPass ssh host":                "sshpass -p [REDACTED] ssh host",
+		"sshpass -pS3cretPass ssh host":                 "sshpass -p[REDACTED] ssh host",
+		"sshpass -v -p 'S3 cret' scp -P 2222 f host:":   "sshpass -v -p '[REDACTED]' scp -P 2222 f host:",
+		"sshpass -P assword: -p S3cretPass ssh -p 22 h": "sshpass -P assword: -p [REDACTED] ssh -p 22 h",
+		// redis-cli takes the next word after -a or --pass.
+		"redis-cli -a S3cretPass ping":                  "redis-cli -a [REDACTED] ping",
+		"redis-cli -h cache -p 6379 -a S3cretPass ping": "redis-cli -h cache -p 6379 -a [REDACTED] ping",
+		"redis-cli --pass S3cretPass --no-auth-warning": "redis-cli --pass [REDACTED] --no-auth-warning",
+		// docker, podman and nerdctl login take it after -p, as after --password.
+		"docker login -u me -p S3cretPass ghcr.io":       "docker login -u me -p [REDACTED] ghcr.io",
+		"docker login -u me -pS3cretPass ghcr.io":        "docker login -u me -p[REDACTED] ghcr.io",
+		`docker login -u me -p "S3cretPass" ghcr.io`:     `docker login -u me -p "[REDACTED]" ghcr.io`,
+		"podman login -u me -p S3cretPass quay.io":       "podman login -u me -p [REDACTED] quay.io",
+		"nerdctl login -u me -p=S3cretPass registry":     "nerdctl login -u me -p=[REDACTED] registry",
+		"docker login -u me --password S3cretPass x":     "docker login -u me --password [REDACTED] x",
+		"docker login -p dckr_oat_Ab3Cd4Ef5Gh6Ab3Cd4Ef5": "docker login -p [REDACTED]",
+		// A command continued on the next line with a backslash is still one command.
+		"docker login \\\n  -u me \\\n  -p S3cretPass ghcr.io": "docker login \\\n  -u me \\\n  -p [REDACTED] ghcr.io",
+		"mysql -uroot \\\r\n  -pS3cretPass app":                "mysql -uroot \\\r\n  -p[REDACTED] app",
+		"redis-cli -h cache \\\n  -a S3cretPass ping":          "redis-cli -h cache \\\n  -a [REDACTED] ping",
+		"sshpass \\\n  -p S3cretPass ssh host":                 "sshpass \\\n  -p [REDACTED] ssh host",
+		// The key or signature of an Azure connection string, up to the next setting.
+		"DefaultEndpointsProtocol=https;AccountName=x;AccountKey=abc123==;EndpointSuffix=core.windows.net": "DefaultEndpointsProtocol=https;AccountName=x;AccountKey=[REDACTED];EndpointSuffix=core.windows.net",
+		`AZURE_STORAGE_CONNECTION_STRING="AccountName=x;AccountKey=a+b/c==" az storage blob list`:          `AZURE_STORAGE_CONNECTION_STRING="AccountName=x;AccountKey=[REDACTED]" az storage blob list`,
+		"BlobEndpoint=https://x.blob.core.windows.net/;SharedAccessSignature=sv=2020-08-04&sig=abc%3D":     "BlobEndpoint=https://x.blob.core.windows.net/;SharedAccessSignature=[REDACTED]",
+		"Endpoint=sb://ns.servicebus.windows.net/;SharedAccessKeyName=Root;SharedAccessKey=abc123=":        "Endpoint=sb://ns.servicebus.windows.net/;SharedAccessKeyName=Root;SharedAccessKey=[REDACTED]",
+		// A Slack incoming webhook or workflow trigger URL.
+		"curl -X POST -d '{}' https://hooks.slack.com/services/T0000/B0000/XXXXXXXXXXXXXXXX": "curl -X POST -d '{}' https://hooks.slack.com/services/[REDACTED]",
+		`{"url": "https://hooks.slack.com/triggers/T0000/12345/abcdef0123456789"}`:           `{"url": "https://hooks.slack.com/triggers/[REDACTED]"}`,
+		// A password named in snake_case with _PASS or _PWD, as with _PASSWORD and _PASSWD.
+		"DB_PASS=hunter2 ./run":        "DB_PASS=[REDACTED] ./run",
+		`export SMTP_PASS="hunter2"`:   `export SMTP_PASS="[REDACTED]"`,
+		"MYSQL_PWD=hunter2 mysql -e x": "MYSQL_PWD=[REDACTED] mysql -e x",
+		`{"redis_pass": "hunter2"}`:    `{"redis_pass": "[REDACTED]"}`,
+		"SMTP_PASSWD=hunter2":          "SMTP_PASSWD=[REDACTED]",
+		"DB_PASSWORD=hunter2":          "DB_PASSWORD=[REDACTED]",
+		// Already covered before, and unchanged.
+		"OPENAI_KEY=sk-abcdefghijklmnopqrstuvwxyz": "OPENAI_KEY=sk-[REDACTED]",
+		"GITHUB_TOKEN=plain-value-1234567":         "GITHUB_TOKEN=[REDACTED]",
+	} {
+		if got := RedactString(input); got != want {
+			t.Errorf("RedactString(%q) = %q, want %q", input, got, want)
+		}
+	}
+	// What the same commands write when no password is on the line.
+	for _, input := range []string{
+		"mysql -u root -p app",    // -p alone prompts; app is the database
+		"mysql -uroot -p",         // prompts too
+		"mysql -h db -P 3306 app", // -P is the port
+		"mysql --protocol=tcp -e 'select 1' app",
+		"mysql -uroot app -e 'select price -discount from t'",
+		"mysqladmin -u root -p status",
+		"ssh -p 2222 host",
+		"sshpass -f ~/.pw ssh -p 2222 host",
+		"sshpass -e ssh -p 2222 host",
+		"redis-cli ping",
+		"redis-cli -h cache -p 6379 --askpass ping",
+		"docker login ghcr.io",
+		"docker login -u me --password-stdin ghcr.io",
+		"docker run -p 8080:80 nginx",
+		"docker login ghcr.io && docker run -p 8080:80 nginx",
+		"docker login ghcr.io\ndocker run -p8080:80 nginx", // a new line without a backslash is a new command
+		"mysql -u root -p app\ncp -pr dir backup",
+		"scp -P 2222 -pr dir host:",
+		"PWD=/tmp OLDPWD=/home/ada cd -",
+		"echo $PWD $MYSQL_PWD",
+		"first pass: compile; second pass: link",
+		"DefaultEndpointsProtocol=https;AccountName=x;EndpointSuffix=core.windows.net",
+		"see https://api.slack.com/messaging/webhooks and https://hooks.slack.com/",
+	} {
+		if got := RedactString(input); got != input {
+			t.Errorf("RedactString(%q) = %q, want it unchanged", input, got)
+		}
+	}
+	// An unquoted command substitution stays, as for every other unquoted value: the text holds
+	// the command that reads the password, not the password. A quoted one is replaced whole.
+	for input, want := range map[string]string{
+		"mysql -uroot -p$(cat ~/.mysql-pw) app":        "mysql -uroot -p$(cat ~/.mysql-pw) app",
+		"redis-cli -a $(pass show redis) ping":         "redis-cli -a $(pass show redis) ping",
+		`sshpass -p "$(pass show host)" ssh host`:      `sshpass -p "[REDACTED]" ssh host`,
+		"AccountName=x;AccountKey=$(az-key x);Suffix=": "AccountName=x;AccountKey=$(az-key x);Suffix=",
+	} {
+		if got := RedactString(input); got != want {
+			t.Errorf("RedactString(%q) = %q, want %q", input, got, want)
+		}
+	}
+}
+
+func TestRedactCommandPasswordReviewCases(t *testing.T) {
+	cases := []struct{ name, input, want string }{
+		{"argument is not a command", "find . -name mysql -print", "find . -name mysql -print"},
+		{"container name is not a command", "docker run --name mysql -p3306:3306 mysql:8", "docker run --name mysql -p3306:3306 mysql:8"},
+		{"path under wrapper", "sudo env ROLE=test /usr/bin/mysql -uroot -pExampleOnly db", "sudo env ROLE=test /usr/bin/mysql -uroot -p[REDACTED] db"},
+		{"quoted ordinary option", `docker login -u "example user" -p ExampleOnly registry.test`, `docker login -u "example user" -p [REDACTED] registry.test`},
+		{"escaped newline stops flags", `{"command":"docker login registry.test\ndocker run -p 8080:80 demo"}`, `{"command":"docker login registry.test\ndocker run -p 8080:80 demo"}`},
+		{"escaped CRLF stops flags", `{"command":"redis-cli ping\r\nls -a example"}`, `{"command":"redis-cli ping\r\nls -a example"}`},
+		{"command after encoded newline", `{"command":"echo ok\nmysql -pExampleOnly db"}`, `{"command":"echo ok\nmysql -p[REDACTED] db"}`},
+		{"quoted lookup replaced whole", `docker login -p "$(gh auth token)" registry.test`, `docker login -p "[REDACTED]" registry.test`},
+		{"JSON quoted lookup replaced whole", `{"command":"docker login -p \"$(gh auth token)\" registry.test"}`, `{"command":"docker login -p \"[REDACTED]\" registry.test"}`},
+		{"qualified uppercase password", `process.env.DB_PASS = "ExampleOnly"`, `process.env.DB_PASS = "[REDACTED]"`},
+		{"qualified short database password", "cfg.backend-mysql_pwd: ExampleOnly", "cfg.backend-mysql_pwd: [REDACTED]"},
+		{"qualified working directory", "cfg.ORIG_PWD=/tmp/project", "cfg.ORIG_PWD=/tmp/project"},
+		{"qualified unrelated lower-case name", "cfg.render_pass: completed", "cfg.render_pass: completed"},
+		{"arbitrary text redacted", `docker login -p "example password" registry.test`, `docker login -p "[REDACTED]" registry.test`},
+		{"working directory", "ORIG_PWD=/tmp/project", "ORIG_PWD=/tmp/project"},
+		{"code name", "render_pass = encoder.begin()", "render_pass = encoder.begin()"},
+		{"database env name", "REDIS_PWD=ExampleOnly", "REDIS_PWD=[REDACTED]"},
+		{"prefixed SAS", "Endpoint=https://example.test;SharedAccessSignature=SharedAccessSignature sr=example&sig=placeholder;EntityPath=demo", "Endpoint=https://example.test;SharedAccessSignature=[REDACTED];EntityPath=demo"},
+		{"JSON prefixed SAS", `{"value":"SharedAccessSignature=SharedAccessSignature sr=example\u0026sig=placeholder;EntityPath=demo"}`, `{"value":"SharedAccessSignature=[REDACTED];EntityPath=demo"}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := RedactString(tc.input)
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+			if again := RedactString(got); again != got {
+				t.Fatalf("second pass = %q, want %q", again, got)
+			}
+		})
 	}
 }
 
@@ -796,6 +940,11 @@ var redactIdempotenceInputs = []string{
 	"curl -b 'sessionid=abcdef123456789' --cookie sid=abcdef123456789 https://x",
 	"curl -u a:hunter2hunter2 -u b:opaque-second-pw --proxy-user p:opaque-proxy-pw https://x",
 	"curl " + strings.Repeat("-b a=1 ", 20) + "-b sessionid=abcdef123456789 https://x",
+	// Command password flags, connection-string keys, a webhook URL and snake_case password names.
+	"mysql -uroot -pS3cretPass app; sshpass -p 'S3 cret' ssh -p 2222 host; redis-cli -a S3cretPass ping",
+	`docker login -u me -p "S3cretPass" ghcr.io && podman login -pS3cretPass quay.io`,
+	"AccountName=x;AccountKey=abc123==;EndpointSuffix=core.windows.net https://hooks.slack.com/services/T0/B0/XXXX",
+	"DB_PASS=hunter2hunter2 MYSQL_PWD=hunter2hunter2 ./run; echo hunter2hunter2",
 	"Bearer postgres://app:pa55w0rd@db/app",
 	// A scheme replaced right before `://` by a copy of an assigned value, and by a token's tail.
 	"token=00000000 00000000://:0@",
@@ -877,7 +1026,8 @@ func TestSanitizeMapRedactsValuesUnderSecretKeys(t *testing.T) {
 			"env": map[string]interface{}{
 				"GITHUB_TOKEN": "v1", "AWS_SECRET_ACCESS_KEY": "v2", "SECRET_KEY_BASE": "v3", "OPENAI_KEY": "v4",
 				"X_AUTH": "v5", "PGPASSWORD": "v6", "SSH_KEYS": "v7", "GITHUB_TOKENS": "v8", "DB_PASS": "v9",
-				"PWD": "/home/ada", "AUTHOR_NAME": "Ada Lovelace", "KEYBOARD": "dvorak", "MAX_TOKENS": "1200",
+				"MYSQL_PWD": "v10", "ORIG_PWD": "/tmp/example", "PWD": "/home/ada", "OLDPWD": "/home/ada/old", "AUTHOR_NAME": "Ada Lovelace",
+				"KEYBOARD": "dvorak", "MAX_TOKENS": "1200",
 			},
 		},
 		"usage":      map[string]interface{}{"input_tokens": float64(12)},
@@ -890,12 +1040,12 @@ func TestSanitizeMapRedactsValuesUnderSecretKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(data)
-	for _, secret := range []string{"hunter2", `"plain"`, `"abc"`, "sid=1", `"v1"`, `"v2"`, `"v3"`, `"v4"`, `"v5"`, `"v6"`, `"v7"`, `"v8"`, `"v9"`} {
+	for _, secret := range []string{"hunter2", `"plain"`, `"abc"`, "sid=1", `"v1"`, `"v2"`, `"v3"`, `"v4"`, `"v5"`, `"v6"`, `"v7"`, `"v8"`, `"v9"`, `"v10"`} {
 		if strings.Contains(text, secret) {
 			t.Fatalf("SanitizeMap leaked %s: %s", secret, text)
 		}
 	}
-	for _, keep := range []string{"application/json", "/home/ada", `"input_tokens":12`, `"token_type":"Bearer"`, `"author":"Ada"`, "Ada Lovelace", "dvorak", `"MAX_TOKENS":"1200"`} {
+	for _, keep := range []string{"application/json", `"ORIG_PWD":"/tmp/example"`, `"PWD":"/home/ada"`, `"OLDPWD":"/home/ada/old"`, `"input_tokens":12`, `"token_type":"Bearer"`, `"author":"Ada"`, "Ada Lovelace", "dvorak", `"MAX_TOKENS":"1200"`} {
 		if !strings.Contains(text, keep) {
 			t.Fatalf("SanitizeMap dropped %s: %s", keep, text)
 		}
