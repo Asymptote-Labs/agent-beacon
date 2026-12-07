@@ -2380,9 +2380,55 @@ function clearSearch() {
   clearFields();
 }
 
+// Token Usage ranges: how far back /api/tokens looks, and the bucket size that suits it.
+const TOKEN_RANGES = {
+  "24h": { ms: 24 * 60 * 60 * 1000, bucket: "1h" },
+  "7d": { ms: 7 * 24 * 60 * 60 * 1000, bucket: "24h" },
+  "30d": { ms: 30 * 24 * 60 * 60 * 1000, bucket: "24h" },
+  all: { ms: 0, bucket: "1h" },
+};
+
+function tokenRange(params) {
+  const range = params.get("range") || "";
+  return Object.hasOwn(TOKEN_RANGES, range) ? range : "all";
+}
+
+function syncTokenRangePills(range) {
+  $$("[data-token-range]").forEach((button) => {
+    const active = button.dataset.tokenRange === range;
+    button.classList.toggle("active", active);
+    button.setAttribute("aria-pressed", active ? "true" : "false");
+  });
+}
+
+function initTokenRangePills() {
+  $$("[data-token-range]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const params = new URLSearchParams(window.location.search);
+      if (button.dataset.tokenRange === "all") {
+        params.delete("range");
+      } else {
+        params.set("range", button.dataset.tokenRange);
+      }
+      const query = params.toString();
+      window.history.replaceState(null, "", query ? `${window.location.pathname}?${query}` : window.location.pathname);
+      loadTokens().catch(console.error);
+    });
+  });
+}
+
+// A range click and the 15s refresh can overlap; only the newest load may render.
+let tokenLoadSeq = 0;
+
 async function loadTokens() {
+  const seq = ++tokenLoadSeq;
   const params = new URLSearchParams(window.location.search);
-  const tokenParams = new URLSearchParams({ bucket: "1h" });
+  const range = tokenRange(params);
+  syncTokenRangePills(range);
+  const tokenParams = new URLSearchParams({ bucket: TOKEN_RANGES[range].bucket });
+  if (TOKEN_RANGES[range].ms) {
+    tokenParams.set("since", new Date(Date.now() - TOKEN_RANGES[range].ms).toISOString());
+  }
   const session = (params.get("session") || "").trim();
   if (session) tokenParams.set("session", session);
   try {
@@ -2390,10 +2436,12 @@ async function loadTokens() {
       getJSON("/api/status"),
       getJSON(`/api/tokens?${tokenParams.toString()}`),
     ]);
+    if (seq !== tokenLoadSeq) return;
     state.status = status;
     state.error = null;
     renderTokensPage(report, session);
   } catch (err) {
+    if (seq !== tokenLoadSeq) return;
     state.error = err;
     setText("#token-meta", `Failed to load token usage: ${err.message}`);
   }
@@ -3542,6 +3590,7 @@ if (isDetectionsPage) {
   loadFindings().catch(console.error);
   setInterval(() => loadFindings().catch(console.error), 15000);
 } else if (isTokensPage) {
+  initTokenRangePills();
   loadTokens().catch(console.error);
   setInterval(() => loadTokens().catch(console.error), 15000);
 } else if (isSessionDetailPage) {

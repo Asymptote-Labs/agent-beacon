@@ -609,6 +609,67 @@ func TestStaticDashboardPagesServe(t *testing.T) {
 	}
 }
 
+// TestTokensEndpointHonorsTheRangePillsQuery sends /api/tokens the query the Token Usage range
+// pills build: since from Date.prototype.toISOString (milliseconds and a Z suffix) and a day
+// bucket. Events before since must drop out of the totals and the series.
+func TestTokensEndpointHonorsTheRangePillsQuery(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	line := func(ts string, input int) string {
+		return `{"timestamp":"` + ts + `","vendor":"beacon","product":"endpoint-agent","schema_version":"1.0","event":{"kind":"agent_runtime","action":"tool.invoked","category":"tool"},"severity":"info","endpoint":{"os":"linux"},"harness":{"name":"asymptote_observe"},"session":{"id":"s1"},"trace":{"id":"t1","span_id":"span-` + ts + `"},"model":"gpt-4o-mini","gen_ai":{"usage":{"input_tokens":` + strconv.Itoa(input) + `}},"message":"agent.step"}`
+	}
+	lines := []string{
+		line("2026-06-01T10:00:00Z", 1000), // older than the range
+		line("2026-06-10T10:00:00Z", 20),
+		line("2026-06-11T09:00:00Z", 3),
+	}
+	if err := os.WriteFile(logPath, []byte(strings.Join(lines, "\n")+"\n"), 0644); err != nil {
+		t.Fatalf("write fixture log: %v", err)
+	}
+	handler, err := Handler(Options{UserMode: true, LogPath: logPath})
+	if err != nil {
+		t.Fatalf("Handler returned error: %v", err)
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/tokens?bucket=24h&since=2026-06-04T10:00:00.000Z", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status code = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var report tokens.Report
+	if err := json.Unmarshal(rec.Body.Bytes(), &report); err != nil {
+		t.Fatalf("unmarshal tokens report: %v", err)
+	}
+	if report.Totals.InputTokens != 23 {
+		t.Fatalf("input tokens = %d, want 23 (the event before since must be left out)", report.Totals.InputTokens)
+	}
+	if len(report.Series) != 2 {
+		t.Fatalf("series = %#v, want one day bucket per remaining event", report.Series)
+	}
+}
+
+// TestTokensPageRangePillsAreButtons keeps the Token Usage range pills real, keyboard-focusable
+// buttons that app.js wires up.
+func TestTokensPageRangePillsAreButtons(t *testing.T) {
+	handler, err := Handler(Options{UserMode: true, LogPath: filepath.Join(t.TempDir(), "runtime.jsonl")})
+	if err != nil {
+		t.Fatalf("Handler returned error: %v", err)
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/tokens.html", nil))
+	page := rec.Body.String()
+	for _, r := range []string{"24h", "7d", "30d", "all"} {
+		if !strings.Contains(page, `<button type="button" data-token-range="`+r+`"`) {
+			t.Errorf("tokens.html has no %s range button", r)
+		}
+	}
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/app.js", nil))
+	for _, want := range []string{"initTokenRangePills();", `"aria-pressed"`, `tokenParams.set("since"`} {
+		if !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("app.js is missing %s", want)
+		}
+	}
+}
+
 func TestRequireLoopbackHostRejectsRebindingHosts(t *testing.T) {
 	handler := RequireLoopbackHost(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
