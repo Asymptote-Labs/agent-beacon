@@ -13,6 +13,9 @@ const (
 	// "what to run" from "when to run it", so a scheduled job needs both.
 	InventoryServiceUnit = "beacon-inventory.service"
 	InventoryTimerUnit   = "beacon-inventory.timer"
+	// InventoryTaskName is the Windows Task Scheduler task of a system endpoint; a user-mode
+	// endpoint's task is this name, a dot and the account (BeaconInventory.DOMAIN_name).
+	InventoryTaskName = "BeaconInventory"
 
 	// InventoryIntervalEnv overrides the heartbeat interval, in seconds. It exists for tests and
 	// smoke checks; a fleet should run the default.
@@ -30,6 +33,7 @@ var inventorySpec = jobSpec{
 	label:       InventoryLabel,
 	serviceUnit: InventoryServiceUnit,
 	timerUnit:   InventoryTimerUnit,
+	taskName:    InventoryTaskName,
 	description: "inventory heartbeat",
 	name:        "scheduled inventory job",
 	docs:        "https://docs.asymptotelabs.ai/cli/endpoint-inventory",

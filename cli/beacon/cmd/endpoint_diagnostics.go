@@ -993,8 +993,9 @@ func plannedInstallActions(repair bool, kind service.Kind, otlpTargets, hookTarg
 }
 
 // plannedScheduledJob is the plan's line for one scheduled job, and whether the install will start
-// it. An install skips a job on a host with no scheduler for it (Windows, or a supervised collector
-// in a container or under WSL) and says why, so the plan says the same. It used to name a launchd
+// it. An install skips a job on a host with no scheduler for it (a supervised collector in a
+// container or under WSL) and says why, so the plan says the same; on Windows the target is the
+// Task Scheduler definition Beacon registers. It used to name a launchd
 // plist under ~/Library/LaunchAgents there, and a step that started the job, neither of which the
 // install does.
 func plannedScheduledJob(job service.ScheduledJob, name string) (plannedAction, bool) {
