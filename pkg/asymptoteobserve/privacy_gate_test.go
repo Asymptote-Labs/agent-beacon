@@ -42,6 +42,8 @@ func randomRedactInput(r *rand.Rand) string {
 // as it does when every rule runs.
 func TestRedactGateNeverChangesAResult(t *testing.T) {
 	inputs := []string{
+		"process.env.DB_PASS=example-value", "cfg.backend-mysql_pwd: example-value",
+		"cfg.ORIG_PWD=/tmp/project", "cfg.render_pass: completed",
 		"", "info", "token=abcdefgh12345678", `{"api_key": "x y z"}`, `"password": 42`,
 		"export GITHUB_TOKEN=ghp_0123456789abcdefghijklmnopqrstuvwxyz",
 		"curl -H 'Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abcdefghijk'",

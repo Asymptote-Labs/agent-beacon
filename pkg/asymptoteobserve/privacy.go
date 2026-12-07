@@ -29,7 +29,8 @@ const redactedValue = "[REDACTED]"
 // redactLabel ends in a credential marker. Short _PASS names must look like environment
 // variables; _PWD is limited to known password namespaces because it also means working directory.
 const passwordNamespaces = `DB|DATABASE|MYSQL|MARIADB|PG|POSTGRES|POSTGRESQL|REDIS|SMTP`
-const redactPasswordEnv = `(?:(?-i:[A-Z][A-Z0-9_]*_PASS)|(?i:(?:` + passwordNamespaces + `)_PASS|(?:` + passwordNamespaces + `)_PWD))`
+// Consume dot/hyphen qualifiers so the fast gate can match from the first label boundary.
+const redactPasswordEnv = `(?:[A-Za-z0-9_.-]*?[.-])?(?:(?-i:[A-Z][A-Z0-9_]*_PASS)|(?i:(?:` + passwordNamespaces + `)_PASS|(?:` + passwordNamespaces + `)_PWD))`
 const redactLabel = `(?:[A-Za-z0-9_.-]*?(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|client[_-]?secret|` +
 	`token|secret|password|passwd|passphrase|authorization|credentials?)|` + redactPasswordEnv + `)`
 
@@ -344,13 +345,9 @@ func commandPasswordRules() []redactionRule {
 		replacement: "${1}" + redactedValue, value: valueUnquoted, needles: redactCommandPasswordNeedles, start: startLine,
 	}}
 	for _, quoted := range quotedValues {
-		kind := quotedValueKind(quoted[0])
-		if kind == valueDoubleQuoted {
-			kind = valueCommandPasswordQuoted
-		}
 		rules = append(rules, redactionRule{
 			expr:        redactCommandPasswordFlag + quoted[0] + `)(?P<value>` + quoted[1] + `)`,
-			replacement: "${1}" + redactedValue, value: kind, needles: redactCommandPasswordNeedles, start: startLine,
+			replacement: "${1}" + redactedValue, value: quotedValueKind(quoted[0]), needles: redactCommandPasswordNeedles, start: startLine,
 		})
 	}
 	return rules
@@ -764,8 +761,6 @@ const (
 	// told from its text. Where it is one substitution and literal text goes on with its shell
 	// word after the closing quote (`TOKEN="$(cat f)"hunter2`), the replaced text runs on over it.
 	valueDoubleQuoted
-	// valueCommandPasswordQuoted keeps only known, fixed lookup commands with no literal arguments.
-	valueCommandPasswordQuoted
 	// valueSingleQuoted is a value after a single quote, up to the next one. In single quotes a
 	// substitution is text the shell does not run, and the value is replaced. The quote may close
 	// the quoted text the label stands in (closesSingleQuote), as in
@@ -794,17 +789,11 @@ func (kind valueKind) substitution(t string, re *regexp.Regexp, match []int, g i
 	switch kind {
 	case valueUnquoted:
 		return unquotedSubstitution(t, re, match, g)
-	case valueDoubleQuoted, valueCommandPasswordQuoted:
+	case valueDoubleQuoted:
 		if !isWholeSubstitution(t[start:end]) || end < len(t) && (t[end] == '\'' || t[end] == '`') {
 			return false, noValueRun
 		}
-		tail := valueTail(t, end)
-		if kind == valueCommandPasswordQuoted && tail < 0 && end < len(t) &&
-			(t[end] == '"' || strings.HasPrefix(t[end:], `\"`)) &&
-			isFixedPasswordLookup(t[start:end]) {
-			return true, noValueRun
-		}
-		return false, quotedRun(match, end, tail)
+		return false, quotedRun(match, end, valueTail(t, end))
 	case valueSingleQuoted:
 		if start == 0 || end == len(t) || t[end] != '\'' || !isWholeSubstitution(t[start:end]) || !closesSingleQuote(t, start-1) {
 			return false, noValueRun
@@ -812,16 +801,6 @@ func (kind valueKind) substitution(t string, re *regexp.Regexp, match []int, g i
 		return false, quotedRun(match, end, reopenedTail(t, end))
 	}
 	return false, noValueRun
-}
-
-// Only retain a fixed lookup with no caller-supplied arguments. Arbitrary substitutions can
-// contain literal credentials and must still be redacted.
-func isFixedPasswordLookup(value string) bool {
-	switch strings.Join(strings.Fields(value[2:len(value)-1]), " ") {
-	case "gcloud auth print-access-token", "gh auth token", "security find-generic-password -w", "security find-internet-password -w":
-		return true
-	}
-	return false
 }
 
 // quotedRun is how far the replaced text of a quoted value that is one whole substitution runs,
