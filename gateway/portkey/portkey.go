@@ -61,6 +61,11 @@ type Config struct {
 	// merged metadata, never the API key, workspace or user Portkey authenticated, so nothing in
 	// it tells a pinned value from one the client sent: the operator has to say which it is.
 	IdentityPinned bool `yaml:"identity_pinned"`
+	// AgentMetadata names the x-portkey-metadata key that names the client's agent, read as a
+	// User-Agent is ("claude-cli/2.1.306", "codex_cli/0.50.0", "claude_code"): Portkey removes the
+	// client's headers from the payload, so the metadata is the only place a harness can be named.
+	// Default "_agent".
+	AgentMetadata string `yaml:"agent_metadata"`
 }
 
 // IdentityMetadata maps identity fields to metadata keys; an empty key leaves the field unset.
@@ -111,6 +116,9 @@ func New(cfg Config, log *slog.Logger) (gateway.Adapter, error) {
 	}
 	if cfg.Path[0] != '/' {
 		return nil, fmt.Errorf("portkey: path %q must start with /", cfg.Path)
+	}
+	if cfg.AgentMetadata == "" {
+		cfg.AgentMetadata = "_agent"
 	}
 	if cfg.IdentityMetadata == (IdentityMetadata{}) {
 		cfg.IdentityMetadata.User = "_user"
@@ -228,7 +236,7 @@ func (a *adapter) handler(h gateway.Handler) http.Handler {
 // the way to Handle.
 func (a *adapter) unread() *gateway.Call { return &gateway.Call{Gateway: a.cfg.Name} }
 
-// named is the call as far as env names it: its caller and session, from the metadata. A payload
+// named is the call as far as env names it: its caller, session and agent, from the metadata. A payload
 // that does not decode names as much as it decoded (decodeEnvelope), so that its unrecorded call
 // is its caller's, held to that caller's allowance of unrecorded-call events rather than to what
 // every call naming no caller shares.
@@ -236,7 +244,9 @@ func (a *adapter) named(env *envelope) *gateway.Call {
 	return &gateway.Call{
 		Gateway: a.cfg.Name,
 		Client: gateway.Client{
-			Session: metadata(env.Metadata, sessionKey),
+			// The agent is the client's claim, as a User-Agent header is on every other gateway.
+			UserAgent: metadata(env.Metadata, a.cfg.AgentMetadata),
+			Session:   metadata(env.Metadata, sessionKey),
 			Identity: gateway.Identity{
 				User: metadata(env.Metadata, a.cfg.IdentityMetadata.User),
 				Team: metadata(env.Metadata, a.cfg.IdentityMetadata.Team),
