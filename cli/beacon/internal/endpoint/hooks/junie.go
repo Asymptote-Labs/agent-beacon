@@ -120,12 +120,12 @@ func junieEndpointHooks(binaryPath, logPath, configPath string) map[string]setti
 }
 
 func installJunieHooks(path, binaryPath, logPath, configPath string) error {
-	return junieConfigError(path, installSettingsEndpointHooks(path, "junie", junieEndpointHooks(binaryPath, logPath, configPath)))
+	return unreadableConfigError("Junie CLI", path, installSettingsEndpointHooks(path, "junie", junieEndpointHooks(binaryPath, logPath, configPath)))
 }
 
 func removeJunieHooks(path string) (bool, error) {
 	removed, err := removeSettingsEndpointHooks(path, "junie")
-	return removed, junieConfigError(path, err)
+	return removed, unreadableConfigError("Junie CLI", path, err)
 }
 
 // UnreadableConfigError is returned when a runtime's own config file is not JSON Beacon can
@@ -144,13 +144,13 @@ func (e *UnreadableConfigError) Error() string {
 
 func (e *UnreadableConfigError) Unwrap() error { return e.Err }
 
-// junieConfigError marks a JSON decoding failure of Junie's config as an UnreadableConfigError and
-// passes every other error through.
-func junieConfigError(path string, err error) error {
+// unreadableConfigError marks a JSON decoding failure of a runtime's config as an
+// UnreadableConfigError and passes every other error through.
+func unreadableConfigError(runtime, path string, err error) error {
 	var syntax *json.SyntaxError
 	var typeErr *json.UnmarshalTypeError
 	if errors.As(err, &syntax) || errors.As(err, &typeErr) {
-		return &UnreadableConfigError{Runtime: "Junie CLI", Path: path, Err: err}
+		return &UnreadableConfigError{Runtime: runtime, Path: path, Err: err}
 	}
 	return err
 }

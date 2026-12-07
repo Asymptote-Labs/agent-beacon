@@ -119,11 +119,12 @@ func auggieEndpointHooks(binaryPath, logPath, configPath string) map[string]sett
 }
 
 func installAuggieHooks(path, binaryPath, logPath, configPath string) error {
-	return installSettingsEndpointHooks(path, auggieHookPlatformID, auggieEndpointHooks(binaryPath, logPath, configPath))
+	return unreadableConfigError("Auggie CLI", path, installSettingsEndpointHooks(path, auggieHookPlatformID, auggieEndpointHooks(binaryPath, logPath, configPath)))
 }
 
 func removeAuggieHooks(path string) (bool, error) {
-	return removeSettingsEndpointHooks(path, auggieHookPlatformID)
+	removed, err := removeSettingsEndpointHooks(path, auggieHookPlatformID)
+	return removed, unreadableConfigError("Auggie CLI", path, err)
 }
 
 func isAuggieInstalledAt(path string) bool {

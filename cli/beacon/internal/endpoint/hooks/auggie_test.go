@@ -2,6 +2,7 @@ package hooks
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"sort"
@@ -233,8 +234,12 @@ func TestAuggieInstallRefusesUnparsableSettings(t *testing.T) {
 	if err := os.WriteFile(path, []byte(`{"model": `), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := installAuggieHooks(path, "/tmp/beacon-hooks", "/tmp/runtime.jsonl", "/tmp/config.json"); err == nil {
-		t.Fatal("installAuggieHooks accepted settings that are not JSON")
+	var unreadable *UnreadableConfigError
+	if err := installAuggieHooks(path, "/tmp/beacon-hooks", "/tmp/runtime.jsonl", "/tmp/config.json"); !errors.As(err, &unreadable) {
+		t.Fatalf("installAuggieHooks err = %v, want UnreadableConfigError", err)
+	}
+	if _, err := removeAuggieHooks(path); !errors.As(err, &unreadable) {
+		t.Fatalf("removeAuggieHooks err = %v, want UnreadableConfigError", err)
 	}
 	if data, _ := os.ReadFile(path); string(data) != `{"model": ` {
 		t.Fatalf("settings rewritten after a refused install: %q", data)

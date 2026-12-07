@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -83,6 +85,51 @@ func TestEndpointHooksInstallAndUninstallAuggie(t *testing.T) {
 
 // A workspace's .augment/settings.json is loaded with no trust prompt, so project scope installs
 // there and leaves the user settings alone.
+// Named explicitly, Auggie settings Beacon cannot parse are an error; swept up by --all they are
+// skipped with a warning, and the targets after Auggie still install and uninstall.
+func TestHooksSweepSkipsUnparsableAuggieSettings(t *testing.T) {
+	home, settingsPath, cfg := auggieCLIHome(t)
+	t.Setenv("KIRO_HOME", "")
+	if err := os.MkdirAll(filepath.Dir(settingsPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(settingsPath, []byte(`{"model": `), 0600); err != nil {
+		t.Fatal(err)
+	}
+	kiroHooks := filepath.Join(home, ".kiro", "hooks", "beacon-endpoint.json")
+
+	var warnings bytes.Buffer
+	var unreadable *endpointhooks.UnreadableConfigError
+	if err := installEndpointHookTargets(&warnings, []string{"auggie", "kiro"}, cfg, false); !errors.As(err, &unreadable) {
+		t.Fatalf("explicit install err = %v, want UnreadableConfigError", err)
+	}
+	if err := uninstallEndpointHookTargets(&warnings, []string{"auggie"}, cfg, false); !errors.As(err, &unreadable) {
+		t.Fatalf("explicit uninstall err = %v, want UnreadableConfigError", err)
+	}
+	if warnings.Len() != 0 {
+		t.Fatalf("explicit targets warned instead of failing: %q", warnings.String())
+	}
+
+	if err := installEndpointHookTargets(&warnings, []string{"auggie", "kiro"}, cfg, true); err != nil {
+		t.Fatalf("install sweep err = %v, want auggie skipped", err)
+	}
+	if _, err := os.Stat(kiroHooks); err != nil {
+		t.Fatalf("the target after auggie was not installed: %v", err)
+	}
+	if err := uninstallEndpointHookTargets(&warnings, []string{"auggie", "kiro"}, cfg, true); err != nil {
+		t.Fatalf("uninstall sweep err = %v, want auggie skipped", err)
+	}
+	if _, err := os.Stat(kiroHooks); !os.IsNotExist(err) {
+		t.Fatalf("the target after auggie was not uninstalled: %v", err)
+	}
+	if got := strings.Count(warnings.String(), "Warning: skipped Auggie CLI"); got != 2 {
+		t.Fatalf("warnings = %q, want one per sweep", warnings.String())
+	}
+	if data, _ := os.ReadFile(settingsPath); string(data) != `{"model": ` {
+		t.Fatalf("the unparsable settings were rewritten: %q", data)
+	}
+}
+
 func TestEndpointHooksAuggieProjectLevel(t *testing.T) {
 	_, userSettings, cfg := auggieCLIHome(t)
 	workspace := t.TempDir()
