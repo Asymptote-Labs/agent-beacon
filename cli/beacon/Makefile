@@ -117,7 +117,7 @@ clean:
 	echo "PLACEHOLDER" > $(EMBEDDED_DIR)/hooks.bin
 
 # Run tests
-test:
+test: build-hooks-current
 	go test -v ./...
 
 # Install to GOPATH/bin
