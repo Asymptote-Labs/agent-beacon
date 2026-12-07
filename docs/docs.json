@@ -360,6 +360,7 @@
                   "cli/endpoint-pi",
                   "cli/endpoint-cursor",
                   "cli/endpoint-copilot",
+                  "cli/endpoint-grok",
                   "cli/endpoint-devin",
                   "cli/endpoint-dsh",
                   "cli/endpoint-fx",
