@@ -91,7 +91,8 @@ func TestRenderCursorCloudSetupWritesExcludedHooks(t *testing.T) {
 	}
 	for _, want := range []string{
 		`BEACON_VERSION="v1.3.60"`,
-		`tar -xzf "/tmp/beacon/${ARCHIVE}" -C /tmp/beacon/bin beacon-hooks`,
+		// Root owns the binary every hook runs, not the uid stored in the release archive.
+		`tar --no-same-owner -xzf "/tmp/beacon/${ARCHIVE}" -C /tmp/beacon/bin beacon-hooks`,
 		`cat > "$REPO_ROOT/.cursor/hooks.json" <<'BEACON_HOOKS'`,
 		`"afterAgentThought"`,
 		`BEACON_ORIGIN=cloud BEACON_RUN_PROVIDER=cursor_cloud`,
@@ -161,6 +162,8 @@ func TestRenderClaudeWebSetupUsesLocalSettings(t *testing.T) {
 	got := renderClaudeWebSetup("v0.0.50")
 	for _, want := range []string{
 		`BEACON_VERSION="v0.0.50"`,
+		// Root owns the binaries the hooks run, not the uid stored in the release archive.
+		`tar --no-same-owner -xzf "/tmp/beacon/${ARCHIVE}" -C /tmp/beacon/bin`,
 		`REPO_ROOT="${BEACON_CLOUD_REPO_DIR:-}"`,
 		`find /home/user`,
 		`.claude/settings.local.json`,
