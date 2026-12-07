@@ -60,6 +60,9 @@ type Confinement struct {
 	scratchParent string
 	// oversized lists databases refused as too large to snapshot, until TakeOversized.
 	oversized []string
+	// unstable holds the databases whose last snapshot was refused because they changed during
+	// every copy attempt, for SnapshotUnstable.
+	unstable map[string]bool
 }
 
 // Options configures a confinement.
@@ -129,6 +132,39 @@ func (c *Confinement) DropSnapshots() {
 
 // DropSnapshots drops the active confinement's SQLite snapshots; a no-op when unconfined.
 func DropSnapshots() { active.Load().DropSnapshots() }
+
+// DropSnapshot removes the snapshot of one database, for a store that reads many databases once
+// each (one per conversation) and would otherwise keep every copy until the runtime's sweep ends.
+// The next SQLitePath of that database copies it again.
+func (c *Confinement) DropSnapshot(path string) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	copyPath, ok := c.snapshots[path]
+	delete(c.snapshots, path)
+	c.mu.Unlock()
+	if ok {
+		_ = os.RemoveAll(filepath.Dir(copyPath))
+	}
+}
+
+// DropSnapshot drops the active confinement's snapshot of one database; a no-op when unconfined.
+func DropSnapshot(path string) { active.Load().DropSnapshot(path) }
+
+// SnapshotUnstable reports whether the last snapshot of a database was refused because it changed
+// during every copy attempt: a store its runtime is writing right now, which a later sweep can
+// usually copy. The refusal itself reads as absent like any other; a caller for which the store is
+// worth waiting for asks this to tell the two apart. False when unconfined.
+func SnapshotUnstable(path string) bool {
+	c := active.Load()
+	if c == nil {
+		return false
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.unstable[path]
+}
 
 // refuse records a refused read and returns the error the caller sees: a not-exist error, so the
 // path is skipped like an absent one.
@@ -521,11 +557,18 @@ func (c *Confinement) snapshotSQLite(path string) (string, error) {
 				c.snapshots = map[string]string{}
 			}
 			c.snapshots[path] = copyPath
+			delete(c.unstable, path)
 			c.mu.Unlock()
 			return copyPath, nil
 		}
 		_ = os.RemoveAll(target)
 	}
+	c.mu.Lock()
+	if c.unstable == nil {
+		c.unstable = map[string]bool{}
+	}
+	c.unstable[path] = true
+	c.mu.Unlock()
 	return "", c.refuse("open", path, errSnapshotUnstable.Error())
 }
 

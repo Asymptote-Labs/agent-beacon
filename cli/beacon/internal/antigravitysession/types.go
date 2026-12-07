@@ -37,6 +37,10 @@ type SessionRef struct {
 	ModTimeUnixMS int64
 	// Summary is the conversation's row in conversation_summaries.db, or nil when there is none.
 	Summary *Summary
+	// GenerationsPath is the conversation's own database, <root>/conversations/<id>.db, whose
+	// gen_metadata table names the model behind each planner response. It is empty when the
+	// conversation has none (some are kept as an opaque .pb file instead).
+	GenerationsPath string
 }
 
 // Summary is what Beacon reads from a conversation_summaries.db row. The table also holds a
@@ -87,6 +91,9 @@ type SessionData struct {
 	// unparseable line counts here and produces no step. It is what the collector's line cursor
 	// is comparable against.
 	Lines int
+	// Generations names the model behind each planner response, by the response's step index.
+	// It is empty when the conversation database is absent or cannot be read.
+	Generations map[int64]Generation
 }
 
 // SourceKind names where a mapped event came from.
@@ -108,6 +115,9 @@ type MapOptions struct {
 	MinLine int
 	// SkipStarted suppresses session.started once it has been written for this conversation.
 	SkipStarted bool
+	// StopLine, when set, is a transcript line not to map yet, nor any line after it: a planner
+	// response still waiting for its model (awaitingGeneration).
+	StopLine int
 }
 
 type MappedEvent struct {
