@@ -360,6 +360,8 @@
                   "cli/endpoint-config",
                   "cli/endpoint-onboarding",
                   "cli/endpoint-opencode",
+                  "cli/endpoint-claude",
+                  "cli/endpoint-codex",
                   "cli/endpoint-pi",
                   "cli/endpoint-cline",
                   "cli/endpoint-cursor",

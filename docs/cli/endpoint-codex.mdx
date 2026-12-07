@@ -1,0 +1,84 @@
+---
+title: "beacon endpoint codex"
+description: "Collect endpoint telemetry from Codex CLI rollout sessions"
+---
+
+## Command overview
+
+`beacon endpoint codex` supplements Codex CLI's live OpenTelemetry logs and traces by reading committed local rollout session files and converting those records into Beacon [endpoint events](/concepts/core-concepts#endpoint-event).
+
+```bash title="Command syntax"
+beacon endpoint codex [command]
+```
+
+Beacon reads JSONL session files under `$CODEX_HOME/sessions` when `CODEX_HOME` is nonempty, otherwise `~/.codex/sessions`. An explicit `--codex-dir` selects the Codex directory instead.
+
+This path is useful for historical sessions and sessions that ran without Beacon OTLP. Every event is marked `harness.collection_method=poll`. Beacon sees what Codex already wrote, so nothing here can hold, approve, deny, or delay a tool call. The sync never reads `~/.codex/auth.json`.
+
+Reading is local and offline. Nothing this command does reaches the network.
+
+## Commands
+
+| Command | Description |
+|---------|-------------|
+| `beacon endpoint codex sync` | Read new Codex session records into the runtime log |
+| `beacon endpoint codex status` | Show Codex sessions on this machine and how much Beacon collected |
+
+## Flags
+
+Both subcommands accept:
+
+| Flag | Description |
+|------|-------------|
+| `--codex-dir <path>` | Codex directory. Defaults to `$CODEX_HOME` when nonempty, otherwise `~/.codex` |
+| `--state <path>` | Collector cursor file. Defaults to `~/.beacon/endpoint/state/codex.json` |
+| `--json` | Print the result as JSON |
+| `--user` | Use per-user endpoint paths. Enabled by default |
+| `--system` | Use system endpoint paths |
+
+`sync` also accepts:
+
+| Flag | Description |
+|------|-------------|
+| `--log-path <path>` | Runtime JSONL log path. Defaults to the resolved endpoint log |
+| `--print` | Print mapped events as JSON without writing them or advancing the cursor |
+| `--watch` | Sweep continuously on `--interval` instead of sweeping once and exiting |
+| `--interval <duration>` | Sweep interval for `--watch`. Defaults to `1m0s`, with a 5-second floor |
+| `--rotate-bytes <bytes>` | Rotate the runtime log at this many bytes while this sync writes it. Defaults to 10485760, the size every Beacon writer uses; must not be smaller. See [large backfills and log rotation](/runtimes/claude-code#large-backfills-and-log-rotation) |
+
+## Sweeping
+
+```bash title="Sweep once"
+beacon endpoint codex sync
+```
+
+```bash title="Preview without writing anything"
+beacon endpoint codex sync --print
+```
+
+`--print` is a dry run in both directions: it neither writes the runtime log nor advances the cursor.
+
+```bash title="Sweep continuously"
+beacon endpoint codex sync --watch --interval 5m
+```
+
+Unless the [scheduled session sync](/cli/endpoint-install#scheduled-session-sync) is on, nothing sweeps on its own. Run `sync` under whatever scheduler the platform already uses, or leave `--watch` running in the user context that owns the Codex directory. A scheduler that starts `sync` without your shell's environment needs `CODEX_HOME` set in it, or `--codex-dir`.
+
+## Status
+
+```bash title="Show Codex sessions and collection progress"
+beacon endpoint codex status
+```
+
+`collected` means the cursor's recorded file size and modification time match the current rollout file. A session whose rollout has changed remains `pending` until a sync catches up.
+
+## Related
+
+<Columns cols={2}>
+  <Card title="Codex CLI and Desktop" icon="code" href="/runtimes/codex-cli">
+    Telemetry coverage, OTLP setup, session-file recovery, and known gaps for the runtime.
+  </Card>
+  <Card title="beacon endpoint discover" icon="magnifying-glass" href="/cli/endpoint-discover">
+    Check whether Codex CLI is detected and whether live OTLP is configured.
+  </Card>
+</Columns>
