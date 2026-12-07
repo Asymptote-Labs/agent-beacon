@@ -433,6 +433,29 @@ func TestGCSSetupApplyCreatesAMissingServiceAccount(t *testing.T) {
 	}
 }
 
+func TestGCSSetupApplyRefusesToCreateAMissingAccountInAnotherProject(t *testing.T) {
+	setGCSSetupOpts(t, "agent-traces")
+	cloudOpts.serviceAccount = "uploader@other-project.iam.gserviceaccount.com"
+	calls := fakeGCloud(t, func(args []string) (string, string, error) {
+		switch {
+		case args[1] == "iam" && args[3] == "describe":
+			return "", "ERROR: (gcloud.iam.service-accounts.describe) NOT_FOUND: Unknown service account.\n", errors.New("exit status 1")
+		case args[1] == "storage" && args[3] == "describe":
+			return "True\n", "", nil
+		}
+		return "", "", nil
+	})
+	err := runCloudGCSSetup(nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "uploader@other-project.iam.gserviceaccount.com does not exist") {
+		t.Fatalf("runCloudGCSSetup error = %v, want it to report the missing account", err)
+	}
+	for _, call := range *calls {
+		if strings.Contains(call, "service-accounts create") {
+			t.Fatalf("apply ran %q, want no account created in --project", call)
+		}
+	}
+}
+
 func TestGCSSetupClassifiesNotFoundOutput(t *testing.T) {
 	for _, text := range []string{
 		"ERROR: bucket not found",

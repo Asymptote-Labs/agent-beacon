@@ -30,7 +30,7 @@ Stay up to date with the latest changes to the Agent Beacon CLI.
 
 - **The LLM gateway recognizes Gemini CLI and VS Code Copilot Chat tools** · Shell commands, file reads, and namespaced MCP calls now produce typed events that Beacon's threat rules can match.
 
-- **`beacon cloud gcs setup` creates a missing uploader service account** · Run with a `--service-account` that did not exist yet, setup stopped at its first check with `NOT_FOUND: Unknown service account` instead of creating the account, because it did not read gcloud's `NOT_FOUND` as "missing". It now creates the account and continues, so a first-time setup, or one with a new uploader name, works in one run.
+- **`beacon cloud gcs setup` creates a missing uploader service account** · Run with a `--service-account` that did not exist yet, setup stopped at its first check with `NOT_FOUND: Unknown service account` instead of creating the account, because it did not read gcloud's `NOT_FOUND` as "missing". It now creates the account and continues, so a first-time setup, or one with a new uploader name, works in one run. A missing account given as an email outside `--project` is reported rather than created, since setup can only create accounts in `--project`.
 
 ### v1.3.69 · December 5, 2026
 

@@ -646,6 +646,9 @@ func ensureGCSBucket(project, bucket, location string, needUniformAccess bool) e
 	return runGCloud(gcsCreateBucketCommand(project, bucket, location)...)
 }
 
+// ensureServiceAccount creates the uploader account when describe says it is missing. create can
+// only make `<accountID>@<project>.iam.gserviceaccount.com`, so a missing account given as any
+// other email (one in another project, say) is reported instead of creating a different account.
 func ensureServiceAccount(project, email, accountID string) error {
 	describe := []string{"gcloud", "iam", "service-accounts", "describe", email, "--project", project}
 	output, err := runGCloudCommand(describe...)
@@ -654,6 +657,9 @@ func ensureServiceAccount(project, email, accountID string) error {
 	}
 	if !isNotFoundOutput(string(output)) {
 		return fmt.Errorf("%s failed: %w\n%s", shellCommand(describe...), err, strings.TrimSpace(string(output)))
+	}
+	if !strings.EqualFold(email, serviceAccountEmail(accountID, project)) {
+		return fmt.Errorf("service account %s does not exist, and setup can only create accounts in --project %s; create it first, or pass --service-account %s to have setup create %s", email, project, accountID, serviceAccountEmail(accountID, project))
 	}
 	return runGCloud("gcloud", "iam", "service-accounts", "create", accountID, "--project", project, "--display-name", "Beacon cloud trace uploader")
 }
