@@ -79,7 +79,7 @@ func TestUsageBatchMatchesTheObservedCall(t *testing.T) {
 // LiteLLM counts Anthropic's cache writes inside prompt_tokens, under either of its names for
 // them; the recorded input leaves them out.
 func TestUsageCacheWritesAreNotInput(t *testing.T) {
-	a, _ := NewWithStore(Config{UsageCallback: true}, nil, store.NewMemory(100))
+	a, _ := NewWithStore(Config{UsageCallback: true}, nil, store.NewMemory(10000))
 	h := &fakeHandler{}
 	for _, id := range []string{"write", "creation", "top-level"} {
 		rememberForTest(t, a, &gateway.Call{ID: id, Client: gateway.Client{Identity: gateway.Identity{User: "u"}}}, "k", true)
@@ -146,7 +146,7 @@ func (r *refusingReporter) Report(ctx context.Context, c *gateway.Call) bool {
 // A pipeline with no room records nothing for a usage report and asks for it again, and the
 // report is recorded when it comes back.
 func TestUsageOverloadedIsRetried(t *testing.T) {
-	a, _ := NewWithStore(Config{UsageCallback: true}, nil, store.NewMemory(100))
+	a, _ := NewWithStore(Config{UsageCallback: true}, nil, store.NewMemory(10000))
 	rememberForTest(t, a, &gateway.Call{ID: "call", Client: gateway.Client{Identity: gateway.Identity{User: "u"}}}, "k", true)
 	batch := `[{"status":"success","litellm_call_id":"call","prompt_tokens":3,"metadata":{"user_api_key_hash":"k"}}]`
 	h := &refusingReporter{refuse: true}
@@ -169,7 +169,7 @@ func TestUsageOverloadedIsRetried(t *testing.T) {
 // reads back as the request's own root, so the pipeline names the same session.
 func TestUsageCarriesTheRootOfAnUnnamedRequest(t *testing.T) {
 	body := []byte(`{"model":"m","messages":[{"role":"system","content":"be brief"},{"role":"user","content":"hello"},{"role":"assistant","content":"hi"},{"role":"user","content":"more"}]}`)
-	a, _ := NewWithStore(Config{UsageCallback: true}, nil, store.NewMemory(100))
+	a, _ := NewWithStore(Config{UsageCallback: true}, nil, store.NewMemory(10000))
 	c := &gateway.Call{ID: "call", Body: body, Client: gateway.Client{Identity: gateway.Identity{User: "u"}}}
 	rememberForTest(t, a, c, "k", false)
 	h := &fakeHandler{}
