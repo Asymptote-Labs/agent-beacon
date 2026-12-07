@@ -392,8 +392,69 @@ func TestMemorySkillsPreviewAndInstallCommands(t *testing.T) {
 	if !strings.Contains(install.String(), ".agents") {
 		t.Fatalf("install output = %s", install.String())
 	}
-	if _, err := os.Stat(filepath.Join(project, ".agents", "skills", "beacon-debugging-pattern-retry-package-smoke", "SKILL.md")); err != nil {
+	skillPath := filepath.Join(project, ".agents", "skills", "beacon-debugging-pattern-retry-package-smoke", "SKILL.md")
+	if _, err := os.Stat(skillPath); err != nil {
 		t.Fatalf("installed skill missing: %v", err)
+	}
+
+	var list bytes.Buffer
+	cmd.SetOut(&list)
+	if err := runMemorySkillsList(cmd, nil); err != nil {
+		t.Fatalf("runMemorySkillsList returned error: %v", err)
+	}
+	if want := "current\t" + memory.ID + "\t" + filepath.Join(".agents", "skills", "beacon-debugging-pattern-retry-package-smoke", "SKILL.md") + "\n"; list.String() != want {
+		t.Fatalf("list output = %q, want %q", list.String(), want)
+	}
+
+	// Editing the memory after the install makes the skill stale, and the fix names the candidate.
+	memory.Body = "Rerun once, then check the network before changing code."
+	if err := store.PutMemory(memory); err != nil {
+		t.Fatal(err)
+	}
+	list.Reset()
+	if err := runMemorySkillsList(cmd, nil); err != nil {
+		t.Fatalf("runMemorySkillsList returned error: %v", err)
+	}
+	if !strings.HasPrefix(list.String(), "stale\t"+memory.ID) || !strings.Contains(list.String(), "beacon memory skills install "+candidate.ID+" --force") {
+		t.Fatalf("stale list output = %q", list.String())
+	}
+
+	memoryOpts.jsonOutput = true
+	list.Reset()
+	if err := runMemorySkillsList(cmd, nil); err != nil {
+		t.Fatalf("runMemorySkillsList --json returned error: %v", err)
+	}
+	var listed []learning.InstalledSkill
+	if err := json.Unmarshal(list.Bytes(), &listed); err != nil {
+		t.Fatalf("list --json output %q: %v", list.String(), err)
+	}
+	if len(listed) != 1 || listed[0].Status != learning.SkillStatusStale || listed[0].Path != skillPath || listed[0].CandidateID != candidate.ID {
+		t.Fatalf("listed = %#v", listed)
+	}
+}
+
+func TestMemorySkillsListWithNoSkills(t *testing.T) {
+	logPath, project := writeMemoryCommandFixture(t)
+	resetMemoryOpts(t)
+	memoryOpts.userMode = true
+	memoryOpts.logPath = logPath
+	memoryOpts.projectPath = project
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetOut(&out)
+	if err := runMemorySkillsList(cmd, nil); err != nil {
+		t.Fatalf("runMemorySkillsList returned error: %v", err)
+	}
+	if !strings.HasPrefix(out.String(), "No Beacon memory skills installed in ") {
+		t.Fatalf("output = %q", out.String())
+	}
+	memoryOpts.jsonOutput = true
+	out.Reset()
+	if err := runMemorySkillsList(cmd, nil); err != nil {
+		t.Fatalf("runMemorySkillsList --json returned error: %v", err)
+	}
+	if strings.TrimSpace(out.String()) != "[]" {
+		t.Fatalf("--json output = %q, want []", out.String())
 	}
 }
 

@@ -13,7 +13,7 @@ The commands are grouped by resource:
 - `beacon memory list|show` for approved memory
 - `beacon memory evaluations run|list|show`
 - `beacon memory candidates list|show|create|approve|reject|supersede`
-- `beacon memory skills preview|install`
+- `beacon memory skills preview|install|list`
 
 All subcommands accept the common endpoint and project-scope flags:
 
@@ -306,6 +306,32 @@ skill description combines the memory's title and applicability, because harness
 it to decide when to load the skill. Installation is a write
 to the current project or the path passed with `--project`; it is never triggered
 by endpoint hooks or MCP reads.
+
+List the skills installed in the project and check whether each still matches its memory:
+
+```bash
+beacon memory skills list
+beacon memory skills list --json
+```
+
+```text
+current  <memory-id>  .agents/skills/beacon-rerun-package-smoke/SKILL.md
+stale    <memory-id>  .agents/skills/beacon-rebuild-hooks-before-tests/SKILL.md
+  reinstall: beacon memory skills install <candidate-id> --force
+```
+
+Each skill under `.agents/skills` whose frontmatter carries `beacon_memory_id` is reported
+with its path, memory ID, and a status:
+
+| Status | Meaning |
+|--------|---------|
+| `current` | Re-rendering the memory gives the installed file |
+| `stale` | The memory exists but the file differs, because the memory or the file changed after the install. `skills install --force` rewrites it, replacing any hand edits |
+| `superseded` | The memory was superseded. The replacement memory is named |
+| `missing` | The memory is not in this machine's store, such as a skill a teammate installed |
+
+Skills without `beacon_memory_id` are not Beacon's and are skipped. `skills list` only
+reads: it never writes or deletes a file.
 
 ## MCP retrieval
 

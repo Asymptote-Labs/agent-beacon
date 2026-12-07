@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -160,7 +161,25 @@ var memoryCandidatesSupersedeCmd = &cobra.Command{
 
 var memorySkillsCmd = &cobra.Command{
 	Use:   "skills",
-	Short: "Preview and install approved memory as Agent Skills",
+	Short: "Preview, install, and list approved memory as Agent Skills",
+}
+
+var memorySkillsListCmd = &cobra.Command{
+	Use:   "list",
+	Short: "List installed memory skills and whether each is current",
+	Long: `List the Agent Skills that beacon memory skills install wrote into the project's
+.agents/skills, with the memory each came from and a status:
+
+  current     re-rendering the memory gives the installed file
+  stale       the memory exists but the file differs; reinstall with skills install --force
+  superseded  the memory was superseded; the replacement memory is named
+  missing     the memory is not in this machine's memory store, such as a teammate's install
+
+Skills without Beacon provenance are skipped. The command only reads: it never writes or
+deletes a file.`,
+	Args:         cobra.NoArgs,
+	SilenceUsage: true,
+	RunE:         runMemorySkillsList,
 }
 
 var memorySkillsPreviewCmd = &cobra.Command{
@@ -212,8 +231,9 @@ func init() {
 	memoryCandidatesCmd.AddCommand(memoryCandidatesSupersedeCmd)
 	memorySkillsCmd.AddCommand(memorySkillsPreviewCmd)
 	memorySkillsCmd.AddCommand(memorySkillsInstallCmd)
+	memorySkillsCmd.AddCommand(memorySkillsListCmd)
 
-	for _, c := range []*cobra.Command{memoryListCmd, memoryShowCmd, memoryEvaluationsRunCmd, memoryEvaluationsListCmd, memoryEvaluationsShowCmd, memoryCandidatesListCmd, memoryCandidatesShowCmd, memoryCandidatesCreateCmd, memoryCandidatesApproveCmd, memoryCandidatesRejectCmd, memoryCandidatesSupersedeCmd, memorySkillsPreviewCmd, memorySkillsInstallCmd} {
+	for _, c := range []*cobra.Command{memoryListCmd, memoryShowCmd, memoryEvaluationsRunCmd, memoryEvaluationsListCmd, memoryEvaluationsShowCmd, memoryCandidatesListCmd, memoryCandidatesShowCmd, memoryCandidatesCreateCmd, memoryCandidatesApproveCmd, memoryCandidatesRejectCmd, memoryCandidatesSupersedeCmd, memorySkillsPreviewCmd, memorySkillsInstallCmd, memorySkillsListCmd} {
 		c.Flags().BoolVar(&memoryOpts.userMode, "user", true, "Use per-user endpoint paths")
 		c.Flags().BoolVar(&memoryOpts.systemMode, "system", false, "Use system endpoint paths")
 		c.Flags().StringVar(&memoryOpts.logPath, "log-path", "", "Runtime JSONL log path")
@@ -609,6 +629,41 @@ func runMemorySkillsInstall(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Installed %s\n", result.Path)
 	return nil
+}
+
+func runMemorySkillsList(cmd *cobra.Command, args []string) error {
+	project, err := learning.ResolveProject(memoryOpts.projectPath)
+	if err != nil {
+		return err
+	}
+	skills, err := learning.ListInstalledSkills(memoryStore(), project.Path)
+	if err != nil {
+		return err
+	}
+	if memoryOpts.jsonOutput {
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(skills)
+	}
+	var b strings.Builder
+	if len(skills) == 0 {
+		fmt.Fprintf(&b, "No Beacon memory skills installed in %s\n", project.Path)
+	}
+	for _, skill := range skills {
+		path := skill.Path
+		if rel, err := filepath.Rel(project.Path, skill.Path); err == nil {
+			path = rel
+		}
+		fmt.Fprintf(&b, "%s\t%s\t%s\n", skill.Status, skill.MemoryID, path)
+		switch skill.Status {
+		case learning.SkillStatusStale:
+			fmt.Fprintf(&b, "  reinstall: beacon memory skills install %s --force\n", skill.CandidateID)
+		case learning.SkillStatusSuperseded:
+			fmt.Fprintf(&b, "  superseded by %s\n", skill.SupersededBy)
+		case learning.SkillStatusMissing:
+			b.WriteString("  not in this machine's memory store\n")
+		}
+	}
+	_, err = io.WriteString(cmd.OutOrStdout(), b.String())
+	return err
 }
 
 // selectedEvaluationInputs picks the traces to evaluate. Each trace is scoped to its

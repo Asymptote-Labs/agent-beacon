@@ -1,10 +1,15 @@
 package learning
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
@@ -71,4 +76,126 @@ func InstallSkill(projectPath string, candidate asymptoteobserve.LearningCandida
 
 func SkillSlug(memory asymptoteobserve.LearningMemoryV1) string {
 	return asymptoteobserve.LearningSkillSlug(memory)
+}
+
+// Statuses ListInstalledSkills reports for a generated skill.
+const (
+	// SkillStatusCurrent: re-rendering the memory gives the installed file.
+	SkillStatusCurrent = "current"
+	// SkillStatusStale: the memory exists but the installed file differs from a fresh render.
+	SkillStatusStale = "stale"
+	// SkillStatusSuperseded: the memory was superseded by another approved memory.
+	SkillStatusSuperseded = "superseded"
+	// SkillStatusMissing: the memory is not in this machine's store, such as a skill a
+	// teammate installed.
+	SkillStatusMissing = "missing"
+)
+
+// InstalledSkill is a Beacon-generated Agent Skill found in a project, and how it compares
+// with the memory it came from.
+type InstalledSkill struct {
+	Path        string `json:"path"`
+	Slug        string `json:"slug"`
+	MemoryID    string `json:"memory_id"`
+	CandidateID string `json:"candidate_id,omitempty"`
+	Status      string `json:"status"`
+	// SupersededBy is the ID of the approved memory that replaced a superseded one.
+	SupersededBy string `json:"superseded_by,omitempty"`
+}
+
+// ListInstalledSkills finds the Beacon-generated skills in projectPath's .agents/skills and
+// reports each one's status against store. A skill is Beacon's when its front matter carries
+// metadata.beacon_memory_id; other skills are skipped. It only reads: it never writes or
+// deletes a file, and a missing store is read as empty.
+func ListInstalledSkills(store *Store, projectPath string) ([]InstalledSkill, error) {
+	if strings.TrimSpace(projectPath) == "" {
+		return nil, fmt.Errorf("project path is required to list skills")
+	}
+	// The directory LearningSkillPath installs into. It is read rather than globbed, so a
+	// project path holding glob characters such as [ still matches literally.
+	skillsDir := filepath.Join(projectPath, ".agents", "skills")
+	entries, err := os.ReadDir(skillsDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return []InstalledSkill{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := []InstalledSkill{}
+	for _, entry := range entries {
+		if info, err := os.Stat(filepath.Join(skillsDir, entry.Name())); err != nil || !info.IsDir() {
+			continue
+		}
+		skillPath := filepath.Join(skillsDir, entry.Name(), "SKILL.md")
+		data, err := os.ReadFile(skillPath)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		memoryID, candidateID := skillProvenance(data)
+		if memoryID == "" {
+			continue
+		}
+		skill := InstalledSkill{
+			Path:        skillPath,
+			Slug:        entry.Name(),
+			MemoryID:    memoryID,
+			CandidateID: candidateID,
+		}
+		memory, ok, err := store.GetMemory(memoryID)
+		if err != nil {
+			return nil, err
+		}
+		switch {
+		case !ok:
+			skill.Status = SkillStatusMissing
+		case memory.SupersededBy != "":
+			skill.Status = SkillStatusSuperseded
+			skill.SupersededBy = memory.SupersededBy
+		default:
+			skill.CandidateID = firstNonEmpty(candidateID, memory.CandidateID)
+			// The renderer reads only the candidate's ID, so a candidate missing from the
+			// store still renders the same file.
+			candidate, found, err := store.GetCandidate(skill.CandidateID)
+			if err != nil {
+				return nil, err
+			}
+			if !found {
+				candidate = asymptoteobserve.LearningCandidateV1{ID: skill.CandidateID}
+			}
+			skill.Status = SkillStatusStale
+			if bytes.Equal(data, []byte(RenderSkill(candidate, memory))) {
+				skill.Status = SkillStatusCurrent
+			}
+		}
+		out = append(out, skill)
+	}
+	return out, nil
+}
+
+// skillProvenance reads metadata.beacon_memory_id and metadata.beacon_candidate_id from a
+// SKILL.md front matter. Both are empty when the file has no front matter, or front matter
+// that does not parse.
+func skillProvenance(data []byte) (memoryID, candidateID string) {
+	text := strings.ReplaceAll(string(data), "\r\n", "\n")
+	if !strings.HasPrefix(text, "---\n") {
+		return "", ""
+	}
+	frontMatter, _, ok := strings.Cut(strings.TrimPrefix(text, "---\n"), "\n---")
+	if !ok {
+		return "", ""
+	}
+	var parsed struct {
+		Metadata map[string]interface{} `yaml:"metadata"`
+	}
+	if err := yaml.Unmarshal([]byte(frontMatter), &parsed); err != nil {
+		return "", ""
+	}
+	metadata := func(key string) string {
+		value, _ := parsed.Metadata[key].(string)
+		return strings.TrimSpace(value)
+	}
+	return metadata("beacon_memory_id"), metadata("beacon_candidate_id")
 }
