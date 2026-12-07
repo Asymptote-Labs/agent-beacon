@@ -44,6 +44,11 @@ container sets `BEACON_RUN_ID`. Where the log goes comes from the
 
 The image needs `curl` and `tar`.
 
+Run one Claude Code session at a time in each container. Sessions in one
+container share one log and run id, so a session that starts while another is
+still running loses the earlier session's events; leave `@modal.concurrent` off
+Functions that run Claude Code.
+
 ## Examples
 
 Write the script for a specific Beacon release:
