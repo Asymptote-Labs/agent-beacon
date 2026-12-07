@@ -65,6 +65,8 @@ match: >
 
 Use `match` when one event is enough to explain the behavior, such as a command, file read, approval decision, or MCP tool call.
 
+An LLM gateway records a command, read or MCP call when the model asks for it, before it runs, under the same `command.executed`, `file.read` and `mcp.tool_invoked` actions. If a rule is about actions that actually ran, add `e.harness.collection_method != "gateway"`. See [Requested and executed actions](/detections/standard#requested-and-executed-actions).
+
 ## Correlation rules
 
 A `correlation` rule evaluates an ordered sequence of events. In `threat-rules/v1`, correlations are scoped to a single session and must complete inside a duration window.
