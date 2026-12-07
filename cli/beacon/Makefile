@@ -31,19 +31,14 @@ EMBEDDED_DIR := internal/embedded
 GOOS ?= $(shell go env GOOS)
 GOARCH ?= $(shell go env GOARCH)
 
-.PHONY: all build clean test install build-hooks build-hooks-current ensure-placeholder
+.PHONY: all build clean test install build-hooks build-hooks-current
 
 all: build
 
-# Ensure placeholder exists (for fresh clones where hooks.bin is gitignored)
-ensure-placeholder:
-	@if [ ! -f $(EMBEDDED_DIR)/hooks.bin ]; then \
-		echo "Creating placeholder hooks.bin..."; \
-		echo "PLACEHOLDER" > $(EMBEDDED_DIR)/hooks.bin; \
-	fi
-
-# Build hooks binary for current platform and copy to embedded directory
-build-hooks-current: ensure-placeholder
+# Build hooks binary for current platform and copy to embedded directory. The CLI compiles
+# without it (internal/embedded embeds hooks.bin only when it is there), but installing hooks
+# and the tests that run them need the real binary.
+build-hooks-current:
 	@echo "Building hooks binary for $(GOOS)/$(GOARCH)..."
 	cd $(HOOKS_DIR) && GOOS=$(GOOS) GOARCH=$(GOARCH) go build -ldflags "$(HOOKS_LDFLAGS)" -o $(HOOKS_BINARY) .
 	@echo "Copying hooks binary to embedded directory..."
@@ -113,8 +108,7 @@ build-windows-arm64:
 clean:
 	rm -f $(BINARY) $(BINARY)-*
 	rm -f $(HOOKS_DIR)/$(HOOKS_BINARY) $(HOOKS_DIR)/$(HOOKS_BINARY)-*
-	# Reset hooks.bin to placeholder
-	echo "PLACEHOLDER" > $(EMBEDDED_DIR)/hooks.bin
+	rm -f $(EMBEDDED_DIR)/hooks.bin
 
 # Run tests
 test: build-hooks-current

@@ -255,7 +255,7 @@ func writeEndpointHookBinary(userMode bool) (string, error) {
 		return "", err
 	}
 	_ = os.Remove(path)
-	return path, os.WriteFile(path, embedded.HooksBinary, 0755)
+	return path, os.WriteFile(path, embedded.HooksBinary(), 0755)
 }
 
 func endpointHookBinaryPath(userMode bool) (string, error) {
