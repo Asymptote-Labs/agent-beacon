@@ -24,7 +24,8 @@ guardrails:
       default_on: true
       # Keep the model path up when beacon-gateway is down: the call goes through unrecorded.
       unreachable_fallback: fail_open
-      # LiteLLM withholds header values ("[present]") unless allowlisted here.
+      # LiteLLM withholds header values ("[present]") unless they are on its own allowlist
+      # (user-agent among them, which names the agent) or listed here (LiteLLM 1.82.1 or later).
       extra_headers: [x-claude-code-session-id, session_id]
   - guardrail_name: beacon-gateway-response
     litellm_params:
