@@ -444,6 +444,11 @@ type Status struct {
 	LastEvent     string                        `json:"last_event,omitempty"`
 	Destinations  DestinationStatus             `json:"destinations"`
 	ManagedIngest asymptote.ManagedIngestStatus `json:"managed_ingest"`
+	// LastEventAt and LastEventHarness are the last event's timestamp (RFC 3339) and canonical
+	// harness name, each set only when the event carries one, so a reader can tell how long ago
+	// telemetry last arrived without parsing LastEvent.
+	LastEventAt      string `json:"last_event_at,omitempty"`
+	LastEventHarness string `json:"last_event_harness,omitempty"`
 	// InventoryHeartbeat follows the requested mode, like ManagedIngest: each mode has its own job.
 	InventoryHeartbeat InventoryHeartbeatStatus `json:"inventory_heartbeat"`
 	// SessionSync follows the requested mode too.
@@ -1232,6 +1237,7 @@ func GetStatus(userMode bool, logPath string) Status {
 // without root anyway.
 func buildStatus(requestedUserMode bool, effectiveCfg endpointconfig.Config, runtimeLog RuntimeLogSource, managedOpts asymptote.StatusOptions) Status {
 	last, _ := writer.LastLine(effectiveCfg.LogPath)
+	lastAt, lastHarness := lastEventMetadata(last)
 	checks := diagnostics.Run(effectiveCfg)
 	if runtimeLog.Warning != "" {
 		checks = append(checks, diagnostics.Check{
@@ -1253,6 +1259,8 @@ func buildStatus(requestedUserMode bool, effectiveCfg endpointconfig.Config, run
 		Harnesses:          harness.DiscoverAll(),
 		Diagnostics:        checks,
 		LastEvent:          last,
+		LastEventAt:        lastAt,
+		LastEventHarness:   lastHarness,
 		Destinations:       destinationStatus(effectiveCfg),
 		ManagedIngest:      asymptote.Status(requestedUserMode, managedOpts),
 		InventoryHeartbeat: inventoryHeartbeatStatus(requestedUserMode, runtimeLog.RequestedLogPath),
@@ -1263,6 +1271,28 @@ func buildStatus(requestedUserMode bool, effectiveCfg endpointconfig.Config, run
 		Dashboard:          dashboardMode,
 		DashboardError:     dashboardErr,
 	}
+}
+
+// lastEventMetadata reads the timestamp and harness name from the runtime log's last line. Either is
+// empty when the line is not an event or does not carry it, and the timestamp is empty when it does
+// not parse as RFC 3339.
+func lastEventMetadata(line string) (at, harnessName string) {
+	if strings.TrimSpace(line) == "" {
+		return "", ""
+	}
+	var event struct {
+		Timestamp string `json:"timestamp"`
+		Harness   struct {
+			Name string `json:"name"`
+		} `json:"harness"`
+	}
+	if err := json.Unmarshal([]byte(line), &event); err != nil {
+		return "", ""
+	}
+	if parsed, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(event.Timestamp)); err == nil {
+		at = parsed.UTC().Format(time.RFC3339Nano)
+	}
+	return at, asymptoteobserve.NormalizeHarnessName(event.Harness.Name)
 }
 
 // carriedDashboard is the dashboard switch a repair or upgrade keeps from the existing config. A
