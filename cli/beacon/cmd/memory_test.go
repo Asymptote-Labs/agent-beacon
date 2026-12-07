@@ -524,6 +524,7 @@ func resetMemoryOpts(t *testing.T) {
 		subqModel    string
 		timeout      time.Duration
 		state        string
+		status       string
 		kind         string
 		reason       string
 		replacement  string
@@ -624,6 +625,78 @@ func TestMemoryEvaluationsShowHidesPlaceholderReason(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "Retry isolates the flaky step.") {
 		t.Fatalf("show dropped a real reason:\n%s", out.String())
+	}
+}
+
+func TestMemoryListFiltersCheckTheirValues(t *testing.T) {
+	logPath, project := writeMemoryCommandFixture(t)
+	resetMemoryOpts(t)
+	memoryOpts.logPath = logPath
+	memoryOpts.projectPath = project
+	resolved, err := learning.ResolveProject(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := memoryStore()
+	for _, status := range []string{asymptoteobserve.LearningEvaluationStatusCompleted, asymptoteobserve.LearningEvaluationStatusFailed} {
+		if err := store.PutEvaluation(asymptoteobserve.LearningEvaluationV1{
+			SchemaVersion: asymptoteobserve.LearningSchemaVersion,
+			ID:            "eval-" + status,
+			Status:        status,
+			Project:       resolved,
+			Trace:         asymptoteobserve.LearningTraceRefV1{ID: "trace-" + status},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, state := range []string{asymptoteobserve.LearningCandidateStateCandidate, asymptoteobserve.LearningCandidateStateRejected} {
+		candidate := testCommandCandidate(t)
+		candidate.ID, candidate.State, candidate.Project = "candidate-"+state, state, resolved
+		if err := store.PutCandidate(candidate); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	list := func(run func(*cobra.Command, []string) error) (string, error) {
+		var out bytes.Buffer
+		cmd := &cobra.Command{}
+		cmd.SetOut(&out)
+		err := run(cmd, nil)
+		return out.String(), err
+	}
+
+	memoryOpts.status = asymptoteobserve.LearningEvaluationStatusFailed
+	got, err := list(runMemoryEvaluationsList)
+	if err != nil || !strings.Contains(got, "eval-failed") || strings.Contains(got, "eval-completed") {
+		t.Fatalf("evaluations list --status failed = %q, %v; want only eval-failed", got, err)
+	}
+	memoryOpts.status = ""
+
+	memoryOpts.state = asymptoteobserve.LearningCandidateStateRejected
+	got, err = list(runMemoryCandidatesList)
+	if err != nil || !strings.Contains(got, "candidate-rejected") || strings.Contains(got, "candidate-candidate") {
+		t.Fatalf("candidates list --state rejected = %q, %v; want only candidate-rejected", got, err)
+	}
+	memoryOpts.state = ""
+
+	for _, tc := range []struct {
+		name  string
+		set   func()
+		run   func(*cobra.Command, []string) error
+		error string
+	}{
+		{"candidate state", func() { memoryOpts.state = "pending" }, runMemoryCandidatesList, "--state must be one of candidate, approved, rejected, superseded"},
+		{"candidate kind", func() { memoryOpts.kind = "anecdote" }, runMemoryCandidatesList, "--kind must be one of workflow, correction, debugging_pattern, gotcha, convention"},
+		{"memory kind", func() { memoryOpts.kind = "anecdote" }, runMemoryList, "--kind must be one of workflow, correction, debugging_pattern, gotcha, convention"},
+		{"evaluation status", func() { memoryOpts.status = "done" }, runMemoryEvaluationsList, "--status must be one of completed, failed, dry_run"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			memoryOpts.state, memoryOpts.kind, memoryOpts.status = "", "", ""
+			tc.set()
+			if _, err := list(tc.run); err == nil || err.Error() != tc.error {
+				t.Fatalf("error = %v, want %q", err, tc.error)
+			}
+		})
 	}
 }
 
