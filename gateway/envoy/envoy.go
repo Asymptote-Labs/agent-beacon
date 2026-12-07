@@ -484,8 +484,9 @@ func (x *exchange) unrecorded(b *body, why gateway.Unrecorded, detail string) {
 
 // finish hands a completed body to the pipeline; ok is false when the body was not analyzed. A
 // reply's buffer and reservation are let go when analysis ends; a request's are held until the
-// exchange ends, as its body is kept for the reply (requestBody). A reply inflated from gzip
-// reserves its inflated size first; a call refused there gets the overload verdict.
+// exchange ends, as its body is kept for the reply (requestBody). A body inflated from gzip or
+// deflate reserves its inflated buffer as it grows (decode); a call refused there gets the
+// overload verdict.
 //
 // A reply that ran past max_body, before or after decompression, is analyzed up to there when it
 // is an event stream: the events that ended before the cut carry the text and tool calls the
@@ -506,7 +507,10 @@ func (x *exchange) finish(ctx context.Context, phase gateway.Phase, b *body) (v 
 	if phase == gateway.PhaseResponse {
 		encoding = x.encoding
 	}
-	decoded, inflatedOver := x.decode(data, encoding, b.cut)
+	decoded, inflatedOver, ok := x.decode(ctx, b, data, encoding, b.cut)
+	if !ok {
+		return x.refuse(b), true
+	}
 	if b.cut || inflatedOver {
 		events, ok := []byte(nil), false
 		if phase == gateway.PhaseResponse {
@@ -523,9 +527,6 @@ func (x *exchange) finish(ctx context.Context, phase gateway.Phase, b *body) (v 
 		}
 		x.a.log.Warn("reply exceeds max_body, analyzed up to it", "gateway", x.a.cfg.Name, "call", x.id, "max_body", x.a.cfg.MaxBody, "analyzed", len(events))
 		decoded = events
-	}
-	if !sameBuffer(decoded, data) && !b.res.Grow(ctx, x.h, b.res.Held()+int64(cap(decoded))) {
-		return x.refuse(b), true
 	}
 	data = decoded
 	var requestBody []byte
@@ -572,12 +573,6 @@ func (x *exchange) finish(ctx context.Context, phase gateway.Phase, b *body) (v 
 	return v, true
 }
 
-// sameBuffer reports whether b is a slice of the same memory as a: decode returns the body itself
-// unless it inflated it into a buffer of its own.
-func sameBuffer(a, b []byte) bool {
-	return len(a) == 0 || len(b) == 0 || &a[0] == &b[0]
-}
-
 // decodable reports whether the adapter reads a body in content encoding enc.
 func decodable(enc string) bool {
 	switch enc {
@@ -621,13 +616,14 @@ func acceptable(header string) (string, bool) {
 // too, as a small body can inflate enormously. A cut body (the start of a reply, kept up to
 // max_body) inflates as far as its bytes go. A body that does not decompress, or in a coding the
 // adapter does not read, goes on raw: the pipeline, not the adapter, decides what an unreadable
-// body means.
-func (x *exchange) decode(data []byte, encoding string, cut bool) (_ []byte, over bool) {
+// body means. ok is false when b's reservation was refused room to inflate into; nothing past
+// what was reserved has been allocated then.
+func (x *exchange) decode(ctx context.Context, b *body, data []byte, encoding string, cut bool) (_ []byte, over, ok bool) {
 	var zr io.Reader
 	var err error
 	switch encoding {
 	case "", "identity":
-		return data, false
+		return data, false, true
 	case "gzip", "x-gzip":
 		zr, err = gzip.NewReader(bytes.NewReader(data))
 	case "deflate":
@@ -639,21 +635,60 @@ func (x *exchange) decode(data []byte, encoding string, cut bool) (_ []byte, ove
 		if _, seen := x.a.encodings.LoadOrStore(encoding, struct{}{}); !seen {
 			x.a.log.Debug("content encoding not decoded, passing raw bytes", "gateway", x.a.cfg.Name, "encoding", encoding)
 		}
-		return data, false
+		return data, false, true
 	}
 	if err == nil {
 		var out []byte
 		limit := x.a.cfg.MaxBody
-		out, err = io.ReadAll(io.LimitReader(zr, int64(limit)+1))
+		if out, ok, err = x.inflate(ctx, b, zr, len(data)); !ok {
+			return nil, false, false
+		}
 		switch {
 		case len(out) > limit:
-			return out[:limit], true
+			return out[:limit], true, true
 		case err == nil, cut && errors.Is(err, io.ErrUnexpectedEOF):
-			return out, false
+			return out, false, true
 		}
 	}
 	x.a.log.Warn("body does not decompress, passing it raw", "gateway", x.a.cfg.Name, "call", x.id, "encoding", encoding, "err", err)
-	return data, false
+	return data, false, true
+}
+
+// inflateFirst is the most an inflated buffer starts at before it has been filled: a body's
+// compressed size says little about what it inflates to.
+const inflateFirst = 64 << 10
+
+// inflate reads zr to its end or to max_body+1 bytes, whichever comes first, into a buffer that
+// b's reservation grows to before the buffer does: the inflated bytes are counted on top of the
+// compressed body b already holds, and a growth the budget refuses stops the read with nothing
+// more allocated. The buffer doubles as it fills, never past max_body+1. Reading into the
+// reservation's buffer rather than io.ReadAll's let a few compressed bodies of some kilobytes each
+// allocate max_body several times over before any of it was reserved. ok is false when refused,
+// with b's reservation released.
+func (x *exchange) inflate(ctx context.Context, b *body, zr io.Reader, compressed int) (out []byte, ok bool, err error) {
+	most := x.a.cfg.MaxBody + 1
+	base := b.res.Held()
+	for {
+		if len(out) == cap(out) {
+			size := min(max(2*cap(out), 4*compressed, inflateFirst), most)
+			if size == cap(out) {
+				return out, true, nil
+			}
+			if !b.res.Grow(ctx, x.h, base+int64(size)) {
+				return nil, false, nil
+			}
+			out = append(make([]byte, 0, size), out...)
+		}
+		var n int
+		n, err = zr.Read(out[len(out):cap(out)])
+		out = out[:len(out)+n]
+		if err != nil {
+			if errors.Is(err, io.EOF) {
+				err = nil
+			}
+			return out, true, err
+		}
+	}
 }
 
 // blocked replaces the exchange's reply with an error in the provider's own shape, so the client
