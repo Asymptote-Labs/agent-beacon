@@ -79,8 +79,9 @@ const (
 func (e entry) expires() int64 { return int64(e >> valueBits) }
 func (e entry) kind() entry    { return e & valueKinds }
 
-// NewMemory returns a Memory holding at most maxEntries keys, and never fewer than one a shard
-// (64).
+// NewMemory returns a Memory holding at most maxEntries keys, split evenly across 64 shards
+// (max(1, maxEntries/shards) per shard). Totals below 128 leave only one slot per shard, so
+// unrelated writes that hash to the same shard can evict each other.
 func NewMemory(maxEntries int) *Memory {
 	limit := max(1, maxEntries/shards)
 	return &Memory{
