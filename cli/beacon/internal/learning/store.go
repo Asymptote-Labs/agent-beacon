@@ -48,6 +48,9 @@ type Query struct {
 	Q           string
 	Limit       int
 	Page        int
+	// Tags keeps only records carrying every listed tag, compared case-insensitively. Only
+	// memories and candidates carry tags; evaluations ignore it.
+	Tags []string
 }
 
 func Open(path string) *Store {
@@ -500,7 +503,7 @@ func (s *Store) ListEvaluations(query Query) ([]asymptoteobserve.LearningEvaluat
 	where, args := queryWhere(query, "project_id", "status", "")
 	return listJSON(s, query, `SELECT evaluation_json FROM evaluations`+where, args, func(e asymptoteobserve.LearningEvaluationV1) []string {
 		return []string{e.ID, e.Trace.ID, e.Trace.Title, e.Evaluator, e.Status}
-	})
+	}, nil)
 }
 
 func (s *Store) GetEvaluation(id string) (asymptoteobserve.LearningEvaluationV1, bool, error) {
@@ -582,6 +585,8 @@ func (s *Store) ListCandidates(query Query) ([]asymptoteobserve.LearningCandidat
 	where, args := queryWhere(query, "project_id", "state", "kind")
 	return listJSON(s, query, `SELECT candidate_json FROM candidates`+where, args, func(c asymptoteobserve.LearningCandidateV1) []string {
 		return []string{c.ID, c.Title, c.Body, c.Kind, c.State}
+	}, func(c asymptoteobserve.LearningCandidateV1) []string {
+		return c.Tags
 	})
 }
 
@@ -649,14 +654,17 @@ func (s *Store) ListMemories(query Query) ([]asymptoteobserve.LearningMemoryV1, 
 	}
 	return listJSON(s, query, `SELECT memory_json FROM memories`+where, args, func(m asymptoteobserve.LearningMemoryV1) []string {
 		return []string{m.ID, m.Title, m.Body, m.Kind}
+	}, func(m asymptoteobserve.LearningMemoryV1) []string {
+		return m.Tags
 	})
 }
 
 // listJSON runs selectSQL, a SELECT of one JSON column, newest first, and returns the requested
-// page of decoded records. A text query is matched against text(record) after decoding, so the page
-// counts matching records: paging in SQL would count rows the query then drops, returning empty or
-// shifted pages whenever newer non-matching records fill the SQL page.
-func listJSON[T any](s *Store, query Query, selectSQL string, args []interface{}, text func(T) []string) ([]T, error) {
+// page of decoded records. A text query is matched against text(record), and query.Tags against
+// tags(record), after decoding, so the page counts matching records: paging in SQL would count rows
+// the filter then drops, returning empty or shifted pages whenever newer non-matching records fill
+// the SQL page. A nil tags func means the records carry no tags, and query.Tags is ignored.
+func listJSON[T any](s *Store, query Query, selectSQL string, args []interface{}, text, tags func(T) []string) ([]T, error) {
 	// Callers encode the result as JSON, so an empty result is always a non-nil slice: a store
 	// that does not exist yet and a query that matches nothing both print [], never null.
 	out := []T{}
@@ -669,7 +677,11 @@ func listJSON[T any](s *Store, query Query, selectSQL string, args []interface{}
 	}
 	defer db.Close()
 	limit, skip := normalizeLimit(query.Limit), offset(query)
-	filter := strings.TrimSpace(query.Q) != ""
+	wantTags := normalizeTags(query.Tags)
+	if tags == nil {
+		wantTags = nil
+	}
+	filter := strings.TrimSpace(query.Q) != "" || len(wantTags) > 0
 	selectSQL += ` ORDER BY updated_at DESC`
 	if !filter {
 		selectSQL += ` LIMIT ? OFFSET ?`
@@ -692,6 +704,9 @@ func listJSON[T any](s *Store, query Query, selectSQL string, args []interface{}
 		}
 		if filter {
 			if !matchesText(query.Q, text(value)...) {
+				continue
+			}
+			if len(wantTags) > 0 && !hasAllTags(tags(value), wantTags) {
 				continue
 			}
 			if matched++; matched <= skip {
@@ -814,6 +829,35 @@ func matchesText(q string, values ...string) bool {
 	haystack := strings.ToLower(strings.Join(values, "\n"))
 	for _, term := range terms {
 		if !strings.Contains(haystack, term) {
+			return false
+		}
+	}
+	return true
+}
+
+// normalizeTags trims and lowercases tags, dropping empty and repeated ones.
+func normalizeTags(tags []string) []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, tag := range tags {
+		tag = strings.ToLower(strings.TrimSpace(tag))
+		if tag == "" || seen[tag] {
+			continue
+		}
+		seen[tag] = true
+		out = append(out, tag)
+	}
+	return out
+}
+
+// hasAllTags reports whether have carries every tag in want. want must already be normalized.
+func hasAllTags(have, want []string) bool {
+	set := map[string]bool{}
+	for _, tag := range have {
+		set[strings.ToLower(strings.TrimSpace(tag))] = true
+	}
+	for _, tag := range want {
+		if !set[tag] {
 			return false
 		}
 	}

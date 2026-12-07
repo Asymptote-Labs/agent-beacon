@@ -3,6 +3,7 @@ package learning
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
@@ -233,6 +234,65 @@ func TestListMemoriesAppliesTextMatchBeforeLimit(t *testing.T) {
 	}
 	if len(memories) != 1 || memories[0].ID != "memory-older-match" {
 		t.Fatalf("memories = %#v", memories)
+	}
+}
+
+func TestListMemoriesFiltersByTagBeforePaging(t *testing.T) {
+	store := Open(filepath.Join(t.TempDir(), "memory.db"))
+	project := asymptoteobserve.LearningProjectV1{ID: "project-1"}
+	put := func(id string, updatedAt string, tags ...string) {
+		t.Helper()
+		if err := store.PutMemory(asymptoteobserve.LearningMemoryV1{
+			ID:          id,
+			CandidateID: "candidate-" + id,
+			Kind:        asymptoteobserve.LearningMemoryKindGotcha,
+			Title:       "Memory " + id,
+			Body:        "Lesson " + id,
+			Tags:        tags,
+			Project:     project,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		setMemoryUpdatedAt(t, store, id, updatedAt)
+	}
+	// Three older ci memories sit behind four newer untagged ones, so paging in SQL before the
+	// tag filter would return an empty first page.
+	put("ci-a", "2026-01-01T00:00:01Z", "beacon", "ci")
+	put("ci-b", "2026-01-01T00:00:02Z", "CI", "macos")
+	put("ci-c", "2026-01-01T00:00:03Z", "ci", "macos")
+	for i := 0; i < 4; i++ {
+		put("other-"+string(rune('a'+i)), "2026-01-02T00:00:0"+string(rune('0'+i))+"Z", "beacon", "packaging")
+	}
+
+	ids := func(memories []asymptoteobserve.LearningMemoryV1) []string {
+		var out []string
+		for _, memory := range memories {
+			out = append(out, memory.ID)
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name  string
+		query Query
+		want  []string
+	}{
+		{name: "one tag, first page", query: Query{ProjectID: "project-1", Tags: []string{"ci"}, Limit: 2}, want: []string{"ci-c", "ci-b"}},
+		{name: "one tag, second page", query: Query{ProjectID: "project-1", Tags: []string{"ci"}, Limit: 2, Page: 2}, want: []string{"ci-a"}},
+		{name: "every tag must match", query: Query{ProjectID: "project-1", Tags: []string{"ci", "macos"}}, want: []string{"ci-c", "ci-b"}},
+		{name: "case and spacing ignored", query: Query{ProjectID: "project-1", Tags: []string{" MacOS "}}, want: []string{"ci-c", "ci-b"}},
+		{name: "tag with text query", query: Query{ProjectID: "project-1", Tags: []string{"ci"}, Q: "ci-a"}, want: []string{"ci-a"}},
+		{name: "unknown tag", query: Query{ProjectID: "project-1", Tags: []string{"windows"}}, want: nil},
+		{name: "blank tags ignored", query: Query{ProjectID: "project-1", Tags: []string{"", " "}, Limit: 3}, want: []string{"other-d", "other-c", "other-b"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			memories, err := store.ListMemories(tc.query)
+			if err != nil {
+				t.Fatalf("ListMemories: %v", err)
+			}
+			if got := ids(memories); strings.Join(got, ",") != strings.Join(tc.want, ",") {
+				t.Fatalf("ids = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 
