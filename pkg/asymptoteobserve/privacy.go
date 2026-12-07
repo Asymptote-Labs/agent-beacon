@@ -28,13 +28,13 @@ const redactedValue = "[REDACTED]"
 
 // redactLabel ends in a credential marker. Short _PASS names must look like environment
 // variables; _PWD is limited to known password namespaces because it also means working directory.
-const passwordNamespaces = `DB|DATABASE|MYSQL|MARIADB|PG|POSTGRES|POSTGRESQL|REDIS|SMTP`
+const redactPasswordNamespaces = `DB|DATABASE|MYSQL|MARIADB|PG|POSTGRES|POSTGRESQL|REDIS|SMTP`
 // Consume dot/hyphen qualifiers so the fast gate can match from the first label boundary.
-const redactPasswordEnv = `(?:[A-Za-z0-9_.-]*?[.-])?(?:(?-i:[A-Z][A-Z0-9_]*_PASS)|(?i:(?:` + passwordNamespaces + `)_PASS|(?:` + passwordNamespaces + `)_PWD))`
+const redactPasswordEnv = `(?:[A-Za-z0-9_.-]*?[.-])?(?:(?-i:[A-Z][A-Z0-9_]*_PASS)|(?i:(?:` + redactPasswordNamespaces + `)_PASS|(?:` + redactPasswordNamespaces + `)_PWD))`
 const redactLabel = `(?:[A-Za-z0-9_.-]*?(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|client[_-]?secret|` +
 	`token|secret|password|passwd|passphrase|authorization|credentials?)|` + redactPasswordEnv + `)`
 
-var redactPasswordEnvName = regexp.MustCompile(`(?i)^(?:` + passwordNamespaces + `)_?PWD$`)
+var redactPasswordEnvName = regexp.MustCompile(`(?i)^(?:` + redactPasswordNamespaces + `)_?PWD$`)
 
 // redactAssignOp is the operator between a label and its value: `=`, `:`, Go's `:=`, and make's
 // `::=`, `:::=`, `?=` and `+=`. The longer ones are tried first: read as `:` and a value,
@@ -335,11 +335,11 @@ const redactCommandRun = `(?:[^\r\n;|&"'\\]|` + redactCommandEscape + `|"(?:[^"\
 // redactCommandPasswordNeedles gate the command password rules: each holds its command's name.
 var redactCommandPasswordNeedles = newRedactNeedles(false, "mysql", "mariadb", "sshpass", "redis-cli", "docker", "podman", "nerdctl")
 
-// commandPasswordRules are the rules for redactCommandPasswordFlag's values: one unquoted, and one
+// redactCommandPasswordRules are the rules for redactCommandPasswordFlag's values: one unquoted, and one
 // for each way quotedValues opens a quoted one, each of the kind its quote makes it.
 //
 // It is written as struct literals for the reason lazyPattern gives.
-func commandPasswordRules() []redactionRule {
+func redactCommandPasswordRules() []redactionRule {
 	rules := []redactionRule{{
 		expr:        redactCommandPasswordFlag + `)(?P<value>(?:[^\s"'\\]|` + redactCommandEscape + `)+)`,
 		replacement: "${1}" + redactedValue, value: valueUnquoted, needles: redactCommandPasswordNeedles, start: startLine,
@@ -1272,7 +1272,7 @@ var redactionRules = concatRules([]redactionRule{
 	// substitution (`-H "Cookie: $(cat ~/.cookie)"`). Only where a header or key can start (a line,
 	// a quote, curl's -H), so prose that says "cookie:" keeps its sentence.
 	foldedRule(`(?im)((?:^\s*|["']\s*|(?:-H|--header)(?:=|\s+)["']?)(?:set-)?cookie["']?\s*:\s*["']?)([^\n"'\\]+)`, "${1}"+redactedValue, isRedactedValue, "cookie").from(startLine).withValue(valueDoubleQuoted),
-}, commandPasswordRules(), []redactionRule{
+}, redactCommandPasswordRules(), []redactionRule{
 	// The key or shared access signature of an Azure Storage, Service Bus or Event Hubs connection
 	// string: `DefaultEndpointsProtocol=https;AccountName=x;AccountKey=…;EndpointSuffix=…`. The
 	// value runs to the `;` of the next setting. `AccountName` and `SharedAccessKeyName` stay.
