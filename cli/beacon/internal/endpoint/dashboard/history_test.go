@@ -510,17 +510,18 @@ func TestHistoryFollowsTheLogAcrossRotation(t *testing.T) {
 	log := newRotatingLog(t, 2*1024)
 	log.append(t, 5)
 	optIn(t, log.path)
-	// One rotation, then three, then five between catch-ups: never more than the five archives
-	// the writer keeps, so nothing is lost.
-	for _, rotations := range []int{1, 3, 5} {
+	// One rotation, then three, then more than the local view holds archives between catch-ups:
+	// the history reads every file the rotation keeps, not only the view, so the file read last is
+	// still there each time and nothing is lost.
+	for _, rotations := range []int{1, 3, writer.LocalViewArchives + 2} {
 		log.appendRotations(t, rotations)
 		log.append(t, 2)
 		if _, err := ReadTraceList(log.path, TraceQuery{Limit: 1}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := os.Stat(log.path + ".5"); err != nil {
-		t.Fatalf("the log never filled all five archives: %v", err)
+	if _, err := os.Stat(fmt.Sprintf("%s.%d", log.path, writer.LocalViewArchives+2)); err != nil {
+		t.Fatalf("the log never rotated past the local view: %v", err)
 	}
 	log.compare(t)
 	status, err := TraceStoreStatus(log.path)
@@ -537,8 +538,8 @@ func TestHistoryRecordsAGapWhenTheLogRotatesPastIt(t *testing.T) {
 	log := newRotatingLog(t, 2*1024)
 	log.append(t, 3)
 	optIn(t, log.path)
-	// Seven rotations with no catch-up: more than the five archives, so files are deleted unread.
-	log.appendRotations(t, 7)
+	// More rotations with no catch-up than the rotation keeps archives, so files are deleted unread.
+	log.appendRotations(t, writer.DefaultRotateArchives+2)
 	status, err := TraceStoreStatus(log.path)
 	if err != nil {
 		t.Fatal(err)

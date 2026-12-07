@@ -239,6 +239,9 @@ func runEndpointInstall(cmd *cobra.Command, args []string) error {
 	if err := validateInstallEmailFlag(); err != nil {
 		return err
 	}
+	if _, err := asymptoteobserve.NormalizeMetadataHash(connectOpts.metadataHash); err != nil {
+		return fmt.Errorf("--metadata-hash: %w", err)
+	}
 	warnMissingOTLPForwardHeaders(cmd.ErrOrStderr())
 	if endpointOpts.dryRun {
 		return printPlannedActions(plannedInstallActions(false, serviceKind, selection.OTLP, selection.Hooks))
@@ -258,6 +261,9 @@ func runEndpointInstall(cmd *cobra.Command, args []string) error {
 	// Confirming Beacon Cloud connects this endpoint; --connect does the same for
 	// the paths the wizard did not own.
 	connectAfterInstall := onboarded.Connect || endpointOpts.connect
+	if !connectAfterInstall && connectOpts.metadataHash != "" {
+		fmt.Fprintln(cmd.ErrOrStderr(), "beacon: --metadata-hash applies to Beacon Cloud forwarding, which this install does not connect; pass it to `beacon endpoint connect`.")
+	}
 	// A wizard install that connects to Beacon Cloud closes on a short summary (cloudSummary)
 	// instead of the paths and per-runtime lines below, which are for operators and scripts.
 	// Warnings still go to stderr. With nothing else said, the install, the backfill and the

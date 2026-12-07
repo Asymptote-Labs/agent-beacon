@@ -42,7 +42,18 @@ the gateway is down).
 
 `content.retention: metadata` writes events as Beacon's Metadata-only forwarding does: identifiers,
 names, paths, command lines, model and token usage, and no prompt, reply, system instructions, tool
-arguments or results.
+arguments or results. What it keeps of each text by default is its SHA-256 (`content.hash`), its
+exact size (`content.bytes`) and an `event.id` derived from the whole event, the `root:`
+session id below is a SHA-256 of the conversation's opening, and a call's own session and a
+finding's `call_id` carry the gateway's call id, which Portkey's adapter derives from the request
+body: beside a command line or an app's known system text, each one confirms a guessed output,
+prompt or first message.
+`content.metadata_hash: keyed` writes each digest as `hmac:` and an HMAC-SHA-256 under the key in
+`content.metadata_hash_key_file` (64 hex digits on a line; `openssl rand -hex 32`), each size
+rounded up to a power of two (at least 64), and `event.id`, `root:` session ids and call ids
+(`call_id`, and the call's own session `<gateway>:hmac:…`) keyed the same way, so values still compare equal to each other but nobody without the key can test a guess
+against them. `omit` leaves the digests and sizes out and keys the ids. Every replica must read the
+same key, or one conversation gets a different `root:` session on each; a new key starts new ones.
 
 ## Sessions
 
@@ -55,7 +66,8 @@ resends unchanged on every call. A call's reply joins its request's session: Env
 the reply the request it answers, and the reply's session is named from it as the request's was
 (LiteLLM names both by its trace id). A root needs an identity: without one (Envoy without
 `identity_headers`, Portkey without identity metadata) different people's conversations that open
-alike would be one session, so each call is its own session instead. Set identity headers to get
+alike would be one session, so each call is its own session instead, `<gateway>:<call id>`, with
+the call id keyed under `content.metadata_hash` keyed or omit. Set identity headers to get
 conversation-level sessions without a session header. The root is a heuristic: two conversations
 of one caller in one harness with the same system text that open with the same message are one
 session, and a client that changes its system text part-way through a conversation splits it into
@@ -124,7 +136,13 @@ result repeats its call's action, which is where Beacon's rules read content fro
 agent. The result never carries the target the call carried (the path, or the MCP server and
 tool): a rule on the target fires once, on the call, and a call and its result never share an
 `event.id`, whichever replica saw the call. The call's arguments are on the result's
-`gen_ai.tool.call.arguments`, so a reader can still see what it answers. Rules read `file.path`,
+`gen_ai.tool.call.arguments`, so a reader can still see what it answers. Arguments are recorded
+decoded from the JSON text the model wrote, as the endpoint's hooks record them, so the 2 KB the
+writers keep of each string is kept of each value. An MCP tool's call carries its arguments as
+well, which rules read as `gen_ai.tool.call.arguments_text` beside the server and tool, so a rule
+on them also fires once, on the call. A call too large for one event line is written without its
+arguments and with `field_truncated` set, and analyzers read it the same way, so a rule has the
+same verdict on the call path as over the log. Rules read `file.path`,
 `tool.path` and `command.command` as one value, so a call whose arguments name several targets
 (a list of file patterns, paths under two keys, or commands under both `command` and `cmd`) is
 recorded as one event per target, each with the call's `gen_ai.tool.call.id` and an `event.id`

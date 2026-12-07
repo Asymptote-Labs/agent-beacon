@@ -585,6 +585,12 @@ type GenAIToolCallInfo struct {
 	// its own copy of each event, from the retained Result, just before evaluation.
 	// See threatrules.ToolResultText for exactly which events get a value.
 	ResultText string `json:"-" cel:"result_text"`
+	// ArgumentsText is Arguments as text, for the threat-rules engine only, for the same reason
+	// as ResultText: Arguments is interface{} (the JSON text the model wrote, or the decoded
+	// object), which CEL cannot address, so without this no rule could match on what the agent
+	// asked an MCP tool to do. Never written or read (`json:"-"`); the engine fills it on its own
+	// copy of each event. See threatrules.ToolCallArgumentsText for which events get a value.
+	ArgumentsText string `json:"-" cel:"arguments_text" spec:"v2.2"`
 }
 
 type GenAIToolInfo struct {

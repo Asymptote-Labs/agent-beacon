@@ -65,7 +65,7 @@ Measured on Ubuntu 24.04 / amd64 after a live Claude Code session.
 | Resident memory | 28-58 MiB | Hard ceiling 128 MiB (`memory_limiter`) |
 | CPU, idle | 0.03-0.3% of one core | Two timers: 1s memory check, 5s batch flush |
 | Threads | 15 | Go runtime, scales with available cores |
-| Disk, log | ≤60 MB | 10 MiB × 5 rotations, oldest discarded |
+| Disk, log | ≤520 MB | 10 MiB × 51 files (the live log and 50 rotations), oldest discarded |
 | Disk, package | ~220 MB installed, ~86 MB download (amd64) | About 150 MB of it is Vector |
 | Per agent event | one `fork`/`exec`, one `flock`, one append | Process exits immediately |
 

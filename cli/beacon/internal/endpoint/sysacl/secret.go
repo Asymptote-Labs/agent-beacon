@@ -20,6 +20,18 @@ func SecretDirDACL() []ACE {
 	return dacl
 }
 
+// SharedLogReadersSID is who reads the system log in the shared access mode, where LogDirDACL lets
+// Users read every file: BUILTIN\Users.
+const SharedLogReadersSID = sidUsers
+
+// ReadableSecretFileDACL is the protected DACL on a machine-wide file that the readers of the
+// system log may read and nobody else, such as the metadata hash key: SecretFileDACL's two entries,
+// and read for readersSID (SharedLogReadersSID, or the readers group of a restricted log). Nothing
+// lets a reader change it, so no account but SYSTEM and Administrators can choose the key.
+func ReadableSecretFileDACL(readersSID string) []ACE {
+	return append(SecretFileDACL(), ACE{Type: aceTypeAllowed, Mask: fileGenericRead, SID: readersSID})
+}
+
 // UserSecretFileDACL is the protected DACL on a file in one account's own Beacon state that holds a
 // credential, such as a user-mode endpoint's Beacon Cloud device key: that account and SYSTEM,
 // nobody else. What a profile passes on can include Administrators and, on a redirected or

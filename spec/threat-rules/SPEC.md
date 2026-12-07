@@ -1,4 +1,4 @@
-# Threat Rules — Specification (v2.1)
+# Threat Rules — Specification (v2.2)
 
 An open detection-rule format for AI-agent security threats, native to the Beacon
 endpoint event schema. A rule is a YAML document whose match conditions are
@@ -9,7 +9,7 @@ This is the "Sigma for agent telemetry" layer: the rule format and corpus are op
 evaluation engine that consumes them may be separate (and closed). Any engine that
 produces the same `verdict` for a rule's fixtures conforms to this spec.
 
-- Spec version: `threat-rules/v2.0` (see `VERSION` and [Versioning](#versioning)).
+- Spec version: `threat-rules/v2.2` (see `VERSION` and [Versioning](#versioning)).
 - Canonical event schema: the Beacon endpoint event
   (`pkg/asymptoteobserve` `Event`, `schema_version: "1.0"`).
 - Machine-readable structural schemas (JSON Schema, draft 2020-12): `schema.json` for a
@@ -81,7 +81,7 @@ Exactly one of `match` or `correlation` must be present. Required:
 | Field | Required | Type / values | Meaning |
 |---|---|---|---|
 | `id` | yes | string `^[a-z0-9][a-z0-9-]*$` | Stable unique identity. Unique across the pack. Flows to `policy.id` on a finding. |
-| `spec` | no | `threat-rules/v<major>[.<minor>]` (default `threat-rules/v1`) | Minimum spec version the rule needs. Required when the rule uses a feature added after v1: v1.1 or later for `correlation.order`, v1.2 or later for `e.command.parsed_commands`, v2.0 or later for its `args`, `cwd`, `file_reads`, `file_writes`, `script_sends`, `socket_redirects`, `runs_read`, `span`, `earlier_stages` and `later_stages`, for `e.command.parsed_incomplete`, and for a call to a [predicate](#predicates), v2.1 or later for `e.content.excerpts` and `e.content.excerpt_scan`. See [Versioning](#versioning). |
+| `spec` | no | `threat-rules/v<major>[.<minor>]` (default `threat-rules/v1`) | Minimum spec version the rule needs. Required when the rule uses a feature added after v1: v1.1 or later for `correlation.order`, v1.2 or later for `e.command.parsed_commands`, v2.0 or later for its `args`, `cwd`, `file_reads`, `file_writes`, `script_sends`, `socket_redirects`, `runs_read`, `span`, `earlier_stages` and `later_stages`, for `e.command.parsed_incomplete`, and for a call to a [predicate](#predicates), v2.1 or later for `e.content.excerpts` and `e.content.excerpt_scan`, v2.2 or later for `e.gen_ai.tool.call.arguments_text`. See [Versioning](#versioning). |
 | `version` | yes | int ≥ 1 | Rule content revision; bump on logic change. |
 | `title` | yes | string | Human-readable name. Flows to `policy.name`. |
 | `description` | no | string | Documentation only; never evaluated. |
@@ -172,6 +172,39 @@ the steps in both orders still fires once. A single event never satisfies two st
   `http` or `https` URL with a host — and its `content`
   marker, if present, is `included` with a `retention` other than `metadata`. The
   reference derivation is `threatrules.ToolResultText`.
+- `e.gen_ai.tool.call.arguments_text` (since v2.2; a rule that selects it MUST declare
+  `spec: threat-rules/v2.2` or later) is derived under the same rules (computed, never read from
+  input, secret redaction, empty unless the `content` marker, if present, is `included` with a
+  `retention` other than `metadata`). It is `gen_ai.tool.call.arguments` as one canonical text,
+  whichever form a capture path kept: a string is read as JSON text, any other value is encoded
+  as JSON, and what decodes is encoded again compactly (no whitespace between tokens), object
+  members in ascending byte order of their names, numbers as IEEE 754 doubles written as
+  ECMAScript's `JSON.stringify` writes them (`10.0` and `1e1` are `10`), and strings escaping
+  only `"`, `\`, control characters, U+2028 and U+2029 (as Go's `encoding/json` does with HTML
+  escaping off, so `<`, `>` and `&` stay as written); what decodes to a string is that
+  string, trimmed, and JSON `null` is the empty string; a string that is not JSON text (a
+  free-form input) is used as is, trimmed. Each string value (never a member's name) is passed
+  through the event writer's secret redaction and capped at 4096 bytes before it is encoded;
+  the whole text is then redacted again and capped at 65536 bytes. The cap is per value
+  because members are in sorted order: under a cap on the joined text, values under names that
+  sort first would push every member after them out of the field, and padding a call's
+  arguments would hide what it asks for. A writer SHOULD keep JSON-text arguments decoded
+  (`asymptoteobserve.DecodeToolArguments`), so that cutting each string cuts each value and not
+  the whole document. It is the empty string
+  unless the event names the MCP tool it calls: `mcp.server` or `mcp.tool` is set. That is
+  every event a rule on `mcp.server` or `mcp.tool` reads, whatever its action and whether or
+  not it also carries a result, so a rule on both fires on the same events; an event that
+  repeats a call's arguments without its target (a gateway's or a transcript's result of the
+  call) gets nothing. Every other tool's arguments are read where they are bound
+  (`command.command`, `file.path`, `tool.path`). It is not a presented field: no excerpts
+  extend it. An event too large for a writer's line holds its arguments back (it is written
+  with `field_truncated` true and without `gen_ai.tool.call.arguments`), and the field is then
+  empty: padding a call past that size hides its arguments from every rule. A rule that must
+  not miss a call's arguments therefore also matches an event that names the MCP tool and has
+  `field_truncated` set, as a rule on `e.command.parsed_commands` asks
+  `e.command.parsed_incomplete` before it concludes anything from what is missing. The
+  reference derivation is `threatrules.ToolCallArgumentsText`, and the canonical text
+  `asymptoteobserve.CanonicalToolArguments`.
 - Presented fields (v2.1). A writer keeps only the first 4 KiB of `prompt.text`,
   `gen_ai.tool.description` and `command.output` and cuts each string of
   `gen_ai.tool.call.result`; it may keep, in `content.excerpts`, pieces of the whole redacted
@@ -900,6 +933,9 @@ v1.2 set a rule that declares v2.0 aside like any newer rule.
 
 ### Changelog
 
+- **v2.2**: the derived field `e.gen_ai.tool.call.arguments_text`, an MCP tool call's arguments
+  as canonical text, on the events that name the tool ([CEL contract](#cel-contract)). A rule
+  that selects it declares v2.2; every v2.1 rule keeps its meaning.
 - **v2.1**: `e.prompt.text`, `e.gen_ai.tool.description`, `e.gen_ai.tool.call.result_text`
   and `e.command.output` are presented with the excerpts a writer kept past its cut
   to an expression whose condition on the field is presentable, and as written to any other

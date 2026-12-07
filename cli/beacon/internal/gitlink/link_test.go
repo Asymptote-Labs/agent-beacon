@@ -9,6 +9,8 @@ import (
 	"sort"
 	"testing"
 	"time"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 )
 
 func TestWindow(t *testing.T) {
@@ -133,6 +135,36 @@ func TestReadEvidenceStopsAtArchivesOlderThanTheWindow(t *testing.T) {
 	sort.Strings(sessions)
 	if !reflect.DeepEqual(sessions, []string{"codex_cli/active", "codex_cli/archive1"}) {
 		t.Fatalf("sessions %v", sessions)
+	}
+}
+
+// Archives inside the window are read only as far as the local view goes: one past it, kept only
+// for forwarding, is not read even when its file and events fall in the window.
+func TestReadEvidenceReadsOnlyTheLocalView(t *testing.T) {
+	r := newTestRepo(t)
+	repo := r.open()
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	paths := writer.RetainedLogPaths(logPath)
+	in := t0.Add(-5 * time.Minute)
+	for _, archive := range []int{0, writer.LocalViewArchives, writer.LocalViewArchives + 1} {
+		writeLog(t, paths[archive], logEvent{at: in, harness: "codex", session: fmt.Sprintf("archive-%d", archive), cwd: repo.Root,
+			action: "file.modified", filePath: filepath.Join(repo.Root, "f.go"), operation: "modify"})
+		if err := os.Chtimes(paths[archive], t0, t0); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got, err := ReadEvidence(context.Background(), repo, logPath, t0.Add(-time.Hour), t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sessions []string
+	for key := range got {
+		sessions = append(sessions, key)
+	}
+	sort.Strings(sessions)
+	if want := []string{"codex_cli/archive-0", fmt.Sprintf("codex_cli/archive-%d", writer.LocalViewArchives)}; !reflect.DeepEqual(sessions, want) {
+		t.Fatalf("sessions %v, want %v", sessions, want)
 	}
 }
 

@@ -158,11 +158,12 @@ go run . endpoint dashboard
 
 ## Common Workflows
 
-Run CLI tests:
+Run CLI tests (`make test` builds the gitignored
+`internal/embedded/hooks.bin` first):
 
 ```bash
 cd cli/beacon
-go test ./...
+make test
 go test -race ./internal/endpoint/...
 ```
 
@@ -199,7 +200,7 @@ event schema changes, hook normalization, Collector output, or packaging changes
 prefer the full recommended set:
 
 ```bash
-cd cli/beacon && go test ./...
+cd cli/beacon && make build-hooks-current && go test ./...
 cd cli/beacon && go test -race ./internal/endpoint/...
 cd cli/beacon-hooks && go test ./...
 cd collector-builder/exporter/beaconjsonexporter && go test ./...

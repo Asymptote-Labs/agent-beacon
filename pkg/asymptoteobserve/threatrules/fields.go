@@ -212,6 +212,15 @@ var derivedFieldDocs = map[string]string{
 		"  object or list result are joined one per line;\n" +
 		"  content blocks in a list contribute their text without metadata or encoded bytes.\n" +
 		fmt.Sprintf("  Capped at %d bytes and secret-redacted like other retained text; empty otherwise.", ToolResultTextLimit),
+	ToolCallArgumentsTextPath: "`gen_ai.tool.call.arguments` as text, only on an event that names\n" +
+		"  the MCP tool it calls (`mcp.server` or `mcp.tool`) and whose content was retained: the\n" +
+		"  events a rule on `mcp.server` and `mcp.tool` reads, so a rule on both fires as often.\n" +
+		"  The JSON text a runtime wrote and the object a hook kept read alike: decoded and encoded\n" +
+		"  again compactly, keys sorted, without HTML escaping; text that is not JSON as is.\n" +
+		fmt.Sprintf("  Each string value is capped at %d bytes and secret-redacted, so padding hides no member;\n", ToolCallArgumentsValueLimit) +
+		fmt.Sprintf("  the whole is capped at %d bytes. Empty otherwise, and on an event too large to write\n", ToolCallArgumentsTextLimit) +
+		"  whole, which holds its arguments back and sets `field_truncated`: a rule that must not\n" +
+		"  miss a call's arguments also matches an MCP call with `field_truncated` set.",
 	SystemInstructionsTextPath: "`gen_ai.system_instructions` as text: the `content` of each\n" +
 		"  `text` part, one per line (a bare string as is), when content was retained. These are\n" +
 		"  runtime-provided instructions such as a skill index, never operator prompt text.\n" +

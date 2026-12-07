@@ -50,6 +50,15 @@ func assertRotationState(t *testing.T, got, want map[string]string) {
 	}
 }
 
+// rotated is what rotationFixture(t, n) holds after one clean rotation that keeps n archives.
+func rotated(n int) map[string]string {
+	want := map[string]string{"1": "live"}
+	for i := 1; i < n; i++ {
+		want[fmt.Sprint(i+1)] = fmt.Sprint(i)
+	}
+	return want
+}
+
 func withRotationSeams(t *testing.T, probe func(string) error, rename func(string, string) error) {
 	t.Helper()
 	oldProbe, oldRename := runtimeLogRotationProbe, runtimeLogRotationRename
@@ -63,16 +72,35 @@ func withRotationSeams(t *testing.T, probe func(string) error, rename func(strin
 }
 
 func TestRotateRuntimeLogMovesEveryArchiveUpAndDropsTheOldest(t *testing.T) {
-	path := rotationFixture(t, 5)
-	if err := os.WriteFile(fmt.Sprintf("%s.7", path), []byte("stale"), 0o644); err != nil {
+	n := DefaultRuntimeLogRotateArchives
+	path := rotationFixture(t, n)
+	if err := os.WriteFile(fmt.Sprintf("%s.%d", path, n+2), []byte("stale"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := RotateRuntimeLog(path, 4, 5, 1); err != nil {
+	if err := RotateRuntimeLog(path, 4, n, 1); err != nil {
 		t.Fatal(err)
 	}
-	assertRotationState(t, rotationState(t, path, 5), map[string]string{
-		"1": "live", "2": "1", "3": "2", "4": "3", "5": "4",
-	})
+	assertRotationState(t, rotationState(t, path, n), rotated(n))
+}
+
+// Every writer of a log rotates it, so a writer asking for fewer archives than forwarding reads
+// would delete what forwarding still has to send; it keeps the floor instead. One asking for more
+// keeps more.
+func TestRotateRuntimeLogNeverKeepsFewerArchivesThanForwardingReads(t *testing.T) {
+	n := DefaultRuntimeLogRotateArchives
+	path := rotationFixture(t, n)
+	if err := RotateRuntimeLog(path, 4, 2, 1); err != nil {
+		t.Fatal(err)
+	}
+	assertRotationState(t, rotationState(t, path, n), rotated(n))
+
+	path = rotationFixture(t, n)
+	if err := RotateRuntimeLog(path, 4, n+1, 1); err != nil {
+		t.Fatal(err)
+	}
+	want := rotated(n)
+	want[fmt.Sprint(n+1)] = fmt.Sprint(n)
+	assertRotationState(t, rotationState(t, path, n), want)
 }
 
 func TestRotateRuntimeLogLeavesASmallOrMissingLogAlone(t *testing.T) {
@@ -91,21 +119,22 @@ func TestRotateRuntimeLogLeavesASmallOrMissingLogAlone(t *testing.T) {
 // file's rename was refused, so each further attempt deleted one more archive and the event was
 // dropped.
 func TestRotateRuntimeLogMovesNothingWhenAFileIsHeld(t *testing.T) {
-	for _, held := range []string{"", ".3", ".5"} {
+	n := DefaultRuntimeLogRotateArchives
+	for _, held := range []string{"", ".3", fmt.Sprintf(".%d", n)} {
 		t.Run("held"+held, func(t *testing.T) {
-			path := rotationFixture(t, 5)
-			before := rotationState(t, path, 5)
+			path := rotationFixture(t, n)
+			before := rotationState(t, path, n)
 			withRotationSeams(t, func(p string) error {
 				if p == path+held {
 					return errors.New("held open")
 				}
 				return nil
 			}, nil)
-			err := RotateRuntimeLog(path, 4, 5, 1)
+			err := RotateRuntimeLog(path, 4, n, 1)
 			if !errors.Is(err, ErrRuntimeLogRotationDeferred) {
 				t.Fatalf("RotateRuntimeLog = %v, want ErrRuntimeLogRotationDeferred", err)
 			}
-			assertRotationState(t, rotationState(t, path, 5), before)
+			assertRotationState(t, rotationState(t, path, n), before)
 		})
 	}
 }
@@ -114,27 +143,28 @@ func TestRotateRuntimeLogMovesNothingWhenAFileIsHeld(t *testing.T) {
 // The next rotation fills it rather than removing the oldest archive again, so the two together end
 // exactly where one clean rotation would.
 func TestRotateRuntimeLogFillsTheGapAFailedRotationLeft(t *testing.T) {
-	path := rotationFixture(t, 5)
+	n := DefaultRuntimeLogRotateArchives
+	path := rotationFixture(t, n)
 	withRotationSeams(t, nil, func(from, to string) error {
 		if from == path+".2" {
 			return errors.New("opened by a reader")
 		}
 		return os.Rename(from, to)
 	})
-	if err := RotateRuntimeLog(path, 4, 5, 1); err == nil {
+	if err := RotateRuntimeLog(path, 4, n, 1); err == nil {
 		t.Fatal("a refused rename must be reported")
 	}
-	assertRotationState(t, rotationState(t, path, 5), map[string]string{
-		"live": "live", "1": "1", "2": "2", "4": "3", "5": "4",
-	})
+	gap := map[string]string{"live": "live", "1": "1", "2": "2"}
+	for i := 3; i < n; i++ {
+		gap[fmt.Sprint(i+1)] = fmt.Sprint(i)
+	}
+	assertRotationState(t, rotationState(t, path, n), gap)
 
 	runtimeLogRotationRename = os.Rename
-	if err := RotateRuntimeLog(path, 4, 5, 1); err != nil {
+	if err := RotateRuntimeLog(path, 4, n, 1); err != nil {
 		t.Fatal(err)
 	}
-	assertRotationState(t, rotationState(t, path, 5), map[string]string{
-		"1": "live", "2": "1", "3": "2", "4": "3", "5": "4",
-	})
+	assertRotationState(t, rotationState(t, path, n), rotated(n))
 }
 
 // os.Rename replaces its destination on every platform, so a rotation renames only into a slot that

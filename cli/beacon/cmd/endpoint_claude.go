@@ -32,12 +32,14 @@ var endpointClaudeSyncCmd = &cobra.Command{
 	Short: "Read new Claude Code session records into the runtime log",
 	Long: `Read new Claude Code session records into the runtime log.
 
-The runtime log keeps the live file plus five archives, 10 MiB each by default, and every
-rotation deletes the oldest. A sweep never rotates out its own output: when writing more would
-delete a log file holding the sweep's output, it stops, reports how many sessions are still
-pending, and leaves their cursors where they were, so the next sweep picks them up. Between
-sweeps, ship or copy the log files if you need to keep every event, or backfill a large history
-in one sweep with a larger --rotate-bytes.`,
+The runtime log keeps the live file plus 50 archives, 10 MiB each by default, and Beacon's local
+views (the dashboard, traces, scan, token usage) read the live file and its five newest archives.
+A sweep never rotates its own output out of that view: when writing more would move a log file
+holding the sweep's output past it, it stops, reports how many sessions are still pending, and
+leaves their cursors where they were, so the next sweep picks them up. Later sweeps and live
+telemetry push earlier output out of the view; the older archives still hold it for forwarding
+and the local history. To keep a large history in view, backfill it in one sweep with a larger
+--rotate-bytes.`,
 	SilenceUsage: true,
 	RunE:         runEndpointClaudeSync,
 }
@@ -154,13 +156,12 @@ func reportClaudeSweep(cmd *cobra.Command, summary claudesession.Summary) {
 	fmt.Fprintf(cmd.OutOrStdout(), "claude sync: %d sessions, %d changed, %d events (%d retained), %d errors\n",
 		summary.Sessions, summary.SessionsChanged, summary.EventsEmitted, summary.EventsRetained, summary.Errors)
 	if summary.RetentionLimited {
-		fmt.Fprintf(cmd.OutOrStdout(), "  stopped before log rotation would discard this sweep's own events; %d session(s) left pending for the next sweep.\n"+
-			"  Ship or copy the runtime log before the next sweep to keep every event, or backfill in one sweep with a larger --rotate-bytes.\n",
+		fmt.Fprintf(cmd.OutOrStdout(), "  stopped before log rotation would move this sweep's own events out of the local view; %d session(s) left pending for the next sweep.\n"+
+			syncRetentionAdvice,
 			summary.SessionsPending)
 	}
 	if summary.EventsRotatedOut > 0 {
-		fmt.Fprintf(cmd.OutOrStdout(), "  %d event(s) this sweep wrote were rotated out of the runtime log by another writer before it finished\n",
-			summary.EventsRotatedOut)
+		fmt.Fprintf(cmd.OutOrStdout(), syncRotatedOutReport, summary.EventsRotatedOut)
 	}
 	if summary.MalformedLines > 0 {
 		fmt.Fprintf(cmd.OutOrStdout(), "  %d unreadable line(s) in Claude session logs\n", summary.MalformedLines)

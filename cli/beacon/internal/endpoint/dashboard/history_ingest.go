@@ -51,14 +51,15 @@ type fileCheckpoint struct {
 	archive int
 }
 
-// snapshotLogFiles opens every file of a runtime log while holding the writers' lock shared, so no
-// rotation can land between listing the files and opening them. The files are read after the lock
-// is released, each up to the size it had here.
+// snapshotLogFiles opens every file the rotation keeps of a runtime log (retainedSources), not
+// only the local view, while holding the writers' lock shared, so no rotation can land between
+// listing the files and opening them. The files are read after the lock is released, each up to
+// the size it had here, and a catch-up reads only what each gained since the last one.
 func snapshotLogFiles(logPath string) ([]logFile, error) {
 	unlock := lockLogShared(logPath)
 	defer unlock()
 	var files []logFile
-	for _, source := range eventSources(logPath) {
+	for _, source := range retainedSources(logPath) {
 		f, err := openLogFile(source.path)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {

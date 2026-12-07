@@ -196,6 +196,60 @@ if ($IsWindows -or $env:OS -eq 'Windows_NT') {
     }
 }
 
+# BEACON_SESSION_SYNC from the environment or the policy key reaches `endpoint install`, and unset
+# passes neither flag, so an upgrade keeps the endpoint's setting. The install script runs for real
+# against a stub beacon.exe that records its arguments, with the policy key under HKCU and the
+# system config in a temporary directory, so nothing needs elevation or touches the machine.
+if ($IsWindows -or $env:OS -eq 'Windows_NT') {
+    $work = Join-Path ([System.IO.Path]::GetTempPath()) ('beacon-session-sync-' + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $work | Out-Null
+    $stub = Join-Path $work 'beacon.cmd'
+    $argsFile = Join-Path $work 'args.txt'
+    Set-Content -LiteralPath $stub -Value '@echo %*>>"%BEACON_TEST_ARGS%"' -Encoding Ascii
+    $testPolicy = 'HKCU:\Software\BeaconPackagingTest-' + [Guid]::NewGuid().ToString('N')
+    $shell = (Get-Process -Id $PID).Path
+    $vars = @('BEACON_BIN', 'BEACON_POLICY_KEY', 'BEACON_SYSTEM_CONFIG', 'BEACON_SYSTEM_LOG', 'BEACON_TEST_ARGS', 'BEACON_SESSION_SYNC', 'BEACON_SERVICE')
+    $saved = @{}
+    foreach ($name in $vars) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
+    try {
+        $env:BEACON_BIN = $stub
+        $env:BEACON_POLICY_KEY = $testPolicy
+        $env:BEACON_SYSTEM_CONFIG = Join-Path $work 'config.json'
+        $env:BEACON_SYSTEM_LOG = Join-Path $work 'runtime.jsonl'
+        $env:BEACON_TEST_ARGS = $argsFile
+        $env:BEACON_SERVICE = 'none'
+        $cases = @(
+            @{ Name = 'environment 1'; Env = '1'; Policy = $null; Want = '--session-sync' },
+            @{ Name = 'environment No'; Env = 'No'; Policy = $null; Want = '--no-session-sync' },
+            @{ Name = 'policy true'; Env = $null; Policy = 'true'; Want = '--session-sync' },
+            @{ Name = 'environment over policy'; Env = '0'; Policy = '1'; Want = '--no-session-sync' },
+            @{ Name = 'unset'; Env = $null; Policy = $null; Want = '' }
+        )
+        foreach ($case in $cases) {
+            Remove-Item -LiteralPath $argsFile -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $testPolicy) { Remove-Item -LiteralPath $testPolicy -Recurse -Force }
+            if ($null -ne $case.Policy) {
+                New-Item -Path $testPolicy -Force | Out-Null
+                New-ItemProperty -LiteralPath $testPolicy -Name 'BEACON_SESSION_SYNC' -Value $case.Policy | Out-Null
+            }
+            [Environment]::SetEnvironmentVariable('BEACON_SESSION_SYNC', $case.Env)
+            & $shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $scriptDir 'install-endpoint.ps1') *> $null
+            $installCall = @(Get-Content -LiteralPath $argsFile -ErrorAction SilentlyContinue) | Where-Object { $_ -match '^endpoint install ' } | Select-Object -First 1
+            $got = @(-split $installCall | Where-Object { $_ -in @('--session-sync', '--no-session-sync') }) -join ' '
+            if (-not $installCall) {
+                Fail "BEACON_SESSION_SYNC $($case.Name): install-endpoint.ps1 did not run endpoint install"
+            } elseif ($got -ne $case.Want) {
+                Fail "BEACON_SESSION_SYNC $($case.Name): endpoint install got '$got', want '$($case.Want)'"
+            }
+        }
+        Write-Output 'ok: BEACON_SESSION_SYNC from the environment or the policy key reaches endpoint install, and unset passes neither flag'
+    } finally {
+        foreach ($name in $vars) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+        if (Test-Path -LiteralPath $testPolicy) { Remove-Item -LiteralPath $testPolicy -Recurse -Force }
+        Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 # The ACL on %ProgramData%\Beacon belongs to `beacon endpoint install --system`, which gives ordinary
 # users read and execute plus append to the runtime log, and nothing that lets them delete, rename or
 # plant links. A packaging script that grants Modify or Full Control on top would quietly undo that.

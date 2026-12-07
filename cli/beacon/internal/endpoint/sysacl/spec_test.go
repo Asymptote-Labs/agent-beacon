@@ -23,6 +23,8 @@ func TestThePolicyIsSafeByItsOwnRules(t *testing.T) {
 		{"a file in the tree", Object{Owner: sidAdministrators, DACL: InheritedDACL(TreeDACL(), false)}, KindFile},
 		{"the runtime log", Object{Owner: sidSystem, DACL: InheritedDACL(LogDirDACL(), false)}, KindLogFile},
 		{"a subdirectory of the log directory", Object{Owner: sidAdministrators, DACL: InheritedDACL(LogDirDACL(), true)}, KindDir},
+		{"a key the shared log's readers read", Object{Owner: sidAdministrators, Protected: true, DACL: ReadableSecretFileDACL(SharedLogReadersSID)}, KindFile},
+		{"a key a restricted log's readers read", Object{Owner: sidAdministrators, Protected: true, DACL: ReadableSecretFileDACL(someUser)}, KindFile},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -30,6 +32,21 @@ func TestThePolicyIsSafeByItsOwnRules(t *testing.T) {
 				t.Fatalf("the ACL Beacon applies fails its own check: %v", problems)
 			}
 		})
+	}
+}
+
+// A key the log's readers may read grants them reading and nothing else, and nobody beyond them:
+// a restricted log's key passes the restricted log's own check, so it reaches exactly the accounts
+// that log does.
+func TestReadableSecretFileGrantsTheReadersReadingOnly(t *testing.T) {
+	dacl := ReadableSecretFileDACL(someUser)
+	if problems := RestrictedProblems(Object{Owner: sidAdministrators, Protected: true, DACL: dacl}, someUser, false); len(problems) > 0 {
+		t.Fatalf("a restricted log's key reaches more than its readers: %v", problems)
+	}
+	for _, ace := range dacl {
+		if !trustedPrincipal(ace.SID) && (ace.SID != someUser || ace.Mask != fileGenericRead) {
+			t.Errorf("entry %+v grants more than reading to its readers", ace)
+		}
 	}
 }
 
