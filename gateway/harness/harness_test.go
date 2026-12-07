@@ -1,6 +1,8 @@
 package harness
 
 import (
+	"encoding/json"
+	"fmt"
 	"slices"
 	"testing"
 )
@@ -16,6 +18,22 @@ func TestBind(t *testing.T) {
 		{"shell", `{"command":["bash","-lc","ls"]}`, Call{Kind: Shell, Name: "shell", Command: "bash -lc ls"}, nil},
 		{"Read", `{"file_path":"/a/.env"}`, Call{Kind: Read, Name: "Read", Path: "/a/.env"}, nil},
 		{"read", `{"filePath":"/a/b"}`, Call{Kind: Read, Name: "read", Path: "/a/b"}, nil},
+		// Gemini CLI uses file_path and include, or absolute_path and paths in older releases.
+		{"run_shell_command", `{"command":"git status","dir_path":"/repo"}`, Call{Kind: Shell, Name: "run_shell_command", Command: "git status"}, nil},
+		{"read_file", `{"file_path":"/repo/My Notes.md","start_line":2}`, Call{Kind: Read, Name: "read_file", Path: "/repo/My Notes.md"}, nil},
+		{"read_file", `{"absolute_path":"/repo/README.md"}`, Call{Kind: Read, Name: "read_file", Path: "/repo/README.md"}, nil},
+		{"read_file", `{"path":"/repo/README.md"}`, Call{Kind: Read, Name: "read_file", Path: "/repo/README.md"}, nil},
+		{"read_many_files", `{"include":["","docs/**/*.md",4,"docs/**/*.md","repo/My Notes.md "],"exclude":[".git/**"]}`,
+			Call{Kind: Read, Name: "read_many_files", Path: "docs/**/*.md"},
+			[]Call{{Kind: Read, Name: "read_many_files", Path: "repo/My Notes.md ", Argument: "include[4]"}}},
+		{"read_many_files", `{"paths":["src/main.go"],"include":["src/main.go","docs/**/*.md"]}`,
+			Call{Kind: Read, Name: "read_many_files", Path: "src/main.go"},
+			[]Call{{Kind: Read, Name: "read_many_files", Path: "docs/**/*.md", Argument: "include[1]"}}},
+		{"read_many_files", `{"include":"src/main.go"}`, Call{Kind: Read, Name: "read_many_files"}, nil},
+		// VS Code Copilot Chat uses the same read tool name with a camel-case path key.
+		{"run_in_terminal", `{"command":"go test ./...","isBackground":false}`, Call{Kind: Shell, Name: "run_in_terminal", Command: "go test ./..."}, nil},
+		{"read_file", `{"filePath":"C:\\My Project\\README.md","startLine":1}`, Call{Kind: Read, Name: "read_file", Path: `C:\My Project\README.md`}, nil},
+		{"mcp_github_", `{}`, Call{Kind: Other, Name: "mcp_github_"}, nil},
 		// omp's read fetches a URL: its result is outside content, not a file.
 		{"read", `{"path":"https://example.com/p"}`, Call{Kind: Fetch, Name: "read", URL: "https://example.com/p"}, nil},
 		{"mcp__notes__get_note", `{}`, Call{Kind: MCP, Name: "mcp__notes__get_note", Server: "notes", Tool: "get_note"}, nil},
@@ -52,6 +70,61 @@ func TestBind(t *testing.T) {
 		if got != tc.want || !slices.Equal(others, tc.others) {
 			t.Errorf("Bind(%s, %s) = %+v, %+v; want %+v, %+v", tc.name, tc.args, got, others, tc.want, tc.others)
 		}
+	}
+}
+
+func TestBindReadManyTargetLimit(t *testing.T) {
+	const name = "read_many_files"
+	const wantExtras = 64
+	paths := make([]string, wantExtras)
+	for i := range paths {
+		paths[i] = fmt.Sprintf("src/file%d.go", i)
+	}
+	const keptGlob = "docs/**/*.md"
+	args, err := json.Marshal(map[string][]string{
+		"paths":   paths,
+		"include": {paths[0], keptGlob, "other/**/*.md"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	primary, others := Bind(name, string(args))
+	if want := (Call{Kind: Read, Name: name, Path: paths[0], TargetsTruncated: true}); primary != want {
+		t.Errorf("primary = %+v, want %+v", primary, want)
+	}
+	if len(others) != wantExtras {
+		t.Fatalf("got %d additional targets, want %d", len(others), wantExtras)
+	}
+	for i, path := range paths[1:] {
+		want := Call{Kind: Read, Name: name, Path: path, Argument: fmt.Sprintf("paths[%d]", i+1)}
+		if others[i] != want {
+			t.Errorf("target %d = %+v, want %+v", i+1, others[i], want)
+		}
+	}
+	if got, want := others[wantExtras-1], (Call{Kind: Read, Name: name, Path: keptGlob, Argument: "include[1]"}); got != want {
+		t.Errorf("last target = %+v, want %+v", got, want)
+	}
+}
+
+func TestSingleUnderscoreMCPBinding(t *testing.T) {
+	const name = "mcp_github_mcp_se_list_issues"
+	for _, tc := range []struct {
+		harness, name string
+		want          Call
+	}{
+		{"vscode_copilot", name, Call{Kind: MCP, Name: name, Server: "github_mcp_se", Tool: "list_issues"}},
+		{"vscode_copilot", "mcp_github_list_issues", Call{Kind: MCP, Name: "mcp_github_list_issues", Server: "github", Tool: "list_issues"}},
+		{"vscode_copilot", "mcp_github_mcp_se_", Call{Kind: Other, Name: "mcp_github_mcp_se_"}},
+		{"gemini_cli", "mcp_repo-tools_get_note", Call{Kind: MCP, Name: "mcp_repo-tools_get_note", Server: "repo-tools", Tool: "get_note"}},
+		{"gemini_cli", name, Call{Kind: MCP, Name: name, Server: "github", Tool: "mcp_se_list_issues"}},
+	} {
+		t.Run(tc.harness+"/"+tc.name, func(t *testing.T) {
+			got, others := (Harness{Name: tc.harness}).Bind(tc.name, "{}")
+			if got != tc.want || len(others) != 0 {
+				t.Errorf("Bind(%q) = %+v, %v, want %+v with no additional targets", tc.name, got, others, tc.want)
+			}
+		})
 	}
 }
 

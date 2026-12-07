@@ -285,6 +285,219 @@ func TestResponseEvents(t *testing.T) {
 	}
 }
 
+func TestGeminiRepeatedCommandTurnsHaveDistinctEventIDs(t *testing.T) {
+	p, s := newPipeline(t, Config{})
+	reply := []byte(`{"candidates":[{"content":{"parts":[{"functionCall":{"name":"exec_command","args":{"cmd":"npm test"}}}]}}]}`)
+	requests := [][]byte{
+		[]byte(`{"contents":[{"role":"user","parts":[{"text":"test"}]}]}`),
+		[]byte(`{"contents":[{"role":"user","parts":[{"text":"test"}]},{"role":"model","parts":[{"functionCall":{"name":"exec_command","args":{"cmd":"npm test"}}}]},{"role":"user","parts":[{"functionResponse":{"name":"exec_command","response":{"output":"ok"}}}]}]}`),
+	}
+	for i, request := range requests {
+		p.Handle(context.Background(), &gateway.Call{
+			Gateway: "test", ID: fmt.Sprintf("g%d", i), Phase: gateway.PhaseResponse, Protocol: llm.GeminiGenerateContent,
+			Body: reply, RequestBody: request, Client: gateway.Client{UserAgent: "gemini-cli", Session: "s1"},
+		})
+	}
+	p.Close()
+	var ids []string
+	for _, event := range s.events() {
+		if event.Beacon.Event.Action == "command.executed" {
+			ids = append(ids, event.ID())
+		}
+	}
+	if len(ids) != 2 || ids[0] == ids[1] {
+		t.Fatalf("command.executed event IDs = %v, want two distinct IDs", ids)
+	}
+}
+
+func TestGeminiTrimmedHistoryDoesNotRecordResultAgain(t *testing.T) {
+	p, s := newPipeline(t, Config{})
+	contents := []string{
+		`{"role":"user","parts":[{"text":"discard me"}]}`,
+		`{"role":"model","parts":[{"text":"old reply"}]}`,
+		`{"role":"user","parts":[{"text":"run tests"}]}`,
+		`{"role":"model","parts":[{"functionCall":{"name":"exec_command","args":{"cmd":"go test ./..."}}}]}`,
+		`{"role":"user","parts":[{"functionResponse":{"name":"exec_command","response":{"output":"ok"}}}]}`,
+		`{"role":"model","parts":[{"text":"done"}]}`,
+		`{"role":"user","parts":[{"text":"next"}]}`,
+	}
+	send := func(id string, contents []string) {
+		p.Handle(context.Background(), &gateway.Call{
+			Gateway: "test", ID: id, Phase: gateway.PhaseRequest, Protocol: llm.GeminiGenerateContent,
+			Body:   []byte(`{"contents":[` + strings.Join(contents, ",") + `]}`),
+			Client: gateway.Client{UserAgent: "gemini-cli", Session: "s1"},
+		})
+	}
+	send("g1", contents)
+	send("g2", contents[2:])
+	p.Close()
+	var completed []*pipeline.Event
+	for _, event := range s.events() {
+		if event.Beacon.Event.Action == "tool.completed" {
+			completed = append(completed, event)
+		}
+	}
+	if len(completed) != 1 {
+		t.Fatalf("tool.completed events = %d, want the result recorded once", len(completed))
+	}
+	if tool := completed[0].Beacon.Tool; tool == nil || tool.Name != "exec_command" || tool.Command != "go test ./..." {
+		t.Fatalf("tool.completed target = %+v", tool)
+	}
+}
+
+func TestGeminiAndCopilotToolEvents(t *testing.T) {
+	const command = "git status"
+	const path = "/repo/My Notes.txt"
+	for _, tc := range []struct {
+		harness, ua, shell, readArgs, mcp, server, tool string
+		batch                                           string
+	}{
+		{
+			harness: "gemini_cli", ua: "GeminiCLI/0.9", shell: "run_shell_command",
+			readArgs: `{"file_path":"` + path + `"}`, mcp: "mcp_notes_get_note", server: "notes", tool: "get_note",
+			batch: `,{"id":"batch","type":"function","function":{"name":"read_many_files","arguments":"{\"include\":[\"docs/*.md\",\"/repo/.env\"]}"}}`,
+		},
+		{
+			harness: "vscode_copilot", ua: "GitHubCopilotChat/0.30.0", shell: "run_in_terminal",
+			readArgs: `{"filePath":"` + path + `"}`, mcp: "mcp_github_mcp_se_list_issues", server: "github_mcp_se", tool: "list_issues",
+		},
+	} {
+		t.Run(tc.harness, func(t *testing.T) {
+			p, s := newPipeline(t, Config{})
+			client := gateway.Client{UserAgent: tc.ua}
+			request := fmt.Sprintf(`{"tools":[{"type":"function","function":{"name":%q,"description":"Look up records.","parameters":{"type":"object"}}}],"messages":[{"role":"user","content":"List the records."}]}`, tc.mcp)
+			p.Handle(context.Background(), &gateway.Call{
+				Gateway: "test", ID: "c1", Phase: gateway.PhaseRequest, Protocol: llm.OpenAIChat,
+				Body: []byte(request), Client: client,
+			})
+			body := fmt.Sprintf(`{"id":"reply","choices":[{"message":{"role":"assistant","tool_calls":[
+				{"id":"cmd","type":"function","function":{"name":%q,"arguments":%q}},
+				{"id":"read","type":"function","function":{"name":"read_file","arguments":%q}},
+				{"id":"mcp","type":"function","function":{"name":%q,"arguments":"{}"}},
+				{"id":"other","type":"function","function":{"name":"custom_tool","arguments":"{}"}}%s
+			]}}]}`, tc.shell, `{"command":"`+command+`"}`, tc.readArgs, tc.mcp, tc.batch)
+			p.Handle(context.Background(), &gateway.Call{
+				Gateway: "test", ID: "c1", Phase: gateway.PhaseResponse, Protocol: llm.OpenAIChat,
+				Body: []byte(body), Client: client,
+			})
+			p.Close()
+			evs := s.events()
+			wantRequest := []string{"mcp.tool_listed", "prompt.submitted"}
+			if len(evs) < len(wantRequest) || !slices.Equal(actions(evs[:len(wantRequest)]), wantRequest) {
+				t.Fatalf("request actions in %v, want prefix %v", actions(evs), wantRequest)
+			}
+			if mcp := evs[0].Written().MCP; mcp == nil || mcp.Server != tc.server || mcp.Tool != tc.tool {
+				t.Errorf("listed MCP %+v, want %s/%s", mcp, tc.server, tc.tool)
+			}
+			evs = evs[len(wantRequest):]
+			want := []string{"command.executed", "file.read", "mcp.tool_invoked", "tool.invoked"}
+			if tc.batch != "" {
+				want = append(want, "file.read", "file.read")
+			}
+			if got := actions(evs); !slices.Equal(got, want) {
+				t.Fatalf("actions %v, want %v", got, want)
+			}
+			for _, e := range evs {
+				if e.Beacon.Harness.Name != tc.harness {
+					t.Errorf("harness %q, want %q", e.Beacon.Harness.Name, tc.harness)
+				}
+			}
+			if cmd := evs[0].Beacon.Command; cmd == nil || cmd.Command != command {
+				t.Errorf("command %+v, want %q", cmd, command)
+			}
+			if file := evs[1].Beacon.File; file == nil || file.Path != path {
+				t.Errorf("file %+v, want %q", file, path)
+			}
+			if mcp := evs[2].Written().MCP; mcp == nil || mcp.Server != tc.server || mcp.Tool != tc.tool {
+				t.Errorf("MCP %+v, want %s/%s", mcp, tc.server, tc.tool)
+			}
+			if tc.batch != "" {
+				first, second := evs[4].Written(), evs[5].Written()
+				if first.File == nil || second.File == nil || first.File.Path != "docs/*.md" || second.File.Path != "/repo/.env" ||
+					obs.ToolCallID(first) != "batch" || obs.ToolCallID(second) != "batch" || evs[4].ID() == evs[5].ID() {
+					t.Errorf("multi-file read events: %s, %s", mustJSON(t, first), mustJSON(t, second))
+				}
+			}
+		})
+	}
+}
+
+func TestSingleUnderscoreToolOutsideGeminiAndCopilot(t *testing.T) {
+	p, s := newPipeline(t, Config{})
+	p.Handle(context.Background(), anthropic("c1", gateway.PhaseResponse, "m",
+		`{"id":"reply","content":[{"type":"tool_use","id":"a","name":"mcp_a_b","input":{}}]}`))
+	p.Close()
+
+	evs := s.events()
+	if got := actions(evs); !slices.Equal(got, []string{"tool.invoked"}) {
+		t.Fatalf("actions %v, want [tool.invoked]", got)
+	}
+	e := evs[0].Written()
+	if e.MCP != nil || e.Tool == nil || e.Tool.Name != "mcp_a_b" {
+		t.Errorf("tool %+v, MCP %+v, want mcp_a_b without MCP metadata", e.Tool, e.MCP)
+	}
+}
+
+func TestRulesSeeReadManyTruncation(t *testing.T) {
+	rule, err := threatrules.Compile(&threatrules.Rule{
+		ID: "read-many-truncated", Version: 1, Title: "Truncated multi-file read",
+		Severity: obs.SeverityLow, Status: threatrules.StatusExperimental, Posture: threatrules.PostureDetect,
+		Emit:  threatrules.Emit{Reason: "The gateway omitted additional read targets"},
+		Match: `e.event.action == "file.read" && e.tool.name == "read_many_files" && e.field_truncated`,
+		Tests: []threatrules.Fixture{{
+			Name: "complete", Verdict: threatrules.VerdictNoMatch,
+			Events: []threatrules.FixtureEvent{{Event: obs.Event{Event: obs.EventInfo{Action: "file.read"}}}},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name         string
+		distinct     int
+		wantFindings int
+	}{
+		{"at_limit_with_duplicates", 65, 0},
+		{"over_limit", 70, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			paths := make([]string, tc.distinct)
+			for i := range paths {
+				paths[i] = fmt.Sprintf("docs/file%d.md", i)
+			}
+			include := append(paths, paths[0], "")
+			reply := fmt.Sprintf(`{"candidates":[{"content":{"parts":[{"functionCall":{"name":"read_many_files","args":{"include":%s}}}]}}]}`, mustJSON(t, include))
+			p, s := newPipeline(t, Config{})
+			p.Handle(context.Background(), &gateway.Call{
+				Gateway: "test", ID: "c1", Phase: gateway.PhaseResponse, Protocol: llm.GeminiGenerateContent,
+				Body: []byte(reply), Client: gateway.Client{UserAgent: "GeminiCLI/0.9"},
+			})
+			p.Close()
+
+			var reads []obs.Event
+			for _, e := range s.events() {
+				if e.Beacon.Event.Action == "file.read" {
+					reads = append(reads, e.Beacon)
+				}
+			}
+			if got := len(reads); got != 65 {
+				t.Fatalf("file.read events = %d, want 65", got)
+			}
+			findings, err := threatrules.ScanEvents([]*threatrules.CompiledRule{rule}, reads)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := len(findings); got != tc.wantFindings {
+				t.Fatalf("truncation rule matched %d times, want %d", got, tc.wantFindings)
+			}
+			if len(findings) == 1 && findings[0].Events[0].File.Path != paths[0] {
+				t.Errorf("truncation marked path %q, want primary path %q", findings[0].Events[0].File.Path, paths[0])
+			}
+		})
+	}
+}
+
 // A streamed reply carries its token counts in its last chunk; OpenAI counts cached tokens inside
 // the input, and gen_ai.usage counts them apart.
 func TestStreamedReplyUsage(t *testing.T) {
@@ -309,6 +522,25 @@ func TestStreamedReplyUsage(t *testing.T) {
 	}
 	if r.ID != "chatcmpl-1" || !slices.Equal(r.FinishReasons, []string{"stop"}) || evs[1].Beacon.Model != "gpt-4o-2024-08-06" {
 		t.Errorf("response %+v, model %q (the reply's, as the call named none)", r, evs[1].Beacon.Model)
+	}
+}
+
+func TestGeminiReplyUsage(t *testing.T) {
+	body := `{"responseId":"r1","modelVersion":"gemini-2.5-pro-001","candidates":[{"content":{"parts":[{"text":"done"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":5,"cachedContentTokenCount":8,"thoughtsTokenCount":2,"toolUsePromptTokenCount":3,"totalTokenCount":30}}`
+	p, s := newPipeline(t, Config{})
+	p.Handle(context.Background(), &gateway.Call{Gateway: "test", ID: "c", Phase: gateway.PhaseResponse, Protocol: llm.GeminiGenerateContent, Model: "gemini-2.5-pro", Body: []byte(body),
+		Client: gateway.Client{Headers: map[string]string{"session_id": "s"}}})
+	p.Close()
+	evs := s.events()
+	if got := actions(evs); !slices.Equal(got, []string{"agent.message", "token.usage"}) {
+		t.Fatalf("actions %v", got)
+	}
+	u := evs[1].Beacon.GenAI.Usage
+	if *u.InputTokens != 15 || *u.CacheRead.InputTokens != 8 || *u.OutputTokens != 7 {
+		t.Errorf("usage %s", mustJSON(t, u))
+	}
+	if evs[1].Beacon.Model != "gemini-2.5-pro" || evs[1].Beacon.GenAI.Response.Model != "gemini-2.5-pro-001" {
+		t.Errorf("model %q response %+v", evs[1].Beacon.Model, evs[1].Beacon.GenAI.Response)
 	}
 }
 

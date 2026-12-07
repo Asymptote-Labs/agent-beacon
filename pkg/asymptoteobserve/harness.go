@@ -408,6 +408,34 @@ func NormalizeHarnessName(name string) string {
 		lower == "cortexcode" || lower == "cortex_code_cli" || lower == "cortex-code-cli" ||
 		lower == "snowflake_cortex_code" || lower == "snowflake-cortex-code" || lower == "snowflake cortex code":
 		return "cortex_code"
+	// Auggie is Augment Code's terminal coding agent (`auggie`, npm @augmentcode/auggie). Auggie
+	// 1.x is a rewrite on top of the pi coding agent, but it keeps its own binary, settings and
+	// hook system (`~/.augment/settings.json`), so it is its own harness rather than pi_cli. The
+	// canonical spelling is the binary's name, which is also the `--platform` value Beacon's
+	// installer writes. `augment` and `augment code` are the vendor's names for the same agent.
+	//
+	// Equality against a closed set rather than Contains(lower, "augment"): "augment" is an
+	// ordinary English word that turns up in tool names, models and products that are not this
+	// agent ("augmented", "augmentation", retrieval-augmented anything).
+	case lower == "auggie" || lower == "auggie_cli" || lower == "auggie-cli" || lower == "auggie cli" ||
+		lower == "augment" || lower == "augment_code" || lower == "augment-code" || lower == "augment code" ||
+		lower == "augmentcode" || lower == "@augmentcode/auggie" || lower == "augmentcode/auggie":
+		return "auggie"
+	// Junie CLI is JetBrains' terminal coding agent (`junie`, npm @jetbrains/junie). The canonical
+	// spelling is `junie_cli`, after gemini_cli and copilot_cli: the same agent also runs inside
+	// JetBrains IDEs, and the hooks Beacon installs live in the CLI's own `~/.junie/config.json`,
+	// which is the surface this name records.
+	//
+	// Equality against a closed set rather than Contains(lower, "junie"), for the reason every
+	// recent runtime gives: JetBrains names its other AI products beside this one -- the AI
+	// Assistant, Mellum, the IDE-embedded MCP server (`mcp_ijembedded_*` tool names) -- and a
+	// substring rule on the vendor word would file any of them here. Bare `jetbrains` is therefore
+	// not in the set. Bare `junie` is, because it is the binary's name and the `--platform` value
+	// Beacon's own installer writes.
+	case lower == "junie" || lower == "junie_cli" || lower == "junie-cli" || lower == "junie cli" ||
+		lower == "juniecli" || lower == "jetbrains_junie" || lower == "jetbrains-junie" || lower == "jetbrains junie" ||
+		lower == "@jetbrains/junie" || lower == "jetbrains/junie":
+		return "junie_cli"
 	// Harness² (google-research/harness2) is a framework that drives other agents rather than
 	// being one: it refines an OpenCode or Codex executor's harness by running that executor over
 	// benchmark tasks, many times per task. Beacon reads the trajectories it records under its runs
@@ -427,6 +455,19 @@ func NormalizeHarnessName(name string) string {
 		lower == "google-research/harness2" || lower == "google_research/harness2" ||
 		lower == "google_harness2" || lower == "google-harness2":
 		return "harness2"
+	// Amp (ampcode.com, formerly Sourcegraph Amp) is recorded under `amp`, the binary it installs and
+	// the `--platform` Beacon's managed plugin is written with.
+	//
+	// Equality against a closed set, never Contains(lower, "amp"). Three letters appear inside far
+	// too many unrelated words -- example, camp, champion, timestamp, amplify, ampere -- and a
+	// substring rule would file any harness, model or service name containing one under this runtime.
+	// Amp's server-side services and the model names it reports are not the runtime either, so they
+	// are absent and fall to the passthrough case as themselves.
+	case lower == "amp" || lower == "amp_cli" || lower == "amp-cli" || lower == "amp cli" ||
+		lower == "ampcode" || lower == "amp_code" || lower == "amp-code" || lower == "amp code" ||
+		lower == "sourcegraph_amp" || lower == "sourcegraph-amp" || lower == "sourcegraph amp" ||
+		lower == "@sourcegraph/amp" || lower == "@ampcode/cli" || lower == "ampcode/cli":
+		return "amp"
 	case name != "":
 		// An unrecognized runtime keeps its own name rather than being coerced or dropped. A new
 		// harness should show up in the log as itself, not as "unknown".

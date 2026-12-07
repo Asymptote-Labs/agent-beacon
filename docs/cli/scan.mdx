@@ -21,7 +21,7 @@ A rule in the store that no longer loads (edited by hand, or written for somethi
 
 Rules are YAML documents with CEL expressions over the Beacon [Endpoint Event Schema](/telemetry-schema/event-schema). Rules can match one event or correlate multiple ordered events within one session window.
 
-Where a writer cut a prompt, tool description or tool result, it kept the excerpts of the rest that the rules installed at the time matched (see [Text past a writer's cut](/detections/standard#text-past-a-writers-cut)). When some events were searched for other rules than the ones the scan runs, for example after `beacon rules pull` or with `--rules`, the scan prints one warning on stderr with the number of such events: past their cut, a rule the scan adds can miss what it would match. When the scan cannot make the excerpt plan of its rules, it says so on stderr instead, since it cannot tell which events those are.
+Where a writer cut a prompt, tool description, tool result or command output, it kept the excerpts of the rest that the rules installed at the time matched (see [Text past a writer's cut](/detections/standard#text-past-a-writers-cut)). When some events were searched for other rules than the ones the scan runs, for example after `beacon rules pull` or with `--rules`, the scan prints one warning on stderr with the number of such events: past their cut, a rule the scan adds can miss what it would match. When the scan cannot make the excerpt plan of its rules, it says so on stderr instead, since it cannot tell which events those are.
 
 ## Workflows
 

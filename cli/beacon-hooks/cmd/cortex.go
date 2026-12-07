@@ -310,12 +310,16 @@ func cortexDiffToolName(toolName string) string {
 	}
 }
 
-// cortexPolicyDenial is the deny shape for Cortex Code: exit code 2 with the reason on stderr, in
-// the pre-tool phase. Beacon registers no PermissionRequest hook on this runtime.
-func cortexPolicyDenial(reason string, phase policycontract.Phase) *policyDenial {
-	if phase != policycontract.PhasePreTool {
-		return nil
-	}
+// cortexPolicyDenial is the deny shape for Cortex Code in both phases: exit code 2 with the reason
+// on stderr.
+//
+// Beacon's own Cortex Code hooks register no PermissionRequest hook, but Beacon's Claude Code
+// install does (matcher `*`), and Cortex Code runs it, with platformFlag switched to cortex by
+// runsUnderCortex. For tools outside Claude's PreToolUse matcher (`sql_execute`, `Task`) that hook
+// is the only place the policy seam sees the call, so its deny must be one Cortex Code honours.
+// Cortex Code reads exit code 2 from any hook as `blocked` (aggregateResults in the 1.2.58 hook
+// service), and promptUser answers a blocked PermissionRequest as denied without asking.
+func cortexPolicyDenial(reason string, _ policycontract.Phase) *policyDenial {
 	return &policyDenial{exitCode: cortexBlockExitCode, stderr: reason}
 }
 

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -44,6 +45,13 @@ type mapper struct {
 	model     string
 	turnID    string
 	started   bool
+	// listed holds the description each MCP tool was last recorded with as mcp.tool_listed, so a
+	// tool search that returns the definition the tool already has adds nothing, while one that
+	// changes it, back to an earlier one too, is listed again.
+	listed map[string]string
+	// sent is the text of every context block the session has sent the model so far, read or
+	// emitted, so a compaction's replacement history records only what it sends anew.
+	sent map[string]bool
 
 	tokenRecordTurns map[string]bool
 	// lastSessionTotal remembers the last cumulative total_token_usage seen
@@ -64,10 +72,12 @@ func MapSession(ref SessionRef, records []Record, opts MapOptions) []MappedEvent
 		ref:              ref,
 		opts:             opts,
 		tools:            map[string]codexToolCall{},
+		listed:           map[string]string{},
 		sessionID:        ref.ID,
 		harness:          asymptoteobserve.CodexSurface(""),
 		workspace:        ref.Workspace,
 		tokenRecordTurns: tokenRecordTurns,
+		sent:             map[string]bool{},
 	}
 	for i := range records {
 		m.consume(records[i])
@@ -90,6 +100,8 @@ func (m *mapper) consume(record Record) {
 		m.consumeEventMessage(record, emit)
 	case entry.TokenUsageRecord != nil:
 		m.consumeTokenUsageRecord(record, emit)
+	case entry.Compacted != nil:
+		m.consumeCompacted(record, emit)
 	}
 }
 
@@ -109,6 +121,12 @@ func (m *mapper) consumeSessionMeta(record Record, emit bool) {
 		ev.Raw = map[string]interface{}{"codex_session": m.raw(record)}
 		m.append(record, "session.started", ev)
 		m.started = true
+	}
+	if text, ok := meta.customBaseInstructions(); ok && !m.sent[text] {
+		m.sent[text] = true
+		if emit {
+			m.emitBaseInstructions(record, text)
+		}
 	}
 }
 
@@ -143,7 +161,7 @@ func (m *mapper) consumeResponseItem(record Record, emit bool) {
 			m.emitToolResult(record, item)
 		}
 	case "function_call":
-		input := parseFunctionArguments(item.Arguments, item.Input)
+		input := parseFunctionArguments(string(item.Arguments), item.Input)
 		call := codexToolCall{ID: item.CallID, Name: item.Name, Namespace: item.Namespace, Input: input}
 		if call.ID != "" {
 			m.tools[call.ID] = call
@@ -155,26 +173,145 @@ func (m *mapper) consumeResponseItem(record Record, emit bool) {
 		if emit {
 			m.emitToolResult(record, item)
 		}
+	case "tool_search_output":
+		m.consumeToolSearchOutput(record, item, emit)
+	}
+}
+
+// consumeToolSearchOutput records each MCP tool a tool search loaded for the model as one
+// mcp.tool_listed. The search result is the only place a deferred MCP tool's description and
+// parameter descriptions reach the model, and the only place the rollout holds them. A tool is
+// listed again only when its definition differs from the one it was last listed with; records
+// before MinLine only remember theirs.
+//
+// The description is kept whole, as every other text this mapper records: the writer cuts it,
+// and keeps the excerpts past its cut that the active rules match.
+func (m *mapper) consumeToolSearchOutput(record Record, item *ResponseItem, emit bool) {
+	for _, group := range searchTools(item.Tools) {
+		server, ok := strings.CutPrefix(group.Name, "mcp__")
+		if group.Type != "namespace" || !ok || server == "" {
+			continue
+		}
+		for _, tool := range searchTools(group.Tools) {
+			description := searchToolDescription(tool)
+			if tool.Name == "" || description == "" {
+				continue
+			}
+			name := asymptoteobserve.CodexToolName(tool.Name, group.Name)
+			if last, ok := m.listed[name]; ok && last == description {
+				continue
+			}
+			m.listed[name] = description
+			if !emit {
+				continue
+			}
+			ev := m.base(record, "mcp.tool_listed", "mcp", schema.SeverityInfo, schema.FidelityObserved, "Codex MCP tool advertised to the model")
+			ev.MCP = &schema.MCPInfo{Server: server, Tool: tool.Name}
+			ev.GenAI = mergeGenAI(ev.GenAI, &schema.GenAIInfo{Tool: &schema.GenAIToolInfo{Name: name, Description: description}})
+			ev.Content = contentMarker(description)
+			raw := m.raw(record)
+			raw["item_type"] = item.Type
+			raw["call_id"] = item.CallID
+			ev.Raw = map[string]interface{}{"codex_session": raw}
+			m.append(record, "mcp.tool_listed."+name, ev)
+		}
+	}
+}
+
+// searchToolDescription is everything a tool definition tells the model in prose: its own
+// description, then each one in its parameters' schema, which the model reads just the same.
+func searchToolDescription(tool SearchTool) string {
+	description := strings.TrimSpace(tool.Description)
+	var params []string
+	collectParameterDescriptions(tool.Parameters, "", &params)
+	if len(params) == 0 {
+		return description
+	}
+	return strings.TrimSpace(description + "\n\nParameters:\n" + strings.Join(params, "\n"))
+}
+
+// collectParameterDescriptions appends "- path: description" for each described schema in a
+// JSON schema, walking every subschema the model reads: properties under a dotted path, items,
+// additionalProperties and allOf/anyOf/oneOf variants under the path of the schema that holds
+// them, and $defs/definitions under "$defs.<name>" or "definitions.<name>". Keys go in order.
+func collectParameterDescriptions(schemaJSON json.RawMessage, path string, out *[]string) {
+	var node map[string]json.RawMessage
+	if len(schemaJSON) == 0 || json.Unmarshal(schemaJSON, &node) != nil {
+		return
+	}
+	var description string
+	_ = json.Unmarshal(node["description"], &description)
+	if text := strings.TrimSpace(description); text != "" {
+		if path == "" {
+			*out = append(*out, "- "+text)
+		} else {
+			*out = append(*out, "- "+path+": "+text)
+		}
+	}
+	collectSchemaMap(node["properties"], path, "", out)
+	collectSchemaList(node["items"], path, out)
+	collectParameterDescriptions(node["additionalProperties"], path, out)
+	for _, keyword := range []string{"allOf", "anyOf", "oneOf"} {
+		collectSchemaList(node[keyword], path, out)
+	}
+	collectSchemaMap(node["$defs"], path, "$defs.", out)
+	collectSchemaMap(node["definitions"], path, "definitions.", out)
+}
+
+// collectSchemaMap walks each schema of a name-to-schema object, in key order, under
+// path.<prefix><name>.
+func collectSchemaMap(raw json.RawMessage, path, prefix string, out *[]string) {
+	var schemas map[string]json.RawMessage
+	if len(raw) == 0 || json.Unmarshal(raw, &schemas) != nil {
+		return
+	}
+	keys := make([]string, 0, len(schemas))
+	for key := range schemas {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		child := prefix + key
+		if path != "" {
+			child = path + "." + child
+		}
+		collectParameterDescriptions(schemas[key], child, out)
+	}
+}
+
+// collectSchemaList walks a schema, or each schema of a list of them, under path.
+func collectSchemaList(raw json.RawMessage, path string, out *[]string) {
+	var schemas []json.RawMessage
+	if len(raw) == 0 || json.Unmarshal(raw, &schemas) != nil {
+		collectParameterDescriptions(raw, path, out)
+		return
+	}
+	for _, item := range schemas {
+		collectParameterDescriptions(item, path, out)
 	}
 }
 
 func (m *mapper) consumeMessage(record Record, item *ResponseItem, emit bool) {
-	if !emit {
-		return
-	}
 	switch strings.ToLower(item.Role) {
 	case "user":
 		typed, injected := splitUserMessage(item)
-		m.emitContextBlocks(record, "user", injected)
+		m.emitContextBlocks(record, "user", "session.context.", injected, emit)
+		if !emit {
+			return
+		}
+		m.emitAttachedImages(record, item)
 		if text := textFromContent(typed); text != "" {
 			m.emitPrompt(record, text)
 		}
 	case "assistant":
+		if !emit {
+			return
+		}
 		if text := strings.TrimSpace(textFromContent(item.Content)); text != "" {
 			m.emitAgentMessage(record, text, item.ID)
 		}
 	case "developer":
-		m.emitContextBlocks(record, "developer", messageBlocks(item))
+		m.emitContextBlocks(record, "developer", "session.context.", messageBlocks(item), emit)
 	}
 }
 
@@ -374,20 +511,29 @@ func (m *mapper) emitToolResult(record Record, item *ResponseItem) {
 	if call.Name == "" {
 		call.Name, call.Namespace = item.Name, item.Namespace
 	}
+	output, media := toolOutput(item.Output)
 	fields := asymptoteobserve.NormalizeCodexToolResult(asymptoteobserve.CodexToolResult{
 		Name:      call.Name,
 		Namespace: call.Namespace,
 		CallID:    call.ID,
 		Arguments: call.Input,
-		Output:    toolOutputText(item.Output),
+		Output:    output,
 		Failed:    isErrorStatus(item.Status),
 	})
 	ev := m.base(record, fields.Action, fields.Category, fields.Severity, schema.FidelityObserved, fields.Message)
 	ev.Tool = fields.Tool
+	ev.File = fields.File
 	ev.Command = fields.Command
 	ev.MCP = fields.MCP
 	ev.Content = fields.Content
 	ev.GenAI = mergeGenAI(ev.GenAI, &schema.GenAIInfo{Tool: fields.GenAITool})
+	if len(media) > 0 {
+		summaries := make([]interface{}, len(media))
+		for i, item := range media {
+			summaries[i] = item.Summary()
+		}
+		ev.Raw = map[string]interface{}{"codex_session": m.raw(record), "codex_media": summaries}
+	}
 	m.append(record, "tool.result."+firstNonEmpty(call.ID, itoa(record.Line)), ev)
 }
 
@@ -489,16 +635,28 @@ func textFromContent(value interface{}) string {
 	}
 }
 
-func toolOutputText(value interface{}) string {
+// toolOutput reads a tool's output as the text Codex gave the model, and the images among it. An
+// image (view_image's result, an MCP tool's image) is an input_image item holding a base64 data
+// URL; it contributes the text it carries (asymptoteobserve.MediaText), not its bytes, and is
+// returned so its size and digest can be kept.
+func toolOutput(value interface{}) (string, []asymptoteobserve.Media) {
 	switch v := value.(type) {
 	case string:
-		return v
+		return v, nil
 	case []interface{}:
 		var parts []string
+		var media []asymptoteobserve.Media
 		for _, raw := range v {
 			if block, ok := raw.(map[string]interface{}); ok {
 				if text := strings.TrimSpace(firstString(block, "text", "content", "output")); text != "" {
 					parts = append(parts, text)
+				} else if stringValue(block["type"]) == "input_image" {
+					if image, ok := asymptoteobserve.DecodeDataURLMedia(stringValue(block["image_url"])); ok {
+						media = append(media, image)
+						if image.Text != "" {
+							parts = append(parts, image.Text)
+						}
+					}
 				}
 				continue
 			}
@@ -506,13 +664,13 @@ func toolOutputText(value interface{}) string {
 				parts = append(parts, s)
 			}
 		}
-		return strings.TrimSpace(strings.Join(parts, "\n"))
+		return strings.TrimSpace(strings.Join(parts, "\n")), media
 	default:
 		if value == nil {
-			return ""
+			return "", nil
 		}
 		data, _ := json.Marshal(value)
-		return string(data)
+		return string(data), nil
 	}
 }
 

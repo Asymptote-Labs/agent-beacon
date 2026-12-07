@@ -1101,7 +1101,7 @@ var traceToolKindsByName = func() map[string]string {
 			"websearch", "googlesearch", "googlewebsearch", "searchweb",
 		},
 		TraceToolKindWebFetch: {
-			"webfetch", "fetch", "fetchurl", "readurl", "urlfetch", "browse",
+			"webfetch", "fetch", "fetchurl", "readurl", "readwebpage", "urlfetch", "browse",
 		},
 		TraceToolKindTask: {
 			"task", "agent", "subagent", "spawnagent", "dispatchagent", "delegate", "newtask", "runsubagent",

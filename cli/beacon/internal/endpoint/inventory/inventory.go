@@ -359,6 +359,7 @@ func candidates(home, wd string) []candidate {
 	items = append(items, dshCandidates(home)...)
 	items = append(items, kimiCandidates(home)...)
 	items = append(items, cortexCandidates(home, wd)...)
+	items = append(items, junieCandidates(home)...)
 	items = append(items, fxCandidates(home, wd)...)
 	seen := map[string]bool{}
 	out := make([]candidate, 0, len(items))
@@ -764,6 +765,17 @@ func cortexCandidates(home, wd string) []candidate {
 	return []candidate{
 		{runtime: "cortex_code", path: filepath.Join(hooks.CortexHomeDirForHome(home), "hooks.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
 		{runtime: "cortex_code", path: filepath.Join(wd, ".cortex", "settings.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
+	}
+}
+
+// junieCandidates covers Junie CLI's user config, `$JUNIE_HOME/config.json`, which is where Junie
+// reads every hook it runs, Beacon's among them. Like Kimi Code's config.toml it is the runtime's
+// own file and Beacon's hooks are a minority of it, so it is KindNativeConfig and the tell is the
+// hook command. No project row: Junie ignores the hooks in a project's .junie/config.json as
+// untrusted.
+func junieCandidates(home string) []candidate {
+	return []candidate{
+		{runtime: "junie_cli", path: filepath.Join(hooks.JunieHomeDirForHome(home), "config.json"), scope: ScopeUser, format: formatJSON, kind: KindNativeConfig},
 	}
 }
 
@@ -1305,6 +1317,10 @@ func beaconManaged(item candidate, data []byte) bool {
 	// Beacon's hook command marks them managed.
 	case "cortex_code":
 		return strings.Contains(text, "--platform cortex") || strings.Contains(text, "--platform=cortex")
+	// Matched on the hook command, as Qwen's and Kimi's are: Beacon merges into Junie's own
+	// config.json and has no file of its own there to stamp.
+	case "junie_cli":
+		return strings.Contains(text, "--platform junie") || strings.Contains(text, "--platform=junie")
 	}
 	if item.runtime == "claude_code" || item.runtime == "codex_cli" {
 		if strings.Contains(text, "OTEL_EXPORTER_OTLP_ENDPOINT") && localEndpointText(text) {

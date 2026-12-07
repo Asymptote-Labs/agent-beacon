@@ -13,7 +13,7 @@ import (
 
 var (
 	// newSessionSyncJob and removeSessionSyncJob are the seams tests replace so Install,
-	// Uninstall and Repair can be exercised without touching launchd or systemd.
+	// Uninstall and Repair can be exercised without touching launchd, systemd or Task Scheduler.
 	newSessionSyncJob = func(userMode bool, kind service.Kind) service.ScheduledJob {
 		return service.SessionSyncManager{UserMode: userMode, Kind: kind, Env: sessionSyncJobEnv(userMode)}
 	}

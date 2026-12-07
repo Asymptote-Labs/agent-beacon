@@ -23,15 +23,21 @@ resolved for the call.
 | Gateway | Hook | Protocols | Streamed replies | Token usage |
 |---------|------|-----------|------------------|-------------|
 | [LiteLLM proxy](/runtimes/gateways/litellm) | `generic_guardrail_api` guardrail, `pre_call` and `post_call` | All LiteLLM serves | Yes | No |
-| [Envoy, Envoy Gateway, Istio](/runtimes/gateways/envoy) | External Processing (`ext_proc`) filter | Anthropic Messages, Chat Completions, Responses | Yes | Yes |
-| [Portkey AI Gateway](/runtimes/gateways/portkey) | `default.webhook` guardrail | Chat Completions, Anthropic Messages | No | Yes (non-streamed) |
+| [Envoy, Envoy Gateway, Istio](/runtimes/gateways/envoy) | External Processing (`ext_proc`) filter | Anthropic Messages, Gemini GenerateContent, Chat Completions, Responses | Yes | Yes |
+| [Portkey AI Gateway](/runtimes/gateways/portkey) | `default.webhook` guardrail | Chat Completions, Anthropic Messages | No: neither the model's text nor its tool calls | Yes (non-streamed) |
+
+Coding agents stream by default, so on Portkey the reply side of their calls (the model's text,
+the tool calls it makes, token usage) is not recorded, and threat rules about what the model asked
+to run or read do not see Portkey traffic. Portkey also withholds the client's headers, so the
+agent is named only when the client puts it in its metadata
+([Name the agent](/runtimes/gateways/portkey#name-the-agent)).
 
 Each page covers what that gateway exposes, how sessions and identity are named, and how to
 deploy it. One `beacon-gateway` process can serve several gateways at once: list one entry per
 gateway under `gateways`.
 
-Model protocols: Anthropic Messages, OpenAI Chat Completions and OpenAI Responses, as JSON or
-server-sent events.
+Model protocols: Anthropic Messages, Google Gemini GenerateContent, OpenAI Chat Completions and
+OpenAI Responses, as JSON or server-sent events.
 
 ## Run it
 
@@ -58,8 +64,10 @@ With full retention, a prompt, tool description or tool result longer than an ev
 a prompt or description, 4 KB of each string of a tool result) carries the excerpts of the rest
 that a threat rule matches on, so `beacon scan` still sees
 an instruction placed past the cut. They are found with the excerpt plan of the rules you scan
-with: point `content.excerpt_plan` at `.excerpt-plan.json` in that rules store, which
-`beacon rules` keeps current. Without it, the plan of the rules built into Beacon is used. The
+with: point `content.excerpt_plan` at `.excerpt-plan-2.json` in that rules store, which
+`beacon rules` keeps current; point a `beacon-gateway` from an earlier release at
+`.excerpt-plan.json` there instead, the same plan without the rules on `e.command.output`, which
+it would refuse whole. Without it, the plan of the rules built into Beacon is used. The
 gateway reads 256 KB of each text past the cut. `beacon-gateway` refuses to start when the plan
 you name is missing, is a link, is writable by group or others, belongs to an account other than
 root or its own, or is not a plan it can read. If the file later changes into one it cannot use,
@@ -165,6 +173,42 @@ Every event of a call names its caller's address in `client.address` when the ad
 Replies carry `gen_ai.response.id`, the provider's message id, which is the same id the
 endpoint's session readers record, so a gateway's and an endpoint's record of one model call can
 be matched.
+
+<Warning>
+A gateway's `command.executed`, `file.read` and `mcp.tool_invoked` events are the model's
+requests, not proof that anything ran. The harness may refuse the call, an operator may deny it,
+or a policy may block it. They use the same action names an endpoint writes after a command
+runs. Only `harness.collection_method: gateway` tells them apart. `event.fidelity` does not.
+A query or rule about actions that ran should exclude them, for example
+`e.harness.collection_method != "gateway"` in a threat rule. A query or rule that judges
+requests before they run can keep them. To match a request with the endpoint's record of the
+same call, use `session.id` and `gen_ai.tool.call.id`, the provider's tool call id. Claude Code
+and Codex record that id too. See
+[Requested and executed actions](/detections/standard#requested-and-executed-actions).
+</Warning>
+
+### Tool bindings
+
+The gateway has built-in tool bindings for Claude Code, Codex, OpenCode, omp, Gemini CLI, and
+VS Code Copilot Chat.
+
+| Client | Shell | File read |
+|---|---|---|
+| Gemini CLI | `run_shell_command` | `read_file`, `read_many_files` |
+| VS Code Copilot Chat | `run_in_terminal` | `read_file` |
+
+The gateway recognizes the `mcp__<server>__<tool>` format used by Claude Code and Codex.
+It recognizes `mcp_<server>_<tool>` only for Gemini CLI and VS Code Copilot Chat.
+For Copilot Chat, the gateway recognizes VS Code's default GitHub MCP Server prefix,
+`github_mcp_se`. Other single-underscore names split at the first underscore after
+`mcp_`, so server titles with underscores can be ambiguous.
+
+For other bindings, the gateway matches tool names across clients. It records unrecognized tools
+as `tool.invoked`.
+For Gemini CLI's `read_many_files`, the gateway emits a `file.read` event for the first 65
+distinct paths or globs in each call. It reads `paths` before `include` and records the patterns
+as supplied by the client. If the cap omits a distinct target, the first event has
+`field_truncated: true`, which rules can match as `e.field_truncated`.
 
 ### History a request resends
 

@@ -751,6 +751,17 @@ writes nothing to a Cortex Code hook's stdout, which is added to the model's
 context; the policy seam denies with exit code 2. On Windows the hook command
 starts with PowerShell's call operator.
 
+The Junie CLI integration merges its entries into the `hooks` object of
+Junie's own `$JUNIE_HOME/config.json` (default `~/.junie/config.json`), which
+uses Claude Code's hook shape, so the shared settings writer keeps every other
+key and every hook that is not Beacon's, including Junie-only fields such as
+`blockOnError`. It is user scope only, because Junie ignores the hooks in a
+project's `.junie/config.json` as untrusted. Beacon never registers
+`PermissionRequest` there: on Junie a hook that exits 0 without a decision
+approves the action, so registering one would switch off every permission
+dialog. Beacon writes nothing to a Junie hook's stdout, because plain stdout is
+added to the model's context; the policy seam denies with exit code 2.
+
 The Hermes Agent integration writes shell-hook entries into
 `~/.hermes/config.yaml`. Hermes prompts for first-use consent for each
 `(event, command)` pair; for non-interactive gateway, cron, or CI runs, set

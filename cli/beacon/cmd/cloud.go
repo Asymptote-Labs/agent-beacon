@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -9,10 +10,12 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
 	endpointhooks "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/objectkey"
 	"github.com/spf13/cobra"
 )
 
@@ -380,7 +383,14 @@ func runCloudGCSSetup(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("choose --print to review commands or --apply to run them")
 	}
 	email := serviceAccountEmail(cloudOpts.serviceAccount, cloudOpts.project)
-	commands := gcsSetupCommands(cloudOpts.project, cloudOpts.bucket, cloudOpts.location, email, serviceAccountID(cloudOpts.serviceAccount))
+	prefix := gcsUploaderPrefix(cloudOpts.prefix)
+	if prefix != "" && gcsConditionFlag(gcsPrefixConditionExpression(cloudOpts.bucket, prefix), gcsPrefixConditionTitle, gcsPrefixConditionDescription) == "" {
+		return fmt.Errorf("--prefix %q cannot be written into a gcloud --condition flag; remove its commas or its '^'", prefix)
+	}
+	if prefix == "" {
+		fmt.Fprintln(os.Stderr, "warning: --prefix is empty, so the uploader gets roles/storage.objectUser on the whole bucket and its key can read, overwrite and delete every object in it; pass --prefix to limit it to one prefix")
+	}
+	commands := gcsSetupCommands(cloudOpts.project, cloudOpts.bucket, cloudOpts.location, email, serviceAccountID(cloudOpts.serviceAccount), prefix)
 	if cloudOpts.printOnly {
 		for _, command := range commands {
 			fmt.Println(shellCommand(command...))
@@ -392,14 +402,28 @@ func runCloudGCSSetup(cmd *cobra.Command, args []string) error {
 	if err := runGCloud("gcloud", "services", "enable", "storage.googleapis.com", "iam.googleapis.com", "--project", cloudOpts.project); err != nil {
 		return err
 	}
-	if err := ensureGCSBucket(cloudOpts.project, cloudOpts.bucket, cloudOpts.location); err != nil {
+	if err := ensureGCSBucket(cloudOpts.project, cloudOpts.bucket, cloudOpts.location, prefix != ""); err != nil {
 		return err
 	}
 	if err := ensureServiceAccount(cloudOpts.project, email, serviceAccountID(cloudOpts.serviceAccount)); err != nil {
 		return err
 	}
-	if err := runGCloud("gcloud", "storage", "buckets", "add-iam-policy-binding", "gs://"+cloudOpts.bucket, "--member", "serviceAccount:"+email, "--role", "roles/storage.objectUser"); err != nil {
+	wholeBucket := false
+	if prefix != "" {
+		existing, err := readUploaderBindings(cloudOpts.bucket, email)
+		if err != nil {
+			return err
+		}
+		if err := refuseOtherPrefixGrants(cloudOpts.bucket, email, prefix, existing); err != nil {
+			return err
+		}
+		wholeBucket = existing.wholeBucket
+	}
+	if err := runGCloud(gcsUploaderBindingCommand(cloudOpts.bucket, email, prefix)...); err != nil {
 		return err
+	}
+	if wholeBucket {
+		fmt.Fprintf(os.Stderr, "warning: %s still holds roles/storage.objectUser on the whole bucket gs://%s from an earlier `beacon cloud gcs setup`, so its keys can still read, overwrite and delete every object in it. It is left in place because keys already handed out may upload outside %s/. Once nothing uploads with this account outside that prefix (give any other prefix its own --service-account), remove it with:\n  %s\n", email, cloudOpts.bucket, prefix, shellCommand(gcsRemoveUnconditionedBindingCommand(cloudOpts.bucket, email)...))
 	}
 	if cloudOpts.printEnv {
 		keyPath, cleanup, err := createServiceAccountKey(cloudOpts.project, email)
@@ -412,21 +436,148 @@ func runCloudGCSSetup(cmd *cobra.Command, args []string) error {
 			return err
 		}
 		fmt.Printf("BEACON_CLOUD_GCS_BUCKET=%s\n", cloudOpts.bucket)
-		fmt.Printf("BEACON_CLOUD_GCS_PREFIX=%s\n", strings.Trim(cloudOpts.prefix, "/"))
+		fmt.Printf("BEACON_CLOUD_GCS_PREFIX=%s\n", prefix)
 		fmt.Printf("BEACON_CLOUD_GCS_CREDENTIALS_B64=%s\n", base64.StdEncoding.EncodeToString(data))
 	}
 	return nil
 }
 
-func gcsSetupCommands(project, bucket, location, email, accountID string) [][]string {
-	return [][]string{
+func gcsSetupCommands(project, bucket, location, email, accountID, prefix string) [][]string {
+	commands := [][]string{
 		{"gcloud", "services", "enable", "storage.googleapis.com", "iam.googleapis.com", "--project", project},
-		{"gcloud", "storage", "buckets", "describe", "gs://" + bucket, "--project", project},
-		{"gcloud", "storage", "buckets", "create", "gs://" + bucket, "--project", project, "--location", location, "--uniform-bucket-level-access"},
+		gcsDescribeBucketCommand(project, bucket),
+		gcsCreateBucketCommand(project, bucket, location),
 		{"gcloud", "iam", "service-accounts", "describe", email, "--project", project},
 		{"gcloud", "iam", "service-accounts", "create", accountID, "--project", project, "--display-name", "Beacon cloud trace uploader"},
-		{"gcloud", "storage", "buckets", "add-iam-policy-binding", "gs://" + bucket, "--member", "serviceAccount:" + email, "--role", "roles/storage.objectUser"},
 	}
+	if prefix != "" {
+		commands = append(commands, gcsGetIAMPolicyCommand(project, bucket))
+	}
+	return append(commands, gcsUploaderBindingCommand(bucket, email, prefix))
+}
+
+// The condition's title is the one terraform/gcs gives the endpoint writer's.
+const (
+	gcsPrefixConditionTitle       = "beacon-prefix-only"
+	gcsPrefixConditionDescription = "Read and write objects only below the Beacon prefix."
+)
+
+// gcsUploaderPrefix normalizes --prefix exactly as the uploaders turn
+// BEACON_CLOUD_GCS_PREFIX into object names (objectkey.CleanParts), so the
+// condition covers the names they write.
+func gcsUploaderPrefix(prefix string) string {
+	return strings.Join(objectkey.CleanParts(prefix), "/")
+}
+
+// gcsPrefixConditionExpression limits a bucket binding to the objects below
+// prefix, as terraform/gcs does for the endpoint writer.
+func gcsPrefixConditionExpression(bucket, prefix string) string {
+	name := "projects/_/buckets/" + bucket + "/objects/" + prefix + "/"
+	escaped := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(name)
+	return `resource.name.startsWith("` + escaped + `")`
+}
+
+// gcsConditionFlag renders gcloud's --condition dictionary. gcloud splits it
+// on commas, so when a value holds one it switches to a delimiter the values
+// do not contain, with gcloud's ^DELIM^ escape (`gcloud topic escaping`).
+func gcsConditionFlag(expression, title, description string) string {
+	fields := []string{"expression=" + expression, "title=" + title, "description=" + description}
+	values := strings.Join(fields, "")
+	if !strings.Contains(values, ",") {
+		return "--condition=" + strings.Join(fields, ",")
+	}
+	if !strings.Contains(values, "^") {
+		for _, delim := range []string{";", "|", "~", "#", "!", "%", "+", "@"} {
+			if !strings.Contains(values, delim) {
+				return "--condition=^" + delim + "^" + strings.Join(fields, delim)
+			}
+		}
+	}
+	return ""
+}
+
+func gcsUploaderBindingCommand(bucket, email, prefix string) []string {
+	command := []string{"gcloud", "storage", "buckets", "add-iam-policy-binding", "gs://" + bucket, "--member", "serviceAccount:" + email, "--role", "roles/storage.objectUser"}
+	if prefix != "" {
+		command = append(command, gcsConditionFlag(gcsPrefixConditionExpression(bucket, prefix), gcsPrefixConditionTitle, gcsPrefixConditionDescription))
+	}
+	return command
+}
+
+// gcsRemoveUnconditionedBindingCommand removes the whole-bucket grant that
+// earlier versions of this helper made. Setup only prints it: keys of the
+// account may still upload under other prefixes that grant covers.
+func gcsRemoveUnconditionedBindingCommand(bucket, email string) []string {
+	return []string{"gcloud", "storage", "buckets", "remove-iam-policy-binding", "gs://" + bucket, "--member", "serviceAccount:" + email, "--role", "roles/storage.objectUser", "--condition=None"}
+}
+
+func gcsDescribeBucketCommand(project, bucket string) []string {
+	return []string{"gcloud", "storage", "buckets", "describe", "gs://" + bucket, "--project", project, "--format=value(uniform_bucket_level_access)"}
+}
+
+func gcsCreateBucketCommand(project, bucket, location string) []string {
+	return []string{"gcloud", "storage", "buckets", "create", "gs://" + bucket, "--project", project, "--location", location, "--uniform-bucket-level-access"}
+}
+
+func gcsGetIAMPolicyCommand(project, bucket string) []string {
+	return []string{"gcloud", "storage", "buckets", "get-iam-policy", "gs://" + bucket, "--project", project, "--format=json"}
+}
+
+type gcsIAMCondition struct {
+	Expression string `json:"expression"`
+	Title      string `json:"title"`
+}
+
+// gcsUploaderGrants is what the bucket's policy already gives the uploader as
+// roles/storage.objectUser.
+type gcsUploaderGrants struct {
+	wholeBucket bool
+	conditions  []gcsIAMCondition
+}
+
+func readUploaderBindings(bucket, email string) (gcsUploaderGrants, error) {
+	args := gcsGetIAMPolicyCommand(cloudOpts.project, bucket)
+	stdout, stderr, err := runGCloudOutput(args...)
+	if err != nil {
+		return gcsUploaderGrants{}, fmt.Errorf("%s failed: %w\n%s", shellCommand(args...), err, strings.TrimSpace(string(stdout)+string(stderr)))
+	}
+	var policy struct {
+		Bindings []struct {
+			Role      string           `json:"role"`
+			Members   []string         `json:"members"`
+			Condition *gcsIAMCondition `json:"condition"`
+		} `json:"bindings"`
+	}
+	if err := json.Unmarshal(stdout, &policy); err != nil {
+		return gcsUploaderGrants{}, fmt.Errorf("could not read the IAM policy of gs://%s from %s: %w", bucket, shellCommand(args...), err)
+	}
+	member := "serviceAccount:" + email
+	var grants gcsUploaderGrants
+	for _, binding := range policy.Bindings {
+		if binding.Role != "roles/storage.objectUser" || !slices.Contains(binding.Members, member) {
+			continue
+		}
+		if binding.Condition == nil {
+			grants.wholeBucket = true
+		} else {
+			grants.conditions = append(grants.conditions, *binding.Condition)
+		}
+	}
+	return grants, nil
+}
+
+// refuseOtherPrefixGrants keeps one uploader account to one prefix: every key
+// of the account holds all of its grants, so adding a second prefix would let
+// each prefix's key read and delete the other's objects.
+func refuseOtherPrefixGrants(bucket, email, prefix string, grants gcsUploaderGrants) error {
+	want := gcsPrefixConditionExpression(bucket, prefix)
+	for _, condition := range grants.conditions {
+		if condition.Expression == want {
+			continue
+		}
+		return fmt.Errorf("%s already holds roles/storage.objectUser on gs://%s under another condition (%s: %s), and every key of the account holds both grants; pass a separate --service-account for prefix %s, or remove the other grant first", email, bucket, condition.Title, condition.Expression, prefix)
+	}
+	return nil
 }
 
 func runGCloud(args ...string) error {
@@ -458,20 +609,41 @@ func runGCloud(args ...string) error {
 	return nil
 }
 
-func runGCloudCommand(args ...string) ([]byte, error) {
-	return exec.Command(args[0], args[1:]...).CombinedOutput()
+// runGCloudOutput returns gcloud's stdout and stderr apart. A command whose
+// answer is read takes stdout alone: gcloud writes notices (available
+// updates, quota project warnings) to stderr even when it succeeds.
+var runGCloudOutput = func(args ...string) (stdout, stderr []byte, err error) {
+	var out, errOut bytes.Buffer
+	command := exec.Command(args[0], args[1:]...)
+	command.Stdout = &out
+	command.Stderr = &errOut
+	err = command.Run()
+	return out.Bytes(), errOut.Bytes(), err
 }
 
-func ensureGCSBucket(project, bucket, location string) error {
-	describe := []string{"gcloud", "storage", "buckets", "describe", "gs://" + bucket, "--project", project}
-	output, err := runGCloudCommand(describe...)
+func runGCloudCommand(args ...string) ([]byte, error) {
+	stdout, stderr, err := runGCloudOutput(args...)
+	return append(stdout, stderr...), err
+}
+
+// ensureGCSBucket creates the bucket when it is missing. An existing bucket
+// must have uniform bucket-level access when the uploader's grant carries a
+// prefix condition, because GCS refuses IAM conditions on a bucket with
+// fine-grained ACLs; it is reported rather than widened to the whole bucket.
+func ensureGCSBucket(project, bucket, location string, needUniformAccess bool) error {
+	describe := gcsDescribeBucketCommand(project, bucket)
+	stdout, stderr, err := runGCloudOutput(describe...)
+	output := append(stdout, stderr...)
 	if err == nil {
+		if needUniformAccess && !strings.EqualFold(strings.TrimSpace(string(stdout)), "true") {
+			return fmt.Errorf("bucket gs://%s does not have uniform bucket-level access, which the uploader's prefix condition needs; enable it with `gcloud storage buckets update gs://%s --uniform-bucket-level-access`, or pass a new bucket with --bucket", bucket, bucket)
+		}
 		return nil
 	}
 	if !isNotFoundOutput(string(output)) {
 		return fmt.Errorf("%s failed: %w\n%s", shellCommand(describe...), err, strings.TrimSpace(string(output)))
 	}
-	return runGCloud("gcloud", "storage", "buckets", "create", "gs://"+bucket, "--project", project, "--location", location, "--uniform-bucket-level-access")
+	return runGCloud(gcsCreateBucketCommand(project, bucket, location)...)
 }
 
 func ensureServiceAccount(project, email, accountID string) error {

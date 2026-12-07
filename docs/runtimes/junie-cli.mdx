@@ -1,0 +1,143 @@
+---
+title: "Junie CLI"
+description: "Beacon support details for JetBrains Junie CLI endpoint telemetry"
+---
+
+## Runtime overview
+
+Beacon supports JetBrains Junie CLI (`junie`) through Junie's own lifecycle hooks, which run `beacon-hooks`.
+
+```bash
+beacon endpoint hooks install --harness junie
+```
+
+`--harness junie-cli`, `--harness junie_cli` and `--harness jetbrains-junie` do the same install.
+
+Events carry the harness name `junie_cli` and `harness.collection_method=hook`.
+
+<Note>
+**Junie has no OpenTelemetry export Beacon can point at the local collector.** Hooks are the whole integration, so this page covers no OTLP settings.
+</Note>
+
+## Prerequisites
+
+- `junie` is installed. It does not need to have run before: Beacon creates `config.json` if it is missing.
+- `beacon endpoint install` has run, so the shared endpoint config and runtime log exist.
+
+Junie reloads `config.json` when the file changes, so a session that is already running picks up the hooks.
+
+## Collection path
+
+| File | Owner | Purpose |
+|------|-------|---------|
+| `$JUNIE_HOME/config.json` (default `~/.junie/config.json`) | **You** | Junie's user configuration. Beacon merges its own entries into the `hooks` object and changes nothing else |
+
+`config.json` uses Claude Code's hook shape: each event name maps to a list of `{matcher, hooks: [{type, command, timeout}]}`. Beacon's writer keeps:
+
+- every other key in the file
+- every hook entry that is not Beacon's
+- the Junie-only fields Beacon does not model (`async`, `strictJsonOutput`, `blockOnError`, `when`)
+
+If the file is not valid JSON, the install is refused and the file is left untouched.
+
+<Warning>
+**User scope only.** Junie ignores the `hooks` in a project's `.junie/config.json` as untrusted and only reports them as a configuration warning. A project-scoped install would write hooks that never run, so `--level project` is refused with that explanation, and Junie is left out of the project-level `--all` sweep. The user-scoped install already covers every project on the machine.
+</Warning>
+
+### Registered events
+
+| Event | Adapter subcommand | Timeout |
+|-------|--------------------|---------|
+| `SessionStart` | `session-start` | 30 s |
+| `UserPromptSubmit` | `prompt-submit` | 30 s |
+| `PreToolUse` | `pre-tool` | 30 s |
+| `PostToolUse` | `post-tool` | 30 s |
+| `Stop` | `stop` | 30 s |
+| `SessionEnd` | `session-end` | 5 s |
+
+Beacon's hooks have no `matcher`, so they see every tool. Junie allows all `SessionEnd` hooks together 10 seconds, so Beacon's `SessionEnd` timeout fits well inside that.
+
+Events Beacon does not register:
+
+- **`PermissionRequest`.** On Junie, a `PermissionRequest` hook that exits 0 without a decision **approves** the action and skips the dialog. Registering one would turn off every permission prompt on the machine. A test pins this: Beacon never registers it.
+- **`ModelResolve`.** It chooses a model and must print JSON. It is not something to observe.
+- **`StopFailure`.** It reports a turn that failed on an API or runtime error. `beacon-hooks` has no subcommand for it.
+
+Junie runs hook commands through `sh -c` on macOS and Linux and through `cmd /c` on Windows, so Beacon writes each command quoted for that shell. See [Windows](/platforms/windows#which-shell-your-agent-uses).
+
+## Discovery and status
+
+```bash
+beacon endpoint hooks status --harness junie
+beacon endpoint discover
+beacon endpoint inventory
+```
+
+`beacon endpoint inventory` lists `config.json` as a **native** config rather than as a hook file. It reports `beacon_managed` only when Beacon's hook command is in that file, because `config.json` exists on every machine where Junie has run.
+
+## Install or configuration support
+
+```bash
+beacon endpoint hooks install --harness junie
+beacon endpoint hooks status --harness junie
+beacon endpoint hooks uninstall --harness junie
+```
+
+A reinstall replaces Beacon's entries instead of adding a second copy. Uninstall removes only commands that run `beacon-hooks --platform junie`. Another runtime's Beacon hook in the same file, and your own hooks, are left in place.
+
+## Telemetry coverage
+
+| Area | Support |
+|------|---------|
+| Runtime discovery | Supported through `$JUNIE_HOME/config.json` |
+| Harness attribution | Supported. `junie`, `junie_cli`, `junie-cli`, `jetbrains_junie`, `jetbrains-junie`, and `@jetbrains/junie` all normalize to `junie_cli` |
+| Hook install, status, uninstall, and repair | Supported at user scope |
+| Session lifecycle | Supported: `session.started` from `SessionStart`, `tool.completed` from `Stop`, and `session.ended` from `SessionEnd` |
+| Prompts | Supported: `prompt.submitted` from `UserPromptSubmit`. Junie fires this event in its terminal UI only, not in batch or ACP runs |
+| Agent replies | Supported: `agent.message` from `last_assistant_message` on `Stop` |
+| Tool use | Supported for pre-tool and post-tool activity, with `gen_ai.tool.call.id` from `tool_use_id` |
+| Commands | Supported: `command.executed` with the command, its merged output, and `command.exit_code` when Junie reports one |
+| File activity | Supported: `file.read` and `file.modified` with paths, operations, and diffs, including multi-file `apply_patch` |
+| MCP activity | Supported: recognized from `mcp_<server>_<tool>` |
+| Failed tools | Not recorded. Junie fires `PostToolUse` only on success, and has no failure event yet |
+| Approval decisions | Not collected and not synthesized. See [Approvals and enforcement](#approvals-and-enforcement) |
+| Token usage and cost | Not collected, because no hook payload carries token counts |
+| Local JSONL and dashboard | Supported |
+
+### Tool taxonomy
+
+| Tool | Recorded as |
+|------|-------------|
+| `Read`, `Grep`, `Glob` | `file.read` |
+| `Write` | `file.modified`, operation `create` |
+| `Edit` | `file.modified`, operation `modify` |
+| `apply_patch` | One `file.modified` per file in the patch: `create` for an added file, `modify` for an updated one, `delete` for a removed one. A move is two events, a `modify` of the destination carrying the diff and a `delete` of the source. Every file is recorded; the diff is attached only for the file types Beacon keeps diffs for, as with `Write` and `Edit` |
+| `Bash`, `powershell` | `command.executed`, with `command.output` |
+| `mcp_<server>_<tool>` | `mcp.tool_invoked` |
+| `WebFetch`, `WebSearch`, `AskUserQuestion`, `Agent`, `ExitPlanMode`, and the rest | `tool.invoked` |
+
+Junie names MCP tools `mcp_<server>_<tool>`, with the server name sanitized and joined to the tool name by an underscore. A server name can itself contain an underscore, so the split between server and tool cannot be read back reliably. Beacon records the whole name after `mcp_` as the MCP tool and leaves the server empty, rather than guess.
+
+A policy provider is asked about an `apply_patch` once per file it changes, with that file's path and operation, so a rule that denies a write to a path also denies a patch that changes it. The files are asked about concurrently, as many at once as the CPUs Beacon may use, and each request keeps the provider's own timeout. Asking stops at 20 seconds, which keeps the hook inside Junie's 30-second timeout. A patch that leaves any file without an answer, because it named more files than could be asked about in that time or because the provider failed or timed out on that file, is refused with a reason telling the agent to split it whenever the provider answered another file of the patch. Otherwise an agent could get a denied path past a working provider, by padding a patch until that path was never asked about or by running enough copies at once that the provider timed out on it. Only if the provider answered none of the files is it not working, and then the patch is allowed, as any call to a broken provider is. A patch of one file is asked about once, like any other call, and allowed on a provider error or timeout.
+
+### Command output and exit codes
+
+Junie merges a shell command's stdout and stderr into `tool_response.stdout`. Its `stderr` field is always empty. Beacon records the merged text as `command.output`.
+
+`exit_code` is present only when the command ran to completion. A command that timed out or went to the background has none, and Beacon records no exit code for it. It does not record those as exit 0. When Junie reports that the user interrupted a command, Beacon keeps that under `raw.junie_interrupted`.
+
+## Approvals and enforcement
+
+Junie does ask for permission, but the only hook that sees that is `PermissionRequest`, which Beacon must not register (see [Registered events](#registered-events)). Beacon records no approval decisions for Junie and does not synthesize them from `PreToolUse`.
+
+When the optional [policy provider](/cli/hooks) denies a call, Beacon's `PreToolUse` hook exits 2 and writes the reason to stderr. Junie blocks the tool on that.
+
+Beacon writes nothing to stdout on Junie. Junie adds plain stdout from `UserPromptSubmit`, `PreToolUse` and `PostToolUse` to the model's context, so any output there would reach the agent.
+
+## Known gaps
+
+- **No session backfill.** Beacon does not yet read Junie's own session store, so sessions from before the install are not recorded.
+- **No failed-tool events**, because Junie fires `PostToolUse` only on success.
+- **No token usage**, because no hook payload carries it.
+- **Batch and ACP runs fire fewer events.** Junie's ACP host fires only `SessionStart`, `PreToolUse` and `SessionEnd`. Batch runs fire no `UserPromptSubmit`.
+- **The JetBrains IDE plugin is a different surface.** This integration covers the Junie CLI's hooks. Junie inside a JetBrains IDE is not covered.

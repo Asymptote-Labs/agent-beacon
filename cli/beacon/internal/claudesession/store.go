@@ -6,13 +6,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/activesession"
 )
 
 const (
@@ -33,10 +37,18 @@ type SessionRef struct {
 	// Head is the transcript head List read to find the workspace when the index did not name
 	// it; nil when the index supplied the workspace and the head was not read.
 	Head *Head
+	// Recorded marks a transcript outside the projects directory that List found in the hooks'
+	// record (Store.Record) rather than by walking the store; Read opens it only as a regular file
+	// the reading account owns.
+	Recorded bool
 }
 
 type Store struct {
 	ProjectsDir string
+	// Record is the active-session record whose transcript list names the Claude Code transcripts
+	// Beacon's hooks saw outside ProjectsDir (activesession.Transcripts); empty reads none.
+	// NewStore sets it for the default store, the one those hooks report on.
+	Record string
 }
 
 type Stats struct {
@@ -47,18 +59,11 @@ type Stats struct {
 	FirstError  error
 }
 
-// ConfigDir is Claude Code's config directory: a trimmed, non-empty CLAUDE_CONFIG_DIR, as Claude
-// Code resolves it, otherwise <home>/.claude. settings.json, skills and projects live under it.
-// It is empty when CLAUDE_CONFIG_DIR is unset and home is empty, rather than a relative ".claude"
-// that would name a project's directory.
+// ConfigDir is Claude Code's config directory, asymptoteobserve.ClaudeConfigDir: CLAUDE_CONFIG_DIR,
+// otherwise <home>/.claude, and empty when neither is known. settings.json, skills and projects
+// live under it.
 func ConfigDir(home string) string {
-	if dir := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); dir != "" {
-		return dir
-	}
-	if strings.TrimSpace(home) == "" {
-		return ""
-	}
-	return filepath.Join(home, ".claude")
+	return asymptoteobserve.ClaudeConfigDir(home)
 }
 
 // StateFile is Claude Code's user state file, the one `claude mcp add --scope user` writes:
@@ -91,6 +96,8 @@ func DefaultProjectsDir() (string, error) {
 	return filepath.Join(ConfigDir(home), "projects"), nil
 }
 
+// NewStore is the store at dir, or with dir empty the default store: DefaultProjectsDir and the
+// transcripts Beacon's hooks recorded outside it.
 func NewStore(dir string) (*Store, error) {
 	if strings.TrimSpace(dir) != "" {
 		return &Store{ProjectsDir: dir}, nil
@@ -99,7 +106,7 @@ func NewStore(dir string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Store{ProjectsDir: def}, nil
+	return &Store{ProjectsDir: def, Record: activesession.DefaultPath()}, nil
 }
 
 func (s *Store) Exists() bool {
@@ -107,7 +114,25 @@ func (s *Store) Exists() bool {
 	return err == nil && info.IsDir()
 }
 
+// List is every transcript in the projects directory and every recorded one outside it, oldest
+// first.
 func (s *Store) List() ([]SessionRef, error) {
+	refs, err := s.walk()
+	if err != nil {
+		return nil, err
+	}
+	refs = append(refs, s.recorded(time.Now())...)
+	sort.SliceStable(refs, func(i, j int) bool {
+		if refs[i].ModTimeUnixMS != refs[j].ModTimeUnixMS {
+			return refs[i].ModTimeUnixMS < refs[j].ModTimeUnixMS
+		}
+		return refs[i].Path < refs[j].Path
+	})
+	return refs, nil
+}
+
+// walk lists the transcripts in the projects directory.
+func (s *Store) walk() ([]SessionRef, error) {
 	entries, err := sessionfs.ReadDir(s.ProjectsDir)
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -137,53 +162,107 @@ func (s *Store) List() ([]SessionRef, error) {
 			if err != nil || info.IsDir() {
 				return nil
 			}
-			ref := SessionRef{
-				ID:            strings.TrimSuffix(filepath.Base(path), ".jsonl"),
-				Path:          path,
-				ProjectDir:    projectDir,
-				ProjectPath:   projectPathFromDir(projectDir),
-				ModTimeUnixMS: info.ModTime().UnixMilli(),
-				SizeBytes:     info.Size(),
-			}
-			if idx := index[path]; idx != nil {
-				ref.Index = idx
-				if idx.ProjectPath != "" {
-					ref.ProjectPath = idx.ProjectPath
-				}
-				if idx.SessionID != "" {
-					ref.ID = idx.SessionID
-				}
-				ref.IsSidechain = idx.IsSidechain
-			}
-			if ref.Index == nil || ref.Index.ProjectPath == "" {
-				head := ReadHead(path)
-				ref.Head = &head
-				if head.CWD != "" {
-					ref.ProjectPath = head.CWD
-				}
-			}
-			if filepath.Base(filepath.Dir(path)) == "subagents" {
-				ref.IsSidechain = true
-				ref.ParentSessionID = filepath.Base(filepath.Dir(filepath.Dir(path)))
-				ref.Meta = readSubagentMeta(strings.TrimSuffix(path, ".jsonl") + ".meta.json")
-			}
-			refs = append(refs, ref)
+			refs = append(refs, newRef(sessionfs.Open, path, projectDir, projectPathFromDir(projectDir), info, index[path]))
 			return nil
 		}); err != nil {
 			return nil, err
 		}
 	}
-	sort.SliceStable(refs, func(i, j int) bool {
-		if refs[i].ModTimeUnixMS != refs[j].ModTimeUnixMS {
-			return refs[i].ModTimeUnixMS < refs[j].ModTimeUnixMS
-		}
-		return refs[i].Path < refs[j].Path
-	})
 	return refs, nil
 }
 
+// recorded lists the transcripts Beacon's hooks saw Claude Code write outside the projects
+// directory. A session resumed from a transcript elsewhere (`claude --resume <file>`) keeps
+// writing its own transcript beside that file, where the walk never looks, and every hook of the
+// session names it. A recorded path is listed only when it is a .jsonl regular file the reading
+// account owns and lies outside the projects directory, so the record can neither turn a sweep
+// onto another account's file or a special file nor make it read a transcript of the store twice.
+func (s *Store) recorded(now time.Time) []SessionRef {
+	if s.Record == "" {
+		return nil
+	}
+	data, err := readSmallFile(sessionfs.OpenOwned, s.Record)
+	if err != nil {
+		return nil
+	}
+	var refs []SessionRef
+	for _, t := range activesession.Transcripts(data, Harness, now) {
+		path := t.Path
+		if filepath.Ext(path) != ".jsonl" || asymptoteobserve.ClaudeTranscriptInStore(s.ProjectsDir, path) {
+			continue
+		}
+		info, err := ownedFileInfo(path)
+		if err != nil {
+			continue
+		}
+		projectDir := filepath.Dir(path)
+		if filepath.Base(projectDir) == "subagents" {
+			projectDir = filepath.Dir(filepath.Dir(projectDir))
+		}
+		ref := newRef(sessionfs.OpenOwned, path, projectDir, "", info, nil)
+		ref.Recorded = true
+		refs = append(refs, ref)
+	}
+	return refs
+}
+
+// ownedFileInfo describes path when sessionfs.OpenOwned admits it.
+func ownedFileInfo(path string) (fs.FileInfo, error) {
+	f, err := sessionfs.OpenOwned(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return f.Stat()
+}
+
+// opener opens a session file for reading: sessionfs.Open for the store, sessionfs.OpenOwned for
+// a recorded transcript outside it.
+type opener func(string) (*os.File, error)
+
+// newRef describes the transcript at path in projectDir, reading it and its subagent metadata
+// through open. projectPath is the workspace the directory's name gives, if any; the index
+// entry, then the transcript's head, override it.
+func newRef(open opener, path, projectDir, projectPath string, info fs.FileInfo, idx *IndexEntry) SessionRef {
+	ref := SessionRef{
+		ID:            strings.TrimSuffix(filepath.Base(path), ".jsonl"),
+		Path:          path,
+		ProjectDir:    projectDir,
+		ProjectPath:   projectPath,
+		ModTimeUnixMS: info.ModTime().UnixMilli(),
+		SizeBytes:     info.Size(),
+	}
+	if idx != nil {
+		ref.Index = idx
+		if idx.ProjectPath != "" {
+			ref.ProjectPath = idx.ProjectPath
+		}
+		if idx.SessionID != "" {
+			ref.ID = idx.SessionID
+		}
+		ref.IsSidechain = idx.IsSidechain
+	}
+	if ref.Index == nil || ref.Index.ProjectPath == "" {
+		head := readHead(open, path)
+		ref.Head = &head
+		if head.CWD != "" {
+			ref.ProjectPath = head.CWD
+		}
+	}
+	if filepath.Base(filepath.Dir(path)) == "subagents" {
+		ref.IsSidechain = true
+		ref.ParentSessionID = filepath.Base(filepath.Dir(filepath.Dir(path)))
+		ref.Meta = readSubagentMeta(open, strings.TrimSuffix(path, ".jsonl")+".meta.json")
+	}
+	return ref
+}
+
 func (s *Store) Read(ref SessionRef) ([]Record, Stats, error) {
-	f, err := sessionfs.Open(ref.Path)
+	open := sessionfs.Open
+	if ref.Recorded {
+		open = sessionfs.OpenOwned
+	}
+	f, err := open(ref.Path)
 	if err != nil {
 		return nil, Stats{}, err
 	}
@@ -301,8 +380,8 @@ func readIndex(projectDir string) map[string]*IndexEntry {
 	return out
 }
 
-func readSubagentMeta(path string) *SubagentMeta {
-	data, err := sessionfs.ReadFile(path)
+func readSubagentMeta(open opener, path string) *SubagentMeta {
+	data, err := readSmallFile(open, path)
 	if err != nil {
 		return nil
 	}
@@ -311,6 +390,27 @@ func readSubagentMeta(path string) *SubagentMeta {
 		return nil
 	}
 	return &meta
+}
+
+// maxSmallFileBytes bounds the metadata files List reads whole: a subagent's .meta.json and the
+// hooks' record. Either is a few kilobytes; a larger one is not what it claims to be.
+const maxSmallFileBytes = 4 << 20
+
+// readSmallFile reads a metadata file through open, refusing one past maxSmallFileBytes.
+func readSmallFile(open opener, path string) ([]byte, error) {
+	f, err := open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxSmallFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxSmallFileBytes {
+		return nil, fmt.Errorf("%s exceeds %d bytes", path, maxSmallFileBytes)
+	}
+	return data, nil
 }
 
 func projectPathFromDir(projectDir string) string {

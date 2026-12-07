@@ -123,6 +123,19 @@ func runPostTool(cmd *cobra.Command, args []string) {
 		// is a read, a shell command, an MCP call or a rejected write -- and it falls through to
 		// the observing path below, which still records the call.
 		params = parseKimiEdit(input, logger)
+	} else if platformFlag == juniePlatform {
+		// Junie gets its own reader for `apply_patch`, which changes several files in one call and
+		// is recorded as one edit per file, and so that the operation a Write and an Edit record
+		// comes from the same table the action classifier reads. An empty result is not a failure
+		// -- it means this payload is a read, a shell command or an MCP call -- and it falls
+		// through to the observing path below, which still records the call.
+		if edits := parseJunieEdits(input, logger); len(edits) > 0 {
+			for _, edit := range edits {
+				recordLocalEdit(edit, input, logger)
+			}
+			outputJSON(emptyResponse)
+			return
+		}
 	} else if platformFlag == cortexPlatform {
 		// Cortex Code gets its own reader for the same reason as Kimi Code: the shared reader
 		// knows `Write` and `Edit` and every argument they take, and would build a correct diff
@@ -130,6 +143,19 @@ func runPostTool(cmd *cobra.Command, args []string) {
 		// PostToolUse whose result says `status: "error"`, so the failure guard has to be asked
 		// before the diff is built. A nil result falls through to the observing path below.
 		params = parseCortexEdit(input, logger)
+	} else if platformFlag == auggiePlatform {
+		// Auggie reports what `write` and `edit` changed in `file_changes`, one entry per replaced
+		// span, and sends it on a failed call too. Its reader records one edit per file, and only
+		// for a call that succeeded. An empty result is not a failure -- it means this payload is
+		// a read, a shell command, an MCP call or a failed write -- and it falls through to the
+		// observing path below, which still records the call.
+		if edits := parseAuggieEdits(input, logger); len(edits) > 0 {
+			for _, edit := range edits {
+				recordLocalEdit(edit, input, logger)
+			}
+			outputJSON(emptyResponse)
+			return
+		}
 	} else if platformFlag == goosePlatform {
 		// goose gets its own reader rather than riding parseClaudeCopilotInput for two reasons the
 		// shared reader cannot be told about: its edit tool names the replaced span `before` and
@@ -331,7 +357,7 @@ func recordLocalEdit(params *evaluationParams, input map[string]interface{}, log
 	applyToolCallID(fields, input)
 	// The same gap costs runtimes with raw payload retention their raw payload: emitHookEvent is
 	// what attaches it, and it lands on exactly the events these runtimes' taxonomies exist to
-	// produce. Successful Qwen and dsh edits are classified `file.modified` and routed here, so
+	// produce. Successful Qwen, dsh and Junie edits are classified `file.modified` and routed here, so
 	// runtime-native context would survive on failed and non-edit tools and vanish on successful
 	// edits unless this path restores it.
 	//
@@ -344,6 +370,9 @@ func recordLocalEdit(params *evaluationParams, input map[string]interface{}, log
 	}
 	if platformFlag == "dsh" {
 		fields["raw"] = mergeNested(fields["raw"], map[string]interface{}{"dsh": input})
+	}
+	if platformFlag == juniePlatform {
+		fields["raw"] = mergeNested(fields["raw"], map[string]interface{}{"junie": input})
 	}
 	applyPromptID(fields, input)
 	logger.EndpointEvent("file.modified", "file", "info", "File edit observed", fields)
@@ -411,6 +440,12 @@ func resolveToolResponse(input map[string]interface{}) map[string]interface{} {
 			if result, ok := extra["result"].(string); ok && result != "" {
 				return map[string]interface{}{"result": result}
 			}
+		}
+	}
+	// Auggie puts the text of the result under `tool_output`, a plain string beside the tool name.
+	if platformFlag == auggiePlatform {
+		if response := auggieToolResponse(input); response != nil {
+			return response
 		}
 	}
 	// Cursor's postToolUse puts the result under `tool_output`, as a JSON-encoded string. Scoped to
@@ -496,12 +531,32 @@ func emitPostToolObserved(logger *logging.Logger, input map[string]interface{}) 
 	if platformFlag == kimiPlatform {
 		applyKimiToolResult(fields, toolName, toolInput, input)
 	}
+	// Junie's shell result carries its merged output under `stdout` and the real exit code beside
+	// it, neither of which the shared reader writes. Junie sends no failure event and no `error`,
+	// so the shared failure branch below never fires for it.
+	if platformFlag == juniePlatform {
+		applyJunieToolResult(fields, toolName, toolResponse)
+	}
 	// Cortex Code's result is an object of its own shape, sent for a failed call too, with
 	// `status: "error"` the only sign of the failure; neither the shared reader nor the shared
 	// failure branch below reads it.
 	if platformFlag == cortexPlatform {
 		applyCortexToolResult(fields, toolName, input)
 		if cortexToolFailed(input) {
+			emitHookEvent(logger, "tool.failed", "tool", "high", "Tool execution failed", input, fields)
+			return
+		}
+	}
+	// Auggie says a call failed with `tool_is_error`, which the shared branch below does not read,
+	// and a shell command that exited non-zero is one of those failures. That one is the command
+	// it ran, recorded with its exit code at high severity, as Claude Code's failed Bash is; any
+	// other failure is tool.failed.
+	if platformFlag == auggiePlatform {
+		if applyAuggieToolResult(fields, toolName, input) {
+			emitHookEvent(logger, "command.executed", "command", "high", "Shell command failed", input, fields)
+			return
+		}
+		if auggieToolFailed(input) {
 			emitHookEvent(logger, "tool.failed", "tool", "high", "Tool execution failed", input, fields)
 			return
 		}
@@ -709,8 +764,17 @@ func isFileEditTool(platform, toolName string) bool {
 	if platform == kimiPlatform {
 		return isKimiFileEditTool(toolName, nil)
 	}
+	// Junie's `apply_patch` and its case-insensitive names are not in the Claude Code fallback
+	// below; the taxonomy answers from the table the action classifier reads.
+	if platform == juniePlatform {
+		return isJunieFileEditTool(toolName)
+	}
 	if platform == cortexPlatform {
 		return isCortexFileEditTool(toolName)
+	}
+	// Auggie's write tools are lowercase, and its pre-1.x names are not in the fallback below.
+	if platform == auggiePlatform {
+		return isAuggieFileEditTool(toolName)
 	}
 	// Muse Code's tool names are not published, and the fallback below is Claude Code's PascalCase
 	// set, which a snake_case runtime never matches -- so without a branch here a Muse file edit

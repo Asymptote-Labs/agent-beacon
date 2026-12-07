@@ -474,6 +474,14 @@ function looksLikeDirectoryPath(value) {
   return Boolean(trimmed && /^([/\\~]|[A-Za-z]:[\\/])/.test(trimmed))
 }
 
+// trimTrailingSlashes drops every trailing "/" in one pass; /\/+$/ backtracks on a run of slashes
+// that does not end the string.
+function trimTrailingSlashes(value) {
+  let end = value.length
+  while (end > 0 && value[end - 1] === "/") end--
+  return value.slice(0, end)
+}
+
 function normalizeDirectory(value) {
   let trimmed = nonEmptyString(value)
   if (!trimmed) return ""
@@ -489,15 +497,15 @@ function normalizeDirectory(value) {
     const normalized = posix.normalize(trimmed.slice(2).replace(/\\/g, "/"))
     const drive = trimmed[0].toLowerCase() + ":"
     if (normalized === "/" || normalized === ".") return drive + "/"
-    return drive + normalized.replace(/\/+$/, "")
+    return drive + trimTrailingSlashes(normalized)
   }
   if (trimmed.startsWith("\\\\") || trimmed.startsWith("//")) {
-    const normalized = posix.normalize(trimmed.slice(2).replace(/\\/g, "/")).replace(/\/+$/, "")
+    const normalized = trimTrailingSlashes(posix.normalize(trimmed.slice(2).replace(/\\/g, "/")))
     return normalized ? "//" + normalized.replace(/^\/+/, "") : "//"
   }
   const normalized = posix.normalize(trimmed)
   if (normalized === "/") return "/"
-  return normalized.replace(/\/+$/, "")
+  return trimTrailingSlashes(normalized)
 }
 
 function v2InstanceIdentity(location) {

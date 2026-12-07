@@ -95,6 +95,12 @@ var rawPayloadKeys = map[string]string{
 	// the diff is what survives. Qwen Code, Muse Code and DeepSeek Harness already pay the same
 	// cost for the same reason.
 	"kimi": "kimi",
+	// Junie keeps what the endpoint schema has no field for on the payload: `project_path` (the
+	// project root, which can differ from `cwd`), `duration_ms` on a tool result, `source` on
+	// SessionStart and `reason` on SessionEnd, `stop_hook_active` on Stop, and every tool's
+	// arguments, since gen_ai.tool.call.arguments is written for MCP calls only. Bounded the same
+	// way as every runtime above: SanitizeMap, and first to go past the 64 KiB ceiling.
+	"junie": "junie",
 	// Cortex Code keeps what the endpoint schema has no field for on the payload:
 	// `permission_mode`, `source` on SessionStart, `reason` on SessionEnd, `trigger` on PreCompact,
 	// `response_metadata` on UserPromptSubmit, a tool result's `status`, and every tool's
@@ -102,6 +108,11 @@ var rawPayloadKeys = map[string]string{
 	// SQL a `sql_execute` call ran, which no endpoint field holds. Bounded the same way as every
 	// runtime above: SanitizeMap, and first to go past the 64 KiB ceiling.
 	"cortex": "cortex",
+	// Auggie keeps what the endpoint schema has no field for on the payload: `workspace_roots`,
+	// `is_mcp_tool` and `mcp_metadata`, the content blocks of `tool_result`, `file_changes`, and
+	// `agent_stop_cause`. Bounded like every runtime above: SanitizeMap, and first to go past the
+	// 64 KiB ceiling.
+	auggiePlatform: "auggie",
 }
 
 func rawPayloadKey(platform string) string {
@@ -358,6 +369,13 @@ func toolFieldsWithResponse(toolName string, toolInput, toolResponse map[string]
 	if path == "" && platformFlag == "antigravity" {
 		path = asymptoteobserve.AntigravityToolPath(toolInput)
 	}
+	// Auggie's file tools take a path relative to the workspace or under `~/`. Resolved here, in
+	// the one builder every caller shares, so the policy candidate, the pre-tool event and the
+	// post-tool event all carry the file Auggie acts on, and a rule written against absolute
+	// paths matches before the call as well as after it.
+	if path != "" && platformFlag == auggiePlatform {
+		path = auggieFieldPath(path)
+	}
 	if path != "" {
 		fields["file"] = map[string]interface{}{
 			"path":      path,
@@ -426,6 +444,9 @@ func applyIngestedToolResult(fields map[string]interface{}, action, toolName str
 	if _, exists := call["result"]; exists {
 		return
 	}
+	// An image or PDF a read returned is kept as its size, digest and the text it carries, not
+	// as base64 no rule can read.
+	toolResponse = asymptoteobserve.SummarizeFileMedia(toolResponse)
 	call["result"] = toolResponse
 	tool["call"] = call
 	if _, exists := tool["name"]; !exists && toolName != "" {
@@ -602,6 +623,10 @@ func mcpToolFields(toolName string, toolInput, toolResponse map[string]interface
 	// not one of goose's built-in extensions. Keyed on the platform because `a__b` is goose's
 	// convention and not a general one.
 	hasGooseMCPToolName := platformFlag == goosePlatform && gooseIsMCPToolName(toolName)
+	// Auggie says so only on the envelope. Its MCP tool name is `<tool>_<server>` with no "mcp" in
+	// it, so nothing here could tell; `is_mcp_tool` is read into currentAuggieCall when the payload
+	// is read, with the server and tool from the `mcp_metadata` Beacon's hooks opt into.
+	hasAuggieMCPCall := platformFlag == auggiePlatform && currentAuggieCall.isMCP
 
 	server := firstToolStringAcross([]map[string]interface{}{toolInput, toolResponse}, "server", "server_name", "mcp_server", "mcp_server_name", "mcp.server", "mcp.server.name")
 	tool := firstToolStringAcross([]map[string]interface{}{toolInput, toolResponse}, "tool", "tool_name", "function_name", "mcp_tool", "mcp_tool_name", "mcp.tool", "mcp.tool.name", "gen_ai.tool.name")
@@ -639,6 +664,16 @@ func mcpToolFields(toolName string, toolInput, toolResponse map[string]interface
 			}
 		}
 	}
+	// Junie's `mcp_<server>_<tool>` has no reversible split; see junieMCPTool. The shared
+	// derivation below reads only `mcp__` and `mcp:`, so without this the tool would be blank.
+	if platformFlag == juniePlatform && tool == "" {
+		tool = junieMCPTool(toolName)
+	}
+	if hasAuggieMCPCall {
+		// The envelope's answer replaces whatever the call's own arguments named: an MCP tool's
+		// arguments are the server's to define, and a `tool` or `server` argument there is data.
+		server, tool = auggieMCPServerTool(toolName)
+	}
 	if derivedServer, derivedTool := deriveMCPServerTool(toolName); derivedServer != "" || derivedTool != "" {
 		if server == "" {
 			server = derivedServer
@@ -648,7 +683,7 @@ func mcpToolFields(toolName string, toolInput, toolResponse map[string]interface
 		}
 	}
 
-	isMCP := mcpServer != "" || mcpTool != "" || mcpMethod != "" || mcpProtocol != "" || mcpResource != "" || mcpSession != "" || hasCascadeServerToolPair || hasOpenHandsMCPObservation || hasKiroMCPToolName || hasGooseMCPToolName || strings.Contains(strings.ToLower(toolName), "mcp")
+	isMCP := mcpServer != "" || mcpTool != "" || mcpMethod != "" || mcpProtocol != "" || mcpResource != "" || mcpSession != "" || hasCascadeServerToolPair || hasOpenHandsMCPObservation || hasKiroMCPToolName || hasGooseMCPToolName || hasAuggieMCPCall || strings.Contains(strings.ToLower(toolName), "mcp")
 	if !isMCP {
 		return nil
 	}
@@ -962,6 +997,32 @@ func fileOperation(toolName string, toolInput map[string]interface{}) string {
 			return ""
 		}
 	}
+	// Junie's known names answer from its table, so `powershell` is not left to the substring
+	// rules below, which have no reading of it.
+	if platformFlag == juniePlatform {
+		if operation := junieFileOperation(toolName); operation != "" {
+			return operation
+		}
+		if _, known := junieToolKindFor(toolName); known {
+			return ""
+		}
+	}
+	// Auggie's known names answer from its table, so `web-search`, `view-session` and the other
+	// tools that touch no file are not given an operation by the substring rules below. An MCP
+	// call has none either, whatever its name says.
+	if platformFlag == auggiePlatform {
+		if operation := auggieFileOperation(toolName); operation != "" {
+			return operation
+		}
+		if _, known := auggieToolKindFor(toolName); known || currentAuggieCall.isMCP {
+			return ""
+		}
+	}
+	if platformFlag == ampPlatform {
+		if operation, known := ampFileOperation(toolName); known {
+			return operation
+		}
+	}
 	lower := strings.ToLower(toolName)
 	switch {
 	case strings.Contains(lower, "read") || strings.Contains(lower, "view") || strings.Contains(lower, "list") || strings.Contains(lower, "grep") || strings.Contains(lower, "search"):
@@ -1008,9 +1069,22 @@ func actionForTool(hookEvent, toolName string, toolInput, toolResponse map[strin
 			return action
 		}
 	}
+	if platformFlag == juniePlatform {
+		// No failure check: Junie fires PostToolUse only for a call that completed.
+		if action := junieToolAction(toolName); action != "" {
+			return action
+		}
+	}
 	if platformFlag == cortexPlatform {
 		// A failed call has already been recorded as tool.failed by emitPostToolObserved.
 		if action := cortexToolAction(toolName); action != "" {
+			return action
+		}
+	}
+	if platformFlag == auggiePlatform {
+		// No failure check of its own: emitPostToolObserved has already recorded a failed Auggie
+		// call, which says so with `tool_is_error`, before reaching this function.
+		if action := auggieToolAction(toolName); action != "" {
 			return action
 		}
 	}

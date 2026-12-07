@@ -288,7 +288,7 @@ func renderConfig(cfg endpointconfig.Config, caps capabilities) string {
 	}
 	excerptPlan := ""
 	if caps.ExcerptPlan {
-		excerptPlan = excerptPlanYAML(cfg)
+		excerptPlan = excerptPlanYAML(cfg, caps)
 	}
 	return fmt.Sprintf(`receivers:
   otlp:
@@ -348,9 +348,15 @@ service:
 
 // excerptPlanYAML points claude_api_body and beaconjson, the two that cut text rules read, at the
 // excerpt plan of the endpoint's rules store, which `beacon rules` and every install rewrite; each
-// reads it again when it changes.
-func excerptPlanYAML(cfg endpointconfig.Config) string {
-	return fmt.Sprintf("    excerpt_plan: %q\n", textscan.PlanPath(filepath.Join(endpointconfig.BaseDir(cfg.UserMode), "rules")))
+// reads it again when it changes. A collector that does not list CommandOutputPlanExtension gets
+// the store's plan of the fields it takes, which leaves out the rules on command.output.
+func excerptPlanYAML(cfg endpointconfig.Config, caps capabilities) string {
+	store := filepath.Join(endpointconfig.BaseDir(cfg.UserMode), "rules")
+	path := textscan.CompatPlanPath(store)
+	if caps.CommandOutputPlan {
+		path = textscan.PlanPath(store)
+	}
+	return fmt.Sprintf("    excerpt_plan: %q\n", path)
 }
 
 // loopbackHostAuthYAML attaches the loopback_host authenticator to an OTLP HTTP receiver, at the

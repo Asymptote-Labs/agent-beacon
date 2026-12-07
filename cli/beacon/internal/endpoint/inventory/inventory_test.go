@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/launchpkg"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -585,6 +586,9 @@ func TestScanIncludesAllSupportedCurrentUserAndProjectConfigs(t *testing.T) {
 		// Cortex Code's user hooks.json and its own project settings file.
 		{runtime: "cortex_code", path: filepath.Join(home, ".snowflake", "cortex", "hooks.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
 		{runtime: "cortex_code", path: filepath.Join(work, ".cortex", "settings.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
+		// Junie CLI's config.json is its own file, holding every hook Junie runs; Beacon merges
+		// its hooks in, so it is KindNativeConfig and has no project row.
+		{runtime: "junie_cli", path: filepath.Join(hooks.JunieHomeDirForHome(home), "config.json"), scope: ScopeUser, format: formatJSON, kind: KindNativeConfig},
 		// fx has no Beacon-written file, so all three are its own configuration. The two MCP files
 		// are the ones that carry information nothing else here reports: fx's profile server list
 		// and the workspace servers it shares with Claude-compatible runtimes.

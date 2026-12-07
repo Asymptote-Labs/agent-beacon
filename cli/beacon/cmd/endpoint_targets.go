@@ -62,6 +62,7 @@ var autoEndpointTargets = map[string]autoEndpointTarget{
 	"qwen_code":        {Hooks: []string{"qwen"}},
 	"kimi_code":        {Hooks: []string{"kimi"}},
 	"cortex_code":      {Hooks: []string{"cortex"}},
+	"junie_cli":        {Hooks: []string{"junie"}},
 	"kiro":             {Hooks: []string{"kiro"}},
 	"muse_code":        {Hooks: []string{"muse"}},
 	"openhands":        {Skip: "the CLI and GUI require project-level hooks installed from inside each repository"},
@@ -181,6 +182,11 @@ var harnessTargets = []harnessTarget{
 	// it is the vendor, and Snowflake ships other things called Cortex (Cortex Analyst, Cortex
 	// Search) that are services, not this agent.
 	{name: "cortex", endpointKind: endpointTargetHook, endpointAliases: []string{"cortex", "cortex-code", "snowflake-cortex-code"}, hookAliases: []string{"cortex", "cortex-code", "snowflake-cortex-code"}},
+	// JetBrains Junie CLI. "junie" is the binary and the --platform value; "junie-cli" and
+	// "junie_cli" are the product's name and the canonical harness name events are written under,
+	// so a row read out of the runtime log resolves back to this install. Bare "jetbrains" is not
+	// an alias: it names the vendor of several AI products, not this agent.
+	{name: "junie", endpointKind: endpointTargetHook, endpointAliases: []string{"junie", "junie-cli", "junie_cli", "jetbrains-junie"}, hookAliases: []string{"junie", "junie-cli", "junie_cli", "jetbrains-junie"}},
 	// OpenClaw Gateway. One row, and it is the plugin row: `--harness openclaw` installs the
 	// Beacon-managed plugin, which is the path that collects the agent's work. The gateway's other
 	// surface, its own diagnostics-otel plugin, is configured inside OpenClaw rather than by
