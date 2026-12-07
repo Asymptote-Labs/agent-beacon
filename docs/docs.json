@@ -362,6 +362,7 @@
                   "cli/endpoint-opencode",
                   "cli/endpoint-pi",
                   "cli/endpoint-cursor",
+                  "cli/endpoint-factory",
                   "cli/endpoint-copilot",
                   "cli/endpoint-grok",
                   "cli/endpoint-devin",
