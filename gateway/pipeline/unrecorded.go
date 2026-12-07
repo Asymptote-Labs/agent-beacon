@@ -306,7 +306,7 @@ func (p *Pipeline) unrecordedRecords(c *gateway.Call, session string, why gatewa
 		call.ID = rand.Text()
 	}
 	if session == "" {
-		session = boundSession(call.Gateway + ":" + call.ID)
+		session = p.callSession(call)
 	}
 	u := &UnrecordedCall{Call: call, SessionID: session, Harness: harness.Identify(c.Client.UserAgent), Why: why, Detail: truncate(detail, unrecordedDetailMax)}
 	var recs []Record

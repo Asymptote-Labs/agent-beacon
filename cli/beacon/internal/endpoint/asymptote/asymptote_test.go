@@ -9,12 +9,14 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/pelletier/go-toml/v2"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 )
 
@@ -24,7 +26,6 @@ func TestVectorConfigForwardsBothStreamsOverHTTPWithABearerSecret(t *testing.T) 
 		t.Fatalf("VectorConfig returned error: %v", err)
 	}
 	for _, want := range []string{
-		`include = ["/tmp/beacon/runtime.jsonl", "/tmp/beacon/runtime.jsonl.1"]`,
 		`include = ["/tmp/beacon/inventory_state.jsonl"]`,
 		`read_from = "end"`,
 		`read_from = "beginning"`,
@@ -44,7 +45,6 @@ func TestVectorConfigForwardsBothStreamsOverHTTPWithABearerSecret(t *testing.T) 
 		`Content-Type = "application/x-ndjson"`,
 		`max_bytes = 5000000`,
 		`max_events = 5000`,
-		`type = "disk"`,
 		`when_full = "block"`,
 		`retry_max_duration_secs = 300`,
 	} {
@@ -62,6 +62,63 @@ func TestVectorConfigForwardsBothStreamsOverHTTPWithABearerSecret(t *testing.T) 
 	if strings.Count(got, "SECRET[beacon.device_key]") != 2 {
 		t.Fatalf("expected the two sinks to reference the secret exactly once each:\n%s", got)
 	}
+}
+
+// The logs are the forwarder's only queue: the runtime source reads every file the rotation keeps,
+// so a backlog the log rotated past is still read, and both sinks keep nothing on disk and move a
+// source's checkpoint only once the ingest service has accepted the lines (end-to-end
+// acknowledgements), so a checkpoint is what has been confirmed sent. Vector accepts misplaced keys
+// without a word, so this reads the parsed config.
+func TestVectorConfigQueuesOnlyInTheLogsAndCheckpointsOnlyWhatWasAccepted(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	got, err := VectorConfig(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config struct {
+		Sources map[string]struct {
+			Include  []string `toml:"include"`
+			ReadFrom string   `toml:"read_from"`
+		} `toml:"sources"`
+		Sinks map[string]struct {
+			Buffer struct {
+				Type string `toml:"type"`
+			} `toml:"buffer"`
+			Acknowledgements struct {
+				Enabled bool `toml:"enabled"`
+			} `toml:"acknowledgements"`
+		} `toml:"sinks"`
+	}
+	if err := toml.Unmarshal([]byte(got), &config); err != nil {
+		t.Fatalf("parse config: %v", err)
+	}
+	runtime := config.Sources[runtimeSourceID]
+	if !sameMembers(runtime.Include, writer.RetainedLogPaths(logPath)) {
+		t.Fatalf("runtime source reads %v, want every retained log file %v", runtime.Include, writer.RetainedLogPaths(logPath))
+	}
+	for _, sink := range []string{"asymptote_runtime", "asymptote_inventory"} {
+		s, ok := config.Sinks[sink]
+		if !ok || s.Buffer.Type != "memory" || !s.Acknowledgements.Enabled {
+			t.Fatalf("%s: buffer %q, acknowledgements %t; want memory and on", sink, s.Buffer.Type, s.Acknowledgements.Enabled)
+		}
+	}
+	if runtime.ReadFrom != "end" {
+		t.Fatalf("hand-run runtime source reads from %q, want end", runtime.ReadFrom)
+	}
+	managed, err := RenderVectorConfig(RenderOptions{LogPath: logPath, IngestURL: "https://ingest.example.test", SecretsFile: "/s", DataDir: "/d"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := toml.Unmarshal([]byte(managed), &config); err != nil {
+		t.Fatal(err)
+	}
+	if from := config.Sources[runtimeSourceID].ReadFrom; from != "beginning" {
+		t.Fatalf("the managed runtime source reads from %q, want beginning", from)
+	}
+}
+
+func sameMembers(a, b []string) bool {
+	return slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
 }
 
 // A new user's first sessions should reach the dashboard within seconds of connecting, so the
@@ -225,7 +282,7 @@ func TestRenderVectorConfigReplacesEveryEnvironmentReference(t *testing.T) {
 		`uri = "https://ingest.example.test/v1/ingest/runtime"`,
 		`uri = "https://ingest.example.test/v1/ingest/inventory"`,
 		`uri = "https://ingest.example.test/v1/ingest/health"`,
-		`include = ["/Users/me/.beacon/endpoint/logs/runtime.jsonl", "/Users/me/.beacon/endpoint/logs/runtime.jsonl.1"]`,
+		`include = ["/Users/me/.beacon/endpoint/logs/runtime.jsonl", "/Users/me/.beacon/endpoint/logs/runtime.jsonl.1", `,
 		`token = "SECRET[beacon.device_key]"`,
 	} {
 		if !strings.Contains(got, want) {
@@ -381,14 +438,21 @@ func TestRenderedPrivacyConfigsValidateWithVector(t *testing.T) {
 	if vector == "" {
 		t.Skip("set BEACON_TEST_VECTOR_BIN to validate rendered configs with Vector")
 	}
-	for _, mode := range []string{"standard", "metadata_only"} {
+	keyFile := writeTestHashKey(t)
+	for _, mode := range []string{"standard", "metadata_only", "keyed", "omit"} {
 		t.Run(mode, func(t *testing.T) {
+			privacy, hash := mode, ""
+			if mode == "keyed" || mode == "omit" {
+				privacy, hash = "metadata_only", mode
+			}
 			rendered, err := RenderVectorConfig(RenderOptions{
-				LogPath:     filepath.Join(t.TempDir(), "runtime.jsonl"),
-				IngestURL:   "https://ingest.example.test",
-				SecretsFile: filepath.Join(t.TempDir(), "secrets.json"),
-				DataDir:     t.TempDir(),
-				PrivacyMode: mode,
+				LogPath:             filepath.Join(t.TempDir(), "runtime.jsonl"),
+				IngestURL:           "https://ingest.example.test",
+				SecretsFile:         filepath.Join(t.TempDir(), "secrets.json"),
+				DataDir:             t.TempDir(),
+				PrivacyMode:         privacy,
+				MetadataHash:        hash,
+				MetadataHashKeyFile: keyFile,
 			})
 			if err != nil {
 				t.Fatal(err)

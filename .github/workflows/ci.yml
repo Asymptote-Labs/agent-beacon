@@ -293,11 +293,16 @@ jobs:
             echo "Files built only with the enterprise tag live in the private overlay, not here." >&2
             exit 1
           fi
+      # hooks.bin is gitignored (build-time artifact). A fresh checkout must still compile the
+      # CLI, so this builds it before the binary exists: a change that makes the CLI need it to
+      # compile fails here rather than in every contributor's first `go test`.
+      - name: Build CLI without the embedded hooks binary
+        working-directory: cli/beacon
+        run: go build ./...
       - name: Build embedded hooks binary
         working-directory: cli/beacon
-        # hooks.bin is gitignored (build-time artifact). The CLI embeds it via
-        # //go:embed, so build the real binary for this runner before testing —
-        # a placeholder is not enough (InstallFactory requires a real binary).
+        # The tests that install or run hooks need the real binary for this runner
+        # (InstallFactory requires one), so build it before testing.
         run: make build-hooks-current
       - name: Test CLI
         working-directory: cli/beacon
@@ -351,6 +356,19 @@ jobs:
           go-version-file: beacon-sandbox/go.mod
           modules: |
             beacon-sandbox
+      # Fails when a tracked Go file is not gofmt-formatted, so contributors who run gofmt on
+      # save never produce unrelated diffs. It lists every tracked .go file rather than naming
+      # modules, so a new Go module is covered without editing this step. gofmt needs no module
+      # and no build, and there is no generated Go code to exclude.
+      - name: Check Go formatting
+        run: |
+          unformatted=$(git ls-files -z '*.go' | xargs -0 gofmt -l)
+          if [ -n "$unformatted" ]; then
+            echo "Unformatted Go files (run gofmt -w on them):" >&2
+            echo "$unformatted" >&2
+            echo "$unformatted" | xargs gofmt -d
+            exit 1
+          fi
       # These tests are hermetic: no Modal account, no Anthropic key, no sandbox, and no
       # paid resources. (Go module downloads still happen, as in every other job here.)
       # They gate because they are what makes a green verification run mean

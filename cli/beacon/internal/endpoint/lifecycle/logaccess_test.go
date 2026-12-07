@@ -5,6 +5,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -81,13 +82,18 @@ type logAccessCalls struct {
 	restricted   []int
 	shared       int
 	staleRemoved int
+	// keySettled records, at each settling of the metadata hash key, which log access calls had
+	// been made by then: the key follows the log, so it must be settled after every switch.
+	keySettled []int
 }
 
 func fakeLogAccess(t *testing.T, gid int, created bool, ensureErr, restrictErr error) *logAccessCalls {
 	t.Helper()
 	calls := &logAccessCalls{}
-	prevEnsure, prevRestrict, prevShare := ensureLogReadersGroup, restrictSystemLog, shareSystemLog
-	t.Cleanup(func() { ensureLogReadersGroup, restrictSystemLog, shareSystemLog = prevEnsure, prevRestrict, prevShare })
+	prevEnsure, prevRestrict, prevShare, prevSettle := ensureLogReadersGroup, restrictSystemLog, shareSystemLog, settleMetadataHashKey
+	t.Cleanup(func() {
+		ensureLogReadersGroup, restrictSystemLog, shareSystemLog, settleMetadataHashKey = prevEnsure, prevRestrict, prevShare, prevSettle
+	})
 	ensureLogReadersGroup = func(name string) (int, bool, error) {
 		calls.ensured = append(calls.ensured, name)
 		return gid, created, ensureErr
@@ -98,6 +104,13 @@ func fakeLogAccess(t *testing.T, gid int, created bool, ensureErr, restrictErr e
 	}
 	shareSystemLog = func(string) error {
 		calls.shared++
+		return nil
+	}
+	settleMetadataHashKey = func(userMode bool, _ string) error {
+		if userMode {
+			t.Error("settled a user-mode key for the system log")
+		}
+		calls.keySettled = append(calls.keySettled, len(calls.restricted)+calls.shared)
 		return nil
 	}
 	prevStale := removeStaleIngestSocket
@@ -138,6 +151,42 @@ func TestPrepareSystemLogStopsWhenTheGroupCannotBeMade(t *testing.T) {
 	}
 	if len(calls.restricted) != 0 {
 		t.Fatal("narrowed the log without a group to give readers")
+	}
+}
+
+// The metadata hash key is readable by exactly the log's readers, so every switch of the log's
+// access, by install or by a rollback, settles the key after it: also when the switch failed part
+// way, and also when install will start no service (--no-start) and the forwarder's own reconcile
+// never runs.
+func TestEveryLogAccessSwitchSettlesTheMetadataHashKeyAfterIt(t *testing.T) {
+	calls := fakeLogAccess(t, 7, false, nil, nil)
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	if err := os.WriteFile(logPath, []byte("{}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepareSystemLog(endpointconfig.Config{LogPath: logPath, LogAccess: "restricted"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepareSystemLog(endpointconfig.Config{LogPath: logPath}); err != nil {
+		t.Fatal(err)
+	}
+	restricted := false
+	prev := logIsRestricted
+	logIsRestricted = func(string) bool { return restricted }
+	t.Cleanup(func() { logIsRestricted = prev })
+	restore := logAccessRestorer(endpointconfig.Config{LogPath: logPath})
+	restricted = true
+	restore()
+	if want := []int{1, 2, 3}; !slices.Equal(calls.keySettled, want) {
+		t.Fatalf("key settled after %v switches, want %v", calls.keySettled, want)
+	}
+
+	failing := fakeLogAccess(t, 7, false, nil, errors.New("chown: operation not permitted"))
+	if _, err := prepareSystemLog(endpointconfig.Config{LogPath: logPath, LogAccess: "restricted"}); err == nil {
+		t.Fatal("a failed restriction was reported as done")
+	}
+	if !slices.Equal(failing.keySettled, []int{1}) {
+		t.Fatalf("a failed switch left the key unsettled: %v", failing.keySettled)
 	}
 }
 

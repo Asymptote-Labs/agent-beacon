@@ -82,19 +82,21 @@ func withDerivedFields(event asymptoteobserve.Event) asymptoteobserve.Event {
 		return event
 	}
 	resultText := ToolResultText(event)
+	argumentsText := ToolCallArgumentsText(event)
 	instructionsText := SystemInstructionsText(event)
-	callAsserted := event.GenAI.Tool != nil && event.GenAI.Tool.Call != nil && event.GenAI.Tool.Call.ResultText != ""
-	if resultText == "" && !callAsserted && instructionsText == "" && event.GenAI.SystemInstructionsText == "" {
+	hasCall := event.GenAI.Tool != nil && event.GenAI.Tool.Call != nil
+	callAsserted := hasCall && (event.GenAI.Tool.Call.ResultText != "" || event.GenAI.Tool.Call.ArgumentsText != "")
+	if resultText == "" && argumentsText == "" && !callAsserted && instructionsText == "" && event.GenAI.SystemInstructionsText == "" {
 		return event
 	}
 	// Either there is text to set or an in-process caller set a field itself; the fields are
 	// derived, never asserted, so the second case is cleared.
 	genAI := *event.GenAI
 	genAI.SystemInstructionsText = instructionsText
-	if resultText != "" || callAsserted {
+	if resultText != "" || argumentsText != "" || callAsserted {
 		tool := *genAI.Tool
 		call := *tool.Call
-		call.ResultText = resultText
+		call.ResultText, call.ArgumentsText = resultText, argumentsText
 		tool.Call = &call
 		genAI.Tool = &tool
 	}

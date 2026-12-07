@@ -454,6 +454,7 @@ func init() {
 	endpointInstallCmd.Flags().BoolVar(&endpointOpts.noBackfill, "no-backfill", false, "Skip reading the last 30 days of agent sessions from their local session stores into the runtime log (also "+endpointBackfillEnv+"=0)")
 	endpointInstallCmd.Flags().StringVar(&endpointOpts.email, "email", "", "Your email, so Beacon knows who installed it when you do not sign in (also "+installEmailEnv+"); never sent with your agent telemetry")
 	endpointInstallCmd.Flags().BoolVar(&endpointOpts.connect, "connect", false, "After installing, attempt to connect this endpoint to Beacon Cloud (user mode uses the signed-in account; system mode opens browser approval)")
+	endpointInstallCmd.Flags().StringVar(&connectOpts.metadataHash, "metadata-hash", "", metadataHashUsage+"; applies when this install connects")
 	endpointOnboardingCmd.Flags().BoolVar(&endpointOpts.onboardingReset, "reset", false, "Clear the onboarding record so the question is asked again")
 	endpointOnboardingCmd.Flags().BoolVar(&endpointOpts.onboardingResend, "resend", false, "Retry a signup that could not be delivered")
 	endpointOnboardingCmd.Flags().BoolVar(&endpointOpts.jsonOutput, "json", false, "Print the onboarding record as JSON")

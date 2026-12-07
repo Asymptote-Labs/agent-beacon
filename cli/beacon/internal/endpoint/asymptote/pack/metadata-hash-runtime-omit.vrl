@@ -1,0 +1,5 @@
+# Digests and sizes are left out.
+del(event.content.hash)
+del(event.content.bytes)
+del(event.file.diff_hash)
+del(event.file.diff_bytes)

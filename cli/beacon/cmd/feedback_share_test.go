@@ -404,10 +404,7 @@ func TestFeedbackAttachShareWhenTheTraceMovedOnDuringTheReview(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		payload, err := buildSharePayload(subject)
-		if err != nil {
-			t.Fatal(err)
-		}
+		payload := sharePayloadOf(t, subject)
 		trace := payload.Trace
 		f.share.mu.Lock()
 		f.share.trace, f.share.events, f.share.created = &trace, append([]asymptoteobserve.TraceEventV1(nil), payload.Events...), "2026-10-01T10:06:00Z"

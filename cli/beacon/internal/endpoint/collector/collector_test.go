@@ -100,7 +100,6 @@ func TestConfigYAMLIncludesReleaseContractFields(t *testing.T) {
 		fmt.Sprintf("path: %q", cfg.LogPath),
 		"max_event_bytes: 65536",
 		"rotate_bytes: 10485760",
-		"rotate_archives: 5",
 		"redact_secrets: true",
 		"level: none",
 		"receivers: [otlp]",
