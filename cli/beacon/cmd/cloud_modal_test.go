@@ -5,9 +5,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 )
 
 type renderedClaudeHooks struct {
@@ -60,9 +61,7 @@ func TestRenderModalHooksMarkEveryCommandAsAModalRun(t *testing.T) {
 // The run id comes from the shell that runs the hook, so run a hook command the way Claude Code
 // does and see what beacon-hooks would be given.
 func TestModalHooksResolveTheRunIDInTheShell(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Modal containers are Linux; the hook commands are POSIX shell")
-	}
+	testenv.RequirePOSIXExecutableFixtures(t)
 	fake := filepath.Join(t.TempDir(), "beacon-hooks")
 	script := "#!/bin/sh\nprintf '%s|%s|%s' \"$BEACON_RUN_ID\" \"$BEACON_ORIGIN\" \"$BEACON_RUN_PROVIDER\"\n"
 	if err := os.WriteFile(fake, []byte(script), 0o755); err != nil {
@@ -101,9 +100,10 @@ func TestRenderModalSetupInstallsHooksForEveryAccount(t *testing.T) {
 		`BEACON_VERSION="v1.3.71"`,
 		// Root owns the binary every hook runs, not the uid stored in the release archive.
 		`tar --no-same-owner -xzf "/tmp/beacon/${ARCHIVE}" -C /tmp/beacon/bin beacon-hooks`,
-		// The agent often runs as a user other than the one that built the image.
 		"chmod 1777 /tmp/beacon",
 		"chmod 0755 /tmp/beacon/bin /tmp/beacon/bin/beacon-hooks",
+		// Another account must read the drop-in under a hardened image's umask.
+		"umask 022",
 		"cat > " + modalHooksDropIn + " <<'" + cloudHooksDelimiter + "'",
 	} {
 		if !strings.Contains(got, want) {
@@ -126,12 +126,18 @@ func TestRenderModalSetupInstallsHooksForEveryAccount(t *testing.T) {
 	if want := renderModalHooks("/tmp/beacon/bin/beacon-hooks", "/tmp/beacon/runtime.jsonl"); body[:end+1] != want {
 		t.Fatalf("drop-in body differs from the rendered hooks:\n%s\nwant\n%s", body[:end+1], want)
 	}
+}
 
-	if bash, err := exec.LookPath("bash"); err == nil {
-		check := exec.Command(bash, "-n")
-		check.Stdin = strings.NewReader(got)
-		if out, err := check.CombinedOutput(); err != nil {
-			t.Fatalf("bash -n rejects the setup script: %v\n%s", err, out)
-		}
+func TestRenderModalSetupIsValidBash(t *testing.T) {
+	testenv.RequirePOSIXExecutableFixtures(t)
+	testenv.RequireCommands(t, "bash")
+	got, err := renderModalSetup("v1.3.71")
+	if err != nil {
+		t.Fatalf("render modal setup: %v", err)
+	}
+	check := exec.Command("bash", "-n")
+	check.Stdin = strings.NewReader(got)
+	if out, err := check.CombinedOutput(); err != nil {
+		t.Fatalf("bash -n rejects the setup script: %v\n%s", err, out)
 	}
 }

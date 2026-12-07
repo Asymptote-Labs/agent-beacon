@@ -88,7 +88,14 @@ func renderModalSetup(version string) (string, error) {
 # Beacon for Modal. Run it while the image builds:
 #   image.add_local_file("beacon-modal-setup.sh", "/opt/beacon-modal-setup.sh", copy=True)
 #        .run_commands("bash /opt/beacon-modal-setup.sh")
+# Run one Claude Code session at a time in each container: no @modal.concurrent on the Function,
+# and no overlapping claude processes from parallel Sandbox.exec calls. Sessions in one container
+# share one log and run id, so a session that starts while another runs loses the earlier one's
+# events. Sessions one after another are each uploaded.
 set -euo pipefail
+# The agent may run as another account, which must read the binary and the hooks drop-in whatever
+# umask the base image builds under.
+umask 022
 command -v curl >/dev/null || { echo 'Beacon needs curl: add .apt_install("curl", "ca-certificates") before this step' >&2; exit 1; }
 
 BEACON_VERSION=%q
