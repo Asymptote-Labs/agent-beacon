@@ -63,6 +63,7 @@ var autoEndpointTargets = map[string]autoEndpointTarget{
 	"qwen_code":        {Hooks: []string{"qwen"}},
 	"kimi_code":        {Hooks: []string{"kimi"}},
 	"cortex_code":      {Hooks: []string{"cortex"}},
+	"auggie":           {Hooks: []string{"auggie"}},
 	"junie_cli":        {Hooks: []string{"junie"}},
 	"kiro":             {Hooks: []string{"kiro"}},
 	"muse_code":        {Hooks: []string{"muse"}},
@@ -187,6 +188,10 @@ var harnessTargets = []harnessTarget{
 	// it is the vendor, and Snowflake ships other things called Cortex (Cortex Analyst, Cortex
 	// Search) that are services, not this agent.
 	{name: "cortex", endpointKind: endpointTargetHook, endpointAliases: []string{"cortex", "cortex-code", "snowflake-cortex-code"}, hookAliases: []string{"cortex", "cortex-code", "snowflake-cortex-code"}},
+	// Augment's Auggie CLI. "auggie" is the binary, the --platform value and the canonical harness
+	// name; "auggie-cli" is the product's name. Bare "augment" is not an alias: it names the
+	// company and its IDE extensions, which this installer does not configure.
+	{name: "auggie", endpointKind: endpointTargetHook, endpointAliases: []string{"auggie", "auggie-cli", "auggie_cli"}, hookAliases: []string{"auggie", "auggie-cli", "auggie_cli"}},
 	// JetBrains Junie CLI. "junie" is the binary and the --platform value; "junie-cli" and
 	// "junie_cli" are the product's name and the canonical harness name events are written under,
 	// so a row read out of the runtime log resolves back to this install. Bare "jetbrains" is not

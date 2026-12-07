@@ -40,8 +40,30 @@ type settingsHookRef struct {
 	// picks the matching one.
 	Shell      string `json:"shell,omitempty"`
 	ShowOutput *bool  `json:"show_output,omitempty"`
+	// IncludeMCPMetadata is Augment Auggie's opt-in for an MCP call's server and tool names
+	// (`mcp_metadata`) on its PreToolUse and PostToolUse payloads. Omitted by default, so no other
+	// runtime's entries change.
+	//
+	// The key lives in a namespace users write too, and a JS loader that tests truthiness accepts
+	// `"true"` or `1` there, so a value that is not a JSON boolean reads as unset instead of failing
+	// every read of the file -- the failure Timeout's type once caused. Such a value is unchanged
+	// on read, so preserveUnmodelledJSON writes the user's own bytes back.
+	IncludeMCPMetadata lenientBool `json:"includeMCPMetadata,omitempty"`
 
 	raw json.RawMessage
+}
+
+// lenientBool decodes a JSON boolean and reads any other value as false, without an error.
+type lenientBool bool
+
+func (b *lenientBool) UnmarshalJSON(data []byte) error {
+	var value bool
+	if err := json.Unmarshal(data, &value); err != nil {
+		*b = false
+		return nil
+	}
+	*b = lenientBool(value)
+	return nil
 }
 
 // The alias types have the same fields and no methods, so the custom methods below can use the

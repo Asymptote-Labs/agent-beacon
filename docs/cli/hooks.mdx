@@ -31,6 +31,7 @@ beacon endpoint hooks [command]
 |---------|-------------------|----------------------|-------------|-------------|
 | Amp | `$XDG_CONFIG_HOME/amp/plugins/beacon.ts` (default `~/.config/amp/plugins/beacon.ts`) | `./.amp/plugins/beacon.ts` | `~/.beacon/endpoint/hooks/beacon-hooks` | `~/.beacon/endpoint/logs/runtime.jsonl` |
 | Antigravity CLI | `~/.gemini/config/hooks.json` | `./.agents/hooks.json` | `~/.beacon/endpoint/hooks/beacon-hooks` | `~/.beacon/endpoint/logs/runtime.jsonl` |
+| Auggie CLI | `settings.json` in `$AUGGIE_CODING_AGENT_DIR`, `$AUGMENT_CACHE_DIR` or `~/.augment` | `./.augment/settings.json` | `~/.beacon/endpoint/hooks/beacon-hooks` | `~/.beacon/endpoint/logs/runtime.jsonl` |
 | Claude Code | `~/.claude/settings.json` (`$CLAUDE_CONFIG_DIR/settings.json` when set) | `./.claude/settings.json` | `~/.beacon/endpoint/hooks/beacon-hooks` | `~/.beacon/endpoint/logs/runtime.jsonl` |
 | Codex CLI | `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`) | `./.codex/hooks.json` | `~/.beacon/endpoint/hooks/beacon-hooks` | `~/.beacon/endpoint/logs/runtime.jsonl` |
 | Cortex Code | `$CORTEX_HOME/hooks.json` (default `~/.snowflake/cortex/hooks.json`, or `$SNOWFLAKE_HOME/cortex/hooks.json`) | `./.cortex/settings.json` | `~/.beacon/endpoint/hooks/beacon-hooks` | `~/.beacon/endpoint/logs/runtime.jsonl` |
@@ -55,7 +56,7 @@ In system mode, the hook binary is written under `/Library/Application Support/B
 
 | Flag | Description |
 |------|-------------|
-| `--harness <list>` | Comma-separated hook harnesses, such as `amp`, `antigravity`, `claude`, `cline`, `codex`, `cortex`, `cursor`, `devin-cli`, `devin-desktop`, `dsh`, `factory`, `grok`, `hermes`, `junie`, `kimi`, `omp`, `openclaw`, `opencode`, `pi`, or `qwen`. `cortex-code`, `cortex_code`, and `snowflake-cortex-code` map to `cortex`; `deepseek` and `deepseek-harness` map to `dsh`; `junie-cli`, `junie_cli`, and `jetbrains-junie` map to `junie`; `kimi-code`, `kimi_code`, and `moonshot` map to `kimi`; `devin` remains a legacy alias for `devin-cli`; `hermes-agent` maps to `hermes`; `qwen-code` maps to `qwen`; `pi-cli` and `pi_cli` map to `pi`; `oh-my-pi` and `ohmypi` map to `omp`; `openclaw-gateway` maps to `openclaw`; `ampcode`, `amp-code` and `amp-cli` map to `amp`. Defaults to `cursor` |
+| `--harness <list>` | Comma-separated hook harnesses, such as `amp`, `antigravity`, `auggie`, `claude`, `cline`, `codex`, `cortex`, `cursor`, `devin-cli`, `devin-desktop`, `dsh`, `factory`, `grok`, `hermes`, `junie`, `kimi`, `omp`, `openclaw`, `opencode`, `pi`, or `qwen`. `cortex-code`, `cortex_code`, and `snowflake-cortex-code` map to `cortex`; `deepseek` and `deepseek-harness` map to `dsh`; `auggie-cli` and `auggie_cli` map to `auggie`; `junie-cli`, `junie_cli`, and `jetbrains-junie` map to `junie`; `kimi-code`, `kimi_code`, and `moonshot` map to `kimi`; `devin` remains a legacy alias for `devin-cli`; `hermes-agent` maps to `hermes`; `qwen-code` maps to `qwen`; `pi-cli` and `pi_cli` map to `pi`; `oh-my-pi` and `ohmypi` map to `omp`; `openclaw-gateway` maps to `openclaw`; `ampcode`, `amp-code` and `amp-cli` map to `amp`. Defaults to `cursor` |
 | `--level <level>` | Hook install level: `user` or `project` |
 | `--user` | Use per-user endpoint paths. Enabled by default |
 | `--system` | Use system endpoint paths and launch daemon |
@@ -65,7 +66,7 @@ In system mode, the hook binary is written under `/Library/Application Support/B
 | `--dry-run` | Print planned install or uninstall actions without changing hook files. Install and uninstall only |
 
 <Note>
-  Restart Antigravity CLI, Claude Code, Cline, Codex CLI, Cortex Code, Cursor, DeepSeek Harness, Devin CLI, Devin Desktop, Factory Droid, Grok Build, Hermes Agent, Kimi Code, or OpenCode after installing or removing hooks so the updated hook configuration is picked up by new sessions. Junie CLI reloads its `config.json` when it changes and needs no restart.
+  Restart Antigravity CLI, Claude Code, Cline, Codex CLI, Cortex Code, Cursor, DeepSeek Harness, Devin CLI, Devin Desktop, Factory Droid, Grok Build, Hermes Agent, Kimi Code, or OpenCode after installing or removing hooks so the updated hook configuration is picked up by new sessions. Start a new Auggie CLI session for the same reason. Junie CLI reloads its `config.json` when it changes and needs no restart.
 </Note>
 
 Beacon validates the embedded `beacon-hooks` binary before writing hook configuration. If install fails with an architecture validation error, upgrade Beacon or reinstall the platform-specific release archive for the host, then run the hook install command again.

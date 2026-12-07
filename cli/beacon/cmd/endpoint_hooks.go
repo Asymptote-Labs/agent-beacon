@@ -347,6 +347,19 @@ func installEndpointHookTargetTo(report, notes io.Writer, name string, cfg endpo
 		// profile enabled HMR -- and the symptom otherwise is a successful install collecting
 		// nothing until the next restart, which reads as a broken install.
 		fmt.Fprintln(notes, "Restart dsh (or rely on its config watcher, if your profile enables HMR) for the hooks to take effect.")
+	case "auggie":
+		status, err := endpointhooks.InstallAuggie(endpointhooks.AuggieOptions{
+			Level:    endpointhooks.Level(endpointOpts.hookLevel),
+			LogPath:  cfg.LogPath,
+			UserMode: cfg.UserMode,
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(report, "Auggie CLI hooks installed: %s\n", status.SettingsPath)
+		// Not confirmed whether a running Auggie session reloads its settings, so say what is
+		// certain to work.
+		fmt.Fprintln(notes, "Auggie CLI: a session already running may keep the hooks it loaded; start a new one to be sure Beacon's run.")
 	case "junie":
 		status, err := endpointhooks.InstallJunie(endpointhooks.JunieOptions{
 			Level:    endpointhooks.Level(endpointOpts.hookLevel),
@@ -672,6 +685,16 @@ func uninstallEndpointHookTarget(name string, cfg endpointconfig.Config) error {
 			return err
 		}
 		fmt.Println(status.Message)
+	case "auggie":
+		status, err := endpointhooks.UninstallAuggie(endpointhooks.AuggieOptions{
+			Level:    endpointhooks.Level(endpointOpts.hookLevel),
+			LogPath:  cfg.LogPath,
+			UserMode: cfg.UserMode,
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Println(status.Message)
 	case "junie":
 		status, err := endpointhooks.UninstallJunie(endpointhooks.JunieOptions{
 			Level:    endpointhooks.Level(endpointOpts.hookLevel),
@@ -880,6 +903,12 @@ func runEndpointHooksStatus(cmd *cobra.Command, args []string) error {
 				LogPath:  cfg.LogPath,
 				UserMode: cfg.UserMode,
 			})
+		case "auggie":
+			statuses["auggie"] = endpointhooks.AuggieHookStatus(endpointhooks.AuggieOptions{
+				Level:    endpointhooks.Level(endpointOpts.hookLevel),
+				LogPath:  cfg.LogPath,
+				UserMode: cfg.UserMode,
+			})
 		case "junie":
 			statuses["junie"] = endpointhooks.JunieHookStatus(endpointhooks.JunieOptions{
 				Level:    endpointhooks.Level(endpointOpts.hookLevel),
@@ -1029,6 +1058,10 @@ func runEndpointHooksStatus(cmd *cobra.Command, args []string) error {
 			if status.Bridge != nil && !status.Installed {
 				fmt.Println(status.Bridge.Summary())
 			}
+		case "auggie":
+			status := statuses["auggie"].(endpointhooks.AuggieStatus)
+			fmt.Printf("Auggie CLI hooks: installed=%t path=%s\n", status.Installed, status.SettingsPath)
+			fmt.Println(status.Message)
 		case "junie":
 			status := statuses["junie"].(endpointhooks.JunieStatus)
 			fmt.Printf("Junie CLI hooks: installed=%t path=%s\n", status.Installed, status.ConfigPath)

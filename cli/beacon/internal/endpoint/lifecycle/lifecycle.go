@@ -235,6 +235,8 @@ var inventoryJobPathEnv = []string{
 	"KIMI_CODE_HOME",
 	"CORTEX_HOME",    // Cortex Code's hooks.json
 	"SNOWFLAKE_HOME", // Cortex Code, when CORTEX_HOME is unset
+	"AUGGIE_CODING_AGENT_DIR",
+	"AUGMENT_CACHE_DIR",
 	"JUNIE_HOME",
 	"DSH_HOME",
 	"OH_PERSISTENCE_DIR",
