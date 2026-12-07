@@ -25,6 +25,7 @@ control of every write to memory.
 | `beacon-lens-create` | Builds a [lens](/concepts/lenses) for the local dashboard: reads the spec, inspects real trace data, writes, lints and previews the file with the user, then installs it | None |
 | `beacon-trace-share` | Shares the current session as a trace on beacon.sh with [`beacon share --current`](/cli/share#sharing-this-session) and posts the link. Direct (link-only) by default, asks before public | Uploads the session to beacon.sh, only when you ask |
 | `beacon-session-handoff` | Finds a local session and continues it in another supported runtime through [`beacon handoff`](/cli/handoff), using a detached terminal when the calling agent has no TTY | None |
+| `beacon-standup` | Writes your standup update (yesterday, or Friday through Sunday on a Monday) from the sessions Beacon recorded across every harness, grouped into pieces of work with next steps and blockers | None locally; Beacon Cloud MCP when connected |
 | `beacon-feedback` | Drafts a bug report or feedback about Beacon with you, shows exactly what [`beacon feedback send`](/cli/feedback) will send, and sends it only after you say yes. Can attach the session if you agree | Sends one report to Beacon Cloud, only after you approve it |
 
 ## Requirements
@@ -91,7 +92,7 @@ installs add the skills only, and recall falls back to `beacon memory list`.
 
 In Claude Code the skills appear as `/beacon:beacon-memory-recall`,
 `/beacon:beacon-memory-distill`, `/beacon:beacon-memory-promote`, `/beacon:beacon-lens-create`,
-`/beacon:beacon-trace-share`, `/beacon:beacon-session-handoff` and `/beacon:beacon-feedback`. Every harness also loads them
+`/beacon:beacon-trace-share`, `/beacon:beacon-session-handoff`, `/beacon:beacon-standup` and `/beacon:beacon-feedback`. Every harness also loads them
 on its own when a request matches.
 
 ## Using the skills
@@ -140,6 +141,13 @@ when your request matches.
     `beacon-session-handoff` lists local sessions when needed, resolves the requested destination
     and runs `beacon handoff resume` with detached launch so the interactive runtime receives a
     real terminal instead of inheriting the calling agent's non-TTY command subprocess.
+  </Step>
+  <Step title="Write your standup">
+    Ask for "my standup" or "what did I do yesterday". `beacon-standup` reads the window's
+    sessions from Beacon Cloud MCP, the local MCP server or `beacon endpoint traces list`, groups
+    them into pieces of work across harnesses, and writes **Yesterday**, **Today** and
+    **Blockers** ready to paste. In harnesses that show MCP prompts, the local server's
+    `standup` prompt does the same without the skill.
   </Step>
   <Step title="Report a bug or send feedback">
     Ask to "report this Beacon bug" or "send feedback to Beacon". `beacon-feedback` drafts the

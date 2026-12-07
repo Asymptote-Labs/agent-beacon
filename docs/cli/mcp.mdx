@@ -100,6 +100,19 @@ environment and other arguments stay on the machine, and `dry_run` shows what wo
 `BEACON_INTEL=0` turns these tools off. See [`beacon intel`](/cli/intel) for risks and what
 each answer means.
 
+## MCP prompts
+
+The local server also offers MCP prompts, which most harnesses show as slash commands
+(in Claude Code, `/mcp__beacon__standup`).
+
+| Prompt | Arguments | What it does |
+|--------|-----------|--------------|
+| `standup` | `since`, `until` (RFC3339 or `YYYY-MM-DD`, local), `repository`, `harness`; all optional | Drafts your standup from the sessions Beacon recorded in every harness: by default yesterday, or Friday through Sunday on a Monday. The prompt carries each session's harness, project, times, token count, first prompt and last message, plus counts of commands, failures, denied approvals and policy blocks, and asks the agent for **Yesterday**, **Today** and **Blockers**. |
+
+The prompt reads only the local log and sends nothing anywhere; the agent you run it in
+sees the session titles it includes. The [`beacon-standup`](/concepts/beacon-skills) skill
+does the same in harnesses without MCP prompts, and also reads Beacon Cloud when it is connected.
+
 ## Flags
 
 These flags apply to `serve` and `doctor`. For the flags of `connect`, `disconnect` and `status`,
