@@ -178,9 +178,10 @@ func TestOnlyThePlansConditionsReadExcerpts(t *testing.T) {
 	}
 }
 
-// The spec's conformance rules for presented fields and the excerpt fields, each declaring v2.1:
-// a match only in an excerpt, conjunctions split between the text and an excerpt and between two
-// excerpts, an excerpt of another field, the caps, and the separator.
+// The spec's conformance rules for presented fields and the excerpt fields, each declaring the
+// version that added them, v2.1: a match only in an excerpt, conjunctions split between the text
+// and an excerpt and between two excerpts, an excerpt of another field, the caps, and the
+// separator.
 func TestExcerptConformance(t *testing.T) {
 	rules, err := LoadDir(filepath.Join("testdata", "conformance", "excerpts"))
 	if err != nil {
@@ -190,8 +191,8 @@ func TestExcerptConformance(t *testing.T) {
 		t.Fatal("no conformance rules")
 	}
 	for _, rule := range rules {
-		if rule.Spec != SupportedSpec {
-			t.Errorf("%s declares %q, want %q", rule.ID, rule.Spec, SupportedSpec)
+		if rule.Spec != "threat-rules/v2.1" {
+			t.Errorf("%s declares %q, want threat-rules/v2.1", rule.ID, rule.Spec)
 		}
 		results, err := CheckRule(rule)
 		if err != nil {

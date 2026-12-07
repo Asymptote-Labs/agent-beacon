@@ -28,6 +28,7 @@ Threat-rule expressions bind each Beacon event as `e`. Field paths mirror the ev
 | `e.prompt.text` | Match prompt text when retained, followed by the excerpts a writer kept past its 4 KB cut where a rule matched |
 | `e.prompt.id` | Group the events of one turn: the prompt and everything the agent did for it |
 | `e.gen_ai.tool.call.result_text` | Match text a file read, web fetch, MCP tool or resource, or LSP query returned, when retained, with the excerpts kept past the cut (derived by the engine; empty for other actions) |
+| `e.gen_ai.tool.call.arguments_text` | Match what the agent asked an MCP tool to do, when retained, as compact JSON with keys sorted (derived by the engine; set only on events that name the MCP tool; needs `spec: threat-rules/v2.2`) |
 | `e.gen_ai.tool.description` | Match a tool's description, with the excerpts kept past the cut |
 | `e.content.excerpts`, `e.content.excerpt_scan` | Read the excerpts a writer kept past its cut and how far it searched (needs `spec: threat-rules/v2.1`) |
 | `e.gen_ai.system_instructions_text` | Match runtime-provided context, such as the skill index or a loaded `CLAUDE.md` on `session.context`, when retained (derived by the engine from text parts) |

@@ -25,7 +25,9 @@
 // (the path, or the MCP server and tool): the call carries it, so a rule on the target fires once,
 // and a call and its result never derive the same event id, whichever replica recorded the call
 // and whether or not one did. The call's arguments, where the request still holds the call, are
-// on the result's gen_ai.tool.call.arguments for a reader that wants to see what it answers.
+// on the result's gen_ai.tool.call.arguments for a reader that wants to see what it answers. An
+// MCP tool's call carries its arguments too, where Beacon derives
+// gen_ai.tool.call.arguments_text beside the server and tool, so a rule on them also fires once.
 //
 // System text and tool definitions are resent on every call. They are recorded once per session;
 // a request that resends them lists them on the Turn (Turn.Resent) for analyzers that judge them
@@ -622,8 +624,16 @@ func (b *builder) response() {
 }
 
 // toolCall records a tool call the model made, bound to one of its targets.
+//
+// An MCP tool's arguments are a field rules read (e.gen_ai.tool.call.arguments_text, beside
+// mcp.server and mcp.tool), so they are on the event analyzers read, decoded as every tool call's
+// are (arguments) and sanitized with the rest of the event by finish. Every other tool's arguments
+// are bound into the fields rules read (command, file, tool) and left to the written record
+// (complete).
 func (b *builder) toolCall(tc llm.ToolCall, call harness.Call, complete func(*obs.Event)) {
 	var e obs.Event
+	info := &obs.GenAIToolCallInfo{ID: tc.ID}
+	size := len(tc.Arguments)
 	switch call.Kind {
 	case harness.Shell:
 		e = b.event("command.executed", "command", obs.FidelityInferred)
@@ -635,12 +645,14 @@ func (b *builder) toolCall(tc llm.ToolCall, call harness.Call, complete func(*ob
 	case harness.MCP:
 		e = b.event("mcp.tool_invoked", "mcp", obs.FidelityInferred)
 		e.MCP = mcpTarget(call)
+		info.Arguments = obs.DecodeToolArguments(tc.Arguments)
+		complete, size = nil, 0
 	default:
 		e = b.event("tool.invoked", "tool", obs.FidelityObserved)
 	}
 	e.Tool = target(call)
-	e.GenAI.Tool = &obs.GenAIToolInfo{Name: call.Name, Call: &obs.GenAIToolCallInfo{ID: tc.ID}}
-	b.addCompleted(e, true, complete, len(tc.Arguments))
+	e.GenAI.Tool = &obs.GenAIToolInfo{Name: call.Name, Call: info}
+	b.addCompleted(e, true, complete, size)
 }
 
 // usage is the reply's token counts as gen_ai.usage counts them: input, cache reads and cache
@@ -797,7 +809,42 @@ func (b *builder) addCompleted(e obs.Event, record bool, complete func(*obs.Even
 		ev.Written()
 		ev.Complete = nil
 	}
+	heldBack(ev)
 	b.events = append(b.events, ev)
+}
+
+// heldBack makes an event whose arguments are on the call path (an MCP tool's call) read there as
+// its line is written. An event over Beacon's size limit has its retained content held back when
+// it is written (asymptoteobserve.FitEventLine), so beacon scan never reads those arguments, and
+// analyzers do not either: a rule has the verdict inline that it has over the log, where the event
+// says it was cut (field_truncated) and has no e.gen_ai.tool.call.arguments_text. The event's id is
+// still the whole event's, as the written line's is.
+func heldBack(ev *pipeline.Event) {
+	if !ev.Beacon.Truncated || ev.Complete != nil || ev.Beacon.GenAI == nil || ev.Beacon.GenAI.Tool == nil ||
+		ev.Beacon.GenAI.Tool.Call == nil || ev.Beacon.GenAI.Tool.Call.Arguments == nil {
+		return
+	}
+	written := *ev.Written()
+	written.Event.ID = ev.ID()
+	line, err := json.Marshal(written)
+	if err != nil {
+		return
+	}
+	line, err = obs.FitEventLine(line, obs.DefaultMaxEventBytes, nil)
+	var fitted obs.Event
+	if err != nil || json.Unmarshal(line, &fitted) != nil {
+		return
+	}
+	if fitted.GenAI != nil && fitted.GenAI.Tool != nil && fitted.GenAI.Tool.Call != nil && fitted.GenAI.Tool.Call.Arguments != nil {
+		return
+	}
+	genAI := *ev.Beacon.GenAI
+	tool := *genAI.Tool
+	call := *tool.Call
+	call.Arguments = nil
+	tool.Call = &call
+	genAI.Tool = &tool
+	ev.Beacon.GenAI = &genAI
 }
 
 // excerpted completes an event as complete does, then keeps the excerpts of what cut recorded,
@@ -860,16 +907,28 @@ func retain(ev *obs.Event, text string, size int, add *obs.GenAIInfo) {
 }
 
 // arguments completes a tool call's event with its arguments, sanitized as SanitizeEvent
-// sanitizes gen_ai. gen_ai.tool.call.arguments is not a field rules can address (what rules match
-// is bound into command, file, tool and mcp), so it is left to the written record.
+// sanitizes gen_ai. Rules read only an MCP tool's arguments (toolCall puts those on the event), and
+// what they match of every other tool is bound into command, file and tool, so these are left to
+// the written record.
+//
+// The JSON text the model wrote is decoded first (asymptoteobserve.DecodeToolArguments), as the
+// hooks and session readers record arguments: sanitizing cuts each string, and the text kept as one
+// string would be cut as a whole document, past which nothing decodes.
 func arguments(args string, shared bool) func(*obs.Event) {
 	size := len(args)
 	if size == 0 {
 		return nil
 	}
 	sanitized := func() any {
-		add := obs.GenAIInfo{Tool: &obs.GenAIToolInfo{Call: &obs.GenAIToolCallInfo{Arguments: args}}}
+		decoded := obs.DecodeToolArguments(args)
+		if decoded == nil {
+			return nil
+		}
+		add := obs.GenAIInfo{Tool: &obs.GenAIToolInfo{Call: &obs.GenAIToolCallInfo{Arguments: decoded}}}
 		clean := obs.SanitizeGenAI(&add, rawGenAI)
+		if clean == nil || clean.Tool == nil || clean.Tool.Call == nil {
+			return nil
+		}
 		return clean.Tool.Call.Arguments
 	}
 	if shared {

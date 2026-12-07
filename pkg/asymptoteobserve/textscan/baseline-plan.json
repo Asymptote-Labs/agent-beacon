@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "digest": "sha256:d16381b8b3fe23fb6abef1707c08d7ea6cef05bd60c78576eaca900e36ed1f8e",
-  "engine_spec": "threat-rules/v2.1",
+  "digest": "sha256:ae57856705c69bd4c7c1dfae9de1b6d2a9f8718ac2ff29ad751f038477209801",
+  "engine_spec": "threat-rules/v2.2",
   "fields": {
     "prompt.text": {
       "patterns": [

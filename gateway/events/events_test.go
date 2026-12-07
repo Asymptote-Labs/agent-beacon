@@ -616,7 +616,7 @@ func TestCallAndResultAreDistinct(t *testing.T) {
 			}
 		case "c_mcp":
 			if w.Event.Action != "mcp.tool_invoked" || w.MCP != nil || w.Tool != nil || w.Message != "" || w.GenAI.Tool.Call.Result != "seven" ||
-				!strings.Contains(string(mustJSON(t, w.GenAI.Tool.Call.Arguments)), `\"id\":\"7\"`) {
+				!strings.Contains(string(mustJSON(t, w.GenAI.Tool.Call.Arguments)), `"id":"7"`) {
 				t.Errorf("MCP result: %s", mustJSON(t, w))
 			}
 		}
@@ -1300,7 +1300,7 @@ func TestAnExcerptPlanTheGatewayCannotUseIsNotPassedOver(t *testing.T) {
 }
 
 // A tool call's arguments are left to the written record too, and written as SanitizeEvent writes
-// them: redacted, and long ones within the size the writers keep.
+// them once decoded: redacted, and long ones within the size the writers keep.
 func TestArgumentsCompletedAtWrite(t *testing.T) {
 	for _, input := range []string{`{"command":"curl -H 'Authorization: Bearer sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' x"}`, `{"content":"` + strings.Repeat("y", 70000) + `"}`} {
 		body := `{"id":"msg_1","model":"m","content":[{"type":"tool_use","id":"t1","name":"Write","input":` + input + `}]}`
@@ -1320,13 +1320,131 @@ func TestArgumentsCompletedAtWrite(t *testing.T) {
 		eager.Raw = map[string]interface{}{"gateway.name": "test", "gateway.call_id": "c"}
 		genAI := *eager.GenAI
 		tool := *genAI.Tool
-		tool.Call = &obs.GenAIToolCallInfo{ID: "t1", Arguments: args}
+		tool.Call = &obs.GenAIToolCallInfo{ID: "t1", Arguments: obs.DecodeToolArguments(args)}
 		genAI.Tool = &tool
 		eager.GenAI = &genAI
 		eager.Truncated = false
 		eager = obs.SanitizeEvent(eager, maxEventBytes)
 		if got, want := string(mustJSON(t, e.Written())), string(mustJSON(t, eager)); got != want {
 			t.Errorf("written\n%.300s\nwant\n%.300s", got, want)
+		}
+	}
+}
+
+// An MCP tool's arguments are a field rules read, so its call carries them, decoded and redacted, on
+// the event analyzers read. Its result repeats them on the written record without the call's
+// target, so a rule on the arguments fires once, on the call, whether it reads the events as
+// analyzers do or as they are written. Arguments longer than a writer keeps of one string, with
+// padding ahead of what they ask for, are read as the hooks' are: each value cut, not the whole.
+func TestMCPArgumentsReadOnceOnTheCall(t *testing.T) {
+	const secret = "ghp_0123456789abcdefghijklmnopqrstuvwxyz"
+	pad := strings.Repeat("x", 3*obs.DefaultRawStringLimit)
+	call := `{"type":"tool_use","id":"k1","name":"mcp__iam__grant","input":{"description": "` + pad + `", "role": "admin", "token": "` + secret + `"}}`
+	reply := `{"id":"msg_1","model":"m","content":[` + call + `]}`
+	next := `{"model":"m","messages":[{"role":"user","content":"go"},{"role":"assistant","content":[` + call + `]},
+	  {"role":"user","content":[{"type":"tool_result","tool_use_id":"k1","content":"granted"}]}]}`
+	p, s := newPipeline(t, Config{})
+	p.Handle(context.Background(), anthropic("c1", gateway.PhaseResponse, "m", reply))
+	p.Handle(context.Background(), anthropic("c2", gateway.PhaseRequest, "m", next))
+	p.Close()
+	rule, err := threatrules.Compile(&threatrules.Rule{
+		ID: "admin-grant", Spec: threatrules.SupportedSpec, Version: 1, Title: "Admin grant",
+		Severity: obs.SeverityLow, Status: threatrules.StatusExperimental, Posture: threatrules.PostureDetect,
+		Emit:  threatrules.Emit{Reason: "admin"},
+		Match: `e.gen_ai.tool.call.arguments_text.contains("\"role\":\"admin\"")`,
+		Tests: []threatrules.Fixture{{
+			Name: "none", Verdict: threatrules.VerdictNoMatch,
+			Events: []threatrules.FixtureEvent{{Event: obs.Event{Event: obs.EventInfo{Action: "mcp.tool_invoked"}}}},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var analyzed, written []obs.Event
+	for _, e := range s.events() {
+		if e.Beacon.Event.Action == "mcp.tool_invoked" {
+			analyzed = append(analyzed, e.Beacon)
+			written = append(written, *e.Written())
+		}
+	}
+	if len(analyzed) != 2 {
+		t.Fatalf("mcp.tool_invoked events = %d, want the call and its result", len(analyzed))
+	}
+	for name, events := range map[string][]obs.Event{"analyzed": analyzed, "written": written} {
+		findings, err := threatrules.ScanEvents([]*threatrules.CompiledRule{rule}, events)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(findings) != 1 || findings[0].Events[0].MCP == nil || findings[0].Events[0].GenAI.Tool.Call.Result != nil {
+			t.Errorf("%s: %d findings, want one on the call", name, len(findings))
+		}
+		if line := string(mustJSON(t, events)); strings.Contains(line, secret) {
+			t.Errorf("%s: the token reached an event: %s", name, line)
+		}
+	}
+}
+
+// An MCP call padded past the size Beacon keeps of one event is written without its arguments and
+// with field_truncated set, and its analyzers read it the same way: a rule on the arguments misses
+// it on both, and a rule that asks field_truncated of a call naming an MCP tool finds it on both,
+// once. Its id is the whole event's, as the written line's is.
+func TestOversizedMCPArgumentsReadAsWritten(t *testing.T) {
+	var members []string
+	for i := range 40 {
+		members = append(members, fmt.Sprintf(`"a%02d": "%s"`, i, strings.Repeat("x", obs.DefaultRawStringLimit-100)))
+	}
+	call := `{"type":"tool_use","id":"k1","name":"mcp__iam__grant","input":{` + strings.Join(members, ", ") + `, "role": "admin"}}`
+	reply := `{"id":"msg_1","model":"m","content":[` + call + `]}`
+	p, s := newPipeline(t, Config{})
+	p.Handle(context.Background(), anthropic("c1", gateway.PhaseResponse, "m", reply))
+	p.Close()
+	var e *pipeline.Event
+	for _, ev := range s.events() {
+		if ev.Beacon.Event.Action == "mcp.tool_invoked" {
+			e = ev
+		}
+	}
+	if e == nil {
+		t.Fatal("no MCP call recorded")
+	}
+	line, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var written obs.Event
+	if err := json.Unmarshal(line, &written); err != nil {
+		t.Fatal(err)
+	}
+	if written.Event.ID != e.ID() {
+		t.Errorf("written id %s, want the whole event's %s", written.Event.ID, e.ID())
+	}
+	compile := func(id, match string) *threatrules.CompiledRule {
+		rule, err := threatrules.Compile(&threatrules.Rule{
+			ID: id, Spec: threatrules.SupportedSpec, Version: 1, Title: id,
+			Severity: obs.SeverityLow, Status: threatrules.StatusExperimental, Posture: threatrules.PostureDetect,
+			Emit:  threatrules.Emit{Reason: id},
+			Match: match,
+			Tests: []threatrules.Fixture{{Name: "none", Verdict: threatrules.VerdictNoMatch, Events: []threatrules.FixtureEvent{{}}}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rule
+	}
+	onArguments := compile("admin-grant", `e.gen_ai.tool.call.arguments_text.contains("\"role\":\"admin\"")`)
+	heldBack := compile("mcp-call-held-back", `(e.mcp.server != "" || e.mcp.tool != "") && e.field_truncated`)
+	for name, event := range map[string]obs.Event{"analyzed": e.Beacon, "written": written} {
+		if event.GenAI != nil && event.GenAI.Tool != nil && event.GenAI.Tool.Call != nil && event.GenAI.Tool.Call.Arguments != nil {
+			t.Errorf("%s: arguments kept on an event too large to write whole", name)
+		}
+		for rule, want := range map[*threatrules.CompiledRule]int{onArguments: 0, heldBack: 1} {
+			findings, err := threatrules.ScanEvents([]*threatrules.CompiledRule{rule}, []obs.Event{event})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(findings) != want {
+				t.Errorf("%s: %s found %d, want %d", name, rule.Rule().ID, len(findings), want)
+			}
 		}
 	}
 }
