@@ -1044,6 +1044,65 @@ func TestInspectReportsModeAndOwnershipWithoutValues(t *testing.T) {
 	}
 }
 
+// Antigravity CLI is a manual target, but status reads (never writes) its global config, so it can
+// say whether beacon-managed is there. Its sign-in state lives in Antigravity, so a configured
+// OAuth entry is reported as such, with the /mcp sign-in step, and nothing claims it is signed in.
+func TestInspectReadsAntigravityConfigWithoutWritingIt(t *testing.T) {
+	home := isolate(t)
+	target := mustTarget(t, "antigravity")
+	path := filepath.Join(home, ".gemini", "config", "mcp_config.json")
+
+	statuses, err := Inspect(fileOptions(home), []Target{target})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s := statuses[0]; s.Configured || s.Path != path || !strings.Contains(s.Next, "beacon mcp connect --harness antigravity-cli") {
+		t.Fatalf("missing config: %+v", s)
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("status created the Antigravity config")
+	}
+
+	original := `{"mcpServers": {"beacon-managed": {"serverUrl": "` + testURL + `"}, "other": {"command": "x"}}}`
+	writeFile(t, path, original)
+	statuses, err = Inspect(fileOptions(home), []Target{target})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := statuses[0]
+	if !s.Configured || s.URL != testURL || s.Auth != AuthOAuth || s.ByBeacon {
+		t.Fatalf("oauth entry: %+v", s)
+	}
+	if !strings.Contains(s.Detail, "not visible to Beacon") || !strings.Contains(s.Next, "/mcp") || !strings.Contains(s.Next, "Authenticate") {
+		t.Fatalf("oauth entry does not name the sign-in step: %+v", s)
+	}
+	if got := readFile(t, path); got != original {
+		t.Fatalf("status changed the config:\n%s", got)
+	}
+
+	writeFile(t, path, `{"mcpServers": {"beacon-managed": {"url": "`+testURL+`", "headers": {"Authorization": "Bearer bcn_mcp_literal"}}}}`)
+	statuses, err = Inspect(fileOptions(home), []Target{target})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s = statuses[0]
+	if !s.Configured || s.URL != testURL || s.Auth != AuthToken || s.Next != "" {
+		t.Fatalf("token entry: %+v", s)
+	}
+	if strings.Contains(s.Detail+s.URL+s.Next, "bcn_mcp_") {
+		t.Fatal("status exposes a header value")
+	}
+
+	writeFile(t, path, `{"mcpServers": {"other": {"command": "x"}}}`)
+	statuses, err = Inspect(fileOptions(home), []Target{target})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if statuses[0].Configured || statuses[0].Next == "" {
+		t.Fatalf("absent entry: %+v", statuses[0])
+	}
+}
+
 // Regression: a Codex config whose only MCP server is Beacon's has no [mcp_servers] table left
 // once Beacon's is stripped, which the disconnect check must accept.
 func TestCodexDisconnectAfterEditWhenBeaconsIsTheOnlyServer(t *testing.T) {

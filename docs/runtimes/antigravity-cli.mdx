@@ -78,6 +78,31 @@ Earlier Beacon releases wrote the Antigravity hooks with grouped lifecycle handl
 
 If Antigravity telemetry is missing, check the selected hook level, confirm the hook file contains commands with `--platform antigravity`, and run `beacon endpoint hooks status --harness antigravity`.
 
+## Beacon Cloud MCP
+
+`beacon mcp connect` does not write Antigravity's MCP config; it prints the entry to add. Add `beacon-managed` to the global `~/.gemini/config/mcp_config.json` (or a workspace's `.agents/mcp_config.json`) with only its URL:
+
+```json title="~/.gemini/config/mcp_config.json"
+{
+  "mcpServers": {
+    "beacon-managed": { "serverUrl": "https://mcp.beacon.sh" }
+  }
+}
+```
+
+Then sign in from Antigravity CLI itself. Antigravity keeps the sign-in, not Beacon:
+
+1. Start `agy` and run `/mcp` to open the MCP manager.
+2. Select `beacon-managed`, which is marked `[Auth Needed]`, and press Enter.
+3. Choose **Authenticate**.
+4. Finish the sign-in in the browser, then paste the authorization code into the terminal.
+
+These steps follow [Antigravity's MCP documentation](https://antigravity.google/docs/mcp?tab=cli), which also covers signing out. `agy mcp list` lists the servers Antigravity loaded and their status.
+
+`beacon mcp status --harness antigravity` reads the global config and reports whether `beacon-managed` is there and how it authenticates. It cannot see whether Antigravity has signed in, so for an OAuth entry it says so and prints the steps above. It does not read workspace configs.
+
+To use a personal token instead of OAuth, create one with `beacon mcp token create` (or at [Dashboard → Identity → MCP Access](https://beacon.sh/dashboard/mcp)) and add `"headers": {"Authorization": "Bearer <token>"}` to the entry. Antigravity's documentation describes no variable expansion in this file, so the token is stored in it as written. See [`beacon mcp connect`](/cli/mcp-connect).
+
 ## Related
 
 <Columns cols={2}>
