@@ -361,6 +361,7 @@
                   "cli/endpoint-cursor",
                   "cli/endpoint-copilot",
                   "cli/endpoint-devin",
+                  "cli/endpoint-antigravity",
                   "cli/endpoint-dsh",
                   "cli/endpoint-fx",
                   "cli/endpoint-harness2",
