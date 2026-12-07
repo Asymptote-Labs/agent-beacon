@@ -343,6 +343,7 @@ func candidates(home, wd string) []candidate {
 	items = append(items, factoryCandidates(home, wd)...)
 	items = append(items, copilotCandidates(home)...)
 	items = append(items, opencodeCandidates(home, wd)...)
+	items = append(items, kiloCandidates(home, wd)...)
 	items = append(items, clineCandidates(home, wd)...)
 	items = append(items, piCandidates(home, wd)...)
 	items = append(items, ompCandidates(home, wd)...)
@@ -458,6 +459,16 @@ func opencodeCandidates(home, wd string) []candidate {
 		items = append(items, candidate{runtime: "opencode", path: filepath.Join(dir, "plugins", "beacon.ts"), scope: ScopeUser, format: formatMetadataOnly, kind: KindPlugin})
 	}
 	return append(items, candidate{runtime: "opencode", path: filepath.Join(wd, ".opencode", "plugins", "beacon.ts"), scope: ScopeProject, format: formatMetadataOnly, kind: KindPlugin})
+}
+
+// kiloCandidates resolves the user plugin through KILO_CONFIG_DIR and XDG_CONFIG_HOME, as
+// Kilo does.
+func kiloCandidates(home, wd string) []candidate {
+	items := []candidate{}
+	if dir, err := hooks.KiloConfigDir(home); err == nil {
+		items = append(items, candidate{runtime: "kilo_code", path: filepath.Join(dir, "plugin", "beacon.ts"), scope: ScopeUser, format: formatMetadataOnly, kind: KindPlugin})
+	}
+	return append(items, candidate{runtime: "kilo_code", path: filepath.Join(wd, ".kilo", "plugin", "beacon.ts"), scope: ScopeProject, format: formatMetadataOnly, kind: KindPlugin})
 }
 
 // clineCandidates resolves the user plugin through CLINE_DIR, as Cline does. Project scope is
@@ -1298,6 +1309,8 @@ func beaconManaged(item candidate, data []byte) bool {
 		return strings.Contains(text, hooks.OmoManagedExtensionMarker)
 	case "amp":
 		return strings.Contains(text, hooks.AmpManagedPluginMarker)
+	case "kilo_code":
+		return strings.Contains(text, hooks.KiloManagedPluginMarker)
 	case "grok":
 		return strings.Contains(text, "beacon-managed-grok-hooks:v1")
 	// Matched on the hook command rather than on a marker, because Beacon merges into Qwen's own

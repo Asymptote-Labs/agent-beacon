@@ -243,6 +243,7 @@ var inventoryJobPathEnv = []string{
 	"OPENCLAW_STATE_DIR",
 	"XDG_CONFIG_HOME",              // Amp, Muse, OpenCode, and VS Code on Linux
 	"OPENCODE_CONFIG_DIR",          // OpenCode
+	"KILO_CONFIG_DIR",             // Kilo Code
 	"PI_CODING_AGENT_DIR",          // Pi, Oh My Pi's default profile, and OMO's last fallback
 	"OMO_CODING_AGENT_DIR",         // OMO
 	"SENPI_CODING_AGENT_DIR",       // OMO's legacy name
@@ -1685,6 +1686,8 @@ func configureHarnesses(cfg endpointconfig.Config) ([]string, error) {
 			paths = append(paths, path)
 		case "opencode":
 			return paths, fmt.Errorf("opencode telemetry is installed with `beacon endpoint hooks install --harness opencode`, not endpoint install")
+		case "kilo", "kilo_code", "kilo-code", "kilocode":
+			return paths, fmt.Errorf("Kilo Code telemetry is installed with `beacon endpoint hooks install --harness kilo`, not endpoint install")
 		case "cline":
 			return paths, fmt.Errorf("Cline telemetry is installed with `beacon endpoint hooks install --harness cline`, not endpoint install")
 		case "pi", "pi_cli":
