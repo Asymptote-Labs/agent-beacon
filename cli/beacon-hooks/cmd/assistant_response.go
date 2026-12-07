@@ -17,6 +17,11 @@ import (
 // for a runtime that never wrote it is a guess about what it would mean there.
 var lastAssistantMessagePlatforms = map[string]bool{
 	"claude": true,
+	// Junie documents `last_assistant_message` on Stop under Claude Code's name for it.
+	juniePlatform: true,
+	// Cortex Code sends `last_assistant_message` with Claude Code's meaning on SubagentStop. Its
+	// Stop carries none today; reading the key here records the reply if a release adds it.
+	cortexPlatform: true,
 }
 
 // stopAssistantResponse is the agent's final reply as this platform's Stop payload reports it, or

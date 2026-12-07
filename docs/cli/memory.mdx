@@ -53,7 +53,7 @@ Preview selected traces and estimated evaluator calls without a network request:
 beacon memory evaluations run --dry-run --limit 10
 ```
 
-Evaluate one trace with TypeSafe Jev:
+Evaluate one trace with TypeSafe Jev (the default evaluator):
 
 ```bash
 TYPESAFE_API_KEY=... beacon memory evaluations run \
@@ -134,7 +134,7 @@ reason, for example `Not promoted: eval_... (task_success 0.27 is below 0.50)`.
 Without `--trace`, the selection skips traces that are a single event with no
 session, such as OTLP metric samples. They carry nothing to learn from, and each
 fresh sample would otherwise sort above the real sessions and consume the run's
-Jev calls. `--limit` counts traces before the skip, so a run can select fewer
+evaluator calls. `--limit` counts traces before the skip, so a run can select fewer
 sessions than the limit.
 
 Because each trace is scoped to its own repository, the `--json` result names a
@@ -151,7 +151,7 @@ beacon memory evaluations show <evaluation-id>
 
 ## Write a candidate yourself
 
-Jev scores a trace; it does not read it. When you, or an agent acting for you, have
+Jev and SubQ score traces; they do not draft lessons from them. When you, or an agent acting for you, have
 read a trace and know the lesson, write the candidate directly. No evaluator is
 called, so this also works where external evaluation is not allowed:
 
@@ -171,7 +171,7 @@ without tags Beacon records `beacon`, the kind, and the harness.
 
 The candidate waits for `candidates approve` like any other, and the same
 [lesson shape](/concepts/cross-harness-memory) applies. It has no
-`source_evaluation_id`, which is how you tell an authored candidate from a Jev-scored
+`source_evaluation_id`, which is how you tell an authored candidate from an evaluator-scored
 one in `candidates list --json`.
 
 ## Review candidates
@@ -314,5 +314,32 @@ approved memory, separate from this local store. See
 ## Network boundary
 
 `beacon memory evaluations run` is the only command in this workflow that can call
-Jev, and only when it is not run with `--dry-run`. Beacon hooks and normal endpoint
-capture remain local-only and do not call Jev.
+an external evaluator, and only when it is not run with `--dry-run`. Beacon hooks and
+normal endpoint capture remain local-only and never call Jev, SubQ, or any other
+external evaluator.
+
+Beacon selects the evaluator from `--evaluator <jev|subq>`, then `BEACON_EVALUATOR`,
+and defaults to `jev`:
+
+- **TypeSafe Jev (`jev`, default):** posts to `--jev-endpoint` /
+  `BEACON_JEV_ENDPOINT` (default `https://api.typesafe.ai/v1/systemone`), using model
+  `--jev-model` / `BEACON_JEV_MODEL` (`jev-latest`) and authenticating with a Bearer
+  token from `--jev-api-key`, `TYPESAFE_API_KEY`, or `BEACON_JEV_API_KEY`.
+- **SubQ (`subq`):** posts to `--subq-endpoint` / `BEACON_SUBQ_ENDPOINT` (default
+  `https://api.subq.ai/v1/systemone`), using model `--subq-model` /
+  `BEACON_SUBQ_MODEL` (`subq-snap-preview`) and authenticating with a Bearer token
+  from `--subq-api-key`, `SUBQ_API_KEY`, or `BEACON_SUBQ_API_KEY`.
+
+For each selected trace, the JSON request contains `model`, `questions` (the three
+rubric `noul` questions: `task_success`, `reusable_correction`, and
+`evidence_supported`), and `state` (`rubric_version`, `rubric_hash`, and a bounded
+trace projection `trace`). The trace projection includes `trace_id`, `title`,
+`harness`, `repository` (the remote URL when present, otherwise the local path), and
+at most 80 events — longer traces keep the first 40 and last 40 events with one
+synthetic `omitted` middle entry. Each projected event carries `number`, `type`,
+`action`, `title`, `summary`, and `content` (from event content text, or `command`
+text when content is empty), with text fields trimmed, secret-redacted, and capped at
+1,200 characters.
+
+Running with `--dry-run` builds the trace projection and estimates calls and cost
+locally without sending a network request.

@@ -15,7 +15,7 @@ memory, and expose approved knowledge back to future agents through MCP or Agent
 Skills.
 
 Nothing in this workflow runs from hooks. Normal endpoint capture stays local and
-does not call Jev or any other external evaluator.
+does not call Jev, SubQ, or any other external evaluator.
 
 ## Workflow
 
@@ -32,16 +32,18 @@ The loop is:
 This is deliberately review-gated. Evaluator probabilities help rank and classify traces;
 they do not automatically rewrite instructions, install skills, or execute actions.
 
-## Jev evaluation
+## Trace evaluation
 
-`beacon memory evaluations run` can call TypeSafe Jev's System One API with a
-bounded, redacted trace projection. Beacon sends typed yes/no questions such as:
+`beacon memory evaluations run` can call an external System One evaluator—TypeSafe
+Jev by default, or SubQ with `--evaluator subq` (`BEACON_EVALUATOR=subq`)—with a
+bounded, redacted trace projection (up to 80 events, with text fields redacted and
+capped at 1,200 characters). Beacon sends typed yes/no questions such as:
 
 - Did the trace complete the engineering task successfully?
 - Does the trace contain a reusable correction or debugging pattern?
 - Is the reusable lesson supported by concrete trace evidence?
 
-Jev returns probabilities. TypeSafe System One models do not generate
+Both evaluators return probabilities. System One models do not generate
 explanations or rationale. Beacon stores those probabilities with the trace
 provenance, evaluator model, and usage metadata when the API reports it.
 
@@ -153,10 +155,15 @@ install and publishing matrix.
 
 ## Privacy boundary
 
-- Hooks never call Jev or SubQ.
-- Dry runs do not call an evaluator.
-- Evaluator calls are made only by the explicit `beacon memory evaluations run` command.
-- Trace projections are bounded and redacted before being sent.
+- Hooks and normal endpoint capture remain local and never call Jev, SubQ, or any other
+  external evaluator.
+- Dry runs (`--dry-run`) build previews locally and make no network request.
+- External evaluation calls (`https://api.typesafe.ai/v1/systemone` for Jev or
+  `https://api.subq.ai/v1/systemone` for SubQ, unless overridden) are made only by the
+  explicit `beacon memory evaluations run` command.
+- Sent payloads contain only `model`, rubric questions and metadata, and the bounded,
+  secret-redacted trace projection (up to 80 events, 1,200 characters per text field);
+  see the [`beacon memory` network boundary](/cli/memory#network-boundary).
 - Candidate approval and skill installation are explicit CLI actions.
 - The dashboard's Memory page is read-only; review transitions and skill writes stay
   in the CLI.

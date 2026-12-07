@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"runtime"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/logging"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/policy"
@@ -76,15 +79,21 @@ func (d policyDenial) emit() {
 func enforcePolicy(logger *logging.Logger, input map[string]interface{}, sessionID string, phase policycontract.Phase) *policyDenial {
 	// A duplicate Cursor run records nothing, so it must not decide anything either: a deny here
 	// would block a call with no record of why. Beacon's own Cursor hook asks the provider.
-	if !policy.Enabled() || duplicateCursorRun {
+	if !policy.Enabled() || duplicateCursorRun || duplicateCortexRun {
 		return nil
 	}
 	candidate := newPolicyCandidate(input, sessionID)
-	resp := policy.Evaluate(context.Background(), policy.Request{
-		Phase:    phase,
-		Platform: platformFlag,
-		Event:    candidate.event(),
-	})
+	// A call that changes several files is asked about once per file, and the first denial
+	// decides: a rule that blocks a write to one path must not be bypassed by patching that path
+	// alongside others.
+	candidates := junieApplyPatchCandidates(input, candidate)
+	if len(candidates) == 0 {
+		candidates = []policyCandidate{candidate}
+	}
+	resp, denied := evaluateCandidates(phase, candidates)
+	if denied >= 0 {
+		candidate = candidates[denied]
+	}
 	if !resp.Denied() {
 		return nil
 	}
@@ -99,6 +108,102 @@ func enforcePolicy(logger *logging.Logger, input map[string]interface{}, session
 	}
 	emitPolicyDenied(logger, input, candidate, resp, reason)
 	return deny
+}
+
+// policyConcurrency is how many provider processes one call runs at once: the CPUs this process
+// may use (GOMAXPROCS, which follows a container's CPU quota), capped. A provider is judged by
+// whether it answers within policy.Timeout when run alone, so running more copies than that would
+// make every request slower than it -- and a request that times out fails open, which would let an
+// agent turn a working provider into an allow by padding a patch with files.
+func policyConcurrency() int {
+	n := runtime.GOMAXPROCS(0)
+	if n < 1 {
+		return 1
+	}
+	if n > maxConcurrentPolicyRequests {
+		return maxConcurrentPolicyRequests
+	}
+	return n
+}
+
+// maxConcurrentPolicyRequests caps policyConcurrency on hosts with many cores.
+const maxConcurrentPolicyRequests = 16
+
+// policyCallBudget bounds how long one call may spend asking the provider about its files. It sits
+// well inside the shortest pre-tool hook timeout Beacon installs where a call can name several
+// files (Junie's 30 s), so the hook always answers rather than being killed.
+var policyCallBudget = 20 * time.Second
+
+// errPatchTooLargeToCheck is the reason a call is refused when Beacon could not get the provider's
+// answer about every one of its files inside policyCallBudget.
+const errPatchTooLargeToCheck = "Beacon could not get the policy provider's answer about every file of this patch in time; split it into smaller patches"
+
+// evaluateCandidates asks the provider about every candidate and returns the first denial in
+// candidate order, with its index; or, when the budget ran out before every candidate was asked,
+// a denial of the whole call with index -1; or an allow and -1.
+//
+// The requests run concurrently, as many at once as policyConcurrency allows, and each one starts
+// only if a full policy.Timeout still fits in policyCallBudget, so every request that runs gets the
+// time a lone request gets. A file can then be left without an answer two ways: Beacon never asked,
+// because the call named more files than fit in the budget, or the provider failed or timed out on
+// it. The two are treated alike. When the provider answered any other file of the call, it is
+// working, and allowing the unanswered files would let an agent get a denied path past it: by
+// padding a patch until that path is never asked about, or by running enough copies at once that a
+// provider whose speed is not set by the CPU (a network lookup, a lock) times out on it. So the
+// call is refused, with a reason that tells the agent to split it. Only when the provider answered
+// no file at all is it not working, and the call fails open as any call to a broken provider does.
+//
+// One candidate is a call as it always was: asked once, never refused for size.
+func evaluateCandidates(phase policycontract.Phase, candidates []policyCandidate) (policycontract.Response, int) {
+	responses := make([]policycontract.Response, len(candidates))
+	asked := make([]bool, len(candidates))
+	answered := make([]bool, len(candidates))
+	deadline := time.Now().Add(policyCallBudget)
+	slots := make(chan struct{}, policyConcurrency())
+	var wg sync.WaitGroup
+	for i := range candidates {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			if len(candidates) > 1 && time.Until(deadline) < policy.Timeout {
+				return
+			}
+			asked[i] = true
+			responses[i], answered[i] = policy.EvaluateAnswered(context.Background(), policy.Request{
+				Phase:    phase,
+				Platform: platformFlag,
+				Event:    candidates[i].event(),
+			})
+		}(i)
+	}
+	wg.Wait()
+	for i, resp := range responses {
+		if resp.Denied() {
+			return resp, i
+		}
+	}
+	// A file with no answer -- never asked, or asked and failed or timed out -- refuses a call of
+	// several files whenever the provider answered any other: it is working, and allowing the file
+	// would let a denied path through (see above). A provider that answered nothing at all is not
+	// working, and a call to it fails open however many files it names. One candidate is never
+	// refused here: its failure is the seam's ordinary fail-open.
+	unanswered, anyAnswered := false, false
+	for i := range candidates {
+		if asked[i] && answered[i] {
+			anyAnswered = true
+		} else {
+			unanswered = true
+		}
+	}
+	if len(candidates) > 1 && unanswered && anyAnswered {
+		return policycontract.Response{Decision: policycontract.DecisionDeny, Reason: errPatchTooLargeToCheck}, -1
+	}
+	if len(responses) == 0 {
+		return policycontract.Response{}, -1
+	}
+	return responses[0], -1
 }
 
 // newPolicyCandidate builds the candidate from hook input the same way the
@@ -247,6 +352,15 @@ func policyDenyFor(reason string, phase policycontract.Phase) *policyDenial {
 	}
 	if platformFlag == kimiPlatform {
 		return kimiPolicyDenial(reason, phase)
+	}
+	if platformFlag == juniePlatform {
+		return juniePolicyDenial(reason, phase)
+	}
+	if platformFlag == cortexPlatform {
+		return cortexPolicyDenial(reason, phase)
+	}
+	if platformFlag == auggiePlatform {
+		return auggiePolicyDenial(reason, phase)
 	}
 	if response := policyDenyResponse(reason, phase); response != nil {
 		return &policyDenial{response: response}

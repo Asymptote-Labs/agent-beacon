@@ -21,6 +21,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/gateway"
 	"github.com/asymptote-labs/agent-beacon/gateway/internal/jsonscan"
 	"github.com/asymptote-labs/agent-beacon/gateway/llm"
+	"github.com/asymptote-labs/agent-beacon/gateway/store"
 )
 
 // Path is where LiteLLM posts guardrail calls under the configured api_base.
@@ -35,24 +36,37 @@ const maxBody = 64 << 20
 
 // Config configures the adapter.
 type Config struct {
-	Name string `yaml:"name"`
-	Addr string `yaml:"addr"`
+	Name          string `yaml:"name"`
+	Addr          string `yaml:"addr"`
+	UsageCallback bool   `yaml:"usage_callback"`
 }
 
 type adapter struct {
-	cfg Config
-	log *slog.Logger
+	cfg        Config
+	log        *slog.Logger
+	usageStore store.Store
 }
 
 // New returns the adapter.
 func New(cfg Config, log *slog.Logger) (gateway.Adapter, error) {
+	return NewWithStore(cfg, log, nil)
+}
+
+// NewWithStore uses the gateway's expiring store to join optional usage callbacks across replicas.
+func NewWithStore(cfg Config, log *slog.Logger, st store.Store) (gateway.Adapter, error) {
+	if cfg.UsageCallback && st == nil {
+		return nil, errors.New("litellm usage_callback requires a call store")
+	}
+	if log == nil {
+		log = slog.New(slog.DiscardHandler)
+	}
 	if cfg.Name == "" {
 		cfg.Name = "litellm"
 	}
 	if cfg.Addr == "" {
 		cfg.Addr = "127.0.0.1:4019"
 	}
-	return &adapter{cfg: cfg, log: log}, nil
+	return &adapter{cfg: cfg, log: log, usageStore: st}, nil
 }
 
 func (a *adapter) Name() string { return a.cfg.Name }
@@ -60,6 +74,9 @@ func (a *adapter) Name() string { return a.cfg.Name }
 func (a *adapter) Serve(ctx context.Context, h gateway.Handler) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("POST "+Path, func(w http.ResponseWriter, r *http.Request) { a.guardrail(w, r, h) })
+	if a.cfg.UsageCallback {
+		mux.HandleFunc("POST "+usagePath, func(w http.ResponseWriter, r *http.Request) { a.usage(w, r, h) })
+	}
 	return gateway.ServeHTTP(ctx, a.cfg.Addr, mux, a.log.With("gateway", a.cfg.Name))
 }
 
@@ -145,7 +162,18 @@ func (a *adapter) guardrail(w http.ResponseWriter, r *http.Request, h gateway.Ha
 		c.BodyBytes = int64(cap(c.Body) + cap(c.RequestBody))
 	}
 	handed = true
+	var correlate *store.Entry
+	if a.cfg.UsageCallback && c.ID != "" && c.Phase == gateway.PhaseRequest {
+		if entry, err := a.callEntry(c, req.RequestData.KeyHash, req.TraceID != ""); err != nil {
+			a.log.Warn("could not correlate LiteLLM token usage", "error", err)
+		} else {
+			correlate = &entry
+		}
+	}
 	writeVerdict(w, h.Handle(r.Context(), c))
+	if correlate != nil {
+		go a.remember(r.Context(), *correlate)
+	}
 }
 
 // unread is a callout that goes unrecorded before its payload is read (refused, too large, cut

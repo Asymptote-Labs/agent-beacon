@@ -180,7 +180,7 @@ func TestEveryScannedRuntimeHasAnExpectation(t *testing.T) {
 	scanned := []string{
 		"antigravity_cli", "claude_code", "cline", "codex_cli", "copilot_cli", "cursor",
 		"deepseek_harness", "devin-cli", "devin-desktop", "factory", "gemini_cli", "grok", "hermes",
-		"amp", "kimi_code", "kiro", "muse_code", "omo_senpi", "omp", "openclaw_gateway", "opencode",
+		"amp", "junie_cli", "kimi_code", "kiro", "muse_code", "omo_senpi", "omp", "openclaw_gateway", "opencode",
 		"openhands", "pi_cli", "prime_agent", "qwen_code", "vscode",
 	}
 	for _, runtime := range scanned {

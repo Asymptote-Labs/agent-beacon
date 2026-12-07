@@ -391,6 +391,51 @@ func NormalizeHarnessName(name string) string {
 		lower == "kimi_code_acp" || lower == "kimi-code-acp" ||
 		lower == "moonshot_kimi_code" || lower == "moonshot-kimi-code":
 		return "kimi_code"
+	// Snowflake Cortex Code ("CoCo"), Snowflake's coding agent CLI, run as `cortex`. Beacon reaches
+	// it only through its hooks, and the `--platform cortex` Beacon's installer writes is the one
+	// writer of this name today: Cortex Code has no OpenTelemetry export.
+	//
+	// Equality against a closed set rather than Contains(lower, "cortex"), because the word names
+	// several other products a log can mention: Snowflake's Cortex AI services (Cortex Analyst,
+	// Cortex Search, the Cortex LLM functions), Palo Alto Networks' Cortex XDR and XSOAR, and the
+	// CNCF Cortex metrics store. None of them is a coding agent, and none is spelled exactly as one
+	// of these. Bare `cortex` is IN the set, as bare `kimi` is above: it is the binary's name and
+	// so the value Beacon's flag carries, and the products above are never spelled as just that
+	// word in a harness field. Bare `snowflake` and `snowflake cortex` are not: they name the
+	// vendor and its AI platform, not this runtime. Nor is `coco`, the product's nickname, which is
+	// an ordinary word.
+	case lower == "cortex" || lower == "cortex_code" || lower == "cortex-code" || lower == "cortex code" ||
+		lower == "cortexcode" || lower == "cortex_code_cli" || lower == "cortex-code-cli" ||
+		lower == "snowflake_cortex_code" || lower == "snowflake-cortex-code" || lower == "snowflake cortex code":
+		return "cortex_code"
+	// Auggie is Augment Code's terminal coding agent (`auggie`, npm @augmentcode/auggie). Auggie
+	// 1.x is a rewrite on top of the pi coding agent, but it keeps its own binary, settings and
+	// hook system (`~/.augment/settings.json`), so it is its own harness rather than pi_cli. The
+	// canonical spelling is the binary's name, which is also the `--platform` value Beacon's
+	// installer writes. `augment` and `augment code` are the vendor's names for the same agent.
+	//
+	// Equality against a closed set rather than Contains(lower, "augment"): "augment" is an
+	// ordinary English word that turns up in tool names, models and products that are not this
+	// agent ("augmented", "augmentation", retrieval-augmented anything).
+	case lower == "auggie" || lower == "auggie_cli" || lower == "auggie-cli" || lower == "auggie cli" ||
+		lower == "augment" || lower == "augment_code" || lower == "augment-code" || lower == "augment code" ||
+		lower == "augmentcode" || lower == "@augmentcode/auggie" || lower == "augmentcode/auggie":
+		return "auggie"
+	// Junie CLI is JetBrains' terminal coding agent (`junie`, npm @jetbrains/junie). The canonical
+	// spelling is `junie_cli`, after gemini_cli and copilot_cli: the same agent also runs inside
+	// JetBrains IDEs, and the hooks Beacon installs live in the CLI's own `~/.junie/config.json`,
+	// which is the surface this name records.
+	//
+	// Equality against a closed set rather than Contains(lower, "junie"), for the reason every
+	// recent runtime gives: JetBrains names its other AI products beside this one -- the AI
+	// Assistant, Mellum, the IDE-embedded MCP server (`mcp_ijembedded_*` tool names) -- and a
+	// substring rule on the vendor word would file any of them here. Bare `jetbrains` is therefore
+	// not in the set. Bare `junie` is, because it is the binary's name and the `--platform` value
+	// Beacon's own installer writes.
+	case lower == "junie" || lower == "junie_cli" || lower == "junie-cli" || lower == "junie cli" ||
+		lower == "juniecli" || lower == "jetbrains_junie" || lower == "jetbrains-junie" || lower == "jetbrains junie" ||
+		lower == "@jetbrains/junie" || lower == "jetbrains/junie":
+		return "junie_cli"
 	// Harness² (google-research/harness2) is a framework that drives other agents rather than
 	// being one: it refines an OpenCode or Codex executor's harness by running that executor over
 	// benchmark tasks, many times per task. Beacon reads the trajectories it records under its runs

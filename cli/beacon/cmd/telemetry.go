@@ -22,6 +22,9 @@ var (
 // about to run. Scheduled jobs run through here too, so the events they send work there, but no
 // command sends an event just for having run.
 func startTelemetry(cmd *cobra.Command, _ []string) {
+	// A Windows scheduled task's environment arrives through --job-env; it has to be in place
+	// before telemetry reads its opt-out variables.
+	applyScheduledJobEnv(cmd)
 	if !telemetryApplies(cmd) {
 		return
 	}

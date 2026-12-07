@@ -100,15 +100,22 @@ var runtimes = []Runtime{
 				if s.Subagent {
 					return nil, false
 				}
+				// A transcript outside the projects directory is not found by its id; Claude Code
+				// resumes it by path.
+				if s.Store == claudeStoreRecorded {
+					return []string{"--resume", s.SourcePath}, true
+				}
 				return []string{"--resume", s.ID}, true
 			},
 			NewSession: func(prompt string) []string { return []string{prompt} },
 		},
 	},
+	// The Codex desktop app keeps its rollouts in the same store, so a codex_desktop log row is a
+	// session this entry already lists.
 	{
 		Harness:   HarnessCodex,
 		Label:     "Codex CLI",
-		Aliases:   []string{"codex", "codex-cli"},
+		Aliases:   []string{"codex", "codex-cli", "codex_desktop"},
 		NewSource: func(dir string) Source { return &codexSource{dir: dir} },
 		Command: &runtimeCommand{
 			Executable: "codex",

@@ -98,6 +98,37 @@ function Stop-BeaconUserProcesses {
     }
 }
 
+# Removes the Task Scheduler tasks of Beacon's scheduled jobs (the inventory heartbeat and the session
+# sync) that run this package's beacon.exe.
+#
+# A system endpoint's tasks are named BeaconInventory and BeaconSessionSync, and `endpoint uninstall
+# --system` deletes them; this is the fallback for when it could not finish. A user-mode endpoint's
+# tasks carry the account (BeaconInventory.DOMAIN_name), and nothing `endpoint uninstall --system`
+# does reaches them, so on a removal they would go on starting a beacon.exe that no longer exists.
+# -IncludeUserTasks removes those too, but only the ones whose action runs this package's beacon.exe:
+# a person's own beacon from elsewhere keeps its tasks. An upgrade keeps them, since the path they run
+# is the one the new version installs.
+function Remove-BeaconScheduledTasks {
+    param([string]$Beacon, [switch]$IncludeUserTasks)
+    $ErrorActionPreference = 'Continue'
+    if (-not (Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue)) { return }
+    Get-ScheduledTask -TaskPath '\' -ErrorAction SilentlyContinue |
+        Where-Object { $_.TaskName -match '^Beacon(Inventory|SessionSync)(\..+)?$' } |
+        Where-Object {
+            $isSystemTask = $_.TaskName -notmatch '\.'
+            $runsPackage = @($_.Actions | Where-Object {
+                # Windows paths compare without regard to case, and a user task's path is the one
+                # beacon was launched by, so both checks ignore it (String.Contains would not).
+                ($_.Execute -eq $Beacon) -or ($_.Arguments -and $_.Arguments.IndexOf($Beacon, [StringComparison]::OrdinalIgnoreCase) -ge 0)
+            }).Count -gt 0
+            ($isSystemTask -or $IncludeUserTasks) -and $runsPackage
+        } |
+        ForEach-Object {
+            Write-BeaconPackageLog "removing the scheduled task $($_.TaskName), which runs $Beacon"
+            Unregister-ScheduledTask -TaskName $_.TaskName -TaskPath '\' -Confirm:$false -ErrorAction SilentlyContinue
+        }
+}
+
 function Get-EnvOrDefault {
     param([string]$Name, [string]$Default)
     $value = [Environment]::GetEnvironmentVariable($Name)
@@ -203,6 +234,14 @@ if ($code -eq $script:BeaconTimeoutExitCode) {
 # After `endpoint uninstall`, which has stopped the services, so what is left running the package's
 # binaries is a user-mode endpoint's.
 Stop-BeaconUserProcesses -InstallRoot $installRoot
+# The system tasks are `endpoint uninstall`'s to remove; this catches what a timed-out or failed run
+# left. A removal also takes the user-mode tasks that would start the package's beacon.exe once it
+# is gone; an upgrade keeps them, since they run the path the new version installs.
+if ([string]::IsNullOrWhiteSpace($UpgradingProductCode)) {
+    Remove-BeaconScheduledTasks -Beacon $beaconBin -IncludeUserTasks
+} else {
+    Remove-BeaconScheduledTasks -Beacon $beaconBin
+}
 
 if ($null -ne $stash) {
     try {

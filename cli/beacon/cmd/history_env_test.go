@@ -8,6 +8,7 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/account"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/telemetry"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 )
@@ -52,6 +53,9 @@ func TestMain(m *testing.M) {
 	shareAutoCloud = func() (bool, string) { return false, "" }
 	// The dashboard commands must not depend on the system config of the machine running the tests.
 	dashboardSystemDisabled = func() (bool, error) { return false, nil }
+	// On Windows the scheduled jobs are Task Scheduler tasks: an install under test must not
+	// register real ones.
+	service.ReplaceTaskSchedulerForTests(service.AbsentTaskScheduler)
 	code := m.Run()
 	_ = os.RemoveAll(dir)
 	os.Exit(code)

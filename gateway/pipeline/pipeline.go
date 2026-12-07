@@ -260,6 +260,23 @@ func (p *Pipeline) Handle(ctx context.Context, c *gateway.Call) gateway.Verdict 
 		released(c)
 		return v
 	}
+	return p.handle(ctx, c)
+}
+
+// Report implements gateway.Reporter: it handles c as Handle does when an analysis slot frees in
+// time, and otherwise counts the refusal without recording c as gone through unrecorded.
+func (p *Pipeline) Report(ctx context.Context, c *gateway.Call) bool {
+	if !p.analyze(ctx) {
+		p.overloaded("analysis slots")
+		released(c)
+		return false
+	}
+	p.handle(ctx, c)
+	return true
+}
+
+// handle runs c in the analysis slot its caller took.
+func (p *Pipeline) handle(ctx context.Context, c *gateway.Call) gateway.Verdict {
 	if c.Time.IsZero() {
 		c.Time = time.Now()
 	}
@@ -427,6 +444,9 @@ func decode(c *gateway.Call) error {
 			return fmt.Errorf("decode request: %w", err)
 		}
 		c.Request = r
+		if c.Stream {
+			r.Stream = true
+		}
 		if c.Model == "" {
 			c.Model = r.Model
 		}
@@ -437,7 +457,7 @@ func decode(c *gateway.Call) error {
 		if c.Body == nil {
 			return errors.New("response call carries no content")
 		}
-		r, err := codec.DecodeResponse(c.Protocol, c.Body)
+		r, err := codec.DecodeResponseWithRequest(c.Protocol, c.Body, c.RequestBody)
 		if err != nil {
 			return fmt.Errorf("decode response: %w", err)
 		}

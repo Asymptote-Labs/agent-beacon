@@ -993,8 +993,9 @@ func plannedInstallActions(repair bool, kind service.Kind, otlpTargets, hookTarg
 }
 
 // plannedScheduledJob is the plan's line for one scheduled job, and whether the install will start
-// it. An install skips a job on a host with no scheduler for it (Windows, or a supervised collector
-// in a container or under WSL) and says why, so the plan says the same. It used to name a launchd
+// it. An install skips a job on a host with no scheduler for it (a supervised collector in a
+// container or under WSL) and says why, so the plan says the same; on Windows the target is the
+// Task Scheduler definition Beacon registers. It used to name a launchd
 // plist under ~/Library/LaunchAgents there, and a step that started the job, neither of which the
 // install does.
 func plannedScheduledJob(job service.ScheduledJob, name string) (plannedAction, bool) {
@@ -1083,10 +1084,12 @@ var userScopeOnlyHookTargets = map[string]bool{
 	// all: its project-local .kimi-code directory holds a workspace override and an MCP server
 	// list, neither of which can register a hook.
 	"kimi": true,
+	// Junie ignores the hooks in a project's .junie/config.json as untrusted.
+	"junie": true,
 }
 
 func allHookTargetsForLevel() []string {
-	all := []string{"cursor", "codex", "vscode", "factory", "opencode", "openhands", "kiro", "kimi", "dsh", "cline", "pi", "omp", "prime", "omo", "amp", "openclaw", "grok", "qwen", "muse", "hermes", "devin-cli", "devin-desktop", "antigravity"}
+	all := []string{"cursor", "codex", "vscode", "factory", "opencode", "openhands", "kiro", "kimi", "junie", "dsh", "cline", "pi", "omp", "prime", "omo", "amp", "openclaw", "grok", "qwen", "muse", "hermes", "devin-cli", "devin-desktop", "antigravity"}
 	if endpointOpts.hookLevel != "project" {
 		return all
 	}
@@ -1177,6 +1180,9 @@ func hookStatusesWithConfig(targets []string, cfg endpointconfig.Config) map[str
 			// mounts the bridge at it rides along in Raw, where the JSON output keeps it -- this
 			// struct carries one path and the install has two.
 			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.HooksPath, Raw: status}
+		case "junie":
+			status := endpointhooks.JunieHookStatus(endpointhooks.JunieOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
+			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.ConfigPath, Raw: status}
 		case "kimi":
 			status := endpointhooks.KimiHookStatus(endpointhooks.KimiOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
 			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.HooksPath, Raw: status}

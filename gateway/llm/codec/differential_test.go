@@ -3,7 +3,10 @@ package codec
 import (
 	"os"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -108,6 +111,119 @@ func TestRepeatedMembersKeepEveryValue(t *testing.T) {
 			}
 		}
 		checkSkim(t, tc.p, []byte(tc.body))
+	}
+}
+
+// A member repeated many times decodes in time proportional to the body (GHSA-rrv8-qv3v-2m4q).
+// Each repeat used to copy every value kept before it, so a body repeating a content member n
+// times was quadratic: 1 MB of repeats, a few kilobytes gzipped, held an analysis slot for over a
+// minute. The bytes a decode allocates are measured for n and 8n repeats: linear growth is about
+// eight times as many, quadratic about sixty-four. Every value is still on record.
+func TestRepeatedMembersDecodeInLinearTime(t *testing.T) {
+	rep := func(member string, n int) string {
+		var b strings.Builder
+		for i := range n {
+			b.WriteString(strings.ReplaceAll(member, "VALUE", "v"+strconv.Itoa(i)) + ",")
+		}
+		return b.String()
+	}
+	for _, tc := range []struct {
+		name string
+		p    llm.Protocol
+		body func(n int) string
+	}{
+		{"message content", llm.AnthropicMessages, func(n int) string {
+			return `{"model":"m","max_tokens":1,"messages":[{"role":"user",` + rep(`"content":[{"type":"text","text":"VALUE"}]`, n) + `"x":1}]}`
+		}},
+		{"block text", llm.AnthropicMessages, func(n int) string {
+			return `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"text",` + rep(`"text":"VALUE"`, n) + `"x":1}]}]}`
+		}},
+		{"tool_result content", llm.AnthropicMessages, func(n int) string {
+			return `{"model":"m","max_tokens":1,"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t",` + rep(`"content":[{"type":"text","text":"VALUE"}]`, n) + `"x":1}]}]}`
+		}},
+		{"system", llm.AnthropicMessages, func(n int) string {
+			return `{"model":"m","max_tokens":1,` + rep(`"system":[{"type":"text","text":"VALUE"}]`, n) + `"messages":[{"role":"user","content":"hi"}]}`
+		}},
+		{"message content", llm.OpenAIChat, func(n int) string {
+			return `{"model":"m","messages":[{"role":"user",` + rep(`"content":[{"type":"text","text":"VALUE"}]`, n) + `"x":1}]}`
+		}},
+		{"refusal", llm.OpenAIChat, func(n int) string {
+			return `{"model":"m","messages":[{"role":"user","content":"q"},{"role":"assistant","content":"a",` + rep(`"refusal":"VALUE"`, n) + `"x":1},{"role":"user","content":"q"}]}`
+		}},
+		{"tools", llm.OpenAIChat, func(n int) string {
+			return `{"model":"m",` + rep(`"tools":[{"type":"function","function":{"name":"VALUE"}}]`, n) + `"messages":[{"role":"user","content":"hi"}]}`
+		}},
+		{"message content", llm.OpenAIResponses, func(n int) string {
+			return `{"model":"m","input":[{"type":"message","role":"user",` + rep(`"content":[{"type":"input_text","text":"VALUE"}]`, n) + `"x":1}]}`
+		}},
+		{"input", llm.OpenAIResponses, func(n int) string { return `{"model":"m",` + rep(`"input":"VALUE"`, n) + `"x":1}` }},
+		{"contents", llm.GeminiGenerateContent, func(n int) string {
+			return `{` + rep(`"contents":[{"role":"user","parts":[{"text":"VALUE"}]}]`, n) + `"x":1}`
+		}},
+		{"systemInstruction", llm.GeminiGenerateContent, func(n int) string {
+			return `{` + rep(`"systemInstruction":{"parts":[{"text":"VALUE"}]}`, n) + `"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`
+		}},
+	} {
+		const n = 2000
+		allocated := func(body []byte) uint64 {
+			var before, after runtime.MemStats
+			runtime.GC()
+			runtime.ReadMemStats(&before)
+			if _, err := DecodeRequest(tc.p, body); err != nil {
+				t.Fatalf("%s %s: %v", tc.p, tc.name, err)
+			}
+			runtime.ReadMemStats(&after)
+			return after.TotalAlloc - before.TotalAlloc
+		}
+		small, large := []byte(tc.body(n)), []byte(tc.body(8*n))
+		allocated(small) // warm the pools
+		if a, b := allocated(small), allocated(large); b > 20*a {
+			t.Errorf("%s %s: %d repeats allocate %d bytes, %d repeats %d: decoding is not linear in the repeats", tc.p, tc.name, n, a, 8*n, b)
+		}
+		req, err := DecodeRequest(tc.p, large)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := recorded(req)
+		for _, w := range []string{"v0", "v" + strconv.Itoa(8*n-1)} {
+			if !strings.Contains(got, w) {
+				t.Errorf("%s %s: does not record %s", tc.p, tc.name, w)
+			}
+		}
+		checkSkim(t, tc.p, large)
+	}
+}
+
+// A memoized member value (a system prompt or tool catalog, shared by every request that sends
+// it) given first to a member that is sent again is copied, not appended to in place: the next
+// request sending it alone reads it as it was.
+func TestRepeatedMemoizedMemberLeavesTheMemoAlone(t *testing.T) {
+	resetSkimMemo()
+	system := `[{"type":"text","text":"SHARED-SYSTEM"}]`
+	tools := `[{"name":"shared_tool","input_schema":{}}]`
+	alone := []byte(`{"model":"m","max_tokens":1,"system":` + system + `,"tools":` + tools + `,"messages":[{"role":"user","content":"hi"}]}`)
+	again := []byte(`{"model":"m","max_tokens":1,"system":` + system + `,"system":"EXTRA-SYSTEM","tools":` + tools +
+		`,"tools":[{"name":"extra_tool","input_schema":{}}],"messages":[{"role":"user","content":"hi"}]}`)
+	want, err := SkimRequest(llm.AnthropicMessages, alone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		r, err := SkimRequest(llm.AnthropicMessages, again)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := recorded(r); !strings.Contains(got, "EXTRA-SYSTEM") || !strings.Contains(got, "extra_tool") {
+			t.Fatalf("repeated members record %q", got)
+		}
+		got, err := SkimRequest(llm.AnthropicMessages, alone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got.Messages[0], want.Messages[0]) || !reflect.DeepEqual(got.Tools, want.Tools) {
+			t.Fatalf("after a request repeating them, the shared system and tools read %+v %+v, want %+v %+v",
+				got.Messages[0], got.Tools, want.Messages[0], want.Tools)
+		}
 	}
 }
 

@@ -155,15 +155,23 @@ It prints the `gcloud` commands for you to review and changes nothing:
 
 ```text
 gcloud services enable storage.googleapis.com iam.googleapis.com --project your-gcp-project
-gcloud storage buckets describe gs://your-beacon-cloud-agent-traces --project your-gcp-project
+gcloud storage buckets describe gs://your-beacon-cloud-agent-traces --project your-gcp-project '--format=value(uniform_bucket_level_access)'
 gcloud storage buckets create gs://your-beacon-cloud-agent-traces --project your-gcp-project --location us-central1 --uniform-bucket-level-access
 gcloud iam service-accounts describe beacon-cloud-trace-uploader@your-gcp-project.iam.gserviceaccount.com --project your-gcp-project
 gcloud iam service-accounts create beacon-cloud-trace-uploader --project your-gcp-project --display-name 'Beacon cloud trace uploader'
-gcloud storage buckets add-iam-policy-binding gs://your-beacon-cloud-agent-traces --member serviceAccount:beacon-cloud-trace-uploader@your-gcp-project.iam.gserviceaccount.com --role roles/storage.objectUser
+gcloud storage buckets get-iam-policy gs://your-beacon-cloud-agent-traces --project your-gcp-project --format=json
+gcloud storage buckets add-iam-policy-binding gs://your-beacon-cloud-agent-traces --member serviceAccount:beacon-cloud-trace-uploader@your-gcp-project.iam.gserviceaccount.com --role roles/storage.objectUser '--condition=expression=resource.name.startsWith("projects/_/buckets/your-beacon-cloud-agent-traces/objects/agent-traces/customer=my-team/"),title=beacon-prefix-only,description=Read and write objects only below the Beacon prefix.'
 ```
 
 When you apply them, the `describe` commands check for an existing bucket and
 service account, and the `create` commands run only for what is missing.
+`get-iam-policy` reads the bucket's grants first: setup stops when the service
+account already holds a grant for another prefix, because every key of the
+account would reach both prefixes (use a separate `--service-account` per
+prefix). A whole-bucket grant left by an earlier version of the helper is kept,
+since keys already handed out may upload elsewhere in the bucket; setup warns
+and prints the `remove-iam-policy-binding … --condition=None` command to run
+once nothing relies on it.
 
 Apply the setup and print the cloud telemetry environment variables:
 
@@ -196,8 +204,15 @@ cloud VM has no other way to sign in to GCS, so ask an organization policy
 administrator to exempt the project, or send logs to S3 or Beacon Cloud instead.
 
 The helper creates a dedicated uploader service account and grants it
-`roles/storage.objectUser` on the selected bucket, which can read, list,
-overwrite, and delete objects in that bucket, not only upload them.
+`roles/storage.objectUser` with an IAM condition that limits it to objects
+below `--prefix`, so the key can read, overwrite, and delete objects under that
+prefix (uploads replace each run's object, which needs delete) and nothing else
+in the bucket, as long as the account has no other grant on it. IAM conditions need uniform bucket-level access: a bucket the
+helper creates has it, and for an existing bucket without it `--apply` stops
+and asks you to enable it with
+`gcloud storage buckets update gs://BUCKET --uniform-bucket-level-access` or to
+choose another bucket. With an empty `--prefix` the grant covers the whole
+bucket, and the helper warns about it.
 
 ### S3
 
@@ -496,7 +511,8 @@ already commits.
 ## Security note
 
 The self-serve flows create a dedicated GCS service account with
-`roles/storage.objectUser` on one bucket (read, list, overwrite, and delete) or
+`roles/storage.objectUser` limited by an IAM condition to one bucket prefix
+(read, overwrite, and delete below it) or
 an AWS IAM user scoped to object uploads, then store its credentials in the
 Cursor cloud environment. This is useful for proof-of-concept testing, but treat those
 environment variables as sensitive credentials.

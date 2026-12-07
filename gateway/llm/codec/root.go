@@ -44,6 +44,11 @@ func ReadRoot(p llm.Protocol, body []byte) (Root, error) {
 			return r, firstElement(body, at, anthropic{}, &r)
 		}
 		return r, nil
+	case llm.GeminiGenerateContent:
+		if at, ok := memberStartAny(body, "contents", []string{"systemInstruction", "system_instruction"}, &r); ok {
+			return r, firstElement(body, at, gemini{}, &r)
+		}
+		return r, nil
 	case llm.OpenAIChat:
 		if at, ok := memberStart(body, "messages", "", &r); ok {
 			return r, firstElement(body, at, openAIChat{}, &r)
@@ -99,9 +104,21 @@ func memberStart(body []byte, name, system string, r *Root) (int, bool) {
 	if system == "" {
 		return jsonscan.MemberStart(body, name, nil)
 	}
+	return memberStartAny(body, name, []string{system}, r)
+}
+
+// memberStartAny is memberStart for protocols that accept more than one spelling of their
+// system member. The first occurrence under any accepted spelling wins.
+func memberStartAny(body []byte, name string, systems []string, r *Root) (int, bool) {
 	return jsonscan.MemberStart(body, name, func(n, value []byte) {
-		if r.System == nil && string(n) == system {
-			r.System = append(r.System, value)
+		if r.System != nil {
+			return
+		}
+		for _, system := range systems {
+			if string(n) == system {
+				r.System = append(r.System, value)
+				return
+			}
 		}
 	})
 }
@@ -145,28 +162,41 @@ var previousName, conversationName = []byte(`"previous_response_id"`), []byte(`"
 
 // firstElement decodes the elements of the array at b[at] up to the first that holds a
 // non-system message, which it sets as r.First; the elements before it that hold system messages
-// join r.System as written.
+// join r.System as written. Gemini also accepts a single Content object in place of the array,
+// which is then the first message; for the other protocols a non-array holds no root.
 func firstElement(b []byte, at int, c skimCodec, r *Root) error {
-	if b[at] != '[' {
-		return nil
-	}
-	var derr error
-	err := jsonscan.Elements(b, at, func(elem []byte) bool {
+	decode := func(elem []byte) (bool, error) {
 		msgs, _, _, err := c.decode(elem, nil)
 		if err != nil {
-			derr = err
-			return false
+			return false, err
 		}
 		for i := range msgs {
 			if msgs[i].Role != llm.RoleSystem {
 				r.First = &msgs[i]
-				return false
+				return false, nil
 			}
 		}
 		if len(msgs) > 0 {
 			r.System = append(r.System, elem)
 		}
-		return true
+		return true, nil
+	}
+	if _, isGemini := c.(gemini); isGemini && b[at] == '{' {
+		end, err := jsonscan.ValueEnd(b, at)
+		if err != nil {
+			return err
+		}
+		_, err = decode(b[at:end])
+		return err
+	}
+	if b[at] != '[' {
+		return nil
+	}
+	var derr error
+	err := jsonscan.Elements(b, at, func(elem []byte) bool {
+		var keepGoing bool
+		keepGoing, derr = decode(elem)
+		return keepGoing
 	})
 	if derr != nil {
 		return derr

@@ -13,7 +13,8 @@ import (
 // declaredPlatform is the --platform value this hook was invoked with, which names the runtime
 // whose configuration holds the hook entry. readStdinJSON may then switch platformFlag to the
 // runtime the payload came from: Cursor runs Claude Code's user-level hooks with Cursor payloads,
-// so a hook installed for Claude Code can be handling a Cursor event.
+// so a hook installed for Claude Code can be handling a Cursor event, and Cortex Code runs them
+// with its own payloads.
 var declaredPlatform string
 
 // duplicateCursorRun is set when this run is Cursor running Beacon's Claude Code hook for an event
@@ -21,10 +22,17 @@ var declaredPlatform string
 // provider; see cursorRecordsThisHook.
 var duplicateCursorRun bool
 
+// duplicateCortexRun is the Cortex Code counterpart: Cortex Code running Beacon's Claude Code hook
+// for an event Beacon's own Cortex Code hook records too. Like the Cursor case it writes no events
+// and consults no policy provider, so one tool call is never evaluated twice and a deny is never
+// raised by the run that leaves no record; see cortexRecordsThisHook.
+var duplicateCortexRun bool
+
 // readStdinJSON decodes JSON from stdin into a map.
 func readStdinJSON() (map[string]interface{}, error) {
 	declaredPlatform = platformFlag
 	duplicateCursorRun = false
+	duplicateCortexRun = false
 	relayedCloudRun := false
 	var input map[string]interface{}
 	err := json.NewDecoder(os.Stdin).Decode(&input)
@@ -32,8 +40,13 @@ func readStdinJSON() (map[string]interface{}, error) {
 		applyPayloadPlatformOverride(input)
 		duplicateCursorRun = declaredPlatform == "claude" && platformFlag == "cursor" && cursorRecordsThisHook(hookCommand, input)
 		relayedCloudRun = platformFlag == "cursor" && cursorRelaysCloudAgent(input)
+		duplicateCortexRun = declaredPlatform == "claude" && platformFlag == cortexPlatform && cortexRecordsThisHook(hookCommand)
+		if platformFlag == "claude" {
+			recordClaudeTranscriptsOutsideStore(input)
+		}
 	}
-	logging.SuppressEndpointEvents(duplicateCursorRun || relayedCloudRun)
+	noteAuggiePayload(input)
+	logging.SuppressEndpointEvents(duplicateCursorRun || relayedCloudRun || duplicateCortexRun)
 	return input, err
 }
 
@@ -86,10 +99,18 @@ func isCascadePlatform(platform string) bool {
 }
 
 func applyPayloadPlatformOverride(input map[string]interface{}) {
-	if platformFlag != "claude" || !looksLikeCursorPayload(input) {
+	if platformFlag != "claude" {
 		return
 	}
-	platformFlag = "cursor"
+	switch {
+	case looksLikeCursorPayload(input):
+		platformFlag = "cursor"
+	// Cortex Code runs the hooks in ~/.claude/settings.json with its own payloads; see
+	// runsUnderCortex. Read as Claude Code, its events were attributed to the wrong runtime and a
+	// failed Write or Edit was recorded as a file change.
+	case runsUnderCortex(input):
+		platformFlag = cortexPlatform
+	}
 }
 
 func looksLikeCursorPayload(input map[string]interface{}) bool {
@@ -150,6 +171,10 @@ func resolveSessionID(input map[string]interface{}, platform string) string {
 	// documented as common to both.
 	case "cline":
 		return getFirstStr(input, "taskId", "task_id", "sessionId", "session_id")
+	// Auggie's envelope names the session `conversation_id`, the id of pi's session file, and
+	// sends no `session_id`.
+	case auggiePlatform:
+		return getFirstStr(input, "conversation_id", "session_id")
 	// The Beacon extension lifts the session id onto the envelope as `sessionId`, reading it from
 	// the handler context's session manager per event. The snake_case spellings are a fallback for
 	// a payload that reached this command by some other route.
@@ -225,6 +250,10 @@ func resolveSessionIDWithTranscript(input map[string]interface{}, platform strin
 	// arrive and read as an oversight.
 	case "cline":
 		sessionID = getFirstStr(input, "taskId", "task_id", "sessionId", "session_id")
+		return
+	// No transcript path: Auggie does not hand hooks one.
+	case auggiePlatform:
+		sessionID = getFirstStr(input, "conversation_id", "session_id")
 		return
 	default:
 		sessionID, _ = input["session_id"].(string)

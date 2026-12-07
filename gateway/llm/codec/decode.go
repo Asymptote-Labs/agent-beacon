@@ -272,34 +272,73 @@ func (t *jsonText) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 // every value it is given: text joined (allText), parts and messages appended, a call's input
 // repeated as a call of its own. A member sent once decodes as before, at no extra cost.
 
-// allText is a text member that keeps every value it is given, joined by newlines; empty values
-// add nothing, as appendText drops empty text.
-type allText string
+// allText is a text member that keeps every value it is given, joined by newlines (String);
+// empty values add nothing, as appendText drops empty text. The values are kept apart until they
+// are read, so a body repeating the member n times decodes in time proportional to its size:
+// joining each value onto the text so far copied all of it every time, which made decoding
+// quadratic in the number of repeats.
+type allText struct {
+	first string
+	more  []string
+}
 
 func (t *allText) UnmarshalJSONFrom(dec *jsontext.Decoder) error {
 	s, err := readString(dec)
-	*t = allText(joinText(string(*t), s))
+	t.add(s)
 	return err
 }
 
-// joinText joins a member's next value to the values it had.
-func joinText(have, s string) string {
+// add keeps the member's next value.
+func (t *allText) add(s string) {
 	switch {
-	case have == "":
-		return s
 	case s == "":
-		return have
+	case t.first == "":
+		t.first = s
+	default:
+		t.more = append(t.more, s)
 	}
-	return have + "\n" + s
 }
 
-// joinParts appends more to parts without writing into parts' array, which may be shared (a
-// memoized system prompt or tool catalog).
+// String is every value, joined by newlines.
+func (t allText) String() string {
+	if len(t.more) == 0 {
+		return t.first
+	}
+	n := len(t.first) + len(t.more)
+	for _, s := range t.more {
+		n += len(s)
+	}
+	var b strings.Builder
+	b.Grow(n)
+	b.WriteString(t.first)
+	for _, s := range t.more {
+		b.WriteByte('\n')
+		b.WriteString(s)
+	}
+	return b.String()
+}
+
+// empty reports that the member had no text.
+func (t allText) empty() bool { return t.first == "" }
+
+// equal reports that two members have the same text.
+func (t allText) equal(u allText) bool {
+	if len(t.more) == 0 && len(u.more) == 0 {
+		return t.first == u.first
+	}
+	return t.String() == u.String()
+}
+
+// joinParts appends more to parts. The first value is kept as given and later ones are appended
+// to it in place, so a member repeated n times costs O(n) instead of copying every earlier value
+// each time. That is safe because every value given first is either decoded for this request or
+// a memoized value (skimInput.member) that memberValue clipped, which the first append copies;
+// and the accumulator is not read until the object holding the member has been decoded.
 func joinParts[T any](parts, more []T) []T {
 	if len(parts) == 0 {
 		return more
 	}
-	return slices.Concat(parts, more)
+	return append(parts, more...)
 }
 
 // joinInventory adds the elided volume of a message array sent again.
@@ -328,7 +367,7 @@ var streamOptions = json.JoinOptions(exactOptions,
 	json.WithUnmarshalers(json.JoinUnmarshalers(
 		json.UnmarshalFromFunc(func(dec *jsontext.Decoder, t *allText) error {
 			s, err := readString(dec)
-			*t = allText(s)
+			*t = allText{first: s}
 			return err
 		}),
 		json.UnmarshalFromFunc(func(dec *jsontext.Decoder, c *chatContent) error {

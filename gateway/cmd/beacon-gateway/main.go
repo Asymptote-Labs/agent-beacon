@@ -54,7 +54,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	adapters, err := cfg.gateways(log)
+	st, err := cfg.store(env)
 	if err != nil {
 		return err
 	}
@@ -62,7 +62,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	st, err := cfg.store(env)
+	adapters, err := cfg.gateways(log, st)
 	if err != nil {
 		return err
 	}

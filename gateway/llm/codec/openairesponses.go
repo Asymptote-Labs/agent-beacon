@@ -49,7 +49,8 @@ func decodeResponsesRequest(body []byte, skim *skimInput) (*llm.Request, error) 
 	req := &llm.Request{}
 	var (
 		instrParts []llm.Part // the instructions' parts
-		inputText  *string    // input sent as a string
+		inputText  allText    // input sent as a string
+		inputSet   bool       // input was sent as a string
 		input      []llm.Message
 		itemTypes  []string // input item types the codec does not know
 		tools      []llm.Tool
@@ -79,10 +80,8 @@ func decodeResponsesRequest(body []byte, skim *skimInput) (*llm.Request, error) 
 				return true, err
 			case '"':
 				s, err := readString(dec)
-				if inputText != nil {
-					s = joinText(*inputText, s)
-				}
-				inputText = &s
+				inputText.add(s)
+				inputSet = true
 				return true, err
 			case '[':
 				if skim != nil {
@@ -134,8 +133,8 @@ func decodeResponsesRequest(body []byte, skim *skimInput) (*llm.Request, error) 
 	if instrParts != nil {
 		lead = append(lead, llm.Message{Role: llm.RoleSystem, Parts: instrParts})
 	}
-	if inputText != nil {
-		lead = append(lead, llm.Message{Role: llm.RoleUser, Parts: appendText(nil, llm.PartText, *inputText)})
+	if inputSet {
+		lead = append(lead, llm.Message{Role: llm.RoleUser, Parts: appendText(nil, llm.PartText, inputText.String())})
 	}
 	req.Messages = slices.Insert(input, 0, lead...)
 	req.Tools = tools
@@ -276,7 +275,7 @@ func (it *responsesItem) appendMessages(msgs []llm.Message) (_ []llm.Message, ok
 	case it.Type == "reasoning":
 		var parts []llm.Part
 		for _, s := range it.Summary {
-			parts = appendText(parts, llm.PartReasoning, string(s.Text))
+			parts = appendText(parts, llm.PartReasoning, s.Text.String())
 		}
 		parts = append(parts, it.Content.parts...)
 		return append(msgs, llm.Message{Role: llm.RoleAssistant, Parts: parts}), true
@@ -627,11 +626,11 @@ func (p responsesPart) append(parts []llm.Part) []llm.Part {
 			return append(parts, mediaPart(&llm.Media{Type: "audio", MIME: "audio/" + p.InputAudio.Format, Data: p.InputAudio.Data}))
 		}
 	case "refusal":
-		return appendText(parts, llm.PartText, string(p.Refusal))
+		return appendText(parts, llm.PartText, p.Refusal.String())
 	case "reasoning_text":
-		return appendText(parts, llm.PartReasoning, string(p.Text))
+		return appendText(parts, llm.PartReasoning, p.Text.String())
 	}
-	return appendText(appendText(appendText(parts, llm.PartText, string(p.Text)), llm.PartText, string(p.Stdout)), llm.PartText, string(p.Stderr))
+	return appendText(appendText(appendText(parts, llm.PartText, p.Text.String()), llm.PartText, p.Stdout.String()), llm.PartText, p.Stderr.String())
 }
 
 type responsesResponse struct {
@@ -888,7 +887,11 @@ func sameItem(a, b *responsesItem) bool {
 		a.ServerLabel == b.ServerLabel && sameContent(&a.Content, &b.Content) && sameContent(&a.Output, &b.Output) &&
 		sameJSONText(&a.Arguments, &b.Arguments) && sameJSONText(&a.Input, &b.Input) && sameJSONText(&a.Action, &b.Action) &&
 		sameJSONText(&a.Operation, &b.Operation) && sameJSONText(&a.Queries, &b.Queries) && sameJSONText(&a.Code, &b.Code) &&
-		slices.Equal(a.Summary, b.Summary)
+		slices.EqualFunc(a.Summary, b.Summary, func(x, y struct {
+			Text allText `json:"text"`
+		}) bool {
+			return x.Text.equal(y.Text)
+		})
 }
 
 func sameContent(a, b *responsesContent) bool { return a.set == b.set && sameParts(a.parts, b.parts) }

@@ -37,6 +37,10 @@ func TestDetect(t *testing.T) {
 		{"/openai/responses", llm.OpenAIResponses},
 		{"/backend-api/codex/responses", llm.OpenAIResponses},
 		{"/llm/responses", llm.OpenAIResponses},
+		{"/v1beta/models/gemini-2.5-pro:generateContent", llm.GeminiGenerateContent},
+		{"/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse", llm.GeminiGenerateContent},
+		{"/v1/projects/p/locations/l/publishers/google/models/gemini-2.5-pro:streamGenerateContent", llm.GeminiGenerateContent},
+		{"/v1beta/tunedModels/my-tuned-model:generateContent", llm.GeminiGenerateContent},
 		// Read as a server routes it: escapes decoded, dot segments and repeated slashes resolved.
 		{"/v1/messag%65s", llm.AnthropicMessages},
 		{"/v1/%6Dessages?x=1", llm.AnthropicMessages},
@@ -49,6 +53,7 @@ func TestDetect(t *testing.T) {
 		{"/V1/MESSAGES", llm.AnthropicMessages},
 		{"/v1/Messages?beta=true", llm.AnthropicMessages},
 		{"/v1/Chat/Completions/", llm.OpenAIChat},
+		{"/V1BETA/MODELS/gemini-2.5-pro:STREAMGENERATECONTENT", llm.GeminiGenerateContent},
 		{"/OpenAI/Deployments/gpt-4o/CHAT/completions", llm.OpenAIChat},
 		{"/v1/RESPONSES", llm.OpenAIResponses},
 		{"/v1/MESSAG%45S", llm.AnthropicMessages},
@@ -72,6 +77,11 @@ func TestDetect(t *testing.T) {
 		{"/v1/embeddings", ""},
 		{"/v1/models", ""},
 		{"/v1/completions", ""},
+		{"/v1beta/models/gemini-2.5-pro:countTokens", ""},
+		{"/v1beta/models/gemini-2.5-pro:embedContent", ""},
+		{"/v1beta/models/gemini-2.5-pro:batchEmbedContents", ""},
+		{"/v1beta/cachedContents/gemini-2.5-pro:generateContent", ""},
+		{"/v1beta/other/gemini-2.5-pro:generateContent", ""},
 		{"/V1/MESSAGES/COUNT_TOKENS", ""},
 		{"/v1/Messages/Batches", ""},
 		{"/v1/THREADS/thread_abc/messages", ""},
@@ -84,6 +94,28 @@ func TestDetect(t *testing.T) {
 	for _, tt := range tests {
 		if got := Detect(tt.path); got != tt.want {
 			t.Errorf("Detect(%q) = %q, want %q", tt.path, got, tt.want)
+		}
+	}
+}
+
+func TestGeminiPath(t *testing.T) {
+	for _, tt := range []struct {
+		path   string
+		model  string
+		stream bool
+	}{
+		{"/v1beta/models/gemini-2.5-pro:generateContent", "gemini-2.5-pro", false},
+		{"/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse", "gemini-2.5-pro", true},
+		{"/v1/projects/p/locations/l/publishers/google/models/gemini-2.0-flash:streamGenerateContent", "gemini-2.0-flash", true},
+		{"/v1beta/tunedModels/my-model:generateContent", "my-model", false},
+		{"/v1beta/models/gemini-2.5-pro:countTokens", "", false},
+		{"/v1beta/cachedContents/x:generateContent", "", false},
+	} {
+		if got := PathModel(tt.path); got != tt.model {
+			t.Errorf("PathModel(%q) = %q, want %q", tt.path, got, tt.model)
+		}
+		if got := PathStream(tt.path); got != tt.stream {
+			t.Errorf("PathStream(%q) = %t, want %t", tt.path, got, tt.stream)
 		}
 	}
 }
@@ -116,6 +148,10 @@ func TestMalformed(t *testing.T) {
 		{"anthropic null request", llm.AnthropicMessages, true, `null`},
 		{"anthropic empty request", llm.AnthropicMessages, true, ``},
 		{"anthropic trailing data", llm.AnthropicMessages, true, `{"model":"claude"} {"model":"other"}`},
+		{"gemini truncated request", llm.GeminiGenerateContent, true, `{"contents":[{"role":"user","parts":[`},
+		{"gemini parts wrong type", llm.GeminiGenerateContent, true, `{"contents":[{"role":"user","parts":true}]}`},
+		{"gemini bad response", llm.GeminiGenerateContent, false, `{"candidates":[{"content":{"parts":[`},
+		{"gemini bad stream event", llm.GeminiGenerateContent, false, "data: {not json}\n\n"},
 		{"chat truncated request", llm.OpenAIChat, true, `{"model":"gpt-4o","messages":[`},
 		{"chat null request", llm.OpenAIChat, true, `null`},
 		{"responses null request", llm.OpenAIResponses, true, `null`},

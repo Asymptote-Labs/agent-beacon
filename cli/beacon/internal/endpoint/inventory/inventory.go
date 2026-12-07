@@ -359,6 +359,7 @@ func candidates(home, wd string) []candidate {
 	items = append(items, kiroCandidates(home, wd)...)
 	items = append(items, dshCandidates(home)...)
 	items = append(items, kimiCandidates(home)...)
+	items = append(items, junieCandidates(home)...)
 	items = append(items, fxCandidates(home, wd)...)
 	seen := map[string]bool{}
 	out := make([]candidate, 0, len(items))
@@ -768,6 +769,17 @@ func dshCandidates(home string) []candidate {
 func kimiCandidates(home string) []candidate {
 	return []candidate{
 		{runtime: "kimi_code", path: filepath.Join(kimiUserDir(home), "config.toml"), scope: ScopeUser, format: formatTOML, kind: KindNativeConfig},
+	}
+}
+
+// junieCandidates covers Junie CLI's user config, `$JUNIE_HOME/config.json`, which is where Junie
+// reads every hook it runs, Beacon's among them. Like Kimi Code's config.toml it is the runtime's
+// own file and Beacon's hooks are a minority of it, so it is KindNativeConfig and the tell is the
+// hook command. No project row: Junie ignores the hooks in a project's .junie/config.json as
+// untrusted.
+func junieCandidates(home string) []candidate {
+	return []candidate{
+		{runtime: "junie_cli", path: filepath.Join(hooks.JunieHomeDirForHome(home), "config.json"), scope: ScopeUser, format: formatJSON, kind: KindNativeConfig},
 	}
 }
 
@@ -1307,6 +1319,10 @@ func beaconManaged(item candidate, data []byte) bool {
 	// is still running.
 	case "kimi_code":
 		return strings.Contains(text, "--platform kimi") || strings.Contains(text, "--platform=kimi")
+	// Matched on the hook command, as Qwen's and Kimi's are: Beacon merges into Junie's own
+	// config.json and has no file of its own there to stamp.
+	case "junie_cli":
+		return strings.Contains(text, "--platform junie") || strings.Contains(text, "--platform=junie")
 	}
 	if item.runtime == "claude_code" || item.runtime == "codex_cli" {
 		if strings.Contains(text, "OTEL_EXPORTER_OTLP_ENDPOINT") && localEndpointText(text) {

@@ -12,8 +12,8 @@ import (
 	"time"
 )
 
-// jobSpec names one scheduled one-shot job: what launchd and systemd call it, what it runs, and
-// how often. The inventory heartbeat and the session sync are both one of these; everything else
+// jobSpec names one scheduled one-shot job: what launchd, systemd and Task Scheduler call it, what
+// it runs, and how often. The inventory heartbeat and the session sync are both one of these; everything else
 // about installing, loading and reporting them is shared.
 type jobSpec struct {
 	// label is the launchd label: a LaunchAgent in user mode, a LaunchDaemon in system mode.
@@ -21,6 +21,9 @@ type jobSpec struct {
 	// serviceUnit and timerUnit are the systemd pair; systemd splits what to run from when.
 	serviceUnit string
 	timerUnit   string
+	// taskName is the Windows Task Scheduler name of the system task; a user's task adds its
+	// account (see scheduledJob.taskName).
+	taskName string
 	// description is the systemd Description ("Beacon endpoint <description>").
 	description string
 	// name is how messages refer to the job, for example "scheduled inventory job".
@@ -74,9 +77,9 @@ type scheduledJob struct {
 	spec     jobSpec
 	userMode bool
 	kind     Kind
-	// env is set in the job's environment. launchd and systemd start the job without the
-	// installing user's shell environment, so anything the job reads from it has to be written
-	// into the unit.
+	// env is set in the job's environment. launchd, systemd and Task Scheduler start the job
+	// without the installing user's shell environment, so anything the job reads from it has to be
+	// written into the unit (on Windows, into a file the task names with --job-env).
 	env map[string]string
 }
 
@@ -97,6 +100,10 @@ func (m scheduledJob) Supported() bool {
 		return runtime.GOOS == "darwin"
 	case KindSystemd:
 		return systemdIsInit()
+	case KindWindowsService:
+		// Task Scheduler serves both modes: SYSTEM for a system endpoint, the signed-in account for
+		// a user one, which has no service of its own on Windows.
+		return taskSchedulerSupported()
 	default:
 		return false
 	}
@@ -109,23 +116,35 @@ func (m scheduledJob) UnsupportedReason() string {
 		return "launchd service management is supported only on macOS"
 	case KindSystemd:
 		return "systemd is not PID 1 on this host, so the " + m.spec.name + " cannot be installed"
+	case KindWindowsService:
+		return "Windows Task Scheduler is available only on Windows, so the " + m.spec.name + " cannot be installed"
 	default:
-		return "the " + m.spec.name + " needs launchd or systemd; a supervised collector has no scheduler. " + m.spec.manualHint
+		return "the " + m.spec.name + " needs launchd, systemd or Windows Task Scheduler; a supervised collector has no scheduler. " + m.spec.manualHint
 	}
 }
 
 // Label is the service identifier for status output.
 func (m scheduledJob) Label() string {
-	if m.resolvedKind() == KindSystemd {
+	switch m.resolvedKind() {
+	case KindSystemd:
 		return m.spec.timerUnit
+	case KindWindowsService:
+		if name, err := m.taskName(); err == nil {
+			return name
+		}
+		return m.spec.taskName
+	default:
+		return m.spec.label
 	}
-	return m.spec.label
 }
 
 // UnitPath returns where the job's service definition lives. On systemd this is the timer,
-// since that is the unit an administrator enables and inspects.
+// since that is the unit an administrator enables and inspects; on Windows it is the XML definition
+// Beacon registers with Task Scheduler.
 func (m scheduledJob) UnitPath() (string, error) {
 	switch m.resolvedKind() {
+	case KindWindowsService:
+		return m.taskDefinitionPath()
 	case KindSystemd:
 		if m.userMode {
 			home, err := os.UserHomeDir()
@@ -148,15 +167,18 @@ func (m scheduledJob) UnitPath() (string, error) {
 }
 
 // UnitPaths returns every file WriteUnit installs: the timer and the oneshot service on systemd,
-// the plist on launchd. Removal sites must use this, not UnitPath, or the service unit is left
+// the plist on launchd, the task definition and its environment file on Windows. Removal sites must use this, not UnitPath, or the service unit is left
 // behind (the updater made exactly that mistake).
 func (m scheduledJob) UnitPaths() []string {
 	path, err := m.UnitPath()
 	if err != nil {
 		return nil
 	}
-	if m.resolvedKind() == KindSystemd {
+	switch m.resolvedKind() {
+	case KindSystemd:
 		return []string{path, filepath.Join(filepath.Dir(path), m.spec.serviceUnit)}
+	case KindWindowsService:
+		return []string{path, taskEnvPath(path)}
 	}
 	return []string{path}
 }
@@ -174,6 +196,10 @@ func (m scheduledJob) WriteUnit(program, logPath string) (string, error) {
 	if !m.Supported() {
 		return "", fmt.Errorf("%s", m.UnsupportedReason())
 	}
+	args := m.spec.args(m.userMode, logPath)
+	if m.resolvedKind() == KindWindowsService {
+		return m.writeTaskUnit(program, args)
+	}
 	path, err := m.UnitPath()
 	if err != nil {
 		return "", err
@@ -181,7 +207,6 @@ func (m scheduledJob) WriteUnit(program, logPath string) (string, error) {
 	if err := ensureDir(path); err != nil {
 		return "", err
 	}
-	args := m.spec.args(m.userMode, logPath)
 	if m.resolvedKind() == KindSystemd {
 		svc := filepath.Join(filepath.Dir(path), m.spec.serviceUnit)
 		if err := os.WriteFile(svc, []byte(jobServiceUnit(m.spec, program, args, m.userMode, m.env)), 0o644); err != nil {
@@ -210,11 +235,14 @@ func (m scheduledJob) WriteUnit(program, logPath string) (string, error) {
 }
 
 // Load activates the schedule. With spec.runAtLoad, loading fires the job once (RunAtLoad on
-// launchd, an already elapsed OnBootSec on systemd). An already-loaded launchd job is
-// re-bootstrapped so a rewritten unit takes effect.
+// launchd, an already elapsed OnBootSec on systemd, `schtasks /Run` on Windows). An already-loaded
+// launchd job is re-bootstrapped, and a Windows task re-registered, so a rewritten unit takes effect.
 func (m scheduledJob) Load() error {
 	if !m.Supported() {
 		return fmt.Errorf("%s", m.UnsupportedReason())
+	}
+	if m.resolvedKind() == KindWindowsService {
+		return m.loadTask()
 	}
 	if m.resolvedKind() == KindSystemd {
 		if out, err := runSystemctlCommand(systemctlArgs(m.userMode, "enable", "--now", m.spec.timerUnit)...); err != nil {
@@ -248,18 +276,26 @@ func (m scheduledJob) Unload() error {
 			return nil
 		}
 		return bootoutLaunchdJob(serviceDomain(m.userMode), m.spec.label)
+	case KindWindowsService:
+		if !taskSchedulerSupported() {
+			return nil
+		}
+		return m.unloadTask()
 	default:
 		return nil
 	}
 }
 
 // Status reports whether the schedule is active. For a one-shot job "running" means the timer
-// is armed (systemd) or the job is registered with launchd; it does not mean the job is running
-// this instant.
+// is armed (systemd), the job is registered with launchd, or the task is enabled (Task Scheduler);
+// it does not mean the job is running this instant.
 func (m scheduledJob) Status() Status {
 	kind := m.resolvedKind()
 	if !m.Supported() {
 		return Status{Label: m.Label(), Kind: string(kind), Message: m.UnsupportedReason()}
+	}
+	if kind == KindWindowsService {
+		return m.taskStatus()
 	}
 	if kind == KindSystemd {
 		status := Status{Label: m.spec.timerUnit, Kind: string(KindSystemd)}

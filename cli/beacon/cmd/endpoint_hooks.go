@@ -69,21 +69,35 @@ func runEndpointHooksInstall(cmd *cobra.Command, args []string) error {
 }
 
 // installEndpointHookTargets installs each target in turn and stops at the first error, except
-// that a DeepSeek Harness which cannot load the hook bridge is skipped with a warning when it was
-// swept up by --all rather than named. That is a property of the machine, not a failed write:
-// named explicitly it is an error, and in a sweep it must not abort every target after it.
+// that a target refused for a property of the machine rather than a failed write (a DeepSeek
+// Harness that cannot load the hook bridge, a runtime config Beacon cannot parse) is skipped with a
+// warning when it was swept up by --all rather than named. Named explicitly it is an error, and in
+// a sweep it must not abort every target after it.
 func installEndpointHookTargets(warnings io.Writer, targets []string, cfg endpointconfig.Config, sweep bool) error {
 	for _, name := range targets {
 		if err := installEndpointHookTarget(name, cfg); err != nil {
-			var unavailable *endpointhooks.DshBridgeUnavailableError
-			if sweep && errors.As(err, &unavailable) {
-				fmt.Fprintf(warnings, "Warning: skipped DeepSeek Harness: %v\n", err)
+			if sweep && skipInHookSweep(warnings, err) {
 				continue
 			}
 			return err
 		}
 	}
 	return nil
+}
+
+// skipInHookSweep reports whether a --all sweep should go on past err, and warns when it does.
+func skipInHookSweep(warnings io.Writer, err error) bool {
+	var unavailable *endpointhooks.DshBridgeUnavailableError
+	if errors.As(err, &unavailable) {
+		fmt.Fprintf(warnings, "Warning: skipped DeepSeek Harness: %v\n", err)
+		return true
+	}
+	var unreadable *endpointhooks.UnreadableConfigError
+	if errors.As(err, &unreadable) {
+		fmt.Fprintf(warnings, "Warning: skipped %s: %v\n", unreadable.Runtime, err)
+		return true
+	}
+	return false
 }
 
 func installEndpointHookTarget(name string, cfg endpointconfig.Config) error {
@@ -333,6 +347,19 @@ func installEndpointHookTargetTo(report, notes io.Writer, name string, cfg endpo
 		// profile enabled HMR -- and the symptom otherwise is a successful install collecting
 		// nothing until the next restart, which reads as a broken install.
 		fmt.Fprintln(notes, "Restart dsh (or rely on its config watcher, if your profile enables HMR) for the hooks to take effect.")
+	case "junie":
+		status, err := endpointhooks.InstallJunie(endpointhooks.JunieOptions{
+			Level:    endpointhooks.Level(endpointOpts.hookLevel),
+			LogPath:  cfg.LogPath,
+			UserMode: cfg.UserMode,
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(report, "Junie CLI hooks installed: %s\n", status.ConfigPath)
+		// Junie reloads config.json when it changes, so a running session picks the hooks up. What
+		// is worth saying is the one event Beacon leaves alone on purpose.
+		fmt.Fprintln(notes, "Junie CLI: no PermissionRequest hook is installed, because on Junie a hook there that exits 0 approves the action; approvals are not recorded on this runtime.")
 	case "kimi":
 		status, err := endpointhooks.InstallKimi(endpointhooks.KimiOptions{
 			Level:    endpointhooks.Level(endpointOpts.hookLevel),
@@ -443,9 +470,17 @@ func runEndpointHooksUninstall(cmd *cobra.Command, args []string) error {
 		}
 		return printPlannedActions(actions)
 	}
-	cfg := loadOrDefaultConfig()
+	return uninstallEndpointHookTargets(os.Stderr, targets, loadOrDefaultConfig(), endpointOpts.allTargets)
+}
+
+// uninstallEndpointHookTargets removes each target in turn and stops at the first error, with the
+// same sweep exceptions as installEndpointHookTargets.
+func uninstallEndpointHookTargets(warnings io.Writer, targets []string, cfg endpointconfig.Config, sweep bool) error {
 	for _, name := range targets {
 		if err := uninstallEndpointHookTarget(name, cfg); err != nil {
+			if sweep && skipInHookSweep(warnings, err) {
+				continue
+			}
 			return err
 		}
 	}
@@ -616,6 +651,16 @@ func uninstallEndpointHookTarget(name string, cfg endpointconfig.Config) error {
 		fmt.Println(status.Message)
 	case "dsh":
 		status, err := endpointhooks.UninstallDsh(endpointhooks.DshOptions{
+			Level:    endpointhooks.Level(endpointOpts.hookLevel),
+			LogPath:  cfg.LogPath,
+			UserMode: cfg.UserMode,
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Println(status.Message)
+	case "junie":
+		status, err := endpointhooks.UninstallJunie(endpointhooks.JunieOptions{
 			Level:    endpointhooks.Level(endpointOpts.hookLevel),
 			LogPath:  cfg.LogPath,
 			UserMode: cfg.UserMode,
@@ -812,6 +857,12 @@ func runEndpointHooksStatus(cmd *cobra.Command, args []string) error {
 				LogPath:  cfg.LogPath,
 				UserMode: cfg.UserMode,
 			})
+		case "junie":
+			statuses["junie"] = endpointhooks.JunieHookStatus(endpointhooks.JunieOptions{
+				Level:    endpointhooks.Level(endpointOpts.hookLevel),
+				LogPath:  cfg.LogPath,
+				UserMode: cfg.UserMode,
+			})
 		case "kimi":
 			statuses["kimi"] = endpointhooks.KimiHookStatus(endpointhooks.KimiOptions{
 				Level:    endpointhooks.Level(endpointOpts.hookLevel),
@@ -949,6 +1000,10 @@ func runEndpointHooksStatus(cmd *cobra.Command, args []string) error {
 			if status.Bridge != nil && !status.Installed {
 				fmt.Println(status.Bridge.Summary())
 			}
+		case "junie":
+			status := statuses["junie"].(endpointhooks.JunieStatus)
+			fmt.Printf("Junie CLI hooks: installed=%t path=%s\n", status.Installed, status.ConfigPath)
+			fmt.Println(status.Message)
 		case "kimi":
 			status := statuses["kimi"].(endpointhooks.KimiStatus)
 			fmt.Printf("Kimi Code hooks: installed=%t path=%s\n", status.Installed, status.HooksPath)

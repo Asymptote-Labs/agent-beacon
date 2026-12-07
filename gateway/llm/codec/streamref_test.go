@@ -141,10 +141,10 @@ events:
 		}
 		var l anthropicLenientEvent
 		if (e.Type == "content_block_delta" || e.Type == "") && unmarshal([]byte(ev.data), &l) == nil && l.Type == "content_block_delta" &&
-			(e.Type != "content_block_delta" || l.Index != e.Index || string(l.Delta.Text) != e.Delta.Text || string(l.Delta.Thinking) != e.Delta.Thinking || string(l.Delta.PartialJSON) != e.Delta.PartialJSON) {
-			extra = appendText(extra, llm.PartText, string(l.Delta.Text))
-			extra = appendText(extra, llm.PartText, string(l.Delta.Thinking))
-			extra = appendText(extra, llm.PartText, string(l.Delta.PartialJSON))
+			(e.Type != "content_block_delta" || l.Index != e.Index || l.Delta.Text.String() != e.Delta.Text || l.Delta.Thinking.String() != e.Delta.Thinking || l.Delta.PartialJSON.String() != e.Delta.PartialJSON) {
+			extra = appendText(extra, llm.PartText, l.Delta.Text.String())
+			extra = appendText(extra, llm.PartText, l.Delta.Thinking.String())
+			extra = appendText(extra, llm.PartText, l.Delta.PartialJSON.String())
 		}
 		switch e.Type {
 		case "message_start":
@@ -279,8 +279,8 @@ func refChatStream(body []byte) (*llm.Response, error) {
 				choices[c.Index] = ch
 			}
 			d := c.Delta
-			ch.reasoning.WriteString(string(d.ReasoningContent))
-			ch.refusal.WriteString(string(d.Refusal))
+			ch.reasoning.WriteString(d.ReasoningContent.String())
+			ch.refusal.WriteString(d.Refusal.String())
 			for _, p := range d.Content {
 				if p.Kind == llm.PartText {
 					ch.text.WriteString(p.Text)
@@ -319,7 +319,7 @@ func refChatStream(body []byte) (*llm.Response, error) {
 	}
 	for k, i := range slices.Sorted(maps.Keys(choices)) {
 		ch := choices[i]
-		m := chatMessage{ReasoningContent: allText(ch.reasoning.String()), Refusal: allText(ch.refusal.String())}
+		m := chatMessage{ReasoningContent: allText{first: ch.reasoning.String()}, Refusal: allText{first: ch.refusal.String()}}
 		if l := ch.legacy; l != nil {
 			m.FunctionCall = &chatFunction{Name: l.name.joined, Arguments: l.tc.Function.Arguments}
 			if l.name.last != l.name.joined {

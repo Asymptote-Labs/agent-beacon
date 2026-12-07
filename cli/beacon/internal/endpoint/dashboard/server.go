@@ -597,6 +597,8 @@ func hookStatuses(logPath string, userMode bool) []HookStatus {
 	add("dsh", dsh.Installed, dsh.HooksPath, dsh.BinaryPath, dsh.Message)
 	kimi := endpointhooks.KimiHookStatus(endpointhooks.KimiOptions{Level: level, LogPath: logPath, UserMode: userMode})
 	add("kimi", kimi.Installed, kimi.HooksPath, kimi.BinaryPath, kimi.Message)
+	junie := endpointhooks.JunieHookStatus(endpointhooks.JunieOptions{Level: level, LogPath: logPath, UserMode: userMode})
+	add("junie", junie.Installed, junie.ConfigPath, junie.BinaryPath, junie.Message)
 	muse := endpointhooks.MuseHookStatus(endpointhooks.MuseOptions{Level: level, LogPath: logPath, UserMode: userMode})
 	add("muse", muse.Installed, muse.HooksPath, muse.BinaryPath, muse.Message)
 	qwen := endpointhooks.QwenHookStatus(endpointhooks.QwenOptions{Level: level, LogPath: logPath, UserMode: userMode})

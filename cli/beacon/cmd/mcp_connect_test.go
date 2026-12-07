@@ -521,6 +521,39 @@ func TestMCPStatusCheckUsesTheRecordedURLWithoutAnEnrollment(t *testing.T) {
 	}
 }
 
+// Antigravity CLI signs in from its own /mcp manager, which Beacon cannot see into, so status says
+// the entry is configured, that the sign-in state is not visible, and how to sign in.
+func TestMCPStatusReportsAntigravityEntryAndSignInStep(t *testing.T) {
+	fx := newMCPFixture(t)
+	path := filepath.Join(fx.home, ".gemini", "config", "mcp_config.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"mcpServers":{"beacon-managed":{"serverUrl":"`+fx.url+`"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout, _, err := runMCP(t, "status", "--harness", "antigravity", "--url", fx.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Antigravity CLI", "oauth", "sign-in state is not visible to Beacon", "run /mcp, select beacon-managed", "Authenticate"} {
+		if !strings.Contains(stdout, want) {
+			t.Fatalf("status lacks %q:\n%s", want, stdout)
+		}
+	}
+	stdout, _, err = runMCP(t, "status", "--harness", "antigravity", "--url", fx.url, "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report mcpStatusReport
+	if err := json.Unmarshal([]byte(stdout), &report); err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Harnesses) != 1 || !report.Harnesses[0].Configured || report.Harnesses[0].Next == "" {
+		t.Fatalf("json: %+v", report)
+	}
+}
+
 func TestMCPDisconnectDoesNotSayNothingToRemoveAfterReportingAnEntry(t *testing.T) {
 	fx := newMCPFixture(t, "cursor")
 	if _, _, err := runMCP(t, "connect", "--url", fx.url, "--yes"); err != nil {
