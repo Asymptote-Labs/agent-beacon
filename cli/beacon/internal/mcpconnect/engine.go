@@ -823,6 +823,8 @@ type Status struct {
 	Auth       AuthMode
 	ByBeacon   bool
 	Detail     string
+	// Next is what the person does next, when status can tell.
+	Next string
 }
 
 // Inspect reports the current state of each target without changing anything.
@@ -834,6 +836,10 @@ func Inspect(opts Options, targets []Target) ([]Status, error) {
 	var out []Status
 	for _, t := range targets {
 		s := Status{Target: t}
+		if !t.Automatic && t.statusPath != nil {
+			out = append(out, inspectManual(opts.Home, t))
+			continue
+		}
 		if !t.Automatic {
 			s.Auth, s.Detail = AuthManual, "configured by hand; Beacon does not read this runtime's MCP config"
 			out = append(out, s)
@@ -861,6 +867,56 @@ func Inspect(opts Options, targets []Target) ([]Status, error) {
 		out = append(out, s)
 	}
 	return out, nil
+}
+
+// inspectManual reads, never writes, the config of a manual target that has a statusPath. Beacon
+// never wrote the entry, so ByBeacon stays false. Whether the harness has signed in is kept by the
+// harness and is not visible here, so a configured OAuth entry says so and names the sign-in step.
+func inspectManual(home string, t Target) Status {
+	s := Status{Target: t}
+	addIt := "Run `beacon mcp connect --harness " + NormalizeKey(t.Name) + "` for the steps to add it."
+	path, err := t.statusPath(home)
+	if err != nil {
+		s.Detail = err.Error()
+		return s
+	}
+	s.Path = path
+	cf, err := readConfig(path)
+	if err != nil {
+		s.Detail = err.Error()
+		return s
+	}
+	if !cf.exists {
+		s.Next = addIt
+		return s
+	}
+	parsed, err := jsonc.Decode(cf.text)
+	if err != nil {
+		s.Detail = fmt.Sprintf("%s is not valid JSON (%v)", path, err)
+		return s
+	}
+	raw, ok := dig(parsed, []string{"mcpServers"})[ServerName]
+	if !ok {
+		s.Next = addIt
+		return s
+	}
+	entry, _ := raw.(map[string]any)
+	if entry == nil {
+		entry = map[string]any{}
+	}
+	s.Configured = true
+	for _, key := range t.statusURLKeys {
+		if u, _ := entry[key].(string); u != "" {
+			s.URL = u
+			break
+		}
+	}
+	s.Auth = entryAuth(entry)
+	if s.Auth == AuthOAuth {
+		s.Detail = "configured; sign-in state is not visible to Beacon"
+		s.Next = t.oauthNext
+	}
+	return s
 }
 
 // entryAuth infers the auth mode of an entry from its shape. A header value is inspected only

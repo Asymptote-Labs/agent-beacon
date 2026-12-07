@@ -573,6 +573,7 @@ type mcpStatusRow struct {
 	Auth       string `json:"auth,omitempty"`
 	ByBeacon   bool   `json:"written_by_beacon"`
 	Detail     string `json:"detail,omitempty"`
+	Next       string `json:"next_step,omitempty"`
 }
 
 type mcpStatusReport struct {
@@ -640,7 +641,7 @@ func runMCPStatus(cmd *cobra.Command, args []string) error {
 		}
 		report.Harnesses = append(report.Harnesses, mcpStatusRow{
 			Harness: s.Target.Name, Name: s.Target.DisplayName, Path: s.Path, Configured: s.Configured,
-			URL: s.URL, Auth: string(s.Auth), ByBeacon: s.ByBeacon, Detail: s.Detail,
+			URL: s.URL, Auth: string(s.Auth), ByBeacon: s.ByBeacon, Detail: s.Detail, Next: s.Next,
 		})
 	}
 	if mcpConnectOpts.json {
@@ -701,4 +702,16 @@ func printStatus(out io.Writer, home string, report mcpStatusReport) {
 		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\n", r.Name, configured, url, auth, byBeacon, file)
 	}
 	tw.Flush()
+	for _, r := range report.Harnesses {
+		if r.Next == "" {
+			continue
+		}
+		fmt.Fprintln(out)
+		if r.Configured && r.Detail != "" {
+			fmt.Fprintf(out, "%s: %s.\n", r.Name, r.Detail)
+		} else {
+			fmt.Fprintf(out, "%s:\n", r.Name)
+		}
+		fmt.Fprintln(out, r.Next)
+	}
 }
