@@ -335,11 +335,11 @@ const redactCommandRun = `(?:[^\r\n;|&"'\\]|` + redactCommandEscape + `|"(?:[^"\
 // redactCommandPasswordNeedles gate the command password rules: each holds its command's name.
 var redactCommandPasswordNeedles = newRedactNeedles(false, "mysql", "mariadb", "sshpass", "redis-cli", "docker", "podman", "nerdctl")
 
-// redactCommandPasswordRules are the rules for redactCommandPasswordFlag's values: one unquoted, and one
+// redactCommandCredentialFlagRules are the rules for redactCommandPasswordFlag's values: one unquoted, and one
 // for each way quotedValues opens a quoted one, each of the kind its quote makes it.
 //
 // It is written as struct literals for the reason lazyPattern gives.
-func redactCommandPasswordRules() []redactionRule {
+func redactCommandCredentialFlagRules() []redactionRule {
 	rules := []redactionRule{{
 		expr:        redactCommandPasswordFlag + `)(?P<value>(?:[^\s"'\\]|` + redactCommandEscape + `)+)`,
 		replacement: "${1}" + redactedValue, value: valueUnquoted, needles: redactCommandPasswordNeedles, start: startLine,
@@ -1272,7 +1272,7 @@ var redactionRules = concatRules([]redactionRule{
 	// substitution (`-H "Cookie: $(cat ~/.cookie)"`). Only where a header or key can start (a line,
 	// a quote, curl's -H), so prose that says "cookie:" keeps its sentence.
 	foldedRule(`(?im)((?:^\s*|["']\s*|(?:-H|--header)(?:=|\s+)["']?)(?:set-)?cookie["']?\s*:\s*["']?)([^\n"'\\]+)`, "${1}"+redactedValue, isRedactedValue, "cookie").from(startLine).withValue(valueDoubleQuoted),
-}, redactCommandPasswordRules(), []redactionRule{
+}, redactCommandCredentialFlagRules(), []redactionRule{
 	// The key or shared access signature of an Azure Storage, Service Bus or Event Hubs connection
 	// string: `DefaultEndpointsProtocol=https;AccountName=x;AccountKey=…;EndpointSuffix=…`. The
 	// value runs to the `;` of the next setting. `AccountName` and `SharedAccessKeyName` stay.
