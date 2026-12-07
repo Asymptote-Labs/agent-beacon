@@ -136,9 +136,11 @@ result repeats its call's action, which is where Beacon's rules read content fro
 agent. The result never carries the target the call carried (the path, or the MCP server and
 tool): a rule on the target fires once, on the call, and a call and its result never share an
 `event.id`, whichever replica saw the call. The call's arguments are on the result's
-`gen_ai.tool.call.arguments`, so a reader can still see what it answers. An MCP tool's call
-carries its arguments as well, which rules read as `gen_ai.tool.call.arguments_text` beside the
-server and tool, so a rule on them also fires once, on the call. Rules read `file.path`,
+`gen_ai.tool.call.arguments`, so a reader can still see what it answers. Arguments are recorded
+decoded from the JSON text the model wrote, as the endpoint's hooks record them, so the 2 KB the
+writers keep of each string is kept of each value. An MCP tool's call carries its arguments as
+well, which rules read as `gen_ai.tool.call.arguments_text` beside the server and tool, so a rule
+on them also fires once, on the call. Rules read `file.path`,
 `tool.path` and `command.command` as one value, so a call whose arguments name several targets
 (a list of file patterns, paths under two keys, or commands under both `command` and `cmd`) is
 recorded as one event per target, each with the call's `gen_ai.tool.call.id` and an `event.id`

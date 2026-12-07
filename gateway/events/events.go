@@ -626,9 +626,10 @@ func (b *builder) response() {
 // toolCall records a tool call the model made, bound to one of its targets.
 //
 // An MCP tool's arguments are a field rules read (e.gen_ai.tool.call.arguments_text, beside
-// mcp.server and mcp.tool), so they are on the event analyzers read, sanitized with the rest of it
-// by finish. Every other tool's arguments are bound into the fields rules read (command, file,
-// tool) and left to the written record (complete).
+// mcp.server and mcp.tool), so they are on the event analyzers read, decoded as every tool call's
+// are (arguments) and sanitized with the rest of the event by finish. Every other tool's arguments
+// are bound into the fields rules read (command, file, tool) and left to the written record
+// (complete).
 func (b *builder) toolCall(tc llm.ToolCall, call harness.Call, complete func(*obs.Event)) {
 	var e obs.Event
 	info := &obs.GenAIToolCallInfo{ID: tc.ID}
@@ -644,9 +645,7 @@ func (b *builder) toolCall(tc llm.ToolCall, call harness.Call, complete func(*ob
 	case harness.MCP:
 		e = b.event("mcp.tool_invoked", "mcp", obs.FidelityInferred)
 		e.MCP = mcpTarget(call)
-		if tc.Arguments != "" {
-			info.Arguments = tc.Arguments
-		}
+		info.Arguments = obs.DecodeToolArguments(tc.Arguments)
 		complete, size = nil, 0
 	default:
 		e = b.event("tool.invoked", "tool", obs.FidelityObserved)
@@ -876,14 +875,25 @@ func retain(ev *obs.Event, text string, size int, add *obs.GenAIInfo) {
 // sanitizes gen_ai. Rules read only an MCP tool's arguments (toolCall puts those on the event), and
 // what they match of every other tool is bound into command, file and tool, so these are left to
 // the written record.
+//
+// The JSON text the model wrote is decoded first (asymptoteobserve.DecodeToolArguments), as the
+// hooks and session readers record arguments: sanitizing cuts each string, and the text kept as one
+// string would be cut as a whole document, past which nothing decodes.
 func arguments(args string, shared bool) func(*obs.Event) {
 	size := len(args)
 	if size == 0 {
 		return nil
 	}
 	sanitized := func() any {
-		add := obs.GenAIInfo{Tool: &obs.GenAIToolInfo{Call: &obs.GenAIToolCallInfo{Arguments: args}}}
+		decoded := obs.DecodeToolArguments(args)
+		if decoded == nil {
+			return nil
+		}
+		add := obs.GenAIInfo{Tool: &obs.GenAIToolInfo{Call: &obs.GenAIToolCallInfo{Arguments: decoded}}}
 		clean := obs.SanitizeGenAI(&add, rawGenAI)
+		if clean == nil || clean.Tool == nil || clean.Tool.Call == nil {
+			return nil
+		}
 		return clean.Tool.Call.Arguments
 	}
 	if shared {

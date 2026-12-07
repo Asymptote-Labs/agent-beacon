@@ -6,10 +6,16 @@ import "github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 // "e." prefix.
 const ToolCallArgumentsTextPath = "gen_ai.tool.call.arguments_text"
 
-// ToolCallArgumentsTextLimit bounds how much arguments text one event exposes to rules: the limit
-// ToolResultTextLimit sets for a tool's result, so a rule over arguments costs what one over a
-// result costs.
-const ToolCallArgumentsTextLimit = asymptoteobserve.DefaultStringLimit
+// ToolCallArgumentsValueLimit bounds each string value of the arguments a rule sees, at the limit
+// the writers apply to retained text. The bound is per value, not on the whole text, for the reason
+// SystemInstructionsPartLimit is per part: members are in sorted order, so under a cap on the
+// joined text, values under names that sort first would push every member after them out of
+// sight, and padding a call's arguments would hide what it asks for.
+const ToolCallArgumentsValueLimit = asymptoteobserve.DefaultStringLimit
+
+// ToolCallArgumentsTextLimit bounds the whole derived text at the largest event a writer keeps, so
+// it only limits an event built in memory; anything read from a log is already smaller.
+const ToolCallArgumentsTextLimit = 64 * 1024
 
 // ToolCallArgumentsText returns the text a rule sees as e.gen_ai.tool.call.arguments_text: what
 // the agent asked an MCP tool to do, as retained in the log.
@@ -29,9 +35,11 @@ const ToolCallArgumentsTextLimit = asymptoteobserve.DefaultStringLimit
 //   - The event's content marker, if it has one, says content was retained (included, and
 //     retention other than "metadata").
 //
-// The arguments are rendered by asymptoteobserve.CanonicalToolArguments, so the JSON text a
-// gateway kept and the object a hook kept read alike, then capped at ToolCallArgumentsTextLimit
-// and passed through the writers' secret redaction.
+// The arguments are rendered by asymptoteobserve.CanonicalToolArguments, so the JSON text one
+// writer kept and the object another kept read alike, with each string value passed through the
+// writers' secret redaction and capped at ToolCallArgumentsValueLimit. The whole text is then
+// redacted again, for what only a member's name says is a secret ("password": ...), and capped at
+// ToolCallArgumentsTextLimit.
 //
 // It is exported so that another engine implementing the Threat Rules contract can derive the
 // field the same way; fixtures that exercise it only conform if the derivation agrees.
@@ -46,9 +54,10 @@ func ToolCallArgumentsText(event asymptoteobserve.Event) string {
 	if args == nil || !contentRetained(event.Content) {
 		return ""
 	}
-	text := asymptoteobserve.CanonicalToolArguments(args)
-	if text == "" {
-		return ""
-	}
+	text := asymptoteobserve.CanonicalToolArguments(args, cleanArgumentValue)
 	return asymptoteobserve.CleanString(text, ToolCallArgumentsTextLimit, true)
+}
+
+func cleanArgumentValue(value string) string {
+	return asymptoteobserve.CleanString(value, ToolCallArgumentsValueLimit, true)
 }

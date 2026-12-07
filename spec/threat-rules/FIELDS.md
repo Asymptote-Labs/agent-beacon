@@ -214,7 +214,8 @@ A field marked with a spec version needs a rule that declares that version or la
   events a rule on `mcp.server` and `mcp.tool` reads, so a rule on both fires as often.
   The JSON text a runtime wrote and the object a hook kept read alike: decoded and encoded
   again compactly, keys sorted, without HTML escaping; text that is not JSON as is.
-  Capped at 4096 bytes and secret-redacted like other retained text; empty otherwise.
+  Each string value is capped at 4096 bytes and secret-redacted, so padding hides no member;
+  the whole is capped at 65536 bytes. Empty otherwise.
 - `e.gen_ai.tool.call.result_text`: `gen_ai.tool.call.result` as text, only on read-type tool
   results (`file.read`, `mcp.tool_invoked`, MCP-named tools, web fetch/search tools, MCP
   resource tools (`read_mcp_resource`, `list_mcp_resources`, `list_mcp_resource_templates`,

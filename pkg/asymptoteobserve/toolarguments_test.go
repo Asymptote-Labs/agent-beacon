@@ -2,6 +2,7 @@ package asymptoteobserve
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -22,7 +23,7 @@ func TestCanonicalToolArgumentsReadsEveryFormAlike(t *testing.T) {
 			"opts": map[string]interface{}{"a": true, "b": nil},
 		},
 	} {
-		if got := CanonicalToolArguments(args); got != want {
+		if got := CanonicalToolArguments(args, nil); got != want {
 			t.Errorf("%s: %q\nwant %q", name, got, want)
 		}
 	}
@@ -37,11 +38,27 @@ func TestCanonicalToolArgumentsKeepsWhatIsNotAnObject(t *testing.T) {
 		"   ":                         "",
 		`[1,"a"]`:                     `[1,"a"]`,
 	} {
-		if got := CanonicalToolArguments(args); got != want {
+		if got := CanonicalToolArguments(args, nil); got != want {
 			t.Errorf("CanonicalToolArguments(%q) = %q, want %q", args, got, want)
 		}
 	}
-	if got := CanonicalToolArguments(nil); got != "" {
+	if got := CanonicalToolArguments(nil, nil); got != "" {
 		t.Errorf("nil arguments = %q", got)
+	}
+}
+
+// The value function sees every string value and no member name, and the caller's arguments are
+// left as they were.
+func TestCanonicalToolArgumentsMapsValuesOnly(t *testing.T) {
+	args := map[string]interface{}{"name": "v", "list": []interface{}{"w", 1.0, map[string]interface{}{"inner": "x"}}}
+	got := CanonicalToolArguments(args, strings.ToUpper)
+	if want := `{"list":["W",1,{"inner":"X"}],"name":"V"}`; got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if args["name"] != "v" || args["list"].([]interface{})[2].(map[string]interface{})["inner"] != "x" {
+		t.Errorf("the caller's arguments changed: %v", args)
+	}
+	if got := CanonicalToolArguments(" free text ", strings.ToUpper); got != "FREE TEXT" {
+		t.Errorf("free text = %q", got)
 	}
 }

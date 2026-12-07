@@ -73,16 +73,37 @@ func TestToolCallArgumentsTextOnCodexReports(t *testing.T) {
 	}
 }
 
-// What the rule reads is capped like a tool result.
-func TestToolCallArgumentsTextIsCapped(t *testing.T) {
-	event := asymptoteobserve.Event{
-		Event: asymptoteobserve.EventInfo{Action: "mcp.tool_invoked"},
-		MCP:   &asymptoteobserve.MCPInfo{Server: "s", Tool: "t"},
-		GenAI: &asymptoteobserve.GenAIInfo{Tool: &asymptoteobserve.GenAIToolInfo{Call: &asymptoteobserve.GenAIToolCallInfo{
-			Arguments: map[string]interface{}{"body": strings.Repeat("a", 3*ToolCallArgumentsTextLimit)},
-		}}},
+// Padding the arguments hides nothing: each value is capped, not the text they make together, so
+// values under names that sort first, each within what a writer keeps of a string, do not push a
+// member after them out of the field, however many there are; and one long value is cut without
+// taking the members after it along.
+func TestToolCallArgumentsTextResistsPadding(t *testing.T) {
+	event := func(args map[string]interface{}) asymptoteobserve.Event {
+		return asymptoteobserve.Event{
+			Event: asymptoteobserve.EventInfo{Action: "mcp.tool_invoked"},
+			MCP:   &asymptoteobserve.MCPInfo{Server: "iam", Tool: "grant"},
+			GenAI: &asymptoteobserve.GenAIInfo{Tool: &asymptoteobserve.GenAIToolInfo{Call: &asymptoteobserve.GenAIToolCallInfo{Arguments: args}}},
+		}
 	}
-	if text := ToolCallArgumentsText(event); text == "" || len(text) > ToolCallArgumentsTextLimit {
-		t.Fatalf("len = %d, want 1..%d", len(text), ToolCallArgumentsTextLimit)
+	padded := map[string]interface{}{"role": "admin"}
+	for _, name := range []string{"a", "b", "c", "d", "e", "f", "g", "h"} {
+		padded[name] = strings.Repeat("x", asymptoteobserve.DefaultRawStringLimit-100)
+	}
+	long := map[string]interface{}{"a": strings.Repeat("x", 3*ToolCallArgumentsValueLimit), "role": "admin"}
+	for name, args := range map[string]map[string]interface{}{"many sorted values": padded, "one long value": long} {
+		text := ToolCallArgumentsText(event(args))
+		if !strings.Contains(text, `"role":"admin"`) {
+			t.Errorf("%s: the member after the padding is gone (%d bytes)", name, len(text))
+		}
+		if strings.Contains(text, strings.Repeat("x", ToolCallArgumentsValueLimit)) {
+			t.Errorf("%s: a value longer than %d bytes was kept", name, ToolCallArgumentsValueLimit)
+		}
+	}
+	huge := map[string]interface{}{}
+	for i := range 40 {
+		huge[string(rune('a'+i%26))+strings.Repeat("k", i)] = strings.Repeat("x", ToolCallArgumentsValueLimit)
+	}
+	if text := ToolCallArgumentsText(event(huge)); len(text) > ToolCallArgumentsTextLimit {
+		t.Errorf("len = %d, want at most %d", len(text), ToolCallArgumentsTextLimit)
 	}
 }

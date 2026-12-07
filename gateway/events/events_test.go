@@ -616,7 +616,7 @@ func TestCallAndResultAreDistinct(t *testing.T) {
 			}
 		case "c_mcp":
 			if w.Event.Action != "mcp.tool_invoked" || w.MCP != nil || w.Tool != nil || w.Message != "" || w.GenAI.Tool.Call.Result != "seven" ||
-				!strings.Contains(string(mustJSON(t, w.GenAI.Tool.Call.Arguments)), `\"id\":\"7\"`) {
+				!strings.Contains(string(mustJSON(t, w.GenAI.Tool.Call.Arguments)), `"id":"7"`) {
 				t.Errorf("MCP result: %s", mustJSON(t, w))
 			}
 		}
@@ -1300,7 +1300,7 @@ func TestAnExcerptPlanTheGatewayCannotUseIsNotPassedOver(t *testing.T) {
 }
 
 // A tool call's arguments are left to the written record too, and written as SanitizeEvent writes
-// them: redacted, and long ones within the size the writers keep.
+// them once decoded: redacted, and long ones within the size the writers keep.
 func TestArgumentsCompletedAtWrite(t *testing.T) {
 	for _, input := range []string{`{"command":"curl -H 'Authorization: Bearer sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' x"}`, `{"content":"` + strings.Repeat("y", 70000) + `"}`} {
 		body := `{"id":"msg_1","model":"m","content":[{"type":"tool_use","id":"t1","name":"Write","input":` + input + `}]}`
@@ -1320,7 +1320,7 @@ func TestArgumentsCompletedAtWrite(t *testing.T) {
 		eager.Raw = map[string]interface{}{"gateway.name": "test", "gateway.call_id": "c"}
 		genAI := *eager.GenAI
 		tool := *genAI.Tool
-		tool.Call = &obs.GenAIToolCallInfo{ID: "t1", Arguments: args}
+		tool.Call = &obs.GenAIToolCallInfo{ID: "t1", Arguments: obs.DecodeToolArguments(args)}
 		genAI.Tool = &tool
 		eager.GenAI = &genAI
 		eager.Truncated = false
@@ -1331,13 +1331,15 @@ func TestArgumentsCompletedAtWrite(t *testing.T) {
 	}
 }
 
-// An MCP tool's arguments are a field rules read, so its call carries them, redacted, on the event
-// analyzers read. Its result repeats them on the written record without the call's target, so a
-// rule on the arguments fires once, on the call, whether it reads the events as analyzers do or
-// as they are written.
+// An MCP tool's arguments are a field rules read, so its call carries them, decoded and redacted, on
+// the event analyzers read. Its result repeats them on the written record without the call's
+// target, so a rule on the arguments fires once, on the call, whether it reads the events as
+// analyzers do or as they are written. Arguments longer than a writer keeps of one string, with
+// padding ahead of what they ask for, are read as the hooks' are: each value cut, not the whole.
 func TestMCPArgumentsReadOnceOnTheCall(t *testing.T) {
 	const secret = "ghp_0123456789abcdefghijklmnopqrstuvwxyz"
-	call := `{"type":"tool_use","id":"k1","name":"mcp__iam__grant","input":{"role": "admin", "token": "` + secret + `"}}`
+	pad := strings.Repeat("x", 3*obs.DefaultRawStringLimit)
+	call := `{"type":"tool_use","id":"k1","name":"mcp__iam__grant","input":{"description": "` + pad + `", "role": "admin", "token": "` + secret + `"}}`
 	reply := `{"id":"msg_1","model":"m","content":[` + call + `]}`
 	next := `{"model":"m","messages":[{"role":"user","content":"go"},{"role":"assistant","content":[` + call + `]},
 	  {"role":"user","content":[{"type":"tool_result","tool_use_id":"k1","content":"granted"}]}]}`

@@ -183,8 +183,14 @@ the steps in both orders still fires once. A single event never satisfies two st
   only `"`, `\`, control characters, U+2028 and U+2029 (as Go's `encoding/json` does with HTML
   escaping off, so `<`, `>` and `&` stay as written); what decodes to a string is that
   string, trimmed, and JSON `null` is the empty string; a string that is not JSON text (a
-  free-form input, or JSON text a writer cut short) is used as is, trimmed. It is capped at
-  4096 bytes and passed through the event writer's secret redaction. It is the empty string
+  free-form input) is used as is, trimmed. Each string value (never a member's name) is passed
+  through the event writer's secret redaction and capped at 4096 bytes before it is encoded;
+  the whole text is then redacted again and capped at 65536 bytes. The cap is per value
+  because members are in sorted order: under a cap on the joined text, values under names that
+  sort first would push every member after them out of the field, and padding a call's
+  arguments would hide what it asks for. A writer SHOULD keep JSON-text arguments decoded
+  (`asymptoteobserve.DecodeToolArguments`), so that cutting each string cuts each value and not
+  the whole document. It is the empty string
   unless the event names the MCP tool it calls: `mcp.server` or `mcp.tool` is set. That is
   every event a rule on `mcp.server` or `mcp.tool` reads, whatever its action and whether or
   not it also carries a result, so a rule on both fires on the same events; an event that
