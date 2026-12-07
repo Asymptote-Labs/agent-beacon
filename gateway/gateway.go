@@ -66,6 +66,9 @@ type Call struct {
 	// sets Normalized.
 	Protocol llm.Protocol
 	Body     []byte
+	// Stream is set by a filter adapter when the request path, rather than its body, selects a
+	// streamed reply. The pipeline carries it into a decoded Request.
+	Stream   bool
 	Request  *llm.Request
 	Response *llm.Response
 	// Normalized reports that the content is the gateway's translation of what the client sent,
@@ -177,6 +180,16 @@ type Handler interface {
 	Admit(ctx context.Context, held, size int64) (release func(), refused Verdict, ok bool)
 	Handle(ctx context.Context, c *Call) Verdict
 	Unrecorded(c *Call, why Unrecorded, detail string)
+}
+
+// Reporter is a Handler that can take a finished call reported after the fact, such as a
+// gateway's usage callback, only when it has room for it. A call no model request waits on
+// should not be recorded as gone through unrecorded when the pipeline is full: its reporter can
+// send it again.
+type Reporter interface {
+	// Report handles c as Handle does when an analysis slot frees within the queue wait, and
+	// otherwise records nothing and returns false. Either way c's bodies are released.
+	Report(ctx context.Context, c *Call) bool
 }
 
 // Unrecorded is why a call went through without its content being analyzed or recorded.

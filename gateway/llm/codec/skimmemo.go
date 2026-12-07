@@ -86,9 +86,10 @@ const (
 type memoSeedSet [memoKinds]maphash.Seed
 
 var memoSeeds = map[llm.Protocol]*memoSeedSet{
-	llm.AnthropicMessages: newMemoSeeds(),
-	llm.OpenAIChat:        newMemoSeeds(),
-	llm.OpenAIResponses:   newMemoSeeds(),
+	llm.AnthropicMessages:     newMemoSeeds(),
+	llm.GeminiGenerateContent: newMemoSeeds(),
+	llm.OpenAIChat:            newMemoSeeds(),
+	llm.OpenAIResponses:       newMemoSeeds(),
 }
 
 func newMemoSeeds() *memoSeedSet {
@@ -104,6 +105,9 @@ func arrayMember(p llm.Protocol) string {
 	if p == llm.OpenAIResponses {
 		return "input"
 	}
+	if p == llm.GeminiGenerateContent {
+		return "contents"
+	}
 	return "messages"
 }
 
@@ -116,9 +120,10 @@ type memoMember struct {
 }
 
 var memoMembers = map[llm.Protocol][]memoMember{
-	llm.AnthropicMessages: {{"tools", memoTools, decodeAnthropicTools}, {"system", memoSystem, decodeAnthropicSystem}},
-	llm.OpenAIChat:        {{"tools", memoTools, decodeChatTools}},
-	llm.OpenAIResponses:   {{"tools", memoTools, decodeResponsesTools}, {"instructions", memoSystem, decodeResponsesInstructions}},
+	llm.AnthropicMessages:     {{"tools", memoTools, decodeAnthropicTools}, {"system", memoSystem, decodeAnthropicSystem}},
+	llm.GeminiGenerateContent: {{"tools", memoTools, decodeGeminiTools}, {"systemInstruction", memoSystem, decodeGeminiSystem}},
+	llm.OpenAIChat:            {{"tools", memoTools, decodeChatTools}},
+	llm.OpenAIResponses:       {{"tools", memoTools, decodeResponsesTools}, {"instructions", memoSystem, decodeResponsesInstructions}},
 }
 
 // The cache holds up to memoCapacity entries and about memoMaxBytes in memoShards shards; a
@@ -579,6 +584,17 @@ func memberValue(raw []byte, m memoMember, seeds *memoSeedSet) (any, bool) {
 	v, err := m.decode(raw)
 	if err != nil {
 		return nil, false
+	}
+	// Every request that sends the member again shares the value: clipped, an append to it
+	// (joinParts) copies it rather than writing into its array.
+	switch c := v.(type) {
+	case []llm.Part:
+		v = slices.Clip(c)
+	case []llm.Tool:
+		v = slices.Clip(c)
+	case geminiSystemValue:
+		c.parts, c.unknown = slices.Clip(c.parts), slices.Clip(c.unknown)
+		v = c
 	}
 	if len(raw) <= memoMaxValue {
 		memoPut(key, memoEntry{size: uint32(len(raw)), cost: uint32(len(raw)), value: v})

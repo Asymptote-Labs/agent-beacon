@@ -9,6 +9,8 @@ const (
 	// SessionSyncServiceUnit and SessionSyncTimerUnit are the systemd equivalents.
 	SessionSyncServiceUnit = "beacon-session-sync.service"
 	SessionSyncTimerUnit   = "beacon-session-sync.timer"
+	// SessionSyncTaskName is the Windows Task Scheduler task, named like InventoryTaskName.
+	SessionSyncTaskName = "BeaconSessionSync"
 
 	// SessionSyncIntervalEnv overrides the sync interval, in seconds. It exists for tests and
 	// smoke checks; a fleet should run the default.
@@ -29,6 +31,7 @@ var sessionSyncSpec = jobSpec{
 	label:       SessionSyncLabel,
 	serviceUnit: SessionSyncServiceUnit,
 	timerUnit:   SessionSyncTimerUnit,
+	taskName:    SessionSyncTaskName,
 	description: "session-store sync",
 	name:        "scheduled session sync job",
 	docs:        "https://docs.asymptotelabs.ai/cli/endpoint-install#scheduled-session-sync",

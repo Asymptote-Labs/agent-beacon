@@ -539,6 +539,7 @@ func init() {
 	endpointInventoryHeartbeatCmd.Flags().StringVar(&endpointOpts.inventoryTrigger, "trigger", "", "Ignored; kept for hook commands written by older versions")
 	endpointInventoryHeartbeatCmd.Flags().StringVar(&endpointOpts.inventoryTriggerHarness, "trigger-harness", "", "Ignored; kept for hook commands written by older versions")
 	_ = endpointInventoryHeartbeatCmd.Flags().MarkHidden("scheduled")
+	addJobEnvFlag(endpointInventoryHeartbeatCmd)
 	_ = endpointInventoryHeartbeatCmd.Flags().MarkHidden("working-dir")
 	_ = endpointInventoryHeartbeatCmd.Flags().MarkHidden("trigger")
 	_ = endpointInventoryHeartbeatCmd.Flags().MarkHidden("trigger-harness")

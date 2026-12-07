@@ -1,42 +1,100 @@
 # Contributing to Beacon
 
 Thanks for helping improve Beacon. This guide covers the day-to-day workflow for
-changes to the local endpoint agent, hook adapter, Collector exporter, and
-packaging assets.
+changes to Beacon's memory workflow, capture paths, CLI, and packaging.
 
-Beacon is a local-only endpoint telemetry agent for AI runtimes. Keep
-contributions aligned with that posture: normal hook execution should not depend
-on hosted accounts, remote policy fetches, hosted dashboards, or external network
-services.
+Beacon is open-source, self-improving memory for coding agents. It captures
+session history across Claude Code, Cursor, Codex, OpenCode, and 20+ other
+harnesses, and turns the workflows, corrections, and debugging patterns in it
+into reviewed knowledge that future agents reuse through MCP or Agent Skills.
+The loop has four parts, and most contributions improve one of them:
+
+1. **Capture:** hooks, plugins, OpenTelemetry, and session-store backfill record
+   what agents did into local JSONL.
+2. **Distill:** `beacon memory evaluations` and `beacon memory candidates`
+   turn selected traces into candidate lessons.
+3. **Review:** a person approves, edits, rejects, or supersedes each candidate
+   before it becomes project memory.
+4. **Reuse:** approved memory is served to agents by the local MCP server, the
+   `beacon-memory-recall` skill, or promoted into a repository as an Agent Skill.
+
+Beacon is local-first. Capture never depends on a hosted account or the
+network, and hooks never touch the network. Anything that leaves the machine
+(Beacon Cloud forwarding, sharing a trace, calling a trace evaluator) is an
+explicit choice the person makes.
+
+New here? Start with an issue labeled
+[`good first issue`](https://github.com/Asymptote-Labs/agent-beacon/labels/good%20first%20issue);
+see [Starter Issues](#starter-issues).
 
 ## Ways to Contribute
 
 Useful contributions include:
 
-- **Bug fixes:** Improve the endpoint agent, hook adapter, Collector exporter,
-  packaging, and local dashboard.
-- **Documentation:** Clarify examples, validation steps, rollout guidance, and
-  user-visible behavior.
-- **Tests:** Make supported runtime, event schema, retention, redaction, and
-  packaging behavior easier to verify.
-- **Integrations:** Improve runtime or destination behavior that fits Beacon's
-  local-only scope and supported forwarding model.
-- **Packaging:** Improve MDM assets, package scripts, and smoke tests for
-  supported macOS deployment paths.
+- **Memory:** Improve how lessons are distilled, reviewed, searched, and reused:
+  the `beacon memory` commands, the memory store, the MCP memory tools, the
+  dashboard's Memory view, and the memory Agent Skills.
+- **Harness coverage:** Capture another coding agent, or capture more of one
+  Beacon already supports (prompts, replies, tool calls, token usage), through
+  its hooks, plugins, OpenTelemetry, or its own session store.
+- **Agent Skills and lenses:** Improve the skills in `agent-skills`, or build
+  lenses that show a trace in a purpose-built view.
+- **Bug fixes:** Fix the CLI, hook adapter, Collector exporter, dashboard,
+  packaging, or any of the paths above.
+- **Documentation:** Clarify examples, walkthroughs, and user-visible behavior
+  on [docs.beacon.sh](https://docs.beacon.sh).
+- **Tests:** Make runtime, event schema, redaction, memory, and packaging
+  behavior easier to verify.
+- **Detection rules and packaging:** Add or sharpen threat rules in `rules`,
+  and improve install, MDM, and smoke-test assets for macOS, Linux, and Windows.
+
+## Starter Issues
+
+Issues labeled
+[`good first issue`](https://github.com/Asymptote-Labs/agent-beacon/labels/good%20first%20issue)
+are scoped so a newcomer can finish them in a focused pull request. Each one
+names the files to start from, what done looks like, and the tests to run. Many
+are in the memory workflow, which is the best place to learn how Beacon fits
+together: it reads traces the capture paths wrote, stores reviewed lessons in a
+local SQLite store, and hands them back to agents.
+
+To pick one up, comment on the issue so nobody duplicates the work, then open a
+draft pull request early if you want feedback on the approach. If an issue turns
+out bigger than it looked, say so on the issue; that is useful information too.
+
+A quick map of the memory code:
+
+- `cli/beacon/cmd/memory.go`: the `beacon memory` commands.
+- `cli/beacon/internal/learning`: the memory store (`memory.db`), evaluators,
+  candidates, and Agent Skill installs.
+- `pkg/asymptoteobserve/learning.go` and `learning_skill.go`: the memory record
+  types and the `SKILL.md` renderer, shared with Beacon Cloud MCP.
+- `cli/beacon/internal/mcpserver`: the `search_memory`, `get_memory`, and
+  `get_memory_context` MCP tools.
+- `cli/beacon/internal/endpoint/dashboard`: the dashboard's Memory view.
+- `agent-skills/skills/beacon-memory-*`: the recall, distill, and promote
+  skills. The binary embeds a copy in `cli/beacon/internal/agentskills/skills`;
+  copy your change across, since a test keeps the two identical.
+- `docs/cli/memory.mdx` and `docs/concepts/cross-harness-memory.mdx`: the docs.
 
 ## Project Layout
 
-- `cli/beacon`: public `beacon` CLI, endpoint runtime, local dashboard, and
-  endpoint integrations.
+- `cli/beacon`: public `beacon` CLI, endpoint runtime, memory workflow
+  (`internal/learning`), local dashboard, local MCP server, and endpoint
+  integrations.
 - `cli/beacon-hooks`: hook adapter invoked by supported AI agent runtimes.
-- `pkg/asymptoteobserve`: shared endpoint event schema, provenance markers, and
-  the threat-rules engine. Imported by the modules above through a `replace`.
+- `pkg/asymptoteobserve`: shared endpoint event schema, trace and memory record
+  types, provenance markers, and the threat-rules engine. Imported by the
+  modules above through a `replace`.
 - `collector-builder`: OpenTelemetry Collector distribution and
   `beaconjson` exporter.
 - `packages/asymptote-sdk-js`: the `@asymptote/sdk` TypeScript SDK for cloud
   agent telemetry. npm.
+- `agent-skills`: the publishable Agent Skills plugin (memory recall, distill and
+  promote, lens authoring, trace sharing, session handoff, feedback), with
+  manifests for Claude Code, Cursor, Codex, Gemini CLI, and others.
 - `plugins/*-beacon`: managed plugin and extension sources for OpenCode, Cline,
-  and Pi. bun. Each is the root source for a copy embedded in `cli/beacon`, and
+  Pi-family runtimes, and OpenClaw. bun. Each is the root source for a copy embedded in `cli/beacon`, and
   tests on both sides fail if the two drift.
 - `browser-extension`: optional Chrome MV3 collector for Claude.ai and ChatGPT
   chat telemetry. npm, with a Playwright replay harness that loads the real
@@ -45,6 +103,7 @@ Useful contributions include:
   embedded in the binary.
 - `spec/threat-rules`: the open Threat Rules format, its JSON schema, and the
   generated field reference.
+- `spec/lenses`: the Lenses format for single-file HTML views of one trace.
 - `packaging`: macOS, Linux, and Windows package scripts, deployment helpers,
   and MDM assets.
 - `beacon-sandbox`: end-to-end verification tool that runs a real Claude Code
@@ -194,9 +253,15 @@ build.
 
 ## Contribution Guidelines
 
-- **Preserve local-only behavior:** Do not add hosted account requirements,
-  remote policy services, hosted dashboards, or external network dependencies to
-  normal endpoint or hook execution.
+- **Preserve local-first behavior:** Do not add hosted account requirements,
+  remote policy services, or external network dependencies to capture or hook
+  execution. Hooks never touch the network. A feature that sends data off the
+  machine, such as a trace evaluator, must run only when the person explicitly
+  asks for it, and its docs must say what it sends.
+- **Keep people in the loop on memory:** A lesson becomes project memory only
+  after someone approves it. Do not add paths that approve, promote, or install
+  memory without review, and keep each memory linked to the traces it came from
+  so a reader can check it.
 - **Keep destinations scoped:** Use the repository's supported local and
   customer-managed forwarding patterns. Do not add vulnerability scanning,
   dependency remediation, broad endpoint enforcement, or new hosted SIEM
@@ -206,9 +271,10 @@ build.
   new signal, include stable identifiers, counts, or hashes alongside retained
   raw content, and route raw fields through redaction, sanitization, truncation,
   and event-size controls.
-- **Keep the dashboard read-only:** It should inspect local status and JSONL
-  events, not mutate endpoint configuration or telemetry.
-- **Write deterministic tests:** Prefer `t.TempDir()`, `t.Setenv("HOME", ...)`,
+- **Keep the dashboard read-only:** It should inspect local status, JSONL
+  events, and memory, not mutate endpoint configuration, telemetry, or the
+  memory store.
+- **Write deterministic tests:** Prefer `t.TempDir()`, `testenv.SetHome(t, ...)`,
   fake binaries, and free local ports. Avoid tests that require root, real
   `launchctl` service changes, Wazuh, a live Collector, or external network
   access. Gate macOS-only behavior with `runtime.GOOS == "darwin"` or assert the

@@ -25,7 +25,7 @@ Gemini CLI exports local OpenTelemetry data to Beacon's localhost collector when
 
 Beacon detects Gemini CLI through the `gemini` executable and `$GEMINI_CLI_HOME/.gemini/settings.json` (default `~/.gemini/settings.json`). Use `beacon endpoint discover` or `beacon endpoint status` to confirm that Gemini CLI is present and configured.
 
-Install, discovery, inventory, and `beacon mcp connect` honor `GEMINI_CLI_HOME` as Gemini CLI does: when it is set, its `.gemini` directory replaces `~/.gemini`. The scheduled inventory job starts without your shell's environment, so a per-user `beacon endpoint install` or `repair` writes the `GEMINI_CLI_HOME` it resolved into the job's launchd or systemd definition. If you change `GEMINI_CLI_HOME` later, run `beacon endpoint repair` from a shell that has the new value. System-mode installs do not record it.
+Install, discovery, inventory, and `beacon mcp connect` honor `GEMINI_CLI_HOME` as Gemini CLI does: when it is set, its `.gemini` directory replaces `~/.gemini`. The scheduled inventory job starts without your shell's environment, so a per-user `beacon endpoint install` or `repair` writes the `GEMINI_CLI_HOME` it resolved into the job's launchd, systemd or Windows Task Scheduler definition. If you change `GEMINI_CLI_HOME` later, run `beacon endpoint repair` from a shell that has the new value. System-mode installs do not record it.
 
 ## Install or configuration support
 

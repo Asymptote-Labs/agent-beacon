@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -260,5 +261,48 @@ func TestRefusedReplyReleasesItsCall(t *testing.T) {
 	}
 	if l.atUnrecorded != 0 {
 		t.Errorf("the exchange held %d bytes when its reply was refused, want its request released", l.atUnrecorded)
+	}
+}
+
+// capped is a body budget that grants a call up to most bytes in all and refuses beyond.
+type capped struct {
+	recorder
+	most int64
+}
+
+func (c *capped) Admit(_ context.Context, _, size int64) (func(), gateway.Verdict, bool) {
+	if size > c.most {
+		return nil, gateway.Verdict{Action: gateway.Allow}, false
+	}
+	return func() {}, gateway.Verdict{}, true
+}
+
+// A compressed body is inflated into memory its reservation already holds: a body of a few
+// kilobytes that inflates to max_body is refused when the budget cannot hold it, before it has
+// allocated anything like max_body. Inflating first and reserving after let concurrent requests of
+// a few kilobytes each allocate max_body several times over and drive the gateway out of memory,
+// while the shipped fail-open Envoy configuration let calls through unanalyzed.
+func TestInflateIsReservedBeforeItIsAllocated(t *testing.T) {
+	const limit = 32 << 20
+	var zipped bytes.Buffer
+	zw := gzip.NewWriter(&zipped)
+	zw.Write(make([]byte, limit))
+	zw.Close()
+
+	h := &capped{most: 1 << 20}
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	exchangeWith(t, Config{MaxBody: limit}, h, []*extprocv3.ProcessingRequest{
+		reqHeaders(":method", "POST", ":path", "/v1/messages", "content-encoding", "gzip"),
+		reqBody(zipped.String()),
+	})
+	runtime.ReadMemStats(&after)
+
+	if len(h.calls) != 0 || len(h.unrecorded) != 1 || h.unrecorded[0].why != gateway.Overloaded {
+		t.Fatalf("%d calls analyzed, unrecorded %+v; want the request refused for want of memory", len(h.calls), h.unrecorded)
+	}
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 8<<20 {
+		t.Errorf("refused inflate allocated %d bytes; want no more than the budget's room and the exchange's own", allocated)
 	}
 }

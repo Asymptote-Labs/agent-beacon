@@ -95,6 +95,19 @@ var rawPayloadKeys = map[string]string{
 	// the diff is what survives. Qwen Code, Muse Code and DeepSeek Harness already pay the same
 	// cost for the same reason.
 	"kimi": "kimi",
+	// Junie keeps what the endpoint schema has no field for on the payload: `project_path` (the
+	// project root, which can differ from `cwd`), `duration_ms` on a tool result, `source` on
+	// SessionStart and `reason` on SessionEnd, `stop_hook_active` on Stop, and every tool's
+	// arguments, since gen_ai.tool.call.arguments is written for MCP calls only. Bounded the same
+	// way as every runtime above: SanitizeMap, and first to go past the 64 KiB ceiling.
+	"junie": "junie",
+	// Cortex Code keeps what the endpoint schema has no field for on the payload:
+	// `permission_mode`, `source` on SessionStart, `reason` on SessionEnd, `trigger` on PreCompact,
+	// `response_metadata` on UserPromptSubmit, a tool result's `status`, and every tool's
+	// arguments, since gen_ai.tool.call.arguments is written for MCP calls only -- including the
+	// SQL a `sql_execute` call ran, which no endpoint field holds. Bounded the same way as every
+	// runtime above: SanitizeMap, and first to go past the 64 KiB ceiling.
+	"cortex": "cortex",
 	// Auggie keeps what the endpoint schema has no field for on the payload: `workspace_roots`,
 	// `is_mcp_tool` and `mcp_metadata`, the content blocks of `tool_result`, `file_changes`, and
 	// `agent_stop_cause`. Bounded like every runtime above: SanitizeMap, and first to go past the
@@ -431,6 +444,9 @@ func applyIngestedToolResult(fields map[string]interface{}, action, toolName str
 	if _, exists := call["result"]; exists {
 		return
 	}
+	// An image or PDF a read returned is kept as its size, digest and the text it carries, not
+	// as base64 no rule can read.
+	toolResponse = asymptoteobserve.SummarizeFileMedia(toolResponse)
 	call["result"] = toolResponse
 	tool["call"] = call
 	if _, exists := tool["name"]; !exists && toolName != "" {
@@ -647,6 +663,11 @@ func mcpToolFields(toolName string, toolInput, toolResponse map[string]interface
 				tool = derivedTool
 			}
 		}
+	}
+	// Junie's `mcp_<server>_<tool>` has no reversible split; see junieMCPTool. The shared
+	// derivation below reads only `mcp__` and `mcp:`, so without this the tool would be blank.
+	if platformFlag == juniePlatform && tool == "" {
+		tool = junieMCPTool(toolName)
 	}
 	if hasAuggieMCPCall {
 		// The envelope's answer replaces whatever the call's own arguments named: an MCP tool's
@@ -954,6 +975,16 @@ func fileOperation(toolName string, toolInput map[string]interface{}) string {
 			return ""
 		}
 	}
+	// Cortex Code's known names answer from its table, so `sql_execute` and the other names it does
+	// not rename are not left to the substring rules below.
+	if platformFlag == cortexPlatform {
+		if operation := cortexFileOperation(toolName); operation != "" {
+			return operation
+		}
+		if _, known := cortexToolKindFor(toolName); known {
+			return ""
+		}
+	}
 	// Kimi Code needs the arguments for the reason this function takes them at all: its `Write`
 	// is a create or a modify depending on a `mode` argument. The known-name short circuit below
 	// it is what keeps `CronCreate`, `CronList`, `TaskList` and `TodoList` away from the substring
@@ -966,6 +997,16 @@ func fileOperation(toolName string, toolInput map[string]interface{}) string {
 			return ""
 		}
 	}
+	// Junie's known names answer from its table, so `powershell` is not left to the substring
+	// rules below, which have no reading of it.
+	if platformFlag == juniePlatform {
+		if operation := junieFileOperation(toolName); operation != "" {
+			return operation
+		}
+		if _, known := junieToolKindFor(toolName); known {
+			return ""
+		}
+	}
 	// Auggie's known names answer from its table, so `web-search`, `view-session` and the other
 	// tools that touch no file are not given an operation by the substring rules below. An MCP
 	// call has none either, whatever its name says.
@@ -975,6 +1016,11 @@ func fileOperation(toolName string, toolInput map[string]interface{}) string {
 		}
 		if _, known := auggieToolKindFor(toolName); known || currentAuggieCall.isMCP {
 			return ""
+		}
+	}
+	if platformFlag == ampPlatform {
+		if operation, known := ampFileOperation(toolName); known {
+			return operation
 		}
 	}
 	lower := strings.ToLower(toolName)
@@ -1020,6 +1066,18 @@ func actionForTool(hookEvent, toolName string, toolInput, toolResponse map[strin
 		// a different event -- the DeepSeek Harness bridge sends no failure signal at all. See the
 		// note on parseDshEdit.
 		if action := dshToolAction(toolName, toolInput); action != "" {
+			return action
+		}
+	}
+	if platformFlag == juniePlatform {
+		// No failure check: Junie fires PostToolUse only for a call that completed.
+		if action := junieToolAction(toolName); action != "" {
+			return action
+		}
+	}
+	if platformFlag == cortexPlatform {
+		// A failed call has already been recorded as tool.failed by emitPostToolObserved.
+		if action := cortexToolAction(toolName); action != "" {
 			return action
 		}
 	}

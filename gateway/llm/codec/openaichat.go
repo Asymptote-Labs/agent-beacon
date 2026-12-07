@@ -229,12 +229,12 @@ func (m chatMessage) decode() llm.Message {
 
 // assistantParts orders an assistant turn as the model produced it: reasoning, text, then calls.
 func (m chatMessage) assistantParts(content []llm.Part) []llm.Part {
-	if m.ReasoningContent == "" && m.Refusal == "" && len(m.ToolCalls) == 0 && m.FunctionCall == nil {
+	if m.ReasoningContent.empty() && m.Refusal.empty() && len(m.ToolCalls) == 0 && m.FunctionCall == nil {
 		return content
 	}
-	parts := appendText(nil, llm.PartReasoning, string(m.ReasoningContent))
+	parts := appendText(nil, llm.PartReasoning, m.ReasoningContent.String())
 	parts = append(parts, content...)
-	parts = appendText(parts, llm.PartText, string(m.Refusal))
+	parts = appendText(parts, llm.PartText, m.Refusal.String())
 	for i := range m.ToolCalls {
 		parts = m.ToolCalls[i].appendCalls(parts)
 	}
@@ -592,9 +592,9 @@ func (p chatContentPart) append(parts []llm.Part) []llm.Part {
 			return append(parts, mediaPart(fileMedia("file", p.File.FileID)))
 		}
 	case "refusal":
-		return appendText(parts, llm.PartText, string(p.Refusal))
+		return appendText(parts, llm.PartText, p.Refusal.String())
 	}
-	return appendText(parts, llm.PartText, string(p.Text))
+	return appendText(parts, llm.PartText, p.Text.String())
 }
 
 type chatUsage struct {
@@ -831,8 +831,8 @@ func (st *chatStream) apply(chunk *chatResponse) {
 	for _, c := range chunk.Choices {
 		ch := st.choice(c.Index)
 		d := c.Delta
-		ch.reasoning = append(ch.reasoning, d.ReasoningContent...)
-		ch.refusal = append(ch.refusal, d.Refusal...)
+		ch.reasoning = append(ch.reasoning, d.ReasoningContent.String()...)
+		ch.refusal = append(ch.refusal, d.Refusal.String()...)
 		for _, p := range d.Content {
 			if p.Kind == llm.PartText {
 				ch.text = append(ch.text, p.Text...)
@@ -1287,7 +1287,7 @@ func decodeChatStream(body []byte) (*llm.Response, error) {
 // appendParts appends the choice as the model produced it: reasoning, text, then calls, in the
 // order of their indexes.
 func (ch *chatChoice) appendParts(parts []llm.Part) []llm.Part {
-	m := chatMessage{ReasoningContent: allText(bytesString(ch.reasoning)), Refusal: allText(bytesString(ch.refusal))}
+	m := chatMessage{ReasoningContent: allText{first: bytesString(ch.reasoning)}, Refusal: allText{first: bytesString(ch.refusal)}}
 	if ch.legacy != nil {
 		m.FunctionCall = &chatFunction{Name: ch.legacy.name.joined, Arguments: jsonText{text: bytesString(ch.legacy.args)}}
 		if ch.legacy.name.last != ch.legacy.name.joined {

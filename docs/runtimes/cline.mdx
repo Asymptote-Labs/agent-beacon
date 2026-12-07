@@ -34,7 +34,7 @@ beacon endpoint cline sync
 
 The sync path reads `data/tasks`, `tasks`, `data/sessions`, and `kanban/workspaces` under `$CLINE_DIR` (default `~/.cline`), plus Cline's VS Code global-storage task directory. It is local and offline, emits events with `harness.collection_method=poll`, and is useful for historical sessions or sessions that ran before the Beacon plugin was installed. Use `--print` to inspect mapped events without writing the runtime log or advancing the cursor.
 
-Plugin install, discovery, inventory, and session sync honor `CLINE_DIR` as Cline does: when it is set, it replaces `~/.cline`. The scheduled inventory job starts without your shell's environment, so a per-user `beacon endpoint install` or `repair` writes the `CLINE_DIR` it resolved into the job's launchd or systemd definition. If you change `CLINE_DIR` later, run `beacon endpoint repair` from a shell that has the new value. System-mode installs do not record it. Project-level `.cline` files are not affected.
+Plugin install, discovery, inventory, and session sync honor `CLINE_DIR` as Cline does: when it is set, it replaces `~/.cline`. The scheduled inventory job starts without your shell's environment, so a per-user `beacon endpoint install` or `repair` writes the `CLINE_DIR` it resolved into the job's launchd, systemd or Windows Task Scheduler definition. If you change `CLINE_DIR` later, run `beacon endpoint repair` from a shell that has the new value. System-mode installs do not record it. Project-level `.cline` files are not affected.
 
 ## Discovery and status
 

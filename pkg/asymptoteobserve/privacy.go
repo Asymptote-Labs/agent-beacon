@@ -26,11 +26,15 @@ const redactedValue = "[REDACTED]"
 // The redaction tables below are named redact*, not secret*: static analysis treats a variable
 // named for a secret as sensitive data, and these hold patterns, not credentials.
 
-// redactLabel is the part of a label that marks the value after it as a secret: `token`,
-// `GITHUB_TOKEN`, `api_key`, `AWS_SECRET_ACCESS_KEY`, `"password"`. The label must end in the
-// marker, so `input_tokens: 812` and `max_tokens=4096` stay readable.
-const redactLabel = `[A-Za-z0-9_.-]*?(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|client[_-]?secret|` +
-	`token|secret|password|passwd|passphrase|authorization|credentials?)`
+// redactLabel ends in a credential marker. Short _PASS names must look like environment
+// variables; _PWD is limited to known password namespaces because it also means working directory.
+const passwordNamespaces = `DB|DATABASE|MYSQL|MARIADB|PG|POSTGRES|POSTGRESQL|REDIS|SMTP`
+// Consume dot/hyphen qualifiers so the fast gate can match from the first label boundary.
+const redactPasswordEnv = `(?:[A-Za-z0-9_.-]*?[.-])?(?:(?-i:[A-Z][A-Z0-9_]*_PASS)|(?i:(?:` + passwordNamespaces + `)_PASS|(?:` + passwordNamespaces + `)_PWD))`
+const redactLabel = `(?:[A-Za-z0-9_.-]*?(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|client[_-]?secret|` +
+	`token|secret|password|passwd|passphrase|authorization|credentials?)|` + redactPasswordEnv + `)`
+
+var redactPasswordEnvName = regexp.MustCompile(`(?i)^(?:` + passwordNamespaces + `)_?PWD$`)
 
 // redactAssignOp is the operator between a label and its value: `=`, `:`, Go's `:=`, and make's
 // `::=`, `:::=`, `?=` and `+=`. The longer ones are tried first: read as `:` and a value,
@@ -306,6 +310,49 @@ func curlRule(expr, replacement string) redactionRule {
 	return r
 }
 
+// Start at a command position, not at a word used as an argument. The leading quote can
+// open a command stored in a JSON string. Simple sudo/env wrappers and executable paths
+// are allowed here, but not a search through arbitrary arguments for a command name.
+const redactCommandStart = `(?:^[ \t]*["']?|[;|&($]|:[ \t]*"|\\(?:r\\)?n)[ \t]*` +
+	`(?:(?:sudo|env)[ \t]+)*(?:[A-Za-z_][A-Za-z0-9_]*=[^ \t\r\n;|&]+[ \t]+)*(?:[A-Za-z0-9_./~-]*/)?`
+
+// MySQL uses an attached -p value; sshpass reads only its own options. Redis and
+// container-registry login read the separate value forms of their password flags.
+const redactCommandPasswordFlag = `(?m)(` + redactCommandStart + `(?:` +
+	`(?:mysql[a-z]*|mariadb(?:-[a-z]+)?)` + redactCommandGap + `(?:` + redactCommandRun + `*?` + redactCommandGap + `)?-p` +
+	`|sshpass(?:` + redactCommandGap + `+(?:-[fdP]` + redactCommandGap + `*[^\s-]` + redactCommandArg + `*|-[^\sfdPp]` + redactCommandArg + `*))*` + redactCommandGap + `+-p[ \t]*` +
+	`|redis-cli` + redactCommandGap + `(?:` + redactCommandRun + `*?` + redactCommandGap + `)?(?:-a|--pass)[ \t]+` +
+	`|(?:docker|podman|nerdctl)` + redactCommandGap + `+login` + redactCommandGap + `(?:` + redactCommandRun + `*?` + redactCommandGap + `)?-p(?:[ \t]+|=)?` +
+	`)`
+
+// Follow raw shell line continuations, but don't run across a line break in JSON
+// text. A paired escaped backslash is still a single token, not a line break.
+const redactCommandGap = `(?:[ \t]|\\\r?\n)`
+const redactCommandEscape = `\\[^nr\r\n"']`
+const redactCommandArg = `(?:[^\s;|&"'\\]|` + redactCommandEscape + `)`
+const redactCommandRun = `(?:[^\r\n;|&"'\\]|` + redactCommandEscape + `|"(?:[^"\\\r\n]|\\[^\r\n])*"|'[^'\r\n]*'|\\"|\\\r?\n)`
+
+// redactCommandPasswordNeedles gate the command password rules: each holds its command's name.
+var redactCommandPasswordNeedles = newRedactNeedles(false, "mysql", "mariadb", "sshpass", "redis-cli", "docker", "podman", "nerdctl")
+
+// commandPasswordRules are the rules for redactCommandPasswordFlag's values: one unquoted, and one
+// for each way quotedValues opens a quoted one, each of the kind its quote makes it.
+//
+// It is written as struct literals for the reason lazyPattern gives.
+func commandPasswordRules() []redactionRule {
+	rules := []redactionRule{{
+		expr:        redactCommandPasswordFlag + `)(?P<value>(?:[^\s"'\\]|` + redactCommandEscape + `)+)`,
+		replacement: "${1}" + redactedValue, value: valueUnquoted, needles: redactCommandPasswordNeedles, start: startLine,
+	}}
+	for _, quoted := range quotedValues {
+		rules = append(rules, redactionRule{
+			expr:        redactCommandPasswordFlag + quoted[0] + `)(?P<value>` + quoted[1] + `)`,
+			replacement: "${1}" + redactedValue, value: quotedValueKind(quoted[0]), needles: redactCommandPasswordNeedles, start: startLine,
+		})
+	}
+	return rules
+}
+
 // shapeRule is a rule for a credential recognized by its own shape (redactionRule.shape).
 func shapeRule(expr, replacement string, needles ...string) redactionRule {
 	r := rule(expr, replacement, nil, needles...)
@@ -325,7 +372,7 @@ func lazyPattern(expr string) func() *regexp.Regexp {
 
 // redactLabelWords are the words every redactLabel match ends in, lower-cased: each marker in its
 // alternation ends in one of them (api_key in "key", client_secret in "secret").
-var redactLabelWords = []string{"key", "secret", "token", "password", "passwd", "passphrase", "authorization", "credential", "credentials"}
+var redactLabelWords = []string{"key", "secret", "token", "password", "passwd", "passphrase", "pass", "pwd", "authorization", "credential", "credentials"}
 
 // redactLabelNeedles gate the rules that take a label and redactSeparator. A word that is not
 // followed by a separator (`input_tokens`, `keyboard`) cannot start a match. The rules share the
@@ -1225,6 +1272,25 @@ var redactionRules = concatRules([]redactionRule{
 	// substitution (`-H "Cookie: $(cat ~/.cookie)"`). Only where a header or key can start (a line,
 	// a quote, curl's -H), so prose that says "cookie:" keeps its sentence.
 	foldedRule(`(?im)((?:^\s*|["']\s*|(?:-H|--header)(?:=|\s+)["']?)(?:set-)?cookie["']?\s*:\s*["']?)([^\n"'\\]+)`, "${1}"+redactedValue, isRedactedValue, "cookie").from(startLine).withValue(valueDoubleQuoted),
+}, commandPasswordRules(), []redactionRule{
+	// The key or shared access signature of an Azure Storage, Service Bus or Event Hubs connection
+	// string: `DefaultEndpointsProtocol=https;AccountName=x;AccountKey=…;EndpointSuffix=…`. The
+	// value runs to the `;` of the next setting. `AccountName` and `SharedAccessKeyName` stay.
+	{
+		expr:        `(?i)(\b[A-Za-z0-9_.-]*?(?:AccountKey|SharedAccessKey)=)(?P<value>[^;\s"'\\]+)`,
+		replacement: "${1}" + redactedValue, value: valueUnquoted, needles: newRedactNeedles(true, "accountkey=", "sharedaccesskey="),
+		start: startLabel,
+	},
+	// A SAS value may start with the scheme followed by a blank. Keep the whole query
+	// together, stopping at the next setting or the surrounding string's boundary.
+	{
+		expr:        `(?i)(\b[A-Za-z0-9_.-]*?SharedAccessSignature=)(?P<value>(?:SharedAccessSignature[ \t]+)?(?:[^;\s"'\\]|\\u0026)+)`,
+		replacement: "${1}" + redactedValue, value: valueUnquoted,
+		needles: newRedactNeedles(true, "sharedaccesssignature="), start: startLabel,
+	},
+	// A Slack incoming webhook or workflow trigger URL: the path after `/services/`, `/workflows/`
+	// or `/triggers/` is the credential that posts to the channel, so all of it goes.
+	foldedRule(`(?i)(hooks\.slack\.com/(?:services|workflows|triggers)/)([A-Za-z0-9_/-]+)`, "${1}"+redactedValue, nil, "hooks.slack.com/").withValue(valueOther),
 	// The password in a URL's userinfo: `postgres://user:pw@host`, `https://x-access-token:t@github.com`,
 	// and with no user name, the way Redis URLs carry a password: `redis://:pw@host`. The word the
 	// scheme ends can hold an `_`, which no scheme does: of `lsv2_sk_mysql://user:pw@host` the scheme
@@ -2072,6 +2138,9 @@ var redactSecretFlagPattern = lazyPattern(`(?i)^` + redactFlagName + `$`)
 // name that runs one into the words before it (`PGPASSWORD`, `githubtoken`) is marked by how it
 // ends. `author`, `keyboard` and `PWD` are not secrets.
 func secretKeyName(key string) (secret, onlyTokens bool) {
+	if len(key) >= 5 && strings.EqualFold(key[len(key)-3:], "pwd") && redactPasswordEnvName.MatchString(key) {
+		return true, false
+	}
 	// The lower-cased name is built in a buffer on the stack: this runs for every field of every
 	// map SanitizeMap sees, and a heap-allocated builder was most of its cost on short names.
 	var buf [64]byte
@@ -2148,7 +2217,7 @@ func isLowerOrDigit(c byte) bool { return c >= 'a' && c <= 'z' || c >= '0' && c 
 func isUpper(c byte) bool { return c >= 'A' && c <= 'Z' }
 
 // redactKeyWords are the words of a field name that make it a credential's, with "tokens", which
-// secretKeyName reports apart. "pwd" is not one: PWD is the working directory.
+// secretKeyName reports apart. The ambiguous PWD suffix is checked separately.
 var redactKeyWords = []string{
 	"password", "passwords", "passwd", "pass", "passphrase", "secret", "secrets", "token", "key", "keys", "apikey",
 	"accesskey", "secretkey", "privatekey", "auth", "authorization", "credential", "credentials", "cookie",
@@ -2543,7 +2612,8 @@ type EventSanitizeOptions struct {
 	// which is what that event is about.
 	GenAIOutputLimit int
 	// Excerpts, when set, keeps in the content marker the excerpts of what the cut of prompt.text,
-	// the tool result and the tool description removed that the active rules would match on.
+	// the tool result, the tool description and command.output removed that the active rules
+	// would match on.
 	Excerpts *Excerpter
 }
 

@@ -199,9 +199,15 @@ func collectSession(ref SessionRef, state *State, opts CollectOptions, summary *
 		minLine = 0
 		cursor.Line = 0
 	}
-	mapped := MapSession(data, MapOptions{MinLine: minLine, SkipStarted: cursor.Started})
+	// A planner response whose model has not been written yet is held back with everything after
+	// it. The transcript's modification time is then not recorded, so the next sweep reads the
+	// conversation again even if the transcript has not changed since.
+	stopLine := awaitingGeneration(data, timeNow())
+	mapped := MapSession(data, MapOptions{MinLine: minLine, SkipStarted: cursor.Started, StopLine: stopLine})
 	if len(mapped) == 0 {
-		cursor.UpdatedAtMS = ref.ModTimeUnixMS
+		if stopLine == 0 {
+			cursor.UpdatedAtMS = ref.ModTimeUnixMS
+		}
 		return false, nil
 	}
 	// written is how far through mapped the sweep got: an event suppressed as a live duplicate is
@@ -221,7 +227,9 @@ func collectSession(ref SessionRef, state *State, opts CollectOptions, summary *
 		summary.EventsEmitted++
 	}
 	commit(cursor, mapped, written)
-	cursor.UpdatedAtMS = ref.ModTimeUnixMS
+	if stopLine == 0 {
+		cursor.UpdatedAtMS = ref.ModTimeUnixMS
+	}
 	return true, nil
 }
 

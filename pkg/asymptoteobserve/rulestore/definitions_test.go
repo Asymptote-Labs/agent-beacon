@@ -87,7 +87,7 @@ func tokenPack(t *testing.T) string {
 	})
 }
 
-// storeFiles lists the pack files a store holds; the excerpt plan beside them is not one.
+// storeFiles lists the pack files a store holds; the excerpt plans beside them are not.
 func storeFiles(t *testing.T, store string) string {
 	t.Helper()
 	entries, err := os.ReadDir(store)
@@ -96,7 +96,7 @@ func storeFiles(t *testing.T, store string) string {
 	}
 	var names []string
 	for _, e := range entries {
-		if e.Name() != textscan.PlanFileName {
+		if e.Name() != textscan.PlanFileName && e.Name() != textscan.CompatPlanFileName {
 			names = append(names, e.Name())
 		}
 	}

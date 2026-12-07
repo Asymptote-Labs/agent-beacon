@@ -53,7 +53,7 @@ var (
 		updater.RemoveUnits()
 	}
 	// newInventoryJob and removeInventoryJob are the seams tests replace so Install, Uninstall
-	// and Repair can be exercised without touching launchd or systemd.
+	// and Repair can be exercised without touching launchd, systemd or Task Scheduler.
 	newInventoryJob = func(userMode bool, kind service.Kind) service.ScheduledJob {
 		return service.InventoryManager{UserMode: userMode, Kind: kind, Env: inventoryJobEnv(userMode)}
 	}
@@ -168,6 +168,9 @@ func reconcileInventoryJobWith(job service.ScheduledJob, opts InventoryJobOption
 //     OMP_PROFILE and OMO's agent-directory overrides treat a set-but-empty variable differently
 //     from an unset one. See inventoryJobPathValue for how a path is recorded.
 //
+// On Windows a Task Scheduler task cannot hold an environment, so the same map is written to a
+// file beside the task's definition, which the task names with --job-env (service.JobEnvFlag).
+//
 // A variable that is unset records nothing, and the job falls back to the default as before.
 // System mode records nothing: this process's environment is root's, not the console user's.
 func inventoryJobEnv(userMode bool) map[string]string {
@@ -232,6 +235,7 @@ var inventoryJobPathEnv = []string{
 	"KIMI_CODE_HOME",
 	"AUGGIE_CODING_AGENT_DIR",
 	"AUGMENT_CACHE_DIR",
+	"JUNIE_HOME",
 	"DSH_HOME",
 	"OH_PERSISTENCE_DIR",
 	"OPENCLAW_STATE_DIR",
@@ -637,6 +641,13 @@ func (r *installRollback) Rollback(manifest Manifest) {
 	}
 }
 
+// scheduledWithoutLoad reports whether a job an install wrote without loading it (--no-start) is
+// scheduled anyway. On Windows writing a job registers its task, so a rollback has to delete one
+// this install registered, and register again one it replaced, though Load never ran.
+func scheduledWithoutLoad(job service.ScheduledJob, unitPath string, loaded bool) bool {
+	return !loaded && unitPath != "" && job.Status().Loaded
+}
+
 // usableCollectorBinary resolves the collector an install of cfg runs and checks that it has every
 // component cfg's collector config needs.
 func usableCollectorBinary(cfg endpointconfig.Config) (string, error) {
@@ -759,7 +770,7 @@ func Install(opts InstallOptions) (InstallResult, error) {
 		LogPath:  cfg.LogPath,
 		Load:     opts.StartService,
 	})
-	tx.InventoryLoaded = inventoryResult.Loaded
+	tx.InventoryLoaded = inventoryResult.Loaded || scheduledWithoutLoad(inventoryJob, inventoryResult.UnitPath, opts.StartService)
 	inventoryDetail := inventoryResult.Skipped
 	if inventoryErr != nil {
 		// Written but not enabled is not installed: report the failure, not the unit path.
@@ -782,7 +793,7 @@ func Install(opts InstallOptions) (InstallResult, error) {
 		LogPath:  cfg.LogPath,
 		Load:     opts.StartService,
 	})
-	tx.SessionSyncLoaded = sessionSyncResult.Loaded
+	tx.SessionSyncLoaded = sessionSyncResult.Loaded || scheduledWithoutLoad(sessionSyncJob, sessionSyncResult.UnitPath, opts.StartService)
 	tx.SessionSyncRemoved = sessionSyncResult.Removed
 	if sessionSyncErr != nil {
 		sessionSyncResult.UnitPath = ""

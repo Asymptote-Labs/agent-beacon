@@ -436,6 +436,44 @@ func TestGeneratedIDSpansPhases(t *testing.T) {
 	}
 }
 
+func TestGeminiCallIsRecorded(t *testing.T) {
+	rec := &recorder{}
+	request := `{"contents":[{"role":"user","parts":[{"text":"hello"}]}]}`
+	reply := `{"responseId":"r1","candidates":[{"content":{"parts":[{"text":"hi"}]},"finishReason":"STOP"}]}`
+	exchangeWith(t, Config{}, rec, []*extprocv3.ProcessingRequest{
+		reqHeaders(":method", "POST", ":path", "/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse", "x-request-id", "gemini-1"),
+		reqBody(request), respHeaders(":status", "200"), respBody(reply, true),
+	})
+	if len(rec.calls) != 2 {
+		t.Fatalf("got %d calls, want request and response", len(rec.calls))
+	}
+	for i, c := range rec.calls {
+		if c.Protocol != llm.GeminiGenerateContent || c.Model != "gemini-2.5-pro" || !c.Stream || c.ID != "gemini-1" {
+			t.Errorf("call %d metadata: protocol %q model %q stream %t id %q", i, c.Protocol, c.Model, c.Stream, c.ID)
+		}
+	}
+	if string(rec.calls[1].RequestBody) != request {
+		t.Errorf("response RequestBody = %q, want %q", rec.calls[1].RequestBody, request)
+	}
+}
+
+func TestGeminiPathModelOverridesBodyModel(t *testing.T) {
+	rec := &recorder{}
+	exchangeWith(t, Config{}, rec, []*extprocv3.ProcessingRequest{
+		reqHeaders(":method", "POST", ":path", "/v1beta/models/gemini-2.5-pro:generateContent"),
+		reqBody(`{"model":"models/stale","contents":{"parts":{"text":"hello"}}}`),
+		respHeaders(":status", "200"), respBody(`{"candidates":[]}`, true),
+	})
+	if len(rec.calls) != 2 {
+		t.Fatalf("got %d calls, want request and response", len(rec.calls))
+	}
+	for i, call := range rec.calls {
+		if call.Model != "gemini-2.5-pro" {
+			t.Errorf("call %d model = %q, want path model", i, call.Model)
+		}
+	}
+}
+
 func TestBlockedReply(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -454,6 +492,12 @@ func TestBlockedReply(t *testing.T) {
 			path:     "/openai/v1/chat/completions",
 			reason:   "prompt injection",
 			wantBody: `{"error":{"code":null,"message":"prompt injection","param":null,"type":"invalid_request_error"}}`,
+		},
+		{
+			name:     "gemini",
+			path:     "/v1beta/models/gemini-2.5-pro:generateContent",
+			reason:   "prompt injection",
+			wantBody: `{"error":{"code":403,"message":"prompt injection","status":"PERMISSION_DENIED"}}`,
 		},
 		{
 			name:     "no reason given",

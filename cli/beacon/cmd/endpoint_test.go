@@ -186,7 +186,7 @@ func TestCanonicalHookTargetsNormalizesAliasesToSwitchNames(t *testing.T) {
 }
 
 // hostSchedulesJobs reports whether this host can schedule Beacon's jobs (launchd on macOS,
-// systemd as PID 1 on Linux; not Windows or a container), so a plan test expects what the install
+// systemd as PID 1 on Linux, Task Scheduler on Windows; not a container), so a plan test expects what the install
 // would do here. TestPlannedInstallActionsSkipJobsForASupervisedCollector covers the skip on any host.
 func hostSchedulesJobs() bool { return service.InventoryManager{UserMode: true}.Supported() }
 
@@ -308,7 +308,7 @@ func TestPlannedInstallActionsSkipJobsForASupervisedCollector(t *testing.T) {
 		}
 		if action.Action == "skip_unit" {
 			skipped++
-			if !strings.Contains(action.Message, "needs launchd or systemd") {
+			if !strings.Contains(action.Message, "needs launchd, systemd or Windows Task Scheduler") {
 				t.Errorf("skipped job does not say why: %+v", action)
 			}
 		}

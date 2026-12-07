@@ -472,7 +472,18 @@ func (b *anthropicBlock) decode(dec *jsontext.Decoder) error {
 		early     jsontext.Value
 		moreEarly []jsontext.Value
 		inputSeen bool
+		// The text members, kept apart until the block is read (see allText).
+		text, thinking, sourceText, title, context allText
 	)
+	text.add(b.Text)
+	thinking.add(b.Thinking)
+	sourceText.add(b.SourceText)
+	title.add(b.Title)
+	context.add(b.Context)
+	defer func() {
+		b.Text, b.Thinking, b.SourceText = text.String(), thinking.String(), sourceText.String()
+		b.Title, b.Context = title.String(), context.String()
+	}()
 	err := readObject(dec, func(name []byte) error {
 		var (
 			s   string
@@ -483,10 +494,10 @@ func (b *anthropicBlock) decode(dec *jsontext.Decoder) error {
 			b.Type, err = readString(dec)
 		case "text":
 			s, err = readString(dec)
-			b.Text = joinText(b.Text, s)
+			text.add(s)
 		case "thinking":
 			s, err = readString(dec)
-			b.Thinking = joinText(b.Thinking, s)
+			thinking.add(s)
 		case "id":
 			b.ID, err = readString(dec)
 		case "name":
@@ -505,16 +516,16 @@ func (b *anthropicBlock) decode(dec *jsontext.Decoder) error {
 		case "source":
 			if dec.PeekKind() == '"' {
 				s, err = readString(dec)
-				b.SourceText = joinText(b.SourceText, s)
+				sourceText.add(s)
 				break
 			}
 			err = json.UnmarshalDecode(dec, &b.Source)
 		case "title":
 			s, err = readText(dec)
-			b.Title = joinText(b.Title, s)
+			title.add(s)
 		case "context":
 			s, err = readText(dec)
-			b.Context = joinText(b.Context, s)
+			context.add(s)
 		case "content":
 			if b.Type != "" {
 				return b.decodeContent(dec)
@@ -604,7 +615,7 @@ func (b *anthropicBlock) appendParts(parts []llm.Part) []llm.Part {
 		parts = appendText(appendText(parts, llm.PartText, b.Title), llm.PartText, b.Context)
 		switch {
 		case b.Source != nil && b.Source.Type == "text":
-			return appendText(parts, llm.PartText, string(b.Source.Data))
+			return appendText(parts, llm.PartText, b.Source.Data.String())
 		case b.Source != nil && b.Source.Type == "content":
 			return append(parts, b.Source.Content...)
 		}
@@ -634,7 +645,7 @@ func anthropicMedia(typ string, s *anthropicSource) *llm.Media {
 	}
 	switch s.Type {
 	case "base64":
-		m.MIME, m.Data = s.MediaType, string(s.Data)
+		m.MIME, m.Data = s.MediaType, s.Data.String()
 	case "url":
 		m.URL = s.URL
 	case "file":
@@ -1033,12 +1044,12 @@ func anthropicLenientDelta(extra []llm.Part, data []byte, e *anthropicEvent) []l
 	if unmarshal(data, &l) != nil || l.Type != "content_block_delta" {
 		return extra
 	}
-	if e.Type == "content_block_delta" && l.Index == e.Index && string(l.Delta.Text) == e.Delta.Text &&
-		string(l.Delta.Thinking) == e.Delta.Thinking && string(l.Delta.PartialJSON) == e.Delta.PartialJSON {
+	if e.Type == "content_block_delta" && l.Index == e.Index && l.Delta.Text.String() == e.Delta.Text &&
+		l.Delta.Thinking.String() == e.Delta.Thinking && l.Delta.PartialJSON.String() == e.Delta.PartialJSON {
 		return extra
 	}
 	for _, s := range [...]allText{l.Delta.Text, l.Delta.Thinking, l.Delta.PartialJSON} {
-		extra = appendText(extra, llm.PartText, string(s))
+		extra = appendText(extra, llm.PartText, s.String())
 	}
 	return extra
 }

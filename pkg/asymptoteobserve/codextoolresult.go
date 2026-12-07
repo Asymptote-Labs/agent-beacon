@@ -44,6 +44,7 @@ type CodexToolResultFields struct {
 	Message   string
 	Severity  Severity
 	Tool      *ToolInfo
+	File      *FileInfo
 	Command   *CommandInfo
 	MCP       *MCPInfo
 	GenAITool *GenAIToolInfo
@@ -53,6 +54,9 @@ type CodexToolResultFields struct {
 // codexMCPNamespacePrefix starts the namespace Codex gives every tool of an MCP server:
 // `mcp__notes` for the server `notes`, spelled the way Claude Code prefixes its MCP tool names.
 const codexMCPNamespacePrefix = "mcp__"
+
+// codexViewImageTool is Codex's tool that shows the model an image file.
+const codexViewImageTool = "view_image"
 
 // NormalizeCodexToolResult says what a Codex tool result is:
 //
@@ -66,6 +70,9 @@ const codexMCPNamespacePrefix = "mcp__"
 //   - A shell tool is command.executed with command.command, command.output, and the exit code
 //     Codex wrote into the output's header. A nonzero exit code is a failure even where the
 //     runtime reported none, because the rollout records no success flag at all.
+//   - view_image, which shows the model an image file, is file.read with file.path and tool.path,
+//     the action every runtime's file reads have, so its result is in the ingested-content scope.
+//     A failed one is tool.failed, as any failed tool is, and keeps both paths.
 //   - Any other tool is tool.completed, or tool.failed when it failed.
 //
 // Every result but a shell command's is gen_ai.tool.call.result, which a shell command's output
@@ -102,6 +109,17 @@ func NormalizeCodexToolResult(r CodexToolResult) CodexToolResultFields {
 			}
 		}
 		out.Content = codexRetainedOutput(r.Output, DefaultStringLimit, r.OutputTruncated)
+	case name == codexViewImageTool:
+		out.Action, out.Category, out.Message = "file.read", "file", "Codex file read"
+		if r.Failed {
+			out.Action, out.Category, out.Message = "tool.failed", "tool", "Codex tool failed"
+		}
+		if object, ok := args.(map[string]interface{}); ok {
+			if path, _ := object["path"].(string); strings.TrimSpace(path) != "" {
+				out.Tool.Path = strings.TrimSpace(path)
+				out.File = &FileInfo{Path: out.Tool.Path, Operation: "read"}
+			}
+		}
 	case r.Failed:
 		out.Action, out.Category, out.Message = "tool.failed", "tool", "Codex tool failed"
 	default:

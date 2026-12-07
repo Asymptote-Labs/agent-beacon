@@ -165,6 +165,12 @@ var usageExpectation = map[string]struct {
 	// Auggie CLI's hook payloads carry no usage on any event, and Beacon reads no Auggie session
 	// store, so an Auggie session reporting no tokens is correct rather than a gap.
 	"auggie": {ExpectNone, "hook payloads carry no token counts"},
+	// Junie CLI's hook payloads carry no usage on any event, and Beacon reads no Junie session
+	// store, so a Junie session reporting no tokens is correct rather than a gap.
+	"junie_cli": {ExpectNone, "hook payloads carry no token counts"},
+	// Cortex Code's hook payloads carry no usage on any event, and Beacon reads no Cortex Code
+	// conversation store, so a Cortex Code session reporting no tokens is correct, not a gap.
+	"cortex_code": {ExpectNone, "hook payloads carry no token counts"},
 }
 
 // InstalledConfig is the part of a config-scanner row that install detection reads.

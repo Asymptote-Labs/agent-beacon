@@ -524,3 +524,24 @@ func TestJobEnvCarriesTheTelemetryOptOut(t *testing.T) {
 		t.Fatalf("system mode env = %v, want none", got)
 	}
 }
+
+// On Windows writing a job registers its task, so an install with --no-start schedules it without
+// Load. The rollback must count that as scheduled: unloading a task this install registered, and
+// leaving alone a job that was written but not scheduled.
+func TestScheduledWithoutLoadCountsATaskRegisteredByWriting(t *testing.T) {
+	calls := &[]string{}
+	registered := recordingInventoryJob{calls: calls, supported: true, scheduled: true}
+	written := recordingInventoryJob{calls: calls, supported: true}
+	if !scheduledWithoutLoad(registered, `C:\ProgramData\Beacon\scheduled-tasks\BeaconInventory.xml`, false) {
+		t.Fatal("a job scheduled by writing it must count as scheduled")
+	}
+	if scheduledWithoutLoad(written, "/Library/LaunchDaemons/com.beacon.endpoint.inventory.plist", false) {
+		t.Fatal("a unit that was only written is not scheduled")
+	}
+	if scheduledWithoutLoad(registered, "", false) {
+		t.Fatal("a job that failed to write is not counted")
+	}
+	if scheduledWithoutLoad(registered, `C:\x.xml`, true) {
+		t.Fatal("a loaded job is already counted by its result")
+	}
+}

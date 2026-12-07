@@ -29,6 +29,7 @@ const assetsDir = join(repoRoot, "cli/beacon/internal/endpoint/hooks/assets")
 // structuredClone calls snapshot tool arguments for its own bookkeeping, where a depth limit or a
 // flattened Error would lose state the plugin reads back later.
 export const consumers = [
+  { plugin: "amp-beacon", source: "src/beacon.ts", embedded: "amp/beacon.ts" },
   { plugin: "cline-beacon", source: "src/beacon.ts", embedded: "cline/beacon.ts" },
   { plugin: "omo-beacon", source: "src/beacon.ts", embedded: "omo/beacon.ts" },
   { plugin: "omp-beacon", source: "src/beacon.ts", embedded: "omp/beacon.ts" },
