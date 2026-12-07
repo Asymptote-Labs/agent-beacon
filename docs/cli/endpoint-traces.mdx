@@ -82,6 +82,23 @@ All commands accept:
 | `--limit <n>` | Limit returned traces or events. Defaults to `100` |
 | `--event-type <types>` | Filter trace events by comma-separated event type |
 
+`list` and `search` also accept:
+
+| Flag | Description |
+|------|-------------|
+| `--harness <name>` | Match events from this harness. Canonical Beacon names such as `claude_code` or `codex_cli` and recognized aliases such as `claude` and `codex` are accepted |
+| `--repository <text>` | Match events whose repository contains this case-insensitive substring |
+| `--since <time>` | Match events at or after this RFC3339 time |
+| `--until <time>` | Match events at or before this RFC3339 time |
+
+These are event filters. A trace is listed when some of its events match all the supplied filters,
+and its summary—including its times, event count, title, and sharing state—is built from matching
+events only. A session's `session.shared` record carries no repository, so a trace selected with
+`--repository` can appear local-only even when the complete session has been shared.
+
+Filtered queries read the runtime log, not `history.db`. Older traces kept only in local history
+are therefore left out. Answering these filters from the local history is a possible follow-up.
+
 `list` also accepts:
 
 | Flag | Description |
@@ -129,6 +146,10 @@ beacon endpoint traces reindex --retention-days 30
 
 ```bash title="List recent traces"
 beacon endpoint traces list --limit 20
+```
+
+```bash title="List recent Codex traces in a repository"
+beacon endpoint traces list --harness codex_cli --repository agent-beacon --since 2026-12-01T00:00:00Z
 ```
 
 ```bash title="Search event text"
