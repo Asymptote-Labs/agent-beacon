@@ -351,16 +351,17 @@ jobs:
           go-version-file: beacon-sandbox/go.mod
           modules: |
             beacon-sandbox
-      # Nothing checks Go formatting, so an unformatted file lands and every
-      # contributor who runs gofmt on save produces unrelated diffs in it.
-      # This is the cheap check: gofmt only lists files, it needs no module
-      # and no build. There is no generated Go code to exclude.
+      # Fails when a tracked Go file is not gofmt-formatted, so contributors who run gofmt on
+      # save never produce unrelated diffs. It lists every tracked .go file rather than naming
+      # modules, so a new Go module is covered without editing this step. gofmt needs no module
+      # and no build, and there is no generated Go code to exclude.
       - name: Check Go formatting
         run: |
-          unformatted=$(gofmt -l cli/beacon cli/beacon-hooks pkg/asymptoteobserve collector-builder/exporter/beaconjsonexporter gateway beacon-sandbox)
+          unformatted=$(git ls-files -z '*.go' | xargs -0 gofmt -l)
           if [ -n "$unformatted" ]; then
-            echo "Unformatted Go files:" >&2
+            echo "Unformatted Go files (run gofmt -w on them):" >&2
             echo "$unformatted" >&2
+            echo "$unformatted" | xargs gofmt -d
             exit 1
           fi
       # These tests are hermetic: no Modal account, no Anthropic key, no sandbox, and no
