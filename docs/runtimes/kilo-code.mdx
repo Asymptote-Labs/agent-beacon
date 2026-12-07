@@ -1,0 +1,109 @@
+---
+title: "Kilo Code"
+description: "Beacon support details for Kilo Code endpoint telemetry"
+---
+
+## Runtime overview
+
+Beacon supports Kilo Code through a managed local plugin that invokes `beacon-hooks`.
+
+Beacon can also read Kilo Code's committed local session store with `beacon endpoint kilo sync`.
+That poll path backfills historical or uninstrumented sessions, while the managed plugin remains the
+live path for hook-time events and approval telemetry.
+
+Kilo Code forked OpenCode's core, so the plugin API and the session store shape are the ones Beacon
+already knows from OpenCode -- but Kilo Code is its own harness (`kilo_code`), not OpenCode. Kilo
+never reads `~/.config/opencode` or `.opencode/`, so a machine running Kilo Code and OpenCode
+side by side does not double-count: each runtime's sessions are recorded under its own harness name.
+
+## Prerequisites
+
+Before enabling Kilo Code telemetry, make sure:
+
+- Kilo Code is installed and available as the `kilo` or `kilocode` executable or has a local config directory.
+- `beacon endpoint install` has run so shared endpoint config and runtime log paths exist.
+- Beacon's Kilo Code plugin is installed, either by `beacon endpoint install` when it detects Kilo Code or with `beacon endpoint hooks install --harness kilo`.
+- Kilo Code is restarted after plugin install or removal so new sessions load the updated plugin.
+
+## Collection path
+
+Beacon installs an owned Kilo Code plugin at `plugin/beacon.ts` in Kilo's global config directory for user-level hooks, or at `./.kilo/plugin/beacon.ts` for project-level hooks. The global config directory is `$KILO_CONFIG_DIR` when that is set, else `$XDG_CONFIG_HOME/kilo`, else `~/.config/kilo`. Unlike OpenCode, Kilo reads `$KILO_CONFIG_DIR` as one more config directory after the default, not instead of it: a Beacon plugin left in the default directory still loads alongside the managed one, and both report every event twice. A user-level install with the variable set therefore removes that stale default copy and names it. A user-level uninstall with the variable set removes both. The plugin forwards supported Kilo hook payloads to Beacon's hook adapter.
+
+The plugin file is the OpenCode plugin template rendered for Kilo: the same Hooks interface, event stream, V1 server field and V2 setup, with Kilo's names and the `beacon-hooks kilo-event` adapter command. It works in the Kilo CLI and the VS Code extension, which are front ends over the same `kilo serve` runtime. The JetBrains plugin is the same runtime by the same account, but Beacon has not verified it loads the plugin there.
+
+The integration is plugin-based. Kilo's native OTLP export is neither configured nor required by Beacon -- and must not be pointed at Beacon's collector: it sets `service.name` to `opencode`, so those spans would be attributed to OpenCode.
+
+For backfill, `beacon endpoint kilo sync` reads Kilo's local `kilo.db` when present (the `session_v2` and `session_message` tables as well as the `session`, `message`, and `part` tables) and falls back to the legacy `storage/session`, `storage/message`, `storage/part`, and `storage/project` tree. Those events are marked `harness.collection_method=poll` because Beacon reads committed records after the fact; nothing on that path can hold or deny a tool call.
+
+## Discovery and status
+
+Beacon detects Kilo Code through the `kilo` or `kilocode` executable or its global config directory (`$KILO_CONFIG_DIR`, else `$XDG_CONFIG_HOME/kilo`, else `~/.config/kilo`), then checks for Beacon plugin configuration. `KILO_PURE=1` disables all external plugins: the plugin file stays in place, but discovery and status report Kilo Code as disabled rather than working around the switch.
+
+Use `beacon endpoint hooks status --harness kilo` to inspect Kilo Code plugin status.
+Use `beacon endpoint kilo status` to inspect persisted session-store collection progress.
+
+## Install or configuration support
+
+`beacon endpoint install` prepares shared endpoint config and runtime log paths, and installs the Kilo Code plugin at user level when it detects Kilo Code (or when you pass `--harness kilo`). To install, refresh, or manage the plugin on its own, including at project level:
+
+```bash title="Install runtime hooks"
+beacon endpoint hooks install --harness kilo
+```
+
+```bash title="Backfill committed local sessions"
+beacon endpoint kilo sync
+```
+
+## Telemetry coverage
+
+| Area | Support |
+|------|---------|
+| Prompt telemetry | Supported through `chat.message` hooks |
+| Assistant output and reasoning | Completed text and reasoning parts, correlated by session/message/part IDs; committed text and reasoning can also be recovered from the session store |
+| Tool lifecycle | Invocation, completion, result, duration, and failure using `tool.execute.before`, `tool.execute.after`, and terminal tool parts |
+| Command telemetry | Model-invoked Bash/shell tools plus successful Kilo custom commands |
+| File telemetry | Read/search/glob and write/edit/patch activity with agent-derived paths; empty session diffs are ignored |
+| Web and MCP telemetry | Web tool arguments/results and normalized MCP server/tool/resource context |
+| Approval telemetry | Requests plus `once`, `always`, and `reject` replies from the live plugin, normalized as requested, allowed, and denied. Approval telemetry is not recovered from the session-store poll path |
+| Model and usage | Provider/model, finish reason, token usage, cache usage, reasoning tokens, and runtime-reported cost where Kilo reports them. Kilo stores output tokens the way OpenCode does; Beacon adds reasoning back into `output_tokens` so reasoning stays a subset of output, as for every other runtime, and counts once in totals. Messages from earlier releases already include it, and their `tokens.total` tells the two apart |
+| Session telemetry | Live create, busy/idle/end, retry, and error boundaries through the plugin; persisted sessions can be backfilled through `beacon endpoint kilo sync` |
+| Local JSONL and dashboard | Supported |
+| MDM deployment | Supported for the endpoint agent. Kilo plugins are installed separately in the logged-in user's context |
+
+## Data handling
+
+Kilo prompts, completed assistant text and reasoning, tool arguments and results, commands, command output, paths, and diffs are retained in local or customer-controlled logs. Beacon applies local secret redaction and per-string limits before writing. Each content-bearing event includes a hash and byte count for the original value. Events over the 64 KiB limit drop raw and retained content, preserve stable metadata, and set `field_truncated`.
+
+The plugin uses Kilo session, message, part, permission request, and tool call identifiers for correlation. The poll path uses Kilo's persisted session, message, part, and tool call identifiers. It does not create file events without an agent-derived path, so object-storage ingestion paths are not treated as files the agent touched.
+
+## Deployment notes
+
+Restart Kilo Code after installing or removing hooks so new sessions pick up the updated plugin configuration.
+
+Kilo reads plugins from every config directory it knows -- the global config directory, each `.kilocode` and `.kilo` directory between the filesystem root and the working directory, the home `~/.kilocode` and `~/.kilo` directories, and `$KILO_CONFIG_DIR` -- and every `.ts`/`.js` file in `plugin/` or `plugins/` under any of them is auto-loaded. If a Beacon plugin copy sits in the default directory while `$KILO_CONFIG_DIR` moves the managed one elsewhere, Kilo loads both and records every event twice. `beacon endpoint hooks install` removes that stale copy; `beacon endpoint hooks status` reports it while it exists.
+
+For local troubleshooting, set `BEACON_KILO_DEBUG=1` in the environment of the Kilo server process to emit best-effort plugin debug logs to `~/.beacon/endpoint/logs/kilo-plugin-debug.log`. The adapter has a bounded local subprocess timeout and remains fail-open, so telemetry failures do not interrupt Kilo execution.
+
+For historical collection or deployments where Kilo did not load the plugin, run `beacon endpoint kilo sync --print` to preview mapped events, then `beacon endpoint kilo sync` to append them to the runtime log. Use `--watch` or a scheduler if you want the poll path to stay current. `KILO_DB` overrides the database path the way Kilo itself reads it; channel builds use `kilo-<channel>.db`, falling back to a pre-existing `opencode-<channel>.db`, and `KILO_DISABLE_CHANNEL_DB` forces `kilo.db`.
+
+Validate a system-mode installation after restarting Kilo Code:
+
+```bash
+/opt/beacon/bin/beacon endpoint hooks status --harness kilo --level user
+/opt/beacon/bin/beacon endpoint doctor --system
+/opt/beacon/bin/beacon endpoint dashboard --system --open
+```
+
+## Related
+
+<Columns cols={3}>
+  <Card title="Supported agent harnesses" icon="list-check" href="/runtimes">
+    Return to the runtime support overview.
+  </Card>
+  <Card title="Hooks" icon="plug" href="/cli/hooks">
+    Install, inspect, and uninstall runtime hook integrations.
+  </Card>
+  <Card title="beacon endpoint kilo" icon="rotate" href="/cli/endpoint-kilo">
+    Backfill Kilo Code sessions from the local session store.
+  </Card>
+</Columns>

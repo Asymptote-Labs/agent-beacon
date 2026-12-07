@@ -38,6 +38,51 @@ func TestMapTraceMarksPollProvenanceAndClassifiesCommand(t *testing.T) {
 	}
 }
 
+// Kilo shares OpenCode's session store, so the same records map to the same actions -- but
+// under harness kilo_code, with kilo-worded messages, the raw record under raw.kilo, and event
+// ids from Kilo's own namespace, so a Kilo session never collides with an OpenCode one.
+func TestMapTraceKiloMarksPollProvenanceAndUsesOwnNamespace(t *testing.T) {
+	ref := TraceRef{ID: "ses_1", Kind: SourceSQLite, Directory: "/repo", UpdatedAtUnixMS: 1770000000000}
+	records := []Record{
+		{Order: 1, NativeID: "user", TimestampMS: 1770000000100, Type: "user_message", Content: "run tests"},
+		{Order: 2, NativeID: "tool", TimestampMS: 1770000000200, Type: "tool_result", ToolName: "bash", CallID: "call_1", Args: map[string]interface{}{"command": "go test ./..."}, Output: map[string]interface{}{"output": "ok", "metadata": map[string]interface{}{"exit": 0}}, Status: "completed"},
+	}
+	kilo := MapTrace(ref, records, MapOptions{Harness: HarnessKilo})
+	if len(kilo) != 2 {
+		t.Fatalf("mapped = %d, want 2", len(kilo))
+	}
+	for _, item := range kilo {
+		if item.Event.Harness.Name != HarnessKilo {
+			t.Fatalf("harness = %q, want %q", item.Event.Harness.Name, HarnessKilo)
+		}
+		if item.Event.Harness.CollectionMethod != "poll" {
+			t.Fatalf("collection_method = %q, want poll", item.Event.Harness.CollectionMethod)
+		}
+	}
+	if kilo[0].Event.Event.Message != "kilo prompt submitted" {
+		t.Fatalf("message = %q, want kilo prompt submitted", kilo[0].Event.Event.Message)
+	}
+	if raw, ok := kilo[1].Event.Raw["kilo"].(map[string]interface{}); !ok || raw == nil {
+		t.Fatalf("raw kilo payload missing: %+v", kilo[1].Event.Raw)
+	}
+	if kilo[1].Event.Raw["opencode"] != nil {
+		t.Fatal("raw payload filed under opencode, want kilo")
+	}
+	// The same records under opencode get the same actions but different event ids.
+	opencode := MapTrace(ref, records, MapOptions{})
+	if len(opencode) != 2 {
+		t.Fatalf("mapped = %d, want 2", len(opencode))
+	}
+	for i := range kilo {
+		if kilo[i].Event.Event.ID == opencode[i].Event.Event.ID {
+			t.Fatalf("kilo and opencode share event id %q", kilo[i].Event.Event.ID)
+		}
+		if kilo[i].Event.Event.Action != opencode[i].Event.Event.Action {
+			t.Fatalf("action = %q, want %q", kilo[i].Event.Event.Action, opencode[i].Event.Event.Action)
+		}
+	}
+}
+
 func TestMapTraceGivesAToolCallAndItsCompletionDifferentIdentities(t *testing.T) {
 	ref := TraceRef{ID: "ses_1", Kind: SourceSQLite}
 	pending := Record{Order: 1, NativeID: "msg:part", Type: "tool_call", ToolName: "bash", CallID: "call_1", Args: map[string]interface{}{"command": "go test ./..."}, Status: "running"}

@@ -112,8 +112,10 @@ func TestSessionSyncJobEnvCarriesCollectorVariables(t *testing.T) {
 	t.Setenv("COPILOT_HOME", abs)
 	t.Setenv("HARNESS2_RUNS_DIR", "relative-runs")
 	t.Setenv("OPENCODE_DB", "custom.db")
+	t.Setenv("KILO_DB", "kilo-custom.db")
+	t.Setenv("KILO_DISABLE_CHANNEL_DB", "1")
 	env := sessionSyncJobEnv(true)
-	if env["COPILOT_HOME"] != abs || env["OPENCODE_DB"] != "custom.db" || !filepath.IsAbs(env["HARNESS2_RUNS_DIR"]) {
+	if env["COPILOT_HOME"] != abs || env["OPENCODE_DB"] != "custom.db" || env["KILO_DB"] != "kilo-custom.db" || env["KILO_DISABLE_CHANNEL_DB"] != "1" || !filepath.IsAbs(env["HARNESS2_RUNS_DIR"]) {
 		t.Fatalf("env = %v", env)
 	}
 	if sessionSyncJobEnv(false) != nil {
