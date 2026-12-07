@@ -558,7 +558,7 @@ func geminiUnknownParts(parts []geminiPart) []string {
 }
 
 func appendGeminiPartTypes(unknown, types []string) []string {
-	seen := make(map[string]bool, len(unknown)+len(types))
+	seen := make(map[string]bool, len(unknown))
 	for _, name := range unknown {
 		seen[name] = true
 	}
