@@ -163,8 +163,9 @@ func TestCollectionMethodForPlatform(t *testing.T) {
 		"pi":       CollectionMethodPlugin,
 		"omp":      CollectionMethodPlugin,
 		"prime":    CollectionMethodPlugin,
-		"omo":      CollectionMethodPlugin,
-		"amp":      CollectionMethodPlugin,
+		"omo":       CollectionMethodPlugin,
+		"amp":       CollectionMethodPlugin,
+		"kilo_code": CollectionMethodPlugin,
 		// Unset stays unset rather than defaulting to a method, so an event with no platform does
 		// not claim one.
 		"": "",
