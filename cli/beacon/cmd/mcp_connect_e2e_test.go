@@ -89,7 +89,11 @@ func TestMCPConnectEndToEndCodex(t *testing.T) {
 	bin := realCLI(t, "codex")
 	fx := realCLIFixture(t, "codex_cli")
 	// Codex refuses to create helper binaries under a temporary directory unless CODEX_HOME is
-	// set explicitly; it still works, but say where the config lives.
+	// set explicitly; it still works, but say where the config lives. An explicit CODEX_HOME must
+	// already exist, so create it first or connect skips Codex.
+	if err := os.MkdirAll(filepath.Join(fx.home, ".codex"), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("CODEX_HOME", filepath.Join(fx.home, ".codex"))
 	connectReal(t, fx, "codex", "--token-env", "BEACON_MCP_TOKEN")
 	out, err := runCLI(t, fx.home, bin, "mcp", "list", "--json")
