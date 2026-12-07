@@ -127,6 +127,35 @@ func TestListFilters(t *testing.T) {
 	}
 }
 
+func TestFilterSessionsSinceAndQuery(t *testing.T) {
+	cutoff := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	found := []Session{
+		{Harness: HarnessClaude, ID: "equal", Title: "Flaky API test", Directory: "/work/api", UpdatedAt: cutoff},
+		{Harness: HarnessCodex, ID: "newer", Title: "Prepare release", Directory: "/work/Frontend", UpdatedAt: cutoff.Add(time.Hour)},
+		{Harness: HarnessOpenCode, ID: "earlier", Title: "Flaky legacy test", Directory: "/work/legacy", UpdatedAt: cutoff.Add(-time.Nanosecond)},
+	}
+	for _, tc := range []struct {
+		name   string
+		filter Filter
+		want   string
+	}{
+		{"zero values keep all", Filter{}, "codex_cli/newer,claude_code/equal,opencode/earlier"},
+		{"since includes boundary and drops earlier", Filter{Since: cutoff}, "codex_cli/newer,claude_code/equal"},
+		{"query matches title", Filter{Query: "API test"}, "claude_code/equal"},
+		{"query matches directory", Filter{Query: "frontend"}, "codex_cli/newer"},
+		{"query is case insensitive", Filter{Query: "fLaKy"}, "claude_code/equal,opencode/earlier"},
+		{"query drops nonmatches", Filter{Query: "no such session"}, ""},
+		{"since and query combine", Filter{Since: cutoff, Query: "flaky"}, "claude_code/equal"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := strings.Join(sessionKeys(filterSessions(found, tc.filter)), ",")
+			if got != tc.want {
+				t.Fatalf("sessions = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestListToleratesMissingStores(t *testing.T) {
 	testenv.SetHome(t, t.TempDir())
 	isolateRuntimeEnv(t)
