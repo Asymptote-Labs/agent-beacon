@@ -1,0 +1,384 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Prompts</title>
+<script type="application/beacon-lens+json">
+{
+  "id": "prompts",
+  "title": "Prompts",
+  "description": "Each prompt in order, followed by the commands, file changes, tool and MCP calls, and failures in that turn.",
+  "icon": "message",
+  "version": 1,
+  "api": "beacon.lens.v1",
+  "author": "Beacon"
+}
+</script>
+<style>
+  [hidden] { display: none !important; }
+  body {
+    margin: 0;
+    color: var(--beacon-text, #111827);
+    font: 400 13px/1.5 var(--beacon-font-sans, ui-sans-serif, system-ui, sans-serif);
+  }
+  p { margin: 0 0 8px; }
+  .muted { color: var(--beacon-muted, #6b7280); }
+  .mono { font: 13px/1.45 var(--beacon-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); overflow-wrap: anywhere; }
+  .fail { color: var(--beacon-danger, #b91c1c); }
+  .turn { padding: 10px 0; border-bottom: 1px solid var(--beacon-line, rgba(0,0,0,0.1)); }
+  .turn:first-child { padding-top: 0; }
+  h2 { margin: 0 0 5px; font-size: 14px; font-weight: 400; }
+  pre {
+    margin: 0 0 7px; padding: 6px 8px; background: var(--beacon-panel-soft, #f9fafb);
+    font: 13px/1.45 var(--beacon-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+    white-space: pre-wrap; overflow-wrap: anywhere;
+  }
+  .counts { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-bottom: 5px; }
+  .section { display: grid; grid-template-columns: 84px minmax(0, 1fr); gap: 4px 8px; padding: 2px 0; }
+  .label { color: var(--beacon-muted, #6b7280); }
+  ul { margin: 0; padding-left: 18px; }
+  li { margin: 1px 0; }
+</style>
+</head>
+<body>
+<p id="status" class="muted">Loading trace…</p>
+<main id="root" hidden>
+  <p id="summary" class="muted"></p>
+  <div id="notes"></div>
+  <div id="turns"></div>
+</main>
+<script>
+(function () {
+  "use strict";
+  var MAX_GROUPS = 100;
+  var MAX_ROWS = 300;
+  var MAX_PROMPT = 2000;
+  var fmt = new Intl.NumberFormat();
+  var WRITE_OPS = { create: 1, modify: 1, delete: 1, write: 1, edit: 1, rename: 1, move: 1 };
+  var WRITE_ACTIONS = { "file.created": 1, "file.modified": 1, "file.deleted": 1, "file.edited": 1 };
+  var RESULT_TYPES = { tool_result: 1, command: 1, mcp: 1, file: 1 };
+
+  // Every node is built with textContent: prompts, commands, paths and tool names are untrusted.
+  function el(tag, text, className) {
+    var node = document.createElement(tag);
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    if (className) node.className = className;
+    return node;
+  }
+
+  function str(value) { return typeof value === "string" ? value.trim() : ""; }
+
+  function countText(count, singular, plural) {
+    return fmt.format(count) + " " + (count === 1 ? singular : (plural || singular + "s"));
+  }
+
+  function exitCode(event) {
+    var code = event.command && event.command.exit_code;
+    return typeof code === "number" ? code : null;
+  }
+
+  // Keep this definition aligned with the Failures lens.
+  function failed(event) {
+    var code = exitCode(event);
+    return (code !== null && code !== 0) || !!(event.error && str(event.error.type));
+  }
+
+  function isApproval(event) {
+    return event.type === "approval" || event.category === "approval" || str(event.action).indexOf("approval.") === 0;
+  }
+
+  function fromName(name) {
+    var text = str(name);
+    var lower = text.toLowerCase();
+    if (lower.indexOf("mcp__") === 0) {
+      var parts = text.split("__");
+      if (parts.length >= 3) return { server: parts[1], tool: parts.slice(2).join("__") };
+      if (text.length > 5) return { server: "", tool: "" };
+    }
+    if (lower.indexOf("mcp:") === 0) return { server: "", tool: text.slice(4).trim() };
+    return null;
+  }
+
+  function classify(event) {
+    var mcp = event.mcp;
+    var named = fromName(event.tool && event.tool.name);
+    if (!mcp && !named && event.type !== "mcp") return null;
+    mcp = mcp || {};
+    var tool = str(mcp.tool) || (named && named.tool) || "";
+    return {
+      server: str(mcp.server) || (named && named.server) || "(server not reported)",
+      tool: tool || str(event.tool && event.tool.name) || str(mcp.method) || str(mcp.resource_uri) || "(tool not reported)",
+      toolKnown: !!tool
+    };
+  }
+
+  function isWrite(event) {
+    if (!event.file || isApproval(event) || failed(event) || event.type === "tool_call" || event.action === "tool.invoked") return false;
+    var op = str(event.file.operation).toLowerCase();
+    return !!(WRITE_OPS[op] || WRITE_ACTIONS[event.action]);
+  }
+
+  function fileOperation(event) {
+    var op = str(event.file && event.file.operation).toLowerCase();
+    if (op === "create" || event.action === "file.created") return "created";
+    if (op === "delete" || event.action === "file.deleted") return "deleted";
+    return "edited";
+  }
+
+  function promptText(event) {
+    var content = event && event.content;
+    if (content && content.included) return { text: typeof content.text === "string" ? content.text : "", truncated: !!content.truncated };
+    if (content && content.included === false) {
+      var parts = [content.redacted ? "prompt text redacted" : "prompt text not retained"];
+      if (str(content.retention)) parts.push("retention " + content.retention);
+      if (typeof content.bytes === "number" && content.bytes > 0) parts.push(countText(content.bytes, "byte"));
+      if (str(content.hash)) parts.push(content.hash);
+      return { note: "(" + parts.join(" · ") + ")", truncated: !!content.truncated };
+    }
+    return { note: "(prompt text not retained)" };
+  }
+
+  function collect(data) {
+    var trace = (data && data.trace) || {};
+    var events = (Array.isArray(trace.events) ? trace.events : []).filter(Boolean).slice();
+    events.sort(function (a, b) { return (a.number || 0) - (b.number || 0); });
+    var groups = [];
+    var byID = {};
+    var start = null;
+    var current = null;
+    var callPrompt = {};
+    var seenPromptIDs = {};
+
+    events.forEach(function (event) {
+      var callID = str(event.tool_call_id);
+      var promptID = str(event.prompt_id);
+      if (callID && promptID && !callPrompt[callID]) callPrompt[callID] = promptID;
+    });
+
+    function newGroup(id, event, isStart) {
+      var group = { id: id, first: event.number || 0, events: [], prompts: [], start: !!isStart };
+      groups.push(group);
+      return group;
+    }
+
+    function groupFor(event) {
+      var id = callPrompt[str(event.tool_call_id)] || str(event.prompt_id);
+      if (!id) {
+        if (event.type === "user_message") return newGroup("", event, false);
+        if (current) return current;
+        if (!start) start = newGroup("", event, true);
+        return start;
+      }
+      if (!byID[id]) byID[id] = newGroup(id, event, false);
+      return byID[id];
+    }
+
+    events.forEach(function (event) {
+      var promptID = callPrompt[str(event.tool_call_id)] || str(event.prompt_id);
+      var firstForPrompt = !!(promptID && !seenPromptIDs[promptID]);
+      if (firstForPrompt) seenPromptIDs[promptID] = true;
+      var group = groupFor(event);
+      if (event.type === "user_message" || firstForPrompt) current = group;
+      group.events.push(event);
+      if (event.type === "user_message") group.prompts.push(event);
+    });
+    groups.sort(function (a, b) { return a.first - b.first; });
+    return { trace: trace, events: events, groups: groups };
+  }
+
+  function canonical(value) {
+    if (value === undefined || value === null) return "";
+    if (Array.isArray(value)) return "[" + value.map(canonical).join(",") + "]";
+    if (typeof value === "object") return "{" + Object.keys(value).sort().map(function (k) { return JSON.stringify(k) + ":" + canonical(value[k]); }).join(",") + "}";
+    return JSON.stringify(value);
+  }
+
+  function callIdentity(event) {
+    var command = str(event.command && event.command.command) || str(event.tool && event.tool.command);
+    if (command) return "command\u0000" + command;
+    var found = classify(event);
+    var tool = event.tool || {};
+    if (found) return "mcp\u0000" + found.server + "\u0000" + found.tool + "\u0000" + canonical(tool.arguments);
+    var name = str(tool.name);
+    var path = str(tool.path);
+    return name ? "tool\u0000" + name + "\u0000" + path + "\u0000" + (path ? "" : canonical(tool.arguments)) : "";
+  }
+
+  function analyse(group) {
+    var commands = [], files = [], tools = [], mcps = [], failures = [];
+    var seenCommands = {}, seenFiles = {}, seenTools = {}, seenMCP = {}, seenFailures = {};
+    var byID = {}, byTwin = {}, nextCall = 0;
+
+    // Match the Failures lens: a no-ID result copy joins the identified call whose result has the
+    // same subject and timestamp.
+    function eventKey(event) {
+      var id = str(event.tool_call_id);
+      var result = !!RESULT_TYPES[event.type];
+      var twin = "";
+      if (result && event.timestamp) {
+        var own = callIdentity(event);
+        if (own) twin = own + "\u0000" + event.timestamp;
+      }
+      var key = id ? byID[id] : (twin ? byTwin[twin] : null);
+      if (!key) {
+        key = "call:" + (++nextCall);
+        if (id) byID[id] = key;
+      }
+      if (twin && !byTwin[twin]) byTwin[twin] = key;
+      return key;
+    }
+
+    group.events.forEach(function (event) {
+      var command = str(event.command && event.command.command) || str(event.tool && event.tool.command);
+      var found = classify(event);
+      var isMCP = !!found;
+      var approval = isApproval(event);
+      var key;
+
+      if (!approval && command) {
+        key = eventKey(event);
+        if (seenTools[key]) {
+          tools.splice(tools.indexOf(seenTools[key]), 1);
+          delete seenTools[key];
+        }
+        if (!seenCommands[key]) {
+          seenCommands[key] = { text: command, code: null, number: event.number };
+          commands.push(seenCommands[key]);
+        }
+        if (exitCode(event) !== null) seenCommands[key].code = exitCode(event);
+      }
+      if (isWrite(event)) {
+        var path = str(event.file.path) || "(path not reported)";
+        if (!seenFiles[path]) { seenFiles[path] = { path: path, operations: {} }; files.push(seenFiles[path]); }
+        seenFiles[path].operations[fileOperation(event)] = true;
+      }
+      if (!approval && isMCP) {
+        key = eventKey(event);
+        if (seenTools[key]) {
+          tools.splice(tools.indexOf(seenTools[key]), 1);
+          delete seenTools[key];
+        }
+        if (!seenMCP[key]) { seenMCP[key] = { server: found.server, tool: found.tool, toolKnown: found.toolKnown, number: event.number }; mcps.push(seenMCP[key]); }
+        else {
+          if (seenMCP[key].server === "(server not reported)" && found.server !== "(server not reported)") seenMCP[key].server = found.server;
+          if (!seenMCP[key].toolKnown && found.toolKnown) {
+            seenMCP[key].tool = found.tool;
+            seenMCP[key].toolKnown = true;
+          }
+        }
+      } else if (!approval && event.tool && str(event.tool.name) && !command) {
+        key = eventKey(event);
+        if (!seenCommands[key] && !seenMCP[key] && !seenTools[key]) {
+          var subject = str(event.tool.name) + (str(event.tool.path) ? " " + str(event.tool.path) : "");
+          seenTools[key] = { text: subject, number: event.number };
+          tools.push(seenTools[key]);
+        }
+      }
+      if (event.type === "error" || (!approval && failed(event))) {
+        key = eventKey(event);
+        if (!seenFailures[key]) {
+          var reason = exitCode(event) !== null && exitCode(event) !== 0 ? "exit " + exitCode(event) : str(event.error && event.error.type) || event.action || "error";
+          var subject = command || (isMCP ? found.server + " / " + found.tool : "") || str(event.tool && event.tool.name) || event.title || event.action;
+          seenFailures[key] = { text: subject + ": " + reason, number: event.number };
+          failures.push(seenFailures[key]);
+        }
+      }
+    });
+    return { commands: commands, files: files, tools: tools, mcps: mcps, failures: failures };
+  }
+
+  function addPrompt(article, event, followUp) {
+    if (followUp) article.appendChild(el("p", "Follow-up", "muted"));
+    var prompt = promptText(event);
+    if (prompt.text !== undefined) {
+      var shortened = prompt.text.length > MAX_PROMPT;
+      article.appendChild(el("pre", shortened ? prompt.text.slice(0, MAX_PROMPT) + "\n…" : prompt.text));
+      if (shortened) article.appendChild(el("p", "Prompt text shortened to " + fmt.format(MAX_PROMPT) + " characters.", "muted"));
+    } else article.appendChild(el("p", prompt.note, "muted mono"));
+    if (prompt.truncated) article.appendChild(el("p", "Prompt text was shortened in the runtime log.", "muted"));
+  }
+
+  function addList(parent, label, items, render, budget) {
+    if (!items.length || budget.left <= 0) return;
+    var shown = items.slice(0, budget.left);
+    budget.left -= shown.length;
+    var section = el("div", null, "section");
+    section.appendChild(el("div", label, "label"));
+    var list = section.appendChild(el("ul"));
+    shown.forEach(function (item) { list.appendChild(el("li", render(item), "mono" + (label === "Failures" ? " fail" : ""))); });
+    parent.appendChild(section);
+  }
+
+  function renderGroup(group, promptNumber, budget) {
+    var model = analyse(group);
+    var article = el("section", null, "turn");
+    article.appendChild(el("h2", group.start ? "Session start" : "Prompt " + promptNumber));
+    if (group.prompts.length) group.prompts.forEach(function (prompt, index) { addPrompt(article, prompt, index > 0); });
+    else if (!group.start) article.appendChild(el("p", "(prompt event not reported)", "muted"));
+    else article.appendChild(el("p", "Events without a prompt ID are collected here.", "muted"));
+
+    var counts = el("div", null, "counts muted");
+    [[model.commands.length, "command"], [model.files.length, "file"], [model.tools.length, "tool"], [model.mcps.length, "MCP call"], [model.failures.length, "failure", "failures"]].forEach(function (part) {
+      if (part[0]) counts.appendChild(el("span", countText(part[0], part[1], part[2])));
+    });
+    if (!counts.childNodes.length) counts.appendChild(el("span", "No recorded actions in this turn."));
+    article.appendChild(counts);
+
+    addList(article, "Commands", model.commands, function (item) { return "#" + item.number + " " + item.text + (item.code !== null ? " (exit " + item.code + ")" : ""); }, budget);
+    addList(article, "Files", model.files, function (item) { return Object.keys(item.operations).join(", ") + " " + item.path; }, budget);
+    addList(article, "Tools", model.tools, function (item) { return "#" + item.number + " " + item.text; }, budget);
+    addList(article, "MCP calls", model.mcps, function (item) { return "#" + item.number + " " + item.server + " / " + item.tool; }, budget);
+    addList(article, "Failures", model.failures, function (item) { return "#" + item.number + " " + item.text; }, budget);
+    return { node: article, rows: model.commands.length + model.files.length + model.tools.length + model.mcps.length + model.failures.length };
+  }
+
+  function render(data) {
+    var model = collect(data || {});
+    var total = model.trace.summary && model.trace.summary.event_count;
+    var partial = !!(data && data.truncated) || (typeof total === "number" && model.events.length < total);
+    var summary = document.getElementById("summary");
+    var notes = document.getElementById("notes");
+    var turns = document.getElementById("turns");
+
+    if (!model.events.length) {
+      summary.textContent = "No prompts or events were reported for this trace.";
+      return finish();
+    }
+    var promptGroups = model.groups.filter(function (g) { return !g.start; }).length;
+    summary.textContent = promptGroups ? countText(promptGroups, "prompt") + " in this trace." : "No prompts were reported for this trace.";
+    if (!promptGroups) notes.appendChild(el("p", "All events are shown in Session start because the runtime reported no prompts.", "muted"));
+    if (partial) notes.appendChild(el("p", "This trace bundle was truncated. Later prompts and actions may be missing.", "muted"));
+
+    var budget = { left: MAX_ROWS };
+    var shownGroups = model.groups.slice(0, MAX_GROUPS);
+    var totalRows = model.groups.reduce(function (sum, group) {
+      var item = analyse(group);
+      return sum + item.commands.length + item.files.length + item.tools.length + item.mcps.length + item.failures.length;
+    }, 0);
+    var promptNumber = 0;
+    var shownRows = 0;
+    shownGroups.forEach(function (group) {
+      if (!group.start) promptNumber += 1;
+      var before = budget.left;
+      var rendered = renderGroup(group, promptNumber, budget);
+      shownRows += before - budget.left;
+      turns.appendChild(rendered.node);
+    });
+    if (model.groups.length > shownGroups.length || totalRows > shownRows) {
+      notes.appendChild(el("p", "Showing " + fmt.format(shownGroups.length) + " of " + countText(model.groups.length, "group") + " and " + fmt.format(shownRows) + " of " + countText(totalRows, "activity row") + ".", "muted"));
+    }
+    finish();
+  }
+
+  function finish() {
+    document.getElementById("status").hidden = true;
+    document.getElementById("root").hidden = false;
+  }
+
+  window.beacon.getTrace().then(render).catch(function (error) {
+    document.getElementById("status").textContent = "Could not load trace: " + (error && error.message ? error.message : String(error));
+  });
+}());
+</script>
+</body>
+</html>
