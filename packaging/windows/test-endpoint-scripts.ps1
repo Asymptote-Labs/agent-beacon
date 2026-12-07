@@ -89,6 +89,10 @@ if ($install -notmatch "BEACON_DASHBOARD" -or $install -notmatch [regex]::Escape
 if ($install -notmatch [regex]::Escape("[string]::IsNullOrWhiteSpace(`$dashboard) -and `$firstInstall -and `$uiLevelValue -lt 4) { `$dashboard = 'disabled' }")) {
     Fail "install-endpoint.ps1 must default an unattended first install's dashboard to disabled"
 }
+# BEACON_SESSION_SYNC is the session sync switch, the same contract on all three platforms.
+if ($install -notmatch "BEACON_SESSION_SYNC" -or $install -notmatch [regex]::Escape("'--session-sync'") -or $install -notmatch [regex]::Escape("'--no-session-sync'")) {
+    Fail "install-endpoint.ps1 no longer passes BEACON_SESSION_SYNC on as --session-sync or --no-session-sync"
+}
 # The step whose absence made the Linux package produce a healthy collector that captured nothing.
 if ($install -notmatch 'repair-installed') {
     Fail "install-endpoint.ps1 must configure the interactive user's runtime, or the endpoint captures nothing"
@@ -193,6 +197,60 @@ if ($IsWindows -or $env:OS -eq 'Windows_NT') {
         if (([regex]::Matches($logText, 'TIMEOUT:')).Count -ne 1) { Fail "the package log records a timeout that did not happen" }
         Remove-Item -LiteralPath $logPath -Force
         Write-Output 'ok: Invoke-BeaconBounded returns exit codes, stops a call past its bound, reports a failed start, and logs all three'
+    }
+}
+
+# BEACON_SESSION_SYNC from the environment or the policy key reaches `endpoint install`, and unset
+# passes neither flag, so an upgrade keeps the endpoint's setting. The install script runs for real
+# against a stub beacon.exe that records its arguments, with the policy key under HKCU and the
+# system config in a temporary directory, so nothing needs elevation or touches the machine.
+if ($IsWindows -or $env:OS -eq 'Windows_NT') {
+    $work = Join-Path ([System.IO.Path]::GetTempPath()) ('beacon-session-sync-' + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $work | Out-Null
+    $stub = Join-Path $work 'beacon.cmd'
+    $argsFile = Join-Path $work 'args.txt'
+    Set-Content -LiteralPath $stub -Value '@echo %*>>"%BEACON_TEST_ARGS%"' -Encoding Ascii
+    $testPolicy = 'HKCU:\Software\BeaconPackagingTest-' + [Guid]::NewGuid().ToString('N')
+    $shell = (Get-Process -Id $PID).Path
+    $vars = @('BEACON_BIN', 'BEACON_POLICY_KEY', 'BEACON_SYSTEM_CONFIG', 'BEACON_SYSTEM_LOG', 'BEACON_TEST_ARGS', 'BEACON_SESSION_SYNC', 'BEACON_SERVICE')
+    $saved = @{}
+    foreach ($name in $vars) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
+    try {
+        $env:BEACON_BIN = $stub
+        $env:BEACON_POLICY_KEY = $testPolicy
+        $env:BEACON_SYSTEM_CONFIG = Join-Path $work 'config.json'
+        $env:BEACON_SYSTEM_LOG = Join-Path $work 'runtime.jsonl'
+        $env:BEACON_TEST_ARGS = $argsFile
+        $env:BEACON_SERVICE = 'none'
+        $cases = @(
+            @{ Name = 'environment 1'; Env = '1'; Policy = $null; Want = '--session-sync' },
+            @{ Name = 'environment No'; Env = 'No'; Policy = $null; Want = '--no-session-sync' },
+            @{ Name = 'policy true'; Env = $null; Policy = 'true'; Want = '--session-sync' },
+            @{ Name = 'environment over policy'; Env = '0'; Policy = '1'; Want = '--no-session-sync' },
+            @{ Name = 'unset'; Env = $null; Policy = $null; Want = '' }
+        )
+        foreach ($case in $cases) {
+            Remove-Item -LiteralPath $argsFile -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $testPolicy) { Remove-Item -LiteralPath $testPolicy -Recurse -Force }
+            if ($null -ne $case.Policy) {
+                New-Item -Path $testPolicy -Force | Out-Null
+                New-ItemProperty -LiteralPath $testPolicy -Name 'BEACON_SESSION_SYNC' -Value $case.Policy | Out-Null
+            }
+            [Environment]::SetEnvironmentVariable('BEACON_SESSION_SYNC', $case.Env)
+            & $shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $scriptDir 'install-endpoint.ps1') *> $null
+            $installCall = @(Get-Content -LiteralPath $argsFile -ErrorAction SilentlyContinue) | Where-Object { $_ -match '^endpoint install ' } | Select-Object -First 1
+            $got = @(-split $installCall | Where-Object { $_ -in @('--session-sync', '--no-session-sync') }) -join ' '
+            if (-not $installCall) {
+                Fail "BEACON_SESSION_SYNC $($case.Name): install-endpoint.ps1 did not run endpoint install"
+            } elseif ($got -ne $case.Want) {
+                Fail "BEACON_SESSION_SYNC $($case.Name): endpoint install got '$got', want '$($case.Want)'"
+            }
+        }
+        Write-Output 'ok: BEACON_SESSION_SYNC from the environment or the policy key reaches endpoint install, and unset passes neither flag'
+    } finally {
+        foreach ($name in $vars) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+        if (Test-Path -LiteralPath $testPolicy) { Remove-Item -LiteralPath $testPolicy -Recurse -Force }
+        Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
 

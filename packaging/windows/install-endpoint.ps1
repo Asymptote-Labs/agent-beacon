@@ -141,6 +141,10 @@ $dashboard = Get-BeaconSetting 'BEACON_DASHBOARD' ''
 $uiLevelValue = 0
 [void][int]::TryParse($UiLevel, [ref]$uiLevelValue)
 if ([string]::IsNullOrWhiteSpace($dashboard) -and $firstInstall -and $uiLevelValue -lt 4) { $dashboard = 'disabled' }
+# 1, true or yes turns the scheduled session sync on and 0, false or no turns it off; empty keeps what
+# the endpoint already has, so an upgrade never changes it. The same variable the Linux and macOS
+# install scripts read.
+$sessionSync = (Get-BeaconSetting 'BEACON_SESSION_SYNC' '').Trim()
 
 # Auto-detected rather than required, so a manual invocation without BEACON_COLLECTOR still works.
 # DiscoverBinary would find this on its own -- it is passed explicitly so that a failure says which
@@ -164,6 +168,8 @@ if ($noStart -in @('1', 'true', 'yes')) { $installArgs += '--no-start' }
 if (-not [string]::IsNullOrWhiteSpace($logAccess)) { $installArgs += @('--log-access', $logAccess) }
 if (-not [string]::IsNullOrWhiteSpace($logReaders)) { $installArgs += @('--log-readers', $logReaders.Trim()) }
 if (-not [string]::IsNullOrWhiteSpace($dashboard)) { $installArgs += @('--dashboard', $dashboard) }
+if ($sessionSync -in @('1', 'true', 'yes')) { $installArgs += '--session-sync' }
+elseif ($sessionSync -in @('0', 'false', 'no')) { $installArgs += '--no-session-sync' }
 
 # The access control on %ProgramData%\Beacon is applied by the install itself, not here, so a fleet
 # that runs `beacon endpoint install --system` directly gets the same result as the MSI. It resets the
