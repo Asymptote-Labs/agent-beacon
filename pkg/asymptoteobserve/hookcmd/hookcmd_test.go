@@ -233,3 +233,22 @@ func TestCarriesEndpointSettingsRecognizesBothSpellings(t *testing.T) {
 		}
 	}
 }
+
+// A Cortex Code hook on Windows is a PowerShell command: a quote inside a single-quoted path is
+// written twice, and the command ends with `; exit $LASTEXITCODE` so the hook's exit code reaches
+// Cortex Code. Both have to read back as the command Beacon wrote.
+func TestFieldsReadsAPowerShellCommand(t *testing.T) {
+	command := `& 'C:\Users\o''brien\beacon-hooks.exe' --platform cortex --log 'C:\Users\o''brien\runtime.jsonl' pre-tool; exit $LASTEXITCODE`
+	want := []string{"&", `C:\Users\o'brien\beacon-hooks.exe`, "--platform", "cortex", "--log", `C:\Users\o'brien\runtime.jsonl`, "pre-tool"}
+	if got := Fields(command); !reflect.DeepEqual(got, want) {
+		t.Fatalf("Fields =\n  %q\nwant\n  %q", got, want)
+	}
+	if !Runs(command, "cortex", "pre-tool") {
+		t.Fatalf("Runs(%q) = false", command)
+	}
+	// Without the call operator the command is not PowerShell, and a POSIX command keeps its rules:
+	// '' is an empty quoted run there, and a ; inside quotes is text.
+	if got := Fields(`'/opt/a''b/beacon-hooks' --log '/tmp/x;y'`); !reflect.DeepEqual(got, []string{"/opt/ab/beacon-hooks", "--log", "/tmp/x;y"}) {
+		t.Fatalf("POSIX Fields = %q", got)
+	}
+}

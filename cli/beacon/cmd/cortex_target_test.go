@@ -1,7 +1,9 @@
 package cmd
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -169,5 +171,50 @@ func TestCortexDiscoveryTracksTheInstall(t *testing.T) {
 	}
 	if err := installEndpointHookTarget("cortex", cfg); err == nil {
 		t.Fatal("install replaced a hooks.json that does not parse")
+	}
+}
+
+// Named explicitly, a Cortex Code hooks.json Beacon cannot parse is an error; swept up by --all it
+// is skipped with a warning, and the targets after Cortex Code still install and uninstall.
+func TestHooksSweepSkipsUnparsableCortexHooks(t *testing.T) {
+	home, hooksPath, cfg := cortexCLIHome(t)
+	t.Setenv("KIRO_HOME", "")
+	if err := os.MkdirAll(filepath.Dir(hooksPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hooksPath, []byte(`{"hooks": `), 0600); err != nil {
+		t.Fatal(err)
+	}
+	kiroHooks := filepath.Join(home, ".kiro", "hooks", "beacon-endpoint.json")
+
+	var warnings bytes.Buffer
+	var unreadable *endpointhooks.UnreadableConfigError
+	if err := installEndpointHookTargets(&warnings, []string{"cortex", "kiro"}, cfg, false); !errors.As(err, &unreadable) {
+		t.Fatalf("explicit install err = %v, want UnreadableConfigError", err)
+	}
+	if err := uninstallEndpointHookTargets(&warnings, []string{"cortex"}, cfg, false); !errors.As(err, &unreadable) {
+		t.Fatalf("explicit uninstall err = %v, want UnreadableConfigError", err)
+	}
+	if warnings.Len() != 0 {
+		t.Fatalf("explicit targets warned instead of failing: %q", warnings.String())
+	}
+
+	if err := installEndpointHookTargets(&warnings, []string{"cortex", "kiro"}, cfg, true); err != nil {
+		t.Fatalf("install sweep err = %v, want cortex skipped", err)
+	}
+	if _, err := os.Stat(kiroHooks); err != nil {
+		t.Fatalf("the target after cortex was not installed: %v", err)
+	}
+	if err := uninstallEndpointHookTargets(&warnings, []string{"cortex", "kiro"}, cfg, true); err != nil {
+		t.Fatalf("uninstall sweep err = %v, want cortex skipped", err)
+	}
+	if _, err := os.Stat(kiroHooks); !os.IsNotExist(err) {
+		t.Fatalf("the target after cortex was not uninstalled: %v", err)
+	}
+	if got := strings.Count(warnings.String(), "Warning: skipped Cortex Code"); got != 2 {
+		t.Fatalf("warnings = %q, want one per sweep", warnings.String())
+	}
+	if data, _ := os.ReadFile(hooksPath); string(data) != `{"hooks": ` {
+		t.Fatalf("the unparsable hooks.json was rewritten: %q", data)
 	}
 }

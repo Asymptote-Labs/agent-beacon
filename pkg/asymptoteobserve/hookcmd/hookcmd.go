@@ -203,6 +203,12 @@ func hasPlatform(fields []string, platform string) bool {
 // hooks are single-quoted and Windows ones double-quoted. Backslash is not an escape: on Windows
 // it is a path separator. The one exception is \' outside quotes, which is how a single quote in
 // a value is written by closing the quoted run, writing \' and reopening it.
+//
+// A command that starts with PowerShell's call operator `&` (Cortex Code on Windows) is read with
+// PowerShell's rules where they differ. Inside single quotes two quotes in a row are one literal
+// quote, which is how powershellQuote writes a path such as C:\Users\o'brien. An unquoted `;` ends
+// the command, so the `; exit $LASTEXITCODE` that passes the hook's exit code on is not taken for
+// its arguments.
 func Fields(command string) []string {
 	var (
 		fields  []string
@@ -218,9 +224,16 @@ func Fields(command string) []string {
 		}
 	}
 	runes := []rune(command)
+	powershell := strings.HasPrefix(strings.TrimLeft(command, " \t"), "&")
 	for i := 0; i < len(runes); i++ {
 		r := runes[i]
 		switch {
+		case powershell && quote == '\'' && r == '\'' && i+1 < len(runes) && runes[i+1] == '\'':
+			current.WriteRune('\'')
+			i++
+		case powershell && quote == 0 && r == ';':
+			flush()
+			return fields
 		case quote != 0:
 			if r == quote {
 				quote = 0

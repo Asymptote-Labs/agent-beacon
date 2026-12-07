@@ -123,15 +123,37 @@ func installCortexHooks(path, binaryPath, logPath, configPath string) error {
 	for subcommand, event := range hookcmd.CortexEvents {
 		endpointHooks[event] = settingsHookGroup{Hooks: []settingsHookRef{{
 			Type:    "command",
-			Command: prefix + " " + subcommand,
+			Command: cortexHookCommand(prefix, subcommand),
 			Timeout: cortexHookTimeouts[subcommand],
 		}}}
 	}
-	return installSettingsEndpointHooks(path, cortexPlatform, endpointHooks)
+	return unreadableConfigError("Cortex Code", path, installSettingsEndpointHooks(path, cortexPlatform, endpointHooks))
 }
 
+// removeCortexHooks, like installCortexHooks, marks a hooks.json that does not parse as an
+// UnreadableConfigError: named with --harness cortex it is still an error, but an --all sweep
+// skips Cortex Code with a warning instead of leaving every runtime after it untouched.
 func removeCortexHooks(path string) (bool, error) {
-	return removeSettingsEndpointHooks(path, cortexPlatform)
+	removed, err := removeSettingsEndpointHooks(path, cortexPlatform)
+	return removed, unreadableConfigError("Cortex Code", path, err)
+}
+
+// cortexHookCommand is the whole command for one subcommand. On Windows it ends by passing the
+// hook's exit code on: `powershell.exe -Command` reports a native program's failure as exit code
+// 1 whatever the program returned, and Cortex Code blocks only on 2, so without `exit
+// $LASTEXITCODE` a policy deny would be logged as a hook failure and the tool call would run.
+func cortexHookCommand(prefix, subcommand string) string {
+	if runtime.GOOS == "windows" {
+		return powershellHookCommand(prefix, subcommand)
+	}
+	return prefix + " " + subcommand
+}
+
+// powershellHookCommand is the Windows half of cortexHookCommand, separate so it can be tested on
+// every platform. hookcmd.Fields stops at the `;`, so the subcommand is still the command's last
+// field for repair, uninstall and the hooks binary's duplicate check.
+func powershellHookCommand(prefix, subcommand string) string {
+	return prefix + " " + subcommand + "; exit $LASTEXITCODE"
 }
 
 func isCortexInstalledAt(path string) bool {

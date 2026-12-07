@@ -2,6 +2,7 @@ package hooks
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -170,6 +171,14 @@ func TestCortexRefusesToOverwriteAFileThatDoesNotParse(t *testing.T) {
 	if _, err := removeCortexHooks(path); err == nil {
 		t.Fatal("removeCortexHooks accepted a file that does not parse")
 	}
+	// Marked as unreadable, so an --all sweep skips Cortex Code instead of stopping at it.
+	var unreadable *UnreadableConfigError
+	if err := installCortexHooks(path, "/tmp/beacon-hooks", "/tmp/runtime.jsonl", "/tmp/config.json"); !errors.As(err, &unreadable) {
+		t.Fatalf("installCortexHooks err = %v, want UnreadableConfigError", err)
+	}
+	if _, err := removeCortexHooks(path); !errors.As(err, &unreadable) {
+		t.Fatalf("removeCortexHooks err = %v, want UnreadableConfigError", err)
+	}
 	if data, _ := os.ReadFile(path); string(data) != string(broken) {
 		t.Fatalf("file changed to %q", data)
 	}
@@ -253,10 +262,20 @@ func TestCortexWindowsCommandUsesPowerShellsCallOperator(t *testing.T) {
 	if prefix != want {
 		t.Fatalf("powershellCommandPrefix =\n  %s\nwant\n  %s", prefix, want)
 	}
+	// `powershell.exe -Command` turns any failing native exit code into 1, and Cortex Code blocks
+	// only on 2, so the command has to pass the hook's own exit code on.
+	command := powershellHookCommand(prefix, "pre-tool")
+	if want := prefix + " pre-tool; exit $LASTEXITCODE"; command != want {
+		t.Fatalf("powershellHookCommand =\n  %s\nwant\n  %s", command, want)
+	}
 	// Repair, status and uninstall, and the hooks binary's duplicate check, all find Beacon's hook
-	// by its command, so the PowerShell form has to be recognised as Beacon's.
-	if !hookcmd.Runs(prefix+" pre-tool", "cortex", "pre-tool") {
-		t.Fatalf("hookcmd does not recognise the PowerShell form: %s", prefix)
+	// by its command, so the PowerShell form has to be recognised as Beacon's: the subcommand is
+	// the last field before the `;`, and the path reads back with its apostrophe.
+	if !hookcmd.Runs(command, "cortex", "pre-tool") {
+		t.Fatalf("hookcmd does not recognise the PowerShell form: %s", command)
+	}
+	if got, want := hookcmd.Executable(command), `C:\Users\o'brien\.beacon\endpoint\hooks\beacon-hooks.exe`; got != want {
+		t.Fatalf("hookcmd.Executable = %q, want %q", got, want)
 	}
 	if got := cortexCommandPrefix(`C:\b.exe`, `C:\r.jsonl`, `C:\c.json`); (runtime.GOOS == "windows") != strings.HasPrefix(got, "& ") {
 		t.Fatalf("cortexCommandPrefix on %s = %q", runtime.GOOS, got)

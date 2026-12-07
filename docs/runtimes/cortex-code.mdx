@@ -59,7 +59,7 @@ Beacon does **not** register:
 - **`PermissionRequest`.** It fires before you are asked and carries no decision, so there is nothing to record. In a headless run, registering any hook for it also turns off Cortex Code's automatic deny, so installing telemetry would change what a non-interactive session may do.
 - **`Notification`** and **`Setup`**, which carry nothing Beacon records.
 
-On Windows, Cortex Code runs hook commands through `powershell.exe -NoProfile -Command`, so Beacon writes them with PowerShell's call operator: `& 'C:\...\beacon-hooks.exe' --platform cortex ...`.
+On Windows, Cortex Code runs hook commands through `powershell.exe -NoProfile -Command`, so Beacon writes them with PowerShell's call operator and passes the hook's exit code on: `& 'C:\...\beacon-hooks.exe' --platform cortex ... pre-tool; exit $LASTEXITCODE`. Without the `exit`, PowerShell reports any failing exit code as 1, and Cortex Code blocks a call only on 2.
 
 ## Install or configuration support
 
