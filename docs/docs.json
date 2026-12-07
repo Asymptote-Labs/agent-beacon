@@ -175,6 +175,7 @@
                     "pages": [
                       "runtimes/amp",
                       "runtimes/antigravity-cli",
+                      "runtimes/auggie",
                       "runtimes/claude-code",
                       "runtimes/cline",
                       "runtimes/codex-cli",

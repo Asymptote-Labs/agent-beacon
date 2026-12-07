@@ -603,6 +603,9 @@ func TestScanIncludesAllSupportedCurrentUserAndProjectConfigs(t *testing.T) {
 		// rather than the file existing. The project scope is absent because Kimi Code reads one
 		// user-level config file and has no project-level config mechanism at all.
 		{runtime: "kimi_code", path: filepath.Join(kimiUserDir(home), "config.toml"), scope: ScopeUser, format: formatTOML, kind: KindNativeConfig},
+		// Auggie CLI's whole settings, user and workspace; Beacon's hooks are merged into `hooks`.
+		{runtime: "auggie", path: filepath.Join(auggieUserDir(home), "settings.json"), scope: ScopeUser, format: formatJSON, kind: KindNativeConfig},
+		{runtime: "auggie", path: filepath.Join(work, ".augment", "settings.json"), scope: ScopeProject, format: formatJSON, kind: KindNativeConfig},
 		// Junie CLI's config.json is its own file, holding every hook Junie runs; Beacon merges
 		// its hooks in, so it is KindNativeConfig and has no project row.
 		{runtime: "junie_cli", path: filepath.Join(hooks.JunieHomeDirForHome(home), "config.json"), scope: ScopeUser, format: formatJSON, kind: KindNativeConfig},

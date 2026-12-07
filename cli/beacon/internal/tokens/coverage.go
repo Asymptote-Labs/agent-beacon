@@ -165,6 +165,9 @@ var usageExpectation = map[string]struct {
 	// backfill, there is no poll path here to read usage from: Beacon collects Kimi Code through
 	// hooks only, and the runtime's own session store is not read.
 	"kimi_code": {ExpectNone, "hook payloads carry no token counts; PreCompact reports context only"},
+	// Auggie CLI's hook payloads carry no usage on any event, and Beacon reads no Auggie session
+	// store, so an Auggie session reporting no tokens is correct rather than a gap.
+	"auggie": {ExpectNone, "hook payloads carry no token counts"},
 	// Junie CLI's hook payloads carry no usage on any event, and Beacon reads no Junie session
 	// store, so a Junie session reporting no tokens is correct rather than a gap.
 	"junie_cli": {ExpectNone, "hook payloads carry no token counts"},

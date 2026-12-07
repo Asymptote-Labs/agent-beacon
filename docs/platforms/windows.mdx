@@ -247,7 +247,7 @@ This matters when you are debugging a hook that is not firing. Claude Code on Wi
 
 If you write your own hook commands alongside Beacon's, bash parses those too.
 
-Antigravity CLI, Junie CLI and Kimi Code are different: they run hook commands through `cmd.exe`, so Beacon writes their commands with double-quoted paths. Antigravity hooks installed by an earlier Beacon used single quotes, which `cmd.exe` reads as part of the path, so every hook failed and Antigravity blocked every tool call. Rerun `beacon endpoint hooks install --harness antigravity` (or `beacon endpoint hooks repair-installed`) to rewrite them.
+Antigravity CLI, Auggie CLI, Junie CLI and Kimi Code are different: they run hook commands through `cmd.exe`, so Beacon writes their commands with double-quoted paths. Antigravity hooks installed by an earlier Beacon used single quotes, which `cmd.exe` reads as part of the path, so every hook failed and Antigravity blocked every tool call. Rerun `beacon endpoint hooks install --harness antigravity` (or `beacon endpoint hooks repair-installed`) to rewrite them.
 
 ## Updates
 

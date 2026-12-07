@@ -737,6 +737,18 @@ a deny raised while answering the second cannot take effect, because that event
 is observation-only, so the seam declines to raise one there rather than writing
 denial telemetry for a call that was not denied.
 
+The Auggie CLI integration merges its entries into the `hooks` object of
+Auggie's own `settings.json` (in `$AUGGIE_CODING_AGENT_DIR`, else
+`$AUGMENT_CACHE_DIR`, else `~/.augment`), or with `--level project` into the
+workspace's `.augment/settings.json`, which Auggie loads without a trust
+prompt. The file uses Claude Code's nested hook shape, so the shared settings
+writer keeps every other key and every hook that is not Beacon's. Auggie reads
+a nested entry's timeout in milliseconds, so Beacon writes `30000`, and the
+prompt event is `PromptSubmit`. The tool hooks set `includeMCPMetadata` so MCP
+calls carry their server name. Beacon writes nothing to an Auggie hook's
+stdout, which Auggie hands to the session; the policy seam denies with exit
+code 2.
+
 The Junie CLI integration merges its entries into the `hooks` object of
 Junie's own `$JUNIE_HOME/config.json` (default `~/.junie/config.json`), which
 uses Claude Code's hook shape, so the shared settings writer keeps every other

@@ -359,6 +359,7 @@ func candidates(home, wd string) []candidate {
 	items = append(items, kiroCandidates(home, wd)...)
 	items = append(items, dshCandidates(home)...)
 	items = append(items, kimiCandidates(home)...)
+	items = append(items, auggieCandidates(home, wd)...)
 	items = append(items, junieCandidates(home)...)
 	items = append(items, fxCandidates(home, wd)...)
 	seen := map[string]bool{}
@@ -793,6 +794,26 @@ func kimiUserDir(home string) string {
 		return base
 	}
 	return filepath.Join(home, ".kimi-code")
+}
+
+// auggieCandidates covers Auggie CLI's user settings.json and a workspace's .augment/settings.json,
+// the two files Beacon's hooks are merged into.
+//
+// KindNativeConfig rather than KindHookConfig because each file is Auggie's whole settings -- its
+// model, tool permissions and other hooks beside Beacon's -- so the tell is the hook command, not
+// the file existing. The project file is listed because Auggie loads a workspace's hooks with no
+// trust prompt, so a repository can carry an install.
+func auggieCandidates(home, wd string) []candidate {
+	return []candidate{
+		{runtime: "auggie", path: filepath.Join(auggieUserDir(home), "settings.json"), scope: ScopeUser, format: formatJSON, kind: KindNativeConfig},
+		{runtime: "auggie", path: filepath.Join(wd, ".augment", "settings.json"), scope: ScopeProject, format: formatJSON, kind: KindNativeConfig},
+	}
+}
+
+// auggieUserDir resolves Auggie's agent directory, mirroring the installer
+// (AUGGIE_CODING_AGENT_DIR, then AUGMENT_CACHE_DIR, then ~/.augment).
+func auggieUserDir(home string) string {
+	return hooks.AuggieAgentDirForHome(home)
 }
 
 // dshUserDir resolves the Harness home, mirroring the installer.
@@ -1319,6 +1340,10 @@ func beaconManaged(item candidate, data []byte) bool {
 	// is still running.
 	case "kimi_code":
 		return strings.Contains(text, "--platform kimi") || strings.Contains(text, "--platform=kimi")
+	// Auggie's settings.json is the user's whole settings; only Beacon's hook command marks it
+	// managed.
+	case "auggie":
+		return strings.Contains(text, "--platform auggie") || strings.Contains(text, "--platform=auggie")
 	// Matched on the hook command, as Qwen's and Kimi's are: Beacon merges into Junie's own
 	// config.json and has no file of its own there to stamp.
 	case "junie_cli":
