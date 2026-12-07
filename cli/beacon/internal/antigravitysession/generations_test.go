@@ -1,13 +1,19 @@
 package antigravitysession
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 
 	"google.golang.org/protobuf/encoding/protowire"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 )
 
 // generationRow builds a gen_metadata row shaped like the ones agy writes: the metadata message in
@@ -212,5 +218,185 @@ func TestDecodeGenerationReadsTheModelAndTheStepItProduced(t *testing.T) {
 	noStep = protowire.AppendBytes(noStep, inner)
 	if _, _, ok := decodeGeneration(noStep); ok {
 		t.Fatal("a row with no last_step_index was read")
+	}
+}
+
+// addGeneration appends one row to a conversation database writeGenerations created, as agy does
+// when the row lands after its transcript line.
+func (f fixture) addGeneration(t *testing.T, id string, row []byte) {
+	t.Helper()
+	db, err := sql.Open("sqlite", filepath.Join(filepath.Dir(f.brainDir), "conversations", id+".db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("INSERT INTO gen_metadata (idx, data, size) SELECT COALESCE(MAX(idx), -1) + 1, ?, ? FROM gen_metadata", row, len(row)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func withClock(t *testing.T, now time.Time) {
+	t.Helper()
+	old := timeNow
+	t.Cleanup(func() { timeNow = old })
+	timeNow = func() time.Time { return now }
+}
+
+func collectLog(t *testing.T, f fixture) []schema.Event {
+	t.Helper()
+	if _, err := CollectOnce(f.options()); err != nil {
+		t.Fatalf("CollectOnce: %v", err)
+	}
+	if _, err := os.Stat(f.logPath); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return readLog(t, f.logPath)
+}
+
+// agy writes a planner response's gen_metadata row beside the transcript line, not with it. A
+// sweep that reads the line before the row holds the response back, with everything after it,
+// rather than write it for good without a model, and writes it with the model once the row lands.
+func TestAPlannerResponseWaitsForItsModelRow(t *testing.T) {
+	f := newFixture(t)
+	transcript := f.writeConversation(t, fixtureConversation, fullTranscriptName, fixtureSteps)
+	// The rows for steps 1 and 3 are written; the last response's, step 6, is not yet.
+	f.writeGenerations(t, fixtureConversation,
+		generationRow(0, "gemini-3.6-flash", ""),
+		generationRow(2, "gemini-3.6-flash", ""),
+	)
+	info, err := os.Stat(transcript)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withClock(t, info.ModTime().Add(time.Minute))
+
+	held := len(fixtureEvents) - 2 // step 6's agent.message and token.usage
+	if got := collectLog(t, f); len(got) != held {
+		t.Fatalf("first sweep wrote %d events, want %d without the response still waiting for its model", len(got), held)
+	}
+	// Nothing changed: the response still waits, and the conversation is read again rather than
+	// skipped for an unchanged transcript.
+	if got := collectLog(t, f); len(got) != held {
+		t.Fatalf("second sweep wrote %d events in all, want still %d", len(got), held)
+	}
+
+	f.addGeneration(t, fixtureConversation, generationRow(5, "gemini-3.8-flash", ""))
+	got := collectLog(t, f)
+	if len(got) != len(fixtureEvents) {
+		t.Fatalf("after the row landed the log has %d events, want %d", len(got), len(fixtureEvents))
+	}
+	for _, ev := range got[held:] {
+		if ev.Model != "gemini-3.8-flash" {
+			t.Fatalf("%s written once its row landed has model %q", ev.Event.Action, ev.Model)
+		}
+	}
+}
+
+// A row that never comes delays a response by generationGrace at most: past it the response is
+// written without a model. A response older than the newest row never waits, since rows are
+// written in order and its own will not come.
+func TestAMissingModelRowDelaysAResponseOnlyForAWhile(t *testing.T) {
+	t.Run("past the grace", func(t *testing.T) {
+		f := newFixture(t)
+		transcript := f.writeConversation(t, fixtureConversation, fullTranscriptName, fixtureSteps)
+		f.writeGenerations(t, fixtureConversation, generationRow(0, "gemini-3.6-flash", ""))
+		info, err := os.Stat(transcript)
+		if err != nil {
+			t.Fatal(err)
+		}
+		withClock(t, info.ModTime().Add(generationGrace+time.Minute))
+		got := collectLog(t, f)
+		if len(got) != len(fixtureEvents) {
+			t.Fatalf("wrote %d events, want all %d", len(got), len(fixtureEvents))
+		}
+		if last := got[len(got)-1]; last.Model != "" {
+			t.Fatalf("last response has model %q, want none", last.Model)
+		}
+	})
+	t.Run("older than the newest row", func(t *testing.T) {
+		f := newFixture(t)
+		f.writeConversation(t, fixtureConversation, fullTranscriptName, fixtureSteps)
+		// Step 3 has no row, but step 6's is written after it.
+		f.writeGenerations(t, fixtureConversation,
+			generationRow(0, "gemini-3.6-flash", ""),
+			generationRow(5, "gemini-3.8-flash", ""),
+		)
+		got := collectLog(t, f)
+		if len(got) != len(fixtureEvents) {
+			t.Fatalf("wrote %d events, want all %d", len(got), len(fixtureEvents))
+		}
+	})
+}
+
+// A conversation database agy holds locked past the busy timeout is read again next sweep: the
+// conversation fails this one with its cursor untouched instead of writing its planner responses
+// without a model for good.
+func TestALockedConversationDatabaseIsRetriedNextSweep(t *testing.T) {
+	f := newFixture(t)
+	f.writeConversation(t, fixtureConversation, fullTranscriptName, fixtureSteps)
+	path := f.writeGenerations(t, fixtureConversation,
+		generationRow(0, "gemini-3.6-flash", ""),
+		generationRow(2, "gemini-3.6-flash", ""),
+		generationRow(5, "gemini-3.8-flash", ""),
+	)
+	writerDB, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer writerDB.Close()
+	conn, err := writerDB.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(context.Background(), "BEGIN EXCLUSIVE"); err != nil {
+		t.Fatal(err)
+	}
+
+	summary, err := CollectOnce(f.options())
+	if err == nil || summary.Errors != 1 || summary.EventsEmitted != 0 {
+		t.Fatalf("CollectOnce over a locked database = %+v, %v; want the conversation failed", summary, err)
+	}
+
+	if _, err := conn.ExecContext(context.Background(), "ROLLBACK"); err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+	got := collectLog(t, f)
+	if len(got) != len(fixtureEvents) {
+		t.Fatalf("after the lock was released the log has %d events, want %d", len(got), len(fixtureEvents))
+	}
+	for _, ev := range byAction(mappedOf(got), "token.usage") {
+		if ev.Model == "" {
+			t.Fatal("a token.usage written after the retry has no model")
+		}
+	}
+}
+
+func mappedOf(events []schema.Event) []MappedEvent {
+	out := make([]MappedEvent, 0, len(events))
+	for _, ev := range events {
+		out = append(out, MappedEvent{Event: ev})
+	}
+	return out
+}
+
+// A conversation listed in both default brain directories takes its database from the later one
+// when only that root keeps it, as it already did for its summary.
+func TestADuplicateConversationTakesTheDatabaseOfTheRootThatHasIt(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	dirs := DefaultBrainDirs()
+	first := fixture{brainDir: dirs[0]}
+	second := fixture{brainDir: dirs[1]}
+	first.writeConversation(t, fixtureConversation, fullTranscriptName, fixtureSteps)
+	second.writeConversation(t, fixtureConversation, fullTranscriptName, fixtureSteps)
+	want := second.writeGenerations(t, fixtureConversation, generationRow(0, "gemini-3.6-flash", ""))
+
+	refs, err := NewStores("").List()
+	if err != nil || len(refs) != 1 {
+		t.Fatalf("List() = %d refs, %v; want 1", len(refs), err)
+	}
+	if refs[0].TranscriptPath != first.transcript(fixtureConversation, fullTranscriptName) || refs[0].GenerationsPath != want {
+		t.Fatalf("ref = transcript %q generations %q, want the first root's transcript and %q", refs[0].TranscriptPath, refs[0].GenerationsPath, want)
 	}
 }

@@ -121,6 +121,52 @@ func TestSQLiteSnapshotThatNeverSettlesIsRefused(t *testing.T) {
 	if left, _ := filepath.Glob(filepath.Join(c.scratch, "db-*")); len(left) != 0 {
 		t.Fatalf("failed attempts left copies behind: %v", left)
 	}
+	// The refusal reads as absent, but a caller can tell it from one that will not change.
+	if !SnapshotUnstable(path) {
+		t.Fatal("SnapshotUnstable = false for a store that changed during every copy")
+	}
+	withBetweenCopies(t, func(string) {})
+	if _, err := SQLitePath(path); err != nil {
+		t.Fatal(err)
+	}
+	if SnapshotUnstable(path) {
+		t.Fatal("SnapshotUnstable still true after a copy that settled")
+	}
+}
+
+// DropSnapshot removes one database's copy and leaves the others, for a store that reads many
+// databases once each; the next open copies it again.
+func TestDropSnapshotRemovesOnlyThatDatabase(t *testing.T) {
+	home := t.TempDir()
+	one := filepath.Join(home, ".gemini", "conversations", "one.db")
+	two := filepath.Join(home, ".gemini", "conversations", "two.db")
+	mustWrite(t, one, "SQLite format 3\x00 one")
+	mustWrite(t, two, "SQLite format 3\x00 two")
+	confine(t, home, os.Getuid())
+
+	oneSnap, err := SQLitePath(one)
+	if err != nil {
+		t.Fatal(err)
+	}
+	twoSnap, err := SQLitePath(two)
+	if err != nil {
+		t.Fatal(err)
+	}
+	DropSnapshot(one)
+	if _, err := os.Stat(filepath.Dir(oneSnap)); !os.IsNotExist(err) {
+		t.Fatalf("snapshot of one survived DropSnapshot: %v", err)
+	}
+	if _, err := os.Stat(twoSnap); err != nil {
+		t.Fatalf("DropSnapshot(one) removed two's snapshot: %v", err)
+	}
+	again, err := SQLitePath(one)
+	if err != nil || again == oneSnap {
+		t.Fatalf("SQLitePath after DropSnapshot = %q, %v; want a fresh copy", again, err)
+	}
+	if _, err := os.Stat(again); err != nil {
+		t.Fatal(err)
+	}
+	DropSnapshot(filepath.Join(home, "never-opened.db")) // a no-op
 }
 
 func TestSQLiteSnapshotRefusesAStoreOverTheSizeCap(t *testing.T) {

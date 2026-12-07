@@ -7,8 +7,11 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"google.golang.org/protobuf/encoding/protowire"
+	"modernc.org/sqlite"
+	sqlite3 "modernc.org/sqlite/lib"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
@@ -56,20 +59,35 @@ func generationsPath(brainDir, conversationID string) string {
 	return path
 }
 
+// generationGrace is how long after its transcript last changed a planner response waits for its
+// gen_metadata row. agy writes the row beside the transcript line, not with it, so a sweep can read
+// the line first; holding the line back for a while keeps its events from being written for good
+// without a model. Past the grace the row is taken never to come and the line goes out without one,
+// so a format change can delay a conversation but never stop it.
+const generationGrace = 5 * time.Minute
+
+// timeNow is the clock generationGrace is measured on; a test seam.
+var timeNow = time.Now
+
 // readGenerations reads a conversation's gen_metadata rows, keyed by the step index of the planner
 // response each one produced. A row records the last step the model was given (last_step_index),
 // and the response it generated is the step after it.
 //
 // A missing table or a row that does not decode yields fewer generations, not an error: the model
 // is added to events the transcript already describes, so the transcript stays collectable without
-// it.
+// it. An error is a database that exists and could not be read; generationsRetryable says which of
+// those a later sweep can expect to read.
 func readGenerations(path string) (map[int64]Generation, error) {
 	if path == "" {
 		return nil, nil
 	}
+	// Every conversation has a database of its own, read once, so a confined sweep removes its copy
+	// as soon as it is read rather than keeping one per conversation until the runtime's sweep ends.
+	// Deferred first, it runs after the database is closed.
+	defer sessionfs.DropSnapshot(path)
 	db, err := sessionsync.OpenSQLite(path, "busy_timeout(1000)")
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, os.ErrNotExist) && !sessionfs.SnapshotUnstable(path) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("open Antigravity conversation database: %w", err)
@@ -103,6 +121,51 @@ func readGenerations(path string) (map[int64]Generation, error) {
 		return nil, fmt.Errorf("read Antigravity generations: %w", err)
 	}
 	return out, nil
+}
+
+// generationsRetryable reports a conversation database that could not be read only for now: agy
+// was writing it through every snapshot attempt, or held a lock past the busy timeout. The
+// conversation is then left for the next sweep, cursor untouched, so its planner responses are not
+// written without the model the database holds. Any other failure (a file that is not a database,
+// one too large to copy, a refused path) would fail the same way every sweep, and leaves the
+// events without a model instead.
+func generationsRetryable(path string, err error) bool {
+	if sessionfs.SnapshotUnstable(path) {
+		return true
+	}
+	var sqliteErr *sqlite.Error
+	if errors.As(err, &sqliteErr) {
+		switch sqliteErr.Code() & 0xff {
+		case sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED:
+			return true
+		}
+	}
+	return false
+}
+
+// awaitingGeneration returns the transcript line of the first planner response whose gen_metadata
+// row has not been written yet, or 0 when there is none to wait for. A response waits only while
+// the database has its table, no row names a later step (a response older than the newest row
+// never gets one), and the transcript changed within generationGrace.
+func awaitingGeneration(data SessionData, now time.Time) int {
+	if data.Generations == nil || now.Sub(time.UnixMilli(data.Ref.ModTimeUnixMS)) > generationGrace {
+		return 0
+	}
+	latest := int64(-1)
+	for step := range data.Generations {
+		if step > latest {
+			latest = step
+		}
+	}
+	for _, step := range data.Steps {
+		if step.Type != stepPlannerResponse || step.StepIndex == nil || *step.StepIndex <= latest {
+			continue
+		}
+		if _, ok := data.Generations[*step.StepIndex]; !ok {
+			return step.Line
+		}
+	}
+	return 0
 }
 
 // decodeGeneration reads the planner response's step index and its model from one gen_metadata row.

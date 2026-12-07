@@ -115,6 +115,9 @@ type MapOptions struct {
 	MinLine int
 	// SkipStarted suppresses session.started once it has been written for this conversation.
 	SkipStarted bool
+	// StopLine, when set, is a transcript line not to map yet, nor any line after it: a planner
+	// response still waiting for its model (awaitingGeneration).
+	StopLine int
 }
 
 type MappedEvent struct {

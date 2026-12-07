@@ -89,7 +89,7 @@ func (s Stores) Dirs() []string {
 
 // List returns every conversation across the stores, oldest first. A conversation found in more
 // than one brain directory is read from the first directory that has it, in search order, and only
-// takes the summary of a later one when its own directory has none. The choice is fixed rather than
+// takes the summary or the conversation database of a later one when its own directory has none. The choice is fixed rather than
 // by modification time because the collector's cursor is keyed by conversation id: a copy that
 // changed from sweep to sweep would apply one file's line position to the other's lines.
 func (s Stores) List() ([]SessionRef, error) {
@@ -108,8 +108,12 @@ func (s Stores) List() ([]SessionRef, error) {
 			}
 			if first.Summary == nil && ref.Summary != nil {
 				first.Summary = ref.Summary
-				byID[ref.ID] = first
 			}
+			// The conversation database names the model whichever root keeps it.
+			if first.GenerationsPath == "" && ref.GenerationsPath != "" {
+				first.GenerationsPath = ref.GenerationsPath
+			}
+			byID[ref.ID] = first
 		}
 	}
 	refs := make([]SessionRef, 0, len(byID))
@@ -270,8 +274,14 @@ func readSession(ref SessionRef) (SessionData, Stats, error) {
 	data.Steps, data.Lines = steps, lines
 	if err == nil {
 		// The model is an addition to what the transcript says, so a conversation database that
-		// cannot be read leaves the events without one rather than failing the conversation.
-		data.Generations, _ = readGenerations(ref.GenerationsPath)
+		// cannot be read leaves the events without one rather than failing the conversation, unless
+		// a later sweep can expect to read it: then the conversation fails this sweep, with its
+		// cursor untouched, rather than write its planner responses for good without a model.
+		generations, genErr := readGenerations(ref.GenerationsPath)
+		if genErr != nil && generationsRetryable(ref.GenerationsPath, genErr) {
+			err = genErr
+		}
+		data.Generations = generations
 	}
 	return data, Stats{Malformed: malformed}, err
 }

@@ -35,6 +35,9 @@ func MapSession(data SessionData, opts MapOptions) []MappedEvent {
 	}
 	m.emitStart()
 	for _, step := range data.Steps {
+		if opts.StopLine > 0 && step.Line >= opts.StopLine {
+			break
+		}
 		m.consume(step)
 	}
 	return m.out
