@@ -253,6 +253,49 @@ func TestMemoryApproveWithEditsThenListAndShow(t *testing.T) {
 	}
 }
 
+// Showing a superseded memory fails and names its replacement, with or without --json, so a
+// person or agent following an old link finds the current lesson (issue #1484).
+func TestMemoryShowSupersededNamesTheReplacement(t *testing.T) {
+	logPath, projectPath := writeMemoryCommandFixture(t)
+	resetMemoryOpts(t)
+	memoryOpts.userMode = true
+	memoryOpts.logPath = logPath
+	memoryOpts.projectPath = projectPath
+	project, err := learning.ResolveProject(projectPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, memory := range []asymptoteobserve.LearningMemoryV1{
+		{ID: "memory_old", CandidateID: "candidate_old", Project: project, Kind: asymptoteobserve.LearningMemoryKindGotcha, Title: "Old lesson", Body: "old", SupersededBy: "memory_new"},
+		{ID: "memory_new", CandidateID: "candidate_new", Project: project, Kind: asymptoteobserve.LearningMemoryKindGotcha, Title: "New lesson", Body: "new"},
+	} {
+		if err := memoryStore().PutMemory(memory); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, jsonOutput := range []bool{false, true} {
+		memoryOpts.jsonOutput = jsonOutput
+		var out bytes.Buffer
+		cmd := &cobra.Command{}
+		cmd.SetOut(&out)
+		err := runMemoryShow(cmd, []string{"memory_old"})
+		want := "memory memory_old was superseded by memory_new: run beacon memory show memory_new"
+		if err == nil || err.Error() != want || out.Len() != 0 {
+			t.Fatalf("json=%v: error %v, output %q; want error %q and no output", jsonOutput, err, out.String(), want)
+		}
+	}
+	memoryOpts.jsonOutput = false
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetOut(&out)
+	if err := runMemoryShow(cmd, []string{"memory_new"}); err != nil || !strings.Contains(out.String(), "New lesson") {
+		t.Fatalf("show replacement: %v, %q", err, out.String())
+	}
+	if err := runMemoryShow(cmd, []string{"memory_missing"}); err == nil || err.Error() != "memory not found: memory_missing" {
+		t.Fatalf("show unknown: %v", err)
+	}
+}
+
 func TestMemoryApproveRefusesBodyAndBodyFile(t *testing.T) {
 	resetMemoryOpts(t)
 	memoryOpts.body = "inline"
