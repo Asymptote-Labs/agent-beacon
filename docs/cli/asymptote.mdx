@@ -62,7 +62,7 @@ The printed config reads three environment variables:
 |----------|---------|
 | `BEACON_ASYMPTOTE_INGEST_URL` | The `https://` ingest URL returned by enrollment. Required. |
 | `BEACON_ASYMPTOTE_SECRETS_FILE` | Path to a `{"device_key": "..."}` file with mode `0600`. Required. |
-| `BEACON_ASYMPTOTE_DATA_DIR` | Vector `data_dir` for checkpoints and the disk buffer. Defaults to `/var/lib/vector/beacon-asymptote`. |
+| `BEACON_ASYMPTOTE_DATA_DIR` | Vector `data_dir` for its read positions (checkpoints). Defaults to `/var/lib/vector/beacon-asymptote`. |
 
 ### Flags
 

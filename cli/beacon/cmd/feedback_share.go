@@ -26,9 +26,12 @@ import (
 // feedbackShare is the session --attach-share will share.
 type feedbackShare struct {
 	subject shareSubject
+	// plan is the copy of the session read for the review, under the trace's naming, and payload
+	// what it uploads.
+	plan    sharePlan
 	payload sharePayload
-	// readAt is when payload was read: the upload sends payload, the events the person was
-	// told about, and none the session recorded after.
+	// readAt is when plan was read: the upload sends payload, the events the person was told
+	// about, and none the session recorded after.
 	readAt time.Time
 	client *account.ShareClient
 }
@@ -104,11 +107,15 @@ func prepareFeedbackShare(sender account.FeedbackSender) (*feedbackShare, error)
 		return nil, fmt.Errorf("--attach-share: %w", err)
 	}
 	readAt := shareNow()
-	payload, err := buildSharePayload(subject)
+	plan, err := prepareShare(subject)
 	if err != nil {
 		return nil, fmt.Errorf("--attach-share: %w", err)
 	}
-	return &feedbackShare{subject: subject, payload: payload, readAt: readAt, client: client}, nil
+	payload, err := plan.payload()
+	if err != nil {
+		return nil, fmt.Errorf("--attach-share: %w", err)
+	}
+	return &feedbackShare{subject: plan.subject, plan: plan, payload: payload, readAt: readAt, client: client}, nil
 }
 
 func sameAPIBase(a, b string) bool {
@@ -120,7 +127,7 @@ func (s *feedbackShare) upload(ctx context.Context, errOut io.Writer) (string, s
 	result, _, err := shareUpload(ctx, s.client, s.subject, shareUploadOptions{
 		Visibility: asymptoteobserve.ShareVisibilityDirect,
 		Record:     true,
-		Prepared:   &s.payload,
+		Prepared:   &s.plan,
 		PreparedAt: s.readAt,
 	})
 	var recordErr *shareRecordError

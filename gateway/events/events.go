@@ -125,14 +125,29 @@ type Config struct {
 	// unusable while it runs is logged, and events are then searched with the embedded plan,
 	// which their excerpt_scan.plan names.
 	ExcerptPlan string `yaml:"excerpt_plan"`
+	// MetadataHash is what metadata retention writes for the digests, sizes and event ids it
+	// keeps (asymptoteobserve.MetadataDigest): "plain" (the default; as computed), "keyed" (HMACs
+	// under MetadataHashKeyFile's key, sizes rounded up to a power of two) or "omit" (digests and
+	// sizes left out, ids keyed). A plain content.hash beside a command line or the name of an app
+	// confirms a guessed output or prompt, and so does a plain event.id or root: session id. Keyed
+	// and omit also key the session and call ids the pipeline derives (SessionKey).
+	MetadataHash string `yaml:"metadata_hash"`
+	// MetadataHashKeyFile is the file holding the key keyed and omit need: 64 hexadecimal digits on
+	// a line (`openssl rand -hex 32`). Every replica must read the same key, or one conversation
+	// gets a different root: session id on each.
+	MetadataHashKeyFile string `yaml:"metadata_hash_key_file"`
 	// Version stamps endpoint.agent_version.
 	Version string `yaml:"-"`
 }
 
 // Analyzer implements pipeline.Analyzer.
 type Analyzer struct {
-	cfg          Config
-	metadataOnly bool
+	cfg Config
+	// metadata is the digest recorded events are written with under metadata retention; nil
+	// writes them whole.
+	metadata *obs.MetadataDigest
+	// sessionKey is the metadata hash key in keyed and omit modes (SessionKey).
+	sessionKey []byte
 	// excerpts is nil under metadata retention, which records no content to extend.
 	excerpts *obs.Excerpter
 	// stopPlanReports ends the reports of an excerpt plan that becomes unusable (Start).
@@ -140,7 +155,7 @@ type Analyzer struct {
 	seq             atomic.Uint64
 }
 
-// New validates cfg.
+// New validates cfg and reads the metadata hash key it names.
 func New(cfg Config) (*Analyzer, error) {
 	switch cfg.Retention {
 	case "", RetentionFull:
@@ -149,14 +164,38 @@ func New(cfg Config) (*Analyzer, error) {
 	default:
 		return nil, fmt.Errorf("content.retention %q: want %s or %s", cfg.Retention, RetentionFull, RetentionMetadata)
 	}
-	a := &Analyzer{cfg: cfg, metadataOnly: cfg.Retention == RetentionMetadata}
-	if !a.metadataOnly {
+	mode, err := obs.NormalizeMetadataHash(cfg.MetadataHash)
+	if err != nil {
+		return nil, fmt.Errorf("content.metadata_hash: %w", err)
+	}
+	a := &Analyzer{cfg: cfg}
+	switch {
+	case cfg.Retention == RetentionFull && (mode != obs.MetadataHashPlain || cfg.MetadataHashKeyFile != ""):
+		return nil, fmt.Errorf("content.metadata_hash applies only with content.retention: %s", RetentionMetadata)
+	case cfg.Retention == RetentionFull:
 		a.excerpts = obs.ExcerptsFor(cfg.ExcerptPlan, obs.InlineExcerptBudget)
 		// A plan the operator named and the gateway cannot use is refused here, rather than
 		// passed over for the embedded one on every event it records.
 		if err := a.excerpts.Load(); err != nil {
 			return nil, fmt.Errorf("content.excerpt_plan: %w", err)
 		}
+		return a, nil
+	case mode == obs.MetadataHashPlain && cfg.MetadataHashKeyFile != "":
+		return nil, fmt.Errorf("content.metadata_hash_key_file is set but content.metadata_hash is %s; set it to %s or %s", mode, obs.MetadataHashKeyed, obs.MetadataHashOmit)
+	case mode != obs.MetadataHashPlain && cfg.MetadataHashKeyFile == "":
+		return nil, fmt.Errorf("content.metadata_hash %s needs content.metadata_hash_key_file", mode)
+	}
+	if mode != obs.MetadataHashPlain {
+		data, err := os.ReadFile(cfg.MetadataHashKeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("content.metadata_hash_key_file: %w", err)
+		}
+		if a.sessionKey, err = obs.ParseMetadataHashKey(data); err != nil {
+			return nil, fmt.Errorf("content.metadata_hash_key_file %s: %w", cfg.MetadataHashKeyFile, err)
+		}
+	}
+	if a.metadata, err = obs.NewMetadataDigest(mode, a.sessionKey); err != nil {
+		return nil, err
 	}
 	return a, nil
 }
@@ -180,6 +219,10 @@ func (a *Analyzer) Stop() {
 		a.stopPlanReports = nil
 	}
 }
+
+// SessionKey implements pipeline.SessionKeyer: the metadata hash key in keyed and omit modes, so
+// the root: and call session ids and the call ids the pipeline writes are keyed too; nil otherwise.
+func (a *Analyzer) SessionKey() []byte { return a.sessionKey }
 
 // Name implements pipeline.Analyzer.
 func (a *Analyzer) Name() string { return "events" }
@@ -724,7 +767,7 @@ func (b *builder) finish(e obs.Event, record bool) *pipeline.Event {
 	if record {
 		e.Sequence = b.a.seq.Add(1)
 	}
-	return &pipeline.Event{Beacon: e, Recorded: record, MetadataOnly: b.a.metadataOnly}
+	return &pipeline.Event{Beacon: e, Recorded: record, Metadata: b.a.metadata}
 }
 
 func (b *builder) add(e obs.Event, record bool) {

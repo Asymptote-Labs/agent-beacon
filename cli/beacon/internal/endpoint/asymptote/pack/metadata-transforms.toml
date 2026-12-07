@@ -71,6 +71,7 @@ if is_object(event.content) {
   del(event.content.excerpts)
   del(event.content.excerpt_scan)
 }
+# BEACON_METADATA_HASH_RUNTIME
 .message = encode_json(event)
 '''
 
@@ -101,5 +102,6 @@ if is_array(event.raw.inventory.skills) {
     item
   }
 }
+# BEACON_METADATA_HASH_INVENTORY
 .message = encode_json(event)
 '''

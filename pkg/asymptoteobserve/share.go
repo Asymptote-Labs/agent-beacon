@@ -192,11 +192,29 @@ type ShareOptions struct {
 	BeaconVersion string
 	// GeneratedAt is the provenance timestamp; zero means now.
 	GeneratedAt time.Time
-	// MetadataOnly removes from every event what Metadata-only forwarding removes (StripToMetadata):
-	// prompts, answers, reasoning, tool arguments and results, command output, diffs, raw payloads
-	// and reasons. Event ids are derived before, so a trace shared in either mode names its events
-	// the same way.
-	MetadataOnly bool
+	// Metadata, when set, removes from every event what Metadata-only forwarding removes
+	// (StripToMetadata): prompts, answers, reasoning, tool arguments and results, command output,
+	// diffs, raw payloads and reasons, and writes digests and sizes as its mode says. Nil shares the
+	// content.
+	Metadata *MetadataDigest
+	// EventIDs names every event: its ShareEventID, derived before anything is stripped, put through
+	// EventIDs.EventID. Nil (or plain) keeps the ShareEventID itself. A shared trace names its events
+	// one way for its whole life, so the caller passes the same EventIDs on every upload of a trace,
+	// whatever Metadata is.
+	EventIDs *MetadataDigest
+}
+
+// ShareEventIDs lists the ShareEventID of every event BuildShareBundle would carry, in input order
+// and before EventIDs keys it, so a caller can tell how an existing trace names its events (which
+// copy of the session, under which key) without building the trace once per candidate.
+func ShareEventIDs(events []Event) []string {
+	ids := make([]string, 0, len(events))
+	for _, event := range events {
+		if ShareProjects(event) {
+			ids = append(ids, ShareEventID(event))
+		}
+	}
+	return ids
 }
 
 // ShareEventsAfter is what a re-share or refresh uploads of a bundle's events, given the last event
@@ -289,12 +307,13 @@ func ShareEventID(event Event) string {
 // session's directory becomes ".", the home directory "~" -- in every field the projection reads:
 // the message, prompt text, retained assistant output, command line and output, file path and diff,
 // tool command, path, arguments and result, MCP fields, approval and policy reasons, error, the
-// working directory and the repository. With MetadataOnly, every event is then cut down to what
+// working directory and the repository. With Metadata, every event is then cut down to what
 // Metadata-only forwarding keeps (StripToMetadata). Events ShareProjects rejects are left out. The
 // rest are ordered by timestamp, then with tool invocations ahead of everything else at one instant (a
 // pre-tool and a post-tool hook can share a timestamp), then by ID; events that cannot be timed keep
 // their input order after every timed one. An event that appears twice (the same ID) is carried
-// once. Each event's ID is ShareEventID, so re-sharing upserts rather than duplicates.
+// once. Each event's ID is its ShareEventID put through EventIDs, so re-sharing with the same
+// EventIDs upserts rather than duplicates.
 //
 // The summary is folded from the carried events, as the dashboard folds a trace, with these
 // differences for publication: session.working_directory and repository.path are dropped,
@@ -331,13 +350,15 @@ func BuildShareBundle(events []Event, opts ShareOptions) TraceBundleV1 {
 			continue
 		}
 		clone := cloneEvent(original)
-		id := ShareEventID(clone)
+		id := opts.EventIDs.EventID(ShareEventID(clone))
 		event := scrub.event(SanitizeEvent(clone, 1<<30))
 		NormalizeTraceEvent(&event)
-		if opts.MetadataOnly {
-			// After the id and after normalizing, which names a metric datapoint from its message.
-			StripToMetadata(&event)
+		if opts.Metadata != nil {
+			// After normalizing, which names a metric datapoint from its message.
+			StripToMetadata(&event, opts.Metadata)
 		}
+		// The projection takes an event's own id first; it is the trace's name for the event.
+		event.Event.ID = id
 		te := TraceEventFromEvent(event, id, 0)
 		if te.Tool != nil && te.Tool.Arguments == nil {
 			// A hook keeps the tool's input in raw when the runtime gave it no gen_ai call.
