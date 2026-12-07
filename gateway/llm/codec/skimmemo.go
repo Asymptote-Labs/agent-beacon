@@ -585,6 +585,17 @@ func memberValue(raw []byte, m memoMember, seeds *memoSeedSet) (any, bool) {
 	if err != nil {
 		return nil, false
 	}
+	// Every request that sends the member again shares the value: clipped, an append to it
+	// (joinParts) copies it rather than writing into its array.
+	switch c := v.(type) {
+	case []llm.Part:
+		v = slices.Clip(c)
+	case []llm.Tool:
+		v = slices.Clip(c)
+	case geminiSystemValue:
+		c.parts, c.unknown = slices.Clip(c.parts), slices.Clip(c.unknown)
+		v = c
+	}
 	if len(raw) <= memoMaxValue {
 		memoPut(key, memoEntry{size: uint32(len(raw)), cost: uint32(len(raw)), value: v})
 	}
