@@ -4,6 +4,8 @@
 # GHCR (see .github/workflows/smoke-images.yml).
 ARG BASE=rockylinux/rockylinux:9
 FROM ${BASE}
-RUN dnf install -y -q systemd dbus ca-certificates iproute binutils >/dev/null
+# The metadata cache goes in the same layer: smoke-package.sh disables every repository, and the
+# cache is 48 MB of an image every rpm smoke job pulls.
+RUN dnf install -y -q systemd dbus ca-certificates iproute binutils >/dev/null && dnf clean all >/dev/null
 STOPSIGNAL SIGRTMIN+3
 CMD ["/sbin/init"]
