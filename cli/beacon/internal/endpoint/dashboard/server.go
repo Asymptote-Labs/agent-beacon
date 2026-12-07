@@ -626,6 +626,13 @@ func hookStatuses(logPath string, userMode bool) []HookStatus {
 	add("openhands", openhands.Installed, openhands.HooksPath, openhands.BinaryPath, openhands.Message)
 	kiro := endpointhooks.KiroHookStatus(endpointhooks.KiroOptions{Level: level, LogPath: logPath, UserMode: userMode})
 	add("kiro", kiro.Installed, kiro.HooksPath, kiro.BinaryPath, kiro.Message)
+	goose := endpointhooks.GooseHookStatus(endpointhooks.GooseOptions{Level: level, LogPath: logPath, UserMode: userMode})
+	add("goose", goose.Installed, goose.HooksPath, goose.BinaryPath, goose.Message)
+	if goose.Installed && goose.Disabled {
+		out[len(out)-1].Status = "disabled"
+	} else if goose.Installed && goose.ShadowedBy != "" && strings.Contains(goose.Message, "shadowed") {
+		out[len(out)-1].Status = "shadowed"
+	}
 	// The hooks file is the path reported, because it is the one a person would open. The patch
 	// file that mounts the bridge at it is not shown here -- this row carries one path -- and
 	// `beacon endpoint hooks status` reports both.

@@ -66,6 +66,7 @@ var autoEndpointTargets = map[string]autoEndpointTarget{
 	"auggie":           {Hooks: []string{"auggie"}},
 	"junie_cli":        {Hooks: []string{"junie"}},
 	"kiro":             {Hooks: []string{"kiro"}},
+	"goose":            {Hooks: []string{"goose"}},
 	"muse_code":        {Hooks: []string{"muse"}},
 	"openhands":        {Skip: "the CLI and GUI require project-level hooks installed from inside each repository"},
 	"hermes":           {Hooks: []string{"hermes"}},
@@ -168,6 +169,11 @@ var harnessTargets = []harnessTarget{
 	// people say it; Kiro's own documentation does not, which is why it is an alias and not the
 	// name.
 	{name: "kiro", endpointKind: endpointTargetHook, endpointAliases: []string{"kiro", "kiro-ide", "kiro-cli", "kiro-code"}, hookAliases: []string{"kiro", "kiro-ide", "kiro-cli", "kiro-code"}},
+	// goose (Block). One row covers the CLI and the desktop app because both discover plugins from
+	// the same `.agents/plugins/` directory. "goose-cli" and "goose_cli" both normalize through
+	// normalizeHarnessKey to "goose-cli". GooseAI spellings ("gooseai", "goose-ai", "goose.ai")
+	// are deliberately not aliases: GooseAI is a different company's LLM inference service.
+	{name: "goose", endpointKind: endpointTargetHook, endpointAliases: []string{"goose", "goose-cli", "goose_cli"}, hookAliases: []string{"goose", "goose-cli", "goose_cli"}},
 	// Kimi Code. One row for every surface, because the terminal CLI, the desktop app, the VS
 	// Code extension and the ACP server are front ends over one agent core that reads one
 	// user-level config.toml -- so one install covers all of them, and "kimi-code-cli" is an alias

@@ -246,6 +246,7 @@ func inventoryJobEnv(userMode bool) map[string]string {
 // *PathForHome resolvers it calls), beyond the ones inventoryJobEnv resolves itself.
 var inventoryJobPathEnv = []string{
 	"KIRO_HOME",
+	"GOOSE_PATH_ROOT",
 	"KIMI_CODE_HOME",
 	"CORTEX_HOME",    // Cortex Code's hooks.json
 	"SNOWFLAKE_HOME", // Cortex Code, when CORTEX_HOME is unset

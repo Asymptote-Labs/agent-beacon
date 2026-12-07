@@ -466,6 +466,7 @@ func TestInventoryJobEnvRecordsTheOtherInventoryRootVariables(t *testing.T) {
 	}
 	set := map[string]string{
 		"KIRO_HOME":                    " kiro-dir ",
+		"GOOSE_PATH_ROOT":              "/abs/goose",
 		"KIMI_CODE_HOME":               "/abs/kimi",
 		"PI_CODING_AGENT_DIR":          "~/pi-alt",
 		"PRIME_AGENT_CODING_AGENT_DIR": "~",
@@ -483,6 +484,7 @@ func TestInventoryJobEnvRecordsTheOtherInventoryRootVariables(t *testing.T) {
 	}
 	want := map[string]string{
 		"KIRO_HOME":                    filepath.Join(cwd, "kiro-dir"),
+		"GOOSE_PATH_ROOT":              "/abs/goose",
 		"KIMI_CODE_HOME":               "/abs/kimi",
 		"PI_CODING_AGENT_DIR":          "~/pi-alt",
 		"PRIME_AGENT_CODING_AGENT_DIR": "~",
@@ -497,11 +499,13 @@ func TestInventoryJobEnvRecordsTheOtherInventoryRootVariables(t *testing.T) {
 	}
 	if runtime.GOOS == "windows" {
 		// Not absolute without a drive letter, so it is resolved like any relative path.
-		abs, err := filepath.Abs("/abs/kimi")
-		if err != nil {
-			t.Fatal(err)
+		for _, key := range []string{"GOOSE_PATH_ROOT", "KIMI_CODE_HOME"} {
+			abs, err := filepath.Abs(want[key])
+			if err != nil {
+				t.Fatal(err)
+			}
+			want[key] = abs
 		}
-		want["KIMI_CODE_HOME"] = abs
 	}
 	if env := inventoryJobEnv(true); !reflect.DeepEqual(env, want) {
 		t.Fatalf("user mode env = %v, want %v", env, want)
