@@ -1,0 +1,142 @@
+---
+title: "Amp"
+description: "Beacon support details for Amp, Sourcegraph's coding agent"
+---
+
+## Runtime overview
+
+Beacon supports [Amp](https://ampcode.com) through a managed local plugin.
+
+Amp has no hooks configuration file to merge into and no OpenTelemetry export to point at the local collector. Its observation surface is its TypeScript plugin API (the `@ampcode/plugin` package): Amp loads every `.ts` file in its plugin directories and calls the file's default export with a `PluginAPI`. So the integration has the same shape as the [OpenCode](/runtimes/opencode), [Cline](/runtimes/cline) and [Pi](/runtimes/pi) ones: one Beacon-owned plugin file forwards Amp's plugin events to the local `beacon-hooks` binary.
+
+```bash
+beacon endpoint hooks install --harness amp
+```
+
+## Prerequisites
+
+Before enabling Amp telemetry, make sure:
+
+- Amp is installed: its settings file `~/.config/amp/settings.json` exists, or the `amp` on `PATH` is Sourcegraph's (linked from the `@sourcegraph/amp` npm package or installed in `~/.amp/bin`).
+- `beacon endpoint install` has run so shared endpoint config and runtime log paths exist.
+- Amp is restarted, or runs **plugins: reload** from its command palette, after install or removal, so it loads the updated plugin.
+
+<Note>
+Amp can be run with plugins turned off (`PLUGINS=off`). With plugins off, the plugin is installed but never loaded, and nothing is recorded. If Amp says plugins are disabled, start it with `PLUGINS=all`.
+</Note>
+
+## Collection path
+
+Beacon's managed Amp plugin is a single TypeScript file at one of two locations Amp loads plugins from:
+
+| Level | Plugin path |
+|-------|-------------|
+| User | `$XDG_CONFIG_HOME/amp/plugins/beacon.ts` (default `~/.config/amp/plugins/beacon.ts`, also on Windows) |
+| Project | `./.amp/plugins/beacon.ts` |
+
+User level is the default, because it follows the operator rather than one checkout. `beacon endpoint discover` reports on the user path only. A relative `XDG_CONFIG_HOME` is ignored, as the XDG specification says.
+
+Beacon identifies its own plugin file by the marker `beacon-managed-amp-plugin:v1`. A `beacon.ts` without the marker belongs to somebody else, so install will not overwrite it, uninstall leaves it alone, and discovery reports it as `disabled` rather than as Beacon telemetry.
+
+The plugin subscribes to five of Amp's plugin events and nothing else:
+
+| Amp event | Beacon event |
+|-----------|--------------|
+| `session.start` | `session.started` |
+| `agent.start` | `prompt.submitted`, tagged with the turn's message id as `prompt.id` |
+| `tool.call` | `tool.invoked`, before the tool runs |
+| `tool.result` | `command.executed`, `file.read`, `file.modified` (with `file.operation` create, modify or delete), `mcp.tool_invoked`, `tool.completed` or `tool.failed` |
+| `agent.end` | `agent.reasoning`, `token.usage` per assistant message, `agent.message` for the final reply, and a turn-end `tool.completed` carrying the turn's status |
+
+Every event carries the Amp thread id (`T-...`) as `session.id`, so one thread is one Beacon session.
+
+## Discovery and status
+
+Beacon detects Amp by a signal only Sourcegraph's Amp leaves: its `~/.config/amp/settings.json`, its `plugins` directory there, or an `amp` executable that resolves into the `@sourcegraph/amp` npm package or the installer's `~/.amp/bin`. `amp` is also the name of an unrelated terminal text editor that keeps its `config.yml` in the same `~/.config/amp` directory, so neither a bare `amp` on `PATH` nor that directory counts on its own; discovery then reports the executable it found and that it may be the text editor, and the default install leaves it alone.
+
+```bash title="Show Amp discovery state"
+beacon endpoint discover --all --json
+```
+
+Amp reports as the `amp` harness with capability `plugin`:
+
+| Telemetry status | Meaning |
+|------------------|---------|
+| `missing` | No plugin file at the user-level managed path |
+| `disabled` | A `beacon.ts` exists but carries no Beacon marker |
+| `enabled` | Beacon's managed plugin is in place |
+
+## Install or configuration support
+
+`beacon endpoint install` installs the plugin at user level when it detects Amp, or when you pass `--harness amp`. To install, refresh or manage the plugin on its own, including at project level:
+
+```bash
+beacon endpoint hooks install --harness amp            # user level (default)
+beacon endpoint hooks install --harness amp --level project
+beacon endpoint hooks status --harness amp
+beacon endpoint hooks uninstall --harness amp
+```
+
+`amp`, `ampcode`, `amp-code` and `amp-cli` all resolve to this runtime.
+
+`status` reports `installed=false` when the plugin exists but spawns a hook binary that is no longer there, which happens after a Beacon uninstall, a partly applied update, or a home directory restored onto a different machine.
+
+## Telemetry coverage
+
+| Area | Support |
+|------|---------|
+| Runtime discovery | Supported through Amp's `settings.json`, a Sourcegraph `amp` executable, the managed plugin path, and telemetry status |
+| Harness attribution | Supported. `amp`, `ampcode`, `amp cli`, `sourcegraph amp` and similar spellings normalize to `amp`; lookalikes such as `ampere` or `amplify` do not |
+| Plugin install, status, uninstall and repair | Supported |
+| Session lifecycle | Session start only. Amp threads are resumable and the plugin API has no session-end event, so none is invented |
+| Prompts | Supported. `prompt.submitted` from `agent.start` |
+| Tool use | Supported. `tool.invoked` before execution, then the result as below |
+| Commands | Supported for `Bash`, `shell_command` and `async_shell_command`, with output. The exit code is recorded only when Amp reports one; a missing exit code is never recorded as 0 |
+| File activity | Supported. `Read`, `Grep` and `glob` are reads; `create_file`, `edit_file` and `delete_file` are `file.modified` with `file.operation` create, modify or delete and a diff where the call carries one; `apply_patch` is one `file.modified` per file the patch touches |
+| MCP tools | Supported for MCP servers the local Amp runs (`mcp__<server>__<tool>`), as `mcp.tool_invoked`. See [Known gaps](#known-gaps) |
+| Failed and cancelled tools | Supported. `tool.failed`, with the error, or marked as cancelled |
+| Agent responses | Supported. `agent.message` from the turn's final assistant text |
+| Agent reasoning | Supported. `agent.reasoning` from assistant thinking blocks |
+| Token usage | Supported. `token.usage` per assistant message, normalized into `gen_ai.usage` (input, output, cache read, cache creation) with the model. Amp gives plugins no cost, so reports price it at list rates |
+| Approval decisions | Not available. See [Known gaps](#known-gaps) |
+| Local JSONL and dashboard | Supported |
+
+## Data handling
+
+Amp content is handled like every other runtime's. Prompts, command lines, command output, tool arguments, paths, diffs and reasoning text are retained in local or customer-controlled logs, with local secret redaction and per-string limits applied before writing. `agent.end` hands a plugin every message of the turn, tool inputs and outputs included; the plugin forwards only each assistant message's text, reasoning and usage, so a tool result is stored once, by its `tool.result` event.
+
+The plugin sends nothing over the network. It spawns the local `beacon-hooks` binary with a fixed argv and writes the event to its stdin. Amp waits for a `tool.call` handler before it runs the tool, so a send that has not finished in two seconds is abandoned, and the handler always answers `allow`, including when recording fails: Beacon observes Amp and never blocks, rewrites or stops a tool call.
+
+## Known gaps
+
+- **No approval telemetry.** Amp asks the operator before some tool calls, but its plugin API exposes neither the question nor the answer. Beacon records tool activity and writes no approval events rather than synthesize a decision nobody made. Detections in `rules/approval-abuse/` do not fire on Amp activity.
+- **Server-side tools are not observed.** Amp runs some tools on its servers (subagents through `Task`, `code_exec`, skills, and MCP servers connected in Amp's settings), and `tool.call`/`tool.result` do not fire for them. Their effect shows up only in the assistant messages around them.
+- **Remote executors.** A thread whose tools run on a remote executor runs plugins there, not on this machine, so nothing reaches the local log.
+- **No enforcement.** The optional policy provider seam (`BEACON_POLICY_PROVIDER`) is not wired to Amp.
+- **No session backfill.** Amp keeps threads on its servers, and there is no local session store for a `sync` command to read.
+
+## Deployment notes
+
+Confirm discovery sees the runtime, then generate one Amp event and check the log:
+
+```bash
+beacon endpoint discover --all --json
+beacon endpoint hooks status --harness amp
+grep '"name":"amp"' ~/.beacon/endpoint/logs/runtime.jsonl | tail -3
+```
+
+Set `BEACON_AMP_DEBUG=1` in Amp's environment to have the plugin print send failures to Amp's stderr.
+
+## Related
+
+<Columns cols={3}>
+  <Card title="OpenCode" icon="code" href="/runtimes/opencode">
+    Another runtime observed through a Beacon-managed plugin.
+  </Card>
+  <Card title="Hooks" icon="terminal" href="/cli/hooks">
+    Install, check and remove runtime integrations.
+  </Card>
+  <Card title="Supported agent harnesses" icon="list-check" href="/runtimes">
+    Return to the runtime support overview.
+  </Card>
+</Columns>

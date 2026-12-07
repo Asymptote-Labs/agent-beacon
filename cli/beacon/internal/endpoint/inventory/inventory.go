@@ -349,6 +349,7 @@ func candidates(home, wd string) []candidate {
 	items = append(items, openClawCandidates(home, wd)...)
 	items = append(items, primeCandidates(home, wd)...)
 	items = append(items, omoCandidates(home, wd)...)
+	items = append(items, ampCandidates(home, wd)...)
 	items = append(items, hermesCandidates(home)...)
 	items = append(items, devinCandidates(home, wd)...)
 	items = append(items, grokCandidates(home, wd)...)
@@ -605,6 +606,21 @@ func omoCandidates(home, wd string) []candidate {
 			path:    filepath.Join(wd, ".omo", "agent", "extensions", "beacon.ts"),
 			scope:   ScopeProject, format: formatMetadataOnly, kind: KindPlugin,
 		})
+	}
+	return items
+}
+
+// ampCandidates covers both Amp plugin locations. The user path comes from the installer, because
+// XDG_CONFIG_HOME moves it; the project path is the workspace's .amp/plugins.
+func ampCandidates(home, wd string) []candidate {
+	items := []candidate{}
+	if home != "" {
+		if path, err := hooks.AmpPluginPathForHome(home, hooks.LevelUser); err == nil {
+			items = append(items, candidate{runtime: "amp", path: path, scope: ScopeUser, format: formatMetadataOnly, kind: KindPlugin})
+		}
+	}
+	if wd != "" {
+		items = append(items, candidate{runtime: "amp", path: filepath.Join(wd, ".amp", "plugins", "beacon.ts"), scope: ScopeProject, format: formatMetadataOnly, kind: KindPlugin})
 	}
 	return items
 }
@@ -1259,6 +1275,8 @@ func beaconManaged(item candidate, data []byte) bool {
 	// whichever case ran first.
 	case "omo_senpi":
 		return strings.Contains(text, hooks.OmoManagedExtensionMarker)
+	case "amp":
+		return strings.Contains(text, hooks.AmpManagedPluginMarker)
 	case "grok":
 		return strings.Contains(text, "beacon-managed-grok-hooks:v1")
 	// Matched on the hook command rather than on a marker, because Beacon merges into Qwen's own

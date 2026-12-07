@@ -186,6 +186,7 @@ var (
 //   - OpenCode usage: each assistant message is one LLM step, and its tokens are that step's.
 //   - OpenClaw session-file usage, recorded per assistant message.
 //   - DeepSeek Harness usage from one assistant message.
+//   - Amp token.usage, recorded per assistant message from the agent.end plugin event.
 //
 // Aggregate, priced at base rates: every metric datapoint (an interval sum, cumulative ones
 // already differenced), Codex turn spans and token_usage_record turn totals, OpenClaw's
@@ -217,6 +218,10 @@ func requestScoped(ue *usageEvent) bool {
 		return poll
 	case harness == "deepseek_harness":
 		return ue.tokenSource == "assistant_message"
+	case harness == "amp":
+		// One token.usage per assistant message of the turn agent.end reports, each carrying
+		// that message's own usage.
+		return ue.action == "token.usage"
 	}
 	return false
 }

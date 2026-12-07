@@ -29,6 +29,7 @@ beacon endpoint hooks [command]
 
 | Runtime | User-level config | Project-level config | Hook binary | Runtime log |
 |---------|-------------------|----------------------|-------------|-------------|
+| Amp | `$XDG_CONFIG_HOME/amp/plugins/beacon.ts` (default `~/.config/amp/plugins/beacon.ts`) | `./.amp/plugins/beacon.ts` | `~/.beacon/endpoint/hooks/beacon-hooks` | `~/.beacon/endpoint/logs/runtime.jsonl` |
 | Antigravity CLI | `~/.gemini/config/hooks.json` | `./.agents/hooks.json` | `~/.beacon/endpoint/hooks/beacon-hooks` | `~/.beacon/endpoint/logs/runtime.jsonl` |
 | Claude Code | `~/.claude/settings.json` (`$CLAUDE_CONFIG_DIR/settings.json` when set) | `./.claude/settings.json` | `~/.beacon/endpoint/hooks/beacon-hooks` | `~/.beacon/endpoint/logs/runtime.jsonl` |
 | Codex CLI | `$CODEX_HOME/hooks.json` (default `~/.codex/hooks.json`) | `./.codex/hooks.json` | `~/.beacon/endpoint/hooks/beacon-hooks` | `~/.beacon/endpoint/logs/runtime.jsonl` |
@@ -54,7 +55,7 @@ In system mode, the hook binary is written under `/Library/Application Support/B
 
 | Flag | Description |
 |------|-------------|
-| `--harness <list>` | Comma-separated hook harnesses, such as `antigravity`, `claude`, `cline`, `codex`, `cortex`, `cursor`, `devin-cli`, `devin-desktop`, `dsh`, `factory`, `grok`, `hermes`, `junie`, `kimi`, `omp`, `openclaw`, `opencode`, `pi`, or `qwen`. `cortex-code`, `cortex_code`, and `snowflake-cortex-code` map to `cortex`; `deepseek` and `deepseek-harness` map to `dsh`; `junie-cli`, `junie_cli`, and `jetbrains-junie` map to `junie`; `kimi-code`, `kimi_code`, and `moonshot` map to `kimi`; `devin` remains a legacy alias for `devin-cli`; `hermes-agent` maps to `hermes`; `qwen-code` maps to `qwen`; `pi-cli` and `pi_cli` map to `pi`; `oh-my-pi` and `ohmypi` map to `omp`; `openclaw-gateway` maps to `openclaw`. Defaults to `cursor` |
+| `--harness <list>` | Comma-separated hook harnesses, such as `amp`, `antigravity`, `claude`, `cline`, `codex`, `cortex`, `cursor`, `devin-cli`, `devin-desktop`, `dsh`, `factory`, `grok`, `hermes`, `junie`, `kimi`, `omp`, `openclaw`, `opencode`, `pi`, or `qwen`. `cortex-code`, `cortex_code`, and `snowflake-cortex-code` map to `cortex`; `deepseek` and `deepseek-harness` map to `dsh`; `junie-cli`, `junie_cli`, and `jetbrains-junie` map to `junie`; `kimi-code`, `kimi_code`, and `moonshot` map to `kimi`; `devin` remains a legacy alias for `devin-cli`; `hermes-agent` maps to `hermes`; `qwen-code` maps to `qwen`; `pi-cli` and `pi_cli` map to `pi`; `oh-my-pi` and `ohmypi` map to `omp`; `openclaw-gateway` maps to `openclaw`; `ampcode`, `amp-code` and `amp-cli` map to `amp`. Defaults to `cursor` |
 | `--level <level>` | Hook install level: `user` or `project` |
 | `--user` | Use per-user endpoint paths. Enabled by default |
 | `--system` | Use system endpoint paths and launch daemon |
@@ -153,6 +154,12 @@ Install OpenCode hooks at the user level:
 
 ```bash title="Install OpenCode hooks at the user level"
 beacon endpoint hooks install --harness opencode
+```
+
+Install the Amp plugin at the user level. Restart Amp, or run **plugins: reload** from its command palette, to load it:
+
+```bash title="Install the Amp plugin at the user level"
+beacon endpoint hooks install --harness amp
 ```
 
 Install Grok Build hooks at the user level:

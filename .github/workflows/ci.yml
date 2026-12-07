@@ -284,6 +284,9 @@ jobs:
       - name: Check Senpi extension
         working-directory: plugins/omo-beacon
         run: bun run check && bun test
+      - name: Check Amp plugin
+        working-directory: plugins/amp-beacon
+        run: bun run check && bun test
       - name: Keep enterprise-only files out of this repository
         run: |
           if git grep -n -e '^//go:build.*enterprise' -e '^// +build.*enterprise' -- '*.go'; then
