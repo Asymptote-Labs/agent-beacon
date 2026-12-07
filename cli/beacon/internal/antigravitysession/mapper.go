@@ -51,6 +51,17 @@ type mapper struct {
 	// read (see eventID).
 	step    string
 	ordinal int
+	// generation is the model behind the planner response being mapped, set while its events are
+	// built so each of them carries the model.
+	generation Generation
+}
+
+// generationFor is the model behind a planner response, from the conversation database.
+func (m *mapper) generationFor(step Step) Generation {
+	if step.StepIndex == nil {
+		return Generation{}
+	}
+	return m.data.Generations[*step.StepIndex]
 }
 
 func (m *mapper) consume(step Step) {
@@ -74,6 +85,7 @@ func (m *mapper) consume(step Step) {
 		}
 	case step.Type == stepPlannerResponse:
 		m.pending = nil
+		m.generation = m.generationFor(step)
 		if thinking := strings.TrimSpace(step.Thinking); thinking != "" {
 			ev := m.base(step, "agent.reasoning", "agent", "Antigravity CLI agent reasoning")
 			ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.ReasoningOutputMessages(step.Thinking)}}
@@ -93,8 +105,15 @@ func (m *mapper) consume(step Step) {
 		if usage := usageFor(step); usage != nil {
 			ev := m.base(step, "token.usage", "metric", "Antigravity CLI token usage observed")
 			ev.GenAI = &schema.GenAIInfo{Usage: usage}
+			if m.generation.Model != "" {
+				ev.GenAI.Request = &schema.GenAIRequestInfo{Model: m.generation.Model}
+			}
+			if m.generation.DisplayName != "" {
+				ev.Raw = map[string]interface{}{"antigravity": map[string]interface{}{"model_display_name": m.generation.DisplayName}}
+			}
 			m.append(ev, step)
 		}
+		m.generation = Generation{}
 	case step.Type == stepGeneric:
 		if len(m.pending) == 0 {
 			return
@@ -205,6 +224,7 @@ func (m *mapper) base(step Step, action, category, message string) schema.Event 
 	if summary := m.data.Ref.Summary; summary != nil {
 		ev.Session.WorkingDirectory = summary.WorkingDirectory
 	}
+	ev.Model = m.generation.Model
 	return ev
 }
 

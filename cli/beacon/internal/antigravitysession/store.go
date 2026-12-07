@@ -163,6 +163,7 @@ func (s *Store) List() ([]SessionRef, error) {
 		} else {
 			continue
 		}
+		ref.GenerationsPath = generationsPath(s.BrainDir, ref.ID)
 		refs = append(refs, ref)
 	}
 	if len(refs) == 0 {
@@ -267,6 +268,11 @@ func readSession(ref SessionRef) (SessionData, Stats, error) {
 	data := SessionData{Ref: ref}
 	steps, lines, malformed, err := readTranscript(ref.TranscriptPath, ref.Full)
 	data.Steps, data.Lines = steps, lines
+	if err == nil {
+		// The model is an addition to what the transcript says, so a conversation database that
+		// cannot be read leaves the events without one rather than failing the conversation.
+		data.Generations, _ = readGenerations(ref.GenerationsPath)
+	}
 	return data, Stats{Malformed: malformed}, err
 }
 
