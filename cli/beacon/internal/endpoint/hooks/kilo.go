@@ -5,8 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-
-	opencodeplugin "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks/assets/opencode"
 )
 
 // KiloManagedPluginMarker is the marker stamped into the Beacon-managed Kilo plugin. Exported so

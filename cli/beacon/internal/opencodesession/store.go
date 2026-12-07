@@ -357,11 +357,11 @@ func (s *Store) readSQLite(ref TraceRef) ([]Record, error) {
 	// session_message with the same timestamps, so only what 2.x wrote after it is read from there.
 	var through int64
 	if sqliteTableExists(db, "message") && sqliteTableExists(db, "part") {
-		messages, err := readSQLiteMessages(db, ref.ID)
+		messages, err := readSQLiteMessages(db, ref.ID, s.label())
 		if err != nil {
 			return nil, err
 		}
-		parts, err := readSQLiteParts(db, ref.ID)
+		parts, err := readSQLiteParts(db, ref.ID, s.label())
 		if err != nil {
 			return nil, err
 		}
@@ -374,7 +374,7 @@ func (s *Store) readSQLite(ref TraceRef) ([]Record, error) {
 		}
 	}
 	if sqliteTableExists(db, "session_message") {
-		v2, err := readSessionMessages(db, ref.ID, through, len(records)+1)
+		v2, err := readSessionMessages(db, ref.ID, s.label(), through, len(records)+1)
 		if err != nil {
 			return nil, err
 		}
@@ -383,7 +383,7 @@ func (s *Store) readSQLite(ref TraceRef) ([]Record, error) {
 	return records, nil
 }
 
-func readSQLiteMessages(db *sql.DB, sessionID string) ([]opencodeMessage, error) {
+func readSQLiteMessages(db *sql.DB, sessionID, label string) ([]opencodeMessage, error) {
 	cols := sqliteColumns(db, "message")
 	rows, err := db.Query("SELECT "+strings.Join([]string{
 		sqliteSelectColumn(cols, "id"),
@@ -392,7 +392,7 @@ func readSQLiteMessages(db *sql.DB, sessionID string) ([]opencodeMessage, error)
 		sqliteSelectColumn(cols, "data"),
 	}, ", ")+" FROM message WHERE session_id = ? ORDER BY COALESCE(time_created, 0), id", sessionID)
 	if err != nil {
-		return nil, fmt.Errorf("read %s messages: %w", s.label(), err)
+		return nil, fmt.Errorf("read %s messages: %w", label, err)
 	}
 	defer rows.Close()
 	var out []opencodeMessage
@@ -413,7 +413,7 @@ func readSQLiteMessages(db *sql.DB, sessionID string) ([]opencodeMessage, error)
 	return out, rows.Err()
 }
 
-func readSQLiteParts(db *sql.DB, sessionID string) (map[string][]opencodePart, error) {
+func readSQLiteParts(db *sql.DB, sessionID, label string) (map[string][]opencodePart, error) {
 	cols := sqliteColumns(db, "part")
 	rows, err := db.Query("SELECT "+strings.Join([]string{
 		sqliteSelectColumn(cols, "id"),
@@ -423,7 +423,7 @@ func readSQLiteParts(db *sql.DB, sessionID string) (map[string][]opencodePart, e
 		sqliteSelectColumn(cols, "data"),
 	}, ", ")+" FROM part WHERE session_id = ? ORDER BY COALESCE(time_created, 0), id", sessionID)
 	if err != nil {
-		return nil, fmt.Errorf("read %s parts: %w", s.label(), err)
+		return nil, fmt.Errorf("read %s parts: %w", label, err)
 	}
 	defer rows.Close()
 	out := map[string][]opencodePart{}
@@ -445,10 +445,10 @@ func readSQLiteParts(db *sql.DB, sessionID string) (map[string][]opencodePart, e
 
 // readSessionMessages reads the session_message rows OpenCode 2.x wrote after through. Each row is
 // one typed entry, and an assistant step carries its text, reasoning and tool calls in content.
-func readSessionMessages(db *sql.DB, sessionID string, through int64, order int) ([]Record, error) {
+func readSessionMessages(db *sql.DB, sessionID, label string, through int64, order int) ([]Record, error) {
 	rows, err := db.Query("SELECT id, type, time_created, data FROM session_message WHERE session_id = ? AND time_created > ? ORDER BY seq", sessionID, through)
 	if err != nil {
-		return nil, fmt.Errorf("read %s session messages: %w", s.label(), err)
+		return nil, fmt.Errorf("read %s session messages: %w", label, err)
 	}
 	defer rows.Close()
 	var out []Record
