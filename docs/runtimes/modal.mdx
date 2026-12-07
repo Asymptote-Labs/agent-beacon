@@ -63,8 +63,17 @@ s3://<bucket>/<prefix>/runtime/date=YYYY-MM-DD/<timestamp>-modal-<run_id>.jsonl.
 The run id is the Sandbox's id (`MODAL_SANDBOX_ID`, `sb-…`) in a Sandbox and the
 container's task id (`MODAL_TASK_ID`, `ta-…`) in a Function. If the image or a
 Secret sets `BEACON_RUN_ID`, Beacon uses that instead. A container that runs
-several Claude Code sessions writes one object per session, each with its own
-timestamp and the same run id.
+several Claude Code sessions one after another writes one object per session,
+each with its own timestamp and the same run id.
+
+<Warning>
+Run one Claude Code session at a time in each container. Sessions in one
+container share one log and run id, so a session that starts while another is
+still running loses the earlier session's events. Leave `@modal.concurrent` off
+Functions that run Claude Code, and don't start a second `claude` in a Sandbox
+through a parallel `sandbox.exec` before the first one exits. For parallel
+agents, use one Sandbox or Function container each.
+</Warning>
 
 ## Prerequisites
 
@@ -159,7 +168,11 @@ Create a Secret from the values of step 1:
 
 ```bash
 modal secret create beacon-upload --from-dotenv beacon-modal-gcs.env
+rm beacon-modal-gcs.env
 ```
+
+The env file holds a long-lived uploader key in plain text. Delete it once the
+Secret exists, and never commit it.
 
 `--from-dotenv` needs the `python-dotenv` package next to the Modal CLI. You can
 also pass each value as `KEY=value`, or create the Secret in the Modal
