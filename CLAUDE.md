@@ -112,8 +112,8 @@ Current non-goals unless explicitly requested:
 
 ## Common Commands
 
-Run tests for the public CLI. Build the embedded hooks binary first — several tests
-require a real one and fail against the checked-in placeholder:
+Run tests for the public CLI. Build the embedded hooks binary first: `internal/embedded/hooks.bin`
+is gitignored, and while the CLI compiles without it, the tests that install or run hooks need it:
 
 ```bash
 cd cli/beacon
@@ -442,7 +442,7 @@ git ls-remote --tags origin "refs/tags/<new-tag>"
 Run the release gates before publishing:
 
 ```bash
-cd cli/beacon && go test ./...
+cd cli/beacon && make build-hooks-current && go test ./...
 cd ../beacon-hooks && go test ./...
 cd ../../collector-builder/exporter/beaconjsonexporter && go test ./...
 cd ../../../pkg/asymptoteobserve && go test ./...
@@ -778,5 +778,7 @@ developer mode.
 - `linux-systemd-smoke` and `linux-package-smoke` (ubuntu): the real systemd install path, and installing the built `.deb` and `.rpm` in a systemd container. The containers come prebuilt from GHCR (`ghcr.io/asymptote-labs/beacon-smoke-*`, public), published by `smoke-images.yml` from `packaging/linux/smoke/*.Dockerfile` on a change to `main` and weekly from a fresh base, and tagged by a digest of the Dockerfile; `packaging/linux/smoke/image.sh` pulls the tag and builds locally when it is not published yet. So these jobs never run apt or dnf against a distribution mirror. A publish moves the tag only after the image boots systemd, and also pushes `<digest>-YYYYMMDD` to roll back to (`image.sh` shows the command). On `main` only, the workflow prunes by recipe (`packaging/linux/smoke/prune.sh`: the newest four versions of the checked-out Dockerfile's digest, and other digests or untagged versions after 30 days) and tracks a failed publish in one open issue titled `Smoke images: publish failing`.
 - `windows-package-smoke` (windows-2025): `packaging/windows/test-endpoint-scripts.ps1`, then fetching the pinned Vector, building the MSI and installing it.
 
-The Go jobs build the embedded hooks binary first (`make build-hooks-current`); `cli/beacon` tests
-fail against the placeholder because `InstallFactory` requires a real binary.
+The Go jobs build the embedded hooks binary first (`make build-hooks-current`); `cli/beacon` compiles
+without it, but the tests that install or run hooks fail without it (`InstallFactory` needs a real
+binary). The macOS `go-test` job builds `cli/beacon` before that step, so a change that makes the
+CLI need the gitignored binary to compile fails there.
