@@ -733,3 +733,72 @@ func goInstalls(args []Word) []PackageInstall {
 	}
 	return out
 }
+
+// InstallCommand reports whether argv, a command's words as given, runs a package manager this
+// package reads in a subcommand that installs, by name (the packages packageInstalls lists) or
+// from a manifest or lockfile (npm ci, pip install -r, uv sync, poetry install). The program is
+// named as packageInstalls names it (ProgramName, with no case folding), and the subcommand is
+// found past the same global options, so a command it accepts is one packageInstalls reads.
+func InstallCommand(argv []string) bool {
+	if len(argv) < 2 {
+		return false
+	}
+	words := make([]Word, len(argv)-1)
+	for i, a := range argv[1:] {
+		words[i] = Word{Text: a, Raw: a, Known: true, Unquoted: a}
+	}
+	is := func(global valueOptions, subs ...string) bool {
+		sub, _, _, ok := subcommand(words, global)
+		return ok && isOneOf(sub, subs...)
+	}
+	switch program := programOf(ProgramName(argv[0])); {
+	case program == "npm":
+		return is(npmGlobalValues, "install", "i", "in", "ins", "inst", "insta", "instal", "isnt", "isnta", "isntal", "isntall", "add", "ci")
+	case program == "pnpm":
+		return is(pnpmGlobalValues, "add", "install", "i")
+	case program == "yarn":
+		return is(yarnGlobalValues, "add", "global", "install")
+	case program == "bun":
+		return is(bunGlobalValues, "add", "a", "install", "i")
+	case pipProgram.MatchString(program):
+		return is(pipGlobalValues, "install")
+	case pythonProgram.MatchString(program):
+		for i := 0; i+1 < len(words); i++ {
+			text := words[i].Text
+			if text == "-m" && pipProgram.MatchString(words[i+1].Text) {
+				return InstallCommand(argv[i+2:])
+			}
+			if !isOptionText(text) || text == "-c" {
+				return false
+			}
+			if text == "-W" || text == "-X" {
+				i++
+			}
+		}
+		return false
+	case program == "uv":
+		sub, rest, _, ok := subcommand(words, uvGlobalValues)
+		switch {
+		case !ok:
+			return false
+		case sub == "add" || sub == "sync":
+			return true
+		case sub == "pip" || sub == "tool":
+			inner, _, _, ok := subcommand(rest, uvGlobalValues)
+			return ok && (inner == "install" || sub == "pip" && inner == "sync")
+		}
+		return false
+	case program == "poetry":
+		return is(poetryGlobalValues, "add", "install")
+	case program == "pipx":
+		return is(valueOptions{}, "install")
+	case program == "cargo":
+		for len(words) > 0 && strings.HasPrefix(words[0].Text, "+") {
+			words = words[1:]
+		}
+		return is(cargoGlobalValues, "add", "install")
+	case program == "go":
+		return is(valueOptions{short: "C"}, "get", "install")
+	}
+	return false
+}

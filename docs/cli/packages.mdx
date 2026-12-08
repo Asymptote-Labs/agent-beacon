@@ -14,6 +14,8 @@ about it. The check runs before anything is installed, and nothing is installed 
 beacon packages check [--fail-on malware|error|warn|none] [--fail-on-vuln critical|high|medium|low] [--strict] [--json] -- <install command>...
 beacon packages check [flags] --command '<install command line>'
 beacon packages scan [--since 7d] [--until <time>] [--harness <name>] [--session <id>] [--log-path <path>] [--fail-on ...] [--fail-on-vuln ...] [--strict] [--json]
+beacon packages run [--fail-on ...] [--fail-on-vuln ...] [--strict] [--allow-unchecked] -- <package manager> <args>...
+beacon packages shell-init bash|zsh|fish
 ```
 
 ```bash title="Examples"
@@ -105,6 +107,59 @@ Levels, the Socket token and the exit status work the same way as for `check`; w
 a recorded command that was not read to its end also fails the scan. In `--json`, each
 package also has `installs`, `first_seen` and `last_seen` (`time`, `harness`, `session`), and the
 top level has `commands` and `incomplete_commands`.
+
+## Run an install through the check
+
+`beacon packages run` checks an install the way `check` does, then runs it only when the check
+passes:
+
+```bash
+beacon packages run -- npm install left-pad@1.3.0
+```
+
+- The report goes to standard error. When the check fails (`--fail-on`, `--fail-on-vuln`,
+  `--strict`), the command is not run and `beacon` exits non-zero.
+- When Socket can't be asked (`BEACON_SOCKET=0`, no network, a refused token, a rate limit), a
+  command that would send it a package is not run either. Pass `--allow-unchecked` to run it
+  anyway with a warning. An install of only local paths, git sources, URLs or packages from a
+  private registry sends nothing, so it runs.
+- A command Beacon could not read to its end (a very long one) is not run, since a package it
+  names past that point would not be checked. `--allow-unchecked` runs it with a warning.
+- A command that installs no package by name (`npm ci`) runs with a one-line note.
+- The command must be an install of a package manager Beacon reads: npm, pnpm, yarn, bun, pip,
+  `python -m pip`, uv, poetry, pipx, cargo or go, named in lower case, with a subcommand that
+  installs by name or from a manifest (`npm install`, `npm ci`, `pip install`, `uv sync`,
+  `cargo add`, `go get`). `run` is not a way to start other programs, including a package
+  manager's own runners (`npm exec`, `uv run`, `go run`, `cargo run`).
+- Threat rules see the install behind `beacon packages run --`, so a rule about installs (such as
+  `package-install-from-untrusted-source`) fires on it as on the install itself.
+- It finds the program on `PATH` and runs it directly with exactly the words you gave, never
+  through a shell. Standard input, output and error pass through, and `beacon` exits with the
+  program's exit status.
+- The program runs with `BEACON_PACKAGES_WRAP=0`, so the wrappers below don't check what it runs
+  a second time.
+
+### Shell wrappers
+
+`beacon packages shell-init` prints shell functions for npm, pnpm, yarn, bun, pip, pip3, uv,
+poetry, pipx, cargo and go. When a command includes an install word (`npm install`, `npm i`,
+`pip install`, `cargo add`, `go get` and the like), the function sends it through
+`beacon packages run`. Every other use goes straight to the real program. Beacon never writes
+your shell's startup files, so you add the functions yourself:
+
+```bash
+eval "$(beacon packages shell-init zsh)"     # or bash, in ~/.zshrc or ~/.bashrc
+beacon packages shell-init fish | source     # in ~/.config/fish/config.fish
+```
+
+- To skip the check once, run `command npm install x`, or set `BEACON_PACKAGES_WRAP=0`.
+- The functions check only in an interactive shell. A script, a Makefile or a coding agent whose
+  shell loads your startup file (Claude Code's Bash tool does) runs the real program unchecked.
+  To check what agents install, use `beacon packages check` or `beacon packages scan`.
+- A command that only mentions an install word (`npm run add`) goes through `beacon packages run`
+  too. It is not an install, so it runs unchecked, as it would without the functions.
+- `beacon packages run` looks the program up on `PATH`, which never finds a shell function, so
+  it can't call back into a wrapper.
 
 ## Network and privacy
 
