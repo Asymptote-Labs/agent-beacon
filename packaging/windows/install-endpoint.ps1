@@ -42,6 +42,8 @@ function Get-EnvOrDefault {
 # HKLM\SOFTWARE\Policies is writable only by administrators. BEACON_POLICY_KEY lets the packaging
 # tests point elsewhere.
 $policyKey = Get-EnvOrDefault 'BEACON_POLICY_KEY' 'HKLM:\SOFTWARE\Policies\Beacon\Endpoint'
+$realPolicyKey = 'HKLM:\SOFTWARE\Policies\Beacon\Endpoint'
+$policyTokenRejected = @{ Splunk = $false; Falcon = $false }
 
 # Test-BeaconPolicy reports whether the policy key sets a value, even an empty one.
 function Test-BeaconPolicy {
@@ -51,40 +53,58 @@ function Test-BeaconPolicy {
     return $null -ne $item
 }
 
-# A policy token is safe to consume only when every applicable Allow ACE that can read the key
-# belongs to SYSTEM or BUILTIN\Administrators. Deny ACEs do not make a broader Allow ACE safe, and
-# inherit-only ACEs do not apply to this key. BEACON_POLICY_TEST_TRUSTED_SIDS is only a packaging
-# test hook, like BEACON_POLICY_KEY: it lets an unelevated test key trust the runner's account SID.
+# A policy token is safe to consume only when the key owner and every applicable Allow ACE that can
+# read or re-permission the key belong to SYSTEM or BUILTIN\Administrators. Deny ACEs do not make a
+# broader Allow ACE safe, and inherit-only ACEs do not apply to this key.
 function Test-BeaconPolicyTokenAcl {
+    $script:BeaconPolicyAclError = ''
     try {
         $trustedSids = @('S-1-5-18', 'S-1-5-32-544')
         $testTrustedSids = [Environment]::GetEnvironmentVariable('BEACON_POLICY_TEST_TRUSTED_SIDS')
-        if (-not [string]::IsNullOrWhiteSpace($testTrustedSids)) {
+        # Packaging-test hook: an unelevated HKCU test key may trust the runner's account SID. Never
+        # honor it for the real machine policy key, even if that path differs only in letter case.
+        if (-not [string]::Equals($policyKey, $realPolicyKey, [StringComparison]::OrdinalIgnoreCase) -and
+            -not [string]::IsNullOrWhiteSpace($testTrustedSids)) {
             $trustedSids += @($testTrustedSids -split '[,;]' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
         }
 
-        $acl = Get-Acl -LiteralPath $policyKey -ErrorAction Stop
+        # -Path, not -LiteralPath: Get-Acl -LiteralPath drops the registry provider and reports the
+        # key missing. The key path names no wildcard characters.
+        $acl = Get-Acl -Path $policyKey -ErrorAction Stop
         $rawAcl = New-Object System.Security.AccessControl.RawSecurityDescriptor($acl.GetSecurityDescriptorBinaryForm(), 0)
         if ($null -eq $rawAcl.DiscretionaryAcl) { return $false }
-        $readKeyMask = [uint32][System.Security.AccessControl.RegistryRights]::ReadKey
+
+        $ownerSid = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+        if ($trustedSids -notcontains $ownerSid) { return $false }
+
+        $queryValueMask = [uint32]1
+        $writeDacMask = [uint32]262144
+        $writeOwnerMask = [uint32]524288
         $genericReadMask = [uint32]2147483648
+        $genericWriteMask = [uint32]1073741824
         $genericExecuteMask = [uint32]536870912
         $genericAllMask = [uint32]268435456
-        foreach ($rule in $acl.Access) {
+        $rules = $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
+        foreach ($rule in $rules) {
             if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { continue }
             if (($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) { continue }
 
             $rights = [uint32]([int64][int]$rule.RegistryRights -band 4294967295)
-            if (($rights -band $readKeyMask) -eq 0 -and
-                ($rights -band $genericReadMask) -eq 0 -and
-                ($rights -band $genericExecuteMask) -eq 0 -and
-                ($rights -band $genericAllMask) -eq 0) { continue }
-
-            $sid = $rule.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value
-            if ($trustedSids -notcontains $sid) { return $false }
+            $canReadValue = (($rights -band $queryValueMask) -ne 0 -or
+                ($rights -band $genericReadMask) -ne 0 -or
+                ($rights -band $genericExecuteMask) -ne 0 -or
+                ($rights -band $genericAllMask) -ne 0)
+            $canRepermission = (($rights -band $writeDacMask) -ne 0 -or
+                ($rights -band $writeOwnerMask) -ne 0 -or
+                ($rights -band $genericWriteMask) -ne 0 -or
+                ($rights -band $genericAllMask) -ne 0)
+            if (($canReadValue -or $canRepermission) -and $trustedSids -notcontains $rule.IdentityReference.Value) {
+                return $false
+            }
         }
         return $true
     } catch {
+        $script:BeaconPolicyAclError = $_.Exception.Message
         return $false
     }
 }
@@ -96,14 +116,23 @@ function Get-BeaconSetting {
     $value = [Environment]::GetEnvironmentVariable($Name)
     if (-not [string]::IsNullOrWhiteSpace($value)) { return $value }
     if (Test-BeaconPolicy $Name) {
-        if ($Name -in @('BEACON_SPLUNK_HEC_TOKEN', 'BEACON_FALCON_HEC_TOKEN') -and
-            -not (Test-BeaconPolicyTokenAcl)) {
-            Write-BeaconPackageLog ("ignored $Name from policy key $policyKey because its ACL permits an untrusted account to read it; " +
-                'narrow the key ACL to SYSTEM and Administrators or set the token in the install environment')
-            return $Default
-        }
         $policy = [string](Get-ItemProperty -LiteralPath $policyKey -Name $Name).$Name
-        if (-not [string]::IsNullOrWhiteSpace($policy)) { return $policy.Trim() }
+        if (-not [string]::IsNullOrWhiteSpace($policy)) {
+            if ($Name -in @('BEACON_SPLUNK_HEC_TOKEN', 'BEACON_FALCON_HEC_TOKEN') -and
+                -not (Test-BeaconPolicyTokenAcl)) {
+                $provider = if ($Name -eq 'BEACON_SPLUNK_HEC_TOKEN') { 'Splunk' } else { 'Falcon' }
+                $policyTokenRejected[$provider] = $true
+                if ([string]::IsNullOrWhiteSpace($script:BeaconPolicyAclError)) {
+                    Write-BeaconPackageLog ("skipped $provider forwarding settings because $Name from policy key $policyKey was rejected; " +
+                        'the key owner or an applicable ACL entry is not trusted')
+                } else {
+                    Write-BeaconPackageLog ("skipped $provider forwarding settings because $Name from policy key $policyKey was rejected; " +
+                        "the ACL could not be checked: $script:BeaconPolicyAclError")
+                }
+                return $Default
+            }
+            return $policy.Trim()
+        }
     }
     return $Default
 }
@@ -226,20 +255,24 @@ if ($noStart -in @('1', 'true', 'yes')) { $installArgs += '--no-start' }
 if (-not [string]::IsNullOrWhiteSpace($logAccess)) { $installArgs += @('--log-access', $logAccess) }
 if (-not [string]::IsNullOrWhiteSpace($logReaders)) { $installArgs += @('--log-readers', $logReaders.Trim()) }
 if (-not [string]::IsNullOrWhiteSpace($dashboard)) { $installArgs += @('--dashboard', $dashboard) }
-if (-not [string]::IsNullOrWhiteSpace($splunkHecEndpoint)) { $installArgs += @('--splunk-hec-endpoint', $splunkHecEndpoint) }
-if (-not [string]::IsNullOrWhiteSpace($splunkHecToken)) { $installArgs += @('--splunk-hec-token', $splunkHecToken) }
-if (-not [string]::IsNullOrWhiteSpace($splunkIndex)) { $installArgs += @('--splunk-index', $splunkIndex) }
-if (-not [string]::IsNullOrWhiteSpace($splunkSource)) { $installArgs += @('--splunk-source', $splunkSource) }
-if (-not [string]::IsNullOrWhiteSpace($splunkSourcetype)) { $installArgs += @('--splunk-sourcetype', $splunkSourcetype) }
-if ($splunkInsecureSkipVerify -in @('1', 'true', 'yes')) { $installArgs += '--splunk-insecure-skip-verify' }
-if (-not [string]::IsNullOrWhiteSpace($splunkCaFile)) { $installArgs += @('--splunk-ca-file', $splunkCaFile) }
-if (-not [string]::IsNullOrWhiteSpace($falconHecEndpoint)) { $installArgs += @('--falcon-hec-endpoint', $falconHecEndpoint) }
-if (-not [string]::IsNullOrWhiteSpace($falconHecToken)) { $installArgs += @('--falcon-hec-token', $falconHecToken) }
-if (-not [string]::IsNullOrWhiteSpace($falconIndex)) { $installArgs += @('--falcon-index', $falconIndex) }
-if (-not [string]::IsNullOrWhiteSpace($falconSource)) { $installArgs += @('--falcon-source', $falconSource) }
-if (-not [string]::IsNullOrWhiteSpace($falconSourcetype)) { $installArgs += @('--falcon-sourcetype', $falconSourcetype) }
-if ($falconInsecureSkipVerify -in @('1', 'true', 'yes')) { $installArgs += '--falcon-insecure-skip-verify' }
-if (-not [string]::IsNullOrWhiteSpace($falconCaFile)) { $installArgs += @('--falcon-ca-file', $falconCaFile) }
+if (-not $policyTokenRejected['Splunk']) {
+    if (-not [string]::IsNullOrWhiteSpace($splunkHecEndpoint)) { $installArgs += @('--splunk-hec-endpoint', $splunkHecEndpoint) }
+    if (-not [string]::IsNullOrWhiteSpace($splunkHecToken)) { $installArgs += @('--splunk-hec-token', $splunkHecToken) }
+    if (-not [string]::IsNullOrWhiteSpace($splunkIndex)) { $installArgs += @('--splunk-index', $splunkIndex) }
+    if (-not [string]::IsNullOrWhiteSpace($splunkSource)) { $installArgs += @('--splunk-source', $splunkSource) }
+    if (-not [string]::IsNullOrWhiteSpace($splunkSourcetype)) { $installArgs += @('--splunk-sourcetype', $splunkSourcetype) }
+    if ($splunkInsecureSkipVerify -in @('1', 'true', 'yes')) { $installArgs += '--splunk-insecure-skip-verify' }
+    if (-not [string]::IsNullOrWhiteSpace($splunkCaFile)) { $installArgs += @('--splunk-ca-file', $splunkCaFile) }
+}
+if (-not $policyTokenRejected['Falcon']) {
+    if (-not [string]::IsNullOrWhiteSpace($falconHecEndpoint)) { $installArgs += @('--falcon-hec-endpoint', $falconHecEndpoint) }
+    if (-not [string]::IsNullOrWhiteSpace($falconHecToken)) { $installArgs += @('--falcon-hec-token', $falconHecToken) }
+    if (-not [string]::IsNullOrWhiteSpace($falconIndex)) { $installArgs += @('--falcon-index', $falconIndex) }
+    if (-not [string]::IsNullOrWhiteSpace($falconSource)) { $installArgs += @('--falcon-source', $falconSource) }
+    if (-not [string]::IsNullOrWhiteSpace($falconSourcetype)) { $installArgs += @('--falcon-sourcetype', $falconSourcetype) }
+    if ($falconInsecureSkipVerify -in @('1', 'true', 'yes')) { $installArgs += '--falcon-insecure-skip-verify' }
+    if (-not [string]::IsNullOrWhiteSpace($falconCaFile)) { $installArgs += @('--falcon-ca-file', $falconCaFile) }
+}
 if ($sessionSync -in @('1', 'true', 'yes')) { $installArgs += '--session-sync' }
 elseif ($sessionSync -in @('0', 'false', 'no')) { $installArgs += '--no-session-sync' }
 

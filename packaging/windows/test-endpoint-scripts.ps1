@@ -97,6 +97,14 @@ if ($install -notmatch [regex]::Escape("-in @('1', 'true', 'yes')")) {
 if ($install -notmatch [regex]::Escape('HKLM:\SOFTWARE\Policies\Beacon\Endpoint')) {
     Fail "install-endpoint.ps1 no longer reads install settings from the HKLM:\SOFTWARE\Policies\Beacon\Endpoint policy key"
 }
+if ($install -notmatch [regex]::Escape('[StringComparison]::OrdinalIgnoreCase') -or
+    $install -notmatch [regex]::Escape('BEACON_POLICY_TEST_TRUSTED_SIDS')) {
+    Fail 'install-endpoint.ps1 must ignore the packaging trusted-SID hook for the real policy key without regard to path case'
+}
+if ($install -notmatch [regex]::Escape('GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])') -or
+    $install -notmatch [regex]::Escape('the ACL could not be checked:')) {
+    Fail 'install-endpoint.ps1 must read ACL identities as SIDs and log a fail-closed ACL-check exception'
+}
 # The first-install restricted default applies only where the collector is a Windows service, as on
 # Linux only where it is a systemd one: a supervised collector (BEACON_SERVICE=none) is restarted by
 # nothing, so a restricted log there would spool every hook event while it is down.
@@ -320,10 +328,10 @@ if ($IsWindows -or $env:OS -eq 'Windows_NT') {
     }
 }
 
-# HEC tokens from the policy key are accepted only when its readable ACEs belong to SYSTEM,
-# Administrators, or the packaging test's explicitly trusted SID. The environment wins regardless
-# of the policy ACL. An HKCU test key is readable by the test account, so it exercises the rejected
-# path without elevation; the test-only SID hook exercises the protected path on hosted runners.
+# HEC tokens from the policy key are accepted only when its owner and every ACE that can read or
+# re-permission it belong to SYSTEM, Administrators, or the packaging test's explicitly trusted SID.
+# The environment wins regardless of the policy ACL. Protected HKCU test keys exercise every path
+# without elevation; the test-only SID hook lets them trust the hosted runner's account.
 if ($IsWindows -or $env:OS -eq 'Windows_NT') {
     $work = Join-Path ([System.IO.Path]::GetTempPath()) ('beacon-policy-token-' + [Guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Path $work | Out-Null
@@ -336,7 +344,8 @@ if ($IsWindows -or $env:OS -eq 'Windows_NT') {
     $vars = @(
         'BEACON_BIN', 'BEACON_POLICY_KEY', 'BEACON_POLICY_TEST_TRUSTED_SIDS',
         'BEACON_SYSTEM_CONFIG', 'BEACON_SYSTEM_LOG', 'BEACON_TEST_ARGS', 'BEACON_SERVICE',
-        'BEACON_SPLUNK_HEC_TOKEN', 'BEACON_FALCON_HEC_TOKEN', 'TEMP', 'TMP'
+        'BEACON_SPLUNK_HEC_ENDPOINT', 'BEACON_SPLUNK_HEC_TOKEN',
+        'BEACON_FALCON_HEC_ENDPOINT', 'BEACON_FALCON_HEC_TOKEN', 'TEMP', 'TMP'
     )
     $saved = @{}
     foreach ($name in $vars) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
@@ -351,10 +360,19 @@ if ($IsWindows -or $env:OS -eq 'Windows_NT') {
         $env:TMP = $work
 
         $cases = @(
-            @{ Name = 'unprotected policy'; Trusted = $false; Environment = $false; WantSplunk = ''; WantFalcon = ''; Warn = $true },
-            @{ Name = 'unprotected environment'; Trusted = $false; Environment = $true; WantSplunk = 'env-splunk-token'; WantFalcon = 'env-falcon-token'; Warn = $false },
-            @{ Name = 'protected policy'; Trusted = $true; Environment = $false; WantSplunk = 'policy-splunk-token'; WantFalcon = 'policy-falcon-token'; Warn = $false },
-            @{ Name = 'protected environment'; Trusted = $true; Environment = $true; WantSplunk = 'env-splunk-token'; WantFalcon = 'env-falcon-token'; Warn = $false }
+            @{ Name = 'untrusted owner'; Trusted = $false; Environment = $false; EndpointEnvironment = $false; EmptyToken = $false; UntrustedRights = $null; WantSplunk = ''; WantFalcon = ''; Warn = $true; Skip = $true },
+            @{ Name = 'untrusted owner with environment endpoint'; Trusted = $false; Environment = $false; EndpointEnvironment = $true; EmptyToken = $false; UntrustedRights = $null; WantSplunk = ''; WantFalcon = ''; Warn = $true; Skip = $true },
+            @{ Name = 'untrusted query value ACE'; Trusted = $true; Environment = $false; EndpointEnvironment = $false; EmptyToken = $false; UntrustedRights = [System.Security.AccessControl.RegistryRights]::QueryValues; WantSplunk = ''; WantFalcon = ''; Warn = $true; Skip = $true },
+            @{ Name = 'untrusted generic read ACE'; Trusted = $true; Environment = $false; EndpointEnvironment = $false; EmptyToken = $false; UntrustedRights = [System.Security.AccessControl.RegistryRights]([int32]::MinValue); WantSplunk = ''; WantFalcon = ''; Warn = $true; Skip = $true },
+            @{ Name = 'untrusted change permissions ACE'; Trusted = $true; Environment = $false; EndpointEnvironment = $false; EmptyToken = $false; UntrustedRights = [System.Security.AccessControl.RegistryRights]::ChangePermissions; WantSplunk = ''; WantFalcon = ''; Warn = $true; Skip = $true },
+            @{ Name = 'untrusted take ownership ACE'; Trusted = $true; Environment = $false; EndpointEnvironment = $false; EmptyToken = $false; UntrustedRights = [System.Security.AccessControl.RegistryRights]::TakeOwnership; WantSplunk = ''; WantFalcon = ''; Warn = $true; Skip = $true },
+            @{ Name = 'untrusted generic write ACE'; Trusted = $true; Environment = $false; EndpointEnvironment = $false; EmptyToken = $false; UntrustedRights = [System.Security.AccessControl.RegistryRights]1073741824; WantSplunk = ''; WantFalcon = ''; Warn = $true; Skip = $true },
+            @{ Name = 'untrusted generic all ACE'; Trusted = $true; Environment = $false; EndpointEnvironment = $false; EmptyToken = $false; UntrustedRights = [System.Security.AccessControl.RegistryRights]268435456; WantSplunk = ''; WantFalcon = ''; Warn = $true; Skip = $true },
+            @{ Name = 'untrusted enumerate-only ACE'; Trusted = $true; Environment = $false; EndpointEnvironment = $false; EmptyToken = $false; UntrustedRights = [System.Security.AccessControl.RegistryRights]::EnumerateSubKeys; WantSplunk = 'policy-splunk-token'; WantFalcon = 'policy-falcon-token'; Warn = $false; Skip = $false },
+            @{ Name = 'empty policy token'; Trusted = $false; Environment = $false; EndpointEnvironment = $false; EmptyToken = $true; UntrustedRights = $null; WantSplunk = ''; WantFalcon = ''; Warn = $false; Skip = $false },
+            @{ Name = 'unprotected environment token'; Trusted = $false; Environment = $true; EndpointEnvironment = $false; EmptyToken = $false; UntrustedRights = $null; WantSplunk = 'env-splunk-token'; WantFalcon = 'env-falcon-token'; Warn = $false; Skip = $false },
+            @{ Name = 'protected policy'; Trusted = $true; Environment = $false; EndpointEnvironment = $false; EmptyToken = $false; UntrustedRights = $null; WantSplunk = 'policy-splunk-token'; WantFalcon = 'policy-falcon-token'; Warn = $false; Skip = $false },
+            @{ Name = 'protected environment'; Trusted = $true; Environment = $true; EndpointEnvironment = $false; EmptyToken = $false; UntrustedRights = $null; WantSplunk = 'env-splunk-token'; WantFalcon = 'env-falcon-token'; Warn = $false; Skip = $false }
         )
         foreach ($case in $cases) {
             Remove-Item -LiteralPath $argsFile -ErrorAction SilentlyContinue
@@ -362,23 +380,52 @@ if ($IsWindows -or $env:OS -eq 'Windows_NT') {
                 Remove-Item -Force
             if (Test-Path -LiteralPath $testPolicy) { Remove-Item -LiteralPath $testPolicy -Recurse -Force }
             New-Item -Path $testPolicy -Force | Out-Null
-            New-ItemProperty -LiteralPath $testPolicy -Name 'BEACON_SPLUNK_HEC_TOKEN' -Value 'policy-splunk-token' | Out-Null
-            New-ItemProperty -LiteralPath $testPolicy -Name 'BEACON_FALCON_HEC_TOKEN' -Value 'policy-falcon-token' | Out-Null
+            $policySplunkToken = if ($case.EmptyToken) { '' } else { 'policy-splunk-token' }
+            $policyFalconToken = if ($case.EmptyToken) { '' } else { 'policy-falcon-token' }
+            New-ItemProperty -LiteralPath $testPolicy -Name 'BEACON_SPLUNK_HEC_TOKEN' -Value $policySplunkToken | Out-Null
+            New-ItemProperty -LiteralPath $testPolicy -Name 'BEACON_FALCON_HEC_TOKEN' -Value $policyFalconToken | Out-Null
+            foreach ($property in @(
+                @{ Name = 'BEACON_SPLUNK_HEC_ENDPOINT'; Value = 'https://policy-splunk.invalid' },
+                @{ Name = 'BEACON_SPLUNK_INDEX'; Value = 'policy-index' },
+                @{ Name = 'BEACON_SPLUNK_SOURCE'; Value = 'policy-source' },
+                @{ Name = 'BEACON_SPLUNK_SOURCETYPE'; Value = 'policy-sourcetype' },
+                @{ Name = 'BEACON_SPLUNK_INSECURE_SKIP_VERIFY'; Value = 'true' },
+                @{ Name = 'BEACON_SPLUNK_CA_FILE'; Value = 'policy-splunk-ca.pem' },
+                @{ Name = 'BEACON_FALCON_HEC_ENDPOINT'; Value = 'https://policy-falcon.invalid' },
+                @{ Name = 'BEACON_FALCON_INDEX'; Value = 'policy-repository' },
+                @{ Name = 'BEACON_FALCON_SOURCE'; Value = 'policy-source' },
+                @{ Name = 'BEACON_FALCON_SOURCETYPE'; Value = 'policy-parser' },
+                @{ Name = 'BEACON_FALCON_INSECURE_SKIP_VERIFY'; Value = 'true' },
+                @{ Name = 'BEACON_FALCON_CA_FILE'; Value = 'policy-falcon-ca.pem' }
+            )) {
+                New-ItemProperty -LiteralPath $testPolicy -Name $property.Name -Value $property.Value | Out-Null
+            }
+
+            $acl = Get-Acl -Path $testPolicy
+            $acl.SetAccessRuleProtection($true, $false)
+            foreach ($rule in @($acl.Access)) { [void]$acl.RemoveAccessRuleSpecific($rule) }
+            $acl.SetOwner((New-Object System.Security.Principal.SecurityIdentifier($currentSid)))
+            foreach ($sid in @('S-1-5-18', 'S-1-5-32-544', $currentSid)) {
+                $identity = New-Object System.Security.Principal.SecurityIdentifier($sid)
+                $rule = New-Object System.Security.AccessControl.RegistryAccessRule(
+                    $identity,
+                    [System.Security.AccessControl.RegistryRights]::FullControl,
+                    [System.Security.AccessControl.AccessControlType]::Allow
+                )
+                [void]$acl.AddAccessRule($rule)
+            }
+            if ($null -ne $case.UntrustedRights) {
+                $users = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-545')
+                $untrustedRule = New-Object System.Security.AccessControl.RegistryAccessRule(
+                    $users,
+                    $case.UntrustedRights,
+                    [System.Security.AccessControl.AccessControlType]::Allow
+                )
+                [void]$acl.AddAccessRule($untrustedRule)
+            }
+            Set-Acl -Path $testPolicy -AclObject $acl
 
             if ($case.Trusted) {
-                $acl = Get-Acl -LiteralPath $testPolicy
-                $acl.SetAccessRuleProtection($true, $false)
-                foreach ($rule in @($acl.Access)) { [void]$acl.RemoveAccessRuleSpecific($rule) }
-                foreach ($sid in @('S-1-5-18', 'S-1-5-32-544', $currentSid)) {
-                    $identity = New-Object System.Security.Principal.SecurityIdentifier($sid)
-                    $rule = New-Object System.Security.AccessControl.RegistryAccessRule(
-                        $identity,
-                        [System.Security.AccessControl.RegistryRights]::FullControl,
-                        [System.Security.AccessControl.AccessControlType]::Allow
-                    )
-                    [void]$acl.AddAccessRule($rule)
-                }
-                Set-Acl -LiteralPath $testPolicy -AclObject $acl
                 $env:BEACON_POLICY_TEST_TRUSTED_SIDS = $currentSid
             } else {
                 Remove-Item Env:BEACON_POLICY_TEST_TRUSTED_SIDS -ErrorAction SilentlyContinue
@@ -389,6 +436,13 @@ if ($IsWindows -or $env:OS -eq 'Windows_NT') {
             } else {
                 Remove-Item Env:BEACON_SPLUNK_HEC_TOKEN -ErrorAction SilentlyContinue
                 Remove-Item Env:BEACON_FALCON_HEC_TOKEN -ErrorAction SilentlyContinue
+            }
+            if ($case.EndpointEnvironment) {
+                $env:BEACON_SPLUNK_HEC_ENDPOINT = 'https://environment-splunk.invalid'
+                $env:BEACON_FALCON_HEC_ENDPOINT = 'https://environment-falcon.invalid'
+            } else {
+                Remove-Item Env:BEACON_SPLUNK_HEC_ENDPOINT -ErrorAction SilentlyContinue
+                Remove-Item Env:BEACON_FALCON_HEC_ENDPOINT -ErrorAction SilentlyContinue
             }
 
             & $shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $scriptDir 'install-endpoint.ps1') *> $null
@@ -404,6 +458,9 @@ if ($IsWindows -or $env:OS -eq 'Windows_NT') {
                     Fail "policy token $($case.Name): endpoint install token selection was incorrect"
                 }
             }
+            if ($case.Skip -and ($installCall -match '(?:^| )--splunk-' -or $installCall -match '(?:^| )--falcon-')) {
+                Fail "policy token $($case.Name): rejected provider forwarding flags reached endpoint install"
+            }
 
             $log = Get-ChildItem -LiteralPath $work -Filter 'beacon-package-install-*.log' | Select-Object -First 1
             if (-not $log) {
@@ -416,17 +473,20 @@ if ($IsWindows -or $env:OS -eq 'Windows_NT') {
                     Fail "policy token $($case.Name): package log contained a token value"
                 }
             }
-            foreach ($setting in @('BEACON_SPLUNK_HEC_TOKEN', 'BEACON_FALCON_HEC_TOKEN')) {
-                $warning = "ignored $setting from policy key $testPolicy"
+            foreach ($warningCase in @(
+                @{ Provider = 'Splunk'; Setting = 'BEACON_SPLUNK_HEC_TOKEN' },
+                @{ Provider = 'Falcon'; Setting = 'BEACON_FALCON_HEC_TOKEN' }
+            )) {
+                $warning = "skipped $($warningCase.Provider) forwarding settings because $($warningCase.Setting) from policy key $testPolicy was rejected"
                 $warningCount = ([regex]::Matches($logText, [regex]::Escape($warning))).Count
                 if ($case.Warn -and $warningCount -ne 1) {
-                    Fail "policy token $($case.Name): expected one ACL warning for $setting, got $warningCount"
+                    Fail "policy token $($case.Name): expected one ACL warning for $($warningCase.Setting), got $warningCount"
                 } elseif (-not $case.Warn -and $warningCount -ne 0) {
-                    Fail "policy token $($case.Name): unexpected ACL warning for $setting"
+                    Fail "policy token $($case.Name): unexpected ACL warning for $($warningCase.Setting)"
                 }
             }
         }
-        Write-Output 'ok: policy HEC tokens require a protected ACL, environment tokens win, and warnings contain no token values'
+        Write-Output 'ok: policy HEC tokens require trusted ownership and ACLs, rejection skips each provider, environment tokens win, and warnings contain no token values'
     } finally {
         foreach ($name in $vars) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
         if (Test-Path -LiteralPath $testPolicy) { Remove-Item -LiteralPath $testPolicy -Recurse -Force }
