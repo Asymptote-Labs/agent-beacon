@@ -609,6 +609,8 @@ func hookStatuses(logPath string, userMode bool) []HookStatus {
 	add("qwen", qwen.Installed, qwen.SettingsPath, qwen.BinaryPath, qwen.Message)
 	vscode := endpointhooks.VSCodeHookStatus(endpointhooks.VSCodeOptions{Level: level, LogPath: logPath, UserMode: userMode})
 	add("vscode", vscode.Installed, vscode.HooksPath, vscode.BinaryPath, vscode.Message)
+	amp := endpointhooks.AmpHookStatus(endpointhooks.AmpOptions{Level: level, LogPath: logPath, UserMode: userMode})
+	add("amp", amp.Installed, amp.PluginPath, amp.BinaryPath, amp.Message)
 	return out
 }
 
