@@ -637,6 +637,8 @@ func hookStatuses(logPath string, userMode bool) []HookStatus {
 	add("cortex", cortex.Installed, cortex.HooksPath, cortex.BinaryPath, cortex.Message)
 	auggie := endpointhooks.AuggieHookStatus(endpointhooks.AuggieOptions{Level: level, LogPath: logPath, UserMode: userMode})
 	add("auggie", auggie.Installed, auggie.SettingsPath, auggie.BinaryPath, auggie.Message)
+	crush := endpointhooks.CrushHookStatus(endpointhooks.CrushOptions{Level: level, LogPath: logPath, UserMode: userMode})
+	add("crush", crush.Installed, crush.ConfigPath, crush.BinaryPath, crush.Message)
 	junie := endpointhooks.JunieHookStatus(endpointhooks.JunieOptions{Level: level, LogPath: logPath, UserMode: userMode})
 	add("junie", junie.Installed, junie.ConfigPath, junie.BinaryPath, junie.Message)
 	muse := endpointhooks.MuseHookStatus(endpointhooks.MuseOptions{Level: level, LogPath: logPath, UserMode: userMode})

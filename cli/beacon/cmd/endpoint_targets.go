@@ -65,6 +65,7 @@ var autoEndpointTargets = map[string]autoEndpointTarget{
 	"cortex_code":      {Hooks: []string{"cortex"}},
 	"auggie":           {Hooks: []string{"auggie"}},
 	"junie_cli":        {Hooks: []string{"junie"}},
+	"crush":            {Hooks: []string{"crush"}},
 	"kiro":             {Hooks: []string{"kiro"}},
 	"muse_code":        {Hooks: []string{"muse"}},
 	"openhands":        {Skip: "the CLI and GUI require project-level hooks installed from inside each repository"},
@@ -196,6 +197,10 @@ var harnessTargets = []harnessTarget{
 	// "junie_cli" are the product's name and the canonical harness name events are written under,
 	// so a row read out of the runtime log resolves back to this install. Bare "jetbrains" is not
 	// an alias: it names the vendor of several AI products, not this agent.
+	// Charm's Crush. "crush" is the binary, the --platform value and the canonical harness name;
+	// "charm-crush" is how it is told apart from the ordinary word. Bare "charm" is not an alias:
+	// Charm ships many other tools.
+	{name: "crush", endpointKind: endpointTargetHook, endpointAliases: []string{"crush", "charm-crush"}, hookAliases: []string{"crush", "charm-crush"}},
 	{name: "junie", endpointKind: endpointTargetHook, endpointAliases: []string{"junie", "junie-cli", "junie_cli", "jetbrains-junie"}, hookAliases: []string{"junie", "junie-cli", "junie_cli", "jetbrains-junie"}},
 	// OpenClaw Gateway. One row, and it is the plugin row: `--harness openclaw` installs the
 	// Beacon-managed plugin, which is the path that collects the agent's work. The gateway's other

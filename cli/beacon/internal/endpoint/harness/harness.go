@@ -83,6 +83,7 @@ func DiscoverAll() []Harness {
 		DiscoverCortex(),
 		DiscoverAuggie(),
 		DiscoverJunie(),
+		DiscoverCrush(),
 		DiscoverKiro(),
 		DiscoverMuse(),
 		DiscoverOpenHands(),
