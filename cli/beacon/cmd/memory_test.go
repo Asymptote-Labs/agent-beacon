@@ -254,6 +254,61 @@ func TestMemoryApproveWithEditsThenListAndShow(t *testing.T) {
 	}
 }
 
+func TestMemoryShowNamesSupersededReplacement(t *testing.T) {
+	logPath, project := writeMemoryCommandFixture(t)
+	resetMemoryOpts(t)
+	memoryOpts.userMode = true
+	memoryOpts.logPath = logPath
+	memoryOpts.projectPath = project
+	resolved, err := learning.ResolveProject(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement := asymptoteobserve.LearningMemoryV1{
+		ID: "memory-new", CandidateID: "candidate-new", Kind: asymptoteobserve.LearningMemoryKindGotcha,
+		Title: "Current lesson", Body: "Do the new thing.", Project: resolved,
+	}
+	superseded := asymptoteobserve.LearningMemoryV1{
+		ID: "memory-old", CandidateID: "candidate-old", Kind: asymptoteobserve.LearningMemoryKindGotcha,
+		Title: "Old lesson", Body: "Do the old thing.", Project: resolved, SupersededBy: replacement.ID,
+	}
+	for _, memory := range []asymptoteobserve.LearningMemoryV1{replacement, superseded} {
+		if err := memoryStore().PutMemory(memory); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// The human path names the replacement and fails, so an old reference does not read as a lost record.
+	err = runMemoryShow(&cobra.Command{}, []string{superseded.ID})
+	if err == nil {
+		t.Fatal("showing a superseded memory should fail")
+	}
+	if !strings.Contains(err.Error(), superseded.ID) || !strings.Contains(err.Error(), replacement.ID) {
+		t.Fatalf("error should name the memory and its replacement: %v", err)
+	}
+
+	// --json prints the record so a script can follow superseded_by to the current lesson.
+	memoryOpts.jsonOutput = true
+	var out bytes.Buffer
+	jsonCmd := &cobra.Command{}
+	jsonCmd.SetOut(&out)
+	if err := runMemoryShow(jsonCmd, []string{superseded.ID}); err != nil {
+		t.Fatalf("runMemoryShow --json returned error: %v", err)
+	}
+	var shown asymptoteobserve.LearningMemoryV1
+	if err := json.Unmarshal(out.Bytes(), &shown); err != nil {
+		t.Fatalf("decode --json output: %v\n%s", err, out.String())
+	}
+	if shown.ID != superseded.ID || shown.SupersededBy != replacement.ID {
+		t.Fatalf("shown = %#v", shown)
+	}
+
+	// A genuinely missing memory still reports not found, superseded or not.
+	if err := runMemoryShow(&cobra.Command{}, []string{"memory_missing"}); err == nil || !strings.Contains(err.Error(), "not found") {
+		t.Fatalf("missing memory should report not found: %v", err)
+	}
+}
+
 func TestMemoryListFiltersByTag(t *testing.T) {
 	logPath, project := writeMemoryCommandFixture(t)
 	resetMemoryOpts(t)

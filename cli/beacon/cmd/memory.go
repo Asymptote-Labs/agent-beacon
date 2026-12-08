@@ -290,8 +290,15 @@ func runMemoryShow(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	if !ok || memory.SupersededBy != "" {
+	if !ok {
 		return fmt.Errorf("memory not found: %s", args[0])
+	}
+	// A superseded memory is kept in the store so an old reference to it -- a commit message, or a
+	// promoted skill's beacon_memory_id -- still resolves to something. With --json the record is
+	// printed, so a script can follow its superseded_by field to the current lesson; the human path
+	// names the replacement and exits non-zero, because the lesson that was asked for has moved.
+	if memory.SupersededBy != "" && !memoryOpts.jsonOutput {
+		return fmt.Errorf("memory %s was superseded by %s", memory.ID, memory.SupersededBy)
 	}
 	if memoryOpts.jsonOutput {
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(memory)
