@@ -504,6 +504,12 @@ func init() {
 		c.Flags().IntVar(&endpointTraceOpts.limit, "limit", 100, "Limit returned traces or events")
 		c.Flags().StringVar(&endpointTraceOpts.eventTypes, "event-type", "", "Filter trace events by comma-separated type")
 	}
+	for _, c := range []*cobra.Command{endpointTracesListCmd, endpointTracesSearchCmd} {
+		c.Flags().StringVar(&endpointTraceOpts.harness, "harness", "", "Filter events by harness (runtime log only)")
+		c.Flags().StringVar(&endpointTraceOpts.repository, "repository", "", "Filter events by repository substring (runtime log only)")
+		c.Flags().StringVar(&endpointTraceOpts.since, "since", "", "Filter events at or after an RFC3339 time (runtime log only)")
+		c.Flags().StringVar(&endpointTraceOpts.until, "until", "", "Filter events at or before an RFC3339 time (runtime log only)")
+	}
 	endpointTracesReindexCmd.Flags().IntVar(&endpointTraceHistoryOpts.retentionDays, "retention-days", 0, "Keep traces whose last event is newer than this many days (default 90; kept once set)")
 	endpointTracesReindexCmd.Flags().Int64Var(&endpointTraceHistoryOpts.maxSizeMB, "max-size-mb", 0, "Drop the oldest traces once the history reaches this size (default 1024; kept once set)")
 	endpointTracesReindexCmd.Flags().BoolVar(&endpointTraceHistoryOpts.rebuild, "rebuild", false, "Recompute search text and summaries from the stored events")
