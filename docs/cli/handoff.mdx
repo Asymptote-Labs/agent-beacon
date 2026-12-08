@@ -225,9 +225,10 @@ specification, starts the exact approval-safe argument vector, and confirms star
 process. Prompt or brief content is never interpolated into a terminal-launch shell command.
 If the runtime does not confirm startup within 15 seconds, Beacon removes the specification and
 reports the launch as cancelled, so a terminal that opens late starts nothing and a retry cannot
-start the runtime twice. The trampoline claims the specification by renaming it before it reads
-it, so only one side wins: if the terminal had already claimed it, Beacon says the runtime may
-still start there instead of reporting it cancelled. Check that terminal before retrying.
+start the runtime twice. The trampoline and timeout race to create `launch-<id>.json.lock`
+exclusively, so only one side wins. If the terminal owns the lock, Beacon says the runtime may
+still start there; if Beacon cannot withdraw the launch, it reports that it may still start.
+Check that terminal before retrying.
 
 A new terminal starts from its own environment rather than the calling process's. Beacon carries
 the variables that locate a runtime's configuration and sessions (`CLAUDE_CONFIG_DIR`,
