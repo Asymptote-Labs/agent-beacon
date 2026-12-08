@@ -254,11 +254,14 @@ MCP memory tools return, for harnesses and scripts without MCP:
 ```bash
 beacon memory list
 beacon memory list -q "package smoke" --kind workflow --json
+beacon memory list --tag ci --tag macos
 beacon memory show <memory-id>
 ```
 
-`-q` matches every term against the memory ID, title, body, and kind. Superseded memory
-is not listed.
+`-q` matches every term against the memory ID, title, body, and kind. `--tag` keeps only
+memory carrying every listed tag; repeat it or comma-separate (`--tag ci,macos`). Tags
+compare case-insensitively, and `--limit` and `--page` count only matching memory.
+Superseded memory is not listed.
 
 ## Install Agent Skills
 

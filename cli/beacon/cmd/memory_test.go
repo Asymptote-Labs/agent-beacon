@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -250,6 +251,58 @@ func TestMemoryApproveWithEditsThenListAndShow(t *testing.T) {
 	}
 	if err := runMemoryShow(cmd, []string{"memory_missing"}); err == nil {
 		t.Fatal("showing an unknown memory should fail")
+	}
+}
+
+func TestMemoryListFiltersByTag(t *testing.T) {
+	logPath, project := writeMemoryCommandFixture(t)
+	resetMemoryOpts(t)
+	memoryOpts.userMode = true
+	memoryOpts.logPath = logPath
+	memoryOpts.projectPath = project
+	resolved, err := learning.ResolveProject(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, memory := range []asymptoteobserve.LearningMemoryV1{
+		{ID: "memory-ci", CandidateID: "candidate-ci", Kind: asymptoteobserve.LearningMemoryKindWorkflow, Title: "Rerun flaky CI once", Tags: []string{"beacon", "ci"}},
+		{ID: "memory-ci-macos", CandidateID: "candidate-ci-macos", Kind: asymptoteobserve.LearningMemoryKindGotcha, Title: "macOS CI needs a keychain", Tags: []string{"ci", "macos"}},
+		{ID: "memory-packaging", CandidateID: "candidate-packaging", Kind: asymptoteobserve.LearningMemoryKindGotcha, Title: "Package smoke is slow", Tags: []string{"beacon", "packaging"}},
+	} {
+		memory.Project = resolved
+		if err := memoryStore().PutMemory(memory); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list := func(tags ...string) []string {
+		t.Helper()
+		memoryOpts.tags = tags
+		var out bytes.Buffer
+		cmd := &cobra.Command{}
+		cmd.SetOut(&out)
+		if err := runMemoryList(cmd, nil); err != nil {
+			t.Fatalf("runMemoryList returned error: %v", err)
+		}
+		var ids []string
+		for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+			if line != "" {
+				ids = append(ids, strings.SplitN(line, "\t", 2)[0])
+			}
+		}
+		sort.Strings(ids)
+		return ids
+	}
+	if got := list("ci"); strings.Join(got, ",") != "memory-ci,memory-ci-macos" {
+		t.Fatalf("--tag ci listed %v", got)
+	}
+	if got := list("ci", "macos"); strings.Join(got, ",") != "memory-ci-macos" {
+		t.Fatalf("--tag ci --tag macos listed %v", got)
+	}
+	if got := list("windows"); len(got) != 0 {
+		t.Fatalf("--tag windows listed %v", got)
+	}
+	if got := list(); len(got) != 3 {
+		t.Fatalf("no --tag listed %v", got)
 	}
 }
 
