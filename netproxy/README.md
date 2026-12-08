@@ -20,7 +20,7 @@ traffic and prints what it sees; it does not write Beacon events or install anyt
   certificate signed on the spot by a certificate authority created on this machine (`ca/`), and
   opens its own TLS connection to the real host. The app accepts that certificate only because
   macOS has been told to trust the local CA. The CA key stays in a directory only its owner can
-  read.
+  read, and the CA signs TLS server certificates only.
 - **Relay.** Requests and replies are passed through unchanged, over HTTP/1.1 or HTTP/2. Streamed
   replies (server-sent events) are forwarded piece by piece as they arrive, and WebSocket
   connections are relayed byte for byte. A request on a listed host's connection must be for that
@@ -29,7 +29,9 @@ traffic and prints what it sees; it does not write Beacon events or install anyt
   decompressed) goes to a `proxy.Tap`. A tap that fails or panics stops observing; the relay
   carries on.
 - **Bypass.** When an app refuses the proxy's certificate (it pins the vendor's own, or has not
-  picked up the local CA yet), that host is tunneled without decryption for 24 hours.
+  picked up the local CA yet), that host is tunneled without decryption for 24 hours. Only the TLS
+  alerts that reject a certificate count; a client that hangs up or fails for another reason does
+  not.
 
 ## Layout
 
@@ -44,22 +46,25 @@ traffic and prints what it sees; it does not write Beacon events or install anyt
 
 ```sh
 cd netproxy
-go run ./cmd/beacon-netd -hosts claude.ai -ca-dir /tmp/beacon-netd-ca
+go run ./cmd/beacon-netd -hosts claude.ai
 ```
 
-In another terminal, trust the CA and point the Wi-Fi service at the PAC file:
+The CA is created in `~/.beacon/netd-dev`, which must belong to you and be closed to other
+accounts; the daemon refuses a directory or key file that is not. In another terminal, trust the
+CA for TLS only and point the Wi-Fi service at the PAC file:
 
 ```sh
-sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain /tmp/beacon-netd-ca/ca.pem
+sudo security add-trusted-cert -d -r trustRoot -p ssl -k /Library/Keychains/System.keychain ~/.beacon/netd-dev/ca.pem
 sudo networksetup -setautoproxyurl Wi-Fi http://127.0.0.1:8899/proxy.pac
 ```
 
-Restart the app, use it, and watch the JSON lines. Undo both afterwards, and delete the CA:
+While the CA is trusted, anyone who can read its key can impersonate sites to this Mac, so undo
+both when you are done and delete the CA:
 
 ```sh
 sudo networksetup -setautoproxystate Wi-Fi off
 sudo security delete-certificate -c "Beacon Local CA (development)" /Library/Keychains/System.keychain
-rm -rf /tmp/beacon-netd-ca
+rm -rf ~/.beacon/netd-dev
 ```
 
 ## Tests

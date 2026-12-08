@@ -1,7 +1,10 @@
 package proxy
 
 import (
+	"crypto/tls"
 	"encoding/json"
+	"io"
+	"net"
 	"os/exec"
 	"strings"
 	"testing"
@@ -129,6 +132,9 @@ func TestPACRoutesListedHTTPSHostsToTheProxy(t *testing.T) {
 		{"https://xgranola.ai/", "xgranola.ai"}:                 "DIRECT",
 		{"https://granola.ai.evil.com/", "granola.ai.evil.com"}: "DIRECT",
 		{"https://example.com/", "example.com"}:                 "DIRECT",
+		{"https://claude.ai:443/", "claude.ai"}:                 "PROXY 127.0.0.1:8899; DIRECT",
+		{"https://claude.ai:8443/", "claude.ai"}:                "DIRECT",
+		{"wss://ws.api.granola.ai:8443/", "ws.api.granola.ai"}:  "DIRECT",
 	}
 	var script strings.Builder
 	script.WriteString("function dnsDomainIs(h, d) { return h.length >= d.length && h.substring(h.length - d.length) == d; }\n")
@@ -153,5 +159,37 @@ func TestPACRoutesListedHTTPSHostsToTheProxy(t *testing.T) {
 		if g := got[c[0]+" "+c[1]]; g != want {
 			t.Errorf("FindProxyForURL(%q, %q) = %q, want %q", c[0], c[1], g, want)
 		}
+	}
+}
+
+// Only the alerts a client sends to reject a certificate start a bypass; a client that cancels or
+// fails the handshake for another reason does not switch decryption off.
+func TestRefusedCertificateCountsOnlyCertificateAlerts(t *testing.T) {
+	for code, want := range map[byte]bool{
+		42: true,  // bad_certificate
+		48: true,  // unknown_ca
+		46: true,  // certificate_unknown
+		90: false, // user_canceled
+		70: false, // protocol_version
+		40: false, // handshake_failure
+		50: false, // decode_error
+	} {
+		client, server := net.Pipe()
+		go func() {
+			// A plaintext fatal alert record, as a client sends before or during the handshake.
+			_, _ = client.Write([]byte{0x15, 0x03, 0x03, 0x00, 0x02, 0x02, code})
+			client.Close()
+		}()
+		err := tls.Server(server, &tls.Config{}).Handshake()
+		server.Close()
+		if err == nil {
+			t.Fatalf("alert %d: handshake succeeded", code)
+		}
+		if got := refusedCertificate(err); got != want {
+			t.Errorf("alert %d (%v): refusedCertificate = %v, want %v", code, err, got, want)
+		}
+	}
+	if refusedCertificate(io.EOF) || refusedCertificate(&net.OpError{Op: "remote error", Err: io.EOF}) {
+		t.Error("an error that is not a TLS alert was counted")
 	}
 }

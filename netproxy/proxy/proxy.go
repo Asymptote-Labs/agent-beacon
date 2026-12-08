@@ -23,7 +23,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
-	"strings"
+	"reflect"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -315,11 +315,32 @@ func (p *Proxy) notifyBypass(info *connInfo, err error) {
 	p.tap.Bypassed(info.host, info.client, err)
 }
 
-// refusedCertificate reports whether a failed handshake ended with the app sending an alert,
-// which is how a TLS client says it will not accept the certificate it was shown. An app that
-// merely hangs up is not counted.
+// certificateAlerts are the TLS alerts (RFC 8446 section 6.2) a client sends when it will not
+// accept the certificate it was shown.
+var certificateAlerts = map[uint64]bool{
+	42: true, // bad_certificate
+	43: true, // unsupported_certificate
+	44: true, // certificate_revoked
+	45: true, // certificate_expired
+	46: true, // certificate_unknown
+	48: true, // unknown_ca
+	49: true, // access_denied
+}
+
+// refusedCertificate reports whether a failed handshake ended with the app sending one of the
+// certificate alerts. An app that hangs up, cancels or fails the handshake for another reason is
+// not counted. crypto/tls reports a received alert as a *net.OpError whose Err is its own
+// unexported alert type, a uint8.
 func refusedCertificate(err error) bool {
-	return strings.Contains(err.Error(), "remote error: tls: ")
+	var op *net.OpError
+	if !errors.As(err, &op) || op.Op != "remote error" || op.Err == nil {
+		return false
+	}
+	v := reflect.ValueOf(op.Err)
+	if v.Type().PkgPath() != "crypto/tls" || v.Kind() != reflect.Uint8 {
+		return false
+	}
+	return certificateAlerts[v.Uint()]
 }
 
 // tunnel copies bytes both ways between the app and addr without looking at them.

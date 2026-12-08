@@ -1,6 +1,7 @@
 package ca
 
 import (
+	"bytes"
 	"crypto/x509"
 	"encoding/pem"
 	"os"
@@ -86,13 +87,15 @@ func pemCert(der []byte) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }
 
+const month = 30 * 24 * time.Hour
+
 func TestLoadOrCreateKeepsTheKeyPrivate(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "netd")
-	a, err := LoadOrCreate(dir, "Test CA", time.Hour)
+	a, err := LoadOrCreate(dir, "Test CA", month)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := LoadOrCreate(dir, "Test CA", time.Hour)
+	b, err := LoadOrCreate(dir, "Test CA", month)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +105,7 @@ func TestLoadOrCreateKeepsTheKeyPrivate(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		return
 	}
-	for path, want := range map[string]os.FileMode{dir: 0o700, filepath.Join(dir, KeyFile): 0o600} {
+	for path, want := range map[string]os.FileMode{dir: 0o700, filepath.Join(dir, KeyFile): 0o600, filepath.Join(dir, CertFile): 0o644} {
 		st, err := os.Stat(path)
 		if err != nil {
 			t.Fatal(err)
@@ -114,7 +117,86 @@ func TestLoadOrCreateKeepsTheKeyPrivate(t *testing.T) {
 	if err := os.Chmod(filepath.Join(dir, KeyFile), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadOrCreate(dir, "Test CA", time.Hour); err == nil {
+	if _, err := LoadOrCreate(dir, "Test CA", month); err == nil {
 		t.Fatal("a key readable by other accounts was loaded")
+	}
+}
+
+// A directory someone else could write to (another account made it first, as with a shared
+// path under /tmp) is refused before anything is written into it.
+func TestLoadOrCreateRefusesADirectoryOthersCanReach(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("no Unix modes")
+	}
+	dir := filepath.Join(t.TempDir(), "shared")
+	if err := os.Mkdir(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadOrCreate(dir, "Test CA", month); err == nil {
+		t.Fatal("a directory writable by everyone was used")
+	}
+	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
+		t.Fatalf("wrote %d files into the refused directory", len(entries))
+	}
+}
+
+func TestLoadOrCreateRefusesLinks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need privileges")
+	}
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	if _, err := LoadOrCreate(real, "Test CA", month); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadOrCreate(link, "Test CA", month); err == nil {
+		t.Fatal("a linked directory was used")
+	}
+	other := filepath.Join(base, "other")
+	if err := os.Mkdir(other, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(real, KeyFile), filepath.Join(other, KeyFile)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadOrCreate(other, "Test CA", month); err == nil {
+		t.Fatal("a linked key was loaded")
+	}
+}
+
+// Creation that stopped after the certificate leaves no key, so the next start creates a whole
+// new CA instead of failing.
+func TestLoadOrCreateRecoversFromAnInterruptedCreation(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "netd")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, CertFile), []byte("half written"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a, err := LoadOrCreate(dir, "Test CA", month)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM, _ := os.ReadFile(filepath.Join(dir, CertFile))
+	if !bytes.Equal(certPEM, a.CertPEM()) {
+		t.Fatal("the stale certificate was not replaced")
+	}
+}
+
+func TestLoadOrCreateRefusesAnExpiringCA(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "netd")
+	if _, err := LoadOrCreate(dir, "Test CA", time.Hour); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadOrCreate(dir, "Test CA", time.Hour); err == nil {
+		t.Fatal("a CA expiring within the day was loaded")
 	}
 }

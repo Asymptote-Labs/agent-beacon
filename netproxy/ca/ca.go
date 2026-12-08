@@ -70,6 +70,8 @@ func New(name string, validity time.Duration) (*Authority, error) {
 		BasicConstraintsValid: true,
 		MaxPathLenZero:        true,
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		// Good for TLS server certificates only, so its key cannot sign for code or mail.
+		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
 	if err != nil {
@@ -128,24 +130,21 @@ func parseKey(b *pem.Block) (crypto.Signer, error) {
 	return nil, fmt.Errorf("ca: unsupported key type %q", b.Type)
 }
 
-// LoadOrCreate loads the CA kept in dir, or creates one there. The directory is made 0700 and the
-// key file 0600; an existing key readable or writable by anyone else is refused.
+// LoadOrCreate loads the CA kept in dir, or creates one there. The directory must be a real
+// directory owned by the running account with no access for anyone else, and the files in it must
+// be regular files owned by that account, so no other account can plant a CA certificate or key
+// for this one to trust or load. A CA that has expired, or will within a day, is refused.
 func LoadOrCreate(dir, name string, validity time.Duration) (*Authority, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
+	if err := checkOwned(dir, true); err != nil {
+		return nil, err
+	}
 	certPath, keyPath := filepath.Join(dir, CertFile), filepath.Join(dir, KeyFile)
-	keyPEM, err := os.ReadFile(keyPath)
-	switch {
+	switch err := checkOwned(keyPath, false); {
 	case err == nil:
-		if err := privateFile(keyPath); err != nil {
-			return nil, err
-		}
-		certPEM, err := os.ReadFile(certPath)
-		if err != nil {
-			return nil, err
-		}
-		return Parse(certPEM, keyPEM)
+		return load(certPath, keyPath)
 	case !errors.Is(err, os.ErrNotExist):
 		return nil, err
 	}
@@ -153,40 +152,83 @@ func LoadOrCreate(dir, name string, validity time.Duration) (*Authority, error) 
 	if err != nil {
 		return nil, err
 	}
-	keyPEM, err = a.KeyPEM()
+	keyPEM, err := a.KeyPEM()
 	if err != nil {
 		return nil, err
 	}
-	if err := writeExclusive(keyPath, keyPEM, 0o600); err != nil {
+	// The key is put in place last, so a key on disk always has its certificate beside it; an
+	// interrupted creation leaves at most a certificate, which the next creation replaces.
+	if err := writeAtomic(dir, certPath, a.CertPEM(), 0o644); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(certPath, a.CertPEM(), 0o644); err != nil {
+	if err := writeAtomic(dir, keyPath, keyPEM, 0o600); err != nil {
 		return nil, err
 	}
 	return a, nil
 }
 
-func privateFile(path string) error {
-	st, err := os.Stat(path)
+func load(certPath, keyPath string) (*Authority, error) {
+	if err := checkOwned(certPath, false); err != nil {
+		return nil, err
+	}
+	keyPEM, err := os.ReadFile(keyPath)
+	if err != nil {
+		return nil, err
+	}
+	certPEM, err := os.ReadFile(certPath)
+	if err != nil {
+		return nil, err
+	}
+	a, err := Parse(certPEM, keyPEM)
+	if err != nil {
+		return nil, err
+	}
+	if exp := a.cert.NotAfter; time.Now().Add(leafValidity).After(exp) {
+		return nil, fmt.Errorf("ca: the CA in %s expires %s; remove the directory, and the CA from the keychain, to create a new one",
+			filepath.Dir(certPath), exp.Format(time.RFC3339))
+	}
+	return a, nil
+}
+
+// checkOwned refuses a path that is a link, is not a directory (dir) or regular file, is owned by
+// another account, or (for a directory or the key) is accessible to anyone else.
+func checkOwned(path string, dir bool) error {
+	st, err := os.Lstat(path)
 	if err != nil {
 		return err
 	}
-	if st.Mode().Perm()&0o077 != 0 {
+	switch {
+	case dir && !st.IsDir(), !dir && !st.Mode().IsRegular():
+		return fmt.Errorf("ca: %s is not a plain %s", path, map[bool]string{true: "directory", false: "file"}[dir])
+	case !ownedByMe(st):
+		return fmt.Errorf("ca: %s is owned by another account", path)
+	case posixModes && (dir || filepath.Base(path) == KeyFile) && st.Mode().Perm()&0o077 != 0:
 		return fmt.Errorf("ca: %s is accessible to other accounts (mode %v)", path, st.Mode().Perm())
 	}
 	return nil
 }
 
-func writeExclusive(path string, data []byte, mode os.FileMode) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
+// writeAtomic writes data to a new file in dir and renames it over path, which replaces a link
+// there rather than following it.
+func writeAtomic(dir, path string, data []byte, mode os.FileMode) error {
+	f, err := os.CreateTemp(dir, ".tmp-*")
 	if err != nil {
 		return err
 	}
+	tmp := f.Name()
+	defer os.Remove(tmp)
 	if _, err := f.Write(data); err != nil {
 		f.Close()
 		return err
 	}
-	return f.Close()
+	if err := f.Chmod(mode); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 func newAuthority(cert *x509.Certificate, key crypto.Signer) *Authority {
