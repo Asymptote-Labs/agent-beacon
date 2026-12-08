@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/account"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
@@ -17,8 +18,11 @@ import (
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
+// scanFunc is shareSecretScanner's type.
+type scanFunc = func(context.Context, string, []shareScanPart) ([]shareScanHit, error)
+
 // useShareSecretScanner makes trufflehog "installed" and scan, for the rest of the test, with scan.
-func useShareSecretScanner(t *testing.T, scan func(context.Context, string, asymptoteobserve.ShareTraceV1, []asymptoteobserve.TraceEventV1) ([]shareSecretFinding, error)) {
+func useShareSecretScanner(t *testing.T, scan scanFunc) {
 	t.Helper()
 	prevScan, prevLook := shareSecretScanner, shareSecretScannerLookPath
 	shareSecretScanner = scan
@@ -26,30 +30,45 @@ func useShareSecretScanner(t *testing.T, scan func(context.Context, string, asym
 	t.Cleanup(func() { shareSecretScanner, shareSecretScannerLookPath = prevScan, prevLook })
 }
 
+// flagPartsWith is a scanner that flags every part whose text contains marker, and counts its runs.
+func flagPartsWith(marker string, runs *int, scanned *int) scanFunc {
+	return func(_ context.Context, _ string, parts []shareScanPart) ([]shareScanHit, error) {
+		*runs++
+		var hits []shareScanHit
+		for i, p := range parts {
+			*scanned++
+			if marker != "" && strings.Contains(string(p.text()), marker) {
+				hits = append(hits, shareScanHit{part: i, detector: "AWS"})
+			}
+		}
+		return hits, nil
+	}
+}
+
 func TestShareRefusesWhatTheScannerFlags(t *testing.T) {
 	env := newShareEnv(t)
 	srv := newFakeShareServer(t)
 	srv.signIn(account.ScopeTracesWrite)
 	var scanned int
-	useShareSecretScanner(t, func(_ context.Context, scanner string, _ asymptoteobserve.ShareTraceV1, events []asymptoteobserve.TraceEventV1) ([]shareSecretFinding, error) {
+	useShareSecretScanner(t, func(_ context.Context, scanner string, parts []shareScanPart) ([]shareScanHit, error) {
 		if scanner != "/opt/bin/trufflehog" {
 			t.Errorf("scanner = %q", scanner)
 		}
-		scanned = len(events)
-		return []shareSecretFinding{{Detector: "AWS", Where: "event 3 (command.executed)"}}, nil
+		scanned = len(parts)
+		return []shareScanHit{{part: 3, detector: "AWS"}}, nil
 	})
 
 	_, _, err := runShareCommand(t, "--cwd", env.projectDir, "--log-path", env.logPath)
 	if !isShareSecretsError(err) {
 		t.Fatalf("share err = %v, want a refusal", err)
 	}
-	for _, want := range []string{"AWS in event 3 (command.executed)", "Nothing was uploaded", shareSecretScanEnv + "=0"} {
+	for _, want := range []string{"AWS in event 3 (command.executed ", "Nothing was uploaded", shareSecretScanEnv + "=0"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error %q lacks %q", err, want)
 		}
 	}
-	if scanned != 4 {
-		t.Fatalf("scanned %d events, want the 4 the upload sends", scanned)
+	if scanned != 5 {
+		t.Fatalf("scanned %d parts, want the trace and the 4 events the upload sends", scanned)
 	}
 	srv.mu.Lock()
 	requests := append([]string(nil), srv.requests...)
@@ -88,18 +107,13 @@ func TestShareScansOnlyWhatARefreshSends(t *testing.T) {
 	srv.mu.Lock()
 	srv.events = srv.events[:2]
 	srv.mu.Unlock()
-	var scanned []string
-	useShareSecretScanner(t, func(_ context.Context, _ string, _ asymptoteobserve.ShareTraceV1, events []asymptoteobserve.TraceEventV1) ([]shareSecretFinding, error) {
-		for _, e := range events {
-			scanned = append(scanned, e.Action)
-		}
-		return nil, nil
-	})
+	var runs, scanned int
+	useShareSecretScanner(t, flagPartsWith("", &runs, &scanned))
 	if _, _, err := runShareCommand(t, "refresh", "claude_code:"+shareTestSession, "--log-path", env.logPath); err != nil {
 		t.Fatal(err)
 	}
-	if len(scanned) != 3 {
-		t.Fatalf("refresh scanned %v, want the 3 events it sends", scanned)
+	if scanned != 4 {
+		t.Fatalf("refresh scanned %d parts, want the trace and the 3 events it sends", scanned)
 	}
 }
 
@@ -107,7 +121,7 @@ func TestShareUploadRefusesWhenTheScanFails(t *testing.T) {
 	newShareEnv(t)
 	srv := newFakeShareServer(t)
 	srv.signIn(account.ScopeTracesWrite)
-	useShareSecretScanner(t, func(context.Context, string, asymptoteobserve.ShareTraceV1, []asymptoteobserve.TraceEventV1) ([]shareSecretFinding, error) {
+	useShareSecretScanner(t, func(context.Context, string, []shareScanPart) ([]shareScanHit, error) {
 		return nil, errors.New("trufflehog exited with status 2")
 	})
 	subject, err := resolveShareSubject(handoff.HarnessClaude, shareTestSession)
@@ -124,6 +138,77 @@ func TestShareUploadRefusesWhenTheScanFails(t *testing.T) {
 	}
 	if srv.trace != nil || len(srv.events) != 0 {
 		t.Fatal("the upload went ahead after a failed scan")
+	}
+}
+
+func TestShareScanCacheSkipsWhatAScanPassed(t *testing.T) {
+	newShareEnv(t)
+	var runs, scanned int
+	useShareSecretScanner(t, flagPartsWith("PLANTED", &runs, &scanned))
+	ctx := withShareScanCache(context.Background())
+	clean := asymptoteobserve.TraceEventV1{ID: "e1", Action: "prompt.submitted", Title: "fix the build"}
+	dirty := asymptoteobserve.TraceEventV1{ID: "e2", Action: "command.executed", Command: &asymptoteobserve.TraceCommandV1{Command: "env", Output: &asymptoteobserve.TraceContentV1{Text: "TOKEN=PLANTED"}}}
+	trace := asymptoteobserve.ShareTraceV1{Title: "a title", Visibility: "direct"}
+
+	if err := checkShareSecrets(ctx, "x:1", trace, []asymptoteobserve.TraceEventV1{clean, dirty}); !isShareSecretsError(err) {
+		t.Fatalf("err = %v, want a refusal", err)
+	}
+	// The clean event, and the trace with its title and visibility cleared (a subset of the lines
+	// scanned), are covered; the flagged event is scanned, and refused, again.
+	trace.Title, trace.Visibility = "", ""
+	if err := checkShareSecrets(ctx, "x:1", trace, []asymptoteobserve.TraceEventV1{clean}); err != nil || runs != 1 {
+		t.Fatalf("covered parts: err %v, %d runs", err, runs)
+	}
+	if err := checkShareSecrets(ctx, "x:1", trace, []asymptoteobserve.TraceEventV1{dirty}); !isShareSecretsError(err) || runs != 2 {
+		t.Fatalf("flagged part: err %v, %d runs", err, runs)
+	}
+	// Without a cache every check scans.
+	if err := checkShareSecrets(context.Background(), "x:1", trace, []asymptoteobserve.TraceEventV1{clean}); err != nil || runs != 3 {
+		t.Fatalf("no cache: err %v, %d runs", err, runs)
+	}
+}
+
+func TestPrescanShareSubjectsScansEverySessionInOneRun(t *testing.T) {
+	newShareEnv(t)
+	other := handoff.Session{Harness: handoff.HarnessClaude, ID: "other-session", Directory: t.TempDir(), UpdatedAt: time.Now()}
+	events := shareFixtureEvents(other.Directory)
+	for i := range events {
+		events[i].Session.ID = other.ID
+	}
+	events[2].Command.Output = "build output with a PLANTED marker"
+	subjects := []shareSubject{
+		{session: handoff.Session{Harness: handoff.HarnessClaude, ID: shareTestSession}},
+		{session: other, fromLog: true, logEvents: events},
+	}
+	resolved, err := resolveShareSubject(handoff.HarnessClaude, shareTestSession)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subjects[0] = resolved
+	var runs, scanned int
+	useShareSecretScanner(t, flagPartsWith("PLANTED", &runs, &scanned))
+	ctx := withShareScanCache(context.Background())
+	refused, err := prescanShareSubjects(ctx, subjects)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runs != 1 || scanned != 10 {
+		t.Fatalf("%d runs over %d parts, want one run over both payloads", runs, scanned)
+	}
+	if refused[0] != nil || !isShareSecretsError(refused[1]) || !strings.Contains(refused[1].Error(), "claude_code:other-session") {
+		t.Fatalf("refused = %v", refused)
+	}
+	// The clean session's upload finds its text scanned.
+	plan, err := prepareShare(subjects[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, err := plan.payload()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkShareSecrets(ctx, payload.ExternalID, payload.Trace, payload.Events); err != nil || runs != 1 {
+		t.Fatalf("upload after the prescan: err %v, %d runs", err, runs)
 	}
 }
 
@@ -169,20 +254,22 @@ func TestShareSecretScannerPath(t *testing.T) {
 	}
 }
 
-func TestParseTruffleHogFindingsNeverKeepsTheMatch(t *testing.T) {
-	where := map[string]string{"trace.txt": "the trace summary", "event-000002.txt": "event 2 (prompt.submitted e2)"}
+func TestParseTruffleHogHitsNeverKeepsTheMatch(t *testing.T) {
+	index := map[string]int{"part-000000.txt": 0, "part-000002.txt": 2}
 	output := strings.Join([]string{
 		`{"level":"info","msg":"running source"}`,
-		`{"SourceMetadata":{"Data":{"Filesystem":{"file":"/tmp/beacon-share-scan-1/event-000002.txt","line":3}}},"DetectorType":2,"DetectorName":"AWS","Verified":false,"Raw":"AKIAMATCHEDTEXT0000","Redacted":"AKIAMATCHED"}`,
-		`{"SourceMetadata":{"Data":{"Filesystem":{"file":"/tmp/beacon-share-scan-1/event-000002.txt","line":9}}},"DetectorName":"AWS","Raw":"AKIAMATCHEDTEXT0000"}`,
-		`{"SourceMetadata":{"Data":{"Filesystem":{"file":"/tmp/beacon-share-scan-1/trace.txt","line":1}}},"DetectorName":"Github\u001b[31m","Raw":"ghp_matched"}`,
+		`{"SourceMetadata":{"Data":{"Filesystem":{"file":"/tmp/beacon-share-scan-1/part-000002.txt","line":3}}},"DetectorType":2,"DetectorName":"AWS","Verified":false,"Raw":"AKIAMATCHEDTEXT0000","Redacted":"AKIAMATCHED"}`,
+		`{"SourceMetadata":{"Data":{"Filesystem":{"file":"/tmp/beacon-share-scan-1/part-000002.txt","line":9}}},"DetectorName":"AWS","Raw":"AKIAMATCHEDTEXT0000"}`,
+		`{"SourceMetadata":{"Data":{"Filesystem":{"file":"/tmp/beacon-share-scan-1/part-000000.txt","line":1}}},"DetectorName":"Github\u001b[31m","Raw":"ghp_matched"}`,
 		`not json`,
 		``,
 	}, "\n")
-	findings, err := parseTruffleHogFindings([]byte(output), where)
+	hits, err := parseTruffleHogHits([]byte(output), index)
 	if err != nil {
 		t.Fatal(err)
 	}
+	parts := []shareScanPart{{label: "the trace summary"}, {label: "event 1"}, {label: "event 2 (prompt.submitted e2)"}}
+	findings := shareFindings(parts, hits)
 	want := []shareSecretFinding{{Detector: "AWS", Where: "event 2 (prompt.submitted e2)"}, {Detector: "Github [31m", Where: "the trace summary"}}
 	if len(findings) != len(want) {
 		t.Fatalf("findings = %+v", findings)
@@ -198,13 +285,13 @@ func TestParseTruffleHogFindingsNeverKeepsTheMatch(t *testing.T) {
 	}
 }
 
-func TestShareScanTextUnescapesEveryString(t *testing.T) {
+func TestShareScanLeavesUnescapeEveryString(t *testing.T) {
 	event := asymptoteobserve.TraceEventV1{ID: "e1", Action: "command.executed", Command: &asymptoteobserve.TraceCommandV1{Command: "cat key.pem", Output: &asymptoteobserve.TraceContentV1{Text: "-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----"}}}
-	text, err := shareScanText(event)
+	leaves, err := shareScanLeaves(event)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := string(text)
+	got := strings.Join(leaves, "")
 	for _, want := range []string{"action: command.executed\n", "command.command: cat key.pem\n", "command.output.text: -----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("scan text lacks %q:\n%s", want, got)
@@ -212,33 +299,55 @@ func TestShareScanTextUnescapesEveryString(t *testing.T) {
 	}
 }
 
+// writeScannerScript writes an executable stand-in for trufflehog.
+func writeScannerScript(t *testing.T, body string) string {
+	t.Helper()
+	testenv.RequirePOSIXExecutableFixtures(t)
+	script := filepath.Join(t.TempDir(), "trufflehog")
+	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return script
+}
+
+// scanDirsIn lists the scan directories left in dir.
+func scanDirsIn(t *testing.T, dir string) []string {
+	t.Helper()
+	matches, err := filepath.Glob(filepath.Join(dir, shareScanDirPrefix+"*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return matches
+}
+
 // TestShareScanRunsTheScanner runs a stand-in trufflehog: the scan hands it a directory of the
 // upload's text with verification and self-update off, and names its findings by event.
 func TestShareScanRunsTheScanner(t *testing.T) {
-	testenv.RequirePOSIXExecutableFixtures(t)
-	dir := t.TempDir()
-	argsFile := filepath.Join(dir, "args")
-	script := filepath.Join(dir, "trufflehog")
-	body := `#!/bin/sh
-printf '%s\n' "$@" > '` + argsFile + `'
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	argsFile := filepath.Join(t.TempDir(), "args")
+	script := writeScannerScript(t, `#!/bin/sh
+printf '%s\n' "$@" > '`+argsFile+`'
 echo 'progress log on stderr' >&2
 for f in "$2"/*; do
   if /usr/bin/grep -q PLANTED_MARKER "$f"; then
     printf '{"SourceMetadata":{"Data":{"Filesystem":{"file":"%s","line":1}}},"DetectorName":"FakeDetector","Raw":"PLANTED_MARKER"}\n' "$f"
   fi
 done
-`
-	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
-		t.Fatal(err)
-	}
+`)
 	events := []asymptoteobserve.TraceEventV1{
 		{ID: "e1", Action: "prompt.submitted"},
 		{ID: "e2", Action: "command.executed", Command: &asymptoteobserve.TraceCommandV1{Command: "env", Output: &asymptoteobserve.TraceContentV1{Text: "TOKEN=PLANTED_MARKER"}}},
 	}
-	findings, err := scanShareForSecrets(context.Background(), script, asymptoteobserve.ShareTraceV1{}, events)
+	parts, err := shareScanParts(asymptoteobserve.ShareTraceV1{}, events)
 	if err != nil {
 		t.Fatal(err)
 	}
+	hits, err := scanShareParts(context.Background(), script, parts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	findings := shareFindings(parts, hits)
 	if len(findings) != 1 || findings[0] != (shareSecretFinding{Detector: "FakeDetector", Where: "event 2 (command.executed e2)"}) {
 		t.Fatalf("findings = %+v", findings)
 	}
@@ -250,16 +359,64 @@ done
 	if len(fields) != 5 || fields[0] != "filesystem" || fields[2] != "--json" || fields[3] != "--no-verification" || fields[4] != "--no-update" {
 		t.Fatalf("scanner args = %q", fields)
 	}
-	if _, err := os.Stat(fields[1]); !os.IsNotExist(err) {
-		t.Fatalf("the scanned copy of the upload was left behind (stat err %v)", err)
+	if left := scanDirsIn(t, tmp); len(left) != 0 {
+		t.Fatalf("the scanned copy of the upload was left behind: %v", left)
 	}
 
 	// A scanner that fails is an error, not a clean result.
-	if err := os.WriteFile(script, []byte("#!/bin/sh\nexit 3\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := scanShareForSecrets(context.Background(), script, asymptoteobserve.ShareTraceV1{}, events); err == nil || !strings.Contains(err.Error(), "status 3") {
+	script = writeScannerScript(t, "#!/bin/sh\nexit 3\n")
+	if _, err := scanShareParts(context.Background(), script, parts); err == nil || !strings.Contains(err.Error(), "status 3") {
 		t.Fatalf("failing scanner err = %v", err)
+	}
+}
+
+// TestShareScanStopsAScannerWhoseChildHoldsItsOutput: at the deadline the scan returns and removes
+// its copy, even though the scanner left a child holding its stdout open.
+func TestShareScanStopsAScannerWhoseChildHoldsItsOutput(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	script := writeScannerScript(t, "#!/bin/sh\n/bin/sleep 30 &\n/bin/sleep 30\n")
+	parts := []shareScanPart{{label: "the trace summary", leaves: []string{"title: x\n"}}}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err := scanShareParts(ctx, script, parts)
+	if err == nil || !strings.Contains(err.Error(), "did not finish") {
+		t.Fatalf("err = %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > shareScanWaitDelay+3*time.Second {
+		t.Fatalf("the scan took %s to give up", elapsed)
+	}
+	if left := scanDirsIn(t, tmp); len(left) != 0 {
+		t.Fatalf("a timed-out scan left its copy: %v", left)
+	}
+}
+
+func TestShareScanRemovesStaleScanDirectories(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	stale := filepath.Join(tmp, shareScanDirPrefix+"stale")
+	fresh := filepath.Join(tmp, shareScanDirPrefix+"fresh")
+	other := filepath.Join(tmp, "unrelated-old")
+	for _, dir := range []string{stale, fresh, other} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().Add(-2 * shareScanStaleAge)
+	for _, dir := range []string{stale, other} {
+		if err := os.Chtimes(dir, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removeStaleShareScanDirs()
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatal("a stale scan directory was kept")
+	}
+	for _, dir := range []string{fresh, other} {
+		if _, err := os.Stat(dir); err != nil {
+			t.Fatalf("%s was removed: %v", dir, err)
+		}
 	}
 }
 
@@ -278,10 +435,15 @@ func TestShareScanFindsASecretWithRealTruffleHog(t *testing.T) {
 	for i, e := range events {
 		trace = append(trace, asymptoteobserve.TraceEventV1{ID: e.Event.ID, Number: i + 1, Action: e.Event.Action, Command: traceCommandOf(e)})
 	}
-	findings, err := scanShareForSecrets(context.Background(), bin, asymptoteobserve.ShareTraceV1{}, trace)
+	parts, err := shareScanParts(asymptoteobserve.ShareTraceV1{}, trace)
 	if err != nil {
 		t.Fatal(err)
 	}
+	hits, err := scanShareParts(context.Background(), bin, parts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	findings := shareFindings(parts, hits)
 	if len(findings) == 0 || !strings.HasPrefix(findings[0].Where, "event 3 ") {
 		t.Fatalf("findings = %+v, want the token in event 3", findings)
 	}

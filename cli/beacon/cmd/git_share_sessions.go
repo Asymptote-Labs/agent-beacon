@@ -378,11 +378,27 @@ func gitShareFindAndUpload(ctx context.Context, c *gitShareCollector, repo gitli
 		c.update(func() { c.skipped = "no Beacon credential" })
 		return
 	}
-	for _, ls := range subjects {
+	// One scanner run for every session, ahead of the uploads, which then find their text already
+	// scanned: a run per upload would spend the push's budget on starting TruffleHog.
+	ctx = withShareScanCache(ctx)
+	toScan := make([]shareSubject, len(subjects))
+	for i, ls := range subjects {
+		toScan[i] = ls.subject
+	}
+	refused, err := prescanShareSubjects(ctx, toScan)
+	if err != nil {
+		c.fail(err)
+		return
+	}
+	for i, ls := range subjects {
 		if ctx.Err() != nil {
 			return
 		}
 		key := ls.link.Key()
+		if err := refused[i]; err != nil {
+			c.fail(fmt.Errorf("%s: %w", key, err))
+			continue
+		}
 		result, _, err := gitShareUpload(ctx, client, ls.subject, shareUploadOptions{Visibility: visibility, Record: true})
 		if err != nil && result.SharedURL == "" {
 			c.fail(fmt.Errorf("%s: %w", key, err))
