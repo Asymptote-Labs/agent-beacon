@@ -13,9 +13,10 @@
 //
 // A parser may ask to be held after its stream closes (`holdMs`), because a
 // later request can still take its turn over. A held stream is recorded when
-// its time is up (on `sweep`), when its tab closes, or when room is needed;
-// its parser returns no turn if another took it over. Held streams count as
-// active, so the worker stays awake for them.
+// its time is up (`releaseDue`, which the worker runs on its own timer at
+// `nextHeldDue`, and `sweep`), when its tab closes, or when room is needed;
+// its parser returns no turn if another took it over, and then it is let go at
+// once. Held streams count as active, so the worker stays awake for them.
 
 import type { ChatTurn } from '../shared/types.js';
 import type { InterceptEvent } from '../shared/types.js';
@@ -120,11 +121,25 @@ export class Assembler {
     for (const [k, e] of [...this.entries]) {
       if (e.seenAt <= cutoff) this.close(k, out);
     }
+    out.push(...this.releaseDue());
+    return out;
+  }
+
+  /** Record every held stream whose time is up, and let go of those another took over. */
+  releaseDue(): ChatTurn[] {
+    const out: ChatTurn[] = [];
     const now = this.now();
     for (const [k, h] of [...this.held]) {
-      if (h.until <= now) this.release(k, out);
+      if (h.until <= now || !(h.parser.holdMs?.() ?? 0)) this.release(k, out);
     }
     return out;
+  }
+
+  /** When the next held stream is due (epoch ms), or undefined when none is held. */
+  nextHeldDue(): number | undefined {
+    let due: number | undefined;
+    for (const h of this.held.values()) if (due === undefined || h.until < due) due = h.until;
+    return due;
   }
 
   /** Close every stream of a tab (the tab was closed or navigated away). */

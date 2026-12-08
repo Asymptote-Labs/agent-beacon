@@ -120,6 +120,21 @@ describe('chatgpt background tab — the conversation JSON finishes a cut-off tu
     expect(snapshot(conversation()).getTurn()).toBeNull();
   });
 
+  it('a resume of a stream the page cancelled mid-reply claims it: one turn, prompt included', () => {
+    const send = openSend();
+    send.onDone(); // cancelled, no handoff event
+    const resume = chatgptAdapter.createParser('req-resume');
+    resume.onRequest('https://chatgpt.com/backend-api/f/conversation/resume', 'POST', JSON.stringify({ conversation_id: CONV, offset: 0 }));
+    resume.onChunk(SEND_SSE.replace('"There are 92 solutions"', JSON.stringify(ANSWER)) + 'data: [DONE]\n\n');
+    resume.onDone();
+    const turn = resume.getTurn()!;
+    expect(turn.promptText).toBe(PROMPT);
+    expect(turn.responseText).toBe(ANSWER);
+    expect(turn.completedAt).toBeDefined();
+    expect(send.holdMs!()).toBe(0);
+    expect(send.getTurn()).toBeNull();
+  });
+
   it('a handed-off send stream with no resume is finished by the conversation JSON', () => {
     const send = chatgptAdapter.createParser('req-ho');
     send.onRequest(SEND_URL, 'POST', sendBody);
@@ -145,6 +160,22 @@ describe('chatgpt background tab — the conversation JSON finishes a cut-off tu
     );
     send.onDone();
     expect(send.getTurn()!.responseText).toBe(ANSWER);
+  });
+
+  it('never takes the previous turn’s answer, even one finished seconds before this send', () => {
+    const send = openSend(); // its stream echoed user-bg-1
+    snapshot(
+      conversation((c) => {
+        // The JSON still ends at the previous turn: another user message, its answer just finished.
+        const prevUser = { ...c.messages[0], id: 'user-prev' };
+        const prevAnswer = { ...c.messages[4], id: 'asst-prev', content: { content_type: 'text', parts: ['An earlier answer.'] } };
+        c.messages = [prevUser, prevAnswer];
+        c.current_node = 'asst-prev';
+      }),
+    );
+    send.onDone();
+    expect(send.getTurn()!.completedAt).toBeUndefined();
+    expect(send.getTurn()!.responseText).not.toContain('earlier');
   });
 
   it('only the newest turn counts: an earlier turn’s segments are not joined in', () => {
@@ -190,8 +221,10 @@ describe('chatgpt background tab — the conversation JSON finishes a cut-off tu
     expect(send.getTurn()!.completedAt).toBeUndefined();
   });
 
-  it('never attaches an earlier turn’s answer to a new prompt', () => {
-    const send = openSend();
+  it('before the stream echoes the user message, creation time decides: an older answer is not taken', () => {
+    const send = chatgptAdapter.createParser('req-noecho');
+    send.onRequest(SEND_URL, 'POST', sendBody);
+    send.onChunk(SEND_SSE.replace(/event: delta\ndata: \{[^\n]*"user-bg-1"[^\n]*\n\n/, ''));
     snapshot(conversation(() => {}, 60 * 60));
     send.onDone();
     const turn = send.getTurn()!;

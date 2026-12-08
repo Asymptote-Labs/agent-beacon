@@ -76,6 +76,15 @@ describe('chatgpt handoff — one turn per handed-off turn', () => {
     expect(stream('req-late', RESUME_URL, resumeBody(0), fixture('handoff-resume')).getTurn()!.promptText).toBe('');
   });
 
+  it('a send stream that ends with [DONE] after its handoff is still held, and the turn recorded once', () => {
+    const send = stream('req-send', SEND_URL, sendBody, fixture('handoff-send') + 'data: [DONE]\n\n');
+    expect(send.holdMs!()).toBeGreaterThan(0);
+    const turn = stream('req-resume', RESUME_URL, resumeBody(0), fixture('handoff-resume')).getTurn()!;
+    expect(turn.promptText).toBe(PROMPT);
+    expect(turn.responseText).toBe(ANSWER);
+    expect(send.getTurn()).toBeNull();
+  });
+
   it('an inline turn is not held', () => {
     expect(stream('req-inline', SEND_URL, sendBody, fixture('simple-turn')).holdMs!()).toBe(0);
   });
@@ -201,6 +210,28 @@ describe('chatgpt handoff — through the assembler', () => {
     expect(out).toHaveLength(1);
     expect(out[0].promptText).toBe(PROMPT);
     expect(out[0].completedAt).toBeUndefined();
+  });
+
+  it('releases a held stream at its due time, and one another took over at once', () => {
+    let now = 1_000;
+    const a = new Assembler({}, () => now);
+    a.handle('chatgpt.com', 7, ev.request('s', SEND_URL, sendBody));
+    a.handle('chatgpt.com', 7, ev.chunk('s', fixture('handoff-send') + 'data: [DONE]\n\n'));
+    a.handle('chatgpt.com', 7, ev.done('s'));
+    const due = a.nextHeldDue()!;
+    expect(due - now).toBeGreaterThan(0);
+    expect(due - now).toBeLessThan(30_000); // well under the worker's idle limit
+    expect(a.releaseDue()).toHaveLength(0);
+    // The resume takes it over: the held stream is let go without waiting.
+    const out = [
+      ...a.handle('chatgpt.com', 7, ev.request('r', RESUME_URL, resumeBody(0))),
+      ...a.handle('chatgpt.com', 7, ev.chunk('r', fixture('handoff-resume'))),
+      ...a.handle('chatgpt.com', 7, ev.done('r')),
+    ];
+    expect(out).toHaveLength(1);
+    expect(a.releaseDue()).toHaveLength(0);
+    expect(a.active).toBe(0);
+    expect(a.nextHeldDue()).toBeUndefined();
   });
 
   it('delivers a held turn at once when its tab closes', () => {
