@@ -164,7 +164,7 @@ async function recordHandoff(
 ) {
   const requests = new Map<string, { url: string; method: string; postData?: string }>();
   const streams = new Set<string>();
-  let lastSend: { url: string; postData?: string; sse?: string } | undefined;
+  let lastSend: { url: string; postData?: string; sse?: string; at: number } | undefined;
   let handedOff = false;
 
   const t0 = Date.now();
@@ -197,7 +197,7 @@ async function recordHandoff(
   client.on('Network.requestWillBeSent', (e: any) => {
     if (!/\/backend-(api|anon)\//.test(e.request.url)) return;
     requests.set(e.requestId, { url: e.request.url, method: e.request.method, postData: e.request.postData });
-    if (pending.has(e.requestId)) lastSend = { url: e.request.url, postData: e.request.postData };
+    if (pending.has(e.requestId)) lastSend = { url: e.request.url, postData: e.request.postData, at: Date.now() };
     console.log(`${stamp()} → ${e.request.method} ${pathOf(e.request.url)}`);
   });
 
@@ -225,7 +225,7 @@ async function recordHandoff(
     try {
       if (pending.has(e.requestId)) {
         const sse = await body(e.requestId);
-        lastSend = { url: r.url, postData: r.postData, sse };
+        lastSend = { url: r.url, postData: r.postData, sse, at: lastSend?.at ?? Date.now() };
         if (/"type":\s*"stream_handoff"/.test(sse)) {
           handedOff = true;
           console.log(`\n✅ The send stream ended with a stream_handoff event (${sse.length} bytes).`);
@@ -241,7 +241,11 @@ async function recordHandoff(
         console.log(`✅ Saved the resume stream from ${r.method} ${pathOf(r.url)}`);
         await finish('.{sse,meta.json,resume.sse,resume.meta.json}');
       }
-      if (lastSend && r.method === 'GET' && /\/conversations?\/[0-9a-f-]{36}$/.test(pathOf(r.url))) {
+      // Only a fetch of the send's own conversation while its stream is unfinished (the
+      // adapter's rule): opening or reloading a chat after an inline turn is not one.
+      const convId = pathOf(r.url).match(/\/conversations?\/([0-9a-f-]{36})$/)?.[1];
+      const sentTo = (safeJson(lastSend?.postData) as { conversation_id?: string } | null)?.conversation_id;
+      if (lastSend && lastSend.sse == null && r.method === 'GET' && convId && (!sentTo || sentTo === convId)) {
         const conv = JSON.parse(await body(e.requestId));
         const newest = newestMessage(conv);
         const text = (newest?.content?.parts ?? []).filter((p: unknown) => typeof p === 'string').join('');
@@ -249,11 +253,12 @@ async function recordHandoff(
           `${stamp()}   ↳ conversation JSON: newest message ${newest?.author?.role ?? '?'} ` +
             `${newest?.content?.content_type ?? '?'} status=${newest?.status ?? '?'} end_turn=${newest?.end_turn ?? '?'} chars=${text.length}`,
         );
-        if (newest?.author?.role === 'assistant' && newest?.status === 'finished_successfully' && newest?.end_turn === true) {
+        const afterSend = typeof newest?.create_time === 'number' && newest.create_time * 1000 >= lastSend.at - 2 * 60_000;
+        if (afterSend && newest?.author?.role === 'assistant' && newest?.status === 'finished_successfully' && newest?.end_turn === true) {
           saveSend();
           writeJson('.conversation.json', conv);
           console.log('✅ Background-tab turn: the conversation JSON carries the finished answer.');
-          await finish(`${lastSend.sse != null ? '.{sse,meta.json,conversation.json}' : '.{meta.json,conversation.json}'}`);
+          await finish('.{meta.json,conversation.json}');
         }
       }
     } catch (err) {

@@ -87,18 +87,77 @@ describe('chatgpt background tab — the conversation JSON finishes a cut-off tu
     expect(turn.responseModel).toBe('gpt-6-t-mini');
   });
 
-  it('cancel first, then the JSON: the finished answer is still recorded, without a second prompt', () => {
+  it('cancel first, then the JSON: the held send stream is taken over, one complete turn with the prompt', () => {
+    const send = openSend();
+    send.onDone();
+    expect(send.holdMs!()).toBeGreaterThan(0);
+    const done = snapshot(conversation()).getTurn()!;
+    expect(done.promptText).toBe(PROMPT);
+    expect(done.responseText).toBe(ANSWER);
+    expect(done.completedAt).toBeDefined();
+    expect(done.turnId).toBe(`${CONV}:asst-bg-1`);
+    expect(send.getTurn()).toBeNull();
+  });
+
+  it('cancel first before any answer streamed (reasoning only): still one turn, prompt and answer together', () => {
+    const send = chatgptAdapter.createParser('req-think');
+    send.onRequest(SEND_URL, 'POST', sendBody);
+    send.onChunk(SEND_SSE.slice(0, SEND_SSE.indexOf('event: delta\n'))); // the conversation id, no answer message yet
+    send.onDone();
+    const done = snapshot(conversation()).getTurn()!;
+    expect(done.promptText).toBe(PROMPT);
+    expect(done.responseText).toBe(ANSWER);
+    expect(send.getTurn()).toBeNull();
+  });
+
+  it('a cut-off stream the JSON never finishes is recorded as it stands, once its hold runs out', () => {
     const send = openSend();
     send.onDone();
     const partial = send.getTurn()!;
-    expect(partial.completedAt).toBeUndefined();
     expect(partial.promptText).toBe(PROMPT);
+    expect(partial.completedAt).toBeUndefined();
+    // Too late: it was recorded with the prompt already.
+    expect(snapshot(conversation()).getTurn()).toBeNull();
+  });
+
+  it('a handed-off send stream with no resume is finished by the conversation JSON', () => {
+    const send = chatgptAdapter.createParser('req-ho');
+    send.onRequest(SEND_URL, 'POST', sendBody);
+    send.onChunk(SEND_SSE + `data: {"type": "stream_handoff", "conversation_id": "${CONV}"}\n\n`);
+    send.onDone();
     const done = snapshot(conversation()).getTurn()!;
+    expect(done.promptText).toBe(PROMPT);
     expect(done.responseText).toBe(ANSWER);
-    expect(done.completedAt).toBeDefined();
-    expect(done.promptText).toBe('');
-    expect(done.inputMessages).toEqual([]);
-    expect(done.turnId).toBe(`${CONV}:asst-bg-1`);
+    expect(send.getTurn()).toBeNull();
+  });
+
+  it('an answer split by a web search keeps every segment', () => {
+    const send = openSend();
+    snapshot(
+      conversation((c) => {
+        const [user, sys, think, recap, last] = c.messages;
+        const seg = { ...last, id: 'seg-1', status: 'finished_successfully', end_turn: false, content: { content_type: 'text', parts: ['There are 92 solutions on an 8×8 board, '] } };
+        const call = { ...last, id: 'call-1', recipient: 'web.run', end_turn: false, content: { content_type: 'code', text: '{}' } };
+        const tool = { ...last, id: 'tool-1', author: { role: 'tool', name: 'web.run', metadata: {} }, end_turn: null, content: { content_type: 'text', parts: ['results'] } };
+        last.content = { content_type: 'text', parts: ['12 of them distinct up to rotation and reflection.'] };
+        c.messages = [user, sys, think, recap, seg, call, tool, last];
+      }),
+    );
+    send.onDone();
+    expect(send.getTurn()!.responseText).toBe(ANSWER);
+  });
+
+  it('only the newest turn counts: an earlier turn’s segments are not joined in', () => {
+    const send = openSend();
+    snapshot(
+      conversation((c) => {
+        const old = { ...c.messages[4], id: 'asst-old', content: { content_type: 'text', parts: ['Earlier answer. '] } };
+        const oldUser = { ...c.messages[0], id: 'user-old' };
+        c.messages = [oldUser, old, ...c.messages];
+      }),
+    );
+    send.onDone();
+    expect(send.getTurn()!.responseText).toBe(ANSWER);
   });
 
   it('a snapshot that finished a cut-off turn does not hold the conversation afterwards', () => {
@@ -140,11 +199,12 @@ describe('chatgpt background tab — the conversation JSON finishes a cut-off tu
     expect(turn.responseText).not.toBe(ANSWER);
   });
 
-  it('reads the older `mapping` shape too', () => {
+  it('reads the older `mapping` shape too, following parents back to the user message', () => {
     const send = openSend();
     snapshot(
       conversation((c) => {
-        c.mapping = Object.fromEntries(c.messages.map((m: any) => [m.id, { id: m.id, message: m }]));
+        const ids = c.messages.map((m: any) => m.id);
+        c.mapping = Object.fromEntries(c.messages.map((m: any, i: number) => [m.id, { id: m.id, message: m, parent: ids[i - 1] ?? null }]));
         delete c.messages;
       }),
     );

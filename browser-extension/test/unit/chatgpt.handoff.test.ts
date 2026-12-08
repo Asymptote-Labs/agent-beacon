@@ -58,8 +58,26 @@ describe('chatgpt handoff — request matching', () => {
 });
 
 describe('chatgpt handoff — one turn per handed-off turn', () => {
-  it('the send stream that hands off records nothing itself', () => {
-    expect(stream('req-send', SEND_URL, sendBody, fixture('handoff-send')).getTurn()).toBeNull();
+  it('the send stream that hands off asks to be held, and records nothing once a resume takes it over', () => {
+    const send = stream('req-send', SEND_URL, sendBody, fixture('handoff-send'));
+    expect(send.holdMs!()).toBeGreaterThan(0);
+    stream('req-resume', RESUME_URL, resumeBody(0), fixture('handoff-resume'));
+    expect(send.holdMs!()).toBe(0);
+    expect(send.getTurn()).toBeNull();
+  });
+
+  it('a handed-off send stream no resume claims is recorded as it stands, prompt included', () => {
+    const turn = stream('req-send', SEND_URL, sendBody, fixture('handoff-send')).getTurn()!;
+    expect(turn.promptText).toBe(PROMPT);
+    expect(turn.responseText).toBe('Raft elects a leader');
+    expect(turn.completedAt).toBeUndefined();
+    expect(turn.sessionId).toBe(CONV);
+    // Recorded as it stands: a resume after that records the answer alone, not the prompt again.
+    expect(stream('req-late', RESUME_URL, resumeBody(0), fixture('handoff-resume')).getTurn()!.promptText).toBe('');
+  });
+
+  it('an inline turn is not held', () => {
+    expect(stream('req-inline', SEND_URL, sendBody, fixture('simple-turn')).holdMs!()).toBe(0);
   });
 
   it('the resume stream records the turn with the prompt, the full answer and the conversation id', () => {
@@ -151,7 +169,8 @@ describe('chatgpt handoff — through the assembler', () => {
   };
 
   it('delivers exactly one turn for the send + resume pair', () => {
-    const a = new Assembler();
+    let now = 1_000;
+    const a = new Assembler({}, () => now);
     const out = [
       ...a.handle('chatgpt.com', 7, ev.request('s', SEND_URL, sendBody)),
       ...a.handle('chatgpt.com', 7, ev.chunk('s', fixture('handoff-send'))),
@@ -164,6 +183,32 @@ describe('chatgpt handoff — through the assembler', () => {
     expect(out[0].sessionId).toBe(CONV);
     expect(out[0].promptText).toBe(PROMPT);
     expect(out[0].responseText).toBe(ANSWER);
+    // The send stream is held until its time is up, then records nothing: the resume took it.
+    expect(a.active).toBe(1);
+    now += 60_000;
+    expect(a.sweep()).toHaveLength(0);
+    expect(a.active).toBe(0);
+  });
+
+  it('delivers the prompt of a handed-off turn no resume claims, when the hold runs out', () => {
+    let now = 1_000;
+    const a = new Assembler({}, () => now);
+    a.handle('chatgpt.com', 7, ev.request('s', SEND_URL, sendBody));
+    a.handle('chatgpt.com', 7, ev.chunk('s', fixture('handoff-send')));
+    expect(a.handle('chatgpt.com', 7, ev.done('s'))).toHaveLength(0);
+    now += 60_000;
+    const out = a.sweep();
+    expect(out).toHaveLength(1);
+    expect(out[0].promptText).toBe(PROMPT);
+    expect(out[0].completedAt).toBeUndefined();
+  });
+
+  it('delivers a held turn at once when its tab closes', () => {
+    const a = new Assembler();
+    a.handle('chatgpt.com', 7, ev.request('s', SEND_URL, sendBody));
+    a.handle('chatgpt.com', 7, ev.chunk('s', fixture('handoff-send')));
+    a.handle('chatgpt.com', 7, ev.done('s'));
+    expect(a.closeTab(7).map((t) => t.promptText)).toEqual([PROMPT]);
     expect(a.active).toBe(0);
   });
 
