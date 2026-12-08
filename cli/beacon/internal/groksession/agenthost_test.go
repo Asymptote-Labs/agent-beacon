@@ -500,6 +500,12 @@ func TestMapAgentHostHoldsRecordsUntilTheirTurnIsKnown(t *testing.T) {
 	turn1 := agentHostTurnJSON(1, agentHostTurn1, "2026-12-08T17:41:26.179312+00:00", 58481, 226, 36736, 68)
 	turn2 := agentHostTurnJSON(2, agentHostTurn2, "2026-12-08T17:43:10.000000+00:00", 60000, 10, 58000, 4)
 	queuedTurn2 := agentHostTurnJSON(2, agentHostTurn2, "2026-12-08T17:41:40.000000+00:00", 60000, 10, 58000, 4)
+	// A follow-up typed at 12:42 while turn 1 ran on until 17:44:30, stamped when it was typed.
+	typed := append(append([]string{}, agentHostTurn1Lines...),
+		`{"role":"user","message":{"content":[{"type":"text","text":"<timestamp>Tuesday, Dec 8, 2026, 12:42 PM (UTC-5)</timestamp>\n<user_query>\nAnd the tests?\n</user_query>"}]}}`,
+		`{"role":"assistant","message":{"content":[{"type":"text","text":"They pass."}]}}`)
+	longTurn1 := agentHostTurnJSON(1, agentHostTurn1, "2026-12-08T17:44:30.000000+00:00", 58481, 226, 36736, 68)
+	typedTurn2 := agentHostTurnJSON(2, agentHostTurn2, "2026-12-08T17:45:00.000000+00:00", 60000, 10, 58000, 4)
 	// Turn 1's three lines are five records (its assistant line holds text and two tool calls).
 	const turn2Prompt = 6
 	// The second prompt's turn, numbered 1 because the turn ahead of it ended without an entry.
@@ -523,10 +529,16 @@ func TestMapAgentHostHoldsRecordsUntilTheirTurnIsKnown(t *testing.T) {
 		// every prompt waits for it, and none is written without its id.
 		{name: "queued turn running", lines: queued, turns: []map[string]interface{}{turn1}, age: time.Minute, heldFrom: 1, tokenUsage: 1},
 		{name: "queued turn ended", lines: queued, turns: []map[string]interface{}{turn1, queuedTurn2}, age: time.Minute, promptIDs: []string{agentHostTurn1, agentHostTurn2}, tokenUsage: 2},
-		// Grok quit during turn 1; turn 2 ended at 17:44:30, a minute after the 17:43 prompt began,
-		// so it cannot be the 17:41 prompt's: it keeps its own prompt rather than shifting onto turn 1's,
-		// and turn 1's records keep their own times.
-		{name: "first turn lost", turns: []map[string]interface{}{turn2Alone("2026-12-08T17:44:30.000000+00:00")}, age: time.Minute, promptIDs: []string{"", agentHostTurn2}, tokenUsage: 1},
+		// By its times the typed follow-up fits turn 1 and its own prompt does not; with its turn
+		// still running, both wait rather than the follow-up taking turn 1's id.
+		{name: "typed follow-up running", lines: typed, turns: []map[string]interface{}{longTurn1}, age: time.Minute, heldFrom: 1, tokenUsage: 1},
+		{name: "typed follow-up ended", lines: typed, turns: []map[string]interface{}{longTurn1, typedTurn2}, age: time.Minute, promptIDs: []string{agentHostTurn1, agentHostTurn2}, tokenUsage: 2},
+		// Grok quit during turn 1; turn 2 ended at 17:44:30. Until the session settles that reads
+		// the same as turn 2 still running, so both prompts wait. Once settled, turn 2, ended a minute
+		// after the 17:43 prompt began, cannot be the 17:41 prompt's: it keeps its own prompt rather
+		// than shifting onto turn 1's, and turn 1's records keep their own times.
+		{name: "first turn lost", turns: []map[string]interface{}{turn2Alone("2026-12-08T17:44:30.000000+00:00")}, age: time.Minute, heldFrom: 1, tokenUsage: 1},
+		{name: "first turn lost, settled", turns: []map[string]interface{}{turn2Alone("2026-12-08T17:44:30.000000+00:00")}, age: pendingTurnSettle, promptIDs: []string{"", agentHostTurn2}, tokenUsage: 1},
 		// Ending at 17:43:10 it could be either prompt's: both wait, as for a running turn, and once
 		// settled neither takes its id.
 		{name: "first turn lost, too close to place", turns: []map[string]interface{}{turn2Alone("2026-12-08T17:43:10.000000+00:00")}, age: time.Minute, heldFrom: 1, tokenUsage: 1},

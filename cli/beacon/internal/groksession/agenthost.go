@@ -385,15 +385,18 @@ func isInjectedContext(record cursorsession.Record) bool {
 // Every record of a turn matched to its prompt (matchTurns) takes the turn's id as its prompt id
 // (turnOf, by record order) and the turn's model.
 //
-// usage.json gains a turn only when it ends, so when the last prompt has no turn, its turn is taken
-// to be running and the records from that prompt on are held back (left out, from heldFrom on)
-// until it ends, and are then mapped once, with its id and end time. Were it running, the prompts
-// ahead of it would match the turns there are without it; where that differs from what they match
-// with it, the records are held from the first such prompt, since which is right is known only once
-// the turn ends. Records are held back the same way while usage.json cannot be read, since which of
-// them have a turn is not known. Nothing is held once the session has gone unwritten for
-// pendingTurnSettle: a turn that never ended (Grok quit mid-turn) is mapped without an id rather
-// than never.
+// usage.json gains a turn only when it ends, so while there are more prompts than turns, the last
+// prompt's turn is taken to be running and the records from that prompt on are held back (left
+// out, from heldFrom on) until it ends, and are then mapped once, with its id and end time. That
+// holds even when the times would match the last prompt to a turn: a follow-up queued during a long
+// turn may carry the time it was typed, and so fit the turn it waited behind. Were the last turn
+// running, the prompts ahead of it would match the turns there are without it; where that differs
+// from what they match with it, the records are held from the first such prompt, since which is
+// right is known only once the turn ends. Records are held back the same way while usage.json
+// cannot be read, since which of them have a turn is not known. Nothing is held once the session
+// has gone unwritten for pendingTurnSettle: a turn that never ended (Grok quit mid-turn), and the
+// prompts it leaves unplaceable, are then mapped by match alone, a record without a certain turn
+// going without an id rather than never being written.
 func prepareAgentHostRecords(data AgentHostData, turns []AgentHostTurnUsage, now time.Time) (records []cursorsession.Record, turnOf map[int]string, heldFrom int) {
 	records = make([]cursorsession.Record, 0, len(data.Records))
 	var promptAt []int64
@@ -422,7 +425,7 @@ func prepareAgentHostRecords(data AgentHostData, turns []AgentHostTurnUsage, now
 		if len(records) > 0 {
 			heldFrom = records[0].Order
 		}
-	case last >= 0 && match[last] < 0 && len(promptAt) > len(turns):
+	case len(promptAt) > len(turns):
 		heldFrom = promptOrder[last]
 		for i, turn := range matchTurns(promptAt[:last], endedAt) {
 			if turn != match[i] {
