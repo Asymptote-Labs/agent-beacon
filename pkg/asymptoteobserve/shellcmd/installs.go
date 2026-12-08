@@ -168,6 +168,16 @@ func (a installArgs) value(names ...string) (Word, bool) {
 	return Word{}, false
 }
 
+// first is the first value given to any of the options names.
+func (a installArgs) first(names ...string) (Word, bool) {
+	for _, item := range a.items {
+		if item.name != "" && isOneOf(item.name, names...) {
+			return item.word, true
+		}
+	}
+	return Word{}, false
+}
+
 func (a *installArgs) addValue(name string, w Word) {
 	if a.values == nil {
 		a.values = map[string][]Word{}
@@ -242,15 +252,39 @@ func isOneOf(s string, list ...string) bool {
 // The options of the JavaScript package managers that take a value, before the subcommand
 // (global) and after it.
 var (
-	npmGlobalValues   = valueOptions{short: "wC", long: []string{"--prefix", "--userconfig", "--globalconfig", "--cache", "--loglevel", "--workspace", "--registry", "--location", "--script-shell", "--otp"}}
-	npmInstallValues  = valueOptions{short: "wC", long: []string{"--registry", "--prefix", "--workspace", "--tag", "--omit", "--include", "--install-strategy", "--cache", "--userconfig", "--globalconfig", "--loglevel", "--before", "--save-prefix", "--otp", "--location", "--cpu", "--os", "--libc", "--script-shell", "--scope", "--node-options", "--fetch-retries", "--fetch-timeout"}}
-	pnpmGlobalValues  = valueOptions{short: "CF", long: []string{"--dir", "--filter", "--filter-prod", "--workspace-dir", "--loglevel", "--reporter", "--store-dir", "--registry", "--config"}}
-	pnpmInstallValues = valueOptions{short: "CF", long: []string{"--dir", "--filter", "--filter-prod", "--registry", "--store-dir", "--virtual-store-dir", "--reporter", "--loglevel", "--workspace-dir", "--save-catalog-name", "--allow-build", "--config"}}
-	yarnGlobalValues  = valueOptions{long: []string{"--cwd", "--registry", "--cache-folder", "--global-folder", "--modules-folder", "--network-timeout", "--mutex", "--link-folder", "--preferred-cache-folder", "--use-yarnrc"}}
-	yarnInstallValues = valueOptions{long: []string{"--cwd", "--registry", "--cache-folder", "--global-folder", "--modules-folder", "--network-timeout", "--mutex", "--link-folder", "--preferred-cache-folder", "--use-yarnrc", "--mode"}}
-	bunGlobalValues   = valueOptions{short: "c", long: []string{"--cwd", "--config", "--registry", "--cache-dir", "--backend"}}
-	bunInstallValues  = valueOptions{short: "c", long: []string{"--cwd", "--config", "--registry", "--cache-dir", "--backend", "--concurrent-scripts", "--network-concurrency", "--filter", "--omit", "--linker", "--cpu", "--os", "--minimum-release-age"}}
+	npmGlobalValuesOnly  = valueOptions{short: "wC", long: []string{"--prefix", "--userconfig", "--globalconfig", "--cache", "--loglevel", "--workspace", "--registry", "--location", "--script-shell", "--otp"}}
+	npmInstallValues     = valueOptions{short: "wC", long: []string{"--registry", "--prefix", "--workspace", "--tag", "--omit", "--include", "--install-strategy", "--cache", "--userconfig", "--globalconfig", "--loglevel", "--before", "--save-prefix", "--otp", "--location", "--cpu", "--os", "--libc", "--script-shell", "--scope", "--node-options", "--fetch-retries", "--fetch-timeout"}}
+	pnpmGlobalValuesOnly = valueOptions{short: "CF", long: []string{"--dir", "--filter", "--filter-prod", "--workspace-dir", "--loglevel", "--reporter", "--store-dir", "--registry", "--config"}}
+	pnpmInstallValues    = valueOptions{short: "CF", long: []string{"--dir", "--filter", "--filter-prod", "--registry", "--store-dir", "--virtual-store-dir", "--reporter", "--loglevel", "--workspace-dir", "--save-catalog-name", "--allow-build", "--config"}}
+	yarnGlobalValuesOnly = valueOptions{long: []string{"--cwd", "--registry", "--cache-folder", "--global-folder", "--modules-folder", "--network-timeout", "--mutex", "--link-folder", "--preferred-cache-folder", "--use-yarnrc"}}
+	yarnInstallValues    = valueOptions{long: []string{"--cwd", "--registry", "--cache-folder", "--global-folder", "--modules-folder", "--network-timeout", "--mutex", "--link-folder", "--preferred-cache-folder", "--use-yarnrc", "--mode"}}
+	bunGlobalValuesOnly  = valueOptions{short: "c", long: []string{"--cwd", "--config", "--registry", "--cache-dir", "--backend"}}
+	bunInstallValues     = valueOptions{short: "c", long: []string{"--cwd", "--config", "--registry", "--cache-dir", "--backend", "--concurrent-scripts", "--network-concurrency", "--filter", "--omit", "--linker", "--cpu", "--os", "--minimum-release-age"}}
 )
+
+// The options before a JavaScript package manager's subcommand: its install options, which it
+// reads there too (npm --tag beta install x), with the global ones.
+var (
+	npmGlobalValues  = mergeValues(npmGlobalValuesOnly, npmInstallValues)
+	pnpmGlobalValues = mergeValues(pnpmGlobalValuesOnly, pnpmInstallValues)
+	yarnGlobalValues = mergeValues(yarnGlobalValuesOnly, yarnInstallValues)
+	bunGlobalValues  = mergeValues(bunGlobalValuesOnly, bunInstallValues)
+)
+
+func mergeValues(a, b valueOptions) valueOptions {
+	merged := valueOptions{short: a.short, long: append([]string(nil), a.long...)}
+	for i := 0; i < len(b.short); i++ {
+		if strings.IndexByte(merged.short, b.short[i]) < 0 {
+			merged.short += string(b.short[i])
+		}
+	}
+	for _, name := range b.long {
+		if !isOneOf(name, merged.long...) {
+			merged.long = append(merged.long, name)
+		}
+	}
+	return merged
+}
 
 // nodeInstalls reads the packages of an npm, pnpm, yarn or bun command whose subcommand is one of
 // subs.
@@ -347,16 +381,24 @@ func npmSpec(spec string) (PackageInstall, bool) {
 }
 
 func isGitSpec(s string) bool {
-	for _, prefix := range []string{"git+", "git:", "git@", "ssh://", "github:", "gitlab:", "bitbucket:", "gist:"} {
-		if strings.HasPrefix(s, prefix) {
+	lower := strings.ToLower(s)
+	for _, prefix := range []string{"git+", "git:", "ssh://", "github:", "gitlab:", "bitbucket:", "gist:"} {
+		if strings.HasPrefix(lower, prefix) {
 			return true
 		}
 	}
-	return false
+	// git@host.tld:owner/repo is a git URL in scp form; git@latest and git@npm:x are the npm
+	// package named git.
+	return scpGit.MatchString(s)
 }
 
+var scpGit = regexp.MustCompile(`^(?i)git@[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z]{2,}:`)
+
+// isURL reports whether s is an http or https URL, in any case of the scheme, as the package
+// managers read it.
 func isURL(s string) bool {
-	return strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://")
+	lower := strings.ToLower(s)
+	return strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://")
 }
 
 // isLocalSpec reports whether a spec names a file or directory rather than a package.
@@ -404,7 +446,8 @@ func pipInstalls(args []Word) []PackageInstall {
 	return pythonInstalls(rest, pipInstallValues)
 }
 
-// pythonModuleInstalls reads `python -m pip install ...`.
+// pythonModuleInstalls reads `python -m pip install ...`, after the interpreter's own options
+// (-W and -X take a value).
 func pythonModuleInstalls(args []Word) []PackageInstall {
 	for i := 0; i+1 < len(args); i++ {
 		text := args[i].Unquoted
@@ -413,6 +456,9 @@ func pythonModuleInstalls(args []Word) []PackageInstall {
 		}
 		if !isOptionText(text) || text == "-c" {
 			return nil // a script, or code to run: not pip
+		}
+		if text == "-W" || text == "-X" {
+			i++ // a warning filter or an implementation option: the next word is its value
 		}
 	}
 	return nil
@@ -429,7 +475,7 @@ var (
 	uvGlobalValues     = valueOptions{long: []string{"--directory", "--project", "--config-file", "--cache-dir", "--color", "--python"}}
 	poetryGlobalValues = valueOptions{short: "CP", long: []string{"--directory", "--project"}}
 	poetryAddValues    = valueOptions{short: "GECP", long: []string{"--group", "--extras", "--source", "--python", "--platform", "--markers", "--directory", "--project"}}
-	pipxInstallValues  = valueOptions{short: "i", long: []string{"--python", "--index-url", "--pip-args", "--suffix", "--global-option", "--preinstall", "--backend"}}
+	pipxInstallValues  = valueOptions{short: "i", long: []string{"--python", "--index-url", "--pip-args", "--suffix", "--global-option", "--preinstall", "--backend", "--spec"}}
 )
 
 func uvInstalls(args []Word) []PackageInstall {
@@ -456,20 +502,28 @@ func pythonSubcommandInstalls(args []Word, global, values valueOptions, sub stri
 	return pythonInstalls(rest, values)
 }
 
+// pythonPackageOptions are the options whose value is a package to install: pip's -e
+// (--editable), uv's --from, --with and --with-editable, and pipx's --spec and --preinstall.
+var pythonPackageOptions = []string{"-e", "--editable", "--from", "--with", "--with-editable", "--spec", "--preinstall"}
+
 // pythonInstalls reads the packages of a Python install's words after its subcommand: its
-// operands and the value of each -e (--editable). The registry is the last --index-url, -i,
-// --index, --default-index or poetry --source.
+// operands and the values of the options that name a package (pythonPackageOptions).
 func pythonInstalls(words []Word, values valueOptions) []PackageInstall {
 	a := splitInstallArgs(words, values)
 	registry := ""
 	// --extra-index-url adds an index beside the default one rather than replacing it, so it is
 	// not the install's registry.
-	if w, ok := a.value("--index-url", "-i", "--index", "--default-index", "--source"); ok {
+	// uv's --index takes precedence over the default index and, given twice, the first one is
+	// tried first; pip's and uv's --index-url (-i) and --default-index, and poetry's --source,
+	// replace the default, the last one given.
+	if w, ok := a.first("--index"); ok {
+		registry = w.Unquoted
+	} else if w, ok := a.value("--index-url", "-i", "--default-index", "--source"); ok {
 		registry = w.Unquoted
 	}
 	var out []PackageInstall
 	for _, item := range a.items {
-		if item.name != "" && item.name != "-e" && item.name != "--editable" {
+		if item.name != "" && !isOneOf(item.name, pythonPackageOptions...) {
 			continue
 		}
 		w := item.word
