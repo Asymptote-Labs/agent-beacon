@@ -19,7 +19,7 @@ const StateVersion = 1
 
 // Cursor records how far Beacon has read one Grok session.
 //
-// A Grok session directory holds two append-only logs that grow independently, so the cursor keeps
+// A Grok session directory holds append-only logs that grow independently, so the cursor keeps
 // a line position for each rather than a single "how far did we get" number. Remembering only the
 // session's modification time and a total event count would make every sweep after the session grew
 // -- a --watch tick, tomorrow's sync -- re-map the session from its first line and append a full
@@ -30,11 +30,13 @@ type Cursor struct {
 	UpdatedAtMS int64 `json:"updated_at_ms,omitempty"`
 	// Events is the running total written for this session, across all sweeps.
 	Events int `json:"events,omitempty"`
-	// ChatLine and LifecycleLine are the last line of chat_history.jsonl and events.jsonl whose
-	// events were all written. Lines are physical line numbers, so a half-written line at the tail
-	// of a live session does not shift the positions of the lines before it.
+	// ChatLine, LifecycleLine and UpdatesLine are the last line of chat_history.jsonl,
+	// events.jsonl and updates.jsonl whose events were all written. Lines are physical line
+	// numbers, so a half-written line at the tail of a live session does not shift the positions
+	// of the lines before it.
 	ChatLine      int `json:"chat_line,omitempty"`
 	LifecycleLine int `json:"lifecycle_line,omitempty"`
+	UpdatesLine   int `json:"updates_line,omitempty"`
 	// Started records that session.started was written. It has no line of its own, being derived
 	// from summary.json and the first turn_started row.
 	Started bool `json:"started,omitempty"`
@@ -45,6 +47,17 @@ type Cursor struct {
 	// lives only here: a sync started over from no state counts from zero and names the current
 	// file's events as a file never rewritten.
 	ChatRewrites int `json:"chat_rewrites,omitempty"`
+	// UpdatesRewrites is ChatRewrites for updates.jsonl, which Grok rewrites rather than appends
+	// to when it compacts a session (MapOptions.UpdatesRewrites).
+	UpdatesRewrites int `json:"updates_rewrites,omitempty"`
+}
+
+// legacyChat reports that this session's conversation has been collected from chat_history.jsonl
+// and never from updates.jsonl: a session Beacon began reading before it read updates.jsonl. It
+// stays on chat_history.jsonl (MapOptions.LegacyChat), since its updates.jsonl holds the same
+// conversation again under other lines.
+func (c *Cursor) legacyChat() bool {
+	return c.ChatLine > 0 && c.UpdatesLine == 0
 }
 
 type State struct {
@@ -78,16 +91,18 @@ type AgentHostCursor struct {
 	UsageTurns []string `json:"usage_turns,omitempty"`
 }
 
-// ChatRewrites is the number of times the sync whose cursors are at statePath has seen the
-// session's chat_history.jsonl rewritten (Cursor.ChatRewrites), or 0 when it has none: what a
-// caller that maps the session itself passes as MapOptions.ChatRewrites, so its events carry the
-// ids the sync wrote. `beacon share` is one: shared events are upserted by id.
-func ChatRewrites(statePath, sessionID string) int {
+// SyncedMapOptions is what a caller that maps a session itself passes to MapSession so its events
+// carry the ids the sync whose cursors are at statePath wrote: that sync's counts of file rewrites
+// (Cursor.ChatRewrites, Cursor.UpdatesRewrites) and the file it reads the conversation from. A
+// session the sync has not read maps as one it would read now. `beacon share` is such a caller:
+// shared events are upserted by id.
+func SyncedMapOptions(statePath, sessionID string) MapOptions {
 	state, err := LoadState(statePath)
 	if err != nil || state.Sessions[sessionID] == nil {
-		return 0
+		return MapOptions{}
 	}
-	return state.Sessions[sessionID].ChatRewrites
+	cursor := state.Sessions[sessionID]
+	return MapOptions{ChatRewrites: cursor.ChatRewrites, UpdatesRewrites: cursor.UpdatesRewrites, LegacyChat: cursor.legacyChat()}
 }
 
 func DefaultStatePath() string {
@@ -412,8 +427,10 @@ func collectSession(store *Store, ref SessionRef, state *State, opts CollectOpti
 	// would throw away a good cursor over a log that has nothing in it to re-collect. Compaction
 	// is not missed by waiting: the check runs every sweep, so the first one that sees the
 	// rewritten file with content in it resets then.
+	legacyChat := cursor.legacyChat()
 	minChat := cursor.ChatLine
 	minLifecycle := cursor.LifecycleLine
+	minUpdates := cursor.UpdatesLine
 	if data.ChatLines > 0 && data.ChatLines < cursor.ChatLine {
 		minChat = 0
 		cursor.ChatLine = 0
@@ -423,11 +440,19 @@ func collectSession(store *Store, ref SessionRef, state *State, opts CollectOpti
 		minLifecycle = 0
 		cursor.LifecycleLine = 0
 	}
+	if data.UpdatesLines > 0 && data.UpdatesLines < cursor.UpdatesLine {
+		minUpdates = 0
+		cursor.UpdatesLine = 0
+		cursor.UpdatesRewrites++
+	}
 	mapped := MapSession(data, MapOptions{
 		MinChatLine:      minChat,
 		MinLifecycleLine: minLifecycle,
+		MinUpdatesLine:   minUpdates,
 		SkipStarted:      cursor.Started,
 		ChatRewrites:     cursor.ChatRewrites,
+		UpdatesRewrites:  cursor.UpdatesRewrites,
+		LegacyChat:       legacyChat,
 	})
 	if len(mapped) == 0 {
 		cursor.UpdatedAtMS = ref.ModTimeUnixMS
@@ -477,6 +502,10 @@ func commit(cursor *Cursor, mapped []MappedEvent, written int) {
 		case SourceLifecycle:
 			if item.SourceLine > cursor.LifecycleLine {
 				cursor.LifecycleLine = item.SourceLine
+			}
+		case SourceUpdates:
+			if item.SourceLine > cursor.UpdatesLine {
+				cursor.UpdatesLine = item.SourceLine
 			}
 		}
 	}

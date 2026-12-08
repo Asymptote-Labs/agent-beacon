@@ -1,0 +1,307 @@
+package groksession
+
+import (
+	"io/fs"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+)
+
+// testdata/grok-1.0.106-session is a session directory Grok's shell route wrote: the native grok
+// 1.0.106 build (the same source as Grok Build 2.0.15, whose CLI runs the daemon route instead)
+// driving three headless turns in a scratch repository -- `ls -1A`, a read of README.md, a reply;
+// a resumed turn with reasoning and `cat notes.txt`; a resumed turn that writes a plan and fails
+// to read a missing file. The model was a local OpenAI-compatible stand-in that returned those
+// tool calls, so the tools ran and Grok recorded them as it records any model's. Kept are
+// summary.json, updates.jsonl, chat_history.jsonl, events.jsonl, prompt_context.json,
+// signals.json, usage.json and the terminal logs; the only edit is /Users/dev for the capturing
+// home directory in the skill paths chat_history.jsonl lists.
+const (
+	shellSessionDir     = "testdata/grok-1.0.106-session"
+	shellSessionID      = "01a25736-56ba-7f83-affd-681b8e21da86"
+	shellSessionPrompt1 = "8a84063b-67bb-4864-bbe3-a163794c8693"
+	shellSessionPrompt2 = "73c2e2c5-66cd-4080-ad25-97a418405e7e"
+	shellSessionPrompt3 = "10db56ed-1589-4132-9767-59498791a474"
+)
+
+func TestRealGrokShellSessionMapsFromItsUpdateStream(t *testing.T) {
+	store := &Store{Dir: shellSessionDir}
+	refs, err := store.List()
+	if err != nil || len(refs) != 1 {
+		t.Fatalf("List() = %d refs, %v; want the one recorded session", len(refs), err)
+	}
+	data, stats, err := store.Read(refs[0])
+	if err != nil {
+		t.Fatalf("Read: %v", err)
+	}
+	if stats.Malformed != 0 {
+		t.Fatalf("%d malformed lines in files Grok wrote", stats.Malformed)
+	}
+	mapped := MapSession(data, MapOptions{})
+
+	var got []string
+	for _, item := range mapped {
+		got = append(got, item.Event.Event.Action)
+		if item.Event.Session == nil || item.Event.Session.ID != shellSessionID {
+			t.Fatalf("%s carries session %+v, want %s", item.Event.Event.Action, item.Event.Session, shellSessionID)
+		}
+		if item.Event.Harness.Name != Harness {
+			t.Fatalf("%s harness = %q", item.Event.Event.Action, item.Event.Harness.Name)
+		}
+	}
+	// Approvals come from events.jsonl, everything else from updates.jsonl, interleaved by time.
+	// Nothing comes from chat_history.jsonl, whose system reminders and <user_info> block would
+	// otherwise read as prompts of their own.
+	want := []string{
+		"session.started",
+		"prompt.submitted", "tool.invoked", "approval.requested", "approval.allowed", "command.executed",
+		"tool.invoked", "approval.requested", "approval.allowed", "file.read", "agent.message",
+		"session.context", "token.usage",
+		"prompt.submitted", "agent.reasoning", "agent.message", "tool.invoked", "approval.requested", "approval.allowed",
+		"command.executed", "agent.message", "session.context", "token.usage",
+		"prompt.submitted", "tool.invoked", "approval.requested", "approval.allowed", "tool.completed",
+		"session.context", "tool.invoked", "approval.requested", "approval.allowed", "tool.failed", "agent.message",
+		"session.context", "token.usage",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("actions:\n got %v\nwant %v", got, want)
+	}
+
+	byAction := map[string][]schema.Event{}
+	for _, item := range mapped {
+		byAction[item.Event.Event.Action] = append(byAction[item.Event.Event.Action], item.Event)
+	}
+	// Each prompt carries the prompt id the live UserPromptSubmit hook reported for it and the
+	// time Grok wrote it, not the time of the sync.
+	prompts := byAction["prompt.submitted"]
+	wantPrompts := []struct{ id, text, ts string }{
+		{shellSessionPrompt1, "Run the shell command ls -1A, then read README.md, then answer in one sentence what the README says.", "2026-12-08T19:51:49.070321000Z"},
+		{shellSessionPrompt2, "Now show me what is in the notes file.", "2026-12-08T19:51:52.090995000Z"},
+		{shellSessionPrompt3, "Make a plan, then read missing.txt and tell me what it says.", "2026-12-08T19:51:55.295481000Z"},
+	}
+	for i, w := range wantPrompts {
+		p := prompts[i]
+		if p.Prompt.ID != w.id || p.Prompt.Text != w.text || p.Timestamp != w.ts {
+			t.Fatalf("prompt %d = {%q %q %s}, want {%q %q %s}", i, p.Prompt.ID, p.Prompt.Text, p.Timestamp, w.id, w.text, w.ts)
+		}
+	}
+	if reasoning := byAction["agent.reasoning"][0]; reasoning.Timestamp != "2026-12-08T19:51:52.588032000Z" {
+		t.Fatalf("reasoning stamped %s", reasoning.Timestamp)
+	}
+
+	ls := byAction["command.executed"][0]
+	if ls.Command.Command != "ls -1A" || !strings.Contains(ls.Command.Output, "README.md\nnotes.txt") {
+		t.Fatalf("ls = %+v", ls.Command)
+	}
+	if ls.Command.ExitCode == nil || *ls.Command.ExitCode != 0 {
+		t.Fatalf("ls exit code = %v, want 0 from the tool's output", ls.Command.ExitCode)
+	}
+	if read := byAction["file.read"][0]; read.File == nil || read.File.Path != "README.md" {
+		t.Fatalf("read = %+v", read.File)
+	}
+	failed := byAction["tool.failed"][0]
+	if result, _ := failed.GenAI.Tool.Call.Result.(string); failed.Tool.Name != "read_file" || failed.Severity != schema.SeverityHigh || !strings.Contains(result, "missing.txt does not exist") {
+		t.Fatalf("failed read = %+v %+v", failed.Tool, failed.GenAI.Tool.Call)
+	}
+
+	// One token.usage per turn, from turn_completed. Grok's input count includes the cache reads,
+	// so input_tokens is what the cache did not serve: 3600 - 3000.
+	usage := byAction["token.usage"]
+	if len(usage) != 3 {
+		t.Fatalf("token.usage events = %d, want one per turn", len(usage))
+	}
+	first := usage[0]
+	if first.Prompt == nil || first.Prompt.ID != shellSessionPrompt1 || first.Model != "mock-coder" {
+		t.Fatalf("first turn usage prompt/model = %+v %q", first.Prompt, first.Model)
+	}
+	u := first.GenAI.Usage
+	if *u.InputTokens != 600 || *u.CacheRead.InputTokens != 3000 || *u.CacheCreation.InputTokens != 0 || *u.OutputTokens != 120 || *u.Reasoning.OutputTokens != 0 {
+		t.Fatalf("first turn usage = in %d, cache read %d, cache write %d, out %d, reasoning %d", *u.InputTokens, *u.CacheRead.InputTokens, *u.CacheCreation.InputTokens, *u.OutputTokens, *u.Reasoning.OutputTokens)
+	}
+	if got := *usage[1].GenAI.Usage.Reasoning.OutputTokens; got != 8 {
+		t.Fatalf("second turn reasoning tokens = %d, want 8", got)
+	}
+	if turnEnd := rawGrokDetail(t, mapped, "session.context", "turn_ended"); turnEnd == nil || turnEnd["stop_reason"] != "end_turn" || turnEnd["prompt_id"] != shellSessionPrompt1 {
+		t.Fatalf("turn end = %v", turnEnd)
+	}
+	if plan := rawGrokDetail(t, mapped, "session.context", "plan"); plan == nil || len(plan["entries"].([]interface{})) != 2 {
+		t.Fatalf("plan = %v", plan)
+	}
+
+	// Every event read from updates.jsonl is named by where it was read, and no two share a name;
+	// the rest are named by the writer from their bytes.
+	seen := map[string]bool{}
+	for _, item := range mapped {
+		if item.SourceKind != SourceUpdates {
+			continue
+		}
+		if item.Event.Event.ID == "" || seen[item.Event.Event.ID] {
+			t.Fatalf("%s at line %d has id %q, empty or used twice", item.Event.Event.Action, item.SourceLine, item.Event.Event.ID)
+		}
+		seen[item.Event.Event.ID] = true
+	}
+}
+
+func TestCollectOnceReadsARealShellSessionOnce(t *testing.T) {
+	root := copyTree(t, shellSessionDir)
+	opts := CollectOptions{SessionsDir: root, StatePath: filepath.Join(t.TempDir(), "state.json"), LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}
+	first, err := CollectOnce(opts)
+	if err != nil {
+		t.Fatalf("first sweep: %v", err)
+	}
+	if first.EventsEmitted != 36 {
+		t.Fatalf("first sweep wrote %d events, want 36", first.EventsEmitted)
+	}
+	touchNewer(t, filepath.Dir(sessionUpdatesPath(t, root)))
+	second, err := CollectOnce(opts)
+	if err != nil {
+		t.Fatalf("second sweep: %v", err)
+	}
+	if second.EventsEmitted != 0 {
+		t.Fatalf("a sweep of the unchanged session wrote %d more events", second.EventsEmitted)
+	}
+	if counts := logActions(t, opts.LogPath); counts["prompt.submitted"] != 3 || counts["token.usage"] != 3 {
+		t.Fatalf("log = %v", counts)
+	}
+}
+
+// A reply streams as agent_message_chunk lines. The last run in the file may still be growing, so
+// it waits for the line after it, and then is one message, written once.
+func TestStreamedReplyIsOneMessageWrittenOnceItEnds(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, urlPathEscape("/tmp/stream"), "s-stream")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "summary.json"), `{"created_at":"2026-12-08T19:00:00Z","current_model_id":"grok-4.7","session_kind":"headless"}`)
+	updates := filepath.Join(dir, "updates.jsonl")
+	writeFile(t, updates,
+		`{"timestamp":1796756400,"timestamp_us":1796756400000000,"method":"_x.ai/session/update","params":{"update":{"sessionUpdate":"hook_execution","event_name":"user_prompt_submit","prompt_id":"p-1"},"_meta":{"eventId":"s-stream-1"}}}`+"\n"+
+			`{"timestamp":1796756400,"timestamp_us":1796756400100000,"method":"session/update","params":{"update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"say hello"},"_meta":{"modelId":"grok-4.7"}},"_meta":{"eventId":"s-stream-2"}}}`+"\n"+
+			`{"timestamp":1796756401,"timestamp_us":1796756401000000,"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hel"}},"_meta":{"eventId":"s-stream-3","promptId":"p-1"}}}`+"\n"+
+			`{"timestamp":1796756401,"timestamp_us":1796756401200000,"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"lo"}},"_meta":{"eventId":"s-stream-4","promptId":"p-1"}}}`+"\n")
+	opts := CollectOptions{SessionsDir: root, StatePath: filepath.Join(t.TempDir(), "state.json"), LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}
+	if _, err := CollectOnce(opts); err != nil {
+		t.Fatal(err)
+	}
+	if counts := logActions(t, opts.LogPath); counts["agent.message"] != 0 || counts["prompt.submitted"] != 1 {
+		t.Fatalf("while the reply streams: %v", counts)
+	}
+
+	appendLine(t, updates, `{"timestamp":1796756401,"timestamp_us":1796756401300000,"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"!"}},"_meta":{"eventId":"s-stream-5","promptId":"p-1"}}}`)
+	appendLine(t, updates, `{"timestamp":1796756401,"timestamp_us":1796756401400000,"method":"_x.ai/session/update","params":{"update":{"sessionUpdate":"turn_completed","prompt_id":"p-1","stop_reason":"end_turn","usage":{"inputTokens":100,"outputTokens":3,"totalTokens":103,"cachedReadTokens":40,"modelCalls":1,"modelUsage":{"grok-4.7":{}}}},"_meta":{"eventId":"s-stream-6"}}}`)
+	touchNewer(t, dir)
+	if _, err := CollectOnce(opts); err != nil {
+		t.Fatal(err)
+	}
+	touchNewer(t, dir)
+	if _, err := CollectOnce(opts); err != nil {
+		t.Fatal(err)
+	}
+	events := eventsByAction(readLogEvents(t, opts.LogPath))
+	if len(events["agent.message"]) != 1 || len(events["prompt.submitted"]) != 1 || len(events["token.usage"]) != 1 {
+		t.Fatalf("after the turn ended: %d messages, %d prompts, %d usage", len(events["agent.message"]), len(events["prompt.submitted"]), len(events["token.usage"]))
+	}
+	msg := events["agent.message"][0]
+	messages, _ := msg.GenAI.Output.Messages.([]interface{})
+	var text interface{}
+	if len(messages) == 1 {
+		text = messages[0].(map[string]interface{})["content"]
+	}
+	if text != "Hello!" || msg.Timestamp != "2026-12-08T19:00:01.000000000Z" {
+		t.Fatalf("message = %v at %s, want the chunks joined, stamped at the first", msg.GenAI.Output.Messages, msg.Timestamp)
+	}
+	if p := events["prompt.submitted"][0].Prompt; p.ID != "p-1" {
+		t.Fatalf("prompt id = %q, want the hook's", p.ID)
+	}
+	if u := events["token.usage"][0].GenAI.Usage; *u.InputTokens != 60 || *u.CacheRead.InputTokens != 40 {
+		t.Fatalf("usage = in %d, cache read %d", *u.InputTokens, *u.CacheRead.InputTokens)
+	}
+}
+
+// A session Beacon collected from chat_history.jsonl before it read updates.jsonl stays on
+// chat_history.jsonl, so the conversation it already wrote is not written again from the other
+// file.
+func TestASessionCollectedFromChatHistoryStaysThere(t *testing.T) {
+	root := t.TempDir()
+	dir := writeFixtureSession(t, root, "/tmp/project", "session-chat")
+	opts := CollectOptions{SessionsDir: root, StatePath: filepath.Join(t.TempDir(), "state.json"), LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}
+	if _, err := CollectOnce(opts); err != nil {
+		t.Fatal(err)
+	}
+	before := countLines(t, opts.LogPath)
+	writeFile(t, filepath.Join(dir, "updates.jsonl"), `{"timestamp":1779382165,"timestamp_us":1779382165601000,"method":"session/update","params":{"update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"run ls token=secret"}},"_meta":{"eventId":"session-chat-1"}}}`+"\n"+
+		`{"timestamp":1779382225,"timestamp_us":1779382225814000,"method":"_x.ai/session/update","params":{"update":{"sessionUpdate":"turn_completed","stop_reason":"end_turn"},"_meta":{"eventId":"session-chat-2"}}}`+"\n")
+	touchNewer(t, dir)
+	again, err := CollectOnce(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.EventsEmitted != 0 || countLines(t, opts.LogPath) != before {
+		t.Fatalf("updates.jsonl appearing beside a collected chat history wrote %d events", again.EventsEmitted)
+	}
+	if !SyncedMapOptions(opts.StatePath, "session-chat").LegacyChat {
+		t.Fatal("SyncedMapOptions does not say the session is read from chat_history.jsonl")
+	}
+}
+
+// Grok rewrites updates.jsonl when it compacts a session. A file that comes back shorter than the
+// cursor is read again from its first line, and its events take ids of their own.
+func TestARewrittenUpdateStreamIsReadAgainUnderNewIDs(t *testing.T) {
+	root := copyTree(t, shellSessionDir)
+	updates := sessionUpdatesPath(t, root)
+	opts := CollectOptions{SessionsDir: root, StatePath: filepath.Join(t.TempDir(), "state.json"), LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}
+	if _, err := CollectOnce(opts); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, updates, `{"timestamp":1796759600,"timestamp_us":1796759600000000,"method":"session/update","params":{"update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"after compaction"}},"_meta":{"eventId":"x-1"}}}`+"\n"+
+		`{"timestamp":1796759601,"timestamp_us":1796759601000000,"method":"_x.ai/session/update","params":{"update":{"sessionUpdate":"turn_completed","stop_reason":"end_turn"},"_meta":{"eventId":"x-2"}}}`+"\n")
+	touchNewer(t, filepath.Dir(updates))
+	if _, err := CollectOnce(opts); err != nil {
+		t.Fatal(err)
+	}
+	prompts, collisions := logPrompts(t, opts.LogPath)
+	if len(collisions) > 0 {
+		t.Fatalf("ids naming two different prompts: %v", collisions)
+	}
+	if _, ok := prompts["after compaction"]; !ok {
+		t.Fatalf("the rewritten file's prompt was not collected: %v", prompts)
+	}
+}
+
+func copyTree(t *testing.T, src string) string {
+	t.Helper()
+	dst := t.TempDir()
+	err := filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(src, path)
+		target := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0o644)
+	})
+	if err != nil {
+		t.Fatalf("copy %s: %v", src, err)
+	}
+	return dst
+}
+
+func sessionUpdatesPath(t *testing.T, root string) string {
+	t.Helper()
+	matches, err := filepath.Glob(filepath.Join(root, "*", shellSessionID, "updates.jsonl"))
+	if err != nil || len(matches) != 1 {
+		t.Fatalf("updates.jsonl under %s: %v %v", root, matches, err)
+	}
+	return matches[0]
+}

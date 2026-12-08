@@ -68,11 +68,19 @@ func (s *Store) List() ([]SessionRef, error) {
 				continue
 			}
 			sourcePath := filepath.Join(projectDir, session.Name())
-			if !fileExists(filepath.Join(sourcePath, "summary.json")) || !fileExists(filepath.Join(sourcePath, "chat_history.jsonl")) {
+			// updates.jsonl is the session's own record of its conversation, so a session that
+			// has it is a session whether or not chat_history.jsonl is there beside it.
+			updatesPath := filepath.Join(sourcePath, "updates.jsonl")
+			if !fileExists(filepath.Join(sourcePath, "summary.json")) || (!fileExists(filepath.Join(sourcePath, "chat_history.jsonl")) && !fileExists(updatesPath)) {
 				continue
 			}
 			ref := SessionRef{ID: session.Name(), Workspace: workspace, SourcePath: sourcePath}
 			if info, err := sessionfs.Stat(sourcePath); err == nil {
+				ref.ModTimeUnixMS = info.ModTime().UnixMilli()
+			}
+			// Appending to updates.jsonl changes neither the directory's time nor summary.json, so
+			// its own time is what says a streamed reply has grown since the last sweep.
+			if info, err := sessionfs.Stat(updatesPath); err == nil && info.ModTime().UnixMilli() > ref.ModTimeUnixMS {
 				ref.ModTimeUnixMS = info.ModTime().UnixMilli()
 			}
 			if summary, err := readJSONFile[Summary](filepath.Join(sourcePath, "summary.json")); err == nil {
@@ -118,6 +126,12 @@ func (s *Store) Read(ref SessionRef) (SessionData, Stats, error) {
 	}
 	data.Lifecycle = lifecycle
 	data.LifecycleLines = lifecycleLines
+	updates, updatesLines, malformed, err := readJSONLines[Update](filepath.Join(ref.SourcePath, "updates.jsonl"))
+	stats.Malformed += malformed
+	if err != nil {
+		return data, stats, err
+	}
+	data.Updates, data.UpdatesLines = updates, updatesLines
 	if ref.Summary == nil {
 		if summary, err := readJSONFile[Summary](filepath.Join(ref.SourcePath, "summary.json")); err == nil {
 			data.Ref.Summary = summary
@@ -149,11 +163,11 @@ func readJSONFile[T any](path string) (*T, error) {
 // the count against its line cursor to notice a file that was rewritten shorter, and using the
 // record count there would read a single malformed line as a rewrite.
 //
-// A file that is simply not there is not an error -- events.jsonl is optional, and a session with
-// no lifecycle log is an ordinary session, not a broken one. Any other open failure is returned, so
-// a sweep that could not read a log says so instead of reporting a successful read of nothing: the
-// collector decides what to do with its cursor from the number of lines a file holds, and a read
-// failure that looks like an empty file is a read failure that looks like a rewrite.
+// A file that is simply not there is not an error -- events.jsonl and updates.jsonl are optional,
+// and a session without one is an ordinary session, not a broken one. Any other open failure is
+// returned, so a sweep that could not read a log says so instead of reporting a successful read of
+// nothing: the collector decides what to do with its cursor from the number of lines a file holds,
+// and a read failure that looks like an empty file is a read failure that looks like a rewrite.
 func readJSONLines[T any](path string) ([]T, int, int, error) {
 	f, err := sessionfs.Open(path)
 	if err != nil {
@@ -198,6 +212,8 @@ func readJSONLines[T any](path string) ([]T, int, int, error) {
 		case *ChatMessage:
 			v.Index = lineNo
 		case *LifecycleEvent:
+			v.Index = lineNo
+		case *Update:
 			v.Index = lineNo
 		}
 		out = append(out, item)

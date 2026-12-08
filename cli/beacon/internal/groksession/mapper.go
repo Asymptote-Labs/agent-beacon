@@ -21,17 +21,26 @@ import (
 // assistant line that may already have been collected on an earlier sweep. What opts controls is
 // what gets *emitted* -- everything at or below the cursor is rebuilt for context and dropped -- so
 // a session that grew since the last sweep yields only the records that grew.
+//
+// The conversation comes from updates.jsonl when the session has one (unless opts.LegacyChat), and
+// from chat_history.jsonl otherwise. Both hold the same prompts, replies and tool calls, so only
+// one is ever read. updates.jsonl is the one Grok calls the session's authoritative log, and every
+// line of it carries the time it was written, where chat_history.jsonl carries none and its events
+// can only be stamped with the time of the sync.
 func MapSession(data SessionData, opts MapOptions) []MappedEvent {
 	m := &mapper{
 		data:       data,
 		opts:       opts,
+		useUpdates: data.UpdatesLines > 0 && !opts.LegacyChat,
 		toolByID:   map[string]ToolCall{},
 		toolOutput: map[string]string{},
 	}
-	for _, msg := range data.Chat {
-		if msg.Type == "assistant" {
-			for _, call := range msg.ToolCalls {
-				m.toolByID[call.ID] = call
+	if !m.useUpdates {
+		for _, msg := range data.Chat {
+			if msg.Type == "assistant" {
+				for _, call := range msg.ToolCalls {
+					m.toolByID[call.ID] = call
+				}
 			}
 		}
 	}
@@ -40,6 +49,8 @@ func MapSession(data SessionData, opts MapOptions) []MappedEvent {
 		switch v := item.value.(type) {
 		case ChatMessage:
 			m.consumeChat(v)
+		case updateItem:
+			m.consumeUpdate(v)
 		case LifecycleEvent:
 			m.consumeLifecycle(v)
 		}
@@ -48,15 +59,21 @@ func MapSession(data SessionData, opts MapOptions) []MappedEvent {
 }
 
 type mapper struct {
-	data       SessionData
-	opts       MapOptions
+	data SessionData
+	opts MapOptions
+	// useUpdates is set when the conversation is read from updates.jsonl rather than
+	// chat_history.jsonl.
+	useUpdates bool
 	out        []MappedEvent
 	toolByID   map[string]ToolCall
 	toolOutput map[string]string
 	// chatLine and chatOrdinal number the events mapped from one chat_history.jsonl line, so each
-	// is named by where it was read (see chatEventID).
-	chatLine    int
-	chatOrdinal int
+	// is named by where it was read (see chatEventID); updatesLine and updatesOrdinal do the same
+	// for updates.jsonl.
+	chatLine       int
+	chatOrdinal    int
+	updatesLine    int
+	updatesOrdinal int
 }
 
 type orderedItem struct {
@@ -66,12 +83,24 @@ type orderedItem struct {
 }
 
 func (m *mapper) orderedItems() []orderedItem {
-	items := make([]orderedItem, 0, len(m.data.Chat)+len(m.data.Lifecycle))
-	for _, msg := range m.data.Chat {
-		items = append(items, orderedItem{seq: msg.Index * 100, value: msg})
+	items := make([]orderedItem, 0, len(m.data.Chat)+len(m.data.Updates)+len(m.data.Lifecycle))
+	if m.useUpdates {
+		for _, item := range buildUpdateItems(m.data.Updates) {
+			items = append(items, orderedItem{ts: item.at, seq: item.first * 100, value: item})
+		}
+	} else {
+		for _, msg := range m.data.Chat {
+			items = append(items, orderedItem{seq: msg.Index * 100, value: msg})
+		}
 	}
 	for _, ev := range m.data.Lifecycle {
 		if ev.Type == "turn_started" {
+			continue
+		}
+		// updates.jsonl reports a tool's failure on the tool's own update and a turn's end in
+		// turn_completed, with the prompt id and usage the lifecycle rows lack; mapping the rows
+		// as well would report each twice.
+		if m.useUpdates && (ev.Type == "tool_completed" || ev.Type == "turn_ended") {
 			continue
 		}
 		items = append(items, orderedItem{ts: parseTime(ev.TS), seq: ev.Index*100 + 50, value: ev})
@@ -130,7 +159,7 @@ func (m *mapper) consumeChat(msg ChatMessage) {
 			m.append(ev, SourceChat, msg.Index)
 		}
 		for _, call := range msg.ToolCalls {
-			ev := m.toolCallEvent(call, msg.Index)
+			ev := m.toolCallEvent("", call)
 			ev.Model = model
 			m.append(ev, SourceChat, msg.Index)
 		}
@@ -141,7 +170,7 @@ func (m *mapper) consumeChat(msg ChatMessage) {
 			output = log
 		}
 		m.toolOutput[msg.ToolCallID] = output
-		ev := m.toolResultEvent(call, msg.ToolCallID, output)
+		ev := m.toolResultEvent("", call, msg.ToolCallID, output)
 		m.append(ev, SourceChat, msg.Index)
 	}
 }
@@ -220,10 +249,12 @@ func (m *mapper) emitLifecycleStart() {
 	m.append(ev, SourceSession, 0)
 }
 
-func (m *mapper) toolCallEvent(call ToolCall, seq int) schema.Event {
+// toolCallEvent and toolResultEvent are stamped with ts, or with the time of the sync when it is
+// empty, as it is for a chat_history.jsonl line.
+func (m *mapper) toolCallEvent(ts string, call ToolCall) schema.Event {
 	args := decodeArgs(call.Arguments)
 	action := actionForTool(call.Name, false)
-	ev := m.base("", action, categoryForAction(action), schema.SeverityInfo, schema.FidelityObserved, "Grok tool invoked")
+	ev := m.base(ts, action, categoryForAction(action), schema.SeverityInfo, schema.FidelityObserved, "Grok tool invoked")
 	ev.Tool = &schema.ToolInfo{Name: call.Name}
 	if command := stringArg(args, "command"); command != "" {
 		ev.Tool.Command = command
@@ -240,10 +271,10 @@ func (m *mapper) toolCallEvent(call ToolCall, seq int) schema.Event {
 	return ev
 }
 
-func (m *mapper) toolResultEvent(call ToolCall, callID, output string) schema.Event {
+func (m *mapper) toolResultEvent(ts string, call ToolCall, callID, output string) schema.Event {
 	args := decodeArgs(call.Arguments)
 	action := actionForTool(call.Name, true)
-	ev := m.base("", action, categoryForAction(action), schema.SeverityInfo, schema.FidelityObserved, "Grok tool completed")
+	ev := m.base(ts, action, categoryForAction(action), schema.SeverityInfo, schema.FidelityObserved, "Grok tool completed")
 	ev.Tool = &schema.ToolInfo{Name: call.Name}
 	if command := stringArg(args, "command"); command != "" {
 		ev.Tool.Command = command
@@ -295,6 +326,9 @@ func (m *mapper) append(ev schema.Event, kind SourceKind, line int) {
 	if kind == SourceChat && ev.Event.ID == "" {
 		ev.Event.ID = m.chatEventID(ev, line)
 	}
+	if kind == SourceUpdates && ev.Event.ID == "" {
+		ev.Event.ID = m.updatesEventID(ev, line)
+	}
 	if m.collected(kind, line) {
 		return
 	}
@@ -336,6 +370,8 @@ func (m *mapper) collected(kind SourceKind, line int) bool {
 		return line <= m.opts.MinChatLine
 	case SourceLifecycle:
 		return line <= m.opts.MinLifecycleLine
+	case SourceUpdates:
+		return line <= m.opts.MinUpdatesLine
 	case SourceSession:
 		return m.opts.SkipStarted
 	default:

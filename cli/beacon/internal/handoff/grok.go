@@ -75,9 +75,10 @@ func (s *grokSource) Events(session Session) ([]schema.Event, error) {
 		if err != nil {
 			return nil, err
 		}
-		// The sync's count of chat file rewrites keeps the ids of a compacted session's events apart
-		// from the ones its earlier version produced, as they are in the log; a share upserts by id.
-		mapped := groksession.MapSession(data, groksession.MapOptions{ChatRewrites: groksession.ChatRewrites(groksession.DefaultStatePath(), ref.ID)})
+		// The sync's counts of file rewrites keep the ids of a compacted session's events apart from
+		// the ones its earlier version produced, and the file it reads the conversation from keeps
+		// them the ids the log has; a share upserts by id.
+		mapped := groksession.MapSession(data, groksession.SyncedMapOptions(groksession.DefaultStatePath(), ref.ID))
 		events := make([]schema.Event, 0, len(mapped))
 		for _, m := range mapped {
 			events = append(events, m.Event)
