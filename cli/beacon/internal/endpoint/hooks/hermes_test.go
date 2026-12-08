@@ -519,3 +519,185 @@ func TestHermesConfigWithoutSettings(t *testing.T) {
 		})
 	}
 }
+
+// hermesTestBeaconHook is a Beacon hook command as an older install wrote it.
+const hermesTestBeaconHook = "env BEACON_ENDPOINT_MODE=1 beacon-hooks --platform hermes session-end"
+
+// hermesDecodedHooks reads config.yaml as Hermes does, aliases and merge keys resolved, and returns
+// each event's commands, marking Beacon's as "beacon".
+func hermesDecodedHooks(t *testing.T, path string) map[string][]string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var config struct {
+		Hooks map[string][]struct {
+			Command string `yaml:"command"`
+		} `yaml:"hooks"`
+	}
+	if err := yaml.Unmarshal(data, &config); err != nil {
+		t.Fatalf("parse: %v\n%s", err, data)
+	}
+	out := map[string][]string{}
+	for event, entries := range config.Hooks {
+		out[event] = []string{}
+		for _, entry := range entries {
+			command := entry.Command
+			if strings.Contains(command, "--platform hermes") {
+				command = "beacon"
+			}
+			out[event] = append(out[event], command)
+		}
+	}
+	return out
+}
+
+func writeHermesTestConfig(t *testing.T, text string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// An event list or hooks mapping written as an alias is edited as a copy of its own: install adds
+// Beacon's hook to that event alone, and the anchored node and the other events that point at it
+// keep what they had. Uninstall gives back what Hermes read before.
+func TestHermesConfigEditsAnAliasedEventAsItsOwnCopy(t *testing.T) {
+	for name, original := range map[string]string{
+		"anchored in hooks":      "hooks:\n  pre_tool_call: &tool\n    - command: ~/bin/policy\n  post_tool_call: *tool\n",
+		"anchored outside hooks": "x-common: &common\n  - command: ~/bin/policy\nhooks:\n  pre_tool_call: *common\n  post_tool_call: *common\n",
+		"hooks mapping is alias": "x-hooks: &shared\n  pre_tool_call:\n    - command: ~/bin/policy\n  post_tool_call:\n    - command: ~/bin/policy\nhooks: *shared\n",
+		"entry is an alias":      "x-policy: &policy\n  command: ~/bin/policy\nhooks:\n  pre_tool_call:\n    - *policy\n  post_tool_call:\n    - *policy\n",
+		"anchored, not aliased":  "hooks:\n  pre_tool_call: &tool\n    - command: ~/bin/policy\n  post_tool_call:\n    - command: ~/bin/policy\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := writeHermesTestConfig(t, original)
+			before := hermesDecodedHooks(t, path)
+			text := installHermesForTest(t, path)
+
+			after := hermesDecodedHooks(t, path)
+			for _, event := range []string{"pre_tool_call", "post_tool_call"} {
+				want := append(append([]string{}, before[event]...), "beacon")
+				if !reflect.DeepEqual(after[event], want) {
+					t.Errorf("%s = %v, want %v:\n%s", event, after[event], want, text)
+				}
+			}
+			if strings.Contains(original, "x-") {
+				var was, now map[string]interface{}
+				_ = yaml.Unmarshal([]byte(original), &was)
+				_ = yaml.Unmarshal([]byte(text), &now)
+				for key := range was {
+					if strings.HasPrefix(key, "x-") && !reflect.DeepEqual(was[key], now[key]) {
+						t.Errorf("install changed the anchored %s: %v, was %v", key, now[key], was[key])
+					}
+				}
+			}
+			if !isHermesInstalledAt(path) {
+				t.Fatal("status reports not installed")
+			}
+			if changed, err := removeHermesEndpointHooks(path); err != nil || !changed {
+				t.Fatalf("remove = %v, %v", changed, err)
+			}
+			if got := hermesDecodedHooks(t, path); !reflect.DeepEqual(got, before) {
+				t.Fatalf("after uninstall hooks = %v, want %v", got, before)
+			}
+		})
+	}
+}
+
+// Hooks a YAML merge key supplies are refused: an explicit event Beacon added would replace the
+// merged one. A merge key that supplies no hooks, or one overridden by a hooks key of the file's
+// own, is no obstacle, and uninstall keeps an emptied block when removing it would uncover merged
+// hooks.
+func TestHermesConfigAndYAMLMergeKeys(t *testing.T) {
+	for name, original := range map[string]string{
+		"inside hooks":                "x-base: &base\n  pre_tool_call:\n    - command: ~/bin/policy\nhooks:\n  <<: *base\n",
+		"at the top level, supplying": "x-base: &base\n  hooks:\n    pre_tool_call:\n      - command: ~/bin/policy\n<<: *base\nmodel: m\n",
+	} {
+		t.Run("refuses "+name, func(t *testing.T) {
+			path := writeHermesTestConfig(t, original)
+			if err := installHermesConfig(path, "/opt/beacon/bin/beacon-hooks", "/tmp/runtime.jsonl", "/tmp/config.json"); err == nil || !strings.Contains(err.Error(), "merge key") {
+				t.Fatalf("install err = %v, want a merge key refusal", err)
+			}
+			if data, _ := os.ReadFile(path); string(data) != original {
+				t.Fatalf("refused install changed the file:\n%s", data)
+			}
+		})
+	}
+
+	t.Run("top level merge without hooks", func(t *testing.T) {
+		original := "x-base: &base\n  model: m\n<<: *base\nstreaming:\n  enabled: off\n"
+		path := writeHermesTestConfig(t, original)
+		text := installHermesForTest(t, path)
+		if !strings.HasPrefix(text, original) {
+			t.Fatalf("install changed the file before its new hooks block:\n%s", text)
+		}
+		if _, err := removeHermesEndpointHooks(path); err != nil {
+			t.Fatal(err)
+		}
+		if data, _ := os.ReadFile(path); string(data) != original {
+			t.Fatalf("uninstall left:\n%s", data)
+		}
+	})
+
+	t.Run("own hooks key over merged hooks", func(t *testing.T) {
+		original := "x-base: &base\n  hooks:\n    pre_tool_call:\n      - command: ~/bin/merged\n<<: *base\nhooks:\n  on_session_end:\n    - command: ~/bin/notify\n"
+		path := writeHermesTestConfig(t, original)
+		installHermesForTest(t, path)
+		if got := hermesDecodedHooks(t, path)["on_session_end"]; !reflect.DeepEqual(got, []string{"~/bin/notify", "beacon"}) {
+			t.Fatalf("on_session_end = %v", got)
+		}
+		if _, err := removeHermesEndpointHooks(path); err != nil {
+			t.Fatal(err)
+		}
+		if data, _ := os.ReadFile(path); string(data) != original {
+			t.Fatalf("uninstall left:\n%s", data)
+		}
+	})
+
+	t.Run("uninstall keeps an emptied block over merged hooks", func(t *testing.T) {
+		original := "x-base: &base\n  hooks:\n    pre_tool_call:\n      - command: ~/bin/merged\n<<: *base\nhooks:\n  on_session_end:\n    - command: " + hermesTestBeaconHook + "\n"
+		path := writeHermesTestConfig(t, original)
+		if changed, err := removeHermesEndpointHooks(path); err != nil || !changed {
+			t.Fatalf("remove = %v, %v", changed, err)
+		}
+		if got := hermesDecodedHooks(t, path); len(got) != 0 {
+			t.Fatalf("uninstall uncovered merged hooks: %v", got)
+		}
+	})
+}
+
+// yaml.v3 counts a lone carriage return and NEL, LS and PS as line breaks. A file using one is
+// refused by install and uninstall and left unchanged, never edited at lines that are not the
+// hooks block, and status still reads it.
+func TestHermesConfigWithOtherLineBreaks(t *testing.T) {
+	for name, brk := range map[string]string{
+		"carriage return":     "\r",
+		"next line":           "\u0085",
+		"line separator":      "\u2028",
+		"paragraph separator": "\u2029",
+	} {
+		t.Run(name, func(t *testing.T) {
+			// Two of them before the hooks block and a key after it put the next key's line past
+			// the end of the lines split at "\n".
+			original := "model: m" + brk + "streaming: off" + brk + "max_turns: 9\nhooks:\n  on_session_end:\n    - command: " +
+				hermesTestBeaconHook + "\nstreaming_enabled: on\n"
+			path := writeHermesTestConfig(t, original)
+			if !isHermesInstalledAt(path) {
+				t.Error("status does not see the hook")
+			}
+			if err := installHermesConfig(path, "/opt/beacon/bin/beacon-hooks", "/tmp/runtime.jsonl", "/tmp/config.json"); err == nil {
+				t.Error("install succeeded")
+			}
+			if _, err := removeHermesEndpointHooks(path); err == nil {
+				t.Error("uninstall succeeded")
+			}
+			if data, _ := os.ReadFile(path); string(data) != original {
+				t.Fatalf("file changed:\n%q", data)
+			}
+		})
+	}
+}

@@ -138,6 +138,10 @@ type hermesDocument struct {
 	crlf  bool
 	// indent is the column of the top-level keys, counted from zero.
 	indent int
+	// values is the file decoded as Hermes reads it, aliases and merge keys resolved.
+	values map[string]interface{}
+	// rootMerges records a merge key (`<<: *anchor`) at the top level.
+	rootMerges bool
 	// hooksKey and hooks are the top-level `hooks` entry, or nil when there is none.
 	hooksKey *yaml.Node
 	hooks    *yaml.Node
@@ -158,6 +162,11 @@ func readHermesDocument(path string) (*hermesDocument, error) {
 }
 
 func parseHermesDocument(data []byte) (*hermesDocument, error) {
+	// yaml.v3 counts a lone carriage return and the Unicode breaks NEL, LS and PS as line
+	// breaks, so its line numbers would not match the lines split at "\n" below.
+	if strings.ContainsAny(strings.ReplaceAll(string(data), "\r\n", "\n"), "\r\u0085\u2028\u2029") {
+		return nil, fmt.Errorf("uses a line break other than \\n or \\r\\n; Beacon edits files with those only")
+	}
 	doc := &hermesDocument{lines: strings.SplitAfter(string(data), "\n"), crlf: bytes.Contains(data, []byte("\r\n"))}
 	if doc.lines[len(doc.lines)-1] == "" {
 		doc.lines = doc.lines[:len(doc.lines)-1]
@@ -179,8 +188,7 @@ func parseHermesDocument(data []byte) (*hermesDocument, error) {
 		return nil, fmt.Errorf("holds more than one YAML document")
 	}
 	// Decoded into values too, which refuses a key given twice, as Hermes's loader does.
-	var values map[string]interface{}
-	if err := yaml.Unmarshal(data, &values); err != nil {
+	if err := yaml.Unmarshal(data, &doc.values); err != nil {
 		return nil, err
 	}
 	root := node.Content[0]
@@ -203,7 +211,11 @@ func parseHermesDocument(data []byte) (*hermesDocument, error) {
 	doc.indent = root.Column - 1
 	for i := 0; i+1 < len(root.Content); i += 2 {
 		key := root.Content[i]
-		if key.Kind != yaml.ScalarNode || key.Value != "hooks" {
+		if key.Tag == "!!merge" {
+			doc.rootMerges = true
+		}
+		// The values decode above refuses a hooks key given twice, so the first is the only one.
+		if key.Kind != yaml.ScalarNode || key.Value != "hooks" || key.Tag == "!!merge" || doc.hooksKey != nil {
 			continue
 		}
 		doc.hooksKey, doc.hooks = key, root.Content[i+1]
@@ -212,12 +224,14 @@ func parseHermesDocument(data []byte) (*hermesDocument, error) {
 		if i+2 < len(root.Content) {
 			doc.end = root.Content[i+2].Line - 1
 		}
+		if doc.start < 0 || doc.start >= len(doc.lines) || doc.end > len(doc.lines) || doc.end <= doc.start {
+			return nil, fmt.Errorf("could not find the lines of the hooks block")
+		}
 		// Blank lines and comments at the top level's indentation that follow the block belong
 		// to what comes after it, so they stay in place.
 		for doc.end > doc.start+1 && hermesLineFollowsBlock(doc.lines[doc.end-1], doc.indent) {
 			doc.end--
 		}
-		break
 	}
 	return doc, nil
 }
@@ -229,6 +243,51 @@ func hermesLineFollowsBlock(line string, indent int) bool {
 		return true
 	}
 	return strings.HasPrefix(trimmed, "#") && len(line)-len(trimmed) <= indent
+}
+
+// prepareEdit readies the hooks block for an edit.
+//
+// Hooks a YAML merge key supplies (`<<: *anchor`, at the top level when the file has no hooks key of
+// its own, or inside hooks) are refused: Beacon adding or emptying an event there would replace or
+// uncover what the merge supplies, and the parse-back check cannot see that. A hooks mapping or an
+// event list that is an alias of another node becomes a copy of its own, so editing it changes
+// neither that node nor anything else that points at it.
+func (doc *hermesDocument) prepareEdit() error {
+	if doc.hooksKey == nil && doc.values["hooks"] != nil {
+		return fmt.Errorf("hooks come from a YAML merge key (<<) at the top level; Beacon would replace them")
+	}
+	if doc.hooks == nil {
+		return nil
+	}
+	if doc.hooks.Kind == yaml.AliasNode {
+		doc.hooks = hermesCopyNode(doc.hooks.Alias)
+	}
+	if doc.hooks.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(doc.hooks.Content); i += 2 {
+		if doc.hooks.Content[i].Tag == "!!merge" {
+			return fmt.Errorf("hooks uses a YAML merge key (<<); Beacon would replace or uncover the hooks it merges in")
+		}
+	}
+	for i := 1; i < len(doc.hooks.Content); i += 2 {
+		if list := doc.hooks.Content[i]; list.Kind == yaml.AliasNode {
+			doc.hooks.Content[i] = hermesCopyNode(list.Alias)
+		}
+	}
+	return nil
+}
+
+// hermesCopyNode copies a node and everything under it, without anchors or comments, which stay
+// with the original.
+func hermesCopyNode(node *yaml.Node) *yaml.Node {
+	copied := *node
+	copied.Anchor, copied.HeadComment, copied.LineComment, copied.FootComment = "", "", "", ""
+	copied.Content = make([]*yaml.Node, len(node.Content))
+	for i, child := range node.Content {
+		copied.Content[i] = hermesCopyNode(child)
+	}
+	return &copied
 }
 
 // hooksMapping returns the hooks mapping to edit, creating an empty one when there is none.
@@ -346,6 +405,9 @@ func (doc *hermesDocument) write(path string, hooks *yaml.Node) error {
 
 // isHermesEndpointEntry reports whether one entry of an event's list is a Beacon hook.
 func isHermesEndpointEntry(entry *yaml.Node) bool {
+	if entry.Kind == yaml.AliasNode {
+		entry = entry.Alias
+	}
 	command := mappingValue(entry, "command")
 	return command != nil && command.Kind == yaml.ScalarNode && hookcmd.IsEndpointHook(command.Value, "hermes")
 }
@@ -354,6 +416,9 @@ func installHermesConfig(path, binaryPath, logPath, configPath string) error {
 	doc, err := readHermesDocument(path)
 	if err != nil {
 		return err
+	}
+	if err := doc.prepareEdit(); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
 	}
 	hooks, err := doc.hooksMapping()
 	if err != nil {
@@ -382,9 +447,25 @@ func installHermesConfig(path, binaryPath, logPath, configPath string) error {
 }
 
 func removeHermesEndpointHooks(path string) (bool, error) {
-	doc, err := readHermesDocument(path)
-	if err != nil {
+	data, err := os.ReadFile(path)
+	if os.IsNotExist(err) {
+		return false, nil
+	} else if err != nil {
 		return false, err
+	}
+	installed, err := hermesHooksInstalled(data)
+	if err != nil {
+		return false, fmt.Errorf("%s: %w", path, err)
+	}
+	if !installed {
+		return false, nil
+	}
+	doc, err := parseHermesDocument(data)
+	if err == nil {
+		err = doc.prepareEdit()
+	}
+	if err != nil {
+		return false, fmt.Errorf("%s: %w", path, err)
 	}
 	if doc.hooks == nil || doc.hooks.Kind != yaml.MappingNode {
 		return false, nil
@@ -414,29 +495,56 @@ func removeHermesEndpointHooks(path string) (bool, error) {
 	}
 	doc.hooks.Content = kept
 	var hooks *yaml.Node
-	if len(kept) > 0 {
+	if len(kept) > 0 || doc.mergeSuppliesHooks() {
 		hooks = doc.hooks
 	}
 	return true, doc.write(path, hooks)
 }
 
-func isHermesInstalledAt(path string) bool {
-	doc, err := readHermesDocument(path)
-	if err != nil || doc.hooks == nil || doc.hooks.Kind != yaml.MappingNode {
+// mergeSuppliesHooks reports whether removing the hooks key would uncover hooks a merge key at the
+// top level supplies. An emptied block then stays, as `hooks: {}`.
+func (doc *hermesDocument) mergeSuppliesHooks() bool {
+	if !doc.rootMerges {
 		return false
 	}
-	for i := 1; i < len(doc.hooks.Content); i += 2 {
-		list := doc.hooks.Content[i]
-		if list.Kind != yaml.SequenceNode {
-			continue
-		}
-		for _, entry := range list.Content {
-			if isHermesEndpointEntry(entry) {
-				return true
+	text, err := doc.withHooks(nil)
+	if err != nil {
+		return true
+	}
+	var values map[string]interface{}
+	if err := yaml.Unmarshal([]byte(text), &values); err != nil {
+		return true
+	}
+	return values["hooks"] != nil
+}
+
+func isHermesInstalledAt(path string) bool {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	installed, err := hermesHooksInstalled(data)
+	return err == nil && installed
+}
+
+// hermesHooksInstalled reports whether config.yaml, read as Hermes reads it (aliases and merge keys
+// resolved), runs a Beacon hook.
+func hermesHooksInstalled(data []byte) (bool, error) {
+	var config map[string]interface{}
+	if err := yaml.Unmarshal(data, &config); err != nil {
+		return false, err
+	}
+	hooks, _ := config["hooks"].(map[string]interface{})
+	for _, list := range hooks {
+		entries, _ := list.([]interface{})
+		for _, entry := range entries {
+			fields, _ := entry.(map[string]interface{})
+			if command, ok := fields["command"].(string); ok && hookcmd.IsEndpointHook(command, "hermes") {
+				return true, nil
 			}
 		}
 	}
-	return false
+	return false, nil
 }
 
 // hermesConfigPath is the config.yaml a plain `hermes` reads: HERMES_HOME or the native root, then
