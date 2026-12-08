@@ -13,6 +13,7 @@ about it. The check runs before anything is installed, and nothing is installed 
 ```bash title="Command syntax"
 beacon packages check [--fail-on malware|error|warn|none] [--fail-on-vuln critical|high|medium|low] [--strict] [--json] -- <install command>...
 beacon packages check [flags] --command '<install command line>'
+beacon packages scan [--since 7d] [--until <time>] [--harness <name>] [--session <id>] [--log-path <path>] [--fail-on ...] [--fail-on-vuln ...] [--strict] [--json]
 ```
 
 ```bash title="Examples"
@@ -70,9 +71,44 @@ The command exits non-zero when any package:
 
 So `beacon packages check -- <cmd> && <cmd>` runs the install only when the check passes.
 
+## Scan the runtime log
+
+`beacon packages scan` checks what was actually installed. It reads every recorded command in the
+runtime log (`command.command` on any event, from every runtime Beacon records), finds the
+packages each one installed, and checks each distinct package once. Each row adds how many
+recorded commands installed the package, plus when, by which runtime and in which session it was
+last installed.
+
+```bash title="Examples"
+beacon packages scan --since 7d
+beacon packages scan --harness claude_code --fail-on-vuln high
+beacon packages scan --log-path ./ci-session.jsonl --strict --json
+```
+
+- The log is the local runtime log, read together with the archives Beacon's local views read,
+  or the file named by `--log-path`. `--system` reads the system log.
+- `--since` and `--until` take a duration back from now (`24h`, `7d`), a date (`YYYY-MM-DD`,
+  local midnight) or an RFC3339 time.
+- A tool call recorded by more than one event (a pre-tool record and its result) counts as one
+  install when the runtime names the call.
+- A tool call that was denied, by you or by a policy, ran nothing and is left out, as are
+  approval and policy records themselves. When the runtime names no call, a denial leaves out the
+  records of the same command in the same session in the minute before it.
+- A recorded command is read with the working directory its session recorded, so that
+  directory's project config decides which packages are held back as private.
+- At most 1024 distinct package URLs are sent per run, starting with the most recently installed,
+  which fits in one organization-route request. Without a token only exact npm releases are sent,
+  so only they count. Any beyond that are listed as `unchecked` (`limit`), so narrow the window
+  to check them.
+
+Levels, the Socket token and the exit status work the same way as for `check`; with `--strict`,
+a recorded command that was not read to its end also fails the scan. In `--json`, each
+package also has `installs`, `first_seen` and `last_seen` (`time`, `harness`, `session`), and the
+top level has `commands` and `incomplete_commands`.
+
 ## Network and privacy
 
-Only an explicit `beacon packages` command reaches Socket. Hooks, plugins and background jobs
+Only an explicit `beacon packages` command reaches Socket. `scan` sends only package URLs: never the recorded command lines, runtimes, sessions or times. Hooks, plugins and background jobs
 never do. A request carries only package URLs (for example `pkg:npm/left-pad@1.3.0`), the
 User-Agent and, on the organization route, your token. It never carries the command line, its
 environment variables or paths.

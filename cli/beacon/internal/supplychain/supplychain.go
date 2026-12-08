@@ -35,6 +35,8 @@ const (
 	// a config file it reads, an option, or for Go GOPRIVATE, GONOPROXY, GONOSUMDB, GOINSECURE
 	// or GOPROXY says so.
 	SkipConfiguredRegistry = "configured_registry"
+	// SkipLimit is a package past the most a scan sends in one run (cmd's packages scan).
+	SkipLimit = "limit"
 )
 
 // Levels of a Result, from worst to best. Every Result has exactly one.
@@ -188,7 +190,7 @@ type Report struct {
 	Results []Result `json:"packages"`
 }
 
-// Check asks Socket about every package that has a package URL, each distinct package URL once,
+// Check asks Socket about every package that has a package URL and is not Skipped, each distinct package URL once,
 // and returns one Result per package in the order given. With a token it uses the organization
 // route; without one, the anonymous malware route, which answers only for exact npm releases.
 func Check(ctx context.Context, client *socketapi.Client, pkgs []Package) (Report, error) {
@@ -197,7 +199,7 @@ func Check(ctx context.Context, client *socketapi.Client, pkgs []Package) (Repor
 	seen := map[string]bool{}
 	for i, p := range pkgs {
 		report.Results[i] = Result{Package: p, Status: StatusSkipped, Level: LevelUnchecked}
-		if p.PURL != "" && !seen[p.PURL] {
+		if p.PURL != "" && p.Skipped == "" && !seen[p.PURL] {
 			seen[p.PURL] = true
 			purls = append(purls, p.PURL)
 		}
@@ -229,7 +231,7 @@ func Check(ctx context.Context, client *socketapi.Client, pkgs []Package) (Repor
 	}
 	for i := range report.Results {
 		r := &report.Results[i]
-		if r.PURL == "" {
+		if r.PURL == "" || r.Skipped != "" {
 			continue
 		}
 		v, ok := byPURL[r.PURL]
