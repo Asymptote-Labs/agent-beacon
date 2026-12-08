@@ -177,12 +177,78 @@ func TestCrushBinaryIsSilentForEveryFixture(t *testing.T) {
 			if stdout != "" || code != 0 {
 				t.Fatalf("stdout = %q, exit = %d (stderr %q); want zero bytes and 0", stdout, code, stderr)
 			}
-			if fixture.name != "turn_start" {
-				if _, err := os.Stat(logPath); err != nil {
-					t.Fatalf("nothing logged: %v (stderr %q)", err, stderr)
-				}
-			}
+			requireCrushActions(t, fixture.name, crushActionsIn(t, logPath))
 		})
+	}
+}
+
+// crushFixtureActions is what each fixture must write, in order, worked out from what the Crush
+// event means rather than from the adapter: a new fixture fails until it is listed here.
+var crushFixtureActions = map[string][]string{
+	"session_start":        {"session.started"},
+	"session_start_resume": {"session.started"},
+	"session_end":          {"session.ended"},
+	"turn_start":           nil, // Crush sends no prompt text: nothing to record
+	"turn_end":             {"agent.message", "tool.completed"},
+	"turn_end_empty_reply": {"tool.completed"},
+	"stop_failure":         {"tool.completed"},
+	"interrupt":            {"tool.completed"},
+	"post_compact":         {"session.compacted"},
+
+	"pre_tool_use_bash": {"tool.invoked"},
+	"pre_tool_use_view": {"tool.invoked"},
+	"pre_tool_use_mcp":  {"tool.invoked"},
+
+	"post_tool_use_view":                  {"file.read"},
+	"post_tool_use_edit":                  {"file.modified"},
+	"post_tool_use_multiedit":             {"file.modified"},
+	"post_tool_use_write":                 {"file.modified"},
+	"post_tool_use_download":              {"file.modified"},
+	"post_tool_use_lsp_replace_symbol":    {"file.modified"},
+	"post_tool_use_bash":                  {"command.executed"},
+	"post_tool_use_bash_success":          {"command.executed"},
+	"post_tool_use_bash_exit_code":        {"command.executed"},
+	"post_tool_use_bash_forged_exit_code": {"command.executed"},
+	"post_tool_use_fetch":                 {"tool.completed"},
+	"post_tool_use_lsp_rename":            {"tool.completed"},
+	"post_tool_use_mcp":                   {"mcp.tool_invoked"},
+	"post_tool_use_mcp_hashed":            {"mcp.tool_invoked"},
+	"post_tool_use_mcp_legacy":            {"mcp.tool_invoked"},
+
+	"post_tool_use_failure_bash":   {"tool.failed"},
+	"post_tool_use_failure_view":   {"tool.failed"},
+	"post_tool_use_failure_denied": {"tool.failed"},
+
+	"permission_request_bash":     {"approval.requested"},
+	"permission_request_edit":     {"approval.requested"},
+	"permission_request_write":    {"approval.requested"},
+	"permission_result_granted":   {"approval.allowed"},
+	"permission_result_denied":    {"approval.denied"},
+	"permission_result_cancelled": {"approval.denied"},
+}
+
+// crushActionsIn returns the event.action of every line written to logPath, in order; a missing
+// log is no events.
+func crushActionsIn(t *testing.T, logPath string) []string {
+	t.Helper()
+	if _, err := os.Stat(logPath); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	var actions []string
+	for _, event := range crushEventsWritten(t, logPath) {
+		actions = append(actions, leaf(event, "event", "action"))
+	}
+	return actions
+}
+
+func requireCrushActions(t *testing.T, fixture string, got []string) {
+	t.Helper()
+	want, listed := crushFixtureActions[fixture]
+	if !listed {
+		t.Fatalf("fixture %s has no expected actions in crushFixtureActions", fixture)
+	}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("%s wrote %v, want %v", fixture, got, want)
 	}
 }
 

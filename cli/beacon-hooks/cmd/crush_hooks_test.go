@@ -164,14 +164,12 @@ func TestCrushEveryPayloadIsSilentAndExitsZero(t *testing.T) {
 			}
 			var payload map[string]interface{}
 			_ = json.Unmarshal(fixture.data, &payload)
-			event := crushEventName(payload)
+			event := crushEventName(decodeCrushPayload(payload))
 			if event == "" {
 				t.Fatalf("fixture %s names no registered event", fixture.path)
 			}
+			requireCrushActions(t, fixture.name, crushActionsIn(t, logPath))
 			events := crushEventsWritten(t, logPath)
-			if event != "TurnStart" && len(events) == 0 {
-				t.Fatalf("%s wrote no event", event)
-			}
 			for _, written := range events {
 				for _, check := range []struct{ got, want, name string }{
 					{leaf(written, "harness", "name"), "crush", "harness.name"},
@@ -210,15 +208,15 @@ func TestCrushEventNamesNormalizeLikeCrush(t *testing.T) {
 		"PreCompact":            "", // not registered: it can block compaction
 		"SessionHeartbeat":      "",
 	} {
-		if got := crushEventName(map[string]interface{}{"hook_event_name": in}); got != want {
+		if got := crushEventName(crushPayload{HookEventName: in}); got != want {
 			t.Errorf("crushEventName(%q) = %q, want %q", in, got, want)
 		}
 	}
-	if got := len(supportedCrushEvents()); got != 12 {
-		t.Errorf("supportedCrushEvents() has %d entries, want the 12 registered events", got)
+	if got := len(registeredCrushEvents()); got != 12 {
+		t.Errorf("registeredCrushEvents() has %d entries, want the 12 registered events", got)
 	}
 	t.Setenv("CRUSH_EVENT", "TurnEnd")
-	if got := crushEventName(map[string]interface{}{}); got != "TurnEnd" {
+	if got := crushEventName(crushPayload{}); got != "TurnEnd" {
 		t.Errorf("CRUSH_EVENT fallback = %q, want TurnEnd", got)
 	}
 }
@@ -551,6 +549,27 @@ func TestCrushPermissionRequestFromARealEdit(t *testing.T) {
 	event := crushOnly(t, logPath, "approval.requested")
 	if leaf(event, "tool", "name") != "edit" {
 		t.Fatalf("tool.name = %q", leaf(event, "tool", "name"))
+	}
+	if got := leaf(event, "file", "path"); got != "/work/project/README.md" {
+		t.Fatalf("file.path = %q", got)
+	}
+}
+
+// Crush sends tool_response as a string (hooks/input.go, *string). A payload that breaks that
+// contract loses only the response: json.Unmarshal skips the mistyped field and keeps the rest, so
+// the session, tool and action are still recorded.
+func TestCrushMistypedFieldKeepsTheRestOfThePayload(t *testing.T) {
+	logPath := crushTestSetup(t)
+	payload := `{"hook_event_name":"PostToolUse","session_id":"s-typed","cwd":"/work/project",` +
+		`"tool_name":"view","tool_input":{"file_path":"README.md"},"tool_use_id":"call_9",` +
+		`"tool_response":{"unexpected":"object"}}`
+	stdout, _, code := runCrushRaw(t, []byte(payload))
+	if code != 0 || stdout != "" {
+		t.Fatalf("exit = %d, stdout = %q; want 0 and nothing", code, stdout)
+	}
+	event := crushOnly(t, logPath, "file.read")
+	if got := leaf(event, "session", "id"); got != "s-typed" {
+		t.Fatalf("session.id = %q, want s-typed", got)
 	}
 	if got := leaf(event, "file", "path"); got != "/work/project/README.md" {
 		t.Fatalf("file.path = %q", got)

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -68,8 +69,8 @@ var crushEvents = map[string]string{
 	"postcompact":        "PostCompact",
 }
 
-// supportedCrushEvents is the registered list in Crush's own spelling, for the installer and tests.
-func supportedCrushEvents() []string {
+// registeredCrushEvents is the registered list in Crush's own spelling, for the installer and tests.
+func registeredCrushEvents() []string {
 	out := make([]string, 0, len(crushEvents))
 	for _, name := range crushEvents {
 		out = append(out, name)
@@ -77,9 +78,27 @@ func supportedCrushEvents() []string {
 	return out
 }
 
+// crushPayload is the part of Crush's hook payload (hooks/input.go, Payload) the adapter decides
+// on. Crush spells the session only session_id (no camelCase alias), and tool_response is a string. tool_input stays a map: its shape is the tool's own arguments, and the shared tool readers
+// take it that way.
+type crushPayload struct {
+	Event                string                 `json:"event"`
+	HookEventName        string                 `json:"hook_event_name"`
+	SessionID            string                 `json:"session_id"`
+	Cwd                  string                 `json:"cwd"`
+	ToolName             string                 `json:"tool_name"`
+	ToolInput            map[string]interface{} `json:"tool_input"`
+	ToolResponse         string                 `json:"tool_response"`
+	LastAssistantMessage string                 `json:"last_assistant_message"`
+	Decision             string                 `json:"decision"`
+}
+
 // crushEventName resolves the event this payload is for, or "" when it names none Beacon knows.
-func crushEventName(input map[string]interface{}) string {
-	name := getFirstStr(input, "hook_event_name", "event")
+func crushEventName(payload crushPayload) string {
+	name := payload.HookEventName
+	if name == "" {
+		name = payload.Event
+	}
 	if name == "" {
 		name = os.Getenv("CRUSH_EVENT")
 	}
@@ -106,25 +125,26 @@ func runCrushEvent(cmd *cobra.Command, args []string) {
 
 // handleCrushEvent maps one payload to Beacon events. runCrushEvent recovers its panics.
 func handleCrushEvent() {
-	input, ok := readCrushPayload()
+	input, payload, ok := readCrushPayload()
 	if !ok {
 		return
 	}
-	event := crushEventName(input)
+	event := crushEventName(payload)
 	if event == "" {
 		// A future Crush event (or a payload with no name): nothing Beacon can describe truthfully.
 		return
 	}
-	sessionID := getFirstStr(input, "session_id", "sessionId")
+	sessionID := payload.SessionID
 	if sessionID == "" {
 		sessionID = os.Getenv("CRUSH_SESSION_ID")
 		if sessionID != "" {
 			input["session_id"] = sessionID
 		}
 	}
-	if getFirstStr(input, "cwd") == "" {
+	if payload.Cwd == "" {
 		if cwd := os.Getenv("CRUSH_CWD"); cwd != "" {
 			input["cwd"] = cwd
+			payload.Cwd = cwd
 		}
 	}
 	logger := newHookLogger("crush-event", crushPlatform, sessionID)
@@ -135,23 +155,38 @@ func handleCrushEvent() {
 			return
 		}
 	}
-	for _, ev := range crushEndpointEvents(event, input, sessionID) {
+	for _, ev := range crushEndpointEvents(event, payload, input, sessionID) {
 		emitHookEvent(logger, ev.action, ev.category, ev.severity, ev.message, input, ev.fields)
 	}
 }
 
-// readCrushPayload decodes stdin (one JSON value; the decoder replaces invalid UTF-8 with U+FFFD). Empty, non-JSON or non-object input is reported on stderr and
-// recorded as nothing.
-func readCrushPayload() (map[string]interface{}, bool) {
+// readCrushPayload decodes stdin (one JSON value; the decoder replaces invalid UTF-8 with U+FFFD)
+// into the raw map the shared hook helpers take and the typed payload the adapter decides on.
+// Empty, non-JSON or non-object input is reported on stderr and recorded as nothing. A field of an
+// unexpected type is left empty and reported; the rest of the payload is still used.
+func readCrushPayload() (map[string]interface{}, crushPayload, bool) {
 	input, err := readStdinJSON()
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "beacon-hooks crush-event: unreadable payload, nothing recorded: %v\n", err)
-		return nil, false
+		return nil, crushPayload{}, false
 	}
 	if input == nil {
 		input = map[string]interface{}{}
 	}
-	return input, true
+	return input, decodeCrushPayload(input), true
+}
+
+// decodeCrushPayload reads the typed payload out of the decoded JSON object.
+func decodeCrushPayload(input map[string]interface{}) crushPayload {
+	var payload crushPayload
+	encoded, err := json.Marshal(input)
+	if err == nil {
+		err = json.Unmarshal(encoded, &payload)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "beacon-hooks crush-event: payload field ignored: %v\n", err)
+	}
+	return payload
 }
 
 // crushToolKind is what a Crush tool does, by its exact name (internal/agent/tools).
@@ -235,9 +270,9 @@ func crushPolicyDenial(reason string, phase policycontract.Phase) *policyDenial 
 
 // crushToolFields builds the shared tool fields and then corrects what the shared readers guess
 // from substrings: the file operation, and whether the call is MCP at all.
-func crushToolFields(input map[string]interface{}, response map[string]interface{}) (map[string]interface{}, crushToolKind) {
-	name := getFirstStr(input, "tool_name")
-	toolInput := firstMap(input, "tool_input")
+func crushToolFields(payload crushPayload, response map[string]interface{}) (map[string]interface{}, crushToolKind) {
+	name := payload.ToolName
+	toolInput := payload.ToolInput
 	fields := toolFieldsWithResponse(name, toolInput, response)
 	kind := crushToolKindFor(name)
 	if file, ok := fields["file"].(map[string]interface{}); ok {
@@ -250,7 +285,7 @@ func crushToolFields(input map[string]interface{}, response map[string]interface
 			file["operation"] = "create"
 		}
 		if path, _ := file["path"].(string); path != "" && !crushPathIsAbs(path) {
-			if cwd := getFirstStr(input, "cwd"); cwd != "" {
+			if cwd := payload.Cwd; cwd != "" {
 				path = filepath.Join(cwd, path)
 				file["path"] = path
 				fields["tool"] = mergeNested(fields["tool"], map[string]interface{}{"path": path})
@@ -298,24 +333,25 @@ func crushPathIsAbs(path string) bool {
 	return filepath.IsAbs(path) || strings.HasPrefix(path, "/")
 }
 
-func crushOne(action, category, severity, message string, fields map[string]interface{}) []normalizedEvent {
+func singleCrushEvent(action, category, severity, message string, fields map[string]interface{}) []normalizedEvent {
 	return []normalizedEvent{{action: action, category: category, severity: severity, message: "Crush " + message, fields: fields}}
 }
 
 // crushEndpointEvents maps one payload onto the events it justifies.
-func crushEndpointEvents(event string, input map[string]interface{}, sessionID string) []normalizedEvent {
+// input is the raw object, for the shared session reader; every decision reads payload.
+func crushEndpointEvents(event string, payload crushPayload, input map[string]interface{}, sessionID string) []normalizedEvent {
 	fields := sessionFieldsForPlatform(sessionID, input, crushPlatform)
 	switch event {
 	case "SessionStart":
-		return crushOne("session.started", "session", "info", "session started", fields)
+		return singleCrushEvent("session.started", "session", "info", "session started", fields)
 	case "SessionEnd":
-		return crushOne("session.ended", "session", "info", "session ended", fields)
+		return singleCrushEvent("session.ended", "session", "info", "session ended", fields)
 	case "TurnStart":
 		// Crush sends no prompt text, and a turn start with nothing in it is no event Beacon has.
 		return nil
 	case "TurnEnd":
 		var events []normalizedEvent
-		reply := getFirstStr(input, "last_assistant_message")
+		reply := payload.LastAssistantMessage
 		if ev := assistantMessageEvent(cloneFields(fields), reply); ev.action != "" {
 			events = append(events, ev)
 		}
@@ -325,15 +361,15 @@ func crushEndpointEvents(event string, input map[string]interface{}, sessionID s
 	case "Interrupt":
 		return []normalizedEvent{crushTurnEnd(fields, "aborted", "info", "")}
 	case "PostCompact":
-		return crushOne("session.compacted", "session", "info", "context compaction completed", fields)
+		return singleCrushEvent("session.compacted", "session", "info", "context compaction completed", fields)
 	case "PermissionRequest", "PermissionResult":
-		return crushApprovalEvents(event, input, fields)
+		return crushApprovalEvents(event, payload, fields)
 	case "PreToolUse":
-		toolFields, _ := crushToolFields(input, nil)
+		toolFields, _ := crushToolFields(payload, nil)
 		mergeMap(fields, toolFields)
-		return crushOne("tool.invoked", "tool", "info", "tool invocation observed", fields)
+		return singleCrushEvent("tool.invoked", "tool", "info", "tool invocation observed", fields)
 	case "PostToolUse", "PostToolUseFailure":
-		return crushToolResultEvents(event, input, fields)
+		return crushToolResultEvents(event, payload, fields)
 	}
 	return nil
 }
@@ -352,12 +388,12 @@ func crushTurnEnd(fields map[string]interface{}, status, severity, errorType str
 // crushApprovalEvents records the permission prompt Crush showed and how it was answered. Both
 // are real (Crush fires them only when a person saw a prompt; auto-approved calls fire neither),
 // so they are observed. Nothing is ever synthesized from PreToolUse.
-func crushApprovalEvents(event string, input, fields map[string]interface{}) []normalizedEvent {
-	toolFields, _ := crushToolFields(input, nil)
+func crushApprovalEvents(event string, payload crushPayload, fields map[string]interface{}) []normalizedEvent {
+	toolFields, _ := crushToolFields(payload, nil)
 	mergeMap(fields, toolFields)
 	action, decision, message := "approval.requested", "requested", "permission request observed"
 	if event == "PermissionResult" {
-		switch strings.ToLower(strings.TrimSpace(getFirstStr(input, "decision"))) {
+		switch strings.ToLower(strings.TrimSpace(payload.Decision)) {
 		case "granted":
 			action, decision, message = "approval.allowed", "approve", "permission granted"
 		case "denied":
@@ -370,19 +406,19 @@ func crushApprovalEvents(event string, input, fields map[string]interface{}) []n
 		}
 	}
 	fields["approval"] = map[string]interface{}{"required": true, "decision": decision}
-	return crushOne(action, "approval", "info", message, fields)
+	return singleCrushEvent(action, "approval", "info", message, fields)
 }
 
-func crushToolResultEvents(event string, input, fields map[string]interface{}) []normalizedEvent {
-	output := getFirstStr(input, "tool_response")
+func crushToolResultEvents(event string, payload crushPayload, fields map[string]interface{}) []normalizedEvent {
+	output := payload.ToolResponse
 	var response map[string]interface{}
 	if output != "" {
 		response = contentBlockResponse([]interface{}{map[string]interface{}{"type": "text", "text": output}})
 	}
-	toolFields, kind := crushToolFields(input, response)
+	toolFields, kind := crushToolFields(payload, response)
 	mergeMap(fields, toolFields)
-	name := getFirstStr(input, "tool_name")
-	toolInput := firstMap(input, "tool_input")
+	name := payload.ToolName
+	toolInput := payload.ToolInput
 
 	if kind == crushKindShell {
 		// Crush's bash result carries output, not a status (see below): a missing exit code is not 0.
@@ -399,7 +435,7 @@ func crushToolResultEvents(event string, input, fields map[string]interface{}) [
 
 	if event == "PostToolUseFailure" {
 		fields["error"] = map[string]interface{}{"type": "tool_error"}
-		return crushOne("tool.failed", "tool", "high", "tool failed", fields)
+		return singleCrushEvent("tool.failed", "tool", "high", "tool failed", fields)
 	}
 
 	action, category, message := "tool.completed", "tool", "tool completed"
@@ -424,5 +460,5 @@ func crushToolResultEvents(event string, input, fields map[string]interface{}) [
 		action, category, message = "mcp.tool_invoked", "mcp", "MCP tool invoked"
 	}
 	applyIngestedToolResult(fields, action, name, response)
-	return crushOne(action, category, "info", message, fields)
+	return singleCrushEvent(action, category, "info", message, fields)
 }

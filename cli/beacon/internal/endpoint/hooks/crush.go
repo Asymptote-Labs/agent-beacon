@@ -163,41 +163,70 @@ func CrushHookStatus(opts CrushOptions) CrushStatus {
 	if logPath == "" {
 		logPath = defaultLogPath(opts.UserMode)
 	}
-	data, err := os.ReadFile(path)
-	if err != nil && !os.IsNotExist(err) {
-		status.Message = err.Error()
-		return status
-	}
-	state := crushInstallState(data, crushWantedHooks(binaryPath, logPath, endpointConfigPathForHook(logPath, opts.UserMode)))
+	data, readErr := os.ReadFile(path)
+	state := classifyCrushConfig(data, readErr, crushWantedHooks(binaryPath, logPath, endpointConfigPathForHook(logPath, opts.UserMode)))
 	status.State = string(state)
-	status.Installed = state == crushInstalled || state == crushStale || state == crushModified
-	switch state {
-	case crushAbsent:
-		status.Message = "Crush endpoint hooks are not installed"
-	case crushInstalled:
-		status.Message = "Crush endpoint hooks are installed"
-	case crushStale:
-		status.Message = "Crush endpoint hooks are installed but run a hooks binary or log other than this install's; run `beacon endpoint hooks install --harness crush` to update them"
-	case crushModified:
-		status.Message = "Crush endpoint hooks are installed but differ from what Beacon writes (an event or timeout was changed); reinstall to restore them"
-	case crushUnreadable:
-		status.Message = "crush.json is not strict JSON with an object `hooks`; Beacon will not edit it until it is fixed"
+	status.Installed = state.hasBeaconHooks()
+	status.Message = state.statusMessage()
+	if state == crushReadFailed {
+		status.Message += ": " + readErr.Error()
 	}
 	return status
 }
 
-// crushState is what crush.json says about Beacon's install.
+// crushState is what crush.json says about Beacon's install. Every state comes from
+// classifyCrushConfig; each one has exactly one status message.
 type crushState string
 
 const (
 	crushAbsent     crushState = "absent"
 	crushInstalled  crushState = "installed"
-	crushStale      crushState = "stale"    // Beacon entries with another binary, log or config path
-	crushModified   crushState = "modified" // Beacon's commands, but the set or timeouts differ
-	crushUnreadable crushState = "unreadable"
+	crushStale      crushState = "stale"       // Beacon entries with another binary, log or config path
+	crushModified   crushState = "modified"    // Beacon's commands, but the set or timeouts differ
+	crushUnreadable crushState = "unreadable"  // read, but not strict JSON with an object `hooks`
+	crushReadFailed crushState = "read_failed" // the file exists and could not be read
 )
 
-// crushInstallState reduces crush.json's bytes and the hooks an install would write to a state.
+// hasBeaconHooks reports whether the state means some Beacon entry is in the file.
+func (s crushState) hasBeaconHooks() bool {
+	return s == crushInstalled || s == crushStale || s == crushModified
+}
+
+// statusMessage is what `beacon endpoint hooks status` says for the state.
+func (s crushState) statusMessage() string {
+	switch s {
+	case crushAbsent:
+		return "Crush endpoint hooks are not installed"
+	case crushInstalled:
+		return "Crush endpoint hooks are installed"
+	case crushStale:
+		return "Crush endpoint hooks are installed but run a hooks binary or log other than this install's; run `beacon endpoint hooks install --harness crush` to update them"
+	case crushModified:
+		return "Crush endpoint hooks are installed but differ from what Beacon writes (an event or timeout was changed); reinstall to restore them"
+	case crushUnreadable:
+		return "crush.json is not strict JSON with an object `hooks`; Beacon will not edit it until it is fixed"
+	case crushReadFailed:
+		return "crush.json could not be read"
+	}
+	return "unknown Crush hook state " + string(s)
+}
+
+// classifyCrushConfig is the one pure classification of crush.json: the result of reading it
+// (bytes, or the read error) and the hooks this install would write give its state. A missing
+// file is absent; any other read error is crushReadFailed, never mistaken for absent.
+func classifyCrushConfig(data []byte, readErr error, want []crushHook) crushState {
+	switch {
+	case errors.Is(readErr, os.ErrNotExist):
+		return crushAbsent
+	case readErr != nil:
+		return crushReadFailed
+	}
+	return crushInstallState(data, want)
+}
+
+// crushInstallState classifies crush.json's bytes against the hooks an install would write.
+// An entry whose command is not one this install writes (another binary, log or config path)
+// makes the install stale, even when other entries are current: reinstalling fixes both.
 func crushInstallState(data []byte, want []crushHook) crushState {
 	doc, err := decodeCrushConfig(data)
 	if err != nil {
@@ -244,7 +273,7 @@ func removeCrushHooks(path string) (bool, error) {
 	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	} else if err != nil {
-		return false, err
+		return false, fmt.Errorf("crush: stat %s: %w", path, err)
 	}
 	removed := false
 	err := editCrushConfig(path, func(original []byte) ([]byte, error) {
@@ -279,11 +308,11 @@ func isCrushInstalledAt(path string) bool {
 // symlinked crush.json (dotfiles) stays a link.
 func editCrushConfig(path string, edit func([]byte) ([]byte, error)) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
+		return fmt.Errorf("crush: create config directory %s: %w", filepath.Dir(path), err)
 	}
 	lockFile, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return err
+		return fmt.Errorf("crush: open lock file %s.lock: %w", path, err)
 	}
 	defer lockFile.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), crushLockWait)
@@ -298,7 +327,7 @@ func editCrushConfig(path string, edit func([]byte) ([]byte, error)) error {
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
 		real = resolved
 	} else if !errors.Is(err, os.ErrNotExist) {
-		return err
+		return fmt.Errorf("crush: resolve symlink %s: %w", path, err)
 	}
 	mode := os.FileMode(0o600)
 	original, err := os.ReadFile(real)
@@ -310,7 +339,7 @@ func editCrushConfig(path string, edit func([]byte) ([]byte, error)) error {
 	case errors.Is(err, os.ErrNotExist):
 		original = nil
 	default:
-		return err
+		return fmt.Errorf("crush: read %s: %w", real, err)
 	}
 
 	updated, err := edit(original)
@@ -329,7 +358,10 @@ func editCrushConfig(path string, edit func([]byte) ([]byte, error)) error {
 			return err
 		}
 	}
-	return writeFileAtomic(real, updated, mode)
+	if err := writeFileAtomic(real, updated, mode); err != nil {
+		return fmt.Errorf("crush: replace %s: %w", real, err)
+	}
+	return nil
 }
 
 // backupCrushConfig copies the config beside itself as <file>.beacon.<UTC time>.bak (0600), the
@@ -344,7 +376,7 @@ func backupCrushConfig(path string, data []byte) error {
 		target = fmt.Sprintf("%s.%d.bak", base, i)
 	}
 	if err := os.WriteFile(target, data, 0o600); err != nil {
-		return err
+		return fmt.Errorf("crush: write backup %s: %w", target, err)
 	}
 	pruneCrushBackups(path)
 	return nil

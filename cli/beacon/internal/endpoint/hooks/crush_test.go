@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -216,7 +218,7 @@ func TestCrushReinstallReplacesAStaleBinaryAndBacksUp(t *testing.T) {
 	}
 }
 
-func TestCrushInstallState(t *testing.T) {
+func TestClassifyCrushConfig(t *testing.T) {
 	want := crushWantedHooks(crushTestBinary, crushTestLog, crushTestConfig)
 	installed, err := spliceCrushHooks(nil, want)
 	if err != nil {
@@ -227,20 +229,81 @@ func TestCrushInstallState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	install := func(binary, log, config string) []byte {
+		data, err := spliceCrushHooks(nil, crushWantedHooks(binary, log, config))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return data
+	}
+	// One entry still runs an earlier install's log; the other eleven are current.
+	mixed := bytes.Replace(installed, []byte(crushTestLog), []byte("/var/log/old-beacon/runtime.jsonl"), 1)
+	if bytes.Equal(mixed, installed) {
+		t.Fatal("test setup: the log path is not in the command")
+	}
+	permission := fmt.Errorf("open crush.json: %w", fs.ErrPermission)
+
 	for name, tc := range map[string]struct {
-		data []byte
-		want crushState
+		data    []byte
+		readErr error
+		want    crushState
 	}{
-		"missing":   {nil, crushAbsent},
-		"no hooks":  {[]byte(`{"options": {}}`), crushAbsent},
-		"installed": {installed, crushInstalled},
-		"modified":  {modified, crushModified},
-		"removed":   {dropped, crushAbsent},
-		"broken":    {[]byte(`{`), crushUnreadable},
+		"file missing":                 {nil, fs.ErrNotExist, crushAbsent},
+		"read refused":                 {nil, permission, crushReadFailed},
+		"empty file":                   {nil, nil, crushAbsent},
+		"no hooks":                     {[]byte(`{"options": {}}`), nil, crushAbsent},
+		"installed":                    {installed, nil, crushInstalled},
+		"timeout changed":              {modified, nil, crushModified},
+		"removed":                      {dropped, nil, crushAbsent},
+		"not strict JSON":              {[]byte(`{`), nil, crushUnreadable},
+		"another binary":               {install("/old/beacon-hooks", crushTestLog, crushTestConfig), nil, crushStale},
+		"another log":                  {install(crushTestBinary, "/var/log/other/runtime.jsonl", crushTestConfig), nil, crushStale},
+		"another endpoint config":      {install(crushTestBinary, crushTestLog, "/etc/other/config.json"), nil, crushStale},
+		"one entry from older install": {mixed, nil, crushStale},
 	} {
-		if got := crushInstallState(tc.data, want); got != tc.want {
+		if got := classifyCrushConfig(tc.data, tc.readErr, want); got != tc.want {
 			t.Errorf("%s: state = %s, want %s", name, got, tc.want)
 		}
+	}
+}
+
+// Every state has its own status message, and only states with Beacon entries count as installed.
+func TestCrushStateMessagesAndInstalled(t *testing.T) {
+	seen := map[string]crushState{}
+	for _, state := range []crushState{crushAbsent, crushInstalled, crushStale, crushModified, crushUnreadable, crushReadFailed} {
+		message := state.statusMessage()
+		if strings.HasPrefix(message, "unknown") {
+			t.Errorf("%s has no status message", state)
+		}
+		if other, dup := seen[message]; dup {
+			t.Errorf("%s and %s share a message", state, other)
+		}
+		seen[message] = state
+		wantInstalled := state == crushInstalled || state == crushStale || state == crushModified
+		if state.hasBeaconHooks() != wantInstalled {
+			t.Errorf("%s: hasBeaconHooks = %v", state, !wantInstalled)
+		}
+	}
+}
+
+// A crush.json that exists but cannot be read is reported as read_failed with the OS error, not as
+// an empty state or as absent.
+func TestCrushHookStatusReportsAReadFailure(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CRUSH_GLOBAL_CONFIG", dir)
+	// A directory where the file should be: os.ReadFile fails on every OS, as root too.
+	if err := os.Mkdir(filepath.Join(dir, crushConfigFileName), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	status := CrushHookStatus(CrushOptions{UserMode: true, LogPath: crushTestLog})
+	if status.State != string(crushReadFailed) {
+		t.Fatalf("state = %q, want %q (message %q)", status.State, crushReadFailed, status.Message)
+	}
+	if status.Installed {
+		t.Fatal("an unreadable file reported as installed")
+	}
+	if !strings.HasPrefix(status.Message, crushReadFailed.statusMessage()+": ") {
+		t.Fatalf("message = %q, want the read error after the state message", status.Message)
 	}
 }
 
