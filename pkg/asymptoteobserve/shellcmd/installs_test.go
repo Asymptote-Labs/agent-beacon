@@ -98,6 +98,39 @@ func TestPackageInstalls(t *testing.T) {
 		{"uv run pip install numpy", []string{"pip:pypi:registry:numpy@"}},
 		{"bash -c 'npm i colors@1.4.1'", []string{"npm:npm:registry:colors@1.4.1"}},
 		{"cd app && npm install left-pad && npm test", []string{"npm:npm:registry:left-pad@"}},
+		// A registry named before the subcommand, in both forms, for each JavaScript manager.
+		{"npm --registry https://npm.evil.example install foo", []string{"npm:npm:registry:foo@ registry=https://npm.evil.example"}},
+		{"npm --registry=https://npm.evil.example i foo", []string{"npm:npm:registry:foo@ registry=https://npm.evil.example"}},
+		{"pnpm --registry https://r.example add foo", []string{"pnpm:npm:registry:foo@ registry=https://r.example"}},
+		{"yarn --registry https://r.example global add foo", []string{"yarn:npm:registry:foo@ registry=https://r.example"}},
+		{"yarn global --registry https://r.example add foo", []string{"yarn:npm:registry:foo@ registry=https://r.example"}},
+		{"bun --registry=https://r.example add foo", []string{"bun:npm:registry:foo@ registry=https://r.example"}},
+		// The registry after the subcommand wins over one before it.
+		{"npm --registry https://a.example i --registry https://b.example foo", []string{"npm:npm:registry:foo@ registry=https://b.example"}},
+		// npm's -C is --prefix: its directory is not a package, before or after the subcommand.
+		{"npm i -C web lodash", []string{"npm:npm:registry:lodash@"}},
+		{"npm -C web install lodash", []string{"npm:npm:registry:lodash@"}},
+		// A short cluster's last letter takes the next word (-qr file), or the rest of the
+		// cluster (-rfile).
+		{"pip install -qr requirements.txt", nil},
+		{"pip install -Ur requirements.txt -Uc constraints.txt", nil},
+		{"pip install -rrequirements.txt flask", []string{"pip:pypi:registry:flask@"}},
+		{"pip install -qi https://pypi.corp.example/simple lib", []string{"pip:pypi:registry:lib@ registry=https://pypi.corp.example/simple"}},
+		// A git or URL spec with an @ in it (a ref, an SSH user, a URL user).
+		{"pip install git+https://github.com/org/repo.git@v1.0", []string{"pip:pypi:git:@"}},
+		{"pip install git+ssh://git@github.com/org/repo.git", []string{"pip:pypi:git:@"}},
+		{"pip install 'lib @ git+ssh://git@github.com/org/lib.git@v2'", []string{"pip:pypi:git:lib@"}},
+		{"pip install https://user@files.example/pkg-1.0.tar.gz", []string{"pip:pypi:path:@"}},
+		{"pip install 'https://user@files.example/download?pkg=1'", []string{"pip:pypi:url:@"}},
+		// A local direct reference is a path, as the bare file: form is.
+		{"pip install 'mypkg @ file:///home/u/mypkg'", []string{"pip:pypi:path:mypkg@"}},
+		{"pip install file:///home/u/mypkg", []string{"pip:pypi:path:@"}},
+		// -e values keep their place among the operands.
+		{"pip install -e ./lib requests --editable ./tool httpx", []string{
+			"pip:pypi:path:@", "pip:pypi:registry:requests@", "pip:pypi:path:@", "pip:pypi:registry:httpx@"}},
+		// go's -C before the subcommand.
+		{"go -C ./tools install golang.org/x/tools/cmd/stringer@latest", []string{"go:golang:registry:golang.org/x/tools/cmd/stringer@latest"}},
+		{"go -C=./tools get example.com/mod@v1", []string{"go:golang:registry:example.com/mod@v1"}},
 		// Words that are not installs.
 		{"echo npm install express", nil},
 		{"git commit -m 'pip install requests'", nil},

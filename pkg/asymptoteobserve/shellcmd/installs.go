@@ -69,10 +69,7 @@ func packageInstalls(c *Command) []PackageInstall {
 	case program == "pnpm":
 		return nodeInstalls(args, pnpmGlobalValues, pnpmInstallValues, "add", "install", "i")
 	case program == "yarn":
-		if sub, rest, ok := subcommand(args, yarnGlobalValues); ok && sub == "global" {
-			args = rest
-		}
-		return nodeInstalls(args, yarnGlobalValues, yarnInstallValues, "add")
+		return nodeInstalls(args, yarnGlobalValues, yarnInstallValues, "add", "global")
 	case program == "bun":
 		return nodeInstalls(args, bunGlobalValues, bunInstallValues, "add", "a", "install", "i")
 	case pipProgram.MatchString(program):
@@ -105,25 +102,59 @@ type valueOptions struct {
 	long  []string
 }
 
-func (v valueOptions) takesValue(option string) bool {
-	if strings.HasPrefix(option, "--") {
-		for _, name := range v.long {
-			if name == option {
-				return true
-			}
+// option reads the option at words[i], which is option text: its name (a long name with its
+// dashes, a short one as "-x"), its value when it takes one, and the index of the last word it
+// used. A long option's value follows = or is the next word. A short cluster is read as getopt
+// reads it: its letters are flags up to the first that takes a value, whose value is the rest
+// of the cluster (-rfile) or else the next word (-r file, -qr file). An option that takes no
+// value has no name here.
+func (v valueOptions) option(words []Word, i int) (name string, value Word, hasValue bool, last int) {
+	w := words[i]
+	text := w.Unquoted
+	if strings.HasPrefix(text, "--") {
+		long, attached, ok := strings.Cut(text, "=")
+		switch {
+		case ok:
+			return long, attachedValue(w, attached), true, i
+		case !isOneOf(long, v.long...):
+			return "", Word{}, false, i
+		case i+1 < len(words):
+			return long, words[i+1], true, i + 1
 		}
-		return false
+		return long, Word{}, false, i
 	}
-	// A short cluster takes the next word when its last letter takes a value and no value is
-	// attached: -r file, but not -rfile.
-	return len(option) == 2 && strings.IndexByte(v.short, option[1]) >= 0
+	for j := 1; j < len(text); j++ {
+		if !w.Known && (text[j] == '$' || text[j] == '`') {
+			break // what follows in an unknown word is not option letters
+		}
+		if strings.IndexByte(v.short, text[j]) < 0 {
+			continue
+		}
+		name = "-" + string(text[j])
+		if j+1 < len(text) {
+			return name, attachedValue(w, text[j+1:]), true, i
+		}
+		if i+1 < len(words) {
+			return name, words[i+1], true, i + 1
+		}
+		return name, Word{}, false, i
+	}
+	return "", Word{}, false, i
 }
 
-// installArgs are the words of an install command after its subcommand: its operands and the
-// values of its options, by option name (long names keep their dashes, short ones are "-x").
+// argItem is one operand (name "") or one option's value, in the order the command names them.
+type argItem struct {
+	name string
+	word Word
+}
+
+// installArgs are the words of an install command before or after its subcommand: its operands
+// and the values of its options, by option name (long names keep their dashes, short ones are
+// "-x"), and both in command order.
 type installArgs struct {
 	operands []Word
 	values   map[string][]Word
+	items    []argItem
 }
 
 func (a installArgs) value(names ...string) (Word, bool) {
@@ -135,55 +166,66 @@ func (a installArgs) value(names ...string) (Word, bool) {
 	return Word{}, false
 }
 
+func (a *installArgs) addValue(name string, w Word) {
+	if a.values == nil {
+		a.values = map[string][]Word{}
+	}
+	a.values[name] = append(a.values[name], w)
+	a.items = append(a.items, argItem{name: name, word: w})
+}
+
+func (a *installArgs) addOperand(w Word) {
+	a.operands = append(a.operands, w)
+	a.items = append(a.items, argItem{word: w})
+}
+
 // splitInstallArgs splits words into operands and option values, reading options anywhere, as
 // these package managers do. Everything after -- is an operand.
 func splitInstallArgs(words []Word, opts valueOptions) installArgs {
-	a := installArgs{values: map[string][]Word{}}
+	var a installArgs
 	for i := 0; i < len(words); i++ {
 		text := words[i].Unquoted
 		switch {
 		case text == "--":
-			a.operands = append(a.operands, words[i+1:]...)
+			for _, w := range words[i+1:] {
+				a.addOperand(w)
+			}
 			return a
 		case !isOptionText(text):
-			a.operands = append(a.operands, words[i])
-		case strings.HasPrefix(text, "--") && strings.Contains(text, "="):
-			name, value, _ := strings.Cut(text, "=")
-			a.values[name] = append(a.values[name], attachedValue(words[i], value))
-		case opts.takesValue(text):
-			if i+1 < len(words) {
-				i++
-				a.values[text] = append(a.values[text], words[i])
+			a.addOperand(words[i])
+		default:
+			name, value, ok, last := opts.option(words, i)
+			if ok {
+				a.addValue(name, value)
 			}
-		case !strings.HasPrefix(text, "--") && len(text) > 2 && strings.IndexByte(opts.short, text[1]) >= 0:
-			// -rfile: a short option with its value attached.
-			name := text[:2]
-			a.values[name] = append(a.values[name], attachedValue(words[i], text[2:]))
+			i = last
 		}
 	}
 	return a
 }
 
-// subcommand returns a command's first operand, skipping the global options before it (with
-// their values), and the words after it. ok is false when there is none or it is not a literal.
-func subcommand(words []Word, global valueOptions) (string, []Word, bool) {
+// subcommand returns a command's first operand, the words after it, and the values of the global
+// options before it. ok is false when there is none or it is not a literal.
+func subcommand(words []Word, global valueOptions) (sub string, rest []Word, globals installArgs, ok bool) {
 	for i := 0; i < len(words); i++ {
 		text := words[i].Unquoted
 		switch {
 		case text == "--":
-			return "", nil, false
+			return "", nil, globals, false
 		case isOptionText(text):
-			if !strings.Contains(text, "=") && global.takesValue(text) {
-				i++
+			name, value, ok, last := global.option(words, i)
+			if ok {
+				globals.addValue(name, value)
 			}
+			i = last
 		default:
 			if !words[i].Known {
-				return "", nil, false
+				return "", nil, globals, false
 			}
-			return words[i].Text, words[i+1:], true
+			return words[i].Text, words[i+1:], globals, true
 		}
 	}
-	return "", nil, false
+	return "", nil, globals, false
 }
 
 func isOneOf(s string, list ...string) bool {
@@ -198,8 +240,8 @@ func isOneOf(s string, list ...string) bool {
 // The options of the JavaScript package managers that take a value, before the subcommand
 // (global) and after it.
 var (
-	npmGlobalValues   = valueOptions{short: "w", long: []string{"--prefix", "--userconfig", "--globalconfig", "--cache", "--loglevel", "--workspace", "--registry", "--location", "--script-shell", "--otp"}}
-	npmInstallValues  = valueOptions{short: "w", long: []string{"--registry", "--prefix", "--workspace", "--tag", "--omit", "--include", "--install-strategy", "--cache", "--userconfig", "--globalconfig", "--loglevel", "--before", "--save-prefix", "--otp", "--location", "--cpu", "--os", "--libc", "--script-shell", "--scope", "--node-options", "--fetch-retries", "--fetch-timeout"}}
+	npmGlobalValues   = valueOptions{short: "wC", long: []string{"--prefix", "--userconfig", "--globalconfig", "--cache", "--loglevel", "--workspace", "--registry", "--location", "--script-shell", "--otp"}}
+	npmInstallValues  = valueOptions{short: "wC", long: []string{"--registry", "--prefix", "--workspace", "--tag", "--omit", "--include", "--install-strategy", "--cache", "--userconfig", "--globalconfig", "--loglevel", "--before", "--save-prefix", "--otp", "--location", "--cpu", "--os", "--libc", "--script-shell", "--scope", "--node-options", "--fetch-retries", "--fetch-timeout"}}
 	pnpmGlobalValues  = valueOptions{short: "CF", long: []string{"--dir", "--filter", "--filter-prod", "--workspace-dir", "--loglevel", "--reporter", "--store-dir", "--registry", "--config"}}
 	pnpmInstallValues = valueOptions{short: "CF", long: []string{"--dir", "--filter", "--filter-prod", "--registry", "--store-dir", "--virtual-store-dir", "--reporter", "--loglevel", "--workspace-dir", "--save-catalog-name", "--allow-build", "--config"}}
 	yarnGlobalValues  = valueOptions{long: []string{"--cwd", "--registry", "--cache-folder", "--global-folder", "--modules-folder", "--network-timeout", "--mutex", "--link-folder", "--preferred-cache-folder", "--use-yarnrc"}}
@@ -211,13 +253,26 @@ var (
 // nodeInstalls reads the packages of an npm, pnpm, yarn or bun command whose subcommand is one of
 // subs.
 func nodeInstalls(args []Word, global, values valueOptions, subs ...string) []PackageInstall {
-	sub, rest, ok := subcommand(args, global)
-	if !ok || !isOneOf(sub, subs...) {
+	sub, rest, globals, ok := subcommand(args, global)
+	if ok && sub == "global" && isOneOf("global", subs...) {
+		// yarn global add: global's options come before add.
+		var more installArgs
+		sub, rest, more, ok = subcommand(rest, global)
+		globals.items = append(globals.items, more.items...)
+		for name, vs := range more.values {
+			for _, v := range vs {
+				globals.addValue(name, v)
+			}
+		}
+	}
+	if !ok || sub == "global" || !isOneOf(sub, subs...) {
 		return nil
 	}
 	a := splitInstallArgs(rest, values)
 	registry := ""
 	if w, ok := a.value("--registry"); ok {
+		registry = w.Unquoted
+	} else if w, ok := globals.value("--registry"); ok {
 		registry = w.Unquoted
 	}
 	var out []PackageInstall
@@ -340,7 +395,7 @@ var pipGlobalValues = valueOptions{long: []string{"--log", "--log-file", "--prox
 	"--use-deprecated", "--keyring-provider", "--progress-bar"}}
 
 func pipInstalls(args []Word) []PackageInstall {
-	sub, rest, ok := subcommand(args, pipGlobalValues)
+	sub, rest, _, ok := subcommand(args, pipGlobalValues)
 	if !ok || sub != "install" {
 		return nil
 	}
@@ -376,7 +431,7 @@ var (
 )
 
 func uvInstalls(args []Word) []PackageInstall {
-	sub, rest, ok := subcommand(args, uvGlobalValues)
+	sub, rest, _, ok := subcommand(args, uvGlobalValues)
 	if !ok {
 		return nil
 	}
@@ -384,7 +439,7 @@ func uvInstalls(args []Word) []PackageInstall {
 	case "add":
 		return pythonInstalls(rest, uvInstallValues)
 	case "pip", "tool":
-		if inner, rest, ok := subcommand(rest, uvGlobalValues); ok && inner == "install" {
+		if inner, rest, _, ok := subcommand(rest, uvGlobalValues); ok && inner == "install" {
 			return pythonInstalls(rest, uvInstallValues)
 		}
 	}
@@ -392,7 +447,7 @@ func uvInstalls(args []Word) []PackageInstall {
 }
 
 func pythonSubcommandInstalls(args []Word, global, values valueOptions, sub string) []PackageInstall {
-	got, rest, ok := subcommand(args, global)
+	got, rest, _, ok := subcommand(args, global)
 	if !ok || got != sub {
 		return nil
 	}
@@ -408,11 +463,12 @@ func pythonInstalls(words []Word, values valueOptions) []PackageInstall {
 	if w, ok := a.value("--index-url", "-i", "--index", "--default-index", "--extra-index-url", "--source"); ok {
 		registry = w.Unquoted
 	}
-	specs := a.operands
-	specs = append(specs, a.values["-e"]...)
-	specs = append(specs, a.values["--editable"]...)
 	var out []PackageInstall
-	for _, w := range specs {
+	for _, item := range a.items {
+		if item.name != "" && item.name != "-e" && item.name != "--editable" {
+			continue
+		}
+		w := item.word
 		if !w.Known {
 			continue
 		}
@@ -434,39 +490,31 @@ var pypiSeparators = regexp.MustCompile(`[-_.]+`)
 func pypiSpec(spec string) (PackageInstall, bool) {
 	p := PackageInstall{Ecosystem: EcosystemPyPI, Spec: spec, Source: SourceRegistry}
 	trimmed := strings.TrimSpace(spec)
+	// A spec that is a whole git spec, URL or path is read as one first: its @ is a ref or a user
+	// (git+https://host/repo.git@v1, git+ssh://git@host/repo, https://user@host/pkg.whl).
+	if source, ok := pypiLocation(trimmed); ok {
+		p.Source = source
+		return p, true
+	}
 	if name, ref, ok := strings.Cut(trimmed, "@"); ok {
 		name, ref = strings.TrimSpace(name), strings.TrimSpace(ref)
 		if cut := strings.IndexAny(name, "[ "); cut >= 0 {
 			name = name[:cut]
 		}
-		switch {
-		case isGitSpec(ref):
-			p.Source = SourceGit
-		case isURL(ref) || strings.Contains(ref, "://"):
-			p.Source = SourceURL
-		case isLocalSpec(ref):
-			p.Source = SourcePath
-		default:
-			// poetry's and uv's name@version.
-			if !pypiName.MatchString(name) {
-				return PackageInstall{}, false
-			}
-			p.Name, p.Version = pypiNormal(name), ref
+		if !pypiName.MatchString(name) {
+			return PackageInstall{}, false
+		}
+		p.Name = pypiNormal(name)
+		if source, ok := pypiLocation(ref); ok {
+			// A PEP 508 direct reference: name @ url.
+			p.Source = source
 			return p, true
 		}
-		if pypiName.MatchString(name) && !isGitSpec(trimmed) && !isURL(trimmed) {
-			p.Name = pypiNormal(name)
-		}
+		// poetry's and uv's name@version.
+		p.Version = ref
 		return p, true
 	}
-	switch {
-	case isGitSpec(trimmed):
-		p.Source = SourceGit
-		return p, true
-	case isURL(trimmed):
-		p.Source = SourceURL
-		return p, true
-	case isLocalSpec(trimmed) || strings.Contains(trimmed, "/"):
+	if strings.Contains(trimmed, "/") {
 		p.Source = SourcePath
 		return p, true
 	}
@@ -489,6 +537,23 @@ func pypiSpec(spec string) (PackageInstall, bool) {
 	return p, true
 }
 
+// pypiLocation reports where a spec that is a git spec, a URL or a path fetches from: a file:
+// URL is a path, and any other scheme:// a URL.
+func pypiLocation(s string) (string, bool) {
+	switch {
+	case isGitSpec(s):
+		return SourceGit, true
+	case isLocalSpec(s):
+		return SourcePath, true
+	case schemeURL.MatchString(s):
+		return SourceURL, true
+	}
+	return "", false
+}
+
+// schemeURL is a URL of any scheme: what starts scheme://.
+var schemeURL = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)
+
 // pypiNormal is a PyPI name as the index compares names (PEP 503).
 func pypiNormal(name string) string {
 	return strings.ToLower(pypiSeparators.ReplaceAllString(name, "-"))
@@ -510,7 +575,7 @@ func cargoInstalls(args []Word) []PackageInstall {
 	for len(args) > 0 && strings.HasPrefix(args[0].Unquoted, "+") {
 		args = args[1:]
 	}
-	sub, rest, ok := subcommand(args, cargoGlobalValues)
+	sub, rest, _, ok := subcommand(args, cargoGlobalValues)
 	if !ok {
 		return nil
 	}
@@ -571,7 +636,8 @@ var goBuildValues = []string{"-C", "-p", "-asmflags", "-buildmode", "-buildvcs",
 var goModulePath = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._~/-]*$`)
 
 func goInstalls(args []Word) []PackageInstall {
-	sub, rest, ok := subcommand(args, valueOptions{long: []string{"-C"}})
+	// go reads -C before its subcommand; its value is a directory.
+	sub, rest, _, ok := subcommand(args, valueOptions{short: "C"})
 	if !ok || (sub != "get" && sub != "install") {
 		return nil
 	}

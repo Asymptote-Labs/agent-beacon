@@ -589,7 +589,8 @@ the steps in both orders still fires once. A single event never satisfies two st
 - `package_installs` (since v2.3; a rule that selects it MUST declare
   `spec: threat-rules/v2.3` or later) on an entry of `e.command.parsed_commands` lists the
   packages the command asks a package manager to install by name, each
-  `{ecosystem, spec, name, version, source, registry}`, in the order the command names them.
+  `{ecosystem, spec, name, version, source, registry}`, in the order the command names them
+  (the value of an option that names a package, pip's `-e`, in its place among the operands).
   The commands are, by `name`: `npm` with the subcommand `install` (or `i`, `in`, `add` and
   npm's other spellings of install), `pnpm` with `add`, `install` or `i`, `yarn` with `add`
   (also `yarn global add`), `bun` with `add`, `a`, `install` or `i`; `pip` (and `pip3`,
@@ -597,21 +598,26 @@ the steps in both orders still fires once. A single event never satisfies two st
   `tool install`, `poetry add`, `pipx install`; `cargo add` and `cargo install` (after a
   `+toolchain`); `go get` and `go install`. Options before the subcommand are skipped, and so
   are the values of the package manager's options that take one; any other option is read
-  as a flag. Each operand that reads as a package of the ecosystem is an entry, and so is the
+  as a flag. A short option cluster is read as getopt reads it: its letters are flags up to
+  the first that takes a value, whose value is the rest of the cluster or else the next word
+  (`-qr requirements.txt`, `-rrequirements.txt`). Each operand that reads as a package of the ecosystem is an entry, and so is the
   value of pip's `-e`/`--editable`; an operand whose value the parse cannot know (`"$PKG"`)
   is left out, and an install from a manifest or a lockfile (`npm ci`, `npm install` alone,
   `pip install -r requirements.txt`) has none. `ecosystem` is `npm`, `pypi`, `cargo` or
   `golang`. `spec` is the operand without its quotes. `source` is `git` for a git spec
   (`git+...`, `github:user/repo`, npm's `user/repo`, cargo's `--git`), `url` for an `http`
   or `https` URL, `path` for a file, a directory or an archive (`.`, `./x`, `file:`, `.tgz`,
-  `.whl`, cargo's `--path`, a Go pattern of the current module), and `registry` otherwise.
+  `.whl`, cargo's `--path`, a Go pattern of the current module), and `registry` otherwise. A
+  spec that is a whole git spec, URL or path is read as one before any `@` in it (a ref, an
+  SSH user), and PEP 508's `name @ <reference>` takes its source from the reference, so
+  `lib @ file:///src/lib` is a `path`.
   `name` is the package's name: for PyPI lowercased with each run of `-`, `_` and `.` made one
   `-`, as the index compares names, and otherwise as written (an npm scope included, a Go
   module or package path); for a source other than `registry` it is the name the spec gives
   (`lib @ git+https://...`), else `""`. An npm alias (`alias@npm:real@2`) is the package it
   installs. `version` is what the spec asks for after the name, as written (`^4`, `>=2,<3`,
   `v0.9.1`, `latest`; cargo's `--version`), else `""`. `registry` is the registry or index the
-  command names (`--registry`; pip's `--index-url`, `--index`, `--default-index`, else
+  command names (`--registry`, before or after the subcommand, the one after it if both; pip's `--index-url`, `--index`, `--default-index`, else
   `--extra-index-url`; poetry's `--source`; cargo's `--registry` or `--index`), as written,
   else `""`. Go's `all`, `std` and `cmd`, and a Go path whose first element is not a domain
   name, are not entries. The reference derivation is `shellcmd.Read` (`Line.Installs`).
