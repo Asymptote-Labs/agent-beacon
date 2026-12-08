@@ -13,11 +13,12 @@ import (
 // current runtime OS and architecture. Returns an error with a descriptive
 // message if there is a mismatch (e.g., an x86_64 binary on an arm64 host).
 func ValidateArchitecture() error {
-	if len(HooksBinary) < 4 {
+	binary := HooksBinary()
+	if len(binary) < 4 {
 		return fmt.Errorf("embedded binary too small to validate")
 	}
 
-	reader := bytes.NewReader(HooksBinary)
+	reader := bytes.NewReader(binary)
 
 	// Try Mach-O (macOS)
 	if f, err := macho.NewFile(reader); err == nil {
@@ -25,13 +26,13 @@ func ValidateArchitecture() error {
 	}
 
 	// Try ELF (Linux)
-	reader.Reset(HooksBinary)
+	reader.Reset(binary)
 	if f, err := elf.NewFile(reader); err == nil {
 		return validateELF(f)
 	}
 
 	// Try PE (Windows)
-	reader.Reset(HooksBinary)
+	reader.Reset(binary)
 	if f, err := pe.NewFile(reader); err == nil {
 		return validatePE(f)
 	}

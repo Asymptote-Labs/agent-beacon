@@ -16,6 +16,10 @@ import (
 
 var endpointTraceOpts struct {
 	query       string
+	harness     string
+	repository  string
+	since       string
+	until       string
 	limit       int
 	page        int
 	state       string
@@ -116,8 +120,13 @@ var endpointTracesListCmd = &cobra.Command{
 	SilenceUsage: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		logPath := endpointTraceLogPath()
+		query, err := endpointTraceFilteredQuery()
+		if err != nil {
+			return err
+		}
+		warnFilteredTraceHistory(cmd, query)
 		offerTraceHistory(logPath, true)
-		result, err := dashboard.ReadTraceList(logPath, endpointTraceQuery())
+		result, err := dashboard.ReadTraceList(logPath, query)
 		if err != nil {
 			return err
 		}
@@ -135,10 +144,14 @@ var endpointTracesSearchCmd = &cobra.Command{
 	Args:         cobra.ExactArgs(1),
 	SilenceUsage: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		query := endpointTraceQuery()
+		query, err := endpointTraceFilteredQuery()
+		if err != nil {
+			return err
+		}
 		query.Q = args[0]
 		query.ResultLevel = endpointTraceOpts.resultLevel
 		logPath := endpointTraceLogPath()
+		warnFilteredTraceHistory(cmd, query)
 		offerTraceHistory(logPath, true)
 		result, err := dashboard.SearchTraces(logPath, query)
 		if err != nil {
@@ -200,6 +213,33 @@ var endpointTracesShowCmd = &cobra.Command{
 func endpointTraceLogPath() string {
 	runtimeLog := lifecycle.ResolveRuntimeLog(endpointUserMode(), endpointOpts.logPath)
 	return runtimeLog.EffectiveLogPath
+}
+
+func warnFilteredTraceHistory(cmd *cobra.Command, query dashboard.TraceQuery) {
+	if !dashboard.HistoryStoreEnabled() {
+		return
+	}
+	if query.Harness == "" && query.Repository == "" && query.Since.IsZero() && query.Until.IsZero() {
+		return
+	}
+	fmt.Fprintln(cmd.ErrOrStderr(), "Beacon: these filters read the runtime log only; results exclude traces kept only in local history.")
+}
+
+func endpointTraceFilteredQuery() (dashboard.TraceQuery, error) {
+	query := endpointTraceQuery()
+	query.Harness = endpointTraceOpts.harness
+	query.Repository = endpointTraceOpts.repository
+	var err error
+	if query.Since, err = parseMemoryTime("since", endpointTraceOpts.since); err != nil {
+		return dashboard.TraceQuery{}, err
+	}
+	if query.Until, err = parseMemoryTime("until", endpointTraceOpts.until); err != nil {
+		return dashboard.TraceQuery{}, err
+	}
+	if !query.Since.IsZero() && !query.Until.IsZero() && query.Since.After(query.Until) {
+		return dashboard.TraceQuery{}, fmt.Errorf("since must be at or before until")
+	}
+	return query, nil
 }
 
 func endpointTraceQuery() dashboard.TraceQuery {

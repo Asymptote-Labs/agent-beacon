@@ -29,9 +29,9 @@ Plain-text list, search, and show metadata rows collapse line breaks, tabs, and 
 
 ## Local history
 
-The runtime log rotates after about 60 MB, which is a day or two of activity on a busy machine. Without a local history, trace commands can only see what is still in the log.
+The runtime log keeps about 510 MB, but trace commands that read it directly see only its newest 60 MB or so (the live file and its five newest archives), which is a day or two of activity on a busy machine. Without a local history, trace commands can only see what is in that part of the log.
 
-The local history is a SQLite file, `~/.beacon/endpoint/history.db`, that keeps sessions after the log rotates them away. Every trace command catches it up with the log before answering, so it needs no background service. It also makes search faster, since it keeps a full-text index of the same text the commands search.
+The local history is a SQLite file, `~/.beacon/endpoint/history.db`, that keeps sessions after the log rotates them away. Every trace command catches it up with the log before answering, reading every archive the log keeps and only what each gained since the last catch-up, so it needs no background service. It also makes search faster, since it keeps a full-text index of the same text the commands search.
 
 It is off until you turn it on:
 
@@ -45,7 +45,7 @@ What it holds:
 - Nothing leaves the machine. The file is readable only by you (mode `0600`).
 - Traces whose last event is older than 90 days are removed, and the oldest traces are removed once the file reaches 1 GB. Change either with `reindex --retention-days` and `reindex --max-size-mb`.
 
-If the log rotates more than five times between two trace commands, the files in between are deleted before the history reads them. `status` reports this as a gap.
+If the log rotates more than 50 times between two trace commands, the files in between are deleted before the history reads them. `status` reports this as a gap.
 
 `beacon endpoint traces reset` deletes the history. `beacon endpoint uninstall` deletes it along with the runtime logs, unless you pass `--keep-logs`.
 
@@ -81,6 +81,25 @@ All commands accept:
 |------|-------------|
 | `--limit <n>` | Limit returned traces or events. Defaults to `100` |
 | `--event-type <types>` | Filter trace events by comma-separated event type |
+
+`list` and `search` also accept:
+
+| Flag | Description |
+|------|-------------|
+| `--harness <name>` | Match events from this harness. Canonical Beacon names such as `claude_code` or `codex_cli` and recognized aliases such as `claude` and `codex` are accepted |
+| `--repository <text>` | Match events whose repository contains this case-insensitive substring |
+| `--since <time>` | Match events at or after this RFC3339 time |
+| `--until <time>` | Match events at or before this RFC3339 time |
+
+These are event filters. A trace is listed when some of its events match all the supplied filters,
+and its summary—including its times, event count, and title—is built from matching events only.
+Sharing state, visibility, and staleness come from the trace's complete runtime-log timeline, so an
+older or repository-less `session.shared` record is not hidden by these filters.
+
+Filtered queries read the runtime log, not `history.db`. Older traces kept only in local history
+are therefore left out. When local history is enabled, the command prints a note about this on
+stderr (including with `--json`, whose stdout remains JSON only). Answering these filters from the
+local history is a possible follow-up.
 
 `list` also accepts:
 
@@ -129,6 +148,10 @@ beacon endpoint traces reindex --retention-days 30
 
 ```bash title="List recent traces"
 beacon endpoint traces list --limit 20
+```
+
+```bash title="List recent Codex traces in a repository"
+beacon endpoint traces list --harness codex_cli --repository agent-beacon --since 2026-12-01T00:00:00Z
 ```
 
 ```bash title="Search event text"

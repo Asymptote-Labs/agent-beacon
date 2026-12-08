@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -250,6 +251,101 @@ func TestMemoryApproveWithEditsThenListAndShow(t *testing.T) {
 	}
 	if err := runMemoryShow(cmd, []string{"memory_missing"}); err == nil {
 		t.Fatal("showing an unknown memory should fail")
+	}
+}
+
+// Showing a superseded memory fails and names its replacement, with or without --json, so a
+// person or agent following an old link finds the current lesson (issue #1484).
+func TestMemoryShowSupersededNamesTheReplacement(t *testing.T) {
+	logPath, projectPath := writeMemoryCommandFixture(t)
+	resetMemoryOpts(t)
+	memoryOpts.userMode = true
+	memoryOpts.logPath = logPath
+	memoryOpts.projectPath = projectPath
+	project, err := learning.ResolveProject(projectPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, memory := range []asymptoteobserve.LearningMemoryV1{
+		{ID: "memory_old", CandidateID: "candidate_old", Project: project, Kind: asymptoteobserve.LearningMemoryKindGotcha, Title: "Old lesson", Body: "old", SupersededBy: "memory_new"},
+		{ID: "memory_new", CandidateID: "candidate_new", Project: project, Kind: asymptoteobserve.LearningMemoryKindGotcha, Title: "New lesson", Body: "new"},
+	} {
+		if err := memoryStore().PutMemory(memory); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, jsonOutput := range []bool{false, true} {
+		memoryOpts.jsonOutput = jsonOutput
+		var out bytes.Buffer
+		cmd := &cobra.Command{}
+		cmd.SetOut(&out)
+		err := runMemoryShow(cmd, []string{"memory_old"})
+		want := "memory memory_old was superseded by memory_new: run beacon memory show memory_new"
+		if err == nil || err.Error() != want || out.Len() != 0 {
+			t.Fatalf("json=%v: error %v, output %q; want error %q and no output", jsonOutput, err, out.String(), want)
+		}
+	}
+	memoryOpts.jsonOutput = false
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetOut(&out)
+	if err := runMemoryShow(cmd, []string{"memory_new"}); err != nil || !strings.Contains(out.String(), "New lesson") {
+		t.Fatalf("show replacement: %v, %q", err, out.String())
+	}
+	if err := runMemoryShow(cmd, []string{"memory_missing"}); err == nil || err.Error() != "memory not found: memory_missing" {
+		t.Fatalf("show unknown: %v", err)
+	}
+}
+
+func TestMemoryListFiltersByTag(t *testing.T) {
+	logPath, project := writeMemoryCommandFixture(t)
+	resetMemoryOpts(t)
+	memoryOpts.userMode = true
+	memoryOpts.logPath = logPath
+	memoryOpts.projectPath = project
+	resolved, err := learning.ResolveProject(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, memory := range []asymptoteobserve.LearningMemoryV1{
+		{ID: "memory-ci", CandidateID: "candidate-ci", Kind: asymptoteobserve.LearningMemoryKindWorkflow, Title: "Rerun flaky CI once", Tags: []string{"beacon", "ci"}},
+		{ID: "memory-ci-macos", CandidateID: "candidate-ci-macos", Kind: asymptoteobserve.LearningMemoryKindGotcha, Title: "macOS CI needs a keychain", Tags: []string{"ci", "macos"}},
+		{ID: "memory-packaging", CandidateID: "candidate-packaging", Kind: asymptoteobserve.LearningMemoryKindGotcha, Title: "Package smoke is slow", Tags: []string{"beacon", "packaging"}},
+	} {
+		memory.Project = resolved
+		if err := memoryStore().PutMemory(memory); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list := func(tags ...string) []string {
+		t.Helper()
+		memoryOpts.tags = tags
+		var out bytes.Buffer
+		cmd := &cobra.Command{}
+		cmd.SetOut(&out)
+		if err := runMemoryList(cmd, nil); err != nil {
+			t.Fatalf("runMemoryList returned error: %v", err)
+		}
+		var ids []string
+		for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+			if line != "" {
+				ids = append(ids, strings.SplitN(line, "\t", 2)[0])
+			}
+		}
+		sort.Strings(ids)
+		return ids
+	}
+	if got := list("ci"); strings.Join(got, ",") != "memory-ci,memory-ci-macos" {
+		t.Fatalf("--tag ci listed %v", got)
+	}
+	if got := list("ci", "macos"); strings.Join(got, ",") != "memory-ci-macos" {
+		t.Fatalf("--tag ci --tag macos listed %v", got)
+	}
+	if got := list("windows"); len(got) != 0 {
+		t.Fatalf("--tag windows listed %v", got)
+	}
+	if got := list(); len(got) != 3 {
+		t.Fatalf("no --tag listed %v", got)
 	}
 }
 
@@ -885,4 +981,57 @@ func TestMemoryEvaluationsRunCostPerTraceFlagsSetTheEstimate(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMemoryEvaluationsListJSONIsAnEmptyArrayNotNull(t *testing.T) {
+	testMemoryListJSONIsAnEmptyArray(t, runMemoryEvaluationsList)
+}
+
+func TestMemoryCandidatesListJSONIsAnEmptyArrayNotNull(t *testing.T) {
+	testMemoryListJSONIsAnEmptyArray(t, runMemoryCandidatesList)
+}
+
+// testMemoryListJSONIsAnEmptyArray runs a memory list command with --json against a store that
+// does not exist yet, then against an existing store whose records the query does not match.
+// Both must print [] so scripts piping the output to jq '.[]' keep working.
+func testMemoryListJSONIsAnEmptyArray(t *testing.T, run func(*cobra.Command, []string) error) {
+	t.Helper()
+	logPath, project := writeMemoryCommandFixture(t)
+	resetMemoryOpts(t)
+	memoryOpts.userMode = true
+	memoryOpts.logPath = logPath
+	memoryOpts.projectPath = project
+	memoryOpts.jsonOutput = true
+	dbPath := learning.PathForRuntimeLog(memoryLogPath())
+	list := func(when string) {
+		t.Helper()
+		var out bytes.Buffer
+		cmd := &cobra.Command{}
+		cmd.SetOut(&out)
+		if err := run(cmd, nil); err != nil {
+			t.Fatalf("%s: list --json returned error: %v", when, err)
+		}
+		if strings.TrimSpace(out.String()) != "[]" {
+			t.Fatalf("%s: empty listing must encode as [], got %q", when, out.String())
+		}
+	}
+	if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+		t.Fatalf("memory.db should not exist yet: %v", err)
+	}
+	list("missing store")
+
+	candidate := testCommandCandidate(t)
+	resolved, err := learning.ResolveProject(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate.Project = resolved
+	if err := memoryStore().PutCandidate(candidate); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dbPath); err != nil {
+		t.Fatalf("memory.db should exist now: %v", err)
+	}
+	memoryOpts.query = "no record mentions this"
+	list("existing store, no match")
 }

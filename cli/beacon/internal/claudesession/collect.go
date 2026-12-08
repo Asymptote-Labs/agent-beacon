@@ -57,14 +57,15 @@ type Summary struct {
 	Errors          int `json:"errors"`
 	MalformedLines  int `json:"malformed_lines"`
 	PartialSessions int `json:"partial_sessions"`
-	// EventsRetained is how many of the events this sweep wrote are still in the runtime log or
-	// its archives when it finishes. Events the writer suppressed as duplicates are in neither.
+	// EventsRetained is how many of the events this sweep wrote are still in the local view of the
+	// runtime log (writer.LocalViewLogPaths) when it finishes. Events the writer suppressed as
+	// duplicates are in neither.
 	EventsRetained int `json:"events_retained"`
-	// EventsRotatedOut is how many events this sweep wrote that another writer's rotations
-	// discarded before it finished. The sweep never rotates out its own output.
+	// EventsRotatedOut is how many events this sweep wrote that another writer's rotations moved
+	// out of the local view before it finished. The sweep never rotates out its own output.
 	EventsRotatedOut int `json:"events_rotated_out"`
 	// RetentionLimited is set when the sweep stopped because writing more would have rotated its
-	// own output out of the log. SessionsPending is how many sessions still have records to read:
+	// own output out of the local view. SessionsPending is how many sessions still have records to read:
 	// the one the sweep stopped inside (also counted in SessionsChanged when it wrote part of it)
 	// and every later one with new records. Their cursors were left where they were.
 	RetentionLimited bool `json:"retention_limited"`

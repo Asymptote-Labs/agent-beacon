@@ -8,19 +8,23 @@ import "reflect"
 // documents, an evaluation's explanation, an agent's description, stop sequences, and approval and
 // policy reasons. What stays is the metadata that forwarding keeps: identifiers, names, paths, the
 // command line, decisions, model and token usage. A content marker the event carries is rewritten to
-// say so (retention metadata, not included, redacted).
+// say so (retention metadata, not included, redacted). digest decides what happens to the digests,
+// sizes and event id that stay (MetadataDigest; nil is plain): keyed or omitted, they no longer
+// confirm a guessed text.
 //
 // It mirrors the beacon_runtime_metadata Vector transform (metadata-transforms.toml in the
 // forwarding pack), including which emptied blocks are dropped, so anything else that publishes an
 // endpoint's events in Metadata-only mode, such as `beacon share`, sends no more than forwarding
-// would. A test in the forwarding pack holds the two to the same list of fields.
+// would. A test in the forwarding pack holds the two to the same list of fields and the same keyed
+// values.
 //
 // Only ev changes: every block it edits is copied first, so another event that shares one of ev's
 // pointers keeps its content.
-func StripToMetadata(ev *Event) {
+func StripToMetadata(ev *Event, digest *MetadataDigest) {
 	if ev == nil {
 		return
 	}
+	ev.Event.ID = digest.EventID(ev.Event.ID)
 	ev.Message = ""
 	ev.Raw = nil
 	if ev.Prompt != nil {
@@ -37,6 +41,8 @@ func StripToMetadata(ev *Event) {
 	if ev.File != nil {
 		file := *ev.File
 		file.Diff = ""
+		file.DiffHash = digest.Hash(file.DiffHash)
+		file.DiffBytes = digest.Size(file.DiffBytes)
 		ev.File = &file
 	}
 	if ev.Approval != nil {
@@ -61,6 +67,8 @@ func StripToMetadata(ev *Event) {
 		content.Excerpts = nil
 		content.ExcerptScan = nil
 		content.redaction = nil
+		content.Hash = digest.Hash(content.Hash)
+		content.Bytes = digest.Size(content.Bytes)
 		ev.Content = &content
 	}
 }
@@ -80,6 +88,7 @@ func stripGenAIToMetadata(genAI GenAIInfo) *GenAIInfo {
 			call.Arguments = nil
 			call.Result = nil
 			call.ResultText = ""
+			call.ArgumentsText = ""
 			tool.Call = nonZeroOrNil(call)
 		}
 		genAI.Tool = nonZeroOrNil(tool)

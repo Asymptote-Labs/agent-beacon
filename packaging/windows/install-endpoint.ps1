@@ -42,6 +42,8 @@ function Get-EnvOrDefault {
 # HKLM\SOFTWARE\Policies is writable only by administrators. BEACON_POLICY_KEY lets the packaging
 # tests point elsewhere.
 $policyKey = Get-EnvOrDefault 'BEACON_POLICY_KEY' 'HKLM:\SOFTWARE\Policies\Beacon\Endpoint'
+$realPolicyKey = 'HKLM:\SOFTWARE\Policies\Beacon\Endpoint'
+$policyTokenRejected = @{ Splunk = $false; Falcon = $false }
 
 # Test-BeaconPolicy reports whether the policy key sets a value, even an empty one.
 function Test-BeaconPolicy {
@@ -49,6 +51,60 @@ function Test-BeaconPolicy {
     if (-not (Test-Path -LiteralPath $policyKey)) { return $false }
     $item = Get-ItemProperty -LiteralPath $policyKey -Name $Name -ErrorAction SilentlyContinue
     return $null -ne $item
+}
+
+# A policy token is safe to consume only when the key owner and every applicable Allow ACE that can
+# read or re-permission the key belong to SYSTEM or BUILTIN\Administrators. Deny ACEs do not make a
+# broader Allow ACE safe, and inherit-only ACEs do not apply to this key.
+function Test-BeaconPolicyTokenAcl {
+    $script:BeaconPolicyAclError = ''
+    try {
+        $trustedSids = @('S-1-5-18', 'S-1-5-32-544')
+        $testTrustedSids = [Environment]::GetEnvironmentVariable('BEACON_POLICY_TEST_TRUSTED_SIDS')
+        # Packaging-test hook: an unelevated HKCU test key may trust the runner's account SID. Never
+        # honor it for the real machine policy key, even if that path differs only in letter case.
+        if (-not [string]::Equals($policyKey, $realPolicyKey, [StringComparison]::OrdinalIgnoreCase) -and
+            -not [string]::IsNullOrWhiteSpace($testTrustedSids)) {
+            $trustedSids += @($testTrustedSids -split '[,;]' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        }
+
+        # -Path, not -LiteralPath: Get-Acl -LiteralPath drops the registry provider and reports the
+        # key missing. The key path names no wildcard characters.
+        $acl = Get-Acl -Path $policyKey -ErrorAction Stop
+        $rawAcl = New-Object System.Security.AccessControl.RawSecurityDescriptor($acl.GetSecurityDescriptorBinaryForm(), 0)
+        if ($null -eq $rawAcl.DiscretionaryAcl) { return $false }
+
+        $ownerSid = $acl.GetOwner([System.Security.Principal.SecurityIdentifier]).Value
+        if ($trustedSids -notcontains $ownerSid) { return $false }
+
+        $queryValueMask = [uint32]1
+        $writeDacMask = [uint32]262144
+        $writeOwnerMask = [uint32]524288
+        $genericReadMask = [uint32]2147483648
+        $genericExecuteMask = [uint32]536870912
+        $genericAllMask = [uint32]268435456
+        $rules = $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
+        foreach ($rule in $rules) {
+            if ($rule.AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow) { continue }
+            if (($rule.PropagationFlags -band [System.Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) { continue }
+
+            $rights = [uint32]([int64][int]$rule.RegistryRights -band 4294967295)
+            $canReadValue = (($rights -band $queryValueMask) -ne 0 -or
+                ($rights -band $genericReadMask) -ne 0 -or
+                ($rights -band $genericExecuteMask) -ne 0 -or
+                ($rights -band $genericAllMask) -ne 0)
+            $canRepermission = (($rights -band $writeDacMask) -ne 0 -or
+                ($rights -band $writeOwnerMask) -ne 0 -or
+                ($rights -band $genericAllMask) -ne 0)
+            if (($canReadValue -or $canRepermission) -and $trustedSids -notcontains $rule.IdentityReference.Value) {
+                return $false
+            }
+        }
+        return $true
+    } catch {
+        $script:BeaconPolicyAclError = $_.Exception.Message
+        return $false
+    }
 }
 
 # Get-BeaconSetting reads a documented install setting: the environment wins, then the policy key,
@@ -59,7 +115,22 @@ function Get-BeaconSetting {
     if (-not [string]::IsNullOrWhiteSpace($value)) { return $value }
     if (Test-BeaconPolicy $Name) {
         $policy = [string](Get-ItemProperty -LiteralPath $policyKey -Name $Name).$Name
-        if (-not [string]::IsNullOrWhiteSpace($policy)) { return $policy.Trim() }
+        if (-not [string]::IsNullOrWhiteSpace($policy)) {
+            if ($Name -in @('BEACON_SPLUNK_HEC_TOKEN', 'BEACON_FALCON_HEC_TOKEN') -and
+                -not (Test-BeaconPolicyTokenAcl)) {
+                $provider = if ($Name -eq 'BEACON_SPLUNK_HEC_TOKEN') { 'Splunk' } else { 'Falcon' }
+                $policyTokenRejected[$provider] = $true
+                if ([string]::IsNullOrWhiteSpace($script:BeaconPolicyAclError)) {
+                    Write-BeaconPackageLog ("skipped $provider forwarding settings because $Name from policy key $policyKey was rejected; " +
+                        'the key owner or an applicable ACL entry is not trusted')
+                } else {
+                    Write-BeaconPackageLog ("skipped $provider forwarding settings because $Name from policy key $policyKey was rejected; " +
+                        "the ACL could not be checked: $script:BeaconPolicyAclError")
+                }
+                return $Default
+            }
+            return $policy.Trim()
+        }
     }
     return $Default
 }
@@ -80,6 +151,20 @@ $httpPort = Get-BeaconSetting 'BEACON_OTLP_HTTP_PORT' '4318'
 $collector = Get-BeaconSetting 'BEACON_COLLECTOR' ''
 $service = Get-BeaconSetting 'BEACON_SERVICE' ''
 $noStart = Get-BeaconSetting 'BEACON_NO_START' '0'
+$splunkHecEndpoint = Get-BeaconSetting 'BEACON_SPLUNK_HEC_ENDPOINT' ''
+$splunkHecToken = Get-BeaconSetting 'BEACON_SPLUNK_HEC_TOKEN' ''
+$splunkIndex = Get-BeaconSetting 'BEACON_SPLUNK_INDEX' ''
+$splunkSource = Get-BeaconSetting 'BEACON_SPLUNK_SOURCE' ''
+$splunkSourcetype = Get-BeaconSetting 'BEACON_SPLUNK_SOURCETYPE' ''
+$splunkInsecureSkipVerify = Get-BeaconSetting 'BEACON_SPLUNK_INSECURE_SKIP_VERIFY' '0'
+$splunkCaFile = Get-BeaconSetting 'BEACON_SPLUNK_CA_FILE' ''
+$falconHecEndpoint = Get-BeaconSetting 'BEACON_FALCON_HEC_ENDPOINT' ''
+$falconHecToken = Get-BeaconSetting 'BEACON_FALCON_HEC_TOKEN' ''
+$falconIndex = Get-BeaconSetting 'BEACON_FALCON_INDEX' ''
+$falconSource = Get-BeaconSetting 'BEACON_FALCON_SOURCE' ''
+$falconSourcetype = Get-BeaconSetting 'BEACON_FALCON_SOURCETYPE' ''
+$falconInsecureSkipVerify = Get-BeaconSetting 'BEACON_FALCON_INSECURE_SKIP_VERIFY' '0'
+$falconCaFile = Get-BeaconSetting 'BEACON_FALCON_CA_FILE' ''
 # shared or restricted; empty keeps whatever the endpoint already has, so an upgrade never changes
 # the mode. Restricted makes the SYSTEM collector the only writer of the runtime log: hooks send their
 # events to it over a local named pipe, and only SYSTEM, Administrators and the beacon-log group can
@@ -141,6 +226,10 @@ $dashboard = Get-BeaconSetting 'BEACON_DASHBOARD' ''
 $uiLevelValue = 0
 [void][int]::TryParse($UiLevel, [ref]$uiLevelValue)
 if ([string]::IsNullOrWhiteSpace($dashboard) -and $firstInstall -and $uiLevelValue -lt 4) { $dashboard = 'disabled' }
+# 1, true or yes turns the scheduled session sync on and 0, false or no turns it off; empty keeps what
+# the endpoint already has, so an upgrade never changes it. The same variable the Linux and macOS
+# install scripts read.
+$sessionSync = (Get-BeaconSetting 'BEACON_SESSION_SYNC' '').Trim()
 
 # Auto-detected rather than required, so a manual invocation without BEACON_COLLECTOR still works.
 # DiscoverBinary would find this on its own -- it is passed explicitly so that a failure says which
@@ -164,6 +253,26 @@ if ($noStart -in @('1', 'true', 'yes')) { $installArgs += '--no-start' }
 if (-not [string]::IsNullOrWhiteSpace($logAccess)) { $installArgs += @('--log-access', $logAccess) }
 if (-not [string]::IsNullOrWhiteSpace($logReaders)) { $installArgs += @('--log-readers', $logReaders.Trim()) }
 if (-not [string]::IsNullOrWhiteSpace($dashboard)) { $installArgs += @('--dashboard', $dashboard) }
+if (-not $policyTokenRejected['Splunk']) {
+    if (-not [string]::IsNullOrWhiteSpace($splunkHecEndpoint)) { $installArgs += @('--splunk-hec-endpoint', $splunkHecEndpoint) }
+    if (-not [string]::IsNullOrWhiteSpace($splunkHecToken)) { $installArgs += @('--splunk-hec-token', $splunkHecToken) }
+    if (-not [string]::IsNullOrWhiteSpace($splunkIndex)) { $installArgs += @('--splunk-index', $splunkIndex) }
+    if (-not [string]::IsNullOrWhiteSpace($splunkSource)) { $installArgs += @('--splunk-source', $splunkSource) }
+    if (-not [string]::IsNullOrWhiteSpace($splunkSourcetype)) { $installArgs += @('--splunk-sourcetype', $splunkSourcetype) }
+    if ($splunkInsecureSkipVerify -in @('1', 'true', 'yes')) { $installArgs += '--splunk-insecure-skip-verify' }
+    if (-not [string]::IsNullOrWhiteSpace($splunkCaFile)) { $installArgs += @('--splunk-ca-file', $splunkCaFile) }
+}
+if (-not $policyTokenRejected['Falcon']) {
+    if (-not [string]::IsNullOrWhiteSpace($falconHecEndpoint)) { $installArgs += @('--falcon-hec-endpoint', $falconHecEndpoint) }
+    if (-not [string]::IsNullOrWhiteSpace($falconHecToken)) { $installArgs += @('--falcon-hec-token', $falconHecToken) }
+    if (-not [string]::IsNullOrWhiteSpace($falconIndex)) { $installArgs += @('--falcon-index', $falconIndex) }
+    if (-not [string]::IsNullOrWhiteSpace($falconSource)) { $installArgs += @('--falcon-source', $falconSource) }
+    if (-not [string]::IsNullOrWhiteSpace($falconSourcetype)) { $installArgs += @('--falcon-sourcetype', $falconSourcetype) }
+    if ($falconInsecureSkipVerify -in @('1', 'true', 'yes')) { $installArgs += '--falcon-insecure-skip-verify' }
+    if (-not [string]::IsNullOrWhiteSpace($falconCaFile)) { $installArgs += @('--falcon-ca-file', $falconCaFile) }
+}
+if ($sessionSync -in @('1', 'true', 'yes')) { $installArgs += '--session-sync' }
+elseif ($sessionSync -in @('0', 'false', 'no')) { $installArgs += '--no-session-sync' }
 
 # The access control on %ProgramData%\Beacon is applied by the install itself, not here, so a fleet
 # that runs `beacon endpoint install --system` directly gets the same result as the MSI. It resets the

@@ -38,7 +38,7 @@ A reported `limit_tokens` also takes precedence over Beacon's static context-win
 |---------------|----------------------------|
 | `gen_ai.request.model`, `gen_ai.response.model`, `model`, `ai.model` | `model`, canonicalized, plus `gen_ai.provider.name` from any provider prefix |
 | `gen_ai.tool.name`, `tool.name`, `beacon.tool.name`, `function_name`, `tool_name` | `tool.name` and `gen_ai.tool.name` |
-| `gen_ai.tool.call.arguments`, `function_args`, `arguments` | `tool.command` when command-like, plus `gen_ai.tool.call.arguments` |
+| `gen_ai.tool.call.arguments`, `function_args`, `arguments` | `tool.command` when command-like, plus `gen_ai.tool.call.arguments`, decoded when it is JSON text |
 | `gen_ai.tool.call.id`, `tool_use_id`, `call_id`, `tool_call_id`, `callId` | `gen_ai.tool.call.id` |
 | `gen_ai.tool.call.result` | `gen_ai.tool.call.result` |
 | `mcp.method.name`, `mcp.protocol.version`, `mcp.resource.uri`, `mcp.session.id` | `mcp.method.name`, `mcp.protocol.version`, `mcp.resource.uri`, `mcp.session.id` |

@@ -1,15 +1,31 @@
 package embedded
 
 import (
-	_ "embed"
+	"embed"
+	"io/fs"
 	"runtime"
+	"sync"
 )
 
-// HooksBinary is the compressed hooks binary for the current platform.
-// This file is replaced at build time with the platform-specific binary.
+// hooksFiles holds hooks.bin, the hooks binary for the platform this build targets, which the
+// build writes in place (make build-hooks-current, GoReleaser, CI). It is gitignored, so the
+// pattern also matches hooks.bin.README, which is tracked: a checkout that never built the hooks
+// binary still compiles, and HasEmbeddedBinary reports that it has none.
 //
-//go:embed hooks.bin
-var HooksBinary []byte
+//go:embed hooks.bin*
+var hooksFiles embed.FS
+
+const hooksBinaryName = "hooks.bin"
+
+// HooksBinary returns the embedded hooks binary, or nil when the build embedded none. It is read
+// once, on first use, so commands that never install hooks do not copy it.
+var HooksBinary = sync.OnceValue(func() []byte {
+	data, err := hooksFiles.ReadFile(hooksBinaryName)
+	if err != nil {
+		return nil
+	}
+	return data
+})
 
 // BinaryStem is the hook binary's name without any platform extension.
 //
@@ -30,9 +46,9 @@ func GetBinaryName() string {
 	return "beacon-hooks"
 }
 
-// HasEmbeddedBinary returns true if a real binary is embedded (not just placeholder)
+// HasEmbeddedBinary reports whether the build embedded a real hooks binary: none when hooks.bin
+// was never built, and not the PLACEHOLDER text an older `make clean` left in its place.
 func HasEmbeddedBinary() bool {
-	// Placeholder file contains "PLACEHOLDER" text
-	// Real binary will be much larger and start with ELF/Mach-O/PE headers
-	return len(HooksBinary) > 100
+	info, err := fs.Stat(hooksFiles, hooksBinaryName)
+	return err == nil && info.Size() > 100
 }

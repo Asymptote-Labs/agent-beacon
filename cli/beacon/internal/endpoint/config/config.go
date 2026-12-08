@@ -243,6 +243,10 @@ type ManagedIngest struct {
 	DeviceID       string `json:"device_id,omitempty"`
 	OrganizationID string `json:"organization_id,omitempty"`
 	PrivacyMode    string `json:"privacy_mode,omitempty"`
+	// MetadataHash is the enrollment's metadata hash mode, here so `beacon share` and the
+	// diagnostics bundle, run by an account that cannot read the system enrollment, write digests
+	// and ids the way forwarding does.
+	MetadataHash string `json:"metadata_hash,omitempty"`
 }
 
 // AutoUpdate controls Beacon's endpoint update checker. Phase 1 supports

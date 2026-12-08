@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/selfupdate"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/updatecheck"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/version"
@@ -78,22 +79,36 @@ func TestRunVersionWithCheckPrintsVersionAndUpdateResult(t *testing.T) {
 }
 
 func TestRunVersionCheckReportsAvailableUpdate(t *testing.T) {
-	got := runVersionCheckWithStub(t, "v0.0.10", stubVersionChecker{
-		result: updatecheck.Result{
-			CurrentVersion:  "v0.0.10",
-			LatestVersion:   "v0.0.12",
-			ReleaseURL:      "https://example.test/releases/v0.0.12",
-			UpdateAvailable: true,
-		},
-	})
-	for _, want := range []string{
-		"Beacon v0.0.12 is available. Current version: v0.0.10",
-		"If installed with Homebrew: brew update && brew upgrade beacon",
-		"Download: https://example.test/releases/v0.0.12",
+	oldDetect := rootDetectInstall
+	t.Cleanup(func() { rootDetectInstall = oldDetect })
+	for _, tt := range []struct {
+		kind    selfupdate.InstallKind
+		advice  string
+		without string
+	}{
+		{kind: selfupdate.InstallHomebrew, advice: "Update with: brew update && brew upgrade beacon", without: "Download:"},
+		{kind: selfupdate.InstallSystemPkg, advice: "Update with: sudo beacon endpoint update --apply", without: "brew"},
+		{kind: selfupdate.InstallOther, advice: "Download: https://example.test/releases/v0.0.12", without: "brew"},
 	} {
-		if !strings.Contains(got, want) {
-			t.Fatalf("output = %q, want %q", got, want)
-		}
+		t.Run(string(tt.kind), func(t *testing.T) {
+			rootDetectInstall = func() selfupdate.Install { return selfupdate.Install{Kind: tt.kind} }
+			got := runVersionCheckWithStub(t, "v0.0.10", stubVersionChecker{
+				result: updatecheck.Result{
+					CurrentVersion:  "v0.0.10",
+					LatestVersion:   "v0.0.12",
+					ReleaseURL:      "https://example.test/releases/v0.0.12",
+					UpdateAvailable: true,
+				},
+			})
+			for _, want := range []string{"Beacon v0.0.12 is available. Current version: v0.0.10", tt.advice} {
+				if !strings.Contains(got, want) {
+					t.Fatalf("output = %q, want %q", got, want)
+				}
+			}
+			if strings.Contains(got, tt.without) {
+				t.Fatalf("output = %q, should not contain %q", got, tt.without)
+			}
+		})
 	}
 }
 

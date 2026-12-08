@@ -1,0 +1,65 @@
+id: conformance-arguments-canonical
+version: 1
+spec: threat-rules/v2.2
+title: An MCP call's arguments read alike from every capture path
+description: >
+  Conformance for e.gen_ai.tool.call.arguments_text (spec v2.2): the JSON text a runtime wrote
+  and the object a hook kept are decoded and encoded again compactly, keys sorted, numbers as
+  JSON decodes them, without HTML escaping. A rule written against one form matches the others.
+severity: info
+status: stable
+posture: detect
+match: >
+  e.gen_ai.tool.call.arguments_text == '{"limit":10,"query":"SELECT * FROM t WHERE a < 1 && b > 2"}'
+
+emit:
+  reason: "Canonical arguments"
+
+tests:
+  # The gateway and OTLP producers keep the JSON text the model wrote: its spacing, its key order,
+  # its spelling of a number.
+  - name: json_text_as_the_model_wrote_it
+    verdict: match
+    events:
+      - event: { action: mcp.tool_invoked, category: mcp }
+        mcp: { server: warehouse, tool: query }
+        gen_ai:
+          tool:
+            name: mcp__warehouse__query
+            call: { id: c1, arguments: '{ "query": "SELECT * FROM t WHERE a < 1 && b > 2",  "limit": 10.0 }' }
+        session: { id: s1 }
+  # The hooks and most session readers keep the decoded object.
+  - name: decoded_object
+    verdict: match
+    events:
+      - event: { action: mcp.tool_invoked, category: mcp }
+        mcp: { server: warehouse, tool: query }
+        gen_ai:
+          tool:
+            name: mcp__warehouse__query
+            call:
+              id: c1
+              arguments: { query: "SELECT * FROM t WHERE a < 1 && b > 2", limit: 10 }
+        session: { id: s1 }
+  # A writer that HTML-escapes (Go's json.Marshal does) reads as one that does not: `<`, `>` and
+  # `&` are never escaped in the field.
+  - name: escaped_json_text
+    verdict: match
+    events:
+      - event: { action: mcp.tool_invoked, category: mcp }
+        mcp: { server: warehouse, tool: query }
+        gen_ai:
+          tool:
+            name: mcp__warehouse__query
+            call: { id: c1, arguments: '{"limit":10,"query":"SELECT * FROM t WHERE a \u003c 1 \u0026\u0026 b \u003e 2"}' }
+        session: { id: s1 }
+  - name: other_arguments
+    verdict: no_match
+    events:
+      - event: { action: mcp.tool_invoked, category: mcp }
+        mcp: { server: warehouse, tool: query }
+        gen_ai:
+          tool:
+            name: mcp__warehouse__query
+            call: { id: c1, arguments: { query: "SELECT * FROM t WHERE a < 1 && b > 2", limit: 11 } }
+        session: { id: s1 }

@@ -25,7 +25,12 @@ transform first, removing retained prompts, responses, reasoning, tool
 arguments/results, tool descriptions and definitions, retrieval queries and
 documents, approval and policy reasons, command output, raw fields, diffs, inventory content, and MCP
 definitions while preserving stable ids, hashes, counts, actions, paths, token
-usage, and other structured metadata. Beacon's [retention and
+usage, and other structured metadata. How the ids, hashes and byte counts are
+written is the connect's [`--metadata-hash`](/cli/endpoint-connect#metadata-hashes)
+choice: `plain` (the default) keeps SHA-256 hashes, exact byte counts and the local
+`event.id`; `keyed` writes the hashes as `hmac:` values under a key that never leaves
+the machine, rounds byte counts up to a power of two and keys `event.id`; `omit` drops
+the hashes and byte counts and keys `event.id`. Beacon's [retention and
 redaction](/security/retention-redaction) controls still run before either mode.
 The ingest service adds tenant identity server-side.
 
@@ -51,7 +56,7 @@ The ingest service checks three things on every request: the key is known and no
 
 ## Offline behavior
 
-Vector keeps reading into a disk buffer (512 MiB for runtime, 256 MiB for inventory) while the network is unavailable and drains it when connectivity returns. The service accepts events with old timestamps, so a laptop that was asleep or on a flight catches up without loss, up to the buffer size. A batch whose acknowledgement was lost is re-sent; the dashboard's storage collapses duplicates on Beacon's deterministic event id.
+The forwarder keeps no buffer of its own: Vector's read position in the runtime log moves past a line only once the service has accepted it, so while the network is unavailable the log itself holds the backlog (the live file and its 50 archives, about 510 MiB) and Vector reads on from the last accepted line when connectivity returns. The service accepts events with old timestamps, so a laptop that was asleep or on a flight catches up without loss, up to that size. A batch whose acknowledgement was lost is re-sent under the same event ids; the dashboard's storage collapses duplicates on Beacon's deterministic event id.
 
 ## Install the pack
 
