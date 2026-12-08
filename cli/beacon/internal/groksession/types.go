@@ -114,6 +114,12 @@ const (
 	SourceChat SourceKind = "chat"
 	// SourceLifecycle marks an event mapped from an events.jsonl line.
 	SourceLifecycle SourceKind = "lifecycle"
+	// SourceTranscript marks an event mapped from an agent-host transcript record; its SourceLine
+	// is the record's order.
+	SourceTranscript SourceKind = "transcript"
+	// SourceUsage marks a token.usage event mapped from a turn in an agent-host usage.json; the
+	// turn is named by MappedEvent.TurnKey.
+	SourceUsage SourceKind = "usage"
 )
 
 // MapOptions carries the collector's cursor into the mapper. The mapper always reads the whole
@@ -138,6 +144,8 @@ type MappedEvent struct {
 	// collector advances its cursor over.
 	SourceKind SourceKind
 	SourceLine int
+	// TurnKey names the usage.json turn a SourceUsage event reports.
+	TurnKey string
 }
 
 type Stats struct {
