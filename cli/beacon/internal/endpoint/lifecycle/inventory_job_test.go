@@ -498,8 +498,10 @@ func TestInventoryJobEnvRecordsTheOtherInventoryRootVariables(t *testing.T) {
 		"CLAUDE_CONFIG_DIR":            filepath.Join(cwd, "claude-alt"),
 	}
 	if runtime.GOOS == "windows" {
-		// Not absolute without a drive letter, so it is resolved like any relative path.
-		for _, key := range []string{"GOOSE_PATH_ROOT", "KIMI_CODE_HOME"} {
+		// Not absolute without a drive letter, so it is resolved like any relative path, except
+		// GOOSE_PATH_ROOT, which goose ignores unless it is absolute.
+		delete(want, "GOOSE_PATH_ROOT")
+		for _, key := range []string{"KIMI_CODE_HOME"} {
 			abs, err := filepath.Abs(want[key])
 			if err != nil {
 				t.Fatal(err)
@@ -512,6 +514,19 @@ func TestInventoryJobEnvRecordsTheOtherInventoryRootVariables(t *testing.T) {
 	}
 	if got := inventoryJobEnv(false); got != nil {
 		t.Fatalf("system mode env = %v, want none", got)
+	}
+}
+
+// goose ignores a relative GOOSE_PATH_ROOT, so the installer wrote under the default directory.
+// The job must not record the value made absolute, or the scheduled inventory looks for Beacon's
+// goose hooks in a directory nothing wrote and reports them missing.
+func TestInventoryJobEnvSkipsARelativeGoosePathRoot(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("GOOSE_PATH_ROOT", "goose-root")
+	if env := inventoryJobEnv(true); env != nil {
+		if value, ok := env["GOOSE_PATH_ROOT"]; ok {
+			t.Fatalf("GOOSE_PATH_ROOT recorded as %q, want it left unset", value)
+		}
 	}
 }
 

@@ -161,3 +161,20 @@ func TestDiscoverGooseReportsDisabledPluginAndShadowing(t *testing.T) {
 		t.Fatalf("DiscoverGoose() shadowed = %#v, want misconfigured + shadowed message", h)
 	}
 }
+
+// pressly/goose, the database-migration CLI, is a common `goose` on a Go developer's PATH. It must
+// not count as Block's goose, or a default install writes goose hooks nobody asked for.
+func TestIsPresslyGooseVersion(t *testing.T) {
+	for version, want := range map[string]bool{
+		"goose version: v3.24.1\n": true,
+		"goose version:v3.11.0":    true,
+		"1.15.0":                   false,
+		" 1.9.3":                   false,
+		"unknown":                  false,
+		"":                         false,
+	} {
+		if got := isPresslyGooseVersion(version); got != want {
+			t.Errorf("isPresslyGooseVersion(%q) = %v, want %v", version, got, want)
+		}
+	}
+}

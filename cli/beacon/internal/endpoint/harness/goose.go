@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
 )
@@ -24,6 +25,13 @@ func defaultGooseSystemDesktopPaths() []string {
 	}
 }
 
+// isPresslyGooseVersion reports whether `goose --version` output came from pressly/goose, the Go
+// database-migration CLI, which prints "goose version: v3.x.y". Block's goose prints its version
+// number alone, so a `goose` on PATH that answers this way is not the agent.
+func isPresslyGooseVersion(version string) bool {
+	return strings.HasPrefix(strings.ToLower(strings.TrimSpace(version)), "goose version:")
+}
+
 // DiscoverGoose reports whether goose (CLI or desktop app) is present and whether Beacon's plugin
 // hooks are active for it.
 //
@@ -32,6 +40,10 @@ func defaultGooseSystemDesktopPaths() []string {
 func DiscoverGoose() Harness {
 	h := Harness{Name: "goose", DisplayName: "goose", Capability: "hooks"}
 	detectExecutable(&h, "goose")
+	if isPresslyGooseVersion(h.Version) {
+		// pressly/goose, the database-migration tool, installs a binary with the same name.
+		h.Detected, h.ExecutablePath, h.Version = false, "", ""
+	}
 
 	userPath, err := hooks.GoosePluginPath(hooks.LevelUser)
 	if err != nil {

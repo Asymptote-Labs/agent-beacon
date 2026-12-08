@@ -268,6 +268,50 @@ func TestGooseRefusesNonBeaconPluginDirectoryWithExtraFiles(t *testing.T) {
 	}
 }
 
+// Finder drops a `.DS_Store` into a folder the user opens, and an editor or a merge can leave a
+// backup next to hooks.json. Neither is a sign of somebody else's plugin, so install, reinstall
+// and uninstall all go ahead, and uninstall still removes the whole directory.
+func TestGooseIgnoresOSAndEditorLeftoversInItsPluginDirectory(t *testing.T) {
+	path := gooseUserHooksPath(t)
+	installGooseFixture(t, path)
+	pluginDir := goosePluginRootFromHooksPath(path)
+	hooksDir := filepath.Dir(path)
+	for _, leftover := range []string{
+		filepath.Join(pluginDir, ".DS_Store"),
+		filepath.Join(hooksDir, ".DS_Store"),
+		filepath.Join(hooksDir, "hooks.json~"),
+		filepath.Join(hooksDir, "hooks.json.orig"),
+	} {
+		if err := os.WriteFile(leftover, []byte("x"), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := installGooseHooks(path, "/tmp/beacon-hooks", "/tmp/runtime.jsonl", "/tmp/config.json"); err != nil {
+		t.Fatalf("reinstall with OS and editor leftovers: %v", err)
+	}
+	removed, err := removeGooseHooks(path)
+	if err != nil || !removed {
+		t.Fatalf("removeGooseHooks with OS and editor leftovers = (%v, %v), want (true, nil)", removed, err)
+	}
+	if _, err := os.Stat(pluginDir); !os.IsNotExist(err) {
+		t.Fatalf("beacon-endpoint directory still exists after uninstall: %v", err)
+	}
+}
+
+// A directory is never a leftover, even one named like a backup, so it still marks the plugin
+// directory as somebody else's.
+func TestGooseStillRefusesADirectoryNamedLikeALeftover(t *testing.T) {
+	path := gooseUserHooksPath(t)
+	installGooseFixture(t, path)
+	if err := os.MkdirAll(filepath.Join(goosePluginRootFromHooksPath(path), "skills.bak"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := goosePluginDirIsBeacons(path); err == nil {
+		t.Fatal("goosePluginDirIsBeacons accepted a plugin directory holding an extra directory")
+	}
+}
+
 func TestGooseRefusesForeignHooksFileOnInstallAndUninstall(t *testing.T) {
 	path := gooseUserHooksPath(t)
 	body := `{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"./my-policy-check.sh"}]}]}}`

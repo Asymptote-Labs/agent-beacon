@@ -234,7 +234,9 @@ func installGooseHooks(path, binaryPath, logPath, configPath string) error {
 // containing nothing besides `hooks/hooks.json` where every declared hook is a Beacon goose hook
 // (or an empty hooks file with no foreign keys). A symlink, an extra file (such as `plugin.json`
 // or `skills/`), an unparseable non-empty `hooks.json`, or any non-Beacon hook is refused so
-// somebody else's `beacon-endpoint` plugin is never overwritten or deleted.
+// somebody else's `beacon-endpoint` plugin is never overwritten or deleted. Files an OS or an
+// editor leaves behind on its own (`.DS_Store`, `hooks.json~`, ...) are not a sign of another
+// plugin, so they are ignored; see gooseIgnorableEntry.
 func goosePluginDirIsBeacons(hooksPath string) error {
 	hooksDir := filepath.Dir(hooksPath)
 	pluginDir := filepath.Dir(hooksDir)
@@ -255,7 +257,7 @@ func goosePluginDirIsBeacons(hooksPath string) error {
 		return err
 	}
 	for _, entry := range entries {
-		if entry.Name() != gooseHookDirName {
+		if entry.Name() != gooseHookDirName && !gooseIgnorableEntry(entry) {
 			return fmt.Errorf(
 				"%s already exists and contains %q, which Beacon did not write; Beacon owns the %s plugin directory name, so it will not overwrite or remove it",
 				pluginDir, entry.Name(), goosePluginName)
@@ -278,7 +280,7 @@ func goosePluginDirIsBeacons(hooksPath string) error {
 		return err
 	}
 	for _, entry := range hookEntries {
-		if entry.Name() != gooseHookFileName {
+		if entry.Name() != gooseHookFileName && !gooseIgnorableEntry(entry) {
 			return fmt.Errorf(
 				"%s already contains %q, which Beacon did not write; refusing to modify it",
 				hooksDir, entry.Name())
@@ -358,9 +360,25 @@ func removeGooseHooks(path string) (bool, error) {
 	}
 	hooksDir := filepath.Dir(path)
 	pluginDir := filepath.Dir(hooksDir)
+	removeGooseIgnorableEntries(hooksDir)
 	_ = os.Remove(hooksDir)
+	removeGooseIgnorableEntries(pluginDir)
 	_ = os.Remove(pluginDir)
 	return true, nil
+}
+
+// removeGooseIgnorableEntries deletes the OS and editor leftovers gooseIgnorableEntry accepts, so
+// uninstall can remove a Beacon plugin directory that Finder or an editor wrote into.
+func removeGooseIgnorableEntries(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if gooseIgnorableEntry(entry) {
+			_ = os.Remove(filepath.Join(dir, entry.Name()))
+		}
+	}
 }
 
 func isGooseInstalledAt(path string) bool {
@@ -425,6 +443,30 @@ func goosePluginDirForHome(home string, level Level) (string, error) {
 	default:
 		return "", fmt.Errorf("unknown hook level %q", level)
 	}
+}
+
+// gooseIgnorableEntry reports whether a directory entry is a regular file that an OS or an editor
+// writes on its own: Finder's `.DS_Store` and `._*` AppleDouble files, Windows Explorer's
+// `Thumbs.db` and `desktop.ini`, and editor or merge backups (`*~`, `*.bak`, `*.orig`, `*.swp`).
+// None of them is part of an Open Plugins plugin, so their presence does not make a
+// `beacon-endpoint/` directory someone else's.
+func gooseIgnorableEntry(entry os.DirEntry) bool {
+	if !entry.Type().IsRegular() {
+		return false
+	}
+	name := entry.Name()
+	switch name {
+	case ".DS_Store", "Thumbs.db", "desktop.ini":
+		return true
+	}
+	if strings.HasPrefix(name, "._") || strings.HasSuffix(name, "~") {
+		return true
+	}
+	switch filepath.Ext(name) {
+	case ".bak", ".orig", ".swp":
+		return true
+	}
+	return false
 }
 
 // goosePathRoot returns GOOSE_PATH_ROOT when it is set to an absolute path, or "" otherwise.
