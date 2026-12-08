@@ -111,19 +111,6 @@ type ApprovalEdits struct {
 	Tags          []string
 }
 
-// ValidMemoryKind reports whether kind is one of the memory kinds Beacon defines.
-func ValidMemoryKind(kind string) bool {
-	switch kind {
-	case asymptoteobserve.LearningMemoryKindWorkflow,
-		asymptoteobserve.LearningMemoryKindCorrection,
-		asymptoteobserve.LearningMemoryKindDebuggingPattern,
-		asymptoteobserve.LearningMemoryKindGotcha,
-		asymptoteobserve.LearningMemoryKindConvention:
-		return true
-	}
-	return false
-}
-
 func ApproveCandidate(store *Store, id, reason string) (asymptoteobserve.LearningCandidateV1, asymptoteobserve.LearningMemoryV1, error) {
 	return ApproveCandidateWithEdits(store, id, reason, ApprovalEdits{})
 }
@@ -131,7 +118,7 @@ func ApproveCandidate(store *Store, id, reason string) (asymptoteobserve.Learnin
 func ApproveCandidateWithEdits(store *Store, id, reason string, edits ApprovalEdits) (asymptoteobserve.LearningCandidateV1, asymptoteobserve.LearningMemoryV1, error) {
 	kind := strings.TrimSpace(edits.Kind)
 	if kind != "" && !ValidMemoryKind(kind) {
-		return asymptoteobserve.LearningCandidateV1{}, asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("unknown memory kind %q (want workflow, correction, debugging_pattern, gotcha, or convention)", kind)
+		return asymptoteobserve.LearningCandidateV1{}, asymptoteobserve.LearningMemoryV1{}, unknownMemoryKind(kind)
 	}
 	db, err := store.db()
 	if err != nil {

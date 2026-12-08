@@ -3,10 +3,10 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
-	"slices"
 	"strings"
 	"time"
 
@@ -52,37 +52,6 @@ var memoryOpts struct {
 	bodyFile     string
 	applies      string
 	tags         []string
-}
-
-// Values the list filters accept. The store compares a filter as given, so any other value
-// silently matches nothing.
-var (
-	memoryKinds = []string{
-		asymptoteobserve.LearningMemoryKindWorkflow,
-		asymptoteobserve.LearningMemoryKindCorrection,
-		asymptoteobserve.LearningMemoryKindDebuggingPattern,
-		asymptoteobserve.LearningMemoryKindGotcha,
-		asymptoteobserve.LearningMemoryKindConvention,
-	}
-	memoryCandidateStates = []string{
-		asymptoteobserve.LearningCandidateStateCandidate,
-		asymptoteobserve.LearningCandidateStateApproved,
-		asymptoteobserve.LearningCandidateStateRejected,
-		asymptoteobserve.LearningCandidateStateSuperseded,
-	}
-	// Only completed evaluations are stored: a failed run returns before it is
-	// saved, and a dry run only builds previews.
-	memoryEvaluationStatuses = []string{
-		asymptoteobserve.LearningEvaluationStatusCompleted,
-	}
-)
-
-// checkMemoryFilter rejects a filter value no record can have. An empty value filters nothing.
-func checkMemoryFilter(flag, value string, valid []string) error {
-	if value == "" || slices.Contains(valid, value) {
-		return nil
-	}
-	return fmt.Errorf("--%s must be one of %s", flag, strings.Join(valid, ", "))
 }
 
 var memoryCmd = &cobra.Command{
@@ -264,11 +233,11 @@ func init() {
 		c.Flags().IntVar(&memoryOpts.page, "page", 1, "Page number for collection output")
 		c.Flags().StringVarP(&memoryOpts.query, "query", "q", "", "Free-text query")
 	}
-	memoryCandidatesListCmd.Flags().StringVar(&memoryOpts.state, "state", "", "Filter candidates by state: "+strings.Join(memoryCandidateStates, ", "))
-	memoryCandidatesListCmd.Flags().StringVar(&memoryOpts.kind, "kind", "", "Filter candidates by memory kind: "+strings.Join(memoryKinds, ", "))
-	memoryListCmd.Flags().StringVar(&memoryOpts.kind, "kind", "", "Filter approved memory by kind: "+strings.Join(memoryKinds, ", "))
+	memoryCandidatesListCmd.Flags().StringVar(&memoryOpts.state, "state", "", "Filter candidates by state: "+strings.Join(learning.CandidateStates, ", "))
+	memoryCandidatesListCmd.Flags().StringVar(&memoryOpts.kind, "kind", "", "Filter candidates by memory kind: "+strings.Join(learning.MemoryKinds, ", "))
+	memoryListCmd.Flags().StringVar(&memoryOpts.kind, "kind", "", "Filter approved memory by kind: "+strings.Join(learning.MemoryKinds, ", "))
 	memoryListCmd.Flags().StringSliceVar(&memoryOpts.tags, "tag", nil, "Filter approved memory by tag; repeat or comma-separate to require every tag")
-	memoryEvaluationsListCmd.Flags().StringVar(&memoryOpts.status, "status", "", "Filter evaluations by status: "+strings.Join(memoryEvaluationStatuses, ", "))
+	memoryEvaluationsListCmd.Flags().StringVar(&memoryOpts.status, "status", "", "Filter evaluations by status: "+strings.Join(learning.EvaluationStatuses, ", "))
 	memoryCandidatesApproveCmd.Flags().StringVar(&memoryOpts.title, "title", "", "Title for the approved memory (defaults to the candidate title)")
 	memoryCandidatesApproveCmd.Flags().StringVar(&memoryOpts.body, "body", "", "Lesson text for the approved memory (defaults to the candidate body)")
 	memoryCandidatesApproveCmd.Flags().StringVar(&memoryOpts.bodyFile, "body-file", "", "Read the lesson text from a file, or - for stdin")
@@ -302,9 +271,6 @@ func init() {
 func runMemoryList(cmd *cobra.Command, args []string) error {
 	query, err := memoryQuery()
 	if err != nil {
-		return err
-	}
-	if err := checkMemoryFilter("kind", memoryOpts.kind, memoryKinds); err != nil {
 		return err
 	}
 	query.Kind = memoryOpts.kind
@@ -393,7 +359,9 @@ func runMemoryEvaluationsRun(cmd *cobra.Command, args []string) error {
 		}
 		eval, err := learning.Evaluate(ctx, evaluatorOpts, input)
 		if err != nil {
-			return err
+			// Kept so `evaluations list --status failed` finds the trace to retry; the batch
+			// still stops here.
+			return errors.Join(err, store.PutEvaluation(eval))
 		}
 		if err := store.PutEvaluation(eval); err != nil {
 			return err
@@ -438,9 +406,6 @@ func runMemoryEvaluationsRun(cmd *cobra.Command, args []string) error {
 func runMemoryEvaluationsList(cmd *cobra.Command, args []string) error {
 	query, err := memoryQuery()
 	if err != nil {
-		return err
-	}
-	if err := checkMemoryFilter("status", memoryOpts.status, memoryEvaluationStatuses); err != nil {
 		return err
 	}
 	query.State = memoryOpts.status
@@ -724,12 +689,6 @@ func memoryQuery() (learning.Query, error) {
 func memoryCandidateQuery() (learning.Query, error) {
 	query, err := memoryQuery()
 	if err != nil {
-		return learning.Query{}, err
-	}
-	if err := checkMemoryFilter("state", memoryOpts.state, memoryCandidateStates); err != nil {
-		return learning.Query{}, err
-	}
-	if err := checkMemoryFilter("kind", memoryOpts.kind, memoryKinds); err != nil {
 		return learning.Query{}, err
 	}
 	query.State = memoryOpts.state

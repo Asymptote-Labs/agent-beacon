@@ -146,12 +146,14 @@ List and inspect stored evaluations:
 
 ```bash
 beacon memory evaluations list --limit 25
-beacon memory evaluations list --status completed
+beacon memory evaluations list --status failed
 beacon memory evaluations show <evaluation-id>
 ```
 
-`--status` takes `completed`, the only status stored. A failed evaluation is not saved, and
-`--dry-run` only prints previews.
+`--status` takes `completed` or `failed`. A run stops at the first trace the evaluator cannot
+score and keeps it as a `failed` evaluation with the error. Retry it with
+`beacon memory evaluations run --trace <trace-id>`: a retry that succeeds replaces the failed
+evaluation, and a failure never replaces a completed one. `--dry-run` stores nothing.
 
 ## Write a candidate yourself
 

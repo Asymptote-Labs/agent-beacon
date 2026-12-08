@@ -13,7 +13,11 @@ func ReadMemory(logPath string, query learning.Query) (MemoryResponse, error) {
 	if err != nil {
 		return MemoryResponse{}, err
 	}
-	evaluations, err := store.ListEvaluations(query)
+	// state is a candidate state, so it filters candidates and not evaluations, whose status
+	// takes different values.
+	evaluationQuery := query
+	evaluationQuery.State = ""
+	evaluations, err := store.ListEvaluations(evaluationQuery)
 	if err != nil {
 		return MemoryResponse{}, err
 	}

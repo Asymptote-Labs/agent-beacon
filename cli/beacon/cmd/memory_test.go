@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -761,10 +762,10 @@ func TestMemoryListFiltersCheckTheirValues(t *testing.T) {
 		return out.String(), err
 	}
 
-	memoryOpts.status = asymptoteobserve.LearningEvaluationStatusCompleted
+	memoryOpts.status = asymptoteobserve.LearningEvaluationStatusFailed
 	got, err := list(runMemoryEvaluationsList)
-	if err != nil || !strings.Contains(got, "eval-completed") || strings.Contains(got, "eval-failed") {
-		t.Fatalf("evaluations list --status completed = %q, %v; want only eval-completed", got, err)
+	if err != nil || !strings.Contains(got, "eval-failed") || strings.Contains(got, "eval-completed") {
+		t.Fatalf("evaluations list --status failed = %q, %v; want only eval-failed", got, err)
 	}
 	memoryOpts.status = ""
 
@@ -781,10 +782,10 @@ func TestMemoryListFiltersCheckTheirValues(t *testing.T) {
 		run   func(*cobra.Command, []string) error
 		error string
 	}{
-		{"candidate state", func() { memoryOpts.state = "pending" }, runMemoryCandidatesList, "--state must be one of candidate, approved, rejected, superseded"},
-		{"candidate kind", func() { memoryOpts.kind = "anecdote" }, runMemoryCandidatesList, "--kind must be one of workflow, correction, debugging_pattern, gotcha, convention"},
-		{"memory kind", func() { memoryOpts.kind = "anecdote" }, runMemoryList, "--kind must be one of workflow, correction, debugging_pattern, gotcha, convention"},
-		{"evaluation status", func() { memoryOpts.status = "failed" }, runMemoryEvaluationsList, "--status must be one of completed"},
+		{"candidate state", func() { memoryOpts.state = "pending" }, runMemoryCandidatesList, `state must be one of candidate, approved, rejected, superseded, not "pending"`},
+		{"candidate kind", func() { memoryOpts.kind = "anecdote" }, runMemoryCandidatesList, `kind must be one of workflow, correction, debugging_pattern, gotcha, convention, not "anecdote"`},
+		{"memory kind", func() { memoryOpts.kind = "anecdote" }, runMemoryList, `kind must be one of workflow, correction, debugging_pattern, gotcha, convention, not "anecdote"`},
+		{"evaluation status", func() { memoryOpts.status = "dry_run" }, runMemoryEvaluationsList, `status must be one of completed, failed, not "dry_run"`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			memoryOpts.state, memoryOpts.kind, memoryOpts.status = "", "", ""
@@ -793,6 +794,69 @@ func TestMemoryListFiltersCheckTheirValues(t *testing.T) {
 				t.Fatalf("error = %v, want %q", err, tc.error)
 			}
 		})
+	}
+}
+
+// A failed evaluation is kept, so `evaluations list --status failed` finds the trace to retry. A
+// retry that succeeds replaces it, and a later failure does not replace the completed result.
+func TestMemoryEvaluationsRunKeepsAFailureUntilARetrySucceeds(t *testing.T) {
+	logPath, project := writeMemoryCommandFixture(t)
+	var evaluatorUp atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !evaluatorUp.Load() {
+			http.Error(w, "overloaded", http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte(`{"questions":[{"id":"task_success","probability":0.9},{"id":"reusable_correction","probability":0.8},{"id":"evidence_supported","probability":0.7}]}`))
+	}))
+	defer server.Close()
+
+	resetMemoryOpts(t)
+	memoryOpts.logPath = logPath
+	memoryOpts.projectPath = project
+	memoryOpts.jevEndpoint = server.URL
+	memoryOpts.jevAPIKey = "test-key"
+	memoryOpts.jevModel = "jev-test"
+	run := func() error {
+		memoryOpts.traceID = "session:cursor:s1"
+		return runMemoryEvaluationsRun(&cobra.Command{}, nil)
+	}
+	listed := func(status string) string {
+		t.Helper()
+		memoryOpts.status = status
+		var out bytes.Buffer
+		cmd := &cobra.Command{}
+		cmd.SetOut(&out)
+		if err := runMemoryEvaluationsList(cmd, nil); err != nil {
+			t.Fatalf("evaluations list --status %s: %v", status, err)
+		}
+		return out.String()
+	}
+
+	if err := run(); err == nil {
+		t.Fatal("evaluations run succeeded against a failing evaluator")
+	}
+	if got := listed("failed"); !strings.Contains(got, "session:cursor:s1") {
+		t.Fatalf("evaluations list --status failed = %q, want the failed trace", got)
+	}
+
+	evaluatorUp.Store(true)
+	if err := run(); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if got := listed("failed"); got != "" {
+		t.Fatalf("evaluations list --status failed after a successful retry = %q, want none", got)
+	}
+
+	evaluatorUp.Store(false)
+	if err := run(); err == nil {
+		t.Fatal("evaluations run succeeded against a failing evaluator")
+	}
+	if got := listed("completed"); !strings.Contains(got, "session:cursor:s1") {
+		t.Fatalf("evaluations list --status completed = %q; a later failure replaced the completed result", got)
+	}
+	if got := listed("failed"); got != "" {
+		t.Fatalf("evaluations list --status failed = %q, want none", got)
 	}
 }
 
