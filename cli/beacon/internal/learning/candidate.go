@@ -356,11 +356,17 @@ func candidateBody(eval asymptoteobserve.LearningEvaluationV1) string {
 	return strings.Join(lines, "\n")
 }
 
+// The applicability Beacon writes when nobody gave one.
+const (
+	defaultTaskApplicability     = "When a future agent works on a similar task in this project."
+	defaultWorkflowApplicability = "When a future agent in this project hits a similar workflow, regardless of harness."
+)
+
 func candidateApplicability(eval asymptoteobserve.LearningEvaluationV1) string {
 	if eval.Trace.Harness.Name == "" {
-		return "When a future agent works on a similar task in this project."
+		return defaultTaskApplicability
 	}
-	return "When a future agent in this project hits a similar workflow, regardless of harness."
+	return defaultWorkflowApplicability
 }
 
 func candidateTags(eval asymptoteobserve.LearningEvaluationV1, kind string) []string {

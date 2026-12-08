@@ -3,6 +3,7 @@ package learning
 import (
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -120,8 +121,9 @@ func TestLearningSearchMatchesApplicabilityAndTags(t *testing.T) {
 		tags              []string
 	}{
 		{id: "by-applicability", applicability: "when package smoke fails on macOS"},
-		{id: "by-tag", tags: []string{"beacon", "xcode"}},
-		{id: "neither", applicability: "when CI is slow", tags: []string{"beacon"}},
+		{id: "by-tag", tags: []string{"xcode"}},
+		{id: "neither", applicability: "when CI is slow", tags: []string{"ci"}},
+		{id: "generated", applicability: defaultWorkflowApplicability, tags: []string{"beacon", "workflow", "claude_code"}},
 	} {
 		if err := store.PutCandidate(asymptoteobserve.LearningCandidateV1{
 			ID: row.id, Project: project, State: "candidate", Kind: "workflow", Title: "Lesson", Body: "Body",
@@ -140,6 +142,10 @@ func TestLearningSearchMatchesApplicabilityAndTags(t *testing.T) {
 	for _, tc := range []struct{ query, want string }{
 		{"macos", "by-applicability"},
 		{"XCODE", "by-tag"},
+		// Text Beacon generates for every record matches nothing.
+		{"similar agent", ""},
+		{"beacon", ""},
+		{"claude", ""},
 	} {
 		memories, err := store.ListMemories(Query{ProjectID: "project", Q: tc.query})
 		if err != nil {
@@ -149,11 +155,27 @@ func TestLearningSearchMatchesApplicabilityAndTags(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(memories) != 1 || memories[0].ID != tc.want {
-			t.Fatalf("memories for %q = %v, want only %s", tc.query, memories, tc.want)
+		if got := memoryIDs(memories); got != tc.want {
+			t.Fatalf("memories for %q = %q, want %q", tc.query, got, tc.want)
 		}
-		if len(candidates) != 1 || candidates[0].ID != tc.want {
-			t.Fatalf("candidates for %q = %v, want only %s", tc.query, candidates, tc.want)
+		if got := candidateIDs(candidates); got != tc.want {
+			t.Fatalf("candidates for %q = %q, want %q", tc.query, got, tc.want)
 		}
 	}
+}
+
+func memoryIDs(memories []asymptoteobserve.LearningMemoryV1) string {
+	var ids []string
+	for _, m := range memories {
+		ids = append(ids, m.ID)
+	}
+	return strings.Join(ids, ",")
+}
+
+func candidateIDs(candidates []asymptoteobserve.LearningCandidateV1) string {
+	var ids []string
+	for _, c := range candidates {
+		ids = append(ids, c.ID)
+	}
+	return strings.Join(ids, ",")
 }

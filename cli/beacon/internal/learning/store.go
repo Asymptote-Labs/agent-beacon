@@ -584,7 +584,7 @@ func (s *Store) ListCandidates(query Query) ([]asymptoteobserve.LearningCandidat
 	}
 	where, args := queryWhere(query, "project_id", "state", "kind")
 	return listJSON(s, query, `SELECT candidate_json FROM candidates`+where, args, func(c asymptoteobserve.LearningCandidateV1) []string {
-		return append([]string{c.ID, c.Title, c.Body, c.Kind, c.State, c.Applicability}, c.Tags...)
+		return append(searchText(c.ID, c.Title, c.Body, c.Kind, c.Applicability, c.Tags), c.State)
 	}, func(c asymptoteobserve.LearningCandidateV1) []string {
 		return c.Tags
 	})
@@ -653,7 +653,7 @@ func (s *Store) ListMemories(query Query) ([]asymptoteobserve.LearningMemoryV1, 
 		where += ` AND (superseded_by IS NULL OR superseded_by = '')`
 	}
 	return listJSON(s, query, `SELECT memory_json FROM memories`+where, args, func(m asymptoteobserve.LearningMemoryV1) []string {
-		return append([]string{m.ID, m.Title, m.Body, m.Kind, m.Applicability}, m.Tags...)
+		return searchText(m.ID, m.Title, m.Body, m.Kind, m.Applicability, m.Tags)
 	}, func(m asymptoteobserve.LearningMemoryV1) []string {
 		return m.Tags
 	})
@@ -833,6 +833,26 @@ func matchesText(q string, values ...string) bool {
 		}
 	}
 	return true
+}
+
+// searchText is the free text a record is searched by. It leaves out the applicability
+// and tags Beacon generates when nobody wrote any, since those would match common
+// words on nearly every record.
+func searchText(id, title, body, kind, applicability string, tags []string) []string {
+	values := []string{id, title, body, kind}
+	if applicability != defaultTaskApplicability && applicability != defaultWorkflowApplicability {
+		values = append(values, applicability)
+	}
+	if !generatedTags(tags, kind) {
+		values = append(values, tags...)
+	}
+	return values
+}
+
+// generatedTags reports whether tags are the default list: "beacon", the kind and,
+// when known, the harness name. Tags a person gives replace that list entirely.
+func generatedTags(tags []string, kind string) bool {
+	return (len(tags) == 2 || len(tags) == 3) && tags[0] == "beacon" && tags[1] == kind
 }
 
 // normalizeTags trims and lowercases tags, dropping empty and repeated ones.
