@@ -1,11 +1,13 @@
 package dashboard
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/pricing"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sqliteuri"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/tokens"
 )
@@ -246,8 +249,8 @@ func TestDiffTracesDeduplicatesHistoryEventsWhenRawLogPruned(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DiffTraces from history.db failed: %v", err)
 	}
-	if diff.A.Tokens.Source != "history" || diff.B.Tokens.Source != "history" {
-		t.Fatalf("sources = %q / %q, want history/history", diff.A.Tokens.Source, diff.B.Tokens.Source)
+	if diff.A.Tokens.Source != "history" || diff.B.Tokens.Source != "history" || diff.A.Tokens.Approximate || diff.B.Tokens.Approximate || diff.Tokens.Delta.Approximate {
+		t.Fatalf("sources = %q/%q approx=%v/%v/%v, want history/history false", diff.A.Tokens.Source, diff.B.Tokens.Source, diff.A.Tokens.Approximate, diff.B.Tokens.Approximate, diff.Tokens.Delta.Approximate)
 	}
 	// Cumulative 100 -> 300 in plus 50 out deduplicates to 350 total (not 450 summed).
 	if diff.Tokens.A.InputTokens != 300 || diff.Tokens.A.OutputTokens != 50 || diff.Tokens.A.TotalTokens != 350 {
@@ -490,5 +493,61 @@ func TestTraceDiffHTTPHandlerReportsInvalidPricingOverrides(t *testing.T) {
 	// Degrades to catalog list prices: gpt-5 1000*$1.25/1M + 200*$10/1M = $0.00325.
 	if math.Abs(got.Tokens.A.EstimatedCostUSD-0.00325) > 1e-9 {
 		t.Fatalf("estimated cost = %v, want catalog list fallback 0.00325", got.Tokens.A.EstimatedCostUSD)
+	}
+}
+
+func TestDiffTracesMarksPreUpgradeHistoryRowsAsApproximate(t *testing.T) {
+	testenv.SetHome(t, t.TempDir())
+	histPath := withHistory(t)
+
+	// Ingest trace A first, then remove the raw_keys_version column to simulate a history.db
+	// created before this PR whose stored lines lacked token-deduplication raw keys.
+	evA := testSchemaEvent("2026-06-11T10:00:00Z", "claude_code", "token.usage", "metric", "repo-a")
+	evA.Event.ID = "pre-a1"
+	evA.Session = &schema.SessionInfo{ID: "pre-a"}
+	evA.Model = "claude-sonnet-4-5"
+	evA.GenAI = &schema.GenAIInfo{Usage: &schema.GenAIUsageInfo{InputTokens: int64Ptr(300), OutputTokens: int64Ptr(50)}}
+
+	logPath := newTestLog(t, marshalEvents(t, evA))
+	optIn(t, logPath)
+
+	rawDB, err := sql.Open("sqlite", sqliteuri.File(histPath, url.Values{"_pragma": {"busy_timeout(10000)", "journal_mode(WAL)"}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rawDB.Exec(`ALTER TABLE events DROP COLUMN raw_keys_version`); err != nil {
+		_ = rawDB.Close()
+		t.Fatalf("drop raw_keys_version: %v", err)
+	}
+	_ = rawDB.Close()
+
+	// Rotate logPath away and write a new post-upgrade trace B, then re-catch-up history and
+	// rotate trace B's JSONL away too so both traces come from history.db.
+	if err := os.Remove(logPath); err != nil {
+		t.Fatal(err)
+	}
+	evB := testSchemaEvent("2026-06-11T11:00:00Z", "claude_code", "token.usage", "metric", "repo-a")
+	evB.Event.ID = "post-b1"
+	evB.Session = &schema.SessionInfo{ID: "post-b"}
+	evB.Model = "claude-sonnet-4-5"
+	evB.GenAI = &schema.GenAIInfo{Usage: &schema.GenAIUsageInfo{InputTokens: int64Ptr(500), OutputTokens: int64Ptr(100)}}
+	writeTestLog(t, logPath, marshalEvents(t, evB)...)
+	optIn(t, logPath)
+	if err := os.Remove(logPath); err != nil {
+		t.Fatal(err)
+	}
+
+	diff, err := DiffTraces(logPath, "session:claude_code:pre-a", "session:claude_code:post-b", TraceDiffOptions{UserMode: true})
+	if err != nil {
+		t.Fatalf("DiffTraces on migrated history.db failed: %v", err)
+	}
+	if diff.A.Tokens.Source != "history_approximate" || !diff.A.Tokens.Approximate {
+		t.Fatalf("pre-upgrade trace A tokens = %+v, want history_approximate with Approximate=true", diff.A.Tokens)
+	}
+	if diff.B.Tokens.Source != "history" || diff.B.Tokens.Approximate {
+		t.Fatalf("post-upgrade trace B tokens = %+v, want history with Approximate=false", diff.B.Tokens)
+	}
+	if !diff.Tokens.Delta.Approximate {
+		t.Fatalf("delta should be marked Approximate=true when either side is approximate: %+v", diff.Tokens.Delta)
 	}
 }

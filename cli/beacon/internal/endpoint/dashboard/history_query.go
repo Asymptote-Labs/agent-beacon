@@ -50,43 +50,48 @@ func historyShow(logPath, id string, query TraceQuery) (TraceShowResultV1, bool,
 }
 
 // historyTraceRawEvents loads every stored event line of one trace from history.db in trace
-// sequence order so rotated or rotation-spanning traces aggregate tokens identically to JSONL.
-func historyTraceRawEvents(logPath, id string) ([]schema.Event, bool, error) {
+// sequence order and reports whether every row preserved the current raw-key set.
+func historyTraceRawEvents(logPath, id string) ([]schema.Event, bool, bool, error) {
 	store, sourceID, err := openCaughtUpHistory(logPath)
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	defer store.close()
 	return store.rawEvents(sourceID, id)
 }
 
-func (s *historyStore) rawEvents(sourceID int64, id string) ([]schema.Event, bool, error) {
-	rows, err := s.db.Query(`SELECT line FROM events WHERE source_id = ? AND trace_key = ? ORDER BY seq`, sourceID, id)
+func (s *historyStore) rawEvents(sourceID int64, id string) ([]schema.Event, bool, bool, error) {
+	rows, err := s.db.Query(`SELECT line, raw_keys_version FROM events WHERE source_id = ? AND trace_key = ? ORDER BY seq`, sourceID, id)
 	if err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
 	defer rows.Close()
 	var events []schema.Event
+	completeRawKeys := true
 	for rows.Next() {
 		var compressed []byte
-		if err := rows.Scan(&compressed); err != nil {
-			return nil, false, err
+		var rawKeysVersion int
+		if err := rows.Scan(&compressed, &rawKeysVersion); err != nil {
+			return nil, false, false, err
+		}
+		if rawKeysVersion < historyRawKeysVersion {
+			completeRawKeys = false
 		}
 		raw, err := decompressLine(compressed)
 		if err != nil {
-			return nil, false, err
+			return nil, false, false, err
 		}
 		var event schema.Event
 		if err := json.Unmarshal(raw, &event); err != nil {
-			return nil, false, err
+			return nil, false, false, err
 		}
 		normalizeDashboardEvent(&event)
 		events = append(events, event)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, false, err
+		return nil, false, false, err
 	}
-	return events, len(events) > 0, nil
+	return events, completeRawKeys, len(events) > 0, nil
 }
 
 func openCaughtUpHistory(logPath string) (*historyStore, int64, error) {

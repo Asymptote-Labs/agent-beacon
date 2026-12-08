@@ -72,6 +72,7 @@ type TraceDiffTokensV1 struct {
 	EffectiveCostUSD           float64 `json:"effective_cost_usd,omitempty"`
 	CostSource                 string  `json:"cost_source,omitempty"`
 	Source                     string  `json:"source"`
+	Approximate                bool    `json:"approximate,omitempty"`
 }
 
 // TraceDiffTokensDeltaV1 records numeric differences (B - A) across token and cost fields.
@@ -86,6 +87,7 @@ type TraceDiffTokensDeltaV1 struct {
 	ReportedCostUSD            float64 `json:"reported_cost_usd,omitempty"`
 	EstimatedCostUSD           float64 `json:"estimated_cost_usd,omitempty"`
 	EffectiveCostUSD           float64 `json:"effective_cost_usd,omitempty"`
+	Approximate                bool    `json:"approximate,omitempty"`
 }
 
 // TraceDiffTokensCompareV1 pairs token totals from A and B with their B - A delta.
@@ -279,7 +281,7 @@ func diffPricingSummary(pricer *pricing.Pricer) *TraceDiffPricingV1 {
 }
 
 func computeDiffTokens(logPath, id string, expectedEvents int, summary asymptoteobserve.TraceSummaryV1, raw []schema.Event, pricer *pricing.Pricer) TraceDiffTokensV1 {
-	aggregate := func(events []schema.Event, source string) TraceDiffTokensV1 {
+	aggregate := func(events []schema.Event, source string, approximate bool) TraceDiffTokensV1 {
 		report := tokens.Aggregate(events, tokens.Options{Pricer: pricer})
 		u := report.Totals
 		return TraceDiffTokensV1{
@@ -295,6 +297,7 @@ func computeDiffTokens(logPath, id string, expectedEvents int, summary asymptote
 			EffectiveCostUSD:           u.EffectiveCostUSD,
 			CostSource:                 u.CostSource,
 			Source:                     source,
+			Approximate:                approximate,
 		}
 	}
 	if expectedEvents == 0 {
@@ -303,13 +306,16 @@ func computeDiffTokens(logPath, id string, expectedEvents int, summary asymptote
 	// Use JSONL events only when they hold every event of the trace; when early events have
 	// rotated out while later ones remain, reading only JSONL would undercount the trace.
 	if len(raw) == expectedEvents {
-		return aggregate(raw, "events")
+		return aggregate(raw, "events", false)
 	}
-	if histRaw, ok, err := historyTraceRawEvents(logPath, id); err == nil && ok {
-		return aggregate(histRaw, "history")
+	if histRaw, completeRawKeys, ok, err := historyTraceRawEvents(logPath, id); err == nil && ok {
+		if completeRawKeys {
+			return aggregate(histRaw, "history", false)
+		}
+		return aggregate(histRaw, "history_approximate", true)
 	}
 	if len(raw) > 0 {
-		return aggregate(raw, "partial_events")
+		return aggregate(raw, "partial_events", true)
 	}
 	if summary.TokenUsage != nil {
 		u := summary.TokenUsage
@@ -325,6 +331,7 @@ func computeDiffTokens(logPath, id string, expectedEvents int, summary asymptote
 			ReportedCostUSD:            u.CostUSD,
 			EffectiveCostUSD:           u.CostUSD,
 			Source:                     "summary",
+			Approximate:                true,
 		}
 		if u.CostUSD > 0 {
 			out.CostSource = tokens.CostSourceReported
@@ -346,6 +353,7 @@ func subtractDiffTokens(a, b TraceDiffTokensV1) TraceDiffTokensDeltaV1 {
 		ReportedCostUSD:            b.ReportedCostUSD - a.ReportedCostUSD,
 		EstimatedCostUSD:           b.EstimatedCostUSD - a.EstimatedCostUSD,
 		EffectiveCostUSD:           b.EffectiveCostUSD - a.EffectiveCostUSD,
+		Approximate:                a.Approximate || b.Approximate,
 	}
 }
 

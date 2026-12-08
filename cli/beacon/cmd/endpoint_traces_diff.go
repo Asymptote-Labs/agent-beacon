@@ -99,8 +99,15 @@ func printPlainTraceDiff(out io.Writer, diff dashboard.TraceDiffResultV1) {
 			formatUSDDelta(diff.Tokens.Delta.EffectiveCostUSD),
 		)
 	}
-	fmt.Fprintf(tw, "Usage source\t%s\t%s\t-\n", diff.Tokens.A.Source, diff.Tokens.B.Source)
+	deltaNote := "-"
+	if diff.Tokens.Delta.Approximate {
+		deltaNote = "approximate"
+	}
+	fmt.Fprintf(tw, "Usage source\t%s\t%s\t%s\n", formatUsageSource(diff.Tokens.A), formatUsageSource(diff.Tokens.B), deltaNote)
 	_ = tw.Flush()
+	if diff.Tokens.Delta.Approximate {
+		fmt.Fprintln(out, "Note: at least one side uses pre-upgrade history or partial logs without full deduplication keys; token/cost deltas are approximate.")
+	}
 
 	fmt.Fprintln(out)
 	tw = tabwriter.NewWriter(out, 2, 4, 2, ' ', 0)
@@ -203,6 +210,13 @@ func signedInt64(n int64) string {
 		return fmt.Sprintf("+%d", n)
 	}
 	return fmt.Sprintf("%d", n)
+}
+
+func formatUsageSource(t dashboard.TraceDiffTokensV1) string {
+	if t.Approximate && !strings.Contains(t.Source, "approximate") {
+		return t.Source + " (approximate)"
+	}
+	return t.Source
 }
 
 func formatUSDValue(v float64) string {

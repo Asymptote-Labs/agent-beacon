@@ -8,6 +8,11 @@ import (
 	"sync"
 )
 
+// historyRawKeysVersion names the raw-key set kept by storedLine. Bumping it tags newly stored
+// event rows with the new version while older rows default to 1, so callers know whether
+// token-aggregation raw keys were preserved on every row of a trace.
+const historyRawKeysVersion = 2
+
 // historyRawKeys are the keys of an event's raw payload that the trace projection and token
 // aggregator read. The raw
 // payload is the runtime's own record of the event, usually as large as everything else in the

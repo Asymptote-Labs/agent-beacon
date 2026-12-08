@@ -235,3 +235,21 @@ func TestEndpointTracesDiffFailsOnInvalidPricingOverrides(t *testing.T) {
 		t.Fatal("expected CLI traces diff to fail on invalid pricing overrides file")
 	}
 }
+
+func TestEndpointTracesDiffPrintsApproximateNote(t *testing.T) {
+	var buf bytes.Buffer
+	printPlainTraceDiff(&buf, dashboard.TraceDiffResultV1{
+		A: dashboard.TraceDiffSideV1{Trace: dashboard.TraceDiffResultV1{}.A.Trace},
+		Tokens: dashboard.TraceDiffTokensCompareV1{
+			A:     dashboard.TraceDiffTokensV1{Source: "history_approximate", Approximate: true},
+			B:     dashboard.TraceDiffTokensV1{Source: "events"},
+			Delta: dashboard.TraceDiffTokensDeltaV1{Approximate: true},
+		},
+	})
+	plain := buf.String()
+	for _, want := range []string{"history_approximate", "approximate"} {
+		if !strings.Contains(plain, want) {
+			t.Fatalf("plain output missing %q:\n%s", want, plain)
+		}
+	}
+}
