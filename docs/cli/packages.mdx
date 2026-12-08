@@ -16,6 +16,7 @@ beacon packages check [flags] --command '<install command line>'
 beacon packages scan [--since 7d] [--until <time>] [--harness <name>] [--session <id>] [--log-path <path>] [--fail-on ...] [--fail-on-vuln ...] [--strict] [--json]
 beacon packages run [--fail-on ...] [--fail-on-vuln ...] [--strict] [--allow-unchecked] -- <package manager> <args>...
 beacon packages shell-init bash|zsh|fish
+beacon packages installed [--fail-on ...] [--fail-on-vuln ...] [--strict] [--include-private-names] [--no-project] [--dry-run] [--json]
 ```
 
 ```bash title="Examples"
@@ -160,6 +161,49 @@ beacon packages shell-init fish | source     # in ~/.config/fish/config.fish
   too. It is not an install, so it runs unchecked, as it would without the functions.
 - `beacon packages run` looks the program up on `PATH`, which never finds a shell function, so
   it can't call back into a wrapper.
+
+## Check installed MCP servers and skills
+
+`beacon packages installed` checks the MCP servers and agent skills already configured on this
+machine, as Beacon's inventory finds them in each runtime's own config (user scope, plus the
+current directory's project config unless you pass `--no-project`). It uses two sources, and its
+`SOURCE` column says which one answered each row:
+
+| What | Checked against | How it is named |
+|------|-----------------|-----------------|
+| An MCP server launched from an npm or PyPI package on the public registry (`npx`, `uvx`, `pipx run`, `uv tool run`, `npm exec`, ...) | Socket | The package URL, with the version the launch command pins, or the package alone when it pins none (`@latest` is not a pin) |
+| A skill the skills CLI installed from GitHub | [Beacon Intel](/cli/intel) | Its exact key, `skill:<owner>/<repo>#<name>` |
+
+Socket does not know skills, so skills always go to Beacon Intel. Several servers running the
+same package are checked once and listed together under `FOUND IN`.
+
+By default nothing else is sent. A server with no public package (a remote URL, a local script,
+a binary) and a skill with no GitHub source are listed under **Not checked** with the reason.
+`--include-private-names` also sends Beacon Intel what may be private, exactly as `beacon intel`'s
+installed check does: a server's configured name, a package from a private registry or index,
+and a skill's name. A match on one of those is marked as matched by name only, since it may be
+a different artifact that shares the name. Private names are never sent to Socket, whatever the
+flag says. `--dry-run` lists exactly what a check would send, and sends nothing. Without a
+Socket token only exact npm releases go to Socket (its anonymous route answers nothing else), so
+only they are listed; with `BEACON_SOCKET=0` nothing goes to Socket.
+
+Beacon Intel rows show its risk (`high`, `medium`, `low`, `benign`, `unchecked`) or, when
+nothing matched, its status (`not_found`, `ambiguous`). The exit status maps onto them:
+
+| Flag | Socket rows | Beacon Intel rows |
+|------|-------------|-------------------|
+| `--fail-on malware` (default) or `error` | As for `check` | Fail at `high` |
+| `--fail-on warn` | As for `check` | Fail at `medium` or `high` |
+| `--fail-on-vuln <severity>` | As for `check` | Not applied |
+| `--strict` | Fail when unchecked | Fail on `not_found`, `ambiguous`, or a match that was never analyzed |
+
+With `--strict`, every server or skill listed under **Not checked** fails too (Beacon's own
+skills excepted), as a package that was never sent fails `check`.
+
+A Beacon Intel risk this version of Beacon does not recognize fails every `--fail-on` threshold
+except `none`. If Socket or Beacon Intel cannot be reached, the other source's rows are still
+printed, the unreachable source's rows are marked unchecked with the error, and the command
+exits non-zero.
 
 ## Network and privacy
 
