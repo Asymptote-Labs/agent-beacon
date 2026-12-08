@@ -159,7 +159,7 @@ func TestMapAgentHostSessionMapsTheTranscriptUnderGrok(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Read: %v", err)
 	}
-	mapped := MapAgentHost(data, AgentHostMapOptions{})
+	mapped, _ := MapAgentHost(data, AgentHostMapOptions{})
 	var events []schema.Event
 	for _, item := range mapped {
 		events = append(events, item.Event)
@@ -214,6 +214,13 @@ func TestMapAgentHostSessionMapsTheTranscriptUnderGrok(t *testing.T) {
 		t.Fatalf("raw = %#v, want a grok entry naming the agent_host source", tools[0].Raw)
 	}
 
+	// Every event of the turn carries its id, not only the prompt that began it.
+	for _, item := range mapped {
+		if item.SourceKind == SourceTranscript && (item.Event.Prompt == nil || item.Event.Prompt.ID != agentHostTurn1) {
+			t.Fatalf("%s prompt = %+v, want the turn id %q", item.Event.Event.Action, item.Event.Prompt, agentHostTurn1)
+		}
+	}
+
 	usage := by["token.usage"]
 	if len(usage) != 1 {
 		t.Fatalf("token.usage = %d, want 1", len(usage))
@@ -228,7 +235,7 @@ func TestMapAgentHostSessionMapsTheTranscriptUnderGrok(t *testing.T) {
 	}
 
 	// The ids are stable across reads and are not the ones Cursor's own sync gives the same file.
-	again := MapAgentHost(data, AgentHostMapOptions{})
+	again, _ := MapAgentHost(data, AgentHostMapOptions{})
 	ids := map[string]bool{}
 	for i, item := range mapped {
 		if item.Event.Event.ID == "" || again[i].Event.Event.ID != item.Event.Event.ID {
@@ -397,7 +404,8 @@ func TestCollectOnceReadsBothLayouts(t *testing.T) {
 	legacy := t.TempDir()
 	writeFixtureSession(t, legacy, "/tmp/grok project", "session-1")
 	root := t.TempDir()
-	writeAgentHostSession(t, root, agentHostSessionID, agentHostWorkspace, 1796751686232, agentHostTurn1Lines)
+	writeAgentHostSession(t, root, agentHostSessionID, agentHostWorkspace, 1796751686232, agentHostTurn1Lines,
+		agentHostTurnJSON(1, agentHostTurn1, "2026-12-08T17:41:26.179312+00:00", 58481, 226, 36736, 68))
 	statePath := filepath.Join(t.TempDir(), "state.json")
 	opts := CollectOptions{SessionsDir: legacy, AgentHostDir: root, StatePath: statePath, LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}
 	if collected, total, err := Progress(legacy, root, statePath); err != nil || collected != 0 || total != 2 {
@@ -422,5 +430,247 @@ func setModTime(t *testing.T, path string, ahead time.Duration) {
 	next := time.Now().Add(ahead)
 	if err := os.Chtimes(path, next, next); err != nil {
 		t.Fatalf("chtimes %s: %v", path, err)
+	}
+}
+
+// A turn usage.json does not have yet is still running: its records are held back, the cursor stays
+// below them and the session is read again, and once the turn ends they are written once, with its
+// id and end time.
+func TestCollectOnceAgentHostHoldsARunningTurn(t *testing.T) {
+	root := t.TempDir()
+	turn1 := agentHostTurnJSON(1, agentHostTurn1, "2026-12-08T17:41:26.179312+00:00", 58481, 226, 36736, 68)
+	sessionDir, transcript := writeAgentHostSession(t, root, agentHostSessionID, agentHostWorkspace, 1796751686232, append(append([]string{}, agentHostTurn1Lines...), agentHostTurn2Lines...), turn1)
+	statePath := filepath.Join(t.TempDir(), "state.json")
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	opts := CollectOptions{SessionsDir: filepath.Join(root, "no-legacy"), AgentHostDir: root, StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}
+
+	first, err := CollectOnce(opts)
+	if err != nil || first.EventsEmitted != 7 {
+		t.Fatalf("first sweep = %+v, %v, want session.started, turn 1's five events and its token.usage", first, err)
+	}
+	// Nothing changed, and the running turn is still held back.
+	if again, err := CollectOnce(opts); err != nil || again.EventsEmitted != 0 {
+		t.Fatalf("re-sweep while the turn runs = %+v, %v, want no events", again, err)
+	}
+	state, err := LoadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cursor := state.AgentHost[agentHostSessionID]; cursor == nil || cursor.UpdatedAtMS != 0 || cursor.TranscriptOrder != 5 {
+		t.Fatalf("cursor while the turn runs = %+v, want it below the held prompt and the session left to read again", cursor)
+	}
+	if collected, total, err := Progress(filepath.Join(root, "no-legacy"), root, statePath); err != nil || collected != 0 || total != 1 {
+		t.Fatalf("Progress while the turn runs = %d/%d, %v", collected, total, err)
+	}
+
+	writeAgentHostUsage(t, sessionDir, agentHostSessionID, turn1,
+		agentHostTurnJSON(2, agentHostTurn2, "2026-12-08T17:43:10.000000+00:00", 60000, 10, 58000, 4))
+	setModTime(t, filepath.Join(sessionDir, "usage.json"), 10*time.Second)
+	setModTime(t, transcript, 10*time.Second)
+	ended, err := CollectOnce(opts)
+	if err != nil || ended.EventsEmitted != 3 {
+		t.Fatalf("sweep after the turn ended = %+v, %v, want its prompt, message and token.usage", ended, err)
+	}
+	by := eventsByAction(readLogEvents(t, logPath))
+	if len(by["prompt.submitted"]) != 2 || len(by["agent.message"]) != 3 {
+		t.Fatalf("log actions = %v", logActions(t, logPath))
+	}
+	prompt := by["prompt.submitted"][1]
+	reply := by["agent.message"][2]
+	if prompt.Prompt.ID != agentHostTurn2 || reply.Prompt == nil || reply.Prompt.ID != agentHostTurn2 {
+		t.Fatalf("turn 2 prompt id = %q, reply prompt = %+v, want %q", prompt.Prompt.ID, reply.Prompt, agentHostTurn2)
+	}
+	if reply.Timestamp != "2026-12-08T17:43:10.000000000Z" {
+		t.Fatalf("turn 2 reply timestamp = %q, want the end of its turn", reply.Timestamp)
+	}
+	if collected, _, err := Progress(filepath.Join(root, "no-legacy"), root, statePath); err != nil || collected != 1 {
+		t.Fatalf("Progress after the turn ended = %d, %v", collected, err)
+	}
+}
+
+// What MapAgentHost holds back, and when it stops: a running turn and an unreadable usage.json hold
+// records until the session has gone unwritten for pendingTurnSettle.
+func TestMapAgentHostHoldsRecordsUntilTheirTurnIsKnown(t *testing.T) {
+	lines := append(append([]string{}, agentHostTurn1Lines...), agentHostTurn2Lines...)
+	turn1 := agentHostTurnJSON(1, agentHostTurn1, "2026-12-08T17:41:26.179312+00:00", 58481, 226, 36736, 68)
+	turn2 := agentHostTurnJSON(2, agentHostTurn2, "2026-12-08T17:43:10.000000+00:00", 60000, 10, 58000, 4)
+	// Turn 1's three lines are five records (its assistant line holds text and two tool calls).
+	const turn2Prompt = 6
+	cases := []struct {
+		name       string
+		turns      []map[string]interface{}
+		usage      string // written over usage.json when set
+		age        time.Duration
+		heldFrom   int
+		promptIDs  []string
+		tokenUsage int
+	}{
+		{name: "both turns ended", turns: []map[string]interface{}{turn1, turn2}, age: time.Minute, promptIDs: []string{agentHostTurn1, agentHostTurn2}, tokenUsage: 2},
+		{name: "second turn running", turns: []map[string]interface{}{turn1}, age: time.Minute, heldFrom: turn2Prompt, promptIDs: []string{agentHostTurn1}, tokenUsage: 1},
+		{name: "second turn never ended", turns: []map[string]interface{}{turn1}, age: pendingTurnSettle, promptIDs: []string{agentHostTurn1, ""}, tokenUsage: 1},
+		{name: "usage.json unreadable", usage: `{"turns": [`, age: time.Minute, heldFrom: 1},
+		{name: "usage.json unreadable and settled", usage: `{"turns": [`, age: pendingTurnSettle, promptIDs: []string{"", ""}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			sessionDir, _ := writeAgentHostSession(t, root, agentHostSessionID, agentHostWorkspace, 1796751686232, lines, tc.turns...)
+			if tc.usage != "" {
+				writeFile(t, filepath.Join(sessionDir, "usage.json"), tc.usage)
+			}
+			store := NewAgentHostStore(root)
+			refs, err := store.List()
+			if err != nil || len(refs) != 1 {
+				t.Fatalf("List = %d refs, %v", len(refs), err)
+			}
+			data, err := store.Read(refs[0])
+			if err != nil {
+				t.Fatalf("Read: %v", err)
+			}
+			if data.UsageUnreadable != (tc.usage != "") {
+				t.Fatalf("UsageUnreadable = %v", data.UsageUnreadable)
+			}
+			mapped, heldFrom := MapAgentHost(data, AgentHostMapOptions{Now: time.UnixMilli(refs[0].ModTimeUnixMS).Add(tc.age)})
+			if heldFrom != tc.heldFrom {
+				t.Fatalf("heldFrom = %d, want %d", heldFrom, tc.heldFrom)
+			}
+			var promptIDs []string
+			usage := 0
+			for _, item := range mapped {
+				if tc.heldFrom > 0 && item.SourceKind == SourceTranscript && item.SourceLine >= tc.heldFrom {
+					t.Fatalf("held record %d mapped to %s", item.SourceLine, item.Event.Event.Action)
+				}
+				switch item.Event.Event.Action {
+				case "prompt.submitted":
+					promptIDs = append(promptIDs, item.Event.Prompt.ID)
+				case "token.usage":
+					usage++
+				}
+			}
+			if strings.Join(promptIDs, ",") != strings.Join(tc.promptIDs, ",") || usage != tc.tokenUsage {
+				t.Fatalf("prompt ids = %q, token.usage = %d; want %q, %d", promptIDs, usage, tc.promptIDs, tc.tokenUsage)
+			}
+		})
+	}
+}
+
+// A usage.json that cannot be read does not cost the session: session.started is written, the
+// transcript waits for the turns, and the next sweep reads usage.json again even if nothing changed.
+func TestCollectOnceAgentHostRetriesAnUnreadableUsage(t *testing.T) {
+	root := t.TempDir()
+	sessionDir, _ := writeAgentHostSession(t, root, agentHostSessionID, agentHostWorkspace, 1796751686232, agentHostTurn1Lines)
+	writeFile(t, filepath.Join(sessionDir, "usage.json"), `{"sessionId": "`+agentHostSessionID+`", "turns": [{"turnNumber": "one"}]}`)
+	statePath := filepath.Join(t.TempDir(), "state.json")
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	opts := CollectOptions{SessionsDir: filepath.Join(root, "no-legacy"), AgentHostDir: root, StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}
+
+	first, err := CollectOnce(opts)
+	if err != nil || first.Errors != 0 || first.EventsEmitted != 1 {
+		t.Fatalf("sweep with an unreadable usage.json = %+v, %v, want session.started and no error", first, err)
+	}
+	// Fixed without its write time moving, as when a sweep caught Grok mid-write.
+	info, err := os.Stat(filepath.Join(sessionDir, "usage.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeAgentHostUsage(t, sessionDir, agentHostSessionID, agentHostTurnJSON(1, agentHostTurn1, "2026-12-08T17:41:26.179312+00:00", 58481, 226, 36736, 68))
+	if err := os.Chtimes(filepath.Join(sessionDir, "usage.json"), info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	second, err := CollectOnce(opts)
+	if err != nil || second.EventsEmitted != 6 {
+		t.Fatalf("sweep once usage.json reads = %+v, %v, want the turn's five events and its token.usage", second, err)
+	}
+	for _, ev := range readLogEvents(t, logPath)[1:] {
+		if ev.Prompt == nil || ev.Prompt.ID != agentHostTurn1 {
+			t.Fatalf("%s prompt = %+v, want %q", ev.Event.Action, ev.Prompt, agentHostTurn1)
+		}
+	}
+}
+
+// A subagent is a session of its own: its transcript under its parent's subagents/ directory, its
+// turns in its parent's usage.json under "usage:<subagent id>:…" ids. Neither the subagent's turns
+// nor the subagent types the engine writes into the parent's transcript shift the parent's prompts
+// off their turns.
+func TestCollectOnceAgentHostReadsSubagents(t *testing.T) {
+	const (
+		subagentID  = "40901141-7438-4e39-8eb2-f455dfff1f52"
+		subagentRun = "usage:" + subagentID + ":71:0:1796758971933"
+		orphanRun   = "usage:0b0b0b0b-no-session:12:0:1796758971000"
+	)
+	root := t.TempDir()
+	injected := `{"role":"user","message":{"content":[{"type":"text","text":"<available_subagent_types>\nAvailable subagent_types and a quick description of what they do:\n- generalPurpose: General-purpose agent.\n</available_subagent_types>"}]}}`
+	parentLines := append(append(append([]string{}, agentHostTurn1Lines...), injected), agentHostTurn2Lines...)
+	writeAgentHostSession(t, root, agentHostSessionID, agentHostWorkspace, 1796751686232, parentLines,
+		agentHostTurnJSON(1, subagentRun, "2026-12-08T17:41:20.000000+00:00", 29510, 128, 17792, 40),
+		agentHostTurnJSON(1, orphanRun, "2026-12-08T17:41:21.000000+00:00", 100, 1, 0, 0),
+		agentHostTurnJSON(1, agentHostTurn1, "2026-12-08T17:41:26.179312+00:00", 58481, 226, 36736, 68),
+		agentHostTurnJSON(2, agentHostTurn2, "2026-12-08T17:43:10.000000+00:00", 60000, 10, 58000, 4))
+	writeAgentHostSession(t, root, subagentID, agentHostWorkspace, 1796751680000, nil)
+	subagentsDir := filepath.Join(root, "projects", strings.ReplaceAll(strings.Trim(agentHostWorkspace, "/"), "/", "-"), "agent-transcripts", agentHostSessionID, "subagents")
+	subagentLines := []string{
+		`{"role":"user","message":{"content":[{"type":"text","text":"<timestamp>Tuesday, Dec 8, 2026, 12:41 PM (UTC-5)</timestamp>\n<user_query>\nRun wc -l README.md.\n</user_query>"}]}}`,
+		`{"role":"assistant","message":{"content":[{"type":"tool_use","id":"call-9f1-0\nfc_9f1_0","name":"Shell","input":{"command":"wc -l README.md"}}]}}`,
+		`{"role":"assistant","message":{"content":[{"type":"text","text":"1 README.md"}]}}`,
+	}
+	nested := filepath.Join(subagentsDir, subagentID, subagentID+".jsonl")
+	if err := os.MkdirAll(filepath.Dir(nested), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, nested, strings.Join(subagentLines, "\n")+"\n")
+	// The flat copy Grok also writes is the same transcript without its tool call ids; it is not
+	// read a second time.
+	writeFile(t, filepath.Join(subagentsDir, subagentID+".jsonl"), strings.Join(subagentLines, "\n")+"\n")
+
+	refs, err := NewAgentHostStore(root).List()
+	if err != nil || len(refs) != 2 {
+		t.Fatalf("List = %+v, %v, want the parent and its subagent", refs, err)
+	}
+	for _, ref := range refs {
+		if ref.ID == subagentID && (ref.ParentID != agentHostSessionID || ref.TranscriptPath != nested) {
+			t.Fatalf("subagent ref = %+v, want parent %q and transcript %q", ref, agentHostSessionID, nested)
+		}
+		if ref.ID == agentHostSessionID && (ref.ParentID != "" || strings.Join(ref.Subagents, ",") != subagentID) {
+			t.Fatalf("parent ref = %+v, want subagent %q", ref, subagentID)
+		}
+	}
+
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	opts := CollectOptions{SessionsDir: filepath.Join(root, "no-legacy"), AgentHostDir: root, StatePath: filepath.Join(t.TempDir(), "state.json"), LogPath: logPath, Write: true, UserMode: true}
+	if _, err := CollectOnce(opts); err != nil {
+		t.Fatal(err)
+	}
+	type key struct{ session, action string }
+	ids := map[key][]string{}
+	for _, ev := range readLogEvents(t, logPath) {
+		id := ""
+		if ev.Prompt != nil {
+			id = ev.Prompt.ID
+		}
+		k := key{ev.Session.ID, ev.Event.Action}
+		ids[k] = append(ids[k], id)
+	}
+	want := map[key][]string{
+		{agentHostSessionID, "session.started"}:  {""},
+		{agentHostSessionID, "prompt.submitted"}: {agentHostTurn1, agentHostTurn2},
+		{agentHostSessionID, "agent.message"}:    {agentHostTurn1, agentHostTurn1, agentHostTurn2},
+		{agentHostSessionID, "tool.invoked"}:     {agentHostTurn1, agentHostTurn1},
+		// The subagent Beacon has no session for still has its spend counted, under the parent.
+		{agentHostSessionID, "token.usage"}: {orphanRun, agentHostTurn1, agentHostTurn2},
+		{subagentID, "session.started"}:     {""},
+		{subagentID, "prompt.submitted"}:    {subagentRun},
+		{subagentID, "tool.invoked"}:        {subagentRun},
+		{subagentID, "agent.message"}:       {subagentRun},
+		{subagentID, "token.usage"}:         {subagentRun},
+	}
+	for k, v := range ids {
+		if strings.Join(v, ",") != strings.Join(want[k], ",") {
+			t.Errorf("%s %s prompt ids = %q, want %q", k.session, k.action, v, want[k])
+		}
+	}
+	for k, v := range want {
+		if _, ok := ids[k]; !ok {
+			t.Errorf("%s %s missing, want prompt ids %q", k.session, k.action, v)
+		}
 	}
 }

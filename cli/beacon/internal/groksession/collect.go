@@ -295,11 +295,12 @@ func collectAgentHostSession(store *AgentHostStore, ref AgentHostRef, state *Sta
 	for _, turn := range cursor.UsageTurns {
 		reported[turn] = true
 	}
-	mapped := MapAgentHost(data, AgentHostMapOptions{
+	mapped, heldFrom := MapAgentHost(data, AgentHostMapOptions{
 		MinOrder:      cursor.TranscriptOrder,
 		SkipStarted:   cursor.Started,
 		ReportedTurns: reported,
 		Rewrites:      cursor.TranscriptRewrites,
+		Now:           time.Now(),
 	})
 	for written, item := range mapped {
 		if err := opts.sink().Emit(item.Event); err != nil {
@@ -310,9 +311,17 @@ func collectAgentHostSession(store *AgentHostStore, ref AgentHostRef, state *Sta
 	}
 	commitAgentHost(cursor, mapped, len(mapped))
 	// Every record has been mapped and every event written, so the cursor also passes the records
-	// that mapped to nothing (an empty message), which would otherwise be read again next sweep.
+	// that mapped to nothing (an empty message), which would otherwise be read again next sweep;
+	// but not the records held back for a turn usage.json does not have yet. While any are, or
+	// usage.json could not be read, the session is read again next sweep even if nothing in it
+	// changed, so a turn that never ends is still mapped once it settles.
+	if heldFrom > 0 {
+		lastOrder = heldFrom - 1
+	}
 	cursor.TranscriptOrder = max(cursor.TranscriptOrder, lastOrder)
-	cursor.UpdatedAtMS = ref.ModTimeUnixMS
+	if heldFrom == 0 && !data.UsageUnreadable {
+		cursor.UpdatedAtMS = ref.ModTimeUnixMS
+	}
 	return len(mapped) > 0, nil
 }
 

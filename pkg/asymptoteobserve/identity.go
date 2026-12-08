@@ -57,7 +57,9 @@ var ToolCallIDKeys = []string{
 //
 //   - prompt.id: Claude Code OTLP events. The same UUID is written as promptId
 //     on the transcript's prompt and tool-result entries.
-//   - promptId: Claude Code session transcripts.
+//   - promptId: Claude Code session transcripts, and Grok Build 2.x hooks
+//     (user_prompt_submit, stop), where it is the turnId Grok's usage.json
+//     records for the same turn.
 //   - prompt_id: Gemini CLI OTLP events.
 //   - turn.id: Codex OTLP turn spans.
 //   - turn_id: Codex hooks ("the active Codex turn id" on every turn-scoped

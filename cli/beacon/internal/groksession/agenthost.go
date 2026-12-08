@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,9 +22,12 @@ import (
 // writes the ~/.grok/sessions layout Store reads. Each session has a directory of its own under
 // <agent-host>/sessions/<id> holding meta.json (title, workspace, times) and usage.json (token
 // usage per turn), and its transcript is a Cursor agent transcript at
-// <agent-host>/projects/<workspace slug>/agent-transcripts/<id>/<id>.jsonl. The transcript is read
-// with cursorsession's parser and mapped with its mapper under the Grok harness, so the two
-// runtimes read one format one way.
+// <agent-host>/projects/<workspace slug>/agent-transcripts/<id>/<id>.jsonl. A subagent is a
+// session of its own (sessions/<subagent id>/meta.json, and the session id the live hooks report
+// for its tool calls) whose transcript sits under its parent's, at
+// agent-transcripts/<parent id>/subagents/<subagent id>/<subagent id>.jsonl, and whose turns are
+// written to its parent's usage.json. The transcript is read with cursorsession's parser and
+// mapped with its mapper under the Grok harness, so the two runtimes read one format one way.
 
 // agentHostSource is the source kind the transcript's records are keyed by, which also names it
 // in each event's raw block.
@@ -91,6 +95,22 @@ func (t AgentHostTurnUsage) key() string {
 	return "turn:" + strconv.Itoa(t.TurnNumber)
 }
 
+// subagentTurnPrefix begins the turn id usage.json gives a subagent's turn
+// ("usage:<subagent session id>:71:0:1796758971933"), written to its parent's usage.json beside the
+// parent's own turns, numbered from 1 apart from them. Grok writes no other id for such a turn.
+const subagentTurnPrefix = "usage:"
+
+// owner is the session a turn belongs to: the subagent its id names, or else the session whose
+// usage.json it is in.
+func (t AgentHostTurnUsage) owner(fileSession string) string {
+	if rest, ok := strings.CutPrefix(strings.TrimSpace(t.TurnID), subagentTurnPrefix); ok {
+		if id, _, _ := strings.Cut(rest, ":"); id != "" {
+			return id
+		}
+	}
+	return fileSession
+}
+
 type AgentHostRef struct {
 	ID        string
 	Workspace string
@@ -98,8 +118,14 @@ type AgentHostRef struct {
 	// while Grok has not written one.
 	SessionDir     string
 	TranscriptPath string
+	// ParentID is the session a subagent ran under, whose usage.json holds the subagent's turns;
+	// empty for a session the user started. Subagents are the subagent sessions whose transcripts
+	// sit under this one's, and whose turns are therefore theirs to report rather than this one's.
+	ParentID  string
+	Subagents []string
 	// ModTimeUnixMS is the latest of meta.json's updatedAtMs and the times the transcript and
-	// usage.json were last written: any of the three changing is something new to read.
+	// usage.json (the parent's, for a subagent) were last written: any of them changing is
+	// something new to read.
 	ModTimeUnixMS int64
 	Meta          AgentHostMeta
 }
@@ -108,6 +134,9 @@ type AgentHostData struct {
 	Ref     AgentHostRef
 	Records []cursorsession.Record
 	Usage   *AgentHostUsage
+	// UsageUnreadable is set when usage.json is there but cannot be read, as when a sweep catches
+	// Grok rewriting it. Usage is then nil, as if Grok had not written it yet.
+	UsageUnreadable bool
 }
 
 // List returns every session with a readable meta.json, oldest first.
@@ -121,6 +150,7 @@ func (s *AgentHostStore) List() ([]AgentHostRef, error) {
 		return nil, err
 	}
 	transcripts := s.transcripts()
+	listed := map[string]bool{}
 	var refs []AgentHostRef
 	for _, entry := range entries {
 		if !entry.IsDir() {
@@ -132,11 +162,12 @@ func (s *AgentHostStore) List() ([]AgentHostRef, error) {
 			continue
 		}
 		id := firstNonEmpty(strings.TrimSpace(meta.SessionID), entry.Name())
-		ref := AgentHostRef{ID: id, SessionDir: dir, TranscriptPath: transcripts[id], ModTimeUnixMS: meta.UpdatedAtMS, Meta: *meta}
+		transcript := transcripts[id]
+		ref := AgentHostRef{ID: id, SessionDir: dir, TranscriptPath: transcript.path, ParentID: transcript.parent, ModTimeUnixMS: meta.UpdatedAtMS, Meta: *meta}
 		if len(meta.WorkspacePaths) > 0 {
 			ref.Workspace = meta.WorkspacePaths[0]
 		}
-		for _, path := range []string{ref.TranscriptPath, filepath.Join(dir, "usage.json")} {
+		for _, path := range []string{ref.TranscriptPath, filepath.Join(ref.usageDir(), "usage.json")} {
 			if path == "" {
 				continue
 			}
@@ -144,7 +175,17 @@ func (s *AgentHostStore) List() ([]AgentHostRef, error) {
 				ref.ModTimeUnixMS = info.ModTime().UnixMilli()
 			}
 		}
+		listed[id] = true
 		refs = append(refs, ref)
+	}
+	// A subagent with no session directory of its own is never read, so its parent keeps reporting
+	// its turns.
+	for i := range refs {
+		for _, ref := range refs {
+			if ref.ParentID == refs[i].ID && listed[ref.ID] {
+				refs[i].Subagents = append(refs[i].Subagents, ref.ID)
+			}
+		}
 	}
 	sort.Slice(refs, func(i, j int) bool {
 		if refs[i].ModTimeUnixMS == refs[j].ModTimeUnixMS {
@@ -155,12 +196,33 @@ func (s *AgentHostStore) List() ([]AgentHostRef, error) {
 	return refs, nil
 }
 
+// usageDir is the session directory whose usage.json holds the session's turns: its parent's, for a
+// subagent.
+func (r AgentHostRef) usageDir() string {
+	if r.ParentID == "" {
+		return r.SessionDir
+	}
+	return filepath.Join(filepath.Dir(r.SessionDir), r.ParentID)
+}
+
+type agentHostTranscript struct {
+	path   string
+	parent string
+}
+
 // transcripts maps each session id to its transcript. A transcript sits under a directory named
 // for the session's workspace by a lossy slug, so it is found by its id, the name of both its
-// directory and its file, rather than by encoding meta.json's workspace path. Transcripts with no
-// session directory beside them (cloud agents' "bc-" transcripts) are never asked for.
-func (s *AgentHostStore) transcripts() map[string]string {
-	out := map[string]string{}
+// directory and its file, rather than by encoding meta.json's workspace path. A subagent's sits
+// under its parent's directory, as subagents/<id>/<id>.jsonl and, in a copy without its tool call
+// ids, subagents/<id>.jsonl; the first is read. Cloud agents' transcripts ("bc-") have no session
+// directory and are never asked for, and neither are their subagents.
+func (s *AgentHostStore) transcripts() map[string]agentHostTranscript {
+	out := map[string]agentHostTranscript{}
+	add := func(id, path, parent string) {
+		if _, seen := out[id]; !seen && fileExists(path) {
+			out[id] = agentHostTranscript{path: path, parent: parent}
+		}
+	}
 	projectsDir := filepath.Join(s.Dir, "projects")
 	projects, err := sessionfs.ReadDir(projectsDir)
 	if err != nil {
@@ -176,12 +238,24 @@ func (s *AgentHostStore) transcripts() map[string]string {
 			continue
 		}
 		for _, session := range sessions {
-			if !session.IsDir() {
+			if !session.IsDir() || strings.HasPrefix(session.Name(), "bc-") {
 				continue
 			}
-			path := filepath.Join(dir, session.Name(), session.Name()+".jsonl")
-			if _, seen := out[session.Name()]; !seen && fileExists(path) {
-				out[session.Name()] = path
+			add(session.Name(), filepath.Join(dir, session.Name(), session.Name()+".jsonl"), "")
+			subagentsDir := filepath.Join(dir, session.Name(), "subagents")
+			subagents, err := sessionfs.ReadDir(subagentsDir)
+			if err != nil {
+				continue
+			}
+			for _, subagent := range subagents {
+				if subagent.IsDir() {
+					add(subagent.Name(), filepath.Join(subagentsDir, subagent.Name(), subagent.Name()+".jsonl"), session.Name())
+				}
+			}
+			for _, subagent := range subagents {
+				if id, ok := strings.CutSuffix(subagent.Name(), ".jsonl"); ok && !subagent.IsDir() {
+					add(id, filepath.Join(subagentsDir, subagent.Name()), session.Name())
+				}
 			}
 		}
 	}
@@ -189,7 +263,8 @@ func (s *AgentHostStore) transcripts() map[string]string {
 }
 
 // Read loads a session's transcript records and its usage. A transcript or usage.json Grok has not
-// written yet is an empty one, not an error.
+// written yet is an empty one, not an error, and so is a usage.json that cannot be read: the
+// transcript is still mapped, and data.UsageUnreadable tells the collector to read it again.
 func (s *AgentHostStore) Read(ref AgentHostRef) (AgentHostData, error) {
 	data := AgentHostData{Ref: ref}
 	if ref.TranscriptPath != "" {
@@ -199,12 +274,36 @@ func (s *AgentHostStore) Read(ref AgentHostRef) (AgentHostData, error) {
 		}
 		data.Records = records
 	}
-	usage, err := readJSONFile[AgentHostUsage](filepath.Join(ref.SessionDir, "usage.json"))
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
-		return data, err
+	usage, err := readJSONFile[AgentHostUsage](filepath.Join(ref.usageDir(), "usage.json"))
+	switch {
+	case err == nil:
+		data.Usage = usage
+	case !errors.Is(err, os.ErrNotExist):
+		data.UsageUnreadable = true
 	}
-	data.Usage = usage
 	return data, nil
+}
+
+// turns returns the usage.json turns that are this session's own, in order, which are matched to
+// its prompts, and the turns whose token usage it reports: its own and, for a session the user
+// started, those of any subagent Beacon does not read as a session of its own.
+func (data AgentHostData) turns() (own, report []AgentHostTurnUsage) {
+	if data.Usage == nil {
+		return nil, nil
+	}
+	ref := data.Ref
+	fileSession := firstNonEmpty(ref.ParentID, ref.ID)
+	for _, turn := range data.Usage.Turns {
+		switch owner := turn.owner(fileSession); {
+		case owner == ref.ID:
+			own = append(own, turn)
+			report = append(report, turn)
+		case ref.ParentID == "" && !slices.Contains(ref.Subagents, owner):
+			report = append(report, turn)
+		}
+	}
+	sort.SliceStable(own, func(i, j int) bool { return own[i].TurnNumber < own[j].TurnNumber })
+	return own, report
 }
 
 // AgentHostMapOptions carries the collector's cursor into MapAgentHost.
@@ -219,18 +318,28 @@ type AgentHostMapOptions struct {
 	// (AgentHostCursor.TranscriptRewrites). Once non-zero it is part of every transcript event's
 	// id, so a record of the rewritten file never takes the id of the old record at its position.
 	Rewrites int
+	// Now is the time of the sweep, against which a session's last write is judged settled
+	// (pendingTurnSettle). Zero never judges one settled.
+	Now time.Time
 }
+
+// pendingTurnSettle is how long a session has to go unwritten before a turn usage.json has no entry
+// for is taken to be one Grok will never write an entry for, rather than one still running, and its
+// records are mapped without a prompt id instead of being held back for it.
+const pendingTurnSettle = 24 * time.Hour
 
 // MapAgentHost converts one agent-host session into endpoint events: session.started from
 // meta.json, the transcript's records through cursorsession's mapper under the Grok harness, and
-// one token.usage per turn in usage.json.
-func MapAgentHost(data AgentHostData, opts AgentHostMapOptions) []MappedEvent {
+// one token.usage per turn in usage.json. heldFrom is the order of the first transcript record held
+// back for a turn usage.json does not have yet (prepareAgentHostRecords), or 0 when none is: the
+// collector's cursor must stay below it.
+func MapAgentHost(data AgentHostData, opts AgentHostMapOptions) (out []MappedEvent, heldFrom int) {
 	ref := data.Ref
-	var out []MappedEvent
 	if !opts.SkipStarted {
 		out = append(out, MappedEvent{Event: agentHostStarted(ref), SourceKind: SourceSession})
 	}
-	records, turnOf := prepareAgentHostRecords(data)
+	own, report := data.turns()
+	records, turnOf, heldFrom := prepareAgentHostRecords(data, own, opts.Now)
 	profile := cursorsession.Profile{Harness: Harness, Label: "Grok", RawKey: "grok", EventID: func(key string) string {
 		if opts.Rewrites > 0 {
 			key += fmt.Sprintf(":rewrite:%d", opts.Rewrites)
@@ -240,22 +349,41 @@ func MapAgentHost(data AgentHostData, opts AgentHostMapOptions) []MappedEvent {
 	trace := cursorsession.TraceRef{ID: ref.ID, Kind: agentHostSource, SourcePath: ref.TranscriptPath, Title: ref.Meta.Title, Workspace: ref.Workspace, UpdatedAtUnixMS: ref.ModTimeUnixMS, CreatedAtUnixMS: ref.Meta.CreatedAtMS}
 	for _, item := range cursorsession.MapTraceAs(profile, trace, records, cursorsession.MapOptions{MinOrder: opts.MinOrder}) {
 		ev := item.Event
-		if ev.Event.Action == "prompt.submitted" && ev.Prompt != nil {
-			ev.Prompt.ID = turnOf[item.SourceOrder]
+		if id := turnOf[item.SourceOrder]; id != "" {
+			if ev.Prompt == nil {
+				ev.Prompt = &schema.PromptInfo{}
+			}
+			ev.Prompt.ID = id
 		}
 		out = append(out, MappedEvent{Event: ev, SourceKind: SourceTranscript, SourceLine: item.SourceOrder})
 	}
-	if data.Usage != nil {
-		for i, turn := range data.Usage.Turns {
-			if opts.ReportedTurns[turn.key()] {
-				continue
-			}
-			if ev, ok := agentHostTokenUsage(ref, turn); ok {
-				out = append(out, MappedEvent{Event: ev, SourceKind: SourceUsage, SourceLine: i + 1, TurnKey: turn.key()})
-			}
+	for i, turn := range report {
+		if opts.ReportedTurns[turn.key()] {
+			continue
+		}
+		if ev, ok := agentHostTokenUsage(ref, turn); ok {
+			out = append(out, MappedEvent{Event: ev, SourceKind: SourceUsage, SourceLine: i + 1, TurnKey: turn.key()})
 		}
 	}
-	return out
+	return out, heldFrom
+}
+
+// injectedContext begins the user messages the agent engine writes for the model rather than the
+// user: the subagent types it lists once a session first starts a subagent. Such a message is no
+// prompt and begins no turn, so it is not mapped.
+var injectedContext = []string{"<available_subagent_types>"}
+
+func isInjectedContext(record cursorsession.Record) bool {
+	if record.Type != "user_message" {
+		return false
+	}
+	content := strings.TrimSpace(record.Content)
+	for _, tag := range injectedContext {
+		if strings.HasPrefix(content, tag) {
+			return true
+		}
+	}
+	return false
 }
 
 // prepareAgentHostRecords readies the transcript's records for the mapper. The transcript carries
@@ -265,25 +393,51 @@ func MapAgentHost(data AgentHostData, opts AgentHostMapOptions) []MappedEvent {
 // Times never run backwards, so a prompt stamped to the minute does not sort before the session
 // started or before the end of the turn ahead of it.
 //
-// Turns are matched to prompts by position, and only while the counts agree: one turn per prompt,
-// or one fewer while the last turn is still running. The match also gives each prompt the turn id
-// the live hook reports as its prompt id (turnOf, by record order) and the turn's model.
-func prepareAgentHostRecords(data AgentHostData) ([]cursorsession.Record, map[int]string) {
-	records := make([]cursorsession.Record, len(data.Records))
-	copy(records, data.Records)
-	var turns []AgentHostTurnUsage
-	if data.Usage != nil {
-		turns = append(turns, data.Usage.Turns...)
-		sort.SliceStable(turns, func(i, j int) bool { return turns[i].TurnNumber < turns[j].TurnNumber })
-	}
-	prompts := 0
-	for _, record := range records {
+// Turns (the session's own, in order) are matched to prompts by position, and only while the
+// counts agree: one turn per prompt, or one fewer while the last turn is still running. Every
+// record of a matched turn takes the turn's id as its prompt id (turnOf, by record order) and the
+// turn's model.
+//
+// usage.json gains a turn only when it ends, so the records from the prompt of a running turn on
+// are held back (left out, from heldFrom on) until it does, and are then mapped once, with its id
+// and end time. Records are held back the same way while usage.json cannot be read, since which
+// of them have a turn is not known. Neither holds once the session has gone unwritten for
+// pendingTurnSettle: a turn that never ended (Grok quit mid-turn) is mapped without an id rather
+// than never.
+func prepareAgentHostRecords(data AgentHostData, turns []AgentHostTurnUsage, now time.Time) (records []cursorsession.Record, turnOf map[int]string, heldFrom int) {
+	records = make([]cursorsession.Record, 0, len(data.Records))
+	prompts, lastPrompt := 0, 0
+	for _, record := range data.Records {
+		if isInjectedContext(record) {
+			continue
+		}
 		if record.Type == "user_message" {
 			prompts++
+			lastPrompt = record.Order
 		}
+		records = append(records, record)
 	}
 	aligned := len(turns) == prompts || len(turns) == prompts-1
-	turnOf := map[int]string{}
+	settled := !now.IsZero() && now.Sub(time.UnixMilli(data.Ref.ModTimeUnixMS)) >= pendingTurnSettle
+	switch {
+	case settled:
+	case data.UsageUnreadable:
+		if len(records) > 0 {
+			heldFrom = records[0].Order
+		}
+	case aligned && len(turns) == prompts-1:
+		heldFrom = lastPrompt
+	}
+	if heldFrom > 0 {
+		kept := records[:0]
+		for _, record := range records {
+			if record.Order < heldFrom {
+				kept = append(kept, record)
+			}
+		}
+		records = kept
+	}
+	turnOf = map[int]string{}
 	last := data.Ref.Meta.CreatedAtMS
 	turn := 0
 	for i := range records {
@@ -293,14 +447,10 @@ func prepareAgentHostRecords(data AgentHostData) ([]cursorsession.Record, map[in
 			turn++
 			record.Content, ts = splitTimestampTag(record.Content)
 		}
-		var usage *AgentHostTurnUsage
 		if aligned && turn > 0 && turn <= len(turns) {
-			usage = &turns[turn-1]
-		}
-		if usage != nil {
-			if record.Type == "user_message" {
-				turnOf[record.Order] = strings.TrimSpace(usage.TurnID)
-			} else {
+			usage := &turns[turn-1]
+			turnOf[record.Order] = strings.TrimSpace(usage.TurnID)
+			if record.Type != "user_message" {
 				ts = parseMillis(usage.EndedAt)
 			}
 			if record.Model == "" {
@@ -318,7 +468,7 @@ func prepareAgentHostRecords(data AgentHostData) ([]cursorsession.Record, map[in
 		}
 		record.TimestampMS, last = ts, ts
 	}
-	return records, turnOf
+	return records, turnOf, heldFrom
 }
 
 var timestampTag = regexp.MustCompile(`(?s)^\s*<timestamp>(.*?)</timestamp>\s*`)
@@ -415,7 +565,8 @@ func agentHostStarted(ref AgentHostRef) schema.Event {
 // agentHostTokenUsage is the token.usage event for one turn, in the fields the Codex sync fills:
 // input_tokens is the input the cache did not serve, beside what it read and what it wrote, so the
 // three add up to the turn's input once and are never counted twice. The prompt id is the turn id,
-// the prompt id the live hook reports for the prompt that began the turn.
+// which for a session the user started is the promptId the live hooks report for the prompt that
+// began the turn.
 func agentHostTokenUsage(ref AgentHostRef, turn AgentHostTurnUsage) (schema.Event, bool) {
 	if turn.InputTokens == 0 && turn.OutputTokens == 0 && turn.CachedReadTokens == 0 && turn.CacheCreationTokens == 0 && turn.ReasoningTokens == 0 {
 		return schema.Event{}, false
