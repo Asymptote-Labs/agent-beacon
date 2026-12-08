@@ -56,6 +56,9 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
+	if len(hosts.Entries()) == 0 {
+		return errors.New("-hosts lists no host")
+	}
 	authority, err := ca.LoadOrCreate(*caDir, "Beacon Local CA (development)", 2*365*24*time.Hour, hosts.Domains())
 	if err != nil {
 		return err

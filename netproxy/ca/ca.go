@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"math/big"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -50,9 +51,15 @@ type Authority struct {
 	now   func() time.Time
 }
 
+// allIPs excludes every IPv4 and IPv6 address.
+var allIPs = []*net.IPNet{
+	{IP: net.IPv4zero.To4(), Mask: net.CIDRMask(0, 32)},
+	{IP: net.IPv6zero, Mask: net.CIDRMask(0, 128)},
+}
+
 // New creates a new CA valid for validity, with a fresh P-256 key. When domains are given, the CA
 // carries them as critical name constraints: it can sign only for those domains and the hosts
-// under them, so its key is useless for impersonating any other site.
+// under them, and for no IP address, so its key is useless for impersonating any other site.
 func New(name string, validity time.Duration, domains []string) (*Authority, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -78,6 +85,9 @@ func New(name string, validity time.Duration, domains []string) (*Authority, err
 	if len(domains) > 0 {
 		tmpl.PermittedDNSDomains = domains
 		tmpl.PermittedDNSDomainsCritical = true
+		// A constraint on DNS names leaves IP addresses open, so every address is excluded:
+		// the proxy never decrypts a host reached by address.
+		tmpl.ExcludedIPRanges = allIPs
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
 	if err != nil {
@@ -139,9 +149,13 @@ func parseKey(b *pem.Block) (crypto.Signer, error) {
 // LoadOrCreate loads the CA kept in dir, or creates one there. The directory must be a real
 // directory owned by the running account with no access for anyone else, and the files in it must
 // be regular files owned by that account, so no other account can plant a CA certificate or key
-// for this one to trust or load. A new CA is constrained to domains (see New). A stored CA that
-// has expired, or will within a day, or whose constraints leave out one of domains, is refused.
+// for this one to trust or load. A new CA is constrained to domains (see New), which must not be
+// empty. A stored CA that has expired or will within a day, that is not constrained, or whose
+// constraints leave out one of domains, is refused.
 func LoadOrCreate(dir, name string, validity time.Duration, domains []string) (*Authority, error) {
+	if len(domains) == 0 {
+		return nil, errors.New("ca: no domains to constrain the CA to")
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -194,6 +208,10 @@ func load(certPath, keyPath string, domains []string) (*Authority, error) {
 		return nil, fmt.Errorf("ca: the CA in %s expires %s; remove the directory, and the CA from the keychain, to create a new one",
 			filepath.Dir(certPath), exp.Format(time.RFC3339))
 	}
+	if !a.constrained() {
+		return nil, fmt.Errorf("ca: the CA in %s is not limited to the hosts it decrypts; remove the directory, and the CA from the keychain, to create one that is",
+			filepath.Dir(certPath))
+	}
 	for _, d := range domains {
 		if !a.Permits(d) {
 			return nil, fmt.Errorf("ca: the CA in %s can sign only for %s, not %s; remove the directory, and the CA from the keychain, to create one for the current hosts",
@@ -201,6 +219,22 @@ func load(certPath, keyPath string, domains []string) (*Authority, error) {
 		}
 	}
 	return a, nil
+}
+
+// constrained reports whether the CA carries the constraints New gives it: permitted DNS domains,
+// marked critical, and every IP address excluded.
+func (a *Authority) constrained() bool {
+	c := a.cert
+	if len(c.PermittedDNSDomains) == 0 || !c.PermittedDNSDomainsCritical {
+		return false
+	}
+	var v4, v6 bool
+	for _, r := range c.ExcludedIPRanges {
+		ones, bits := r.Mask.Size()
+		v4 = v4 || ones == 0 && bits == 32
+		v6 = v6 || ones == 0 && bits == 128
+	}
+	return v4 && v6
 }
 
 // Permits reports whether the CA's name constraints allow it to sign for host. A CA without

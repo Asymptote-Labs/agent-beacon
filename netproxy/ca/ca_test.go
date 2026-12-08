@@ -2,8 +2,13 @@ package ca
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"math/big"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -89,13 +94,15 @@ func pemCert(der []byte) []byte {
 
 const month = 30 * 24 * time.Hour
 
+var testDomains = []string{"claude.ai"}
+
 func TestLoadOrCreateKeepsTheKeyPrivate(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "netd")
-	a, err := LoadOrCreate(dir, "Test CA", month, nil)
+	a, err := LoadOrCreate(dir, "Test CA", month, testDomains)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := LoadOrCreate(dir, "Test CA", month, nil)
+	b, err := LoadOrCreate(dir, "Test CA", month, testDomains)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +124,7 @@ func TestLoadOrCreateKeepsTheKeyPrivate(t *testing.T) {
 	if err := os.Chmod(filepath.Join(dir, KeyFile), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadOrCreate(dir, "Test CA", month, nil); err == nil {
+	if _, err := LoadOrCreate(dir, "Test CA", month, testDomains); err == nil {
 		t.Fatal("a key readable by other accounts was loaded")
 	}
 }
@@ -135,7 +142,7 @@ func TestLoadOrCreateRefusesADirectoryOthersCanReach(t *testing.T) {
 	if err := os.Chmod(dir, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadOrCreate(dir, "Test CA", month, nil); err == nil {
+	if _, err := LoadOrCreate(dir, "Test CA", month, testDomains); err == nil {
 		t.Fatal("a directory writable by everyone was used")
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
@@ -149,14 +156,14 @@ func TestLoadOrCreateRefusesLinks(t *testing.T) {
 	}
 	base := t.TempDir()
 	real := filepath.Join(base, "real")
-	if _, err := LoadOrCreate(real, "Test CA", month, nil); err != nil {
+	if _, err := LoadOrCreate(real, "Test CA", month, testDomains); err != nil {
 		t.Fatal(err)
 	}
 	link := filepath.Join(base, "link")
 	if err := os.Symlink(real, link); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadOrCreate(link, "Test CA", month, nil); err == nil {
+	if _, err := LoadOrCreate(link, "Test CA", month, testDomains); err == nil {
 		t.Fatal("a linked directory was used")
 	}
 	other := filepath.Join(base, "other")
@@ -166,7 +173,7 @@ func TestLoadOrCreateRefusesLinks(t *testing.T) {
 	if err := os.Symlink(filepath.Join(real, KeyFile), filepath.Join(other, KeyFile)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadOrCreate(other, "Test CA", month, nil); err == nil {
+	if _, err := LoadOrCreate(other, "Test CA", month, testDomains); err == nil {
 		t.Fatal("a linked key was loaded")
 	}
 }
@@ -181,7 +188,7 @@ func TestLoadOrCreateRecoversFromAnInterruptedCreation(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, CertFile), []byte("half written"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	a, err := LoadOrCreate(dir, "Test CA", month, nil)
+	a, err := LoadOrCreate(dir, "Test CA", month, testDomains)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,10 +200,10 @@ func TestLoadOrCreateRecoversFromAnInterruptedCreation(t *testing.T) {
 
 func TestLoadOrCreateRefusesAnExpiringCA(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "netd")
-	if _, err := LoadOrCreate(dir, "Test CA", time.Hour, nil); err != nil {
+	if _, err := LoadOrCreate(dir, "Test CA", time.Hour, testDomains); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadOrCreate(dir, "Test CA", time.Hour, nil); err == nil {
+	if _, err := LoadOrCreate(dir, "Test CA", time.Hour, testDomains); err == nil {
 		t.Fatal("a CA expiring within the day was loaded")
 	}
 }
@@ -241,5 +248,58 @@ func TestLoadOrCreateRefusesACAThatDoesNotCoverTheHosts(t *testing.T) {
 	}
 	if _, err := LoadOrCreate(dir, "Test CA", month, []string{"claude.ai", "granola.ai"}); err == nil {
 		t.Fatal("a CA that cannot sign for a listed host was loaded")
+	}
+}
+
+// A constraint on DNS names alone would leave IP addresses open; a certificate the key signs for
+// any address must not verify.
+func TestConstrainedCACannotSignForAnIPAddress(t *testing.T) {
+	a, err := New("Test CA", month, []string{"claude.ai"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	for _, ip := range []string{"1.1.1.1", "192.168.1.1", "2606:4700::1111"} {
+		tmpl := &x509.Certificate{
+			SerialNumber: big.NewInt(7),
+			IPAddresses:  []net.IP{net.ParseIP(ip)},
+			NotBefore:    time.Now().Add(-time.Hour),
+			NotAfter:     time.Now().Add(time.Hour),
+			KeyUsage:     x509.KeyUsageDigitalSignature,
+			ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		}
+		der, err := x509.CreateCertificate(rand.Reader, tmpl, a.cert, key.Public(), a.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaf, _ := x509.ParseCertificate(der)
+		roots := x509.NewCertPool()
+		roots.AddCert(a.cert)
+		if _, err := leaf.Verify(x509.VerifyOptions{Roots: roots, DNSName: ip}); err == nil {
+			t.Errorf("a certificate for %s verified under the constrained CA", ip)
+		}
+	}
+}
+
+// LoadOrCreate makes and keeps only constrained CAs: an empty host list is refused, and so is an
+// unconstrained CA already in the directory (one an earlier build wrote).
+func TestLoadOrCreateKeepsOnlyConstrainedCAs(t *testing.T) {
+	if _, err := LoadOrCreate(filepath.Join(t.TempDir(), "netd"), "Test CA", month, nil); err == nil {
+		t.Fatal("a CA was created with no domains to constrain it to")
+	}
+	dir := filepath.Join(t.TempDir(), "netd")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old, _ := New("Old CA", month, nil)
+	keyPEM, _ := old.KeyPEM()
+	if err := writeAtomic(dir, filepath.Join(dir, CertFile), old.CertPEM(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAtomic(dir, filepath.Join(dir, KeyFile), keyPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadOrCreate(dir, "Test CA", month, testDomains); err == nil {
+		t.Fatal("an unconstrained CA was loaded")
 	}
 }

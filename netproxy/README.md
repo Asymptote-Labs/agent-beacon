@@ -20,8 +20,9 @@ traffic and prints what it sees; it does not write Beacon events or install anyt
   certificate signed on the spot by a certificate authority created on this machine (`ca/`), and
   opens its own TLS connection to the real host. The app accepts that certificate only because
   macOS has been told to trust the local CA. The CA key stays in a directory only its owner can
-  read. The CA signs TLS server certificates only, and only for the listed hosts (name
-  constraints macOS enforces), so its key cannot be used to impersonate any other site.
+  read. The CA signs TLS server certificates only, only for the listed hosts and never for an IP
+  address (name constraints macOS enforces), so its key cannot be used to impersonate any other
+  site.
 - **Relay.** Requests and replies are passed through unchanged, over HTTP/1.1 or HTTP/2. Streamed
   replies (server-sent events) are forwarded piece by piece as they arrive, and WebSocket
   connections are relayed byte for byte. A request on a listed host's connection must be for that
