@@ -87,7 +87,14 @@ func crushEventName(input map[string]interface{}) string {
 	return crushEvents[key]
 }
 
+// runCrushEvent records one payload. A panic anywhere in the run is recovered and reported on
+// stderr: a crashing hook exits 2 under the Go runtime, which Crush would read as a deny.
 func runCrushEvent(cmd *cobra.Command, args []string) {
+	defer func() {
+		if r := recover(); r != nil {
+			fmt.Fprintf(os.Stderr, "beacon-hooks crush-event: internal error, nothing recorded: %v\n%s", r, debug.Stack())
+		}
+	}()
 	// Nothing this process does may reach Crush's stdout. Pointing os.Stdout at stderr for the whole
 	// run makes that structural rather than a property of every function it calls.
 	origStdout := os.Stdout
@@ -97,14 +104,8 @@ func runCrushEvent(cmd *cobra.Command, args []string) {
 	handleCrushEvent()
 }
 
-// handleCrushEvent records one payload. A panic is recovered and reported on stderr: a crashing
-// hook exits 2 under the Go runtime, which Crush would read as a deny.
+// handleCrushEvent maps one payload to Beacon events. runCrushEvent recovers its panics.
 func handleCrushEvent() {
-	defer func() {
-		if r := recover(); r != nil {
-			fmt.Fprintf(os.Stderr, "beacon-hooks crush-event: internal error, nothing recorded: %v\n%s", r, debug.Stack())
-		}
-	}()
 	input, ok := readCrushPayload()
 	if !ok {
 		return

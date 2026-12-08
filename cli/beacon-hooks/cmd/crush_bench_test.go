@@ -20,7 +20,7 @@ func benchLogSeed(b *testing.B) []byte {
 	for i := 0; i < benchLogSeedLines; i++ {
 		line, err := json.Marshal(map[string]interface{}{
 			"vendor": "beacon", "product": "endpoint", "schema_version": "1",
-			"event": map[string]interface{}{"action": "command.executed", "id": fmt.Sprintf("seed-%d", i)},
+			"event":   map[string]interface{}{"action": "command.executed", "id": fmt.Sprintf("seed-%d", i)},
 			"session": map[string]interface{}{"id": "seed-session"},
 			"command": map[string]interface{}{"command": fmt.Sprintf("echo seed %d", i), "output": strings.Repeat("x", 200)},
 		})
