@@ -601,7 +601,7 @@ func (s *Store) ListCandidates(query Query) ([]asymptoteobserve.LearningCandidat
 	}
 	where, args := queryWhere(query, "project_id", "state", "kind")
 	return listJSON(s, query, `SELECT candidate_json FROM candidates`+where, args, func(c asymptoteobserve.LearningCandidateV1) []string {
-		return []string{c.ID, c.Title, c.Body, c.Kind, c.State}
+		return append(searchText(c.ID, c.Title, c.Body, c.Kind, c.Applicability, c.Tags), c.State)
 	}, func(c asymptoteobserve.LearningCandidateV1) []string {
 		return c.Tags
 	})
@@ -673,7 +673,7 @@ func (s *Store) ListMemories(query Query) ([]asymptoteobserve.LearningMemoryV1, 
 		where += ` AND (superseded_by IS NULL OR superseded_by = '')`
 	}
 	return listJSON(s, query, `SELECT memory_json FROM memories`+where, args, func(m asymptoteobserve.LearningMemoryV1) []string {
-		return []string{m.ID, m.Title, m.Body, m.Kind}
+		return searchText(m.ID, m.Title, m.Body, m.Kind, m.Applicability, m.Tags)
 	}, func(m asymptoteobserve.LearningMemoryV1) []string {
 		return m.Tags
 	})
@@ -853,6 +853,23 @@ func matchesText(q string, values ...string) bool {
 		}
 	}
 	return true
+}
+
+// searchText is the free text a memory or candidate is found by. It leaves out what Beacon puts on
+// nearly every record, which would let common words match everything: the default applicability
+// sentences, the beacon tag, and a tag repeating the kind, which is searched as the kind. Every
+// other tag is searched, whoever chose it, including the harness tag a record gets by default.
+func searchText(id, title, body, kind, applicability string, tags []string) []string {
+	values := append(make([]string, 0, 5+len(tags)), id, title, body, kind)
+	if applicability != defaultTaskApplicability && applicability != defaultWorkflowApplicability {
+		values = append(values, applicability)
+	}
+	for _, tag := range tags {
+		if tag != beaconTag && tag != kind {
+			values = append(values, tag)
+		}
+	}
+	return values
 }
 
 // normalizeTags trims and lowercases tags, dropping empty and repeated ones.
