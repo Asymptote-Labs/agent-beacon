@@ -314,11 +314,6 @@ type AgentHostMapOptions struct {
 // records are mapped without a prompt id instead of being held back for it.
 const pendingTurnSettle = 24 * time.Hour
 
-// turnIdleSlack is how far past the end of its last turn meta.json's updatedAtMs may be for the
-// session to be idle. Grok writes updatedAtMs as a turn ends (within a few milliseconds of the
-// turn's endedAt) and again once the next turn starts, so a later one means a turn is running.
-const turnIdleSlack = time.Second
-
 // MapAgentHost converts one agent-host session into endpoint events: session.started from
 // meta.json, the transcript's records through cursorsession's mapper under the Grok harness, and
 // one token.usage per turn in usage.json. heldFrom is the order of the first transcript record held
@@ -382,24 +377,27 @@ func isInjectedContext(record cursorsession.Record) bool {
 // prepareAgentHostRecords readies the transcript's records for the mapper. The transcript carries
 // no times, so each record is given the best one the session has: a prompt the time Grok wrote in
 // its <timestamp> wrapper (which is then removed, as cursorsession removes <user_query>), the rest
-// of a turn the time usage.json says the turn ended, anything else the session's last update.
-// Times never run backwards, so a prompt stamped to the minute does not sort before the session
-// started or before the end of the turn ahead of it.
+// of a turn the time usage.json says the turn ended, a record of a turn usage.json has no entry
+// for the time of the record before it, and only a record with nothing timed ahead of it the
+// session's last update. Times never run backwards, so a prompt stamped to the minute does not sort
+// before the session started or before the end of the turn ahead of it.
 //
 // Every record of a turn matched to its prompt (matchTurns) takes the turn's id as its prompt id
 // (turnOf, by record order) and the turn's model.
 //
-// usage.json gains a turn only when it ends, so while a turn is running (meta.json was written
-// after the last turn ended) and the last prompt has no turn, the records from that prompt on are
-// held back (left out, from heldFrom on) until it ends, and are then mapped once, with its id and
-// end time. Records are held back the same way while usage.json cannot be read, since which of them
-// have a turn is not known. Neither holds once the session has gone unwritten for
+// usage.json gains a turn only when it ends, so when the last prompt has no turn, its turn is taken
+// to be running and the records from that prompt on are held back (left out, from heldFrom on)
+// until it ends, and are then mapped once, with its id and end time. Were it running, the prompts
+// ahead of it would match the turns there are without it; where that differs from what they match
+// with it, the records are held from the first such prompt, since which is right is known only once
+// the turn ends. Records are held back the same way while usage.json cannot be read, since which of
+// them have a turn is not known. Nothing is held once the session has gone unwritten for
 // pendingTurnSettle: a turn that never ended (Grok quit mid-turn) is mapped without an id rather
 // than never.
 func prepareAgentHostRecords(data AgentHostData, turns []AgentHostTurnUsage, now time.Time) (records []cursorsession.Record, turnOf map[int]string, heldFrom int) {
 	records = make([]cursorsession.Record, 0, len(data.Records))
 	var promptAt []int64
-	lastPrompt := 0
+	var promptOrder []int
 	for _, record := range data.Records {
 		if isInjectedContext(record) {
 			continue
@@ -408,27 +406,30 @@ func prepareAgentHostRecords(data AgentHostData, turns []AgentHostTurnUsage, now
 			var at int64
 			record.Content, at = splitTimestampTag(record.Content)
 			promptAt = append(promptAt, at)
-			lastPrompt = record.Order
+			promptOrder = append(promptOrder, record.Order)
 		}
 		records = append(records, record)
 	}
 	endedAt := make([]int64, len(turns))
-	var lastEnd int64
 	for i, turn := range turns {
 		endedAt[i] = parseMillis(turn.EndedAt)
-		lastEnd = max(lastEnd, endedAt[i])
 	}
-	running := data.Ref.Meta.UpdatedAtMS > lastEnd+turnIdleSlack.Milliseconds()
+	match := matchTurns(promptAt, endedAt)
 	settled := !now.IsZero() && now.Sub(time.UnixMilli(data.Ref.ModTimeUnixMS)) >= pendingTurnSettle
-	switch {
+	switch last := len(match) - 1; {
 	case settled:
 	case data.UsageUnreadable:
 		if len(records) > 0 {
 			heldFrom = records[0].Order
 		}
-	case running && len(promptAt) > len(turns):
-		heldFrom = lastPrompt
-		promptAt = promptAt[:len(promptAt)-1]
+	case last >= 0 && match[last] < 0 && len(promptAt) > len(turns):
+		heldFrom = promptOrder[last]
+		for i, turn := range matchTurns(promptAt[:last], endedAt) {
+			if turn != match[i] {
+				heldFrom = promptOrder[i]
+				break
+			}
+		}
 	}
 	if heldFrom > 0 {
 		kept := records[:0]
@@ -439,7 +440,6 @@ func prepareAgentHostRecords(data AgentHostData, turns []AgentHostTurnUsage, now
 		}
 		records = kept
 	}
-	match := matchTurns(promptAt, endedAt)
 	turnOf = map[int]string{}
 	last := data.Ref.Meta.CreatedAtMS
 	prompt, turn := -1, -1
@@ -448,10 +448,7 @@ func prepareAgentHostRecords(data AgentHostData, turns []AgentHostTurnUsage, now
 		var ts int64
 		if record.Type == "user_message" {
 			prompt++
-			turn = -1
-			if prompt < len(match) {
-				turn = match[prompt]
-			}
+			turn = match[prompt]
 			ts = promptAt[prompt]
 		}
 		if turn >= 0 {
@@ -466,6 +463,9 @@ func prepareAgentHostRecords(data AgentHostData, turns []AgentHostTurnUsage, now
 		}
 		if ts <= 0 {
 			ts = record.TimestampMS
+		}
+		if ts <= 0 {
+			ts = last
 		}
 		if ts <= 0 {
 			ts = data.Ref.ModTimeUnixMS

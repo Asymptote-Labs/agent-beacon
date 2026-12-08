@@ -20,9 +20,6 @@ const (
 	agentHostWorkspace = "/private/var/folders/_b/T/grok-beacon-test"
 	agentHostTurn1     = "bcafac04-8e55-4ca3-8a44-fc8e0d0d3441"
 	agentHostTurn2     = "5f0d3a1e-2b6c-4d7e-9f80-a1b2c3d4e5f6"
-	// agentHostTurn2StartMS is 17:43:00Z, when the second prompt (12:43 PM at UTC-5) began; Grok
-	// writes meta.json's updatedAtMs as a turn starts.
-	agentHostTurn2StartMS = 1796751780000
 )
 
 // The lines Grok Build 2.x wrote for one real turn: a prompt in Cursor's <timestamp>/<user_query>
@@ -443,8 +440,7 @@ func setModTime(t *testing.T, path string, ahead time.Duration) {
 func TestCollectOnceAgentHostHoldsARunningTurn(t *testing.T) {
 	root := t.TempDir()
 	turn1 := agentHostTurnJSON(1, agentHostTurn1, "2026-12-08T17:41:26.179312+00:00", 58481, 226, 36736, 68)
-	// meta.json was written at 17:43, after turn 1 ended: turn 2 is running.
-	sessionDir, transcript := writeAgentHostSession(t, root, agentHostSessionID, agentHostWorkspace, agentHostTurn2StartMS, append(append([]string{}, agentHostTurn1Lines...), agentHostTurn2Lines...), turn1)
+	sessionDir, transcript := writeAgentHostSession(t, root, agentHostSessionID, agentHostWorkspace, 1796751686232, append(append([]string{}, agentHostTurn1Lines...), agentHostTurn2Lines...), turn1)
 	statePath := filepath.Join(t.TempDir(), "state.json")
 	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
 	opts := CollectOptions{SessionsDir: filepath.Join(root, "no-legacy"), AgentHostDir: root, StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}
@@ -497,44 +493,64 @@ func TestCollectOnceAgentHostHoldsARunningTurn(t *testing.T) {
 // records until the session has gone unwritten for pendingTurnSettle.
 func TestMapAgentHostHoldsRecordsUntilTheirTurnIsKnown(t *testing.T) {
 	lines := append(append([]string{}, agentHostTurn1Lines...), agentHostTurn2Lines...)
+	// A follow-up queued while turn 1 ran, begun in the minute turn 1 ended.
+	queued := append(append([]string{}, agentHostTurn1Lines...),
+		`{"role":"user","message":{"content":[{"type":"text","text":"<timestamp>Tuesday, Dec 8, 2026, 12:41 PM (UTC-5)</timestamp>\n<user_query>\nAnd the tests?\n</user_query>"}]}}`,
+		`{"role":"assistant","message":{"content":[{"type":"text","text":"They pass."}]}}`)
 	turn1 := agentHostTurnJSON(1, agentHostTurn1, "2026-12-08T17:41:26.179312+00:00", 58481, 226, 36736, 68)
 	turn2 := agentHostTurnJSON(2, agentHostTurn2, "2026-12-08T17:43:10.000000+00:00", 60000, 10, 58000, 4)
+	queuedTurn2 := agentHostTurnJSON(2, agentHostTurn2, "2026-12-08T17:41:40.000000+00:00", 60000, 10, 58000, 4)
 	// Turn 1's three lines are five records (its assistant line holds text and two tool calls).
 	const turn2Prompt = 6
 	// The second prompt's turn, numbered 1 because the turn ahead of it ended without an entry.
 	turn2Alone := func(endedAt string) map[string]interface{} {
 		return agentHostTurnJSON(1, agentHostTurn2, endedAt, 60000, 10, 58000, 4)
 	}
-	const idle = 1796751686232 // meta.json last written as turn 1 ended
 	cases := []struct {
 		name       string
+		lines      []string // the transcript, when not lines
 		turns      []map[string]interface{}
 		usage      string // written over usage.json when set
-		updatedAt  int64  // meta.json's updatedAtMs
 		age        time.Duration
 		heldFrom   int
 		promptIDs  []string
 		tokenUsage int
 	}{
-		{name: "both turns ended", turns: []map[string]interface{}{turn1, turn2}, updatedAt: idle, age: time.Minute, promptIDs: []string{agentHostTurn1, agentHostTurn2}, tokenUsage: 2},
-		{name: "second turn running", turns: []map[string]interface{}{turn1}, updatedAt: agentHostTurn2StartMS, age: time.Minute, heldFrom: turn2Prompt, promptIDs: []string{agentHostTurn1}, tokenUsage: 1},
-		{name: "second turn never ended", turns: []map[string]interface{}{turn1}, updatedAt: agentHostTurn2StartMS, age: pendingTurnSettle, promptIDs: []string{agentHostTurn1, ""}, tokenUsage: 1},
-		// Grok quit during turn 2 and nothing has run since: nothing waits, turn 1 keeps its prompt.
-		{name: "second turn lost", turns: []map[string]interface{}{turn1}, updatedAt: idle, age: time.Minute, promptIDs: []string{agentHostTurn1, ""}, tokenUsage: 1},
+		{name: "both turns ended", turns: []map[string]interface{}{turn1, turn2}, age: time.Minute, promptIDs: []string{agentHostTurn1, agentHostTurn2}, tokenUsage: 2},
+		{name: "second turn running", turns: []map[string]interface{}{turn1}, age: time.Minute, heldFrom: turn2Prompt, promptIDs: []string{agentHostTurn1}, tokenUsage: 1},
+		{name: "second turn never ended", turns: []map[string]interface{}{turn1}, age: pendingTurnSettle, promptIDs: []string{agentHostTurn1, ""}, tokenUsage: 1},
+		// Begun the moment turn 1 ended, the queued turn could be turn 1's as far as the minutes go:
+		// every prompt waits for it, and none is written without its id.
+		{name: "queued turn running", lines: queued, turns: []map[string]interface{}{turn1}, age: time.Minute, heldFrom: 1, tokenUsage: 1},
+		{name: "queued turn ended", lines: queued, turns: []map[string]interface{}{turn1, queuedTurn2}, age: time.Minute, promptIDs: []string{agentHostTurn1, agentHostTurn2}, tokenUsage: 2},
 		// Grok quit during turn 1; turn 2 ended at 17:44:30, a minute after the 17:43 prompt began,
-		// so it cannot be the 17:41 prompt's: it keeps its own prompt rather than shifting onto turn 1's.
-		{name: "first turn lost", turns: []map[string]interface{}{turn2Alone("2026-12-08T17:44:30.000000+00:00")}, updatedAt: 1796751870000, age: time.Minute, promptIDs: []string{"", agentHostTurn2}, tokenUsage: 1},
-		// Ending at 17:43:10 it could be either prompt's, so neither takes its id.
-		{name: "first turn lost, too close to place", turns: []map[string]interface{}{turn2Alone("2026-12-08T17:43:10.000000+00:00")}, updatedAt: 1796751790000, age: time.Minute, promptIDs: []string{"", ""}, tokenUsage: 1},
-		{name: "usage.json unreadable", usage: `{"turns": [`, updatedAt: idle, age: time.Minute, heldFrom: 1},
-		{name: "usage.json unreadable and settled", usage: `{"turns": [`, updatedAt: idle, age: pendingTurnSettle, promptIDs: []string{"", ""}},
+		// so it cannot be the 17:41 prompt's: it keeps its own prompt rather than shifting onto turn 1's,
+		// and turn 1's records keep their own times.
+		{name: "first turn lost", turns: []map[string]interface{}{turn2Alone("2026-12-08T17:44:30.000000+00:00")}, age: time.Minute, promptIDs: []string{"", agentHostTurn2}, tokenUsage: 1},
+		// Ending at 17:43:10 it could be either prompt's: both wait, as for a running turn, and once
+		// settled neither takes its id.
+		{name: "first turn lost, too close to place", turns: []map[string]interface{}{turn2Alone("2026-12-08T17:43:10.000000+00:00")}, age: time.Minute, heldFrom: 1, tokenUsage: 1},
+		{name: "first turn lost, too close to place, settled", turns: []map[string]interface{}{turn2Alone("2026-12-08T17:43:10.000000+00:00")}, age: pendingTurnSettle, promptIDs: []string{"", ""}, tokenUsage: 1},
+		{name: "usage.json unreadable", usage: `{"turns": [`, age: time.Minute, heldFrom: 1},
+		{name: "usage.json unreadable and settled", usage: `{"turns": [`, age: pendingTurnSettle, promptIDs: []string{"", ""}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
-			sessionDir, _ := writeAgentHostSession(t, root, agentHostSessionID, agentHostWorkspace, tc.updatedAt, lines, tc.turns...)
+			transcriptLines := lines
+			if tc.lines != nil {
+				transcriptLines = tc.lines
+			}
+			sessionDir, transcript := writeAgentHostSession(t, root, agentHostSessionID, agentHostWorkspace, 1796751686232, transcriptLines, tc.turns...)
 			if tc.usage != "" {
 				writeFile(t, filepath.Join(sessionDir, "usage.json"), tc.usage)
+			}
+			// The session was last written days later than any of its turns.
+			lastWrite := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+			for _, path := range []string{transcript, filepath.Join(sessionDir, "usage.json")} {
+				if err := os.Chtimes(path, lastWrite, lastWrite); err != nil && !errors.Is(err, os.ErrNotExist) {
+					t.Fatal(err)
+				}
 			}
 			store := NewAgentHostStore(root)
 			refs, err := store.List()
@@ -551,6 +567,11 @@ func TestMapAgentHostHoldsRecordsUntilTheirTurnIsKnown(t *testing.T) {
 			mapped, heldFrom := MapAgentHost(data, AgentHostMapOptions{Now: time.UnixMilli(refs[0].ModTimeUnixMS).Add(tc.age)})
 			if heldFrom != tc.heldFrom {
 				t.Fatalf("heldFrom = %d, want %d", heldFrom, tc.heldFrom)
+			}
+			for _, item := range mapped {
+				if item.SourceKind == SourceTranscript && !strings.HasPrefix(item.Event.Timestamp, "2026-12-08T17:4") {
+					t.Fatalf("record %d (%s) timestamp = %q, want the time of its turn or of the record before it", item.SourceLine, item.Event.Event.Action, item.Event.Timestamp)
+				}
 			}
 			var promptIDs []string
 			usage := 0
