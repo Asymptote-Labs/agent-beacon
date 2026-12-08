@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -62,7 +63,8 @@ type AgentHostMeta struct {
 	Title          string   `json:"title"`
 	IsArchived     bool     `json:"isArchived"`
 	WorkspacePaths []string `json:"workspacePaths"`
-	// LatestRootBlobID names the current root of the session's session.sqlite (readTurnState).
+	// LatestRootBlobID names the current root of the session's session.sqlite, for a store whose
+	// manifest does not (readTurnState).
 	LatestRootBlobID string `json:"latestRootBlobIdHex"`
 }
 
@@ -136,8 +138,9 @@ type AgentHostData struct {
 	// UsageUnreadable is set when usage.json is there but cannot be read, as when a sweep catches
 	// Grok rewriting it. Usage is then nil, as if Grok had not written it yet.
 	UsageUnreadable bool
-	// LastTurn is whether the session's newest turn is running, from its session.sqlite.
-	LastTurn turnState
+	// LastTurn is the session's newest turn as its session.sqlite holds it, read after the
+	// transcript and usage.json, so a turn they show is never newer than the store's.
+	LastTurn newestTurn
 }
 
 // List returns every session with a readable meta.json, oldest first.
@@ -271,7 +274,7 @@ func (s *AgentHostStore) Read(ref AgentHostRef) (AgentHostData, error) {
 	case !errors.Is(err, os.ErrNotExist):
 		data.UsageUnreadable = true
 	}
-	data.LastTurn = readTurnState(ref.SessionDir, ref.Meta.LatestRootBlobID)
+	data.LastTurn = readTurnState(ref.SessionDir)
 	return data, nil
 }
 
@@ -394,11 +397,15 @@ func isInjectedContext(record cursorsession.Record) bool {
 // readTurnState) and prompts outnumber turns, the last prompt is that turn's: the records from it
 // on are held back (left out, from heldFrom on) until it ends, and are then mapped once, with its
 // id and end time, and the prompts ahead of it are matched to the turns without it, so a follow-up
-// whose time fits the turn it was queued behind cannot take that turn's id. Once the newest turn
-// has ended, nothing waits: a prompt still without a turn is one Grok quit in the middle of, and
-// goes without an id. Where session.sqlite cannot be read, the last prompt is held only while
-// matchTurns places it on no turn. Records are held back the same way while usage.json cannot be
-// read, since which of them have a turn is not known. Nothing is held once the session has gone
+// whose time fits the turn it was queued behind cannot take that turn's id. The same holds when
+// the newest turn the store lists has ended but is not a turn matchTurns left unplaced: matched to
+// a prompt ahead of the last, the last prompt's turn has begun but is not in the store yet (the
+// transcript was written first); missing from usage.json, the turn ended after usage.json was read.
+// Once the newest turn has ended and is a turn the times cannot place, nothing waits: a prompt
+// still without a turn is one Grok quit in the middle of, or one too close to another to tell
+// apart, and goes without an id. Where session.sqlite cannot be read, the last prompt is held only
+// while matchTurns places it on no turn. Records are held back the same way while usage.json cannot
+// be read, since which of them have a turn is not known. Nothing is held once the session has gone
 // unwritten for pendingTurnSettle: a turn that never ended and is still the newest (Grok quit it
 // and nothing ran since) is mapped without an id rather than never.
 func prepareAgentHostRecords(data AgentHostData, turns []AgentHostTurnUsage, now time.Time) (records []cursorsession.Record, turnOf map[int]string, heldFrom int) {
@@ -430,10 +437,10 @@ func prepareAgentHostRecords(data AgentHostData, turns []AgentHostTurnUsage, now
 			heldFrom = records[0].Order
 		}
 	case len(promptAt) <= len(turns):
-	case data.LastTurn == turnStateRunning:
+	case data.LastTurn.state == turnStateRunning || unlistedLastPrompt(data.LastTurn, turns, match):
 		heldFrom = promptOrder[last]
 		match = append(matchTurns(promptAt[:last], endedAt), -1)
-	case data.LastTurn == turnStateUnknown && match[last] < 0:
+	case data.LastTurn.state == turnStateUnknown && match[last] < 0:
 		heldFrom = promptOrder[last]
 	}
 	if heldFrom > 0 {
@@ -481,6 +488,22 @@ func prepareAgentHostRecords(data AgentHostData, turns []AgentHostTurnUsage, now
 		record.TimestampMS, last = ts, ts
 	}
 	return records, turnOf, heldFrom
+}
+
+// unlistedLastPrompt reports that the last prompt, which has no turn, is newer than what the store
+// and usage.json were read at: the store's newest turn has ended and is either the turn of a prompt
+// ahead of the last or not in usage.json at all.
+func unlistedLastPrompt(newest newestTurn, turns []AgentHostTurnUsage, match []int) bool {
+	last := len(match) - 1
+	if newest.state != turnStateEnded || newest.endedID == "" || last < 0 || match[last] >= 0 {
+		return false
+	}
+	for i, turn := range turns {
+		if strings.TrimSpace(turn.TurnID) == newest.endedID {
+			return slices.Contains(match[:last], i)
+		}
+	}
+	return true
 }
 
 // matchTurns pairs the session's turns, in order, with the prompts that began them, and returns

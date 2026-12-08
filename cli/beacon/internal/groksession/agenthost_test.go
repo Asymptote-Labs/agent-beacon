@@ -529,8 +529,10 @@ func TestMapAgentHostHoldsRecordsUntilTheirTurnIsKnown(t *testing.T) {
 		name       string
 		lines      []string // the transcript, when not lines
 		turns      []map[string]interface{}
-		usage      string    // written over usage.json when set
-		newest     turnState // what session.sqlite says of the newest turn; unknown writes none
+		usage      string      // written over usage.json when set
+		newest     turnState   // what session.sqlite says of the newest turn; unknown writes none
+		store      []storeTurn // the turns session.sqlite lists, in place of newest
+		metaStore  []storeTurn // an older root meta.json still names, with store
 		age        time.Duration
 		heldFrom   int
 		promptIDs  []string
@@ -540,8 +542,14 @@ func TestMapAgentHostHoldsRecordsUntilTheirTurnIsKnown(t *testing.T) {
 		{name: "second turn running", turns: []map[string]interface{}{turn1}, newest: turnStateRunning, age: time.Minute, heldFrom: turn2Prompt, promptIDs: []string{agentHostTurn1}, tokenUsage: 1},
 		{name: "second turn running, no session.sqlite", turns: []map[string]interface{}{turn1}, age: time.Minute, heldFrom: turn2Prompt, promptIDs: []string{agentHostTurn1}, tokenUsage: 1},
 		{name: "second turn never ended", turns: []map[string]interface{}{turn1}, newest: turnStateRunning, age: pendingTurnSettle, promptIDs: []string{agentHostTurn1, ""}, tokenUsage: 1},
-		// Grok quit turn 2 and a later turn has since ended past it: nothing waits for turn 2.
-		{name: "second turn quit", turns: []map[string]interface{}{turn1}, newest: turnStateEnded, age: time.Minute, promptIDs: []string{agentHostTurn1, ""}, tokenUsage: 1},
+		// Sweeps that read the session as turn 2 begins or ends, while what they read disagrees:
+		// meta.json, read when the session was listed, names the root from before turn 2 began; the
+		// store does not list turn 2 yet though the transcript holds its prompt; the store records
+		// turn 2's end, which usage.json, read a moment earlier, does not have yet. Each time the
+		// second prompt waits for its turn rather than going without an id for good.
+		{name: "meta.json read before turn 2 began", turns: []map[string]interface{}{turn1}, store: agentHostTurns(false), metaStore: []storeTurn{{agentHostTurn1, true}}, age: time.Minute, heldFrom: turn2Prompt, promptIDs: []string{agentHostTurn1}, tokenUsage: 1},
+		{name: "store not listing turn 2 yet", turns: []map[string]interface{}{turn1}, store: []storeTurn{{agentHostTurn1, true}}, age: time.Minute, heldFrom: turn2Prompt, promptIDs: []string{agentHostTurn1}, tokenUsage: 1},
+		{name: "turn 2 ended after usage.json was read", turns: []map[string]interface{}{turn1}, store: agentHostTurns(true), age: time.Minute, heldFrom: turn2Prompt, promptIDs: []string{agentHostTurn1}, tokenUsage: 1},
 		// Begun the moment turn 1 ended, the queued prompt could be turn 1's as far as the minutes go;
 		// session.sqlite says its turn is running, so it waits and the prompt ahead keeps turn 1.
 		{name: "queued turn running", lines: queued, turns: []map[string]interface{}{turn1}, newest: turnStateRunning, age: time.Minute, heldFrom: turn2Prompt, promptIDs: []string{agentHostTurn1}, tokenUsage: 1},
@@ -579,7 +587,10 @@ func TestMapAgentHostHoldsRecordsUntilTheirTurnIsKnown(t *testing.T) {
 				writeFile(t, filepath.Join(sessionDir, "usage.json"), tc.usage)
 			}
 			if tc.newest != turnStateUnknown {
-				writeAgentHostTurnStore(t, sessionDir, tc.newest == turnStateEnded)
+				writeAgentHostTurnStore(t, sessionDir, agentHostTurns(tc.newest == turnStateEnded), nil)
+			}
+			if tc.store != nil {
+				writeAgentHostTurnStore(t, sessionDir, tc.store, tc.metaStore)
 			}
 			// The session was last written days later than any of its turns.
 			lastWrite := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
@@ -800,44 +811,65 @@ func TestMatchTurnsPlacesEachTurnOnItsPrompt(t *testing.T) {
 	}
 }
 
+// storeTurn is one turn in a session.sqlite fixture: its id, and whether its end is recorded.
+type storeTurn struct {
+	id    string
+	ended bool
+}
+
+// agentHostTurns is the store of a session with turn 1 ended and turn 2 ended or running.
+func agentHostTurns(newestEnded bool) []storeTurn {
+	return []storeTurn{{agentHostTurn1, true}, {agentHostTurn2, newestEnded}}
+}
+
 // writeAgentHostTurnStore writes the session.sqlite Grok Build 2.x keeps beside meta.json, as
-// readTurnState reads it: a root blob listing two turn blobs, the first ended and the newest ended or
-// still running, and points meta.json's latestRootBlobIdHex at the root.
-func writeAgentHostTurnStore(t *testing.T, sessionDir string, newestEnded bool) {
+// readTurnState reads it: a root blob listing the turns' blobs in order, named by the store's
+// manifest. meta.json's latestRootBlobIdHex names the root of metaTurns when given (an older root, as
+// when meta.json was read before the store moved on), and the manifest's otherwise. A nil manifest
+// writes no manifest row.
+func writeAgentHostTurnStore(t *testing.T, sessionDir string, manifest, metaTurns []storeTurn) {
 	t.Helper()
-	turnBlob := func(id string, ended bool) []byte {
-		var turn []byte
-		turn = protowire.AppendTag(turn, 3, protowire.BytesType)
-		turn = protowire.AppendString(turn, id)
-		turn = protowire.AppendTag(turn, 5, protowire.VarintType)
-		turn = protowire.AppendVarint(turn, 15)
-		if ended {
-			var end []byte
-			end = protowire.AppendTag(end, 1, protowire.BytesType)
-			end = protowire.AppendString(end, id)
-			end = protowire.AppendTag(end, 2, protowire.VarintType)
-			end = protowire.AppendVarint(end, 2)
-			turn = protowire.AppendTag(turn, 17, protowire.BytesType)
-			turn = protowire.AppendBytes(turn, end)
-		}
-		var blob []byte
-		blob = protowire.AppendTag(blob, 1, protowire.BytesType)
-		return protowire.AppendBytes(blob, turn)
-	}
 	blobs := map[string][]byte{}
 	put := func(blob []byte) []byte {
 		sum := sha256.Sum256(blob)
 		blobs[hex.EncodeToString(sum[:])] = blob
 		return sum[:]
 	}
-	var root []byte
-	for _, turn := range [][]byte{turnBlob(agentHostTurn1, true), turnBlob(agentHostTurn2, newestEnded)} {
-		root = protowire.AppendTag(root, 8, protowire.BytesType)
-		root = protowire.AppendBytes(root, put(turn))
+	rootOf := func(turns []storeTurn) string {
+		var root []byte
+		for _, st := range turns {
+			var turn []byte
+			turn = protowire.AppendTag(turn, 3, protowire.BytesType)
+			turn = protowire.AppendString(turn, st.id)
+			turn = protowire.AppendTag(turn, 5, protowire.VarintType)
+			turn = protowire.AppendVarint(turn, 15)
+			if st.ended {
+				var end []byte
+				end = protowire.AppendTag(end, 1, protowire.BytesType)
+				end = protowire.AppendString(end, st.id)
+				end = protowire.AppendTag(end, 2, protowire.VarintType)
+				end = protowire.AppendVarint(end, 2)
+				turn = protowire.AppendTag(turn, 17, protowire.BytesType)
+				turn = protowire.AppendBytes(turn, end)
+			}
+			var blob []byte
+			blob = protowire.AppendTag(blob, 1, protowire.BytesType)
+			blob = protowire.AppendBytes(blob, turn)
+			root = protowire.AppendTag(root, 8, protowire.BytesType)
+			root = protowire.AppendBytes(root, put(blob))
+		}
+		root = protowire.AppendTag(root, 26, protowire.VarintType)
+		root = protowire.AppendVarint(root, 1796751675271)
+		return hex.EncodeToString(put(root))
 	}
-	root = protowire.AppendTag(root, 26, protowire.VarintType)
-	root = protowire.AppendVarint(root, 1796751675271)
-	rootID := hex.EncodeToString(put(root))
+	manifestRoot, metaRoot := "", ""
+	if manifest != nil {
+		manifestRoot = rootOf(manifest)
+		metaRoot = manifestRoot
+	}
+	if metaTurns != nil {
+		metaRoot = rootOf(metaTurns)
+	}
 
 	db, err := sql.Open("sqlite", filepath.Join(sessionDir, "session.sqlite"))
 	if err != nil {
@@ -852,6 +884,12 @@ func writeAgentHostTurnStore(t *testing.T, sessionDir string, newestEnded bool) 
 			t.Fatal(err)
 		}
 	}
+	if manifestRoot != "" {
+		manifestJSON, _ := json.Marshal(map[string]interface{}{"manifestVersion": 1, "sessionId": agentHostSessionID, "latestRootBlobIdHex": manifestRoot})
+		if _, err := db.Exec(`INSERT INTO ItemTable (key, value) VALUES (?, ?)`, "agentHost:sessionManifest", manifestJSON); err != nil {
+			t.Fatal(err)
+		}
+	}
 	metaPath := filepath.Join(sessionDir, "meta.json")
 	var meta map[string]interface{}
 	data, err := os.ReadFile(metaPath)
@@ -861,41 +899,43 @@ func writeAgentHostTurnStore(t *testing.T, sessionDir string, newestEnded bool) 
 	if err := json.Unmarshal(data, &meta); err != nil {
 		t.Fatal(err)
 	}
-	meta["latestRootBlobIdHex"] = rootID
+	meta["latestRootBlobIdHex"] = metaRoot
 	data, _ = json.Marshal(meta)
 	writeFile(t, metaPath, string(data))
 }
 
-func TestReadTurnStateReadsWhetherTheNewestTurnEnded(t *testing.T) {
+func TestReadTurnStateReadsTheNewestTurn(t *testing.T) {
+	turn1Ended := []storeTurn{{agentHostTurn1, true}}
 	cases := []struct {
-		name  string
-		store string // "ended", "running", or "" for no session.sqlite
-		root  string // overrides meta.json's root when set
-		want  turnState
+		name      string
+		store     bool
+		manifest  []storeTurn
+		metaTurns []storeTurn
+		metaRoot  string // written over meta.json's root when set
+		want      newestTurn
 	}{
-		{name: "newest turn ended", store: "ended", want: turnStateEnded},
-		{name: "newest turn running", store: "running", want: turnStateRunning},
-		{name: "no session.sqlite", want: turnStateUnknown},
-		{name: "root not in the store", store: "ended", root: strings.Repeat("ab", 32), want: turnStateUnknown},
-		{name: "root not a blob id", store: "ended", root: "not-a-blob", want: turnStateUnknown},
+		{name: "newest turn ended", store: true, manifest: agentHostTurns(true), want: newestTurn{turnStateEnded, agentHostTurn2}},
+		{name: "newest turn running", store: true, manifest: agentHostTurns(false), want: newestTurn{state: turnStateRunning}},
+		// meta.json, read when the session was listed, still names the root from before turn 2 began;
+		// the store's manifest, read with its blobs, names the current one.
+		{name: "meta.json older than the store", store: true, manifest: agentHostTurns(false), metaTurns: turn1Ended, want: newestTurn{state: turnStateRunning}},
+		{name: "no manifest: meta.json's root", store: true, metaTurns: agentHostTurns(false), want: newestTurn{state: turnStateRunning}},
+		{name: "no session.sqlite", want: newestTurn{}},
+		{name: "no manifest, root not in the store", store: true, metaTurns: turn1Ended, metaRoot: strings.Repeat("ab", 32), want: newestTurn{}},
+		{name: "no manifest, root not a blob id", store: true, metaTurns: turn1Ended, metaRoot: "not-a-blob", want: newestTurn{}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
 			sessionDir, _ := writeAgentHostSession(t, root, agentHostSessionID, agentHostWorkspace, 1796751686232, nil)
-			if tc.store != "" {
-				writeAgentHostTurnStore(t, sessionDir, tc.store == "ended")
+			if tc.store {
+				writeAgentHostTurnStore(t, sessionDir, tc.manifest, tc.metaTurns)
 			}
-			refs, err := NewAgentHostStore(root).List()
-			if err != nil || len(refs) != 1 {
-				t.Fatalf("List = %d refs, %v", len(refs), err)
+			if tc.metaRoot != "" {
+				writeFile(t, filepath.Join(sessionDir, "meta.json"), `{"sessionId": "`+agentHostSessionID+`", "latestRootBlobIdHex": "`+tc.metaRoot+`"}`)
 			}
-			rootID := refs[0].Meta.LatestRootBlobID
-			if tc.root != "" {
-				rootID = tc.root
-			}
-			if got := readTurnState(sessionDir, rootID); got != tc.want {
-				t.Fatalf("readTurnState = %d, want %d", got, tc.want)
+			if got := readTurnState(sessionDir); got != tc.want {
+				t.Fatalf("readTurnState = %+v, want %+v", got, tc.want)
 			}
 		})
 	}
