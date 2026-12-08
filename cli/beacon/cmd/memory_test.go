@@ -886,3 +886,56 @@ func TestMemoryEvaluationsRunCostPerTraceFlagsSetTheEstimate(t *testing.T) {
 		})
 	}
 }
+
+func TestMemoryEvaluationsListJSONIsAnEmptyArrayNotNull(t *testing.T) {
+	testMemoryListJSONIsAnEmptyArray(t, runMemoryEvaluationsList)
+}
+
+func TestMemoryCandidatesListJSONIsAnEmptyArrayNotNull(t *testing.T) {
+	testMemoryListJSONIsAnEmptyArray(t, runMemoryCandidatesList)
+}
+
+// testMemoryListJSONIsAnEmptyArray runs a memory list command with --json against a store that
+// does not exist yet, then against an existing store whose records the query does not match.
+// Both must print [] so scripts piping the output to jq '.[]' keep working.
+func testMemoryListJSONIsAnEmptyArray(t *testing.T, run func(*cobra.Command, []string) error) {
+	t.Helper()
+	logPath, project := writeMemoryCommandFixture(t)
+	resetMemoryOpts(t)
+	memoryOpts.userMode = true
+	memoryOpts.logPath = logPath
+	memoryOpts.projectPath = project
+	memoryOpts.jsonOutput = true
+	dbPath := learning.PathForRuntimeLog(memoryLogPath())
+	list := func(when string) {
+		t.Helper()
+		var out bytes.Buffer
+		cmd := &cobra.Command{}
+		cmd.SetOut(&out)
+		if err := run(cmd, nil); err != nil {
+			t.Fatalf("%s: list --json returned error: %v", when, err)
+		}
+		if strings.TrimSpace(out.String()) != "[]" {
+			t.Fatalf("%s: empty listing must encode as [], got %q", when, out.String())
+		}
+	}
+	if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+		t.Fatalf("memory.db should not exist yet: %v", err)
+	}
+	list("missing store")
+
+	candidate := testCommandCandidate(t)
+	resolved, err := learning.ResolveProject(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate.Project = resolved
+	if err := memoryStore().PutCandidate(candidate); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dbPath); err != nil {
+		t.Fatalf("memory.db should exist now: %v", err)
+	}
+	memoryOpts.query = "no record mentions this"
+	list("existing store, no match")
+}

@@ -444,3 +444,41 @@ func TestStoreIsCreatedPrivate(t *testing.T) {
 		t.Fatalf("GetEvaluation after write = %v, %v", ok, err)
 	}
 }
+
+func TestListsReturnEmptySlicesNotNil(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "memory.db")
+	store := Open(path)
+	query := Query{ProjectID: "project-1"}
+	check := func(when string) {
+		t.Helper()
+		evals, err := store.ListEvaluations(query)
+		if err != nil || evals == nil || len(evals) != 0 {
+			t.Fatalf("%s: ListEvaluations = %#v, %v; want empty non-nil slice", when, evals, err)
+		}
+		candidates, err := store.ListCandidates(query)
+		if err != nil || candidates == nil || len(candidates) != 0 {
+			t.Fatalf("%s: ListCandidates = %#v, %v; want empty non-nil slice", when, candidates, err)
+		}
+		memories, err := store.ListMemories(query)
+		if err != nil || memories == nil || len(memories) != 0 {
+			t.Fatalf("%s: ListMemories = %#v, %v; want empty non-nil slice", when, memories, err)
+		}
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("memory.db should not exist yet: %v", err)
+	}
+	check("missing store")
+
+	project := asymptoteobserve.LearningProjectV1{ID: "project-1", Path: "/repo"}
+	if err := store.PutEvaluation(asymptoteobserve.LearningEvaluationV1{ID: "eval-1", Project: project, Trace: asymptoteobserve.LearningTraceRefV1{ID: "trace-1", Title: "Fixed test flake"}}); err != nil {
+		t.Fatalf("PutEvaluation: %v", err)
+	}
+	if err := store.PutCandidate(asymptoteobserve.LearningCandidateV1{ID: "cand-1", Project: project, Title: "Lesson", Body: "Body", Kind: asymptoteobserve.LearningMemoryKindGotcha}); err != nil {
+		t.Fatalf("PutCandidate: %v", err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("memory.db should exist now: %v", err)
+	}
+	query.Q = "no record mentions this"
+	check("existing store, no match")
+}

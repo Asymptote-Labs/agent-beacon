@@ -3175,7 +3175,7 @@ function renderMemoryTable(selector, items, rowFn) {
   if (!items.length) {
     const row = document.createElement("tr");
     const cell = document.createElement("td");
-    cell.colSpan = 5;
+    cell.colSpan = tbody.closest("table")?.querySelectorAll("thead th").length || 1;
     cell.className = "muted";
     cell.textContent = "No records yet.";
     row.append(cell);
