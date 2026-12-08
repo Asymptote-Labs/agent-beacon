@@ -92,12 +92,14 @@ All commands accept:
 | `--until <time>` | Match events at or before this RFC3339 time |
 
 These are event filters. A trace is listed when some of its events match all the supplied filters,
-and its summary—including its times, event count, title, and sharing state—is built from matching
-events only. A session's `session.shared` record carries no repository, so a trace selected with
-`--repository` can appear local-only even when the complete session has been shared.
+and its summary—including its times, event count, and title—is built from matching events only.
+Sharing state, visibility, and staleness come from the trace's complete runtime-log timeline, so an
+older or repository-less `session.shared` record is not hidden by these filters.
 
 Filtered queries read the runtime log, not `history.db`. Older traces kept only in local history
-are therefore left out. Answering these filters from the local history is a possible follow-up.
+are therefore left out. When local history is enabled, the command prints a note about this on
+stderr (including with `--json`, whose stdout remains JSON only). Answering these filters from the
+local history is a possible follow-up.
 
 `list` also accepts:
 

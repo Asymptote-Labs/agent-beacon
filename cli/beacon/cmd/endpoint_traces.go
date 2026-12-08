@@ -124,6 +124,7 @@ var endpointTracesListCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		warnFilteredTraceHistory(cmd, query)
 		offerTraceHistory(logPath, true)
 		result, err := dashboard.ReadTraceList(logPath, query)
 		if err != nil {
@@ -150,6 +151,7 @@ var endpointTracesSearchCmd = &cobra.Command{
 		query.Q = args[0]
 		query.ResultLevel = endpointTraceOpts.resultLevel
 		logPath := endpointTraceLogPath()
+		warnFilteredTraceHistory(cmd, query)
 		offerTraceHistory(logPath, true)
 		result, err := dashboard.SearchTraces(logPath, query)
 		if err != nil {
@@ -211,6 +213,16 @@ var endpointTracesShowCmd = &cobra.Command{
 func endpointTraceLogPath() string {
 	runtimeLog := lifecycle.ResolveRuntimeLog(endpointUserMode(), endpointOpts.logPath)
 	return runtimeLog.EffectiveLogPath
+}
+
+func warnFilteredTraceHistory(cmd *cobra.Command, query dashboard.TraceQuery) {
+	if !dashboard.HistoryStoreEnabled() {
+		return
+	}
+	if query.Harness == "" && query.Repository == "" && query.Since.IsZero() && query.Until.IsZero() {
+		return
+	}
+	fmt.Fprintln(cmd.ErrOrStderr(), "Beacon: these filters read the runtime log only; results exclude traces kept only in local history.")
 }
 
 func endpointTraceFilteredQuery() (dashboard.TraceQuery, error) {

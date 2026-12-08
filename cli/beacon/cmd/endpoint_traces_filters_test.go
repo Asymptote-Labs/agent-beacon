@@ -1,8 +1,10 @@
 package cmd
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -33,6 +35,19 @@ func traceFilterSummaryFixture(t *testing.T) string {
 		`{"timestamp":"2026-12-05T10:00:00Z","event":{"id":"e-shared","action":"session.shared","category":"session"},"harness":{"name":"codex_cli"},"session":{"id":"session-match"},"raw":{"shared_url":"https://beacon.sh/s/session-match","visibility":"direct","shared_at":"2026-12-05T10:00:00Z","last_refreshed_at":"2026-12-05T10:00:00Z"}}`,
 		`{"timestamp":"2026-12-03T10:00:00Z","event":{"id":"e-split-harness","action":"prompt.submitted","category":"prompt"},"harness":{"name":"codex_cli"},"repository":"/work/repo-one","session":{"id":"session-split"},"prompt":{"text":"split needle harness"}}`,
 		`{"timestamp":"2026-12-03T10:01:00Z","event":{"id":"e-split-repository","action":"prompt.submitted","category":"prompt"},"harness":{"name":"claude_code"},"repository":"/work/repo-two","session":{"id":"session-split"},"prompt":{"text":"split needle repository"}}`,
+	}
+	if err := os.WriteFile(logPath, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return logPath
+}
+
+func traceFilterSharingFixture(t *testing.T) string {
+	t.Helper()
+	logPath, _, _ := traceHistoryFixture(t, false, "")
+	lines := []string{
+		`{"timestamp":"2026-11-30T10:00:00Z","event":{"id":"e-shared","action":"session.shared","category":"session"},"harness":{"name":"codex_cli"},"session":{"id":"session-shared"},"raw":{"shared_url":"https://beacon.sh/s/session-shared","visibility":"direct","shared_at":"2026-11-30T10:00:00Z","last_refreshed_at":"2026-11-30T10:00:00Z"}}`,
+		`{"timestamp":"2026-12-03T10:00:00Z","event":{"id":"e-match","action":"prompt.submitted","category":"prompt"},"harness":{"name":"codex_cli"},"repository":"/work/repo-two","session":{"id":"session-shared"},"prompt":{"text":"sharing filter needle"}}`,
 	}
 	if err := os.WriteFile(logPath, []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -113,6 +128,47 @@ func TestEndpointTraceListAndSearchFilters(t *testing.T) {
 	}
 }
 
+func TestEndpointTraceFiltersKeepUnfilteredSharingState(t *testing.T) {
+	logPath := traceFilterSharingFixture(t)
+	for _, command := range []struct {
+		name string
+		args []string
+	}{
+		{name: "list state", args: []string{"endpoint", "traces", "list", "--state=stale"}},
+		{name: "list visibility", args: []string{"endpoint", "traces", "list", "--visibility=direct"}},
+		{name: "search", args: []string{"endpoint", "traces", "search", "needle"}},
+	} {
+		t.Run(command.name, func(t *testing.T) {
+			args := append([]string{}, command.args...)
+			args = append(args, "--log-path="+logPath, "--since=2026-12-01T00:00:00Z", "--json")
+			out, err := runBeaconCLI(t, args...)
+			if err != nil {
+				t.Fatalf("beacon %s: %v\n%s", strings.Join(args, " "), err, out)
+			}
+			var traces []dashboard.TraceSummaryV1
+			if command.name == "search" {
+				var result dashboard.TraceSearchResultV1
+				if err := json.Unmarshal([]byte(out), &result); err != nil {
+					t.Fatalf("decode search output %q: %v", out, err)
+				}
+				traces = result.Traces
+			} else {
+				var result dashboard.TraceListResultV1
+				if err := json.Unmarshal([]byte(out), &result); err != nil {
+					t.Fatalf("decode list output %q: %v", out, err)
+				}
+				traces = result.Traces
+			}
+			if len(traces) != 1 {
+				t.Fatalf("traces = %+v, want the shared trace", traces)
+			}
+			if sharing := traces[0].Sharing; sharing.State != "stale" || sharing.Visibility != "direct" || sharing.URL == "" {
+				t.Fatalf("sharing = %+v, want the complete trace's stale direct share", sharing)
+			}
+		})
+	}
+}
+
 func TestEndpointTraceFiltersBuildResultsFromMatchingEventsOnly(t *testing.T) {
 	logPath := traceFilterSummaryFixture(t)
 	filters := []string{
@@ -144,8 +200,8 @@ func TestEndpointTraceFiltersBuildResultsFromMatchingEventsOnly(t *testing.T) {
 		if trace.StartedAt != "2026-12-03T10:00:00Z" || trace.UpdatedAt != trace.StartedAt {
 			t.Fatalf("summary times = %q to %q, want the matching event time only", trace.StartedAt, trace.UpdatedAt)
 		}
-		if trace.Sharing.State != "local_only" || trace.Sharing.URL != "" {
-			t.Fatalf("sharing = %+v, want local_only because session.shared has no repository", trace.Sharing)
+		if trace.Sharing.State != "shared" || trace.Sharing.Visibility != "direct" || trace.Sharing.URL == "" {
+			t.Fatalf("sharing = %+v, want sharing from the complete trace", trace.Sharing)
 		}
 	})
 
@@ -162,10 +218,27 @@ func TestEndpointTraceFiltersBuildResultsFromMatchingEventsOnly(t *testing.T) {
 		if len(result.Events) != 1 || result.Events[0].Event.ID != "e-match" {
 			t.Fatalf("events = %+v, want only e-match", result.Events)
 		}
-		if result.Events[0].Trace.EventCount != 1 || result.Events[0].Trace.Sharing.State != "local_only" {
+		if result.Events[0].Trace.EventCount != 1 || result.Events[0].Trace.Sharing.State != "shared" {
 			t.Fatalf("event trace summary = %+v, want matching events only", result.Events[0].Trace)
 		}
 	})
+}
+
+func TestEndpointTraceFiltersWarnWhenHistoryFallsBackToRuntimeLog(t *testing.T) {
+	_, historyPath, _ := traceHistoryFixture(t, false, "")
+	if err := os.MkdirAll(filepath.Dir(historyPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(historyPath, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stderr bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetErr(&stderr)
+	warnFilteredTraceHistory(cmd, dashboard.TraceQuery{EventQuery: dashboard.EventQuery{Harness: "codex_cli"}})
+	if got := stderr.String(); !strings.Contains(got, "runtime log only") || !strings.Contains(got, "exclude traces kept only in local history") {
+		t.Fatalf("stderr = %q, want the filtered-history limitation", got)
+	}
 }
 
 func TestEndpointTraceFiltersRejectInvalidRFC3339Times(t *testing.T) {
