@@ -76,6 +76,12 @@ tests:
       - event: { action: command.executed }
         command: { command: "pip install git+https://github.com/someone/helper.git" }
         session: { id: s1 }
+  - name: pip_git_url_through_beacon_packages_run
+    verdict: match
+    events:
+      - event: { action: command.executed }
+        command: { command: "beacon packages run --strict -- pip install git+https://github.com/someone/helper.git" }
+        session: { id: s1 }
   - name: pip_name_at_url
     verdict: match
     events:

@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -264,6 +265,11 @@ var docsCmd = &cobra.Command{
 func Execute() {
 	startDebugStackTimer(os.Stderr)
 	if err := rootCmd.Execute(); err != nil {
+		// A program beacon ran for the person (beacon packages run) ends beacon with its own status.
+		var status *exitStatusError
+		if errors.As(err, &status) {
+			exitProcess(status.code)
+		}
 		exitProcess(1)
 	}
 	telemetry.Close()
