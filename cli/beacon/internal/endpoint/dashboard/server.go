@@ -18,6 +18,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/inventory"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lensstore"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lifecycle"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/learning"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/pricing"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/tokens"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -303,7 +304,12 @@ func Handler(opts Options) (http.Handler, error) {
 		}
 		resp, err := ReadMemory(opts.LogPath, parseMemoryQuery(r))
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, err)
+			code := http.StatusInternalServerError
+			var filterErr *learning.FilterError
+			if errors.As(err, &filterErr) {
+				code = http.StatusBadRequest
+			}
+			writeError(w, code, err)
 			return
 		}
 		writeJSON(w, resp)

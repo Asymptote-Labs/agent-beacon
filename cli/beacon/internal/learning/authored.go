@@ -23,10 +23,10 @@ func CandidateFromTrace(project asymptoteobserve.LearningProjectV1, trace asympt
 	title := strings.TrimSpace(lesson.Title)
 	body := strings.TrimRight(lesson.Body, " \t\r\n")
 	if kind == "" {
-		return asymptoteobserve.LearningCandidateV1{}, fmt.Errorf("--kind is required (want workflow, correction, debugging_pattern, gotcha, or convention)")
+		return asymptoteobserve.LearningCandidateV1{}, fmt.Errorf("--kind is required (want one of %s)", strings.Join(MemoryKinds, ", "))
 	}
 	if !ValidMemoryKind(kind) {
-		return asymptoteobserve.LearningCandidateV1{}, fmt.Errorf("unknown memory kind %q (want workflow, correction, debugging_pattern, gotcha, or convention)", kind)
+		return asymptoteobserve.LearningCandidateV1{}, unknownMemoryKind(kind)
 	}
 	if title == "" {
 		return asymptoteobserve.LearningCandidateV1{}, fmt.Errorf("--title is required")

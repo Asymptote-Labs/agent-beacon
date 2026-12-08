@@ -429,7 +429,7 @@ func memoryQuerySchema(description string) map[string]interface{} {
 		"limit":      map[string]interface{}{"type": "integer", "description": "Maximum number of memories to return."},
 		"q":          map[string]interface{}{"type": "string", "description": "Free-text query across approved memory."},
 		"task":       map[string]interface{}{"type": "string", "description": "Current task text used to select relevant memory."},
-		"kind":       map[string]interface{}{"type": "string", "description": "Memory kind, such as workflow, correction, debugging_pattern, gotcha, or convention."},
+		"kind":       map[string]interface{}{"type": "string", "description": "Memory kind: one of " + strings.Join(learning.MemoryKinds, ", ") + "."},
 		"project":    map[string]interface{}{"type": "string", "description": "Project path for memory scoping."},
 		"project_id": map[string]interface{}{"type": "string", "description": "Resolved Beacon project ID for memory scoping."},
 	}, nil, description)

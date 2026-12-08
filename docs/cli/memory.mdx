@@ -146,8 +146,14 @@ List and inspect stored evaluations:
 
 ```bash
 beacon memory evaluations list --limit 25
+beacon memory evaluations list --status failed
 beacon memory evaluations show <evaluation-id>
 ```
+
+`--status` takes `completed` or `failed`. A run stops at the first trace the evaluator cannot
+score and keeps it as a `failed` evaluation with the error. Retry it with
+`beacon memory evaluations run --trace <trace-id>`: a retry that succeeds replaces the failed
+evaluation, and a failure never replaces a completed one. `--dry-run` stores nothing.
 
 ## Write a candidate yourself
 
@@ -188,6 +194,10 @@ Filter candidate review queues:
 beacon memory candidates list --state candidate --kind workflow
 beacon memory candidates list -q "package smoke"
 ```
+
+`--state` takes `candidate`, `approved`, `rejected`, or `superseded`. `--kind`, here and on
+`beacon memory list`, takes `workflow`, `correction`, `debugging_pattern`, `gotcha`, or
+`convention`. Any other value is an error rather than an empty list.
 
 Inspect one candidate:
 

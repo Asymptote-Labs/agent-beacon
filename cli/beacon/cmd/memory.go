@@ -3,6 +3,7 @@ package cmd
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -41,6 +42,7 @@ var memoryOpts struct {
 	subqModel    string
 	timeout      time.Duration
 	state        string
+	status       string
 	kind         string
 	reason       string
 	replacement  string
@@ -231,10 +233,11 @@ func init() {
 		c.Flags().IntVar(&memoryOpts.page, "page", 1, "Page number for collection output")
 		c.Flags().StringVarP(&memoryOpts.query, "query", "q", "", "Free-text query")
 	}
-	memoryCandidatesListCmd.Flags().StringVar(&memoryOpts.state, "state", "", "Filter candidates by state")
-	memoryCandidatesListCmd.Flags().StringVar(&memoryOpts.kind, "kind", "", "Filter candidates by memory kind")
-	memoryListCmd.Flags().StringVar(&memoryOpts.kind, "kind", "", "Filter approved memory by kind")
+	memoryCandidatesListCmd.Flags().StringVar(&memoryOpts.state, "state", "", "Filter candidates by state: "+strings.Join(learning.CandidateStates, ", "))
+	memoryCandidatesListCmd.Flags().StringVar(&memoryOpts.kind, "kind", "", "Filter candidates by memory kind: "+strings.Join(learning.MemoryKinds, ", "))
+	memoryListCmd.Flags().StringVar(&memoryOpts.kind, "kind", "", "Filter approved memory by kind: "+strings.Join(learning.MemoryKinds, ", "))
 	memoryListCmd.Flags().StringSliceVar(&memoryOpts.tags, "tag", nil, "Filter approved memory by tag; repeat or comma-separate to require every tag")
+	memoryEvaluationsListCmd.Flags().StringVar(&memoryOpts.status, "status", "", "Filter evaluations by status: "+strings.Join(learning.EvaluationStatuses, ", "))
 	memoryCandidatesApproveCmd.Flags().StringVar(&memoryOpts.title, "title", "", "Title for the approved memory (defaults to the candidate title)")
 	memoryCandidatesApproveCmd.Flags().StringVar(&memoryOpts.body, "body", "", "Lesson text for the approved memory (defaults to the candidate body)")
 	memoryCandidatesApproveCmd.Flags().StringVar(&memoryOpts.bodyFile, "body-file", "", "Read the lesson text from a file, or - for stdin")
@@ -356,7 +359,9 @@ func runMemoryEvaluationsRun(cmd *cobra.Command, args []string) error {
 		}
 		eval, err := learning.Evaluate(ctx, evaluatorOpts, input)
 		if err != nil {
-			return err
+			// Kept so `evaluations list --status failed` finds the trace to retry; the batch
+			// still stops here.
+			return errors.Join(err, store.PutEvaluation(eval))
 		}
 		if err := store.PutEvaluation(eval); err != nil {
 			return err
@@ -403,6 +408,7 @@ func runMemoryEvaluationsList(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	query.State = memoryOpts.status
 	evals, err := memoryStore().ListEvaluations(query)
 	if err != nil {
 		return err

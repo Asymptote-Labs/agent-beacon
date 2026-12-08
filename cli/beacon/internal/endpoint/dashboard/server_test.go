@@ -203,6 +203,23 @@ func TestMemoryEndpointServesReadOnlyLearningState(t *testing.T) {
 	if resp.Status.Evaluations != 1 || len(resp.Evaluations) != 1 || len(resp.Candidates) != 1 || len(resp.Memories) != 1 {
 		t.Fatalf("memory response = %#v", resp)
 	}
+
+	// state filters candidates, not evaluations, whose status takes different values.
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/memory?state=approved", nil))
+	resp = MemoryResponse{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); rec.Code != http.StatusOK || err != nil {
+		t.Fatalf("memory?state=approved status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if len(resp.Evaluations) != 1 || len(resp.Candidates) != 1 {
+		t.Fatalf("memory?state=approved = %#v, want the evaluation and the approved candidate", resp)
+	}
+
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/memory?kind=anecdote", nil))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "kind must be one of") {
+		t.Fatalf("memory?kind=anecdote status = %d body=%s, want 400 naming the kinds", rec.Code, rec.Body.String())
+	}
 }
 
 // The dashboard is read-only: the Memory view of an endpoint that never used memory answers empty
