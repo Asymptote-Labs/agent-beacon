@@ -93,6 +93,7 @@ Status reports one of these states:
 | `stale` | Beacon entries run another hooks binary, log or config path. Reinstall to update them |
 | `modified` | Beacon's commands are there, but an event or timeout was changed. Reinstall to restore them |
 | `unreadable` | `crush.json` is not strict JSON with an object `hooks`. Beacon will not edit it until it is fixed |
+| `read_failed` | `crush.json` exists but could not be read (for example, permission denied). The status message includes the error |
 
 ## Install or configuration support
 
