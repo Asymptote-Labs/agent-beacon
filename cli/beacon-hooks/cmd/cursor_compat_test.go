@@ -470,14 +470,17 @@ func TestCursorDraftComposersRecordNothing(t *testing.T) {
 			})
 		}
 	}
-	t.Run("any other event under a draft id", func(t *testing.T) {
+	t.Run("a prompt under a draft id still records", func(t *testing.T) {
 		logPath := setupCursorCompatRun(t, "cursor", "prompt-submit")
 		t.Cleanup(func() { cursorDraftRun = false })
 		payload := cursorPromptPayload()
 		payload["conversation_id"] = "empty-state-draft"
 		reply := runHookWithInput(t, runPromptSubmit, payload)
-		if n := countEndpointEvents(t, logPath); n != 0 {
-			t.Fatalf("wrote %d events for a draft, want 0", n)
+		if cursorDraftRun {
+			t.Fatal("prompt-submit under a draft id was treated as a draft run")
+		}
+		if n := countEndpointEvents(t, logPath); n == 0 {
+			t.Fatal("wrote no events for a prompt under a draft id, want it recorded")
 		}
 		if reply["continue"] != true {
 			t.Fatalf("reply = %#v, want Cursor's usual no-op", reply)

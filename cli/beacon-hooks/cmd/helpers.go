@@ -28,9 +28,10 @@ var duplicateCursorRun bool
 // raised by the run that leaves no record; see cortexRecordsThisHook.
 var duplicateCortexRun bool
 
-// cursorDraftRun is set when this run is the Cursor desktop app running a hook for a composer that
-// is still a draft. Such a run writes no events and leaves no session behind; see
-// cursorDraftComposer.
+// cursorDraftRun is set when this run is the Cursor desktop app running its session start hook for
+// a composer that is still a draft. Such a run writes no events and leaves no session behind; see
+// cursorDraftComposer. Every other hook under a draft id still records, so a prompt or tool call
+// Cursor runs before giving the chat its own id is never dropped from the log.
 var cursorDraftRun bool
 
 // readStdinJSON decodes JSON from stdin into a map.
@@ -46,7 +47,7 @@ func readStdinJSON() (map[string]interface{}, error) {
 		applyPayloadPlatformOverride(input)
 		duplicateCursorRun = declaredPlatform == "claude" && platformFlag == "cursor" && cursorRecordsThisHook(hookCommand, input)
 		relayedCloudRun = platformFlag == "cursor" && cursorRelaysCloudAgent(input)
-		cursorDraftRun = platformFlag == "cursor" && cursorDraftComposer(input)
+		cursorDraftRun = platformFlag == "cursor" && hookCommand == "session-start" && cursorDraftComposer(input)
 		duplicateCortexRun = declaredPlatform == "claude" && platformFlag == cortexPlatform && cortexRecordsThisHook(hookCommand)
 		if platformFlag == "claude" {
 			recordClaudeTranscriptsOutsideStore(input)
