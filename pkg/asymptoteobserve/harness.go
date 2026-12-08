@@ -441,6 +441,12 @@ func NormalizeHarnessName(name string) string {
 		lower == "juniecli" || lower == "jetbrains_junie" || lower == "jetbrains-junie" || lower == "jetbrains junie" ||
 		lower == "@jetbrains/junie" || lower == "jetbrains/junie":
 		return "junie_cli"
+	// Crush is Charm's terminal coding agent (`crush`, github.com/charmbracelet/crush). Equality
+	// against a closed set: "crush" is an ordinary English word and Charm ships many other tools
+	// (bubbletea, glow, mods), so neither a substring rule on the word nor bare `charm` is safe.
+	case lower == "crush" || lower == "charm-crush" || lower == "charm_crush" || lower == "charm crush" ||
+		lower == "charmbracelet/crush" || lower == "github.com/charmbracelet/crush":
+		return "crush"
 	// Harness² (google-research/harness2) is a framework that drives other agents rather than
 	// being one: it refines an OpenCode or Codex executor's harness by running that executor over
 	// benchmark tasks, many times per task. Beacon reads the trajectories it records under its runs
