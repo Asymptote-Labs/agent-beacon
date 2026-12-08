@@ -1,0 +1,14 @@
+{
+  "event": "PostToolUse",
+  "hook_event_name": "PostToolUse",
+  "session_id": "crush-sess-1",
+  "cwd": "/repo",
+  "tool_name": "edit",
+  "tool_input": {
+    "file_path": "/repo/main.go",
+    "old_string": "package main",
+    "new_string": "package main // edited"
+  },
+  "tool_use_id": "call_1",
+  "tool_response": "<result>Content replaced in file: /repo/main.go</result>"
+}

@@ -1,0 +1,7 @@
+{
+  "event": "SessionEnd",
+  "hook_event_name": "SessionEnd",
+  "session_id": "crush-sess-1",
+  "cwd": "/repo",
+  "reason": "exit"
+}

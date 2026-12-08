@@ -393,6 +393,9 @@ func policyDenyFor(reason string, phase policycontract.Phase) *policyDenial {
 	if platformFlag == auggiePlatform {
 		return auggiePolicyDenial(reason, phase)
 	}
+	if platformFlag == crushPlatform {
+		return crushPolicyDenial(reason, phase)
+	}
 	if response := policyDenyResponse(reason, phase); response != nil {
 		return &policyDenial{response: response}
 	}

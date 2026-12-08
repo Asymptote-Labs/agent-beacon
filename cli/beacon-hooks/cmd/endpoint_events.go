@@ -101,6 +101,9 @@ var rawPayloadKeys = map[string]string{
 	// arguments, since gen_ai.tool.call.arguments is written for MCP calls only. Bounded the same
 	// way as every runtime above: SanitizeMap, and first to go past the 64 KiB ceiling.
 	"junie": "junie",
+	// Crush's `source` (SessionStart), `reason` (SessionEnd), `trigger` (PostCompact), `error`
+	// (PostToolUseFailure, StopFailure) and every tool's arguments have no schema field.
+	"crush": "crush",
 	// Cortex Code keeps what the endpoint schema has no field for on the payload:
 	// `permission_mode`, `source` on SessionStart, `reason` on SessionEnd, `trigger` on PreCompact,
 	// `response_metadata` on UserPromptSubmit, a tool result's `status`, and every tool's
