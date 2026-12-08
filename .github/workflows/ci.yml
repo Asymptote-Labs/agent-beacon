@@ -614,92 +614,46 @@ jobs:
         run: |
           go build -ldflags "-s -w" -o beacon-hooks.exe .
           Copy-Item beacon-hooks.exe ..\beacon\internal\embedded\hooks.bin -Force
-      # Scoped rather than `./...`, and the list is measured rather than assumed.
-      #
-      # A survey run on this runner tested every package and reported 25 passing and 16 failing, so
-      # every one of these is here because it was observed to pass on Windows -- not because it looked
-      # portable. That distinction matters: internal/endpoint/hooks shows the most POSIX-looking
+      # Every package runs on Windows except the ones listed here, each with the reason it fails, so
+      # a package added later is tested on Windows by default instead of never (#1516). The list is
+      # measured on Windows rather than guessed: internal/endpoint/hooks shows the most POSIX-looking
       # assertions in the repository and passes, because most of those hits are literal path strings
-      # inside assertions rather than paths the test uses. Guessing from grep would have scoped in the
-      # wrong set in both directions.
+      # inside assertions rather than paths the test uses.
       #
-      # Widening has repeatedly paid for itself by surfacing production bugs rather than test noise:
+      # Running more packages here has repeatedly surfaced production bugs rather than test noise:
       # validateExecutable tested the POSIX executable bit, which is never set on Windows, so
-      # DiscoverBinary rejected every collector binary there.
-      #
-      # The widening for #318 found the next one: the Vector packs substitute log paths into TOML
-      # basic strings unescaped, so a Windows path turns `\t` and `\b` into control characters.
-      # internal/endpoint/asymptote, gcs and s3 assert the derived inventory path in vector.toml and
+      # DiscoverBinary rejected every collector binary there. And the Vector packs substitute log
+      # paths into TOML basic strings unescaped, so a Windows path turns `\t` and `\b` into control
+      # characters; internal/endpoint/asymptote, gcs and s3 assert the derived inventory path and
       # fail on exactly that, so they stay excluded until the rendering is fixed rather than having
       # the assertion bent to match.
       #
-      # Excluded packages are listed in #318 with the reason each one fails. They are excluded rather
-      # than tolerated: a permanently red gate is one nobody reads. The scope widens as they are fixed,
-      # and must not widen by adding `./...` back while the assumptions remain.
-      - name: Test the ported packages on Windows
+      # Excluded rather than tolerated: a permanently red gate is one nobody reads. Fix a package and
+      # remove its entry. An entry that names a package that no longer exists fails the step, so the
+      # list cannot go stale.
+      - name: Test on Windows every package not excluded
         working-directory: cli/beacon
         run: |
-          go test -count=1 `
-            . `
-            ./cmd/... `
-            ./internal/account/... `
-            ./internal/auth/... `
-            ./internal/ci/... `
-            ./internal/claudesession/... `
-            ./internal/clinesession/... `
-            ./internal/codexsession/... `
-            ./internal/copilotsession/... `
-            ./internal/cursorsession/... `
-            ./internal/devincloud/... `
-            ./internal/dshsession/... `
-            ./internal/embedded/... `
-            ./internal/endpoint/activity/... `
-            ./internal/endpoint/cloudwatch/... `
-            ./internal/endpoint/collector/... `
-            ./internal/endpoint/config/... `
-            ./internal/endpoint/dashboard/... `
-            ./internal/endpoint/datadog/... `
-            ./internal/endpoint/detect/... `
-            ./internal/endpoint/diagnostics/... `
-            ./internal/endpoint/elastic/... `
-            ./internal/endpoint/falcon/... `
-            ./internal/endpoint/harness/... `
-            ./internal/endpoint/hooks/... `
-            ./internal/endpoint/integrations/... `
-            ./internal/endpoint/inventory/... `
-            ./internal/endpoint/lifecycle/... `
-            ./internal/endpoint/loggroup/... `
-            ./internal/endpoint/rapid7/... `
-            ./internal/endpoint/schema/... `
-            ./internal/endpoint/selfupdate/... `
-            ./internal/endpoint/sentinel/... `
-            ./internal/endpoint/service/... `
-            ./internal/endpoint/siempack/... `
-            ./internal/endpoint/sumo/... `
-            ./internal/endpoint/sysacl/... `
-            ./internal/endpoint/traceview/... `
-            ./internal/endpoint/wazuh/... `
-            ./internal/endpoint/writer/... `
-            ./internal/factorysession/... `
-            ./internal/fxsession/... `
-            ./internal/groksession/... `
-            ./internal/hermessession/... `
-            ./internal/intel/... `
-            ./internal/launchpkg/... `
-            ./internal/learning/... `
-            ./internal/managedprivacy/... `
-            ./internal/mcpconnect/... `
-            ./internal/mcpserver/... `
-            ./internal/onboarding/... `
-            ./internal/openclawsession/... `
-            ./internal/opencodesession/... `
-            ./internal/osuser/... `
-            ./internal/pisession/... `
-            ./internal/primesession/... `
-            ./internal/testenv/... `
-            ./internal/tokens/... `
-            ./internal/updatecheck/... `
-            ./internal/version/...
+          $excluded = [ordered]@{
+            'internal/antigravitysession' = 'tests expect forward-slash working directories, which come back with backslashes'
+            'internal/endpoint/asymptote' = 'the Vector pack writes Windows log paths into TOML basic strings unescaped (see above)'
+            'internal/endpoint/edition'   = 'tests assert POSIX mode bits on the installed beacon binary'
+            'internal/endpoint/gcs'       = 'the Vector pack writes Windows log paths into TOML basic strings unescaped (see above)'
+            'internal/endpoint/s3'        = 'the Vector pack writes Windows log paths into TOML basic strings unescaped (see above)'
+            'internal/gitlink'            = 'shell-path tests treat /abs paths as absolute, a file:// URI test has no drive-letter form, and the cleanup-deadline test times out'
+            'internal/handoff'            = 'detached-launch tests use /opt/beacon/bin/beacon, which is not absolute on Windows, and the cancel test sees the terminal start the runtime'
+          }
+          $module = (go list -m)
+          $all = @(go list ./...)
+          if ($LASTEXITCODE -ne 0) { throw "go list failed" }
+          $relative = $all | ForEach-Object { $_.Substring($module.Length).TrimStart('/') }
+          $stale = @($excluded.Keys | Where-Object { $relative -notcontains $_ })
+          if ($stale.Count -gt 0) { throw "excluded packages that no longer exist: $($stale -join ', ')" }
+          $packages = @($all | Where-Object { -not $excluded.Contains($_.Substring($module.Length).TrimStart('/')) })
+          foreach ($name in $excluded.Keys) { Write-Output "excluded: $name -- $($excluded[$name])" }
+          Write-Output "testing $($packages.Count) of $($all.Count) packages"
+          go test -count=1 @packages
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Test the ported packages with the race detector
         working-directory: cli/beacon
         run: |
