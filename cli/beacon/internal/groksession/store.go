@@ -17,6 +17,15 @@ import (
 
 const maxLineBytes = 1024*1024 - 1
 
+// maxUpdateLineBytes bounds one updates.jsonl line, far above maxLineBytes: the tool_call_update
+// that completes a call carries the call's output several times over -- as text in content and
+// rawOutput.output_for_prompt, and in rawOutput.output as an array of byte values, four or so
+// characters a byte -- so a command printing a few hundred kilobytes writes a line past a megabyte,
+// and dropping it loses the call's result and exit code. At this cap a call's output can run to
+// about ten megabytes. A line is held in memory only while it is parsed, and only the fields Beacon
+// maps are kept (rawOutput is reduced to its exit code).
+const maxUpdateLineBytes = 64*1024*1024 - 1
+
 type Store struct {
 	Dir string
 }
@@ -113,20 +122,20 @@ func (s *Store) Read(ref SessionRef) (SessionData, Stats, error) {
 			data.Ref.Workspace = prompt.WorkingDirectory
 		}
 	}
-	chat, chatLines, malformed, err := readJSONLines[ChatMessage](filepath.Join(ref.SourcePath, "chat_history.jsonl"))
+	chat, chatLines, malformed, err := readJSONLines[ChatMessage](filepath.Join(ref.SourcePath, "chat_history.jsonl"), maxLineBytes)
 	stats.Malformed = malformed
 	if err != nil {
 		return data, stats, err
 	}
 	data.Chat, data.ChatLines = chat, chatLines
-	lifecycle, lifecycleLines, malformed, err := readJSONLines[LifecycleEvent](filepath.Join(ref.SourcePath, "events.jsonl"))
+	lifecycle, lifecycleLines, malformed, err := readJSONLines[LifecycleEvent](filepath.Join(ref.SourcePath, "events.jsonl"), maxLineBytes)
 	stats.Malformed += malformed
 	if err != nil {
 		return data, stats, err
 	}
 	data.Lifecycle = lifecycle
 	data.LifecycleLines = lifecycleLines
-	updates, updatesLines, malformed, err := readJSONLines[Update](filepath.Join(ref.SourcePath, "updates.jsonl"))
+	updates, updatesLines, malformed, err := readJSONLines[Update](filepath.Join(ref.SourcePath, "updates.jsonl"), maxUpdateLineBytes)
 	stats.Malformed += malformed
 	if err != nil {
 		return data, stats, err
@@ -168,7 +177,9 @@ func readJSONFile[T any](path string) (*T, error) {
 // returned, so a sweep that could not read a log says so instead of reporting a successful read of
 // nothing: the collector decides what to do with its cursor from the number of lines a file holds,
 // and a read failure that looks like an empty file is a read failure that looks like a rewrite.
-func readJSONLines[T any](path string) ([]T, int, int, error) {
+//
+// A line longer than limit bytes is counted as malformed without being held in memory.
+func readJSONLines[T any](path string, limit int) ([]T, int, int, error) {
 	f, err := sessionfs.Open(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -182,7 +193,7 @@ func readJSONLines[T any](path string) ([]T, int, int, error) {
 	lineNo := 0
 	br := bufio.NewReaderSize(f, 64*1024)
 	for {
-		raw, status, readErr := readLine(br, maxLineBytes)
+		raw, status, readErr := readLine(br, limit)
 		if status == lineEOF {
 			break
 		}
@@ -199,12 +210,12 @@ func readJSONLines[T any](path string) ([]T, int, int, error) {
 			malformed++
 			continue
 		}
-		line := strings.TrimSpace(string(raw))
-		if line == "" {
+		line := bytes.TrimSpace(raw)
+		if len(line) == 0 {
 			continue
 		}
 		var item T
-		if err := json.Unmarshal([]byte(line), &item); err != nil {
+		if err := json.Unmarshal(line, &item); err != nil {
 			malformed++
 			continue
 		}

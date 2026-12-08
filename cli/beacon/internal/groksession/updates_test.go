@@ -1,6 +1,7 @@
 package groksession
 
 import (
+	"encoding/json"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -518,6 +519,68 @@ func TestAlternateMapOptionsMapsTheOtherConversationFile(t *testing.T) {
 	}
 	if _, ok := AlternateMapOptions(chatOnly, MapOptions{}); ok {
 		t.Fatal("a session with only chat_history.jsonl has an alternate")
+	}
+}
+
+// The tool_call_update that completes a call carries its output several times, rawOutput.output as
+// an array of byte values, so a few hundred kilobytes of output make a line past a megabyte. It is
+// still read, and the call's result and exit code recorded.
+func TestALongToolCompletionLineIsStillMapped(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, urlPathEscape("/tmp/big"), "s-big")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "summary.json"), `{"created_at":"2026-12-08T19:00:00Z","current_model_id":"grok-4.7"}`)
+	output := strings.Repeat("a line of build output\n", 20000) // 460 KB
+	byteValues := make([]int, len(output))
+	for i := range len(output) {
+		byteValues[i] = int(output[i])
+	}
+	line := func(v any) string {
+		data, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data) + "\n"
+	}
+	update := func(us int64, body map[string]any) string {
+		return line(map[string]any{"timestamp": us / 1e6, "timestamp_us": us, "method": "session/update", "params": map[string]any{"update": body, "_meta": map[string]any{"promptId": "p-1"}}})
+	}
+	completion := update(1796756402000000, map[string]any{
+		"sessionUpdate": "tool_call_update", "toolCallId": "call-big", "status": "completed",
+		"content":   []any{map[string]any{"type": "content", "content": map[string]any{"type": "text", "text": output}}},
+		"rawOutput": map[string]any{"type": "Bash", "output": byteValues, "output_for_prompt": "exit: 3\n" + output, "exit_code": 3, "command": "make"},
+	})
+	if len(completion) <= maxLineBytes {
+		t.Fatalf("completion line is %d bytes, want one past the general line cap", len(completion))
+	}
+	writeFile(t, filepath.Join(dir, "updates.jsonl"),
+		update(1796756400000000, map[string]any{"sessionUpdate": "user_message_chunk", "content": map[string]any{"type": "text", "text": "build it"}})+
+			update(1796756401000000, map[string]any{"sessionUpdate": "tool_call", "toolCallId": "call-big", "title": "run_terminal_command", "rawInput": map[string]any{"command": "make"}, "_meta": map[string]any{"x.ai/tool": map[string]any{"name": "run_terminal_command"}}})+
+			completion+
+			update(1796756403000000, map[string]any{"sessionUpdate": "turn_completed", "prompt_id": "p-1", "stop_reason": "end_turn"}))
+
+	store := &Store{Dir: root}
+	refs, err := store.List()
+	if err != nil || len(refs) != 1 {
+		t.Fatalf("List() = %d refs, %v", len(refs), err)
+	}
+	data, stats, err := store.Read(refs[0])
+	if err != nil || stats.Malformed != 0 {
+		t.Fatalf("Read: %d malformed, %v", stats.Malformed, err)
+	}
+	var result *schema.Event
+	for _, item := range MapSession(data, MapOptions{}) {
+		if item.Event.Event.Action == "command.executed" {
+			result = &item.Event
+		}
+	}
+	if result == nil || result.Command == nil {
+		t.Fatal("the long completion line mapped no command result")
+	}
+	if result.Command.ExitCode == nil || *result.Command.ExitCode != 3 || result.Command.Output != output {
+		t.Fatalf("command result exit %v, %d bytes of output; want exit 3 and the whole output", result.Command.ExitCode, len(result.Command.Output))
 	}
 }
 

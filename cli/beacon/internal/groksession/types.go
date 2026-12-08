@@ -139,7 +139,7 @@ type UpdateBody struct {
 	Title         string          `json:"title"`
 	Status        string          `json:"status"`
 	RawInput      json.RawMessage `json:"rawInput"`
-	RawOutput     json.RawMessage `json:"rawOutput"`
+	RawOutput     ToolRawOutput   `json:"rawOutput"`
 	Entries       json.RawMessage `json:"entries"`
 	EventName     string          `json:"event_name"`
 	PromptID      string          `json:"prompt_id"`
@@ -152,6 +152,24 @@ type UpdateBody struct {
 			Name string `json:"name"`
 		} `json:"x.ai/tool"`
 	} `json:"_meta"`
+}
+
+// ToolRawOutput is what Beacon keeps of a tool update's rawOutput: the command's exit code. The rest
+// restates the output already in content -- rawOutput.output as an array of byte values, several
+// times its size -- so it is not kept for the session's lifetime in memory. A rawOutput of another
+// shape than an object leaves the exit code unset rather than failing the line.
+type ToolRawOutput struct {
+	ExitCode *int
+}
+
+func (o *ToolRawOutput) UnmarshalJSON(data []byte) error {
+	var v struct {
+		ExitCode *int `json:"exit_code"`
+	}
+	if json.Unmarshal(data, &v) == nil {
+		o.ExitCode = v.ExitCode
+	}
+	return nil
 }
 
 // TurnUsage is what one turn spent, as turn_completed reports it. InputTokens includes the input

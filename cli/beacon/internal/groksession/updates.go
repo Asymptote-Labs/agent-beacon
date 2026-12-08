@@ -233,12 +233,7 @@ func (m *mapper) consumeToolUpdate(ts string, item updateItem) {
 	m.toolOutput[id] = output
 	ev := m.toolResultEvent(ts, call, id, output)
 	if ev.Command != nil {
-		var result struct {
-			ExitCode *int `json:"exit_code"`
-		}
-		if json.Unmarshal(item.body.RawOutput, &result) == nil {
-			ev.Command.ExitCode = result.ExitCode
-		}
+		ev.Command.ExitCode = item.body.RawOutput.ExitCode
 	}
 	if status == "failed" {
 		ev.Event.Action, ev.Event.Category = "tool.failed", "tool"
