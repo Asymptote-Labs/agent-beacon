@@ -277,9 +277,6 @@ func runMemoryList(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	if memoryOpts.jsonOutput {
-		if memories == nil {
-			memories = []asymptoteobserve.LearningMemoryV1{}
-		}
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(memories)
 	}
 	for _, memory := range memories {
