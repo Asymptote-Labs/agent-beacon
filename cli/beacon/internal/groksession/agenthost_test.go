@@ -21,10 +21,12 @@ import (
 )
 
 const (
-	agentHostSessionID = "40e6c55b-1e51-4b95-8020-5b7929c06532"
-	agentHostWorkspace = "/private/var/folders/_b/T/grok-beacon-test"
-	agentHostTurn1     = "bcafac04-8e55-4ca3-8a44-fc8e0d0d3441"
-	agentHostTurn2     = "5f0d3a1e-2b6c-4d7e-9f80-a1b2c3d4e5f6"
+	agentHostSessionID   = "40e6c55b-1e51-4b95-8020-5b7929c06532"
+	agentHostWorkspace   = "/private/var/folders/_b/T/grok-beacon-test"
+	agentHostTurn1       = "bcafac04-8e55-4ca3-8a44-fc8e0d0d3441"
+	agentHostTurn2       = "5f0d3a1e-2b6c-4d7e-9f80-a1b2c3d4e5f6"
+	agentHostQuitTurn    = "2478d9ec-2ae3-47b1-bf6e-cf81c7726834"
+	agentHostCompactTurn = "4e14869a-3db5-4a95-85a2-5cd06d90d636"
 )
 
 // The lines Grok Build 2.x wrote for one real turn: a prompt in Cursor's <timestamp>/<user_query>
@@ -525,55 +527,73 @@ func TestMapAgentHostHoldsRecordsUntilTheirTurnIsKnown(t *testing.T) {
 	turn2Alone := func(endedAt string) map[string]interface{} {
 		return agentHostTurnJSON(1, agentHostTurn2, endedAt, 60000, 10, 58000, 4)
 	}
+	// Turn 1's prompt, repeated by a /compact turn that ran after it (the one record of its line).
+	compacted := append(append([]string{}, agentHostTurn1Lines...), agentHostTurn1Lines[0])
+	compactTurn := agentHostTurnJSON(2, agentHostCompactTurn, "2026-12-08T17:42:00.000000+00:00", 0, 0, 0, 0)
+	// The turns session.sqlite lists, by the prompt that began each.
+	const (
+		prompt1   = "Run the shell command `ls -la` in this folder, then read README.md."
+		prompt2   = "Now say hi."
+		followUp  = "And the tests?"
+		slowBuild = "Run the slow build."
+	)
+	listed1 := fixtureTurn{id: agentHostTurn1, prompt: prompt1, ended: true}
+	listed2 := fixtureTurn{id: agentHostTurn2, prompt: prompt2, ended: true}
+	running2 := fixtureTurn{id: agentHostTurn2, prompt: prompt2}
+	followUpEnded := fixtureTurn{id: agentHostTurn2, prompt: followUp, ended: true}
+	followUpRunning := fixtureTurn{id: agentHostTurn2, prompt: followUp}
+	quit := fixtureTurn{id: agentHostQuitTurn, prompt: slowBuild}
 	cases := []struct {
 		name       string
 		lines      []string // the transcript, when not lines
 		turns      []map[string]interface{}
-		usage      string      // written over usage.json when set
-		newest     turnState   // what session.sqlite says of the newest turn; unknown writes none
-		store      []storeTurn // the turns session.sqlite lists, in place of newest
-		metaStore  []storeTurn // an older root meta.json still names, with store
+		usage      string        // written over usage.json when set
+		store      []fixtureTurn // the turns session.sqlite lists; nil writes no store
+		metaStore  []fixtureTurn // an older root meta.json still names, with store
 		age        time.Duration
 		heldFrom   int
 		promptIDs  []string
 		tokenUsage int
 	}{
-		{name: "both turns ended", turns: []map[string]interface{}{turn1, turn2}, newest: turnStateEnded, age: time.Minute, promptIDs: []string{agentHostTurn1, agentHostTurn2}, tokenUsage: 2},
-		{name: "second turn running", turns: []map[string]interface{}{turn1}, newest: turnStateRunning, age: time.Minute, heldFrom: turn2Prompt, promptIDs: []string{agentHostTurn1}, tokenUsage: 1},
+		{name: "both turns ended", turns: []map[string]interface{}{turn1, turn2}, store: []fixtureTurn{listed1, listed2}, age: time.Minute, promptIDs: []string{agentHostTurn1, agentHostTurn2}, tokenUsage: 2},
+		{name: "second turn running", turns: []map[string]interface{}{turn1}, store: []fixtureTurn{listed1, running2}, age: time.Minute, heldFrom: turn2Prompt, promptIDs: []string{agentHostTurn1}, tokenUsage: 1},
 		{name: "second turn running, no session.sqlite", turns: []map[string]interface{}{turn1}, age: time.Minute, heldFrom: turn2Prompt, promptIDs: []string{agentHostTurn1}, tokenUsage: 1},
-		{name: "second turn never ended", turns: []map[string]interface{}{turn1}, newest: turnStateRunning, age: pendingTurnSettle, promptIDs: []string{agentHostTurn1, ""}, tokenUsage: 1},
+		// Still running once the session settles: the store names its turn, so it keeps its id.
+		{name: "second turn never ended", turns: []map[string]interface{}{turn1}, store: []fixtureTurn{listed1, running2}, age: pendingTurnSettle, promptIDs: []string{agentHostTurn1, agentHostTurn2}, tokenUsage: 1},
 		// Sweeps that read the session as turn 2 begins or ends, while what they read disagrees:
 		// meta.json, read when the session was listed, names the root from before turn 2 began; the
 		// store does not list turn 2 yet though the transcript holds its prompt; the store records
-		// turn 2's end, which usage.json, read a moment earlier, does not have yet. Each time the
-		// second prompt waits for its turn rather than going without an id for good.
-		{name: "meta.json read before turn 2 began", turns: []map[string]interface{}{turn1}, store: agentHostTurns(false), metaStore: []storeTurn{{agentHostTurn1, true}}, age: time.Minute, heldFrom: turn2Prompt, promptIDs: []string{agentHostTurn1}, tokenUsage: 1},
-		{name: "store not listing turn 2 yet", turns: []map[string]interface{}{turn1}, store: []storeTurn{{agentHostTurn1, true}}, age: time.Minute, heldFrom: turn2Prompt, promptIDs: []string{agentHostTurn1}, tokenUsage: 1},
-		{name: "turn 2 ended after usage.json was read", turns: []map[string]interface{}{turn1}, store: agentHostTurns(true), age: time.Minute, heldFrom: turn2Prompt, promptIDs: []string{agentHostTurn1}, tokenUsage: 1},
-		// Begun the moment turn 1 ended, the queued prompt could be turn 1's as far as the minutes go;
-		// session.sqlite says its turn is running, so it waits and the prompt ahead keeps turn 1.
-		{name: "queued turn running", lines: queued, turns: []map[string]interface{}{turn1}, newest: turnStateRunning, age: time.Minute, heldFrom: turn2Prompt, promptIDs: []string{agentHostTurn1}, tokenUsage: 1},
+		// turn 2's end, which usage.json, read a moment earlier, does not have yet.
+		{name: "meta.json read before turn 2 began", turns: []map[string]interface{}{turn1}, store: []fixtureTurn{listed1, running2}, metaStore: []fixtureTurn{listed1}, age: time.Minute, heldFrom: turn2Prompt, promptIDs: []string{agentHostTurn1}, tokenUsage: 1},
+		{name: "store not listing turn 2 yet", turns: []map[string]interface{}{turn1}, store: []fixtureTurn{listed1}, age: time.Minute, heldFrom: turn2Prompt, promptIDs: []string{agentHostTurn1}, tokenUsage: 1},
+		{name: "turn 2 ended after usage.json was read", turns: []map[string]interface{}{turn1}, store: []fixtureTurn{listed1, listed2}, age: time.Minute, promptIDs: []string{agentHostTurn1, agentHostTurn2}, tokenUsage: 1},
+		// A follow-up queued in the minute turn 1 ended, or typed (and stamped) while turn 1 ran on,
+		// fits turn 1 by its time. The store pairs each prompt with its own turn by its text, so the
+		// follow-up never takes turn 1's id: it waits while its turn runs or is not listed yet.
+		{name: "queued follow-up running", lines: queued, turns: []map[string]interface{}{turn1}, store: []fixtureTurn{listed1, followUpRunning}, age: time.Minute, heldFrom: turn2Prompt, promptIDs: []string{agentHostTurn1}, tokenUsage: 1},
+		{name: "queued follow-up not listed yet", lines: queued, turns: []map[string]interface{}{turn1}, store: []fixtureTurn{listed1}, age: time.Minute, heldFrom: turn2Prompt, promptIDs: []string{agentHostTurn1}, tokenUsage: 1},
+		{name: "queued follow-up ended", lines: queued, turns: []map[string]interface{}{turn1, queuedTurn2}, store: []fixtureTurn{listed1, followUpEnded}, age: time.Minute, promptIDs: []string{agentHostTurn1, agentHostTurn2}, tokenUsage: 2},
 		// Without session.sqlite the queued prompt waits, and the one ahead goes without an id
 		// rather than with a guessed one.
-		{name: "queued turn running, no session.sqlite", lines: queued, turns: []map[string]interface{}{turn1}, age: time.Minute, heldFrom: turn2Prompt, promptIDs: []string{""}, tokenUsage: 1},
-		{name: "queued turn ended", lines: queued, turns: []map[string]interface{}{turn1, queuedTurn2}, newest: turnStateEnded, age: time.Minute, promptIDs: []string{agentHostTurn1, agentHostTurn2}, tokenUsage: 2},
-		// By its times the typed follow-up fits turn 1 and its own prompt does not; its turn is
-		// running, so it waits rather than taking turn 1's id.
-		{name: "typed follow-up running", lines: typed, turns: []map[string]interface{}{longTurn1}, newest: turnStateRunning, age: time.Minute, heldFrom: turn2Prompt, promptIDs: []string{agentHostTurn1}, tokenUsage: 1},
-		{name: "typed follow-up ended", lines: typed, turns: []map[string]interface{}{longTurn1, typedTurn2}, newest: turnStateEnded, age: time.Minute, promptIDs: []string{agentHostTurn1, agentHostTurn2}, tokenUsage: 2},
-		// Grok quit during turn 1; turn 2 ended at 17:44:30, a minute after the 17:43 prompt began, so
-		// it cannot be the 17:41 prompt's: it keeps its own prompt rather than shifting onto turn 1's,
-		// nothing waits, and turn 1's records keep their own times.
-		{name: "first turn lost", turns: []map[string]interface{}{turn2Alone("2026-12-08T17:44:30.000000+00:00")}, newest: turnStateEnded, age: time.Minute, promptIDs: []string{"", agentHostTurn2}, tokenUsage: 1},
-		{name: "first turn lost, no session.sqlite", turns: []map[string]interface{}{turn2Alone("2026-12-08T17:44:30.000000+00:00")}, age: time.Minute, promptIDs: []string{"", agentHostTurn2}, tokenUsage: 1},
-		// Ending at 17:43:10 it could be either prompt's, so neither takes its id.
-		{name: "first turn lost, too close to place", turns: []map[string]interface{}{turn2Alone("2026-12-08T17:43:10.000000+00:00")}, newest: turnStateEnded, age: time.Minute, promptIDs: []string{"", ""}, tokenUsage: 1},
+		{name: "queued follow-up running, no session.sqlite", lines: queued, turns: []map[string]interface{}{turn1}, age: time.Minute, heldFrom: turn2Prompt, promptIDs: []string{""}, tokenUsage: 1},
+		{name: "typed follow-up running", lines: typed, turns: []map[string]interface{}{longTurn1}, store: []fixtureTurn{listed1, followUpRunning}, age: time.Minute, heldFrom: turn2Prompt, promptIDs: []string{agentHostTurn1}, tokenUsage: 1},
+		{name: "typed follow-up not listed yet", lines: typed, turns: []map[string]interface{}{longTurn1}, store: []fixtureTurn{listed1}, age: time.Minute, heldFrom: turn2Prompt, promptIDs: []string{agentHostTurn1}, tokenUsage: 1},
+		{name: "typed follow-up ended", lines: typed, turns: []map[string]interface{}{longTurn1, typedTurn2}, store: []fixtureTurn{listed1, followUpEnded}, age: time.Minute, promptIDs: []string{agentHostTurn1, agentHostTurn2}, tokenUsage: 2},
+		// Grok quit turn 1: the store still lists it, so its prompt keeps the turn's id, and turn 2
+		// keeps its own; nothing waits, and turn 1's records keep their own times.
+		{name: "first turn quit", turns: []map[string]interface{}{turn2Alone("2026-12-08T17:43:10.000000+00:00")}, store: []fixtureTurn{{id: agentHostTurn1, prompt: prompt1}, listed2}, age: time.Minute, promptIDs: []string{agentHostTurn1, agentHostTurn2}, tokenUsage: 1},
+		// Without the store, turn 2 ended at 17:44:30, a minute after the 17:43 prompt began, so it
+		// cannot be the 17:41 prompt's: it keeps its own prompt rather than shifting onto turn 1's.
+		{name: "first turn quit, no session.sqlite", turns: []map[string]interface{}{turn2Alone("2026-12-08T17:44:30.000000+00:00")}, age: time.Minute, promptIDs: []string{"", agentHostTurn2}, tokenUsage: 1},
 		// After a quit turn the session goes on: the turns after it are written as they end, and only
 		// the running one waits.
-		{name: "after a quit turn, later turns ended", lines: afterQuit, turns: []map[string]interface{}{lateTurn1, lateTurn2}, newest: turnStateEnded, age: time.Minute, promptIDs: []string{"", agentHostTurn1, agentHostTurn2}, tokenUsage: 2},
-		{name: "after a quit turn, a later turn running", lines: afterQuit, turns: []map[string]interface{}{lateTurn1}, newest: turnStateRunning, age: time.Minute, heldFrom: 8, promptIDs: []string{"", agentHostTurn1}, tokenUsage: 1},
-		{name: "usage.json unreadable", usage: `{"turns": [`, newest: turnStateEnded, age: time.Minute, heldFrom: 1},
-		{name: "usage.json unreadable and settled", usage: `{"turns": [`, newest: turnStateEnded, age: pendingTurnSettle, promptIDs: []string{"", ""}},
+		{name: "after a quit turn, later turns ended", lines: afterQuit, turns: []map[string]interface{}{lateTurn1, lateTurn2}, store: []fixtureTurn{quit, listed1, listed2}, age: time.Minute, promptIDs: []string{agentHostQuitTurn, agentHostTurn1, agentHostTurn2}, tokenUsage: 2},
+		{name: "after a quit turn, a later turn running", lines: afterQuit, turns: []map[string]interface{}{lateTurn1}, store: []fixtureTurn{quit, listed1, running2}, age: time.Minute, heldFrom: 8, promptIDs: []string{agentHostQuitTurn, agentHostTurn1}, tokenUsage: 1},
+		// A /compact turn repeats the prompt ahead of it and records its end in that prompt's turn.
+		{name: "compact turn ended", lines: compacted, turns: []map[string]interface{}{turn1, compactTurn}, store: []fixtureTurn{{id: agentHostTurn1, prompt: prompt1, ended: true, endedID: agentHostCompactTurn}}, age: time.Minute, promptIDs: []string{agentHostTurn1, agentHostCompactTurn}, tokenUsage: 1},
+		{name: "compact turn running", lines: compacted, turns: []map[string]interface{}{turn1}, store: []fixtureTurn{listed1}, age: time.Minute, heldFrom: turn2Prompt, promptIDs: []string{agentHostTurn1}, tokenUsage: 1},
+		{name: "usage.json unreadable", usage: `{"turns": [`, store: []fixtureTurn{listed1, listed2}, age: time.Minute, heldFrom: 1},
+		{name: "usage.json unreadable and settled", usage: `{"turns": [`, store: []fixtureTurn{listed1, listed2}, age: pendingTurnSettle, promptIDs: []string{agentHostTurn1, agentHostTurn2}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -585,9 +605,6 @@ func TestMapAgentHostHoldsRecordsUntilTheirTurnIsKnown(t *testing.T) {
 			sessionDir, transcript := writeAgentHostSession(t, root, agentHostSessionID, agentHostWorkspace, 1796751686232, transcriptLines, tc.turns...)
 			if tc.usage != "" {
 				writeFile(t, filepath.Join(sessionDir, "usage.json"), tc.usage)
-			}
-			if tc.newest != turnStateUnknown {
-				writeAgentHostTurnStore(t, sessionDir, agentHostTurns(tc.newest == turnStateEnded), nil)
 			}
 			if tc.store != nil {
 				writeAgentHostTurnStore(t, sessionDir, tc.store, tc.metaStore)
@@ -811,23 +828,21 @@ func TestMatchTurnsPlacesEachTurnOnItsPrompt(t *testing.T) {
 	}
 }
 
-// storeTurn is one turn in a session.sqlite fixture: its id, and whether its end is recorded.
-type storeTurn struct {
-	id    string
-	ended bool
-}
-
-// agentHostTurns is the store of a session with turn 1 ended and turn 2 ended or running.
-func agentHostTurns(newestEnded bool) []storeTurn {
-	return []storeTurn{{agentHostTurn1, true}, {agentHostTurn2, newestEnded}}
+// fixtureTurn is one turn in a session.sqlite fixture: its id, the prompt that began it, and
+// whether its end is recorded, naming endedID (its own id when empty).
+type fixtureTurn struct {
+	id      string
+	prompt  string
+	ended   bool
+	endedID string
 }
 
 // writeAgentHostTurnStore writes the session.sqlite Grok Build 2.x keeps beside meta.json, as
-// readTurnState reads it: a root blob listing the turns' blobs in order, named by the store's
-// manifest. meta.json's latestRootBlobIdHex names the root of metaTurns when given (an older root, as
-// when meta.json was read before the store moved on), and the manifest's otherwise. A nil manifest
-// writes no manifest row.
-func writeAgentHostTurnStore(t *testing.T, sessionDir string, manifest, metaTurns []storeTurn) {
+// readTurnStore reads it: a root blob listing the turns' blobs in order, each naming its prompt's
+// blob, the root named by the store's manifest. meta.json's latestRootBlobIdHex names the root of
+// metaTurns when given (an older root, as when meta.json was read before the store moved on), and
+// the manifest's otherwise. A nil manifest writes no manifest row.
+func writeAgentHostTurnStore(t *testing.T, sessionDir string, manifest, metaTurns []fixtureTurn) {
 	t.Helper()
 	blobs := map[string][]byte{}
 	put := func(blob []byte) []byte {
@@ -835,20 +850,33 @@ func writeAgentHostTurnStore(t *testing.T, sessionDir string, manifest, metaTurn
 		blobs[hex.EncodeToString(sum[:])] = blob
 		return sum[:]
 	}
-	rootOf := func(turns []storeTurn) string {
+	rootOf := func(turns []fixtureTurn) string {
 		var root []byte
-		for _, st := range turns {
+		for _, ft := range turns {
+			var prompt []byte
+			prompt = protowire.AppendTag(prompt, 1, protowire.BytesType)
+			prompt = protowire.AppendString(prompt, ft.prompt)
+			prompt = protowire.AppendTag(prompt, 2, protowire.BytesType)
+			prompt = protowire.AppendString(prompt, "bubble-"+ft.id)
 			var turn []byte
+			turn = protowire.AppendTag(turn, 1, protowire.BytesType)
+			turn = protowire.AppendBytes(turn, put(prompt))
 			turn = protowire.AppendTag(turn, 3, protowire.BytesType)
-			turn = protowire.AppendString(turn, st.id)
+			turn = protowire.AppendString(turn, ft.id)
 			turn = protowire.AppendTag(turn, 5, protowire.VarintType)
 			turn = protowire.AppendVarint(turn, 15)
-			if st.ended {
+			if ft.ended {
+				endedID := ft.endedID
+				if endedID == "" {
+					endedID = ft.id
+				}
 				var end []byte
 				end = protowire.AppendTag(end, 1, protowire.BytesType)
-				end = protowire.AppendString(end, st.id)
+				end = protowire.AppendString(end, endedID)
 				end = protowire.AppendTag(end, 2, protowire.VarintType)
 				end = protowire.AppendVarint(end, 2)
+				end = protowire.AppendTag(end, 4, protowire.VarintType)
+				end = protowire.AppendVarint(end, 1796751800000)
 				turn = protowire.AppendTag(turn, 17, protowire.BytesType)
 				turn = protowire.AppendBytes(turn, end)
 			}
@@ -904,25 +932,36 @@ func writeAgentHostTurnStore(t *testing.T, sessionDir string, manifest, metaTurn
 	writeFile(t, metaPath, string(data))
 }
 
-func TestReadTurnStateReadsTheNewestTurn(t *testing.T) {
-	turn1Ended := []storeTurn{{agentHostTurn1, true}}
+func TestReadTurnStoreListsTheTurnsAndTheirPrompts(t *testing.T) {
+	first := fixtureTurn{id: agentHostTurn1, prompt: "Run the build.", ended: true}
+	running := fixtureTurn{id: agentHostTurn2, prompt: "Now say hi."}
+	compacted := fixtureTurn{id: agentHostTurn1, prompt: "Run the build.", ended: true, endedID: agentHostCompactTurn}
 	cases := []struct {
 		name      string
 		store     bool
-		manifest  []storeTurn
-		metaTurns []storeTurn
+		manifest  []fixtureTurn
+		metaTurns []fixtureTurn
 		metaRoot  string // written over meta.json's root when set
-		want      newestTurn
+		want      []listedTurn
+		ok        bool
 	}{
-		{name: "newest turn ended", store: true, manifest: agentHostTurns(true), want: newestTurn{turnStateEnded, agentHostTurn2}},
-		{name: "newest turn running", store: true, manifest: agentHostTurns(false), want: newestTurn{state: turnStateRunning}},
+		{name: "ended and running turns", store: true, manifest: []fixtureTurn{first, running}, ok: true, want: []listedTurn{
+			{id: agentHostTurn1, prompt: "Run the build.", ended: true, endedID: agentHostTurn1, endedMS: 1796751800000},
+			{id: agentHostTurn2, prompt: "Now say hi."},
+		}},
+		{name: "end record naming a /compact turn", store: true, manifest: []fixtureTurn{compacted}, ok: true, want: []listedTurn{
+			{id: agentHostTurn1, prompt: "Run the build.", ended: true, endedID: agentHostCompactTurn, endedMS: 1796751800000},
+		}},
 		// meta.json, read when the session was listed, still names the root from before turn 2 began;
 		// the store's manifest, read with its blobs, names the current one.
-		{name: "meta.json older than the store", store: true, manifest: agentHostTurns(false), metaTurns: turn1Ended, want: newestTurn{state: turnStateRunning}},
-		{name: "no manifest: meta.json's root", store: true, metaTurns: agentHostTurns(false), want: newestTurn{state: turnStateRunning}},
-		{name: "no session.sqlite", want: newestTurn{}},
-		{name: "no manifest, root not in the store", store: true, metaTurns: turn1Ended, metaRoot: strings.Repeat("ab", 32), want: newestTurn{}},
-		{name: "no manifest, root not a blob id", store: true, metaTurns: turn1Ended, metaRoot: "not-a-blob", want: newestTurn{}},
+		{name: "meta.json older than the store", store: true, manifest: []fixtureTurn{first, running}, metaTurns: []fixtureTurn{first}, ok: true, want: []listedTurn{
+			{id: agentHostTurn1, prompt: "Run the build.", ended: true, endedID: agentHostTurn1, endedMS: 1796751800000},
+			{id: agentHostTurn2, prompt: "Now say hi."},
+		}},
+		{name: "no manifest: meta.json's root", store: true, metaTurns: []fixtureTurn{running}, ok: true, want: []listedTurn{{id: agentHostTurn2, prompt: "Now say hi."}}},
+		{name: "no session.sqlite"},
+		{name: "no manifest, root not in the store", store: true, metaTurns: []fixtureTurn{first}, metaRoot: strings.Repeat("ab", 32)},
+		{name: "no manifest, root not a blob id", store: true, metaTurns: []fixtureTurn{first}, metaRoot: "not-a-blob"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -934,8 +973,9 @@ func TestReadTurnStateReadsTheNewestTurn(t *testing.T) {
 			if tc.metaRoot != "" {
 				writeFile(t, filepath.Join(sessionDir, "meta.json"), `{"sessionId": "`+agentHostSessionID+`", "latestRootBlobIdHex": "`+tc.metaRoot+`"}`)
 			}
-			if got := readTurnState(sessionDir); got != tc.want {
-				t.Fatalf("readTurnState = %+v, want %+v", got, tc.want)
+			got, ok := readTurnStore(sessionDir)
+			if ok != tc.ok || !slices.Equal(got, tc.want) {
+				t.Fatalf("readTurnStore = %+v, %v; want %+v, %v", got, ok, tc.want, tc.ok)
 			}
 		})
 	}
