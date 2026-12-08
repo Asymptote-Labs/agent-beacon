@@ -152,6 +152,13 @@ beacon_setting_is_true() {
   return 1
 }
 
+beacon_setting_is_false() {
+  case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+    0|false|no) return 0 ;;
+  esac
+  return 1
+}
+
 # The packaged collector sits beside the CLI. Auto-detected rather than required, so a manual
 # invocation without BEACON_COLLECTOR still works.
 if [ -z "$BEACON_COLLECTOR" ] && [ -x "/opt/beacon/bin/beacon-otelcol" ]; then
@@ -166,22 +173,17 @@ set -- endpoint install --system \
 [ -n "$BEACON_COLLECTOR" ] && set -- "$@" --collector "$BEACON_COLLECTOR"
 # Empty means auto-detect: systemd when it is PID 1, otherwise a supervised collector.
 [ -n "$BEACON_SERVICE" ] && set -- "$@" --service "$BEACON_SERVICE"
-case "$BEACON_NO_START" in
-  1|true|TRUE|yes|YES)
-    set -- "$@" --no-start
-    ;;
-esac
+if beacon_setting_is_true "$BEACON_NO_START"; then
+  set -- "$@" --no-start
+fi
 [ -n "$BEACON_LOG_ACCESS" ] && set -- "$@" --log-access "$BEACON_LOG_ACCESS"
 [ -n "$BEACON_LOG_READERS" ] && set -- "$@" --log-readers "$BEACON_LOG_READERS"
 [ -n "$BEACON_DASHBOARD" ] && set -- "$@" --dashboard "$BEACON_DASHBOARD"
-case "$BEACON_SESSION_SYNC" in
-  1|true|TRUE|yes|YES)
-    set -- "$@" --session-sync
-    ;;
-  0|false|FALSE|no|NO)
-    set -- "$@" --no-session-sync
-    ;;
-esac
+if beacon_setting_is_true "$BEACON_SESSION_SYNC"; then
+  set -- "$@" --session-sync
+elif beacon_setting_is_false "$BEACON_SESSION_SYNC"; then
+  set -- "$@" --no-session-sync
+fi
 
 [ -n "$BEACON_SPLUNK_HEC_ENDPOINT" ] && set -- "$@" --splunk-hec-endpoint "$BEACON_SPLUNK_HEC_ENDPOINT"
 [ -n "$BEACON_SPLUNK_HEC_TOKEN" ] && set -- "$@" --splunk-hec-token "$BEACON_SPLUNK_HEC_TOKEN"

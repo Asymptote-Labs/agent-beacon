@@ -438,7 +438,7 @@ esac
 
 # BEACON_SESSION_SYNC turns the scheduled session sync on or off from MDM; unset keeps the
 # endpoint's own setting, so no flag is passed (the cases above).
-for value in 1 0; do
+for value in 1 True TRUE 0 False FALSE; do
   BEACON_BIN="$STUB_BIN" \
   BEACON_COLLECTOR="/tmp/beacon-otelcol" \
   BEACON_SESSION_SYNC="$value" \
@@ -446,8 +446,8 @@ for value in 1 0; do
   "$INSTALL_SCRIPT"
 
   case "$value" in
-    1) want_flag="--session-sync" ;;
-    0) want_flag="--no-session-sync" ;;
+    1|True|TRUE) want_flag="--session-sync" ;;
+    0|False|FALSE) want_flag="--no-session-sync" ;;
   esac
   INSTALL_ARGS="$(cat "$STUB_LOG")"
   case "$INSTALL_ARGS" in
@@ -458,6 +458,23 @@ for value in 1 0; do
       ;;
   esac
 done
+
+# Every package boolean accepts mixed case, including the two forwarding TLS switches and no-start.
+BEACON_BIN="$STUB_BIN" \
+BEACON_COLLECTOR="/tmp/beacon-otelcol" \
+BEACON_SPLUNK_INSECURE_SKIP_VERIFY="yEs" \
+BEACON_FALCON_INSECURE_SKIP_VERIFY="TrUe" \
+BEACON_NO_START="True" \
+STUB_LOG="$STUB_LOG" \
+"$INSTALL_SCRIPT"
+INSTALL_ARGS="$(cat "$STUB_LOG")"
+case "$INSTALL_ARGS" in
+  *" --splunk-insecure-skip-verify"*" --falcon-insecure-skip-verify"*" --no-start") ;;
+  *)
+    echo "mixed-case package booleans did not reach endpoint install: $INSTALL_ARGS" >&2
+    exit 1
+    ;;
+esac
 
 # BEACON_LOG_ACCESS and BEACON_DASHBOARD pass straight through as --log-access and --dashboard;
 # unset passes nothing and keeps the endpoint's own setting (the cases above).

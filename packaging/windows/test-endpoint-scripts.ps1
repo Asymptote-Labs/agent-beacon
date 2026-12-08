@@ -320,6 +320,120 @@ if ($IsWindows -or $env:OS -eq 'Windows_NT') {
     }
 }
 
+# HEC tokens from the policy key are accepted only when its readable ACEs belong to SYSTEM,
+# Administrators, or the packaging test's explicitly trusted SID. The environment wins regardless
+# of the policy ACL. An HKCU test key is readable by the test account, so it exercises the rejected
+# path without elevation; the test-only SID hook exercises the protected path on hosted runners.
+if ($IsWindows -or $env:OS -eq 'Windows_NT') {
+    $work = Join-Path ([System.IO.Path]::GetTempPath()) ('beacon-policy-token-' + [Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $work | Out-Null
+    $stub = Join-Path $work 'beacon.cmd'
+    $argsFile = Join-Path $work 'args.txt'
+    Set-Content -LiteralPath $stub -Value '@echo %*>>"%BEACON_TEST_ARGS%"' -Encoding Ascii
+    $testPolicy = 'HKCU:\Software\BeaconPackagingTokenTest-' + [Guid]::NewGuid().ToString('N')
+    $shell = (Get-Process -Id $PID).Path
+    $currentSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $vars = @(
+        'BEACON_BIN', 'BEACON_POLICY_KEY', 'BEACON_POLICY_TEST_TRUSTED_SIDS',
+        'BEACON_SYSTEM_CONFIG', 'BEACON_SYSTEM_LOG', 'BEACON_TEST_ARGS', 'BEACON_SERVICE',
+        'BEACON_SPLUNK_HEC_TOKEN', 'BEACON_FALCON_HEC_TOKEN', 'TEMP', 'TMP'
+    )
+    $saved = @{}
+    foreach ($name in $vars) { $saved[$name] = [Environment]::GetEnvironmentVariable($name) }
+    try {
+        $env:BEACON_BIN = $stub
+        $env:BEACON_POLICY_KEY = $testPolicy
+        $env:BEACON_SYSTEM_CONFIG = Join-Path $work 'config.json'
+        $env:BEACON_SYSTEM_LOG = Join-Path $work 'runtime.jsonl'
+        $env:BEACON_TEST_ARGS = $argsFile
+        $env:BEACON_SERVICE = 'none'
+        $env:TEMP = $work
+        $env:TMP = $work
+
+        $cases = @(
+            @{ Name = 'unprotected policy'; Trusted = $false; Environment = $false; WantSplunk = ''; WantFalcon = ''; Warn = $true },
+            @{ Name = 'unprotected environment'; Trusted = $false; Environment = $true; WantSplunk = 'env-splunk-token'; WantFalcon = 'env-falcon-token'; Warn = $false },
+            @{ Name = 'protected policy'; Trusted = $true; Environment = $false; WantSplunk = 'policy-splunk-token'; WantFalcon = 'policy-falcon-token'; Warn = $false },
+            @{ Name = 'protected environment'; Trusted = $true; Environment = $true; WantSplunk = 'env-splunk-token'; WantFalcon = 'env-falcon-token'; Warn = $false }
+        )
+        foreach ($case in $cases) {
+            Remove-Item -LiteralPath $argsFile -ErrorAction SilentlyContinue
+            Get-ChildItem -LiteralPath $work -Filter 'beacon-package-install-*.log' -ErrorAction SilentlyContinue |
+                Remove-Item -Force
+            if (Test-Path -LiteralPath $testPolicy) { Remove-Item -LiteralPath $testPolicy -Recurse -Force }
+            New-Item -Path $testPolicy -Force | Out-Null
+            New-ItemProperty -LiteralPath $testPolicy -Name 'BEACON_SPLUNK_HEC_TOKEN' -Value 'policy-splunk-token' | Out-Null
+            New-ItemProperty -LiteralPath $testPolicy -Name 'BEACON_FALCON_HEC_TOKEN' -Value 'policy-falcon-token' | Out-Null
+
+            if ($case.Trusted) {
+                $acl = Get-Acl -LiteralPath $testPolicy
+                $acl.SetAccessRuleProtection($true, $false)
+                foreach ($rule in @($acl.Access)) { [void]$acl.RemoveAccessRuleSpecific($rule) }
+                foreach ($sid in @('S-1-5-18', 'S-1-5-32-544', $currentSid)) {
+                    $identity = New-Object System.Security.Principal.SecurityIdentifier($sid)
+                    $rule = New-Object System.Security.AccessControl.RegistryAccessRule(
+                        $identity,
+                        [System.Security.AccessControl.RegistryRights]::FullControl,
+                        [System.Security.AccessControl.AccessControlType]::Allow
+                    )
+                    [void]$acl.AddAccessRule($rule)
+                }
+                Set-Acl -LiteralPath $testPolicy -AclObject $acl
+                $env:BEACON_POLICY_TEST_TRUSTED_SIDS = $currentSid
+            } else {
+                Remove-Item Env:BEACON_POLICY_TEST_TRUSTED_SIDS -ErrorAction SilentlyContinue
+            }
+            if ($case.Environment) {
+                $env:BEACON_SPLUNK_HEC_TOKEN = 'env-splunk-token'
+                $env:BEACON_FALCON_HEC_TOKEN = 'env-falcon-token'
+            } else {
+                Remove-Item Env:BEACON_SPLUNK_HEC_TOKEN -ErrorAction SilentlyContinue
+                Remove-Item Env:BEACON_FALCON_HEC_TOKEN -ErrorAction SilentlyContinue
+            }
+
+            & $shell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $scriptDir 'install-endpoint.ps1') *> $null
+            $installCall = @(Get-Content -LiteralPath $argsFile -ErrorAction SilentlyContinue) |
+                Where-Object { $_ -match '^endpoint install ' } | Select-Object -First 1
+            if (-not $installCall) {
+                Fail "policy token $($case.Name): install-endpoint.ps1 did not run endpoint install"
+                continue
+            }
+            foreach ($token in @('policy-splunk-token', 'policy-falcon-token', 'env-splunk-token', 'env-falcon-token')) {
+                $wanted = $token -eq $case.WantSplunk -or $token -eq $case.WantFalcon
+                if ($wanted -ne ($installCall -match [regex]::Escape($token))) {
+                    Fail "policy token $($case.Name): endpoint install token selection was incorrect"
+                }
+            }
+
+            $log = Get-ChildItem -LiteralPath $work -Filter 'beacon-package-install-*.log' | Select-Object -First 1
+            if (-not $log) {
+                Fail "policy token $($case.Name): install created no package log"
+                continue
+            }
+            $logText = Get-Content -Raw -LiteralPath $log.FullName
+            foreach ($token in @('policy-splunk-token', 'policy-falcon-token', 'env-splunk-token', 'env-falcon-token')) {
+                if ($logText -match [regex]::Escape($token)) {
+                    Fail "policy token $($case.Name): package log contained a token value"
+                }
+            }
+            foreach ($setting in @('BEACON_SPLUNK_HEC_TOKEN', 'BEACON_FALCON_HEC_TOKEN')) {
+                $warning = "ignored $setting from policy key $testPolicy"
+                $warningCount = ([regex]::Matches($logText, [regex]::Escape($warning))).Count
+                if ($case.Warn -and $warningCount -ne 1) {
+                    Fail "policy token $($case.Name): expected one ACL warning for $setting, got $warningCount"
+                } elseif (-not $case.Warn -and $warningCount -ne 0) {
+                    Fail "policy token $($case.Name): unexpected ACL warning for $setting"
+                }
+            }
+        }
+        Write-Output 'ok: policy HEC tokens require a protected ACL, environment tokens win, and warnings contain no token values'
+    } finally {
+        foreach ($name in $vars) { [Environment]::SetEnvironmentVariable($name, $saved[$name]) }
+        if (Test-Path -LiteralPath $testPolicy) { Remove-Item -LiteralPath $testPolicy -Recurse -Force }
+        Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
 # The ACL on %ProgramData%\Beacon belongs to `beacon endpoint install --system`, which gives ordinary
 # users read and execute plus append to the runtime log, and nothing that lets them delete, rename or
 # plant links. A packaging script that grants Modify or Full Control on top would quietly undo that.

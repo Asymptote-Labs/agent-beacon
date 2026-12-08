@@ -146,7 +146,7 @@ rm -rf "$TMP_DIR/log"
 
 # Boolean install settings accept 1, true and yes, like the macOS script: a
 # configuration manager that writes true or yes must not silently lose the setting.
-for value in 1 true TRUE yes YES; do
+for value in 1 true TRUE True tRuE yes YES Yes yEs; do
   run_install BEACON_NO_START="$value"
   has_flag --no-start || fail "BEACON_NO_START=$value did not pass --no-start"
 done
@@ -156,6 +156,10 @@ for value in 1 true TRUE True tRuE yes YES Yes yEs; do
   run_install BEACON_FALCON_INSECURE_SKIP_VERIFY="$value"
   has_flag --falcon-insecure-skip-verify || fail "BEACON_FALCON_INSECURE_SKIP_VERIFY=$value did not pass --falcon-insecure-skip-verify"
 done
+run_install BEACON_SESSION_SYNC=True
+has_flag --session-sync || fail "BEACON_SESSION_SYNC=True did not pass --session-sync"
+run_install BEACON_SESSION_SYNC=False
+has_flag --no-session-sync || fail "BEACON_SESSION_SYNC=False did not pass --no-session-sync"
 run_install BEACON_NO_START=0
 has_flag --no-start && fail "BEACON_NO_START=0 passed --no-start"
 for value in 0 false FALSE no NO; do

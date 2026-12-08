@@ -56,8 +56,9 @@ The MSI accepts these optional forwarding settings from the environment or polic
 | `BEACON_FALCON_INSECURE_SKIP_VERIFY` | accepts `1`, `true`, or `yes` |
 | `BEACON_FALCON_CA_FILE` | Optional Falcon LogScale CA certificate path |
 
-Any local user can read a HEC token from this policy key under its default ACL. Narrow the key's
-ACL to SYSTEM and Administrators, or set the token in the install process's environment instead.
+The installer ignores a HEC token in this policy key unless its ACL allows only SYSTEM and
+Administrators to read it. Disable inheritance and remove every other read Allow entry with Group
+Policy or your security tooling, or set the token in the install process's environment instead.
 
 The package logs redact both HEC token values from the recorded command line.
 
