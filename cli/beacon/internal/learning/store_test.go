@@ -3,6 +3,7 @@ package learning
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
@@ -236,6 +237,65 @@ func TestListMemoriesAppliesTextMatchBeforeLimit(t *testing.T) {
 	}
 }
 
+func TestListMemoriesFiltersByTagBeforePaging(t *testing.T) {
+	store := Open(filepath.Join(t.TempDir(), "memory.db"))
+	project := asymptoteobserve.LearningProjectV1{ID: "project-1"}
+	put := func(id string, updatedAt string, tags ...string) {
+		t.Helper()
+		if err := store.PutMemory(asymptoteobserve.LearningMemoryV1{
+			ID:          id,
+			CandidateID: "candidate-" + id,
+			Kind:        asymptoteobserve.LearningMemoryKindGotcha,
+			Title:       "Memory " + id,
+			Body:        "Lesson " + id,
+			Tags:        tags,
+			Project:     project,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		setMemoryUpdatedAt(t, store, id, updatedAt)
+	}
+	// Three older ci memories sit behind four newer untagged ones, so paging in SQL before the
+	// tag filter would return an empty first page.
+	put("ci-a", "2026-01-01T00:00:01Z", "beacon", "ci")
+	put("ci-b", "2026-01-01T00:00:02Z", "CI", "macos")
+	put("ci-c", "2026-01-01T00:00:03Z", "ci", "macos")
+	for i := 0; i < 4; i++ {
+		put("other-"+string(rune('a'+i)), "2026-01-02T00:00:0"+string(rune('0'+i))+"Z", "beacon", "packaging")
+	}
+
+	ids := func(memories []asymptoteobserve.LearningMemoryV1) []string {
+		var out []string
+		for _, memory := range memories {
+			out = append(out, memory.ID)
+		}
+		return out
+	}
+	for _, tc := range []struct {
+		name  string
+		query Query
+		want  []string
+	}{
+		{name: "one tag, first page", query: Query{ProjectID: "project-1", Tags: []string{"ci"}, Limit: 2}, want: []string{"ci-c", "ci-b"}},
+		{name: "one tag, second page", query: Query{ProjectID: "project-1", Tags: []string{"ci"}, Limit: 2, Page: 2}, want: []string{"ci-a"}},
+		{name: "every tag must match", query: Query{ProjectID: "project-1", Tags: []string{"ci", "macos"}}, want: []string{"ci-c", "ci-b"}},
+		{name: "case and spacing ignored", query: Query{ProjectID: "project-1", Tags: []string{" MacOS "}}, want: []string{"ci-c", "ci-b"}},
+		{name: "tag with text query", query: Query{ProjectID: "project-1", Tags: []string{"ci"}, Q: "ci-a"}, want: []string{"ci-a"}},
+		{name: "unknown tag", query: Query{ProjectID: "project-1", Tags: []string{"windows"}}, want: nil},
+		{name: "blank tags ignored", query: Query{ProjectID: "project-1", Tags: []string{"", " "}, Limit: 3}, want: []string{"other-d", "other-c", "other-b"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			memories, err := store.ListMemories(tc.query)
+			if err != nil {
+				t.Fatalf("ListMemories: %v", err)
+			}
+			if got := ids(memories); strings.Join(got, ",") != strings.Join(tc.want, ",") {
+				t.Fatalf("ids = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func setMemoryUpdatedAt(t *testing.T, store *Store, id, updatedAt string) {
 	t.Helper()
 	db, err := store.db()
@@ -443,4 +503,42 @@ func TestStoreIsCreatedPrivate(t *testing.T) {
 	if _, ok, err := store.GetEvaluation("eval-1"); err != nil || !ok {
 		t.Fatalf("GetEvaluation after write = %v, %v", ok, err)
 	}
+}
+
+func TestListsReturnEmptySlicesNotNil(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "memory.db")
+	store := Open(path)
+	query := Query{ProjectID: "project-1"}
+	check := func(when string) {
+		t.Helper()
+		evals, err := store.ListEvaluations(query)
+		if err != nil || evals == nil || len(evals) != 0 {
+			t.Fatalf("%s: ListEvaluations = %#v, %v; want empty non-nil slice", when, evals, err)
+		}
+		candidates, err := store.ListCandidates(query)
+		if err != nil || candidates == nil || len(candidates) != 0 {
+			t.Fatalf("%s: ListCandidates = %#v, %v; want empty non-nil slice", when, candidates, err)
+		}
+		memories, err := store.ListMemories(query)
+		if err != nil || memories == nil || len(memories) != 0 {
+			t.Fatalf("%s: ListMemories = %#v, %v; want empty non-nil slice", when, memories, err)
+		}
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("memory.db should not exist yet: %v", err)
+	}
+	check("missing store")
+
+	project := asymptoteobserve.LearningProjectV1{ID: "project-1", Path: "/repo"}
+	if err := store.PutEvaluation(asymptoteobserve.LearningEvaluationV1{ID: "eval-1", Project: project, Trace: asymptoteobserve.LearningTraceRefV1{ID: "trace-1", Title: "Fixed test flake"}}); err != nil {
+		t.Fatalf("PutEvaluation: %v", err)
+	}
+	if err := store.PutCandidate(asymptoteobserve.LearningCandidateV1{ID: "cand-1", Project: project, Title: "Lesson", Body: "Body", Kind: asymptoteobserve.LearningMemoryKindGotcha}); err != nil {
+		t.Fatalf("PutCandidate: %v", err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("memory.db should exist now: %v", err)
+	}
+	query.Q = "no record mentions this"
+	check("existing store, no match")
 }

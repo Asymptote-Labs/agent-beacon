@@ -27,7 +27,7 @@ func metadataOnlyFixture() Event {
 		Retrieval:              &GenAIRetrievalInfo{QueryText: "secret query", Documents: []interface{}{"secret document"}},
 		Tool: &GenAIToolInfo{
 			Name: "Bash", Type: "function", Description: "secret tool description", Definitions: []interface{}{"secret definition"},
-			Call: &GenAIToolCallInfo{ID: "toolu_1", Arguments: map[string]interface{}{"command": "secret arguments"}, Result: "secret result", ResultText: "secret result"},
+			Call: &GenAIToolCallInfo{ID: "toolu_1", Arguments: map[string]interface{}{"command": "secret arguments"}, Result: "secret result", ResultText: "secret result", ArgumentsText: "secret arguments"},
 		},
 		Evaluation: &GenAIEvaluationInfo{Name: "helpfulness", Explanation: "secret explanation"},
 		Agent:      &GenAIAgentInfo{ID: "a1", Name: "reviewer", Description: "secret agent description"},
@@ -44,7 +44,7 @@ func TestStripToMetadataRemovesContentAndKeepsMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	stripped := original
-	StripToMetadata(&stripped)
+	StripToMetadata(&stripped, nil)
 	after, err := json.Marshal(stripped)
 	if err != nil {
 		t.Fatal(err)
@@ -53,8 +53,8 @@ func TestStripToMetadataRemovesContentAndKeepsMetadata(t *testing.T) {
 		t.Fatalf("content survived StripToMetadata:\n%s", after)
 	}
 	// The threat-rules copies of the semconv values are never written, but are content all the same.
-	if stripped.GenAI.SystemInstructionsText != "" || stripped.GenAI.Tool.Call.ResultText != "" {
-		t.Fatalf("rule-only text kept: %q %q", stripped.GenAI.SystemInstructionsText, stripped.GenAI.Tool.Call.ResultText)
+	if stripped.GenAI.SystemInstructionsText != "" || stripped.GenAI.Tool.Call.ResultText != "" || stripped.GenAI.Tool.Call.ArgumentsText != "" {
+		t.Fatalf("rule-only text kept: %q %q %q", stripped.GenAI.SystemInstructionsText, stripped.GenAI.Tool.Call.ResultText, stripped.GenAI.Tool.Call.ArgumentsText)
 	}
 	g := stripped.GenAI
 	switch {
@@ -104,7 +104,7 @@ func TestStripToMetadataDropsBlocksItEmptied(t *testing.T) {
 			Request:    &GenAIRequestInfo{StopSequences: []string{"x"}},
 		},
 	}
-	StripToMetadata(&event)
+	StripToMetadata(&event, nil)
 	if event.Prompt != nil || event.Approval != nil || event.Policy != nil || event.GenAI != nil {
 		t.Fatalf("emptied blocks kept: prompt=%+v approval=%+v policy=%+v gen_ai=%+v", event.Prompt, event.Approval, event.Policy, event.GenAI)
 	}
@@ -112,11 +112,11 @@ func TestStripToMetadataDropsBlocksItEmptied(t *testing.T) {
 		t.Fatalf("command=%+v file=%+v content=%+v", event.Command, event.File, event.Content)
 	}
 	partial := Event{GenAI: &GenAIInfo{Tool: &GenAIToolInfo{Name: "Bash", Call: &GenAIToolCallInfo{Result: "x"}}}}
-	StripToMetadata(&partial)
+	StripToMetadata(&partial, nil)
 	if partial.GenAI == nil || partial.GenAI.Tool == nil || partial.GenAI.Tool.Name != "Bash" || partial.GenAI.Tool.Call != nil {
 		t.Fatalf("gen_ai = %+v", partial.GenAI)
 	}
-	StripToMetadata(nil)
+	StripToMetadata(nil, nil)
 }
 
 // A Metadata-only share carries no prompt, answer, output, diff, argument, result or reason, and
@@ -128,7 +128,7 @@ func TestShareBundleMetadataOnly(t *testing.T) {
 	}
 	full := BuildShareBundle(events, shareTestOpts)
 	opts := shareTestOpts
-	opts.MetadataOnly = true
+	opts.Metadata = &MetadataDigest{}
 	meta := BuildShareBundle(events, opts)
 	if len(meta.Events) != len(full.Events) || len(meta.Events) == 0 {
 		t.Fatalf("events: metadata-only %d, full %d", len(meta.Events), len(full.Events))

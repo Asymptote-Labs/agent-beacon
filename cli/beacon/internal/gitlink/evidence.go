@@ -8,12 +8,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
@@ -38,14 +37,15 @@ var writeActions = map[string]bool{
 // ReadEvidence scans the runtime log at logPath for sessions that wrote files inside repo between
 // since and until, both inclusive.
 //
-// The log rotates into numbered archives (runtime.jsonl.1 is the newest). They are read newest
-// first and the scan stops at the first file last modified before since: nothing in it or in any
-// older archive can fall inside the window. That keeps a hook's cost proportional to recent
-// activity rather than to how much history the endpoint keeps.
+// The log rotates into numbered archives (runtime.jsonl.1 is the newest). The local view of them
+// (writer.LocalViewLogPaths) is read newest first, and the scan stops at the first file last
+// modified before since: nothing in it or in any older archive can fall inside the window. That
+// keeps a hook's cost proportional to recent activity, and never more than the local view, rather
+// than to how much history the endpoint keeps for forwarding.
 func ReadEvidence(ctx context.Context, repo Repo, logPath string, since, until time.Time) (map[string]*SessionEvidence, error) {
 	sessions := map[string]*SessionEvidence{}
 	pending := map[string][]pendingPath{}
-	for _, path := range logFilesNewestFirst(logPath) {
+	for _, path := range writer.LocalViewLogPaths(logPath) {
 		info, err := os.Stat(path)
 		if err != nil {
 			continue
@@ -272,35 +272,4 @@ func patchPathsIn(value interface{}) []string {
 		return out
 	}
 	return nil
-}
-
-// logFilesNewestFirst returns the active log followed by its numbered archives, newest first.
-func logFilesNewestFirst(logPath string) []string {
-	files := []string{logPath}
-	dir, base := filepath.Dir(logPath), filepath.Base(logPath)
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return files
-	}
-	type archive struct {
-		index int
-		path  string
-	}
-	var archives []archive
-	for _, entry := range entries {
-		suffix, ok := strings.CutPrefix(entry.Name(), base+".")
-		if !ok {
-			continue
-		}
-		index, err := strconv.Atoi(suffix)
-		if err != nil || index <= 0 {
-			continue
-		}
-		archives = append(archives, archive{index: index, path: filepath.Join(dir, entry.Name())})
-	}
-	sort.Slice(archives, func(i, j int) bool { return archives[i].index < archives[j].index })
-	for _, a := range archives {
-		files = append(files, a.path)
-	}
-	return files
 }

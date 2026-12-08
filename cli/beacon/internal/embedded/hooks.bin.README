@@ -1,0 +1,3 @@
+hooks.bin is the beacon-hooks binary the CLI embeds. It is built, not tracked:
+`make build-hooks-current` in cli/beacon writes it for this platform (`make test` and
+`make build` do so first). This file is tracked so the package compiles without it.

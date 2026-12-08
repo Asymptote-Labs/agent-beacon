@@ -49,10 +49,10 @@ func runEmbeddedHook(t *testing.T, bin, logPath string, payload map[string]inter
 func extractEmbeddedHooks(t *testing.T) string {
 	t.Helper()
 	if !embedded.HasEmbeddedBinary() {
-		t.Fatal("the embedded hooks binary is the placeholder; run `make build-hooks-current` first")
+		t.Fatal("no hooks binary is embedded; run `make build-hooks-current` first")
 	}
 	bin := filepath.Join(t.TempDir(), embedded.GetBinaryName())
-	if err := os.WriteFile(bin, embedded.HooksBinary, 0o755); err != nil {
+	if err := os.WriteFile(bin, embedded.HooksBinary(), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return bin

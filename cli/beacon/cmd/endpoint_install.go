@@ -239,6 +239,9 @@ func runEndpointInstall(cmd *cobra.Command, args []string) error {
 	if err := validateInstallEmailFlag(); err != nil {
 		return err
 	}
+	if _, err := asymptoteobserve.NormalizeMetadataHash(connectOpts.metadataHash); err != nil {
+		return fmt.Errorf("--metadata-hash: %w", err)
+	}
 	warnMissingOTLPForwardHeaders(cmd.ErrOrStderr())
 	if endpointOpts.dryRun {
 		return printPlannedActions(plannedInstallActions(false, serviceKind, selection.OTLP, selection.Hooks))
@@ -258,6 +261,9 @@ func runEndpointInstall(cmd *cobra.Command, args []string) error {
 	// Confirming Beacon Cloud connects this endpoint; --connect does the same for
 	// the paths the wizard did not own.
 	connectAfterInstall := onboarded.Connect || endpointOpts.connect
+	if !connectAfterInstall && connectOpts.metadataHash != "" {
+		fmt.Fprintln(cmd.ErrOrStderr(), "beacon: --metadata-hash applies to Beacon Cloud forwarding, which this install does not connect; pass it to `beacon endpoint connect`.")
+	}
 	// A wizard install that connects to Beacon Cloud closes on a short summary (cloudSummary)
 	// instead of the paths and per-runtime lines below, which are for operators and scripts.
 	// Warnings still go to stderr. With nothing else said, the install, the backfill and the
@@ -467,6 +473,9 @@ func writeEndpointStatus(w io.Writer, status lifecycle.Status) error {
 	for _, check := range status.Diagnostics {
 		if check.Status != "ok" {
 			fmt.Fprintf(w, "Diagnostic: %s %s (%s)\n", check.Name, check.Status, check.Message)
+			if action := strings.TrimSpace(check.Action); action != "" {
+				fmt.Fprintf(w, "  -> %s\n", action)
+			}
 		}
 	}
 	if status.LogAccess != "" {
@@ -498,7 +507,33 @@ func writeEndpointStatus(w io.Writer, status lifecycle.Status) error {
 	}
 	fmt.Fprintln(w, inventoryHeartbeatStatusLine(status.InventoryHeartbeat))
 	fmt.Fprintln(w, sessionSyncStatusLine(status.SessionSync))
+	if hint := statusNextStepHint(status); hint != "" {
+		fmt.Fprintln(w, hint)
+	}
 	return nil
+}
+
+// statusNextStepHint returns a single next-step line when plain-text status shows a problem:
+// `beacon endpoint install` when endpoint config is missing, or `beacon endpoint doctor` when the
+// collector/service is down, a diagnostic is non-ok, or no event has been recorded yet.
+func statusNextStepHint(status lifecycle.Status) string {
+	hasNonOKDiagnostic := false
+	for _, check := range status.Diagnostics {
+		if check.Name == "config" && check.Status == diagnostics.StatusFail {
+			return "Run beacon endpoint install to configure Beacon"
+		}
+		if check.Status != diagnostics.StatusOK && check.Status != diagnostics.StatusUnknown {
+			hasNonOKDiagnostic = true
+		}
+	}
+	collectorDown := !status.Collector.GRPCReady || !status.Collector.HTTPReady
+	serviceDown := !status.Service.Unknown && (!status.Service.Loaded || !status.Service.Running)
+	restrictedUnreadable := status.LogAccess == asymptoteobserve.LogAccessRestricted && !readable(status.LogPath)
+	noLastEvent := status.LastEvent == "" && !restrictedUnreadable
+	if hasNonOKDiagnostic || collectorDown || serviceDown || noLastEvent {
+		return "Run beacon endpoint doctor for details"
+	}
+	return ""
 }
 
 // loadedRunning is a service's state as a status line prints it: "unknown" when this account could

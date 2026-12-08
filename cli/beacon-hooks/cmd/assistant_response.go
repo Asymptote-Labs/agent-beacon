@@ -22,6 +22,8 @@ var lastAssistantMessagePlatforms = map[string]bool{
 	// Cortex Code sends `last_assistant_message` with Claude Code's meaning on SubagentStop. Its
 	// Stop carries none today; reading the key here records the reply if a release adds it.
 	cortexPlatform: true,
+	// Muse Code carries the turn's final reply in `last_assistant_message` on Stop.
+	"muse": true,
 }
 
 // stopAssistantResponse is the agent's final reply as this platform's Stop payload reports it, or

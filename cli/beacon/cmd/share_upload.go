@@ -21,9 +21,10 @@ type shareUploadOptions struct {
 	ExplicitTitle bool
 	// Record writes the session.shared event after the upload.
 	Record bool
-	// Prepared, when set, is uploaded instead of a payload built now: what the person was shown
-	// and agreed to, read at PreparedAt, and nothing the session recorded since.
-	Prepared   *sharePayload
+	// Prepared, when set, is uploaded instead of a plan made now: the copy of the session the person
+	// was shown and agreed to, read at PreparedAt, under the trace's naming, and nothing the
+	// session recorded since.
+	Prepared   *sharePlan
 	PreparedAt time.Time
 }
 
@@ -37,18 +38,63 @@ func (e *shareRecordError) Error() string {
 
 func (e *shareRecordError) Unwrap() error { return e.err }
 
+// sharePreparedCovered reports whether beacon.sh already holds everything a reviewed plan would send
+// and more: the trace's last event is not among the plan's events, but the session as it is now
+// (the same copy, the runtime log read again for a session read from it) names it, under the
+// naming alignShare settles on for that copy, which it records. The returned plan is prepared
+// under that naming, so only what the person reviewed is ever sent. Anything else is not covered,
+// and alignShare decides as for any upload.
+func sharePreparedCovered(prepared sharePlan, externalID string, state *asymptoteobserve.ShareTraceStateV1) (bool, sharePlan, error) {
+	if state == nil || state.LastEventID == "" {
+		return false, prepared, nil
+	}
+	current := prepared.subject
+	if current.fromLog {
+		fresh, err := resolveShareLog(current.session)
+		if err != nil {
+			return false, prepared, nil
+		}
+		fresh.selectedBy = current.selectedBy
+		current = fresh
+	}
+	subject, events, err := shareEvents(current)
+	if err != nil || subject.fromLog != prepared.subject.fromLog {
+		return false, prepared, nil
+	}
+	live := prepared
+	live.subject, live.events = subject, events
+	aligned, _, err := alignShare(live, externalID, state)
+	if err != nil || aligned.subject.fromLog != prepared.subject.fromLog {
+		return false, prepared, nil
+	}
+	held, err := shareNamesEvent(prepared.events, aligned.key, state.LastEventID)
+	if err != nil || held {
+		return false, prepared, err
+	}
+	prepared.key = aligned.key
+	return true, prepared, nil
+}
+
 // shareUpload creates or updates subject's shared trace, sending only what beacon.sh lacks. It is
 // the path every non-interactive upload takes (the pre-push hook, --follow), so it applies the same
-// rules as `beacon share refresh`: an existing trace is checked against this copy of the session
-// (alignShareSource) and only the events after the last one beacon.sh holds are sent
-// (ShareEventsAfter), which re-sends that last event and any tool call still open.
+// rules as `beacon share refresh`: an existing trace is continued from the copy of the session and
+// under the key its last event is named by (alignShare), and only the events after the last one
+// beacon.sh holds are sent (ShareEventsAfter), which re-sends that last event and any tool call
+// still open.
 func shareUpload(ctx context.Context, client *account.ShareClient, subject shareSubject, opts shareUploadOptions) (shareResult, shareSubject, error) {
 	readAt := shareNow()
-	var payload sharePayload
-	var err error
+	var plan sharePlan
 	if opts.Prepared != nil {
-		payload, readAt = *opts.Prepared, opts.PreparedAt
-	} else if payload, err = buildSharePayload(subject); err != nil {
+		plan, readAt = *opts.Prepared, opts.PreparedAt
+	} else {
+		var err error
+		if plan, err = prepareShare(subject); err != nil {
+			return shareResult{}, subject, err
+		}
+	}
+	subject = plan.subject
+	payload, err := plan.payload()
+	if err != nil {
 		return shareResult{}, subject, err
 	}
 	state, found, err := client.GetTrace(ctx, payload.ExternalID)
@@ -56,26 +102,24 @@ func shareUpload(ctx context.Context, client *account.ShareClient, subject share
 		return shareResult{}, subject, err
 	}
 	pending := payload.Events
-	// covered: beacon.sh already holds everything the person was shown, and more (another upload,
-	// --follow or the pre-push hook, carried the trace on while they read the review).
-	covered := false
-	if found && opts.Prepared != nil && state != nil && state.LastEventID != "" && !hasShareEvent(payload.Events, state.LastEventID) {
-		// A session read from the runtime log holds the events it was read with, so read the log
-		// again to see the session as it is now (as --follow does).
-		current := subject
-		if subject.fromLog {
-			if fresh, err := resolveShareLog(subject.session); err == nil {
-				fresh.selectedBy = subject.selectedBy
-				current = fresh
+	if found {
+		// covered: beacon.sh already holds everything the person was shown, and more (another
+		// upload, --follow or the pre-push hook, carried the trace on while they read the review).
+		covered := false
+		if opts.Prepared != nil {
+			if covered, plan, err = sharePreparedCovered(plan, payload.ExternalID, state); err != nil {
+				return shareResult{}, subject, err
 			}
 		}
-		if live, err := buildSharePayload(current); err == nil && hasShareEvent(live.Events, state.LastEventID) {
-			covered = true
-		}
-	}
-	if found {
+		changed := covered
 		if !covered {
-			if subject, payload, err = alignShareSource(subject, payload, state); err != nil {
+			if plan, changed, err = alignShare(plan, payload.ExternalID, state); err != nil {
+				return shareResult{}, subject, err
+			}
+		}
+		if changed {
+			subject = plan.subject
+			if payload, err = plan.payload(); err != nil {
 				return shareResult{}, subject, err
 			}
 		}
@@ -94,6 +138,9 @@ func shareUpload(ctx context.Context, client *account.ShareClient, subject share
 		}
 	} else if opts.Visibility != "" {
 		payload.Trace.Visibility = opts.Visibility
+	}
+	if err := checkShareSecrets(ctx, payload.ExternalID, payload.Trace, pending); err != nil {
+		return shareResult{}, subject, err
 	}
 	trace, err := client.PutTrace(ctx, payload.ExternalID, payload.Trace)
 	if err != nil {

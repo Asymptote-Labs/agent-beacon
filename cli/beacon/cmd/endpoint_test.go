@@ -1675,6 +1675,33 @@ func TestEndpointUpdateApplyRejectsHomebrew(t *testing.T) {
 	}
 }
 
+func TestEndpointUpdateOtherInstallSaysHowToUpdate(t *testing.T) {
+	oldCheck := endpointUpdateOpts.check
+	oldApply := endpointUpdateOpts.apply
+	oldInsecure := endpointUpdateOpts.allowInsecure
+	t.Cleanup(func() {
+		endpointUpdateOpts.check = oldCheck
+		endpointUpdateOpts.apply = oldApply
+		endpointUpdateOpts.allowInsecure = oldInsecure
+	})
+	endpointUpdateOpts.check = false
+	endpointUpdateOpts.allowInsecure = false
+	res := selfupdate.CheckResult{
+		ManifestResult: updatecheck.ManifestResult{UpdateAvailable: true},
+		Install:        selfupdate.Install{Kind: selfupdate.InstallOther},
+	}
+	for _, apply := range []bool{false, true} {
+		endpointUpdateOpts.apply = apply
+		got, err := captureStdout(t, func() error { return maybeReturnAfterUpdateReport(res) })
+		if apply != (err != nil) {
+			t.Fatalf("apply=%v: maybeReturnAfterUpdateReport = %v", apply, err)
+		}
+		if !strings.Contains(got, "Download: "+beaconReleasesURL) {
+			t.Fatalf("apply=%v: output = %q, want the release download", apply, got)
+		}
+	}
+}
+
 func TestRedactConfigScrubsDestinationTokens(t *testing.T) {
 	cfg := endpointconfig.Default(true, "/tmp/runtime.jsonl")
 	cfg.Destinations = &endpointconfig.Destinations{

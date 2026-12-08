@@ -137,6 +137,7 @@
                 ]
               },
               "concepts/cross-harness-memory",
+              "concepts/memory-walkthrough",
               "concepts/beacon-skills",
               "concepts/session-handoff",
               "concepts/lenses",
@@ -236,7 +237,8 @@
                 "pages": [
                   "runtimes/claude-code-cloud-agents",
                   "runtimes/cursor-cloud-agents",
-                  "runtimes/devin-cloud-agents"
+                  "runtimes/devin-cloud-agents",
+                  "runtimes/modal"
                 ]
               },
               {
@@ -335,6 +337,8 @@
                   "cli/cloud-claude-web-print-hooks",
                   "cli/cloud-cursor-print-setup",
                   "cli/cloud-cursor-print-hooks",
+                  "cli/cloud-modal-print-setup",
+                  "cli/cloud-modal-print-hooks",
                   "cli/cloud-gcs-setup",
                   "cli/cloud-s3-setup"
                 ]
@@ -357,10 +361,16 @@
                   "cli/endpoint-config",
                   "cli/endpoint-onboarding",
                   "cli/endpoint-opencode",
+                  "cli/endpoint-claude",
+                  "cli/endpoint-codex",
                   "cli/endpoint-pi",
+                  "cli/endpoint-cline",
                   "cli/endpoint-cursor",
+                  "cli/endpoint-factory",
                   "cli/endpoint-copilot",
+                  "cli/endpoint-grok",
                   "cli/endpoint-devin",
+                  "cli/endpoint-antigravity",
                   "cli/endpoint-dsh",
                   "cli/endpoint-fx",
                   "cli/endpoint-harness2",
@@ -423,6 +433,7 @@
                 ]
               },
               "cli/intel",
+              "cli/packages",
               "cli/handoff",
               "cli/share",
               "cli/feedback",

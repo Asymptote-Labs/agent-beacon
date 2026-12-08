@@ -23,10 +23,11 @@ type Event struct {
 	// request sends again, is never recorded again; its events exist only for analyzers that ask
 	// for them (Turn.Resent).
 	Recorded bool
-	// MetadataOnly writes the event as Beacon's Metadata-only forwarding would
-	// (asymptoteobserve.StripToMetadata). Analyzers still read it whole, and its id is that of the
-	// whole event, as the endpoint stamps its id before forwarding strips anything.
-	MetadataOnly bool
+	// Metadata, when set, writes the event as Beacon's Metadata-only forwarding would
+	// (asymptoteobserve.StripToMetadata), with digests, sizes and the event id as its mode says.
+	// Analyzers still read it whole, and its id is that of the whole event, as the endpoint stamps
+	// its id before forwarding strips anything, then keyed as forwarding keys it.
+	Metadata *obs.MetadataDigest
 	// Complete, when set, adds to a copy of Beacon the fields only the written record needs and
 	// no rule reads, such as a content marker, whose redaction pass and hash would otherwise be
 	// paid on the call path. Written applies it once.
@@ -50,10 +51,12 @@ func (e *Event) Written() *obs.Event {
 	return &e.written
 }
 
-// ID is the event's Beacon identity (asymptoteobserve.EventID of the written event), derived on
-// first use: when the event is written, or when an analyzer cites it as evidence.
+// ID is the event's Beacon identity (asymptoteobserve.EventID of the written event, keyed by
+// Metadata), derived on first use: when the event is written, or when an analyzer cites it as
+// evidence. A finding cites the id the written event carries, so in keyed and omit modes it names
+// the event without giving away an id a guessed event would reproduce.
 func (e *Event) ID() string {
-	e.idOnce.Do(func() { e.id = obs.EventID(*e.Written()) })
+	e.idOnce.Do(func() { e.id = e.Metadata.EventID(obs.EventID(*e.Written())) })
 	return e.id
 }
 
@@ -64,10 +67,11 @@ func (e *Event) ID() string {
 // cite, whatever the line had to drop.
 func (e *Event) MarshalJSON() ([]byte, error) {
 	ev := *e.Written()
-	ev.Event.ID = e.ID()
-	if e.MetadataOnly {
-		obs.StripToMetadata(&ev)
+	if e.Metadata != nil {
+		// Before the id is set: ID is already keyed, and the written event has none to key.
+		obs.StripToMetadata(&ev, e.Metadata)
 	}
+	ev.Event.ID = e.ID()
 	line, err := json.Marshal(ev)
 	if err != nil {
 		return nil, err

@@ -190,3 +190,15 @@ func TestCloudStatusLineOnlyWhereBeaconCloudApplies(t *testing.T) {
 		t.Errorf("system install, incomplete connect: line = %q, want its message", line)
 	}
 }
+
+// A forwarder an earlier version set up that still has events queued on disk says so, and says what
+// to do when its key no longer works.
+func TestCloudStatusLineNamesEventsAnOlderForwarderStillHasQueued(t *testing.T) {
+	draining := asymptote.ManagedIngestStatus{Enabled: true, DeviceID: "dev-1", LegacyQueuedEvents: 7, Credential: "revoked"}
+	line := cloudStatusLine(draining, false, true)
+	for _, want := range []string{"7 events", "beacon endpoint repair", "beacon endpoint connect"} {
+		if !strings.Contains(line, want) {
+			t.Errorf("line = %q, want %q", line, want)
+		}
+	}
+}

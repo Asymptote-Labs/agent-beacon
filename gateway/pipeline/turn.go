@@ -2,6 +2,7 @@ package pipeline
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -372,7 +373,13 @@ type digest struct {
 	buf [sha256.Size]byte
 }
 
-func newDigest() *digest { return &digest{h: sha256.New()} }
+// newDigest is a digest under key (HMAC-SHA-256 rather than SHA-256), or unkeyed without one.
+func newDigest(key []byte) *digest {
+	if key != nil {
+		return &digest{h: hmac.New(sha256.New, key)}
+	}
+	return &digest{h: sha256.New()}
+}
 
 func (d *digest) int(n int) {
 	binary.BigEndian.PutUint64(d.buf[:8], uint64(n))

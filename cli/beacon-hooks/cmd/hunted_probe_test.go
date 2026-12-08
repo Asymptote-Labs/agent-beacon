@@ -27,7 +27,7 @@ func TestHuntedProbe(t *testing.T) {
 	os.Stdout = w // Redirect os.Stdout
 
 	// Execute the command's Run function
-	// The Run function `fmt.Println(version.Version)` writes to `os.Stdout`, 
+	// The Run function `fmt.Println(version.Version)` writes to `os.Stdout`,
 	// ignoring the output stream configured by `cmd.SetOut()`.
 	versionCmd.Run(versionCmd, []string{})
 

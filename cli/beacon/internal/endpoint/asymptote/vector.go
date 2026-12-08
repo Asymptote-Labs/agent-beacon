@@ -317,18 +317,3 @@ func preValidateVectorConfig(vectorBin, configPath string, data []byte) error {
 	}
 	return ValidateVectorConfig(vectorBin, tmpName)
 }
-
-// dirSize sums regular files under root; used to report the disk buffer size.
-func dirSize(root string) int64 {
-	var total int64
-	_ = filepath.WalkDir(root, func(_ string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
-			return nil
-		}
-		if info, err := d.Info(); err == nil {
-			total += info.Size()
-		}
-		return nil
-	})
-	return total
-}

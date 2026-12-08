@@ -267,6 +267,7 @@ func init() {
 	memoryCandidatesListCmd.Flags().StringVar(&memoryOpts.state, "state", "", "Filter candidates by state: "+strings.Join(memoryCandidateStates, ", "))
 	memoryCandidatesListCmd.Flags().StringVar(&memoryOpts.kind, "kind", "", "Filter candidates by memory kind: "+strings.Join(memoryKinds, ", "))
 	memoryListCmd.Flags().StringVar(&memoryOpts.kind, "kind", "", "Filter approved memory by kind: "+strings.Join(memoryKinds, ", "))
+	memoryListCmd.Flags().StringSliceVar(&memoryOpts.tags, "tag", nil, "Filter approved memory by tag; repeat or comma-separate to require every tag")
 	memoryEvaluationsListCmd.Flags().StringVar(&memoryOpts.status, "status", "", "Filter evaluations by status: "+strings.Join(memoryEvaluationStatuses, ", "))
 	memoryCandidatesApproveCmd.Flags().StringVar(&memoryOpts.title, "title", "", "Title for the approved memory (defaults to the candidate title)")
 	memoryCandidatesApproveCmd.Flags().StringVar(&memoryOpts.body, "body", "", "Lesson text for the approved memory (defaults to the candidate body)")
@@ -307,14 +308,12 @@ func runMemoryList(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	query.Kind = memoryOpts.kind
+	query.Tags = memoryOpts.tags
 	memories, err := memoryStore().ListMemories(query)
 	if err != nil {
 		return err
 	}
 	if memoryOpts.jsonOutput {
-		if memories == nil {
-			memories = []asymptoteobserve.LearningMemoryV1{}
-		}
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(memories)
 	}
 	for _, memory := range memories {
@@ -328,8 +327,13 @@ func runMemoryShow(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	if !ok || memory.SupersededBy != "" {
+	if !ok {
 		return fmt.Errorf("memory not found: %s", args[0])
+	}
+	// A superseded memory still fails, with --json too, so nothing reads an exit 0 as a lesson to
+	// apply; the error names the replacement, so an old link still leads to the current lesson.
+	if memory.SupersededBy != "" {
+		return fmt.Errorf("memory %s was superseded by %s: run beacon memory show %s", memory.ID, memory.SupersededBy, memory.SupersededBy)
 	}
 	if memoryOpts.jsonOutput {
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(memory)

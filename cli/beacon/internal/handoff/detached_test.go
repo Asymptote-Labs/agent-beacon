@@ -31,6 +31,11 @@ func detachedTestOptions(goos string, available ...string) DetachedOptions {
 	}
 }
 
+func absoluteBeaconExecutable(t *testing.T) string {
+	t.Helper()
+	return filepath.Join(t.TempDir(), "beacon")
+}
+
 func TestResolveTerminalLauncherAcrossPlatforms(t *testing.T) {
 	files := detachedFiles{
 		id:         "0123456789abcdef01234567",
@@ -194,12 +199,12 @@ func TestLaunchDetachedWaitsForTheTargetStartupStatus(t *testing.T) {
 	now := time.Date(2026, 9, 26, 12, 0, 0, 0, time.UTC)
 	var started *exec.Cmd
 	result, err := LaunchDetached(Plan{
-		Executable: "/bin/codex",
+		Executable: filepath.Join(dir, "codex"),
 		Args:       []string{"resume", "session-1"},
 		Dir:        dir,
 	}, DetachedOptions{
 		Mode:             LaunchModeNewTerminal,
-		BeaconExecutable: "/opt/beacon/bin/beacon",
+		BeaconExecutable: absoluteBeaconExecutable(t),
 		SpecDir:          dir,
 		GOOS:             "linux",
 		Getenv: func(name string) string {
@@ -245,9 +250,9 @@ func TestLaunchDetachedWaitsForTheTargetStartupStatus(t *testing.T) {
 func TestLaunchDetachedReportsAnUnconfirmedTerminal(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Now()
-	_, err := LaunchDetached(Plan{Executable: "/bin/codex", Dir: dir}, DetachedOptions{
+	_, err := LaunchDetached(Plan{Executable: filepath.Join(dir, "codex"), Dir: dir}, DetachedOptions{
 		Mode:             LaunchModeNewTerminal,
-		BeaconExecutable: "/opt/beacon/bin/beacon",
+		BeaconExecutable: absoluteBeaconExecutable(t),
 		SpecDir:          dir,
 		GOOS:             "darwin",
 		LookPath:         func(string) (string, error) { return "/usr/bin/open", nil },
@@ -318,7 +323,7 @@ func TestRunLaunchSpecStartsTheExactPlanAndConsumesPrivateFiles(t *testing.T) {
 	if stdout.String() != "argument with spaces|safe|/carried/codex" {
 		t.Fatalf("stdout = %q", stdout.String())
 	}
-	for _, path := range []string{specPath, specPath + ".claimed", statusPath + ".tmp", cleanupPath} {
+	for _, path := range []string{specPath, specPath + ".lock", statusPath + ".tmp", cleanupPath} {
 		if _, err := os.Stat(path); !os.IsNotExist(err) {
 			t.Fatalf("%s was not consumed: %v", path, err)
 		}
@@ -334,7 +339,7 @@ func TestReadLaunchSpecRejectsEscapingStatusAndCleanupPaths(t *testing.T) {
 	dir := t.TempDir()
 	base := launchSpec{
 		Version:    launchSpecVersion,
-		Plan:       Plan{Executable: "/bin/codex", Dir: dir},
+		Plan:       Plan{Executable: filepath.Join(dir, "codex"), Dir: dir},
 		StatusPath: filepath.Join(dir, "status.json"),
 		ExpiresAt:  time.Now().Add(time.Minute),
 	}
@@ -350,6 +355,8 @@ func TestReadLaunchSpecRejectsEscapingStatusAndCleanupPaths(t *testing.T) {
 		}
 		if _, err := readLaunchSpec(path); err == nil {
 			t.Fatalf("readLaunchSpec accepted %+v", spec)
+		} else if !strings.Contains(err.Error(), "must stay in the spec directory") {
+			t.Fatalf("readLaunchSpec error = %v, want path escape error", err)
 		}
 	}
 }
@@ -431,9 +438,9 @@ func TestTerminalLauncherErrorsWithoutSupportedSurface(t *testing.T) {
 
 func TestLaunchDetachedReportsLauncherStartFailure(t *testing.T) {
 	dir := t.TempDir()
-	_, err := LaunchDetached(Plan{Executable: "/bin/codex", Dir: dir}, DetachedOptions{
+	_, err := LaunchDetached(Plan{Executable: filepath.Join(dir, "codex"), Dir: dir}, DetachedOptions{
 		Mode:             LaunchModeNewTerminal,
-		BeaconExecutable: "/opt/beacon/bin/beacon",
+		BeaconExecutable: absoluteBeaconExecutable(t),
 		SpecDir:          dir,
 		GOOS:             "darwin",
 		LookPath:         func(string) (string, error) { return "/usr/bin/open", nil },
@@ -447,9 +454,9 @@ func TestLaunchDetachedReportsLauncherStartFailure(t *testing.T) {
 func TestLaunchDetachedReportsALaunchTheTerminalAlreadyTook(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Now()
-	_, err := LaunchDetached(Plan{Executable: "/bin/codex", Dir: dir}, DetachedOptions{
+	_, err := LaunchDetached(Plan{Executable: filepath.Join(dir, "codex"), Dir: dir}, DetachedOptions{
 		Mode:             LaunchModeTmux,
-		BeaconExecutable: "/opt/beacon/bin/beacon",
+		BeaconExecutable: absoluteBeaconExecutable(t),
 		SpecDir:          dir,
 		GOOS:             "linux",
 		LookPath:         func(string) (string, error) { return "/usr/bin/tmux", nil },
@@ -469,15 +476,46 @@ func TestLaunchDetachedReportsALaunchTheTerminalAlreadyTook(t *testing.T) {
 		Sleep:          func(time.Duration) {},
 		StartupTimeout: 2 * time.Second,
 	})
-	if err == nil || !strings.Contains(err.Error(), "may still start") || strings.Contains(err.Error(), "cancelled") {
+	if err == nil || !strings.Contains(err.Error(), "opened and took the launch") || !strings.Contains(err.Error(), "may still start") || strings.Contains(err.Error(), "cancelled") {
 		t.Fatalf("err = %v", err)
 	}
 }
 
-// The caller cancels while a terminal may be opening the specification. Whenever the cancel
-// succeeds, the caller reports the launch cancelled, so the terminal must not go on to start the
-// runtime. The runtime here does not exist: a trampoline that tries to start it records an error
-// status, which is how an attempted start shows.
+func TestLaunchDetachedReportsWhenItCouldNotWithdrawTheLaunch(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	originalRemove := removeLaunchSpec
+	removeLaunchSpec = func(string) error { return os.ErrPermission }
+	t.Cleanup(func() {
+		removeLaunchSpec = originalRemove
+	})
+
+	_, err := LaunchDetached(Plan{Executable: filepath.Join(dir, "codex"), Dir: dir}, DetachedOptions{
+		Mode:             LaunchModeTmux,
+		BeaconExecutable: absoluteBeaconExecutable(t),
+		SpecDir:          dir,
+		GOOS:             "linux",
+		LookPath:         func(string) (string, error) { return "/usr/bin/tmux", nil },
+		Start:            func(*exec.Cmd) error { return nil },
+		Now: func() time.Time {
+			now = now.Add(time.Second)
+			return now
+		},
+		Sleep:          func(time.Duration) {},
+		StartupTimeout: 2 * time.Second,
+	})
+	if err == nil || !strings.Contains(err.Error(), "Beacon could not withdraw the launch (permission denied)") || !strings.Contains(err.Error(), "may still start") || strings.Contains(err.Error(), "opened and took the launch") {
+		t.Fatalf("err = %v", err)
+	}
+	specs, globErr := filepath.Glob(filepath.Join(dir, "launch-*[0-9a-f].json"))
+	if globErr != nil || len(specs) != 1 {
+		t.Fatalf("published specs after failed withdrawal = %v, %v; want one", specs, globErr)
+	}
+}
+
+// The caller cancels while a terminal may be opening the specification. The lock winner determines
+// the only safe outcomes: a cancellation starts nothing, while a claim lets the terminal proceed.
+// The runtime here does not exist, so a claim records an error status when it tries to start it.
 func TestRunLaunchSpecStartsNothingAfterACancel(t *testing.T) {
 	dir := t.TempDir()
 	for i := range 500 {
@@ -492,36 +530,373 @@ func TestRunLaunchSpecStartsNothingAfterACancel(t *testing.T) {
 		if err := writeLaunchSpec(specPath, spec); err != nil {
 			t.Fatal(err)
 		}
-		cancelled := make(chan bool)
-		go func() { cancelled <- cancelLaunchSpec(specPath) }()
-		_, _ = RunLaunchSpec(specPath, nil, &strings.Builder{}, &strings.Builder{})
+		type cancelResult struct {
+			outcome cancelLaunchOutcome
+			err     error
+		}
+		cancelled := make(chan cancelResult)
+		go func() {
+			outcome, err := cancelLaunchSpec(specPath)
+			cancelled <- cancelResult{outcome: outcome, err: err}
+		}()
+		_, runErr := RunLaunchSpec(specPath, nil, &strings.Builder{}, &strings.Builder{})
 		_, statErr := os.Stat(statusPath)
-		if <-cancelled && statErr == nil {
-			t.Fatalf("attempt %d: the caller cancelled but the terminal still tried to start the runtime", i)
+		result := <-cancelled
+		if result.err != nil {
+			t.Fatalf("attempt %d: cancel error: %v", i, result.err)
+		}
+		switch result.outcome {
+		case launchCancelled:
+			if statErr == nil {
+				t.Fatalf("attempt %d: the caller cancelled but the terminal still tried to start the runtime", i)
+			}
+			if runErr == nil || !strings.Contains(runErr.Error(), "launch spec is gone") {
+				t.Fatalf("attempt %d: RunLaunchSpec error = %v; want gone", i, runErr)
+			}
+		case launchClaimed:
+			if statErr != nil {
+				t.Fatalf("attempt %d: the terminal claimed but did not try to start the runtime: %v", i, statErr)
+			}
+			if runErr == nil {
+				t.Fatalf("attempt %d: missing runtime unexpectedly started", i)
+			}
+		default:
+			t.Fatalf("attempt %d: cancel outcome = %v; want cancelled or claimed", i, result.outcome)
 		}
 	}
 }
 
-func TestNewDetachedFilesPrunesOnlyStaleStatus(t *testing.T) {
+func TestCancelLaunchSpecReportsClaimWhenLockExists(t *testing.T) {
 	dir := t.TempDir()
-	stale := filepath.Join(dir, "launch-stale.status.json")
-	live := filepath.Join(dir, "launch-live.status.json")
-	for _, path := range []string{stale, live} {
-		if err := os.WriteFile(path, []byte(`{"state":"started"}`), 0o600); err != nil {
+	path := filepath.Join(dir, "launch.json")
+	if err := os.WriteFile(path, []byte("spec"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".lock", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	outcome, err := cancelLaunchSpec(path)
+	if err != nil || outcome != launchClaimed {
+		t.Fatalf("cancelLaunchSpec = %v, %v; want claimed", outcome, err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("published spec was removed by a non-owner: %v", err)
+	}
+}
+
+func TestClaimLaunchSpecReportsGoneWhenLockExists(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "launch.json")
+	if err := os.WriteFile(path, []byte("spec"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".lock", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := claimLaunchSpec(path); err == nil || !strings.Contains(err.Error(), "launch spec is gone") {
+		t.Fatalf("claimLaunchSpec error = %v; want gone", err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("published spec was removed by a non-owner: %v", err)
+	}
+}
+
+func TestCancelLaunchSpecReportsClaimWhenSpecIsGoneAfterLock(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "launch.json")
+
+	outcome, err := cancelLaunchSpec(path)
+	if err != nil || outcome != launchClaimed {
+		t.Fatalf("cancelLaunchSpec = %v, %v; want claimed", outcome, err)
+	}
+	if _, err := os.Stat(path + ".lock"); !os.IsNotExist(err) {
+		t.Fatalf("lock was not released: %v", err)
+	}
+}
+
+func TestClaimLaunchSpecReportsGoneWhenSpecIsGoneAfterLock(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "launch.json")
+
+	if _, err := claimLaunchSpec(path); err == nil || !strings.Contains(err.Error(), "launch spec is gone") {
+		t.Fatalf("claimLaunchSpec error = %v; want gone", err)
+	}
+	if _, err := os.Stat(path + ".lock"); !os.IsNotExist(err) {
+		t.Fatalf("lock was not released: %v", err)
+	}
+}
+
+func TestLaunchSpecLockRetriesTransientPermissionError(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		run  func(*testing.T, string)
+	}{
+		{
+			name: "claim",
+			run: func(t *testing.T, path string) {
+				spec, err := claimLaunchSpec(path)
+				if err != nil || spec.Plan.Executable == "" {
+					t.Fatalf("claimLaunchSpec = %+v, %v; want claimed spec", spec, err)
+				}
+			},
+		},
+		{
+			name: "cancel",
+			run: func(t *testing.T, path string) {
+				outcome, err := cancelLaunchSpec(path)
+				if err != nil || outcome != launchCancelled {
+					t.Fatalf("cancelLaunchSpec = %v, %v; want cancelled", outcome, err)
+				}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "launch.json")
+			if err := writeLaunchSpec(path, launchSpec{
+				Version:    launchSpecVersion,
+				Plan:       Plan{Executable: filepath.Join(dir, "runtime"), Dir: dir},
+				StatusPath: filepath.Join(dir, "status.json"),
+				ExpiresAt:  time.Now().Add(time.Minute),
+			}); err != nil {
+				t.Fatal(err)
+			}
+
+			originalOpen := openLaunchSpecLock
+			originalSleep := sleepLaunchSpecLock
+			attempts := 0
+			openLaunchSpecLock = func(name string, flag int, perm os.FileMode) (*os.File, error) {
+				attempts++
+				if attempts == 1 {
+					return nil, os.ErrPermission
+				}
+				return originalOpen(name, flag, perm)
+			}
+			sleeps := 0
+			sleepLaunchSpecLock = func(delay time.Duration) {
+				if delay != launchSpecLockRetryDelay {
+					t.Fatalf("retry delay = %v, want %v", delay, launchSpecLockRetryDelay)
+				}
+				sleeps++
+			}
+			t.Cleanup(func() {
+				openLaunchSpecLock = originalOpen
+				sleepLaunchSpecLock = originalSleep
+			})
+
+			tc.run(t, path)
+			if attempts != 2 || sleeps != 1 {
+				t.Fatalf("lock attempts = %d, sleeps = %d; want 2, 1", attempts, sleeps)
+			}
+		})
+	}
+}
+
+func TestLaunchSpecLockNotExistMeansSpecIsGone(t *testing.T) {
+	originalSleep := sleepLaunchSpecLock
+	sleepLaunchSpecLock = func(time.Duration) {}
+	t.Cleanup(func() { sleepLaunchSpecLock = originalSleep })
+
+	t.Run("claim", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "gone", "launch.json")
+		if _, err := claimLaunchSpec(path); err == nil || !strings.Contains(err.Error(), "launch spec is gone") {
+			t.Fatalf("claimLaunchSpec error = %v; want gone", err)
+		}
+	})
+	t.Run("cancel", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "gone", "launch.json")
+		outcome, err := cancelLaunchSpec(path)
+		if err != nil || outcome != launchCancelled {
+			t.Fatalf("cancelLaunchSpec = %v, %v; want cancelled", outcome, err)
+		}
+	})
+}
+
+func TestCancelLaunchSpecReportsNotWithdrawnAfterLockError(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "launch.json")
+	if err := os.WriteFile(path, []byte("spec"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	originalOpen := openLaunchSpecLock
+	originalSleep := sleepLaunchSpecLock
+	attempts := 0
+	openLaunchSpecLock = func(string, int, os.FileMode) (*os.File, error) {
+		attempts++
+		return nil, os.ErrPermission
+	}
+	sleepLaunchSpecLock = func(time.Duration) {}
+	t.Cleanup(func() {
+		openLaunchSpecLock = originalOpen
+		sleepLaunchSpecLock = originalSleep
+	})
+
+	outcome, err := cancelLaunchSpec(path)
+	if outcome != launchNotWithdrawn || !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("cancelLaunchSpec = %v, %v; want not withdrawn with access-denied error", outcome, err)
+	}
+	if attempts != launchSpecLockAttempts {
+		t.Fatalf("lock attempts = %d, want %d", attempts, launchSpecLockAttempts)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("published spec was removed without owning the lock: %v", err)
+	}
+}
+
+func TestRunLaunchSpecStartsNothingAfterLockError(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "launch.json")
+	statusPath := filepath.Join(dir, "status.json")
+	if err := writeLaunchSpec(path, launchSpec{
+		Version:    launchSpecVersion,
+		Plan:       Plan{Executable: filepath.Join(dir, "missing-runtime"), Dir: dir},
+		StatusPath: statusPath,
+		ExpiresAt:  time.Now().Add(time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	originalOpen := openLaunchSpecLock
+	originalSleep := sleepLaunchSpecLock
+	attempts := 0
+	openLaunchSpecLock = func(string, int, os.FileMode) (*os.File, error) {
+		attempts++
+		return nil, os.ErrPermission
+	}
+	sleepLaunchSpecLock = func(time.Duration) {}
+	t.Cleanup(func() {
+		openLaunchSpecLock = originalOpen
+		sleepLaunchSpecLock = originalSleep
+	})
+
+	if _, err := RunLaunchSpec(path, nil, &strings.Builder{}, &strings.Builder{}); !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("RunLaunchSpec error = %v; want access denied", err)
+	}
+	if attempts != launchSpecLockAttempts {
+		t.Fatalf("lock attempts = %d, want %d", attempts, launchSpecLockAttempts)
+	}
+	if _, err := os.Stat(statusPath); !os.IsNotExist(err) {
+		t.Fatalf("runtime start was attempted after lock error: %v", err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("published spec was removed without owning the lock: %v", err)
+	}
+}
+
+func TestRunLaunchSpecStartsNothingAfterSpecRemovalError(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "launch.json")
+	statusPath := filepath.Join(dir, "status.json")
+	startedPath := filepath.Join(dir, "runtime-started")
+	runtimePath, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeLaunchSpec(path, launchSpec{
+		Version: launchSpecVersion,
+		Plan: Plan{
+			Executable: runtimePath,
+			Args:       []string{"-test.run=^TestLaunchSpecRemovalRuntime$"},
+			Dir:        dir,
+			Env: map[string]string{
+				"BEACON_HANDOFF_TEST_RUNTIME":      "1",
+				"BEACON_HANDOFF_TEST_STARTED_PATH": startedPath,
+			},
+		},
+		StatusPath: statusPath,
+		ExpiresAt:  time.Now().Add(time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	originalRemove := removeLaunchSpec
+	removeLaunchSpec = func(string) error { return os.ErrPermission }
+	t.Cleanup(func() { removeLaunchSpec = originalRemove })
+
+	if _, err := RunLaunchSpec(path, nil, &strings.Builder{}, &strings.Builder{}); !errors.Is(err, os.ErrPermission) {
+		t.Errorf("RunLaunchSpec error = %v; want access denied", err)
+	}
+	if _, err := os.Stat(startedPath); !os.IsNotExist(err) {
+		t.Fatalf("runtime started after spec removal error: %v", err)
+	}
+	if _, err := os.Stat(statusPath); !os.IsNotExist(err) {
+		t.Fatalf("status was written after spec removal error: %v", err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("published spec was removed despite the reported error: %v", err)
+	}
+}
+
+func TestLaunchSpecRemovalRuntime(t *testing.T) {
+	if os.Getenv("BEACON_HANDOFF_TEST_RUNTIME") != "1" {
+		return
+	}
+	if err := os.WriteFile(os.Getenv("BEACON_HANDOFF_TEST_STARTED_PATH"), []byte("started"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCancelLaunchSpecReportsNotWithdrawnAfterSpecRemovalError(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "launch.json")
+	if err := os.WriteFile(path, []byte("spec"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	originalRemove := removeLaunchSpec
+	removeLaunchSpec = func(string) error { return os.ErrPermission }
+	t.Cleanup(func() { removeLaunchSpec = originalRemove })
+
+	outcome, err := cancelLaunchSpec(path)
+	if outcome != launchNotWithdrawn || !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("cancelLaunchSpec = %v, %v; want not withdrawn with access-denied error", outcome, err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("published spec was removed despite the reported error: %v", err)
+	}
+}
+
+func TestReadLaunchSpecRejectsLockPath(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "launch.json.lock")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readLaunchSpec(path); err == nil || !strings.Contains(err.Error(), "must not be a lock") {
+		t.Fatalf("readLaunchSpec error = %v; want lock-path rejection", err)
+	}
+}
+
+func TestNewDetachedFilesPrunesStaleStatusAndLocks(t *testing.T) {
+	dir := t.TempDir()
+	staleStatus := filepath.Join(dir, "launch-stale.status.json")
+	liveStatus := filepath.Join(dir, "launch-live.status.json")
+	staleLock := filepath.Join(dir, "launch-stale.json.lock")
+	liveLock := filepath.Join(dir, "launch-live.json.lock")
+	for _, path := range []string{staleStatus, liveStatus, staleLock, liveLock} {
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	old := time.Now().Add(-launchSpecLifetime - time.Minute)
-	if err := os.Chtimes(stale, old, old); err != nil {
-		t.Fatal(err)
+	for _, path := range []string{staleStatus, staleLock} {
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := newDetachedFiles(dir); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(stale); !os.IsNotExist(err) {
-		t.Fatalf("stale status kept: %v", err)
+	for _, path := range []string{staleStatus, staleLock} {
+		if _, err := os.Stat(path); !os.IsNotExist(err) {
+			t.Fatalf("stale launch file kept: %s: %v", path, err)
+		}
 	}
-	if _, err := os.Stat(live); err != nil {
-		t.Fatalf("live status removed: %v", err)
+	for _, path := range []string{liveStatus, liveLock} {
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("live launch file removed: %s: %v", path, err)
+		}
 	}
 }

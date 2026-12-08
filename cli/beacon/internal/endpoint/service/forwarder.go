@@ -66,8 +66,8 @@ type ForwarderSpec struct {
 // spec (UnitCurrent compares them, and a change would restart every connected forwarder on its next
 // upgrade). The Windows fields reach only Windows: the SCM registration and its stop budget for a
 // system endpoint, and a supervised process for a user endpoint. Vector drains for up to a minute
-// on its own; past the budget the stop ends its process, which loses nothing the disk buffer and
-// checkpoints do not keep.
+// on its own; past the budget the stop ends its process. That loses nothing: a checkpoint moves only
+// once Beacon Cloud accepted the line, so a batch in flight is read and sent again on the next start.
 func AsymptoteForwarderSpec() ForwarderSpec {
 	return ForwarderSpec{
 		Label:          ForwarderLabel,

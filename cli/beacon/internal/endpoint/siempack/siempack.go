@@ -6,12 +6,20 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 const logPathToken = "{{LOG_PATH}}"
 const inventoryLogPathToken = "{{INVENTORY_LOG_PATH}}"
 const backfillLogPathToken = "{{BACKFILL_LOG_PATH}}"
+
+// retainedLogPathsToken stands inside one quoted list item, as in include = ["{{RETAINED_LOG_PATHS}}"],
+// and becomes the runtime log and every archive the rotation keeps (path.1 through
+// path.<asymptoteobserve.DefaultRuntimeLogRotateArchives>), one quoted item each.
+const retainedLogPathsToken = "{{RETAINED_LOG_PATHS}}"
 
 // BackfillLogName is the file every Beacon Cloud connect stages the bounded session backfill in,
 // beside the runtime log. Its name does not start with the runtime log's, so readers of the runtime
@@ -41,7 +49,18 @@ func RenderLogPath(name, content, logPath string) string {
 		logPathToken, escape(logPath),
 		inventoryLogPathToken, escape(InventoryLogPath(logPath)),
 		backfillLogPathToken, escape(BackfillLogPath(logPath)),
+		retainedLogPathsToken, retainedLogPaths(logPath, escape),
 	).Replace(content)
+}
+
+// retainedLogPaths is what retainedLogPathsToken becomes: the escaped paths, each closing the quote
+// the template opened before it and opening the next.
+func retainedLogPaths(logPath string, escape func(string) string) string {
+	paths := []string{escape(logPath)}
+	for i := 1; i <= asymptoteobserve.DefaultRuntimeLogRotateArchives; i++ {
+		paths = append(paths, escape(logPath+"."+strconv.Itoa(i)))
+	}
+	return strings.Join(paths, `", "`)
 }
 
 // logPathEscaper returns how a path is written where the templates of that format place their

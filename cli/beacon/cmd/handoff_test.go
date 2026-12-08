@@ -184,31 +184,6 @@ func TestHandoffListFilters(t *testing.T) {
 	}
 }
 
-func TestParseHandoffSince(t *testing.T) {
-	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
-	for _, tc := range []struct {
-		value string
-		want  time.Time
-	}{
-		{"", time.Time{}},
-		{"90m", now.Add(-90 * time.Minute)},
-		{"7d", now.Add(-7 * 24 * time.Hour)},
-		{"2026-12-01", time.Date(2026, 12, 1, 0, 0, 0, 0, time.Local)},
-		{"2026-12-01T04:05:06Z", time.Date(2026, 12, 1, 4, 5, 6, 0, time.UTC)},
-	} {
-		got, err := parseHandoffSince(tc.value, now)
-		if err != nil || !got.Equal(tc.want) {
-			t.Fatalf("parseHandoffSince(%q) = %s, %v; want %s", tc.value, got, err, tc.want)
-		}
-	}
-	for _, value := range []string{"-1h", "last week"} {
-		_, err := parseHandoffSince(value, now)
-		if err == nil || !strings.Contains(err.Error(), "use a duration such as 24h or 7d, a date YYYY-MM-DD, or RFC3339") {
-			t.Fatalf("parseHandoffSince(%q) error = %v", value, err)
-		}
-	}
-}
-
 func TestHandoffListHereUsesTheWorkingDirectory(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)

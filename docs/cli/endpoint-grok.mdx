@@ -1,0 +1,86 @@
+---
+title: "beacon endpoint grok"
+description: "Collect endpoint telemetry from Grok Build session records"
+---
+
+## Command overview
+
+`beacon endpoint grok` reads the committed session files Grok Build keeps under `~/.grok/sessions` and converts them into Beacon [endpoint events](/concepts/core-concepts#endpoint-event).
+
+```bash title="Command syntax"
+beacon endpoint grok [command]
+```
+
+The live Grok hook integration remains available through `beacon endpoint hooks install --harness grok`. This command reads committed session files under `~/.grok/sessions/<url-escaped-working-directory>/<session-id>` and maps them into endpoint events, so it can backfill historical sessions and sessions that ran without the hooks. An explicit `--sessions-dir` reads another session directory instead.
+
+Every event is marked `harness.collection_method=poll`. Beacon reads what Grok Build already wrote, so nothing here can hold, allow, or deny a tool call. Reading is local and offline. Nothing this command does reaches the network.
+
+`sync` reads `chat_history.jsonl`, `events.jsonl`, `summary.json`, `prompt_context.json`, and terminal logs where present. It records prompt telemetry, command, tool, and file telemetry, and approval records Grok committed after the fact. It records `session.started` only: Grok's `turn_ended` record ends a turn, not a session — the next prompt appends to the same session — so sync records it as `session.context` carrying the turn number and outcome, and writes no `session.ended` rather than inventing one.
+
+## Commands
+
+| Command | Description |
+|---------|-------------|
+| `beacon endpoint grok sync` | Read new Grok Build session records into the runtime log |
+| `beacon endpoint grok status` | Show Grok Build sessions on this machine and how much has been collected |
+
+## Flags
+
+Both subcommands accept:
+
+| Flag | Description |
+|------|-------------|
+| `--sessions-dir <path>` | Grok session directory. Defaults to `~/.grok/sessions` |
+| `--state <path>` | Collector cursor file. Defaults to `~/.beacon/endpoint/state/grok-sessions.json` |
+| `--json` | Print the result as JSON |
+| `--user` | Use per-user endpoint paths. Enabled by default |
+| `--system` | Use system endpoint paths |
+
+`sync` also accepts:
+
+| Flag | Description |
+|------|-------------|
+| `--log-path <path>` | Runtime JSONL log path. Defaults to the resolved endpoint log |
+| `--print` | Print mapped events as JSON without writing them or advancing the cursor |
+| `--watch` | Sweep continuously on `--interval` instead of sweeping once and exiting |
+| `--interval <duration>` | Sweep interval for `--watch`. Defaults to `1m`, with a 5-second floor |
+| `--rotate-bytes <bytes>` | Rotate the runtime log at this many bytes while this sync writes it. Defaults to 10485760, the size every Beacon writer uses; must not be smaller. See [large backfills and log rotation](/runtimes/claude-code#large-backfills-and-log-rotation) |
+
+## Sweeping
+
+```bash title="Sweep once"
+beacon endpoint grok sync
+```
+
+```bash title="Preview without writing anything"
+beacon endpoint grok sync --print
+```
+
+`--print` is a dry run in both directions: it neither writes the runtime log nor advances the cursor.
+
+```bash title="Sweep continuously"
+beacon endpoint grok sync --watch --interval 5m
+```
+
+Unless the [scheduled session sync](/cli/endpoint-install#scheduled-session-sync) is on, nothing sweeps on its own. Run `sync` under whatever scheduler the platform already uses, or leave `--watch` running in the user context that owns Grok Build's session directory.
+
+A sweep reports lines it could not read.
+
+## Status
+
+```bash title="Show Grok Build sessions and collection progress"
+beacon endpoint grok status
+```
+
+Status reports how many sessions were found and how many Beacon has collected. A session counts as `collected` when the cursor's recorded update time is at or past the session's last modification and at least one event was read from it. A session that changed since the last sweep stays uncollected until a sync catches up.
+
+## Related
+
+<Columns cols={2}>
+  <Card title="Grok Build" icon="code" href="/runtimes/grok-build">
+    Telemetry coverage, hook setup, session-file recovery, and known gaps for the runtime.
+  </Card>
+  <Card title="Hooks" icon="plug" href="/cli/hooks">
+    Install and inspect live Grok Build hook telemetry.
+  </Card>
+</Columns>

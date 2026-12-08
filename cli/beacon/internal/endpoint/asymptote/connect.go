@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -15,6 +14,7 @@ import (
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/managedprivacy"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // Forwarder is the service-manager surface Connect and Disconnect need. service.ForwarderManager
@@ -51,8 +51,14 @@ type ConnectOptions struct {
 	InstallID string
 	// PrivacyMode controls the Vector-side transform before managed upload.
 	PrivacyMode string
-	// Backfill, when set, ships recent session history on this connect, first or not. Nil ships
-	// nothing recorded before the connection point.
+	// MetadataHash is what Metadata-only forwarding writes for digests, sizes and event ids
+	// (asymptoteobserve.MetadataHashPlain, Keyed or Omit; empty is plain). It is recorded in
+	// Standard mode too, so a later switch to Metadata-only keeps the choice.
+	MetadataHash string
+	// Backfill, when set, ships the session-store history of its window when this connect starts a
+	// new connection (see startForwarding). Nil ships no history recorded before the connection
+	// point; what an earlier connection to the same organization never had confirmed is sent
+	// either way.
 	Backfill *ConnectBackfill
 	Out      io.Writer
 	// Quiet leaves the progress lines (which Vector was found, that the account authorized the
@@ -69,7 +75,7 @@ type ConnectBackfill struct {
 	// they wrote since install. It runs before enrollment, so it never delays a step that holds a
 	// freshly issued key. Nil skips it.
 	Sync func() error
-	// Options bounds what StageBackfill copies.
+	// Options bounds the history a new connection stages.
 	Options BackfillOptions
 }
 
@@ -125,6 +131,11 @@ func Connect(ctx context.Context, opts ConnectOptions) (_ *ConnectResult, err er
 	if err != nil {
 		return nil, err
 	}
+	metadataHash, err := asymptoteobserve.NormalizeMetadataHash(opts.MetadataHash)
+	if err != nil {
+		return nil, err
+	}
+	keyed := metadataHashKeyed(privacyMode, metadataHash)
 	manager := opts.Forwarder
 	if manager == nil {
 		manager = service.ForwarderManager{UserMode: opts.UserMode}
@@ -184,11 +195,25 @@ func Connect(ctx context.Context, opts ConnectOptions) (_ *ConnectResult, err er
 	if err := ensureDir(opts.UserMode); err != nil {
 		return nil, err
 	}
+	// The key is made on the first connect that needs it, before the preflight that renders it,
+	// and kept afterwards: it belongs to the install id pinned below, not to this connect's key.
+	keyFile := ""
+	if keyed {
+		keyFile = MetadataHashKeyPath(opts.UserMode)
+		if err := EnsureMetadataHashKey(opts.UserMode, logPath); err != nil {
+			return nil, err
+		}
+	}
 	if err := preflightVectorConfig(vector.Path, Dir(opts.UserMode), RenderOptions{
-		LogPath:     logPath,
-		IngestURL:   preflightURL,
-		PrivacyMode: privacyMode,
+		LogPath:             logPath,
+		IngestURL:           preflightURL,
+		PrivacyMode:         privacyMode,
+		MetadataHash:        metadataHash,
+		MetadataHashKeyFile: keyFile,
 	}); err != nil {
+		return nil, err
+	}
+	if err := refuseReshapingLegacyQueue(opts.UserMode, previous, privacyMode, metadataHash, logPath, manager); err != nil {
 		return nil, err
 	}
 
@@ -251,17 +276,19 @@ func Connect(ctx context.Context, opts ConnectOptions) (_ *ConnectResult, err er
 	result.DeviceKey = ""
 	dataDir := DataDir(opts.UserMode)
 
-	// Validate the exact bytes the service will run before touching the service manager,
-	// so the privacy-mode change below never stops a working forwarder for a config Vector
-	// would refuse. The preflight already proved the template; what is new here is the
-	// server's ingest URL and the secrets file just written. Vector refuses a data_dir that
-	// does not exist, so create it first; a mode change clears and recreates it below.
+	// Validate the exact bytes the service will run before touching the service manager, so a
+	// config Vector would refuse never stops a working forwarder. The preflight already proved the
+	// template; what is new here is the server's ingest URL and the secrets file just written.
+	// Vector refuses a data_dir that does not exist, so create it first; startForwarding replaces
+	// it when this connect starts a new connection.
 	rendered, err := RenderVectorConfig(RenderOptions{
-		LogPath:     logPath,
-		IngestURL:   result.IngestURL,
-		SecretsFile: SecretsPath(opts.UserMode),
-		DataDir:     dataDir,
-		PrivacyMode: privacyMode,
+		LogPath:             logPath,
+		IngestURL:           result.IngestURL,
+		SecretsFile:         SecretsPath(opts.UserMode),
+		DataDir:             dataDir,
+		PrivacyMode:         privacyMode,
+		MetadataHash:        metadataHash,
+		MetadataHashKeyFile: keyFile,
 	})
 	if err != nil {
 		return nil, err
@@ -274,48 +301,40 @@ func Connect(ctx context.Context, opts ConnectOptions) (_ *ConnectResult, err er
 		return nil, err
 	}
 
-	dropStaged := false
-	if previous != nil {
-		previousMode, _ := managedprivacy.Normalize(previous.PrivacyMode)
-		if previousMode != privacyMode {
-			// Stop the forwarder before clearing its buffer so a running Vector
-			// cannot keep sending or recreate old-mode buffer files.
-			_ = manager.Unload()
-			if err := os.RemoveAll(dataDir); err != nil && !os.IsNotExist(err) {
-				return nil, fmt.Errorf("could not clear the buffer after a privacy mode change: %w", err)
-			}
-			if err := os.MkdirAll(dataDir, 0o700); err != nil {
-				return nil, err
-			}
-			// The buffer held lines in the old mode; the old staged copy goes with it. It stays
-			// linked until the restage below renames the new-mode copy over it, so that copy
-			// always gets a new inode for the inode-fingerprinted backfill source. Removing it
-			// first would free the inode for the restage to reuse.
-			dropStaged = true
+	// Settle where the forwarder resumes or starts, and stage what it sends from before that,
+	// before it (re)starts. Nothing here depends on how this connect writes event ids: lines Beacon
+	// Cloud confirmed are never sent again, and the rest are sent once, shaped as configured now.
+	// A forwarder an earlier version set up that, once stopped, still has events queued on disk
+	// keeps its config, which reads the key just written, until it has sent them. That config
+	// forwards as the previous connect set it up, so a connect that changes how it forwards fails
+	// rather than record settings nothing runs.
+	backfill, err := startForwarding(forwarding{
+		userMode: opts.UserMode,
+		logPath:  logPath,
+		dataDir:  dataDir,
+		previous: previous,
+		orgID:    result.OrganizationID,
+		backfill: opts.Backfill,
+		manager:  manager,
+		out:      out,
+		now:      now(),
+	})
+	var queue errLegacyQueue
+	switch {
+	case errors.As(err, &queue):
+		if !keptConfigFits(opts.UserMode, previous, privacyMode, metadataHash, result.IngestURL, logPath) {
+			// The connect stays pending, so nothing but another connect finishes it: repair and
+			// the upgrade leave an endpoint whose connect did not finish alone.
+			loadErr := manager.Load()
+			return nil, errors.Join(fmt.Errorf("%s; that config forwards with the previous connection's settings, so this connect did not record the new ones. The forwarder runs it again with the new key to send them: run `beacon endpoint connect` again, which switches it over once stopping it leaves nothing queued, or connect with the previous settings to finish now", queue.held()), loadErr)
 		}
-	}
-	// Staged before the forwarder (re)starts, so on a first connect the runtime source's connection
-	// point falls after every line staged here. A re-connect stages too: the runtime source resumes
-	// from its checkpoint, and the backfill source reads the restaged file as a new one, so history
-	// the agents wrote while the endpoint was not connected, or before a system endpoint could read
-	// it, still arrives. Lines the forwarder already shipped carry the same deterministic event.id.
-	var backfill *BackfillResult
-	if opts.Backfill != nil {
-		staged, err := StageBackfill(logPath, opts.Backfill.Options)
-		if err != nil {
-			fmt.Fprintf(out, "Session backfill was not staged: %v\n", err)
-		} else {
-			backfill = &staged
-		}
-	}
-	if dropStaged && (backfill == nil || backfill.Events == 0) {
-		// Nothing replaced the old-mode copy, so delete it rather than ship it.
-		if err := RemoveBackfill(logPath); err != nil {
-			return nil, fmt.Errorf("could not remove the staged session backfill: %w", err)
-		}
-	}
-	if err := atomicfile.Write(configPath, []byte(rendered), 0o644); err != nil {
+		fmt.Fprintf(out, "Beacon Cloud: %s.\n", queue.Error())
+	case err != nil:
 		return nil, err
+	default:
+		if err := atomicfile.Write(configPath, []byte(rendered), 0o644); err != nil {
+			return nil, err
+		}
 	}
 	firstConnectForwarderTouched = !reconnect
 	unitPath, err := manager.WriteUnit(vector.Path, configPath)
@@ -343,6 +362,7 @@ func Connect(ctx context.Context, opts ConnectOptions) (_ *ConnectResult, err er
 		VectorBin:        vector.Path,
 		VectorVersion:    vector.Version,
 		PrivacyMode:      privacyMode,
+		MetadataHash:     metadataHash,
 	}
 	if result.ExpiresAt != nil {
 		enrollment.ExpiresAt = *result.ExpiresAt
@@ -356,6 +376,7 @@ func Connect(ctx context.Context, opts ConnectOptions) (_ *ConnectResult, err er
 		DeviceID:       result.DeviceID,
 		OrganizationID: result.OrganizationID,
 		PrivacyMode:    privacyMode,
+		MetadataHash:   metadataHash,
 	}); err != nil {
 		return nil, err
 	}
@@ -398,7 +419,7 @@ type DisconnectOptions struct {
 	// KeepCredentials leaves enrollment.json and the secrets file in place.
 	KeepCredentials bool
 	// KeepForwarderState removes only the service and leaves everything else as it is: the
-	// credentials, vector.toml, Vector's checkpoints and buffer, the staged backfill and the
+	// credentials, vector.toml, Vector's checkpoints, the staged backfill and the
 	// managed_ingest block, so the endpoint still reads as connected and the next install's
 	// reconcile registers the service again where it left off. The Windows package's uninstall
 	// step gets it (through `endpoint uninstall --keep-config`): every MSI upgrade runs that step
@@ -409,7 +430,9 @@ type DisconnectOptions struct {
 
 // Disconnect stops and removes the forwarder and, unless asked to keep them, the local
 // credentials. Nothing is revoked server-side: that is done from the dashboard's Beacon
-// Endpoints page, and the CLI says so.
+// Endpoints page, and the CLI says so. Before the forwarder's state goes, what it had confirmed
+// sent is written to the ledger beside the runtime log, so the next connect to the same
+// organization sends what it never confirmed and nothing it did (see startForwarding).
 func Disconnect(opts DisconnectOptions) error {
 	manager := opts.Forwarder
 	if manager == nil {
@@ -429,6 +452,9 @@ func Disconnect(opts DisconnectOptions) error {
 	}
 	if opts.KeepForwarderState {
 		return errors.Join(problems...)
+	}
+	if err := ledgerDisconnect(opts.UserMode, opts.LogPath); err != nil {
+		problems = append(problems, fmt.Errorf("record what the forwarder sent: %w", err))
 	}
 	if err := RemoveBackfill(opts.LogPath); err != nil {
 		problems = append(problems, fmt.Errorf("remove staged session backfill: %w", err))
@@ -557,9 +583,4 @@ func newInstallID() (string, error) {
 // ForwarderStatus reports the service state of the forwarder for the selected mode.
 func ForwarderStatus(userMode bool) service.Status {
 	return service.ForwarderManager{UserMode: userMode}.Status()
-}
-
-// BufferBytes is the size of Vector's on-disk buffer and checkpoints.
-func BufferBytes(userMode bool) int64 {
-	return dirSize(filepath.Join(DataDir(userMode)))
 }

@@ -105,9 +105,12 @@ extensions:
   beacon_ingest:
     log_path: /var/log/beacon-agent/runtime.jsonl
     rotate_bytes: 10485760
-    rotate_archives: 5
 service:
   extensions: [health_check, beacon_ingest]
 ```
 
 `beacon endpoint install --system --log-access restricted` renders this; nothing else enables it.
+
+The log keeps at least 50 archives (`runtime.jsonl.1` through `.50`), which is what forwarding to
+Beacon Cloud and the SIEM packs reads from. Every writer rotates the same log, so `rotate_archives`
+on the exporter or this extension can only raise that: a smaller value is treated as 50.

@@ -77,6 +77,35 @@ func TestRetentionGuardRefusesTheRotationThatWouldDiscardItsOwnOutput(t *testing
 	}
 }
 
+// A writer that rotates with the default archive count keeps far more than the local views read,
+// so a guard that waited for rotation to delete its output would let a sweep report as retained
+// what no local view shows. The guard stops at the local view instead: with one event to a file it
+// places one event per file of LocalViewLogPaths, and the next is refused.
+func TestRetentionGuardKeepsItsOutputInsideTheLocalView(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runtime.jsonl")
+	guard := &RetentionGuard{}
+	opts := Options{Path: path, RotateSize: 1, Guard: guard}
+	view := LocalViewLogPaths(path)
+
+	for i := range view {
+		if _, err := AppendEvent(retentionEvent(i), opts); err != nil {
+			t.Fatalf("AppendEvent %d: %v", i, err)
+		}
+	}
+	if _, err := AppendEvent(retentionEvent(len(view)), opts); !errors.Is(err, ErrRetentionWindowFull) {
+		t.Fatalf("AppendEvent past the local view err = %v, want ErrRetentionWindowFull", err)
+	}
+	inView := retainedText(t, path, LocalViewArchives)
+	for i := range view {
+		if !strings.Contains(inView, "retention event "+strconv.Itoa(i)+`"`) {
+			t.Errorf("event %d left the local view:\n%s", i, inView)
+		}
+	}
+	if got := guard.Retained(); got != len(view) || guard.Written() != len(view) {
+		t.Errorf("Written() = %d, Retained() = %d, want %d each", guard.Written(), got, len(view))
+	}
+}
+
 // Rotating data that was already in the log before the guard wrote anything is ordinary rotation,
 // not the guard's output being lost, so it is allowed and does not use up the window.
 func TestRetentionGuardAllowsRotatingPreexistingDataBeforeItsFirstWrite(t *testing.T) {
