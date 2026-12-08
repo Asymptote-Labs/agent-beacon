@@ -108,7 +108,6 @@ func CollectOnce(opts CollectOptions) (summary Summary, err error) {
 	if listErr != nil && len(refs) == 0 {
 		return summary, listErr
 	}
-	refs = withoutTranscriptTwins(refs)
 	refs = sessionwindow.Recent(refs, opts.Since, func(r TraceRef) int64 { return r.UpdatedAtUnixMS })
 	summary.Traces = len(refs)
 	state, err := LoadState(opts.StatePath)
@@ -156,34 +155,6 @@ func CollectOnce(opts CollectOptions) (summary Summary, err error) {
 		return summary, errors.Join(errs...)
 	}
 	return summary, nil
-}
-
-// withoutTranscriptTwins drops an agent transcript that is the twin of a global-storage composer.
-//
-// Cursor 3.33 (Grok Build's desktop app) writes each desktop chat to both stores under one id.
-// Collected from both, the session was recorded twice: once from the composer, with its
-// reasoning, tool results and real workspace path, and again from the transcript, which has none
-// of those and a workspace decoded from a dash-encoded folder name. The composer is kept. A
-// subagent transcript is its own trace and is never a twin; a cursor-agent CLI chat has no
-// composer and is kept.
-func withoutTranscriptTwins(refs []TraceRef) []TraceRef {
-	composers := map[string]bool{}
-	for _, ref := range refs {
-		if ref.Kind == SourceGlobalStorage {
-			composers[ref.ID] = true
-		}
-	}
-	if len(composers) == 0 {
-		return refs
-	}
-	kept := refs[:0:0]
-	for _, ref := range refs {
-		if ref.Kind == SourceTranscript && ref.RelationshipType == "" && composers[ref.ID] {
-			continue
-		}
-		kept = append(kept, ref)
-	}
-	return kept
 }
 
 func collectTrace(store *Store, ref TraceRef, state *State, opts CollectOptions, summary *Summary) (bool, error) {

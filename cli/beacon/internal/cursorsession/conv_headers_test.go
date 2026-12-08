@@ -2,6 +2,7 @@ package cursorsession
 
 import (
 	"bytes"
+	"database/sql"
 	"os"
 	"path/filepath"
 	"strings"
@@ -81,5 +82,78 @@ func TestCollectComposerWithChunkedConversationHeaders(t *testing.T) {
 	}
 	if got := nested(composer[0], "session")["working_directory"]; got != "/work/grok-beacon-test" {
 		t.Fatalf("working_directory = %v, want the composer's workspaceIdentifier folder", got)
+	}
+}
+
+// Whether a desktop chat's transcript is a twin depends on its composerData key existing, not on
+// its headers being readable this sweep: Cursor writes the composer before its header chunks, and
+// a transcript collected in that window was recorded again once the headers landed. Status lists
+// what sync collects, so it leaves the twin out too.
+func TestTranscriptTwinOfComposerWithoutHeadersYet(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "state.vscdb")
+	writeCursorDB(t, dbPath, map[string]string{
+		"composerData:c-new": `{"composerId":"c-new","fullConversationHeadersOnly":[],"headerLog":{"chunkCount":1,"count":2}}`,
+	})
+	projects := t.TempDir()
+	dir := filepath.Join(projects, "work", "agent-transcripts", "c-new")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	line := `{"role":"user","message":{"content":[{"type":"text","text":"<user_query>\nhi\n</user_query>"}]}}` + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "c-new.jsonl"), []byte(line), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store, err := NewStore(dbPath, projects)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs, err := store.List()
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	if len(refs) != 0 {
+		t.Fatalf("List() = %+v, want the transcript twin left out", refs)
+	}
+	var out bytes.Buffer
+	summary, err := CollectOnce(CollectOptions{GlobalDBPath: dbPath, ProjectsDir: projects, Print: true, Out: &out})
+	if err != nil {
+		t.Fatalf("CollectOnce() error = %v", err)
+	}
+	if summary.Traces != 0 || out.Len() != 0 {
+		t.Fatalf("traces = %d, out = %q; want the transcript twin not collected", summary.Traces, out.String())
+	}
+}
+
+// A headerLog or workspaceIdentifier in a shape this reader does not know only turns off paging
+// or the workspace lookup; the composer and its inline headers are still read.
+func TestComposerWithUnknownHeaderLogAndWorkspaceShapes(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "state.vscdb")
+	writeCursorDB(t, dbPath, map[string]string{
+		"composerData:c-odd": `{"composerId":"c-odd","fullConversationHeadersOnly":[{"bubbleId":"u1","type":1}],"headerLog":"v2","workspaceIdentifier":["x"]}`,
+		"bubbleId:c-odd:u1":  `{"type":1,"text":"hi","createdAt":"2026-12-08T17:35:10.433Z"}`,
+	})
+	store, err := NewStore(dbPath, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs, err := store.List()
+	if err != nil {
+		t.Fatalf("List() error = %v", err)
+	}
+	if len(refs) != 1 || refs[0].ID != "c-odd" {
+		t.Fatalf("List() = %+v, want c-odd", refs)
+	}
+}
+
+// A failed read of the paged headers is an error, not a composer with no conversation.
+func TestConversationHeadersQueryErrorSurfaces(t *testing.T) {
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "state.vscdb"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	composer := composerData{HeaderLog: []byte(`{"chunkCount":1,"count":1}`)}
+	if _, err := conversationHeaders(db, "c-1", composer); err == nil {
+		t.Fatal("conversationHeaders() on a closed database: error = nil, want the query error")
 	}
 }

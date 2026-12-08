@@ -74,10 +74,12 @@ func (s *Store) Exists() bool {
 	return fileExists(s.GlobalDBPath) || dirExists(s.ProjectsDir)
 }
 
+// List is every trace a sync collects, with an agent transcript that is the twin of a
+// global-storage composer left out (see withoutTranscriptTwins), so status and sync agree.
 func (s *Store) List() ([]TraceRef, error) {
 	var refs []TraceRef
 	var errs []error
-	global, err := s.listGlobalStorage()
+	global, composers, err := s.listGlobalStorage()
 	if err != nil {
 		errs = append(errs, err)
 	}
@@ -86,7 +88,7 @@ func (s *Store) List() ([]TraceRef, error) {
 	if err != nil {
 		errs = append(errs, err)
 	}
-	refs = append(refs, transcripts...)
+	refs = append(refs, withoutTranscriptTwins(transcripts, composers)...)
 	sort.SliceStable(refs, func(i, j int) bool {
 		if refs[i].UpdatedAtUnixMS != refs[j].UpdatedAtUnixMS {
 			return refs[i].UpdatedAtUnixMS < refs[j].UpdatedAtUnixMS
@@ -96,23 +98,51 @@ func (s *Store) List() ([]TraceRef, error) {
 	return refs, errors.Join(errs...)
 }
 
-func (s *Store) listGlobalStorage() ([]TraceRef, error) {
+// withoutTranscriptTwins drops an agent transcript that is the twin of a global-storage composer.
+//
+// Cursor 3.33 (Grok Build's desktop app) writes each desktop chat to both stores under one id.
+// Collected from both, the session was recorded twice: once from the composer, with its
+// reasoning, tool results and real workspace path, and again from the transcript, which has none
+// of those and a workspace decoded from a dash-encoded folder name. The composer is kept. A twin
+// is any transcript whose id has a composerData key, whether or not the composer's headers could
+// be read this sweep: otherwise a chat would be recorded from its transcript before its headers
+// are written, then again from the composer. A subagent transcript is its own trace and is never
+// a twin; a cursor-agent CLI chat has no composer and is kept.
+func withoutTranscriptTwins(transcripts []TraceRef, composers map[string]bool) []TraceRef {
+	if len(composers) == 0 {
+		return transcripts
+	}
+	kept := transcripts[:0:0]
+	for _, ref := range transcripts {
+		if ref.RelationshipType == "" && composers[ref.ID] {
+			continue
+		}
+		kept = append(kept, ref)
+	}
+	return kept
+}
+
+// listGlobalStorage is the composers with conversation headers, plus the id of every composer
+// that exists at all, headers or not.
+func (s *Store) listGlobalStorage() ([]TraceRef, map[string]bool, error) {
 	if !fileExists(s.GlobalDBPath) {
-		return nil, nil
+		return nil, nil, nil
 	}
 	db, err := sessionsync.OpenSQLite(s.GlobalDBPath, "busy_timeout(1000)")
 	if err != nil {
-		return nil, fmt.Errorf("open Cursor global storage: %w", err)
+		return nil, nil, fmt.Errorf("open Cursor global storage: %w", err)
 	}
 	defer db.Close()
 
-	rows, err := db.Query(`SELECT key, value FROM cursorDiskKV WHERE key >= ? AND key < ? AND LENGTH(value) > 10`, composerDataPrefix, composerDataEnd)
+	rows, err := db.Query(`SELECT key, value FROM cursorDiskKV WHERE key >= ? AND key < ?`, composerDataPrefix, composerDataEnd)
 	if err != nil {
-		return nil, fmt.Errorf("read Cursor composers: %w", err)
+		return nil, nil, fmt.Errorf("read Cursor composers: %w", err)
 	}
 	defer rows.Close()
 
 	var refs []TraceRef
+	var errs []error
+	composers := map[string]bool{}
 	for rows.Next() {
 		var key string
 		var value []byte
@@ -124,11 +154,19 @@ func (s *Store) listGlobalStorage() ([]TraceRef, error) {
 		if id == "" {
 			continue
 		}
+		composers[id] = true
+		if len(value) <= 10 {
+			continue
+		}
 		var composer composerData
 		if err := json.Unmarshal(value, &composer); err != nil {
 			continue
 		}
-		composer.FullConversationHeadersOnly = conversationHeaders(db, id, composer)
+		composer.FullConversationHeadersOnly, err = conversationHeaders(db, id, composer)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("Cursor composer %s: %w", id, err))
+			continue
+		}
 		if len(composer.FullConversationHeadersOnly) == 0 {
 			continue
 		}
@@ -149,7 +187,10 @@ func (s *Store) listGlobalStorage() ([]TraceRef, error) {
 			SizeBytes:       int64(len(value)),
 		})
 	}
-	return refs, rows.Err()
+	if err := rows.Err(); err != nil {
+		errs = append(errs, fmt.Errorf("read Cursor composers: %w", err))
+	}
+	return refs, composers, errors.Join(errs...)
 }
 
 func (s *Store) listTranscripts() ([]TraceRef, error) {
@@ -273,15 +314,17 @@ func (s *Store) Read(ref TraceRef) ([]Record, error) {
 // Cursor 3.33 hold them inline; later ones leave fullConversationHeadersOnly empty and page them
 // into composerConvHeaders keys whose zero-padded chunk suffix sorts in order, with headerLog
 // saying how many chunks and headers are current. Only those are read: a key past ChunkCount or a
-// header past Count is a leftover of a longer earlier generation of the conversation.
-func conversationHeaders(db *sql.DB, id string, composer composerData) []conversationHeader {
-	if len(composer.FullConversationHeadersOnly) > 0 || composer.HeaderLog == nil || composer.HeaderLog.Count <= 0 || composer.HeaderLog.ChunkCount <= 0 {
-		return composer.FullConversationHeadersOnly
+// header past Count is a leftover of a longer earlier generation of the conversation. A failed
+// read of those keys is an error, not an empty conversation.
+func conversationHeaders(db *sql.DB, id string, composer composerData) ([]conversationHeader, error) {
+	log, ok := composer.headerLog()
+	if len(composer.FullConversationHeadersOnly) > 0 || !ok || log.Count <= 0 || log.ChunkCount <= 0 {
+		return composer.FullConversationHeadersOnly, nil
 	}
 	prefix := convHeadersPrefix + id + ":"
-	rows, err := db.Query(`SELECT value FROM cursorDiskKV WHERE key >= ? AND key < ? ORDER BY key LIMIT ?`, prefix, convHeadersPrefix+id+";", composer.HeaderLog.ChunkCount)
+	rows, err := db.Query(`SELECT value FROM cursorDiskKV WHERE key >= ? AND key < ? ORDER BY key LIMIT ?`, prefix, convHeadersPrefix+id+";", log.ChunkCount)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("read conversation headers: %w", err)
 	}
 	defer rows.Close()
 	var headers []conversationHeader
@@ -296,10 +339,13 @@ func conversationHeaders(db *sql.DB, id string, composer composerData) []convers
 		}
 		headers = append(headers, chunk...)
 	}
-	if len(headers) > composer.HeaderLog.Count {
-		headers = headers[:composer.HeaderLog.Count]
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read conversation headers: %w", err)
 	}
-	return headers
+	if len(headers) > log.Count {
+		headers = headers[:log.Count]
+	}
+	return headers, nil
 }
 
 func (s *Store) readGlobalStorage(ref TraceRef) ([]Record, error) {
@@ -320,7 +366,10 @@ func (s *Store) readGlobalStorage(ref TraceRef) ([]Record, error) {
 	if err := json.Unmarshal(raw, &composer); err != nil {
 		return nil, err
 	}
-	composer.FullConversationHeadersOnly = conversationHeaders(db, id, composer)
+	composer.FullConversationHeadersOnly, err = conversationHeaders(db, id, composer)
+	if err != nil {
+		return nil, err
+	}
 	records := make([]Record, 0, len(composer.FullConversationHeadersOnly))
 	model := ""
 	if composer.ModelConfig != nil {

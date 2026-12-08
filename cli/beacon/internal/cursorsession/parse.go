@@ -581,10 +581,8 @@ func (s *Store) resolveComposerWorkspace(db queryRower, id string, composer comp
 	if path := directoryFromContext(composer.Context); path != "" {
 		return path
 	}
-	if composer.WorkspaceIdentifier != nil {
-		if path := strings.TrimSpace(composer.WorkspaceIdentifier.URI.FSPath); path != "" {
-			return path
-		}
+	if path := composer.workspacePath(); path != "" {
+		return path
 	}
 	for i, header := range composer.FullConversationHeadersOnly {
 		if i >= 8 {
