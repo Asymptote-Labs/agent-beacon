@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	hookconfig "github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/logging"
 )
 
@@ -427,5 +428,76 @@ func TestCursorDesktopRelayReplyIsUnchanged(t *testing.T) {
 	local := runHookWithInput(t, runAgentThought, relayedCloudThought("56b95d2b-bed7-4c60-9141-0b165f5dddbe"))
 	if !reflect.DeepEqual(relayed, local) {
 		t.Fatalf("relayed run replied %#v, want the local reply %#v", relayed, local)
+	}
+}
+
+// cursorSessionStart is the payload Cursor 3.33 sends sessionStart, with the composer's id.
+func cursorSessionStart(conversationID string) map[string]interface{} {
+	return map[string]interface{}{
+		"conversation_id":     conversationID,
+		"generation_id":       "",
+		"model":               "grok-4.7-high",
+		"is_background_agent": false,
+		"composer_mode":       "agent",
+		"hook_event_name":     "sessionStart",
+		"cursor_version":      "3.33.23",
+		"workspace_roots":     []interface{}{"/repo"},
+	}
+}
+
+func TestCursorDraftComposersRecordNothing(t *testing.T) {
+	// No Beacon Cursor hooks, so the Claude Code hook Cursor also runs is not a duplicate.
+	writeCursorHooks(t, nil)
+	for _, id := range []string{
+		"empty-state-draft",
+		"draft-c4cb5deb-9277-4820-9316-5d39ac7d007d",
+		"tile-draft-2",
+	} {
+		for _, declared := range []string{"cursor", "claude"} {
+			t.Run(id+" through the "+declared+" hook", func(t *testing.T) {
+				logPath := setupCursorCompatRun(t, declared, "session-start")
+				t.Cleanup(func() { cursorDraftRun = false })
+				reply := runHookWithInput(t, runSessionStart, cursorSessionStart(id))
+				if n := countEndpointEvents(t, logPath); n != 0 {
+					t.Fatalf("wrote %d events for a draft, want 0", n)
+				}
+				if _, err := os.Stat(hookconfig.GetSessionLogFile("cursor", id)); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("draft left a session log behind (stat err %v)", err)
+				}
+				if len(reply) != 0 {
+					t.Fatalf("reply = %#v, want session-start's usual {}", reply)
+				}
+			})
+		}
+	}
+	t.Run("any other event under a draft id", func(t *testing.T) {
+		logPath := setupCursorCompatRun(t, "cursor", "prompt-submit")
+		t.Cleanup(func() { cursorDraftRun = false })
+		payload := cursorPromptPayload()
+		payload["conversation_id"] = "empty-state-draft"
+		reply := runHookWithInput(t, runPromptSubmit, payload)
+		if n := countEndpointEvents(t, logPath); n != 0 {
+			t.Fatalf("wrote %d events for a draft, want 0", n)
+		}
+		if reply["continue"] != true {
+			t.Fatalf("reply = %#v, want Cursor's usual no-op", reply)
+		}
+	})
+}
+
+func TestCursorSessionsThatAreNotDraftsStillRecord(t *testing.T) {
+	for _, id := range []string{
+		"3a25bd52-d37c-4286-87ae-c629e5ce8d52",
+		"bc-9af6e247-b89f-4ae9-9743-d5d5de5b8f81",
+		// Only a UUID after "draft-" makes a draft id in Cursor's own check.
+		"draft-notes",
+	} {
+		t.Run(id, func(t *testing.T) {
+			logPath := setupCursorCompatRun(t, "cursor", "session-start")
+			runHookWithInput(t, runSessionStart, cursorSessionStart(id))
+			if n := countEndpointEvents(t, logPath); n != 1 {
+				t.Fatalf("wrote %d events, want the session start recorded", n)
+			}
+		})
 	}
 }

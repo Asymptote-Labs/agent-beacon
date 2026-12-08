@@ -18,6 +18,13 @@ appears as a partial local session. To record cloud agents, set up
 recorded them as `agent.reasoning` and `subagent.stopped` events from your
 machine, under session ids that start with `bc-` or `task-call-`.
 
+Cursor 3.33 (also shipped as the Grok Build desktop app) runs the session
+start hook even for a chat that is still a draft, such as the empty chat a
+window opens with. Sending the draft starts a new session with its own id, so
+Beacon records nothing for a draft. Beacon v1.3.74 and earlier recorded each one
+as a lone `session.started` event under the session id `empty-state-draft` or
+`draft-<uuid>`.
+
 ## Prerequisites
 
 Before enabling Cursor hooks, make sure:

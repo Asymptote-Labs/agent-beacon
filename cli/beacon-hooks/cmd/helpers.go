@@ -28,11 +28,17 @@ var duplicateCursorRun bool
 // raised by the run that leaves no record; see cortexRecordsThisHook.
 var duplicateCortexRun bool
 
+// cursorDraftRun is set when this run is the Cursor desktop app running a hook for a composer that
+// is still a draft. Such a run writes no events and leaves no session behind; see
+// cursorDraftComposer.
+var cursorDraftRun bool
+
 // readStdinJSON decodes JSON from stdin into a map.
 func readStdinJSON() (map[string]interface{}, error) {
 	declaredPlatform = platformFlag
 	duplicateCursorRun = false
 	duplicateCortexRun = false
+	cursorDraftRun = false
 	relayedCloudRun := false
 	var input map[string]interface{}
 	err := json.NewDecoder(os.Stdin).Decode(&input)
@@ -40,13 +46,14 @@ func readStdinJSON() (map[string]interface{}, error) {
 		applyPayloadPlatformOverride(input)
 		duplicateCursorRun = declaredPlatform == "claude" && platformFlag == "cursor" && cursorRecordsThisHook(hookCommand, input)
 		relayedCloudRun = platformFlag == "cursor" && cursorRelaysCloudAgent(input)
+		cursorDraftRun = platformFlag == "cursor" && cursorDraftComposer(input)
 		duplicateCortexRun = declaredPlatform == "claude" && platformFlag == cortexPlatform && cortexRecordsThisHook(hookCommand)
 		if platformFlag == "claude" {
 			recordClaudeTranscriptsOutsideStore(input)
 		}
 	}
 	noteAuggiePayload(input)
-	logging.SuppressEndpointEvents(duplicateCursorRun || relayedCloudRun || duplicateCortexRun)
+	logging.SuppressEndpointEvents(duplicateCursorRun || relayedCloudRun || cursorDraftRun || duplicateCortexRun)
 	return input, err
 }
 
