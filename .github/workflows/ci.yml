@@ -571,6 +571,39 @@ jobs:
   # for windows/amd64; this proves the per-OS implementations behave -- file locking through
   # LockFileEx, file identity through GetFileInformationByHandle, and process liveness through
   # OpenProcess, none of which a cross-compile exercises at all.
+  # Beacon's redaction checked against an independent detector set: credentials of many
+  # providers, placed in every text field of an event, must be found by TruffleHog in the raw event
+  # and by nothing after SanitizeEvent (pkg/asymptoteobserve/redaction_leak_test.go). It also runs
+  # the share secret scan (cli/beacon/cmd/share_secrets.go) against the real binary. TruffleHog
+  # runs with verification and self-update off, so it contacts no provider.
+  redaction-leak-check:
+    runs-on: ubuntu-latest
+    env:
+      TRUFFLEHOG_VERSION: 3.100.1
+      TRUFFLEHOG_SHA256: b2460688116f29ce33f1afe16d14fef3fa3db928e74ba55a6c9fed392c60ad69
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-go
+        with:
+          modules: |
+            cli/beacon
+            pkg/asymptoteobserve
+      - name: Install pinned TruffleHog
+        run: |
+          archive="trufflehog_${TRUFFLEHOG_VERSION}_linux_amd64.tar.gz"
+          curl -fsSL -o "$RUNNER_TEMP/$archive" "https://github.com/trufflesecurity/trufflehog/releases/download/v${TRUFFLEHOG_VERSION}/$archive"
+          echo "${TRUFFLEHOG_SHA256}  $RUNNER_TEMP/$archive" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/trufflehog"
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/trufflehog" trufflehog
+          "$RUNNER_TEMP/trufflehog/trufflehog" --version
+          echo "BEACON_TEST_TRUFFLEHOG_BIN=$RUNNER_TEMP/trufflehog/trufflehog" >> "$GITHUB_ENV"
+      - name: Redaction leaves nothing TruffleHog finds
+        working-directory: pkg/asymptoteobserve
+        run: go test -count=1 -run 'TestRedactionLeaves' -v .
+      - name: Share secret scan against real TruffleHog
+        working-directory: cli/beacon
+        run: go test -count=1 -run 'TruffleHog' -v ./cmd/
+
   windows-test:
     runs-on: windows-2025
     # Bounded because a hang here is a plausible failure mode rather than a hypothetical: a pipe
