@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/dashboard"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/pricing"
 )
 
 func TestEndpointTracesDiffCommandPlainAndJSON(t *testing.T) {
@@ -184,5 +186,52 @@ func TestEndpointTracesDiffTruncatesLongCommandsInPlainOnly(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), longCmd) {
 		t.Fatalf("expected full command in json output, got:\n%s", buf.String())
+	}
+}
+
+func TestEndpointTracesDiffFailsOnInvalidPricingOverrides(t *testing.T) {
+	logPath, _, _ := traceHistoryFixture(t, false, "")
+	events := []map[string]interface{}{
+		{
+			"timestamp": "2026-10-12T10:00:00Z",
+			"event":     map[string]interface{}{"id": "a1", "action": "token.usage", "category": "metric"},
+			"harness":   map[string]interface{}{"name": "codex_cli"},
+			"session":   map[string]interface{}{"id": "pa"},
+			"model":     "gpt-5",
+			"gen_ai":    map[string]interface{}{"usage": map[string]interface{}{"input_tokens": 100, "output_tokens": 50}},
+		},
+		{
+			"timestamp": "2026-10-12T11:00:00Z",
+			"event":     map[string]interface{}{"id": "b1", "action": "token.usage", "category": "metric"},
+			"harness":   map[string]interface{}{"name": "codex_cli"},
+			"session":   map[string]interface{}{"id": "pb"},
+			"model":     "gpt-5",
+			"gen_ai":    map[string]interface{}{"usage": map[string]interface{}{"input_tokens": 100, "output_tokens": 50}},
+		},
+	}
+	var raw strings.Builder
+	for _, ev := range events {
+		b, err := json.Marshal(ev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw.Write(b)
+		raw.WriteByte('\n')
+	}
+	if err := os.WriteFile(logPath, []byte(raw.String()), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	overridesPath := pricing.DefaultOverridesPath(true)
+	if err := os.MkdirAll(filepath.Dir(overridesPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(overridesPath, []byte(`{"schema":"beacon.pricing.overrides/v1","models":{"gpt-5":{"input_usd_per_mtok":-1,"output_usd_per_mtok":8}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	err := endpointTracesDiffCmd.RunE(endpointTracesDiffCmd, []string{"session:codex_cli:pa", "session:codex_cli:pb"})
+	if err == nil {
+		t.Fatal("expected CLI traces diff to fail on invalid pricing overrides file")
 	}
 }

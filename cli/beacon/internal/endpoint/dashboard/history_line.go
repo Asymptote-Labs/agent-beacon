@@ -8,15 +8,18 @@ import (
 	"sync"
 )
 
-// historyRawKeys are the keys of an event's raw payload that the trace projection reads. The raw
+// historyRawKeys are the keys of an event's raw payload that the trace projection and token
+// aggregator read. The raw
 // payload is the runtime's own record of the event, usually as large as everything else in the
 // line together, and the rest of the event already holds what Beacon kept from it, redacted and
 // bounded. The store keeps these keys and drops the rest, which halves what it stores. A test fails
 // if the dashboard package reads a raw key that is missing here.
 var historyRawKeys = map[string]bool{
+	"codex_session":        true,
 	"first_prompt":         true,
 	"last_refreshed_at":    true,
 	"metric_name":          true,
+	"metric_temporality":   true,
 	"namespace_id":         true,
 	"namespace_name":       true,
 	"namespace_slug":       true,
@@ -30,7 +33,10 @@ var historyRawKeys = map[string]bool{
 	"shared_url":           true,
 	"shared_visibility":    true,
 	"sharedUrl":            true,
+	"source":               true,
 	"synced_at":            true,
+	"token_source":         true,
+	"turn_start_timestamp": true,
 	"visibility":           true,
 }
 

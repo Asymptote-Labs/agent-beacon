@@ -49,6 +49,46 @@ func historyShow(logPath, id string, query TraceQuery) (TraceShowResultV1, bool,
 	return store.show(sourceID, id, query)
 }
 
+// historyTraceRawEvents loads every stored event line of one trace from history.db in trace
+// sequence order so rotated or rotation-spanning traces aggregate tokens identically to JSONL.
+func historyTraceRawEvents(logPath, id string) ([]schema.Event, bool, error) {
+	store, sourceID, err := openCaughtUpHistory(logPath)
+	if err != nil {
+		return nil, false, err
+	}
+	defer store.close()
+	return store.rawEvents(sourceID, id)
+}
+
+func (s *historyStore) rawEvents(sourceID int64, id string) ([]schema.Event, bool, error) {
+	rows, err := s.db.Query(`SELECT line FROM events WHERE source_id = ? AND trace_key = ? ORDER BY seq`, sourceID, id)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rows.Close()
+	var events []schema.Event
+	for rows.Next() {
+		var compressed []byte
+		if err := rows.Scan(&compressed); err != nil {
+			return nil, false, err
+		}
+		raw, err := decompressLine(compressed)
+		if err != nil {
+			return nil, false, err
+		}
+		var event schema.Event
+		if err := json.Unmarshal(raw, &event); err != nil {
+			return nil, false, err
+		}
+		normalizeDashboardEvent(&event)
+		events = append(events, event)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	return events, len(events) > 0, nil
+}
+
 func openCaughtUpHistory(logPath string) (*historyStore, int64, error) {
 	store, err := openHistoryStore(false)
 	if err != nil {

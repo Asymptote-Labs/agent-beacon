@@ -32,10 +32,16 @@ type TraceDiffResultV1 struct {
 	A        TraceDiffSideV1              `json:"a"`
 	B        TraceDiffSideV1              `json:"b"`
 	Tokens   TraceDiffTokensCompareV1     `json:"tokens"`
+	Pricing  *TraceDiffPricingV1          `json:"pricing,omitempty"`
 	Tools    TraceDiffToolComparisonV1    `json:"tools"`
 	Commands TraceDiffCommandComparisonV1 `json:"commands"`
 	Files    TraceDiffFilesComparisonV1   `json:"files"`
 	Events   TraceDiffEventComparisonV1   `json:"events"`
+}
+
+// TraceDiffPricingV1 captures pricing overrides provenance and load errors for dashboard callers.
+type TraceDiffPricingV1 struct {
+	Overrides *tokens.PricingOverrides `json:"overrides,omitempty"`
 }
 
 // TraceDiffSideV1 holds the summary and computed activity breakdown for one trace in a diff.
@@ -202,8 +208,8 @@ func DiffTraces(logPath, idA, idB string, opts TraceDiffOptions) (TraceDiffResul
 		return TraceDiffResultV1{}, err
 	}
 
-	sideA, eventsByTypeA := summarizeDiffSide(showA, rawA, pricer)
-	sideB, eventsByTypeB := summarizeDiffSide(showB, rawB, pricer)
+	sideA, eventsByTypeA := summarizeDiffSide(logPath, idA, showA, rawA, pricer)
+	sideB, eventsByTypeB := summarizeDiffSide(logPath, idB, showB, rawB, pricer)
 
 	return TraceDiffResultV1{
 		A: sideA,
@@ -213,6 +219,7 @@ func DiffTraces(logPath, idA, idB string, opts TraceDiffOptions) (TraceDiffResul
 			B:     sideB.Tokens,
 			Delta: subtractDiffTokens(sideA.Tokens, sideB.Tokens),
 		},
+		Pricing:  diffPricingSummary(pricer),
 		Tools:    compareDiffTools(sideA, sideB),
 		Commands: compareDiffCommands(sideA, sideB),
 		Files: TraceDiffFilesComparisonV1{
@@ -246,9 +253,34 @@ func readRawTraceEventsPair(logPath, idA, idB string) ([]schema.Event, []schema.
 	return rawA, rawB, nil
 }
 
-func computeDiffTokens(summary asymptoteobserve.TraceSummaryV1, raw []schema.Event, pricer *pricing.Pricer) TraceDiffTokensV1 {
-	if len(raw) > 0 {
-		report := tokens.Aggregate(raw, tokens.Options{Pricer: pricer})
+func diffPricingSummary(pricer *pricing.Pricer) *TraceDiffPricingV1 {
+	if pricer == nil {
+		return nil
+	}
+	if o := pricer.Overrides(); o != nil {
+		return &TraceDiffPricingV1{
+			Overrides: &tokens.PricingOverrides{
+				Path:    o.Path(),
+				SHA256:  o.SHA256(),
+				Models:  len(o.Models()),
+				Aliases: len(o.Aliases()),
+			},
+		}
+	}
+	if path, err := pricer.OverridesError(); err != nil {
+		return &TraceDiffPricingV1{
+			Overrides: &tokens.PricingOverrides{
+				Path:  path,
+				Error: err.Error(),
+			},
+		}
+	}
+	return nil
+}
+
+func computeDiffTokens(logPath, id string, expectedEvents int, summary asymptoteobserve.TraceSummaryV1, raw []schema.Event, pricer *pricing.Pricer) TraceDiffTokensV1 {
+	aggregate := func(events []schema.Event, source string) TraceDiffTokensV1 {
+		report := tokens.Aggregate(events, tokens.Options{Pricer: pricer})
 		u := report.Totals
 		return TraceDiffTokensV1{
 			InputTokens:                u.InputTokens,
@@ -262,8 +294,22 @@ func computeDiffTokens(summary asymptoteobserve.TraceSummaryV1, raw []schema.Eve
 			EstimatedCostUSD:           u.EstimatedCostUSD,
 			EffectiveCostUSD:           u.EffectiveCostUSD,
 			CostSource:                 u.CostSource,
-			Source:                     "events",
+			Source:                     source,
 		}
+	}
+	if expectedEvents == 0 {
+		return TraceDiffTokensV1{Source: "none"}
+	}
+	// Use JSONL events only when they hold every event of the trace; when early events have
+	// rotated out while later ones remain, reading only JSONL would undercount the trace.
+	if len(raw) == expectedEvents {
+		return aggregate(raw, "events")
+	}
+	if histRaw, ok, err := historyTraceRawEvents(logPath, id); err == nil && ok {
+		return aggregate(histRaw, "history")
+	}
+	if len(raw) > 0 {
+		return aggregate(raw, "partial_events")
 	}
 	if summary.TokenUsage != nil {
 		u := summary.TokenUsage
@@ -313,7 +359,7 @@ type diffCallAccumulator struct {
 	failed  bool
 }
 
-func summarizeDiffSide(show asymptoteobserve.TraceShowResultV1, raw []schema.Event, pricer *pricing.Pricer) (TraceDiffSideV1, map[string]int) {
+func summarizeDiffSide(logPath, id string, show asymptoteobserve.TraceShowResultV1, raw []schema.Event, pricer *pricing.Pricer) (TraceDiffSideV1, map[string]int) {
 	calls := make([]*diffCallAccumulator, 0)
 	byCallID := map[string]*diffCallAccumulator{}
 	byTwin := map[string]*diffCallAccumulator{}
@@ -412,7 +458,7 @@ func summarizeDiffSide(show asymptoteobserve.TraceShowResultV1, raw []schema.Eve
 
 	side := TraceDiffSideV1{
 		Trace:         show.Trace,
-		Tokens:        computeDiffTokens(show.Trace, raw, pricer),
+		Tokens:        computeDiffTokens(logPath, id, len(show.Events), show.Trace, raw, pricer),
 		ToolCalls:     len(calls),
 		FailedTools:   failedTools,
 		ErrorEvents:   errorEvents,

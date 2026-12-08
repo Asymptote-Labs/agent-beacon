@@ -15,6 +15,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/pricing"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/tokens"
 )
 
 func TestDiffTracesComparesTokensToolsCommandsFilesAndExcludesApprovals(t *testing.T) {
@@ -202,24 +203,41 @@ func TestDiffTracesComparesTokensToolsCommandsFilesAndExcludesApprovals(t *testi
 	}
 }
 
-func TestDiffTracesFallsBackToHistorySummaryWhenRawLogPruned(t *testing.T) {
+func TestDiffTracesDeduplicatesHistoryEventsWhenRawLogPruned(t *testing.T) {
 	testenv.SetHome(t, t.TempDir())
 	withHistory(t)
 
-	evA := testSchemaEvent("2026-06-11T10:00:00Z", "claude_code", "token.usage", "metric", "repo-a")
-	evA.Event.ID = "h-a1"
-	evA.Session = &schema.SessionInfo{ID: "hist-a"}
-	evA.GenAI = &schema.GenAIInfo{Usage: &schema.GenAIUsageInfo{InputTokens: int64Ptr(300), OutputTokens: int64Ptr(50), CostUSD: float64Ptr(0.01)}}
+	// Trace A: cumulative input datapoints (100 -> 300) that AddTraceUsage sums to 400 on
+	// TraceSummaryV1 while tokens.Aggregate deduplicates to 300.
+	evA1 := testSchemaEvent("2026-06-11T10:00:00Z", "claude_code", "token.usage", "metric", "repo-a")
+	evA1.Event.ID = "h-a1"
+	evA1.Session = &schema.SessionInfo{ID: "hist-a"}
+	evA1.Model = "claude-sonnet-4-5"
+	evA1.GenAI = &schema.GenAIInfo{Usage: &schema.GenAIUsageInfo{InputTokens: int64Ptr(100)}}
+	evA1.Raw = map[string]interface{}{"metric_temporality": "cumulative", "metric_name": "gen_ai.client.token.usage"}
+
+	evA2 := testSchemaEvent("2026-06-11T10:01:00Z", "claude_code", "token.usage", "metric", "repo-a")
+	evA2.Event.ID = "h-a2"
+	evA2.Session = evA1.Session
+	evA2.Model = "claude-sonnet-4-5"
+	evA2.GenAI = &schema.GenAIInfo{Usage: &schema.GenAIUsageInfo{InputTokens: int64Ptr(300)}}
+	evA2.Raw = map[string]interface{}{"metric_temporality": "cumulative", "metric_name": "gen_ai.client.token.usage"}
+
+	evA3 := testSchemaEvent("2026-06-11T10:01:30Z", "claude_code", "token.usage", "metric", "repo-a")
+	evA3.Event.ID = "h-a3"
+	evA3.Session = evA1.Session
+	evA3.Model = "claude-sonnet-4-5"
+	evA3.GenAI = &schema.GenAIInfo{Usage: &schema.GenAIUsageInfo{OutputTokens: int64Ptr(50)}}
 
 	evB := testSchemaEvent("2026-06-11T11:00:00Z", "claude_code", "token.usage", "metric", "repo-a")
 	evB.Event.ID = "h-b1"
 	evB.Session = &schema.SessionInfo{ID: "hist-b"}
 	evB.GenAI = &schema.GenAIInfo{Usage: &schema.GenAIUsageInfo{InputTokens: int64Ptr(450), OutputTokens: int64Ptr(100), CostUSD: float64Ptr(0.02)}}
 
-	logPath := newTestLog(t, marshalEvents(t, evA, evB))
+	logPath := newTestLog(t, marshalEvents(t, evA1, evA2, evA3, evB))
 	optIn(t, logPath)
 
-	// Prune the live JSONL log so ShowTrace reads from history.db and token aggregation falls back to TraceSummaryV1.TokenUsage.
+	// Prune the live JSONL log so both traces are served from history.db.
 	if err := os.Remove(logPath); err != nil {
 		t.Fatalf("remove log: %v", err)
 	}
@@ -228,11 +246,69 @@ func TestDiffTracesFallsBackToHistorySummaryWhenRawLogPruned(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DiffTraces from history.db failed: %v", err)
 	}
-	if diff.A.Tokens.Source != "summary" || diff.B.Tokens.Source != "summary" {
-		t.Fatalf("sources = %q / %q, want summary/summary", diff.A.Tokens.Source, diff.B.Tokens.Source)
+	if diff.A.Tokens.Source != "history" || diff.B.Tokens.Source != "history" {
+		t.Fatalf("sources = %q / %q, want history/history", diff.A.Tokens.Source, diff.B.Tokens.Source)
 	}
-	if diff.Tokens.Delta.TotalTokens != 200 || math.Abs(diff.Tokens.Delta.ReportedCostUSD-0.01) > 1e-9 {
-		t.Fatalf("summary delta = %+v", diff.Tokens.Delta)
+	// Cumulative 100 -> 300 in plus 50 out deduplicates to 350 total (not 450 summed).
+	if diff.Tokens.A.InputTokens != 300 || diff.Tokens.A.OutputTokens != 50 || diff.Tokens.A.TotalTokens != 350 {
+		t.Fatalf("history tokens A = %+v, want 300 in / 50 out / 350 total", diff.Tokens.A)
+	}
+	if diff.Tokens.A.EstimatedCostUSD <= 0 || diff.Tokens.A.CostSource != tokens.CostSourceEstimated {
+		t.Fatalf("history cost A = %+v, want estimated cost", diff.Tokens.A)
+	}
+	if diff.Tokens.Delta.TotalTokens != 200 || math.Abs(diff.Tokens.Delta.ReportedCostUSD-0.02) > 1e-9 {
+		t.Fatalf("history delta = %+v", diff.Tokens.Delta)
+	}
+}
+
+func TestDiffTracesSpanningRotationBoundaryUsesFullHistory(t *testing.T) {
+	testenv.SetHome(t, t.TempDir())
+	withHistory(t)
+
+	// Trace A has two delta turns; Trace B is live.
+	evA1 := testSchemaEvent("2026-06-11T10:00:00Z", "codex_cli", "token.usage", "metric", "repo-a")
+	evA1.Event.ID = "rot-a1"
+	evA1.Session = &schema.SessionInfo{ID: "rot-a"}
+	evA1.Model = "gpt-5"
+	evA1.GenAI = &schema.GenAIInfo{Usage: &schema.GenAIUsageInfo{InputTokens: int64Ptr(1000), OutputTokens: int64Ptr(100)}}
+	evA1.Raw = map[string]interface{}{"source": "codex_turn_span", "turn_id": "t1"}
+
+	evA2 := testSchemaEvent("2026-06-11T10:01:00Z", "codex_cli", "token.usage", "metric", "repo-a")
+	evA2.Event.ID = "rot-a2"
+	evA2.Session = evA1.Session
+	evA2.Model = "gpt-5"
+	evA2.GenAI = &schema.GenAIInfo{Usage: &schema.GenAIUsageInfo{InputTokens: int64Ptr(2000), OutputTokens: int64Ptr(200)}}
+	evA2.Raw = map[string]interface{}{"source": "codex_turn_span", "turn_id": "t2"}
+
+	evB := testSchemaEvent("2026-06-11T11:00:00Z", "codex_cli", "token.usage", "metric", "repo-a")
+	evB.Event.ID = "rot-b1"
+	evB.Session = &schema.SessionInfo{ID: "rot-b"}
+	evB.Model = "gpt-5"
+	evB.GenAI = &schema.GenAIInfo{Usage: &schema.GenAIUsageInfo{InputTokens: int64Ptr(500), OutputTokens: int64Ptr(50)}}
+	evB.Raw = map[string]interface{}{"source": "codex_turn_span", "turn_id": "tb1"}
+
+	logPath := newTestLog(t, marshalEvents(t, evA1))
+	optIn(t, logPath)
+
+	// Simulate log rotation pruning the archive holding evA1 while a new active log holds evA2 and evB.
+	if err := os.Remove(logPath); err != nil {
+		t.Fatalf("remove rotated log: %v", err)
+	}
+	writeTestLog(t, logPath, marshalEvents(t, evA2, evB)...)
+
+	diff, err := DiffTraces(logPath, "session:codex_cli:rot-a", "session:codex_cli:rot-b", TraceDiffOptions{UserMode: true})
+	if err != nil {
+		t.Fatalf("DiffTraces across rotation boundary failed: %v", err)
+	}
+	if diff.A.Tokens.Source != "history" || diff.B.Tokens.Source != "events" {
+		t.Fatalf("sources = %q / %q, want history/events", diff.A.Tokens.Source, diff.B.Tokens.Source)
+	}
+	// Trace A must include both rot-a1 and rot-a2 (3000 in / 300 out), not just rot-a2!
+	if diff.Tokens.A.InputTokens != 3000 || diff.Tokens.A.OutputTokens != 300 || diff.Tokens.A.TotalTokens != 3300 {
+		t.Fatalf("rotated boundary tokens A = %+v, want 3000 in / 300 out / 3300 total", diff.Tokens.A)
+	}
+	if diff.Tokens.Delta.TotalTokens != (550 - 3300) {
+		t.Fatalf("delta total = %d, want -2750", diff.Tokens.Delta.TotalTokens)
 	}
 }
 
@@ -367,5 +443,52 @@ func TestTraceDiffHTTPHandler(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got.Files.Modified.OnlyA, []string{"a.go"}) || !reflect.DeepEqual(got.Files.Modified.OnlyB, []string{"b.go"}) {
 		t.Fatalf("unexpected HTTP diff files = %+v", got.Files.Modified)
+	}
+}
+
+func TestTraceDiffHTTPHandlerReportsInvalidPricingOverrides(t *testing.T) {
+	testenv.SetHome(t, t.TempDir())
+	withoutHistory(t)
+
+	evA := testSchemaEvent("2026-06-11T10:00:00Z", "codex_cli", "token.usage", "metric", "repo-a")
+	evA.Event.ID = "ov-a1"
+	evA.Session = &schema.SessionInfo{ID: "ova"}
+	evA.Model = "gpt-5"
+	evA.GenAI = &schema.GenAIInfo{Usage: &schema.GenAIUsageInfo{InputTokens: int64Ptr(1000), OutputTokens: int64Ptr(200)}}
+
+	evB := testSchemaEvent("2026-06-11T11:00:00Z", "codex_cli", "token.usage", "metric", "repo-a")
+	evB.Event.ID = "ov-b1"
+	evB.Session = &schema.SessionInfo{ID: "ovb"}
+	evB.Model = "gpt-5"
+	evB.GenAI = &schema.GenAIInfo{Usage: &schema.GenAIUsageInfo{InputTokens: int64Ptr(1000), OutputTokens: int64Ptr(200)}}
+
+	logPath := newTestLog(t, marshalEvents(t, evA, evB))
+	overridesPath := pricing.DefaultOverridesPath(true)
+	if err := os.MkdirAll(filepath.Dir(overridesPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(overridesPath, []byte(`{"schema":"beacon.pricing.overrides/v1","models":{"gpt-5":{"input_usd_per_mtok":-1,"output_usd_per_mtok":8}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	handler, err := Handler(Options{UserMode: true, LogPath: logPath})
+	if err != nil {
+		t.Fatalf("Handler returned error: %v", err)
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/trace/diff?a=session:codex_cli:ova&b=session:codex_cli:ovb", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	var got TraceDiffResultV1
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if got.Pricing == nil || got.Pricing.Overrides == nil || got.Pricing.Overrides.Path != overridesPath || got.Pricing.Overrides.Error == "" {
+		t.Fatalf("pricing overrides = %+v, want error for invalid file", got.Pricing)
+	}
+	// Degrades to catalog list prices: gpt-5 1000*$1.25/1M + 200*$10/1M = $0.00325.
+	if math.Abs(got.Tokens.A.EstimatedCostUSD-0.00325) > 1e-9 {
+		t.Fatalf("estimated cost = %v, want catalog list fallback 0.00325", got.Tokens.A.EstimatedCostUSD)
 	}
 }

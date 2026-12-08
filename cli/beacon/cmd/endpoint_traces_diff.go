@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/dashboard"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/pricing"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
@@ -27,8 +28,14 @@ var endpointTracesDiffCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		logPath := endpointTraceLogPath()
 		offerTraceHistory(logPath, true)
+		userMode := endpointUserMode()
+		pricer, err := pricing.LoadPricer(pricing.Default(), pricing.DefaultOverridesPath(userMode), false)
+		if err != nil {
+			return err
+		}
 		diff, err := dashboard.DiffTraces(logPath, args[0], args[1], dashboard.TraceDiffOptions{
-			UserMode: endpointUserMode(),
+			UserMode: userMode,
+			Pricer:   pricer,
 		})
 		if err != nil {
 			return err
