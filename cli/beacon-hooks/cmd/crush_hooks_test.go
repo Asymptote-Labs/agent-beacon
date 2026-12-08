@@ -184,8 +184,7 @@ func TestCrushEveryPayloadIsSilentAndExitsZero(t *testing.T) {
 					}
 				}
 				if command, ok := written["command"].(map[string]interface{}); ok {
-					// Only Crush's own `Exit code N` trailer may yield one (TestCrushBashExitCodeOnlyFromCrushTrailer).
-					if _, has := command["exit_code"]; has && fixture.name != "post_tool_use_bash_exit_code" {
+					if _, has := command["exit_code"]; has {
 						t.Errorf("command.exit_code = %v; this payload reports none, so none may be written", command["exit_code"])
 					}
 				}

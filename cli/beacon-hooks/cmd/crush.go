@@ -4,9 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime/debug"
-	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -299,24 +297,6 @@ func crushPathIsAbs(path string) bool {
 	return filepath.IsAbs(path) || strings.HasPrefix(path, "/")
 }
 
-// crushExitTrailer is exactly what Crush's bash tool appends for a non-zero exit:
-// formatOutput puts shell.Describe's "Exit code N" on its own last line, and the tool then adds
-// "\n\n<cwd>DIR</cwd>". Describe writes nothing on success and never "Exit code 0".
-var crushExitTrailer = regexp.MustCompile(`(?:^|\n)Exit code ([1-9][0-9]{0,9})\n\n<cwd>[^\n]*</cwd>$`)
-
-// crushExitCode reads the exit status Crush reported in a bash result, only from its own trailer.
-func crushExitCode(output string) (int, bool) {
-	m := crushExitTrailer.FindStringSubmatch(output)
-	if m == nil {
-		return 0, false
-	}
-	code, err := strconv.Atoi(m[1])
-	if err != nil {
-		return 0, false
-	}
-	return code, true
-}
-
 func crushOne(action, category, severity, message string, fields map[string]interface{}) []normalizedEvent {
 	return []normalizedEvent{{action: action, category: category, severity: severity, message: "Crush " + message, fields: fields}}
 }
@@ -404,16 +384,14 @@ func crushToolResultEvents(event string, input, fields map[string]interface{}) [
 	toolInput := firstMap(input, "tool_input")
 
 	if kind == crushKindShell {
-		// Crush reports a non-zero exit only as its own `Exit code N` trailer (observed, as for
-		// Auggie); without it nothing is written: a missing exit code is not 0.
+		// Crush's bash result carries output, not a status (see below): a missing exit code is not 0.
 		if command := mutableChild(fields["command"]); len(command) > 0 {
 			if output != "" {
 				command["output"] = output
 			}
+			// No exit code, ever: Crush's "Exit code N" line is indistinguishable from a
+			// successful command that prints it, so the text proves nothing.
 			delete(command, "exit_code")
-			if code, ok := crushExitCode(output); ok && event == "PostToolUse" {
-				command["exit_code"] = code
-			}
 			fields["command"] = command
 		}
 	}

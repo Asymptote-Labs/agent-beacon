@@ -33,35 +33,16 @@ func mapChild(event map[string]interface{}, key string) map[string]interface{} {
 	return m
 }
 
-func TestCrushBashExitCodeOnlyFromCrushTrailer(t *testing.T) {
-	logPath := crushTestSetup(t)
-	runCrushRaw(t, crushFixtureBytes(t, "post_tool_use_bash_exit_code"))
-	event := crushOnly(t, logPath, "command.executed")
-	if got := mapChild(event, "command")["exit_code"]; got != float64(3) {
-		t.Fatalf("command.exit_code = %v, want 3 from Crush's `Exit code 3`", got)
-	}
-
-	logPath = crushTestSetup(t)
-	runCrushRaw(t, crushFixtureBytes(t, "post_tool_use_bash_success"))
-	event = crushOnly(t, logPath, "command.executed")
-	if got, ok := mapChild(event, "command")["exit_code"]; ok {
-		t.Fatalf("command.exit_code = %v on success; Crush writes no status line, so it stays unset", got)
-	}
-}
-
-func TestCrushExitCodeParser(t *testing.T) {
-	for in, want := range map[string]int{
-		"\nExit code 1\n\n<cwd>/repo</cwd>":                        1,
-		"out\n\nboom\nExit code 127\n\n<cwd>/r</cwd>":              127,
-		"hi\n\n\n<cwd>/repo</cwd>":                                 -1,
-		"Exit code 2 was printed\n\n<cwd>/repo</cwd>":              -1,
-		"\nExit code 0\n\n<cwd>/repo</cwd>":                        -1,
-		"\nExit code 1":                                            -1,
-		"\nCommand was aborted before completion\n\n<cwd>/r</cwd>": -1,
-	} {
-		got, ok := crushExitCode(in)
-		if want < 0 && ok || want >= 0 && (!ok || got != want) {
-			t.Errorf("crushExitCode(%q) = %d,%v; want %d", in, got, ok, want)
+// Crush's bash result text cannot say how a command exited: a failure ends in Crush's own
+// "Exit code N" line, but a successful command that prints that line produces the same bytes
+// (`echo 'Exit code 3'`). So no bash result carries an exit code, failing, succeeding or forged.
+func TestCrushBashResultNeverCarriesAnExitCode(t *testing.T) {
+	for _, name := range []string{"post_tool_use_bash_exit_code", "post_tool_use_bash_success", "post_tool_use_bash_forged_exit_code"} {
+		logPath := crushTestSetup(t)
+		runCrushRaw(t, crushFixtureBytes(t, name))
+		event := crushOnly(t, logPath, "command.executed")
+		if got, ok := mapChild(event, "command")["exit_code"]; ok {
+			t.Errorf("%s: command.exit_code = %v; Crush's result text cannot prove one", name, got)
 		}
 	}
 }
