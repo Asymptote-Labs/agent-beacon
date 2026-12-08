@@ -382,6 +382,23 @@ jobs:
           go vet ./...
           go test ./...
 
+  netproxy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-go
+        with:
+          go-version-file: netproxy/go.mod
+          modules: |
+            netproxy
+      # Hermetic: the real proxy runs between real TLS clients and fake upstream servers on
+      # loopback. The PAC test runs the generated script under the runner's Node.
+      - name: Test netproxy
+        working-directory: netproxy
+        run: |
+          go vet ./...
+          go test -race ./...
+
   terraform:
     runs-on: ubuntu-latest
     steps:
