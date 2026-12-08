@@ -81,7 +81,6 @@ function Test-BeaconPolicyTokenAcl {
         $writeDacMask = [uint32]262144
         $writeOwnerMask = [uint32]524288
         $genericReadMask = [uint32]2147483648
-        $genericWriteMask = [uint32]1073741824
         $genericExecuteMask = [uint32]536870912
         $genericAllMask = [uint32]268435456
         $rules = $acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier])
@@ -96,7 +95,6 @@ function Test-BeaconPolicyTokenAcl {
                 ($rights -band $genericAllMask) -ne 0)
             $canRepermission = (($rights -band $writeDacMask) -ne 0 -or
                 ($rights -band $writeOwnerMask) -ne 0 -or
-                ($rights -band $genericWriteMask) -ne 0 -or
                 ($rights -band $genericAllMask) -ne 0)
             if (($canReadValue -or $canRepermission) -and $trustedSids -notcontains $rule.IdentityReference.Value) {
                 return $false
