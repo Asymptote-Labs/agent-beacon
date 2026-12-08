@@ -281,9 +281,10 @@ func (m *mapper) turnReported(key string, at time.Time) bool {
 }
 
 // sessionSettled reports whether the session has gone unwritten long enough (pendingTurnSettle)
-// that Grok is no longer writing the turn it was in: it was stopped mid-turn.
+// that Grok is no longer writing the turn it was in -- it was stopped mid-turn -- or the reader
+// takes it as it stands (MapOptions.Settled).
 func sessionSettled(data SessionData, opts MapOptions) bool {
-	return !opts.Now.IsZero() && opts.Now.Sub(time.UnixMilli(data.Ref.ModTimeUnixMS)) >= pendingTurnSettle
+	return opts.Settled || (!opts.Now.IsZero() && opts.Now.Sub(time.UnixMilli(data.Ref.ModTimeUnixMS)) >= pendingTurnSettle)
 }
 
 // lifecycleRows decides which events.jsonl rows are mapped for a session whose conversation is

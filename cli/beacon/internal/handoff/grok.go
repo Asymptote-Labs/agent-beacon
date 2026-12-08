@@ -66,6 +66,19 @@ func (s *grokSource) Events(session Session) ([]schema.Event, error) {
 	return grokEvents(groksession.MapSession(data, opts)), nil
 }
 
+// BriefEvents reads the session as it stands. Events, which `beacon share` reads, holds back what
+// the sync holds back -- a reply still streaming, the rows of a turn not yet over -- for the ids a
+// later read gives them; a brief is read once, and its next agent needs the session's last prompt
+// and reply.
+func (s *grokSource) BriefEvents(session Session) ([]schema.Event, error) {
+	data, opts, err := s.read(session)
+	if err != nil {
+		return nil, err
+	}
+	opts.Settled = true
+	return grokEvents(groksession.MapSession(data, opts)), nil
+}
+
 // AlternateEvents reads a ~/.grok/sessions session's conversation from the file Events does not:
 // chat_history.jsonl for one Events reads from updates.jsonl, and the other way round. A trace
 // shared before Beacon read updates.jsonl names its events by chat_history.jsonl's lines, and is

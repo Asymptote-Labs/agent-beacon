@@ -239,6 +239,10 @@ type MapOptions struct {
 	// (pendingTurnSettle): a reply still streaming at the end of updates.jsonl, or a turn it never
 	// ended, is then mapped as it stands. Zero never judges a session settled.
 	Now time.Time
+	// Settled maps the session as it stands, as if it had settled: nothing is held for a later
+	// read. It is for a reader that reads the session once (the handoff brief), and that names no
+	// events another read must name the same way; the sync and `beacon share` leave it unset.
+	Settled bool
 	// ReportedTurns and ReportedUntil are the turns whose updates.jsonl token usage has been written
 	// (Cursor.UsageTurns, Cursor.UsageUntilUS): by turnKey, and every turn_completed at or before
 	// ReportedUntil. Their turn_completed lines map to no token.usage again, which a rewrite of
