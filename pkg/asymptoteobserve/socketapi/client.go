@@ -308,11 +308,14 @@ func (c *Client) Check(ctx context.Context, purls []string) ([]Verdict, error) {
 			return nil, err
 		}
 		path := "/v0/orgs/" + url.PathEscape(c.org) + "/purl"
-		raw, err := c.post(ctx, path, url.Values{"alerts": {"true"}, "compact": {"true"}}, body, true)
+		// purlErrors and summary ask for the error and summary records, which the route may leave
+		// out otherwise.
+		params := url.Values{"alerts": {"true"}, "compact": {"true"}, "purlErrors": {"true"}, "summary": {"true"}}
+		raw, err := c.post(ctx, path, params, body, true)
 		if err != nil {
 			return nil, err
 		}
-		if err := readPURLStream(raw, byPURL); err != nil {
+		if err := readPURLStream(raw, batch, byPURL); err != nil {
 			return nil, err
 		}
 	}
@@ -347,10 +350,26 @@ type socketAlert struct {
 	Props    map[string]any `json:"props"`
 }
 
-// readPURLStream reads the organization route's NDJSON answer into byPURL: one SocketArtifact
-// record per package, a purlError record for a package URL Socket could not read, and a summary
-// record, which carries only counts.
-func readPURLStream(raw []byte, byPURL map[string]*Verdict) error {
+// readPURLStream reads the organization route's NDJSON answer to batch into byPURL: one
+// SocketArtifact record per package, a purlError record for a package URL Socket could not read,
+// and a summary record, which carries only counts.
+//
+// A record names the package URL it answers by inputPurl. One that does not is matched by the
+// package URL built from its type, namespace, name and version: to a requested package URL with
+// that version, or else to one that asks about the package without a version. A record that still
+// matches nothing may be the answer for any requested package URL left without one, so each of
+// those is StatusError, never not_found.
+func readPURLStream(raw []byte, batch []string, byPURL map[string]*Verdict) error {
+	versioned := map[string][]string{}
+	versionless := map[string][]string{}
+	for _, p := range batch {
+		if key := purlKey(p, false); key != purlKey(p, true) {
+			versioned[key] = append(versioned[key], p)
+		} else {
+			versionless[key] = append(versionless[key], p)
+		}
+	}
+	unmatched := 0
 	scanner := bufio.NewScanner(bytes.NewReader(raw))
 	scanner.Buffer(make([]byte, 0, 64<<10), maxResponseBytes)
 	for scanner.Scan() {
@@ -386,14 +405,38 @@ func readPURLStream(raw []byte, byPURL map[string]*Verdict) error {
 			return fmt.Errorf("Socket: decoding a package record: %w", err)
 		}
 		v := artifactVerdict(a)
-		key := a.InputPURL
-		if key == "" {
-			key = v.PURL
+		if a.InputPURL != "" {
+			byPURL[a.InputPURL] = &v
+			continue
 		}
-		byPURL[key] = &v
+		var keys []string
+		if a.Version != "" {
+			keys = versioned[purlKey(recordPURL(a.Type, a.Namespace, a.Name, a.Version), false)]
+		}
+		if len(keys) == 0 {
+			keys = versionless[purlKey(recordPURL(a.Type, a.Namespace, a.Name, ""), true)]
+		}
+		if len(keys) == 0 {
+			unmatched++
+			continue
+		}
+		for _, k := range keys {
+			kv := v
+			kv.PURL = k
+			byPURL[k] = &kv
+		}
 	}
 	if err := scanner.Err(); err != nil {
 		return fmt.Errorf("Socket: reading the answer: %w", err)
+	}
+	if unmatched > 0 {
+		// A record that matched no request may be the answer for any request left without one.
+		for _, p := range batch {
+			if _, ok := byPURL[p]; !ok {
+				byPURL[p] = &Verdict{PURL: p, Status: StatusError,
+					Error: "Socket answered for a package this client could not match to its request, which may be this one"}
+			}
+		}
 	}
 	return nil
 }
@@ -469,6 +512,8 @@ func (c *Client) CheckMalware(ctx context.Context, purls []string) ([]Verdict, e
 	for i, p := range purls {
 		out[i] = Verdict{PURL: p, Ecosystem: purlType(p), Status: StatusUnsupported}
 		if strings.HasPrefix(p, "pkg:npm/") && strings.Contains(strings.TrimPrefix(p, "pkg:npm/%40"), "@") {
+			// Sent: unanswered until an answer says otherwise.
+			out[i].Status = StatusNotFound
 			send = append(send, i)
 		}
 	}
@@ -566,23 +611,59 @@ func (c *Client) post(ctx context.Context, path string, params url.Values, body 
 	case resp.StatusCode == http.StatusTooManyRequests:
 		return nil, &RateLimitError{RetryAfter: retryAfter(resp.Header.Get("Retry-After"))}
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		return nil, &AuthError{StatusCode: resp.StatusCode, Message: c.scrub(errorMessage(raw))}
+		return nil, &AuthError{StatusCode: resp.StatusCode, Message: c.message(raw)}
 	case resp.StatusCode >= 300 && resp.StatusCode < 400:
 		return nil, &APIError{StatusCode: resp.StatusCode, Message: "redirected; redirects are not followed"}
 	}
-	return nil, &APIError{StatusCode: resp.StatusCode, Message: c.scrub(errorMessage(raw))}
+	return nil, &APIError{StatusCode: resp.StatusCode, Message: c.message(raw)}
 }
 
-// scrub removes the token from a server's message, should the server echo it.
-func (c *Client) scrub(s string) string {
-	if c.token != "" {
-		s = strings.ReplaceAll(s, c.token, "[REDACTED]")
+// redacted stands where a server's message echoed the token.
+const redacted = "[REDACTED]"
+
+// minTokenPrefix is the shortest beginning of the token taken out of the end of a cut line.
+const minTokenPrefix = 4
+
+// message is an error body's message as one bounded line, with the token taken out before the
+// message is cut or cleaned, should the server echo it: from the body as sent and from the
+// message decoded, also where control characters were put inside the token; and a beginning of
+// the token that the line's cut leaves at its end.
+func (c *Client) message(raw []byte) string {
+	if c.token == "" {
+		return clipLine(errorMessage(raw), 300)
 	}
-	return s
+	raw = bytes.ReplaceAll(raw, []byte(c.token), []byte(redacted))
+	msg := strings.ReplaceAll(errorMessage(raw), c.token, redacted)
+	stripped := strings.Map(func(r rune) rune {
+		if intelapi.IsUnsafeRune(r) {
+			return -1
+		}
+		return r
+	}, msg)
+	if strings.Contains(stripped, c.token) {
+		msg = strings.ReplaceAll(stripped, c.token, redacted)
+	}
+	return c.redactCutToken(clipLine(msg, 300))
+}
+
+// redactCutToken takes a beginning of the token, of at least minTokenPrefix bytes, out of the end
+// of a line, before the "…" of a cut.
+func (c *Client) redactCutToken(line string) string {
+	body, cut := strings.CutSuffix(line, "…")
+	for n := min(len(c.token), len(body)); n >= minTokenPrefix; n-- {
+		if strings.HasSuffix(body, c.token[:n]) {
+			body = body[:len(body)-n] + redacted
+			break
+		}
+	}
+	if cut {
+		body += "…"
+	}
+	return body
 }
 
 // errorMessage is the message of a JSON error body ({"error": {"message": ..}} or
-// {"error": ".."} or {"message": ..}), one bounded line, or "" for any other body.
+// {"error": ".."} or {"message": ..}) as the server wrote it, or "" for any other body.
 func errorMessage(raw []byte) string {
 	var body struct {
 		Error   json.RawMessage `json:"error"`
@@ -597,11 +678,11 @@ func errorMessage(raw []byte) string {
 	var flat string
 	switch {
 	case json.Unmarshal(body.Error, &nested) == nil && nested.Message != "":
-		return clipLine(nested.Message, 300)
+		return nested.Message
 	case json.Unmarshal(body.Error, &flat) == nil && flat != "":
-		return clipLine(flat, 300)
+		return flat
 	}
-	return clipLine(body.Message, 300)
+	return body.Message
 }
 
 func retryAfter(h string) time.Duration {

@@ -35,10 +35,33 @@ func TestPURL(t *testing.T) {
 		{shellcmd.PackageInstall{Ecosystem: "pypi", Name: "django", Version: ">=4.2,<5", Source: "registry"}, "pkg:pypi/django", false, true},
 		{shellcmd.PackageInstall{Ecosystem: "pypi", Name: "x", Version: "==2.*", Source: "registry"}, "pkg:pypi/x", false, true},
 		{shellcmd.PackageInstall{Ecosystem: "pypi", Name: "x", Version: "~2.31", Source: "registry"}, "pkg:pypi/x", false, true},
-		{shellcmd.PackageInstall{Ecosystem: "cargo", Name: "ripgrep", Version: "14.1.0", Source: "registry"}, "pkg:cargo/ripgrep@14.1.0", true, true},
+		// cargo: only =X.Y.Z is exact; a bare X.Y.Z is cargo add's caret requirement.
+		{shellcmd.PackageInstall{Ecosystem: "cargo", Name: "ripgrep", Version: "=14.1.0", Source: "registry"}, "pkg:cargo/ripgrep@14.1.0", true, true},
+		{shellcmd.PackageInstall{Ecosystem: "cargo", Name: "serde", Version: "1.0.200", Source: "registry"}, "pkg:cargo/serde", false, true},
 		{shellcmd.PackageInstall{Ecosystem: "cargo", Name: "serde", Version: "1.0", Source: "registry"}, "pkg:cargo/serde", false, true},
+		// Go: the module, with the package's path inside it as the subpath.
 		{shellcmd.PackageInstall{Ecosystem: "golang", Name: "github.com/pkg/errors", Version: "v0.9.1", Source: "registry"}, "pkg:golang/github.com/pkg/errors@v0.9.1", true, true},
-		{shellcmd.PackageInstall{Ecosystem: "golang", Name: "golang.org/x/tools/gopls", Version: "latest", Source: "registry"}, "pkg:golang/golang.org/x/tools/gopls", false, true},
+		{shellcmd.PackageInstall{Ecosystem: "golang", Name: "github.com/golangci/golangci-lint/cmd/golangci-lint", Version: "v1.59.1", Source: "registry"},
+			"pkg:golang/github.com/golangci/golangci-lint@v1.59.1#cmd/golangci-lint", true, true},
+		{shellcmd.PackageInstall{Ecosystem: "golang", Name: "golang.org/x/tools/gopls", Version: "latest", Source: "registry"}, "pkg:golang/golang.org/x/tools#gopls", false, true},
+		{shellcmd.PackageInstall{Ecosystem: "golang", Name: "github.com/go-chi/chi/v5/middleware", Version: "v5.0.12", Source: "registry"},
+			"pkg:golang/github.com/go-chi/chi/v5@v5.0.12#middleware", true, true},
+		{shellcmd.PackageInstall{Ecosystem: "golang", Name: "gopkg.in/yaml.v3", Version: "v3.0.1", Source: "registry"}, "pkg:golang/gopkg.in/yaml.v3@v3.0.1", true, true},
+		{shellcmd.PackageInstall{Ecosystem: "golang", Name: "gopkg.in/src-d/go-git.v4/plumbing", Version: "v4.13.1", Source: "registry"},
+			"pkg:golang/gopkg.in/src-d/go-git.v4@v4.13.1#plumbing", true, true},
+		{shellcmd.PackageInstall{Ecosystem: "golang", Name: "github.com/org/repo/...", Version: "v1.0.0", Source: "registry"}, "pkg:golang/github.com/org/repo@v1.0.0", true, true},
+		{shellcmd.PackageInstall{Ecosystem: "golang", Name: "example.com/deep/mod/pkg", Version: "v1.2.3", Source: "registry"}, "pkg:golang/example.com/deep/mod/pkg@v1.2.3", true, true},
+		// A registry other than the public one: the name is never handed to Socket.
+		{shellcmd.PackageInstall{Ecosystem: "npm", Name: "@corp/tool", Version: "1.2.3", Source: "registry", Registry: "https://npm.corp.example"}, "", false, false},
+		{shellcmd.PackageInstall{Ecosystem: "npm", Name: "lodash", Version: "4.17.21", Source: "registry", Registry: "https://registry.npmjs.org/"}, "pkg:npm/lodash@4.17.21", true, true},
+		{shellcmd.PackageInstall{Ecosystem: "npm", Name: "lodash", Source: "registry", Registry: "https://registry.yarnpkg.com"}, "pkg:npm/lodash", false, true},
+		{shellcmd.PackageInstall{Ecosystem: "npm", Name: "lodash", Source: "registry", Registry: "https://registry.npmjs.org.evil.test"}, "", false, false},
+		{shellcmd.PackageInstall{Ecosystem: "pypi", Name: "internal-lib", Version: "==2.0", Source: "registry", Registry: "https://pypi.corp/simple"}, "", false, false},
+		{shellcmd.PackageInstall{Ecosystem: "pypi", Name: "requests", Version: "==2.32.3", Source: "registry", Registry: "https://pypi.org/simple/"}, "pkg:pypi/requests@2.32.3", true, true},
+		{shellcmd.PackageInstall{Ecosystem: "pypi", Name: "requests", Source: "registry", Registry: "https://pypi.python.org/simple"}, "pkg:pypi/requests", false, true},
+		{shellcmd.PackageInstall{Ecosystem: "pypi", Name: "requests", Source: "registry", Registry: "pypi=https://pypi.org/simple"}, "pkg:pypi/requests", false, true},
+		{shellcmd.PackageInstall{Ecosystem: "pypi", Name: "torch", Source: "registry", Registry: "pytorch=https://download.pytorch.org/whl"}, "", false, false},
+		{shellcmd.PackageInstall{Ecosystem: "cargo", Name: "tool", Source: "registry", Registry: "my-registry"}, "", false, false},
 		{shellcmd.PackageInstall{Ecosystem: "npm", Source: "git", Spec: "github:u/r"}, "", false, false},
 		{shellcmd.PackageInstall{Ecosystem: "pypi", Name: "lib", Source: "url"}, "", false, false},
 		{shellcmd.PackageInstall{Ecosystem: "gem", Name: "rails", Source: "registry"}, "", false, false},
@@ -61,7 +84,7 @@ func TestPURLOfParsedInstalls(t *testing.T) {
 			}
 		}
 	}
-	want := []string{"pkg:npm/%40scope/pkg@1.2.3", "pkg:pypi/flask-login@0.6.3", "pkg:golang/golang.org/x/tools/gopls@v0.16.1"}
+	want := []string{"pkg:npm/%40scope/pkg@1.2.3", "pkg:pypi/flask-login@0.6.3", "pkg:golang/golang.org/x/tools@v0.16.1#gopls"}
 	if strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Fatalf("purls %q, want %q", got, want)
 	}
@@ -214,7 +237,7 @@ func TestCheckReadsEveryRecordShape(t *testing.T) {
 		t.Fatalf("unanswered verdict = %+v", got[5])
 	}
 	r := s.requests[0]
-	if r.path != "/v0/orgs/acme/purl" || r.query != "alerts=true&compact=true" || r.auth != "Bearer "+testToken || r.ua != "beacon/test" {
+	if r.path != "/v0/orgs/acme/purl" || r.query != "alerts=true&compact=true&purlErrors=true&summary=true" || r.auth != "Bearer "+testToken || r.ua != "beacon/test" {
 		t.Fatalf("request = %+v", r)
 	}
 }
@@ -281,6 +304,9 @@ func TestCheckMalware(t *testing.T) {
 		}
 		var results []string
 		for i, p := range purls {
+			if statuses[p] == "" {
+				continue // sent, never answered
+			}
 			results = append(results, fmt.Sprintf(`{"index":%d,"inputPurl":%q,"canonicalPurl":%q,"status":%q,"reasonCodes":[],"findings":[]}`, i, p, p, statuses[p]))
 		}
 		// An answer for a package the request did not name is ignored.
@@ -288,12 +314,12 @@ func TestCheckMalware(t *testing.T) {
 		return `{"context":{"mode":"public-malware"},"results":[` + strings.Join(results, ",") + `]}`
 	}
 	c := s.client(t, false)
-	purls := []string{"pkg:npm/evil@1.0.0", "pkg:npm/fine@2.0.0", "pkg:npm/%40s/maybe@0.1.0", "pkg:npm/broken@1.0.0", "pkg:npm/unsupported@1.0.0", "pkg:pypi/django@3.2.0", "pkg:npm/express"}
+	purls := []string{"pkg:npm/evil@1.0.0", "pkg:npm/fine@2.0.0", "pkg:npm/%40s/maybe@0.1.0", "pkg:npm/broken@1.0.0", "pkg:npm/unsupported@1.0.0", "pkg:pypi/django@3.2.0", "pkg:npm/express", "pkg:npm/silent@1.0.0"}
 	got, err := c.CheckMalware(context.Background(), purls)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"found:true", "found:false", "unknown:false", "error:false", "unsupported:false", "unsupported:false", "unsupported:false"}
+	want := []string{"found:true", "found:false", "unknown:false", "error:false", "unsupported:false", "unsupported:false", "unsupported:false", "not_found:false"}
 	for i, v := range got {
 		if s := fmt.Sprintf("%s:%v", v.Status, v.Malware); s != want[i] {
 			t.Errorf("%s = %s, want %s", purls[i], s, want[i])
@@ -302,7 +328,7 @@ func TestCheckMalware(t *testing.T) {
 	if got[5].Ecosystem != "pypi" {
 		t.Errorf("ecosystem %q", got[5].Ecosystem)
 	}
-	if len(s.requests) != 1 || len(s.requests[0].purls) != 5 {
+	if len(s.requests) != 1 || len(s.requests[0].purls) != 6 {
 		t.Fatalf("sent %v: a package the route does not answer for was sent", s.requests)
 	}
 	if _, err := c.Check(context.Background(), purls); err == nil {
