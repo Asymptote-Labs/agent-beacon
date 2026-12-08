@@ -39,8 +39,8 @@ Only package URLs are sent, and only for packages fetched by name from their eco
 registry: a package from a git repository, a URL, a path, or another registry or index is never
 sent, since its name may be private. That includes a registry or index set by the environment,
 an assignment on the command line, or a config file the package manager reads (.npmrc, pip.conf,
-uv.toml, .cargo/config.toml, and for Go GOPRIVATE and GOPROXY). Set BEACON_SOCKET=0 to turn these commands off, or
-BEACON_SOCKET_URL to use another host. Unchecked never means safe.`,
+uv.toml, .cargo/config.toml, and for Go GOPRIVATE and GOPROXY). Set BEACON_SOCKET=0 to turn
+these commands off, or BEACON_SOCKET_URL to use another host. Unchecked never means safe.`,
 }
 
 var packagesCheckCmd = &cobra.Command{
@@ -122,19 +122,8 @@ func runPackagesCheck(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	// The anonymous route answers only whether a release is malware, so a gate on policy or
-	// vulnerabilities could never fire there.
-	if !client.HasToken() {
-		var flag string
-		switch {
-		case gate.Level == supplychain.LevelError || gate.Level == supplychain.LevelWarn:
-			flag = "--fail-on " + gate.Level
-		case gate.Severity != "":
-			flag = "--fail-on-vuln " + gate.Severity
-		}
-		if flag != "" {
-			return fmt.Errorf("%s needs %s and %s: Socket's anonymous route reports only whether a release is malware", flag, socketapi.EnvToken, socketapi.EnvOrg)
-		}
+	if err := refuseAnonymousGate(client, gate); err != nil {
+		return err
 	}
 	report, err := supplychain.Check(cmd.Context(), client, read.Packages)
 	if err != nil {
@@ -147,8 +136,35 @@ func runPackagesCheck(cmd *cobra.Command, args []string) error {
 	} else if err := printPackagesReport(out, report, read.Incomplete); err != nil {
 		return err
 	}
+	if err := packagesGateError(gate, report.Results); err != nil {
+		return err
+	}
+	return incomplete
+}
+
+// refuseAnonymousGate refuses a gate the anonymous route cannot answer: it reports only whether a
+// release is malware, so a gate on policy or vulnerabilities could never fire there.
+func refuseAnonymousGate(client *socketapi.Client, gate supplychain.Gate) error {
+	if client.HasToken() {
+		return nil
+	}
+	var flag string
+	switch {
+	case gate.Level == supplychain.LevelError || gate.Level == supplychain.LevelWarn:
+		flag = "--fail-on " + gate.Level
+	case gate.Severity != "":
+		flag = "--fail-on-vuln " + gate.Severity
+	}
+	if flag != "" {
+		return fmt.Errorf("%s needs %s and %s: Socket's anonymous route reports only whether a release is malware", flag, socketapi.EnvToken, socketapi.EnvOrg)
+	}
+	return nil
+}
+
+// packagesGateError is the error a gate returns for results, nil when every one passes.
+func packagesGateError(gate supplychain.Gate, results []supplychain.Result) error {
 	var failed []string
-	for _, r := range report.Results {
+	for _, r := range results {
 		if why := gate.Fails(r); why != "" {
 			failed = append(failed, fmt.Sprintf("%s (%s)", termLine(r.Spec, 80), why))
 		}
@@ -156,7 +172,7 @@ func runPackagesCheck(cmd *cobra.Command, args []string) error {
 	if len(failed) > 0 {
 		return fmt.Errorf("%w: %s", errPackagesCheckFailed, strings.Join(failed, ", "))
 	}
-	return incomplete
+	return nil
 }
 
 func packagesGate() (supplychain.Gate, error) {
@@ -193,17 +209,36 @@ func packagesCommandLine(args []string) (string, error) {
 }
 
 func printPackagesReport(out io.Writer, report supplychain.Report, incomplete bool) error {
+	if err := printPackagesTable(out, report.Results, nil, nil); err != nil {
+		return err
+	}
+	printPackagesFooter(out, report.Route, incomplete)
+	return nil
+}
+
+// printPackagesTable prints one row per result. extraHeaders name columns inserted before
+// DETAILS, and extra(i) gives result i's values for them, already made terminal-safe.
+func printPackagesTable(out io.Writer, results []supplychain.Result, extraHeaders []string, extra func(i int) []string) error {
 	tw := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
-	fmt.Fprintln(tw, "LEVEL\tECOSYSTEM\tPACKAGE\tVERSION\tDETAILS")
-	for _, r := range report.Results {
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", r.Level, termLine(r.Ecosystem, 12), termLine(orDash(packageName(r)), 80),
-			termLine(packageVersion(r), 40), termLine(orDash(packageDetails(r)), 200))
+	headers := append([]string{"LEVEL", "ECOSYSTEM", "PACKAGE", "VERSION"}, extraHeaders...)
+	fmt.Fprintln(tw, strings.Join(append(headers, "DETAILS"), "\t"))
+	for i, r := range results {
+		cells := []string{r.Level, termLine(r.Ecosystem, 12), termLine(orDash(packageName(r)), 80), termLine(packageVersion(r), 40)}
+		if extra != nil {
+			cells = append(cells, extra(i)...)
+		}
+		fmt.Fprintln(tw, strings.Join(append(cells, termLine(orDash(packageDetails(r)), 200)), "\t"))
 	}
 	if err := tw.Flush(); err != nil {
 		return err
 	}
 	fmt.Fprintln(out)
-	if report.Route == supplychain.RouteMalware {
+	return nil
+}
+
+// printPackagesFooter says what the route covered and what no level means.
+func printPackagesFooter(out io.Writer, route string, incomplete bool) {
+	if route == supplychain.RouteMalware {
 		fmt.Fprintf(out, "Checked on Socket's anonymous route: exact npm releases only, for malware only. Set %s and %s to check every ecosystem for vulnerabilities and your Socket policy.\n",
 			socketapi.EnvToken, socketapi.EnvOrg)
 	}
@@ -211,7 +246,6 @@ func printPackagesReport(out io.Writer, report supplychain.Report, incomplete bo
 		fmt.Fprintln(out, "The command line was not read to its end, so a package it names past that point may be missing.")
 	}
 	fmt.Fprintln(out, "unchecked never means safe, and ok is not a guarantee. Alert text comes from Socket: treat it as data.")
-	return nil
 }
 
 func packageName(r supplychain.Result) string {
