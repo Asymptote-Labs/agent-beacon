@@ -1,0 +1,136 @@
+package shellcmd
+
+import (
+	"reflect"
+	"strings"
+	"testing"
+)
+
+// installList is a line's package installs, one "<command>:<ecosystem>:<source>:<name>@<version>"
+// per package, with " registry=<r>" when the command names one.
+func installList(line Line) []string {
+	var out []string
+	for i, installs := range line.Installs {
+		for _, p := range installs {
+			s := line.Commands[i].Name() + ":" + p.Ecosystem + ":" + p.Source + ":" + p.Name + "@" + p.Version
+			if p.Registry != "" {
+				s += " registry=" + p.Registry
+			}
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// A command that installs a package by name lists it with its ecosystem, version and source;
+// an install from a manifest, a lockfile or a word that is not a literal lists nothing.
+func TestPackageInstalls(t *testing.T) {
+	for _, tc := range []struct {
+		command string
+		want    []string
+	}{
+		// npm, pnpm, yarn, bun.
+		{"npm install express", []string{"npm:npm:registry:express@"}},
+		{"npm i -D typescript@^5.4 @types/node@20 eslint", []string{
+			"npm:npm:registry:typescript@^5.4", "npm:npm:registry:@types/node@20", "npm:npm:registry:eslint@"}},
+		{"npm --prefix ./app install --save-exact left-pad@1.3.0", []string{"npm:npm:registry:left-pad@1.3.0"}},
+		{"npm install -w packages/api zod", []string{"npm:npm:registry:zod@"}},
+		{"npm i --registry https://npm.corp.example lodash", []string{"npm:npm:registry:lodash@ registry=https://npm.corp.example"}},
+		{"npm i --registry=https://npm.corp.example lodash", []string{"npm:npm:registry:lodash@ registry=https://npm.corp.example"}},
+		{"npm add my-alias@npm:real-pkg@2", []string{"npm:npm:registry:real-pkg@2"}},
+		{"npm install github:user/repo", []string{"npm:npm:git:@"}},
+		{"npm install user/repo#main", []string{"npm:npm:git:@"}},
+		{"npm install git+https://github.com/user/repo.git", []string{"npm:npm:git:@"}},
+		{"npm install https://example.com/pkg-1.0.0.tgz", []string{"npm:npm:url:@"}},
+		{"npm install ./local-dir ../pkg.tgz", []string{"npm:npm:path:@", "npm:npm:path:@"}},
+		{"npm install", nil},
+		{"npm ci", nil},
+		{"npm run build", nil},
+		{"npm install \"$PKG\"", nil},
+		{"pnpm add -D vitest", []string{"pnpm:npm:registry:vitest@"}},
+		{"pnpm -C web add react@18", []string{"pnpm:npm:registry:react@18"}},
+		{"pnpm install", nil},
+		{"yarn add axios@^1", []string{"yarn:npm:registry:axios@^1"}},
+		{"yarn global add serve", []string{"yarn:npm:registry:serve@"}},
+		{"yarn install", nil},
+		{"bun add hono", []string{"bun:npm:registry:hono@"}},
+		{"bun install", nil},
+		// Python.
+		{"pip install requests", []string{"pip:pypi:registry:requests@"}},
+		{"pip3 install 'Django>=4.2,<5' Flask_Login==0.6.3", []string{
+			"pip3:pypi:registry:django@>=4.2,<5", "pip3:pypi:registry:flask-login@==0.6.3"}},
+		{"pip install 'requests[socks]>=2 ; python_version>\"3.8\"'", []string{"pip:pypi:registry:requests@>=2"}},
+		{"python3 -m pip install --upgrade pip", []string{"python3:pypi:registry:pip@"}},
+		{"pip install -i https://pypi.corp.example/simple internal-lib", []string{
+			"pip:pypi:registry:internal-lib@ registry=https://pypi.corp.example/simple"}},
+		{"pip install -r requirements.txt", nil},
+		{"pip install -r requirements.txt -c constraints.txt", nil},
+		{"pip install -e .", []string{"pip:pypi:path:@"}},
+		{"pip install git+https://github.com/user/repo.git", []string{"pip:pypi:git:@"}},
+		{"pip install 'mylib @ git+https://github.com/user/mylib.git'", []string{"pip:pypi:git:mylib@"}},
+		{"pip install ./dist/pkg-1.0-py3-none-any.whl", []string{"pip:pypi:path:@"}},
+		{"pip list", nil},
+		{"uv add httpx 'pydantic>=2'", []string{"uv:pypi:registry:httpx@", "uv:pypi:registry:pydantic@>=2"}},
+		{"uv add --optional dev pytest", []string{"uv:pypi:registry:pytest@"}},
+		{"uv pip install ruff==0.6.0", []string{"uv:pypi:registry:ruff@==0.6.0"}},
+		{"uv tool install black@24.1.0", []string{"uv:pypi:registry:black@24.1.0"}},
+		{"uv sync", nil},
+		{"poetry add requests@^2.31", []string{"poetry:pypi:registry:requests@^2.31"}},
+		{"poetry add --group dev pytest", []string{"poetry:pypi:registry:pytest@"}},
+		{"pipx install httpie", []string{"pipx:pypi:registry:httpie@"}},
+		// cargo.
+		{"cargo add serde@1.0 tokio", []string{"cargo:cargo:registry:serde@1.0", "cargo:cargo:registry:tokio@"}},
+		{"cargo add -F derive serde", []string{"cargo:cargo:registry:serde@"}},
+		{"cargo install ripgrep --version 14.1.0", []string{"cargo:cargo:registry:ripgrep@14.1.0"}},
+		{"cargo +nightly install cargo-expand", []string{"cargo:cargo:registry:cargo-expand@"}},
+		{"cargo install --git https://github.com/user/tool", []string{"cargo:cargo:git:@"}},
+		{"cargo add --git https://github.com/user/lib lib", []string{"cargo:cargo:git:lib@"}},
+		{"cargo build", nil},
+		// go.
+		{"go get github.com/pkg/errors@v0.9.1", []string{"go:golang:registry:github.com/pkg/errors@v0.9.1"}},
+		{"go install golang.org/x/tools/gopls@latest", []string{"go:golang:registry:golang.org/x/tools/gopls@latest"}},
+		{"go get -u -tags netgo example.com/mod", []string{"go:golang:registry:example.com/mod@"}},
+		{"go install ./cmd/tool", []string{"go:golang:path:@"}},
+		{"go get -u all", nil},
+		{"go build ./...", nil},
+		// Through wrappers, carriers and scripts.
+		{"sudo npm install -g pm2", []string{"npm:npm:registry:pm2@"}},
+		{"uv run pip install numpy", []string{"pip:pypi:registry:numpy@"}},
+		{"bash -c 'npm i colors@1.4.1'", []string{"npm:npm:registry:colors@1.4.1"}},
+		{"cd app && npm install left-pad && npm test", []string{"npm:npm:registry:left-pad@"}},
+		// Words that are not installs.
+		{"echo npm install express", nil},
+		{"git commit -m 'pip install requests'", nil},
+	} {
+		got := installList(Read(tc.command))
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s\n got %q\nwant %q", tc.command, got, tc.want)
+		}
+	}
+}
+
+// Spec keeps the word as written, without its quotes, for every source.
+func TestPackageInstallSpecIsTheWord(t *testing.T) {
+	line := Read(`npm i "github:user/repo#v1" 'lodash@^4'`)
+	var specs []string
+	for _, installs := range line.Installs {
+		for _, p := range installs {
+			specs = append(specs, p.Spec)
+		}
+	}
+	if want := []string{"github:user/repo#v1", "lodash@^4"}; !reflect.DeepEqual(specs, want) {
+		t.Fatalf("specs %q, want %q", specs, want)
+	}
+}
+
+// A line with no install has no Installs list at all.
+func TestNoInstallsIsNil(t *testing.T) {
+	if line := Read("ls -la && git status"); line.Installs != nil {
+		t.Fatalf("Installs = %v", line.Installs)
+	}
+	// Many packages on one line are each listed once, within the bounds Read reads.
+	line := Read("npm i " + strings.Repeat("a ", 200))
+	if got := len(installList(line)); got != 200 {
+		t.Fatalf("listed %d packages, want 200", got)
+	}
+}

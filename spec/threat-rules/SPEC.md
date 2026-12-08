@@ -1,4 +1,4 @@
-# Threat Rules — Specification (v2.2)
+# Threat Rules — Specification (v2.3)
 
 An open detection-rule format for AI-agent security threats, native to the Beacon
 endpoint event schema. A rule is a YAML document whose match conditions are
@@ -9,7 +9,7 @@ This is the "Sigma for agent telemetry" layer: the rule format and corpus are op
 evaluation engine that consumes them may be separate (and closed). Any engine that
 produces the same `verdict` for a rule's fixtures conforms to this spec.
 
-- Spec version: `threat-rules/v2.2` (see `VERSION` and [Versioning](#versioning)).
+- Spec version: `threat-rules/v2.3` (see `VERSION` and [Versioning](#versioning)).
 - Canonical event schema: the Beacon endpoint event
   (`pkg/asymptoteobserve` `Event`, `schema_version: "1.0"`).
 - Machine-readable structural schemas (JSON Schema, draft 2020-12): `schema.json` for a
@@ -81,7 +81,7 @@ Exactly one of `match` or `correlation` must be present. Required:
 | Field | Required | Type / values | Meaning |
 |---|---|---|---|
 | `id` | yes | string `^[a-z0-9][a-z0-9-]*$` | Stable unique identity. Unique across the pack. Flows to `policy.id` on a finding. |
-| `spec` | no | `threat-rules/v<major>[.<minor>]` (default `threat-rules/v1`) | Minimum spec version the rule needs. Required when the rule uses a feature added after v1: v1.1 or later for `correlation.order`, v1.2 or later for `e.command.parsed_commands`, v2.0 or later for its `args`, `cwd`, `file_reads`, `file_writes`, `script_sends`, `socket_redirects`, `runs_read`, `span`, `earlier_stages` and `later_stages`, for `e.command.parsed_incomplete`, and for a call to a [predicate](#predicates), v2.1 or later for `e.content.excerpts` and `e.content.excerpt_scan`, v2.2 or later for `e.gen_ai.tool.call.arguments_text`. See [Versioning](#versioning). |
+| `spec` | no | `threat-rules/v<major>[.<minor>]` (default `threat-rules/v1`) | Minimum spec version the rule needs. Required when the rule uses a feature added after v1: v1.1 or later for `correlation.order`, v1.2 or later for `e.command.parsed_commands`, v2.0 or later for its `args`, `cwd`, `file_reads`, `file_writes`, `script_sends`, `socket_redirects`, `runs_read`, `span`, `earlier_stages` and `later_stages`, for `e.command.parsed_incomplete`, and for a call to a [predicate](#predicates), v2.1 or later for `e.content.excerpts` and `e.content.excerpt_scan`, v2.2 or later for `e.gen_ai.tool.call.arguments_text`, v2.3 or later for `package_installs` on an entry of `e.command.parsed_commands`. See [Versioning](#versioning). |
 | `version` | yes | int ≥ 1 | Rule content revision; bump on logic change. |
 | `title` | yes | string | Human-readable name. Flows to `policy.name`. |
 | `description` | no | string | Documentation only; never evaluated. |
@@ -286,6 +286,7 @@ the steps in both orders still fires once. A single event never satisfies two st
   `file_reads` and
   `script_sends` (the files it evidently takes as input and the ones its inline script
   sends, below), `socket_redirects` (its redirections to a network pseudo-file, below),
+  `package_installs` (the packages it installs by name, below),
   `runs_read` and `span` (whether the command line it hands on was read, and the part of
   the line that can decide what it runs, below),
   `pipeline` (shared by the stages of one
@@ -585,6 +586,35 @@ the steps in both orders still fires once. A single event never satisfies two st
   the `cat` entry `{/dev/tcp/h/1, write}`. A later `exec` that closes the descriptor or
   points it elsewhere ends that. The same path as a word of a command is not a redirection.
   The reference derivation is `shellcmd.Read` (`Line.Sockets`).
+- `package_installs` (since v2.3; a rule that selects it MUST declare
+  `spec: threat-rules/v2.3` or later) on an entry of `e.command.parsed_commands` lists the
+  packages the command asks a package manager to install by name, each
+  `{ecosystem, spec, name, version, source, registry}`, in the order the command names them.
+  The commands are, by `name`: `npm` with the subcommand `install` (or `i`, `in`, `add` and
+  npm's other spellings of install), `pnpm` with `add`, `install` or `i`, `yarn` with `add`
+  (also `yarn global add`), `bun` with `add`, `a`, `install` or `i`; `pip` (and `pip3`,
+  `pip3.12`, ...) and `python -m pip` with `install`, `uv` with `add`, `pip install` or
+  `tool install`, `poetry add`, `pipx install`; `cargo add` and `cargo install` (after a
+  `+toolchain`); `go get` and `go install`. Options before the subcommand are skipped, and so
+  are the values of the package manager's options that take one; any other option is read
+  as a flag. Each operand that reads as a package of the ecosystem is an entry, and so is the
+  value of pip's `-e`/`--editable`; an operand whose value the parse cannot know (`"$PKG"`)
+  is left out, and an install from a manifest or a lockfile (`npm ci`, `npm install` alone,
+  `pip install -r requirements.txt`) has none. `ecosystem` is `npm`, `pypi`, `cargo` or
+  `golang`. `spec` is the operand without its quotes. `source` is `git` for a git spec
+  (`git+...`, `github:user/repo`, npm's `user/repo`, cargo's `--git`), `url` for an `http`
+  or `https` URL, `path` for a file, a directory or an archive (`.`, `./x`, `file:`, `.tgz`,
+  `.whl`, cargo's `--path`, a Go pattern of the current module), and `registry` otherwise.
+  `name` is the package's name: for PyPI lowercased with each run of `-`, `_` and `.` made one
+  `-`, as the index compares names, and otherwise as written (an npm scope included, a Go
+  module or package path); for a source other than `registry` it is the name the spec gives
+  (`lib @ git+https://...`), else `""`. An npm alias (`alias@npm:real@2`) is the package it
+  installs. `version` is what the spec asks for after the name, as written (`^4`, `>=2,<3`,
+  `v0.9.1`, `latest`; cargo's `--version`), else `""`. `registry` is the registry or index the
+  command names (`--registry`; pip's `--index-url`, `--index`, `--default-index`, else
+  `--extra-index-url`; poetry's `--source`; cargo's `--registry` or `--index`), as written,
+  else `""`. Go's `all`, `std` and `cmd`, and a Go path whose first element is not a domain
+  name, are not entries. The reference derivation is `shellcmd.Read` (`Line.Installs`).
 - `runs_read` (since v2.0; a rule that selects it MUST declare `spec: threat-rules/v2.0` or
   later) on an entry of `e.command.parsed_commands` is true when the command hands a command
   line to another program to run (a shell's `-c` script, the here-document it reads or the
@@ -933,6 +963,10 @@ v1.2 set a rule that declares v2.0 aside like any newer rule.
 
 ### Changelog
 
+- **v2.3**: `package_installs` on each entry of `e.command.parsed_commands`: the packages a
+  command asks npm, pnpm, yarn, bun, pip, uv, poetry, pipx, cargo or go to install by name
+  ([CEL contract](#cel-contract)). A rule that selects it declares v2.3; every v2.2 rule keeps
+  its meaning.
 - **v2.2**: the derived field `e.gen_ai.tool.call.arguments_text`, an MCP tool call's arguments
   as canonical text, on the events that name the tool ([CEL contract](#cel-contract)). A rule
   that selects it declares v2.2; every v2.1 rule keeps its meaning.
