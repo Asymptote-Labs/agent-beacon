@@ -120,7 +120,16 @@ func TestPackageInstalls(t *testing.T) {
 		{"pip install git+https://github.com/org/repo.git@v1.0", []string{"pip:pypi:git:@"}},
 		{"pip install git+ssh://git@github.com/org/repo.git", []string{"pip:pypi:git:@"}},
 		{"pip install 'lib @ git+ssh://git@github.com/org/lib.git@v2'", []string{"pip:pypi:git:lib@"}},
-		{"pip install https://user@files.example/pkg-1.0.tar.gz", []string{"pip:pypi:path:@"}},
+		{"pip install https://user@files.example/pkg-1.0.tar.gz", []string{"pip:pypi:url:@"}},
+		// A remote archive is a URL, also as a direct reference, which keeps its name.
+		{"pip install 'pkg @ https://github.com/org/repo/archive/main.zip'", []string{"pip:pypi:url:pkg@"}},
+		{"pip install 'pkg[extra] @ https://files.example/pkg-1.0-py3-none-any.whl'", []string{"pip:pypi:url:pkg@"}},
+		{`pip install 'lib @ C:\src\lib'`, []string{"pip:pypi:path:lib@"}},
+		{"uv add 'pkg @ ./dist/pkg-1.0.tar.gz'", []string{"uv:pypi:path:pkg@"}},
+		{"pip install '~/src/lib' ./dist/pkg-1.0.whl", []string{"pip:pypi:path:@", "pip:pypi:path:@"}},
+		// A version after name@ is a version, whatever operator it starts with.
+		{"poetry add requests@~2.31 'httpx@~=0.27' 'rich@>=13'", []string{
+			"poetry:pypi:registry:requests@~2.31", "poetry:pypi:registry:httpx@~=0.27", "poetry:pypi:registry:rich@>=13"}},
 		{"pip install 'https://user@files.example/download?pkg=1'", []string{"pip:pypi:url:@"}},
 		// A local direct reference is a path, as the bare file: form is.
 		{"pip install 'mypkg @ file:///home/u/mypkg'", []string{"pip:pypi:path:mypkg@"}},

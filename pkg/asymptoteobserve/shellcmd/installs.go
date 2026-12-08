@@ -490,28 +490,22 @@ var pypiSeparators = regexp.MustCompile(`[-_.]+`)
 func pypiSpec(spec string) (PackageInstall, bool) {
 	p := PackageInstall{Ecosystem: EcosystemPyPI, Spec: spec, Source: SourceRegistry}
 	trimmed := strings.TrimSpace(spec)
-	// A spec that is a whole git spec, URL or path is read as one first: its @ is a ref or a user
-	// (git+https://host/repo.git@v1, git+ssh://git@host/repo, https://user@host/pkg.whl).
-	if source, ok := pypiLocation(trimmed); ok {
-		p.Source = source
+	// A name (with extras) and @: a PEP 508 direct reference (name @ url), or poetry's and uv's
+	// name@version. The name is kept, and what follows the @ says where it comes from.
+	if m := pypiAtRef.FindStringSubmatch(trimmed); m != nil {
+		p.Name = pypiNormal(m[1])
+		ref := strings.TrimSpace(m[2])
+		if source, ok := pypiLocation(ref); ok {
+			p.Source = source
+		} else {
+			p.Version = ref
+		}
 		return p, true
 	}
-	if name, ref, ok := strings.Cut(trimmed, "@"); ok {
-		name, ref = strings.TrimSpace(name), strings.TrimSpace(ref)
-		if cut := strings.IndexAny(name, "[ "); cut >= 0 {
-			name = name[:cut]
-		}
-		if !pypiName.MatchString(name) {
-			return PackageInstall{}, false
-		}
-		p.Name = pypiNormal(name)
-		if source, ok := pypiLocation(ref); ok {
-			// A PEP 508 direct reference: name @ url.
-			p.Source = source
-			return p, true
-		}
-		// poetry's and uv's name@version.
-		p.Version = ref
+	// Otherwise a spec that is a whole git spec, URL or path is read as one, whatever @ it holds
+	// (a ref, a user): git+https://host/repo.git@v1, git+ssh://git@host/repo, https://user@host/x.
+	if source, ok := pypiLocation(trimmed); ok {
+		p.Source = source
 		return p, true
 	}
 	if strings.Contains(trimmed, "/") {
@@ -537,19 +531,27 @@ func pypiSpec(spec string) (PackageInstall, bool) {
 	return p, true
 }
 
-// pypiLocation reports where a spec that is a git spec, a URL or a path fetches from: a file:
-// URL is a path, and any other scheme:// a URL.
+// pypiLocation reports where a spec or a reference that is a git spec, a URL or a path fetches
+// from: a git spec is git, a scheme:// URL a url (an archive's included) unless it is file:,
+// which is a path, as is a path written as one (., ./x, ../x, /x, ~/x, a backslash) or a local
+// archive. Anything else (a name, a version such as ~2.31) is none of them.
 func pypiLocation(s string) (string, bool) {
 	switch {
 	case isGitSpec(s):
 		return SourceGit, true
-	case isLocalSpec(s):
+	case strings.HasPrefix(strings.ToLower(s), "file:"):
 		return SourcePath, true
 	case schemeURL.MatchString(s):
 		return SourceURL, true
+	case s == "." || s == ".." || s == "~" || strings.HasPrefix(s, "./") || strings.HasPrefix(s, "../") ||
+		strings.HasPrefix(s, "/") || strings.HasPrefix(s, "~/") || strings.Contains(s, `\`) || isArchive(s):
+		return SourcePath, true
 	}
 	return "", false
 }
+
+// pypiAtRef is a PyPI name, its extras, and what follows an @.
+var pypiAtRef = regexp.MustCompile(`^([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)\s*(?:\[[^\]]*\])?\s*@\s*(\S.*)$`)
 
 // schemeURL is a URL of any scheme: what starts scheme://.
 var schemeURL = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://`)

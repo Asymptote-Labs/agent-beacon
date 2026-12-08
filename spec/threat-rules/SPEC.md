@@ -606,11 +606,15 @@ the steps in both orders still fires once. A single event never satisfies two st
   `pip install -r requirements.txt`) has none. `ecosystem` is `npm`, `pypi`, `cargo` or
   `golang`. `spec` is the operand without its quotes. `source` is `git` for a git spec
   (`git+...`, `github:user/repo`, npm's `user/repo`, cargo's `--git`), `url` for an `http`
-  or `https` URL, `path` for a file, a directory or an archive (`.`, `./x`, `file:`, `.tgz`,
-  `.whl`, cargo's `--path`, a Go pattern of the current module), and `registry` otherwise. A
-  spec that is a whole git spec, URL or path is read as one before any `@` in it (a ref, an
-  SSH user), and PEP 508's `name @ <reference>` takes its source from the reference, so
-  `lib @ file:///src/lib` is a `path`.
+  or `https` URL (for PyPI any `scheme://` URL but `file:`), an archive's included, `path` for
+  a file, a directory or a local archive (`.`, `./x`, `~/x`, `file:`, `.tgz`, `.whl`, cargo's
+  `--path`, a Go pattern of the current module), and `registry` otherwise. A PyPI spec that
+  starts with a name (and extras) and `@` is PEP 508's `name @ <reference>` or poetry's and
+  uv's `name@<version>`: its `name` is kept and its `source` is the reference's when that is a
+  git spec, a URL or a path, so `lib @ file:///src/lib` is a `path` and
+  `pkg @ https://host/pkg.zip` a `url`; otherwise what follows the `@` is the `version`
+  (`requests@~2.31`). Any other spec that is a whole git spec, URL or path is read as one
+  before any `@` in it (a ref, an SSH user: `git+ssh://git@host/repo.git@v1`).
   `name` is the package's name: for PyPI lowercased with each run of `-`, `_` and `.` made one
   `-`, as the index compares names, and otherwise as written (an npm scope included, a Go
   module or package path); for a source other than `registry` it is the name the spec gives
