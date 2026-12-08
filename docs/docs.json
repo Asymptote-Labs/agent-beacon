@@ -433,6 +433,7 @@
                 ]
               },
               "cli/intel",
+              "cli/packages",
               "cli/handoff",
               "cli/share",
               "cli/feedback",
