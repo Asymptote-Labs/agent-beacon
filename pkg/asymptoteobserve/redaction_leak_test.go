@@ -90,7 +90,9 @@ type leakPlacement struct {
 
 var leakPlacements = []leakPlacement{
 	{"command.command", func(e *Event, s string) { e.Command = &CommandInfo{Command: s} }},
-	{"command.output", func(e *Event, s string) { e.Command = &CommandInfo{Command: "env", Output: "PATH=/usr/bin\n" + s + "\nHOME=/home/dev"} }},
+	{"command.output", func(e *Event, s string) {
+		e.Command = &CommandInfo{Command: "env", Output: "PATH=/usr/bin\n" + s + "\nHOME=/home/dev"}
+	}},
 	{"tool.command", func(e *Event, s string) { e.Tool = &ToolInfo{Name: "Bash", Command: s} }},
 	{"prompt.text", func(e *Event, s string) { e.Prompt = &PromptInfo{Text: "please deploy with these credentials\n" + s} }},
 	{"file.diff", func(e *Event, s string) {
@@ -107,7 +109,9 @@ var leakPlacements = []leakPlacement{
 	{"gen_ai.output.messages", func(e *Event, s string) {
 		e.GenAI = &GenAIInfo{Output: &GenAIOutputInfo{Messages: TextOutputMessages("I found this in the config:\n" + s)}}
 	}},
-	{"raw", func(e *Event, s string) { e.Raw = map[string]interface{}{"tool_input": map[string]interface{}{"command": s}} }},
+	{"raw", func(e *Event, s string) {
+		e.Raw = map[string]interface{}{"tool_input": map[string]interface{}{"command": s}}
+	}},
 }
 
 // leakCase is one line of one secret in one field.
