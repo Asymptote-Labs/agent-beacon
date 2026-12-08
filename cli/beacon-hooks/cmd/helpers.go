@@ -34,12 +34,18 @@ var duplicateCortexRun bool
 // Cursor runs before giving the chat its own id is never dropped from the log.
 var cursorDraftRun bool
 
+// duplicateGrokRun is the Grok Build counterpart: Grok running Beacon's Claude Code or Cursor hook
+// for an event Beacon's own Grok hook records too. It writes no events and consults no policy
+// provider, for the same reasons; see grokRecordsThisHook.
+var duplicateGrokRun bool
+
 // readStdinJSON decodes JSON from stdin into a map.
 func readStdinJSON() (map[string]interface{}, error) {
 	declaredPlatform = platformFlag
 	duplicateCursorRun = false
 	duplicateCortexRun = false
 	cursorDraftRun = false
+	duplicateGrokRun = false
 	relayedCloudRun := false
 	var input map[string]interface{}
 	err := json.NewDecoder(os.Stdin).Decode(&input)
@@ -49,12 +55,13 @@ func readStdinJSON() (map[string]interface{}, error) {
 		relayedCloudRun = platformFlag == "cursor" && cursorRelaysCloudAgent(input)
 		cursorDraftRun = platformFlag == "cursor" && hookCommand == "session-start" && cursorDraftComposer(input)
 		duplicateCortexRun = declaredPlatform == "claude" && platformFlag == cortexPlatform && cortexRecordsThisHook(hookCommand)
+		duplicateGrokRun = declaredPlatform != "grok" && runsUnderGrok() && grokRecordsThisHook(hookCommand)
 		if platformFlag == "claude" {
 			recordClaudeTranscriptsOutsideStore(input)
 		}
 	}
 	noteAuggiePayload(input)
-	logging.SuppressEndpointEvents(duplicateCursorRun || relayedCloudRun || cursorDraftRun || duplicateCortexRun)
+	logging.SuppressEndpointEvents(duplicateCursorRun || relayedCloudRun || cursorDraftRun || duplicateCortexRun || duplicateGrokRun)
 	return input, err
 }
 
@@ -111,6 +118,10 @@ func applyPayloadPlatformOverride(input map[string]interface{}) {
 		return
 	}
 	switch {
+	// Grok Build runs the hooks in ~/.claude/settings.json with the payload its own hooks get; see
+	// runsUnderGrok. Checked first: Grok also sets CLAUDECODE=1 for its hooks.
+	case runsUnderGrok():
+		platformFlag = "grok"
 	case looksLikeCursorPayload(input):
 		platformFlag = "cursor"
 	// Cortex Code runs the hooks in ~/.claude/settings.json with its own payloads; see

@@ -431,9 +431,9 @@ const beaconCortexBinary = "/Users/dev/.beacon/endpoint/hooks/beacon-hooks"
 // is this binary's own.
 func runAsBeaconCortexBinary(t *testing.T) {
 	t.Helper()
-	original := cortexOwnBinary
-	cortexOwnBinary = func() string { return resolvedBinaryPath(beaconCortexBinary) }
-	t.Cleanup(func() { cortexOwnBinary = original })
+	original := ownHookBinary
+	ownHookBinary = func() string { return resolvedBinaryPath(beaconCortexBinary) }
+	t.Cleanup(func() { ownHookBinary = original })
 }
 
 func cortexGroup(command string) map[string]interface{} {
