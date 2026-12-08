@@ -155,7 +155,8 @@ func runShareFollow(cmd *cobra.Command, client *account.ShareClient, subject sha
 				}
 			case ctx.Err() != nil:
 				// Interrupted mid-upload; the loop ends below.
-			case uploads == 0:
+			case uploads == 0 || isShareSecretsError(upErr):
+				// A likely secret stays in the session, so every later upload would refuse it too.
 				return upErr
 			default:
 				// beacon.sh or the network failed after the first upload: say so and retry on the

@@ -285,6 +285,9 @@ func runShare(cmd *cobra.Command) error {
 		}
 		keepSharedTitle(cmd, &payload)
 	}
+	if err := checkShareSecrets(ctx, payload.ExternalID, payload.Trace, payload.Events); err != nil {
+		return err
+	}
 	trace, err := client.PutTrace(ctx, payload.ExternalID, payload.Trace)
 	if err != nil {
 		return err
@@ -378,6 +381,9 @@ func runShareRefresh(cmd *cobra.Command, args []string) error {
 	}
 	keepSharedTitle(cmd, &payload)
 	pending := asymptoteobserve.ShareEventsAfter(payload.Events, state.LastEventID, state.MaxNumber)
+	if err := checkShareSecrets(ctx, payload.ExternalID, payload.Trace, pending); err != nil {
+		return err
+	}
 	trace, err := client.PutTrace(ctx, payload.ExternalID, payload.Trace)
 	if err != nil {
 		return err
