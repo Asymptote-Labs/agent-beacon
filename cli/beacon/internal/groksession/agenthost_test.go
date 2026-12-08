@@ -1,6 +1,9 @@
 package groksession
 
 import (
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -9,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"google.golang.org/protobuf/encoding/protowire"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/cursorsession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
@@ -506,6 +511,14 @@ func TestMapAgentHostHoldsRecordsUntilTheirTurnIsKnown(t *testing.T) {
 		`{"role":"assistant","message":{"content":[{"type":"text","text":"They pass."}]}}`)
 	longTurn1 := agentHostTurnJSON(1, agentHostTurn1, "2026-12-08T17:44:30.000000+00:00", 58481, 226, 36736, 68)
 	typedTurn2 := agentHostTurnJSON(2, agentHostTurn2, "2026-12-08T17:45:00.000000+00:00", 60000, 10, 58000, 4)
+	// Grok quit turn 1 (a 12:38 prompt and a reply, records 1-2) and the session went on with the
+	// two turns of lines, prompts at records 3 and 8.
+	afterQuit := append(append([]string{
+		`{"role":"user","message":{"content":[{"type":"text","text":"<timestamp>Tuesday, Dec 8, 2026, 12:38 PM (UTC-5)</timestamp>\n<user_query>\nRun the slow build.\n</user_query>"}]}}`,
+		`{"role":"assistant","message":{"content":[{"type":"text","text":"Starting the build."}]}}`,
+	}, agentHostTurn1Lines...), agentHostTurn2Lines...)
+	lateTurn1 := agentHostTurnJSON(1, agentHostTurn1, "2026-12-08T17:42:30.000000+00:00", 58481, 226, 36736, 68)
+	lateTurn2 := agentHostTurnJSON(2, agentHostTurn2, "2026-12-08T17:43:10.000000+00:00", 60000, 10, 58000, 4)
 	// Turn 1's three lines are five records (its assistant line holds text and two tool calls).
 	const turn2Prompt = 6
 	// The second prompt's turn, numbered 1 because the turn ahead of it ended without an entry.
@@ -516,35 +529,43 @@ func TestMapAgentHostHoldsRecordsUntilTheirTurnIsKnown(t *testing.T) {
 		name       string
 		lines      []string // the transcript, when not lines
 		turns      []map[string]interface{}
-		usage      string // written over usage.json when set
+		usage      string    // written over usage.json when set
+		newest     turnState // what session.sqlite says of the newest turn; unknown writes none
 		age        time.Duration
 		heldFrom   int
 		promptIDs  []string
 		tokenUsage int
 	}{
-		{name: "both turns ended", turns: []map[string]interface{}{turn1, turn2}, age: time.Minute, promptIDs: []string{agentHostTurn1, agentHostTurn2}, tokenUsage: 2},
-		{name: "second turn running", turns: []map[string]interface{}{turn1}, age: time.Minute, heldFrom: turn2Prompt, promptIDs: []string{agentHostTurn1}, tokenUsage: 1},
-		{name: "second turn never ended", turns: []map[string]interface{}{turn1}, age: pendingTurnSettle, promptIDs: []string{agentHostTurn1, ""}, tokenUsage: 1},
-		// Begun the moment turn 1 ended, the queued turn could be turn 1's as far as the minutes go:
-		// every prompt waits for it, and none is written without its id.
-		{name: "queued turn running", lines: queued, turns: []map[string]interface{}{turn1}, age: time.Minute, heldFrom: 1, tokenUsage: 1},
-		{name: "queued turn ended", lines: queued, turns: []map[string]interface{}{turn1, queuedTurn2}, age: time.Minute, promptIDs: []string{agentHostTurn1, agentHostTurn2}, tokenUsage: 2},
-		// By its times the typed follow-up fits turn 1 and its own prompt does not; with its turn
-		// still running, both wait rather than the follow-up taking turn 1's id.
-		{name: "typed follow-up running", lines: typed, turns: []map[string]interface{}{longTurn1}, age: time.Minute, heldFrom: 1, tokenUsage: 1},
-		{name: "typed follow-up ended", lines: typed, turns: []map[string]interface{}{longTurn1, typedTurn2}, age: time.Minute, promptIDs: []string{agentHostTurn1, agentHostTurn2}, tokenUsage: 2},
-		// Grok quit during turn 1; turn 2 ended at 17:44:30. Until the session settles that reads
-		// the same as turn 2 still running, so both prompts wait. Once settled, turn 2, ended a minute
-		// after the 17:43 prompt began, cannot be the 17:41 prompt's: it keeps its own prompt rather
-		// than shifting onto turn 1's, and turn 1's records keep their own times.
-		{name: "first turn lost", turns: []map[string]interface{}{turn2Alone("2026-12-08T17:44:30.000000+00:00")}, age: time.Minute, heldFrom: 1, tokenUsage: 1},
-		{name: "first turn lost, settled", turns: []map[string]interface{}{turn2Alone("2026-12-08T17:44:30.000000+00:00")}, age: pendingTurnSettle, promptIDs: []string{"", agentHostTurn2}, tokenUsage: 1},
-		// Ending at 17:43:10 it could be either prompt's: both wait, as for a running turn, and once
-		// settled neither takes its id.
-		{name: "first turn lost, too close to place", turns: []map[string]interface{}{turn2Alone("2026-12-08T17:43:10.000000+00:00")}, age: time.Minute, heldFrom: 1, tokenUsage: 1},
-		{name: "first turn lost, too close to place, settled", turns: []map[string]interface{}{turn2Alone("2026-12-08T17:43:10.000000+00:00")}, age: pendingTurnSettle, promptIDs: []string{"", ""}, tokenUsage: 1},
-		{name: "usage.json unreadable", usage: `{"turns": [`, age: time.Minute, heldFrom: 1},
-		{name: "usage.json unreadable and settled", usage: `{"turns": [`, age: pendingTurnSettle, promptIDs: []string{"", ""}},
+		{name: "both turns ended", turns: []map[string]interface{}{turn1, turn2}, newest: turnStateEnded, age: time.Minute, promptIDs: []string{agentHostTurn1, agentHostTurn2}, tokenUsage: 2},
+		{name: "second turn running", turns: []map[string]interface{}{turn1}, newest: turnStateRunning, age: time.Minute, heldFrom: turn2Prompt, promptIDs: []string{agentHostTurn1}, tokenUsage: 1},
+		{name: "second turn running, no session.sqlite", turns: []map[string]interface{}{turn1}, age: time.Minute, heldFrom: turn2Prompt, promptIDs: []string{agentHostTurn1}, tokenUsage: 1},
+		{name: "second turn never ended", turns: []map[string]interface{}{turn1}, newest: turnStateRunning, age: pendingTurnSettle, promptIDs: []string{agentHostTurn1, ""}, tokenUsage: 1},
+		// Grok quit turn 2 and a later turn has since ended past it: nothing waits for turn 2.
+		{name: "second turn quit", turns: []map[string]interface{}{turn1}, newest: turnStateEnded, age: time.Minute, promptIDs: []string{agentHostTurn1, ""}, tokenUsage: 1},
+		// Begun the moment turn 1 ended, the queued prompt could be turn 1's as far as the minutes go;
+		// session.sqlite says its turn is running, so it waits and the prompt ahead keeps turn 1.
+		{name: "queued turn running", lines: queued, turns: []map[string]interface{}{turn1}, newest: turnStateRunning, age: time.Minute, heldFrom: turn2Prompt, promptIDs: []string{agentHostTurn1}, tokenUsage: 1},
+		// Without session.sqlite the queued prompt waits, and the one ahead goes without an id
+		// rather than with a guessed one.
+		{name: "queued turn running, no session.sqlite", lines: queued, turns: []map[string]interface{}{turn1}, age: time.Minute, heldFrom: turn2Prompt, promptIDs: []string{""}, tokenUsage: 1},
+		{name: "queued turn ended", lines: queued, turns: []map[string]interface{}{turn1, queuedTurn2}, newest: turnStateEnded, age: time.Minute, promptIDs: []string{agentHostTurn1, agentHostTurn2}, tokenUsage: 2},
+		// By its times the typed follow-up fits turn 1 and its own prompt does not; its turn is
+		// running, so it waits rather than taking turn 1's id.
+		{name: "typed follow-up running", lines: typed, turns: []map[string]interface{}{longTurn1}, newest: turnStateRunning, age: time.Minute, heldFrom: turn2Prompt, promptIDs: []string{agentHostTurn1}, tokenUsage: 1},
+		{name: "typed follow-up ended", lines: typed, turns: []map[string]interface{}{longTurn1, typedTurn2}, newest: turnStateEnded, age: time.Minute, promptIDs: []string{agentHostTurn1, agentHostTurn2}, tokenUsage: 2},
+		// Grok quit during turn 1; turn 2 ended at 17:44:30, a minute after the 17:43 prompt began, so
+		// it cannot be the 17:41 prompt's: it keeps its own prompt rather than shifting onto turn 1's,
+		// nothing waits, and turn 1's records keep their own times.
+		{name: "first turn lost", turns: []map[string]interface{}{turn2Alone("2026-12-08T17:44:30.000000+00:00")}, newest: turnStateEnded, age: time.Minute, promptIDs: []string{"", agentHostTurn2}, tokenUsage: 1},
+		{name: "first turn lost, no session.sqlite", turns: []map[string]interface{}{turn2Alone("2026-12-08T17:44:30.000000+00:00")}, age: time.Minute, promptIDs: []string{"", agentHostTurn2}, tokenUsage: 1},
+		// Ending at 17:43:10 it could be either prompt's, so neither takes its id.
+		{name: "first turn lost, too close to place", turns: []map[string]interface{}{turn2Alone("2026-12-08T17:43:10.000000+00:00")}, newest: turnStateEnded, age: time.Minute, promptIDs: []string{"", ""}, tokenUsage: 1},
+		// After a quit turn the session goes on: the turns after it are written as they end, and only
+		// the running one waits.
+		{name: "after a quit turn, later turns ended", lines: afterQuit, turns: []map[string]interface{}{lateTurn1, lateTurn2}, newest: turnStateEnded, age: time.Minute, promptIDs: []string{"", agentHostTurn1, agentHostTurn2}, tokenUsage: 2},
+		{name: "after a quit turn, a later turn running", lines: afterQuit, turns: []map[string]interface{}{lateTurn1}, newest: turnStateRunning, age: time.Minute, heldFrom: 8, promptIDs: []string{"", agentHostTurn1}, tokenUsage: 1},
+		{name: "usage.json unreadable", usage: `{"turns": [`, newest: turnStateEnded, age: time.Minute, heldFrom: 1},
+		{name: "usage.json unreadable and settled", usage: `{"turns": [`, newest: turnStateEnded, age: pendingTurnSettle, promptIDs: []string{"", ""}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -556,6 +577,9 @@ func TestMapAgentHostHoldsRecordsUntilTheirTurnIsKnown(t *testing.T) {
 			sessionDir, transcript := writeAgentHostSession(t, root, agentHostSessionID, agentHostWorkspace, 1796751686232, transcriptLines, tc.turns...)
 			if tc.usage != "" {
 				writeFile(t, filepath.Join(sessionDir, "usage.json"), tc.usage)
+			}
+			if tc.newest != turnStateUnknown {
+				writeAgentHostTurnStore(t, sessionDir, tc.newest == turnStateEnded)
 			}
 			// The session was last written days later than any of its turns.
 			lastWrite := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
@@ -771,6 +795,107 @@ func TestMatchTurnsPlacesEachTurnOnItsPrompt(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := matchTurns(tc.promptAt, tc.endedAt); !slices.Equal(got, tc.want) {
 				t.Fatalf("matchTurns = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// writeAgentHostTurnStore writes the session.sqlite Grok Build 2.x keeps beside meta.json, as
+// readTurnState reads it: a root blob listing two turn blobs, the first ended and the newest ended or
+// still running, and points meta.json's latestRootBlobIdHex at the root.
+func writeAgentHostTurnStore(t *testing.T, sessionDir string, newestEnded bool) {
+	t.Helper()
+	turnBlob := func(id string, ended bool) []byte {
+		var turn []byte
+		turn = protowire.AppendTag(turn, 3, protowire.BytesType)
+		turn = protowire.AppendString(turn, id)
+		turn = protowire.AppendTag(turn, 5, protowire.VarintType)
+		turn = protowire.AppendVarint(turn, 15)
+		if ended {
+			var end []byte
+			end = protowire.AppendTag(end, 1, protowire.BytesType)
+			end = protowire.AppendString(end, id)
+			end = protowire.AppendTag(end, 2, protowire.VarintType)
+			end = protowire.AppendVarint(end, 2)
+			turn = protowire.AppendTag(turn, 17, protowire.BytesType)
+			turn = protowire.AppendBytes(turn, end)
+		}
+		var blob []byte
+		blob = protowire.AppendTag(blob, 1, protowire.BytesType)
+		return protowire.AppendBytes(blob, turn)
+	}
+	blobs := map[string][]byte{}
+	put := func(blob []byte) []byte {
+		sum := sha256.Sum256(blob)
+		blobs[hex.EncodeToString(sum[:])] = blob
+		return sum[:]
+	}
+	var root []byte
+	for _, turn := range [][]byte{turnBlob(agentHostTurn1, true), turnBlob(agentHostTurn2, newestEnded)} {
+		root = protowire.AppendTag(root, 8, protowire.BytesType)
+		root = protowire.AppendBytes(root, put(turn))
+	}
+	root = protowire.AppendTag(root, 26, protowire.VarintType)
+	root = protowire.AppendVarint(root, 1796751675271)
+	rootID := hex.EncodeToString(put(root))
+
+	db, err := sql.Open("sqlite", filepath.Join(sessionDir, "session.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE ItemTable (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB); CREATE TABLE cursorDiskKV (key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)`); err != nil {
+		t.Fatal(err)
+	}
+	for id, blob := range blobs {
+		if _, err := db.Exec(`INSERT INTO cursorDiskKV (key, value) VALUES (?, ?)`, "agentKv:blob:"+id, blob); err != nil {
+			t.Fatal(err)
+		}
+	}
+	metaPath := filepath.Join(sessionDir, "meta.json")
+	var meta map[string]interface{}
+	data, err := os.ReadFile(metaPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(data, &meta); err != nil {
+		t.Fatal(err)
+	}
+	meta["latestRootBlobIdHex"] = rootID
+	data, _ = json.Marshal(meta)
+	writeFile(t, metaPath, string(data))
+}
+
+func TestReadTurnStateReadsWhetherTheNewestTurnEnded(t *testing.T) {
+	cases := []struct {
+		name  string
+		store string // "ended", "running", or "" for no session.sqlite
+		root  string // overrides meta.json's root when set
+		want  turnState
+	}{
+		{name: "newest turn ended", store: "ended", want: turnStateEnded},
+		{name: "newest turn running", store: "running", want: turnStateRunning},
+		{name: "no session.sqlite", want: turnStateUnknown},
+		{name: "root not in the store", store: "ended", root: strings.Repeat("ab", 32), want: turnStateUnknown},
+		{name: "root not a blob id", store: "ended", root: "not-a-blob", want: turnStateUnknown},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			sessionDir, _ := writeAgentHostSession(t, root, agentHostSessionID, agentHostWorkspace, 1796751686232, nil)
+			if tc.store != "" {
+				writeAgentHostTurnStore(t, sessionDir, tc.store == "ended")
+			}
+			refs, err := NewAgentHostStore(root).List()
+			if err != nil || len(refs) != 1 {
+				t.Fatalf("List = %d refs, %v", len(refs), err)
+			}
+			rootID := refs[0].Meta.LatestRootBlobID
+			if tc.root != "" {
+				rootID = tc.root
+			}
+			if got := readTurnState(sessionDir, rootID); got != tc.want {
+				t.Fatalf("readTurnState = %d, want %d", got, tc.want)
 			}
 		})
 	}
