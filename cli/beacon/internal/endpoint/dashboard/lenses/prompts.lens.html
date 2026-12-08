@@ -155,8 +155,8 @@
       if (callID && promptID && !callPrompt[callID]) callPrompt[callID] = promptID;
     });
 
-    function newGroup(id, event, isStart) {
-      var group = { id: id, first: event.number || 0, events: [], prompts: [], start: !!isStart };
+    function newGroup(id, event, isStart, inferred) {
+      var group = { id: id, first: event.number || 0, events: [], prompts: [], start: !!isStart, inferred: !!inferred };
       groups.push(group);
       return group;
     }
@@ -164,12 +164,17 @@
     function groupFor(event) {
       var id = callPrompt[str(event.tool_call_id)] || str(event.prompt_id);
       if (!id) {
-        if (event.type === "user_message") return newGroup("", event, false);
+        if (event.type === "user_message") return newGroup("", event, false, true);
         if (current) return current;
-        if (!start) start = newGroup("", event, true);
+        if (!start) start = newGroup("", event, true, false);
         return start;
       }
-      if (!byID[id]) byID[id] = newGroup(id, event, false);
+      if (!byID[id]) {
+        if (event.type !== "user_message" && current && current.inferred && !current.id) {
+          current.id = id;
+          byID[id] = current;
+        } else byID[id] = newGroup(id, event, false, false);
+      }
       return byID[id];
     }
 
@@ -204,27 +209,46 @@
     return name ? "tool\u0000" + name + "\u0000" + path + "\u0000" + (path ? "" : canonical(tool.arguments)) : "";
   }
 
+  function pairingIdentity(event) {
+    var command = str(event.command && event.command.command) || str(event.tool && event.tool.command);
+    if (command) return "command\u0000" + command;
+    var tool = event.tool || {};
+    var name = str(tool.name) || str(event.mcp && event.mcp.tool);
+    var path = str(tool.path);
+    return name ? "tool\u0000" + name + "\u0000" + path + "\u0000" + (path ? "" : canonical(tool.arguments)) : "";
+  }
+
   function analyse(group) {
     var commands = [], files = [], tools = [], mcps = [], failures = [];
     var seenCommands = {}, seenFiles = {}, seenTools = {}, seenMCP = {}, seenFailures = {};
-    var byID = {}, byTwin = {}, nextCall = 0;
+    var byID = {}, byTwin = {}, pending = {}, nextCall = 0;
 
-    // Match the Failures lens: a no-ID result copy joins the identified call whose result has the
-    // same subject and timestamp.
+    // Same-timestamp twins match the Failures lens. This lens also queues ID-less pre-calls because
+    // Antigravity pre-calls and results share neither an ID nor a timestamp.
     function eventKey(event) {
       var id = str(event.tool_call_id);
       var result = !!RESULT_TYPES[event.type];
+      var own = callIdentity(event);
+      var pair = pairingIdentity(event);
       var twin = "";
       if (result && event.timestamp) {
-        var own = callIdentity(event);
         if (own) twin = own + "\u0000" + event.timestamp;
       }
-      var key = id ? byID[id] : (twin ? byTwin[twin] : null);
+      var key = id ? byID[id] : null;
+      if (!key && !id && result && pair && pending[pair] && pending[pair].length) {
+        key = pending[pair].shift();
+        if (!pending[pair].length) delete pending[pair];
+      }
+      if (!key && twin) key = byTwin[twin];
       if (!key) {
         key = "call:" + (++nextCall);
         if (id) byID[id] = key;
       }
       if (twin && !byTwin[twin]) byTwin[twin] = key;
+      if (!id && event.type === "tool_call" && pair) {
+        if (!pending[pair]) pending[pair] = [];
+        pending[pair].push(key);
+      }
       return key;
     }
 
@@ -234,9 +258,16 @@
       var isMCP = !!found;
       var approval = isApproval(event);
       var key;
+      // One key per event: an event can be a command, a tool and a failure at once, and each lookup
+      // must not take another queued pre-call.
+      var eventKeyOnce = null;
+      function keyFor() {
+        if (eventKeyOnce === null) eventKeyOnce = eventKey(event);
+        return eventKeyOnce;
+      }
 
       if (!approval && command) {
-        key = eventKey(event);
+        key = keyFor();
         if (seenTools[key]) {
           tools.splice(tools.indexOf(seenTools[key]), 1);
           delete seenTools[key];
@@ -253,7 +284,7 @@
         seenFiles[path].operations[fileOperation(event)] = true;
       }
       if (!approval && isMCP) {
-        key = eventKey(event);
+        key = keyFor();
         if (seenTools[key]) {
           tools.splice(tools.indexOf(seenTools[key]), 1);
           delete seenTools[key];
@@ -267,7 +298,7 @@
           }
         }
       } else if (!approval && event.tool && str(event.tool.name) && !command) {
-        key = eventKey(event);
+        key = keyFor();
         if (!seenCommands[key] && !seenMCP[key] && !seenTools[key]) {
           var subject = str(event.tool.name) + (str(event.tool.path) ? " " + str(event.tool.path) : "");
           seenTools[key] = { text: subject, number: event.number };
@@ -275,7 +306,7 @@
         }
       }
       if (event.type === "error" || (!approval && failed(event))) {
-        key = eventKey(event);
+        key = keyFor();
         if (!seenFailures[key]) {
           var reason = exitCode(event) !== null && exitCode(event) !== 0 ? "exit " + exitCode(event) : str(event.error && event.error.type) || event.action || "error";
           var subject = command || (isMCP ? found.server + " / " + found.tool : "") || str(event.tool && event.tool.name) || event.title || event.action;

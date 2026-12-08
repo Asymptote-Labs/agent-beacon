@@ -129,6 +129,74 @@ test('prompts: user messages without prompt IDs start inferred turns', async ({ 
   await expect(frame.locator('.turn').nth(2)).toContainText('two');
 });
 
+test('prompts: a hook prompt adopts the prompt ID reported by its actions', async ({ page }) => {
+  await page.route('**/api/lens-data?*', async (route) => {
+    const response = await route.fetch();
+    const data = await response.json();
+    data.trace.events = [
+      { id: 'u', number: 1, timestamp: '2026-06-16T08:00:00Z', type: 'user_message', action: 'prompt.submitted', content: { included: true, text: 'hook prompt' } },
+      { id: 'c', number: 2, timestamp: '2026-06-16T08:00:01Z', type: 'command', action: 'command.executed', prompt_id: 'turn-one', command: { command: 'echo joined', exit_code: 0 } },
+    ];
+    data.trace.summary.event_count = data.trace.events.length;
+    await route.fulfill({ response, json: data });
+  });
+  await page.goto('/session.html?id=rich&lens=prompts');
+  const frame = page.frameLocator('iframe.lens-frame');
+  await expect(frame.locator('#summary')).toHaveText('1 prompt in this trace.');
+  await expect(frame.locator('.turn')).toHaveCount(1);
+  await expect(frame.locator('.turn')).toContainText('hook prompt');
+  await expect(frame.locator('.turn')).toContainText('echo joined');
+  await expect(frame.locator('.turn')).not.toContainText('(prompt event not reported)');
+});
+
+test('prompts: an ID-stamped user message starts a new turn after an inferred prompt', async ({ page }) => {
+  await page.route('**/api/lens-data?*', async (route) => {
+    const response = await route.fetch();
+    const data = await response.json();
+    data.trace.events = [
+      { id: 'u1', number: 1, timestamp: '2026-06-16T08:00:00Z', type: 'user_message', action: 'prompt.submitted', content: { included: true, text: 'inferred prompt' } },
+      { id: 'u2', number: 2, timestamp: '2026-06-16T08:00:01Z', type: 'user_message', action: 'prompt.submitted', prompt_id: 'turn-two', content: { included: true, text: 'identified prompt' } },
+      { id: 'c2', number: 3, timestamp: '2026-06-16T08:00:02Z', type: 'command', action: 'command.executed', prompt_id: 'turn-two', command: { command: 'echo second', exit_code: 0 } },
+    ];
+    data.trace.summary.event_count = data.trace.events.length;
+    await route.fulfill({ response, json: data });
+  });
+  await page.goto('/session.html?id=rich&lens=prompts');
+  const frame = page.frameLocator('iframe.lens-frame');
+  const turns = frame.locator('.turn');
+  await expect(frame.locator('#summary')).toHaveText('2 prompts in this trace.');
+  await expect(turns).toHaveCount(2);
+  await expect(turns.nth(0)).toContainText('inferred prompt');
+  await expect(turns.nth(0)).not.toContainText('echo second');
+  await expect(turns.nth(1)).toContainText('identified prompt');
+  await expect(turns.nth(1)).toContainText('echo second');
+});
+
+test('prompts: consecutive hook prompts adopt their own action IDs', async ({ page }) => {
+  await page.route('**/api/lens-data?*', async (route) => {
+    const response = await route.fetch();
+    const data = await response.json();
+    data.trace.events = [
+      { id: 'u1', number: 1, timestamp: '2026-06-16T08:00:00Z', type: 'user_message', action: 'prompt.submitted', content: { included: true, text: 'first hook prompt' } },
+      { id: 'c1', number: 2, timestamp: '2026-06-16T08:00:01Z', type: 'command', action: 'command.executed', prompt_id: 'turn-one', command: { command: 'echo first', exit_code: 0 } },
+      { id: 'u2', number: 3, timestamp: '2026-06-16T08:00:02Z', type: 'user_message', action: 'prompt.submitted', content: { included: true, text: 'second hook prompt' } },
+      { id: 'c2', number: 4, timestamp: '2026-06-16T08:00:03Z', type: 'command', action: 'command.executed', prompt_id: 'turn-two', command: { command: 'echo second', exit_code: 0 } },
+    ];
+    data.trace.summary.event_count = data.trace.events.length;
+    await route.fulfill({ response, json: data });
+  });
+  await page.goto('/session.html?id=rich&lens=prompts');
+  const frame = page.frameLocator('iframe.lens-frame');
+  const turns = frame.locator('.turn');
+  await expect(frame.locator('#summary')).toHaveText('2 prompts in this trace.');
+  await expect(turns).toHaveCount(2);
+  await expect(turns.nth(0)).toContainText('first hook prompt');
+  await expect(turns.nth(0)).toContainText('echo first');
+  await expect(turns.nth(0)).not.toContainText('echo second');
+  await expect(turns.nth(1)).toContainText('second hook prompt');
+  await expect(turns.nth(1)).toContainText('echo second');
+});
+
 test('prompts: a tool call follows the prompt ID reported by any copy', async ({ page }) => {
   await page.route('**/api/lens-data?*', async (route) => {
     const response = await route.fetch();
@@ -222,6 +290,97 @@ test('prompts: a no-ID timestamp twin joins an identified command failure', asyn
   const frame = page.frameLocator('iframe.lens-frame');
   await expect(frame.locator('.section', { hasText: 'Commands' }).locator('li')).toHaveCount(1);
   await expect(frame.locator('.section', { hasText: 'Failures' }).locator('li')).toHaveCount(1);
+});
+
+test('prompts: an Antigravity command result joins its earlier ID-less call', async ({ page }) => {
+  await page.route('**/api/lens-data?*', async (route) => {
+    const response = await route.fetch();
+    const data = await response.json();
+    const args = { CommandLine: 'go test ./...', Cwd: '/work' };
+    data.trace.events = [
+      { id: 'u', number: 1, timestamp: '2026-06-16T08:00:00Z', type: 'user_message', action: 'prompt.submitted', prompt_id: 'p', content: { included: true, text: 'run tests' } },
+      { id: 'call', number: 2, timestamp: '2026-06-16T08:00:01Z', type: 'tool_call', action: 'tool.invoked', prompt_id: 'p', tool: { name: 'run_command', command: 'go test ./...', arguments: args }, command: { command: 'go test ./...' } },
+      { id: 'result', number: 3, timestamp: '2026-06-16T08:00:04Z', type: 'command', action: 'command.executed', prompt_id: 'p', tool: { name: 'run_command', command: 'go test ./...', arguments: args }, command: { command: 'go test ./...', exit_code: 1 } },
+      { id: 'result-twin', number: 4, timestamp: '2026-06-16T08:00:04Z', type: 'command', action: 'command.executed', prompt_id: 'p', tool: { name: 'run_command', command: 'go test ./...', arguments: args }, command: { command: 'go test ./...', exit_code: 1 } },
+    ];
+    data.trace.summary.event_count = data.trace.events.length;
+    await route.fulfill({ response, json: data });
+  });
+  await page.goto('/session.html?id=rich&lens=prompts');
+  const frame = page.frameLocator('iframe.lens-frame');
+  const commands = frame.locator('.section', { hasText: 'Commands' }).locator('li');
+  await expect(frame.locator('.counts')).toContainText('1 command');
+  await expect(frame.locator('.counts')).not.toContainText('2 commands');
+  await expect(commands).toHaveCount(1);
+  await expect(commands).toContainText('go test ./... (exit 1)');
+});
+
+test('prompts: ID-less results consume queued calls before timestamp twins', async ({ page }) => {
+  await page.route('**/api/lens-data?*', async (route) => {
+    const response = await route.fetch();
+    const data = await response.json();
+    const command = 'go test ./...';
+    data.trace.events = [
+      { id: 'u', number: 1, timestamp: '2026-06-16T08:00:00Z', type: 'user_message', action: 'prompt.submitted', prompt_id: 'p', content: { included: true, text: 'run three times' } },
+      { id: 'call-1', number: 2, timestamp: '2026-06-16T08:00:00Z', type: 'tool_call', action: 'tool.invoked', prompt_id: 'p', tool: { name: 'run_command', command }, command: { command } },
+      { id: 'result-1', number: 3, timestamp: '2026-06-16T08:00:01Z', type: 'command', action: 'command.executed', prompt_id: 'p', tool: { name: 'run_command', command }, command: { command, exit_code: 0 } },
+      { id: 'call-2', number: 4, timestamp: '2026-06-16T08:00:01Z', type: 'tool_call', action: 'tool.invoked', prompt_id: 'p', tool: { name: 'run_command', command }, command: { command } },
+      { id: 'result-2', number: 5, timestamp: '2026-06-16T08:00:01Z', type: 'command', action: 'command.executed', prompt_id: 'p', tool: { name: 'run_command', command }, command: { command, exit_code: 2 } },
+      { id: 'call-3', number: 6, timestamp: '2026-06-16T08:00:05Z', type: 'tool_call', action: 'tool.invoked', prompt_id: 'p', tool: { name: 'run_command', command }, command: { command } },
+      { id: 'result-3', number: 7, timestamp: '2026-06-16T08:00:06Z', type: 'command', action: 'command.executed', prompt_id: 'p', tool: { name: 'run_command', command }, command: { command, exit_code: 0 } },
+    ];
+    data.trace.summary.event_count = data.trace.events.length;
+    await route.fulfill({ response, json: data });
+  });
+  await page.goto('/session.html?id=rich&lens=prompts');
+  const frame = page.frameLocator('iframe.lens-frame');
+  await expect(frame.locator('.section', { hasText: 'Commands' }).locator('li')).toHaveText([
+    '#2 go test ./... (exit 0)',
+    '#4 go test ./... (exit 2)',
+    '#6 go test ./... (exit 0)',
+  ]);
+  await expect(frame.locator('.section', { hasText: 'Failures' }).locator('li')).toHaveCount(1);
+});
+
+test('prompts: an Antigravity file-tool result joins its earlier ID-less call', async ({ page }) => {
+  await page.route('**/api/lens-data?*', async (route) => {
+    const response = await route.fetch();
+    const data = await response.json();
+    const args = { AbsolutePath: '/work/a.go' };
+    data.trace.events = [
+      { id: 'u', number: 1, timestamp: '2026-06-16T08:00:00Z', type: 'user_message', action: 'prompt.submitted', prompt_id: 'p', content: { included: true, text: 'read file' } },
+      { id: 'call', number: 2, timestamp: '2026-06-16T08:00:01Z', type: 'tool_call', action: 'tool.invoked', prompt_id: 'p', tool: { name: 'view_file', path: '/work/a.go', arguments: args }, file: { path: '/work/a.go', operation: 'read' } },
+      { id: 'result', number: 3, timestamp: '2026-06-16T08:00:04Z', type: 'file', action: 'file.read', prompt_id: 'p', tool: { name: 'view_file', path: '/work/a.go', arguments: args }, file: { path: '/work/a.go', operation: 'read' } },
+    ];
+    data.trace.summary.event_count = data.trace.events.length;
+    await route.fulfill({ response, json: data });
+  });
+  await page.goto('/session.html?id=rich&lens=prompts');
+  const frame = page.frameLocator('iframe.lens-frame');
+  const tools = frame.locator('.section', { hasText: 'Tools' }).locator('li');
+  await expect(frame.locator('.counts')).toContainText('1 tool');
+  await expect(tools).toHaveCount(1);
+  await expect(tools).toContainText('view_file /work/a.go');
+});
+
+test('prompts: an Antigravity MCP result replaces its ID-less tool pre-call', async ({ page }) => {
+  await page.route('**/api/lens-data?*', async (route) => {
+    const response = await route.fetch();
+    const data = await response.json();
+    const args = { owner: 'asymptote-labs', repo: 'agent-beacon' };
+    data.trace.events = [
+      { id: 'u', number: 1, timestamp: '2026-06-16T08:00:00Z', type: 'user_message', action: 'prompt.submitted', prompt_id: 'p', content: { included: true, text: 'list issues' } },
+      { id: 'call', number: 2, timestamp: '2026-06-16T08:00:01Z', type: 'tool_call', action: 'tool.invoked', prompt_id: 'p', tool: { name: 'mcp_github_list_issues', arguments: args } },
+      { id: 'result', number: 3, timestamp: '2026-06-16T08:00:04Z', type: 'mcp', action: 'mcp.tool_invoked', prompt_id: 'p', tool: { name: 'mcp_github_list_issues', arguments: args }, mcp: { tool: 'mcp_github_list_issues' } },
+    ];
+    data.trace.summary.event_count = data.trace.events.length;
+    await route.fulfill({ response, json: data });
+  });
+  await page.goto('/session.html?id=rich&lens=prompts');
+  const frame = page.frameLocator('iframe.lens-frame');
+  await expect(frame.locator('.counts')).toContainText('1 MCP call');
+  await expect(frame.locator('.section', { hasText: 'MCP calls' }).locator('li')).toHaveCount(1);
+  await expect(frame.locator('.section', { hasText: 'Tools' })).toHaveCount(0);
 });
 
 test('prompts: later user messages with the same prompt ID render as follow-ups', async ({ page }) => {
