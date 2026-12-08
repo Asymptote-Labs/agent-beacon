@@ -139,6 +139,9 @@ func shareUpload(ctx context.Context, client *account.ShareClient, subject share
 	} else if opts.Visibility != "" {
 		payload.Trace.Visibility = opts.Visibility
 	}
+	if err := checkShareSecrets(ctx, payload.ExternalID, payload.Trace, pending); err != nil {
+		return shareResult{}, subject, err
+	}
 	trace, err := client.PutTrace(ctx, payload.ExternalID, payload.Trace)
 	if err != nil {
 		return shareResult{}, subject, err
