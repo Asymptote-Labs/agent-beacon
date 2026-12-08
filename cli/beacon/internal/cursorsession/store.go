@@ -74,9 +74,20 @@ func (s *Store) Exists() bool {
 	return fileExists(s.GlobalDBPath) || dirExists(s.ProjectsDir)
 }
 
-// List is every trace a sync collects, with an agent transcript that is the twin of a
-// global-storage composer left out (see withoutTranscriptTwins), so status and sync agree.
+// List is every trace in both stores, a desktop chat's composer and its agent transcript twin
+// alike.
 func (s *Store) List() ([]TraceRef, error) {
+	return s.list(false)
+}
+
+// ListCollected is the traces a sync collects: List without the agent transcripts that are twins
+// of a global-storage composer (see withoutTranscriptTwins). Status lists these too, so status and
+// sync agree.
+func (s *Store) ListCollected() ([]TraceRef, error) {
+	return s.list(true)
+}
+
+func (s *Store) list(dropTwins bool) ([]TraceRef, error) {
 	var refs []TraceRef
 	var errs []error
 	global, composers, err := s.listGlobalStorage()
@@ -88,7 +99,10 @@ func (s *Store) List() ([]TraceRef, error) {
 	if err != nil {
 		errs = append(errs, err)
 	}
-	refs = append(refs, withoutTranscriptTwins(transcripts, composers)...)
+	if dropTwins {
+		transcripts = withoutTranscriptTwins(transcripts, composers)
+	}
+	refs = append(refs, transcripts...)
 	sort.SliceStable(refs, func(i, j int) bool {
 		if refs[i].UpdatedAtUnixMS != refs[j].UpdatedAtUnixMS {
 			return refs[i].UpdatedAtUnixMS < refs[j].UpdatedAtUnixMS

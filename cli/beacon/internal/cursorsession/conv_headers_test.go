@@ -88,7 +88,7 @@ func TestCollectComposerWithChunkedConversationHeaders(t *testing.T) {
 // Whether a desktop chat's transcript is a twin depends on its composerData key existing, not on
 // its headers being readable this sweep: Cursor writes the composer before its header chunks, and
 // a transcript collected in that window was recorded again once the headers landed. Status lists
-// what sync collects, so it leaves the twin out too.
+// what sync collects, so it leaves the twin out too; List, which a handoff pairs itself, keeps it.
 func TestTranscriptTwinOfComposerWithoutHeadersYet(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "state.vscdb")
 	writeCursorDB(t, dbPath, map[string]string{
@@ -107,12 +107,19 @@ func TestTranscriptTwinOfComposerWithoutHeadersYet(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	refs, err := store.List()
+	refs, err := store.ListCollected()
+	if err != nil {
+		t.Fatalf("ListCollected() error = %v", err)
+	}
+	if len(refs) != 0 {
+		t.Fatalf("ListCollected() = %+v, want the transcript twin left out", refs)
+	}
+	all, err := store.List()
 	if err != nil {
 		t.Fatalf("List() error = %v", err)
 	}
-	if len(refs) != 0 {
-		t.Fatalf("List() = %+v, want the transcript twin left out", refs)
+	if len(all) != 1 || all[0].Kind != SourceTranscript {
+		t.Fatalf("List() = %+v, want the transcript kept for handoff", all)
 	}
 	var out bytes.Buffer
 	summary, err := CollectOnce(CollectOptions{GlobalDBPath: dbPath, ProjectsDir: projects, Print: true, Out: &out})

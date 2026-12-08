@@ -176,7 +176,7 @@ func runEndpointCursorStatus(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	refs, listErr := store.List()
+	refs, listErr := store.ListCollected()
 	if listErr != nil && len(refs) == 0 {
 		return listErr
 	}
