@@ -241,3 +241,35 @@ func TestPackagesInstalledStrictFailsOnWhatWasNotChecked(t *testing.T) {
 		}
 	}
 }
+
+func TestPackagesInstalledRefusesAGateTheAnonymousRouteCannotAnswer(t *testing.T) {
+	installedHome(t)
+	socket := startFakeSocketOrg(t)
+	t.Setenv(socketapi.EnvToken, "")
+	t.Setenv(socketapi.EnvOrg, "")
+	intelAPI := startFakeIntel(t)
+	for _, args := range [][]string{{"--fail-on-vuln", "high"}, {"--fail-on", "error"}, {"--fail-on", "warn"}} {
+		_, err := runPackages(t, append([]string{"installed"}, args...)...)
+		if err == nil || errors.Is(err, errPackagesCheckFailed) || !strings.Contains(err.Error(), socketapi.EnvToken) {
+			t.Errorf("%v without a token: err = %v, want a refusal naming %s", args, err, socketapi.EnvToken)
+		}
+	}
+	if len(socket.requests()) != 0 || intelAPI.requests() != 0 {
+		t.Errorf("a refused gate sent requests: socket %d, intel %d", len(socket.requests()), intelAPI.requests())
+	}
+}
+
+func TestPackagesInstalledGateErrorCarriesNoEscapes(t *testing.T) {
+	installedHome(t)
+	startFakeSocketOrg(t, pkgCleanLine)
+	intelAPI := startFakeIntel(t)
+	intelAPI.answer("/api/v1/check", 200, `{"api":"intel.v1","results":[
+{"q":"skill:anthropics/skills#frontend-design","matched_by":"key","status":"matched","risk":"\u001b]8;;x\u0007bad","coverage":"complete"}],"counts":{},"note":"n"}`)
+	_, err := runPackages(t, "installed", "--fail-on", "malware")
+	if !errors.Is(err, errPackagesCheckFailed) || !strings.Contains(err.Error(), "not recognized") {
+		t.Fatalf("an unrecognized risk should fail closed: err = %v", err)
+	}
+	if strings.ContainsAny(err.Error(), "\x1b\x07") {
+		t.Errorf("the gate error carries control characters: %q", err.Error())
+	}
+}

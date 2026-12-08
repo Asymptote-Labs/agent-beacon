@@ -40,7 +40,7 @@ func commandEvent(ts, harness, session, call, command string) map[string]any {
 		"schema_version": "1",
 		"event":          map[string]any{"action": "command.executed", "category": "process"},
 		"harness":        map[string]any{"name": harness},
-		"session":        map[string]any{"id": session},
+		"session":        map[string]any{"id": session, "working_directory": os.TempDir()},
 		"command":        map[string]any{"command": command},
 	}
 	if call != "" {
@@ -64,7 +64,7 @@ func scanTestLog(t *testing.T) string {
 		commandEvent("2026-12-07T10:00:00Z", "claude_code", "s1", "call-1", "npm install left-pad@1.3.0"),
 		// The same tool call's second record: counted once.
 		commandEvent("2026-12-07T10:00:01Z", "claude_code", "s1", "call-1", "npm install left-pad@1.3.0"),
-		commandEvent("2026-12-07T11:00:00Z", "cursor", "s2", "", "cd /srv/app && npm i left-pad@1.3.0 && pip install django==3.2.0"),
+		commandEvent("2026-12-07T11:00:00Z", "cursor", "s2", "", "cd "+os.TempDir()+" && npm i left-pad@1.3.0 && pip install django==3.2.0"),
 		commandEvent("2026-12-07T12:00:00Z", "cursor", "s2", "", "pip install --index-url https://pypi.corp.example/simple secret-internal-tool"),
 		commandEvent("2026-12-07T13:00:00Z", "cursor", "s2", "", "git status"),
 	)
@@ -120,7 +120,7 @@ func TestPackagesScanChecksEachRecordedPackageOnce(t *testing.T) {
 	if strings.Count(reqs[0], "left-pad") != 1 {
 		t.Errorf("left-pad should be sent once: %s", reqs[0])
 	}
-	for _, leak := range []string{"secret-internal-tool", "corp.example", "/srv/app", "s1", "cursor"} {
+	for _, leak := range []string{"secret-internal-tool", "corp.example", os.TempDir(), "s1", "cursor"} {
 		if strings.Contains(reqs[0], leak) {
 			t.Errorf("request carried %q: %s", leak, reqs[0])
 		}

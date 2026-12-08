@@ -166,6 +166,16 @@ func runPackagesInstalled(cmd *cobra.Command, _ []string) error {
 		return nil
 	}
 
+	// Socket rows go to the anonymous route without a token, which answers malware only, so a
+	// gate on policy or vulnerabilities could never fail one: refuse it as check does.
+	if len(pkgs) > 0 && reachable && !organization {
+		if client, err := newSocketClient(); err == nil {
+			if err := refuseAnonymousGate(client, gate); err != nil {
+				return err
+			}
+		}
+	}
+
 	var failures []error
 	if len(pkgs) > 0 {
 		results, route, err := checkServerPackages(cmd, pkgs)
@@ -319,18 +329,18 @@ func installedRowFails(g supplychain.Gate, row installedRow) string {
 		}
 		switch {
 		case !known:
-			return "risk " + orDash(a.Risk) + " not recognized"
+			return "risk " + termLine(orDash(a.Risk), 16) + " not recognized"
 		case rank >= intelRiskRank["high"]:
-			return "intel risk " + a.Risk
+			return "intel risk " + termLine(a.Risk, 16)
 		case rank >= intelRiskRank["medium"] && g.Level == supplychain.LevelWarn:
-			return "intel risk " + a.Risk
+			return "intel risk " + termLine(a.Risk, 16)
 		}
 	}
 	if g.Strict && (a.Status != "matched" || a.Risk == "unchecked") {
 		if a.Status == "matched" {
 			return "not checked: listed but not analyzed"
 		}
-		return "not checked: " + a.Status
+		return "not checked: " + termLine(a.Status, 32)
 	}
 	return ""
 }

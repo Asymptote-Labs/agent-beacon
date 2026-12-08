@@ -22,6 +22,10 @@ type Environment struct {
 	Registries launchpkg.RegistryEnv
 	// GoEnvFile is the file `go env -w` writes, "" when there is none.
 	GoEnvFile string
+	// DirUnknown says Registries.WorkingDir is not where the command ran (a recorded command
+	// whose directory was not recorded or is not on this machine), so a project config there
+	// cannot be read and every npm, PyPI and cargo package is held back.
+	DirUnknown bool
 }
 
 // CurrentEnvironment is this process's: a command checked here runs with its environment, in
@@ -144,9 +148,10 @@ func (s *sources) private(c shellcmd.Command, p shellcmd.PackageInstall) bool {
 	if commandSetsSource(c, p.Ecosystem) {
 		return true
 	}
-	dir, known := s.env.Registries.WorkingDir, true
+	dir, known := s.env.Registries.WorkingDir, !s.env.DirUnknown
 	if c.AfterCD {
-		dir, known = c.Dir, c.Dir != ""
+		// A directory that is not here has no project config to read.
+		dir, known = c.Dir, c.Dir != "" && isDir(c.Dir)
 	}
 	switch p.Ecosystem {
 	case shellcmd.EcosystemNPM, shellcmd.EcosystemPyPI:
@@ -376,4 +381,9 @@ func readLines(name string) ([]string, error) {
 		lines = append(lines, sc.Text())
 	}
 	return lines, sc.Err()
+}
+
+func isDir(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
 }

@@ -200,6 +200,10 @@ nothing matched, its status (`not_found`, `ambiguous`). The exit status maps ont
 With `--strict`, every server or skill listed under **Not checked** fails too (Beacon's own
 skills excepted), as a package that was never sent fails `check`.
 
+Without a Socket token, `--fail-on warn`, `--fail-on error` and `--fail-on-vuln` are refused when
+any server has a package for Socket, as for `check`, even though Beacon Intel rows could answer
+`warn` and `error`: a Socket row could never fail them.
+
 A Beacon Intel risk this version of Beacon does not recognize fails every `--fail-on` threshold
 except `none`. If Socket or Beacon Intel cannot be reached, the other source's rows are still
 printed, the unreachable source's rows are marked unchecked with the error, and the command
@@ -224,7 +228,9 @@ manager elsewhere:
   `npm_config_@scope:registry`, `PIP_INDEX_URL`, `UV_INDEX_URL`, `CARGO_REGISTRY_DEFAULT`),
 - a config file the package manager reads (`.npmrc`, `.yarnrc.yml`, `bunfig.toml`, `pip.conf`,
   `uv.toml`, `pyproject.toml`, `.cargo/config.toml`), including the project config of a directory
-  the command line changes into,
+  the command line changes into. When that directory is not on this machine, or `scan` reads a
+  command whose directory was not recorded or is gone, its config cannot be read, so every npm,
+  PyPI and cargo package of that command is held back,
 - for Go, a module matching `GOPRIVATE`, `GONOPROXY`, `GONOSUMDB` or `GOINSECURE` (from the
   environment, the command line or `go env -w`), or a `GOPROXY` other than
   `https://proxy.golang.org`.
