@@ -253,6 +253,30 @@ func Handler(opts Options) (http.Handler, error) {
 		}
 		writeJSON(w, trace)
 	})
+	mux.HandleFunc("/api/trace/diff", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			methodNotAllowed(w)
+			return
+		}
+		q := r.URL.Query()
+		idA := strings.TrimSpace(q.Get("a"))
+		idB := strings.TrimSpace(q.Get("b"))
+		if idA == "" || idB == "" {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("trace ids a and b are required"))
+			return
+		}
+		diff, err := DiffTraces(opts.LogPath, idA, idB, TraceDiffOptions{UserMode: rulesUserMode})
+		if err != nil {
+			var notFound TraceNotFoundError
+			if errors.As(err, &notFound) {
+				writeError(w, http.StatusNotFound, err)
+				return
+			}
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, diff)
+	})
 	mux.HandleFunc("/api/lenses", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			methodNotAllowed(w)
