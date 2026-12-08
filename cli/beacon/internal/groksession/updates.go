@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -208,8 +209,16 @@ func (m *mapper) consumeUpdate(item updateItem) {
 		}
 		ev.Raw = map[string]interface{}{"grok": detail}
 		m.appendUpdate(ev, item)
+		key := turnKey(item)
+		if m.turnReported(key, item.at) {
+			return
+		}
 		if usage, ok := m.turnTokenUsage(ts, item); ok {
+			n := len(m.out)
 			m.appendUpdate(usage, item)
+			if len(m.out) > n {
+				m.out[n].TurnKey, m.out[n].TurnAt = key, item.at
+			}
 		}
 	}
 }
@@ -247,6 +256,28 @@ func (m *mapper) consumeToolUpdate(ts string, item updateItem) {
 func (m *mapper) appendUpdate(ev schema.Event, item updateItem) {
 	asymptoteobserve.SetPromptID(&ev, item.promptID)
 	m.append(ev, SourceUpdates, item.last)
+}
+
+// turnKey names the turn a turn_completed line ends, as the collector records the turns whose
+// token usage it has written: its prompt id, or failing that the time the line was written. Both
+// survive a rewrite of updates.jsonl that keeps the line, where its position does not.
+func turnKey(item updateItem) string {
+	if id := firstNonEmpty(item.body.PromptID, item.promptID); id != "" {
+		return id
+	}
+	if !item.at.IsZero() {
+		return "at:" + strconv.FormatInt(item.at.UnixMicro(), 10)
+	}
+	return ""
+}
+
+// turnReported reports whether the token usage of the turn named key, ended at at, has been written
+// (MapOptions.ReportedTurns, MapOptions.ReportedUntil).
+func (m *mapper) turnReported(key string, at time.Time) bool {
+	if key != "" && m.opts.ReportedTurns[key] {
+		return true
+	}
+	return !at.IsZero() && !m.opts.ReportedUntil.IsZero() && !at.After(m.opts.ReportedUntil)
 }
 
 // sessionSettled reports whether the session has gone unwritten long enough (pendingTurnSettle)

@@ -584,6 +584,119 @@ func TestALongToolCompletionLineIsStillMapped(t *testing.T) {
 	}
 }
 
+// A rewrite of updates.jsonl that keeps earlier turn_completed lines reads them again under new
+// ids, but their token usage was written already and is not counted twice -- also for a kept line
+// Grok stamped anew. A turn that ends after the rewrite is counted.
+func TestARewriteThatKeepsTurnsDoesNotCountTheirUsageTwice(t *testing.T) {
+	root := copyTree(t, shellSessionDir)
+	updates := sessionUpdatesPath(t, root)
+	opts := CollectOptions{SessionsDir: root, StatePath: filepath.Join(t.TempDir(), "state.json"), LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}
+	if _, err := CollectOnce(opts); err != nil {
+		t.Fatal(err)
+	}
+	if got := logActions(t, opts.LogPath)["token.usage"]; got != 3 {
+		t.Fatalf("first sweep wrote %d token.usage, want 3", got)
+	}
+	raw, err := os.ReadFile(updates)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.SplitAfter(string(raw), "\n")[:32] // the first two turns, through turn_completed
+	var second map[string]any
+	if err := json.Unmarshal([]byte(lines[31]), &second); err != nil {
+		t.Fatal(err)
+	}
+	second["timestamp_us"] = int64(1796759600000000) // stamped anew, after every turn reported
+	restamped, err := json.Marshal(second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines[31] = string(restamped) + "\n"
+	writeFile(t, updates, strings.Join(lines, "")+
+		`{"timestamp":1796759700,"timestamp_us":1796759700000000,"method":"session/update","params":{"update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"after compaction"}}}}`+"\n"+
+		`{"timestamp":1796759701,"timestamp_us":1796759701000000,"method":"_x.ai/session/update","params":{"update":{"sessionUpdate":"turn_completed","stop_reason":"end_turn","usage":{"inputTokens":50,"outputTokens":5,"totalTokens":55,"modelCalls":1,"modelUsage":{"mock-coder":{}}}}}}`+"\n")
+	touchNewer(t, filepath.Dir(updates))
+	if _, err := CollectOnce(opts); err != nil {
+		t.Fatal(err)
+	}
+	if got := logActions(t, opts.LogPath)["token.usage"]; got != 4 {
+		t.Fatalf("after the rewrite the log holds %d token.usage, want the 3 turns once and the new one", got)
+	}
+}
+
+// A grok 1.x session swept after Grok wrote its first chat_history.jsonl lines and before its first
+// updates.jsonl line is not pinned to chat_history.jsonl: nothing of its conversation is written
+// until it can be told, and it is then read from updates.jsonl. A session that never gets one is
+// read from chat_history.jsonl once the session has settled.
+func TestANewSessionIsNotPinnedToChatHistoryBeforeItsUpdateStream(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, urlPathEscape("/tmp/new"), "s-new")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "summary.json"), `{"created_at":"2026-12-08T19:00:00Z","current_model_id":"grok-4.7"}`)
+	chat := filepath.Join(dir, "chat_history.jsonl")
+	writeFile(t, chat, `{"type":"system","content":"You are Grok."}`+"\n"+
+		`{"type":"user","content":[{"type":"text","text":"<user_info>\nOS Version: macos\n</user_info>"}]}`+"\n")
+	statePath := filepath.Join(t.TempDir(), "state.json")
+	opts := CollectOptions{SessionsDir: root, StatePath: statePath, LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}
+	if _, err := CollectOnce(opts); err != nil {
+		t.Fatal(err)
+	}
+	if got := logActions(t, opts.LogPath)["prompt.submitted"]; got != 0 {
+		t.Fatalf("before updates.jsonl, %d prompts were written from chat_history.jsonl", got)
+	}
+	if got := SyncedMapOptions("s-new", statePath).Conversation; got != "" {
+		t.Fatalf("conversation pinned to %q before it could be told", got)
+	}
+
+	writeFile(t, filepath.Join(dir, "updates.jsonl"),
+		`{"timestamp":1796756400,"timestamp_us":1796756400000000,"method":"_x.ai/session/update","params":{"update":{"sessionUpdate":"hook_execution","event_name":"user_prompt_submit","prompt_id":"p-1"}}}`+"\n"+
+			`{"timestamp":1796756400,"timestamp_us":1796756400100000,"method":"session/update","params":{"update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"say hello"}}}}`+"\n"+
+			`{"timestamp":1796756401,"timestamp_us":1796756401000000,"method":"_x.ai/session/update","params":{"update":{"sessionUpdate":"turn_completed","prompt_id":"p-1","stop_reason":"end_turn"}}}`+"\n")
+	appendLine(t, chat, `{"type":"user","content":[{"type":"text","text":"<user_query>\nsay hello\n</user_query>"}],"prompt_index":0}`)
+	appendLine(t, chat, `{"type":"assistant","content":"Hello!","model_id":"grok-4.7"}`)
+	touchNewer(t, dir)
+	if _, err := CollectOnce(opts); err != nil {
+		t.Fatal(err)
+	}
+	prompts := eventsByAction(readLogEvents(t, opts.LogPath))["prompt.submitted"]
+	if len(prompts) != 1 || prompts[0].Prompt.Text != "say hello" || prompts[0].Prompt.ID != "p-1" {
+		t.Fatalf("prompts = %+v, want the one from updates.jsonl", prompts)
+	}
+	if got := SyncedMapOptions("s-new", statePath).Conversation; got != ConversationUpdates {
+		t.Fatalf("conversation = %q, want updates", got)
+	}
+}
+
+// A session that never gets updates.jsonl and holds no reply -- a Grok that predates the file, its
+// prompt unanswered -- is read from chat_history.jsonl once it has gone unwritten for
+// pendingTurnSettle, and stays there.
+func TestASettledSessionWithoutAnUpdateStreamIsReadFromChatHistory(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, urlPathEscape("/tmp/old"), "s-old")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "summary.json"), `{"created_at":"2026-01-08T19:00:00Z","current_model_id":"grok-4"}`)
+	writeFile(t, filepath.Join(dir, "chat_history.jsonl"), `{"type":"user","content":[{"type":"text","text":"an unanswered prompt"}]}`+"\n")
+	old := time.Now().Add(-pendingTurnSettle - time.Hour)
+	if err := os.Chtimes(dir, old, old); err != nil {
+		t.Fatal(err)
+	}
+	statePath := filepath.Join(t.TempDir(), "state.json")
+	opts := CollectOptions{SessionsDir: root, StatePath: statePath, LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}
+	if _, err := CollectOnce(opts); err != nil {
+		t.Fatal(err)
+	}
+	if got := logActions(t, opts.LogPath)["prompt.submitted"]; got != 1 {
+		t.Fatalf("settled session wrote %d prompts, want its one", got)
+	}
+	if got := SyncedMapOptions("s-old", statePath).Conversation; got != ConversationChat {
+		t.Fatalf("conversation = %q, want chat_history", got)
+	}
+}
+
 func copyTree(t *testing.T, src string) string {
 	t.Helper()
 	dst := t.TempDir()

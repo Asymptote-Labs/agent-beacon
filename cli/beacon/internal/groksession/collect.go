@@ -56,6 +56,43 @@ type Cursor struct {
 	// file holds the same conversation again under other lines. The line positions cannot stand in
 	// for it, since a rewrite of either file puts its position back to zero.
 	Conversation Conversation `json:"conversation,omitempty"`
+	// UsageTurns and UsageUntilUS record the turns whose token.usage was written from updates.jsonl
+	// (MapOptions.ReportedTurns, MapOptions.ReportedUntil): the latest maxUsageTurns by turnKey,
+	// and the time of the latest turn_completed. The line cursor cannot, since a rewrite of the file
+	// that keeps earlier turn_completed lines puts it back to zero, and those turns' usage would be
+	// counted a second time.
+	UsageTurns   []string `json:"usage_turns,omitempty"`
+	UsageUntilUS int64    `json:"usage_until_us,omitempty"`
+}
+
+// maxUsageTurns bounds Cursor.UsageTurns. An older turn is still known by UsageUntilUS, so the
+// list only has to cover a rewrite that also restamps the turns it keeps.
+const maxUsageTurns = 256
+
+// reportTurn records that the token usage of the turn named key, ended at at, was written.
+func (c *Cursor) reportTurn(key string, at time.Time) {
+	if key != "" {
+		c.UsageTurns = append(c.UsageTurns, key)
+		if extra := len(c.UsageTurns) - maxUsageTurns; extra > 0 {
+			c.UsageTurns = append(c.UsageTurns[:0], c.UsageTurns[extra:]...)
+		}
+	}
+	if us := at.UnixMicro(); !at.IsZero() && us > c.UsageUntilUS {
+		c.UsageUntilUS = us
+	}
+}
+
+// reportedTurns is MapOptions.ReportedTurns and MapOptions.ReportedUntil from the cursor.
+func (c *Cursor) reportedTurns() (map[string]bool, time.Time) {
+	turns := make(map[string]bool, len(c.UsageTurns))
+	for _, key := range c.UsageTurns {
+		turns[key] = true
+	}
+	var until time.Time
+	if c.UsageUntilUS > 0 {
+		until = time.UnixMicro(c.UsageUntilUS)
+	}
+	return turns, until
 }
 
 // conversation is Conversation, or for a cursor saved before Beacon recorded it, the file its
@@ -473,6 +510,7 @@ func collectSession(store *Store, ref SessionRef, state *State, opts CollectOpti
 		cursor.UpdatesLine = 0
 		cursor.UpdatesRewrites++
 	}
+	reportedTurns, reportedUntil := cursor.reportedTurns()
 	m := mapSession(data, MapOptions{
 		MinChatLine:      minChat,
 		MinLifecycleLine: minLifecycle,
@@ -482,10 +520,13 @@ func collectSession(store *Store, ref SessionRef, state *State, opts CollectOpti
 		UpdatesRewrites:  cursor.UpdatesRewrites,
 		Conversation:     cursor.Conversation,
 		Now:              time.Now(),
+		ReportedTurns:    reportedTurns,
+		ReportedUntil:    reportedUntil,
 	})
 	mapped := m.out
-	// Records held for a later sweep (a reply Grok may still be streaming) have the session read
-	// again next sweep even if nothing in it changes, so they are written once they settle.
+	// Records held for a later sweep (a reply Grok may still be streaming, a conversation whose file
+	// cannot be told yet) have the session read again next sweep even if nothing in it changes, so
+	// they are written once they settle.
 	settled := !m.held
 	if len(mapped) == 0 {
 		if settled {
@@ -535,6 +576,9 @@ func commit(cursor *Cursor, mapped []MappedEvent, written int) {
 		case SourceUpdates:
 			if cursor.Conversation == "" {
 				cursor.Conversation = ConversationUpdates
+			}
+			if item.Event.Event.Action == "token.usage" {
+				cursor.reportTurn(item.TurnKey, item.TurnAt)
 			}
 		}
 		if line, seen := blocked[item.SourceKind]; seen && item.SourceLine >= line {

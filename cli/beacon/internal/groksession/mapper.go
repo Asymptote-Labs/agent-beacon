@@ -34,14 +34,16 @@ func MapSession(data SessionData, opts MapOptions) []MappedEvent {
 // mapSession is MapSession, returning the mapper so the collector also learns whether records
 // were held back for a later sweep (mapper.held).
 func mapSession(data SessionData, opts MapOptions) *mapper {
+	conversation := opts.conversationOf(data)
 	m := &mapper{
 		data:       data,
 		opts:       opts,
-		useUpdates: opts.conversationOf(data) == ConversationUpdates,
+		useUpdates: conversation == ConversationUpdates,
+		deferred:   conversation == "",
 		toolByID:   map[string]ToolCall{},
 		toolOutput: map[string]string{},
 	}
-	if !m.useUpdates {
+	if conversation == ConversationChat {
 		for _, msg := range data.Chat {
 			if msg.Type == "assistant" {
 				for _, call := range msg.ToolCalls {
@@ -70,6 +72,9 @@ type mapper struct {
 	// useUpdates is set when the conversation is read from updates.jsonl rather than
 	// chat_history.jsonl.
 	useUpdates bool
+	// deferred is set while it cannot yet be told which file the conversation is read from
+	// (conversationOf); nothing but session.started is mapped until it can.
+	deferred bool
 	// held is set when records were left for a later sweep, to be mapped once they are settled
 	// even if the session is not written again: a reply that may still be streaming, or events.jsonl
 	// rows of a turn updates.jsonl may not have finished reporting (lifecycleRows).
@@ -92,15 +97,31 @@ type orderedItem struct {
 	value interface{}
 }
 
-// conversationOf is the file the conversation of data is read from under o.
+// conversationOf is the file the conversation of data is read from under o, or "" while that
+// cannot be told yet.
+//
+// A session without updates.jsonl is read from chat_history.jsonl -- and the collector keeps it
+// there (Cursor.Conversation) -- only once it is clear Grok will not write updates.jsonl for it:
+// chat_history.jsonl holds a reply, which the grok 1.x CLI writes only after updates.jsonl has the
+// prompt and the reply streamed into it, or the session has gone unwritten for pendingTurnSettle.
+// Before that, a 1.x session can be caught after Grok wrote its system and <user_info> lines to
+// chat_history.jsonl and before the first line of updates.jsonl, and pinning it to
+// chat_history.jsonl then would lose every later turn's times, prompt ids and token usage.
 func (o MapOptions) conversationOf(data SessionData) Conversation {
 	switch {
 	case o.Conversation != "":
 		return o.Conversation
 	case data.UpdatesLines > 0:
 		return ConversationUpdates
+	case sessionSettled(data, o):
+		return ConversationChat
 	}
-	return ConversationChat
+	for _, msg := range data.Chat {
+		if msg.Type == "assistant" {
+			return ConversationChat
+		}
+	}
+	return ""
 }
 
 // AlternateMapOptions is opts reading the session's conversation from its other file, for a caller
@@ -123,6 +144,12 @@ func (m *mapper) orderedItems() []orderedItem {
 	items := make([]orderedItem, 0, len(m.data.Chat)+len(m.data.Updates)+len(m.data.Lifecycle))
 	var skip map[int]bool
 	heldFrom := 0
+	if m.deferred {
+		// The session is read again until the file is known. events.jsonl rows wait too, since which
+		// of them updates.jsonl would report again is not known yet.
+		m.held = true
+		return items
+	}
 	if m.useUpdates {
 		settled := sessionSettled(m.data, m.opts)
 		updates, tailHeld := buildUpdateItems(m.data.Updates, settled)

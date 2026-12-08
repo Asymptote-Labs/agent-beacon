@@ -230,15 +230,21 @@ type MapOptions struct {
 	// UpdatesRewrites is the same count for updates.jsonl (Cursor.UpdatesRewrites).
 	UpdatesRewrites int
 	// Conversation is the file the conversation is read from; empty reads updates.jsonl when the
-	// session has one and chat_history.jsonl otherwise. The sync passes the file it has collected
-	// the session from (Cursor.Conversation), so a session never moves to the other file, which
-	// holds the same conversation again under other lines and would have every prompt, message
-	// and tool call written a second time.
+	// session has one, and otherwise chat_history.jsonl once that can be told (conversationOf). The
+	// sync passes the file it has collected the session from (Cursor.Conversation), so a session
+	// never moves to the other file, which holds the same conversation again under other lines and
+	// would have every prompt, message and tool call written a second time.
 	Conversation Conversation
 	// Now is the time of the sweep, against which the session's last write is judged settled
 	// (pendingTurnSettle): a reply still streaming at the end of updates.jsonl, or a turn it never
 	// ended, is then mapped as it stands. Zero never judges a session settled.
 	Now time.Time
+	// ReportedTurns and ReportedUntil are the turns whose updates.jsonl token usage has been written
+	// (Cursor.UsageTurns, Cursor.UsageUntilUS): by turnKey, and every turn_completed at or before
+	// ReportedUntil. Their turn_completed lines map to no token.usage again, which a rewrite of
+	// updates.jsonl that keeps them would otherwise do under new ids.
+	ReportedTurns map[string]bool
+	ReportedUntil time.Time
 }
 
 // Conversation names the file of a session's conversation.
@@ -255,8 +261,11 @@ type MappedEvent struct {
 	// collector advances its cursor over.
 	SourceKind SourceKind
 	SourceLine int
-	// TurnKey names the usage.json turn a SourceUsage event reports.
+	// TurnKey names the turn a token.usage event reports: the usage.json turn of a SourceUsage
+	// event, the turnKey of a SourceUpdates one. TurnAt is the time of a SourceUpdates one's
+	// turn_completed line.
 	TurnKey string
+	TurnAt  time.Time
 }
 
 type Stats struct {
