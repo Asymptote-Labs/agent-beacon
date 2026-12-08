@@ -44,6 +44,13 @@ BEACON_SPLUNK_SOURCE="${BEACON_SPLUNK_SOURCE:-}"
 BEACON_SPLUNK_SOURCETYPE="${BEACON_SPLUNK_SOURCETYPE:-}"
 BEACON_SPLUNK_INSECURE_SKIP_VERIFY="${BEACON_SPLUNK_INSECURE_SKIP_VERIFY:-0}"
 BEACON_SPLUNK_CA_FILE="${BEACON_SPLUNK_CA_FILE:-}"
+BEACON_FALCON_HEC_ENDPOINT="${BEACON_FALCON_HEC_ENDPOINT:-}"
+BEACON_FALCON_HEC_TOKEN="${BEACON_FALCON_HEC_TOKEN:-}"
+BEACON_FALCON_INDEX="${BEACON_FALCON_INDEX:-}"
+BEACON_FALCON_SOURCE="${BEACON_FALCON_SOURCE:-}"
+BEACON_FALCON_SOURCETYPE="${BEACON_FALCON_SOURCETYPE:-}"
+BEACON_FALCON_INSECURE_SKIP_VERIFY="${BEACON_FALCON_INSECURE_SKIP_VERIFY:-0}"
+BEACON_FALCON_CA_FILE="${BEACON_FALCON_CA_FILE:-}"
 # shared or restricted; empty keeps the mode the endpoint already has, so a package upgrade never
 # changes it.
 BEACON_LOG_ACCESS="${BEACON_LOG_ACCESS:-}"
@@ -136,6 +143,22 @@ fi
 # has, so a package upgrade never changes it.
 BEACON_SESSION_SYNC="${BEACON_SESSION_SYNC:-}"
 
+# Install-setting booleans are case-insensitive, like BEACON_LOG_ACCESS above and the Windows
+# package's PowerShell comparisons.
+beacon_setting_is_true() {
+  case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+    1|true|yes) return 0 ;;
+  esac
+  return 1
+}
+
+beacon_setting_is_false() {
+  case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+    0|false|no) return 0 ;;
+  esac
+  return 1
+}
+
 # The packaged collector sits beside the CLI. Auto-detected rather than required, so a manual
 # invocation without BEACON_COLLECTOR still works.
 if [ -z "$BEACON_COLLECTOR" ] && [ -x "/opt/beacon/bin/beacon-otelcol" ]; then
@@ -150,34 +173,37 @@ set -- endpoint install --system \
 [ -n "$BEACON_COLLECTOR" ] && set -- "$@" --collector "$BEACON_COLLECTOR"
 # Empty means auto-detect: systemd when it is PID 1, otherwise a supervised collector.
 [ -n "$BEACON_SERVICE" ] && set -- "$@" --service "$BEACON_SERVICE"
-case "$BEACON_NO_START" in
-  1|true|TRUE|yes|YES)
-    set -- "$@" --no-start
-    ;;
-esac
+if beacon_setting_is_true "$BEACON_NO_START"; then
+  set -- "$@" --no-start
+fi
 [ -n "$BEACON_LOG_ACCESS" ] && set -- "$@" --log-access "$BEACON_LOG_ACCESS"
 [ -n "$BEACON_LOG_READERS" ] && set -- "$@" --log-readers "$BEACON_LOG_READERS"
 [ -n "$BEACON_DASHBOARD" ] && set -- "$@" --dashboard "$BEACON_DASHBOARD"
-case "$BEACON_SESSION_SYNC" in
-  1|true|TRUE|yes|YES)
-    set -- "$@" --session-sync
-    ;;
-  0|false|FALSE|no|NO)
-    set -- "$@" --no-session-sync
-    ;;
-esac
+if beacon_setting_is_true "$BEACON_SESSION_SYNC"; then
+  set -- "$@" --session-sync
+elif beacon_setting_is_false "$BEACON_SESSION_SYNC"; then
+  set -- "$@" --no-session-sync
+fi
 
 [ -n "$BEACON_SPLUNK_HEC_ENDPOINT" ] && set -- "$@" --splunk-hec-endpoint "$BEACON_SPLUNK_HEC_ENDPOINT"
 [ -n "$BEACON_SPLUNK_HEC_TOKEN" ] && set -- "$@" --splunk-hec-token "$BEACON_SPLUNK_HEC_TOKEN"
 [ -n "$BEACON_SPLUNK_INDEX" ] && set -- "$@" --splunk-index "$BEACON_SPLUNK_INDEX"
 [ -n "$BEACON_SPLUNK_SOURCE" ] && set -- "$@" --splunk-source "$BEACON_SPLUNK_SOURCE"
 [ -n "$BEACON_SPLUNK_SOURCETYPE" ] && set -- "$@" --splunk-sourcetype "$BEACON_SPLUNK_SOURCETYPE"
-case "$BEACON_SPLUNK_INSECURE_SKIP_VERIFY" in
-  1|true|TRUE|yes|YES)
-    set -- "$@" --splunk-insecure-skip-verify
-    ;;
-esac
+if beacon_setting_is_true "$BEACON_SPLUNK_INSECURE_SKIP_VERIFY"; then
+  set -- "$@" --splunk-insecure-skip-verify
+fi
 [ -n "$BEACON_SPLUNK_CA_FILE" ] && set -- "$@" --splunk-ca-file "$BEACON_SPLUNK_CA_FILE"
+
+[ -n "$BEACON_FALCON_HEC_ENDPOINT" ] && set -- "$@" --falcon-hec-endpoint "$BEACON_FALCON_HEC_ENDPOINT"
+[ -n "$BEACON_FALCON_HEC_TOKEN" ] && set -- "$@" --falcon-hec-token "$BEACON_FALCON_HEC_TOKEN"
+[ -n "$BEACON_FALCON_INDEX" ] && set -- "$@" --falcon-index "$BEACON_FALCON_INDEX"
+[ -n "$BEACON_FALCON_SOURCE" ] && set -- "$@" --falcon-source "$BEACON_FALCON_SOURCE"
+[ -n "$BEACON_FALCON_SOURCETYPE" ] && set -- "$@" --falcon-sourcetype "$BEACON_FALCON_SOURCETYPE"
+if beacon_setting_is_true "$BEACON_FALCON_INSECURE_SKIP_VERIFY"; then
+  set -- "$@" --falcon-insecure-skip-verify
+fi
+[ -n "$BEACON_FALCON_CA_FILE" ] && set -- "$@" --falcon-ca-file "$BEACON_FALCON_CA_FILE"
 
 # Tells the CLI this install came from the package, for its install telemetry (setup_path).
 export BEACON_INSTALL_SOURCE=package
