@@ -6,7 +6,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -119,10 +118,8 @@ type AgentHostRef struct {
 	SessionDir     string
 	TranscriptPath string
 	// ParentID is the session a subagent ran under, whose usage.json holds the subagent's turns;
-	// empty for a session the user started. Subagents are the subagent sessions whose transcripts
-	// sit under this one's, and whose turns are therefore theirs to report rather than this one's.
-	ParentID  string
-	Subagents []string
+	// empty for a session the user started.
+	ParentID string
 	// ModTimeUnixMS is the latest of meta.json's updatedAtMs and the times the transcript and
 	// usage.json (the parent's, for a subagent) were last written: any of them changing is
 	// something new to read.
@@ -150,7 +147,6 @@ func (s *AgentHostStore) List() ([]AgentHostRef, error) {
 		return nil, err
 	}
 	transcripts := s.transcripts()
-	listed := map[string]bool{}
 	var refs []AgentHostRef
 	for _, entry := range entries {
 		if !entry.IsDir() {
@@ -175,17 +171,7 @@ func (s *AgentHostStore) List() ([]AgentHostRef, error) {
 				ref.ModTimeUnixMS = info.ModTime().UnixMilli()
 			}
 		}
-		listed[id] = true
 		refs = append(refs, ref)
-	}
-	// A subagent with no session directory of its own is never read, so its parent keeps reporting
-	// its turns.
-	for i := range refs {
-		for _, ref := range refs {
-			if ref.ParentID == refs[i].ID && listed[ref.ID] {
-				refs[i].Subagents = append(refs[i].Subagents, ref.ID)
-			}
-		}
 	}
 	sort.Slice(refs, func(i, j int) bool {
 		if refs[i].ModTimeUnixMS == refs[j].ModTimeUnixMS {
@@ -285,8 +271,9 @@ func (s *AgentHostStore) Read(ref AgentHostRef) (AgentHostData, error) {
 }
 
 // turns returns the usage.json turns that are this session's own, in order, which are matched to
-// its prompts, and the turns whose token usage it reports: its own and, for a session the user
-// started, those of any subagent Beacon does not read as a session of its own.
+// its prompts, and the turns whose token usage it reports. Every turn in a usage.json is reported
+// by the session whose file it is, a subagent's under the subagent's session id, so a turn is
+// counted once against one cursor whether or not its subagent is ever read as a session.
 func (data AgentHostData) turns() (own, report []AgentHostTurnUsage) {
 	if data.Usage == nil {
 		return nil, nil
@@ -294,13 +281,12 @@ func (data AgentHostData) turns() (own, report []AgentHostTurnUsage) {
 	ref := data.Ref
 	fileSession := firstNonEmpty(ref.ParentID, ref.ID)
 	for _, turn := range data.Usage.Turns {
-		switch owner := turn.owner(fileSession); {
-		case owner == ref.ID:
+		if turn.owner(fileSession) == ref.ID {
 			own = append(own, turn)
-			report = append(report, turn)
-		case ref.ParentID == "" && !slices.Contains(ref.Subagents, owner):
-			report = append(report, turn)
 		}
+	}
+	if ref.ParentID == "" {
+		report = data.Usage.Turns
 	}
 	sort.SliceStable(own, func(i, j int) bool { return own[i].TurnNumber < own[j].TurnNumber })
 	return own, report
@@ -327,6 +313,11 @@ type AgentHostMapOptions struct {
 // for is taken to be one Grok will never write an entry for, rather than one still running, and its
 // records are mapped without a prompt id instead of being held back for it.
 const pendingTurnSettle = 24 * time.Hour
+
+// turnIdleSlack is how far past the end of its last turn meta.json's updatedAtMs may be for the
+// session to be idle. Grok writes updatedAtMs as a turn ends (within a few milliseconds of the
+// turn's endedAt) and again once the next turn starts, so a later one means a turn is running.
+const turnIdleSlack = time.Second
 
 // MapAgentHost converts one agent-host session into endpoint events: session.started from
 // meta.json, the transcript's records through cursorsession's mapper under the Grok harness, and
@@ -361,7 +352,9 @@ func MapAgentHost(data AgentHostData, opts AgentHostMapOptions) (out []MappedEve
 		if opts.ReportedTurns[turn.key()] {
 			continue
 		}
-		if ev, ok := agentHostTokenUsage(ref, turn); ok {
+		owner := ref
+		owner.ID = turn.owner(ref.ID)
+		if ev, ok := agentHostTokenUsage(owner, turn); ok {
 			out = append(out, MappedEvent{Event: ev, SourceKind: SourceUsage, SourceLine: i + 1, TurnKey: turn.key()})
 		}
 	}
@@ -393,31 +386,39 @@ func isInjectedContext(record cursorsession.Record) bool {
 // Times never run backwards, so a prompt stamped to the minute does not sort before the session
 // started or before the end of the turn ahead of it.
 //
-// Turns (the session's own, in order) are matched to prompts by position, and only while the
-// counts agree: one turn per prompt, or one fewer while the last turn is still running. Every
-// record of a matched turn takes the turn's id as its prompt id (turnOf, by record order) and the
-// turn's model.
+// Every record of a turn matched to its prompt (matchTurns) takes the turn's id as its prompt id
+// (turnOf, by record order) and the turn's model.
 //
-// usage.json gains a turn only when it ends, so the records from the prompt of a running turn on
-// are held back (left out, from heldFrom on) until it does, and are then mapped once, with its id
-// and end time. Records are held back the same way while usage.json cannot be read, since which
-// of them have a turn is not known. Neither holds once the session has gone unwritten for
+// usage.json gains a turn only when it ends, so while a turn is running (meta.json was written
+// after the last turn ended) and the last prompt has no turn, the records from that prompt on are
+// held back (left out, from heldFrom on) until it ends, and are then mapped once, with its id and
+// end time. Records are held back the same way while usage.json cannot be read, since which of them
+// have a turn is not known. Neither holds once the session has gone unwritten for
 // pendingTurnSettle: a turn that never ended (Grok quit mid-turn) is mapped without an id rather
 // than never.
 func prepareAgentHostRecords(data AgentHostData, turns []AgentHostTurnUsage, now time.Time) (records []cursorsession.Record, turnOf map[int]string, heldFrom int) {
 	records = make([]cursorsession.Record, 0, len(data.Records))
-	prompts, lastPrompt := 0, 0
+	var promptAt []int64
+	lastPrompt := 0
 	for _, record := range data.Records {
 		if isInjectedContext(record) {
 			continue
 		}
 		if record.Type == "user_message" {
-			prompts++
+			var at int64
+			record.Content, at = splitTimestampTag(record.Content)
+			promptAt = append(promptAt, at)
 			lastPrompt = record.Order
 		}
 		records = append(records, record)
 	}
-	aligned := len(turns) == prompts || len(turns) == prompts-1
+	endedAt := make([]int64, len(turns))
+	var lastEnd int64
+	for i, turn := range turns {
+		endedAt[i] = parseMillis(turn.EndedAt)
+		lastEnd = max(lastEnd, endedAt[i])
+	}
+	running := data.Ref.Meta.UpdatedAtMS > lastEnd+turnIdleSlack.Milliseconds()
 	settled := !now.IsZero() && now.Sub(time.UnixMilli(data.Ref.ModTimeUnixMS)) >= pendingTurnSettle
 	switch {
 	case settled:
@@ -425,8 +426,9 @@ func prepareAgentHostRecords(data AgentHostData, turns []AgentHostTurnUsage, now
 		if len(records) > 0 {
 			heldFrom = records[0].Order
 		}
-	case aligned && len(turns) == prompts-1:
+	case running && len(promptAt) > len(turns):
 		heldFrom = lastPrompt
+		promptAt = promptAt[:len(promptAt)-1]
 	}
 	if heldFrom > 0 {
 		kept := records[:0]
@@ -437,21 +439,26 @@ func prepareAgentHostRecords(data AgentHostData, turns []AgentHostTurnUsage, now
 		}
 		records = kept
 	}
+	match := matchTurns(promptAt, endedAt)
 	turnOf = map[int]string{}
 	last := data.Ref.Meta.CreatedAtMS
-	turn := 0
+	prompt, turn := -1, -1
 	for i := range records {
 		record := &records[i]
 		var ts int64
 		if record.Type == "user_message" {
-			turn++
-			record.Content, ts = splitTimestampTag(record.Content)
+			prompt++
+			turn = -1
+			if prompt < len(match) {
+				turn = match[prompt]
+			}
+			ts = promptAt[prompt]
 		}
-		if aligned && turn > 0 && turn <= len(turns) {
-			usage := &turns[turn-1]
+		if turn >= 0 {
+			usage := &turns[turn]
 			turnOf[record.Order] = strings.TrimSpace(usage.TurnID)
 			if record.Type != "user_message" {
-				ts = parseMillis(usage.EndedAt)
+				ts = endedAt[turn]
 			}
 			if record.Model == "" {
 				record.Model = usage.PrimaryModelID
@@ -469,6 +476,69 @@ func prepareAgentHostRecords(data AgentHostData, turns []AgentHostTurnUsage, now
 		record.TimestampMS, last = ts, ts
 	}
 	return records, turnOf, heldFrom
+}
+
+// matchTurns pairs the session's turns, in order, with the prompts that began them, and returns
+// for each prompt the index of its turn, or -1. usage.json numbers only the turns that ended
+// (a turn Grok quit in the middle of gets no entry and no number), so a turn's number is its
+// position among those, not its prompt's; when there are as many turns as prompts they pair up in
+// order, and otherwise each turn is placed by time. A turn can belong to a prompt only if the
+// prompt began before the turn ended (promptAt is to the minute) and the next prompt did not begin
+// until it had. Of the orders that allow, a turn is matched only where all of them put it on the
+// same prompt: where the earliest prompt each turn could have and the latest agree. Elsewhere its
+// records go without an id, rather than with another turn's.
+func matchTurns(promptAt, endedAt []int64) []int {
+	match := make([]int, len(promptAt))
+	for i := range match {
+		match[i] = -1
+	}
+	prompts, turns := len(promptAt), len(endedAt)
+	if turns == prompts {
+		for i := range match {
+			match[i] = i
+		}
+		return match
+	}
+	if turns > prompts {
+		return match
+	}
+	minute := time.Minute.Milliseconds()
+	fits := func(p, t int) bool {
+		end := endedAt[t]
+		if end <= 0 {
+			return true
+		}
+		if promptAt[p] > end {
+			return false
+		}
+		return p+1 == prompts || promptAt[p+1] <= 0 || end < promptAt[p+1]+minute
+	}
+	earliest := make([]int, turns)
+	p := 0
+	for t := range turns {
+		for p < prompts && !fits(p, t) {
+			p++
+		}
+		if prompts-p < turns-t {
+			return match
+		}
+		earliest[t] = p
+		p++
+	}
+	p = prompts - 1
+	for t := turns - 1; t >= 0; t-- {
+		for p >= t && !fits(p, t) {
+			p--
+		}
+		if p < t {
+			return match
+		}
+		if p == earliest[t] {
+			match[p] = t
+		}
+		p--
+	}
+	return match
 }
 
 var timestampTag = regexp.MustCompile(`(?s)^\s*<timestamp>(.*?)</timestamp>\s*`)

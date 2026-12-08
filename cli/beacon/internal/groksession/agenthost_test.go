@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,9 @@ const (
 	agentHostWorkspace = "/private/var/folders/_b/T/grok-beacon-test"
 	agentHostTurn1     = "bcafac04-8e55-4ca3-8a44-fc8e0d0d3441"
 	agentHostTurn2     = "5f0d3a1e-2b6c-4d7e-9f80-a1b2c3d4e5f6"
+	// agentHostTurn2StartMS is 17:43:00Z, when the second prompt (12:43 PM at UTC-5) began; Grok
+	// writes meta.json's updatedAtMs as a turn starts.
+	agentHostTurn2StartMS = 1796751780000
 )
 
 // The lines Grok Build 2.x wrote for one real turn: a prompt in Cursor's <timestamp>/<user_query>
@@ -439,7 +443,8 @@ func setModTime(t *testing.T, path string, ahead time.Duration) {
 func TestCollectOnceAgentHostHoldsARunningTurn(t *testing.T) {
 	root := t.TempDir()
 	turn1 := agentHostTurnJSON(1, agentHostTurn1, "2026-12-08T17:41:26.179312+00:00", 58481, 226, 36736, 68)
-	sessionDir, transcript := writeAgentHostSession(t, root, agentHostSessionID, agentHostWorkspace, 1796751686232, append(append([]string{}, agentHostTurn1Lines...), agentHostTurn2Lines...), turn1)
+	// meta.json was written at 17:43, after turn 1 ended: turn 2 is running.
+	sessionDir, transcript := writeAgentHostSession(t, root, agentHostSessionID, agentHostWorkspace, agentHostTurn2StartMS, append(append([]string{}, agentHostTurn1Lines...), agentHostTurn2Lines...), turn1)
 	statePath := filepath.Join(t.TempDir(), "state.json")
 	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
 	opts := CollectOptions{SessionsDir: filepath.Join(root, "no-legacy"), AgentHostDir: root, StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}
@@ -496,25 +501,38 @@ func TestMapAgentHostHoldsRecordsUntilTheirTurnIsKnown(t *testing.T) {
 	turn2 := agentHostTurnJSON(2, agentHostTurn2, "2026-12-08T17:43:10.000000+00:00", 60000, 10, 58000, 4)
 	// Turn 1's three lines are five records (its assistant line holds text and two tool calls).
 	const turn2Prompt = 6
+	// The second prompt's turn, numbered 1 because the turn ahead of it ended without an entry.
+	turn2Alone := func(endedAt string) map[string]interface{} {
+		return agentHostTurnJSON(1, agentHostTurn2, endedAt, 60000, 10, 58000, 4)
+	}
+	const idle = 1796751686232 // meta.json last written as turn 1 ended
 	cases := []struct {
 		name       string
 		turns      []map[string]interface{}
 		usage      string // written over usage.json when set
+		updatedAt  int64  // meta.json's updatedAtMs
 		age        time.Duration
 		heldFrom   int
 		promptIDs  []string
 		tokenUsage int
 	}{
-		{name: "both turns ended", turns: []map[string]interface{}{turn1, turn2}, age: time.Minute, promptIDs: []string{agentHostTurn1, agentHostTurn2}, tokenUsage: 2},
-		{name: "second turn running", turns: []map[string]interface{}{turn1}, age: time.Minute, heldFrom: turn2Prompt, promptIDs: []string{agentHostTurn1}, tokenUsage: 1},
-		{name: "second turn never ended", turns: []map[string]interface{}{turn1}, age: pendingTurnSettle, promptIDs: []string{agentHostTurn1, ""}, tokenUsage: 1},
-		{name: "usage.json unreadable", usage: `{"turns": [`, age: time.Minute, heldFrom: 1},
-		{name: "usage.json unreadable and settled", usage: `{"turns": [`, age: pendingTurnSettle, promptIDs: []string{"", ""}},
+		{name: "both turns ended", turns: []map[string]interface{}{turn1, turn2}, updatedAt: idle, age: time.Minute, promptIDs: []string{agentHostTurn1, agentHostTurn2}, tokenUsage: 2},
+		{name: "second turn running", turns: []map[string]interface{}{turn1}, updatedAt: agentHostTurn2StartMS, age: time.Minute, heldFrom: turn2Prompt, promptIDs: []string{agentHostTurn1}, tokenUsage: 1},
+		{name: "second turn never ended", turns: []map[string]interface{}{turn1}, updatedAt: agentHostTurn2StartMS, age: pendingTurnSettle, promptIDs: []string{agentHostTurn1, ""}, tokenUsage: 1},
+		// Grok quit during turn 2 and nothing has run since: nothing waits, turn 1 keeps its prompt.
+		{name: "second turn lost", turns: []map[string]interface{}{turn1}, updatedAt: idle, age: time.Minute, promptIDs: []string{agentHostTurn1, ""}, tokenUsage: 1},
+		// Grok quit during turn 1; turn 2 ended at 17:44:30, a minute after the 17:43 prompt began,
+		// so it cannot be the 17:41 prompt's: it keeps its own prompt rather than shifting onto turn 1's.
+		{name: "first turn lost", turns: []map[string]interface{}{turn2Alone("2026-12-08T17:44:30.000000+00:00")}, updatedAt: 1796751870000, age: time.Minute, promptIDs: []string{"", agentHostTurn2}, tokenUsage: 1},
+		// Ending at 17:43:10 it could be either prompt's, so neither takes its id.
+		{name: "first turn lost, too close to place", turns: []map[string]interface{}{turn2Alone("2026-12-08T17:43:10.000000+00:00")}, updatedAt: 1796751790000, age: time.Minute, promptIDs: []string{"", ""}, tokenUsage: 1},
+		{name: "usage.json unreadable", usage: `{"turns": [`, updatedAt: idle, age: time.Minute, heldFrom: 1},
+		{name: "usage.json unreadable and settled", usage: `{"turns": [`, updatedAt: idle, age: pendingTurnSettle, promptIDs: []string{"", ""}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
-			sessionDir, _ := writeAgentHostSession(t, root, agentHostSessionID, agentHostWorkspace, 1796751686232, lines, tc.turns...)
+			sessionDir, _ := writeAgentHostSession(t, root, agentHostSessionID, agentHostWorkspace, tc.updatedAt, lines, tc.turns...)
 			if tc.usage != "" {
 				writeFile(t, filepath.Join(sessionDir, "usage.json"), tc.usage)
 			}
@@ -591,7 +609,8 @@ func TestCollectOnceAgentHostRetriesAnUnreadableUsage(t *testing.T) {
 // A subagent is a session of its own: its transcript under its parent's subagents/ directory, its
 // turns in its parent's usage.json under "usage:<subagent id>:…" ids. Neither the subagent's turns
 // nor the subagent types the engine writes into the parent's transcript shift the parent's prompts
-// off their turns.
+// off their turns, and each turn's token usage is written once, by the parent whose usage.json
+// holds it, whether or not the subagent could be read as a session when it was.
 func TestCollectOnceAgentHostReadsSubagents(t *testing.T) {
 	const (
 		subagentID  = "40901141-7438-4e39-8eb2-f455dfff1f52"
@@ -606,7 +625,12 @@ func TestCollectOnceAgentHostReadsSubagents(t *testing.T) {
 		agentHostTurnJSON(1, orphanRun, "2026-12-08T17:41:21.000000+00:00", 100, 1, 0, 0),
 		agentHostTurnJSON(1, agentHostTurn1, "2026-12-08T17:41:26.179312+00:00", 58481, 226, 36736, 68),
 		agentHostTurnJSON(2, agentHostTurn2, "2026-12-08T17:43:10.000000+00:00", 60000, 10, 58000, 4))
-	writeAgentHostSession(t, root, subagentID, agentHostWorkspace, 1796751680000, nil)
+	// The subagent's meta.json is caught mid-write on the first sweep, so it is not a session yet.
+	subagentDir := filepath.Join(root, "sessions", subagentID)
+	if err := os.MkdirAll(subagentDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(subagentDir, "meta.json"), `{"sessionId": "`)
 	subagentsDir := filepath.Join(root, "projects", strings.ReplaceAll(strings.Trim(agentHostWorkspace, "/"), "/", "-"), "agent-transcripts", agentHostSessionID, "subagents")
 	subagentLines := []string{
 		`{"role":"user","message":{"content":[{"type":"text","text":"<timestamp>Tuesday, Dec 8, 2026, 12:41 PM (UTC-5)</timestamp>\n<user_query>\nRun wc -l README.md.\n</user_query>"}]}}`,
@@ -622,6 +646,12 @@ func TestCollectOnceAgentHostReadsSubagents(t *testing.T) {
 	// read a second time.
 	writeFile(t, filepath.Join(subagentsDir, subagentID+".jsonl"), strings.Join(subagentLines, "\n")+"\n")
 
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	opts := CollectOptions{SessionsDir: filepath.Join(root, "no-legacy"), AgentHostDir: root, StatePath: filepath.Join(t.TempDir(), "state.json"), LogPath: logPath, Write: true, UserMode: true}
+	if _, err := CollectOnce(opts); err != nil {
+		t.Fatal(err)
+	}
+	writeAgentHostSession(t, root, subagentID, agentHostWorkspace, 1796751680000, nil)
 	refs, err := NewAgentHostStore(root).List()
 	if err != nil || len(refs) != 2 {
 		t.Fatalf("List = %+v, %v, want the parent and its subagent", refs, err)
@@ -630,13 +660,10 @@ func TestCollectOnceAgentHostReadsSubagents(t *testing.T) {
 		if ref.ID == subagentID && (ref.ParentID != agentHostSessionID || ref.TranscriptPath != nested) {
 			t.Fatalf("subagent ref = %+v, want parent %q and transcript %q", ref, agentHostSessionID, nested)
 		}
-		if ref.ID == agentHostSessionID && (ref.ParentID != "" || strings.Join(ref.Subagents, ",") != subagentID) {
-			t.Fatalf("parent ref = %+v, want subagent %q", ref, subagentID)
+		if ref.ID == agentHostSessionID && ref.ParentID != "" {
+			t.Fatalf("parent ref = %+v", ref)
 		}
 	}
-
-	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
-	opts := CollectOptions{SessionsDir: filepath.Join(root, "no-legacy"), AgentHostDir: root, StatePath: filepath.Join(t.TempDir(), "state.json"), LogPath: logPath, Write: true, UserMode: true}
 	if _, err := CollectOnce(opts); err != nil {
 		t.Fatal(err)
 	}
@@ -655,13 +682,14 @@ func TestCollectOnceAgentHostReadsSubagents(t *testing.T) {
 		{agentHostSessionID, "prompt.submitted"}: {agentHostTurn1, agentHostTurn2},
 		{agentHostSessionID, "agent.message"}:    {agentHostTurn1, agentHostTurn1, agentHostTurn2},
 		{agentHostSessionID, "tool.invoked"}:     {agentHostTurn1, agentHostTurn1},
-		// The subagent Beacon has no session for still has its spend counted, under the parent.
-		{agentHostSessionID, "token.usage"}: {orphanRun, agentHostTurn1, agentHostTurn2},
-		{subagentID, "session.started"}:     {""},
-		{subagentID, "prompt.submitted"}:    {subagentRun},
-		{subagentID, "tool.invoked"}:        {subagentRun},
-		{subagentID, "agent.message"}:       {subagentRun},
-		{subagentID, "token.usage"}:         {subagentRun},
+		{agentHostSessionID, "token.usage"}:      {agentHostTurn1, agentHostTurn2},
+		{subagentID, "session.started"}:          {""},
+		{subagentID, "prompt.submitted"}:         {subagentRun},
+		{subagentID, "tool.invoked"}:             {subagentRun},
+		{subagentID, "agent.message"}:            {subagentRun},
+		{subagentID, "token.usage"}:              {subagentRun},
+		// A subagent Beacon never reads as a session still has its spend counted, under its id.
+		{"0b0b0b0b-no-session", "token.usage"}: {orphanRun},
 	}
 	for k, v := range ids {
 		if strings.Join(v, ",") != strings.Join(want[k], ",") {
@@ -672,5 +700,45 @@ func TestCollectOnceAgentHostReadsSubagents(t *testing.T) {
 		if _, ok := ids[k]; !ok {
 			t.Errorf("%s %s missing, want prompt ids %q", k.session, k.action, v)
 		}
+	}
+}
+
+func TestMatchTurnsPlacesEachTurnOnItsPrompt(t *testing.T) {
+	at := func(hhmm string) int64 {
+		ts, err := time.Parse(time.RFC3339, "2026-12-08T"+hhmm+":00Z")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ts.UnixMilli()
+	}
+	end := func(hhmmss string) int64 {
+		ts, err := time.Parse(time.RFC3339, "2026-12-08T"+hhmmss+"Z")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ts.UnixMilli()
+	}
+	cases := []struct {
+		name     string
+		promptAt []int64
+		endedAt  []int64
+		want     []int
+	}{
+		{name: "one turn per prompt", promptAt: []int64{at("10:00"), at("10:05")}, endedAt: []int64{end("10:01:00"), end("10:06:00")}, want: []int{0, 1}},
+		{name: "first turn lost", promptAt: []int64{at("10:00"), at("10:05"), at("10:08")}, endedAt: []int64{end("10:06:00"), end("10:09:00")}, want: []int{-1, 0, 1}},
+		{name: "middle turn lost", promptAt: []int64{at("10:00"), at("10:05"), at("10:08")}, endedAt: []int64{end("10:01:00"), end("10:09:00")}, want: []int{0, -1, 1}},
+		{name: "last turn lost", promptAt: []int64{at("10:00"), at("10:05"), at("10:08")}, endedAt: []int64{end("10:01:00"), end("10:06:00")}, want: []int{0, 1, -1}},
+		// What Grok 2.0.15 wrote when its first turn was killed and the session resumed with two
+		// quick prompts: the minutes cannot tell which prompt lost its turn.
+		{name: "too close to place", promptAt: []int64{at("22:38"), at("22:39"), at("22:39")}, endedAt: []int64{end("22:39:15"), end("22:39:19")}, want: []int{-1, -1, -1}},
+		{name: "prompts without times", promptAt: []int64{0, 0, 0}, endedAt: []int64{end("10:01:00"), end("10:06:00")}, want: []int{-1, -1, -1}},
+		{name: "more turns than prompts", promptAt: []int64{at("10:00")}, endedAt: []int64{end("10:01:00"), end("10:06:00")}, want: []int{-1}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := matchTurns(tc.promptAt, tc.endedAt); !slices.Equal(got, tc.want) {
+				t.Fatalf("matchTurns = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
