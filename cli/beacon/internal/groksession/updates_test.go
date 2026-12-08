@@ -66,7 +66,7 @@ func TestRealGrokShellSessionMapsFromItsUpdateStream(t *testing.T) {
 		"prompt.submitted", "agent.reasoning", "agent.message", "tool.invoked", "approval.requested", "approval.allowed",
 		"command.executed", "agent.message", "session.context", "token.usage",
 		"prompt.submitted", "tool.invoked", "approval.requested", "approval.allowed", "tool.completed",
-		"session.context", "tool.invoked", "approval.requested", "approval.allowed", "tool.failed", "agent.message",
+		"session.context", "tool.invoked", "approval.requested", "approval.allowed", "file.read", "agent.message",
 		"session.context", "token.usage",
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -105,9 +105,14 @@ func TestRealGrokShellSessionMapsFromItsUpdateStream(t *testing.T) {
 	if read := byAction["file.read"][0]; read.File == nil || read.File.Path != "README.md" {
 		t.Fatalf("read = %+v", read.File)
 	}
-	failed := byAction["tool.failed"][0]
-	if result, _ := failed.GenAI.Tool.Call.Result.(string); failed.Tool.Name != "read_file" || failed.Severity != schema.SeverityHigh || !strings.Contains(result, "missing.txt does not exist") {
-		t.Fatalf("failed read = %+v %+v", failed.Tool, failed.GenAI.Tool.Call)
+	// The read that failed is still a file read, marked failed.
+	reads := byAction["file.read"]
+	failed := reads[len(reads)-1]
+	if result, _ := failed.GenAI.Tool.Call.Result.(string); failed.Tool.Name != "read_file" || failed.Severity != schema.SeverityHigh || failed.Error == nil || failed.Error.Type != "tool_execution_failed" || !strings.Contains(result, "missing.txt does not exist") {
+		t.Fatalf("failed read = %+v %+v error %+v", failed.Tool, failed.GenAI.Tool.Call, failed.Error)
+	}
+	if len(byAction["tool.failed"]) != 0 {
+		t.Fatalf("%d tool.failed events, want the failed read reported as a file read", len(byAction["tool.failed"]))
 	}
 
 	// One token.usage per turn, from turn_completed. Grok's input count includes the cache reads,
@@ -694,6 +699,61 @@ func TestASettledSessionWithoutAnUpdateStreamIsReadFromChatHistory(t *testing.T)
 	}
 	if got := SyncedMapOptions("s-old", statePath).Conversation; got != ConversationChat {
 		t.Fatalf("conversation = %q, want chat_history", got)
+	}
+}
+
+// A command Grok marks failed (a non-zero exit) is still command.executed, so every rule matching
+// commands sees it, with the failure marked on it: high severity, error tool_execution_failed, the
+// exit code, and the outcome. Its events.jsonl row says nothing more and is not mapped too. A tool
+// that is neither a command nor a file operation is reported as tool.failed.
+func TestAFailedGrokCommandIsStillACommand(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, urlPathEscape("/tmp/fail"), "s-fail")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "summary.json"), `{"created_at":"2026-12-08T19:00:00Z","current_model_id":"grok-4.7"}`)
+	writeFile(t, filepath.Join(dir, "events.jsonl"),
+		`{"ts":"2026-12-08T19:00:00.000Z","type":"turn_started","turn_number":0}`+"\n"+
+			`{"ts":"2026-12-08T19:00:02.000Z","type":"tool_completed","tool_name":"run_terminal_command","outcome":"error","tool_call_id":"call-make"}`+"\n"+
+			`{"ts":"2026-12-08T19:00:05.000Z","type":"turn_ended","outcome":"completed"}`+"\n")
+	writeFile(t, filepath.Join(dir, "updates.jsonl"),
+		`{"timestamp_us":1796756400000000,"method":"session/update","params":{"update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"build it"}},"_meta":{"promptId":"p-1"}}}`+"\n"+
+			`{"timestamp_us":1796756401000000,"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"call-make","title":"run_terminal_command","rawInput":{"command":"make"},"_meta":{"x.ai/tool":{"name":"run_terminal_command"}}}}}`+"\n"+
+			`{"timestamp_us":1796756402100000,"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-make","status":"failed","content":[{"type":"content","content":{"type":"text","text":"make: *** [all] Error 2"}}],"rawOutput":{"type":"Bash","exit_code":2}}}}`+"\n"+
+			`{"timestamp_us":1796756403000000,"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"call-todo","title":"todo_write","rawInput":{"todos":[]},"_meta":{"x.ai/tool":{"name":"todo_write"}}}}}`+"\n"+
+			`{"timestamp_us":1796756404000000,"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-todo","status":"failed","content":"invalid todos"}}}`+"\n"+
+			`{"timestamp_us":1796756405100000,"method":"_x.ai/session/update","params":{"update":{"sessionUpdate":"turn_completed","prompt_id":"p-1","stop_reason":"end_turn"}}}`+"\n")
+	store := &Store{Dir: root}
+	refs, err := store.List()
+	if err != nil || len(refs) != 1 {
+		t.Fatalf("List() = %d refs, %v", len(refs), err)
+	}
+	data, _, err := store.Read(refs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	byAction := map[string][]MappedEvent{}
+	for _, item := range MapSession(data, MapOptions{}) {
+		byAction[item.Event.Event.Action] = append(byAction[item.Event.Event.Action], item)
+	}
+	commands := byAction["command.executed"]
+	if len(commands) != 1 {
+		t.Fatalf("%d command.executed events, want the failed make", len(commands))
+	}
+	run := commands[0].Event
+	if run.Command == nil || run.Command.Command != "make" || run.Command.ExitCode == nil || *run.Command.ExitCode != 2 {
+		t.Fatalf("failed make command = %+v", run.Command)
+	}
+	if run.Severity != schema.SeverityHigh || run.Error == nil || run.Error.Type != "tool_execution_failed" {
+		t.Fatalf("failed make severity %s, error %+v; want the failure marked", run.Severity, run.Error)
+	}
+	if grok, _ := run.Raw["grok"].(map[string]interface{}); grok["outcome"] != "failed" {
+		t.Fatalf("failed make raw = %v", run.Raw)
+	}
+	failures := byAction["tool.failed"]
+	if len(failures) != 1 || failures[0].SourceKind != SourceUpdates || failures[0].Event.Tool.Name != "todo_write" || failures[0].Event.Error == nil {
+		t.Fatalf("tool.failed = %+v, want only the todo_write, from updates.jsonl", failures)
 	}
 }
 

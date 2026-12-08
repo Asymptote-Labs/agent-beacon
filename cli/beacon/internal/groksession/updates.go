@@ -245,8 +245,16 @@ func (m *mapper) consumeToolUpdate(ts string, item updateItem) {
 		ev.Command.ExitCode = item.body.RawOutput.ExitCode
 	}
 	if status == "failed" {
-		ev.Event.Action, ev.Event.Category = "tool.failed", "tool"
+		// A failure does not change what kind of action the call was: a command that ran and failed
+		// is still command.executed, and a failed read still file.read, so every rule that matches
+		// them still sees it. The failure is marked on the event, as the other session mappers do;
+		// only a tool that is neither becomes tool.failed.
+		if ev.Event.Action == "tool.completed" {
+			ev.Event.Action, ev.Event.Category = "tool.failed", "tool"
+		}
 		ev.Severity, ev.Message = schema.SeverityHigh, "Grok tool failed"
+		ev.Error = &schema.ErrorInfo{Type: "tool_execution_failed"}
+		ev.Raw = map[string]interface{}{"grok": map[string]interface{}{"outcome": "failed"}}
 	}
 	m.appendUpdate(ev, item)
 }
