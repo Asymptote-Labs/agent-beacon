@@ -370,7 +370,7 @@ func readTraceAggregates(path string, query EventQuery) (map[string]*traceAggreg
 }
 
 func traceQueryFiltersSharing(query EventQuery) bool {
-	return !query.Since.IsZero() || !query.Until.IsZero() || query.Harness != "" || query.Repository != ""
+	return len(activeFilters(query)) != 0
 }
 
 func traceAggregatesFromRecords(records []EventRecord) map[string]*traceAggregate {
