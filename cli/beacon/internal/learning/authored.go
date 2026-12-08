@@ -36,11 +36,7 @@ func CandidateFromTrace(project asymptoteobserve.LearningProjectV1, trace asympt
 	}
 	applicability := strings.TrimSpace(lesson.Applicability)
 	if applicability == "" {
-		applicability = "When a future agent in this project hits a similar workflow, regardless of harness."
-	}
-	defaultTags := []string{"beacon", kind}
-	if trace.Trace.Harness.Name != "" {
-		defaultTags = append(defaultTags, trace.Trace.Harness.Name)
+		applicability = defaultWorkflowApplicability
 	}
 	evidence := asymptoteobserve.LearningEvidenceV1{
 		TraceID: strings.TrimSpace(trace.Trace.ID),
@@ -56,7 +52,7 @@ func CandidateFromTrace(project asymptoteobserve.LearningProjectV1, trace asympt
 		Title:         title,
 		Body:          body,
 		Applicability: applicability,
-		Tags:          approvedTags(lesson.Tags, defaultTags),
+		Tags:          approvedTags(lesson.Tags, defaultTags(kind, trace.Trace.Harness.Name)),
 		Project:       project,
 		Evidence:      []asymptoteobserve.LearningEvidenceV1{evidence},
 	}

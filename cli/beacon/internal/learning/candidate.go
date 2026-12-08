@@ -82,7 +82,7 @@ func CandidateFromEvaluation(eval asymptoteobserve.LearningEvaluationV1) (asympt
 		Title:              title,
 		Body:               body,
 		Applicability:      candidateApplicability(eval),
-		Tags:               candidateTags(eval, kind),
+		Tags:               defaultTags(kind, eval.Trace.Harness.Name),
 		Project:            eval.Project,
 		SourceEvaluationID: eval.ID,
 		Evidence: []asymptoteobserve.LearningEvidenceV1{
@@ -343,17 +343,27 @@ func candidateBody(eval asymptoteobserve.LearningEvaluationV1) string {
 	return strings.Join(lines, "\n")
 }
 
+// What Beacon fills in when nobody gave an applicability or tags. Search leaves out the sentences
+// and the beacon tag, which nearly every record carries (searchText).
+const (
+	defaultTaskApplicability     = "When a future agent works on a similar task in this project."
+	defaultWorkflowApplicability = "When a future agent in this project hits a similar workflow, regardless of harness."
+	beaconTag                    = "beacon"
+)
+
 func candidateApplicability(eval asymptoteobserve.LearningEvaluationV1) string {
 	if eval.Trace.Harness.Name == "" {
-		return "When a future agent works on a similar task in this project."
+		return defaultTaskApplicability
 	}
-	return "When a future agent in this project hits a similar workflow, regardless of harness."
+	return defaultWorkflowApplicability
 }
 
-func candidateTags(eval asymptoteobserve.LearningEvaluationV1, kind string) []string {
-	tags := []string{"beacon", kind}
-	if eval.Trace.Harness.Name != "" {
-		tags = append(tags, eval.Trace.Harness.Name)
+// defaultTags are the tags a record gets when nobody gave any: beacon, the kind and, when known,
+// the harness the lesson came from.
+func defaultTags(kind, harness string) []string {
+	tags := []string{beaconTag, kind}
+	if harness != "" {
+		tags = append(tags, harness)
 	}
 	return tags
 }

@@ -268,9 +268,11 @@ beacon memory list --tag ci --tag macos
 beacon memory show <memory-id>
 ```
 
-`-q` matches every term against the memory ID, title, body, and kind. `--tag` keeps only
-memory carrying every listed tag; repeat it or comma-separate (`--tag ci,macos`). Tags
-compare case-insensitively, and `--limit` and `--page` count only matching memory.
+`-q` matches every term against the memory ID, title, body, kind, applicability, and tags. It
+leaves out the default applicability sentence and the `beacon` tag Beacon adds when none were
+given, which nearly every memory carries. `--tag` keeps only memory carrying every listed tag;
+repeat it or comma-separate (`--tag ci,macos`). Tags compare case-insensitively, and `--limit`
+and `--page` count only matching memory.
 Superseded memory is not listed, and `memory show` on one exits non-zero with an error
 naming the memory that replaced it.
 
