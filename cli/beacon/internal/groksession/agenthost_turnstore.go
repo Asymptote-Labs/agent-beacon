@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -56,38 +57,70 @@ const (
 
 var blobIDPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
-// readTurnStore lists the turns of the session in sessionDir, oldest first, or reports false when
-// session.sqlite is missing or does not read as described above. It takes the root from the store's
-// own manifest, read with its blobs in one go, so the root is never older than the store it is read
-// from; meta.json, read again now rather than when the session was listed, stands in for a store
-// without one.
-func readTurnStore(sessionDir string) ([]listedTurn, bool) {
+// storeState is how far readTurnStore got with a session's session.sqlite.
+type storeState int
+
+const (
+	// storeNone: there is no session.sqlite, or it does not hold what readTurnStore reads (no
+	// tables or root named, a blob that does not parse), which no later read changes. Turns are
+	// then paired with prompts by time.
+	storeNone storeState = iota
+	// storeListed: the turns were read.
+	storeListed
+	// storeBusy: session.sqlite is there but could not be read just now: a confined sweep refused
+	// to copy it because Grok wrote it during every attempt, a query failed (the database busy or
+	// locked), or the root or a blob it names is not in it yet. A later sweep can read it, so the
+	// session waits for one rather than being paired by time.
+	storeBusy
+)
+
+// readTurnStore lists the turns of the session in sessionDir, oldest first. It takes the root from
+// the store's own manifest, read with its blobs in one go, so the root is never older than the
+// store it is read from; meta.json, read again now rather than when the session was listed, stands
+// in for a store without one.
+func readTurnStore(sessionDir string) ([]listedTurn, storeState) {
 	path := filepath.Join(sessionDir, "session.sqlite")
 	if _, err := sessionfs.Stat(path); err != nil {
-		return nil, false
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, storeNone
+		}
+		return nil, storeBusy
 	}
 	// Read once per sweep of the session; a confined sweep drops its copy when done. Deferred first,
 	// it runs after the database is closed.
 	defer sessionfs.DropSnapshot(path)
 	db, err := sessionsync.OpenSQLite(path, "busy_timeout(1000)")
 	if err != nil {
-		return nil, false
+		return nil, openFailure(path, err)
 	}
 	defer db.Close()
 	tx, err := db.Begin()
 	if err != nil {
-		return nil, false
+		return nil, openFailure(path, err)
 	}
 	defer tx.Rollback()
-	rootID := manifestRoot(tx)
+	var tables int
+	if err := tx.QueryRow(`SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('ItemTable', 'cursorDiskKV')`).Scan(&tables); err != nil {
+		return nil, openFailure(path, err)
+	}
+	if tables != 2 {
+		return nil, storeNone
+	}
+	rootID, err := manifestRoot(tx)
+	if err != nil {
+		return nil, storeBusy
+	}
 	if rootID == "" {
 		if meta, err := readJSONFile[AgentHostMeta](filepath.Join(sessionDir, "meta.json")); err == nil {
 			rootID = meta.LatestRootBlobID
 		}
 	}
-	root, ok := readBlob(tx, rootID)
-	if !ok {
-		return nil, false
+	if !blobIDPattern.MatchString(rootID) {
+		return nil, storeNone
+	}
+	root, state := readBlob(tx, rootID)
+	if state != storeListed {
+		return nil, state
 	}
 	var blobIDs [][]byte
 	if !eachField(root, func(num protowire.Number, value []byte) {
@@ -95,37 +128,46 @@ func readTurnStore(sessionDir string) ([]listedTurn, bool) {
 			blobIDs = append(blobIDs, value)
 		}
 	}) {
-		return nil, false
+		return nil, storeNone
 	}
 	turns := make([]listedTurn, 0, len(blobIDs))
 	for _, blobID := range blobIDs {
-		turn, ok := readListedTurn(tx, hex.EncodeToString(blobID))
-		if !ok {
-			return nil, false
+		turn, state := readListedTurn(tx, hex.EncodeToString(blobID))
+		if state != storeListed {
+			return nil, state
 		}
 		turns = append(turns, turn)
 	}
-	return turns, true
+	return turns, storeListed
 }
 
-func readListedTurn(tx *sql.Tx, blobID string) (listedTurn, bool) {
-	blob, ok := readBlob(tx, blobID)
-	if !ok {
-		return listedTurn{}, false
+// openFailure tells a store that cannot be opened now from one that is not there: the confined
+// copy refused as unstable, or any error but absence, is worth another sweep.
+func openFailure(path string, err error) storeState {
+	if sessionfs.SnapshotUnstable(path) || !errors.Is(err, os.ErrNotExist) {
+		return storeBusy
+	}
+	return storeNone
+}
+
+func readListedTurn(tx *sql.Tx, blobID string) (listedTurn, storeState) {
+	blob, state := readBlob(tx, blobID)
+	if state != storeListed {
+		return listedTurn{}, state
 	}
 	message, ok := firstBytesField(blob, turnFieldTurn)
 	if !ok {
-		return listedTurn{}, false
+		return listedTurn{}, storeNone
 	}
 	id, _ := firstBytesField(message, turnFieldID)
 	turn := listedTurn{id: strings.TrimSpace(string(id))}
 	promptID, ok := firstBytesField(message, turnFieldPrompt)
-	if !ok || turn.id == "" {
-		return listedTurn{}, false
+	if !ok || turn.id == "" || len(promptID) != 32 {
+		return listedTurn{}, storeNone
 	}
-	prompt, ok := readBlob(tx, hex.EncodeToString(promptID))
-	if !ok {
-		return listedTurn{}, false
+	prompt, state := readBlob(tx, hex.EncodeToString(promptID))
+	if state != storeListed {
+		return listedTurn{}, state
 	}
 	text, _ := firstBytesField(prompt, promptFieldText)
 	turn.prompt = string(text)
@@ -135,34 +177,36 @@ func readListedTurn(tx *sql.Tx, blobID string) (listedTurn, bool) {
 		turn.endedID = strings.TrimSpace(string(endedID))
 		turn.endedMS = firstVarintField(ended, endedFieldEndedMS)
 	}
-	return turn, true
+	return turn, storeListed
 }
 
 // manifestRoot reads the root the store's manifest names, or "" when it names none.
-func manifestRoot(tx *sql.Tx) string {
+func manifestRoot(tx *sql.Tx) (string, error) {
 	var raw string
-	if err := tx.QueryRow(`SELECT CAST(value AS TEXT) FROM ItemTable WHERE key = ?`, sessionManifestKey).Scan(&raw); err != nil {
-		return ""
+	err := tx.QueryRow(`SELECT CAST(value AS TEXT) FROM ItemTable WHERE key = ?`, sessionManifestKey).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
 	}
 	var manifest struct {
 		LatestRootBlobID string `json:"latestRootBlobIdHex"`
 	}
 	if json.Unmarshal([]byte(raw), &manifest) != nil {
-		return ""
+		return "", nil
 	}
-	return manifest.LatestRootBlobID
+	return manifest.LatestRootBlobID, nil
 }
 
-func readBlob(tx *sql.Tx, id string) ([]byte, bool) {
-	if !blobIDPattern.MatchString(id) {
-		return nil, false
-	}
+// readBlob reads one blob of the store: storeListed with its value, storeBusy when it is not in
+// the store (yet) or the query failed.
+func readBlob(tx *sql.Tx, id string) ([]byte, storeState) {
 	var value []byte
-	err := tx.QueryRow(`SELECT value FROM cursorDiskKV WHERE key = ?`, "agentKv:blob:"+id).Scan(&value)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return nil, false
+	if err := tx.QueryRow(`SELECT value FROM cursorDiskKV WHERE key = ?`, "agentKv:blob:"+id).Scan(&value); err != nil || len(value) == 0 {
+		return nil, storeBusy
 	}
-	return value, err == nil && len(value) > 0
+	return value, storeListed
 }
 
 // firstBytesField returns the first length-delimited field num of a message.

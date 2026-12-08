@@ -138,10 +138,10 @@ type AgentHostData struct {
 	// Grok rewriting it. Usage is then nil, as if Grok had not written it yet.
 	UsageUnreadable bool
 	// Turns are the session's turns as its session.sqlite lists them (readTurnStore), read after
-	// the transcript and usage.json, so a turn they show is never newer than the store's;
-	// TurnsListed is false when the store could not be read.
-	Turns       []listedTurn
-	TurnsListed bool
+	// the transcript and usage.json, so a turn they show is never newer than the store's; Store
+	// says whether they were read, could not be read now, or cannot be read at all.
+	Turns []listedTurn
+	Store storeState
 }
 
 // List returns every session with a readable meta.json, oldest first.
@@ -275,7 +275,7 @@ func (s *AgentHostStore) Read(ref AgentHostRef) (AgentHostData, error) {
 	case !errors.Is(err, os.ErrNotExist):
 		data.UsageUnreadable = true
 	}
-	data.Turns, data.TurnsListed = readTurnStore(ref.SessionDir)
+	data.Turns, data.Store = readTurnStore(ref.SessionDir)
 	return data, nil
 }
 
@@ -393,14 +393,17 @@ func isInjectedContext(record cursorsession.Record) bool {
 //
 // Every record of a prompt's turn takes the turn's id as its prompt id (turnOf, by record order)
 // and the turn's model. The turn is the one session.sqlite lists for the prompt
-// (pairWithStore); without a readable store, the one matchTurns places by time.
+// (pairWithStore); where there is no store or it does not read as readTurnStore expects (storeNone),
+// the one matchTurns places by time.
 //
 // A prompt waits, its records and all after it held back (left out, from heldFrom on), while its
 // turn is running or not yet listed, and is then mapped once, with its turn's id and end time. With
 // no store, the last prompt waits while matchTurns places it on no turn. All records wait while
-// usage.json cannot be read, since the turns' end times are not known. Nothing waits once the
-// session has gone unwritten for pendingTurnSettle: a turn that never ended and is still the newest
-// (Grok quit it and nothing ran since) is mapped as it stands rather than never.
+// usage.json cannot be read, since the turns' end times are not known, and while session.sqlite is
+// there but cannot be read just now (storeBusy), since which turn is whose is not known. Nothing
+// waits once the session has gone unwritten for pendingTurnSettle: a turn that never ended and is
+// still the newest (Grok quit it and nothing ran since) is mapped as it stands rather than never,
+// by time if the store still cannot be read.
 func prepareAgentHostRecords(data AgentHostData, turns []AgentHostTurnUsage, now time.Time) (records []cursorsession.Record, turnOf map[int]string, heldFrom int) {
 	records = make([]cursorsession.Record, 0, len(data.Records))
 	var promptAt []int64
@@ -420,7 +423,7 @@ func prepareAgentHostRecords(data AgentHostData, turns []AgentHostTurnUsage, now
 		records = append(records, record)
 	}
 	var plan []promptTurn
-	if data.TurnsListed {
+	if data.Store == storeListed {
 		plan = pairWithStore(promptText, data.Turns, turns)
 	} else {
 		plan = pairByTime(promptAt, turns)
@@ -428,7 +431,7 @@ func prepareAgentHostRecords(data AgentHostData, turns []AgentHostTurnUsage, now
 	settled := !now.IsZero() && now.Sub(time.UnixMilli(data.Ref.ModTimeUnixMS)) >= pendingTurnSettle
 	switch {
 	case settled:
-	case data.UsageUnreadable:
+	case data.UsageUnreadable || data.Store == storeBusy:
 		if len(records) > 0 {
 			heldFrom = records[0].Order
 		}
@@ -497,16 +500,17 @@ type promptTurn struct {
 }
 
 // pairWithStore pairs the transcript's prompts, in order, with the turns session.sqlite lists for
-// them, in order, by their text:
-//   - A prompt whose text is the next listed turn's is that turn's. It waits if that turn is the
-//     newest and has not ended (it is running); a turn without an end that is not the newest was
-//     quit, and keeps its id.
-//   - A prompt repeating the one ahead of it, whose turn's end record names another turn, is that
-//     /compact turn's. While the end record still names the turn itself, the /compact turn is
-//     running and the prompt waits.
-//   - Where the texts disagree but as many prompts as listed turns remain, they pair in order (a
-//     prompt Grok wrote one way to the transcript and another to the store).
-//   - Any other prompt has no listed turn. After the last prompt that has one, it is newer than the
+// them, in order, trying for each prompt:
+//  1. Its text is the next listed turn's: it is that turn's. It waits if that turn is the newest
+//     and has not ended (it is running); a turn without an end that is not the newest was quit,
+//     and keeps its id.
+//  2. It repeats the prompt ahead of it, which has the listed turn before the next: it is a
+//     /compact turn's, the turn that one's end record names. While the record still names that
+//     turn itself, the /compact turn is running and the prompt waits.
+//  3. Its text is no listed turn's still to come, and once the repeats still to come are set aside
+//     there are as many prompts left as listed turns: it is the next listed turn's, written one
+//     way to the transcript and another to the store.
+//  4. Otherwise it has no listed turn. After the last prompt that has one, it is newer than the
 //     store as read (the transcript is written first), and waits; ahead of it, it never had one.
 func pairWithStore(prompts []string, listed []listedTurn, turns []AgentHostTurnUsage) []promptTurn {
 	usage := make(map[string]*AgentHostTurnUsage, len(turns))
@@ -523,32 +527,56 @@ func pairWithStore(prompts []string, listed []listedTurn, turns []AgentHostTurnU
 		}
 		return p
 	}
+	texts := make([]string, len(prompts))
+	for i, text := range prompts {
+		texts[i] = strings.TrimSpace(text)
+	}
+	// repeatsAfter[i] counts the prompts after i that repeat the one ahead of them.
+	repeatsAfter := make([]int, len(texts)+1)
+	for i := len(texts) - 1; i >= 0; i-- {
+		repeatsAfter[i] = repeatsAfter[i+1]
+		if i+1 < len(texts) && texts[i+1] == texts[i] {
+			repeatsAfter[i]++
+		}
+	}
+	listedLater := func(text string, from int) bool {
+		for _, turn := range listed[from:] {
+			if strings.TrimSpace(turn.prompt) == text {
+				return true
+			}
+		}
+		return false
+	}
 	plan := make([]promptTurn, len(prompts))
 	j, lastListed := 0, -1
-	compacted := false
-	for i, text := range prompts {
-		text = strings.TrimSpace(text)
+	aheadListed := false // the prompt ahead of this one is listed[j-1]'s
+	takeNext := func(i int) {
+		turn := listed[j]
+		var endedMS int64
+		if turn.endedID == turn.id {
+			endedMS = turn.endedMS
+		}
+		plan[i] = known(turn.id, endedMS)
+		plan[i].wait = !turn.ended && j == len(listed)-1
+		j, lastListed, aheadListed = j+1, i, true
+	}
+	for i, text := range texts {
 		switch {
-		case j < len(listed) && (text == strings.TrimSpace(listed[j].prompt) || len(prompts)-i == len(listed)-j):
-			turn := listed[j]
-			var endedMS int64
-			if turn.endedID == turn.id {
-				endedMS = turn.endedMS
-			}
-			plan[i] = known(turn.id, endedMS)
-			plan[i].wait = !turn.ended && j == len(listed)-1
-			j, lastListed, compacted = j+1, i, false
-		case j > 0 && !compacted && text == strings.TrimSpace(prompts[i-1]):
+		case j < len(listed) && text == strings.TrimSpace(listed[j].prompt):
+			takeNext(i)
+		case aheadListed && text == texts[i-1]:
 			ahead := listed[j-1]
-			compacted = true
 			if ahead.endedID != "" && ahead.endedID != ahead.id {
 				plan[i] = known(ahead.endedID, ahead.endedMS)
 			} else {
 				plan[i].wait = true
 			}
-			lastListed = i
+			lastListed, aheadListed = i, false
+		case j < len(listed) && !listedLater(text, j) && len(texts)-i-repeatsAfter[i] == len(listed)-j:
+			takeNext(i)
 		default:
 			plan[i].wait = true
+			aheadListed = false
 		}
 	}
 	for i := range plan {

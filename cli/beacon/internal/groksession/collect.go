@@ -313,13 +313,13 @@ func collectAgentHostSession(store *AgentHostStore, ref AgentHostRef, state *Sta
 	// Every record has been mapped and every event written, so the cursor also passes the records
 	// that mapped to nothing (an empty message), which would otherwise be read again next sweep;
 	// but not the records held back for a turn usage.json does not have yet. While any are, or
-	// usage.json could not be read, the session is read again next sweep even if nothing in it
-	// changed, so a turn that never ends is still mapped once it settles.
+	// usage.json or session.sqlite could not be read, the session is read again next sweep even if
+	// nothing in it changed, so a turn that never ends is still mapped once it settles.
 	if heldFrom > 0 {
 		lastOrder = heldFrom - 1
 	}
 	cursor.TranscriptOrder = max(cursor.TranscriptOrder, lastOrder)
-	if heldFrom == 0 && !data.UsageUnreadable {
+	if heldFrom == 0 && !data.UsageUnreadable && data.Store != storeBusy {
 		cursor.UpdatedAtMS = ref.ModTimeUnixMS
 	}
 	return len(mapped) > 0, nil

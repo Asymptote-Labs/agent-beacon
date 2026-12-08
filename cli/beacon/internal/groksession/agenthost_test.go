@@ -550,6 +550,7 @@ func TestMapAgentHostHoldsRecordsUntilTheirTurnIsKnown(t *testing.T) {
 		usage      string        // written over usage.json when set
 		store      []fixtureTurn // the turns session.sqlite lists; nil writes no store
 		metaStore  []fixtureTurn // an older root meta.json still names, with store
+		busy       bool          // the store's manifest names a root not in it yet
 		age        time.Duration
 		heldFrom   int
 		promptIDs  []string
@@ -594,6 +595,10 @@ func TestMapAgentHostHoldsRecordsUntilTheirTurnIsKnown(t *testing.T) {
 		{name: "compact turn running", lines: compacted, turns: []map[string]interface{}{turn1}, store: []fixtureTurn{listed1}, age: time.Minute, heldFrom: turn2Prompt, promptIDs: []string{agentHostTurn1}, tokenUsage: 1},
 		{name: "usage.json unreadable", usage: `{"turns": [`, store: []fixtureTurn{listed1, listed2}, age: time.Minute, heldFrom: 1},
 		{name: "usage.json unreadable and settled", usage: `{"turns": [`, store: []fixtureTurn{listed1, listed2}, age: pendingTurnSettle, promptIDs: []string{agentHostTurn1, agentHostTurn2}},
+		// session.sqlite there but not readable now (its root not in it yet, as mid-write): every
+		// record waits for a sweep that can read it, and once settled the turns are paired by time.
+		{name: "session.sqlite busy", turns: []map[string]interface{}{turn1, turn2}, store: []fixtureTurn{listed1, listed2}, busy: true, age: time.Minute, heldFrom: 1, tokenUsage: 2},
+		{name: "session.sqlite busy and settled", turns: []map[string]interface{}{turn1, turn2}, store: []fixtureTurn{listed1, listed2}, busy: true, age: pendingTurnSettle, promptIDs: []string{agentHostTurn1, agentHostTurn2}, tokenUsage: 2},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -608,6 +613,16 @@ func TestMapAgentHostHoldsRecordsUntilTheirTurnIsKnown(t *testing.T) {
 			}
 			if tc.store != nil {
 				writeAgentHostTurnStore(t, sessionDir, tc.store, tc.metaStore)
+			}
+			if tc.busy {
+				db, err := sql.Open("sqlite", filepath.Join(sessionDir, "session.sqlite"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := db.Exec(`UPDATE ItemTable SET value = '{"latestRootBlobIdHex":"` + strings.Repeat("cd", 32) + `"}'`); err != nil {
+					t.Fatal(err)
+				}
+				db.Close()
 			}
 			// The session was last written days later than any of its turns.
 			lastWrite := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
@@ -936,46 +951,107 @@ func TestReadTurnStoreListsTheTurnsAndTheirPrompts(t *testing.T) {
 	first := fixtureTurn{id: agentHostTurn1, prompt: "Run the build.", ended: true}
 	running := fixtureTurn{id: agentHostTurn2, prompt: "Now say hi."}
 	compacted := fixtureTurn{id: agentHostTurn1, prompt: "Run the build.", ended: true, endedID: agentHostCompactTurn}
+	exec := func(statement string) func(*testing.T, string) {
+		return func(t *testing.T, sessionDir string) {
+			db, err := sql.Open("sqlite", filepath.Join(sessionDir, "session.sqlite"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			if _, err := db.Exec(statement); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	cases := []struct {
 		name      string
-		store     bool
 		manifest  []fixtureTurn
 		metaTurns []fixtureTurn
-		metaRoot  string // written over meta.json's root when set
+		metaRoot  string                                // written over meta.json's root when set
+		then      func(t *testing.T, sessionDir string) // run after the store is written
 		want      []listedTurn
-		ok        bool
+		state     storeState
 	}{
-		{name: "ended and running turns", store: true, manifest: []fixtureTurn{first, running}, ok: true, want: []listedTurn{
+		{name: "ended and running turns", manifest: []fixtureTurn{first, running}, state: storeListed, want: []listedTurn{
 			{id: agentHostTurn1, prompt: "Run the build.", ended: true, endedID: agentHostTurn1, endedMS: 1796751800000},
 			{id: agentHostTurn2, prompt: "Now say hi."},
 		}},
-		{name: "end record naming a /compact turn", store: true, manifest: []fixtureTurn{compacted}, ok: true, want: []listedTurn{
+		{name: "end record naming a /compact turn", manifest: []fixtureTurn{compacted}, state: storeListed, want: []listedTurn{
 			{id: agentHostTurn1, prompt: "Run the build.", ended: true, endedID: agentHostCompactTurn, endedMS: 1796751800000},
 		}},
 		// meta.json, read when the session was listed, still names the root from before turn 2 began;
 		// the store's manifest, read with its blobs, names the current one.
-		{name: "meta.json older than the store", store: true, manifest: []fixtureTurn{first, running}, metaTurns: []fixtureTurn{first}, ok: true, want: []listedTurn{
+		{name: "meta.json older than the store", manifest: []fixtureTurn{first, running}, metaTurns: []fixtureTurn{first}, state: storeListed, want: []listedTurn{
 			{id: agentHostTurn1, prompt: "Run the build.", ended: true, endedID: agentHostTurn1, endedMS: 1796751800000},
 			{id: agentHostTurn2, prompt: "Now say hi."},
 		}},
-		{name: "no manifest: meta.json's root", store: true, metaTurns: []fixtureTurn{running}, ok: true, want: []listedTurn{{id: agentHostTurn2, prompt: "Now say hi."}}},
-		{name: "no session.sqlite"},
-		{name: "no manifest, root not in the store", store: true, metaTurns: []fixtureTurn{first}, metaRoot: strings.Repeat("ab", 32)},
-		{name: "no manifest, root not a blob id", store: true, metaTurns: []fixtureTurn{first}, metaRoot: "not-a-blob"},
+		{name: "no manifest: meta.json's root", metaTurns: []fixtureTurn{running}, state: storeListed, want: []listedTurn{{id: agentHostTurn2, prompt: "Now say hi."}}},
+		// Not there, or not the store readTurnStore reads: paired by time, as no later sweep changes.
+		{name: "no session.sqlite", state: storeNone},
+		{name: "no manifest, root not a blob id", metaTurns: []fixtureTurn{first}, metaRoot: "not-a-blob", state: storeNone},
+		{name: "no tables", manifest: []fixtureTurn{first}, then: exec(`DROP TABLE cursorDiskKV`), state: storeNone},
+		{name: "blob that does not parse", manifest: []fixtureTurn{first}, then: exec(`UPDATE cursorDiskKV SET value = x'0aff' WHERE length(value) > 40 AND length(value) < 200`), state: storeNone},
+		// There, but not readable as it stands: a later sweep reads it.
+		{name: "root not in the store yet", metaTurns: []fixtureTurn{first}, metaRoot: strings.Repeat("ab", 32), state: storeBusy},
+		{name: "manifest naming a root not in the store yet", manifest: []fixtureTurn{first}, then: exec(`UPDATE ItemTable SET value = '{"latestRootBlobIdHex":"` + strings.Repeat("cd", 32) + `"}'`), state: storeBusy},
+		{name: "not a database just now", manifest: []fixtureTurn{first}, then: func(t *testing.T, sessionDir string) {
+			writeFile(t, filepath.Join(sessionDir, "session.sqlite"), "half-written")
+		}, state: storeBusy},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
 			sessionDir, _ := writeAgentHostSession(t, root, agentHostSessionID, agentHostWorkspace, 1796751686232, nil)
-			if tc.store {
+			if tc.manifest != nil || tc.metaTurns != nil {
 				writeAgentHostTurnStore(t, sessionDir, tc.manifest, tc.metaTurns)
 			}
 			if tc.metaRoot != "" {
 				writeFile(t, filepath.Join(sessionDir, "meta.json"), `{"sessionId": "`+agentHostSessionID+`", "latestRootBlobIdHex": "`+tc.metaRoot+`"}`)
 			}
-			got, ok := readTurnStore(sessionDir)
-			if ok != tc.ok || !slices.Equal(got, tc.want) {
-				t.Fatalf("readTurnStore = %+v, %v; want %+v, %v", got, ok, tc.want, tc.ok)
+			if tc.then != nil {
+				tc.then(t, sessionDir)
+			}
+			got, state := readTurnStore(sessionDir)
+			if state != tc.state || !slices.Equal(got, tc.want) {
+				t.Fatalf("readTurnStore = %+v, %d; want %+v, %d", got, state, tc.want, tc.state)
+			}
+		})
+	}
+}
+
+// pairWithStore tries, in order: the next listed turn's text, a /compact repeat of the prompt ahead,
+// and only then pairing by count, for a prompt whose text no listed turn still to come has.
+func TestPairWithStoreOrdersItsRules(t *testing.T) {
+	l1 := listedTurn{id: agentHostTurn1, prompt: "P1", ended: true, endedID: agentHostTurn1}
+	l1Compacted := listedTurn{id: agentHostTurn1, prompt: "P1", ended: true, endedID: agentHostCompactTurn}
+	l2 := listedTurn{id: agentHostTurn2, prompt: "P2", ended: true, endedID: agentHostTurn2}
+	l1Again := listedTurn{id: agentHostQuitTurn, prompt: "P1", ended: true, endedID: agentHostQuitTurn}
+	cases := []struct {
+		name     string
+		prompts  []string
+		listed   []listedTurn
+		wantIDs  []string
+		wantWait []bool
+	}{
+		{name: "text", prompts: []string{"P1", "P2"}, listed: []listedTurn{l1, l2}, wantIDs: []string{agentHostTurn1, agentHostTurn2}, wantWait: []bool{false, false}},
+		{name: "/compact repeat", prompts: []string{"P1", "P1"}, listed: []listedTurn{l1Compacted}, wantIDs: []string{agentHostTurn1, agentHostCompactTurn}, wantWait: []bool{false, false}},
+		// The same prompt sent twice is two listed turns, paired by text before any /compact.
+		{name: "prompt sent twice", prompts: []string{"P1", "P1"}, listed: []listedTurn{l1, l1Again}, wantIDs: []string{agentHostTurn1, agentHostQuitTurn}, wantWait: []bool{false, false}},
+		// Written one way to the transcript and another to the store: the /compact repeat is still
+		// the compact turn's, not the listed turn's by count.
+		{name: "mismatched text, /compact repeat", prompts: []string{"P1'", "P1'"}, listed: []listedTurn{l1Compacted}, wantIDs: []string{agentHostTurn1, agentHostCompactTurn}, wantWait: []bool{false, false}},
+		{name: "mismatched text, as many prompts as turns", prompts: []string{"P1'", "P2"}, listed: []listedTurn{l1, l2}, wantIDs: []string{agentHostTurn1, agentHostTurn2}, wantWait: []bool{false, false}},
+		// P2's text is listed later, so neither P1' nor P2 takes l1 by count, and P3 is not listed:
+		// all wait, none with another turn's id.
+		{name: "mismatched text, newest not listed yet", prompts: []string{"P1'", "P2", "P3"}, listed: []listedTurn{l1, l2}, wantIDs: []string{"", "", ""}, wantWait: []bool{true, true, true}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			plan := pairWithStore(tc.prompts, tc.listed, nil)
+			for i, p := range plan {
+				if p.id != tc.wantIDs[i] || p.wait != tc.wantWait[i] {
+					t.Fatalf("prompt %d = %+v, want id %q, wait %v", i, p, tc.wantIDs[i], tc.wantWait[i])
+				}
 			}
 		})
 	}
