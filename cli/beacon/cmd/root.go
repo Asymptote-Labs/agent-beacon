@@ -6,6 +6,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -119,17 +121,39 @@ func printRootUpdateNotice(out io.Writer, result updatecheck.Result, color bool,
 		fmt.Fprint(out, resetColor)
 	}
 	fmt.Fprintf(out, "Release notes: %s\n", beaconCLIChangelogURL)
+	printUpdateAdvice(out, install, releaseDownloadURL(result))
+	fmt.Fprintln(out)
+}
+
+// printUpdateAdvice prints how to update this install: with the tool that owns it, or from the
+// release download for installs that nothing updates in place.
+func printUpdateAdvice(out io.Writer, install selfupdate.Install, downloadURL string) {
 	switch install.Kind {
 	case selfupdate.InstallHomebrew:
 		fmt.Fprintln(out, "Update with: brew update && brew upgrade beacon")
 	case selfupdate.InstallSystemPkg:
 		fmt.Fprintln(out, "Update with: sudo beacon endpoint update --apply")
 	default:
-		// Tarballs, install.sh, go install, the MSI and source builds have no in-place
-		// updater: `beacon endpoint update` only applies to the system package.
-		fmt.Fprintf(out, "Download: %s\n", releaseDownloadURL(result))
+		// Tarballs, go install, the MSI and source builds have no in-place updater:
+		// `beacon endpoint update` only applies to the system package.
+		fmt.Fprintf(out, "Download: %s\n", downloadURL)
+		if isMSIInstall(install) {
+			fmt.Fprintln(out, "Then run the new BeaconEndpointAgent MSI; it upgrades this install in place.")
+		}
 	}
-	fmt.Fprintln(out)
+}
+
+// msiBeaconPath is the beacon.exe the Windows MSI installs, or "" on other platforms.
+var msiBeaconPath = func() string {
+	if runtime.GOOS != "windows" {
+		return ""
+	}
+	return selfupdate.SystemBeaconPath()
+}
+
+func isMSIInstall(install selfupdate.Install) bool {
+	path := msiBeaconPath()
+	return path != "" && strings.EqualFold(install.BinaryPath, path)
 }
 
 func releaseDownloadURL(result updatecheck.Result) string {
