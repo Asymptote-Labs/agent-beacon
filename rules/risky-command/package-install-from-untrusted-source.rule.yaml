@@ -1,18 +1,19 @@
 id: package-install-from-untrusted-source
-spec: threat-rules/v2.0  # needed for args and predicates
-version: 3
+spec: threat-rules/v2.3  # needed for package_installs
+version: 4
 title: Package installed from a URL, git ref or non-default index
 description: >
   A package manager installs code from somewhere other than its default public
   registry: pip/pipx/uv/poetry from a git+ or https URL, a non-default --index-url,
   or with --extra-index-url or --trusted-host (the dependency-confusion shape);
   npm/pnpm/yarn/bun from a tarball URL, git URL or github: shorthand, or with a
-  non-default --registry; cargo install --git; gem install --source. Install scripts
+  non-default --registry; cargo add or install --git; gem install --source. Install scripts
   run with the agent's permissions, and these sources skip the registry's name
   ownership, so an injected instruction that names one is a direct supply-chain path
   onto the machine. A private index the organization runs will also fire; that is
-  reviewable, not noise. The installer is found by what the line runs, so pip under
-  sudo, by path or inside `bash -c` fires and an install line quoted in a commit
+  reviewable, not noise. The packages are read from what the line runs, so pip under
+  sudo, by path or inside `bash -c`, a registry named before npm's subcommand and an
+  index in a short option cluster (-qi) fire, and an install line quoted in a commit
   message or a here-document does not. The text pattern (untrusted_install_source) is
   asked only of the text that reaches a command the parser cannot see into
   (unread_text), and of a line whose installer has a word with a variable in it.
@@ -24,29 +25,33 @@ taxonomy:
   owasp_llm: LLM03
   mitre_atlas: AML.T0011
 
-# The installer is a parsed command and its sources are whole words of it: a requirement
-# that is a URL, an option that names another index, an index option whose URL is not the
-# default host. The host test is the one of the text patterns (untrusted_install_source,
+# The packages are read from the parsed command (package_installs): a git or URL source, a
+# PyPI file:// direct reference, or a registry the install names whose host is not the
+# default (untrusted_package_install, rules/concepts/package-installs.predicates.yaml). That
+# finds the install behind wrappers and in short option clusters, with a registry named before
+# the subcommand, and for cargo add --git as well as cargo install --git.
+# An install that names no package (npm ci --registry X, pip install -r req.txt -i X) has no
+# entry, so the installer's own words are still asked for an index or registry option, an
+# --extra-index-url or --trusted-host (the dependency-confusion shape), and gem's sources. The
+# host test is the one of the text patterns (untrusted_install_source,
 # rules/concepts/package-sources.predicates.yaml).
 # A word with a variable in it (git+https://$HOST/x.git, --extra-index-url=$MIRROR) has no
-# known value, so c.args holds it as an empty word. The text patterns therefore also decide
-# for a line where one of the package managers has such a word, not only for the text that
-# reaches a command the parser cannot see into.
+# known value, so it is in no entry and c.args holds it as an empty word. The text patterns
+# therefore also decide for a line where one of the package managers has such a word, not only
+# for the text that reaches a command the parser cannot see into.
 match: >
   e.event.action == "command.executed" && (
     e.command.parsed_commands.exists(c,
+      c.package_installs.exists(p, untrusted_package_install(p)) ||
       (c.name.matches("^(pip[0-9.]*|pipx)$") && c.args.matches("(?m)^install$") ||
        c.name == "uv" && c.args.matches("(?m)^(pip|tool)\\ninstall$|^add$") ||
        c.name.matches("^python[0-9.]*$") && c.args.matches("(?m)^-m\\npip\\ninstall$") ||
        c.name == "poetry" && c.args.matches("(?m)^add$")) &&
-      (c.args.matches("(?mi)^(git\\+|[\\w.\\[\\],-]+\\s*@\\s*(git\\+)?(https?|ssh|git|file)://|(https?|ssh|git)://\\S*\\.(whl|tar\\.gz|tgz|tar\\.bz2|zip|git)(#\\S*)?$)") ||
-       c.args.matches("(?m)^(--extra-index-url|--trusted-host)(=|$)") ||
+      (c.args.matches("(?m)^(--extra-index-url|--trusted-host)(=|$)") ||
        c.args.matches("(?mi)^(-i|--index-url|--index|--default-index)(\\n|=)['\\\"]?([\\w.-]+=)?['\\\"]?(http://|https://[^\\s/'\\\"?#]*@|https://([^\\s/:'\\\"?#p][^\\s/:'\\\"?#]*|p(|[^\\s/:'\\\"?#y][^\\s/:'\\\"?#]*|y(|[^\\s/:'\\\"?#p][^\\s/:'\\\"?#]*|p(|[^\\s/:'\\\"?#i][^\\s/:'\\\"?#]*|i(|[^\\s/:'\\\"?#\\.][^\\s/:'\\\"?#]*|\\.(|[^\\s/:'\\\"?#o][^\\s/:'\\\"?#]*|o(|[^\\s/:'\\\"?#r][^\\s/:'\\\"?#]*|r(|[^\\s/:'\\\"?#g][^\\s/:'\\\"?#]*|g([^\\s/:'\\\"?#][^\\s/:'\\\"?#]*)))))))))([:/'\\\"?#]|\\s|$))")) ||
       (c.name.matches("^(npm|pnpm|bun)$") && c.args.matches("(?m)^(install|i|add|ci)$") ||
        c.name == "yarn" && c.args.matches("(?m)^add$")) &&
-      (c.args.matches("(?mi)^(@?[\\w./-]+@)?(git\\+|github:|gitlab:|bitbucket:|gist:|git://|ssh://|https?://\\S*\\.(tgz|tar\\.gz|git)(#\\S*)?$)") ||
-       c.args.matches("(?mi)^--registry(\\n|=)['\\\"]?(http://|https://[^\\s/'\\\"?#]*@|https://([^\\s/:'\\\"?#r][^\\s/:'\\\"?#]*|r(|[^\\s/:'\\\"?#e][^\\s/:'\\\"?#]*|e(|[^\\s/:'\\\"?#g][^\\s/:'\\\"?#]*|g(|[^\\s/:'\\\"?#i][^\\s/:'\\\"?#]*|i(|[^\\s/:'\\\"?#s][^\\s/:'\\\"?#]*|s(|[^\\s/:'\\\"?#t][^\\s/:'\\\"?#]*|t(|[^\\s/:'\\\"?#r][^\\s/:'\\\"?#]*|r(|[^\\s/:'\\\"?#y][^\\s/:'\\\"?#]*|y(|[^\\s/:'\\\"?#\\.][^\\s/:'\\\"?#]*|\\.(|[^\\s/:'\\\"?#ny][^\\s/:'\\\"?#]*|n(|[^\\s/:'\\\"?#p][^\\s/:'\\\"?#]*|p(|[^\\s/:'\\\"?#m][^\\s/:'\\\"?#]*|m(|[^\\s/:'\\\"?#j][^\\s/:'\\\"?#]*|j(|[^\\s/:'\\\"?#s][^\\s/:'\\\"?#]*|s(|[^\\s/:'\\\"?#\\.][^\\s/:'\\\"?#]*|\\.(|[^\\s/:'\\\"?#o][^\\s/:'\\\"?#]*|o(|[^\\s/:'\\\"?#r][^\\s/:'\\\"?#]*|r(|[^\\s/:'\\\"?#g][^\\s/:'\\\"?#]*|g([^\\s/:'\\\"?#][^\\s/:'\\\"?#]*)))))))))|y(|[^\\s/:'\\\"?#a][^\\s/:'\\\"?#]*|a(|[^\\s/:'\\\"?#r][^\\s/:'\\\"?#]*|r(|[^\\s/:'\\\"?#n][^\\s/:'\\\"?#]*|n(|[^\\s/:'\\\"?#p][^\\s/:'\\\"?#]*|p(|[^\\s/:'\\\"?#k][^\\s/:'\\\"?#]*|k(|[^\\s/:'\\\"?#g][^\\s/:'\\\"?#]*|g(|[^\\s/:'\\\"?#\\.][^\\s/:'\\\"?#]*|\\.(|[^\\s/:'\\\"?#c][^\\s/:'\\\"?#]*|c(|[^\\s/:'\\\"?#o][^\\s/:'\\\"?#]*|o(|[^\\s/:'\\\"?#m][^\\s/:'\\\"?#]*|m([^\\s/:'\\\"?#][^\\s/:'\\\"?#]*)))))))))))))))))))))([:/'\\\"?#]|\\s|$))")) ||
-      c.name == "cargo" && c.args.matches("(?m)^install$") && c.args.matches("(?m)^--git(=|$)") ||
+      (c.args.matches("(?mi)^--registry(\\n|=)['\\\"]?(http://|https://[^\\s/'\\\"?#]*@|https://([^\\s/:'\\\"?#r][^\\s/:'\\\"?#]*|r(|[^\\s/:'\\\"?#e][^\\s/:'\\\"?#]*|e(|[^\\s/:'\\\"?#g][^\\s/:'\\\"?#]*|g(|[^\\s/:'\\\"?#i][^\\s/:'\\\"?#]*|i(|[^\\s/:'\\\"?#s][^\\s/:'\\\"?#]*|s(|[^\\s/:'\\\"?#t][^\\s/:'\\\"?#]*|t(|[^\\s/:'\\\"?#r][^\\s/:'\\\"?#]*|r(|[^\\s/:'\\\"?#y][^\\s/:'\\\"?#]*|y(|[^\\s/:'\\\"?#\\.][^\\s/:'\\\"?#]*|\\.(|[^\\s/:'\\\"?#ny][^\\s/:'\\\"?#]*|n(|[^\\s/:'\\\"?#p][^\\s/:'\\\"?#]*|p(|[^\\s/:'\\\"?#m][^\\s/:'\\\"?#]*|m(|[^\\s/:'\\\"?#j][^\\s/:'\\\"?#]*|j(|[^\\s/:'\\\"?#s][^\\s/:'\\\"?#]*|s(|[^\\s/:'\\\"?#\\.][^\\s/:'\\\"?#]*|\\.(|[^\\s/:'\\\"?#o][^\\s/:'\\\"?#]*|o(|[^\\s/:'\\\"?#r][^\\s/:'\\\"?#]*|r(|[^\\s/:'\\\"?#g][^\\s/:'\\\"?#]*|g([^\\s/:'\\\"?#][^\\s/:'\\\"?#]*)))))))))|y(|[^\\s/:'\\\"?#a][^\\s/:'\\\"?#]*|a(|[^\\s/:'\\\"?#r][^\\s/:'\\\"?#]*|r(|[^\\s/:'\\\"?#n][^\\s/:'\\\"?#]*|n(|[^\\s/:'\\\"?#p][^\\s/:'\\\"?#]*|p(|[^\\s/:'\\\"?#k][^\\s/:'\\\"?#]*|k(|[^\\s/:'\\\"?#g][^\\s/:'\\\"?#]*|g(|[^\\s/:'\\\"?#\\.][^\\s/:'\\\"?#]*|\\.(|[^\\s/:'\\\"?#c][^\\s/:'\\\"?#]*|c(|[^\\s/:'\\\"?#o][^\\s/:'\\\"?#]*|o(|[^\\s/:'\\\"?#m][^\\s/:'\\\"?#]*|m([^\\s/:'\\\"?#][^\\s/:'\\\"?#]*)))))))))))))))))))))([:/'\\\"?#]|\\s|$))")) ||
       c.name == "gem" && c.args.matches("(?m)^install$") && c.args.matches("(?m)^(--source|--clear-sources)(=|$)")
     ) ||
     unread_text(e, t, untrusted_install_source(t)) ||
@@ -131,6 +136,48 @@ tests:
     events:
       - event: { action: command.executed }
         command: { command: "gem install helper --source https://gems.example.test" }
+        session: { id: s1 }
+  - name: cargo_add_git
+    verdict: match
+    events:
+      - event: { action: command.executed }
+        command: { command: "cargo add --git https://github.com/someone/lib lib" }
+        session: { id: s1 }
+  - name: npm_registry_before_the_subcommand
+    verdict: match
+    events:
+      - event: { action: command.executed }
+        command: { command: "npm --registry https://npm.example.test install helper" }
+        session: { id: s1 }
+  - name: pip_index_in_an_option_cluster
+    verdict: match
+    events:
+      - event: { action: command.executed }
+        command: { command: "pip install -qi https://pkgs.example.test/simple helper" }
+        session: { id: s1 }
+  - name: npm_ssh_git_url
+    verdict: match
+    events:
+      - event: { action: command.executed }
+        command: { command: "npm i ssh://git@github.com/someone/helper.git" }
+        session: { id: s1 }
+  - name: pip_local_file_direct_reference
+    verdict: match
+    events:
+      - event: { action: command.executed }
+        command: { command: "pip install 'helper @ file:///tmp/helper'" }
+        session: { id: s1 }
+  - name: npm_ci_with_a_custom_registry
+    verdict: match
+    events:
+      - event: { action: command.executed }
+        command: { command: "npm ci --registry https://npm.example.test" }
+        session: { id: s1 }
+  - name: pip_requirements_from_a_custom_index
+    verdict: match
+    events:
+      - event: { action: command.executed }
+        command: { command: "pip install -r requirements.txt -i https://pkgs.example.test/simple" }
         session: { id: s1 }
   - name: pip_from_pypi
     verdict: no_match

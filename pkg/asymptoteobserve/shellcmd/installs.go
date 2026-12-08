@@ -157,10 +157,12 @@ type installArgs struct {
 	items    []argItem
 }
 
+// value is the last value given to any of the options names, as these package managers read
+// an option given twice: the last one wins.
 func (a installArgs) value(names ...string) (Word, bool) {
-	for _, name := range names {
-		if vs := a.values[name]; len(vs) > 0 {
-			return vs[0], true
+	for i := len(a.items) - 1; i >= 0; i-- {
+		if item := a.items[i]; item.name != "" && isOneOf(item.name, names...) {
+			return item.word, true
 		}
 	}
 	return Word{}, false
@@ -345,7 +347,7 @@ func npmSpec(spec string) (PackageInstall, bool) {
 }
 
 func isGitSpec(s string) bool {
-	for _, prefix := range []string{"git+", "git:", "git@", "github:", "gitlab:", "bitbucket:", "gist:"} {
+	for _, prefix := range []string{"git+", "git:", "git@", "ssh://", "github:", "gitlab:", "bitbucket:", "gist:"} {
 		if strings.HasPrefix(s, prefix) {
 			return true
 		}
@@ -455,12 +457,14 @@ func pythonSubcommandInstalls(args []Word, global, values valueOptions, sub stri
 }
 
 // pythonInstalls reads the packages of a Python install's words after its subcommand: its
-// operands and the value of each -e (--editable). The index is --index-url, --index or
-// --default-index, else --extra-index-url, else poetry's --source.
+// operands and the value of each -e (--editable). The registry is the last --index-url, -i,
+// --index, --default-index or poetry --source.
 func pythonInstalls(words []Word, values valueOptions) []PackageInstall {
 	a := splitInstallArgs(words, values)
 	registry := ""
-	if w, ok := a.value("--index-url", "-i", "--index", "--default-index", "--extra-index-url", "--source"); ok {
+	// --extra-index-url adds an index beside the default one rather than replacing it, so it is
+	// not the install's registry.
+	if w, ok := a.value("--index-url", "-i", "--index", "--default-index", "--source"); ok {
 		registry = w.Unquoted
 	}
 	var out []PackageInstall

@@ -140,6 +140,14 @@ func TestPackageInstalls(t *testing.T) {
 		// go's -C before the subcommand.
 		{"go -C ./tools install golang.org/x/tools/cmd/stringer@latest", []string{"go:golang:registry:golang.org/x/tools/cmd/stringer@latest"}},
 		{"go -C=./tools get example.com/mod@v1", []string{"go:golang:registry:example.com/mod@v1"}},
+		// The last registry or index given wins, as the package managers read it.
+		{"pip install -i https://pypi.org/simple a -i https://evil.example/simple", []string{"pip:pypi:registry:a@ registry=https://evil.example/simple"}},
+		{"pip install --index-url https://a.example -i https://b.example x", []string{"pip:pypi:registry:x@ registry=https://b.example"}},
+		{"npm i --registry https://a.example x --registry https://b.example", []string{"npm:npm:registry:x@ registry=https://b.example"}},
+		// An extra index is beside the default one, not the install's registry.
+		{"pip install --extra-index-url https://pkgs.example/simple internal-utils", []string{"pip:pypi:registry:internal-utils@"}},
+		// ssh:// specs are git.
+		{"npm i ssh://git@github.com/org/repo.git", []string{"npm:npm:git:@"}},
 		// Words that are not installs.
 		{"echo npm install express", nil},
 		{"git commit -m 'pip install requests'", nil},
