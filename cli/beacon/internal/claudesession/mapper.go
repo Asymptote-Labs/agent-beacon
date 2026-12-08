@@ -374,6 +374,11 @@ func (m *mapper) base(record Record, action, category string, severity schema.Se
 	if entry.IsSidechain || m.ref.IsSidechain {
 		ev.GenAI = mergeGenAI(ev.GenAI, &schema.GenAIInfo{Agent: m.agentInfo(entry)})
 	}
+	// Orca's native Claude chat runs Claude Code with CLAUDE_CODE_ENTRYPOINT=orca, which the
+	// transcript records; its version is not there.
+	if strings.EqualFold(strings.TrimSpace(entry.Entrypoint), "orca") {
+		ev.UserAgent = &asymptoteobserve.UserAgentInfo{Name: asymptoteobserve.OrcaUserAgentName}
+	}
 	asymptoteobserve.SetPromptID(&ev, m.promptID)
 	return ev
 }

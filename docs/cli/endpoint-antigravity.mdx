@@ -11,7 +11,7 @@ description: "Collect endpoint telemetry from Antigravity CLI conversations"
 beacon endpoint antigravity [command]
 ```
 
-The live Antigravity hook integration remains available through `beacon endpoint hooks install --harness antigravity`. This command reads the transcripts Antigravity commits under `~/.gemini/antigravity-cli/brain` and `~/.gemini/antigravity/brain`, with each conversation's working directory from `conversation_summaries.db` beside its brain directory, and maps them into endpoint events under the same session id the hooks use. An explicit `--brain-dir` reads another brain directory instead; a conversation kept in both brain directories is read once, from `antigravity-cli`.
+The live Antigravity hook integration remains available through `beacon endpoint hooks install --harness antigravity`. This command reads the transcripts Antigravity commits under `~/.gemini/antigravity-cli/brain` and `~/.gemini/antigravity/brain`, with each conversation's working directory from `conversation_summaries.db` beside its brain directory, and maps them into endpoint events under the same session id the hooks use. It also reads the conversations [Orca](https://github.com/stablyai/orca)'s native chat runs through `agy acp`, each in a per-chat slot of Orca's application data: `<userData>/agy-sessions/<slot>/brain`, where `<userData>` is `~/Library/Application Support/orca` on macOS, `$XDG_CONFIG_HOME/orca` (default `~/.config/orca`) on Linux and `%APPDATA%\orca` on Windows, or `~/.gemini/sessions/<slot>/brain` on Windows when that folder is on another drive; each slot's own `conversation_summaries.db` gives its working directory. An explicit `--brain-dir` reads another brain directory instead; a conversation kept in more than one brain directory is read once, from the first of `antigravity-cli`, `antigravity`, then the Orca slots by name.
 
 Every event is marked `harness.collection_method=poll`. Beacon reads what Antigravity already wrote, so nothing here can hold, allow, or deny a tool call. Reading is local and offline. Nothing this command does reaches the network.
 
@@ -30,7 +30,7 @@ Both subcommands accept:
 
 | Flag | Description |
 |------|-------------|
-| `--brain-dir <path>` | Antigravity CLI brain directory; `conversation_summaries.db` is read from beside it. Defaults to both `~/.gemini/antigravity-cli/brain` and `~/.gemini/antigravity/brain` |
+| `--brain-dir <path>` | Antigravity CLI brain directory; `conversation_summaries.db` is read from beside it. Defaults to `~/.gemini/antigravity-cli/brain`, `~/.gemini/antigravity/brain` and Orca's agy slots |
 | `--state <path>` | Collector cursor file. Defaults to `~/.beacon/endpoint/state/antigravity-sessions.json` |
 | `--json` | Print the result as JSON |
 | `--user` | Use per-user endpoint paths. Enabled by default |

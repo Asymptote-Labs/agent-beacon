@@ -1778,6 +1778,33 @@ func TestEventFromLogOmitsUserAgentWithoutIdentity(t *testing.T) {
 	}
 }
 
+// An IDE that launches an agent names itself on the agent's OTLP export the same way, as resource
+// attributes (OTEL_RESOURCE_ATTRIBUTES=user_agent.name=Orca,user_agent.version=...), and the
+// agent keeps its own harness.
+func TestEventFromLogPromotesOrcaUserAgentOnClaudeCode(t *testing.T) {
+	logs := plog.NewLogs()
+	resource := logs.ResourceLogs().AppendEmpty()
+	resource.Resource().Attributes().PutStr("service.name", "claude-code")
+	resource.Resource().Attributes().PutStr("user_agent.name", "Orca")
+	resource.Resource().Attributes().PutStr("user_agent.version", "1.5.0")
+	record := resource.ScopeLogs().AppendEmpty().LogRecords().AppendEmpty()
+	record.Body().SetStr("claude_code.user_prompt")
+	record.Attributes().PutStr("event.name", "user_prompt")
+	record.Attributes().PutStr("session.id", "session-orca")
+	record.Attributes().PutStr("prompt", "add a health endpoint")
+
+	events := NewConverter(Options{}).EventsFromLogs(logs)
+	if len(events) != 1 {
+		t.Fatalf("expected 1 event, got %d", len(events))
+	}
+	if agent := events[0].UserAgent; agent == nil || agent.Name != "Orca" || agent.Version != "1.5.0" {
+		t.Fatalf("user_agent = %#v, want Orca 1.5.0", agent)
+	}
+	if events[0].Harness.Name != "claude_code" {
+		t.Fatalf("harness.name = %q, want claude_code", events[0].Harness.Name)
+	}
+}
+
 // The browser extension cuts an oversized prompt, response or tool field before sending and says
 // so on the record. The flag has to reach field_truncated: metadata-only forwarding drops raw
 // attributes, and field_truncated is what downstream consumers read.

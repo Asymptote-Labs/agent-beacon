@@ -199,6 +199,7 @@
                       "runtimes/oh-my-pi",
                       "runtimes/opencode",
                       "runtimes/openhands",
+                      "runtimes/orca",
                       "runtimes/pi",
                       "runtimes/prime-agent",
                       "runtimes/qwen-code",

@@ -1,0 +1,135 @@
+---
+title: "Orca"
+description: "Beacon support for the agents the Orca IDE runs"
+---
+
+## Runtime overview
+
+[Orca](https://github.com/stablyai/orca) is an agent IDE. It runs agent CLIs such as Claude Code, Codex and Antigravity CLI in its terminal panes, and as native chats in its own window. Orca is not a harness of its own: Beacon records each agent through that agent's own integration, under its own `harness.name`, and marks the events of an agent Orca ran with `user_agent.name` = `Orca`. There is nothing to configure in Orca.
+
+## Prerequisites
+
+Before relying on Beacon for agents Orca runs, make sure:
+
+- `beacon endpoint install` has run on the machine where the agents run, which is not always the one Orca's window is on (see [Remote hosts](#remote-hosts)).
+- The integrations of the agents you use in Orca are installed, as each runtime page describes. You can run the install from an Orca pane or from any other terminal: either way Beacon configures your own Claude Code and Codex homes, not the profile homes Orca builds for the accounts it manages.
+- Codex runs Beacon's hooks only once you trust them: run `/hooks` once in a Codex session in a terminal.
+
+## How Orca sessions are marked
+
+Beacon names Orca in `user_agent`, the typed field that names the browser of a browser chat event: `name` is `Orca`, and `version` is Orca's version when the path knows it. `harness.name` stays the agent's (`claude_code`, `codex_cli`, `antigravity_cli`, ...).
+
+| Collection path | When an event carries `user_agent.name` = `Orca` |
+|-----------------|--------------------------------------------------|
+| Hooks and plugins, every runtime | The hook runs in an environment Orca set up: `TERM_PROGRAM=Orca`, `ORCA_STRUCTURED_SESSION`, `ORCA_AGENT_PANE` or `ORCA_PANE_KEY` set, or `CLAUDE_CODE_ENTRYPOINT=orca`. The version is `ORCA_APP_VERSION`, else `TERM_PROGRAM_VERSION` when `TERM_PROGRAM` is `Orca` |
+| Claude Code session sync | The transcript entry's `entrypoint` is `orca`, which only Orca's native Claude chat writes. No version |
+| Codex session sync and OTLP | The conversation's originator is `orca_desktop`, Orca's native Codex chat. No version |
+| Any OTLP sender | The sender sets the resource attributes `user_agent.name` and `user_agent.version`, for example through `OTEL_RESOURCE_ATTRIBUTES` |
+
+Beacon reads only the variables named above, never the tokens Orca also puts in the agent's environment. The field is metadata, so [Metadata-only forwarding](/cli/endpoint-connect) keeps it.
+
+`user_agent` is what the agent's environment or session store says, not a verified identity: any process can set `TERM_PROGRAM=Orca`. Read it as an observed claim, like the [handoff marker](/cli/handoff#linking-a-new-session-to-the-one-it-continues).
+
+### Finding Orca sessions
+
+List the sessions Orca ran from the runtime log (`/var/log/beacon-agent/runtime.jsonl` on a system install):
+
+```bash title="Sessions Orca ran"
+jq -c 'select(.user_agent.name == "Orca") | {harness: .harness.name, session: .session.id, orca: .user_agent.version}' \
+  ~/.beacon/endpoint/logs/runtime.jsonl | sort -u
+```
+
+A [threat rule](/detections/yaml-schema) can scope its match to Orca with `e.user_agent.name == "Orca"`.
+
+### Events without the mark
+
+Some events of an Orca session carry no `user_agent`, chiefly Claude Code's OTLP events (token usage, cost, API requests), because Claude Code's OTLP export says nothing about who launched it. They carry the same `session.id` as the session's hook events, so join on it:
+
+```bash title="Every event of every Orca session"
+jq -sc '(map(select(.user_agent.name == "Orca") | .session.id // empty) | unique) as $orca
+  | .[] | select(.session.id | IN($orca[]))' ~/.beacon/endpoint/logs/runtime.jsonl
+```
+
+A launcher that adds `user_agent.name=Orca,user_agent.version=<version>` to `OTEL_RESOURCE_ATTRIBUTES` in the agent's environment marks them at the source, since the collector keeps those attributes for any harness. Orca does not set them today.
+
+## Per-agent notes
+
+### Claude Code
+
+- Orca's native Claude chat runs Claude Code through the Agent SDK with the user, project and local setting sources, so Beacon's user-level hooks and OTLP settings in `~/.claude/settings.json` apply. Panes run the `claude` CLI as usual.
+- For a Claude account Orca manages, Orca sets `CLAUDE_CONFIG_DIR` (and `ORCA_CLAUDE_INJECTED_CONFIG_DIR`, the same value) to a profile it seeds from `~/.claude/settings.json` key by key, so Beacon's hooks and `env` settings come along. The profile's `projects` directory links to `~/.claude/projects`, so [session sync](/runtimes/claude-code#session-file-sync) reads its transcripts. Beacon's install, hook install and scheduled jobs pass over that profile and configure the directory it replaced, your own `CLAUDE_CONFIG_DIR` or `~/.claude`, and hook install prints a note when it does.
+- A `claude` started in a pane right after you pick a new account can start before Orca has finished seeding the profile, and so without Beacon's hooks. That session reaches the log only through session sync.
+- Orca's own background Claude runs (commit message and pull request text, the model list probe, reply-only bot sessions) pass `--settings {"disableAllHooks":true}`. They write no hook events, reach Beacon only through OTLP and session sync, carry no `user_agent`, and look like ordinary sessions (transcript `entrypoint` `sdk-cli`).
+- Claude Code in an Orca pane records `entrypoint` `cli`, so session sync cannot tell it from a terminal session: its hook events are marked, its synced events are not.
+
+### Codex CLI
+
+- Orca's native Codex chat runs `codex app-server` and names itself `orca_desktop`, which Codex reports as the originator. Beacon records it as `codex_cli`, not as Codex's desktop app (`codex_desktop`), and marks every event of the conversation, OTLP and synced, with `user_agent`.
+- For a Codex account Orca manages, Orca sets `CODEX_HOME` (and `ORCA_CODEX_HOME`, the same value) to a home it mirrors from `~/.codex`. Beacon's install, hook install and scheduled jobs use `~/.codex` there instead, and hook install prints a note. Orca treats any other `CODEX_HOME` as your own override and still builds its home from `~/.codex`, so if you keep Codex elsewhere, also run `beacon endpoint hooks install --harness codex` once with `CODEX_HOME` unset, to put Beacon's hooks in `~/.codex`.
+
+### Antigravity CLI
+
+Orca's native chat runs `agy acp` with each chat in its own slot of Orca's application data. [`beacon endpoint antigravity sync`](/cli/endpoint-antigravity), the install backfill and the scheduled session sync read those slots alongside `~/.gemini`. The homes of Antigravity accounts Orca manages (`antigravity-acp`) are not read.
+
+### Muse Code
+
+Muse Code reads one managed hooks file, and Orca claims it for its own `~/.orca/agent-hooks/muse-hooks.json`. Whichever of Orca and Beacon registers first keeps it. When it is Orca's, `beacon endpoint hooks install --harness muse` fails naming Orca, and `--all` or the default install skip Muse Code with a warning. See [Muse Code](/runtimes/muse-code).
+
+### OpenCode and Devin CLI
+
+Live capture through Beacon's plugin and hooks works as everywhere else. Sessions of an Orca "managed data account" (its `XDG_DATA_HOME` is under `<Orca data>/managed-data-accounts/<provider>/<id>/data`) are not backfilled by `beacon endpoint opencode sync` or `beacon endpoint devin sync`.
+
+### Other agents
+
+Every other hook or plugin integration marks events from the environment the same way. Session sync of other runtimes does not mark Orca, because nothing in their stores records it.
+
+## Remote hosts
+
+Agents in an SSH workspace, on a Remote Orca Server, in a WSL distro or on a Cloud VM run on that host, and so do their hooks, OTLP export and session stores. Install Beacon there:
+
+| Where the agent runs | Install Beacon |
+|----------------------|----------------|
+| SSH workspace or Remote Orca Server | On that host, in user mode, as the account `orcad` or `orca serve` runs as |
+| WSL distro | Inside the distro, with the [Linux](/platforms/linux) install, not on Windows |
+| Cloud VM | In the VM image, or for a VM with no service manager, with the cloud upload path (`BEACON_ORIGIN=cloud`) of [Claude Code Cloud Agents](/runtimes/claude-code-cloud-agents) |
+
+A Mac acting as a Remote Orca Server runs every client's agents itself, so its own Beacon install records them all.
+
+## Transcript cleanup
+
+Orca's setting **Delete Claude Code and Codex history when a workspace is deleted** (off by default) removes those agents' transcripts an hour after a workspace is deleted. What only session sync records, such as Codex replies, is lost if no sync read it first. Turn on the [scheduled session sync](/cli/endpoint-install#scheduled-session-sync) so it is read every 15 minutes:
+
+```bash
+beacon endpoint sessions enable
+```
+
+## Known gaps
+
+- OTLP-only events of a Claude Code or Codex session in an Orca pane carry no `user_agent`; join them on `session.id` ([above](#events-without-the-mark)).
+- Orca's background Claude runs write no hook events and are not marked.
+- A pane started while Orca is still seeding a new Claude account's profile is recorded only by session sync.
+- OpenCode and Devin CLI sessions of Orca managed data accounts, and Antigravity accounts Orca manages, are not backfilled.
+
+## Deployment notes
+
+Start an agent from Orca, then check that its events are marked:
+
+```bash
+beacon endpoint hooks status --harness claude
+jq -c 'select(.user_agent.name == "Orca") | {action: .event.action, harness: .harness.name, orca: .user_agent.version}' \
+  ~/.beacon/endpoint/logs/runtime.jsonl | tail -3
+```
+
+## Related
+
+<Columns cols={3}>
+  <Card title="Claude Code" icon="terminal" href="/runtimes/claude-code">
+    Hooks, OTLP and session sync for Claude Code.
+  </Card>
+  <Card title="Codex CLI" icon="code" href="/runtimes/codex-cli">
+    OTLP, hooks and session sync for Codex.
+  </Card>
+  <Card title="Supported agent harnesses" icon="list-check" href="/runtimes">
+    Return to the runtime support overview.
+  </Card>
+</Columns>

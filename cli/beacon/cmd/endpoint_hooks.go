@@ -8,6 +8,8 @@ import (
 	"os"
 	"strings"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/claudesession"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/codexsession"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	endpointhooks "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
 	"github.com/spf13/cobra"
@@ -70,9 +72,10 @@ func runEndpointHooksInstall(cmd *cobra.Command, args []string) error {
 
 // installEndpointHookTargets installs each target in turn and stops at the first error, except
 // that a target refused for a property of the machine rather than a failed write (a DeepSeek
-// Harness that cannot load the hook bridge, a runtime config Beacon cannot parse) is skipped with a
-// warning when it was swept up by --all rather than named. Named explicitly it is an error, and in
-// a sweep it must not abort every target after it.
+// Harness that cannot load the hook bridge, a runtime config Beacon cannot parse, a Muse Code
+// managed hooks slot another tool holds) is skipped with a warning when it was swept up by --all
+// rather than named. Named explicitly it is an error, and in a sweep it must not abort every
+// target after it.
 func installEndpointHookTargets(warnings io.Writer, targets []string, cfg endpointconfig.Config, sweep bool) error {
 	for _, name := range targets {
 		if err := installEndpointHookTarget(name, cfg); err != nil {
@@ -95,6 +98,11 @@ func skipInHookSweep(warnings io.Writer, err error) bool {
 	var unreadable *endpointhooks.UnreadableConfigError
 	if errors.As(err, &unreadable) {
 		fmt.Fprintf(warnings, "Warning: skipped %s: %v\n", unreadable.Runtime, err)
+		return true
+	}
+	var occupied *endpointhooks.MuseManagedHooksOccupiedError
+	if errors.As(err, &occupied) {
+		fmt.Fprintf(warnings, "Warning: skipped Muse Code: %v\n", err)
 		return true
 	}
 	return false
@@ -139,6 +147,9 @@ func installEndpointHookTargetTo(report, notes io.Writer, name string, cfg endpo
 			return err
 		}
 		fmt.Fprintf(report, "Claude Code hooks installed: %s\n", status.SettingsPath)
+		if _, orca := claudesession.InstallConfigDir(""); orca && endpointhooks.Level(endpointOpts.hookLevel) != endpointhooks.LevelProject {
+			fmt.Fprintln(notes, "CLAUDE_CONFIG_DIR here is the profile Orca rebuilds from your own Claude Code config for the account it manages, so Beacon configured your own instead.")
+		}
 	case "codex":
 		status, err := endpointhooks.InstallCodex(endpointhooks.CodexOptions{
 			Level:    endpointhooks.Level(endpointOpts.hookLevel),
@@ -149,6 +160,9 @@ func installEndpointHookTargetTo(report, notes io.Writer, name string, cfg endpo
 			return err
 		}
 		fmt.Fprintf(report, "Codex CLI endpoint hooks installed: %s\n", status.HooksPath)
+		if _, orca, _ := codexsession.InstallHomeDir(""); orca && endpointhooks.Level(endpointOpts.hookLevel) != endpointhooks.LevelProject {
+			fmt.Fprintln(notes, "CODEX_HOME here is the home Orca rebuilds from ~/.codex for the account it manages, so Beacon configured ~/.codex instead.")
+		}
 	case "vscode":
 		status, err := endpointhooks.InstallVSCode(endpointhooks.VSCodeOptions{
 			Level:    endpointhooks.Level(endpointOpts.hookLevel),

@@ -94,3 +94,39 @@ func TestDefaultCodexDirUsesLiteralProducerRoot(t *testing.T) {
 		}
 	})
 }
+
+// Orca sets CODEX_HOME in its panes to a home it rebuilds from ~/.codex (ORCA_CODEX_HOME, the
+// same value), so what Beacon's install writes goes to ~/.codex, and the user's own CODEX_HOME is
+// never mistaken for Orca's.
+func TestInstallHomeDirPassesOverOrcasHome(t *testing.T) {
+	home := t.TempDir()
+	orcaHome := filepath.Join(t.TempDir(), "codex-runtime-home", "home")
+	own := filepath.Join(t.TempDir(), "my-codex")
+	for _, dir := range []string{orcaHome, own} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	canonicalOwn, err := filepath.EvalSymlinks(own)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, codexHome, injected, want string
+		orca                            bool
+	}{
+		{name: "no orca", want: filepath.Join(home, ".codex")},
+		{name: "own home without orca", codexHome: own, want: canonicalOwn},
+		{name: "orca home", codexHome: orcaHome, injected: orcaHome, want: filepath.Join(home, ".codex"), orca: true},
+		{name: "own home set after orca", codexHome: own, injected: orcaHome, want: canonicalOwn},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CODEX_HOME", tc.codexHome)
+			t.Setenv("ORCA_CODEX_HOME", tc.injected)
+			got, orca, err := InstallHomeDir(home)
+			if err != nil || got != tc.want || orca != tc.orca {
+				t.Fatalf("InstallHomeDir = %q, %v, %v; want %q, %v", got, orca, err, tc.want, tc.orca)
+			}
+		})
+	}
+}

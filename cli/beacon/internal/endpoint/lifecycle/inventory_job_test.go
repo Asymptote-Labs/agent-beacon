@@ -159,6 +159,35 @@ func TestInventoryJobEnvRecordsCodexHomeForUserInstalls(t *testing.T) {
 	}
 }
 
+// An install run in an Orca pane on an account Orca manages sees CODEX_HOME and CLAUDE_CONFIG_DIR
+// naming homes Orca rebuilds from the user's own. The job records the user's own instead: nothing
+// for the defaults, and the CLAUDE_CONFIG_DIR Orca replaced when there was one.
+func TestInventoryJobEnvPassesOverOrcasHomes(t *testing.T) {
+	work := t.TempDir()
+	t.Setenv("HERMES_HOME", "")
+	t.Setenv("HERMES_DATA_DIR_SUFFIX", "")
+	t.Setenv("CLINE_DIR", "")
+	t.Setenv("GEMINI_CLI_HOME", "")
+	codexHome := filepath.Join(work, "codex-runtime-home")
+	if err := os.Mkdir(codexHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEX_HOME", codexHome)
+	t.Setenv("ORCA_CODEX_HOME", codexHome)
+	profile := filepath.Join(work, "claude-profile")
+	t.Setenv("CLAUDE_CONFIG_DIR", profile)
+	t.Setenv("ORCA_CLAUDE_INJECTED_CONFIG_DIR", profile)
+	t.Setenv("ORCA_CLAUDE_USER_CONFIG_DIR", "")
+	if env := inventoryJobEnv(true); env != nil {
+		t.Fatalf("env with Orca's homes = %v, want none", env)
+	}
+	own := filepath.Join(work, "my-claude")
+	t.Setenv("ORCA_CLAUDE_USER_CONFIG_DIR", own)
+	if env := inventoryJobEnv(true); len(env) != 1 || env["CLAUDE_CONFIG_DIR"] != own {
+		t.Fatalf("env with Orca's profile over the user's own = %v, want only CLAUDE_CONFIG_DIR=%s", env, own)
+	}
+}
+
 // launchd and systemd start the job without the user's shell, so HERMES_HOME and the data-dir
 // suffix are recorded in it. HERMES_HOME is recorded as given, before any profile is applied, so a
 // later `hermes profile use` still reaches the job.

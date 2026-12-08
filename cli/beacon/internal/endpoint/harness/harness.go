@@ -403,7 +403,8 @@ func ConfigureClaude(opts ConfigureOptions) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	path := filepath.Join(claudesession.ConfigDir(home), "settings.json")
+	dir, _ := claudesession.InstallConfigDir(home)
+	path := filepath.Join(dir, "settings.json")
 	settings, err := readSettingsForUpdate("Claude", path)
 	if err != nil {
 		return "", err
@@ -463,7 +464,7 @@ func ConfigureCodex(opts ConfigureOptions) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dir, err := codexsession.HomeDir(home)
+	dir, _, err := codexsession.InstallHomeDir(home)
 	if err != nil {
 		return "", err
 	}
