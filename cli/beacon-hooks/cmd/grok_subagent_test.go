@@ -8,6 +8,8 @@ import (
 const (
 	grokFixtureParentSession = "cf7ee78a-69dd-4082-9984-088d9ca492dc"
 	grokFixtureSubagent      = "3016fa48-796c-4e6d-b21f-52e991e5630f"
+	// grokFixtureSubagentPrompt is the promptId of subagent_stop.json: the subagent's own turn.
+	grokFixtureSubagentPrompt = "0aa93519-3cd5-4f26-b8d9-dca3ad331677"
 )
 
 // Grok fires SubagentStart in the parent and SubagentStop inside the subagent, under the child's
@@ -46,6 +48,14 @@ func TestGrokSubagentLifecycleFromMeasuredPayloads(t *testing.T) {
 	if got := leaf(events[1], "raw", "subagent", "child_session_id"); got != grokFixtureSubagent {
 		t.Fatalf("subagent.stopped raw.subagent.child_session_id = %q, want the subagent's own session", got)
 	}
+	// The stop's promptId is the subagent's own turn; in the parent session it is kept beside the
+	// child's session instead of naming a parent turn it does not belong to.
+	if got := leaf(events[1], "prompt", "id"); got != "" {
+		t.Fatalf("subagent.stopped prompt.id = %q, want none in the parent session", got)
+	}
+	if got := leaf(events[1], "raw", "subagent", "child_prompt_id"); got != grokFixtureSubagentPrompt {
+		t.Fatalf("subagent.stopped raw.subagent.child_prompt_id = %q, want %s", got, grokFixtureSubagentPrompt)
+	}
 }
 
 // The parent is read from transcriptPath only when the path is a subagent transcript of the
@@ -66,6 +76,9 @@ func TestGrokSubagentStopWithoutParentTranscriptKeepsItsSession(t *testing.T) {
 			}
 			if got := leaf(event, "raw", "subagent", "child_session_id"); got != grokFixtureSubagent {
 				t.Fatalf("raw.subagent.child_session_id = %q, want %s", got, grokFixtureSubagent)
+			}
+			if got := leaf(event, "prompt", "id"); got != grokFixtureSubagentPrompt {
+				t.Fatalf("prompt.id = %q, want the turn Grok named, %s", got, grokFixtureSubagentPrompt)
 			}
 		})
 	}

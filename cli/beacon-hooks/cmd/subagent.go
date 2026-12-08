@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/spf13/cobra"
 )
 
@@ -35,11 +36,15 @@ func runSubagentLifecycle(action, message string) {
 		return
 	}
 	sessionID := resolveSessionID(input, platformFlag)
-	grokChildSession := ""
+	grokChildSession, grokChildPrompt := "", ""
 	if platformFlag == "grok" && action == "subagent.stopped" {
 		grokChildSession = sessionID
 		if parent := grokSubagentParent(input, sessionID); parent != "" {
 			sessionID = parent
+			// The payload's promptId is the subagent's own turn, which names no prompt in the
+			// parent session, so it is kept beside the child's session rather than as prompt.id.
+			grokChildPrompt = asymptoteobserve.PromptIDFrom(input)
+			input = withoutPromptID(input)
 		}
 	}
 	logger := newHookLogger("subagent", platformFlag, sessionID)
@@ -97,11 +102,13 @@ func runSubagentLifecycle(action, message string) {
 	if platformFlag == "grok" {
 		subagent = mergeNested(subagent, map[string]interface{}{
 			"child_session_id": grokChildSession,
+			"child_prompt_id":  grokChildPrompt,
 			"description":      getFirstStr(input, "description"),
 		})
 	}
 	fields["raw"] = mergeNested(fields["raw"], map[string]interface{}{"subagent": map[string]interface{}{
 		"child_session_id":    subagent["child_session_id"],
+		"child_prompt_id":     subagent["child_prompt_id"],
 		"id":                  subagent["id"],
 		"type":                subagent["type"],
 		"role":                subagent["role"],
@@ -118,6 +125,18 @@ func runSubagentLifecycle(action, message string) {
 	emitHookEvent(logger, action, "session", "info", message, input, fields)
 	maybeUploadCursorCloudTelemetry(logger)
 	outputJSON(emptyResponse)
+}
+
+// withoutPromptID is a shallow copy of input without any of the keys a turn id is read from.
+func withoutPromptID(input map[string]interface{}) map[string]interface{} {
+	out := make(map[string]interface{}, len(input))
+	for k, v := range input {
+		out[k] = v
+	}
+	for _, key := range asymptoteobserve.PromptIDKeys {
+		delete(out, key)
+	}
+	return out
 }
 
 // grokSubagentParent is the session that spawned the Grok Build subagent whose SubagentStop payload
