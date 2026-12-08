@@ -641,7 +641,6 @@ jobs:
             'internal/endpoint/gcs'       = 'the Vector pack writes Windows log paths into TOML basic strings unescaped (see above)'
             'internal/endpoint/s3'        = 'the Vector pack writes Windows log paths into TOML basic strings unescaped (see above)'
             'internal/gitlink'            = 'shell-path tests treat /abs paths as absolute, a file:// URI test has no drive-letter form, and the cleanup-deadline test times out'
-            'internal/handoff'            = 'detached-launch tests use /opt/beacon/bin/beacon, which is not absolute on Windows, and the cancel test sees the terminal start the runtime'
           }
           $module = (go list -m)
           $all = @(go list ./...)
