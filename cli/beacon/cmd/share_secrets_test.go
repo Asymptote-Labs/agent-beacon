@@ -310,6 +310,19 @@ func writeScannerScript(t *testing.T, body string) string {
 	return script
 }
 
+// useScanTempDir points os.TempDir at a fresh directory: TMPDIR on Unix, TMP and TEMP on Windows.
+func useScanTempDir(t *testing.T) string {
+	t.Helper()
+	tmp := t.TempDir()
+	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(name, tmp)
+	}
+	if got := os.TempDir(); got != tmp {
+		t.Fatalf("os.TempDir() = %q, want %q", got, tmp)
+	}
+	return tmp
+}
+
 // scanDirsIn lists the scan directories left in dir.
 func scanDirsIn(t *testing.T, dir string) []string {
 	t.Helper()
@@ -323,8 +336,7 @@ func scanDirsIn(t *testing.T, dir string) []string {
 // TestShareScanRunsTheScanner runs a stand-in trufflehog: the scan hands it a directory of the
 // upload's text with verification and self-update off, and names its findings by event.
 func TestShareScanRunsTheScanner(t *testing.T) {
-	tmp := t.TempDir()
-	t.Setenv("TMPDIR", tmp)
+	tmp := useScanTempDir(t)
 	argsFile := filepath.Join(t.TempDir(), "args")
 	script := writeScannerScript(t, `#!/bin/sh
 printf '%s\n' "$@" > '`+argsFile+`'
@@ -373,8 +385,7 @@ done
 // TestShareScanStopsAScannerWhoseChildHoldsItsOutput: at the deadline the scan returns and removes
 // its copy, even though the scanner left a child holding its stdout open.
 func TestShareScanStopsAScannerWhoseChildHoldsItsOutput(t *testing.T) {
-	tmp := t.TempDir()
-	t.Setenv("TMPDIR", tmp)
+	tmp := useScanTempDir(t)
 	script := writeScannerScript(t, "#!/bin/sh\n/bin/sleep 30 &\n/bin/sleep 30\n")
 	parts := []shareScanPart{{label: "the trace summary", leaves: []string{"title: x\n"}}}
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
@@ -393,8 +404,7 @@ func TestShareScanStopsAScannerWhoseChildHoldsItsOutput(t *testing.T) {
 }
 
 func TestShareScanRemovesStaleScanDirectories(t *testing.T) {
-	tmp := t.TempDir()
-	t.Setenv("TMPDIR", tmp)
+	tmp := useScanTempDir(t)
 	stale := filepath.Join(tmp, shareScanDirPrefix+"stale")
 	fresh := filepath.Join(tmp, shareScanDirPrefix+"fresh")
 	other := filepath.Join(tmp, "unrelated-old")
