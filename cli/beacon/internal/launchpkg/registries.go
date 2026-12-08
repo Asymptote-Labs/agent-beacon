@@ -323,6 +323,12 @@ func (r Registries) forServer(command string, args []string, def map[string]inte
 	return out
 }
 
+// Private reports whether a package of an ecosystem ("npm" or "pypi", as package URLs name them)
+// may come from a registry or index other than the public one.
+func (r Registries) Private(ecosystem, name string) bool {
+	return r.private(ecosystem + ":" + name)
+}
+
 // private reports whether a package lookup (npm:<name> or pypi:<name>) may come from another
 // registry or index.
 func (r Registries) private(q string) bool {

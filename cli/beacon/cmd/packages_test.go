@@ -14,6 +14,8 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/launchpkg"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/supplychain"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/socketapi"
 )
 
@@ -66,6 +68,12 @@ func runPackages(t *testing.T, args ...string) (string, error) {
 		}
 	}
 	reset(packagesCmd)
+	home := t.TempDir()
+	previous := packagesEnvironment
+	packagesEnvironment = func() supplychain.Environment {
+		return supplychain.Environment{Registries: launchpkg.RegistryEnv{Home: home}}
+	}
+	t.Cleanup(func() { packagesEnvironment = previous })
 	var out, errOut bytes.Buffer
 	rootCmd.SetOut(&out)
 	rootCmd.SetErr(&errOut)
@@ -208,4 +216,39 @@ func TestPackagesCheckCommandLine(t *testing.T) {
 		}
 	}
 	packagesOpts.command = ""
+}
+
+func TestPackagesCheckStrictFailsOnALineNotReadToItsEnd(t *testing.T) {
+	startFakeSocketOrg(t, `{"type":"npm","name":"left-pad","version":"1.3.0","alerts":[],"score":{}}`)
+	for _, line := range []string{"echo 'unterminated", "npm i left-pad@1.3.0 && echo 'unterminated"} {
+		if _, err := runPackages(t, "check", "--command", line); err != nil {
+			t.Errorf("%q without --strict: %v", line, err)
+		}
+		_, err := runPackages(t, "check", "--strict", "--command", line)
+		if !errors.Is(err, errPackagesCheckFailed) || !strings.Contains(err.Error(), "not read to its end") {
+			t.Errorf("%q with --strict: err = %v, want a failure naming the unread line", line, err)
+		}
+		_, err = runPackages(t, "check", "--strict", "--json", "--command", line)
+		if !errors.Is(err, errPackagesCheckFailed) {
+			t.Errorf("%q with --strict --json: err = %v, want a failure", line, err)
+		}
+	}
+}
+
+func TestPackagesCheckRefusesGatesTheAnonymousRouteCannotAnswer(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("unexpected request to %s", r.URL.Path)
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv(socketapi.EnvURL, srv.URL)
+	t.Setenv(socketapi.EnvOrg, "")
+	t.Setenv(socketapi.EnvToken, "")
+	t.Setenv(socketapi.EnvDisable, "")
+	for _, args := range [][]string{{"--fail-on-vuln", "high"}, {"--fail-on", "warn"}, {"--fail-on", "error"}} {
+		_, err := runPackages(t, append(append([]string{"check"}, args...), "--", "npm", "i", "left-pad@1.3.0")...)
+		if err == nil || !strings.Contains(err.Error(), socketapi.EnvToken) || !strings.Contains(err.Error(), args[0]) {
+			t.Errorf("%v: err = %v, want a refusal naming the flag and %s", args, err, socketapi.EnvToken)
+		}
+	}
 }

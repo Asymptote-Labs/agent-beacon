@@ -15,8 +15,8 @@ import (
 )
 
 func TestFromLine(t *testing.T) {
-	line := FromLine(`npm install left-pad@1.3.0 express && pip install --index-url https://pypi.corp.example/simple internal-tool ` +
-		`&& pip install git+https://github.com/o/r.git ./local && cargo add serde@=1.0.200`)
+	line := FromLine(`npm install left-pad@1.3.0 express && pip install --index-url https://pypi.corp.example/simple internal-tool `+
+		`&& pip install git+https://github.com/o/r.git ./local && cargo add serde@=1.0.200`, cleanEnvironment(t))
 	if line.Incomplete {
 		t.Fatal("the line was read to its end")
 	}
@@ -48,7 +48,7 @@ func TestFromLine(t *testing.T) {
 
 func TestFromLineManifestInstallListsNothing(t *testing.T) {
 	for _, cmd := range []string{"npm ci", "npm install", "pip install -r requirements.txt", "ls -la", ""} {
-		if got := FromLine(cmd).Packages; len(got) != 0 {
+		if got := FromLine(cmd, cleanEnvironment(t)).Packages; len(got) != 0 {
 			t.Errorf("%q: packages = %+v, want none", cmd, got)
 		}
 	}
@@ -137,8 +137,8 @@ func TestCheckOrganizationRoute(t *testing.T) {
 	f.org = func([]string) string {
 		return strings.Join([]string{malwareLine, cveLine, warnLine, cleanLine}, "\n") + "\n"
 	}
-	line := FromLine("npm i evil-pkg@1.0.0 scripty@2.0.0 left-pad@1.3.0 left-pad@1.3.0 ghost@9.9.9 && pip install django==3.2.0 " +
-		"&& pip install --index-url https://pypi.corp.example/simple secret-internal-name")
+	line := FromLine("npm i evil-pkg@1.0.0 scripty@2.0.0 left-pad@1.3.0 left-pad@1.3.0 ghost@9.9.9 && pip install django==3.2.0 "+
+		"&& pip install --index-url https://pypi.corp.example/simple secret-internal-name", cleanEnvironment(t))
 	report, err := Check(context.Background(), newClient(t, base, true), line.Packages)
 	if err != nil {
 		t.Fatal(err)
@@ -181,7 +181,7 @@ func TestCheckOrganizationRoute(t *testing.T) {
 func TestCheckMalwareRouteWithoutToken(t *testing.T) {
 	f, base := startFakeSocket(t)
 	f.malware["pkg:npm/evil-pkg@1.0.0"] = "confirmed_malware"
-	line := FromLine("npm i evil-pkg@1.0.0 left-pad@1.3.0 express && pip install requests==2.31.0")
+	line := FromLine("npm i evil-pkg@1.0.0 left-pad@1.3.0 express && pip install requests==2.31.0", cleanEnvironment(t))
 	report, err := Check(context.Background(), newClient(t, base, false), line.Packages)
 	if err != nil {
 		t.Fatal(err)
@@ -208,7 +208,7 @@ func TestCheckMalwareRouteWithoutToken(t *testing.T) {
 
 func TestCheckSendsNothingWithoutPackageURLs(t *testing.T) {
 	f, base := startFakeSocket(t)
-	report, err := Check(context.Background(), newClient(t, base, true), FromLine("pip install git+https://x/y.git ./here").Packages)
+	report, err := Check(context.Background(), newClient(t, base, true), FromLine("pip install git+https://x/y.git ./here", cleanEnvironment(t)).Packages)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +282,7 @@ func TestCheckNamesAnUnavailableMalwareRoute(t *testing.T) {
 		_, _ = io.WriteString(w, `{"statusCode":404,"error":"Not Found","message":"Route not found"}`)
 	}))
 	t.Cleanup(srv.Close)
-	_, err := Check(context.Background(), newClient(t, srv.URL, false), FromLine("npm i left-pad@1.3.0").Packages)
+	_, err := Check(context.Background(), newClient(t, srv.URL, false), FromLine("npm i left-pad@1.3.0", cleanEnvironment(t)).Packages)
 	if !errors.Is(err, ErrMalwareRouteUnavailable) || !strings.Contains(err.Error(), socketapi.EnvToken) {
 		t.Fatalf("err = %v, want ErrMalwareRouteUnavailable naming %s", err, socketapi.EnvToken)
 	}

@@ -37,7 +37,9 @@ which answers only for exact npm releases, and only whether they are known malwa
 
 Only package URLs are sent, and only for packages fetched by name from their ecosystem's public
 registry: a package from a git repository, a URL, a path, or another registry or index is never
-sent, since its name may be private. Set BEACON_SOCKET=0 to turn these commands off, or
+sent, since its name may be private. That includes a registry or index set by the environment,
+an assignment on the command line, or a config file the package manager reads (.npmrc, pip.conf,
+uv.toml, .cargo/config.toml, and for Go GOPRIVATE and GOPROXY). Set BEACON_SOCKET=0 to turn these commands off, or
 BEACON_SOCKET_URL to use another host. Unchecked never means safe.`,
 }
 
@@ -79,6 +81,9 @@ var newSocketClient = func() (*socketapi.Client, error) {
 	return socketapi.New(socketapi.ConfigFromEnv(os.Getenv), "beacon/"+version.GetVersion()+" (+https://beacon.sh)", nil)
 }
 
+// packagesEnvironment is the test seam for where registry settings are read.
+var packagesEnvironment = supplychain.CurrentEnvironment
+
 // errPackagesCheckFailed is the error a failed gate returns; its message names what failed.
 var errPackagesCheckFailed = errors.New("packages check failed")
 
@@ -91,22 +96,45 @@ func runPackagesCheck(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	read := supplychain.FromLine(line)
+	read := supplychain.FromLine(line, packagesEnvironment())
 	out := cmd.OutOrStdout()
+	// With --strict a line not read to its end fails: a package named past that point was never
+	// checked.
+	var incomplete error
+	if gate.Strict && read.Incomplete {
+		incomplete = fmt.Errorf("%w: command line not read to its end, so a package it names may not have been checked", errPackagesCheckFailed)
+	}
 	if len(read.Packages) == 0 {
 		if packagesOpts.json {
-			return writePackagesJSON(out, supplychain.Report{Results: []supplychain.Result{}}, read.Incomplete)
+			if err := writePackagesJSON(out, supplychain.Report{Results: []supplychain.Result{}}, read.Incomplete); err != nil {
+				return err
+			}
+			return incomplete
 		}
 		fmt.Fprintln(out, "The command installs no package by name, so there is nothing to check.")
 		fmt.Fprintln(out, "An install from a manifest or lockfile (npm ci, pip install -r) names none and is not checked.")
 		if read.Incomplete {
 			fmt.Fprintln(out, "The command line was not read to its end, so a package it names past that point may be missing.")
 		}
-		return nil
+		return incomplete
 	}
 	client, err := newSocketClient()
 	if err != nil {
 		return err
+	}
+	// The anonymous route answers only whether a release is malware, so a gate on policy or
+	// vulnerabilities could never fire there.
+	if !client.HasToken() {
+		var flag string
+		switch {
+		case gate.Level == supplychain.LevelError || gate.Level == supplychain.LevelWarn:
+			flag = "--fail-on " + gate.Level
+		case gate.Severity != "":
+			flag = "--fail-on-vuln " + gate.Severity
+		}
+		if flag != "" {
+			return fmt.Errorf("%s needs %s and %s: Socket's anonymous route reports only whether a release is malware", flag, socketapi.EnvToken, socketapi.EnvOrg)
+		}
 	}
 	report, err := supplychain.Check(cmd.Context(), client, read.Packages)
 	if err != nil {
@@ -128,7 +156,7 @@ func runPackagesCheck(cmd *cobra.Command, args []string) error {
 	if len(failed) > 0 {
 		return fmt.Errorf("%w: %s", errPackagesCheckFailed, strings.Join(failed, ", "))
 	}
-	return nil
+	return incomplete
 }
 
 func packagesGate() (supplychain.Gate, error) {
@@ -210,6 +238,8 @@ func packageDetails(r supplychain.Result) string {
 	switch {
 	case r.Skipped == supplychain.SkipPrivateRegistry:
 		parts = append(parts, "not sent: from "+orDash(r.Registry))
+	case r.Skipped == supplychain.SkipConfiguredRegistry:
+		parts = append(parts, "not sent: another registry or index is configured")
 	case r.Skipped != "":
 		parts = append(parts, "not sent: "+r.Skipped+" source")
 	case r.Status != socketapi.StatusFound:

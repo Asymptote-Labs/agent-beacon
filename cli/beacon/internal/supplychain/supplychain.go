@@ -6,7 +6,9 @@
 // agent runs may call it: hooks, plugins and background jobs never do, because a hook must not
 // touch the network. What reaches Socket is only the package URLs socketapi.PURL builds, which
 // leaves out every package fetched from a git repository, a URL, a path, or a registry or index
-// other than the public one, since a private registry's names may themselves be private.
+// other than the public one, since a private registry's names may themselves be private; and
+// FromLine also leaves out every package the environment, an assignment on the line, a config
+// file or an option says may come from another registry (sources).
 package supplychain
 
 import (
@@ -28,6 +30,11 @@ const (
 	SkipURL             = "url"
 	SkipPath            = "path"
 	SkipUnnamed         = "unnamed"
+	// SkipConfiguredRegistry is a package the command line names no registry for, but whose
+	// package manager may fetch it from another one: its environment, an assignment on the line,
+	// a config file it reads, an option, or for Go GOPRIVATE, GONOPROXY, GONOSUMDB, GOINSECURE
+	// or GOPROXY says so.
+	SkipConfiguredRegistry = "configured_registry"
 )
 
 // Levels of a Result, from worst to best. Every Result has exactly one.
@@ -91,10 +98,12 @@ type Line struct {
 
 // FromLine returns every package the command line installs by name, in order, with the package
 // URL Socket identifies each one by. An install from a manifest or lockfile names no package
-// and lists none.
-func FromLine(command string) Line {
+// and lists none. env is where the package managers would read registry settings the line does
+// not name (CurrentEnvironment for a command run here).
+func FromLine(command string, env Environment) Line {
 	read := shellcmd.Read(command)
 	out := Line{Incomplete: read.Incomplete}
+	var src *sources
 	for i, installs := range read.Installs {
 		for _, p := range installs {
 			pkg := Package{
@@ -106,9 +115,16 @@ func FromLine(command string) Line {
 				Source:    p.Source,
 				Registry:  p.Registry,
 			}
-			if purl, exact, ok := socketapi.PURL(p); ok {
+			purl, exact, ok := socketapi.PURL(p)
+			if ok && src == nil {
+				src = newSources(env, read)
+			}
+			switch {
+			case ok && src.private(read.Commands[i], p):
+				pkg.Skipped = SkipConfiguredRegistry
+			case ok:
 				pkg.PURL, pkg.Exact = purl, exact
-			} else {
+			default:
 				pkg.Skipped = skipReason(p)
 			}
 			out.Packages = append(out.Packages, pkg)
