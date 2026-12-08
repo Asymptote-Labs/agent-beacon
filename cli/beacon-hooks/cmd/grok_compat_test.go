@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -66,6 +67,7 @@ func setupGrokCompatRun(t *testing.T, declared, command, event string) (logPath,
 	t.Setenv("GROK_HOOK_EVENT", grokEventEnvName(event))
 	t.Setenv("GROK_WORKSPACE_ROOT", filepath.Join(t.TempDir(), "workspace"))
 	t.Setenv("BEACON_DISABLE_GIT_METADATA", "1")
+	t.Setenv("GROK_FOLDER_TRUST", "")
 	t.Cleanup(func() {
 		grokHomeDir = original
 		duplicateGrokRun = false
@@ -106,7 +108,7 @@ func TestClaudeHookWithOnlyGrokAgentEnvStaysClaude(t *testing.T) {
 
 // With Beacon's Grok hooks installed, Grok runs both them and the Claude Code hook for one event,
 // and the event was written twice. The Claude Code copy steps aside for exactly the events the Grok
-// hook file records: the user file, or the workspace's project file.
+// hook file records: the user file, or the workspace's project file once the folder is trusted.
 func TestClaudeHookRunByGrokStepsAsideForBeaconGrokHooks(t *testing.T) {
 	for name, tc := range map[string]struct {
 		command, event string
@@ -126,11 +128,87 @@ func TestClaudeHookRunByGrokStepsAsideForBeaconGrokHooks(t *testing.T) {
 			_, grokHome := setupGrokCompatRun(t, "claude", tc.command, tc.event)
 			dir := filepath.Join(grokHome, "hooks")
 			if tc.where == "project" {
-				dir = filepath.Join(os.Getenv("GROK_WORKSPACE_ROOT"), ".grok", "hooks")
+				workspace := os.Getenv("GROK_WORKSPACE_ROOT")
+				dir = filepath.Join(workspace, ".grok", "hooks")
+				writeGrokTrust(t, grokHome, workspace, true)
 			}
 			writeGrokHookFile(t, dir, tc.hooks)
 			logPath := os.Getenv("BEACON_ENDPOINT_LOG")
 			runHookWithInput(t, runPromptSubmit, grokPayload(tc.event, "g-dup", map[string]interface{}{"prompt": "hi"}))
+			if n := countEndpointEvents(t, logPath); n != tc.want {
+				t.Fatalf("Claude Code hook run by Grok wrote %d events, want %d", n, tc.want)
+			}
+		})
+	}
+}
+
+// writeGrokTrust records a folder-trust decision for folder in grokHome's trust store, by its
+// resolved path, as `/hooks-trust` and `/hooks-untrust` do.
+func writeGrokTrust(t *testing.T, grokHome, folder string, trusted bool) {
+	t.Helper()
+	if err := os.MkdirAll(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	resolved, err := filepath.EvalSymlinks(folder)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(grokHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(grokHome, "trusted_folders.toml")
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := fmt.Fprintf(f, "[folders.%q]\ntrusted = %t\ndecided_at = 1796756182\n\n", resolved, trusted); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Grok runs a workspace's .grok/hooks only in a folder the user trusted, while a headless run
+// runs the user's own hooks, Beacon's Claude Code hook included, without that trust. A project
+// file Grok skips records nothing, so the Claude Code copy must not step aside for it.
+func TestClaudeHookRunByGrokCountsProjectFileOnlyWhenTrusted(t *testing.T) {
+	for name, tc := range map[string]struct {
+		trust func(t *testing.T, grokHome, workspace string)
+		want  int
+	}{
+		"workspace trusted": {want: 0, trust: func(t *testing.T, grokHome, workspace string) {
+			writeGrokTrust(t, grokHome, workspace, true)
+		}},
+		"folder above the workspace trusted": {want: 0, trust: func(t *testing.T, grokHome, workspace string) {
+			writeGrokTrust(t, grokHome, filepath.Dir(workspace), true)
+		}},
+		"folder trust turned off": {want: 0, trust: func(t *testing.T, grokHome, workspace string) {
+			t.Setenv("GROK_FOLDER_TRUST", "0")
+		}},
+		"no trust store": {want: 1, trust: func(t *testing.T, grokHome, workspace string) {}},
+		"another folder trusted": {want: 1, trust: func(t *testing.T, grokHome, workspace string) {
+			writeGrokTrust(t, grokHome, filepath.Join(t.TempDir(), "elsewhere"), true)
+		}},
+		"workspace untrusted": {want: 1, trust: func(t *testing.T, grokHome, workspace string) {
+			writeGrokTrust(t, grokHome, workspace, true)
+			writeGrokTrust(t, grokHome, workspace, false)
+		}},
+		"untrusted below a trusted folder": {want: 1, trust: func(t *testing.T, grokHome, workspace string) {
+			writeGrokTrust(t, grokHome, filepath.Dir(workspace), true)
+			writeGrokTrust(t, grokHome, workspace, false)
+		}},
+		"workspace is a checkout below a trusted folder": {want: 1, trust: func(t *testing.T, grokHome, workspace string) {
+			writeGrokTrust(t, grokHome, filepath.Dir(workspace), true)
+			if err := os.MkdirAll(filepath.Join(workspace, ".git"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			logPath, grokHome := setupGrokCompatRun(t, "claude", "prompt-submit", "UserPromptSubmit")
+			workspace := os.Getenv("GROK_WORKSPACE_ROOT")
+			writeGrokHookFile(t, filepath.Join(workspace, ".grok", "hooks"), map[string]string{"UserPromptSubmit": beaconGrokHook("prompt-submit")})
+			tc.trust(t, grokHome, workspace)
+			runHookWithInput(t, runPromptSubmit, grokPayload("UserPromptSubmit", "g-trust", map[string]interface{}{"prompt": "hi"}))
 			if n := countEndpointEvents(t, logPath); n != tc.want {
 				t.Fatalf("Claude Code hook run by Grok wrote %d events, want %d", n, tc.want)
 			}

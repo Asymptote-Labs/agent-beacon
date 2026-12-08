@@ -1,9 +1,11 @@
 package cmd
 
 import (
+	"bufio"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
@@ -41,9 +43,10 @@ var grokHomeDir = func() string {
 // running hooks for now, so that this run -- Beacon's Claude Code or Cursor hook started by Grok --
 // is a second recording of the same event.
 //
-// Grok loads every `*.json` in the user hooks directory and in the workspace's `.grok/hooks`. A
-// project file needs folder trust, but so does every user-level hook, the Claude Code one this run
-// came from included, so a run that is happening at all is in a folder whose project hooks run.
+// Grok loads every `*.json` in the user hooks directory and in the workspace's `.grok/hooks`. The
+// user files run wherever this run does, but a project file runs only in a folder the user trusted
+// (grokWorkspaceTrusted): a headless `grok -p` runs user hooks, this Claude Code one included, in a
+// folder that isn't trusted and skips the project's.
 //
 // Only an entry under an event Beacon's installer wires the subcommand to counts
 // (hookcmd.GrokEvents), and only when that event is the one Grok names in GROK_HOOK_EVENT
@@ -66,7 +69,7 @@ func grokRecordsThisHook(command string) bool {
 	if home := grokHomeDir(); home != "" {
 		dirs = append(dirs, filepath.Join(home, "hooks"))
 	}
-	if root := strings.TrimSpace(os.Getenv("GROK_WORKSPACE_ROOT")); root != "" {
+	if root := strings.TrimSpace(os.Getenv("GROK_WORKSPACE_ROOT")); root != "" && grokWorkspaceTrusted(root) {
 		dirs = append(dirs, filepath.Join(root, ".grok", "hooks"))
 	}
 	for _, dir := range dirs {
@@ -78,6 +81,94 @@ func grokRecordsThisHook(command string) bool {
 		}
 	}
 	return false
+}
+
+// grokWorkspaceTrusted reports whether Grok runs the project hooks of the workspace at root.
+//
+// Grok records `/hooks-trust` and `--trust` in $GROK_HOME/trusted_folders.toml as
+// `[folders."<path>"]` tables with `trusted = true` or `false`, keyed by the resolved path. A grant
+// covers the folders below it in the same repository, so the nearest decision on root or a folder
+// above it counts, up to the first git checkout root: a nested checkout is a workspace of its own.
+// GROK_FOLDER_TRUST=0 turns the gate off. Anything else, an unreadable store included, counts as not
+// trusted: the project file is then not counted and this run records the event, a duplicate rather
+// than a lost event.
+func grokWorkspaceTrusted(root string) bool {
+	if strings.TrimSpace(os.Getenv("GROK_FOLDER_TRUST")) == "0" {
+		return true
+	}
+	home := grokHomeDir()
+	if home == "" {
+		return false
+	}
+	folders := grokTrustedFolders(filepath.Join(home, "trusted_folders.toml"))
+	if len(folders) == 0 {
+		return false
+	}
+	dir, err := filepath.Abs(root)
+	if err != nil {
+		return false
+	}
+	if resolved, err := filepath.EvalSymlinks(dir); err == nil {
+		dir = resolved
+	}
+	for {
+		if trusted, decided := folders[dir]; decided {
+			return trusted
+		}
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			return false
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+		dir = parent
+	}
+}
+
+// grokTrustedFolders reads Grok's folder-trust store: each `[folders."<path>"]` table's `trusted`
+// boolean, by path. A table or value it cannot read is left out, so it counts as undecided.
+func grokTrustedFolders(path string) map[string]bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	folders := map[string]bool{}
+	folder := ""
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if strings.HasPrefix(line, "[") {
+			folder = ""
+			header := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(line, "["), "]"))
+			key, ok := strings.CutPrefix(header, "folders.")
+			if !ok {
+				continue
+			}
+			switch {
+			case strings.HasPrefix(key, `"`):
+				if unquoted, err := strconv.Unquote(key); err == nil {
+					folder = unquoted
+				}
+			case len(key) >= 2 && strings.HasPrefix(key, "'") && strings.HasSuffix(key, "'"):
+				folder = key[1 : len(key)-1]
+			}
+			continue
+		}
+		name, value, ok := strings.Cut(line, "=")
+		if folder == "" || !ok || strings.TrimSpace(name) != "trusted" {
+			continue
+		}
+		value, _, _ = strings.Cut(value, "#")
+		switch strings.TrimSpace(value) {
+		case "true":
+			folders[folder] = true
+		case "false":
+			folders[folder] = false
+		}
+	}
+	return folders
 }
 
 // grokFileRunsHook reports whether a Grok hook file has a matcher-less Beacon entry running command
