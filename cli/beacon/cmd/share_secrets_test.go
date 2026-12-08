@@ -154,16 +154,16 @@ func TestShareScanCacheSkipsWhatAScanPassed(t *testing.T) {
 		t.Fatalf("err = %v, want a refusal", err)
 	}
 	// The clean event, and the trace with its title and visibility cleared (a subset of the lines
-	// scanned), are covered; the flagged event is scanned, and refused, again.
+	// scanned), are covered; the flagged event is refused from the cache, without another run.
 	trace.Title, trace.Visibility = "", ""
 	if err := checkShareSecrets(ctx, "x:1", trace, []asymptoteobserve.TraceEventV1{clean}); err != nil || runs != 1 {
 		t.Fatalf("covered parts: err %v, %d runs", err, runs)
 	}
-	if err := checkShareSecrets(ctx, "x:1", trace, []asymptoteobserve.TraceEventV1{dirty}); !isShareSecretsError(err) || runs != 2 {
+	if err := checkShareSecrets(ctx, "x:1", trace, []asymptoteobserve.TraceEventV1{dirty}); !isShareSecretsError(err) || runs != 1 {
 		t.Fatalf("flagged part: err %v, %d runs", err, runs)
 	}
 	// Without a cache every check scans.
-	if err := checkShareSecrets(context.Background(), "x:1", trace, []asymptoteobserve.TraceEventV1{clean}); err != nil || runs != 3 {
+	if err := checkShareSecrets(context.Background(), "x:1", trace, []asymptoteobserve.TraceEventV1{clean}); err != nil || runs != 2 {
 		t.Fatalf("no cache: err %v, %d runs", err, runs)
 	}
 }
@@ -188,27 +188,97 @@ func TestPrescanShareSubjectsScansEverySessionInOneRun(t *testing.T) {
 	var runs, scanned int
 	useShareSecretScanner(t, flagPartsWith("PLANTED", &runs, &scanned))
 	ctx := withShareScanCache(context.Background())
-	refused, err := prescanShareSubjects(ctx, subjects)
-	if err != nil {
+	if err := prescanShareSubjects(ctx, subjects); err != nil {
 		t.Fatal(err)
 	}
 	if runs != 1 || scanned != 10 {
 		t.Fatalf("%d runs over %d parts, want one run over both payloads", runs, scanned)
 	}
-	if refused[0] != nil || !isShareSecretsError(refused[1]) || !strings.Contains(refused[1].Error(), "claude_code:other-session") {
-		t.Fatalf("refused = %v", refused)
+	// Each upload is then decided from the cache, without another run: the clean session passes,
+	// and the flagged one is refused when its upload sends the flagged event.
+	for i, wantRefused := range []bool{false, true} {
+		plan, err := prepareShare(subjects[i])
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload, err := plan.payload()
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = checkShareSecrets(ctx, payload.ExternalID, payload.Trace, payload.Events)
+		if isShareSecretsError(err) != wantRefused || (!wantRefused && err != nil) || runs != 1 {
+			t.Fatalf("upload of subject %d after the prescan: err %v, %d runs", i, err, runs)
+		}
+		// Without the flagged event (beacon.sh already holds it), the same session is not refused.
+		var rest []asymptoteobserve.TraceEventV1
+		for _, e := range payload.Events {
+			if e.Action != "command.executed" {
+				rest = append(rest, e)
+			}
+		}
+		if err := checkShareSecrets(ctx, payload.ExternalID, payload.Trace, rest); err != nil || runs != 1 {
+			t.Fatalf("subject %d without the flagged event: err %v, %d runs", i, err, runs)
+		}
 	}
-	// The clean session's upload finds its text scanned.
-	plan, err := prepareShare(subjects[0])
+}
+
+func TestShareScanRefusesAHitItCannotPlace(t *testing.T) {
+	newShareEnv(t)
+	var runs int
+	useShareSecretScanner(t, func(_ context.Context, _ string, parts []shareScanPart) ([]shareScanHit, error) {
+		runs++
+		return []shareScanHit{{part: -1, detector: "AWS"}, {part: len(parts) + 5, detector: "Github"}}, nil
+	})
+	ctx := withShareScanCache(context.Background())
+	events := []asymptoteobserve.TraceEventV1{{ID: "e1", Action: "prompt.submitted", Title: "hello"}}
+	err := checkShareSecrets(ctx, "x:1", asymptoteobserve.ShareTraceV1{}, events)
+	if !isShareSecretsError(err) || !strings.Contains(err.Error(), "AWS in the upload") || !strings.Contains(err.Error(), "Github in the upload") {
+		t.Fatalf("err = %v, want a refusal naming the upload", err)
+	}
+	// Nothing from that run is taken as clean.
+	if err := checkShareSecrets(ctx, "x:1", asymptoteobserve.ShareTraceV1{}, events); !isShareSecretsError(err) || runs != 2 {
+		t.Fatalf("second check: err %v, %d runs", err, runs)
+	}
+}
+
+// A trace beacon.sh already holds with a flagged event (shared before TruffleHog was installed, or
+// with the scan off) is still refreshed with new events that are clean.
+func TestShareUploadIsNotRefusedForWhatBeaconHoldsAlready(t *testing.T) {
+	env := newShareEnv(t)
+	srv := newFakeShareServer(t)
+	srv.signIn(account.ScopeTracesWrite)
+	if _, _, err := runShareCommand(t, "--cwd", env.projectDir, "--log-path", env.logPath); err != nil {
+		t.Fatal(err)
+	}
+	var runs, scanned int
+	useShareSecretScanner(t, func(_ context.Context, _ string, parts []shareScanPart) ([]shareScanHit, error) {
+		runs++
+		var hits []shareScanHit
+		for i, p := range parts {
+			scanned++
+			if strings.Contains(string(p.text()), "action: command.executed") {
+				hits = append(hits, shareScanHit{part: i, detector: "AWS"})
+			}
+		}
+		return hits, nil
+	})
+	subject, err := resolveShareSubject(handoff.HarnessClaude, shareTestSession)
 	if err != nil {
 		t.Fatal(err)
 	}
-	payload, err := plan.payload()
+	ctx := withShareScanCache(context.Background())
+	if err := prescanShareSubjects(ctx, []shareSubject{subject}); err != nil {
+		t.Fatal(err)
+	}
+	client, err := newShareClient()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := checkShareSecrets(ctx, payload.ExternalID, payload.Trace, payload.Events); err != nil || runs != 1 {
-		t.Fatalf("upload after the prescan: err %v, %d runs", err, runs)
+	if _, _, err := shareUpload(ctx, client, subject, shareUploadOptions{Record: true}); err != nil {
+		t.Fatalf("an upload of events after the flagged one was refused: %v", err)
+	}
+	if runs != 1 {
+		t.Fatalf("%d scanner runs, want only the prescan", runs)
 	}
 }
 
@@ -310,17 +380,14 @@ func writeScannerScript(t *testing.T, body string) string {
 	return script
 }
 
-// useScanTempDir points os.TempDir at a fresh directory: TMPDIR on Unix, TMP and TEMP on Windows.
-func useScanTempDir(t *testing.T) string {
+// useScanRoot points scans at a fresh directory for the rest of the test.
+func useScanRoot(t *testing.T) string {
 	t.Helper()
-	tmp := t.TempDir()
-	for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
-		t.Setenv(name, tmp)
-	}
-	if got := os.TempDir(); got != tmp {
-		t.Fatalf("os.TempDir() = %q, want %q", got, tmp)
-	}
-	return tmp
+	root := filepath.Join(t.TempDir(), "share-scan")
+	prev := shareScanRoot
+	shareScanRoot = func() string { return root }
+	t.Cleanup(func() { shareScanRoot = prev })
+	return root
 }
 
 // scanDirsIn lists the scan directories left in dir.
@@ -336,7 +403,7 @@ func scanDirsIn(t *testing.T, dir string) []string {
 // TestShareScanRunsTheScanner runs a stand-in trufflehog: the scan hands it a directory of the
 // upload's text with verification and self-update off, and names its findings by event.
 func TestShareScanRunsTheScanner(t *testing.T) {
-	tmp := useScanTempDir(t)
+	tmp := useScanRoot(t)
 	argsFile := filepath.Join(t.TempDir(), "args")
 	script := writeScannerScript(t, `#!/bin/sh
 printf '%s\n' "$@" > '`+argsFile+`'
@@ -385,7 +452,7 @@ done
 // TestShareScanStopsAScannerWhoseChildHoldsItsOutput: at the deadline the scan returns and removes
 // its copy, even though the scanner left a child holding its stdout open.
 func TestShareScanStopsAScannerWhoseChildHoldsItsOutput(t *testing.T) {
-	tmp := useScanTempDir(t)
+	tmp := useScanRoot(t)
 	script := writeScannerScript(t, "#!/bin/sh\n/bin/sleep 30 &\n/bin/sleep 30\n")
 	parts := []shareScanPart{{label: "the trace summary", leaves: []string{"title: x\n"}}}
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
@@ -404,7 +471,7 @@ func TestShareScanStopsAScannerWhoseChildHoldsItsOutput(t *testing.T) {
 }
 
 func TestShareScanRemovesStaleScanDirectories(t *testing.T) {
-	tmp := useScanTempDir(t)
+	tmp := useScanRoot(t)
 	stale := filepath.Join(tmp, shareScanDirPrefix+"stale")
 	fresh := filepath.Join(tmp, shareScanDirPrefix+"fresh")
 	other := filepath.Join(tmp, "unrelated-old")
@@ -419,7 +486,7 @@ func TestShareScanRemovesStaleScanDirectories(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	removeStaleShareScanDirs()
+	removeStaleShareScanDirs(tmp)
 	if _, err := os.Stat(stale); !os.IsNotExist(err) {
 		t.Fatal("a stale scan directory was kept")
 	}

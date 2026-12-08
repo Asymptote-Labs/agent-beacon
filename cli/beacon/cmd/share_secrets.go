@@ -10,13 +10,11 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -48,10 +46,12 @@ var (
 	shareSecretScanTimeout = 60 * time.Second
 	// shareSecretScannerLookPath finds the default scanner; tests replace it.
 	shareSecretScannerLookPath = exec.LookPath
+	// shareScanRoot is the directory scans write their copies under; tests replace it.
+	shareScanRoot = defaultShareScanRoot
 )
 
 const (
-	// shareScanDirPrefix names the private directories a scan writes its copy of the upload to.
+	// shareScanDirPrefix names the directories a scan writes its copy of the upload to.
 	shareScanDirPrefix = "beacon-share-scan-"
 	// shareScanStaleAge is how old a scan directory must be before a later scan removes it: one a
 	// killed process could not remove, never one a scan running now is using.
@@ -105,20 +105,27 @@ func isShareSecretsError(err error) bool {
 	return errors.As(err, &secrets)
 }
 
-// shareScanCache remembers the "path: value" lines of parts a scan found nothing in, for the
-// uploads of one command. A part made only of remembered lines is not scanned again: it is that
-// text or a subset of it (an upload sends the events after the last one beacon.sh holds, and may
-// clear the trace's title and visibility). A part with a finding is never remembered.
+// shareScanCache remembers what scans found for the uploads of one command, so a caller that
+// scanned its sessions up front (prescanShareSubjects) does not start the scanner again for each
+// upload. It keeps the "path: value" lines of parts a scan found nothing in: a part made only of
+// such lines is not scanned again, since it is that text or a subset of it (an upload sends the
+// events after the last one beacon.sh holds, and may clear the trace's title). And it keeps the
+// detectors that matched each flagged part, by the part's whole text, so an upload that sends that
+// part is refused without another run; one that does not send it (beacon.sh already has it) is not.
 type shareScanCache struct {
-	mu    sync.Mutex
-	clean map[[sha256.Size]byte]bool
+	mu      sync.Mutex
+	clean   map[[sha256.Size]byte]bool
+	flagged map[[sha256.Size]byte][]string
 }
 
 type shareScanCacheKey struct{}
 
 // withShareScanCache gives the uploads made under ctx one shareScanCache.
 func withShareScanCache(ctx context.Context) context.Context {
-	return context.WithValue(ctx, shareScanCacheKey{}, &shareScanCache{clean: map[[sha256.Size]byte]bool{}})
+	return context.WithValue(ctx, shareScanCacheKey{}, &shareScanCache{
+		clean:   map[[sha256.Size]byte]bool{},
+		flagged: map[[sha256.Size]byte][]string{},
+	})
 }
 
 func shareScanCacheFrom(ctx context.Context) *shareScanCache {
@@ -126,33 +133,42 @@ func shareScanCacheFrom(ctx context.Context) *shareScanCache {
 	return cache
 }
 
-func (c *shareScanCache) covers(p shareScanPart) bool {
+// known reports what an earlier scan found in p: its detectors when it was flagged, or clean.
+func (c *shareScanCache) known(p shareScanPart) (detectors []string, clean bool) {
 	if c == nil {
-		return false
+		return nil, false
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if d, ok := c.flagged[sha256.Sum256(p.text())]; ok {
+		return d, false
+	}
 	for _, leaf := range p.leaves {
 		if !c.clean[sha256.Sum256([]byte(leaf))] {
-			return false
+			return nil, false
 		}
 	}
-	return true
+	return nil, true
 }
 
-func (c *shareScanCache) remember(p shareScanPart) {
+func (c *shareScanCache) record(p shareScanPart, detectors []string) {
 	if c == nil {
 		return
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if len(detectors) > 0 {
+		c.flagged[sha256.Sum256(p.text())] = detectors
+		return
+	}
 	for _, leaf := range p.leaves {
 		c.clean[sha256.Sum256([]byte(leaf))] = true
 	}
 }
 
 // checkShareSecrets refuses to send trace and events when the scanner finds a likely secret in
-// them. It is called just before every upload's first request.
+// them. It is called just before every upload's first request, with exactly what that upload
+// sends.
 func checkShareSecrets(ctx context.Context, externalID string, trace asymptoteobserve.ShareTraceV1, events []asymptoteobserve.TraceEventV1) error {
 	parts, err := shareScanParts(trace, events)
 	if err != nil {
@@ -168,22 +184,17 @@ func checkShareSecrets(ctx context.Context, externalID string, trace asymptoteob
 	return nil
 }
 
-// prescanShareSubjects scans every subject's whole payload in one scanner run, so the uploads that
-// follow under the same ctx (which must carry a shareScanCache) find their text already scanned.
-// It returns the refusal of each subject the scan flags, by index. It does nothing when the scan is
-// off or no scanner is installed, and a subject whose payload cannot be built is left to its
-// upload, which reports the same error.
-func prescanShareSubjects(ctx context.Context, subjects []shareSubject) (map[int]error, error) {
+// prescanShareSubjects scans every subject's whole payload in one scanner run and records what it
+// found in ctx's shareScanCache, which the uploads that follow under ctx consult. It refuses
+// nothing itself: each upload decides from the events it sends, so content beacon.sh already
+// holds never stops an upload. It does nothing when the scan is off or no scanner is installed,
+// and a subject whose payload cannot be built is left to its upload, which reports the same error.
+func prescanShareSubjects(ctx context.Context, subjects []shareSubject) error {
 	if path, err := shareSecretScannerPath(); err != nil || path == "" {
-		return nil, err
+		return err
 	}
 	var parts []shareScanPart
-	type owned struct {
-		externalID string
-		first, end int
-	}
-	owners := map[int]owned{}
-	for i, subject := range subjects {
+	for _, subject := range subjects {
 		plan, err := prepareShare(subject)
 		if err != nil {
 			continue
@@ -194,67 +205,66 @@ func prescanShareSubjects(ctx context.Context, subjects []shareSubject) (map[int
 		}
 		own, err := shareScanParts(payload.Trace, payload.Events)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		owners[i] = owned{externalID: payload.ExternalID, first: len(parts), end: len(parts) + len(own)}
 		parts = append(parts, own...)
 	}
-	hits, err := scanShareSecrets(ctx, parts)
-	if err != nil {
-		return nil, fmt.Errorf("scan the linked sessions for secrets before sharing (nothing was uploaded; set %s=0 to share without the scan): %w", shareSecretScanEnv, err)
+	if _, err := scanShareSecrets(ctx, parts); err != nil {
+		return fmt.Errorf("scan the linked sessions for secrets before sharing (nothing was uploaded; set %s=0 to share without the scan): %w", shareSecretScanEnv, err)
 	}
-	refused := map[int]error{}
-	for i, o := range owners {
-		var own []shareScanHit
-		for _, h := range hits {
-			if h.part >= o.first && h.part < o.end {
-				own = append(own, shareScanHit{part: h.part - o.first, detector: h.detector})
-			}
-		}
-		if findings := shareFindings(parts[o.first:o.end], own); len(findings) > 0 {
-			refused[i] = &shareSecretsError{externalID: o.externalID, findings: findings}
-		}
-	}
-	return refused, nil
+	return nil
 }
 
-// scanShareSecrets runs the scanner over the parts ctx's cache does not cover, and returns its hits
-// by index into parts. It returns nothing when the scan is off or no scanner is installed.
+// scanShareSecrets returns the hits in parts, by index into parts: from ctx's cache for a part an
+// earlier scan settled, and from one scanner run over the rest. A hit the scanner could not place
+// in a part has index -1, and then no part of that run is recorded as clean. It returns nothing
+// when the scan is off or no scanner is installed.
 func scanShareSecrets(ctx context.Context, parts []shareScanPart) ([]shareScanHit, error) {
 	scanner, err := shareSecretScannerPath()
 	if err != nil || scanner == "" {
 		return nil, err
 	}
 	cache := shareScanCacheFrom(ctx)
+	var hits []shareScanHit
 	var pending []int
 	var send []shareScanPart
 	for i, p := range parts {
-		if !cache.covers(p) {
+		detectors, clean := cache.known(p)
+		switch {
+		case len(detectors) > 0:
+			for _, d := range detectors {
+				hits = append(hits, shareScanHit{part: i, detector: d})
+			}
+		case !clean:
 			pending = append(pending, i)
 			send = append(send, p)
 		}
 	}
 	if len(send) == 0 {
-		return nil, nil
+		return hits, nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, shareSecretScanTimeout)
 	defer cancel()
-	// Ctrl+C or a TERM during the scan cancels it, so the scanner is stopped and its copy of the
-	// upload removed before the command exits.
-	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	hits, err := shareSecretScanner(ctx, scanner, send)
+	found, err := shareSecretScanner(ctx, scanner, send)
 	if err != nil {
 		return nil, err
 	}
-	flagged := map[int]bool{}
-	for i := range hits {
-		flagged[hits[i].part] = true
-		hits[i].part = pending[hits[i].part]
+	detectors := map[int][]string{}
+	unplaced := false
+	for _, h := range found {
+		if h.part < 0 || h.part >= len(send) {
+			unplaced = true
+			hits = append(hits, shareScanHit{part: -1, detector: h.detector})
+			continue
+		}
+		detectors[h.part] = append(detectors[h.part], h.detector)
+		hits = append(hits, shareScanHit{part: pending[h.part], detector: h.detector})
 	}
 	for i, p := range send {
-		if !flagged[i] {
-			cache.remember(p)
+		if d := detectors[i]; len(d) > 0 {
+			cache.record(p, d)
+		} else if !unplaced {
+			cache.record(p, nil)
 		}
 	}
 	return hits, nil
@@ -333,15 +343,33 @@ func shareScanParts(trace asymptoteobserve.ShareTraceV1, events []asymptoteobser
 	return parts, nil
 }
 
+// defaultShareScanRoot is ~/.beacon/endpoint/share-scan, beside the runtime log and session
+// state that already hold everything a share sends (a share is a redacted projection of them), so
+// a copy a killed process could not remove exposes nothing the account's Beacon data does not.
+// Without a home directory it is the system temporary directory.
+func defaultShareScanRoot() string {
+	home, err := os.UserHomeDir()
+	if err != nil || home == "" {
+		return os.TempDir()
+	}
+	return filepath.Join(home, ".beacon", "endpoint", "share-scan")
+}
+
 // scanShareParts writes each part to its own file in a private directory and runs
 // `trufflehog filesystem` over it. A file holds the text of every string the JSON carries,
 // unescaped and named by its path ("command.command: ..."), so a detector sees a private key's line
 // breaks and a keyword beside its value as the session had them. The directory is removed on
 // every return; a scanner that outlives its context (a child holding its output) is killed with
-// its process group and given shareScanWaitDelay, so a timeout returns and removes it too.
+// its process group and given shareScanWaitDelay, so a timeout returns and removes it too. A
+// signal is left to its default handling (Ctrl+C ends the command, as it did before the scan);
+// the next scan removes a directory that left behind.
 func scanShareParts(ctx context.Context, scanner string, parts []shareScanPart) ([]shareScanHit, error) {
-	removeStaleShareScanDirs()
-	dir, err := os.MkdirTemp("", shareScanDirPrefix)
+	root := shareScanRoot()
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		return nil, err
+	}
+	removeStaleShareScanDirs(root)
+	dir, err := os.MkdirTemp(root, shareScanDirPrefix)
 	if err != nil {
 		return nil, err
 	}
@@ -374,11 +402,11 @@ func scanShareParts(ctx context.Context, scanner string, parts []shareScanPart) 
 	return parseTruffleHogHits(stdout.Bytes(), index)
 }
 
-// removeStaleShareScanDirs removes scan directories this account left behind more than
+// removeStaleShareScanDirs removes scan directories under root left behind more than
 // shareScanStaleAge ago, which only a process killed mid-scan does. Errors are ignored: another
 // account's directory, or one already gone, is not this scan's concern.
-func removeStaleShareScanDirs() {
-	entries, err := os.ReadDir(os.TempDir())
+func removeStaleShareScanDirs(root string) {
+	entries, err := os.ReadDir(root)
 	if err != nil {
 		return
 	}
@@ -390,7 +418,7 @@ func removeStaleShareScanDirs() {
 		if err != nil || time.Since(info.ModTime()) < shareScanStaleAge {
 			continue
 		}
-		_ = os.RemoveAll(filepath.Join(os.TempDir(), entry.Name()))
+		_ = os.RemoveAll(filepath.Join(root, entry.Name()))
 	}
 }
 
