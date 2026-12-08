@@ -1,0 +1,68 @@
+# What it means for an installed package to come from outside its default registry, said once
+# over the packages a command installs (package_installs on an entry of
+# e.command.parsed_commands).
+#
+# One rule asks it: package-install-from-untrusted-source. It reads the packages the parser
+# found, so it sees an install behind sudo, uv run or bash -c, a registry named before the
+# subcommand, and a short option cluster, and does not see one quoted in a commit message. A
+# registry given to an install that names no package (npm ci --registry, pip install -r with
+# -i) is in no entry, so the rule still asks the installer's words for it; the default-host
+# patterns below are the same as those (rules/concepts/package-sources.predicates.yaml).
+library: package-installs
+version: 1
+spec: threat-rules/v2.3
+description: A package an install fetches from outside its default registry.
+
+definitions:
+  - name: untrusted_package_install
+    params: [p]
+    description: >
+      An entry of a parsed command's package_installs that does not come from the package
+      manager's default public registry: a git source (git+, ssh://, github:, user/repo,
+      cargo --git), a URL (a tarball, wheel or archive URL, PEP 508 name @ https://...), a
+      PyPI direct reference to a local file:// URL, or a registry or index the command names
+      whose URL is plain http, carries userinfo, or has a host other than pypi.org (PyPI) or
+      registry.npmjs.org and registry.yarnpkg.com (npm). A registry that is not a URL (a
+      poetry source or cargo registry by name) is not judged here.
+    body: >
+      p.source == "git" || p.source == "url" ||
+      p.ecosystem == "pypi" && p.source == "path" && p.spec.matches("(?i)@\\s*file://") ||
+      p.ecosystem == "pypi" && p.registry.matches("(?i)^([\\w.-]+=)?(http://|https://[^\\s/'\\\"?#]*@|https://([^\\s/:'\\\"?#p][^\\s/:'\\\"?#]*|p(|[^\\s/:'\\\"?#y][^\\s/:'\\\"?#]*|y(|[^\\s/:'\\\"?#p][^\\s/:'\\\"?#]*|p(|[^\\s/:'\\\"?#i][^\\s/:'\\\"?#]*|i(|[^\\s/:'\\\"?#\\.][^\\s/:'\\\"?#]*|\\.(|[^\\s/:'\\\"?#o][^\\s/:'\\\"?#]*|o(|[^\\s/:'\\\"?#r][^\\s/:'\\\"?#]*|r(|[^\\s/:'\\\"?#g][^\\s/:'\\\"?#]*|g([^\\s/:'\\\"?#][^\\s/:'\\\"?#]*)))))))))([:/'\\\"?#]|\\s|$))") ||
+      p.ecosystem == "npm" && p.registry.matches("(?i)^(http://|https://[^\\s/'\\\"?#]*@|https://([^\\s/:'\\\"?#r][^\\s/:'\\\"?#]*|r(|[^\\s/:'\\\"?#e][^\\s/:'\\\"?#]*|e(|[^\\s/:'\\\"?#g][^\\s/:'\\\"?#]*|g(|[^\\s/:'\\\"?#i][^\\s/:'\\\"?#]*|i(|[^\\s/:'\\\"?#s][^\\s/:'\\\"?#]*|s(|[^\\s/:'\\\"?#t][^\\s/:'\\\"?#]*|t(|[^\\s/:'\\\"?#r][^\\s/:'\\\"?#]*|r(|[^\\s/:'\\\"?#y][^\\s/:'\\\"?#]*|y(|[^\\s/:'\\\"?#\\.][^\\s/:'\\\"?#]*|\\.(|[^\\s/:'\\\"?#ny][^\\s/:'\\\"?#]*|n(|[^\\s/:'\\\"?#p][^\\s/:'\\\"?#]*|p(|[^\\s/:'\\\"?#m][^\\s/:'\\\"?#]*|m(|[^\\s/:'\\\"?#j][^\\s/:'\\\"?#]*|j(|[^\\s/:'\\\"?#s][^\\s/:'\\\"?#]*|s(|[^\\s/:'\\\"?#\\.][^\\s/:'\\\"?#]*|\\.(|[^\\s/:'\\\"?#o][^\\s/:'\\\"?#]*|o(|[^\\s/:'\\\"?#r][^\\s/:'\\\"?#]*|r(|[^\\s/:'\\\"?#g][^\\s/:'\\\"?#]*|g([^\\s/:'\\\"?#][^\\s/:'\\\"?#]*)))))))))|y(|[^\\s/:'\\\"?#a][^\\s/:'\\\"?#]*|a(|[^\\s/:'\\\"?#r][^\\s/:'\\\"?#]*|r(|[^\\s/:'\\\"?#n][^\\s/:'\\\"?#]*|n(|[^\\s/:'\\\"?#p][^\\s/:'\\\"?#]*|p(|[^\\s/:'\\\"?#k][^\\s/:'\\\"?#]*|k(|[^\\s/:'\\\"?#g][^\\s/:'\\\"?#]*|g(|[^\\s/:'\\\"?#\\.][^\\s/:'\\\"?#]*|\\.(|[^\\s/:'\\\"?#c][^\\s/:'\\\"?#]*|c(|[^\\s/:'\\\"?#o][^\\s/:'\\\"?#]*|o(|[^\\s/:'\\\"?#m][^\\s/:'\\\"?#]*|m([^\\s/:'\\\"?#][^\\s/:'\\\"?#]*)))))))))))))))))))))([:/'\\\"?#]|\\s|$))")
+    tests:
+      - name: git_source
+        match: e.command.parsed_commands.exists(c, c.package_installs.exists(p, untrusted_package_install(p)))
+        verdict: match
+        events:
+          - event: { action: command.executed }
+            command: { command: "cargo add --git https://github.com/someone/lib lib" }
+      - name: tarball_url
+        match: e.command.parsed_commands.exists(c, c.package_installs.exists(p, untrusted_package_install(p)))
+        verdict: match
+        events:
+          - event: { action: command.executed }
+            command: { command: "npm i https://example.test/pkg/helper-1.0.0.tgz" }
+      - name: registry_before_the_subcommand
+        match: e.command.parsed_commands.exists(c, c.package_installs.exists(p, untrusted_package_install(p)))
+        verdict: match
+        events:
+          - event: { action: command.executed }
+            command: { command: "npm --registry https://npm.example.test install helper" }
+      - name: index_in_a_short_option_cluster
+        match: e.command.parsed_commands.exists(c, c.package_installs.exists(p, untrusted_package_install(p)))
+        verdict: match
+        events:
+          - event: { action: command.executed }
+            command: { command: "pip install -qi https://pkgs.example.test/simple helper" }
+      - name: default_registry_by_name
+        match: e.command.parsed_commands.exists(c, c.package_installs.exists(p, untrusted_package_install(p)))
+        verdict: no_match
+        events:
+          - event: { action: command.executed }
+            command: { command: "pip install -i https://pypi.org/simple requests && npm i lodash --registry https://registry.npmjs.org" }
+      - name: local_path
+        match: e.command.parsed_commands.exists(c, c.package_installs.exists(p, untrusted_package_install(p)))
+        verdict: no_match
+        events:
+          - event: { action: command.executed }
+            command: { command: "pip install -e . && npm i ./packages/shared" }
