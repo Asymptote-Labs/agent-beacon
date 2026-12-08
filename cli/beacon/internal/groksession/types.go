@@ -82,6 +82,7 @@ type LifecycleEvent struct {
 	DurationMS               int64  `json:"duration_ms,omitempty"`
 	Outcome                  string `json:"outcome,omitempty"`
 	CancellationCategory     string `json:"cancellation_category,omitempty"`
+	ToolCallID               string `json:"tool_call_id,omitempty"`
 	ConversationMessageCount int    `json:"conversation_message_count,omitempty"`
 	Index                    int    `json:"-"`
 }
@@ -210,11 +211,25 @@ type MapOptions struct {
 	ChatRewrites int
 	// UpdatesRewrites is the same count for updates.jsonl (Cursor.UpdatesRewrites).
 	UpdatesRewrites int
-	// LegacyChat reads the conversation from chat_history.jsonl even though updates.jsonl is
-	// there: the sync had already collected this session from chat_history.jsonl, and reading the
-	// other file would write every prompt, message and tool call a second time.
-	LegacyChat bool
+	// Conversation is the file the conversation is read from; empty reads updates.jsonl when the
+	// session has one and chat_history.jsonl otherwise. The sync passes the file it has collected
+	// the session from (Cursor.Conversation), so a session never moves to the other file, which
+	// holds the same conversation again under other lines and would have every prompt, message
+	// and tool call written a second time.
+	Conversation Conversation
+	// Now is the time of the sweep, against which the session's last write is judged settled
+	// (pendingTurnSettle): a reply still streaming at the end of updates.jsonl, or a turn it never
+	// ended, is then mapped as it stands. Zero never judges a session settled.
+	Now time.Time
 }
+
+// Conversation names the file of a session's conversation.
+type Conversation string
+
+const (
+	ConversationChat    Conversation = "chat_history"
+	ConversationUpdates Conversation = "updates"
+)
 
 type MappedEvent struct {
 	Event schema.Event

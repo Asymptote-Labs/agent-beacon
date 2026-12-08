@@ -65,10 +65,12 @@ func updateTime(u Update) time.Time {
 // line itself carries none, so the id is gathered from the turn before any record is built.
 //
 // Chunks are deltas, so a run of the same kind is one message. A run at the very end of the file
-// is left for a later sweep: Grok may still be streaming it, and a message mapped now would be
-// mapped again, whole, once the rest arrived. Grok always writes something after a reply -- the
-// Stop hook's run, turn_completed -- so the next sweep finds the run closed.
-func buildUpdateItems(updates []Update) []updateItem {
+// is left for a later sweep (held) while Grok may still be streaming it, since a message mapped
+// now would be mapped again, whole, once the rest arrived. Grok always writes something after a
+// reply -- the Stop hook's run, turn_completed -- so a later sweep finds the run closed; once the
+// session has gone unwritten for pendingTurnSettle (settled), Grok was stopped mid-reply and the
+// run is mapped as it stands.
+func buildUpdateItems(updates []Update, settled bool) (items []updateItem, held bool) {
 	turnOf := make([]int, len(updates))
 	promptOf := map[int]string{}
 	modelOf := map[int]string{}
@@ -94,7 +96,6 @@ func buildUpdateItems(updates []Update) []updateItem {
 		}
 	}
 
-	var items []updateItem
 	for i := 0; i < len(updates); i++ {
 		u := updates[i]
 		body := u.Params.Update
@@ -106,8 +107,8 @@ func buildUpdateItems(updates []Update) []updateItem {
 			for ; j < len(updates) && sameRun(updates[i], updates[j]); j++ {
 				text.WriteString(acpText(updates[j].Params.Update.Content))
 			}
-			if j == len(updates) {
-				return items
+			if j == len(updates) && !settled {
+				return items, true
 			}
 			item.text, item.last = text.String(), updates[j-1].Index
 			items = append(items, item)
@@ -117,7 +118,7 @@ func buildUpdateItems(updates []Update) []updateItem {
 			items = append(items, item)
 		}
 	}
-	return items
+	return items, false
 }
 
 // sameRun reports whether next continues the chunk run first starts: the same kind of chunk, and,
@@ -145,12 +146,12 @@ func (m *mapper) consumeUpdate(item updateItem) {
 		ev := m.base(ts, "prompt.submitted", "prompt", schema.SeverityInfo, schema.FidelityObserved, "Grok prompt submitted")
 		ev.Prompt = &schema.PromptInfo{Text: text, ID: item.promptID}
 		ev.Content = contentMarker(text)
-		m.append(ev, SourceUpdates, item.last)
+		m.appendUpdate(ev, item)
 		if info, ok := asymptoteobserve.ParseHandoffMarker(text); ok {
 			link := m.base(ts, "session.handoff", "session", schema.SeverityInfo, schema.FidelityObserved, "Session continued from a "+info.SourceHarness+" session")
 			link.Handoff = &info
 			link.Event.ID = grokEventID(m.updatesRewriteKey(fmt.Sprintf("%s:%s:updates:%d:handoff", m.data.Ref.ID, m.data.Ref.SourcePath, item.last)))
-			m.append(link, SourceUpdates, item.last)
+			m.appendUpdate(link, item)
 		}
 	case "agent_thought_chunk":
 		if item.text == "" {
@@ -163,7 +164,7 @@ func (m *mapper) consumeUpdate(item updateItem) {
 			"content": []map[string]string{{"type": "reasoning", "text": item.text}},
 		}}}}
 		ev.Content = contentMarker(item.text)
-		m.append(ev, SourceUpdates, item.last)
+		m.appendUpdate(ev, item)
 	case "agent_message_chunk":
 		if item.text == "" {
 			return
@@ -172,7 +173,7 @@ func (m *mapper) consumeUpdate(item updateItem) {
 		ev.Model = model
 		ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: []map[string]interface{}{{"role": "assistant", "content": item.text}}}}
 		ev.Content = contentMarker(item.text)
-		m.append(ev, SourceUpdates, item.last)
+		m.appendUpdate(ev, item)
 	case "tool_call":
 		// rawInput is the model's arguments; the tool_call_update lines that follow restate them in
 		// Grok's own shape ({"variant":"Bash",...}), so the call keeps these.
@@ -180,7 +181,7 @@ func (m *mapper) consumeUpdate(item updateItem) {
 		m.toolByID[call.ID] = call
 		ev := m.toolCallEvent(ts, call)
 		ev.Model = model
-		m.append(ev, SourceUpdates, item.last)
+		m.appendUpdate(ev, item)
 	case "tool_call_update":
 		m.consumeToolUpdate(ts, item)
 	case "plan":
@@ -190,7 +191,7 @@ func (m *mapper) consumeUpdate(item updateItem) {
 		}
 		ev := m.base(ts, "session.context", "session", schema.SeverityInfo, schema.FidelityObserved, "Grok plan updated")
 		ev.Raw = map[string]interface{}{"grok": map[string]interface{}{"lifecycle": "plan", "entries": entries}}
-		m.append(ev, SourceUpdates, item.last)
+		m.appendUpdate(ev, item)
 	case "turn_completed":
 		// The same session.context the events.jsonl turn_ended row maps to, for the same reason: a
 		// turn is not a session, and the next prompt continues it.
@@ -206,9 +207,9 @@ func (m *mapper) consumeUpdate(item updateItem) {
 			detail["prompt_id"] = item.promptID
 		}
 		ev.Raw = map[string]interface{}{"grok": detail}
-		m.append(ev, SourceUpdates, item.last)
+		m.appendUpdate(ev, item)
 		if usage, ok := m.turnTokenUsage(ts, item); ok {
-			m.append(usage, SourceUpdates, item.last)
+			m.appendUpdate(usage, item)
 		}
 	}
 }
@@ -243,7 +244,115 @@ func (m *mapper) consumeToolUpdate(ts string, item updateItem) {
 		ev.Event.Action, ev.Event.Category = "tool.failed", "tool"
 		ev.Severity, ev.Message = schema.SeverityHigh, "Grok tool failed"
 	}
+	m.appendUpdate(ev, item)
+}
+
+// appendUpdate records an event mapped from an updates.jsonl record, under the prompt id of the
+// turn the record belongs to.
+func (m *mapper) appendUpdate(ev schema.Event, item updateItem) {
+	asymptoteobserve.SetPromptID(&ev, item.promptID)
 	m.append(ev, SourceUpdates, item.last)
+}
+
+// sessionSettled reports whether the session has gone unwritten long enough (pendingTurnSettle)
+// that Grok is no longer writing the turn it was in: it was stopped mid-turn.
+func sessionSettled(data SessionData, opts MapOptions) bool {
+	return !opts.Now.IsZero() && opts.Now.Sub(time.UnixMilli(data.Ref.ModTimeUnixMS)) >= pendingTurnSettle
+}
+
+// lifecycleRows decides which events.jsonl rows are mapped for a session whose conversation is
+// read from updates.jsonl.
+//
+// A row that says what updates.jsonl also reports is left out (skip): a tool_completed row for a
+// call a failed tool_call_update reports, and a turn_ended row of an ordinary outcome for a turn
+// with a turn_completed line, which carries the turn's prompt id and usage the row lacks. Every
+// other row is mapped as for a session read from chat_history.jsonl: a call cancelled, denied or
+// cut off without a failed update, and a turn cancelled or interrupted, are reported by their rows
+// alone.
+//
+// Which it is can be told only once updates.jsonl holds the whole turn, since Grok writes a row
+// before the update that reports the same thing. The first such row of a turn still open -- no
+// turn_completed and no turn after it, in a session not yet settled -- holds back every row from
+// it on (heldFrom) until the turn closes, and the session is read again until then (retry). While
+// updates.jsonl reads as empty nothing can be told, and the rows wait for it to have lines again.
+//
+// A row's turn runs from a turn_started row to the next, and is matched to turn_completed by time:
+// both files are written by the one Grok process, and a count of turns would drift once Grok
+// compacts updates.jsonl and not events.jsonl.
+func lifecycleRows(data SessionData, settled bool) (skip map[int]bool, heldFrom int, retry bool) {
+	failed := map[string]bool{}
+	var completed []time.Time
+	for _, u := range data.Updates {
+		body := u.Params.Update
+		switch body.SessionUpdate {
+		case "tool_call_update":
+			if body.ToolCallID != "" && strings.EqualFold(body.Status, "failed") {
+				failed[body.ToolCallID] = true
+			}
+		case "turn_completed":
+			if at := updateTime(u); !at.IsZero() {
+				completed = append(completed, at)
+			}
+		}
+	}
+	sort.Slice(completed, func(i, j int) bool { return completed[i].Before(completed[j]) })
+
+	type turn struct {
+		start             time.Time
+		completed, closed bool
+	}
+	turns := []turn{{}} // rows before the first turn_started belong to a turn with no start
+	turnOf := make([]int, len(data.Lifecycle))
+	for i, ev := range data.Lifecycle {
+		if ev.Type == "turn_started" {
+			turns = append(turns, turn{start: parseTime(ev.TS)})
+		}
+		turnOf[i] = len(turns) - 1
+	}
+	for i := range turns {
+		var next time.Time
+		if i+1 < len(turns) {
+			next = turns[i+1].start
+		}
+		at := sort.Search(len(completed), func(j int) bool { return !completed[j].Before(turns[i].start) })
+		turns[i].completed = at < len(completed) && (next.IsZero() || completed[at].Before(next))
+		turns[i].closed = turns[i].completed || i+1 < len(turns) || settled
+	}
+
+	skip = map[int]bool{}
+	for i, ev := range data.Lifecycle {
+		var reported bool
+		switch {
+		case ev.Type == "tool_completed" && !strings.EqualFold(ev.Outcome, "success"):
+			reported = failed[ev.ToolCallID]
+		case ev.Type == "turn_ended" && ordinaryTurnEnd(ev):
+			reported = turns[turnOf[i]].completed
+		default:
+			continue
+		}
+		switch {
+		case data.UpdatesLines == 0:
+		case reported:
+			skip[ev.Index] = true
+			continue
+		case turns[turnOf[i]].closed:
+			continue
+		default:
+			retry = true
+		}
+		return skip, ev.Index, retry
+	}
+	return skip, 0, false
+}
+
+// ordinaryTurnEnd reports a turn_ended row of a turn that ran to its end, which says nothing a
+// turn_completed line for the turn does not.
+func ordinaryTurnEnd(ev LifecycleEvent) bool {
+	switch strings.ToLower(strings.TrimSpace(ev.Outcome)) {
+	case "", "completed", "success":
+		return ev.CancellationCategory == ""
+	}
+	return false
 }
 
 // turnTokenUsage is the token.usage event for the turn turn_completed ends, in the fields the

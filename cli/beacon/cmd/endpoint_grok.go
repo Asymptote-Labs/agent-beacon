@@ -4,11 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"time"
 
-	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lifecycle"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/groksession"
 	"github.com/spf13/cobra"
@@ -181,5 +179,5 @@ func resolveGrokStatePath(path string, userMode bool) string {
 	if userMode {
 		return groksession.DefaultStatePath()
 	}
-	return filepath.Join(endpointconfig.BaseDir(false), "state", "grok-sessions.json")
+	return groksession.SystemStatePath()
 }

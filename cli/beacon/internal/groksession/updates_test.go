@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 )
@@ -144,6 +145,16 @@ func TestRealGrokShellSessionMapsFromItsUpdateStream(t *testing.T) {
 		}
 		seen[item.Event.Event.ID] = true
 	}
+	// Every event read from updates.jsonl carries the prompt id of its turn, as the live hooks
+	// record it, not only the prompt and its usage.
+	for _, item := range mapped {
+		if item.SourceKind == SourceUpdates && (item.Event.Prompt == nil || item.Event.Prompt.ID == "") {
+			t.Fatalf("%s at line %d has no prompt id", item.Event.Event.Action, item.SourceLine)
+		}
+	}
+	if failed.Prompt == nil || failed.Prompt.ID != shellSessionPrompt3 {
+		t.Fatalf("failed read prompt = %+v, want the third turn's", failed.Prompt)
+	}
 }
 
 func TestCollectOnceReadsARealShellSessionOnce(t *testing.T) {
@@ -244,7 +255,7 @@ func TestASessionCollectedFromChatHistoryStaysThere(t *testing.T) {
 	if again.EventsEmitted != 0 || countLines(t, opts.LogPath) != before {
 		t.Fatalf("updates.jsonl appearing beside a collected chat history wrote %d events", again.EventsEmitted)
 	}
-	if !SyncedMapOptions(opts.StatePath, "session-chat").LegacyChat {
+	if SyncedMapOptions("session-chat", opts.StatePath).Conversation != ConversationChat {
 		t.Fatal("SyncedMapOptions does not say the session is read from chat_history.jsonl")
 	}
 }
@@ -270,6 +281,243 @@ func TestARewrittenUpdateStreamIsReadAgainUnderNewIDs(t *testing.T) {
 	}
 	if _, ok := prompts["after compaction"]; !ok {
 		t.Fatalf("the rewritten file's prompt was not collected: %v", prompts)
+	}
+}
+
+// A chat session's compaction can leave a chat_history.jsonl that maps to no event, which puts the
+// chat position back to zero. The session still stays on chat_history.jsonl rather than writing
+// its whole conversation again from updates.jsonl.
+func TestAChatSessionStaysOnChatHistoryAfterARewriteThatWritesNothing(t *testing.T) {
+	root := t.TempDir()
+	dir := writeFixtureSession(t, root, "/tmp/project", "session-chat")
+	opts := CollectOptions{SessionsDir: root, StatePath: filepath.Join(t.TempDir(), "state.json"), LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}
+	if _, err := CollectOnce(opts); err != nil {
+		t.Fatal(err)
+	}
+	before := countLines(t, opts.LogPath)
+	writeFile(t, filepath.Join(dir, "updates.jsonl"), `{"timestamp":1779382165,"timestamp_us":1779382165601000,"method":"session/update","params":{"update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"run ls token=secret"}},"_meta":{"eventId":"session-chat-1"}}}`+"\n"+
+		`{"timestamp":1779382225,"timestamp_us":1779382225814000,"method":"_x.ai/session/update","params":{"update":{"sessionUpdate":"turn_completed","stop_reason":"end_turn"},"_meta":{"eventId":"session-chat-2"}}}`+"\n")
+	// Compacted to a summary, which is no prompt of the person's.
+	writeFile(t, filepath.Join(dir, "chat_history.jsonl"), `{"type":"user","content":"Summary of the conversation so far","synthetic_reason":"compaction"}`+"\n")
+	for range 2 {
+		touchNewer(t, dir)
+		if _, err := CollectOnce(opts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if after := countLines(t, opts.LogPath); after != before {
+		t.Fatalf("the rewrite wrote %d events, the conversation again from updates.jsonl", after-before)
+	}
+	if got := SyncedMapOptions("session-chat", opts.StatePath).Conversation; got != ConversationChat {
+		t.Fatalf("conversation = %q after the rewrite, want chat_history", got)
+	}
+
+	// A cursor saved before Beacon recorded the file, its chat position already reset by a
+	// rewrite, is read as a chat session too.
+	if got := (&Cursor{ChatRewrites: 1}).conversation(); got != ConversationChat {
+		t.Fatalf("legacy rewritten cursor conversation = %q", got)
+	}
+}
+
+// A session collected from updates.jsonl stays on it while the file reads as empty, rather than
+// writing its conversation again from chat_history.jsonl.
+func TestAnUpdatesSessionMapsNothingWhileItsUpdateStreamReadsEmpty(t *testing.T) {
+	root := copyTree(t, shellSessionDir)
+	updates := sessionUpdatesPath(t, root)
+	opts := CollectOptions{SessionsDir: root, StatePath: filepath.Join(t.TempDir(), "state.json"), LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}
+	if _, err := CollectOnce(opts); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, updates, "")
+	touchNewer(t, filepath.Dir(updates))
+	again, err := CollectOnce(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.EventsEmitted != 0 {
+		t.Fatalf("an empty updates.jsonl wrote %d events from chat_history.jsonl", again.EventsEmitted)
+	}
+}
+
+// events.jsonl rows are left out only where updates.jsonl reports the same thing: a call's failed
+// update, a completed turn's turn_completed. A cancelled call or turn, and a turn with no
+// turn_completed, are still reported from their rows, once the turn is over: Grok writes a row
+// before the update that reports the same thing, so the rows of a turn still open wait.
+func TestLifecycleRowsUpdatesDoNotReportAreKept(t *testing.T) {
+	store := &Store{Dir: shellSessionDir}
+	refs, err := store.List()
+	if err != nil || len(refs) != 1 {
+		t.Fatalf("List() = %d refs, %v", len(refs), err)
+	}
+	data, _, err := store.Read(refs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	lifecycle := func(mapped []MappedEvent, action string) []MappedEvent {
+		var out []MappedEvent
+		for _, item := range mapped {
+			if item.SourceKind == SourceLifecycle && item.Event.Event.Action == action {
+				out = append(out, item)
+			}
+		}
+		return out
+	}
+	mapped := MapSession(data, MapOptions{})
+	if len(lifecycle(mapped, "tool.failed")) != 0 || len(lifecycle(mapped, "session.context")) != 0 {
+		t.Fatal("rows updates.jsonl reports were mapped twice")
+	}
+	approvals := len(lifecycle(mapped, "approval.requested"))
+	settled := MapOptions{Now: time.UnixMilli(data.Ref.ModTimeUnixMS).Add(pendingTurnSettle)}
+
+	// A turn cancelled mid-tool, with no update for either.
+	cancelled := data
+	last := data.LifecycleLines
+	cancelled.Lifecycle = append(append([]LifecycleEvent(nil), data.Lifecycle...),
+		LifecycleEvent{Type: "turn_started", TS: "2026-12-08T19:52:00.000Z", Index: last + 1},
+		LifecycleEvent{Type: "permission_requested", TS: "2026-12-08T19:52:00.500Z", ToolName: "run_terminal_command", Index: last + 2},
+		LifecycleEvent{Type: "tool_completed", TS: "2026-12-08T19:52:01.000Z", ToolName: "run_terminal_command", Outcome: "cancelled", ToolCallID: "call_cut_off", Index: last + 3},
+		LifecycleEvent{Type: "turn_ended", TS: "2026-12-08T19:52:02.000Z", Outcome: "cancelled", CancellationCategory: "user_interrupt", Index: last + 4},
+	)
+	cancelled.LifecycleLines = last + 4
+	open := mapSession(cancelled, MapOptions{})
+	if !open.held || len(lifecycle(open.out, "tool.failed")) != 0 || len(lifecycle(open.out, "approval.requested")) != approvals+1 {
+		t.Fatalf("while the turn is open: held %v, %d tool.failed, %d approvals; want the rows from the call on held", open.held, len(lifecycle(open.out, "tool.failed")), len(lifecycle(open.out, "approval.requested")))
+	}
+	for _, closed := range []SessionData{cancelled, withNextTurn(cancelled)} {
+		opts := MapOptions{}
+		if len(closed.Lifecycle) == len(cancelled.Lifecycle) {
+			opts = settled
+		}
+		mapped := mapSession(closed, opts)
+		if mapped.held || len(lifecycle(mapped.out, "tool.failed")) != 1 {
+			t.Fatal("a cancelled call with no failed update was not reported once its turn was over")
+		}
+		turns := lifecycle(mapped.out, "session.context")
+		if len(turns) != 1 || rawGrokDetail(t, turns, "session.context", "turn_ended")["cancellation_category"] != "user_interrupt" {
+			t.Fatalf("the cancelled turn = %d rows", len(turns))
+		}
+	}
+
+	unfinished := data
+	unfinished.Updates = nil
+	for _, u := range data.Updates {
+		if u.Params.Update.SessionUpdate != "turn_completed" {
+			unfinished.Updates = append(unfinished.Updates, u)
+		}
+	}
+	if got := len(lifecycle(MapSession(unfinished, MapOptions{}), "session.context")); got != 2 {
+		t.Fatalf("turn_ended rows of earlier turns without turn_completed mapped %d times, want 2", got)
+	}
+	if got := len(lifecycle(MapSession(unfinished, settled), "session.context")); got != 3 {
+		t.Fatalf("turn_ended rows of a settled session without turn_completed mapped %d times, want 3", got)
+	}
+}
+
+// withNextTurn is data with one more turn started after its last row.
+func withNextTurn(data SessionData) SessionData {
+	next := data.LifecycleLines + 1
+	data.Lifecycle = append(append([]LifecycleEvent(nil), data.Lifecycle...), LifecycleEvent{Type: "turn_started", TS: "2026-12-08T19:53:00.000Z", Index: next})
+	data.LifecycleLines = next
+	return data
+}
+
+// A reply cut off mid-stream (Grok killed) is never followed by another line. It is held while it
+// may still be streaming, the session read again every sweep, and written once the session has
+// gone unwritten for pendingTurnSettle.
+func TestAReplyCutOffMidStreamIsWrittenOnceTheSessionSettles(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, urlPathEscape("/tmp/stream"), "s-cut")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "summary.json"), `{"created_at":"2026-12-08T19:00:00Z","current_model_id":"grok-4.7","session_kind":"headless"}`)
+	updates := filepath.Join(dir, "updates.jsonl")
+	writeFile(t, updates,
+		`{"timestamp":1796756400,"timestamp_us":1796756400000000,"method":"_x.ai/session/update","params":{"update":{"sessionUpdate":"hook_execution","event_name":"user_prompt_submit","prompt_id":"p-1"},"_meta":{"eventId":"s-cut-1"}}}`+"\n"+
+			`{"timestamp":1796756400,"timestamp_us":1796756400100000,"method":"session/update","params":{"update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"say hello"}},"_meta":{"eventId":"s-cut-2"}}}`+"\n"+
+			`{"timestamp":1796756401,"timestamp_us":1796756401000000,"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Hel"}},"_meta":{"eventId":"s-cut-3","promptId":"p-1"}}}`+"\n")
+	opts := CollectOptions{SessionsDir: root, StatePath: filepath.Join(t.TempDir(), "state.json"), LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}
+	if _, err := CollectOnce(opts); err != nil {
+		t.Fatal(err)
+	}
+	if counts := logActions(t, opts.LogPath); counts["agent.message"] != 0 || counts["prompt.submitted"] != 1 {
+		t.Fatalf("while the reply may stream: %v", counts)
+	}
+	// Nothing is written to the session again; its last write is now a day and more ago. Its time
+	// goes back, not forward, so only a session the sweep did not mark read is read again.
+	old := time.Now().Add(-pendingTurnSettle - time.Hour)
+	for _, path := range []string{updates, dir} {
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if _, err := CollectOnce(opts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	messages := eventsByAction(readLogEvents(t, opts.LogPath))["agent.message"]
+	if len(messages) != 1 {
+		t.Fatalf("the cut-off reply was written %d times, want once", len(messages))
+	}
+	if messages[0].Prompt == nil || messages[0].Prompt.ID != "p-1" {
+		t.Fatalf("cut-off reply prompt = %+v", messages[0].Prompt)
+	}
+}
+
+// The handoff and share read a session with the options of whichever sync has read it: the
+// per-user one first, then the system one.
+func TestSyncedMapOptionsReadsTheFirstStateThatHasTheSession(t *testing.T) {
+	user, system := filepath.Join(t.TempDir(), "user.json"), filepath.Join(t.TempDir(), "system.json")
+	state := &State{Version: StateVersion, Sessions: map[string]*Cursor{"s-1": {ChatLine: 4, ChatRewrites: 2}}}
+	if err := state.Save(system); err != nil {
+		t.Fatal(err)
+	}
+	opts := SyncedMapOptions("s-1", user, system)
+	if opts.Conversation != ConversationChat || opts.ChatRewrites != 2 || opts.Now.IsZero() {
+		t.Fatalf("options = %+v, want the system sync's chat session", opts)
+	}
+}
+
+// A Grok 1.x session shared before Beacon read updates.jsonl names its events by
+// chat_history.jsonl's lines. Its alternate mapping is exactly that one, so the trace can be
+// continued.
+func TestAlternateMapOptionsMapsTheOtherConversationFile(t *testing.T) {
+	store := &Store{Dir: shellSessionDir}
+	refs, err := store.List()
+	if err != nil || len(refs) != 1 {
+		t.Fatalf("List() = %d refs, %v", len(refs), err)
+	}
+	data, _, err := store.Read(refs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	alternate, ok := AlternateMapOptions(data, MapOptions{})
+	if !ok || alternate.Conversation != ConversationChat {
+		t.Fatalf("alternate = %+v, %v; want chat_history", alternate, ok)
+	}
+	chatOnly := data
+	chatOnly.Updates, chatOnly.UpdatesLines = nil, 0
+	want := map[string]bool{}
+	for _, item := range MapSession(chatOnly, MapOptions{}) {
+		if item.SourceKind == SourceChat {
+			want[item.Event.Event.ID] = true
+		}
+	}
+	got := 0
+	for _, item := range MapSession(data, alternate) {
+		if item.SourceKind == SourceChat {
+			if !want[item.Event.Event.ID] {
+				t.Fatalf("%s id %s is not the one the session had before updates.jsonl was read", item.Event.Event.Action, item.Event.Event.ID)
+			}
+			got++
+		}
+	}
+	if got == 0 || got != len(want) {
+		t.Fatalf("alternate mapping named %d chat events, want %d", got, len(want))
+	}
+	if _, ok := AlternateMapOptions(chatOnly, MapOptions{}); ok {
+		t.Fatal("a session with only chat_history.jsonl has an alternate")
 	}
 }
 

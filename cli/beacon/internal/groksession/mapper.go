@@ -22,16 +22,22 @@ import (
 // what gets *emitted* -- everything at or below the cursor is rebuilt for context and dropped -- so
 // a session that grew since the last sweep yields only the records that grew.
 //
-// The conversation comes from updates.jsonl when the session has one (unless opts.LegacyChat), and
-// from chat_history.jsonl otherwise. Both hold the same prompts, replies and tool calls, so only
-// one is ever read. updates.jsonl is the one Grok calls the session's authoritative log, and every
-// line of it carries the time it was written, where chat_history.jsonl carries none and its events
-// can only be stamped with the time of the sync.
+// The conversation comes from updates.jsonl when the session has one, and from chat_history.jsonl
+// otherwise, unless opts.Conversation names the file. Both hold the same prompts, replies and tool
+// calls, so only one is ever read. updates.jsonl is the one Grok calls the session's authoritative
+// log, and every line of it carries the time it was written, where chat_history.jsonl carries none
+// and its events can only be stamped with the time of the sync.
 func MapSession(data SessionData, opts MapOptions) []MappedEvent {
+	return mapSession(data, opts).out
+}
+
+// mapSession is MapSession, returning the mapper so the collector also learns whether records
+// were held back for a later sweep (mapper.held).
+func mapSession(data SessionData, opts MapOptions) *mapper {
 	m := &mapper{
 		data:       data,
 		opts:       opts,
-		useUpdates: data.UpdatesLines > 0 && !opts.LegacyChat,
+		useUpdates: opts.conversationOf(data) == ConversationUpdates,
 		toolByID:   map[string]ToolCall{},
 		toolOutput: map[string]string{},
 	}
@@ -55,7 +61,7 @@ func MapSession(data SessionData, opts MapOptions) []MappedEvent {
 			m.consumeLifecycle(v)
 		}
 	}
-	return m.out
+	return m
 }
 
 type mapper struct {
@@ -64,6 +70,10 @@ type mapper struct {
 	// useUpdates is set when the conversation is read from updates.jsonl rather than
 	// chat_history.jsonl.
 	useUpdates bool
+	// held is set when records were left for a later sweep, to be mapped once they are settled
+	// even if the session is not written again: a reply that may still be streaming, or events.jsonl
+	// rows of a turn updates.jsonl may not have finished reporting (lifecycleRows).
+	held       bool
 	out        []MappedEvent
 	toolByID   map[string]ToolCall
 	toolOutput map[string]string
@@ -82,25 +92,53 @@ type orderedItem struct {
 	value interface{}
 }
 
+// conversationOf is the file the conversation of data is read from under o.
+func (o MapOptions) conversationOf(data SessionData) Conversation {
+	switch {
+	case o.Conversation != "":
+		return o.Conversation
+	case data.UpdatesLines > 0:
+		return ConversationUpdates
+	}
+	return ConversationChat
+}
+
+// AlternateMapOptions is opts reading the session's conversation from its other file, for a caller
+// that has to match events named before Beacon read the file opts reads (a trace shared under
+// chat_history.jsonl's ids, continued after the upgrade that reads updates.jsonl). ok is false for
+// a session with only one of the two.
+func AlternateMapOptions(data SessionData, opts MapOptions) (_ MapOptions, ok bool) {
+	if data.ChatLines == 0 || data.UpdatesLines == 0 {
+		return opts, false
+	}
+	if opts.conversationOf(data) == ConversationUpdates {
+		opts.Conversation = ConversationChat
+	} else {
+		opts.Conversation = ConversationUpdates
+	}
+	return opts, true
+}
+
 func (m *mapper) orderedItems() []orderedItem {
 	items := make([]orderedItem, 0, len(m.data.Chat)+len(m.data.Updates)+len(m.data.Lifecycle))
+	var skip map[int]bool
+	heldFrom := 0
 	if m.useUpdates {
-		for _, item := range buildUpdateItems(m.data.Updates) {
+		settled := sessionSettled(m.data, m.opts)
+		updates, tailHeld := buildUpdateItems(m.data.Updates, settled)
+		for _, item := range updates {
 			items = append(items, orderedItem{ts: item.at, seq: item.first * 100, value: item})
 		}
+		var rowsHeld bool
+		skip, heldFrom, rowsHeld = lifecycleRows(m.data, settled)
+		m.held = tailHeld || rowsHeld
 	} else {
 		for _, msg := range m.data.Chat {
 			items = append(items, orderedItem{seq: msg.Index * 100, value: msg})
 		}
 	}
 	for _, ev := range m.data.Lifecycle {
-		if ev.Type == "turn_started" {
-			continue
-		}
-		// updates.jsonl reports a tool's failure on the tool's own update and a turn's end in
-		// turn_completed, with the prompt id and usage the lifecycle rows lack; mapping the rows
-		// as well would report each twice.
-		if m.useUpdates && (ev.Type == "tool_completed" || ev.Type == "turn_ended") {
+		if ev.Type == "turn_started" || skip[ev.Index] || (heldFrom > 0 && ev.Index >= heldFrom) {
 			continue
 		}
 		items = append(items, orderedItem{ts: parseTime(ev.TS), seq: ev.Index*100 + 50, value: ev})

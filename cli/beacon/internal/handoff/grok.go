@@ -59,13 +59,42 @@ func (s *grokSource) List() ([]Session, error) {
 }
 
 func (s *grokSource) Events(session Session) ([]schema.Event, error) {
-	store, err := s.store()
+	data, opts, err := s.read(session)
 	if err != nil {
 		return nil, err
 	}
+	return grokEvents(groksession.MapSession(data, opts)), nil
+}
+
+// AlternateEvents reads a ~/.grok/sessions session's conversation from the file Events does not:
+// chat_history.jsonl for one Events reads from updates.jsonl, and the other way round. A trace
+// shared before Beacon read updates.jsonl names its events by chat_history.jsonl's lines, and is
+// continued under them.
+func (s *grokSource) AlternateEvents(session Session) ([]schema.Event, bool, error) {
+	data, opts, err := s.read(session)
+	if err != nil {
+		return nil, false, err
+	}
+	alternate, ok := groksession.AlternateMapOptions(data, opts)
+	if !ok {
+		return nil, false, nil
+	}
+	return grokEvents(groksession.MapSession(data, alternate)), true, nil
+}
+
+// read reads session from the store, with the options that map it as the sync did. The sync's
+// counts of file rewrites keep the ids of a compacted session's events apart from the ones its
+// earlier version produced, and the file it read the conversation from keeps them the ids the log
+// has; a share upserts by id. The per-user sync's cursors come first, then the system sync's,
+// which `--system` and the install-time backfill keep.
+func (s *grokSource) read(session Session) (groksession.SessionData, groksession.MapOptions, error) {
+	store, err := s.store()
+	if err != nil {
+		return groksession.SessionData{}, groksession.MapOptions{}, err
+	}
 	refs, err := store.List()
 	if err != nil {
-		return nil, err
+		return groksession.SessionData{}, groksession.MapOptions{}, err
 	}
 	for _, ref := range refs {
 		if ref.ID != session.ID || ref.SourcePath != session.SourcePath {
@@ -73,19 +102,19 @@ func (s *grokSource) Events(session Session) ([]schema.Event, error) {
 		}
 		data, _, err := store.Read(ref)
 		if err != nil {
-			return nil, err
+			return groksession.SessionData{}, groksession.MapOptions{}, err
 		}
-		// The sync's counts of file rewrites keep the ids of a compacted session's events apart from
-		// the ones its earlier version produced, and the file it reads the conversation from keeps
-		// them the ids the log has; a share upserts by id.
-		mapped := groksession.MapSession(data, groksession.SyncedMapOptions(groksession.DefaultStatePath(), ref.ID))
-		events := make([]schema.Event, 0, len(mapped))
-		for _, m := range mapped {
-			events = append(events, m.Event)
-		}
-		return events, nil
+		return data, groksession.SyncedMapOptions(ref.ID, groksession.DefaultStatePath(), groksession.SystemStatePath()), nil
 	}
-	return nil, errSessionGone(session)
+	return groksession.SessionData{}, groksession.MapOptions{}, errSessionGone(session)
+}
+
+func grokEvents(mapped []groksession.MappedEvent) []schema.Event {
+	events := make([]schema.Event, 0, len(mapped))
+	for _, m := range mapped {
+		events = append(events, m.Event)
+	}
+	return events
 }
 
 // grokWorkingDirectory is where the session ran. The store names its group directory by the

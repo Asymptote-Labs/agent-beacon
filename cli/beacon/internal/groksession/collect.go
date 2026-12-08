@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionwindow"
@@ -50,14 +51,27 @@ type Cursor struct {
 	// UpdatesRewrites is ChatRewrites for updates.jsonl, which Grok rewrites rather than appends
 	// to when it compacts a session (MapOptions.UpdatesRewrites).
 	UpdatesRewrites int `json:"updates_rewrites,omitempty"`
+	// Conversation is the file this session's conversation has been collected from, recorded once
+	// the first event of it is written and kept from then on (MapOptions.Conversation): the other
+	// file holds the same conversation again under other lines. The line positions cannot stand in
+	// for it, since a rewrite of either file puts its position back to zero.
+	Conversation Conversation `json:"conversation,omitempty"`
 }
 
-// legacyChat reports that this session's conversation has been collected from chat_history.jsonl
-// and never from updates.jsonl: a session Beacon began reading before it read updates.jsonl. It
-// stays on chat_history.jsonl (MapOptions.LegacyChat), since its updates.jsonl holds the same
-// conversation again under other lines.
-func (c *Cursor) legacyChat() bool {
-	return c.ChatLine > 0 && c.UpdatesLine == 0
+// conversation is Conversation, or for a cursor saved before Beacon recorded it, the file its
+// positions show: chat_history.jsonl for one with chat lines or rewrites and no update lines,
+// updates.jsonl for one with update lines or rewrites. A cursor with neither has collected no
+// conversation, and the session's files decide.
+func (c *Cursor) conversation() Conversation {
+	switch {
+	case c.Conversation != "":
+		return c.Conversation
+	case c.UpdatesLine == 0 && c.UpdatesRewrites == 0 && (c.ChatLine > 0 || c.ChatRewrites > 0):
+		return ConversationChat
+	case c.UpdatesLine > 0 || c.UpdatesRewrites > 0:
+		return ConversationUpdates
+	}
+	return ""
 }
 
 type State struct {
@@ -92,17 +106,22 @@ type AgentHostCursor struct {
 }
 
 // SyncedMapOptions is what a caller that maps a session itself passes to MapSession so its events
-// carry the ids the sync whose cursors are at statePath wrote: that sync's counts of file rewrites
-// (Cursor.ChatRewrites, Cursor.UpdatesRewrites) and the file it reads the conversation from. A
-// session the sync has not read maps as one it would read now. `beacon share` is such a caller:
-// shared events are upserted by id.
-func SyncedMapOptions(statePath, sessionID string) MapOptions {
-	state, err := LoadState(statePath)
-	if err != nil || state.Sessions[sessionID] == nil {
-		return MapOptions{}
+// carry the ids the sync wrote: the counts of file rewrites (Cursor.ChatRewrites,
+// Cursor.UpdatesRewrites) and the file the conversation is read from, of the first of statePaths
+// whose sync has read the session. A session no sync has read maps as one a sync would read now.
+// `beacon share` is such a caller: shared events are upserted by id.
+func SyncedMapOptions(sessionID string, statePaths ...string) MapOptions {
+	opts := MapOptions{Now: time.Now()}
+	for _, path := range statePaths {
+		state, err := LoadState(path)
+		if err != nil || state.Sessions[sessionID] == nil {
+			continue
+		}
+		cursor := state.Sessions[sessionID]
+		opts.ChatRewrites, opts.UpdatesRewrites, opts.Conversation = cursor.ChatRewrites, cursor.UpdatesRewrites, cursor.conversation()
+		break
 	}
-	cursor := state.Sessions[sessionID]
-	return MapOptions{ChatRewrites: cursor.ChatRewrites, UpdatesRewrites: cursor.UpdatesRewrites, LegacyChat: cursor.legacyChat()}
+	return opts
 }
 
 func DefaultStatePath() string {
@@ -111,6 +130,13 @@ func DefaultStatePath() string {
 		base = filepath.Join(home, ".beacon")
 	}
 	return filepath.Join(base, "endpoint", "state", "grok-sessions.json")
+}
+
+// SystemStatePath is the cursor file of a system-mode sync (`beacon endpoint grok sync --system`
+// and the install-time backfill), which keeps its cursors beside the system state rather than in
+// one person's home directory.
+func SystemStatePath() string {
+	return filepath.Join(endpointconfig.BaseDir(false), "state", "grok-sessions.json")
 }
 
 var stateFile = sessionsync.StateFile[State]{
@@ -412,6 +438,9 @@ func collectSession(store *Store, ref SessionRef, state *State, opts CollectOpti
 	if err != nil {
 		return false, err
 	}
+	// The file the conversation has been collected from is recorded before any position is reset,
+	// since a cursor saved before Beacon recorded it is read from them.
+	cursor.Conversation = cursor.conversation()
 	// A file that came back shorter than the cursor was rewritten, not appended to: Grok compacts a
 	// session and can migrate its chat format, and every line of the new file then sits at or below
 	// the cursor and would be skipped forever. Reset that file's position so the rewritten content
@@ -427,7 +456,6 @@ func collectSession(store *Store, ref SessionRef, state *State, opts CollectOpti
 	// would throw away a good cursor over a log that has nothing in it to re-collect. Compaction
 	// is not missed by waiting: the check runs every sweep, so the first one that sees the
 	// rewritten file with content in it resets then.
-	legacyChat := cursor.legacyChat()
 	minChat := cursor.ChatLine
 	minLifecycle := cursor.LifecycleLine
 	minUpdates := cursor.UpdatesLine
@@ -445,17 +473,24 @@ func collectSession(store *Store, ref SessionRef, state *State, opts CollectOpti
 		cursor.UpdatesLine = 0
 		cursor.UpdatesRewrites++
 	}
-	mapped := MapSession(data, MapOptions{
+	m := mapSession(data, MapOptions{
 		MinChatLine:      minChat,
 		MinLifecycleLine: minLifecycle,
 		MinUpdatesLine:   minUpdates,
 		SkipStarted:      cursor.Started,
 		ChatRewrites:     cursor.ChatRewrites,
 		UpdatesRewrites:  cursor.UpdatesRewrites,
-		LegacyChat:       legacyChat,
+		Conversation:     cursor.Conversation,
+		Now:              time.Now(),
 	})
+	mapped := m.out
+	// Records held for a later sweep (a reply Grok may still be streaming) have the session read
+	// again next sweep even if nothing in it changes, so they are written once they settle.
+	settled := !m.held
 	if len(mapped) == 0 {
-		cursor.UpdatedAtMS = ref.ModTimeUnixMS
+		if settled {
+			cursor.UpdatedAtMS = ref.ModTimeUnixMS
+		}
 		return false, nil
 	}
 	written := 0
@@ -468,7 +503,9 @@ func collectSession(store *Store, ref SessionRef, state *State, opts CollectOpti
 		summary.EventsEmitted++
 	}
 	commit(cursor, mapped, written)
-	cursor.UpdatedAtMS = ref.ModTimeUnixMS
+	if settled {
+		cursor.UpdatedAtMS = ref.ModTimeUnixMS
+	}
 	return true, nil
 }
 
@@ -487,9 +524,18 @@ func commit(cursor *Cursor, mapped []MappedEvent, written int) {
 		}
 	}
 	for _, item := range mapped[:written] {
-		if item.SourceKind == SourceSession {
+		switch item.SourceKind {
+		case SourceSession:
 			cursor.Started = true
 			continue
+		case SourceChat:
+			if cursor.Conversation == "" {
+				cursor.Conversation = ConversationChat
+			}
+		case SourceUpdates:
+			if cursor.Conversation == "" {
+				cursor.Conversation = ConversationUpdates
+			}
 		}
 		if line, seen := blocked[item.SourceKind]; seen && item.SourceLine >= line {
 			continue

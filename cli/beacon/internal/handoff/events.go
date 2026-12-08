@@ -33,6 +33,29 @@ func Events(sources []Source, session Session) ([]schema.Event, error) {
 	return nil, fmt.Errorf("no session store for %s", session.Harness)
 }
 
+// AlternateEventSource is an EventSource whose runtime's sessions Beacon has read in two ways, so
+// a session's events carry one of two sets of ids depending on which Beacon read it. AlternateEvents
+// reads the session the way Events does not; ok is false for a session read only one way.
+type AlternateEventSource interface {
+	EventSource
+	AlternateEvents(Session) (events []schema.Event, ok bool, err error)
+}
+
+// AlternateEvents reads a session's events the other way its runtime's source can
+// (AlternateEventSource); ok is false when it has no other.
+func AlternateEvents(sources []Source, session Session) ([]schema.Event, bool, error) {
+	for _, source := range sources {
+		if source.Harness() != session.Harness {
+			continue
+		}
+		if reader, ok := source.(AlternateEventSource); ok {
+			return reader.AlternateEvents(session)
+		}
+		return nil, false, nil
+	}
+	return nil, false, nil
+}
+
 func errSessionGone(session Session) error {
 	return fmt.Errorf("%w: %s session %s is no longer in its store", ErrNotFound, session.Harness, session.ID)
 }
