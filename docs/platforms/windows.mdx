@@ -35,7 +35,7 @@ Set-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Beacon\Endpoint' -Name BEACON_LO
 Set-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Beacon\Endpoint' -Name BEACON_LOG_READERS -Value ''
 ```
 
-An empty `BEACON_LOG_READERS` value means nobody is added to `beacon-log` implicitly. A variable set in the install step's environment wins over the policy value. The values are read on every install and upgrade.
+An empty `BEACON_LOG_READERS` value means nobody is added to `beacon-log` implicitly. `BEACON_SESSION_SYNC` set to `1`, `true` or `yes` turns on the [scheduled session sync](/cli/endpoint-install#scheduled-session-sync), `0`, `false` or `no` turns it off, and leaving it unset keeps what the endpoint already has. A variable set in the install step's environment wins over the policy value. The values are read on every install and upgrade.
 
 The `/l*v` log records what Windows Installer did, but not what Beacon's own install and uninstall steps printed. Those go to a separate log for each run, in the temporary directory of the account that ran the package (`C:\Windows\Temp` when a management agent installs as SYSTEM):
 

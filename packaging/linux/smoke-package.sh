@@ -46,21 +46,22 @@ cleanup
 # otherwise; BEACON_SMOKE_BASE replaces the base image.
 #
 # The package manager reads no repository while the test runs: the image already carries the
-# package's one dependency (systemd). dnf refreshes metadata it considers stale (after 48 hours;
-# the image is rebuilt weekly), so the rpm lane disables every repository, which also makes a
-# missing dependency fail at once instead of being downloaded. apt-get never refreshes its lists on
-# install and fetches nothing for a package whose dependencies are installed; its --no-download
-# cannot take a local .deb at all.
+# package's one dependency (systemd), and its build deletes the repository metadata. dnf would
+# download metadata it lacks, so the rpm lane disables every repository, which also makes a missing
+# dependency fail at once instead of being downloaded. apt-get never refreshes its lists on install,
+# so with none a missing dependency fails at once there too, reported as "held broken packages";
+# its --no-download cannot take a local .deb at all.
 case "$FORMAT" in
   deb) PKGMGR_INSTALL="apt-get install -y -qq /var/tmp/beacon.deb" ;;
   rpm) PKGMGR_INSTALL="dnf install -y -q --disablerepo='*' /var/tmp/beacon.rpm" ;;
   *) echo "unsupported format $FORMAT" >&2; exit 1 ;;
 esac
-IMAGE="$(sh "$ROOT_DIR/packaging/linux/smoke/image.sh" "package-$FORMAT")"
+# The image is for the architecture of the package, which it installs natively.
+IMAGE="$(BEACON_SMOKE_PLATFORM="linux/$ARCH" sh "$ROOT_DIR/packaging/linux/smoke/image.sh" "package-$FORMAT")"
 echo "image: $IMAGE ($ARCH, $FORMAT)"
 
 echo "starting systemd container"
-docker run -d --name "$CONTAINER" --privileged --cgroupns=host \
+docker run -d --name "$CONTAINER" --platform "linux/$ARCH" --privileged --cgroupns=host \
   -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock \
   "$IMAGE" >/dev/null
 

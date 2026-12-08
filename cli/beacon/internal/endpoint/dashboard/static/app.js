@@ -2412,6 +2412,7 @@ function renderTokensPage(report, session) {
   renderUsageGroupRows("#token-users", report.by_user || []);
   renderUsageGroupRows("#token-runs", report.by_run || []);
   renderUsageGroupRows("#token-harnesses", report.by_harness || []);
+  renderUsageGroupRows("#token-repositories", report.by_repository || []);
   renderSessionDetail(report.session_detail, session);
 }
 
@@ -3175,7 +3176,7 @@ function renderMemoryTable(selector, items, rowFn) {
   if (!items.length) {
     const row = document.createElement("tr");
     const cell = document.createElement("td");
-    cell.colSpan = 5;
+    cell.colSpan = tbody.closest("table")?.querySelectorAll("thead th").length || 1;
     cell.className = "muted";
     cell.textContent = "No records yet.";
     row.append(cell);

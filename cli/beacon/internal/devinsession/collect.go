@@ -123,13 +123,13 @@ type Summary struct {
 	// EventsSuppressedLive counts events the sweep mapped but did not emit because live hook
 	// coverage made them duplicates (see CollectOptions.LiveCoverage).
 	EventsSuppressedLive int `json:"events_suppressed_live"`
-	// EventsRetained is how many of the events this sweep wrote are still in the runtime log or
-	// its archives when it finishes. EventsRotatedOut is how many another writer's rotations
-	// discarded before it finished.
+	// EventsRetained is how many of the events this sweep wrote are still in the local view of the
+	// runtime log (writer.LocalViewLogPaths) when it finishes. EventsRotatedOut is how many
+	// another writer's rotations moved out of it before it finished.
 	EventsRetained   int `json:"events_retained"`
 	EventsRotatedOut int `json:"events_rotated_out"`
 	// RetentionLimited is set when the sweep stopped because writing more would have rotated its
-	// own output out of the log; SessionsPending is how many sessions still had rows to read.
+	// own output out of the local view; SessionsPending is how many sessions still had rows to read.
 	RetentionLimited bool `json:"retention_limited"`
 	SessionsPending  int  `json:"sessions_pending"`
 }

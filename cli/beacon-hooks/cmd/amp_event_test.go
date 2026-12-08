@@ -310,10 +310,10 @@ func TestAmpEventApplyPatchIsOneEventPerFile(t *testing.T) {
 		if want[path] != file["operation"] {
 			t.Errorf("%s operation = %v, want %s", path, file["operation"], want[path])
 		}
-		if path == mainGo &&!strings.Contains(fmt.Sprint(file["diff"]), "+new") {
+		if path == mainGo && !strings.Contains(fmt.Sprint(file["diff"]), "+new") {
 			t.Errorf("main.go diff = %v, want its own hunk", file["diff"])
 		}
-		if path == newMd &&strings.Contains(fmt.Sprint(file["diff"]), "+new") {
+		if path == newMd && strings.Contains(fmt.Sprint(file["diff"]), "+new") {
 			t.Errorf("new.md diff carries another file's hunk: %v", file["diff"])
 		}
 		if path == newName {

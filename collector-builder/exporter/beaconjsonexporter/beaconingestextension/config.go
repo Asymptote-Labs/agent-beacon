@@ -4,12 +4,13 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter/internal/runtimelog"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/localingest"
 )
 
 const (
 	defaultRotateBytes    = 10 * 1024 * 1024
-	defaultRotateArchives = 5
+	defaultRotateArchives = runtimelog.DefaultRotateArchives
 )
 
 // Config is the beacon_ingest extension's configuration. Install renders it only for a system-mode

@@ -14,19 +14,19 @@ import (
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
-// HookCoverage finds, per session id, the earliest hook event the retained runtime log holds for
-// any of harnesses (canonical names, compared after NormalizeHarnessName), and the content hash of
-// every prompt those hooks recorded. A session collector whose runtime also has live hooks takes it
-// as its sessionsync.LiveCoverage, so a poll sweep skips what the hooks already recorded and keeps
-// only what the hook payload cannot carry.
+// HookCoverage finds, per session id, the earliest hook event the runtime log's local view
+// (writer.LocalViewLogPaths) holds for any of harnesses (canonical names, compared after
+// NormalizeHarnessName), and the content hash of every prompt those hooks recorded. A session
+// collector whose runtime also has live hooks takes it as its sessionsync.LiveCoverage, so a poll
+// sweep skips what the hooks already recorded and keeps only what the hook payload cannot carry.
 //
-// Every retained archive is read because coverage can sit several rotations back on a busy
+// Every archive of the view is read because coverage can sit several rotations back on a busy
 // machine; a missing file is simply not evidence. The scan decodes only the fields it needs, so a
 // runtime.jsonl of any size costs a line at a time, and only lines containing marker are
 // unmarshalled.
 func HookCoverage(logPath, marker string, harnesses ...string) sessionsync.LiveCoverage {
 	var coverage sessionsync.LiveCoverage
-	for _, path := range writer.RetainedLogPaths(logPath) {
+	for _, path := range writer.LocalViewLogPaths(logPath) {
 		f, err := os.Open(path)
 		if err != nil {
 			continue

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -261,6 +262,108 @@ func TestRootSession(t *testing.T) {
 	}
 	if got[15] == got[16] || got[17] != got[15] {
 		t.Errorf("chat system messages: sessions %v, want repo a's two calls together and repo b apart", got[15:])
+	}
+}
+
+// keyedRecorder is a recorder that keys sessions, as the events analyzer does with keyed metadata.
+type keyedRecorder struct {
+	recorder
+	key []byte
+}
+
+func (r *keyedRecorder) SessionKey() []byte { return r.key }
+
+// With a session key (the events analyzer's keyed metadata), a root session id is an HMAC under it:
+// still one id for every call of a conversation, the same on every replica that shares the key, and
+// not the unkeyed digest anyone could compute from a guessed first message.
+func TestRootSessionKeyed(t *testing.T) {
+	body := []byte(`{"model":"m","system":"You are the HR assistant.","messages":[{"role":"user","content":"am I being laid off"}]}`)
+	sessions := func(analyzer Analyzer, rec *recorder) []string {
+		p := New(Config{Analyzers: []Analyzer{analyzer}})
+		for _, id := range []string{"c1", "c2"} {
+			p.Handle(context.Background(), &gateway.Call{Gateway: "pk", ID: id, Phase: gateway.PhaseRequest, Protocol: llm.AnthropicMessages, Body: body,
+				Client: gateway.Client{Identity: gateway.Identity{User: "alice"}}})
+		}
+		p.Close()
+		out := make([]string, len(rec.turns))
+		for i, turn := range rec.turns {
+			out[i] = turn.SessionID
+		}
+		return out
+	}
+	plainRec := &recorder{}
+	plain := sessions(plainRec, plainRec)
+	key := []byte(strings.Repeat("0123456789abcdef", 4))
+	keyed1 := &keyedRecorder{key: key}
+	keyed := sessions(keyed1, &keyed1.recorder)
+	replica := &keyedRecorder{key: key}
+	again := sessions(replica, &replica.recorder)
+	other := &keyedRecorder{key: []byte(strings.Repeat("fedcba9876543210", 4))}
+	otherKey := sessions(other, &other.recorder)
+	if len(keyed) != 2 || !strings.HasPrefix(keyed[0], "root:") || keyed[1] != keyed[0] || len(keyed[0]) != len(plain[0]) {
+		t.Fatalf("keyed sessions %v, plain %v", keyed, plain)
+	}
+	if keyed[0] == plain[0] || otherKey[0] == keyed[0] {
+		t.Errorf("keyed %s, plain %s, other key %s: want three different roots", keyed[0], plain[0], otherKey[0])
+	}
+	if again[0] != keyed[0] {
+		t.Errorf("a replica with the same key named the conversation %s, not %s", again[0], keyed[0])
+	}
+}
+
+// With a session key, a log line about a call names it by the id the gateway sent, which finds it
+// in the gateway's logs, and by the keyed id its findings and own session carry, which joins those
+// records to the line; so does the line of a call whose analysis failed and found nothing. Without a key it names the
+// call by the id the gateway sent alone.
+func TestCallLogLinesJoinKeyedFindings(t *testing.T) {
+	type line struct {
+		Msg         string `json:"msg"`
+		CallID      string `json:"call_id"`
+		KeyedCallID string `json:"keyed_call_id"`
+	}
+	run := func(key []byte) ([]line, []Finding) {
+		var logged strings.Builder
+		rec := &keyedRecorder{key: key, recorder: recorder{findings: []Finding{{Rule: "r", Severity: SeverityHigh}}}}
+		sink := &memSink{}
+		p := New(Config{Analyzers: []Analyzer{rec}, Policy: &policyFake{}, Routes: []Route{{Name: "all", Sink: sink}},
+			Log: slog.New(slog.NewJSONHandler(&logged, nil))})
+		req := &llm.Request{Messages: []llm.Message{text(llm.RoleUser, "hi")}}
+		p.Handle(context.Background(), call("portkey-0123", req))
+		rec.findings, rec.err = nil, errors.New("boom")
+		p.Handle(context.Background(), call("portkey-0123", req))
+		p.Close()
+		var lines []line
+		for _, l := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
+			var parsed line
+			if json.Unmarshal([]byte(l), &parsed) == nil && parsed.CallID != "" {
+				lines = append(lines, parsed)
+			}
+		}
+		var findings []Finding
+		for _, r := range sink.got {
+			if f, ok := r.Value.(Finding); ok {
+				findings = append(findings, f)
+			}
+		}
+		return lines, findings
+	}
+	lines, findings := run([]byte(strings.Repeat("0123456789abcdef", 4)))
+	if len(lines) != 3 || len(findings) != 1 || !strings.HasPrefix(findings[0].CallID, "hmac:") {
+		t.Fatalf("keyed: log lines %+v, findings %+v", lines, findings)
+	}
+	for _, l := range lines {
+		if l.CallID != "portkey-0123" || l.KeyedCallID != findings[0].CallID {
+			t.Errorf("keyed: %s names the call %q and %q, want portkey-0123 and the finding's %q", l.Msg, l.CallID, l.KeyedCallID, findings[0].CallID)
+		}
+	}
+	lines, findings = run(nil)
+	if len(lines) != 3 || len(findings) != 1 || findings[0].CallID != "portkey-0123" {
+		t.Fatalf("plain: log lines %+v, findings %+v", lines, findings)
+	}
+	for _, l := range lines {
+		if l.CallID != "portkey-0123" || l.KeyedCallID != "" {
+			t.Errorf("plain: %s names the call %q and %q", l.Msg, l.CallID, l.KeyedCallID)
+		}
 	}
 }
 

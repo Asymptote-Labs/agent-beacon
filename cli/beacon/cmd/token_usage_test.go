@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/tokens"
@@ -317,5 +318,47 @@ func TestTokenUsageCoverageHarnessScopeIsCaseInsensitiveForUnknownRuntimes(t *te
 	}
 	if len(report.Runtimes) != 1 || report.Runtimes[0].Status != tokens.CoverageCovered || report.Runtimes[0].Tokens != 7 {
 		t.Fatalf("report = %+v, want the unknown runtime matched case-insensitively and covered", report.Runtimes)
+	}
+}
+
+// --since and --until take a duration back from now and a date as well as RFC3339 (issue #1493).
+func TestTokenUsageTimeFlagsTakeDurationsAndDates(t *testing.T) {
+	logPath := writeTokensFixtureLog(t)
+	previousNow := tokenUsageNow
+	tokenUsageNow = func() time.Time { return time.Date(2026, 6, 11, 10, 10, 0, 0, time.UTC) }
+	t.Cleanup(func() { tokenUsageNow = previousNow })
+	for _, tc := range []struct {
+		args []string
+		want int
+	}{
+		{[]string{"--since", "7m"}, 1}, // only the cost event at 10:05
+		{[]string{"--since", "1d"}, 4}, // every event
+		{[]string{"--until", "6m"}, 3}, // all but the cost event at 10:05
+		{[]string{"--until", "2026-06-10"}, 0},
+	} {
+		output := runTokenUsageCommand(t, append([]string{"--log-path", logPath, "--json"}, tc.args...)...)
+		var report tokens.Report
+		if err := json.Unmarshal([]byte(output), &report); err != nil {
+			t.Fatalf("%v: unmarshal JSON report: %v\n%s", tc.args, err, output)
+		}
+		if report.TotalEvents != tc.want {
+			t.Fatalf("%v: total events = %d, want %d", tc.args, report.TotalEvents, tc.want)
+		}
+	}
+}
+
+// A bad --since or --until names the flag and the forms it takes, not Go's layout string.
+func TestTokenUsageBadTimeFlagNamesTheFlag(t *testing.T) {
+	logPath := writeTokensFixtureLog(t)
+	for _, flag := range []string{"--since", "--until"} {
+		tokenUsageOpts = tokenUsageOptions{userMode: true}
+		if err := tokenUsageCmd.Flags().Parse([]string{"--log-path", logPath, flag, "last week"}); err != nil {
+			t.Fatalf("parse flags: %v", err)
+		}
+		err := runTokenUsage(tokenUsageCmd, nil)
+		want := "invalid " + flag + ` "last week": use a duration such as 24h or 7d, a date YYYY-MM-DD, or RFC3339`
+		if err == nil || err.Error() != want {
+			t.Fatalf("%s: error = %v; want %s", flag, err, want)
+		}
 	}
 }

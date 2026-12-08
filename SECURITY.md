@@ -31,7 +31,7 @@ notarized macOS package, build-provenance attestations), see the
 | Area | Default behavior |
 | --- | --- |
 | Capture | Local hooks, managed plugins, OpenTelemetry receivers on `127.0.0.1`, and read-only backfill from runtimes' own session stores |
-| Storage | Local `runtime.jsonl`, rotated at 10 MiB with five numbered archives; memory in a local `memory.db` readable by your account only (`0600`) |
+| Storage | Local `runtime.jsonl`, rotated at 10 MiB with 50 numbered archives (about 510 MiB); memory in a local `memory.db` readable by your account only (`0600`) |
 | Content handling | Secret redaction, sanitization, truncation, and event-size limits before anything is written or forwarded |
 | Memory | Candidates are drafted from traces, but only a person approves, edits, rejects, or supersedes them; every memory keeps its evidence |
 | Reuse | Local MCP tools read approved memory and never change it; writing an Agent Skill into a repository is an explicit CLI action |

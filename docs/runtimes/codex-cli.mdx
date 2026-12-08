@@ -40,6 +40,8 @@ This reads committed files under `$CODEX_HOME/sessions` when `CODEX_HOME` is non
 
 Use `beacon endpoint codex sync --print` to preview mapped events without writing the runtime log or advancing the cursor. Use `beacon endpoint codex status` to see which session files are present and how far Beacon has read each one.
 
+See [`beacon endpoint codex`](/cli/endpoint-codex) for the complete command and flag reference.
+
 Sync also records the context Codex sends the model on its own: every block of a developer-role message, and the blocks of a user-role message that Codex wrote rather than the person typed. Each block is a `session.context` event with the text in `gen_ai.system_instructions`, matched by rules as `e.gen_ai.system_instructions_text`, and `system_context.source: transcript`. The message's role and Codex's name for the block are kept in `raw.codex_context` (`role`, `content_item_kind`). None of them is a prompt.
 
 | Codex block | Role | `system_context.kind` | Text |

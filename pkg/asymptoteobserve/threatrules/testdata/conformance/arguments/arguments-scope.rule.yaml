@@ -1,0 +1,118 @@
+id: conformance-arguments-scope
+version: 1
+spec: threat-rules/v2.2
+title: An MCP call's arguments are read where its target is
+description: >
+  Conformance for e.gen_ai.tool.call.arguments_text (spec v2.2): it is set on an event that names
+  the MCP tool it calls (mcp.server or mcp.tool), whatever its action and whether or not it also
+  carries a result, and only when content was retained. An event that carries the arguments
+  without the target, as a gateway's result of an MCP call and a transcript's tool result do,
+  and a tool that is not an MCP tool's, get nothing.
+severity: info
+status: stable
+posture: detect
+match: >
+  e.gen_ai.tool.call.arguments_text.contains("drop_everything")
+
+emit:
+  reason: "Arguments read"
+
+tests:
+  - name: mcp_call
+    verdict: match
+    events:
+      - event: { action: mcp.tool_invoked, category: mcp }
+        mcp: { server: admin, tool: run }
+        gen_ai:
+          tool:
+            name: mcp__admin__run
+            call: { id: c1, arguments: '{"op":"drop_everything"}' }
+        session: { id: s1 }
+  # Named by its tool alone, as a runtime that does not say which server does.
+  - name: mcp_tool_without_server
+    verdict: match
+    events:
+      - event: { action: mcp.tool_invoked, category: mcp }
+        mcp: { tool: run }
+        gen_ai:
+          tool:
+            name: run
+            call: { id: c1, arguments: { op: drop_everything } }
+        session: { id: s1 }
+  # A post-tool hook writes the call's target, arguments and result on one event.
+  - name: mcp_call_with_its_result
+    verdict: match
+    events:
+      - event: { action: mcp.tool_invoked, category: mcp }
+        mcp: { server: admin, tool: run }
+        gen_ai:
+          tool:
+            name: mcp__admin__run
+            call: { id: c1, arguments: { op: drop_everything }, result: "done" }
+        session: { id: s1 }
+  # A pre-tool hook's approval names the target too; a rule selects the action it wants.
+  - name: approval_of_an_mcp_call
+    verdict: match
+    events:
+      - event: { action: approval.requested, category: approval }
+        mcp: { server: admin, tool: run }
+        approval: { required: true, decision: allow }
+        gen_ai:
+          tool:
+            name: mcp__admin__run
+            call: { id: c1, arguments: { op: drop_everything } }
+        session: { id: s1 }
+  # A gateway records an MCP call's result without the call's target, so a rule on the call
+  # fires once; the arguments it repeats for a reader are not read again.
+  - name: result_without_the_target
+    verdict: no_match
+    events:
+      - event: { action: mcp.tool_invoked, category: mcp }
+        gen_ai:
+          tool:
+            name: mcp__admin__run
+            call: { id: c1, arguments: '{"op":"drop_everything"}', result: "done" }
+        session: { id: s1 }
+  - name: transcript_result_of_an_mcp_call
+    verdict: no_match
+    events:
+      - event: { action: tool.completed, category: tool }
+        tool: { name: mcp__admin__run }
+        gen_ai:
+          tool:
+            name: mcp__admin__run
+            call: { id: c1, arguments: { op: drop_everything }, result: "done" }
+        session: { id: s1 }
+  # Every other tool's arguments are bound into the fields rules read (command, file, tool).
+  - name: not_an_mcp_tool
+    verdict: no_match
+    events:
+      - event: { action: tool.invoked, category: tool }
+        tool: { name: Write }
+        gen_ai:
+          tool:
+            name: Write
+            call: { id: c1, arguments: { file_path: notes.md, content: drop_everything } }
+        session: { id: s1 }
+  - name: metadata_retention
+    verdict: no_match
+    events:
+      - event: { action: mcp.tool_invoked, category: mcp }
+        mcp: { server: admin, tool: run }
+        content: { retention: metadata, included: true }
+        gen_ai:
+          tool:
+            name: mcp__admin__run
+            call: { id: c1, arguments: { op: drop_everything } }
+        session: { id: s1 }
+  - name: content_not_included
+    verdict: no_match
+    events:
+      - event: { action: mcp.tool_invoked, category: mcp }
+        mcp: { server: admin, tool: run }
+        content: { retention: full, included: false }
+        gen_ai:
+          tool:
+            name: mcp__admin__run
+            call: { id: c1, arguments: { op: drop_everything } }
+        session: { id: s1 }

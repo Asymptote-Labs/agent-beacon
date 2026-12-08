@@ -220,8 +220,8 @@ Filters can be combined to narrow the report to a time range, model, agent harne
 
 | Flag | Description |
 |------|-------------|
-| `--since <timestamp>` | Only include events at or after this RFC3339 timestamp |
-| `--until <timestamp>` | Only include events at or before this RFC3339 timestamp |
+| `--since <time>` | Only include events at or after this time: a duration back from now such as `24h` or `7d`, a date `YYYY-MM-DD` (local midnight), or an RFC3339 timestamp |
+| `--until <time>` | Only include events at or before this time, in the same forms as `--since` |
 | `--session <id>` | Filter to one session and include per-step detail |
 | `--model <name>` | Filter by model name |
 | `--harness <name>` | Filter by harness name |

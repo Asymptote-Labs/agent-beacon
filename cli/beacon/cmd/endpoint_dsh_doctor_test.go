@@ -284,40 +284,60 @@ func dshLogLine(method string, ts time.Time) string {
 }
 
 // Poll backfill writes into the same log, so on a busy machine the last hook event can sit several
-// rotations back. Every retained archive is read, not only the newest one.
-func TestDshHookCaptureReadsEveryRetainedArchive(t *testing.T) {
-	f := newDshDoctorFixture(t)
-	hookAt := f.installedAt.Add(time.Hour)
-	// The oldest retained slot holds the hook event; every newer file holds only poll events.
-	oldest := writer.DefaultRotateArchives
-	f.writeArchive(t, oldest, dshLogLine("hook", hookAt))
-	for i := oldest - 1; i >= 1; i-- {
-		f.writeArchive(t, i, dshLogLine("poll", hookAt.Add(time.Duration(oldest-i)*time.Second)))
-	}
-	f.event(t, "poll", hookAt.Add(time.Minute))
-	f.session(t, "sess-a", hookAt.Add(time.Minute))
+// rotations back. Every archive of the local view is read, not only the newest one, and none past
+// it: the archives forwarding keeps beyond the view are not the doctor's to read.
+func TestDshHookCaptureReadsEveryArchiveOfTheLocalView(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		hookIn int
+		want   string
+	}{
+		{"hook event in the oldest archive of the view", writer.LocalViewArchives, diagnostics.StatusOK},
+		{"hook event only past the view", writer.LocalViewArchives + 1, diagnostics.StatusWarn},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDshDoctorFixture(t)
+			hookAt := f.installedAt.Add(time.Hour)
+			// Every archive forwarding keeps exists; the one at hookIn holds the hook event and
+			// every newer file holds only poll events.
+			for i := writer.DefaultRotateArchives; i >= 1; i-- {
+				method := "poll"
+				if i == tc.hookIn {
+					method = "hook"
+				}
+				f.writeArchive(t, i, dshLogLine(method, hookAt.Add(time.Duration(tc.hookIn-i)*time.Second)))
+			}
+			f.event(t, "poll", hookAt.Add(time.Minute))
+			f.session(t, "sess-a", hookAt.Add(time.Minute))
 
-	if got := f.check(); got.Status != diagnostics.StatusOK || got.Evidence != "dsh_hook_events_observed" {
-		t.Fatalf("status/evidence = %s/%s, want ok when the last hook event is in archive .%d (%s)", got.Status, got.Evidence, oldest, got.Message)
+			if got := f.check(); got.Status != tc.want {
+				t.Fatalf("status = %s, want %s when the last hook event is in archive .%d (%s)", got.Status, tc.want, tc.hookIn, got.Message)
+			}
+		})
 	}
 }
 
-// Once every archive slot is in use, rotation has started discarding history. A session older than
-// the oldest retained event may have had hook events that are gone, so it is not reported as missed.
-func TestDshHookCaptureIgnoresSessionsOlderThanRetainedHistory(t *testing.T) {
+// A session older than the oldest event the doctor reads may have had hook events it cannot see,
+// so it is not reported as missed, even when the archives forwarding keeps past the local view
+// still hold its time.
+func TestDshHookCaptureIgnoresSessionsOlderThanTheLocalView(t *testing.T) {
 	f := newDshDoctorFixture(t)
 	historyStart := f.installedAt.Add(10 * time.Hour)
-	for i := writer.DefaultRotateArchives; i >= 1; i-- {
-		f.writeArchive(t, i, dshLogLine("poll", historyStart.Add(time.Duration(writer.DefaultRotateArchives-i)*time.Minute)))
+	at := func(archive int) time.Time {
+		return historyStart.Add(time.Duration(writer.DefaultRotateArchives-archive) * time.Minute)
 	}
-	f.session(t, "before-history", f.installedAt.Add(time.Hour))
+	for i := writer.DefaultRotateArchives; i >= 1; i-- {
+		f.writeArchive(t, i, dshLogLine("poll", at(i)))
+	}
+	viewStart := at(writer.LocalViewArchives)
+	f.session(t, "before-the-view", viewStart.Add(-time.Minute))
 
 	if got := f.check(); got.Status != diagnostics.StatusOK {
-		t.Fatalf("status = %s, want ok for a session older than the retained log history (%s)", got.Status, got.Message)
+		t.Fatalf("status = %s, want ok for a session older than the history the doctor reads (%s)", got.Status, got.Message)
 	}
 
-	// A session inside the retained history with no hook event is still flagged.
-	f.session(t, "inside-history", historyStart.Add(time.Hour))
+	// A session inside the history read with no hook event is still flagged.
+	f.session(t, "inside-the-view", viewStart.Add(time.Hour))
 	if got := f.check(); got.Status != diagnostics.StatusWarn || !strings.Contains(got.Message, "1 DeepSeek Harness session(s)") {
 		t.Fatalf("status = %s, want warn counting only the session inside the history (%s)", got.Status, got.Message)
 	}

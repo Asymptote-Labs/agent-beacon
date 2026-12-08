@@ -36,6 +36,9 @@ type tokenUsageOptions struct {
 
 var tokenUsageOpts tokenUsageOptions
 
+// tokenUsageNow is the time --since and --until durations count back from; tests replace it.
+var tokenUsageNow = time.Now
+
 var tokenUsageCmd = &cobra.Command{
 	Use:          "token-usage",
 	Short:        "Report token usage and attribution from Beacon runtime logs",
@@ -52,19 +55,13 @@ func runTokenUsage(cmd *cobra.Command, args []string) error {
 		Harness:    tokenUsageOpts.harness,
 		Repository: tokenUsageOpts.repository,
 	}
-	if since := strings.TrimSpace(tokenUsageOpts.since); since != "" {
-		parsed, err := time.Parse(time.RFC3339, since)
-		if err != nil {
-			return err
-		}
-		query.Since = parsed
+	now := tokenUsageNow()
+	var err error
+	if query.Since, err = parseTimeFlag("--since", tokenUsageOpts.since, now); err != nil {
+		return err
 	}
-	if until := strings.TrimSpace(tokenUsageOpts.until); until != "" {
-		parsed, err := time.Parse(time.RFC3339, until)
-		if err != nil {
-			return err
-		}
-		query.Until = parsed
+	if query.Until, err = parseTimeFlag("--until", tokenUsageOpts.until, now); err != nil {
+		return err
 	}
 	if tokenUsageOpts.coverage {
 		return runTokenCoverage(cmd, runtimeLog.EffectiveLogPath, query)
@@ -192,8 +189,8 @@ func init() {
 	tokenUsageCmd.Flags().BoolVar(&tokenUsageOpts.systemMode, "system", false, "Use system endpoint paths and the system collector service")
 	tokenUsageCmd.Flags().StringVar(&tokenUsageOpts.logPath, "log-path", "", "Runtime JSONL log path (defaults to the local runtime log; in CI point at the session log)")
 	tokenUsageCmd.Flags().BoolVar(&tokenUsageOpts.jsonOutput, "json", false, "Print the token usage report as JSON")
-	tokenUsageCmd.Flags().StringVar(&tokenUsageOpts.since, "since", "", "Only include events at or after this RFC3339 timestamp")
-	tokenUsageCmd.Flags().StringVar(&tokenUsageOpts.until, "until", "", "Only include events at or before this RFC3339 timestamp")
+	tokenUsageCmd.Flags().StringVar(&tokenUsageOpts.since, "since", "", "Only include events at or after this time: a duration back from now such as 24h or 7d, a date YYYY-MM-DD (local midnight), or RFC3339")
+	tokenUsageCmd.Flags().StringVar(&tokenUsageOpts.until, "until", "", "Only include events at or before this time: a duration back from now such as 24h or 7d, a date YYYY-MM-DD (local midnight), or RFC3339")
 	tokenUsageCmd.Flags().StringVar(&tokenUsageOpts.session, "session", "", "Filter to one session and include per-step detail")
 	tokenUsageCmd.Flags().StringVar(&tokenUsageOpts.model, "model", "", "Filter by model name")
 	tokenUsageCmd.Flags().StringVar(&tokenUsageOpts.harness, "harness", "", "Filter by harness name")

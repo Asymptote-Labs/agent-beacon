@@ -1,0 +1,86 @@
+---
+title: "beacon endpoint factory"
+description: "Collect endpoint telemetry from Factory Droid session records"
+---
+
+## Command overview
+
+`beacon endpoint factory` reads the committed session records Factory Droid keeps under `~/.factory/sessions` and converts them into Beacon [endpoint events](/concepts/core-concepts#endpoint-event).
+
+```bash title="Command syntax"
+beacon endpoint factory [command]
+```
+
+Factory Droid already supports live OTLP and hook telemetry. This command adds an after-the-fact local reader for records Factory commits under `~/.factory/sessions`, so historical sessions and sessions that ran without the live integrations are still represented in the local endpoint log. An explicit `--sessions-dir` reads another session directory instead.
+
+Every event is marked `harness.collection_method=poll`. Beacon sees committed session records rather than observing or controlling the agent as it works. Reading is local and offline. Nothing this command does reaches the network.
+
+`sync` recovers every committed assistant message. Token usage comes from the running totals Factory keeps in each session's `.settings.json`: `sync` emits a `token.usage` event with only what they grew by since the last sync, so `beacon token-usage` sums to the session's final total. It counts the session's own `tokenUsage`; `inclusiveTokenUsage` is used only when `tokenUsage` is absent and no child session is listed, because it adds child sessions, which are synced on their own. A total that goes down is treated as a rewritten file and counts nothing. Factory credits are not USD, so they stay in `raw` (`factory_credits_delta`, `factory_credits_total`) rather than `cost_usd`.
+
+## Commands
+
+| Command | Description |
+|---------|-------------|
+| `beacon endpoint factory sync` | Read new Factory session records into the runtime log |
+| `beacon endpoint factory status` | Show Factory sessions on this machine and how much has been collected |
+
+## Flags
+
+Both subcommands accept:
+
+| Flag | Description |
+|------|-------------|
+| `--sessions-dir <path>` | Factory session directory. Defaults to `~/.factory/sessions` |
+| `--state <path>` | Collector cursor file. Defaults to `~/.beacon/endpoint/state/factory.json` |
+| `--json` | Print the result as JSON |
+| `--user` | Use per-user endpoint paths. Enabled by default |
+| `--system` | Use system endpoint paths |
+
+`sync` also accepts:
+
+| Flag | Description |
+|------|-------------|
+| `--log-path <path>` | Runtime JSONL log path. Defaults to the resolved endpoint log |
+| `--print` | Print mapped events as JSON without writing them or advancing the cursor |
+| `--watch` | Sweep continuously on `--interval` instead of sweeping once and exiting |
+| `--interval <duration>` | Sweep interval for `--watch`. Defaults to `1m`, with a 5-second floor |
+| `--rotate-bytes <bytes>` | Rotate the runtime log at this many bytes while this sync writes it. Defaults to 10485760, the size every Beacon writer uses; must not be smaller. See [large backfills and log rotation](/runtimes/claude-code#large-backfills-and-log-rotation) |
+
+## Sweeping
+
+```bash title="Sweep once"
+beacon endpoint factory sync
+```
+
+```bash title="Preview without writing anything"
+beacon endpoint factory sync --print
+```
+
+`--print` is a dry run in both directions: it neither writes the runtime log nor advances the cursor.
+
+```bash title="Sweep continuously"
+beacon endpoint factory sync --watch --interval 5m
+```
+
+Unless the [scheduled session sync](/cli/endpoint-install#scheduled-session-sync) is on, nothing sweeps on its own. Run `sync` under whatever scheduler the platform already uses, or leave `--watch` running in the user context that owns Factory's session directory.
+
+A sweep reports lines it could not read, and a session whose record is only partly written is read on the next sweep instead of being recorded half-finished.
+
+## Status
+
+```bash title="Show Factory sessions and collection progress"
+beacon endpoint factory status
+```
+
+Status lists each session with its workspace, model, size, and how many of its lines Beacon has collected. `collected` means the cursor's recorded path, modification time, size, and settings timestamp all match the current session file and it has read at least as many lines as the file now holds.
+
+## Related
+
+<Columns cols={2}>
+  <Card title="Factory Droid" icon="code" href="/runtimes/factory-droid">
+    Telemetry coverage, OTLP and hook setup, session-file recovery, and known gaps for the runtime.
+  </Card>
+  <Card title="Hooks" icon="plug" href="/cli/hooks">
+    Install and inspect live Factory Droid hook telemetry.
+  </Card>
+</Columns>
