@@ -64,6 +64,8 @@ type composerData struct {
 	CreatedAt                   jsonTimeOrNumber         `json:"createdAt"`
 	LastUpdatedAt               jsonTimeOrNumber         `json:"lastUpdatedAt"`
 	FullConversationHeadersOnly []conversationHeader     `json:"fullConversationHeadersOnly"`
+	HeaderLog                   *composerHeaderLog       `json:"headerLog"`
+	WorkspaceIdentifier         *workspaceIdentifier     `json:"workspaceIdentifier"`
 	ModelConfig                 *composerModelConfig     `json:"modelConfig"`
 	Context                     map[string]interface{}   `json:"context"`
 	LatestConversationSummary   *latestConversationState `json:"latestConversationSummary"`
@@ -77,6 +79,21 @@ type composerData struct {
 
 type composerModelConfig struct {
 	ModelName string `json:"modelName"`
+}
+
+// composerHeaderLog describes where Cursor 3.33 and later keep a composer's conversation headers:
+// no longer inline in fullConversationHeadersOnly (written empty) but in ChunkCount
+// `composerConvHeaders:<composerId>:<chunk>` keys, Count headers in all.
+type composerHeaderLog struct {
+	ChunkCount int `json:"chunkCount"`
+	Count      int `json:"count"`
+}
+
+// workspaceIdentifier is the folder a Cursor 3.33+ composer was opened in.
+type workspaceIdentifier struct {
+	URI struct {
+		FSPath string `json:"fsPath"`
+	} `json:"uri"`
 }
 
 type conversationHeader struct {

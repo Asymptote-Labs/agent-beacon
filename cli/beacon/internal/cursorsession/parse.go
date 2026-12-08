@@ -144,6 +144,10 @@ func coerceTranscriptCandidates(v interface{}) []transcriptRecord {
 }
 
 func appendTranscriptMessage(out *[]Record, pending map[string]Record, msg map[string]interface{}, baseID string, ts int64, fallbackRole, fallbackModel string, order int) int {
+	nested := nestedTranscriptMessage(msg)
+	if nested != nil {
+		msg = nested
+	}
 	role := normalizeRole(firstNonEmpty(pickString(msg, "role"), fallbackRole))
 	model := firstNonEmpty(pickString(msg, "modelId", "model"), fallbackModel)
 	used, limit := contextFromAny(msg)
@@ -167,7 +171,11 @@ func appendTranscriptMessage(out *[]Record, pending map[string]Record, msg map[s
 			*out = append(*out, Record{Order: order, NativeID: baseID, Type: "agent_text", TimestampMS: ts, ContextUsedTokens: used, ContextLimitTokens: limit, Content: text, Model: model})
 			order++
 		}
-		for _, call := range toolCallsFromMessage(msg) {
+		calls := toolCallsFromMessage(msg)
+		if nested != nil {
+			calls = append(calls, toolUseBlocks(msg)...)
+		}
+		for _, call := range calls {
 			r := transcriptToolCall(call, baseID, ts, order)
 			r.ContextUsedTokens = used
 			r.ContextLimitTokens = limit
@@ -176,6 +184,11 @@ func appendTranscriptMessage(out *[]Record, pending map[string]Record, msg map[s
 			order++
 		}
 		return order
+	}
+	if nested != nil && role == "tool" {
+		r := transcriptToolResult(toolResultFromText(messageText(msg)), baseID, ts, order, pending)
+		*out = append(*out, r)
+		return order + 1
 	}
 	if text := messageText(msg); text != "" {
 		*out = append(*out, Record{Order: order, NativeID: baseID, Type: "agent_text", TimestampMS: ts, ContextUsedTokens: used, ContextLimitTokens: limit, Content: text, Model: model})
@@ -567,6 +580,11 @@ func compactionSummary(c composerData) map[string]interface{} {
 func (s *Store) resolveComposerWorkspace(db queryRower, id string, composer composerData) string {
 	if path := directoryFromContext(composer.Context); path != "" {
 		return path
+	}
+	if composer.WorkspaceIdentifier != nil {
+		if path := strings.TrimSpace(composer.WorkspaceIdentifier.URI.FSPath); path != "" {
+			return path
+		}
 	}
 	for i, header := range composer.FullConversationHeadersOnly {
 		if i >= 8 {

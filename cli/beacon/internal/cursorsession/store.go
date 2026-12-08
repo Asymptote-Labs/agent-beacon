@@ -23,6 +23,7 @@ const (
 	composerDataEnd    = "composerData;"
 	bubblePrefix       = "bubbleId:"
 	contentPrefix      = "composer.content."
+	convHeadersPrefix  = "composerConvHeaders:"
 )
 
 type Store struct {
@@ -127,6 +128,7 @@ func (s *Store) listGlobalStorage() ([]TraceRef, error) {
 		if err := json.Unmarshal(value, &composer); err != nil {
 			continue
 		}
+		composer.FullConversationHeadersOnly = conversationHeaders(db, id, composer)
 		if len(composer.FullConversationHeadersOnly) == 0 {
 			continue
 		}
@@ -267,6 +269,39 @@ func (s *Store) Read(ref TraceRef) ([]Record, error) {
 	}
 }
 
+// conversationHeaders is the composer's conversation headers, in order. Composers written before
+// Cursor 3.33 hold them inline; later ones leave fullConversationHeadersOnly empty and page them
+// into composerConvHeaders keys whose zero-padded chunk suffix sorts in order, with headerLog
+// saying how many chunks and headers are current. Only those are read: a key past ChunkCount or a
+// header past Count is a leftover of a longer earlier generation of the conversation.
+func conversationHeaders(db *sql.DB, id string, composer composerData) []conversationHeader {
+	if len(composer.FullConversationHeadersOnly) > 0 || composer.HeaderLog == nil || composer.HeaderLog.Count <= 0 || composer.HeaderLog.ChunkCount <= 0 {
+		return composer.FullConversationHeadersOnly
+	}
+	prefix := convHeadersPrefix + id + ":"
+	rows, err := db.Query(`SELECT value FROM cursorDiskKV WHERE key >= ? AND key < ? ORDER BY key LIMIT ?`, prefix, convHeadersPrefix+id+";", composer.HeaderLog.ChunkCount)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var headers []conversationHeader
+	for rows.Next() {
+		var value []byte
+		if rows.Scan(&value) != nil {
+			continue
+		}
+		var chunk []conversationHeader
+		if json.Unmarshal(value, &chunk) != nil {
+			continue
+		}
+		headers = append(headers, chunk...)
+	}
+	if len(headers) > composer.HeaderLog.Count {
+		headers = headers[:composer.HeaderLog.Count]
+	}
+	return headers
+}
+
 func (s *Store) readGlobalStorage(ref TraceRef) ([]Record, error) {
 	db, err := sessionsync.OpenSQLite(s.GlobalDBPath, "busy_timeout(1000)")
 	if err != nil {
@@ -285,6 +320,7 @@ func (s *Store) readGlobalStorage(ref TraceRef) ([]Record, error) {
 	if err := json.Unmarshal(raw, &composer); err != nil {
 		return nil, err
 	}
+	composer.FullConversationHeadersOnly = conversationHeaders(db, id, composer)
 	records := make([]Record, 0, len(composer.FullConversationHeadersOnly))
 	model := ""
 	if composer.ModelConfig != nil {
