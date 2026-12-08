@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -90,7 +91,8 @@ func TestRenderCursorCloudSetupWritesExcludedHooks(t *testing.T) {
 	}
 	for _, want := range []string{
 		`BEACON_VERSION="v1.3.60"`,
-		`tar -xzf "/tmp/beacon/${ARCHIVE}" -C /tmp/beacon/bin beacon-hooks`,
+		// Root owns the binary every hook runs, not the uid stored in the release archive.
+		`tar --no-same-owner -xzf "/tmp/beacon/${ARCHIVE}" -C /tmp/beacon/bin beacon-hooks`,
 		`cat > "$REPO_ROOT/.cursor/hooks.json" <<'BEACON_HOOKS'`,
 		`"afterAgentThought"`,
 		`BEACON_ORIGIN=cloud BEACON_RUN_PROVIDER=cursor_cloud`,
@@ -160,6 +162,8 @@ func TestRenderClaudeWebSetupUsesLocalSettings(t *testing.T) {
 	got := renderClaudeWebSetup("v0.0.50")
 	for _, want := range []string{
 		`BEACON_VERSION="v0.0.50"`,
+		// Root owns the binaries the hooks run, not the uid stored in the release archive.
+		`tar --no-same-owner -xzf "/tmp/beacon/${ARCHIVE}" -C /tmp/beacon/bin`,
 		`REPO_ROOT="${BEACON_CLOUD_REPO_DIR:-}"`,
 		`find /home/user`,
 		`.claude/settings.local.json`,
@@ -410,11 +414,57 @@ func TestGCSSetupApplyRerunsForTheSamePrefix(t *testing.T) {
 	}
 }
 
+func TestGCSSetupApplyCreatesAMissingServiceAccount(t *testing.T) {
+	setGCSSetupOpts(t, "agent-traces")
+	calls := fakeGCloud(t, func(args []string) (string, string, error) {
+		switch {
+		case args[1] == "iam" && args[3] == "describe":
+			return "", "ERROR: (gcloud.iam.service-accounts.describe) NOT_FOUND: Unknown service account. This command is authenticated as someone@example.com which is the active account specified by the [core/account] property\n", errors.New("exit status 1")
+		case args[1] == "storage" && args[3] == "describe":
+			return "True\n", "", nil
+		case args[3] == "get-iam-policy":
+			return `{"bindings": [], "etag": "CAE="}`, "", nil
+		}
+		return "", "", nil
+	})
+	if err := runCloudGCSSetup(nil, nil); err != nil {
+		t.Fatalf("runCloudGCSSetup: %v", err)
+	}
+	want := shellCommand("gcloud", "iam", "service-accounts", "create", "uploader", "--project", "asymptote-code", "--display-name", "Beacon cloud trace uploader")
+	if !strings.Contains(strings.Join(*calls, "\n"), want) {
+		t.Fatalf("apply ran\n%s\nwant it to create the account: %s", strings.Join(*calls, "\n"), want)
+	}
+}
+
+func TestGCSSetupApplyRefusesToCreateAMissingAccountInAnotherProject(t *testing.T) {
+	setGCSSetupOpts(t, "agent-traces")
+	cloudOpts.serviceAccount = "uploader@other-project.iam.gserviceaccount.com"
+	calls := fakeGCloud(t, func(args []string) (string, string, error) {
+		switch {
+		case args[1] == "iam" && args[3] == "describe":
+			return "", "ERROR: (gcloud.iam.service-accounts.describe) NOT_FOUND: Unknown service account.\n", errors.New("exit status 1")
+		case args[1] == "storage" && args[3] == "describe":
+			return "True\n", "", nil
+		}
+		return "", "", nil
+	})
+	err := runCloudGCSSetup(nil, nil)
+	if err == nil || !strings.Contains(err.Error(), "uploader@other-project.iam.gserviceaccount.com does not exist") {
+		t.Fatalf("runCloudGCSSetup error = %v, want it to report the missing account", err)
+	}
+	for _, call := range *calls {
+		if strings.Contains(call, "service-accounts create") {
+			t.Fatalf("apply ran %q, want no account created in --project", call)
+		}
+	}
+}
+
 func TestGCSSetupClassifiesNotFoundOutput(t *testing.T) {
 	for _, text := range []string{
 		"ERROR: bucket not found",
 		"HTTPError 400: Service account example does not exist.",
 		"One or more URLs matched no objects.",
+		"ERROR: (gcloud.iam.service-accounts.describe) NOT_FOUND: Unknown service account.",
 	} {
 		if !isNotFoundOutput(text) {
 			t.Fatalf("isNotFoundOutput(%q) = false, want true", text)
@@ -487,7 +537,7 @@ func TestS3UploadPolicyScopesToPrefix(t *testing.T) {
 func TestCloudPrintHooksRejectsLogPathOutsideSandbox(t *testing.T) {
 	prev := cloudOpts
 	t.Cleanup(func() { cloudOpts = prev })
-	for _, cmd := range []*cobra.Command{cloudClaudeWebPrintHooksCmd, cloudCursorPrintHooksCmd} {
+	for _, cmd := range []*cobra.Command{cloudClaudeWebPrintHooksCmd, cloudCursorPrintHooksCmd, cloudModalPrintHooksCmd} {
 		cloudOpts.binaryPath = "/tmp/beacon/bin/beacon-hooks"
 		for _, logPath := range []string{"/workspace/.beacon/runtime.jsonl", "/tmp/beacon/../etc/runtime.jsonl", "/tmp/beacon"} {
 			cloudOpts.logPath = logPath
@@ -512,6 +562,9 @@ func TestCloudSetupRefusesVersionsThatAreNotReleaseTags(t *testing.T) {
 		if _, err := renderCursorCloudSetup(version, false); err == nil {
 			t.Errorf("renderCursorCloudSetup(%q) rendered a script", version)
 		}
+		if _, err := renderModalSetup(version); err == nil {
+			t.Errorf("renderModalSetup(%q) rendered a script", version)
+		}
 	}
 }
 
@@ -522,13 +575,13 @@ func TestRenderCursorCloudSetupClosesItsHooksHereDocument(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		opening := "<<'" + cursorHooksDelimiter + "'\n"
+		opening := "<<'" + cloudHooksDelimiter + "'\n"
 		start := strings.Index(got, opening)
 		if start < 0 {
 			t.Fatalf("no quoted here-document in:\n%s", got)
 		}
 		body := got[start+len(opening):]
-		end := strings.Index(body, "\n"+cursorHooksDelimiter+"\n")
+		end := strings.Index(body, "\n"+cloudHooksDelimiter+"\n")
 		if end < 0 {
 			t.Fatalf("here-document never closes:\n%s", got)
 		}
