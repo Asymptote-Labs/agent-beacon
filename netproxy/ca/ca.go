@@ -50,8 +50,10 @@ type Authority struct {
 	now   func() time.Time
 }
 
-// New creates a new CA valid for validity, with a fresh P-256 key.
-func New(name string, validity time.Duration) (*Authority, error) {
+// New creates a new CA valid for validity, with a fresh P-256 key. When domains are given, the CA
+// carries them as critical name constraints: it can sign only for those domains and the hosts
+// under them, so its key is useless for impersonating any other site.
+func New(name string, validity time.Duration, domains []string) (*Authority, error) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		return nil, err
@@ -72,6 +74,10 @@ func New(name string, validity time.Duration) (*Authority, error) {
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
 		// Good for TLS server certificates only, so its key cannot sign for code or mail.
 		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	if len(domains) > 0 {
+		tmpl.PermittedDNSDomains = domains
+		tmpl.PermittedDNSDomainsCritical = true
 	}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, key.Public(), key)
 	if err != nil {
@@ -133,8 +139,9 @@ func parseKey(b *pem.Block) (crypto.Signer, error) {
 // LoadOrCreate loads the CA kept in dir, or creates one there. The directory must be a real
 // directory owned by the running account with no access for anyone else, and the files in it must
 // be regular files owned by that account, so no other account can plant a CA certificate or key
-// for this one to trust or load. A CA that has expired, or will within a day, is refused.
-func LoadOrCreate(dir, name string, validity time.Duration) (*Authority, error) {
+// for this one to trust or load. A new CA is constrained to domains (see New). A stored CA that
+// has expired, or will within a day, or whose constraints leave out one of domains, is refused.
+func LoadOrCreate(dir, name string, validity time.Duration, domains []string) (*Authority, error) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return nil, err
 	}
@@ -144,11 +151,11 @@ func LoadOrCreate(dir, name string, validity time.Duration) (*Authority, error) 
 	certPath, keyPath := filepath.Join(dir, CertFile), filepath.Join(dir, KeyFile)
 	switch err := checkOwned(keyPath, false); {
 	case err == nil:
-		return load(certPath, keyPath)
+		return load(certPath, keyPath, domains)
 	case !errors.Is(err, os.ErrNotExist):
 		return nil, err
 	}
-	a, err := New(name, validity)
+	a, err := New(name, validity, domains)
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +174,7 @@ func LoadOrCreate(dir, name string, validity time.Duration) (*Authority, error) 
 	return a, nil
 }
 
-func load(certPath, keyPath string) (*Authority, error) {
+func load(certPath, keyPath string, domains []string) (*Authority, error) {
 	if err := checkOwned(certPath, false); err != nil {
 		return nil, err
 	}
@@ -187,7 +194,29 @@ func load(certPath, keyPath string) (*Authority, error) {
 		return nil, fmt.Errorf("ca: the CA in %s expires %s; remove the directory, and the CA from the keychain, to create a new one",
 			filepath.Dir(certPath), exp.Format(time.RFC3339))
 	}
+	for _, d := range domains {
+		if !a.Permits(d) {
+			return nil, fmt.Errorf("ca: the CA in %s can sign only for %s, not %s; remove the directory, and the CA from the keychain, to create one for the current hosts",
+				filepath.Dir(certPath), strings.Join(a.cert.PermittedDNSDomains, ", "), d)
+		}
+	}
 	return a, nil
+}
+
+// Permits reports whether the CA's name constraints allow it to sign for host. A CA without
+// constraints permits every host.
+func (a *Authority) Permits(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if len(a.cert.PermittedDNSDomains) == 0 {
+		return true
+	}
+	for _, d := range a.cert.PermittedDNSDomains {
+		d = strings.ToLower(d)
+		if host == d || strings.HasSuffix(host, "."+d) {
+			return true
+		}
+	}
+	return false
 }
 
 // checkOwned refuses a path that is a link, is not a directory (dir) or regular file, is owned by

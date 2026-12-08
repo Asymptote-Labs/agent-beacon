@@ -56,7 +56,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	authority, err := ca.LoadOrCreate(*caDir, "Beacon Local CA (development)", 2*365*24*time.Hour)
+	authority, err := ca.LoadOrCreate(*caDir, "Beacon Local CA (development)", 2*365*24*time.Hour, hosts.Domains())
 	if err != nil {
 		return err
 	}

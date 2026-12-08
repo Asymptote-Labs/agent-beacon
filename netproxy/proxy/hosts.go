@@ -42,6 +42,21 @@ func ParseHosts(entries []string) (Hosts, error) {
 // Entries returns the normalized entries, in the order given.
 func (h Hosts) Entries() []string { return append([]string(nil), h.entries...) }
 
+// Domains returns each entry without its leading dot, once: the domains a CA for this list must
+// be able to sign for.
+func (h Hosts) Domains() []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, e := range h.entries {
+		d := strings.TrimPrefix(e, ".")
+		if !seen[d] {
+			seen[d] = true
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
 // Match reports whether host is on the list.
 func (h Hosts) Match(host string) bool {
 	host = normalizeHost(host)

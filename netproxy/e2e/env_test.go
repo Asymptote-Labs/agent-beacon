@@ -44,21 +44,23 @@ func newEnv(t *testing.T, hosts ...string) *env {
 
 func newEnvWithTap(t *testing.T, tap proxy.Tap, hosts ...string) *env {
 	t.Helper()
-	proxyCA, err := ca.New("Beacon Test Proxy CA", 24*time.Hour)
+	list, err := proxy.ParseHosts(hosts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	upCA, err := ca.New("Test Upstream CA", 24*time.Hour)
+	// The proxy's CA is constrained to the listed hosts, as the daemon's is, so every test also
+	// shows clients accept certificates from a name-constrained root.
+	proxyCA, err := ca.New("Beacon Test Proxy CA", 24*time.Hour, list.Domains())
+	if err != nil {
+		t.Fatal(err)
+	}
+	upCA, err := ca.New("Test Upstream CA", 24*time.Hour, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	e := &env{t: t, proxyCA: proxyCA, upCA: upCA, routes: map[string]string{}}
 	if rt, ok := tap.(*recordTap); ok {
 		e.tap = rt
-	}
-	list, err := proxy.ParseHosts(hosts)
-	if err != nil {
-		t.Fatal(err)
 	}
 	var logOut io.Writer = io.Discard
 	if testing.Verbose() {

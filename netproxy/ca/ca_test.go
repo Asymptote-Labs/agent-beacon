@@ -12,7 +12,7 @@ import (
 )
 
 func TestLeafVerifiesForItsHostOnly(t *testing.T) {
-	a, err := New("Test CA", time.Hour*24*30)
+	a, err := New("Test CA", time.Hour*24*30, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -36,7 +36,7 @@ func TestLeafVerifiesForItsHostOnly(t *testing.T) {
 }
 
 func TestLeafIsCachedUntilHalfItsLife(t *testing.T) {
-	a, err := New("Test CA", time.Hour*24*30)
+	a, err := New("Test CA", time.Hour*24*30, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +55,7 @@ func TestLeafIsCachedUntilHalfItsLife(t *testing.T) {
 }
 
 func TestLeafNeverOutlivesTheCA(t *testing.T) {
-	a, err := New("Test CA", time.Hour)
+	a, err := New("Test CA", time.Hour, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -66,8 +66,8 @@ func TestLeafNeverOutlivesTheCA(t *testing.T) {
 }
 
 func TestParseRoundTripAndMismatch(t *testing.T) {
-	a, _ := New("A", time.Hour)
-	b, _ := New("B", time.Hour)
+	a, _ := New("A", time.Hour, nil)
+	b, _ := New("B", time.Hour, nil)
 	keyA, _ := a.KeyPEM()
 	keyB, _ := b.KeyPEM()
 	if _, err := Parse(a.CertPEM(), keyA); err != nil {
@@ -91,11 +91,11 @@ const month = 30 * 24 * time.Hour
 
 func TestLoadOrCreateKeepsTheKeyPrivate(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "netd")
-	a, err := LoadOrCreate(dir, "Test CA", month)
+	a, err := LoadOrCreate(dir, "Test CA", month, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, err := LoadOrCreate(dir, "Test CA", month)
+	b, err := LoadOrCreate(dir, "Test CA", month, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestLoadOrCreateKeepsTheKeyPrivate(t *testing.T) {
 	if err := os.Chmod(filepath.Join(dir, KeyFile), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadOrCreate(dir, "Test CA", month); err == nil {
+	if _, err := LoadOrCreate(dir, "Test CA", month, nil); err == nil {
 		t.Fatal("a key readable by other accounts was loaded")
 	}
 }
@@ -135,7 +135,7 @@ func TestLoadOrCreateRefusesADirectoryOthersCanReach(t *testing.T) {
 	if err := os.Chmod(dir, 0o777); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadOrCreate(dir, "Test CA", month); err == nil {
+	if _, err := LoadOrCreate(dir, "Test CA", month, nil); err == nil {
 		t.Fatal("a directory writable by everyone was used")
 	}
 	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
@@ -149,14 +149,14 @@ func TestLoadOrCreateRefusesLinks(t *testing.T) {
 	}
 	base := t.TempDir()
 	real := filepath.Join(base, "real")
-	if _, err := LoadOrCreate(real, "Test CA", month); err != nil {
+	if _, err := LoadOrCreate(real, "Test CA", month, nil); err != nil {
 		t.Fatal(err)
 	}
 	link := filepath.Join(base, "link")
 	if err := os.Symlink(real, link); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadOrCreate(link, "Test CA", month); err == nil {
+	if _, err := LoadOrCreate(link, "Test CA", month, nil); err == nil {
 		t.Fatal("a linked directory was used")
 	}
 	other := filepath.Join(base, "other")
@@ -166,7 +166,7 @@ func TestLoadOrCreateRefusesLinks(t *testing.T) {
 	if err := os.Symlink(filepath.Join(real, KeyFile), filepath.Join(other, KeyFile)); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadOrCreate(other, "Test CA", month); err == nil {
+	if _, err := LoadOrCreate(other, "Test CA", month, nil); err == nil {
 		t.Fatal("a linked key was loaded")
 	}
 }
@@ -181,7 +181,7 @@ func TestLoadOrCreateRecoversFromAnInterruptedCreation(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, CertFile), []byte("half written"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	a, err := LoadOrCreate(dir, "Test CA", month)
+	a, err := LoadOrCreate(dir, "Test CA", month, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -193,10 +193,53 @@ func TestLoadOrCreateRecoversFromAnInterruptedCreation(t *testing.T) {
 
 func TestLoadOrCreateRefusesAnExpiringCA(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "netd")
-	if _, err := LoadOrCreate(dir, "Test CA", time.Hour); err != nil {
+	if _, err := LoadOrCreate(dir, "Test CA", time.Hour, nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadOrCreate(dir, "Test CA", time.Hour); err == nil {
+	if _, err := LoadOrCreate(dir, "Test CA", time.Hour, nil); err == nil {
 		t.Fatal("a CA expiring within the day was loaded")
+	}
+}
+
+// A constrained CA signs certificates that verify for its domains and the hosts under them, and a
+// certificate it signs for any other host does not verify, even though it can be minted.
+func TestNameConstraintsLimitWhatTheCACanSignFor(t *testing.T) {
+	a, err := New("Test CA", month, []string{"claude.ai", "api.granola.ai"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(a.Certificate())
+	for host, want := range map[string]bool{
+		"claude.ai":         true,
+		"ws.api.granola.ai": true,
+		"granola.ai":        false,
+		"example.com":       false,
+		"notclaude.ai":      false,
+	} {
+		if got := a.Permits(host); got != want {
+			t.Errorf("Permits(%q) = %v, want %v", host, got, want)
+		}
+		c, err := a.Leaf(host)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = c.Leaf.Verify(x509.VerifyOptions{Roots: roots, DNSName: host})
+		if (err == nil) != want {
+			t.Errorf("leaf for %q: verify error %v, want verified %v", host, err, want)
+		}
+	}
+}
+
+func TestLoadOrCreateRefusesACAThatDoesNotCoverTheHosts(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "netd")
+	if _, err := LoadOrCreate(dir, "Test CA", month, []string{"claude.ai", "chatgpt.com"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadOrCreate(dir, "Test CA", month, []string{"claude.ai"}); err != nil {
+		t.Fatalf("a narrower host list was refused: %v", err)
+	}
+	if _, err := LoadOrCreate(dir, "Test CA", month, []string{"claude.ai", "granola.ai"}); err == nil {
+		t.Fatal("a CA that cannot sign for a listed host was loaded")
 	}
 }
