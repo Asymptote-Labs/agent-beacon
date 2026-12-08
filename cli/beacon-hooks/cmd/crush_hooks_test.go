@@ -177,7 +177,7 @@ func TestCrushEveryPayloadIsSilentAndExitsZero(t *testing.T) {
 					{leaf(written, "harness", "name"), "crush", "harness.name"},
 					{leaf(written, "harness", "collection_method"), "hook", "harness.collection_method"},
 					{leaf(written, "event", "fidelity"), "observed", "event.fidelity"},
-					{leaf(written, "session", "id"), "crush-sess-1", "session.id"},
+					{leaf(written, "session", "id"), getFirstStr(payload, "session_id"), "session.id"},
 				} {
 					if check.got != check.want {
 						t.Errorf("%s = %q, want %q", check.name, check.got, check.want)
@@ -278,7 +278,7 @@ func TestCrushPolicyAllowRecordsTheCall(t *testing.T) {
 		t.Fatalf("exit = %d, stdout = %q; want 0 and nothing", code, stdout)
 	}
 	event := crushOnly(t, logPath, "tool.invoked")
-	if got := leaf(event, "command", "command"); got != "go test ./..." {
+	if got := leaf(event, "command", "command"); got != "echo ok" {
 		t.Fatalf("command.command = %q", got)
 	}
 	if _, ok := event["approval"]; ok {
@@ -326,10 +326,10 @@ func TestCrushFileTools(t *testing.T) {
 		fixture, action, path, operation string
 		wantDiff                         bool
 	}{
-		{"post_tool_use_view", "file.read", "/repo/main.go", "read", false},
-		{"post_tool_use_edit", "file.modified", "/repo/main.go", "modify", true},
+		{"post_tool_use_view", "file.read", "/work/project/README.md", "read", false},
+		{"post_tool_use_edit", "file.modified", "/work/project/README.md", "modify", true},
 		{"post_tool_use_multiedit", "file.modified", "/repo/a.go", "modify", true},
-		{"post_tool_use_write", "file.modified", "/repo/new.txt", "create", true},
+		{"post_tool_use_write", "file.modified", "/work/project/notes.txt", "create", true},
 	} {
 		t.Run(tc.fixture, func(t *testing.T) {
 			logPath := crushTestSetup(t)
@@ -362,13 +362,12 @@ func TestCrushOtherToolsAreToolCompleted(t *testing.T) {
 
 func TestCrushMCPNames(t *testing.T) {
 	for _, tc := range []struct{ fixture, action, server, tool string }{
-		{"post_tool_use_mcp", "mcp.tool_invoked", "github", "create_issue"},
+		{"post_tool_use_mcp", "mcp.tool_invoked", "time", "get_current_time"},
 		// A cleaned/shortened name carries a 6-hex digest segment, which is not part of the tool.
 		{"post_tool_use_mcp_hashed", "mcp.tool_invoked", "my_server", "long_tool"},
 		// Legacy single-underscore form: the split is ambiguous, so no server is claimed.
 		{"post_tool_use_mcp_legacy", "mcp.tool_invoked", "", "my_server_do_thing"},
-		// The tool name decides, not a `server` argument the model passed.
-		{"pre_tool_use_mcp", "tool.invoked", "github", "create_issue"},
+		{"pre_tool_use_mcp", "tool.invoked", "time", "get_current_time"},
 	} {
 		t.Run(tc.fixture, func(t *testing.T) {
 			logPath := crushTestSetup(t)
@@ -418,7 +417,7 @@ func TestCrushTurnEndRecordsTheReply(t *testing.T) {
 	runCrushRaw(t, crushFixtureBytes(t, "turn_end"))
 	message := crushOnly(t, logPath, "agent.message")
 	raw, _ := json.Marshal(message["gen_ai"])
-	if !strings.Contains(string(raw), "All tests pass.") {
+	if !strings.Contains(string(raw), "All done: viewed, edited, wrote, ran commands.") {
 		t.Fatalf("agent.message gen_ai = %s, want the last assistant message", raw)
 	}
 	end := crushOnly(t, logPath, "tool.completed")
@@ -513,5 +512,47 @@ func TestCrushEnvironmentFillsMissingSessionAndEvent(t *testing.T) {
 	event := crushOnly(t, logPath, "session.started")
 	if leaf(event, "session", "id") != "env-sess" || leaf(event, "session", "working_directory") != "/env/cwd" {
 		t.Fatalf("session = %v", event["session"])
+	}
+}
+
+// Recorded from Crush v0.105.0: denying a permission sends PermissionResult "denied" and then a
+// PostToolUseFailure with error "User denied permission". The failure is a tool failure, not a
+// second approval: only PermissionResult carries the decision.
+func TestCrushDeniedPermissionFailureIsNotAnApproval(t *testing.T) {
+	logPath := crushTestSetup(t)
+	runCrushRaw(t, crushFixtureBytes(t, "post_tool_use_failure_denied"))
+	event := crushOnly(t, logPath, "tool.failed")
+	if _, ok := event["approval"]; ok {
+		t.Fatalf("tool failure carries an approval %v", event["approval"])
+	}
+	if callIDOfEvent(event) != "call_2" {
+		t.Fatalf("gen_ai.tool.call.id = %q", callIDOfEvent(event))
+	}
+}
+
+// Recorded: a turn that ends on a denied tool has an empty last_assistant_message. Recording an
+// empty agent.message would claim the agent said something.
+func TestCrushTurnEndWithEmptyReplyWritesNoMessage(t *testing.T) {
+	logPath := crushTestSetup(t)
+	runCrushRaw(t, crushFixtureBytes(t, "turn_end_empty_reply"))
+	for _, event := range crushEventsWritten(t, logPath) {
+		if leaf(event, "event", "action") == "agent.message" {
+			t.Fatalf("empty reply recorded as agent.message: %v", event)
+		}
+	}
+	crushOnly(t, logPath, "tool.completed")
+}
+
+// Recorded: PermissionRequest's tool_input is the permission's own params (absolute file_path,
+// old_content/new_content), not the model's tool input. The request must keep the tool and path.
+func TestCrushPermissionRequestFromARealEdit(t *testing.T) {
+	logPath := crushTestSetup(t)
+	runCrushRaw(t, crushFixtureBytes(t, "permission_request_edit"))
+	event := crushOnly(t, logPath, "approval.requested")
+	if leaf(event, "tool", "name") != "edit" {
+		t.Fatalf("tool.name = %q", leaf(event, "tool", "name"))
+	}
+	if got := leaf(event, "file", "path"); got != "/work/project/README.md" {
+		t.Fatalf("file.path = %q", got)
 	}
 }
