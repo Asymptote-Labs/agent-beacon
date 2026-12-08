@@ -164,3 +164,76 @@ func TestConversationHeadersQueryErrorSurfaces(t *testing.T) {
 		t.Fatal("conversationHeaders() on a closed database: error = nil, want the query error")
 	}
 }
+
+// A transcript is a twin only of a composer that is listed or still pending. A composer this
+// reader can never list (too short, a field of an unknown type, no header source it knows) keeps
+// its transcript, or the chat would be recorded from neither store.
+func TestTranscriptOfUnlistableComposerIsKept(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "state.vscdb")
+	writeCursorDB(t, dbPath, map[string]string{
+		"composerData:c-short":  `{}`,
+		"composerData:c-badtyp": `{"composerId":"c-badtyp","name":5,"fullConversationHeadersOnly":[]}`,
+		"composerData:c-nohdr":  `{"composerId":"c-nohdr","fullConversationHeadersOnly":[]}`,
+		"composerData:c-oddlog": `{"composerId":"c-oddlog","fullConversationHeadersOnly":[],"headerLog":"v2"}`,
+		"composerData:c-nolog":  `{"composerId":"c-nolog","fullConversationHeadersOnly":[],"headerLog":{"chunkCount":0,"count":0}}`,
+	})
+	ids := []string{"c-short", "c-badtyp", "c-nohdr", "c-oddlog", "c-nolog"}
+	projects := t.TempDir()
+	for _, id := range ids {
+		writeTranscript(t, filepath.Join(projects, "work", "agent-transcripts", id), id)
+	}
+	store, err := NewStore(dbPath, projects)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs, err := store.ListCollected()
+	if err != nil {
+		t.Fatalf("ListCollected() error = %v", err)
+	}
+	got := map[string]SourceKind{}
+	for _, ref := range refs {
+		got[ref.ID] = ref.Kind
+	}
+	for _, id := range ids {
+		if got[id] != SourceTranscript {
+			t.Errorf("%s: kind = %q, want its transcript kept", id, got[id])
+		}
+	}
+}
+
+// Cursor 3.33 writes a desktop subagent to both stores too. It is collected once, from its
+// composer, which carries the parent link only the subagent transcript knows.
+func TestSubagentTranscriptTwinOfListedComposer(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "state.vscdb")
+	writeCursorDB(t, dbPath, map[string]string{
+		"composerData:sub-1": `{"composerId":"sub-1","fullConversationHeadersOnly":[{"bubbleId":"u1","type":1}]}`,
+		"bubbleId:sub-1:u1":  `{"type":1,"text":"read the csv","createdAt":"2026-12-08T17:35:10.433Z"}`,
+	})
+	projects := t.TempDir()
+	writeTranscript(t, filepath.Join(projects, "work", "agent-transcripts", "parent-1", "subagents"), "sub-1")
+	store, err := NewStore(dbPath, projects)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs, err := store.ListCollected()
+	if err != nil {
+		t.Fatalf("ListCollected() error = %v", err)
+	}
+	if len(refs) != 1 {
+		t.Fatalf("ListCollected() = %+v, want the subagent once", refs)
+	}
+	if ref := refs[0]; ref.Kind != SourceGlobalStorage || ref.RelationshipType != "subagent" || ref.RelatedTo != "parent-1" {
+		t.Fatalf("ListCollected()[0] = %+v, want the composer linked to parent-1 as a subagent", ref)
+	}
+}
+
+func writeTranscript(t *testing.T, dir, id string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	line := `{"role":"user","message":{"content":[{"type":"text","text":"<user_query>\nhi\n</user_query>"}]}}` + "\n"
+	if err := os.WriteFile(filepath.Join(dir, id+".jsonl"), []byte(line), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}

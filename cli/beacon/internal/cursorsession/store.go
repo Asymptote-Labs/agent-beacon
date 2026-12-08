@@ -100,7 +100,7 @@ func (s *Store) list(dropTwins bool) ([]TraceRef, error) {
 		errs = append(errs, err)
 	}
 	if dropTwins {
-		transcripts = withoutTranscriptTwins(transcripts, composers)
+		transcripts = withoutTranscriptTwins(transcripts, refs, composers)
 	}
 	refs = append(refs, transcripts...)
 	sort.SliceStable(refs, func(i, j int) bool {
@@ -114,30 +114,42 @@ func (s *Store) list(dropTwins bool) ([]TraceRef, error) {
 
 // withoutTranscriptTwins drops an agent transcript that is the twin of a global-storage composer.
 //
-// Cursor 3.33 (Grok Build's desktop app) writes each desktop chat to both stores under one id.
-// Collected from both, the session was recorded twice: once from the composer, with its
-// reasoning, tool results and real workspace path, and again from the transcript, which has none
-// of those and a workspace decoded from a dash-encoded folder name. The composer is kept. A twin
-// is any transcript whose id has a composerData key, whether or not the composer's headers could
-// be read this sweep: otherwise a chat would be recorded from its transcript before its headers
-// are written, then again from the composer. A subagent transcript is its own trace and is never
-// a twin; a cursor-agent CLI chat has no composer and is kept.
-func withoutTranscriptTwins(transcripts []TraceRef, composers map[string]bool) []TraceRef {
+// Cursor 3.33 (Grok Build's desktop app) writes each desktop chat, and each subagent one spawns,
+// to both stores under one id. Collected from both, the session was recorded twice: once from the
+// composer, with its reasoning, tool results and real workspace path, and again from the
+// transcript, which has none of those and a workspace decoded from a dash-encoded folder name.
+// The composer is kept. Only a subagent's transcript says it is one, so that parent link is
+// carried onto the composer kept in its place.
+//
+// composers holds the composers that are listed or still pending: their headers are known to
+// exist (headerLog count > 0) but could not be read this sweep. A pending composer's twin is
+// dropped too, or the chat would be recorded from its transcript before its headers are written,
+// then again from the composer. A composer this reader can never list keeps its transcript, as
+// does a cursor-agent CLI chat, which has no composer.
+func withoutTranscriptTwins(transcripts, global []TraceRef, composers map[string]bool) []TraceRef {
 	if len(composers) == 0 {
 		return transcripts
 	}
+	listed := make(map[string]int, len(global))
+	for i, ref := range global {
+		listed[ref.ID] = i
+	}
 	kept := transcripts[:0:0]
 	for _, ref := range transcripts {
-		if ref.RelationshipType == "" && composers[ref.ID] {
+		if !composers[ref.ID] {
+			kept = append(kept, ref)
 			continue
 		}
-		kept = append(kept, ref)
+		if i, ok := listed[ref.ID]; ok && ref.RelationshipType != "" {
+			global[i].RelatedTo = ref.RelatedTo
+			global[i].RelationshipType = ref.RelationshipType
+		}
 	}
 	return kept
 }
 
-// listGlobalStorage is the composers with conversation headers, plus the id of every composer
-// that exists at all, headers or not.
+// listGlobalStorage is the composers with conversation headers, plus the ids of the composers
+// that are listed or still pending (see withoutTranscriptTwins).
 func (s *Store) listGlobalStorage() ([]TraceRef, map[string]bool, error) {
 	if !fileExists(s.GlobalDBPath) {
 		return nil, nil, nil
@@ -168,7 +180,6 @@ func (s *Store) listGlobalStorage() ([]TraceRef, map[string]bool, error) {
 		if id == "" {
 			continue
 		}
-		composers[id] = true
 		if len(value) <= 10 {
 			continue
 		}
@@ -178,12 +189,17 @@ func (s *Store) listGlobalStorage() ([]TraceRef, map[string]bool, error) {
 		}
 		composer.FullConversationHeadersOnly, err = conversationHeaders(db, id, composer)
 		if err != nil {
+			composers[id] = true
 			errs = append(errs, fmt.Errorf("Cursor composer %s: %w", id, err))
 			continue
 		}
 		if len(composer.FullConversationHeadersOnly) == 0 {
+			if log, ok := composer.headerLog(); ok && log.Count > 0 {
+				composers[id] = true
+			}
 			continue
 		}
+		composers[id] = true
 		updated := composer.LastUpdatedAt.Millis
 		if updated == 0 {
 			updated = composer.CreatedAt.Millis
