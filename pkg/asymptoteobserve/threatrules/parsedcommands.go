@@ -26,7 +26,8 @@ const ParsedCommandsLimit = shellcmd.LineLimit
 // (Command.ArgsText), argv and argv_raw (every word, wrappers included: its value, "" when
 // unknown, and as written), env, pipeline, stage, nested (inside a substitution or a command
 // line another command hands on), cwd (Command.Dir), file_effects, file_writes, file_reads with
-// script_sends, socket_redirects, runs_read, span, and earlier_stages and later_stages.
+// script_sends, socket_redirects, package_installs, runs_read, span, and earlier_stages and
+// later_stages.
 // SPEC.md ("Derived fields") is the contract for each; this is its reference derivation.
 //
 // It is exported so that another engine implementing the Threat Rules contract can derive the
@@ -115,6 +116,13 @@ func parsedCommand(line *shellcmd.Line, i int) asymptoteobserve.ParsedCommand {
 	if line.Sockets != nil {
 		for _, s := range line.Sockets[i] {
 			pc.SocketRedirects = append(pc.SocketRedirects, asymptoteobserve.ParsedSocketRedirect{Path: s.Path, Op: string(s.Op)})
+		}
+	}
+	if line.Installs != nil && len(line.Installs[i]) > 0 {
+		pc.PackageInstalls = make([]asymptoteobserve.ParsedPackageInstall, len(line.Installs[i]))
+		for k, p := range line.Installs[i] {
+			pc.PackageInstalls[k] = asymptoteobserve.ParsedPackageInstall{Ecosystem: p.Ecosystem, Spec: p.Spec, Name: p.Name,
+				Version: p.Version, Source: p.Source, Registry: p.Registry}
 		}
 	}
 	if line.Earlier != nil {
