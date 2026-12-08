@@ -70,10 +70,10 @@ var (
 		asymptoteobserve.LearningCandidateStateRejected,
 		asymptoteobserve.LearningCandidateStateSuperseded,
 	}
+	// Only completed evaluations are stored: a failed run returns before it is
+	// saved, and a dry run only builds previews.
 	memoryEvaluationStatuses = []string{
 		asymptoteobserve.LearningEvaluationStatusCompleted,
-		asymptoteobserve.LearningEvaluationStatusFailed,
-		asymptoteobserve.LearningEvaluationStatusDryRun,
 	}
 )
 

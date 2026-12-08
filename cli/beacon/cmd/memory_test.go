@@ -761,10 +761,10 @@ func TestMemoryListFiltersCheckTheirValues(t *testing.T) {
 		return out.String(), err
 	}
 
-	memoryOpts.status = asymptoteobserve.LearningEvaluationStatusFailed
+	memoryOpts.status = asymptoteobserve.LearningEvaluationStatusCompleted
 	got, err := list(runMemoryEvaluationsList)
-	if err != nil || !strings.Contains(got, "eval-failed") || strings.Contains(got, "eval-completed") {
-		t.Fatalf("evaluations list --status failed = %q, %v; want only eval-failed", got, err)
+	if err != nil || !strings.Contains(got, "eval-completed") || strings.Contains(got, "eval-failed") {
+		t.Fatalf("evaluations list --status completed = %q, %v; want only eval-completed", got, err)
 	}
 	memoryOpts.status = ""
 
@@ -784,7 +784,7 @@ func TestMemoryListFiltersCheckTheirValues(t *testing.T) {
 		{"candidate state", func() { memoryOpts.state = "pending" }, runMemoryCandidatesList, "--state must be one of candidate, approved, rejected, superseded"},
 		{"candidate kind", func() { memoryOpts.kind = "anecdote" }, runMemoryCandidatesList, "--kind must be one of workflow, correction, debugging_pattern, gotcha, convention"},
 		{"memory kind", func() { memoryOpts.kind = "anecdote" }, runMemoryList, "--kind must be one of workflow, correction, debugging_pattern, gotcha, convention"},
-		{"evaluation status", func() { memoryOpts.status = "done" }, runMemoryEvaluationsList, "--status must be one of completed, failed, dry_run"},
+		{"evaluation status", func() { memoryOpts.status = "failed" }, runMemoryEvaluationsList, "--status must be one of completed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			memoryOpts.state, memoryOpts.kind, memoryOpts.status = "", "", ""
