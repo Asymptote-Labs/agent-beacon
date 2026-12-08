@@ -290,8 +290,13 @@ func runMemoryShow(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	if !ok || memory.SupersededBy != "" {
+	if !ok {
 		return fmt.Errorf("memory not found: %s", args[0])
+	}
+	// A superseded memory still fails, with --json too, so nothing reads an exit 0 as a lesson to
+	// apply; the error names the replacement, so an old link still leads to the current lesson.
+	if memory.SupersededBy != "" {
+		return fmt.Errorf("memory %s was superseded by %s: run beacon memory show %s", memory.ID, memory.SupersededBy, memory.SupersededBy)
 	}
 	if memoryOpts.jsonOutput {
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(memory)

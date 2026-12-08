@@ -1,0 +1,201 @@
+---
+title: "beacon packages"
+description: "Check what an install command would fetch against Socket.dev before you run it"
+---
+
+## Command overview
+
+`beacon packages check` reads an install command and checks each package it names against
+[Socket.dev](https://socket.dev)'s package verdicts. A verdict says whether a release is known
+malware, which vulnerabilities affect it, and what your organization's Socket policy says to do
+about it. The check runs before anything is installed, and nothing is installed or run.
+
+```bash title="Command syntax"
+beacon packages check [--fail-on malware|error|warn|none] [--fail-on-vuln critical|high|medium|low] [--strict] [--json] -- <install command>...
+beacon packages check [flags] --command '<install command line>'
+beacon packages scan [--since 7d] [--until <time>] [--harness <name>] [--session <id>] [--log-path <path>] [--fail-on ...] [--fail-on-vuln ...] [--strict] [--json]
+beacon packages run [--fail-on ...] [--fail-on-vuln ...] [--strict] [--allow-unchecked] -- <package manager> <args>...
+beacon packages shell-init bash|zsh|fish
+```
+
+```bash title="Examples"
+beacon packages check -- npm install left-pad@1.3.0 express
+beacon packages check --command 'pip install requests==2.31.0 && cargo add serde@=1.0.200'
+beacon packages check -- npm install some-package && npm install some-package
+```
+
+The command line is parsed the same way [`beacon scan`](/cli/scan) reads recorded commands, so
+it finds installs by npm, pnpm, yarn, bun, pip (including `python -m pip`), uv, poetry, pipx,
+cargo and go, also inside `&&` chains, `sudo`, `env` and similar wrappers.
+
+## Socket token
+
+| Setting | Route | What is checked |
+|---------|-------|-----------------|
+| `SOCKET_API_TOKEN` and `SOCKET_ORG` set | Your organization's route | Every ecosystem: malware, vulnerabilities (CVE and GHSA ids), and every alert with your policy's action |
+| Neither set | Socket's anonymous malware route | Exact npm releases only, and only whether they are known malware |
+
+Without a token, `--fail-on warn`, `--fail-on error` and `--fail-on-vuln` are refused, since the
+anonymous route cannot answer them and the gate would never fire.
+
+The token needs the `packages:list` scope. Each organization-route request uses Socket quota.
+The anonymous route appears in Socket's published API, but Socket does not always serve it. If
+Socket answers it with 404, the command says so and asks you to set a token.
+
+## Levels
+
+Each package gets one level:
+
+| Level | Meaning |
+|-------|---------|
+| `malware` | Socket has confirmed the release as malware |
+| `error` | Your Socket policy sets one of its alerts to error (block) |
+| `warn` | Your Socket policy sets one of its alerts to warn |
+| `vulnerable` | It has a vulnerability alert that your policy does not set to error or warn |
+| `ok` | Socket analyzed it and found nothing above. This is not a guarantee. On the anonymous route it means only that Socket has not confirmed it as malware |
+| `unchecked` | It was not sent (see below), or Socket has no answer (not found, still pending, unsupported). It never means safe |
+
+A package without an exact version (`express`, `requests>=2`, `serde@1`) is checked as a
+package, not as the release the install will resolve to, and is marked `(not exact)`. An install
+from a manifest or lockfile (`npm ci`, `pip install -r requirements.txt`) names no package and is
+not checked.
+
+## Exit status
+
+The command exits non-zero when any package:
+
+- is at or above `--fail-on` (default `malware`; `error` also fails on malware, and `warn` also
+  fails on error and malware; `none` turns this off),
+- has a vulnerability at or above `--fail-on-vuln` (off by default; a severity Beacon does not
+  recognize fails any threshold), or
+- with `--strict`, could not be checked. `--strict` also fails when the command line could not be
+  read to its end, since a package named past that point was never checked.
+
+So `beacon packages check -- <cmd> && <cmd>` runs the install only when the check passes.
+
+## Scan the runtime log
+
+`beacon packages scan` checks what was actually installed. It reads every recorded command in the
+runtime log (`command.command` on any event, from every runtime Beacon records), finds the
+packages each one installed, and checks each distinct package once. Each row adds how many
+recorded commands installed the package, plus when, by which runtime and in which session it was
+last installed.
+
+```bash title="Examples"
+beacon packages scan --since 7d
+beacon packages scan --harness claude_code --fail-on-vuln high
+beacon packages scan --log-path ./ci-session.jsonl --strict --json
+```
+
+- The log is the local runtime log, read together with the archives Beacon's local views read,
+  or the file named by `--log-path`. `--system` reads the system log.
+- `--since` and `--until` take a duration back from now (`24h`, `7d`), a date (`YYYY-MM-DD`,
+  local midnight) or an RFC3339 time.
+- A tool call recorded by more than one event (a pre-tool record and its result) counts as one
+  install when the runtime names the call.
+- A tool call that was denied, by you or by a policy, ran nothing and is left out, as are
+  approval and policy records themselves. When the runtime names no call, a denial leaves out the
+  records of the same command in the same session in the minute before it.
+- A recorded command is read with the working directory its session recorded, so that
+  directory's project config decides which packages are held back as private.
+- At most 1024 distinct package URLs are sent per run, starting with the most recently installed,
+  which fits in one organization-route request. Without a token only exact npm releases are sent,
+  so only they count. Any beyond that are listed as `unchecked` (`limit`), so narrow the window
+  to check them.
+
+Levels, the Socket token and the exit status work the same way as for `check`; with `--strict`,
+a recorded command that was not read to its end also fails the scan. In `--json`, each
+package also has `installs`, `first_seen` and `last_seen` (`time`, `harness`, `session`), and the
+top level has `commands` and `incomplete_commands`.
+
+## Run an install through the check
+
+`beacon packages run` checks an install the way `check` does, then runs it only when the check
+passes:
+
+```bash
+beacon packages run -- npm install left-pad@1.3.0
+```
+
+- The report goes to standard error. When the check fails (`--fail-on`, `--fail-on-vuln`,
+  `--strict`), the command is not run and `beacon` exits non-zero.
+- When Socket can't be asked (`BEACON_SOCKET=0`, no network, a refused token, a rate limit), a
+  command that would send it a package is not run either. Pass `--allow-unchecked` to run it
+  anyway with a warning. An install of only local paths, git sources, URLs or packages from a
+  private registry sends nothing, so it runs.
+- A command Beacon could not read to its end (a very long one) is not run, since a package it
+  names past that point would not be checked. `--allow-unchecked` runs it with a warning.
+- A command that installs no package by name (`npm ci`) runs with a one-line note.
+- The command must be an install of a package manager Beacon reads: npm, pnpm, yarn, bun, pip,
+  `python -m pip`, uv, poetry, pipx, cargo or go, named in lower case, with a subcommand that
+  installs by name or from a manifest (`npm install`, `npm ci`, `pip install`, `uv sync`,
+  `cargo add`, `go get`). `run` is not a way to start other programs, including a package
+  manager's own runners (`npm exec`, `uv run`, `go run`, `cargo run`).
+- Threat rules see the install behind `beacon packages run --`, so a rule about installs (such as
+  `package-install-from-untrusted-source`) fires on it as on the install itself.
+- It finds the program on `PATH` and runs it directly with exactly the words you gave, never
+  through a shell. Standard input, output and error pass through, and `beacon` exits with the
+  program's exit status.
+- The program runs with `BEACON_PACKAGES_WRAP=0`, so the wrappers below don't check what it runs
+  a second time.
+
+### Shell wrappers
+
+`beacon packages shell-init` prints shell functions for npm, pnpm, yarn, bun, pip, pip3, uv,
+poetry, pipx, cargo and go. When a command includes an install word (`npm install`, `npm i`,
+`pip install`, `cargo add`, `go get` and the like), the function sends it through
+`beacon packages run`. Every other use goes straight to the real program. Beacon never writes
+your shell's startup files, so you add the functions yourself:
+
+```bash
+eval "$(beacon packages shell-init zsh)"     # or bash, in ~/.zshrc or ~/.bashrc
+beacon packages shell-init fish | source     # in ~/.config/fish/config.fish
+```
+
+- To skip the check once, run `command npm install x`, or set `BEACON_PACKAGES_WRAP=0`.
+- The functions check only in an interactive shell. A script, a Makefile or a coding agent whose
+  shell loads your startup file (Claude Code's Bash tool does) runs the real program unchecked.
+  To check what agents install, use `beacon packages check` or `beacon packages scan`.
+- A command that only mentions an install word (`npm run add`) goes through `beacon packages run`
+  too. It is not an install, so it runs unchecked, as it would without the functions.
+- `beacon packages run` looks the program up on `PATH`, which never finds a shell function, so
+  it can't call back into a wrapper.
+
+## Network and privacy
+
+Only an explicit `beacon packages` command reaches Socket. `scan` sends only package URLs: never the recorded command lines, runtimes, sessions or times. Hooks, plugins and background jobs
+never do. A request carries only package URLs (for example `pkg:npm/left-pad@1.3.0`), the
+User-Agent and, on the organization route, your token. It never carries the command line, its
+environment variables or paths.
+
+A package is never sent when it comes from a git repository, a URL, a local path, or a registry
+or index other than the ecosystem's public one, because a private registry's package names may
+themselves be private. Beacon holds a package back when any of these may point its package
+manager elsewhere:
+
+- an option on the command: `--registry`, `--index-url` and `--index`, and also options such as
+  `--extra-index-url`, `--find-links`, `--pip-args`, `--userconfig`, `--@scope:registry`,
+  `--config` or `--cwd`,
+- an environment variable, inherited or assigned on the command line (`NPM_CONFIG_REGISTRY=…`,
+  `npm_config_@scope:registry`, `PIP_INDEX_URL`, `UV_INDEX_URL`, `CARGO_REGISTRY_DEFAULT`),
+- a config file the package manager reads (`.npmrc`, `.yarnrc.yml`, `bunfig.toml`, `pip.conf`,
+  `uv.toml`, `pyproject.toml`, `.cargo/config.toml`), including the project config of a directory
+  the command line changes into,
+- for Go, a module matching `GOPRIVATE`, `GONOPROXY`, `GONOSUMDB` or `GOINSECURE` (from the
+  environment, the command line or `go env -w`), or a `GOPROXY` other than
+  `https://proxy.golang.org`.
+
+An npm scope set to another registry holds back only that scope. The command lists a package held
+back as `unchecked` with the reason (`private_registry` or `configured_registry`).
+
+Set `BEACON_SOCKET=0` to turn these commands off, or `BEACON_SOCKET_URL` to use another host
+(https, or http on loopback). Alert text comes from Socket: Beacon strips control and escape
+characters from everything it prints, but treat it as data.
+
+## JSON output
+
+`--json` prints `{route, incomplete, packages}`. Each package has `ecosystem`, `spec`, `name`,
+`version`, `source`, `registry`, `purl`, `exact`, `skipped`, `status`, `level`, `action`,
+`malware`, `vulnerabilities` (`cve`, `ghsa`, `severity`), `alerts` (`type`, `severity`,
+`category`, `action`) and `published_at`. `incomplete` is true when the command line was not read
+to its end, so a package named past that point may be missing.

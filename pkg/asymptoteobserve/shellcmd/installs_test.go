@@ -205,3 +205,51 @@ func TestNoInstallsIsNil(t *testing.T) {
 		t.Fatalf("listed %d packages, want 200", got)
 	}
 }
+
+func TestInstallCommand(t *testing.T) {
+	for _, tc := range []struct {
+		argv []string
+		want bool
+	}{
+		{[]string{"npm", "install", "left-pad"}, true},
+		{[]string{"npm", "--prefix", "x", "i", "left-pad"}, true},
+		{[]string{"npm", "ci"}, true},
+		{[]string{"/usr/local/bin/npm", "install"}, true},
+		{[]string{"pnpm", "add", "x"}, true},
+		{[]string{"yarn", "add", "x"}, true},
+		{[]string{"bun", "i"}, true},
+		{[]string{"pip3", "install", "-r", "requirements.txt"}, true},
+		{[]string{"python3", "-m", "pip", "install", "x"}, true},
+		{[]string{"uv", "pip", "install", "x"}, true},
+		{[]string{"uv", "sync"}, true},
+		{[]string{"poetry", "install"}, true},
+		{[]string{"pipx", "install", "x"}, true},
+		{[]string{"cargo", "+nightly", "install", "x"}, true},
+		{[]string{"go", "install", "x@v1"}, true},
+		// Not an install: another subcommand, a runner, another case, another program.
+		{[]string{"NPM", "install", "x"}, false},
+		{[]string{"npm", "run", "add"}, false},
+		{[]string{"npm", "exec", "--yes", "x"}, false},
+		{[]string{"npm", "--", "install"}, false},
+		{[]string{"uv", "run", "bash"}, false},
+		{[]string{"poetry", "run", "x"}, false},
+		{[]string{"go", "run", "."}, false},
+		{[]string{"cargo", "run"}, false},
+		{[]string{"python3", "-c", "print(1)"}, false},
+		{[]string{"python3", "-m", "http.server"}, false},
+		{[]string{"bash", "-c", "npm i x"}, false},
+		{[]string{"npm"}, false},
+	} {
+		if got := InstallCommand(tc.argv); got != tc.want {
+			t.Errorf("InstallCommand(%q) = %v, want %v", tc.argv, got, tc.want)
+		}
+	}
+}
+
+// An install run through beacon packages run is the package manager's install for every rule.
+func TestInstallsBehindBeaconPackagesRun(t *testing.T) {
+	read := Read("beacon packages run --strict -- pip install git+https://github.com/o/r.git")
+	if len(read.Installs) == 0 || len(read.Installs[0]) != 1 || read.Installs[0][0].Source != SourceGit {
+		t.Fatalf("installs = %+v, want the pip install from git", read.Installs)
+	}
+}
