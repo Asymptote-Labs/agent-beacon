@@ -499,92 +499,124 @@ type promptTurn struct {
 	wait    bool
 }
 
-// pairWithStore pairs the transcript's prompts, in order, with the turns session.sqlite lists for
-// them, in order, trying for each prompt:
-//  1. Its text is the next listed turn's: it is that turn's. It waits if that turn is the newest
-//     and has not ended (it is running); a turn without an end that is not the newest was quit,
-//     and keeps its id.
-//  2. It repeats the prompt ahead of it, which has the listed turn before the next: it is a
-//     /compact turn's, the turn that one's end record names. While the record still names that
-//     turn itself, the /compact turn is running and the prompt waits.
-//  3. Its text is no listed turn's still to come, and once the repeats still to come are set aside
-//     there are as many prompts left as listed turns: it is the next listed turn's, written one
-//     way to the transcript and another to the store.
-//  4. Otherwise it has no listed turn. After the last prompt that has one, it is newer than the
-//     store as read (the transcript is written first), and waits; ahead of it, it never had one.
+// pairWithStore pairs the transcript's prompts with the turns session.sqlite lists, by aligning
+// the two sequences (alignPrompts). The store's list is first expanded with the /compact turns it
+// holds only as end records: a /compact turn has no blob of its own, repeats the prompt ahead of
+// it in the transcript, and writes its end into that prompt's turn blob, so a listed turn whose end
+// record names another turn is followed by that turn, with the same prompt. A /compact turn still
+// running has written no end record and is not there yet.
+//
+// A prompt aligned with a turn takes its id, and waits while that turn is the newest listed and has
+// no end record (running); an older turn without one was quit, and keeps its id. A prompt aligned
+// with no turn after the last one aligned with a turn is newer than the store as read (the
+// transcript is written first) and waits; ahead of it, it never had a turn.
 func pairWithStore(prompts []string, listed []listedTurn, turns []AgentHostTurnUsage) []promptTurn {
 	usage := make(map[string]*AgentHostTurnUsage, len(turns))
 	for i := range turns {
 		usage[strings.TrimSpace(turns[i].TurnID)] = &turns[i]
 	}
-	known := func(id string, endedMS int64) promptTurn {
-		p := promptTurn{id: id, endedMS: endedMS}
-		if u := usage[id]; u != nil {
-			p.model = u.PrimaryModelID
-			if ended := parseMillis(u.EndedAt); ended > 0 {
-				p.endedMS = ended
-			}
+	type storeTurn struct {
+		id      string
+		prompt  string
+		endedMS int64
+		running bool
+	}
+	var expanded []storeTurn
+	for k, turn := range listed {
+		own := storeTurn{id: turn.id, prompt: strings.TrimSpace(turn.prompt), running: !turn.ended && k == len(listed)-1}
+		if turn.endedID == turn.id {
+			own.endedMS = turn.endedMS
 		}
-		return p
+		expanded = append(expanded, own)
+		if turn.ended && turn.endedID != "" && turn.endedID != turn.id {
+			expanded = append(expanded, storeTurn{id: turn.endedID, prompt: own.prompt, endedMS: turn.endedMS})
+		}
 	}
 	texts := make([]string, len(prompts))
 	for i, text := range prompts {
 		texts[i] = strings.TrimSpace(text)
 	}
-	// repeatsAfter[i] counts the prompts after i that repeat the one ahead of them.
-	repeatsAfter := make([]int, len(texts)+1)
-	for i := len(texts) - 1; i >= 0; i-- {
-		repeatsAfter[i] = repeatsAfter[i+1]
-		if i+1 < len(texts) && texts[i+1] == texts[i] {
-			repeatsAfter[i]++
-		}
-	}
-	listedLater := func(text string, from int) bool {
-		for _, turn := range listed[from:] {
-			if strings.TrimSpace(turn.prompt) == text {
-				return true
-			}
-		}
-		return false
+	storeTexts := make([]string, len(expanded))
+	for k, turn := range expanded {
+		storeTexts[k] = turn.prompt
 	}
 	plan := make([]promptTurn, len(prompts))
-	j, lastListed := 0, -1
-	aheadListed := false // the prompt ahead of this one is listed[j-1]'s
-	takeNext := func(i int) {
-		turn := listed[j]
-		var endedMS int64
-		if turn.endedID == turn.id {
-			endedMS = turn.endedMS
+	lastAligned := -1
+	for i, k := range alignPrompts(texts, storeTexts) {
+		if k < 0 {
+			continue
 		}
-		plan[i] = known(turn.id, endedMS)
-		plan[i].wait = !turn.ended && j == len(listed)-1
-		j, lastListed, aheadListed = j+1, i, true
-	}
-	for i, text := range texts {
-		switch {
-		case j < len(listed) && text == strings.TrimSpace(listed[j].prompt):
-			takeNext(i)
-		case aheadListed && text == texts[i-1]:
-			ahead := listed[j-1]
-			if ahead.endedID != "" && ahead.endedID != ahead.id {
-				plan[i] = known(ahead.endedID, ahead.endedMS)
-			} else {
-				plan[i].wait = true
+		turn := expanded[k]
+		plan[i] = promptTurn{id: turn.id, endedMS: turn.endedMS, wait: turn.running}
+		if u := usage[turn.id]; u != nil {
+			plan[i].model = u.PrimaryModelID
+			if ended := parseMillis(u.EndedAt); ended > 0 {
+				plan[i].endedMS = ended
 			}
-			lastListed, aheadListed = i, false
-		case j < len(listed) && !listedLater(text, j) && len(texts)-i-repeatsAfter[i] == len(listed)-j:
-			takeNext(i)
-		default:
-			plan[i].wait = true
-			aheadListed = false
 		}
+		lastAligned = i
 	}
-	for i := range plan {
-		if i < lastListed && plan[i].id == "" {
-			plan[i].wait = false
-		}
+	for i := lastAligned + 1; i < len(plan); i++ {
+		plan[i].wait = true
 	}
 	return plan
+}
+
+// Costs of alignPrompts' edits. A prompt with its turn's text costs nothing. One written to the
+// transcript one way and to the store another (a substitution) costs less than leaving both it and
+// a turn unaligned, so a mismatch between them still pairs. A prompt left without a turn (one newer
+// than the store as read, or quit before its turn was stored) costs least; a turn left without a
+// prompt should not happen, since the transcript is written first, and costs most.
+const (
+	alignSubstitute = 2
+	alignSkipPrompt = 1
+	alignSkipTurn   = 3
+)
+
+// alignPrompts aligns prompts with store texts in order at the least total cost of the edits
+// above, and returns for each prompt the index of its store text, or -1. Of alignments that cost
+// the same, it pairs earlier prompts first: a prompt that differs from the store and a newer one
+// not listed yet align as the older one being the listed turn's.
+func alignPrompts(prompts, store []string) []int {
+	n, m := len(prompts), len(store)
+	// cost[i][j] is the least cost of aligning prompts[i:] with store[j:].
+	cost := make([][]int, n+1)
+	for i := range cost {
+		cost[i] = make([]int, m+1)
+	}
+	for i := n; i >= 0; i-- {
+		for j := m; j >= 0; j-- {
+			switch {
+			case i == n:
+				cost[i][j] = (m - j) * alignSkipTurn
+			case j == m:
+				cost[i][j] = (n - i) * alignSkipPrompt
+			default:
+				cost[i][j] = min(pairCost(prompts[i], store[j])+cost[i+1][j+1], alignSkipPrompt+cost[i+1][j], alignSkipTurn+cost[i][j+1])
+			}
+		}
+	}
+	out := make([]int, n)
+	for i, j := 0, 0; i < n; {
+		switch {
+		case j < m && cost[i][j] == pairCost(prompts[i], store[j])+cost[i+1][j+1]:
+			out[i] = j
+			i, j = i+1, j+1
+		case cost[i][j] == alignSkipPrompt+cost[i+1][j]:
+			out[i] = -1
+			i++
+		default:
+			j++
+		}
+	}
+	return out
+}
+
+func pairCost(prompt, store string) int {
+	if prompt == store {
+		return 0
+	}
+	return alignSubstitute
 }
 
 // pairByTime pairs prompts with usage.json's turns where there is no store to read: by matchTurns,

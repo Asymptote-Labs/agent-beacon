@@ -1019,13 +1019,18 @@ func TestReadTurnStoreListsTheTurnsAndTheirPrompts(t *testing.T) {
 	}
 }
 
-// pairWithStore tries, in order: the next listed turn's text, a /compact repeat of the prompt ahead,
-// and only then pairing by count, for a prompt whose text no listed turn still to come has.
-func TestPairWithStoreOrdersItsRules(t *testing.T) {
+// pairWithStore aligns prompts with the turns the store lists, /compact turns included, preferring
+// exact text, then pairing a prompt whose text differs, and leaving a prompt without a turn last.
+func TestPairWithStoreAlignsPromptsWithTurns(t *testing.T) {
+	const turn3 = "7c1d2e3f-4a5b-4c6d-8e7f-90a1b2c3d4e5"
 	l1 := listedTurn{id: agentHostTurn1, prompt: "P1", ended: true, endedID: agentHostTurn1}
 	l1Compacted := listedTurn{id: agentHostTurn1, prompt: "P1", ended: true, endedID: agentHostCompactTurn}
 	l2 := listedTurn{id: agentHostTurn2, prompt: "P2", ended: true, endedID: agentHostTurn2}
 	l1Again := listedTurn{id: agentHostQuitTurn, prompt: "P1", ended: true, endedID: agentHostQuitTurn}
+	queuedRunning := listedTurn{id: agentHostTurn2, prompt: "Q"}
+	cont := func(id, endedID string) listedTurn {
+		return listedTurn{id: id, prompt: "continue", ended: true, endedID: endedID}
+	}
 	cases := []struct {
 		name     string
 		prompts  []string
@@ -1035,15 +1040,24 @@ func TestPairWithStoreOrdersItsRules(t *testing.T) {
 	}{
 		{name: "text", prompts: []string{"P1", "P2"}, listed: []listedTurn{l1, l2}, wantIDs: []string{agentHostTurn1, agentHostTurn2}, wantWait: []bool{false, false}},
 		{name: "/compact repeat", prompts: []string{"P1", "P1"}, listed: []listedTurn{l1Compacted}, wantIDs: []string{agentHostTurn1, agentHostCompactTurn}, wantWait: []bool{false, false}},
-		// The same prompt sent twice is two listed turns, paired by text before any /compact.
+		// The /compact turn has written no end record yet: its repeat waits.
+		{name: "/compact repeat running", prompts: []string{"P1", "P1"}, listed: []listedTurn{l1}, wantIDs: []string{agentHostTurn1, ""}, wantWait: []bool{false, true}},
+		// The same prompt sent twice is two listed turns.
 		{name: "prompt sent twice", prompts: []string{"P1", "P1"}, listed: []listedTurn{l1, l1Again}, wantIDs: []string{agentHostTurn1, agentHostQuitTurn}, wantWait: []bool{false, false}},
-		// Written one way to the transcript and another to the store: the /compact repeat is still
-		// the compact turn's, not the listed turn's by count.
+		// "continue", its /compact repeat, then "continue" sent again: each takes its own turn.
+		{name: "/compact repeat, then the same prompt again", prompts: []string{"continue", "continue", "continue"}, listed: []listedTurn{cont(agentHostTurn1, agentHostCompactTurn), cont(agentHostTurn2, agentHostTurn2)}, wantIDs: []string{agentHostTurn1, agentHostCompactTurn, agentHostTurn2}, wantWait: []bool{false, false, false}},
+		// Written one way to the transcript and another to the store.
 		{name: "mismatched text, /compact repeat", prompts: []string{"P1'", "P1'"}, listed: []listedTurn{l1Compacted}, wantIDs: []string{agentHostTurn1, agentHostCompactTurn}, wantWait: []bool{false, false}},
 		{name: "mismatched text, as many prompts as turns", prompts: []string{"P1'", "P2"}, listed: []listedTurn{l1, l2}, wantIDs: []string{agentHostTurn1, agentHostTurn2}, wantWait: []bool{false, false}},
-		// P2's text is listed later, so neither P1' nor P2 takes l1 by count, and P3 is not listed:
-		// all wait, none with another turn's id.
-		{name: "mismatched text, newest not listed yet", prompts: []string{"P1'", "P2", "P3"}, listed: []listedTurn{l1, l2}, wantIDs: []string{"", "", ""}, wantWait: []bool{true, true, true}},
+		{name: "mismatched text, newest not listed yet", prompts: []string{"P1'", "P2", "P3"}, listed: []listedTurn{l1, l2}, wantIDs: []string{agentHostTurn1, agentHostTurn2, ""}, wantWait: []bool{false, false, true}},
+		// The newer prompt is not listed yet: it waits, and the older keeps turn 1.
+		{name: "mismatched text, next prompt not listed yet", prompts: []string{"P1'", "P2"}, listed: []listedTurn{l1}, wantIDs: []string{agentHostTurn1, ""}, wantWait: []bool{false, true}},
+		{name: "mismatched text, then a prompt typed twice", prompts: []string{"X'", "continue", "continue"}, listed: []listedTurn{{id: agentHostTurn1, prompt: "X", ended: true, endedID: agentHostTurn1}, cont(agentHostTurn2, agentHostTurn2), cont(turn3, turn3)}, wantIDs: []string{agentHostTurn1, agentHostTurn2, turn3}, wantWait: []bool{false, false, false}},
+		// A queued or typed follow-up: not listed yet, then listed and running.
+		{name: "follow-up not listed yet", prompts: []string{"P1", "Q"}, listed: []listedTurn{l1}, wantIDs: []string{agentHostTurn1, ""}, wantWait: []bool{false, true}},
+		{name: "follow-up running", prompts: []string{"P1", "Q"}, listed: []listedTurn{l1, queuedRunning}, wantIDs: []string{agentHostTurn1, agentHostTurn2}, wantWait: []bool{false, true}},
+		// A prompt with no turn ahead of listed ones never had one, and holds nothing back.
+		{name: "prompt without a turn between listed ones", prompts: []string{"P1", "X", "P2"}, listed: []listedTurn{l1, l2}, wantIDs: []string{agentHostTurn1, "", agentHostTurn2}, wantWait: []bool{false, false, false}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
