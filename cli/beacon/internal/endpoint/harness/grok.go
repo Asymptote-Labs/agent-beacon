@@ -34,6 +34,7 @@ func DiscoverGrok() Harness {
 		return h
 	}
 	sessionsDir := filepath.Join(home, ".grok", "sessions")
+	agentHostDir := filepath.Join(home, ".grok", "agent-host")
 
 	// Grok installed through a version manager, a shell alias or a per-user bin directory may not be
 	// on the PATH this process inherited while ~/.grok is still there. Treating that directory as
@@ -54,11 +55,15 @@ func DiscoverGrok() Harness {
 	// session store on a backfill-only machine. Gate it on the install instead.
 	if hookStatus.Installed {
 		h.ConfigPath = hookStatus.HooksPath
+	} else if !dirExists(sessionsDir) && dirExists(agentHostDir) {
+		// Grok Build 2.x records its sessions under agent-host and never creates the older
+		// sessions directory, so on such a machine that is the store carrying telemetry.
+		h.ConfigPath = agentHostDir
 	} else {
 		h.ConfigPath = sessionsDir
 	}
 
-	h.TelemetryStatus, h.Message = grokCollectionStatus(hookStatus.Installed, sessionsDir)
+	h.TelemetryStatus, h.Message = grokCollectionStatus(hookStatus.Installed, sessionsDir, agentHostDir)
 	return h
 }
 
@@ -69,8 +74,8 @@ func DiscoverGrok() Harness {
 // and the answer follows the same four cases as fx -- no sessions to collect, sessions with no
 // cursor, a cursor behind them, a cursor level with them -- because the remedy differs for each and
 // a single "not configured" would send someone to fix the wrong thing.
-func grokCollectionStatus(hooksInstalled bool, sessionsDir string) (TelemetryStatus, string) {
-	collected, total, err := grokSessionProgress(sessionsDir)
+func grokCollectionStatus(hooksInstalled bool, sessionsDir, agentHostDir string) (TelemetryStatus, string) {
+	collected, total, err := groksession.Progress(sessionsDir, agentHostDir, groksession.DefaultStatePath())
 
 	if hooksInstalled {
 		msg := "Beacon Grok Build hooks are configured"
@@ -93,33 +98,4 @@ func grokCollectionStatus(hooksInstalled bool, sessionsDir string) (TelemetrySta
 	default:
 		return TelemetryEnabled, fmt.Sprintf("Grok Build session telemetry collected for all %d session(s)", total)
 	}
-}
-
-// grokSessionProgress reports how many of the committed sessions the sync cursor has read.
-//
-// A missing session directory is not an error: Grok may simply not have run here, or may run only
-// under hooks. It reports zero sessions, which the caller reads as "nothing to backfill".
-func grokSessionProgress(sessionsDir string) (collected, total int, err error) {
-	store := &groksession.Store{Dir: sessionsDir}
-	if !store.Exists() {
-		return 0, 0, nil
-	}
-	refs, err := store.List()
-	if err != nil {
-		return 0, 0, err
-	}
-	if len(refs) == 0 {
-		return 0, 0, nil
-	}
-	state, err := groksession.LoadState(groksession.DefaultStatePath())
-	if err != nil {
-		return 0, len(refs), err
-	}
-	for _, ref := range refs {
-		cursor := state.Sessions[ref.ID]
-		if cursor != nil && cursor.UpdatedAtMS >= ref.ModTimeUnixMS && cursor.Events > 0 {
-			collected++
-		}
-	}
-	return collected, len(refs), nil
 }

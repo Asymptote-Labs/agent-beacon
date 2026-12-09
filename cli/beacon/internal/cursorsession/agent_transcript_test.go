@@ -41,8 +41,20 @@ func TestReadTranscriptReadsNestedMessages(t *testing.T) {
 		t.Fatalf("tool result = %+v", result)
 	}
 
-	mapped := MapTrace(TraceRef{ID: "t", Kind: SourceTranscript, SourcePath: path}, records, MapOptions{})
-	if len(mapped) != 5 || mapped[0].Event.Event.Action != "prompt.submitted" || mapped[4].Event.Event.Action != "command.executed" {
-		t.Fatalf("mapped %d events: %+v", len(mapped), mapped)
+	// Mapped as Cursor's, the records read as Cursor's; under another profile, as that runtime's.
+	ref := TraceRef{ID: "t", Kind: SourceTranscript, SourcePath: path}
+	cursor := MapTrace(ref, records, MapOptions{})
+	other := MapTraceAs(Profile{Harness: "grok", Label: "Grok", RawKey: "grok", EventID: func(key string) string { return "grok:" + key }}, ref, records, MapOptions{})
+	if len(cursor) != len(other) || len(cursor) != 5 {
+		t.Fatalf("mapped %d Cursor and %d other events, want 5 each", len(cursor), len(other))
+	}
+	if cursor[0].Event.Harness.Name != "cursor" || cursor[0].Event.Message != "Cursor prompt submitted" || cursor[0].Event.Raw["cursor"] == nil {
+		t.Fatalf("Cursor event = %+v", cursor[0].Event)
+	}
+	if other[0].Event.Harness.Name != "grok" || other[0].Event.Message != "Grok prompt submitted" || other[0].Event.Raw["grok"] == nil || !strings.HasPrefix(other[0].Event.Event.ID, "grok:") {
+		t.Fatalf("other event = %+v", other[0].Event)
+	}
+	if cursor[4].Event.Event.Action != "command.executed" || other[4].Event.Message != "Grok command executed" {
+		t.Fatalf("tool results = %s / %s", cursor[4].Event.Event.Action, other[4].Event.Message)
 	}
 }

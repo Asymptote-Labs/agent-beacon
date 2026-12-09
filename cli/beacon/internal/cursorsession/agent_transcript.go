@@ -2,6 +2,14 @@ package cursorsession
 
 import "encoding/json"
 
+// ReadAgentTranscript parses one agent transcript file into records, for a runtime other than
+// Cursor that runs Cursor's agent engine and writes its transcripts in the same format. Grok Build
+// 2.x is one: it keeps them under ~/.grok/agent-host/projects/*/agent-transcripts. Records without
+// a timestamp of their own carry fallbackMS.
+func ReadAgentTranscript(path string, fallbackMS int64) ([]Record, error) {
+	return (&Store{}).readTranscript(TraceRef{Kind: SourceTranscript, SourcePath: path, UpdatedAtUnixMS: fallbackMS})
+}
+
 // nestedTranscriptMessage is the message of a transcript line that keeps its content one level
 // down, beside its role: {"role":"user","message":{"content":[...]}}, the shape Cursor's agent
 // engine writes. It is nil for a line with any content of its own, so every line that yielded

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -49,6 +50,32 @@ type Cursor struct {
 type State struct {
 	Version  int                `json:"version"`
 	Sessions map[string]*Cursor `json:"sessions"`
+	// AgentHost holds the cursors of Grok Build 2.x sessions, read from the agent-host directory.
+	// They are kept apart from Sessions because the two layouts are read differently, and a
+	// session id could in principle turn up in both.
+	AgentHost map[string]*AgentHostCursor `json:"agent_host,omitempty"`
+}
+
+// AgentHostCursor records how far Beacon has read one agent-host session.
+type AgentHostCursor struct {
+	// UpdatedAtMS is AgentHostRef.ModTimeUnixMS as of the last sweep that read the session in full,
+	// so an unchanged session is skipped without being read.
+	UpdatedAtMS int64 `json:"updated_at_ms,omitempty"`
+	// Events is the running total written for this session, across all sweeps.
+	Events int `json:"events,omitempty"`
+	// Started records that session.started was written.
+	Started bool `json:"started,omitempty"`
+	// TranscriptOrder is the order of the last transcript record whose events were all written.
+	// Grok only appends to a transcript, so a record's order never changes while the file grows.
+	TranscriptOrder int `json:"transcript_order,omitempty"`
+	// TranscriptRewrites counts the times the transcript came back with fewer records than
+	// TranscriptOrder: rewritten rather than appended to, its records new ones at old orders. It is
+	// part of their event ids (AgentHostMapOptions.Rewrites).
+	TranscriptRewrites int `json:"transcript_rewrites,omitempty"`
+	// UsageTurns are the usage.json turns (AgentHostTurnUsage.key) whose token.usage was written.
+	// usage.json is rewritten whole as turns end, so its turns are remembered by identity rather
+	// than position, and a turn is reported once however many sweeps see it.
+	UsageTurns []string `json:"usage_turns,omitempty"`
 }
 
 // ChatRewrites is the number of times the sync whose cursors are at statePath has seen the
@@ -87,6 +114,18 @@ func LoadState(path string) (*State, error) { return stateFile.Load(path) }
 
 func (s *State) Save(path string) error { return stateFile.Save(path, s) }
 
+func (s *State) agentHostCursor(id string) *AgentHostCursor {
+	if s.AgentHost == nil {
+		s.AgentHost = map[string]*AgentHostCursor{}
+	}
+	c := s.AgentHost[id]
+	if c == nil {
+		c = &AgentHostCursor{}
+		s.AgentHost[id] = c
+	}
+	return c
+}
+
 func (s *State) cursor(id string) *Cursor {
 	if s.Sessions == nil {
 		s.Sessions = map[string]*Cursor{}
@@ -101,12 +140,16 @@ func (s *State) cursor(id string) *Cursor {
 
 type CollectOptions struct {
 	SessionsDir string
-	StatePath   string
-	LogPath     string
-	Write       bool
-	UserMode    bool
-	Print       bool
-	Out         io.Writer
+	// AgentHostDir is Grok Build 2.x's agent-host directory; empty is DefaultAgentHostDir. Both it
+	// and SessionsDir are read on every sweep, since a machine that upgraded Grok keeps the
+	// sessions the old layout recorded.
+	AgentHostDir string
+	StatePath    string
+	LogPath      string
+	Write        bool
+	UserMode     bool
+	Print        bool
+	Out          io.Writer
 	// Since, when set, limits the sweep to sessions modified at or after it, newest first. Older
 	// sessions are not read and their cursors do not move, so a later sync still collects them.
 	// The install-time backfill sets it; an ordinary sync leaves it zero.
@@ -143,9 +186,14 @@ func CollectOnce(opts CollectOptions) (summary SummaryResult, err error) {
 	if err != nil {
 		return summary, err
 	}
-	refs = sessionwindow.Recent(refs, opts.Since, func(r SessionRef) int64 { return r.ModTimeUnixMS })
-	summary.Sessions = len(refs)
-	if len(refs) == 0 {
+	hostStore := NewAgentHostStore(opts.AgentHostDir)
+	hostRefs, err := hostStore.List()
+	if err != nil {
+		return summary, err
+	}
+	items := sessionwindow.Recent(sweepItems(refs, hostRefs), opts.Since, func(item sweepItem) int64 { return item.modTimeMS })
+	summary.Sessions = len(items)
+	if len(items) == 0 {
 		return summary, nil
 	}
 	state, err := LoadState(opts.StatePath)
@@ -161,8 +209,17 @@ func CollectOnce(opts CollectOptions) (summary SummaryResult, err error) {
 	var errs []error
 	opts.guard = sessionsync.NewRetentionGuard(opts.Print, opts.Write)
 	var stopErr error
-	for _, ref := range refs {
-		changed, collectErr := collectSession(store, ref, state, opts, &summary)
+	for _, item := range items {
+		var changed bool
+		var collectErr error
+		id := ""
+		if item.host != nil {
+			id = item.host.ID
+			changed, collectErr = collectAgentHostSession(hostStore, *item.host, state, opts, &summary)
+		} else {
+			id = item.legacy.ID
+			changed, collectErr = collectSession(store, *item.legacy, state, opts, &summary)
+		}
 		if sessionsync.Stopped(collectErr) {
 			// Not a failed session: this one and the rest are left for a later sync, with cursors
 			// that have not moved past anything that was not written.
@@ -175,7 +232,7 @@ func CollectOnce(opts CollectOptions) (summary SummaryResult, err error) {
 		}
 		if collectErr != nil {
 			summary.Errors++
-			errs = append(errs, fmt.Errorf("Grok session %s: %w", ref.ID, collectErr))
+			errs = append(errs, fmt.Errorf("Grok session %s: %w", id, collectErr))
 			continue
 		}
 		if changed {
@@ -189,6 +246,145 @@ func CollectOnce(opts CollectOptions) (summary SummaryResult, err error) {
 		return summary, errors.Join(errs...)
 	}
 	return summary, nil
+}
+
+// sweepItem is one session to sweep, from either layout.
+type sweepItem struct {
+	legacy    *SessionRef
+	host      *AgentHostRef
+	modTimeMS int64
+}
+
+// sweepItems puts the sessions of both layouts in one list, oldest first, so Since and Budget
+// treat them as one store: the newest sessions are the ones a budgeted backfill reaches, whichever
+// Grok version recorded them.
+func sweepItems(legacy []SessionRef, host []AgentHostRef) []sweepItem {
+	items := make([]sweepItem, 0, len(legacy)+len(host))
+	for i := range legacy {
+		items = append(items, sweepItem{legacy: &legacy[i], modTimeMS: legacy[i].ModTimeUnixMS})
+	}
+	for i := range host {
+		items = append(items, sweepItem{host: &host[i], modTimeMS: host[i].ModTimeUnixMS})
+	}
+	sort.SliceStable(items, func(i, j int) bool { return items[i].modTimeMS < items[j].modTimeMS })
+	return items
+}
+
+func collectAgentHostSession(store *AgentHostStore, ref AgentHostRef, state *State, opts CollectOptions, summary *SummaryResult) (bool, error) {
+	cursor := state.agentHostCursor(ref.ID)
+	if cursor.UpdatedAtMS > 0 && cursor.UpdatedAtMS >= ref.ModTimeUnixMS {
+		return false, nil
+	}
+	data, err := store.Read(ref)
+	if err != nil {
+		return false, err
+	}
+	lastOrder := 0
+	for _, record := range data.Records {
+		lastOrder = max(lastOrder, record.Order)
+	}
+	// A transcript with fewer records than the cursor was rewritten, not appended to, and every
+	// record of it would sit at or below the cursor; read it again from the start, under ids of
+	// its own. One with no records at all never resets anything, the same guard collectSession
+	// keeps for a log that reads as empty.
+	if lastOrder > 0 && lastOrder < cursor.TranscriptOrder {
+		cursor.TranscriptOrder = 0
+		cursor.TranscriptRewrites++
+	}
+	reported := make(map[string]bool, len(cursor.UsageTurns))
+	for _, turn := range cursor.UsageTurns {
+		reported[turn] = true
+	}
+	mapped, heldFrom := MapAgentHost(data, AgentHostMapOptions{
+		MinOrder:      cursor.TranscriptOrder,
+		SkipStarted:   cursor.Started,
+		ReportedTurns: reported,
+		Rewrites:      cursor.TranscriptRewrites,
+		Now:           time.Now(),
+	})
+	for written, item := range mapped {
+		if err := opts.sink().Emit(item.Event); err != nil {
+			commitAgentHost(cursor, mapped, written)
+			return written > 0, err
+		}
+		summary.EventsEmitted++
+	}
+	commitAgentHost(cursor, mapped, len(mapped))
+	// Every record has been mapped and every event written, so the cursor also passes the records
+	// that mapped to nothing (an empty message), which would otherwise be read again next sweep;
+	// but not the records held back for a turn usage.json does not have yet. While any are, or
+	// usage.json or session.sqlite could not be read, the session is read again next sweep even if
+	// nothing in it changed, so a turn that never ends is still mapped once it settles.
+	if heldFrom > 0 {
+		lastOrder = heldFrom - 1
+	}
+	cursor.TranscriptOrder = max(cursor.TranscriptOrder, lastOrder)
+	if heldFrom == 0 && !data.UsageUnreadable && data.Store != storeBusy {
+		cursor.UpdatedAtMS = ref.ModTimeUnixMS
+	}
+	return len(mapped) > 0, nil
+}
+
+// commitAgentHost advances an agent-host cursor over the events that were written, as commit does
+// for a legacy session: a transcript record counts as collected only once all of its events were
+// written, a turn's usage once its event was.
+func commitAgentHost(cursor *AgentHostCursor, mapped []MappedEvent, written int) {
+	blocked := 0
+	for _, item := range mapped[written:] {
+		if item.SourceKind == SourceTranscript && (blocked == 0 || item.SourceLine < blocked) {
+			blocked = item.SourceLine
+		}
+	}
+	for _, item := range mapped[:written] {
+		switch item.SourceKind {
+		case SourceSession:
+			cursor.Started = true
+		case SourceTranscript:
+			if (blocked == 0 || item.SourceLine < blocked) && item.SourceLine > cursor.TranscriptOrder {
+				cursor.TranscriptOrder = item.SourceLine
+			}
+		case SourceUsage:
+			cursor.UsageTurns = append(cursor.UsageTurns, item.TurnKey)
+		}
+	}
+	cursor.Events += written
+}
+
+// Progress reports how many of the Grok sessions in sessionsDir and agentHostDir (empty for their
+// defaults) the sync whose cursors are at statePath has read up to their latest change. A store
+// that is not there holds no sessions; it is not an error.
+func Progress(sessionsDir, agentHostDir, statePath string) (collected, total int, err error) {
+	store, err := NewStore(sessionsDir)
+	if err != nil {
+		return 0, 0, err
+	}
+	refs, err := store.List()
+	if err != nil {
+		return 0, 0, err
+	}
+	hostRefs, err := NewAgentHostStore(agentHostDir).List()
+	if err != nil {
+		return 0, 0, err
+	}
+	total = len(refs) + len(hostRefs)
+	if total == 0 {
+		return 0, 0, nil
+	}
+	state, err := LoadState(statePath)
+	if err != nil {
+		return 0, total, err
+	}
+	for _, ref := range refs {
+		if cursor := state.Sessions[ref.ID]; cursor != nil && cursor.UpdatedAtMS >= ref.ModTimeUnixMS && cursor.Events > 0 {
+			collected++
+		}
+	}
+	for _, ref := range hostRefs {
+		if cursor := state.AgentHost[ref.ID]; cursor != nil && cursor.UpdatedAtMS > 0 && cursor.UpdatedAtMS >= ref.ModTimeUnixMS {
+			collected++
+		}
+	}
+	return collected, total, nil
 }
 
 func collectSession(store *Store, ref SessionRef, state *State, opts CollectOptions, summary *SummaryResult) (bool, error) {

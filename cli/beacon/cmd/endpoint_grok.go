@@ -21,7 +21,8 @@ var endpointGrokCmd = &cobra.Command{
 
 The live Grok hook integration remains available through
 'beacon endpoint hooks install --harness grok'. This command reads committed
-session files under ~/.grok/sessions and converts them into endpoint events
+session records -- Grok Build 2.x sessions under ~/.grok/agent-host, and the
+older layout under ~/.grok/sessions -- and converts them into endpoint events
 marked harness.collection_method=poll, so it can backfill historical sessions
 but cannot hold, allow, or deny tool calls.`,
 }
@@ -41,13 +42,14 @@ var endpointGrokStatusCmd = &cobra.Command{
 }
 
 var endpointGrokOpts struct {
-	sessionsDir string
-	statePath   string
-	logPath     string
-	print       bool
-	watch       bool
-	interval    time.Duration
-	rotateBytes int64
+	sessionsDir  string
+	agentHostDir string
+	statePath    string
+	logPath      string
+	print        bool
+	watch        bool
+	interval     time.Duration
+	rotateBytes  int64
 }
 
 func init() {
@@ -57,7 +59,8 @@ func init() {
 
 	for _, c := range []*cobra.Command{endpointGrokSyncCmd, endpointGrokStatusCmd} {
 		f := c.Flags()
-		f.StringVar(&endpointGrokOpts.sessionsDir, "sessions-dir", "", "Grok session directory (default ~/.grok/sessions)")
+		f.StringVar(&endpointGrokOpts.sessionsDir, "sessions-dir", "", "Grok session directory of the pre-2.0 layout (default ~/.grok/sessions)")
+		f.StringVar(&endpointGrokOpts.agentHostDir, "agent-host-dir", "", "Grok Build 2.x agent-host directory (default ~/.grok/agent-host)")
 		f.StringVar(&endpointGrokOpts.statePath, "state", "", "Collector cursor file (default ~/.beacon/endpoint/state/grok-sessions.json)")
 		f.BoolVar(&endpointOpts.jsonOutput, "json", false, "Print the result as JSON")
 		f.BoolVar(&endpointOpts.userMode, "user", true, "Use per-user endpoint paths")
@@ -78,12 +81,13 @@ func runEndpointGrokSync(cmd *cobra.Command, args []string) error {
 	}
 	userMode := endpointUserMode()
 	opts := groksession.CollectOptions{
-		RotateBytes: endpointGrokOpts.rotateBytes,
-		SessionsDir: endpointGrokOpts.sessionsDir,
-		Print:       endpointGrokOpts.print,
-		Out:         cmd.OutOrStdout(),
-		Write:       !endpointGrokOpts.print,
-		UserMode:    userMode,
+		RotateBytes:  endpointGrokOpts.rotateBytes,
+		SessionsDir:  endpointGrokOpts.sessionsDir,
+		AgentHostDir: endpointGrokOpts.agentHostDir,
+		Print:        endpointGrokOpts.print,
+		Out:          cmd.OutOrStdout(),
+		Write:        !endpointGrokOpts.print,
+		UserMode:     userMode,
 	}
 	if !endpointGrokOpts.print {
 		opts.StatePath = resolveGrokStatePath(endpointGrokOpts.statePath, userMode)
@@ -141,16 +145,8 @@ func reportGrokSweep(cmd *cobra.Command, summary groksession.SummaryResult) {
 }
 
 func runEndpointGrokStatus(cmd *cobra.Command, args []string) error {
-	store, err := groksession.NewStore(endpointGrokOpts.sessionsDir)
-	if err != nil {
-		return err
-	}
-	refs, err := store.List()
-	if err != nil {
-		return err
-	}
 	statePath := resolveGrokStatePath(endpointGrokOpts.statePath, endpointUserMode())
-	state, err := groksession.LoadState(statePath)
+	collected, total, err := groksession.Progress(endpointGrokOpts.sessionsDir, endpointGrokOpts.agentHostDir, statePath)
 	if err != nil {
 		return err
 	}
@@ -159,13 +155,7 @@ func runEndpointGrokStatus(cmd *cobra.Command, args []string) error {
 		Collected int    `json:"collected"`
 		StatePath string `json:"state_path"`
 	}
-	out := status{Sessions: len(refs), StatePath: statePath}
-	for _, ref := range refs {
-		cursor := state.Sessions[ref.ID]
-		if cursor != nil && cursor.UpdatedAtMS >= ref.ModTimeUnixMS && cursor.Events > 0 {
-			out.Collected++
-		}
-	}
+	out := status{Sessions: total, Collected: collected, StatePath: statePath}
 	if endpointOpts.jsonOutput {
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(out)
 	}
