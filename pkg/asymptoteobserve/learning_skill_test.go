@@ -94,3 +94,25 @@ func TestLearningSkillSlugBounds(t *testing.T) {
 		t.Fatalf("description is %d runes, want the %d cap", len([]rune(got)), maxLearningSkillDescription)
 	}
 }
+
+// The applicability is written into "Use this skill <applicability>" and the description's
+// "Use <applicability>" clause. Beacon's own default applicability, which every memory approved
+// without one carries, starts with a capital "When", as can a reviewer's; that capital must not
+// land mid-sentence. A first word that is not a clause opener keeps its case.
+func TestRenderLearningSkillLowercasesACapitalizedApplicabilityOpener(t *testing.T) {
+	for applicability, want := range map[string]string{
+		"When a future agent works on a similar task in this project.": "when a future agent works on a similar task in this project.",
+		"Before pushing to main":            "before pushing to main.",
+		"when package smoke fails":          "when package smoke fails.",
+		"CI fails only on the Linux runner": "CI fails only on the Linux runner.",
+	} {
+		memory := LearningMemoryV1{ID: "memory-1", Title: "Retry the smoke run", Applicability: applicability, Body: "Rerun once."}
+		rendered := RenderLearningSkill(LearningCandidateV1{ID: "candidate-1"}, memory)
+		if !strings.Contains(rendered, "\nUse this skill "+want+"\n") {
+			t.Errorf("applicability %q: body line should read %q:\n%s", applicability, "Use this skill "+want, rendered)
+		}
+		if got, wantDescription := learningSkillDescription(memory), "Retry the smoke run. Use "+want; got != wantDescription {
+			t.Errorf("applicability %q: description = %q, want %q", applicability, got, wantDescription)
+		}
+	}
+}
