@@ -83,6 +83,12 @@ func phaseOf(action string) (actionPhase, bool) {
 	return phase, ok
 }
 
+// approvalRequest reports an action that asks for an approval's decision rather than giving it.
+func approvalRequest(action string) bool {
+	phase, ok := phaseOf(action)
+	return ok && phase == actionPhases["approval.requested"]
+}
+
 // replyActions report what a model request said. Its text and reasoning arrive in blocks or chunks
 // that all carry the request's id -- a Claude transcript writes one record per content block, a
 // Copilot reply streams in chunks -- so the request id names none of them: each block is a report
@@ -97,7 +103,7 @@ var replyActions = map[string]bool{
 // capture path's report of one action, and it is meant to run before sanitizing: an identifier is
 // read as the runtime wrote it.
 func ActionOf(event Event) *ActionInfo {
-	harness := ActionHarness(event.Harness.Name)
+	harness := EventHarness(&event)
 	contract, ok := actionContracts[harness]
 	if !ok {
 		return nil
@@ -125,24 +131,23 @@ func ActionOf(event Event) *ActionInfo {
 		return newAction(ActionKindPrompt, harness, account, session, id)
 	}
 	if phase, ok := phaseOf(action); ok {
-		id := jsonFieldString(ToolCallID(&event))
-		if id == "" || session == "" || contract.calls == callIDsNone {
+		id, uid := contract.trustedCall(&event)
+		if id == "" || session == "" {
 			return nil
 		}
-		if contract.excludeCall != nil && contract.excludeCall(id) {
-			return nil
-		}
-		if phase.kind == ActionKindApproval {
-			return newAction(ActionKindApproval, harness, account, session, id)
-		}
+		parts := []string{session, id}
 		// A gateway call that names several targets is one event per target, each with the
 		// argument it was read from: the parts of one call stay apart.
-		if event.Tool != nil {
+		if event.Tool != nil && phase.kind != ActionKindApproval {
 			if argument := jsonFieldString(event.Tool.Argument); argument != "" {
-				return newAction(ActionKindToolCall, harness, account, session, id, argument)
+				parts = append(parts, argument)
 			}
 		}
-		return newAction(ActionKindToolCall, harness, account, session, id)
+		// A uid names one call, or one approval, among those a reused id names.
+		if uid != "" {
+			parts = append(parts, "uid\x00"+uid)
+		}
+		return newAction(phase.kind, harness, account, parts...)
 	}
 	if !contract.requestIDs || replyActions[strings.ToLower(action)] || readOffTheWire(&event) || event.GenAI == nil || event.GenAI.Response == nil || event.GenAI.Usage == nil {
 		return nil
@@ -180,11 +185,11 @@ func (a *ActionInfo) Valid() bool {
 // stampedAction is the action a writer records on event's line: ActionOf's, unless its id does not
 // name one action. Where a runtime issues one tool call id to several calls (callIDsReused), the
 // id names all of them, and only a reader that follows the log in order tells them apart
-// (ActionGrouper); a field on the line would claim every call of the id is one action.
+// (ActionGrouper); a field on the line would claim every call of the id is one action. A line
+// whose uid names its call or approval (callNeedsOccurrence) names one.
 func stampedAction(event Event) *ActionInfo {
 	action := ActionOf(event)
-	if action != nil && action.Kind != ActionKindPrompt && action.Kind != ActionKindModelRequest &&
-		actionCallIDTrust(event.Harness.Name) == callIDsReused {
+	if action != nil && action.Kind != ActionKindPrompt && action.Kind != ActionKindModelRequest && callNeedsOccurrence(&event) {
 		return nil
 	}
 	return action
@@ -193,21 +198,35 @@ func stampedAction(event Event) *ActionInfo {
 // ActionOfMap is ActionOf for an event still held as a map, as the hook adapter builds its
 // events.
 func ActionOfMap(event map[string]interface{}) *ActionInfo {
-	return ActionOf(eventForAction(event))
+	return ActionOf(identityEvent(event))
 }
 
-// eventForAction is the part of a map-built event ActionOf reads, and nothing else.
-func eventForAction(event map[string]interface{}) Event {
+// identityEvent is the part of a map-built event Beacon's identities read, and nothing else: what
+// ActionOf names its action from, and what a call-keyed event.id (callKey) and the writer's
+// duplicate check (endpointDedupeCandidate) name its call and its target from. Each identity is
+// then derived once, from the struct, however the event was held. Identifiers are read as
+// identifiers (IdentifierString); everything else as the trimmed text a line holds.
+func identityEvent(event map[string]interface{}) Event {
 	stub := Event{
 		Event:   EventInfo{Action: nestedString(event, "event", "action")},
 		Harness: HarnessInfo{Name: nestedString(event, "harness", "name"), CollectionMethod: nestedString(event, "harness", "collection_method")},
-		User:    UserInfo{UID: nestedString(event, "user", "uid")},
-		Session: &SessionInfo{ID: nestedString(event, "session", "id")},
-		Prompt:  &PromptInfo{ID: nestedString(event, "prompt", "id")},
-		Tool:    &ToolInfo{Argument: nestedString(event, "tool", "argument")},
+		User:    UserInfo{UID: nestedIdentifier(event, "user", "uid")},
+		Session: &SessionInfo{ID: nestedIdentifier(event, "session", "id")},
+		Prompt:  &PromptInfo{ID: nestedIdentifier(event, "prompt", "id")},
+		Tool: &ToolInfo{
+			Name:     nestedString(event, "tool", "name"),
+			Command:  nestedString(event, "tool", "command"),
+			Path:     nestedString(event, "tool", "path"),
+			Argument: nestedString(event, "tool", "argument"),
+		},
+		MCP:     &MCPInfo{Server: nestedString(event, "mcp", "server"), Tool: nestedString(event, "mcp", "tool")},
+		Command: &CommandInfo{Command: nestedString(event, "command", "command")},
+		File:    &FileInfo{Path: nestedString(event, "file", "path")},
+		Model:   nestedString(event, "model"),
+		Message: nestedString(event, "message"),
 		GenAI: &GenAIInfo{
-			Tool:     &GenAIToolInfo{Call: &GenAIToolCallInfo{ID: nestedString(event, "gen_ai", "tool", "call", "id")}},
-			Response: &GenAIResponseInfo{ID: nestedString(event, "gen_ai", "response", "id")},
+			Tool:     &GenAIToolInfo{Call: &GenAIToolCallInfo{ID: nestedIdentifier(event, "gen_ai", "tool", "call", "id"), UID: nestedIdentifier(event, "gen_ai", "tool", "call", "uid")}},
+			Response: &GenAIResponseInfo{ID: nestedIdentifier(event, "gen_ai", "response", "id")},
 		},
 	}
 	if genAI, ok := event["gen_ai"].(map[string]interface{}); ok && genAI["usage"] != nil {
@@ -252,7 +271,7 @@ func StampActionMap(event map[string]interface{}) {
 	if _, ok := event["action"]; ok {
 		return
 	}
-	if action := stampedAction(eventForAction(event)); action != nil {
+	if action := stampedAction(identityEvent(event)); action != nil {
 		event["action"] = map[string]interface{}{"id": action.ID, "kind": action.Kind}
 	}
 }
@@ -269,7 +288,7 @@ func RederiveActionMap(event map[string]interface{}) {
 	sent, _ := event["action"].(map[string]interface{})
 	delete(event, "action")
 	if origin := strings.TrimSpace(nestedString(sent, "replay_of")); origin != "" {
-		copied := eventForAction(event)
+		copied := identityEvent(event)
 		StampReplay(&copied, origin)
 		if a := copied.Action; a != nil && a.ID == strings.TrimSpace(nestedString(sent, "id")) {
 			event["action"] = map[string]interface{}{"id": a.ID, "kind": a.Kind, "replay_of": a.ReplayOf}
@@ -292,19 +311,3 @@ func newAction(kind, harness, account string, parts ...string) *ActionInfo {
 	}
 	return &ActionInfo{ID: eventUUID("action", name), Kind: kind}
 }
-
-// ActionHarness is the canonical harness name an action is scoped by: one name per runtime, the
-// one every reader that groups or compares by runtime uses. A runtime the normalizer does not know
-// keeps its own name, lowercased so one runtime's spellings scope alike.
-func ActionHarness(name string) string {
-	harness := strings.ToLower(strings.TrimSpace(NormalizeHarnessName(name)))
-	if alias, ok := actionHarnessAliases[harness]; ok {
-		return alias
-	}
-	return harness
-}
-
-// actionHarnessAliases are the names one runtime is still logged under besides its own. The
-// normalizer keeps them apart, since each install's token coverage differs, but they are one
-// runtime's actions: hooks an older install wrote as plain devin are Devin CLI's.
-var actionHarnessAliases = map[string]string{"devin": "devin-cli"}

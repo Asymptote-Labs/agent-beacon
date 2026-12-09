@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // Token usage is counted per API response, not per transcript record.
@@ -159,7 +160,7 @@ func planUsage(ref SessionRef, records []Record, minLine int, ledger responseLed
 }
 
 func recordCoordinate(ref SessionRef, record Record) string {
-	return firstNonEmpty(record.Entry.UUID, ref.Path+":"+itoa(record.Line))
+	return asymptoteobserve.FirstNonEmpty(record.Entry.UUID, ref.Path+":"+itoa(record.Line))
 }
 
 // outputTokens orders snapshots of one response. A snapshot without an output count sorts below

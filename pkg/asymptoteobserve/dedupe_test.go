@@ -52,7 +52,7 @@ func TestScreenEndpointLineDropsDuplicates(t *testing.T) {
 		},
 		// One runtime's capture paths each report what they saw of a call, and every report is kept:
 		// the action layer merges the hook's output with the export's duration, and readers that list
-		// lines skip the repeat (RepeatFilter).
+		// lines skip the repeat (PhaseProjector).
 		{
 			name:      "one runtime's hook and export of one call are both kept",
 			existing:  `{"timestamp":"2026-08-21T18:00:01Z","event":{"action":"command.executed"},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"s1","working_directory":"/repo"},"command":{"command":"echo hi"},"tool":{"name":"Bash","command":"echo hi"},"gen_ai":{"tool":{"call":{"id":"toolu_1"}}},"message":"Shell command executed"}`,
@@ -108,6 +108,29 @@ func TestScreenEndpointLineDropsDuplicates(t *testing.T) {
 			candidate: `{"timestamp":"2026-08-21T18:00:01Z","event":{"action":"command.executed"},"harness":{"name":"cursor"},"session":{"id":"s1","working_directory":"/repo"},"command":{"command":"printf a"}}`,
 			want:      true,
 		},
+		// One call reported by two installations, one recording the working directory and the
+		// other only the repository: the session scopes the key, so the workspace splits nothing.
+		{
+			name:      "one call, workspace recorded differently",
+			existing:  `{"timestamp":"2026-08-21T18:00:01Z","event":{"action":"command.executed"},"harness":{"name":"claude_code"},"session":{"id":"s1","working_directory":"/Users/dev/repo"},"command":{"command":"ls"},"gen_ai":{"tool":{"call":{"id":"toolu_1"}}}}`,
+			candidate: `{"timestamp":"2026-08-21T18:00:30Z","event":{"action":"command.executed"},"harness":{"name":"cursor"},"session":{"id":"s1"},"repository":"repo","command":{"command":"ls"},"gen_ai":{"tool":{"call":{"id":"toolu_1"}}}}`,
+			want:      true,
+		},
+		// A reused id with no uid names whichever call the runtime is on, so two installations'
+		// reports of it half a minute apart are not settled as one call.
+		{
+			name:      "reused call id across harnesses",
+			existing:  `{"timestamp":"2026-08-21T18:00:01Z","event":{"action":"file.read"},"harness":{"name":"hermes"},"session":{"id":"s1"},"file":{"path":"a.go"},"gen_ai":{"tool":{"call":{"id":"read_12"}}}}`,
+			candidate: `{"timestamp":"2026-08-21T18:00:30Z","event":{"action":"file.read"},"harness":{"name":"kimi_code"},"session":{"id":"s1"},"file":{"path":"a.go"},"gen_ai":{"tool":{"call":{"id":"read_12"}}}}`,
+		},
+		// The same report sent again under a reused id is still the same report: path, instant
+		// and id all agree. An older install's plain devin is Devin CLI.
+		{
+			name:      "reused call id sent again",
+			existing:  `{"timestamp":"2026-08-21T18:00:01Z","event":{"action":"file.read"},"harness":{"name":"devin","collection_method":"hook"},"session":{"id":"s1"},"file":{"path":"a.go"},"gen_ai":{"tool":{"call":{"id":"read_12"}}}}`,
+			candidate: `{"timestamp":"2026-08-21T18:00:01Z","event":{"action":"file.read"},"harness":{"name":"devin-cli","collection_method":"hook"},"session":{"id":"s1"},"file":{"path":"a.go"},"gen_ai":{"tool":{"call":{"id":"read_12"}}}}`,
+			want:      true,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "runtime.jsonl")
@@ -131,7 +154,8 @@ func TestDedupeTargetStillAliasesMCPNames(t *testing.T) {
 	collector := map[string]interface{}{
 		"mcp": map[string]interface{}{"server": "clickhouse", "tool": "clickhouse:execute_sql"},
 	}
-	if hookTarget, collectorTarget := dedupeTarget("mcp.tool_invoked", hook), dedupeTarget("mcp.tool_invoked", collector); hookTarget != collectorTarget {
+	hookEvent, collectorEvent := identityEvent(hook), identityEvent(collector)
+	if hookTarget, collectorTarget := eventDedupeTarget("mcp.tool_invoked", &hookEvent), eventDedupeTarget("mcp.tool_invoked", &collectorEvent); hookTarget != collectorTarget {
 		t.Fatalf("MCP targets diverged: hook %q, collector %q", hookTarget, collectorTarget)
 	}
 }

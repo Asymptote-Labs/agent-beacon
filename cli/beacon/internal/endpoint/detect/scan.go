@@ -76,23 +76,7 @@ func Scan(userMode bool, rulesDir string, read func() ([]asymptoteobserve.Event,
 	if err != nil {
 		return ScanReport{}, err
 	}
-	phases := asymptoteobserve.ProjectPhases(reports)
-	events := make([]asymptoteobserve.Event, len(phases))
-	for i := range phases {
-		events[i] = phases[i].Event
-	}
-	// at[i] is the phase the i-th judged event is. The rules engine evaluates the sequence it is
-	// handed, and the log is in append order, which is not the order the events happened: a hook
-	// writes the instant it intercepts a tool call while the exporter writes on its export
-	// interval. Ordered correlation rules silently miss without this.
-	at := threatrules.SortOrder(events)
-	if at != nil {
-		sorted := make([]asymptoteobserve.Event, len(events))
-		for i, k := range at {
-			sorted[i] = events[k]
-		}
-		events = sorted
-	}
+	phases, events, at := JudgedEvents(reports)
 	result := threatrules.Scan(rules, events)
 	for k := range result.Findings {
 		describeFinding(&result.Findings[k], phases, at)
@@ -109,6 +93,30 @@ func Scan(userMode bool, rulesDir string, read func() ([]asymptoteobserve.Event,
 	}
 	report.ExcerptPlan, report.OtherPlans, report.ExcerptPlanError = excerptPlanOf(loaded, events)
 	return report, nil
+}
+
+// JudgedEvents is what the rules judge of a log's reports (Scan), in the order they judge it: each
+// phase once (asymptoteobserve.ProjectPhases), merged from every path's report of it, sorted by
+// when it happened. at[i] is the phase the i-th event is, nil when the phases were already in that
+// order. The rules engine evaluates the sequence it is handed, and the log is in append order,
+// which is not the order the events happened: a hook writes the instant it intercepts a tool call
+// while the exporter writes on its export interval. Ordered correlation rules silently miss
+// without the sort.
+func JudgedEvents(reports []asymptoteobserve.Event) (phases []asymptoteobserve.PhaseView, events []asymptoteobserve.Event, at []int) {
+	phases = asymptoteobserve.ProjectPhases(reports)
+	events = make([]asymptoteobserve.Event, len(phases))
+	for i := range phases {
+		events[i] = phases[i].Event
+	}
+	at = threatrules.SortOrder(events)
+	if at != nil {
+		sorted := make([]asymptoteobserve.Event, len(events))
+		for i, k := range at {
+			sorted[i] = events[k]
+		}
+		events = sorted
+	}
+	return phases, events, at
 }
 
 // describeFinding names f's evidence phases, the i-th judged event being phases[at[i]] (phases[i]

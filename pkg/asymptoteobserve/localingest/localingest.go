@@ -43,12 +43,9 @@ package localingest
 
 import (
 	"bytes"
-	"crypto/sha1"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -222,20 +219,9 @@ func stampEventID(sentID string, claimed, withoutID []byte, peer Peer) string {
 var scopedIDNamespace = [16]byte{0x6b, 0x2d, 0x1f, 0x9a, 0x4c, 0x37, 0x4e, 0x0b, 0x9f, 0x51, 0x8e, 0x2a, 0x77, 0xc3, 0x05, 0xd4}
 
 // scopedEventID is a version 5 UUID of the account (Peer.UID: a decimal uid or a SID) and the id
-// the sender chose.
+// the sender chose, joined by a 0 byte so no uid and id pair can spell another.
 func scopedEventID(uid string, sentID string) string {
-	digest := sha1.New()
-	digest.Write(scopedIDNamespace[:])
-	io.WriteString(digest, uid)
-	digest.Write([]byte{0})
-	io.WriteString(digest, sentID)
-	var id [16]byte
-	copy(id[:], digest.Sum(nil))
-	id[6] = (id[6] & 0x0f) | 0x50
-	id[8] = (id[8] & 0x3f) | 0x80
-	out := make([]byte, 32)
-	hex.Encode(out, id[:])
-	return fmt.Sprintf("%s-%s-%s-%s-%s", out[0:8], out[8:12], out[12:16], out[16:20], out[20:32])
+	return asymptoteobserve.NamespacedUUID(scopedIDNamespace, uid+"\x00"+sentID)
 }
 
 func decodeObject(line []byte) (map[string]interface{}, error) {

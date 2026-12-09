@@ -59,6 +59,7 @@ const formFields = [
   "session_state",
   "limit",
   "review",
+  "outcome",
 ];
 
 const presets = {
@@ -71,7 +72,7 @@ const presets = {
   mcp: { category: "mcp", limit: "500" },
   files: { action: "file.modified", limit: "500" },
   approvals: { category: "approval", limit: "500" },
-  failures: { action: "tool.failed", limit: "500" },
+  failures: { outcome: "failed", limit: "500" },
   high: { severity: "high", limit: "500" },
 };
 
@@ -241,7 +242,7 @@ function renderCards() {
     { label: "Needs Review", value: state.summary?.needs_review_events || 0, tone: "danger", filters: { review: "true" } },
     { label: "High/Critical", value: (state.summary?.high_severity_events || 0) + (state.summary?.critical_severity_events || 0), tone: "danger", filters: { review: "true" } },
     { label: "Denied/Blocked", value: (state.summary?.denied_approval_events || 0) + (state.summary?.policy_blocked_events || 0), tone: "danger", filters: { category: "approval", review: "true" } },
-    { label: "Failed Tools", value: state.summary?.failed_tool_events || 0, tone: "warn", filters: { action: "tool.failed" } },
+    { label: "Failed Tools", value: state.summary?.failed_tool_events || 0, tone: "warn", filters: { outcome: "failed" } },
     { label: "Sessions", value: state.summary?.active_sessions || 0, hint: "active sessions" },
     { label: "Top Harness", value: topHarness?.name || "None", hint: topHarness ? `${topHarness.count} events` : "no harness events", filters: topHarness ? { harness: topHarness.name } : null },
     { label: "Top Model", value: topModel?.name || "None", hint: topModel ? `${topModel.count} events` : "no model events", filters: topModel ? { model: topModel.name } : null },
@@ -307,7 +308,7 @@ function renderActivityAttention() {
   const items = [
     { label: "Critical events flagged for review", value: state.summary?.critical_severity_events || 0, filters: { severity: "critical" }, tone: "danger" },
     { label: "High-severity events to triage", value: state.summary?.high_severity_events || 0, filters: { severity: "high" }, tone: "danger" },
-    { label: "Failed tool calls", value: state.summary?.failed_tool_events || 0, filters: { action: "tool.failed" }, tone: "warn" },
+    { label: "Failed tool calls", value: state.summary?.failed_tool_events || 0, filters: { outcome: "failed" }, tone: "warn" },
     { label: "Sessions awaiting review", value: state.summary?.needs_review_events || 0, filters: { review: "true" }, tone: "info" },
     { label: "Denied or blocked actions", value: (state.summary?.denied_approval_events || 0) + (state.summary?.policy_blocked_events || 0), filters: { review: "true" }, tone: "danger" },
   ];
@@ -576,7 +577,7 @@ function filteredSessionEvents() {
   return state.events.map((record, index) => ({ record, index })).filter(({ record }) => {
     const event = record.event || {};
     const type = sessionDisplayEventType(event);
-    if (!filters.showInternal && !internalTypeSelected && isInternalSessionEvent(event)) return false;
+    if (!filters.showInternal && !internalTypeSelected && record.internal) return false;
     if (filters.type && type !== filters.type) return false;
     if (filters.severity && String(event.severity || "info").toLowerCase() !== filters.severity) return false;
     if (filters.destructive && !isDestructiveSessionEvent(record)) return false;
@@ -627,18 +628,13 @@ function sessionDisplayEventType(event) {
   return sessionEventCategory(event);
 }
 
-function isInternalSessionEvent(event) {
-  const category = sessionDisplayEventType(event);
-  const action = String(event.event?.action || "").toLowerCase();
-  return internalSessionCategories.includes(category)
-    || ["inventory.", "validation.", "metric.", "endpoint.", "telemetry."].some((prefix) => action.startsWith(prefix));
-}
-
+// isDestructiveSessionEvent reads what the server decided of the event (needs_review: high
+// severity, a denial or block, a failed call), and adds the destructive command shapes a reader
+// filters for.
 function isDestructiveSessionEvent(record) {
   const event = record.event || {};
   const text = JSON.stringify(record.raw_event || event).toLowerCase();
-  if (event.severity === "high" || event.severity === "critical") return true;
-  if (["approval.denied", "policy.blocked", "tool.failed"].includes(event.event?.action)) return true;
+  if (record.needs_review) return true;
   return /\b(rm\s+-rf|git\s+reset\s+--hard|git\s+clean\s+-f|drop\s+(table|database)|truncate\s+table|delete\s+from)\b/.test(text);
 }
 
@@ -2259,9 +2255,9 @@ function renderFacets() {
 function attentionItems() {
   const items = [
     { name: "Needs review", count: state.summary?.needs_review_events || 0, filters: { review: "true" } },
-    { name: "Denied approvals", count: state.summary?.denied_approval_events || 0, filters: { action: "approval.denied" } },
+    { name: "Denied approvals", count: state.summary?.denied_approval_events || 0, filters: { outcome: "denied" } },
     { name: "Blocked policies", count: state.summary?.policy_blocked_events || 0, filters: { action: "policy.blocked" } },
-    { name: "Failed tools", count: state.summary?.failed_tool_events || 0, filters: { action: "tool.failed" } },
+    { name: "Failed tools", count: state.summary?.failed_tool_events || 0, filters: { outcome: "failed" } },
     { name: "High or critical severity", count: (state.summary?.high_severity_events || 0) + (state.summary?.critical_severity_events || 0), filters: { review: "true" } },
   ];
   return items.filter((item) => item.count > 0);

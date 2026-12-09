@@ -1,7 +1,7 @@
 package asymptoteobserve
 
 // PhaseState is what placing a log's reports into phases remembers of the reports placed so far:
-// for each repeat key, the capture path that reported it first (RepeatFilter); for each action of
+// for each repeat key, the capture path that reported it first (repeatFilter); for each action of
 // a runtime whose tool call ids repeat, the calls each path opened and closed (ActionGrouper); and
 // for each event.id of reports that name no action, the reports seen under it. A reader that
 // projects one log across runs -- the history store, which reads a log as it grows -- keeps it
@@ -55,6 +55,17 @@ func (c *CallCounts) open(path string) int {
 	return c.Opened[path]
 }
 
+// approval counts path's approvals of one call id as open and a call's results count its calls: a
+// request opens the path's next approval, and a decision closes the oldest one still open -- or,
+// when none is, is the next approval by itself.
+func (c *CallCounts) approval(path string, request bool) int {
+	if request {
+		return c.open(path)
+	}
+	c.Closed[path]++
+	return c.Closed[path]
+}
+
 // Deliveries are the reports seen under one event.id that name no action: the first one's
 // delivery (reportDelivery), and the number of each other report, from 2.
 type Deliveries struct {
@@ -96,23 +107,29 @@ func (s *memoryPhaseState) Deliveries(eventKey string) (Deliveries, bool) {
 func (s *memoryPhaseState) SetDeliveries(eventKey string, d Deliveries) { s.deliveries[eventKey] = d }
 
 // PhaseProjector places a log's reports into phases one at a time, in the order they were
-// written, as ProjectPhases does for a whole log: a reader that keeps its PhaseState between runs
-// places a log of any size as it grows, and places each report as it would have had it read the
-// log whole.
+// written, as ProjectPhases does for a whole log: a report that repeats another capture path's
+// report of a phase joins that phase, and any other report starts one. A reader that lists or
+// counts one line per phase lists the reports that start one; a reader that keeps its PhaseState
+// between runs places a log of any size as it grows, and places each report as it would have had
+// it read the log whole.
 type PhaseProjector struct {
-	filter *RepeatFilter
+	filter *repeatFilter
 }
 
 // NewPhaseProjector is a projector that remembers what it placed in state, and resumes from what
-// state holds.
+// state holds; with a nil state, it remembers in memory, for a reader that places a log from its
+// start in one run.
 func NewPhaseProjector(state PhaseState) *PhaseProjector {
+	if state == nil {
+		state = newMemoryPhaseState()
+	}
 	return &PhaseProjector{filter: newRepeatFilter(state)}
 }
 
 // PhasePlace is where a report goes: the phase it joins or starts, and the action it reports.
 type PhasePlace struct {
-	// Key is the repeat key the report is compared under, "" for a report RepeatFilter does not
-	// compare, which is a phase of its own.
+	// Key is the repeat key the report is compared under, "" for a report no other path's report
+	// is compared with, which is a phase of its own.
 	Key string
 	// Repeat is set when the report joins the phase the first report of Key started: another
 	// capture path's report of it. Otherwise it starts a phase.

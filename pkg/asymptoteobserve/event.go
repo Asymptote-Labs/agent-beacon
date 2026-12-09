@@ -616,7 +616,14 @@ type GenAITokenInfo struct {
 type GenAIToolCallInfo struct {
 	Arguments interface{} `json:"arguments,omitempty"`
 	ID        string      `json:"id,omitempty"`
-	Result    interface{} `json:"result,omitempty"`
+	// UID names one call, or one approval, among those a runtime gives one call ID -- a runtime
+	// whose call ids repeat within a session (actionContract.callUIDs): the runtime's own identifier
+	// for it (an approval's id, a record's place in the runtime's log), or one Beacon's plugin for
+	// the runtime mints when the call starts and sends with its result. It is part of the call's
+	// action and of its call-keyed event.id, so two calls under one id stay apart without counting
+	// them in log order. Rules do not read it.
+	UID    string      `json:"uid,omitempty" cel:"-"`
+	Result interface{} `json:"result,omitempty"`
 	// ResultText is Result as plain text, for the threat-rules engine only. Result is
 	// interface{} (a runtime may report a string, an object or a list of content
 	// blocks), and CEL cannot address an interface{} field, so without this no rule

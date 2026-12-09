@@ -12,15 +12,15 @@ import (
 	"sync"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
-	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
-// maxLogLineBytes is the longest line a reader of the log decodes. A longer line is skipped and
-// counted as malformed, as the history store skips it, rather than failing the read.
+// maxLogLineBytes is the longest line a reader of the log decodes: the dashboard's view, its
+// history store and `beacon ci validate` all read through eachLine with it, so a line too long for
+// one is skipped by all of them rather than read by only some.
 const maxLogLineBytes = 4 * 1024 * 1024
 
 // logView is one consistent read of a runtime log: every line of its files that parses as an
-// event, normalized, marked by the repeat filter, with its time and Wazuh level, in append order,
+// event, normalized, with its time and Wazuh level, in append order,
 // as of the moment its files were opened together (snapshotLogFiles), so a rotation cannot land
 // mid-read. It holds where each line is (EventRecord.ref), not the line: the one reader that shows
 // raw lines reads them by offset (rawLines). A view is never modified once built, so requests
@@ -131,12 +131,10 @@ func buildLogView(files []logFile, key string) (*logView, error) {
 
 // eachLogRecord reads files, oldest first, each up to the size it had when it was opened -- a file
 // that is not a regular file to its end -- and gives fn each line that parses as an event, as a
-// record, and returns how many lines did not. Every line goes through one
-// asymptoteobserve.RepeatFilter -- the one place a reader of the log decides which lines are
-// repeats. Lines are numbered as written, blank and malformed ones included, so a record's ID
-// (line-12, archive-1-line-4) names its line. An error from fn stops the read and is returned.
+// record, and returns how many lines did not. Lines are numbered as written, blank and malformed
+// ones included, so a record's ID (line-12, archive-1-line-4) names its line. An error from fn
+// stops the read and is returned.
 func eachLogRecord(files []logFile, fn func(EventRecord) error) (int, error) {
-	repeats := asymptoteobserve.NewRepeatFilter()
 	malformed := 0
 	var stopped error
 	for _, lf := range files {
@@ -147,7 +145,7 @@ func eachLogRecord(files []logFile, fn func(EventRecord) error) (int, error) {
 			r = io.NewSectionReader(lf.f, 0, lf.size)
 		}
 		lineNo := 0
-		err := eachLine(r, maxLogLineBytes, func(line []byte, offset int64, tooLong bool) bool {
+		_, err := eachLine(r, maxLogLineBytes, func(line []byte, offset int64, tooLong bool) bool {
 			lineNo++
 			if tooLong {
 				malformed++
@@ -163,8 +161,7 @@ func eachLogRecord(files []logFile, fn func(EventRecord) error) (int, error) {
 				return true
 			}
 			normalizeDashboardEvent(&event)
-			repeatKey, repeat := repeats.Check(event)
-			record := withTime(EventRecord{ID: source.lineID(lineNo), Line: lineNo, Event: event, Repeat: repeat, RepeatKey: repeatKey})
+			record := withTime(EventRecord{ID: source.lineID(lineNo), Line: lineNo, Event: event})
 			lead := len(line) - len(bytes.TrimLeft(line, " \t\r\n"))
 			record.ref = lineRef{file: file, offset: offset + int64(lead), length: len(trimmed)}
 			stopped = fn(record)
@@ -181,9 +178,15 @@ func eachLogRecord(files []logFile, fn func(EventRecord) error) (int, error) {
 }
 
 // eachLine calls fn with each line of r, without its newline, and the line's offset, until fn
-// returns false: the last line too when it has no newline. A line longer than max is given as
-// tooLong, without its bytes.
-func eachLine(r io.Reader, max int, fn func(line []byte, offset int64, tooLong bool) bool) error {
+// returns false, and returns how many bytes of r the lines it gave span, their newlines included.
+// A line longer than max is given as tooLong, without its bytes.
+//
+// A final line without a newline is, in a log Beacon's writers append whole lines to, one another
+// process is still writing. It is given only when it already is a whole JSON value -- a file a
+// person or another tool wrote without the trailing newline -- and otherwise left unread, for a
+// later read once it is complete: neither counted as malformed nor skipped past. Every reader of
+// the log follows this one rule.
+func eachLine(r io.Reader, max int, fn func(line []byte, offset int64, tooLong bool) bool) (int64, error) {
 	reader := bufio.NewReaderSize(r, 64*1024)
 	var line []byte
 	var offset, start int64
@@ -202,16 +205,18 @@ func eachLine(r io.Reader, max int, fn func(line []byte, offset int64, tooLong b
 			continue
 		}
 		if err != nil && !errors.Is(err, io.EOF) {
-			return err
+			return start, err
 		}
-		ended := err == nil
-		if ended || long || len(line) > 0 {
-			if !fn(bytes.TrimSuffix(line, []byte("\n")), start, long) {
-				return nil
+		if err != nil {
+			// The final line, without a newline.
+			if !long && json.Valid(bytes.TrimSpace(line)) {
+				fn(line, start, false)
+				return offset, nil
 			}
+			return start, nil
 		}
-		if !ended {
-			return nil
+		if !fn(bytes.TrimSuffix(line, []byte("\n")), start, long) {
+			return offset, nil
 		}
 		line, start, long = line[:0], offset, false
 	}

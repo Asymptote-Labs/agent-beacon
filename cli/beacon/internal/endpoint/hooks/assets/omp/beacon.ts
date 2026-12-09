@@ -12,9 +12,8 @@ const beaconArgv: string[] = ["__BEACON_ARGV__"]
 
 const debugEnabled = process.env.BEACON_OMP_DEBUG === "1"
 
-// A send that has not finished in this long is abandoned. Oh My Pi awaits extension handlers before
-// continuing, so this is the worst case Beacon can add to a tool call.
-const sendTimeoutMs = 2000
+// Where this extension's tests install a function that captures payloads instead of spawning.
+const testSenderSymbol = Symbol.for("beacon.omp.testSender")
 
 // Oh My Pi's own event objects, narrowed to the fields Beacon reads.
 //
@@ -25,15 +24,7 @@ const sendTimeoutMs = 2000
 // definitions and buy a file that loads wherever Oh My Pi does.
 type OmpEvent = Record<string, unknown> & { type: string }
 
-interface OmpSessionManager {
-  getSessionId?: () => string
-  getCwd?: () => string
-}
-
-interface OmpContext {
-  cwd?: string
-  sessionManager?: OmpSessionManager
-  model?: { id?: string; name?: string; provider?: string } | undefined
+interface OmpContext extends SessionContext {
   mode?: string
   agent?: { kind?: string }
   getSystemPrompt?: () => string[]
@@ -167,36 +158,100 @@ function mcpToolRoutes(prompt: string[]): MCPToolRoute[] {
   return []
 }
 
-function rememberListing(seen: Map<string, RememberedListing>, key: string, listing: RememberedListing) {
-  // Re-inserted rather than updated so the map's insertion order is send order, and eviction
-  // drops the session that has gone longest without a change.
-  seen.delete(key)
-  if (seen.size >= maxRememberedSessions) {
-    const oldest = seen.keys().next().value
-    if (oldest !== undefined) seen.delete(oldest)
+// BEGIN shared/bounded-map
+// Generated from plugins/shared/bounded-map.ts by `bun run sync`. Edit that file, not this block:
+// `bun run check` fails when the two differ.
+
+// rememberBounded sets key to value in map, then evicts the oldest entries until at most limit
+// remain.
+//
+// The plugins key what they remember by ids the runtime hands out, and an entry is normally cleared
+// by a later event -- the call's result, the session's end. One that never comes (an aborted run, a
+// session torn down mid-tool) would otherwise keep its entry for the life of the process, so every
+// such Map is bounded. Re-inserting moves the key to the end of the Map's insertion order, which is
+// what makes eviction drop the entry set longest ago rather than the one first seen.
+function rememberBounded<K, V>(map: Map<K, V>, key: K, value: V, limit: number) {
+  map.delete(key)
+  map.set(key, value)
+  while (map.size > limit) {
+    const oldest = map.keys().next()
+    if (oldest.done) break
+    map.delete(oldest.value)
   }
-  seen.set(key, listing)
 }
+// END shared/bounded-map
+
+// BEGIN shared/pending-calls
+// Generated from plugins/shared/pending-calls.ts by `bun run sync`. Edit that file, not this block:
+// `bun run check` fails when the two differ.
 
 // How many in-flight tool calls are remembered at once.
 //
-// Bounded because an entry is cleared by the call's `tool_result` or its session's end, and a call
+// Bounded because an entry is cleared by the call's tool_result or its session's end, and a call
 // that never produces one -- an aborted run, a session torn down mid-tool, a session `/new` left
-// behind -- would otherwise leave an entry behind for the life of the process. Oh My Pi runs a
-// handful of tools concurrently at most, so this is far above the working set and small enough that
-// the worst case is a few kilobytes.
-const maxPendingToolCalls = 64
+// behind -- would otherwise stay for the life of the process. These runtimes run a handful of tools
+// concurrently at most, so this is far above the working set and small enough that the worst case
+// is a few kilobytes.
+const maxPendingCalls = 64
+
+// A tool call whose tool_call has been seen and whose tool_result has not.
+interface PendingCall {
+  // The uid minted for the call when it was proposed, sent as beaconCallUid with its tool_call and
+  // its tool_result. The runtime gives a later call the id of an earlier one; the uid is what tells
+  // the two calls apart in the log. A call whose result arrives after the extension lost it -- a
+  // reload mid-call -- reaches the log without one, and is told apart by counting.
+  uid: string
+}
+
+// pendingCallKey is the key a tool or approval event's call is remembered under: its session and
+// the runtime's own call id. "" for an event that names no call, which is never remembered.
+//
+// Keyed by session as well as call id because these runtimes reuse call ids: a subagent's loop runs
+// in the same process and issues ids of its own, so two sessions can each have a call pending under
+// one id. Scoped by session, neither session's calls, nor its end, touch the other's.
+function pendingCallKey(sessionId: string, event: Record<string, unknown>): string {
+  return typeof event.toolCallId === "string" && event.toolCallId ? `${sessionId}\0${event.toolCallId}` : ""
+}
+
+// proposeCall remembers a call its tool_call proposed, with a uid minted for it, and returns the
+// uid, or "" for a call that names no call id. `call` is whatever else the plugin keeps per call.
+function proposeCall<T extends PendingCall>(pending: Map<string, T>, key: string, call: Omit<T, "uid">): string {
+  if (!key) return ""
+  const uid = crypto.randomUUID()
+  rememberBounded(pending, key, { ...call, uid } as T, maxPendingCalls)
+  return uid
+}
+
+// finishCall forgets a call its tool_result finished and returns the uid minted for it, or "" for a
+// call the extension did not see proposed.
+function finishCall(pending: Map<string, PendingCall>, key: string): string {
+  const uid = pending.get(key)?.uid ?? ""
+  pending.delete(key)
+  return uid
+}
+
+// forgetSessionCalls forgets every call a session has pending. `/new`, a resume, a fork and a
+// shutdown all end the run a session's calls belonged to, so each plugin calls this on
+// session_start and session_shutdown: a call abandoned mid-flight is then never joined to a later
+// call reusing its id when the session is picked up again.
+function forgetSessionCalls(pending: Map<string, PendingCall>, sessionId: string) {
+  const prefix = `${sessionId}\0`
+  for (const key of pending.keys()) {
+    if (key.startsWith(prefix)) pending.delete(key)
+  }
+}
+// END shared/pending-calls
 
 // A tool call that has been proposed but not yet finished.
-interface PendingToolCall {
+interface PendingToolCall extends PendingCall {
   // The arguments the call was proposed with.
   input: unknown
   // The device the call dispatches to, when it is a `write` to `xd://<device>`.
   deviceWrite?: string
 }
 
-// Tool calls that have been proposed but not yet finished, keyed by pendingCallKey. Two things
-// read them.
+// Tool calls that have been proposed but not yet finished, keyed by pendingCallKey. Besides the
+// uid every call carries, two things read them.
 //
 // Approval enrichment. Oh My Pi's approval events name the tool and the call, but carry none of its
 // arguments. An approval that says "the operator denied `bash`" is far less than one that says "the
@@ -214,46 +269,54 @@ interface PendingToolCall {
 // would record the call twice; the write alone already says everything they do (its result nests
 // the device's details). Devices the runtime handles in-process send no second report, and are
 // recorded from the write.
-//
-// Keyed by session as well as call id because Oh My Pi reuses call ids: a subagent's loop runs in
-// this same process and issues ids of its own, so two sessions can each have a call pending under
-// one id. Scoped by session, neither session's calls, nor its end, touch the other's.
 const pendingToolCalls = new Map<string, PendingToolCall>()
 const rememberedSkillListings = new Map<string, RememberedListing>()
 const rememberedMCPToolRoutes = new Map<string, RememberedListing>()
 
-// pendingCallKey is the key a tool or approval event's call is remembered under: its session and the
-// runtime's own call id. "" for an event that names no call, which is never remembered.
-function pendingCallKey(sessionId: string, event: OmpEvent): string {
-  return typeof event.toolCallId === "string" && event.toolCallId ? `${sessionId}\0${event.toolCallId}` : ""
+// The URI scheme through which Oh My Pi's write tool calls a tool device.
+const deviceScheme = "xd://"
+
+// A device write that asks for documentation rather than making a call: an empty payload, `?`, or
+// `help`, as Oh My Pi's own HELP_CONTENT_RE in tools/xdev.ts tells them apart. The whitespace class
+// is spelled out because Go's `\s`, in the mapper's copy of this pattern, is ASCII-only.
+const deviceHelpContent = /^[\t\n\f\r ]*(?:\?|help)?[\t\n\f\r ]*$/i
+
+// plainObject returns value when it is a JSON object -- not null, not an array -- the shape the
+// mapper's firstMap accepts, or undefined.
+function plainObject(value: unknown): Record<string, unknown> | undefined {
+  return isRecord(value) && !Array.isArray(value) ? value : undefined
 }
 
-function rememberToolCall(key: string, event: OmpEvent) {
-  if (!key) return
-  // Re-inserting moves the entry to the end of the Map's insertion order, which is what makes the
-  // eviction below drop the genuinely oldest call rather than the least recently seen one.
-  pendingToolCalls.delete(key)
-  pendingToolCalls.set(key, { input: event.input, deviceWrite: writtenDevice(event) })
-  while (pendingToolCalls.size > maxPendingToolCalls) {
-    const oldest = pendingToolCalls.keys().next()
-    if (oldest.done) break
-    pendingToolCalls.delete(oldest.value)
-  }
+// isWriteTool reports whether a tool name is Oh My Pi's write tool, compared case-insensitively as
+// the mapper compares it.
+function isWriteTool(name: unknown): boolean {
+  return typeof name === "string" && name.toLowerCase() === "write"
 }
 
-// forgetSessionToolCalls forgets every call a session has pending.
-function forgetSessionToolCalls(sessionId: string) {
-  const prefix = `${sessionId}\0`
-  for (const key of pendingToolCalls.keys()) {
-    if (key.startsWith(prefix)) pendingToolCalls.delete(key)
-  }
-}
-
-// writtenDevice names the device a `write` to `xd://<device>` dispatches to, or undefined for any
-// other call.
-function writtenDevice(event: OmpEvent): string | undefined {
-  if (event.toolName !== "write" || !isRecord(event.input) || typeof event.input.path !== "string") return undefined
-  return event.input.path.startsWith("xd://") ? event.input.path.slice("xd://".length) || undefined : undefined
+// writtenDevice names the device a tool event's call dispatches to -- a `write` to `xd://<device>`
+// that makes a call rather than asking for the device's documentation -- or undefined for any other
+// call.
+//
+// OMPDeviceCall in pkg/asymptoteobserve/pi_paths.go, which the mapper and the session collectors
+// apply, makes the same decision when it
+// records the write as the device, and is the authority: a call this names a device but the mapper
+// does not would have its device's re-report dropped while the write is recorded as a write, and
+// the call would never reach the log under its own name. So every check here is the mapper's -- the
+// tool and argument lookups, the case-insensitive tool name, a device name with no `/`, the
+// `details.xdev.mode` a result carries, and the help payloads -- and
+// plugins/shared/testdata/omp-device-calls.json pins both sides to the same answers. Exported for
+// that test.
+export function writtenDevice(event: OmpEvent): string | undefined {
+  const name = typeof event.toolName === "string" && event.toolName ? event.toolName : event.tool_name
+  if (!isWriteTool(name)) return undefined
+  const args = plainObject(event.input) ?? plainObject(event.args)
+  const path = typeof args?.path === "string" ? args.path : ""
+  if (!path.startsWith(deviceScheme)) return undefined
+  const device = path.slice(deviceScheme.length)
+  if (!device || device.includes("/")) return undefined
+  const xdev = plainObject(plainObject(event.details)?.xdev)
+  if (xdev) return xdev.mode === "execute" ? device : undefined
+  return deviceHelpContent.test(typeof args?.content === "string" ? args.content : "") ? undefined : device
 }
 
 // isDeviceReReport reports whether a tool event is a device repeating the call a pending `write`
@@ -262,7 +325,7 @@ function writtenDevice(event: OmpEvent): string | undefined {
 // transport's own report.
 function isDeviceReReport(key: string, event: OmpEvent): boolean {
   const device = pendingToolCalls.get(key)?.deviceWrite
-  return device !== undefined && event.toolName !== "write" && event.toolName === device
+  return device !== undefined && !isWriteTool(event.toolName) && event.toolName === device
 }
 
 // The text of a user message Oh My Pi delivered to the model, or "" when the message is not an
@@ -348,14 +411,21 @@ function safeClone(value: unknown, depth = 0, seen = new WeakSet<object>()): unk
 }
 // END shared/safe-clone
 
+// BEGIN shared/send-to-beacon
+// Generated from plugins/shared/send-to-beacon.ts by `bun run sync`. Edit that file, not this block:
+// `bun run check` fails when the two differ.
+
+// A send that has not finished in this long is abandoned. The runtimes await a plugin's handlers
+// before continuing, so this is the worst case Beacon can add to a tool call.
+const sendTimeoutMs = 2000
+
 // The most of the hook binary's reply that is read. The reply is one small object, {"recorded": n}.
 const maxReplyBytes = 4096
 
 // hookRecorded reads the hook binary's reply: whether it wrote at least one event. The exit status
 // cannot say, because the hook exits 0 whether or not it wrote anything -- a hook that failed must
 // not fail the run -- so a reply that is missing, unparseable or reports nothing means not recorded.
-// Exported for tests.
-export function hookRecorded(reply: string): boolean {
+function hookRecorded(reply: string): boolean {
   try {
     const parsed: unknown = JSON.parse(reply)
     return typeof parsed === "object" && parsed !== null && "recorded" in parsed &&
@@ -365,68 +435,62 @@ export function hookRecorded(reply: string): boolean {
   }
 }
 
-// sendToBeacon resolves true only when the hook binary reports it recorded the event. Every failure
-// is still swallowed -- telemetry never interrupts the run -- but a caller that sends something once
-// rather than per event needs to know whether to try again.
-async function sendToBeacon(payload: Record<string, unknown>): Promise<boolean> {
-  // Flattened before anything else sees it, so every consumer of this function is handed plain
-  // data rather than a live event with cycles and functions still attached.
-  const safe = safeClone(payload)
-
-  const testSender: unknown = Reflect.get(globalThis, Symbol.for("beacon.omp.testSender"))
-  if (typeof testSender === "function") {
-    return (await testSender(safe)) !== false
-  }
-
-  let body: string
+// sendToBeacon spawns the hook binary from beaconArgv, writes payload to its stdin as one JSON
+// object, and resolves true only when the hook reports it recorded the event.
+//
+// The argv goes straight to the OS with no shell in between, which sidesteps quoting entirely: the
+// runtimes run on macOS, Linux and Windows alike, so there is no one shell whose quoting rules would
+// hold, and a Windows path is exactly the string a POSIX quoting would mangle.
+//
+// It never throws and never rejects. Telemetry must not interrupt the run it observes, and OpenClaw
+// registers `before_tool_call` fail-closed, so there a rejection would block the tool call. Every
+// failure goes to `log` instead -- a parameter rather than the plugin's own debugLog because
+// OpenCode logs through the client of the plugin instance that sent the event. Most callers ignore
+// the result; one that sends something once rather than per event needs to know whether to try
+// again.
+async function sendToBeacon(
+  payload: Record<string, unknown>,
+  log: (message: string, extra?: unknown) => unknown,
+): Promise<boolean> {
   try {
-    body = JSON.stringify(safe)
-  } catch (err) {
-    debugLog("payload could not be serialized", err)
-    return false
-  }
-  if (!body) return false
+    // Flattened before anything else sees it, so a test sender and the hook binary are each handed
+    // plain data rather than a live runtime object with cycles and functions still attached. And
+    // serialized before anything is spawned, so a payload that cannot be written never leaves a
+    // child waiting on a stdin that will not come.
+    const safe = safeClone(payload)
+    const testSender = Reflect.get(globalThis, testSenderSymbol)
+    if (typeof testSender === "function") return (await testSender(safe)) !== false
+    const body = JSON.stringify(safe)
+    if (!body) return false
 
-  try {
     // Imported lazily so a host without node:child_process fails to send rather than failing to
-    // load: a throwing import at module scope would surface to the user as a broken extension, and
-    // Oh My Pi reports an extension that throws at load time rather than continuing without it.
+    // load: a runtime reports or disables a plugin that throws while loading rather than continuing
+    // without it.
     const { spawn } = await import("node:child_process")
+    // A Promise constructor rather than Promise.withResolvers, which older hosts -- Cline's VS Code
+    // extension host among them -- do not have. A spawn that throws rejects it, and lands below.
     return await new Promise<boolean>((resolve) => {
-      let settled = false
-      const finish = (ok: boolean) => {
-        if (settled) return
-        settled = true
-        resolve(ok)
-      }
-      let child
-      try {
-        child = spawn(beaconArgv[0], beaconArgv.slice(1), {
-          stdio: ["pipe", "pipe", "ignore"],
-          windowsHide: true,
-        })
-      } catch (err) {
-        debugLog("hook binary could not be spawned", err)
-        finish(false)
-        return
-      }
+      const child = spawn(beaconArgv[0], beaconArgv.slice(1), {
+        stdio: ["pipe", "pipe", "ignore"],
+        windowsHide: true,
+      })
       const timer = setTimeout(() => {
         try {
           child.kill()
         } catch {
           // Already gone.
         }
-        debugLog("hook binary timed out", { type: payload?.type })
-        finish(false)
+        log("hook binary timed out", { type: payload.type ?? payload.hook })
+        resolve(false)
       }, sendTimeoutMs)
-      // An unreferenced timer cannot keep Oh My Pi alive at exit waiting on Beacon telemetry.
-      if (typeof timer.unref === "function") timer.unref()
-      const done = (ok: boolean) => {
+      // An unreferenced timer cannot keep the host alive at exit waiting on Beacon telemetry.
+      timer.unref?.()
+      const done = (recorded: boolean) => {
         clearTimeout(timer)
-        finish(ok)
+        resolve(recorded)
       }
       child.on("error", (err) => {
-        debugLog("hook binary failed", err)
+        log("hook binary failed", err)
         done(false)
       })
       let reply = ""
@@ -434,23 +498,27 @@ async function sendToBeacon(payload: Record<string, unknown>): Promise<boolean> 
         if (reply.length < maxReplyBytes) reply += chunk.toString("utf8")
       })
       child.stdout?.on("error", () => {})
-      // `close` fires after the child's stdio has closed, so the whole reply has arrived.
-      child.on("close", (code: number | null) => done(code === 0 && hookRecorded(reply)))
+      // `close` fires after the child's stdio has closed, so the whole reply has arrived. A child
+      // the timer killed closes with no exit code, and was already reported.
+      child.on("close", (code: number | null) => {
+        if (code !== 0 && code !== null) log("hook binary exited non-zero", { code })
+        done(code === 0 && hookRecorded(reply))
+      })
       // Without this, a hook binary that exits before reading stdin turns an EPIPE into an
       // unhandled error event in the host process. Beacon telemetry must never do that.
       child.stdin?.on("error", () => {})
       try {
         child.stdin?.end(body)
       } catch (err) {
-        debugLog("payload could not be written", err)
+        log("payload could not be written", err)
       }
     })
   } catch (err) {
-    debugLog("send failed", err)
-    // Beacon telemetry must never interrupt Oh My Pi execution.
+    log("send failed", err)
     return false
   }
 }
+// END shared/send-to-beacon
 
 // sendListing sends a listing read from the system prompt the first time a session shows it and
 // again whenever it changes. One the hook did not record is sent again on the next model call, so a
@@ -466,24 +534,40 @@ async function sendListing(
   const same = remembered?.listing === listing
   if (!listing || (same && remembered?.done)) return
   const attempts = same && remembered ? remembered.attempts + 1 : 1
-  const recorded = await sendToBeacon(payload)
+  const recorded = await sendToBeacon(payload, debugLog)
   if (!recorded && attempts >= maxListingAttempts) {
     debugLog("listing was not recorded; not sending it again", { attempts })
   }
-  rememberListing(seen, key, { listing, attempts, done: recorded || attempts >= maxListingAttempts })
+  // Re-inserted rather than updated so the map's insertion order is send order, and eviction drops
+  // the session that has gone longest without a change.
+  const done = recorded || attempts >= maxListingAttempts
+  rememberBounded(seen, key, { listing, attempts, done }, maxRememberedSessions)
 }
 
-// identity lifts the session and workspace fields Beacon needs to the top level of the envelope.
+// BEGIN shared/session-identity
+// Generated from plugins/shared/session-identity.ts by `bun run sync`. Edit that file, not this
+// block: `bun run check` fails when the two differ.
+
+// What a Pi-family handler context offers for identity. Each extension's own context type extends
+// this with the fields only its runtime has.
+interface SessionContext {
+  cwd?: string
+  sessionManager?: { getSessionId?: () => string; getCwd?: () => string }
+  model?: { id?: string; name?: string; provider?: string }
+}
+
+// sessionIdentity lifts the session and workspace fields Beacon needs to the top level of the
+// envelope.
 //
-// Oh My Pi keeps them on the handler context rather than on the event, and behind accessor
-// functions rather than as properties, so they have to be read per event: a session id captured
-// once at extension load would be wrong after `/new`, a resume, a fork, or a tree navigation, all
-// of which replace the session without reloading the extension.
+// The runtimes keep them on the handler context rather than on the event, and the session id behind
+// an accessor rather than as a property, so they have to be read per event: a session id captured
+// once at extension load would be wrong after `/new`, a resume, a fork, or a tree navigation, all of
+// which replace the session without reloading the extension.
 //
-// Each accessor is called defensively. `getSessionId` and `getCwd` are documented members of the
-// read-only session manager, but an extension that loses its session id loses the field that groups
-// every event of a run, so a throwing accessor costs that field rather than the event.
-function identity(ctx: OmpContext | undefined): Record<string, unknown> {
+// Each accessor is called defensively, even where a runtime's types mark it non-optional. An
+// extension that loses its session id loses the field that groups every event of a run, so a
+// throwing accessor costs that field rather than the event.
+function sessionIdentity(ctx: SessionContext | undefined): Record<string, unknown> {
   const fields: Record<string, unknown> = {}
   if (!ctx) return fields
   const manager = ctx.sessionManager
@@ -504,15 +588,22 @@ function identity(ctx: OmpContext | undefined): Record<string, unknown> {
   if (cwd) fields.cwd = cwd
   const model = ctx.model
   if (model) {
-    // Oh My Pi's Model carries an id and a provider separately. Joined here so the envelope's
-    // `model` is one string, matching how every other Beacon collection path reports it.
+    // The runtimes' Model carries an id and a provider separately. Joined here so the envelope's
+    // `model` is one provider-prefixed string, matching how every other Beacon collection path
+    // reports it.
     const name = model.id || model.name
     if (name) fields.model = model.provider ? `${model.provider}/${name}` : name
   }
-  // Which surface the session is running on: tui, rpc, json or print. A `print` or `rpc` run is
-  // unattended, which changes how an approval row should be read -- there was no human at the
-  // terminal to ask.
-  if (ctx.mode) fields.ompMode = ctx.mode
+  return fields
+}
+// END shared/session-identity
+
+// identity is the shared session identity plus which surface the session is running on: tui, rpc,
+// json or print. A `print` or `rpc` run is unattended, which changes how an approval row should be
+// read -- there was no human at the terminal to ask.
+function identity(ctx: OmpContext | undefined): Record<string, unknown> {
+  const fields = sessionIdentity(ctx)
+  if (ctx?.mode) fields.ompMode = ctx.mode
   return fields
 }
 
@@ -574,7 +665,7 @@ export function createBeaconExtension() {
         // sent at all; the mapper records nothing for it.
         const prompt = submittedPromptText(event.message, ctx, sessionId)
         if (!prompt) return
-        await sendToBeacon({ ...fields, type: "message_end", message: { role: "user" }, prompt })
+        await sendToBeacon({ ...fields, type: "message_end", message: { role: "user" }, prompt }, debugLog)
         return
       }
 
@@ -583,15 +674,17 @@ export function createBeaconExtension() {
         // Checked before the cache is touched, so a re-report neither replaces the write's
         // arguments nor clears them ahead of the write's own result.
         if (isDeviceReReport(key, event)) return
-        if (event.type === "tool_call") rememberToolCall(key, event)
-        else pendingToolCalls.delete(key)
+        const uid = event.type === "tool_call"
+          ? proposeCall(pendingToolCalls, key, { input: event.input, deviceWrite: writtenDevice(event) })
+          : finishCall(pendingToolCalls, key)
+        if (uid) envelope.beaconCallUid = uid
       } else if (event.type === "session_start" || event.type === "session_shutdown") {
         // `/new`, a resume, a fork and a shutdown all end the run a session's calls belonged to.
         // Forgetting them keeps a call abandoned mid-flight from being joined to an approval, or
         // from dropping a later call's report, when the session is picked up again. Done here
         // rather than in a second `pi.on` registration so the whole cache lifecycle is visible in
         // one place.
-        forgetSessionToolCalls(sessionId)
+        forgetSessionCalls(pendingToolCalls, sessionId)
         inputSessionId = null
         rememberedSkillListings.delete(sessionId)
         rememberedMCPToolRoutes.delete(sessionId)
@@ -605,7 +698,7 @@ export function createBeaconExtension() {
         if (decided !== undefined) envelope.input = decided
       }
 
-      await sendToBeacon(envelope)
+      await sendToBeacon(envelope, debugLog)
     } catch (err) {
       // Unreachable in practice: sendToBeacon swallows its own failures. Kept because a handler
       // that rejects is a handler that can break the run it was observing.

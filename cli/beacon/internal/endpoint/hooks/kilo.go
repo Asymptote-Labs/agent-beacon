@@ -138,10 +138,7 @@ func kiloStatusFromRuntime(status runtimeStatus, level Level) KiloStatus {
 			return out
 		}
 		data, err := os.ReadFile(out.PluginPath)
-		// Search for the binary as the renderer wrote it: shell-quoted, then a %q string literal,
-		// which doubles a Windows path's backslashes and escapes an apostrophe's quoting.
-		quoted := fmt.Sprintf("%q", hookCommandQuote(out.BinaryPath))
-		if err != nil || !strings.Contains(string(data), quoted[1:len(quoted)-1]) || strings.Contains(string(data), "__BEACON_") {
+		if err != nil || !extensionReferencesBinary(string(data), out.BinaryPath) || strings.Contains(string(data), "__BEACON_") {
 			out.Installed = false
 			out.Message = fmt.Sprintf("Kilo plugin at %s does not reference the active Beacon hook binary", out.PluginPath)
 			return out
@@ -276,9 +273,9 @@ func renderKiloPlugin(binaryPath, logPath, configPath string) (string, error) {
 // the event stream, the V1 server field and V2 setup -- is the same one Kilo loads; only the
 // product names, the debug switch, and the adapter command change. Each replacement below is a
 // literal string from the template, so a template edit that renames one fails loudly here
-// instead of shipping a Kilo plugin that still calls itself OpenCode.
+// instead of shipping a Kilo plugin that still calls itself OpenCode. The hook invocation then goes
+// in as the argv every managed extension renders (managedExtension.render), for kilo-event.
 func renderKiloPluginTemplate(template, binaryPath, logPath, configPath string) (string, error) {
-	commandPrefix := endpointCommandPrefix("kilo", binaryPath, logPath, configPath)
 	replacements := []struct{ old, new string }{
 		{"// Beacon endpoint telemetry plugin for opencode.", "// Beacon endpoint telemetry plugin for Kilo Code."},
 		{"// Managed by beacon endpoint hooks install --harness opencode.", "// Managed by beacon endpoint hooks install --harness kilo."},
@@ -289,23 +286,25 @@ func renderKiloPluginTemplate(template, binaryPath, logPath, configPath string) 
 		{"opencode-plugin-debug.log", "kilo-plugin-debug.log"},
 		{`service: "beacon-opencode-plugin"`, `service: "beacon-kilo-plugin"`},
 		{`Symbol.for("beacon.opencode.testSender")`, `Symbol.for("beacon.kilo.testSender")`},
-		{"// Beacon telemetry must never interrupt opencode execution.", "// Beacon telemetry must never interrupt Kilo execution."},
+		{"// OpenCode logs through the client of the plugin instance that sent the event.",
+			"// Kilo logs through the client of the plugin instance that sent the event."},
 		{"// OpenCode 2.x loads only a default definition with an id and a setup\n// function; 1.x reads the same default export's server field. setup adapts\n// the V2 hooks and event stream onto the V1 handlers above, so both runtimes\n// send the same payloads to beacon-hooks.",
 			"// Kilo loads only a default definition with an id and a setup function; the V1\n// path reads the same default export's server field. setup adapts the V2 hooks\n// and event stream onto the V1 handlers above, so both runtimes send the same\n// payloads to beacon-hooks."},
 		{"// The step is the one event that always names the model: OpenCode often creates a session",
 			"// The step is the one event that always names the model: Kilo often creates a session"},
 		{"opencode: ctx?.app?.version,", "kilo: ctx?.app?.version,"},
 	}
-	source := strings.ReplaceAll(template, "__BEACON_MANAGED_MARKER__", KiloManagedPluginMarker)
+	source := template
 	for _, r := range replacements {
 		if !strings.Contains(source, r.old) {
 			return "", fmt.Errorf("kilo plugin template is missing the %q text to rebrand", r.old)
 		}
 		source = strings.ReplaceAll(source, r.old, r.new)
 	}
-	source = strings.ReplaceAll(source, `"__BEACON_COMMAND__"`, fmt.Sprintf("%q", commandPrefix+" kilo-event"))
-	if strings.Contains(source, "__BEACON_") {
-		return "", fmt.Errorf("kilo plugin template contains unresolved Beacon placeholders")
+	source, err := managedExtension{platform: "kilo", kind: "plugin", marker: KiloManagedPluginMarker, template: source}.
+		render(binaryPath, logPath, configPath)
+	if err != nil {
+		return "", err
 	}
 	if strings.Contains(strings.ToLower(source), "opencode") {
 		return "", fmt.Errorf("kilo plugin template still mentions opencode after rebranding")

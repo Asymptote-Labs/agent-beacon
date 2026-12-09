@@ -29,8 +29,15 @@ type Runtime struct {
 	Harness string
 	// Label names the runtime to a person.
 	Label string
-	// Aliases are the extra names --harness and --agent accept, besides Harness itself.
+	// Aliases are the shorter names a person may type for the runtime, shown in messages
+	// (RuntimeNames). Each is a spelling asymptoteobserve.NormalizeHarnessName resolves to Harness,
+	// which is where --harness and --agent are resolved, so a log row and a flag name one runtime
+	// alike.
 	Aliases []string
+	// Covers are the other canonical harnesses whose sessions this runtime's store holds, so a log
+	// row under one of them is a session this runtime lists, and --harness with one of them names
+	// this runtime.
+	Covers []string
 	// NewSource builds the runtime's session source, reading its store from dir, or from the
 	// runtime's default location when dir is empty. nil when Beacon reads no local store for the
 	// runtime; its sessions can then still be exported from the runtime log.
@@ -118,7 +125,8 @@ var runtimes = []Runtime{
 	{
 		Harness:   HarnessCodex,
 		Label:     "Codex CLI",
-		Aliases:   []string{"codex", "codex-cli", "codex_desktop"},
+		Aliases:   []string{"codex", "codex-cli"},
+		Covers:    []string{"codex_desktop"},
 		NewSource: func(dir string) Source { return &codexSource{dir: dir} },
 		Command: &runtimeCommand{
 			Executable: "codex",
@@ -468,22 +476,6 @@ func ReadsStore(harness string) bool {
 	return ok && r.NewSource != nil
 }
 
-// canonicalHarness is the registry's harness for a name a log row carries: the name itself, or the
-// runtime it is an alias of. A name no runtime answers to is returned as it is.
-func canonicalHarness(name string) string {
-	if _, ok := LookupRuntime(name); ok {
-		return name
-	}
-	for _, r := range runtimes {
-		for _, alias := range r.Aliases {
-			if name == alias {
-				return r.Harness
-			}
-		}
-	}
-	return name
-}
-
 // LookupRuntime returns the registry entry for harness.
 func LookupRuntime(harness string) (Runtime, bool) {
 	for _, r := range runtimes {
@@ -494,30 +486,46 @@ func LookupRuntime(harness string) (Runtime, bool) {
 	return Runtime{}, false
 }
 
-// ParseHarness resolves a user-supplied runtime name to its harness name. An empty name stays
-// empty, meaning every runtime. A name the event schema normalises to a supported harness is
-// accepted too.
-func ParseHarness(name string) (string, error) {
-	name = strings.ToLower(strings.TrimSpace(name))
-	if name == "" {
-		return "", nil
+// runtimeHarness is the harness of the runtime that lists sessions logged under the canonical
+// harness name: the runtime itself, or the one that covers it (Runtime.Covers). "" when handoff
+// supports no such runtime.
+func runtimeHarness(name string) string {
+	for _, r := range runtimes {
+		if r.Harness == name {
+			return name
+		}
 	}
 	for _, r := range runtimes {
-		if name == r.Harness {
-			return r.Harness, nil
-		}
-		for _, alias := range r.Aliases {
-			if name == alias {
-				return r.Harness, nil
+		for _, covered := range r.Covers {
+			if covered == name {
+				return r.Harness
 			}
 		}
 	}
-	if normalized := asymptoteobserve.NormalizeHarnessName(name); normalized != "" {
-		if _, ok := LookupRuntime(normalized); ok {
-			return normalized, nil
-		}
+	return ""
+}
+
+// logHarness is the harness a session logged under name is listed under: the runtime that lists
+// it (runtimeHarness), or the canonical name itself for a runtime handoff does not read.
+func logHarness(name string) string {
+	if harness := runtimeHarness(name); harness != "" {
+		return harness
 	}
-	return "", fmt.Errorf("unsupported runtime %q (supported: %s)", name, strings.Join(RuntimeNames(), ", "))
+	return name
+}
+
+// ParseHarness resolves a user-supplied runtime name to its harness name: the canonical name the
+// event schema normalises it to (asymptoteobserve.NormalizeHarnessName), when handoff supports
+// that runtime. An empty name stays empty, meaning every runtime.
+func ParseHarness(name string) (string, error) {
+	normalized := asymptoteobserve.NormalizeHarnessName(name)
+	if normalized == "" {
+		return "", nil
+	}
+	if harness := runtimeHarness(normalized); harness != "" {
+		return harness, nil
+	}
+	return "", fmt.Errorf("unsupported runtime %q (supported: %s)", strings.ToLower(strings.TrimSpace(name)), strings.Join(RuntimeNames(), ", "))
 }
 
 // RuntimeNames is the shortest name each runtime answers to, for messages.

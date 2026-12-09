@@ -12,18 +12,15 @@ const beaconArgv = ["__BEACON_ARGV__"]
 
 const debugEnabled = process.env.BEACON_OPENCLAW_DEBUG === "1"
 
-// A send that has not finished in this long is abandoned.
-//
-// Well under OpenClaw's 15 s default hook budget on purpose, and the number only matters for the
-// observe hooks: `before_tool_call` never waits at all (see dispatch below).
-const sendTimeoutMs = 2000
+// Where this plugin's tests install a function that captures payloads instead of spawning.
+const testSenderSymbol = Symbol.for("beacon.openclaw.testSender")
 
 // The hooks this plugin registers, and nothing else.
 //
 // OpenClaw publishes forty-one typed hooks. These ten are the ones that describe what the agent
 // did; the rest describe how the gateway got its work done. The full reasoning for each exclusion
-// lives beside supportedOpenClawHooks() in cli/beacon-hooks/cmd/openclaw_event.go, which is the
-// mapper half of this contract -- a name that disagrees between the two files produces no
+// lives beside supportedOpenClawHooks() in cli/beacon-hooks/cmd/supported_events_test.go, which
+// pins the mapper half of this contract -- a name that disagrees between the two files produces no
 // telemetry rather than an error, so both sides pin the list and a test asserts they match.
 //
 // Three exclusions are worth repeating here, because they are about what this plugin is allowed to
@@ -52,7 +49,8 @@ const subscribedHooks = [
 // call*. Beacon telemetry must never be able to stop an agent from working, so this handler
 // dispatches its send and returns synchronously, without awaiting and without a promise for
 // OpenClaw to wait on. The gateway is a long-lived process, so an unawaited child still runs to
-// completion.
+// completion. The shared send's 2 s timeout is well under OpenClaw's 15 s default hook budget, so
+// it only bounds the observe hooks.
 //
 // The cost is ordering: a `tool.invoked` row can land in the log after the `tool.completed` row
 // for the same call. That is acceptable because ordering was never the join -- `gen_ai.tool.call.id`
@@ -85,15 +83,7 @@ const maxPendingToolCalls = 256
 function rememberDerivedPaths(pending, event) {
   const id = typeof event?.toolCallId === "string" ? event.toolCallId : ""
   if (!id || !Array.isArray(event.derivedPaths) || event.derivedPaths.length === 0) return
-  // Re-inserting moves the entry to the end of the Map's insertion order, which is what makes the
-  // eviction below drop the genuinely oldest call rather than the least recently seen one.
-  pending.delete(id)
-  pending.set(id, event.derivedPaths)
-  while (pending.size > maxPendingToolCalls) {
-    const oldest = pending.keys().next()
-    if (oldest.done) break
-    pending.delete(oldest.value)
-  }
+  rememberBounded(pending, id, event.derivedPaths, maxPendingToolCalls)
 }
 
 // takeDerivedPaths returns and forgets the paths remembered for a completed call.
@@ -165,101 +155,137 @@ function safeClone(value, depth = 0, seen = new WeakSet()) {
 }
 // END shared/safe-clone
 
-// sendToBeacon spawns the hook binary and writes one envelope to its stdin.
+// BEGIN shared/send-to-beacon
+// Generated from plugins/shared/send-to-beacon.ts by `bun run sync`. Edit that file, not this block:
+// `bun run check` fails when the two differ.
+
+// A send that has not finished in this long is abandoned. The runtimes await a plugin's handlers
+// before continuing, so this is the worst case Beacon can add to a tool call.
+const sendTimeoutMs = 2000
+
+// The most of the hook binary's reply that is read. The reply is one small object, {"recorded": n}.
+const maxReplyBytes = 4096
+
+// hookRecorded reads the hook binary's reply: whether it wrote at least one event. The exit status
+// cannot say, because the hook exits 0 whether or not it wrote anything -- a hook that failed must
+// not fail the run -- so a reply that is missing, unparseable or reports nothing means not recorded.
+function hookRecorded(reply) {
+  try {
+    const parsed = JSON.parse(reply)
+    return typeof parsed === "object" && parsed !== null && "recorded" in parsed &&
+      typeof parsed.recorded === "number" && parsed.recorded > 0
+  } catch {
+    return false
+  }
+}
+
+// sendToBeacon spawns the hook binary from beaconArgv, writes payload to its stdin as one JSON
+// object, and resolves true only when the hook reports it recorded the event.
 //
-// Returns a promise that always resolves. Nothing in this file rejects: a handler that rejects is
-// a handler that can break the run it was observing, and on `before_tool_call` it would block the
-// tool call outright.
-function sendToBeacon(payload) {
+// The argv goes straight to the OS with no shell in between, which sidesteps quoting entirely: the
+// runtimes run on macOS, Linux and Windows alike, so there is no one shell whose quoting rules would
+// hold, and a Windows path is exactly the string a POSIX quoting would mangle.
+//
+// It never throws and never rejects. Telemetry must not interrupt the run it observes, and OpenClaw
+// registers `before_tool_call` fail-closed, so there a rejection would block the tool call. Every
+// failure goes to `log` instead -- a parameter rather than the plugin's own debugLog because
+// OpenCode logs through the client of the plugin instance that sent the event. Most callers ignore
+// the result; one that sends something once rather than per event needs to know whether to try
+// again.
+async function sendToBeacon(
+  payload,
+  log,
+) {
   try {
-    return dispatch(payload)
-  } catch (err) {
-    // A synchronous throw would escape the handler, and on `before_tool_call` that blocks the
-    // tool call. The body below is written not to throw; this is the guard that makes "not to
-    // throw" a property of the function rather than a property of its current shape.
-    debugLog("send failed", err)
-    return Promise.resolve()
-  }
-}
+    // Flattened before anything else sees it, so a test sender and the hook binary are each handed
+    // plain data rather than a live runtime object with cycles and functions still attached. And
+    // serialized before anything is spawned, so a payload that cannot be written never leaves a
+    // child waiting on a stdin that will not come.
+    const safe = safeClone(payload)
+    const testSender = Reflect.get(globalThis, testSenderSymbol)
+    if (typeof testSender === "function") return (await testSender(safe)) !== false
+    const body = JSON.stringify(safe)
+    if (!body) return false
 
-function dispatch(payload) {
-  // Flattened before anything else sees it, so every consumer is handed plain data rather than a
-  // live payload with cycles and functions still attached.
-  const safe = safeClone(payload)
-
-  const testSender = globalThis[Symbol.for("beacon.openclaw.testSender")]
-  if (typeof testSender === "function") {
-    return Promise.resolve(testSender(safe))
-  }
-
-  let body
-  try {
-    body = JSON.stringify(safe)
-  } catch (err) {
-    debugLog("payload could not be serialized", err)
-    return Promise.resolve()
-  }
-  if (!body) return Promise.resolve()
-
-  // Imported lazily so a host without node:child_process fails to send rather than failing to
-  // load: a throwing import at module scope would surface to the operator as a broken plugin, and
-  // OpenClaw disables a plugin that throws while loading rather than continuing without it.
-  return import("node:child_process")
-    .then(
-      ({ spawn }) =>
-        new Promise((resolve) => {
-          let settled = false
-          const finish = () => {
-            if (settled) return
-            settled = true
-            resolve()
-          }
-          let child
-          try {
-            child = spawn(beaconArgv[0], beaconArgv.slice(1), {
-              stdio: ["pipe", "ignore", "ignore"],
-              windowsHide: true,
-            })
-          } catch (err) {
-            debugLog("hook binary could not be spawned", err)
-            finish()
-            return
-          }
-          const timer = setTimeout(() => {
-            try {
-              child.kill()
-            } catch {
-              // Already gone.
-            }
-            debugLog("hook binary timed out", { hook: payload?.hook })
-            finish()
-          }, sendTimeoutMs)
-          // An unreferenced timer cannot keep the gateway alive at exit waiting on Beacon
-          // telemetry.
-          if (typeof timer.unref === "function") timer.unref()
-          const done = () => {
-            clearTimeout(timer)
-            finish()
-          }
-          child.on("error", (err) => {
-            debugLog("hook binary failed", err)
-            done()
-          })
-          child.on("close", done)
-          // Without this, a hook binary that exits before reading stdin turns an EPIPE into an
-          // unhandled error event in the gateway process. Beacon telemetry must never do that.
-          child.stdin?.on("error", () => {})
-          try {
-            child.stdin?.end(body)
-          } catch (err) {
-            debugLog("payload could not be written", err)
-          }
-        }),
-    )
-    .catch((err) => {
-      debugLog("send failed", err)
+    // Imported lazily so a host without node:child_process fails to send rather than failing to
+    // load: a runtime reports or disables a plugin that throws while loading rather than continuing
+    // without it.
+    const { spawn } = await import("node:child_process")
+    // A Promise constructor rather than Promise.withResolvers, which older hosts -- Cline's VS Code
+    // extension host among them -- do not have. A spawn that throws rejects it, and lands below.
+    return await new Promise((resolve) => {
+      const child = spawn(beaconArgv[0], beaconArgv.slice(1), {
+        stdio: ["pipe", "pipe", "ignore"],
+        windowsHide: true,
+      })
+      const timer = setTimeout(() => {
+        try {
+          child.kill()
+        } catch {
+          // Already gone.
+        }
+        log("hook binary timed out", { type: payload.type ?? payload.hook })
+        resolve(false)
+      }, sendTimeoutMs)
+      // An unreferenced timer cannot keep the host alive at exit waiting on Beacon telemetry.
+      timer.unref?.()
+      const done = (recorded) => {
+        clearTimeout(timer)
+        resolve(recorded)
+      }
+      child.on("error", (err) => {
+        log("hook binary failed", err)
+        done(false)
+      })
+      let reply = ""
+      child.stdout?.on("data", (chunk) => {
+        if (reply.length < maxReplyBytes) reply += chunk.toString("utf8")
+      })
+      child.stdout?.on("error", () => {})
+      // `close` fires after the child's stdio has closed, so the whole reply has arrived. A child
+      // the timer killed closes with no exit code, and was already reported.
+      child.on("close", (code) => {
+        if (code !== 0 && code !== null) log("hook binary exited non-zero", { code })
+        done(code === 0 && hookRecorded(reply))
+      })
+      // Without this, a hook binary that exits before reading stdin turns an EPIPE into an
+      // unhandled error event in the host process. Beacon telemetry must never do that.
+      child.stdin?.on("error", () => {})
+      try {
+        child.stdin?.end(body)
+      } catch (err) {
+        log("payload could not be written", err)
+      }
     })
+  } catch (err) {
+    log("send failed", err)
+    return false
+  }
 }
+// END shared/send-to-beacon
+
+// BEGIN shared/bounded-map
+// Generated from plugins/shared/bounded-map.ts by `bun run sync`. Edit that file, not this block:
+// `bun run check` fails when the two differ.
+
+// rememberBounded sets key to value in map, then evicts the oldest entries until at most limit
+// remain.
+//
+// The plugins key what they remember by ids the runtime hands out, and an entry is normally cleared
+// by a later event -- the call's result, the session's end. One that never comes (an aborted run, a
+// session torn down mid-tool) would otherwise keep its entry for the life of the process, so every
+// such Map is bounded. Re-inserting moves the key to the end of the Map's insertion order, which is
+// what makes eviction drop the entry set longest ago rather than the one first seen.
+function rememberBounded(map, key, value, limit) {
+  map.delete(key)
+  map.set(key, value)
+  while (map.size > limit) {
+    const oldest = map.keys().next()
+    if (oldest.done) break
+    map.delete(oldest.value)
+  }
+}
+// END shared/bounded-map
 
 // identity lifts the session and workspace fields Beacon needs out of the hook context.
 //
@@ -366,14 +392,14 @@ export function createBeaconPlugin() {
 
     if (nonBlockingHooks.has(hook)) {
       // Dispatched without awaiting and without returning a promise. See nonBlockingHooks.
-      void sendToBeacon(envelope)
+      void sendToBeacon(envelope, debugLog)
       return undefined
     }
     // Returns a promise that always resolves to undefined. OpenClaw reads a returned object on its
     // modify-kind hooks as a request to change behavior; returning nothing is what keeps this
     // plugin an observer. Enforcement lives behind the policy provider seam in the hook adapter,
     // not here.
-    return sendToBeacon(envelope).then(() => undefined)
+    return sendToBeacon(envelope, debugLog).then(() => undefined)
   }
 
   return {

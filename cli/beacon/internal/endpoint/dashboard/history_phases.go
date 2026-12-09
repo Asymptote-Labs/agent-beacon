@@ -326,7 +326,7 @@ func loadHistoryPhases(q queryer, where string, args ...any) ([]*historyEvent, e
 type historyEvent struct {
 	id      int64
 	seq     int
-	order   historyOrder
+	order   asymptoteobserve.OrderKey
 	record  EventRecord
 	reports []schema.Event
 }
@@ -339,7 +339,7 @@ func newHistoryEvent(id int64, seq int, recordID string, place asymptoteobserve.
 	return &historyEvent{
 		id:      id,
 		seq:     seq,
-		order:   historyOrder{ts: orderTime(view.Event.Timestamp), seq: view.Event.Sequence, id: id},
+		order:   asymptoteobserve.NewOrderKey(view.Event.Timestamp, view.Event.Sequence, id),
 		record:  record,
 		reports: reports,
 	}

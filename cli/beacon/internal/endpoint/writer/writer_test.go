@@ -171,7 +171,7 @@ func TestSanitizeEventRedactsToolPolicyAndRawValues(t *testing.T) {
 		},
 	}
 
-	sanitized := asymptoteobserve.SanitizeEvent(event, MaxEventBytes)
+	sanitized := asymptoteobserve.SanitizeEvent(event, asymptoteobserve.DefaultMaxEventBytes)
 	data, err := json.Marshal(sanitized)
 	if err != nil {
 		t.Fatalf("marshal sanitized event: %v", err)
@@ -409,8 +409,8 @@ func TestAppendEventKeepsAnOversizedToolCallWithoutItsRetainedContent(t *testing
 	if err != nil {
 		t.Fatalf("read log: %v", err)
 	}
-	if len(data) > MaxEventBytes+1 {
-		t.Fatalf("line is %d bytes, over the %d byte limit", len(data), MaxEventBytes)
+	if len(data) > asymptoteobserve.DefaultMaxEventBytes+1 {
+		t.Fatalf("line is %d bytes, over the %d byte limit", len(data), asymptoteobserve.DefaultMaxEventBytes)
 	}
 	var decoded schema.Event
 	if err := json.Unmarshal(data, &decoded); err != nil {
@@ -453,11 +453,11 @@ func TestAppendEventDropsAnEmptiedGenAIObject(t *testing.T) {
 	}
 }
 
-// AppendEvent may write a JSON object of exactly MaxEventBytes and then a newline.
+// AppendEvent may write a JSON object of exactly asymptoteobserve.DefaultMaxEventBytes and then a newline.
 // The scanner has to hold that newline or it reports the legal line as too long.
 func TestLastLineReadsAMaxSizedEvent(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "runtime.jsonl")
-	payload := append(append([]byte(`"`), bytes.Repeat([]byte("x"), MaxEventBytes-2)...), '"')
+	payload := append(append([]byte(`"`), bytes.Repeat([]byte("x"), asymptoteobserve.DefaultMaxEventBytes-2)...), '"')
 	if err := os.WriteFile(path, append(append([]byte("short\n"), payload...), '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}

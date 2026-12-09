@@ -53,11 +53,12 @@ func MergeReports(id string, reports []Event) Event {
 }
 
 // ActionReducerVersion is the version of the rules that turn reports into actions and phases:
-// how ActionGrouper and RepeatFilter group them, and how MergeReports and Outcome combine them. A
+// how PhaseProjector and ActionGrouper place and name them, and how MergeReports and Outcome combine them. A
 // store that keeps what they computed, or a service that computes it again, compares the version
 // it computed under with this one and computes again when they differ. Bump it with any change to
-// those rules. 2: a call counted by its results alone keeps the further files of its edit.
-const ActionReducerVersion = 2
+// those rules. 2: a call counted by its results alone keeps the further files of its edit. 3: a
+// uid on a call or approval of a runtime whose call ids repeat names it, uncounted.
+const ActionReducerVersion = 3
 
 // mergeReports is MergeReports, and which of reports each field of the merged event came from
 // (Provenance.Sources): nil when reports hold one distinct report, which supplied every field.
@@ -363,8 +364,12 @@ const (
 // shows it finished, and for any other kind of action. An action that names either phase of a call
 // (mcp.tool_invoked, which a transcript writes for the call before it runs) shows it finished only
 // by carrying what a finished call has.
+//
+// Reports that name no action (kind "") are still a tool call's when one of them says so (an
+// unkeyed tool call: no trusted call id, no session, a legacy line), so every reader that asks how
+// a tool call ended gets one answer whether or not its runtime names the call.
 func Outcome(kind string, reports []Event) string {
-	if kind != ActionKindToolCall {
+	if kind != ActionKindToolCall && (kind != "" || !unkeyedToolCall(reports)) {
 		return ""
 	}
 	finished := false
@@ -381,6 +386,18 @@ func Outcome(kind string, reports []Event) string {
 		return OutcomeSucceeded
 	}
 	return ""
+}
+
+// unkeyedToolCall reports reports that name no action but describe a tool call: one reports a phase
+// of a tool call, or reports no phase and carries a command or tool.
+func unkeyedToolCall(reports []Event) bool {
+	for _, report := range reports {
+		phase, ok := phaseOf(report.Event.Action)
+		if ok && phase.kind == ActionKindToolCall || !ok && (report.Command != nil || report.Tool != nil) {
+			return true
+		}
+	}
+	return false
 }
 
 // canonicalOrder is the one order every merge reads reports in, as indices into reports, each

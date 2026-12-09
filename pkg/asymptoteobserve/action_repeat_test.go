@@ -17,10 +17,10 @@ func repeatReport(harness, method, action, id, callID string) Event {
 }
 
 func repeatsOf(log []Event) []bool {
-	filter := NewRepeatFilter()
+	projector := NewPhaseProjector(nil)
 	out := make([]bool, len(log))
 	for i, e := range log {
-		out[i] = filter.Repeats(e)
+		out[i] = projector.Place(e).Repeat
 	}
 	return out
 }
@@ -154,6 +154,86 @@ func TestStampActionLeavesReusedCallIDsUnnamed(t *testing.T) {
 	StampAction(&unique)
 	if unique.Action == nil || unique.Action.Kind != ActionKindToolCall {
 		t.Fatalf("claude call stamped %+v, want a tool_call", unique.Action)
+	}
+}
+
+// A uid names one call of a reused id (Oh My Pi's extension mints one per call): its reports are
+// one action of their own without counting, the writer stamps it, and two calls of one id on one
+// file get event.ids of their own. A report without a uid -- from before the extension sent one,
+// or after it lost the call -- is still counted, apart from the named calls.
+func TestAUIDNamesOneCallOfAReusedID(t *testing.T) {
+	report := func(action, uid, id string) Event {
+		e := withActionCall(actionEvent("omp", CollectionMethodPlugin, action, "s1"), "read_12")
+		e.GenAI.Tool.Call.UID = uid
+		e.Event.ID = id
+		if action == "file.read" {
+			e.File = &FileInfo{Path: "/a.go"}
+		}
+		return e
+	}
+	log := []Event{
+		report("tool.invoked", "u1", "i1"), report("file.read", "u1", "r1"),
+		report("tool.invoked", "u2", "i2"), report("file.read", "u2", "r2"),
+		report("tool.invoked", "", "i3"), report("file.read", "", "r3"),
+	}
+	views := Project(log)
+	if len(views) != 3 {
+		t.Fatalf("%d actions, want the two named calls and the counted one", len(views))
+	}
+	for i, want := range []string{"i1+r1", "i2+r2", "i3+r3"} {
+		var ids []string
+		for _, r := range views[i].Reports {
+			ids = append(ids, r.Event.ID)
+		}
+		if got := strings.Join(ids, "+"); got != want {
+			t.Fatalf("action %d holds %s, want %s", i+1, got, want)
+		}
+	}
+	if views[0].ID == views[1].ID || views[1].ID == views[2].ID {
+		t.Fatalf("calls share an action: %s %s %s", views[0].ID, views[1].ID, views[2].ID)
+	}
+	for _, phase := range ProjectPhases(log) {
+		if phase.Call != 1 {
+			t.Fatalf("phase %s is call %d, want every call the first of its name", phase.ID, phase.Call)
+		}
+	}
+	named := report("file.read", "u1", "")
+	StampAction(&named)
+	if named.Action == nil || named.Action.ID != views[0].ID {
+		t.Fatalf("a call its uid names is stamped %+v, want %s", named.Action, views[0].ID)
+	}
+	if EventID(report("file.read", "u1", "")) == EventID(report("file.read", "u2", "")) {
+		t.Fatal("two calls of one id on one file share an event.id")
+	}
+}
+
+// Approvals under a reused call id were never compared, since the id names every call's approval;
+// an approval's own id (Oh My Pi's approvalId, Kimi's permission id) names one, so each approval is
+// an action of its own and another report of it repeats. A runtime whose contract does not trust a
+// uid ignores one.
+func TestAUIDNamesOneApprovalOfAReusedID(t *testing.T) {
+	approval := func(harness, method, action, uid string) Event {
+		e := withActionCall(actionEvent(harness, method, action, "s1"), "call_1")
+		e.GenAI.Tool.Call.UID = uid
+		return e
+	}
+	log := []Event{
+		approval("omp", CollectionMethodPlugin, "approval.requested", "ap1"),
+		approval("omp", CollectionMethodHook, "approval.requested", "ap1"),
+		approval("omp", CollectionMethodPlugin, "approval.denied", "ap1"),
+		approval("omp", CollectionMethodPlugin, "approval.requested", "ap2"),
+		approval("omp", CollectionMethodPlugin, "approval.allowed", "ap2"),
+	}
+	if got, want := repeatsOf(log), []bool{false, true, false, false, false}; !sameRepeats(got, want) {
+		t.Fatalf("repeats = %v, want %v", got, want)
+	}
+	if views := Project(log); len(views) != 2 {
+		t.Fatalf("%d approval actions, want one per approval", len(views))
+	}
+	hermes := approval("hermes", CollectionMethodHook, "approval.requested", "ap1")
+	plain := approval("hermes", CollectionMethodHook, "approval.requested", "")
+	if a, b := ActionOf(hermes), ActionOf(plain); a == nil || b == nil || a.ID != b.ID {
+		t.Fatalf("an untrusted uid changed the action: %+v vs %+v", a, b)
 	}
 }
 

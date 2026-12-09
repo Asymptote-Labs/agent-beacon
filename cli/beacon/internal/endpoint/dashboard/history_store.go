@@ -18,6 +18,7 @@ import (
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sqliteuri"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/filelock"
 )
 
@@ -45,20 +46,17 @@ const (
 	// historySchemaVersion is the table layout. A store of an older layout is migrated when it is
 	// opened; one of a newer layout is not read, and every query falls back to the JSONL scan.
 	historySchemaVersion = 2
-	// historyDerivationVersion covers everything computed from a stored line: phases, trace keys,
-	// event numbers, types, summaries and search text. Bump it when that projection changes; the
-	// next catch-up recomputes it from the stored reports, so history survives the change. A store
-	// derived by a newer Beacon is not rebuilt down: it is not read.
-	historyDerivationVersion = 23 // 23: a trace lists each phase merged from every capture path's report of it, under the trace its merged event projects to, and free text matches any report's text too; 22: every line is a report, placed into its phase by the action layer's projector, whose state the store keeps; 21: the repeat filter compares approvals too (but a reused call id's), so another capture path's report of an approval is set aside; 20: the repeat filter compares prompts too, so another capture path's report of a prompt is set aside; 19: the repeat filter compares a call's phase reports by repeat key, not event.id, the kept lines it compares are filed by call in call_lines, and a rebuild reads the stored lines through it again; 18: trace events and summaries carry the meeting block; 17: a tool.failed without an error of its own carries error.type tool_execution_failed; 16: retained browser role/text messages are readable; 15: completed assistant responses and plans retain their answer; 14: trace labels preserve UTF-8 at byte limits; 2: trace events carry the event's policy block; 3: and its error; 4: usage carries the 1h cache-write split; 5: agent.response is an agent message; 6: the summary names its project; 7-11 were the sharing-staleness steps on a parallel branch; 12: sharing goes stale on activity after what a share covered (shared_through), ignoring a share's own events and events the share projection skips, and carries a refresh command; 13: redaction recognizes more credential shapes, so trace text and search text change
+	// historyDerivationVersion covers everything computed from a stored line beyond the action
+	// layer's own rules (asymptoteobserve.ActionReducerVersion, which the store records beside it):
+	// trace keys, event numbers, types, summaries and search text. Bump it when that projection
+	// changes; the next catch-up recomputes it from the stored reports, so history survives the
+	// change. A store derived by a newer Beacon is not rebuilt down: it is not read.
+	historyDerivationVersion = 26 // 26: an event's runtime is EventHarness (a Devin Cloud line an older release named `devin` is devin_cloud, not Devin CLI), so trace keys, trace summary harness, and session and summary harness counts are canonical; 25: an event's kind is its category before the blocks it carries (an approval of a command is an approval); a trace id stamped from the event's own session under an older spelling of its harness is that session's trace; 24: a failed call's error.type comes from its outcome over every report; an event is titled by its label (EventLabel) and a trace by its first prompt (FirstPrompt); traces start and end at their earliest and latest timed events; an untimed event sorts after every timed one; the summary's token total is counted from the trace's reports (TraceTokenUsage); a session's start and end are noise; 23: a trace lists each phase merged from every capture path's report of it, under the trace its merged event projects to, and free text matches any report's text too; 22: every line is a report, placed into its phase by the action layer's projector, whose state the store keeps; 21: the repeat filter compares approvals too (but a reused call id's), so another capture path's report of an approval is set aside; 20: the repeat filter compares prompts too, so another capture path's report of a prompt is set aside; 19: the repeat filter compares a call's phase reports by repeat key, not event.id, the kept lines it compares are filed by call in call_lines, and a rebuild reads the stored lines through it again; 18: trace events and summaries carry the meeting block; 17: a tool.failed without an error of its own carries error.type tool_execution_failed; 16: retained browser role/text messages are readable; 15: completed assistant responses and plans retain their answer; 14: trace labels preserve UTF-8 at byte limits; 2: trace events carry the event's policy block; 3: and its error; 4: usage carries the 1h cache-write split; 5: agent.response is an agent message; 6: the summary names its project; 7-11 were the sharing-staleness steps on a parallel branch; 12: sharing goes stale on activity after what a share covered (shared_through), ignoring a share's own events and events the share projection skips, and carries a refresh command; 13: redaction recognizes more credential shapes, so trace text and search text change
 
 	defaultHistoryRetentionDays = 90
 	// maxHistoryRetentionDays is 100 years: a retention this long or longer means nothing expires.
 	maxHistoryRetentionDays = 100 * 365
 	defaultHistoryMaxBytes  = int64(1) << 30
-
-	// historyMaxLineBytes matches the JSONL scanner's line limit, so a line too long for one path
-	// is skipped by the other rather than read by only one of them.
-	historyMaxLineBytes = 4 * 1024 * 1024
 
 	// historyLockWait bounds how long a reader waits for another process's catch-up.
 	historyLockWait = 30 * time.Second
@@ -441,14 +439,17 @@ func (s *historyStore) createSchema() error {
 		}
 	}
 	now := time.Now().UTC().Format(time.RFC3339Nano)
-	for key, value := range map[string]string{
-		"schema_version":     strconv.Itoa(historySchemaVersion),
-		"derivation_version": strconv.Itoa(historyDerivationVersion),
-		"retention_days":     strconv.Itoa(defaultHistoryRetentionDays),
-		"max_bytes":          strconv.FormatInt(defaultHistoryMaxBytes, 10),
-		"line_codec":         historyLineCodec,
-		"created_at":         now,
-	} {
+	meta := map[string]string{
+		"schema_version": strconv.Itoa(historySchemaVersion),
+		"retention_days": strconv.Itoa(defaultHistoryRetentionDays),
+		"max_bytes":      strconv.FormatInt(defaultHistoryMaxBytes, 10),
+		"line_codec":     historyLineCodec,
+		"created_at":     now,
+	}
+	for key, version := range historyDerivationVersions {
+		meta[key] = strconv.FormatInt(version, 10)
+	}
+	for key, value := range meta {
 		if _, err := tx.Exec(`INSERT INTO meta (key, value) VALUES (?, ?)`, key, value); err != nil {
 			return err
 		}
@@ -516,6 +517,29 @@ func (s *historyStore) metaInt(key string, fallback int64) int64 {
 		return fallback
 	}
 	return parsed
+}
+
+// historyDerivationVersions are the versions of the rules a store's derived data is computed
+// under, by meta key: the store's own projection (historyDerivationVersion) and the action layer's
+// (asymptoteobserve.ActionReducerVersion), which places reports into phases and merges them.
+var historyDerivationVersions = map[string]int64{
+	"derivation_version":     historyDerivationVersion,
+	"action_reducer_version": asymptoteobserve.ActionReducerVersion,
+}
+
+// derivationCurrent reports whether the store's derived data was computed under every one of this
+// Beacon's rules (historyDerivationVersions), and refuses a store a newer Beacon derived
+// (errHistoryNewer): it is not rebuilt down.
+func (s *historyStore) derivationCurrent() (bool, error) {
+	current := true
+	for key, version := range historyDerivationVersions {
+		stored := s.metaInt(key, 0)
+		if stored > version {
+			return false, errHistoryNewer
+		}
+		current = current && stored == version
+	}
+	return current, nil
 }
 
 // sourceID returns the source row for a log path, creating it when asked.
@@ -617,17 +641,11 @@ func fileSize(path string) int64 {
 
 // timeKey turns a trace or event timestamp into an integer that sorts the way
 // sortTraceSummaries orders the parsed times: later first, and an unparseable time after every
-// valid one.
+// valid one. A valid time is its asymptoteobserve.OrderTime.
 func timeKey(value string) int64 {
 	parsed, err := schema.ParseTimestamp(value)
 	if err != nil || parsed.IsZero() {
 		return math.MinInt64
 	}
-	if parsed.Year() < 1678 {
-		return math.MinInt64 + 1
-	}
-	if parsed.Year() > 2261 {
-		return math.MaxInt64
-	}
-	return parsed.UnixNano()
+	return asymptoteobserve.OrderTime(parsed)
 }

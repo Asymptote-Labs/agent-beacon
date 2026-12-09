@@ -199,12 +199,12 @@ Kimi Code fires `PermissionRequest` just before it blocks on a person and `Permi
 
 | `decision` | Recorded as | `approval.decision` |
 |------------|-------------|---------------------|
-| `approved` | `approval.allowed` | `approve` |
-| `rejected` | `approval.denied` | `deny` |
+| `approved` | `approval.allowed` | `approved` |
+| `rejected` | `approval.denied` | `rejected` |
 | `cancelled` | `approval.denied` | `cancelled` |
 | `error` | `approval.denied` | `error` |
 
-Cancelled and error are recorded as denials because that is what happened to the call: it did not run, and a reader counting blocked tool calls should see them. Their `approval.decision` distinguishes them from a person saying no.
+`approval.decision` is Kimi Code's own word, verbatim. Cancelled and error are recorded as denials because that is what happened to the call: it did not run, and a reader counting blocked tool calls should see them. Their `approval.decision` distinguishes them from a person saying no.
 
 The decided call's own arguments ride along, so an approval for a shell command records the command line and one for a write records the path. Every approval rule Beacon ships matches on `command.command` or `file.path` rather than on a tool name, so an approval that said only "the operator denied `Bash`" would be telemetry no rule could act on.
 

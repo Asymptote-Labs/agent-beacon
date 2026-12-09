@@ -198,7 +198,7 @@ func (o PullOptions) sink() sessionsync.Sink {
 func marshalEvents(mapped []MappedEvent) ([]byte, error) {
 	var buf []byte
 	for _, me := range mapped {
-		event := asymptoteobserve.PrepareEventForWrite(me.Event, writer.MaxEventBytes, asymptoteobserve.EventSanitizeOptions{RedactSecrets: true})
+		event := asymptoteobserve.PrepareEventForWrite(me.Event, asymptoteobserve.DefaultMaxEventBytes, asymptoteobserve.EventSanitizeOptions{RedactSecrets: true})
 		data, err := json.Marshal(event)
 		if err != nil {
 			return nil, err

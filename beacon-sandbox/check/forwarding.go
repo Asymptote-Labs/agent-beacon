@@ -115,7 +115,7 @@ func isAsymptoteValidation(e Event) bool {
 //     prove Vector kept tailing the file rather than shipping one batch and stopping.
 //   - Every forwarded line is a line from Beacon's runtime log, byte for byte. Standard mode ships
 //     retained content unmodified, so any difference is Vector or the pack altering events.
-//   - No forwarded line repeats another capture path's report (obs.RepeatFilter over the runtime
+//   - No forwarded line repeats another capture path's report (obs.PhaseProjector over the runtime
 //     log): the pack sends each report once, by the fields Beacon's own readers compare.
 //
 // No device key may appear in anything collected.

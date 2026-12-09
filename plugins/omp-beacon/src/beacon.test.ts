@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 
-import { createBeaconExtension, hookRecorded } from "./beacon"
+import { createBeaconExtension, writtenDevice } from "./beacon"
 
 const senderKey = Symbol.for("beacon.omp.testSender")
 
@@ -197,15 +199,6 @@ describe("beacon oh my pi extension", () => {
     await omp.fire({ type: "context", messages: [] }, ctx)
     expect(sent).toHaveLength(4)
     expect(sent[3].skillListing).toBe(listing)
-  })
-
-  // The hook exits 0 whether or not it wrote anything, so only its reply says the event landed.
-  test("reads only a reply reporting a recorded event as delivered", () => {
-    expect(hookRecorded('{"recorded":1}\n')).toBe(true)
-    expect(hookRecorded('{"recorded":2}')).toBe(true)
-    for (const reply of ['{"recorded":0}', "{}", "", "not json", '{"recorded":"1"}', "null", "1"]) {
-      expect(hookRecorded(reply)).toBe(false)
-    }
   })
 
   test("sends a listing once for a session without an id", async () => {
@@ -617,6 +610,33 @@ describe("beacon oh my pi extension", () => {
     expect(sent[2].input).toBeUndefined()
   })
 
+  // Oh My Pi gives a later call the id of an earlier one. Each call's tool_call and tool_result carry
+  // the uid minted for it, so the log tells the calls apart; a result whose call the extension never
+  // saw proposed carries none.
+  test("names each call under a reused id with a uid of its own", async () => {
+    const sent = captureSends()
+    const omp = fakeOmp()
+    createBeaconExtension().register(omp.api)
+
+    for (const event of [
+      { type: "tool_call", toolName: "read", toolCallId: "read_12", input: { path: "a.go" } },
+      { type: "tool_result", toolName: "read", toolCallId: "read_12", isError: false },
+      { type: "tool_call", toolName: "read", toolCallId: "read_12", input: { path: "b.go" } },
+      { type: "tool_result", toolName: "read", toolCallId: "read_12", isError: false },
+      { type: "tool_result", toolName: "read", toolCallId: "read_12", isError: false },
+    ]) {
+      await omp.fire(event, context())
+    }
+
+    const uids = sent.map((s) => s.beaconCallUid)
+    expect(typeof uids[0]).toBe("string")
+    expect(uids[1]).toBe(uids[0])
+    expect(typeof uids[2]).toBe("string")
+    expect(uids[2]).not.toBe(uids[0])
+    expect(uids[3]).toBe(uids[2])
+    expect(uids[4]).toBeUndefined()
+  })
+
   // A device call is a `write` to `xd://<device>`. Most devices report the same call again from
   // inside the dispatch, under the write's call id; the write already carries all of it, so only the
   // write's call and result are forwarded. A device handled in-process sends no second report, and a
@@ -746,6 +766,21 @@ describe("beacon oh my pi extension", () => {
 
     expect(sent[200].input).toBeUndefined()
     expect(sent[201].input).toEqual({ command: "echo 199" })
+  })
+
+  // asymptoteobserve.OMPDeviceCall decides which writes the mapper records as a device, and reads this same file
+  // in TestOmpDeviceCallMatchesPluginFixture. A write the two disagree on is either recorded twice
+  // or under the wrong name.
+  test("names the same device for a write as the mapper does", () => {
+    const fixture = join(import.meta.dir, "../../shared/testdata/omp-device-calls.json")
+    const cases = JSON.parse(readFileSync(fixture, "utf8")) as Array<{
+      case: string
+      payload: Record<string, unknown>
+      device: string
+    }>
+    for (const { case: name, payload, device } of cases) {
+      expect({ name, device: writtenDevice({ type: "tool_call", ...payload }) ?? "" }).toEqual({ name, device })
+    }
   })
 
   // Event fields win over the lifted identity fields on a key collision, so a value Oh My Pi

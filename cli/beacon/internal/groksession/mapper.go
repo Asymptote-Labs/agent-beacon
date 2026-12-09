@@ -1,16 +1,15 @@
 package groksession
 
 import (
-	"crypto/sha1"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
@@ -211,11 +210,11 @@ func (m *mapper) consumeChat(msg ChatMessage) {
 			// The writer derives an event's id from its bytes, and a chat line carries no time, so
 			// this link is stamped with the time of the sync. It names its id from where it was
 			// read instead, so reading the prompt again always yields the same link.
-			link.Event.ID = grokEventID(m.rewriteKey(fmt.Sprintf("%s:%s:%d:handoff", m.data.Ref.ID, m.data.Ref.SourcePath, msg.Index)))
+			link.Event.ID = grokEventID(m.rewriteKey(sessionsync.EventCoordinate(m.data.Ref.ID, msg.Index, "handoff")))
 			m.append(link, SourceChat, msg.Index)
 		}
 	case "assistant":
-		model := firstNonEmpty(msg.ModelID, m.summary().CurrentModelID)
+		model := asymptoteobserve.FirstNonEmpty(msg.ModelID, m.summary().CurrentModelID)
 		if msg.Reasoning != nil && msg.Reasoning.Text != "" {
 			ev := m.base("", "agent.reasoning", "agent", schema.SeverityInfo, schema.FidelityObserved, "Grok assistant reasoning")
 			ev.Model = model
@@ -263,9 +262,15 @@ func (m *mapper) consumeLifecycle(ev LifecycleEvent) {
 		out.Approval = &schema.ApprovalInfo{Required: true}
 		m.append(out, SourceLifecycle, ev.Index)
 	case "permission_resolved":
-		out := m.base(ev.TS, "approval."+normalizeDecision(ev.Decision), "approval", schema.SeverityInfo, schema.FidelityObserved, "Grok resolved tool approval")
+		// The decision is recorded as Grok wrote it and the outcome read from it, so the action and
+		// the decision every other runtime's approvals resolve through cannot disagree.
+		decision := strings.TrimSpace(ev.Decision)
+		if decision == "" {
+			decision = asymptoteobserve.ApprovalDecisionUnknown
+		}
+		out := m.base(ev.TS, asymptoteobserve.ApprovalAction(decision), "approval", schema.SeverityInfo, schema.FidelityObserved, "Grok resolved tool approval")
 		out.Tool = &schema.ToolInfo{Name: ev.ToolName}
-		out.Approval = &schema.ApprovalInfo{Required: true, Decision: normalizeDecision(ev.Decision)}
+		out.Approval = &schema.ApprovalInfo{Required: true, Decision: decision}
 		if ev.WaitMS > 0 {
 			out.Raw = map[string]interface{}{"grok": map[string]interface{}{"approval_wait_ms": ev.WaitMS}}
 		}
@@ -323,7 +328,7 @@ func (m *mapper) emitLifecycleStart() {
 		ts = m.summary().CreatedAt
 	}
 	ev := m.base(ts, "session.started", "session", schema.SeverityInfo, schema.FidelityObserved, "Grok session started")
-	if title := firstNonEmpty(m.summary().GeneratedTitle, m.summary().SessionSummary); title != "" {
+	if title := asymptoteobserve.FirstNonEmpty(m.summary().GeneratedTitle, m.summary().SessionSummary); title != "" {
 		ev.Raw = map[string]interface{}{"grok": map[string]interface{}{"title": title}}
 	}
 	m.append(ev, SourceSession, 0)
@@ -431,7 +436,7 @@ func (m *mapper) chatEventID(ev schema.Event, line int) string {
 		m.chatLine, m.chatOrdinal = line, 0
 	}
 	m.chatOrdinal++
-	return grokEventID(m.rewriteKey(fmt.Sprintf("%s:%s:%d:%d:%s", m.data.Ref.ID, m.data.Ref.SourcePath, line, m.chatOrdinal, ev.Event.Action)))
+	return grokEventID(m.rewriteKey(sessionsync.EventCoordinate(m.data.Ref.ID, line, strconv.Itoa(m.chatOrdinal)+":"+ev.Event.Action)))
 }
 
 // rewriteKey adds the count of chat_history.jsonl rewrites to the key of an id named by a chat
@@ -584,20 +589,6 @@ func stringArg(args map[string]interface{}, keys ...string) string {
 	return ""
 }
 
-func normalizeDecision(decision string) string {
-	switch strings.ToLower(strings.TrimSpace(decision)) {
-	case "allow", "allowed", "approve", "approved":
-		return "allowed"
-	case "deny", "denied", "block", "blocked":
-		return "denied"
-	default:
-		if decision == "" {
-			return "unknown"
-		}
-		return strings.ToLower(decision)
-	}
-}
-
 func contentMarker(text string) *schema.ContentInfo {
 	return asymptoteobserve.RetainedContent(text, 0)
 }
@@ -628,23 +619,5 @@ var grokIDNamespace = [16]byte{
 
 // grokEventID is a version 5 UUID of coordinate under grokIDNamespace.
 func grokEventID(coordinate string) string {
-	digest := sha1.New()
-	digest.Write(grokIDNamespace[:])
-	io.WriteString(digest, coordinate)
-	var id [16]byte
-	copy(id[:], digest.Sum(nil))
-	id[6] = (id[6] & 0x0f) | 0x50
-	id[8] = (id[8] & 0x3f) | 0x80
-	out := make([]byte, 32)
-	hex.Encode(out, id[:])
-	return fmt.Sprintf("%s-%s-%s-%s-%s", out[0:8], out[8:12], out[12:16], out[16:20], out[20:32])
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return value
-		}
-	}
-	return ""
+	return asymptoteobserve.NamespacedUUID(grokIDNamespace, coordinate)
 }

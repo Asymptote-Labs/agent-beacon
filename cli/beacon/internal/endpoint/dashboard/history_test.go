@@ -21,6 +21,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // Every test in this package runs with the local history pointed at a path that does not exist,
@@ -1024,15 +1025,15 @@ func TestHistoryMigratesASchema1Store(t *testing.T) {
 // A store laid out by a newer Beacon is not read, and not changed: every query reads the log.
 func TestHistoryLeavesANewerStoreAlone(t *testing.T) {
 	path := traceStoreIndexedLog(t, historyRepeatLog(t))
-	for _, key := range []string{"schema_version", "derivation_version"} {
+	newer := map[string]string{"schema_version": strconv.Itoa(historySchemaVersion + 1)}
+	for key, version := range historyDerivationVersions {
+		newer[key] = strconv.FormatInt(version+1, 10)
+	}
+	for key, newer := range newer {
 		t.Run(key, func(t *testing.T) {
 			store, err := openHistoryStore(false)
 			if err != nil {
 				t.Fatal(err)
-			}
-			newer := strconv.Itoa(historyDerivationVersion + 1)
-			if key == "schema_version" {
-				newer = strconv.Itoa(historySchemaVersion + 1)
 			}
 			old, err := store.meta(key)
 			if err != nil {
@@ -1481,7 +1482,9 @@ func TestHistoryRenamesIDlessEventsWhenTheirFileRotates(t *testing.T) {
 
 // An event's error and policy blocks are part of the trace projection, served and searchable on the
 // JSONL scan and the history alike. A session-store MCP failure keeps its mcp action and records only
-// error.type, so without it no lens could tell the call failed.
+// error.type, so without it no lens could tell the call failed; a command that exited nonzero
+// failed (asymptoteobserve.Outcome), and is named so too. Cursor names no call, so its hook and
+// export reports of e3 are two phases, and only the one that exited 1 failed.
 func TestTraceEventsCarryTheErrorTypeAndPolicyBlock(t *testing.T) {
 	path := newTestLog(t, parityFixture())
 	for name, setup := range map[string]func(){
@@ -1498,6 +1501,10 @@ func TestTraceEventsCarryTheErrorTypeAndPolicyBlock(t *testing.T) {
 			switch {
 			case event.ID == "e6" && (event.Error == nil || event.Error.Type != "mcp_timeout"):
 				t.Fatalf("%s: e6 error = %#v, want mcp_timeout", name, event.Error)
+			case event.ID == "e3" && event.Command != nil && event.Command.ExitCode != nil && *event.Command.ExitCode != 0:
+				if event.Error == nil || event.Error.Type != asymptoteobserve.ToolFailedErrorType {
+					t.Fatalf("%s: failed e3 error = %#v, want %s", name, event.Error, asymptoteobserve.ToolFailedErrorType)
+				}
 			case event.ID != "e6" && event.Error != nil:
 				t.Fatalf("%s: %s error = %#v, want none", name, event.ID, event.Error)
 			}

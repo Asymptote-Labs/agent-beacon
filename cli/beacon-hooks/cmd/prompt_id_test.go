@@ -331,22 +331,18 @@ func TestOnlyClaudeReadsTheTranscriptForAPromptID(t *testing.T) {
 	transcript := writeClaudeTranscript(t, `{"type":"user","promptId":"p-claude"}`)
 	for _, platform := range []string{"muse", "dsh", "qwen"} {
 		t.Run(platform, func(t *testing.T) {
-			saved := platformFlag
-			t.Cleanup(func() { platformFlag = saved })
-			platformFlag = platform
 			fields := map[string]interface{}{"command": map[string]interface{}{"command": "ls"}}
 			applyPromptID(fields, map[string]interface{}{
 				"hook_event_name": "PostToolUse",
 				"transcript_path": transcript,
-			})
+			}, platform)
 			if _, ok := fields["prompt"]; ok {
 				t.Fatalf("%s took a prompt id from the transcript: %#v", platform, fields["prompt"])
 			}
 		})
 	}
-	platformFlag = "claude"
 	fields := map[string]interface{}{}
-	applyPromptID(fields, map[string]interface{}{"hook_event_name": "PostToolUse", "transcript_path": transcript})
+	applyPromptID(fields, map[string]interface{}{"hook_event_name": "PostToolUse", "transcript_path": transcript}, "claude")
 	if got := leaf(fields, "prompt", "id"); got != "p-claude" {
 		t.Fatalf("claude prompt.id = %q, want p-claude", got)
 	}

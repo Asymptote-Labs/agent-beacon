@@ -27,7 +27,7 @@ import (
 //
 // Every event a payload produces gets the id -- a tool call and the file edits it caused belong to
 // the same prompt -- and an id a mapper already set is left alone.
-func applyPromptID(fields, input map[string]interface{}) {
+func applyPromptID(fields, input map[string]interface{}, platform string) {
 	if fields == nil || input == nil {
 		return
 	}
@@ -36,9 +36,9 @@ func applyPromptID(fields, input map[string]interface{}) {
 			return
 		}
 	}
-	id := asymptoteobserve.PromptIDFromEnvelope(platformFlag, input)
-	if id == "" && platformFlag == "claude" && claudeTurnScopedHook(input) {
-		id = claudeTranscriptPromptID(getFirstStr(input, "transcript_path", "transcriptPath"))
+	id := asymptoteobserve.PromptIDFromEnvelope(platform, input)
+	if id == "" && platform == "claude" && claudeTurnScopedHook(input) {
+		id = claudeTranscriptPromptID(resolveTranscriptPath(input, platform))
 	}
 	if id == "" {
 		return

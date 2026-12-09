@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 func ompFileOf(t *testing.T, events []normalizedEvent) map[string]interface{} {
@@ -172,8 +174,8 @@ func TestFileURLPathFollowsTheHost(t *testing.T) {
 		{"file://server/share/a.go", "linux", ""},
 		{"file:///repo/a%2Fb.go", "linux", ""},
 	} {
-		if got := fileURLPath(tc.url, tc.goos); got != tc.want {
-			t.Errorf("fileURLPath(%q, %s) = %q, want %q", tc.url, tc.goos, got, tc.want)
+		if got := asymptoteobserve.FileURLPath(tc.url, tc.goos); got != tc.want {
+			t.Errorf("asymptoteobserve.FileURLPath(%q, %s) = %q, want %q", tc.url, tc.goos, got, tc.want)
 		}
 	}
 }

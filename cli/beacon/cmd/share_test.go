@@ -250,10 +250,12 @@ func TestShareResolvesSessionsBySourcePathAndFromTheLog(t *testing.T) {
 	}
 }
 
-// fakeShareServer is beacon.sh's shared-trace API, in memory.
+// fakeShareServer is beacon.sh's shared-trace API, in memory, holding one trace under the external
+// id it was created as.
 type fakeShareServer struct {
 	mu       sync.Mutex
 	server   *httptest.Server
+	id       string
 	trace    *asymptoteobserve.ShareTraceV1
 	events   []asymptoteobserve.TraceEventV1
 	created  string
@@ -288,6 +290,7 @@ func newFakeShareServer(t *testing.T) *fakeShareServer {
 			if created {
 				// beacon.sh stamps the trace when it creates it; the test clock stands in for it.
 				f.created = shareNow().UTC().Format(time.RFC3339)
+				f.id = id
 			}
 			f.trace = &trace
 			fmt.Fprintf(w, `{"id":"k3xabc","external_id":%q,"url":"https://beacon.sh/s/k3xabc","visibility":%q,"event_count":%d,"created":%v}`, id, trace.Visibility, len(f.events), created)
@@ -328,7 +331,7 @@ func newFakeShareServer(t *testing.T) *fakeShareServer {
 			}
 			fmt.Fprintf(w, `{"upserted":%d,"event_count":%d}`, len(batch.Events), len(f.events))
 		case r.Method == http.MethodGet:
-			if f.trace == nil {
+			if f.trace == nil || id != f.id {
 				writeShareAPINotFound(w)
 				return
 			}
@@ -589,6 +592,36 @@ func TestShareRefreshKeepsATitleSetEarlier(t *testing.T) {
 	}
 	if srv.trace.Title != "Renamed" {
 		t.Fatalf("an explicit --title did not apply: %q", srv.trace.Title)
+	}
+}
+
+// A session shared before its runtime's name had one spelling keeps updating the trace it was
+// shared as: an unknown runtime that writes its name in capitals was shared under them, and its
+// trace is found there rather than created again under the lower-case name.
+func TestShareKeepsTheTraceAnEarlierSpellingWasSharedAs(t *testing.T) {
+	env := newShareEnv(t)
+	srv := newFakeShareServer(t)
+	srv.signIn(account.ScopeTracesWrite)
+	const session = "agent-session-1"
+	for _, event := range shareFixtureEvents(env.projectDir) {
+		event.Harness = schema.HarnessInfo{Name: "MyAgent", CollectionMethod: schema.CollectionMethodHook}
+		event.Session.ID = session
+		if _, err := writer.AppendEvent(event, writer.Options{Path: env.logPath, UserMode: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	srv.id, srv.trace, srv.created = "MyAgent:"+session, &asymptoteobserve.ShareTraceV1{Visibility: "direct"}, "2026-09-01T00:00:00Z"
+
+	if _, stderr, err := runShareCommand(t, "--session", session, "--log-path", env.logPath); err != nil {
+		t.Fatalf("share: %v\n%s", err, stderr)
+	}
+	for _, request := range srv.requests {
+		if strings.HasPrefix(request, "PUT ") && request != "PUT /v1/traces/MyAgent:"+session {
+			t.Fatalf("requests = %v, want the trace shared as MyAgent:%s updated", srv.requests, session)
+		}
+	}
+	if srv.id != "MyAgent:"+session || len(srv.events) == 0 {
+		t.Fatalf("trace %q holds %d events, want the earlier trace updated", srv.id, len(srv.events))
 	}
 }
 

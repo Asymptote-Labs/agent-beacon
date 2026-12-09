@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/tokens"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
@@ -75,11 +76,15 @@ func (agg *traceAggregate) eventMatches(event TraceEventV1, query string) bool {
 }
 
 // traceFold is a trace being folded: asymptoteobserve.TraceBuilder, which projects the summary
-// every reader shares, and the local view's sharing staleness, which only local views show. The
-// JSONL scan and the history fold both go through it, so they answer alike.
+// every reader shares, the local view's sharing staleness, which only local views show, and the
+// trace's token total, counted from its reports once they are all read (TraceTokenUsage), with
+// the live-capture starts it was counted under (liveCaptureStarts). The JSONL scan and the history
+// fold both go through it, so they answer alike.
 type traceFold struct {
-	builder *asymptoteobserve.TraceBuilder
-	stale   traceStaleness
+	builder    *asymptoteobserve.TraceBuilder
+	stale      traceStaleness
+	tokens     *TraceUsageV1
+	liveStarts map[string]int64
 }
 
 func newTraceFold(id string, first schema.Event) *traceFold {
@@ -100,22 +105,59 @@ func (f *traceFold) fold(event schema.Event, te TraceEventV1) {
 	f.stale.observe(event)
 }
 
-// summary is the finished summary with the sharing staleness applied. Neither changes the fold.
+// summary is the finished summary with the sharing staleness and the token total applied. Neither
+// changes the fold.
 func (f *traceFold) summary() TraceSummaryV1 {
 	summary := f.builder.Summary()
 	f.stale.apply(&summary)
+	summary.TokenUsage = f.tokens
 	return summary
 }
 
-// traceAggregateState is what the history stores of a fold between catch-ups: the builder's state
-// and the staleness, in one JSON object.
+// traceAggregateState is what the history stores of a fold between catch-ups: the builder's state,
+// the staleness, the token total and the live-capture starts it was counted under, in one JSON
+// object.
 type traceAggregateState struct {
 	asymptoteobserve.TraceBuilderState
 	traceStaleness
+	TokenUsage *TraceUsageV1    `json:"token_usage,omitempty"`
+	LiveStarts map[string]int64 `json:"live_starts,omitempty"`
 }
 
 func (f *traceFold) state() traceAggregateState {
-	return traceAggregateState{TraceBuilderState: f.builder.State(), traceStaleness: f.stale}
+	return traceAggregateState{TraceBuilderState: f.builder.State(), traceStaleness: f.stale, TokenUsage: f.tokens, LiveStarts: f.liveStarts}
+}
+
+// liveCaptureStarts is the earliest start of each live-capture key among reports
+// (tokens.LiveCaptureKey), in Unix nanoseconds: with the reports that carry usage
+// (tokens.CarriesUsage), all a token total depends on.
+func liveCaptureStarts(reports []schema.Event) map[string]int64 {
+	starts := map[string]int64{}
+	for _, report := range reports {
+		if key, ts, ok := tokens.LiveCaptureKey(report); ok {
+			if known, seen := starts[key]; !seen || ts.UnixNano() < known {
+				starts[key] = ts.UnixNano()
+			}
+		}
+	}
+	return starts
+}
+
+// tokenTotalMoves reports whether adding reports to a trace whose total was counted under starts
+// could change that total: one of them carries usage, or starts a live-capture key earlier than
+// the trace's reports did. Any other report leaves it as it was.
+func tokenTotalMoves(reports []schema.Event, starts map[string]int64) bool {
+	for _, report := range reports {
+		if tokens.CarriesUsage(report) {
+			return true
+		}
+		if key, ts, ok := tokens.LiveCaptureKey(report); ok {
+			if known, seen := starts[key]; !seen || ts.UnixNano() < known {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // traceStaleness tells whether a shared trace is behind its session: lastActivity is the newest
@@ -133,7 +175,7 @@ func (s *traceStaleness) observe(event schema.Event) {
 	if event.Event.Action == "session.shared" {
 		// What the upload covered (shared_through, when the session was read for it), or the
 		// record's own time for a record from before that field.
-		s.LastShareRecord = laterTimestamp(s.LastShareRecord, firstNonEmpty(rawString(event.Raw, "shared_through"), event.Timestamp))
+		s.LastShareRecord = laterTimestamp(s.LastShareRecord, asymptoteobserve.FirstNonEmpty(rawString(event.Raw, "shared_through"), event.Timestamp))
 	}
 	if s.Share.counts(event) {
 		s.LastActivity = laterTimestamp(s.LastActivity, event.Timestamp)
@@ -146,7 +188,7 @@ func (s traceStaleness) apply(summary *TraceSummaryV1) {
 	if summary.Sharing.URL == "" {
 		return
 	}
-	if s.LastShareRecord != "" && s.LastActivity != "" && laterTimestamp(s.LastShareRecord, s.LastActivity) != s.LastShareRecord {
+	if s.stale() {
 		summary.Sharing.State = "stale"
 	}
 	if summary.Session != nil {
@@ -154,10 +196,11 @@ func (s traceStaleness) apply(summary *TraceSummaryV1) {
 	}
 }
 
-// shareBookkeeping is an event Beacon writes into a session's timeline about the session, rather
-// than activity of the session: it never makes a shared trace stale.
-func shareBookkeeping(action string) bool {
-	return action == "session.shared" || action == "session.share_requested" || action == "session.commit_linked"
+// stale reports whether the session has activity after what its last share covered. The session
+// page decides a shared session's state by it too (sharingOf), so a trace and its session
+// are never shown in two states.
+func (s traceStaleness) stale() bool {
+	return s.LastShareRecord != "" && s.LastActivity != "" && laterTimestamp(s.LastShareRecord, s.LastActivity) != s.LastShareRecord
 }
 
 func laterTimestamp(a, b string) string {
@@ -347,7 +390,8 @@ func TraceBundleFromShow(show TraceShowResultV1, beaconVersion string) TraceBund
 
 // readTraceAggregates folds the log's phases (readPhases) into their traces. A phase belongs to
 // the trace its merged event projects to: the session's, when any capture path's report of it
-// names one.
+// names one. Each trace's token total is counted from every report of its phases
+// (TraceTokenUsage).
 func readTraceAggregates(path string, query EventQuery) (map[string]*traceAggregate, error) {
 	query.NoLimit = true
 	result, all, err := readPhases(path, query)
@@ -368,7 +412,7 @@ func readTraceAggregates(path string, query EventQuery) (map[string]*traceAggreg
 	}
 	selected := full.Events[:0]
 	for _, record := range full.Events {
-		if _, ok := traces[traceProjectionID(record.Event)]; ok {
+		if _, ok := traces[asymptoteobserve.TraceProjectionID(record.Event)]; ok {
 			selected = append(selected, record)
 		}
 	}
@@ -395,41 +439,48 @@ func traceAggregatesFromPhases(phases, all []EventRecord) map[string]*traceAggre
 	}
 	folds := map[string]*traceFold{}
 	reports := map[string]map[int][]schema.Event{}
+	// Each trace's reports, as positions in all: the order they were written.
+	traceReports := map[string][]int{}
 	for _, record := range phases {
 		event := record.Event
-		id := traceProjectionID(event)
+		id := asymptoteobserve.TraceProjectionID(event)
 		fold := folds[id]
 		if fold == nil {
 			fold = newTraceFold(id, event)
 			folds[id] = fold
 			reports[id] = map[int][]schema.Event{}
 		}
-		te := fold.add(event, traceEventFromRecord(record, 0))
 		phase := make([]schema.Event, len(record.Phase.Reports))
 		for k, report := range record.Phase.Reports {
 			phase[k] = all[byID[report.ID]].Event
+			traceReports[id] = append(traceReports[id], byID[report.ID])
 		}
+		te := fold.add(event, traceEventFromRecord(record, 0))
 		reports[id][te.Number] = phase
 	}
 	traces := make(map[string]*traceAggregate, len(folds))
 	for id, fold := range folds {
+		positions := traceReports[id]
+		sort.Ints(positions)
+		written := make([]schema.Event, len(positions))
+		for i, position := range positions {
+			written[i] = all[position].Event
+		}
+		fold.tokens = TraceTokenUsage(written)
 		traces[id] = &traceAggregate{summary: fold.summary(), events: fold.builder.Events(), reports: reports[id]}
 	}
 	return traces
 }
 
-// traceEventFromRecord is the trace projection of one log record; the line's ID names an event
-// that carries no event.id. A phase ReadEvents read names every report merged into it.
+// traceEventFromRecord is the trace projection of a phase ReadEvents lists: the line's ID names an
+// event that carries no event.id, and every report merged into the phase says how its call ended
+// among them.
 func traceEventFromRecord(record EventRecord, number int) TraceEventV1 {
 	te := asymptoteobserve.TraceEventFromEvent(record.Event, record.ID, number)
 	if record.Phase != nil {
-		te.SetReports(record.Phase.refs())
+		te.SetPhase(record.Phase.Outcome, record.Phase.refs())
 	}
 	return te
-}
-
-func traceProjectionID(event schema.Event) string {
-	return asymptoteobserve.TraceProjectionID(event)
 }
 
 // RetainedOutputText is asymptoteobserve.RetainedOutputText, for readers that reach it through
@@ -757,15 +808,6 @@ func sortedKeys(values map[string]bool) []string {
 	return out
 }
 
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return strings.TrimSpace(value)
-		}
-	}
-	return ""
-}
-
 func valueOrEmpty[T any](value *T, render func(*T) string) string {
 	if value == nil {
 		return ""
@@ -786,25 +828,23 @@ func LastAgentMessages(path string, query EventQuery) (map[string]string, error)
 		text   string
 	}
 	newest := map[string]message{}
-	var malformed int
-	for _, source := range eventSources(path) {
-		err := scanEventSource(source, query, &malformed, func(record EventRecord) {
-			if asymptoteobserve.TraceEventType(record.Event) != "agent_message" {
-				return
-			}
-			id := traceProjectionID(record.Event)
-			if previous, ok := newest[id]; ok && !recordBefore(previous.record, record) {
-				return
-			}
-			content := traceEventFromRecord(record, 0).Content
-			if content == nil || strings.TrimSpace(content.Text) == "" {
-				return
-			}
-			newest[id] = message{record: EventRecord{ID: record.ID, Parsed: record.Parsed, Event: schema.Event{Sequence: record.Event.Sequence}}, text: content.Text}
-		})
-		if err != nil {
-			return nil, err
+	_, err = scanRecords(path, func(record EventRecord) error {
+		if !matchesQuery(record, query) || asymptoteobserve.TraceEventType(record.Event) != "agent_message" {
+			return nil
 		}
+		id := asymptoteobserve.TraceProjectionID(record.Event)
+		if previous, ok := newest[id]; ok && !recordBefore(previous.record, record) {
+			return nil
+		}
+		content := traceEventFromRecord(record, 0).Content
+		if content == nil || strings.TrimSpace(content.Text) == "" {
+			return nil
+		}
+		newest[id] = message{record: EventRecord{ID: record.ID, Parsed: record.Parsed, Event: schema.Event{Sequence: record.Event.Sequence}}, text: content.Text}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	messages := make(map[string]string, len(newest))
 	for id, m := range newest {

@@ -1,10 +1,8 @@
 package hermessession
 
 import (
-	"crypto/sha1"
 	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -946,7 +944,7 @@ func parseToolCalls(raw string) []toolCall {
 		name := firstString(item, "name", "tool_name")
 		args := map[string]interface{}{}
 		if fn != nil {
-			name = firstNonEmpty(name, firstString(fn, "name"))
+			name = asymptoteobserve.FirstNonEmpty(name, firstString(fn, "name"))
 			args = decodeArguments(fn["arguments"])
 		} else {
 			args = decodeArguments(item["arguments"])
@@ -1078,15 +1076,6 @@ func firstString(m map[string]interface{}, keys ...string) string {
 	return ""
 }
 
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return value
-		}
-	}
-	return ""
-}
-
 func intArg(m map[string]interface{}, keys ...string) (int, bool) {
 	for _, key := range keys {
 		switch v := m[key].(type) {
@@ -1145,14 +1134,5 @@ var hermesIDNamespace = [16]byte{
 }
 
 func hermesEventID(dedupID string) string {
-	digest := sha1.New()
-	digest.Write(hermesIDNamespace[:])
-	io.WriteString(digest, dedupID)
-	var id [16]byte
-	copy(id[:], digest.Sum(nil))
-	id[6] = (id[6] & 0x0f) | 0x50
-	id[8] = (id[8] & 0x3f) | 0x80
-	out := make([]byte, 32)
-	hex.Encode(out, id[:])
-	return fmt.Sprintf("%s-%s-%s-%s-%s", out[0:8], out[8:12], out[12:16], out[16:20], out[20:32])
+	return asymptoteobserve.NamespacedUUID(hermesIDNamespace, dedupID)
 }

@@ -13,6 +13,7 @@ import (
 	"encoding/json/jsontext"
 	json "encoding/json/v2"
 	"errors"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"log/slog"
 	"net/http"
 	"slices"
@@ -200,7 +201,7 @@ func (a *adapter) named(req *request) *gateway.Call {
 				Email: rd.UserEmail,
 				Team:  rd.TeamID,
 				Org:   rd.OrgID,
-				Key:   firstNonEmpty(rd.KeyAlias, rd.KeyHash),
+				Key:   asymptoteobserve.FirstNonEmpty(rd.KeyAlias, rd.KeyHash),
 			},
 		},
 	}
@@ -455,13 +456,4 @@ func nullable(raw jsontext.Value) jsontext.Value {
 		return nil
 	}
 	return raw
-}
-
-func firstNonEmpty(s ...string) string {
-	for _, v := range s {
-		if v != "" {
-			return v
-		}
-	}
-	return ""
 }

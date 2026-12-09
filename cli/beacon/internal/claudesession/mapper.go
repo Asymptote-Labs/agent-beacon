@@ -1,11 +1,7 @@
 package claudesession
 
 import (
-	"crypto/sha1"
-	"encoding/hex"
 	"encoding/json"
-	"fmt"
-	"io"
 	"path/filepath"
 	"strings"
 	"time"
@@ -285,10 +281,13 @@ func (m *mapper) emitToolInvoked(record Record, block int, call toolCall) {
 	if path := pathFromTool(call); path != "" {
 		ev.Tool.Path = path
 	}
-	if server, tool := mcpFromToolName(call.Name); server != "" || tool != "" {
+	// A call in the mcp__ namespace is MCP activity even when its name cannot say which server.
+	if asymptoteobserve.IsMCPToolName(call.Name) {
 		ev.Event.Action = "mcp.tool_invoked"
 		ev.Event.Category = "mcp"
-		ev.MCP = &schema.MCPInfo{Server: server, Tool: tool}
+		if server, tool, ok := asymptoteobserve.SplitMCPToolName(call.Name); ok {
+			ev.MCP = &schema.MCPInfo{Server: server, Tool: tool}
+		}
 	}
 	m.append(record, "tool.invoked."+itoa(block), ev)
 }
@@ -373,7 +372,7 @@ func (m *mapper) base(record Record, action, category string, severity schema.Se
 	if workspace != "" {
 		ev.Repository = workspace
 	}
-	if branch := firstNonEmpty(entry.GitBranch, indexBranch(m.ref)); branch != "" {
+	if branch := asymptoteobserve.FirstNonEmpty(entry.GitBranch, indexBranch(m.ref)); branch != "" {
 		ev.Branch = branch
 	}
 	if model := stringValue(entry.Message["model"]); model != "" {
@@ -469,7 +468,7 @@ func (m *mapper) raw(record Record) map[string]interface{} {
 }
 
 func (m *mapper) agentInfo(entry Entry) *schema.GenAIAgentInfo {
-	agent := &schema.GenAIAgentInfo{ID: firstNonEmpty(entry.AgentID, m.ref.ID)}
+	agent := &schema.GenAIAgentInfo{ID: asymptoteobserve.FirstNonEmpty(entry.AgentID, m.ref.ID)}
 	if m.ref.Meta != nil {
 		agent.Name = m.ref.Meta.AgentType
 		agent.Description = m.ref.Meta.Description
@@ -488,7 +487,7 @@ func (m *mapper) applyResponse(ev *schema.Event, entry Entry) {
 	if ev.GenAI == nil {
 		ev.GenAI = &schema.GenAIInfo{}
 	}
-	if id := firstNonEmpty(strings.TrimSpace(entry.RequestID), stringValue(entry.Message["id"])); id != "" {
+	if id := asymptoteobserve.FirstNonEmpty(strings.TrimSpace(entry.RequestID), stringValue(entry.Message["id"])); id != "" {
 		ev.GenAI.Response = &schema.GenAIResponseInfo{ID: id, Model: stringValue(entry.Message["model"])}
 	}
 }
@@ -693,21 +692,6 @@ func severityForError(isError bool) schema.Severity {
 	return schema.SeverityInfo
 }
 
-func mcpFromToolName(name string) (string, string) {
-	if !strings.HasPrefix(name, "mcp__") {
-		return "", ""
-	}
-	rest := strings.TrimPrefix(name, "mcp__")
-	if server, tool, ok := strings.Cut(rest, "__"); ok {
-		return server, tool
-	}
-	server, tool, ok := strings.Cut(rest, "_")
-	if !ok {
-		return "", ""
-	}
-	return server, tool
-}
-
 func recordSourcePath(ref SessionRef) string {
 	if ref.Path == "" {
 		return ""
@@ -757,15 +741,6 @@ func firstValue(m map[string]interface{}, keys ...string) interface{} {
 	return nil
 }
 
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return value
-		}
-	}
-	return ""
-}
-
 func int64Value(value interface{}) (int64, bool) {
 	switch v := value.(type) {
 	case int64:
@@ -810,14 +785,5 @@ var claudeIDNamespace = [16]byte{
 }
 
 func claudeEventID(dedupID string) string {
-	digest := sha1.New()
-	digest.Write(claudeIDNamespace[:])
-	io.WriteString(digest, dedupID)
-	var id [16]byte
-	copy(id[:], digest.Sum(nil))
-	id[6] = (id[6] & 0x0f) | 0x50
-	id[8] = (id[8] & 0x3f) | 0x80
-	out := make([]byte, 32)
-	hex.Encode(out, id[:])
-	return fmt.Sprintf("%s-%s-%s-%s-%s", out[0:8], out[8:12], out[12:16], out[16:20], out[20:32])
+	return asymptoteobserve.NamespacedUUID(claudeIDNamespace, dedupID)
 }

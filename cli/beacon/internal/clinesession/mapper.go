@@ -1,8 +1,6 @@
 package clinesession
 
 import (
-	"crypto/sha1"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"path"
@@ -142,7 +140,7 @@ func (m *mapper) emitReasoning(record Record) {
 }
 
 func (m *mapper) emitToolCall(record Record) {
-	name := firstNonEmpty(record.ToolName, "unknown")
+	name := asymptoteobserve.FirstNonEmpty(record.ToolName, "unknown")
 	ev := m.base(record, "tool.invoked", "tool", schema.SeverityInfo, "Cline tool invoked")
 	ev.Tool = &schema.ToolInfo{Name: name}
 	applyToolCall(&ev, name, record)
@@ -152,7 +150,7 @@ func (m *mapper) emitToolCall(record Record) {
 }
 
 func (m *mapper) emitToolResult(record Record) {
-	name := firstNonEmpty(record.ToolName, "unknown")
+	name := asymptoteobserve.FirstNonEmpty(record.ToolName, "unknown")
 	action, category, severity, message := classifyTool(name, record)
 	ev := m.base(record, action, category, severity, message)
 	ev.Tool = &schema.ToolInfo{Name: name}
@@ -293,9 +291,18 @@ func (m *mapper) raw(record Record) map[string]interface{} {
 	}}
 }
 
+// clineIDNamespace is the namespace Cline event ids are derived under. It is a contract: changing it
+// renames every event the collector writes.
+var clineIDNamespace = [16]byte{
+	0x7d, 0xed, 0x89, 0x65, 0x43, 0x83, 0x34, 0x62,
+	0x72, 0xa7, 0xac, 0xd8, 0x94, 0x6e, 0xc1, 0x8d,
+}
+
+// deterministicEventID names an event by the trace it was read from and its place there. It is a
+// version 5 UUID, the form event.id has for every runtime. Cline events written by earlier releases
+// carry the bare SHA-1 of the same coordinate instead, 40 hex digits.
 func deterministicEventID(ref TraceRef, order int, suffix string) string {
-	h := sha1.Sum([]byte(fmt.Sprintf("cline:%s:%s:%d:%s", ref.Kind, ref.ID, order, suffix)))
-	return hex.EncodeToString(h[:])
+	return asymptoteobserve.NamespacedUUID(clineIDNamespace, fmt.Sprintf("cline:%s:%s:%d:%s", ref.Kind, ref.ID, order, suffix))
 }
 
 func ensureGenAI(info *schema.GenAIInfo) *schema.GenAIInfo {

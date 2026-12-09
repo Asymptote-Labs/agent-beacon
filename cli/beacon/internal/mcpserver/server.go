@@ -440,7 +440,7 @@ func (s *Server) parseMemoryQuery(args map[string]interface{}) (learning.Query, 
 	query := learning.Query{
 		ProjectID:   stringArg(args, "project_id"),
 		ProjectPath: stringArg(args, "project"),
-		Q:           firstNonEmpty(stringArg(args, "q"), stringArg(args, "task")),
+		Q:           asymptoteobserve.FirstNonEmpty(stringArg(args, "q"), stringArg(args, "task")),
 		Kind:        stringArg(args, "kind"),
 		Limit:       normalizeMemoryLimit(limit),
 	}
@@ -571,15 +571,6 @@ func errorResponse(id json.RawMessage, code int, message string) rpcResponse {
 func stringArg(args map[string]interface{}, key string) string {
 	value, _ := args[key].(string)
 	return strings.TrimSpace(value)
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return strings.TrimSpace(value)
-		}
-	}
-	return ""
 }
 
 func intArg(args map[string]interface{}, key string) int {

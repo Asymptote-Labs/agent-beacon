@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"testing"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/runtimelog"
 )
 
 // The collector runs elevated in a system-mode install and creates the runtime log, while hooks
@@ -23,8 +25,8 @@ func TestAppendJSONLCreatesSharedRuntimeFilesDespiteUmask(t *testing.T) {
 	})
 
 	path := filepath.Join(t.TempDir(), "runtime.jsonl")
-	if err := appendJSONL(path, []byte(`{"message":"test"}`+"\n"), defaultRotateBytes, defaultRotateArchives); err != nil {
-		t.Fatalf("appendJSONL returned error: %v", err)
+	if err := runtimelog.Append(path, []byte(`{"message":"test"}`+"\n"), defaultRotateBytes, defaultRotateArchives); err != nil {
+		t.Fatalf("runtimelog.Append returned error: %v", err)
 	}
 
 	for _, target := range []string{path, path + ".lock"} {

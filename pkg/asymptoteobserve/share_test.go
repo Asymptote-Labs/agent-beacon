@@ -254,7 +254,9 @@ func TestShareMessagesSanitizesContent(t *testing.T) {
 	}
 }
 
-func TestShareMessagesIsDeterministic(t *testing.T) {
+// Events at one instant with no sequence keep the order they were written in (OrderKey), as the
+// dashboard lists them.
+func TestShareMessagesKeepWrittenOrderAtOneInstant(t *testing.T) {
 	a := shareEventAt("2026-10-01T10:00:00Z", "codex", CollectionMethodHook, "prompt.submitted", "prompt")
 	a.Event.ID = "b"
 	a.Prompt = &PromptInfo{Text: "one"}
@@ -262,12 +264,12 @@ func TestShareMessagesIsDeterministic(t *testing.T) {
 	b.Event.ID = "a"
 	b.Prompt = &PromptInfo{Text: "two"}
 	first, _ := json.Marshal(shareMessages([]Event{a, b}, shareTestOpts))
-	second, _ := json.Marshal(shareMessages([]Event{b, a}, shareTestOpts))
-	if string(first) != string(second) {
-		t.Fatalf("order depends on input:\n%s\n%s", first, second)
+	again, _ := json.Marshal(shareMessages([]Event{a, b}, shareTestOpts))
+	if string(first) != string(again) {
+		t.Fatalf("one input built twice differs:\n%s\n%s", first, again)
 	}
-	if messages := shareMessages([]Event{a, b}, shareTestOpts); messages[0].ID != "a" || messages[0].Order != 1 {
-		t.Fatalf("ties are not broken by id: %s", first)
+	if messages := shareMessages([]Event{a, b}, shareTestOpts); messages[0].ID != "b" || messages[0].Order != 1 {
+		t.Fatalf("ties do not keep written order: %s", first)
 	}
 }
 
@@ -336,6 +338,33 @@ func TestShareExternalID(t *testing.T) {
 	}
 }
 
+// A session's trace may have been shared under the name its lines spell its runtime with, before
+// readers spelled it one way: an unknown runtime's own capitals, or the Devin CLI name an older
+// Devin Cloud line's plain devin read as. A runtime a table already spells another way has none.
+func TestShareEarlierExternalIDs(t *testing.T) {
+	line := func(harness, provider string) Event {
+		event := Event{Harness: HarnessInfo{Name: harness}}
+		if provider != "" {
+			event.Run = &RunInfo{Provider: provider}
+		}
+		return event
+	}
+	for _, tc := range []struct {
+		name   string
+		events []Event
+		want   []string
+	}{
+		{"capitals", []Event{line("MyAgent", "")}, []string{"MyAgent:s1"}},
+		{"older Devin Cloud", []Event{line("devin", HarnessDevinCloud), line(HarnessDevinCloud, HarnessDevinCloud)}, []string{"devin-cli:s1"}},
+		{"known spelling", []Event{line("claude", ""), line("claude_code", "")}, nil},
+	} {
+		harness := EventHarness(&tc.events[0])
+		if got := ShareEarlierExternalIDs(harness, "s1", tc.events); !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: earlier ids = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 func TestShareBundleSummary(t *testing.T) {
 	start := shareEventAt("2026-10-01T10:00:00Z", "claude", CollectionMethodHook, "session.started", "session")
 	start.Branch = "main"
@@ -376,9 +405,9 @@ func TestShareBundleSummary(t *testing.T) {
 	if summary.Model == nil || len(summary.Model.Names) != 2 {
 		t.Fatalf("model = %+v", summary.Model)
 	}
-	want := TraceUsageV1{InputTokens: 150, OutputTokens: 20, CacheReadInputTokens: 5, ReasoningOutputTokens: 7, CostUSD: 0.25}
-	if summary.TokenUsage == nil || *summary.TokenUsage != want {
-		t.Fatalf("usage = %+v", summary.TokenUsage)
+	// The share command counts the token total from the reports (dashboard.TraceTokenUsage).
+	if summary.TokenUsage != nil {
+		t.Fatalf("usage = %+v, want none folded", summary.TokenUsage)
 	}
 	wantRepo := TraceRepositoryV1{RemoteURL: "https://github.com/acme/repo.git", Branch: "main", Ref: "abc123def"}
 	if summary.Repository == nil || *summary.Repository != wantRepo {
@@ -393,7 +422,7 @@ func TestShareBundleSummary(t *testing.T) {
 	if summary.StartedAt != "2026-10-01T10:00:00Z" || summary.EndedAt != "2026-10-01T10:00:04Z" {
 		t.Fatalf("range = %s .. %s", summary.StartedAt, summary.EndedAt)
 	}
-	if summary.Harness.Name != "claude" || strings.Join(summary.Harness.CollectionMethods, ",") != "hook,otlp" {
+	if summary.Harness.Name != "claude_code" || strings.Join(summary.Harness.CollectionMethods, ",") != "hook,otlp" {
 		t.Fatalf("harness = %+v", summary.Harness)
 	}
 
@@ -1041,10 +1070,10 @@ func TestShareBundleOrdersNumbersAndDeduplicates(t *testing.T) {
 	post.Command = &CommandInfo{Command: "ls", ExitCode: intPtr(0)}
 	prompt := shareEventAt("2026-10-01T10:00:00Z", "claude_code", CollectionMethodHook, "prompt.submitted", "prompt")
 	prompt.Prompt = &PromptInfo{Text: "list"}
-	untimed := shareEventAt("not a time", "claude_code", CollectionMethodHook, "session.ended", "session")
+	untimed := shareEventAt("not a time", "claude_code", CollectionMethodHook, "agent.message", "agent")
 	untimed.Event.ID = "u"
 
-	bundle := BuildShareBundle([]Event{untimed, post, pre, prompt, post}, shareTestOpts)
+	bundle := BuildShareBundle([]Event{untimed, pre, post, prompt, post}, shareTestOpts)
 	var got []string
 	for i, event := range bundle.Events {
 		if event.Number != i+1 {
@@ -1052,15 +1081,15 @@ func TestShareBundleOrdersNumbersAndDeduplicates(t *testing.T) {
 		}
 		got = append(got, event.ID)
 	}
-	// The invocation sorts ahead of its completion at one instant, the duplicate is carried once,
-	// and the untimed event comes last.
+	// Events are in the order they happened (OrderKey): at one instant, in the order written; the
+	// duplicate is carried once, and the untimed event comes last.
 	if want := ShareEventID(prompt) + ",z-pre,a-post,u"; strings.Join(got, ",") != want {
 		t.Fatalf("events = %v, want %s", got, want)
 	}
 	if bundle.Spans != nil && len(bundle.Spans) != 0 {
 		t.Fatalf("spans = %+v", bundle.Spans)
 	}
-	if again := BuildShareBundle([]Event{untimed, post, pre, prompt, post}, ShareOptions{HomeDirectory: "/home/dev", NoHomeLookup: true, GeneratedAt: time.Unix(0, 0)}); again.Events[0].ID != got[0] {
+	if again := BuildShareBundle([]Event{untimed, pre, post, prompt, post}, ShareOptions{HomeDirectory: "/home/dev", NoHomeLookup: true, GeneratedAt: time.Unix(0, 0)}); again.Events[0].ID != got[0] {
 		t.Fatal("derived event id is not stable")
 	}
 	if empty := BuildShareBundle(nil, shareTestOpts); empty.Events == nil || len(empty.Events) != 0 || empty.Summary.EventCount != 0 {
@@ -1077,7 +1106,7 @@ func TestTraceMessagesSkipsBookkeepingInALocalBundle(t *testing.T) {
 		shareEventAt("2026-10-01T10:00:01Z", "claude_code", "", "session.share_requested", "session"),
 		shareEventAt("2026-10-01T10:00:02Z", "claude_code", "", "session.commit_linked", "session"),
 		shareEventAt("2026-10-01T10:00:03Z", "claude_code", CollectionMethodOTLP, "token.usage", "metric"),
-		shareEventAt("2026-10-01T10:00:04Z", "claude_code", CollectionMethodHook, "session.started", "session"),
+		shareEventAt("2026-10-01T10:00:04Z", "claude_code", CollectionMethodHook, "session.handoff", "session"),
 	} {
 		builder.Add(e, TraceEventFromEvent(e, fmt.Sprintf("line-%d", i), 0))
 	}
@@ -1259,6 +1288,24 @@ func TestShareEventsAfterResendsAnOpenCallUnderAReusedID(t *testing.T) {
 	}
 }
 
+// A later call under a reused call id completing does not answer an earlier call of the id that is
+// still open: the bundle names each call's action apart, and a completion answers its own.
+func TestShareEventsAfterKeepsAnEarlierOpenCallUnderAReusedID(t *testing.T) {
+	events := []TraceEventV1{
+		{ID: "c1", Action: "tool.invoked", ToolCallID: "read_12", ActionID: "a1", ActionKind: ActionKindToolCall},
+		{ID: "c2", Action: "tool.invoked", ToolCallID: "read_12", ActionID: "a2", ActionKind: ActionKindToolCall},
+		{ID: "r2", Action: "tool.completed", ToolCallID: "read_12", ActionID: "a2", ActionKind: ActionKindToolCall},
+		{ID: "m1", Action: "agent.response"},
+	}
+	var got []string
+	for _, e := range ShareEventsAfter(events, "m1", 0) {
+		got = append(got, e.ID)
+	}
+	if strings.Join(got, ",") != "c1,c2,r2,m1" {
+		t.Fatalf("after m1 = %v, want the open call c1 onwards", got)
+	}
+}
+
 // sharedTracePositions places uploaded events as beacon.sh does (writeSharedTraceEvents): an event
 // with a number at it; one without at the place stored under its id, or, when new, after every
 // stored event in upload order.
@@ -1297,7 +1344,7 @@ func (s sharedTracePositions) order() []string {
 	return ids
 }
 
-// A trace uploaded before the RepeatFilter holds repeats that today's build of the session no
+// A trace uploaded before readers listed one report per phase holds repeats that today's build of the session no
 // longer carries, so the build numbers the last stored event lower than beacon.sh does. A refresh
 // must not renumber what is stored: new events go after every stored one, and the last stored
 // event stays the trace's last until they do.

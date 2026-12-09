@@ -272,8 +272,8 @@ func countKeys(set map[string]bool) map[string]int {
 // collapseDuplicates removes matches the writer would have suppressed, so counting reflects
 // what Beacon can actually be expected to have recorded.
 //
-// It asks the writer rather than modelling it. This used to be a hand-written mirror of
-// asymptoteobserve.IsDuplicateEndpointEvent, and it drifted twice: once by collapsing any
+// It asks the writer rather than modelling it. This used to be a hand-written mirror of the
+// writer's duplicate check (now asymptoteobserve.ScreenEndpointLine), and it drifted twice: once by collapsing any
 // same-identity pair regardless of harness or call ID, which over-collapsed and could fail a
 // min_count the writer would never have suppressed (reported by Cursor Bugbot); and once by
 // keying on event.message, which the writer's key does not include -- so the hook and collector

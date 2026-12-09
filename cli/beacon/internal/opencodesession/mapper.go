@@ -1,11 +1,8 @@
 package opencodesession
 
 import (
-	"crypto/sha1"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"path/filepath"
 	"strings"
 	"time"
@@ -68,7 +65,7 @@ func (m *mapper) rawKey() string {
 // session with the same records never share an event id.
 func (m *mapper) eventID(dedupID string) string {
 	if m.opts.Harness == HarnessKilo {
-		return eventIDWithNamespace(dedupID, kiloIDNamespace)
+		return asymptoteobserve.NamespacedUUID(kiloIDNamespace, dedupID)
 	}
 	return opencodeEventID(dedupID)
 }
@@ -165,7 +162,7 @@ func (m *mapper) emitReasoning(record Record) {
 }
 
 func (m *mapper) emitToolCall(record Record) {
-	name := firstNonEmpty(record.ToolName, "unknown")
+	name := asymptoteobserve.FirstNonEmpty(record.ToolName, "unknown")
 	ev := m.base(record, "tool.invoked", "tool", schema.SeverityInfo, m.label()+" tool invoked")
 	ev.Tool = &schema.ToolInfo{Name: name}
 	applyToolCall(&ev, name, record)
@@ -174,7 +171,7 @@ func (m *mapper) emitToolCall(record Record) {
 }
 
 func (m *mapper) emitToolResult(record Record) {
-	name := firstNonEmpty(record.ToolName, "unknown")
+	name := asymptoteobserve.FirstNonEmpty(record.ToolName, "unknown")
 	action, category, severity, message := m.classifyTool(name, record)
 	ev := m.base(record, action, category, severity, message)
 	ev.Tool = &schema.ToolInfo{Name: name}
@@ -202,7 +199,7 @@ func (m *mapper) emitCompaction(record Record) {
 
 func (m *mapper) emitError(record Record) {
 	ev := m.base(record, "session.error", "session", schema.SeverityHigh, m.label()+" session error")
-	ev.Error = &schema.ErrorInfo{Type: firstNonEmpty(record.Content, "session_error")}
+	ev.Error = &schema.ErrorInfo{Type: asymptoteobserve.FirstNonEmpty(record.Content, "session_error")}
 	ev.Raw = mergeRawFor(ev.Raw, record.Raw, m.rawKey())
 	m.append(record, "error", ev)
 }
@@ -413,7 +410,7 @@ var opencodeIDNamespace = [16]byte{
 }
 
 func opencodeEventID(dedupID string) string {
-	return eventIDWithNamespace(dedupID, opencodeIDNamespace)
+	return asymptoteobserve.NamespacedUUID(opencodeIDNamespace, dedupID)
 }
 
 // kiloIDNamespace is the event-id namespace for Kilo Code sessions: distinct from OpenCode's, so
@@ -422,19 +419,6 @@ func opencodeEventID(dedupID string) string {
 var kiloIDNamespace = [16]byte{
 	0xbb, 0xb5, 0x2e, 0xc1, 0x31, 0x09, 0x4b, 0xbe,
 	0xb5, 0x8e, 0x84, 0x61, 0x13, 0x22, 0x4f, 0x0f,
-}
-
-func eventIDWithNamespace(dedupID string, namespace [16]byte) string {
-	digest := sha1.New()
-	digest.Write(namespace[:])
-	io.WriteString(digest, dedupID)
-	var id [16]byte
-	copy(id[:], digest.Sum(nil))
-	id[6] = (id[6] & 0x0f) | 0x50
-	id[8] = (id[8] & 0x3f) | 0x80
-	out := make([]byte, 32)
-	hex.Encode(out, id[:])
-	return fmt.Sprintf("%s-%s-%s-%s-%s", out[0:8], out[8:12], out[12:16], out[16:20], out[20:32])
 }
 
 func toolNameHasToken(name, token string) bool {

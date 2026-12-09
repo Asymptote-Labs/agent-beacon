@@ -2118,7 +2118,7 @@ func writeEventBundleFiles(out, logPath string, includeRaw bool, lineHash func(s
 			"category":  event.Event.Category,
 			"action":    event.Event.Action,
 			"severity":  event.Severity,
-			"harness":   event.Harness.Name,
+			"harness":   asymptoteobserve.EventHarness(&event),
 		}
 		if hash := lineHash(line); hash != "" {
 			summary["hash"] = hash

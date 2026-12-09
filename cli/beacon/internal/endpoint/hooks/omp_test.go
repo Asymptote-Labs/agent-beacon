@@ -192,24 +192,6 @@ func TestOmpAgentDirRejectsAProfileNameOhMyPiRejects(t *testing.T) {
 	}
 }
 
-// The checked-in extension and the copy embedded in the binary must be byte-identical. They drift
-// the moment somebody edits one and forgets `bun run sync`, and the drift is invisible until an
-// install ships behavior nobody reviewed.
-func TestOmpEmbeddedExtensionMatchesRootSource(t *testing.T) {
-	embedded, err := os.ReadFile(ompEmbeddedExtensionSourcePath())
-	if err != nil {
-		t.Fatalf("embedded extension source is unreadable: %v", err)
-	}
-	root, err := os.ReadFile(ompRootExtensionSourcePath())
-	if err != nil {
-		t.Fatalf("root extension source is unreadable: %v", err)
-	}
-	if string(embedded) != string(root) {
-		t.Fatal("plugins/omp-beacon/src/beacon.ts and its embedded copy have drifted; " +
-			"run `bun run sync` in plugins/omp-beacon")
-	}
-}
-
 // An extension an earlier Beacon wrote -- under the v1 marker, or a marker with no version -- is
 // still Beacon's: status keeps it installed so repair rewrites it but flags it as needing a
 // reinstall, and install replaces it with the current one rather than refusing it as unmanaged.

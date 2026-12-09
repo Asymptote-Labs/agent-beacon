@@ -1,11 +1,8 @@
 package copilotsession
 
 import (
-	"crypto/sha1"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -86,8 +83,8 @@ func MapSession(ref SessionRef, records []Record, opts MapOptions) []MappedEvent
 func sessionFromRef(ref SessionRef) sessionContext {
 	ctx := sessionContext{ID: ref.ID}
 	if ref.Meta != nil {
-		ctx.ID = firstNonEmpty(ref.Meta.ID, ctx.ID)
-		ctx.Workspace = firstNonEmpty(ref.Meta.CWD, ref.Meta.GitRoot)
+		ctx.ID = asymptoteobserve.FirstNonEmpty(ref.Meta.ID, ctx.ID)
+		ctx.Workspace = asymptoteobserve.FirstNonEmpty(ref.Meta.CWD, ref.Meta.GitRoot)
 		ctx.Repository = ref.Meta.Repository
 		ctx.Branch = ref.Meta.Branch
 		ctx.Title = ref.Meta.Name
@@ -193,8 +190,8 @@ func (m *mapper) base(record Record, action, category string, severity schema.Se
 	if ts := timestampMS(record.Time, m.ref.ModTimeUnixMS); ts > 0 {
 		ev.Timestamp = schema.FormatTimestamp(time.UnixMilli(ts))
 	}
-	ev.Session = &schema.SessionInfo{ID: firstNonEmpty(m.session.ID, m.ref.ID), WorkingDirectory: m.session.Workspace}
-	if model := firstNonEmpty(m.model); model != "" {
+	ev.Session = &schema.SessionInfo{ID: asymptoteobserve.FirstNonEmpty(m.session.ID, m.ref.ID), WorkingDirectory: m.session.Workspace}
+	if model := asymptoteobserve.FirstNonEmpty(m.model); model != "" {
 		ev.Model = model
 	}
 	return ev
@@ -279,7 +276,7 @@ func (m *mapper) emitAssistant(record Record) {
 			// apiCallId is the provider's response id, the value Copilot's chat span exports as
 			// gen_ai.response.id. messageId and the request ids name Copilot's own records and
 			// stay in the raw record.
-			id, model := firstString(record.Data, "apiCallId"), firstNonEmpty(m.model, firstString(record.Data, "model"))
+			id, model := firstString(record.Data, "apiCallId"), asymptoteobserve.FirstNonEmpty(m.model, firstString(record.Data, "model"))
 			if id != "" || model != "" {
 				genAI.Response = &schema.GenAIResponseInfo{ID: id, Model: model}
 			}
@@ -328,7 +325,9 @@ func (m *mapper) emitToolResult(record Record) {
 	case "file.read", "file.created", "file.modified":
 		applyFile(&ev, call, result, action)
 	case "mcp.tool_invoked":
-		ev.MCP = mcpInfo(call.Name)
+		if server, tool, ok := asymptoteobserve.SplitMCPToolName(call.Name); ok {
+			ev.MCP = &schema.MCPInfo{Server: server, Tool: tool}
+		}
 	}
 	if !result.Success {
 		ev.Error = &schema.ErrorInfo{Type: "tool_execution_failed"}
@@ -339,7 +338,7 @@ func (m *mapper) emitToolResult(record Record) {
 
 func (m *mapper) emitAbort(record Record) {
 	ev := m.base(record, "agent.error", "session", schema.SeverityHigh, "GitHub Copilot CLI request interrupted")
-	ev.Error = &schema.ErrorInfo{Type: firstNonEmpty(firstString(record.Data, "reason"), "aborted")}
+	ev.Error = &schema.ErrorInfo{Type: asymptoteobserve.FirstNonEmpty(firstString(record.Data, "reason"), "aborted")}
 	ev.Raw = m.raw(record, nil)
 	m.append(record, "abort", ev)
 }
@@ -362,7 +361,7 @@ func (m *mapper) rememberAssistantOutput(record Record) {
 	if !ok || output <= 0 {
 		return
 	}
-	model := firstNonEmpty(asymptoteobserve.NormalizeModelName(firstString(record.Data, "model")), m.model, "_unknown")
+	model := asymptoteobserve.FirstNonEmpty(asymptoteobserve.NormalizeModelName(firstString(record.Data, "model")), m.model, "_unknown")
 	m.outputSinceLastTotals[model] += output
 }
 
@@ -449,7 +448,7 @@ func (m *mapper) emitShutdownUsage(record Record) {
 }
 
 func (m *mapper) append(record Record, suffix string, ev schema.Event) {
-	dedupID := fmt.Sprintf("%s:%s:%d:%s", recordSourcePath(m.ref), firstNonEmpty(m.session.ID, m.ref.ID), record.Line, suffix)
+	dedupID := fmt.Sprintf("%s:%s:%d:%s", recordSourcePath(m.ref), asymptoteobserve.FirstNonEmpty(m.session.ID, m.ref.ID), record.Line, suffix)
 	ev.Event.ID = copilotEventID(dedupID)
 	m.out = append(m.out, MappedEvent{SourceLine: record.Line, DedupID: dedupID, Event: ev})
 }
@@ -486,8 +485,8 @@ func parseToolResult(record Record) toolResult {
 	}
 	result := firstMap(record.Data, "result")
 	errObj := firstMap(record.Data, "error")
-	text := firstNonEmpty(firstStringRaw(result, "content", "detailedContent"), stringifyOutput(result))
-	errText := firstNonEmpty(firstStringRaw(errObj, "message"), firstStringRaw(record.Data, "message"))
+	text := asymptoteobserve.FirstNonBlank(firstStringRaw(result, "content", "detailedContent"), stringifyOutput(result))
+	errText := asymptoteobserve.FirstNonBlank(firstStringRaw(errObj, "message"), firstStringRaw(record.Data, "message"))
 	if !success && errText != "" {
 		text = errText
 	}
@@ -504,7 +503,7 @@ func parseToolResult(record Record) toolResult {
 func classifyTool(call toolCall, result toolResult) (action, category string, severity schema.Severity, message string) {
 	name := strings.ToLower(strings.TrimSpace(call.Name))
 	switch {
-	case strings.HasPrefix(name, "mcp__"):
+	case asymptoteobserve.IsMCPToolName(call.Name):
 		return "mcp.tool_invoked", "mcp", schema.SeverityInfo, "GitHub Copilot CLI MCP tool invoked"
 	case name == "bash":
 		return "command.executed", "command", schema.SeverityInfo, "GitHub Copilot CLI command executed"
@@ -625,15 +624,6 @@ func diffFromCall(call toolCall, path string) string {
 		return "-" + strings.ReplaceAll(oldText, "\n", "\n-") + "\n+" + strings.ReplaceAll(newText, "\n", "\n+") + "\n"
 	}
 	return ""
-}
-
-func mcpInfo(name string) *schema.MCPInfo {
-	trimmed := strings.TrimPrefix(name, "mcp__")
-	parts := strings.SplitN(trimmed, "__", 2)
-	if len(parts) == 2 {
-		return &schema.MCPInfo{Server: parts[0], Tool: parts[1]}
-	}
-	return &schema.MCPInfo{Tool: name}
 }
 
 func shutdownUsage(data map[string]interface{}) map[string]usageTotals {
@@ -759,7 +749,7 @@ func textValue(value interface{}) string {
 		}
 		return strings.Join(parts, "\n")
 	case map[string]interface{}:
-		return firstNonEmpty(firstString(v, "text"), firstString(v, "content"), firstString(v, "value"))
+		return asymptoteobserve.FirstNonEmpty(firstString(v, "text"), firstString(v, "content"), firstString(v, "value"))
 	default:
 		return fmt.Sprint(v)
 	}
@@ -782,15 +772,6 @@ func stringifyOutput(value interface{}) string {
 		return fmt.Sprint(value)
 	}
 	return string(data)
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return value
-		}
-	}
-	return ""
 }
 
 func int64Value(value interface{}) (int64, bool) {
@@ -873,14 +854,5 @@ var copilotIDNamespace = [16]byte{
 }
 
 func copilotEventID(dedupID string) string {
-	digest := sha1.New()
-	digest.Write(copilotIDNamespace[:])
-	io.WriteString(digest, dedupID)
-	var id [16]byte
-	copy(id[:], digest.Sum(nil))
-	id[6] = (id[6] & 0x0f) | 0x50
-	id[8] = (id[8] & 0x3f) | 0x80
-	out := make([]byte, 32)
-	hex.Encode(out, id[:])
-	return fmt.Sprintf("%s-%s-%s-%s-%s", out[0:8], out[8:12], out[12:16], out[16:20], out[20:32])
+	return asymptoteobserve.NamespacedUUID(copilotIDNamespace, dedupID)
 }

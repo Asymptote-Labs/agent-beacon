@@ -92,7 +92,7 @@ func cursorRelaysCloudAgent(input map[string]interface{}) bool {
 	if strings.TrimSpace(os.Getenv("BEACON_ORIGIN")) == "cloud" {
 		return false
 	}
-	id := getFirstStr(input, "conversation_id", "parent_conversation_id")
+	id := getFirstID(input, "conversation_id", "parent_conversation_id")
 	if !strings.HasPrefix(id, "bc-") && !strings.HasPrefix(id, "task-call-") {
 		return false
 	}

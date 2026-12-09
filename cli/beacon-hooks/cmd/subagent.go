@@ -43,14 +43,14 @@ func runSubagentLifecycle(action, message string) {
 			sessionID = parent
 			// The payload's promptId is the subagent's own turn, which names no prompt in the
 			// parent session, so it is kept beside the child's session rather than as prompt.id.
-			grokChildPrompt = asymptoteobserve.PromptIDFrom(input)
+			grokChildPrompt = asymptoteobserve.PromptIDFromEnvelope("grok", input)
 			input = withoutPromptID(input)
 		}
 	}
 	logger := newHookLogger("subagent", platformFlag, sessionID)
 	fields := sessionFields(sessionID, input)
 	subagent := map[string]interface{}{
-		"id":   getFirstStr(input, "subagent_id", "subagentId", "agent_id", "agentId"),
+		"id":   getFirstID(input, "subagent_id", "subagentId", "agent_id", "agentId"),
 		"type": getFirstStr(input, "subagent_type", "subagentType", "agent_type", "agentType"),
 	}
 	if platformFlag == "cursor" {
@@ -58,8 +58,8 @@ func runSubagentLifecycle(action, message string) {
 			"status":              getFirstStr(input, "status"),
 			"summary":             getFirstStr(input, "summary"),
 			"description":         getFirstStr(input, "description"),
-			"parent_conversation": getFirstStr(input, "parent_conversation_id"),
-			"tool_call_id":        getFirstStr(input, "tool_call_id"),
+			"parent_conversation": getFirstID(input, "parent_conversation_id"),
+			"tool_call_id":        getFirstID(input, "tool_call_id"),
 			"model":               getFirstStr(input, "subagent_model"),
 			"duration_ms":         input["duration_ms"],
 			"message_count":       input["message_count"],
@@ -91,7 +91,7 @@ func runSubagentLifecycle(action, message string) {
 	// would be a fabricated join key in a security log.
 	if platformFlag == "muse" {
 		subagent = mergeNested(subagent, map[string]interface{}{
-			"child_session_id": getFirstStr(input, "child_session_id", "childSessionId"),
+			"child_session_id": getFirstID(input, "child_session_id", "childSessionId"),
 		})
 	}
 	// Grok Build names the subagent `subagentId` and its type `subagentType` (read above), and the

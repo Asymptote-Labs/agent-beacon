@@ -90,15 +90,15 @@ func Project(events []Event) []ActionView {
 
 // PhaseView is one phase of an action as every capture path's report of it describes it together:
 // one prompt, or one phase of a tool call or an approval for each file it touched. It is the unit
-// a reader that lists or counts reports shows -- RepeatFilter keeps one line of each, and a
-// PhaseView is that line with what the other paths' lines of it carried merged in.
+// a reader that lists or counts reports shows -- the report that starts the phase
+// (PhaseProjector), with what the other paths' reports of it carried merged in.
 type PhaseView struct {
 	// ID names the phase among the log's phases: its repeat key, or, for a phase the filter does
 	// not key, its action; numbered #2, #3, ... in log order when the same path wrote another
 	// phase under it before (the next report of one capture path is a phase of its own).
 	ID string
-	// Key is the repeat key its reports share (RepeatFilter.Check), empty for a report the filter
-	// does not compare, which is a phase of its own.
+	// Key is the repeat key its reports share (PhasePlace.Key), empty for a report no other path's
+	// report is compared with, which is a phase of its own.
 	Key string
 	// ActionID and Kind name the action the phase is part of (ActionGrouper); Kind is empty for a
 	// report that names none.
@@ -108,8 +108,8 @@ type PhaseView struct {
 	// report, so what named that line -- a link, a shared trace, a finding's evidence -- names the
 	// phase.
 	Event Event
-	// Reports are the phase's reports in the order they were given. The first is the line a
-	// RepeatFilter keeps; the rest are the lines it skips as repeats of it.
+	// Reports are the phase's reports in the order they were given. The first started the phase;
+	// the rest are other paths' reports that repeat it.
 	Reports []Event
 	// Indexes are the positions of Reports among the events ProjectPhases was given.
 	Indexes []int
@@ -142,8 +142,8 @@ func RefOf(report Event) ReportRef {
 }
 
 // ProjectPhases groups reports into the phases they report and merges each one, in the order each
-// phase was first reported. events is a log's reports in the order they were written; the phases
-// are the lines a RepeatFilter keeps, one for one.
+// phase was first reported. events is a log's reports in the order they were written; each phase
+// is one report that starts it (PhaseProjector) and the repeats that join it.
 func ProjectPhases(events []Event) []PhaseView {
 	assigner := NewPhaseAssigner()
 	var phases []PhaseView
@@ -258,6 +258,13 @@ func MergePhase(place PhasePlace, reports []Event) PhaseView {
 // at the instant its other lines were written. A path's n-th call is the id's n-th call, the same n-th
 // call every other path reports. The first call keeps the action id; later ones are named by it
 // and their number.
+//
+// The approvals such an id names are counted alike, apart from its calls: a request opens the
+// path's next approval, and a decision closes its oldest open one, or is an approval of its own
+// when none is open -- a path that reports decisions alone, as Devin CLI's session store records
+// each rejected call. Without the count, every approval of the id would be one action, and the
+// most decisive report of the session would stand for all of them: a later denial would hide an
+// earlier grant.
 type ActionGrouper struct {
 	// state holds the call counts of each action whose runtime reuses call ids, and the reports
 	// seen under each event.id of reports that name no action.
@@ -349,9 +356,10 @@ func (g *ActionGrouper) named(event Event) actionName {
 	return actionName{id: eventUUID("action", action.ID+"#"+strconv.Itoa(n)), kind: action.Kind, call: n}
 }
 
-// occurrence is the action event reports, nil for a report that names none, and which call of its
-// id it is: the n-th call of a runtime whose tool call ids repeat, 1 for every other action. A
-// report that names no action is not counted.
+// occurrence is the action event reports, nil for a report that names none, and which call or
+// approval of its id it is: the n-th of a runtime whose tool call ids repeat, 1 for every other
+// action. A report that names no action is not counted, and neither is one whose uid names its call
+// or approval (callNeedsOccurrence): its action already names that one.
 func (g *ActionGrouper) occurrence(event Event) (*ActionInfo, int) {
 	action := event.Action
 	if !action.Valid() {
@@ -360,7 +368,7 @@ func (g *ActionGrouper) occurrence(event Event) (*ActionInfo, int) {
 	if action == nil {
 		return nil, 0
 	}
-	if action.Kind != ActionKindToolCall || actionCallIDTrust(event.Harness.Name) != callIDsReused {
+	if (action.Kind != ActionKindToolCall && action.Kind != ActionKindApproval) || !callNeedsOccurrence(&event) {
 		return action, 1
 	}
 	counts, _ := g.state.Calls(action.ID)
@@ -370,6 +378,11 @@ func (g *ActionGrouper) occurrence(event Event) (*ActionInfo, int) {
 	// the origin's n-th call: each copy is counted as a path of its own.
 	if action.ReplayOf != "" && event.Session != nil {
 		path += "\x00" + event.Session.ID
+	}
+	if action.Kind == ActionKindApproval {
+		n := counts.approval(path, approvalRequest(event.Event.Action))
+		g.state.SetCalls(action.ID, counts)
+		return action, n
 	}
 	report := toolReportOf(event)
 	var n int

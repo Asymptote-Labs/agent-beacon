@@ -33,6 +33,17 @@ type actionContract struct {
 	// requestIDs says gen_ai.response.id names one model request, the same on every path that
 	// reports it.
 	requestIDs bool
+	// callUIDs says gen_ai.tool.call.uid, when a report carries it, names one call or one approval
+	// among those a reused call id names, the same on every path that reports it -- the runtime has
+	// one path, or every path writes the same value. A report that carries none is counted in log
+	// order (ActionGrouper), as before the runtime's writers wrote one.
+	callUIDs bool
+	// envelopeCallUIDs and envelopeApprovalUIDs are where the hook payload carries that uid for a
+	// call's reports and for an approval's: the runtime's own field, or the one Beacon's plugin for
+	// the runtime writes. Each is a path from the payload's root, read from the envelope only, for
+	// the reason ToolCallIDFromEnvelope gives.
+	envelopeCallUIDs     [][]string
+	envelopeApprovalUIDs [][]string
 }
 
 // callIDTrust is how far a runtime's tool call ids identify a call.
@@ -117,21 +128,105 @@ var actionContracts = map[string]actionContract{
 	//
 	// Kimi Code's turn_id is a counter every agent starts at 0, the main agent and each subagent
 	// alike, and it never reaches the prompt's own event, so it names no one prompt of a session.
-	"kimi_code": {calls: callIDsReused, notPromptIDKeys: []string{"turn_id"}},
-	// Hermes passes the provider's call id in extra.tool_call_id on its tool hooks.
-	"hermes":    {calls: callIDsReused, envelopeCallIDs: [][]string{{"extra", "tool_call_id"}}},
-	"omp":       {calls: callIDsReused},
-	"omo_senpi": {calls: callIDsReused},
-	"vercel_fx": {calls: callIDsReused},
+	// Its PermissionRequest and PermissionResult carry the approval's own id (approval_<uuid>); its
+	// tool hooks carry none.
+	"kimi_code": {calls: callIDsReused, notPromptIDKeys: []string{"turn_id"}, callUIDs: true, envelopeApprovalUIDs: [][]string{{"id"}}},
+	// Hermes passes the provider's call id in extra.tool_call_id on its tool hooks. Its hook and
+	// its store sync share no per-call value, so its calls are counted.
+	"hermes": {calls: callIDsReused, envelopeCallIDs: [][]string{{"extra", "tool_call_id"}}},
+	// Oh My Pi's approval events carry approvalId; Beacon's extension mints beaconCallUid when a
+	// call starts and sends it with the call's result. Both reach the log through the extension
+	// alone.
+	"omp": {calls: callIDsReused, callUIDs: true, envelopeCallUIDs: [][]string{{"beaconCallUid"}}, envelopeApprovalUIDs: [][]string{{"approvalId"}}},
+	// oh-my-opencode Senpi reports no approvals; Beacon's extension mints beaconCallUid as Oh My
+	// Pi's does.
+	"omo_senpi": {calls: callIDsReused, callUIDs: true, envelopeCallUIDs: [][]string{{"beaconCallUid"}}},
+	// fx is read from its session log alone, and the session sync names each call by the log
+	// record and the step and index it holds.
+	"vercel_fx": {calls: callIDsReused, callUIDs: true},
 }
 
 func claudeConstantCallID(callID string) bool {
 	return callID == "toolu_plugin_check" || callID == "toolu_01AAAAAAAAAAAAAAAAAAAAAA"
 }
 
-// actionCallIDTrust is how far harness's tool call ids identify a call.
-func actionCallIDTrust(harness string) callIDTrust {
-	return actionContracts[ActionHarness(harness)].calls
+// contractOf is the key contract of the runtime event was reported by.
+func contractOf(event *Event) actionContract {
+	return actionContracts[EventHarness(event)]
+}
+
+// trustedCall is the call event reports, as far as its runtime's key contract trusts what names
+// it: the runtime's call id, "" when the contract trusts none of the runtime's ids (callIDsNone, or
+// a runtime with no contract) or rejects this one (excludeCall); and the uid naming one call or
+// approval among those the id names, "" unless the contract says the runtime's uids do (callUIDs).
+// Both are read as the written line presents them.
+//
+// It is the one reading of a call's identity: the action a report names (ActionOf), its call-keyed
+// event.id (callKey) and the writer's duplicate check (endpointDedupeCandidate) all take the call
+// from here, so no two of them can disagree about which call a line reports.
+func (c actionContract) trustedCall(event *Event) (id, uid string) {
+	id = jsonFieldString(ToolCallID(event))
+	if id == "" || c.calls == callIDsNone || (c.excludeCall != nil && c.excludeCall(id)) {
+		return "", ""
+	}
+	if c.callUIDs {
+		uid = jsonFieldString(ToolCallUID(event))
+	}
+	return id, uid
+}
+
+// needsOccurrence reports a trusted call id that does not name one call: an id the runtime issues
+// again for a later call (callIDsReused), with no uid to say which call this is. Only the call's
+// place in the log tells such calls apart (ActionGrouper), so nothing keys it as one call.
+func (c actionContract) needsOccurrence(id, uid string) bool {
+	return id != "" && uid == "" && c.calls == callIDsReused
+}
+
+// callNeedsOccurrence is needsOccurrence for the call event reports.
+func callNeedsOccurrence(event *Event) bool {
+	c := contractOf(event)
+	return c.needsOccurrence(c.trustedCall(event))
+}
+
+// CallKey names the one tool call event reports, as its runtime's key contract trusts it: the call
+// id, joined with the uid that names one call among those the id names when the event carries one.
+// It is "" when the contract trusts no call id of the event's.
+//
+// reused reports a key that names one call only until that call completes: an id the runtime issues
+// again for a later call, with no uid to tell the calls apart. A reader following the log in order
+// may hold such a key from a call's invocation to its completion -- the next report of the id after
+// that is another call -- and nothing may treat it as naming one call beyond that.
+func CallKey(event *Event) (key string, reused bool) {
+	c := contractOf(event)
+	id, uid := c.trustedCall(event)
+	return withCallUID(id, uid), c.needsOccurrence(id, uid)
+}
+
+// oneCall is the name of the one call event reports (CallKey), or "" when it names none: no trusted
+// call id, or a reused one with no uid.
+func oneCall(event *Event) string {
+	key, reused := CallKey(event)
+	if reused {
+		return ""
+	}
+	return key
+}
+
+// ToolCallUIDFromEnvelope reads the uid naming one call, or one approval (approval), among those a
+// reused call id names, out of a hook payload's envelope: the places harness's key contract says
+// the runtime or Beacon's plugin for it writes one. harness is any spelling of the runtime's name.
+func ToolCallUIDFromEnvelope(harness string, envelope map[string]interface{}, approval bool) string {
+	contract := actionContracts[NormalizeHarnessName(harness)]
+	paths := contract.envelopeCallUIDs
+	if approval {
+		paths = contract.envelopeApprovalUIDs
+	}
+	for _, path := range paths {
+		if uid := nestedIdentifier(envelope, path...); uid != "" {
+			return uid
+		}
+	}
+	return ""
 }
 
 // ToolCallIDFromEnvelope reads a runtime's own identifier for one tool invocation out of a hook
@@ -142,23 +237,21 @@ func actionCallIDTrust(harness string) callIDTrust {
 // tool response is the tool's own output -- neither is a statement by the runtime about which call
 // this is, and reading identity out of either lets a tool argument masquerade as the join key.
 func ToolCallIDFromEnvelope(harness string, envelope map[string]interface{}) string {
-	for _, key := range ToolCallIDKeys {
-		if id := nestedString(envelope, key); id != "" {
-			return id
-		}
+	if id := ToolCallIDFrom(envelope); id != "" {
+		return id
 	}
-	for _, path := range actionContracts[ActionHarness(harness)].envelopeCallIDs {
-		if id := nestedString(envelope, path...); id != "" {
+	for _, path := range actionContracts[NormalizeHarnessName(harness)].envelopeCallIDs {
+		if id := nestedIdentifier(envelope, path...); id != "" {
 			return id
 		}
 	}
 	return ""
 }
 
-// PromptIDFromEnvelope reads the prompt a runtime's own payload names: PromptIDFrom without the
-// spellings harness's key contract says do not name one of its prompts. harness is any spelling of
-// the runtime's name. Whether the id is then trusted to name the prompt as an action is the
-// contract's promptIDs, not this.
+// PromptIDFromEnvelope reads the prompt a runtime's own payload or record names: the first of
+// PromptIDKeys (IdentifierString) less the spellings harness's key contract says do not name one
+// of its prompts. harness is any spelling of the runtime's name, "" for none. Whether the id is then
+// trusted to name the prompt as an action is the contract's promptIDs, not this.
 func PromptIDFromEnvelope(harness string, envelope map[string]interface{}) string {
-	return promptIDFrom(envelope, actionContracts[ActionHarness(harness)].notPromptIDKeys)
+	return promptIDFrom(envelope, actionContracts[NormalizeHarnessName(harness)].notPromptIDKeys)
 }

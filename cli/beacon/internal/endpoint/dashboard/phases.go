@@ -26,13 +26,9 @@ type PhaseReport struct {
 	asymptoteobserve.ReportRef
 }
 
-// Methods are the capture paths that reported the phase, each once (asymptoteobserve.CanonicalMethods).
+// Methods are the capture paths that reported the phase, each once (asymptoteobserve.RefMethods).
 func (p *RecordPhase) Methods() []string {
-	methods := make([]string, len(p.Reports))
-	for i, report := range p.Reports {
-		methods[i] = report.CollectionMethod
-	}
-	return asymptoteobserve.CanonicalMethods(methods)
+	return asymptoteobserve.RefMethods(p.refs())
 }
 
 // refs are the phase's reports as the action layer names them.
@@ -44,8 +40,28 @@ func (p *RecordPhase) refs() []asymptoteobserve.ReportRef {
 	return refs
 }
 
-// ReadEvents reads the log's phases (asymptoteobserve.ProjectPhases): one record per line a
-// RepeatFilter keeps, under that line's ID and Line, with its Event merged from every capture
+// recordOutcome is how the call a record shows ended (asymptoteobserve.Outcome): its phase's, merged
+// from every capture path's report, or for a single report read alone, what that report says. It is
+// the one answer to whether a call failed that the summary, the review filter, the Wazuh level and
+// the trace projection all read.
+func recordOutcome(record EventRecord) string {
+	if record.Phase != nil {
+		return record.Phase.Outcome
+	}
+	return reportOutcome(record.Event)
+}
+
+// reportOutcome is how the call one report tells of ended, by that report alone.
+func reportOutcome(event schema.Event) string {
+	kind := ""
+	if event.Action.Valid() {
+		kind = event.Action.Kind
+	}
+	return asymptoteobserve.Outcome(kind, []schema.Event{event})
+}
+
+// ReadEvents reads the log's phases (asymptoteobserve.ProjectPhases): one record per line that
+// starts a phase, under that line's ID and Line, with its Event merged from every capture
 // path's report of the phase and Phase naming those reports. A text-less export of a prompt written
 // before the hook's copy is listed with the hook's text, and a command with the hook's exit code
 // beside the export's duration.
@@ -106,7 +122,11 @@ func ReadEvents(path string, query EventQuery) (EventResult, error) {
 			phase := open[n]
 			delete(open, n)
 			phase.view.Merge()
-			list.add(phase.view, phase.reports)
+			ids := make([]string, len(phase.reports))
+			for k, report := range phase.reports {
+				ids[k] = report.ID
+			}
+			list.add(phaseRecord(phase.reports[0], phase.view, ids), phase.reports)
 		}
 		seen++
 	})
@@ -131,7 +151,7 @@ func readPhases(path string, query EventQuery) (EventResult, []EventRecord, erro
 	}
 	list := newPhaseList(query)
 	var records []EventRecord
-	list.result.MalformedLines, err = scanRecords(path, false, func(record EventRecord) error {
+	list.result.MalformedLines, err = scanRecords(path, func(record EventRecord) error {
 		if inPhaseScope(record, query) {
 			records = append(records, record)
 		}
@@ -140,17 +160,13 @@ func readPhases(path string, query EventQuery) (EventResult, []EventRecord, erro
 	if err != nil {
 		return EventResult{}, nil, err
 	}
-	events := make([]schema.Event, len(records))
-	for i := range records {
-		events[i] = records[i].Event
-	}
-	for _, view := range asymptoteobserve.ProjectPhases(events) {
-		reports := make([]EventRecord, len(view.Indexes))
-		for k, i := range view.Indexes {
+	eachPhase(records, func(record EventRecord, indexes []int) {
+		reports := make([]EventRecord, len(indexes))
+		for k, i := range indexes {
 			reports[k] = records[i]
 		}
-		list.add(view, reports)
-	}
+		list.add(record, reports)
+	})
 	return list.done(), records, nil
 }
 
@@ -161,7 +177,7 @@ func inPhaseScope(record EventRecord, query EventQuery) bool {
 	if query.Session != "" && (record.Event.Session == nil || !containsFold(record.Event.Session.ID, query.Session)) {
 		return false
 	}
-	return query.Harness == "" || strings.EqualFold(asymptoteobserve.NormalizeHarnessName(record.Event.Harness.Name), asymptoteobserve.NormalizeHarnessName(query.Harness))
+	return query.Harness == "" || strings.EqualFold(asymptoteobserve.EventHarness(&record.Event), asymptoteobserve.NormalizeHarnessName(query.Harness))
 }
 
 // phaseList is a query's result as phases are added to it: every match counted, the newest up to
@@ -184,14 +200,9 @@ func newPhaseList(query EventQuery) *phaseList {
 	}
 }
 
-// add counts and keeps the phase view merges from reports, its reports' records in log order, when
-// the query matches it.
-func (l *phaseList) add(view asymptoteobserve.PhaseView, reports []EventRecord) {
-	ids := make([]string, len(reports))
-	for k, report := range reports {
-		ids[k] = report.ID
-	}
-	record := phaseRecord(reports[0], view, ids)
+// add counts and keeps record, a phase as ReadEvents lists it (phaseRecord), when the query
+// matches it or, for q, any one of its reports, the phase's records in log order.
+func (l *phaseList) add(record EventRecord, reports []EventRecord) {
 	if !matchesQuery(record, l.filters) || (l.freeText != "" && !phaseMatchesFreeText(record, reports, l.freeText)) {
 		return
 	}
@@ -211,13 +222,30 @@ func (l *phaseList) done() EventResult {
 	return l.result
 }
 
+// eachPhase projects records, reports in the order they were written, into phases
+// (asymptoteobserve.ProjectPhases) and gives fn each phase as ReadEvents lists it (phaseRecord),
+// with the positions of its reports among records.
+func eachPhase(records []EventRecord, fn func(phase EventRecord, reports []int)) {
+	events := make([]schema.Event, len(records))
+	for i := range records {
+		events[i] = records[i].Event
+	}
+	for _, view := range asymptoteobserve.ProjectPhases(events) {
+		ids := make([]string, len(view.Indexes))
+		for k, i := range view.Indexes {
+			ids[k] = records[i].ID
+		}
+		fn(phaseRecord(records[view.Indexes[0]], view, ids), view.Indexes)
+	}
+}
+
 // phaseRecord is a phase as ReadEvents lists it: head, the record of its first report, with its
 // event merged from every report (view) and Phase naming each report under its record ID (ids;
 // one the reader does not know is empty). The history store builds its phases with it too.
 func phaseRecord(head EventRecord, view asymptoteobserve.PhaseView, ids []string) EventRecord {
 	head.Event = view.Event
 	head.Parsed, _ = asymptoteobserve.ParseTimestamp(view.Event.Timestamp)
-	head.WazuhLevel = WazuhLevel(view.Event.Event.Action)
+	head.WazuhLevel = WazuhLevel(view.Event.Event.Action, view.Outcome)
 	phase := &RecordPhase{ActionID: view.ActionID, Kind: view.Kind, Outcome: view.Outcome, Reports: make([]PhaseReport, len(view.Reports))}
 	for k, report := range view.Reports {
 		phase.Reports[k].ReportRef = asymptoteobserve.RefOf(report)
@@ -288,7 +316,7 @@ var errScanDone = errors.New("scan done")
 // findReportByEventID is the first report whose event.id is id.
 func findReportByEventID(path, id string) (EventRecord, bool, error) {
 	var found EventRecord
-	_, err := scanRecords(path, false, func(record EventRecord) error {
+	_, err := scanRecords(path, func(record EventRecord) error {
 		if record.Event.Event.ID != id {
 			return nil
 		}

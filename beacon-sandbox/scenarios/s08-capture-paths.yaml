@@ -6,7 +6,7 @@ id: s08-capture-paths
 # Writers keep every path's report, because each holds a part of the call the others do not -- the
 # hook its output and exit code, the export its duration, the transcript the reply around it -- and
 # the action layer merges them. Readers that list or count lines skip a line that repeats another
-# path's report of the same phase (obs.RepeatFilter). Both halves need all three paths in one log to
+# path's report of the same phase (obs.PhaseProjector). Both halves need all three paths in one log to
 # be checked at all, and no other scenario produces that: s0* run under `beacon ci exec`, which
 # installs no hooks, and no scenario ran the transcript sync.
 prompt: >-

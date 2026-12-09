@@ -290,6 +290,35 @@ func TestToolCallIDIsPromotedOnEveryToolEvent(t *testing.T) {
 	}
 }
 
+// fx gives a later call the id of an earlier one, so each call carries a uid naming it -- its record
+// and its place in the record -- that is the same whenever the record is mapped, and names the
+// call as an action of its own.
+func TestEveryToolCallCarriesAUIDOfItsOwn(t *testing.T) {
+	lines := []string{sessionStartedLine(1, "/repo"), assistantTurnLine(2)}
+	first, again := mapFixture(t, lines, MapOptions{}), mapFixture(t, lines, MapOptions{})
+	seen := map[string]bool{}
+	for i, item := range first {
+		g := item.Event.GenAI
+		if g == nil || g.Tool == nil || g.Tool.Call == nil {
+			continue
+		}
+		uid := g.Tool.Call.UID
+		if uid == "" || seen[uid] {
+			t.Fatalf("%s carries uid %q, want one of its own", item.Event.Event.Action, uid)
+		}
+		seen[uid] = true
+		if got := again[i].Event.GenAI.Tool.Call.UID; got != uid {
+			t.Fatalf("%s uid changed from %q to %q when mapped again", item.Event.Event.Action, uid, got)
+		}
+		if action := asymptoteobserve.ActionOf(item.Event); action == nil || action.Kind != asymptoteobserve.ActionKindToolCall {
+			t.Fatalf("%s names no tool call action: %+v", item.Event.Event.Action, action)
+		}
+	}
+	if len(seen) != 3 {
+		t.Fatalf("%d calls carry a uid, want the turn's three", len(seen))
+	}
+}
+
 // The provider fx authenticated against is part of what a session cost and where its data went, and
 // it must survive every later edit to the gen_ai block. fx reports the model with a vendor prefix
 // ("anthropic/claude-opus-4") that is canonicalized away, but the provider is fx's own reported

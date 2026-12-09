@@ -44,21 +44,12 @@ func TestDashboardReadsEachReportOnce(t *testing.T) {
 		t.Fatalf("matched %d events with %d commands, want the prompt and one command", result.TotalMatched, commands)
 	}
 
-	var streamed, reports []string
-	if err := StreamEvents(logPath, func(e schema.Event) error {
-		streamed = append(streamed, e.Event.Action)
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	var reports []string
 	if err := StreamReports(logPath, func(e schema.Event) error {
 		reports = append(reports, e.Event.Action+"@"+e.Harness.CollectionMethod)
 		return nil
 	}); err != nil {
 		t.Fatal(err)
-	}
-	if strings.Join(streamed, ",") != "prompt.submitted,command.executed" {
-		t.Fatalf("streamed %v, want each report once", streamed)
 	}
 	if strings.Join(reports, ",") != "prompt.submitted@hook,command.executed@hook,command.executed@otlp" {
 		t.Fatalf("reports %v, want every line in append order", reports)

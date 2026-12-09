@@ -143,7 +143,7 @@ func scanLogFile(ctx context.Context, path string, repo Repo, since, until time.
 			continue
 		}
 		link := Link{
-			Harness:   asymptoteobserve.NormalizeHarnessName(event.Harness.Name),
+			Harness:   asymptoteobserve.EventHarness(&event),
 			SessionID: strings.TrimSpace(event.Session.ID),
 		}
 		if !link.Valid() {

@@ -1,10 +1,7 @@
 package antigravitysession
 
 import (
-	"crypto/sha1"
-	"encoding/hex"
 	"fmt"
-	"io"
 	"regexp"
 	"strconv"
 	"strings"
@@ -380,14 +377,5 @@ var antigravityIDNamespace = [16]byte{
 
 // antigravityEventID is a version 5 UUID of coordinate under antigravityIDNamespace.
 func antigravityEventID(coordinate string) string {
-	digest := sha1.New()
-	digest.Write(antigravityIDNamespace[:])
-	io.WriteString(digest, coordinate)
-	var id [16]byte
-	copy(id[:], digest.Sum(nil))
-	id[6] = (id[6] & 0x0f) | 0x50
-	id[8] = (id[8] & 0x3f) | 0x80
-	out := make([]byte, 32)
-	hex.Encode(out, id[:])
-	return fmt.Sprintf("%s-%s-%s-%s-%s", out[0:8], out[8:12], out[12:16], out[16:20], out[20:32])
+	return asymptoteobserve.NamespacedUUID(antigravityIDNamespace, coordinate)
 }
