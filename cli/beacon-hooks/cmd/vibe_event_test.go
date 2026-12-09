@@ -224,6 +224,44 @@ func TestVibeEventPolicyCandidateUsesTheRealAction(t *testing.T) {
 	}
 }
 
+// The policy candidate carries the same mcp and file fields the telemetry event does, so a rule
+// keyed on mcp.server/mcp.tool or file.operation matches a Vibe call at the pre-tool seam. Aligning
+// the action alone (TestVibeEventPolicyCandidateUsesTheRealAction) was not enough: a connector call
+// reaching the candidate without an mcp block let a `deny when mcp.server == ...` rule miss it, so
+// the denied call ran anyway.
+func TestVibeEventPolicyCandidateCarriesMCPAndFileFields(t *testing.T) {
+	origPlatform := platformFlag
+	t.Cleanup(func() { platformFlag = origPlatform })
+	platformFlag = vibePlatform
+
+	connector := newPolicyCandidate(map[string]interface{}{
+		"tool_name":  "github.create_issue",
+		"tool_input": map[string]interface{}{"title": "bug"},
+	}, "s1")
+	if connector.action != "mcp.tool_invoked" {
+		t.Fatalf("connector action = %q, want mcp.tool_invoked", connector.action)
+	}
+	mcp, ok := connector.fields["mcp"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("connector candidate has no mcp block: %v", connector.fields)
+	}
+	if mcp["server"] != "github" || mcp["tool"] != "create_issue" {
+		t.Fatalf("candidate mcp = %v, want server github and tool create_issue", mcp)
+	}
+
+	edit := newPolicyCandidate(map[string]interface{}{
+		"tool_name":  "file_system.edit",
+		"tool_input": map[string]interface{}{"file_path": "/home/dev/project/main.go", "old_string": "a", "new_string": "b"},
+	}, "s1")
+	file, ok := edit.fields["file"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("edit candidate has no file block: %v", edit.fields)
+	}
+	if file["operation"] != "modify" {
+		t.Fatalf("candidate file.operation = %v, want modify (matching the telemetry event)", file["operation"])
+	}
+}
+
 // A completed edit carries the diff built from the write's own arguments.
 func TestVibeEventPostToolEditRecordsDiff(t *testing.T) {
 	logPath := vibeTestLog(t)

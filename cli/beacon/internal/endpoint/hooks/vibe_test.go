@@ -372,6 +372,51 @@ func TestVibeUninstallRestoresTheOriginalText(t *testing.T) {
 	}
 }
 
+// Comments another tool or a person wrote below Beacon's block must survive a reinstall, uninstall
+// or repair. stripVibeHooks scans to the next header or EOF, so those trailing comment and blank
+// lines fall inside the span it removes with Beacon's block; it must cut the removal back to Beacon's
+// last value and keep them. verifyVibeRewrite compares parsed values only, so it cannot catch the loss.
+func TestVibeUninstallKeepsCommentsBelowBeaconsBlock(t *testing.T) {
+	t.Run("another tool's hook and comment after Beacon", func(t *testing.T) {
+		path := vibeUserPath(t)
+		writeVibeFixture(t, path, vibeSampleConfig)
+		installVibeFixture(t, path)
+		// Beacon appends its block last; another tool now registers below it, with its own comment.
+		writeVibeFixture(t, path, readFile(t, path)+
+			"\n# OtherTool hooks\n[[hooks]]\nname = \"other-guard\"\ntype = \"pre_tool\"\ncommand = \"other-tool-guard\"\ntimeout = 5\n")
+
+		if _, err := removeVibeHooks(path); err != nil {
+			t.Fatalf("uninstall: %v", err)
+		}
+		got := readFile(t, path)
+		if !strings.Contains(got, "# OtherTool hooks") {
+			t.Fatalf("the other tool's comment was dropped with Beacon's block:\n%s", got)
+		}
+		entries := vibeHookEntries(parseVibeFixture(t, path))
+		if len(entries) != 2 {
+			t.Fatalf("got %d entries, want the user's and the other tool's: %+v", len(entries), entries)
+		}
+		if !strings.Contains(got, "other-tool-guard") {
+			t.Fatalf("the other tool's hook was dropped:\n%s", got)
+		}
+	})
+
+	t.Run("a closing comment at end of file", func(t *testing.T) {
+		path := vibeUserPath(t)
+		writeVibeFixture(t, path, vibeSampleConfig)
+		installVibeFixture(t, path)
+		// A closing comment sits at EOF, directly below Beacon's block.
+		writeVibeFixture(t, path, readFile(t, path)+"\n# keep this closing note\n")
+
+		if _, err := removeVibeHooks(path); err != nil {
+			t.Fatalf("uninstall: %v", err)
+		}
+		if got := readFile(t, path); !strings.Contains(got, "# keep this closing note") {
+			t.Fatalf("the closing comment was dropped with Beacon's block:\n%s", got)
+		}
+	})
+}
+
 func TestVibeUninstallKeepsTheUsersOwnHooks(t *testing.T) {
 	path := vibeUserPath(t)
 	writeVibeFixture(t, path, vibeSampleConfig)

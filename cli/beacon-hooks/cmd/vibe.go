@@ -304,24 +304,14 @@ func vibeFileOperation(toolName string) string {
 	}
 }
 
-// vibeToolFields builds the tool, command, file and mcp fields for a Vibe tool call. It starts from
-// the shared builder -- which resolves the command and file path from the Claude-named arguments Vibe
-// uses -- then sets the file operation from the taxonomy (the shared builder would otherwise guess it
-// from the qualified name) and fills the mcp block for a provided tool, which the shared MCP
-// detection does not recognize in Vibe's `<group>.<tool>` spelling.
+// vibeToolFields builds the tool, command, file and mcp fields for a Vibe tool call. It is the
+// shared builder: the Vibe branches in fileOperation and mcpToolFields teach it Vibe's group-qualified
+// built-in names (so file.operation comes from the taxonomy, not a guess from the qualified name) and
+// Vibe's `<group>.<tool>` connector spelling (so a provided tool gets its mcp block). The policy
+// candidate goes through the same shared builder (newPolicyCandidate -> toolFields), so the recorded
+// event and the policy candidate carry the same mcp and file fields and a rule keyed on either matches.
 func vibeToolFields(toolName string, toolInput, toolResponse map[string]interface{}) map[string]interface{} {
-	fields := toolFieldsWithResponse(toolName, toolInput, toolResponse)
-	if operation := vibeFileOperation(toolName); operation != "" {
-		if file, ok := fields["file"].(map[string]interface{}); ok {
-			file["operation"] = operation
-		}
-	}
-	if _, ok := fields["mcp"]; !ok {
-		if server, tool, isConnector := vibeConnectorTool(toolName); isConnector {
-			fields["mcp"] = map[string]interface{}{"server": server, "tool": tool}
-		}
-	}
-	return fields
+	return toolFieldsWithResponse(toolName, toolInput, toolResponse)
 }
 
 // vibeToolCallEvents records a pre_tool event: the call the agent is about to make, recorded as

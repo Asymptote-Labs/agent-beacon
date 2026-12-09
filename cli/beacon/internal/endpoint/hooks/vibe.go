@@ -427,6 +427,13 @@ func vibeCountHookHeaders(text string) int {
 // found by its single-line command (which vibeEntryFromBlock always reads), so the blocks it removes
 // are exact; Beacon's own comment line is removed with the block when it sits directly above one, so
 // a reinstall does not stack comments.
+//
+// The scan to the next header overshoots Beacon's block: it stops at the next `[[hooks]]` or EOF, so
+// it also covers the blank and comment lines between Beacon's last value and whatever follows. Those
+// lines belong to the next party -- a `# OtherTool hooks` comment above the next block, or a closing
+// comment at end of file -- not to Beacon, so the removal is cut back to Beacon's last key/value line
+// and the trailing lines are kept. verifyVibeRewrite compares parsed values only, so it cannot catch
+// a dropped comment; the boundary has to be correct here.
 func stripVibeHooks(text string) string {
 	lines := strings.Split(text, "\n")
 	kept := make([]string, 0, len(lines))
@@ -450,12 +457,22 @@ func stripVibeHooks(text string) string {
 			index = end - 1
 			continue
 		}
+		// Beacon's block ends at its last key/value line; the header is block[0], always part of it.
+		// Lines after that last value (block[lastValue+1:]) are trailing blanks and comments that
+		// belong to whatever follows, so they are preserved rather than dropped with the block.
+		lastValue := 0
+		for j := 1; j < len(block); j++ {
+			if trimmed := strings.TrimSpace(block[j]); trimmed != "" && !strings.HasPrefix(trimmed, "#") {
+				lastValue = j
+			}
+		}
 		for len(kept) > 0 && strings.TrimSpace(kept[len(kept)-1]) == vibeManagedComment {
 			kept = kept[:len(kept)-1]
 		}
 		for len(kept) > 0 && strings.TrimSpace(kept[len(kept)-1]) == "" {
 			kept = kept[:len(kept)-1]
 		}
+		kept = append(kept, block[lastValue+1:]...)
 		index = end - 1
 	}
 	return strings.Join(kept, "\n")
