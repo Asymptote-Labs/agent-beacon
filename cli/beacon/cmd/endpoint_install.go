@@ -302,6 +302,7 @@ func runEndpointInstall(cmd *cobra.Command, args []string) error {
 	reportLogAccess(details, result)
 	reportManagedForwarder(details, cmd.ErrOrStderr(), result.ManagedForwarder)
 	reportSentinelForwarder(details, cmd.ErrOrStderr(), result.SentinelForwarder)
+	reportNetd(details, cmd.ErrOrStderr(), result.Netd)
 	printLingerGap(cmd.ErrOrStderr(), result)
 	reportExcerptPlanError(cmd.ErrOrStderr(), result)
 	installHookTargetsFromEndpointInstall(details, cmd.ErrOrStderr(), selection.Hooks)
@@ -473,6 +474,9 @@ func writeEndpointStatus(w io.Writer, status lifecycle.Status) error {
 	for _, check := range status.Diagnostics {
 		if check.Status != "ok" {
 			fmt.Fprintf(w, "Diagnostic: %s %s (%s)\n", check.Name, check.Status, check.Message)
+			if action := strings.TrimSpace(check.Action); action != "" {
+				fmt.Fprintf(w, "  -> %s\n", action)
+			}
 		}
 	}
 	if status.LogAccess != "" {
@@ -495,6 +499,9 @@ func writeEndpointStatus(w io.Writer, status lifecycle.Status) error {
 	if status.SentinelForwarder != nil {
 		fmt.Fprintln(w, sentinelForwarderStatusLine(*status.SentinelForwarder))
 	}
+	if status.Netd != nil {
+		fmt.Fprintln(w, netdStatusLine(*status.Netd))
+	}
 	otherForwarders := len(status.ScriptForwarders) > 0 || status.SentinelForwarder != nil
 	if line := cloudStatusLine(status.ManagedIngest, endpointUserMode(), otherForwarders); line != "" {
 		fmt.Fprintln(w, line)
@@ -504,7 +511,33 @@ func writeEndpointStatus(w io.Writer, status lifecycle.Status) error {
 	}
 	fmt.Fprintln(w, inventoryHeartbeatStatusLine(status.InventoryHeartbeat))
 	fmt.Fprintln(w, sessionSyncStatusLine(status.SessionSync))
+	if hint := statusNextStepHint(status); hint != "" {
+		fmt.Fprintln(w, hint)
+	}
 	return nil
+}
+
+// statusNextStepHint returns a single next-step line when plain-text status shows a problem:
+// `beacon endpoint install` when endpoint config is missing, or `beacon endpoint doctor` when the
+// collector/service is down, a diagnostic is non-ok, or no event has been recorded yet.
+func statusNextStepHint(status lifecycle.Status) string {
+	hasNonOKDiagnostic := false
+	for _, check := range status.Diagnostics {
+		if check.Name == "config" && check.Status == diagnostics.StatusFail {
+			return "Run beacon endpoint install to configure Beacon"
+		}
+		if check.Status != diagnostics.StatusOK && check.Status != diagnostics.StatusUnknown {
+			hasNonOKDiagnostic = true
+		}
+	}
+	collectorDown := !status.Collector.GRPCReady || !status.Collector.HTTPReady
+	serviceDown := !status.Service.Unknown && (!status.Service.Loaded || !status.Service.Running)
+	restrictedUnreadable := status.LogAccess == asymptoteobserve.LogAccessRestricted && !readable(status.LogPath)
+	noLastEvent := status.LastEvent == "" && !restrictedUnreadable
+	if hasNonOKDiagnostic || collectorDown || serviceDown || noLastEvent {
+		return "Run beacon endpoint doctor for details"
+	}
+	return ""
 }
 
 // loadedRunning is a service's state as a status line prints it: "unknown" when this account could
@@ -645,6 +678,7 @@ func runEndpointRepair(cmd *cobra.Command, args []string) error {
 	reportLogAccess(os.Stdout, result)
 	reportManagedForwarder(os.Stdout, cmd.ErrOrStderr(), result.ManagedForwarder)
 	reportSentinelForwarder(os.Stdout, cmd.ErrOrStderr(), result.SentinelForwarder)
+	reportNetd(os.Stdout, cmd.ErrOrStderr(), result.Netd)
 	printLingerGap(cmd.ErrOrStderr(), result)
 	reportExcerptPlanError(cmd.ErrOrStderr(), result)
 	installHookTargetsFromEndpointInstall(os.Stdout, cmd.ErrOrStderr(), selection.Hooks)

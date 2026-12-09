@@ -43,6 +43,23 @@ var CortexEvents = map[string]string{
 	"pre-compact":    "PreCompact",
 }
 
+// GrokEvents names the Grok Build hook event(s) the installer wires each beacon-hooks subcommand
+// to. The installer writes Grok's hook file from it, and the hooks binary reads it to decide
+// whether Beacon's Grok hooks already record an event that Grok is also handing to Beacon's Claude
+// Code or Cursor hook: Grok runs the hooks in ~/.claude/settings.json and ~/.cursor/hooks.json too.
+var GrokEvents = map[string][]string{
+	"session-start":  {"SessionStart"},
+	"prompt-submit":  {"UserPromptSubmit"},
+	"pre-tool":       {"PreToolUse"},
+	"post-tool":      {"PostToolUse", "PostToolUseFailure"},
+	"stop":           {"Stop"},
+	"session-end":    {"SessionEnd"},
+	"subagent-start": {"SubagentStart"},
+	"subagent-stop":  {"SubagentStop"},
+	"pre-compact":    {"PreCompact"},
+	"post-compact":   {"PostCompact"},
+}
+
 // IsEndpointHook decides whether command is one an endpoint install wrote for platform ("" for
 // any platform).
 //

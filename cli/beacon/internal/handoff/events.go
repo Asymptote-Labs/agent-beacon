@@ -33,6 +33,52 @@ func Events(sources []Source, session Session) ([]schema.Event, error) {
 	return nil, fmt.Errorf("no session store for %s", session.Harness)
 }
 
+// BriefEventSource is an EventSource whose Events holds back records a later read will have whole
+// -- a reply still streaming, a turn not yet over -- so that every read names its events the same
+// way. BriefEvents reads the session once, as it stands, for a brief.
+type BriefEventSource interface {
+	EventSource
+	BriefEvents(Session) ([]schema.Event, error)
+}
+
+// BriefEvents reads a session's events for a brief: as it stands, with nothing held back for a
+// later read (BriefEventSource), and otherwise as Events does.
+func BriefEvents(sources []Source, session Session) ([]schema.Event, error) {
+	for _, source := range sources {
+		if source.Harness() != session.Harness {
+			continue
+		}
+		if reader, ok := source.(BriefEventSource); ok {
+			return reader.BriefEvents(session)
+		}
+		break
+	}
+	return Events(sources, session)
+}
+
+// AlternateEventSource is an EventSource whose runtime's sessions Beacon has read in two ways, so
+// a session's events carry one of two sets of ids depending on which Beacon read it. AlternateEvents
+// reads the session the way Events does not; ok is false for a session read only one way.
+type AlternateEventSource interface {
+	EventSource
+	AlternateEvents(Session) (events []schema.Event, ok bool, err error)
+}
+
+// AlternateEvents reads a session's events the other way its runtime's source can
+// (AlternateEventSource); ok is false when it has no other.
+func AlternateEvents(sources []Source, session Session) ([]schema.Event, bool, error) {
+	for _, source := range sources {
+		if source.Harness() != session.Harness {
+			continue
+		}
+		if reader, ok := source.(AlternateEventSource); ok {
+			return reader.AlternateEvents(session)
+		}
+		return nil, false, nil
+	}
+	return nil, false, nil
+}
+
 func errSessionGone(session Session) error {
 	return fmt.Errorf("%w: %s session %s is no longer in its store", ErrNotFound, session.Harness, session.ID)
 }

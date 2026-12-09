@@ -1,0 +1,1 @@
+{"event":"PermissionRequest","hook_event_name":"PermissionRequest","session_id":"1fb9e29d-d7d5-47c3-bf72-d4dc2e4d2419","cwd":"/work/project","tool_name":"edit","tool_input":{"file_path":"/work/project/README.md","old_content":"hello\n","new_content":"hello crush\n"},"tool_use_id":"call_1"}

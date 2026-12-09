@@ -1,0 +1,7 @@
+{
+  "event": "SessionStart",
+  "hook_event_name": "SessionStart",
+  "session_id": "crush-sess-1",
+  "cwd": "/repo",
+  "source": "resume"
+}

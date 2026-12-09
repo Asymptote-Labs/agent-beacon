@@ -3,6 +3,7 @@ package tokens
 import (
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -152,8 +153,11 @@ var usageExpectation = map[string]struct {
 	"qwen_code":     {ExpectNone, "Stop reports context occupancy, not per-call usage"},
 	"claude_web":    {ExpectNone, "no recorded claude.ai stream has carried a usage object"},
 	"chatgpt_web":   {ExpectNone, "the chat stream reports no token counts"},
-	"openhands":     {ExpectNone, "hook payloads carry no token counts"},
-	"kiro":          {ExpectNone, "hook payloads carry no token counts"},
+	// The desktop apps, read by beacon-netd from the same chat traffic as the sites.
+	"claude_desktop":  {ExpectNone, "the claude.ai chat stream carries no token counts"},
+	"chatgpt_desktop": {ExpectNone, "the chat stream reports no token counts"},
+	"openhands":       {ExpectNone, "hook payloads carry no token counts"},
+	"kiro":            {ExpectNone, "hook payloads carry no token counts"},
 	// Kimi Code assembles each hook payload from a fixed envelope plus per-event fields, and no
 	// usage count is among them on any of the twenty events it exposes. The runtime does count
 	// tokens -- the TUI shows context occupancy, and PreCompact carries a `token_count` for the
@@ -174,6 +178,9 @@ var usageExpectation = map[string]struct {
 	// Cortex Code's hook payloads carry no usage on any event, and Beacon reads no Cortex Code
 	// conversation store, so a Cortex Code session reporting no tokens is correct, not a gap.
 	"cortex_code": {ExpectNone, "hook payloads carry no token counts"},
+	// Crush's hook payloads carry no usage on any event, and Beacon reads no Crush session store,
+	// so a Crush session reporting no tokens is correct rather than a gap.
+	"crush": {ExpectNone, "hook payloads carry no token counts"},
 }
 
 // InstalledConfig is the part of a config-scanner row that install detection reads.
@@ -283,7 +290,7 @@ func Coverage(events []schema.Event, installed []string) CoverageReport {
 	// covered on exactly the events that would contribute to its totals -- including the
 	// dedupe and cumulative-delta handling. Counting raw gen_ai.usage blocks here instead
 	// would report a runtime as covered whose usage the report then discards.
-	usageEvents, _ := resolveUsageEvents(events, sessionUserContexts(events), liveCaptureStarts(events))
+	usageEvents, _ := resolveUsageEvents(events, sessionUserContexts(events), liveCaptureStarts(events), time.Time{})
 
 	for _, event := range events {
 		name := asymptoteobserve.NormalizeHarnessName(strings.TrimSpace(event.Harness.Name))

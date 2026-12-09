@@ -2,6 +2,7 @@ package lifecycle
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/atomicfile"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/brewpath"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/claudesession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/codexsession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/asymptote"
 	endpointcollector "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/collector"
@@ -19,6 +21,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/diagnostics"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/harness"
 	endpointinventory "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/inventory"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/netd"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/selfupdate"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sentinel"
@@ -92,6 +95,18 @@ var (
 	}
 	removeSentinelForwarder = sentinel.Remove
 	sentinelForwarderStatus = sentinel.ReadStatus
+	// reconcileNetd, removeNetd and netdStatus are the seams for beacon-netd. Install restarts it in
+	// place, keeping its port held, since an upgrade may have installed a new beacon-netd.
+	reconcileNetd = func(logPath string, start bool) (netd.ReconcileResult, error) {
+		return netd.Reconcile(netd.ReconcileOptions{LogPath: logPath, Restart: start, NoStart: !start})
+	}
+	removeNetd = func() error {
+		if err := netd.Disable(); err != nil && !errors.Is(err, netd.ErrNotEnabled) {
+			return err
+		}
+		return nil
+	}
+	netdStatus = netd.ReadStatus
 )
 
 // InventoryJobOptions drives ReconcileInventoryJob.
@@ -164,6 +179,9 @@ func reconcileInventoryJobWith(job service.ScheduledJob, opts InventoryJobOption
 //   - CLINE_DIR is used whenever it is non-empty after trimming, as Cline uses it.
 //   - GEMINI_CLI_HOME is used whenever it is non-empty, as Gemini CLI uses it.
 //   - CLAUDE_CONFIG_DIR is used whenever it is non-empty after trimming, as Claude Code uses it.
+//   - Neither is recorded when it is the home Orca sets in its panes for an account it manages,
+//     which Orca rebuilds from the user's own (claudesession.InstallConfigDir,
+//     codexsession.InstallHomeDir): Orca's CLAUDE_CONFIG_DIR records the one it replaced, if any.
 //   - The rest are recorded whenever they are set, even to an empty value, because Oh My Pi's
 //     OMP_PROFILE and OMO's agent-directory overrides treat a set-but-empty variable differently
 //     from an unset one. See inventoryJobPathValue for how a path is recorded.
@@ -179,7 +197,7 @@ func inventoryJobEnv(userMode bool) map[string]string {
 	}
 	env := map[string]string{}
 	if os.Getenv("CODEX_HOME") != "" {
-		if dir, err := codexsession.HomeDir(""); err == nil {
+		if dir, orca, err := codexsession.InstallHomeDir(""); err == nil && !orca {
 			env["CODEX_HOME"] = dir
 		}
 	}
@@ -199,13 +217,18 @@ func inventoryJobEnv(userMode bool) map[string]string {
 			env["GEMINI_CLI_HOME"] = dir
 		}
 	}
-	if value := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); value != "" {
+	if value, _ := claudesession.InstallConfigDir(""); value != "" {
 		if dir, err := filepath.Abs(value); err == nil {
 			env["CLAUDE_CONFIG_DIR"] = dir
 		}
 	}
 	for _, name := range inventoryJobPathEnv {
 		if value, ok := os.LookupEnv(name); ok {
+			if inventoryJobAbsoluteOnlyEnv[name] && !filepath.IsAbs(value) {
+				// The runtime ignores this value, so recording it made absolute would send
+				// the scan to a directory the installer never wrote.
+				continue
+			}
 			env[name] = inventoryJobPathValue(value)
 		}
 	}
@@ -232,12 +255,15 @@ func inventoryJobEnv(userMode bool) map[string]string {
 // *PathForHome resolvers it calls), beyond the ones inventoryJobEnv resolves itself.
 var inventoryJobPathEnv = []string{
 	"KIRO_HOME",
+	"GOOSE_PATH_ROOT",
 	"KIMI_CODE_HOME",
 	"CORTEX_HOME",    // Cortex Code's hooks.json
 	"SNOWFLAKE_HOME", // Cortex Code, when CORTEX_HOME is unset
 	"AUGGIE_CODING_AGENT_DIR",
 	"AUGMENT_CACHE_DIR",
 	"JUNIE_HOME",
+	"CRUSH_GLOBAL_CONFIG",
+	"CRUSH_GLOBAL_DATA",
 	"DSH_HOME",
 	"OH_PERSISTENCE_DIR",
 	"OPENCLAW_STATE_DIR",
@@ -250,6 +276,11 @@ var inventoryJobPathEnv = []string{
 	"PRIME_AGENT_CODING_AGENT_DIR", // Prime Agent
 	"QWEN_HOME",                    // Qwen Code
 }
+
+// inventoryJobAbsoluteOnlyEnv are the inventoryJobPathEnv variables whose runtime uses them only
+// when they hold an absolute path and otherwise falls back to its default directory: goose ignores
+// a relative GOOSE_PATH_ROOT. A relative value is not recorded, so the job resolves the default too.
+var inventoryJobAbsoluteOnlyEnv = map[string]bool{"GOOSE_PATH_ROOT": true}
 
 // inventoryJobNameEnv are the variables the inventory scan reads as names rather than paths, so
 // they are recorded exactly as set: Oh My Pi's config directory name under the home directory and
@@ -425,6 +456,9 @@ type InstallResult struct {
 	// SentinelForwarder reports the managed Sentinel forwarder reconcile on a system install. Like
 	// ManagedForwarder it never fails the install.
 	SentinelForwarder *sentinel.ReconcileResult `json:"sentinel_forwarder,omitempty"`
+	// Netd reports the beacon-netd reconcile on a system install where it is enabled. It never
+	// fails the install.
+	Netd *netd.ReconcileResult `json:"netd,omitempty"`
 	// ExcerptPlanError says why the rules store's excerpt plan could not be written for this
 	// version's rules. It never fails the install: the writers then search past their cut with
 	// the plan they find, or the one built into Beacon, and say which in each event.
@@ -455,6 +489,8 @@ type Status struct {
 	// SentinelForwarder is the managed Sentinel forwarder, on a system endpoint where one is set up
 	// and this account can read its settings.
 	SentinelForwarder *sentinel.Status `json:"sentinel_forwarder,omitempty"`
+	// Netd is beacon-netd, on a system endpoint where it is enabled.
+	Netd *netd.Status `json:"netd,omitempty"`
 	// LogAccess is the system log's access mode, "shared" or "restricted"; empty in user mode.
 	LogAccess string `json:"log_access,omitempty"`
 	// Dashboard is "enabled" or "disabled": whether the system config lets anyone on this machine
@@ -910,6 +946,18 @@ func Install(opts InstallOptions) (InstallResult, error) {
 		}
 		sentinelForwarder = &reconciled
 	}
+	// beacon-netd keeps its settings and job current on every install, repair and upgrade. It is
+	// never enabled here: that changes trust and proxy settings, which needs a person's consent.
+	var netdResult *netd.ReconcileResult
+	if !cfg.UserMode {
+		reconciled, err := reconcileNetd(cfg.LogPath, opts.StartService)
+		if err != nil && reconciled.Warning == "" {
+			reconciled.Warning = err.Error()
+		}
+		if !reconciled.Skipped || reconciled.Warning != "" {
+			netdResult = &reconciled
+		}
+	}
 	// Write the excerpt plan of this version's engine and baseline beside the rules store, which
 	// a package upgrade reaches through Repair, so writers do not keep cutting text under a plan
 	// an older Beacon generated. A plan that cannot be written is reported, not a failed install.
@@ -920,6 +968,7 @@ func Install(opts InstallOptions) (InstallResult, error) {
 	return InstallResult{
 		ManagedForwarder:       managedForwarder,
 		SentinelForwarder:      sentinelForwarder,
+		Netd:                   netdResult,
 		ConfigPath:             configPath,
 		CollectorConfigPath:    cfg.Collector.ConfigPath,
 		PlistPath:              plistPath,
@@ -991,6 +1040,9 @@ func Uninstall(opts UninstallOptions) error {
 		// credential and read positions stay with --keep-config, which is how the MSI upgrade runs
 		// the old package's uninstall, so the install that follows brings it back where it was.
 		fail("remove the Sentinel forwarder", removeSentinelForwarder(opts.KeepConfig))
+		// beacon-netd goes whole, with or without --keep-config: its CA trusted with nothing to
+		// remove it later, or proxy settings pointing at a daemon that is gone, must not outlive it.
+		fail("disable beacon-netd", removeNetd())
 	}
 	// The managed-ingest forwarder and its credentials go with the endpoint; server-side the
 	// device stays registered until it is revoked from the dashboard. Repair keeps all of it. On
@@ -1260,6 +1312,7 @@ func buildStatus(requestedUserMode bool, effectiveCfg endpointconfig.Config, run
 		SessionSync:        sessionSyncStatus(requestedUserMode, runtimeLog.RequestedLogPath),
 		ScriptForwarders:   scriptForwarderStatuses(),
 		SentinelForwarder:  sentinelForwarderStatusFor(requestedUserMode),
+		Netd:               netdStatusFor(requestedUserMode),
 		LogAccess:          logAccessOf(effectiveCfg),
 		Dashboard:          dashboardMode,
 		DashboardError:     dashboardErr,
@@ -1307,6 +1360,17 @@ func sentinelForwarderStatusFor(userMode bool) *sentinel.Status {
 	}
 	status := sentinelForwarderStatus()
 	if !status.Installed {
+		return nil
+	}
+	return &status
+}
+
+func netdStatusFor(userMode bool) *netd.Status {
+	if userMode {
+		return nil
+	}
+	status := netdStatus()
+	if !status.Enabled && !status.Unfinished {
 		return nil
 	}
 	return &status

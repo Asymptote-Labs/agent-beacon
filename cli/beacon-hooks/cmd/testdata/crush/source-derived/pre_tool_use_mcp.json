@@ -1,0 +1,12 @@
+{
+  "event": "PreToolUse",
+  "hook_event_name": "PreToolUse",
+  "session_id": "crush-sess-1",
+  "cwd": "/repo",
+  "tool_name": "mcp__github__create_issue",
+  "tool_input": {
+    "title": "bug",
+    "server": "not-the-server"
+  },
+  "tool_use_id": "call_1"
+}

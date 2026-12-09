@@ -12,6 +12,10 @@ func TestHarnessSpellingsConvergeOnCanonicalNames(t *testing.T) {
 	for want, spellings := range map[string][]string{
 		"claude_code": {"claude", "claude-code"},
 		"claude_web":  {"claude.ai", "claude_web"}, // ordered before the generic claude rule
+		// The desktop chat apps, named by beacon-netd; ordered before the generic claude and
+		// chatgpt rules.
+		"claude_desktop":  {"claude_desktop", "claude-desktop", "Claude Desktop"},
+		"chatgpt_desktop": {"chatgpt_desktop", "chatgpt-desktop", "ChatGPT Desktop"},
 		// The app-server service name is shared by the CLI and the desktop app, so on its own it
 		// says codex_cli; the exporter names Desktop conversations by their originator.
 		"codex_cli":       {"codex", "codex-cli", "codex_exec", "codex_cli_rs", "codex-app-server", "codex_app_server", "Codex App Server"},
@@ -54,6 +58,9 @@ func TestHarnessSpellingsConvergeOnCanonicalNames(t *testing.T) {
 		// junie is the binary and the --platform value Beacon's installer writes.
 		"junie_cli": {"junie", "Junie", "junie_cli", "junie-cli", "Junie CLI", "juniecli", "jetbrains_junie", "jetbrains-junie",
 			"JetBrains Junie", "@jetbrains/junie", "jetbrains/junie"},
+		// crush is the binary and the --platform value Beacon's installer writes.
+		"crush": {"crush", "Crush", "CRUSH", "charm-crush", "charm_crush", "Charm Crush", "charmbracelet/crush",
+			"github.com/charmbracelet/crush"},
 		// Harness² writes its own name with a superscript; the session collector writes harness2.
 		"harness2": {"harness2", "Harness2", "Harness²", "harness^2", "harness_2", "harness-2", "Harness 2", "harness2_cli",
 			"harness2-cli", "google-research/harness2", "google_research/harness2", "google_harness2", "google-harness2"},
@@ -80,7 +87,7 @@ func TestCodexSurfaceNamesOnlyTheDesktopAppDesktop(t *testing.T) {
 	for want, originators := range map[string][]string{
 		"codex_desktop": {"Codex_Desktop", "Codex Desktop", "codex_desktop", "codex-desktop"},
 		"codex_cli": {"codex-tui", "codex_exec", "codex_cli_rs", "codex-cli", "codex_vscode", "codex_sdk_ts",
-			"codex_mcp_server", "codex-app-server-sdk", "other", ""},
+			"codex_mcp_server", "codex-app-server-sdk", "other", "", "orca_desktop", " Orca_Desktop "},
 	} {
 		for _, originator := range originators {
 			if got := CodexSurface(originator); got != want {
@@ -104,7 +111,7 @@ func TestCodexSurfaceNamesOnlyTheDesktopAppDesktop(t *testing.T) {
 func TestCanonicalNamesAreStableUnderRenormalization(t *testing.T) {
 	for _, canonical := range []string{
 		"claude_code", "codex_cli", "codex_desktop", "gemini_cli", "antigravity_cli", "vscode_copilot",
-		"copilot_cli", "claude_web", "chatgpt_web", "claude_cowork", "claude_agent_sdk",
+		"copilot_cli", "claude_web", "chatgpt_web", "claude_desktop", "chatgpt_desktop", "claude_cowork", "claude_agent_sdk",
 		"openclaw_gateway", "pi_cli", "omp", "cline", "qwen_code", "prime_agent", "omo_senpi", "vercel_fx",
 		"muse_code", "openhands", "grok_bot", "kiro", "goose", "deepseek_harness", "kimi_code", "auggie", "cortex_code", "junie_cli", "harness2", "amp", "kilo_code",
 	} {
@@ -166,6 +173,9 @@ func TestLookalikeNamesAreNotAttributedToTheHarness(t *testing.T) {
 		// JetBrains ships other AI products; only the Junie agent is this harness.
 		"junie_cli": {"jetbrains", "JetBrains AI Assistant", "jetbrains_ai_assistant", "mellum", "mcp_ijembedded_xdebug_control_session",
 			"~/.junie", "JUNIE_HOME", ".junie/config.json", "junie-agent-sandbox", "junior"},
+		// Charm ships other tools, and "crush" is an ordinary word; only the agent is this harness.
+		"crush": {"charm", "charmbracelet", "charmbracelet/bubbletea", "glow", "mods", "crushed", "crush.db",
+			"~/.config/crush", "CRUSH_GLOBAL_CONFIG", "candy-crush", "crushftp"},
 		// Harness (harness.io) is a CI/CD product with its own CLI, and "harness" is the generic word
 		// for the code around a model. Harness² drives OpenCode and Codex, which keep their own names.
 		"harness2": {"harness", "Harness", "harness.io", "harness-cli", "harness_cli", "harness-delegate", "harness_ci",

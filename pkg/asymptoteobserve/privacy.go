@@ -32,8 +32,11 @@ const redactPasswordNamespaces = `DB|DATABASE|MYSQL|MARIADB|PG|POSTGRES|POSTGRES
 
 // Consume dot/hyphen qualifiers so the fast gate can match from the first label boundary.
 const redactPasswordEnv = `(?:[A-Za-z0-9_.-]*?[.-])?(?:(?-i:[A-Z][A-Z0-9_]*_PASS)|(?i:(?:` + redactPasswordNamespaces + `)_PASS|(?:` + redactPasswordNamespaces + `)_PWD))`
+
+// Orca's remote-pairing code (`ORCA_PAIRING_CODE`, `ORCA_REMOTE_PAIRING`) carries a device token
+// for a paired Orca runtime; a bare `pairing:` in prose is no label.
 const redactLabel = `(?:[A-Za-z0-9_.-]*?(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|client[_-]?secret|` +
-	`token|secret|password|passwd|passphrase|authorization|credentials?)|` + redactPasswordEnv + `)`
+	`token|secret|password|passwd|passphrase|authorization|credentials?|remote[_-]?pairing|pairing[_-]?code)|` + redactPasswordEnv + `)`
 
 var redactPasswordEnvName = regexp.MustCompile(`(?i)^(?:` + redactPasswordNamespaces + `)_?PWD$`)
 
@@ -218,7 +221,8 @@ const redactBareAfterOp = `[` + redactOpBytes + `]*[^"'` + "`" + `\\\s,{}\[\]` +
 // through unredacted. `secret[_-]?key` and `private[_-]?key` join the alternation for the same
 // reason redactLabel already has them (`--private-key`, `--secret-key`): openssl, ssh-keygen
 // wrappers and KMS/cloud CLIs commonly take a key material flag by that name.
-const redactFlagName = `--?[a-z0-9_-]*(?:password|passwd|passphrase|token|secret|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key)`
+// Orca's `--pairing-code` takes the same credential as its ORCA_PAIRING_CODE.
+const redactFlagName = `--?[a-z0-9_-]*(?:password|passwd|passphrase|token|secret|api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|pairing[_-]?code)`
 
 // redactFlag is a redactFlagName and its separator: `--password `, `--token=`, `-api-key `.
 const redactFlag = `(?:^|\s)` + redactFlagName + `(?:=|\s+)`
@@ -373,7 +377,8 @@ func lazyPattern(expr string) func() *regexp.Regexp {
 
 // redactLabelWords are the words every redactLabel match ends in, lower-cased: each marker in its
 // alternation ends in one of them (api_key in "key", client_secret in "secret").
-var redactLabelWords = []string{"key", "secret", "token", "password", "passwd", "passphrase", "pass", "pwd", "authorization", "credential", "credentials"}
+var redactLabelWords = []string{"key", "secret", "token", "password", "passwd", "passphrase", "pass", "pwd", "authorization", "credential", "credentials",
+	"pairing", "pairing_code", "pairing-code", "pairingcode"}
 
 // redactLabelNeedles gate the rules that take a label and redactSeparator. A word that is not
 // followed by a separator (`input_tokens`, `keyboard`) cannot start a match. The rules share the
@@ -403,7 +408,7 @@ var redactQuotedLabelNeedles = func() *redactNeedles {
 }()
 
 // redactFlagWords are the words every redactFlag match ends in, lower-cased.
-var redactFlagWords = []string{"password", "passwd", "passphrase", "token", "secret", "key"}
+var redactFlagWords = []string{"password", "passwd", "passphrase", "token", "secret", "key", "pairing_code", "pairing-code", "pairingcode"}
 
 // redactFlagNeedles gate the flag rules: a flag's name is followed by `=` or whitespace, and is the
 // end of a word that starts with a dash at the start of the text or after whitespace.
@@ -1292,6 +1297,10 @@ var redactionRules = concatRules([]redactionRule{
 	// A Slack incoming webhook or workflow trigger URL: the path after `/services/`, `/workflows/`
 	// or `/triggers/` is the credential that posts to the channel, so all of it goes.
 	foldedRule(`(?i)(hooks\.slack\.com/(?:services|workflows|triggers)/)([A-Za-z0-9_/-]+)`, "${1}"+redactedValue, nil, "hooks.slack.com/").withValue(valueOther),
+	// An Orca remote-pairing link, `orca://pair?code=…`: the code carries a device token for a
+	// paired Orca runtime. Orca also reads it from another parameter's place or the fragment
+	// (`?x=1&code=…`, `#…`), so all of the query and fragment go.
+	foldedRule(`(?i)(orca://pair/?[?#](?:code=)?)(`+redactUnquoted+`)`, "${1}"+redactedValue, nil, "orca://pair").withValue(valueUnquoted),
 	// The password in a URL's userinfo: `postgres://user:pw@host`, `https://x-access-token:t@github.com`,
 	// and with no user name, the way Redis URLs carry a password: `redis://:pw@host`. The word the
 	// scheme ends can hold an `_`, which no scheme does: of `lsv2_sk_mysql://user:pw@host` the scheme
@@ -2230,7 +2239,7 @@ var tokenCountWords = []string{"count", "counts", "usage"}
 // redactKeySuffixes mark a field name that runs a credential's word into the words before it.
 var redactKeySuffixes = []string{
 	"password", "passwd", "passphrase", "secret", "token", "apikey", "accesskey", "secretkey",
-	"privatekey", "authorization", "credential", "credentials", "cookie",
+	"privatekey", "authorization", "credential", "credentials", "cookie", "pairingcode", "remotepairing",
 }
 
 // TruncateUTF8 cuts value to at most limit bytes, backing up to the start of a character so a

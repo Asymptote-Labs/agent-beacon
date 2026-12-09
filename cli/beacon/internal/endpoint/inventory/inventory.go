@@ -358,10 +358,12 @@ func candidates(home, wd string) []candidate {
 	items = append(items, museCandidates(home)...)
 	items = append(items, openHandsCandidates(home, wd)...)
 	items = append(items, kiroCandidates(home, wd)...)
+	items = append(items, gooseCandidates(home, wd)...)
 	items = append(items, dshCandidates(home)...)
 	items = append(items, kimiCandidates(home)...)
 	items = append(items, cortexCandidates(home, wd)...)
 	items = append(items, auggieCandidates(home, wd)...)
+	items = append(items, vibeCandidates(home)...)
 	items = append(items, junieCandidates(home)...)
 	items = append(items, fxCandidates(home, wd)...)
 	seen := map[string]bool{}
@@ -729,6 +731,34 @@ func kiroCandidates(home, wd string) []candidate {
 	}
 }
 
+// gooseCandidates covers Beacon's goose plugin hooks file at both user and project scopes.
+//
+// The user path comes from hooks.GoosePluginPathForHome so an absolute GOOSE_PATH_ROOT relocates
+// it identically to the installer while a relative value is ignored. Both scopes are listed
+// because a project-scope `beacon-endpoint` plugin replaces the user-scope one by name.
+func gooseCandidates(home, wd string) []candidate {
+	items := []candidate{}
+	if path, err := hooks.GoosePluginPathForHome(home, hooks.LevelUser); err == nil {
+		items = append(items, candidate{
+			runtime: "goose",
+			path:    path,
+			scope:   ScopeUser,
+			format:  formatJSON,
+			kind:    KindHookConfig,
+		})
+	}
+	if wd != "" {
+		items = append(items, candidate{
+			runtime: "goose",
+			path:    filepath.Join(wd, ".agents", "plugins", "beacon-endpoint", "hooks", "hooks.json"),
+			scope:   ScopeProject,
+			format:  formatJSON,
+			kind:    KindHookConfig,
+		})
+	}
+	return items
+}
+
 // dshCandidates covers both halves of a DeepSeek Harness install.
 //
 // Two files rather than one, because on this runtime either alone is inert: the hooks file is a
@@ -837,6 +867,25 @@ func auggieCandidates(home, wd string) []candidate {
 // (AUGGIE_CODING_AGENT_DIR, then AUGMENT_CACHE_DIR, then ~/.augment).
 func auggieUserDir(home string) string {
 	return hooks.AuggieAgentDirForHome(home)
+}
+
+// vibeCandidates covers Mistral Vibe's user-level hooks.toml, the one file Beacon's hooks are
+// merged into. User scope only, because Vibe reads one user-level hooks file.
+//
+// KindNativeConfig rather than KindHookConfig because the file is Vibe's own hooks file and can hold
+// other tools' hooks beside Beacon's, so the tell is the hook command, not the file existing.
+func vibeCandidates(home string) []candidate {
+	return []candidate{
+		{runtime: "mistral_vibe", path: filepath.Join(vibeUserDir(home), "hooks.toml"), scope: ScopeUser, format: formatTOML, kind: KindNativeConfig},
+	}
+}
+
+// vibeUserDir resolves Vibe's data root, mirroring the installer (VIBE_HOME, then ~/.vibe).
+func vibeUserDir(home string) string {
+	if dir := strings.TrimSpace(os.Getenv("VIBE_HOME")); dir != "" {
+		return dir
+	}
+	return filepath.Join(home, ".vibe")
 }
 
 // dshUserDir resolves the Harness home, mirroring the installer.
@@ -1340,6 +1389,11 @@ func beaconManaged(item candidate, data []byte) bool {
 	// keys on, and what survives someone renaming the hooks inside the file.
 	case "kiro":
 		return strings.Contains(text, "--platform kiro") || strings.Contains(text, "--platform=kiro")
+	// Matched on the hook command rather than on a custom marker, because goose's hooks.json
+	// follows the Open Plugins schema with no extra top-level keys, and the command is the same
+	// evidence the installer and uninstall check.
+	case "goose":
+		return strings.Contains(text, "--platform goose") || strings.Contains(text, "--platform=goose")
 	// Two files with two different tells, both matched by one case because both are DeepSeek
 	// Harness's -- the Muse Code shape. The hooks file carries the hook command, since Beacon owns
 	// it outright; cordis.patch.yml carries neither a command nor a Beacon marker, because Beacon
@@ -1373,6 +1427,9 @@ func beaconManaged(item candidate, data []byte) bool {
 	// managed.
 	case "auggie":
 		return strings.Contains(text, "--platform auggie") || strings.Contains(text, "--platform=auggie")
+	// Vibe's hooks.toml can hold other tools' hooks too; only Beacon's hook command marks it managed.
+	case "mistral_vibe":
+		return strings.Contains(text, "--platform mistral_vibe") || strings.Contains(text, "--platform=mistral_vibe")
 	// Matched on the hook command, as Qwen's and Kimi's are: Beacon merges into Junie's own
 	// config.json and has no file of its own there to stamp.
 	case "junie_cli":

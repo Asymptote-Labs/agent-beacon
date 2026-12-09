@@ -137,6 +137,7 @@
                 ]
               },
               "concepts/cross-harness-memory",
+              "concepts/memory-walkthrough",
               "concepts/beacon-skills",
               "concepts/session-handoff",
               "concepts/lenses",
@@ -180,6 +181,7 @@
                       "runtimes/cline",
                       "runtimes/codex-cli",
                       "runtimes/cortex-code",
+                      "runtimes/crush",
                       "runtimes/cursor",
                       "runtimes/deepseek-harness",
                       "runtimes/devin",
@@ -195,10 +197,12 @@
                       "runtimes/kilo-code",
                       "runtimes/kimi-code",
                       "runtimes/kiro",
+                      "runtimes/mistral-vibe",
                       "runtimes/muse-code",
                       "runtimes/oh-my-pi",
                       "runtimes/opencode",
                       "runtimes/openhands",
+                      "runtimes/orca",
                       "runtimes/pi",
                       "runtimes/prime-agent",
                       "runtimes/qwen-code",
@@ -223,6 +227,7 @@
                   "runtimes/browser-extension-chrome-policy",
                   "runtimes/browser-extension-chromium",
                   "runtimes/claude-web",
+                  "runtimes/network-proxy",
                   "runtimes/chatgpt-web"
                 ]
               },
@@ -237,7 +242,9 @@
                 "pages": [
                   "runtimes/claude-code-cloud-agents",
                   "runtimes/cursor-cloud-agents",
-                  "runtimes/devin-cloud-agents"
+                  "runtimes/devin-cloud-agents",
+                  "runtimes/grok-cloud-agents",
+                  "runtimes/modal"
                 ]
               },
               {
@@ -336,6 +343,8 @@
                   "cli/cloud-claude-web-print-hooks",
                   "cli/cloud-cursor-print-setup",
                   "cli/cloud-cursor-print-hooks",
+                  "cli/cloud-modal-print-setup",
+                  "cli/cloud-modal-print-hooks",
                   "cli/cloud-gcs-setup",
                   "cli/cloud-s3-setup"
                 ]
@@ -358,16 +367,24 @@
                   "cli/endpoint-config",
                   "cli/endpoint-onboarding",
                   "cli/endpoint-opencode",
+                  "cli/endpoint-claude",
+                  "cli/endpoint-codex",
                   "cli/endpoint-kilo",
                   "cli/endpoint-pi",
+                  "cli/endpoint-cline",
                   "cli/endpoint-cursor",
+                  "cli/endpoint-factory",
                   "cli/endpoint-copilot",
+                  "cli/endpoint-grok",
                   "cli/endpoint-devin",
+                  "cli/endpoint-antigravity",
+                  "cli/endpoint-hermes",
                   "cli/endpoint-dsh",
                   "cli/endpoint-fx",
                   "cli/endpoint-harness2",
                   "cli/endpoint-spool",
                   "cli/endpoint-traces",
+                  "cli/endpoint-proxy",
                   "cli/dashboard",
                   "cli/wazuh",
                   "cli/elastic",
@@ -425,6 +442,7 @@
                 ]
               },
               "cli/intel",
+              "cli/packages",
               "cli/handoff",
               "cli/share",
               "cli/feedback",

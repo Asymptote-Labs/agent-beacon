@@ -142,6 +142,34 @@ func TestMapCodexDesktopRolloutIsCodexDesktop(t *testing.T) {
 	}
 }
 
+// Orca's native Codex chat names itself "orca_desktop" to codex app-server. It is not OpenAI's
+// desktop app: its events are codex_cli, with Orca as the user agent.
+func TestMapOrcaRolloutIsCodexCLIInOrca(t *testing.T) {
+	ref := SessionRef{ID: "sess-o", Path: "/tmp/codex.jsonl", Workspace: "/tmp/repo"}
+	meta := strings.Replace(sessionMetaLine("sess-o", "/tmp/repo"), `"originator":"codex-tui"`, `"originator":"orca_desktop"`, 1)
+	records := decodeFixture(t, []string{
+		meta,
+		turnContextLine("turn-1", "gpt-6-astra"),
+		messageLine("user", "msg-user", "add a health endpoint"),
+	})
+	for _, opts := range []MapOptions{{}, {MinLine: 1, SkipSessionStarted: true}} {
+		mapped := MapSession(ref, records, opts)
+		if len(mapped) == 0 {
+			t.Fatalf("MinLine %d: nothing mapped", opts.MinLine)
+		}
+		for _, item := range mapped {
+			if item.Event.Harness.Name != "codex_cli" || item.Event.UserAgent == nil || item.Event.UserAgent.Name != "Orca" {
+				t.Fatalf("MinLine %d: %s harness = %q user_agent = %#v, want codex_cli in Orca", opts.MinLine, item.Event.Event.Action, item.Event.Harness.Name, item.Event.UserAgent)
+			}
+		}
+	}
+	for _, item := range MapSession(ref, decodeFixture(t, []string{sessionMetaLine("sess-o", "/tmp/repo")}), MapOptions{}) {
+		if item.Event.UserAgent != nil {
+			t.Fatalf("%s: user_agent = %#v for the terminal CLI, want none", item.Event.Event.Action, item.Event.UserAgent)
+		}
+	}
+}
+
 func TestCollectOnceUsesCursor(t *testing.T) {
 	dir := t.TempDir()
 	codexDir := filepath.Join(dir, ".codex")

@@ -1,0 +1,10 @@
+{
+  "event": "PostToolUse",
+  "hook_event_name": "PostToolUse",
+  "session_id": "crush-sess-1",
+  "cwd": "/repo",
+  "tool_name": "lsp_rename",
+  "tool_input": {"symbol":"Foo","new_name":"Bar","path":"/repo"},
+  "tool_use_id": "call_4",
+  "tool_response": "done"
+}

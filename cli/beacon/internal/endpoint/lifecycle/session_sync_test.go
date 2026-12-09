@@ -125,11 +125,13 @@ func TestSessionSyncJobEnvCarriesCollectorVariables(t *testing.T) {
 
 // Every variable a session-store collector reads to find its store is one the job carries, so a
 // store moved by one is read on schedule as well as at install. APPDATA and LOCALAPPDATA are
-// Windows-only, where no job is installed.
+// Windows-only, where no job is installed. Orca's variables are read only at install, where
+// inventoryJobEnv resolves CODEX_HOME and CLAUDE_CONFIG_DIR through them.
 func TestSessionSyncJobEnvCoversEveryCollectorVariable(t *testing.T) {
 	carried := map[string]bool{
 		"CODEX_HOME": true, "HERMES_HOME": true, "HERMES_DATA_DIR_SUFFIX": true, "CLINE_DIR": true,
 		"GEMINI_CLI_HOME": true, "CLAUDE_CONFIG_DIR": true, "APPDATA": true, "LOCALAPPDATA": true,
+		"ORCA_CODEX_HOME": true, "ORCA_CLAUDE_INJECTED_CONFIG_DIR": true, "ORCA_CLAUDE_USER_CONFIG_DIR": true,
 	}
 	for _, list := range [][]string{inventoryJobPathEnv, inventoryJobNameEnv, sessionSyncJobPathEnv, sessionSyncJobNameEnv} {
 		for _, name := range list {

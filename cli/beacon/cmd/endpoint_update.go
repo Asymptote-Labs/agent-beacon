@@ -167,7 +167,8 @@ func maybeReturnAfterUpdateReport(res selfupdate.CheckResult) error {
 			fmt.Println("  brew update && brew upgrade beacon")
 			return nil
 		case selfupdate.InstallOther:
-			fmt.Printf("Endpoint package checks apply only to the system package install.\n")
+			fmt.Println("Endpoint package checks apply only to the system package install.")
+			printUpdateAdvice(os.Stdout, res.Install, beaconReleasesURL)
 			return nil
 		}
 		if !res.HasArtifact {
@@ -185,6 +186,7 @@ func maybeReturnAfterUpdateReport(res selfupdate.CheckResult) error {
 			fmt.Println("  brew update && brew upgrade beacon")
 			return fmt.Errorf("manual apply is not supported for Homebrew installs")
 		case selfupdate.InstallOther:
+			printUpdateAdvice(os.Stdout, res.Install, beaconReleasesURL)
 			return fmt.Errorf("manual apply is supported only for the system package install (detected: %s)", res.Install.Kind)
 		}
 		if !res.HasArtifact {

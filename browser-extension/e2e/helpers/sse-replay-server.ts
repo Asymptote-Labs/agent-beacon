@@ -36,6 +36,13 @@ export interface ReplayCase {
    *  'gzip' (init.body a gzip-compressed Uint8Array with Content-Encoding: gzip, as
    *  claude.ai sends it) */
   requestStyle?: 'init' | 'request' | 'gzip';
+  /** a ChatGPT stream handoff: once the completion stream ends, the page POSTs
+   *  {conversation_id, offset} to `path` and streams fixture `name` from there */
+  resume?: { path: string; name: string; offset?: number };
+  /** a ChatGPT background tab: the completion stream stays open after the fixture, the
+   *  page fetches GET /backend-api/conversations/{conv} (fixture `name`.json, its messages
+   *  stamped with the current time) and then cancels the stream */
+  snapshot?: { name: string };
 }
 
 export interface ReplayServer {
@@ -59,7 +66,22 @@ export async function startReplayServer(): Promise<ReplayServer> {
     if (req.method === 'POST') {
       for (const c of cases.values()) {
         if (url.pathname === c.completionPath.replace('{conv}', c.conversationId)) {
-          streamFixture(res, c);
+          streamFixture(res, c.site, c.name, c.snapshot != null);
+          return;
+        }
+        if (c.resume && url.pathname === c.resume.path) {
+          streamFixture(res, c.site, c.resume.name);
+          return;
+        }
+      }
+    }
+    if (req.method === 'GET') {
+      for (const c of cases.values()) {
+        if (c.snapshot && url.pathname === `/backend-api/conversations/${c.conversationId}`) {
+          const conv = JSON.parse(readFileSync(path.join(fixturesDir, c.site, `${c.snapshot.name}.json`), 'utf8'));
+          const now = Date.now() / 1000;
+          for (const m of conv.messages ?? []) m.create_time = m.update_time = now;
+          res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(conv));
           return;
         }
       }
@@ -94,13 +116,13 @@ function readFixture(site: string, name: string): string {
   return readFileSync(path.join(fixturesDir, site, `${name}.sse`), 'utf8');
 }
 
-function streamFixture(res: import('node:http').ServerResponse, c: ReplayCase): void {
+function streamFixture(res: import('node:http').ServerResponse, site: string, name: string, hold = false): void {
   res.writeHead(200, {
     'content-type': 'text/event-stream',
     'cache-control': 'no-cache',
     connection: 'keep-alive',
   });
-  const body = readFixture(c.site, c.name);
+  const body = readFixture(site, name);
   // Chunk on a coarse boundary that does NOT respect SSE frame boundaries, to
   // exercise the parser's buffering; write each piece on its own timer tick so
   // they arrive as separate network reads.
@@ -108,7 +130,8 @@ function streamFixture(res: import('node:http').ServerResponse, c: ReplayCase): 
   let i = 0;
   const tick = () => {
     if (i >= pieces.length) {
-      res.end();
+      // A held stream stays open, as ChatGPT's does until the page cancels it.
+      if (!hold) res.end();
       return;
     }
     res.write(pieces[i++]);
@@ -167,17 +190,36 @@ function pageHtml(c: ReplayCase): string {
         init.headers['content-encoding'] = 'gzip';`
             : ''
         }
-        const res = await ${
-          c.requestStyle === 'request' ? 'fetch(new Request(url, init))' : 'fetch(url, init)'
-        };
-        // Consume the stream like the real site does.
-        const reader = res.body.getReader();
-        const dec = new TextDecoder();
         const el = document.querySelector('[data-testid="assistant-message"]');
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          el.textContent += dec.decode(value, { stream: true });
+        // Consume a stream like the real site does.
+        const drain = async (res) => {
+          const reader = res.body.getReader();
+          const dec = new TextDecoder();
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            el.textContent += dec.decode(value, { stream: true });
+          }
+        };
+        ${
+          c.snapshot
+            ? `const ctl = new AbortController();
+        init.signal = ctl.signal;
+        const sent = drain(await fetch(url, init)).catch(() => {});
+        await new Promise((r) => setTimeout(r, 500));
+        await (await fetch('/backend-api/conversations/' + ${JSON.stringify(c.conversationId)})).json();
+        ctl.abort();
+        await sent;`
+            : `await drain(await ${c.requestStyle === 'request' ? 'fetch(new Request(url, init))' : 'fetch(url, init)'});`
+        }
+        ${
+          c.resume
+            ? `await drain(await fetch(${JSON.stringify(c.resume.path)}, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: ${JSON.stringify(JSON.stringify({ conversation_id: c.conversationId, offset: c.resume.offset ?? 0 }))},
+        }));`
+            : ''
         }
         el.setAttribute('data-complete', '1');
       })();

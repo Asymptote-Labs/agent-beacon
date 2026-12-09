@@ -327,3 +327,59 @@ func TestForwarderWindowsServiceSupport(t *testing.T) {
 		t.Fatalf("Unload off Windows must be a no-op, got %v", err)
 	}
 }
+
+// Sockets reach the launchd plist, and only it: launchd holds them for the job.
+func TestForwarderSocketsReachThePlist(t *testing.T) {
+	spec := ForwarderSpec{
+		Label:   "com.beacon.endpoint.netd",
+		Sockets: []LaunchdSocket{{Name: "Listener", Address: "127.0.0.1", Port: 8899}},
+	}
+	plist := forwarderPlist(spec, "/opt/beacon/bin/beacon-netd", "/x/netd.json", "/l/o", "/l/e")
+	want := "  <key>Sockets</key>\n  <dict>\n    <key>Listener</key>\n    <dict>\n" +
+		"      <key>SockNodeName</key>\n      <string>127.0.0.1</string>\n" +
+		"      <key>SockServiceName</key>\n      <string>8899</string>\n" +
+		"      <key>SockType</key>\n      <string>stream</string>\n" +
+		"      <key>SockFamily</key>\n      <string>IPv4</string>\n    </dict>\n  </dict>\n"
+	if !strings.Contains(plist, want) {
+		t.Fatalf("plist missing its sockets:\n%s", plist)
+	}
+	if unit := forwarderUnitFile(spec, "/b", "/c", false); strings.Contains(unit, "Sock") {
+		t.Fatalf("systemd unit names launchd sockets:\n%s", unit)
+	}
+}
+
+// Restart keeps a launchd job loaded, so the sockets launchd holds for it are never released: it
+// kickstarts the program rather than booting the job out.
+func TestForwarderRestartKeepsTheJobLoaded(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("launchd only")
+	}
+	shrinkLaunchdWaits(t)
+	testenv.SetHome(t, t.TempDir())
+	var calls []string
+	oldRun := runLaunchctlCommand
+	runLaunchctlCommand = func(args ...string) (string, error) {
+		calls = append(calls, strings.Join(args, " "))
+		switch args[0] {
+		case "kickstart":
+			return "", nil
+		case "print":
+			return "state = running\npid = 300\n", nil
+		}
+		return "", fmt.Errorf("unexpected launchctl call: %s", strings.Join(args, " "))
+	}
+	t.Cleanup(func() { runLaunchctlCommand = oldRun })
+
+	m := ForwarderManager{Kind: KindLaunchd, Spec: ForwarderSpec{Label: "com.beacon.endpoint.netd"}}
+	if err := m.Restart(); err != nil {
+		t.Fatalf("Restart: %v", err)
+	}
+	if len(calls) == 0 || calls[0] != "kickstart -k system/com.beacon.endpoint.netd" {
+		t.Fatalf("launchctl calls %#v, want a kickstart and no bootout", calls)
+	}
+	for _, c := range calls {
+		if strings.HasPrefix(c, "bootout") {
+			t.Fatalf("Restart booted the job out: %#v", calls)
+		}
+	}
+}

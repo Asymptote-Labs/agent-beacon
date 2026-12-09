@@ -135,7 +135,7 @@ func codexHooksPath(level Level) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		dir, err := codexsession.HomeDir(home)
+		dir, _, err := codexsession.InstallHomeDir(home)
 		if err != nil {
 			return "", err
 		}

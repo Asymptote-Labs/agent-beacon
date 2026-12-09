@@ -203,10 +203,12 @@ func shareIDsName(ids []string, key []byte, id string) (bool, error) {
 // key the upload continues: the ones under which the trace's last event is named. The same session
 // read from its runtime's store and from Beacon's runtime log has different event ids, and a trace
 // may be named by plain ids or under a key, so every pair of the two copies and the candidate keys
-// (the planned one, plain, this endpoint's forwarding key) is tried, the planned pair first. The key
-// found is recorded for the trace. When none names that event, the upload is refused rather than
-// duplicated; so is continuing a trace named by plain ids once forwarding keys ids. changed reports
-// that the plan was replaced.
+// (the planned one, plain, this endpoint's forwarding key) is tried, the planned pair first. A
+// runtime whose store Beacon has read two ways (handoff.AlternateEvents) has its store copy tried
+// the other way last: a Grok session shared before Beacon read its updates.jsonl is named by its
+// chat_history.jsonl lines. The key found is recorded for the trace. When none names that event,
+// the upload is refused rather than duplicated; so is continuing a trace named by plain ids once
+// forwarding keys ids. changed reports that the plan was replaced.
 func alignShare(plan sharePlan, externalID string, state *asymptoteobserve.ShareTraceStateV1) (_ sharePlan, changed bool, err error) {
 	if state == nil || state.LastEventID == "" {
 		return plan, false, nil
@@ -242,6 +244,24 @@ func alignShare(plan sharePlan, externalID string, state *asymptoteobserve.Share
 			}
 		}
 	}
+	if !ok {
+		store, storeOK := plan.subject, !plan.subject.fromLog
+		if !storeOK {
+			store, storeOK = otherShareCopy(plan.subject)
+		}
+		if storeOK {
+			store.alternate = !store.alternate
+			// A store that cannot be read that way reads the way already tried, or the log.
+			if subject, events, err := shareEvents(store); err == nil && !subject.fromLog && subject.alternate == store.alternate {
+				if key, ok, err = match(events); err != nil {
+					return plan, false, err
+				}
+				if ok {
+					found.subject, found.events = subject, events
+				}
+			}
+		}
+	}
 	switch {
 	case !ok:
 		if shareKeyedIDShape(state.LastEventID) {
@@ -257,7 +277,7 @@ func alignShare(plan sharePlan, externalID string, state *asymptoteobserve.Share
 		}
 		found.key = key
 	}
-	return found, found.subject.fromLog != plan.subject.fromLog || !bytes.Equal(found.key, plan.key), nil
+	return found, found.subject.fromLog != plan.subject.fromLog || found.subject.alternate != plan.subject.alternate || !bytes.Equal(found.key, plan.key), nil
 }
 
 // otherShareCopy is the other copy of subject's session: the runtime log's for a session read from
