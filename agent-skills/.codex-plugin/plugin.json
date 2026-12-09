@@ -1,0 +1,33 @@
+{
+  "name": "beacon",
+  "version": "0.1.0",
+  "description": "Cross-harness memory from Beacon traces: recall reviewed project lessons, distill agent sessions into approved memory, promote memory to Agent Skills, build dashboard lenses, and share sessions to beacon.sh.",
+  "author": {
+    "name": "Asymptote Labs",
+    "url": "https://beacon.sh"
+  },
+  "homepage": "https://docs.beacon.sh/concepts/cross-harness-memory",
+  "repository": "https://github.com/asymptote-labs/agent-beacon",
+  "license": "MIT",
+  "keywords": ["memory", "traces", "observability", "agent-skills", "beacon", "mcp"],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Beacon",
+    "shortDescription": "Memory from Beacon traces",
+    "longDescription": "Agent Skills that turn Beacon's cross-harness traces into reviewed project memory, bring that memory back to any agent in any harness, create dashboard lenses, share traces to beacon.sh, continue sessions in another runtime, write standups from recorded sessions, and send the Beacon team bug reports and feedback. Needs the Beacon CLI with endpoint capture installed. Registers the local beacon mcp serve server for harnesses that take MCP servers from plugins.",
+    "developerName": "Asymptote Labs",
+    "category": "Productivity",
+    "capabilities": ["Interactive", "Read", "Write", "MCP"],
+    "websiteURL": "https://beacon.sh",
+    "supportURL": "https://github.com/asymptote-labs/agent-beacon/issues",
+    "defaultPrompt": [
+      "Recall approved project memory before I start this task.",
+      "Distill useful lessons from my recent Beacon sessions.",
+      "Write my standup from yesterday's recorded sessions."
+    ],
+    "brandColor": "#FF5400",
+    "composerIcon": "./assets/icon.png",
+    "logo": "./assets/logo.png"
+  }
+}

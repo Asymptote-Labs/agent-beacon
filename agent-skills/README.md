@@ -19,6 +19,18 @@ Every skill needs the [Beacon CLI](https://docs.beacon.sh/get-started/overview) 
 capture installed. The plugin also registers the local `beacon mcp serve` server for
 harnesses that take MCP servers from plugins.
 
+## Agent-agnostic marketplace
+
+`.agents/plugins/marketplace.json` at the repository root is the shared plugin
+catalog (Codex and other harnesses that read the Agents plugin layout). It names
+the local `beacon` plugin under `./agent-skills`. Harness-specific overlays stay
+beside it: `.claude-plugin/marketplace.json` for Claude Code, and
+`agent-skills/.codex-plugin/plugin.json` for Codex listing metadata.
+
+Both marketplaces are named `beacon`, so the install spec is `beacon@beacon` in every
+client. Claude Code and Codex keep working through their existing marketplace commands
+below.
+
 ## Install
 
 | Runtime | Install |
@@ -58,11 +70,15 @@ agent-skills/
   plugin.json                  Agent Plugins 1.0 manifest (Codex, Copilot, VS Code, Kiro, Devin)
   mcp.json                     Agent Plugins MCP config
   .claude-plugin/plugin.json   Claude Code (also read by Droid, Devin, OpenClaw, Qwen)
-  .mcp.json                    Claude Code MCP config
+  .codex-plugin/plugin.json    Codex listing metadata (skills + MCP + interface)
+  .mcp.json                    Claude Code / Codex MCP config
   .cursor-plugin/plugin.json   Cursor
   kimi.plugin.json             Kimi Code
   gemini-extension.json        Gemini CLI extension manifest
+  assets/                      Official logo and composer icon for Codex listings
   skills/<name>/SKILL.md       agentskills.io format, shared by all
+../.agents/plugins/marketplace.json
+                               Agent-agnostic marketplace (Codex and peers)
 ../.claude-plugin/marketplace.json
                                Marketplace entry, read by Claude Code, Codex, Copilot,
                                Droid, Grok, Qwen, Oh My Pi, OpenClaw, and the skills CLI
@@ -78,8 +94,8 @@ disagree on name or version.
 ## Releasing a new version
 
 1. Bump `version` in `plugin.json`, `.claude-plugin/plugin.json`, `.cursor-plugin/plugin.json`,
-   `gemini-extension.json`, `kimi.plugin.json`, the Claude marketplace entry, and each
-   skill's `metadata.version`. The Go test enforces this.
+   `.codex-plugin/plugin.json`, `gemini-extension.json`, `kimi.plugin.json`, the Claude
+   marketplace entry, and each skill's `metadata.version`. The Go test enforces this.
 2. Run `go test ./cmd -run AgentSkills` in `cli/beacon`, and `claude plugin validate --strict agent-skills`.
 3. Merge to `main`. Marketplaces that track the repository pick up the change. Listings
    that pin a commit (the Claude community marketplace) need that commit updated.
