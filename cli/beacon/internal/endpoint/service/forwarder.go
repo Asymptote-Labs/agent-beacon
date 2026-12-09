@@ -59,6 +59,19 @@ type ForwarderSpec struct {
 	// there, tracked by <BaseDir>/<SupervisedName>.pid with its output in <SupervisedName>.out.
 	// Empty refuses user mode on Windows.
 	SupervisedName string
+	// Sockets are listening sockets launchd binds as root when it loads the job and holds for as
+	// long as the job stays loaded, handing them to the program when it starts
+	// (launch_activate_socket). Only the launchd plist renders them.
+	Sockets []LaunchdSocket
+}
+
+// LaunchdSocket is one entry of a launchd job's Sockets: a TCP listener on one address.
+type LaunchdSocket struct {
+	// Name is the entry's key, which the program asks launchd for.
+	Name string
+	// Address is the IPv4 address to listen on, such as 127.0.0.1.
+	Address string
+	Port    int
 }
 
 // AsymptoteForwarderSpec is the Asymptote managed-ingest forwarder. It has no Args or Env, so its
@@ -394,6 +407,33 @@ func (m ForwarderManager) Load() error {
 	return nil
 }
 
+// Restart restarts a launchd job's program without unloading the job, so the sockets launchd holds
+// for it stay bound throughout; a job that is not loaded is loaded. Other service managers restart
+// as Load does.
+func (m ForwarderManager) Restart() error {
+	if !m.Supported() {
+		return fmt.Errorf("%s", m.UnsupportedReason())
+	}
+	if m.resolvedKind() != KindLaunchd || m.windowsUserSupervised() {
+		return m.Load()
+	}
+	domain := serviceDomain(m.UserMode)
+	label := m.spec().Label
+	target := domain + "/" + label
+	out, err := runLaunchctlCommand("kickstart", "-k", target)
+	if err != nil {
+		text := strings.TrimSpace(out)
+		if launchctlNoSuchProcess(text) {
+			return m.Load()
+		}
+		return launchctlError(text, err, domain, label, "", "kickstart", "-k", target)
+	}
+	if !waitForLaunchdJobRunning(domain, label) {
+		return fmt.Errorf("%s was restarted but is not running within %s; check `launchctl print %s`", label, launchdStartTimeout, target)
+	}
+	return nil
+}
+
 // Unload stops and deregisters the forwarder. A missing unit is not an error.
 func (m ForwarderManager) Unload() error {
 	spec := m.spec()
@@ -533,6 +573,20 @@ func forwarderPlist(spec ForwarderSpec, vectorBin, configPath, stdoutPath, stder
 		}
 		b.WriteString("  </dict>\n")
 		env = b.String()
+	}
+	if len(spec.Sockets) > 0 {
+		var b strings.Builder
+		b.WriteString("  <key>Sockets</key>\n  <dict>\n")
+		for _, s := range spec.Sockets {
+			fmt.Fprintf(&b, "    <key>%s</key>\n    <dict>\n", xmlEscape(s.Name))
+			fmt.Fprintf(&b, "      <key>SockNodeName</key>\n      <string>%s</string>\n", xmlEscape(s.Address))
+			fmt.Fprintf(&b, "      <key>SockServiceName</key>\n      <string>%d</string>\n", s.Port)
+			b.WriteString("      <key>SockType</key>\n      <string>stream</string>\n")
+			b.WriteString("      <key>SockFamily</key>\n      <string>IPv4</string>\n")
+			b.WriteString("    </dict>\n")
+		}
+		b.WriteString("  </dict>\n")
+		env += b.String()
 	}
 	return fmt.Sprintf(`<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

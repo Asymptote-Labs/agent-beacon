@@ -880,6 +880,7 @@ jobs:
           modules: |
             cli/beacon
             cli/beacon-hooks
+            netproxy
       - name: Validate packaging scripts
         run: |
           test -x packaging/macos/install-endpoint.sh
@@ -893,9 +894,12 @@ jobs:
           mkdir -p /tmp/beacon-collector
           printf '#!/bin/sh\nexit 0\n' > /tmp/beacon-collector/beacon-otelcol
           chmod +x /tmp/beacon-collector/beacon-otelcol
-          OUT_DIR=/tmp/beacon-pkg BEACON_COLLECTOR=/tmp/beacon-collector/beacon-otelcol packaging/macos/build-pkg.sh
+          # beacon-netd is built as the release builds it, with cgo for launch_activate_socket.
+          (cd netproxy && CGO_ENABLED=1 go build -trimpath -ldflags "-s -w" -o /tmp/beacon-netd/beacon-netd ./cmd/beacon-netd)
+          OUT_DIR=/tmp/beacon-pkg BEACON_COLLECTOR=/tmp/beacon-collector/beacon-otelcol BEACON_NETD_BIN=/tmp/beacon-netd/beacon-netd packaging/macos/build-pkg.sh
           pkgutil --payload-files /tmp/beacon-pkg/*.pkg | awk '$0 == "./opt/beacon/bin/beacon" { found = 1 } END { exit !found }'
           pkgutil --payload-files /tmp/beacon-pkg/*.pkg | awk '$0 == "./opt/beacon/bin/beacon-otelcol" { found = 1 } END { exit !found }'
+          pkgutil --payload-files /tmp/beacon-pkg/*.pkg | awk '$0 == "./opt/beacon/bin/beacon-netd" { found = 1 } END { exit !found }'
       - name: Endpoint install smoke test
         run: sh packaging/macos/smoke-endpoint.sh
 

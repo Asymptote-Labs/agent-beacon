@@ -1,0 +1,50 @@
+---
+title: "beacon endpoint proxy"
+description: "Turn beacon-netd, Beacon's network proxy for Claude desktop and claude.ai, on and off."
+---
+
+## Proxy command
+
+Use `beacon endpoint proxy` to run `beacon-netd`, which records Claude desktop and claude.ai chats on a Mac from the apps' own traffic. See [Claude desktop (network proxy)](/runtimes/network-proxy) for what it records and how. macOS and system installs only.
+
+```bash title="Command syntax"
+beacon endpoint proxy [command] --system
+```
+
+## beacon endpoint proxy enable
+
+Creates `beacon-netd`'s certificate authority and trusts it in the System keychain for TLS, installs and starts `beacon-netd` as a system service, and points the automatic proxy configuration of every enabled network service at it.
+
+```bash
+sudo beacon endpoint proxy enable --system
+```
+
+It explains what it will change and asks for confirmation on a terminal. Without one, it needs `--yes`. It refuses a network service that already uses a proxy and then changes nothing. A failure partway undoes what was done. Running it again on a Mac where `beacon-netd` is enabled restores trust and proxy settings that were lost, and keeps what it first recorded about each network service.
+
+Quit and reopen Claude and your browsers afterwards.
+
+| Flag | Meaning |
+|------|---------|
+| `--system` | Required: `beacon-netd` runs only with a system install |
+| `--yes` | Enable without asking for confirmation |
+| `--json` | Print the result as JSON: the certificate authority and the network services attached and skipped |
+
+## beacon endpoint proxy disable
+
+Puts back each network service's proxy configuration as `enable` found it, stops and removes `beacon-netd`, and removes the certificate authority and the trust in it. A network service whose proxy configuration someone changed since is left alone.
+
+```bash
+sudo beacon endpoint proxy disable --system
+```
+
+## beacon endpoint proxy status
+
+Shows whether `beacon-netd` is running and answering, whether its certificate authority is trusted and until when, and which network services use it. It changes nothing and needs no `sudo`.
+
+```bash
+beacon endpoint proxy status --system [--json]
+```
+
+## Install, repair and upgrades
+
+`beacon endpoint install`, `repair` and package upgrades keep an enabled `beacon-netd`'s settings and service current and restart it in place. They never enable it, and never change trust or proxy settings. `beacon endpoint uninstall` disables it.

@@ -223,6 +223,7 @@
                   "runtimes/browser-extension-chrome-policy",
                   "runtimes/browser-extension-chromium",
                   "runtimes/claude-web",
+                  "runtimes/network-proxy",
                   "runtimes/chatgpt-web"
                 ]
               },
@@ -377,6 +378,7 @@
                   "cli/endpoint-harness2",
                   "cli/endpoint-spool",
                   "cli/endpoint-traces",
+                  "cli/endpoint-proxy",
                   "cli/dashboard",
                   "cli/wazuh",
                   "cli/elastic",
