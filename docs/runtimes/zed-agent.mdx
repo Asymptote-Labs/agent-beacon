@@ -90,7 +90,7 @@ beacon endpoint zed sync --data-dir /custom/zed   # a Zed moved with --user-data
 | File activity | Supported. `file.read`, `file.modified`, `file.created`, and `file.deleted` for Zed's built-in file tools, with the path |
 | Agent messages | Supported. `agent.message` for a turn's assistant text |
 | Agent reasoning | Supported. `agent.reasoning` for a turn's thinking text, in the OTel GenAI reasoning shape |
-| Token usage | Supported. `token.usage` normalized into `gen_ai.usage` from Zed's Anthropic-shaped counts: the thread's cumulative total when Zed records one, otherwise per user turn from its per-request counts |
+| Token usage | Supported. `token.usage` normalized into `gen_ai.usage` from Zed's Anthropic-shaped counts: the thread's cumulative total when Zed records one, otherwise per user turn from its per-request counts. Zed overwrites a turn's per-request counts on each request of a tool loop, so on that path a turn that used tools is recorded as a lower bound of its real spend |
 | Event fidelity | Every event is `observed`. Zed's record names the tool, the call id, the file, and the action |
 | Threat detection | Supported. Zed events reach `beacon scan` through the same `command.command` and `file.path` fields the rule pack already matches on |
 | Local JSONL and dashboard | Supported. The dashboard labels the harness "Zed Agent" |
