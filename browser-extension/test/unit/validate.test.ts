@@ -114,6 +114,7 @@ describe('parseSettingsPatch', () => {
 });
 
 describe('resolveSettings', () => {
+  // A site added since the settings were saved (perplexity_web here) takes its default.
   it('falls back to defaults for stored values that no longer validate', () => {
     const s = resolveSettings({
       enabled: false,
@@ -124,7 +125,7 @@ describe('resolveSettings', () => {
     expect(s).toEqual({
       ...DEFAULT_SETTINGS,
       enabled: false,
-      sites: { claude_web: false, chatgpt_web: true },
+      sites: { claude_web: false, chatgpt_web: true, perplexity_web: true },
     });
   });
 

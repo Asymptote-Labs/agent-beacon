@@ -43,6 +43,11 @@ const SITES: Record<string, SiteConfig> = {
     // /conversation/{id}, or /conversation/gen_title — hence the end/query anchor.
     isCompletion: (u) => /\/backend-(api|anon)\/(f\/)?conversation(?:\?|$)/.test(u),
   },
+  perplexity: {
+    startUrl: 'https://www.perplexity.ai/',
+    // The ask stream only; anchored so /rest/sse/perplexity_ask/reconnect/<id> is not taken.
+    isCompletion: (u) => /\/rest\/sse\/perplexity_ask(?:\?|$)/.test(u),
+  },
 };
 
 function arg(name: string, fallback?: string): string {
