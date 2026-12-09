@@ -74,6 +74,7 @@ var usageExpectation = map[string]struct {
 	"claude_cowork": {ExpectReported, "OTLP token and cost telemetry"},
 	"cline":         {ExpectReported, "plugin reports usage once per task"},
 	"opencode":      {ExpectReported, "plugin reports usage per assistant message"},
+	"kilo_code":     {ExpectReported, "plugin reports usage per assistant message"},
 	"pi_cli":        {ExpectReported, "extension reports usage and cost"},
 	"omp":           {ExpectReported, "extension reports usage and cost"},
 	"prime_agent":   {ExpectReported, "extension reports usage and cost"},

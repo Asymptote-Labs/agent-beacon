@@ -199,6 +199,21 @@ func installEndpointHookTargetTo(report, notes io.Writer, name string, cfg endpo
 		if status.DefaultPluginPath != "" {
 			fmt.Fprintf(notes, "Beacon's opencode plugin is also at %s, which OpenCode sessions started without OPENCODE_CONFIG_DIR use. OpenCode 1.x sessions started with it load both copies and record each event twice. If every OpenCode session sets OPENCODE_CONFIG_DIR, remove that file.\n", status.DefaultPluginPath)
 		}
+	case "kilo":
+		status, err := endpointhooks.InstallKilo(endpointhooks.KiloOptions{
+			Level:    endpointhooks.Level(endpointOpts.hookLevel),
+			LogPath:  cfg.LogPath,
+			UserMode: cfg.UserMode,
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(report, "Kilo Code plugin installed: %s\n", status.PluginPath)
+		if status.DefaultPluginPath != "" {
+			// Kilo loads plugins from both directories, so a stale default copy would have
+			// double-reported every event; install removed it, and the message says so.
+			fmt.Fprintln(notes, status.Message)
+		}
 	case "cline":
 		status, err := endpointhooks.InstallCline(endpointhooks.ClineOptions{
 			Level:    endpointhooks.Level(endpointOpts.hookLevel),
@@ -639,6 +654,16 @@ func uninstallEndpointHookTarget(name string, cfg endpointconfig.Config) error {
 			return err
 		}
 		fmt.Println(status.Message)
+	case "kilo":
+		status, err := endpointhooks.UninstallKilo(endpointhooks.KiloOptions{
+			Level:    endpointhooks.Level(endpointOpts.hookLevel),
+			LogPath:  cfg.LogPath,
+			UserMode: cfg.UserMode,
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Println(status.Message)
 	case "cline":
 		status, err := endpointhooks.UninstallCline(endpointhooks.ClineOptions{
 			Level:    endpointhooks.Level(endpointOpts.hookLevel),
@@ -927,6 +952,12 @@ func runEndpointHooksStatus(cmd *cobra.Command, args []string) error {
 				LogPath:  cfg.LogPath,
 				UserMode: cfg.UserMode,
 			})
+		case "kilo":
+			statuses["kilo"] = endpointhooks.KiloHookStatus(endpointhooks.KiloOptions{
+				Level:    endpointhooks.Level(endpointOpts.hookLevel),
+				LogPath:  cfg.LogPath,
+				UserMode: cfg.UserMode,
+			})
 		case "cline":
 			statuses["cline"] = endpointhooks.ClineHookStatus(endpointhooks.ClineOptions{
 				Level:    endpointhooks.Level(endpointOpts.hookLevel),
@@ -1106,6 +1137,10 @@ func runEndpointHooksStatus(cmd *cobra.Command, args []string) error {
 		case "opencode":
 			status := statuses["opencode"].(endpointhooks.OpenCodeStatus)
 			fmt.Printf("opencode plugin: installed=%t path=%s\n", status.Installed, status.PluginPath)
+			fmt.Println(status.Message)
+		case "kilo":
+			status := statuses["kilo"].(endpointhooks.KiloStatus)
+			fmt.Printf("Kilo Code plugin: installed=%t path=%s\n", status.Installed, status.PluginPath)
 			fmt.Println(status.Message)
 		case "cline":
 			status := statuses["cline"].(endpointhooks.ClineStatus)

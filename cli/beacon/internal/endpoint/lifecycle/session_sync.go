@@ -30,13 +30,14 @@ var (
 // it would be read at install and never again.
 var sessionSyncJobPathEnv = []string{
 	"COPILOT_HOME",      // GitHub Copilot CLI
-	"XDG_DATA_HOME",     // OpenCode and Devin on Linux
+	"XDG_DATA_HOME",     // OpenCode, Kilo Code and Devin on Linux
 	"HARNESS2_RUNS_DIR", // Harness²
 }
 
 // sessionSyncJobNameEnv are read as names, not paths, and recorded exactly as set: OPENCODE_DB is
-// resolved against OpenCode's data directory when relative.
-var sessionSyncJobNameEnv = []string{"OPENCODE_DB"}
+// resolved against OpenCode's data directory when relative, and KILO_DB against Kilo's.
+// KILO_DISABLE_CHANNEL_DB decides whether Kilo's channel database is used at all.
+var sessionSyncJobNameEnv = []string{"OPENCODE_DB", "KILO_DB", "KILO_DISABLE_CHANNEL_DB"}
 
 // sessionSyncJobEnv is the inventory job's environment plus the variables only a session-store
 // collector reads. System mode records nothing, like inventoryJobEnv: the process's environment is

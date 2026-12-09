@@ -111,7 +111,8 @@ func CollectionMethodForPlatform(platform string) string {
 	switch strings.ToLower(strings.TrimSpace(platform)) {
 	case "":
 		return ""
-	case "opencode", "cline", "pi", "omp", "openclaw", "prime", "omo", "amp":
+	// Kilo's plugin runs beacon-hooks with --platform kilo; kilo_code is the harness name.
+	case "opencode", "cline", "pi", "omp", "openclaw", "prime", "omo", "amp", "kilo", "kilo_code":
 		return CollectionMethodPlugin
 	default:
 		return CollectionMethodHook

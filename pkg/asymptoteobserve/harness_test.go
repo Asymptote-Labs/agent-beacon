@@ -67,7 +67,11 @@ func TestHarnessSpellingsConvergeOnCanonicalNames(t *testing.T) {
 		// @sourcegraph/amp is the old npm name; @ampcode/cli replaced it.
 		"amp": {"amp", "Amp", "AMP", "amp_cli", "amp-cli", "Amp CLI", "ampcode", "AmpCode", "amp_code", "amp-code", "Amp Code",
 			"sourcegraph_amp", "sourcegraph-amp", "Sourcegraph Amp", "@sourcegraph/amp", "@ampcode/cli", "ampcode/cli"},
-		"": {"", "   ", "\t"},
+		// Kilo Code forked OpenCode's core, but its OTLP exporter sets service.name to
+		// "opencode", so "opencode" must keep mapping to itself (see
+		// TestUnrecognizedNamesArePreserved) and never onto Kilo.
+		"kilo_code": {"kilo", "kilo_code", "kilo-code", "Kilo Code", "kilocode"},
+		"":          {"", "   ", "\t"},
 	} {
 		for _, in := range spellings {
 			if got := NormalizeHarnessName(in); got != want {
@@ -109,7 +113,7 @@ func TestCanonicalNamesAreStableUnderRenormalization(t *testing.T) {
 		"claude_code", "codex_cli", "codex_desktop", "gemini_cli", "antigravity_cli", "vscode_copilot",
 		"copilot_cli", "claude_web", "chatgpt_web", "claude_desktop", "chatgpt_desktop", "claude_cowork", "claude_agent_sdk",
 		"openclaw_gateway", "pi_cli", "omp", "cline", "qwen_code", "prime_agent", "omo_senpi", "vercel_fx",
-		"muse_code", "openhands", "grok_bot", "kiro", "goose", "deepseek_harness", "kimi_code", "auggie", "cortex_code", "junie_cli", "harness2", "amp",
+		"muse_code", "openhands", "grok_bot", "kiro", "goose", "deepseek_harness", "kimi_code", "auggie", "cortex_code", "junie_cli", "harness2", "amp", "kilo_code",
 	} {
 		if got := NormalizeHarnessName(canonical); got != canonical {
 			t.Errorf("NormalizeHarnessName(%q) = %q; a canonical name must survive being normalized again", canonical, got)
@@ -179,6 +183,8 @@ func TestLookalikeNamesAreNotAttributedToTheHarness(t *testing.T) {
 		// Three letters live inside many words, so only the exact spellings are Amp.
 		"amp": {"ampere", "amplify", "camp", "example", "timestamp", "champion", "amp_server", "amp-worker", "amps",
 			"ampcode.com", "@ampcode/plugin", "@ampcode/sdk", "sourcegraph", "cody", "google_amp", "~/.config/amp"},
+		// "kilo" is a unit prefix; only the exact spellings are Kilo Code.
+		"kilo_code": {"kilogram", "kilograms", "kilobyte", "kilobytes", "kilometer", "kilometers", "kilowatt", "kilo-"},
 	} {
 		for _, name := range names {
 			if got := NormalizeHarnessName(name); got == harness {

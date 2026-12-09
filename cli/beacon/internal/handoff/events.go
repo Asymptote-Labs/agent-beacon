@@ -190,6 +190,35 @@ func (s *openCodeSource) Events(session Session) ([]schema.Event, error) {
 	return nil, errSessionGone(session)
 }
 
+// Events reads one Kilo session back for a brief or a share, as openCodeSource.Events does, with
+// Kilo's own harness name and raw namespace.
+func (s *kiloSource) Events(session Session) ([]schema.Event, error) {
+	store, err := s.store()
+	if err != nil {
+		return nil, err
+	}
+	refs, listErr := store.List()
+	for _, ref := range refs {
+		if ref.ID != session.ID {
+			continue
+		}
+		records, err := store.Read(ref)
+		if err != nil {
+			return nil, err
+		}
+		mapped := opencodesession.MapTrace(ref, records, opencodesession.MapOptions{Harness: opencodesession.HarnessKilo})
+		events := make([]schema.Event, 0, len(mapped))
+		for _, m := range mapped {
+			events = append(events, m.Event)
+		}
+		return events, nil
+	}
+	if listErr != nil {
+		return nil, listErr
+	}
+	return nil, errSessionGone(session)
+}
+
 func (s *clineSource) Events(session Session) ([]schema.Event, error) {
 	store, err := s.store()
 	if err != nil {
