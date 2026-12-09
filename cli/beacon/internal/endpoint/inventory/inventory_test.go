@@ -501,6 +501,8 @@ func TestScanIncludesAllSupportedCurrentUserAndProjectConfigs(t *testing.T) {
 	// Cortex Code's hooks.json follows CORTEX_HOME, then SNOWFLAKE_HOME.
 	t.Setenv("CORTEX_HOME", "")
 	t.Setenv("SNOWFLAKE_HOME", "")
+	// goose's user plugin path follows an absolute GOOSE_PATH_ROOT.
+	t.Setenv("GOOSE_PATH_ROOT", "")
 	// Hermes's config.yaml follows HERMES_HOME, its data-dir suffix and, on Windows, LOCALAPPDATA.
 	hermesRoot := hermesDefaultRoot(t, home)
 
@@ -591,6 +593,10 @@ func TestScanIncludesAllSupportedCurrentUserAndProjectConfigs(t *testing.T) {
 		// above. Both can be live at once, so showing one would understate the install.
 		{runtime: "kiro", path: filepath.Join(home, ".kiro", "hooks", "beacon-endpoint.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
 		{runtime: "kiro", path: filepath.Join(work, ".kiro", "hooks", "beacon-endpoint.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
+		// goose keeps plugin hooks under .agents/plugins/beacon-endpoint/hooks/hooks.json at both
+		// scopes, with project scope shadowing user scope by plugin name.
+		{runtime: "goose", path: filepath.Join(home, ".agents", "plugins", "beacon-endpoint", "hooks", "hooks.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
+		{runtime: "goose", path: filepath.Join(work, ".agents", "plugins", "beacon-endpoint", "hooks", "hooks.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
 		// DeepSeek Harness is two files and no project entry. Both halves are reported because
 		// either one alone is inert and the runtime says nothing about it -- the Muse Code shape;
 		// the project scope is absent because dsh composes its plugin tree from the Harness home,

@@ -118,6 +118,12 @@ func TestMCPMemoryToolsSearchGetAndContext(t *testing.T) {
 	if !strings.Contains(context.Content[0].Text, "memory-1") {
 		t.Fatalf("get_memory_context missing memory: %s", context.Content[0].Text)
 	}
+	// A kind no memory can have is an error naming the kinds, not an empty result an agent would
+	// read as "no memory".
+	badKind, err := server.callTool(t.Context(), callToolParams{Name: "search_memory", Arguments: map[string]interface{}{"project_id": "project-1", "kind": "anecdote"}})
+	if err != nil || !badKind.IsError || !strings.Contains(badKind.Content[0].Text, "kind must be one of workflow") {
+		t.Fatalf("search_memory kind=anecdote = %#v, %v; want an error naming the kinds", badKind, err)
+	}
 }
 
 // An agent's memory tools only read: on an endpoint that never used memory they answer empty and

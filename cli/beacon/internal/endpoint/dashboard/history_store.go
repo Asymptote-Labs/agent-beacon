@@ -252,7 +252,7 @@ func (s *historyStore) ensureSchema() error {
 		} else if codec != historyLineCodec {
 			return fmt.Errorf("local history line encoding %q is not supported by this Beacon version; run `beacon endpoint traces reset` to start over", codec)
 		}
-		return nil
+		return s.ensureEventsRawKeysVersionColumn()
 	}
 	// auto_vacuum only takes effect before the first table exists. Incremental mode lets pruning
 	// hand pages back to the file system, so the size cap is a real bound on disk use.
@@ -315,6 +315,7 @@ func (s *historyStore) ensureSchema() error {
 			span_name TEXT NOT NULL DEFAULT '',
 			hay TEXT NOT NULL,
 			line BLOB NOT NULL,
+			raw_keys_version INTEGER NOT NULL DEFAULT 1,
 			UNIQUE (source_id, file_key, offset)
 		)`,
 		`CREATE INDEX events_by_trace ON events (source_id, trace_key, seq)`,
@@ -379,6 +380,40 @@ func (s *historyStore) ensureSchema() error {
 		if err := s.setMeta(key, value); err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func (s *historyStore) ensureEventsRawKeysVersionColumn() error {
+	rows, err := s.db.Query(`PRAGMA table_info(events)`)
+	if err != nil {
+		return err
+	}
+	hasColumn := false
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull int
+		var dfltValue sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dfltValue, &pk); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		if name == "raw_keys_version" {
+			hasColumn = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return err
+	}
+	_ = rows.Close()
+	if hasColumn {
+		return nil
+	}
+	if _, err := s.db.Exec(`ALTER TABLE events ADD COLUMN raw_keys_version INTEGER NOT NULL DEFAULT 1`); err != nil && !strings.Contains(err.Error(), "duplicate column name") {
+		return err
 	}
 	return nil
 }

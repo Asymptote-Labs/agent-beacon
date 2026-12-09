@@ -1021,7 +1021,7 @@ func (e Event) Validate() error {
 		return errors.New("event.fidelity must be observed or inferred")
 	}
 	if e.Harness.CollectionMethod != "" && !ValidCollectionMethod(e.Harness.CollectionMethod) {
-		return errors.New("harness.collection_method must be hook, otlp, plugin, poll, or gateway")
+		return errors.New("harness.collection_method must be hook, otlp, plugin, poll, gateway, or proxy")
 	}
 	if e.Content != nil && e.Content.Retention != "" {
 		switch e.Content.Retention {

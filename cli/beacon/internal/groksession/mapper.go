@@ -21,17 +21,34 @@ import (
 // assistant line that may already have been collected on an earlier sweep. What opts controls is
 // what gets *emitted* -- everything at or below the cursor is rebuilt for context and dropped -- so
 // a session that grew since the last sweep yields only the records that grew.
+//
+// The conversation comes from updates.jsonl when the session has one, and from chat_history.jsonl
+// otherwise, unless opts.Conversation names the file. Both hold the same prompts, replies and tool
+// calls, so only one is ever read. updates.jsonl is the one Grok calls the session's authoritative
+// log, and every line of it carries the time it was written, where chat_history.jsonl carries none
+// and its events can only be stamped with the time of the sync.
 func MapSession(data SessionData, opts MapOptions) []MappedEvent {
+	return mapSession(data, opts).out
+}
+
+// mapSession is MapSession, returning the mapper so the collector also learns whether records
+// were held back for a later sweep (mapper.held).
+func mapSession(data SessionData, opts MapOptions) *mapper {
+	conversation := opts.conversationOf(data)
 	m := &mapper{
 		data:       data,
 		opts:       opts,
+		useUpdates: conversation == ConversationUpdates,
+		deferred:   conversation == "",
 		toolByID:   map[string]ToolCall{},
 		toolOutput: map[string]string{},
 	}
-	for _, msg := range data.Chat {
-		if msg.Type == "assistant" {
-			for _, call := range msg.ToolCalls {
-				m.toolByID[call.ID] = call
+	if conversation == ConversationChat {
+		for _, msg := range data.Chat {
+			if msg.Type == "assistant" {
+				for _, call := range msg.ToolCalls {
+					m.toolByID[call.ID] = call
+				}
 			}
 		}
 	}
@@ -40,23 +57,43 @@ func MapSession(data SessionData, opts MapOptions) []MappedEvent {
 		switch v := item.value.(type) {
 		case ChatMessage:
 			m.consumeChat(v)
+		case updateItem:
+			m.consumeUpdate(v)
 		case LifecycleEvent:
 			m.consumeLifecycle(v)
 		}
 	}
-	return m.out
+	return m
 }
 
 type mapper struct {
-	data       SessionData
-	opts       MapOptions
-	out        []MappedEvent
-	toolByID   map[string]ToolCall
-	toolOutput map[string]string
+	data SessionData
+	opts MapOptions
+	// useUpdates is set when the conversation is read from updates.jsonl rather than
+	// chat_history.jsonl.
+	useUpdates bool
+	// deferred is set while it cannot yet be told which file the conversation is read from
+	// (conversationOf); nothing but session.started is mapped until it can.
+	deferred bool
+	// held is set when records were left for a later sweep, to be mapped once they are settled
+	// even if the session is not written again: a reply that may still be streaming, or events.jsonl
+	// rows of a turn updates.jsonl may not have finished reporting (lifecycleRows).
+	held bool
+	// lifecycleDecided is the last events.jsonl line through which every row has been decided:
+	// mapped, or left out for good (lifecycleRows). The collector moves its cursor past it once the
+	// rows' events are written, so a row left out is not decided again after a rewrite of
+	// updates.jsonl takes away what it was left out for.
+	lifecycleDecided int
+	out              []MappedEvent
+	toolByID         map[string]ToolCall
+	toolOutput       map[string]string
 	// chatLine and chatOrdinal number the events mapped from one chat_history.jsonl line, so each
-	// is named by where it was read (see chatEventID).
-	chatLine    int
-	chatOrdinal int
+	// is named by where it was read (see chatEventID); updatesLine and updatesOrdinal do the same
+	// for updates.jsonl.
+	chatLine       int
+	chatOrdinal    int
+	updatesLine    int
+	updatesOrdinal int
 }
 
 type orderedItem struct {
@@ -65,13 +102,85 @@ type orderedItem struct {
 	value interface{}
 }
 
+// conversationOf is the file the conversation of data is read from under o, or "" while that
+// cannot be told yet.
+//
+// A session without updates.jsonl is read from chat_history.jsonl -- and the collector keeps it
+// there (Cursor.Conversation) -- only once it is clear Grok will not write updates.jsonl for it:
+// chat_history.jsonl holds a reply, which the grok 1.x CLI writes only after updates.jsonl has the
+// prompt and the reply streamed into it, or the session has gone unwritten for pendingTurnSettle.
+// Before that, a 1.x session can be caught after Grok wrote its system and <user_info> lines to
+// chat_history.jsonl and before the first line of updates.jsonl, and pinning it to
+// chat_history.jsonl then would lose every later turn's times, prompt ids and token usage.
+func (o MapOptions) conversationOf(data SessionData) Conversation {
+	switch {
+	case o.Conversation != "":
+		return o.Conversation
+	case data.UpdatesLines > 0:
+		return ConversationUpdates
+	case sessionSettled(data, o):
+		return ConversationChat
+	}
+	for _, msg := range data.Chat {
+		if msg.Type == "assistant" {
+			return ConversationChat
+		}
+	}
+	return ""
+}
+
+// AlternateMapOptions is opts reading the session's conversation from its other file, for a caller
+// that has to match events named before Beacon read the file opts reads (a trace shared under
+// chat_history.jsonl's ids, continued after the upgrade that reads updates.jsonl). ok is false for
+// a session with only one of the two.
+func AlternateMapOptions(data SessionData, opts MapOptions) (_ MapOptions, ok bool) {
+	if data.ChatLines == 0 || data.UpdatesLines == 0 {
+		return opts, false
+	}
+	if opts.conversationOf(data) == ConversationUpdates {
+		opts.Conversation = ConversationChat
+	} else {
+		opts.Conversation = ConversationUpdates
+	}
+	return opts, true
+}
+
 func (m *mapper) orderedItems() []orderedItem {
-	items := make([]orderedItem, 0, len(m.data.Chat)+len(m.data.Lifecycle))
-	for _, msg := range m.data.Chat {
-		items = append(items, orderedItem{seq: msg.Index * 100, value: msg})
+	items := make([]orderedItem, 0, len(m.data.Chat)+len(m.data.Updates)+len(m.data.Lifecycle))
+	var skip map[int]bool
+	heldFrom := 0
+	if m.deferred {
+		// The session is read again until the file is known. events.jsonl rows wait too, since which
+		// of them updates.jsonl would report again is not known yet.
+		m.held = true
+		return items
+	}
+	if m.useUpdates {
+		settled := sessionSettled(m.data, m.opts)
+		updates, tailHeld := buildUpdateItems(m.data.Updates, settled)
+		plan := lifecycleRows(m.data, settled)
+		skip, heldFrom = plan.skip, plan.heldFrom
+		m.held = tailHeld || plan.retry
+		for _, item := range updates {
+			// Nothing is mapped that happened at or after a row held back: a reader that names the
+			// last event it has (a share's LastEventID) would otherwise be past the held row, and
+			// never take it once it is released.
+			if heldFrom > 0 && !plan.heldAt.IsZero() && !item.at.IsZero() && !item.at.Before(plan.heldAt) {
+				break
+			}
+			items = append(items, orderedItem{ts: item.at, seq: item.first * 100, value: item})
+		}
+	} else {
+		for _, msg := range m.data.Chat {
+			items = append(items, orderedItem{seq: msg.Index * 100, value: msg})
+		}
 	}
 	for _, ev := range m.data.Lifecycle {
-		if ev.Type == "turn_started" {
+		if heldFrom > 0 && ev.Index >= heldFrom {
+			break
+		}
+		m.lifecycleDecided = ev.Index
+		if ev.Type == "turn_started" || skip[ev.Index] {
 			continue
 		}
 		items = append(items, orderedItem{ts: parseTime(ev.TS), seq: ev.Index*100 + 50, value: ev})
@@ -130,7 +239,7 @@ func (m *mapper) consumeChat(msg ChatMessage) {
 			m.append(ev, SourceChat, msg.Index)
 		}
 		for _, call := range msg.ToolCalls {
-			ev := m.toolCallEvent(call, msg.Index)
+			ev := m.toolCallEvent("", call)
 			ev.Model = model
 			m.append(ev, SourceChat, msg.Index)
 		}
@@ -141,7 +250,7 @@ func (m *mapper) consumeChat(msg ChatMessage) {
 			output = log
 		}
 		m.toolOutput[msg.ToolCallID] = output
-		ev := m.toolResultEvent(call, msg.ToolCallID, output)
+		ev := m.toolResultEvent("", call, msg.ToolCallID, output)
 		m.append(ev, SourceChat, msg.Index)
 	}
 }
@@ -220,10 +329,12 @@ func (m *mapper) emitLifecycleStart() {
 	m.append(ev, SourceSession, 0)
 }
 
-func (m *mapper) toolCallEvent(call ToolCall, seq int) schema.Event {
+// toolCallEvent and toolResultEvent are stamped with ts, or with the time of the sync when it is
+// empty, as it is for a chat_history.jsonl line.
+func (m *mapper) toolCallEvent(ts string, call ToolCall) schema.Event {
 	args := decodeArgs(call.Arguments)
 	action := actionForTool(call.Name, false)
-	ev := m.base("", action, categoryForAction(action), schema.SeverityInfo, schema.FidelityObserved, "Grok tool invoked")
+	ev := m.base(ts, action, categoryForAction(action), schema.SeverityInfo, schema.FidelityObserved, "Grok tool invoked")
 	ev.Tool = &schema.ToolInfo{Name: call.Name}
 	if command := stringArg(args, "command"); command != "" {
 		ev.Tool.Command = command
@@ -240,10 +351,10 @@ func (m *mapper) toolCallEvent(call ToolCall, seq int) schema.Event {
 	return ev
 }
 
-func (m *mapper) toolResultEvent(call ToolCall, callID, output string) schema.Event {
+func (m *mapper) toolResultEvent(ts string, call ToolCall, callID, output string) schema.Event {
 	args := decodeArgs(call.Arguments)
 	action := actionForTool(call.Name, true)
-	ev := m.base("", action, categoryForAction(action), schema.SeverityInfo, schema.FidelityObserved, "Grok tool completed")
+	ev := m.base(ts, action, categoryForAction(action), schema.SeverityInfo, schema.FidelityObserved, "Grok tool completed")
 	ev.Tool = &schema.ToolInfo{Name: call.Name}
 	if command := stringArg(args, "command"); command != "" {
 		ev.Tool.Command = command
@@ -295,6 +406,9 @@ func (m *mapper) append(ev schema.Event, kind SourceKind, line int) {
 	if kind == SourceChat && ev.Event.ID == "" {
 		ev.Event.ID = m.chatEventID(ev, line)
 	}
+	if kind == SourceUpdates && ev.Event.ID == "" {
+		ev.Event.ID = m.updatesEventID(ev, line)
+	}
 	if m.collected(kind, line) {
 		return
 	}
@@ -336,6 +450,8 @@ func (m *mapper) collected(kind SourceKind, line int) bool {
 		return line <= m.opts.MinChatLine
 	case SourceLifecycle:
 		return line <= m.opts.MinLifecycleLine
+	case SourceUpdates:
+		return line <= m.opts.MinUpdatesLine
 	case SourceSession:
 		return m.opts.SkipStarted
 	default:

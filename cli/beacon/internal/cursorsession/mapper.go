@@ -28,7 +28,30 @@ type MapOptions struct {
 	CompactionID string
 }
 
+// Profile names the runtime the events of a mapped trace belong to. Cursor's own traces map under
+// cursorProfile; a runtime that runs Cursor's agent engine and writes the same transcripts maps
+// them under its own, so its events carry its harness name, read in its words, and take ids of
+// their own rather than the ones Cursor's sync would give the same records.
+type Profile struct {
+	// Harness is the harness.name the events carry.
+	Harness string
+	// Label begins each event's message ("Cursor prompt submitted").
+	Label string
+	// RawKey is the key of the event.raw entry that locates the source record, and prefixes the
+	// error type of a session error.
+	RawKey string
+	// EventID turns a record's coordinate into its event id.
+	EventID func(key string) string
+}
+
+var cursorProfile = Profile{Harness: Harness, Label: "Cursor", RawKey: "cursor", EventID: cursorEventID}
+
 func MapTrace(ref TraceRef, records []Record, opts MapOptions) []MappedEvent {
+	return MapTraceAs(cursorProfile, ref, records, opts)
+}
+
+// MapTraceAs maps a trace's records as MapTrace does, under p.
+func MapTraceAs(p Profile, ref TraceRef, records []Record, opts MapOptions) []MappedEvent {
 	var out []MappedEvent
 	for _, record := range records {
 		// A compaction is not positioned among the bubbles: it describes the composer as a whole
@@ -42,12 +65,12 @@ func MapTrace(ref TraceRef, records []Record, opts MapOptions) []MappedEvent {
 		} else if record.Order <= opts.MinOrder {
 			continue
 		}
-		ev, ok := mapRecord(ref, record)
+		ev, ok := mapRecord(p, ref, record)
 		if !ok {
 			continue
 		}
 		key := fmt.Sprintf("%s:%s:%d:%s:%s", ref.Kind, ref.ID, record.Order, record.NativeID, record.Type)
-		ev.Event.ID = cursorEventID(key)
+		ev.Event.ID = p.EventID(key)
 		mapped := MappedEvent{SourceOrder: record.Order, Event: ev}
 		if isCompaction {
 			mapped.CompactionID = record.NativeID
@@ -55,8 +78,8 @@ func MapTrace(ref TraceRef, records []Record, opts MapOptions) []MappedEvent {
 		out = append(out, mapped)
 		// The link shares its prompt's record, so a sync that resumes from that record's order
 		// never splits the pair.
-		if link, ok := handoffLink(ref, record); ok {
-			link.Event.ID = cursorEventID(key + ":handoff")
+		if link, ok := handoffLink(p, ref, record); ok {
+			link.Event.ID = p.EventID(key + ":handoff")
 			out = append(out, MappedEvent{SourceOrder: record.Order, Event: link})
 		}
 	}
@@ -64,7 +87,7 @@ func MapTrace(ref TraceRef, records []Record, opts MapOptions) []MappedEvent {
 }
 
 // handoffLink is the session.handoff event for a prompt that carries the handoff marker.
-func handoffLink(ref TraceRef, record Record) (schema.Event, bool) {
+func handoffLink(p Profile, ref TraceRef, record Record) (schema.Event, bool) {
 	if record.Type != "user_message" {
 		return schema.Event{}, false
 	}
@@ -72,13 +95,13 @@ func handoffLink(ref TraceRef, record Record) (schema.Event, bool) {
 	if !ok {
 		return schema.Event{}, false
 	}
-	link := baseEvent(ref, record, "session.handoff", "session", schema.SeverityInfo, schema.FidelityObserved, "Session continued from a "+info.SourceHarness+" session")
+	link := baseEvent(p, ref, record, "session.handoff", "session", schema.SeverityInfo, schema.FidelityObserved, "Session continued from a "+info.SourceHarness+" session")
 	link.Handoff = &info
 	return link, true
 }
 
-func mapRecord(ref TraceRef, record Record) (schema.Event, bool) {
-	ev := baseEvent(ref, record, "tool.completed", "tool", schema.SeverityInfo, schema.FidelityObserved, "Cursor session event")
+func mapRecord(p Profile, ref TraceRef, record Record) (schema.Event, bool) {
+	ev := baseEvent(p, ref, record, "tool.completed", "tool", schema.SeverityInfo, schema.FidelityObserved, p.Label+" session event")
 	switch record.Type {
 	case "user_message":
 		if strings.TrimSpace(record.Content) == "" {
@@ -86,7 +109,7 @@ func mapRecord(ref TraceRef, record Record) (schema.Event, bool) {
 		}
 		ev.Event.Action = "prompt.submitted"
 		ev.Event.Category = "prompt"
-		ev.Message = "Cursor prompt submitted"
+		ev.Message = p.Label + " prompt submitted"
 		ev.Prompt = &schema.PromptInfo{Text: record.Content}
 		ev.Content = asymptoteobserve.RetainedContent(record.Content, asymptoteobserve.DefaultStringLimit)
 		ev.GenAI = withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
@@ -98,7 +121,7 @@ func mapRecord(ref TraceRef, record Record) (schema.Event, bool) {
 		}
 		ev.Event.Action = "agent.message"
 		ev.Event.Category = "session"
-		ev.Message = "Cursor agent message"
+		ev.Message = p.Label + " agent message"
 		ev.Content = asymptoteobserve.RetainedContent(record.Content, asymptoteobserve.DefaultRawStringLimit)
 		ev.GenAI = withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
 			genAI.Output = &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(record.Content)}
@@ -109,7 +132,7 @@ func mapRecord(ref TraceRef, record Record) (schema.Event, bool) {
 		}
 		ev.Event.Action = "agent.reasoning"
 		ev.Event.Category = "session"
-		ev.Message = "Cursor agent reasoning"
+		ev.Message = p.Label + " agent reasoning"
 		ev.Content = asymptoteobserve.RetainedContent(record.Content, asymptoteobserve.DefaultStringLimit)
 		ev.GenAI = withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
 			genAI.Output = &schema.GenAIOutputInfo{Messages: []interface{}{
@@ -124,10 +147,10 @@ func mapRecord(ref TraceRef, record Record) (schema.Event, bool) {
 	case "tool_call":
 		ev.Event.Action = "tool.invoked"
 		ev.Event.Category = "tool"
-		ev.Message = "Cursor tool invoked"
+		ev.Message = p.Label + " tool invoked"
 		applyTool(&ev, record)
 	case "tool_result":
-		action, category, message := classifyTool(record)
+		action, category, message := classifyTool(p, record)
 		ev.Event.Action = action
 		ev.Event.Category = category
 		ev.Message = message
@@ -148,12 +171,12 @@ func mapRecord(ref TraceRef, record Record) (schema.Event, bool) {
 		ev.Event.Action = "tool.failed"
 		ev.Event.Category = "tool"
 		ev.Severity = schema.SeverityHigh
-		ev.Message = firstNonEmpty(record.Content, "Cursor session error")
-		ev.Error = &schema.ErrorInfo{Type: "cursor_session_error"}
+		ev.Message = firstNonEmpty(record.Content, p.Label+" session error")
+		ev.Error = &schema.ErrorInfo{Type: p.RawKey + "_session_error"}
 	case "system_event":
 		ev.Event.Action = "session.compacting"
 		ev.Event.Category = "session"
-		ev.Message = "Cursor compacted session history"
+		ev.Message = p.Label + " compacted session history"
 	default:
 		return schema.Event{}, false
 	}
@@ -169,11 +192,11 @@ func mapRecord(ref TraceRef, record Record) (schema.Event, bool) {
 	if len(record.Data) > 0 {
 		raw["data"] = record.Data
 	}
-	ev.Raw = map[string]interface{}{"cursor": raw}
+	ev.Raw = map[string]interface{}{p.RawKey: raw}
 	return ev, true
 }
 
-func baseEvent(ref TraceRef, record Record, action, category string, severity schema.Severity, fidelity, message string) schema.Event {
+func baseEvent(p Profile, ref TraceRef, record Record, action, category string, severity schema.Severity, fidelity, message string) schema.Event {
 	ev := schema.NewEvent(schema.NewEventOptions{
 		Action:   action,
 		Category: category,
@@ -182,7 +205,7 @@ func baseEvent(ref TraceRef, record Record, action, category string, severity sc
 		Message:  message,
 		Origin:   schema.OriginLocal,
 		Harness: schema.HarnessInfo{
-			Name:             Harness,
+			Name:             p.Harness,
 			CollectionMethod: schema.CollectionMethodPoll,
 		},
 	})
@@ -233,27 +256,27 @@ func applyTool(ev *schema.Event, record Record) {
 	})
 }
 
-func classifyTool(record Record) (action, category, message string) {
+func classifyTool(p Profile, record Record) (action, category, message string) {
 	name := strings.ToLower(record.ToolName)
 	switch {
 	case strings.HasPrefix(name, "mcp_") || strings.Contains(name, "__"):
-		return "mcp.tool_invoked", "mcp", "Cursor MCP tool invoked"
+		return "mcp.tool_invoked", "mcp", p.Label + " MCP tool invoked"
 	case commandFromArgs(record.Args) != "" || strings.Contains(name, "terminal") || strings.Contains(name, "command") || strings.Contains(name, "bash") || strings.Contains(name, "shell"):
-		return "command.executed", "command", "Cursor command executed"
+		return "command.executed", "command", p.Label + " command executed"
 	case pathFromArgs(record.Args) != "":
 		if strings.Contains(name, "read") || strings.Contains(name, "grep") || strings.Contains(name, "search") || strings.Contains(name, "list") {
-			return "file.read", "file", "Cursor file read"
+			return "file.read", "file", p.Label + " file read"
 		}
 		if strings.Contains(name, "write") || strings.Contains(name, "create") {
-			return "file.created", "file", "Cursor file created"
+			return "file.created", "file", p.Label + " file created"
 		}
 		if strings.Contains(name, "edit") || strings.Contains(name, "delete") || strings.Contains(name, "apply") {
-			return "file.modified", "file", "Cursor file modified"
+			return "file.modified", "file", p.Label + " file modified"
 		}
 	case record.Status == "error":
-		return "tool.failed", "tool", "Cursor tool failed"
+		return "tool.failed", "tool", p.Label + " tool failed"
 	}
-	return "tool.completed", "tool", "Cursor tool completed"
+	return "tool.completed", "tool", p.Label + " tool completed"
 }
 
 func applyCommand(ev *schema.Event, record Record) {

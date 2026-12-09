@@ -1,0 +1,15 @@
+{
+  "hookEventName": "post_compact",
+  "sessionId": "cf7ee78a-69dd-4082-9984-088d9ca492dc",
+  "cwd": "/private/tmp/grok-sa-cap/repo",
+  "workspaceRoot": "/private/tmp/grok-sa-cap/repo",
+  "timestamp": "2026-12-08T19:38:44.462573+00:00",
+  "transcriptPath": "/Users/dev/.grok/agent-host/projects/private-tmp-grok-sa-cap-repo/agent-transcripts/cf7ee78a-69dd-4082-9984-088d9ca492dc/cf7ee78a-69dd-4082-9984-088d9ca492dc.jsonl",
+  "promptId": "94048a44-b0a4-4ba5-9937-a5da61ca7dba",
+  "permissionMode": "bypassPermissions",
+  "source": "manual",
+  "hook_event_name": "PostCompact",
+  "session_id": "cf7ee78a-69dd-4082-9984-088d9ca492dc",
+  "transcript_path": "/Users/dev/.grok/agent-host/projects/private-tmp-grok-sa-cap-repo/agent-transcripts/cf7ee78a-69dd-4082-9984-088d9ca492dc/cf7ee78a-69dd-4082-9984-088d9ca492dc.jsonl",
+  "permission_mode": "bypassPermissions"
+}

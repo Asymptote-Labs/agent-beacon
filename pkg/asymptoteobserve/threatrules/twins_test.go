@@ -135,9 +135,13 @@ func TestPackCopiesAgree(t *testing.T) {
 
 	t.Run("hosts but the default registry", func(t *testing.T) {
 		const open = `https://([^\s/:'\"?#`
+		// Three copies each: package-install-from-untrusted-source asks an index or registry
+		// option among an installer's words, untrusted_install_source asks the text of a line,
+		// and untrusted_package_install asks a package_installs entry's registry. CEL cannot take
+		// the value out of the words for one predicate to test, so each spells the hosts.
 		want := map[string]int{
-			"https://" + anyHostBut("pypi.org"):                                   2,
-			"https://" + anyHostBut("registry.npmjs.org", "registry.yarnpkg.com"): 2,
+			"https://" + anyHostBut("pypi.org"):                                   3,
+			"https://" + anyHostBut("registry.npmjs.org", "registry.yarnpkg.com"): 3,
 		}
 		got := map[string]int{}
 		for _, p := range allPatterns {

@@ -139,7 +139,7 @@ func (subject handoffSubject) brief() (handoff.Brief, error) {
 	if err != nil {
 		return handoff.Brief{}, err
 	}
-	events, err := handoff.Events(handoffSources(dirs), session)
+	events, err := handoff.BriefEvents(handoffSources(dirs), session)
 	if err == nil {
 		return handoff.BuildBrief(session, events, handoff.FromSessionStore, handoffNow()), nil
 	}
@@ -189,6 +189,9 @@ type handoffExportResult struct {
 func runHandoffExport(cmd *cobra.Command, args []string) error {
 	if handoffOpts.print && strings.TrimSpace(handoffOpts.outputDir) != "" {
 		return fmt.Errorf("--print and --output-dir cannot be combined")
+	}
+	if handoffOpts.print && handoffOpts.jsonOutput {
+		return fmt.Errorf("--print and --json cannot be combined")
 	}
 	brief, err := loadHandoffBrief(args[0])
 	if err != nil {

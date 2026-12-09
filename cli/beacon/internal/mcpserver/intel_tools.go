@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
-	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/agentskills"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/inventory"
@@ -265,17 +263,9 @@ func (s *Server) checkInstalled(ctx context.Context, args map[string]interface{}
 	return report, nil
 }
 
-// beaconSkill reports whether an inventoried skill is one Beacon installed: one of its skill
-// names, in a user-level directory carrying Beacon's marker. Beacon never installs project
-// skills, so a repository's own skill directories are never taken for Beacon's or read for it.
+// beaconSkill reports whether an inventoried skill is one Beacon installed (intel.BeaconSkill).
 func beaconSkill(names []string) func(inventory.Skill) bool {
-	known := map[string]bool{}
-	for _, name := range names {
-		known[name] = true
-	}
-	return func(s inventory.Skill) bool {
-		return known[strings.TrimSpace(s.SkillName)] && s.SourceScope == inventory.ScopeUser && s.ManifestPath != "" && agentskills.Managed(filepath.Dir(s.ManifestPath))
-	}
+	return intel.BeaconSkill(names)
 }
 
 // intelTools lists the Beacon Intel tools, for doctor and tests.

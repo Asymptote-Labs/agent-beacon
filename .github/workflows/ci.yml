@@ -382,6 +382,30 @@ jobs:
           go vet ./...
           go test ./...
 
+  netproxy:
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS is where beacon-netd runs first, and the only platform where the attribution test
+        # can name the process behind a real socket.
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-go
+        with:
+          go-version-file: netproxy/go.mod
+          modules: |
+            netproxy
+      # Hermetic: the real proxy runs between real TLS clients and fake upstream servers on
+      # loopback, a fake claude.ai among them. The PAC test runs the generated script under the
+      # runner's Node.
+      - name: Test netproxy
+        working-directory: netproxy
+        run: |
+          go vet ./...
+          go test -race ./...
+
   terraform:
     runs-on: ubuntu-latest
     steps:
@@ -641,7 +665,6 @@ jobs:
             'internal/endpoint/gcs'       = 'the Vector pack writes Windows log paths into TOML basic strings unescaped (see above)'
             'internal/endpoint/s3'        = 'the Vector pack writes Windows log paths into TOML basic strings unescaped (see above)'
             'internal/gitlink'            = 'shell-path tests treat /abs paths as absolute, a file:// URI test has no drive-letter form, and the cleanup-deadline test times out'
-            'internal/handoff'            = 'detached-launch tests use /opt/beacon/bin/beacon, which is not absolute on Windows, and the cancel test sees the terminal start the runtime'
           }
           $module = (go list -m)
           $all = @(go list ./...)
@@ -857,6 +880,7 @@ jobs:
           modules: |
             cli/beacon
             cli/beacon-hooks
+            netproxy
       - name: Validate packaging scripts
         run: |
           test -x packaging/macos/install-endpoint.sh
@@ -870,9 +894,12 @@ jobs:
           mkdir -p /tmp/beacon-collector
           printf '#!/bin/sh\nexit 0\n' > /tmp/beacon-collector/beacon-otelcol
           chmod +x /tmp/beacon-collector/beacon-otelcol
-          OUT_DIR=/tmp/beacon-pkg BEACON_COLLECTOR=/tmp/beacon-collector/beacon-otelcol packaging/macos/build-pkg.sh
+          # beacon-netd is built as the release builds it, with cgo for launch_activate_socket.
+          (cd netproxy && CGO_ENABLED=1 go build -trimpath -ldflags "-s -w" -o /tmp/beacon-netd/beacon-netd ./cmd/beacon-netd)
+          OUT_DIR=/tmp/beacon-pkg BEACON_COLLECTOR=/tmp/beacon-collector/beacon-otelcol BEACON_NETD_BIN=/tmp/beacon-netd/beacon-netd packaging/macos/build-pkg.sh
           pkgutil --payload-files /tmp/beacon-pkg/*.pkg | awk '$0 == "./opt/beacon/bin/beacon" { found = 1 } END { exit !found }'
           pkgutil --payload-files /tmp/beacon-pkg/*.pkg | awk '$0 == "./opt/beacon/bin/beacon-otelcol" { found = 1 } END { exit !found }'
+          pkgutil --payload-files /tmp/beacon-pkg/*.pkg | awk '$0 == "./opt/beacon/bin/beacon-netd" { found = 1 } END { exit !found }'
       - name: Endpoint install smoke test
         run: sh packaging/macos/smoke-endpoint.sh
 

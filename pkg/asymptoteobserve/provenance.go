@@ -4,7 +4,7 @@ import "strings"
 
 // Provenance: how Beacon came to know a thing, recorded alongside the thing itself.
 //
-// Beacon collects from runtimes over five different mechanisms whose fidelity differs by roughly
+// Beacon collects from runtimes over six different mechanisms whose fidelity differs by roughly
 // an order of magnitude. A Claude Code `PermissionRequest` hook hands Beacon a typed payload that
 // names the operation. A Codex OTLP log record hands it a body string that Beacon has to classify
 // by substring match, with a catch-all that lands on `tool.invoked` when nothing matches. Both
@@ -47,6 +47,12 @@ const (
 	// the model asked for and tool results what the client sent back, so actions it derives from
 	// them are inferred, and the endpoint and user are the gateway's view of the caller.
 	CollectionMethodGateway = "gateway"
+	// CollectionMethodProxy is beacon-netd, a proxy on the endpoint that decrypts the connections
+	// a desktop app or browser opens to a listed AI host and reads the conversation from the
+	// app's own traffic. Like gateway it sees requests and replies rather than the app's
+	// lifecycle, but it runs on the endpoint and names the account and program that opened each
+	// connection, so its user is the person and not a service's caller.
+	CollectionMethodProxy = "proxy"
 )
 
 const (
@@ -63,12 +69,12 @@ const (
 	FidelityInferred = "inferred"
 )
 
-// ValidCollectionMethod reports whether value is one of the five defined methods. The empty
+// ValidCollectionMethod reports whether value is one of the six defined methods. The empty
 // string is not a method and is rejected here; callers that allow "unset" check for it first,
 // which is what Validate does.
 func ValidCollectionMethod(value string) bool {
 	switch value {
-	case CollectionMethodHook, CollectionMethodOTLP, CollectionMethodPlugin, CollectionMethodPoll, CollectionMethodGateway:
+	case CollectionMethodHook, CollectionMethodOTLP, CollectionMethodPlugin, CollectionMethodPoll, CollectionMethodGateway, CollectionMethodProxy:
 		return true
 	}
 	return false

@@ -357,6 +357,7 @@ func candidates(home, wd string) []candidate {
 	items = append(items, museCandidates(home)...)
 	items = append(items, openHandsCandidates(home, wd)...)
 	items = append(items, kiroCandidates(home, wd)...)
+	items = append(items, gooseCandidates(home, wd)...)
 	items = append(items, dshCandidates(home)...)
 	items = append(items, kimiCandidates(home)...)
 	items = append(items, cortexCandidates(home, wd)...)
@@ -717,6 +718,34 @@ func kiroCandidates(home, wd string) []candidate {
 		{runtime: "kiro", path: filepath.Join(kiroUserDir(home), "hooks", "beacon-endpoint.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
 		{runtime: "kiro", path: filepath.Join(wd, ".kiro", "hooks", "beacon-endpoint.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
 	}
+}
+
+// gooseCandidates covers Beacon's goose plugin hooks file at both user and project scopes.
+//
+// The user path comes from hooks.GoosePluginPathForHome so an absolute GOOSE_PATH_ROOT relocates
+// it identically to the installer while a relative value is ignored. Both scopes are listed
+// because a project-scope `beacon-endpoint` plugin replaces the user-scope one by name.
+func gooseCandidates(home, wd string) []candidate {
+	items := []candidate{}
+	if path, err := hooks.GoosePluginPathForHome(home, hooks.LevelUser); err == nil {
+		items = append(items, candidate{
+			runtime: "goose",
+			path:    path,
+			scope:   ScopeUser,
+			format:  formatJSON,
+			kind:    KindHookConfig,
+		})
+	}
+	if wd != "" {
+		items = append(items, candidate{
+			runtime: "goose",
+			path:    filepath.Join(wd, ".agents", "plugins", "beacon-endpoint", "hooks", "hooks.json"),
+			scope:   ScopeProject,
+			format:  formatJSON,
+			kind:    KindHookConfig,
+		})
+	}
+	return items
 }
 
 // dshCandidates covers both halves of a DeepSeek Harness install.
@@ -1347,6 +1376,11 @@ func beaconManaged(item candidate, data []byte) bool {
 	// keys on, and what survives someone renaming the hooks inside the file.
 	case "kiro":
 		return strings.Contains(text, "--platform kiro") || strings.Contains(text, "--platform=kiro")
+	// Matched on the hook command rather than on a custom marker, because goose's hooks.json
+	// follows the Open Plugins schema with no extra top-level keys, and the command is the same
+	// evidence the installer and uninstall check.
+	case "goose":
+		return strings.Contains(text, "--platform goose") || strings.Contains(text, "--platform=goose")
 	// Two files with two different tells, both matched by one case because both are DeepSeek
 	// Harness's -- the Muse Code shape. The hooks file carries the hook command, since Beacon owns
 	// it outright; cordis.patch.yml carries neither a command nor a Beacon marker, because Beacon

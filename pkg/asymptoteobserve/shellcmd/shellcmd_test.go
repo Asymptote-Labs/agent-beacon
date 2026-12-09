@@ -612,6 +612,11 @@ func TestUnwrapped(t *testing.T) {
 		{"mise exec node@22", "mise", true, []string{"mise", "exec"}},
 		{"mise exec -c 'git mv a b'", "mise", true, []string{"mise", "exec"}},
 		{"mise run check", "mise", true, []string{"mise", "run"}},
+		// beacon packages run checks an install, then runs it.
+		{"beacon packages run -- npm i left-pad", "npm", true, []string{"npm", "i"}},
+		{"beacon packages run --strict --fail-on warn --fail-on-vuln=high -- pip install x", "pip", true, []string{"pip", "install"}},
+		{"/opt/beacon/bin/beacon packages run --allow-unchecked npm i x", "npm", true, []string{"npm", "i"}},
+		{"beacon packages check -- npm i x", "beacon", true, []string{"beacon", "packages"}},
 		// The test command.
 		{`[ -f "$f" ]`, "[", true, []string{"[", "-f"}},
 	} {

@@ -13,7 +13,7 @@ The commands are grouped by resource:
 - `beacon memory list|show` for approved memory
 - `beacon memory evaluations run|list|show`
 - `beacon memory candidates list|show|create|approve|reject|supersede`
-- `beacon memory skills preview|install`
+- `beacon memory skills preview|install|list`
 
 All subcommands accept the common endpoint and project-scope flags:
 
@@ -146,8 +146,14 @@ List and inspect stored evaluations:
 
 ```bash
 beacon memory evaluations list --limit 25
+beacon memory evaluations list --status failed
 beacon memory evaluations show <evaluation-id>
 ```
+
+`--status` takes `completed` or `failed`. A run stops at the first trace the evaluator cannot
+score and keeps it as a `failed` evaluation with the error. Retry it with
+`beacon memory evaluations run --trace <trace-id>`: a retry that succeeds replaces the failed
+evaluation, and a failure never replaces a completed one. `--dry-run` stores nothing.
 
 ## Write a candidate yourself
 
@@ -188,6 +194,10 @@ Filter candidate review queues:
 beacon memory candidates list --state candidate --kind workflow
 beacon memory candidates list -q "package smoke"
 ```
+
+`--state` takes `candidate`, `approved`, `rejected`, or `superseded`. `--kind`, here and on
+`beacon memory list`, takes `workflow`, `correction`, `debugging_pattern`, `gotcha`, or
+`convention`. Any other value is an error rather than an empty list.
 
 Inspect one candidate:
 
@@ -258,10 +268,13 @@ beacon memory list --tag ci --tag macos
 beacon memory show <memory-id>
 ```
 
-`-q` matches every term against the memory ID, title, body, and kind. `--tag` keeps only
-memory carrying every listed tag; repeat it or comma-separate (`--tag ci,macos`). Tags
-compare case-insensitively, and `--limit` and `--page` count only matching memory.
-Superseded memory is not listed.
+`-q` matches every term against the memory ID, title, body, kind, applicability, and tags. It
+leaves out the default applicability sentence and the `beacon` tag Beacon adds when none were
+given, which nearly every memory carries. `--tag` keeps only memory carrying every listed tag;
+repeat it or comma-separate (`--tag ci,macos`). Tags compare case-insensitively, and `--limit`
+and `--page` count only matching memory.
+Superseded memory is not listed, and `memory show` on one exits non-zero with an error
+naming the memory that replaced it.
 
 ## Install Agent Skills
 
@@ -293,6 +306,35 @@ skill description combines the memory's title and applicability, because harness
 it to decide when to load the skill. Installation is a write
 to the current project or the path passed with `--project`; it is never triggered
 by endpoint hooks or MCP reads.
+
+List the skills installed in the project and check whether each still matches its memory:
+
+```bash
+beacon memory skills list
+beacon memory skills list --json
+```
+
+```text
+current  <memory-id>  .agents/skills/beacon-rerun-package-smoke/SKILL.md
+stale    <memory-id>  .agents/skills/beacon-rebuild-hooks-before-tests/SKILL.md
+  reinstall: beacon memory skills install <candidate-id> --project /path/to/repo --force
+```
+
+Each skill under `.agents/skills` whose frontmatter carries `beacon_memory_id` is reported
+with its path, memory ID, and a status:
+
+| Status | Meaning |
+|--------|---------|
+| `current` | Re-rendering the memory gives the installed file |
+| `stale` | The memory exists but the file differs, because the memory or the file changed after the install. The printed `skills install --force` command rewrites it, replacing any hand edits; it names the project and memory store the list read. A skill whose directory is not the one `skills install` writes (renamed, or a slug that changed) is also `stale`, and the hint says to remove that directory first, since reinstalling would add a second copy |
+| `superseded` | The memory was superseded. The replacement memory is named, with the `skills install` command for the memory now in effect and, when it installs to another directory, the old directory to remove |
+| `missing` | The memory is not in this machine's store, such as a skill a teammate installed |
+
+Skills without `beacon_memory_id` are not Beacon's and are skipped. `skills list` only
+reads: it never writes or deletes a file. It reads the repository root of the current
+directory, or the path passed with `--project` exactly as given, which is where
+`skills install --project` writes. A file that differs only in line endings, as a
+Windows checkout can leave it, is `current`.
 
 ## MCP retrieval
 

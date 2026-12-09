@@ -43,11 +43,14 @@ type recordDB interface {
 type Query struct {
 	ProjectPath string
 	ProjectID   string
-	State       string
-	Kind        string
-	Q           string
-	Limit       int
-	Page        int
+	// State is a candidate's state for ListCandidates and an evaluation's status for
+	// ListEvaluations; ListMemories ignores it. Kind is a memory kind; ListEvaluations ignores it.
+	// A value no record can have is a *FilterError, not an empty list.
+	State string
+	Kind  string
+	Q     string
+	Limit int
+	Page  int
 	// Tags keeps only records carrying every listed tag, compared case-insensitively. Only
 	// memories and candidates carry tags; evaluations ignore it.
 	Tags []string
@@ -488,14 +491,22 @@ func (s *Store) PutEvaluation(e asymptoteobserve.LearningEvaluationV1) error {
 		return err
 	}
 	defer db.Close()
+	// The key is the project, trace and rubric, so a retry replaces the failure it retries. A
+	// failure never replaces a completed evaluation: re-running a batch that fails partway must
+	// not lose results it already had.
 	_, err = db.Exec(`INSERT INTO evaluations (id, project_id, trace_id, status, created_at, updated_at, rubric_hash, evaluator, evaluation_json)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at, evaluator = excluded.evaluator, evaluation_json = excluded.evaluation_json`,
-		e.ID, e.Project.ID, e.Trace.ID, e.Status, e.CreatedAt, e.UpdatedAt, e.RubricHash, e.Evaluator, string(data))
+		ON CONFLICT(id) DO UPDATE SET status = excluded.status, updated_at = excluded.updated_at, evaluator = excluded.evaluator, evaluation_json = excluded.evaluation_json
+		WHERE excluded.status = ? OR evaluations.status <> ?`,
+		e.ID, e.Project.ID, e.Trace.ID, e.Status, e.CreatedAt, e.UpdatedAt, e.RubricHash, e.Evaluator, string(data),
+		asymptoteobserve.LearningEvaluationStatusCompleted, asymptoteobserve.LearningEvaluationStatusCompleted)
 	return err
 }
 
 func (s *Store) ListEvaluations(query Query) ([]asymptoteobserve.LearningEvaluationV1, error) {
+	if err := checkFilter("status", query.State, EvaluationStatuses); err != nil {
+		return nil, err
+	}
 	query, err := s.scopeQuery(query)
 	if err != nil {
 		return nil, err
@@ -578,13 +589,19 @@ func prepareCandidate(c asymptoteobserve.LearningCandidateV1) (asymptoteobserve.
 }
 
 func (s *Store) ListCandidates(query Query) ([]asymptoteobserve.LearningCandidateV1, error) {
+	if err := checkFilter("state", query.State, CandidateStates); err != nil {
+		return nil, err
+	}
+	if err := checkFilter("kind", query.Kind, MemoryKinds); err != nil {
+		return nil, err
+	}
 	query, err := s.scopeQuery(query)
 	if err != nil {
 		return nil, err
 	}
 	where, args := queryWhere(query, "project_id", "state", "kind")
 	return listJSON(s, query, `SELECT candidate_json FROM candidates`+where, args, func(c asymptoteobserve.LearningCandidateV1) []string {
-		return []string{c.ID, c.Title, c.Body, c.Kind, c.State}
+		return append(searchText(c.ID, c.Title, c.Body, c.Kind, c.Applicability, c.Tags), c.State)
 	}, func(c asymptoteobserve.LearningCandidateV1) []string {
 		return c.Tags
 	})
@@ -642,6 +659,9 @@ func putMemory(db recordDB, m asymptoteobserve.LearningMemoryV1) error {
 }
 
 func (s *Store) ListMemories(query Query) ([]asymptoteobserve.LearningMemoryV1, error) {
+	if err := checkFilter("kind", query.Kind, MemoryKinds); err != nil {
+		return nil, err
+	}
 	query, err := s.scopeQuery(query)
 	if err != nil {
 		return nil, err
@@ -653,7 +673,7 @@ func (s *Store) ListMemories(query Query) ([]asymptoteobserve.LearningMemoryV1, 
 		where += ` AND (superseded_by IS NULL OR superseded_by = '')`
 	}
 	return listJSON(s, query, `SELECT memory_json FROM memories`+where, args, func(m asymptoteobserve.LearningMemoryV1) []string {
-		return []string{m.ID, m.Title, m.Body, m.Kind}
+		return searchText(m.ID, m.Title, m.Body, m.Kind, m.Applicability, m.Tags)
 	}, func(m asymptoteobserve.LearningMemoryV1) []string {
 		return m.Tags
 	})
@@ -833,6 +853,23 @@ func matchesText(q string, values ...string) bool {
 		}
 	}
 	return true
+}
+
+// searchText is the free text a memory or candidate is found by. It leaves out what Beacon puts on
+// nearly every record, which would let common words match everything: the default applicability
+// sentences, the beacon tag, and a tag repeating the kind, which is searched as the kind. Every
+// other tag is searched, whoever chose it, including the harness tag a record gets by default.
+func searchText(id, title, body, kind, applicability string, tags []string) []string {
+	values := append(make([]string, 0, 5+len(tags)), id, title, body, kind)
+	if applicability != defaultTaskApplicability && applicability != defaultWorkflowApplicability {
+		values = append(values, applicability)
+	}
+	for _, tag := range tags {
+		if tag != beaconTag && tag != kind {
+			values = append(values, tag)
+		}
+	}
+	return values
 }
 
 // normalizeTags trims and lowercases tags, dropping empty and repeated ones.

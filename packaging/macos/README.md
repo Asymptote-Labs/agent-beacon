@@ -17,6 +17,7 @@ The package builder assembles this payload:
 /opt/beacon/bin/beacon
 /opt/beacon/bin/beacon-otelcol
 /opt/beacon/bin/vector
+/opt/beacon/bin/beacon-netd
 /opt/beacon/scripts/install-endpoint.sh
 /opt/beacon/scripts/uninstall-endpoint.sh
 /opt/beacon/jamf/extension-attributes/*.sh
@@ -80,15 +81,20 @@ cd collector-builder
 ocb --config builder.yaml
 cd ..
 
+(cd netproxy && CGO_ENABLED=1 go build -trimpath -ldflags "-s -w" -o ../dist/beacon-netd ./cmd/beacon-netd)
+
 BEACON_VECTOR_BIN="$(command -v vector)" \
+BEACON_NETD_BIN="$PWD/dist/beacon-netd" \
   sh packaging/macos/build-pkg.sh
 ```
 
 Set `BEACON_APP_SIGN_IDENTITY` to sign payload binaries with a Developer ID
 Application certificate, set `PKG_SIGN_IDENTITY` to sign the package with a
 Developer ID Installer certificate, set `BEACON_VECTOR_BIN` to include the
-Vector binary at `/opt/beacon/bin/vector`, and set `NOTARYTOOL_PROFILE` to
-submit and staple the package with Apple's notary service.
+Vector binary at `/opt/beacon/bin/vector`, set `BEACON_NETD_BIN` to include
+`beacon-netd` (built with cgo, which it needs to take its socket from launchd) at
+`/opt/beacon/bin/beacon-netd`, and set `NOTARYTOOL_PROFILE` to submit and staple
+the package with Apple's notary service.
 
 For release artifacts, use the signing wrapper so required identities are checked
 up front and the final package signature, stapled ticket, Gatekeeper assessment,
@@ -98,6 +104,7 @@ and checksum are verified:
 BEACON_APP_SIGN_IDENTITY="Developer ID Application: Example Corp (TEAMID)" \
 PKG_SIGN_IDENTITY="Developer ID Installer: Example Corp (TEAMID)" \
 BEACON_VECTOR_BIN="$(command -v vector)" \
+BEACON_NETD_BIN="$PWD/dist/beacon-netd" \
 NOTARYTOOL_PROFILE="beacon-notary-profile" \
   sh packaging/macos/build-signed-notarized-pkg.sh
 ```
