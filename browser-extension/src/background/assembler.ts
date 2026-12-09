@@ -175,7 +175,9 @@ export class Assembler {
     entry.parser.onDone();
     const hold = entry.parser.holdMs?.() ?? 0;
     if (hold > 0) {
-      while (this.held.size >= this.limits.maxTotal) this.release(this.held.keys().next().value as string, out);
+      while (this.held.size >= this.limits.maxTotal) {
+        this.release(this.held.keys().next().value as string, out);
+      }
       this.held.set(k, { tabId: entry.tabId, parser: entry.parser, until: this.now() + hold });
       return;
     }

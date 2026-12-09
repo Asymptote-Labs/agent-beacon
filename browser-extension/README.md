@@ -300,7 +300,9 @@ dashboard), including interleaved sessions with no cross-contamination.
 - ✅ ChatGPT capture (`delta_encoding: v1` parser) + autonomous replay e2e
 - ✅ Firefox build target (`npm run build:firefox`): Gecko manifest, `browser.*` shim, host-permission
   grant flow; covered by unit tests and `addons-linter`, **not** by the replay e2e
-- ⬜ ChatGPT stream-handoff/resume case (see limitations); DOM-fallback capture, XHR transport
+- ✅ ChatGPT turns that leave their send stream: the `/conversation/resume` handoff and the
+  background-tab conversation fetch ([ChatGPT web](../docs/runtimes/chatgpt-web.mdx))
+- ⬜ DOM-fallback capture, XHR transport
 - ⬜ Real-collector integration test + live-smoke/fixture-recorder as CI layers
 
 ### Known limitations (V0 — intentionally deferred)
@@ -309,7 +311,10 @@ dashboard), including interleaved sessions with no cross-contamination.
   Active streaming keeps the SW alive (each chunk is activity), so normal turns are safe; a >30s
   stall between chunks could drop a turn. The durable delivery queue (in `chrome.storage`) protects
   everything *after* a turn is assembled, not during. Persisting partial assembler state is a
-  future item.
+  future item. The same holds for a ChatGPT turn the assembler holds for up to ten seconds after
+  its stream closes unfinished, waiting for the request that continues it (see
+  `TurnParser.holdMs`): it is released on its own timer, well inside the idle limit, but a
+  browser quit in those seconds loses it.
 - **Delivery retry cadence and queue limits.** Each POST has a ten-second deadline, so a collector
   that accepts a connection but never responds cannot hold the queue indefinitely; a timed-out
   batch is retried like any other failure. Retries back off from half a second, doubling to a
@@ -329,12 +334,13 @@ dashboard), including interleaved sessions with no cross-contamination.
   service worker for streaming would need additional interception (deferred).
 - **Single capture path.** No DOM-scraping fallback yet; if a site changes its SSE wire format, the
   adapter needs updating (the live-smoke drift alarm is designed to catch this).
-- **ChatGPT stream-handoff turns.** ChatGPT streams the answer as `delta_encoding: v1` SSE, usually
-  *inline* on the `POST /backend-api/f/conversation` response (which we tee). Occasionally it instead
-  returns a `stream_handoff` and streams the tokens on a **resume-SSE endpoint** — those turns are
-  currently missed. That resume stream is also SSE-over-fetch (no WebSocket needed for tokens; the
-  `wss://ws.chatgpt.com` socket only carries control messages), so teeing the resume GET is a
-  follow-up, not a rearchitecture. ChatGPT web (like Claude web) doesn't stream token usage.
+- **ChatGPT turns finished off the send stream.** ChatGPT streams the answer as `delta_encoding: v1`
+  SSE. Sometimes it moves a turn to `POST /backend-api/f/conversation/resume` (a `stream_handoff`
+  event), and a tab that was in the background while the reply was written fetches the finished
+  conversation as JSON and cancels its stream. Both are captured (see
+  [ChatGPT web](../docs/runtimes/chatgpt-web.mdx)); the `wss://ws.chatgpt.com` socket carries only
+  control messages. The resume stream fixtures are synthetic: no single-tab handoff stream body has
+  been recorded yet. ChatGPT web (like Claude web) doesn't stream token usage.
 - **Telemetry integrity on the injected page.** The MAIN-world interceptor and the ISOLATED content
   script talk over a private `MessageChannel` whose port is handed over once, by a synchronously
   dispatched event at `document_start`, before any page script runs (`src/shared/channel.ts`). The

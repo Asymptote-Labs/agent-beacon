@@ -36,9 +36,9 @@
 // the closed send stream for HOLD_MS (`holdMs`); a send stream no resume claims
 // in that time is recorded as it stands, prompt and partial answer, as an
 // unfinished turn always was. A resume also claims a send stream the page
-// cancelled mid-reply without a handoff event. With offset 0 the resume stream replays the turn from its
-// start and its own messages are used; with a later offset it continues the
-// parked messages. A resume with nothing parked replays a turn another tab may be
+// cancelled mid-reply without a handoff event. With offset 0 the resume stream
+// replays the turn from its start and its own messages are used; with a later
+// offset it continues the parked messages. A resume with nothing parked replays a turn another tab may be
 // streaming too (ChatGPT resumes a reply that is still being written when the chat
 // is opened in a second tab): it is recorded from the resume stream alone only when
 // no other stream in this browser is delivering that conversation's turn and none
@@ -49,8 +49,9 @@
 // and then cancels the send stream it was reading; the finished answer is in the JSON, not
 // the stream. A snapshot whose newest message (`current_node`) is a finished answer to this
 // turn's user message (the stream echoes it, with the id the conversation stores; by
-// creation time when the stream had not echoed it yet) completes that send stream's turn, so it is recorded once and
-// complete, with every answer segment of the turn (a web search splits one). The JSON may
+// creation time when the stream had not echoed it yet) completes that send stream's
+// turn, so it is recorded once and complete, with every answer segment of the turn (a
+// web search splits one). The JSON may
 // arrive before or after the page cancels the stream: a cancelled send stream (or a
 // handed-off one) is held for HOLD_MS like a handoff, and a snapshot in that time claims it
 // and records the turn, prompt included. Any other fetch of a conversation, such as
@@ -81,7 +82,7 @@ class ChatGptParser implements TurnParser {
 
   /** This parser reads a /conversation/resume stream. */
   private resume = false;
-  /** This resume stream took over a handed-off send stream in this browser. */
+  /** This resume stream took over a held send stream (handed off or cancelled) in this browser. */
   private adopted = false;
   /** The send stream announced a handoff: its turn is the resume stream's to record. */
   private handedOff = false;
@@ -92,7 +93,7 @@ class ChatGptParser implements TurnParser {
   private snapshotBody = '';
   /** The finished answer messages a conversation snapshot supplied for this turn. */
   private snapshotAnswers?: any[];
-  /** This snapshot parser records a cut-off turn itself (its send stream already closed). */
+  /** This snapshot parser records a held turn itself (its send stream already closed). */
   private recordsSnapshot = false;
   /** A closed send stream that waits for a resume or snapshot to take its turn over. */
   private held = false;
@@ -148,7 +149,8 @@ class ChatGptParser implements TurnParser {
     if (parked) this.adopt(parked, offset > 0);
   }
 
-  /** Take over a handed-off send stream's prompt, and its messages when resuming mid-turn. */
+  /** Take over a held send stream's prompt, and its messages when resuming mid-turn or
+   *  finishing from a snapshot. The held stream then records nothing. */
   private adopt(from: ChatGptParser, continueMessages: boolean): void {
     from.claimed = true;
     this.adopted = true;
@@ -570,7 +572,10 @@ function parkHandoff(conversationId: string, parser: ChatGptParser): void {
   handoffs.set(conversationId, { parser, at: now });
 }
 
-function takeHandoff(conversationId: string, accept: (p: ChatGptParser) => boolean = () => true): ChatGptParser | undefined {
+function takeHandoff(
+  conversationId: string,
+  accept: (p: ChatGptParser) => boolean = () => true,
+): ChatGptParser | undefined {
   const e = handoffs.get(conversationId);
   if (!e || Date.now() - e.at > HANDOFF_TTL_MS || !accept(e.parser)) return undefined;
   handoffs.delete(conversationId);
@@ -608,8 +613,8 @@ function liveOwner(
   return set ? [...set].find((p) => p !== parser && accept(p)) : undefined;
 }
 
-// Send streams that closed before their turn finished, by conversation id, so a
-// conversation snapshot fetched right after can still complete the turn.
+// Send streams the page cancelled before their turn finished, by conversation id, so a
+// resume or a conversation snapshot right after can still complete the turn.
 const SNAPSHOT_SKEW_MS = 2 * 60_000;
 // How long the assembler holds a closed, unfinished stream for a resume or snapshot to
 // claim. Live, both follow within seconds: the resume right after the handoff event, the
@@ -626,7 +631,10 @@ function parkCutOff(conversationId: string, parser: ChatGptParser): void {
   cutOff.set(conversationId, { parser, at: now });
 }
 
-function takeCutOff(conversationId: string, accept: (p: ChatGptParser) => boolean = () => true): ChatGptParser | undefined {
+function takeCutOff(
+  conversationId: string,
+  accept: (p: ChatGptParser) => boolean = () => true,
+): ChatGptParser | undefined {
   const e = cutOff.get(conversationId);
   if (!e || Date.now() - e.at > HANDOFF_TTL_MS || !accept(e.parser)) return undefined;
   cutOff.delete(conversationId);
@@ -652,8 +660,13 @@ function finishedTurnAnswer(conv: any): { newest: any; answers: any[]; userId?: 
   const turn: any[] = [];
   let user: any;
   if (Array.isArray(conv?.messages)) {
-    const list = conv.messages.map((m: any) => m?.message ?? m).filter((m: any) => m && typeof m === 'object');
-    let i = typeof conv.current_node === 'string' ? list.findIndex((m: any) => m.id === conv.current_node) : list.length - 1;
+    const list = conv.messages
+      .map((m: any) => m?.message ?? m)
+      .filter((m: any) => m && typeof m === 'object');
+    let i =
+      typeof conv.current_node === 'string'
+        ? list.findIndex((m: any) => m.id === conv.current_node)
+        : list.length - 1;
     for (; i >= 0 && list[i].author?.role !== 'user'; i--) turn.unshift(list[i]);
     if (i >= 0) user = list[i];
   } else if (conv?.mapping && typeof conv.mapping === 'object' && typeof conv.current_node === 'string') {
@@ -673,7 +686,8 @@ function finishedTurnAnswer(conv: any): { newest: any; answers: any[]; userId?: 
   const newest = turn[turn.length - 1];
   if (!newest || !isAnswerText(newest)) return undefined;
   if (newest.status !== 'finished_successfully' || newest.end_turn !== true) return undefined;
-  return { newest, answers: answerMessages(turn), userId: typeof user?.id === 'string' ? user.id : undefined };
+  const userId = typeof user?.id === 'string' ? user.id : undefined;
+  return { newest, answers: answerMessages(turn), userId };
 }
 
 // Completed turns recently recorded, by turn id, and which stream recorded each.
@@ -682,7 +696,9 @@ const recorded = new Map<string, { parser: ChatGptParser; at: number }>();
 function markRecorded(id: string, parser: ChatGptParser): void {
   const now = Date.now();
   for (const [k, e] of recorded) if (now - e.at > HANDOFF_TTL_MS) recorded.delete(k);
-  if (!recorded.has(id) && recorded.size >= HANDOFF_MAX * 4) recorded.delete(recorded.keys().next().value as string);
+  if (!recorded.has(id) && recorded.size >= HANDOFF_MAX * 4) {
+    recorded.delete(recorded.keys().next().value as string);
+  }
   if (!recorded.has(id)) recorded.set(id, { parser, at: now });
 }
 
@@ -720,7 +736,8 @@ export const chatgptAdapter: SiteAdapter = {
   // The message-send endpoint is a POST to /backend-(api|anon)/(f/)?conversation
   // exactly — NOT sub-resources like /conversation/init or /conversation/{id} —
   // and a handed-off turn continues on a POST to .../conversation/resume.
-  // A GET of the conversation itself, as JSON, can finish a turn whose stream was cut off.
+  // A GET of the conversation itself, as JSON, can finish a turn whose stream was cut off
+  // (a background tab); any other conversation fetch records nothing.
   matchesRequest: (url, method) =>
     method.toUpperCase() === 'POST'
       ? /\/backend-(api|anon)\/(f\/)?conversation(\/resume)?(?:\?|$)/.test(url)
