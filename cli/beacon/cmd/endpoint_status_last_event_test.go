@@ -79,7 +79,7 @@ func TestHarnessCheckWarnsWhenConfiguredHarnessIsStale(t *testing.T) {
 		return path
 	}
 	event := func(name, ts string) string {
-		return `{"timestamp":"` + ts + `","harness":{"name":"` + name + `"}}`
+		return `{"timestamp":"` + ts + `","harness":{"name":"` + name + `","collection_method":"hook"}}`
 	}
 
 	t.Run("recent event", func(t *testing.T) {
@@ -103,12 +103,14 @@ func TestHarnessCheckWarnsWhenConfiguredHarnessIsStale(t *testing.T) {
 			t.Fatalf("action = %q", check.Action)
 		}
 	})
-	t.Run("Beacon's own records about the harness's sessions", func(t *testing.T) {
-		// A commit linked to a Claude Code session, and a share of one, are written now under the
-		// session's harness; neither is an event from Claude Code.
+	t.Run("Beacon's own records about the harness", func(t *testing.T) {
+		// A commit linked to a Claude Code session, a share of one, and `beacon endpoint discover`
+		// noting that Claude Code is installed are written now under its name; none is an event
+		// from Claude Code.
 		logPath := writeLog(t, event("claude_code", "2026-11-27T12:00:00Z"),
 			`{"timestamp":"2026-12-07T11:00:00Z","event":{"action":"session.commit_linked"},"harness":{"name":"claude_code"}}`,
-			`{"timestamp":"2026-12-07T11:30:00Z","event":{"action":"session.shared"},"harness":{"name":"claude_code"}}`)
+			`{"timestamp":"2026-12-07T11:30:00Z","event":{"action":"session.shared"},"harness":{"name":"claude_code"}}`,
+			`{"timestamp":"2026-12-07T11:45:00Z","event":{"action":"agent.detected"},"harness":{"name":"claude_code"}}`)
 		if check := harnessCheck(h, logPath, true, now); check.Evidence != "observed_stale" {
 			t.Fatalf("check = %#v, want observed_stale", check)
 		}
@@ -124,7 +126,7 @@ func TestHarnessCheckWarnsWhenConfiguredHarnessIsStale(t *testing.T) {
 		}
 	})
 	t.Run("event without a timestamp", func(t *testing.T) {
-		logPath := writeLog(t, `{"harness":{"name":"claude_code"}}`)
+		logPath := writeLog(t, `{"harness":{"name":"claude_code","collection_method":"hook"}}`)
 		if check := harnessCheck(h, logPath, true, now); check.Status != diagnostics.StatusOK {
 			t.Fatalf("check = %#v, want ok: an untimed event cannot be called stale", check)
 		}

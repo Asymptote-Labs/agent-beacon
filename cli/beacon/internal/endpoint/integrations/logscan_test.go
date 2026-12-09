@@ -12,10 +12,10 @@ func TestLastHarnessEventSkipsMalformedLinesAndUsesLatestTimestamp(t *testing.T)
 	path := filepath.Join(t.TempDir(), "runtime.jsonl")
 	data := strings.Join([]string{
 		`not json`,
-		`{"timestamp":"2026-05-13T16:18:40Z","harness":{"name":"openclaw_gateway"}}`,
-		`{"harness":{"name":"openclaw_gateway"}}`,
-		`{"timestamp":"2026-05-13T16:19:40Z","harness":{"name":"cursor"}}`,
-		`{"timestamp":"2026-05-13T16:20:40Z","harness":{"name":"OpenClaw_Gateway"}}`,
+		`{"timestamp":"2026-05-13T16:18:40Z","harness":{"name":"openclaw_gateway","collection_method":"otlp"}}`,
+		`{"harness":{"name":"openclaw_gateway","collection_method":"otlp"}}`,
+		`{"timestamp":"2026-05-13T16:19:40Z","harness":{"name":"cursor","collection_method":"hook"}}`,
+		`{"timestamp":"2026-05-13T16:20:40Z","harness":{"name":"OpenClaw_Gateway","collection_method":"otlp"}}`,
 		"",
 	}, "\n")
 	if err := os.WriteFile(path, []byte(data), 0644); err != nil {
@@ -33,7 +33,7 @@ func TestLastHarnessEventSkipsMalformedLinesAndUsesLatestTimestamp(t *testing.T)
 
 func TestHasHarnessEventSinceRequiresTimestampAfterSince(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "runtime.jsonl")
-	data := `{"timestamp":"2026-05-13T16:20:40Z","harness":{"name":"openclaw_gateway"}}` + "\n"
+	data := `{"timestamp":"2026-05-13T16:20:40Z","harness":{"name":"openclaw_gateway","collection_method":"otlp"}}` + "\n"
 	if err := os.WriteFile(path, []byte(data), 0644); err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +48,7 @@ func TestHasHarnessEventSinceRequiresTimestampAfterSince(t *testing.T) {
 
 func TestHasHarnessEventSinceFalseWithoutParsedTimestamp(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "runtime.jsonl")
-	data := `{"harness":{"name":"openclaw_gateway"}}` + "\n"
+	data := `{"harness":{"name":"openclaw_gateway","collection_method":"otlp"}}` + "\n"
 	if err := os.WriteFile(path, []byte(data), 0644); err != nil {
 		t.Fatal(err)
 	}

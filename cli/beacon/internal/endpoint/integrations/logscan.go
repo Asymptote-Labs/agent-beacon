@@ -75,22 +75,24 @@ func HasHarnessEventSince(logPath, harnessName string, since time.Time) bool {
 	return !last.Before(since)
 }
 
-// LastHarnessEvent returns the newest timestamp among logPath's events from harnessName, and
-// whether any event from it is there (an event without a timestamp counts as observed but adds no
-// time). Beacon's own records about a session are not the harness's events and are skipped
-// (asymptoteobserve.IsBeaconOnlyAction): a git commit linked to a session, or a share of it, carries
-// the session's harness name and the time Beacon wrote it, and would otherwise make a harness whose
-// telemetry stopped days ago read as active.
+// LastHarnessEvent returns the newest timestamp among the events harnessName sent to logPath, and
+// whether any is there (one without a usable timestamp counts as observed but adds no time).
+//
+// An event counts only when a capture path wrote it (sentByRuntime): Beacon's own records carry a
+// harness name too, and the time Beacon wrote them. `beacon endpoint discover` records each harness
+// it detects, a commit `beacon git` links to a session is recorded under the session's harness, and
+// either would otherwise make a harness whose telemetry stopped days ago read as active. A
+// timestamp further ahead of the clock than maxClockSkew is not used (usableTime).
 func LastHarnessEvent(logPath, harnessName string) (time.Time, bool) {
 	return lastHarnessEvent(logPath, harnessName, "")
 }
 
-// LastEvent returns the newest event a runtime sent to logPath: the largest timestamp among its
-// events and that event's canonical harness name, with Beacon's own records about a session
-// skipped as LastHarnessEvent skips them. The newest event, not the last line: a session sync or
-// the install backfill appends events that keep the time the agent acted, so the last line can be
-// days older than events before it. ok is false when no event carries a timestamp. The whole
-// file is read, as writer.LastLine reads it; it holds at most the rotation size.
+// LastEvent returns the newest event a runtime sent to logPath: the largest usable timestamp among
+// the events a capture path wrote, as LastHarnessEvent reads them, and that event's canonical
+// harness name. The newest event, not the last line: a session sync or the install backfill
+// appends events that keep the time the agent acted, so the last line can be days older than
+// events before it. ok is false when no such event has a usable timestamp. The whole file is read,
+// as writer.LastLine reads it; it holds at most the rotation size.
 func LastEvent(logPath string) (at time.Time, harnessName string, ok bool) {
 	if logPath == "" {
 		return time.Time{}, "", false
@@ -100,28 +102,54 @@ func LastEvent(logPath string) (at time.Time, harnessName string, ok bool) {
 		return time.Time{}, "", false
 	}
 	defer file.Close()
+	limit := timeNow().Add(maxClockSkew)
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for scanner.Scan() {
 		var event struct {
 			Timestamp string `json:"timestamp"`
-			Event     struct {
-				Action string `json:"action"`
-			} `json:"event"`
-			Harness struct {
-				Name string `json:"name"`
+			Harness   struct {
+				Name             string `json:"name"`
+				CollectionMethod string `json:"collection_method"`
 			} `json:"harness"`
 		}
-		if json.Unmarshal(scanner.Bytes(), &event) != nil || asymptoteobserve.IsBeaconOnlyAction(event.Event.Action) {
+		if json.Unmarshal(scanner.Bytes(), &event) != nil || !sentByRuntime(event.Harness.CollectionMethod) {
 			continue
 		}
-		parsed, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(event.Timestamp))
-		if err != nil || ok && parsed.Before(at) {
+		parsed, usable := usableTime(event.Timestamp, limit)
+		if !usable || ok && parsed.Before(at) {
 			continue
 		}
 		at, harnessName, ok = parsed, asymptoteobserve.NormalizeHarnessName(event.Harness.Name), true
 	}
 	return at, harnessName, ok
+}
+
+// sentByRuntime reports whether an event with this harness.collection_method came from a runtime
+// through one of Beacon's capture paths. Every capture path sets the marker (the provenance
+// contract in asymptoteobserve/provenance.go); the records Beacon writes itself, about the
+// endpoint, an install, a detected harness, a session's commits or shares, or a pipeline test,
+// carry none.
+func sentByRuntime(collectionMethod string) bool {
+	return strings.TrimSpace(collectionMethod) != ""
+}
+
+// maxClockSkew is how far ahead of the clock an event's timestamp may be and still count. Any local
+// process can send the collector an event with a timestamp of its choosing, and the newest one
+// wins: one stamped next year would otherwise read as "just now" until the log rotates, and keep
+// doctor's stale warning quiet.
+const maxClockSkew = 5 * time.Minute
+
+// timeNow is the clock the readers bound timestamps by; tests set it.
+var timeNow = time.Now
+
+// usableTime is an event's timestamp when it parses and is no later than limit.
+func usableTime(timestamp string, limit time.Time) (time.Time, bool) {
+	parsed, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(timestamp))
+	if err != nil || parsed.After(limit) {
+		return time.Time{}, false
+	}
+	return parsed, true
 }
 
 // LastHarnessEventByCollectionMethod is LastHarnessEvent restricted to events whose
@@ -188,34 +216,28 @@ func lastHarnessEvent(logPath, harnessName, method string) (time.Time, bool) {
 	// This was wrong in both directions before it was normalized. Claude Code discovers as
 	// "claude_code" while its hooks emitted "claude", so its observed check never cleared either.
 	want := asymptoteobserve.NormalizeHarnessName(harnessName)
+	limit := timeNow().Add(maxClockSkew)
 	var last time.Time
 	found := false
 	scanner := bufio.NewScanner(file)
 	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for scanner.Scan() {
-		var event map[string]interface{}
-		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
+		var event struct {
+			Timestamp string `json:"timestamp"`
+			Harness   struct {
+				Name             string `json:"name"`
+				CollectionMethod string `json:"collection_method"`
+			} `json:"harness"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &event) != nil || !sentByRuntime(event.Harness.CollectionMethod) {
 			continue
 		}
-		if info, ok := event["event"].(map[string]interface{}); ok {
-			if action, _ := info["action"].(string); asymptoteobserve.IsBeaconOnlyAction(action) {
-				continue
-			}
+		if asymptoteobserve.NormalizeHarnessName(event.Harness.Name) != want || method != "" && event.Harness.CollectionMethod != method {
+			continue
 		}
-		if harness, ok := event["harness"].(map[string]interface{}); ok {
-			if name, _ := harness["name"].(string); asymptoteobserve.NormalizeHarnessName(name) == want {
-				if method != "" {
-					if got, _ := harness["collection_method"].(string); got != method {
-						continue
-					}
-				}
-				found = true
-				if ts, ok := event["timestamp"].(string); ok {
-					if parsed, err := time.Parse(time.RFC3339Nano, ts); err == nil && parsed.After(last) {
-						last = parsed
-					}
-				}
-			}
+		found = true
+		if parsed, usable := usableTime(event.Timestamp, limit); usable && parsed.After(last) {
+			last = parsed
 		}
 	}
 	return last, found

@@ -447,9 +447,10 @@ type Status struct {
 	ManagedIngest asymptote.ManagedIngestStatus `json:"managed_ingest"`
 	// LastEventAt is the timestamp of the newest event a runtime sent (RFC 3339, UTC), and
 	// LastEventHarness that event's canonical harness name (integrations.LastEvent): the newest
-	// event rather than the last line, which a session sync can fill with older events, and never
-	// one of Beacon's own records about a session, which carries the session's harness and the
-	// time Beacon wrote it. Each is omitted when no event carries a timestamp.
+	// event rather than the last line, which a session sync can fill with older events, and only
+	// events a capture path wrote, not Beacon's own records (an install, a detected harness, a
+	// commit linked to a session), which carry a harness and the time Beacon wrote them. Each is
+	// omitted when no such event carries a usable timestamp.
 	LastEventAt      string `json:"last_event_at,omitempty"`
 	LastEventHarness string `json:"last_event_harness,omitempty"`
 	// InventoryHeartbeat follows the requested mode, like ManagedIngest: each mode has its own job.
