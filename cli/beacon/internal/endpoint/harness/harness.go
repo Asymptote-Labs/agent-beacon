@@ -68,6 +68,7 @@ func DiscoverAll() []Harness {
 		DiscoverAntigravity(),
 		DiscoverCopilotCLI(),
 		DiscoverOpenCode(),
+		DiscoverKilo(),
 		DiscoverCline(),
 		DiscoverPi(),
 		DiscoverOmp(),

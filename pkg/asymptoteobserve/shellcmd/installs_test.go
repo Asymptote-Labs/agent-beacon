@@ -74,6 +74,16 @@ func TestPackageInstalls(t *testing.T) {
 		{"uv add --optional dev pytest", []string{"uv:pypi:registry:pytest@"}},
 		{"uv pip install ruff==0.6.0", []string{"uv:pypi:registry:ruff@==0.6.0"}},
 		{"uv tool install black@24.1.0", []string{"uv:pypi:registry:black@24.1.0"}},
+		// uv's own spellings of options that take a value: the value is no package.
+		{"uv pip install -b build-constraints.txt requests", []string{"uv:pypi:registry:requests@"}},
+		{"uv pip install --requirements requirements.txt", nil},
+		{"uv pip install --constraints constraints.txt requests", []string{"uv:pypi:registry:requests@"}},
+		{"uv add -P httpx pydantic", []string{"uv:pypi:registry:pydantic@"}},
+		{"uv tool install -b build.txt -P click ruff", []string{"uv:pypi:registry:ruff@"}},
+		{"uv pip install --excludes excludes.txt --override overrides.txt requests", []string{"uv:pypi:registry:requests@"}},
+		{"uv tool install --build-constraint build.txt ruff", []string{"uv:pypi:registry:ruff@"}},
+		// -w is uv tool install's --with: its value is a package.
+		{"uv tool install -whttpx ruff", []string{"uv:pypi:registry:httpx@", "uv:pypi:registry:ruff@"}},
 		{"uv sync", nil},
 		{"poetry add requests@^2.31", []string{"poetry:pypi:registry:requests@^2.31"}},
 		{"poetry add --group dev pytest", []string{"poetry:pypi:registry:pytest@"}},

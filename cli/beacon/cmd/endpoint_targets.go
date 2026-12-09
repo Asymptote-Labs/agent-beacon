@@ -50,6 +50,7 @@ var autoEndpointTargets = map[string]autoEndpointTarget{
 	"antigravity_cli":  {Hooks: []string{"antigravity"}},
 	"copilot_cli":      {Skip: "its OTLP endpoint is managed through the Copilot CLI launch environment"},
 	"opencode":         {Hooks: []string{"opencode"}},
+	"kilo_code":        {Hooks: []string{"kilo"}},
 	"cline":            {Hooks: []string{"cline"}},
 	"pi_cli":           {Hooks: []string{"pi"}},
 	"omp":              {Hooks: []string{"omp"}},
@@ -109,6 +110,13 @@ var harnessTargets = []harnessTarget{
 	{name: "cursor", endpointKind: endpointTargetHook, endpointAliases: []string{"cursor"}, hookAliases: []string{"cursor"}},
 	{name: "factory", endpointKind: endpointTargetHook, endpointAliases: []string{"factory", "droid"}, hookAliases: []string{"factory", "droid"}},
 	{name: "opencode", endpointKind: endpointTargetHook, endpointAliases: []string{"opencode"}, hookAliases: []string{"opencode"}},
+	// Kilo Code. "kilo" is the binary and the --platform value; "kilo-code" and "kilo_code" are
+	// the product's name and the canonical harness name events are written under, so a row read
+	// out of the runtime log and passed back to --harness resolves to the runtime it names.
+	// "kilocode" is the npm package's name. Bare "kilo code" with a space is deliberately not an
+	// alias here: it is what NormalizeHarnessName maps for event attribution, and a flag value
+	// with a space is a quoting accident waiting to happen.
+	{name: "kilo", endpointKind: endpointTargetHook, endpointAliases: []string{"kilo", "kilo-code", "kilo_code", "kilocode"}, hookAliases: []string{"kilo", "kilo-code", "kilo_code", "kilocode"}},
 	{name: "cline", endpointKind: endpointTargetHook, endpointAliases: []string{"cline"}, hookAliases: []string{"cline"}},
 	// pi_cli is accepted alongside pi because it is the canonical harness name events are written
 	// under, so anyone reading a Pi row out of the runtime log and passing it back to a --harness

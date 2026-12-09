@@ -490,6 +490,15 @@ func NormalizeHarnessName(name string) string {
 		lower == "sourcegraph_amp" || lower == "sourcegraph-amp" || lower == "sourcegraph amp" ||
 		lower == "@sourcegraph/amp" || lower == "@ampcode/cli" || lower == "ampcode/cli":
 		return "amp"
+	// Kilo Code (`kilo`, npm @kilocode/cli) is Roo Code's successor and a fork of OpenCode's
+	// core, but it is its own harness, not opencode: Kilo's OTLP exporter reports service.name
+	// "opencode", so an OTLP-derived "opencode" must stay opencode and never be folded onto
+	// Kilo, and Beacon's own Kilo writers carry the kilo spellings below.
+	//
+	// Equality against a closed set, as elsewhere: "kilo" is an ordinary word (a kilogram, a
+	// prefix), so a substring rule would file unrelated names here.
+	case lower == "kilo" || lower == "kilocode" || lower == "kilo-code" || lower == "kilo_code" || lower == "kilo code":
+		return "kilo_code"
 	// Mistral Vibe (the `vibe` coding agent) is recorded under `mistral_vibe`. Beacon reaches it
 	// only through the engine hooks it writes into Vibe's own hooks.toml, and the
 	// `--platform mistral_vibe` the installer writes is the one writer of this name: Vibe is not

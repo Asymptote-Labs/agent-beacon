@@ -109,6 +109,10 @@ var endpointBackfillRunners = func() []endpointBackfillRunner {
 			s, err := opencodesession.CollectOnce(opencodesession.CollectOptions{Write: true, UserMode: r.UserMode, LogPath: r.LogPath, StatePath: resolveOpenCodeStatePath("", r.UserMode), Since: r.Since, Budget: r.Budget})
 			return s.EventsEmitted, err
 		}, SQLite: true},
+		{Name: "Kilo Code", Sync: "beacon endpoint kilo sync", State: func(m bool) []string { return []string{resolveKiloStatePath("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
+			s, err := opencodesession.CollectOnce(opencodesession.CollectOptions{Harness: opencodesession.HarnessKilo, Write: true, UserMode: r.UserMode, LogPath: r.LogPath, StatePath: resolveKiloStatePath("", r.UserMode), Since: r.Since, Budget: r.Budget})
+			return s.EventsEmitted, err
+		}, SQLite: true},
 		{Name: "GitHub Copilot CLI", Sync: "beacon endpoint copilot sync", State: func(m bool) []string { return []string{resolveCopilotStatePath("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
 			s, err := copilotsession.CollectOnce(copilotsession.CollectOptions{Write: true, UserMode: r.UserMode, LogPath: r.LogPath, StatePath: resolveCopilotStatePath("", r.UserMode), Since: r.Since, Budget: r.Budget})
 			return s.EventsEmitted, err
