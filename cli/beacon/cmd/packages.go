@@ -26,7 +26,7 @@ var packagesOpts struct {
 
 var packagesCmd = &cobra.Command{
 	Use:   "packages",
-	Short: "Check the packages an install command fetches against Socket.dev",
+	Short: "Check install commands and installed MCP servers and skills against Socket.dev",
 	Long: `Check the packages an install command fetches (npm, pnpm, yarn, bun, pip, uv, poetry,
 pipx, cargo and go) against Socket.dev's package verdicts: whether a release is known malware,
 which vulnerabilities affect it, and what your organization's Socket policy says to do about it.

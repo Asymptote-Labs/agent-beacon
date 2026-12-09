@@ -38,8 +38,9 @@ func NewRecorder(env Environment) *Recorder {
 	return &Recorder{env: env, byKey: map[string]*Recorded{}, calls: map[string]bool{}}
 }
 
-// Add reads one recorded command line, run in workingDir ("" when the record names none, so no
-// project config is read). call names the tool call it belongs to ("" when the runtime names
+// Add reads one recorded command line, run in workingDir ("" when the record names none). When
+// that directory is not named or is not on this machine its project config cannot be read, so
+// every npm, PyPI and cargo package is held back (Environment.DirUnknown). call names the tool call it belongs to ("" when the runtime names
 // none): a call already read is not read again, so its packages are counted once.
 func (r *Recorder) Add(command, workingDir string, seen Sighting, call string) {
 	if call != "" {
@@ -50,6 +51,7 @@ func (r *Recorder) Add(command, workingDir string, seen Sighting, call string) {
 	}
 	env := r.env
 	env.Registries.WorkingDir = workingDir
+	env.DirUnknown = workingDir == "" || !isDir(workingDir)
 	line := FromLine(command, env)
 	r.Commands++
 	if line.Incomplete {
