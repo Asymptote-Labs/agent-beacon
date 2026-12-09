@@ -1,0 +1,98 @@
+{
+  "version": "0.3.0",
+  "title": "Add retry to the HTTP client",
+  "model": { "provider": "anthropic", "model": "claude-sonnet-4-5" },
+  "request_token_usage": {
+    "u1": {
+      "input_tokens": 1200,
+      "output_tokens": 340,
+      "cache_creation_input_tokens": 500,
+      "cache_read_input_tokens": 2048
+    }
+  },
+  "messages": [
+    {
+      "User": {
+        "id": "u1",
+        "content": [
+          { "Text": "Add a retry with backoff to the HTTP client" },
+          {
+            "Mention": {
+              "uri": "file:///home/dev/project/client.go",
+              "content": "package client\nfunc Get() {}"
+            }
+          }
+        ]
+      }
+    },
+    {
+      "Agent": {
+        "content": [
+          { "Thinking": { "text": "I'll read the client first.", "signature": "sig-abc" } },
+          { "Text": "I'll add a retry loop with exponential backoff." },
+          {
+            "ToolUse": {
+              "id": "t1",
+              "name": "read_file",
+              "input": { "type": "json", "value": { "path": "client.go" } }
+            }
+          },
+          {
+            "ToolUse": {
+              "id": "t2",
+              "name": "terminal",
+              "input": { "type": "json", "value": { "command": "go test ./...", "cd": "/home/dev/project" } }
+            }
+          },
+          {
+            "ToolUse": {
+              "id": "t3",
+              "name": "edit_file",
+              "input": { "type": "json", "value": { "path": "client.go", "display_description": "add retry" } }
+            }
+          },
+          {
+            "ToolUse": {
+              "id": "t4",
+              "name": "search_docs",
+              "input": { "type": "json", "value": { "query": "net/http client timeout" } }
+            }
+          }
+        ],
+        "tool_results": {
+          "t1": {
+            "tool_use_id": "t1",
+            "tool_name": "read_file",
+            "is_error": false,
+            "content": [{ "Text": "package client\nfunc Get() {}" }]
+          },
+          "t2": {
+            "tool_use_id": "t2",
+            "tool_name": "terminal",
+            "is_error": true,
+            "content": [{ "Text": "--- FAIL: TestGet\nCommand \"go test ./...\" failed with exit code 1." }]
+          },
+          "t3": {
+            "tool_use_id": "t3",
+            "tool_name": "edit_file",
+            "is_error": false,
+            "content": [{ "Text": "Edited client.go" }]
+          },
+          "t4": {
+            "tool_use_id": "t4",
+            "tool_name": "search_docs",
+            "is_error": false,
+            "content": [{ "Text": "Set Client.Timeout." }]
+          }
+        }
+      }
+    },
+    "Resume",
+    {
+      "User": {
+        "id": "u2",
+        "content": [{ "Text": "Now run the linter" }]
+      }
+    }
+  ]
+}

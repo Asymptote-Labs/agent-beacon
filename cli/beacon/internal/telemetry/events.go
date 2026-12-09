@@ -202,7 +202,7 @@ var traceHarnesses = map[string]bool{
 	"amp": true, "grok_bot": true, "harness2": true, "hermes": true, "junie_cli": true, "kimi_code": true, "kiro": true,
 	"muse_code": true, "omo_senpi": true, "omp": true, "openclaw_gateway": true, "opencode": true,
 	"openhands": true, "pi_cli": true, "prime_agent": true, "qwen_code": true, "vercel_fx": true,
-	"vscode_copilot": true,
+	"vscode_copilot": true, "zed_agent": true,
 }
 
 // traceHarness is the harness property for name: name itself when it is in traceHarnesses, else

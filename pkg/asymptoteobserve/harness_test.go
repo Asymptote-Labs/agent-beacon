@@ -34,6 +34,7 @@ func TestHarnessSpellingsConvergeOnCanonicalNames(t *testing.T) {
 		"prime_agent": {"prime", "prime_agent", "prime-agent", "Prime Agent", "primeagent", "prime_cli", "prime-cli", "prime cli", "prime-intellect", "Prime Intellect"},
 		"omo_senpi":   {"omo", "omo_senpi", "omo-senpi", "Omo Senpi", "omo senpi"},
 		"vercel_fx":   {"fx", "fx_cli", "fx-cli", "fx cli", "fx.sh", "vercel_fx", "vercel-fx", "Vercel FX", "vercel fx cli", "fx_agent", "fx-agent"},
+		"zed_agent":   {"zed", "Zed", "ZED", "zed_agent", "zed-agent", "zed agent", "Zed Agent", "zedagent", "zed_cli", "zed-cli", "zed cli", "zed-industries/zed", "zed_industries/zed"},
 		"muse_code":   {"muse", "muse_code", "muse-code", "Muse Code", "musecode", "muse_cli", "muse-cli", "Muse CLI"},
 		"openhands": {"openhands", "open_hands", "open-hands", "Open Hands", "openhands_cli", "openhands-cli", "OpenHands CLI",
 			"openhands_agent", "openhands-agent", "OpenHands Agent", "openhands.dev"},
@@ -106,7 +107,7 @@ func TestCanonicalNamesAreStableUnderRenormalization(t *testing.T) {
 		"claude_code", "codex_cli", "codex_desktop", "gemini_cli", "antigravity_cli", "vscode_copilot",
 		"copilot_cli", "claude_web", "chatgpt_web", "claude_desktop", "chatgpt_desktop", "claude_cowork", "claude_agent_sdk",
 		"openclaw_gateway", "pi_cli", "omp", "cline", "qwen_code", "prime_agent", "omo_senpi", "vercel_fx",
-		"muse_code", "openhands", "grok_bot", "kiro", "goose", "deepseek_harness", "kimi_code", "auggie", "cortex_code", "junie_cli", "harness2", "amp",
+		"muse_code", "openhands", "grok_bot", "kiro", "goose", "deepseek_harness", "kimi_code", "auggie", "cortex_code", "junie_cli", "harness2", "amp", "zed_agent",
 	} {
 		if got := NormalizeHarnessName(canonical); got != canonical {
 			t.Errorf("NormalizeHarnessName(%q) = %q; a canonical name must survive being normalized again", canonical, got)
@@ -173,6 +174,10 @@ func TestLookalikeNamesAreNotAttributedToTheHarness(t *testing.T) {
 		// Three letters live inside many words, so only the exact spellings are Amp.
 		"amp": {"ampere", "amplify", "camp", "example", "timestamp", "champion", "amp_server", "amp-worker", "amps",
 			"ampcode.com", "@ampcode/plugin", "@ampcode/sdk", "sourcegraph", "cody", "google_amp", "~/.config/amp"},
+		// "zed" sits inside many words and could be a model id; only the exact spellings are Zed's
+		// built-in agent. An agent Zed runs over the Agent Client Protocol keeps its own name.
+		"zed_agent": {"zedboard", "bzed", "razed", "dozed", "buzzed", "seized", "customized", "zedekiah",
+			"zed-coder", "zed-lm", "zed-lm-7b", "zed_industries", "gazed", "zedillo"},
 	} {
 		for _, name := range names {
 			if got := NormalizeHarnessName(name); got == harness {

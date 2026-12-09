@@ -1,0 +1,108 @@
+---
+title: "beacon endpoint zed"
+description: "Collect endpoint telemetry from Zed's built-in agent thread store"
+---
+
+## Command overview
+
+`beacon endpoint zed` collects telemetry from [Zed's built-in agent](/runtimes/zed-agent) by reading the conversation threads Zed commits to its local thread store (`threads/threads.db`) and converting them into Beacon [endpoint events](/concepts/core-concepts#endpoint-event).
+
+```bash title="Command syntax"
+beacon endpoint zed [command]
+```
+
+It is a command rather than an install step because Zed's built-in agent has nothing to install into. Every other supported runtime exposes a hook config, a plugin directory, or an OTLP endpoint, so Beacon writes something once and the runtime calls it. Zed's built-in agent has none of those: what it has is a durable thread store, so collecting from it is an action rather than a configuration. Agents Zed runs over the Agent Client Protocol are recorded by their own Beacon integrations.
+
+Every event is marked `harness.collection_method=poll`. Beacon sees what a turn did once Zed committed it, rather than observing the agent as it works, so nothing here can hold or deny a tool call.
+
+Reading is local and offline. Nothing this command does reaches the network.
+
+## Commands
+
+| Command | Description |
+|---------|-------------|
+| `beacon endpoint zed sync` | Read new Zed Agent thread messages into the runtime log |
+| `beacon endpoint zed status` | Show Zed Agent threads on this machine and how many have been collected |
+
+## Flags
+
+Both subcommands accept:
+
+| Flag | Description |
+|------|-------------|
+| `--data-dir <path>` | Zed data directory; `threads/threads.db` is read from inside it. Defaults to the platform Zed data directory. Use it for a Zed moved with `--user-data-dir` |
+| `--state <path>` | Collector cursor file. Defaults to `~/.beacon/endpoint/state/zed-sessions.json` |
+| `--json` | Print the result as JSON |
+| `--user` | Use per-user endpoint paths. Enabled by default |
+| `--system` | Use system endpoint paths. The cursor moves beside the system runtime log |
+
+`sync` also accepts:
+
+| Flag | Description |
+|------|-------------|
+| `--log-path <path>` | Runtime JSONL log path. Defaults to the resolved endpoint log |
+| `--print` | Print mapped events as JSON without writing them or advancing the cursor |
+| `--watch` | Sweep continuously on `--interval` instead of sweeping once and exiting |
+| `--interval <duration>` | Sweep interval for `--watch`. Defaults to `1m`, with a 5-second floor |
+| `--rotate-bytes <bytes>` | Rotate the runtime log at this many bytes while this sync writes it. Defaults to 10485760, the size every Beacon writer uses; must not be smaller. See [large backfills and log rotation](/runtimes/claude-code#large-backfills-and-log-rotation) |
+
+## Sweeping
+
+```bash title="Sweep once"
+beacon endpoint zed sync
+```
+
+```bash title="Preview without writing anything"
+beacon endpoint zed sync --print
+```
+
+`--print` is a dry run in both directions: it neither writes the runtime log nor advances the cursor, so running it twice shows the same events and running it does not quietly consume the work a later real sweep would do.
+
+```bash title="Sweep continuously"
+beacon endpoint zed sync --watch --interval 5m
+```
+
+Unless the [scheduled session sync](/cli/endpoint-install#scheduled-session-sync) is on, nothing sweeps on its own. Run `sync` under whatever scheduler the platform already uses, or leave `--watch` running.
+
+A sweep prints what it did:
+
+```text
+zed sync: 4 threads, 2 changed, 37 events, 0 errors
+```
+
+The summary is reported even when the sweep hit an error, because a sweep that collected nine threads and failed on the tenth did nine threads' worth of work.
+
+## Status
+
+```bash title="Show Zed threads and collection progress"
+beacon endpoint zed status
+```
+
+```text
+zed threads: 4 found, 2 collected (/Users/you/Library/Application Support/Zed/threads/threads.db)
+  run `beacon endpoint zed sync` to collect new committed threads
+```
+
+A thread counts as collected when the cursor has emitted every message and the thread has not changed since. A thread a user edited, or one Zed has appended to, reads as not yet caught up until the next sweep.
+
+## Cursor behavior
+
+The cursor is what keeps a scheduled sweep from re-appending every thread's whole history. For each thread it keeps a content hash of every message it has emitted, so it can tell a thread that was appended to (the unchanged prefix is skipped) from one a user edited (Zed rewrites the edited message and everything after it, so only the rewritten tail is re-emitted).
+
+| Mode | Default cursor path |
+|------|--------------------|
+| User | `~/.beacon/endpoint/state/zed-sessions.json` |
+| System | `zed-sessions.json` beside the system runtime log |
+
+Re-reading is safe: each event's id comes from the thread id and the message's position rather than its content, so the same message maps to the same event every time, and an edited message's rewritten tail replaces the earlier events under the same ids.
+
+## Related
+
+<Columns cols={2}>
+  <Card title="Zed Agent" icon="code" href="/runtimes/zed-agent">
+    Telemetry coverage, discovery, and known gaps for the runtime.
+  </Card>
+  <Card title="beacon endpoint discover" icon="magnifying-glass" href="/cli/endpoint-discover">
+    Check whether Zed is detected and how much has been collected.
+  </Card>
+</Columns>

@@ -1,0 +1,472 @@
+package zedsession
+
+import (
+	"crypto/sha1"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+)
+
+// MapOptions carries the collector's cursor into the mapper. The mapper always walks the whole
+// thread, because an agent turn's prompt.id is the id of the user turn before it, so the pairing is
+// rebuilt every sweep; what opts controls is which messages get emitted.
+type MapOptions struct {
+	// FromMessage is the first message index to emit; messages before it are walked for context
+	// (to keep prompt.id current) but not emitted.
+	FromMessage int
+	// SkipStarted suppresses session.started once it has been written for this thread.
+	SkipStarted bool
+}
+
+// MappedEvent is one event with the message it was mapped from, so the collector's cursor can
+// advance a message at a time.
+type MappedEvent struct {
+	Event schema.Event
+	// MessageIndex is the thread message this event came from, or -1 for session.started, which is
+	// derived from the thread as a whole.
+	MessageIndex int
+}
+
+// MapSession converts one thread into endpoint events.
+func MapSession(data SessionData, opts MapOptions) []MappedEvent {
+	m := &mapper{data: data, opts: opts}
+	m.emitStart()
+	promptID := ""
+	for i, msg := range data.Thread.Messages {
+		m.index = i
+		m.resetOrdinal()
+		switch msg.Kind {
+		case MessageUser:
+			if msg.User != nil {
+				promptID = msg.User.ID
+				m.consumeUser(*msg.User, i)
+			}
+		case MessageAgent:
+			if msg.Agent != nil {
+				m.consumeAgent(*msg.Agent, promptID, i)
+			}
+		}
+		// Resume and Compaction turns carry no agent activity Beacon records and do not change the
+		// current prompt, so they are walked past.
+	}
+	return m.out
+}
+
+type mapper struct {
+	data  SessionData
+	opts  MapOptions
+	out   []MappedEvent
+	index int
+	// key and ordinal number the events mapped from one message, so each is named by where it was
+	// read (see eventID).
+	key     string
+	ordinal int
+}
+
+func (m *mapper) resetOrdinal() { m.key, m.ordinal = "", 0 }
+
+// emitStart writes session.started from the thread as a whole. Zed records no session-end event (a
+// thread is resumable), so none is invented.
+func (m *mapper) emitStart() {
+	if m.opts.SkipStarted {
+		return
+	}
+	ev := m.base("session.started", "session", "Zed Agent session started", m.startTimestamp())
+	ev.Event.ID = zedEventID(m.data.Ref.ID + ":session.started")
+	detail := map[string]interface{}{}
+	if title := m.title(); title != "" {
+		detail["title"] = title
+	}
+	if v := strings.TrimSpace(m.data.Thread.Version); v != "" {
+		detail["thread_version"] = v
+	}
+	if parent := strings.TrimSpace(m.data.Ref.ParentID); parent != "" {
+		detail["parent_thread_id"] = parent
+	}
+	if provider := strings.TrimSpace(m.data.Thread.Model.Provider); provider != "" {
+		detail["model_provider"] = provider
+	}
+	ev.Raw = map[string]interface{}{"zed": detail}
+	m.out = append(m.out, MappedEvent{Event: ev, MessageIndex: -1})
+}
+
+func (m *mapper) consumeUser(user UserMessage, index int) {
+	text, mentions := promptParts(user.Content)
+	if text == "" && len(mentions) == 0 {
+		return
+	}
+	ev := m.base("prompt.submitted", "prompt", "Zed Agent prompt submitted", m.messageTimestamp())
+	ev.Prompt = &schema.PromptInfo{ID: user.ID, Text: text}
+	ev.GenAI = &schema.GenAIInfo{Input: &schema.GenAIInputInfo{Messages: asymptoteobserve.TextInputMessages(text)}}
+	ev.Content = contentMarker(text)
+	if len(mentions) > 0 {
+		m.addRaw(&ev, "mentions", mentions)
+	}
+	m.append(ev, index, "prompt.submitted")
+
+	if usage, ok := m.data.Thread.RequestTokenUsage[user.ID]; ok && !usage.empty() {
+		tu := m.base("token.usage", "metric", "Zed Agent token usage observed", m.messageTimestamp())
+		tu.Prompt = &schema.PromptInfo{ID: user.ID}
+		tu.GenAI = &schema.GenAIInfo{Usage: mapUsage(usage)}
+		m.append(tu, index, "token.usage")
+	}
+}
+
+func (m *mapper) consumeAgent(agent AgentMessage, promptID string, index int) {
+	for _, part := range agent.Content {
+		switch part.Kind {
+		case AgentThinking:
+			if text := strings.TrimSpace(part.Thinking); text != "" {
+				ev := m.base("agent.reasoning", "agent", "Zed Agent reasoning", m.messageTimestamp())
+				m.withPrompt(&ev, promptID)
+				ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.ReasoningOutputMessages(part.Thinking)}}
+				ev.Content = contentMarker(part.Thinking)
+				m.append(ev, index, "agent.reasoning")
+			}
+		case AgentText:
+			if text := strings.TrimSpace(part.Text); text != "" {
+				ev := m.base("agent.message", "agent", "Zed Agent message", m.messageTimestamp())
+				m.withPrompt(&ev, promptID)
+				ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(part.Text)}}
+				ev.Content = contentMarker(part.Text)
+				m.append(ev, index, "agent.message")
+			}
+		case AgentToolUse:
+			if part.ToolUse != nil {
+				var result *ToolResult
+				if r, ok := agent.ToolResults[part.ToolUse.ID]; ok {
+					result = &r
+				}
+				m.append(m.toolEvent(*part.ToolUse, result, promptID), index, actionForTool(part.ToolUse.Name))
+			}
+		}
+	}
+}
+
+func (m *mapper) toolEvent(tool ToolUse, result *ToolResult, promptID string) schema.Event {
+	action := actionForTool(tool.Name)
+	ev := m.base(action, categoryForAction(action), "Zed Agent "+toolMessage(action), m.messageTimestamp())
+	m.withPrompt(&ev, promptID)
+	ev.Tool = &schema.ToolInfo{Name: tool.Name}
+	args := tool.Arguments()
+	call := &schema.GenAIToolCallInfo{ID: tool.ID, Arguments: args}
+	resultText := ""
+	if result != nil {
+		resultText = result.ResultText()
+		if result.IsError {
+			m.addRaw(&ev, "tool_error", true)
+		}
+	}
+
+	switch {
+	case action == "command.executed":
+		command := commandLine(tool, args)
+		ev.Tool.Command = command
+		cmd := &schema.CommandInfo{Command: command}
+		if result != nil {
+			output, exitCode := parseTerminalResult(resultText)
+			cmd.Output = output
+			cmd.ExitCode = exitCode
+			ev.Content = contentMarker(output)
+			resultText = output
+		}
+		ev.Command = cmd
+		if cwd := stringArg(args, "cd", "cwd", "working_directory"); cwd != "" && ev.Session.WorkingDirectory == "" {
+			ev.Session.WorkingDirectory = cwd
+		}
+	case strings.HasPrefix(action, "file."):
+		if path := zedToolPath(args); path != "" {
+			ev.Tool.Path = path
+			ev.File = &schema.FileInfo{Path: path, Operation: fileOperation(action)}
+		}
+	}
+
+	call.Result = resultText
+	ev.GenAI = &schema.GenAIInfo{Tool: &schema.GenAIToolInfo{Name: tool.Name, Call: call}}
+	return ev
+}
+
+// base builds an event with the fields every Zed event carries.
+func (m *mapper) base(action, category, message, timestamp string) schema.Event {
+	ev := schema.NewEvent(schema.NewEventOptions{
+		Action:   action,
+		Category: category,
+		Severity: schema.SeverityInfo,
+		Fidelity: schema.FidelityObserved,
+		Message:  message,
+		Origin:   schema.OriginLocal,
+		Harness: schema.HarnessInfo{
+			Name:             Harness,
+			CollectionMethod: schema.CollectionMethodPoll,
+		},
+	})
+	ev.Timestamp = timestamp
+	ev.Session = &schema.SessionInfo{ID: m.data.Ref.ID, WorkingDirectory: m.data.Ref.WorkingDirectory}
+	ev.Model = m.data.Thread.Model.Name()
+	return ev
+}
+
+// withPrompt carries prompt.id onto an event that is not itself a prompt, so an agent message, a
+// tool call or token usage is joined to the user turn that drove it.
+func (m *mapper) withPrompt(ev *schema.Event, promptID string) {
+	if strings.TrimSpace(promptID) != "" {
+		ev.Prompt = &schema.PromptInfo{ID: promptID}
+	}
+}
+
+// append records an event mapped from a message unless the collector has already emitted that
+// message, and names it by where it was read.
+func (m *mapper) append(ev schema.Event, index int, action string) {
+	ev.Event.ID = m.eventID(index, action)
+	if index < m.opts.FromMessage {
+		return
+	}
+	// Message order is kept explicitly, because every message event is stamped with the thread's
+	// modification time rather than a per-message time, so the timestamp cannot order them.
+	m.addRaw(&ev, "message_index", index)
+	m.out = append(m.out, MappedEvent{Event: ev, MessageIndex: index})
+}
+
+func (m *mapper) addRaw(ev *schema.Event, key string, value interface{}) {
+	if ev.Raw == nil {
+		ev.Raw = map[string]interface{}{"zed": map[string]interface{}{}}
+	}
+	zed, ok := ev.Raw["zed"].(map[string]interface{})
+	if !ok {
+		zed = map[string]interface{}{}
+		ev.Raw["zed"] = zed
+	}
+	zed[key] = value
+}
+
+// eventID names an event by the thread, the message index and its place among that message's
+// events, so the same message always gets the same ids: a sweep resent after it stopped partway
+// names what it already wrote the same way, and re-emitting a message a user edited keeps the ids
+// of the position rather than drifting.
+func (m *mapper) eventID(index int, action string) string {
+	key := "msg." + strconv.Itoa(index)
+	if key != m.key {
+		m.key, m.ordinal = key, 0
+	}
+	m.ordinal++
+	return zedEventID(fmt.Sprintf("%s:%s:%d:%s", m.data.Ref.ID, key, m.ordinal, action))
+}
+
+func (m *mapper) title() string {
+	if t := strings.TrimSpace(m.data.Ref.Title); t != "" {
+		return t
+	}
+	return strings.TrimSpace(m.data.Thread.Title)
+}
+
+// startTimestamp is the thread's created_at, the one time a thread's start has; it falls back to
+// updated_at and then to now so session.started always carries a timestamp.
+func (m *mapper) startTimestamp() string {
+	if ts := normalizeTimestamp(m.data.Ref.CreatedAt); ts != "" {
+		return ts
+	}
+	return m.messageTimestamp()
+}
+
+// messageTimestamp is the thread's updated_at: Zed records no per-message times, so every message
+// event is stamped with the thread's modification time at the sweep that first reads it. Event
+// times are therefore per sweep, not per action; message order is kept in raw.zed.message_index.
+func (m *mapper) messageTimestamp() string {
+	if ts := normalizeTimestamp(m.data.Ref.UpdatedAt); ts != "" {
+		return ts
+	}
+	return schema.FormatTimestamp(timeNow())
+}
+
+// promptParts splits a user message into its text and its mention references. Mention content is a
+// reference, not the referenced file's body, so only the reference string is kept.
+func promptParts(content []UserContent) (string, []string) {
+	var texts, mentions []string
+	for _, part := range content {
+		if strings.TrimSpace(part.Text) != "" {
+			texts = append(texts, part.Text)
+		}
+		if part.Mention != nil {
+			if ref := part.Mention.Reference(); ref != "" {
+				mentions = append(mentions, ref)
+			}
+		}
+	}
+	return strings.TrimSpace(strings.Join(texts, "\n")), mentions
+}
+
+// actionForTool classifies a call by Zed's built-in tool name. A tool name the set does not know --
+// a context-server (MCP) tool, an LSP tool, or a built-in a later Zed adds -- is recorded as
+// tool.invoked. Zed's thread store carries no marker that says a tool came from a context server,
+// so an MCP call cannot be told apart from any other unknown name here and is not claimed to be one.
+func actionForTool(name string) string {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "terminal":
+		return "command.executed"
+	case "read_file":
+		return "file.read"
+	case "edit_file", "move_path":
+		return "file.modified"
+	case "write_file", "create_directory", "copy_path":
+		return "file.created"
+	case "delete_path":
+		return "file.deleted"
+	default:
+		return "tool.invoked"
+	}
+}
+
+func categoryForAction(action string) string {
+	switch {
+	case strings.HasPrefix(action, "command."):
+		return "command"
+	case strings.HasPrefix(action, "file."):
+		return "file"
+	default:
+		return "tool"
+	}
+}
+
+func fileOperation(action string) string {
+	switch action {
+	case "file.read":
+		return "read"
+	case "file.created":
+		return "create"
+	case "file.deleted":
+		return "delete"
+	default:
+		return "modify"
+	}
+}
+
+func toolMessage(action string) string {
+	switch {
+	case action == "command.executed":
+		return "command executed"
+	case strings.HasPrefix(action, "file."):
+		return "file activity"
+	default:
+		return "tool invoked"
+	}
+}
+
+// commandLine is the command a terminal call ran: its `command` argument, or a command line built
+// from the tool name and arguments when the shape is unexpected.
+func commandLine(tool ToolUse, args interface{}) string {
+	if m, ok := args.(map[string]interface{}); ok {
+		if cmd := stringArg(m, "command", "cmd"); cmd != "" {
+			return cmd
+		}
+	}
+	return asymptoteobserve.ToolCommandLine(tool.Name, args)
+}
+
+// zedToolPath is the file a file tool acted on, from the common argument keys Zed's file tools use.
+func zedToolPath(args interface{}) string {
+	m, ok := args.(map[string]interface{})
+	if !ok {
+		return ""
+	}
+	return stringArg(m, "path", "abs_path", "destination_path", "destination", "file_path")
+}
+
+func stringArg(args interface{}, keys ...string) string {
+	m, ok := args.(map[string]interface{})
+	if !ok {
+		return ""
+	}
+	for _, key := range keys {
+		if value, ok := m[key].(string); ok && strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
+var terminalExitPattern = regexp.MustCompile(`failed with exit code (-?\d+)`)
+
+// parseTerminalResult reads a terminal tool's result text. Zed states a non-zero exit as
+// `Command "<cmd>" failed with exit code N.` and a success as the bare output or `Command executed
+// successfully.`; a timeout or an unexpected termination has its own wording and no code. So a code
+// is read only when the result states one: the failure line gives N, an explicit success gives 0,
+// and anything else (bare output, timeout, termination) gets no exit code rather than a guessed
+// zero.
+func parseTerminalResult(resultText string) (string, *int) {
+	output := strings.TrimRight(strings.ReplaceAll(resultText, "\r\n", "\n"), "\r\n")
+	if match := terminalExitPattern.FindStringSubmatch(resultText); match != nil {
+		if code, err := strconv.Atoi(match[1]); err == nil {
+			return output, &code
+		}
+	}
+	if strings.Contains(resultText, "Command executed successfully") {
+		zero := 0
+		return output, &zero
+	}
+	return output, nil
+}
+
+// mapUsage normalizes Zed's TokenUsage into gen_ai.usage. Zed's counts are Anthropic-shaped and
+// disjoint -- input_tokens already excludes the cached tokens -- so they map straight across without
+// differencing, the way Beacon records any source that uses the semconv names disjointly.
+func mapUsage(usage TokenUsage) *schema.GenAIUsageInfo {
+	out := &schema.GenAIUsageInfo{}
+	if usage.InputTokens > 0 {
+		in := usage.InputTokens
+		out.InputTokens = &in
+	}
+	if usage.OutputTokens > 0 {
+		o := usage.OutputTokens
+		out.OutputTokens = &o
+	}
+	if usage.CacheReadInputTokens > 0 {
+		cr := usage.CacheReadInputTokens
+		out.CacheRead = &schema.GenAIUsageCacheReadInfo{InputTokens: &cr}
+	}
+	if usage.CacheCreationInputTokens > 0 {
+		out.CacheCreation = asymptoteobserve.NewCacheCreationUsage(usage.CacheCreationInputTokens, nil)
+	}
+	return out
+}
+
+func contentMarker(text string) *schema.ContentInfo {
+	return asymptoteobserve.RetainedContent(text, 0)
+}
+
+func normalizeTimestamp(ts string) string {
+	t, err := asymptoteobserve.ParseTimestamp(ts)
+	if err != nil {
+		return ""
+	}
+	return schema.FormatTimestamp(t)
+}
+
+// timeNow is time.Now, a seam for tests.
+var timeNow = time.Now
+
+var zedIDNamespace = [16]byte{
+	0x7a, 0x65, 0x64, 0x61, 0x67, 0x6e, 0x74, 0x42,
+	0x65, 0x61, 0x63, 0x6f, 0x6e, 0x55, 0x55, 0x49,
+}
+
+// zedEventID is a version 5 UUID of coordinate under zedIDNamespace, so the same thread message
+// always maps to the same event id across sweeps and across machines.
+func zedEventID(coordinate string) string {
+	digest := sha1.New()
+	digest.Write(zedIDNamespace[:])
+	io.WriteString(digest, coordinate)
+	var id [16]byte
+	copy(id[:], digest.Sum(nil))
+	id[6] = (id[6] & 0x0f) | 0x50
+	id[8] = (id[8] & 0x3f) | 0x80
+	out := make([]byte, 32)
+	hex.Encode(out, id[:])
+	return fmt.Sprintf("%s-%s-%s-%s-%s", out[0:8], out[8:12], out[12:16], out[16:20], out[20:32])
+}

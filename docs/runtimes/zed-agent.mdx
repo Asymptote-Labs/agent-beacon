@@ -1,0 +1,138 @@
+---
+title: "Zed Agent"
+description: "Beacon support details for Zed's built-in agent, collected from its local thread store"
+---
+
+## Runtime overview
+
+Beacon supports the agent built into the [Zed](https://github.com/zed-industries/zed) editor's Agent Panel by reading the conversation threads Zed commits to its local thread store.
+
+Zed's built-in agent exposes no third-party observation surface: the two upstream requests for agent hooks were turned into discussions rather than implemented, it ships no OpenTelemetry export for the agent, and its extension API does not surface agent turns. What it does have is a durable SQLite thread store — one row per thread, keyed by its session id, holding a compressed JSON record of the whole conversation — so Beacon reads that.
+
+```bash
+beacon endpoint zed sync
+```
+
+<Note>
+There is nothing to install into Zed's built-in agent and nothing to configure inside it. Collection is an action you run rather than a setting Beacon writes, which is why Zed has a command instead of a `beacon endpoint hooks install --harness` target. This is the same posture as [fx](/runtimes/vercel-fx).
+</Note>
+
+External agents Zed runs over the [Agent Client Protocol](https://agentclientprotocol.com) (Claude Code, Codex, Gemini CLI, and the like, configured under `agent_servers`) are already recorded by those agents' own Beacon integrations, so this collector covers only Zed's own built-in agent.
+
+## Prerequisites
+
+Before collecting Zed telemetry, make sure:
+
+- Zed is installed and its built-in agent has run at least once, so `threads/threads.db` exists under Zed's data directory.
+- `beacon endpoint install` has run so shared endpoint config and runtime log paths exist.
+- Something runs `beacon endpoint zed sync` on a schedule, or leaves `--watch` running. Nothing sweeps on its own.
+
+## Collection path
+
+Every Zed event carries `harness.collection_method=poll`. Beacon sees what a turn did once Zed committed it, rather than observing the agent as it works. Stating the consequence plainly: nothing on this path can hold or deny a tool call, and nothing appears in the runtime log until the turn is committed.
+
+| Item | Path |
+|------|------|
+| Zed thread store (macOS) | `~/Library/Application Support/Zed/threads/threads.db` |
+| Zed thread store (Linux) | `$XDG_DATA_HOME/zed/threads/threads.db`, else `~/.local/share/zed/threads/threads.db` |
+| Zed thread store (Windows) | `%LOCALAPPDATA%\Zed\threads\threads.db` |
+| Collector cursor (user mode) | `~/.beacon/endpoint/state/zed-sessions.json` |
+| Collector cursor (system mode) | `zed-sessions.json` beside the system runtime log |
+
+A thread's conversation is a `zstd`-compressed JSON blob in the row's `data` column (a plain-JSON blob is read too, for forward compatibility), and its title, working directory, timestamps and parent thread come from columns beside it. The store is opened read-only through a private snapshot, so a sweep never contends with Zed writing.
+
+Zed records no per-message timestamps, so each message event is stamped with the thread's modification time at the sweep that first reads it. Event times are therefore per sweep, not per action; message order is preserved in `raw.zed.message_index`.
+
+Re-reading is safe. Each event's id is derived from the thread id and the message's position, not from its content, so the same message maps to the same event on every sweep. The cursor keeps a content hash of each message it has emitted: when Zed appends a turn the unchanged prefix is skipped, and when a user edits an earlier prompt — which makes Zed rewrite that message and everything after it — only the rewritten tail is re-emitted, under the same ids.
+
+Zed's built-in agent has no OpenTelemetry export and no hook or plugin file for Beacon to write, so there is no OTLP path and no managed file for this runtime.
+
+## Discovery and status
+
+Beacon detects Zed through the `zed` executable, and treats Zed's data directory as an additional signal, so Zed installed through a release archive or a version manager — often missing from the `PATH` the endpoint process inherited — is still recognized.
+
+```bash title="Show Zed discovery state"
+beacon endpoint discover --all --json
+```
+
+Zed reports as the `zed_agent` harness with capability `session_store`. The other capabilities describe something Beacon writes into the runtime and the runtime then calls; Zed's built-in agent offers nothing to write into, so there is no marker to check. The only evidence telemetry is flowing is that a sweep has actually run and is level with the threads on this machine.
+
+| Telemetry status | Meaning |
+|------------------|---------|
+| `missing` | Zed has written no agent threads on this machine, so there is nothing to collect yet |
+| `disabled` | Threads are present and none have been collected; run `beacon endpoint zed sync` |
+| `enabled` | Sweeps have collected some or all threads; the message names how many of how many |
+| `misconfigured` | The collector cursor file exists but could not be read |
+
+## Install or configuration support
+
+```bash
+beacon endpoint zed status               # threads Zed has written, and how many have been read
+beacon endpoint zed sync                 # one sweep, then exit
+beacon endpoint zed sync --print         # map threads to events without writing or advancing the cursor
+beacon endpoint zed sync --watch         # sweep continuously
+beacon endpoint zed sync --watch --interval 5m
+beacon endpoint zed sync --data-dir /custom/zed   # a Zed moved with --user-data-dir
+```
+
+`--print` is a dry run in both directions: it neither writes the runtime log nor advances the cursor, so running it twice shows the same events and running it does not quietly consume the work a later real sweep would do.
+
+## Telemetry coverage
+
+| Area | Support |
+|------|---------|
+| Runtime discovery | Supported through executable and data-directory detection, plus how much of the thread store has been collected |
+| Harness attribution | Supported. `zed`, `zed_agent`, `zed-agent`, `zed agent`, and `zed-industries/zed` all normalize to `zed_agent`. An agent Zed runs over the Agent Client Protocol keeps its own harness name |
+| Session start | Supported. `session.started`, stamped at the thread's creation time, carrying the title, parent thread, and model provider in `raw.zed` |
+| Prompts | Supported. `prompt.submitted`, with `@`-mentions recorded as references in `raw.zed.mentions` rather than inlined as the mentioned file's content |
+| Tool use | Supported. A tool call becomes the action it asks for, joined to its result by `gen_ai.tool.call.id` |
+| Commands | Supported. `command.executed` for Zed's `terminal` tool, with the command, the captured output, and the exit code when Zed's result states one |
+| File activity | Supported. `file.read`, `file.modified`, `file.created`, and `file.deleted` for Zed's built-in file tools, with the path |
+| Agent messages | Supported. `agent.message` for a turn's assistant text |
+| Agent reasoning | Supported. `agent.reasoning` for a turn's thinking text, in the OTel GenAI reasoning shape |
+| Token usage | Supported. `token.usage` normalized into `gen_ai.usage`, per user turn, from Zed's Anthropic-shaped per-request counts |
+| Event fidelity | Every event is `observed`. Zed's record names the tool, the call id, the file, and the action |
+| Threat detection | Supported. Zed events reach `beacon scan` through the same `command.command` and `file.path` fields the rule pack already matches on |
+| Local JSONL and dashboard | Supported. The dashboard labels the harness "Zed Agent" |
+| MDM deployment | Supported for the endpoint agent. The sweep itself is a command to schedule, not a file to deploy |
+
+## Data handling
+
+Zed content is handled like every other runtime. Prompts, assistant replies, reasoning, tool arguments, commands, command output, and paths are retained in local or customer-controlled logs, with local secret redaction and per-string limits applied before writing, and a hash and byte count on each content-bearing event. Events over the 64 KiB limit drop raw and retained content, preserve stable metadata, and set `field_truncated`.
+
+The sweep is local and offline. It reads a database already on this machine and writes the runtime log; nothing about it reaches the network.
+
+## Known gaps
+
+- **MCP and context-server tools are not distinguished from built-ins.** Zed's thread store records a tool call by name with no marker saying it came from a context server, so an MCP tool cannot be told apart from any other tool Beacon does not recognize. Such calls are recorded as `tool.invoked`, not `mcp.tool_invoked`, rather than claiming a provenance the store does not carry.
+- **No approvals.** Zed's thread store persists no per-call operator decision, so there is nothing to record as an approval. Beacon does not synthesize one, matching the [Cline](/runtimes/cline) and [fx](/runtimes/vercel-fx) posture.
+- **No session end.** Zed threads are resumable, so there is no point at which Zed declares one over. Beacon does not invent a `session.ended` for a thread that may be resumed tomorrow.
+- **Event times are per sweep, not per action.** Zed records no per-message timestamps, so every message event of a thread is stamped with the thread's modification time; `raw.zed.message_index` preserves the order within the thread.
+- **No enforcement, and none possible on this path.** A poll sees a committed record. Even the optional, off-by-default policy provider seam (`BEACON_POLICY_PROVIDER`) has nothing to attach to here, because the tool call already ran.
+- **Nothing sweeps automatically.** `beacon endpoint zed sync` runs when you run it. Schedule it, or leave `--watch` running, or the runtime log stops at the last sweep.
+- **Zed's thread format is private.** The on-disk shapes were read from a pinned Zed release; the parser tolerates missing and unknown fields so a new Zed release adds data rather than breaking a sweep, but a genuinely new shape needs a Beacon update before it appears.
+
+## Deployment notes
+
+Confirm discovery sees the runtime, preview what a sweep would emit, then sweep and check the log:
+
+```bash
+/opt/beacon/bin/beacon endpoint discover --all --json
+/opt/beacon/bin/beacon endpoint zed status
+/opt/beacon/bin/beacon endpoint zed sync --print
+/opt/beacon/bin/beacon endpoint zed sync
+grep '"name":"zed_agent"' ~/.beacon/endpoint/logs/runtime.jsonl | tail -3
+```
+
+For continuous collection, run the sweep under whatever scheduler the platform already uses — a `launchd` agent, a systemd timer, a Scheduled Task, or a cron entry — or leave `beacon endpoint zed sync --watch` running in the operator's session. The interval floor is 5 seconds; a sweep re-reads each changed thread, so a very short interval spends real work to shorten a window Zed's own commit latency already bounds.
+
+## Related
+
+<Columns cols={2}>
+  <Card title="beacon endpoint zed" icon="terminal" href="/cli/endpoint-zed">
+    Flags, output, and cursor behavior for the sweep.
+  </Card>
+  <Card title="Supported agent harnesses" icon="list-check" href="/runtimes">
+    Return to the runtime support overview.
+  </Card>
+</Columns>

@@ -473,6 +473,15 @@ func NormalizeHarnessName(name string) string {
 		lower == "sourcegraph_amp" || lower == "sourcegraph-amp" || lower == "sourcegraph amp" ||
 		lower == "@sourcegraph/amp" || lower == "@ampcode/cli" || lower == "ampcode/cli":
 		return "amp"
+	// Zed's built-in agent (zed-industries/zed), recorded under `zed_agent` from its own thread
+	// store. Equality against a closed set, never Contains(lower, "zed"): an agent Zed runs over the
+	// Agent Client Protocol reports its own harness name (claude_code, codex, gemini_cli), and
+	// coercing anything containing "zed" to this runtime would rename those sessions. The built-in
+	// agent has no other path into Beacon, so only Zed's own spellings resolve here.
+	case lower == "zed" || lower == "zed_agent" || lower == "zed-agent" || lower == "zed agent" ||
+		lower == "zedagent" || lower == "zed_cli" || lower == "zed-cli" || lower == "zed cli" ||
+		lower == "zed-industries/zed" || lower == "zed_industries/zed":
+		return "zed_agent"
 	case name != "":
 		// An unrecognized runtime keeps its own name rather than being coerced or dropped. A new
 		// harness should show up in the log as itself, not as "unknown".
