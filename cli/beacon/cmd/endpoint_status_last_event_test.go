@@ -96,11 +96,25 @@ func TestHarnessCheckWarnsWhenConfiguredHarnessIsStale(t *testing.T) {
 		if check.Name != "harness_observed" || check.Status != diagnostics.StatusWarn || check.Evidence != "observed_stale" {
 			t.Fatalf("check = %#v, want a stale warning", check)
 		}
-		if !strings.Contains(check.Message, "10 days (last 2026-11-27T12:00:00Z)") {
+		if !strings.Contains(check.Message, "10 days old (last 2026-11-27T12:00:00Z)") {
 			t.Fatalf("message = %q, want the age and time of the last event", check.Message)
 		}
 		if check.Action != "run Claude Code once, then check beacon endpoint hooks status" {
 			t.Fatalf("action = %q", check.Action)
+		}
+	})
+	t.Run("Beacon's own records about the harness's sessions", func(t *testing.T) {
+		// A commit linked to a Claude Code session, and a share of one, are written now under the
+		// session's harness; neither is an event from Claude Code.
+		logPath := writeLog(t, event("claude_code", "2026-11-27T12:00:00Z"),
+			`{"timestamp":"2026-12-07T11:00:00Z","event":{"action":"session.commit_linked"},"harness":{"name":"claude_code"}}`,
+			`{"timestamp":"2026-12-07T11:30:00Z","event":{"action":"session.shared"},"harness":{"name":"claude_code"}}`)
+		if check := harnessCheck(h, logPath, true, now); check.Evidence != "observed_stale" {
+			t.Fatalf("check = %#v, want observed_stale", check)
+		}
+		only := writeLog(t, `{"timestamp":"2026-12-07T11:00:00Z","event":{"action":"session.commit_linked"},"harness":{"name":"claude_code"}}`)
+		if check := harnessCheck(h, only, true, now); check.Evidence != "configured_not_observed" {
+			t.Fatalf("check = %#v, want configured_not_observed", check)
 		}
 	})
 	t.Run("just inside the threshold", func(t *testing.T) {
