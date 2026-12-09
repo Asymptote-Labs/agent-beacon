@@ -75,17 +75,27 @@ func HookCoverage(logPath, marker string, harnesses ...string) sessionsync.LiveC
 			if earliest, ok := coverage.From[sessionID]; !ok || ts.Before(earliest) {
 				coverage.From[sessionID] = ts
 			}
-			if event.Event.Action == "prompt.submitted" && event.Content.Hash != "" {
-				if coverage.Prompts == nil {
-					coverage.Prompts = map[string]map[string]bool{}
+			if event.Content.Hash != "" {
+				switch event.Event.Action {
+				case "prompt.submitted":
+					coverage.Prompts = addCoveredHash(coverage.Prompts, sessionID, event.Content.Hash)
+				case "agent.message":
+					coverage.Replies = addCoveredHash(coverage.Replies, sessionID, event.Content.Hash)
 				}
-				if coverage.Prompts[sessionID] == nil {
-					coverage.Prompts[sessionID] = map[string]bool{}
-				}
-				coverage.Prompts[sessionID][event.Content.Hash] = true
 			}
 		}
 		_ = f.Close()
 	}
 	return coverage
+}
+
+func addCoveredHash(hashes map[string]map[string]bool, sessionID, hash string) map[string]map[string]bool {
+	if hashes == nil {
+		hashes = map[string]map[string]bool{}
+	}
+	if hashes[sessionID] == nil {
+		hashes[sessionID] = map[string]bool{}
+	}
+	hashes[sessionID][hash] = true
+	return hashes
 }

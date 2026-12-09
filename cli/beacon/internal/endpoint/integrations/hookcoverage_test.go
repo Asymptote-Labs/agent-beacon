@@ -29,3 +29,26 @@ func TestHookCoverageReadsTheArchivesOfTheLocalView(t *testing.T) {
 		t.Fatalf("coverage %+v read archive .%d, past the local view", coverage, writer.LocalViewArchives+1)
 	}
 }
+
+// A hook reply is kept apart from a hook prompt: a collector asks RecordedReply for the one and
+// RecordedPrompt for the other, and neither answers for the other's text.
+func TestHookCoverageKeepsRepliesApartFromPrompts(t *testing.T) {
+	logPath := t.TempDir() + "/runtime.jsonl"
+	lines := `{"timestamp":"2026-12-09T10:00:00Z","event":{"action":"prompt.submitted"},"harness":{"name":"crush","collection_method":"hook"},"session":{"id":"s"},"content":{"hash":"h-prompt"}}
+{"timestamp":"2026-12-09T10:00:05Z","event":{"action":"agent.message"},"harness":{"name":"crush","collection_method":"hook"},"session":{"id":"s"},"content":{"hash":"h-reply"}}
+{"timestamp":"2026-12-09T10:00:06Z","event":{"action":"agent.message"},"harness":{"name":"crush","collection_method":"poll"},"session":{"id":"s"},"content":{"hash":"h-polled"}}
+`
+	if err := os.WriteFile(logPath, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	coverage := HookCoverage(logPath, "crush", "crush")
+	if !coverage.RecordedReply("s", "h-reply") || coverage.RecordedReply("s", "h-prompt") {
+		t.Fatalf("replies = %v, want only the hook reply", coverage.Replies)
+	}
+	if coverage.RecordedPrompt("s", "h-reply") {
+		t.Fatalf("a reply's hash answered as a recorded prompt: %v", coverage.Prompts)
+	}
+	if coverage.RecordedReply("s", "h-polled") {
+		t.Fatal("a poll event counted as hook coverage")
+	}
+}
