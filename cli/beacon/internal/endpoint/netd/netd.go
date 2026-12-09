@@ -55,9 +55,6 @@ const (
 	healthTimeout = 15 * time.Second
 )
 
-// Hosts are the hosts beacon-netd decrypts: those an adapter reads.
-var Hosts = []string{"claude.ai"}
-
 // PACURL is the address every network service's automatic proxy configuration points at.
 func PACURL() string { return fmt.Sprintf("http://127.0.0.1:%d/proxy.pac", Port) }
 
@@ -173,6 +170,9 @@ type CA struct {
 type State struct {
 	EnabledAt time.Time `json:"enabled_at"`
 	CA        CA        `json:"ca"`
+	// Apps are the apps beacon-netd records (App.Name). Empty in state written before it recorded
+	// more than Claude.
+	Apps []string `json:"apps,omitempty"`
 	// Services maps each network service Enable pointed at the PAC file to what it had before.
 	Services map[string]PriorProxy `json:"services"`
 	// Skipped are the services that would not take a proxy configuration when Enable last ran.
@@ -193,10 +193,10 @@ func paths(dir string) (config, state, caDir string) {
 	return filepath.Join(dir, "netd.json"), filepath.Join(dir, "state.json"), filepath.Join(dir, "ca")
 }
 
-func renderSettings(dir, logPath string) ([]byte, error) {
+func renderSettings(dir, logPath string, apps []string) ([]byte, error) {
 	_, _, caDir := paths(dir)
 	s := settings{
-		Hosts:         Hosts,
+		Hosts:         HostsFor(apps),
 		CADir:         caDir,
 		LogPath:       logPath,
 		RotateBytes:   writer.DefaultRotateBytes,
@@ -240,11 +240,16 @@ func writeState(dir string, s State) error {
 type EnableOptions struct {
 	// LogPath is the runtime log the daemon appends to.
 	LogPath string
+	// Apps are the apps to record (App.Name). Nil keeps the apps an earlier enable recorded, or is
+	// DefaultApps on a first enable.
+	Apps []string
 }
 
 // EnableResult says what Enable did.
 type EnableResult struct {
 	CA CA
+	// Apps are the apps beacon-netd records.
+	Apps []string
 	// Services are the network services now pointed at the PAC file.
 	Services []string
 	// Skipped are the services that would not take a proxy configuration, with why. Traffic that
@@ -285,6 +290,17 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 	// call added is undone. After a disable that did not finish, the daemon is already gone, but
 	// what each service had before is still the record to keep.
 	wasEnabled := err == nil && !prior.Disabling
+	apps := DefaultApps()
+	if wasEnabled {
+		apps = recordedApps(prior)
+	}
+	if opts.Apps != nil {
+		if apps, err = ParseApps(opts.Apps); err != nil {
+			return EnableResult{}, err
+		}
+	}
+	// The CA can sign for exactly its apps' hosts, so another set of apps needs another CA.
+	rotate := wasEnabled && !slices.Equal(HostsFor(apps), HostsFor(recordedApps(prior)))
 	recorded := prior.Services
 	if recorded == nil {
 		recorded = map[string]PriorProxy{}
@@ -329,8 +345,35 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 	if err := ensureDir(dir); err != nil {
 		return fail(err)
 	}
-	configPath, _, _ := paths(dir)
-	rendered, err := renderSettings(dir, opts.LogPath)
+	configPath, _, caDir := paths(dir)
+	reload := svc.Load
+	if wasEnabled {
+		// A daemon already running restarts in place, so launchd keeps its port held and apps never
+		// see it refuse a connection.
+		if current, err := svc.UnitCurrent(bin, configPath); err == nil && current {
+			reload = svc.Restart
+		}
+	}
+	if rotate {
+		// Keep the running daemon's CA and settings until the new ones work: a failure puts them
+		// back and restarts it on them, and the old CA's trust goes only once the new one serves.
+		aside := caDir + ".previous"
+		oldSettings, err := os.ReadFile(configPath)
+		if err != nil {
+			return fail(err)
+		}
+		_ = os.RemoveAll(aside)
+		if err := os.Rename(caDir, aside); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fail(err)
+		}
+		undo = append(undo, func() error {
+			_ = os.RemoveAll(caDir)
+			_ = os.Rename(aside, caDir)
+			_ = atomicfile.Write(configPath, oldSettings, 0o644)
+			return reload()
+		})
+	}
+	rendered, err := renderSettings(dir, opts.LogPath, apps)
 	if err != nil {
 		return fail(err)
 	}
@@ -341,7 +384,8 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 	if err != nil {
 		return fail(err)
 	}
-	if wasEnabled && prior.CA.SHA1 != "" && prior.CA.SHA1 != ca.SHA1 {
+	replaced := wasEnabled && prior.CA.SHA1 != "" && prior.CA.SHA1 != ca.SHA1
+	if replaced && !rotate {
 		// beacon-netd made a new CA because the old one's files were gone. The old certificate
 		// must not stay trusted. Only its SHA-1 still names it: the certificate path now holds the
 		// new CA, whose trust removing by that path would take away.
@@ -350,7 +394,8 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 	if err := trustCA(ca.Cert); err != nil {
 		return fail(err)
 	}
-	if !wasEnabled {
+	if !wasEnabled || rotate {
+		// Undone while the new certificate is still in place, so its trust can be named by it.
 		undo = append(undo, func() error { return untrustCA(ca) })
 	}
 	if _, err := svc.WriteUnit(bin, configPath); err != nil {
@@ -359,13 +404,13 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 	if !wasEnabled {
 		undo = append(undo, func() error { _ = svc.Unload(); svc.RemoveUnits(); return nil })
 	}
-	if err := svc.Load(); err != nil {
+	if err := reload(); err != nil {
 		return fail(err)
 	}
 	if err := healthy(healthTimeout); err != nil {
 		return fail(err)
 	}
-	result := EnableResult{CA: ca}
+	result := EnableResult{CA: ca, Apps: apps}
 	// Undone last, after every service is put back.
 	undo = append(undo, clearPACURLs)
 	for _, name := range services {
@@ -403,8 +448,16 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 		name, _, _ := strings.Cut(s, ": ")
 		skipped = append(skipped, name)
 	}
-	if err := writeState(dir, State{EnabledAt: enabledAt, CA: ca, Services: recorded, Skipped: skipped}); err != nil {
+	if err := writeState(dir, State{EnabledAt: enabledAt, CA: ca, Apps: apps, Services: recorded, Skipped: skipped}); err != nil {
 		return fail(err)
+	}
+	if rotate {
+		// The old certificate, set aside, still names its trust setting.
+		aside := caDir + ".previous"
+		if replaced {
+			_ = untrustCA(CA{Cert: filepath.Join(aside, filepath.Base(prior.CA.Cert)), SHA1: prior.CA.SHA1})
+		}
+		_ = os.RemoveAll(aside)
 	}
 	return result, nil
 }
@@ -540,7 +593,7 @@ func Reconcile(opts ReconcileOptions) (ReconcileResult, error) {
 	}
 	dir := Dir()
 	configPath, _, _ := paths(dir)
-	rendered, err := renderSettings(dir, opts.LogPath)
+	rendered, err := renderSettings(dir, opts.LogPath, recordedApps(state))
 	if err != nil {
 		return ReconcileResult{}, err
 	}

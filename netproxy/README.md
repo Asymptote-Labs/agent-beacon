@@ -4,8 +4,8 @@
 conversations desktop AI apps (Claude desktop, Granola, and AI chat sites in any browser) have
 with their servers, for apps that offer Beacon no hooks, plugin or session store to read.
 
-It reads Claude chats, from the Claude desktop app and from claude.ai in a browser, and writes
-Beacon events. Installed, it runs as a root launchd daemon from a settings file and appends to
+It reads Claude chats, from the Claude desktop app and from claude.ai in a browser, and ChatGPT
+chats on chatgpt.com in a browser, and writes Beacon events. Installed, it runs as a root launchd daemon from a settings file and appends to
 Beacon's runtime log; run by hand, it is a development build that writes events to a file or
 stdout.
 
@@ -45,6 +45,11 @@ stdout.
   prompt comes from `PerformAction`; the reply, the summaries of the model's reasoning and the
   tools it used come from the `StreamTimeline` stream the app keeps open. A reply is recorded only
   for a prompt sent from this machine, not one the app watches arrive from another device.
+  chatgpt.com sends a prompt as JSON and the reply as a gzip-compressed event stream in OpenAI's
+  delta encoding (v1); `adapter/chatgpt` follows the same handoff (a resumed stream) and cut-off
+  (a stream a background tab cancels, finished by the conversation's JSON) cases as the browser
+  extension. `adapter/stream` decodes a compressed body on a goroutine of its own, behind a
+  bounded queue, so the relay never waits for it.
 - **Events.** `emit/` writes `prompt.submitted`, `agent.reasoning`, `tool.invoked` and
   `agent.response.completed`, shaped as the browser extension's chats are, with
   `harness.collection_method` `proxy`, the account that owns the connection as `user`, and the
@@ -72,11 +77,13 @@ stdout.
 | `wire/` | Protobuf messages read field by field, and Connect streams in both framings |
 | `adapter/` | Prompts and replies, independent of any app |
 | `adapter/claude/` | Claude chats from claude.ai traffic |
+| `adapter/chatgpt/` | ChatGPT chats from chatgpt.com traffic |
+| `adapter/stream/` | Content-Encoding decoding and server-sent events, off the relay |
 | `policy/` | Where a build could refuse a prompt; `AllowAll` here |
 | `emit/` | Beacon events for each turn, written as JSON lines |
 | `launchd/` | Takes over the socket launchd holds for the job |
 | `cmd/beacon-netd/` | The daemon: installed (`--config`, `init`) or for development (flags) |
-| `internal/` | Made-up claude.ai traffic and a fake claude.ai, for tests |
+| `internal/` | Made-up claude.ai and chatgpt.com traffic and fake servers, for tests |
 | `e2e/` | The real proxy between real TLS clients and fake upstream servers on loopback |
 
 ## Installed
@@ -87,7 +94,7 @@ CLI to trust. The launchd job then runs `beacon-netd --config <file>`:
 
 ```json
 {
-  "hosts": ["claude.ai"],
+  "hosts": ["claude.ai", "chatgpt.com"],
   "ca_dir": "/Library/Application Support/Beacon/Endpoint/netd/ca",
   "log_path": "/var/log/beacon-agent/runtime.jsonl",
   "excerpt_plan": "/Library/Application Support/Beacon/Endpoint/rules/.excerpt-plan-2.json",
@@ -106,7 +113,7 @@ cd netproxy
 go run ./cmd/beacon-netd -events /tmp/beacon-netd.jsonl
 ```
 
-It decrypts `claude.ai` only (`-hosts` changes that), and `-trace` also prints one line per
+It decrypts `claude.ai` and `chatgpt.com` (`-hosts` changes that), and `-trace` also prints one line per
 request to stderr, which helps check that an app's traffic reaches the proxy at all.
 
 The CA is created in `~/.beacon/netd-dev`, which must belong to you and be closed to other
@@ -139,4 +146,5 @@ cd netproxy
 go vet ./... && go test -race ./...
 go test -run XXX -fuzz FuzzFrameReader ./proxy/
 go test -run XXX -fuzz FuzzTimeline ./adapter/claude/
+go test -run XXX -fuzz FuzzStream ./adapter/chatgpt/
 ```
