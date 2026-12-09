@@ -596,6 +596,14 @@ func (l *Logger) baseEndpointEvent(action, category, severity, message, fidelity
 	if l.sessionID != "" {
 		event["session"] = map[string]interface{}{"id": l.sessionID}
 	}
+	// The IDE the agent runs in, when Orca launched it. A user_agent the caller's fields carry wins.
+	if agent := asymptoteobserve.OrcaUserAgent(os.Getenv); agent != nil {
+		userAgent := map[string]interface{}{"name": agent.Name}
+		if agent.Version != "" {
+			userAgent["version"] = agent.Version
+		}
+		event["user_agent"] = userAgent
+	}
 	return event
 }
 

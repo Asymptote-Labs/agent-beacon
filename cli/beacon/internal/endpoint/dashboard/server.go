@@ -347,12 +347,18 @@ func Handler(opts Options) (http.Handler, error) {
 		// unfiltered SessionStart context for user attribution. tokenOptions
 		// carries the session, so AggregateScopedWithContexts applies the exact
 		// session filter; the dashboard never scopes by run.
-		events, contexts, err := ReadTokenEventsAppendOrder(opts.LogPath, parseQuery(r, maxEventLimit))
+		// since is applied by the aggregator rather than the reader (tokens.Options.Since): it
+		// needs the events before it to difference a cumulative counter's first in-window point.
+		query := parseQuery(r, maxEventLimit)
+		since := query.Since
+		query.Since = time.Time{}
+		events, contexts, err := ReadTokenEventsAppendOrder(opts.LogPath, query)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err)
 			return
 		}
 		tokenOpts := tokenOptions(r)
+		tokenOpts.Since = since
 		// The same overrides file `beacon token-usage` reads by default, re-read on every request
 		// so an edit shows on the next reload. The dashboard only reads it. An invalid file does
 		// not fail the view: the estimate falls back to list prices and the response's
@@ -620,6 +626,13 @@ func hookStatuses(logPath string, userMode bool) []HookStatus {
 	add("openhands", openhands.Installed, openhands.HooksPath, openhands.BinaryPath, openhands.Message)
 	kiro := endpointhooks.KiroHookStatus(endpointhooks.KiroOptions{Level: level, LogPath: logPath, UserMode: userMode})
 	add("kiro", kiro.Installed, kiro.HooksPath, kiro.BinaryPath, kiro.Message)
+	goose := endpointhooks.GooseHookStatus(endpointhooks.GooseOptions{Level: level, LogPath: logPath, UserMode: userMode})
+	add("goose", goose.Installed, goose.HooksPath, goose.BinaryPath, goose.Message)
+	if goose.Installed && goose.Disabled {
+		out[len(out)-1].Status = "disabled"
+	} else if goose.Installed && goose.ShadowedBy != "" && strings.Contains(goose.Message, "shadowed") {
+		out[len(out)-1].Status = "shadowed"
+	}
 	// The hooks file is the path reported, because it is the one a person would open. The patch
 	// file that mounts the bridge at it is not shown here -- this row carries one path -- and
 	// `beacon endpoint hooks status` reports both.
@@ -631,8 +644,12 @@ func hookStatuses(logPath string, userMode bool) []HookStatus {
 	add("cortex", cortex.Installed, cortex.HooksPath, cortex.BinaryPath, cortex.Message)
 	auggie := endpointhooks.AuggieHookStatus(endpointhooks.AuggieOptions{Level: level, LogPath: logPath, UserMode: userMode})
 	add("auggie", auggie.Installed, auggie.SettingsPath, auggie.BinaryPath, auggie.Message)
+	crush := endpointhooks.CrushHookStatus(endpointhooks.CrushOptions{Level: level, LogPath: logPath, UserMode: userMode})
+	add("crush", crush.Installed, crush.ConfigPath, crush.BinaryPath, crush.Message)
 	junie := endpointhooks.JunieHookStatus(endpointhooks.JunieOptions{Level: level, LogPath: logPath, UserMode: userMode})
 	add("junie", junie.Installed, junie.ConfigPath, junie.BinaryPath, junie.Message)
+	vibe := endpointhooks.VibeHookStatus(endpointhooks.VibeOptions{Level: level, LogPath: logPath, UserMode: userMode})
+	add("vibe", vibe.Installed, vibe.HooksPath, vibe.BinaryPath, vibe.Message)
 	muse := endpointhooks.MuseHookStatus(endpointhooks.MuseOptions{Level: level, LogPath: logPath, UserMode: userMode})
 	add("muse", muse.Installed, muse.HooksPath, muse.BinaryPath, muse.Message)
 	qwen := endpointhooks.QwenHookStatus(endpointhooks.QwenOptions{Level: level, LogPath: logPath, UserMode: userMode})

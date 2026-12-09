@@ -69,4 +69,16 @@ type ToolCall struct {
 type Sink interface {
 	Prompt(src Source, p Prompt)
 	Reply(src Source, r Reply)
+	// Unrecorded is told of a chat request or reply the adapter relayed but could not read, so its
+	// turn goes unrecorded. why is one of the Why values.
+	Unrecorded(src Source, why string)
 }
+
+// Why an adapter could not read a chat request or reply.
+const (
+	// WhyUnreadable is traffic that does not decode as the app's format: most often the vendor
+	// has changed it.
+	WhyUnreadable = "unreadable"
+	// WhyUnsupportedEncoding is traffic compressed with an encoding the adapter does not decode.
+	WhyUnsupportedEncoding = "unsupported_encoding"
+)

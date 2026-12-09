@@ -3,14 +3,17 @@ package cmd
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
+	endpointhooks "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks/dshtest"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 )
@@ -75,6 +78,52 @@ func TestEndpointHooksInstallAndUninstallMuse(t *testing.T) {
 	}
 	if strings.Contains(string(settingsData), "managed_hooks_path") {
 		t.Fatalf("uninstall left a registration pointing at a deleted file:\n%s", settingsData)
+	}
+}
+
+// Muse reads one managed hooks file, and Orca claims it for its own. Named explicitly, an occupied
+// slot is an error; swept up by --all, Muse Code is skipped with a warning and the targets after it
+// still install.
+func TestHooksSweepSkipsOccupiedMuseSlot(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("KIRO_HOME", "")
+	cfg := endpointconfig.Config{LogPath: filepath.Join(home, "runtime.jsonl"), UserMode: true}
+	origLevel := endpointOpts.hookLevel
+	t.Cleanup(func() { endpointOpts.hookLevel = origLevel })
+	endpointOpts.hookLevel = "user"
+
+	orca := filepath.Join(home, ".orca", "agent-hooks", "muse-hooks.json")
+	settingsPath := filepath.Join(home, ".config", "muse", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(settingsPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	settings := `{"managed_hooks_path":` + strconv.Quote(orca) + `}`
+	if err := os.WriteFile(settingsPath, []byte(settings), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	kiroHooks := filepath.Join(home, ".kiro", "hooks", "beacon-endpoint.json")
+
+	var warnings bytes.Buffer
+	var occupied *endpointhooks.MuseManagedHooksOccupiedError
+	if err := installEndpointHookTargets(&warnings, []string{"muse", "kiro"}, cfg, false); !errors.As(err, &occupied) {
+		t.Fatalf("explicit install err = %v, want MuseManagedHooksOccupiedError", err)
+	}
+	if warnings.Len() != 0 {
+		t.Fatalf("explicit target warned instead of failing: %q", warnings.String())
+	}
+	if err := installEndpointHookTargets(&warnings, []string{"muse", "kiro"}, cfg, true); err != nil {
+		t.Fatalf("install sweep err = %v, want muse skipped", err)
+	}
+	if _, err := os.Stat(kiroHooks); err != nil {
+		t.Fatalf("the target after muse was not installed: %v", err)
+	}
+	if got := warnings.String(); !strings.Contains(got, "Warning: skipped Muse Code") || !strings.Contains(got, "(Orca's)") {
+		t.Fatalf("warnings = %q, want Muse Code skipped naming Orca's file", got)
+	}
+	if data, _ := os.ReadFile(settingsPath); string(data) != settings {
+		t.Fatalf("Muse settings were rewritten: %s", data)
 	}
 }
 

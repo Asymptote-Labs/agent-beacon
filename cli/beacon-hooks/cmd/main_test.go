@@ -33,6 +33,10 @@ func TestMain(m *testing.M) {
 	cursorUserHooksPath = func() string { return cursorHooksPath }
 	// A suite run from inside a Claude Code session must not append to that session's env file.
 	os.Unsetenv("CLAUDE_ENV_FILE")
+	// A suite run inside Orca must not record Orca as every event's user agent.
+	for _, key := range []string{"TERM_PROGRAM", "TERM_PROGRAM_VERSION", "ORCA_STRUCTURED_SESSION", "ORCA_AGENT_PANE", "ORCA_PANE_KEY", "ORCA_APP_VERSION", "CLAUDE_CODE_ENTRYPOINT"} {
+		os.Unsetenv(key)
+	}
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)

@@ -8,6 +8,8 @@ import (
 	"os"
 	"strings"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/claudesession"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/codexsession"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	endpointhooks "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
 	"github.com/spf13/cobra"
@@ -70,9 +72,10 @@ func runEndpointHooksInstall(cmd *cobra.Command, args []string) error {
 
 // installEndpointHookTargets installs each target in turn and stops at the first error, except
 // that a target refused for a property of the machine rather than a failed write (a DeepSeek
-// Harness that cannot load the hook bridge, a runtime config Beacon cannot parse) is skipped with a
-// warning when it was swept up by --all rather than named. Named explicitly it is an error, and in
-// a sweep it must not abort every target after it.
+// Harness that cannot load the hook bridge, a runtime config Beacon cannot parse, a Muse Code
+// managed hooks slot another tool holds) is skipped with a warning when it was swept up by --all
+// rather than named. Named explicitly it is an error, and in a sweep it must not abort every
+// target after it.
 func installEndpointHookTargets(warnings io.Writer, targets []string, cfg endpointconfig.Config, sweep bool) error {
 	for _, name := range targets {
 		if err := installEndpointHookTarget(name, cfg); err != nil {
@@ -95,6 +98,11 @@ func skipInHookSweep(warnings io.Writer, err error) bool {
 	var unreadable *endpointhooks.UnreadableConfigError
 	if errors.As(err, &unreadable) {
 		fmt.Fprintf(warnings, "Warning: skipped %s: %v\n", unreadable.Runtime, err)
+		return true
+	}
+	var occupied *endpointhooks.MuseManagedHooksOccupiedError
+	if errors.As(err, &occupied) {
+		fmt.Fprintf(warnings, "Warning: skipped Muse Code: %v\n", err)
 		return true
 	}
 	return false
@@ -139,6 +147,9 @@ func installEndpointHookTargetTo(report, notes io.Writer, name string, cfg endpo
 			return err
 		}
 		fmt.Fprintf(report, "Claude Code hooks installed: %s\n", status.SettingsPath)
+		if _, orca := claudesession.InstallConfigDir(""); orca && endpointhooks.Level(endpointOpts.hookLevel) != endpointhooks.LevelProject {
+			fmt.Fprintln(notes, "CLAUDE_CONFIG_DIR here is the profile Orca rebuilds from your own Claude Code config for the account it manages, so Beacon configured your own instead.")
+		}
 	case "codex":
 		status, err := endpointhooks.InstallCodex(endpointhooks.CodexOptions{
 			Level:    endpointhooks.Level(endpointOpts.hookLevel),
@@ -149,6 +160,9 @@ func installEndpointHookTargetTo(report, notes io.Writer, name string, cfg endpo
 			return err
 		}
 		fmt.Fprintf(report, "Codex CLI endpoint hooks installed: %s\n", status.HooksPath)
+		if _, orca, _ := codexsession.InstallHomeDir(""); orca && endpointhooks.Level(endpointOpts.hookLevel) != endpointhooks.LevelProject {
+			fmt.Fprintln(notes, "CODEX_HOME here is the home Orca rebuilds from ~/.codex for the account it manages, so Beacon configured ~/.codex instead.")
+		}
 	case "vscode":
 		status, err := endpointhooks.InstallVSCode(endpointhooks.VSCodeOptions{
 			Level:    endpointhooks.Level(endpointOpts.hookLevel),
@@ -360,6 +374,17 @@ func installEndpointHookTargetTo(report, notes io.Writer, name string, cfg endpo
 		// Not confirmed whether a running Auggie session reloads its settings, so say what is
 		// certain to work.
 		fmt.Fprintln(notes, "Auggie CLI: a session already running may keep the hooks it loaded; start a new one to be sure Beacon's run.")
+	case "crush":
+		status, err := endpointhooks.InstallCrush(endpointhooks.CrushOptions{
+			Level:    endpointhooks.Level(endpointOpts.hookLevel),
+			LogPath:  cfg.LogPath,
+			UserMode: cfg.UserMode,
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(report, "Crush hooks installed: %s\n", status.ConfigPath)
+		fmt.Fprintln(notes, "Crush: start a new session for the hooks to load. Crush hooks carry no prompt text and no token usage, so prompts and tokens are not recorded on this runtime yet.")
 	case "junie":
 		status, err := endpointhooks.InstallJunie(endpointhooks.JunieOptions{
 			Level:    endpointhooks.Level(endpointOpts.hookLevel),
@@ -400,6 +425,19 @@ func installEndpointHookTargetTo(report, notes io.Writer, name string, cfg endpo
 		// Cortex Code reads its hooks when a session starts, so a running session keeps the
 		// hooks it started with.
 		fmt.Fprintln(notes, "Start a new Cortex Code session for the hooks to take effect.")
+	case "vibe":
+		status, err := endpointhooks.InstallVibe(endpointhooks.VibeOptions{
+			Level:    endpointhooks.Level(endpointOpts.hookLevel),
+			LogPath:  cfg.LogPath,
+			UserMode: cfg.UserMode,
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(report, "Mistral Vibe hooks installed: %s\n", status.HooksPath)
+		// Vibe reads hooks.toml when a session starts, so a running session keeps the hooks it
+		// started with.
+		fmt.Fprintln(notes, "Start a new Vibe session for the hooks to take effect.")
 	case "kiro":
 		status, err := endpointhooks.InstallKiro(endpointhooks.KiroOptions{
 			Level:    endpointhooks.Level(endpointOpts.hookLevel),
@@ -414,6 +452,22 @@ func installEndpointHookTargetTo(report, notes io.Writer, name string, cfg endpo
 		// rather than resolving them by precedence, so a user-scope install keeps working inside a
 		// repository that has hooks of its own, and one install covers the IDE and the CLI at
 		// once. There is nothing here that a successful install leaves silently uncovered.
+	case "goose":
+		status, err := endpointhooks.InstallGoose(endpointhooks.GooseOptions{
+			Level:    endpointhooks.Level(endpointOpts.hookLevel),
+			LogPath:  cfg.LogPath,
+			UserMode: cfg.UserMode,
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(report, "goose hooks installed: %s\n", status.HooksPath)
+		if status.Disabled {
+			fmt.Fprintln(notes, status.Message)
+		} else if status.ShadowedBy != "" && strings.Contains(status.Message, "shadowed") {
+			fmt.Fprintln(notes, status.Message)
+		}
+		fmt.Fprintln(notes, "Start a new goose session (or restart the desktop app) for the plugin to be discovered.")
 	case "muse":
 		status, err := endpointhooks.InstallMuse(endpointhooks.MuseOptions{
 			Level:    endpointhooks.Level(endpointOpts.hookLevel),
@@ -695,6 +749,16 @@ func uninstallEndpointHookTarget(name string, cfg endpointconfig.Config) error {
 			return err
 		}
 		fmt.Println(status.Message)
+	case "crush":
+		status, err := endpointhooks.UninstallCrush(endpointhooks.CrushOptions{
+			Level:    endpointhooks.Level(endpointOpts.hookLevel),
+			LogPath:  cfg.LogPath,
+			UserMode: cfg.UserMode,
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Println(status.Message)
 	case "junie":
 		status, err := endpointhooks.UninstallJunie(endpointhooks.JunieOptions{
 			Level:    endpointhooks.Level(endpointOpts.hookLevel),
@@ -725,8 +789,28 @@ func uninstallEndpointHookTarget(name string, cfg endpointconfig.Config) error {
 			return err
 		}
 		fmt.Println(status.Message)
+	case "vibe":
+		status, err := endpointhooks.UninstallVibe(endpointhooks.VibeOptions{
+			Level:    endpointhooks.Level(endpointOpts.hookLevel),
+			LogPath:  cfg.LogPath,
+			UserMode: cfg.UserMode,
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Println(status.Message)
 	case "kiro":
 		status, err := endpointhooks.UninstallKiro(endpointhooks.KiroOptions{
+			Level:    endpointhooks.Level(endpointOpts.hookLevel),
+			LogPath:  cfg.LogPath,
+			UserMode: cfg.UserMode,
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Println(status.Message)
+	case "goose":
+		status, err := endpointhooks.UninstallGoose(endpointhooks.GooseOptions{
 			Level:    endpointhooks.Level(endpointOpts.hookLevel),
 			LogPath:  cfg.LogPath,
 			UserMode: cfg.UserMode,
@@ -909,6 +993,12 @@ func runEndpointHooksStatus(cmd *cobra.Command, args []string) error {
 				LogPath:  cfg.LogPath,
 				UserMode: cfg.UserMode,
 			})
+		case "crush":
+			statuses["crush"] = endpointhooks.CrushHookStatus(endpointhooks.CrushOptions{
+				Level:    endpointhooks.Level(endpointOpts.hookLevel),
+				LogPath:  cfg.LogPath,
+				UserMode: cfg.UserMode,
+			})
 		case "junie":
 			statuses["junie"] = endpointhooks.JunieHookStatus(endpointhooks.JunieOptions{
 				Level:    endpointhooks.Level(endpointOpts.hookLevel),
@@ -927,8 +1017,20 @@ func runEndpointHooksStatus(cmd *cobra.Command, args []string) error {
 				LogPath:  cfg.LogPath,
 				UserMode: cfg.UserMode,
 			})
+		case "vibe":
+			statuses["vibe"] = endpointhooks.VibeHookStatus(endpointhooks.VibeOptions{
+				Level:    endpointhooks.Level(endpointOpts.hookLevel),
+				LogPath:  cfg.LogPath,
+				UserMode: cfg.UserMode,
+			})
 		case "kiro":
 			statuses["kiro"] = endpointhooks.KiroHookStatus(endpointhooks.KiroOptions{
+				Level:    endpointhooks.Level(endpointOpts.hookLevel),
+				LogPath:  cfg.LogPath,
+				UserMode: cfg.UserMode,
+			})
+		case "goose":
+			statuses["goose"] = endpointhooks.GooseHookStatus(endpointhooks.GooseOptions{
 				Level:    endpointhooks.Level(endpointOpts.hookLevel),
 				LogPath:  cfg.LogPath,
 				UserMode: cfg.UserMode,
@@ -1062,6 +1164,10 @@ func runEndpointHooksStatus(cmd *cobra.Command, args []string) error {
 			status := statuses["auggie"].(endpointhooks.AuggieStatus)
 			fmt.Printf("Auggie CLI hooks: installed=%t path=%s\n", status.Installed, status.SettingsPath)
 			fmt.Println(status.Message)
+		case "crush":
+			status := statuses["crush"].(endpointhooks.CrushStatus)
+			fmt.Printf("Crush hooks: installed=%t state=%s path=%s\n", status.Installed, status.State, status.ConfigPath)
+			fmt.Println(status.Message)
 		case "junie":
 			status := statuses["junie"].(endpointhooks.JunieStatus)
 			fmt.Printf("Junie CLI hooks: installed=%t path=%s\n", status.Installed, status.ConfigPath)
@@ -1074,9 +1180,21 @@ func runEndpointHooksStatus(cmd *cobra.Command, args []string) error {
 			status := statuses["cortex"].(endpointhooks.CortexStatus)
 			fmt.Printf("Cortex Code hooks: installed=%t path=%s\n", status.Installed, status.HooksPath)
 			fmt.Println(status.Message)
+		case "vibe":
+			status := statuses["vibe"].(endpointhooks.VibeStatus)
+			fmt.Printf("Mistral Vibe hooks: installed=%t path=%s\n", status.Installed, status.HooksPath)
+			fmt.Println(status.Message)
 		case "kiro":
 			status := statuses["kiro"].(endpointhooks.KiroStatus)
 			fmt.Printf("Kiro hooks: installed=%t path=%s\n", status.Installed, status.HooksPath)
+			fmt.Println(status.Message)
+		case "goose":
+			status := statuses["goose"].(endpointhooks.GooseStatus)
+			fmt.Printf("goose hooks: installed=%t", status.Installed)
+			if status.Disabled {
+				fmt.Print(" disabled=true")
+			}
+			fmt.Printf(" path=%s\n", status.HooksPath)
 			fmt.Println(status.Message)
 		case "muse":
 			status := statuses["muse"].(endpointhooks.MuseStatus)

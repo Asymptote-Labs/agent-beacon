@@ -243,10 +243,11 @@ type connInfo struct {
 	peer   Peer
 }
 
-// bypassKey names what a bypass covers: the host for one program, or for every program when the
-// program is not known.
+// bypassKey names what a bypass covers: the host for one program run by one account, or for every
+// program and account the proxy could not name. One account's app refusing the certificate must not
+// stop the proxy reading another account's chats with the same app.
 func (i *connInfo) bypassKey() string {
-	return i.host + "\x00" + i.peer.Executable
+	return i.host + "\x00" + i.peer.UID + "\x00" + i.peer.Executable
 }
 
 // peerOf names the program at the client end of conn, while conn is open.

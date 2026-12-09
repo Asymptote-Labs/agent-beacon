@@ -391,6 +391,7 @@ func init() {
 	endpointCmd.AddCommand(endpointDashboardCmd)
 	endpointCmd.AddCommand(endpointOnboardingCmd)
 	endpointCmd.AddCommand(endpointTracesCmd)
+	endpointCmd.AddCommand(newEndpointProxyCommand())
 	for _, c := range buildDestinationCommands() {
 		endpointCmd.AddCommand(c)
 	}

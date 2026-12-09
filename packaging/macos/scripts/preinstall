@@ -8,6 +8,10 @@ if command -v launchctl >/dev/null 2>&1; then
   launchctl bootout system/com.beacon.endpoint.falcon-forwarder >/dev/null 2>&1 || true
   launchctl bootout system/com.beacon.endpoint.s3-forwarder >/dev/null 2>&1 || true
   launchctl bootout system/com.beacon.endpoint.gcs-forwarder >/dev/null 2>&1 || true
+  # beacon-netd (com.beacon.endpoint.netd) is deliberately left loaded: launchd holds the port every
+  # account's proxy settings point at for as long as its job is loaded, and booting it out here
+  # would leave that port free for any account to take until postinstall. The running daemon keeps
+  # its old binary until postinstall restarts it in place.
 fi
 
 exit 0

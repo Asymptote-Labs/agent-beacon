@@ -136,11 +136,13 @@ const gooseReadImageToolName = "read_image"
 // gooseBlockingEventResponse is the reply goose's two blocking events require.
 //
 // goose runs `PreToolUse` and `Stop` through emit_blocking, which classifies what the hook wrote to
-// stdout instead of ignoring it. A hook that exits 0 with stdout carrying no recognized decision is
-// classified a *failure*: goose logs one per tool call and per turn, and on a PreToolUse rule
-// configured `on_failure: block` it denies the call outright. The no-op `{}` every other runtime
-// reads as "no opinion" lands there, and so does `{"permission":"allow"}` -- goose reads `decision`
-// and accepts only "allow" and "block".
+// stdout instead of ignoring it. Exit 0 with empty stdout or `{"decision":"allow"}` allows the
+// call, while exit 0 with any other non-empty stdout carrying no recognized decision is classified
+// as a *failure*: goose logs one per tool call and per turn, and on a PreToolUse rule configured
+// `on_failure: block` it denies the call outright. The no-op `{}` every other runtime reads as "no
+// opinion" lands there, and so does `{"permission":"allow"}` -- goose reads `decision` and accepts
+// only "allow" and "block". Printing an explicit `{"decision":"allow"}` keeps Beacon aligned with
+// the shared JSON-stdout response path without triggering that failure classification.
 //
 // Saying "allow" approves nothing. goose's hook chain is a plugin-policy layer inside
 // ToolExecutionOperation, and the pipeline registers ToolApprovalOperation *before* it, so the

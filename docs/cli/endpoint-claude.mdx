@@ -64,7 +64,7 @@ beacon endpoint claude sync --watch --interval 5m
 
 Unless the [scheduled session sync](/cli/endpoint-install#scheduled-session-sync) is on, nothing sweeps on its own. Run `sync` under whatever scheduler the platform already uses, or leave `--watch` running in the user context that owns Claude Code's session files.
 
-The runtime log keeps the live file plus five archives, 10 MiB each by default. A sweep stops before rotation would discard events written by that same sweep, reports how many sessions remain pending, and leaves their cursors for the next sweep. Ship or copy the log between sweeps when every event must be retained, or raise `--rotate-bytes` for a large one-sweep backfill.
+The runtime log keeps the live file plus 50 archives, 10 MiB each by default, and Beacon's local views read the live file and its five newest archives. A sweep stops before rotation would discard events written by that same sweep, reports how many sessions remain pending, and leaves their cursors for the next sweep. Ship or copy the log between sweeps when every event must be retained, or raise `--rotate-bytes` for a large one-sweep backfill.
 
 ## Status
 

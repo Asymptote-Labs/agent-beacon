@@ -14,6 +14,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/asymptote"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/harness"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/netd"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/selfupdate"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
@@ -848,5 +849,22 @@ func TestGetStatusAndResolveRuntimeLogReportRequestedConfig(t *testing.T) {
 	}
 	if status.Version == "" {
 		t.Fatal("GetStatus should populate Version")
+	}
+}
+
+// Status names beacon-netd only on a system endpoint where it is enabled.
+func TestNetdStatusIsForAnEnabledSystemEndpoint(t *testing.T) {
+	old := netdStatus
+	t.Cleanup(func() { netdStatus = old })
+	netdStatus = func() netd.Status { return netd.Status{} }
+	if netdStatusFor(false) != nil {
+		t.Fatal("status reported beacon-netd that is not enabled")
+	}
+	netdStatus = func() netd.Status { return netd.Status{Enabled: true} }
+	if netdStatusFor(true) != nil {
+		t.Fatal("a user-mode status reported the system beacon-netd")
+	}
+	if st := netdStatusFor(false); st == nil || !st.Enabled {
+		t.Fatalf("system status = %+v", st)
 	}
 }

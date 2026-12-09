@@ -153,6 +153,10 @@ func TestCollectionMethodForPlatform(t *testing.T) {
 		// extensions can also ship hooks, which Beacon does not use, so this field describes what
 		// runs on each event rather than how the install happened to be packaged.
 		"junie": CollectionMethodHook,
+		// Crush is hook-shaped: Beacon adds command entries to the `hooks` object of the user
+		// crush.json, and each event runs the beacon-hooks binary. Crush's "plugins" are config-time
+		// shell scripts, not a runtime event API, so nothing about it is plugin-collected.
+		"crush": CollectionMethodHook,
 		// vscode is the case that justifies keying on --platform rather than on the normalized
 		// harness name: its hook and OTLP telemetry both normalize to vscode_copilot, so the
 		// harness name cannot distinguish them and only the flag can.
