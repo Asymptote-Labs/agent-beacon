@@ -75,8 +75,53 @@ func HasHarnessEventSince(logPath, harnessName string, since time.Time) bool {
 	return !last.Before(since)
 }
 
+// LastHarnessEvent returns the newest timestamp among logPath's events from harnessName, and
+// whether any event from it is there (an event without a timestamp counts as observed but adds no
+// time). Beacon's own records about a session are not the harness's events and are skipped
+// (asymptoteobserve.IsBeaconOnlyAction): a git commit linked to a session, or a share of it, carries
+// the session's harness name and the time Beacon wrote it, and would otherwise make a harness whose
+// telemetry stopped days ago read as active.
 func LastHarnessEvent(logPath, harnessName string) (time.Time, bool) {
 	return lastHarnessEvent(logPath, harnessName, "")
+}
+
+// LastEvent returns the newest event a runtime sent to logPath: the largest timestamp among its
+// events and that event's canonical harness name, with Beacon's own records about a session
+// skipped as LastHarnessEvent skips them. The newest event, not the last line: a session sync or
+// the install backfill appends events that keep the time the agent acted, so the last line can be
+// days older than events before it. ok is false when no event carries a timestamp. The whole
+// file is read, as writer.LastLine reads it; it holds at most the rotation size.
+func LastEvent(logPath string) (at time.Time, harnessName string, ok bool) {
+	if logPath == "" {
+		return time.Time{}, "", false
+	}
+	file, err := os.Open(logPath)
+	if err != nil {
+		return time.Time{}, "", false
+	}
+	defer file.Close()
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	for scanner.Scan() {
+		var event struct {
+			Timestamp string `json:"timestamp"`
+			Event     struct {
+				Action string `json:"action"`
+			} `json:"event"`
+			Harness struct {
+				Name string `json:"name"`
+			} `json:"harness"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &event) != nil || asymptoteobserve.IsBeaconOnlyAction(event.Event.Action) {
+			continue
+		}
+		parsed, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(event.Timestamp))
+		if err != nil || ok && parsed.Before(at) {
+			continue
+		}
+		at, harnessName, ok = parsed, asymptoteobserve.NormalizeHarnessName(event.Harness.Name), true
+	}
+	return at, harnessName, ok
 }
 
 // LastHarnessEventByCollectionMethod is LastHarnessEvent restricted to events whose
@@ -151,6 +196,11 @@ func lastHarnessEvent(logPath, harnessName, method string) (time.Time, bool) {
 		var event map[string]interface{}
 		if err := json.Unmarshal(scanner.Bytes(), &event); err != nil {
 			continue
+		}
+		if info, ok := event["event"].(map[string]interface{}); ok {
+			if action, _ := info["action"].(string); asymptoteobserve.IsBeaconOnlyAction(action) {
+				continue
+			}
 		}
 		if harness, ok := event["harness"].(map[string]interface{}); ok {
 			if name, _ := harness["name"].(string); asymptoteobserve.NormalizeHarnessName(name) == want {

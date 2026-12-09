@@ -25,7 +25,7 @@ Doctor verifies:
 - Runtime JSONL log path
 - Runtime log permissions
 - Service definition: launchd plist on macOS, systemd unit on Linux
-- Configured harness telemetry and recent observed events
+- Configured harness telemetry and recent observed events (`harness_observed`)
 - Whether DeepSeek Harness can load the hook bridge its hooks depend on (`dsh_hook_bridge`)
 - Whether DeepSeek Harness hooks are actually recording live events (`dsh_hook_capture`)
 - Whether Beacon's git hooks ran out of time recently (`git_hook_budget`)
@@ -35,6 +35,17 @@ Doctor verifies:
 The runtime log itself can be missing before the first event is written. In that case, doctor reports a warning instead of a hard failure.
 
 A path or service this account is not permitted to read is reported as `unknown` (evidence `permission_denied` or `service_state_unknown`), not as missing or failed. Doctor counts it as a warning, plans no repair for it, and the right next step is to run doctor again from an elevated shell.
+
+### `harness_observed`
+
+Reported for each detected harness whose telemetry Beacon configured, when its events are not arriving.
+
+| Evidence | Status | Meaning |
+|---|---|---|
+| `configured_not_observed` | warn | No event from this harness is in the runtime log yet. Run the harness, or `beacon endpoint test-event` |
+| `observed_stale` | warn | The harness's newest event is more than 7 days old, so its telemetry may have stopped. The message gives the age and time of that event. Run the harness once, then check `beacon endpoint hooks status` |
+
+Beacon's own records about a session, such as a commit `beacon git` linked to it or a share of it, carry the session's harness but are not events from it, and do not count. A harness you simply have not used for a week also reads as `observed_stale`; it clears with its next event. Both are warnings, so doctor still exits zero.
 
 ### `runtime_log_access`
 

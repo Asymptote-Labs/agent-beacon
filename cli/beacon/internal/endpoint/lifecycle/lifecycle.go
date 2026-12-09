@@ -18,6 +18,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/detect"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/diagnostics"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/harness"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/integrations"
 	endpointinventory "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/inventory"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/selfupdate"
@@ -444,6 +445,13 @@ type Status struct {
 	LastEvent     string                        `json:"last_event,omitempty"`
 	Destinations  DestinationStatus             `json:"destinations"`
 	ManagedIngest asymptote.ManagedIngestStatus `json:"managed_ingest"`
+	// LastEventAt is the timestamp of the newest event a runtime sent (RFC 3339, UTC), and
+	// LastEventHarness that event's canonical harness name (integrations.LastEvent): the newest
+	// event rather than the last line, which a session sync can fill with older events, and never
+	// one of Beacon's own records about a session, which carries the session's harness and the
+	// time Beacon wrote it. Each is omitted when no event carries a timestamp.
+	LastEventAt      string `json:"last_event_at,omitempty"`
+	LastEventHarness string `json:"last_event_harness,omitempty"`
 	// InventoryHeartbeat follows the requested mode, like ManagedIngest: each mode has its own job.
 	InventoryHeartbeat InventoryHeartbeatStatus `json:"inventory_heartbeat"`
 	// SessionSync follows the requested mode too.
@@ -1232,6 +1240,10 @@ func GetStatus(userMode bool, logPath string) Status {
 // without root anyway.
 func buildStatus(requestedUserMode bool, effectiveCfg endpointconfig.Config, runtimeLog RuntimeLogSource, managedOpts asymptote.StatusOptions) Status {
 	last, _ := writer.LastLine(effectiveCfg.LogPath)
+	var lastAt, lastHarness string
+	if at, name, ok := integrations.LastEvent(effectiveCfg.LogPath); ok {
+		lastAt, lastHarness = at.UTC().Format(time.RFC3339Nano), name
+	}
 	checks := diagnostics.Run(effectiveCfg)
 	if runtimeLog.Warning != "" {
 		checks = append(checks, diagnostics.Check{
@@ -1253,6 +1265,8 @@ func buildStatus(requestedUserMode bool, effectiveCfg endpointconfig.Config, run
 		Harnesses:          harness.DiscoverAll(),
 		Diagnostics:        checks,
 		LastEvent:          last,
+		LastEventAt:        lastAt,
+		LastEventHarness:   lastHarness,
 		Destinations:       destinationStatus(effectiveCfg),
 		ManagedIngest:      asymptote.Status(requestedUserMode, managedOpts),
 		InventoryHeartbeat: inventoryHeartbeatStatus(requestedUserMode, runtimeLog.RequestedLogPath),

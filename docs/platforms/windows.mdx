@@ -116,7 +116,7 @@ Runtime log: C:\ProgramData\Beacon\Endpoint\logs\runtime.jsonl
 Collector: grpc=true http=true
 Service: loaded=true running=true
 Harness: Claude Code  telemetry=enabled
-Last event: present
+Last event: 2m ago (claude_code)
 ```
 
 `running=true` alone does not tell you which backend you got. Beacon falls back to a supervised background collector when it cannot register a service, and the fallback also reports `running=true`. The JSON output names the backend:

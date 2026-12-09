@@ -343,7 +343,7 @@ Collector: grpc=true http=true
 Service: loaded=true running=true
 Harness: Claude Code <version> telemetry=enabled
 Harness: Codex CLI <version> telemetry=enabled
-Last event: present
+Last event: 2m ago (claude_code)
 ```
 
 `running=true` and `telemetry=enabled` are the lines that matter. Once step 5 has run, a line reading `S3 forwarder: loaded=true running=true` appears too. Older versions also print `Beacon Cloud: not connected`. Ignore it: Beacon's hosted service isn't used in this setup.

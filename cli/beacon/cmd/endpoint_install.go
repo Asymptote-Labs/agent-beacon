@@ -10,6 +10,8 @@ import (
 	"net"
 	"os"
 	"strings"
+	"time"
+	"unicode"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/auth"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
@@ -484,7 +486,7 @@ func writeEndpointStatus(w io.Writer, status lifecycle.Status) error {
 	fmt.Fprintln(w, dashboardStatusLine(status))
 	switch {
 	case status.LastEvent != "":
-		fmt.Fprintln(w, "Last event: present")
+		fmt.Fprintln(w, "Last event: "+lastEventSummary(status, time.Now()))
 	case status.LogAccess == asymptoteobserve.LogAccessRestricted && !readable(status.LogPath):
 		// A restricted log is unreadable to an account outside its readers group, which is not the
 		// same as empty.
@@ -534,6 +536,47 @@ func statusNextStepHint(status lifecycle.Status) string {
 		return "Run beacon endpoint doctor for details"
 	}
 	return ""
+}
+
+// lastEventSummary says how long ago the runtime log's last event arrived and which harness sent it,
+// such as "3h ago (claude_code)". It falls back to "present" when the event has no timestamp.
+func lastEventSummary(status lifecycle.Status, now time.Time) string {
+	at, err := time.Parse(time.RFC3339Nano, status.LastEventAt)
+	if err != nil {
+		return "present"
+	}
+	summary := eventAge(at, now)
+	if name := printableHarnessName(status.LastEventHarness); name != "" {
+		summary += " (" + name + ")"
+	}
+	return summary
+}
+
+// eventAge is how long before now an event arrived, in the largest whole unit up to days. A
+// timestamp ahead of now, from clock skew, reads as just now.
+func eventAge(at, now time.Time) string {
+	d := now.Sub(at)
+	switch {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm ago", int(d.Minutes()))
+	case d < 48*time.Hour:
+		return fmt.Sprintf("%dh ago", int(d.Hours()))
+	default:
+		return fmt.Sprintf("%dd ago", int(d.Hours()/24))
+	}
+}
+
+// printableHarnessName keeps a harness name read from the log from writing control characters to
+// the terminal.
+func printableHarnessName(name string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsPrint(r) {
+			return r
+		}
+		return -1
+	}, strings.TrimSpace(name))
 }
 
 // loadedRunning is a service's state as a status line prints it: "unknown" when this account could

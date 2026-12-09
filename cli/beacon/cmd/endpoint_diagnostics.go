@@ -169,7 +169,7 @@ func buildDoctorResult(status lifecycle.Status, generatedAt time.Time) doctorRes
 	codexDetected := false
 	dshDetected := false
 	for _, h := range status.Harnesses {
-		checks = append(checks, harnessCheck(h, status.LogPath, status.RuntimeLog.EffectiveUserMode))
+		checks = append(checks, harnessCheck(h, status.LogPath, status.RuntimeLog.EffectiveUserMode, generatedAt))
 		if h.Detected && h.Name == "codex_cli" {
 			codexDetected = true
 		}
@@ -1482,21 +1482,28 @@ func consoleUserConfigPaths(info consoleUserInfo) ([]string, error) {
 	return found, nil
 }
 
-func harnessCheck(h harness.Harness, logPath string, effectiveUserMode bool) diagnostics.Check {
+// harnessStaleAfter is how long a configured harness can go without an event before doctor warns
+// that its telemetry may have stopped.
+const harnessStaleAfter = 7 * 24 * time.Hour
+
+func harnessCheck(h harness.Harness, logPath string, effectiveUserMode bool, now time.Time) diagnostics.Check {
 	if !h.Detected {
 		return diagnostics.Check{Name: "harness", Target: h.Name, Status: diagnostics.StatusOK, Severity: diagnostics.SeverityInfo, Message: "not installed", Evidence: "not_installed"}
 	}
 	if h.TelemetryStatus == harness.TelemetryEnabled {
-		if !harnessEventObserved(logPath, h.Name) {
+		last, observed := endpointintegrations.LastHarnessEvent(logPath, h.Name)
+		if !observed {
 			return diagnostics.Check{Name: "harness_observed", Target: h.Name, Status: diagnostics.StatusWarn, Severity: diagnostics.SeverityLow, Message: "telemetry is configured but no matching event has been observed yet", Evidence: "configured_not_observed", Action: "run " + h.DisplayName + " or beacon endpoint test-event"}
+		}
+		// An event without a timestamp proves the harness was observed but not when, so it is not
+		// called stale.
+		if !last.IsZero() && now.Sub(last) > harnessStaleAfter {
+			message := fmt.Sprintf("telemetry is configured but its newest event is %d days old (last %s)", int(now.Sub(last).Hours()/24), last.UTC().Format(time.RFC3339))
+			return diagnostics.Check{Name: "harness_observed", Target: h.Name, Status: diagnostics.StatusWarn, Severity: diagnostics.SeverityLow, Message: message, Evidence: "observed_stale", Action: "run " + h.DisplayName + " once, then check beacon endpoint hooks status"}
 		}
 		return diagnostics.Check{Name: "harness", Target: h.Name, Status: diagnostics.StatusOK, Severity: diagnostics.SeverityInfo, Message: h.Message, Evidence: "configured"}
 	}
 	return diagnostics.Check{Name: "harness", Target: h.Name, Status: diagnostics.StatusWarn, Severity: diagnostics.SeverityMedium, Message: h.Message, Evidence: string(h.TelemetryStatus), Action: harnessAction(h, effectiveUserMode)}
-}
-
-func harnessEventObserved(logPath, name string) bool {
-	return endpointintegrations.HasRecentHarnessEvent(logPath, name)
 }
 
 func codexTokenAttributionCheck(logPath string, effectiveUserMode bool) diagnostics.Check {
