@@ -220,6 +220,11 @@ func inventoryJobEnv(userMode bool) map[string]string {
 	}
 	for _, name := range inventoryJobPathEnv {
 		if value, ok := os.LookupEnv(name); ok {
+			if inventoryJobAbsoluteOnlyEnv[name] && !filepath.IsAbs(value) {
+				// The runtime ignores this value, so recording it made absolute would send
+				// the scan to a directory the installer never wrote.
+				continue
+			}
 			env[name] = inventoryJobPathValue(value)
 		}
 	}
@@ -246,6 +251,7 @@ func inventoryJobEnv(userMode bool) map[string]string {
 // *PathForHome resolvers it calls), beyond the ones inventoryJobEnv resolves itself.
 var inventoryJobPathEnv = []string{
 	"KIRO_HOME",
+	"GOOSE_PATH_ROOT",
 	"KIMI_CODE_HOME",
 	"CORTEX_HOME",    // Cortex Code's hooks.json
 	"SNOWFLAKE_HOME", // Cortex Code, when CORTEX_HOME is unset
@@ -263,6 +269,11 @@ var inventoryJobPathEnv = []string{
 	"PRIME_AGENT_CODING_AGENT_DIR", // Prime Agent
 	"QWEN_HOME",                    // Qwen Code
 }
+
+// inventoryJobAbsoluteOnlyEnv are the inventoryJobPathEnv variables whose runtime uses them only
+// when they hold an absolute path and otherwise falls back to its default directory: goose ignores
+// a relative GOOSE_PATH_ROOT. A relative value is not recorded, so the job resolves the default too.
+var inventoryJobAbsoluteOnlyEnv = map[string]bool{"GOOSE_PATH_ROOT": true}
 
 // inventoryJobNameEnv are the variables the inventory scan reads as names rather than paths, so
 // they are recorded exactly as set: Oh My Pi's config directory name under the home directory and

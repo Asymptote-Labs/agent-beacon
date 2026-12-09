@@ -466,6 +466,7 @@ func TestInventoryJobEnvRecordsTheOtherInventoryRootVariables(t *testing.T) {
 	}
 	set := map[string]string{
 		"KIRO_HOME":                    " kiro-dir ",
+		"GOOSE_PATH_ROOT":              "/abs/goose",
 		"KIMI_CODE_HOME":               "/abs/kimi",
 		"PI_CODING_AGENT_DIR":          "~/pi-alt",
 		"PRIME_AGENT_CODING_AGENT_DIR": "~",
@@ -483,6 +484,7 @@ func TestInventoryJobEnvRecordsTheOtherInventoryRootVariables(t *testing.T) {
 	}
 	want := map[string]string{
 		"KIRO_HOME":                    filepath.Join(cwd, "kiro-dir"),
+		"GOOSE_PATH_ROOT":              "/abs/goose",
 		"KIMI_CODE_HOME":               "/abs/kimi",
 		"PI_CODING_AGENT_DIR":          "~/pi-alt",
 		"PRIME_AGENT_CODING_AGENT_DIR": "~",
@@ -496,18 +498,35 @@ func TestInventoryJobEnvRecordsTheOtherInventoryRootVariables(t *testing.T) {
 		"CLAUDE_CONFIG_DIR":            filepath.Join(cwd, "claude-alt"),
 	}
 	if runtime.GOOS == "windows" {
-		// Not absolute without a drive letter, so it is resolved like any relative path.
-		abs, err := filepath.Abs("/abs/kimi")
-		if err != nil {
-			t.Fatal(err)
+		// Not absolute without a drive letter, so it is resolved like any relative path, except
+		// GOOSE_PATH_ROOT, which goose ignores unless it is absolute.
+		delete(want, "GOOSE_PATH_ROOT")
+		for _, key := range []string{"KIMI_CODE_HOME"} {
+			abs, err := filepath.Abs(want[key])
+			if err != nil {
+				t.Fatal(err)
+			}
+			want[key] = abs
 		}
-		want["KIMI_CODE_HOME"] = abs
 	}
 	if env := inventoryJobEnv(true); !reflect.DeepEqual(env, want) {
 		t.Fatalf("user mode env = %v, want %v", env, want)
 	}
 	if got := inventoryJobEnv(false); got != nil {
 		t.Fatalf("system mode env = %v, want none", got)
+	}
+}
+
+// goose ignores a relative GOOSE_PATH_ROOT, so the installer wrote under the default directory.
+// The job must not record the value made absolute, or the scheduled inventory looks for Beacon's
+// goose hooks in a directory nothing wrote and reports them missing.
+func TestInventoryJobEnvSkipsARelativeGoosePathRoot(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("GOOSE_PATH_ROOT", "goose-root")
+	if env := inventoryJobEnv(true); env != nil {
+		if value, ok := env["GOOSE_PATH_ROOT"]; ok {
+			t.Fatalf("GOOSE_PATH_ROOT recorded as %q, want it left unset", value)
+		}
 	}
 }
 

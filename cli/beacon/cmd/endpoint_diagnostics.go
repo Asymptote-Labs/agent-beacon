@@ -1057,7 +1057,7 @@ var userScopeOnlyHookTargets = map[string]bool{
 }
 
 func allHookTargetsForLevel() []string {
-	all := []string{"cursor", "codex", "vscode", "factory", "opencode", "openhands", "kiro", "kimi", "cortex", "auggie", "junie", "dsh", "cline", "pi", "omp", "prime", "omo", "amp", "openclaw", "grok", "qwen", "muse", "hermes", "devin-cli", "devin-desktop", "antigravity"}
+	all := []string{"cursor", "codex", "vscode", "factory", "opencode", "openhands", "kiro", "goose", "kimi", "cortex", "auggie", "junie", "dsh", "cline", "pi", "omp", "prime", "omo", "amp", "openclaw", "grok", "qwen", "muse", "hermes", "devin-cli", "devin-desktop", "antigravity"}
 	if endpointOpts.hookLevel != "project" {
 		return all
 	}
@@ -1163,6 +1163,15 @@ func hookStatusesWithConfig(targets []string, cfg endpointconfig.Config) map[str
 		case "kiro":
 			status := endpointhooks.KiroHookStatus(endpointhooks.KiroOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
 			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.HooksPath, Raw: status}
+		case "goose":
+			status := endpointhooks.GooseHookStatus(endpointhooks.GooseOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
+			result := hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.HooksPath, Raw: status}
+			if status.Installed && status.Disabled {
+				result.Status = "disabled"
+			} else if status.Installed && status.ShadowedBy != "" && strings.Contains(status.Message, "shadowed") {
+				result.Status = "shadowed"
+			}
+			statuses[name] = result
 		case "muse":
 			status := endpointhooks.MuseHookStatus(endpointhooks.MuseOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
 			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.HooksPath, Raw: status}
@@ -1578,6 +1587,14 @@ func codexTokenAttributionCheck(logPath string, effectiveUserMode bool) diagnost
 func harnessAction(h harness.Harness, effectiveUserMode bool) string {
 	switch h.Capability {
 	case "hooks", "plugin":
+		if h.Name == "goose" {
+			if h.TelemetryStatus == harness.TelemetryDisabled && strings.Contains(h.Message, "disabled in ") {
+				return "remove \"beacon-endpoint\" from disabledPlugins or re-enable it in goose config"
+			}
+			if h.TelemetryStatus == harness.TelemetryMisconfigured && strings.Contains(h.Message, "shadowed") {
+				return "remove or rename the project .agents/plugins/beacon-endpoint directory so Beacon's hooks can run"
+			}
+		}
 		return "beacon endpoint hooks install --harness " + h.Name
 	case "otel_env", "otel_config":
 		return doctorRepairCommand(effectiveUserMode)

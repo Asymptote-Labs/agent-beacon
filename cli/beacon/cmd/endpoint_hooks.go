@@ -414,6 +414,22 @@ func installEndpointHookTargetTo(report, notes io.Writer, name string, cfg endpo
 		// rather than resolving them by precedence, so a user-scope install keeps working inside a
 		// repository that has hooks of its own, and one install covers the IDE and the CLI at
 		// once. There is nothing here that a successful install leaves silently uncovered.
+	case "goose":
+		status, err := endpointhooks.InstallGoose(endpointhooks.GooseOptions{
+			Level:    endpointhooks.Level(endpointOpts.hookLevel),
+			LogPath:  cfg.LogPath,
+			UserMode: cfg.UserMode,
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(report, "goose hooks installed: %s\n", status.HooksPath)
+		if status.Disabled {
+			fmt.Fprintln(notes, status.Message)
+		} else if status.ShadowedBy != "" && strings.Contains(status.Message, "shadowed") {
+			fmt.Fprintln(notes, status.Message)
+		}
+		fmt.Fprintln(notes, "Start a new goose session (or restart the desktop app) for the plugin to be discovered.")
 	case "muse":
 		status, err := endpointhooks.InstallMuse(endpointhooks.MuseOptions{
 			Level:    endpointhooks.Level(endpointOpts.hookLevel),
@@ -735,6 +751,16 @@ func uninstallEndpointHookTarget(name string, cfg endpointconfig.Config) error {
 			return err
 		}
 		fmt.Println(status.Message)
+	case "goose":
+		status, err := endpointhooks.UninstallGoose(endpointhooks.GooseOptions{
+			Level:    endpointhooks.Level(endpointOpts.hookLevel),
+			LogPath:  cfg.LogPath,
+			UserMode: cfg.UserMode,
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Println(status.Message)
 	case "muse":
 		status, err := endpointhooks.UninstallMuse(endpointhooks.MuseOptions{
 			Level:    endpointhooks.Level(endpointOpts.hookLevel),
@@ -933,6 +959,12 @@ func runEndpointHooksStatus(cmd *cobra.Command, args []string) error {
 				LogPath:  cfg.LogPath,
 				UserMode: cfg.UserMode,
 			})
+		case "goose":
+			statuses["goose"] = endpointhooks.GooseHookStatus(endpointhooks.GooseOptions{
+				Level:    endpointhooks.Level(endpointOpts.hookLevel),
+				LogPath:  cfg.LogPath,
+				UserMode: cfg.UserMode,
+			})
 		case "muse":
 			statuses["muse"] = endpointhooks.MuseHookStatus(endpointhooks.MuseOptions{
 				Level:    endpointhooks.Level(endpointOpts.hookLevel),
@@ -1077,6 +1109,14 @@ func runEndpointHooksStatus(cmd *cobra.Command, args []string) error {
 		case "kiro":
 			status := statuses["kiro"].(endpointhooks.KiroStatus)
 			fmt.Printf("Kiro hooks: installed=%t path=%s\n", status.Installed, status.HooksPath)
+			fmt.Println(status.Message)
+		case "goose":
+			status := statuses["goose"].(endpointhooks.GooseStatus)
+			fmt.Printf("goose hooks: installed=%t", status.Installed)
+			if status.Disabled {
+				fmt.Print(" disabled=true")
+			}
+			fmt.Printf(" path=%s\n", status.HooksPath)
 			fmt.Println(status.Message)
 		case "muse":
 			status := statuses["muse"].(endpointhooks.MuseStatus)
