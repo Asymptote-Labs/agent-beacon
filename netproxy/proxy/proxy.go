@@ -39,6 +39,9 @@ const (
 	DefaultBypassFor = 24 * time.Hour
 	// MaxHeldBody bounds the request body a Gate holds back until it has checked it.
 	MaxHeldBody = 4 << 20
+	// maxBypasses bounds the bypass list. A bypass is kept per program, and any local account can
+	// start programs from as many paths as it likes, so the list must not grow with them.
+	maxBypasses = 1024
 )
 
 // Config configures a Proxy.
@@ -462,13 +465,30 @@ func (b *bypassList) active(host string) bool {
 	return ok
 }
 
-// add starts or extends a bypass and reports whether the host was not bypassed before.
+// add starts or extends a bypass and reports whether the host was not bypassed before. When the
+// list grows past maxBypasses, expired bypasses are dropped, then the ones that expire soonest.
 func (b *bypassList) add(host string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := b.now()
 	t, ok := b.until[host]
 	b.until[host] = now.Add(b.ttl)
+	if !ok && len(b.until) > maxBypasses {
+		for k, until := range b.until {
+			if now.After(until) {
+				delete(b.until, k)
+			}
+		}
+		for len(b.until) > maxBypasses {
+			soonest, at := "", time.Time{}
+			for k, until := range b.until {
+				if k != host && (soonest == "" || until.Before(at)) {
+					soonest, at = k, until
+				}
+			}
+			delete(b.until, soonest)
+		}
+	}
 	return !ok || now.After(t)
 }
 

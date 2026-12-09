@@ -48,6 +48,9 @@ const (
 	maxTurns = 512
 	// turnTTL is how long a prompt waits for its reply before it is dropped.
 	turnTTL = time.Hour
+	// maxModels bounds the conversations whose model is remembered. The app opens and re-syncs
+	// many more conversations than it sends prompts in.
+	maxModels = 1024
 )
 
 // Field numbers, as recorded. Each path is relative to the message named beside it.
@@ -125,6 +128,7 @@ type Adapter struct {
 	groups   map[string]*turn  // by content group id
 	blocks   map[string]*turn  // by content block id
 	models   map[string]string // by conversation id
+	modelIDs []string          // models' keys, oldest first
 	order    []*turn           // oldest first
 }
 
@@ -259,7 +263,7 @@ func (a *Adapter) action(x *proxy.Exchange, msg wire.Message) *http.Response {
 	}
 	if model := msg.Path(actionSettings, 1, 7).Text(2); model != "" {
 		a.mu.Lock()
-		a.models[conv] = model
+		a.setModel(conv, model)
 		a.mu.Unlock()
 	}
 	send := msg.Get(actionSend)
@@ -321,6 +325,35 @@ func (a *Adapter) track(src adapter.Source, p adapter.Prompt, replyID string) *t
 		a.order = a.order[1:]
 	}
 	return t
+}
+
+// setModel remembers a conversation's model, for at most maxModels conversations: past that the one
+// first remembered goes, unless a prompt in it still waits for its reply, which reads the model.
+// Called with a.mu held.
+func (a *Adapter) setModel(conv, model string) {
+	if _, ok := a.models[conv]; !ok {
+		a.modelIDs = append(a.modelIDs, conv)
+	}
+	a.models[conv] = model
+	for i := 0; len(a.models) > maxModels && i < len(a.modelIDs); {
+		id := a.modelIDs[i]
+		if a.waiting(id) {
+			i++
+			continue
+		}
+		delete(a.models, id)
+		a.modelIDs = append(a.modelIDs[:i], a.modelIDs[i+1:]...)
+	}
+}
+
+// waiting reports whether a prompt in conv still waits for its reply. Called with a.mu held.
+func (a *Adapter) waiting(conv string) bool {
+	for _, t := range a.order {
+		if !t.done && t.prompt.Conversation == conv {
+			return true
+		}
+	}
+	return false
 }
 
 // forget drops what a turn left in the indexes. Called with a.mu held.
@@ -386,7 +419,7 @@ func (a *Adapter) timeline(msg []byte, end bool) {
 	if snap := ev.Get(eventSnapshot); snap != nil {
 		if c := snap.Get(snapConversation); c != nil {
 			if id, model := c.Text(convID), c.Get(convModel).Text(2); id != "" && model != "" {
-				a.models[id] = model
+				a.setModel(id, model)
 			}
 		}
 		// A message first, so a reply first seen here can own the groups that come with it, and

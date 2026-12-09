@@ -3,6 +3,7 @@ package proxy
 import (
 	"crypto/tls"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"os/exec"
@@ -110,6 +111,29 @@ func TestBypassExpires(t *testing.T) {
 	}
 	if !b.add("claude.ai") {
 		t.Fatal("a new bypass after expiry was not reported")
+	}
+}
+
+// A bypass is kept per program, so the list is bounded however many programs refuse: expired
+// bypasses go first, then the ones that expire soonest, never the one being added.
+func TestBypassListIsBounded(t *testing.T) {
+	b := newBypassList(time.Hour)
+	now := time.Now()
+	b.now = func() time.Time { return now }
+	b.add("expired")
+	now = now.Add(2 * time.Hour)
+	for i := 0; i < maxBypasses+100; i++ {
+		b.add(fmt.Sprintf("claude.ai\x00/tmp/program%d", i))
+		now = now.Add(time.Second)
+	}
+	if len(b.until) != maxBypasses {
+		t.Fatalf("kept %d bypasses, want %d", len(b.until), maxBypasses)
+	}
+	if b.active("expired") || b.active("claude.ai\x00/tmp/program0") {
+		t.Fatal("kept an expired bypass or the oldest one over the bound")
+	}
+	if !b.active(fmt.Sprintf("claude.ai\x00/tmp/program%d", maxBypasses+99)) {
+		t.Fatal("dropped the bypass just added")
 	}
 }
 

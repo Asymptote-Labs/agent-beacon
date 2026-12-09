@@ -271,6 +271,33 @@ func TestTurnsAreBounded(t *testing.T) {
 	}
 }
 
+// Conversations the app only opens or re-syncs are remembered for their model, but not without
+// bound, and never at the cost of a prompt still waiting for its reply.
+func TestRememberedModelsAreBounded(t *testing.T) {
+	s := &sink{}
+	a := newAdapter(s, nil)
+	waiting := weatherTurn
+	waiting.Model = ""
+	send(t, a, claudefake.SettingsAction("conv-1", "claude-sonnet-5-5"), desktop)
+	send(t, a, claudefake.SendAction(waiting), desktop)
+	for i := 0; i < maxModels+50; i++ {
+		send(t, a, claudefake.SettingsAction("other-"+itoa(i), "claude-opus-5-5"), desktop)
+	}
+	if len(a.models) != maxModels || len(a.modelIDs) != maxModels {
+		t.Fatalf("remembered %d models (%d ids), want %d", len(a.models), len(a.modelIDs), maxModels)
+	}
+	if a.models["other-"+itoa(0)] != "" {
+		t.Fatal("kept the oldest conversation past the bound")
+	}
+	if a.models["conv-1"] != "claude-sonnet-5-5" {
+		t.Fatal("dropped the model of a conversation whose prompt still waits")
+	}
+	stream(a, claudefake.Stream(claudefake.Timeline(waiting), false), 4096, streamHeader())
+	if len(s.replies) != 1 || s.replies[0].Model == "" {
+		t.Fatalf("the waiting prompt's reply lost its model: %+v", s.replies)
+	}
+}
+
 func itoa(i int) string {
 	return string(rune('a'+i%26)) + string(rune('a'+i/26%26)) + string(rune('a'+i/676))
 }
