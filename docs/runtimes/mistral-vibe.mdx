@@ -1,0 +1,242 @@
+---
+title: "Mistral Vibe"
+description: "Beacon support details for Mistral Vibe endpoint telemetry"
+---
+
+## Runtime overview
+
+Beacon supports Mistral Vibe — Mistral's coding agent, run as `vibe` — through the runtime's own engine hooks, sent to `beacon-hooks`.
+
+```bash
+beacon endpoint hooks install --harness vibe
+```
+
+`--harness mistral-vibe`, `--harness mistral_vibe`, `--harness vibe-cli`, and `--harness vibe_cli` are also accepted, and all install the same thing.
+
+Vibe exposes its observation surface as engine hooks: a `[[hooks]]` array in `$VIBE_HOME/hooks.toml`, each entry binding one lifecycle `type` to a command Vibe runs with the event payload on stdin. Unlike the Claude Code family — where each lifecycle event is a distinct subcommand — Vibe carries the event's name in the payload itself (`hook_event_name`), so every entry runs one `vibe-event` command and the adapter tells the events apart.
+
+<Note>
+**Vibe ships no OpenTelemetry export.** The hook system is the whole integration surface, so there is no endpoint to point at the local collector. Token usage comes from the one hook event that carries it (`post_llm`).
+</Note>
+
+## Prerequisites
+
+Before enabling Vibe telemetry, make sure:
+
+- `vibe` is installed. It does not need to have been run — Beacon will create `hooks.toml` if it is missing.
+- `beacon endpoint install` has run so shared endpoint config and runtime log paths exist.
+- A new Vibe session is started after hook install or removal. The hooks file is read at startup, so a running session will not pick the change up.
+
+## Collection path
+
+Beacon registers its hooks in the `[[hooks]]` array of one file:
+
+| File | Owner | Purpose |
+|------|-------|---------|
+| `$VIBE_HOME/hooks.toml` | **You** | Vibe's own hooks file. Beacon appends its `[[hooks]]` entries and touches nothing else |
+
+`$VIBE_HOME` defaults to `~/.vibe`, and replaces it when set — matching how Vibe resolves its data root itself.
+
+### Beacon appends and never re-serializes
+
+Beacon **appends** its `[[hooks]]` entries to the end of the document and leaves every byte above them exactly as it found them. Nothing is parsed and written back, so another tool's hook entries — and whatever comments you wrote around them — cannot be reordered, re-quoted, or dropped by a round trip. A hook `name` must be unique across every hooks file Vibe loads, so each of Beacon's entries carries its own.
+
+Appending is sound rather than merely convenient: an array-of-tables header at the end of a TOML document opens a new table and cannot change the meaning of anything before it.
+
+Every write is then **parsed back and compared** before it replaces the file: every top-level key other than `hooks` must be deeply equal to what was there, and `hooks` must be exactly the intended entries. A scanning or quoting mistake fails the install with an explanation instead of damaging the file.
+
+Beacon **refuses** rather than writing:
+
+- a `hooks.toml` it cannot parse. Vibe refuses to start on a hooks file it cannot load, so writing into one would replace a problem you can see with one Beacon caused;
+- a `hooks.toml` whose `hooks` key is an **inline array** (`hooks = [{ ... }]`). TOML does not allow `[[hooks]]` entries after one, so appending would leave a file Vibe will not load. Rewrite those hooks as `[[hooks]]` blocks and install again.
+
+<Warning>
+**There is no project scope.** Vibe reads one user-level hooks file. `--level project` is **refused with that explanation** rather than quietly becoming a machine-wide install. To scope telemetry per project, point `VIBE_HOME` at a per-project data root and install under it.
+</Warning>
+
+### Beacon's block
+
+```toml
+# Beacon endpoint telemetry. Managed by `beacon endpoint hooks install --harness vibe`.
+[[hooks]]
+name = "beacon-endpoint-session_start"
+type = "session_start"
+command = "'/opt/beacon/bin/beacon-hooks' --platform mistral_vibe --log '/var/log/beacon-agent/runtime.jsonl' vibe-event"
+timeout = 10
+
+[[hooks]]
+name = "beacon-endpoint-pre_tool"
+type = "pre_tool"
+command = "'/opt/beacon/bin/beacon-hooks' --platform mistral_vibe --log '/var/log/beacon-agent/runtime.jsonl' vibe-event"
+timeout = 10
+```
+
+Every entry runs the same `vibe-event` command and differs only in `type`, `name`, and `timeout`. The comment is a label for a person reading the file; it is deliberately **not** what uninstall and status match on — the hook command is, so detection survives a tool that rewrites the file by serializing it and drops every comment.
+
+Beacon never writes `strict` and never writes `match`:
+
+- **`strict`** is left at its default of `false`. A strict Vibe hook denies the call or ends the turn on any failure — a non-zero exit, or non-JSON stdout — which is not what a telemetry hook should ever do. At the default, a hook that cannot start or crashes is discarded and the agent is untouched.
+- **`match`** is absent, which is the match-all form a telemetry hook wants on every tool.
+
+### Registered events
+
+Vibe exposes nine lifecycle events. Beacon registers eight:
+
+| Type | Adapter command | Timeout |
+|------|-----------------|---------|
+| `session_start` | `vibe-event` | 10 s |
+| `session_end` | `vibe-event` | 45 s |
+| `pre_agent` | `vibe-event` | 30 s |
+| `post_agent` | `vibe-event` | 45 s |
+| `pre_tool` | `vibe-event` | 10 s |
+| `post_tool` | `vibe-event` | 10 s |
+| `post_llm` | `vibe-event` | 10 s |
+| `notification` | `vibe-event` | 10 s |
+
+Timeouts are **seconds**, and Vibe's own default is 60; Beacon writes explicit values as ceilings on a hang, not budgets. The two long ones flush closing telemetry; prompt submission can wait on the policy seam.
+
+**`pre_llm` is the one event Beacon does not register.** It fires before each model call and carries only the model name, which `post_llm` also carries alongside the usage that makes `post_llm` worth recording. Subscribing would spawn a process per model call to record nothing the turn does not already have.
+
+## Telemetry coverage
+
+| Area | Support |
+|------|---------|
+| Runtime discovery | Supported through `$VIBE_HOME/hooks.toml` |
+| Harness attribution | Supported. `vibe`, `mistral_vibe`, `mistral-vibe`, `vibe_cli`, `vibe-cli`, `vibecli`, and `mistral_vibe_cli` normalize to `mistral_vibe` |
+| Hook install, status, uninstall, and repair | Supported at user scope |
+| Session lifecycle | Supported. `session.started` from `session_start` (with the model), `session.ended` from `session_end`, and the turn end from `post_agent` |
+| Prompts | Supported. `prompt.submitted` from `pre_agent`, with the turn id on it |
+| Tool use | Supported for pre-tool and post-tool activity, with `gen_ai.tool.call.id` from `tool_call_id` |
+| Turn identity | Supported. Vibe's `turn_id` is promoted to `prompt.id` |
+| Commands | Supported. `command.executed` with the command and its output, plus the exit code when Vibe reports a structured one |
+| File activity | Supported. `file.read` and `file.modified` with paths, operations, and diffs |
+| MCP activity | Supported. A provided tool named `<group>.<tool>` is recorded as `mcp.tool_invoked` with the server and tool split out |
+| Failed tools | Supported. `tool.failed` from a `failure` status or a non-null `tool_error` |
+| Agent replies | Supported. `agent.message` from `post_agent`'s `response_text` |
+| Token usage | Supported. `gen_ai.usage` from `post_llm`'s usage object |
+| Approval decisions | **Not collected.** See [Approvals and enforcement](#approvals-and-enforcement) |
+| Local JSONL and dashboard | Supported |
+| MDM deployment | Supported for the endpoint agent. Hooks are installed in the logged-in user's Vibe data root |
+
+### Event mapping
+
+| Event | Recorded as |
+|-------|-------------|
+| `session_start` | `session.started`, with the model |
+| `session_end` | `session.ended` |
+| `pre_agent` | `prompt.submitted` (an injected context turn and an empty prompt record nothing) |
+| `post_agent` | `agent.message` for the reply, then the turn end |
+| `pre_tool` | the action the call will perform, so a rule can match it before it runs |
+| `post_tool` | the completed action with its result, or `tool.failed` |
+| `post_llm` | `token.usage` only |
+| `notification` of type `turn_failed` | the turn end, marked failed and high severity |
+
+### Tool taxonomy
+
+Vibe's built-in tools are qualified by group, which the generic classifier would misread, so classification is exhaustive over the reference rather than inferred from names:
+
+| Tool | Recorded as |
+|------|-------------|
+| `file_system.bash` | `command.executed`, with `command.output` |
+| `file_system.read_file` | `file.read` |
+| `file_system.write_file` | `file.modified`, operation `create` |
+| `file_system.edit` | `file.modified`, operation `modify` |
+| `skill.read`, `process.*`, `agents.*`, `self.*` | `tool.invoked` |
+| `<group>.<tool>` (provided/MCP) | `mcp.tool_invoked`, with `mcp.server` and `mcp.tool` |
+
+`skill.read` and the `process`, `agents`, and `self` tools are listed so they are never left to the substring rules, which would read `process.write` as a write and `skill.read` as a file read. Their arguments are not a documented file path or shell command, so classifying them as a file or command action would record a target they do not have.
+
+### Tool output, and where the exit code lives
+
+Vibe reports a tool result as `tool_status` (`success` or `failure`) with `tool_output_text` and a nullable `tool_error`. A failed call is recorded as `tool.failed` — a call that did not complete — at high severity, keeping its output (a failing command's own output is what an investigation reads) but **no diff**, because a write that failed did not land.
+
+A shell command's output is `command.output`. An exit code is recorded only when Vibe reports a structured one in `tool_output`; a missing exit code is **not** read as exit 0.
+
+### Token usage
+
+`post_llm` fires once per model call and carries Vibe's own usage object, the only token source on this runtime. It is normalized into `gen_ai.usage`:
+
+| Vibe | `gen_ai.usage` |
+|------|----------------|
+| `input_tokens` − `cached_input_tokens` | `input_tokens` (kept disjoint from the cache-read count) |
+| `output_tokens` | `output_tokens` |
+| `cached_input_tokens` | `cache_read.input_tokens` |
+| `cache_write_tokens` | `cache_creation.input_tokens` |
+
+Vibe counts its cached input inside `input_tokens`; `gen_ai.usage` keeps input and cache-read disjoint, so the cache-read count is subtracted out. A count Vibe did not report is left absent rather than written as zero, and `total_tokens` is not copied because it is the sum of the parts.
+
+`post_llm`'s own `response_text` is **not** recorded here: `post_agent` records the turn's final reply, and recording both would store the reply twice.
+
+## Approvals and enforcement
+
+**Beacon records no approval decisions for Vibe.** Vibe exposes no operator decision to a hook: `pre_tool` announces a call the agent is about to make, and the only approval signal is a `notification` of type `approval_requested` that carries the request but never its outcome. Synthesizing an `approval.allowed`/`denied` from either would put a decision in the log that no operator made — the same posture as [Cline](/runtimes/cline), [Pi](/runtimes/pi), [fx](/runtimes/vercel-fx), and [OpenHands](/runtimes/openhands).
+
+### Enforcement
+
+Enforcement stays behind the optional, off-by-default policy provider seam (`BEACON_POLICY_PROVIDER`), which is inert unless it names an executable and fails open on any error. On Vibe a provider deny is the runtime's own deny shape — `{"decision":"deny","reason":"..."}` on stdout — and only the `pre_tool` phase can refuse a call; every other phase returns nothing, because Vibe blocks only there.
+
+## Data handling
+
+Vibe content is handled like every other runtime. Prompts, tool arguments, commands, command output, paths, and diffs are retained in local or customer-controlled logs, with local secret redaction and per-string limits applied before writing, and a hash and byte count on each content-bearing event. Events over the 64 KiB limit drop raw and retained content, preserve stable metadata, and set `field_truncated`.
+
+Every event carries `harness.collection_method=hook` and `event.fidelity=observed`. Beacon preserves the verbatim payload under `raw.mistral_vibe`, which is where the fields with no first-class home — `source`, `reason`, `finish_reason`, `agent_name`, and `parent_session_id` — stay queryable. `raw` is dropped entirely by Metadata-only forwarding.
+
+<Note>
+**Beacon writes nothing to a Vibe hook's stdout.** Vibe treats any non-JSON stdout from a hook as a failure, and a strict entry would then deny the call or end the turn. Beacon installs no strict entry and emits nothing on stdout except the policy seam's deny object.
+</Note>
+
+## Discovery and status
+
+```bash title="Show Vibe hook status"
+beacon endpoint hooks status --harness vibe
+beacon endpoint discover
+```
+
+Vibe reports as the `mistral_vibe` harness with capability `hooks`. `beacon endpoint inventory` lists `hooks.toml` as a **native** config rather than a hook config, and reports `beacon_managed` only when the hook command is present: on this runtime the file exists on every machine with Vibe installed, so its existence says nothing.
+
+## Install or configuration support
+
+```bash
+beacon endpoint hooks install --harness vibe
+beacon endpoint hooks status --harness vibe
+beacon endpoint hooks uninstall --harness vibe
+```
+
+Re-running the install replaces Beacon's entries rather than stacking a second copy of them, so a repair after the log path changed does not end with every event firing two hooks. Uninstall removes Beacon's entries and leaves your own hooks and comments alone — including on a file that Vibe has since re-serialized.
+
+## Known gaps
+
+- **No approval decisions.** Vibe exposes none on a hook. See [Approvals and enforcement](#approvals-and-enforcement).
+- **Exit codes are best-effort.** An exit code is recorded only when Vibe reports a structured one in `tool_output`; a missing one is not read as exit 0.
+- **No `pre_llm`.** It carries only the model name `post_llm` already carries. See [Registered events](#registered-events).
+- **Hooks are fail-open.** A hook that times out, crashes, or exits non-zero other than the deny shape is treated as an allow. That is Vibe's documented design.
+
+## Deployment notes
+
+The hooks file is read at startup, so an install taken while Vibe is running takes effect on the next session.
+
+Confirm status, then generate one event and check the log:
+
+```bash
+beacon endpoint hooks status --harness vibe
+beacon endpoint doctor
+grep '"name":"mistral_vibe"' ~/.beacon/endpoint/logs/runtime.jsonl | tail -3
+```
+
+If Vibe telemetry is missing:
+
+- Check `$VIBE_HOME`: if it is set, the hooks file is under that directory, not `~/.vibe`.
+- Confirm `hooks.toml` contains `[[hooks]]` entries with `--platform mistral_vibe`.
+- Run `beacon endpoint discover` — it reports `misconfigured` for a file that is not valid TOML or that defines `hooks` as an inline array.
+- Start a new Vibe session.
+
+## Related
+
+<Columns cols={2}>
+  <Card title="Supported agent harnesses" icon="list-check" href="/runtimes">
+    Return to the runtime support overview.
+  </Card>
+  <Card title="Agent harness integration model" icon="plug" href="/runtimes/integration-model">
+    See how Beacon discovers and configures each runtime.
+  </Card>
+</Columns>

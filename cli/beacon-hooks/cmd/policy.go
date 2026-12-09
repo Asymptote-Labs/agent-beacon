@@ -390,6 +390,9 @@ func policyDenyFor(reason string, phase policycontract.Phase) *policyDenial {
 	if platformFlag == cortexPlatform {
 		return cortexPolicyDenial(reason, phase)
 	}
+	if platformFlag == vibePlatform {
+		return vibePolicyDenial(reason, phase)
+	}
 	if platformFlag == auggiePlatform {
 		return auggiePolicyDenial(reason, phase)
 	}
