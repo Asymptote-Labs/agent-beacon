@@ -154,14 +154,20 @@ func TestListInstalledSkillsReportsEachStatus(t *testing.T) {
 	staleMemory.Body = "Rerun once, then check the network before changing code."
 	put(staleCandidate, staleMemory)
 
-	// superseded: a later memory replaced it.
+	// superseded: a later memory replaced it, and was itself replaced, so the memory in effect
+	// is the end of the chain.
 	oldCandidate, oldMemory := variant("old")
 	put(oldCandidate, oldMemory)
 	supersededPath := install(oldCandidate, oldMemory)
+	midCandidate, midMemory := variant("mid")
+	put(midCandidate, midMemory)
 	newCandidate, newMemory := variant("new")
 	newCandidate.State = asymptoteobserve.LearningCandidateStateApproved
 	put(newCandidate, newMemory)
-	if _, err := SupersedeCandidate(store, oldCandidate.ID, newMemory.ID, "replaced"); err != nil {
+	if _, err := SupersedeCandidate(store, oldCandidate.ID, midMemory.ID, "replaced"); err != nil {
+		t.Fatalf("SupersedeCandidate: %v", err)
+	}
+	if _, err := SupersedeCandidate(store, midCandidate.ID, newMemory.ID, "replaced again"); err != nil {
 		t.Fatalf("SupersedeCandidate: %v", err)
 	}
 
@@ -205,7 +211,8 @@ func TestListInstalledSkillsReportsEachStatus(t *testing.T) {
 	for _, want := range []InstalledSkill{
 		{Path: currentPath, MemoryID: "memory-current", CandidateID: "candidate-current", Status: SkillStatusCurrent},
 		{Path: stalePath, MemoryID: "memory-stale", CandidateID: "candidate-stale", Status: SkillStatusStale},
-		{Path: supersededPath, MemoryID: "memory-old", CandidateID: "candidate-old", Status: SkillStatusSuperseded, SupersededBy: "memory-new"},
+		{Path: supersededPath, MemoryID: "memory-old", CandidateID: "candidate-old", Status: SkillStatusSuperseded, SupersededBy: "memory-mid",
+			ReplacementCandidateID: "candidate-new", ReplacementSlug: SkillSlug(newMemory)},
 		{Path: missingPath, MemoryID: "memory-missing", CandidateID: "candidate-missing", Status: SkillStatusMissing},
 	} {
 		want.Slug = filepath.Base(filepath.Dir(want.Path))

@@ -172,7 +172,7 @@ var memorySkillsListCmd = &cobra.Command{
 
   current     re-rendering the memory gives the installed file
   stale       the memory exists but the file differs; reinstall with skills install --force
-  superseded  the memory was superseded; the replacement memory is named
+  superseded  the memory was superseded; the replacement and how to install it are named
   missing     the memory is not in this machine's memory store, such as a teammate's install
 
 Skills without Beacon provenance are skipped. The command only reads: it never writes or
@@ -663,7 +663,16 @@ func runMemorySkillsList(cmd *cobra.Command, args []string) error {
 				fmt.Fprintf(&b, "  reinstall: %s\n", reinstall)
 			}
 		case learning.SkillStatusSuperseded:
-			fmt.Fprintf(&b, "  superseded by %s\n", skill.SupersededBy)
+			switch {
+			case skill.ReplacementCandidateID == "":
+				fmt.Fprintf(&b, "  superseded by %s\n", skill.SupersededBy)
+			case skill.ReplacementSlug == skill.Slug:
+				fmt.Fprintf(&b, "  superseded by %s; replace it: %s\n", skill.SupersededBy,
+					memorySkillsReinstallCommand(skill.ReplacementCandidateID, projectPath))
+			default:
+				fmt.Fprintf(&b, "  superseded by %s; run: %s, then remove %s\n", skill.SupersededBy,
+					memorySkillsReinstallCommand(skill.ReplacementCandidateID, projectPath), filepath.Dir(path))
+			}
 		case learning.SkillStatusMissing:
 			b.WriteString("  not in this machine's memory store\n")
 		}

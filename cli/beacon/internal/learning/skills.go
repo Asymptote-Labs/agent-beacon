@@ -106,6 +106,12 @@ type InstalledSkill struct {
 	// the memory to, such as a renamed directory or a slug rule that changed. Such a skill
 	// is stale: reinstalling writes a new directory and leaves this one in place.
 	ExpectedSlug string `json:"expected_slug,omitempty"`
+	// ReplacementCandidateID and ReplacementSlug name, for a superseded skill, the memory in
+	// effect now: the end of its chain of replacements. skills install takes the candidate and
+	// writes to .agents/skills/<ReplacementSlug>. Both are empty when that memory is not in the
+	// store.
+	ReplacementCandidateID string `json:"replacement_candidate_id,omitempty"`
+	ReplacementSlug        string `json:"replacement_slug,omitempty"`
 }
 
 // ListInstalledSkills finds the Beacon-generated skills in projectPath's .agents/skills and
@@ -159,6 +165,14 @@ func ListInstalledSkills(store *Store, projectPath string) ([]InstalledSkill, er
 		case memory.SupersededBy != "":
 			skill.Status = SkillStatusSuperseded
 			skill.SupersededBy = memory.SupersededBy
+			replacement, found, err := memoryInEffect(store, memory)
+			if err != nil {
+				return nil, err
+			}
+			if found && replacement.CandidateID != "" {
+				skill.ReplacementCandidateID = replacement.CandidateID
+				skill.ReplacementSlug = SkillSlug(replacement)
+			}
 		default:
 			skill.CandidateID = firstNonEmpty(candidateID, memory.CandidateID)
 			// The renderer reads only the candidate's ID, so a candidate missing from the
@@ -184,6 +198,21 @@ func ListInstalledSkills(store *Store, projectPath string) ([]InstalledSkill, er
 		out = append(out, skill)
 	}
 	return out, nil
+}
+
+// memoryInEffect follows memory's replacements to the one not itself superseded. found is false
+// when a memory in the chain is not in the store, or the chain loops.
+func memoryInEffect(store *Store, memory asymptoteobserve.LearningMemoryV1) (asymptoteobserve.LearningMemoryV1, bool, error) {
+	seen := map[string]bool{memory.ID: true}
+	for memory.SupersededBy != "" {
+		next, ok, err := store.GetMemory(memory.SupersededBy)
+		if err != nil || !ok || seen[next.ID] {
+			return asymptoteobserve.LearningMemoryV1{}, false, err
+		}
+		seen[next.ID] = true
+		memory = next
+	}
+	return memory, true, nil
 }
 
 // skillProvenance reads metadata.beacon_memory_id and metadata.beacon_candidate_id from a

@@ -468,6 +468,68 @@ func TestMemorySkillsListReadsAnExplicitProjectAsGiven(t *testing.T) {
 	}
 }
 
+// A superseded skill's hint installs the memory that replaced it and names the old directory,
+// and following it leaves only the replacement, current.
+func TestMemorySkillsListSupersededHintInstallsTheReplacement(t *testing.T) {
+	logPath, project := writeMemoryCommandFixture(t)
+	resetMemoryOpts(t)
+	memoryOpts.userMode = true
+	memoryOpts.logPath = logPath
+	memoryOpts.projectPath = project
+	candidate, memory := testApprovedCommandMemory()
+	store := memoryStore()
+	if err := store.PutCandidate(candidate); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutMemory(memory); err != nil {
+		t.Fatal(err)
+	}
+	cmd := &cobra.Command{}
+	cmd.SetOut(io.Discard)
+	if err := runMemorySkillsInstall(cmd, []string{candidate.ID}); err != nil {
+		t.Fatalf("runMemorySkillsInstall returned error: %v", err)
+	}
+	replacementCandidate, replacementMemory := testApprovedCommandMemory()
+	replacementCandidate.ID, replacementCandidate.MemoryID = "candidate-replacement", "memory-replacement"
+	replacementMemory.ID, replacementMemory.CandidateID = "memory-replacement", "candidate-replacement"
+	replacementMemory.Title = "Debugging pattern: Check the network before rerunning package smoke"
+	if err := store.PutCandidate(replacementCandidate); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutMemory(replacementMemory); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := learning.SupersedeCandidate(store, candidate.ID, replacementMemory.ID, "replaced"); err != nil {
+		t.Fatalf("SupersedeCandidate: %v", err)
+	}
+
+	var list bytes.Buffer
+	cmd.SetOut(&list)
+	if err := runMemorySkillsList(cmd, nil); err != nil {
+		t.Fatalf("runMemorySkillsList returned error: %v", err)
+	}
+	oldDir := filepath.Join(".agents", "skills", "beacon-debugging-pattern-retry-package-smoke")
+	install := shellCommand("beacon", "memory", "skills", "install", replacementCandidate.ID, "--project", project, "--log-path", logPath, "--force")
+	if want := "  superseded by " + replacementMemory.ID + "; run: " + install + ", then remove " + oldDir + "\n"; !strings.Contains(list.String(), want) {
+		t.Fatalf("list output = %q, want the line %q", list.String(), want)
+	}
+
+	memoryOpts.force = true
+	if err := runMemorySkillsInstall(cmd, []string{replacementCandidate.ID}); err != nil {
+		t.Fatalf("installing the replacement: %v", err)
+	}
+	if err := os.RemoveAll(filepath.Join(project, oldDir)); err != nil {
+		t.Fatal(err)
+	}
+	list.Reset()
+	if err := runMemorySkillsList(cmd, nil); err != nil {
+		t.Fatalf("runMemorySkillsList returned error: %v", err)
+	}
+	if !strings.HasPrefix(list.String(), "current\t"+replacementMemory.ID+"\t") || strings.Count(list.String(), "\n") != 1 {
+		t.Fatalf("list after following the hint = %q, want only the replacement, current", list.String())
+	}
+}
+
 func TestMemorySkillsReinstallCommandNamesTheStore(t *testing.T) {
 	resetMemoryOpts(t)
 	memoryOpts.userMode = true

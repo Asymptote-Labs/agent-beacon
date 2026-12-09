@@ -327,7 +327,7 @@ with its path, memory ID, and a status:
 |--------|---------|
 | `current` | Re-rendering the memory gives the installed file |
 | `stale` | The memory exists but the file differs, because the memory or the file changed after the install. The printed `skills install --force` command rewrites it, replacing any hand edits; it names the project and memory store the list read. A skill whose directory is not the one `skills install` writes (renamed, or a slug that changed) is also `stale`, and the hint says to remove that directory first, since reinstalling would add a second copy |
-| `superseded` | The memory was superseded. The replacement memory is named |
+| `superseded` | The memory was superseded. The replacement memory is named, with the `skills install` command for the memory now in effect and, when it installs to another directory, the old directory to remove |
 | `missing` | The memory is not in this machine's store, such as a skill a teammate installed |
 
 Skills without `beacon_memory_id` are not Beacon's and are skipped. `skills list` only
