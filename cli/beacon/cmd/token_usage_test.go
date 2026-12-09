@@ -362,3 +362,24 @@ func TestTokenUsageBadTimeFlagNamesTheFlag(t *testing.T) {
 		}
 	}
 }
+
+// A bucket that is not a positive duration asked for a time series the report would leave
+// out without a word (0, -1h), or failed with Go's own error, which did not say which flag.
+func TestTokenUsageBadBucketNamesTheFlag(t *testing.T) {
+	logPath := writeTokensFixtureLog(t)
+	for _, bucket := range []string{"hourly", "0", "-1h"} {
+		tokenUsageOpts = tokenUsageOptions{userMode: true}
+		if err := tokenUsageCmd.Flags().Parse([]string{"--log-path", logPath, "--bucket=" + bucket}); err != nil {
+			t.Fatalf("parse flags: %v", err)
+		}
+		err := runTokenUsage(tokenUsageCmd, nil)
+		want := `invalid --bucket "` + bucket + `": use a positive duration such as 1h or 15m`
+		if err == nil || err.Error() != want {
+			t.Fatalf("--bucket %s: error = %v; want %s", bucket, err, want)
+		}
+	}
+	output := runTokenUsageCommand(t, "--log-path", logPath, "--json", "--bucket", "1h")
+	if !strings.Contains(output, `"series"`) {
+		t.Fatalf("--bucket 1h report has no series:\n%s", output)
+	}
+}

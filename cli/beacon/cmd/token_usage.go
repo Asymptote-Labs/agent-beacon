@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
@@ -81,8 +82,8 @@ func runTokenUsage(cmd *cobra.Command, args []string) error {
 	}
 	if bucket := strings.TrimSpace(tokenUsageOpts.bucket); bucket != "" {
 		parsed, err := time.ParseDuration(bucket)
-		if err != nil {
-			return err
+		if err != nil || parsed <= 0 {
+			return fmt.Errorf("invalid --bucket %q: use a positive duration such as 1h or 15m", bucket)
 		}
 		opts.BucketSize = parsed
 	}
