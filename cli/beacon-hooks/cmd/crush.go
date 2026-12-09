@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	hookdiff "github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/diff"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/policycontract"
 )
 
@@ -190,76 +191,6 @@ func decodeCrushPayload(input map[string]interface{}) crushPayload {
 	return payload
 }
 
-// crushToolKind is what a Crush tool does, by its exact name (internal/agent/tools).
-type crushToolKind int
-
-const (
-	crushKindOther crushToolKind = iota
-	crushKindShell
-	crushKindRead
-	crushKindModify
-	crushKindCreate
-	crushKindMCP
-)
-
-var crushToolKinds = map[string]crushToolKind{
-	"bash":      crushKindShell,
-	"view":      crushKindRead,
-	"edit":      crushKindModify,
-	"multiedit": crushKindModify,
-	"write":     crushKindCreate,
-	// download saves a URL to file_path (tools/download.go).
-	"download": crushKindCreate,
-	// lsp_replace_symbol edits the symbol in file_path (tools/lsp_replace_symbol.go). lsp_rename
-	// is not listed: its `path` is the directory searched, and the files it changes are not named.
-	"lsp_replace_symbol": crushKindModify,
-}
-
-func crushToolKindFor(name string) crushToolKind {
-	if kind, ok := crushToolKinds[strings.TrimSpace(name)]; ok {
-		return kind
-	}
-	if _, _, ok := crushMCPName(name); ok {
-		return crushKindMCP
-	}
-	return crushKindOther
-}
-
-// crushMCPName splits an MCP tool name the way Crush's internal/mcpname.Parse does:
-// `mcp__<server>__<tool>`, or `mcp__<server>__<tool>__<6 hex>` when Crush had to clean or shorten
-// the name. The legacy `mcp_<server>_<tool>` from old saved sessions is recognized as MCP but its
-// server is left empty: Crush splits it at the first underscore, which is wrong for any server
-// whose name has one, so Beacon does not claim a server it cannot know (as for Junie).
-func crushMCPName(name string) (server, tool string, ok bool) {
-	name = strings.TrimSpace(name)
-	if rest, found := strings.CutPrefix(name, "mcp__"); found {
-		segs := strings.Split(rest, "__")
-		switch {
-		case len(segs) == 2 && segs[0] != "" && segs[1] != "":
-			return segs[0], segs[1], true
-		case len(segs) == 3 && segs[0] != "" && segs[1] != "" && isCrushHashSegment(segs[2]):
-			return segs[0], segs[1], true
-		}
-		return "", "", false
-	}
-	if rest, found := strings.CutPrefix(name, "mcp_"); found && rest != "" && strings.Contains(rest, "_") && !strings.HasPrefix(rest, "_") && !strings.HasSuffix(rest, "_") {
-		return "", rest, true
-	}
-	return "", "", false
-}
-
-func isCrushHashSegment(s string) bool {
-	if len(s) != 6 {
-		return false
-	}
-	for _, r := range s {
-		if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'f') {
-			return false
-		}
-	}
-	return true
-}
-
 // crushPolicyDenial is the seam's deny on Crush: exit 2 with the reason on stderr, PreToolUse only.
 // PermissionRequest is observe-only on Crush, so a deny there would be recorded but not enforced.
 func crushPolicyDenial(reason string, phase policycontract.Phase) *policyDenial {
@@ -271,18 +202,18 @@ func crushPolicyDenial(reason string, phase policycontract.Phase) *policyDenial 
 
 // crushToolFields builds the shared tool fields and then corrects what the shared readers guess
 // from substrings: the file operation, and whether the call is MCP at all.
-func crushToolFields(payload crushPayload, response map[string]interface{}) (map[string]interface{}, crushToolKind) {
+func crushToolFields(payload crushPayload, response map[string]interface{}) (map[string]interface{}, asymptoteobserve.CrushToolKind) {
 	name := payload.ToolName
 	toolInput := payload.ToolInput
 	fields := toolFieldsWithResponse(name, toolInput, response)
-	kind := crushToolKindFor(name)
+	kind := asymptoteobserve.CrushToolKindFor(name)
 	if file, ok := fields["file"].(map[string]interface{}); ok {
 		switch kind {
-		case crushKindRead:
+		case asymptoteobserve.CrushToolRead:
 			file["operation"] = "read"
-		case crushKindModify:
+		case asymptoteobserve.CrushToolModify:
 			file["operation"] = "modify"
-		case crushKindCreate:
+		case asymptoteobserve.CrushToolCreate:
 			file["operation"] = "create"
 		}
 		if path, _ := file["path"].(string); path != "" && !crushPathIsAbs(path) {
@@ -293,8 +224,8 @@ func crushToolFields(payload crushPayload, response map[string]interface{}) (map
 			}
 		}
 	}
-	if kind == crushKindMCP {
-		server, tool, _ := crushMCPName(name)
+	if kind == asymptoteobserve.CrushToolMCP {
+		server, tool, _ := asymptoteobserve.CrushMCPName(name)
 		mcp := mutableChild(fields["mcp"])
 		mcp["server"] = server
 		mcp["tool"] = tool
@@ -315,11 +246,11 @@ func crushToolFields(payload crushPayload, response map[string]interface{}) (map
 			delete(fields, "gen_ai")
 		}
 	}
-	if kind != crushKindShell {
+	if kind != asymptoteobserve.CrushToolShell {
 		// Only bash's `command` is a command line (job_output and others carry words, not one).
 		delete(fields, "command")
 	}
-	if kind == crushKindOther && crushToolDropsFile[strings.TrimSpace(name)] {
+	if kind == asymptoteobserve.CrushToolOther && crushToolDropsFile[strings.TrimSpace(name)] {
 		delete(fields, "file")
 	}
 	return fields, kind
@@ -430,7 +361,7 @@ func crushToolResultEvents(event string, payload crushPayload, fields map[string
 	name := payload.ToolName
 	toolInput := payload.ToolInput
 
-	if kind == crushKindShell {
+	if kind == asymptoteobserve.CrushToolShell {
 		// Crush's bash result carries output, not a status (see below): a missing exit code is not 0.
 		if command := mutableChild(fields["command"]); len(command) > 0 {
 			if output != "" {
@@ -471,21 +402,21 @@ func crushToolResultEvents(event string, payload crushPayload, fields map[string
 
 // crushToolAction is the action a Crush tool call is, from its kind and the fields crushToolFields
 // built, or "" when it is none more specific than a tool call.
-func crushToolAction(kind crushToolKind, fields map[string]interface{}) string {
+func crushToolAction(kind asymptoteobserve.CrushToolKind, fields map[string]interface{}) string {
 	switch kind {
-	case crushKindShell:
+	case asymptoteobserve.CrushToolShell:
 		if _, ok := fields["command"]; ok {
 			return "command.executed"
 		}
-	case crushKindRead:
+	case asymptoteobserve.CrushToolRead:
 		if _, ok := fields["file"]; ok {
 			return "file.read"
 		}
-	case crushKindModify, crushKindCreate:
+	case asymptoteobserve.CrushToolModify, asymptoteobserve.CrushToolCreate:
 		if _, ok := fields["file"].(map[string]interface{}); ok {
 			return "file.modified"
 		}
-	case crushKindMCP:
+	case asymptoteobserve.CrushToolMCP:
 		return "mcp.tool_invoked"
 	}
 	return ""
