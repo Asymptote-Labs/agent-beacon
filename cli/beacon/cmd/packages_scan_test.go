@@ -64,7 +64,8 @@ func scanTestLog(t *testing.T) string {
 		commandEvent("2026-12-07T10:00:00Z", "claude_code", "s1", "call-1", "npm install left-pad@1.3.0"),
 		// The same tool call's second record: counted once.
 		commandEvent("2026-12-07T10:00:01Z", "claude_code", "s1", "call-1", "npm install left-pad@1.3.0"),
-		commandEvent("2026-12-07T11:00:00Z", "cursor", "s2", "", "cd "+os.TempDir()+" && npm i left-pad@1.3.0 && pip install django==3.2.0"),
+		// A shell line reads a backslash as an escape, so the directory is written with slashes (Windows takes either).
+		commandEvent("2026-12-07T11:00:00Z", "cursor", "s2", "", "cd "+filepath.ToSlash(os.TempDir())+" && npm i left-pad@1.3.0 && pip install django==3.2.0"),
 		commandEvent("2026-12-07T12:00:00Z", "cursor", "s2", "", "pip install --index-url https://pypi.corp.example/simple secret-internal-tool"),
 		commandEvent("2026-12-07T13:00:00Z", "cursor", "s2", "", "git status"),
 	)
@@ -120,7 +121,7 @@ func TestPackagesScanChecksEachRecordedPackageOnce(t *testing.T) {
 	if strings.Count(reqs[0], "left-pad") != 1 {
 		t.Errorf("left-pad should be sent once: %s", reqs[0])
 	}
-	for _, leak := range []string{"secret-internal-tool", "corp.example", os.TempDir(), "s1", "cursor"} {
+	for _, leak := range []string{"secret-internal-tool", "corp.example", os.TempDir(), filepath.ToSlash(os.TempDir()), "s1", "cursor"} {
 		if strings.Contains(reqs[0], leak) {
 			t.Errorf("request carried %q: %s", leak, reqs[0])
 		}
