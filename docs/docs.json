@@ -373,6 +373,7 @@
                   "cli/endpoint-grok",
                   "cli/endpoint-devin",
                   "cli/endpoint-antigravity",
+                  "cli/endpoint-hermes",
                   "cli/endpoint-dsh",
                   "cli/endpoint-fx",
                   "cli/endpoint-harness2",
