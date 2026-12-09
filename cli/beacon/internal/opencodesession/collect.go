@@ -39,9 +39,28 @@ var stateFile = sessionsync.StateFile[State]{
 	BlankPath: true,
 }
 
-func LoadState(path string) (*State, error) { return stateFile.Load(path) }
+var kiloStateFile = sessionsync.StateFile[State]{
+	Name:      "Kilo Code",
+	New:       func() *State { return &State{Version: StateVersion, Traces: map[string]*Cursor{}} },
+	Valid:     func(s *State) bool { return s.Version == StateVersion && s.Traces != nil },
+	Stamp:     func(s *State) { s.Version = StateVersion },
+	BlankPath: true,
+}
 
-func (s *State) Save(path string) error { return stateFile.Save(path, s) }
+func stateFileFor(harness string) sessionsync.StateFile[State] {
+	if harness == HarnessKilo {
+		return kiloStateFile
+	}
+	return stateFile
+}
+
+func LoadState(path string) (*State, error) { return LoadStateFor(path, Harness) }
+
+func LoadStateFor(path, harness string) (*State, error) { return stateFileFor(harness).Load(path) }
+
+func (s *State) Save(path string) error { return s.SaveFor(path, Harness) }
+
+func (s *State) SaveFor(path, harness string) error { return stateFileFor(harness).Save(path, s) }
 
 func (s *State) cursor(ref TraceRef) *Cursor {
 	if s.Traces == nil {
@@ -61,11 +80,21 @@ func stateKey(ref TraceRef) string {
 }
 
 func DefaultStatePath() string {
+	return DefaultStatePathFor(Harness)
+}
+
+// DefaultStatePathFor is the collector cursor file for one harness. Kilo keeps its own cursor,
+// so a Kilo session is never mistaken for an OpenCode one already collected.
+func DefaultStatePathFor(harness string) string {
 	base := filepath.Join(os.TempDir(), "beacon")
 	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
 		base = filepath.Join(home, ".beacon")
 	}
-	return filepath.Join(base, "endpoint", "state", "opencode-sessions.json")
+	name := "opencode-sessions.json"
+	if harness == HarnessKilo {
+		name = "kilo-sessions.json"
+	}
+	return filepath.Join(base, "endpoint", "state", name)
 }
 
 type CollectOptions struct {
@@ -76,6 +105,9 @@ type CollectOptions struct {
 	UserMode  bool
 	Print     bool
 	Out       io.Writer
+	// Harness is the runtime being collected: "opencode", or HarnessKilo for Kilo Code. Empty
+	// means opencode.
+	Harness string
 	// Since, when set, limits the sweep to sessions modified at or after it, newest first. Older
 	// sessions are not read and their cursors do not move, so a later sync still collects them.
 	// The install-time backfill sets it; an ordinary sync leaves it zero.
@@ -100,7 +132,10 @@ type Summary struct {
 }
 
 func CollectOnce(opts CollectOptions) (summary Summary, err error) {
-	store, err := NewStore(opts.DataDir)
+	if opts.Harness == "" {
+		opts.Harness = Harness
+	}
+	store, err := NewStoreForHarness(opts.DataDir, opts.Harness)
 	if err != nil {
 		return summary, err
 	}
@@ -110,13 +145,13 @@ func CollectOnce(opts CollectOptions) (summary Summary, err error) {
 	}
 	refs = sessionwindow.Recent(refs, opts.Since, func(r TraceRef) int64 { return r.UpdatedAtUnixMS })
 	summary.Traces = len(refs)
-	state, err := LoadState(opts.StatePath)
+	state, err := LoadStateFor(opts.StatePath, opts.Harness)
 	if err != nil {
 		return summary, err
 	}
 	defer func() {
-		if saveErr := state.Save(opts.StatePath); saveErr != nil && err == nil {
-			err = fmt.Errorf("save OpenCode collector state: %w", saveErr)
+		if saveErr := state.SaveFor(opts.StatePath, opts.Harness); saveErr != nil && err == nil {
+			err = fmt.Errorf("save %s collector state: %w", collectLabel(opts.Harness), saveErr)
 		}
 	}()
 
@@ -130,7 +165,7 @@ func CollectOnce(opts CollectOptions) (summary Summary, err error) {
 	var stopErr error
 	for _, ref := range refs {
 		if time.Since(saved) >= stateCheckpointInterval {
-			if err := state.Save(opts.StatePath); err == nil {
+			if err := state.SaveFor(opts.StatePath, opts.Harness); err == nil {
 				saved = time.Now()
 			}
 		}
@@ -147,7 +182,7 @@ func CollectOnce(opts CollectOptions) (summary Summary, err error) {
 		}
 		if collectErr != nil {
 			summary.Errors++
-			errs = append(errs, fmt.Errorf("OpenCode trace %s: %w", ref.ID, collectErr))
+			errs = append(errs, fmt.Errorf("%s trace %s: %w", collectLabel(opts.Harness), ref.ID, collectErr))
 			continue
 		}
 		if changed {
@@ -187,7 +222,7 @@ func collectTrace(store *Store, ref TraceRef, state *State, opts CollectOptions,
 	if err != nil {
 		return false, err
 	}
-	mapped := MapTrace(ref, records, MapOptions{})
+	mapped := MapTrace(ref, records, MapOptions{Harness: opts.Harness})
 	if cursor.Emitted == nil {
 		cursor.Emitted = make(map[string]bool, len(mapped))
 	}
@@ -221,6 +256,14 @@ func collectTrace(store *Store, ref TraceRef, state *State, opts CollectOptions,
 	}
 	cursor.UpdatedAtMS = ref.UpdatedAtUnixMS
 	return changed, nil
+}
+
+// collectLabel is the word the collector errors name: the platform, not the canonical harness name.
+func collectLabel(harness string) string {
+	if harness == HarnessKilo {
+		return "Kilo"
+	}
+	return "OpenCode"
 }
 
 func (o CollectOptions) sink() sessionsync.Sink {

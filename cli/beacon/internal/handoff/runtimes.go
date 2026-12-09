@@ -62,6 +62,7 @@ const (
 	HarnessClaude   = claudesession.Harness
 	HarnessCodex    = codexsession.Harness
 	HarnessOpenCode = opencodesession.Harness
+	HarnessKiloCode = opencodesession.HarnessKilo
 	HarnessCline    = clinesession.Harness
 	HarnessPi       = pisession.Harness
 	HarnessPrime    = primesession.Harness
@@ -131,6 +132,16 @@ var runtimes = []Runtime{
 		NewSource: func(dir string) Source { return &openCodeSource{dir: dir} },
 		Command: &runtimeCommand{
 			Executable: "opencode",
+			Resume:     func(s Session) ([]string, bool) { return []string{"--session", s.ID}, true },
+			NewSession: func(prompt string) []string { return []string{"--prompt", prompt} },
+		},
+	},
+	{
+		Harness:   HarnessKiloCode,
+		Label:     "Kilo Code",
+		NewSource: func(dir string) Source { return &kiloSource{dir: dir} },
+		Command: &runtimeCommand{
+			Executable: "kilo",
 			Resume:     func(s Session) ([]string, bool) { return []string{"--session", s.ID}, true },
 			NewSession: func(prompt string) []string { return []string{"--prompt", prompt} },
 		},
