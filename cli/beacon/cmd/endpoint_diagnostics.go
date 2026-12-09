@@ -1498,7 +1498,7 @@ func harnessCheck(h harness.Harness, logPath string, effectiveUserMode bool, now
 		// An event without a timestamp proves the harness was observed but not when, so it is not
 		// called stale.
 		if !last.IsZero() && now.Sub(last) > harnessStaleAfter {
-			message := fmt.Sprintf("telemetry is configured but no matching event has arrived in %d days (last %s)", int(now.Sub(last).Hours()/24), last.UTC().Format(time.RFC3339))
+			message := fmt.Sprintf("telemetry is configured but its newest event is %d days old (last %s)", int(now.Sub(last).Hours()/24), last.UTC().Format(time.RFC3339))
 			return diagnostics.Check{Name: "harness_observed", Target: h.Name, Status: diagnostics.StatusWarn, Severity: diagnostics.SeverityLow, Message: message, Evidence: "observed_stale", Action: "run " + h.DisplayName + " once, then check beacon endpoint hooks status"}
 		}
 		return diagnostics.Check{Name: "harness", Target: h.Name, Status: diagnostics.StatusOK, Severity: diagnostics.SeverityInfo, Message: h.Message, Evidence: "configured"}

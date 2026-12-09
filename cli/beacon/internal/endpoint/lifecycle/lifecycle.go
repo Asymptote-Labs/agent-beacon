@@ -18,6 +18,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/detect"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/diagnostics"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/harness"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/integrations"
 	endpointinventory "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/inventory"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/selfupdate"
@@ -444,11 +445,11 @@ type Status struct {
 	LastEvent     string                        `json:"last_event,omitempty"`
 	Destinations  DestinationStatus             `json:"destinations"`
 	ManagedIngest asymptote.ManagedIngestStatus `json:"managed_ingest"`
-	// LastEventAt is when the last event arrived (RFC 3339, UTC): when the runtime log was last
-	// written, not the event's own timestamp, because session sync and backfill append events
-	// that keep the time the agent acted. LastEventHarness is the last event's canonical harness
-	// name. Each is set only when known, so a reader can tell how long ago telemetry last arrived
-	// without parsing LastEvent.
+	// LastEventAt is the timestamp of the newest event a runtime sent (RFC 3339, UTC), and
+	// LastEventHarness that event's canonical harness name (integrations.LastEvent): the newest
+	// event rather than the last line, which a session sync can fill with older events, and never
+	// one of Beacon's own records about a session, which carries the session's harness and the
+	// time Beacon wrote it. Each is omitted when no event carries a timestamp.
 	LastEventAt      string `json:"last_event_at,omitempty"`
 	LastEventHarness string `json:"last_event_harness,omitempty"`
 	// InventoryHeartbeat follows the requested mode, like ManagedIngest: each mode has its own job.
@@ -1239,7 +1240,10 @@ func GetStatus(userMode bool, logPath string) Status {
 // without root anyway.
 func buildStatus(requestedUserMode bool, effectiveCfg endpointconfig.Config, runtimeLog RuntimeLogSource, managedOpts asymptote.StatusOptions) Status {
 	last, _ := writer.LastLine(effectiveCfg.LogPath)
-	lastAt, lastHarness := lastEventMetadata(effectiveCfg.LogPath, last)
+	var lastAt, lastHarness string
+	if at, name, ok := integrations.LastEvent(effectiveCfg.LogPath); ok {
+		lastAt, lastHarness = at.UTC().Format(time.RFC3339Nano), name
+	}
 	checks := diagnostics.Run(effectiveCfg)
 	if runtimeLog.Warning != "" {
 		checks = append(checks, diagnostics.Check{
@@ -1273,35 +1277,6 @@ func buildStatus(requestedUserMode bool, effectiveCfg endpointconfig.Config, run
 		Dashboard:          dashboardMode,
 		DashboardError:     dashboardErr,
 	}
-}
-
-// lastEventMetadata says when the runtime log's last event arrived and which harness sent it. The
-// arrival time is the log's modification time: the physical last line can be an event a session
-// sync or backfill appended with the time the agent acted, days before it arrived. Only when the
-// log cannot be stat'ed is the event's own timestamp used. Both are empty for an empty log; the
-// time is also empty when neither is known, and the harness when the line does not carry one.
-func lastEventMetadata(logPath, line string) (at, harnessName string) {
-	if strings.TrimSpace(line) == "" {
-		return "", ""
-	}
-	var event struct {
-		Timestamp string `json:"timestamp"`
-		Harness   struct {
-			Name string `json:"name"`
-		} `json:"harness"`
-	}
-	parsedLine := json.Unmarshal([]byte(line), &event) == nil
-	if info, err := os.Stat(logPath); err == nil && !info.ModTime().IsZero() {
-		at = info.ModTime().UTC().Format(time.RFC3339Nano)
-	} else if parsedLine {
-		if parsed, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(event.Timestamp)); err == nil {
-			at = parsed.UTC().Format(time.RFC3339Nano)
-		}
-	}
-	if !parsedLine {
-		return at, ""
-	}
-	return at, asymptoteobserve.NormalizeHarnessName(event.Harness.Name)
 }
 
 // carriedDashboard is the dashboard switch a repair or upgrade keeps from the existing config. A

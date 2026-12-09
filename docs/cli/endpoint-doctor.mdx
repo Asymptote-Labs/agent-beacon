@@ -43,9 +43,9 @@ Reported for each detected harness whose telemetry Beacon configured, when its e
 | Evidence | Status | Meaning |
 |---|---|---|
 | `configured_not_observed` | warn | No event from this harness is in the runtime log yet. Run the harness, or `beacon endpoint test-event` |
-| `observed_stale` | warn | The harness's last event is more than 7 days old, so its telemetry may have stopped. The message gives the age and time of the last event. Run the harness once, then check `beacon endpoint hooks status` |
+| `observed_stale` | warn | The harness's newest event is more than 7 days old, so its telemetry may have stopped. The message gives the age and time of that event. Run the harness once, then check `beacon endpoint hooks status` |
 
-A harness you simply have not used for a week also reads as `observed_stale`; it clears with its next event. Both are warnings, so doctor still exits zero.
+Beacon's own records about a session, such as a commit `beacon git` linked to it or a share of it, carry the session's harness but are not events from it, and do not count. A harness you simply have not used for a week also reads as `observed_stale`; it clears with its next event. Both are warnings, so doctor still exits zero.
 
 ### `runtime_log_access`
 
