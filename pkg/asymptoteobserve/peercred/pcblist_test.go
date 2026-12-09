@@ -34,6 +34,8 @@ type fixturePCB struct {
 	soState        uint16
 	noSocket       bool // the pcb has no socket: sotoxsocket_n leaves the record zeroed
 	skipTCPCB      bool
+	ePID           uint32 // so_e_pid, set when the socket was delegated
+	socketLen      int    // the xsocket_n record's length; 0 is fixtureXsocketLen
 }
 
 func appendRecord(buf []byte, length int, kind uint32, fill func(rec []byte)) []byte {
@@ -79,7 +81,11 @@ func pcbListFixture(pcbs ...fixturePCB) []byte {
 			putPCBAddr(r[xinpcbFAddr:xinpcbFAddr+16], p.foreign.IP, p.ipv6)
 			putPCBAddr(r[xinpcbLAddr:xinpcbLAddr+16], p.local.IP, p.ipv6)
 		})
-		buf = appendRecord(buf, fixtureXsocketLen, xsoSocket, func(r []byte) {
+		socketLen := fixtureXsocketLen
+		if p.socketLen != 0 {
+			socketLen = p.socketLen
+		}
+		buf = appendRecord(buf, socketLen, xsoSocket, func(r []byte) {
 			if p.noSocket {
 				return
 			}
@@ -93,7 +99,10 @@ func pcbListFixture(pcbs ...fixturePCB) []byte {
 			}
 			binary.LittleEndian.PutUint32(r[xsocketFamily:], family)
 			binary.LittleEndian.PutUint32(r[xsocketUID:], p.uid)
-			binary.LittleEndian.PutUint32(r[68:], 4242) // so_last_pid
+			if len(r) >= xsocketPIDLen {
+				binary.LittleEndian.PutUint32(r[68:], 4242) // so_last_pid
+				binary.LittleEndian.PutUint32(r[72:], p.ePID)
+			}
 		})
 		buf = appendRecord(buf, fixtureXsockbufLen, xsoRcvbuf, nil)
 		buf = appendRecord(buf, fixtureXsockbufLen, xsoSndbuf, nil)
@@ -105,6 +114,28 @@ func pcbListFixture(pcbs ...fixturePCB) []byte {
 		}
 	}
 	return xinpgen(buf, len(pcbs))
+}
+
+// The record names the process using the socket too: the one it was delegated to when it was
+// (so_e_pid), else the last one to use it (so_last_pid). A record too short to carry them still
+// names the account.
+func TestPCBListOwnerNamesTheProcess(t *testing.T) {
+	client := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 51000}
+	server := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 8899}
+	for name, tc := range map[string]struct {
+		pcb  fixturePCB
+		want Owner
+	}{
+		"last user":    {fixturePCB{uid: 501}, Owner{UID: "501", PID: 4242}},
+		"delegated":    {fixturePCB{uid: 501, ePID: 777}, Owner{UID: "501", PID: 777}},
+		"short record": {fixturePCB{uid: 501, socketLen: xsocketMinLen}, Owner{UID: "501"}},
+	} {
+		tc.pcb.local, tc.pcb.foreign, tc.pcb.state = client, server, tcpsEstablished
+		got, err := pcbListOwner(pcbListFixture(tc.pcb), client, server)
+		if err != nil || got != tc.want {
+			t.Errorf("%s: pcbListOwner = %+v, %v; want %+v", name, got, err, tc.want)
+		}
+	}
 }
 
 func TestPCBListFixtures(t *testing.T) {

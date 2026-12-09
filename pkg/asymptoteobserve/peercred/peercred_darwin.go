@@ -34,16 +34,16 @@ var readPCBList = func() ([]byte, error) {
 	return nil, err
 }
 
-// lookupUID reads the whole TCP table and picks out exactly the connection client -> server.
+// lookup reads the whole TCP table and picks out exactly the connection client -> server.
 //
 // macOS has no exact lookup by four-tuple like Linux's sock_diag, so this costs one table read per
 // export, proportional to the number of TCP sockets on the machine. The table is a snapshot taken
 // under the kernel's pcb lock, and the connection this export arrived on is open while the
 // processor runs, so it is in it.
-func lookupUID(client, server *net.TCPAddr) (string, error) {
+func lookup(client, server *net.TCPAddr) (Owner, error) {
 	buf, err := readPCBList()
 	if err != nil {
-		return "", fmt.Errorf("read %s: %w", pcbListSysctl, err)
+		return Owner{}, fmt.Errorf("read %s: %w", pcbListSysctl, err)
 	}
-	return pcbListUID(buf, client, server)
+	return pcbListOwner(buf, client, server)
 }

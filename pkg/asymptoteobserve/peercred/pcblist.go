@@ -45,10 +45,13 @@ const (
 	xinpcbMinLen = 80
 
 	// struct xsocket_n.
-	xsocketState  = 26 // short so_state
-	xsocketFamily = 40 // int xso_family; 0 when the pcb has no socket
-	xsocketUID    = 64 // uid_t so_uid
-	xsocketMinLen = 68
+	xsocketState   = 26 // short so_state
+	xsocketFamily  = 40 // int xso_family; 0 when the pcb has no socket
+	xsocketUID     = 64 // uid_t so_uid
+	xsocketMinLen  = 68
+	xsocketLastPID = 68 // pid_t so_last_pid: the last process to send or receive on the socket
+	xsocketEPID    = 72 // pid_t so_e_pid: the process a delegated socket works for, else 0
+	xsocketPIDLen  = 76
 
 	// struct xtcpcb_n.
 	xtcpcbState  = 36 // int t_state
@@ -69,37 +72,46 @@ var errMalformed = errors.New("malformed socket table")
 
 // pcbListUID finds, in a net.inet.tcp.pcblist_n table, the socket whose local end is client and whose
 // remote end is server, and returns the uid that owns it.
+func pcbListUID(buf []byte, client, server *net.TCPAddr) (string, error) {
+	owner, err := pcbListOwner(buf, client, server)
+	return owner.UID, err
+}
+
+// pcbListOwner is pcbListUID with the process the socket works for, when the record carries it.
 //
 // A socket nobody holds any more is passed over, as on Linux: one in TIME_WAIT or CLOSED, one whose
 // last descriptor has been closed (SS_NOFDREF, which a FIN_WAIT socket left behind by close(2) has),
 // and a pcb without a socket. Unlike Linux, xnu keeps the creator's uid on such a socket, so it
 // would name the right account; it is still refused, because the sender has gone and a client that
 // can close before the lookup could otherwise pick the moment its export is read.
-func pcbListUID(buf []byte, client, server *net.TCPAddr) (string, error) {
+func pcbListOwner(buf []byte, client, server *net.TCPAddr) (Owner, error) {
 	le := binary.LittleEndian
 	if len(buf) < 8 {
-		return "", errMalformed
+		return Owner{}, errMalformed
 	}
 	first := int(le.Uint32(buf))
 	if first < 8 || first > len(buf) {
-		return "", fmt.Errorf("%w: header length %d", errMalformed, first)
+		return Owner{}, fmt.Errorf("%w: header length %d", errMalformed, first)
 	}
 	if first == xinpgenLen && le.Uint32(buf[4:]) == 0 && roundup8(first) >= len(buf) {
 		// xig_count 0: get_pcblist_n writes the opening xinpgen alone, with no closing one.
-		return "", ErrNotFound
+		return Owner{}, ErrNotFound
 	}
 	var inpcb, socket, tcpcb []byte
-	found := ""
+	var found Owner
 	flush := func() error {
 		defer func() { inpcb, socket, tcpcb = nil, nil, nil }()
-		uid, ok := pcbOwner(inpcb, socket, tcpcb, client, server)
+		owner, ok := pcbOwner(inpcb, socket, tcpcb, client, server)
 		if !ok {
 			return nil
 		}
-		if found != "" && found != uid {
+		if found.UID != "" && found.UID != owner.UID {
 			return ErrAmbiguous
 		}
-		found = uid
+		if found.UID != "" && found.PID != owner.PID {
+			owner.PID = 0 // the same account, but which process is not known
+		}
+		found = owner
 		return nil
 	}
 	closed := false
@@ -111,13 +123,13 @@ func pcbListUID(buf []byte, client, server *net.TCPAddr) (string, error) {
 			break
 		}
 		if n > len(buf)-off {
-			return "", fmt.Errorf("%w: record of %d bytes at %d overruns the table", errMalformed, n, off)
+			return Owner{}, fmt.Errorf("%w: record of %d bytes at %d overruns the table", errMalformed, n, off)
 		}
 		rec := buf[off : off+n]
 		switch le.Uint32(rec[4:]) {
 		case xsoInpcb:
 			if err := flush(); err != nil {
-				return "", err
+				return Owner{}, err
 			}
 			inpcb = rec
 		case xsoSocket:
@@ -127,50 +139,62 @@ func pcbListUID(buf []byte, client, server *net.TCPAddr) (string, error) {
 		}
 		next := off + roundup8(n)
 		if next <= off {
-			return "", errMalformed
+			return Owner{}, errMalformed
 		}
 		off = next
 	}
 	if !closed {
-		return "", fmt.Errorf("%w: no closing record", errMalformed)
+		return Owner{}, fmt.Errorf("%w: no closing record", errMalformed)
 	}
 	if err := flush(); err != nil {
-		return "", err
+		return Owner{}, err
 	}
-	if found == "" {
-		return "", ErrNotFound
+	if found.UID == "" {
+		return Owner{}, ErrNotFound
 	}
 	return found, nil
 }
 
-// pcbOwner is the uid of one pcb's socket when that pcb is the client end of client -> server and
+// pcbOwner is the owner of one pcb's socket when that pcb is the client end of client -> server and
 // someone still holds it.
-func pcbOwner(inpcb, socket, tcpcb []byte, client, server *net.TCPAddr) (string, bool) {
+func pcbOwner(inpcb, socket, tcpcb []byte, client, server *net.TCPAddr) (Owner, bool) {
 	le := binary.LittleEndian
 	if len(inpcb) < xinpcbMinLen || len(socket) < xsocketMinLen || len(tcpcb) < xtcpcbMinLen {
-		return "", false
+		return Owner{}, false
 	}
 	if int(binary.BigEndian.Uint16(inpcb[xinpcbLPort:])) != client.Port ||
 		int(binary.BigEndian.Uint16(inpcb[xinpcbFPort:])) != server.Port {
-		return "", false
+		return Owner{}, false
 	}
 	vflag := inpcb[xinpcbVFlag]
 	if !pcbAddrIs(inpcb[xinpcbLAddr:xinpcbLAddr+16], vflag, client.IP) ||
 		!pcbAddrIs(inpcb[xinpcbFAddr:xinpcbFAddr+16], vflag, server.IP) {
-		return "", false
+		return Owner{}, false
 	}
 	if le.Uint32(socket[xsocketFamily:]) == 0 {
 		// sotoxsocket_n leaves the record zeroed when the pcb has no socket.
-		return "", false
+		return Owner{}, false
 	}
 	if le.Uint16(socket[xsocketState:])&ssNoFDRef != 0 {
-		return "", false
+		return Owner{}, false
 	}
 	switch int32(le.Uint32(tcpcb[xtcpcbState:])) {
 	case tcpsClosed, tcpsListen, tcpsTimeWait:
-		return "", false
+		return Owner{}, false
 	}
-	return strconv.FormatUint(uint64(le.Uint32(socket[xsocketUID:])), 10), true
+	owner := Owner{UID: strconv.FormatUint(uint64(le.Uint32(socket[xsocketUID:])), 10)}
+	if len(socket) >= xsocketPIDLen {
+		// so_e_pid is set when the socket was delegated to another process, which is then the
+		// one it works for; otherwise the last process to use it is.
+		pid := int32(le.Uint32(socket[xsocketEPID:]))
+		if pid <= 0 {
+			pid = int32(le.Uint32(socket[xsocketLastPID:]))
+		}
+		if pid > 0 {
+			owner.PID = int(pid)
+		}
+	}
+	return owner, true
 }
 
 // pcbAddrIs reports whether a pcb address field holds ip. An IPv4 pcb keeps its address in the last

@@ -78,7 +78,7 @@ func connectionOwner(client, server *net.TCPAddr) (uint32, error) {
 	return ownerPID(rows, client, server)
 }
 
-// lookupUID names the SID of the account whose process owns the client end of client -> server.
+// lookup names the SID of the account whose process owns the client end of client -> server.
 //
 // The TCP table gives a PID, and a PID is only a name for a process while that process exists: one
 // that exits can have its PID handed to another. So the process is opened first, and then the
@@ -91,38 +91,38 @@ func connectionOwner(client, server *net.TCPAddr) (uint32, error) {
 // as LocalSystem, which may open any process for PROCESS_QUERY_LIMITED_INFORMATION and query its
 // token; a user-mode collector can open only its own account's processes, so another account's
 // export is unknown there rather than misattributed.
-func lookupUID(client, server *net.TCPAddr) (string, error) {
+func lookup(client, server *net.TCPAddr) (Owner, error) {
 	pid, err := connectionOwner(client, server)
 	if err != nil {
-		return "", err
+		return Owner{}, err
 	}
 	process, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
 	if err != nil {
 		if errors.Is(err, windows.ERROR_INVALID_PARAMETER) {
 			// No such process: it exited after the table was read.
-			return "", ErrNotFound
+			return Owner{}, ErrNotFound
 		}
-		return "", fmt.Errorf("open process %d: %w", pid, err)
+		return Owner{}, fmt.Errorf("open process %d: %w", pid, err)
 	}
 	defer windows.CloseHandle(process)
 	again, err := connectionOwner(client, server)
 	if err != nil {
-		return "", err
+		return Owner{}, err
 	}
 	if again != pid {
-		return "", ErrNotFound
+		return Owner{}, ErrNotFound
 	}
 	var token windows.Token
 	if err := windows.OpenProcessToken(process, windows.TOKEN_QUERY, &token); err != nil {
-		return "", fmt.Errorf("open the token of process %d: %w", pid, err)
+		return Owner{}, fmt.Errorf("open the token of process %d: %w", pid, err)
 	}
 	defer token.Close()
 	user, err := token.GetTokenUser()
 	if err != nil {
-		return "", fmt.Errorf("read the token user of process %d: %w", pid, err)
+		return Owner{}, fmt.Errorf("read the token user of process %d: %w", pid, err)
 	}
 	if user.User.Sid == nil || !user.User.Sid.IsValid() {
-		return "", ErrNotFound
+		return Owner{}, ErrNotFound
 	}
-	return user.User.Sid.String(), nil
+	return Owner{UID: user.User.Sid.String(), PID: int(pid)}, nil
 }

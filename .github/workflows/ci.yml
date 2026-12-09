@@ -382,6 +382,30 @@ jobs:
           go vet ./...
           go test ./...
 
+  netproxy:
+    strategy:
+      fail-fast: false
+      matrix:
+        # macOS is where beacon-netd runs first, and the only platform where the attribution test
+        # can name the process behind a real socket.
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup-go
+        with:
+          go-version-file: netproxy/go.mod
+          modules: |
+            netproxy
+      # Hermetic: the real proxy runs between real TLS clients and fake upstream servers on
+      # loopback, a fake claude.ai among them. The PAC test runs the generated script under the
+      # runner's Node.
+      - name: Test netproxy
+        working-directory: netproxy
+        run: |
+          go vet ./...
+          go test -race ./...
+
   terraform:
     runs-on: ubuntu-latest
     steps:

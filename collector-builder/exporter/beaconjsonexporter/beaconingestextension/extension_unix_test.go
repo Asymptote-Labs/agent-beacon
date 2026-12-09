@@ -8,7 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter/internal/accountname"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/accountname"
 	"net"
 	"os"
 	"path/filepath"

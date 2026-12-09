@@ -1,0 +1,17 @@
+{
+  "hookEventName": "subagent_start",
+  "sessionId": "cf7ee78a-69dd-4082-9984-088d9ca492dc",
+  "cwd": "/private/tmp/grok-sa-cap/repo",
+  "workspaceRoot": "/private/tmp/grok-sa-cap/repo",
+  "timestamp": "2026-12-08T19:38:13.847919+00:00",
+  "transcriptPath": "/Users/dev/.grok/agent-host/projects/private-tmp-grok-sa-cap-repo/agent-transcripts/cf7ee78a-69dd-4082-9984-088d9ca492dc/cf7ee78a-69dd-4082-9984-088d9ca492dc.jsonl",
+  "promptId": "39e29a6d-b2e5-47c2-96a1-4304db151919",
+  "permissionMode": "bypassPermissions",
+  "subagentId": "3016fa48-796c-4e6d-b21f-52e991e5630f",
+  "subagentType": "general-purpose",
+  "description": "count lines",
+  "hook_event_name": "SubagentStart",
+  "session_id": "cf7ee78a-69dd-4082-9984-088d9ca492dc",
+  "transcript_path": "/Users/dev/.grok/agent-host/projects/private-tmp-grok-sa-cap-repo/agent-transcripts/cf7ee78a-69dd-4082-9984-088d9ca492dc/cf7ee78a-69dd-4082-9984-088d9ca492dc.jsonl",
+  "permission_mode": "bypassPermissions"
+}

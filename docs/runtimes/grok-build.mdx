@@ -22,7 +22,9 @@ Before enabling Grok Build hooks, make sure:
 Grok Build has two local collection paths:
 
 - Live hooks: Grok invokes Beacon's hook adapter from Beacon's owned hook file. The adapter writes normalized endpoint events to the configured runtime JSONL log and can participate in Beacon's external policy seam.
-- Session sync: `beacon endpoint grok sync` reads committed sessions under `~/.grok/sessions/<url-escaped-working-directory>/<session-id>` and writes endpoint events marked `harness.collection_method=poll`. This backfills historical or unhooked sessions after Grok has written them, so it cannot hold, allow, or deny a tool call.
+- Session sync: `beacon endpoint grok sync` reads committed sessions under `~/.grok/agent-host` (Grok Build 2.x) and `~/.grok/sessions/<url-escaped-working-directory>/<session-id>` (the `grok` 1.x CLI and earlier releases) and writes endpoint events marked `harness.collection_method=poll`, including per-turn token usage from Grok Build 2.x's `usage.json` and from the `turn_completed` records of a session's `updates.jsonl`. This backfills historical or unhooked sessions after Grok has written them, so it cannot hold, allow, or deny a tool call. See [`beacon endpoint grok`](/cli/endpoint-grok).
+
+Grok Build's CLI also runs the hooks in `~/.claude/settings.json` and `~/.cursor/hooks.json`, so with Beacon installed for Claude Code it runs Beacon's Claude Code hook for every Grok session. `beacon-hooks` recognizes those runs by `GROK_HOOK_EVENT`, which Grok's hook runner sets on every hook it starts, and records them as `grok`. When Beacon's own Grok hook file already records the same event, the Claude Code or Cursor copy writes nothing and asks no policy provider, so each event is recorded once. A user-level hook file always counts; the workspace's `.grok/hooks` file counts only once the folder is trusted in `~/.grok/trusted_folders.toml` (`/hooks-trust`), since Grok skips project hooks until then.
 
 ## Discovery and status
 
@@ -65,10 +67,12 @@ See [`beacon endpoint grok`](/cli/endpoint-grok) for the complete command and fl
 | Area | Support |
 |------|---------|
 | Prompt telemetry | Supported through `UserPromptSubmit` hooks and session sync |
-| Command, tool, and file telemetry | Supported for live hook payloads and committed session records. Session sync reads `chat_history.jsonl`, `events.jsonl`, `summary.json`, `prompt_context.json`, and terminal logs where present |
+| Command, tool, and file telemetry | Supported for live hook payloads and committed session records. Session sync reads `updates.jsonl` (or `chat_history.jsonl` for a session without one), `events.jsonl`, `summary.json`, `prompt_context.json`, and terminal logs where present |
 | Approval telemetry | Live hooks can observe and enforce at pre-tool time; session sync can report committed Grok permission request/resolution records after the fact |
 | Pre-tool answer | The `PreToolUse` hook answers with an empty object, which carries no decision, so Grok's own permission gate decides the call as it would without Beacon. A deny from a `BEACON_POLICY_PROVIDER` policy provider still returns `{"decision":"deny"}` |
-| Session lifecycle | Live hooks record `session.started` and `session.ended` (from Grok's `SessionEnd` hook). Session sync records `session.started` only: Grok's `turn_ended` record ends a turn, not a session — the next prompt appends to the same session — so session sync records it as `session.context` carrying the turn number and outcome, and writes no `session.ended` rather than inventing one |
+| Session lifecycle | Live hooks record `session.started` and `session.ended` (from Grok's `SessionEnd` hook). Session sync records `session.started` only: Grok's `turn_ended` and `turn_completed` records end a turn, not a session — the next prompt appends to the same session — so session sync records each as `session.context` carrying the turn's number and outcome, or its stop reason and prompt id, and writes no `session.ended` rather than inventing one |
+| Subagent lifecycle | Live hooks record `subagent.started` and `subagent.stopped` from Grok's `SubagentStart` and `SubagentStop` hooks, both in the parent session, with the subagent's id and type (`subagentId`, `subagentType`) under `raw.subagent` and the spawn `description` on the start. Grok fires `SubagentStop` inside the subagent, under the subagent's own session; Beacon reads the parent from the payload's transcript path and keeps the subagent's session and turn as `raw.subagent.child_session_id` and `raw.subagent.child_prompt_id` rather than as `prompt.id`. Grok reports what runs inside a subagent, its prompt, tool calls and `SessionEnd`, under that child session |
+| Context compaction | Live hooks record `session.compacting` and `session.compacted` from Grok's `PreCompact` and `PostCompact` hooks. Grok's `source` (`manual` for `/compact`) is kept under `raw.grok` |
 | Local JSONL and dashboard | Supported |
 | MDM deployment | Supported for the endpoint agent. Grok hooks are installed separately in the logged-in user's context or project context |
 
@@ -78,9 +82,9 @@ Project-level Grok Build hooks require `/hooks-trust` in Grok before they execut
 
 Session sync keeps its cursor in Beacon endpoint state rather than in `~/.grok`, and `--print` is a dry run: it prints mapped events without writing the runtime log or consuming the cursor. Because it reads committed records, every synced event is marked `harness.collection_method=poll`.
 
-The cursor is a line position in each of a session's two append-only logs, so a session that is still being written is collected incrementally: a later sweep, including each `--watch` tick, emits only the records added since the last one. `--user` and `--system` keep separate cursors beside the runtime log each one writes to, so the two modes never claim each other's progress.
+The cursor is a line position in each of a session's append-only logs, so a session that is still being written is collected incrementally: a later sweep, including each `--watch` tick, emits only the records added since the last one. A reply Grok is still streaming into `updates.jsonl` waits for the record after it, so it is written once, whole; a reply cut off because Grok stopped mid-stream is written once the session has gone a day unwritten. `--user` and `--system` keep separate cursors beside the runtime log each one writes to, so the two modes never claim each other's progress.
 
-`chat_history.jsonl` records carry no time of their own, so the events Beacon maps from them (prompts, assistant messages and reasoning, tool calls and results) are stamped with the time of the sync that read them.
+Every `updates.jsonl` record carries the time Grok wrote it, and the events Beacon maps from it carry that time. `chat_history.jsonl` records carry none, so for a session without `updates.jsonl` the events Beacon maps from them (prompts, assistant messages and reasoning, tool calls and results) are stamped with the time of the sync that read them. A session Beacon collected from `chat_history.jsonl` before it read `updates.jsonl` stays on `chat_history.jsonl`, so nothing already collected is written again.
 
 Restart Grok after installing or removing hooks so new sessions pick up the updated hook configuration.
 
@@ -92,5 +96,8 @@ Restart Grok after installing or removing hooks so new sessions pick up the upda
   </Card>
   <Card title="Hooks" icon="plug" href="/cli/hooks">
     Install, inspect, and uninstall runtime hook integrations.
+  </Card>
+  <Card title="Grok Cloud Agents" icon="cloud" href="/runtimes/grok-cloud-agents">
+    Capture Grok Build cloud agents with Beacon's Cursor Cloud setup.
   </Card>
 </Columns>
