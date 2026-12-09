@@ -178,6 +178,9 @@ var usageExpectation = map[string]struct {
 	// Cortex Code's hook payloads carry no usage on any event, and Beacon reads no Cortex Code
 	// conversation store, so a Cortex Code session reporting no tokens is correct, not a gap.
 	"cortex_code": {ExpectNone, "hook payloads carry no token counts"},
+	// Crush's hook payloads carry no usage on any event, and Beacon reads no Crush session store,
+	// so a Crush session reporting no tokens is correct rather than a gap.
+	"crush": {ExpectNone, "hook payloads carry no token counts"},
 }
 
 // InstalledConfig is the part of a config-scanner row that install detection reads.

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime/debug"
 	"strings"
@@ -286,7 +287,7 @@ func crushToolFields(payload crushPayload, response map[string]interface{}) (map
 		}
 		if path, _ := file["path"].(string); path != "" && !crushPathIsAbs(path) {
 			if cwd := payload.Cwd; cwd != "" {
-				path = filepath.Join(cwd, path)
+				path = crushJoinPath(cwd, path)
 				file["path"] = path
 				fields["tool"] = mergeNested(fields["tool"], map[string]interface{}{"path": path})
 			}
@@ -331,6 +332,15 @@ var crushToolDropsFile = map[string]bool{"lsp_rename": true}
 // over in slash form, which filepath.IsAbs rejects there.
 func crushPathIsAbs(path string) bool {
 	return filepath.IsAbs(path) || strings.HasPrefix(path, "/")
+}
+
+// crushJoinPath joins a relative path onto cwd in cwd's own form: a slash-form cwd (as Crush may
+// send on any OS) stays slash-form, rather than turning into backslashes on Windows.
+func crushJoinPath(cwd, rel string) string {
+	if !strings.Contains(cwd, `\`) {
+		return path.Join(cwd, filepath.ToSlash(rel))
+	}
+	return filepath.Join(cwd, rel)
 }
 
 func singleCrushEvent(action, category, severity, message string, fields map[string]interface{}) []normalizedEvent {
@@ -439,26 +449,56 @@ func crushToolResultEvents(event string, payload crushPayload, fields map[string
 	}
 
 	action, category, message := "tool.completed", "tool", "tool completed"
-	switch kind {
-	case crushKindShell:
-		if _, ok := fields["command"]; ok {
-			action, category, message = "command.executed", "command", "command executed"
-		}
-	case crushKindRead:
-		if _, ok := fields["file"]; ok {
-			action, category, message = "file.read", "file", "file read"
-		}
-	case crushKindModify, crushKindCreate:
+	switch crushToolAction(kind, fields) {
+	case "command.executed":
+		action, category, message = "command.executed", "command", "command executed"
+	case "file.read":
+		action, category, message = "file.read", "file", "file read"
+	case "file.modified":
+		action, category, message = "file.modified", "file", "file modified"
 		if file, ok := fields["file"].(map[string]interface{}); ok {
-			action, category, message = "file.modified", "file", "file modified"
 			diffTool := map[string]string{"edit": "edit", "multiedit": "MultiEdit", "write": "write"}[strings.TrimSpace(name)]
 			if diff := hookdiff.FromToolResponse(diffTool, toolInput, nil); diff != "" {
 				fields["content"] = retainedDiffFields(file, diff)
 			}
 		}
-	case crushKindMCP:
+	case "mcp.tool_invoked":
 		action, category, message = "mcp.tool_invoked", "mcp", "MCP tool invoked"
 	}
 	applyIngestedToolResult(fields, action, name, response)
 	return singleCrushEvent(action, category, "info", message, fields)
+}
+
+// crushToolAction is the action a Crush tool call is, from its kind and the fields crushToolFields
+// built, or "" when it is none more specific than a tool call.
+func crushToolAction(kind crushToolKind, fields map[string]interface{}) string {
+	switch kind {
+	case crushKindShell:
+		if _, ok := fields["command"]; ok {
+			return "command.executed"
+		}
+	case crushKindRead:
+		if _, ok := fields["file"]; ok {
+			return "file.read"
+		}
+	case crushKindModify, crushKindCreate:
+		if _, ok := fields["file"].(map[string]interface{}); ok {
+			return "file.modified"
+		}
+	case crushKindMCP:
+		return "mcp.tool_invoked"
+	}
+	return ""
+}
+
+// crushPolicyFields classifies a PreToolUse call for the policy seam with the reader the telemetry
+// uses, so a rule on file.read, file.modified, mcp.* or an absolute file.path sees the same call
+// the recorded event describes. A call nothing more specific fits is a tool.invoked.
+func crushPolicyFields(toolName string, toolInput map[string]interface{}, cwd string) (map[string]interface{}, string) {
+	fields, kind := crushToolFields(crushPayload{ToolName: toolName, ToolInput: toolInput, Cwd: cwd}, nil)
+	action := crushToolAction(kind, fields)
+	if action == "" {
+		action = "tool.invoked"
+	}
+	return fields, action
 }
