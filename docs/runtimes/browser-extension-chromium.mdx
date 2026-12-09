@@ -43,7 +43,7 @@ The extension's service worker reads the browser's own UA Client Hints brand lis
 To see the browser on recent events:
 
 ```bash
-grep '"claude_web"\|"chatgpt_web"' ~/.beacon/endpoint/logs/runtime.jsonl | tail -5 | jq '{harness: .harness.name, browser: .user_agent.name, version: .user_agent.version}'
+grep '"claude_web"\|"chatgpt_web"\|"perplexity_web"' ~/.beacon/endpoint/logs/runtime.jsonl | tail -5 | jq '{harness: .harness.name, browser: .user_agent.name, version: .user_agent.version}'
 ```
 
 `user_agent.name` is what the browser claims to be. Some browsers do not name themselves:
@@ -116,6 +116,7 @@ With the Beacon endpoint running:
 - [ ] The toolbar popup opens and shows capture on and a queue depth of 0.
 - [ ] Send one message on claude.ai. A `claude_web` event arrives in the runtime log.
 - [ ] Send one message on chatgpt.com. A `chatgpt_web` event arrives in the runtime log.
+- [ ] Ask one question on www.perplexity.ai. A `perplexity_web` event arrives in the runtime log.
 - [ ] Both events carry `user_agent.name`. Note the value; see [Which browser an event came from](#which-browser-an-event-came-from) for what each browser should report.
 - [ ] No permission prompt about local network access appeared. The service worker console, from the extensions page, shows no delivery errors.
 - [ ] Quit and restart the browser. The extension is still enabled and the next message is still captured.

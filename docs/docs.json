@@ -224,7 +224,8 @@
                   "runtimes/browser-extension-chromium",
                   "runtimes/claude-web",
                   "runtimes/network-proxy",
-                  "runtimes/chatgpt-web"
+                  "runtimes/chatgpt-web",
+                  "runtimes/perplexity-web"
                 ]
               },
               {
