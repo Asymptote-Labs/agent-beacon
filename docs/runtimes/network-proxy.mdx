@@ -1,6 +1,6 @@
 ---
 title: "AI chat apps (network proxy)"
-description: "Record Claude and ChatGPT chats on a Mac, in the Claude desktop app and in any browser, with beacon-netd, Beacon's network proxy"
+description: "Record Claude and ChatGPT chats, and questions asked in Granola, on a Mac, with beacon-netd, Beacon's network proxy"
 ---
 
 ## The problem
@@ -11,7 +11,7 @@ Those are often the conversations where the most sensitive material goes, and Be
 
 ## What beacon-netd does
 
-`beacon-netd` is Beacon's network proxy for macOS. It records the conversations people have in AI chat apps by reading them from the network connection the app already makes: today Claude, in the Claude desktop app and on claude.ai, and ChatGPT on chatgpt.com. Each turn becomes prompt, reasoning, tool and reply events in Beacon's runtime log, next to everything else Beacon records, attributed to the Mac account and the app that sent it.
+`beacon-netd` is Beacon's network proxy for macOS. It records the conversations people have in AI chat apps by reading them from the network connection the app already makes: today Claude, in the Claude desktop app and on claude.ai, ChatGPT on chatgpt.com, and, when you choose it, the questions people ask Granola about a meeting. Each turn becomes prompt, reasoning, tool and reply events in Beacon's runtime log, next to everything else Beacon records, attributed to the Mac account and the app that sent it.
 
 It is one switch for the whole Mac: Safari and every Chromium browser, every account, nothing to install in the apps. Firefox needs one setting (see [Limits](#limits)).
 
@@ -38,6 +38,7 @@ Beacon learns what AI tools do in four other ways, and each one needs something 
 | claude.ai and chatgpt.com in Safari | No | No | Yes |
 | claude.ai and chatgpt.com in Chrome, Edge, Arc or Brave | No | Yes, once installed in each browser | Yes, in every browser at once |
 | claude.ai and chatgpt.com in Firefox | No | Beta | Only with Firefox set to trust the Mac's certificates (see [Limits](#limits)) |
+| Questions asked in Granola about a meeting | No | No | Yes, when `--apps` names it |
 | Claude Code and other coding agents, in a terminal or an editor | Yes | No | Not needed: they talk to the vendors' API hosts, which `beacon-netd` does not read |
 
 In those chats `beacon-netd` records:
@@ -46,7 +47,8 @@ In those chats `beacon-netd` records:
 - the reasoning summaries the app showed;
 - each tool the model used, such as web search, web fetch or a connector, with the input it showed;
 - the reply;
-- the Mac account that sent it, as the macOS kernel reports it, and which app it was.
+- the Mac account that sent it, as the macOS kernel reports it, and which app it was;
+- for Granola, which meeting the question was about: its title, start time and participants, never its transcript or notes.
 
 Apps it has no adapter for connect directly, as before, and are not recorded. ChatGPT desktop is not covered: its chat runs in a helper that ignores the Mac's proxy settings.
 
@@ -58,12 +60,21 @@ Apps it has no adapter for connect directly, as before, and are not recorded. Ch
 |---|---|---|---|---|
 | Claude: the desktop app and claude.ai in a browser | `claude` | Prompts, reasoning summaries, tools and connectors used, replies | `claude.ai` | Unless `--apps` leaves it out |
 | ChatGPT: chatgpt.com in a browser | `chatgpt` | Prompts, reasoning summaries, web searches, replies | `chatgpt.com` | Unless `--apps` leaves it out |
+| Granola: questions asked about a meeting in the meeting-notes app | `granola` | Each question and answer, with the meeting's title, start time and participants. Never the transcript, summary or notes | `stream.api.granola.ai` | Only when `--apps` names it |
 
-Claude and ChatGPT are recorded by default. An app added in a later release is recorded only when `--apps` names it: there is no "all apps" choice, so an update never starts recording a new app on its own. To see the apps your version supports and which this Mac records:
+Claude and ChatGPT are recorded by default. Granola, and any app added in a later release, is recorded only when `--apps` names it: there is no "all apps" choice, so an update never starts recording a new app on its own. To see the apps your version supports and which this Mac records:
 
 ```bash
 beacon endpoint proxy apps
 ```
+
+### Granola
+
+Turn it on by naming it with the other apps you want: `--apps claude,chatgpt,granola`.
+
+- **What is kept.** Each question Granola is asked about a meeting carries the meeting's whole transcript, its summary, your notes and people's profiles. `beacon-netd` copies only the question, the answer, and what identifies the meeting: the title, the start time and the participants. The rest is never written anywhere.
+- **Restart it from the menu bar.** Granola keeps running in the menu bar when its window is closed, and reads the trusted certificates only when it starts. After enabling, choose **Quit Granola** from its menu bar icon and open it again.
+- **Granola can tell.** Granola reports to its own telemetry which certificate authority signed the certificates it sees, so Granola can tell that its traffic is read on this Mac.
 
 ## How it works
 
@@ -97,7 +108,7 @@ flowchart LR
     sudo beacon endpoint proxy enable --system
     ```
 
-    To record only some apps, name them: `--apps claude` records Claude alone. The command lists the apps it will record and the hosts it will decrypt, explains what it is about to change, and asks `Enable beacon-netd? [y/N]`. Without a terminal (an MDM script, for example) pass `--yes` instead. It then creates and trusts the certificate authority, starts `beacon-netd` as a system service, and points every enabled network service at it. If any step fails, the steps before it are undone.
+    To choose the apps, name them: `--apps claude` records Claude alone, and `--apps claude,chatgpt,granola` adds Granola. The command lists the apps it will record and the hosts it will decrypt, explains what it is about to change, and asks `Enable beacon-netd? [y/N]`. Without a terminal (an MDM script, for example) pass `--yes` instead. It then creates and trusts the certificate authority, starts `beacon-netd` as a system service, and points every enabled network service at it. If any step fails, the steps before it are undone.
 
     On success it prints:
 
@@ -129,9 +140,9 @@ flowchart LR
     Status needs no `sudo`. `beacon endpoint status --system` and `beacon endpoint doctor --system` include the same information.
   </Step>
   <Step title="Send a test chat and find it">
-    Send a short message in each app you chose: the Claude desktop app, claude.ai or chatgpt.com in a browser. Within a few seconds of each reply, the turn is in the runtime log:
+    Send a short message in each app you chose: the Claude desktop app, claude.ai or chatgpt.com in a browser, or a question in a Granola meeting's chat. Within a few seconds of each reply, the turn is in the runtime log:
 
-    - **Local dashboard.** Run `beacon endpoint dashboard`. The chats are listed as sessions of **Claude Desktop**, **Claude Web** and **ChatGPT Web**.
+    - **Local dashboard.** Run `beacon endpoint dashboard`. The chats are listed as sessions of **Claude Desktop**, **Claude Web**, **ChatGPT Web** and **Granola**.
     - **Command line.** The events of each turn carry `harness.collection_method` `proxy`:
 
       ```bash
@@ -170,13 +181,14 @@ Each event carries:
 
 | Field | Value |
 |-------|-------|
-| `harness.name` | `claude_desktop` for the Claude desktop app; `claude_web` or `chatgpt_web` for a browser |
+| `harness.name` | `claude_desktop` for the Claude desktop app; `claude_web` or `chatgpt_web` for a browser; `granola` for Granola |
 | `harness.collection_method` | `proxy` |
 | `harness.version`, `harness.executable_path` | The app's version and path |
 | `session.id` | The conversation's id, the same on every turn of a conversation |
 | `prompt.id` | The prompt's id, shared by the events of one turn |
 | `user` | The account the macOS kernel names as the owner of the app's connection |
 | `model` | The model the reply came from |
+| `meeting` | On Granola's events: the meeting's document `id`, `title`, `start` and `participants` |
 
 `beacon-netd` also records two events about itself:
 
@@ -190,7 +202,7 @@ Each event carries:
 - **Full text.** The runtime log keeps the prompt, reasoning summaries, tool inputs and reply, as the browser extension does. Beacon's usual redaction and size limits apply.
 - **Never kept.** Request headers, cookies, session tokens and anything else that signs in to an app never reach an event. Nothing about other sites is read or recorded.
 - **Who can read it on the Mac.** The events go to the system runtime log. With shared log access any account on the Mac can read it; with [restricted log access](/security/restricted-log-access), only root and members of `beacon-log`.
-- **Forwarding.** Metadata-only forwarding to Beacon Cloud removes the prompt, reasoning, tool inputs and reply before upload, as for every other runtime.
+- **Forwarding.** Metadata-only forwarding to Beacon Cloud removes the prompt, reasoning, tool inputs and reply before upload, as for every other runtime, and a meeting's title and participants.
 
 ## When beacon-netd stops or restarts
 

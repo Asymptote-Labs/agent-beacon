@@ -194,6 +194,13 @@ func TestProxyEnableNamesTheAppsItRecords(t *testing.T) {
 		t.Fatalf("apps %v", got.Apps)
 	}
 
+	if strings.Contains(out, "Granola") {
+		t.Fatalf("Granola was offered without being named:\n%s", out)
+	}
+	out, err = runProxyCmd(t, "y\n", "enable", "--system", "--apps", "claude,granola")
+	if err != nil || strings.Join(got.Apps, ",") != "claude,granola" || !strings.Contains(out, "(decrypts stream.api.granola.ai)") {
+		t.Fatalf("--apps claude,granola: %v %v\n%s", err, got.Apps, out)
+	}
 	out, err = runProxyCmd(t, "y\n", "enable", "--system", "--apps", "chatgpt")
 	if err != nil || strings.Join(got.Apps, ",") != "chatgpt" || strings.Contains(out, "decrypts claude.ai") {
 		t.Fatalf("--apps chatgpt: %v %v\n%s", err, got.Apps, out)
@@ -216,7 +223,8 @@ func TestProxyAppsListsWhatCanBeRecorded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"claude", "chatgpt", "Decrypts chatgpt.com; recorded unless --apps leaves it out", "not enabled on this Mac", "--apps <app>,<app>"} {
+	for _, want := range []string{"claude", "chatgpt", "Decrypts chatgpt.com; recorded unless --apps leaves it out",
+		"granola", "Decrypts stream.api.granola.ai; recorded only when --apps names it", "never the transcript", "not enabled on this Mac", "--apps <app>,<app>"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("apps output lacks %q:\n%s", want, out)
 		}

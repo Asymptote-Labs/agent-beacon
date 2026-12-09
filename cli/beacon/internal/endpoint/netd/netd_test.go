@@ -905,6 +905,11 @@ func TestParseApps(t *testing.T) {
 	if !slices.Equal(DefaultApps(), []string{"claude", "chatgpt"}) {
 		t.Fatalf("defaults %v", DefaultApps())
 	}
+	// Granola is recorded only when named.
+	got, err = ParseApps([]string{"granola", "claude"})
+	if err != nil || !slices.Equal(got, []string{"claude", "granola"}) || !slices.Equal(HostsFor(got), []string{"claude.ai", "stream.api.granola.ai"}) {
+		t.Fatalf("%v %v %v", got, err, HostsFor(got))
+	}
 }
 
 // Another set of apps needs a CA constrained to their hosts: enable makes one, restarts the daemon
