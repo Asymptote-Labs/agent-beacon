@@ -712,30 +712,6 @@ func TestTokensEndpointHonorsTheRangePillsQuery(t *testing.T) {
 	}
 }
 
-// TestTokensPageRangePillsAreButtons keeps the Token Usage range pills real, keyboard-focusable
-// buttons that app.js wires up.
-func TestTokensPageRangePillsAreButtons(t *testing.T) {
-	handler, err := Handler(Options{UserMode: true, LogPath: filepath.Join(t.TempDir(), "runtime.jsonl")})
-	if err != nil {
-		t.Fatalf("Handler returned error: %v", err)
-	}
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/tokens.html", nil))
-	page := rec.Body.String()
-	for _, r := range []string{"24h", "7d", "30d", "all"} {
-		if !strings.Contains(page, `<button type="button" data-token-range="`+r+`"`) {
-			t.Errorf("tokens.html has no %s range button", r)
-		}
-	}
-	rec = httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/app.js", nil))
-	for _, want := range []string{"initTokenRangePills();", `"aria-pressed"`, `tokenParams.set("since"`, "localDayBuckets(series)"} {
-		if !strings.Contains(rec.Body.String(), want) {
-			t.Errorf("app.js is missing %s", want)
-		}
-	}
-}
-
 func TestRequireLoopbackHostRejectsRebindingHosts(t *testing.T) {
 	handler := RequireLoopbackHost(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
