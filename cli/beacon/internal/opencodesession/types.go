@@ -22,8 +22,11 @@ type TraceRef struct {
 }
 
 type Record struct {
-	Order       int
-	NativeID    string
+	Order    int
+	NativeID string
+	// MessageID is the OpenCode message the record came from: a user message's id names its
+	// prompt, an assistant message's its model request.
+	MessageID   string
 	TimestampMS int64
 	Type        string
 

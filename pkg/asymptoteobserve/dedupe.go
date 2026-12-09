@@ -19,10 +19,14 @@ const (
 type endpointDedupeEvent struct {
 	action    string
 	harness   string
+	method    string
 	sessionID string
 	key       string
 	callID    string
-	ts        time.Time
+	// reusedCallIDs says the runtime issues one call id to several calls in a session
+	// (callIDsReused in its key contract).
+	reusedCallIDs bool
+	ts            time.Time
 }
 
 // IsDuplicateEndpointEvent reports whether candidateLine duplicates a recently
@@ -39,19 +43,33 @@ func IsDuplicateEndpointEvent(path string, candidateLine []byte, window time.Dur
 	}
 	effectiveWindow := endpointDedupeWindow(candidate.action, window)
 	sessionBytes := dedupeSessionNeedle(candidate.sessionID)
+	// Where the runtime issues one call id to several calls, an equal id from the candidate's own
+	// path does not settle it: the id's next call reports under it too. One path reports a call's
+	// phases in order, so the candidate repeats a report only when that report is the path's latest
+	// under the id -- Oh My Pi's device reporting the call its write just reported. Once anything
+	// else of the id has come from the path since, such as the call's result, the candidate
+	// belongs to the id's next call.
+	followCall := candidate.reusedCallIDs && candidate.callID != ""
+	callBytes := dedupeSessionNeedle(candidate.callID)
+	repeated := false
 	for _, line := range bytes.Split(data, []byte{'\n'}) {
-		if sessionBytes != nil && !mayDuplicate(line, sessionBytes, candidate.action) {
+		if sessionBytes != nil && !mayDuplicate(line, sessionBytes, candidate.action) &&
+			!(followCall && bytes.Contains(line, sessionBytes) && (callBytes == nil || bytes.Contains(line, callBytes))) {
 			continue
 		}
 		existing, ok := endpointDedupeCandidate(line)
 		if !ok {
 			continue
 		}
+		if followCall && existing.callID == candidate.callID && existing.method == candidate.method && existing.sessionID == candidate.sessionID {
+			repeated = existing.key == candidate.key
+			continue
+		}
 		if duplicateEndpointEvents(existing, candidate, effectiveWindow) {
 			return true
 		}
 	}
-	return false
+	return repeated
 }
 
 // DuplicateEndpointLines reports whether candidate duplicates existing under the
@@ -94,6 +112,10 @@ func duplicateEndpointEvents(existing, candidate endpointDedupeEvent, effectiveW
 	// runs and the collector writes when its batch flushes, so the two reports
 	// of one call routinely land five seconds apart -- past the two-second
 	// window that is the only thing that ever collapsed them.
+	//
+	// A runtime whose call ids repeat is the exception on the candidate's own path, which only the
+	// tail scan can judge (IsDuplicateEndpointEvent); two lines alone are adjacent reports, and an
+	// equal id on adjacent reports is one call.
 	if existing.callID != "" && existing.callID == candidate.callID {
 		return true
 	}
@@ -175,7 +197,16 @@ func endpointDedupeCandidate(line []byte) (endpointDedupeEvent, bool) {
 		strings.ToLower(workspace),
 		target,
 	}, "\x00")
-	return endpointDedupeEvent{action: strings.ToLower(action), harness: harness, sessionID: sessionID, key: key, callID: callID, ts: ts.UTC()}, true
+	return endpointDedupeEvent{
+		action:        strings.ToLower(action),
+		harness:       harness,
+		method:        nestedString(event, "harness", "collection_method"),
+		sessionID:     sessionID,
+		key:           key,
+		callID:        callID,
+		reusedCallIDs: actionCallIDTrust(harness) == callIDsReused,
+		ts:            ts.UTC(),
+	}, true
 }
 
 // dedupeSessionNeedle is the bytes every log line describing sessionID holds, or nil when there is

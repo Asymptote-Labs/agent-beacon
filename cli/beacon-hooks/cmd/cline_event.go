@@ -582,7 +582,7 @@ func clineToolFields(input map[string]interface{}, completed bool) map[string]in
 			call["result"] = toolResponse
 		}
 	}
-	if callID := toolCallIDFromEnvelope(input); callID != "" {
+	if callID := toolCallIDFromEnvelopeOf("cline", input); callID != "" {
 		call["id"] = callID
 	}
 	fields["gen_ai"] = map[string]interface{}{

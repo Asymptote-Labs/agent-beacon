@@ -158,8 +158,8 @@ func TestSplitResponseUsageIsCountedOnceWithTheFinalSnapshot(t *testing.T) {
 	if *u.InputTokens != 4 || *u.CacheRead.InputTokens != 30000 || *u.CacheCreation.InputTokens != 1200 {
 		t.Fatalf("usage = %+v, want the response's input, cache read and cache creation counted once", u)
 	}
-	if ev.GenAI.Response == nil || ev.GenAI.Response.ID != "msg_01A" {
-		t.Fatalf("response = %+v, want msg_01A", ev.GenAI.Response)
+	if ev.GenAI.Response == nil || ev.GenAI.Response.ID != "req_01A" {
+		t.Fatalf("response = %+v, want the request id req_01A, which Claude Code's OTLP api_request reports too", ev.GenAI.Response)
 	}
 	if err := ev.Validate(); err != nil {
 		t.Fatalf("usage event invalid: %v", err)
@@ -359,7 +359,7 @@ func TestSidechainAndForkedTranscriptsCountEachResponseOnce(t *testing.T) {
 	}
 	var sawSubagent bool
 	for _, ev := range events {
-		if ev.Event.Action == "token.usage" && ev.GenAI != nil && ev.GenAI.Response != nil && ev.GenAI.Response.ID == "msg_01S" {
+		if ev.Event.Action == "token.usage" && ev.GenAI != nil && ev.GenAI.Response != nil && ev.GenAI.Response.ID == "req_01S" {
 			sawSubagent = ev.GenAI.Agent != nil && ev.GenAI.Agent.ID == "a1" && outputOf(t, ev) == 40
 		}
 	}

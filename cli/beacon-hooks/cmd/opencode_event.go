@@ -67,6 +67,10 @@ func opencodeEndpointEventsFor(input map[string]interface{}, sessionID, platform
 		if prompt := opencodePromptText(input); prompt != "" {
 			setPromptFields(fields, prompt)
 		}
+		// The user message's id is the prompt's: the store records the same message under it.
+		if id := getFirstStr(firstMap(firstMap(input, "output"), "message"), "id"); id != "" {
+			fields["prompt"] = mergeNested(fields["prompt"], map[string]interface{}{"id": id})
+		}
 		events := one("prompt.submitted", "prompt", "info", "Prompt submitted to "+platform, fields)
 		if link, ok := handoffLinkEvent(fields, opencodePromptText(input)); ok {
 			events = append(events, link)

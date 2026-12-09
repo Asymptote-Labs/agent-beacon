@@ -724,6 +724,7 @@ func writeEndpointJSONFile(path string, event map[string]interface{}) error {
 // sanitizes the map again. written says the event was decoded from a line a hook already wrote (a
 // staged one), whose texts are what that hook kept (Excerpter.ExcerptWrittenEventMap).
 func encodeEndpointLine(event map[string]interface{}, written bool) ([]byte, error) {
+	asymptoteobserve.StampActionMap(event)
 	excerpts := asymptoteobserve.ExcerptsFor(excerptPlanPath(), asymptoteobserve.InlineExcerptBudget)
 	if written {
 		excerpts.ExcerptWrittenEventMap(event)

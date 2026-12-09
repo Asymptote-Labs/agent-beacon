@@ -8,6 +8,7 @@ import (
 	"io"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -54,6 +55,15 @@ type mapper struct {
 	// sent is the text of every context block the session has sent the model so far, read or
 	// emitted, so a compaction's replacement history records only what it sends anew.
 	sent map[string]bool
+	// metaSeen is set once the rollout's own session_meta, its first, is read.
+	metaSeen bool
+	// owner is the thread whose records are being read: the rollout's own, or, in the history a
+	// fork copied, the thread a copied record was first written by.
+	owner string
+	// forks are the threads in the rollout that began as forks, each with when it began: the
+	// rollout's own thread, and every forked thread whose copied session_meta the copy carries. A
+	// turn belongs to the latest of them begun at or before it (threadAt).
+	forks []codexFork
 
 	tokenRecordTurns map[string]bool
 	// lastSessionTotal remembers the last cumulative total_token_usage seen
@@ -96,6 +106,12 @@ func (m *mapper) consume(record Record) {
 		m.consumeSessionMeta(record, emit)
 	case entry.TurnContext != nil:
 		m.consumeTurnContext(record)
+	case entry.EventMessage != nil && entry.EventMessage.Type == "thread_settings_applied":
+		// Each thread writes its settings ahead of its own records; a fork writes its own right
+		// after the history it copied, whose snapshots keep their thread's id.
+		if id := strings.TrimSpace(entry.EventMessage.ThreadID); id != "" {
+			m.owner = id
+		}
 	case entry.ResponseItem != nil:
 		m.consumeResponseItem(record, emit)
 	case entry.EventMessage != nil:
@@ -109,7 +125,24 @@ func (m *mapper) consume(record Record) {
 
 func (m *mapper) consumeSessionMeta(record Record, emit bool) {
 	meta := record.Entry.SessionMeta
-	if id := firstNonEmpty(meta.ID, meta.SessionID); id != "" {
+	id := firstNonEmpty(meta.ID, meta.SessionID)
+	// What follows a session_meta was written by the thread it forked from, if any: a fork's
+	// copied history comes first, and the copy carries its own threads' session_meta lines.
+	m.owner = firstNonEmpty(strings.TrimSpace(meta.ForkedFromID), id)
+	if meta.ForkedFromID != "" && id != "" {
+		// A fork of a fork copies its parent's history, the parent's own fork point with it, so
+		// every forked thread in the copy marks where that thread's own turns begin.
+		if at, err := time.Parse(time.RFC3339Nano, meta.Timestamp); err == nil {
+			m.forks = append(m.forks, codexFork{thread: id, at: at})
+		}
+	}
+	if m.metaSeen {
+		// A later session_meta is a copied thread's, not this rollout's: the session, workspace
+		// and surface stay the rollout's own.
+		return
+	}
+	m.metaSeen = true
+	if id != "" {
 		m.sessionID = id
 	}
 	if meta.CWD != "" {
@@ -137,6 +170,13 @@ func (m *mapper) consumeTurnContext(record Record) {
 	ctx := record.Entry.TurnContext
 	if ctx.TurnID != "" {
 		m.turnID = ctx.TurnID
+		// A build that writes no thread_settings_applied still names turns with UUIDv7 ids, so a
+		// turn is the latest forked thread's begun at or before it, and so is everything after it.
+		if started, ok := uuidV7Time(ctx.TurnID); ok {
+			if thread := m.threadAt(started); thread != "" {
+				m.owner = thread
+			}
+		}
 	}
 	if ctx.CWD != "" {
 		m.workspace = ctx.CWD
@@ -144,6 +184,26 @@ func (m *mapper) consumeTurnContext(record Record) {
 	if ctx.Model != "" {
 		m.model = asymptoteobserve.NormalizeModelName(ctx.Model)
 	}
+}
+
+// codexFork is a thread in a rollout that began as a fork, and when it began.
+type codexFork struct {
+	thread string
+	at     time.Time
+}
+
+// threadAt is the forked thread a turn started at t was written by: the latest of the rollout's
+// forks begun at or before t, "" for a turn older than every fork, which the thread whose history
+// is being read wrote.
+func (m *mapper) threadAt(t time.Time) string {
+	var thread string
+	var latest time.Time
+	for _, f := range m.forks {
+		if !t.Before(f.at) && (thread == "" || f.at.After(latest)) {
+			thread, latest = f.thread, f.at
+		}
+	}
+	return thread
 }
 
 func (m *mapper) consumeResponseItem(record Record, emit bool) {
@@ -573,7 +633,22 @@ func (m *mapper) base(record Record, action, category string, severity schema.Se
 func (m *mapper) append(record Record, suffix string, ev schema.Event) {
 	coordinate := firstNonEmpty(m.sessionID, m.ref.ID, m.ref.Path) + ":" + itoa(record.Line) + ":" + suffix
 	ev.Event.ID = codexEventID(coordinate)
+	// A record of a fork's copied history reports its original thread's action.
+	asymptoteobserve.StampReplay(&ev, m.owner)
 	m.out = append(m.out, MappedEvent{DedupID: ev.Event.ID, SourceLine: record.Line, Event: ev})
+}
+
+// uuidV7Time is the creation time a version 7 UUID carries in its first 48 bits.
+func uuidV7Time(id string) (time.Time, bool) {
+	digits := strings.ReplaceAll(strings.TrimSpace(id), "-", "")
+	if len(digits) != 32 || digits[12] != '7' {
+		return time.Time{}, false
+	}
+	ms, err := strconv.ParseInt(digits[:12], 16, 64)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return time.UnixMilli(ms), true
 }
 
 func (m *mapper) raw(record Record) map[string]interface{} {
