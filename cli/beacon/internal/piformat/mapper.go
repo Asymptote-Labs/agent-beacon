@@ -40,6 +40,9 @@ type MapOptions struct {
 	SkipStarted bool
 	// SubagentOf is the session that spawned this one, recorded on every event's raw fields.
 	SubagentOf string
+	// Copies is the session each line a fork or branch copied was first written in (Store.copies):
+	// its events are replays of that session's.
+	Copies map[int]string
 }
 
 // MapSession maps a transcript's entries onto events, emitting those after opts.MinLine.
@@ -85,6 +88,8 @@ type mapper struct {
 	repository string
 	branch     string
 	calls      map[string]toolCallState
+	// origin is the session the entry being read was copied from, "" for the session's own.
+	origin string
 }
 
 func (m *mapper) consume(entry Entry) {
@@ -92,6 +97,7 @@ func (m *mapper) consume(entry Entry) {
 	typ := strings.ToLower(stringValue(data["type"]))
 	timestamp := timestampValue(firstNonNil(data["timestamp"], refTimestamp(m.ref)))
 	emit := entry.Line > m.opts.MinLine
+	m.origin = m.opts.Copies[entry.Line]
 
 	switch {
 	case typ == "session":
@@ -526,8 +532,12 @@ func (m *mapper) raw(fields map[string]interface{}) map[string]interface{} {
 }
 
 // append names the event by its place in the session -- never by the transcript's path, so a
-// store that moves keeps its ids -- and adds it to the output.
+// store that moves keeps its ids -- marks it a replay when its entry is a copy, and adds it to the
+// output.
 func (m *mapper) append(line int, suffix string, ev schema.Event) {
+	if line > 0 {
+		asymptoteobserve.StampReplay(&ev, m.origin)
+	}
 	ev.Event.ID = asymptoteobserve.NamespacedUUID(m.rt.IDNamespace, sessionsync.EventCoordinate(m.sessionID, line, suffix))
 	m.out = append(m.out, MappedEvent{SourceLine: line, Event: ev})
 }

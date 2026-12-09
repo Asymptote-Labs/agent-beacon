@@ -37,12 +37,15 @@ const (
 	// ActionKindModelRequest is one request to the model and the usage it reported, named by the
 	// runtime's request id.
 	ActionKindModelRequest = "model_request"
+	// ActionKindReply is what one request to the model answered, named by the runtime's request
+	// id, where every path reports a request's reply whole (actionContract.replies).
+	ActionKindReply = "reply"
 )
 
 // ValidActionKind reports whether kind is one ActionOf assigns.
 func ValidActionKind(kind string) bool {
 	switch kind {
-	case ActionKindPrompt, ActionKindToolCall, ActionKindApproval, ActionKindModelRequest:
+	case ActionKindPrompt, ActionKindToolCall, ActionKindApproval, ActionKindModelRequest, ActionKindReply:
 		return true
 	}
 	return false
@@ -57,24 +60,63 @@ type actionPhase struct {
 
 // actionPhases are the event actions that report a phase of one tool call or one approval -- the
 // one table every reader of those actions derives from: ActionOf names their actions, MergeReports
-// ranks them, and writers compare their reports by target. Each names its call by its tool call
-// id, so a pre-tool hook's tool.invoked and a post-tool hook's command.executed of one Bash call
-// are two reports of one action. A tool call's result (command.executed, file.*, mcp.tool_invoked)
-// outranks its failure, its completion and its invocation; an approval's denial its grant and its
-// request.
+// ranks them, writers compare their reports by target and mark another path's repeat of one, and
+// the trace builder and the action grouper tell a call's invocation from its completion
+// (toolReport). Each names its call by its tool call id,
+// so a pre-tool hook's tool.invoked and a post-tool hook's command.executed of one Bash call are
+// two reports of one action. A tool call's phases rank invocation (1), completion (2), failure (3)
+// and result (4: command.executed, file.*, mcp.tool_invoked), and a merge keeps the highest; an
+// approval's request (1), grant (2) and denial (3). Every spelling a writer or a runtime gives a
+// phase is here, so a report under any of them is named.
 var actionPhases = map[string]actionPhase{
-	"tool.invoked":       {ActionKindToolCall, 1},
-	"tool.completed":     {ActionKindToolCall, 2},
-	"tool.failed":        {ActionKindToolCall, 3},
-	"command.executed":   {ActionKindToolCall, 4},
-	"file.read":          {ActionKindToolCall, 4},
-	"file.modified":      {ActionKindToolCall, 4},
-	"file.created":       {ActionKindToolCall, 4},
-	"file.deleted":       {ActionKindToolCall, 4},
-	"mcp.tool_invoked":   {ActionKindToolCall, 4},
-	"approval.requested": {ActionKindApproval, 1},
-	"approval.allowed":   {ActionKindApproval, 2},
-	"approval.denied":    {ActionKindApproval, 3},
+	"tool.invoked":            {ActionKindToolCall, toolPhaseInvocation},
+	"tool.started":            {ActionKindToolCall, toolPhaseInvocation},
+	"tool.call":               {ActionKindToolCall, toolPhaseInvocation},
+	"tool.execute.before":     {ActionKindToolCall, toolPhaseInvocation},
+	"tool.execution_start":    {ActionKindToolCall, toolPhaseInvocation},
+	"command.invoked":         {ActionKindToolCall, toolPhaseInvocation},
+	"command.execute.before":  {ActionKindToolCall, toolPhaseInvocation},
+	"mcp.tool_call":           {ActionKindToolCall, toolPhaseInvocation},
+	"tool.completed":          {ActionKindToolCall, toolPhaseCompletion},
+	"tool.execute.after":      {ActionKindToolCall, toolPhaseCompletion},
+	"tool.execution_complete": {ActionKindToolCall, toolPhaseCompletion},
+	"tool.result":             {ActionKindToolCall, toolPhaseCompletion},
+	"tool.failed":             {ActionKindToolCall, toolPhaseFailure},
+	"command.executed":        {ActionKindToolCall, toolPhaseResult},
+	"file.read":               {ActionKindToolCall, toolPhaseResult},
+	"file.modified":           {ActionKindToolCall, toolPhaseResult},
+	"file.created":            {ActionKindToolCall, toolPhaseResult},
+	"file.deleted":            {ActionKindToolCall, toolPhaseResult},
+	"mcp.tool_invoked":        {ActionKindToolCall, toolPhaseResult},
+	"approval.requested":      {ActionKindApproval, 1},
+	"approval.allowed":        {ActionKindApproval, 2},
+	"approval.denied":         {ActionKindApproval, 3},
+}
+
+// The ranks of a tool call's phases (actionPhases).
+const (
+	toolPhaseInvocation = 1
+	toolPhaseCompletion = 2
+	toolPhaseFailure    = 3
+	toolPhaseResult     = 4
+)
+
+// toolPhase is the rank actionPhases gives action as a phase of a tool call, 0 for an action that
+// names none.
+func toolPhase(action string) int {
+	if phase, ok := phaseOf(action); ok && phase.kind == ActionKindToolCall {
+		return phase.rank
+	}
+	return 0
+}
+
+// dualPhaseAction reports an action that names either phase of a call: an invocation action, which
+// a hook adapter also writes after a tool it has no more specific action for ran, and
+// mcp.tool_invoked, which a transcript writes for an MCP call's tool_use and a hook for its result.
+// A report under one is the call's result when it carries what only a finished call has
+// (toolReport). Every other action of a call names one phase by itself.
+func dualPhaseAction(action string) bool {
+	return toolPhase(action) == toolPhaseInvocation || strings.EqualFold(strings.TrimSpace(action), "mcp.tool_invoked")
 }
 
 // phaseOf is the phase an event action reports, if it reports one.
@@ -91,8 +133,9 @@ func approvalRequest(action string) bool {
 
 // replyActions report what a model request said. Its text and reasoning arrive in blocks or chunks
 // that all carry the request's id -- a Claude transcript writes one record per content block, a
-// Copilot reply streams in chunks -- so the request id names none of them: each block is a report
-// of its own, and naming them alike would merge them and keep only one block's text.
+// Copilot reply streams in chunks -- so the request id names a report of them only where every
+// path reports a request's reply whole (actionContract.replies), and then as the reply, never as
+// the request's usage.
 var replyActions = map[string]bool{
 	"agent.message":   true,
 	"agent.reasoning": true,
@@ -128,7 +171,14 @@ func ActionOf(event Event) *ActionInfo {
 		if id == "" || session == "" || (contract.promptValid != nil && !contract.promptValid(id, session)) {
 			return nil
 		}
-		return newAction(ActionKindPrompt, harness, account, session, id)
+		parts := []string{session, id}
+		// A message queued into a running prompt shares its prompt id and is a prompt of its own.
+		if contract.promptMessageIDs {
+			if message := jsonFieldString(event.Prompt.MessageID); message != "" {
+				parts = append(parts, "message\x00"+message)
+			}
+		}
+		return newAction(ActionKindPrompt, harness, account, parts...)
 	}
 	if phase, ok := phaseOf(action); ok {
 		id, uid := contract.trustedCall(&event)
@@ -149,7 +199,20 @@ func ActionOf(event Event) *ActionInfo {
 		}
 		return newAction(phase.kind, harness, account, parts...)
 	}
-	if !contract.requestIDs || replyActions[strings.ToLower(action)] || readOffTheWire(&event) || event.GenAI == nil || event.GenAI.Response == nil || event.GenAI.Usage == nil {
+	if readOffTheWire(&event) {
+		return nil
+	}
+	if replyActions[strings.ToLower(action)] {
+		if !contract.replies || !strings.EqualFold(action, "agent.message") || event.GenAI == nil || event.GenAI.Response == nil {
+			return nil
+		}
+		if request := jsonFieldString(event.GenAI.Response.ID); request != "" {
+			// Named without its session, as the request is: a fork's copy is the same reply.
+			return newAction(ActionKindReply, harness, account, request)
+		}
+		return nil
+	}
+	if !contract.requestIDs || event.GenAI == nil || event.GenAI.Response == nil || event.GenAI.Usage == nil {
 		return nil
 	}
 	request := jsonFieldString(event.GenAI.Response.ID)
@@ -166,9 +229,9 @@ func ActionOf(event Event) *ActionInfo {
 // model provider -- the gateway, beacon-netd -- rather than from the runtime. Its gen_ai.response.id
 // is the provider's reply id, which is not the identifier a runtime's key contract describes for a
 // request (Claude Code reports Anthropic's request_id; the reply carries the message id), and an
-// OpenAI-compatible provider may give it to more than one reply: it names no request, so such a line
-// never folds distinct requests into one. The tool call ids on the wire are the ones the model minted
-// and the runtime records, so they still name the call.
+// OpenAI-compatible provider may give it to more than one reply: it names no request and no reply,
+// so such a line never folds distinct requests into one. The tool call ids on the wire are the ones
+// the model minted and the runtime records, so they still name the call.
 func readOffTheWire(event *Event) bool {
 	switch strings.TrimSpace(event.Harness.CollectionMethod) {
 	case CollectionMethodGateway, CollectionMethodProxy:
@@ -182,6 +245,14 @@ func (a *ActionInfo) Valid() bool {
 	return a != nil && strings.TrimSpace(a.ID) != "" && ValidActionKind(a.Kind)
 }
 
+// ReplayMark reports a block that marks a copied record without naming its action: the copy of a
+// call or approval of a runtime whose call ids repeat, which no uid names (StampReplay). Its kind
+// and replay_of say what it is a copy of; a reader names it from the session it was copied from,
+// counting the copy's calls as that session's (ActionGrouper).
+func (a *ActionInfo) ReplayMark() bool {
+	return a != nil && strings.TrimSpace(a.ID) == "" && ValidActionKind(a.Kind) && strings.TrimSpace(a.ReplayOf) != ""
+}
+
 // stampedAction is the action a writer records on event's line: ActionOf's, unless its id does not
 // name one action. Where a runtime issues one tool call id to several calls (callIDsReused), the
 // id names all of them, and only a reader that follows the log in order tells them apart
@@ -189,10 +260,63 @@ func (a *ActionInfo) Valid() bool {
 // whose uid names its call or approval (callNeedsOccurrence) names one.
 func stampedAction(event Event) *ActionInfo {
 	action := ActionOf(event)
-	if action != nil && action.Kind != ActionKindPrompt && action.Kind != ActionKindModelRequest && callNeedsOccurrence(&event) {
+	if action != nil && (action.Kind == ActionKindToolCall || action.Kind == ActionKindApproval) && callNeedsOccurrence(&event) {
 		return nil
 	}
 	return action
+}
+
+// LineAction is the action event's line names, as a reader takes it: what a writer would stamp on
+// it today (StampAction, or StampReplay under the origin its replay mark names), nil for a line that
+// names no one action -- and a mark for a copied record that names none (ReplayMark). A writer
+// stamps a line before sanitizing it (PrepareEventForWrite), under the key contract of its day.
+// Where the line's identifiers were redacted or cut on the way to the log, its stamp stands, since
+// only its writer saw them whole, and a line without one names nothing: a damaged id names every
+// call whose id damages alike. Every other stamp gives way to what today's contract names, so a
+// contract narrowed since (request ids a runtime was once trusted with) no longer merges what it
+// no longer trusts, and an action is named alike under every spelling of its runtime.
+func LineAction(event Event) *ActionInfo {
+	if identifiersDamaged(&event) {
+		if event.Action.Valid() || event.Action.ReplayMark() {
+			return event.Action
+		}
+		return nil
+	}
+	origin := ""
+	if event.Action != nil {
+		origin = strings.TrimSpace(event.Action.ReplayOf)
+	}
+	event.Action = nil
+	if origin != "" {
+		StampReplay(&event, origin)
+		return event.Action
+	}
+	return stampedAction(event)
+}
+
+// identifiersDamaged reports a line one of whose action identifiers -- its session, prompt, call
+// and uid, the argument a call was split by, or its request -- the sanitizer redacted or cut on the
+// way to the log (Cleaned).
+func identifiersDamaged(event *Event) bool {
+	ids := []string{jsonFieldString(ToolCallID(event)), jsonFieldString(ToolCallUID(event))}
+	if event.Session != nil {
+		ids = append(ids, event.Session.ID)
+	}
+	if event.Prompt != nil {
+		ids = append(ids, jsonFieldString(event.Prompt.ID))
+	}
+	if event.Tool != nil {
+		ids = append(ids, jsonFieldString(event.Tool.Argument))
+	}
+	if event.GenAI != nil && event.GenAI.Response != nil {
+		ids = append(ids, jsonFieldString(event.GenAI.Response.ID))
+	}
+	for _, id := range ids {
+		if Cleaned(id) {
+			return true
+		}
+	}
+	return false
 }
 
 // ActionOfMap is ActionOf for an event still held as a map, as the hook adapter builds its
@@ -212,7 +336,7 @@ func identityEvent(event map[string]interface{}) Event {
 		Harness: HarnessInfo{Name: nestedString(event, "harness", "name"), CollectionMethod: nestedString(event, "harness", "collection_method")},
 		User:    UserInfo{UID: nestedIdentifier(event, "user", "uid")},
 		Session: &SessionInfo{ID: nestedIdentifier(event, "session", "id")},
-		Prompt:  &PromptInfo{ID: nestedIdentifier(event, "prompt", "id")},
+		Prompt:  &PromptInfo{ID: nestedIdentifier(event, "prompt", "id"), MessageID: nestedIdentifier(event, "prompt", "message_id")},
 		Tool: &ToolInfo{
 			Name:     nestedString(event, "tool", "name"),
 			Command:  nestedString(event, "tool", "command"),
@@ -248,8 +372,10 @@ func StampAction(event *Event) {
 // origin: the action the original record reports, as ActionOf names it in origin, marked as a
 // replay of origin. origin is the session the record was first written in -- for a fork of a
 // fork, the first one's origin, not the fork it was copied from -- so every copy joins the one
-// original. A report whose session is origin, or that names no action, is left alone. Collectors
-// call it before writing, where they can tell a copied record from a new one.
+// original. A copied call or approval of a runtime whose call ids repeat, which no uid names, gets
+// a mark without an id (ReplayMark): its id names every call of the id, and a reader counts the
+// copy's calls as its origin's. A report whose session is origin, or that names no action, is left
+// alone. Collectors call it before writing, where they can tell a copied record from a new one.
 func StampReplay(event *Event, origin string) {
 	origin = strings.TrimSpace(origin)
 	if event == nil || event.Session == nil || origin == "" || origin == strings.TrimSpace(event.Session.ID) {
@@ -260,6 +386,8 @@ func StampReplay(event *Event, origin string) {
 	if action := stampedAction(original); action != nil {
 		action.ReplayOf = origin
 		event.Action = action
+	} else if action := ActionOf(original); action != nil {
+		event.Action = &ActionInfo{Kind: action.Kind, ReplayOf: origin}
 	}
 }
 

@@ -254,7 +254,7 @@ func (m *mapper) consumeToolUpdate(ts string, item updateItem) {
 			ev.Event.Action, ev.Event.Category = "tool.failed", "tool"
 		}
 		ev.Severity, ev.Message = schema.SeverityHigh, "Grok tool failed"
-		ev.Error = &schema.ErrorInfo{Type: "tool_execution_failed"}
+		ev.Error = &schema.ErrorInfo{Type: asymptoteobserve.ToolFailedErrorType}
 		ev.Raw = map[string]interface{}{"grok": map[string]interface{}{"outcome": "failed"}}
 	}
 	m.appendUpdate(ev, item)

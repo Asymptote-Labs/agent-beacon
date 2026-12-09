@@ -62,12 +62,18 @@ type mapper struct {
 	replayedCalls map[string]string
 	// copiedPrompts is the origin session of each prompt a fork copied (see copiedPrompts).
 	copiedPrompts map[string]string
+	// promptMessages are the prompt ids a user message has been read under: a later message under
+	// one is queued into its running turn (userMessage).
+	promptMessages map[string]bool
+	// replies is the text of the reply each record line carries (planReplies).
+	replies map[int]string
 }
 
 func MapSession(ref SessionRef, records []Record, opts MapOptions) []MappedEvent {
-	m := &mapper{ref: ref, opts: opts, tools: map[string]toolCall{}, results: map[string]interface{}{}, replayedCalls: map[string]string{}}
+	m := &mapper{ref: ref, opts: opts, tools: map[string]toolCall{}, results: map[string]interface{}{}, replayedCalls: map[string]string{}, promptMessages: map[string]bool{}}
 	m.fallbackTimestamp = fallbackTimestamp(ref, records, opts.MinLine)
 	m.usage = planUsage(ref, records, opts.MinLine, opts.responses)
+	m.replies = planReplies(records)
 	m.copiedPrompts = copiedPrompts(records)
 	for i := range records {
 		m.consume(records[i])
@@ -115,10 +121,7 @@ func (m *mapper) consumeUser(record Record, emit bool) {
 	// that follows it.
 	m.command = parseTypedCommand(content)
 	if text, ok := content.(string); ok {
-		text = cleanUserText(text)
-		if emit && text != "" {
-			m.emitPrompt(record, text)
-		}
+		m.userMessage(record, cleanUserText(text), emit)
 		return
 	}
 	blocks, ok := content.([]interface{})
@@ -149,10 +152,27 @@ func (m *mapper) consumeUser(record Record, emit bool) {
 			}
 		}
 	}
-	if emit {
-		if text := strings.TrimSpace(strings.Join(textParts, "\n")); text != "" {
-			m.emitPrompt(record, text)
+	m.userMessage(record, strings.TrimSpace(strings.Join(textParts, "\n")), emit)
+}
+
+// userMessage is a message the user typed: the first under its prompt id is the prompt, and any
+// later one under the same id is a message the user queued while the turn ran, which Claude Code
+// gives the running turn's promptId. Such a message is told apart by its record uuid, the
+// message.uuid its OTLP user_prompt carries (PromptInfo.MessageID). Every message is noted,
+// written or not, so a sync resumed past a prompt still knows its later messages are queued.
+func (m *mapper) userMessage(record Record, text string, emit bool) {
+	if text == "" {
+		return
+	}
+	messageID := ""
+	if m.promptID != "" {
+		if m.promptMessages[m.promptID] {
+			messageID = strings.TrimSpace(record.Entry.UUID)
 		}
+		m.promptMessages[m.promptID] = true
+	}
+	if emit {
+		m.emitPrompt(record, text, messageID)
 	}
 }
 
@@ -160,7 +180,6 @@ func (m *mapper) consumeAssistant(record Record, emit bool) {
 	entry := record.Entry
 	m.command = nil
 	blocks, _ := entry.Message["content"].([]interface{})
-	var textParts []string
 	var reasoningParts []string
 	for i, raw := range blocks {
 		block, ok := raw.(map[string]interface{})
@@ -168,10 +187,6 @@ func (m *mapper) consumeAssistant(record Record, emit bool) {
 			continue
 		}
 		switch stringValue(block["type"]) {
-		case "text":
-			if text := strings.TrimSpace(stringValue(block["text"])); text != "" {
-				textParts = append(textParts, text)
-			}
 		case "thinking":
 			if text := strings.TrimSpace(firstString(block, "thinking", "text")); text != "" {
 				reasoningParts = append(reasoningParts, text)
@@ -194,7 +209,7 @@ func (m *mapper) consumeAssistant(record Record, emit bool) {
 		}
 	}
 	if emit {
-		if text := strings.TrimSpace(strings.Join(textParts, "\n")); text != "" {
+		if text := m.replies[record.Line]; text != "" {
 			m.emitAgentMessage(record, text)
 		}
 		if text := strings.TrimSpace(strings.Join(reasoningParts, "\n")); text != "" {
@@ -204,6 +219,59 @@ func (m *mapper) consumeAssistant(record Record, emit bool) {
 			m.emitUsage(record, plan)
 		}
 	}
+}
+
+// planReplies decides, before any record is mapped, which record lines carry a reply and its text.
+//
+// Claude Code writes a response's content blocks as records of their own, all sharing its
+// requestId, and names the request by that id on its OTLP assistant_response, which carries the
+// whole reply. So a request's text blocks are joined into one agent.message, a reply the export's
+// report of the request names alike (asymptoteobserve.ActionKindReply), on the request's first
+// text record under that record's event id, the id a reply of one block has always had. A record
+// that names no response is a reply of its own.
+//
+// The mapper sees the whole file, so a reply holds every block written by the time of the sweep.
+// Claude Code writes a response's records when it completes, each carrying its final usage; a
+// sweep that lands between two of those writes keeps the blocks before it, and the later blocks
+// are not added to a reply already written.
+func planReplies(records []Record) map[int]string {
+	replies := map[int]string{}
+	first := map[string]int{}
+	for _, record := range records {
+		if record.Entry.Type != "assistant" {
+			continue
+		}
+		text := assistantText(record.Entry)
+		if text == "" {
+			continue
+		}
+		key := responseKey(record.Entry)
+		if line, ok := first[key]; ok {
+			replies[line] += "\n" + text
+			continue
+		}
+		if key != "" {
+			first[key] = record.Line
+		}
+		replies[record.Line] = text
+	}
+	return replies
+}
+
+// assistantText is the text blocks of an assistant record, joined.
+func assistantText(entry Entry) string {
+	blocks, _ := entry.Message["content"].([]interface{})
+	var parts []string
+	for _, raw := range blocks {
+		block, ok := raw.(map[string]interface{})
+		if !ok || stringValue(block["type"]) != "text" {
+			continue
+		}
+		if text := strings.TrimSpace(stringValue(block["text"])); text != "" {
+			parts = append(parts, text)
+		}
+	}
+	return strings.Join(parts, "\n")
 }
 
 func (m *mapper) emitSessionStarted(record Record) {
@@ -238,9 +306,9 @@ func (m *mapper) emitSkillListing(record Record, attachment map[string]interface
 	m.append(record, "session.context:skill_listing", ev)
 }
 
-func (m *mapper) emitPrompt(record Record, text string) {
+func (m *mapper) emitPrompt(record Record, text, messageID string) {
 	ev := m.base(record, "prompt.submitted", "prompt", schema.SeverityInfo, schema.FidelityObserved, "Prompt submitted to Claude Code")
-	ev.Prompt = &schema.PromptInfo{ID: m.promptID, Text: text}
+	ev.Prompt = &schema.PromptInfo{ID: m.promptID, Text: text, MessageID: messageID}
 	ev.Content = contentMarker(text)
 	ev.GenAI = mergeGenAI(ev.GenAI, &schema.GenAIInfo{Input: &schema.GenAIInputInfo{Messages: asymptoteobserve.TextInputMessages(text)}})
 	m.append(record, "prompt", ev)

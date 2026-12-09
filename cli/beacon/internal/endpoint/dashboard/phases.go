@@ -54,8 +54,8 @@ func recordOutcome(record EventRecord) string {
 // reportOutcome is how the call one report tells of ended, by that report alone.
 func reportOutcome(event schema.Event) string {
 	kind := ""
-	if event.Action.Valid() {
-		kind = event.Action.Kind
+	if action := asymptoteobserve.LineAction(event); action.Valid() {
+		kind = action.Kind
 	}
 	return asymptoteobserve.Outcome(kind, []schema.Event{event})
 }

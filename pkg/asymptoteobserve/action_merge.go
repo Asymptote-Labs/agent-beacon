@@ -44,6 +44,10 @@ import (
 //     failed is its Outcome, not its event.action.
 //   - trace is the session's (TraceProjectionID "session:...") when any report places the action
 //     in its session, so an action does not move between traces as paths report it.
+//   - harness is the leading report's, the first in canonical order, like any field the first
+//     report fills: its collection_method is the path whose report leads the merge, not the paths
+//     that reported the action. Those are the view's Methods (ActionView.Methods,
+//     PhaseView.Methods), which every reader that shows where an action was seen reads.
 //
 // The merged event's event.id is id, the action's; sequence is dropped, since it orders one
 // writer's stream and the merged event belongs to none.
@@ -57,8 +61,12 @@ func MergeReports(id string, reports []Event) Event {
 // store that keeps what they computed, or a service that computes it again, compares the version
 // it computed under with this one and computes again when they differ. Bump it with any change to
 // those rules. 2: a call counted by its results alone keeps the further files of its edit. 3: a
-// uid on a call or approval of a runtime whose call ids repeat names it, uncounted.
-const ActionReducerVersion = 3
+// uid on a call or approval of a runtime whose call ids repeat names it, uncounted. 4: a line's
+// stamped action stands only where today's contract names it too, or its identifiers were damaged
+// on the way to the log (LineAction). 5: a message queued into a running prompt is a prompt of its
+// own (PromptInfo.MessageID). 6: a reply is named by its request where every path reports it whole
+// (ActionKindReply).
+const ActionReducerVersion = 6
 
 // mergeReports is MergeReports, and which of reports each field of the merged event came from
 // (Provenance.Sources): nil when reports hold one distinct report, which supplied every field.

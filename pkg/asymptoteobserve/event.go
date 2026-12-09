@@ -402,6 +402,11 @@ type PolicyInfo struct {
 type PromptInfo struct {
 	ID   string `json:"id,omitempty"`
 	Text string `json:"text,omitempty"`
+	// MessageID names a message the user queued into a prompt already running, among the messages
+	// its prompt id covers: Claude Code gives a mid-turn message the running turn's prompt.id and a
+	// record uuid of its own. It is set only on such a message, never on the prompt's first, so
+	// every path's report of the first -- the hook's carries no message id -- names one prompt.
+	MessageID string `json:"message_id,omitempty"`
 }
 
 // TurnInfo says how the agent's turn ended, as the runtime reported it on its turn-end hook.
@@ -1057,8 +1062,8 @@ func (e Event) Validate() error {
 			return errors.New("content.retention must be metadata, redacted, or full")
 		}
 	}
-	if e.Action != nil && !e.Action.Valid() {
-		return errors.New("action needs an id and a known kind")
+	if e.Action != nil && !e.Action.Valid() && !e.Action.ReplayMark() {
+		return errors.New("action needs an id and a known kind, or a kind and replay_of")
 	}
 	return nil
 }

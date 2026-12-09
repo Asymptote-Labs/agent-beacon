@@ -374,21 +374,6 @@ func (b *traceMessageBuilder) callKey(callID string, event TraceEventV1, toolNam
 	return callID + "#" + normalizeToolName(toolName)
 }
 
-// toolInvocationActions are the event actions that name a tool call before it runs -- unless the
-// event carries what only a finished call has: the hook adapter also labels a post-tool event
-// tool.invoked for tools it has no more specific action for (WebFetch, Task, Grep, ...), and that
-// event carries the finished call's result, so it is a completion. The trace builder and the action
-// grouper (invocationReport) both read this one list.
-var toolInvocationActions = map[string]bool{
-	"tool.invoked": true, "tool.started": true, "tool.call": true, "tool.execute.before": true,
-	"tool.execution_start": true, "command.invoked": true, "command.execute.before": true, "mcp.tool_call": true,
-}
-
-// toolCompletionActions are the event actions that say a tool call finished.
-var toolCompletionActions = map[string]bool{
-	"tool.completed": true, "tool.failed": true, "tool.execute.after": true, "tool.execution_complete": true, "tool.result": true,
-}
-
 // toolReport is what a tool event says by itself of the phase of its call, read alike from an
 // endpoint event (toolReportOf) and from its trace projection (traceToolReport), so the action
 // grouper and the trace builder decide a report's phase by one rule.
@@ -403,23 +388,25 @@ func (r toolReport) evidence() bool {
 	return r.result || r.output || r.exitCode || r.duration || r.errorType
 }
 
-// invocation reports a report of the call before it runs.
+// invocation reports a report of the call before it runs: an action that names the call's
+// invocation (actionPhases) -- unless the event carries what only a finished call has, since the
+// hook adapter also labels a post-tool event tool.invoked for tools it has no more specific action
+// for (WebFetch, Task, Grep, ...).
 func (r toolReport) invocation() bool {
-	return toolInvocationActions[r.action] && !r.evidence()
+	return toolPhase(r.action) == toolPhaseInvocation && !r.evidence()
 }
 
-// dualPhase reports an action that names either phase of a call: an invocation action, which a
-// hook adapter also writes after a tool it has no more specific action for ran, and
-// mcp.tool_invoked, which a transcript writes for an MCP call's tool_use and a hook for its result.
-// Every other action of a call names one phase by itself.
+// dualPhase reports a report under an action that names either phase of a call
+// (dualPhaseAction).
 func (r toolReport) dualPhase() bool {
-	return toolInvocationActions[r.action] || r.action == "mcp.tool_invoked"
+	return dualPhaseAction(r.action)
 }
 
-// completion reports a report that says the call finished: its action says so, or it carries what
-// only a finished call has.
+// completion reports a report that says the call finished: its action names its completion or its
+// failure, or it carries what only a finished call has.
 func (r toolReport) completion() bool {
-	return toolCompletionActions[r.action] || r.diff || r.evidence()
+	phase := toolPhase(r.action)
+	return phase == toolPhaseCompletion || phase == toolPhaseFailure || r.diff || r.evidence()
 }
 
 func traceToolReport(event TraceEventV1) toolReport {

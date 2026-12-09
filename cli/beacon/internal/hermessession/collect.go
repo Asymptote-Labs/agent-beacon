@@ -130,6 +130,30 @@ type Message struct {
 	PlatformMessageID string
 	Observed          bool
 	Active            bool
+	// UID is the row's message_uid: minted once per logical message, and kept by every copy
+	// Hermes makes of it -- an in-place compaction's re-inserted tail, a rotation or /branch
+	// child, a concurrent-tail clone -- each a row with a new id. Empty on a database from before
+	// the column.
+	UID string
+	// OriginID is the id of the first row in the session that carries UID: the row Hermes first
+	// wrote the message as, which every later copy of it in the session repeats. It is ID for a
+	// message written once.
+	OriginID int64
+	// Collected says an earlier sweep already read the message, as the row OriginID names, at or
+	// below the cursor: this row is a copy in-place compaction made of it.
+	Collected bool
+	// CopiedFrom is the session that first wrote the message, when this session copied it from
+	// the sessions it continues (parent_session_id): the tail a rotation or /branch child starts
+	// with.
+	CopiedFrom string
+}
+
+// originID is the row whose id names the message's events.
+func (m Message) originID() int64 {
+	if m.OriginID > 0 {
+		return m.OriginID
+	}
+	return m.ID
 }
 
 type MappedEvent struct {
@@ -273,7 +297,14 @@ func collectSession(store *Store, session Session, state *State, opts CollectOpt
 	if cursor.KeyedByHome {
 		idHome = canonicalHome(home)
 	}
-	mapped, pending := mapSession(session, messages, cursor, idHome)
+	prompt, err := store.promptBefore(session.ID, cursor.LastMessageID)
+	if err != nil {
+		return false, err
+	}
+	if err := store.markCopies(session.ID, messages); err != nil {
+		return false, err
+	}
+	mapped, pending := mapSession(session, messages, cursor, idHome, prompt)
 	for i := range mapped {
 		mapped[i].Event.Harness.ConfigPath = home
 		mapped[i].Event.Harness.Profile = Profile(home)
@@ -326,7 +357,7 @@ func advanceCursor(cursor *Cursor, session Session, messages []Message, mapped [
 		}
 		if len(done) < len(messages) {
 			// Replayed before the cursor changes, from the open calls it started this sweep with.
-			_, pending = mapSession(session, done, cursor, idHome)
+			_, pending = mapSession(session, done, cursor, idHome, "")
 		}
 	}
 	cursor.PendingCalls = pending
@@ -498,11 +529,20 @@ ORDER BY started_at, id`)
 	return out, rows.Err()
 }
 
+// ReadMessages returns the session's active messages past afterID. Each carries its message_uid and
+// the first row in the session that carries it (OriginID), so a copy in-place compaction made of a
+// message an earlier sweep read is Collected, and one no sweep read yet takes its original's
+// event ids: Hermes re-inserts the carried tail under new row ids, which alone would write the
+// history again under new event ids.
 func (s *Store) ReadMessages(sessionID string, afterID int64) ([]Message, error) {
+	origin := "id"
+	if s.messageCols["message_uid"] {
+		origin = "COALESCE((SELECT min(o.id) FROM messages o WHERE o.session_id = messages.session_id AND o.message_uid = messages.message_uid), id)"
+	}
 	rows, err := s.db.Query(`
 SELECT id, session_id, role, `+columns(s.messageCols, "content", "tool_call_id", "tool_calls", "tool_name")+`, timestamp,
        `+columns(s.messageCols, "token_count", "finish_reason", "reasoning", "reasoning_content", "reasoning_details",
-		"platform_message_id", "observed")+`, `+column(s.messageCols, "", "active", "1")+`
+		"platform_message_id", "observed")+`, `+column(s.messageCols, "", "active", "1")+`, `+columns(s.messageCols, "message_uid")+`, `+origin+`
 FROM messages
 WHERE session_id = ? AND `+column(s.messageCols, "", "active", "1")+` = 1 AND id > ?
 ORDER BY id`, sessionID, afterID)
@@ -513,12 +553,12 @@ ORDER BY id`, sessionID, afterID)
 	var out []Message
 	for rows.Next() {
 		var m Message
-		var content, callID, calls, toolName, finish, reasoning, reasoningContent, reasoningDetails, platformID sql.NullString
+		var content, callID, calls, toolName, finish, reasoning, reasoningContent, reasoningDetails, platformID, uid sql.NullString
 		var ts sql.NullFloat64
 		var token sql.NullInt64
 		var observed, active sql.NullInt64
 		if err := rows.Scan(&m.ID, &m.SessionID, &m.Role, &content, &callID, &calls, &toolName, &ts, &token, &finish,
-			&reasoning, &reasoningContent, &reasoningDetails, &platformID, &observed, &active); err != nil {
+			&reasoning, &reasoningContent, &reasoningDetails, &platformID, &observed, &active, &uid, &m.OriginID); err != nil {
 			return nil, err
 		}
 		m.Content = content.String
@@ -534,9 +574,80 @@ ORDER BY id`, sessionID, afterID)
 		m.PlatformMessageID = platformID.String
 		m.Observed = observed.Int64 != 0
 		m.Active = active.Int64 != 0
+		m.UID = strings.TrimSpace(uid.String)
+		m.Collected = m.OriginID <= afterID
 		out = append(out, m)
 	}
 	return out, rows.Err()
+}
+
+// promptBefore is the message_uid of the session's latest prompt at or below afterID: the turn the
+// first message past the cursor belongs to. Empty on a database without the column.
+func (s *Store) promptBefore(sessionID string, afterID int64) (string, error) {
+	if !s.messageCols["message_uid"] || afterID <= 0 {
+		return "", nil
+	}
+	var uid sql.NullString
+	err := s.db.QueryRow(`SELECT message_uid FROM messages WHERE session_id = ? AND role = 'user' AND trim(COALESCE(content, '')) != '' AND id <= ? ORDER BY id DESC LIMIT 1`, sessionID, afterID).Scan(&uid)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return strings.TrimSpace(uid.String), err
+}
+
+// markCopies sets CopiedFrom on each message the session copied from the sessions it continues:
+// a rotation (compression.in_place false) or /branch child starts with a copy of its parent's tail
+// under the same message_uid. The origin is the furthest session up the parent_session_id chain
+// that holds the uid, where the message was first written, so a copy of a copy joins the one
+// original.
+func (s *Store) markCopies(sessionID string, messages []Message) error {
+	if len(messages) == 0 || !s.messageCols["message_uid"] || !s.sessionCols["parent_session_id"] {
+		return nil
+	}
+	origins := map[string]string{}
+	seen := map[string]bool{sessionID: true}
+	for id := sessionID; ; {
+		var parent sql.NullString
+		err := s.db.QueryRow(`SELECT parent_session_id FROM sessions WHERE id = ?`, id).Scan(&parent)
+		if errors.Is(err, sql.ErrNoRows) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		id = strings.TrimSpace(parent.String)
+		if id == "" || seen[id] {
+			break
+		}
+		seen[id] = true
+		if err := s.addUIDs(origins, id); err != nil {
+			return err
+		}
+	}
+	for i := range messages {
+		if origin := origins[messages[i].UID]; messages[i].UID != "" && origin != "" {
+			messages[i].CopiedFrom = origin
+		}
+	}
+	return nil
+}
+
+// addUIDs records session as the origin of every message_uid it holds, over any nearer session
+// recorded before it.
+func (s *Store) addUIDs(origins map[string]string, session string) error {
+	rows, err := s.db.Query(`SELECT DISTINCT message_uid FROM messages WHERE session_id = ? AND message_uid IS NOT NULL`, session)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var uid string
+		if err := rows.Scan(&uid); err != nil {
+			return err
+		}
+		origins[strings.TrimSpace(uid)] = session
+	}
+	return rows.Err()
 }
 
 // SessionDetail is what a session listing needs beyond ListSessions: where the session stands and
@@ -629,14 +740,15 @@ func (s *Store) LastMessageID(sessionID string) (int64, error) {
 // cursor is what earlier sweeps collected; a zero Cursor maps the whole session, session-total
 // usage included, as a first sync does.
 func MapSession(session Session, messages []Message, cursor *Cursor) ([]MappedEvent, map[string]json.RawMessage) {
-	return mapSession(session, messages, cursor, "")
+	return mapSession(session, messages, cursor, "", "")
 }
 
 // mapSession is MapSession with the event ids keyed by idHome, the canonical path of the Hermes
-// home the session was read from. An empty idHome derives the ids from the session alone, as every
-// sync did before homes could collide.
-func mapSession(session Session, messages []Message, cursor *Cursor, idHome string) ([]MappedEvent, map[string]json.RawMessage) {
-	m := &mapper{session: session, cursor: cursor, calls: map[string]toolCall{}, idHome: idHome}
+// home the session was read from, and prompt the message_uid of the prompt whose turn the first
+// message belongs to (Store.promptBefore). An empty idHome derives the ids from the session alone,
+// as every sync did before homes could collide.
+func mapSession(session Session, messages []Message, cursor *Cursor, idHome, prompt string) ([]MappedEvent, map[string]json.RawMessage) {
+	m := &mapper{session: session, cursor: cursor, calls: map[string]toolCall{}, idHome: idHome, promptID: prompt}
 	for id, raw := range cursor.PendingCalls {
 		var call toolCall
 		if json.Unmarshal(raw, &call) == nil && call.ID != "" {
@@ -677,6 +789,9 @@ type mapper struct {
 	out             []MappedEvent
 	calls           map[string]toolCall
 	lastTimestampMS int64
+	// promptID is the message_uid of the prompt the messages being read belong to: Hermes keeps no
+	// turn id on its rows, and a prompt's uid is the one id every copy of it repeats.
+	promptID string
 }
 
 type toolCall struct {
@@ -767,21 +882,27 @@ func (m *mapper) mapUsage() {
 }
 
 func (m *mapper) mapMessage(message Message) {
+	role := strings.ToLower(strings.TrimSpace(message.Role))
+	if role == "user" && message.UID != "" && strings.TrimSpace(message.Content) != "" {
+		m.promptID = message.UID
+	}
+	if message.Collected {
+		return
+	}
 	if message.TimestampMS > m.lastTimestampMS {
 		m.lastTimestampMS = message.TimestampMS
 	}
-	role := strings.ToLower(strings.TrimSpace(message.Role))
 	switch role {
 	case "user":
 		if text := strings.TrimSpace(message.Content); text != "" {
 			ev := m.base(message.TimestampMS, "prompt.submitted", "prompt", schema.SeverityInfo, "Hermes prompt submitted")
 			ev.Prompt = &schema.PromptInfo{Text: text}
 			ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
-			m.append(message.ID, "prompt.submitted", ev)
+			m.appendMessage(message, "prompt.submitted", ev)
 			if info, ok := asymptoteobserve.ParseHandoffMarker(text); ok {
 				link := m.base(message.TimestampMS, "session.handoff", "session", schema.SeverityInfo, "Session continued from a "+info.SourceHarness+" session")
 				link.Handoff = &info
-				m.append(message.ID, "prompt.submitted.handoff", link)
+				m.appendMessage(message, "prompt.submitted.handoff", link)
 			}
 		}
 	case "assistant":
@@ -792,7 +913,7 @@ func (m *mapper) mapMessage(message Message) {
 				genAI.Output = &schema.GenAIOutputInfo{Messages: []map[string]interface{}{{"role": "assistant", "content": text, "type": "reasoning"}}}
 			})
 			ev.Raw = map[string]interface{}{"hermes": map[string]interface{}{"reasoning_part": idx}}
-			m.append(message.ID, fmt.Sprintf("reasoning.%d", idx), ev)
+			m.appendMessage(message, fmt.Sprintf("reasoning.%d", idx), ev)
 		}
 		if text := strings.TrimSpace(message.Content); text != "" {
 			ev := m.base(message.TimestampMS, "agent.message", "agent", schema.SeverityInfo, "Hermes assistant message")
@@ -800,12 +921,12 @@ func (m *mapper) mapMessage(message Message) {
 			ev.GenAI = m.withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
 				genAI.Output = &schema.GenAIOutputInfo{Messages: []map[string]interface{}{{"role": "assistant", "content": text}}}
 			})
-			m.append(message.ID, "agent.message", ev)
+			m.appendMessage(message, "agent.message", ev)
 		}
 		for idx, call := range parseToolCalls(message.ToolCalls) {
 			m.calls[call.ID] = call
 			ev := m.toolEvent(message.TimestampMS, call, "tool.invoked", "tool", schema.SeverityInfo, "Hermes tool invoked")
-			m.append(message.ID, fmt.Sprintf("tool_call.%d", idx), ev)
+			m.appendMessage(message, fmt.Sprintf("tool_call.%d", idx), ev)
 		}
 	case "tool":
 		call := m.calls[message.ToolCallID]
@@ -858,7 +979,7 @@ func (m *mapper) mapToolResult(message Message, call toolCall) {
 	ev.Raw = mergeRaw(ev.Raw, map[string]interface{}{"hermes": map[string]interface{}{
 		"tool_result": result,
 	}})
-	m.append(message.ID, "tool_result", ev)
+	m.appendMessage(message, "tool_result", ev)
 }
 
 func (m *mapper) base(timestampMS int64, action, category string, severity schema.Severity, message string) schema.Event {
@@ -909,8 +1030,23 @@ func (m *mapper) toolEvent(timestampMS int64, call toolCall, action, category st
 	return ev
 }
 
+// append writes an event of the session itself, with no message: its start, end and usage.
 func (m *mapper) append(sourceMessageID int64, suffix string, ev schema.Event) {
-	dedupID := fmt.Sprintf("%s:%d:%s", m.session.ID, sourceMessageID, suffix)
+	m.emit(sourceMessageID, sourceMessageID, suffix, ev)
+}
+
+// appendMessage writes an event made of message: in the turn of the prompt it belongs to, under
+// the event id of the row Hermes first wrote the message as, and named as a replay of the session
+// it was copied from when it is a rotation or branch child's copy.
+func (m *mapper) appendMessage(message Message, suffix string, ev schema.Event) {
+	asymptoteobserve.SetPromptID(&ev, m.promptID)
+	asymptoteobserve.StampReplay(&ev, message.CopiedFrom)
+	m.emit(message.ID, message.originID(), suffix, ev)
+}
+
+// emit writes ev under the event id of the row keyID, and counts it as made of sourceMessageID.
+func (m *mapper) emit(sourceMessageID, keyID int64, suffix string, ev schema.Event) {
+	dedupID := fmt.Sprintf("%s:%d:%s", m.session.ID, keyID, suffix)
 	if m.idHome != "" {
 		// The home ends at a newline, which Hermes session ids do not contain, so a keyed id never
 		// equals an unkeyed one.

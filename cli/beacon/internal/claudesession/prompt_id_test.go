@@ -69,3 +69,32 @@ func TestIncrementalMapKeepsThePromptFromBeforeTheCursor(t *testing.T) {
 		}
 	}
 }
+
+// A message the user queues while a turn runs keeps the turn's promptId, and is told apart by its
+// record uuid, the message.uuid its OTLP user_prompt carries; the prompt's first message carries
+// none, so every path names it by the prompt id alone. A sync resumed past the first message still
+// knows a later one is queued.
+func TestAQueuedMessageIsNamedByItsRecordUUID(t *testing.T) {
+	ref := SessionRef{ID: "sess-1", Path: "/tmp/sess-1.jsonl", ProjectPath: "/tmp/repo"}
+	records := decodeFixture(t, []string{
+		withPromptID(userLine("sess-1", "u1", "add a health endpoint"), "p-1"),
+		assistantLine("sess-1", "a1"),
+		withPromptID(userLine("sess-1", "u2", "and test it"), "p-1"),
+		withPromptID(userLine("sess-1", "u3", "now document it"), "p-2"),
+	})
+	for _, minLine := range []int{0, 2} {
+		var got []string
+		for _, item := range MapSession(ref, records, MapOptions{MinLine: minLine, SkipSessionStarted: true}) {
+			if item.Event.Event.Action == "prompt.submitted" {
+				got = append(got, item.Event.Prompt.ID+"/"+item.Event.Prompt.MessageID)
+			}
+		}
+		want := []string{"p-1/", "p-1/u2", "p-2/"}
+		if minLine > 0 {
+			want = want[1:]
+		}
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Fatalf("from line %d: prompts = %v, want %v", minLine, got, want)
+		}
+	}
+}

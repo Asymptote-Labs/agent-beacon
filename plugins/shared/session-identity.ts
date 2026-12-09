@@ -16,7 +16,11 @@ declare function debugLog(message: string, extra?: unknown): void
 // this with the fields only its runtime has.
 interface SessionContext {
   cwd?: string
-  sessionManager?: { getSessionId?: () => string; getCwd?: () => string }
+  sessionManager?: {
+    getSessionId?: () => string
+    getCwd?: () => string
+    getHeader?: () => { parentSession?: unknown; continuationOf?: unknown } | null | undefined
+  }
   model?: { id?: string; name?: string; provider?: string }
 }
 
@@ -50,6 +54,20 @@ function sessionIdentity(ctx: SessionContext | undefined): Record<string, unknow
     }
   }
   if (cwd) fields.cwd = cwd
+  // The session this one continues, from the session file's header. A fork or branch names its
+  // parent (`parentSession`, a transcript path or a session id depending on how it started), and Oh
+  // My Pi, which moves to a new session id when another process writes its transcript, also names
+  // the session it continues (`continuationOf`). The id changes mid-conversation with no
+  // session_start, so without them the two halves read as unrelated sessions.
+  try {
+    const header = manager?.getHeader?.()
+    for (const key of ["parentSession", "continuationOf"] as const) {
+      const value = header?.[key]
+      if (typeof value === "string" && value) fields[key] = value
+    }
+  } catch (err) {
+    debugLog("session header could not be read", err)
+  }
   const model = ctx.model
   if (model) {
     // The runtimes' Model carries an id and a provider separately. Joined here so the envelope's

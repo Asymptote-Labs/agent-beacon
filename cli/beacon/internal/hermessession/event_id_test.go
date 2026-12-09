@@ -76,7 +76,7 @@ func TestMapSessionKeysEventIDsByHome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	unkeyed, _ := mapSession(sessions[0], messages, &Cursor{}, "")
+	unkeyed, _ := mapSession(sessions[0], messages, &Cursor{}, "", "")
 	assertFixtureEventIDs(t, mappedEventIDs(unkeyed))
 
 	seen := map[string]string{}
@@ -84,7 +84,7 @@ func TestMapSessionKeysEventIDsByHome(t *testing.T) {
 		seen[item.Event.Event.ID] = "unkeyed"
 	}
 	for _, home := range []string{"/home/a/.hermes", "/home/a/.hermes/profiles/work"} {
-		keyed, _ := mapSession(sessions[0], messages, &Cursor{}, home)
+		keyed, _ := mapSession(sessions[0], messages, &Cursor{}, home, "")
 		if len(keyed) != len(unkeyed) {
 			t.Fatalf("keyed by %s mapped %d events, want %d", home, len(keyed), len(unkeyed))
 		}
@@ -97,7 +97,7 @@ func TestMapSessionKeysEventIDsByHome(t *testing.T) {
 			}
 			seen[item.Event.Event.ID] = home
 		}
-		again, _ := mapSession(sessions[0], messages, &Cursor{}, home)
+		again, _ := mapSession(sessions[0], messages, &Cursor{}, home, "")
 		for i := range again {
 			if again[i].Event.Event.ID != keyed[i].Event.Event.ID {
 				t.Fatalf("keyed ids for %s are not deterministic", home)

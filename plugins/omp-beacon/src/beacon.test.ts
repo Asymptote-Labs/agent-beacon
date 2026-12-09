@@ -455,6 +455,32 @@ describe("beacon oh my pi extension", () => {
     expect(sent.map((event) => event.sessionId)).toEqual(["sess-first", "sess-second"])
   })
 
+  // Oh My Pi moves to a new session id when another process writes its transcript, mid-turn and
+  // with no session_start; the new header names the session it continues, which is the only link
+  // between the two halves of the conversation. A header field that is not a string is not one.
+  test("forwards the session a moved-off session continues", async () => {
+    const sent = captureSends()
+    const omp = fakeOmp()
+    createBeaconExtension().register(omp.api)
+
+    let header: Record<string, unknown> | null = null
+    let current = "sess-first"
+    const ctx = context({ sessionManager: { getSessionId: () => current, getCwd: () => "/repo", getHeader: () => header } })
+
+    await omp.fire({ type: "tool_call", toolName: "bash", toolCallId: "call-1" }, ctx)
+    current = "sess-second"
+    header = { id: "sess-second", parentSession: "sess-first", continuationOf: "sess-first" }
+    await omp.fire({ type: "tool_call", toolName: "bash", toolCallId: "call-2" }, ctx)
+    header = { id: "sess-second", parentSession: 7 }
+    await omp.fire({ type: "tool_call", toolName: "bash", toolCallId: "call-3" }, ctx)
+
+    expect(sent.map((event) => [event.sessionId, event.parentSession, event.continuationOf])).toEqual([
+      ["sess-first", undefined, undefined],
+      ["sess-second", "sess-first", "sess-first"],
+      ["sess-second", undefined, undefined],
+    ])
+  })
+
   test("joins provider and model id into one model string", async () => {
     const sent = captureSends()
     const omp = fakeOmp()

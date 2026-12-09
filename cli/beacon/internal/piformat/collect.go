@@ -54,11 +54,11 @@ func (r Runtime) CollectOnce(opts CollectOptions) (summary Summary, err error) {
 	if err != nil {
 		return summary, err
 	}
-	refs, err := store.List()
+	all, err := store.List()
 	if err != nil {
 		return summary, err
 	}
-	refs = sessionwindow.Recent(refs, opts.Since, func(r SessionRef) int64 { return r.ModTimeMS })
+	refs := sessionwindow.Recent(all, opts.Since, func(r SessionRef) int64 { return r.ModTimeMS })
 	summary.Sessions = len(refs)
 	if len(refs) == 0 {
 		return summary, nil
@@ -77,8 +77,13 @@ func (r Runtime) CollectOnce(opts CollectOptions) (summary Summary, err error) {
 	var errs []error
 	opts.guard = sessionsync.NewRetentionGuard(opts.Print, opts.Write)
 	var stopErr error
+	// The transcripts a fork's parentSession can name by session id rather than by path.
+	paths := map[string]string{}
+	for _, ref := range all {
+		paths[ref.ID] = ref.Path
+	}
 	for _, ref := range refs {
-		changed, collectErr := r.collectFile(store, ref, state, opts, &summary)
+		changed, collectErr := r.collectFile(store, ref, state, opts, &summary, paths)
 		if sessionsync.Stopped(collectErr) {
 			// Not a failed session: this one and the rest are left for a later sync, with cursors
 			// that have not moved past anything that was not written.
@@ -107,7 +112,7 @@ func (r Runtime) CollectOnce(opts CollectOptions) (summary Summary, err error) {
 	return summary, nil
 }
 
-func (r Runtime) collectFile(store *Store, ref SessionRef, state *State, opts CollectOptions, summary *Summary) (bool, error) {
+func (r Runtime) collectFile(store *Store, ref SessionRef, state *State, opts CollectOptions, summary *Summary, paths map[string]string) (bool, error) {
 	cursor := state.cursor(ref.Path)
 	if cursor.LastLine > 0 && cursor.ModTimeMS == ref.ModTimeMS && cursor.SizeBytes == ref.SizeBytes {
 		return false, nil
@@ -117,11 +122,19 @@ func (r Runtime) collectFile(store *Store, ref SessionRef, state *State, opts Co
 	if err != nil {
 		return false, err
 	}
+	var copies map[int]string
+	if cursor.LastLine == 0 || cursor.LastLine < cursor.CopiedThrough {
+		copies = store.copies(ref, entries, paths)
+		for line := range copies {
+			cursor.CopiedThrough = max(cursor.CopiedThrough, line)
+		}
+	}
 	parent := asymptoteobserve.FirstNonEmpty(stringValue(ref.Header["parentSession"]), cursor.SubagentOf)
 	mapped := r.MapSession(ref, entries, MapOptions{
 		MinLine:     cursor.LastLine,
 		SkipStarted: cursor.Started,
 		SubagentOf:  parent,
+		Copies:      copies,
 	})
 	if len(mapped) == 0 {
 		advance(cursor, ref, stats.MaxLine, parent)
