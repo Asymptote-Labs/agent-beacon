@@ -1,6 +1,10 @@
 package cmd
 
 import (
+	"path/filepath"
+	"strings"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/spf13/cobra"
 )
 
@@ -32,11 +36,22 @@ func runSubagentLifecycle(action, message string) {
 		return
 	}
 	sessionID := resolveSessionID(input, platformFlag)
+	grokChildSession, grokChildPrompt := "", ""
+	if platformFlag == "grok" && action == "subagent.stopped" {
+		grokChildSession = sessionID
+		if parent := grokSubagentParent(input, sessionID); parent != "" {
+			sessionID = parent
+			// The payload's promptId is the subagent's own turn, which names no prompt in the
+			// parent session, so it is kept beside the child's session rather than as prompt.id.
+			grokChildPrompt = asymptoteobserve.PromptIDFrom(input)
+			input = withoutPromptID(input)
+		}
+	}
 	logger := newHookLogger("subagent", platformFlag, sessionID)
 	fields := sessionFields(sessionID, input)
 	subagent := map[string]interface{}{
-		"id":   getFirstStr(input, "subagent_id", "agent_id", "agentId"),
-		"type": getFirstStr(input, "subagent_type", "agent_type", "agentType"),
+		"id":   getFirstStr(input, "subagent_id", "subagentId", "agent_id", "agentId"),
+		"type": getFirstStr(input, "subagent_type", "subagentType", "agent_type", "agentType"),
 	}
 	if platformFlag == "cursor" {
 		subagent = mergeNested(subagent, map[string]interface{}{
@@ -79,8 +94,21 @@ func runSubagentLifecycle(action, message string) {
 			"child_session_id": getFirstStr(input, "child_session_id", "childSessionId"),
 		})
 	}
+	// Grok Build names the subagent `subagentId` and its type `subagentType` (read above), and the
+	// task the parent gave it as `description` on SubagentStart. Its SubagentStop fires inside the
+	// subagent, with the child's own session as sessionId; session.id is moved to the parent above
+	// (grokSubagentParent), and the child's session is kept here, because Grok reports what happens
+	// inside the subagent, its SessionEnd included, under that session.
+	if platformFlag == "grok" {
+		subagent = mergeNested(subagent, map[string]interface{}{
+			"child_session_id": grokChildSession,
+			"child_prompt_id":  grokChildPrompt,
+			"description":      getFirstStr(input, "description"),
+		})
+	}
 	fields["raw"] = mergeNested(fields["raw"], map[string]interface{}{"subagent": map[string]interface{}{
 		"child_session_id":    subagent["child_session_id"],
+		"child_prompt_id":     subagent["child_prompt_id"],
 		"id":                  subagent["id"],
 		"type":                subagent["type"],
 		"role":                subagent["role"],
@@ -97,4 +125,51 @@ func runSubagentLifecycle(action, message string) {
 	emitHookEvent(logger, action, "session", "info", message, input, fields)
 	maybeUploadCursorCloudTelemetry(logger)
 	outputJSON(emptyResponse)
+}
+
+// withoutPromptID is a shallow copy of input without any of the keys a turn id is read from.
+func withoutPromptID(input map[string]interface{}) map[string]interface{} {
+	out := make(map[string]interface{}, len(input))
+	for k, v := range input {
+		out[k] = v
+	}
+	for _, key := range asymptoteobserve.PromptIDKeys {
+		delete(out, key)
+	}
+	return out
+}
+
+// grokSubagentParent is the session that spawned the Grok Build subagent whose SubagentStop payload
+// this is, or "" when the payload does not show it.
+//
+// Grok fires SubagentStop inside the subagent, so -- measured on grok 2.0.15 -- its sessionId (and
+// GROK_SESSION_ID) is the subagent's own session, the same id as subagentId, and no field names the
+// parent. Recorded as it comes, the start and the stop of one subagent land in two sessions: the
+// start in the parent, the stop in a child session that has no session.started of its own.
+//
+// Unlike Muse Code's, the payload itself does carry the parent: Grok keeps a subagent's transcript
+// under its parent's, and transcriptPath reads
+// agent-transcripts/<parent>/subagents/<child>/<child>.jsonl. The path is read only when it names
+// the payload's own session as the child, so a payload of some other shape is left in the session
+// it names rather than given a parent read from the wrong directory.
+func grokSubagentParent(input map[string]interface{}, childSession string) string {
+	path := getFirstStr(input, "transcriptPath", "transcript_path")
+	if path == "" || childSession == "" {
+		return ""
+	}
+	if base := filepath.Base(path); strings.TrimSuffix(base, filepath.Ext(base)) != childSession {
+		return ""
+	}
+	dir := filepath.Dir(path)
+	if filepath.Base(dir) == childSession {
+		dir = filepath.Dir(dir)
+	}
+	if filepath.Base(dir) != "subagents" {
+		return ""
+	}
+	parent := filepath.Base(filepath.Dir(dir))
+	if parent == "" || parent == "." || parent == string(filepath.Separator) || parent == childSession {
+		return ""
+	}
+	return parent
 }

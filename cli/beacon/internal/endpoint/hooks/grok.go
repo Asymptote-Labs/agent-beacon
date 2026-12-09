@@ -87,12 +87,16 @@ func grokStatusFromRuntime(status runtimeStatus) GrokStatus {
 	}
 }
 
-// grokHookTimeouts is each subcommand's timeout in seconds; zero leaves Grok's default.
+// grokHookTimeouts is each subcommand's timeout in seconds; zero leaves Grok's default, which is
+// 5 seconds except for Stop, SubagentStop and PostToolUse, where it is 600. SubagentStop is a gate
+// that holds the subagent's turn open while its hooks run, and Beacon only records it, so it gets
+// post-tool's bound rather than ten minutes.
 var grokHookTimeouts = map[string]int{
 	"prompt-submit": 30,
 	"pre-tool":      10,
 	"post-tool":     10,
 	"stop":          45,
+	"subagent-stop": 10,
 }
 
 // installGrokHooks writes one matcher-less group per event in hookcmd.GrokEvents. The hooks binary
