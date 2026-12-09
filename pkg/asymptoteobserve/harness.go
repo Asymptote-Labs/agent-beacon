@@ -19,9 +19,11 @@ import "strings"
 // is part of the hook command written into settings.json, so changing it would only take effect
 // after every existing install were rewritten. Mapping at write time fixes existing installs too.
 //
-// Ordering matters. The browser-chat and desktop-chat cases must precede the generic "claude"
-// rule, which would otherwise coerce claude_web and claude_desktop into claude_code, and the
-// ChatGPT desktop case must precede the generic "chatgpt" rule.
+// Ordering matters. The browser-chat and desktop-chat cases must precede the generic rules: the
+// generic "claude" rule would otherwise coerce claude_web and claude_desktop into claude_code, the
+// ChatGPT desktop case must precede the generic "chatgpt" rule, and perplexity_web sits with the
+// browser cases so no later substring rule can claim it. Bare "perplexity" and "comet" name a
+// company and a browser, not the perplexity.ai chat surface, and are left as they are.
 //
 // Beacon Cloud groups forwarded sessions by these canonical names, so a new harness or spelling
 // here needs a matching Beacon Cloud change in the same release; see "Downstream consumers" in
@@ -43,6 +45,8 @@ func NormalizeHarnessName(name string) string {
 		return "claude_web"
 	case strings.Contains(lower, "chatgpt") || lower == "chatgpt.com" || strings.Contains(lower, "openai_web"):
 		return "chatgpt_web"
+	case lower == "perplexity_web" || lower == "perplexity-web" || lower == "perplexity.ai" || lower == "www.perplexity.ai":
+		return "perplexity_web"
 	case strings.Contains(lower, "claude_code") || strings.Contains(lower, "claude-code") || strings.Contains(lower, "claude code") || strings.HasPrefix(lower, "claude_code."):
 		return "claude_code"
 	case lower == "claude" || strings.Contains(lower, "claude"):
