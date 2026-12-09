@@ -34,7 +34,9 @@ func TestHarnessSpellingsConvergeOnCanonicalNames(t *testing.T) {
 		"prime_agent": {"prime", "prime_agent", "prime-agent", "Prime Agent", "primeagent", "prime_cli", "prime-cli", "prime cli", "prime-intellect", "Prime Intellect"},
 		"omo_senpi":   {"omo", "omo_senpi", "omo-senpi", "Omo Senpi", "omo senpi"},
 		"vercel_fx":   {"fx", "fx_cli", "fx-cli", "fx cli", "fx.sh", "vercel_fx", "vercel-fx", "Vercel FX", "vercel fx cli", "fx_agent", "fx-agent"},
-		"muse_code":   {"muse", "muse_code", "muse-code", "Muse Code", "musecode", "muse_cli", "muse-cli", "Muse CLI"},
+		"warp": {"warp", "Warp", "warp_terminal", "warp-terminal", "Warp Terminal", "warp_agent", "warp-agent", "Warp Agent",
+			"warp_cli", "warp-cli", "Warp CLI", "warp.dev", "warpdotdev"},
+		"muse_code": {"muse", "muse_code", "muse-code", "Muse Code", "musecode", "muse_cli", "muse-cli", "Muse CLI"},
 		"openhands": {"openhands", "open_hands", "open-hands", "Open Hands", "openhands_cli", "openhands-cli", "OpenHands CLI",
 			"openhands_agent", "openhands-agent", "OpenHands Agent", "openhands.dev"},
 		"grok_bot": {"grok_bot", "grok-bot", "Grok Bot", "grokbot", "grok_bot_desktop", "grok-bot-desktop", "cursor.grok_bot",
@@ -106,7 +108,7 @@ func TestCanonicalNamesAreStableUnderRenormalization(t *testing.T) {
 		"claude_code", "codex_cli", "codex_desktop", "gemini_cli", "antigravity_cli", "vscode_copilot",
 		"copilot_cli", "claude_web", "chatgpt_web", "claude_desktop", "chatgpt_desktop", "claude_cowork", "claude_agent_sdk",
 		"openclaw_gateway", "pi_cli", "omp", "cline", "qwen_code", "prime_agent", "omo_senpi", "vercel_fx",
-		"muse_code", "openhands", "grok_bot", "kiro", "goose", "deepseek_harness", "kimi_code", "auggie", "cortex_code", "junie_cli", "harness2", "amp",
+		"muse_code", "openhands", "grok_bot", "kiro", "goose", "deepseek_harness", "kimi_code", "auggie", "cortex_code", "junie_cli", "harness2", "amp", "warp",
 	} {
 		if got := NormalizeHarnessName(canonical); got != canonical {
 			t.Errorf("NormalizeHarnessName(%q) = %q; a canonical name must survive being normalized again", canonical, got)
@@ -126,6 +128,7 @@ func TestUnrecognizedNamesArePreserved(t *testing.T) {
 		".clinerules", "clinerules-sync", "decline-bot",
 		"qwen3-coder-plus", "qwen-max", "qwen2.5-coder-32b-instruct",
 		"fxagent", "sfx", "myfx-cli", "fx-runner",
+		"timewarp", "warp-drive", "warpgate", "oz",
 	} {
 		if got := NormalizeHarnessName(name); got != name {
 			t.Errorf("NormalizeHarnessName(%q) = %q, want it preserved", name, got)

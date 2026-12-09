@@ -93,6 +93,9 @@ var usageExpectation = map[string]struct {
 	"openclaw_gateway": {ExpectReported, "plugin reports usage per model response when conversation access is granted; beacon endpoint integrations openclaw sessions sync reads it from session files"},
 	"vercel_fx":        {ExpectReported, "session store carries cumulative usage and cost"},
 	"deepseek_harness": {ExpectReported, "native session backfill reports usage when DeepSeek persists it"},
+	// Read from the server's account of each request that Warp stores with the conversation: tokens
+	// per model, and the charge Warp reported where it billed one (never its list-price estimate).
+	"warp": {ExpectReported, "beacon endpoint warp sync reads per-request usage per model and the reported charge"},
 	// Read from the executor's own stream: OpenCode's per-step usage and cost, and Codex's per-turn
 	// thread totals, differenced. Neither stream names the model, so these tokens are unpriced
 	// unless OpenCode reported a cost.

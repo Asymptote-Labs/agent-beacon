@@ -1,0 +1,138 @@
+---
+title: "Warp"
+description: "Beacon support details for the agent in Warp (warp.dev)"
+---
+
+## Runtime overview
+
+Beacon supports the agent built into [Warp](https://www.warp.dev), in the Warp app and in Warp's agent CLI, by reading the agent conversations Warp keeps in its local database.
+
+Warp exposes no hook, plugin, or OpenTelemetry surface for its agent. What it does keep is every agent conversation on the machine, in a SQLite database named `warp.sqlite`, so the user can reopen and continue it. Beacon reads that database, the same way it reads [fx](/runtimes/vercel-fx)'s session store.
+
+```bash
+beacon endpoint warp sync
+```
+
+<Note>
+There is nothing to install into Warp and nothing to configure inside it. Collection is an action you run, or that the [scheduled session sync](/cli/endpoint-install#scheduled-session-sync) runs, rather than a setting Beacon writes.
+</Note>
+
+## Prerequisites
+
+Before collecting Warp telemetry, make sure:
+
+- Warp is installed and its agent has run at least once, so `warp.sqlite` holds a conversation.
+- `beacon endpoint install` has run so shared endpoint config and runtime log paths exist.
+- Something runs `beacon endpoint warp sync`: the scheduled session sync, a scheduler of your own, or `--watch`. Nothing sweeps on its own.
+
+## Collection path
+
+Every Warp event carries `harness.collection_method=poll`. Beacon sees what the agent did once Warp saved it, rather than observing the agent as it works, so nothing on this path can hold or deny a tool call.
+
+Beacon looks for `warp.sqlite` in every Warp state directory it finds for the current user: one per release channel (Stable, Preview, Dev, the open-source build) and data profile, and for each the agent CLI's database in the `tui/` directory beside it. The directories are the ones Warp itself uses:
+
+| Platform | Database |
+|----------|----------|
+| macOS | `~/Library/Group Containers/2BBY89MBSN.dev.warp/Library/Application Support/dev.warp.Warp-Stable/warp.sqlite` (and the other channels), falling back to `~/Library/Application Support/dev.warp.Warp-Stable/` |
+| Linux | `$XDG_STATE_HOME/warp-terminal/warp.sqlite`, by default under `~/.local/state` (and `warp-terminal-preview`, `warp-oss`, …) |
+| Windows | `%LOCALAPPDATA%\warp\Warp\data\warp.sqlite` (and the other channels) |
+| Agent CLI | `tui/warp.sqlite` inside each of the directories above |
+
+| Item | Path |
+|------|------|
+| Collector cursor (user mode) | `~/.beacon/endpoint/state/warp-sessions.json` |
+| Collector cursor (system mode) | `warp-state.json` beside the system runtime log |
+
+The database is opened read-only, and a system-mode sweep reads it from a private snapshot, as for the other SQLite stores. A conversation that appears in more than one database (Warp restores a conversation into each client that opens it) is read from the first one only.
+
+Warp rewrites a conversation as it goes: it saves every task of a conversation each time, a rewind deletes messages, and a reply is saved while it streams. So the cursor is the set of events already written rather than a position, and every event's id is derived from the Warp message it came from. A sweep writes only the events it has not written before, and re-reading is safe.
+
+A reply Warp is still writing is held back until the server has reported its request finished, a later request has started, or the conversation has gone two minutes without a change. The prompt that started it is recorded at once.
+
+## Discovery and status
+
+Warp is detected by its database, not by an executable: the macOS app is not on `PATH`, and a `warp` or `warp-cli` on `PATH` is as likely to be Cloudflare's WARP client. It reports as the `warp` harness with capability `session_log`.
+
+```bash title="Show Warp discovery state"
+beacon endpoint discover --all --json
+```
+
+| Telemetry status | Meaning |
+|------------------|---------|
+| `missing` | No Warp database, or no conversation of Warp's own agent in it |
+| `disabled` | Conversations are present and none have been collected; run `beacon endpoint warp sync` |
+| `enabled` | Sweeps have collected some or all conversations; the message names how many of how many |
+| `misconfigured` | The collector cursor file exists but could not be read |
+
+`beacon endpoint install` lists Warp as detected and skipped with the sync command to run, since there is nothing to install.
+
+## Install or configuration support
+
+```bash
+beacon endpoint warp status              # conversations Warp holds, and whether each is collected
+beacon endpoint warp sync                # one sweep, then exit
+beacon endpoint warp sync --print        # map conversations to events without writing or advancing the cursor
+beacon endpoint warp sync --watch        # sweep continuously
+```
+
+See [`beacon endpoint warp`](/cli/endpoint-warp) for the full flag reference. The install-time [session backfill](/cli/endpoint-install#session-backfill) and the scheduled session sync include Warp.
+
+## Telemetry coverage
+
+| Area | Support |
+|------|---------|
+| Runtime discovery | Supported through Warp's own state directories, plus how many conversations have been collected |
+| Harness attribution | Supported. `warp`, `warp_terminal`, `warp-terminal`, `warp_agent`, `warp_cli`, `warp.dev` and similar spellings normalize to `warp`. `session.started` carries `raw.warp.surface`: `app` or `cli` |
+| Session start | Supported. `session.started` at the first message, with the conversation's title in `raw.warp` |
+| Prompts | Supported. `prompt.submitted` with the text and the directory it was submitted in; every later event of the turn carries its `prompt.id` |
+| Agent messages and reasoning | Supported. `agent.message` and `agent.reasoning`, once the request has settled |
+| Tool use | Supported. `tool.invoked` for each call, and `tool.completed` or `tool.failed` for its result, joined by `gen_ai.tool.call.id`. A cancelled call and a call a hook denied are `tool.failed`, with the reason |
+| Commands | Supported. `command.executed` with the command Warp actually ran, its exit code, duration and output. A long-running command is recorded once, when a later result reports it finished |
+| File activity | Supported. `file.read` per file read, and `file.created`, `file.modified` and `file.deleted` per file an edit changes, with the diff |
+| MCP activity | Supported. `mcp.tool_invoked` with the server's display name, the tool and its arguments |
+| Subagents | Supported. A subagent's actions are recorded in the conversation, after the call that started it |
+| History compaction | Supported. `session.compacting` when Warp summarizes the conversation |
+| Token usage and cost | Supported. One `token.usage` per model per request, from the server's account of the request Warp stores: input, output, cache read and cache write tokens, and the charge Warp reported, in US dollars. Warp's list-price estimate is never recorded as a cost |
+| Request errors | Supported. `session.error` when the server reports a request errored |
+| Event fidelity | Every event is `observed`: each names a Warp message |
+| Threat detection | Supported. Warp events reach `beacon scan` through the same `command.command` and `file.path` fields the rule pack matches on |
+
+## Data handling
+
+Warp content is handled like every other runtime. Prompts, assistant replies, reasoning, tool arguments, commands, command output, paths and diffs are retained in local or customer-controlled logs, with local secret redaction and per-string limits applied before writing, and a hash and byte count on each content-bearing event.
+
+The sweep is local and offline. It reads a database already on this machine and writes the runtime log; nothing about it reaches the network, and it never reads Warp's account or cloud data.
+
+## Known gaps
+
+- **No enforcement, and none possible on this path.** A poll sees a saved conversation. The tool call has already run.
+- **Delegated conversations are skipped.** When Warp runs Claude Code, Codex, Gemini CLI or OpenCode for you, the conversation is that agent's session as Warp relays it. That agent records its own telemetry wherever Beacon is set up for it, so Beacon does not record it twice under two names. Conversations of agents running on another machine are skipped too.
+- **Only what Warp keeps locally.** Warp keeps a limited number of recent conversations on the machine and evicts the oldest. A conversation evicted before a sweep reads it is not collected. Cloud agent runs that never reach this machine's database are not collected either.
+- **No approvals.** Warp's saved conversation records a call's result, not a per-call approval decision, so Beacon does not synthesize one.
+- **No session end.** A Warp conversation can be continued at any time, so Beacon does not invent a `session.ended`.
+- **New tools appear generically.** A tool a later Warp adds is recorded as `tool.invoked` and `tool.completed` under its own name until Beacon maps it.
+
+## Deployment notes
+
+Confirm discovery sees Warp, preview what a sweep would emit, then sweep and check the log:
+
+```bash
+beacon endpoint discover --all --json
+beacon endpoint warp status
+beacon endpoint warp sync --print
+beacon endpoint warp sync
+grep '"name":"warp"' ~/.beacon/endpoint/logs/runtime.jsonl | tail -3
+```
+
+Turn on the [scheduled session sync](/cli/endpoint-install#scheduled-session-sync) to keep collecting without a scheduler of your own.
+
+## Related
+
+<Columns cols={2}>
+  <Card title="beacon endpoint warp" icon="terminal" href="/cli/endpoint-warp">
+    Flags, output, and cursor behavior for the sweep.
+  </Card>
+  <Card title="Supported agent harnesses" icon="list-check" href="/runtimes">
+    Return to the runtime support overview.
+  </Card>
+</Columns>

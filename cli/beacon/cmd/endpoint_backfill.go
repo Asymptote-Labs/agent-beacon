@@ -34,6 +34,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/primesession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/warpsession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/workspacespool"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/filelock"
 )
@@ -146,6 +147,10 @@ var endpointBackfillRunners = func() []endpointBackfillRunner {
 			s, err := fxsession.CollectOnce(fxsession.CollectOptions{Write: true, UserMode: r.UserMode, LogPath: r.LogPath, StatePath: resolveFxStatePath("", r.UserMode), Since: r.Since, Budget: r.Budget})
 			return s.EventsEmitted, err
 		}},
+		{Name: "Warp", Sync: "beacon endpoint warp sync", State: func(m bool) []string { return []string{resolveWarpStatePath("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
+			s, err := warpsession.CollectOnce(warpsession.CollectOptions{Write: true, UserMode: r.UserMode, LogPath: r.LogPath, StatePath: resolveWarpStatePath("", r.UserMode), Since: r.Since, Budget: r.Budget})
+			return s.EventsEmitted, err
+		}, SQLite: true},
 		{Name: "Grok Build", Sync: "beacon endpoint grok sync", State: func(m bool) []string { return []string{resolveGrokStatePath("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
 			s, err := groksession.CollectOnce(groksession.CollectOptions{Write: true, UserMode: r.UserMode, LogPath: r.LogPath, StatePath: resolveGrokStatePath("", r.UserMode), Since: r.Since, Budget: r.Budget})
 			return s.EventsEmitted, err

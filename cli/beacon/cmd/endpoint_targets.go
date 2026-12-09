@@ -59,6 +59,7 @@ var autoEndpointTargets = map[string]autoEndpointTarget{
 	"omo_senpi":        {Hooks: []string{"omo"}},
 	"amp":              {Hooks: []string{"amp"}},
 	"vercel_fx":        {Skip: "collection is enabled by running `beacon endpoint fx sync`"},
+	"warp":             {Skip: "collection is enabled by running `beacon endpoint warp sync`"},
 	"deepseek_harness": {Hooks: []string{"dsh"}},
 	"qwen_code":        {Hooks: []string{"qwen"}},
 	"kimi_code":        {Hooks: []string{"kimi"}},

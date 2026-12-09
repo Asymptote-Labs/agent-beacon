@@ -32,6 +32,7 @@ var sessionSyncJobPathEnv = []string{
 	"COPILOT_HOME",      // GitHub Copilot CLI
 	"XDG_DATA_HOME",     // OpenCode and Devin on Linux
 	"HARNESS2_RUNS_DIR", // Harness²
+	"XDG_STATE_HOME",    // Warp on Linux
 }
 
 // sessionSyncJobNameEnv are read as names, not paths, and recorded exactly as set: OPENCODE_DB is

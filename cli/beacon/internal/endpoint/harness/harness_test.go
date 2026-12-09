@@ -14,6 +14,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/fxsession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/groksession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/warpsession"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
@@ -995,7 +996,7 @@ func TestDiscoverAllRegistersRuntimesUnderCanonicalNames(t *testing.T) {
 	testenv.SetHome(t, t.TempDir())
 	t.Setenv("PATH", t.TempDir())
 	// The session collectors write these names; discovery has to report the same ones.
-	if FxName != fxsession.Harness || GrokName != groksession.Harness {
+	if FxName != fxsession.Harness || GrokName != groksession.Harness || WarpName != warpsession.Harness {
 		t.Fatalf("discovery reports %q/%q while the collectors write %q/%q", FxName, GrokName, fxsession.Harness, groksession.Harness)
 	}
 	want := map[string]string{
@@ -1006,6 +1007,7 @@ func TestDiscoverAllRegistersRuntimesUnderCanonicalNames(t *testing.T) {
 		"amp":         "plugin",
 		"prime_agent": "plugin",
 		FxName:        "session_log",
+		WarpName:      "session_log",
 		GrokName:      "hooks+session_log",
 		// "hooks", not "otel_env": Qwen Code is a Gemini CLI fork without Gemini's OpenTelemetry
 		// export, so `endpoint install --harness qwen` has nothing to configure.

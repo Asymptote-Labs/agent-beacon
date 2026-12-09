@@ -77,6 +77,7 @@ func DiscoverAll() []Harness {
 		DiscoverOmo(),
 		DiscoverAmp(),
 		DiscoverFx(),
+		DiscoverWarp(),
 		DiscoverDsh(),
 		DiscoverQwen(),
 		DiscoverKimi(),
