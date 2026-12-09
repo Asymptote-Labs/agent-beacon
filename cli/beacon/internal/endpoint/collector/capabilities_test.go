@@ -45,7 +45,6 @@ var baselineSettings = setOf(
 	"exporters.beaconjson.path",
 	"exporters.beaconjson.max_event_bytes",
 	"exporters.beaconjson.rotate_bytes",
-	"exporters.beaconjson.rotate_archives",
 	"exporters.beaconjson.redact_secrets",
 	"exporters.beaconjson.include_runtime_metrics",
 	"exporters.beaconjson.include_codex_spans",
@@ -93,7 +92,6 @@ var baselineSettings = setOf(
 	"extensions.loopback_host",
 	"extensions.beacon_ingest.log_path",
 	"extensions.beacon_ingest.rotate_bytes",
-	"extensions.beacon_ingest.rotate_archives",
 )
 
 // capabilitySettings are the settings each field of capabilities adds, by field name.

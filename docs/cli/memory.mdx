@@ -146,8 +146,14 @@ List and inspect stored evaluations:
 
 ```bash
 beacon memory evaluations list --limit 25
+beacon memory evaluations list --status failed
 beacon memory evaluations show <evaluation-id>
 ```
+
+`--status` takes `completed` or `failed`. A run stops at the first trace the evaluator cannot
+score and keeps it as a `failed` evaluation with the error. Retry it with
+`beacon memory evaluations run --trace <trace-id>`: a retry that succeeds replaces the failed
+evaluation, and a failure never replaces a completed one. `--dry-run` stores nothing.
 
 ## Write a candidate yourself
 
@@ -188,6 +194,10 @@ Filter candidate review queues:
 beacon memory candidates list --state candidate --kind workflow
 beacon memory candidates list -q "package smoke"
 ```
+
+`--state` takes `candidate`, `approved`, `rejected`, or `superseded`. `--kind`, here and on
+`beacon memory list`, takes `workflow`, `correction`, `debugging_pattern`, `gotcha`, or
+`convention`. Any other value is an error rather than an empty list.
 
 Inspect one candidate:
 
@@ -254,11 +264,17 @@ MCP memory tools return, for harnesses and scripts without MCP:
 ```bash
 beacon memory list
 beacon memory list -q "package smoke" --kind workflow --json
+beacon memory list --tag ci --tag macos
 beacon memory show <memory-id>
 ```
 
-`-q` matches every term against the memory ID, title, body, and kind. Superseded memory
-is not listed.
+`-q` matches every term against the memory ID, title, body, kind, applicability, and tags. It
+leaves out the default applicability sentence and the `beacon` tag Beacon adds when none were
+given, which nearly every memory carries. `--tag` keeps only memory carrying every listed tag;
+repeat it or comma-separate (`--tag ci,macos`). Tags compare case-insensitively, and `--limit`
+and `--page` count only matching memory.
+Superseded memory is not listed, and `memory show` on one exits non-zero with an error
+naming the memory that replaced it.
 
 ## Install Agent Skills
 

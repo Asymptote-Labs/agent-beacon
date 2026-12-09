@@ -19,7 +19,7 @@ func TestHookStatusesListEachRuntimeOnceWithItsPath(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	for _, env := range []string{"CLINE_DIR", "QWEN_HOME", "DSH_HOME", "KIMI_CODE_HOME", "KIRO_HOME", "OH_PERSISTENCE_DIR"} {
+	for _, env := range []string{"CLINE_DIR", "QWEN_HOME", "DSH_HOME", "KIMI_CODE_HOME", "KIRO_HOME", "OH_PERSISTENCE_DIR", "XDG_CONFIG_HOME"} {
 		t.Setenv(env, "")
 	}
 	dshtest.Ready(t, filepath.Join(home, ".dsh"), "0.2.1-rc.2")
@@ -30,6 +30,7 @@ func TestHookStatusesListEachRuntimeOnceWithItsPath(t *testing.T) {
 		rows[status.Target] = append(rows[status.Target], status)
 	}
 	for target, wantPath := range map[string]string{
+		"amp":       filepath.Join(home, ".config", "amp", "plugins", "beacon.ts"),
 		"cline":     filepath.Join(home, ".cline", "plugins", "beacon.ts"),
 		"qwen":      filepath.Join(home, ".qwen", "settings.json"),
 		"opencode":  "",

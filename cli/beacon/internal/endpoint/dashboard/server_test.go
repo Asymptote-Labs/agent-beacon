@@ -203,6 +203,23 @@ func TestMemoryEndpointServesReadOnlyLearningState(t *testing.T) {
 	if resp.Status.Evaluations != 1 || len(resp.Evaluations) != 1 || len(resp.Candidates) != 1 || len(resp.Memories) != 1 {
 		t.Fatalf("memory response = %#v", resp)
 	}
+
+	// state filters candidates, not evaluations, whose status takes different values.
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/memory?state=approved", nil))
+	resp = MemoryResponse{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); rec.Code != http.StatusOK || err != nil {
+		t.Fatalf("memory?state=approved status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if len(resp.Evaluations) != 1 || len(resp.Candidates) != 1 {
+		t.Fatalf("memory?state=approved = %#v, want the evaluation and the approved candidate", resp)
+	}
+
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/memory?kind=anecdote", nil))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "kind must be one of") {
+		t.Fatalf("memory?kind=anecdote status = %d body=%s, want 400 naming the kinds", rec.Code, rec.Body.String())
+	}
 }
 
 // The dashboard is read-only: the Memory view of an endpoint that never used memory answers empty
@@ -250,7 +267,7 @@ func TestTokensEndpointAggregatesUsage(t *testing.T) {
 		`{"timestamp":"2026-06-11T10:00:00Z","vendor":"beacon","product":"endpoint-agent","schema_version":"1.0","event":{"kind":"agent_runtime","action":"token.usage","category":"metric"},"severity":"info","endpoint":{"os":"darwin"},"harness":{"name":"claude_code"},"session":{"id":"local-session"},"model":"claude-sonnet-4-5","gen_ai":{"usage":{"output_tokens":40}},"message":"claude_code.token.usage","raw":{"metric_name":"claude_code.token.usage","metric_temporality":"Delta"}}`,
 		`{"timestamp":"2026-06-11T10:05:00Z","vendor":"beacon","product":"endpoint-agent","schema_version":"1.0","event":{"kind":"agent_runtime","action":"cost.usage","category":"metric"},"severity":"info","endpoint":{"os":"darwin"},"harness":{"name":"claude_code"},"session":{"id":"local-session"},"model":"claude-sonnet-4-5","gen_ai":{"usage":{"cost_usd":0.5}},"message":"claude_code.cost.usage","raw":{"metric_name":"claude_code.cost.usage","metric_temporality":"Delta"}}`,
 		// Cloud SDK span usage with trace identity.
-		`{"timestamp":"2026-06-11T11:00:00Z","vendor":"beacon","product":"endpoint-agent","schema_version":"1.0","event":{"kind":"agent_runtime","action":"tool.invoked","category":"tool"},"severity":"info","endpoint":{"os":"linux"},"harness":{"name":"asymptote_observe"},"origin":"cloud","session":{"id":"cloud-session"},"trace":{"id":"trace-1","span_id":"span-1"},"model":"gpt-4o-mini","gen_ai":{"usage":{"input_tokens":60,"output_tokens":20}},"message":"agent.step"}`,
+		`{"timestamp":"2026-06-11T11:00:00Z","vendor":"beacon","product":"endpoint-agent","schema_version":"1.0","event":{"kind":"agent_runtime","action":"tool.invoked","category":"tool"},"severity":"info","endpoint":{"os":"linux"},"harness":{"name":"asymptote_observe"},"origin":"cloud","repository":"github.com/acme/api","session":{"id":"cloud-session"},"trace":{"id":"trace-1","span_id":"span-1"},"model":"gpt-4o-mini","gen_ai":{"usage":{"input_tokens":60,"output_tokens":20}},"message":"agent.step"}`,
 	}
 	if err := os.WriteFile(logPath, []byte(strings.Join(lines, "\n")+"\n"), 0644); err != nil {
 		t.Fatalf("write fixture log: %v", err)
@@ -294,6 +311,10 @@ func TestTokensEndpointAggregatesUsage(t *testing.T) {
 	}
 	if len(report.Series) != 2 {
 		t.Fatalf("series = %#v", report.Series)
+	}
+	// Only the cloud event names a repository. The others are left out, as in the CLI report.
+	if len(report.ByRepository) != 1 || report.ByRepository[0].Key != "github.com/acme/api" || report.ByRepository[0].Usage.InputTokens != 60 {
+		t.Fatalf("by_repository = %#v", report.ByRepository)
 	}
 
 	// Session filter plus per-step detail for the cloud session.
@@ -605,6 +626,39 @@ func TestStaticDashboardPagesServe(t *testing.T) {
 		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
 		if rec.Code != http.StatusOK || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/html") {
 			t.Errorf("GET %s = %d %q, want an HTML page", path, rec.Code, rec.Header().Get("Content-Type"))
+		}
+	}
+}
+
+// TestTokensPageRendersEveryReportGroup keeps the Token Usage page in step with the report:
+// each by_* group in /api/tokens has a table on the page and is rendered into it.
+func TestTokensPageRendersEveryReportGroup(t *testing.T) {
+	handler, err := Handler(Options{UserMode: true, LogPath: filepath.Join(t.TempDir(), "runtime.jsonl")})
+	if err != nil {
+		t.Fatalf("Handler returned error: %v", err)
+	}
+	get := func(path string) string {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d", path, rec.Code)
+		}
+		return rec.Body.String()
+	}
+	page, script := get("/tokens.html"), get("/app.js")
+	for id, field := range map[string]string{
+		"token-models":       "by_model",
+		"token-sessions":     "by_session",
+		"token-users":        "by_user",
+		"token-runs":         "by_run",
+		"token-harnesses":    "by_harness",
+		"token-repositories": "by_repository",
+	} {
+		if !strings.Contains(page, `id="`+id+`"`) {
+			t.Errorf("tokens.html has no #%s table", id)
+		}
+		if !strings.Contains(script, `renderUsageGroupRows("#`+id+`", report.`+field) {
+			t.Errorf("app.js does not render report.%s into #%s", field, id)
 		}
 	}
 }

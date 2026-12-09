@@ -17,8 +17,8 @@ type openClawSource struct{ dir string }
 
 func (s *openClawSource) Harness() string { return HarnessOpenClaw }
 
-// store reads dir as OpenClaw's state directory, as `beacon endpoint openclaw sessions sync
-// --openclaw-dir` does. Empty means the default, honouring OPENCLAW_STATE_DIR.
+// store reads dir as OpenClaw's state directory, as `beacon endpoint integrations openclaw sessions
+// sync --openclaw-dir` does. Empty means the default, honouring OPENCLAW_STATE_DIR.
 func (s *openClawSource) store() (*openclawsession.Store, error) {
 	return openclawsession.NewStore(s.dir)
 }

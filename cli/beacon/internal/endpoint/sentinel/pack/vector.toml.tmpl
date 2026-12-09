@@ -17,9 +17,13 @@ data_dir = "{{DATA_DIR}}"
 {{SECRET_BACKEND}}
 [sources.beacon_runtime]
 type = "file"
-# The active log and the file a rotation renamed it to, so lines written just before a rotation
-# are still sent when Vector was behind or stopped. Checkpoints keep either from being read twice.
-include = ["{{LOG_PATH}}", "{{LOG_PATH}}.1"]
+# The live log and every archive its rotation keeps, so lines written while Vector was behind,
+# stopped or unable to upload are still sent after the log rotated past them. Checkpoints keep any
+# file from being read twice; read_from applies only to a file without one when Vector starts. The
+# managed install gives the archives older than runtime.jsonl.1 checkpoints at their end before
+# Vector first runs, so an install sends no more of the past than the live log and its newest
+# archive; a hand-run Vector with read_from = "beginning" sends every archive.
+include = ["{{RETAINED_LOG_PATHS}}"]
 read_from = "{{READ_FROM}}"
 
 [transforms.beacon_raw_record]

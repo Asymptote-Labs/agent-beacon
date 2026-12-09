@@ -149,13 +149,16 @@ func TestHandoffListJSONIsAnEmptyArrayNotNull(t *testing.T) {
 
 func TestHandoffListFilters(t *testing.T) {
 	api, web := t.TempDir(), t.TempDir()
-	now := time.Now()
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.Local)
+	previousNow := handoffNow
+	handoffNow = func() time.Time { return now }
+	t.Cleanup(func() { handoffNow = previousNow })
 	stubHandoffSources(t,
 		stubHandoffSource{harness: handoff.HarnessClaude, sessions: []handoff.Session{
-			{Harness: handoff.HarnessClaude, ID: "claude-1", Directory: api, UpdatedAt: now.Add(-time.Minute)},
+			{Harness: handoff.HarnessClaude, ID: "claude-1", Title: "Fix flaky health check", Directory: api, UpdatedAt: now.Add(-time.Minute)},
 		}},
 		stubHandoffSource{harness: handoff.HarnessCodex, sessions: []handoff.Session{
-			{Harness: handoff.HarnessCodex, ID: "codex-1", Directory: web, UpdatedAt: now.Add(-time.Hour)},
+			{Harness: handoff.HarnessCodex, ID: "codex-1", Title: "Update web release", Directory: web, UpdatedAt: now.Add(-25 * time.Hour)},
 		}},
 	)
 	for _, tc := range []struct {
@@ -166,11 +169,18 @@ func TestHandoffListFilters(t *testing.T) {
 		{[]string{"--dir", api}, "claude-1", "codex-1"},
 		{[]string{"--dir", web}, "codex-1", "claude-1"},
 		{[]string{"--limit", "1"}, "claude-1", "codex-1"},
+		{[]string{"--since", "30m"}, "claude-1", "codex-1"},
+		{[]string{"--since", "2026-12-06"}, "claude-1", "codex-1"},
+		{[]string{"--query", "HEALTH"}, "claude-1", "codex-1"},
+		{[]string{"--since", "30m", "-q", "flaky"}, "claude-1", "codex-1"},
 	} {
 		out, _, err := runHandoff(t, append([]string{"list"}, tc.args...)...)
 		if err != nil || !strings.Contains(out, tc.want) || strings.Contains(out, tc.without) {
 			t.Fatalf("list %q = %v (opts %+v)\n%s", tc.args, err, handoffOpts, out)
 		}
+	}
+	if _, _, err := runHandoff(t, "list", "--since", "last week"); err == nil || !strings.Contains(err.Error(), "invalid --since") {
+		t.Fatalf("invalid --since error = %v", err)
 	}
 }
 

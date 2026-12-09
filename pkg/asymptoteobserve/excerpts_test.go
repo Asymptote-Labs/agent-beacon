@@ -555,7 +555,7 @@ func TestFitEventLineDropsExcerptsFirst(t *testing.T) {
 func TestStripToMetadataDropsExcerpts(t *testing.T) {
 	event := Event{Content: &ContentInfo{Retention: ContentRetentionFull, Included: true,
 		Excerpts: []ContentExcerpt{{Field: textscan.FieldPromptText, Text: "x"}}, ExcerptScan: &ExcerptScanInfo{Plan: "p"}}}
-	StripToMetadata(&event)
+	StripToMetadata(&event, nil)
 	if event.Content.Excerpts != nil || event.Content.ExcerptScan != nil {
 		t.Fatalf("content = %+v", event.Content)
 	}

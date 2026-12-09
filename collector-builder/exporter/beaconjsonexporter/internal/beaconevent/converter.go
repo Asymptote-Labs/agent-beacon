@@ -1469,7 +1469,9 @@ func GenAIToolFromAttrs(attrs map[string]interface{}) *GenAIToolInfo {
 	}
 	callID := ToolCallID(attrs)
 	if args, ok := AnyAttr(attrs, "gen_ai.tool.call.arguments", "beacon.gen_ai.tool.call.arguments", "function_args", "arguments"); ok {
-		tool.Call = &GenAIToolCallInfo{Arguments: args, ID: callID}
+		// OTel GenAI producers report arguments as the JSON text the model wrote. Decoded here, as
+		// every capture path keeps them, so sanitizing cuts each value rather than the whole text.
+		tool.Call = &GenAIToolCallInfo{Arguments: asymptoteobserve.DecodeToolArguments(args), ID: callID}
 	} else if callID != "" {
 		tool.Call = &GenAIToolCallInfo{ID: callID}
 	}

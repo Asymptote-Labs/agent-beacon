@@ -99,8 +99,8 @@ event alongside the usual `prompt.submitted` event. The event's
 continues. Live hooks and plugins record the link as the prompt is sent. The session-store
 syncs record it when they read the prompt back: `beacon endpoint <runtime> sync` for Claude
 Code, Codex CLI, OpenCode, Cline, Pi, Prime Agent, Factory Droid, GitHub Copilot CLI, Hermes
-Agent, DeepSeek Harness, fx, Grok Build, and Cursor, and `beacon endpoint openclaw sessions
-sync` for OpenClaw Gateway.
+Agent, DeepSeek Harness, fx, Grok Build, and Cursor, and `beacon endpoint integrations openclaw
+sessions sync` for OpenClaw Gateway.
 This lets you follow one task across runtimes in the runtime log or a forwarded
 destination, and threat rules can match on `e.handoff.*`.
 

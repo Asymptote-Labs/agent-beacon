@@ -1,0 +1,21 @@
+{
+  "hookEventName": "subagent_stop",
+  "sessionId": "3016fa48-796c-4e6d-b21f-52e991e5630f",
+  "cwd": "/private/tmp/grok-sa-cap/repo",
+  "workspaceRoot": "/private/tmp/grok-sa-cap/repo",
+  "timestamp": "2026-12-08T19:38:17.585959+00:00",
+  "transcriptPath": "/Users/dev/.grok/agent-host/projects/private-tmp-grok-sa-cap-repo/agent-transcripts/cf7ee78a-69dd-4082-9984-088d9ca492dc/subagents/3016fa48-796c-4e6d-b21f-52e991e5630f/3016fa48-796c-4e6d-b21f-52e991e5630f.jsonl",
+  "promptId": "0aa93519-3cd5-4f26-b8d9-dca3ad331677",
+  "permissionMode": "default",
+  "phase": "gate",
+  "subagentId": "3016fa48-796c-4e6d-b21f-52e991e5630f",
+  "subagentType": "general-purpose",
+  "stopHookActive": false,
+  "lastAssistantMessage": "math.py: 1\nREADME.md: 1\ntotal: 2",
+  "hook_event_name": "SubagentStop",
+  "session_id": "3016fa48-796c-4e6d-b21f-52e991e5630f",
+  "transcript_path": "/Users/dev/.grok/agent-host/projects/private-tmp-grok-sa-cap-repo/agent-transcripts/cf7ee78a-69dd-4082-9984-088d9ca492dc/subagents/3016fa48-796c-4e6d-b21f-52e991e5630f/3016fa48-796c-4e6d-b21f-52e991e5630f.jsonl",
+  "permission_mode": "default",
+  "stop_hook_active": false,
+  "last_assistant_message": "math.py: 1\nREADME.md: 1\ntotal: 2"
+}

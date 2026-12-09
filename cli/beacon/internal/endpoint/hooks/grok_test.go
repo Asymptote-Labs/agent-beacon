@@ -33,6 +33,13 @@ func TestInstallGrokHooksWritesManagedHookFile(t *testing.T) {
 		"PostToolUseFailure": "post-tool",
 		"Stop":               "stop",
 		"SessionEnd":         "session-end",
+		"SubagentStart":      "subagent-start",
+		"SubagentStop":       "subagent-stop",
+		"PreCompact":         "pre-compact",
+		"PostCompact":        "post-compact",
+	}
+	if len(hooks.Hooks) != len(wantCommands) {
+		t.Fatalf("Grok hook file wires %d events, want %d: %#v", len(hooks.Hooks), len(wantCommands), hooks.Hooks)
 	}
 	for eventName, commandName := range wantCommands {
 		groups := hooks.Hooks[eventName]
@@ -44,12 +51,18 @@ func TestInstallGrokHooksWritesManagedHookFile(t *testing.T) {
 			"--platform grok",
 			"--log '/tmp/runtime.jsonl'",
 			"--config '/tmp/config.json'",
-			commandName,
 		} {
 			if !strings.Contains(command, want) {
 				t.Fatalf("%s command missing %q:\n%s", eventName, want, command)
 			}
 		}
+		if !strings.HasSuffix(command, " "+commandName) {
+			t.Fatalf("%s command does not run %s:\n%s", eventName, commandName, command)
+		}
+	}
+	// Grok holds a subagent's turn open for up to 600 seconds of SubagentStop hooks by default.
+	if got := hooks.Hooks["SubagentStop"][0].Hooks[0].Timeout; got != 10 {
+		t.Fatalf("SubagentStop timeout = %d, want 10", got)
 	}
 }
 

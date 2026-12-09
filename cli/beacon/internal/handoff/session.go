@@ -49,6 +49,8 @@ type Source interface {
 type Filter struct {
 	Harness          string
 	Directory        string
+	Since            time.Time
+	Query            string
 	IncludeSubagents bool
 	// PromptlessLogSubagents has ListWithLog take a session only the runtime log has, and that has
 	// no recorded prompt, for a subagent: a child runtime the log names no parent for. `handoff
@@ -99,12 +101,21 @@ func listSessions(sources []Source, filter Filter) ([]Session, []*SourceError) {
 func filterSessions(found []Session, filter Filter) []Session {
 	var sessions []Session
 	within := directoryMatcher(filter.Directory)
+	query := strings.ToLower(filter.Query)
 	for _, session := range found {
 		if session.ID == "" || (filter.Harness != "" && session.Harness != filter.Harness) || (session.Subagent && !filter.IncludeSubagents) {
 			continue
 		}
 		if filter.Directory != "" && !within(session.Directory) {
 			continue
+		}
+		if !filter.Since.IsZero() && session.UpdatedAt.Before(filter.Since) {
+			continue
+		}
+		if query != "" {
+			if !strings.Contains(strings.ToLower(session.Title), query) && !strings.Contains(strings.ToLower(session.Directory), query) {
+				continue
+			}
 		}
 		sessions = append(sessions, session)
 	}

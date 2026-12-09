@@ -1483,6 +1483,7 @@ func TestClaudeNormalizerDoesNotAffectOtherHarnesses(t *testing.T) {
 		"generic-runtime",
 		"claude_agent_sdk",
 		"claude_web",
+		"claude_desktop",
 	} {
 		t.Run(serviceName, func(t *testing.T) {
 			record := plog.NewLogRecord()

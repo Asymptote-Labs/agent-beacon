@@ -1043,6 +1043,9 @@ func Uninstall(opts UninstallOptions) error {
 		for _, path := range runtimeLogFiles(cfg.LogPath) {
 			fail("remove "+path, os.Remove(path))
 		}
+		// What Beacon Cloud forwarding had confirmed describes those files, and holds staged lines
+		// copied from them.
+		fail("remove the forwarding ledger", asymptote.RemoveForwardLedger(cfg.LogPath))
 		// With the logs gone there is nothing left for the restricted mode to protect, and a
 		// marker left behind would narrow the log a later shared install starts.
 		if !cfg.UserMode {
@@ -1068,7 +1071,7 @@ func Uninstall(opts UninstallOptions) error {
 
 // runtimeLogFiles lists the runtime log and everything rotation has produced from it.
 //
-// Removing only runtime.jsonl left up to five rotated archives holding retained prompt text and
+// Removing only runtime.jsonl left every rotated archive holding retained prompt text and
 // command lines on disk after an uninstall that was not asked to keep logs -- the opposite of what
 // the operator requested, and invisible because the file they would check was gone.
 func runtimeLogFiles(logPath string) []string {

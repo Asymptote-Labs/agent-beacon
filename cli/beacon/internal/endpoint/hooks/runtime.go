@@ -37,7 +37,7 @@ type hookRuntime struct {
 
 func installRuntimeHooks(runtime hookRuntime, opts RuntimeOptions) (runtimeStatus, error) {
 	if !embedded.HasEmbeddedBinary() {
-		return runtimeStatus{}, fmt.Errorf("no hooks binary embedded")
+		return runtimeStatus{}, fmt.Errorf("no hooks binary embedded; run make build-hooks-current")
 	}
 	if err := embedded.ValidateArchitecture(); err != nil {
 		return runtimeStatus{}, fmt.Errorf("embedded hooks binary is not usable on this host: %w", err)
@@ -255,7 +255,7 @@ func writeEndpointHookBinary(userMode bool) (string, error) {
 		return "", err
 	}
 	_ = os.Remove(path)
-	return path, os.WriteFile(path, embedded.HooksBinary, 0755)
+	return path, os.WriteFile(path, embedded.HooksBinary(), 0755)
 }
 
 func endpointHookBinaryPath(userMode bool) (string, error) {

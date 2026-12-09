@@ -6,12 +6,12 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"io"
 	"os"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/asymptote"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/telemetry"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
@@ -130,10 +130,6 @@ const (
 	// 15 minutes, and not while a laptop sleeps), so a session that ended just before a scan is
 	// written just after it; history a manual sync writes is weeks old.
 	livePollMargin = maxLiveTraceGap
-	// maxLiveTraceArchives is how many numbered archives beside the log a scan looks through for
-	// the file it last read. Writers keep writer.DefaultRotateArchives; the margin covers a log
-	// configured to keep more.
-	maxLiveTraceArchives = 16
 )
 
 // recordLiveTraces sends cli_trace_recorded (source live) for the sessions any collector (hooks,
@@ -206,12 +202,15 @@ func liveTraceParts(logPath string, last telemetry.LiveTracePosition, logID stri
 		// read the live log from its start rather than every archive.
 		return []liveTracePart{{logPath, 0}}
 	}
-	// Rotated: path.1 is the newest archive. Every archive newer than the file last read is new
-	// throughout. When that file has rotated out of reach, every archive left is newer than it.
+	// Rotated: path.1 is the newest archive. Every archive of the local view newer than the file
+	// last read is new throughout. When that file has rotated out of the view, every archive in it is
+	// newer than it.
 	var newer []liveTracePart
 	var parts []liveTracePart
-	for i := 1; i <= maxLiveTraceArchives; i++ {
-		archive := fmt.Sprintf("%s.%d", logPath, i)
+	for i, archive := range writer.LocalViewLogPaths(logPath) {
+		if i == 0 {
+			continue // the live log, read last
+		}
 		if _, err := os.Lstat(archive); err != nil {
 			continue
 		}

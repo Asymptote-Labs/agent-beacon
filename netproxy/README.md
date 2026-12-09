@@ -1,0 +1,113 @@
+# beacon-netd
+
+`netproxy/` is a Go module for `beacon-netd`, a small proxy that runs on the laptop and reads the
+conversations desktop AI apps (Claude desktop, Granola, and AI chat sites in any browser) have
+with their servers, for apps that offer Beacon no hooks, plugin or session store to read.
+
+It is in development and not shipped in any Beacon package. This build reads Claude chats, from
+the Claude desktop app and from claude.ai in a browser, and writes Beacon events as JSON lines to
+a file or stdout. It does not write to Beacon's log or install anything yet.
+
+## How it works
+
+- **The PAC file.** macOS and browsers ask a proxy auto-config script, for every connection, whether
+  to use a proxy. The proxy serves one at `/proxy.pac` that sends HTTPS for the listed hosts to
+  `127.0.0.1:<port>` and everything else direct. Its answer for a listed host is
+  `PROXY 127.0.0.1:<port>; DIRECT`, so when the proxy is not running, apps connect directly.
+- **CONNECT.** An app asks the proxy to connect it to `host:443`. Hosts that are not on the list,
+  and any other port, are refused, so the proxy cannot be used to reach anything else, including
+  services on this machine.
+- **Decryption.** For a listed host the proxy completes the app's TLS handshake itself, with a
+  certificate signed on the spot by a certificate authority created on this machine (`ca/`), and
+  opens its own TLS connection to the real host. The app accepts that certificate only because
+  macOS has been told to trust the local CA. The CA key stays in a directory only its owner can
+  read. The CA signs TLS server certificates only, only for the listed hosts and never for an IP
+  address (name constraints macOS enforces), so its key cannot be used to impersonate any other
+  site.
+- **Relay.** Requests and replies are passed through unchanged, over HTTP/1.1 or HTTP/2. Streamed
+  replies (server-sent events) are forwarded piece by piece as they arrive, and WebSocket
+  connections are relayed byte for byte. A request on a listed host's connection must be for that
+  host.
+- **Which app.** For each connection the proxy asks the kernel which account owns the app's end
+  and, on macOS, which process uses it, then reads that process's program path (`attribution/`).
+  None of it is the app's own claim. A program inside `Claude.app` is the desktop app; anything
+  else is the site in a browser.
+- **Tap.** A copy of each request body, reply body and WebSocket message (reassembled and
+  decompressed) goes to a `proxy.Tap`. A tap that fails or panics stops observing; the relay
+  carries on.
+- **Holding a prompt.** A tap can ask to see a request's whole body before it is forwarded (a
+  `proxy.Gate`). The Claude adapter does this for the request that sends a prompt, so it has the
+  prompt before any of the reply arrives. This is also where a policy could refuse a prompt; this
+  build allows every one (`policy.AllowAll`) and makes no network request of its own.
+- **Reading the chat.** claude.ai speaks the Connect protocol with protobuf messages whose schema
+  is not published, so `adapter/claude` names fields by number, as found in recorded traffic. The
+  prompt comes from `PerformAction`; the reply, the summaries of the model's reasoning and the
+  tools it used come from the `StreamTimeline` stream the app keeps open. A reply is recorded only
+  for a prompt sent from this machine, not one the app watches arrive from another device.
+- **Events.** `emit/` writes `prompt.submitted`, `agent.reasoning`, `tool.invoked` and
+  `agent.response.completed`, shaped as the browser extension's chats are, with
+  `harness.collection_method` `proxy`, the account that owns the connection as `user`, and the
+  conversation as the session. Never headers, cookies or whole bodies. Writing happens apart from
+  the relay, so a slow disk drops events rather than slowing apps down.
+- **Bypass.** When an app refuses the proxy's certificate (it pins the vendor's own, or has not
+  picked up the local CA yet), that host is tunneled without decryption for that app for 24 hours.
+  Other apps on the same host are still read. Only the TLS alerts that reject a certificate count;
+  a client that hangs up or fails for another reason does not.
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `ca/` | The local CA: create, load, and sign short-lived certificates per host |
+| `proxy/` | Listener, PAC file, host list, tunnel, decryption, relay, tap, gate and WebSocket frame reader |
+| `attribution/` | The account, process and program behind each connection |
+| `wire/` | Protobuf messages read field by field, and Connect streams in both framings |
+| `adapter/` | Prompts and replies, independent of any app |
+| `adapter/claude/` | Claude chats from claude.ai traffic |
+| `policy/` | Where a build could refuse a prompt; `AllowAll` here |
+| `emit/` | Beacon events for each turn, written as JSON lines |
+| `cmd/beacon-netd/` | Development daemon |
+| `internal/` | Made-up claude.ai traffic and a fake claude.ai, for tests |
+| `e2e/` | The real proxy between real TLS clients and fake upstream servers on loopback |
+
+## Trying it on a Mac
+
+```sh
+cd netproxy
+go run ./cmd/beacon-netd -events /tmp/beacon-netd.jsonl
+```
+
+It decrypts `claude.ai` only (`-hosts` changes that), and `-trace` also prints one line per
+request to stderr, which helps check that an app's traffic reaches the proxy at all.
+
+The CA is created in `~/.beacon/netd-dev`, which must belong to you and be closed to other
+accounts; the daemon refuses a directory or key file that is not. The CA can sign only for the
+hosts it was created with, so adding a host outside them means deleting the CA and trusting a
+new one. In another terminal, trust the
+CA for TLS only and point the Wi-Fi service at the PAC file:
+
+```sh
+sudo security add-trusted-cert -d -r trustRoot -p ssl -k /Library/Keychains/System.keychain ~/.beacon/netd-dev/ca.pem
+sudo networksetup -setautoproxyurl Wi-Fi http://127.0.0.1:8899/proxy.pac
+```
+
+Then quit Claude completely and open it again, so it picks up the proxy, and send a message. The
+events appear in the file as the reply finishes.
+
+While the CA is trusted, anyone who can read its key can impersonate sites to this Mac, so undo
+both when you are done and delete the CA:
+
+```sh
+sudo networksetup -setautoproxystate Wi-Fi off
+sudo security delete-certificate -c "Beacon Local CA (development)" /Library/Keychains/System.keychain
+rm -rf ~/.beacon/netd-dev
+```
+
+## Tests
+
+```sh
+cd netproxy
+go vet ./... && go test -race ./...
+go test -run XXX -fuzz FuzzFrameReader ./proxy/
+go test -run XXX -fuzz FuzzTimeline ./adapter/claude/
+```

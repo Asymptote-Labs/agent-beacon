@@ -616,7 +616,7 @@ func TestCallAndResultAreDistinct(t *testing.T) {
 			}
 		case "c_mcp":
 			if w.Event.Action != "mcp.tool_invoked" || w.MCP != nil || w.Tool != nil || w.Message != "" || w.GenAI.Tool.Call.Result != "seven" ||
-				!strings.Contains(string(mustJSON(t, w.GenAI.Tool.Call.Arguments)), `\"id\":\"7\"`) {
+				!strings.Contains(string(mustJSON(t, w.GenAI.Tool.Call.Arguments)), `"id":"7"`) {
 				t.Errorf("MCP result: %s", mustJSON(t, w))
 			}
 		}
@@ -892,6 +892,170 @@ func TestMetadataRetention(t *testing.T) {
 	}
 }
 
+// testMetadataKey is a fixed key for tests, not a credential.
+const testMetadataKey = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+
+func writeMetadataKey(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "metadata-hash-key")
+	if err := os.WriteFile(path, []byte(testMetadataKey+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// Keyed metadata writes every digest as an HMAC, every size rounded up to a power of two and every
+// id keyed, the id findings cite included; omit writes no digest or size and keys ids the same way.
+// Analyzers still read the whole event.
+func TestMetadataHashKeyedAndOmit(t *testing.T) {
+	keyFile := writeMetadataKey(t)
+	digest, err := obs.NewMetadataDigest(obs.MetadataHashKeyed, []byte(testMetadataKey))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{obs.MetadataHashKeyed, obs.MetadataHashOmit} {
+		var shared []*pipeline.Event
+		p, s := newPipeline(t, Config{Retention: RetentionMetadata, MetadataHash: mode, MetadataHashKeyFile: keyFile}, reader{seen: &shared})
+		p.Handle(context.Background(), anthropic("c1", gateway.PhaseRequest, "", request))
+		p.Close()
+		hashed := 0
+		for _, e := range s.events() {
+			var line obs.Event
+			if err := json.Unmarshal(mustJSON(t, e), &line); err != nil {
+				t.Fatal(err)
+			}
+			if want := digest.EventID(lineID(t, *e.Written())); line.Event.ID != want || e.ID() != want {
+				t.Errorf("%s %s: written id %s, cited id %s, want %s", mode, line.Event.Action, line.Event.ID, e.ID(), want)
+			}
+			whole := e.Written().Content
+			if whole == nil || whole.Hash == "" {
+				continue
+			}
+			hashed++
+			c := line.Content
+			switch mode {
+			case obs.MetadataHashKeyed:
+				if c.Hash != digest.Hash(whole.Hash) || c.Bytes != digest.Size(whole.Bytes) || c.Bytes%64 != 0 {
+					t.Errorf("keyed %s: content %+v, whole %+v", line.Event.Action, c, whole)
+				}
+			case obs.MetadataHashOmit:
+				if c.Hash != "" || c.Bytes != 0 {
+					t.Errorf("omit %s: content %+v", line.Event.Action, c)
+				}
+			}
+		}
+		if hashed == 0 {
+			t.Fatalf("%s: no event carried a content hash to key", mode)
+		}
+		if prompt := shared[len(shared)-1].Beacon; prompt.Prompt.Text != "thanks, continue" {
+			t.Errorf("%s: analyzers read a stripped prompt: %+v", mode, prompt.Prompt)
+		}
+	}
+}
+
+func TestMetadataHashConfig(t *testing.T) {
+	keyFile := writeMetadataKey(t)
+	badKey := filepath.Join(t.TempDir(), "bad")
+	if err := os.WriteFile(badKey, []byte("secret-not-hex\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, cfg := range map[string]Config{
+		"keyed with full retention": {MetadataHash: obs.MetadataHashKeyed, MetadataHashKeyFile: keyFile},
+		"key file with full":        {MetadataHashKeyFile: keyFile},
+		"keyed without a key file":  {Retention: RetentionMetadata, MetadataHash: obs.MetadataHashKeyed},
+		"a key file with plain":     {Retention: RetentionMetadata, MetadataHashKeyFile: keyFile},
+		"unknown mode":              {Retention: RetentionMetadata, MetadataHash: "salted", MetadataHashKeyFile: keyFile},
+		"missing key file":          {Retention: RetentionMetadata, MetadataHash: obs.MetadataHashOmit, MetadataHashKeyFile: filepath.Join(t.TempDir(), "none")},
+		"a key that is not hex":     {Retention: RetentionMetadata, MetadataHash: obs.MetadataHashKeyed, MetadataHashKeyFile: badKey},
+	} {
+		_, err := New(cfg)
+		if err == nil {
+			t.Errorf("%s: accepted", name)
+			continue
+		}
+		if strings.Contains(err.Error(), "secret-not-hex") {
+			t.Errorf("%s: the error quotes the key file: %v", name, err)
+		}
+	}
+	for _, cfg := range []Config{{}, {Retention: RetentionMetadata}, {Retention: RetentionMetadata, MetadataHash: obs.MetadataHashPlain}} {
+		a, err := New(cfg)
+		if err != nil || a.SessionKey() != nil {
+			t.Errorf("%+v: %v, session key %v", cfg, err, a.SessionKey() != nil)
+		}
+	}
+	a, err := New(Config{Retention: RetentionMetadata, MetadataHash: obs.MetadataHashOmit, MetadataHashKeyFile: keyFile})
+	if err != nil || string(a.SessionKey()) != testMetadataKey {
+		t.Errorf("omit: %v, session key set %v", err, a != nil && a.SessionKey() != nil)
+	}
+}
+
+// finder reports one finding on every call it is shown.
+type finder struct{}
+
+func (finder) Name() string { return "finder" }
+func (finder) Analyze(context.Context, *pipeline.Turn) (pipeline.Report, error) {
+	return pipeline.Report{Findings: []pipeline.Finding{{Rule: "r", Severity: pipeline.SeverityLow}}}, nil
+}
+
+// A call that no header, gateway conversation or caller identity names is its own session, named by
+// the gateway's call id, which Portkey derives from the request body. With keyed or omit metadata no
+// record the gateway writes carries that id as sent, neither the call's session, nor its findings,
+// nor the record of a call that went through unrecorded; the call's two phases and a replica with
+// the same key still agree on its keyed session, and its findings carry the same keyed id.
+func TestMetadataHashKeysCallIDs(t *testing.T) {
+	keyFile := writeMetadataKey(t)
+	otherKey := filepath.Join(t.TempDir(), "other-key")
+	if err := os.WriteFile(otherKey, []byte(strings.Repeat("fedcba98", 8)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const id = "portkey-9f86d081884c7d659a2feaa0c55ad015"
+	anonymous := gateway.Client{UserAgent: "claude-cli/2.1.306"}
+	record := func(mode, key string) (written string, sessions []string, callIDs []string) {
+		t.Helper()
+		p, s := newPipeline(t, Config{Retention: RetentionMetadata, MetadataHash: mode, MetadataHashKeyFile: key}, finder{})
+		ctx := context.Background()
+		req := anthropic(id, gateway.PhaseRequest, "", request)
+		req.Client = anonymous
+		reply := anthropic(id, gateway.PhaseResponse, "", response)
+		reply.Client, reply.RequestBody, reply.Truncated = anonymous, []byte(request), true
+		p.Handle(ctx, req)
+		p.Handle(ctx, reply)
+		p.Unrecorded(&gateway.Call{Gateway: "test", ID: id, Phase: gateway.PhaseRequest, Client: gateway.Client{Address: "10.0.0.9"}}, gateway.Overloaded, "analysis slots")
+		p.Close()
+		var all strings.Builder
+		for _, r := range s.recs {
+			all.Write(mustJSON(t, r.Value))
+			if f, ok := r.Value.(pipeline.Finding); ok {
+				callIDs = append(callIDs, f.CallID)
+			}
+		}
+		for _, e := range s.events() {
+			sessions = append(sessions, e.Beacon.Session.ID)
+		}
+		return all.String(), slices.Compact(sessions), slices.Compact(callIDs)
+	}
+	written, sessions, callIDs := record(obs.MetadataHashPlain, "")
+	if !strings.Contains(written, id) || !slices.Equal(sessions, []string{"test:" + id}) || !slices.Equal(callIDs, []string{id}) {
+		t.Fatalf("plain: sessions %v, call ids %v", sessions, callIDs)
+	}
+	for _, mode := range []string{obs.MetadataHashKeyed, obs.MetadataHashOmit} {
+		written, sessions, callIDs := record(mode, keyFile)
+		if strings.Contains(written, strings.TrimPrefix(id, "portkey-")) {
+			t.Errorf("%s: a record carries the call id as sent: %s", mode, written)
+		}
+		if len(sessions) != 1 || len(callIDs) != 1 || sessions[0] != "test:"+callIDs[0] || !strings.HasPrefix(callIDs[0], obs.MetadataHashPrefix) {
+			t.Errorf("%s: sessions %v, call ids %v: want one session, test: and the findings' keyed call id", mode, sessions, callIDs)
+			continue
+		}
+		if _, replica, _ := record(mode, keyFile); !slices.Equal(replica, sessions) {
+			t.Errorf("%s: a replica with the same key named the call %v, not %v", mode, replica, sessions)
+		}
+		if _, other, _ := record(mode, otherKey); slices.Equal(other, sessions) {
+			t.Errorf("%s: another key named the call %v too", mode, other)
+		}
+	}
+}
+
 // reader is an analyzer after the events analyzer; it keeps the events it was shown.
 type reader struct{ seen *[]*pipeline.Event }
 
@@ -1136,7 +1300,7 @@ func TestAnExcerptPlanTheGatewayCannotUseIsNotPassedOver(t *testing.T) {
 }
 
 // A tool call's arguments are left to the written record too, and written as SanitizeEvent writes
-// them: redacted, and long ones within the size the writers keep.
+// them once decoded: redacted, and long ones within the size the writers keep.
 func TestArgumentsCompletedAtWrite(t *testing.T) {
 	for _, input := range []string{`{"command":"curl -H 'Authorization: Bearer sk-ant-api03-AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA' x"}`, `{"content":"` + strings.Repeat("y", 70000) + `"}`} {
 		body := `{"id":"msg_1","model":"m","content":[{"type":"tool_use","id":"t1","name":"Write","input":` + input + `}]}`
@@ -1156,13 +1320,131 @@ func TestArgumentsCompletedAtWrite(t *testing.T) {
 		eager.Raw = map[string]interface{}{"gateway.name": "test", "gateway.call_id": "c"}
 		genAI := *eager.GenAI
 		tool := *genAI.Tool
-		tool.Call = &obs.GenAIToolCallInfo{ID: "t1", Arguments: args}
+		tool.Call = &obs.GenAIToolCallInfo{ID: "t1", Arguments: obs.DecodeToolArguments(args)}
 		genAI.Tool = &tool
 		eager.GenAI = &genAI
 		eager.Truncated = false
 		eager = obs.SanitizeEvent(eager, maxEventBytes)
 		if got, want := string(mustJSON(t, e.Written())), string(mustJSON(t, eager)); got != want {
 			t.Errorf("written\n%.300s\nwant\n%.300s", got, want)
+		}
+	}
+}
+
+// An MCP tool's arguments are a field rules read, so its call carries them, decoded and redacted, on
+// the event analyzers read. Its result repeats them on the written record without the call's
+// target, so a rule on the arguments fires once, on the call, whether it reads the events as
+// analyzers do or as they are written. Arguments longer than a writer keeps of one string, with
+// padding ahead of what they ask for, are read as the hooks' are: each value cut, not the whole.
+func TestMCPArgumentsReadOnceOnTheCall(t *testing.T) {
+	const secret = "ghp_0123456789abcdefghijklmnopqrstuvwxyz"
+	pad := strings.Repeat("x", 3*obs.DefaultRawStringLimit)
+	call := `{"type":"tool_use","id":"k1","name":"mcp__iam__grant","input":{"description": "` + pad + `", "role": "admin", "token": "` + secret + `"}}`
+	reply := `{"id":"msg_1","model":"m","content":[` + call + `]}`
+	next := `{"model":"m","messages":[{"role":"user","content":"go"},{"role":"assistant","content":[` + call + `]},
+	  {"role":"user","content":[{"type":"tool_result","tool_use_id":"k1","content":"granted"}]}]}`
+	p, s := newPipeline(t, Config{})
+	p.Handle(context.Background(), anthropic("c1", gateway.PhaseResponse, "m", reply))
+	p.Handle(context.Background(), anthropic("c2", gateway.PhaseRequest, "m", next))
+	p.Close()
+	rule, err := threatrules.Compile(&threatrules.Rule{
+		ID: "admin-grant", Spec: threatrules.SupportedSpec, Version: 1, Title: "Admin grant",
+		Severity: obs.SeverityLow, Status: threatrules.StatusExperimental, Posture: threatrules.PostureDetect,
+		Emit:  threatrules.Emit{Reason: "admin"},
+		Match: `e.gen_ai.tool.call.arguments_text.contains("\"role\":\"admin\"")`,
+		Tests: []threatrules.Fixture{{
+			Name: "none", Verdict: threatrules.VerdictNoMatch,
+			Events: []threatrules.FixtureEvent{{Event: obs.Event{Event: obs.EventInfo{Action: "mcp.tool_invoked"}}}},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var analyzed, written []obs.Event
+	for _, e := range s.events() {
+		if e.Beacon.Event.Action == "mcp.tool_invoked" {
+			analyzed = append(analyzed, e.Beacon)
+			written = append(written, *e.Written())
+		}
+	}
+	if len(analyzed) != 2 {
+		t.Fatalf("mcp.tool_invoked events = %d, want the call and its result", len(analyzed))
+	}
+	for name, events := range map[string][]obs.Event{"analyzed": analyzed, "written": written} {
+		findings, err := threatrules.ScanEvents([]*threatrules.CompiledRule{rule}, events)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(findings) != 1 || findings[0].Events[0].MCP == nil || findings[0].Events[0].GenAI.Tool.Call.Result != nil {
+			t.Errorf("%s: %d findings, want one on the call", name, len(findings))
+		}
+		if line := string(mustJSON(t, events)); strings.Contains(line, secret) {
+			t.Errorf("%s: the token reached an event: %s", name, line)
+		}
+	}
+}
+
+// An MCP call padded past the size Beacon keeps of one event is written without its arguments and
+// with field_truncated set, and its analyzers read it the same way: a rule on the arguments misses
+// it on both, and a rule that asks field_truncated of a call naming an MCP tool finds it on both,
+// once. Its id is the whole event's, as the written line's is.
+func TestOversizedMCPArgumentsReadAsWritten(t *testing.T) {
+	var members []string
+	for i := range 40 {
+		members = append(members, fmt.Sprintf(`"a%02d": "%s"`, i, strings.Repeat("x", obs.DefaultRawStringLimit-100)))
+	}
+	call := `{"type":"tool_use","id":"k1","name":"mcp__iam__grant","input":{` + strings.Join(members, ", ") + `, "role": "admin"}}`
+	reply := `{"id":"msg_1","model":"m","content":[` + call + `]}`
+	p, s := newPipeline(t, Config{})
+	p.Handle(context.Background(), anthropic("c1", gateway.PhaseResponse, "m", reply))
+	p.Close()
+	var e *pipeline.Event
+	for _, ev := range s.events() {
+		if ev.Beacon.Event.Action == "mcp.tool_invoked" {
+			e = ev
+		}
+	}
+	if e == nil {
+		t.Fatal("no MCP call recorded")
+	}
+	line, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var written obs.Event
+	if err := json.Unmarshal(line, &written); err != nil {
+		t.Fatal(err)
+	}
+	if written.Event.ID != e.ID() {
+		t.Errorf("written id %s, want the whole event's %s", written.Event.ID, e.ID())
+	}
+	compile := func(id, match string) *threatrules.CompiledRule {
+		rule, err := threatrules.Compile(&threatrules.Rule{
+			ID: id, Spec: threatrules.SupportedSpec, Version: 1, Title: id,
+			Severity: obs.SeverityLow, Status: threatrules.StatusExperimental, Posture: threatrules.PostureDetect,
+			Emit:  threatrules.Emit{Reason: id},
+			Match: match,
+			Tests: []threatrules.Fixture{{Name: "none", Verdict: threatrules.VerdictNoMatch, Events: []threatrules.FixtureEvent{{}}}},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rule
+	}
+	onArguments := compile("admin-grant", `e.gen_ai.tool.call.arguments_text.contains("\"role\":\"admin\"")`)
+	heldBack := compile("mcp-call-held-back", `(e.mcp.server != "" || e.mcp.tool != "") && e.field_truncated`)
+	for name, event := range map[string]obs.Event{"analyzed": e.Beacon, "written": written} {
+		if event.GenAI != nil && event.GenAI.Tool != nil && event.GenAI.Tool.Call != nil && event.GenAI.Tool.Call.Arguments != nil {
+			t.Errorf("%s: arguments kept on an event too large to write whole", name)
+		}
+		for rule, want := range map[*threatrules.CompiledRule]int{onArguments: 0, heldBack: 1} {
+			findings, err := threatrules.ScanEvents([]*threatrules.CompiledRule{rule}, []obs.Event{event})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(findings) != want {
+				t.Errorf("%s: %s found %d, want %d", name, rule.Rule().ID, len(findings), want)
+			}
 		}
 	}
 }

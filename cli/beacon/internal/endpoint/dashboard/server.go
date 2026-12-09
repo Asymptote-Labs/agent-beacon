@@ -18,6 +18,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/inventory"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lensstore"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lifecycle"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/learning"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/pricing"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/tokens"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -252,6 +253,30 @@ func Handler(opts Options) (http.Handler, error) {
 		}
 		writeJSON(w, trace)
 	})
+	mux.HandleFunc("/api/trace/diff", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			methodNotAllowed(w)
+			return
+		}
+		q := r.URL.Query()
+		idA := strings.TrimSpace(q.Get("a"))
+		idB := strings.TrimSpace(q.Get("b"))
+		if idA == "" || idB == "" {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("trace ids a and b are required"))
+			return
+		}
+		diff, err := DiffTraces(opts.LogPath, idA, idB, TraceDiffOptions{UserMode: rulesUserMode})
+		if err != nil {
+			var notFound TraceNotFoundError
+			if errors.As(err, &notFound) {
+				writeError(w, http.StatusNotFound, err)
+				return
+			}
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		writeJSON(w, diff)
+	})
 	mux.HandleFunc("/api/lenses", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			methodNotAllowed(w)
@@ -303,7 +328,12 @@ func Handler(opts Options) (http.Handler, error) {
 		}
 		resp, err := ReadMemory(opts.LogPath, parseMemoryQuery(r))
 		if err != nil {
-			writeError(w, http.StatusInternalServerError, err)
+			code := http.StatusInternalServerError
+			var filterErr *learning.FilterError
+			if errors.As(err, &filterErr) {
+				code = http.StatusBadRequest
+			}
+			writeError(w, code, err)
 			return
 		}
 		writeJSON(w, resp)
@@ -609,6 +639,8 @@ func hookStatuses(logPath string, userMode bool) []HookStatus {
 	add("qwen", qwen.Installed, qwen.SettingsPath, qwen.BinaryPath, qwen.Message)
 	vscode := endpointhooks.VSCodeHookStatus(endpointhooks.VSCodeOptions{Level: level, LogPath: logPath, UserMode: userMode})
 	add("vscode", vscode.Installed, vscode.HooksPath, vscode.BinaryPath, vscode.Message)
+	amp := endpointhooks.AmpHookStatus(endpointhooks.AmpOptions{Level: level, LogPath: logPath, UserMode: userMode})
+	add("amp", amp.Installed, amp.PluginPath, amp.BinaryPath, amp.Message)
 	return out
 }
 

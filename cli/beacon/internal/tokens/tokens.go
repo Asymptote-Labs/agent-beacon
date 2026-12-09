@@ -720,10 +720,11 @@ func usageHarnessKey(harness string) string {
 // An unset method is not live: it is a log written before provenance existed, or an event Beacon
 // emitted about itself, and neither is evidence that a live channel covered the session. A
 // gateway sees each model call as it happens, so it is live; its events carry the gateway's own
-// endpoint, so they arbitrate only against poll events from that same endpoint.
+// endpoint, so they arbitrate only against poll events from that same endpoint. beacon-netd's
+// proxy reads each chat as the app sends it, so it is live too.
 func isLiveCollectionMethod(method string) bool {
 	switch method {
-	case schema.CollectionMethodHook, schema.CollectionMethodOTLP, schema.CollectionMethodPlugin, schema.CollectionMethodGateway:
+	case schema.CollectionMethodHook, schema.CollectionMethodOTLP, schema.CollectionMethodPlugin, schema.CollectionMethodGateway, schema.CollectionMethodProxy:
 		return true
 	}
 	return false

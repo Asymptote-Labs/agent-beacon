@@ -21,7 +21,6 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/handoff"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/managedprivacy"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/tokens"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/version"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -230,7 +229,12 @@ func runShare(cmd *cobra.Command) error {
 		return err
 	}
 	readAt := shareNow()
-	payload, err := buildSharePayload(subject)
+	plan, err := prepareShare(subject)
+	if err != nil {
+		return err
+	}
+	subject = plan.subject
+	payload, err := plan.payload()
 	if err != nil && !(shareOpts.follow && errors.Is(err, errShareNothingYet)) {
 		return err
 	}
@@ -266,13 +270,23 @@ func runShare(cmd *cobra.Command) error {
 		return err
 	}
 	if found {
-		if subject, payload, err = alignShareSource(subject, payload, state); err != nil {
+		var changed bool
+		if plan, changed, err = alignShare(plan, payload.ExternalID, state); err != nil {
 			return err
+		}
+		if changed {
+			subject = plan.subject
+			if payload, err = plan.payload(); err != nil {
+				return err
+			}
 		}
 		if cmd.Flags().Changed("visibility") {
 			payload.Trace.Visibility = shareOpts.visibility
 		}
 		keepSharedTitle(cmd, &payload)
+	}
+	if err := checkShareSecrets(ctx, payload.ExternalID, payload.Trace, payload.Events); err != nil {
+		return err
 	}
 	trace, err := client.PutTrace(ctx, payload.ExternalID, payload.Trace)
 	if err != nil {
@@ -331,7 +345,12 @@ func runShareRefresh(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	readAt := shareNow()
-	payload, err := buildSharePayload(subject)
+	plan, err := prepareShare(subject)
+	if err != nil {
+		return err
+	}
+	subject = plan.subject
+	payload, err := plan.payload()
 	if err != nil {
 		return err
 	}
@@ -350,11 +369,21 @@ func runShareRefresh(cmd *cobra.Command, args []string) error {
 	if !found {
 		return fmt.Errorf("%s is not shared yet: run `beacon share --session %s` first", payload.ExternalID, subject.session.ID)
 	}
-	if subject, payload, err = alignShareSource(subject, payload, state); err != nil {
+	plan, changed, err := alignShare(plan, payload.ExternalID, state)
+	if err != nil {
 		return err
+	}
+	if changed {
+		subject = plan.subject
+		if payload, err = plan.payload(); err != nil {
+			return err
+		}
 	}
 	keepSharedTitle(cmd, &payload)
 	pending := asymptoteobserve.ShareEventsAfter(payload.Events, state.LastEventID, state.MaxNumber)
+	if err := checkShareSecrets(ctx, payload.ExternalID, payload.Trace, pending); err != nil {
+		return err
+	}
 	trace, err := client.PutTrace(ctx, payload.ExternalID, payload.Trace)
 	if err != nil {
 		return err
@@ -452,35 +481,6 @@ func shareDirectory() (string, error) {
 	return abs, nil
 }
 
-// alignShareSource keeps a re-share or refresh on the source the trace was first built from. The
-// same session read from its runtime's store and from Beacon's runtime log has different event ids,
-// so uploading the other source would add a second copy of every event. When the server's last
-// event is not in this projection, the other source is tried; when neither has it, the upload is
-// refused rather than duplicated.
-func alignShareSource(subject shareSubject, payload sharePayload, state *asymptoteobserve.ShareTraceStateV1) (shareSubject, sharePayload, error) {
-	if state == nil || state.LastEventID == "" || hasShareEvent(payload.Events, state.LastEventID) {
-		return subject, payload, nil
-	}
-	var other shareSubject
-	if subject.fromLog {
-		// A session found in the log carries no store path, which store readers match on, so the
-		// store's own listing has to name it.
-		if dirs, err := shareStoreDirs(); err == nil {
-			if session, err := handoff.Find(handoffSources(dirs), subject.session.Harness, subject.session.ID); err == nil {
-				other = shareSubject{session: session}
-			}
-		}
-	} else if logSubject, err := resolveShareLog(subject.session); err == nil {
-		other = logSubject
-	}
-	if other.session.ID != "" {
-		if otherPayload, err := buildSharePayload(other); err == nil && hasShareEvent(otherPayload.Events, state.LastEventID) {
-			return other, otherPayload, nil
-		}
-	}
-	return subject, payload, fmt.Errorf("%s on beacon.sh was built from a different copy of this session than Beacon can read now (its store and the runtime log name events differently), so uploading it would duplicate every event; delete the shared trace and share it again to start over", payload.ExternalID)
-}
-
 // keepSharedTitle leaves an existing trace's title alone unless --title names a new one: the
 // derived title would otherwise replace one set with --title or renamed on beacon.sh. An omitted
 // title keeps the stored one, as an omitted visibility does.
@@ -490,15 +490,6 @@ func keepSharedTitle(cmd *cobra.Command, payload *sharePayload) {
 	}
 }
 
-func hasShareEvent(events []asymptoteobserve.TraceEventV1, id string) bool {
-	for _, e := range events {
-		if e.ID == id {
-			return true
-		}
-	}
-	return false
-}
-
 // shareSubject is a session to share and, when it came from the runtime log, its events.
 type shareSubject struct {
 	session   handoff.Session
@@ -506,6 +497,9 @@ type shareSubject struct {
 	logEvents []schema.Event
 	// selectedBy says how the session was chosen (see shareResult.SelectedBy).
 	selectedBy string
+	// alternate reads the session from its store the other way its runtime's source can
+	// (handoff.AlternateEvents): the way that names the events of the trace being continued.
+	alternate bool
 }
 
 func shareSourceNote(subject shareSubject) string {
@@ -827,7 +821,18 @@ func shareEvents(subject shareSubject) (shareSubject, []schema.Event, error) {
 	if err != nil {
 		return subject, nil, err
 	}
-	events, err := handoff.Events(handoffSources(dirs), subject.session)
+	sources := handoffSources(dirs)
+	var events []schema.Event
+	if subject.alternate {
+		var ok bool
+		if events, ok, err = handoff.AlternateEvents(sources, subject.session); err == nil && !ok {
+			// The session can no longer be read the other way: it is read the one way it can be.
+			subject.alternate = false
+		}
+	}
+	if !subject.alternate {
+		events, err = handoff.Events(sources, subject.session)
+	}
 	if err == nil {
 		return subject, events, nil
 	}
@@ -858,28 +863,56 @@ func shareHasProjectable(events []schema.Event) bool {
 	return false
 }
 
-// shareMetadataOnly reports whether this endpoint forwards to Beacon Cloud in Metadata-only mode
-// (user or system mode), or has a system-mode privacy mode this user cannot read. A share then
-// leaves out what forwarding leaves out, so publishing a session never sends more than the
-// endpoint's privacy mode allows.
-func shareMetadataOnly() bool {
-	_, mode := shareAutoCloud()
-	return mode == managedprivacy.MetadataOnly
+// sharePlan is one upload of a session: the copy of it that was read (subject, with its events),
+// what this endpoint's forwarding does with content, and the key the trace names its events under
+// (nil: by their own ids; see share_ids.go).
+type sharePlan struct {
+	subject shareSubject
+	events  []schema.Event
+	fwd     shareForwarding
+	key     []byte
 }
 
-func buildSharePayload(subject shareSubject) (sharePayload, error) {
+// prepareShare reads subject's events and plans their upload under the key proposedShareKey gives
+// the trace; alignShare settles it against what beacon.sh holds before anything is added to an
+// existing trace.
+func prepareShare(subject shareSubject) (sharePlan, error) {
 	subject, events, err := shareEvents(subject)
+	if err != nil {
+		return sharePlan{}, err
+	}
+	fwd := currentShareForwarding()
+	key, err := proposedShareKey(asymptoteobserve.ShareExternalID(subject.session.Harness, subject.session.ID), fwd)
+	if err != nil {
+		return sharePlan{}, err
+	}
+	return sharePlan{subject: subject, events: events, fwd: fwd, key: key}, nil
+}
+
+// payload builds what the plan uploads. A Metadata-only endpoint shares what its forwarding leaves
+// of each event, with digests and sizes as its metadata hash mode writes them (keyed under the
+// trace's key), so publishing a session never sends more than the endpoint's privacy mode allows.
+func (p sharePlan) payload() (sharePayload, error) {
+	session, events := p.subject.session, p.events
+	sort.SliceStable(events, func(i, j int) bool { return shareEventTime(events[i]).Before(shareEventTime(events[j])) })
+	var metadata *asymptoteobserve.MetadataDigest
+	if p.fwd.metadataOnly {
+		var err error
+		if metadata, err = asymptoteobserve.NewMetadataDigest(p.fwd.hash, p.key); err != nil {
+			return sharePayload{}, err
+		}
+	}
+	metadataOnly := metadata != nil
+	eventIDs, err := shareIDDigest(p.key)
 	if err != nil {
 		return sharePayload{}, err
 	}
-	session := subject.session
-	sort.SliceStable(events, func(i, j int) bool { return shareEventTime(events[i]).Before(shareEventTime(events[j])) })
-	metadataOnly := shareMetadataOnly()
 	bundle := asymptoteobserve.BuildShareBundle(events, asymptoteobserve.ShareOptions{
 		WorkingDirectory: session.Directory,
 		BeaconVersion:    version.GetVersion(),
 		GeneratedAt:      shareNow(),
-		MetadataOnly:     metadataOnly,
+		Metadata:         metadata,
+		EventIDs:         eventIDs,
 	})
 	if len(bundle.Events) == 0 {
 		return sharePayload{}, fmt.Errorf("%s session %s %w", session.Harness, session.ID, errShareNothingYet)

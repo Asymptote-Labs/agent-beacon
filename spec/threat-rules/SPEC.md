@@ -1,4 +1,4 @@
-# Threat Rules — Specification (v2.1)
+# Threat Rules — Specification (v2.3)
 
 An open detection-rule format for AI-agent security threats, native to the Beacon
 endpoint event schema. A rule is a YAML document whose match conditions are
@@ -9,7 +9,7 @@ This is the "Sigma for agent telemetry" layer: the rule format and corpus are op
 evaluation engine that consumes them may be separate (and closed). Any engine that
 produces the same `verdict` for a rule's fixtures conforms to this spec.
 
-- Spec version: `threat-rules/v2.0` (see `VERSION` and [Versioning](#versioning)).
+- Spec version: `threat-rules/v2.3` (see `VERSION` and [Versioning](#versioning)).
 - Canonical event schema: the Beacon endpoint event
   (`pkg/asymptoteobserve` `Event`, `schema_version: "1.0"`).
 - Machine-readable structural schemas (JSON Schema, draft 2020-12): `schema.json` for a
@@ -81,7 +81,7 @@ Exactly one of `match` or `correlation` must be present. Required:
 | Field | Required | Type / values | Meaning |
 |---|---|---|---|
 | `id` | yes | string `^[a-z0-9][a-z0-9-]*$` | Stable unique identity. Unique across the pack. Flows to `policy.id` on a finding. |
-| `spec` | no | `threat-rules/v<major>[.<minor>]` (default `threat-rules/v1`) | Minimum spec version the rule needs. Required when the rule uses a feature added after v1: v1.1 or later for `correlation.order`, v1.2 or later for `e.command.parsed_commands`, v2.0 or later for its `args`, `cwd`, `file_reads`, `file_writes`, `script_sends`, `socket_redirects`, `runs_read`, `span`, `earlier_stages` and `later_stages`, for `e.command.parsed_incomplete`, and for a call to a [predicate](#predicates), v2.1 or later for `e.content.excerpts` and `e.content.excerpt_scan`. See [Versioning](#versioning). |
+| `spec` | no | `threat-rules/v<major>[.<minor>]` (default `threat-rules/v1`) | Minimum spec version the rule needs. Required when the rule uses a feature added after v1: v1.1 or later for `correlation.order`, v1.2 or later for `e.command.parsed_commands`, v2.0 or later for its `args`, `cwd`, `file_reads`, `file_writes`, `script_sends`, `socket_redirects`, `runs_read`, `span`, `earlier_stages` and `later_stages`, for `e.command.parsed_incomplete`, and for a call to a [predicate](#predicates), v2.1 or later for `e.content.excerpts` and `e.content.excerpt_scan`, v2.2 or later for `e.gen_ai.tool.call.arguments_text`, v2.3 or later for `package_installs` on an entry of `e.command.parsed_commands`. See [Versioning](#versioning). |
 | `version` | yes | int ≥ 1 | Rule content revision; bump on logic change. |
 | `title` | yes | string | Human-readable name. Flows to `policy.name`. |
 | `description` | no | string | Documentation only; never evaluated. |
@@ -172,6 +172,39 @@ the steps in both orders still fires once. A single event never satisfies two st
   `http` or `https` URL with a host — and its `content`
   marker, if present, is `included` with a `retention` other than `metadata`. The
   reference derivation is `threatrules.ToolResultText`.
+- `e.gen_ai.tool.call.arguments_text` (since v2.2; a rule that selects it MUST declare
+  `spec: threat-rules/v2.2` or later) is derived under the same rules (computed, never read from
+  input, secret redaction, empty unless the `content` marker, if present, is `included` with a
+  `retention` other than `metadata`). It is `gen_ai.tool.call.arguments` as one canonical text,
+  whichever form a capture path kept: a string is read as JSON text, any other value is encoded
+  as JSON, and what decodes is encoded again compactly (no whitespace between tokens), object
+  members in ascending byte order of their names, numbers as IEEE 754 doubles written as
+  ECMAScript's `JSON.stringify` writes them (`10.0` and `1e1` are `10`), and strings escaping
+  only `"`, `\`, control characters, U+2028 and U+2029 (as Go's `encoding/json` does with HTML
+  escaping off, so `<`, `>` and `&` stay as written); what decodes to a string is that
+  string, trimmed, and JSON `null` is the empty string; a string that is not JSON text (a
+  free-form input) is used as is, trimmed. Each string value (never a member's name) is passed
+  through the event writer's secret redaction and capped at 4096 bytes before it is encoded;
+  the whole text is then redacted again and capped at 65536 bytes. The cap is per value
+  because members are in sorted order: under a cap on the joined text, values under names that
+  sort first would push every member after them out of the field, and padding a call's
+  arguments would hide what it asks for. A writer SHOULD keep JSON-text arguments decoded
+  (`asymptoteobserve.DecodeToolArguments`), so that cutting each string cuts each value and not
+  the whole document. It is the empty string
+  unless the event names the MCP tool it calls: `mcp.server` or `mcp.tool` is set. That is
+  every event a rule on `mcp.server` or `mcp.tool` reads, whatever its action and whether or
+  not it also carries a result, so a rule on both fires on the same events; an event that
+  repeats a call's arguments without its target (a gateway's or a transcript's result of the
+  call) gets nothing. Every other tool's arguments are read where they are bound
+  (`command.command`, `file.path`, `tool.path`). It is not a presented field: no excerpts
+  extend it. An event too large for a writer's line holds its arguments back (it is written
+  with `field_truncated` true and without `gen_ai.tool.call.arguments`), and the field is then
+  empty: padding a call past that size hides its arguments from every rule. A rule that must
+  not miss a call's arguments therefore also matches an event that names the MCP tool and has
+  `field_truncated` set, as a rule on `e.command.parsed_commands` asks
+  `e.command.parsed_incomplete` before it concludes anything from what is missing. The
+  reference derivation is `threatrules.ToolCallArgumentsText`, and the canonical text
+  `asymptoteobserve.CanonicalToolArguments`.
 - Presented fields (v2.1). A writer keeps only the first 4 KiB of `prompt.text`,
   `gen_ai.tool.description` and `command.output` and cuts each string of
   `gen_ai.tool.call.result`; it may keep, in `content.excerpts`, pieces of the whole redacted
@@ -225,8 +258,9 @@ the steps in both orders still fires once. A single event never satisfies two st
   `exec`, `nohup`, `time`, `sudo` and `env` with their options and `NAME=value` words, and,
   since v2.0, `timeout`, `nice`, `ionice`, `stdbuf`, `doas`, `torsocks`, `proxychains`,
   `proxychains4`, `caffeinate`, `setsid` and `chronic` with their options and `timeout`'s
-  duration, and the runners `uv run`, `poetry run`, `pipenv run`, `bundle exec` and
-  `mise exec ... --`, which start the command in a project's environment; each is recognized
+  duration, and the runners `uv run`, `poetry run`, `pipenv run`, `bundle exec`,
+  `mise exec ... --` and, since v2.3, `beacon packages run ... --`, which start the command in a
+  project's environment or after a check; each is recognized
   by its base name so `/usr/bin/env` is `env`; since v2.0 a word whose value is unknown
   still names a program when what follows its last `/` is written out in letters, digits and
   `._+-@`, so `~/bin/tool`, `$HOME/go/bin/tool` and `"$dir"/tool` are `tool`, and a lone `[`
@@ -253,6 +287,7 @@ the steps in both orders still fires once. A single event never satisfies two st
   `file_reads` and
   `script_sends` (the files it evidently takes as input and the ones its inline script
   sends, below), `socket_redirects` (its redirections to a network pseudo-file, below),
+  `package_installs` (the packages it installs by name, below),
   `runs_read` and `span` (whether the command line it hands on was read, and the part of
   the line that can decide what it runs, below),
   `pipeline` (shared by the stages of one
@@ -552,6 +587,53 @@ the steps in both orders still fires once. A single event never satisfies two st
   the `cat` entry `{/dev/tcp/h/1, write}`. A later `exec` that closes the descriptor or
   points it elsewhere ends that. The same path as a word of a command is not a redirection.
   The reference derivation is `shellcmd.Read` (`Line.Sockets`).
+- `package_installs` (since v2.3; a rule that selects it MUST declare
+  `spec: threat-rules/v2.3` or later) on an entry of `e.command.parsed_commands` lists the
+  packages the command asks a package manager to install by name, each
+  `{ecosystem, spec, name, version, source, registry}`, in the order the command names them
+  (the value of an option that names a package, in its place among the operands: pip's `-e`,
+  uv's `--from`, `--with` and `--with-editable`, pipx's `--spec` and `--preinstall`).
+  The commands are, by `name`: `npm` with the subcommand `install` (or `i`, `in`, `add` and
+  npm's other spellings of install), `pnpm` with `add`, `install` or `i`, `yarn` with `add`
+  (also `yarn global add`), `bun` with `add`, `a`, `install` or `i`; `pip` (and `pip3`,
+  `pip3.12`, ...) and `python -m pip` with `install`, `uv` with `add`, `pip install` or
+  `tool install`, `poetry add`, `pipx install`; `cargo add` and `cargo install` (after a
+  `+toolchain`); `go get` and `go install`. Options before the subcommand are skipped, and so
+  are the values of the package manager's options that take one (a JavaScript package
+  manager's install options too, which it reads there; the interpreter's `-W` and `-X` before
+  `-m pip`); any other option is read as a flag. A short option cluster is read as getopt reads it: its letters are flags up to
+  the first that takes a value, whose value is the rest of the cluster or else the next word
+  (`-qr requirements.txt`, `-rrequirements.txt`). Each operand that reads as a package of the ecosystem is an entry, and so is the
+  value of an option that names a package (pip's `-e`/`--editable`, uv's `--from`, `--with`
+  and `--with-editable`, pipx's `--spec` and `--preinstall`); an operand whose value the parse cannot know (`"$PKG"`)
+  is left out, and an install from a manifest or a lockfile (`npm ci`, `npm install` alone,
+  `pip install -r requirements.txt`) has none. `ecosystem` is `npm`, `pypi`, `cargo` or
+  `golang`. `spec` is the operand without its quotes. `source` is `git` for a git spec
+  (`git+...`, `ssh://...`, `git@host.tld:path`, `github:user/repo`, npm's `user/repo`,
+  cargo's `--git`; a scheme in any case), `url` for an `http`
+  or `https` URL (for PyPI any `scheme://` URL but `file:`), an archive's included, `path` for
+  a file, a directory or a local archive (`.`, `./x`, `~/x`, `file:`, `.tgz`, `.whl`, cargo's
+  `--path`, a Go pattern of the current module), and `registry` otherwise. A PyPI spec that
+  starts with a name (and extras) and `@` is PEP 508's `name @ <reference>` or poetry's and
+  uv's `name@<version>`: its `name` is kept and its `source` is the reference's when that is a
+  git spec, a URL or a path, so `lib @ file:///src/lib` is a `path` and
+  `pkg @ https://host/pkg.zip` a `url`; otherwise what follows the `@` is the `version`
+  (`requests@~2.31`). Any other spec that is a whole git spec, URL or path is read as one
+  before any `@` in it (a ref, an SSH user: `git+ssh://git@host/repo.git@v1`).
+  `name` is the package's name: for PyPI lowercased with each run of `-`, `_` and `.` made one
+  `-`, as the index compares names, and otherwise as written (an npm scope included, a Go
+  module or package path); for a source other than `registry` it is the name the spec gives
+  (`lib @ git+https://...`), else `""`. An npm alias (`alias@npm:real@2`) is the package it
+  installs. `version` is what the spec asks for after the name, as written (`^4`, `>=2,<3`,
+  `v0.9.1`, `latest`; cargo's `--version`), else `""`. `registry` is the registry or index the
+  command names in place of the default one, as written, else `""`: npm-style `--registry`,
+  before or after the subcommand; pip's and uv's `--index-url` (`-i`) and `--default-index`;
+  poetry's `--source`; cargo's `--registry` or `--index`. When the command gives several, the
+  last one, as the package managers read them (one after the subcommand over one before it).
+  uv's `--index` is tried before the default index and, given twice, the first one first: the
+  first `--index` is the registry when there is one. `--extra-index-url` adds an index beside the default one and is not
+  the registry. Go's `all`, `std` and `cmd`, and a Go path whose first element is not a domain
+  name, are not entries. The reference derivation is `shellcmd.Read` (`Line.Installs`).
 - `runs_read` (since v2.0; a rule that selects it MUST declare `spec: threat-rules/v2.0` or
   later) on an entry of `e.command.parsed_commands` is true when the command hands a command
   line to another program to run (a shell's `-c` script, the here-document it reads or the
@@ -900,6 +982,14 @@ v1.2 set a rule that declares v2.0 aside like any newer rule.
 
 ### Changelog
 
+- **v2.3**: `package_installs` on each entry of `e.command.parsed_commands`: the packages a
+  command asks npm, pnpm, yarn, bun, pip, uv, poetry, pipx, cargo or go to install by name
+  ([CEL contract](#cel-contract)). A rule that selects it declares v2.3; every v2.2 rule keeps
+  its meaning. `name` and every other fact of an entry find the command behind
+  `beacon packages run [options] --`, which runs an install only after checking it.
+- **v2.2**: the derived field `e.gen_ai.tool.call.arguments_text`, an MCP tool call's arguments
+  as canonical text, on the events that name the tool ([CEL contract](#cel-contract)). A rule
+  that selects it declares v2.2; every v2.1 rule keeps its meaning.
 - **v2.1**: `e.prompt.text`, `e.gen_ai.tool.description`, `e.gen_ai.tool.call.result_text`
   and `e.command.output` are presented with the excerpts a writer kept past its cut
   to an expression whose condition on the field is presentable, and as written to any other

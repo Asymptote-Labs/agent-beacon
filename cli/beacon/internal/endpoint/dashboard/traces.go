@@ -341,9 +341,42 @@ func readTraceAggregates(path string, query EventQuery) (map[string]*traceAggreg
 	if err != nil {
 		return nil, err
 	}
-	SortRecordsAppendOrder(result.Events)
+	traces := traceAggregatesFromRecords(result.Events)
+	if len(traces) == 0 || !traceQueryFiltersSharing(query) {
+		return traces, nil
+	}
+
+	// Event filters select traces and shape their summaries, but sharing is trace-level
+	// bookkeeping. Fold the complete timeline separately and copy only its sharing result so
+	// an older session.shared record (or activity outside the selected window) is not lost.
+	full, err := ReadEvents(path, EventQuery{NoLimit: true})
+	if err != nil {
+		return nil, err
+	}
+	selected := full.Events[:0]
+	for _, record := range full.Events {
+		if _, ok := traces[traceProjectionID(record.Event)]; ok {
+			selected = append(selected, record)
+		}
+	}
+	full.Events = selected
+	fullTraces := traceAggregatesFromRecords(full.Events)
+	for id, trace := range traces {
+		if complete := fullTraces[id]; complete != nil {
+			trace.summary.Sharing = complete.summary.Sharing
+		}
+	}
+	return traces, nil
+}
+
+func traceQueryFiltersSharing(query EventQuery) bool {
+	return len(activeFilters(query)) != 0
+}
+
+func traceAggregatesFromRecords(records []EventRecord) map[string]*traceAggregate {
+	SortRecordsAppendOrder(records)
 	folds := map[string]*traceFold{}
-	for _, record := range result.Events {
+	for _, record := range records {
 		event := record.Event
 		id := traceProjectionID(event)
 		fold := folds[id]
@@ -357,7 +390,7 @@ func readTraceAggregates(path string, query EventQuery) (map[string]*traceAggreg
 	for id, fold := range folds {
 		traces[id] = &traceAggregate{summary: fold.summary(), events: fold.builder.Events()}
 	}
-	return traces, nil
+	return traces
 }
 
 // traceEventFromRecord is the trace projection of one log record; the line's ID names an event

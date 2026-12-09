@@ -6,13 +6,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/tokens"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
@@ -133,50 +133,76 @@ func ReadEventsAppendOrder(path string, query EventQuery) ([]schema.Event, error
 //     over that method (tokens.LiveCaptureKey), so the live/poll cutover is where the
 //     live channel started capturing the session rather than where the window starts
 //     or where its first usage record landed.
+//
+// The pass streams the log and keeps only what it returns, without the raw lines, then
+// puts that in append order (SortRecordsAppendOrder). Buffering every event of the log
+// first, decoded and raw, held several times the log's size for a report that usually
+// asks for a slice of it.
 func ReadTokenEventsAppendOrder(path string, query EventQuery) ([]schema.Event, []schema.Event, error) {
 	query, err := resolveSessionState(path, query)
 	if err != nil {
 		return nil, nil, err
 	}
-	result, err := ReadEvents(path, EventQuery{NoLimit: true})
-	if err != nil {
-		return nil, nil, err
-	}
-	SortRecordsAppendOrder(result.Events)
-	events := make([]schema.Event, 0, len(result.Events))
-	contexts := make([]schema.Event, 0)
+	// For each live capture key: first is its first event in append order, which places the key
+	// among the others; start is its earliest event by capture time, the first in append order
+	// among those at that time, which the report receives.
 	type liveStart struct {
-		ts    time.Time
-		event schema.Event
+		at           time.Time
+		first, start EventRecord
 	}
-	liveStarts := map[string]liveStart{}
-	var liveOrder []string
-	for _, record := range result.Events {
+	var matched, sessionContexts []EventRecord
+	liveStarts := map[string]*liveStart{}
+	err = streamEventRecords(path, func(record EventRecord) error {
+		record.Parsed, _ = asymptoteobserve.ParseTimestamp(record.Event.Timestamp)
+		record.WazuhLevel = WazuhLevel(record.Event.Event.Action)
 		if record.Event.Event.Action == "session.context" {
-			contexts = append(contexts, record.Event)
-		} else if key, ts, ok := tokens.LiveCaptureKey(record.Event); ok {
-			if current, seen := liveStarts[key]; !seen {
-				liveStarts[key] = liveStart{ts: ts, event: record.Event}
-				liveOrder = append(liveOrder, key)
-			} else if ts.Before(current.ts) {
-				liveStarts[key] = liveStart{ts: ts, event: record.Event}
+			sessionContexts = append(sessionContexts, record)
+		} else if key, at, ok := tokens.LiveCaptureKey(record.Event); ok {
+			if live := liveStarts[key]; live == nil {
+				liveStarts[key] = &liveStart{at: at, first: record, start: record}
+			} else {
+				if recordBefore(record, live.first) {
+					live.first = record
+				}
+				if at.Before(live.at) || at.Equal(live.at) && recordBefore(record, live.start) {
+					live.at, live.start = at, record
+				}
 			}
 		}
 		if matchesQuery(record, query) {
-			events = append(events, record.Event)
+			matched = append(matched, record)
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, nil, err
 	}
-	for _, key := range liveOrder {
-		contexts = append(contexts, liveStarts[key].event)
+	SortRecordsAppendOrder(matched)
+	SortRecordsAppendOrder(sessionContexts)
+	starts := make([]*liveStart, 0, len(liveStarts))
+	for _, live := range liveStarts {
+		starts = append(starts, live)
+	}
+	sort.Slice(starts, func(i, j int) bool { return recordBefore(starts[i].first, starts[j].first) })
+	events := make([]schema.Event, len(matched))
+	for i := range matched {
+		events[i] = matched[i].Event
+	}
+	contexts := make([]schema.Event, 0, len(sessionContexts)+len(starts))
+	for _, record := range sessionContexts {
+		contexts = append(contexts, record.Event)
+	}
+	for _, live := range starts {
+		contexts = append(contexts, live.start.Event)
 	}
 	return events, contexts, nil
 }
 
-// StreamEvents reads every event from the runtime log and its rotated archives in
-// chronological (append) order and invokes fn for each, with no limit and no result
-// buffering. Rule evaluation (beacon scan) needs the full, ordered stream — ReadEvents
-// caps results and sorts newest-first, which is wrong for ordered correlation. Malformed
-// lines are skipped; a missing active log is not an error. If fn returns an error,
+// StreamEvents reads every event from the runtime log and its rotated archives in the local view
+// (writer.LocalViewLogPaths) in chronological (append) order and invokes fn for each, with no
+// limit and no result buffering. Rule evaluation (beacon scan) needs the full, ordered stream —
+// ReadEvents caps results and sorts newest-first, which is wrong for ordered correlation.
+// Malformed lines are skipped; a missing active log is not an error. If fn returns an error,
 // streaming stops and returns it.
 func StreamEvents(path string, fn func(schema.Event) error) error {
 	return streamEventRecords(path, func(record EventRecord) error {
@@ -737,32 +763,32 @@ func (s eventSource) lineID(line int) string {
 	return fmt.Sprintf("archive-%d-line-%d", s.archive, line)
 }
 
+// eventSources lists the files of the runtime log at path the dashboard reads, the live file first
+// and then its archives, newest first: writer.LocalViewLogPaths, skipping archives that do not
+// exist. An archive keeps its own number, which event IDs carry, even with a gap below it.
 func eventSources(path string) []eventSource {
-	sources := []eventSource{{path: path}}
-	dir := filepath.Dir(path)
-	base := filepath.Base(path)
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return sources
-	}
-	prefix := base + "."
-	var archives []eventSource
-	for _, entry := range entries {
-		name := entry.Name()
-		suffix, ok := strings.CutPrefix(name, prefix)
-		if !ok {
-			continue
+	return logSources(path, writer.LocalViewLogPaths(path))
+}
+
+// retainedSources is eventSources over every file the rotation keeps (writer.RetainedLogPaths).
+// Only the local history store reads it: it is the durable local record, and its catch-up reads
+// each file once, so it can follow the log as far as rotation keeps it rather than record a gap
+// whenever a file leaves the local view before a catch-up reached it.
+func retainedSources(path string) []eventSource {
+	return logSources(path, writer.RetainedLogPaths(path))
+}
+
+// logSources is the live log at path and, of paths (path's archives numbered by their index), those
+// that exist.
+func logSources(path string, paths []string) []eventSource {
+	sources := make([]eventSource, 0, len(paths))
+	sources = append(sources, eventSource{path: path})
+	for archive := 1; archive < len(paths); archive++ {
+		if _, err := os.Lstat(paths[archive]); err == nil {
+			sources = append(sources, eventSource{path: paths[archive], archive: archive})
 		}
-		index, err := strconv.Atoi(suffix)
-		if err != nil || index <= 0 {
-			continue
-		}
-		archives = append(archives, eventSource{path: filepath.Join(dir, name), archive: index})
 	}
-	sort.Slice(archives, func(i, j int) bool {
-		return archives[i].archive < archives[j].archive
-	})
-	return append(sources, archives...)
+	return sources
 }
 
 func findSource(sources []eventSource, archive int) (eventSource, bool) {

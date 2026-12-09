@@ -3,6 +3,7 @@ package learning
 import (
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -109,5 +110,71 @@ func learningSearchCollections(store *Store) []struct {
 			}
 			return ids, err
 		}},
+	}
+}
+
+// Free-text search finds a memory or candidate by its applicability and tags, but not by the
+// default applicability sentence or the beacon tag nearly every record carries.
+func TestLearningSearchMatchesApplicabilityAndTags(t *testing.T) {
+	store := Open(filepath.Join(t.TempDir(), "memory.db"))
+	project := asymptoteobserve.LearningProjectV1{ID: "project"}
+	for _, row := range []struct {
+		id, kind, applicability string
+		tags                    []string
+	}{
+		{id: "by-applicability", kind: "gotcha", applicability: "when package smoke fails on macOS"},
+		{id: "by-tag", kind: "gotcha", tags: []string{"xcode"}},
+		// Tags a person chose that happen to start like the defaults.
+		{id: "hand-tagged", kind: "gotcha", tags: []string{"beacon", "gotcha", "signing"}},
+		{id: "defaults", kind: "workflow", applicability: defaultWorkflowApplicability, tags: defaultTags("workflow", "claude_code")},
+	} {
+		if err := store.PutCandidate(asymptoteobserve.LearningCandidateV1{
+			ID: row.id, Project: project, State: "candidate", Kind: row.kind, Title: "Lesson", Body: "Body",
+			Applicability: row.applicability, Tags: row.tags,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Approved as-is, except the one with default tags, approved under another kind: its kind tag
+	// no longer repeats its kind, and its beacon tag must still not match.
+	for _, id := range []string{"by-applicability", "by-tag", "hand-tagged"} {
+		if _, _, err := ApproveCandidate(store, id, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, _, err := ApproveCandidateWithEdits(store, "defaults", "", ApprovalEdits{Kind: "gotcha"}); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct{ query, want string }{
+		{"macos", "by-applicability"},
+		{"XCODE", "by-tag"},
+		{"signing", "hand-tagged"},
+		{"claude", "defaults"},
+		{"similar agent", ""},
+		{"beacon", ""},
+	} {
+		memories, err := store.ListMemories(Query{ProjectID: "project", Q: tc.query})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var memoryFrom []string
+		for _, m := range memories {
+			memoryFrom = append(memoryFrom, m.CandidateID)
+		}
+		if got := strings.Join(memoryFrom, ","); got != tc.want {
+			t.Errorf("memories for %q came from %q, want %q", tc.query, got, tc.want)
+		}
+		candidates, err := store.ListCandidates(Query{ProjectID: "project", Q: tc.query})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var candidateIDs []string
+		for _, c := range candidates {
+			candidateIDs = append(candidateIDs, c.ID)
+		}
+		if got := strings.Join(candidateIDs, ","); got != tc.want {
+			t.Errorf("candidates for %q = %q, want %q", tc.query, got, tc.want)
+		}
 	}
 }

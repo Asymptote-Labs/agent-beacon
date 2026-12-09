@@ -1,0 +1,124 @@
+# beacon packages shell-init zsh: installs go through `beacon packages run`.
+# Skip once with `command <program> ...` or BEACON_PACKAGES_WRAP=0. Only an interactive shell
+# checks: scripts and agents that load these functions run the real program.
+npm() {
+  if [ "${BEACON_PACKAGES_WRAP:-}" != 0 ] && case $- in *i*) true ;; *) false ;; esac; then
+    local __beacon_word
+    for __beacon_word in "$@"; do
+      case "$__beacon_word" in
+        install|i|in|ins|inst|insta|instal|isnt|isnta|isntal|isntall|add) command beacon packages run --pass-others -- npm "$@"; return ;;
+      esac
+    done
+  fi
+  command npm "$@"
+}
+pnpm() {
+  if [ "${BEACON_PACKAGES_WRAP:-}" != 0 ] && case $- in *i*) true ;; *) false ;; esac; then
+    local __beacon_word
+    for __beacon_word in "$@"; do
+      case "$__beacon_word" in
+        add|install|i) command beacon packages run --pass-others -- pnpm "$@"; return ;;
+      esac
+    done
+  fi
+  command pnpm "$@"
+}
+yarn() {
+  if [ "${BEACON_PACKAGES_WRAP:-}" != 0 ] && case $- in *i*) true ;; *) false ;; esac; then
+    local __beacon_word
+    for __beacon_word in "$@"; do
+      case "$__beacon_word" in
+        add) command beacon packages run --pass-others -- yarn "$@"; return ;;
+      esac
+    done
+  fi
+  command yarn "$@"
+}
+bun() {
+  if [ "${BEACON_PACKAGES_WRAP:-}" != 0 ] && case $- in *i*) true ;; *) false ;; esac; then
+    local __beacon_word
+    for __beacon_word in "$@"; do
+      case "$__beacon_word" in
+        add|a|install|i) command beacon packages run --pass-others -- bun "$@"; return ;;
+      esac
+    done
+  fi
+  command bun "$@"
+}
+pip() {
+  if [ "${BEACON_PACKAGES_WRAP:-}" != 0 ] && case $- in *i*) true ;; *) false ;; esac; then
+    local __beacon_word
+    for __beacon_word in "$@"; do
+      case "$__beacon_word" in
+        install) command beacon packages run --pass-others -- pip "$@"; return ;;
+      esac
+    done
+  fi
+  command pip "$@"
+}
+pip3() {
+  if [ "${BEACON_PACKAGES_WRAP:-}" != 0 ] && case $- in *i*) true ;; *) false ;; esac; then
+    local __beacon_word
+    for __beacon_word in "$@"; do
+      case "$__beacon_word" in
+        install) command beacon packages run --pass-others -- pip3 "$@"; return ;;
+      esac
+    done
+  fi
+  command pip3 "$@"
+}
+uv() {
+  if [ "${BEACON_PACKAGES_WRAP:-}" != 0 ] && case $- in *i*) true ;; *) false ;; esac; then
+    local __beacon_word
+    for __beacon_word in "$@"; do
+      case "$__beacon_word" in
+        add|install) command beacon packages run --pass-others -- uv "$@"; return ;;
+      esac
+    done
+  fi
+  command uv "$@"
+}
+poetry() {
+  if [ "${BEACON_PACKAGES_WRAP:-}" != 0 ] && case $- in *i*) true ;; *) false ;; esac; then
+    local __beacon_word
+    for __beacon_word in "$@"; do
+      case "$__beacon_word" in
+        add) command beacon packages run --pass-others -- poetry "$@"; return ;;
+      esac
+    done
+  fi
+  command poetry "$@"
+}
+pipx() {
+  if [ "${BEACON_PACKAGES_WRAP:-}" != 0 ] && case $- in *i*) true ;; *) false ;; esac; then
+    local __beacon_word
+    for __beacon_word in "$@"; do
+      case "$__beacon_word" in
+        install) command beacon packages run --pass-others -- pipx "$@"; return ;;
+      esac
+    done
+  fi
+  command pipx "$@"
+}
+cargo() {
+  if [ "${BEACON_PACKAGES_WRAP:-}" != 0 ] && case $- in *i*) true ;; *) false ;; esac; then
+    local __beacon_word
+    for __beacon_word in "$@"; do
+      case "$__beacon_word" in
+        add|install) command beacon packages run --pass-others -- cargo "$@"; return ;;
+      esac
+    done
+  fi
+  command cargo "$@"
+}
+go() {
+  if [ "${BEACON_PACKAGES_WRAP:-}" != 0 ] && case $- in *i*) true ;; *) false ;; esac; then
+    local __beacon_word
+    for __beacon_word in "$@"; do
+      case "$__beacon_word" in
+        get|install) command beacon packages run --pass-others -- go "$@"; return ;;
+      esac
+    done
+  fi
+  command go "$@"
+}

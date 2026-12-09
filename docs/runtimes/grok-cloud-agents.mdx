@@ -1,0 +1,135 @@
+---
+title: "Grok Cloud Agents"
+description: "Capture Grok Build cloud agent telemetry with Beacon's Cursor Cloud setup, and send each session log to object storage you own or to Beacon Cloud"
+---
+
+## Overview
+
+Grok Build cloud agents are Cursor cloud agents. Grok Build is Cursor renamed,
+and an agent you start from Grok Build (the desktop app's Agents window, the
+web, or `grok cloud send`) runs in the same Cursor VM, with the same `bc-`
+agent ids, the same harness and the same hooks. Beacon captures them with the
+[Cursor Cloud Agents](/runtimes/cursor-cloud-agents) setup, unchanged: an install
+script in the agent's environment installs `beacon-hooks` and writes Beacon's
+hooks to `.cursor/hooks.json`, and the hooks upload each session log to a GCS or
+S3 bucket you own, or to Beacon Cloud.
+
+This page covers what is specific to Grok Build. Follow the Cursor page for the
+setup itself.
+
+## Set it up
+
+1. Create an upload path, as in
+   [Choose where session logs go](/runtimes/cursor-cloud-agents#1-choose-where-session-logs-go).
+2. Add the upload settings as **Runtime secrets** in Grok Build's cloud-agents
+   dashboard ([grok.com/dashboard/cloud-agents](https://grok.com/dashboard/cloud-agents),
+   **Secrets**), as in
+   [Add the upload settings](/runtimes/cursor-cloud-agents#2-add-the-upload-settings-to-cursor).
+3. Create an environment for the repository with Beacon's install script, from
+   `beacon cloud cursor print-setup`, and let its first Build finish, as in
+   [Create the environment](/runtimes/cursor-cloud-agents#3-create-the-cursor-environment).
+
+The `grok` CLI can save the environment and start agents, so steps 3 and the
+test can be scripted. Commit the install script to the repository as
+`.cursor/beacon-install.sh` and point an `environment.json` at it:
+
+```bash
+mkdir -p .cursor
+beacon cloud cursor print-setup --version vX.Y.Z > .cursor/beacon-install.sh
+printf '{\n  "install": "bash .cursor/beacon-install.sh"\n}\n' > .cursor/environment.json
+git add .cursor/beacon-install.sh .cursor/environment.json
+git commit -m "Install Beacon in Grok Build cloud agents"
+git push
+
+grok env deploy .cursor/environment.json \
+  --repo https://github.com/<org>/<repo> \
+  --name "Beacon"
+```
+
+`grok env deploy` saves a personal environment; `--team` saves a team one and
+also needs the repository's GitHub node id (`--scm-repo-node-id`).
+It does not build it: trigger the first Build from the environment's page in the
+dashboard, with **Draft build** turned off. An agent started before the first
+Build runs without Beacon's install script and records nothing.
+
+Start a test agent from a checkout of the repository:
+
+```bash
+grok cloud send -m "Read the README, run pwd && ls, then summarize what you did."
+```
+
+`grok cloud send` starts a fresh agent only. Send a follow-up turn from the
+agent's page or the desktop app's Agents window, since Beacon records the prompt
+from the second turn on.
+
+## Check the session log
+
+Each agent writes one object, named after its `bc-` id:
+
+```text
+gs://<bucket>/<prefix>/runtime/date=YYYY-MM-DD/<timestamp>-cursor_cloud-bc-<id>.jsonl.gz
+```
+
+Check it as on the
+[Cursor page](/runtimes/cursor-cloud-agents#5-verify-the-session-log). Grok
+Build agents are recorded exactly as Cursor agents are:
+
+```text
+harness.name=cursor
+origin=cloud
+run.provider=cursor_cloud
+run.run_id=bc-<id>
+session.id=bc-<id>
+model=grok-4.7
+```
+
+Beacon cannot tell a Grok Build cloud agent from a Cursor one: they run in the
+same VM and harness, and nothing in the hook payloads names Grok.
+
+## What Beacon records
+
+What Beacon records, and the first-turn gap, are the same as for
+[Cursor cloud agents](/runtimes/cursor-cloud-agents#what-beacon-records). In a
+Grok Build cloud agent on Beacon v1.3.74 we saw:
+
+- **First turn:** shell commands with their approvals, file reads, a failed
+  read, and a file write. No prompt, reasoning or reply, and no turn end.
+- **From the second turn on:** the prompt, the agent's reasoning and reply, and
+  the turn end with its status (`completed`).
+
+## Limits
+
+- **Agents without a repository record nothing.** Beacon installs into an
+  environment, and an environment belongs to a repository. An agent started
+  with no repository, including one started in a Grok Build **Project**, runs
+  without the install script.
+- **Outside agents.** Agents started from the web app are cloud agents like
+  any other and are covered the same way. Tab completion and inline edit
+  (Cmd+K) fire no hooks, and the SDK calls xAI's API without an agent VM, so
+  Beacon's hooks see neither.
+
+## Troubleshooting
+
+Start with the [Cursor troubleshooting steps](/runtimes/cursor-cloud-agents#troubleshooting).
+Two causes we hit with Grok Build:
+
+- **Nothing uploads, and the agent's hook log shows `NoSuchBucket`.** The
+  secrets name a bucket that no longer exists. Beacon still records into
+  `/tmp/beacon/runtime.jsonl` in the VM, but every upload fails, and nothing
+  outside the VM says so. Ask an agent to run
+  `grep -rh -i upload ~/.beacon/*/logs/ | tail` to see the upload errors.
+- **A secret won't save: "already exists with overlapping repo scope".** A team
+  secret with the same name is already applied to some repositories. Limit the
+  new one to other repositories with **Apply to**, or save it as a **Personal**
+  secret, which overrides a team secret with the same name.
+
+## Related
+
+<Columns cols={2}>
+  <Card title="Cursor Cloud Agents" icon="cloud" href="/runtimes/cursor-cloud-agents">
+    The setup Grok Build cloud agents use, step by step.
+  </Card>
+  <Card title="Grok Build" icon="code" href="/runtimes/grok-build">
+    Local Grok Build telemetry through hooks and session sync.
+  </Card>
+</Columns>

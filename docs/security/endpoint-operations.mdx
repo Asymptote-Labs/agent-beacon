@@ -14,7 +14,7 @@ Beacon endpoint operations are local to the managed machine. User-mode installs 
 | Config | `~/.beacon/endpoint/config.json` | `/Library/Application Support/Beacon/Endpoint/config.json` |
 | Base directory | `~/.beacon/endpoint` | `/Library/Application Support/Beacon/Endpoint` |
 | Runtime log | `~/.beacon/endpoint/logs/runtime.jsonl` | `/var/log/beacon-agent/runtime.jsonl` |
-| Rotated runtime archives | `~/.beacon/endpoint/logs/runtime.jsonl.1` through `.5` | `/var/log/beacon-agent/runtime.jsonl.1` through `.5` |
+| Rotated runtime archives | `~/.beacon/endpoint/logs/runtime.jsonl.1` through `.50` | `/var/log/beacon-agent/runtime.jsonl.1` through `.50` |
 | Collector config | `~/.beacon/endpoint/otelcol.yaml` | `/Library/Application Support/Beacon/Endpoint/otelcol.yaml` |
 | OTLP gRPC | `127.0.0.1:4317` | `127.0.0.1:4317` |
 | OTLP HTTP | `127.0.0.1:4318` | `127.0.0.1:4318` |
@@ -66,7 +66,7 @@ The system package is designed for Jamf Pro, Fleet, or another macOS MDM. It ins
 
 By default the system runtime log is shared: hooks run as each logged-in user and append to it directly, so it is mode `0666`. With [restricted log access](/security/restricted-log-access) the collector is the only writer, hooks send their events over the local socket `/var/run/beacon-agent/ingest.sock`, and the log is `0640 root:beacon-log`, readable only by root and members of the `beacon-log` group.
 
-The active runtime log rotates when the next write would exceed 10 MiB. Beacon keeps up to five numbered local archives next to the active file, preserving the active path as the handoff point for local inspection and customer-managed shippers.
+The active runtime log rotates when the next write would exceed 10 MiB. Beacon keeps up to 50 numbered local archives next to the active file (about 510 MiB in all), preserving the active path as the handoff point for local inspection and customer-managed shippers.
 
 ## Network behavior
 

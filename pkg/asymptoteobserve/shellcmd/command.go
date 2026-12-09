@@ -160,6 +160,21 @@ func wrapperOf(words []Word) (spec *wrapperSpec, skip int) {
 		if sub("exec") {
 			return &wrapperPlain, 2
 		}
+	case "beacon":
+		// beacon packages run [options] -- command: the command is what follows the -- or the
+		// options, which are run's own (--fail-on and --fail-on-vuln take a value).
+		if len(words) > 2 && sub("packages") && words[2].Known && words[2].Text == "run" {
+			for i := 3; i < len(words) && words[i].Known; i++ {
+				switch t := words[i].Text; {
+				case t == "--":
+					return &wrapperPlain, i + 1
+				case t == "--fail-on" || t == "--fail-on-vuln":
+					i++
+				case !strings.HasPrefix(t, "-"):
+					return &wrapperPlain, i
+				}
+			}
+		}
 	case "mise":
 		// mise exec [tool@version].. -- command: the command is what follows the --. With -c
 		// it is a string, and -C runs it somewhere else.

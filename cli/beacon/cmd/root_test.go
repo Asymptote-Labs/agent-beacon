@@ -89,7 +89,25 @@ func TestPrintRootUpdateNoticePointsOtherInstallsAtTheRelease(t *testing.T) {
 			if strings.Contains(out.String(), "endpoint update") {
 				t.Fatalf("notice offers an updater that does not apply:\n%s", out.String())
 			}
+			if strings.Contains(out.String(), "MSI") {
+				t.Fatalf("notice mentions the MSI for a binary the MSI did not install:\n%s", out.String())
+			}
 		})
+	}
+}
+
+func TestPrintUpdateAdviceTellsAnMSIInstallToRunTheNewMSI(t *testing.T) {
+	oldPath := msiBeaconPath
+	t.Cleanup(func() { msiBeaconPath = oldPath })
+	msiBeaconPath = func() string { return `C:\Program Files\Beacon\bin\beacon.exe` }
+
+	var out bytes.Buffer
+	msi := selfupdate.Install{Kind: selfupdate.InstallOther, BinaryPath: `c:\program files\beacon\bin\beacon.exe`}
+	printUpdateAdvice(&out, msi, "https://example.test/v1.3.34")
+	for _, want := range []string{"Download: https://example.test/v1.3.34", "run the new BeaconEndpointAgent MSI"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("advice missing %q:\n%s", want, out.String())
+		}
 	}
 }
 
