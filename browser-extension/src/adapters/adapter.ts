@@ -13,6 +13,12 @@ export interface TurnParser {
   onDone(): void;
   /** Best-effort snapshot of the turn so far (null if nothing captured yet). */
   getTurn(): ChatTurn | null;
+  /**
+   * Optional. Asked after onDone: how long (ms) to hold this closed stream before calling
+   * getTurn, because a later request may still take its turn over (ChatGPT continues a
+   * turn on another request). 0 or absent: record it now.
+   */
+  holdMs?(): number;
 }
 
 export interface SiteAdapter {

@@ -116,6 +116,238 @@ func TestCandidateMemoryForSkillRequiresApprovedCandidate(t *testing.T) {
 	}
 }
 
+func TestListInstalledSkillsReportsEachStatus(t *testing.T) {
+	project := t.TempDir()
+	store := Open(filepath.Join(t.TempDir(), "memory.db"))
+	install := func(candidate asymptoteobserve.LearningCandidateV1, memory asymptoteobserve.LearningMemoryV1) string {
+		t.Helper()
+		result, err := InstallSkill(project, candidate, memory, false)
+		if err != nil {
+			t.Fatalf("InstallSkill: %v", err)
+		}
+		return result.Path
+	}
+	put := func(candidate asymptoteobserve.LearningCandidateV1, memory asymptoteobserve.LearningMemoryV1) {
+		t.Helper()
+		if err := store.PutCandidate(candidate); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.PutMemory(memory); err != nil {
+			t.Fatal(err)
+		}
+	}
+	variant := func(name string) (asymptoteobserve.LearningCandidateV1, asymptoteobserve.LearningMemoryV1) {
+		candidate, memory := testApprovedSkillMemory()
+		candidate.ID, candidate.MemoryID = "candidate-"+name, "memory-"+name
+		memory.ID, memory.CandidateID, memory.Title = "memory-"+name, "candidate-"+name, "Lesson "+name
+		return candidate, memory
+	}
+
+	// current: installed from the memory as it is now.
+	currentCandidate, currentMemory := variant("current")
+	put(currentCandidate, currentMemory)
+	currentPath := install(currentCandidate, currentMemory)
+
+	// stale: the memory changed after the install.
+	staleCandidate, staleMemory := variant("stale")
+	stalePath := install(staleCandidate, staleMemory)
+	staleMemory.Body = "Rerun once, then check the network before changing code."
+	put(staleCandidate, staleMemory)
+
+	// superseded: a later memory replaced it, and was itself replaced, so the memory in effect
+	// is the end of the chain.
+	oldCandidate, oldMemory := variant("old")
+	put(oldCandidate, oldMemory)
+	supersededPath := install(oldCandidate, oldMemory)
+	midCandidate, midMemory := variant("mid")
+	put(midCandidate, midMemory)
+	newCandidate, newMemory := variant("new")
+	newCandidate.State = asymptoteobserve.LearningCandidateStateApproved
+	put(newCandidate, newMemory)
+	if _, err := SupersedeCandidate(store, oldCandidate.ID, midMemory.ID, "replaced"); err != nil {
+		t.Fatalf("SupersedeCandidate: %v", err)
+	}
+	if _, err := SupersedeCandidate(store, midCandidate.ID, newMemory.ID, "replaced again"); err != nil {
+		t.Fatalf("SupersedeCandidate: %v", err)
+	}
+
+	// missing: installed by a teammate whose store this machine does not have.
+	missingCandidate, missingMemory := variant("missing")
+	missingPath := install(missingCandidate, missingMemory)
+
+	// Skills that are not Beacon's, and files that are not skills, are skipped.
+	for name, content := range map[string]string{
+		"hand-written": "---\nname: hand-written\ndescription: \"Not Beacon's.\"\n---\n\n# Hand written\n",
+		"no-front":     "# No front matter\n",
+		"bad-yaml":     "---\nmetadata: [unclosed\n---\n",
+	} {
+		dir := filepath.Join(project, ".agents", "skills", name)
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(project, ".agents", "skills", "empty-dir"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(project, ".agents", "skills", "README.md"), []byte("notes\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	before := snapshotTree(t, project)
+	skills, err := ListInstalledSkills(store, project)
+	if err != nil {
+		t.Fatalf("ListInstalledSkills: %v", err)
+	}
+	got := map[string]InstalledSkill{}
+	for _, skill := range skills {
+		got[skill.Path] = skill
+	}
+	if len(got) != 4 {
+		t.Fatalf("skills = %#v, want 4", skills)
+	}
+	for _, want := range []InstalledSkill{
+		{Path: currentPath, MemoryID: "memory-current", CandidateID: "candidate-current", Status: SkillStatusCurrent},
+		{Path: stalePath, MemoryID: "memory-stale", CandidateID: "candidate-stale", Status: SkillStatusStale},
+		{Path: supersededPath, MemoryID: "memory-old", CandidateID: "candidate-old", Status: SkillStatusSuperseded, SupersededBy: "memory-mid",
+			ReplacementCandidateID: "candidate-new", ReplacementSlug: SkillSlug(newMemory)},
+		{Path: missingPath, MemoryID: "memory-missing", CandidateID: "candidate-missing", Status: SkillStatusMissing},
+	} {
+		want.Slug = filepath.Base(filepath.Dir(want.Path))
+		if got[want.Path] != want {
+			t.Errorf("skill %s = %#v, want %#v", want.Path, got[want.Path], want)
+		}
+	}
+	if after := snapshotTree(t, project); after != before {
+		t.Fatalf("ListInstalledSkills changed the project:\nbefore:\n%s\nafter:\n%s", before, after)
+	}
+}
+
+func TestListInstalledSkillsReadsCRLFAsCurrent(t *testing.T) {
+	project := t.TempDir()
+	store := Open(filepath.Join(t.TempDir(), "memory.db"))
+	candidate, memory := testApprovedSkillMemory()
+	if err := store.PutCandidate(candidate); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutMemory(memory); err != nil {
+		t.Fatal(err)
+	}
+	result, err := InstallSkill(project, candidate, memory, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// As a Windows checkout with core.autocrlf leaves it.
+	data, err := os.ReadFile(result.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(result.Path, []byte(strings.ReplaceAll(string(data), "\n", "\r\n")), 0644); err != nil {
+		t.Fatal(err)
+	}
+	skills, err := ListInstalledSkills(store, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(skills) != 1 || skills[0].Status != SkillStatusCurrent {
+		t.Fatalf("skills = %#v, want one current skill", skills)
+	}
+	// A change to the content is still stale.
+	if err := os.WriteFile(result.Path, []byte(strings.ReplaceAll(string(data), "\n", "\r\n")+"edited\r\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	skills, err = ListInstalledSkills(store, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(skills) != 1 || skills[0].Status != SkillStatusStale {
+		t.Fatalf("skills = %#v, want one stale skill", skills)
+	}
+}
+
+func TestListInstalledSkillsReportsASkillOutsideItsInstallDirectory(t *testing.T) {
+	project := t.TempDir()
+	store := Open(filepath.Join(t.TempDir(), "memory.db"))
+	candidate, memory := testApprovedSkillMemory()
+	if err := store.PutCandidate(candidate); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutMemory(memory); err != nil {
+		t.Fatal(err)
+	}
+	result, err := InstallSkill(project, candidate, memory, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Renamed by hand; even with the file unchanged, install would write a second copy.
+	renamed := filepath.Join(project, ".agents", "skills", "retry-smoke")
+	if err := os.Rename(filepath.Dir(result.Path), renamed); err != nil {
+		t.Fatal(err)
+	}
+	skills, err := ListInstalledSkills(store, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(skills) != 1 || skills[0].Status != SkillStatusStale || skills[0].Slug != "retry-smoke" || skills[0].ExpectedSlug != result.Slug {
+		t.Fatalf("skills = %#v, want one stale skill expecting %s", skills, result.Slug)
+	}
+}
+
+func TestListInstalledSkillsWithoutSkillsOrStore(t *testing.T) {
+	project := t.TempDir()
+	storePath := filepath.Join(t.TempDir(), "memory.db")
+	skills, err := ListInstalledSkills(Open(storePath), project)
+	if err != nil {
+		t.Fatalf("ListInstalledSkills: %v", err)
+	}
+	if skills == nil || len(skills) != 0 {
+		t.Fatalf("skills = %#v, want an empty list", skills)
+	}
+	candidate, memory := testApprovedSkillMemory()
+	if _, err := InstallSkill(project, candidate, memory, false); err != nil {
+		t.Fatal(err)
+	}
+	skills, err = ListInstalledSkills(Open(storePath), project)
+	if err != nil {
+		t.Fatalf("ListInstalledSkills: %v", err)
+	}
+	if len(skills) != 1 || skills[0].Status != SkillStatusMissing {
+		t.Fatalf("skills = %#v, want one missing skill", skills)
+	}
+	if _, err := os.Stat(storePath); !os.IsNotExist(err) {
+		t.Fatalf("listing skills created the store: %v", err)
+	}
+}
+
+// snapshotTree lists every path under root with its size and contents, to show a read-only
+// command left the tree alone.
+func snapshotTree(t *testing.T, root string) string {
+	t.Helper()
+	var b strings.Builder
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		b.WriteString(rel)
+		if !d.IsDir() {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			b.WriteString(" " + string(data))
+		}
+		b.WriteString("\n")
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b.String()
+}
+
 func testApprovedSkillMemory() (asymptoteobserve.LearningCandidateV1, asymptoteobserve.LearningMemoryV1) {
 	project := asymptoteobserve.LearningProjectV1{ID: "project-1", Path: "/repo"}
 	evidence := []asymptoteobserve.LearningEvidenceV1{{TraceID: "trace-1", Summary: "Retry fixed a transient package smoke failure"}}

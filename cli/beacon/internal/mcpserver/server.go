@@ -1,7 +1,8 @@
 // Package mcpserver implements the small local MCP server surface Beacon needs
-// for activity querying, approved memory, and Beacon Intel checks (intel_tools.go).
-// It intentionally supports the server methods exercised by current desktop
-// clients and tests: initialize, ping, tools/list, tools/call, and notifications
+// for activity querying, approved memory, Beacon Intel checks (intel_tools.go),
+// and prompts built from activity (prompts.go). It intentionally supports the
+// server methods exercised by current desktop clients and tests: initialize,
+// ping, tools/list, tools/call, prompts/list, prompts/get, and notifications
 // without responses.
 package mcpserver
 
@@ -37,6 +38,9 @@ type Server struct {
 	logPath string
 	tools   map[string]Tool
 	order   []string
+	// prompts and promptOrder are the prompts the server offers (prompts.go).
+	prompts     map[string]Prompt
+	promptOrder []string
 	// newIntel and inventory replace the Beacon Intel client and the inventory scan in tests.
 	newIntel  func() (*intelapi.Client, error)
 	inventory func(includeProject bool) inventory.Result
@@ -117,6 +121,7 @@ func New(opts Options) *Server {
 		tools:   map[string]Tool{},
 	}
 	server.registerTools()
+	server.registerPrompts()
 	return server
 }
 
@@ -226,7 +231,8 @@ func (s *Server) dispatch(ctx context.Context, request rpcRequest) (interface{},
 		return map[string]interface{}{
 			"protocolVersion": "2024-11-05",
 			"capabilities": map[string]interface{}{
-				"tools": map[string]interface{}{},
+				"tools":   map[string]interface{}{},
+				"prompts": map[string]interface{}{},
 			},
 			"serverInfo": map[string]string{
 				"name":    "beacon",
@@ -245,6 +251,16 @@ func (s *Server) dispatch(ctx context.Context, request rpcRequest) (interface{},
 			}
 		}
 		return s.callTool(ctx, params)
+	case "prompts/list":
+		return map[string]interface{}{"prompts": s.listPrompts()}, nil
+	case "prompts/get":
+		var params getPromptParams
+		if len(request.Params) > 0 {
+			if err := json.Unmarshal(request.Params, &params); err != nil {
+				return nil, fmt.Errorf("invalid prompt params: %w", err)
+			}
+		}
+		return s.getPrompt(ctx, params)
 	default:
 		return nil, fmt.Errorf("%w: %q", errMethodNotFound, request.Method)
 	}

@@ -214,3 +214,40 @@ func TestResolveHoldsBackRegistriesFromTheServersEnv(t *testing.T) {
 		t.Errorf("a package in a public scope was private: %+v", p)
 	}
 }
+
+func TestFromCommandKeepsTheVersionAsWritten(t *testing.T) {
+	cases := []struct {
+		command string
+		args    []string
+		ref     string
+		version string
+	}{
+		{"npx", []string{"-y", "@playwright/mcp@0.0.41"}, "npm:@playwright/mcp", "0.0.41"},
+		{"npx", []string{"@playwright/mcp@latest"}, "npm:@playwright/mcp", "latest"},
+		{"npx", []string{"left-pad"}, "npm:left-pad", ""},
+		{"npm", []string{"exec", "server@^1.2"}, "npm:server", "^1.2"},
+		{"uvx", []string{"mcp-server-fetch==2025.4.7"}, "pypi:mcp-server-fetch", "==2025.4.7"},
+		{"uvx", []string{"mcp-server-fetch@2025.4.7"}, "pypi:mcp-server-fetch", "2025.4.7"},
+		{"uvx", []string{"--from", "mcp-server-git[cli]>=1,<2; python_version>'3'", "mcp-server-git"}, "pypi:mcp-server-git", ">=1,<2"},
+		{"uvx", []string{"mcp-server-time"}, "pypi:mcp-server-time", ""},
+	}
+	for _, c := range cases {
+		p, ok := FromCommand(c.command, c.args)
+		if !ok || p.Ref != c.ref || p.Version != c.version {
+			t.Errorf("%s %v = %+v, %v; want %s %q", c.command, c.args, p, ok, c.ref, c.version)
+		}
+	}
+}
+
+func TestNPMPackageKeepsTheVersionAsWritten(t *testing.T) {
+	for spec, want := range map[string][2]string{
+		"Pkg@1.0.0-RC.1":          {"npm:pkg", "1.0.0-RC.1"},
+		"@Scope/Pkg@2.0.0-Beta.3": {"npm:@scope/pkg", "2.0.0-Beta.3"},
+		"left-pad":                {"npm:left-pad", ""},
+	} {
+		ref, version, ok := npmPackage(spec)
+		if !ok || ref != want[0] || version != want[1] {
+			t.Errorf("npmPackage(%q) = %q, %q, %v; want %q, %q", spec, ref, version, ok, want[0], want[1])
+		}
+	}
+}
