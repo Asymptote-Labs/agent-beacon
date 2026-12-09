@@ -92,9 +92,9 @@ func TestRunPromptSubmitOmitsBranchOutsideRepo(t *testing.T) {
 	}
 }
 
-// opencode events are written by their own mapper rather than through emitHookEvent, so the
+// opencode events are written by their own mapper rather than through emitEndpointEvent, so the
 // workspace enrichment has to be applied there explicitly. Regression for f46a0295 ("Fill branch on
-// hook emitters that bypass emitHookEvent").
+// hook emitters that bypass emitEndpointEvent").
 func TestRunOpenCodeEventEmitsWorkspaceAndLocalGitBranch(t *testing.T) {
 	setupHookConfigDirs(t)
 	platformFlag = "opencode"
@@ -193,7 +193,7 @@ func TestRunPostToolFileEditEmitsWorkspaceFields(t *testing.T) {
 	}
 }
 
-func TestToolFieldsMapsMCPGenAIStandardFields(t *testing.T) {
+func TestToolEventMapsMCPGenAIStandardFields(t *testing.T) {
 	tests := []struct {
 		name       string
 		toolName   string
@@ -230,9 +230,9 @@ func TestToolFieldsMapsMCPGenAIStandardFields(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			fields := toolFieldsWithResponse(tt.toolName, tt.toolInput, map[string]interface{}{"ok": true})
+			fields := encodedEvent(t, toolEventWithResponse(tt.toolName, tt.toolInput, map[string]interface{}{"ok": true}))
 			mcp := fields["mcp"].(map[string]interface{})
-			if mcp["server"] != tt.wantServer || mcp["tool"] != tt.wantTool {
+			if server, _ := mcp["server"].(string); server != tt.wantServer || mcp["tool"] != tt.wantTool {
 				t.Fatalf("mcp = %#v, want server=%q tool=%q", mcp, tt.wantServer, tt.wantTool)
 			}
 			method := mcp["method"].(map[string]interface{})
@@ -258,8 +258,8 @@ func TestToolFieldsMapsMCPGenAIStandardFields(t *testing.T) {
 	}
 }
 
-func TestToolFieldsMapsMCPTransportContext(t *testing.T) {
-	fields := toolFields("MCP:read_resource", map[string]interface{}{
+func TestToolEventMapsMCPTransportContext(t *testing.T) {
+	fields := encodedEvent(t, toolEventWithResponse("MCP:read_resource", map[string]interface{}{
 		"resource_uri":             "file:///tmp/report.md",
 		"jsonrpc_request_id":       "request-7",
 		"jsonrpc":                  "2.0",
@@ -269,7 +269,7 @@ func TestToolFieldsMapsMCPTransportContext(t *testing.T) {
 		"server_address":           "example.com",
 		"server_port":              "443",
 		"status_code":              "OK",
-	})
+	}, nil))
 	if got := fields["jsonrpc"].(map[string]interface{})["request"].(map[string]interface{})["id"]; got != "request-7" {
 		t.Fatalf("jsonrpc.request.id = %q, want request-7", got)
 	}
@@ -288,11 +288,11 @@ func TestToolFieldsMapsMCPTransportContext(t *testing.T) {
 	}
 }
 
-func TestToolFieldsDoesNotTreatMCPArgumentIDAsJSONRPCRequestID(t *testing.T) {
-	fields := toolFields("MCP:get_issue", map[string]interface{}{
+func TestToolEventDoesNotTreatMCPArgumentIDAsJSONRPCRequestID(t *testing.T) {
+	fields := encodedEvent(t, toolEventWithResponse("MCP:get_issue", map[string]interface{}{
 		"id":   "issue-123",
 		"name": "Release blocker",
-	})
+	}, nil))
 	jsonrpc, ok := fields["jsonrpc"].(map[string]interface{})
 	if !ok {
 		return
@@ -302,20 +302,20 @@ func TestToolFieldsDoesNotTreatMCPArgumentIDAsJSONRPCRequestID(t *testing.T) {
 	}
 }
 
-func TestToolFieldsIgnoresFalseMCPErrorField(t *testing.T) {
-	fields := toolFieldsWithResponse("MCP:get_organizations", map[string]interface{}{}, map[string]interface{}{
+func TestToolEventIgnoresFalseMCPErrorField(t *testing.T) {
+	fields := encodedEvent(t, toolEventWithResponse("MCP:get_organizations", map[string]interface{}{}, map[string]interface{}{
 		"error": false,
 		"ok":    true,
-	})
+	}))
 	if _, ok := fields["error"]; ok {
 		t.Fatalf("fields should not include error for false MCP error field: %#v", fields["error"])
 	}
 }
 
-func TestToolFieldsMapsTruthyMCPErrorField(t *testing.T) {
-	fields := toolFieldsWithResponse("MCP:get_organizations", map[string]interface{}{}, map[string]interface{}{
+func TestToolEventMapsTruthyMCPErrorField(t *testing.T) {
+	fields := encodedEvent(t, toolEventWithResponse("MCP:get_organizations", map[string]interface{}{}, map[string]interface{}{
 		"error": true,
-	})
+	}))
 	errorFields, ok := fields["error"].(map[string]interface{})
 	if !ok {
 		t.Fatalf("fields error missing or wrong type: %#v", fields["error"])
@@ -325,8 +325,8 @@ func TestToolFieldsMapsTruthyMCPErrorField(t *testing.T) {
 	}
 }
 
-func TestToolFieldsDoesNotTreatGenericNameAsMCP(t *testing.T) {
-	fields := toolFields("Write", map[string]interface{}{"name": "README.md"})
+func TestToolEventDoesNotTreatGenericNameAsMCP(t *testing.T) {
+	fields := encodedEvent(t, toolEventWithResponse("Write", map[string]interface{}{"name": "README.md"}, nil))
 	if _, ok := fields["mcp"]; ok {
 		t.Fatalf("non-MCP tool should not include mcp fields: %#v", fields)
 	}
@@ -335,14 +335,14 @@ func TestToolFieldsDoesNotTreatGenericNameAsMCP(t *testing.T) {
 	}
 }
 
-func TestToolFieldsDoesNotTreatGenericFlatTransportKeysAsMCP(t *testing.T) {
-	fields := toolFieldsWithResponse("HTTPClient", map[string]interface{}{
+func TestToolEventDoesNotTreatGenericFlatTransportKeysAsMCP(t *testing.T) {
+	fields := encodedEvent(t, toolEventWithResponse("HTTPClient", map[string]interface{}{
 		"method":           "GET",
 		"protocol_version": "HTTP/2",
 		"uri":              "https://example.com/report",
 	}, map[string]interface{}{
 		"status_code": "200",
-	})
+	}))
 	if _, ok := fields["mcp"]; ok {
 		t.Fatalf("non-MCP tool should not include mcp fields: %#v", fields)
 	}
@@ -351,16 +351,16 @@ func TestToolFieldsDoesNotTreatGenericFlatTransportKeysAsMCP(t *testing.T) {
 	}
 }
 
-func TestToolFieldsDoesNotTreatGenericServerToolPairAsMCP(t *testing.T) {
+func TestToolEventDoesNotTreatGenericServerToolPairAsMCP(t *testing.T) {
 	oldPlatform := platformFlag
 	defer func() {
 		platformFlag = oldPlatform
 	}()
 	platformFlag = "cursor"
-	fields := toolFields("HTTPClient", map[string]interface{}{
+	fields := encodedEvent(t, toolEventWithResponse("HTTPClient", map[string]interface{}{
 		"server_name": "api",
 		"tool_name":   "request",
-	})
+	}, nil))
 	if _, ok := fields["mcp"]; ok {
 		t.Fatalf("non-MCP tool should not include mcp fields: %#v", fields)
 	}
@@ -369,12 +369,12 @@ func TestToolFieldsDoesNotTreatGenericServerToolPairAsMCP(t *testing.T) {
 	}
 }
 
-func TestToolFieldsMapsGenericFlatTransportKeysForKnownMCP(t *testing.T) {
-	fields := toolFields("MCP:read_resource", map[string]interface{}{
+func TestToolEventMapsGenericFlatTransportKeysForKnownMCP(t *testing.T) {
+	fields := encodedEvent(t, toolEventWithResponse("MCP:read_resource", map[string]interface{}{
 		"method":           "resources/read",
 		"protocol_version": "2025-06-18",
 		"uri":              "file:///tmp/report.md",
-	})
+	}, nil))
 	mcp := fields["mcp"].(map[string]interface{})
 	if got := mcp["method"].(map[string]interface{})["name"]; got != "resources/read" {
 		t.Fatalf("mcp.method.name = %q, want resources/read", got)

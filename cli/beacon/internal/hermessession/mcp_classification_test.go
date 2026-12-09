@@ -41,25 +41,6 @@ func TestMapSessionKeepsMCPToolsOutOfCommandAndFileEvents(t *testing.T) {
 	}
 }
 
-func TestClassifyToolKeepsNativeTools(t *testing.T) {
-	for _, tc := range []struct{ name, action string }{
-		{"terminal", "command.executed"}, {"read_file", "file.read"},
-		{"write_file", "file.created"}, {"edit_file", "file.modified"},
-		{"unknown", "tool.completed"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			action, _, _, _ := classifyTool(tc.name, nil, nil)
-			if action != tc.action {
-				t.Fatalf("action = %q, want %q", action, tc.action)
-			}
-		})
-	}
-	action, _, _, _ := classifyTool("unknown", nil, map[string]interface{}{"failed": true})
-	if action != "tool.failed" {
-		t.Fatalf("failed tool action = %q", action)
-	}
-}
-
 func TestCollectOnceEmitsMCPFromHermesStateDB(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "state.db")

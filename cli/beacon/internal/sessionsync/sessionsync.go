@@ -1,6 +1,7 @@
-// Package sessionsync holds the sync machinery every session-store collector shares: its cursor
-// file, where its events go, and the read-only open of a runtime's SQLite store. Each collector
-// keeps only how it reads its runtime's store and maps the records to events.
+// Package sessionsync holds the sync machinery every session-store collector shares: the sweep
+// over its sessions (Sweep), its cursor file, where its events go, and the read-only open of a
+// runtime's SQLite store. Each collector keeps only how it reads its runtime's store and maps the
+// records to events.
 package sessionsync
 
 import (

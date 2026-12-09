@@ -1203,6 +1203,7 @@ func historyToSchema1(t *testing.T) {
 		`CREATE INDEX events_idless ON events (source_id, file_key) WHERE idless = 1`,
 		`INSERT INTO event_fts (event_fts) VALUES ('rebuild')`,
 		`DROP TABLE reports`,
+		`DROP TABLE scan_cache`,
 		`DROP TABLE phase_keys`,
 		`DROP TABLE phase_calls`,
 		`DROP TABLE phase_deliveries`,
@@ -1233,7 +1234,7 @@ func historyDump(t *testing.T) string {
 	for _, query := range []string{
 		`SELECT r.file_key, r.offset, e.record_id, e.idless, e.trace_key, e.seq, e.event_type, e.event_id, e.ts_ns, e.ord_ts, e.ord_seq,
 			e.span_id, e.parent_span_id, e.otel_trace_id, e.span_name, e.hay FROM events e JOIN reports r ON r.id = e.id ORDER BY e.id`,
-		`SELECT r.file_key, r.offset, p.offset, r.repeat_key, r.action_id, r.kind, r.call, r.counts_tokens, hex(r.line)
+		`SELECT r.file_key, r.offset, p.offset, r.repeat_key, r.action_id, r.kind, r.call, r.counts_tokens, r.session_id, hex(r.line)
 			FROM reports r JOIN reports p ON p.id = r.event_row ORDER BY r.id`,
 		`SELECT k.key, k.method, r.offset FROM phase_keys k JOIN reports r ON r.id = k.event_row ORDER BY k.key`,
 		`SELECT action_id, counts FROM phase_calls ORDER BY action_id`,

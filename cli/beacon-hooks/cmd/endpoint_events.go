@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -17,21 +18,29 @@ import (
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
-func emitHookEvent(logger *logging.Logger, action, category, severity, message string, input map[string]interface{}, fields map[string]interface{}) {
-	emitHookEventWithFidelity(logger, action, category, severity, message, asymptoteobserve.FidelityObserved, input, fields)
-}
-
-// emitInferredHookEvent is emitHookEvent for an action Beacon derived rather than read.
-//
-// The case that requires it: several runtimes expose a pre-tool notification but no approval hook,
-// and Beacon has long turned the former into an approval.allowed event carrying
-// approval.required=true. Nothing was gated -- a tool call was observed -- so recording that as a
-// reported approval overstates what is known, and it is indistinguishable from Claude Code's
-// PermissionRequest, which is a real operator decision. Marking it inferred leaves the action
-// where downstream rules expect it while letting anything that counts approvals exclude the ones
-// Beacon made up.
-func emitInferredHookEvent(logger *logging.Logger, action, category, severity, message string, input map[string]interface{}, fields map[string]interface{}) {
-	emitHookEventWithFidelity(logger, action, category, severity, message, asymptoteobserve.FidelityInferred, input, fields)
+// overlayEvent writes what src sets onto dst, the way a field map was once merged key by key: each
+// block src has replaces dst's whole, each string it sets replaces dst's, and raw is merged with
+// src's keys winning, since raw collects what several readers each kept.
+func overlayEvent(dst, src *asymptoteobserve.Event) {
+	if src == nil {
+		return
+	}
+	d, s := reflect.ValueOf(dst).Elem(), reflect.ValueOf(src).Elem()
+	for i := range s.NumField() {
+		field := s.Type().Field(i)
+		if !field.IsExported() || field.Name == "Raw" || s.Field(i).IsZero() {
+			continue
+		}
+		d.Field(i).Set(s.Field(i))
+	}
+	if len(src.Raw) > 0 {
+		if dst.Raw == nil {
+			dst.Raw = map[string]interface{}{}
+		}
+		for key, value := range src.Raw {
+			dst.Raw[key] = value
+		}
+	}
 }
 
 // rawPayloadKeys names the runtimes whose whole hook payload is kept under `raw.<key>`, and the
@@ -122,81 +131,21 @@ func rawPayloadKey(platform string) string {
 	return rawPayloadKeys[platform]
 }
 
-// applyContextSize promotes a runtime's reported context size into gen_ai.context.
-//
-// Separate from usage on purpose. gen_ai.usage is additive and every report sums it; context size
-// is a level at one moment, and Qwen Code -- the first runtime to report one -- is exactly where
-// summing goes wrong: its Stop payload's input_tokens is the prompt for that turn, which already
-// contains every prior turn, so a session's total would grow with the square of its length. Read as
-// context occupancy the same number is exact and worth having.
-//
-// Both halves are required before either is written. "input_tokens" is Qwen's name for the context
-// measure and also the ecosystem's name for an additive usage count, so a reported limit beside it
-// is what says which one this payload means. Promoting a bare input_tokens here would reclassify
-// other runtimes' spend as context.
-//
-// Read from the shared alias lists rather than a per-runtime branch, the way tool call ids are, so
-// a second runtime reporting the same thing needs a spelling added and nothing else.
-func applyContextSize(fields, input map[string]interface{}) {
-	if fields == nil || input == nil {
-		return
+// payloadContextSize is the context size a payload reports, used and limit both positive, or
+// ok=false.
+func payloadContextSize(input map[string]interface{}) (used, limit int, ok bool) {
+	if input == nil {
+		return 0, 0, false
 	}
-	limit, ok := firstToolIntAcross([]map[string]interface{}{input}, asymptoteobserve.ContextLimitKeys...)
+	limit, ok = firstToolIntAcross([]map[string]interface{}{input}, asymptoteobserve.ContextLimitKeys...)
 	if !ok || limit <= 0 {
-		return
+		return 0, 0, false
 	}
-	used, ok := firstToolIntAcross([]map[string]interface{}{input}, asymptoteobserve.ContextUsedKeys...)
+	used, ok = firstToolIntAcross([]map[string]interface{}{input}, asymptoteobserve.ContextUsedKeys...)
 	if !ok || used <= 0 {
-		return
+		return 0, 0, false
 	}
-	fields["gen_ai"] = mergeNested(fields["gen_ai"], map[string]interface{}{
-		"context": map[string]interface{}{"used_tokens": used, "limit_tokens": limit},
-	})
-}
-
-func emitHookEventWithFidelity(logger *logging.Logger, action, category, severity, message, fidelity string, input map[string]interface{}, fields map[string]interface{}) {
-	if fields == nil {
-		fields = map[string]interface{}{}
-	}
-	seedCursorCloudRunID(input)
-	enrichHookFields(fields, input, platformFlag, "")
-	if err := logger.EndpointEventWithFidelity(action, category, severity, message, fidelity, fields); err != nil {
-		logger.Error("Failed to write endpoint event", "error", err.Error(), "action", action)
-	}
-}
-
-// enrichHookFields is the one step every hook event passes through between its mapper and the log:
-// what any payload of platform's says about the event beyond what the mapper read from it.
-//
-//   - The whole payload under raw.<key>, for the runtimes in rawPayloadKeys.
-//   - The runtime's call id and uid (applyToolCallID), its prompt id (applyPromptID) and the
-//     context size it reported (applyContextSize), each read through the runtime's key contract.
-//   - The model a payload names at its top level, the working directory, repository and branch --
-//     each only where the mapper set none, because a mapper that read a runtime-specific spelling
-//     (OpenClaw's provider-qualified resolvedRef, a subagent's own model) knows better.
-//
-// platform is the runtime the payload came from: the --platform flag for a command-per-hook
-// runtime, and the command's own runtime for one whose extension calls it (pi-event, cline-event,
-// ...), however the binary was invoked. fallbackDir seeds branch resolution for an event with no
-// working directory, such as a file edit known only by its path.
-//
-// It is one step rather than a list each emitter repeats because the lists drifted: the runtimes
-// whose extensions call their own command wrote their events with none of it, so a Pi-family or
-// opencode event never carried a prompt id or a context size its payload stated, and the file-edit
-// path kept the raw payload for two runtimes and dropped it for the rest.
-func enrichHookFields(fields, input map[string]interface{}, platform, fallbackDir string) {
-	if key := rawPayloadKey(platform); key != "" {
-		fields["raw"] = mergeNested(fields["raw"], map[string]interface{}{key: input})
-	}
-	applyToolCallID(fields, input, platform)
-	applyPromptID(fields, input, platform)
-	applyContextSize(fields, input)
-	if existing, _ := fields["model"].(string); existing == "" {
-		if model := getFirstStr(input, "model"); model != "" {
-			fields["model"] = model
-		}
-	}
-	applyWorkspaceFieldsForPlatform(fields, input, fallbackDir, platform)
+	return used, limit, true
 }
 
 // normalizedEvent is one endpoint event a mapper has decided to write, before it reaches the
@@ -205,14 +154,17 @@ func enrichHookFields(fields, input map[string]interface{}, platform, fallbackDi
 // Mappers that receive a whole runtime's event stream through a single command return a slice of
 // these rather than writing as they go, because one payload routinely becomes several events -- a
 // tool result plus the file mutations it caused -- and because returning them makes the mapping
-// itself testable without a log file. Shared rather than per-runtime: the five parts are the
-// logger's own arguments, so a per-runtime copy would be the same struct under another name.
+// itself testable without a log file. Shared rather than per-runtime: the parts are the logger's
+// own arguments, so a per-runtime copy would be the same struct under another name.
+//
+// event is what the mapper read from the payload; enrichment (enrichHookEvent) and the logger's
+// base complete it.
 type normalizedEvent struct {
 	action   string
 	category string
 	severity string
 	message  string
-	fields   map[string]interface{}
+	event    *asymptoteobserve.Event
 }
 
 // resolveBranch prefers a runtime-provided branch and otherwise derives the
@@ -226,31 +178,6 @@ func resolveBranch(input map[string]interface{}, cwd string) string {
 		return ""
 	}
 	return git.CurrentBranch(cwd)
-}
-
-// applyWorkspaceFieldsForPlatform fills workspace context (session.working_directory, repository,
-// branch) from platform's payload, leaving whatever the caller already set. fallbackDir seeds
-// branch resolution when the payload carries no working directory, such as a file edit identified
-// only by its path; it is never used for repository, which must reflect the actual workspace path.
-// See sessionFieldsForPlatform for why a single-runtime mapper should name its runtime.
-func applyWorkspaceFieldsForPlatform(fields map[string]interface{}, input map[string]interface{}, fallbackDir, platform string) {
-	cwd := resolveCwd(input, platform)
-	if cwd != "" {
-		fields["session"] = mergeNested(fields["session"], map[string]interface{}{"working_directory": cwd})
-		if existing, ok := fields["repository"]; !ok || existing == "" {
-			fields["repository"] = cwd
-		}
-	}
-	if existing, ok := fields["branch"]; ok && existing != "" {
-		return
-	}
-	branchDir := cwd
-	if branchDir == "" {
-		branchDir = fallbackDir
-	}
-	if branch := resolveBranch(input, branchDir); branch != "" {
-		fields["branch"] = branch
-	}
 }
 
 // gitMetadataDisabled accepts 1/true/yes, matching other Beacon disable flags.
@@ -294,92 +221,45 @@ func maybeUploadCursorCloudTelemetry(logger *logging.Logger) {
 	uploadCloudTelemetry(logger, true)
 }
 
-func sessionFields(sessionID string, input map[string]interface{}) map[string]interface{} {
-	return sessionFieldsForPlatform(sessionID, input, platformFlag)
-}
-
-// sessionFieldsForPlatform builds the same fields for a named runtime rather than for whichever
-// --platform the binary happened to be invoked with.
+// toolEventWithResponse is a new event with the tool, command, file and MCP blocks a tool call's
+// name, arguments and output spell.
 //
-// A mapper that only ever handles one runtime's payloads should say which one. Reading the flag
-// instead made the workspace resolution depend on the invocation: a Cline payload processed without
-// --platform cline fell through to the default reader, found none of Cline's keys, and produced an
-// event with no working directory, no repository and no branch -- while the file path in the same
-// event resolved correctly, because that path already asked for the Cline shape by name.
-func sessionFieldsForPlatform(sessionID string, input map[string]interface{}, platform string) map[string]interface{} {
-	fields := map[string]interface{}{}
-	session := map[string]interface{}{}
-	if sessionID != "" {
-		session["id"] = sessionID
-	}
-	if cwd := resolveCwd(input, platform); cwd != "" {
-		session["working_directory"] = cwd
-		fields["repository"] = cwd
-	}
-	if len(session) > 0 {
-		fields["session"] = session
-	}
-	return fields
-}
-
-func toolFields(toolName string, toolInput map[string]interface{}) map[string]interface{} {
-	return toolFieldsWithResponse(toolName, toolInput, nil)
-}
-
-func toolFieldsWithResponse(toolName string, toolInput, toolResponse map[string]interface{}) map[string]interface{} {
-	fields := map[string]interface{}{}
+// A `command` argument is a shell command line except where a runtime multiplexes an editor
+// operation onto it: OpenHands' file editors, Kiro's write tool (descended from Amazon Q Developer
+// CLI's fs_write) and DeepSeek Harness's `str_replace_editor` name view/create/str_replace/insert
+// there. Recording that as command.command would store an editor operation as shell execution and
+// let the policy seam upgrade tool.invoked to command.executed, so those are guarded by tool name.
+//
+// The path keys are the shared spellings, snake_case siblings included (Gemini CLI's and early
+// Qwen's `absolute_path`, `notebook_path`, OpenHands' `dir_path`). Kiro puts its read tool's path in
+// an `operations` array, goose's read_image names it `source` (which also carries URLs, so it is
+// not in the shared list), and Antigravity uses TargetFile or SearchDirectory; each is asked after
+// the shared list, because a payload carrying a top-level path has said something more direct.
+//
+// No call ID is read here, deliberately: this sees only the tool's arguments and output, and
+// neither is where identity lives (setToolCallID promotes it from the envelope). Scanning the
+// arguments let a tool parameter named call_id become the join key and shut out the runtime's
+// real tool_use_id.
+func toolEventWithResponse(toolName string, toolInput, toolResponse map[string]interface{}) *asymptoteobserve.Event {
+	event := &asymptoteobserve.Event{}
 	if toolName != "" {
-		fields["tool"] = map[string]interface{}{"name": toolName}
+		event.Tool = &asymptoteobserve.ToolInfo{Name: toolName}
 	}
-	// normalizeToolString keeps the quote trimming every hook string field gets.
 	command := normalizeToolString(asymptoteobserve.ToolCommandLine(toolName, toolInput))
-	if command != "" {
-		// OpenHands file editors multiplex operations onto one tool name via a `command` argument
-		// that names the editor operation (view, str_replace, create), not a shell command.
-		// Promoting it into command.command would store an editor operation as shell execution and
-		// let the policy seam upgrade tool.invoked to command.executed.
-		// Kiro's write tool has the same shape for the same reason: its `command` argument may name
-		// an editor operation (create, str_replace, insert) rather than a shell command, because
-		// the tool descends from Amazon Q Developer CLI's multiplexed fs_write. Guarded on the
-		// tool name so `shell`/`execute_bash`, where `command` really is the command line, keeps
-		// the field that makes a shell event worth recording.
-		// DeepSeek Harness's `str_replace_editor` is the third instance of the same shape, and the
-		// one that publishes it: its schema documents `command` as an enum of view/create/
-		// str_replace/insert over a `path`.
-		if !(platformFlag == openHandsPlatform && openHandsFileEditorTools[strings.ToLower(strings.TrimSpace(toolName))]) &&
-			!(platformFlag == kiroPlatform && kiroWriteCommandIsEditorOperation(toolName, toolInput)) &&
-			!(platformFlag == dshPlatform && dshEditorCommandIsOperation(toolName, toolInput)) {
-			fields["command"] = map[string]interface{}{"command": command}
-			fields["tool"] = mergeNested(fields["tool"], map[string]interface{}{"name": toolName, "command": command})
-		}
+	if command != "" &&
+		!(platformFlag == openHandsPlatform && openHandsFileEditorTools[strings.ToLower(strings.TrimSpace(toolName))]) &&
+		!(platformFlag == kiroPlatform && kiroWriteCommandIsEditorOperation(toolName, toolInput)) &&
+		!(platformFlag == dshPlatform && dshEditorCommandIsOperation(toolName, toolInput)) {
+		event.Command = &asymptoteobserve.CommandInfo{Command: command}
+		event.Tool = &asymptoteobserve.ToolInfo{Name: toolName, Command: command}
 	}
-	// `absolute_path` and `notebook_path` are the snake_case siblings of `AbsolutePath` already in
-	// this list: the first is Gemini CLI's (and so early Qwen Code's) `read_file` parameter, the
-	// second is what `notebook_edit` names its target on both Qwen and Claude. Both are unambiguous
-	// file paths, so reading them costs nothing and their absence costs a `file` field.
-	// `dir_path` is the snake_case sibling of `DirectoryPath` already in this list: it is what
-	// OpenHands' list_directory names its target. Unambiguous, so reading it costs nothing and its
-	// absence costs a `file` field on every directory listing.
 	path := firstToolString(toolInput, "file_path", "filePath", "path", "Path", "AbsolutePath", "absolute_path", "notebook_path", "DirectoryPath", "dir_path", "SearchPath", "searchPath")
-	// Kiro's read tool -- its most frequent one -- puts the path inside an `operations` array
-	// rather than at the top level of tool_input, so every key above misses it and a read event
-	// would carry no file at all. Asked after the shared list rather than before it, because a
-	// payload that does carry a top-level path has said something more direct.
 	if path == "" && platformFlag == kiroPlatform {
 		path = kiroToolPath(toolInput)
 	}
-	// goose's read_image names its target `source`, not `path`, so every key above misses it and
-	// the call would record no file at all. Asked after the shared list for the Kiro reason -- a
-	// payload carrying a top-level path has said something more direct -- and `source` is
-	// deliberately not added to that list: it is an ordinary key other runtimes use for other
-	// things, and gooseReadImageSource also has to reject the http(s) URLs this one argument
-	// legitimately carries.
 	if path == "" && platformFlag == goosePlatform {
 		path = gooseToolPath(toolName, toolInput)
 	}
-	// Antigravity names a file tool's target TargetFile (its write and replace tools) or
-	// SearchDirectory (find_by_name), neither in the shared list above. Asked after it for the Kiro
-	// reason, from the vocabulary the session-store collector reads too.
 	if path == "" && platformFlag == "antigravity" {
 		path = asymptoteobserve.AntigravityToolPath(toolInput)
 	}
@@ -391,41 +271,98 @@ func toolFieldsWithResponse(toolName string, toolInput, toolResponse map[string]
 		path = auggieFieldPath(path)
 	}
 	if path != "" {
-		fields["file"] = map[string]interface{}{
-			"path":      path,
-			"operation": fileOperation(toolName, toolInput),
-			"language":  strings.TrimPrefix(filepath.Ext(path), "."),
+		event.File = &asymptoteobserve.FileInfo{
+			Path:      path,
+			Operation: fileOperation(toolName, toolInput),
+			Language:  strings.TrimPrefix(filepath.Ext(path), "."),
 		}
-		fields["tool"] = mergeNested(fields["tool"], map[string]interface{}{"path": path})
+		if event.Tool == nil {
+			event.Tool = &asymptoteobserve.ToolInfo{}
+		}
+		event.Tool.Path = path
 	}
-	if mcp := mcpToolFields(toolName, toolInput, toolResponse); len(mcp) > 0 {
-		fields["mcp"] = mcp
-		tool := firstNestedString(mcp, "tool")
-		fields["gen_ai"] = genAIToolFields(tool, toolInput, toolResponse)
-		for key, value := range mcpStandardFields(toolInput, toolResponse) {
-			fields[key] = value
+	if mcp := mcpToolInfo(toolName, toolInput, toolResponse); mcp != nil {
+		event.MCP = mcp
+		event.GenAI = genAIToolInfo(mcp.Tool, toolInput, toolResponse)
+		setMCPStandard(event, toolInput, toolResponse)
+	}
+	return event
+}
+
+// genAIToolInfo is the gen_ai block of an MCP tool call: an execute_tool operation of tool, with
+// the call's arguments and result when it has them.
+func genAIToolInfo(tool string, toolInput, toolResponse map[string]interface{}) *asymptoteobserve.GenAIInfo {
+	genAI := &asymptoteobserve.GenAIInfo{Operation: &asymptoteobserve.GenAIOperationInfo{Name: "execute_tool"}}
+	call := &asymptoteobserve.GenAIToolCallInfo{}
+	if len(toolInput) > 0 {
+		call.Arguments = toolInput
+	}
+	if len(toolResponse) > 0 {
+		call.Result = toolResponse
+	}
+	if tool != "" || call.Arguments != nil || call.Result != nil {
+		genAI.Tool = &asymptoteobserve.GenAIToolInfo{Name: tool}
+		if call.Arguments != nil || call.Result != nil {
+			genAI.Tool.Call = call
 		}
 	}
-	// No call ID is read here, deliberately: this function sees only the tool's
-	// arguments and its output, and neither is where identity lives. Callers
-	// promote it from the payload envelope instead -- emitHookEvent for every
-	// hook mapper, and the Cline, OpenCode and file-edit emitters by name.
-	//
-	// Scanning the arguments was worse than merely useless. tool_input is what
-	// the model chose to pass, so a tool that legitimately takes an argument
-	// called call_id -- an MCP wrapper over an API whose objects have call IDs,
-	// say -- had that value written as gen_ai.tool.call.id, and because an ID
-	// already present is treated as authoritative it then blocked the runtime's
-	// real tool_use_id. One wrong join key, and the right one shut out.
-	// Reported by Cursor Bugbot.
-	return fields
+	return genAI
+}
+
+// setMCPStandard fills the error, jsonrpc, network, rpc and server blocks an MCP call's arguments
+// and output name.
+func setMCPStandard(event *asymptoteobserve.Event, toolInput, toolResponse map[string]interface{}) {
+	maps := []map[string]interface{}{toolInput, toolResponse}
+	if errorType := mcpErrorType(toolResponse); errorType != "" {
+		event.Error = &asymptoteobserve.ErrorInfo{Type: errorType}
+	} else if errorType := firstToolStringAcross(maps, "error.type", "error_type"); errorType != "" {
+		event.Error = &asymptoteobserve.ErrorInfo{Type: errorType}
+	}
+	jsonrpc := asymptoteobserve.JSONRPCInfo{}
+	if id := firstToolStringAcross(maps, "jsonrpc.request.id", "jsonrpc_request_id", "request_id"); id != "" {
+		jsonrpc.Request = &asymptoteobserve.JSONRPCRequestInfo{ID: id}
+	}
+	if version := firstToolStringAcross(maps, "jsonrpc.protocol.version", "jsonrpc_protocol_version", "jsonrpc"); version != "" {
+		jsonrpc.Protocol = &asymptoteobserve.JSONRPCProtocolInfo{Version: version}
+	}
+	if jsonrpc.Request != nil || jsonrpc.Protocol != nil {
+		event.JSONRPC = &jsonrpc
+	}
+	network := asymptoteobserve.NetworkInfo{}
+	protocol := asymptoteobserve.NetworkProtocolInfo{}
+	if name := firstToolStringAcross(maps, "network.protocol.name", "network_protocol_name"); name != "" {
+		protocol.Name = strings.ToLower(name)
+	}
+	if version := firstToolStringAcross(maps, "network.protocol.version", "network_protocol_version"); version != "" {
+		protocol.Version = version
+	}
+	if protocol != (asymptoteobserve.NetworkProtocolInfo{}) {
+		network.Protocol = &protocol
+	}
+	if transport := firstToolStringAcross(maps, "network.transport", "network_transport", "transport"); transport != "" {
+		network.Transport = strings.ToLower(transport)
+	}
+	if network.Protocol != nil || network.Transport != "" {
+		event.Network = &network
+	}
+	if status := firstToolStringAcross(maps, "rpc.response.status_code", "rpc_response_status_code", "status_code"); status != "" {
+		event.RPC = &asymptoteobserve.RPCInfo{Response: &asymptoteobserve.RPCResponseInfo{StatusCode: status}}
+	}
+	server := asymptoteobserve.ServerInfo{}
+	server.Address = firstToolStringAcross(maps, "server.address", "server_address", "serverAddress", "address")
+	if port, ok := firstToolIntAcross(maps, "server.port", "server_port", "serverPort", "port"); ok {
+		server.Port = &port
+	}
+	if server.Address != "" || server.Port != nil {
+		event.Server = &server
+	}
 }
 
 // applyIngestedToolResult records the result of a tool that brought outside content into the
 // agent's context -- a file read, a web fetch -- as gen_ai.tool.call.result, with the retention
 // marker that describes it.
 //
-// toolFieldsWithResponse writes gen_ai.tool.call.result for MCP calls only, so before this the live
+// toolEventWithResponse writes gen_ai.tool.call.result for MCP calls only, so before this the live
 // hook path dropped the response of every other tool (#743). A Read or WebFetch was recorded with
 // its path and nothing it returned, and the threat-rules field derived from the result,
 // gen_ai.tool.call.result_text, was empty on every event a live install wrote: indirect prompt
@@ -437,45 +374,42 @@ func toolFieldsWithResponse(toolName string, toolInput, toolResponse map[string]
 // what the agent itself produced, and recording either again would only grow the log.
 //
 // Called once the action is known, because the action is half of the scope. An MCP call already
-// carries its result from toolFieldsWithResponse and is left exactly as it was. The value goes out
+// carries its result from toolEventWithResponse and is left exactly as it was. The value goes out
 // through the logger's sanitizer like every other field -- secret redaction, the per-string limit
 // and the 64 KiB event ceiling, which drops the result and marks content not included -- and the
 // marker is computed over the text before that, so its hash and byte count describe what the tool
 // returned, not the stored copy.
-func applyIngestedToolResult(fields map[string]interface{}, action, toolName string, toolResponse map[string]interface{}) {
+func applyIngestedToolResult(event *asymptoteobserve.Event, action, toolName string, toolResponse map[string]interface{}) {
 	if len(toolResponse) == 0 {
 		return
 	}
 	// The target is read from the event's own tool.path, the field the engine reads it from.
-	target, _ := mutableChild(fields["tool"])["path"].(string)
+	var target string
+	if event.Tool != nil {
+		target = event.Tool.Path
+	}
 	if !asymptoteobserve.IngestedContentAction(action) && !asymptoteobserve.IngestedContentToolName(toolName) &&
 		!asymptoteobserve.IngestedContentTarget(target) {
 		return
 	}
-	genAI := mutableChild(fields["gen_ai"])
-	tool := mutableChild(genAI["tool"])
-	call := mutableChild(tool["call"])
-	if _, exists := call["result"]; exists {
+	call := toolCallOf(event)
+	if call.Result != nil {
 		return
 	}
 	// An image or PDF a read returned is kept as its size, digest and the text it carries, not
 	// as base64 no rule can read.
 	toolResponse = asymptoteobserve.SummarizeFileMedia(toolResponse)
-	call["result"] = toolResponse
-	tool["call"] = call
-	if _, exists := tool["name"]; !exists && toolName != "" {
-		tool["name"] = toolName
+	call.Result = toolResponse
+	genAI := event.GenAI
+	if genAI.Tool.Name == "" {
+		genAI.Tool.Name = toolName
 	}
-	genAI["tool"] = tool
-	if _, exists := genAI["operation"]; !exists {
-		genAI["operation"] = map[string]interface{}{"name": "execute_tool"}
+	if genAI.Operation == nil {
+		genAI.Operation = &asymptoteobserve.GenAIOperationInfo{Name: "execute_tool"}
 	}
-	fields["gen_ai"] = genAI
 	// The marker describes this result only when nothing more specific was already retained.
-	if _, exists := fields["content"]; !exists {
-		if marker := retainedContentFields(asymptoteobserve.ToolResultPlainText(toolResponse)); marker != nil {
-			fields["content"] = marker
-		}
+	if event.Content == nil {
+		event.Content = retainedContent(asymptoteobserve.ToolResultPlainText(toolResponse))
 	}
 }
 
@@ -496,7 +430,7 @@ var claudeBashExitLine = sync.OnceValue(func() *regexp.Regexp { return regexp.Mu
 //
 // Claude reports an interrupted command as a success with `interrupted` set, or as a failure with
 // `is_interrupt`, and its output is partial either way, so that is recorded beside it.
-func applyClaudeBashResult(fields, input map[string]interface{}, toolName string, toolResponse map[string]interface{}) bool {
+func applyClaudeBashResult(event *asymptoteobserve.Event, input map[string]interface{}, toolName string, toolResponse map[string]interface{}) bool {
 	if !strings.EqualFold(strings.TrimSpace(toolName), "bash") {
 		return false
 	}
@@ -523,96 +457,32 @@ func applyClaudeBashResult(fields, input map[string]interface{}, toolName string
 			output += stderr
 		}
 	}
-	command := mutableChild(fields["command"])
-	if exited {
-		command["exit_code"] = exitCode
-	}
-	if output != "" {
-		command["output"] = output
-		if _, exists := fields["content"]; !exists {
-			fields["content"] = retainedContentFields(output)
+	if exited || output != "" {
+		if event.Command == nil {
+			event.Command = &asymptoteobserve.CommandInfo{}
+		}
+		if exited {
+			event.Command.ExitCode = &exitCode
 		}
 	}
-	if len(command) > 0 {
-		fields["command"] = command
+	if output != "" {
+		event.Command.Output = output
+		if event.Content == nil {
+			event.Content = retainedContent(output)
+		}
 	}
 	if interrupted, _ := toolResponse["interrupted"].(bool); interrupted || input["is_interrupt"] == true {
-		fields["raw"] = mergeNested(fields["raw"], map[string]interface{}{"claude_interrupted": true})
+		if event.Raw == nil {
+			event.Raw = map[string]interface{}{}
+		}
+		event.Raw["claude_interrupted"] = true
 	}
 	return exited
 }
 
-// applyToolCallID promotes the call ID platform's runtime carries in a hook payload's envelope --
-// Claude Code's top-level tool_use_id, or the nested place the runtime's key contract names
-// (asymptoteobserve.ToolCallIDFromEnvelope, shared with the OTLP path, so both capture paths
-// promote the same value to the same field) -- outside tool_input, so no amount of reading the
-// tool arguments would ever have found it.
-//
-// The platform is the caller's to name: a command-per-hook runtime is the one --platform names,
-// and a runtime whose extension calls its own command (pi-event, cline-event, ...) is the one the
-// command names, however the binary was invoked.
-//
-// The envelope is the only source of a call ID anywhere in the hook path, so
-// this is a plain promotion rather than a contest between sources. Tool
-// arguments were once read too, which let a tool parameter that happened to be
-// called call_id become the join key and shut out the runtime's real
-// tool_use_id; that read is gone rather than merely outranked, because a tool
-// parameter is not weaker evidence of identity, it is not evidence at all.
-//
-// Only an event that already describes a tool action takes one. A session
-// lifecycle payload that happens to echo an ID is not a tool call, and giving it
-// the join key of one would join it to work it did not do.
-//
-// With the call ID goes the uid that names this one call, or this approval, among
-// those the ID names, where the runtime's key contract says its payload carries
-// one (asymptoteobserve.ToolCallUIDFromEnvelope). A uid qualifies an ID, so a
-// payload without an ID takes neither.
-func applyToolCallID(fields, input map[string]interface{}, platform string) {
-	if fields == nil || !describesToolAction(fields) {
-		return
-	}
-	callID := asymptoteobserve.ToolCallIDFromEnvelope(platform, input)
-	if callID == "" {
-		return
-	}
-	setToolCallField(fields, "id", callID)
-	_, approval := fields["approval"]
-	if uid := asymptoteobserve.ToolCallUIDFromEnvelope(platform, input, approval); uid != "" {
-		setToolCallField(fields, "uid", uid)
-	}
-}
-
-func describesToolAction(fields map[string]interface{}) bool {
-	for _, key := range []string{"tool", "command", "file", "mcp"} {
-		if value, ok := fields[key].(map[string]interface{}); ok && len(value) > 0 {
-			return true
-		}
-	}
-	return false
-}
-
-// setToolCallField writes one field of gen_ai.tool.call, creating the objects on
-// the way down and leaving whatever is already in them alone. mergeNested cannot
-// do this: it is a one-level merge, so writing the call through it would replace
-// the whole tool object and drop the name and arguments an MCP event puts there.
-func setToolCallField(fields map[string]interface{}, key, value string) {
-	genAI := mutableChild(fields["gen_ai"])
-	tool := mutableChild(genAI["tool"])
-	call := mutableChild(tool["call"])
-	call[key] = value
-	tool["call"] = call
-	genAI["tool"] = tool
-	fields["gen_ai"] = genAI
-}
-
-func mutableChild(value interface{}) map[string]interface{} {
-	if existing, ok := value.(map[string]interface{}); ok && existing != nil {
-		return existing
-	}
-	return map[string]interface{}{}
-}
-
-func mcpToolFields(toolName string, toolInput, toolResponse map[string]interface{}) map[string]interface{} {
+// mcpToolInfo is the mcp block of a tool call that reached an MCP server, or nil when nothing about
+// the call says it did.
+func mcpToolInfo(toolName string, toolInput, toolResponse map[string]interface{}) *asymptoteobserve.MCPInfo {
 	maps := []map[string]interface{}{toolInput, toolResponse}
 	mcpServer := firstToolStringAcross(maps, "mcp_server", "mcp_server_name", "mcp.server", "mcp.server.name")
 	mcpTool := firstToolStringAcross(maps, "mcp_tool", "mcp_tool_name", "mcp.tool", "mcp.tool.name")
@@ -727,18 +597,15 @@ func mcpToolFields(toolName string, toolInput, toolResponse map[string]interface
 	if method == "" {
 		method = "tools/call"
 	}
-	out := map[string]interface{}{"server": server, "tool": tool}
-	if method != "" {
-		out["method"] = map[string]interface{}{"name": method}
-	}
+	out := &asymptoteobserve.MCPInfo{Server: server, Tool: tool, Method: &asymptoteobserve.MCPMethodInfo{Name: method}}
 	if protocol != "" {
-		out["protocol"] = map[string]interface{}{"version": protocol}
+		out.Protocol = &asymptoteobserve.MCPProtocolInfo{Version: protocol}
 	}
 	if resource != "" {
-		out["resource"] = map[string]interface{}{"uri": resource}
+		out.Resource = &asymptoteobserve.MCPResourceInfo{URI: resource}
 	}
 	if session != "" {
-		out["session"] = map[string]interface{}{"id": session}
+		out.Session = &asymptoteobserve.MCPSessionInfo{ID: session}
 	}
 	return out
 }
@@ -749,93 +616,17 @@ func mcpToolFields(toolName string, toolInput, toolResponse map[string]interface
 // Without it an MCP call lands in the log as a tool named `mcp__github__create_issue` and nothing
 // else -- no server, no tool -- so the two questions actually asked about MCP activity ("which
 // server did this agent reach, and what did it call there") have no field to answer them.
-func applyMCPAttribution(fields map[string]interface{}, server, tool string) {
-	mcp := map[string]interface{}{}
+func applyMCPAttribution(event *asymptoteobserve.Event, server, tool string) {
+	if event.MCP == nil {
+		event.MCP = &asymptoteobserve.MCPInfo{}
+	}
 	if server != "" {
-		mcp["server"] = server
+		event.MCP.Server = server
 	}
 	if tool != "" {
-		mcp["tool"] = tool
+		event.MCP.Tool = tool
 	}
-	fields["mcp"] = mergeNested(fields["mcp"], mcp)
-	fields["gen_ai"] = mergeNested(fields["gen_ai"], map[string]interface{}{
-		"operation": map[string]interface{}{"name": "execute_tool"},
-	})
-}
-
-func genAIToolFields(tool string, toolInput, toolResponse map[string]interface{}) map[string]interface{} {
-	genAI := map[string]interface{}{
-		"operation": map[string]interface{}{"name": "execute_tool"},
-	}
-	toolInfo := map[string]interface{}{}
-	if tool != "" {
-		toolInfo["name"] = tool
-	}
-	call := map[string]interface{}{}
-	if len(toolInput) > 0 {
-		call["arguments"] = toolInput
-	}
-	if len(toolResponse) > 0 {
-		call["result"] = toolResponse
-	}
-	if len(call) > 0 {
-		toolInfo["call"] = call
-	}
-	if len(toolInfo) > 0 {
-		genAI["tool"] = toolInfo
-	}
-	return genAI
-}
-
-func mcpStandardFields(toolInput, toolResponse map[string]interface{}) map[string]interface{} {
-	fields := map[string]interface{}{}
-	maps := []map[string]interface{}{toolInput, toolResponse}
-	if errorType := mcpErrorType(toolResponse); errorType != "" {
-		fields["error"] = map[string]interface{}{"type": errorType}
-	} else if errorType := firstToolStringAcross(maps, "error.type", "error_type"); errorType != "" {
-		fields["error"] = map[string]interface{}{"type": errorType}
-	}
-	jsonrpc := map[string]interface{}{}
-	if id := firstToolStringAcross(maps, "jsonrpc.request.id", "jsonrpc_request_id", "request_id"); id != "" {
-		jsonrpc["request"] = map[string]interface{}{"id": id}
-	}
-	if version := firstToolStringAcross(maps, "jsonrpc.protocol.version", "jsonrpc_protocol_version", "jsonrpc"); version != "" {
-		jsonrpc["protocol"] = map[string]interface{}{"version": version}
-	}
-	if len(jsonrpc) > 0 {
-		fields["jsonrpc"] = jsonrpc
-	}
-	network := map[string]interface{}{}
-	networkProtocol := map[string]interface{}{}
-	if name := firstToolStringAcross(maps, "network.protocol.name", "network_protocol_name"); name != "" {
-		networkProtocol["name"] = strings.ToLower(name)
-	}
-	if version := firstToolStringAcross(maps, "network.protocol.version", "network_protocol_version"); version != "" {
-		networkProtocol["version"] = version
-	}
-	if len(networkProtocol) > 0 {
-		network["protocol"] = networkProtocol
-	}
-	if transport := firstToolStringAcross(maps, "network.transport", "network_transport", "transport"); transport != "" {
-		network["transport"] = strings.ToLower(transport)
-	}
-	if len(network) > 0 {
-		fields["network"] = network
-	}
-	if status := firstToolStringAcross(maps, "rpc.response.status_code", "rpc_response_status_code", "status_code"); status != "" {
-		fields["rpc"] = map[string]interface{}{"response": map[string]interface{}{"status_code": status}}
-	}
-	server := map[string]interface{}{}
-	if address := firstToolStringAcross(maps, "server.address", "server_address", "serverAddress", "address"); address != "" {
-		server["address"] = address
-	}
-	if port, ok := firstToolIntAcross(maps, "server.port", "server_port", "serverPort", "port"); ok {
-		server["port"] = port
-	}
-	if len(server) > 0 {
-		fields["server"] = server
-	}
-	return fields
+	genAIOf(event).Operation = &asymptoteobserve.GenAIOperationInfo{Name: "execute_tool"}
 }
 
 func mcpErrorType(toolResponse map[string]interface{}) string {
@@ -863,40 +654,6 @@ func mcpHasErrorValue(toolResponse map[string]interface{}, key string) bool {
 		return boolValue
 	}
 	return normalizeToolString(value) != ""
-}
-
-func diffFields(filePath, diffStr string) map[string]interface{} {
-	if filePath == "" {
-		return nil
-	}
-	file := map[string]interface{}{
-		"path":      filePath,
-		"operation": "modify",
-		"language":  strings.TrimPrefix(filepath.Ext(filePath), "."),
-	}
-	fields := map[string]interface{}{"file": file}
-	if diffStr != "" {
-		// diff_hash (of the whole redacted diff) and diff_bytes (its original size) describe the diff; the marker
-		// adds what they cannot say -- whether the stored copy is the whole diff,
-		// and whether redaction rewrote part of it.
-		fields["content"] = retainedDiffFields(file, diffStr)
-	}
-	return fields
-}
-
-func mergeNested(existing interface{}, values map[string]interface{}) map[string]interface{} {
-	out := map[string]interface{}{}
-	if current, ok := existing.(map[string]interface{}); ok {
-		for key, value := range current {
-			out[key] = value
-		}
-	}
-	for key, value := range values {
-		if value != "" && value != nil {
-			out[key] = value
-		}
-	}
-	return out
 }
 
 func firstToolString(input map[string]interface{}, keys ...string) string {
@@ -948,17 +705,6 @@ func firstToolIntAcross(inputs []map[string]interface{}, keys ...string) (int, b
 		}
 	}
 	return 0, false
-}
-
-func firstNestedString(input map[string]interface{}, key string) string {
-	if input == nil {
-		return ""
-	}
-	value, ok := input[key]
-	if !ok {
-		return ""
-	}
-	return normalizeToolString(value)
 }
 
 // normalizeToolString returns a tool argument as text. A value wrapped whole in one pair of double

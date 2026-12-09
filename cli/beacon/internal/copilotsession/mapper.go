@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/toolclass"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
@@ -27,6 +28,10 @@ type mapper struct {
 	// lastNanoAiu is the cumulative totalNanoAiu of the last shutdown seen.
 	sessionStartMS int64
 	lastNanoAiu    int64
+	// interaction is the interactionId of the user message the records being read belong to:
+	// Copilot names a user message and every model call and tool run it led to by it, and its chat
+	// span exports the same value (github.copilot.interaction_id).
+	interaction string
 }
 
 type sessionContext struct {
@@ -71,7 +76,12 @@ func MapSession(ref SessionRef, records []Record, opts MapOptions) []MappedEvent
 		outputSinceLastTotals: map[string]int64{},
 	}
 	for _, record := range records {
-		if record.Line <= opts.MinLine {
+		if id := firstString(record.Data, "interactionId"); id != "" {
+			m.interaction = id
+		}
+		// A checkpoint restates history, so it informs what follows -- the model, the workspace,
+		// the calls still open -- but reports nothing that happened.
+		if record.Line <= opts.MinLine || record.Checkpoint {
 			m.consumeContext(record)
 			continue
 		}
@@ -187,12 +197,21 @@ func (m *mapper) base(record Record, action, category string, severity schema.Se
 		Fidelity: schema.FidelityObserved,
 		Message:  message,
 	})
-	if ts := timestampMS(record.Time, m.ref.ModTimeUnixMS); ts > 0 {
+	// A forwarded event happened at occurredAt; its envelope time is when it was copied here.
+	at := record.Time
+	if strings.TrimSpace(record.OccurredAt) != "" {
+		at = record.OccurredAt
+	}
+	if ts := timestampMS(at, m.ref.ModTimeUnixMS); ts > 0 {
 		ev.Timestamp = schema.FormatTimestamp(time.UnixMilli(ts))
 	}
 	ev.Session = &schema.SessionInfo{ID: asymptoteobserve.FirstNonEmpty(m.session.ID, m.ref.ID), WorkingDirectory: m.session.Workspace}
 	if model := asymptoteobserve.FirstNonEmpty(m.model); model != "" {
 		ev.Model = model
+	}
+	// A session's own events, and the totals its shutdown reports, belong to no one prompt.
+	if category != "session" && record.Type != "session.shutdown" {
+		asymptoteobserve.SetPromptID(&ev, m.interaction)
 	}
 	return ev
 }
@@ -233,7 +252,7 @@ func (m *mapper) emitPrompt(record Record) {
 		return
 	}
 	ev := m.base(record, "prompt.submitted", "prompt", schema.SeverityInfo, "GitHub Copilot CLI prompt submitted")
-	ev.Prompt = &schema.PromptInfo{Text: text}
+	ev.Prompt = &schema.PromptInfo{ID: asymptoteobserve.PromptID(&ev), Text: text}
 	ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
 	ev.GenAI = withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
 		genAI.Input = &schema.GenAIInputInfo{Messages: asymptoteobserve.TextInputMessages(text)}
@@ -265,7 +284,7 @@ func (m *mapper) emitAssistant(record Record) {
 				"content": []map[string]string{{"type": "reasoning", "text": reasoning}},
 			}}}
 		})
-		ev.Content = asymptoteobserve.RetainedContent(reasoning, asymptoteobserve.DefaultRawStringLimit)
+		ev.Content = asymptoteobserve.RetainedContent(reasoning, asymptoteobserve.DefaultStringLimit)
 		ev.Raw = m.raw(record, nil)
 		m.append(record, "assistant.reasoning", ev)
 	}
@@ -281,7 +300,7 @@ func (m *mapper) emitAssistant(record Record) {
 				genAI.Response = &schema.GenAIResponseInfo{ID: id, Model: model}
 			}
 		})
-		ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultRawStringLimit)
+		ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
 		ev.Raw = m.raw(record, nil)
 		m.append(record, "assistant.message", ev)
 	}
@@ -315,8 +334,9 @@ func (m *mapper) emitToolResult(record Record) {
 	if call.Name == "" {
 		return
 	}
-	action, category, severity, message := classifyTool(call, result)
-	ev := m.base(record, action, category, severity, message)
+	class := toolclass.Copilot.Classify(toolclass.Call{Name: call.Name, Failed: !result.Success})
+	action := class.Action
+	ev := m.base(record, action, class.Category, class.Severity, class.Message)
 	ev.Tool = &schema.ToolInfo{Name: call.Name}
 	applyCall(&ev, call)
 	switch action {
@@ -500,53 +520,6 @@ func parseToolResult(record Record) toolResult {
 	}
 }
 
-func classifyTool(call toolCall, result toolResult) (action, category string, severity schema.Severity, message string) {
-	name := strings.ToLower(strings.TrimSpace(call.Name))
-	switch {
-	case asymptoteobserve.IsMCPToolName(call.Name):
-		return "mcp.tool_invoked", "mcp", schema.SeverityInfo, "GitHub Copilot CLI MCP tool invoked"
-	case name == "bash":
-		return "command.executed", "command", schema.SeverityInfo, "GitHub Copilot CLI command executed"
-	case isFileReadTool(name):
-		return "file.read", "file", schema.SeverityInfo, "GitHub Copilot CLI file read"
-	case isFileCreateTool(name):
-		return "file.created", "file", schema.SeverityInfo, "GitHub Copilot CLI file created"
-	case isFileModifyTool(name):
-		return "file.modified", "file", schema.SeverityInfo, "GitHub Copilot CLI file modified"
-	case !result.Success:
-		return "tool.failed", "tool", schema.SeverityHigh, "GitHub Copilot CLI tool failed"
-	default:
-		return "tool.completed", "tool", schema.SeverityInfo, "GitHub Copilot CLI tool completed"
-	}
-}
-
-func isFileReadTool(name string) bool {
-	switch name {
-	case "view", "read", "read_file", "glob", "rg", "grep", "search":
-		return true
-	default:
-		return false
-	}
-}
-
-func isFileCreateTool(name string) bool {
-	switch name {
-	case "create", "write":
-		return true
-	default:
-		return false
-	}
-}
-
-func isFileModifyTool(name string) bool {
-	switch name {
-	case "edit", "str_replace_editor", "replace", "patch":
-		return true
-	default:
-		return false
-	}
-}
-
 func applyCall(ev *schema.Event, call toolCall) {
 	ev.GenAI = withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
 		genAI.Operation = &schema.GenAIOperationInfo{Name: "execute_tool"}
@@ -589,7 +562,7 @@ func applyFile(ev *schema.Event, call toolCall, result toolResult, action string
 	if path != "" {
 		info.Language = strings.TrimPrefix(filepath.Ext(path), ".")
 	}
-	if diff := diffFromCall(call, path); diff != "" && action != "file.read" {
+	if diff := diffFromCall(call, path, action == "file.created"); diff != "" && action != "file.read" {
 		info.Diff = diff
 		ev.Content, info.DiffHash, info.DiffBytes = asymptoteobserve.RetainedDiff(diff, asymptoteobserve.DefaultStringLimit)
 	} else if result.Text != "" {
@@ -613,9 +586,11 @@ func pathFromCall(call toolCall) string {
 	return ""
 }
 
-func diffFromCall(call toolCall, path string) string {
+// diffFromCall renders the change a file call made. A call that created the file has its whole
+// content as the diff.
+func diffFromCall(call toolCall, path string, created bool) string {
 	content := firstStringRaw(call.Arguments, "content", "file_text")
-	if isFileCreateTool(strings.ToLower(call.Name)) && path != "" && content != "" {
+	if created && path != "" && content != "" {
 		return "--- /dev/null\n+++ " + path + "\n+" + strings.ReplaceAll(content, "\n", "\n+") + "\n"
 	}
 	oldText := firstStringRaw(call.Arguments, "old_string", "old_str")

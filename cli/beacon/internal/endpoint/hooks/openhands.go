@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
 
@@ -148,7 +149,7 @@ type openHandsHooksFile struct {
 }
 
 var openHandsRuntime = hookRuntime{
-	displayName: "OpenHands",
+	displayName: asymptoteobserve.HarnessDisplayName(asymptoteobserve.HarnessOpenHands),
 	configPath:  openHandsHooksPath,
 	install:     installOpenHandsHooks,
 	uninstall:   removeOpenHandsHooks,

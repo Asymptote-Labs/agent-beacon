@@ -174,12 +174,10 @@ func ReasoningOutputMessages(text string) []interface{} {
 // exactly as it is.
 //
 // storeLimit is the per-string truncation limit the writer emitting this event
-// will apply to the text, and it is a parameter rather than a constant because
-// the two writers do not agree on one: the hook adapter sanitizes a whole event
-// map at DefaultStringLimit, while the collector applies DefaultRawStringLimit
-// to gen_ai and DefaultStringLimit to prompt.text. Truncated has to describe the
-// limit that actually applied, or it is a claim about a copy of the text that
-// nobody stored. Pass 0 to leave Truncated unset.
+// will apply to the text: the limit of the field the text is stored in
+// (fieldLimits), DefaultStringLimit for prompt.text and gen_ai messages.
+// Truncated has to describe the limit that actually applied, or it is a claim
+// about a copy of the text that nobody stored. Pass 0 to leave Truncated unset.
 //
 // Returns nil for empty text: an event with nothing retained gets no marker
 // rather than one asserting it retained the empty string.

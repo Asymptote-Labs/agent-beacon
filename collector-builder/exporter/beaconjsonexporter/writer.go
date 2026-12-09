@@ -39,27 +39,29 @@ func (w jsonlWriter) append(event beaconEvent) error {
 }
 
 // sanitize is asymptoteobserve.PrepareEventForWrite with the exporter's choices: secret redaction
-// as configured (redact_secrets), and a browser chat answer kept to browserResponseStringLimit with
-// its duplicate in raw dropped.
+// as configured (redact_secrets), and a browser chat answer kept to
+// asymptoteobserve.ChatAnswerStringLimit with its duplicate in raw dropped.
 func (w jsonlWriter) sanitize(event beaconEvent) beaconEvent {
 	opts := asymptoteobserve.EventSanitizeOptions{RedactSecrets: w.redactSecrets, Excerpts: w.excerpts}
 	if event.GenAI != nil && event.GenAI.Output != nil && browserChatHarnesses[event.Harness.Name] {
-		opts.GenAIOutputLimit = browserResponseStringLimit
+		opts.GenAIOutputLimit = asymptoteobserve.ChatAnswerStringLimit
 		event.Raw = withoutRawAnswer(event.Raw)
 	}
 	event.Base = asymptoteobserve.PrepareEventForWrite(event.Base, w.maxEventBytes, opts)
 	return event
 }
 
-// A claude.ai, chatgpt.com, perplexity.ai or gemini.google.com answer is what a browser chat event is about, and most run past the
-// 2 KB raw-attribute limit the rest of gen_ai keeps, so the log keeps up to 16 KB of it. A coding
-// agent's reply rarely needs more, and its OTLP gen_ai fields can carry whole message histories.
-const browserResponseStringLimit = 16 * 1024
-
-var browserChatHarnesses = map[string]bool{"claude_web": true, "chatgpt_web": true, "perplexity_web": true, "gemini_web": true}
+// A claude.ai, chatgpt.com, perplexity.ai or gemini.google.com answer is what a browser chat event
+// is about, and most run past the 4 KB content limit the rest of gen_ai keeps, so the log keeps
+// asymptoteobserve.ChatAnswerStringLimit of it. A coding agent's reply rarely needs more, and its
+// OTLP gen_ai fields can carry whole message histories.
+var browserChatHarnesses = map[string]bool{
+	asymptoteobserve.HarnessClaudeWeb: true, asymptoteobserve.HarnessChatGPTWeb: true,
+	asymptoteobserve.HarnessPerplexityWeb: true, asymptoteobserve.HarnessGeminiWeb: true,
+}
 
 // withoutRawAnswer is raw without the answer's copy in its attributes: the answer is in
-// gen_ai.output.messages already, so the raw copy would only add its first 2 KB to the line again.
+// gen_ai.output.messages already, so the raw copy would only add its first 4 KB to the line again.
 // It copies what it changes and leaves the caller's maps alone. It runs before sanitizing, so the
 // field_truncated decision sees the line as it will be written.
 func withoutRawAnswer(raw map[string]interface{}) map[string]interface{} {

@@ -138,17 +138,18 @@ func TestCrushPolicyCandidateMatchesTheTelemetry(t *testing.T) {
 		if c.action != tc.action || c.category != "file" {
 			t.Errorf("%s: candidate = %s/%s, want %s/file", tc.tool, c.action, c.category, tc.action)
 		}
-		if got := leaf(c.fields, "file", "path"); got != tc.path {
+		if got := leaf(encodedEvent(t, c.call), "file", "path"); got != tc.path {
 			t.Errorf("%s: candidate file.path = %q, want %q", tc.tool, got, tc.path)
 		}
 	}
 
-	if c := candidate("bash", map[string]interface{}{"command": "rm -rf build"}); c.action != "command.executed" || leaf(c.fields, "command", "command") != "rm -rf build" {
-		t.Errorf("bash: candidate = %s %v", c.action, c.fields["command"])
+	if c := candidate("bash", map[string]interface{}{"command": "rm -rf build"}); c.action != "command.executed" || leaf(encodedEvent(t, c.call), "command", "command") != "rm -rf build" {
+		t.Errorf("bash: candidate = %s %v", c.action, encodedEvent(t, c.call)["command"])
 	}
 	c := candidate("mcp__github__create_issue", map[string]interface{}{"server": "prod", "title": "x"})
-	if c.action != "mcp.tool_invoked" || leaf(c.fields, "mcp", "server") != "github" || leaf(c.fields, "mcp", "tool") != "create_issue" {
-		t.Errorf("mcp: candidate = %s %v", c.action, c.fields["mcp"])
+	fields := encodedEvent(t, c.call)
+	if c.action != "mcp.tool_invoked" || leaf(fields, "mcp", "server") != "github" || leaf(fields, "mcp", "tool") != "create_issue" {
+		t.Errorf("mcp: candidate = %s %v", c.action, fields["mcp"])
 	}
 	if c := candidate("job_output", map[string]interface{}{"command": "words"}); c.action != "tool.invoked" {
 		t.Errorf("job_output: candidate action = %q, want tool.invoked", c.action)

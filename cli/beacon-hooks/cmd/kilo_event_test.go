@@ -73,7 +73,7 @@ func TestKiloFixtureContracts(t *testing.T) {
 			if events[0].action != tt.action || events[0].category != tt.category {
 				t.Fatalf("event = %s/%s, want %s/%s", events[0].action, events[0].category, tt.action, tt.category)
 			}
-			raw, ok := events[0].fields["raw"].(map[string]interface{})
+			raw, ok := encodedEvent(t, events[0].event)["raw"].(map[string]interface{})
 			if !ok || raw["kilo"] == nil {
 				t.Fatal("raw kilo payload missing")
 			}

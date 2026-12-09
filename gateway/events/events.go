@@ -54,53 +54,6 @@ import (
 	"github.com/asymptote-labs/agent-beacon/gateway/pipeline"
 )
 
-// maxIdentifier bounds each identifier an event carries: the caller, the harness, the model, a
-// tool's name and target, an MCP server, a call or response id. They come from the call, which a
-// client or a reply writes, and the blocks holding them are the ones an oversized line keeps
-// (asymptoteobserve.FitEventLine): a long enough one left an event that could not be written at
-// all. Content is bounded by sanitizing; identifiers are bounded here, so every event fits.
-const maxIdentifier = 1024
-
-// boundIdentifiers cuts e's identifiers to maxIdentifier.
-func boundIdentifiers(e *obs.Event) {
-	cut := func(s *string) {
-		if len(*s) > maxIdentifier {
-			*s = obs.TruncateString(*s, maxIdentifier)
-		}
-	}
-	cut(&e.User.Name)
-	cut(&e.User.UID)
-	cut(&e.Harness.Name)
-	cut(&e.Harness.Version)
-	cut(&e.Model)
-	if e.Client != nil {
-		cut(&e.Client.Address)
-	}
-	if e.Tool != nil {
-		cut(&e.Tool.Name)
-		cut(&e.Tool.Path)
-	}
-	if e.File != nil {
-		cut(&e.File.Path)
-	}
-	if e.MCP != nil {
-		cut(&e.MCP.Server)
-		cut(&e.MCP.Tool)
-	}
-	if e.GenAI != nil {
-		if t := e.GenAI.Tool; t != nil {
-			cut(&t.Name)
-			if t.Call != nil {
-				cut(&t.Call.ID)
-			}
-		}
-		if r := e.GenAI.Response; r != nil {
-			cut(&r.ID)
-			cut(&r.Model)
-		}
-	}
-}
-
 // Retention values: what recorded events keep of the content they describe. They are
 // asymptoteobserve's content retention values.
 const (
@@ -762,20 +715,17 @@ func (b *builder) unverifiedRawBlock() (map[string]interface{}, int) {
 	return b.unverifiedRaw, b.unverifiedRawBytes
 }
 
-// finish prepares the event as Beacon's writers do, with the call's raw block, sanitized once. Its
-// action is named first, from the call as reported, as asymptoteobserve.PrepareEventForWrite names
-// it before sanitizing: a bounded identifier would name another action than the endpoint's writers
-// name for the same call. Analyzers read that action on the event, and it is the one written. A
-// recorded event is stamped with its sequence; its id is derived when it is written or cited.
+// finish prepares the event as Beacon's writers do (asymptoteobserve.PrepareEventForWrite), with the
+// call's raw block, sanitized once: its action is named from the call as reported, then its
+// identifiers are bounded and its text sanitized, against the room raw leaves. Analyzers read that
+// action on the event, and it is the one written. A recorded event is stamped with its sequence;
+// its id is derived when it is written or cited.
 func (b *builder) finish(e obs.Event, record bool) *pipeline.Event {
 	raw, rawBytes := b.rawBlock()
 	if b.unverified {
 		raw, rawBytes = b.unverifiedRawBlock()
 	}
-	obs.StampAction(&e)
-	// The size check that sets field_truncated runs without raw, against the room raw leaves.
-	boundIdentifiers(&e)
-	e = obs.SanitizeEvent(e, obs.DefaultMaxEventBytes-rawBytes)
+	e = obs.PrepareEventForWrite(e, obs.DefaultMaxEventBytes-rawBytes, obs.EventSanitizeOptions{RedactSecrets: true})
 	e.Raw = raw
 	if record {
 		e.Sequence = b.a.seq.Add(1)
@@ -865,9 +815,6 @@ func excerpted(complete func(*obs.Event), x *obs.Excerpter, cut obs.ExcerptCut) 
 	}
 }
 
-// rawGenAI are the options SanitizeEvent sanitizes gen_ai with.
-var rawGenAI = obs.PrivacyOptions{RedactSecrets: true, StringLimit: obs.DefaultRawStringLimit}
-
 // truncationCheckFrom is the retained text length from which completing an event checks its size
 // again: below it the marker and the message copy cannot take an event past obs.DefaultMaxEventBytes.
 const truncationCheckFrom = 4096
@@ -891,8 +838,8 @@ func retained(text string, input bool) func(*obs.Event) {
 // retain adds to ev the content marker of text and add's input or output messages, sanitized as
 // SanitizeEvent sanitizes gen_ai. size is what the messages hold, at least text's length.
 func retain(ev *obs.Event, text string, size int, add *obs.GenAIInfo) {
-	ev.Content = obs.RetainedContent(text, obs.DefaultRawStringLimit)
-	clean := obs.SanitizeGenAI(add, rawGenAI)
+	ev.Content = obs.RetainedContent(text, obs.DefaultStringLimit)
+	clean := obs.SanitizeGenAI(add, true)
 	genAI := *ev.GenAI
 	if add.Input != nil {
 		genAI.Input = clean.Input
@@ -926,7 +873,7 @@ func arguments(args string, shared bool) func(*obs.Event) {
 			return nil
 		}
 		add := obs.GenAIInfo{Tool: &obs.GenAIToolInfo{Call: &obs.GenAIToolCallInfo{Arguments: decoded}}}
-		clean := obs.SanitizeGenAI(&add, rawGenAI)
+		clean := obs.SanitizeGenAI(&add, true)
 		if clean == nil || clean.Tool == nil || clean.Tool.Call == nil {
 			return nil
 		}

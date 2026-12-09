@@ -2,8 +2,6 @@ package harness2session
 
 import (
 	"encoding/json"
-	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,7 +12,6 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionwindow"
 )
 
 const StateVersion = 1
@@ -201,47 +198,28 @@ func CollectOnce(opts CollectOptions) (summary Summary, err error) {
 	// A root that cannot be read is an error for the sweep, not the end of it: the other roots,
 	// the default among them, are still collected.
 	refs, listErrs := store.list()
-	summary.Errors += len(listErrs)
 	if len(opts.RunsDirs) > 0 {
 		state.remember(roots)
 	}
-	defer func() {
-		if saveErr := state.Save(opts.StatePath); saveErr != nil && err == nil {
-			err = fmt.Errorf("save Harness² collector state: %w", saveErr)
-		}
-	}()
-	refs = sessionwindow.Recent(refs, opts.Since, func(r TrajectoryRef) int64 { return r.ModTimeUnixMS })
-	summary.Trajectories = len(refs)
-
-	errs := listErrs
 	opts.guard = sessionsync.NewRetentionGuard(opts.Print, opts.Write)
-	var stopErr error
-	for _, ref := range refs {
-		changed, collectErr := collectFile(store, ref, state, opts, &summary)
-		if sessionsync.Stopped(collectErr) {
-			if changed {
-				summary.FilesChanged++
-			}
-			stopErr = collectErr
-			errs = append(errs, collectErr)
-			break
-		}
-		if collectErr != nil {
-			summary.Errors++
-			errs = append(errs, fmt.Errorf("Harness² trajectory %s: %w", ref.Path, collectErr))
-			continue
-		}
-		if changed {
-			summary.FilesChanged++
-		}
-	}
-	if rotatedOut := summary.Finish(opts.sink(), stopErr); rotatedOut != nil {
-		errs = append(errs, rotatedOut)
-	}
-	if len(errs) > 0 {
-		return summary, errors.Join(errs...)
-	}
-	return summary, nil
+	res, err := sessionsync.Sweep[TrajectoryRef, State]{
+		State:     stateFile,
+		StatePath: opts.StatePath,
+		// The roots to list came from the cursor file, and the ones this sweep was given are
+		// remembered in it, so it is loaded first and saved even when no trajectory is in the window.
+		Load:       func() (*State, error) { return state, nil },
+		SweepEmpty: true,
+		Since:      opts.Since,
+		Modified:   func(r TrajectoryRef) int64 { return r.ModTimeUnixMS },
+		Label:      func(r TrajectoryRef) string { return "Harness² trajectory " + r.Path },
+		Failed:     listErrs,
+		Collect: func(state *State, ref TrajectoryRef) (bool, error) {
+			return collectFile(store, ref, state, opts, &summary)
+		},
+		Sink: opts.sink(),
+	}.Run(refs)
+	summary.Trajectories, summary.FilesChanged, summary.Errors, summary.Retention = res.Listed, res.Changed, res.Errors, res.Retention
+	return summary, err
 }
 
 func collectFile(store *Store, ref TrajectoryRef, state *State, opts CollectOptions, summary *Summary) (bool, error) {

@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/toolclass"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
@@ -115,7 +116,7 @@ func (m *mapper) emitAgentMessage(record Record) {
 	}
 	ev := m.base(record, "agent.message", "session", schema.SeverityInfo, "OpenClaw agent message")
 	ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(text)}}
-	ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultRawStringLimit)
+	ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
 	ev.Raw = mergeRaw(ev.Raw, record.Raw)
 	m.append(record, "assistant", ev)
 }
@@ -130,7 +131,7 @@ func (m *mapper) emitReasoning(record Record) {
 		"role":  "assistant",
 		"parts": []any{map[string]any{"type": "reasoning", "content": text}},
 	}}}}
-	ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultRawStringLimit)
+	ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
 	ev.Raw = mergeRaw(ev.Raw, record.Raw)
 	m.append(record, "reasoning", ev)
 }
@@ -146,17 +147,17 @@ func (m *mapper) emitToolCall(record Record) {
 
 func (m *mapper) emitToolResult(record Record) {
 	name := asymptoteobserve.FirstNonEmpty(record.ToolName, "unknown")
-	action, category, severity, message := classifyTool(name, record)
-	ev := m.base(record, action, category, severity, message)
+	class := toolclass.OpenClaw.Classify(toolclass.Call{Name: name, Failed: record.Status == "error" || record.Status == "failed" || record.Status == "failure"})
+	ev := m.base(record, class.Action, class.Category, class.Severity, class.Message)
 	ev.Tool = &schema.ToolInfo{Name: name}
 	applyToolCall(&ev, name, record)
-	switch category {
+	switch class.Category {
 	case "command":
 		applyCommand(&ev, record)
 	case "file":
 		applyFile(&ev, name, record)
 	case "mcp":
-		// classifyTool files a call under mcp only when its name splits.
+		// toolclass.OpenClaw files a call under mcp only when its name splits.
 		server, tool, _ := asymptoteobserve.SplitOpenClawMCPToolName(name)
 		ev.MCP = &schema.MCPInfo{Server: server, Tool: tool}
 	}
@@ -213,26 +214,6 @@ func (m *mapper) emitUsage(record Record) {
 	ev.GenAI = &schema.GenAIInfo{Usage: usage}
 	ev.Raw = mergeRaw(ev.Raw, record.Raw)
 	m.append(record, "usage", ev)
-}
-
-func classifyTool(name string, record Record) (action, category string, severity schema.Severity, message string) {
-	lower := strings.ToLower(strings.TrimSpace(name))
-	switch {
-	case isOpenClawMCPTool(lower):
-		return "mcp.tool_invoked", "mcp", schema.SeverityInfo, "OpenClaw MCP tool invoked"
-	case lower == "exec" || toolNameHasToken(lower, "bash") || toolNameHasToken(lower, "shell"):
-		return "command.executed", "command", schema.SeverityInfo, "OpenClaw command executed"
-	case lower == "read" || lower == "grep" || lower == "find" || lower == "ls":
-		return "file.read", "file", schema.SeverityInfo, "OpenClaw file read"
-	case lower == "write":
-		return "file.created", "file", schema.SeverityInfo, "OpenClaw file created"
-	case lower == "edit" || lower == "apply_patch":
-		return "file.modified", "file", schema.SeverityInfo, "OpenClaw file modified"
-	case record.Status == "error" || record.Status == "failed" || record.Status == "failure":
-		return "tool.failed", "tool", schema.SeverityHigh, "OpenClaw tool failed"
-	default:
-		return "tool.completed", "tool", schema.SeverityInfo, "OpenClaw tool completed"
-	}
 }
 
 func applyToolCall(ev *schema.Event, name string, record Record) {
@@ -327,22 +308,6 @@ var openClawIDNamespace = [16]byte{
 
 func openClawEventID(dedupID string) string {
 	return asymptoteobserve.NamespacedUUID(openClawIDNamespace, dedupID)
-}
-
-func isOpenClawMCPTool(name string) bool {
-	_, _, ok := asymptoteobserve.SplitOpenClawMCPToolName(name)
-	return ok
-}
-
-func toolNameHasToken(name, token string) bool {
-	for _, part := range strings.FieldsFunc(name, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z') && !(r >= '0' && r <= '9')
-	}) {
-		if part == token {
-			return true
-		}
-	}
-	return false
 }
 
 func mergeRaw(existing map[string]any, fields map[string]any) map[string]any {

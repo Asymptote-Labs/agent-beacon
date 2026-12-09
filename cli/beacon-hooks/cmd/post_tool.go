@@ -33,7 +33,7 @@ type evaluationParams struct {
 	diffStr   string
 	// fileOperation overrides the operation recordLocalEdit would otherwise write.
 	//
-	// That default is the literal string "modify", from diffFields, which is right for the
+	// That default is the literal string "modify", from setDiff, which is right for the
 	// majority of calls that reach this path and wrong for a creation: a file that did not exist
 	// before is recorded as a modification, so a rule matching file.operation == "create" never
 	// fires and a log reader cannot tell a new file from an edited one. It went unnoticed because
@@ -44,7 +44,9 @@ type evaluationParams struct {
 	// runtime opts in by having its parser answer the question, which is where the answer is
 	// already known.
 	fileOperation string
-	extraFields   map[string]interface{}
+	// extra is what the runtime's parser read beyond the edit itself (Cascade's session metadata);
+	// the edit's own blocks are written over it.
+	extra *asymptoteobserve.Event
 }
 
 func runPostTool(cmd *cobra.Command, args []string) {
@@ -292,14 +294,14 @@ func parseClaudeCopilotInput(input map[string]interface{}, logger *logging.Logge
 	if filePath == "" {
 		filePath = diff.GetStringFromMaps("absolute_path", toolInput, toolResponse)
 	}
-	// `notebook_path` completes the set: it is read by toolFieldsWithResponse, so leaving it out
+	// `notebook_path` completes the set: it is read by toolEventWithResponse, so leaving it out
 	// here made one key resolve in one reader and not its two siblings -- the exact asymmetry that
 	// produced the earlier defects on this branch.
 	//
 	// Stated plainly: adding it changes no behavior today. `notebook_edit` targets a `.ipynb`, which
 	// is not in scannableExtensions, so this path returns before the diff is built whether or not
 	// the path resolved. The event is still recorded as `file.modified` with the right path, from
-	// toolFieldsWithResponse, and still carries no diff. This exists so the three readers agree, and
+	// toolEventWithResponse, and still carries no diff. This exists so the three readers agree, and
 	// so the path is already resolvable if `.ipynb` ever becomes scannable.
 	if filePath == "" {
 		filePath = diff.GetStringFromMaps("notebook_path", toolInput, toolResponse)
@@ -319,10 +321,10 @@ func parseClaudeCopilotInput(input map[string]interface{}, logger *logging.Logge
 		"has_tool_input", toolInput != nil, "has_tool_response", toolResponse != nil)
 
 	var diffStr string
-	var extraFields map[string]interface{}
+	var extra *asymptoteobserve.Event
 	if isDevinLikePlatform(platformFlag) {
 		diffStr = devinEditDiff(toolName, filePath, toolInput, toolResponse)
-		extraFields = devinEditExtraFields(toolName, toolResponse)
+		extra = devinEditResult(toolName, toolResponse)
 	} else {
 		diffStr = diff.FromToolResponse(toolName, toolInput, toolResponse)
 	}
@@ -332,40 +334,58 @@ func parseClaudeCopilotInput(input map[string]interface{}, logger *logging.Logge
 	}
 
 	return &evaluationParams{
-		sessionID:   sessionID,
-		toolName:    toolName,
-		filePath:    filePath,
-		diffStr:     diffStr,
-		extraFields: extraFields,
+		sessionID: sessionID,
+		toolName:  toolName,
+		filePath:  filePath,
+		diffStr:   diffStr,
+		extra:     extra,
 	}
 }
 
 // recordLocalEdit logs file-edit metadata without sending code or diffs to a hosted service.
 func recordLocalEdit(params *evaluationParams, input map[string]interface{}, logger *logging.Logger) {
 	logger.Info("File edit observed", "file_path", params.filePath, "tool_name", params.toolName)
-	fields := map[string]interface{}{}
-	for key, value := range params.extraFields {
-		fields[key] = value
+	event := params.extra
+	if event == nil {
+		event = &asymptoteobserve.Event{}
 	}
-	for key, value := range diffFields(params.filePath, params.diffStr) {
-		fields[key] = value
+	setDiff(event, params.filePath, params.diffStr)
+	// Applied after setDiff, which is what wrote the default this replaces.
+	if params.fileOperation != "" && event.File != nil {
+		event.File.Operation = params.fileOperation
 	}
-	// Applied after diffFields, which is what wrote the default this replaces.
-	if params.fileOperation != "" {
-		if file, ok := fields["file"].(map[string]interface{}); ok {
-			file["operation"] = params.fileOperation
-		}
+	if event.Tool == nil {
+		event.Tool = &asymptoteobserve.ToolInfo{}
 	}
-	fields["tool"] = mergeNested(fields["tool"], map[string]interface{}{"name": params.toolName, "path": params.filePath})
+	if params.toolName != "" {
+		event.Tool.Name = params.toolName
+	}
+	if params.filePath != "" {
+		event.Tool.Path = params.filePath
+	}
 	if params.sessionID != "" {
-		fields["session"] = mergeNested(fields["session"], map[string]interface{}{"id": params.sessionID})
+		if event.Session == nil {
+			event.Session = &asymptoteobserve.SessionInfo{}
+		}
+		event.Session.ID = params.sessionID
 	}
-	// This emitter writes its event without going through emitHookEvent, so it takes the shared
-	// enrichment step itself. Every file edit in the log is recorded twice -- once here, once from
-	// OTLP -- and the call ID that step promotes is what lets the writer tell that the two are one
-	// edit. The edit's own directory seeds the branch when the payload names no working directory.
-	enrichHookFields(fields, input, platformFlag, filepath.Dir(params.filePath))
-	logger.EndpointEvent("file.modified", "file", "info", "File edit observed", fields)
+	// This emitter writes its event without going through emitEndpointEvent, so it takes the
+	// shared enrichment step itself. Every file edit in the log is recorded twice -- once here,
+	// once from OTLP -- and the call ID that step promotes is what lets the writer tell that the
+	// two are one edit. The edit's own directory seeds the branch when the payload names no
+	// working directory.
+	enrichHookEvent(event, input, platformFlag, filepath.Dir(params.filePath))
+	logger.EndpointEvent("file.modified", "file", "info", "File edit observed", event)
+}
+
+// toolEventInSession is the event of a tool call in the session sessionID: the blocks
+// toolEventWithResponse reads from the call, in the session and working directory the --platform
+// runtime's payload names.
+func toolEventInSession(sessionID string, input map[string]interface{}, toolName string, toolInput, toolResponse map[string]interface{}) *asymptoteobserve.Event {
+	event := toolEventWithResponse(toolName, toolInput, toolResponse)
+	base := sessionEvent(sessionID, input)
+	event.Session, event.Repository = base.Session, base.Repository
+	return event
 }
 
 // resolveToolInput extracts tool input from Copilot's various formats.
@@ -497,20 +517,17 @@ func emitPostToolObserved(logger *logging.Logger, input map[string]interface{}) 
 		}
 	}
 	sessionID := resolveSessionID(input, platformFlag)
-	fields := sessionFields(sessionID, input)
 	toolResponse := resolveToolResponse(input)
-	for key, value := range toolFieldsWithResponse(toolName, toolInput, toolResponse) {
-		fields[key] = value
-	}
+	event := toolEventInSession(sessionID, input, toolName, toolInput, toolResponse)
 	// A Bash command that ran and exited non-zero is recorded the way the OTLP and transcript paths
 	// record the same call: command.executed, high severity. As tool.failed it would never match
 	// their copies, and each copy would keep the command's output in the log.
-	if platformFlag == "claude" && applyClaudeBashResult(fields, input, toolName, toolResponse) {
-		emitHookEvent(logger, "command.executed", "command", "high", "Shell command failed", input, fields)
+	if platformFlag == "claude" && applyClaudeBashResult(event, input, toolName, toolResponse) {
+		emitEndpointEvent(logger, "command.executed", "command", "high", "Shell command failed", input, event)
 		return
 	}
-	if isDevinLikePlatform(platformFlag) && applyDevinExecResult(fields, toolName, toolResponse) {
-		emitHookEvent(logger, "command.executed", "command", "high", "Shell command failed", input, fields)
+	if isDevinLikePlatform(platformFlag) && applyDevinExecResult(event, toolName, toolResponse) {
+		emitEndpointEvent(logger, "command.executed", "command", "high", "Shell command failed", input, event)
 		return
 	}
 	// Kimi Code's result is read before the shared failure branch below, unlike every other
@@ -523,21 +540,21 @@ func emitPostToolObserved(logger *logging.Logger, input map[string]interface{}) 
 	// carries `tool_output` and a failed one carries an `error` object, both as siblings of
 	// `tool_name`. So this is passed the whole payload rather than a tool response.
 	if platformFlag == kimiPlatform {
-		applyKimiToolResult(fields, toolName, toolInput, input)
+		applyKimiToolResult(event, toolName, toolInput, input)
 	}
 	// Junie's shell result carries its merged output under `stdout` and the real exit code beside
 	// it, neither of which the shared reader writes. Junie sends no failure event and no `error`,
 	// so the shared failure branch below never fires for it.
 	if platformFlag == juniePlatform {
-		applyJunieToolResult(fields, toolName, toolResponse)
+		applyJunieToolResult(event, toolName, toolResponse)
 	}
 	// Cortex Code's result is an object of its own shape, sent for a failed call too, with
 	// `status: "error"` the only sign of the failure; neither the shared reader nor the shared
 	// failure branch below reads it.
 	if platformFlag == cortexPlatform {
-		applyCortexToolResult(fields, toolName, input)
+		applyCortexToolResult(event, toolName, input)
 		if cortexToolFailed(input) {
-			emitHookEvent(logger, "tool.failed", "tool", "high", "Tool execution failed", input, fields)
+			emitEndpointEvent(logger, "tool.failed", "tool", "high", "Tool execution failed", input, event)
 			return
 		}
 	}
@@ -546,17 +563,17 @@ func emitPostToolObserved(logger *logging.Logger, input map[string]interface{}) 
 	// it ran, recorded with its exit code at high severity, as Claude Code's failed Bash is; any
 	// other failure is tool.failed.
 	if platformFlag == auggiePlatform {
-		if applyAuggieToolResult(fields, toolName, input) {
-			emitHookEvent(logger, "command.executed", "command", "high", "Shell command failed", input, fields)
+		if applyAuggieToolResult(event, toolName, input) {
+			emitEndpointEvent(logger, "command.executed", "command", "high", "Shell command failed", input, event)
 			return
 		}
 		if auggieToolFailed(input) {
-			emitHookEvent(logger, "tool.failed", "tool", "high", "Tool execution failed", input, fields)
+			emitEndpointEvent(logger, "tool.failed", "tool", "high", "Tool execution failed", input, event)
 			return
 		}
 	}
 	if reportedPostToolFailure(hookEvent, input) {
-		emitHookEvent(logger, "tool.failed", "tool", "high", "Tool execution failed", input, fields)
+		emitEndpointEvent(logger, "tool.failed", "tool", "high", "Tool execution failed", input, event)
 		return
 	}
 	// One predicate decides "did this tool fail", for both the diff-path guard in
@@ -570,14 +587,14 @@ func emitPostToolObserved(logger *logging.Logger, input map[string]interface{}) 
 	// the same question. Calling the predicate rather than restating its logic is what stops that
 	// pair drifting a second time.
 	if platformFlag == "qwen" && qwenToolFailed(input) {
-		emitHookEvent(logger, "tool.failed", "tool", "high", "Tool execution failed", input, fields)
+		emitEndpointEvent(logger, "tool.failed", "tool", "high", "Tool execution failed", input, event)
 		return
 	}
 	// Devin reports a failed non-MCP, non-exec call via tool_response.success == false or
-	// tool_response.error. MCP failures stay mcp.tool_invoked with error.type already populated by
-	// mcpStandardFields so MCP rules and result_text still see the server's error text.
-	if isDevinLikePlatform(platformFlag) && fields["mcp"] == nil && devinToolFailed(toolResponse) {
-		emitHookEvent(logger, "tool.failed", "tool", "high", "Tool execution failed", input, fields)
+	// tool_response.error. MCP failures stay mcp.tool_invoked with error.type already set by
+	// setMCPStandard, so MCP rules and result_text still see the server's error text.
+	if isDevinLikePlatform(platformFlag) && event.MCP == nil && devinToolFailed(toolResponse) {
+		emitEndpointEvent(logger, "tool.failed", "tool", "high", "Tool execution failed", input, event)
 		return
 	}
 	// OpenHands reports a failure nowhere near the two places checked above: there is no failure
@@ -585,9 +602,9 @@ func emitPostToolObserved(logger *logging.Logger, input map[string]interface{}) 
 	// diff path uses, called rather than restated, so the two cannot drift the way the Qwen pair
 	// once did.
 	if platformFlag == openHandsPlatform {
-		applyOpenHandsToolResult(fields, toolName, toolInput, toolResponse)
+		applyOpenHandsToolResult(event, toolName, toolInput, toolResponse)
 		if openHandsToolFailed(toolResponse) {
-			emitHookEvent(logger, "tool.failed", "tool", "high", "Tool execution failed", input, fields)
+			emitEndpointEvent(logger, "tool.failed", "tool", "high", "Tool execution failed", input, event)
 			return
 		}
 	}
@@ -595,9 +612,9 @@ func emitPostToolObserved(logger *logging.Logger, input map[string]interface{}) 
 	// predicate the diff path uses, called rather than restated, so the two cannot drift the way
 	// the Qwen pair once did.
 	if platformFlag == kiroPlatform {
-		applyKiroToolResult(fields, toolName, toolInput, toolResponse)
+		applyKiroToolResult(event, toolName, toolInput, toolResponse)
 		if kiroToolFailed(toolResponse) {
-			emitHookEvent(logger, "tool.failed", "tool", "high", "Tool execution failed", input, fields)
+			emitEndpointEvent(logger, "tool.failed", "tool", "high", "Tool execution failed", input, event)
 			return
 		}
 	}
@@ -606,7 +623,7 @@ func emitPostToolObserved(logger *logging.Logger, input map[string]interface{}) 
 	// distinguishes a tool that threw from one that returned. What the result does carry is a
 	// shell command's output and, when it is non-zero, its exit code.
 	if platformFlag == dshPlatform {
-		applyDshToolResult(fields, toolName, toolInput, toolResponse)
+		applyDshToolResult(event, toolName, toolInput, toolResponse)
 	}
 	// The shared branch above catches almost every Kimi Code failure, because Beacon binds
 	// `PostToolUseFailure` to this subcommand and the event name is right there. This is the
@@ -616,11 +633,11 @@ func emitPostToolObserved(logger *logging.Logger, input map[string]interface{}) 
 	// nothing in it. Same predicate the diff path uses, called rather than restated, so the two
 	// cannot drift the way the Qwen pair once did.
 	if platformFlag == kimiPlatform && kimiToolFailed(input) {
-		emitHookEvent(logger, "tool.failed", "tool", "high", "Tool execution failed", input, fields)
+		emitEndpointEvent(logger, "tool.failed", "tool", "high", "Tool execution failed", input, event)
 		return
 	}
 	action := actionForTool(hookEvent, toolName, toolInput, toolResponse)
-	applyIngestedToolResult(fields, action, toolName, toolResponse)
+	applyIngestedToolResult(event, action, toolName, toolResponse)
 	category := "tool"
 	if strings.HasPrefix(action, "file.") {
 		category = "file"
@@ -633,7 +650,7 @@ func emitPostToolObserved(logger *logging.Logger, input map[string]interface{}) 
 	if action == "command.executed" {
 		message = "Shell command executed"
 	}
-	emitHookEvent(logger, action, category, "info", message, input, fields)
+	emitEndpointEvent(logger, action, category, "info", message, input, event)
 }
 
 func reportedPostToolFailure(hookEvent string, input map[string]interface{}) bool {
@@ -644,34 +661,44 @@ func reportedPostToolFailure(hookEvent string, input map[string]interface{}) boo
 func emitCursorPostHookObserved(logger *logging.Logger, input map[string]interface{}) bool {
 	hookEvent := getFirstStr(input, "hook_event_name", "hookEventName")
 	sessionID := resolveSessionID(input, "cursor")
-	fields := sessionFields(sessionID, input)
 	switch hookEvent {
 	case "afterShellExecution":
-		command := getFirstStr(input, "command")
-		commandFields := map[string]interface{}{"command": command}
+		event := sessionEvent(sessionID, input)
+		event.Command = &asymptoteobserve.CommandInfo{Command: getFirstStr(input, "command")}
 		if output := getFirstStr(input, "output"); output != "" {
-			commandFields["output"] = output
-			fields["content"] = retainedContentFields(output)
+			event.Command.Output = output
+			event.Content = retainedContent(output)
 		}
-		if duration, ok := input["duration"]; ok {
-			commandFields["duration_ms"] = duration
+		if duration, ok := input["duration"].(float64); ok && duration == float64(int64(duration)) {
+			event.Command.DurationMS = int64(duration)
 		}
-		fields["command"] = commandFields
-		emitHookEvent(logger, "command.executed", "command", "info", "Shell command executed", input, fields)
+		emitEndpointEvent(logger, "command.executed", "command", "info", "Shell command executed", input, event)
 		return true
 	case "postToolUseFailure":
 		toolName := getFirstStr(input, "tool_name", "toolName")
-		toolInput := resolveToolInput(input)
-		toolResponse := resolveToolResponse(input)
-		for key, value := range toolFieldsWithResponse(toolName, toolInput, toolResponse) {
-			fields[key] = value
+		event := toolEventInSession(sessionID, input, toolName, resolveToolInput(input), resolveToolResponse(input))
+		if toolName != "" {
+			if event.Tool == nil {
+				event.Tool = &asymptoteobserve.ToolInfo{}
+			}
+			event.Tool.Name = toolName
 		}
-		fields["tool"] = mergeNested(fields["tool"], map[string]interface{}{
-			"name":         toolName,
-			"failure_type": getFirstStr(input, "failure_type"),
-			"error":        getFirstStr(input, "error_message", "error"),
-		})
-		emitHookEvent(logger, "tool.failed", "tool", "high", "Tool execution failed", input, fields)
+		// The schema's tool block has no field for Cursor's failure detail, so it is kept under
+		// raw.tool at the path it has always been written to.
+		failure := map[string]interface{}{}
+		if failureType := getFirstStr(input, "failure_type"); failureType != "" {
+			failure["failure_type"] = failureType
+		}
+		if errText := getFirstStr(input, "error_message", "error"); errText != "" {
+			failure["error"] = errText
+		}
+		if len(failure) > 0 {
+			if event.Raw == nil {
+				event.Raw = map[string]interface{}{}
+			}
+			event.Raw["tool"] = failure
+		}
+		emitEndpointEvent(logger, "tool.failed", "tool", "high", "Tool execution failed", input, event)
 		return true
 	case "postToolUse":
 		toolName := strings.ToLower(getFirstStr(input, "tool_name", "toolName"))

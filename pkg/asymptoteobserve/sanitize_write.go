@@ -9,11 +9,3 @@ func PrepareEventForWrite(event Event, maxBytes int, opts EventSanitizeOptions) 
 	StampAction(&event)
 	return SanitizeEventWith(event, maxBytes, opts)
 }
-
-// PrepareEventMapForWrite is PrepareEventForWrite for an event built as a map, as the hook adapter
-// builds its events: event gets its action (StampActionMap), and the line is event's sanitized
-// copy (SanitizeMap).
-func PrepareEventMapForWrite(event map[string]interface{}, opts PrivacyOptions) map[string]interface{} {
-	StampActionMap(event)
-	return SanitizeMap(event, opts)
-}

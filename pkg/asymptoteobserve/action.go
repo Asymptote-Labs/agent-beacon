@@ -342,6 +342,13 @@ func ActionOfMap(event map[string]interface{}) *ActionInfo {
 // duplicate check (endpointDedupeCandidate) name its call and its target from. Each identity is
 // then derived once, from the struct, however the event was held. Identifiers are read as
 // identifiers (IdentifierString); everything else as the trimmed text a line holds.
+func nestedString(root map[string]interface{}, keys ...string) string {
+	if value, ok := nestedValue(root, keys...).(string); ok {
+		return jsonFieldString(value)
+	}
+	return ""
+}
+
 func identityEvent(event map[string]interface{}) Event {
 	stub := Event{
 		Event:   EventInfo{Action: nestedString(event, "event", "action")},
@@ -403,39 +410,28 @@ func StampReplay(event *Event, origin string) {
 	}
 }
 
-// StampActionMap is StampAction for a map-built event.
-func StampActionMap(event map[string]interface{}) {
-	if event == nil {
-		return
-	}
-	if _, ok := event["action"]; ok {
-		return
-	}
-	if action := stampedAction(identityEvent(event)); action != nil {
-		event["action"] = map[string]interface{}{"id": action.ID, "kind": action.Kind}
-	}
-}
-
-// RederiveActionMap replaces event's action block with the one a writer derives from the event
-// itself, for a line whose sender is not trusted to name actions: a restricted-mode socket peer,
-// which could otherwise merge its report into an action another account's reports name. A replay
-// mark survives only when the session it names derives the action the block claimed, as
+// RederiveAction replaces event's action with the one a writer derives from the event itself, for
+// a line whose sender is not trusted to name actions: a restricted-mode socket peer, which could
+// otherwise merge its report into an action another account's reports name. A replay mark
+// survives only when the session it names derives the action the sent block claimed, as
 // StampReplay derives it -- what a session sync legitimately sends for a fork's copied record.
-func RederiveActionMap(event map[string]interface{}) {
+func RederiveAction(event *Event) {
 	if event == nil {
 		return
 	}
-	sent, _ := event["action"].(map[string]interface{})
-	delete(event, "action")
-	if origin := strings.TrimSpace(nestedString(sent, "replay_of")); origin != "" {
-		copied := identityEvent(event)
-		StampReplay(&copied, origin)
-		if a := copied.Action; a != nil && a.ID == strings.TrimSpace(nestedString(sent, "id")) {
-			event["action"] = map[string]interface{}{"id": a.ID, "kind": a.Kind, "replay_of": a.ReplayOf}
-			return
+	sent := event.Action
+	event.Action = nil
+	if sent != nil {
+		if origin := strings.TrimSpace(sent.ReplayOf); origin != "" {
+			copied := *event
+			StampReplay(&copied, origin)
+			if a := copied.Action; a != nil && a.ID == strings.TrimSpace(sent.ID) {
+				event.Action = a
+				return
+			}
 		}
 	}
-	StampActionMap(event)
+	StampAction(event)
 }
 
 // newAction names an action by its kind, runtime and account and the identifiers its contract

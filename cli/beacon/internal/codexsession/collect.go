@@ -1,8 +1,6 @@
 package codexsession
 
 import (
-	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -12,7 +10,6 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionwindow"
 )
 
 const StateVersion = 1
@@ -102,52 +99,20 @@ func CollectOnce(opts CollectOptions) (summary Summary, err error) {
 	if err != nil {
 		return summary, err
 	}
-	refs = sessionwindow.Recent(refs, opts.Since, func(r SessionRef) int64 { return r.ModTimeUnixMS })
-	summary.Sessions = len(refs)
-	if len(refs) == 0 {
-		return summary, nil
-	}
-	state, err := LoadState(opts.StatePath)
-	if err != nil {
-		return summary, err
-	}
-	defer func() {
-		if saveErr := state.Save(opts.StatePath); saveErr != nil && err == nil {
-			err = fmt.Errorf("save Codex collector state: %w", saveErr)
-		}
-	}()
-
 	opts.guard = sessionsync.NewRetentionGuard(opts.Print, opts.Write)
-	var errs []error
-	var stopErr error
-	for _, ref := range refs {
-		changed, collectErr := collectSession(store, ref, state, opts, &summary)
-		if sessionsync.Stopped(collectErr) {
-			// Not a failed session: this one and the rest are left for a later sync, with cursors
-			// that have not moved past anything that was not written.
-			stopErr = collectErr
-			if changed {
-				summary.SessionsChanged++
-			}
-			errs = append(errs, collectErr)
-			break
-		}
-		if collectErr != nil {
-			summary.Errors++
-			errs = append(errs, fmt.Errorf("Codex session %s: %w", ref.ID, collectErr))
-			continue
-		}
-		if changed {
-			summary.SessionsChanged++
-		}
-	}
-	if rotatedOut := summary.Finish(opts.sink(), stopErr); rotatedOut != nil {
-		errs = append(errs, rotatedOut)
-	}
-	if len(errs) > 0 {
-		return summary, errors.Join(errs...)
-	}
-	return summary, nil
+	res, err := sessionsync.Sweep[SessionRef, State]{
+		State:     stateFile,
+		StatePath: opts.StatePath,
+		Since:     opts.Since,
+		Modified:  func(r SessionRef) int64 { return r.ModTimeUnixMS },
+		Label:     func(r SessionRef) string { return "Codex session " + r.ID },
+		Collect: func(state *State, ref SessionRef) (bool, error) {
+			return collectSession(store, ref, state, opts, &summary)
+		},
+		Sink: opts.sink(),
+	}.Run(refs)
+	summary.Sessions, summary.SessionsChanged, summary.Errors, summary.Retention = res.Listed, res.Changed, res.Errors, res.Retention
+	return summary, err
 }
 
 func collectSession(store *Store, ref SessionRef, state *State, opts CollectOptions, summary *Summary) (bool, error) {

@@ -145,6 +145,29 @@ func TestCanonicalNamesAreStableUnderRenormalization(t *testing.T) {
 	}
 }
 
+// Every record of the registry must be reached by its own name and by each of its spellings: a
+// record shadowed by an earlier one's substring rule, or two records claiming one name, would file
+// one runtime's activity under another's. Every record also needs a display name, which the
+// endpoint shows for it.
+func TestEveryRegistryNameRoundTrips(t *testing.T) {
+	seen := map[string]bool{}
+	for _, h := range Harnesses() {
+		if seen[h.Name] {
+			t.Errorf("registry lists %q twice", h.Name)
+		}
+		seen[h.Name] = true
+		if h.DisplayName == "" || HarnessDisplayName(h.Name) != h.DisplayName {
+			t.Errorf("HarnessDisplayName(%q) = %q, want the record's %q", h.Name, HarnessDisplayName(h.Name), h.DisplayName)
+		}
+		spellings := append([]string{h.Name, strings.ToUpper(h.Name), " " + h.Name + " "}, h.exact...)
+		for _, spelling := range append(spellings, h.contains...) {
+			if got := NormalizeHarnessName(spelling); got != h.Name {
+				t.Errorf("NormalizeHarnessName(%q) = %q, want %q", spelling, got, h.Name)
+			}
+		}
+	}
+}
+
 // An unrecognized runtime keeps its own name, trimmed and in lower case: coercing it would erase the
 // one clue available when a new harness starts reporting, and its spellings must still compare as
 // one runtime. Short closed-set names (pi, omp, cline, qwen, fx) sit inside ordinary words and model

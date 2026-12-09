@@ -84,6 +84,20 @@ func TestTraceHarnessesAreNormalizedNames(t *testing.T) {
 	}
 }
 
+// The names that leave the machine are exactly the registry's runtimes: one Beacon supports is
+// never reported as other, and nothing outside the registry is.
+func TestTraceHarnessesAreTheRegistryNames(t *testing.T) {
+	registry := asymptoteobserve.Harnesses()
+	if len(traceHarnesses) != len(registry) {
+		t.Errorf("traceHarnesses has %d names, the registry %d", len(traceHarnesses), len(registry))
+	}
+	for _, h := range registry {
+		if !traceHarnesses[h.Name] {
+			t.Errorf("registry runtime %q is reported as %q", h.Name, TraceHarnessOther)
+		}
+	}
+}
+
 func TestRecordTracesCapsEventsAndRemembersTheRest(t *testing.T) {
 	s, _ := setup(t, nil)
 	Init(options(nil, io.Discard))

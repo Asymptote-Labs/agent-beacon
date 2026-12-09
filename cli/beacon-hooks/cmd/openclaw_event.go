@@ -71,15 +71,15 @@ func openClawEndpointEvents(input map[string]interface{}, sessionID string) []no
 	if event == nil {
 		event = map[string]interface{}{}
 	}
-	fields := openClawBaseFields(input, event, sessionID)
+	ev := openClawBaseEvent(input, event, sessionID)
 
 	switch getFirstStr(input, "hook") {
 	case "session_start":
 		// A resumed session has history behind it, which a reader counting sessions needs to know.
 		if resumed := getFirstStr(event, "resumedFrom"); resumed != "" {
-			fields["raw"] = mergeNested(fields["raw"], map[string]interface{}{"openclaw_resumed_from": resumed})
+			addRaw(ev, map[string]interface{}{"openclaw_resumed_from": resumed})
 		}
-		return openClawOne("session.started", "session", "info", "session started", fields)
+		return openClawOne("session.started", "session", "info", "session started", ev)
 
 	case "session_end":
 		// OpenClaw names nine reasons a session ends, and they are not equivalent: `shutdown` and
@@ -99,33 +99,31 @@ func openClawEndpointEvents(input map[string]interface{}, sessionID string) []no
 		if count, ok := firstToolIntAcross([]map[string]interface{}{event}, "messageCount"); ok {
 			extra["openclaw_message_count"] = count
 		}
-		if len(extra) > 0 {
-			fields["raw"] = mergeNested(fields["raw"], extra)
-		}
-		return openClawOne("session.ended", "session", "info", "session ended", fields)
+		addRaw(ev, extra)
+		return openClawOne("session.ended", "session", "info", "session ended", ev)
 
 	case "message_received":
-		return openClawPromptEvents(input, event, fields)
+		return openClawPromptEvents(input, event, ev)
 
 	case "before_tool_call":
 		// The pre-execution half of a tool call: OpenClaw has resolved the tool and its arguments
 		// but nothing has run yet. Recorded as tool.invoked, and deliberately not as an approval --
 		// see the approvals note below.
-		mergeMap(fields, openClawToolFields(event, nil))
-		applyToolCallID(fields, event, openClawPlatform)
-		return openClawOne("tool.invoked", "tool", "info", "tool invoked", fields)
+		openClawApplyTool(ev, event, nil)
+		setToolCallID(ev, event, openClawPlatform)
+		return openClawOne("tool.invoked", "tool", "info", "tool invoked", ev)
 
 	case "after_tool_call":
-		return openClawAfterToolEvents(event, fields)
+		return openClawAfterToolEvents(event, ev)
 
 	case "llm_output":
-		return openClawLlmOutputEvents(event, fields)
+		return openClawLlmOutputEvents(event, ev)
 
 	case "before_compaction":
 		if count, ok := firstToolIntAcross([]map[string]interface{}{event}, "messageCount"); ok {
-			fields["raw"] = mergeNested(fields["raw"], map[string]interface{}{"openclaw_message_count": count})
+			addRaw(ev, map[string]interface{}{"openclaw_message_count": count})
 		}
-		return openClawOne("session.compacting", "session", "info", "session compacting", fields)
+		return openClawOne("session.compacting", "session", "info", "session compacting", ev)
 
 	case "after_compaction":
 		extra := map[string]interface{}{}
@@ -137,10 +135,8 @@ func openClawEndpointEvents(input map[string]interface{}, sessionID string) []no
 		if previous := getFirstID(event, "previousSessionId"); previous != "" {
 			extra["openclaw_previous_session_id"] = previous
 		}
-		if len(extra) > 0 {
-			fields["raw"] = mergeNested(fields["raw"], extra)
-		}
-		return openClawOne("session.compacted", "session", "info", "session compacted", fields)
+		addRaw(ev, extra)
+		return openClawOne("session.compacted", "session", "info", "session compacted", ev)
 
 	case "subagent_spawned":
 		extra := map[string]interface{}{}
@@ -150,15 +146,13 @@ func openClawEndpointEvents(input map[string]interface{}, sessionID string) []no
 		if mode := getFirstStr(event, "mode"); mode != "" {
 			extra["openclaw_subagent_mode"] = mode
 		}
-		if len(extra) > 0 {
-			fields["raw"] = mergeNested(fields["raw"], extra)
-		}
+		addRaw(ev, extra)
 		// The child's model rather than the parent's, when OpenClaw resolved a different one: a
 		// subagent routed to a cheaper or less restricted model is exactly what the row is for.
 		if model := getFirstStr(event, "resolvedModel"); model != "" {
-			fields["model"] = model
+			ev.Model = model
 		}
-		return openClawOne("subagent.started", "session", "info", "subagent started", fields)
+		return openClawOne("subagent.started", "session", "info", "subagent started", ev)
 
 	case "subagent_ended":
 		extra := map[string]interface{}{}
@@ -171,14 +165,12 @@ func openClawEndpointEvents(input map[string]interface{}, sessionID string) []no
 		if reason := getFirstStr(event, "reason"); reason != "" {
 			extra["openclaw_subagent_reason"] = reason
 		}
-		if len(extra) > 0 {
-			fields["raw"] = mergeNested(fields["raw"], extra)
-		}
+		addRaw(ev, extra)
 		if failure := getFirstStr(event, "error"); failure != "" {
-			fields["error"] = map[string]interface{}{"type": "subagent_error", "message": failure}
-			return openClawOne("subagent.stopped", "session", "high", "subagent failed", fields)
+			openClawSetError(ev, "subagent_error", failure)
+			return openClawOne("subagent.stopped", "session", "high", "subagent failed", ev)
 		}
-		return openClawOne("subagent.stopped", "session", "info", "subagent stopped", fields)
+		return openClawOne("subagent.stopped", "session", "info", "subagent stopped", ev)
 
 	default:
 		return nil
@@ -206,42 +198,46 @@ func openClawEndpointEvents(input map[string]interface{}, sessionID string) []no
 // records its own decisions with `policy.enforcement` rather than borrowing this vocabulary.
 
 // openClawOne wraps a single event, prefixing the runtime's name onto the message.
-func openClawOne(action, category, severity, messageSuffix string, values map[string]interface{}) []normalizedEvent {
+func openClawOne(action, category, severity, messageSuffix string, event *asymptoteobserve.Event) []normalizedEvent {
 	return []normalizedEvent{{
 		action:   action,
 		category: category,
 		severity: severity,
 		message:  "OpenClaw " + messageSuffix,
-		fields:   values,
+		event:    event,
 	}}
 }
 
-// openClawBaseFields builds the identity every OpenClaw event carries.
+// openClawSetError records a failure OpenClaw reported. The schema's error block has no message,
+// so the runtime's text goes to raw.error.message, where it has always been written.
+func openClawSetError(event *asymptoteobserve.Event, errorType, message string) {
+	event.Error = &asymptoteobserve.ErrorInfo{Type: errorType}
+	addRaw(event, map[string]interface{}{"error": map[string]interface{}{"message": message}})
+}
+
+// openClawBaseEvent builds the identity every OpenClaw event carries.
 //
 // The whole envelope goes under `raw.openclaw`, which is what preserves the fields OpenClaw
 // reports that the endpoint schema has no column for -- the channel a turn arrived on, the agent
 // id inside a multi-agent gateway, the requester's sender id. It is sanitized, secret-redacted and
 // string-limited like every other field, and it is the first thing dropped when an event exceeds
 // the size ceiling.
-func openClawBaseFields(input, event map[string]interface{}, sessionID string) map[string]interface{} {
-	fields := sessionFieldsForPlatform(sessionID, input, openClawPlatform)
-	fields["raw"] = map[string]interface{}{openClawPlatform: input}
+func openClawBaseEvent(input, event map[string]interface{}, sessionID string) *asymptoteobserve.Event {
+	ev := sessionEventForPlatform(sessionID, input, openClawPlatform)
+	ev.Raw = map[string]interface{}{openClawPlatform: input}
 
 	// The model the turn ran on. `resolvedRef` is preferred over the context's `model`, which the
 	// shared enrichment step fills in otherwise, because it keeps the provider prefix
 	// ("openai/gpt-5" rather than "gpt-5"), which the writer then splits into the canonical model
 	// name and `gen_ai.provider.name`. Handing it the bare id would leave the provider unrecorded,
 	// and a gateway routes one model through several of them.
-	if model := getFirstStr(event, "resolvedRef"); model != "" {
-		fields["model"] = model
-	}
+	ev.Model = getFirstStr(event, "resolvedRef")
 
 	// OpenClaw's own identifiers for a turn and a conversation. `runId` is one end-to-end agent
 	// turn and is stable across every model call, retry and reply chunk inside it; `sessionKey` is
 	// the canonical conversation key, which survives the session-id rotation a compaction causes.
 	// Neither has an endpoint schema field, and both are how an operator correlates a Beacon row
 	// with what OpenClaw's own logs and dashboard show.
-	extra := map[string]interface{}{}
 	for key, value := range map[string]string{
 		"openclaw_run_id":      getFirstStr(input, "runId"),
 		"openclaw_session_key": getFirstStr(input, "sessionKey"),
@@ -249,13 +245,10 @@ func openClawBaseFields(input, event map[string]interface{}, sessionID string) m
 		"openclaw_channel":     getFirstStr(input, "channel"),
 	} {
 		if value != "" {
-			extra[key] = value
+			ev.Raw[key] = value
 		}
 	}
-	if len(extra) > 0 {
-		fields["raw"] = mergeNested(fields["raw"], extra)
-	}
-	return fields
+	return ev
 }
 
 // openClawPromptEvents records the inbound message that started a turn.
@@ -267,12 +260,12 @@ func openClawBaseFields(input, event map[string]interface{}, sessionID string) m
 // asked for; the second is an artifact of how OpenClaw asked the model. `llm_input` also costs the
 // entire history array on every model call, and `message_received` is not behind the
 // `allowConversationAccess` config gate that every conversation hook is.
-func openClawPromptEvents(input, event, fields map[string]interface{}) []normalizedEvent {
+func openClawPromptEvents(input, event map[string]interface{}, ev *asymptoteobserve.Event) []normalizedEvent {
 	prompt := getFirstStr(event, "content", "body")
 	if prompt == "" {
 		return nil
 	}
-	setPromptFields(fields, prompt)
+	setPrompt(ev, prompt)
 
 	// Who sent it, and over which chat app. On a single-user coding CLI this is implied; on a
 	// gateway that fans several people's chat accounts into one agent it is the difference between
@@ -284,14 +277,12 @@ func openClawPromptEvents(input, event, fields map[string]interface{}) []normali
 	if channel := getFirstStr(input, "channel"); channel != "" {
 		extra["openclaw_channel"] = channel
 	}
-	if len(extra) > 0 {
-		fields["raw"] = mergeNested(fields["raw"], extra)
-	}
+	addRaw(ev, extra)
 	events := []normalizedEvent{{
 		action: "prompt.submitted", category: "prompt", severity: "info",
-		message: "Prompt submitted to OpenClaw", fields: fields,
+		message: "Prompt submitted to OpenClaw", event: ev,
 	}}
-	if link, ok := handoffLinkEvent(fields, prompt); ok {
+	if link, ok := handoffLinkEvent(ev, prompt); ok {
 		events = append(events, link)
 	}
 	return events
@@ -305,37 +296,29 @@ func openClawPromptEvents(input, event, fields map[string]interface{}) []normali
 // conversation hooks without it, so an install that skips that key collects everything here except
 // tokens and the agent's reply. The installer writes it; `beacon endpoint hooks status` is where a
 // missing one shows up.
-func openClawLlmOutputEvents(event, fields map[string]interface{}) []normalizedEvent {
+func openClawLlmOutputEvents(event map[string]interface{}, ev *asymptoteobserve.Event) []normalizedEvent {
 	var events []normalizedEvent
 
 	if text := openClawAssistantText(event); text != "" {
-		messageFields := cloneFields(fields)
-		messageFields["gen_ai"] = mergeNested(messageFields["gen_ai"], map[string]interface{}{
-			"output": map[string]interface{}{
-				"messages": []interface{}{map[string]interface{}{
-					"role":  "assistant",
-					"parts": []interface{}{map[string]interface{}{"type": "text", "content": text}},
-				}},
-			},
-		})
-		messageFields["content"] = retainedContentFields(text)
-		events = append(events, openClawOne("agent.message", "agent", "info", "agent message", messageFields)...)
+		message := cloneEvent(ev)
+		setOutput(message, asymptoteobserve.TextOutputMessages(text), text)
+		events = append(events, openClawOne("agent.message", "agent", "info", "agent message", message)...)
 	}
 
-	if usage := openClawUsage(firstMap(event, "usage")); len(usage) > 0 {
-		usageFields := cloneFields(fields)
-		usageFields["gen_ai"] = mergeNested(usageFields["gen_ai"], map[string]interface{}{"usage": usage})
+	if usage := openClawUsage(firstMap(event, "usage")); usage != nil {
+		usageEvent := cloneEvent(ev)
+		genAI := genAIOf(usageEvent)
+		genAI.Usage = usage
 		// The context window this turn was measured against. Kept separate from usage for the
 		// reason applyContextSize states: usage is additive and every report sums it, while a
 		// context budget is a level at one moment and summing it is meaningless.
 		if limit, ok := firstToolIntAcross([]map[string]interface{}{event}, "contextTokenBudget"); ok && limit > 0 {
-			if used, ok := usage["input_tokens"].(int); ok && used > 0 {
-				usageFields["gen_ai"] = mergeNested(usageFields["gen_ai"], map[string]interface{}{
-					"context": map[string]interface{}{"used_tokens": used, "limit_tokens": limit},
-				})
+			if usage.InputTokens != nil && *usage.InputTokens > 0 {
+				used, limit64 := *usage.InputTokens, int64(limit)
+				genAI.Context = &asymptoteobserve.GenAIContextInfo{UsedTokens: &used, LimitTokens: &limit64}
 			}
 		}
-		events = append(events, openClawOne("token.usage", "metric", "info", "token usage", usageFields)...)
+		events = append(events, openClawOne("token.usage", "metric", "info", "token usage", usageEvent)...)
 	}
 
 	return events
@@ -375,25 +358,26 @@ func openClawAssistantText(event map[string]interface{}) string {
 // operator-configured cost table rather than from a provider report, and it is not on this hook.
 // Beacon records runtime-*reported* cost only, so a locally estimated one stays out of
 // gen_ai.usage.cost_usd even where it is available.
-func openClawUsage(usage map[string]interface{}) map[string]interface{} {
+func openClawUsage(usage map[string]interface{}) *asymptoteobserve.GenAIUsageInfo {
 	if usage == nil {
 		return nil
 	}
 	sources := []map[string]interface{}{usage}
-	out := map[string]interface{}{}
-	if value, ok := firstToolIntAcross(sources, "input"); ok {
-		out["input_tokens"] = value
+	count := func(key string) *int64 {
+		if value, ok := firstToolIntAcross(sources, key); ok {
+			v := int64(value)
+			return &v
+		}
+		return nil
 	}
-	if value, ok := firstToolIntAcross(sources, "output"); ok {
-		out["output_tokens"] = value
+	out := &asymptoteobserve.GenAIUsageInfo{InputTokens: count("input"), OutputTokens: count("output")}
+	if value := count("cacheRead"); value != nil {
+		out.CacheRead = &asymptoteobserve.GenAIUsageCacheReadInfo{InputTokens: value}
 	}
-	if value, ok := firstToolIntAcross(sources, "cacheRead"); ok {
-		out["cache_read"] = map[string]interface{}{"input_tokens": value}
+	if value := count("cacheWrite"); value != nil {
+		out.CacheCreation = &asymptoteobserve.GenAIUsageCacheCreationInfo{InputTokens: value}
 	}
-	if value, ok := firstToolIntAcross(sources, "cacheWrite"); ok {
-		out["cache_creation"] = map[string]interface{}{"input_tokens": value}
-	}
-	if len(out) == 0 {
+	if *out == (asymptoteobserve.GenAIUsageInfo{}) {
 		return nil
 	}
 	return out
@@ -405,25 +389,25 @@ func openClawUsage(usage map[string]interface{}) map[string]interface{} {
 // `file.modified` rows, because a single row naming one of the three would under-report the change
 // and a row naming none would be unsearchable. That is the OpenHands shape and it is chosen for
 // the same reason.
-func openClawAfterToolEvents(event, fields map[string]interface{}) []normalizedEvent {
+func openClawAfterToolEvents(event map[string]interface{}, ev *asymptoteobserve.Event) []normalizedEvent {
 	name := openClawToolName(event)
 	result := firstMap(event, "result")
-	mergeMap(fields, openClawToolFields(event, result))
-	applyToolCallID(fields, event, openClawPlatform)
+	openClawApplyTool(ev, event, result)
+	setToolCallID(ev, event, openClawPlatform)
 
 	// OpenClaw reports a failed tool call on the same hook as a successful one, distinguished by
 	// an `error` string. The write that did not land must not be recorded as a write that did.
 	if failure := getFirstStr(event, "error"); failure != "" {
-		fields["error"] = map[string]interface{}{"type": "tool_error", "message": failure}
-		return openClawOne("tool.failed", "tool", "high", "tool failed", fields)
+		openClawSetError(ev, "tool_error", failure)
+		return openClawOne("tool.failed", "tool", "high", "tool failed", ev)
 	}
 
 	if duration, ok := firstToolIntAcross([]map[string]interface{}{event}, "durationMs"); ok {
-		fields["raw"] = mergeNested(fields["raw"], map[string]interface{}{"openclaw_duration_ms": duration})
+		addRaw(ev, map[string]interface{}{"openclaw_duration_ms": duration})
 	}
 
 	if paths := openClawPatchPaths(event); len(paths) > 0 {
-		return openClawPatchEvents(event, fields, paths)
+		return openClawPatchEvents(ev, paths)
 	}
 
 	action, category := openClawToolAction(name)
@@ -432,44 +416,39 @@ func openClawAfterToolEvents(event, fields map[string]interface{}) []normalizedE
 	// can be called with arguments that failed to resolve, so reporting either would produce a row
 	// every scoped query matches and none can explain -- the guard the Cline and Pi-family mappers
 	// apply for the same reason.
-	if strings.HasPrefix(action, "file.") {
-		if _, ok := fields["file"]; !ok {
-			action, category = "tool.completed", "tool"
-		}
+	if strings.HasPrefix(action, "file.") && ev.File == nil {
+		action, category = "tool.completed", "tool"
 	}
-	if action == "command.executed" {
-		if _, ok := fields["command"]; !ok {
-			action, category = "tool.completed", "tool"
-		}
+	if action == "command.executed" && ev.Command == nil {
+		action, category = "tool.completed", "tool"
 	}
-	return openClawOne(action, category, openClawSeverity(action, fields), openClawToolMessageSuffix(action), fields)
+	return openClawOne(action, category, openClawSeverity(action, ev), openClawToolMessageSuffix(action), ev)
 }
 
 // openClawPatchEvents turns one apply_patch call into one file event per path it changed.
-func openClawPatchEvents(event, fields map[string]interface{}, paths []string) []normalizedEvent {
-	// openClawToolFields retained the patch on the shared fields, which every per-path event is
+func openClawPatchEvents(ev *asymptoteobserve.Event, paths []string) []normalizedEvent {
+	// openClawApplyTool retained the patch on the shared event, which every per-path event is
 	// cloned from. Lifted off before the clones are taken so it lands on exactly one of them --
 	// see the comment below the loop for why one and not all.
-	patchContent := fields["content"]
-	delete(fields, "content")
+	patchContent := ev.Content
+	ev.Content = nil
 
 	var events []normalizedEvent
 	for _, path := range paths {
-		pathFields := cloneFields(fields)
-		file := map[string]interface{}{"path": path, "operation": "modify"}
-		if language := strings.TrimPrefix(filepath.Ext(path), "."); language != "" {
-			file["language"] = language
+		pathEvent := cloneEvent(ev)
+		pathEvent.File = &asymptoteobserve.FileInfo{Path: path, Operation: "modify", Language: strings.TrimPrefix(filepath.Ext(path), ".")}
+		if pathEvent.Tool == nil {
+			pathEvent.Tool = &asymptoteobserve.ToolInfo{}
 		}
-		pathFields["file"] = file
-		pathFields["tool"] = mergeNested(pathFields["tool"], map[string]interface{}{"path": path})
-		events = append(events, openClawOne("file.modified", "file", "info", "file modified", pathFields)...)
+		pathEvent.Tool.Path = path
+		events = append(events, openClawOne("file.modified", "file", "info", "file modified", pathEvent)...)
 	}
 	// The patch envelope itself, retained once on the first event rather than repeated on each.
 	// It is the only record of what actually changed -- OpenClaw's apply_patch result carries a
 	// summary, not the content -- and copying it per path would multiply the largest field in the
 	// event by the number of files the patch touched.
 	if len(events) > 0 && patchContent != nil {
-		events[0].fields["content"] = patchContent
+		events[0].event.Content = patchContent
 	}
 	return events
 }
@@ -509,13 +488,13 @@ func openClawToolName(event map[string]interface{}) string {
 	return getFirstStr(event, "toolName", "tool_name")
 }
 
-// openClawToolFields builds the tool, command, file and MCP blocks for one OpenClaw tool event.
+// openClawApplyTool fills the tool, command, file and MCP blocks of one OpenClaw tool event.
 //
 // OpenClaw's built-in tools have fixed, documented argument shapes, so these are read by name
 // rather than guessed at across spellings. A tool registered by another plugin carries an
 // arbitrary shape and gets `tool.name` plus its raw arguments without a command or file block
 // invented for it.
-func openClawToolFields(event map[string]interface{}, result map[string]interface{}) map[string]interface{} {
+func openClawApplyTool(ev *asymptoteobserve.Event, event map[string]interface{}, result map[string]interface{}) {
 	name := openClawToolName(event)
 	params := firstMap(event, "params")
 	if params == nil {
@@ -523,17 +502,13 @@ func openClawToolFields(event map[string]interface{}, result map[string]interfac
 	}
 	details := firstMap(result, "details")
 
-	fields := map[string]interface{}{}
-	tool := map[string]interface{}{}
-	if name != "" {
-		tool["name"] = name
-	}
+	tool := asymptoteobserve.ToolInfo{Name: name}
 
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "exec":
 		if command := getFirstStr(params, "command"); command != "" {
-			tool["command"] = command
-			commandFields := map[string]interface{}{"command": command}
+			tool.Command = command
+			commandInfo := &asymptoteobserve.CommandInfo{Command: command}
 			// The exit code and the captured output live on the result's details, and only for a
 			// call that finished: an exec that is still running reports `status: "running"` with a
 			// tail instead. Read by status rather than by presence so a backgrounded command's
@@ -541,51 +516,48 @@ func openClawToolFields(event map[string]interface{}, result map[string]interfac
 			switch getFirstStr(details, "status") {
 			case "completed", "failed":
 				if code, ok := firstToolIntAcross([]map[string]interface{}{details}, "exitCode"); ok {
-					commandFields["exit_code"] = code
+					commandInfo.ExitCode = &code
 				}
 				if output := getFirstStr(details, "aggregated"); output != "" {
-					commandFields["output"] = output
-					fields["content"] = retainedContentFields(output)
+					commandInfo.Output = output
+					ev.Content = retainedContent(output)
 				}
 			}
-			if _, ok := fields["content"]; !ok {
-				fields["content"] = retainedContentFields(command)
+			if ev.Content == nil {
+				ev.Content = retainedContent(command)
 			}
-			fields["command"] = commandFields
+			ev.Command = commandInfo
 		}
 	case "read", "write", "edit":
 		if path := getFirstStr(params, "path", "file_path", "filePath"); path != "" {
 			path = hookdiff.NormalizePath(path)
-			tool["path"] = path
-			file := map[string]interface{}{"path": path, "operation": openClawFileOperation(name)}
-			if language := strings.TrimPrefix(filepath.Ext(path), "."); language != "" {
-				file["language"] = language
-			}
+			tool.Path = path
+			file := &asymptoteobserve.FileInfo{Path: path, Operation: openClawFileOperation(name), Language: strings.TrimPrefix(filepath.Ext(path), ".")}
 			if diff := openClawFileDiff(name, path, params); diff != "" {
 				// The diff text itself, alongside the hash of the whole redacted diff and the original's
 				// byte count. The `content` marker beside it says whether what landed in the log is the
-				// whole diff. diffFields builds the same three keys for the shared hook path, so a
+				// whole diff. setDiff builds the same three keys for the shared hook path, so a
 				// Beacon consumer reads one shape whichever runtime produced the row.
-				fields["content"] = retainedDiffFields(file, diff)
+				ev.Content, file.DiffHash, file.DiffBytes = asymptoteobserve.RetainedDiff(diff, asymptoteobserve.DefaultStringLimit)
+				file.Diff = diff
 			}
-			fields["file"] = file
+			ev.File = file
 		}
 	case "apply_patch":
 		// The patch envelope is the whole argument. Paths come from derivedPaths in
 		// openClawPatchPaths; here it only supplies the tool block and the retained content for a
 		// call whose paths could not be derived.
 		if patch := getFirstStr(params, "input"); patch != "" {
-			fields["content"] = retainedContentFields(patch)
+			ev.Content = retainedContent(patch)
 		}
 	}
 
-	if len(tool) > 0 {
-		fields["tool"] = tool
+	if tool != (asymptoteobserve.ToolInfo{}) {
+		ev.Tool = &tool
 	}
-	if server, tool, ok := asymptoteobserve.SplitOpenClawMCPToolName(name); ok {
-		applyMCPAttribution(fields, server, tool)
+	if server, mcpTool, ok := asymptoteobserve.SplitOpenClawMCPToolName(name); ok {
+		applyMCPAttribution(ev, server, mcpTool)
 	}
-	return fields
 }
 
 // openClawFileDiff builds the diff for an OpenClaw write or edit.
@@ -650,15 +622,11 @@ func openClawToolAction(name string) (string, string) {
 // Only commands, and only on a code the runtime actually reported: a tool whose result Beacon
 // could not read is not evidence of failure, and marking it as such would put noise where an
 // operator triages.
-func openClawSeverity(action string, fields map[string]interface{}) string {
-	if action != "command.executed" {
+func openClawSeverity(action string, ev *asymptoteobserve.Event) string {
+	if action != "command.executed" || ev.Command == nil || ev.Command.ExitCode == nil {
 		return "info"
 	}
-	command, ok := fields["command"].(map[string]interface{})
-	if !ok {
-		return "info"
-	}
-	if code, ok := command["exit_code"].(int); ok && code != 0 {
+	if *ev.Command.ExitCode != 0 {
 		return "medium"
 	}
 	return "info"

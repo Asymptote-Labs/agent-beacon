@@ -364,7 +364,7 @@ func (m *mapper) emitSkillListing(record Record, attachment map[string]interface
 		return
 	}
 	ev := m.base(record, "session.context", "session", schema.SeverityInfo, schema.FidelityObserved, "Claude Code skill listing exposed to the model")
-	listing.Apply(&ev, asymptoteobserve.DefaultRawStringLimit)
+	listing.Apply(&ev, asymptoteobserve.DefaultStringLimit)
 	provenance := map[string]interface{}{"type": "skill_listing"}
 	for key, field := range map[string]string{"isInitial": "is_initial", "skillCount": "skill_count"} {
 		if value, ok := attachment[key]; ok {
@@ -630,7 +630,7 @@ func (m *mapper) applyResponse(ev *schema.Event, entry Entry) {
 }
 
 func contentMarker(text string) *schema.ContentInfo {
-	return asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultRawStringLimit)
+	return asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
 }
 
 func usageFromMessage(message map[string]interface{}) *schema.GenAIUsageInfo {

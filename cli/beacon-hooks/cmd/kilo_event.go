@@ -27,7 +27,7 @@ func runKiloEvent(cmd *cobra.Command, args []string) {
 		if event.action == "" {
 			continue
 		}
-		_ = logger.EndpointEvent(event.action, event.category, event.severity, event.message, event.fields)
+		_ = logger.EndpointEvent(event.action, event.category, event.severity, event.message, event.event)
 	}
 	outputJSON(emptyResponse)
 }

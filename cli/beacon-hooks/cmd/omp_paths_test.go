@@ -9,14 +9,14 @@ import (
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
-func ompFileOf(t *testing.T, events []normalizedEvent) map[string]interface{} {
+func ompFileOf(t *testing.T, events []normalizedEvent) *asymptoteobserve.FileInfo {
 	t.Helper()
 	if len(events) != 1 {
 		t.Fatalf("produced %d events, want 1", len(events))
 	}
-	file, ok := events[0].fields["file"].(map[string]interface{})
-	if !ok {
-		t.Fatalf("%s has no file block: %v", events[0].action, events[0].fields)
+	file := events[0].event.File
+	if file == nil {
+		t.Fatalf("%s has no file block: %+v", events[0].action, events[0].event)
 	}
 	return file
 }
@@ -42,11 +42,11 @@ func TestOmpResultRecordsTheFileTheRuntimeResolved(t *testing.T) {
 				"type": "tool_result", "toolName": tc.tool, "cwd": "/elsewhere",
 				"input": map[string]interface{}{"path": tc.target}, "details": tc.details,
 			}, "sess-1")
-			if file := ompFileOf(t, events); file["path"] != tc.want {
-				t.Fatalf("file.path = %v, want %s", file["path"], tc.want)
+			if file := ompFileOf(t, events); file.Path != tc.want {
+				t.Fatalf("file.path = %v, want %s", file.Path, tc.want)
 			}
-			if tool, _ := events[0].fields["tool"].(map[string]interface{}); tool["path"] != tc.target {
-				t.Fatalf("tool.path = %v, want %s as written", tool["path"], tc.target)
+			if tool := events[0].event.Tool; tool == nil || tool.Path != tc.target {
+				t.Fatalf("tool = %+v, want path %s as written", tool, tc.target)
 			}
 		})
 	}
@@ -96,8 +96,8 @@ func TestOmpPathAsWrittenIsResolvedTheWayTheRuntimeWill(t *testing.T) {
 					"type": typ, "toolName": "read", "toolCallId": "call-1", "cwd": cwd,
 					"input": map[string]interface{}{"path": tc.target},
 				}, "sess-1")
-				if file := ompFileOf(t, events); file["path"] != tc.want {
-					t.Fatalf("%s file.path = %v, want %s", typ, file["path"], tc.want)
+				if file := ompFileOf(t, events); file.Path != tc.want {
+					t.Fatalf("%s file.path = %v, want %s", typ, file.Path, tc.want)
 				}
 			}
 		})
@@ -124,8 +124,8 @@ func TestOmpResourceReadIsNotAFileWhateverItsSpelling(t *testing.T) {
 		if len(events) != 1 {
 			t.Fatalf("%v produced %d events, want 1", payload, len(events))
 		}
-		if file, ok := events[0].fields["file"]; ok {
-			t.Fatalf("%s of %v grew a file block: %v", payload["type"], payload["input"], file)
+		if file := events[0].event.File; file != nil {
+			t.Fatalf("%s of %v grew a file block: %+v", payload["type"], payload["input"], file)
 		}
 	}
 }
@@ -199,9 +199,10 @@ func TestOmpMultiFileEditRecordsEachFile(t *testing.T) {
 
 	var got [][3]string
 	for _, event := range events {
-		file, _ := event.fields["file"].(map[string]interface{})
-		path, _ := file["path"].(string)
-		operation, _ := file["operation"].(string)
+		var path, operation string
+		if file := event.event.File; file != nil {
+			path, operation = file.Path, file.Operation
+		}
 		got = append(got, [3]string{event.action, path, operation})
 	}
 	want := [][3]string{
@@ -227,15 +228,15 @@ func TestOmpMCPResourceReadIsAnMCPCall(t *testing.T) {
 		if len(events) != 1 || events[0].action != action {
 			t.Fatalf("%s: events = %+v, want one %s", typ, events, action)
 		}
-		if file, ok := events[0].fields["file"]; ok {
-			t.Fatalf("%s grew a file block: %v", typ, file)
+		if file := events[0].event.File; file != nil {
+			t.Fatalf("%s grew a file block: %+v", typ, file)
 		}
-		want := map[string]interface{}{
-			"method":   map[string]interface{}{"name": "resources/read"},
-			"resource": map[string]interface{}{"uri": "ibkr://portfolio/positions"},
+		want := &asymptoteobserve.MCPInfo{
+			Method:   &asymptoteobserve.MCPMethodInfo{Name: "resources/read"},
+			Resource: &asymptoteobserve.MCPResourceInfo{URI: "ibkr://portfolio/positions"},
 		}
-		if mcp := events[0].fields["mcp"]; !reflect.DeepEqual(mcp, want) {
-			t.Fatalf("%s mcp = %v, want %v", typ, mcp, want)
+		if mcp := events[0].event.MCP; !reflect.DeepEqual(mcp, want) {
+			t.Fatalf("%s mcp = %+v, want %+v", typ, mcp, want)
 		}
 	}
 }

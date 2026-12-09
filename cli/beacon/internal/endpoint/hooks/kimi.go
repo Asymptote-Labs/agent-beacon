@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/pelletier/go-toml/v2"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/tomledit"
@@ -177,7 +178,7 @@ type kimiHookEntry struct {
 }
 
 var kimiRuntime = hookRuntime{
-	displayName: "Kimi Code",
+	displayName: asymptoteobserve.HarnessDisplayName(asymptoteobserve.HarnessKimiCode),
 	configPath:  kimiConfigPath,
 	install:     installKimiHooks,
 	uninstall:   removeKimiHooks,

@@ -7,6 +7,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/config"
 	hookdiff "github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/diff"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/logging"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // OpenHands payload readers and tool taxonomy.
@@ -292,39 +293,33 @@ func openHandsObservationText(toolResponse map[string]interface{}) string {
 	return out.String()
 }
 
-// applyOpenHandsToolResult attaches what the shared toolFieldsWithResponse cannot reach: the
+// applyOpenHandsToolResult attaches what the shared toolEventWithResponse cannot reach: the
 // operation an editor call performed, and a shell command's exit code and output.
 //
 // The exit code and output live on the observation rather than in the tool's arguments, which is
-// where toolFieldsWithResponse looks for the command itself, so without this a terminal event
+// where toolEventWithResponse looks for the command itself, so without this a terminal event
 // records what was run and nothing about how it went.
-func applyOpenHandsToolResult(fields map[string]interface{}, toolName string, toolInput, toolResponse map[string]interface{}) {
-	if operation := openHandsFileOperation(toolName, toolInput, toolResponse); operation != "" {
-		if file, ok := fields["file"].(map[string]interface{}); ok {
-			file["operation"] = operation
-		}
+func applyOpenHandsToolResult(event *asymptoteobserve.Event, toolName string, toolInput, toolResponse map[string]interface{}) {
+	if operation := openHandsFileOperation(toolName, toolInput, toolResponse); operation != "" && event.File != nil {
+		event.File.Operation = operation
 	}
 	if !openHandsCommandTools[strings.ToLower(strings.TrimSpace(toolName))] {
 		return
 	}
-	command := mutableChild(fields["command"])
 	// exit_code is optional on the observation and null while a command is still running or was
 	// interrupted, so jsonInt's second result is what separates "absent" from a real 0. Writing a
 	// zero for an absent code would report every unfinished command as a clean success.
 	if exitCode, ok := jsonInt(toolResponse["exit_code"]); ok {
-		command["exit_code"] = exitCode
+		commandOf(event).ExitCode = &exitCode
 	}
 	if output := openHandsObservationText(toolResponse); output != "" {
-		command["output"] = output
+		commandOf(event).Output = output
 		// The retention marker describes the command output specifically, so it is only set when
 		// there is output to describe -- and it is not overwritten, because a caller that already
 		// retained something (a diff) has the more specific claim.
-		if _, exists := fields["content"]; !exists {
-			fields["content"] = retainedContentFields(output)
+		if event.Content == nil {
+			event.Content = retainedContent(output)
 		}
-	}
-	if len(command) > 0 {
-		fields["command"] = command
 	}
 }
 

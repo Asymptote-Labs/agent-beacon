@@ -10,7 +10,7 @@ import (
 )
 
 func DiscoverDsh() Harness {
-	h := Harness{Name: dshsession.Harness, DisplayName: "DeepSeek Harness", Capability: "hooks+session_log"}
+	h := known(dshsession.Harness, "hooks+session_log")
 	detectExecutable(&h, "dsh")
 	store, err := dshsession.NewStore("")
 	if err != nil {

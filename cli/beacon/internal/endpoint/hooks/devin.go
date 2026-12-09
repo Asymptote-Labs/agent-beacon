@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
 
@@ -53,7 +54,7 @@ type devinConfig struct {
 }
 
 var devinRuntime = hookRuntime{
-	displayName: "Devin CLI",
+	displayName: asymptoteobserve.HarnessDisplayName(asymptoteobserve.HarnessDevinCLI),
 	configPath:  devinConfigPath,
 	install:     installDevinCLIHooks,
 	uninstall:   removeDevinCLIEndpointHooks,

@@ -49,7 +49,7 @@ func stopAssistantResponse(platform string, input map[string]interface{}) string
 // end of it -- the half of a session prompt.submitted does not cover -- reached the log only when
 // someone later ran the runtime's session sync, and never on a runtime without one.
 func emitStopAssistantResponse(logger *logging.Logger, input map[string]interface{}, sessionID string) {
-	emitAssistantMessage(logger, input, sessionFields(sessionID, input), stopAssistantResponse(platformFlag, input))
+	emitAssistantMessage(logger, input, sessionEvent(sessionID, input), stopAssistantResponse(platformFlag, input))
 }
 
 // emitAssistantMessage writes one `agent.message` event carrying text as the assistant's reply.
@@ -60,27 +60,24 @@ func emitStopAssistantResponse(logger *logging.Logger, input map[string]interfac
 // reader that understands one capture path understands all of them. Empty or blank text writes
 // nothing: an empty agent.message would assert the agent answered with nothing, which is different
 // from the runtime not reporting an answer.
-func emitAssistantMessage(logger *logging.Logger, input, fields map[string]interface{}, text string) {
-	event := assistantMessageEvent(fields, text)
-	if event.action != "" {
-		emitHookEvent(logger, event.action, event.category, event.severity, event.message, input, event.fields)
+func emitAssistantMessage(logger *logging.Logger, input map[string]interface{}, event *asymptoteobserve.Event, text string) {
+	message := assistantMessageEvent(event, text)
+	if message.action != "" {
+		emitEndpointEvent(logger, message.action, message.category, message.severity, message.message, input, message.event)
 	}
 }
 
 // assistantMessageEvent shares the reply shape with stream mappers that return events for writing.
-func assistantMessageEvent(fields map[string]interface{}, text string) normalizedEvent {
+func assistantMessageEvent(event *asymptoteobserve.Event, text string) normalizedEvent {
 	if strings.TrimSpace(text) == "" {
 		return normalizedEvent{}
 	}
-	if fields == nil {
-		fields = map[string]interface{}{}
+	if event == nil {
+		event = &asymptoteobserve.Event{}
 	}
-	fields["gen_ai"] = mergeNested(fields["gen_ai"], map[string]interface{}{
-		"output": map[string]interface{}{"messages": asymptoteobserve.TextOutputMessages(text)},
-	})
-	fields["content"] = retainedContentFields(text)
+	setOutput(event, asymptoteobserve.TextOutputMessages(text), text)
 	return normalizedEvent{
 		action: "agent.message", category: "session", severity: "info",
-		message: "Agent response captured", fields: fields,
+		message: "Agent response captured", event: event,
 	}
 }

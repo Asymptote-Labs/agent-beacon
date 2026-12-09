@@ -274,7 +274,7 @@ func gooseMCPServerTool(toolName string) (server, tool string) {
 // query treats as one -- the judgement the Cline workspace reader already makes, applied to the
 // one built-in whose argument is ambiguous.
 //
-// The argument is `source` rather than `path`, so the shared path list in toolFieldsWithResponse
+// The argument is `source` rather than `path`, so the shared path list in toolEventWithResponse
 // misses it entirely and without this the call records no file at all.
 func gooseReadImageSource(toolInput map[string]interface{}) string {
 	source := firstToolString(toolInput, "source")

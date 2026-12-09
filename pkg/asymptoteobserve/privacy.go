@@ -13,11 +13,6 @@ import (
 	"unicode/utf8"
 )
 
-const (
-	DefaultStringLimit    = 4096
-	DefaultRawStringLimit = 2048
-)
-
 // redactedValue replaces a secret. Rules that match a labeled value keep the label (`token=`,
 // `Authorization: Bearer `, a URL's `scheme://user:`) and replace only the value, so the text still
 // says what was there.
@@ -2434,7 +2429,7 @@ func redactBeforeCut(value string, limit int) string {
 func SanitizeMap(input map[string]interface{}, opts PrivacyOptions) map[string]interface{} {
 	limit := opts.StringLimit
 	if limit <= 0 {
-		limit = DefaultStringLimit
+		limit = contentField.limit()
 	}
 	out := make(map[string]interface{}, len(input))
 	for key, value := range input {
@@ -2511,10 +2506,10 @@ type CleanedValue struct {
 // variable names under `env_keys` keeps them; the producer must already have applied IsSecretField
 // and IsSecretFlag to every key and argument list that comes from data rather than from its own
 // types, as the endpoint inventory does for the MCP server definitions it captures. limit <= 0
-// uses DefaultStringLimit.
+// uses the content limit (DefaultStringLimit).
 func CleanValue(v interface{}, limit int) CleanedValue {
 	if limit <= 0 {
-		limit = DefaultStringLimit
+		limit = contentField.limit()
 	}
 	return CleanedValue{value: cleanAll(v, limit)}
 }
@@ -2659,7 +2654,7 @@ func redactedItem(value interface{}, opts PrivacyOptions) interface{} {
 func SanitizeSlice(input []interface{}, opts PrivacyOptions) []interface{} {
 	limit := opts.StringLimit
 	if limit <= 0 {
-		limit = DefaultStringLimit
+		limit = contentField.limit()
 	}
 	out := make([]interface{}, len(input))
 	for index, value := range input {
@@ -2731,8 +2726,8 @@ type EventSanitizeOptions struct {
 	// RedactSecrets replaces credentials in every sanitized string. The collector exporter makes it
 	// configurable (redact_secrets); every other writer redacts.
 	RedactSecrets bool
-	// GenAIOutputLimit, when positive, is the string limit for gen_ai.output in place of the
-	// raw-attribute limit the rest of gen_ai keeps. The exporter raises it for a browser chat answer,
+	// GenAIOutputLimit, when positive, is the string limit for gen_ai.output.messages in place of
+	// the content limit fieldLimits gives it. The exporter raises it for a browser chat answer,
 	// which is what that event is about.
 	GenAIOutputLimit int
 	// Excerpts, when set, keeps in the content marker the excerpts of what the cut of prompt.text,
@@ -2748,65 +2743,59 @@ func SanitizeEvent(event Event, maxBytes int) Event {
 }
 
 // SanitizeEventWith caps and redacts an event's strings for the runtime log and sets field_truncated
-// when the result would still not fit in maxBytes.
+// when the result would still not fit in maxBytes. Each string is cut at its field's class limit
+// (fieldLimits, limits.go).
 func SanitizeEventWith(event Event, maxBytes int, opts EventSanitizeOptions) Event {
 	redact := opts.RedactSecrets
 	cut := opts.Excerpts.Cut(&event)
-	event.Message = CleanString(event.Message, DefaultStringLimit, redact)
+	boundIdentifiers(&event)
+	content, identifier := contentField.limit(), identifierField.limit()
+	event.Message = CleanString(event.Message, content, redact)
 	if event.Tool != nil {
-		event.Tool.Command = CleanString(event.Tool.Command, DefaultStringLimit, redact)
+		event.Tool.Command = CleanString(event.Tool.Command, content, redact)
 		event.Tool.Path = toolPath(event.Tool.Path, redact)
-		event.Tool.Argument = CleanString(event.Tool.Argument, DefaultStringLimit, redact)
+		event.Tool.Argument = CleanString(event.Tool.Argument, content, redact)
 	}
 	if event.Command != nil {
-		event.Command.Command = CleanString(event.Command.Command, DefaultStringLimit, redact)
-		event.Command.Output = CleanString(event.Command.Output, DefaultStringLimit, redact)
+		event.Command.Command = CleanString(event.Command.Command, content, redact)
+		event.Command.Output = CleanString(event.Command.Output, content, redact)
 	}
-	// Retained content the writers have always emitted but this function never
-	// saw, because the struct did not declare the fields. A diff or a block of
-	// command output is exactly the kind of text that carries a credential, so
-	// these get the same limit and the same secret redaction as prompt.text
-	// rather than a weaker one.
 	if event.File != nil {
-		event.File.Diff = CleanString(event.File.Diff, DefaultStringLimit, redact)
+		event.File.Diff = CleanString(event.File.Diff, content, redact)
 	}
 	if event.Approval != nil {
-		event.Approval.Reason = CleanString(event.Approval.Reason, DefaultStringLimit, redact)
+		event.Approval.Reason = CleanString(event.Approval.Reason, content, redact)
 	}
 	if event.Policy != nil {
-		event.Policy.Reason = CleanString(event.Policy.Reason, DefaultStringLimit, redact)
+		event.Policy.Reason = CleanString(event.Policy.Reason, content, redact)
 	}
 	if event.Prompt != nil {
-		event.Prompt.Text = CleanString(event.Prompt.Text, DefaultStringLimit, redact)
+		event.Prompt.Text = CleanString(event.Prompt.Text, content, redact)
 	}
 	if event.Meeting != nil {
 		event.Meeting = sanitizeMeeting(event.Meeting, redact)
 	}
 	// The run, vcs and top-level model, repository and branch strings come from the environment, a
 	// runtime's attributes or the repository's own refs (a pull request names its branch), so they
-	// get the raw-attribute limit and secret redaction too.
-	metadata := PrivacyOptions{RedactSecrets: redact, StringLimit: DefaultRawStringLimit}
-	event.Run = SanitizeRun(event.Run, metadata)
-	event.VCS = SanitizeVCS(event.VCS, metadata)
-	event.Model = CleanString(event.Model, DefaultRawStringLimit, redact)
-	event.Repository = CleanString(event.Repository, DefaultRawStringLimit, redact)
-	event.Branch = CleanString(event.Branch, DefaultRawStringLimit, redact)
-	if event.MCP != nil {
-		event.MCP = SanitizeMCP(event.MCP, metadata)
-	}
+	// are redacted as well as cut.
+	event.Run = SanitizeRun(event.Run, redact)
+	event.VCS = SanitizeVCS(event.VCS, redact)
+	event.Model = CleanString(event.Model, identifier, redact)
+	event.Repository = CleanString(event.Repository, identifier, redact)
+	event.Branch = CleanString(event.Branch, identifier, redact)
+	event.MCP = SanitizeMCP(event.MCP, redact)
 	if event.SystemContext != nil {
-		event.SystemContext = sanitizeSystemContext(event.SystemContext, metadata)
+		event.SystemContext = sanitizeSystemContext(event.SystemContext, redact)
 	}
 	if event.GenAI != nil {
-		output := event.GenAI.Output
-		event.GenAI = SanitizeGenAI(event.GenAI, metadata)
-		if opts.GenAIOutputLimit > 0 && output != nil {
-			answer := PrivacyOptions{RedactSecrets: redact, StringLimit: opts.GenAIOutputLimit}
-			event.GenAI.Output = SanitizeGenAI(&GenAIInfo{Output: output}, answer).Output
+		outputLimit := content
+		if opts.GenAIOutputLimit > 0 {
+			outputLimit = opts.GenAIOutputLimit
 		}
+		event.GenAI = sanitizeGenAI(event.GenAI, redact, outputLimit)
 	}
 	if event.Raw != nil {
-		event.Raw = SanitizeMap(event.Raw, metadata)
+		event.Raw = SanitizeMap(event.Raw, PrivacyOptions{RedactSecrets: redact, StringLimit: content})
 	}
 	if event.Content != nil && len(event.Content.Excerpts) > 0 {
 		content := *event.Content
@@ -2824,6 +2813,38 @@ func SanitizeEventWith(event Event, maxBytes int, opts EventSanitizeOptions) Eve
 	return event
 }
 
+// boundIdentifiers caps the identifiers SanitizeEventWith does not clean as text: who reported the
+// event and through what, the session and prompt it belongs to, and the tool and file it names.
+// They come from a client, a runtime or a model's reply, so they can be any length, and
+// FitEventLine keeps the blocks holding them whole: one unbounded identifier would leave its event
+// unwritable. They are cut to the identifier limit, as gen_ai's and mcp's identifiers are, and
+// never redacted, since rules and readers match them exactly. A writer names the event's action
+// before this (PrepareEventForWrite), from the identifiers whole.
+func boundIdentifiers(event *Event) {
+	limit := identifierField.limit()
+	cut := func(s *string) { *s = TruncateString(*s, limit) }
+	cut(&event.User.Name)
+	cut(&event.User.UID)
+	cut(&event.Harness.Name)
+	cut(&event.Harness.Version)
+	if event.Client != nil {
+		cut(&event.Client.Address)
+	}
+	if event.Session != nil {
+		cut(&event.Session.ID)
+	}
+	if event.Prompt != nil {
+		cut(&event.Prompt.ID)
+		cut(&event.Prompt.MessageID)
+	}
+	if event.Tool != nil {
+		cut(&event.Tool.Name)
+	}
+	if event.File != nil {
+		cut(&event.File.Path)
+	}
+}
+
 // toolPath caps a tool's target. A URL (a fetch tool's) is redacted as a command line is, since
 // its userinfo and query carry credentials (https://user:<token>@host/?access_token=…) that were
 // written as they came, Metadata-only included. A file path is kept as written: rules match
@@ -2831,7 +2852,7 @@ func SanitizeEventWith(event Event, maxBytes int, opts EventSanitizeOptions) Eve
 func toolPath(p string, redact bool) string {
 	// Only something with a scheme can be a URL; a file path is not parsed.
 	if redact && strings.Contains(p, "://") && IngestedContentTarget(p) {
-		return CleanString(p, DefaultRawStringLimit, true)
+		return CleanString(p, identifierField.limit(), true)
 	}
-	return TruncateString(p, DefaultRawStringLimit)
+	return TruncateString(p, identifierField.limit())
 }

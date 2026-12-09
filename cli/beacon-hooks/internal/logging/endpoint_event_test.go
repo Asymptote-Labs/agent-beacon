@@ -29,16 +29,14 @@ func TestEndpointEventCompactsOversizedRetainedContent(t *testing.T) {
 	for i := range large {
 		large[i] = strings.Repeat("x", 4096)
 	}
-	fields := map[string]interface{}{
-		"extra":   large,
-		"session": map[string]interface{}{"id": "ses_large"},
-		"gen_ai": map[string]interface{}{
-			"tool": map[string]interface{}{
-				"name": "read",
-				"call": map[string]interface{}{"id": "call_large", "result": large},
-			},
-		},
-		"content": map[string]interface{}{"retention": "full", "included": true, "bytes": 163840},
+	fields := &asymptoteobserve.Event{
+		Raw:     map[string]interface{}{"extra": large},
+		Session: &asymptoteobserve.SessionInfo{ID: "ses_large"},
+		GenAI: &asymptoteobserve.GenAIInfo{Tool: &asymptoteobserve.GenAIToolInfo{
+			Name: "read",
+			Call: &asymptoteobserve.GenAIToolCallInfo{ID: "call_large", Result: large},
+		}},
+		Content: &asymptoteobserve.ContentInfo{Retention: "full", Included: true, Bytes: 163840},
 	}
 
 	logger := NewLoggerForPlatform("opencode-event", "opencode")
@@ -159,7 +157,7 @@ func TestEndpointEventNamesOrcaAsUserAgent(t *testing.T) {
 	if err := os.Remove(logPath); err != nil {
 		t.Fatal(err)
 	}
-	fields := map[string]interface{}{"user_agent": map[string]interface{}{"name": "Brave"}}
+	fields := &asymptoteobserve.Event{UserAgent: &asymptoteobserve.UserAgentInfo{Name: "Brave"}}
 	if err := logger.EndpointEvent("session.started", "session", "info", "Session started", fields); err != nil {
 		t.Fatalf("EndpointEvent returned error: %v", err)
 	}
@@ -445,8 +443,8 @@ func TestEndpointEventKeepsTheStrippedProviderPrefix(t *testing.T) {
 	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
 
 	logger := NewLoggerForPlatform("post-tool", "test")
-	if err := logger.EndpointEvent("tool.completed", "tool", "info", "done", map[string]interface{}{
-		"model": "openrouter/anthropic/claude-sonnet-4-5",
+	if err := logger.EndpointEvent("tool.completed", "tool", "info", "done", &asymptoteobserve.Event{
+		Model: "openrouter/anthropic/claude-sonnet-4-5",
 	}); err != nil {
 		t.Fatalf("EndpointEvent returned error: %v", err)
 	}
@@ -466,11 +464,9 @@ func TestEndpointEventDoesNotOverwriteAReportedProvider(t *testing.T) {
 	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
 
 	logger := NewLoggerForPlatform("post-tool", "test")
-	if err := logger.EndpointEvent("tool.completed", "tool", "info", "done", map[string]interface{}{
-		"model": "anthropic/claude-sonnet-4-5",
-		"gen_ai": map[string]interface{}{
-			"provider": map[string]interface{}{"name": "gateway"},
-		},
+	if err := logger.EndpointEvent("tool.completed", "tool", "info", "done", &asymptoteobserve.Event{
+		Model: "anthropic/claude-sonnet-4-5",
+		GenAI: &asymptoteobserve.GenAIInfo{Provider: &asymptoteobserve.GenAIProviderInfo{Name: "gateway"}},
 	}); err != nil {
 		t.Fatalf("EndpointEvent returned error: %v", err)
 	}
@@ -491,11 +487,9 @@ func TestEndpointEventDerivesTraceFromSessionAndToolCall(t *testing.T) {
 	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
 
 	logger := NewLoggerForPlatform("post-tool", "claude")
-	if err := logger.EndpointEvent("command.executed", "command", "info", "done", map[string]interface{}{
-		"session": map[string]interface{}{"id": "s1"},
-		"gen_ai": map[string]interface{}{
-			"tool": map[string]interface{}{"call": map[string]interface{}{"id": "toolu_1"}},
-		},
+	if err := logger.EndpointEvent("command.executed", "command", "info", "done", &asymptoteobserve.Event{
+		Session: &asymptoteobserve.SessionInfo{ID: "s1"},
+		GenAI:   &asymptoteobserve.GenAIInfo{Tool: &asymptoteobserve.GenAIToolInfo{Call: &asymptoteobserve.GenAIToolCallInfo{ID: "toolu_1"}}},
 	}); err != nil {
 		t.Fatalf("EndpointEvent returned error: %v", err)
 	}
@@ -512,12 +506,10 @@ func TestEndpointEventKeepsReportedTrace(t *testing.T) {
 	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
 
 	logger := NewLoggerForPlatform("post-tool", "claude")
-	if err := logger.EndpointEvent("command.executed", "command", "info", "done", map[string]interface{}{
-		"session": map[string]interface{}{"id": "s1"},
-		"trace":   map[string]interface{}{"id": "trace-1", "span_id": "span-1"},
-		"gen_ai": map[string]interface{}{
-			"tool": map[string]interface{}{"call": map[string]interface{}{"id": "toolu_1"}},
-		},
+	if err := logger.EndpointEvent("command.executed", "command", "info", "done", &asymptoteobserve.Event{
+		Session: &asymptoteobserve.SessionInfo{ID: "s1"},
+		Trace:   &asymptoteobserve.TraceInfo{ID: "trace-1", SpanID: "span-1"},
+		GenAI:   &asymptoteobserve.GenAIInfo{Tool: &asymptoteobserve.GenAIToolInfo{Call: &asymptoteobserve.GenAIToolCallInfo{ID: "toolu_1"}}},
 	}); err != nil {
 		t.Fatalf("EndpointEvent returned error: %v", err)
 	}

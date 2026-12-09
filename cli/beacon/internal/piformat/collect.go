@@ -1,14 +1,11 @@
 package piformat
 
 import (
-	"errors"
-	"fmt"
 	"io"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionwindow"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
@@ -58,58 +55,25 @@ func (r Runtime) CollectOnce(opts CollectOptions) (summary Summary, err error) {
 	if err != nil {
 		return summary, err
 	}
-	refs := sessionwindow.Recent(all, opts.Since, func(r SessionRef) int64 { return r.ModTimeMS })
-	summary.Sessions = len(refs)
-	if len(refs) == 0 {
-		return summary, nil
-	}
-	stateFile := r.stateFile()
-	state, err := stateFile.Load(opts.StatePath)
-	if err != nil {
-		return summary, err
-	}
-	defer func() {
-		if saveErr := stateFile.Save(opts.StatePath, state); saveErr != nil && err == nil {
-			err = fmt.Errorf("save %s collector state: %w", r.Name, saveErr)
-		}
-	}()
-
-	var errs []error
-	opts.guard = sessionsync.NewRetentionGuard(opts.Print, opts.Write)
-	var stopErr error
 	// The transcripts a fork's parentSession can name by session id rather than by path.
 	paths := map[string]string{}
 	for _, ref := range all {
 		paths[ref.ID] = ref.Path
 	}
-	for _, ref := range refs {
-		changed, collectErr := r.collectFile(store, ref, state, opts, &summary, paths)
-		if sessionsync.Stopped(collectErr) {
-			// Not a failed session: this one and the rest are left for a later sync, with cursors
-			// that have not moved past anything that was not written.
-			if changed {
-				summary.SessionsChanged++
-			}
-			stopErr = collectErr
-			errs = append(errs, collectErr)
-			break
-		}
-		if collectErr != nil {
-			summary.Errors++
-			errs = append(errs, fmt.Errorf("%s session %s: %w", r.Name, ref.Path, collectErr))
-			continue
-		}
-		if changed {
-			summary.SessionsChanged++
-		}
-	}
-	if rotatedOut := summary.Finish(opts.sink(), stopErr); rotatedOut != nil {
-		errs = append(errs, rotatedOut)
-	}
-	if len(errs) > 0 {
-		return summary, errors.Join(errs...)
-	}
-	return summary, nil
+	opts.guard = sessionsync.NewRetentionGuard(opts.Print, opts.Write)
+	res, err := sessionsync.Sweep[SessionRef, State]{
+		State:     r.stateFile(),
+		StatePath: opts.StatePath,
+		Since:     opts.Since,
+		Modified:  func(ref SessionRef) int64 { return ref.ModTimeMS },
+		Label:     func(ref SessionRef) string { return r.Name + " session " + ref.Path },
+		Collect: func(state *State, ref SessionRef) (bool, error) {
+			return r.collectFile(store, ref, state, opts, &summary, paths)
+		},
+		Sink: opts.sink(),
+	}.Run(all)
+	summary.Sessions, summary.SessionsChanged, summary.Errors, summary.Retention = res.Listed, res.Changed, res.Errors, res.Retention
+	return summary, err
 }
 
 func (r Runtime) collectFile(store *Store, ref SessionRef, state *State, opts CollectOptions, summary *Summary, paths map[string]string) (bool, error) {

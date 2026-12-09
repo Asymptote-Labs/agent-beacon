@@ -687,7 +687,7 @@ func sessionMetaTimestamp(entry Entry) string {
 }
 
 func contentMarker(text string) *schema.ContentInfo {
-	return asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultRawStringLimit)
+	return asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
 }
 
 func textFromContent(value interface{}) string {

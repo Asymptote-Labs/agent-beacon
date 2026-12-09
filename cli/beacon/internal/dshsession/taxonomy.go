@@ -3,6 +3,8 @@ package dshsession
 import (
 	"strconv"
 	"strings"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/toolclass"
 )
 
 type dshToolKind int
@@ -94,20 +96,24 @@ var dshEditorCommands = map[string]bool{
 
 const dshExitCodeMarkerPrefix = "[exit code:"
 
-func dshToolAction(toolName string, toolInput map[string]interface{}) string {
+// dshToolClass is what DeepSeek's catalog says a call did, the evidence toolclass.DeepSeek
+// classifies it by. A create files as a modification, like every write; dshFileOperation keeps the
+// difference. A tool the catalog does not know, or knows as neither a file nor a command tool, is
+// no evidence.
+func dshToolClass(toolName string, toolInput map[string]interface{}) toolclass.Kind {
 	kind, known := dshEffectiveToolKind(toolName, toolInput)
 	if !known {
-		return ""
+		return toolclass.None
 	}
 	switch kind {
 	case dshToolRead:
-		return "file.read"
+		return toolclass.FileRead
 	case dshToolCreate, dshToolModify:
-		return "file.modified"
+		return toolclass.FileModified
 	case dshToolShell:
-		return "command.executed"
+		return toolclass.Command
 	default:
-		return "tool.invoked"
+		return toolclass.None
 	}
 }
 

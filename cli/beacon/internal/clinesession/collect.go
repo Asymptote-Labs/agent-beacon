@@ -3,8 +3,6 @@ package clinesession
 import (
 	"crypto/sha1"
 	"encoding/hex"
-	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -14,7 +12,6 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionwindow"
 )
 
 const StateVersion = 1
@@ -104,49 +101,21 @@ func CollectOnce(opts CollectOptions) (summary Summary, err error) {
 	if err != nil {
 		return summary, err
 	}
-	refs = sessionwindow.Recent(refs, opts.Since, func(r TraceRef) int64 { return r.UpdatedAtUnixMS })
-	summary.Traces = len(refs)
-	state, err := LoadState(opts.StatePath)
-	if err != nil {
-		return summary, err
-	}
-	defer func() {
-		if saveErr := state.Save(opts.StatePath); saveErr != nil && err == nil {
-			err = fmt.Errorf("save Cline collector state: %w", saveErr)
-		}
-	}()
-
-	var errs []error
 	opts.guard = sessionsync.NewRetentionGuard(opts.Print, opts.Write)
-	var stopErr error
-	for _, ref := range refs {
-		changed, collectErr := collectTrace(store, ref, state, opts, &summary)
-		if sessionsync.Stopped(collectErr) {
-			// Not a failed session: this one and the rest are left for a later sync, with cursors
-			// that have not moved past anything that was not written.
-			if changed {
-				summary.TracesChanged++
-			}
-			stopErr = collectErr
-			errs = append(errs, collectErr)
-			break
-		}
-		if collectErr != nil {
-			summary.Errors++
-			errs = append(errs, fmt.Errorf("Cline trace %s: %w", ref.ID, collectErr))
-			continue
-		}
-		if changed {
-			summary.TracesChanged++
-		}
-	}
-	if rotatedOut := summary.Finish(opts.sink(), stopErr); rotatedOut != nil {
-		errs = append(errs, rotatedOut)
-	}
-	if len(errs) > 0 {
-		return summary, errors.Join(errs...)
-	}
-	return summary, nil
+	res, err := sessionsync.Sweep[TraceRef, State]{
+		State:      stateFile,
+		StatePath:  opts.StatePath,
+		Since:      opts.Since,
+		Modified:   func(r TraceRef) int64 { return r.UpdatedAtUnixMS },
+		Label:      func(r TraceRef) string { return "Cline trace " + r.ID },
+		SweepEmpty: true,
+		Collect: func(state *State, ref TraceRef) (bool, error) {
+			return collectTrace(store, ref, state, opts, &summary)
+		},
+		Sink: opts.sink(),
+	}.Run(refs)
+	summary.Traces, summary.TracesChanged, summary.Errors, summary.Retention = res.Listed, res.Changed, res.Errors, res.Retention
+	return summary, err
 }
 
 func collectTrace(store *Store, ref TraceRef, state *State, opts CollectOptions, summary *Summary) (bool, error) {

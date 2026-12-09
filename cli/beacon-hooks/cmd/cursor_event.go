@@ -24,9 +24,9 @@ func runCursorEvent(cmd *cobra.Command, args []string) {
 	logger := newHookLogger("cursor-event", platformFlag, sessionID)
 	switch getFirstStr(input, "hook_event_name", "hookEventName") {
 	case "preCompact":
-		emitHookEvent(logger, "session.compacting", "session", "info", "Context compaction observed", input, sessionFields(sessionID, input))
+		emitEndpointEvent(logger, "session.compacting", "session", "info", "Context compaction observed", input, sessionEvent(sessionID, input))
 	default:
-		emitHookEvent(logger, "session.event", "session", "info", "Cursor lifecycle event observed", input, sessionFields(sessionID, input))
+		emitEndpointEvent(logger, "session.event", "session", "info", "Cursor lifecycle event observed", input, sessionEvent(sessionID, input))
 	}
 	maybeUploadCursorCloudTelemetry(logger)
 	outputJSON(emptyResponse)

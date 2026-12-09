@@ -121,22 +121,21 @@ func writePreToolResponse() {
 func emitCursorPreHook(logger *logging.Logger, input map[string]interface{}, sessionID string) bool {
 	switch getFirstStr(input, "hook_event_name", "hookEventName") {
 	case "beforeShellExecution":
-		fields := sessionFields(sessionID, input)
-		command := getFirstStr(input, "command")
-		fields["command"] = map[string]interface{}{"command": command}
-		action := setApproval(fields, asymptoteobserve.ApprovalDecisionAllow, "Shell execution observed")
-		emitInferredHookEvent(logger, action, "approval", "info", "Shell execution observed", input, fields)
+		event := sessionEvent(sessionID, input)
+		event.Command = &asymptoteobserve.CommandInfo{Command: getFirstStr(input, "command")}
+		action := setEventApproval(event, asymptoteobserve.ApprovalDecisionAllow, "Shell execution observed")
+		emitInferredEndpointEvent(logger, action, "approval", "info", "Shell execution observed", input, event)
 		return true
 	case "beforeReadFile":
-		fields := sessionFields(sessionID, input)
+		event := sessionEvent(sessionID, input)
 		if filePath := getFirstStr(input, "file_path", "filePath", "path"); filePath != "" {
-			fields["file"] = map[string]interface{}{
-				"path":      filePath,
-				"operation": "read",
-				"language":  strings.TrimPrefix(filepath.Ext(filePath), "."),
+			event.File = &asymptoteobserve.FileInfo{
+				Path:      filePath,
+				Operation: "read",
+				Language:  strings.TrimPrefix(filepath.Ext(filePath), "."),
 			}
 		}
-		emitHookEvent(logger, "file.read", "file", "info", "File read observed", input, fields)
+		emitEndpointEvent(logger, "file.read", "file", "info", "File read observed", input, event)
 		return true
 	default:
 		emitPreToolDecision(logger, input, sessionID, asymptoteobserve.ApprovalDecisionAllow, "Pre-tool observed", asymptoteobserve.FidelityInferred)
@@ -154,12 +153,9 @@ func emitCursorPreHook(logger *logging.Logger, input map[string]interface{}, ses
 func emitPreToolDecision(logger *logging.Logger, input map[string]interface{}, sessionID, decision, reason, fidelity string) {
 	toolName := getFirstStr(input, "tool_name", "toolName")
 	toolInput := resolveToolInput(input)
-	fields := sessionFields(sessionID, input)
-	for key, value := range toolFields(toolName, toolInput) {
-		fields[key] = value
-	}
-	action := setApproval(fields, decision, reason)
-	emitHookEventWithFidelity(logger, action, "approval", "info", reason, fidelity, input, fields)
+	event := toolEventInSession(sessionID, input, toolName, toolInput, nil)
+	action := setEventApproval(event, decision, reason)
+	emitEndpointEventWithFidelity(logger, action, "approval", "info", reason, fidelity, input, event)
 }
 
 // preToolResponse is what an observing pre-tool hook tells the runtime: it must leave the tool call
@@ -261,11 +257,7 @@ func emitPreToolObserved(logger *logging.Logger, input map[string]interface{}, s
 		toolName = antigravityToolName(input)
 	}
 	toolInput := resolveToolInput(input)
-	fields := sessionFields(sessionID, input)
-	for key, value := range toolFields(toolName, toolInput) {
-		fields[key] = value
-	}
-	emitHookEvent(logger, "tool.invoked", "tool", "info", "Tool invocation observed", input, fields)
+	emitEndpointEvent(logger, "tool.invoked", "tool", "info", "Tool invocation observed", input, toolEventInSession(sessionID, input, toolName, toolInput, nil))
 }
 
 func emitAntigravityPromptFromTranscript(logger *logging.Logger, input map[string]interface{}, sessionID string) {
@@ -289,9 +281,9 @@ func emitAntigravityPromptFromTranscript(logger *logging.Logger, input map[strin
 	} else if !claimed {
 		return
 	}
-	fields := sessionFields(sessionID, input)
-	setPromptFields(fields, prompt)
-	emitPromptSubmitted(logger, input, fields, prompt)
+	event := sessionEvent(sessionID, input)
+	setPrompt(event, prompt)
+	emitPromptSubmitted(logger, input, event, prompt)
 }
 
 func antigravityPromptFromTranscript(input map[string]interface{}, sessionID string) string {

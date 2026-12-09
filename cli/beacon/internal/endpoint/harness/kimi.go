@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/pelletier/go-toml/v2"
 )
 
@@ -18,7 +19,7 @@ import (
 // product reporting and has nothing to do with Beacon -- there is no endpoint to point at the
 // local collector, so the hook system is the whole integration surface.
 func DiscoverKimi() Harness {
-	h := Harness{Name: "kimi_code", DisplayName: "Kimi Code", Capability: "hooks"}
+	h := known(asymptoteobserve.HarnessKimiCode, "hooks")
 	detectExecutable(&h, "kimi")
 
 	configPath, err := hooks.KimiConfigPath(hooks.LevelUser)

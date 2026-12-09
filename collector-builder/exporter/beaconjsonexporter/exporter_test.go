@@ -339,11 +339,11 @@ func TestJSONLWriterKeepsBrowserChatAnswersToTheResponseLimit(t *testing.T) {
 		limit           int
 		wantRawCopy     bool
 	}{
-		{harness: "claude_web", answer: strings.Repeat("Sunny, high of 70. ", 500), limit: browserResponseStringLimit},
-		{harness: "chatgpt_web", answer: strings.Repeat("Sunny, high of 70. ", 2000), limit: browserResponseStringLimit},
-		{harness: "perplexity_web", answer: strings.Repeat("Sunny, high of 70. ", 2000), limit: browserResponseStringLimit},
-		{harness: "gemini_web", answer: strings.Repeat("Sunny, high of 70. ", 2000), limit: browserResponseStringLimit},
-		{harness: "claude_code", answer: strings.Repeat("Sunny, high of 70. ", 500), limit: asymptoteobserve.DefaultRawStringLimit, wantRawCopy: true},
+		{harness: "claude_web", answer: strings.Repeat("Sunny, high of 70. ", 500), limit: asymptoteobserve.ChatAnswerStringLimit},
+		{harness: "chatgpt_web", answer: strings.Repeat("Sunny, high of 70. ", 2000), limit: asymptoteobserve.ChatAnswerStringLimit},
+		{harness: "perplexity_web", answer: strings.Repeat("Sunny, high of 70. ", 2000), limit: asymptoteobserve.ChatAnswerStringLimit},
+		{harness: "gemini_web", answer: strings.Repeat("Sunny, high of 70. ", 2000), limit: asymptoteobserve.ChatAnswerStringLimit},
+		{harness: "claude_code", answer: strings.Repeat("Sunny, high of 70. ", 500), limit: asymptoteobserve.DefaultStringLimit, wantRawCopy: true},
 	} {
 		messages := []interface{}{map[string]interface{}{
 			"role":  "assistant",
@@ -1345,6 +1345,34 @@ func TestCopilotSpanActions(t *testing.T) {
 				t.Fatalf("category = %q, want %q", event.Event.Category, tt.category)
 			}
 		})
+	}
+}
+
+// Copilot's chat span exports the user message's CAPI interaction id, which its session store
+// writes as interactionId: the user-initiated chat span and the store's user.message are one prompt.
+func TestCopilotUserChatSpanNamesThePromptTheStoreNames(t *testing.T) {
+	exp := &beaconExporter{cfg: &Config{}}
+	span := ptrace.NewTraces().ResourceSpans().AppendEmpty().ScopeSpans().AppendEmpty().Spans().AppendEmpty()
+	span.SetName("chat gpt-5")
+	for key, value := range map[string]string{
+		"gen_ai.operation.name": "chat", "github.copilot.initiator": "user", "github.copilot.turn_id": "0",
+		"gen_ai.conversation.id": "session-1", "github.copilot.interaction_id": "interaction-1",
+	} {
+		span.Attributes().PutStr(key, value)
+	}
+	event := exp.eventFromSpan(map[string]interface{}{"service.name": "github-copilot"}, span)
+	if event.Prompt == nil || event.Prompt.ID != "interaction-1" {
+		t.Fatalf("prompt = %#v, want the interaction id", event.Prompt)
+	}
+	store := asymptoteobserve.Event{
+		Event:   asymptoteobserve.EventInfo{Action: "prompt.submitted", Category: "prompt"},
+		Harness: asymptoteobserve.HarnessInfo{Name: "copilot_cli", CollectionMethod: asymptoteobserve.CollectionMethodPoll},
+		Session: &asymptoteobserve.SessionInfo{ID: "session-1"},
+		Prompt:  &asymptoteobserve.PromptInfo{ID: "interaction-1", Text: "run the tests"},
+	}
+	exported, stored := asymptoteobserve.ActionOf(event.Base), asymptoteobserve.ActionOf(store)
+	if exported == nil || stored == nil || exported.ID != stored.ID {
+		t.Fatalf("chat span action %+v, store action %+v: want one prompt", exported, stored)
 	}
 }
 

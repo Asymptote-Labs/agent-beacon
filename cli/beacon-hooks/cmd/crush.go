@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	hookdiff "github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/diff"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/policycontract"
 )
 
@@ -157,7 +158,7 @@ func handleCrushEvent() {
 		}
 	}
 	for _, ev := range crushEndpointEvents(event, payload, input, sessionID) {
-		emitHookEvent(logger, ev.action, ev.category, ev.severity, ev.message, input, ev.fields)
+		emitEndpointEvent(logger, ev.action, ev.category, ev.severity, ev.message, input, ev.event)
 	}
 }
 
@@ -269,60 +270,68 @@ func crushPolicyDenial(reason string, phase policycontract.Phase) *policyDenial 
 	return &policyDenial{exitCode: crushBlockExitCode, stderr: reason}
 }
 
-// crushToolFields builds the shared tool fields and then corrects what the shared readers guess
+// crushToolEvent builds the shared tool event and then corrects what the shared readers guess
 // from substrings: the file operation, and whether the call is MCP at all.
-func crushToolFields(payload crushPayload, response map[string]interface{}) (map[string]interface{}, crushToolKind) {
+func crushToolEvent(payload crushPayload, response map[string]interface{}) (*asymptoteobserve.Event, crushToolKind) {
 	name := payload.ToolName
 	toolInput := payload.ToolInput
-	fields := toolFieldsWithResponse(name, toolInput, response)
+	event := toolEventWithResponse(name, toolInput, response)
 	kind := crushToolKindFor(name)
-	if file, ok := fields["file"].(map[string]interface{}); ok {
+	if file := event.File; file != nil {
 		switch kind {
 		case crushKindRead:
-			file["operation"] = "read"
+			file.Operation = "read"
 		case crushKindModify:
-			file["operation"] = "modify"
+			file.Operation = "modify"
 		case crushKindCreate:
-			file["operation"] = "create"
+			file.Operation = "create"
 		}
-		if path, _ := file["path"].(string); path != "" && !crushPathIsAbs(path) {
+		if file.Path != "" && !crushPathIsAbs(file.Path) {
 			if cwd := payload.Cwd; cwd != "" {
-				path = crushJoinPath(cwd, path)
-				file["path"] = path
-				fields["tool"] = mergeNested(fields["tool"], map[string]interface{}{"path": path})
+				file.Path = crushJoinPath(cwd, file.Path)
+				if event.Tool == nil {
+					event.Tool = &asymptoteobserve.ToolInfo{}
+				}
+				event.Tool.Path = file.Path
 			}
 		}
 	}
 	if kind == crushKindMCP {
 		server, tool, _ := crushMCPName(name)
-		mcp := mutableChild(fields["mcp"])
-		mcp["server"] = server
-		mcp["tool"] = tool
-		if _, ok := mcp["method"]; !ok {
-			mcp["method"] = map[string]interface{}{"name": "tools/call"}
+		if event.MCP == nil {
+			event.MCP = &asymptoteobserve.MCPInfo{}
 		}
-		fields["mcp"] = mcp
-		if genAI, ok := fields["gen_ai"].(map[string]interface{}); ok {
-			genAI["tool"] = mergeNested(genAI["tool"], map[string]interface{}{"name": tool})
+		event.MCP.Server = server
+		event.MCP.Tool = tool
+		if event.MCP.Method == nil || event.MCP.Method.Name == "" {
+			event.MCP.Method = &asymptoteobserve.MCPMethodInfo{Name: "tools/call"}
+		}
+		if event.GenAI != nil {
+			if tool != "" {
+				if event.GenAI.Tool == nil {
+					event.GenAI.Tool = &asymptoteobserve.GenAIToolInfo{}
+				}
+				event.GenAI.Tool.Name = tool
+			}
 		} else {
-			fields["gen_ai"] = genAIToolFields(tool, toolInput, response)
+			event.GenAI = genAIToolInfo(tool, toolInput, response)
 		}
 	} else {
 		// The shared reader calls anything with "mcp" in its name MCP and reads server/tool from
 		// the arguments; on Crush the name alone decides.
-		if _, ok := fields["mcp"]; ok {
-			delete(fields, "mcp")
-			delete(fields, "gen_ai")
+		if event.MCP != nil {
+			event.MCP = nil
+			event.GenAI = nil
 		}
 	}
 	if kind != crushKindShell {
 		// Only bash's `command` is a command line (job_output and others carry words, not one).
-		delete(fields, "command")
+		event.Command = nil
 	}
 	if kind == crushKindOther && crushToolDropsFile[strings.TrimSpace(name)] {
-		delete(fields, "file")
+		event.File = nil
 	}
-	return fields, kind
+	return event, kind
 }
 
 // crushToolDropsFile names tools whose path argument is a directory, not a file they touch.
@@ -343,14 +352,14 @@ func crushJoinPath(cwd, rel string) string {
 	return filepath.Join(cwd, rel)
 }
 
-func singleCrushEvent(action, category, severity, message string, fields map[string]interface{}) []normalizedEvent {
-	return []normalizedEvent{{action: action, category: category, severity: severity, message: "Crush " + message, fields: fields}}
+func singleCrushEvent(action, category, severity, message string, event *asymptoteobserve.Event) []normalizedEvent {
+	return []normalizedEvent{{action: action, category: category, severity: severity, message: "Crush " + message, event: event}}
 }
 
 // crushEndpointEvents maps one payload onto the events it justifies.
 // input is the raw object, for the shared session reader; every decision reads payload.
 func crushEndpointEvents(event string, payload crushPayload, input map[string]interface{}, sessionID string) []normalizedEvent {
-	fields := sessionFieldsForPlatform(sessionID, input, crushPlatform)
+	fields := sessionEventForPlatform(sessionID, input, crushPlatform)
 	switch event {
 	case "SessionStart":
 		return singleCrushEvent("session.started", "session", "info", "session started", fields)
@@ -362,7 +371,7 @@ func crushEndpointEvents(event string, payload crushPayload, input map[string]in
 	case "TurnEnd":
 		var events []normalizedEvent
 		reply := payload.LastAssistantMessage
-		if ev := assistantMessageEvent(cloneFields(fields), reply); ev.action != "" {
+		if ev := assistantMessageEvent(cloneEvent(fields), reply); ev.action != "" {
 			events = append(events, ev)
 		}
 		return append(events, crushTurnEnd(fields, "completed", "info", ""))
@@ -375,8 +384,8 @@ func crushEndpointEvents(event string, payload crushPayload, input map[string]in
 	case "PermissionRequest", "PermissionResult":
 		return crushApprovalEvents(event, payload, fields)
 	case "PreToolUse":
-		toolFields, _ := crushToolFields(payload, nil)
-		mergeMap(fields, toolFields)
+		toolEvent, _ := crushToolEvent(payload, nil)
+		overlayEvent(fields, toolEvent)
 		return singleCrushEvent("tool.invoked", "tool", "info", "tool invocation observed", fields)
 	case "PostToolUse", "PostToolUseFailure":
 		return crushToolResultEvents(event, payload, fields)
@@ -386,21 +395,21 @@ func crushEndpointEvents(event string, payload crushPayload, input map[string]in
 
 // crushTurnEnd keeps the turn-end shape every runtime's Stop writes (tool.completed, "Agent
 // response completed"), with how the turn ended in turn.status, in Cursor's vocabulary.
-func crushTurnEnd(fields map[string]interface{}, status, severity, errorType string) normalizedEvent {
-	end := cloneFields(fields)
-	end["turn"] = map[string]interface{}{"status": status}
+func crushTurnEnd(fields *asymptoteobserve.Event, status, severity, errorType string) normalizedEvent {
+	end := cloneEvent(fields)
+	end.Turn = &asymptoteobserve.TurnInfo{Status: status}
 	if errorType != "" {
-		end["error"] = map[string]interface{}{"type": errorType}
+		end.Error = &asymptoteobserve.ErrorInfo{Type: errorType}
 	}
-	return normalizedEvent{action: "tool.completed", category: "tool", severity: severity, message: "Agent response completed", fields: end}
+	return normalizedEvent{action: "tool.completed", category: "tool", severity: severity, message: "Agent response completed", event: end}
 }
 
 // crushApprovalEvents records the permission prompt Crush showed and how it was answered. Both
 // are real (Crush fires them only when a person saw a prompt; auto-approved calls fire neither),
 // so they are observed. Nothing is ever synthesized from PreToolUse.
-func crushApprovalEvents(event string, payload crushPayload, fields map[string]interface{}) []normalizedEvent {
-	toolFields, _ := crushToolFields(payload, nil)
-	mergeMap(fields, toolFields)
+func crushApprovalEvents(event string, payload crushPayload, fields *asymptoteobserve.Event) []normalizedEvent {
+	toolEvent, _ := crushToolEvent(payload, nil)
+	overlayEvent(fields, toolEvent)
 	action, decision, message := "approval.requested", "requested", "permission request observed"
 	if event == "PermissionResult" {
 		switch strings.ToLower(strings.TrimSpace(payload.Decision)) {
@@ -415,36 +424,35 @@ func crushApprovalEvents(event string, payload crushPayload, fields map[string]i
 			action, decision, message = "approval.requested", "unknown", "permission result observed"
 		}
 	}
-	fields["approval"] = map[string]interface{}{"required": true, "decision": decision}
+	fields.Approval = &asymptoteobserve.ApprovalInfo{Required: true, Decision: decision}
 	return singleCrushEvent(action, "approval", "info", message, fields)
 }
 
-func crushToolResultEvents(event string, payload crushPayload, fields map[string]interface{}) []normalizedEvent {
+func crushToolResultEvents(event string, payload crushPayload, fields *asymptoteobserve.Event) []normalizedEvent {
 	output := payload.ToolResponse
 	var response map[string]interface{}
 	if output != "" {
 		response = contentBlockResponse([]interface{}{map[string]interface{}{"type": "text", "text": output}})
 	}
-	toolFields, kind := crushToolFields(payload, response)
-	mergeMap(fields, toolFields)
+	toolEvent, kind := crushToolEvent(payload, response)
+	overlayEvent(fields, toolEvent)
 	name := payload.ToolName
 	toolInput := payload.ToolInput
 
 	if kind == crushKindShell {
 		// Crush's bash result carries output, not a status (see below): a missing exit code is not 0.
-		if command := mutableChild(fields["command"]); len(command) > 0 {
+		if command := fields.Command; command != nil {
 			if output != "" {
-				command["output"] = output
+				command.Output = output
 			}
 			// No exit code, ever: Crush's "Exit code N" line is indistinguishable from a
 			// successful command that prints it, so the text proves nothing.
-			delete(command, "exit_code")
-			fields["command"] = command
+			command.ExitCode = nil
 		}
 	}
 
 	if event == "PostToolUseFailure" {
-		fields["error"] = map[string]interface{}{"type": "tool_error"}
+		fields.Error = &asymptoteobserve.ErrorInfo{Type: "tool_error"}
 		return singleCrushEvent("tool.failed", "tool", "high", "tool failed", fields)
 	}
 
@@ -456,10 +464,10 @@ func crushToolResultEvents(event string, payload crushPayload, fields map[string
 		action, category, message = "file.read", "file", "file read"
 	case "file.modified":
 		action, category, message = "file.modified", "file", "file modified"
-		if file, ok := fields["file"].(map[string]interface{}); ok {
+		if file := fields.File; file != nil {
 			diffTool := map[string]string{"edit": "edit", "multiedit": "MultiEdit", "write": "write"}[strings.TrimSpace(name)]
 			if diff := hookdiff.FromToolResponse(diffTool, toolInput, nil); diff != "" {
-				fields["content"] = retainedDiffFields(file, diff)
+				retainDiff(fields, file, diff)
 			}
 		}
 	case "mcp.tool_invoked":
@@ -469,20 +477,20 @@ func crushToolResultEvents(event string, payload crushPayload, fields map[string
 	return singleCrushEvent(action, category, "info", message, fields)
 }
 
-// crushToolAction is the action a Crush tool call is, from its kind and the fields crushToolFields
+// crushToolAction is the action a Crush tool call is, from its kind and the event crushToolEvent
 // built, or "" when it is none more specific than a tool call.
-func crushToolAction(kind crushToolKind, fields map[string]interface{}) string {
+func crushToolAction(kind crushToolKind, event *asymptoteobserve.Event) string {
 	switch kind {
 	case crushKindShell:
-		if _, ok := fields["command"]; ok {
+		if event.Command != nil {
 			return "command.executed"
 		}
 	case crushKindRead:
-		if _, ok := fields["file"]; ok {
+		if event.File != nil {
 			return "file.read"
 		}
 	case crushKindModify, crushKindCreate:
-		if _, ok := fields["file"].(map[string]interface{}); ok {
+		if event.File != nil {
 			return "file.modified"
 		}
 	case crushKindMCP:
@@ -491,14 +499,25 @@ func crushToolAction(kind crushToolKind, fields map[string]interface{}) string {
 	return ""
 }
 
-// crushPolicyFields classifies a PreToolUse call for the policy seam with the reader the telemetry
+// crushPolicyEvent classifies a PreToolUse call for the policy seam with the reader the telemetry
 // uses, so a rule on file.read, file.modified, mcp.* or an absolute file.path sees the same call
 // the recorded event describes. A call nothing more specific fits is a tool.invoked.
-func crushPolicyFields(toolName string, toolInput map[string]interface{}, cwd string) (map[string]interface{}, string) {
-	fields, kind := crushToolFields(crushPayload{ToolName: toolName, ToolInput: toolInput, Cwd: cwd}, nil)
-	action := crushToolAction(kind, fields)
+func crushPolicyEvent(toolName string, toolInput map[string]interface{}, cwd string) (*asymptoteobserve.Event, string) {
+	event, kind := crushToolEvent(crushPayload{ToolName: toolName, ToolInput: toolInput, Cwd: cwd}, nil)
+	action := crushToolAction(kind, event)
 	if action == "" {
 		action = "tool.invoked"
 	}
-	return fields, action
+	return event, action
+}
+
+// crushPolicyCandidate is the policy seam's candidate for a Crush PreToolUse: the call
+// crushPolicyEvent classifies, in the session the payload names, with the runtime's call id so the
+// provider can name the call it judged.
+func crushPolicyCandidate(input map[string]interface{}, sessionID, toolName string, toolInput map[string]interface{}) policyCandidate {
+	event := sessionEventForPlatform(sessionID, input, crushPlatform)
+	toolEvent, action := crushPolicyEvent(toolName, toolInput, getFirstStr(input, "cwd"))
+	overlayEvent(event, toolEvent)
+	setToolCallID(event, input, crushPlatform)
+	return policyCandidate{action: action, category: categoryForAction(action), call: event}
 }

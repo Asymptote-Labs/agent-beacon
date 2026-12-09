@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/localingest"
 )
 
@@ -102,8 +103,8 @@ func (f *ingestFixture) leaveStaleSocket(t *testing.T) {
 func emit(t *testing.T, message string) {
 	t.Helper()
 	logger := NewLoggerForPlatform("pre-tool", "claude_code")
-	if err := logger.EndpointEvent("tool.invoked", "tool", "info", message, map[string]interface{}{
-		"session": map[string]interface{}{"id": "sess-" + message},
+	if err := logger.EndpointEvent("tool.invoked", "tool", "info", message, &asymptoteobserve.Event{
+		Session: &asymptoteobserve.SessionInfo{ID: "sess-" + message},
 	}); err != nil {
 		t.Fatalf("EndpointEvent(%s): %v", message, err)
 	}

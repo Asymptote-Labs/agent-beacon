@@ -441,7 +441,7 @@ func TestJunieApplyPatchReachesThePolicyProviderPerFile(t *testing.T) {
 			t.Errorf("candidate action = %q, want file.modified", event.Event.Action)
 		}
 		if event.File == nil {
-			t.Fatalf("candidate carries no file: %#v", candidate.fields)
+			t.Fatalf("candidate carries no file: %#v", candidate.call)
 		}
 		got = append(got, seen{event.File.Path, event.File.Operation})
 	}

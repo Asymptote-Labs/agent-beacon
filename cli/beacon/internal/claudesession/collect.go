@@ -11,7 +11,6 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionwindow"
 )
 
 const StateVersion = 1
@@ -112,66 +111,31 @@ func CollectOnce(opts CollectOptions) (summary Summary, err error) {
 	if err != nil {
 		return summary, err
 	}
-	refs = sessionwindow.Recent(refs, opts.Since, func(r SessionRef) int64 { return r.ModTimeUnixMS })
-	summary.Sessions = len(refs)
-	if len(refs) == 0 {
-		return summary, nil
-	}
-	state, err := LoadState(opts.StatePath)
-	if err != nil {
-		return summary, err
-	}
-	defer func() {
-		if saveErr := state.Save(opts.StatePath); saveErr != nil && err == nil {
-			err = fmt.Errorf("save Claude collector state: %w", saveErr)
-		}
-	}()
-
 	sink := opts.sink()
 	sink.GuardRetention()
-	var errs []error
 	responses := responseLedger{}
-	for i, ref := range refs {
-		changed, collectErr := collectSession(store, ref, state, opts, sink, responses, &summary)
-		if errors.Is(collectErr, writer.ErrRetentionWindowFull) {
-			// Not a failed session: this one and the rest are simply left for the next sweep,
-			// with cursors that have not moved past anything that was not written.
-			if changed {
-				summary.SessionsChanged++
+	res, err := sessionsync.Sweep[SessionRef, State]{
+		State:     stateFile,
+		StatePath: opts.StatePath,
+		Since:     opts.Since,
+		Modified:  func(r SessionRef) int64 { return r.ModTimeUnixMS },
+		Label:     func(r SessionRef) string { return "Claude session " + r.ID },
+		Collect: func(state *State, ref SessionRef) (bool, error) {
+			return collectSession(store, ref, state, opts, sink, responses, &summary)
+		},
+		Stop: func(state *State, rest []SessionRef, err error) error {
+			if !errors.Is(err, writer.ErrRetentionWindowFull) {
+				return err
 			}
-			summary.RetentionLimited = true
-			summary.SessionsPending = 1 + countChanged(refs[i+1:], state)
-			errs = append(errs, fmt.Errorf("stopped after %d events with %d Claude session(s) pending: %w",
-				summary.EventsEmitted, summary.SessionsPending, collectErr))
-			break
-		}
-		if errors.Is(collectErr, writer.ErrBudgetSpent) {
-			// Not a failed session: this one and the rest are left for a later sync, with cursors
-			// that have not moved past anything that was not written.
-			if changed {
-				summary.SessionsChanged++
-			}
-			errs = append(errs, collectErr)
-			break
-		}
-		if collectErr != nil {
-			summary.Errors++
-			errs = append(errs, fmt.Errorf("Claude session %s: %w", ref.ID, collectErr))
-			continue
-		}
-		if changed {
-			summary.SessionsChanged++
-		}
-	}
-	var rotatedOut error
-	summary.EventsRetained, summary.EventsRotatedOut, rotatedOut = sink.Retention()
-	if rotatedOut != nil {
-		errs = append(errs, rotatedOut)
-	}
-	if len(errs) > 0 {
-		return summary, errors.Join(errs...)
-	}
-	return summary, nil
+			summary.SessionsPending = 1 + countChanged(rest, state)
+			return fmt.Errorf("stopped after %d events with %d Claude session(s) pending: %w",
+				summary.EventsEmitted, summary.SessionsPending, err)
+		},
+		Sink: sink,
+	}.Run(refs)
+	summary.Sessions, summary.SessionsChanged, summary.Errors = res.Listed, res.Changed, res.Errors
+	summary.EventsRetained, summary.EventsRotatedOut, summary.RetentionLimited = res.EventsRetained, res.EventsRotatedOut, res.RetentionLimited
+	return summary, err
 }
 
 // countChanged is how many of refs have records the cursor has not reached, which is what a

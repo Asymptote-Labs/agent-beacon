@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/toolclass"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
@@ -15,23 +16,6 @@ import (
 // NormalizeHarnessName resolves every fx spelling to, so a query grouping by harness.name sees one
 // runtime rather than two.
 const Harness = "vercel_fx"
-
-// fx's own command tools. Both run operating-system processes; `run_command` is the foreground form
-// with a deadline and `terminal` is the durable session form fx uses for servers and watchers.
-const (
-	ToolRunCommand = "run_command"
-	ToolTerminal   = "terminal"
-)
-
-// fx's built-in MCP control tools. They start with the same `mcp_` prefix fx gives to tools it
-// imports from an MCP server, and they are not calls to a server: they search the catalog, select a
-// tool, and report server features. Excluding them by name is what keeps the prefix a reliable
-// signal for "this call went to an external MCP server".
-var fxMCPControlTools = map[string]bool{
-	"mcp_search_tools": true,
-	"mcp_select_tool":  true,
-	"mcp_features":     true,
-}
 
 // MappedEvent pairs a Beacon event with the id that makes re-reading fx's log idempotent.
 //
@@ -339,9 +323,9 @@ func (m *mapper) emitAssistantMessage(event *Event, text string) {
 	ev.GenAI = m.withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
 		genAI.Output = &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(text)}
 	})
-	// gen_ai is sanitized at the raw string limit rather than the prompt limit, so the content
-	// marker has to describe that limit or it claims something about text nobody stored.
-	ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultRawStringLimit)
+	// gen_ai messages are sanitized at the content limit, so the content marker has to describe
+	// that limit or it claims something about text nobody stored.
+	ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
 	m.append(event, fmt.Sprintf("turn.%d.assistant", m.turnIndex), ev)
 }
 
@@ -409,8 +393,9 @@ func (m *mapper) emitToolOutcome(event *Event, turn Turn, stepIndex, callIndex i
 	name := asymptoteobserve.FirstNonEmpty(result.ToolName.String(), call.Name.String())
 	evidence := fileEvidenceFor(turn, result.ToolCallID.String(), name)
 
-	action, category, severity, message := classifyOutcome(name, result, evidence)
-	ev := m.base(event, action, category, severity, schema.FidelityObserved, message)
+	class := toolclass.FX.Classify(toolclass.Call{Name: name, Failed: result.Status == ToolStatusFailure, Evidence: fileEvidenceKind(result, evidence)})
+	action := class.Action
+	ev := m.base(event, action, class.Category, class.Severity, schema.FidelityObserved, class.Message)
 	if result.CreatedAtMS > 0 {
 		// fx timestamps each result, so the events inside one turn keep the order they happened in
 		// rather than all landing on the turn's commit time.
@@ -437,48 +422,31 @@ func (m *mapper) emitToolOutcome(event *Event, turn Turn, stepIndex, callIndex i
 	m.append(event, fmt.Sprintf("turn.%d.step.%d.call.%d.result", m.turnIndex, stepIndex, callIndex), ev)
 }
 
-// classifyOutcome decides which endpoint action one completed tool call is.
-func classifyOutcome(name string, result ToolResult, evidence *FileRecord) (action, category string, severity schema.Severity, message string) {
-	lower := strings.ToLower(strings.TrimSpace(name))
+// fileEvidenceKind is what fx's own record says a call did to the tree, the evidence toolclass.FX
+// classifies a file tool by: a file it committed, else the file action it logged. None when it did
+// nothing to a file.
+func fileEvidenceKind(result ToolResult, evidence *FileRecord) toolclass.Kind {
 	switch {
-	case isMCPServerTool(lower):
-		return "mcp.tool_invoked", "mcp", schema.SeverityInfo, "fx MCP tool invoked"
-	case lower == ToolRunCommand || lower == ToolTerminal:
-		return "command.executed", "command", schema.SeverityInfo, "fx command executed"
 	case result.CommittedFile != nil:
 		if result.CommittedFile.Kind == "added" {
-			return "file.created", "file", schema.SeverityInfo, "fx file created"
+			return toolclass.FileCreated
 		}
-		return "file.modified", "file", schema.SeverityInfo, "fx file modified"
+		return toolclass.FileModified
 	case evidence != nil:
 		switch evidence.Action {
 		case FileActionRead, FileActionSearch, FileActionList:
-			return "file.read", "file", schema.SeverityInfo, "fx file read"
+			return toolclass.FileRead
 		case FileActionWrite:
-			return "file.created", "file", schema.SeverityInfo, "fx file created"
+			return toolclass.FileCreated
 		case FileActionEdit, FileActionDelete, FileActionRename, FileActionCopy:
 			// A delete, a rename and a copy are all mutations of the tree, and file.modified is
 			// the action every mutation rule matches on. file.operation carries which one it was,
 			// so nothing is lost by not inventing a verb per action -- while a new verb would be
 			// invisible to the rules that exist.
-			return "file.modified", "file", schema.SeverityInfo, "fx file modified"
+			return toolclass.FileModified
 		}
 	}
-	if result.Status == ToolStatusFailure {
-		return "tool.failed", "tool", schema.SeverityHigh, "fx tool failed"
-	}
-	return "tool.completed", "tool", schema.SeverityInfo, "fx tool completed"
-}
-
-// isMCPServerTool reports whether a tool name is one fx imported from an MCP server.
-//
-// fx allocates those names itself as `mcp_<server>_<tool>`, sanitizing anything outside
-// [A-Za-z0-9_-] to an underscore, truncating to 64 bytes, and appending `_2` on a collision. The
-// prefix is therefore reliable; the server name is not recoverable from it, which is why the events
-// carry mcp.tool and leave mcp.server unset rather than guessing at a split that fx's own
-// sanitization makes ambiguous.
-func isMCPServerTool(lower string) bool {
-	return strings.HasPrefix(lower, "mcp_") && !fxMCPControlTools[lower]
+	return toolclass.None
 }
 
 // applyToolArguments promotes fx's own identifiers and the call's arguments.

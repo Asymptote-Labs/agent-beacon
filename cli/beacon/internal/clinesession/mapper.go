@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/toolclass"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
@@ -113,7 +114,7 @@ func (m *mapper) emitAgentMessage(record Record) {
 		return
 	}
 	ev := m.base(record, "agent.message", "session", schema.SeverityInfo, "Cline agent message")
-	ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultRawStringLimit)
+	ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
 	ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(text)}}
 	applyUsage(&ev, record.Tokens)
 	ev.Raw = m.raw(record)
@@ -126,7 +127,7 @@ func (m *mapper) emitReasoning(record Record) {
 		return
 	}
 	ev := m.base(record, "agent.reasoning", "reasoning", schema.SeverityInfo, "Cline agent reasoning")
-	ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultRawStringLimit)
+	ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
 	ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: []interface{}{map[string]interface{}{
 		"role": "assistant",
 		"parts": []interface{}{map[string]interface{}{
@@ -151,11 +152,11 @@ func (m *mapper) emitToolCall(record Record) {
 
 func (m *mapper) emitToolResult(record Record) {
 	name := asymptoteobserve.FirstNonEmpty(record.ToolName, "unknown")
-	action, category, severity, message := classifyTool(name, record)
-	ev := m.base(record, action, category, severity, message)
+	class := toolclass.Cline.Classify(toolclass.Call{Name: name, Failed: record.Status == "error"})
+	ev := m.base(record, class.Action, class.Category, class.Severity, class.Message)
 	ev.Tool = &schema.ToolInfo{Name: name}
 	applyToolCall(&ev, name, record)
-	switch category {
+	switch class.Category {
 	case "command":
 		applyCommand(&ev, record)
 	case "file":
@@ -168,26 +169,6 @@ func (m *mapper) emitToolResult(record Record) {
 	}
 	ev.Raw = m.raw(record)
 	m.append(record, "tool.result", ev)
-}
-
-func classifyTool(name string, record Record) (action, category string, severity schema.Severity, message string) {
-	lower := strings.ToLower(strings.TrimSpace(name))
-	switch {
-	case lower == "list_files" || lower == "search_files" || lower == "list_code_definition_names":
-		return "file.read", "file", schema.SeverityInfo, "Cline file read"
-	case toolNameHasToken(lower, "mcp") || lower == "use_mcp_tool" || lower == "access_mcp_resource":
-		return "mcp.tool_invoked", "mcp", schema.SeverityInfo, "Cline MCP tool invoked"
-	case toolNameHasToken(lower, "command") || toolNameHasToken(lower, "commands") || toolNameHasToken(lower, "bash") || toolNameHasToken(lower, "shell") || toolNameHasToken(lower, "terminal"):
-		return "command.executed", "command", schema.SeverityInfo, "Cline command executed"
-	case toolNameHasToken(lower, "read"):
-		return "file.read", "file", schema.SeverityInfo, "Cline file read"
-	case toolNameHasToken(lower, "write") || toolNameHasToken(lower, "edit") || toolNameHasToken(lower, "replace") || toolNameHasToken(lower, "patch") || toolNameHasToken(lower, "create"):
-		return "file.modified", "file", schema.SeverityInfo, "Cline file modified"
-	case record.Status == "error":
-		return "tool.failed", "tool", schema.SeverityHigh, "Cline tool failed"
-	default:
-		return "tool.completed", "tool", schema.SeverityInfo, "Cline tool completed"
-	}
 }
 
 func applyToolCall(ev *schema.Event, name string, record Record) {
@@ -332,18 +313,6 @@ func outputString(value interface{}) string {
 	return string(data)
 }
 
-func toolNameHasToken(name, token string) bool {
-	parts := strings.FieldsFunc(strings.ToLower(name), func(r rune) bool {
-		return !(r >= 'a' && r <= 'z' || r >= '0' && r <= '9')
-	})
-	for _, part := range parts {
-		if part == token {
-			return true
-		}
-	}
-	return false
-}
-
 func clineFileOperation(name string) string {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	switch lower {
@@ -351,11 +320,11 @@ func clineFileOperation(name string) string {
 		return "read"
 	}
 	switch {
-	case toolNameHasToken(lower, "read") || toolNameHasToken(lower, "view") || toolNameHasToken(lower, "list"):
+	case toolclass.HasToken(lower, "read") || toolclass.HasToken(lower, "view") || toolclass.HasToken(lower, "list"):
 		return "read"
-	case toolNameHasToken(lower, "write") || toolNameHasToken(lower, "create"):
+	case toolclass.HasToken(lower, "write") || toolclass.HasToken(lower, "create"):
 		return "create"
-	case toolNameHasToken(lower, "edit") || toolNameHasToken(lower, "replace") || toolNameHasToken(lower, "patch"):
+	case toolclass.HasToken(lower, "edit") || toolclass.HasToken(lower, "replace") || toolclass.HasToken(lower, "patch"):
 		return "modify"
 	default:
 		return ""

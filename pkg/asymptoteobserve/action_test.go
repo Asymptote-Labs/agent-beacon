@@ -166,7 +166,10 @@ func TestActionOfTrustsOnlyWhatTheRuntimeContractSays(t *testing.T) {
 	claudeConstant := withActionCall(actionEvent("claude_code", CollectionMethodHook, "tool.invoked", "s1"), "toolu_plugin_check")
 	sessionless := withActionCall(actionEvent("claude_code", CollectionMethodHook, "tool.invoked", ""), "toolu_1")
 	unknown := withActionCall(actionEvent("some_new_agent", CollectionMethodHook, "tool.invoked", "s1"), "call_1")
-	vscode := withActionCall(actionEvent("vscode_copilot", CollectionMethodHook, "tool.invoked", "s1"), "call_1")
+	// VS Code Copilot Chat's OTLP spans carry the model's raw call id, which a model reuses; its
+	// hooks suffix the id with a per-process counter, which names one call.
+	vscode := withActionCall(actionEvent("vscode_copilot", CollectionMethodOTLP, "tool.invoked", "s1"), "call_1")
+	vscodeHook := withActionCall(actionEvent("vscode_copilot", CollectionMethodHook, "tool.invoked", "s1"), "call_1__vscode-3")
 	codexPrompt := actionEvent("codex_cli", CollectionMethodOTLP, "prompt.submitted", "s1")
 	codexPrompt.Prompt = &PromptInfo{ID: "turn-1"}
 	stopReply := actionEvent("claude_code", CollectionMethodHook, "agent.message", "s1") // no request id
@@ -184,7 +187,7 @@ func TestActionOfTrustsOnlyWhatTheRuntimeContractSays(t *testing.T) {
 			t.Errorf("%s: named action %+v, want none", name, a)
 		}
 	}
-	for name, e := range map[string]Event{"cursor prompt": cursorPrompt, "qwen otlp call": qwenOTLPCall, "qwen hook call": qwenHookCall} {
+	for name, e := range map[string]Event{"cursor prompt": cursorPrompt, "qwen otlp call": qwenOTLPCall, "qwen hook call": qwenHookCall, "vscode hook call": vscodeHook} {
 		if ActionOf(e) == nil {
 			t.Errorf("%s: no action", name)
 		}
@@ -201,34 +204,6 @@ func TestLegacyDevinHooksNameDevinCLIActions(t *testing.T) {
 	current := actionID(t, withActionCall(actionEvent("devin-cli", CollectionMethodPoll, "file.read", "s1"), "read_12"))
 	if legacy == "" || legacy != current {
 		t.Fatalf("legacy devin action %q, devin-cli %q, want one action", legacy, current)
-	}
-}
-
-// The hook adapter builds events as maps; its reading must be ActionOf's, field for field.
-func TestActionOfMapAgreesWithActionOf(t *testing.T) {
-	prompt := actionEvent("claude_code", CollectionMethodHook, "prompt.submitted", "s1")
-	prompt.Prompt = &PromptInfo{ID: "p-1", Text: "hi"}
-	gateway := withActionCall(actionEvent("claude_code", CollectionMethodGateway, "file.read", "s1"), "toolu_9")
-	gateway.Tool = &ToolInfo{Name: "Read", Argument: "paths[1]"}
-	reply := withRequest(actionEvent("claude_code", CollectionMethodPoll, "agent.message", "s1"), "req_2", false)
-	for _, e := range []Event{
-		prompt, gateway, reply,
-		withActionCall(actionEvent("qwen_code", CollectionMethodHook, "tool.invoked", "s1"), "toolu_x"),
-		withRequest(actionEvent("claude_code", CollectionMethodOTLP, "session.activity", "s1"), "req_1", true),
-		actionEvent("claude_code", CollectionMethodHook, "session.started", "s1"),
-	} {
-		data, err := json.Marshal(e)
-		if err != nil {
-			t.Fatal(err)
-		}
-		var m map[string]interface{}
-		if err := json.Unmarshal(data, &m); err != nil {
-			t.Fatal(err)
-		}
-		typed, mapped := ActionOf(e), ActionOfMap(m)
-		if (typed == nil) != (mapped == nil) || (typed != nil && *typed != *mapped) {
-			t.Errorf("%s %s: ActionOf %+v, ActionOfMap %+v", e.Harness.CollectionMethod, e.Event.Action, typed, mapped)
-		}
 	}
 }
 
@@ -422,5 +397,15 @@ func TestAQueuedMessageIsAPromptOfItsOwn(t *testing.T) {
 	if got := ActionOfMap(map[string]interface{}{"event": map[string]interface{}{"action": "prompt.submitted"}, "harness": map[string]interface{}{"name": "claude_code"},
 		"user": map[string]interface{}{"uid": ProcessUser().UID}, "session": map[string]interface{}{"id": "s1"}, "prompt": map[string]interface{}{"id": "p-1", "message_id": "u2"}}); got == nil || got.ID != queued {
 		t.Fatalf("a map-held queued message = %+v, want %q", got, queued)
+	}
+}
+
+// Pi keeps the provider's response id in the assistant message, which the extension's message_end
+// and the session file both carry: their reports of a request's usage are one model request.
+func TestPiExtensionAndSessionSyncNameOneModelRequest(t *testing.T) {
+	extension := withRequest(actionEvent("pi_cli", CollectionMethodPlugin, "token.usage", "s1"), "msg_1", true)
+	sync := withRequest(actionEvent("pi_cli", CollectionMethodPoll, "token.usage", "s1"), "msg_1", true)
+	if a, b := actionID(t, extension), actionID(t, sync); a == "" || a != b {
+		t.Fatalf("extension %q, sync %q: want one model request", a, b)
 	}
 }

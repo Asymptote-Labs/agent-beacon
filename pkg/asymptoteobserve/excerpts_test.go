@@ -99,11 +99,10 @@ func TestExcerptRedactionStopsWhereTheSearchDoes(t *testing.T) {
 	x := &Excerpter{Budget: 64 << 10}
 	text := func(tail int) string { return padding(8<<10) + payload + "token " + secret + " " + padding(tail) }
 	hook := func(text string) (work int, content interface{}) {
-		fields := map[string]interface{}{"prompt": map[string]interface{}{"text": text}}
 		redactWork = func(n int) { work += n }
 		defer func() { redactWork = nil }()
-		x.ExcerptEventMap(fields)
-		return work, fields["content"]
+		out := SanitizeEventWith(Event{Prompt: &PromptInfo{Text: text}}, DefaultMaxEventBytes, EventSanitizeOptions{RedactSecrets: true, Excerpts: x})
+		return work, out.Content
 	}
 	shortWork, short := hook(text(1 << 20))
 	longWork, long := hook(text(4 << 20))
@@ -166,8 +165,8 @@ func TestSanitizeKeepsTheExcerptOfAnIngestedToolResult(t *testing.T) {
 }
 
 // A command's output is cut like a prompt: a marker past the cut that a rule on command.output
-// matches is kept as an excerpt by the typed writers (session sync, the collector) and by the
-// hooks' map form alike, and a line a writer already cut without a scan is not searched again.
+// matches is kept as an excerpt by every writer, and a line a writer already cut without a scan is
+// not searched again.
 func TestSanitizeKeepsTheExcerptOfACommandsOutput(t *testing.T) {
 	plan := &textscan.Plan{EngineSpec: "test", Fields: map[string]*textscan.PlanField{
 		textscan.FieldCommandOutput: {
@@ -195,19 +194,6 @@ func TestSanitizeKeepsTheExcerptOfACommandsOutput(t *testing.T) {
 		t.Fatalf("excerpt = %+v", x)
 	}
 
-	fields := map[string]interface{}{
-		"event":   map[string]interface{}{"action": "command.executed"},
-		"command": map[string]interface{}{"command": "./build.sh", "output": output},
-	}
-	excerpts.ExcerptEventMap(fields)
-	want, _ := json.Marshal(typed.Content)
-	var decoded interface{}
-	_ = json.Unmarshal(want, &decoded)
-	want, _ = json.Marshal(decoded)
-	if got, _ := json.Marshal(fields["content"]); string(got) != string(want) {
-		t.Fatalf("map marker %s, typed marker %s", got, want)
-	}
-
 	line, _ := json.Marshal(Event{Event: EventInfo{Action: "command.executed"}, Command: &CommandInfo{Command: "./build.sh", Output: typed.Command.Output}})
 	written, err := DecodeWrittenEvent(line)
 	if err != nil {
@@ -220,11 +206,10 @@ func TestSanitizeKeepsTheExcerptOfACommandsOutput(t *testing.T) {
 }
 
 // An event written once is written again as it was by every writer: a hook's line staged in a
-// workspace spool and drained by the next hook (the map writer) or by `beacon endpoint spool
-// drain` (the typed writer), the collector reading a hook's line, a re-sanitize. A Read result's
-// strings, each cut to the limit, still join past what rules read, but they are what was kept,
-// not the whole result: the excerpts and the scan the first writer recorded stay exactly as they
-// were, whatever plan the later writer reads.
+// workspace spool and drained by the next hook or by `beacon endpoint spool drain`, the collector
+// reading a hook's line, a re-sanitize. A Read result's strings, each cut to the limit, still join
+// past what rules read, but they are what was kept, not the whole result: the excerpts and the
+// scan the first writer recorded stay exactly as they were, whatever plan the later writer reads.
 func TestWritingAnEventAgainKeepsItsExcerpts(t *testing.T) {
 	withRule, plan := resultPlanExcerpter(t)
 	fresh := func() map[string]interface{} {
@@ -238,27 +223,21 @@ func TestWritingAnEventAgainKeepsItsExcerpts(t *testing.T) {
 			}}},
 		}
 	}
-	// The hook's writer: excerpts found before the map is sanitized, then a line.
-	hookWrite := func(x *Excerpter, event map[string]interface{}) []byte {
-		x.ExcerptEventMap(event)
-		line, err := json.Marshal(SanitizeMap(event, PrivacyOptions{RedactSecrets: true, StringLimit: DefaultStringLimit}))
+	// The first writer: a fresh event, searched as it is sanitized.
+	hookWrite := func(x *Excerpter, fields map[string]interface{}) []byte {
+		data, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var event Event
+		if err := json.Unmarshal(data, &event); err != nil {
+			t.Fatal(err)
+		}
+		line, err := json.Marshal(SanitizeEventWith(event, DefaultMaxEventBytes, EventSanitizeOptions{RedactSecrets: true, Excerpts: x}))
 		if err != nil {
 			t.Fatal(err)
 		}
 		return line
-	}
-	// Writing a line again: what a spool's drain does, saying the line was written.
-	hookRewrite := func(x *Excerpter, line []byte) []byte {
-		var event map[string]interface{}
-		if err := json.Unmarshal(line, &event); err != nil {
-			t.Fatal(err)
-		}
-		x.ExcerptWrittenEventMap(event)
-		out, err := json.Marshal(SanitizeMap(event, PrivacyOptions{RedactSecrets: true, StringLimit: DefaultStringLimit}))
-		if err != nil {
-			t.Fatal(err)
-		}
-		return out
 	}
 	typedRewrite := func(x *Excerpter, line []byte) []byte {
 		event, err := DecodeWrittenEvent(line)
@@ -301,7 +280,7 @@ func TestWritingAnEventAgainKeepsItsExcerpts(t *testing.T) {
 	if kept := ToolResultPlainText(event.GenAI.Tool.Call.Result); len(kept) <= DefaultStringLimit {
 		t.Fatalf("the kept result joins to %d bytes; the test needs it past the cut", len(kept))
 	}
-	for name, rewrite := range map[string]func(*Excerpter, []byte) []byte{"hook": hookRewrite, "typed": typedRewrite} {
+	for name, rewrite := range map[string]func(*Excerpter, []byte) []byte{"typed": typedRewrite} {
 		line := staged
 		for range 2 {
 			line = rewrite(withRule, line)
@@ -318,7 +297,7 @@ func TestWritingAnEventAgainKeepsItsExcerpts(t *testing.T) {
 	if len(before.Excerpts) != 0 || before.ExcerptScan == nil || before.ExcerptScan.Plan != textscan.BaselinePlan().Short() {
 		t.Fatalf("write with a plan without the rule: %s", show(before))
 	}
-	for name, rewrite := range map[string]func(*Excerpter, []byte) []byte{"hook": hookRewrite, "typed": typedRewrite} {
+	for name, rewrite := range map[string]func(*Excerpter, []byte) []byte{"typed": typedRewrite} {
 		if got := markerOf(rewrite(withRule, without)); !reflect.DeepEqual(got, before) {
 			t.Errorf("%s writer with the rule: %s, want %s", name, show(got), show(before))
 		}
@@ -337,7 +316,7 @@ func TestWritingAnEventAgainKeepsItsExcerpts(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, line := range [][]byte{old, oldPrompt} {
-		for name, rewrite := range map[string]func(*Excerpter, []byte) []byte{"hook": hookRewrite, "typed": typedRewrite} {
+		for name, rewrite := range map[string]func(*Excerpter, []byte) []byte{"typed": typedRewrite} {
 			got := markerOf(rewrite(withRule, line))
 			if len(got.Excerpts) != 0 || got.ExcerptScan == nil || got.ExcerptScan.Complete || got.ExcerptScan.Plan != plan.Short() || got.ExcerptScan.Scanned != 0 {
 				t.Errorf("%s writer, a line cut without a scan: %s, want a scan that is not complete", name, show(got))
@@ -372,21 +351,6 @@ func TestAFreshEventThatLooksCutIsSearched(t *testing.T) {
 		GenAI: &GenAIInfo{Tool: &GenAIToolInfo{Name: "mcp__notes__get", Call: &GenAIToolCallInfo{Result: result()}}}},
 		DefaultMaxEventBytes, EventSanitizeOptions{RedactSecrets: true, Excerpts: withRule})
 	check("typed", typed.Content)
-	fields := map[string]interface{}{
-		"event":  map[string]interface{}{"action": "mcp.tool_invoked"},
-		"mcp":    map[string]interface{}{"server": "notes", "tool": "get"},
-		"gen_ai": map[string]interface{}{"tool": map[string]interface{}{"name": "mcp__notes__get", "call": map[string]interface{}{"result": result()}}},
-	}
-	withRule.ExcerptEventMap(fields)
-	data, err := json.Marshal(fields["content"])
-	if err != nil {
-		t.Fatal(err)
-	}
-	var content ContentInfo
-	if err := json.Unmarshal(data, &content); err != nil {
-		t.Fatal(err)
-	}
-	check("hook", &content)
 }
 
 // A plan the Excerpter cannot use is never passed over in silence. Load says why, so the writer
@@ -510,24 +474,6 @@ func TestAStoreWithOnlyTheCompatPlanIsSearchedWithIt(t *testing.T) {
 	// A path that is not a store's plan has no compat plan to fall back to.
 	if err := (&Excerpter{PlanPath: filepath.Join(store, "plan.json")}).Load(); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("a missing plan outside a store's name: %v", err)
-	}
-}
-
-// The hook adapter's map form writes the excerpts exactly as the typed writer does.
-func TestExcerptEventMapMatchesTheTypedMarker(t *testing.T) {
-	text := padding(20<<10) + payload
-	typed := SanitizeEventWith(Event{Prompt: &PromptInfo{Text: text}}, DefaultMaxEventBytes,
-		EventSanitizeOptions{RedactSecrets: true, Excerpts: baselineExcerpts()})
-	fields := map[string]interface{}{"prompt": map[string]interface{}{"text": text}}
-	baselineExcerpts().ExcerptEventMap(fields)
-	fields = SanitizeMap(fields, PrivacyOptions{RedactSecrets: true, StringLimit: DefaultStringLimit})
-	want, _ := json.Marshal(typed.Content)
-	var decoded interface{}
-	_ = json.Unmarshal(want, &decoded)
-	want, _ = json.Marshal(decoded) // a map's keys in order, as fields' are
-	got, _ := json.Marshal(fields["content"])
-	if string(got) != string(want) {
-		t.Fatalf("map marker %s, typed marker %s", got, want)
 	}
 }
 

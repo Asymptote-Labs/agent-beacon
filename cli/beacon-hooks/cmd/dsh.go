@@ -7,6 +7,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/config"
 	hookdiff "github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/diff"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/logging"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // DeepSeek Harness payload readers and tool taxonomy.
@@ -438,17 +439,15 @@ func dshExitCode(output string) (int, bool) {
 	return code, true
 }
 
-// applyDshToolResult attaches what the shared toolFieldsWithResponse cannot reach: the operation a
+// applyDshToolResult attaches what the shared toolEventWithResponse cannot reach: the operation a
 // multiplexed editor call performed, and a shell command's output and exit status.
 //
 // The operation has to be applied here rather than left to fileOperation because it lives in the
 // call's arguments, and the shared reader has already written its answer into the file field by the
 // time this runs.
-func applyDshToolResult(fields map[string]interface{}, toolName string, toolInput, toolResponse map[string]interface{}) {
-	if operation := dshFileOperation(toolName, toolInput); operation != "" {
-		if file, ok := fields["file"].(map[string]interface{}); ok {
-			file["operation"] = operation
-		}
+func applyDshToolResult(event *asymptoteobserve.Event, toolName string, toolInput, toolResponse map[string]interface{}) {
+	if operation := dshFileOperation(toolName, toolInput); operation != "" && event.File != nil {
+		event.File.Operation = operation
 	}
 	if !dshShellTools[strings.ToLower(strings.TrimSpace(toolName))] {
 		return
@@ -457,16 +456,15 @@ func applyDshToolResult(fields map[string]interface{}, toolName string, toolInpu
 	if output == "" {
 		return
 	}
-	command := mutableChild(fields["command"])
-	command["output"] = output
+	command := commandOf(event)
+	command.Output = output
 	if code, ok := dshExitCode(output); ok {
-		command["exit_code"] = code
+		command.ExitCode = &code
 	}
-	fields["command"] = command
 	// The retention marker describes the command output specifically, so it is not overwritten: a
 	// caller that already retained something -- a diff -- has the more specific claim.
-	if _, exists := fields["content"]; !exists {
-		fields["content"] = retainedContentFields(output)
+	if event.Content == nil {
+		event.Content = retainedContent(output)
 	}
 }
 

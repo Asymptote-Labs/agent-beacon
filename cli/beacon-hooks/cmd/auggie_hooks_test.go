@@ -436,8 +436,9 @@ func TestAuggieFailedEditRecordsNoDiff(t *testing.T) {
 	if got := leaf(event, "file", "diff"); got != "" {
 		t.Fatalf("file.diff = %q; the write never landed", got)
 	}
-	if got := leaf(event, "tool", "error"); !strings.Contains(got, "Could not find") {
-		t.Fatalf("tool.error = %q, want the tool's error text", got)
+	// The schema's tool block has no error, so the text is under raw.tool.error.
+	if got := leaf(event, "raw", "tool", "error"); !strings.Contains(got, "Could not find") {
+		t.Fatalf("raw.tool.error = %q, want the tool's error text", got)
 	}
 }
 
@@ -506,13 +507,13 @@ func TestAuggieSessionLifecycleAndStopCause(t *testing.T) {
 		t.Fatalf("raw.auggie missing: %#v", start["raw"])
 	}
 
-	// stopFields directly: runStop ends with os.Exit.
+	// stopEvent directly: runStop ends with os.Exit.
 	for cause, want := range map[string]string{"end_turn": "end_turn", "interrupted": "interrupted", "": ""} {
 		extra := map[string]interface{}{}
 		if cause != "" {
 			extra["agent_stop_cause"] = cause
 		}
-		fields := stopFields("a-life", auggieEvent("Stop", "a-life", extra))
+		fields := encodedEvent(t, stopEvent("a-life", auggieEvent("Stop", "a-life", extra)))
 		turn, _ := fields["turn"].(map[string]interface{})
 		got, _ := turn["status"].(string)
 		if got != want {

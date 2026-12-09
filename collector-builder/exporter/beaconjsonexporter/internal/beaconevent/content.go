@@ -120,14 +120,13 @@ func (c Converter) PromoteRetainedContent(event *Event, attrs map[string]interfa
 		return
 	}
 	// The marker describes one body of retained text and the limit that will be
-	// applied to where that text is stored, which is why the two cases carry
-	// different limits: gen_ai is sanitized at the raw-attribute limit and
-	// prompt.text at the longer string limit. Assistant text wins when an event
-	// somehow carries both, because it is the larger of the two in every payload
-	// observed.
+	// applied to where that text is stored: gen_ai messages and prompt.text are
+	// both content, sanitized at DefaultStringLimit. Assistant text wins when an
+	// event somehow carries both, because it is the larger of the two in every
+	// payload observed.
 	switch {
 	case assistantText != "":
-		event.Content = asymptoteobserve.RetainedContent(assistantText, asymptoteobserve.DefaultRawStringLimit)
+		event.Content = asymptoteobserve.RetainedContent(assistantText, asymptoteobserve.DefaultStringLimit)
 	case promptText != "":
 		event.Content = asymptoteobserve.RetainedContent(promptText, asymptoteobserve.DefaultStringLimit)
 	}

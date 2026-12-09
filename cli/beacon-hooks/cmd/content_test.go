@@ -195,51 +195,51 @@ func TestCursorShellExecutionWithoutOutputWritesNoContentMarker(t *testing.T) {
 	}
 }
 
-func TestDiffFieldsMarkRetainedDiffContent(t *testing.T) {
+func TestSetDiffMarksRetainedDiffContent(t *testing.T) {
 	diff := "--- a/main.go\n+++ b/main.go\n@@ -1 +1 @@\n-old\n+new\n"
-	fields := diffFields("/repo/main.go", diff)
+	event := &asymptoteobserve.Event{}
+	setDiff(event, "/repo/main.go", diff)
 
-	file, ok := fields["file"].(map[string]interface{})
-	if !ok {
-		t.Fatalf("file field missing: %#v", fields)
+	if event.File == nil {
+		t.Fatalf("file field missing: %#v", event)
 	}
-	if file["diff"] != diff {
-		t.Fatalf("file.diff = %v, want the constructed diff", file["diff"])
+	if event.File.Diff != diff {
+		t.Fatalf("file.diff = %v, want the constructed diff", event.File.Diff)
 	}
-	content, ok := fields["content"].(map[string]interface{})
-	if !ok {
-		t.Fatalf("content marker missing: %#v", fields)
+	if event.Content == nil {
+		t.Fatalf("content marker missing: %#v", event)
 	}
 	sum := sha256.Sum256([]byte(diff))
-	if content["hash"] != hex.EncodeToString(sum[:]) {
-		t.Fatalf("content hash = %v, want %s", content["hash"], hex.EncodeToString(sum[:]))
+	if event.Content.Hash != hex.EncodeToString(sum[:]) {
+		t.Fatalf("content hash = %v, want %s", event.Content.Hash, hex.EncodeToString(sum[:]))
 	}
 	// diff_hash and diff_bytes already describe the original diff; the marker must
 	// agree with them rather than restate them differently.
-	if file["diff_hash"] != content["hash"] || file["diff_bytes"] != content["bytes"] {
-		t.Fatalf("diff metadata and content marker disagree: file=%#v content=%#v", file, content)
+	if event.File.DiffHash != event.Content.Hash || event.File.DiffBytes != event.Content.Bytes {
+		t.Fatalf("diff metadata and content marker disagree: file=%#v content=%#v", event.File, event.Content)
 	}
 }
 
-func TestDiffFieldsWithoutADiffWriteNoContentMarker(t *testing.T) {
-	fields := diffFields("/repo/main.go", "")
-	if _, ok := fields["content"]; ok {
-		t.Fatalf("no diff was retained, so no marker belongs in the fields: %#v", fields)
+func TestSetDiffWithoutADiffWritesNoContentMarker(t *testing.T) {
+	event := &asymptoteobserve.Event{}
+	setDiff(event, "/repo/main.go", "")
+	if event.Content != nil {
+		t.Fatalf("no diff was retained, so no marker belongs on the event: %#v", event.Content)
 	}
-	if _, ok := fields["file"]; !ok {
-		t.Fatalf("file metadata should still be recorded without a diff: %#v", fields)
+	if event.File == nil {
+		t.Fatal("file metadata should still be recorded without a diff")
 	}
 }
 
-func TestRetainedContentFieldsUseTheHookWritersLimit(t *testing.T) {
-	// The hook logger sanitizes the whole event map at DefaultStringLimit, so that
-	// is the limit "truncated" has to mean on this path.
+func TestRetainedContentUsesTheHookWritersLimit(t *testing.T) {
+	// The hook writer cuts retained text at DefaultStringLimit, so that is the limit
+	// "truncated" has to mean on this path.
 	short := strings.Repeat("z", asymptoteobserve.DefaultStringLimit)
-	if fields := retainedContentFields(short); fields["truncated"] != nil {
-		t.Fatalf("text at the limit should not be marked truncated: %#v", fields)
+	if content := retainedContent(short); content.Truncated {
+		t.Fatalf("text at the limit should not be marked truncated: %#v", content)
 	}
 	long := strings.Repeat("z", asymptoteobserve.DefaultStringLimit+1)
-	if fields := retainedContentFields(long); fields["truncated"] != true {
-		t.Fatalf("text over the limit should be marked truncated: %#v", fields)
+	if content := retainedContent(long); !content.Truncated {
+		t.Fatalf("text over the limit should be marked truncated: %#v", content)
 	}
 }

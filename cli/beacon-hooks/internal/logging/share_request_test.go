@@ -32,8 +32,8 @@ func TestShareRequestMarkIsRolledBackWhenTheWriteFails(t *testing.T) {
 	}
 	failing := true
 	prev := writeEndpointJSON
-	writeEndpointJSON = func(path string, event map[string]interface{}) error {
-		if info, _ := event["event"].(map[string]interface{}); failing && info["action"] == asymptoteobserve.ActionShareRequested {
+	writeEndpointJSON = func(path string, event *asymptoteobserve.Event) error {
+		if failing && event.Event.Action == asymptoteobserve.ActionShareRequested {
 			return errors.New("read-only file system")
 		}
 		return prev(path, event)
@@ -43,7 +43,7 @@ func TestShareRequestMarkIsRolledBackWhenTheWriteFails(t *testing.T) {
 	logger := &Logger{hookName: "test", platform: "claude"}
 	hook := func() {
 		t.Helper()
-		fields := map[string]interface{}{"session": map[string]interface{}{"id": "sess-1", "working_directory": dir}}
+		fields := &asymptoteobserve.Event{Session: &asymptoteobserve.SessionInfo{ID: "sess-1", WorkingDirectory: dir}}
 		_ = captureStderr(t, func() {
 			if err := logger.EndpointEvent("prompt.submitted", "prompt", "info", "prompt", fields); err != nil {
 				t.Fatalf("hook event: %v", err)

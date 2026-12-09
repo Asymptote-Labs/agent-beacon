@@ -21,10 +21,6 @@ import (
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/runtimelog"
 )
 
-// answerLimit is how much of an answer an event keeps: 16 KB, as the collector keeps for a browser
-// chat answer, since the answer is what a chat event is about.
-const answerLimit = 16 * 1024
-
 // unrecordedEvery is how often a proxy.chat_unrecorded event is written for one app and reason:
 // once a vendor changes its format, every turn fails to read, and one event an hour says so.
 const unrecordedEvery = time.Hour
@@ -201,7 +197,7 @@ func (w *Writer) run() {
 func (w *Writer) line(ev obs.Event) ([]byte, error) {
 	ev.Sequence = w.seq.Next()
 	ev = obs.PrepareEventForWrite(ev, obs.DefaultMaxEventBytes, obs.EventSanitizeOptions{
-		RedactSecrets: true, GenAIOutputLimit: answerLimit, Excerpts: w.excerpts,
+		RedactSecrets: true, GenAIOutputLimit: obs.ChatAnswerStringLimit, Excerpts: w.excerpts,
 	})
 	if err := ev.Validate(); err != nil {
 		return nil, err

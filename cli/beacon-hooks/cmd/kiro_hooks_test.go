@@ -326,7 +326,7 @@ func TestKiroTopLevelPathBeatsTheOperationsArray(t *testing.T) {
 	toolInput := kiroReadInput("/repo/from-operations.go")
 	toolInput["path"] = "/repo/from-top-level.go"
 
-	fields := toolFieldsWithResponse("read", toolInput, nil)
+	fields := encodedEvent(t, toolEventWithResponse("read", toolInput, nil))
 	file, ok := fields["file"].(map[string]interface{})
 	if !ok {
 		t.Fatalf("no file field: %#v", fields)
@@ -341,7 +341,7 @@ func TestKiroTopLevelPathBeatsTheOperationsArray(t *testing.T) {
 func TestOperationsArrayIsNotReadForOtherRuntimes(t *testing.T) {
 	setupHookConfigDirs(t)
 	platformFlag = "claude"
-	fields := toolFieldsWithResponse("Read", kiroReadInput("/repo/main.go"), nil)
+	fields := encodedEvent(t, toolEventWithResponse("Read", kiroReadInput("/repo/main.go"), nil))
 	if _, ok := fields["file"]; ok {
 		t.Fatalf("claude read an operations array Kiro alone uses: %#v", fields["file"])
 	}

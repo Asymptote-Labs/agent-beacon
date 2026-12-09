@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/toolclass"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
@@ -119,7 +120,7 @@ func mapRecord(p Profile, ref TraceRef, record Record) (schema.Event, bool) {
 		ev.Event.Action = "agent.message"
 		ev.Event.Category = "session"
 		ev.Message = p.Label + " agent message"
-		ev.Content = asymptoteobserve.RetainedContent(record.Content, asymptoteobserve.DefaultRawStringLimit)
+		ev.Content = asymptoteobserve.RetainedContent(record.Content, asymptoteobserve.DefaultStringLimit)
 		ev.GenAI = withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
 			genAI.Output = &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(record.Content)}
 		})
@@ -147,10 +148,16 @@ func mapRecord(p Profile, ref TraceRef, record Record) (schema.Event, bool) {
 		ev.Message = p.Label + " tool invoked"
 		applyTool(&ev, record)
 	case "tool_result":
-		action, category, message := classifyTool(p, record)
+		class := toolclass.Cursor.As(p.Label).Classify(toolclass.Call{
+			Name:    record.ToolName,
+			Failed:  record.Status == "error",
+			Command: commandFromArgs(record.Args) != "",
+			Path:    pathFromArgs(record.Args) != "",
+		})
+		action := class.Action
 		ev.Event.Action = action
-		ev.Event.Category = category
-		ev.Message = message
+		ev.Event.Category = class.Category
+		ev.Message = class.Message
 		applyTool(&ev, record)
 		if record.Status == "error" {
 			ev.Error = &schema.ErrorInfo{Type: "tool_execution_failed"}
@@ -251,29 +258,6 @@ func applyTool(ev *schema.Event, record Record) {
 			genAI.Tool.Call.Result = record.Output
 		}
 	})
-}
-
-func classifyTool(p Profile, record Record) (action, category, message string) {
-	name := strings.ToLower(record.ToolName)
-	switch {
-	case strings.HasPrefix(name, "mcp_") || strings.Contains(name, "__"):
-		return "mcp.tool_invoked", "mcp", p.Label + " MCP tool invoked"
-	case commandFromArgs(record.Args) != "" || strings.Contains(name, "terminal") || strings.Contains(name, "command") || strings.Contains(name, "bash") || strings.Contains(name, "shell"):
-		return "command.executed", "command", p.Label + " command executed"
-	case pathFromArgs(record.Args) != "":
-		if strings.Contains(name, "read") || strings.Contains(name, "grep") || strings.Contains(name, "search") || strings.Contains(name, "list") {
-			return "file.read", "file", p.Label + " file read"
-		}
-		if strings.Contains(name, "write") || strings.Contains(name, "create") {
-			return "file.created", "file", p.Label + " file created"
-		}
-		if strings.Contains(name, "edit") || strings.Contains(name, "delete") || strings.Contains(name, "apply") {
-			return "file.modified", "file", p.Label + " file modified"
-		}
-	case record.Status == "error":
-		return "tool.failed", "tool", p.Label + " tool failed"
-	}
-	return "tool.completed", "tool", p.Label + " tool completed"
 }
 
 func applyCommand(ev *schema.Event, record Record) {

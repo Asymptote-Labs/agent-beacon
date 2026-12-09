@@ -81,9 +81,9 @@ func MapSession(s Session, msgs []Message) []MappedEvent {
 		// marker claiming retention nor a message part with empty content.
 		//
 		// The limit passed to RetainedContent must match the limit SanitizeEvent
-		// applies to the field the text actually lives in: prompt.text is sanitized
-		// at DefaultStringLimit, while gen_ai (where assistant text lands) is
-		// sanitized at DefaultRawStringLimit.
+		// applies to the field the text actually lives in: prompt.text and gen_ai
+		// messages (where assistant text lands) are both content, sanitized at
+		// DefaultStringLimit.
 		switch strings.ToLower(m.Source) {
 		case "user":
 			content := asymptoteobserve.RetainedContent(m.Message, asymptoteobserve.DefaultStringLimit)
@@ -98,7 +98,7 @@ func MapSession(s Session, msgs []Message) []MappedEvent {
 			ev.Message = "Devin Cloud user prompt"
 			out = append(out, MappedEvent{DedupID: dedupID, Event: ev})
 		default: // "devin" (assistant) and any future agent-side source
-			content := asymptoteobserve.RetainedContent(m.Message, asymptoteobserve.DefaultRawStringLimit)
+			content := asymptoteobserve.RetainedContent(m.Message, asymptoteobserve.DefaultStringLimit)
 			ev := baseEvent(s, "agent.message", "session", schema.SeverityInfo, m.CreatedAt)
 			// The assistant's text reached the log only as the event message, which
 			// is a free-text label rather than a payload anything can match on. It

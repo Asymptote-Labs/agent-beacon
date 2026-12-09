@@ -35,7 +35,7 @@ func runSessionEnd(cmd *cobra.Command, args []string) {
 	if sessionID != "" {
 		logger := logging.NewSessionLogger("session-end", platformFlag, sessionID)
 		logger.Info("Session ended", "session_id", sessionID, "platform", platformFlag)
-		emitHookEvent(logger, "session.ended", "session", "info", "Agent session ended", input, sessionFields(sessionID, input))
+		emitEndpointEvent(logger, "session.ended", "session", "info", "Agent session ended", input, sessionEvent(sessionID, input))
 		uploadCloudTelemetry(logger, true)
 
 		logFile := config.GetSessionLogFile(platformFlag, sessionID)
@@ -44,7 +44,7 @@ func runSessionEnd(cmd *cobra.Command, args []string) {
 		}
 	} else if isDevinLikePlatform(platformFlag) {
 		platformLogger.Info("Session ended", "platform", platformFlag)
-		emitHookEvent(platformLogger, "session.ended", "session", "info", "Agent session ended", input, sessionFields("", input))
+		emitEndpointEvent(platformLogger, "session.ended", "session", "info", "Agent session ended", input, sessionEvent("", input))
 		uploadCloudTelemetry(platformLogger, true)
 	} else {
 		platformLogger.Info("Session ended", "platform", platformFlag)
