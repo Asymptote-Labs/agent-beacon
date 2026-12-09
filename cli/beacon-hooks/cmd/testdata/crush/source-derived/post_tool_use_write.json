@@ -1,0 +1,13 @@
+{
+  "event": "PostToolUse",
+  "hook_event_name": "PostToolUse",
+  "session_id": "crush-sess-1",
+  "cwd": "/repo",
+  "tool_name": "write",
+  "tool_input": {
+    "file_path": "/repo/new.txt",
+    "content": "hello\n"
+  },
+  "tool_use_id": "call_1",
+  "tool_response": "File successfully written"
+}

@@ -1,0 +1,6 @@
+{
+  "event": "Interrupt",
+  "hook_event_name": "Interrupt",
+  "session_id": "crush-sess-1",
+  "cwd": "/repo"
+}

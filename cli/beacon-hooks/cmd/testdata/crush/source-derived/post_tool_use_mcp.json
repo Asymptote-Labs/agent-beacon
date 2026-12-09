@@ -1,0 +1,12 @@
+{
+  "event": "PostToolUse",
+  "hook_event_name": "PostToolUse",
+  "session_id": "crush-sess-1",
+  "cwd": "/repo",
+  "tool_name": "mcp__github__create_issue",
+  "tool_input": {
+    "title": "bug"
+  },
+  "tool_use_id": "call_1",
+  "tool_response": "{\"number\":1}"
+}

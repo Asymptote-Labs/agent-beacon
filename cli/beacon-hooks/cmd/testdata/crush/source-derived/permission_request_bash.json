@@ -1,0 +1,15 @@
+{
+  "event": "PermissionRequest",
+  "hook_event_name": "PermissionRequest",
+  "session_id": "crush-sess-1",
+  "cwd": "/repo",
+  "tool_name": "bash",
+  "tool_input": {
+    "description": "run tests",
+    "command": "go test ./...",
+    "working_dir": "/repo",
+    "run_in_background": false,
+    "auto_background_after": 0
+  },
+  "tool_use_id": "call_1"
+}

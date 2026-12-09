@@ -360,6 +360,17 @@ func installEndpointHookTargetTo(report, notes io.Writer, name string, cfg endpo
 		// Not confirmed whether a running Auggie session reloads its settings, so say what is
 		// certain to work.
 		fmt.Fprintln(notes, "Auggie CLI: a session already running may keep the hooks it loaded; start a new one to be sure Beacon's run.")
+	case "crush":
+		status, err := endpointhooks.InstallCrush(endpointhooks.CrushOptions{
+			Level:    endpointhooks.Level(endpointOpts.hookLevel),
+			LogPath:  cfg.LogPath,
+			UserMode: cfg.UserMode,
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(report, "Crush hooks installed: %s\n", status.ConfigPath)
+		fmt.Fprintln(notes, "Crush: start a new session for the hooks to load. Crush hooks carry no prompt text and no token usage, so prompts and tokens are not recorded on this runtime yet.")
 	case "junie":
 		status, err := endpointhooks.InstallJunie(endpointhooks.JunieOptions{
 			Level:    endpointhooks.Level(endpointOpts.hookLevel),
@@ -724,6 +735,16 @@ func uninstallEndpointHookTarget(name string, cfg endpointconfig.Config) error {
 			return err
 		}
 		fmt.Println(status.Message)
+	case "crush":
+		status, err := endpointhooks.UninstallCrush(endpointhooks.CrushOptions{
+			Level:    endpointhooks.Level(endpointOpts.hookLevel),
+			LogPath:  cfg.LogPath,
+			UserMode: cfg.UserMode,
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Println(status.Message)
 	case "junie":
 		status, err := endpointhooks.UninstallJunie(endpointhooks.JunieOptions{
 			Level:    endpointhooks.Level(endpointOpts.hookLevel),
@@ -958,6 +979,12 @@ func runEndpointHooksStatus(cmd *cobra.Command, args []string) error {
 				LogPath:  cfg.LogPath,
 				UserMode: cfg.UserMode,
 			})
+		case "crush":
+			statuses["crush"] = endpointhooks.CrushHookStatus(endpointhooks.CrushOptions{
+				Level:    endpointhooks.Level(endpointOpts.hookLevel),
+				LogPath:  cfg.LogPath,
+				UserMode: cfg.UserMode,
+			})
 		case "junie":
 			statuses["junie"] = endpointhooks.JunieHookStatus(endpointhooks.JunieOptions{
 				Level:    endpointhooks.Level(endpointOpts.hookLevel),
@@ -1122,6 +1149,10 @@ func runEndpointHooksStatus(cmd *cobra.Command, args []string) error {
 		case "auggie":
 			status := statuses["auggie"].(endpointhooks.AuggieStatus)
 			fmt.Printf("Auggie CLI hooks: installed=%t path=%s\n", status.Installed, status.SettingsPath)
+			fmt.Println(status.Message)
+		case "crush":
+			status := statuses["crush"].(endpointhooks.CrushStatus)
+			fmt.Printf("Crush hooks: installed=%t state=%s path=%s\n", status.Installed, status.State, status.ConfigPath)
 			fmt.Println(status.Message)
 		case "junie":
 			status := statuses["junie"].(endpointhooks.JunieStatus)

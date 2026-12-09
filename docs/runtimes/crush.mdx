@@ -1,0 +1,157 @@
+---
+title: "Crush"
+description: "Beacon support details for Charm's Crush endpoint telemetry"
+---
+
+## Runtime overview
+
+Beacon supports [Crush](https://github.com/charmbracelet/crush), Charm's terminal coding agent, through Crush's own hooks, which run `beacon-hooks`.
+
+```bash
+beacon endpoint hooks install --harness crush
+```
+
+`--harness charm-crush` does the same install. Bare `charm` is not an alias, because Charm ships many other tools.
+
+Events carry the harness name `crush` and `harness.collection_method=hook`. `crush`, `charm-crush`, `charm_crush`, `charm crush`, `charmbracelet/crush` and `github.com/charmbracelet/crush` all normalize to `crush`.
+
+<Note>
+**Crush has no OpenTelemetry export Beacon can point at the local collector.** Hooks are the whole integration, so this page covers no OTLP settings. Reading Crush's own session store (a `poll` backfill) is planned for a later release; it is not available yet.
+</Note>
+
+## Prerequisites
+
+- `crush` is installed. It does not need to have run before: Beacon creates `crush.json` if it is missing.
+- `beacon endpoint install` has run, so the shared endpoint config and runtime log exist.
+
+Start a new Crush session after installing so the hooks load.
+
+## Collection path
+
+| File | Owner | Purpose |
+|------|-------|---------|
+| `crush.json` in Crush's user config directory | **You** | Crush's user configuration. Beacon adds its own entries to the `hooks` object and changes nothing else |
+
+Beacon finds the file the way Crush does, on every OS, Windows included:
+
+1. `$CRUSH_GLOBAL_CONFIG/crush.json`
+2. `$XDG_CONFIG_HOME/crush/crush.json`
+3. `~/.config/crush/crush.json`
+
+<Warning>
+**User scope only.** A project's `crush.json` lives in the repository, and the user file already covers every project on the machine, so `--level project` is refused with that explanation.
+</Warning>
+
+### How the file is edited
+
+`crush.json` also holds your providers' `api_key`s, so Beacon never re-serializes it:
+
+- **Splice, then verify.** Beacon inserts and removes only the text of its own entries; every other byte stays as it was. Before anything replaces the file, the result is decoded and checked: everything but Beacon's entries must be unchanged, and Beacon's entries must be exactly the intended ones.
+- **Lock.** The edit runs under `crush.json.lock`, the same lock Crush's own config writers take, waiting at most 5 seconds for another writer. The file is replaced atomically. A symlinked `crush.json` is written through the link and stays a link.
+- **Backup.** Before a change, the previous file is copied beside it as `crush.json.beacon.<UTC time>.bak` (0600). Only the newest three of Beacon's backups are kept, because they contain your API keys.
+- **Refusals.** Crush reads strict JSON. A file with comments or trailing commas (JSONC) is refused and left untouched, as is a file whose `hooks` is not an object of arrays, a repeated key where Beacon edits, or a top-level key that is a case variant of `hooks` (such as `Hooks`), which you are asked to rename.
+- **Your spellings.** Crush matches event keys case-insensitively with underscores ignored. If you already have an event under another spelling (`pre_tool_use`), Beacon appends into it rather than adding a second key.
+
+Each entry is `{"name": "beacon", "command": "...", "timeout": N}` with no `matcher`: Crush refuses a config with a matcher on a non-tool event. Crush runs hooks through its embedded POSIX shell on every OS, so the command is quoted for a POSIX shell on Windows too.
+
+### Registered events
+
+All twelve run the same adapter subcommand, `crush-event`, which reads the event from the payload.
+
+| Event | Timeout | Recorded as |
+|-------|---------|-------------|
+| `SessionStart` | 10 s | `session.started` |
+| `SessionEnd` | 2 s | `session.ended` |
+| `TurnStart` | 30 s | Nothing: Crush sends no prompt text |
+| `TurnEnd` | 30 s | `agent.message` from `last_assistant_message`, then `tool.completed` with `turn.status=completed` |
+| `StopFailure` | 30 s | `tool.completed` with `turn.status=error` and `error.type=stop_failure` |
+| `Interrupt` | 30 s | `tool.completed` with `turn.status=aborted` |
+| `PreToolUse` | 10 s | `tool.invoked` |
+| `PostToolUse` | 10 s | The tool's action (see [Tool taxonomy](#tool-taxonomy)) |
+| `PostToolUseFailure` | 10 s | `tool.failed` with `error.type=tool_error` |
+| `PermissionRequest` | 10 s | `approval.requested` |
+| `PermissionResult` | 10 s | `approval.allowed` or `approval.denied` |
+| `PostCompact` | 10 s | `session.compacted` |
+
+Crush gives `SessionEnd` hooks two seconds in total when it exits, hence that timeout.
+
+`PreCompact` is not registered: it can block compaction, and Beacon has nothing to add there that `PostCompact` does not.
+
+## Discovery and status
+
+```bash
+beacon endpoint hooks status --harness crush
+beacon endpoint discover
+```
+
+Status reports one of these states:
+
+| State | Meaning |
+|-------|---------|
+| `absent` | No Beacon entries in `crush.json` |
+| `installed` | Beacon's entries are exactly what this install writes |
+| `stale` | Beacon entries run another hooks binary, log or config path. Reinstall to update them |
+| `modified` | Beacon's commands are there, but an event or timeout was changed. Reinstall to restore them |
+| `unreadable` | `crush.json` is not strict JSON with an object `hooks`. Beacon will not edit it until it is fixed |
+| `read_failed` | `crush.json` exists but could not be read (for example, permission denied). The status message includes the error |
+
+## Install or configuration support
+
+```bash
+beacon endpoint hooks install --harness crush
+beacon endpoint hooks status --harness crush
+beacon endpoint hooks uninstall --harness crush
+```
+
+A reinstall replaces Beacon's entries instead of adding a second copy. Beacon's entries are recognized by their command, not by the `beacon` name. Uninstall removes only those, along with an event array or `hooks` object it leaves empty; your own hooks stay. Uninstall on a machine without `crush.json` creates nothing.
+
+## Telemetry coverage
+
+| Area | Support |
+|------|---------|
+| Runtime discovery | Supported through the `crush` executable, `crush.json`, or Crush's data directory |
+| Hook install, status, uninstall, and repair | Supported at user scope |
+| Session lifecycle | Supported: `session.started`, `session.ended`, `session.compacted`, and turn ends |
+| Prompts | **Not recorded.** Crush's hook payloads carry no prompt text |
+| Agent replies | Supported: `agent.message` from `last_assistant_message` on `TurnEnd` |
+| Tool use | Supported, with `gen_ai.tool.call.id` from `tool_use_id` |
+| Commands | Supported: `command.executed` with the command and its output, **without an exit code** (see below) |
+| File activity | Supported: `file.read` and `file.modified` with paths and diffs |
+| MCP activity | Supported: `mcp.tool_invoked` |
+| Failed tools | Supported: `tool.failed` from `PostToolUseFailure` |
+| Approval decisions | Supported from `PermissionResult`. See [Approvals and enforcement](#approvals-and-enforcement) |
+| Token usage and cost | **Not collected.** No hook payload carries token counts |
+| Session backfill | Not yet. A session-store sync is planned for a later release |
+
+### Tool taxonomy
+
+| Tool | Recorded as |
+|------|-------------|
+| `view` | `file.read` |
+| `edit`, `multiedit`, `lsp_replace_symbol` | `file.modified`, operation `modify` |
+| `write`, `download` | `file.modified`, operation `create` |
+| `bash` | `command.executed`, with `command.output` |
+| `mcp__<server>__<tool>` (optionally with a `__<6 hex>` suffix) | `mcp.tool_invoked` with server and tool |
+| Legacy `mcp_<server>_<tool>` | `mcp.tool_invoked` with the server left empty, since the split is ambiguous |
+| Everything else | `tool.completed` |
+
+Relative file paths are resolved against the session's working directory. `lsp_rename` carries no file, because its path is the directory searched, not a file it changes.
+
+### Why there is no exit code
+
+Crush's `bash` result is text. The `Exit code N` line Crush appends to it cannot be told apart from a successful command that prints the same line, so the text proves nothing. Beacon records no `command.exit_code` on Crush, and never records a missing one as 0.
+
+## Approvals and enforcement
+
+Crush fires `PermissionRequest` and `PermissionResult` only when a person saw a permission prompt; auto-approved calls fire neither. Beacon records the prompt as `approval.requested` and the answer from `PermissionResult`: `granted` is `approval.allowed`, `denied` is `approval.denied`, and `cancelled` (the turn was cancelled, the call did not run) is `approval.denied` with decision `cancelled`. Nothing is synthesized from `PreToolUse`.
+
+When the optional [policy provider](/cli/hooks) denies a call, Beacon's `PreToolUse` hook exits 2 with the reason on stderr, and Crush refuses the call. A deny in the permission-request phase is not enforced.
+
+Beacon writes nothing to stdout on Crush, on any path. Crush reads a JSON object on stdout as a verdict (`{"decision":"allow"}` skips the permission prompt, `context` reaches the model, `updated_input` rewrites the call), so the adapter sends all of its own output to stderr. It exits 0 on every other path, internal errors included, and never exits 49, which would halt the turn.
+
+## Known gaps
+
+- **No prompts**, because Crush's hooks carry no prompt text.
+- **No token usage**, because no hook payload carries it.
+- **No command exit codes**, because the result text cannot prove one.
+- **No session backfill yet.** Sessions from before the install are not recorded until the planned session-store sync ships.

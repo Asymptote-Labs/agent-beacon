@@ -58,6 +58,9 @@ func TestHarnessSpellingsConvergeOnCanonicalNames(t *testing.T) {
 		// junie is the binary and the --platform value Beacon's installer writes.
 		"junie_cli": {"junie", "Junie", "junie_cli", "junie-cli", "Junie CLI", "juniecli", "jetbrains_junie", "jetbrains-junie",
 			"JetBrains Junie", "@jetbrains/junie", "jetbrains/junie"},
+		// crush is the binary and the --platform value Beacon's installer writes.
+		"crush": {"crush", "Crush", "CRUSH", "charm-crush", "charm_crush", "Charm Crush", "charmbracelet/crush",
+			"github.com/charmbracelet/crush"},
 		// Harness² writes its own name with a superscript; the session collector writes harness2.
 		"harness2": {"harness2", "Harness2", "Harness²", "harness^2", "harness_2", "harness-2", "Harness 2", "harness2_cli",
 			"harness2-cli", "google-research/harness2", "google_research/harness2", "google_harness2", "google-harness2"},
@@ -166,6 +169,9 @@ func TestLookalikeNamesAreNotAttributedToTheHarness(t *testing.T) {
 		// JetBrains ships other AI products; only the Junie agent is this harness.
 		"junie_cli": {"jetbrains", "JetBrains AI Assistant", "jetbrains_ai_assistant", "mellum", "mcp_ijembedded_xdebug_control_session",
 			"~/.junie", "JUNIE_HOME", ".junie/config.json", "junie-agent-sandbox", "junior"},
+		// Charm ships other tools, and "crush" is an ordinary word; only the agent is this harness.
+		"crush": {"charm", "charmbracelet", "charmbracelet/bubbletea", "glow", "mods", "crushed", "crush.db",
+			"~/.config/crush", "CRUSH_GLOBAL_CONFIG", "candy-crush", "crushftp"},
 		// Harness (harness.io) is a CI/CD product with its own CLI, and "harness" is the generic word
 		// for the code around a model. Harness² drives OpenCode and Codex, which keep their own names.
 		"harness2": {"harness", "Harness", "harness.io", "harness-cli", "harness_cli", "harness-delegate", "harness_ci",

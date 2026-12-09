@@ -1,0 +1,6 @@
+{
+  "event": "TurnStart",
+  "hook_event_name": "TurnStart",
+  "session_id": "crush-sess-1",
+  "cwd": "/repo"
+}

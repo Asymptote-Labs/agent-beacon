@@ -324,6 +324,7 @@ Beacon supports local agents, browser agents, cloud agents, CI workflows, and ag
 | Codex CLI | OTLP + hooks + poll | ✅ | ✅ | ✅ | ✅ | – | ✅ | – | ✅ | ✅ Plugin |
 | Codex Desktop | OTLP | ✅ | ✅ | ✅ | ✅ | – | ✅ | – | ✅ | ✅ Plugin |
 | Cortex Code | Hooks | ✅ | ✅ | ✅ | ✅ | ✅ | – | ✅ | – | ✅ `~/.claude/skills` |
+| Crush | Hooks | ✅ | – | ✅ | ✅ | ✅ | ✅ | ✅ | – | – |
 | Cursor | Hooks + poll | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | – | ✅ Plugin |
 | DeepSeek Harness | Hooks + poll | ✅ | ✅ | ✅ | ✅ | ✅ | – | ✅ | ✅ | ✅ `.agents/skills` |
 | Devin CLI | Hooks + poll | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ Plugin |

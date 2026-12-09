@@ -181,6 +181,7 @@
                       "runtimes/cline",
                       "runtimes/codex-cli",
                       "runtimes/cortex-code",
+                      "runtimes/crush",
                       "runtimes/cursor",
                       "runtimes/deepseek-harness",
                       "runtimes/devin",
