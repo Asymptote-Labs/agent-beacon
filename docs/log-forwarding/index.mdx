@@ -16,7 +16,10 @@ For [provider-managed cloud agents](/concepts/core-concepts#cloud-agent-telemetr
 [Cursor Cloud Agents](/runtimes/cursor-cloud-agents). Supported cloud-agent
 hooks can upload compressed per-run JSONL snapshots directly to
 customer-managed Google Cloud Storage or Amazon S3. This direct sandbox upload
-does not use the persistent endpoint's Vector forwarder.
+does not use the persistent endpoint's Vector forwarder, and the snapshot is the
+sandbox's whole `runtime.jsonl`: when two capture paths each report one phase of
+a tool call, the object holds both lines. Fold them downstream on the fields
+described in [Event identity](/telemetry-schema/normalization#event-identity).
 
 ## Runtime log paths
 
@@ -301,7 +304,7 @@ beacon endpoint s3 install-pack --system --output ./beacon-s3-pack
 beacon endpoint gcs install-pack --system --output ./beacon-gcs-pack
 ```
 
-The generated `vector.toml` files use the selected Beacon log path, parse each JSONL line into the original Beacon event, and send JSON with destination-appropriate framing. Vector owns checkpointing in its `data_dir`, batching, retries, destination URLs, CloudWatch log streams, S3 and GCS object keys, and destination-specific headers or settings such as `X-Sumo-Category`, `X-Sumo-Fields`, `x-sumo-token`, `Content-Type: application/x-ndjson`, `BEACON_FALCON_HEC_ENDPOINT`, `BEACON_CLOUDWATCH_LOG_GROUP`, `BEACON_CLOUDWATCH_LOG_STREAM_PREFIX`, `BEACON_S3_BUCKET`, `BEACON_S3_PREFIX`, `AWS_REGION`, `BEACON_GCS_BUCKET`, and `BEACON_GCS_PREFIX`.
+The generated `vector.toml` files use the selected Beacon log path, parse each JSONL line into the original Beacon event, and send JSON with destination-appropriate framing. When two of a runtime's capture paths each log a report of one phase of a tool call, they send the first line; see [Event identity](/telemetry-schema/normalization#event-identity). Vector owns checkpointing in its `data_dir`, batching, retries, destination URLs, CloudWatch log streams, S3 and GCS object keys, and destination-specific headers or settings such as `X-Sumo-Category`, `X-Sumo-Fields`, `x-sumo-token`, `Content-Type: application/x-ndjson`, `BEACON_FALCON_HEC_ENDPOINT`, `BEACON_CLOUDWATCH_LOG_GROUP`, `BEACON_CLOUDWATCH_LOG_STREAM_PREFIX`, `BEACON_S3_BUCKET`, `BEACON_S3_PREFIX`, `AWS_REGION`, `BEACON_GCS_BUCKET`, and `BEACON_GCS_PREFIX`.
 
 Beacon's macOS package and Linux `.deb` and `.rpm` already install Vector at `/opt/beacon/bin/vector`, and the Linux release archive carries it as `beacon-vector`. Otherwise, for managed endpoint deployments, install Vector through your normal endpoint tooling. Then copy the generated config into Vector's config directory, and provide `SUMO_URL`, optional `SUMO_TOKEN`, `RAPID7_WEBHOOK_URL`, `BEACON_FALCON_HEC_ENDPOINT`, `BEACON_FALCON_HEC_TOKEN`, `BEACON_CLOUDWATCH_LOG_GROUP`, optional `BEACON_CLOUDWATCH_LOG_STREAM_PREFIX`, `BEACON_S3_BUCKET`, optional `BEACON_S3_PREFIX`, `AWS_REGION`, `BEACON_GCS_BUCKET`, optional `BEACON_GCS_PREFIX`, and destination credentials through the Vector service environment, host identity, or your MDM/secret tooling.
 

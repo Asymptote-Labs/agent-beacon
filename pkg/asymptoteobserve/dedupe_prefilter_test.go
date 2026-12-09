@@ -38,7 +38,8 @@ func TestDedupeShortcutsNeverChangeTheAnswer(t *testing.T) {
 	base := time.Date(2026, 10, 12, 3, 47, 36, 0, time.UTC)
 	sessions := []interface{}{"abc-123", "other", "ABC-123", "abc-123 ", 42.0, "a\"b", "séance", "<x>"}
 	actions := []string{"tool.invoked", "TOOL.INVOKED", "command.executed", "tool.completed", "file.read", "tool.İnvoked", "tool.invoKed"}
-	harnesses := []string{"claude_code", "codex", "Claude_Code"}
+	// Only two installations' reports of one action are duplicates, so the corpus names several.
+	harnesses := []string{"claude_code", "codex", "Claude_Code", "cursor"}
 	line := func() []byte {
 		event := map[string]interface{}{
 			"event":     map[string]interface{}{"action": actions[r.Intn(len(actions))]},

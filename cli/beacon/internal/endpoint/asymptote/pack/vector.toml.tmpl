@@ -85,11 +85,17 @@ if !contains(raw, "\"validation\"") {
 }
 '''
 
+# A runtime reports a prompt or a phase of a tool call from up to three capture paths (Claude Code's
+# hook, its export and its transcript), and the transcript's lines carry event.ids of their own, so
+# the ingest service's event.id dedupe cannot fold them. The shared fold sends each report once,
+# across the live log and the backfill, by the fields Beacon's own views compare.
+{{REPORT_ONCE:beacon_runtime_shippable}}
+
 # BEACON_PRIVACY_TRANSFORMS
 
 [sinks.asymptote_runtime]
 type = "http"
-inputs = ["beacon_runtime_shippable"]
+inputs = ["beacon_report_once", "beacon_report_compared._unmatched"]
 uri = "${BEACON_ASYMPTOTE_INGEST_URL}/v1/ingest/runtime"
 method = "post"
 compression = "gzip"

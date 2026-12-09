@@ -4,7 +4,6 @@ import (
 	"errors"
 	"os"
 	"runtime"
-	"strings"
 	"time"
 )
 
@@ -23,6 +22,22 @@ const (
 	SeverityHigh     Severity = "high"
 	SeverityCritical Severity = "critical"
 )
+
+// Rank orders severities from info (0) to critical (4); an unknown value ranks as info. It is the
+// single ordering every reader compares severities by.
+func (s Severity) Rank() int {
+	switch s {
+	case SeverityLow:
+		return 1
+	case SeverityMedium:
+		return 2
+	case SeverityHigh:
+		return 3
+	case SeverityCritical:
+		return 4
+	}
+	return 0
+}
 
 type Origin string
 
@@ -1036,7 +1051,7 @@ func (e Event) Validate() error {
 			return errors.New("content.retention must be metadata, redacted, or full")
 		}
 	}
-	if e.Action != nil && (strings.TrimSpace(e.Action.ID) == "" || !ValidActionKind(e.Action.Kind)) {
+	if e.Action != nil && !e.Action.Valid() {
 		return errors.New("action needs an id and a known kind")
 	}
 	return nil

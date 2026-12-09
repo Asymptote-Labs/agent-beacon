@@ -275,8 +275,9 @@ func TestSameHarnessRepeatsSurviveWithoutMatchingCallIDs(t *testing.T) {
 	}
 }
 
-// An equal, non-empty call ID is the one case the writer really does collapse, so requiring two
-// would be a guaranteed false failure.
+// An equal, non-empty call ID reported by two capture paths is the one case one runtime's reports
+// are one call: the writer keeps both lines, and the reader counts the first, so requiring two
+// would be a guaranteed false failure. Each line's own event.id does not enter into it.
 //
 // No window applies to it, which is the whole point: a hook writes when the tool runs and the
 // collector writes when its batch flushes, so the two reports of one call land further apart than
@@ -284,24 +285,26 @@ func TestSameHarnessRepeatsSurviveWithoutMatchingCallIDs(t *testing.T) {
 // one that collapsed.
 func TestMatchingCallIDsCollapseAtAnyDistance(t *testing.T) {
 	base := goodLog()
-	withID := func(line, ts, id string) string {
+	withID := func(line, ts, method, id string) string {
 		line = strings.Replace(line, "18:00:01.000000000Z", ts, 1)
+		line = strings.Replace(line, `"event":{`, `"event":{"id":"evt-`+method+`-`+id+`",`, 1)
+		line = strings.Replace(line, `"harness":{"name":"claude_code"}`, `"harness":{"name":"claude_code","collection_method":"`+method+`"}`, 1)
 		return strings.Replace(line, `"tool":{"name":"Bash"}`,
 			`"tool":{"name":"Bash"},"gen_ai":{"tool":{"call":{"id":"`+id+`"}}}`, 1)
 	}
-	first := withID(base[1], "18:00:01.000000000Z", "call-1")
-	same := withID(base[1], "18:00:02.000000000Z", "call-1")  // 1s apart, identical call id
-	later := withID(base[1], "18:00:11.000000000Z", "call-1") // 10s apart, outside the 2s window
+	first := withID(base[1], "18:00:01.000000000Z", "hook", "call-1")
+	same := withID(base[1], "18:00:02.000000000Z", "otlp", "call-1")  // 1s apart, identical call id
+	later := withID(base[1], "18:00:11.000000000Z", "otlp", "call-1") // 10s apart, outside the 2s window
 
 	sc := demoScenario()
 	sc.Expect = []scenario.Expect{{
 		Action: "command.executed", Fields: []string{"command.command"}, MinCount: 2,
-		Why: "pins the one case the writer really suppresses",
+		Why: "pins the one case the reader really folds",
 	}}
 
 	within := run(t, []string{base[0], first, same}, sc, presentSentinel(), nil)
 	if within.Outcome != Fail {
-		t.Errorf("equal call IDs 1s apart are collapsed by the writer, so min_count 2 must "+
+		t.Errorf("equal call IDs from two capture paths 1s apart are one call, so min_count 2 must "+
 			"fail:\n%s", within.Report())
 	}
 
@@ -313,20 +316,22 @@ func TestMatchingCallIDsCollapseAtAnyDistance(t *testing.T) {
 }
 
 // The hook and the collector describe one call in different words. The hook writes
-// "Shell command executed"; the collector writes "Tool execution observed". The writer's key does
-// not include the message, so it collapses them -- and the verifier has to agree, or it counts two
-// events where the log will only ever hold one. It did not agree while it kept its own copy of the
-// rule and keyed that copy on the message. Reported by Cursor Bugbot.
+// "Shell command executed"; the collector writes "Tool execution observed". The repeat key does
+// not include the message, so the reader counts one -- and the verifier has to agree, or it counts
+// two events for one call. It did not agree while it kept its own copy of the rule and keyed that
+// copy on the message. Reported by Cursor Bugbot.
 func TestOneCallDescribedInDifferentWordsCollapses(t *testing.T) {
 	base := goodLog()
-	withIDAndMessage := func(line, ts, message string) string {
+	withIDAndMessage := func(line, ts, method, message string) string {
 		line = strings.Replace(line, "18:00:01.000000000Z", ts, 1)
+		line = strings.Replace(line, `"event":{`, `"event":{"id":"evt-toolu_1",`, 1)
+		line = strings.Replace(line, `"harness":{"name":"claude_code"}`, `"harness":{"name":"claude_code","collection_method":"`+method+`"}`, 1)
 		line = strings.Replace(line, `"message":"claude_code.tool_result"`, `"message":"`+message+`"`, 1)
 		return strings.Replace(line, `"tool":{"name":"Bash"}`,
 			`"tool":{"name":"Bash"},"gen_ai":{"tool":{"call":{"id":"toolu_1"}}}`, 1)
 	}
-	hook := withIDAndMessage(base[1], "18:00:01.000000000Z", "Shell command executed")
-	collector := withIDAndMessage(base[1], "18:00:07.000000000Z", "Tool execution observed")
+	hook := withIDAndMessage(base[1], "18:00:01.000000000Z", "hook", "Shell command executed")
+	collector := withIDAndMessage(base[1], "18:00:07.000000000Z", "otlp", "Tool execution observed")
 
 	sc := demoScenario()
 	sc.Expect = []scenario.Expect{{
@@ -728,5 +733,69 @@ func TestPartiallyVerifiedHostWarnsRatherThanFailing(t *testing.T) {
 	}
 	if !strings.Contains(v.Report(), "unverified") {
 		t.Errorf("the finding should read as unverified:\n%s", v.Report())
+	}
+}
+
+// One runtime's two capture paths -- the hook and the OTLP export -- both report the same Bash
+// call, each line with an event.id of its own. Writers keep both lines; the verifier must still
+// count the call once, as it did when the writer dropped the second, and still check the second
+// line as written: a secret in it is a leak whatever it repeats.
+func TestCapturePathRepeatCountsOnceAndIsStillChecked(t *testing.T) {
+	const secret = "sk-ant-repeat-secret"
+	call := func(id, method, ts, message string) string {
+		return `{"timestamp":"` + ts + `","vendor":"beacon","product":"endpoint-agent","schema_version":"1.0","event":{"id":"` + id + `","kind":"agent_runtime","action":"command.executed","category":"command"},"severity":"info","endpoint":{"os":"linux","hostname":"sandbox"},"harness":{"name":"claude_code","collection_method":"` + method + `"},"session":{"id":"s1"},"tool":{"name":"Bash"},"gen_ai":{"tool":{"call":{"id":"toolu_1"}}},"command":{"command":"echo ` + canary + `"},"message":"` + message + `"}`
+	}
+	lines := []string{
+		goodLog()[0],
+		call("evt-hook-1", "hook", "2026-08-02T18:00:01.000000000Z", "claude_code.hook.PostToolUse"),
+		call("evt-otlp-1", "otlp", "2026-08-02T18:00:01.500000000Z", "claude_code.tool_result "+secret),
+		goodLog()[2],
+	}
+	log, err := ReadLog(writeLog(t, lines))
+	if err != nil {
+		t.Fatalf("ReadLog: %v", err)
+	}
+	if len(log.Events) != len(lines) || !log.Events[2].Repeat {
+		t.Fatalf("every line must be read and the OTLP line marked a repeat: %+v", log.Events)
+	}
+	if got := log.ActionHistogram()["command.executed"]; got != 1 {
+		t.Fatalf("command.executed counted %d times, want 1", got)
+	}
+	if got := log.EventCount(); got != 3 {
+		t.Errorf("EventCount = %d, want 3", got)
+	}
+	if got := log.HarnessNames()["claude_code"]; got != 3 {
+		t.Errorf("claude_code reports = %d, want 3", got)
+	}
+	if v := run(t, lines, demoScenario(), presentSentinel(), nil); v.Outcome != Pass {
+		t.Errorf("expected PASS, got %s:\n%s", v.Outcome, v.Report())
+	}
+	if v := run(t, lines, demoScenario(), presentSentinel(), map[string]string{"ANTHROPIC_API_KEY": secret}); !hasCheck(v, "invariant.no_secret_leak") || v.Outcome != Fail {
+		t.Errorf("a secret in a repeat line must fail the leak check, got %s:\n%s", v.Outcome, v.Report())
+	}
+}
+
+// methods asks what the writer kept and max_count what readers count, so each must fail on its
+// own damage: a path's report missing from the log, and another path's report counted again.
+func TestCapturePathExpectationsFailOnTheirOwnDamage(t *testing.T) {
+	call := func(id, method, session string) string {
+		return `{"timestamp":"2026-08-02T18:00:01.000000000Z","vendor":"beacon","product":"endpoint-agent","schema_version":"1.0","event":{"id":"` + id + `","kind":"agent_runtime","action":"command.executed","category":"command"},"severity":"info","endpoint":{"os":"linux","hostname":"sandbox"},"harness":{"name":"claude_code","collection_method":"` + method + `"},"session":{"id":"` + session + `"},"tool":{"name":"Bash"},"gen_ai":{"tool":{"call":{"id":"toolu_1"}}},"command":{"command":"echo ` + canary + `"}}`
+	}
+	sc := demoScenario()
+	sc.Install = &scenario.Install{SyncSessions: true}
+	sc.Expect = []scenario.Expect{
+		{Action: "command.executed", Contains: []string{"{{canary}}"}, Methods: []string{"hook", "otlp", "poll"}},
+		{Action: "command.executed", Contains: []string{"{{canary}}"}, MaxCount: 1},
+	}
+	whole := []string{call("e-hook", "hook", "s1"), call("e-otlp", "otlp", "s1"), call("e-sync", "poll", "s1")}
+	if v := run(t, whole, sc, presentSentinel(), nil); v.Outcome != Pass {
+		t.Fatalf("every path's report, counted once: expected PASS, got %s:\n%s", v.Outcome, v.Report())
+	}
+	if v := run(t, whole[:2], sc, presentSentinel(), nil); v.Outcome != Fail || !hasCheck(v, "expect[0].command.executed.methods") {
+		t.Errorf("a missing transcript report must fail methods, got %s:\n%s", v.Outcome, v.Report())
+	}
+	apart := []string{whole[0], call("e-otlp", "otlp", "s2"), whole[2]}
+	if v := run(t, apart, sc, presentSentinel(), nil); v.Outcome != Fail || !hasCheck(v, "expect[1].command.executed.max_count") {
+		t.Errorf("a report counted twice must fail max_count, got %s:\n%s", v.Outcome, v.Report())
 	}
 }

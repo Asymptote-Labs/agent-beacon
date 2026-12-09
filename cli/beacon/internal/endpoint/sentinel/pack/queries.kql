@@ -32,10 +32,21 @@ BeaconRuntime_CL
 | where (FilePath matches regex @"(?i)(?:^|[/\\])(?:\.aws[/\\]credentials$|\.aws[/\\]sso[/\\]cache[/\\]|\.aws[/\\]cli[/\\]cache[/\\]|application_default_credentials\.json$|\.config[/\\]gcloud[/\\](?:credentials|access_tokens)\.db$|\.azure[/\\](?:msal_token_cache|accesstokens)\.json$|id_(?:rsa|ed25519|ecdsa|dsa|ecdsa_sk|ed25519_sk)$|\.env$|\.git-credentials$|\.config[/\\]git[/\\]credentials$|\.config[/\\]gh[/\\]hosts\.yml$|\.npmrc$|\.pypirc$|\.docker[/\\]config\.json$|\.netrc$|\.pgpass$|[^/\\]*\.tfstate$|[^/\\]*\.tfstate\.backup$|\.terraform\.d[/\\]credentials\.tfrc\.json$|credentials$|credentials\.(?:json|toml)$|secrets\.(?:yaml|yml|json)$|\.kube[/\\]config$|\.kube[/\\]config-[^/\\]*$|kubeconfig$|kubeconfig\.(?:yaml|yml)$|\.kube[/\\][^/\\]*kubeconfig[^/\\]*$|(?:sa|kube|kubernetes|k8s|cluster|admin|user|deploy|bootstrap)(?:-|_|)token(?:|\.csv)$|service(?:-|_|)account(?:-|_|)token(?:|\.csv)$|\.kube[/\\](?:[^/\\]+[/\\])*[^/\\]*token[^/\\]*$|var[/\\]run[/\\]secrets[/\\]kubernetes\.io[/\\]serviceaccount[/\\]token$|\.gnupg[/\\]private-keys-v1\.d[/\\]|secring\.gpg$|\.gnupg[/\\]openpgp-revocs\.d[/\\]|\.gnupg[/\\][^/\\]*\.key$|[^/\\]*\.kdbx$|\.password-store[/\\]|(?:\.1password|1Password)[/\\]|\.config[/\\]Bitwarden[/\\]|(?:\.lastpass|LastPass)[/\\]|\.bitwarden[/\\]|\.config[/\\]Bitwarden[^/\\]*\.sqlite$|\.config[/\\]Bitwarden[^/\\]*\.sqlite\.[^/\\]*$|cookies\.sqlite$|logins\.json$|(?:google-chrome|chromium|chrome|brave-browser|brave browser|bravebrowser|bravesoftware|microsoft-edge|microsoft edge|microsoftedge|edge|firefox|mozilla|safari)(?:|-beta| beta|-dev| dev|-canary| canary|-unstable| unstable|-sxs| sxs)[/\\](?:[^/\\]+[/\\])*(?:[^/\\]*cookies|[^/\\]*login data)$)" or (FilePath matches regex @"(?i)(?:^|[/\\])(?:\.ssh[/\\]id_[^/\\]*$)" and not(FilePath matches regex @"(?i)(?:^|[/\\])(?:[^/\\]*\.pub$)")) or (FilePath matches regex @"(?i)(?:^|[/\\])(?:\.env\.[^/\\]*$)" and not(FilePath matches regex @"(?i)(?:^|[/\\])(?:\.env\.(?:example|sample|template|dist)$|\.env\.[^/\\]*\.(?:example|sample|template|dist)$)")))
 | project TimeGenerated, HostName, UserName, HarnessName, EventAction, FilePath, Repository, Branch, Message
 
-// Unusually high tool-call volume by session.
+// Unusually high tool-call volume by session. The Azure Monitor Agent sends every line, including
+// two capture paths' reports of one phase of a call, which the Vector forwarder sends once; the
+// rows are folded the same way here. A row stamped with a tool-call action counts once per
+// action.id, event.action, session.id, file.path and result flag (an action that names a call
+// before it runs, on a line that carries what only a finished call has), and every other row
+// counts on its own.
 BeaconRuntime_CL
 | where TimeGenerated > ago(1h)
 | where isnotempty(ToolName)
+| extend ActionId = tostring(RawData.action.id), Phase = tolower(EventAction), FilePath = tostring(RawData.file.path)
+| extend Result = trim(@"\s+", Phase) in ("tool.invoked", "tool.started", "tool.call", "tool.execute.before", "tool.execution_start", "command.invoked", "command.execute.before", "mcp.tool_call", "mcp.tool_invoked")
+    and (isnotnull(RawData.gen_ai.tool.call.result) or isnotempty(tostring(RawData.command.output)) or isnotnull(RawData.command.exit_code)
+        or coalesce(todouble(RawData.command.duration_ms), 0.0) > 0 or isnotempty(tostring(RawData.error.type)))
+| extend Row = iff(tostring(RawData.action.kind) in ("tool_call", "prompt") and isnotempty(ActionId), "", tostring(new_guid()))
+| summarize arg_min(TimeGenerated, *) by ActionId, Phase, SessionId, FilePath, Result, Row
 | summarize ToolCalls = count(), Tools = make_set(ToolName, 20) by HostName, UserName, HarnessName, SessionId
 | where ToolCalls >= 50
 | order by ToolCalls desc

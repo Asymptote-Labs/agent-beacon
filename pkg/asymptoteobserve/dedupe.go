@@ -9,9 +9,9 @@ import (
 )
 
 const (
-	// EndpointDuplicateWindow is intentionally short: it catches overlapping
-	// hook/OTLP reports for the same runtime action without collapsing separate
-	// tool calls that happen later in the same session.
+	// EndpointDuplicateWindow is intentionally short: it catches two installations
+	// reporting the same action at once without collapsing separate tool calls that
+	// happen later in the same session.
 	EndpointDuplicateWindow = 2 * time.Second
 	endpointDedupeTailBytes = 256 * 1024
 )
@@ -23,10 +23,7 @@ type endpointDedupeEvent struct {
 	sessionID string
 	key       string
 	callID    string
-	// reusedCallIDs says the runtime issues one call id to several calls in a session
-	// (callIDsReused in its key contract).
-	reusedCallIDs bool
-	ts            time.Time
+	ts        time.Time
 }
 
 // IsDuplicateEndpointEvent reports whether candidateLine duplicates a recently
@@ -43,33 +40,19 @@ func IsDuplicateEndpointEvent(path string, candidateLine []byte, window time.Dur
 	}
 	effectiveWindow := endpointDedupeWindow(candidate.action, window)
 	sessionBytes := dedupeSessionNeedle(candidate.sessionID)
-	// Where the runtime issues one call id to several calls, an equal id from the candidate's own
-	// path does not settle it: the id's next call reports under it too. One path reports a call's
-	// phases in order, so the candidate repeats a report only when that report is the path's latest
-	// under the id -- Oh My Pi's device reporting the call its write just reported. Once anything
-	// else of the id has come from the path since, such as the call's result, the candidate
-	// belongs to the id's next call.
-	followCall := candidate.reusedCallIDs && candidate.callID != ""
-	callBytes := dedupeSessionNeedle(candidate.callID)
-	repeated := false
 	for _, line := range bytes.Split(data, []byte{'\n'}) {
-		if sessionBytes != nil && !mayDuplicate(line, sessionBytes, candidate.action) &&
-			!(followCall && bytes.Contains(line, sessionBytes) && (callBytes == nil || bytes.Contains(line, callBytes))) {
+		if sessionBytes != nil && !mayDuplicate(line, sessionBytes, candidate.action) {
 			continue
 		}
 		existing, ok := endpointDedupeCandidate(line)
 		if !ok {
 			continue
 		}
-		if followCall && existing.callID == candidate.callID && existing.method == candidate.method && existing.sessionID == candidate.sessionID {
-			repeated = existing.key == candidate.key
-			continue
-		}
 		if duplicateEndpointEvents(existing, candidate, effectiveWindow) {
 			return true
 		}
 	}
-	return repeated
+	return false
 }
 
 // DuplicateEndpointLines reports whether candidate duplicates existing under the
@@ -100,36 +83,35 @@ func DuplicateEndpointLines(existing, candidate []byte, window time.Duration) bo
 // duplicateEndpointEvents is the one pairwise decision both entry points share,
 // kept on parsed events so the tail scan does not reparse the candidate for
 // every line it compares it against.
+//
+// One runtime's capture paths -- its hook, its export, its session sync -- each
+// report what they saw of an action, and every report is kept: the action layer
+// merges them (Project), and a reader that lists lines skips another path's
+// repeat of a report it has read (RepeatFilter). Two lines are duplicates only
+// when one is the same report sent again -- a sync re-run or a backfill replaying
+// what its path already wrote -- or when two installations report one action:
+// Cursor running a Claude Code hook, say, records the call under both names.
 func duplicateEndpointEvents(existing, candidate endpointDedupeEvent, effectiveWindow time.Duration) bool {
 	if existing.key != candidate.key {
 		return false
 	}
+	sameCall := existing.callID != "" && existing.callID == candidate.callID
+	if existing.harness == candidate.harness {
+		// The same report again: the call's path wrote this phase of it at this instant
+		// already. Another path's report differs in its path, and a runtime's next call
+		// under a reused id in its time.
+		return sameCall && existing.method == candidate.method && existing.ts.Equal(candidate.ts)
+	}
 	// An equal, non-empty tool call ID is the runtime's own statement that these
 	// two lines describe one call, and it settles the question on its own: no
-	// window, and no interest in which capture path reported it.
-	//
-	// The window is deliberately not applied here. A hook writes when the tool
-	// runs and the collector writes when its batch flushes, so the two reports
-	// of one call routinely land five seconds apart -- past the two-second
-	// window that is the only thing that ever collapsed them.
-	//
-	// A runtime whose call ids repeat is the exception on the candidate's own path, which only the
-	// tail scan can judge (IsDuplicateEndpointEvent); two lines alone are adjacent reports, and an
-	// equal id on adjacent reports is one call.
-	if existing.callID != "" && existing.callID == candidate.callID {
+	// window, because one installation can write seconds after the other.
+	if sameCall {
 		return true
 	}
-	// Without matching IDs, only the timing heuristic is left, and only across
-	// capture paths: two adjacent calls from one path can legitimately touch the
-	// same file or command, so same-harness lookalikes are preserved.
-	//
-	// Unequal IDs are not evidence of two calls unless one path assigned both.
-	// Beacon's paths do not share an ID space -- OpenCode's own call ID and the
-	// span ID the collector sees for the same call are simply different names --
-	// so across harnesses the IDs are ignored rather than trusted to disagree.
-	if existing.harness == candidate.harness {
-		return false
-	}
+	// Otherwise only the timing heuristic is left. Unequal IDs are not evidence of
+	// two calls: Beacon's paths do not share an ID space -- OpenCode's own call ID
+	// and the span ID the collector sees for the same call are simply different
+	// names -- so the IDs are ignored rather than trusted to disagree.
 	diff := candidate.ts.Sub(existing.ts)
 	if diff < 0 {
 		diff = -diff
@@ -181,7 +163,10 @@ func endpointDedupeCandidate(line []byte) (endpointDedupeEvent, bool) {
 	if err != nil || ts.IsZero() {
 		return endpointDedupeEvent{}, false
 	}
-	harness := strings.ToLower(nestedString(event, "harness", "name"))
+	// The runtime, not the name it was logged under: an older install's plain "devin" is Devin
+	// CLI, one runtime to the action layer and so one here.
+	harness := ActionHarness(nestedString(event, "harness", "name"))
+	method := nestedString(event, "harness", "collection_method")
 	callID := nestedString(event, "gen_ai", "tool", "call", "id")
 	target := dedupeTarget(action, event)
 	if target == "" {
@@ -197,16 +182,7 @@ func endpointDedupeCandidate(line []byte) (endpointDedupeEvent, bool) {
 		strings.ToLower(workspace),
 		target,
 	}, "\x00")
-	return endpointDedupeEvent{
-		action:        strings.ToLower(action),
-		harness:       harness,
-		method:        nestedString(event, "harness", "collection_method"),
-		sessionID:     sessionID,
-		key:           key,
-		callID:        callID,
-		reusedCallIDs: actionCallIDTrust(harness) == callIDsReused,
-		ts:            ts.UTC(),
-	}, true
+	return endpointDedupeEvent{action: strings.ToLower(action), harness: harness, method: method, sessionID: sessionID, key: key, callID: callID, ts: ts.UTC()}, true
 }
 
 // dedupeSessionNeedle is the bytes every log line describing sessionID holds, or nil when there is
@@ -283,19 +259,10 @@ func endpointDedupeWindow(action string, fallback time.Duration) time.Duration {
 	return fallback
 }
 
+// dedupeAction reports an action that reports a phase of a tool call (actionPhases).
 func dedupeAction(action string) bool {
-	switch strings.ToLower(strings.TrimSpace(action)) {
-	case "mcp.tool_invoked",
-		"command.executed",
-		"file.read",
-		"file.modified",
-		"tool.invoked",
-		"tool.completed",
-		"tool.failed":
-		return true
-	default:
-		return false
-	}
+	phase, ok := phaseOf(action)
+	return ok && phase.kind == ActionKindToolCall
 }
 
 func dedupeTarget(action string, event map[string]interface{}) string {
@@ -327,7 +294,7 @@ func actionTarget(action string, event map[string]interface{}) string {
 		)
 	case "command.executed":
 		return canonicalLiteralTarget("command", nestedString(event, "command", "command"), nestedString(event, "tool", "command"))
-	case "file.read", "file.modified":
+	case "file.read", "file.modified", "file.created", "file.deleted":
 		// The path alone, deliberately. file.operation is the one part of a file
 		// event the two capture paths describe differently for the same action:
 		// a Claude Code Write reaches the hook through diffFields, which records

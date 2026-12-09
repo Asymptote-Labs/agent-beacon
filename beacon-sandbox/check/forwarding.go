@@ -115,6 +115,8 @@ func isAsymptoteValidation(e Event) bool {
 //     prove Vector kept tailing the file rather than shipping one batch and stopping.
 //   - Every forwarded line is a line from Beacon's runtime log, byte for byte. Standard mode ships
 //     retained content unmodified, so any difference is Vector or the pack altering events.
+//   - No forwarded line repeats another capture path's report (obs.RepeatFilter over the runtime
+//     log): the pack sends each report once, by the fields Beacon's own readers compare.
 //
 // No device key may appear in anything collected.
 func Forwarding(v *Verdict, f Forward) {
@@ -175,10 +177,13 @@ func Forwarding(v *Verdict, f Forward) {
 		fail("forwarding.delivered", "the forwarded events could not be read: "+f.ReceivedErr.Error(), "")
 	}
 	var validation, session int
-	var unparseable, altered []string
-	runtimeLines := map[string]bool{}
+	var unparseable, altered, sentAgain []string
+	runtimeLines, repeatLines := map[string]bool{}, map[string]bool{}
 	for _, e := range f.Runtime.Events {
 		runtimeLines[e.Raw] = true
+		if e.Repeat {
+			repeatLines[e.Raw] = true
+		}
 	}
 	for _, e := range f.Received.Events {
 		loc := fmt.Sprintf("%s:%d", f.Received.Path, e.Line)
@@ -194,6 +199,16 @@ func Forwarding(v *Verdict, f Forward) {
 		if f.RuntimeErr == nil && !runtimeLines[e.Raw] {
 			altered = append(altered, loc)
 		}
+		if repeatLines[e.Raw] {
+			sentAgain = append(sentAgain, loc)
+		}
+	}
+	if len(sentAgain) > 0 {
+		fail("forwarding.once",
+			fmt.Sprintf("%d forwarded line(s) repeat a report another capture path already wrote", len(sentAgain)),
+			"The pack sends a prompt's or a tool call phase's report once. A repeat reaching the ingest "+
+				"service is counted again there, since a session sync's line carries an event.id of its own.",
+			sentAgain...)
 	}
 	if len(unparseable) > 0 {
 		fail("forwarding.intact", fmt.Sprintf("%d forwarded line(s) are not valid JSON", len(unparseable)),

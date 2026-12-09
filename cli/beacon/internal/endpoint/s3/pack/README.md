@@ -132,11 +132,16 @@ script environment; the helper persists set values such as `AWS_ACCESS_KEY_ID`,
 destination secrets in Beacon endpoint configuration or `s3-vector.toml`.
 
 The Vector template is intentionally simple and expects a Vector version with
-the `file` source, `remap` transform, and `aws_s3` sink. It parses each Beacon
-JSONL line and re-encodes the original Beacon event as NDJSON so S3 receives one
-Beacon event per line, without a Vector wrapper. Runtime activity is written
-under `${BEACON_S3_PREFIX}/runtime/date=.../`; inventory telemetry is written
-under `${BEACON_S3_PREFIX}/inventory/date=.../`.
+the `file` source, `remap`, `route` and `dedupe` transforms, and `aws_s3` sink.
+It parses each Beacon JSONL line and re-encodes the original Beacon event as
+NDJSON so S3 receives one Beacon event per line, without a Vector wrapper. When
+two of a runtime's capture paths each log a report of one prompt or one phase of
+a tool call, it sends the first line: a line stamped with a prompt or tool-call
+`action` is compared by
+`action.id`, `event.action`, `session.id`, `file.path` and whether it carries a
+call's result, and every other line is sent. Runtime activity is
+written under `${BEACON_S3_PREFIX}/runtime/date=.../`; inventory telemetry is
+written under `${BEACON_S3_PREFIX}/inventory/date=.../`.
 
 When an event contains canonical token or cost attribution under
 `gen_ai.usage`, the Vector template preserves the original nested payload and

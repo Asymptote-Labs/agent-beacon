@@ -126,11 +126,40 @@ attribute that runtime uses: Claude Code writes `tool_use_id`, Codex and OpenCod
 Cline writes `callId` (`toolCall.toolCallId` in its hook input), Qwen Code writes `tool_use_id` or
 `tool_call_id`, Antigravity writes `toolCall.id`, Hermes writes `extra.tool_call_id`, and Gemini
 CLI's tool spans write `gen_ai.tool.call_id`. It is what links a tool call to its result, an approval to the execution it
-approved, and a hook event to the OTLP event describing the same action. Where two events share
-one and name the same target, they describe one call, and the writer records that call once rather
-than twice. The exception is a runtime that issues one call ID to several calls in a session
-(Devin, Kimi Code, Hermes, Oh My Pi): once a capture path has reported a call's result, its next
-report under the ID is the ID's next call, and it is kept. One call can name several targets: the LLM gateway records a call whose arguments hold
+approved, and a hook event to the OTLP event describing the same action. Where two events of one
+runtime share one and name the same target, they are two capture paths' reports of one call
+phase -- Claude Code's `PostToolUse` hook and its `tool_result` export of one Bash command -- and
+both are written: the action layer merges them, and the dashboard, `beacon scan`, the activity
+tools and the history store read each once, the first written. So do a prompt's reports: Claude
+Code's `UserPromptSubmit` hook, its `user_prompt` export and its transcript each write the
+`prompt.submitted` of one prompt, and readers list it once. A line repeats
+an earlier one when a different capture path (`harness.collection_method`) wrote that one with the
+same action, `event.action`, `session.id`, `file.path` and result flag; a second line from the same
+path is a report of its own. The result flag is set only on an action that names a call before it
+runs (`tool.invoked`, `tool.started`, `tool.call`, `tool.execute.before`, `tool.execution_start`,
+`command.invoked`, `command.execute.before`, `mcp.tool_call`, `mcp.tool_invoked`) whose line
+carries what only a finished call has: `gen_ai.tool.call.result`, a non-empty `command.output`,
+`command.exit_code`, a positive `command.duration_ms` or a non-empty `error.type`. A transcript's
+`mcp.tool_invoked` is the call and a hook's carries its result, so the two are separate reports;
+every other action names one phase by itself. The same report sent again (a sync re-run, a backfill) is written once,
+and so is one call reported by two installations, such as Cursor running a Claude Code hook. Where
+a runtime issues one call ID to several calls in a session (Devin CLI, Kimi Code, Hermes, Oh My Pi,
+oh-my-opencode Senpi, Vercel fx), readers tell the calls apart by order, so the ID's next call is
+not taken for a repeat.
+
+The Beacon Cloud forwarder and the SIEM packs that ship through Vector compare the same fields, read from the line's stamped
+`action`: a line whose `action.kind` is `prompt` or `tool_call` is sent unless a line with the same
+`action.id`, `event.action`, `session.id`, `file.path` and result flag was sent before it (Vector remembers the
+last 10,000 such lines until it restarts), and every other line is sent. They differ from Beacon's
+own readers in two ways. They do not track which capture path wrote a line, so they also fold a
+path's own second line. And Beacon stamps no `action` on the tool calls and approvals of the
+runtimes whose call IDs are reused (`devin-cli`, `kimi_code`, `hermes`, `omp`, `omo_senpi`,
+`vercel_fx`), because one ID there names several calls, so the packs send every
+tool call line of those runtimes. The Azure Monitor Agent path into Microsoft Sentinel, the Wazuh, Elastic
+and Datadog shippers, and a cloud agent's upload to S3 or GCS send every line;
+[Microsoft Sentinel](/log-forwarding/microsoft-sentinel#repeated-reports) shows the same fold in KQL.
+
+One call can name several targets: the LLM gateway records a call whose arguments hold
 a path under two of the keys a read tool takes as one event per path, each with the call's ID, and
 every event but the one for the target the tool acts on carries the argument key it was read from
 in `tool.argument`.
@@ -139,10 +168,11 @@ in `tool.argument`.
 named the same way in any process and any release. Where the runtime named the action itself, the
 UUID is derived from the session, action, target (with `tool.argument`, when the event carries
 one), and call ID, and nothing else, so the hook's report and the collector's report of one action
-carry one `event.id` even though they are written seconds apart with different fields. The target
-is compared without case or surrounding space; `tool.argument` keeps apart the targets of one call
-that differ only in those. Otherwise it is derived from the event's own content, which makes
-re-reading a log produce the IDs it already had.
+carry one `event.id` even though they are written seconds apart with different fields. Session
+sync names its lines by their place in the transcript instead, so its report of a call carries an
+`event.id` of its own. The target is compared without case or surrounding space; `tool.argument`
+keeps apart the targets of one call that differ only in those. Otherwise it is derived from the
+event's own content, which makes re-reading a log produce the IDs it already had.
 
 ## Action identity
 
@@ -164,16 +194,19 @@ A runtime's identifiers are used only where they are known to be unique, runtime
 Claude Code prompt ID is a random UUID on every path, so it names a prompt. A Kimi Code turn
 number restarts for every agent, and a Gemini CLI prompt ID restarts on resume, so neither does.
 An event whose runtime gives no such identifier carries no `action` block, and it is an action of
-its own. Where a runtime issues one tool call ID for several calls in a session (Devin, Kimi Code,
-Hermes, Oh My Pi), `action.id` names the ID, and a reader tells the calls apart by order.
+its own. Where a runtime issues one tool call ID for several calls in a session (Devin CLI, Kimi
+Code, Hermes, Oh My Pi, oh-my-opencode Senpi, Vercel fx), the ID names none of them, so their tool
+calls and approvals carry no `action` block either; a reader that follows the log in order tells
+the calls apart.
 
 A forked or branched session starts with a copy of the conversation it came from. Session sync
 marks what it can tell is a copy with `action.replay_of`, the session the record was first written
 in, and names it as the original's action, so the copy is not counted as work done again. Claude
 Code marks every record a `/branch` copies and the assistant records a fork copies; sync counts
 a fork's copied prompts and tool results as copies too, by the copied reply that follows each
-prompt and the copied call each result answers. Codex marks every record a fork copies, up to
-the fork's own first turn.
+prompt and the copied call each result answers. Codex marks nothing; sync takes every record of a
+forked rollout before the fork's own first turn as a copy, telling where that turn starts from the
+rollout's fork and settings records and the times its turn IDs carry.
 
 `beacon endpoint actions` (experimental) reads the runtime log as actions. It groups each
 action's reports and merges them into one event that keeps what each path reported: the hook's

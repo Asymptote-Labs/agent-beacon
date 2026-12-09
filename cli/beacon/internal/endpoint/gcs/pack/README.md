@@ -128,11 +128,17 @@ with older smoke-test settings, the generated smoke script normalizes one traili
 `/runtime` or `/inventory` back to the shared root before uploading.
 
 The Vector template is intentionally simple and expects a Vector version with
-the `file` source, `remap` transform, and `gcp_cloud_storage` sink. It parses
-each Beacon JSONL line and re-encodes the original Beacon event as NDJSON so GCS
-receives one Beacon event per line, without a Vector wrapper. Runtime activity
-is written under `${BEACON_GCS_PREFIX}/runtime/date=.../`; inventory telemetry
-is written under `${BEACON_GCS_PREFIX}/inventory/date=.../`.
+the `file` source, `remap`, `route` and `dedupe` transforms, and
+`gcp_cloud_storage` sink. It parses each Beacon JSONL line and re-encodes the
+original Beacon event as NDJSON so GCS receives one Beacon event per line,
+without a Vector wrapper. When two of a runtime's capture paths each log a
+report of one prompt or one phase of a tool call, it sends the first line: a
+line stamped with a prompt or tool-call `action` is compared by `action.id`,
+`event.action`, `session.id`,
+`file.path` and whether it carries a call's result, and every other line is
+sent. Runtime activity is written under
+`${BEACON_GCS_PREFIX}/runtime/date=.../`; inventory telemetry is written under
+`${BEACON_GCS_PREFIX}/inventory/date=.../`.
 
 When an event contains token or runtime-reported cost attribution, the Vector
 template preserves the canonical nested `gen_ai.usage` payload without adding

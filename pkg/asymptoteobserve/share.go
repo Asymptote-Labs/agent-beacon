@@ -7,6 +7,7 @@ import (
 	"os"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -204,26 +205,67 @@ type ShareOptions struct {
 	EventIDs *MetadataDigest
 }
 
-// ShareEventIDs lists the ShareEventID of every event BuildShareBundle would carry, in input order
-// and before EventIDs keys it, so a caller can tell how an existing trace names its events (which
+// ShareEventIDs lists the name (shareNamer) of every event BuildShareBundle would carry, in input
+// order and before EventIDs keys it, so a caller can tell how an existing trace names its events (which
 // copy of the session, under which key) without building the trace once per candidate.
 func ShareEventIDs(events []Event) []string {
 	ids := make([]string, 0, len(events))
+	names := newShareNamer()
 	for _, event := range events {
-		if ShareProjects(event) {
-			ids = append(ids, ShareEventID(event))
+		if !ShareProjects(event) {
+			continue
+		}
+		if id, _, ok := names.name(event); ok {
+			ids = append(ids, id)
 		}
 	}
 	return ids
 }
 
+// shareNamer names the events of one shared trace, in input order, before EventIDs keys the names.
+type shareNamer struct {
+	grouper   *ActionGrouper
+	delivered map[string]bool
+}
+
+func newShareNamer() *shareNamer {
+	return &shareNamer{grouper: NewActionGrouper(), delivered: map[string]bool{}}
+}
+
+// name is event's name in the trace and the ShareEventID it derives from: the ShareEventID itself,
+// or, for a later call under a tool call id the runtime reuses (ActionGrouper numbers the calls of
+// one id), an id derived from it and the call's number -- distinct, and the same on every build.
+// ok is false for a report delivered again (the same report at the same instant), which the trace
+// carries once; it is folded before the grouper counts it as another call, while a runtime's next
+// call under a reused id is the same report at another instant.
+func (n *shareNamer) name(event Event) (id, source string, ok bool) {
+	report := ReportIdentity(event) + "\x00" + event.Timestamp
+	if n.delivered[report] {
+		return "", "", false
+	}
+	n.delivered[report] = true
+	_, call := n.grouper.occurrence(event)
+	source = ShareEventID(event)
+	if call > 1 {
+		return eventUUID("share-call", source+"#"+strconv.Itoa(call)), source, true
+	}
+	return source, source, true
+}
+
 // ShareEventsAfter is what a re-share or refresh uploads of a bundle's events, given the last event
 // beacon.sh holds (ShareTraceStateV1.LastEventID, or with no id its MaxNumber): the events after it,
 // re-sending that last event and every event from the earliest tool call it holds without a
-// completion, since a call still open on the server is the part of a trace most likely to have
-// been rewritten (a call recorded before its result arrives). Events are upserted by id, so a
-// re-send is harmless. When lastID is not among events, or neither watermark applies, every event is
-// returned.
+// completion after it, since a call still open on the server is the part of a trace most likely to
+// have been rewritten (a call recorded before its result arrives). A completion answers only the
+// invocations of its call id ahead of it, so under a call id a runtime reuses, an earlier finished
+// call does not hide a later open one. Events are upserted by id, so a re-send is harmless. When
+// lastID is not among events, or neither watermark applies, every event is returned.
+//
+// The events are returned as copies numbered 0. beacon.sh keeps the stored position of an event it
+// holds that arrives with number 0, and places a new one after every stored event, in the order the
+// upload sends them. A refresh therefore never moves what the trace holds: this build's numbering
+// need not match the stored one (an event an earlier upload carried can be missing from this build),
+// and numbering by it would place new events among older stored ones.
 func ShareEventsAfter(events []TraceEventV1, lastID string, maxNumber int) []TraceEventV1 {
 	end := -1
 	switch {
@@ -237,24 +279,30 @@ func ShareEventsAfter(events []TraceEventV1, lastID string, maxNumber int) []Tra
 	case maxNumber > 0 && maxNumber <= len(events):
 		end = maxNumber - 1
 	}
-	if end < 0 {
-		return events
-	}
-	uploaded := events[:end+1]
-	completed := map[string]bool{}
-	for _, event := range uploaded {
-		if event.ToolCallID != "" && !traceToolInvocation(event) && traceToolCompletion(event) {
-			completed[event.ToolCallID] = true
+	start := 0
+	if end >= 0 {
+		start = end
+		// Backwards, so each invocation knows whether a completion of its call id follows it.
+		completedAfter := map[string]bool{}
+		for i := end; i >= 0; i-- {
+			event := events[i]
+			switch {
+			case event.ToolCallID == "":
+			case traceToolInvocation(event):
+				if !completedAfter[event.ToolCallID] {
+					start = i
+				}
+			case traceToolCompletion(event):
+				completedAfter[event.ToolCallID] = true
+			}
 		}
 	}
-	start := end
-	for i, event := range uploaded {
-		if event.ToolCallID != "" && traceToolInvocation(event) && !completed[event.ToolCallID] {
-			start = i
-			break
-		}
+	out := make([]TraceEventV1, len(events)-start)
+	copy(out, events[start:])
+	for i := range out {
+		out[i].Number = 0
 	}
-	return events[start:]
+	return out
 }
 
 // ShareProjects reports whether a shared trace carries event: false for Beacon's bookkeeping about
@@ -311,9 +359,12 @@ func ShareEventID(event Event) string {
 // Metadata-only forwarding keeps (StripToMetadata). Events ShareProjects rejects are left out. The
 // rest are ordered by timestamp, then with tool invocations ahead of everything else at one instant (a
 // pre-tool and a post-tool hook can share a timestamp), then by ID; events that cannot be timed keep
-// their input order after every timed one. An event that appears twice (the same ID) is carried
-// once. Each event's ID is its ShareEventID put through EventIDs, so re-sharing with the same
-// EventIDs upserts rather than duplicates.
+// their input order after every timed one. An event that appears twice (the same report delivered
+// again) is carried once, and so is a call reported by several capture paths under one id. Each
+// event's ID is its share name (shareNamer: ShareEventID, or for a later call under a tool call id
+// the runtime reuses, an id derived from the first call's and the call's number) put through
+// EventIDs, so re-sharing with the same EventIDs upserts rather than duplicates. A later call's
+// events keep the id they derive from, put through EventIDs, in source_event_id.
 //
 // The summary is folded from the carried events, as the dashboard folds a trace, with these
 // differences for publication: session.working_directory and repository.path are dropped,
@@ -345,12 +396,16 @@ func BuildShareBundle(events []Event, opts ShareOptions) TraceBundleV1 {
 		rank  int
 	}
 	items := make([]item, 0, len(events))
+	names := newShareNamer()
 	for _, original := range events {
 		if !ShareProjects(original) {
 			continue
 		}
+		name, source, ok := names.name(original)
+		if !ok {
+			continue
+		}
 		clone := cloneEvent(original)
-		id := opts.EventIDs.EventID(ShareEventID(clone))
 		event := scrub.event(SanitizeEvent(clone, 1<<30))
 		NormalizeTraceEvent(&event)
 		if opts.Metadata != nil {
@@ -358,8 +413,9 @@ func BuildShareBundle(events []Event, opts ShareOptions) TraceBundleV1 {
 			StripToMetadata(&event, opts.Metadata)
 		}
 		// The projection takes an event's own id first; it is the trace's name for the event.
-		event.Event.ID = id
-		te := TraceEventFromEvent(event, id, 0)
+		event.Event.ID = opts.EventIDs.EventID(source)
+		te := TraceEventFromEvent(event, event.Event.ID, 0)
+		te.ID = opts.EventIDs.EventID(name)
 		if te.Tool != nil && te.Tool.Arguments == nil {
 			// A hook keeps the tool's input in raw when the runtime gave it no gen_ai call.
 			if args := rawToolArgs(event.Raw); args != nil {
@@ -398,6 +454,8 @@ func BuildShareBundle(events []Event, opts ShareOptions) TraceBundleV1 {
 	provenance.GeneratedAt = FormatTimestamp(generated)
 
 	var builder *TraceBuilder
+	// Capture paths that report one call under one call-keyed id give it one event: the first in
+	// trace order.
 	seen := map[string]bool{}
 	for _, it := range items {
 		if seen[it.te.ID] {

@@ -2,6 +2,7 @@ package activity
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -94,18 +95,54 @@ func TestGetEventRequiresLogPath(t *testing.T) {
 	}
 }
 
-func TestListFiltersAddsWindowCaveatWhenTruncated(t *testing.T) {
+// The limit pages a search; a summary or the filter values describe every matching event, so their
+// breakdowns add up to their totals.
+func TestSummariesCountEveryMatchingEventNotTheLimit(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "runtime.jsonl")
-	writeLog(t, path,
-		testEvent("2026-05-13T01:00:00Z", "cursor", "prompt.submitted", "prompt"),
-		testEvent("2026-05-13T01:01:00Z", "claude", "prompt.submitted", "prompt"),
-	)
-	result, err := ListFilters(Query{LogPath: path, Limit: 1})
-	if err != nil {
-		t.Fatalf("ListFilters returned error: %v", err)
+	var events []schema.Event
+	for i := range 150 {
+		harness := "cursor"
+		if i%3 == 0 {
+			harness = "claude"
+		}
+		events = append(events, testEvent(fmt.Sprintf("2026-05-13T01:%02d:%02dZ", i/60, i%60), harness, "prompt.submitted", "prompt"))
 	}
-	if !result.Meta.Truncated || len(result.Meta.Caveats) == 0 {
-		t.Fatalf("meta = %#v, want truncated caveat", result.Meta)
+	writeLog(t, path, events...)
+
+	summary, err := Summarize(Query{LogPath: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	byAction := 0
+	for _, n := range summary.Summary.CountsByAction {
+		byAction += n
+	}
+	if summary.Meta.TotalMatched != 150 || byAction != 150 {
+		t.Fatalf("total %d, counted by action %d, want 150 and 150", summary.Meta.TotalMatched, byAction)
+	}
+	filters, err := ListFilters(Query{LogPath: path, Limit: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !hasValue(filters.Filters["harnesses"], "claude") || !hasValue(filters.Filters["harnesses"], "cursor") || filters.Meta.Truncated {
+		t.Fatalf("filters = %#v meta %#v, want both harnesses from every event", filters.Filters["harnesses"], filters.Meta)
+	}
+}
+
+// The runtime log's lock sits beside it under the same prefix and is not an archive.
+func TestInspectLogListsOnlyNumberedArchives(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runtime.jsonl")
+	writeLog(t, path, testEvent("2026-05-13T01:00:00Z", "cursor", "prompt.submitted", "prompt"))
+	writeLog(t, path+".1", testEvent("2026-05-13T00:00:00Z", "cursor", "prompt.submitted", "prompt"))
+	if err := os.WriteFile(path+".lock", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, archives, err := InspectLog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(archives) != 1 || archives[0] != path+".1" {
+		t.Fatalf("archives = %q, want only %s.1", archives, path)
 	}
 }
 

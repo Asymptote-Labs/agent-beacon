@@ -5,7 +5,7 @@ description: "Forward Beacon endpoint events into Datadog Logs with Datadog Agen
 
 ## Forwarding overview
 
-Beacon streams endpoint events to Datadog by writing local JSONL and letting the Datadog Agent tail that file. Beacon does not store Datadog API keys or site configuration.
+Beacon streams endpoint events to Datadog by writing local JSONL and letting the Datadog Agent tail that file. Beacon does not store Datadog API keys or site configuration. The Agent sends every line, so when two of a runtime's capture paths each report one phase of a tool call, both reach Datadog; fold them on the fields described in [Event identity](/telemetry-schema/normalization#event-identity).
 
 Use this guide for a first-time macOS setup with Datadog Logs. You can complete the setup entirely from the command line; the Datadog UI steps below are optional and are included to show where the same values appear in the Datadog onboarding flow.
 

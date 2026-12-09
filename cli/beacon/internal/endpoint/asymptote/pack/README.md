@@ -14,7 +14,12 @@ and Vector has been started.
 Every line of `runtime.jsonl` written after the forwarder starts, every line
 of `inventory_state.jsonl`, and every line of `cloud-backfill.jsonl` (the
 bounded session backfill each `beacon endpoint connect` stages;
-absent otherwise), exactly as Beacon wrote them locally. Local
+absent otherwise), exactly as Beacon wrote them locally, except a line that
+repeats a report already sent: when two of a runtime's capture paths (its hook,
+its export, its transcript) each log one prompt or one phase of a tool call,
+the first line is sent. A line stamped with a prompt or tool-call `action` is
+compared by `action.id`, `event.action`, `session.id`, `file.path` and whether
+it carries a call's result, across the runtime log and the backfill. Local
 redaction, retention and size limits apply before a line is written, so they
 apply to what is forwarded. The ingest service adds a `tenant` block
 (organization, device, approving user, receive time) server-side and ignores

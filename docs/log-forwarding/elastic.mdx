@@ -11,7 +11,7 @@ Use this path when you want Beacon events in Elastic Cloud, a self-managed Elast
 
 ## How forwarding works
 
-Beacon writes endpoint telemetry to one local JSONL file. Filebeat or standalone Elastic Agent tails that file, parses each line as JSON, and forwards the events to Elasticsearch. The generated Elastic assets install the index lifecycle policy, templates, ingest pipeline, and starter Kibana objects used to normalize Beacon events into ECS-adjacent fields and searchable `beacon.*` fields.
+Beacon writes endpoint telemetry to one local JSONL file. Filebeat or standalone Elastic Agent tails that file, parses each line as JSON, and forwards the events to Elasticsearch. The generated Elastic assets install the index lifecycle policy, templates, ingest pipeline, and starter Kibana objects used to normalize Beacon events into ECS-adjacent fields and searchable `beacon.*` fields. Every line is indexed, so when two of a runtime's capture paths each report one phase of a tool call, both are documents; fold them on the fields described in [Event identity](/telemetry-schema/normalization#event-identity).
 
 ```mermaid
 flowchart LR

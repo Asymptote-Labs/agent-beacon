@@ -203,6 +203,7 @@ func TraceMessages(bundle TraceBundleV1) []TraceMessageV1 {
 		callMessage: map[string]*TraceMessageV1{},
 		targets:     map[string]traceToolTarget{},
 		targetCalls: map[string]string{},
+		laterCalls:  map[string]traceLaterCall{},
 		prompts:     map[string]*TraceMessageV1{},
 
 		pendingNames: map[string]string{},
@@ -220,7 +221,9 @@ func TraceMessages(bundle TraceBundleV1) []TraceMessageV1 {
 
 type traceMessageBuilder struct {
 	messages []*TraceMessageV1
-	seen     map[string]bool
+	// seen folds an event delivered twice. Every event of a shared bundle has an id of its own
+	// (BuildShareBundle), so only a local bundle repeats one.
+	seen map[string]bool
 	// calls, results and callMessage are keyed by callId.
 	calls       map[string]*TraceToolCallContentV1
 	results     map[string]*TraceToolResultContentV1
@@ -230,6 +233,9 @@ type traceMessageBuilder struct {
 	// id, by the call id and that target (targetKey).
 	targets     map[string]traceToolTarget
 	targetCalls map[string]string
+	// laterCalls holds, by runtime call id, the later calls under an id the runtime reuses
+	// (occurrenceKey).
+	laterCalls map[string]traceLaterCall
 	// pending holds call ids of invocations that named no runtime call id, newest last, waiting for
 	// a completion to pair with by tool name. pendingNames holds each one's normalized tool name,
 	// worked out once rather than for every completion that looks through the queue.
@@ -248,6 +254,13 @@ type tracePromptRef struct {
 	keyed   bool
 	ts      time.Time
 	hasTS   bool
+}
+
+// traceLaterCall is the key of the latest later call under a reused call id, and how many there
+// have been.
+type traceLaterCall struct {
+	key   string
+	count int
 }
 
 // tracePromptPairWindow is how far apart two captures of one prompt may be. The hook and the
@@ -362,43 +375,85 @@ func (b *traceMessageBuilder) callKey(callID string, event TraceEventV1, toolNam
 	return callID + "#" + normalizeToolName(toolName)
 }
 
+// toolInvocationActions are the event actions that name a tool call before it runs -- unless the
+// event carries what only a finished call has: the hook adapter also labels a post-tool event
+// tool.invoked for tools it has no more specific action for (WebFetch, Task, Grep, ...), and that
+// event carries the finished call's result, so it is a completion. The trace builder and the action
+// grouper (invocationReport) both read this one list.
+var toolInvocationActions = map[string]bool{
+	"tool.invoked": true, "tool.started": true, "tool.call": true, "tool.execute.before": true,
+	"tool.execution_start": true, "command.invoked": true, "command.execute.before": true, "mcp.tool_call": true,
+}
+
+// toolCompletionActions are the event actions that say a tool call finished.
+var toolCompletionActions = map[string]bool{
+	"tool.completed": true, "tool.failed": true, "tool.execute.after": true, "tool.execution_complete": true, "tool.result": true,
+}
+
+// toolReport is what a tool event says by itself of the phase of its call, read alike from an
+// endpoint event (toolReportOf) and from its trace projection (traceToolReport), so the action
+// grouper and the trace builder decide a report's phase by one rule.
+type toolReport struct {
+	action string
+	// result, output, exitCode, duration and errorType are what only a finished call carries;
+	// diff can also be the patch an edit's invocation is about to apply.
+	result, output, exitCode, duration, errorType, diff bool
+}
+
+func (r toolReport) evidence() bool {
+	return r.result || r.output || r.exitCode || r.duration || r.errorType
+}
+
+// invocation reports a report of the call before it runs.
+func (r toolReport) invocation() bool {
+	return toolInvocationActions[r.action] && !r.evidence()
+}
+
+// dualPhase reports an action that names either phase of a call: an invocation action, which a
+// hook adapter also writes after a tool it has no more specific action for ran, and
+// mcp.tool_invoked, which a transcript writes for an MCP call's tool_use and a hook for its result.
+// Every other action of a call names one phase by itself.
+func (r toolReport) dualPhase() bool {
+	return toolInvocationActions[r.action] || r.action == "mcp.tool_invoked"
+}
+
+// completion reports a report that says the call finished: its action says so, or it carries what
+// only a finished call has.
+func (r toolReport) completion() bool {
+	return toolCompletionActions[r.action] || r.diff || r.evidence()
+}
+
+func traceToolReport(event TraceEventV1) toolReport {
+	r := toolReport{action: strings.ToLower(strings.TrimSpace(event.Action))}
+	r.result = event.Tool != nil && event.Tool.Result != nil
+	if c := event.Command; c != nil {
+		r.output, r.exitCode, r.duration = c.Output != nil && c.Output.Text != "", c.ExitCode != nil, c.DurationMS > 0
+	}
+	r.errorType = event.Error != nil && event.Error.Type != ""
+	r.diff = event.File != nil && event.File.Diff != nil && event.File.Diff.Text != ""
+	return r
+}
+
+func toolReportOf(event Event) toolReport {
+	r := toolReport{action: strings.ToLower(strings.TrimSpace(event.Event.Action))}
+	r.result = event.GenAI != nil && event.GenAI.Tool != nil && event.GenAI.Tool.Call != nil && event.GenAI.Tool.Call.Result != nil
+	if c := event.Command; c != nil {
+		r.output, r.exitCode, r.duration = c.Output != "", c.ExitCode != nil, c.DurationMS > 0
+	}
+	r.errorType = event.Error != nil && event.Error.Type != ""
+	r.diff = event.File != nil && event.File.Diff != ""
+	return r
+}
+
 // traceToolInvocation reports an event that names a tool call before it runs.
 func traceToolInvocation(event TraceEventV1) bool {
-	switch strings.ToLower(strings.TrimSpace(event.Action)) {
-	case "tool.invoked", "tool.started", "tool.call", "tool.execute.before", "tool.execution_start",
-		"command.invoked", "command.execute.before", "mcp.tool_call":
-		// The hook adapter also labels a post-tool event tool.invoked for tools it has no more
-		// specific action for (WebFetch, Task, Grep, ...). That event carries the finished call's
-		// result, and is a completion.
-		return !traceCompletionEvidence(event)
-	}
-	return false
+	return traceToolReport(event).invocation()
 }
 
 // traceToolCompletion reports an event that says a tool call finished: its action says so, or it
 // carries what only a finished call has (a result, output, an exit code, a diff, an error).
 func traceToolCompletion(event TraceEventV1) bool {
-	switch strings.ToLower(strings.TrimSpace(event.Action)) {
-	case "tool.completed", "tool.failed", "tool.execute.after", "tool.execution_complete", "tool.result":
-		return true
-	}
-	if event.File != nil && event.File.Diff != nil && event.File.Diff.Text != "" {
-		return true
-	}
-	return traceCompletionEvidence(event)
-}
-
-// traceCompletionEvidence reports an event that carries what only a finished call has: a result,
-// command output or exit code, or an error. A diff is not evidence on its own, because an edit's
-// invocation can carry the patch it is about to apply.
-func traceCompletionEvidence(event TraceEventV1) bool {
-	if event.Tool != nil && event.Tool.Result != nil {
-		return true
-	}
-	if event.Command != nil && ((event.Command.Output != nil && event.Command.Output.Text != "") || event.Command.ExitCode != nil || event.Command.DurationMS > 0) {
-		return true
-	}
-	return event.Error != nil && event.Error.Type != ""
+	return traceToolReport(event).completion()
 }
 
 func (b *traceMessageBuilder) add(event TraceEventV1) {
@@ -520,7 +575,7 @@ func (b *traceMessageBuilder) appendText(event TraceEventV1, role, kind, partTyp
 
 func (b *traceMessageBuilder) addTool(event TraceEventV1) {
 	toolName := traceMessageToolName(event)
-	callID := b.callKey(strings.TrimSpace(event.ToolCallID), event, toolName)
+	callID := b.callKey(b.occurrenceKey(event), event, toolName)
 	invocation := traceToolInvocation(event)
 	explicit := invocation
 	completion := !invocation && traceToolCompletion(event)
@@ -611,6 +666,25 @@ func (b *traceMessageBuilder) addTool(event TraceEventV1) {
 	result := traceToolResultContent(event, callID, toolName)
 	b.append(event, TraceRoleAssistant, TraceMessageKindToolResult, traceToolResultText(result), TraceMessagePartV1{Type: TracePartToolResult, Content: result})
 	b.results[callID] = result
+}
+
+// occurrenceKey is the key an event's call is held under by its runtime call id. A runtime that
+// reuses call ids names several calls with one; BuildShareBundle gives the events of the second and
+// later calls ids of their own and keeps the id each derives from in source_event_id. Such an
+// invocation opens a call of its own under the id unless the latest one is still waiting for its
+// result, and any other such event belongs to the latest. Every other event is keyed by its call id.
+func (b *traceMessageBuilder) occurrenceKey(event TraceEventV1) string {
+	callID := strings.TrimSpace(event.ToolCallID)
+	if callID == "" || event.SourceEventID == "" || event.SourceEventID == event.ID {
+		return callID
+	}
+	later := b.laterCalls[callID]
+	if later.key == "" || (traceToolInvocation(event) && b.results[later.key] != nil) {
+		later.count++
+		later.key = callID + "@" + strconv.Itoa(later.count+1)
+		b.laterCalls[callID] = later
+	}
+	return later.key
 }
 
 // targetKey is the key of the call an event that names callID's call belongs to: callID itself

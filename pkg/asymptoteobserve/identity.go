@@ -6,25 +6,26 @@ import (
 	"encoding/json"
 	"io"
 	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
 )
 
-// ToolCallIDKeys are the names a runtime uses for the identifier it assigns to
-// one tool invocation, in the order Beacon prefers them.
+// ToolCallIDKeys are the top-level spellings a runtime uses for the identifier it assigns to one
+// tool invocation, in the order Beacon prefers them.
 //
-// Every supported runtime already emits this value -- Claude Code as
-// tool_use_id, Codex and OpenCode as call_id, Cline as callId -- and until this
-// list existed Beacon dropped all of them into raw, because the promotion list
-// held only the canonical OTel name that no runtime actually writes. It is the
-// one field that links a tool call to its result, an approval to the execution
-// it approved, and a hook event to the OTLP event for the same action, so it is
-// promoted to gen_ai.tool.call.id on every capture path from this single list.
+// Claude Code writes it as tool_use_id, Codex and OpenCode as call_id, Copilot as toolCallId. It
+// is the one field that links a tool call to its result, an approval to the execution it
+// approved, and a hook event to the OTLP event for the same action, so it is promoted to
+// gen_ai.tool.call.id on every capture path from this single list. A runtime that nests its id
+// below the top level (Cline's toolCall.toolCallId, Hermes's extra.tool_call_id) states where in
+// its key contract row (actionContract.envelopeCallIDs), read by ToolCallIDFromEnvelope; whether
+// the id names one call is the contract's too.
 //
-// Order matters: the canonical names come first so an explicitly mapped value
-// always beats a runtime-native one, and the runtime-native names follow in no
-// significant order because no payload carries two of them.
+// Order matters: the canonical names come first so an explicitly mapped value always beats a
+// runtime-native one, and the runtime-native names follow in no significant order because no
+// payload carries two of them.
 var ToolCallIDKeys = []string{
 	"gen_ai.tool.call.id",
 	"beacon.gen_ai.tool.call.id",
@@ -43,38 +44,30 @@ var ToolCallIDKeys = []string{
 	"cursor.grok_bot.tool_call.id",
 }
 
-// PromptIDKeys are the names a runtime uses for the identifier it assigns to one
-// user prompt and all the work done for it, until the next prompt -- what a
-// person would call a turn. They are promoted to prompt.id on every capture
-// path from this single list, the way ToolCallIDKeys is promoted to
+// PromptIDKeys are the spellings runtimes use for the identifier of one user prompt and all the
+// work done for it, until the next prompt -- what a person would call a turn. They are promoted to
+// prompt.id on every capture path from this single list, the way ToolCallIDKeys is promoted to
 // gen_ai.tool.call.id.
 //
-// OpenTelemetry's GenAI conventions define no attribute for this, so the field
-// takes the name the runtimes themselves use: Claude Code's prompt.id, which it
-// documents as correlating "a user prompt with all subsequent events until the
-// next prompt", and which Gemini CLI spells prompt_id with the same meaning.
+// OpenTelemetry's GenAI conventions define no attribute for this, so the field takes Claude Code's
+// name, prompt.id. The spellings and who writes them:
 //
-// A spelling belongs here only when the runtime's value means exactly that.
-// Each entry names the runtime that writes it and the evidence:
-//
-//   - prompt.id: Claude Code OTLP events. The same UUID is written as promptId
-//     on the transcript's prompt and tool-result entries.
-//   - promptId: Claude Code session transcripts, and Grok Build 2.x hooks
-//     (user_prompt_submit, stop), where it is the turnId Grok's usage.json
-//     records for the same turn.
-//   - prompt_id: Gemini CLI OTLP events.
+//   - prompt.id: Claude Code OTLP events.
+//   - promptId: Claude Code session transcripts; Grok Build 2.x hooks (user_prompt_submit, stop),
+//     where it is the turnId Grok's usage.json records for the same turn.
+//   - prompt_id: Claude Code, Qwen Code and Devin hooks; Gemini CLI and Devin OTLP events.
 //   - turn.id: Codex OTLP turn spans.
-//   - turn_id: Codex hooks ("the active Codex turn id" on every turn-scoped
-//     hook) and Muse Code hooks. Kimi Code's turn_id is a per-agent counter
-//     that names no one prompt, and the hook adapter does not read it.
-//   - generation_id: Cursor hooks ("the current generation that changes with
-//     every user message"; conversation_id is the session).
+//   - turn_id: Codex and Muse Code hooks.
+//   - generation_id: Cursor hooks (conversation_id is the session).
 //
-// GitHub Copilot's turn ids are deliberately absent: Copilot opens a new turn
-// for each model call inside one prompt, so its turn id is finer than a prompt.
+// The list says only what a field is called. Whether a runtime's value names one prompt is its key
+// contract's call (actionContracts): Codex's turn_id and Gemini CLI's prompt_id are written here but
+// not trusted to identify a prompt, and Kimi Code's turn_id, a per-agent counter, is not read at
+// all (PromptIDFromEnvelope). GitHub Copilot's turn ids are absent: Copilot opens a turn for each
+// model call inside one prompt, so its turn id is finer than a prompt.
 //
-// Canonical names come first so an explicitly mapped value always beats a
-// runtime-native one; no payload carries two of the native names.
+// Canonical names come first so an explicitly mapped value always beats a runtime-native one; no
+// payload carries two of the native names.
 var PromptIDKeys = []string{
 	"prompt.id",
 	"beacon.prompt.id",
@@ -87,12 +80,20 @@ var PromptIDKeys = []string{
 
 // PromptIDFrom reads the first prompt identifier in m under PromptIDKeys.
 //
-// Strings are trimmed. Integral numbers are accepted and rendered in base 10,
-// because a decoded JSON payload holds a numbered id as a float64. Anything
-// else -- a fractional number, an object, a bool -- is not an identifier and is
-// skipped.
+// Strings are trimmed. Integral numbers are accepted and rendered in base 10, because a decoded
+// JSON payload holds every number as a float64 and the spelling, not the type, says what a field
+// names; whether a runtime's numbered id names one prompt is its key contract's call. Anything
+// else -- a fractional number, an object, a bool -- is not an identifier and is skipped.
 func PromptIDFrom(m map[string]interface{}) string {
+	return promptIDFrom(m, nil)
+}
+
+// promptIDFrom is PromptIDFrom without the spellings in skip.
+func promptIDFrom(m map[string]interface{}, skip []string) string {
 	for _, key := range PromptIDKeys {
+		if slices.Contains(skip, key) {
+			continue
+		}
 		if id := identifierString(m[key]); id != "" {
 			return id
 		}
@@ -211,18 +212,8 @@ func EventIDForLine(line []byte) string {
 // An event that does not serialize has no line to name; it gets a call identity when it has one
 // and the empty string otherwise.
 func EventID(event Event) string {
-	action := jsonFieldString(event.Event.Action)
-	var callID, session string
-	if g := event.GenAI; g != nil && g.Tool != nil && g.Tool.Call != nil {
-		callID = jsonFieldString(g.Tool.Call.ID)
-	}
-	if callID != "" {
-		if target := eventDedupeTarget(action, &event); target != "" {
-			if event.Session != nil {
-				session = jsonFieldString(event.Session.ID)
-			}
-			return eventUUID("call", session+"\x00"+strings.ToLower(action)+"\x00"+target+"\x00"+callID)
-		}
+	if key := callKey(event); key != "" {
+		return eventUUID("call", key)
 	}
 	event.Event.ID = ""
 	line, err := json.Marshal(event)
@@ -230,6 +221,30 @@ func EventID(event Event) string {
 		return ""
 	}
 	return eventUUID("content", string(line))
+}
+
+// callKey is the name a call-keyed event.id hashes: the session, the action, the target the event
+// acts on (with tool.argument, when it names one) and the runtime's call id, read as the written
+// line presents them -- the struct twin of what EventIDForLine reads from a line. It is "" for an
+// event that names no call or no target, whose event.id is a content digest.
+func callKey(event Event) string {
+	var callID string
+	if g := event.GenAI; g != nil && g.Tool != nil && g.Tool.Call != nil {
+		callID = jsonFieldString(g.Tool.Call.ID)
+	}
+	if callID == "" {
+		return ""
+	}
+	action := jsonFieldString(event.Event.Action)
+	target := eventDedupeTarget(action, &event)
+	if target == "" {
+		return ""
+	}
+	var session string
+	if event.Session != nil {
+		session = jsonFieldString(event.Session.ID)
+	}
+	return session + "\x00" + strings.ToLower(action) + "\x00" + target + "\x00" + callID
 }
 
 // jsonFieldString is a string field as EventIDForLine reads it back from the serialized event.
@@ -282,7 +297,7 @@ func eventActionTarget(action string, event *Event) string {
 			toolCommand = str(event.Tool.Command)
 		}
 		return canonicalLiteralTarget("command", command, toolCommand)
-	case "file.read", "file.modified":
+	case "file.read", "file.modified", "file.created", "file.deleted":
 		var path string
 		if event.File != nil {
 			path = str(event.File.Path)

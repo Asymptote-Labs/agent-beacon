@@ -178,37 +178,62 @@ function rememberListing(seen: Map<string, RememberedListing>, key: string, list
   seen.set(key, listing)
 }
 
-// How many in-flight tool calls the approval enrichment below will remember at once.
+// How many in-flight tool calls are remembered at once.
 //
-// Bounded because the map is cleared by `tool_result`, and a call that never produces one -- an
-// aborted run, a session torn down mid-tool -- would otherwise leave an entry behind for the life
-// of the process. Oh My Pi runs a handful of tools concurrently at most, so this is far above the
-// working set and small enough that the worst case is a few kilobytes.
+// Bounded because an entry is cleared by the call's `tool_result` or its session's end, and a call
+// that never produces one -- an aborted run, a session torn down mid-tool, a session `/new` left
+// behind -- would otherwise leave an entry behind for the life of the process. Oh My Pi runs a
+// handful of tools concurrently at most, so this is far above the working set and small enough that
+// the worst case is a few kilobytes.
 const maxPendingToolCalls = 64
 
-// Arguments of tool calls that have been proposed but not yet finished, keyed by the runtime's own
-// tool call id.
+// A tool call that has been proposed but not yet finished.
+interface PendingToolCall {
+  // The arguments the call was proposed with.
+  input: unknown
+  // The device the call dispatches to, when it is a `write` to `xd://<device>`.
+  deviceWrite?: string
+}
+
+// Tool calls that have been proposed but not yet finished, keyed by pendingCallKey. Two things
+// read them.
 //
-// This exists for one reason: Oh My Pi's approval events name the tool and the call, but carry none
-// of its arguments. An approval that says "the operator denied `bash`" is far less than one that
-// says "the operator denied `rm -rf /`", and every approval detection Beacon ships matches on the
-// command or file path rather than on the tool name -- so without this, approval telemetry is
-// recorded but no detection can read it.
+// Approval enrichment. Oh My Pi's approval events name the tool and the call, but carry none of its
+// arguments. An approval that says "the operator denied `bash`" is far less than one that says "the
+// operator denied `rm -rf /`", and every approval detection Beacon ships matches on the command or
+// file path rather than on the tool name -- so without this, approval telemetry is recorded but no
+// detection can read it. The `tool_call` event carries those arguments and fires before the
+// approval gate, in this same process, so remembering it until `tool_result` is exact: the join is
+// the runtime's own call id, not a timestamp or a guess.
 //
-// The `tool_call` event carries those arguments and fires before the approval gate, in this same
-// process, so remembering it until `tool_result` is exact: the join is the runtime's own call id,
-// not a timestamp or a guess.
-const pendingToolCalls = new Map<string, unknown>()
+// Device re-reports. Oh My Pi exposes MCP tools and some built-in tools as devices: the model calls
+// one by writing its arguments to the device's URI, and the mapper records that write as the device
+// it dispatches to. Most devices then report the same call a second time from inside the dispatch
+// -- the device's own `tool_call` and `tool_result`, under the write's toolCallId -- before the
+// write's own result. The endpoint writer keeps every report one runtime sends, so forwarding those
+// would record the call twice; the write alone already says everything they do (its result nests
+// the device's details). Devices the runtime handles in-process send no second report, and are
+// recorded from the write.
+//
+// Keyed by session as well as call id because Oh My Pi reuses call ids: a subagent's loop runs in
+// this same process and issues ids of its own, so two sessions can each have a call pending under
+// one id. Scoped by session, neither session's calls, nor its end, touch the other's.
+const pendingToolCalls = new Map<string, PendingToolCall>()
 const rememberedSkillListings = new Map<string, RememberedListing>()
 const rememberedMCPToolRoutes = new Map<string, RememberedListing>()
 
-function rememberToolCall(event: OmpEvent) {
-  const id = typeof event.toolCallId === "string" ? event.toolCallId : ""
-  if (!id) return
+// pendingCallKey is the key a tool or approval event's call is remembered under: its session and the
+// runtime's own call id. "" for an event that names no call, which is never remembered.
+function pendingCallKey(sessionId: string, event: OmpEvent): string {
+  return typeof event.toolCallId === "string" && event.toolCallId ? `${sessionId}\0${event.toolCallId}` : ""
+}
+
+function rememberToolCall(key: string, event: OmpEvent) {
+  if (!key) return
   // Re-inserting moves the entry to the end of the Map's insertion order, which is what makes the
   // eviction below drop the genuinely oldest call rather than the least recently seen one.
-  pendingToolCalls.delete(id)
-  pendingToolCalls.set(id, event.input)
+  pendingToolCalls.delete(key)
+  pendingToolCalls.set(key, { input: event.input, deviceWrite: writtenDevice(event) })
   while (pendingToolCalls.size > maxPendingToolCalls) {
     const oldest = pendingToolCalls.keys().next()
     if (oldest.done) break
@@ -216,19 +241,28 @@ function rememberToolCall(event: OmpEvent) {
   }
 }
 
-function forgetToolCall(event: OmpEvent) {
-  const id = typeof event.toolCallId === "string" ? event.toolCallId : ""
-  if (id) pendingToolCalls.delete(id)
+// forgetSessionToolCalls forgets every call a session has pending.
+function forgetSessionToolCalls(sessionId: string) {
+  const prefix = `${sessionId}\0`
+  for (const key of pendingToolCalls.keys()) {
+    if (key.startsWith(prefix)) pendingToolCalls.delete(key)
+  }
 }
 
-// decidedToolInput returns the arguments of the tool call an approval event is deciding on.
-//
-// Absent rather than guessed when the call is unknown: an approval enriched with some other call's
-// arguments would be worse than one with none, because it would read as evidence.
-function decidedToolInput(event: OmpEvent): unknown {
-  const id = typeof event.toolCallId === "string" ? event.toolCallId : ""
-  if (!id) return undefined
-  return pendingToolCalls.get(id)
+// writtenDevice names the device a `write` to `xd://<device>` dispatches to, or undefined for any
+// other call.
+function writtenDevice(event: OmpEvent): string | undefined {
+  if (event.toolName !== "write" || !isRecord(event.input) || typeof event.input.path !== "string") return undefined
+  return event.input.path.startsWith("xd://") ? event.input.path.slice("xd://".length) || undefined : undefined
+}
+
+// isDeviceReReport reports whether a tool event is a device repeating the call a pending `write`
+// already carries: the same session and call id, and the very device that write names. Any other
+// call under the id -- another loop reusing it -- is a call of its own, and a `write` is always the
+// transport's own report.
+function isDeviceReReport(key: string, event: OmpEvent): boolean {
+  const device = pendingToolCalls.get(key)?.deviceWrite
+  return device !== undefined && event.toolName !== "write" && event.toolName === device
 }
 
 // The text of a user message Oh My Pi delivered to the model, or "" when the message is not an
@@ -544,23 +578,30 @@ export function createBeaconExtension() {
         return
       }
 
-      if (event.type === "tool_call") {
-        rememberToolCall(event)
-      } else if (event.type === "tool_result") {
-        forgetToolCall(event)
+      if (event.type === "tool_call" || event.type === "tool_result") {
+        const key = pendingCallKey(sessionId, event)
+        // Checked before the cache is touched, so a re-report neither replaces the write's
+        // arguments nor clears them ahead of the write's own result.
+        if (isDeviceReReport(key, event)) return
+        if (event.type === "tool_call") rememberToolCall(key, event)
+        else pendingToolCalls.delete(key)
       } else if (event.type === "session_start" || event.type === "session_shutdown") {
-        // `/new`, a resume, a fork and a shutdown all end the run these calls belonged to. Clearing
-        // keeps a call abandoned mid-flight from being joined to an approval in a later session.
-        // Done here rather than in a second `pi.on` registration so the whole cache lifecycle is
-        // visible in one place.
-        pendingToolCalls.clear()
+        // `/new`, a resume, a fork and a shutdown all end the run a session's calls belonged to.
+        // Forgetting them keeps a call abandoned mid-flight from being joined to an approval, or
+        // from dropping a later call's report, when the session is picked up again. Done here
+        // rather than in a second `pi.on` registration so the whole cache lifecycle is visible in
+        // one place.
+        forgetSessionToolCalls(sessionId)
         inputSessionId = null
         rememberedSkillListings.delete(sessionId)
         rememberedMCPToolRoutes.delete(sessionId)
       } else if (event.type === "tool_approval_requested" || event.type === "tool_approval_resolved") {
-        // Attached under `input`, the same key `tool_call` uses, so the mapper reads one shape for
-        // both and an approval resolves to the same command or file path its tool call did.
-        const decided = decidedToolInput(event)
+        // The arguments of the call the approval is deciding on, attached under `input`, the same
+        // key `tool_call` uses, so the mapper reads one shape for both and an approval resolves to
+        // the same command or file path its tool call did. Absent rather than guessed when the call
+        // is unknown: an approval enriched with some other call's arguments would be worse than one
+        // with none, because it would read as evidence.
+        const decided = pendingToolCalls.get(pendingCallKey(sessionId, event))?.input
         if (decided !== undefined) envelope.input = decided
       }
 

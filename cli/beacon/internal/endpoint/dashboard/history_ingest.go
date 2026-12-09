@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"io/fs"
 	"math"
@@ -52,14 +53,14 @@ type fileCheckpoint struct {
 }
 
 // snapshotLogFiles opens every file the rotation keeps of a runtime log (retainedSources), not
-// only the local view, while holding the writers' lock shared, so no rotation can land between
-// listing the files and opening them. The files are read after the lock is released, each up to
-// the size it had here, and a catch-up reads only what each gained since the last one.
+// only the local view, oldest first, while holding the writers' lock shared, so no rotation can
+// land between listing the files and opening them. The files are read after the lock is released,
+// each up to the size it had here, and a catch-up reads only what each gained since the last one.
 func snapshotLogFiles(logPath string) ([]logFile, error) {
 	unlock := lockLogShared(logPath)
 	defer unlock()
 	var files []logFile
-	for _, source := range retainedSources(logPath) {
+	for _, source := range oldestFirst(retainedSources(logPath)) {
 		f, err := openLogFile(source.path)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
@@ -84,14 +85,6 @@ func snapshotLogFiles(logPath string) ([]logFile, error) {
 		}
 		files = append(files, lf)
 	}
-	// Oldest first: the highest archive number, down to the live file.
-	sort.SliceStable(files, func(i, j int) bool {
-		ai, aj := files[i].archive, files[j].archive
-		if ai == 0 || aj == 0 {
-			return aj == 0 && ai != 0
-		}
-		return ai > aj
-	})
 	return files, nil
 }
 
@@ -250,6 +243,12 @@ func (s *historyStore) catchUp(logPath string, progress func(done, total int64),
 		return 0, err
 	}
 	defer pass.close()
+	repeats, err := newHistoryRepeats(tx, sourceID)
+	if err != nil {
+		return 0, err
+	}
+	defer repeats.close()
+	pass.repeats = repeats
 
 	var total, done int64
 	for _, lf := range files {
@@ -408,6 +407,9 @@ type historyPass struct {
 	insertEvent *sql.Stmt
 	insertFTS   *sql.Stmt
 	updateSeq   *sql.Stmt
+	// repeats sets aside the lines that repeat a report already read. A rebuild's passes read no
+	// lines and have none.
+	repeats *historyRepeats
 }
 
 // historyFlushEvery bounds how many new events a pass holds in memory before folding them in.
@@ -529,11 +531,29 @@ func deriveRow(record EventRecord) historyRow {
 }
 
 func (p *historyPass) add(fileKey string, offset int64, record EventRecord) error {
-	row := deriveRow(record)
+	call, compared := repeatCall(record.Event)
+	if compared {
+		// The filter reads each line once: a line the store holds is one it has read.
+		if held, err := p.repeats.holds(fileKey, offset); err != nil || held {
+			return err
+		}
+	}
 	stored, err := storedLine(record.Raw)
 	if err != nil {
 		return err
 	}
+	var key string
+	if compared {
+		var repeat bool
+		key, repeat, err = p.repeats.check(call, record.Event)
+		if err != nil {
+			return err
+		}
+		if repeat {
+			return p.repeats.setAside(call, key, fileKey, offset, compressLine(stored))
+		}
+	}
+	row := deriveRow(record)
 	idless := 0
 	if record.Event.Event.ID == "" {
 		idless = 1
@@ -551,6 +571,11 @@ func (p *historyPass) add(fileKey string, offset int64, record EventRecord) erro
 	if err != nil {
 		return err
 	}
+	if compared {
+		if err := p.repeats.file(call, key, id); err != nil {
+			return err
+		}
+	}
 	if _, err := p.insertFTS.Exec(id, row.hay); err != nil {
 		return err
 	}
@@ -561,6 +586,148 @@ func (p *historyPass) add(fileKey string, offset int64, record EventRecord) erro
 		return p.flush()
 	}
 	return nil
+}
+
+// historyRepeats reads the log through an asymptoteobserve.RepeatFilter across catch-ups, so the
+// store holds the lines a reader of the log lists (scanRecords) and sets the rest aside: a
+// line repeating a report already read -- another capture path's report of the same prompt, or of
+// the same phase of one tool call -- is not an event of any trace.
+//
+// The filter must have read every earlier line, in log order, and a catch-up reads only what the
+// log gained. Replaying the whole store into a new filter would make every catch-up as slow as a
+// rebuild, and replaying the kept lines alone would be wrong: where a runtime reuses call ids, the
+// filter counts every path's reports of an id, repeats included, to tell its calls apart. So the
+// store files what the filter has read in call_lines, by partition (asymptoteobserve.RepeatScope:
+// a prompt id or a call id), and a pass gives the filter a partition's earlier lines, in the order
+// they were read, the first time it meets the partition. That is all the filter would have learned
+// of it from the whole log: it compares a line only with lines of the same partition, by a repeat
+// key -- the action those lines name, the event.action, the session.id and the file.path -- that
+// only lines of that partition share.
+type historyRepeats struct {
+	sourceID int64
+	filter   *asymptoteobserve.RepeatFilter
+	// primed holds the calls whose earlier lines the filter has been given.
+	primed map[int64]bool
+	// kept is, for each repeat key the filter has read, the events row of the first line read
+	// under it. That line is never a repeat, so it is kept, and every later repeat of the key
+	// repeats it: a repeat is filed under it and pruned with it.
+	kept   map[string]int64
+	held   *sql.Stmt
+	lines  *sql.Stmt
+	insert *sql.Stmt
+}
+
+func newHistoryRepeats(tx *sql.Tx, sourceID int64) (*historyRepeats, error) {
+	r := &historyRepeats{sourceID: sourceID, filter: asymptoteobserve.NewRepeatFilter(), primed: map[int64]bool{}, kept: map[string]int64{}}
+	for _, stmt := range []struct {
+		dest  **sql.Stmt
+		query string
+	}{
+		{&r.held, `SELECT EXISTS (SELECT 1 FROM events WHERE source_id = ? AND file_key = ? AND offset = ?)
+			OR EXISTS (SELECT 1 FROM call_lines WHERE source_id = ? AND file_key = ? AND offset = ? AND line IS NOT NULL)`},
+		{&r.lines, `SELECT c.event_row, c.line, e.line FROM call_lines c LEFT JOIN events e ON c.line IS NULL AND e.id = c.event_row
+			WHERE c.source_id = ? AND c.call = ? ORDER BY c.id`},
+		{&r.insert, `INSERT INTO call_lines (source_id, call, event_row, file_key, offset, line) VALUES (?, ?, ?, ?, ?, ?)`},
+	} {
+		prepared, err := tx.Prepare(stmt.query)
+		if err != nil {
+			r.close()
+			return nil, err
+		}
+		*stmt.dest = prepared
+	}
+	return r, nil
+}
+
+func (r *historyRepeats) close() {
+	for _, stmt := range []*sql.Stmt{r.held, r.lines, r.insert} {
+		if stmt != nil {
+			_ = stmt.Close()
+		}
+	}
+}
+
+// repeatCall is the call a line is filed under -- the call id RepeatFilter compares it within --
+// and false for a line the filter never compares. The call id is hashed to keep the index small;
+// two ids sharing a hash only widen a replay.
+func repeatCall(event schema.Event) (int64, bool) {
+	id, compared := asymptoteobserve.RepeatScope(event)
+	if !compared {
+		return 0, false
+	}
+	hash := fnv.New64a()
+	_, _ = io.WriteString(hash, id)
+	return int64(hash.Sum64()), true
+}
+
+// holds reports whether the store already holds the line at offset of a file, kept or set aside: a
+// file read again from its start holds lines the filter has read.
+func (r *historyRepeats) holds(fileKey string, offset int64) (bool, error) {
+	var held bool
+	err := r.held.QueryRow(r.sourceID, fileKey, offset, r.sourceID, fileKey, offset).Scan(&held)
+	return held, err
+}
+
+// check is the filter's decision on event -- its repeat key and whether it repeats a report
+// already read -- first giving the filter the call's earlier lines if this pass has not.
+func (r *historyRepeats) check(call int64, event schema.Event) (string, bool, error) {
+	if !r.primed[call] {
+		r.primed[call] = true
+		if err := r.prime(call); err != nil {
+			return "", false, err
+		}
+	}
+	key, repeat := r.filter.Check(event)
+	return key, repeat, nil
+}
+
+func (r *historyRepeats) prime(call int64) error {
+	rows, err := r.lines.Query(r.sourceID, call)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var row int64
+		var repeat, kept []byte
+		if err := rows.Scan(&row, &repeat, &kept); err != nil {
+			return err
+		}
+		line := kept
+		if repeat != nil {
+			line = repeat
+		}
+		event, err := decodeStoredEvent(line)
+		if err != nil {
+			return err
+		}
+		key, _ := r.filter.Check(event)
+		if repeat == nil {
+			r.keep(key, row)
+		}
+	}
+	return rows.Err()
+}
+
+// keep notes the events row of a kept line under its repeat key, if it is the key's first.
+func (r *historyRepeats) keep(key string, row int64) {
+	if key != "" && r.kept[key] == 0 {
+		r.kept[key] = row
+	}
+}
+
+// file records a line the store keeps, at row of events, under its call.
+func (r *historyRepeats) file(call int64, key string, row int64) error {
+	r.keep(key, row)
+	_, err := r.insert.Exec(r.sourceID, call, row, nil, nil, nil)
+	return err
+}
+
+// setAside records a repeat under its call, with the kept report its key was first read on. No
+// events row holds it, so its line is kept here for the filter to read again.
+func (r *historyRepeats) setAside(call int64, key string, fileKey string, offset int64, line []byte) error {
+	_, err := r.insert.Exec(r.sourceID, call, r.kept[key], fileKey, offset, line)
+	return err
 }
 
 // flush folds every pending event into its trace.
@@ -821,71 +988,55 @@ func finishedSummaryFromState(raw string) (TraceSummaryV1, error) {
 // the stored lines, for a store written by an older projection.
 func rebuildHistoryDerived(tx *sql.Tx) error {
 	for _, stmt := range []string{
-		`INSERT INTO event_fts (event_fts) VALUES ('delete-all')`,
 		`INSERT INTO trace_fts (trace_fts) VALUES ('delete-all')`,
 		`DELETE FROM traces`,
 		`DELETE FROM trace_checkpoints`,
+		// Filed lines whose events row an older Beacon pruned without knowing call_lines.
+		`DELETE FROM call_lines WHERE event_row NOT IN (SELECT id FROM events)`,
 	} {
 		if _, err := tx.Exec(stmt); err != nil {
 			return err
 		}
 	}
-	update, err := tx.Prepare(`UPDATE events SET trace_key = ?, seq = 0, event_type = ?, event_id = ?, ts_ns = ?, ord_ts = ?, ord_seq = ?,
-		span_id = ?, parent_span_id = ?, otel_trace_id = ?, span_name = ?, hay = ? WHERE id = ?`)
+	rebuild, err := newHistoryRebuild(tx)
 	if err != nil {
 		return err
 	}
-	defer update.Close()
-	insertFTS, err := tx.Prepare(`INSERT INTO event_fts (rowid, hay) VALUES (?, ?)`)
+	defer rebuild.close()
+	// First every line read again, which may set it aside or move it to another trace.
+	rows, err := tx.Query(`SELECT DISTINCT source_id FROM events ORDER BY source_id`)
 	if err != nil {
 		return err
 	}
-	defer insertFTS.Close()
-	// First every event's derived columns, which may move it to another trace.
-	var last int64
-	for {
-		rows, err := tx.Query(`SELECT id, record_id, line FROM events WHERE id > ? ORDER BY id LIMIT 2000`, last)
+	var sources []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		sources = append(sources, id)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	for _, sourceID := range sources {
+		reread, err := rebuild.replay(sourceID)
 		if err != nil {
 			return err
 		}
-		type stored struct {
-			id       int64
-			recordID string
-			line     []byte
-		}
-		var batch []stored
-		for rows.Next() {
-			var row stored
-			if err := rows.Scan(&row.id, &row.recordID, &row.line); err != nil {
-				rows.Close()
-				return err
-			}
-			batch = append(batch, row)
-		}
-		if err := rows.Close(); err != nil {
-			return err
-		}
-		if len(batch) == 0 {
-			break
-		}
-		for _, row := range batch {
-			last = row.id
-			event, err := decodeStoredEvent(row.line)
-			if err != nil {
-				return err
-			}
-			derived := deriveRow(EventRecord{ID: row.recordID, Event: event})
-			if _, err := update.Exec(derived.traceKey, derived.eventType, derived.eventID, derived.tsNS, derived.order.ts, int64(derived.order.seq),
-				derived.spanID, derived.parentSpanID, derived.otelTraceID, derived.spanName, derived.hay, row.id); err != nil {
-				return err
-			}
-			if _, err := insertFTS.Exec(row.id, derived.hay); err != nil {
+		if reread {
+			if err := forgetHistorySource(tx, sourceID); err != nil {
 				return err
 			}
 		}
 	}
+	// The search index is the kept lines' new haystacks.
+	if _, err := tx.Exec(`INSERT INTO event_fts (event_fts) VALUES ('rebuild')`); err != nil {
+		return err
+	}
 	// Then every trace folded from its first event.
-	rows, err := tx.Query(`SELECT DISTINCT source_id, trace_key FROM events ORDER BY source_id, trace_key`)
+	rows, err = tx.Query(`SELECT DISTINCT source_id, trace_key FROM events ORDER BY source_id, trace_key`)
 	if err != nil {
 		return err
 	}
@@ -930,6 +1081,219 @@ func rebuildHistoryDerived(tx *sql.Tx) error {
 	_, err = tx.Exec(`INSERT INTO meta (key, value) VALUES ('derivation_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
 		strconv.Itoa(historyDerivationVersion))
 	return err
+}
+
+// historyRebuild reads a store's lines again, as rebuildHistoryDerived does for every source.
+type historyRebuild struct {
+	tx          *sql.Tx
+	update      *sql.Stmt
+	deleteEvent *sql.Stmt
+}
+
+func newHistoryRebuild(tx *sql.Tx) (*historyRebuild, error) {
+	b := &historyRebuild{tx: tx}
+	for _, stmt := range []struct {
+		dest  **sql.Stmt
+		query string
+	}{
+		{&b.update, `UPDATE events SET trace_key = ?, seq = 0, event_type = ?, event_id = ?, ts_ns = ?, ord_ts = ?, ord_seq = ?,
+			span_id = ?, parent_span_id = ?, otel_trace_id = ?, span_name = ?, hay = ? WHERE id = ?`},
+		{&b.deleteEvent, `DELETE FROM events WHERE id = ?`},
+	} {
+		prepared, err := tx.Prepare(stmt.query)
+		if err != nil {
+			b.close()
+			return nil, err
+		}
+		*stmt.dest = prepared
+	}
+	return b, nil
+}
+
+func (b *historyRebuild) close() {
+	for _, stmt := range []*sql.Stmt{b.update, b.deleteEvent} {
+		if stmt != nil {
+			_ = stmt.Close()
+		}
+	}
+}
+
+// replay reads a source's stored lines through a new RepeatFilter in log order, as a catch-up
+// reading the whole log would, and recomputes the derived columns of the lines it keeps. Whether a
+// line repeats is the current filter's decision, not that of the one that read it: a kept line
+// that repeats a report read before it is set aside as a catch-up would have, and every line the
+// filter compares is filed again, in the order read. The filter reads every line of the source,
+// so no call is primed from call_lines.
+//
+// A set-aside line the current filter keeps cannot become an event here -- it carries no record ID
+// or line number -- so replay stops and reports that the source must be read again from its log.
+func (b *historyRebuild) replay(sourceID int64) (bool, error) {
+	asides, err := historyAsides(b.tx, sourceID)
+	if err != nil {
+		return false, err
+	}
+	if _, err := b.tx.Exec(`DELETE FROM call_lines WHERE source_id = ? AND line IS NULL`, sourceID); err != nil {
+		return false, err
+	}
+	repeats, err := newHistoryRepeats(b.tx, sourceID)
+	if err != nil {
+		return false, err
+	}
+	defer repeats.close()
+	next := 0
+	// readAsides reads again the set-aside lines that were read before events row before, and
+	// reports whether the filter keeps one of them.
+	readAsides := func(before int64) (bool, error) {
+		for ; next < len(asides) && asides[next].after < before; next++ {
+			if kept, err := b.aside(repeats, asides[next].id); err != nil || kept {
+				return kept, err
+			}
+		}
+		return false, nil
+	}
+	type stored struct {
+		id       int64
+		recordID string
+		fileKey  string
+		offset   int64
+		line     []byte
+	}
+	var last int64
+	for {
+		// +source_id keeps the planner on the rowid, which is log order, rather than an index on
+		// source_id that would sort the source's rows again for every batch.
+		rows, err := b.tx.Query(`SELECT id, record_id, file_key, offset, line FROM events WHERE +source_id = ? AND id > ? ORDER BY id LIMIT 2000`, sourceID, last)
+		if err != nil {
+			return false, err
+		}
+		var batch []stored
+		for rows.Next() {
+			var row stored
+			if err := rows.Scan(&row.id, &row.recordID, &row.fileKey, &row.offset, &row.line); err != nil {
+				rows.Close()
+				return false, err
+			}
+			batch = append(batch, row)
+		}
+		if err := rows.Close(); err != nil {
+			return false, err
+		}
+		if len(batch) == 0 {
+			break
+		}
+		for _, row := range batch {
+			last = row.id
+			if kept, err := readAsides(row.id); err != nil || kept {
+				return kept, err
+			}
+			event, err := decodeStoredEvent(row.line)
+			if err != nil {
+				return false, err
+			}
+			call, compared := repeatCall(event)
+			var key string
+			if compared {
+				var repeat bool
+				key, repeat = repeats.filter.Check(event)
+				if repeat {
+					if _, err := b.deleteEvent.Exec(row.id); err != nil {
+						return false, err
+					}
+					if err := repeats.setAside(call, key, row.fileKey, row.offset, row.line); err != nil {
+						return false, err
+					}
+					continue
+				}
+			}
+			derived := deriveRow(EventRecord{ID: row.recordID, Event: event})
+			if _, err := b.update.Exec(derived.traceKey, derived.eventType, derived.eventID, derived.tsNS, derived.order.ts, int64(derived.order.seq),
+				derived.spanID, derived.parentSpanID, derived.otelTraceID, derived.spanName, derived.hay, row.id); err != nil {
+				return false, err
+			}
+			if compared {
+				if err := repeats.file(call, key, row.id); err != nil {
+					return false, err
+				}
+			}
+		}
+	}
+	return readAsides(math.MaxInt64)
+}
+
+// aside reads a set-aside line again, filing it anew if it still repeats a report, and reports
+// whether the filter keeps it.
+func (b *historyRebuild) aside(repeats *historyRepeats, id int64) (bool, error) {
+	var fileKey string
+	var offset int64
+	var line []byte
+	if err := b.tx.QueryRow(`SELECT file_key, offset, line FROM call_lines WHERE id = ?`, id).Scan(&fileKey, &offset, &line); err != nil {
+		return false, err
+	}
+	if _, err := b.tx.Exec(`DELETE FROM call_lines WHERE id = ?`, id); err != nil {
+		return false, err
+	}
+	event, err := decodeStoredEvent(line)
+	if err != nil {
+		return false, err
+	}
+	call, compared := repeatCall(event)
+	if !compared {
+		return true, nil
+	}
+	key, repeat := repeats.filter.Check(event)
+	if !repeat {
+		return true, nil
+	}
+	return false, repeats.setAside(call, key, fileKey, offset, line)
+}
+
+// forgetHistorySource drops what the store read of a source, so the next catch-up of its log reads
+// every file again from the start, in log order. What rotation has already deleted from the log is
+// lost with it; a rebuild does this only for a source holding a set-aside line the current repeat
+// filter keeps.
+func forgetHistorySource(tx *sql.Tx, sourceID int64) error {
+	for _, stmt := range []string{
+		`DELETE FROM call_lines WHERE source_id = ?`,
+		`DELETE FROM events WHERE source_id = ?`,
+		`DELETE FROM files WHERE source_id = ?`,
+	} {
+		if _, err := tx.Exec(stmt, sourceID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// historyAside is a set-aside line of call_lines, and the events row of the kept line filed last
+// before it (0 for none).
+type historyAside struct {
+	id, after int64
+}
+
+// historyAsides lists a source's set-aside lines in the order they were read. call_lines files
+// every line the filter compared as it was read, so the kept line filed last before a repeat
+// places it among the lines of its call.
+func historyAsides(tx *sql.Tx, sourceID int64) ([]historyAside, error) {
+	rows, err := tx.Query(`SELECT id, event_row, line IS NOT NULL FROM call_lines WHERE source_id = ? ORDER BY id`, sourceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var asides []historyAside
+	var after int64
+	for rows.Next() {
+		var id, row int64
+		var aside bool
+		if err := rows.Scan(&id, &row, &aside); err != nil {
+			return nil, err
+		}
+		if aside {
+			asides = append(asides, historyAside{id: id, after: after})
+		} else {
+			after = row
+		}
+	}
+	return asides, rows.Err()
 }
 
 // storedEventsInOrder loads every event of a trace in trace order, for a rebuild.
@@ -1094,6 +1458,10 @@ func deleteHistoryTrace(tx *sql.Tx, trace historyTraceRow) error {
 		if _, err := tx.Exec(`INSERT INTO event_fts (event_fts, rowid, hay) VALUES ('delete', ?, ?)`, row.id, row.hay); err != nil {
 			return err
 		}
+	}
+	// The trace's kept lines leave the repeat filter's index, and the repeats of them go too.
+	if _, err := tx.Exec(`DELETE FROM call_lines WHERE event_row IN (SELECT id FROM events WHERE source_id = ? AND trace_key = ?)`, trace.sourceID, trace.traceKey); err != nil {
+		return err
 	}
 	if _, err := tx.Exec(`DELETE FROM events WHERE source_id = ? AND trace_key = ?`, trace.sourceID, trace.traceKey); err != nil {
 		return err

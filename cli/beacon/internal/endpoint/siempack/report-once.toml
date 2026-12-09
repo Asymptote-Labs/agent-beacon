@@ -1,0 +1,59 @@
+# One runtime can report a prompt or a phase of a tool call more than once: Claude Code's hook, its
+# OTLP export and its transcript each write the prompt.submitted of one prompt and the
+# command.executed of one Bash call, and Beacon keeps every one for its own views to merge. This
+# forwarder sends each report once. A line whose stamped action is a prompt or a tool call is
+# compared by the fields Beacon's own views compare it by -- action.id, event.action (in lower
+# case), session.id, file.path, and whether it is a result -- and only the first line read with
+# them is sent. Unlike those views, it also folds a second line from the capture path that wrote
+# the first.
+#
+# An action that names a call before it runs (tool.invoked, mcp.tool_invoked, ...) is a result when
+# the line carries what only a finished call has: a hook labels some post-tool events tool.invoked,
+# and a transcript's mcp.tool_invoked is the call while a hook's is its result, so those are two
+# reports, not one. Every other action names one phase by itself and is never a result.
+#
+# Every other line goes around the dedupe and is sent: one that reports neither a prompt nor a tool
+# call, and every tool call line of a runtime whose call ids are reused (devin-cli, kimi_code,
+# hermes, omp, omo_senpi, vercel_fx), which Beacon does not stamp with an action because one id
+# names many calls. The last 10000 compared lines are remembered, far more than lie between two
+# capture paths' reports; the memory does not survive a restart, so a repeat read just after one
+# is sent again.
+[transforms.beacon_report]
+type = "remap"
+inputs = ["{{REPORT_ONCE_INPUT}}"]
+source = '''
+line, err = parse_json(.message)
+if err == null && is_object(line) && (line.action.kind == "tool_call" || line.action.kind == "prompt") && is_string(line.action.id) && line.action.id != "" {
+  phase = downcase(string(line.event.action) ?? "")
+  invocation = includes([
+    "tool.invoked", "tool.started", "tool.call", "tool.execute.before", "tool.execution_start",
+    "command.invoked", "command.execute.before", "mcp.tool_call", "mcp.tool_invoked",
+  ], strip_whitespace(phase))
+  result = false
+  if invocation {
+    result = !is_null(line.gen_ai.tool.call.result) ||
+      (is_string(line.command.output) && line.command.output != "") ||
+      !is_null(line.command.exit_code) ||
+      (to_float(line.command.duration_ms) ?? 0.0) > 0.0 ||
+      (is_string(line.error.type) && line.error.type != "")
+  }
+  %beacon_report = {
+    "action": line.action.id,
+    "phase": phase,
+    "session": line.session.id,
+    "file": line.file.path,
+    "result": result,
+  }
+}
+'''
+
+[transforms.beacon_report_compared]
+type = "route"
+inputs = ["beacon_report"]
+route.compared = 'exists(%beacon_report)'
+
+[transforms.beacon_report_once]
+type = "dedupe"
+inputs = ["beacon_report_compared.compared"]
+fields.match = ["%beacon_report.action", "%beacon_report.phase", "%beacon_report.session", "%beacon_report.file", "%beacon_report.result"]
+cache.num_events = 10000

@@ -52,7 +52,9 @@ func TestVectorConfigForwardsBothStreamsOverHTTPWithABearerSecret(t *testing.T) 
 			t.Fatalf("vector config missing %q:\n%s", want, got)
 		}
 	}
-	for _, forbidden := range []string{"{{LOG_PATH}}", "{{INVENTORY_LOG_PATH}}", "bcn_device", `type = "remap"`, "del("} {
+	// Standard privacy ships lines byte for byte. The shared fold's remap reads a line and writes
+	// only Vector metadata, so the transform that rewrites events is what must be absent.
+	for _, forbidden := range []string{"{{LOG_PATH}}", "{{INVENTORY_LOG_PATH}}", "{{REPORT_ONCE", "bcn_device", "[transforms.beacon_runtime_metadata]", "del("} {
 		if strings.Contains(got, forbidden) {
 			t.Fatalf("vector config must not contain %q:\n%s", forbidden, got)
 		}
@@ -358,15 +360,21 @@ func TestRuntimeSinkShipsOnlyWhatTheValidationFilterAdmits(t *testing.T) {
 		if !strings.Contains(got, filter) {
 			t.Fatalf("%s config has no validation filter over the runtime and backfill sources:\n%s", mode, got)
 		}
-		sinkInput := "[sinks.asymptote_runtime]\ntype = \"http\"\ninputs = [\"beacon_runtime_shippable\"]"
+		// The fold reads only what the filter admits, and whatever ships reads only the fold.
+		if !strings.Contains(got, "[transforms.beacon_report]\ntype = \"remap\"\ninputs = [\"beacon_runtime_shippable\"]") ||
+			strings.Count(got, `"beacon_runtime_shippable"`) != 1 {
+			t.Fatalf("%s config does not fold repeats over exactly the validation filter's lines:\n%s", mode, got)
+		}
+		folded := `inputs = ["beacon_report_once", "beacon_report_compared._unmatched"]`
+		sinkInput := "[sinks.asymptote_runtime]\ntype = \"http\"\n" + folded
 		if mode == "metadata_only" {
 			sinkInput = "[sinks.asymptote_runtime]\ntype = \"http\"\ninputs = [\"beacon_runtime_metadata\"]"
-			if !strings.Contains(got, "[transforms.beacon_runtime_metadata]\ntype = \"remap\"\ninputs = [\"beacon_runtime_shippable\"]") {
-				t.Fatalf("metadata transform reads around the validation filter:\n%s", got)
+			if !strings.Contains(got, "[transforms.beacon_runtime_metadata]\ntype = \"remap\"\n"+folded) {
+				t.Fatalf("metadata transform reads around the fold:\n%s", got)
 			}
 		}
 		if !strings.Contains(got, sinkInput) {
-			t.Fatalf("%s runtime sink reads around the validation filter:\n%s", mode, got)
+			t.Fatalf("%s runtime sink reads around the fold:\n%s", mode, got)
 		}
 	}
 }
@@ -445,10 +453,16 @@ func TestRenderedPrivacyConfigsValidateWithVector(t *testing.T) {
 			if mode == "keyed" || mode == "omit" {
 				privacy, hash = "metadata_only", mode
 			}
+			// Vector resolves secrets while validating, so the file the config names must exist, as
+			// connect writes it before it validates.
+			secrets := filepath.Join(t.TempDir(), "secrets.json")
+			if err := os.WriteFile(secrets, []byte(`{"device_key": "bcn_device_test_validate"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
 			rendered, err := RenderVectorConfig(RenderOptions{
 				LogPath:             filepath.Join(t.TempDir(), "runtime.jsonl"),
 				IngestURL:           "https://ingest.example.test",
-				SecretsFile:         filepath.Join(t.TempDir(), "secrets.json"),
+				SecretsFile:         secrets,
 				DataDir:             t.TempDir(),
 				PrivacyMode:         privacy,
 				MetadataHash:        hash,

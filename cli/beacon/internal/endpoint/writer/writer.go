@@ -95,9 +95,8 @@ func AppendEvent(event schema.Event, opts Options) (string, error) {
 	if opts.RotateArchives < 1 {
 		opts.RotateArchives = DefaultRotateArchives
 	}
-	asymptoteobserve.StampAction(&event)
 	asymptoteobserve.AttachDerivedTrace(&event)
-	event = asymptoteobserve.SanitizeEventWith(event, opts.MaxBytes, asymptoteobserve.EventSanitizeOptions{
+	event = asymptoteobserve.PrepareEventForWrite(event, opts.MaxBytes, asymptoteobserve.EventSanitizeOptions{
 		RedactSecrets: true,
 		Excerpts:      Excerpts(opts.UserMode),
 	})
@@ -262,10 +261,6 @@ func LastLine(path string) (string, error) {
 		return "", err
 	}
 	return last, nil
-}
-
-func SanitizeEvent(event schema.Event, maxBytes int) schema.Event {
-	return asymptoteobserve.SanitizeEvent(event, maxBytes)
 }
 
 // Excerpts is how the CLI's writers keep the excerpts of the texts they cut (session sync and

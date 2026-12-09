@@ -107,7 +107,7 @@ vector --config /etc/vector/beacon-rapid7.toml
 
 In managed deployments, provide `RAPID7_WEBHOOK_URL` through the Vector service environment or your MDM/secret tooling. Do not store Rapid7 webhook URLs in Beacon endpoint configuration.
 
-The template expects a Vector version with the `file` source, `remap` transform, and `http` sink. It parses each Beacon JSONL line and re-encodes the original Beacon event as JSON with newline-delimited framing so Rapid7 receives one Beacon event per line, without a Vector wrapper.
+The template expects a Vector version with the `file` source, `remap`, `route` and `dedupe` transforms, and `http` sink. It parses each Beacon JSONL line and re-encodes the original Beacon event as JSON with newline-delimited framing so Rapid7 receives one Beacon event per line, without a Vector wrapper. When two of a runtime's capture paths each log a report of one phase of a tool call, it sends the first line; see [Event identity](/telemetry-schema/normalization#event-identity) for the fields it compares and the lines it always sends.
 
 If you adapt the config or use another forwarder, it should:
 

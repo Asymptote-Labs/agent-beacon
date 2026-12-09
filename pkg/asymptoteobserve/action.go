@@ -48,25 +48,39 @@ func ValidActionKind(kind string) bool {
 	return false
 }
 
-// toolCallActions are the event actions that report a phase of one tool call. Each names the call
-// by its tool call id, so a pre-tool hook's tool.invoked and a post-tool hook's command.executed of
-// one Bash call are two reports of one action.
-var toolCallActions = map[string]bool{
-	"tool.invoked":     true,
-	"tool.completed":   true,
-	"tool.failed":      true,
-	"command.executed": true,
-	"file.read":        true,
-	"file.modified":    true,
-	"file.created":     true,
-	"file.deleted":     true,
-	"mcp.tool_invoked": true,
+// actionPhase is what one event action reports of an action: the kind of action, and how much the
+// report says about what happened. A merge takes event.action from its most specific report.
+type actionPhase struct {
+	kind string
+	rank int
 }
 
-var approvalActions = map[string]bool{
-	"approval.requested": true,
-	"approval.allowed":   true,
-	"approval.denied":    true,
+// actionPhases are the event actions that report a phase of one tool call or one approval -- the
+// one table every reader of those actions derives from: ActionOf names their actions, MergeReports
+// ranks them, and writers compare their reports by target. Each names its call by its tool call
+// id, so a pre-tool hook's tool.invoked and a post-tool hook's command.executed of one Bash call
+// are two reports of one action. A tool call's result (command.executed, file.*, mcp.tool_invoked)
+// outranks its failure, its completion and its invocation; an approval's denial its grant and its
+// request.
+var actionPhases = map[string]actionPhase{
+	"tool.invoked":       {ActionKindToolCall, 1},
+	"tool.completed":     {ActionKindToolCall, 2},
+	"tool.failed":        {ActionKindToolCall, 3},
+	"command.executed":   {ActionKindToolCall, 4},
+	"file.read":          {ActionKindToolCall, 4},
+	"file.modified":      {ActionKindToolCall, 4},
+	"file.created":       {ActionKindToolCall, 4},
+	"file.deleted":       {ActionKindToolCall, 4},
+	"mcp.tool_invoked":   {ActionKindToolCall, 4},
+	"approval.requested": {ActionKindApproval, 1},
+	"approval.allowed":   {ActionKindApproval, 2},
+	"approval.denied":    {ActionKindApproval, 3},
+}
+
+// phaseOf is the phase an event action reports, if it reports one.
+func phaseOf(action string) (actionPhase, bool) {
+	phase, ok := actionPhases[strings.ToLower(strings.TrimSpace(action))]
+	return phase, ok
 }
 
 // replyActions report what a model request said. Its text and reasoning arrive in blocks or chunks
@@ -83,50 +97,52 @@ var replyActions = map[string]bool{
 // capture path's report of one action, and it is meant to run before sanitizing: an identifier is
 // read as the runtime wrote it.
 func ActionOf(event Event) *ActionInfo {
-	harness := actionHarness(event.Harness.Name)
+	harness := ActionHarness(event.Harness.Name)
 	contract, ok := actionContracts[harness]
 	if !ok {
 		return nil
 	}
-	action := strings.ToLower(strings.TrimSpace(event.Event.Action))
+	// Identifiers are read as the written line presents them (jsonFieldString), so ActionOf names
+	// the same action before writing and over the line read back.
+	action := jsonFieldString(event.Event.Action)
 	session := ""
 	if event.Session != nil {
-		session = strings.TrimSpace(event.Session.ID)
+		session = jsonFieldString(event.Session.ID)
 	}
-	switch {
-	case action == "prompt.submitted":
+	if strings.EqualFold(action, "prompt.submitted") {
 		if event.Prompt == nil || !contract.promptIDs {
 			return nil
 		}
-		id := strings.TrimSpace(event.Prompt.ID)
+		id := jsonFieldString(event.Prompt.ID)
 		if id == "" || session == "" || (contract.promptValid != nil && !contract.promptValid(id, session)) {
 			return nil
 		}
 		return newAction(ActionKindPrompt, harness, session, id)
-	case toolCallActions[action] || approvalActions[action]:
-		id := ToolCallID(&event)
+	}
+	if phase, ok := phaseOf(action); ok {
+		id := jsonFieldString(ToolCallID(&event))
 		if id == "" || session == "" || contract.calls == callIDsNone {
 			return nil
 		}
 		if contract.excludeCall != nil && contract.excludeCall(id) {
 			return nil
 		}
-		if approvalActions[action] {
+		if phase.kind == ActionKindApproval {
 			return newAction(ActionKindApproval, harness, session, id)
 		}
 		// A gateway call that names several targets is one event per target, each with the
 		// argument it was read from: the parts of one call stay apart.
 		if event.Tool != nil {
-			if argument := strings.TrimSpace(event.Tool.Argument); argument != "" {
+			if argument := jsonFieldString(event.Tool.Argument); argument != "" {
 				return newAction(ActionKindToolCall, harness, session, id, argument)
 			}
 		}
 		return newAction(ActionKindToolCall, harness, session, id)
 	}
-	if !contract.requestIDs || replyActions[action] || readOffTheWire(&event) || event.GenAI == nil || event.GenAI.Response == nil || event.GenAI.Usage == nil {
+	if !contract.requestIDs || replyActions[strings.ToLower(action)] || readOffTheWire(&event) || event.GenAI == nil || event.GenAI.Response == nil || event.GenAI.Usage == nil {
 		return nil
 	}
-	request := strings.TrimSpace(event.GenAI.Response.ID)
+	request := jsonFieldString(event.GenAI.Response.ID)
 	if request == "" {
 		return nil
 	}
@@ -151,9 +167,32 @@ func readOffTheWire(event *Event) bool {
 	return false
 }
 
+// Valid reports whether a names an action: an id, and a kind ActionOf assigns.
+func (a *ActionInfo) Valid() bool {
+	return a != nil && strings.TrimSpace(a.ID) != "" && ValidActionKind(a.Kind)
+}
+
+// stampedAction is the action a writer records on event's line: ActionOf's, unless its id does not
+// name one action. Where a runtime issues one tool call id to several calls (callIDsReused), the
+// id names all of them, and only a reader that follows the log in order tells them apart
+// (ActionGrouper); a field on the line would claim every call of the id is one action.
+func stampedAction(event Event) *ActionInfo {
+	action := ActionOf(event)
+	if action != nil && action.Kind != ActionKindPrompt && action.Kind != ActionKindModelRequest &&
+		actionCallIDTrust(event.Harness.Name) == callIDsReused {
+		return nil
+	}
+	return action
+}
+
 // ActionOfMap is ActionOf for an event still held as a map, as the hook adapter builds its
-// events. It reads the same fields ActionOf reads and nothing else.
+// events.
 func ActionOfMap(event map[string]interface{}) *ActionInfo {
+	return ActionOf(eventForAction(event))
+}
+
+// eventForAction is the part of a map-built event ActionOf reads, and nothing else.
+func eventForAction(event map[string]interface{}) Event {
 	stub := Event{
 		Event:   EventInfo{Action: nestedString(event, "event", "action")},
 		Harness: HarnessInfo{Name: nestedString(event, "harness", "name"), CollectionMethod: nestedString(event, "harness", "collection_method")},
@@ -168,7 +207,7 @@ func ActionOfMap(event map[string]interface{}) *ActionInfo {
 	if genAI, ok := event["gen_ai"].(map[string]interface{}); ok && genAI["usage"] != nil {
 		stub.GenAI.Usage = &GenAIUsageInfo{}
 	}
-	return ActionOf(stub)
+	return stub
 }
 
 // StampAction names the action event reports, unless the event already names one: a line a writer
@@ -177,7 +216,7 @@ func StampAction(event *Event) {
 	if event == nil || event.Action != nil {
 		return
 	}
-	event.Action = ActionOf(*event)
+	event.Action = stampedAction(*event)
 }
 
 // StampReplay names the action of a report the runtime copied into event's session from session
@@ -193,7 +232,7 @@ func StampReplay(event *Event, origin string) {
 	}
 	original := *event
 	original.Session = &SessionInfo{ID: origin}
-	if action := ActionOf(original); action != nil {
+	if action := stampedAction(original); action != nil {
 		action.ReplayOf = origin
 		event.Action = action
 	}
@@ -207,9 +246,31 @@ func StampActionMap(event map[string]interface{}) {
 	if _, ok := event["action"]; ok {
 		return
 	}
-	if action := ActionOfMap(event); action != nil {
+	if action := stampedAction(eventForAction(event)); action != nil {
 		event["action"] = map[string]interface{}{"id": action.ID, "kind": action.Kind}
 	}
+}
+
+// RederiveActionMap replaces event's action block with the one a writer derives from the event
+// itself, for a line whose sender is not trusted to name actions: a restricted-mode socket peer,
+// which could otherwise merge its report into an action another account's reports name. A replay
+// mark survives only when the session it names derives the action the block claimed, as
+// StampReplay derives it -- what a session sync legitimately sends for a fork's copied record.
+func RederiveActionMap(event map[string]interface{}) {
+	if event == nil {
+		return
+	}
+	sent, _ := event["action"].(map[string]interface{})
+	delete(event, "action")
+	if origin := strings.TrimSpace(nestedString(sent, "replay_of")); origin != "" {
+		copied := eventForAction(event)
+		StampReplay(&copied, origin)
+		if a := copied.Action; a != nil && a.ID == strings.TrimSpace(nestedString(sent, "id")) {
+			event["action"] = map[string]interface{}{"id": a.ID, "kind": a.Kind, "replay_of": a.ReplayOf}
+			return
+		}
+	}
+	StampActionMap(event)
 }
 
 func newAction(kind, harness string, parts ...string) *ActionInfo {
@@ -220,9 +281,10 @@ func newAction(kind, harness string, parts ...string) *ActionInfo {
 	return &ActionInfo{ID: eventUUID("action", name), Kind: kind}
 }
 
-// actionHarness is the canonical harness name an action is scoped by. A runtime the normalizer
-// does not know keeps its own name, lowercased so one runtime's spellings scope alike.
-func actionHarness(name string) string {
+// ActionHarness is the canonical harness name an action is scoped by: one name per runtime, the
+// one every reader that groups or compares by runtime uses. A runtime the normalizer does not know
+// keeps its own name, lowercased so one runtime's spellings scope alike.
+func ActionHarness(name string) string {
 	harness := strings.ToLower(strings.TrimSpace(NormalizeHarnessName(name)))
 	if alias, ok := actionHarnessAliases[harness]; ok {
 		return alias

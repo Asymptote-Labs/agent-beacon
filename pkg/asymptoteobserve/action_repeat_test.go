@@ -1,0 +1,233 @@
+package asymptoteobserve
+
+import "testing"
+
+func repeatReport(harness, method, action, id, callID string) Event {
+	e := withActionCall(actionEvent(harness, method, action, "s1"), callID)
+	e.Event.ID = id
+	return e
+}
+
+func repeatsOf(log []Event) []bool {
+	filter := NewRepeatFilter()
+	out := make([]bool, len(log))
+	for i, e := range log {
+		out[i] = filter.Repeats(e)
+	}
+	return out
+}
+
+func sameRepeats(got, want []bool) bool {
+	if len(got) != len(want) {
+		return false
+	}
+	for i := range got {
+		if got[i] != want[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// A line reader sees one report per phase of a call: the export's command.executed repeats the
+// hook's, written under the same call-keyed event.id, while the invocation is another report.
+func TestRepeatFilterSkipsAnotherPathsReportOfOnePhase(t *testing.T) {
+	log := []Event{
+		repeatReport("claude_code", CollectionMethodHook, "tool.invoked", "e-invoked", "toolu_1"),
+		repeatReport("claude_code", CollectionMethodHook, "command.executed", "e-executed", "toolu_1"),
+		repeatReport("claude_code", CollectionMethodOTLP, "command.executed", "e-executed", "toolu_1"),
+		repeatReport("claude_code", CollectionMethodHook, "command.executed", "e-other", "toolu_2"),
+	}
+	if got, want := repeatsOf(log), []bool{false, false, true, false}; !sameRepeats(got, want) {
+		t.Fatalf("repeats = %v, want %v", got, want)
+	}
+}
+
+// Devin reuses read_12 for two reads of one file, so both calls' reports carry one event.id. The
+// second call is not a repeat; the store's report of either call is.
+func TestRepeatFilterKeepsTheNextCallOfAReusedID(t *testing.T) {
+	report := func(method, action string) Event {
+		return repeatReport("devin-cli", method, action, "e-"+action, "read_12")
+	}
+	log := []Event{
+		report(CollectionMethodHook, "tool.invoked"), report(CollectionMethodHook, "file.read"),
+		report(CollectionMethodHook, "tool.invoked"), report(CollectionMethodHook, "file.read"),
+		report(CollectionMethodPoll, "tool.invoked"), report(CollectionMethodPoll, "file.read"),
+		report(CollectionMethodPoll, "tool.invoked"), report(CollectionMethodPoll, "file.read"),
+	}
+	if got, want := repeatsOf(log), []bool{false, false, false, false, true, true, true, true}; !sameRepeats(got, want) {
+		t.Fatalf("repeats = %v, want %v", got, want)
+	}
+}
+
+// A session sync names its lines by their place in the transcript, not by the call, so the hook's
+// and the sync's report of one phase carry different event.ids and are still one report.
+func TestRepeatFilterSkipsAnotherPathsReportUnderItsOwnEventID(t *testing.T) {
+	log := []Event{
+		repeatReport("claude_code", CollectionMethodHook, "command.executed", "e-hook", "toolu_1"),
+		repeatReport("claude_code", CollectionMethodPoll, "command.executed", "e-sync", "toolu_1"),
+	}
+	if got, want := repeatsOf(log), []bool{false, true}; !sameRepeats(got, want) {
+		t.Fatalf("repeats = %v, want %v", got, want)
+	}
+}
+
+// One call that wrote two files is a report per file on each path: only another path's report of
+// the same file repeats, and a path's own second report of a phase is a report of its own.
+func TestRepeatFilterComparesEachFileAndPathApart(t *testing.T) {
+	file := func(method, path string) Event {
+		e := repeatReport("codex_cli", method, "file.modified", "e-"+method+path, "call_1")
+		e.File = &FileInfo{Path: path}
+		return e
+	}
+	log := []Event{
+		file(CollectionMethodHook, "/a.go"), file(CollectionMethodHook, "/b.go"),
+		file(CollectionMethodPoll, "/a.go"), file(CollectionMethodPoll, "/b.go"),
+		file(CollectionMethodHook, "/a.go"),
+	}
+	if got, want := repeatsOf(log), []bool{false, false, true, true, false}; !sameRepeats(got, want) {
+		t.Fatalf("repeats = %v, want %v", got, want)
+	}
+}
+
+// A fork's copy of a call is the original's action, marked a replay, in another session: a reader
+// lists it in the fork, as the fork's transcript holds it.
+func TestRepeatFilterKeepsAForksCopy(t *testing.T) {
+	original := repeatReport("claude_code", CollectionMethodPoll, "command.executed", "e-1", "toolu_1")
+	copied := repeatReport("claude_code", CollectionMethodPoll, "command.executed", "e-1", "toolu_1")
+	copied.Session = &SessionInfo{ID: "fork"}
+	StampReplay(&copied, "s1")
+	hook := repeatReport("claude_code", CollectionMethodHook, "command.executed", "e-2", "toolu_1")
+	if got, want := repeatsOf([]Event{original, copied, hook}), []bool{false, false, true}; !sameRepeats(got, want) {
+		t.Fatalf("repeats = %v, want %v", got, want)
+	}
+}
+
+// A runtime whose call ids name nothing has no action to compare by, so every report it wrote is
+// listed, as the projection counts it.
+func TestRepeatFilterListsEveryReportOfAnUntrustedRuntime(t *testing.T) {
+	log := []Event{
+		repeatReport("vscode_copilot", CollectionMethodHook, "command.executed", "e-1", "call_0"),
+		repeatReport("vscode_copilot", CollectionMethodOTLP, "command.executed", "e-1", "call_0"),
+	}
+	if got, want := repeatsOf(log), []bool{false, false}; !sameRepeats(got, want) {
+		t.Fatalf("repeats = %v, want %v", got, want)
+	}
+	if views := Project(log); len(views) != 2 {
+		t.Fatalf("projection counts %d actions, want 2", len(views))
+	}
+}
+
+// The stamped action.id is what forwarders compare on; for a runtime that reuses call ids it would
+// name every call of the id as one, so none is written and readers follow the log instead.
+func TestStampActionLeavesReusedCallIDsUnnamed(t *testing.T) {
+	reused := withActionCall(actionEvent("omp", CollectionMethodPlugin, "command.executed", "s1"), "call_1")
+	StampAction(&reused)
+	if reused.Action != nil {
+		t.Fatalf("omp call stamped %+v, want none", reused.Action)
+	}
+	unique := withActionCall(actionEvent("claude_code", CollectionMethodHook, "command.executed", "s1"), "toolu_1")
+	StampAction(&unique)
+	if unique.Action == nil || unique.Action.Kind != ActionKindToolCall {
+		t.Fatalf("claude call stamped %+v, want a tool_call", unique.Action)
+	}
+}
+
+// The grouper and the trace builder read a report's phase through one rule (toolReport); the two
+// field readers must agree, or one call is two actions to one and one message to the other.
+func TestToolReportPhaseAgreesWithTheTraceBuilder(t *testing.T) {
+	exit := 0
+	withResult := withActionCall(actionEvent("omp", CollectionMethodPlugin, "tool.invoked", "s1"), "c")
+	withResult.GenAI.Tool.Call.Result = "ok"
+	withOutput := actionEvent("omp", CollectionMethodHook, "tool.invoked", "s1")
+	withOutput.Command = &CommandInfo{Output: "done"}
+	withExit := actionEvent("omp", CollectionMethodHook, "command.invoked", "s1")
+	withExit.Command = &CommandInfo{ExitCode: &exit}
+	failed := actionEvent("omp", CollectionMethodHook, "tool.invoked", "s1")
+	failed.Error = &ErrorInfo{Type: "timeout"}
+	edit := actionEvent("omp", CollectionMethodHook, "file.modified", "s1")
+	edit.File = &FileInfo{Path: "/a.go", Diff: "+x"}
+	mcpResult := withActionCall(actionEvent("omp", CollectionMethodPlugin, "mcp.tool_invoked", "s1"), "c")
+	mcpResult.GenAI.Tool.Call.Result = "rows"
+	for name, e := range map[string]Event{
+		"pre-tool":         actionEvent("omp", CollectionMethodHook, "tool.invoked", "s1"),
+		"post with result": withResult, "post with output": withOutput, "post with exit": withExit, "failed": failed,
+		"tool.failed action": actionEvent("omp", CollectionMethodHook, "tool.failed", "s1"),
+		"mcp tool_use":       actionEvent("omp", CollectionMethodPoll, "mcp.tool_invoked", "s1"),
+		"mcp result":         mcpResult, "edit with diff": edit,
+		"command result": actionEvent("omp", CollectionMethodHook, "command.executed", "s1"),
+		"mcp call":       actionEvent("omp", CollectionMethodGateway, "mcp.tool_call", "s1"),
+	} {
+		event, trace := toolReportOf(e), traceToolReport(TraceEventFromEvent(e, "", 1))
+		if event.invocation() != trace.invocation() || event.completion() != trace.completion() {
+			t.Errorf("%s: event reads invocation=%v completion=%v, trace reads invocation=%v completion=%v",
+				name, event.invocation(), event.completion(), trace.invocation(), trace.completion())
+		}
+	}
+}
+
+// Devin's store writes an MCP call's tool_use as mcp.tool_invoked and its result as tool.completed,
+// under an id the next call reuses: each pair is one call, and the hook's reports join them.
+func TestProjectPairsATranscriptsMCPToolUseWithItsResult(t *testing.T) {
+	report := func(method, action string, result bool) Event {
+		e := withActionCall(actionEvent("devin-cli", method, action, "s1"), "mcp_3")
+		if result {
+			e.GenAI.Tool.Call.Result = "ok"
+		}
+		return e
+	}
+	var log []Event
+	for range 2 {
+		log = append(log, report(CollectionMethodPoll, "mcp.tool_invoked", false), report(CollectionMethodPoll, "tool.completed", true))
+	}
+	for range 2 {
+		log = append(log, report(CollectionMethodHook, "tool.invoked", false), report(CollectionMethodHook, "mcp.tool_invoked", true))
+	}
+	views := Project(log)
+	if len(views) != 2 {
+		t.Fatalf("projection counts %d actions, want 2", len(views))
+	}
+	for _, v := range views {
+		if len(v.Reports) != 4 {
+			t.Fatalf("action %s has %d reports, want 4 (two per path)", v.ID, len(v.Reports))
+		}
+	}
+}
+
+// A transcript writes an MCP call's tool_use under the action the hook writes its result with;
+// the hook's result is not a repeat of the transcript's invocation.
+func TestRepeatFilterKeepsAResultUnderTheInvocationsAction(t *testing.T) {
+	toolUse := repeatReport("claude_code", CollectionMethodPoll, "mcp.tool_invoked", "e-use", "toolu_9")
+	result := repeatReport("claude_code", CollectionMethodHook, "mcp.tool_invoked", "e-post", "toolu_9")
+	result.GenAI.Tool.Call.Result = "rows"
+	pre := repeatReport("claude_code", CollectionMethodHook, "tool.invoked", "e-pre", "toolu_9")
+	otlpPre := repeatReport("claude_code", CollectionMethodOTLP, "tool.invoked", "e-otlp", "toolu_9")
+	if got, want := repeatsOf([]Event{pre, toolUse, result, otlpPre}), []bool{false, false, false, true}; !sameRepeats(got, want) {
+		t.Fatalf("repeats = %v, want %v", got, want)
+	}
+}
+
+// A Claude Code prompt reaches the log from its hook, its export and its transcript under one
+// prompt id: readers list it once. A fork's copy is listed in the fork, and a runtime whose prompt
+// ids name nothing (Codex turn ids) has every report listed.
+func TestRepeatFilterListsAPromptOnceAcrossPaths(t *testing.T) {
+	prompt := func(harness, method, session, id string) Event {
+		e := actionEvent(harness, method, "prompt.submitted", session)
+		e.Prompt = &PromptInfo{ID: id, Text: "fix it"}
+		return e
+	}
+	copied := prompt("claude_code", CollectionMethodPoll, "fork", "p-1")
+	StampReplay(&copied, "s1")
+	log := []Event{
+		prompt("claude_code", CollectionMethodHook, "s1", "p-1"),
+		prompt("claude_code", CollectionMethodOTLP, "s1", "p-1"),
+		prompt("claude_code", CollectionMethodPoll, "s1", "p-1"),
+		copied,
+		prompt("claude_code", CollectionMethodHook, "s1", "p-2"),
+		prompt("codex_cli", CollectionMethodHook, "s1", "turn-1"),
+		prompt("codex_cli", CollectionMethodOTLP, "s1", "turn-1"),
+	}
+	if got, want := repeatsOf(log), []bool{false, true, true, false, false, false, false}; !sameRepeats(got, want) {
+		t.Fatalf("repeats = %v, want %v", got, want)
+	}
+}

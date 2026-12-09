@@ -50,23 +50,35 @@ func TestIsDuplicateEndpointEvent(t *testing.T) {
 			candidate: `{"timestamp":"2026-06-18T21:11:34Z","event":{"action":"tool.completed"},"harness":{"name":"claude"},"session":{"id":"s1"},"model":"gpt-5.5-medium","message":"Agent response completed"}`,
 			want:      true,
 		},
-		// The regression this exists to prevent. Duplicate suppression was fixed in July to collapse
-		// the hook and OTLP reports of one action, keyed on the two paths reporting different harness
-		// names. Harness normalization then landed in August, after which both paths reported
-		// claude_code, every pair took the same-harness branch, and that branch needed a call ID
-		// nothing populated. Six seconds apart is the ordinary case (the collector writes when its
-		// batch flushes), which is why an equal call ID does not consult the window.
+		// One runtime's capture paths each report what they saw of a call, and every report is kept:
+		// the action layer merges the hook's output with the export's duration, and readers that list
+		// lines skip the repeat (RepeatFilter).
 		{
-			name:      "normalized harness collapses on call ID",
-			existing:  `{"timestamp":"2026-08-21T18:00:01Z","event":{"action":"command.executed"},"harness":{"name":"claude_code"},"session":{"id":"s1","working_directory":"/repo"},"command":{"command":"echo hi"},"tool":{"name":"Bash","command":"echo hi"},"gen_ai":{"tool":{"call":{"id":"toolu_1"}}},"message":"Shell command executed"}`,
-			candidate: `{"timestamp":"2026-08-21T18:00:07Z","event":{"action":"command.executed"},"harness":{"name":"claude_code"},"session":{"id":"s1","working_directory":"/repo"},"command":{"command":"echo hi"},"tool":{"name":"Bash","command":"echo hi"},"gen_ai":{"tool":{"call":{"id":"toolu_1"}}},"message":"Shell command executed"}`,
+			name:      "one runtime's hook and export of one call are both kept",
+			existing:  `{"timestamp":"2026-08-21T18:00:01Z","event":{"action":"command.executed"},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"s1","working_directory":"/repo"},"command":{"command":"echo hi"},"tool":{"name":"Bash","command":"echo hi"},"gen_ai":{"tool":{"call":{"id":"toolu_1"}}},"message":"Shell command executed"}`,
+			candidate: `{"timestamp":"2026-08-21T18:00:07Z","event":{"action":"command.executed"},"harness":{"name":"claude_code","collection_method":"otlp"},"session":{"id":"s1","working_directory":"/repo"},"command":{"command":"echo hi"},"tool":{"name":"Bash","command":"echo hi"},"gen_ai":{"tool":{"call":{"id":"toolu_1"}}},"message":"Shell command executed"}`,
+		},
+		// The same report sent again -- a sync re-run, a backfill replaying what its path wrote --
+		// is written once.
+		{
+			name:      "the same report sent again",
+			existing:  `{"timestamp":"2026-08-21T18:00:01Z","event":{"action":"command.executed"},"harness":{"name":"claude_code","collection_method":"poll"},"session":{"id":"s1","working_directory":"/repo"},"command":{"command":"echo hi"},"gen_ai":{"tool":{"call":{"id":"toolu_1"}}}}`,
+			candidate: `{"timestamp":"2026-08-21T18:00:01Z","event":{"action":"command.executed"},"harness":{"name":"claude_code","collection_method":"poll"},"session":{"id":"s1","working_directory":"/repo"},"command":{"command":"echo hi"},"gen_ai":{"tool":{"call":{"id":"toolu_1"}}}}`,
 			want:      true,
 		},
-		// A Claude Code Write reaches the hook as file.operation "modify" and the collector as
+		// Two installations reporting one call -- Cursor running a Claude Code hook -- are one call
+		// recorded twice, and an equal call ID settles it whatever the gap between the writes.
+		{
+			name:      "two installations collapse on call ID",
+			existing:  `{"timestamp":"2026-08-21T18:00:01Z","event":{"action":"command.executed"},"harness":{"name":"cursor"},"session":{"id":"s1","working_directory":"/repo"},"command":{"command":"echo hi"},"gen_ai":{"tool":{"call":{"id":"toolu_1"}}}}`,
+			candidate: `{"timestamp":"2026-08-21T18:00:07Z","event":{"action":"command.executed"},"harness":{"name":"claude_code"},"session":{"id":"s1","working_directory":"/repo"},"command":{"command":"echo hi"},"gen_ai":{"tool":{"call":{"id":"toolu_1"}}}}`,
+			want:      true,
+		},
+		// A Claude Code Write reaches one installation as file.operation "modify" and another as
 		// "create". While the target included the operation, every Write stayed in the log twice.
 		{
 			name:      "a Write described two ways",
-			existing:  `{"timestamp":"2026-08-21T18:00:01Z","event":{"action":"file.modified"},"harness":{"name":"claude_code"},"session":{"id":"s1","working_directory":"/repo"},"file":{"path":"/repo/notes.md","operation":"modify"},"tool":{"name":"Write","path":"/repo/notes.md"},"gen_ai":{"tool":{"call":{"id":"toolu_w"}}}}`,
+			existing:  `{"timestamp":"2026-08-21T18:00:01Z","event":{"action":"file.modified"},"harness":{"name":"cursor"},"session":{"id":"s1","working_directory":"/repo"},"file":{"path":"/repo/notes.md","operation":"modify"},"tool":{"name":"Write","path":"/repo/notes.md"},"gen_ai":{"tool":{"call":{"id":"toolu_w"}}}}`,
 			candidate: `{"timestamp":"2026-08-21T18:00:07Z","event":{"action":"file.modified"},"harness":{"name":"claude_code"},"session":{"id":"s1","working_directory":"/repo"},"file":{"path":"/repo/notes.md","operation":"create"},"tool":{"name":"Write","path":"/repo/notes.md"},"gen_ai":{"tool":{"call":{"id":"toolu_w"}}}}`,
 			want:      true,
 		},
@@ -74,7 +86,7 @@ func TestIsDuplicateEndpointEvent(t *testing.T) {
 		// so dropping the operation from the target must not have taken the path with it.
 		{
 			name:      "edits to different files under one call ID",
-			existing:  `{"timestamp":"2026-08-21T18:00:01Z","event":{"action":"file.modified"},"harness":{"name":"claude_code"},"session":{"id":"s1","working_directory":"/repo"},"file":{"path":"/repo/a.go","operation":"modify"},"gen_ai":{"tool":{"call":{"id":"toolu_m"}}}}`,
+			existing:  `{"timestamp":"2026-08-21T18:00:01Z","event":{"action":"file.modified"},"harness":{"name":"cursor"},"session":{"id":"s1","working_directory":"/repo"},"file":{"path":"/repo/a.go","operation":"modify"},"gen_ai":{"tool":{"call":{"id":"toolu_m"}}}}`,
 			candidate: `{"timestamp":"2026-08-21T18:00:01Z","event":{"action":"file.modified"},"harness":{"name":"claude_code"},"session":{"id":"s1","working_directory":"/repo"},"file":{"path":"/repo/b.go","operation":"modify"},"gen_ai":{"tool":{"call":{"id":"toolu_m"}}}}`,
 		},
 		// "__" is ordinary text in a command or a path, not an MCP separator.
@@ -94,28 +106,6 @@ func TestIsDuplicateEndpointEvent(t *testing.T) {
 			name:      "command case folded",
 			existing:  `{"timestamp":"2026-08-21T18:00:01Z","event":{"action":"command.executed"},"harness":{"name":"claude_code"},"session":{"id":"s1","working_directory":"/repo"},"command":{"command":"Printf A"}}`,
 			candidate: `{"timestamp":"2026-08-21T18:00:01Z","event":{"action":"command.executed"},"harness":{"name":"cursor"},"session":{"id":"s1","working_directory":"/repo"},"command":{"command":"printf a"}}`,
-			want:      true,
-		},
-		// Devin's models reuse call ids. Once the path has reported the first call's result, its
-		// next invocation under read_12 is the id's second call; an invocation repeated with nothing
-		// between, as Oh My Pi's device reports the call its write just reported, is the same call;
-		// and another path's report of a call already written is the same call.
-		{
-			name: "reused call ID, same path, after the call's result: the next call",
-			existing: `{"timestamp":"2026-08-21T18:00:01Z","event":{"action":"tool.invoked"},"harness":{"name":"devin-cli","collection_method":"hook"},"session":{"id":"s1","working_directory":"/repo"},"tool":{"name":"read"},"gen_ai":{"tool":{"call":{"id":"read_12"}}}}` + "\n" +
-				`{"timestamp":"2026-08-21T18:00:02Z","event":{"action":"file.read"},"harness":{"name":"devin-cli","collection_method":"hook"},"session":{"id":"s1","working_directory":"/repo"},"file":{"path":"/repo/a.go"},"gen_ai":{"tool":{"call":{"id":"read_12"}}}}`,
-			candidate: `{"timestamp":"2026-08-21T18:00:09Z","event":{"action":"tool.invoked"},"harness":{"name":"devin-cli","collection_method":"hook"},"session":{"id":"s1","working_directory":"/repo"},"tool":{"name":"read"},"gen_ai":{"tool":{"call":{"id":"read_12"}}}}`,
-		},
-		{
-			name:      "reused call ID, same path, repeated at once: the same call",
-			existing:  `{"timestamp":"2026-08-21T18:00:01Z","event":{"action":"tool.invoked"},"harness":{"name":"omp","collection_method":"plugin"},"session":{"id":"s1","working_directory":"/repo"},"tool":{"name":"mcp__notes__read"},"gen_ai":{"tool":{"call":{"id":"toolu_1"}}}}`,
-			candidate: `{"timestamp":"2026-08-21T18:00:01Z","event":{"action":"tool.invoked"},"harness":{"name":"omp","collection_method":"plugin"},"session":{"id":"s1","working_directory":"/repo"},"tool":{"name":"mcp__notes__read"},"gen_ai":{"tool":{"call":{"id":"toolu_1"}}}}`,
-			want:      true,
-		},
-		{
-			name:      "reused call ID, another path: the same call",
-			existing:  `{"timestamp":"2026-08-21T18:00:01Z","event":{"action":"tool.invoked"},"harness":{"name":"devin-cli","collection_method":"hook"},"session":{"id":"s1","working_directory":"/repo"},"tool":{"name":"read"},"gen_ai":{"tool":{"call":{"id":"read_12"}}}}`,
-			candidate: `{"timestamp":"2026-08-21T18:00:09Z","event":{"action":"tool.invoked"},"harness":{"name":"devin-cli","collection_method":"poll"},"session":{"id":"s1","working_directory":"/repo"},"tool":{"name":"read"},"gen_ai":{"tool":{"call":{"id":"read_12"}}}}`,
 			want:      true,
 		},
 	} {

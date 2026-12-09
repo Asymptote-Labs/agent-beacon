@@ -497,8 +497,13 @@ func (m *mapper) consumeTokenUsageRecord(record Record, emit bool) {
 	if usageRecord.TurnID != "" {
 		m.turnID = usageRecord.TurnID
 	}
-	if usageRecord.SessionID != "" {
-		m.sessionID = usageRecord.SessionID
+	// The rollout's session is its own session_meta's; a record copied into a fork keeps its
+	// thread's ids, so they only name who wrote what follows, as thread_settings_applied does.
+	if id := strings.TrimSpace(firstNonEmpty(usageRecord.ThreadID, usageRecord.SessionID)); id != "" {
+		m.owner = id
+		if !m.metaSeen {
+			m.sessionID = id
+		}
 	}
 	if !emit {
 		return

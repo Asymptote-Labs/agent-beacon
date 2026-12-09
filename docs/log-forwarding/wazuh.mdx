@@ -5,7 +5,7 @@ description: "Forward Beacon endpoint events into Wazuh with localfile ingestion
 
 ## Forwarding overview
 
-Beacon writes normalized AI runtime telemetry as one JSON object per line in the active local [runtime JSONL log](/concepts/core-concepts#runtime-jsonl-log). Beacon keeps that handoff path bounded with local rotation. Wazuh ingests those events with a standard `localfile` input and Beacon's generated Wazuh rules.
+Beacon writes normalized AI runtime telemetry as one JSON object per line in the active local [runtime JSONL log](/concepts/core-concepts#runtime-jsonl-log). Beacon keeps that handoff path bounded with local rotation. Wazuh ingests those events with a standard `localfile` input and Beacon's generated Wazuh rules. Wazuh reads every line, so when two of a runtime's capture paths each report one phase of a tool call, both reach Wazuh; fold them on the fields described in [Event identity](/telemetry-schema/normalization#event-identity).
 
 Use this guide when you want Wazuh to alert on local AI agent activity such as prompt submissions, command execution, tool use, file reads and writes, approval decisions, and endpoint health events.
 

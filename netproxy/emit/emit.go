@@ -200,8 +200,7 @@ func (w *Writer) run() {
 // and named by the id derived from its content.
 func (w *Writer) line(ev obs.Event) ([]byte, error) {
 	ev.Sequence = w.seq.Next()
-	obs.StampAction(&ev)
-	ev = obs.SanitizeEventWith(ev, obs.DefaultMaxEventBytes, obs.EventSanitizeOptions{
+	ev = obs.PrepareEventForWrite(ev, obs.DefaultMaxEventBytes, obs.EventSanitizeOptions{
 		RedactSecrets: true, GenAIOutputLimit: answerLimit, Excerpts: w.excerpts,
 	})
 	if err := ev.Validate(); err != nil {

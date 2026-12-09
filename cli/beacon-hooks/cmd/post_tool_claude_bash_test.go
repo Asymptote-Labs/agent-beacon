@@ -197,8 +197,9 @@ func TestClaudeBashOutputSurvivesAnEarlierCollectorReport(t *testing.T) {
 	}
 }
 
-// The transcript copy of a failed command is command.executed with the same call id and output. The
-// hook's copy matches it, so `claude sync` does not store the output a second time.
+// The transcript copy of a failed command is command.executed with the same call id and output. It
+// is the hook's report again under the same event.id, so a reader listing the log skips it and the
+// output is not shown a second time.
 func TestClaudeBashFailureMatchesTheTranscriptCopy(t *testing.T) {
 	logPath, _ := runClaudePostTool(t, claudeBashFailurePayload("Exit code 1\nError: Cannot find module 'express'"))
 	poll := claudeCommandLine(t, map[string]interface{}{
@@ -208,8 +209,24 @@ func TestClaudeBashFailureMatchesTheTranscriptCopy(t *testing.T) {
 		"repository": "/repo",
 		"command":    map[string]interface{}{"command": "npm test", "output": "Exit code 1\nError: Cannot find module 'express'"},
 	})
-	if !asymptoteobserve.IsDuplicateEndpointEvent(logPath, []byte(poll), asymptoteobserve.EndpointDuplicateWindow) {
-		t.Fatal("the transcript copy of a failed command should be suppressed by the hook's")
+	data, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	filter := asymptoteobserve.NewRepeatFilter()
+	var repeats []bool
+	for _, line := range append(strings.Split(strings.TrimSpace(string(data)), "\n"), poll) {
+		var event asymptoteobserve.Event
+		if err := json.Unmarshal([]byte(line), &event); err != nil {
+			t.Fatal(err)
+		}
+		if event.Event.ID == "" {
+			event.Event.ID = asymptoteobserve.EventID(event)
+		}
+		repeats = append(repeats, filter.Repeats(event))
+	}
+	if !repeats[len(repeats)-1] {
+		t.Fatal("the transcript copy of a failed command should repeat the hook's report")
 	}
 }
 
