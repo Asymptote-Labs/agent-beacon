@@ -2157,6 +2157,7 @@ function harnessLabel(value) {
     claude_web: "Claude Web",
     claude_desktop: "Claude Desktop",
     chatgpt_desktop: "ChatGPT Desktop",
+    granola: "Granola",
     codex_cli: "Codex CLI",
     codex_desktop: "Codex Desktop",
     copilot_cli: "GitHub Copilot CLI",

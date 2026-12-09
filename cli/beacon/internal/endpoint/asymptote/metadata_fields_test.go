@@ -39,6 +39,9 @@ var metadataOnlyRemoved = []string{
 	"gen_ai.request.stop_sequences",
 	"approval.reason",
 	"policy.reason",
+	// What identifies a meeting to people: its title and who was in it.
+	"meeting.title",
+	"meeting.participants",
 	// Excerpts are retained text; their scan says a content rule matched.
 	"content.excerpts",
 	"content.excerpt_scan",
@@ -62,6 +65,7 @@ var metadataOnlyKept = []string{
 	"run.commit", "run.repository", "run.branch", "run.pr", "run.pr_number", "run.actor",
 	"session.id", "session.working_directory",
 	"handoff.source_harness", "handoff.source_session_id",
+	"meeting.id", "meeting.start",
 	"share.visibility",
 	"trace.id", "trace.span_id", "trace.parent_span_id",
 	"jsonrpc.request.id", "jsonrpc.protocol.version",

@@ -33,6 +33,11 @@ var Apps = []App{
 		Records: "prompts, reasoning summaries, web searches, replies",
 		Hosts:   []string{"chatgpt.com"}, Default: true,
 	},
+	{
+		Name: "granola", Title: "Granola: questions asked about a meeting in the meeting-notes app",
+		Records: "each question and answer, with the meeting's title, start time and participants; never the transcript or notes",
+		Hosts:   []string{"stream.api.granola.ai"},
+	},
 }
 
 // appNames are the names `--apps` accepts, for messages.
