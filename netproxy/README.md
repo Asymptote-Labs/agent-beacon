@@ -113,7 +113,9 @@ cd netproxy
 go run ./cmd/beacon-netd -events /tmp/beacon-netd.jsonl
 ```
 
-It decrypts `claude.ai` and `chatgpt.com` (`-hosts` changes that), and `-trace` also prints one line per
+It decrypts `claude.ai` and `chatgpt.com` (`-hosts` changes that). A CA left by an earlier run that
+cannot sign for those hosts is set aside as `~/.beacon/netd-dev.replaced-<time>` and replaced; remove
+the old one from your keychain. It, and `-trace` also prints one line per
 request to stderr, which helps check that an app's traffic reaches the proxy at all.
 
 The CA is created in `~/.beacon/netd-dev`, which must belong to you and be closed to other

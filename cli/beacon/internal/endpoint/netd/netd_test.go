@@ -991,3 +991,61 @@ func TestReconcileKeepsTheRecordedApps(t *testing.T) {
 		t.Fatalf("hosts %v", settingsHosts(t, f))
 	}
 }
+
+// A CA that a disable which did not finish left behind is replaced when it does not fit the apps
+// now chosen, and its trust removed; one whose state is gone is replaced whatever the apps.
+func TestALeftoverCAThatDoesNotFitIsReplaced(t *testing.T) {
+	f := newFixture(t)
+	if _, err := Enable(EnableOptions{LogPath: f.log, Apps: []string{"claude"}}); err != nil {
+		t.Fatal(err)
+	}
+	old := f.mac.sha
+	f.mac.failUntrust = true
+	if err := Disable(); err == nil {
+		t.Fatal("disable finished though the trust could not be removed")
+	}
+	f.mac.failUntrust = false
+	f.mac.sha = "FEDCBA9876543210FEDCBA9876543210FEDCBA98"
+	res, err := Enable(EnableOptions{LogPath: f.log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.CA.SHA1 != f.mac.sha || !slices.Equal(res.Apps, []string{"claude", "chatgpt"}) {
+		t.Fatalf("result %+v", res)
+	}
+	if f.mac.trust[old] || f.mac.keychain[old] {
+		t.Fatal("the leftover CA is still trusted")
+	}
+
+	g := newFixture(t)
+	g.enable(t)
+	os.Remove(filepath.Join(g.dir, "state.json")) // the state is lost; the CA's files are not
+	g.mac.sha = "FEDCBA9876543210FEDCBA9876543210FEDCBA98"
+	if res, err := Enable(EnableOptions{LogPath: g.log}); err != nil || res.CA.SHA1 != g.mac.sha {
+		t.Fatalf("enable with lost state: %+v %v", res, err)
+	}
+}
+
+// A job the package rewrote without loading is loaded by the next enable, not restarted in place,
+// since launchd still has the old one.
+func TestEnableLoadsAJobLeftForReload(t *testing.T) {
+	f := newFixture(t)
+	f.enable(t)
+	marker := filepath.Join(f.dir, "reload-pending")
+	if err := os.WriteFile(marker, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.svc.calls = nil
+	f.enable(t)
+	if !slices.Contains(f.svc.calls, "load") || slices.Contains(f.svc.calls, "restart") {
+		t.Fatalf("service calls %v: want a load", f.svc.calls)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("the reload marker was left behind")
+	}
+	f.svc.calls = nil
+	f.enable(t)
+	if !slices.Contains(f.svc.calls, "restart") || slices.Contains(f.svc.calls, "load") {
+		t.Fatalf("service calls %v: want a restart in place", f.svc.calls)
+	}
+}

@@ -196,6 +196,14 @@ func (t *turn) key() string { return t.account + "\x00" + t.conv }
 // pending are the sink calls a change under a.mu produced, made once the lock is released.
 type pending []func()
 
+// locked runs fn with a.mu held and releases it however fn ends, so a panic a decoder or the relay
+// recovers ends one stream's observation and never leaves every other stream waiting on the lock.
+func (a *Adapter) locked(fn func() pending) pending {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return fn()
+}
+
 func (p pending) run() {
 	for _, f := range p {
 		f()
@@ -225,32 +233,35 @@ func (f *streamFlow) Check(body []byte) *http.Response {
 	a := f.a
 	t := &turn{src: source(f.x), account: f.x.Peer.UID, exch: f.x.ID, started: a.now(), doc: newDoc(), resume: f.resume}
 	f.t = t
-	var out pending
-	a.mu.Lock()
-	t.conv = strings.ToLower(str(req["conversation_id"]))
+	conv := strings.ToLower(str(req["conversation_id"]))
 	if f.resume {
 		offset, _ := req["offset"].(float64)
-		if t.conv != "" {
-			if from := a.take(a.handoffs, t.key(), nil); from != nil {
-				t.adopt(from, offset > 0)
-			} else if from := a.take(a.cutoffs, t.key(), nil); from != nil {
-				t.adopt(from, offset > 0)
+		a.locked(func() pending {
+			t.conv = conv
+			if t.conv != "" {
+				if from := a.take(a.handoffs, t.key(), nil); from != nil {
+					t.adopt(from, offset > 0)
+				} else if from := a.take(a.cutoffs, t.key(), nil); from != nil {
+					t.adopt(from, offset > 0)
+				}
 			}
-		}
-		if t.adopted {
-			a.own(t)
-		}
-		a.mu.Unlock()
+			if t.adopted {
+				a.own(t)
+			}
+			return nil
+		})
 		return nil
 	}
-	t.model = str(req["model"])
-	t.promptText, t.promptID = promptOf(req)
-	if t.conv != "" {
-		a.own(t)
-		out = append(out, a.sendPrompt(t)...)
-	}
-	a.mu.Unlock()
-	out.run()
+	a.locked(func() pending {
+		t.conv = conv
+		t.model = str(req["model"])
+		t.promptText, t.promptID = promptOf(req)
+		if t.conv != "" {
+			a.own(t)
+			return a.sendPrompt(t)
+		}
+		return nil
+	}).run()
 
 	if t.promptText == "" {
 		return nil
@@ -260,12 +271,12 @@ func (f *streamFlow) Check(body []byte) *http.Response {
 	if !d.Deny {
 		return nil
 	}
-	a.mu.Lock()
-	out = a.sendPrompt(t) // a refused prompt is still one the person sent
-	t.reported = true     // its reply will never come
-	a.disown(t)
-	a.mu.Unlock()
-	out.run()
+	a.locked(func() pending {
+		out := a.sendPrompt(t) // a refused prompt is still one the person sent
+		t.reported = true      // its reply will never come
+		a.disown(t)
+		return out
+	}).run()
 	return denied(d.Reason)
 }
 
@@ -322,10 +333,12 @@ func (f *streamFlow) decoded(p []byte) {
 	if f.lost {
 		return
 	}
-	f.a.mu.Lock()
-	f.t.decoded += len(p)
-	over := f.t.decoded > maxStream
-	f.a.mu.Unlock()
+	var over bool
+	f.a.locked(func() pending {
+		f.t.decoded += len(p)
+		over = f.t.decoded > maxStream
+		return nil
+	})
 	err := f.sse.Feed(p, f.event)
 	if over || err != nil {
 		f.a.log.Debug("chatgpt: stream no longer read", "exchange", f.x.ID, "over", over, "err", err)
@@ -335,11 +348,7 @@ func (f *streamFlow) decoded(p []byte) {
 }
 
 func (f *streamFlow) event(e stream.Event) {
-	a := f.a
-	a.mu.Lock()
-	out := a.handle(f.t, e)
-	a.mu.Unlock()
-	out.run()
+	f.a.locked(func() pending { return f.a.handle(f.t, e) }).run()
 }
 
 // ended finishes the stream. It runs on the decoder's goroutine, or the relay's for a stream that
@@ -353,11 +362,7 @@ func (f *streamFlow) ended(err error) {
 		f.a.log.Debug("chatgpt: stream not decoded", "exchange", f.x.ID, "err", err)
 		f.a.sink.Unrecorded(f.t.src, adapter.WhyUnreadable)
 	}
-	a := f.a
-	a.mu.Lock()
-	out := a.finish(f.t)
-	a.mu.Unlock()
-	out.run()
+	f.a.locked(func() pending { return f.a.finish(f.t) }).run()
 }
 
 // handle applies one event of a stream. Called with a.mu held.
@@ -673,25 +678,24 @@ func (f *snapshotFlow) ended(err error) {
 		}
 		return !created.Before(t.started.Add(-2 * time.Minute))
 	}
-	var out pending
-	a.mu.Lock()
-	for t := range a.owners[key] {
-		if ownsThisTurn(t) {
-			t.snapshot = answers
-			t.completed = true
-			a.mu.Unlock()
-			return // its stream reports it when it ends
+	a.locked(func() pending {
+		for t := range a.owners[key] {
+			if ownsThisTurn(t) {
+				t.snapshot = answers
+				t.completed = true
+				return nil // its stream reports it when it ends
+			}
 		}
-	}
-	if t := a.take(a.cutoffs, key, ownsThisTurn); t != nil {
-		t.snapshot, t.completed, t.held = answers, true, false
-		out = a.report(t)
-	} else if t := a.take(a.handoffs, key, ownsThisTurn); t != nil {
-		t.snapshot, t.completed, t.held, t.handedOff = answers, true, false, false
-		out = a.report(t)
-	}
-	a.mu.Unlock()
-	out.run()
+		if t := a.take(a.cutoffs, key, ownsThisTurn); t != nil {
+			t.snapshot, t.completed, t.held = answers, true, false
+			return a.report(t)
+		}
+		if t := a.take(a.handoffs, key, ownsThisTurn); t != nil {
+			t.snapshot, t.completed, t.held, t.handedOff = answers, true, false, false
+			return a.report(t)
+		}
+		return nil
+	}).run()
 }
 
 // jsonBody decodes a JSON request body, compressed only by its Content-Encoding.
