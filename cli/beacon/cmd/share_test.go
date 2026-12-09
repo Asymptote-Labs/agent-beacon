@@ -631,6 +631,58 @@ func TestShareAlignSwitchesFromTheLogToTheStore(t *testing.T) {
 	}
 }
 
+// alternateSource is a store whose runtime Beacon has read two ways, as it has Grok 1.x sessions
+// (handoff.AlternateEventSource): alternate is the session's events named the other way.
+type alternateSource struct {
+	pathMatchingSource
+	alternate []schema.Event
+}
+
+func (s alternateSource) AlternateEvents(session handoff.Session) ([]schema.Event, bool, error) {
+	if _, err := s.Events(session); err != nil {
+		return nil, false, err
+	}
+	return s.alternate, true, nil
+}
+
+// A trace shared while Beacon read the session's store the other way (a Grok session shared
+// before Beacon read updates.jsonl) is continued under the ids it holds, not refused as another
+// copy, and later uploads keep reading the store that way.
+func TestShareAlignContinuesATraceTheStoreNamedTheOtherWay(t *testing.T) {
+	env := newShareEnv(t)
+	storeSession := handoff.Session{Harness: handoff.HarnessClaude, ID: shareTestSession, Directory: env.projectDir, SourcePath: filepath.Join(env.home, "store", shareTestSession+".jsonl"), UpdatedAt: time.Now()}
+	var renamed []schema.Event
+	for i, event := range shareFixtureEvents(env.projectDir) {
+		event.Event.ID = fmt.Sprintf("5a1e0000-0000-5000-8000-%012d", i)
+		renamed = append(renamed, event)
+	}
+	stubHandoffSources(t, alternateSource{pathMatchingSource{stubHandoffSource{harness: handoff.HarnessClaude, sessions: []handoff.Session{storeSession}, events: shareFixtureEvents(env.projectDir)}}, renamed})
+	shareOpts = shareOptions{logPath: env.logPath}
+
+	shared := sharePayloadOf(t, shareSubject{session: storeSession, alternate: true})
+	last := shared.Events[len(shared.Events)-1].ID
+	holds := func(payload sharePayload) bool {
+		return slices.ContainsFunc(payload.Events, func(e asymptoteobserve.TraceEventV1) bool { return e.ID == last })
+	}
+	plan, err := prepareShare(shareSubject{session: storeSession})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if holds(sharePlanPayload(t, plan)) {
+		t.Fatal("the store's own naming already names the trace's last event")
+	}
+	aligned, changed, err := alignShare(plan, "claude_code:"+shareTestSession, &asymptoteobserve.ShareTraceStateV1{LastEventID: last})
+	if err != nil {
+		t.Fatalf("align: %v", err)
+	}
+	if !changed || !aligned.subject.alternate || aligned.subject.fromLog || !holds(sharePlanPayload(t, aligned)) {
+		t.Fatalf("did not continue under the other naming: changed=%v alternate=%v fromLog=%v", changed, aligned.subject.alternate, aligned.subject.fromLog)
+	}
+	if !holds(sharePayloadOf(t, aligned.subject)) {
+		t.Fatal("a later upload of the aligned session reads the store's own naming again")
+	}
+}
+
 // sharePayloadOf is the payload an upload of subject would send now.
 func sharePayloadOf(t *testing.T, subject shareSubject) sharePayload {
 	t.Helper()

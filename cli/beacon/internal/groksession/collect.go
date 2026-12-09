@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionwindow"
@@ -19,7 +20,7 @@ const StateVersion = 1
 
 // Cursor records how far Beacon has read one Grok session.
 //
-// A Grok session directory holds two append-only logs that grow independently, so the cursor keeps
+// A Grok session directory holds append-only logs that grow independently, so the cursor keeps
 // a line position for each rather than a single "how far did we get" number. Remembering only the
 // session's modification time and a total event count would make every sweep after the session grew
 // -- a --watch tick, tomorrow's sync -- re-map the session from its first line and append a full
@@ -30,11 +31,13 @@ type Cursor struct {
 	UpdatedAtMS int64 `json:"updated_at_ms,omitempty"`
 	// Events is the running total written for this session, across all sweeps.
 	Events int `json:"events,omitempty"`
-	// ChatLine and LifecycleLine are the last line of chat_history.jsonl and events.jsonl whose
-	// events were all written. Lines are physical line numbers, so a half-written line at the tail
-	// of a live session does not shift the positions of the lines before it.
+	// ChatLine, LifecycleLine and UpdatesLine are the last line of chat_history.jsonl,
+	// events.jsonl and updates.jsonl whose events were all written. Lines are physical line
+	// numbers, so a half-written line at the tail of a live session does not shift the positions
+	// of the lines before it.
 	ChatLine      int `json:"chat_line,omitempty"`
 	LifecycleLine int `json:"lifecycle_line,omitempty"`
+	UpdatesLine   int `json:"updates_line,omitempty"`
 	// Started records that session.started was written. It has no line of its own, being derived
 	// from summary.json and the first turn_started row.
 	Started bool `json:"started,omitempty"`
@@ -45,6 +48,67 @@ type Cursor struct {
 	// lives only here: a sync started over from no state counts from zero and names the current
 	// file's events as a file never rewritten.
 	ChatRewrites int `json:"chat_rewrites,omitempty"`
+	// UpdatesRewrites is ChatRewrites for updates.jsonl, which Grok rewrites rather than appends
+	// to when it compacts a session (MapOptions.UpdatesRewrites).
+	UpdatesRewrites int `json:"updates_rewrites,omitempty"`
+	// Conversation is the file this session's conversation has been collected from, recorded once
+	// the first event of it is written and kept from then on (MapOptions.Conversation): the other
+	// file holds the same conversation again under other lines. The line positions cannot stand in
+	// for it, since a rewrite of either file puts its position back to zero.
+	Conversation Conversation `json:"conversation,omitempty"`
+	// UsageTurns and UsageUntilUS record the turns whose token.usage was written from updates.jsonl
+	// (MapOptions.ReportedTurns, MapOptions.ReportedUntil): the latest maxUsageTurns by turnKey,
+	// and the time of the latest turn_completed. The line cursor cannot, since a rewrite of the file
+	// that keeps earlier turn_completed lines puts it back to zero, and those turns' usage would be
+	// counted a second time.
+	UsageTurns   []string `json:"usage_turns,omitempty"`
+	UsageUntilUS int64    `json:"usage_until_us,omitempty"`
+}
+
+// maxUsageTurns bounds Cursor.UsageTurns. An older turn is still known by UsageUntilUS, so the
+// list only has to cover a rewrite that also restamps the turns it keeps.
+const maxUsageTurns = 256
+
+// reportTurn records that the token usage of the turn named key, ended at at, was written.
+func (c *Cursor) reportTurn(key string, at time.Time) {
+	if key != "" {
+		c.UsageTurns = append(c.UsageTurns, key)
+		if extra := len(c.UsageTurns) - maxUsageTurns; extra > 0 {
+			c.UsageTurns = append(c.UsageTurns[:0], c.UsageTurns[extra:]...)
+		}
+	}
+	if us := at.UnixMicro(); !at.IsZero() && us > c.UsageUntilUS {
+		c.UsageUntilUS = us
+	}
+}
+
+// reportedTurns is MapOptions.ReportedTurns and MapOptions.ReportedUntil from the cursor.
+func (c *Cursor) reportedTurns() (map[string]bool, time.Time) {
+	turns := make(map[string]bool, len(c.UsageTurns))
+	for _, key := range c.UsageTurns {
+		turns[key] = true
+	}
+	var until time.Time
+	if c.UsageUntilUS > 0 {
+		until = time.UnixMicro(c.UsageUntilUS)
+	}
+	return turns, until
+}
+
+// conversation is Conversation, or for a cursor saved before Beacon recorded it, the file its
+// positions show: chat_history.jsonl for one with chat lines or rewrites and no update lines,
+// updates.jsonl for one with update lines or rewrites. A cursor with neither has collected no
+// conversation, and the session's files decide.
+func (c *Cursor) conversation() Conversation {
+	switch {
+	case c.Conversation != "":
+		return c.Conversation
+	case c.UpdatesLine == 0 && c.UpdatesRewrites == 0 && (c.ChatLine > 0 || c.ChatRewrites > 0):
+		return ConversationChat
+	case c.UpdatesLine > 0 || c.UpdatesRewrites > 0:
+		return ConversationUpdates
+	}
+	return ""
 }
 
 type State struct {
@@ -78,16 +142,23 @@ type AgentHostCursor struct {
 	UsageTurns []string `json:"usage_turns,omitempty"`
 }
 
-// ChatRewrites is the number of times the sync whose cursors are at statePath has seen the
-// session's chat_history.jsonl rewritten (Cursor.ChatRewrites), or 0 when it has none: what a
-// caller that maps the session itself passes as MapOptions.ChatRewrites, so its events carry the
-// ids the sync wrote. `beacon share` is one: shared events are upserted by id.
-func ChatRewrites(statePath, sessionID string) int {
-	state, err := LoadState(statePath)
-	if err != nil || state.Sessions[sessionID] == nil {
-		return 0
+// SyncedMapOptions is what a caller that maps a session itself passes to MapSession so its events
+// carry the ids the sync wrote: the counts of file rewrites (Cursor.ChatRewrites,
+// Cursor.UpdatesRewrites) and the file the conversation is read from, of the first of statePaths
+// whose sync has read the session. A session no sync has read maps as one a sync would read now.
+// `beacon share` is such a caller: shared events are upserted by id.
+func SyncedMapOptions(sessionID string, statePaths ...string) MapOptions {
+	opts := MapOptions{Now: time.Now()}
+	for _, path := range statePaths {
+		state, err := LoadState(path)
+		if err != nil || state.Sessions[sessionID] == nil {
+			continue
+		}
+		cursor := state.Sessions[sessionID]
+		opts.ChatRewrites, opts.UpdatesRewrites, opts.Conversation = cursor.ChatRewrites, cursor.UpdatesRewrites, cursor.conversation()
+		break
 	}
-	return state.Sessions[sessionID].ChatRewrites
+	return opts
 }
 
 func DefaultStatePath() string {
@@ -96,6 +167,13 @@ func DefaultStatePath() string {
 		base = filepath.Join(home, ".beacon")
 	}
 	return filepath.Join(base, "endpoint", "state", "grok-sessions.json")
+}
+
+// SystemStatePath is the cursor file of a system-mode sync (`beacon endpoint grok sync --system`
+// and the install-time backfill), which keeps its cursors beside the system state rather than in
+// one person's home directory.
+func SystemStatePath() string {
+	return filepath.Join(endpointconfig.BaseDir(false), "state", "grok-sessions.json")
 }
 
 var stateFile = sessionsync.StateFile[State]{
@@ -397,6 +475,9 @@ func collectSession(store *Store, ref SessionRef, state *State, opts CollectOpti
 	if err != nil {
 		return false, err
 	}
+	// The file the conversation has been collected from is recorded before any position is reset,
+	// since a cursor saved before Beacon recorded it is read from them.
+	cursor.Conversation = cursor.conversation()
 	// A file that came back shorter than the cursor was rewritten, not appended to: Grok compacts a
 	// session and can migrate its chat format, and every line of the new file then sits at or below
 	// the cursor and would be skipped forever. Reset that file's position so the rewritten content
@@ -414,6 +495,7 @@ func collectSession(store *Store, ref SessionRef, state *State, opts CollectOpti
 	// rewritten file with content in it resets then.
 	minChat := cursor.ChatLine
 	minLifecycle := cursor.LifecycleLine
+	minUpdates := cursor.UpdatesLine
 	if data.ChatLines > 0 && data.ChatLines < cursor.ChatLine {
 		minChat = 0
 		cursor.ChatLine = 0
@@ -423,27 +505,49 @@ func collectSession(store *Store, ref SessionRef, state *State, opts CollectOpti
 		minLifecycle = 0
 		cursor.LifecycleLine = 0
 	}
-	mapped := MapSession(data, MapOptions{
+	if data.UpdatesLines > 0 && data.UpdatesLines < cursor.UpdatesLine {
+		minUpdates = 0
+		cursor.UpdatesLine = 0
+		cursor.UpdatesRewrites++
+	}
+	reportedTurns, reportedUntil := cursor.reportedTurns()
+	m := mapSession(data, MapOptions{
 		MinChatLine:      minChat,
 		MinLifecycleLine: minLifecycle,
+		MinUpdatesLine:   minUpdates,
 		SkipStarted:      cursor.Started,
 		ChatRewrites:     cursor.ChatRewrites,
+		UpdatesRewrites:  cursor.UpdatesRewrites,
+		Conversation:     cursor.Conversation,
+		Now:              time.Now(),
+		ReportedTurns:    reportedTurns,
+		ReportedUntil:    reportedUntil,
 	})
+	mapped := m.out
+	// Records held for a later sweep (a reply Grok may still be streaming, a conversation whose file
+	// cannot be told yet) have the session read again next sweep even if nothing in it changes, so
+	// they are written once they settle.
+	settled := !m.held
 	if len(mapped) == 0 {
-		cursor.UpdatedAtMS = ref.ModTimeUnixMS
+		commit(cursor, nil, 0, m.lifecycleDecided)
+		if settled {
+			cursor.UpdatedAtMS = ref.ModTimeUnixMS
+		}
 		return false, nil
 	}
 	written := 0
 	for _, item := range mapped {
 		if err := opts.sink().Emit(item.Event); err != nil {
-			commit(cursor, mapped, written)
+			commit(cursor, mapped, written, m.lifecycleDecided)
 			return true, err
 		}
 		written++
 		summary.EventsEmitted++
 	}
-	commit(cursor, mapped, written)
-	cursor.UpdatedAtMS = ref.ModTimeUnixMS
+	commit(cursor, mapped, written, m.lifecycleDecided)
+	if settled {
+		cursor.UpdatedAtMS = ref.ModTimeUnixMS
+	}
 	return true, nil
 }
 
@@ -454,7 +558,12 @@ func collectSession(store *Store, ref SessionRef, state *State, opts CollectOpti
 // been written. A line with an unwritten event left on it stays behind the cursor, and the next
 // sweep re-emits the whole line rather than silently dropping its tail. On a clean pass there is
 // nothing unwritten and every line advances.
-func commit(cursor *Cursor, mapped []MappedEvent, written int) {
+//
+// The events.jsonl cursor also passes the rows that map to nothing, through lifecycleDecided, the
+// last line through which every row was decided (mapper.lifecycleDecided) -- but not past a line
+// with an unwritten event. A row left out because updates.jsonl reports it is then never decided
+// again, as it would be once a rewrite of updates.jsonl took the report away.
+func commit(cursor *Cursor, mapped []MappedEvent, written, lifecycleDecided int) {
 	blocked := map[SourceKind]int{}
 	for _, item := range mapped[written:] {
 		if line, seen := blocked[item.SourceKind]; !seen || item.SourceLine < line {
@@ -462,9 +571,21 @@ func commit(cursor *Cursor, mapped []MappedEvent, written int) {
 		}
 	}
 	for _, item := range mapped[:written] {
-		if item.SourceKind == SourceSession {
+		switch item.SourceKind {
+		case SourceSession:
 			cursor.Started = true
 			continue
+		case SourceChat:
+			if cursor.Conversation == "" {
+				cursor.Conversation = ConversationChat
+			}
+		case SourceUpdates:
+			if cursor.Conversation == "" {
+				cursor.Conversation = ConversationUpdates
+			}
+			if item.Event.Event.Action == "token.usage" {
+				cursor.reportTurn(item.TurnKey, item.TurnAt)
+			}
 		}
 		if line, seen := blocked[item.SourceKind]; seen && item.SourceLine >= line {
 			continue
@@ -478,7 +599,17 @@ func commit(cursor *Cursor, mapped []MappedEvent, written int) {
 			if item.SourceLine > cursor.LifecycleLine {
 				cursor.LifecycleLine = item.SourceLine
 			}
+		case SourceUpdates:
+			if item.SourceLine > cursor.UpdatesLine {
+				cursor.UpdatesLine = item.SourceLine
+			}
 		}
+	}
+	if line, seen := blocked[SourceLifecycle]; seen && line-1 < lifecycleDecided {
+		lifecycleDecided = line - 1
+	}
+	if lifecycleDecided > cursor.LifecycleLine {
+		cursor.LifecycleLine = lifecycleDecided
 	}
 	cursor.Events += written
 }

@@ -842,21 +842,7 @@ func agentHostTokenUsage(ref AgentHostRef, turn AgentHostTurnUsage) (schema.Even
 	if id := strings.TrimSpace(turn.TurnID); id != "" {
 		ev.Prompt = &schema.PromptInfo{ID: id}
 	}
-	uncached := max(turn.InputTokens-turn.CachedReadTokens-turn.CacheCreationTokens, 0)
-	cached := max(turn.CachedReadTokens, 0)
-	cacheWrite := max(turn.CacheCreationTokens, 0)
-	output := max(turn.OutputTokens, 0)
-	reasoning := max(turn.ReasoningTokens, 0)
-	ev.GenAI = &schema.GenAIInfo{
-		Conversation: &schema.GenAIConversationInfo{ID: ref.ID},
-		Usage: &schema.GenAIUsageInfo{
-			InputTokens:   &uncached,
-			CacheRead:     &schema.GenAIUsageCacheReadInfo{InputTokens: &cached},
-			CacheCreation: &schema.GenAIUsageCacheCreationInfo{InputTokens: &cacheWrite},
-			OutputTokens:  &output,
-			Reasoning:     &schema.GenAIUsageReasoningInfo{OutputTokens: &reasoning},
-		},
-	}
+	ev.GenAI = tokenUsageGenAI(ref.ID, turn.InputTokens, turn.CachedReadTokens, turn.CacheCreationTokens, turn.OutputTokens, turn.ReasoningTokens)
 	ev.Raw = map[string]interface{}{"grok": map[string]interface{}{
 		"source":       "agent_host_usage",
 		"turn_number":  turn.TurnNumber,
@@ -865,6 +851,25 @@ func agentHostTokenUsage(ref AgentHostRef, turn AgentHostTurnUsage) (schema.Even
 		"total_tokens": turn.TotalTokens,
 	}}
 	return ev, true
+}
+
+// tokenUsageGenAI is a token.usage event's usage block, from a turn's input (cache reads and
+// writes included), cache reads, cache writes, output and reasoning: input_tokens is the input the
+// cache did not serve, so it and the two cache counts add up to the input once.
+func tokenUsageGenAI(conversationID string, input, cacheRead, cacheWrite, output, reasoning int64) *schema.GenAIInfo {
+	uncached := max(input-cacheRead-cacheWrite, 0)
+	cacheRead, cacheWrite = max(cacheRead, 0), max(cacheWrite, 0)
+	output, reasoning = max(output, 0), max(reasoning, 0)
+	return &schema.GenAIInfo{
+		Conversation: &schema.GenAIConversationInfo{ID: conversationID},
+		Usage: &schema.GenAIUsageInfo{
+			InputTokens:   &uncached,
+			CacheRead:     &schema.GenAIUsageCacheReadInfo{InputTokens: &cacheRead},
+			CacheCreation: &schema.GenAIUsageCacheCreationInfo{InputTokens: &cacheWrite},
+			OutputTokens:  &output,
+			Reasoning:     &schema.GenAIUsageReasoningInfo{OutputTokens: &reasoning},
+		},
+	}
 }
 
 func firstPositive(values ...int64) int64 {

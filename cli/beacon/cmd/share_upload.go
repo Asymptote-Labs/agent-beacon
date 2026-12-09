@@ -58,13 +58,13 @@ func sharePreparedCovered(prepared sharePlan, externalID string, state *asymptot
 		current = fresh
 	}
 	subject, events, err := shareEvents(current)
-	if err != nil || subject.fromLog != prepared.subject.fromLog {
+	if err != nil || subject.fromLog != prepared.subject.fromLog || subject.alternate != prepared.subject.alternate {
 		return false, prepared, nil
 	}
 	live := prepared
 	live.subject, live.events = subject, events
 	aligned, _, err := alignShare(live, externalID, state)
-	if err != nil || aligned.subject.fromLog != prepared.subject.fromLog {
+	if err != nil || aligned.subject.fromLog != prepared.subject.fromLog || aligned.subject.alternate != prepared.subject.alternate {
 		return false, prepared, nil
 	}
 	held, err := shareNamesEvent(prepared.events, aligned.key, state.LastEventID)
