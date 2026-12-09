@@ -152,8 +152,11 @@ var usageExpectation = map[string]struct {
 	"qwen_code":     {ExpectNone, "Stop reports context occupancy, not per-call usage"},
 	"claude_web":    {ExpectNone, "no recorded claude.ai stream has carried a usage object"},
 	"chatgpt_web":   {ExpectNone, "the chat stream reports no token counts"},
-	"openhands":     {ExpectNone, "hook payloads carry no token counts"},
-	"kiro":          {ExpectNone, "hook payloads carry no token counts"},
+	// The desktop apps, read by beacon-netd from the same chat traffic as the sites.
+	"claude_desktop":  {ExpectNone, "the claude.ai chat stream carries no token counts"},
+	"chatgpt_desktop": {ExpectNone, "the chat stream reports no token counts"},
+	"openhands":       {ExpectNone, "hook payloads carry no token counts"},
+	"kiro":            {ExpectNone, "hook payloads carry no token counts"},
 	// Kimi Code assembles each hook payload from a fixed envelope plus per-event fields, and no
 	// usage count is among them on any of the twenty events it exposes. The runtime does count
 	// tokens -- the TUI shows context occupancy, and PreCompact carries a `token_count` for the

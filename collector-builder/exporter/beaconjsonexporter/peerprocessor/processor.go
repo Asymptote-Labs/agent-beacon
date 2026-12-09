@@ -33,9 +33,9 @@ import (
 	"go.uber.org/zap"
 	grpcpeer "google.golang.org/grpc/peer"
 
-	"github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter/internal/accountname"
 	"github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter/internal/beaconevent"
-	"github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter/internal/peercred"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/accountname"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/peercred"
 )
 
 var componentType = component.MustNewType("beacon_peer")

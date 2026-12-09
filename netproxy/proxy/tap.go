@@ -1,7 +1,9 @@
 package proxy
 
 import (
+	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -16,9 +18,29 @@ type Tap interface {
 	// Open is called for each decrypted request just before it is forwarded. A nil Flow
 	// observes nothing more of that exchange.
 	Open(x *Exchange) Flow
-	// Bypassed is called when an app refused the proxy's certificate for host. Connections to
-	// host are then tunneled without decryption until the bypass expires.
-	Bypassed(host string, client net.Addr, err error)
+	// Bypassed is called when an app refused the proxy's certificate. That app's connections to
+	// the host are then tunneled without decryption until the bypass expires.
+	Bypassed(b Bypass)
+}
+
+// Peer is the program at the client end of a connection, as Config.Identify named it. What it
+// could not learn is left empty.
+type Peer struct {
+	// UID is the account that owns the client's socket.
+	UID string
+	// PID is the process using the socket.
+	PID int
+	// Executable is the path of the process's program.
+	Executable string
+}
+
+// Bypass describes an app refusing the proxy's certificate.
+type Bypass struct {
+	Host   string
+	Client net.Addr
+	Peer   Peer
+	// Err is the handshake failure, which names the alert the app sent.
+	Err error
 }
 
 // Exchange describes one decrypted request.
@@ -27,9 +49,10 @@ type Exchange struct {
 	ID uint64
 	// Host is the host the app's connection was opened for.
 	Host string
-	// Client is the app's end of its connection to the proxy, which names the process that
-	// opened it.
+	// Client is the app's end of its connection to the proxy.
 	Client net.Addr
+	// Peer is the program that opened the connection, as Config.Identify named it.
+	Peer Peer
 	// Request is the request as it is forwarded. Its Body must not be read: the request body
 	// reaches the Flow as it is sent.
 	Request *http.Request
@@ -52,6 +75,19 @@ type Flow interface {
 	// Close is called once when the exchange ends: nil when the response body was read to
 	// its end or the WebSocket closed, otherwise the reason it ended early.
 	Close(err error)
+}
+
+// A Gate is a Flow that must see a request's whole body before the request is forwarded: a
+// request a policy may refuse, or one an adapter must read before the reply it causes can arrive
+// on another connection. The proxy reads the body, up to MaxHeldBody, and calls Check before
+// anything is sent upstream; the body then reaches RequestBody as it is sent, as for any Flow. A
+// larger body is forwarded unchecked, as it arrives.
+type Gate interface {
+	Flow
+	// Check is called with the whole request body as the app sent it, still encoded by any
+	// Content-Encoding. A nil answer forwards the request. Any other answer is sent to the app
+	// instead, and the request never reaches the host.
+	Check(body []byte) *http.Response
 }
 
 // ErrIncomplete is the Close error for a response the app stopped reading before its end.
@@ -100,11 +136,29 @@ func (t *tapTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	if t.p.tap == nil || info == nil {
 		return t.rt.RoundTrip(req)
 	}
-	x := &Exchange{ID: t.p.ids.Add(1), Host: info.host, Client: info.client, Request: req, Start: time.Now()}
+	x := &Exchange{ID: t.p.ids.Add(1), Host: info.host, Client: info.client, Peer: info.peer, Request: req, Start: time.Now()}
 	g := &guardedFlow{log: t.p.log, id: x.ID}
 	g.call(func(Flow) { g.f = t.p.tap.Open(x) })
 	if g.f == nil {
 		return t.rt.RoundTrip(req)
+	}
+	if gate, ok := g.f.(Gate); ok {
+		answer, err := t.hold(req, gate, g)
+		if err != nil {
+			g.close(err)
+			return nil, err
+		}
+		if answer != nil {
+			if answer.Request == nil {
+				answer.Request = req
+			}
+			if answer.Body == nil {
+				answer.Body = http.NoBody
+			}
+			g.call(func(f Flow) { f.Response(answer) })
+			answer.Body = &responseTee{rc: answer.Body, g: g}
+			return answer, nil
+		}
 	}
 	if req.Body != nil && req.Body != http.NoBody {
 		req.Body = &requestTee{rc: req.Body, g: g}
@@ -124,6 +178,43 @@ func (t *tapTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp.Body = &responseTee{rc: resp.Body, g: g}
 	return resp, nil
 }
+
+// hold reads req's body and asks gate about it. It returns gate's answer, or nil with req ready
+// to forward, its body replaced by what was read. A body over MaxHeldBody is not checked: req is
+// left to send what was read followed by the rest.
+func (t *tapTransport) hold(req *http.Request, gate Gate, g *guardedFlow) (*http.Response, error) {
+	var held []byte
+	if req.Body != nil && req.Body != http.NoBody {
+		var err error
+		held, err = io.ReadAll(io.LimitReader(req.Body, MaxHeldBody+1))
+		if err != nil {
+			req.Body.Close()
+			return nil, fmt.Errorf("proxy: reading the request body: %w", err)
+		}
+		if len(held) > MaxHeldBody {
+			t.p.log.Warn("request body too large to check; forwarding it unchecked",
+				"host", req.Host, "path", req.URL.Path, "limit", MaxHeldBody)
+			req.Body = &heldBody{Reader: io.MultiReader(bytes.NewReader(held), req.Body), orig: req.Body}
+			return nil, nil
+		}
+		req.Body = &heldBody{Reader: bytes.NewReader(held), orig: req.Body}
+		req.ContentLength = int64(len(held))
+	}
+	var answer *http.Response
+	g.call(func(Flow) { answer = gate.Check(held) })
+	if answer != nil && req.Body != nil {
+		req.Body.Close()
+	}
+	return answer, nil
+}
+
+// heldBody reads a request body back from what was held, closing the original with it.
+type heldBody struct {
+	io.Reader
+	orig io.Closer
+}
+
+func (b *heldBody) Close() error { return b.orig.Close() }
 
 type requestTee struct {
 	rc io.ReadCloser

@@ -35,6 +35,14 @@ type env struct {
 
 	mu     sync.Mutex
 	routes map[string]string // "host:443" → local address
+	app    string            // the program Identify names for new connections
+}
+
+// setApp makes the proxy name program as the app behind every connection opened from now on.
+func (e *env) setApp(program string) {
+	e.mu.Lock()
+	e.app = program
+	e.mu.Unlock()
 }
 
 func newEnv(t *testing.T, hosts ...string) *env {
@@ -72,7 +80,15 @@ func newEnvWithTap(t *testing.T, tap proxy.Tap, hosts ...string) *env {
 		Tap:           tap,
 		Dial:          e.dial,
 		UpstreamRoots: pool(upCA),
-		Logger:        slog.New(slog.NewTextHandler(logOut, &slog.HandlerOptions{Level: slog.LevelDebug})),
+		Identify: func(client, local net.Addr) proxy.Peer {
+			e.mu.Lock()
+			defer e.mu.Unlock()
+			if e.app == "" {
+				return proxy.Peer{}
+			}
+			return proxy.Peer{UID: "501", PID: 4242, Executable: e.app}
+		},
+		Logger: slog.New(slog.NewTextHandler(logOut, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -181,7 +197,7 @@ func (e *env) connect(target string) (net.Conn, int) {
 type recordTap struct {
 	mu       sync.Mutex
 	flows    []*recFlow
-	bypassed []string
+	bypassed []proxy.Bypass
 }
 
 func (r *recordTap) Open(x *proxy.Exchange) proxy.Flow {
@@ -192,16 +208,38 @@ func (r *recordTap) Open(x *proxy.Exchange) proxy.Flow {
 	return f
 }
 
-func (r *recordTap) Bypassed(host string, _ net.Addr, _ error) {
+func (r *recordTap) Bypassed(b proxy.Bypass) {
 	r.mu.Lock()
-	r.bypassed = append(r.bypassed, host)
+	r.bypassed = append(r.bypassed, b)
 	r.mu.Unlock()
 }
 
+// bypasses returns each bypass reported, as host or host:program.
 func (r *recordTap) bypasses() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return append([]string(nil), r.bypassed...)
+	var out []string
+	for _, b := range r.bypassed {
+		if b.Peer.Executable != "" {
+			out = append(out, b.Host+":"+b.Peer.Executable)
+		} else {
+			out = append(out, b.Host)
+		}
+	}
+	return out
+}
+
+// waitBypasses waits until n bypasses have been reported. An app gives up as soon as it sends its
+// alert, and the proxy reads the alert just after, so a retry can race the bypass being recorded.
+func (r *recordTap) waitBypasses(t *testing.T, n int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(r.bypasses()) < n {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d bypasses reported, want %d", len(r.bypasses()), n)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 }
 
 // closedFlows waits until n flows exist and are closed, and returns them.

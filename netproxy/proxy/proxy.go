@@ -8,7 +8,7 @@
 // connection to the real host, and relays each request and its streamed reply between the two
 // (HTTP/1.1, HTTP/2, server-sent events and WebSockets). Hosts that are not listed are refused.
 // When an app refuses the proxy's certificate (it pins the vendor's own, or does not trust the
-// CA yet), that host is tunneled without decryption for a while instead.
+// CA yet), that host is tunneled without decryption for that app for a while instead.
 package proxy
 
 import (
@@ -37,6 +37,11 @@ const (
 	dialTimeout      = 10 * time.Second
 	// DefaultBypassFor is how long a host is tunneled after an app refused the certificate.
 	DefaultBypassFor = 24 * time.Hour
+	// MaxHeldBody bounds the request body a Gate holds back until it has checked it.
+	MaxHeldBody = 4 << 20
+	// maxBypasses bounds the bypass list. A bypass is kept per program, and any local account can
+	// start programs from as many paths as it likes, so the list must not grow with them.
+	maxBypasses = 1024
 )
 
 // Config configures a Proxy.
@@ -47,6 +52,12 @@ type Config struct {
 	CA *ca.Authority
 	// Tap observes decrypted exchanges. Nil observes nothing.
 	Tap Tap
+	// Identify names the program at the client end of each connection the proxy accepts, given
+	// the connection's client and local addresses. Its answer reaches the Tap on every Exchange
+	// and keys the bypass list, so an app that refused the certificate is tunneled while other
+	// apps on the same host are still decrypted. Nil names nobody, and a bypass then covers the
+	// host for every app.
+	Identify func(client, local net.Addr) Peer
 	// Dial opens upstream connections. Nil dials directly and refuses loopback, unspecified
 	// and link-local addresses, so the proxy cannot be used to reach services on this machine.
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
@@ -61,11 +72,12 @@ type Config struct {
 
 // Proxy is a running forward proxy. Create it with New and run it with Serve.
 type Proxy struct {
-	hosts Hosts
-	ca    *ca.Authority
-	tap   Tap
-	dial  func(ctx context.Context, network, addr string) (net.Conn, error)
-	log   *slog.Logger
+	hosts    Hosts
+	ca       *ca.Authority
+	tap      Tap
+	identify func(client, local net.Addr) Peer
+	dial     func(ctx context.Context, network, addr string) (net.Conn, error)
+	log      *slog.Logger
 
 	front    *http.Server // CONNECT, the PAC file and /healthz
 	inner    *http.Server // decrypted requests
@@ -100,13 +112,14 @@ func New(cfg Config) (*Proxy, error) {
 		bypassFor = DefaultBypassFor
 	}
 	p := &Proxy{
-		hosts:   cfg.Hosts,
-		ca:      cfg.CA,
-		tap:     cfg.Tap,
-		dial:    dial,
-		log:     log,
-		innerLn: newChanListener(),
-		bypass:  newBypassList(bypassFor),
+		hosts:    cfg.Hosts,
+		ca:       cfg.CA,
+		tap:      cfg.Tap,
+		identify: cfg.Identify,
+		dial:     dial,
+		log:      log,
+		innerLn:  newChanListener(),
+		bypass:   newBypassList(bypassFor),
 	}
 	p.upstream = &http.Transport{
 		Proxy:               nil, // never through another proxy
@@ -227,6 +240,27 @@ func (p *Proxy) serveFront(w http.ResponseWriter, r *http.Request) {
 type connInfo struct {
 	host   string
 	client net.Addr
+	peer   Peer
+}
+
+// bypassKey names what a bypass covers: the host for one program, or for every program when the
+// program is not known.
+func (i *connInfo) bypassKey() string {
+	return i.host + "\x00" + i.peer.Executable
+}
+
+// peerOf names the program at the client end of conn, while conn is open.
+func (p *Proxy) peerOf(conn net.Conn) (peer Peer) {
+	if p.identify == nil {
+		return Peer{}
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			p.log.Error("identifying the app panicked", "panic", r)
+			peer = Peer{}
+		}
+	}()
+	return p.identify(conn.RemoteAddr(), conn.LocalAddr())
 }
 
 type connInfoKey struct{}
@@ -265,8 +299,8 @@ func (p *Proxy) connect(w http.ResponseWriter, r *http.Request) {
 		// The app sent the start of its TLS handshake without waiting for the 200.
 		client = &bufferedConn{Conn: conn, r: brw.Reader}
 	}
-	info := &connInfo{host: host, client: conn.RemoteAddr()}
-	if p.bypass.active(host) {
+	info := &connInfo{host: host, client: conn.RemoteAddr(), peer: p.peerOf(conn)}
+	if p.bypass.active(info.bypassKey()) {
 		p.tunnel(client, net.JoinHostPort(host, "443"))
 		return
 	}
@@ -290,9 +324,9 @@ func (p *Proxy) intercept(client net.Conn, info *connInfo) {
 			p.log.Debug("app's TLS handshake failed", "host", info.host, "client", info.client, "err", err)
 			return
 		}
-		if p.bypass.add(info.host) {
-			p.log.Warn("app refused the proxy's certificate; tunneling this host without decryption",
-				"host", info.host, "client", info.client, "err", err)
+		if p.bypass.add(info.bypassKey()) {
+			p.log.Warn("app refused the proxy's certificate; tunneling this host for it without decryption",
+				"host", info.host, "client", info.client, "app", info.peer.Executable, "err", err)
 			if p.tap != nil {
 				p.notifyBypass(info, err)
 			}
@@ -312,7 +346,7 @@ func (p *Proxy) notifyBypass(info *connInfo, err error) {
 			p.log.Error("tap panicked on a bypass", "panic", r)
 		}
 	}()
-	p.tap.Bypassed(info.host, info.client, err)
+	p.tap.Bypassed(Bypass{Host: info.host, Client: info.client, Peer: info.peer, Err: err})
 }
 
 // certificateAlerts are the TLS alerts (RFC 8446 section 6.2) a client sends when it will not
@@ -408,7 +442,7 @@ func (c *bufferedConn) CloseWrite() error {
 	return nil
 }
 
-// bypassList remembers hosts whose certificate an app refused.
+// bypassList remembers the hosts, each for one app or for all, whose certificate an app refused.
 type bypassList struct {
 	mu    sync.Mutex
 	until map[string]time.Time
@@ -431,13 +465,30 @@ func (b *bypassList) active(host string) bool {
 	return ok
 }
 
-// add starts or extends a bypass and reports whether the host was not bypassed before.
+// add starts or extends a bypass and reports whether the host was not bypassed before. When the
+// list grows past maxBypasses, expired bypasses are dropped, then the ones that expire soonest.
 func (b *bypassList) add(host string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	now := b.now()
 	t, ok := b.until[host]
 	b.until[host] = now.Add(b.ttl)
+	if !ok && len(b.until) > maxBypasses {
+		for k, until := range b.until {
+			if now.After(until) {
+				delete(b.until, k)
+			}
+		}
+		for len(b.until) > maxBypasses {
+			soonest, at := "", time.Time{}
+			for k, until := range b.until {
+				if k != host && (soonest == "" || until.Before(at)) {
+					soonest, at = k, until
+				}
+			}
+			delete(b.until, soonest)
+		}
+	}
 	return !ok || now.After(t)
 }
 

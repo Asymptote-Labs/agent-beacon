@@ -1,6 +1,6 @@
 // Command beacon-netd is Beacon's local network proxy. This is the development build: it decrypts
-// the listed hosts and prints one JSON line per request, WebSocket message and bypass to stdout.
-// It writes no Beacon events and installs nothing.
+// the listed hosts, reads Claude chats from claude.ai traffic, and writes Beacon events as JSON
+// lines to a file or stdout. It installs nothing.
 package main
 
 import (
@@ -21,12 +21,16 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/netproxy/adapter/claude"
+	"github.com/asymptote-labs/agent-beacon/netproxy/attribution"
 	"github.com/asymptote-labs/agent-beacon/netproxy/ca"
+	"github.com/asymptote-labs/agent-beacon/netproxy/emit"
 	"github.com/asymptote-labs/agent-beacon/netproxy/proxy"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/accountname"
 )
 
-// defaultHosts are the chat hosts of the apps Beacon reads. They change as adapters are added.
-const defaultHosts = "claude.ai,chatgpt.com,.api.granola.ai"
+// defaultHosts are the hosts an adapter reads. Decrypting a host nothing reads would only add risk.
+const defaultHosts = "claude.ai"
 
 func main() {
 	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
@@ -42,6 +46,8 @@ func run(args []string, stdout, stderr io.Writer) error {
 	listen := fs.String("listen", "127.0.0.1:8899", "loopback address to listen on")
 	caDir := fs.String("ca-dir", filepath.Join(home, ".beacon", "netd-dev"), "directory holding the proxy's CA (created when missing)")
 	hostList := fs.String("hosts", defaultHosts, "comma-separated hosts to decrypt; a leading dot also matches every host under it")
+	eventsPath := fs.String("events", "-", `file the Beacon events are appended to, or "-" for stdout`)
+	trace := fs.Bool("trace", false, "also print one metadata line per request, WebSocket message and bypass to stderr")
 	verbose := fs.Bool("v", false, "log diagnostics")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -63,7 +69,24 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	p, err := proxy.New(proxy.Config{Hosts: hosts, CA: authority, Tap: newPrinter(stdout), Logger: log})
+
+	out := stdout
+	if *eventsPath != "-" {
+		f, err := os.OpenFile(*eventsPath, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		out = f
+	}
+	names := accountname.NewCache()
+	events := emit.New(emit.Config{Out: out, Names: names.Lookup, Logger: log})
+	t := &tap{claude: claude.New(claude.Config{Sink: events, Logger: log})}
+	if *trace {
+		t.trace = newPrinter(stderr)
+	}
+
+	p, err := proxy.New(proxy.Config{Hosts: hosts, CA: authority, Tap: t, Identify: attribution.Identify, Logger: log})
 	if err != nil {
 		return err
 	}
@@ -72,7 +95,7 @@ func run(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	log.Info("listening", "addr", l.Addr().String(), "hosts", hosts.Entries(),
-		"pac", "http://"+l.Addr().String()+"/proxy.pac", "ca", filepath.Join(*caDir, ca.CertFile))
+		"pac", "http://"+l.Addr().String()+"/proxy.pac", "ca", filepath.Join(*caDir, ca.CertFile), "events", *eventsPath)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -80,11 +103,63 @@ func run(args []string, stdout, stderr io.Writer) error {
 		<-ctx.Done()
 		p.Close()
 	}()
-	if err := p.Serve(l); err != nil && !errors.Is(err, net.ErrClosed) {
+	err = p.Serve(l)
+	events.Close()
+	if n := events.Dropped(); n > 0 {
+		log.Warn("events dropped because they arrived faster than they could be written", "count", n)
+	}
+	if err != nil && !errors.Is(err, net.ErrClosed) {
 		return err
 	}
 	return nil
 }
+
+// tap hands each exchange to the adapter for its host, and to the trace printer when there is one.
+type tap struct {
+	claude *claude.Adapter
+	trace  *printer
+}
+
+func (t *tap) Open(x *proxy.Exchange) proxy.Flow {
+	var f proxy.Flow
+	if x.Host == "claude.ai" {
+		f = t.claude.Open(x)
+	}
+	if t.trace == nil {
+		return f
+	}
+	tf := t.trace.Open(x)
+	if f == nil {
+		return tf
+	}
+	if gate, ok := f.(proxy.Gate); ok {
+		return gatePair{pair{gate, tf}, gate}
+	}
+	return pair{f, tf}
+}
+
+func (t *tap) Bypassed(b proxy.Bypass) {
+	if t.trace != nil {
+		t.trace.Bypassed(b)
+	}
+}
+
+// pair sends each call to two flows.
+type pair struct{ a, b proxy.Flow }
+
+func (p pair) RequestBody(b []byte)      { p.a.RequestBody(b); p.b.RequestBody(b) }
+func (p pair) Response(r *http.Response) { p.a.Response(r); p.b.Response(r) }
+func (p pair) ResponseBody(b []byte)     { p.a.ResponseBody(b); p.b.ResponseBody(b) }
+func (p pair) Message(m proxy.WSMessage) { p.a.Message(m); p.b.Message(m) }
+func (p pair) Close(err error)           { p.a.Close(err); p.b.Close(err) }
+
+// gatePair is a pair whose first flow holds requests back.
+type gatePair struct {
+	pair
+	gate proxy.Gate
+}
+
+func (g gatePair) Check(body []byte) *http.Response { return g.gate.Check(body) }
 
 // printer is a Tap that writes one JSON line per finished request, WebSocket message and bypass.
 // It prints metadata only: never headers, bodies or query strings.
@@ -103,10 +178,10 @@ func (p *printer) print(v any) {
 
 func (p *printer) Open(x *proxy.Exchange) proxy.Flow { return &printFlow{p: p, x: x} }
 
-func (p *printer) Bypassed(host string, client net.Addr, err error) {
+func (p *printer) Bypassed(b proxy.Bypass) {
 	p.print(map[string]any{
 		"time": time.Now().UTC().Format(time.RFC3339Nano), "event": "bypass",
-		"host": host, "client": client.String(), "reason": err.Error(),
+		"host": b.Host, "client": b.Client.String(), "app": b.Peer.Executable, "reason": b.Err.Error(),
 	})
 }
 
@@ -139,7 +214,7 @@ func (f *printFlow) Message(m proxy.WSMessage) {
 func (f *printFlow) Close(err error) {
 	line := map[string]any{
 		"time": time.Now().UTC().Format(time.RFC3339Nano), "event": "request", "id": f.x.ID,
-		"client": f.x.Client.String(), "host": f.x.Host, "method": f.x.Request.Method,
+		"client": f.x.Client.String(), "app": f.x.Peer.Executable, "host": f.x.Host, "method": f.x.Request.Method,
 		"path": f.x.Request.URL.Path, "status": f.status, "upstream_proto": f.proto,
 		"content_type": f.contentType, "request_bytes": f.reqBytes, "response_bytes": f.respBytes,
 		"duration_ms": time.Since(f.x.Start).Milliseconds(),

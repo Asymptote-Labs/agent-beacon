@@ -171,6 +171,7 @@ func TestAppThatRefusesTheCertificateIsTunneledAfterwards(t *testing.T) {
 	if err == nil || !errors.As(err, &unknown) {
 		t.Fatalf("first request: %v, want an unknown-authority failure", err)
 	}
+	e.tap.waitBypasses(t, 1)
 	resp, err := app.Get("https://pinned.test/")
 	if err != nil {
 		t.Fatalf("retry: %v", err)
@@ -188,6 +189,51 @@ func TestAppThatRefusesTheCertificateIsTunneledAfterwards(t *testing.T) {
 	}
 	if n := e.tap.count(); n != 0 {
 		t.Fatalf("tap saw %d exchanges of a tunneled host", n)
+	}
+}
+
+// A bypass covers the app that refused the certificate. Another app on the same host is still
+// decrypted, and the tap is told which app each exchange came from.
+func TestBypassCoversOnlyTheAppThatRefused(t *testing.T) {
+	e := newEnv(t, "pinned.test")
+	e.upstream(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "real server")
+	}), "pinned.test")
+	const pinner, trusting = "/Applications/Pinner.app/Contents/MacOS/Pinner", "/Applications/Trusting.app/Contents/MacOS/Trusting"
+
+	e.setApp(pinner)
+	refusing := e.client(true, e.upCA)
+	if _, err := refusing.Get("https://pinned.test/"); err == nil {
+		t.Fatal("the pinning app accepted the proxy's certificate")
+	}
+	e.tap.waitBypasses(t, 1)
+	if got := e.tap.bypasses(); len(got) != 1 || got[0] != "pinned.test:"+pinner {
+		t.Fatalf("bypasses reported: %v", got)
+	}
+
+	e.setApp(trusting)
+	resp, err := e.client(true, e.proxyCA).Get("https://pinned.test/")
+	if err != nil {
+		t.Fatalf("the other app: %v", err)
+	}
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if issuer := resp.TLS.PeerCertificates[0].Issuer.CommonName; issuer != e.proxyCA.Certificate().Subject.CommonName {
+		t.Fatalf("the other app saw a certificate issued by %q, want the proxy's", issuer)
+	}
+	flows := e.tap.closedFlows(t, 1)
+	if got := flows[0].x.Peer.Executable; got != trusting {
+		t.Fatalf("exchange came from %q, want %q", got, trusting)
+	}
+
+	e.setApp(pinner)
+	resp, err = refusing.Get("https://pinned.test/")
+	if err != nil {
+		t.Fatalf("the pinning app's retry: %v", err)
+	}
+	resp.Body.Close()
+	if issuer := resp.TLS.PeerCertificates[0].Issuer.CommonName; issuer != e.upCA.Certificate().Subject.CommonName {
+		t.Fatalf("the pinning app's retry saw %q, want the real server's certificate", issuer)
 	}
 }
 
@@ -334,8 +380,8 @@ func TestATapThatPanicsDoesNotBreakTheRelay(t *testing.T) {
 
 type panicTap struct{}
 
-func (panicTap) Open(*proxy.Exchange) proxy.Flow  { return panicFlow{} }
-func (panicTap) Bypassed(string, net.Addr, error) {}
+func (panicTap) Open(*proxy.Exchange) proxy.Flow { return panicFlow{} }
+func (panicTap) Bypassed(proxy.Bypass)           {}
 
 type panicFlow struct{}
 

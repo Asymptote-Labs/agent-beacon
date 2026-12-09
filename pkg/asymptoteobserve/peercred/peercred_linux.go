@@ -41,6 +41,13 @@ var diagLookup = sockDiagUID
 // TIME_WAIT or otherwise orphaned reports uid 0 and inode 0 whoever created it, which would name
 // root for a client that has gone; and no socket at all means the client closed before the lookup,
 // which a sender could do on purpose.
+// lookup returns only the uid: sock_diag and /proc/net/tcp name a socket by inode, and finding
+// the process that holds an inode means reading every process's file descriptors.
+func lookup(client, server *net.TCPAddr) (Owner, error) {
+	uid, err := lookupUID(client, server)
+	return Owner{UID: uid}, err
+}
+
 func lookupUID(client, server *net.TCPAddr) (string, error) {
 	if diag.Load() == diagBlind {
 		return procLookup(client, server)
