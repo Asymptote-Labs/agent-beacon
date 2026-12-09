@@ -141,9 +141,8 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		}
 		name = caName
 		out = emit.RuntimeLog{Path: cfg.LogPath, RotateBytes: cfg.RotateBytes}
-		if cfg.ExcerptPlan != "" {
-			excerpts = obs.ExcerptsFor(cfg.ExcerptPlan, obs.BackgroundExcerptBudget)
-		}
+		// An empty plan path is the built-in rules' plan, as it is for the collector.
+		excerpts = obs.ExcerptsFor(cfg.ExcerptPlan, obs.BackgroundExcerptBudget)
 	} else {
 		cfg = Config{Hosts: strings.Split(*hostList, ","), CADir: *caDir, Listen: *listen}
 		if *eventsPath != "-" {

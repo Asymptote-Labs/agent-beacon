@@ -112,10 +112,11 @@ func (w *Writer) Reply(src adapter.Source, r adapter.Reply) {
 }
 
 // Unrecorded queues a proxy.chat_unrecorded event for a chat request or reply an adapter could not
-// read, at most once an hour for each app and reason.
+// read, at most once an hour for each account, app and reason, so every account whose turns go
+// unrecorded is told.
 func (w *Writer) Unrecorded(src adapter.Source, why string) {
 	now := w.now()
-	key := src.Harness + "\x00" + src.Peer.Executable + "\x00" + why
+	key := src.Peer.UID + "\x00" + src.Harness + "\x00" + src.Peer.Executable + "\x00" + why
 	w.unrecordedMu.Lock()
 	last, seen := w.unrecorded[key]
 	if seen && now.Sub(last) < unrecordedEvery {

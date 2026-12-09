@@ -181,6 +181,9 @@ func TestSystemEvents(t *testing.T) {
 	w.Unrecorded(src, adapter.WhyUnreadable)
 	w.Unrecorded(src, adapter.WhyUnreadable) // within the hour: not again
 	w.Unrecorded(src, adapter.WhyUnsupportedEncoding)
+	other := src
+	other.Peer.UID = "502"
+	w.Unrecorded(other, adapter.WhyUnreadable) // another account is told too
 	now = now.Add(unrecordedEvery + time.Minute)
 	w.Unrecorded(src, adapter.WhyUnreadable)
 	w.Close()
@@ -196,13 +199,13 @@ func TestSystemEvents(t *testing.T) {
 			t.Errorf("%s: %v", ev.Event.Action, err)
 		}
 		if ev.Event.Kind != "beacon_system" || ev.Event.Category != "system" || ev.Harness.CollectionMethod != "proxy" ||
-			ev.User.UID != "501" || ev.Session != nil || !obs.IsBeaconOnlyAction(ev.Event.Action) {
+			ev.User.UID == "" || ev.Session != nil || !obs.IsBeaconOnlyAction(ev.Event.Action) {
 			t.Errorf("%s: %+v", ev.Event.Action, ev)
 		}
-		got = append(got, ev.Event.Action+":"+ev.Error.Type)
+		got = append(got, ev.Event.Action+":"+ev.Error.Type+":"+ev.User.UID)
 	}
-	want := "proxy.bypassed:certificate_refused,proxy.chat_unrecorded:unreadable," +
-		"proxy.chat_unrecorded:unsupported_encoding,proxy.chat_unrecorded:unreadable"
+	want := "proxy.bypassed:certificate_refused:501,proxy.chat_unrecorded:unreadable:501," +
+		"proxy.chat_unrecorded:unsupported_encoding:501,proxy.chat_unrecorded:unreadable:502,proxy.chat_unrecorded:unreadable:501"
 	if strings.Join(got, ",") != want {
 		t.Fatalf("events %v\nwant %s", got, want)
 	}
