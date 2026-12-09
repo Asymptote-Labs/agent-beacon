@@ -524,6 +524,13 @@ func TestConfigurePassesOverOrcasHomes(t *testing.T) {
 	if entries, _ := os.ReadDir(orca); len(entries) != 0 {
 		t.Fatalf("Orca's home was written: %v", entries)
 	}
+	// Discovery checks what configure wrote, not Orca's copy.
+	if h := DiscoverClaude(); h.ConfigPath != claude && h.ConfigPath != "/Library/Application Support/ClaudeCode/managed-settings.json" {
+		t.Fatalf("DiscoverClaude config = %q, want %q", h.ConfigPath, claude)
+	}
+	if h := DiscoverCodex(); h.ConfigPath != codex || h.TelemetryStatus == TelemetryMissing {
+		t.Fatalf("DiscoverCodex = %q %q, want %q configured", h.ConfigPath, h.TelemetryStatus, codex)
+	}
 }
 
 // Codex refuses to start when CODEX_HOME is not an existing directory, so Beacon must not quietly

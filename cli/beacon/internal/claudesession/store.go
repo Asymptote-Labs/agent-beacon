@@ -100,6 +100,22 @@ func StateFile(home string) string {
 	return filepath.Join(home, ".claude.json")
 }
 
+// InstallStateFile is StateFile for what Beacon's install writes, resolved like InstallConfigDir:
+// in a pane or chat on an account Orca manages it is the user's own state file, beside
+// <home>/.claude by default or inside ORCA_CLAUDE_USER_CONFIG_DIR when Orca replaced that.
+func InstallStateFile(home string) string {
+	if _, orca := InstallConfigDir(home); !orca {
+		return StateFile(home)
+	}
+	if user := strings.TrimSpace(os.Getenv("ORCA_CLAUDE_USER_CONFIG_DIR")); user != "" {
+		return filepath.Join(user, ".claude.json")
+	}
+	if strings.TrimSpace(home) == "" {
+		return ""
+	}
+	return filepath.Join(home, ".claude.json")
+}
+
 // DefaultProjectsDir is where Claude Code keeps session transcripts: <config dir>/projects.
 func DefaultProjectsDir() (string, error) {
 	if strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")) != "" {

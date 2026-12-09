@@ -1269,3 +1269,21 @@ func TestConnectKeepsTheEnabledValueThePersonSet(t *testing.T) {
 		})
 	}
 }
+
+// From a pane on an account Orca manages, the MCP entry goes to the user's own Claude state file
+// and Codex config, not the profile copies Orca rebuilds.
+func TestConfigPathsPassOverOrcasHomes(t *testing.T) {
+	home := t.TempDir()
+	orca := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", orca)
+	t.Setenv("ORCA_CLAUDE_INJECTED_CONFIG_DIR", orca)
+	t.Setenv("ORCA_CLAUDE_USER_CONFIG_DIR", "")
+	t.Setenv("CODEX_HOME", orca)
+	t.Setenv("ORCA_CODEX_HOME", orca)
+	if path, err := claudeConfigPath(home); err != nil || path != filepath.Join(home, ".claude.json") {
+		t.Fatalf("claudeConfigPath = %q, %v", path, err)
+	}
+	if path, err := codexConfigPath(home); err != nil || path != filepath.Join(home, ".codex", "config.toml") {
+		t.Fatalf("codexConfigPath = %q, %v", path, err)
+	}
+}

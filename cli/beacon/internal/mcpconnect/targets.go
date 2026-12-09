@@ -329,18 +329,20 @@ func homePath(parts ...string) func(string) (string, error) {
 	}
 }
 
-// claudeConfigPath is the file `claude mcp add --scope user` writes: claudesession.StateFile.
+// claudeConfigPath is the file `claude mcp add --scope user` writes: claudesession.StateFile, or
+// the user's own one from a pane Orca manages (claudesession.InstallStateFile).
 func claudeConfigPath(home string) (string, error) {
-	path := claudesession.StateFile(home)
+	path := claudesession.InstallStateFile(home)
 	if path == "" {
 		return "", errors.New("home directory is empty")
 	}
 	return path, nil
 }
 
-// codexConfigPath resolves CODEX_HOME exactly as Codex and Beacon's session reader do.
+// codexConfigPath resolves CODEX_HOME exactly as Codex and Beacon's session reader do, except that
+// a CODEX_HOME Orca injected is passed over for the user's own (codexsession.InstallHomeDir).
 func codexConfigPath(home string) (string, error) {
-	dir, err := codexsession.HomeDir(home)
+	dir, _, err := codexsession.InstallHomeDir(home)
 	if err != nil {
 		return "", err
 	}

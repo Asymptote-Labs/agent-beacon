@@ -11,18 +11,23 @@ const OrcaUserAgentName = "Orca"
 const orcaVersionLimit = 64
 
 // OrcaUserAgent returns Orca as the user agent when getenv reads an environment Orca set up, and
-// nil otherwise. Orca's terminal panes set TERM_PROGRAM=Orca and ORCA_PANE_KEY with its alias
-// ORCA_AGENT_PANE (a WSL pane, or a Claude Agent Teams pane, has those without TERM_PROGRAM); a
-// native chat sets ORCA_STRUCTURED_SESSION, and CLAUDE_CODE_ENTRYPOINT=orca for Claude. The version
-// is ORCA_APP_VERSION, else TERM_PROGRAM_VERSION when TERM_PROGRAM names Orca.
+// nil otherwise. A native chat sets ORCA_STRUCTURED_SESSION, and CLAUDE_CODE_ENTRYPOINT=orca for
+// Claude. Orca's terminal panes set TERM_PROGRAM=Orca and ORCA_PANE_KEY with its alias
+// ORCA_AGENT_PANE; a WSL pane, or a Claude Agent Teams pane, has the pane keys without
+// TERM_PROGRAM. Pane keys are inherited by everything started from a pane, so they count only
+// when TERM_PROGRAM is unset: a TERM_PROGRAM naming another program (an editor's terminal opened
+// from the pane, tmux) means that program hosts the agent now. The version is ORCA_APP_VERSION,
+// else TERM_PROGRAM_VERSION when TERM_PROGRAM names Orca.
 //
 // Only these variables are read: Orca's environment also holds tokens (ORCA_AGENT_HOOK_TOKEN,
 // ORCA_MCP_TOKEN and others), which must never reach an event.
 func OrcaUserAgent(getenv func(string) string) *UserAgentInfo {
 	value := func(key string) string { return strings.TrimSpace(getenv(key)) }
-	terminal := strings.EqualFold(value("TERM_PROGRAM"), OrcaUserAgentName)
-	if !terminal && value("ORCA_STRUCTURED_SESSION") == "" && value("ORCA_AGENT_PANE") == "" &&
-		value("ORCA_PANE_KEY") == "" && !strings.EqualFold(value("CLAUDE_CODE_ENTRYPOINT"), "orca") {
+	termProgram := value("TERM_PROGRAM")
+	terminal := strings.EqualFold(termProgram, OrcaUserAgentName)
+	chat := value("ORCA_STRUCTURED_SESSION") != "" || strings.EqualFold(value("CLAUDE_CODE_ENTRYPOINT"), "orca")
+	pane := termProgram == "" && (value("ORCA_AGENT_PANE") != "" || value("ORCA_PANE_KEY") != "")
+	if !terminal && !chat && !pane {
 		return nil
 	}
 	version := value("ORCA_APP_VERSION")

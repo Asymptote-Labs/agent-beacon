@@ -426,3 +426,28 @@ func TestInstallConfigDirPassesOverOrcasProfile(t *testing.T) {
 		})
 	}
 }
+
+func TestInstallStateFilePassesOverOrcasProfile(t *testing.T) {
+	home := t.TempDir()
+	profile := filepath.Join(t.TempDir(), "claude-profiles", "id", "home")
+	user := filepath.Join(t.TempDir(), "my-claude")
+	for _, tc := range []struct {
+		name, configured, injected, userDir string
+		want                                string
+	}{
+		{name: "no orca", want: filepath.Join(home, ".claude.json")},
+		{name: "own config dir without orca", configured: user, want: filepath.Join(user, ".claude.json")},
+		{name: "orca profile over own dir", configured: profile, injected: profile, userDir: user, want: filepath.Join(user, ".claude.json")},
+		// Beside ~/.claude, not in it, as Claude Code keeps it by default.
+		{name: "orca profile over default", configured: profile, injected: profile, want: filepath.Join(home, ".claude.json")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CLAUDE_CONFIG_DIR", tc.configured)
+			t.Setenv("ORCA_CLAUDE_INJECTED_CONFIG_DIR", tc.injected)
+			t.Setenv("ORCA_CLAUDE_USER_CONFIG_DIR", tc.userDir)
+			if got := InstallStateFile(home); got != tc.want {
+				t.Fatalf("InstallStateFile = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

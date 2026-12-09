@@ -21,7 +21,7 @@ Beacon names Orca in `user_agent`, the typed field that names the browser of a b
 
 | Collection path | When an event carries `user_agent.name` = `Orca` |
 |-----------------|--------------------------------------------------|
-| Hooks and plugins, every runtime | The hook runs in an environment Orca set up: `TERM_PROGRAM=Orca`, `ORCA_STRUCTURED_SESSION`, `ORCA_AGENT_PANE` or `ORCA_PANE_KEY` set, or `CLAUDE_CODE_ENTRYPOINT=orca`. The version is `ORCA_APP_VERSION`, else `TERM_PROGRAM_VERSION` when `TERM_PROGRAM` is `Orca` |
+| Hooks and plugins, every runtime | The hook runs in an environment Orca set up: `TERM_PROGRAM=Orca`, `ORCA_STRUCTURED_SESSION` set, `CLAUDE_CODE_ENTRYPOINT=orca`, or `ORCA_AGENT_PANE` or `ORCA_PANE_KEY` set with no `TERM_PROGRAM` (a WSL or Agent Teams pane). A pane key under another `TERM_PROGRAM`, such as an editor's terminal or tmux started from an Orca pane, is inherited and does not count. The version is `ORCA_APP_VERSION`, else `TERM_PROGRAM_VERSION` when `TERM_PROGRAM` is `Orca` |
 | Claude Code session sync | The transcript entry's `entrypoint` is `orca`, which only Orca's native Claude chat writes. No version |
 | Codex session sync and OTLP | The conversation's originator is `orca_desktop`, Orca's native Codex chat. No version |
 | Any OTLP sender | The sender sets the resource attributes `user_agent.name` and `user_agent.version`, for example through `OTEL_RESOURCE_ATTRIBUTES` |
@@ -57,7 +57,7 @@ A launcher that adds `user_agent.name=Orca,user_agent.version=<version>` to `OTE
 ### Claude Code
 
 - Orca's native Claude chat runs Claude Code through the Agent SDK with the user, project and local setting sources, so Beacon's user-level hooks and OTLP settings in `~/.claude/settings.json` apply. Panes run the `claude` CLI as usual.
-- For a Claude account Orca manages, Orca sets `CLAUDE_CONFIG_DIR` (and `ORCA_CLAUDE_INJECTED_CONFIG_DIR`, the same value) to a profile it seeds from `~/.claude/settings.json` key by key, so Beacon's hooks and `env` settings come along. The profile's `projects` directory links to `~/.claude/projects`, so [session sync](/runtimes/claude-code#session-file-sync) reads its transcripts. Beacon's install, hook install and scheduled jobs pass over that profile and configure the directory it replaced, your own `CLAUDE_CONFIG_DIR` or `~/.claude`, and hook install prints a note when it does.
+- For a Claude account Orca manages, Orca sets `CLAUDE_CONFIG_DIR` (and `ORCA_CLAUDE_INJECTED_CONFIG_DIR`, the same value) to a profile it seeds from `~/.claude/settings.json` key by key, so Beacon's hooks and `env` settings come along. The profile's `projects` directory links to `~/.claude/projects`, so [session sync](/runtimes/claude-code#session-file-sync) reads its transcripts. Beacon's install, hook install, skills, MCP connect and scheduled jobs pass over that profile and configure the directory it replaced, your own `CLAUDE_CONFIG_DIR` or `~/.claude` (with `~/.claude.json` for the MCP entry), and hook install prints a note when it does.
 - A `claude` started in a pane right after you pick a new account can start before Orca has finished seeding the profile, and so without Beacon's hooks. That session reaches the log only through session sync.
 - Orca's own background Claude runs (commit message and pull request text, the model list probe, reply-only bot sessions) pass `--settings {"disableAllHooks":true}`. They write no hook events, reach Beacon only through OTLP and session sync, carry no `user_agent`, and look like ordinary sessions (transcript `entrypoint` `sdk-cli`).
 - Claude Code in an Orca pane records `entrypoint` `cli`, so session sync cannot tell it from a terminal session: its hook events are marked, its synced events are not.
@@ -65,7 +65,7 @@ A launcher that adds `user_agent.name=Orca,user_agent.version=<version>` to `OTE
 ### Codex CLI
 
 - Orca's native Codex chat runs `codex app-server` and names itself `orca_desktop`, which Codex reports as the originator. Beacon records it as `codex_cli`, not as Codex's desktop app (`codex_desktop`), and marks every event of the conversation, OTLP and synced, with `user_agent`.
-- For a Codex account Orca manages, Orca sets `CODEX_HOME` (and `ORCA_CODEX_HOME`, the same value) to a home it mirrors from `~/.codex`. Beacon's install, hook install and scheduled jobs use `~/.codex` there instead, and hook install prints a note. Orca treats any other `CODEX_HOME` as your own override and still builds its home from `~/.codex`, so if you keep Codex elsewhere, also run `beacon endpoint hooks install --harness codex` once with `CODEX_HOME` unset, to put Beacon's hooks in `~/.codex`.
+- For a Codex account Orca manages, Orca sets `CODEX_HOME` (and `ORCA_CODEX_HOME`, the same value) to a home it mirrors from `~/.codex`. Beacon's install, hook install, MCP connect and scheduled jobs use `~/.codex` there instead, and hook install prints a note. Orca treats any other `CODEX_HOME` as your own override and still builds its home from `~/.codex`, so if you keep Codex elsewhere, also run `beacon endpoint hooks install --harness codex` once with `CODEX_HOME` unset, to put Beacon's hooks in `~/.codex`.
 
 ### Antigravity CLI
 
