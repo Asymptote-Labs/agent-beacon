@@ -269,7 +269,7 @@ var inventoryJobPathEnv = []string{
 	"OPENCLAW_STATE_DIR",
 	"XDG_CONFIG_HOME",              // Amp, Muse, OpenCode, and VS Code on Linux
 	"OPENCODE_CONFIG_DIR",          // OpenCode
-	"KILO_CONFIG_DIR",             // Kilo Code
+	"KILO_CONFIG_DIR",              // Kilo Code
 	"PI_CODING_AGENT_DIR",          // Pi, Oh My Pi's default profile, and OMO's last fallback
 	"OMO_CODING_AGENT_DIR",         // OMO
 	"SENPI_CODING_AGENT_DIR",       // OMO's legacy name

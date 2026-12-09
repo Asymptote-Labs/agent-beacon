@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/opencodesession"
 )
 
 // DiscoverKilo reports whether Kilo Code is present and whether Beacon's plugin is installed for it.
@@ -28,7 +29,25 @@ func DiscoverKilo() Harness {
 		return h
 	}
 	h.ConfigPath = pluginPath
-	if !h.Detected && dirExists(filepath.Dir(filepath.Dir(pluginPath))) {
+	// "kilo" is also the name of an unrelated terminal text editor (antirez/kilo and the many
+	// "build your own editor" builds of it), so neither a `kilo` on PATH nor the config directory
+	// Beacon itself creates says Kilo Code is installed. Kilo Code counts as present only on a
+	// signal unique to it: a `kilocode` executable or a `kilo` that resolves into its npm package,
+	// its data directory, or something in its config directory besides Beacon's own plugin.
+	// Otherwise auto install would write a plugin for an editor, and that plugin's directory would
+	// then keep the false detection alive.
+	configDir := filepath.Dir(filepath.Dir(pluginPath))
+	kiloCode := (h.ExecutablePath != "" && kiloExecutableIsKiloCodes(h.ExecutablePath)) ||
+		kiloDataDirExists() || kiloConfigHasOwnFiles(configDir, pluginPath)
+	if !kiloCode {
+		if h.Detected {
+			h.Detected = false
+			h.TelemetryStatus = TelemetryMissing
+			h.Message = "a `kilo` executable was found at " + h.ExecutablePath + ", but nothing identifies it as Kilo Code (no " +
+				opencodesession.DefaultKiloDataDir() + "); it may be the kilo text editor"
+			return h
+		}
+	} else {
 		h.Detected = true
 	}
 	if fileExists(pluginPath) {
@@ -52,4 +71,53 @@ func DiscoverKilo() Harness {
 		h.Message = "Beacon Kilo Code plugin was not found"
 	}
 	return h
+}
+
+// kiloExecutableIsKiloCodes reports whether an executable is Kilo Code's: named `kilocode`, or
+// resolving into its npm package (@kilocode/cli).
+func kiloExecutableIsKiloCodes(path string) bool {
+	if name := strings.TrimSuffix(strings.ToLower(filepath.Base(path)), ".exe"); name == "kilocode" {
+		return true
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		resolved = path
+	}
+	for _, p := range []string{path, resolved} {
+		if strings.Contains(filepath.ToSlash(p), "/@kilocode/") {
+			return true
+		}
+	}
+	return false
+}
+
+// kiloDataDirExists reports whether Kilo Code's data directory, which holds kilo.db, exists.
+func kiloDataDirExists() bool {
+	dir := opencodesession.DefaultKiloDataDir()
+	return dir != "" && dirExists(dir)
+}
+
+// kiloConfigHasOwnFiles reports whether Kilo's config directory holds anything other than the
+// plugin Beacon writes there: Kilo's own config, or another plugin.
+func kiloConfigHasOwnFiles(configDir, pluginPath string) bool {
+	entries, err := os.ReadDir(configDir)
+	if err != nil {
+		return false
+	}
+	pluginDir := filepath.Dir(pluginPath)
+	for _, entry := range entries {
+		if filepath.Join(configDir, entry.Name()) != pluginDir {
+			return true
+		}
+		plugins, err := os.ReadDir(pluginDir)
+		if err != nil {
+			continue
+		}
+		for _, plugin := range plugins {
+			if filepath.Join(pluginDir, plugin.Name()) != pluginPath {
+				return true
+			}
+		}
+	}
+	return false
 }

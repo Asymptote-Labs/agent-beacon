@@ -45,7 +45,7 @@ func TestMapTraceKiloMarksPollProvenanceAndUsesOwnNamespace(t *testing.T) {
 	ref := TraceRef{ID: "ses_1", Kind: SourceSQLite, Directory: "/repo", UpdatedAtUnixMS: 1770000000000}
 	records := []Record{
 		{Order: 1, NativeID: "user", TimestampMS: 1770000000100, Type: "user_message", Content: "run tests"},
-		{Order: 2, NativeID: "tool", TimestampMS: 1770000000200, Type: "tool_result", ToolName: "bash", CallID: "call_1", Args: map[string]interface{}{"command": "go test ./..."}, Output: map[string]interface{}{"output": "ok", "metadata": map[string]interface{}{"exit": 0}}, Status: "completed"},
+		{Order: 2, NativeID: "tool", TimestampMS: 1770000000200, Type: "tool_result", ToolName: "bash", CallID: "call_1", Args: map[string]interface{}{"command": "go test ./..."}, Output: map[string]interface{}{"output": "ok", "metadata": map[string]interface{}{"exit": 0}}, Status: "completed", Raw: map[string]interface{}{"part": map[string]interface{}{"id": "prt_1"}}},
 	}
 	kilo := MapTrace(ref, records, MapOptions{Harness: HarnessKilo})
 	if len(kilo) != 2 {
@@ -59,8 +59,8 @@ func TestMapTraceKiloMarksPollProvenanceAndUsesOwnNamespace(t *testing.T) {
 			t.Fatalf("collection_method = %q, want poll", item.Event.Harness.CollectionMethod)
 		}
 	}
-	if kilo[0].Event.Event.Message != "kilo prompt submitted" {
-		t.Fatalf("message = %q, want kilo prompt submitted", kilo[0].Event.Event.Message)
+	if kilo[0].Event.Message != "kilo prompt submitted" {
+		t.Fatalf("message = %q, want kilo prompt submitted", kilo[0].Event.Message)
 	}
 	if raw, ok := kilo[1].Event.Raw["kilo"].(map[string]interface{}); !ok || raw == nil {
 		t.Fatalf("raw kilo payload missing: %+v", kilo[1].Event.Raw)

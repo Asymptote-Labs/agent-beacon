@@ -20,7 +20,7 @@ func TestKiloEventRecordsPrompt(t *testing.T) {
 		"model":      "anthropic/claude-sonnet-4",
 		"output": map[string]interface{}{
 			"parts": []interface{}{
-				map[string]interface{}{"type": "text", "text": "summarize token=<redacted>"},
+				map[string]interface{}{"type": "text", "text": "summarize token=kilo-secret"},
 			},
 		},
 	})
@@ -34,7 +34,7 @@ func TestKiloEventRecordsPrompt(t *testing.T) {
 	if harness := event["harness"].(map[string]interface{})["name"]; harness != "kilo_code" {
 		t.Fatalf("harness.name = %q, want kilo_code", harness)
 	}
-	if got := event["prompt"].(map[string]interface{})["text"]; got != "summarize token=<redacted>" {
+	if got := event["prompt"].(map[string]interface{})["text"]; got != "summarize token=[REDACTED]" {
 		t.Fatalf("prompt.text = %q, want redacted prompt", got)
 	}
 	// Kilo reports provider and model separately and the mapper joins them, as OpenCode does.

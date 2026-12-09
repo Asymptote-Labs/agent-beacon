@@ -37,7 +37,7 @@ For backfill, `beacon endpoint kilo sync` reads Kilo's local `kilo.db` when pres
 
 ## Discovery and status
 
-Beacon detects Kilo Code through the `kilo` or `kilocode` executable or its global config directory (`$KILO_CONFIG_DIR`, else `$XDG_CONFIG_HOME/kilo`, else `~/.config/kilo`), then checks for Beacon plugin configuration. `KILO_PURE=1` disables all external plugins: the plugin file stays in place, but discovery and status report Kilo Code as disabled rather than working around the switch.
+Beacon detects Kilo Code only on a signal unique to it: a `kilocode` executable, a `kilo` executable that resolves into the `@kilocode/cli` npm package, Kilo's data directory (`$XDG_DATA_HOME/kilo` or `~/.local/share/kilo`), or anything other than Beacon's own plugin in its global config directory (`$KILO_CONFIG_DIR`, else `$XDG_CONFIG_HOME/kilo`, else `~/.config/kilo`). A bare `kilo` on `PATH` is not enough, because `kilo` is also the name of an unrelated terminal text editor. It then checks for Beacon plugin configuration. `KILO_PURE=1` disables all external plugins: the plugin file stays in place, but discovery and status report Kilo Code as disabled rather than working around the switch.
 
 Use `beacon endpoint hooks status --harness kilo` to inspect Kilo Code plugin status.
 Use `beacon endpoint kilo status` to inspect persisted session-store collection progress.

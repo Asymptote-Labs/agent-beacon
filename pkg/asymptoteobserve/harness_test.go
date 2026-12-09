@@ -71,7 +71,7 @@ func TestHarnessSpellingsConvergeOnCanonicalNames(t *testing.T) {
 		// "opencode", so "opencode" must keep mapping to itself (see
 		// TestUnrecognizedNamesArePreserved) and never onto Kilo.
 		"kilo_code": {"kilo", "kilo_code", "kilo-code", "Kilo Code", "kilocode"},
-		"": {"", "   ", "\t"},
+		"":          {"", "   ", "\t"},
 	} {
 		for _, in := range spellings {
 			if got := NormalizeHarnessName(in); got != want {

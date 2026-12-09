@@ -226,10 +226,10 @@ func TestKiloPluginPathHonorsKiloConfigDir(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", xdg)
 	custom := filepath.Join(t.TempDir(), "kilo-config")
 	for name, tc := range map[string]struct{ value, want string }{
-		"absolute":        {custom, filepath.Join(custom, "plugin", "beacon.ts")},
-		"relative":        {"rel-config", filepath.Join(cwd, "rel-config", "plugin", "beacon.ts")},
+		"absolute":         {custom, filepath.Join(custom, "plugin", "beacon.ts")},
+		"relative":         {"rel-config", filepath.Join(cwd, "rel-config", "plugin", "beacon.ts")},
 		"trailing-newline": {custom + "\n", filepath.Join(custom, "plugin", "beacon.ts")},
-		"empty":           {"", filepath.Join(xdg, "kilo", "plugin", "beacon.ts")},
+		"empty":            {"", filepath.Join(xdg, "kilo", "plugin", "beacon.ts")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("KILO_CONFIG_DIR", tc.value)
