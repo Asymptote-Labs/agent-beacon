@@ -260,6 +260,75 @@ func TestVibeInstallKeepsTheUsersOwnHooks(t *testing.T) {
 	}
 }
 
+// A user's own hook whose command is spelled as a multi-line string must not block Beacon's install,
+// uninstall or repair. The entries used to verify the rewrite are read from a real TOML parse, not a
+// line scan, so a `"""` basic or `”'` literal value -- which a line scan reads as the bare opening
+// delimiter -- compares equal to itself. Before this, any such file made install and uninstall fail
+// with the misleading "would have left N hook entries rather than N".
+func TestVibeInstallKeepsAUserHookWithAMultiLineCommand(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		config   string
+		contains string
+	}{
+		{
+			name: "triple-quoted basic string",
+			config: `[[hooks]]
+name = "guard"
+type = "pre_tool"
+command = """
+echo checking
+echo done
+"""
+timeout = 20
+`,
+			contains: "echo checking",
+		},
+		{
+			name: "triple-quoted literal string with a quoted key",
+			config: `[[hooks]]
+name = "guard"
+type = "pre_tool"
+"command" = '''
+echo 'a'
+'''
+`,
+			contains: "echo 'a'",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := vibeUserPath(t)
+			writeVibeFixture(t, path, tc.config)
+
+			// Install must succeed and keep the user's hook with its real multi-line command.
+			installVibeFixture(t, path)
+			entries := vibeHookEntries(parseVibeFixture(t, path))
+			if len(entries) != len(vibeEvents)+1 {
+				t.Fatalf("got %d entries, want the user's one plus Beacon's %d", len(entries), len(vibeEvents))
+			}
+			if entries[0].Name != "guard" || !strings.Contains(entries[0].Command, tc.contains) {
+				t.Fatalf("the user's multi-line hook was not preserved: %+v", entries[0])
+			}
+			if !strings.Contains(readFile(t, path), tc.contains) {
+				t.Fatalf("the multi-line command text is gone from the file:\n%s", readFile(t, path))
+			}
+
+			// Uninstall must succeed and leave only the user's hook.
+			removed, err := removeVibeHooks(path)
+			if err != nil {
+				t.Fatalf("uninstall returned error: %v", err)
+			}
+			if !removed {
+				t.Fatal("uninstall reported nothing was removed")
+			}
+			after := vibeHookEntries(parseVibeFixture(t, path))
+			if len(after) != 1 || after[0].Name != "guard" || !strings.Contains(after[0].Command, tc.contains) {
+				t.Fatalf("uninstall left %+v, want only the user's multi-line hook", after)
+			}
+		})
+	}
+}
+
 // Reinstalling replaces Beacon's entries rather than stacking a second copy, or every event would
 // fire two hooks. A repair that changed the log path would otherwise leave two hooks per event.
 func TestVibeReinstallReplacesRatherThanStacks(t *testing.T) {

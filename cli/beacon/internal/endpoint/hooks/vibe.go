@@ -269,14 +269,14 @@ func installVibeHooks(path, binaryPath, logPath, configPath string) error {
 	}
 
 	eol := vibeLineEnding(original)
-	stripped, kept := stripVibeHooks(original)
+	stripped := stripVibeHooks(original)
 	block, err := vibeBlock(binaryPath, logPath, configPath, eol)
 	if err != nil {
 		return err
 	}
 	updated := tomledit.EndWithNewline(tomledit.Append(stripped, block, eol), eol)
 
-	want := append(kept, vibeExpectedEntries(binaryPath, logPath, configPath)...)
+	want := append(vibeKeptEntries(parsed), vibeExpectedEntries(binaryPath, logPath, configPath)...)
 	if err := verifyVibeRewrite(path, original, updated, want); err != nil {
 		return err
 	}
@@ -301,9 +301,9 @@ func removeVibeHooks(path string) (bool, error) {
 		return false, nil
 	}
 
-	stripped, kept := stripVibeHooks(original)
+	stripped := stripVibeHooks(original)
 	updated := tomledit.EndWithNewline(stripped, vibeLineEnding(original))
-	if err := verifyVibeRewrite(path, original, updated, kept); err != nil {
+	if err := verifyVibeRewrite(path, original, updated, vibeKeptEntries(parsed)); err != nil {
 		return false, err
 	}
 	return true, writeVibeConfig(path, updated)
@@ -360,6 +360,26 @@ func vibeHookEntries(parsed map[string]interface{}) []vibeHookEntry {
 	return entries
 }
 
+// vibeKeptEntries are the hook entries that survive a strip of Beacon's blocks -- every entry whose
+// command is not Beacon's -- read from the parsed config rather than from the stripped block text.
+// The text strip only needs to recognize Beacon's own single-line command to remove its blocks, but
+// the entries used to verify the rewrite must come from a real TOML parse: a user's non-Beacon hook
+// whose command, name or type is spelled as a multi-line string (basic or literal) and so
+// cannot be read line by line, and comparing a line-scanned value against the real parse would make
+// verifyVibeRewrite refuse a correct edit. These entries are in file order, matching the order the
+// surviving blocks keep in the rewritten document.
+func vibeKeptEntries(parsed map[string]interface{}) []vibeHookEntry {
+	entries := vibeHookEntries(parsed)
+	kept := make([]vibeHookEntry, 0, len(entries))
+	for _, entry := range entries {
+		if hookcmd.IsEndpointHook(entry.Command, vibePlatformName) {
+			continue
+		}
+		kept = append(kept, entry)
+	}
+	return kept
+}
+
 // vibeHooksAreAppendable reports whether Beacon may append `[[hooks]]` to this document. It may not
 // when `hooks` was written as an inline array -- `hooks = [{...}]` -- because TOML treats that key as
 // already defined and an appended `[[hooks]]` header is a redefinition that stops the document
@@ -397,17 +417,19 @@ func vibeCountHookHeaders(text string) int {
 }
 
 // stripVibeHooks removes every `[[hooks]]` block whose command is Beacon's, and returns the remaining
-// text alongside the hook entries that survived.
+// text. The surviving entries are not returned: verifyVibeRewrite reads them from a real parse of the
+// result (vibeKeptEntries), because a line scan cannot read a value spelled as a multi-line string.
 //
 // Line-based and deliberately unsophisticated about TOML's harder corners: it does not track
 // multi-line strings, so a `"""` value elsewhere containing a line that looks like a `[[hooks]]`
 // header would confuse it. That is safe rather than merely unlikely, because nothing it produces is
-// written without first being parsed and compared -- see verifyVibeRewrite. Beacon's own comment line
-// is removed with the block when it sits directly above one, so a reinstall does not stack comments.
-func stripVibeHooks(text string) (string, []vibeHookEntry) {
+// written without first being parsed and compared -- see verifyVibeRewrite. Beacon's own block is
+// found by its single-line command (which vibeEntryFromBlock always reads), so the blocks it removes
+// are exact; Beacon's own comment line is removed with the block when it sits directly above one, so
+// a reinstall does not stack comments.
+func stripVibeHooks(text string) string {
 	lines := strings.Split(text, "\n")
 	kept := make([]string, 0, len(lines))
-	keptEntries := []vibeHookEntry{}
 
 	for index := 0; index < len(lines); index++ {
 		if !vibeHookHeaderPattern(lines[index]) {
@@ -425,7 +447,6 @@ func stripVibeHooks(text string) (string, []vibeHookEntry) {
 		entry := vibeEntryFromBlock(block)
 		if !hookcmd.IsEndpointHook(entry.Command, vibePlatformName) {
 			kept = append(kept, block...)
-			keptEntries = append(keptEntries, entry)
 			index = end - 1
 			continue
 		}
@@ -437,7 +458,7 @@ func stripVibeHooks(text string) (string, []vibeHookEntry) {
 		}
 		index = end - 1
 	}
-	return strings.Join(kept, "\n"), keptEntries
+	return strings.Join(kept, "\n")
 }
 
 // vibeEntryFromBlock reads one hook entry out of the lines of its block. Only the four fields Beacon

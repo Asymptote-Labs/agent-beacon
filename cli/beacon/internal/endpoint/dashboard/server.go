@@ -603,6 +603,8 @@ func hookStatuses(logPath string, userMode bool) []HookStatus {
 	add("auggie", auggie.Installed, auggie.SettingsPath, auggie.BinaryPath, auggie.Message)
 	junie := endpointhooks.JunieHookStatus(endpointhooks.JunieOptions{Level: level, LogPath: logPath, UserMode: userMode})
 	add("junie", junie.Installed, junie.ConfigPath, junie.BinaryPath, junie.Message)
+	vibe := endpointhooks.VibeHookStatus(endpointhooks.VibeOptions{Level: level, LogPath: logPath, UserMode: userMode})
+	add("vibe", vibe.Installed, vibe.HooksPath, vibe.BinaryPath, vibe.Message)
 	muse := endpointhooks.MuseHookStatus(endpointhooks.MuseOptions{Level: level, LogPath: logPath, UserMode: userMode})
 	add("muse", muse.Installed, muse.HooksPath, muse.BinaryPath, muse.Message)
 	qwen := endpointhooks.QwenHookStatus(endpointhooks.QwenOptions{Level: level, LogPath: logPath, UserMode: userMode})

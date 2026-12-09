@@ -324,18 +324,22 @@ func vibeToolFields(toolName string, toolInput, toolResponse map[string]interfac
 	return fields
 }
 
-// vibeToolCallEvents records a pre_tool event: the call the agent is about to make, recorded as the
-// action it will perform so a rule can match it before it runs, with no result.
+// vibeToolCallEvents records a pre_tool event: the call the agent is about to make, recorded as
+// tool.invoked with the classified tool, command and file fields -- the same shape every other
+// runtime's pre-tool path uses (see emitPreToolObserved). The call's real action
+// (command.executed, file.modified, mcp.tool_invoked, ...) is left to the post_tool event, so a
+// shell command or a file write is not recorded twice, and a call that is then denied or fails is
+// never recorded as having run. The policy seam still matches on the real action: it is computed
+// separately by newPolicyCandidate -> actionForTool, which classifies Vibe's names in its own right.
 func vibeToolCallEvents(input map[string]interface{}, sessionID string) []normalizedEvent {
 	toolName := getFirstStr(input, "tool_name")
 	toolInput := resolveToolInput(input)
 	fields := vibeBaseFields(input, sessionID)
 	mergeMap(fields, vibeToolFields(toolName, toolInput, nil))
 	applyToolCallID(fields, input)
-	action := vibeDowngradeAction(vibeToolAction(toolName), fields)
 	return []normalizedEvent{{
-		action: action, category: categoryForAction(action), severity: "info",
-		message: "Vibe " + vibeMessageSuffix(action), fields: fields,
+		action: "tool.invoked", category: "tool", severity: "info",
+		message: "Vibe tool invocation observed", fields: fields,
 	}}
 }
 

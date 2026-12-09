@@ -1137,6 +1137,16 @@ func actionForTool(hookEvent, toolName string, toolInput, toolResponse map[strin
 			return action
 		}
 	}
+	if platformFlag == vibePlatform {
+		// Vibe's tool names are group-qualified (file_system.edit, file_system.write_file, and
+		// <group>.<tool> for a provided MCP/connector tool), so the generic substring rules below
+		// miss them and would hand the policy seam a tool.invoked for a write or an MCP call. Ask
+		// the adapter's own taxonomy -- the same one the recorded event uses -- so the policy
+		// candidate and the telemetry agree on the action for every built-in and connector name.
+		if action := vibeToolAction(toolName); action != "" {
+			return action
+		}
+	}
 	switch {
 	case strings.Contains(lower, "mcp"):
 		return "mcp.tool_invoked"

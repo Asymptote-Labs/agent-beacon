@@ -162,21 +162,29 @@ func TestVibeEventNonPromptPreAgentsRecordNothing(t *testing.T) {
 	}
 }
 
-// A pre_tool is recorded as the action the call will perform, so a rule can match it before it runs,
-// with the tool call id promoted to gen_ai.tool.call.id.
+// A pre_tool is recorded once, as tool.invoked -- the intent -- with the classified tool, file and
+// call-id fields, the same shape every other runtime's pre-tool path uses. It is never recorded as
+// the terminal action the call will perform (file.modified / command.executed): that is left to the
+// post_tool event, so a call is not counted twice and a call that is then denied or fails is not
+// recorded as having run. The policy seam still matches the real action -- it is computed separately
+// by newPolicyCandidate -> actionForTool (see TestVibeEventPolicyCandidateUsesTheRealAction).
 func TestVibeEventPreToolRecordsTheCallWithItsID(t *testing.T) {
 	logPath := vibeTestLog(t)
 	runHookWithInput(t, runVibeEvent, readHookFixture(t, "vibe", "pre_tool_edit.json"))
 
-	modified := vibeOnlyEvent(t, logPath, "file.modified")
-	file := nested(t, modified, "file")
+	byAction := vibeEventsByAction(t, logPath)
+	if len(byAction["file.modified"]) != 0 || len(byAction["command.executed"]) != 0 {
+		t.Fatalf("pre_tool emitted a terminal action, which post_tool would then emit again: %v", byAction)
+	}
+	invoked := vibeOnlyEvent(t, logPath, "tool.invoked")
+	file := nested(t, invoked, "file")
 	if file["operation"] != "modify" {
 		t.Fatalf("file.operation = %v, want modify", file["operation"])
 	}
 	if !strings.HasSuffix(fmt.Sprint(file["path"]), "main.go") {
 		t.Fatalf("file.path = %v, want the edited file", file["path"])
 	}
-	call := nested(t, modified, "gen_ai", "tool", "call")
+	call := nested(t, invoked, "gen_ai", "tool", "call")
 	if call["id"] != "call-42" {
 		t.Fatalf("gen_ai.tool.call.id = %v, want call-42", call["id"])
 	}
@@ -184,8 +192,35 @@ func TestVibeEventPreToolRecordsTheCallWithItsID(t *testing.T) {
 	if file["diff"] != nil {
 		t.Fatalf("a pre_tool carries a diff: %v", file["diff"])
 	}
-	if prompt, ok := modified["prompt"].(map[string]interface{}); ok && prompt["id"] != "turn-7" {
+	if prompt, ok := invoked["prompt"].(map[string]interface{}); ok && prompt["id"] != "turn-7" {
 		t.Fatalf("prompt.id = %v, want the turn id on the tool call", prompt["id"])
+	}
+}
+
+// The policy candidate for a Vibe call is classified by Vibe's own taxonomy, so a rule on
+// file.modified or mcp.tool_invoked matches a file_system.edit or a connector tool before it runs.
+// Without a Vibe branch in actionForTool these group-qualified names fall through to the generic
+// substring rules and reach the policy seam as tool.invoked, so a deny rule never fires -- even
+// though the recorded telemetry event for the same call says file.modified / mcp.tool_invoked.
+func TestVibeEventPolicyCandidateUsesTheRealAction(t *testing.T) {
+	origPlatform := platformFlag
+	t.Cleanup(func() { platformFlag = origPlatform })
+	platformFlag = vibePlatform
+
+	for _, tc := range []struct {
+		tool string
+		want string
+	}{
+		{"file_system.edit", "file.modified"},
+		{"file_system.write_file", "file.modified"},
+		{"file_system.read_file", "file.read"},
+		{"file_system.bash", "command.executed"},
+		{"github.create_issue", "mcp.tool_invoked"},
+		{"skill.read", "tool.invoked"},
+	} {
+		if got := actionForTool("pre_tool", tc.tool, nil, nil); got != tc.want {
+			t.Errorf("actionForTool(vibe, %q) = %q, want %q", tc.tool, got, tc.want)
+		}
 	}
 }
 
