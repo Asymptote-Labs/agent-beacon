@@ -99,6 +99,9 @@ func Handler(opts Options) (http.Handler, error) {
 	runtimeLog := resolveRuntimeLog(requestedUserMode, requestedLogPath)
 	opts.LogPath = runtimeLog.EffectiveLogPath
 	opts.UserMode = runtimeLog.EffectiveUserMode
+	// Every page polls, and a poll reads the log several times: they share one read while the log
+	// is unchanged.
+	cacheLogViews(opts.LogPath)
 	staticRoot, err := fs.Sub(staticFiles, "static")
 	if err != nil {
 		return nil, err

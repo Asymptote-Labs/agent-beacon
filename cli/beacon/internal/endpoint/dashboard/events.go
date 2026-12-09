@@ -34,6 +34,8 @@ type EventRecord struct {
 	// it was compared under, shared with the report it repeats: empty for a line never compared.
 	Repeat    bool   `json:"-"`
 	RepeatKey string `json:"-"`
+	// ref is where the record's line is in the log (logView), for the reader that shows it.
+	ref lineRef
 	// Phase is set on a record ReadEvents lists: the action it is a phase of, how a call ended,
 	// and every capture path's report of it.
 	Phase *RecordPhase `json:"phase,omitempty"`
@@ -74,40 +76,6 @@ type EventResult struct {
 	Filters        map[string]string `json:"filters,omitempty"`
 	Returned       int               `json:"returned"`
 	Truncated      bool              `json:"truncated"`
-}
-
-// readKeptLines is the lines a RepeatFilter keeps, each as its capture path wrote it, nothing of
-// another path's report merged in. The trace readers list these, because the opt-in history store
-// answers what they do and keeps exactly these lines; every other reader lists the log's phases
-// (ReadEvents).
-func readKeptLines(path string, query EventQuery) (EventResult, error) {
-	limit := normalizeLimit(query.Limit)
-	query, err := resolveSessionState(path, query)
-	if err != nil {
-		return EventResult{}, err
-	}
-	result := EventResult{Limit: limit, Query: strings.TrimSpace(query.Q), Filters: activeFilters(query)}
-	// Oldest first, so the repeat filter keeps the report written first; the result is sorted below.
-	err = scanRecords(path, true, func() { result.MalformedLines++ }, func(record EventRecord, line []byte) error {
-		record = withLine(record, line)
-		if !matchesQuery(record, query) {
-			return nil
-		}
-		result.TotalMatched++
-		if query.NoLimit {
-			result.Events = append(result.Events, record)
-		} else {
-			result.Events = insertEventRecord(result.Events, record, limit)
-		}
-		return nil
-	})
-	if err != nil {
-		return EventResult{}, err
-	}
-	sortNewestFirst(result.Events)
-	result.Returned = len(result.Events)
-	result.Truncated = result.TotalMatched > len(result.Events)
-	return result, nil
 }
 
 // resolveSessionState normalizes query's session-state filter and, when one is set, resolves the
@@ -192,8 +160,7 @@ func ReadTokenEventsAppendOrder(path string, query EventQuery) ([]schema.Event, 
 	}
 	var matched, sessionContexts []EventRecord
 	liveStarts := map[string]*liveStart{}
-	err = scanRecords(path, false, nil, func(record EventRecord, _ []byte) error {
-		record = withTime(record)
+	_, err = scanRecords(path, false, func(record EventRecord) error {
 		if record.Event.Event.Action == "session.context" {
 			sessionContexts = append(sessionContexts, record)
 		} else if key, at, ok := tokens.LiveCaptureKey(record.Event); ok {
@@ -256,26 +223,21 @@ func StreamEvents(path string, fn func(schema.Event) error) error {
 // StreamReports is StreamEvents without skipping repeated reports: every line every capture path
 // wrote, for the action layer, which merges the reports of one action (asymptoteobserve.Project).
 func StreamReports(path string, fn func(schema.Event) error) error {
-	return scanRecords(path, false, nil, func(record EventRecord, _ []byte) error {
+	_, err := scanRecords(path, false, func(record EventRecord) error {
 		return fn(record.Event)
 	})
+	return err
 }
 
 // streamEventRecords retains source/line identity for readers that link raw events to projections.
 func streamEventRecords(path string, fn func(EventRecord) error) error {
-	return scanRecords(path, true, nil, func(record EventRecord, _ []byte) error {
-		return fn(record)
-	})
-}
-
-// chronologicalSources is the log's files oldest first: the highest archive index down to 1, then
-// the active log. Within a file, lines are already in append order.
-func chronologicalSources(path string) []eventSource {
-	return oldestFirst(eventSources(path))
+	_, err := scanRecords(path, true, fn)
+	return err
 }
 
 // oldestFirst orders sources listed as [active, archive1, archive2, ...] (archives ascending) oldest
-// first.
+// first: the highest archive index down to 1, then the active log. Within a file, lines are already
+// in append order.
 func oldestFirst(sources []eventSource) []eventSource {
 	ordered := make([]eventSource, 0, len(sources))
 	for i := len(sources) - 1; i >= 1; i-- {
@@ -284,69 +246,29 @@ func oldestFirst(sources []eventSource) []eventSource {
 	return append(ordered, sources[0])
 }
 
-// scanRecords reads the log and its rotated archives line by line, oldest first, and gives fn each
-// line that parses as an event, normalized, as a record naming its line (ID, Line, Event), with the
-// line as written, valid only during the call (withLine completes the record from it). A line that
-// does not parse is skipped, and malformed, when set, is told of it. Every line goes through
-// asymptoteobserve.RepeatFilter -- the one place a reader of the log decides which lines are
-// repeats -- and a repeat is marked Repeat, or, with skipRepeats, skipped. A missing file is not an
-// error; an error from fn stops the scan and is returned.
-func scanRecords(path string, skipRepeats bool, malformed func(), fn func(EventRecord, []byte) error) error {
-	repeats := asymptoteobserve.NewRepeatFilter()
-	for _, source := range chronologicalSources(path) {
-		if err := scanSource(source, repeats, skipRepeats, malformed, fn); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func scanSource(source eventSource, repeats *asymptoteobserve.RepeatFilter, skipRepeats bool, malformed func(), fn func(EventRecord, []byte) error) error {
-	file, err := os.Open(source.path)
+// scanRecords gives fn each record of the log's view (readLogView), oldest first: every line that
+// parses as an event, normalized, as a record naming its line (ID, Line, Event) with its time and
+// Wazuh level, a repeat marked Repeat, or, with skipRepeats, skipped. It returns how many lines did
+// not parse. A missing file is not an error; an error from fn stops the scan and is returned.
+// Records share their events with the view: fn must not write through their pointers.
+func scanRecords(path string, skipRepeats bool, fn func(EventRecord) error) (int, error) {
+	view, err := readLogView(path)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
+		return 0, err
 	}
-	defer file.Close()
-
-	scanner := bufio.NewScanner(file)
-	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-	lineNo := 0
-	for scanner.Scan() {
-		lineNo++
-		line := bytes.TrimSpace(scanner.Bytes())
-		if len(line) == 0 {
+	for _, record := range view.records {
+		if record.Repeat && skipRepeats {
 			continue
 		}
-		var event schema.Event
-		if err := json.Unmarshal(line, &event); err != nil {
-			if malformed != nil {
-				malformed()
-			}
-			continue
-		}
-		normalizeDashboardEvent(&event)
-		repeatKey, repeat := repeats.Check(event)
-		if repeat && skipRepeats {
-			continue
-		}
-		if err := fn(EventRecord{ID: source.lineID(lineNo), Line: lineNo, Event: event, Repeat: repeat, RepeatKey: repeatKey}, line); err != nil {
-			return err
+		if err := fn(record); err != nil {
+			return view.malformed, err
 		}
 	}
-	return scanner.Err()
+	return view.malformed, nil
 }
 
-// withLine is record, as scanRecords gives it, with what readers that match and order records
-// read: its raw line, parsed timestamp and Wazuh level.
-func withLine(record EventRecord, line []byte) EventRecord {
-	record.Raw = append(json.RawMessage(nil), line...)
-	return withTime(record)
-}
-
-// withTime is withLine without the raw line, for a record read for its event alone.
+// withTime is record with what readers that match and order records read: its parsed timestamp
+// and Wazuh level.
 func withTime(record EventRecord) EventRecord {
 	record.Parsed, _ = asymptoteobserve.ParseTimestamp(record.Event.Timestamp)
 	record.WazuhLevel = WazuhLevel(record.Event.Event.Action)
@@ -406,22 +328,19 @@ func classifySessions(path string, query EventQuery, withSharing bool) (map[stri
 	}
 	stats := map[string]*sessionStateStats{}
 	sessionRecords := map[string][]EventRecord{}
+	view, err := readLogView(path)
+	if err != nil {
+		return nil, nil, err
+	}
 	shared := map[string]bool{}
 	if withSharing {
-		var err error
-		if shared, err = sharedSessionIDs(path); err != nil {
-			return nil, nil, err
-		}
+		shared = sharedSessionIDs(view)
 	}
 	// Every capture path's report is read: each stat is the earliest value any report gave, so a
 	// first prompt's text only the hook kept still names the session when the export's text-less
 	// copy was written first.
-	err := scanRecords(path, false, nil, func(record EventRecord, _ []byte) error {
+	for _, record := range view.records {
 		noteSessionState(record, stateQuery, stats, sessionRecords, shared)
-		return nil
-	})
-	if err != nil {
-		return nil, nil, err
 	}
 	// Sharing state depends on the order of a session's events, so fold them in append order
 	// (across rotated archives), as ReadSessionDetail and the trace history do.
@@ -470,46 +389,15 @@ func classifySessions(path string, query EventQuery, withSharing bool) (map[stri
 // tests replace it to count.
 var sharingRecordBuffered = func() {}
 
-var sessionSharedMarker = []byte(`"session.shared"`)
-
-// sharedSessionIDs names the sessions that have a session.shared record. It parses only the lines
-// that mention session.shared, so a log with no shares costs one read and no decoding.
-func sharedSessionIDs(path string) (map[string]bool, error) {
+// sharedSessionIDs names the sessions that have a session.shared record.
+func sharedSessionIDs(view *logView) map[string]bool {
 	ids := map[string]bool{}
-	for _, source := range eventSources(path) {
-		file, err := os.Open(source.path)
-		if err != nil {
-			if os.IsNotExist(err) {
-				continue
-			}
-			return nil, err
-		}
-		scanner := bufio.NewScanner(file)
-		scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
-		for scanner.Scan() {
-			line := scanner.Bytes()
-			if !bytes.Contains(line, sessionSharedMarker) {
-				continue
-			}
-			var probe struct {
-				Event struct {
-					Action string `json:"action"`
-				} `json:"event"`
-				Session *struct {
-					ID string `json:"id"`
-				} `json:"session"`
-			}
-			if json.Unmarshal(line, &probe) == nil && probe.Event.Action == "session.shared" && probe.Session != nil && probe.Session.ID != "" {
-				ids[probe.Session.ID] = true
-			}
-		}
-		err = scanner.Err()
-		file.Close()
-		if err != nil {
-			return nil, err
+	for _, record := range view.records {
+		if record.Event.Event.Action == "session.shared" && record.Event.Session != nil && record.Event.Session.ID != "" {
+			ids[record.Event.Session.ID] = true
 		}
 	}
-	return ids, nil
+	return ids
 }
 
 // noteSessionState folds one report of the log into its session's state stats and, for a shared
@@ -519,7 +407,6 @@ func noteSessionState(record EventRecord, query EventQuery, stats map[string]*se
 	if event.Session == nil || event.Session.ID == "" {
 		return
 	}
-	record = withTime(record)
 	parsed := record.Parsed
 	// A shared session's records, slimmed to what the sharing state reads, whatever the
 	// filters. Sessions never shared are not buffered; a repeat is no activity of its own.

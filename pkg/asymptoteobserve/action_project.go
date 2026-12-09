@@ -166,9 +166,10 @@ func ProjectPhases(events []Event) []PhaseView {
 // PhaseAssigner places a log's reports into phases one at a time, in the order they were written,
 // as ProjectPhases places them, so a reader can project a log it does not hold: it keeps a key per
 // phase, never a report. A reader that knows where each phase's last report is (a first read of
-// the log) merges each phase as soon as it is whole and lets its reports go.
+// the log) merges each phase as soon as it is whole and lets its reports go. It places through a
+// PhaseProjector and numbers the phases the projector starts.
 type PhaseAssigner struct {
-	filter *RepeatFilter
+	projector *PhaseProjector
 	// index is the phase each repeat key was first reported under, which its repeats join.
 	index map[string]int
 	// named counts the phases each ID base has named so far (PhaseView.ID).
@@ -178,28 +179,25 @@ type PhaseAssigner struct {
 
 // NewPhaseAssigner is an assigner at the start of a log.
 func NewPhaseAssigner() *PhaseAssigner {
-	return &PhaseAssigner{filter: NewRepeatFilter(), index: map[string]int{}, named: map[string]int{}}
+	return &PhaseAssigner{projector: NewPhaseProjector(newMemoryPhaseState()), index: map[string]int{}, named: map[string]int{}}
 }
 
 // Add places event, the log's next report, and returns the position of its phase among the phases
 // in the order they were first reported. For the first report of a phase it also returns the phase,
 // holding that report alone: give it the phase's other reports in order, then Merge it.
 func (a *PhaseAssigner) Add(event Event) (int, *PhaseView) {
-	key, name, repeat := a.filter.check(event)
-	if repeat {
-		return a.index[key], nil
+	place := a.projector.Place(event)
+	if place.Repeat {
+		return a.index[place.Key], nil
 	}
-	if key == "" {
-		name = a.filter.grouper.add(event)
-	} else if _, ok := a.index[key]; !ok {
-		a.index[key] = a.phases
-	}
-	base := key
-	if key == "" {
-		base = "report\x00" + name.id
-		if name.kind != "" {
-			base = "action\x00" + name.id
+	base := place.Key
+	if base == "" {
+		base = "report\x00" + place.ActionID
+		if place.Kind != "" {
+			base = "action\x00" + place.ActionID
 		}
+	} else if _, ok := a.index[base]; !ok {
+		a.index[base] = a.phases
 	}
 	a.named[base]++
 	id := base
@@ -207,26 +205,38 @@ func (a *PhaseAssigner) Add(event Event) (int, *PhaseView) {
 		id += "#" + strconv.Itoa(n)
 	}
 	a.phases++
-	return a.phases - 1, &PhaseView{ID: id, Key: key, ActionID: name.id, Kind: name.kind, Call: name.call, Reports: []Event{event}}
+	return a.phases - 1, &PhaseView{ID: id, Key: place.Key, ActionID: place.ActionID, Kind: place.Kind, Call: place.Call, Reports: []Event{event}}
 }
 
-// Merge sees the phase whole from its reports (MergeReports), under its first report's event.id and
-// sequence, with its provenance, its outcome and the action it is part of.
+// Merge is MergePhase for a phase held as a view: it sees the phase whole from its reports, and
+// keeps its ID and Indexes.
 func (v *PhaseView) Merge() {
-	first := v.Reports[0]
+	merged := MergePhase(PhasePlace{Key: v.Key, ActionID: v.ActionID, Kind: v.Kind, Call: v.Call}, v.Reports)
+	merged.ID, merged.Indexes = v.ID, v.Indexes
+	*v = merged
+}
+
+// MergePhase is the phase reports describe together, as ProjectPhases completes each: reports are
+// its reports in the order they were written, and place is where the first of them was placed
+// (PhaseProjector). A reader that keeps a phase's reports itself -- the history store -- merges
+// them with it, so it lists the phase as every other reader does. ID and Indexes are left empty.
+func MergePhase(place PhasePlace, reports []Event) PhaseView {
+	phase := PhaseView{Key: place.Key, ActionID: place.ActionID, Kind: place.Kind, Call: place.Call, Reports: reports}
+	first := reports[0]
 	var sources map[string][]int
-	v.Event, sources = mergeReports(first.Event.ID, v.Reports)
-	v.Provenance = newProvenance(v.Reports, sources)
-	v.Event.Sequence = first.Sequence
-	v.Outcome = Outcome(v.Kind, v.Reports)
-	if v.Kind == "" {
-		return
+	phase.Event, sources = mergeReports(first.Event.ID, reports)
+	phase.Provenance = newProvenance(reports, sources)
+	phase.Event.Sequence = first.Sequence
+	phase.Outcome = Outcome(phase.Kind, reports)
+	if phase.Kind == "" {
+		return phase
 	}
-	named := &ActionInfo{ID: v.ActionID, Kind: v.Kind}
-	if v.Event.Action != nil {
-		named.ReplayOf = v.Event.Action.ReplayOf
+	named := &ActionInfo{ID: phase.ActionID, Kind: phase.Kind}
+	if phase.Event.Action != nil {
+		named.ReplayOf = phase.Event.Action.ReplayOf
 	}
-	v.Event.Action = named
+	phase.Event.Action = named
+	return phase
 }
 
 // ActionGrouper names the action each report of a log describes, one report at a time in the
@@ -249,42 +259,18 @@ func (v *PhaseView) Merge() {
 // call every other path reports. The first call keeps the action id; later ones are named by it
 // and their number.
 type ActionGrouper struct {
-	occurrences map[string]*pathOccurrences
-	// unnamed tells apart, under each event.id, the reports that named no action.
-	unnamed map[string]unnamedReports
+	// state holds the call counts of each action whose runtime reuses call ids, and the reports
+	// seen under each event.id of reports that name no action.
+	state PhaseState
 }
 
 // NewActionGrouper is a grouper at the start of a log.
 func NewActionGrouper() *ActionGrouper {
-	return &ActionGrouper{occurrences: map[string]*pathOccurrences{}, unnamed: map[string]unnamedReports{}}
+	return newActionGrouper(newMemoryPhaseState())
 }
 
-// pathOccurrences counts, per capture path, the calls of one id each path opened and closed, and
-// the files the latest call counted by its results alone has reported and when its lines were
-// written.
-type pathOccurrences struct {
-	opened map[string]int
-	closed map[string]int
-	files  map[string]map[string]bool
-	at     map[string]string
-}
-
-// open opens path's next call: after every call it opened, and after every call it counted by
-// results alone before an invocation was in view.
-func (o *pathOccurrences) open(path string) int {
-	if o.opened[path] < o.closed[path] {
-		o.opened[path] = o.closed[path]
-	}
-	o.opened[path]++
-	return o.opened[path]
-}
-
-// unnamedReports are the reports seen under one event.id that name no action: the first one's
-// delivery (reportDelivery), and the number of each other report, from 2.
-type unnamedReports struct {
-	first uint64
-	n     int
-	more  map[uint64]int
+func newActionGrouper(state PhaseState) *ActionGrouper {
+	return &ActionGrouper{state: state}
 }
 
 // Add names the action event reports: its id, and its kind, empty for a report that names none.
@@ -310,23 +296,23 @@ func (g *ActionGrouper) add(event Event) actionName {
 	}
 	key := reportKey(event)
 	delivery := reportDelivery(event)
-	reports, seen := g.unnamed[key]
+	reports, seen := g.state.Deliveries(key)
 	if !seen {
-		g.unnamed[key] = unnamedReports{first: delivery, n: 1}
+		g.state.SetDeliveries(key, Deliveries{First: delivery, N: 1})
 		return actionName{id: key}
 	}
-	if delivery == reports.first {
+	if delivery == reports.First {
 		return actionName{id: key}
 	}
-	n, ok := reports.more[delivery]
+	n, ok := reports.More[delivery]
 	if !ok {
-		if reports.more == nil {
-			reports.more = map[uint64]int{}
+		if reports.More == nil {
+			reports.More = map[uint64]int{}
 		}
-		reports.n++
-		n = reports.n
-		reports.more[delivery] = n
-		g.unnamed[key] = reports
+		reports.N++
+		n = reports.N
+		reports.More[delivery] = n
+		g.state.SetDeliveries(key, reports)
 	}
 	return actionName{id: eventUUID("report", key+"#"+strconv.Itoa(n))}
 }
@@ -377,11 +363,8 @@ func (g *ActionGrouper) occurrence(event Event) (*ActionInfo, int) {
 	if action.Kind != ActionKindToolCall || actionCallIDTrust(event.Harness.Name) != callIDsReused {
 		return action, 1
 	}
-	occ := g.occurrences[action.ID]
-	if occ == nil {
-		occ = &pathOccurrences{opened: map[string]int{}, closed: map[string]int{}, files: map[string]map[string]bool{}, at: map[string]string{}}
-		g.occurrences[action.ID] = occ
-	}
+	counts, _ := g.state.Calls(action.ID)
+	counts.ensure()
 	path := event.Harness.CollectionMethod
 	// A fork copies its origin's history whole and in order, so a replay's n-th copy of a call is
 	// the origin's n-th call: each copy is counted as a path of its own.
@@ -392,17 +375,17 @@ func (g *ActionGrouper) occurrence(event Event) (*ActionInfo, int) {
 	var n int
 	switch {
 	case report.invocation():
-		n = occ.open(path)
-	case occ.closed[path] < occ.opened[path]:
-		occ.closed[path]++
-		n = occ.closed[path]
+		n = counts.open(path)
+	case counts.Closed[path] < counts.Opened[path]:
+		counts.Closed[path]++
+		n = counts.Closed[path]
 	case report.dualPhase() && !report.evidence():
 		// An action that names either phase, carrying no result, with no call open -- a
 		// transcript's MCP tool_use, written as mcp.tool_invoked -- starts a call, and its result
 		// closes it. A result action (file.modified of an edit's next file) never starts one.
-		n = occ.open(path)
-	case occ.opened[path] > 0:
-		n = occ.opened[path]
+		n = counts.open(path)
+	case counts.Opened[path] > 0:
+		n = counts.Opened[path]
 	default:
 		// No invocation of the call in view: the result is the next call, unless it is the next
 		// file of the latest call counted this way -- one record of an edit that changed several,
@@ -412,19 +395,20 @@ func (g *ActionGrouper) occurrence(event Event) (*ActionInfo, int) {
 		if event.File != nil {
 			file = strings.TrimSpace(event.File.Path)
 		}
-		if files := occ.files[path]; occ.closed[path] > 0 && file != "" && len(files) > 0 && !files[file] &&
-			event.Timestamp != "" && event.Timestamp == occ.at[path] {
+		if files := counts.Files[path]; counts.Closed[path] > 0 && file != "" && len(files) > 0 && !files[file] &&
+			event.Timestamp != "" && event.Timestamp == counts.At[path] {
 			files[file] = true
-			n = occ.closed[path]
+			n = counts.Closed[path]
 			break
 		}
-		occ.closed[path]++
-		n = occ.closed[path]
-		occ.files[path] = map[string]bool{}
-		occ.at[path] = event.Timestamp
+		counts.Closed[path]++
+		n = counts.Closed[path]
+		counts.Files[path] = map[string]bool{}
+		counts.At[path] = event.Timestamp
 		if file != "" {
-			occ.files[path][file] = true
+			counts.Files[path][file] = true
 		}
 	}
+	g.state.SetCalls(action.ID, counts)
 	return action, n
 }

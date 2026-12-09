@@ -2,13 +2,16 @@ package dashboard
 
 import (
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -36,7 +39,7 @@ func TestMain(m *testing.M) {
 }
 
 // withHistory points the local history at a fresh path for the rest of the test. The store
-// itself is created by the first ReindexTraceStore.
+// itself is created by the first EnableHistoryStore.
 func withHistory(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "history.db")
@@ -831,34 +834,33 @@ func historyRepeatLog(t *testing.T) [][]byte {
 	)
 }
 
-// A store written before the repeat filter holds as events the lines the filter now sets aside. The
-// rebuild a new derivation runs reads the stored lines through the filter again, so the upgraded
-// store is the one a fresh catch-up of the log builds, each call's repeats set aside.
-func TestHistoryRebuildSetsAsideRepeatsAnOlderStoreKept(t *testing.T) {
-	lines := historyRepeatLog(t)
-	path := traceStoreIndexedLog(t, lines)
+// A store derived under older rules may have made a phase of a line the current ones join to
+// another phase. The rebuild a new derivation runs places the stored reports again, so the upgraded
+// store is the one a fresh catch-up of the log builds, each call's repeats joined to its phase.
+func TestHistoryRebuildJoinsRepeatsAnOlderStoreKept(t *testing.T) {
+	path := traceStoreIndexedLog(t, historyRepeatLog(t))
 	want := historyDump(t)
 	wantStatus, err := TraceStoreStatus(path)
 	if err != nil || wantStatus.Events != 4 {
 		t.Fatalf("fresh store status %#v err=%v, want 4 events: the prompt and one report of each call", wantStatus, err)
 	}
 
-	// What a Beacon from before the filter left: every line an events row, in log order, with
-	// derived columns of its own projection, no call_lines and no summaries of the current one.
+	// What older rules left: every line a phase of its own, with derived columns of their own
+	// projection, no placing state and no summaries of the current one.
 	store, err := openHistoryStore(false)
 	if err != nil {
-		t.Fatal(err)
-	}
-	var sourceID int64
-	var fileKey string
-	if err := store.db.QueryRow(`SELECT source_id, printf('%d:%d:%s', dev, ino, head) FROM files`).Scan(&sourceID, &fileKey); err != nil {
 		t.Fatal(err)
 	}
 	for _, stmt := range []string{
 		`INSERT INTO event_fts (event_fts) VALUES ('delete-all')`,
 		`INSERT INTO trace_fts (trace_fts) VALUES ('delete-all')`,
-		`DELETE FROM call_lines`,
-		`DELETE FROM events`,
+		`INSERT INTO events (id, source_id, record_id, idless, trace_key, seq, event_type, event_id, ts_ns, ord_ts, ord_seq, hay)
+			SELECT id, source_id, '', 0, 'stale', 0, 'other', '', 0, 0, 0, 'stale' FROM reports WHERE event_row != id`,
+		`UPDATE events SET trace_key = 'stale', seq = 0, event_type = 'other', event_id = '', ts_ns = 0, ord_ts = 0, ord_seq = 0, hay = 'stale'`,
+		`UPDATE reports SET event_row = id, repeat_key = '', action_id = '', kind = '', call = 0`,
+		`DELETE FROM phase_keys`,
+		`DELETE FROM phase_calls`,
+		`DELETE FROM phase_deliveries`,
 		`DELETE FROM traces`,
 		`DELETE FROM trace_checkpoints`,
 		`UPDATE meta SET value = '17' WHERE key = 'derivation_version'`,
@@ -866,19 +868,6 @@ func TestHistoryRebuildSetsAsideRepeatsAnOlderStoreKept(t *testing.T) {
 		if _, err := store.db.Exec(stmt); err != nil {
 			t.Fatal(err)
 		}
-	}
-	var offset int64
-	for i, line := range lines {
-		stored, err := storedLine(line)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := store.db.Exec(`INSERT INTO events (source_id, file_key, offset, record_id, line_no, idless, trace_key, seq, event_type, event_id, ts_ns, ord_ts, ord_seq, hay, line)
-			VALUES (?, ?, ?, ?, ?, 0, 'stale', 0, 'other', '', 0, 0, 0, 'stale', ?)`,
-			sourceID, fileKey, offset, fmt.Sprintf("line-%d", i+1), i+1, compressLine(stored)); err != nil {
-			t.Fatal(err)
-		}
-		offset += int64(len(line)) + 1
 	}
 	store.close()
 
@@ -906,27 +895,23 @@ func TestHistoryRebuildSetsAsideRepeatsAnOlderStoreKept(t *testing.T) {
 	}
 }
 
-// A store whose filter set aside a line the current one keeps cannot make it an event from what it
-// holds; the rebuild reads that log again from its start, so the store is the one a fresh catch-up
-// builds.
-func TestHistoryRebuildRereadsALogWhoseSetAsideLineIsNowKept(t *testing.T) {
+// A store whose older rules joined a line to another phase, where the current rules start a phase
+// with it, makes it a phase from the report it holds: the rebuild needs no log.
+func TestHistoryRebuildStartsAPhaseFromAStoredReport(t *testing.T) {
 	path := traceStoreIndexedLog(t, historyRepeatLog(t))
 	want := historyDump(t)
 	wantStatus, err := TraceStoreStatus(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// s2's call, the one report of it, set aside as an older filter might have: filed under the
-	// prompt's row, its events row gone.
+	// s2's call, the one report of it, joined to the prompt's phase, its events row gone.
 	store, err := openHistoryStore(false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, stmt := range []string{
-		`INSERT INTO call_lines (source_id, call, event_row, file_key, offset, line)
-			SELECT c.source_id, c.call, (SELECT min(id) FROM events), e.file_key, e.offset, e.line
-			FROM call_lines c JOIN events e ON e.id = c.event_row WHERE e.event_id = 'executed-toolu_3'`,
-		`DELETE FROM call_lines WHERE line IS NULL AND event_row = (SELECT id FROM events WHERE event_id = 'executed-toolu_3')`,
+		`UPDATE reports SET event_row = (SELECT min(id) FROM events) WHERE id = (SELECT id FROM events WHERE event_id = 'executed-toolu_3')`,
+		`INSERT INTO event_fts (event_fts, rowid, hay) SELECT 'delete', id, hay FROM events WHERE event_id = 'executed-toolu_3'`,
 		`DELETE FROM events WHERE event_id = 'executed-toolu_3'`,
 		`UPDATE meta SET value = '17' WHERE key = 'derivation_version'`,
 	} {
@@ -935,6 +920,9 @@ func TestHistoryRebuildRereadsALogWhoseSetAsideLineIsNowKept(t *testing.T) {
 		}
 	}
 	store.close()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
 
 	gotStatus, err := TraceStoreStatus(path)
 	if err != nil {
@@ -948,9 +936,148 @@ func TestHistoryRebuildRereadsALogWhoseSetAsideLineIsNowKept(t *testing.T) {
 	}
 }
 
-// historyDump is the store's content apart from row IDs, which a rebuild leaves where they were: the
-// events, what the repeat filter read (a filed line by the place of its events row), the summaries
-// and the search index.
+// A schema-1 store, which kept each line the repeat filter kept as an events row and set the rest
+// aside in call_lines, is migrated in place with its log gone: every line becomes a report, and the
+// store answers as one a fresh catch-up of the log builds.
+func TestHistoryMigratesASchema1Store(t *testing.T) {
+	path := traceStoreIndexedLog(t, historyRepeatLog(t))
+	want := historyDump(t)
+	wantStatus, err := TraceStoreStatus(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTrace, ok, err := ShowTrace(path, "session:claude_code:s1", TraceQuery{Limit: 10})
+	if err != nil || !ok {
+		t.Fatalf("ShowTrace ok=%v err=%v", ok, err)
+	}
+	historyToSchema1(t)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+
+	gotStatus, err := TraceStoreStatus(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := historyDump(t); got != want {
+		t.Fatalf("migrated store\n%s\nfresh store\n%s", got, want)
+	}
+	if gotStatus.Events != wantStatus.Events || gotStatus.Traces != wantStatus.Traces {
+		t.Fatalf("migrated status %#v, fresh %#v", gotStatus, wantStatus)
+	}
+	got, ok, err := ShowTrace(path, "session:claude_code:s1", TraceQuery{Limit: 10})
+	if err != nil || !ok || mustJSON(t, got) != mustJSON(t, wantTrace) {
+		t.Fatalf("migrated ShowTrace ok=%v err=%v\n got %s\nwant %s", ok, err, mustJSON(t, got), mustJSON(t, wantTrace))
+	}
+	store, err := openHistoryStore(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.close()
+	if version, err := store.meta("schema_version"); err != nil || version != strconv.Itoa(historySchemaVersion) {
+		t.Fatalf("schema_version=%q err=%v", version, err)
+	}
+}
+
+// A store laid out by a newer Beacon is not read, and not changed: every query reads the log.
+func TestHistoryLeavesANewerStoreAlone(t *testing.T) {
+	path := traceStoreIndexedLog(t, historyRepeatLog(t))
+	for _, key := range []string{"schema_version", "derivation_version"} {
+		t.Run(key, func(t *testing.T) {
+			store, err := openHistoryStore(false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			newer := strconv.Itoa(historyDerivationVersion + 1)
+			if key == "schema_version" {
+				newer = strconv.Itoa(historySchemaVersion + 1)
+			}
+			old, err := store.meta(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.setMeta(key, newer); err != nil {
+				t.Fatal(err)
+			}
+			store.close()
+			if _, err := TraceStoreStatus(path); !errors.Is(err, errHistoryNewer) {
+				t.Fatalf("status of a newer store: err=%v, want errHistoryNewer", err)
+			}
+			got, ok, err := ShowTrace(path, "session:claude_code:s1", TraceQuery{Limit: 10})
+			if err != nil || !ok || len(got.Events) != 3 {
+				t.Fatalf("ShowTrace beside a newer store ok=%v err=%v events=%d", ok, err, len(got.Events))
+			}
+			raw, err := sql.Open("sqlite", endpointconfig.HistoryStorePath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var value string
+			err = raw.QueryRow(`SELECT value FROM meta WHERE key = ?`, key).Scan(&value)
+			if err == nil {
+				_, err = raw.Exec(`UPDATE meta SET value = ? WHERE key = ?`, old, key)
+			}
+			_ = raw.Close()
+			if err != nil || value != newer {
+				t.Fatalf("newer store changed: %s=%q err=%v", key, value, err)
+			}
+		})
+	}
+}
+
+// historyToSchema1 lays the store out as a schema-1 store holds the same log: the head report of
+// each phase an events row with its line, every other report a set-aside line in call_lines.
+func historyToSchema1(t *testing.T) {
+	t.Helper()
+	store, err := openHistoryStore(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.close()
+	for _, stmt := range []string{
+		`CREATE TABLE events_schema1 (
+			id INTEGER PRIMARY KEY, source_id INTEGER NOT NULL, file_key TEXT NOT NULL, offset INTEGER NOT NULL,
+			record_id TEXT NOT NULL, line_no INTEGER NOT NULL, idless INTEGER NOT NULL, trace_key TEXT NOT NULL,
+			seq INTEGER NOT NULL, event_type TEXT NOT NULL, event_id TEXT NOT NULL, ts_ns INTEGER NOT NULL,
+			ord_ts INTEGER NOT NULL, ord_seq INTEGER NOT NULL, span_id TEXT NOT NULL DEFAULT '',
+			parent_span_id TEXT NOT NULL DEFAULT '', otel_trace_id TEXT NOT NULL DEFAULT '',
+			span_name TEXT NOT NULL DEFAULT '', hay TEXT NOT NULL, line BLOB NOT NULL,
+			UNIQUE (source_id, file_key, offset))`,
+		// Schema-1 row IDs counted kept lines only.
+		`INSERT INTO events_schema1 SELECT row_number() OVER (ORDER BY e.id), e.source_id, r.file_key, r.offset, e.record_id, r.line_no,
+			e.idless, e.trace_key, e.seq, e.event_type, e.event_id, e.ts_ns, e.ord_ts, e.ord_seq, e.span_id, e.parent_span_id,
+			e.otel_trace_id, e.span_name, e.hay, r.line FROM events e JOIN reports r ON r.id = e.id`,
+		`CREATE TABLE call_lines (id INTEGER PRIMARY KEY, source_id INTEGER NOT NULL, call INTEGER NOT NULL,
+			event_row INTEGER NOT NULL, file_key TEXT, offset INTEGER, line BLOB)`,
+		`INSERT INTO call_lines (source_id, call, event_row, file_key, offset, line)
+			SELECT r.source_id, 1, s.id, r.file_key, r.offset, r.line FROM reports r
+			JOIN reports h ON h.id = r.event_row JOIN events_schema1 s ON s.file_key = h.file_key AND s.offset = h.offset
+			WHERE r.event_row != r.id ORDER BY r.id`,
+		`INSERT INTO event_fts (event_fts) VALUES ('delete-all')`,
+		`DROP TABLE events`,
+		`ALTER TABLE events_schema1 RENAME TO events`,
+		`CREATE INDEX events_by_trace ON events (source_id, trace_key, seq)`,
+		`CREATE INDEX events_idless ON events (source_id, file_key) WHERE idless = 1`,
+		`INSERT INTO event_fts (event_fts) VALUES ('rebuild')`,
+		`DROP TABLE reports`,
+		`DROP TABLE phase_keys`,
+		`DROP TABLE phase_calls`,
+		`DROP TABLE phase_deliveries`,
+		`UPDATE meta SET value = '1' WHERE key = 'schema_version'`,
+		`UPDATE meta SET value = '21' WHERE key = 'derivation_version'`,
+	} {
+		if _, err := store.db.Exec(stmt); err != nil {
+			t.Fatalf("%v\n%s", err, stmt)
+		}
+	}
+	var asides int
+	if err := store.db.QueryRow(`SELECT COUNT(*) FROM call_lines`).Scan(&asides); err != nil || asides != 2 {
+		t.Fatalf("set-aside lines=%d err=%v, want the OTLP report of toolu_1 and the poll's of toolu_2", asides, err)
+	}
+}
+
+// historyDump is the store's content apart from row IDs: the phases, every report and the phase it
+// is in (both by place in the log), what placing remembers, the summaries and the search index. A
+// report's line number is left out: a line a schema-1 store set aside has none.
 func historyDump(t *testing.T) string {
 	t.Helper()
 	store, err := openHistoryStore(false)
@@ -960,12 +1087,15 @@ func historyDump(t *testing.T) string {
 	defer store.close()
 	var out strings.Builder
 	for _, query := range []string{
-		`SELECT file_key, offset, record_id, line_no, idless, trace_key, seq, event_type, event_id, ts_ns, ord_ts, ord_seq,
-			span_id, parent_span_id, otel_trace_id, span_name, hay, hex(line) FROM events ORDER BY id`,
-		`SELECT c.source_id, c.call, e.offset, ifnull(c.file_key, ''), ifnull(c.offset, -1), ifnull(hex(c.line), '')
-			FROM call_lines c JOIN events e ON e.id = c.event_row ORDER BY c.id`,
+		`SELECT r.file_key, r.offset, e.record_id, e.idless, e.trace_key, e.seq, e.event_type, e.event_id, e.ts_ns, e.ord_ts, e.ord_seq,
+			e.span_id, e.parent_span_id, e.otel_trace_id, e.span_name, e.hay FROM events e JOIN reports r ON r.id = e.id ORDER BY e.id`,
+		`SELECT r.file_key, r.offset, p.offset, r.repeat_key, r.action_id, r.kind, r.call, hex(r.line)
+			FROM reports r JOIN reports p ON p.id = r.event_row ORDER BY r.id`,
+		`SELECT k.key, k.method, r.offset FROM phase_keys k JOIN reports r ON r.id = k.event_row ORDER BY k.key`,
+		`SELECT action_id, counts FROM phase_calls ORDER BY action_id`,
+		`SELECT event_key, deliveries FROM phase_deliveries ORDER BY event_key`,
 		`SELECT trace_key, started_ns, updated_ns, retain_ns, state, visibility, event_count, aggregate, hay FROM traces ORDER BY trace_key`,
-		`SELECT e.offset, f.hay FROM event_fts f JOIN events e ON e.id = f.rowid ORDER BY e.id`,
+		`SELECT r.offset, f.hay FROM event_fts f JOIN reports r ON r.id = f.rowid ORDER BY r.id`,
 		`SELECT t.trace_key, f.hay FROM trace_fts f JOIN traces t ON t.id = f.rowid ORDER BY t.trace_key`,
 	} {
 		rows, err := store.db.Query(query)
@@ -1172,6 +1302,86 @@ func TestHistoryRefoldsWhenAnEventArrivesLate(t *testing.T) {
 	show, ok, err := ShowTrace(path, "session:claude_code:long", TraceQuery{Limit: 1})
 	if err != nil || !ok || show.Events[0].ID != "late-first" || show.Trace.EventCount != 15 {
 		t.Fatalf("show = %#v ok=%v err=%v", show.Range, ok, err)
+	}
+}
+
+// A late report joins a phase the store folded in an earlier catch-up: the phase is merged again
+// and moves to the trace its merged event projects to -- here the session's, once the hook's
+// report of a command arrives that the OTLP export put in a trace of its own -- and a trace left
+// with no events goes. A reused call id's next call arrives later too. Each step answers as the
+// JSONL scan does, and a term only one capture path's report carries finds the phase.
+func TestHistoryMergesALateReportIntoAFoldedPhase(t *testing.T) {
+	// A checkpoint after every event, so refolding from where a phase left starts from one.
+	previousEvery := historyCheckpointEvery
+	historyCheckpointEvery = 1
+	t.Cleanup(func() { historyCheckpointEvery = previousEvery })
+	withHistory(t)
+	path := newTestLog(t, nil)
+	var lines [][]byte
+	appendLines := func(more ...string) {
+		for _, line := range more {
+			lines = append(lines, []byte(line))
+		}
+		writeTestLog(t, path, lines...)
+	}
+	ids := []string{"session:claude_code:s9", "trace:t-move", "session:omp:s10"}
+	queries := []string{"", "elusive-marker", "go test", "b.go", "otlp-only-model", "otlp-only-model elusive-marker"}
+	check := func(label string) {
+		t.Helper()
+		history := traceAnswers(t, path, ids, queries)
+		previous := os.Getenv(endpointconfig.HistoryStoreEnv)
+		withoutHistory(t)
+		want := traceAnswers(t, path, ids, queries)
+		t.Setenv(endpointconfig.HistoryStoreEnv, previous)
+		for key, w := range want {
+			if history[key] != w {
+				t.Errorf("%s: %s differs from the JSONL scan\n want %s\n  got %s", label, key, w, history[key])
+			}
+		}
+	}
+	ompCall := func(ts, action, path string) string {
+		file := ""
+		if path != "" {
+			file = `,"file":{"path":"` + path + `"}`
+		}
+		return `{"timestamp":"` + ts + `","event":{"id":"` + action + `-` + ts + `","action":"` + action + `","category":"tool"},"harness":{"name":"omp","collection_method":"hook"},"session":{"id":"s10"},"tool":{"name":"read"},"gen_ai":{"tool":{"name":"read","call":{"id":"read_12"}}}` + file + `}`
+	}
+	appendLines(
+		`{"timestamp":"2026-06-11T10:00:00Z","event":{"id":"p9","action":"prompt.submitted","category":"prompt"},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"s9"},"prompt":{"text":"run the tests"}}`,
+		`{"timestamp":"2026-06-11T10:00:05Z","event":{"id":"executed-toolu_9","action":"command.executed","category":"command"},"harness":{"name":"claude_code","collection_method":"otlp"},"session":{"id":"s9"},"trace":{"id":"t-move","span_id":"sp-9"},"model":"otlp-only-model","command":{"command":"go test ./...","duration_ms":900},"gen_ai":{"tool":{"name":"Bash","call":{"id":"toolu_9"}}}}`,
+		ompCall("2026-06-11T10:01:00Z", "tool.invoked", ""),
+		ompCall("2026-06-11T10:01:01Z", "file.read", "a.go"),
+	)
+	optIn(t, path)
+	check("before the hook's report")
+	if _, ok, err := ShowTrace(path, "trace:t-move", TraceQuery{Limit: 10}); err != nil || !ok {
+		t.Fatalf("before the hook's report the export's command is in its own trace: ok=%v err=%v", ok, err)
+	}
+
+	appendLines(
+		`{"timestamp":"2026-06-11T10:00:03Z","event":{"id":"executed-toolu_9","action":"command.executed","category":"command"},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"s9"},"command":{"command":"go test ./...","exit_code":1,"output":"FAIL elusive-marker"},"gen_ai":{"tool":{"name":"Bash","call":{"id":"toolu_9"}}}}`,
+		ompCall("2026-06-11T10:01:02Z", "tool.invoked", ""),
+		ompCall("2026-06-11T10:01:03Z", "file.read", "b.go"),
+	)
+	check("after the hook's report")
+	if _, ok, err := ShowTrace(path, "trace:t-move", TraceQuery{Limit: 10}); err != nil || ok {
+		t.Fatalf("trace:t-move is still listed after its only phase moved to the session: ok=%v err=%v", ok, err)
+	}
+	show, ok, err := ShowTrace(path, "session:claude_code:s9", TraceQuery{Limit: 10})
+	if err != nil || !ok || len(show.Events) != 2 {
+		t.Fatalf("session trace ok=%v err=%v events=%d", ok, err, len(show.Events))
+	}
+	command := show.Events[1]
+	if command.Timestamp != "2026-06-11T10:00:03Z" || strings.Join(command.CollectionMethods, ",") != "hook,otlp" || command.Command == nil || command.Command.Output == nil {
+		t.Fatalf("the command is not merged from both reports: %s", mustJSON(t, command))
+	}
+	search, err := SearchTraces(path, TraceQuery{EventQuery: EventQuery{Q: "otlp-only-model elusive-marker"}, ResultLevel: "event", Limit: 10})
+	if err != nil || search.TotalMatched != 1 {
+		t.Fatalf("a phase is found by terms its two reports carry: %s err=%v", mustJSON(t, search), err)
+	}
+	status, err := TraceStoreStatus(path)
+	if err != nil || status.Traces != 2 {
+		t.Fatalf("status %#v err=%v, want the session's and omp's traces", status, err)
 	}
 }
 

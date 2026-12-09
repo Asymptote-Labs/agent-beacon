@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"io"
 	"io/fs"
 	"math"
@@ -35,6 +34,9 @@ type logFile struct {
 	// inode it tells a rotated file apart from a new file that happens to reuse an inode.
 	head string
 	size int64
+	// mod is the modification time, in nanoseconds: a log view tells a file rewritten in place to
+	// the same size by it (logViewKey).
+	mod int64
 }
 
 func (lf logFile) key() string {
@@ -52,15 +54,17 @@ type fileCheckpoint struct {
 	archive int
 }
 
-// snapshotLogFiles opens every file the rotation keeps of a runtime log (retainedSources), not
-// only the local view, oldest first, while holding the writers' lock shared, so no rotation can
-// land between listing the files and opening them. The files are read after the lock is released,
-// each up to the size it had here, and a catch-up reads only what each gained since the last one.
-func snapshotLogFiles(logPath string) ([]logFile, error) {
+// snapshotLogFiles opens the files of a runtime log that list names (eventSources, the local view
+// the dashboard's readers read, or retainedSources, every file the rotation keeps, which the
+// history store's catch-up reads), oldest first, while holding the writers' lock shared, so no
+// rotation can land between listing the files and opening them. The files are read after the lock
+// is released, each up to the size it had here, and a catch-up reads only what each gained since
+// the last one.
+func snapshotLogFiles(logPath string, list func(string) []eventSource) ([]logFile, error) {
 	unlock := lockLogShared(logPath)
 	defer unlock()
 	var files []logFile
-	for _, source := range oldestFirst(retainedSources(logPath)) {
+	for _, source := range oldestFirst(list(logPath)) {
 		f, err := openLogFile(source.path)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
@@ -73,6 +77,7 @@ func snapshotLogFiles(logPath string) ([]logFile, error) {
 		info, err := f.Stat()
 		if err == nil {
 			lf.size = info.Size()
+			lf.mod = info.ModTime().UnixNano()
 			lf.dev, lf.ino, err = logFileIdentity(f)
 		}
 		if err == nil {
@@ -183,13 +188,17 @@ func needsCatchUp(files []logFile, checkpoints map[string]fileCheckpoint) bool {
 // over the size cap, and returns the log's source ID. With nothing to do it is a stat of each log
 // file and two small queries. force runs a full pass regardless, for a settings change.
 func (s *historyStore) catchUp(logPath string, progress func(done, total int64), force bool) (int64, error) {
-	files, err := snapshotLogFiles(logPath)
+	files, err := snapshotLogFiles(logPath, retainedSources)
 	if err != nil {
 		return 0, err
 	}
 	defer closeLogFiles(files)
 
-	derivationCurrent := s.metaInt("derivation_version", 0) == historyDerivationVersion
+	derivation := s.metaInt("derivation_version", 0)
+	if derivation > historyDerivationVersion {
+		return 0, errHistoryNewer
+	}
+	derivationCurrent := derivation == historyDerivationVersion
 	sourceID, err := s.sourceID(s.db, logPath, false)
 	if err != nil && err != sql.ErrNoRows {
 		return 0, err
@@ -217,7 +226,11 @@ func (s *historyStore) catchUp(logPath string, progress func(done, total int64),
 	maxBytes := s.metaInt("max_bytes", defaultHistoryMaxBytes)
 	// Re-read under the lock: another process may have caught up, or rebuilt, while this one
 	// waited for it.
-	derivationCurrent = s.metaInt("derivation_version", 0) == historyDerivationVersion
+	derivation = s.metaInt("derivation_version", 0)
+	if derivation > historyDerivationVersion {
+		return 0, errHistoryNewer
+	}
+	derivationCurrent = derivation == historyDerivationVersion
 
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -243,12 +256,12 @@ func (s *historyStore) catchUp(logPath string, progress func(done, total int64),
 		return 0, err
 	}
 	defer pass.close()
-	repeats, err := newHistoryRepeats(tx, sourceID)
+	phases, err := newHistoryPhases(tx, sourceID)
 	if err != nil {
 		return 0, err
 	}
-	defer repeats.close()
-	pass.repeats = repeats
+	defer phases.close()
+	pass.phases = phases
 
 	var total, done int64
 	for _, lf := range files {
@@ -331,11 +344,12 @@ func (s *historyStore) catchUp(logPath string, progress func(done, total int64),
 	if err := tx.Commit(); err != nil {
 		return 0, err
 	}
-	if pruned {
-		// Hand the freed pages back to the file system, so the cap bounds the file on disk.
+	// A prune or a rebuild leaves free pages: hand them back to the file system, so the cap bounds
+	// the file on disk.
+	if pruned || !derivationCurrent {
 		_, _ = s.db.Exec(`PRAGMA incremental_vacuum`)
 	}
-	if pruned || done > 4<<20 {
+	if pruned || !derivationCurrent || done > 4<<20 {
 		// A large catch-up leaves a write-ahead log as large as what it wrote, and the database
 		// file only shrinks after a vacuum once the log is folded into it.
 		_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
@@ -388,38 +402,32 @@ func orderTime(value string) int64 {
 	return parsed.UnixNano()
 }
 
-// historyEvent is an event on its way into a trace's fold.
-type historyEvent struct {
-	id       int64
-	seq      int
-	order    historyOrder
-	recordID string
-	event    schema.Event
-}
-
 // historyPass is one catch-up's worth of appends. New events are stored as they are read, and
 // each trace's summary is brought up to date when the pass flushes.
 type historyPass struct {
-	tx          *sql.Tx
-	sourceID    int64
-	pending     map[string][]*historyEvent
-	pendingN    int
+	tx       *sql.Tx
+	sourceID int64
+	pending  map[string][]*historyEvent
+	pendingN int
+	// dirty is the phases a report joined since the last flush, which settle merges again; refold
+	// is, per trace, the earliest place a phase left or changed, which its fold starts from.
+	dirty       map[int64]bool
+	refold      map[string]int
 	insertEvent *sql.Stmt
 	insertFTS   *sql.Stmt
 	updateSeq   *sql.Stmt
-	// repeats sets aside the lines that repeat a report already read. A rebuild's passes read no
-	// lines and have none.
-	repeats *historyRepeats
+	// phases places the lines read into phases and stores them as reports. A rebuild's passes read
+	// no lines and have none.
+	phases *historyPhases
 }
 
 // historyFlushEvery bounds how many new events a pass holds in memory before folding them in.
 const historyFlushEvery = 4096
 
 func newHistoryPass(tx *sql.Tx, sourceID int64) (*historyPass, error) {
-	insertEvent, err := tx.Prepare(`INSERT INTO events (source_id, file_key, offset, record_id, line_no, idless, trace_key, seq, event_type, event_id, ts_ns,
-			ord_ts, ord_seq, span_id, parent_span_id, otel_trace_id, span_name, hay, line, raw_keys_version)
-		VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT (source_id, file_key, offset) DO NOTHING`)
+	insertEvent, err := tx.Prepare(`INSERT INTO events (id, source_id, record_id, idless, trace_key, seq, event_type, event_id, ts_ns,
+			ord_ts, ord_seq, span_id, parent_span_id, otel_trace_id, span_name, hay)
+		VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return nil, err
 	}
@@ -438,6 +446,8 @@ func newHistoryPass(tx *sql.Tx, sourceID int64) (*historyPass, error) {
 		tx:          tx,
 		sourceID:    sourceID,
 		pending:     map[string][]*historyEvent{},
+		dirty:       map[int64]bool{},
+		refold:      map[string]int{},
 		insertEvent: insertEvent,
 		insertFTS:   insertFTS,
 		updateSeq:   updateSeq,
@@ -494,7 +504,7 @@ func (p *historyPass) ingestFile(lf logFile, offset, lines int64, progress func(
 	return pos, lines, nil
 }
 
-// historyRow is what the store derives from one event, apart from its place in the trace.
+// historyRow is what the store derives from one phase, apart from its place in the trace.
 type historyRow struct {
 	traceKey     string
 	eventType    string
@@ -508,9 +518,10 @@ type historyRow struct {
 	hay          string
 }
 
-// deriveRow computes an event's trace and every derived column the way the JSONL path would. The
-// event number is not among them: it is the event's place in its trace, set when the trace folds.
-func deriveRow(record EventRecord) historyRow {
+// deriveRow computes a phase's trace and every derived column the way the JSONL path would, from
+// the phase as ReadEvents lists it and its reports. The event number is not among them: it is the
+// phase's place in its trace, set when the trace folds.
+func deriveRow(record EventRecord, reports []schema.Event) historyRow {
 	event := record.Event
 	te := traceEventFromRecord(record, 0)
 	row := historyRow{
@@ -519,7 +530,7 @@ func deriveRow(record EventRecord) historyRow {
 		eventID:   te.ID,
 		tsNS:      timeKey(event.Timestamp),
 		order:     historyOrder{ts: orderTime(event.Timestamp), seq: event.Sequence},
-		hay:       strings.ToLower(traceEventHaystack(te)),
+		hay:       strings.ToLower(tracePhaseHaystack(te, reports)),
 	}
 	if te.Trace != nil && te.Trace.SpanID != "" {
 		row.spanID = te.Trace.SpanID
@@ -530,57 +541,41 @@ func deriveRow(record EventRecord) historyRow {
 	return row
 }
 
+// add stores a line read from the log: as a report of the phase it starts or joins. A line that
+// starts a phase is that phase's events row, queued for its trace's fold; one that joins a phase
+// leaves the phase to be merged again (settle).
 func (p *historyPass) add(fileKey string, offset int64, record EventRecord) error {
-	call, compared := repeatCall(record.Event)
-	if compared {
-		// The filter reads each line once: a line the store holds is one it has read.
-		if held, err := p.repeats.holds(fileKey, offset); err != nil || held {
-			return err
-		}
+	if held, err := p.phases.holds(fileKey, offset); err != nil || held {
+		// Already stored: a checkpoint lost after a crash re-reads lines the store has.
+		return err
 	}
 	stored, err := storedLine(record.Raw)
 	if err != nil {
 		return err
 	}
-	var key string
-	if compared {
-		var repeat bool
-		key, repeat, err = p.repeats.check(call, record.Event)
-		if err != nil {
-			return err
-		}
-		if repeat {
-			return p.repeats.setAside(call, key, fileKey, offset, compressLine(stored))
-		}
-	}
-	row := deriveRow(record)
-	idless := 0
-	if record.Event.Event.ID == "" {
-		idless = 1
-	}
-	result, err := p.insertEvent.Exec(p.sourceID, fileKey, offset, record.ID, record.Line, idless, row.traceKey, row.eventType, row.eventID, row.tsNS,
-		row.order.ts, int64(row.order.seq), row.spanID, row.parentSpanID, row.otelTraceID, row.spanName, row.hay, compressLine(stored), historyRawKeysVersion)
+	report, err := p.phases.add(fileKey, offset, record.Line, record.Event, compressLine(stored))
 	if err != nil {
 		return err
 	}
-	if n, err := result.RowsAffected(); err != nil || n == 0 {
-		// Already stored: a checkpoint lost after a crash re-reads lines the store has.
-		return err
-	}
-	id, err := result.LastInsertId()
-	if err != nil {
-		return err
-	}
-	if compared {
-		if err := p.repeats.file(call, key, id); err != nil {
+	if !report.starts {
+		p.dirty[report.phase] = true
+	} else {
+		reports := []schema.Event{record.Event}
+		phase := newHistoryEvent(report.phase, 0, record.ID, report.place, reports)
+		row := deriveRow(phase.record, reports)
+		idless := 0
+		if record.Event.Event.ID == "" {
+			idless = 1
+		}
+		if _, err := p.insertEvent.Exec(report.phase, p.sourceID, record.ID, idless, row.traceKey, row.eventType, row.eventID, row.tsNS,
+			row.order.ts, int64(row.order.seq), row.spanID, row.parentSpanID, row.otelTraceID, row.spanName, row.hay); err != nil {
 			return err
 		}
+		if _, err := p.insertFTS.Exec(report.phase, row.hay); err != nil {
+			return err
+		}
+		p.pending[row.traceKey] = append(p.pending[row.traceKey], phase)
 	}
-	if _, err := p.insertFTS.Exec(id, row.hay); err != nil {
-		return err
-	}
-	row.order.id = id
-	p.pending[row.traceKey] = append(p.pending[row.traceKey], &historyEvent{id: id, order: row.order, recordID: record.ID, event: record.Event})
 	p.pendingN++
 	if p.pendingN >= historyFlushEvery {
 		return p.flush()
@@ -588,162 +583,94 @@ func (p *historyPass) add(fileKey string, offset int64, record EventRecord) erro
 	return nil
 }
 
-// historyRepeats reads the log through an asymptoteobserve.RepeatFilter across catch-ups, so the
-// store holds the lines a reader of the log lists (scanRecords) and sets the rest aside: a
-// line repeating a report already read -- another capture path's report of the same prompt, or of
-// the same phase of one tool call -- is not an event of any trace.
-//
-// The filter must have read every earlier line, in log order, and a catch-up reads only what the
-// log gained. Replaying the whole store into a new filter would make every catch-up as slow as a
-// rebuild, and replaying the kept lines alone would be wrong: where a runtime reuses call ids, the
-// filter counts every path's reports of an id, repeats included, to tell its calls apart. So the
-// store files what the filter has read in call_lines, by partition (asymptoteobserve.RepeatScope:
-// a prompt id or a call id), and a pass gives the filter a partition's earlier lines, in the order
-// they were read, the first time it meets the partition. That is all the filter would have learned
-// of it from the whole log: it compares a line only with lines of the same partition, by a repeat
-// key -- the action those lines name, the event.action, the session.id and the file.path -- that
-// only lines of that partition share.
-type historyRepeats struct {
-	sourceID int64
-	filter   *asymptoteobserve.RepeatFilter
-	// primed holds the calls whose earlier lines the filter has been given.
-	primed map[int64]bool
-	// kept is, for each repeat key the filter has read, the events row of the first line read
-	// under it. That line is never a repeat, so it is kept, and every later repeat of the key
-	// repeats it: a repeat is filed under it and pruned with it.
-	kept   map[string]int64
-	held   *sql.Stmt
-	lines  *sql.Stmt
-	insert *sql.Stmt
-}
-
-func newHistoryRepeats(tx *sql.Tx, sourceID int64) (*historyRepeats, error) {
-	r := &historyRepeats{sourceID: sourceID, filter: asymptoteobserve.NewRepeatFilter(), primed: map[int64]bool{}, kept: map[string]int64{}}
-	for _, stmt := range []struct {
-		dest  **sql.Stmt
-		query string
-	}{
-		{&r.held, `SELECT EXISTS (SELECT 1 FROM events WHERE source_id = ? AND file_key = ? AND offset = ?)
-			OR EXISTS (SELECT 1 FROM call_lines WHERE source_id = ? AND file_key = ? AND offset = ? AND line IS NOT NULL)`},
-		{&r.lines, `SELECT c.event_row, c.line, e.line FROM call_lines c LEFT JOIN events e ON c.line IS NULL AND e.id = c.event_row
-			WHERE c.source_id = ? AND c.call = ? ORDER BY c.id`},
-		{&r.insert, `INSERT INTO call_lines (source_id, call, event_row, file_key, offset, line) VALUES (?, ?, ?, ?, ?, ?)`},
-	} {
-		prepared, err := tx.Prepare(stmt.query)
-		if err != nil {
-			r.close()
-			return nil, err
-		}
-		*stmt.dest = prepared
-	}
-	return r, nil
-}
-
-func (r *historyRepeats) close() {
-	for _, stmt := range []*sql.Stmt{r.held, r.lines, r.insert} {
-		if stmt != nil {
-			_ = stmt.Close()
-		}
-	}
-}
-
-// repeatCall is the call a line is filed under -- the call id RepeatFilter compares it within --
-// and false for a line the filter never compares. The call id is hashed to keep the index small;
-// two ids sharing a hash only widen a replay.
-func repeatCall(event schema.Event) (int64, bool) {
-	id, compared := asymptoteobserve.RepeatScope(event)
-	if !compared {
-		return 0, false
-	}
-	hash := fnv.New64a()
-	_, _ = io.WriteString(hash, id)
-	return int64(hash.Sum64()), true
-}
-
-// holds reports whether the store already holds the line at offset of a file, kept or set aside: a
-// file read again from its start holds lines the filter has read.
-func (r *historyRepeats) holds(fileKey string, offset int64) (bool, error) {
-	var held bool
-	err := r.held.QueryRow(r.sourceID, fileKey, offset, r.sourceID, fileKey, offset).Scan(&held)
-	return held, err
-}
-
-// check is the filter's decision on event -- its repeat key and whether it repeats a report
-// already read -- first giving the filter the call's earlier lines if this pass has not.
-func (r *historyRepeats) check(call int64, event schema.Event) (string, bool, error) {
-	if !r.primed[call] {
-		r.primed[call] = true
-		if err := r.prime(call); err != nil {
-			return "", false, err
-		}
-	}
-	key, repeat := r.filter.Check(event)
-	return key, repeat, nil
-}
-
-func (r *historyRepeats) prime(call int64) error {
-	rows, err := r.lines.Query(r.sourceID, call)
-	if err != nil {
+// flush merges again the phases a report joined, folds every pending phase into its trace and
+// refolds every trace a phase left or changed in, and writes back what placing the pass's lines
+// changed.
+func (p *historyPass) flush() error {
+	if err := p.settle(); err != nil {
 		return err
 	}
-	defer rows.Close()
-	for rows.Next() {
-		var row int64
-		var repeat, kept []byte
-		if err := rows.Scan(&row, &repeat, &kept); err != nil {
-			return err
-		}
-		line := kept
-		if repeat != nil {
-			line = repeat
-		}
-		event, err := decodeStoredEvent(line)
-		if err != nil {
-			return err
-		}
-		key, _ := r.filter.Check(event)
-		if repeat == nil {
-			r.keep(key, row)
-		}
-	}
-	return rows.Err()
-}
-
-// keep notes the events row of a kept line under its repeat key, if it is the key's first.
-func (r *historyRepeats) keep(key string, row int64) {
-	if key != "" && r.kept[key] == 0 {
-		r.kept[key] = row
-	}
-}
-
-// file records a line the store keeps, at row of events, under its call.
-func (r *historyRepeats) file(call int64, key string, row int64) error {
-	r.keep(key, row)
-	_, err := r.insert.Exec(r.sourceID, call, row, nil, nil, nil)
-	return err
-}
-
-// setAside records a repeat under its call, with the kept report its key was first read on. No
-// events row holds it, so its line is kept here for the filter to read again.
-func (r *historyRepeats) setAside(call int64, key string, fileKey string, offset int64, line []byte) error {
-	_, err := r.insert.Exec(r.sourceID, call, r.kept[key], fileKey, offset, line)
-	return err
-}
-
-// flush folds every pending event into its trace.
-func (p *historyPass) flush() error {
-	keys := make([]string, 0, len(p.pending))
+	keys := make([]string, 0, len(p.pending)+len(p.refold))
 	for key := range p.pending {
 		keys = append(keys, key)
 	}
+	for key := range p.refold {
+		if _, ok := p.pending[key]; !ok {
+			keys = append(keys, key)
+		}
+	}
 	sort.Strings(keys)
 	for _, key := range keys {
-		if err := p.foldTrace(key, p.pending[key]); err != nil {
+		if err := p.foldTrace(key, p.pending[key], p.refold[key]); err != nil {
 			return err
 		}
 	}
 	p.pending = map[string][]*historyEvent{}
+	p.refold = map[string]int{}
 	p.pendingN = 0
+	if p.phases != nil {
+		return p.phases.state.flush()
+	}
+	return nil
+}
+
+// settle merges again every phase a report joined since the last flush, from every report the
+// store now holds of it, and rewrites its events row and search text. A merged phase can take an
+// earlier timestamp, other text, or another trace (the session's, once a report of it names one),
+// so it is folded again: taken out of the trace it was folded into, which refolds from where it
+// was, and queued for the trace it now projects to.
+func (p *historyPass) settle() error {
+	ids := make([]int64, 0, len(p.dirty))
+	for id := range p.dirty {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	for _, id := range ids {
+		var oldKey, oldHay string
+		var oldSeq int
+		if err := p.tx.QueryRow(`SELECT trace_key, seq, hay FROM events WHERE id = ?`, id).Scan(&oldKey, &oldSeq, &oldHay); err != nil {
+			return err
+		}
+		loaded, err := loadHistoryPhases(p.tx, `e.id = ?`, id)
+		if err != nil {
+			return err
+		}
+		phase := loaded[0]
+		row := deriveRow(phase.record, phase.reports)
+		if _, err := p.tx.Exec(`UPDATE events SET trace_key = ?, seq = 0, event_type = ?, event_id = ?, ts_ns = ?, ord_ts = ?, ord_seq = ?,
+			span_id = ?, parent_span_id = ?, otel_trace_id = ?, span_name = ?, hay = ? WHERE id = ?`,
+			row.traceKey, row.eventType, row.eventID, row.tsNS, row.order.ts, int64(row.order.seq),
+			row.spanID, row.parentSpanID, row.otelTraceID, row.spanName, row.hay, id); err != nil {
+			return err
+		}
+		if _, err := p.tx.Exec(`INSERT INTO event_fts (event_fts, rowid, hay) VALUES ('delete', ?, ?)`, id, oldHay); err != nil {
+			return err
+		}
+		if _, err := p.insertFTS.Exec(id, row.hay); err != nil {
+			return err
+		}
+		if oldSeq > 0 {
+			if from, ok := p.refold[oldKey]; !ok || oldSeq < from {
+				p.refold[oldKey] = oldSeq
+			}
+		} else {
+			// Not folded yet: it was read this pass, and waits in its old trace's queue.
+			queued := p.pending[oldKey][:0]
+			for _, ev := range p.pending[oldKey] {
+				if ev.id != id {
+					queued = append(queued, ev)
+				}
+			}
+			if len(queued) == 0 {
+				delete(p.pending, oldKey)
+			} else {
+				p.pending[oldKey] = queued
+			}
+		}
+		phase.seq = 0
+		p.pending[row.traceKey] = append(p.pending[row.traceKey], phase)
+	}
+	p.dirty = map[int64]bool{}
 	return nil
 }
 
@@ -766,23 +693,32 @@ func (p *historyPass) traceState(traceKey string) (historyTraceState, error) {
 	return state, err
 }
 
-// foldTrace places new events in their trace and brings the trace's summary up to date. New events
-// that all sort after the trace's last event are folded onto its stored aggregate. Otherwise the
-// trace is refolded from the last checkpoint before the earliest of them, renumbering the events
-// after it.
-func (p *historyPass) foldTrace(traceKey string, added []*historyEvent) error {
+// foldTrace places new events in their trace and brings the trace's summary up to date. from is
+// the earliest place a phase left the trace or changed in it, 0 when none did. New events that all
+// sort after the trace's last event are folded onto its stored aggregate. Otherwise the trace is
+// refolded from the last checkpoint before the earliest of them and from, renumbering the events
+// after it; a trace no event is left in is deleted.
+func (p *historyPass) foldTrace(traceKey string, added []*historyEvent, from int) error {
 	sort.Slice(added, func(i, j int) bool { return added[i].order.less(added[j].order) })
 	state, err := p.traceState(traceKey)
 	if err != nil {
 		return err
 	}
+	if !state.exists && len(added) == 0 {
+		return nil
+	}
 	var agg *traceFold
 	base := 0
 	var existing []*historyEvent
 	if state.exists {
-		position, err := p.insertionPoint(traceKey, added[0].order)
-		if err != nil {
-			return err
+		position := state.count + 1
+		if len(added) > 0 {
+			if position, err = p.insertionPoint(traceKey, added[0].order); err != nil {
+				return err
+			}
+		}
+		if from > 0 && from < position {
+			position = from
 		}
 		if position > state.count {
 			if agg, err = decodeTraceAggregate(state.aggregate); err != nil {
@@ -826,6 +762,22 @@ func (p *historyPass) foldTrace(traceKey string, added []*historyEvent) error {
 			return err
 		}
 	}
+	if folder.agg == nil {
+		// Every event the trace had moved to another.
+		for _, stmt := range []struct {
+			query string
+			args  []any
+		}{
+			{`INSERT INTO trace_fts (trace_fts, rowid, hay) VALUES ('delete', ?, ?)`, []any{state.id, state.hay}},
+			{`DELETE FROM traces WHERE id = ?`, []any{state.id}},
+			{`DELETE FROM trace_checkpoints WHERE source_id = ? AND trace_key = ?`, []any{p.sourceID, traceKey}},
+		} {
+			if _, err := p.tx.Exec(stmt.query, stmt.args...); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
 	return folder.finish(state)
 }
 
@@ -853,30 +805,10 @@ func (p *historyPass) insertionPoint(traceKey string, order historyOrder) (int, 
 	return 1, rows.Err()
 }
 
-// storedEvents loads the trace's events after position base, in order, to be refolded.
+// storedEvents loads the trace's events after position base, in order, to be refolded. A phase
+// taken out of the trace to be folded again (settle) is numbered 0, and is not among them.
 func (p *historyPass) storedEvents(traceKey string, base int) ([]*historyEvent, error) {
-	rows, err := p.tx.Query(`SELECT id, seq, ord_ts, ord_seq, record_id, line FROM events WHERE source_id = ? AND trace_key = ? AND seq > ? ORDER BY seq`,
-		p.sourceID, traceKey, base)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []*historyEvent
-	for rows.Next() {
-		ev := &historyEvent{}
-		var ordSeq int64
-		var line []byte
-		if err := rows.Scan(&ev.id, &ev.seq, &ev.order.ts, &ordSeq, &ev.recordID, &line); err != nil {
-			return nil, err
-		}
-		ev.order.seq = uint64(ordSeq)
-		ev.order.id = ev.id
-		if ev.event, err = decodeStoredEvent(line); err != nil {
-			return nil, err
-		}
-		out = append(out, ev)
-	}
-	return out, rows.Err()
+	return loadHistoryPhases(p.tx, `e.source_id = ? AND e.trace_key = ? AND e.seq > ?`, p.sourceID, traceKey, base)
 }
 
 func decodeStoredEvent(compressed []byte) (schema.Event, error) {
@@ -904,10 +836,10 @@ type traceFolder struct {
 func (f *traceFolder) fold(ev *historyEvent) error {
 	f.seq++
 	if f.agg == nil {
-		f.agg = newTraceFold(f.traceKey, ev.event)
+		f.agg = newTraceFold(f.traceKey, ev.record.Event)
 	}
-	te := traceEventFromRecord(EventRecord{ID: ev.recordID, Event: ev.event}, f.seq)
-	f.agg.fold(ev.event, te)
+	te := traceEventFromRecord(ev.record, f.seq)
+	f.agg.fold(ev.record.Event, te)
 	if ev.seq != f.seq {
 		if _, err := f.pass.updateSeq.Exec(f.seq, ev.id); err != nil {
 			return err
@@ -984,27 +916,20 @@ func finishedSummaryFromState(raw string) (TraceSummaryV1, error) {
 	return agg.summary(), nil
 }
 
-// rebuildHistoryDerived recomputes every derived column, the search index and the summaries from
-// the stored lines, for a store written by an older projection.
+// rebuildHistoryDerived places every stored report into its phase again and recomputes every
+// derived column, the search index and the summaries, for a store written under older rules. It
+// reads the store alone: nothing is read again from the log, and nothing the store holds is lost.
 func rebuildHistoryDerived(tx *sql.Tx) error {
 	for _, stmt := range []string{
 		`INSERT INTO trace_fts (trace_fts) VALUES ('delete-all')`,
 		`DELETE FROM traces`,
 		`DELETE FROM trace_checkpoints`,
-		// Filed lines whose events row an older Beacon pruned without knowing call_lines.
-		`DELETE FROM call_lines WHERE event_row NOT IN (SELECT id FROM events)`,
 	} {
 		if _, err := tx.Exec(stmt); err != nil {
 			return err
 		}
 	}
-	rebuild, err := newHistoryRebuild(tx)
-	if err != nil {
-		return err
-	}
-	defer rebuild.close()
-	// First every line read again, which may set it aside or move it to another trace.
-	rows, err := tx.Query(`SELECT DISTINCT source_id FROM events ORDER BY source_id`)
+	rows, err := tx.Query(`SELECT DISTINCT source_id FROM reports ORDER BY source_id`)
 	if err != nil {
 		return err
 	}
@@ -1021,17 +946,11 @@ func rebuildHistoryDerived(tx *sql.Tx) error {
 		return err
 	}
 	for _, sourceID := range sources {
-		reread, err := rebuild.replay(sourceID)
-		if err != nil {
+		if err := replayHistoryReports(tx, sourceID); err != nil {
 			return err
 		}
-		if reread {
-			if err := forgetHistorySource(tx, sourceID); err != nil {
-				return err
-			}
-		}
 	}
-	// The search index is the kept lines' new haystacks.
+	// The search index is the phases' new haystacks.
 	if _, err := tx.Exec(`INSERT INTO event_fts (event_fts) VALUES ('rebuild')`); err != nil {
 		return err
 	}
@@ -1083,242 +1002,159 @@ func rebuildHistoryDerived(tx *sql.Tx) error {
 	return err
 }
 
-// historyRebuild reads a store's lines again, as rebuildHistoryDerived does for every source.
-type historyRebuild struct {
-	tx          *sql.Tx
-	update      *sql.Stmt
-	deleteEvent *sql.Stmt
-}
-
-func newHistoryRebuild(tx *sql.Tx) (*historyRebuild, error) {
-	b := &historyRebuild{tx: tx}
-	for _, stmt := range []struct {
-		dest  **sql.Stmt
-		query string
-	}{
-		{&b.update, `UPDATE events SET trace_key = ?, seq = 0, event_type = ?, event_id = ?, ts_ns = ?, ord_ts = ?, ord_seq = ?,
-			span_id = ?, parent_span_id = ?, otel_trace_id = ?, span_name = ?, hay = ? WHERE id = ?`},
-		{&b.deleteEvent, `DELETE FROM events WHERE id = ?`},
-	} {
-		prepared, err := tx.Prepare(stmt.query)
-		if err != nil {
-			b.close()
-			return nil, err
-		}
-		*stmt.dest = prepared
-	}
-	return b, nil
-}
-
-func (b *historyRebuild) close() {
-	for _, stmt := range []*sql.Stmt{b.update, b.deleteEvent} {
-		if stmt != nil {
-			_ = stmt.Close()
+// replayHistoryReports places a source's stored reports into phases again, in log order, with a
+// new projector, as a catch-up reading the whole log under the current rules would. A phase whose
+// first report is still first keeps its events row and that row's record ID; a report that now
+// starts a phase gets a row; a row whose report now joins another phase is deleted. Every report
+// is kept.
+func replayHistoryReports(tx *sql.Tx, sourceID int64) error {
+	for _, table := range []string{"phase_keys", "phase_calls", "phase_deliveries"} {
+		if _, err := tx.Exec(`DELETE FROM `+table+` WHERE source_id = ?`, sourceID); err != nil {
+			return err
 		}
 	}
-}
-
-// replay reads a source's stored lines through a new RepeatFilter in log order, as a catch-up
-// reading the whole log would, and recomputes the derived columns of the lines it keeps. Whether a
-// line repeats is the current filter's decision, not that of the one that read it: a kept line
-// that repeats a report read before it is set aside as a catch-up would have, and every line the
-// filter compares is filed again, in the order read. The filter reads every line of the source,
-// so no call is primed from call_lines.
-//
-// A set-aside line the current filter keeps cannot become an event here -- it carries no record ID
-// or line number -- so replay stops and reports that the source must be read again from its log.
-func (b *historyRebuild) replay(sourceID int64) (bool, error) {
-	asides, err := historyAsides(b.tx, sourceID)
+	archives, err := historyFileArchives(tx, sourceID)
 	if err != nil {
-		return false, err
+		return err
 	}
-	if _, err := b.tx.Exec(`DELETE FROM call_lines WHERE source_id = ? AND line IS NULL`, sourceID); err != nil {
-		return false, err
-	}
-	repeats, err := newHistoryRepeats(b.tx, sourceID)
+	phases, err := newHistoryPhases(tx, sourceID)
 	if err != nil {
-		return false, err
+		return err
 	}
-	defer repeats.close()
-	next := 0
-	// readAsides reads again the set-aside lines that were read before events row before, and
-	// reports whether the filter keeps one of them.
-	readAsides := func(before int64) (bool, error) {
-		for ; next < len(asides) && asides[next].after < before; next++ {
-			if kept, err := b.aside(repeats, asides[next].id); err != nil || kept {
-				return kept, err
-			}
-		}
-		return false, nil
+	defer phases.close()
+	// A report that starts a phase gets an events row; what is derived from the phase is written
+	// once every report is placed (rederiveHistoryEvents).
+	start, err := tx.Prepare(`INSERT INTO events (id, source_id, record_id, idless, trace_key, seq, event_type, event_id, ts_ns, ord_ts, ord_seq, hay)
+		VALUES (?, ?, ?, ?, '', 0, '', '', 0, 0, 0, '') ON CONFLICT (id) DO NOTHING`)
+	if err != nil {
+		return err
 	}
+	defer start.Close()
 	type stored struct {
 		id       int64
-		recordID string
 		fileKey  string
-		offset   int64
+		lineNo   sql.NullInt64
 		line     []byte
+		recordID sql.NullString
 	}
 	var last int64
 	for {
-		// +source_id keeps the planner on the rowid, which is log order, rather than an index on
-		// source_id that would sort the source's rows again for every batch.
-		rows, err := b.tx.Query(`SELECT id, record_id, file_key, offset, line FROM events WHERE +source_id = ? AND id > ? ORDER BY id LIMIT 2000`, sourceID, last)
+		rows, err := tx.Query(`SELECT r.id, r.file_key, r.line_no, r.line, e.record_id FROM reports r LEFT JOIN events e ON e.id = r.id
+			WHERE r.source_id = ? AND r.id > ? ORDER BY r.id LIMIT 2000`, sourceID, last)
 		if err != nil {
-			return false, err
+			return err
 		}
 		var batch []stored
 		for rows.Next() {
 			var row stored
-			if err := rows.Scan(&row.id, &row.recordID, &row.fileKey, &row.offset, &row.line); err != nil {
+			if err := rows.Scan(&row.id, &row.fileKey, &row.lineNo, &row.line, &row.recordID); err != nil {
 				rows.Close()
-				return false, err
+				return err
 			}
 			batch = append(batch, row)
 		}
 		if err := rows.Close(); err != nil {
-			return false, err
+			return err
 		}
 		if len(batch) == 0 {
 			break
 		}
 		for _, row := range batch {
 			last = row.id
-			if kept, err := readAsides(row.id); err != nil || kept {
-				return kept, err
-			}
 			event, err := decodeStoredEvent(row.line)
 			if err != nil {
-				return false, err
+				return err
 			}
-			call, compared := repeatCall(event)
-			var key string
-			if compared {
-				var repeat bool
-				key, repeat = repeats.filter.Check(event)
-				if repeat {
-					if _, err := b.deleteEvent.Exec(row.id); err != nil {
-						return false, err
+			r := placed{report: row.id, place: phases.projector.Place(event)}
+			if r.place.Repeat {
+				r.phase = phases.state.phaseRow(r.place.Key)
+			}
+			if r.phase == 0 {
+				r.phase, r.starts = row.id, true
+				if !row.recordID.Valid {
+					// A report that starts a phase for the first time: named by its place in the log
+					// where its file and line are known.
+					recordID := ""
+					if archive, ok := archives[row.fileKey]; ok && row.lineNo.Valid {
+						recordID = eventSource{archive: archive}.lineID(int(row.lineNo.Int64))
 					}
-					if err := repeats.setAside(call, key, row.fileKey, row.offset, row.line); err != nil {
-						return false, err
+					idless := 0
+					if event.Event.ID == "" {
+						idless = 1
 					}
-					continue
+					if _, err := start.Exec(row.id, sourceID, recordID, idless); err != nil {
+						return err
+					}
 				}
 			}
-			derived := deriveRow(EventRecord{ID: row.recordID, Event: event})
-			if _, err := b.update.Exec(derived.traceKey, derived.eventType, derived.eventID, derived.tsNS, derived.order.ts, int64(derived.order.seq),
-				derived.spanID, derived.parentSpanID, derived.otelTraceID, derived.spanName, derived.hay, row.id); err != nil {
-				return false, err
-			}
-			if compared {
-				if err := repeats.file(call, key, row.id); err != nil {
-					return false, err
-				}
+			if err := phases.place(r); err != nil {
+				return err
 			}
 		}
-	}
-	return readAsides(math.MaxInt64)
-}
-
-// aside reads a set-aside line again, filing it anew if it still repeats a report, and reports
-// whether the filter keeps it.
-func (b *historyRebuild) aside(repeats *historyRepeats, id int64) (bool, error) {
-	var fileKey string
-	var offset int64
-	var line []byte
-	if err := b.tx.QueryRow(`SELECT file_key, offset, line FROM call_lines WHERE id = ?`, id).Scan(&fileKey, &offset, &line); err != nil {
-		return false, err
-	}
-	if _, err := b.tx.Exec(`DELETE FROM call_lines WHERE id = ?`, id); err != nil {
-		return false, err
-	}
-	event, err := decodeStoredEvent(line)
-	if err != nil {
-		return false, err
-	}
-	call, compared := repeatCall(event)
-	if !compared {
-		return true, nil
-	}
-	key, repeat := repeats.filter.Check(event)
-	if !repeat {
-		return true, nil
-	}
-	return false, repeats.setAside(call, key, fileKey, offset, line)
-}
-
-// forgetHistorySource drops what the store read of a source, so the next catch-up of its log reads
-// every file again from the start, in log order. What rotation has already deleted from the log is
-// lost with it; a rebuild does this only for a source holding a set-aside line the current repeat
-// filter keeps.
-func forgetHistorySource(tx *sql.Tx, sourceID int64) error {
-	for _, stmt := range []string{
-		`DELETE FROM call_lines WHERE source_id = ?`,
-		`DELETE FROM events WHERE source_id = ?`,
-		`DELETE FROM files WHERE source_id = ?`,
-	} {
-		if _, err := tx.Exec(stmt, sourceID); err != nil {
+		if err := phases.state.flush(); err != nil {
 			return err
 		}
 	}
-	return nil
+	if _, err := tx.Exec(`DELETE FROM events WHERE source_id = ? AND NOT EXISTS (SELECT 1 FROM reports r WHERE r.id = events.id AND r.event_row = r.id)`, sourceID); err != nil {
+		return err
+	}
+	return rederiveHistoryEvents(tx, sourceID)
 }
 
-// historyAside is a set-aside line of call_lines, and the events row of the kept line filed last
-// before it (0 for none).
-type historyAside struct {
-	id, after int64
+// rederiveHistoryEvents writes every derived column of a source's phases from their reports as
+// placed now, unnumbered until their traces are folded again.
+func rederiveHistoryEvents(tx *sql.Tx, sourceID int64) error {
+	update, err := tx.Prepare(`UPDATE events SET trace_key = ?, seq = 0, event_type = ?, event_id = ?, ts_ns = ?, ord_ts = ?, ord_seq = ?,
+		span_id = ?, parent_span_id = ?, otel_trace_id = ?, span_name = ?, hay = ? WHERE id = ?`)
+	if err != nil {
+		return err
+	}
+	defer update.Close()
+	var last int64
+	for {
+		loaded, err := loadHistoryPhases(tx, `e.id IN (SELECT id FROM events WHERE source_id = ? AND id > ? ORDER BY id LIMIT 1000)`, sourceID, last)
+		if err != nil {
+			return err
+		}
+		if len(loaded) == 0 {
+			return nil
+		}
+		for _, phase := range loaded {
+			last = max(last, phase.id)
+			row := deriveRow(phase.record, phase.reports)
+			if _, err := update.Exec(row.traceKey, row.eventType, row.eventID, row.tsNS, row.order.ts, int64(row.order.seq),
+				row.spanID, row.parentSpanID, row.otelTraceID, row.spanName, row.hay, phase.id); err != nil {
+				return err
+			}
+		}
+	}
 }
 
-// historyAsides lists a source's set-aside lines in the order they were read. call_lines files
-// every line the filter compared as it was read, so the kept line filed last before a repeat
-// places it among the lines of its call.
-func historyAsides(tx *sql.Tx, sourceID int64) ([]historyAside, error) {
-	rows, err := tx.Query(`SELECT id, event_row, line IS NOT NULL FROM call_lines WHERE source_id = ? ORDER BY id`, sourceID)
+// historyFileArchives is the archive number of each of a source's files still in its log, by file
+// key.
+func historyFileArchives(tx *sql.Tx, sourceID int64) (map[string]int, error) {
+	rows, err := tx.Query(`SELECT dev, ino, head, archive FROM files WHERE source_id = ?`, sourceID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var asides []historyAside
-	var after int64
+	out := map[string]int{}
 	for rows.Next() {
-		var id, row int64
-		var aside bool
-		if err := rows.Scan(&id, &row, &aside); err != nil {
+		var dev, ino int64
+		var head string
+		var archive int
+		if err := rows.Scan(&dev, &ino, &head, &archive); err != nil {
 			return nil, err
 		}
-		if aside {
-			asides = append(asides, historyAside{id: id, after: after})
-		} else {
-			after = row
-		}
+		out[fmt.Sprintf("%d:%d:%s", uint64(dev), uint64(ino), head)] = archive
 	}
-	return asides, rows.Err()
+	return out, rows.Err()
 }
 
 // storedEventsInOrder loads every event of a trace in trace order, for a rebuild.
 func (p *historyPass) storedEventsInOrder(traceKey string) ([]*historyEvent, error) {
-	rows, err := p.tx.Query(`SELECT id, ord_ts, ord_seq, record_id, line FROM events WHERE source_id = ? AND trace_key = ?`, p.sourceID, traceKey)
+	out, err := loadHistoryPhases(p.tx, `e.source_id = ? AND e.trace_key = ?`, p.sourceID, traceKey)
 	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []*historyEvent
-	for rows.Next() {
-		ev := &historyEvent{}
-		var ordSeq int64
-		var line []byte
-		if err := rows.Scan(&ev.id, &ev.order.ts, &ordSeq, &ev.recordID, &line); err != nil {
-			return nil, err
-		}
-		ev.order.seq = uint64(ordSeq)
-		ev.order.id = ev.id
-		if ev.event, err = decodeStoredEvent(line); err != nil {
-			return nil, err
-		}
-		out = append(out, ev)
-	}
-	if err := rows.Err(); err != nil {
 		return nil, err
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].order.less(out[j].order) })
@@ -1459,9 +1295,22 @@ func deleteHistoryTrace(tx *sql.Tx, trace historyTraceRow) error {
 			return err
 		}
 	}
-	// The trace's kept lines leave the repeat filter's index, and the repeats of them go too.
-	if _, err := tx.Exec(`DELETE FROM call_lines WHERE event_row IN (SELECT id FROM events WHERE source_id = ? AND trace_key = ?)`, trace.sourceID, trace.traceKey); err != nil {
-		return err
+	// The trace's phases go with every report of them, and the placing state that points at them:
+	// a later report of a pruned phase's key starts a phase of its own. A call's counts stay, so
+	// the calls after a pruned one keep their numbers.
+	inTrace := `SELECT id FROM events WHERE source_id = ? AND trace_key = ?`
+	for _, stmt := range []struct {
+		query string
+		args  []any
+	}{
+		{`DELETE FROM reports WHERE event_row IN (` + inTrace + `)`, []any{trace.sourceID, trace.traceKey}},
+		{`DELETE FROM phase_keys WHERE event_row IN (` + inTrace + `)`, []any{trace.sourceID, trace.traceKey}},
+		{`DELETE FROM phase_deliveries WHERE source_id = ? AND event_key IN (SELECT event_id FROM events WHERE source_id = ? AND trace_key = ?)`,
+			[]any{trace.sourceID, trace.sourceID, trace.traceKey}},
+	} {
+		if _, err := tx.Exec(stmt.query, stmt.args...); err != nil {
+			return err
+		}
 	}
 	if _, err := tx.Exec(`DELETE FROM events WHERE source_id = ? AND trace_key = ?`, trace.sourceID, trace.traceKey); err != nil {
 		return err
@@ -1522,7 +1371,8 @@ func retentionCutoff(now time.Time, days int64) int64 {
 // archive-K-line-N once rotation has moved the file to .K -- and the JSONL path names it by where
 // the file is now, so the store follows.
 func relabelIDlessEvents(tx *sql.Tx, sourceID int64, lf logFile) error {
-	rows, err := tx.Query(`SELECT id, line_no, hay, line FROM events WHERE source_id = ? AND file_key = ? AND idless = 1`, sourceID, lf.key())
+	rows, err := tx.Query(`SELECT e.id, r.line_no, e.hay FROM events e JOIN reports r ON r.id = e.id
+		WHERE e.source_id = ? AND e.idless = 1 AND r.file_key = ? AND r.line_no IS NOT NULL`, sourceID, lf.key())
 	if err != nil {
 		return err
 	}
@@ -1530,12 +1380,11 @@ func relabelIDlessEvents(tx *sql.Tx, sourceID int64, lf logFile) error {
 		id     int64
 		lineNo int
 		hay    string
-		line   []byte
 	}
 	var events []stored
 	for rows.Next() {
 		var row stored
-		if err := rows.Scan(&row.id, &row.lineNo, &row.hay, &row.line); err != nil {
+		if err := rows.Scan(&row.id, &row.lineNo, &row.hay); err != nil {
 			rows.Close()
 			return err
 		}
@@ -1546,12 +1395,14 @@ func relabelIDlessEvents(tx *sql.Tx, sourceID int64, lf logFile) error {
 	}
 	source := eventSource{path: lf.path, archive: lf.archive}
 	for _, row := range events {
-		event, err := decodeStoredEvent(row.line)
+		loaded, err := loadHistoryPhases(tx, `e.id = ?`, row.id)
 		if err != nil {
 			return err
 		}
+		phase := loaded[0]
 		recordID := source.lineID(row.lineNo)
-		derived := deriveRow(EventRecord{ID: recordID, Line: row.lineNo, Event: event})
+		phase.rename(recordID)
+		derived := deriveRow(phase.record, phase.reports)
 		if _, err := tx.Exec(`INSERT INTO event_fts (event_fts, rowid, hay) VALUES ('delete', ?, ?)`, row.id, row.hay); err != nil {
 			return err
 		}

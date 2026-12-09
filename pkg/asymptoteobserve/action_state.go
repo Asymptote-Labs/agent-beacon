@@ -1,0 +1,134 @@
+package asymptoteobserve
+
+// PhaseState is what placing a log's reports into phases remembers of the reports placed so far:
+// for each repeat key, the capture path that reported it first (RepeatFilter); for each action of
+// a runtime whose tool call ids repeat, the calls each path opened and closed (ActionGrouper); and
+// for each event.id of reports that name no action, the reports seen under it. A reader that
+// projects one log across runs -- the history store, which reads a log as it grows -- keeps it
+// between runs and resumes where it stopped (PhaseProjector); every value survives a JSON round
+// trip. The projector sets a value again after every change to it, so a store can write back only
+// what changed.
+type PhaseState interface {
+	// RepeatFirst is the capture path that reported key first, and whether any did.
+	RepeatFirst(key string) (method string, ok bool)
+	SetRepeatFirst(key, method string)
+	// Calls is the call counts of an action of a runtime whose call ids repeat.
+	Calls(actionID string) (CallCounts, bool)
+	SetCalls(actionID string, counts CallCounts)
+	// Deliveries is the reports seen under the event.id of reports that name no action.
+	Deliveries(eventKey string) (Deliveries, bool)
+	SetDeliveries(eventKey string, deliveries Deliveries)
+}
+
+// CallCounts counts, per capture path, the calls of one action id the path opened and closed,
+// the files the latest call counted by its results alone has reported, and when its lines were
+// written (ActionGrouper).
+type CallCounts struct {
+	Opened map[string]int             `json:"opened,omitempty"`
+	Closed map[string]int             `json:"closed,omitempty"`
+	Files  map[string]map[string]bool `json:"files,omitempty"`
+	At     map[string]string          `json:"at,omitempty"`
+}
+
+func (c *CallCounts) ensure() {
+	if c.Opened == nil {
+		c.Opened = map[string]int{}
+	}
+	if c.Closed == nil {
+		c.Closed = map[string]int{}
+	}
+	if c.Files == nil {
+		c.Files = map[string]map[string]bool{}
+	}
+	if c.At == nil {
+		c.At = map[string]string{}
+	}
+}
+
+// open opens path's next call: after every call it opened, and after every call it counted by
+// results alone before an invocation was in view.
+func (c *CallCounts) open(path string) int {
+	if c.Opened[path] < c.Closed[path] {
+		c.Opened[path] = c.Closed[path]
+	}
+	c.Opened[path]++
+	return c.Opened[path]
+}
+
+// Deliveries are the reports seen under one event.id that name no action: the first one's
+// delivery (reportDelivery), and the number of each other report, from 2.
+type Deliveries struct {
+	First uint64         `json:"first"`
+	N     int            `json:"n"`
+	More  map[uint64]int `json:"more,omitempty"`
+}
+
+// memoryPhaseState is a PhaseState held in memory, for a reader that places a whole log at once.
+type memoryPhaseState struct {
+	first      map[string]string
+	calls      map[string]CallCounts
+	deliveries map[string]Deliveries
+}
+
+func newMemoryPhaseState() *memoryPhaseState {
+	return &memoryPhaseState{first: map[string]string{}, calls: map[string]CallCounts{}, deliveries: map[string]Deliveries{}}
+}
+
+func (s *memoryPhaseState) RepeatFirst(key string) (string, bool) {
+	method, ok := s.first[key]
+	return method, ok
+}
+
+func (s *memoryPhaseState) SetRepeatFirst(key, method string) { s.first[key] = method }
+
+func (s *memoryPhaseState) Calls(actionID string) (CallCounts, bool) {
+	counts, ok := s.calls[actionID]
+	return counts, ok
+}
+
+func (s *memoryPhaseState) SetCalls(actionID string, counts CallCounts) { s.calls[actionID] = counts }
+
+func (s *memoryPhaseState) Deliveries(eventKey string) (Deliveries, bool) {
+	d, ok := s.deliveries[eventKey]
+	return d, ok
+}
+
+func (s *memoryPhaseState) SetDeliveries(eventKey string, d Deliveries) { s.deliveries[eventKey] = d }
+
+// PhaseProjector places a log's reports into phases one at a time, in the order they were
+// written, as ProjectPhases does for a whole log: a reader that keeps its PhaseState between runs
+// places a log of any size as it grows, and places each report as it would have had it read the
+// log whole.
+type PhaseProjector struct {
+	filter *RepeatFilter
+}
+
+// NewPhaseProjector is a projector that remembers what it placed in state, and resumes from what
+// state holds.
+func NewPhaseProjector(state PhaseState) *PhaseProjector {
+	return &PhaseProjector{filter: newRepeatFilter(state)}
+}
+
+// PhasePlace is where a report goes: the phase it joins or starts, and the action it reports.
+type PhasePlace struct {
+	// Key is the repeat key the report is compared under, "" for a report RepeatFilter does not
+	// compare, which is a phase of its own.
+	Key string
+	// Repeat is set when the report joins the phase the first report of Key started: another
+	// capture path's report of it. Otherwise it starts a phase.
+	Repeat bool
+	// ActionID, Kind and Call name the action the report is part of (ActionGrouper): Kind is empty
+	// for a report that names none, and Call is the call of its id (PhaseView.Call).
+	ActionID string
+	Kind     string
+	Call     int
+}
+
+// Place places report.
+func (p *PhaseProjector) Place(report Event) PhasePlace {
+	key, name, repeat := p.filter.check(report)
+	if key == "" {
+		name = p.filter.grouper.add(report)
+	}
+	return PhasePlace{Key: key, Repeat: repeat, ActionID: name.id, Kind: name.kind, Call: name.call}
+}
