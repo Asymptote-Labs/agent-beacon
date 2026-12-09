@@ -417,15 +417,22 @@ func ListenAndServe(opts Options) error {
 	if err := ValidateLoopbackAddr(opts.Addr); err != nil {
 		return err
 	}
-	handler, err := servedHandler(opts)
-	if err != nil {
-		return err
+	if opts.Token == "" {
+		return errNoToken
 	}
 	ln, err := net.Listen("tcp", opts.Addr)
 	if err != nil {
 		if isAddrInUse(err) {
 			return fmt.Errorf("cannot listen on %s: another dashboard is probably running; stop it or pass --addr 127.0.0.1:0: %w", opts.Addr, err)
 		}
+		return err
+	}
+	// The bound address, not the configured one, names the cookie: every --addr 127.0.0.1:0 launch
+	// would otherwise share beacon_dashboard_0, and a second one would lock the first one's tab out.
+	opts.Addr = ln.Addr().String()
+	handler, err := servedHandler(opts)
+	if err != nil {
+		ln.Close()
 		return err
 	}
 	if opts.Ready != nil {

@@ -105,17 +105,25 @@ function queryFromFilters() {
 }
 
 // Whether the Sessions page has a filter or search applied beyond the defaults
-// (the "Captured sessions" tab and the result limit). It tells "nothing
+// (the "Captured sessions" tab, the result limit and the "Last 30 days" range). It tells "nothing
 // captured yet" apart from "nothing matches the search".
 function hasActiveSessionFilters() {
   const params = new URLSearchParams(queryFromFilters());
   for (const [key, value] of params.entries()) {
     if (key === "limit") continue;
     if (key === "session_state" && (value === "" || value === "captured")) continue;
+    if (key === "since" && isDefaultRangeSince(value)) continue;
     if (!value) continue;
     return true;
   }
   return false;
+}
+
+// Whether since is the one the default "Last 30 days" range sets, which is not a search.
+function isDefaultRangeSince(value) {
+  const range = $("#range-filter");
+  const since = $("#since-filter");
+  return Boolean(range && since && range.value === "30d" && since.dataset.fromRange === value);
 }
 
 function hydrateFiltersFromURL() {
@@ -160,6 +168,9 @@ function ensureLimitOption(select, value) {
 function updateURL(query) {
   const params = new URLSearchParams(query);
   const range = $("#range-filter");
+  // A since the range set is left out: the range stands for it and sets it again on load.
+  const since = $("#since-filter");
+  if (since?.dataset.fromRange && params.get("since") === since.dataset.fromRange) params.delete("since");
   if (range) {
     if (range.value && range.value !== "30d") {
       params.set("range", range.value);
@@ -2267,6 +2278,8 @@ function syncSinceFromRange({ preserveExisting = false } = {}) {
     "30d": 30 * 24 * 60 * 60 * 1000,
   };
   since.value = durations[range.value] ? new Date(Date.now() - durations[range.value]).toISOString() : "";
+  // Remembered so hasActiveSessionFilters can tell the default range's since from one a link set.
+  since.dataset.fromRange = since.value;
 }
 
 function firstCount(values) {
@@ -2793,7 +2806,7 @@ function renderDetections(resp) {
   const tbody = $("#detections-rows");
   if (!tbody) return;
   if (!rules.length) {
-    tbody.innerHTML = `<tr><td colspan="7" class="muted">No active rules. Run <code>beacon rules pull</code> to fetch the rule set.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="7" class="muted">No active rules. Run <code>beacon rules pull https://github.com/asymptote-labs/agent-beacon/releases/latest/download/threat-rules.tar.gz</code> to fetch the rule set.</td></tr>`;
     return;
   }
   tbody.innerHTML = rules
