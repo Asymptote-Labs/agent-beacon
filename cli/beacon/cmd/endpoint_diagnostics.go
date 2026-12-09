@@ -1331,6 +1331,10 @@ func netdCheck(st netd.Status) diagnostics.Check {
 		}
 	}
 	switch {
+	case st.Unfinished:
+		check.Status, check.Severity, check.Evidence = diagnostics.StatusWarn, diagnostics.SeverityMedium, "netd_disable_unfinished"
+		check.Message = "beacon-netd is off, but its last disable could not put back every proxy setting or remove its CA's trust"
+		check.Action = "sudo beacon endpoint proxy disable --system"
 	case !st.Service.Running || !st.Answering:
 		check.Status, check.Severity, check.Evidence = diagnostics.StatusFail, diagnostics.SeverityHigh, "netd_not_running"
 		check.Message = "beacon-netd is enabled but not answering; Claude desktop and claude.ai chats are not recorded"

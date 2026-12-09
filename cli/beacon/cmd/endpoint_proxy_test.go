@@ -116,6 +116,9 @@ func TestProxyStatusLineNamesWhatIsWrong(t *testing.T) {
 	if got := netdStatusLine(netd.Status{}); got != "beacon-netd: not enabled" {
 		t.Fatalf("not enabled: %q", got)
 	}
+	if got := netdStatusLine(netd.Status{Unfinished: true}); !strings.Contains(got, "disable --system` again") {
+		t.Fatalf("unfinished: %q", got)
+	}
 	healthy := netd.Status{Enabled: true, Answering: true, CATrusted: true,
 		Service:  service.Status{Loaded: true, Running: true},
 		Services: []netd.ServiceStatus{{Name: "Wi-Fi", Proxy: true}}}
@@ -149,6 +152,7 @@ func TestNetdDoctorCheck(t *testing.T) {
 		"netd_ca_expiring": func(s *netd.Status) {
 			s.State = &netd.State{CA: netd.CA{NotAfter: time.Now().Add(10 * 24 * time.Hour)}}
 		},
+		"netd_disable_unfinished": func(s *netd.Status) { *s = netd.Status{Unfinished: true} },
 	} {
 		st := healthy
 		breakIt(&st)

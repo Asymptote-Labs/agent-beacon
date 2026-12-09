@@ -1352,7 +1352,7 @@ func netdStatusFor(userMode bool) *netd.Status {
 		return nil
 	}
 	status := netdStatus()
-	if !status.Enabled {
+	if !status.Enabled && !status.Unfinished {
 		return nil
 	}
 	return &status

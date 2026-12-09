@@ -167,6 +167,9 @@ type State struct {
 	// Skipped are the services that would not take a proxy configuration when Enable last ran.
 	// They are reported, not treated as having lost what Enable set: Enable cannot set them.
 	Skipped []string `json:"skipped,omitempty"`
+	// Disabling marks state a disable kept because it could not undo everything. beacon-netd is
+	// off; the state only says what is left to undo, for the next disable.
+	Disabling bool `json:"disabling,omitempty"`
 }
 
 // PriorProxy is a network service's automatic proxy configuration before Enable changed it.
@@ -268,8 +271,9 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 		return EnableResult{}, err
 	}
 	// Enabling again must not take down a daemon that was working when it fails: only what this
-	// call added is undone.
-	wasEnabled := err == nil
+	// call added is undone. After a disable that did not finish, the daemon is already gone, but
+	// what each service had before is still the record to keep.
+	wasEnabled := err == nil && !prior.Disabling
 	recorded := prior.Services
 	if recorded == nil {
 		recorded = map[string]PriorProxy{}
@@ -442,7 +446,11 @@ func Disable() error {
 		}
 	}
 	if unfinished {
-		errs = append(errs, errors.New("beacon-netd's state is kept so that running disable again finishes undoing it"))
+		state.Disabling = true
+		if err := writeState(Dir(), state); err != nil {
+			errs = append(errs, err)
+		}
+		errs = append(errs, errors.New("beacon-netd is off, and its state is kept so that running disable again finishes undoing it"))
 	} else if err := os.RemoveAll(Dir()); err != nil {
 		errs = append(errs, err)
 	}
@@ -504,7 +512,7 @@ func Reconcile(opts ReconcileOptions) (ReconcileResult, error) {
 		return ReconcileResult{}, err
 	}
 	svc := newService()
-	if goos != "darwin" || !svc.Supported() {
+	if state.Disabling || goos != "darwin" || !svc.Supported() {
 		return ReconcileResult{Skipped: true}, nil
 	}
 	bin, err := findBinary()
@@ -579,11 +587,12 @@ func problems(state State) string {
 	return strings.Join(out, "; ") + "; run `sudo beacon endpoint proxy enable --system` to restore"
 }
 
-// pacMissing lists the network services Enable pointed at the PAC file that no longer point there.
-// A service removed since is not missing, and one that refused the configuration was never set.
+// pacMissing lists the enabled network services that do not point at the PAC file: ones that lost
+// it, and ones added since Enable ran, which enabling again sets up. One that refused the
+// configuration is left out: Enable cannot set it.
 func pacMissing(state State) []string {
 	var missing []string
-	for _, s := range attached(state) {
+	for _, s := range serviceStatuses(state) {
 		if !s.Proxy {
 			missing = append(missing, s.Name)
 		}
@@ -591,16 +600,16 @@ func pacMissing(state State) []string {
 	return missing
 }
 
-// attached is each network service Enable pointed at the PAC file that still exists, and whether
-// it still points there.
-func attached(state State) []ServiceStatus {
+// serviceStatuses is each enabled network service but those that refused the configuration, and
+// whether it points at the PAC file.
+func serviceStatuses(state State) []ServiceStatus {
 	enabled, err := networkServices()
 	if err != nil {
 		return nil
 	}
 	var out []ServiceStatus
 	for _, name := range enabled {
-		if _, ok := state.Services[name]; !ok {
+		if slices.Contains(state.Skipped, name) {
 			continue
 		}
 		p, err := readProxy(name)
@@ -618,8 +627,12 @@ type Status struct {
 	Answering bool `json:"answering"`
 	// CATrusted says the CA is in the System keychain and trusted for TLS servers.
 	CATrusted bool `json:"ca_trusted"`
-	// Services are the network services Enable pointed at beacon-netd, and whether each still is.
+	// Services are the enabled network services, but those that refused the configuration, and
+	// whether each uses beacon-netd.
 	Services []ServiceStatus `json:"services,omitempty"`
+	// Unfinished says a disable could not undo everything: beacon-netd is off, and running
+	// disable again finishes.
+	Unfinished bool `json:"disable_unfinished,omitempty"`
 }
 
 // ServiceStatus is one network service.
@@ -634,10 +647,13 @@ func ReadStatus() Status {
 	if err != nil {
 		return Status{}
 	}
+	if state.Disabling {
+		return Status{State: &state, Unfinished: true}
+	}
 	st := Status{Enabled: true, State: &state, Service: newService().Status()}
 	st.Answering = healthy(time.Second) == nil
 	st.CATrusted, _ = caTrusted(state.CA.SHA1)
-	st.Services = attached(state)
+	st.Services = serviceStatuses(state)
 	return st
 }
 

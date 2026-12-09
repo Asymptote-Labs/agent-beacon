@@ -204,6 +204,9 @@ func trustedWord(trusted bool) string {
 
 // netdStatusLine is the one line `beacon endpoint status` prints for beacon-netd.
 func netdStatusLine(status netd.Status) string {
+	if status.Unfinished {
+		return "beacon-netd: off, but its last disable did not finish; run `sudo beacon endpoint proxy disable --system` again"
+	}
 	if !status.Enabled {
 		return "beacon-netd: not enabled"
 	}

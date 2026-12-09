@@ -550,6 +550,15 @@ func TestDisableThatFailsCanBeFinished(t *testing.T) {
 			t.Errorf("%s still points at beacon-netd", name)
 		}
 	}
+	// beacon-netd is off now: install, repair and upgrades must not bring it back, and status
+	// says the disable did not finish.
+	f.svc.calls = nil
+	if res, err := Reconcile(ReconcileOptions{LogPath: f.log, Restart: true}); err != nil || !res.Skipped || len(f.svc.calls) != 0 {
+		t.Fatalf("reconcile after a half-done disable = %+v, %v; service calls %v", res, err, f.svc.calls)
+	}
+	if st := ReadStatus(); st.Enabled || !st.Unfinished {
+		t.Fatalf("status after a half-done disable: %+v", st)
+	}
 	f.mac.failUntrust = false
 	if err := Disable(); err != nil {
 		t.Fatalf("second Disable = %v", err)
@@ -595,6 +604,41 @@ func TestARefusingServiceIsNotReportedAsLost(t *testing.T) {
 	st := ReadStatus()
 	if !slices.Equal(st.Services, []ServiceStatus{{"Wi-Fi", true}}) || !slices.Equal(st.State.Skipped, []string{"Thunderbolt Bridge"}) {
 		t.Fatalf("status services %+v, skipped %v", st.Services, st.State.Skipped)
+	}
+}
+
+// Enabling after a disable that did not finish starts beacon-netd again and keeps what each service
+// had before Enable first ran.
+func TestEnableAfterAHalfDoneDisable(t *testing.T) {
+	f := newFixture(t)
+	f.enable(t)
+	f.mac.failUntrust = true
+	_ = Disable()
+	f.mac.failUntrust = false
+	f.enable(t)
+	state, err := ReadState()
+	if err != nil || state.Disabling || state.Services["Wi-Fi"] != (PriorProxy{URL: "http://wpad.example/old.pac"}) {
+		t.Fatalf("state %+v, %v", state, err)
+	}
+	if !f.svc.loaded {
+		t.Fatal("beacon-netd not started again")
+	}
+}
+
+// A network service added after Enable, such as a dock's Ethernet, is reported as not using
+// beacon-netd, so enabling again sets it up.
+func TestANewServiceIsReported(t *testing.T) {
+	f := newFixture(t)
+	f.enable(t)
+	f.mac.services = append(f.mac.services, "USB LAN")
+	f.mac.proxies["USB LAN"] = &proxySettings{}
+	res, err := Reconcile(ReconcileOptions{LogPath: f.log})
+	if err != nil || !strings.Contains(res.Warning, "USB LAN") {
+		t.Fatalf("reconcile = %+v, %v; want a warning naming the new service", res, err)
+	}
+	f.enable(t)
+	if !f.mac.proxies["USB LAN"].ours() {
+		t.Fatal("enabling again did not set up the new service")
 	}
 }
 
