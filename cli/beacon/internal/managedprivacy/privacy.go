@@ -3,6 +3,8 @@ package managedprivacy
 import (
 	"fmt"
 	"strings"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 const (
@@ -28,4 +30,19 @@ func Label(value string) string {
 		return "Metadata only"
 	}
 	return "Standard"
+}
+
+// LabelWithHash is Label, with the metadata hash mode where it changes what Metadata-only forwarding
+// sends: "Metadata only (keyed hashes)", "Metadata only (no hashes)".
+func LabelWithHash(privacyMode, metadataHash string) string {
+	if privacyMode != MetadataOnly {
+		return Label(privacyMode)
+	}
+	switch metadataHash {
+	case asymptoteobserve.MetadataHashKeyed:
+		return Label(privacyMode) + " (keyed hashes)"
+	case asymptoteobserve.MetadataHashOmit:
+		return Label(privacyMode) + " (no hashes)"
+	}
+	return Label(privacyMode)
 }

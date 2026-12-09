@@ -2,7 +2,7 @@
 
 Agent Skills that turn Beacon's cross-harness traces into reviewed project memory, bring that
 memory back to any agent in any harness, create dashboard lenses, share traces, continue
-sessions in another runtime, and send the Beacon team bug reports and feedback.
+sessions in another runtime, write standups from recorded sessions, and send the Beacon team bug reports and feedback.
 
 | Skill | What it does | Network |
 |-------|--------------|---------|
@@ -12,6 +12,7 @@ sessions in another runtime, and send the Beacon team bug reports and feedback.
 | `beacon-lens-create` | Build, lint, preview and install a lens for the local Beacon dashboard. | None |
 | `beacon-trace-share` | Share the current session as a trace on beacon.sh (`beacon share --current`) and post the link; direct by default, asks before public. | Uploads the session, on request |
 | `beacon-session-handoff` | Continue a selected local agent session in another supported runtime using Beacon's detached CLI launch. | None |
+| `beacon-standup` | Write the user's standup from yesterday's sessions across every harness (MCP `standup` prompt, `summarize_activity`, Beacon Cloud `beacon_search_sessions`, or `beacon endpoint traces list`). | None locally; Beacon Cloud MCP when connected |
 | `beacon-feedback` | Draft a bug report or feedback about Beacon with the user, show exactly what will be sent (`beacon feedback send --print`), and send it only after a yes; can attach the session when the user agrees. | Sends one report to Beacon Cloud, after approval |
 
 Every skill needs the [Beacon CLI](https://docs.beacon.sh/get-started/overview) with endpoint

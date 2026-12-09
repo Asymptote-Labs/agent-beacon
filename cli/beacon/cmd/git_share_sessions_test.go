@@ -434,3 +434,57 @@ func TestGitPrePushGivesThePushTheRemainingBudget(t *testing.T) {
 		t.Fatalf("the notes push got %s, want about the hook's %s", left, gitShareBudget)
 	}
 }
+
+// With a scanner installed, a push scans its sessions in one run before any upload, and a
+// session the scan flags is not uploaded.
+func TestGitPrePushScansSessionsOnceAndRefusesWhatIsFlagged(t *testing.T) {
+	relaxGitBudgets(t)
+	t.Setenv(gitlink.HookStdinEnv, "1")
+	root, remote := gitCommandTeam(t)
+	env := newShareEnv(t)
+	srv := newFakeShareServer(t)
+	srv.signIn(account.ScopeTracesWrite)
+	prevOpts := shareOpts
+	shareOpts = shareOptions{logPath: env.logPath}
+	t.Cleanup(func() { shareOpts = prevOpts })
+
+	old := mustGit(t, root, "rev-parse", "HEAD")
+	mustGit(t, root, "commit", "-q", "--allow-empty", "-m", "agent work")
+	sha := mustGit(t, root, "rev-parse", "HEAD")
+	mustGit(t, root, "notes", "--ref="+gitlink.NotesRef, "add", "-m", "beacon:claude_code/"+shareTestSession, sha)
+	if _, err := runGit(t, "setup", "--cwd", root, "--share-sessions"); err != nil {
+		t.Fatalf("setup: %v", err)
+	}
+	stdin := "refs/heads/main " + sha + " refs/heads/main " + old + "\n"
+	push := func() string {
+		var stderr bytes.Buffer
+		rootCmd.SetIn(strings.NewReader(stdin))
+		t.Cleanup(func() { rootCmd.SetIn(nil) })
+		if _, err := runGitStderr(t, &stderr, "hook", "pre-push", "--cwd", root, "origin", remote); err != nil {
+			t.Fatalf("pre-push: %v", err)
+		}
+		return stderr.String()
+	}
+
+	var runs, scanned int
+	useShareSecretScanner(t, flagPartsWith("go test", &runs, &scanned))
+	stderr := push()
+	if runs != 1 {
+		t.Fatalf("the push ran the scanner %d times, want once", runs)
+	}
+	if len(srv.events) != 0 || srv.trace != nil {
+		t.Fatalf("a flagged session was uploaded: %d events", len(srv.events))
+	}
+	if !strings.Contains(stderr, "not sharing claude_code:"+shareTestSession) {
+		t.Fatalf("stderr %q does not name the refusal", stderr)
+	}
+
+	runs, scanned = 0, 0
+	useShareSecretScanner(t, flagPartsWith("", &runs, &scanned))
+	if stderr := push(); stderr != "" {
+		t.Fatalf("stderr %q", stderr)
+	}
+	if runs != 1 || len(srv.events) != 4 {
+		t.Fatalf("clean push: %d scanner runs, %d events uploaded", runs, len(srv.events))
+	}
+}

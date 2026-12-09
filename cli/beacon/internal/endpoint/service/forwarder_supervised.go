@@ -147,8 +147,9 @@ func (m ForwarderManager) unloadSupervised() error {
 	if st.running() {
 		if proc, err := os.FindProcess(st.PID); err == nil {
 			// A detached Vector has no console, so the Ctrl+Break usually cannot reach it; then it is
-			// ended at once rather than after the wait. That loses nothing the disk buffer holds, and
-			// a line re-read from a checkpoint carries the event.id it was sent with.
+			// ended at once rather than after the wait. That loses nothing: a checkpoint moves only
+			// once the destination accepted the line, and a line read again carries the event.id it
+			// was sent with.
 			deadline := time.Now().Add(supervisedForwarderStopTimeout)
 			if terminateGracefully(proc) != nil {
 				deadline = time.Now()

@@ -341,9 +341,42 @@ func readTraceAggregates(path string, query EventQuery) (map[string]*traceAggreg
 	if err != nil {
 		return nil, err
 	}
-	SortRecordsAppendOrder(result.Events)
+	traces := traceAggregatesFromRecords(result.Events)
+	if len(traces) == 0 || !traceQueryFiltersSharing(query) {
+		return traces, nil
+	}
+
+	// Event filters select traces and shape their summaries, but sharing is trace-level
+	// bookkeeping. Fold the complete timeline separately and copy only its sharing result so
+	// an older session.shared record (or activity outside the selected window) is not lost.
+	full, err := ReadEvents(path, EventQuery{NoLimit: true})
+	if err != nil {
+		return nil, err
+	}
+	selected := full.Events[:0]
+	for _, record := range full.Events {
+		if _, ok := traces[traceProjectionID(record.Event)]; ok {
+			selected = append(selected, record)
+		}
+	}
+	full.Events = selected
+	fullTraces := traceAggregatesFromRecords(full.Events)
+	for id, trace := range traces {
+		if complete := fullTraces[id]; complete != nil {
+			trace.summary.Sharing = complete.summary.Sharing
+		}
+	}
+	return traces, nil
+}
+
+func traceQueryFiltersSharing(query EventQuery) bool {
+	return len(activeFilters(query)) != 0
+}
+
+func traceAggregatesFromRecords(records []EventRecord) map[string]*traceAggregate {
+	SortRecordsAppendOrder(records)
 	folds := map[string]*traceFold{}
-	for _, record := range result.Events {
+	for _, record := range records {
 		event := record.Event
 		id := traceProjectionID(event)
 		fold := folds[id]
@@ -357,7 +390,7 @@ func readTraceAggregates(path string, query EventQuery) (map[string]*traceAggreg
 	for id, fold := range folds {
 		traces[id] = &traceAggregate{summary: fold.summary(), events: fold.builder.Events()}
 	}
-	return traces, nil
+	return traces
 }
 
 // traceEventFromRecord is the trace projection of one log record; the line's ID names an event
@@ -684,4 +717,44 @@ func valueOrEmpty[T any](value *T, render func(*T) string) string {
 		return ""
 	}
 	return render(value)
+}
+
+// LastAgentMessages is the text of the newest agent message in each trace among the events query
+// matches, keyed by trace ID as the trace list names traces. It keeps one message per trace, never
+// the events themselves.
+func LastAgentMessages(path string, query EventQuery) (map[string]string, error) {
+	query, err := resolveSessionState(path, query)
+	if err != nil {
+		return nil, err
+	}
+	type message struct {
+		record EventRecord
+		text   string
+	}
+	newest := map[string]message{}
+	var malformed int
+	for _, source := range eventSources(path) {
+		err := scanEventSource(source, query, &malformed, func(record EventRecord) {
+			if asymptoteobserve.TraceEventType(record.Event) != "agent_message" {
+				return
+			}
+			id := traceProjectionID(record.Event)
+			if previous, ok := newest[id]; ok && !recordBefore(previous.record, record) {
+				return
+			}
+			content := traceEventFromRecord(record, 0).Content
+			if content == nil || strings.TrimSpace(content.Text) == "" {
+				return
+			}
+			newest[id] = message{record: EventRecord{ID: record.ID, Parsed: record.Parsed, Event: schema.Event{Sequence: record.Event.Sequence}}, text: content.Text}
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	messages := make(map[string]string, len(newest))
+	for id, m := range newest {
+		messages[id] = m.text
+	}
+	return messages, nil
 }

@@ -35,7 +35,34 @@ Set-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Beacon\Endpoint' -Name BEACON_LO
 Set-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Beacon\Endpoint' -Name BEACON_LOG_READERS -Value ''
 ```
 
-An empty `BEACON_LOG_READERS` value means nobody is added to `beacon-log` implicitly. A variable set in the install step's environment wins over the policy value. The values are read on every install and upgrade.
+An empty `BEACON_LOG_READERS` value means nobody is added to `beacon-log` implicitly. `BEACON_SESSION_SYNC` set to `1`, `true` or `yes` turns on the [scheduled session sync](/cli/endpoint-install#scheduled-session-sync), `0`, `false` or `no` turns it off, and leaving it unset keeps what the endpoint already has. A variable set in the install step's environment wins over the policy value. The values are read on every install and upgrade.
+
+The MSI accepts these optional forwarding settings from the environment or policy key:
+
+| Forwarding setting | Value |
+|---|---|
+| `BEACON_SPLUNK_HEC_ENDPOINT` | Optional Splunk HEC URL |
+| `BEACON_SPLUNK_HEC_TOKEN` | Optional Splunk HEC token |
+| `BEACON_SPLUNK_INDEX` | Optional Splunk index |
+| `BEACON_SPLUNK_SOURCE` | Optional Splunk source |
+| `BEACON_SPLUNK_SOURCETYPE` | Optional Splunk sourcetype |
+| `BEACON_SPLUNK_INSECURE_SKIP_VERIFY` | accepts `1`, `true`, or `yes` |
+| `BEACON_SPLUNK_CA_FILE` | Optional CA certificate path |
+| `BEACON_FALCON_HEC_ENDPOINT` | Optional Falcon LogScale HEC URL |
+| `BEACON_FALCON_HEC_TOKEN` | Optional Falcon LogScale ingest token |
+| `BEACON_FALCON_INDEX` | Optional Falcon LogScale repository |
+| `BEACON_FALCON_SOURCE` | Optional Falcon LogScale source |
+| `BEACON_FALCON_SOURCETYPE` | Optional Falcon LogScale parser or sourcetype |
+| `BEACON_FALCON_INSECURE_SKIP_VERIFY` | accepts `1`, `true`, or `yes` |
+| `BEACON_FALCON_CA_FILE` | Optional Falcon LogScale CA certificate path |
+
+The installer accepts a HEC token from this policy key only when the key is owned by SYSTEM or
+Administrators and every Allow entry that can read or re-permission it belongs to one of them. If
+the check fails, the installer skips that provider's forwarding settings and logs a warning. Disable
+inheritance and remove every other applicable Allow entry with Group Policy or your security tooling,
+or set the token in the install process's environment instead.
+
+The package logs redact both HEC token values from the recorded command line.
 
 The `/l*v` log records what Windows Installer did, but not what Beacon's own install and uninstall steps printed. Those go to a separate log for each run, in the temporary directory of the account that ran the package (`C:\Windows\Temp` when a management agent installs as SYSTEM):
 

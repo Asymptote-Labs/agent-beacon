@@ -44,6 +44,9 @@ type Line struct {
 	// or from a network pseudo-file (socketRedirects); each is nil when no command has any.
 	Reads   [][]FileRead
 	Sockets [][]SocketRedirect
+	// Installs are the packages each command installs (packageInstalls); nil when no command
+	// installs one.
+	Installs [][]PackageInstall
 	// Effects and Writes are each command's FileEffects and FileWrites.
 	Effects, Writes [][]FileEffect
 	// Spans are each command's span (spans).
@@ -80,6 +83,14 @@ func Read(command string) Line {
 	pipes := indexPipelines(commands)
 	line.Reads = fileReads(commands, writes, pipes)
 	line.Sockets = socketRedirects(commands)
+	for i := range commands {
+		if installs := packageInstalls(&commands[i]); installs != nil {
+			if line.Installs == nil {
+				line.Installs = make([][]PackageInstall, len(commands))
+			}
+			line.Installs[i] = installs
+		}
+	}
 	line.Effects = make([][]FileEffect, len(commands))
 	line.Writes = make([][]FileEffect, len(commands))
 	for i, ws := range writes {

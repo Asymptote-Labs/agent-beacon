@@ -42,6 +42,8 @@ beacon endpoint claude sync
 
 The sync path is local and offline. It appends mapped events to the runtime log with `harness.collection_method=poll`, so it can recover historical sessions or sessions that ran before hooks were installed, but it cannot hold, approve, deny, or delay tool calls. Use `beacon endpoint claude sync --print` to preview mapped events without writing the runtime log or advancing the cursor.
 
+See [`beacon endpoint claude`](/cli/endpoint-claude) for the complete command and flag reference.
+
 A session resumed from a transcript outside that directory (`claude --resume /path/to/session.jsonl`) writes its own transcript beside that file, not under `projects`. Beacon's hooks note such a transcript's path, and only such a path, in `~/.beacon/endpoint/active-sessions.json`, and the sync reads it as well, so the history the resumed session sends the model is recorded like any other session's. A noted path is read only when it is a regular `.jsonl` file owned by the account running the sync; a system-mode sync runs confined to the console user's home, so it reads only noted paths inside that home (a transcript resumed from `/tmp` or `/Users/Shared` is left to a user-mode sync). A path not seen for 14 days is dropped. `--projects-dir` reads the named directory alone.
 
 Install, hook install, discovery, inventory, session sync, `beacon handoff`, `beacon mcp connect` and Beacon's skills install honor `CLAUDE_CONFIG_DIR` as Claude Code does: when it is set, `settings.json`, `.claude.json`, `skills` and `projects` are read and written there instead of `~/.claude` and `~/.claude.json`. The scheduled inventory job starts without your shell's environment, so a per-user `beacon endpoint install` or `repair` writes the `CLAUDE_CONFIG_DIR` it resolved into the job's launchd, systemd or Windows Task Scheduler definition. If you change `CLAUDE_CONFIG_DIR` later, run `beacon endpoint repair` from a shell that has the new value. System-mode installs do not record it.
@@ -292,24 +294,24 @@ Run `beacon endpoint claude sync --watch`, or schedule one-shot sweeps, if you w
 
 ### Large backfills and log rotation
 
-The runtime log keeps the live file plus five archives, 10 MiB each, and every rotation deletes the oldest archive. A first sync over a long Claude Code history can produce far more than that window. A sweep never rotates out its own output. When writing the next event would delete a log file that holds the sweep's output, the sweep stops. It decides from where its files are at that moment, so it holds even when the hooks or the collector rotate the log during the sweep. It leaves the cursors of the remaining sessions (including the one it stopped inside) where they were and exits non-zero:
+The runtime log keeps the live file plus 50 archives, 10 MiB each, and every rotation deletes the oldest archive. Beacon's local views (the dashboard and its traces, `beacon scan`, `beacon token-usage`, handoff, the MCP activity tools) read only the live file and its five newest archives, about 60 MiB; the older archives are kept for forwarding and for the local trace history. A first sync over a long Claude Code history can produce far more than the local view holds. A sweep never rotates its own output out of it. When writing the next event would move a log file that holds the sweep's output past the five newest archives, the sweep stops, so everything a sweep reports as written and retained is what the local views show when it finishes. It decides from where its files are at that moment, so it holds even when the hooks or the collector rotate the log during the sweep. It leaves the cursors of the remaining sessions (including the one it stopped inside) where they were and exits non-zero:
 
 ```text
 claude sync: 3496 sessions, 168 changed, 33689 events (33689 retained), 0 errors
-  stopped before log rotation would discard this sweep's own events; 3329 session(s) left pending for the next sweep.
+  stopped before log rotation would move this sweep's own events out of the local view; 3329 session(s) left pending for the next sweep.
 ```
 
 Every `beacon endpoint <runtime> sync` that reads a session store (Codex, Copilot, Cursor, Cline, OpenCode, Pi, Prime Agent, Factory Droid, Grok Build, Hermes Agent, OpenClaw, DeepSeek Harness, fx and Harness² as well as Claude Code and Devin CLI) stops the same way and takes the same `--rotate-bytes`. Their summaries carry `events_retained`, `events_rotated_out` and `retention_limited`; only Claude Code and Devin CLI also count `sessions_pending`.
 
-With `--json`, the summary carries `events_retained` (events this sweep wrote that are still in the log or its archives when it finishes), `events_rotated_out` (events another writer's rotations discarded during the sweep, which also makes the sweep exit non-zero), `retention_limited`, and `sessions_pending`.
+With `--json`, the summary carries `events_retained` (events this sweep wrote that are still in the local view when it finishes), `events_rotated_out` (events another writer's rotations moved out of the local view during the sweep, which also makes the sweep exit non-zero; the log's older archives still hold them), `retention_limited`, and `sessions_pending`.
 
-The next sweep continues where this one stopped. The guard covers one sweep at a time, so the next sweep's rotations can discard the previous sweep's output. That includes `--watch`, which sweeps again on every interval. If you need every event, ship or copy the log files between sweeps. To backfill in one sweep, raise the file size for this sync only:
+The next sweep continues where this one stopped. The guard covers one sweep at a time, so the next sweep's events push the previous sweep's output out of the local view. That includes `--watch`, which sweeps again on every interval. Output pushed out of the view is not lost while the log keeps it: forwarding sends it, and an opted-in local trace history reads every archive the log keeps, so it still lists those sessions. To keep a whole backfill in the local view, raise the file size for this sync only:
 
 ```bash
 beacon endpoint claude sync --rotate-bytes 1073741824
 ```
 
-`--rotate-bytes` cannot be smaller than the default 10 MiB. The archive count stays at five, because the hooks and the collector prune any archive past five on their next rotation. After the sync, those writers keep rotating at 10 MiB, so the large file becomes an ordinary archive and stays readable until five more rotations have happened. Hooks and the collector also rotate at 10 MiB while the sync runs, so live agent activity during a large backfill can stop the sweep early. The sweep then stops at the window, and none of its events are lost. Run large backfills while agents are idle.
+`--rotate-bytes` cannot be smaller than the default 10 MiB. The archive count stays at 50, because the hooks and the collector prune any archive past 50 on their next rotation. After the sync, those writers keep rotating at 10 MiB, so the large file becomes an ordinary archive: local views read it until five more rotations have happened, and the log keeps it until 50 have. Hooks and the collector also rotate at 10 MiB while the sync runs, so live agent activity during a large backfill can stop the sweep early. The sweep then stops at the local view, and none of its events are lost. Run large backfills while agents are idle.
 
 ## Deployment notes
 

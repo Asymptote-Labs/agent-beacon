@@ -1,10 +1,12 @@
 package intel
 
 import (
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strings"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/agentskills"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/inventory"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/launchpkg"
 )
@@ -77,6 +79,20 @@ type FromInventoryOptions struct {
 	// in a directory carrying Beacon's marker), never checked. A skill that only shares the
 	// name is checked like any other.
 	BeaconSkill func(inventory.Skill) bool
+}
+
+// BeaconSkill reports whether an inventoried skill is one Beacon installed: one of its skill
+// names, in a user-level directory carrying Beacon's marker. Beacon never installs project
+// skills, so a repository's own skill directories are never taken for Beacon's or read for it.
+// It is FromInventoryOptions.BeaconSkill for every caller, with agentskills.Names().
+func BeaconSkill(names []string) func(inventory.Skill) bool {
+	known := map[string]bool{}
+	for _, name := range names {
+		known[name] = true
+	}
+	return func(s inventory.Skill) bool {
+		return known[strings.TrimSpace(s.SkillName)] && s.SourceScope == inventory.ScopeUser && s.ManifestPath != "" && agentskills.Managed(filepath.Dir(s.ManifestPath))
+	}
 }
 
 // beaconServer reports whether a configured server is Beacon's own: the local `beacon` server

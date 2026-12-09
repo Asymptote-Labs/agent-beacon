@@ -1,0 +1,100 @@
+{
+  "sessionId": "01a25736-56ba-7f83-affd-681b8e21da86",
+  "updatedAt": "2026-12-08T19:51:56.438164+00:00",
+  "session": {
+    "inputTokens": 9600,
+    "outputTokens": 320,
+    "cachedReadTokens": 8000,
+    "cacheCreationTokens": 0,
+    "reasoningTokens": 8,
+    "totalTokens": 9920,
+    "modelCalls": 8,
+    "turnCount": 3,
+    "primaryModelId": "mock-coder",
+    "modelUsage": {
+      "mock-coder": {
+        "inputTokens": 9600,
+        "outputTokens": 320,
+        "cachedReadTokens": 8000,
+        "cacheCreationTokens": 0,
+        "reasoningTokens": 8,
+        "totalTokens": 9920,
+        "modelCalls": 8
+      }
+    }
+  },
+  "turns": [
+    {
+      "turnNumber": 1,
+      "endedAt": "2026-12-08T19:51:50.590314+00:00",
+      "inputTokens": 3600,
+      "outputTokens": 120,
+      "cachedReadTokens": 3000,
+      "cacheCreationTokens": 0,
+      "reasoningTokens": 0,
+      "totalTokens": 3720,
+      "modelCalls": 3,
+      "turnCount": 1,
+      "primaryModelId": "mock-coder",
+      "modelUsage": {
+        "mock-coder": {
+          "inputTokens": 3600,
+          "outputTokens": 120,
+          "cachedReadTokens": 3000,
+          "cacheCreationTokens": 0,
+          "reasoningTokens": 0,
+          "totalTokens": 3720,
+          "modelCalls": 3
+        }
+      }
+    },
+    {
+      "turnNumber": 2,
+      "endedAt": "2026-12-08T19:51:53.747685+00:00",
+      "inputTokens": 2400,
+      "outputTokens": 80,
+      "cachedReadTokens": 2000,
+      "cacheCreationTokens": 0,
+      "reasoningTokens": 8,
+      "totalTokens": 2480,
+      "modelCalls": 2,
+      "turnCount": 1,
+      "primaryModelId": "mock-coder",
+      "modelUsage": {
+        "mock-coder": {
+          "inputTokens": 2400,
+          "outputTokens": 80,
+          "cachedReadTokens": 2000,
+          "cacheCreationTokens": 0,
+          "reasoningTokens": 8,
+          "totalTokens": 2480,
+          "modelCalls": 2
+        }
+      }
+    },
+    {
+      "turnNumber": 3,
+      "endedAt": "2026-12-08T19:51:56.438164+00:00",
+      "inputTokens": 3600,
+      "outputTokens": 120,
+      "cachedReadTokens": 3000,
+      "cacheCreationTokens": 0,
+      "reasoningTokens": 0,
+      "totalTokens": 3720,
+      "modelCalls": 3,
+      "turnCount": 1,
+      "primaryModelId": "mock-coder",
+      "modelUsage": {
+        "mock-coder": {
+          "inputTokens": 3600,
+          "outputTokens": 120,
+          "cachedReadTokens": 3000,
+          "cacheCreationTokens": 0,
+          "reasoningTokens": 0,
+          "totalTokens": 3720,
+          "modelCalls": 3
+        }
+      }
+    }
+  ]
+}

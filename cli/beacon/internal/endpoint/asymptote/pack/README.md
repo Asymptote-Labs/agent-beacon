@@ -101,12 +101,16 @@ and the staged session backfill is the sibling `cloud-backfill.jsonl`.
   the organization; `403` means the organization is not enabled for managed
   ingest; `429` and `5xx` are retried by Vector; other `4xx` are dropped.
 - Revoking a device from the dashboard's Beacon Endpoints page takes effect at
-  the ingest service within about a minute. Vector then logs 401s and drops the
-  batches; re-run enrollment to issue a new key.
+  the ingest service within about a minute. Vector then logs 401s, and what it
+  could not upload stays unconfirmed in the log; re-run enrollment to issue a new
+  key and send it.
 
 ## Offline behavior
 
-Vector keeps reading into a disk buffer (512 MiB for runtime, 256 MiB for
-inventory) while the network is unavailable and drains it on reconnect. The
-service accepts events with old timestamps; nothing is lost across a laptop
-sleeping or a flight, up to the buffer size.
+There is no disk buffer. Both sinks use end-to-end acknowledgements, so a file
+source's checkpoint moves past a line only once the service has accepted it,
+and the logs themselves hold the backlog while the network is unavailable:
+Vector reads on from the last accepted line on reconnect. The runtime source
+reads the live log and every archive its rotation keeps (50, about 510 MiB in
+all). The service accepts events with old timestamps; nothing is lost across a
+laptop sleeping or a flight, up to that size.

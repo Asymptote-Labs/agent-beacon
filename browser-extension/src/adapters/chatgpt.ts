@@ -26,9 +26,36 @@
 // there are several, also a merged message (metadata.is_merged_message) whose
 // text is all of them joined.
 //
-// NOTE: ChatGPT sometimes hands the stream off to a resume endpoint instead of
-// streaming inline on this POST (a `stream_handoff` event). That resume stream
-// is also SSE-over-fetch; capturing it is a documented follow-up.
+// Handoff. ChatGPT sometimes stops streaming a turn inline and moves it to
+// POST /backend-api/f/conversation/resume, whose body is
+// {"conversation_id": "...", "offset": N} and whose response is the same
+// delta_encoding v1 SSE. The send stream then carries a typed `stream_handoff`
+// event. The send parser that sees it parks its prompt and stream state under
+// the conversation id, and the resume parser for that conversation takes them
+// over, so the turn is recorded once, by the resume stream. The assembler holds
+// the closed send stream for HOLD_MS (`holdMs`); a send stream no resume claims
+// in that time is recorded as it stands, prompt and partial answer, as an
+// unfinished turn always was. A resume also claims a send stream the page
+// cancelled mid-reply without a handoff event. With offset 0 the resume stream
+// replays the turn from its start and its own messages are used; with a later
+// offset it continues the parked messages. A resume with nothing parked replays a turn another tab may be
+// streaming too (ChatGPT resumes a reply that is still being written when the chat
+// is opened in a second tab): it is recorded from the resume stream alone only when
+// no other stream in this browser is delivering that conversation's turn and none
+// has recorded the same turn, such as a turn sent from another device.
+//
+// Background tabs. When a tab that was in the background while a reply was written
+// comes back, ChatGPT fetches the conversation as JSON (GET /backend-api/conversations/{id})
+// and then cancels the send stream it was reading; the finished answer is in the JSON, not
+// the stream. A snapshot whose newest message (`current_node`) is a finished answer to this
+// turn's user message (the stream echoes it, with the id the conversation stores; by
+// creation time when the stream had not echoed it yet) completes that send stream's
+// turn, so it is recorded once and complete, with every answer segment of the turn (a
+// web search splits one). The JSON may
+// arrive before or after the page cancels the stream: a cancelled send stream (or a
+// handed-off one) is held for HOLD_MS like a handoff, and a snapshot in that time claims it
+// and records the turn, prompt included. Any other fetch of a conversation, such as
+// opening a chat, records nothing.
 
 import type { ChatTurn, Msg, ToolCall } from '../shared/types.js';
 import { registerAdapter, type SiteAdapter, type TurnParser } from './adapter.js';
@@ -53,15 +80,50 @@ class ChatGptParser implements TurnParser {
   /** Every message the stream added, keyed by its `c` index. */
   private messages = new Map<number, any>();
 
+  /** This parser reads a /conversation/resume stream. */
+  private resume = false;
+  /** This resume stream took over a held send stream (handed off or cancelled) in this browser. */
+  private adopted = false;
+  /** The send stream announced a handoff: its turn is the resume stream's to record. */
+  private handedOff = false;
+  /** Registered as the stream that records its conversation's current turn. */
+  private owning = false;
+  /** This parser reads a conversation fetched as JSON (GET .../conversations/{id}). */
+  private snapshot = false;
+  private snapshotBody = '';
+  /** The finished answer messages a conversation snapshot supplied for this turn. */
+  private snapshotAnswers?: any[];
+  /** This snapshot parser records a held turn itself (its send stream already closed). */
+  private recordsSnapshot = false;
+  /** A closed send stream that waits for a resume or snapshot to take its turn over. */
+  private held = false;
+  /** Another parser took this one's turn over and records it. */
+  private claimed = false;
+  /** The turn's user message id, as the stream echoes it back (the id the conversation stores). */
+  private userMessageId?: string;
+
   constructor(reqId: string) {
     this.reqId = reqId;
   }
 
-  onRequest(_url: string, _method: string, body: string | null): void {
+  onRequest(url: string, _method: string, body: string | null): void {
+    const snapshotOf = snapshotConversationId(url);
+    if (snapshotOf) {
+      this.snapshot = true;
+      this.sessionId = snapshotOf;
+      return;
+    }
+    if (isResumeUrl(url)) {
+      this.onResumeRequest(body);
+      return;
+    }
     if (!body) return;
     try {
       const parsed = JSON.parse(body);
-      if (typeof parsed?.conversation_id === 'string') this.sessionId = parsed.conversation_id;
+      if (typeof parsed?.conversation_id === 'string') {
+        this.sessionId = parsed.conversation_id;
+        this.own();
+      }
       if (typeof parsed?.model === 'string') this.requestModel = parsed.model;
       const { text, messages } = extractPrompt(parsed);
       this.promptText = text;
@@ -71,19 +133,134 @@ class ChatGptParser implements TurnParser {
     }
   }
 
+  /** A resume request names the conversation and where in the turn's stream to resume. */
+  private onResumeRequest(body: string | null): void {
+    this.resume = true;
+    let offset = 0;
+    try {
+      const parsed = JSON.parse(body ?? '');
+      if (typeof parsed?.conversation_id === 'string') this.sessionId = parsed.conversation_id;
+      if (typeof parsed?.offset === 'number' && parsed.offset > 0) offset = parsed.offset;
+    } catch {
+      /* no usable body — recorded from the resume stream alone */
+    }
+    // A handed-off send stream, or one the page cancelled mid-reply and now resumes.
+    const parked = this.sessionId ? (takeHandoff(this.sessionId) ?? takeCutOff(this.sessionId)) : undefined;
+    if (parked) this.adopt(parked, offset > 0);
+  }
+
+  /** Take over a held send stream's prompt, and its messages when resuming mid-turn or
+   *  finishing from a snapshot. The held stream then records nothing. */
+  private adopt(from: ChatGptParser, continueMessages: boolean): void {
+    from.claimed = true;
+    this.adopted = true;
+    this.own();
+    this.promptText = from.promptText;
+    this.inputMessages = from.inputMessages;
+    this.requestModel = from.requestModel;
+    this.startedAt = from.startedAt;
+    this.userMessageId ??= from.userMessageId;
+    if (!continueMessages) return;
+    this.messages = from.messages;
+    this.lastOp = from.lastOp;
+    this.lastPath = from.lastPath;
+    this.lastC = from.lastC;
+    this.nextC = from.nextC;
+  }
+
+  /** A send stream, or a resume stream that took one over, records its conversation's turn.
+   *  A conversation snapshot never streams, so it never owns one. */
+  private own(): void {
+    if (this.owning || this.snapshot || !this.sessionId || (this.resume && !this.adopted)) return;
+    this.owning = true;
+    addOwner(this.sessionId, this);
+  }
+
+  private disown(): void {
+    if (!this.owning) return;
+    this.owning = false;
+    removeOwner(this.sessionId, this);
+  }
+
   onChunk(chunk: string): void {
+    if (this.snapshot) {
+      this.snapshotBody += chunk;
+      return;
+    }
     for (const evt of this.sse.push(chunk)) this.handle(evt);
   }
 
   onDone(): void {
+    if (this.snapshot) {
+      this.applySnapshot();
+      return;
+    }
     for (const evt of this.sse.flush()) this.handle(evt);
+    this.disown();
+    // A stream that closed without finishing (handed off, or cancelled by the page, as
+    // ChatGPT does when a background tab returns) is held so a resume or a conversation
+    // snapshot can take its turn over. Handed-off streams are parked already.
+    if (this.sessionId && (this.handedOff || (this.completedAt === undefined && !this.resume))) {
+      this.held = true;
+      if (!this.handedOff) parkCutOff(this.sessionId, this);
+    }
+  }
+
+  /** How long the assembler holds this closed stream before recording it (see TurnParser). */
+  holdMs(): number {
+    return this.held && !this.claimed ? HOLD_MS : 0;
+  }
+
+  /**
+   * A conversation fetched as JSON. When its newest message is a finished answer to a turn
+   * whose stream this browser is still reading, or whose stream was just cut off, it
+   * completes that turn. Any other fetch (opening a chat, reading history) records nothing.
+   */
+  private applySnapshot(): void {
+    let conv: any;
+    try {
+      conv = JSON.parse(this.snapshotBody);
+    } catch {
+      return;
+    }
+    const found = finishedTurnAnswer(conv);
+    if (!found) return;
+    const { newest, answers, userId } = found;
+    const createdMs = typeof newest.create_time === 'number' ? newest.create_time * 1000 : Infinity;
+    // The answer must reply to this turn's user message. Only when the stream has not echoed
+    // that message yet does creation time decide, which cannot tell a turn from the one before.
+    const ownsThisTurn = (p: ChatGptParser) =>
+      (p.completedAt === undefined || p.handedOff) &&
+      (p.userMessageId && userId ? p.userMessageId === userId : createdMs >= p.startedAt - SNAPSHOT_SKEW_MS);
+
+    const live = liveOwner(this.sessionId, this, ownsThisTurn);
+    if (live) {
+      live.finishFromSnapshot(answers);
+      return;
+    }
+    // A held stream (cancelled by the page, or handed off with no resume yet): this
+    // snapshot claims it and records the whole turn, prompt included.
+    const key = String(answers[answers.length - 1]?.id ?? '');
+    const isFresh = (p: ChatGptParser) => ownsThisTurn(p) && !recordedBy(turnId(this.sessionId, key));
+    const cut = takeCutOff(this.sessionId, isFresh) ?? takeHandoff(this.sessionId, isFresh);
+    if (cut) {
+      this.adopt(cut, true);
+      this.finishFromSnapshot(answers);
+      this.recordsSnapshot = true;
+    }
+  }
+
+  private finishFromSnapshot(answers: any[]): void {
+    this.snapshotAnswers = answers;
+    this.completedAt ??= Date.now();
   }
 
   private handle(evt: SSEEvent): void {
     const data = evt.data;
     if (!data) return;
     if (data === '[DONE]') {
-      this.completedAt ??= Date.now();
+      // A handed-off stream ends, but its turn goes on in the resume stream.
+      if (!this.handedOff) this.completedAt ??= Date.now();
       return;
     }
     if (evt.event === 'delta_encoding') return; // just declares "v1"
@@ -98,13 +275,25 @@ class ChatGptParser implements TurnParser {
 
     // Typed control events carry a `type` and are not delta ops.
     if (typeof obj.type === 'string' && !('v' in obj && (('o' in obj) || ('p' in obj)))) {
+      if (obj.type === 'stream_handoff') {
+        if (typeof obj.conversation_id === 'string' && !this.sessionId) this.sessionId = obj.conversation_id;
+        // A resume stream that hands off again parks for the next resume the same way.
+        if (this.sessionId) {
+          this.handedOff = true;
+          this.disown();
+          parkHandoff(this.sessionId, this);
+        }
+        return;
+      }
       switch (obj.type) {
         case 'resume_conversation_token':
-          if (!this.sessionId && typeof obj.conversation_id === 'string')
+          if (!this.sessionId && typeof obj.conversation_id === 'string') {
             this.sessionId = obj.conversation_id;
+            this.own();
+          }
           break;
         case 'message_stream_complete':
-          this.completedAt ??= Date.now();
+          if (!this.handedOff) this.completedAt ??= Date.now();
           break;
         // input_message / message_marker / title_generation / *_metadata → ignore
       }
@@ -117,7 +306,11 @@ class ChatGptParser implements TurnParser {
     if (typeof obj.c === 'number') this.lastC = obj.c;
     if (this.lastOp === 'add' && (this.lastPath === '' || this.lastPath === '/')) {
       const c = typeof obj.c === 'number' ? obj.c : this.nextC;
-      if (obj.v != null && typeof obj.v === 'object') this.messages.set(c, withTextParts(obj.v));
+      if (obj.v != null && typeof obj.v === 'object') {
+        this.messages.set(c, withTextParts(obj.v));
+        const m = obj.v.message;
+        if (m?.author?.role === 'user' && typeof m.id === 'string') this.userMessageId = m.id;
+      }
       this.lastC = c;
       this.nextC = Math.max(this.nextC, c + 1);
       return;
@@ -127,11 +320,17 @@ class ChatGptParser implements TurnParser {
   }
 
   getTurn(): ChatTurn | null {
+    // A resume stream or a conversation snapshot took this turn over and records it.
+    if (this.claimed) return null;
+    // Recorded as it stands: nothing may take it over any more.
+    if (this.held) releaseHeld(this);
+    // A conversation snapshot records a turn only when it finished a cut-off one.
+    if (this.snapshot && !this.recordsSnapshot) return null;
     const messages = [...this.messages.entries()]
       .sort(([a], [b]) => a - b)
       .map(([, root]) => root?.message)
       .filter((m) => m != null && typeof m === 'object');
-    const answer = answerMessages(messages);
+    const answer = this.snapshotAnswers ?? answerMessages(messages);
     const responseText = answer.map(textOf).join('');
     if (!responseText && !this.promptText) return null;
 
@@ -140,11 +339,22 @@ class ChatGptParser implements TurnParser {
     const messageId: string = typeof m?.id === 'string' ? m.id : '';
     const sessionId = this.sessionId || `chatgpt-unknown-${this.reqId}`;
     const turnKey = messageId || `r${this.reqId}`;
+    const id = turnId(sessionId, turnKey);
+
+    // A resume stream with nothing to take over replays a turn this browser may
+    // already be streaming, such as the same chat open in a second tab. It records
+    // the turn only when no other stream is delivering it and none has recorded it.
+    if (this.resume && !this.adopted) {
+      if (hasOtherOwner(sessionId, this)) return null;
+      const by = recordedBy(id);
+      if (by && by !== this) return null;
+    }
+    if (this.completedAt !== undefined) markRecorded(id, this);
 
     return {
       site: 'chatgpt_web',
       sessionId,
-      turnId: turnId(sessionId, turnKey),
+      turnId: id,
       requestModel: this.requestModel,
       responseModel,
       promptText: this.promptText,
@@ -347,6 +557,175 @@ function normalizeRole(role: unknown): Msg['role'] {
   return role === 'assistant' || role === 'system' || role === 'tool' ? role : 'user';
 }
 
+// Send streams that handed their turn off, by conversation id, until the resume
+// stream takes them. Bounded: an entry no resume claims (the tab closed first)
+// expires, and the oldest goes first past the cap.
+const HANDOFF_TTL_MS = 10 * 60_000;
+const HANDOFF_MAX = 32;
+const handoffs = new Map<string, { parser: ChatGptParser; at: number }>();
+
+function parkHandoff(conversationId: string, parser: ChatGptParser): void {
+  const now = Date.now();
+  for (const [k, e] of handoffs) if (now - e.at > HANDOFF_TTL_MS) handoffs.delete(k);
+  handoffs.delete(conversationId);
+  while (handoffs.size >= HANDOFF_MAX) handoffs.delete(handoffs.keys().next().value as string);
+  handoffs.set(conversationId, { parser, at: now });
+}
+
+function takeHandoff(
+  conversationId: string,
+  accept: (p: ChatGptParser) => boolean = () => true,
+): ChatGptParser | undefined {
+  const e = handoffs.get(conversationId);
+  if (!e || Date.now() - e.at > HANDOFF_TTL_MS || !accept(e.parser)) return undefined;
+  handoffs.delete(conversationId);
+  return e.parser;
+}
+
+// Streams that record their conversation's current turn (send streams, and resume
+// streams that took one over), by conversation id, while they are open.
+const owners = new Map<string, Set<ChatGptParser>>();
+
+function addOwner(conversationId: string, parser: ChatGptParser): void {
+  let set = owners.get(conversationId);
+  if (!set) owners.set(conversationId, (set = new Set()));
+  set.add(parser);
+}
+
+function removeOwner(conversationId: string, parser: ChatGptParser): void {
+  const set = owners.get(conversationId);
+  if (!set) return;
+  set.delete(parser);
+  if (set.size === 0) owners.delete(conversationId);
+}
+
+function hasOtherOwner(conversationId: string, parser: ChatGptParser): boolean {
+  const set = owners.get(conversationId);
+  return set != null && [...set].some((p) => p !== parser);
+}
+
+function liveOwner(
+  conversationId: string,
+  parser: ChatGptParser,
+  accept: (p: ChatGptParser) => boolean,
+): ChatGptParser | undefined {
+  const set = owners.get(conversationId);
+  return set ? [...set].find((p) => p !== parser && accept(p)) : undefined;
+}
+
+// Send streams the page cancelled before their turn finished, by conversation id, so a
+// resume or a conversation snapshot right after can still complete the turn.
+const SNAPSHOT_SKEW_MS = 2 * 60_000;
+// How long the assembler holds a closed, unfinished stream for a resume or snapshot to
+// claim. Live, both follow within seconds: the resume right after the handoff event, the
+// conversation JSON within about a second and a half of the cancel. Kept well under the
+// worker's 30 s idle limit, since a held turn lives in memory like an open stream.
+const HOLD_MS = 10_000;
+const cutOff = new Map<string, { parser: ChatGptParser; at: number }>();
+
+function parkCutOff(conversationId: string, parser: ChatGptParser): void {
+  const now = Date.now();
+  for (const [k, e] of cutOff) if (now - e.at > HANDOFF_TTL_MS) cutOff.delete(k);
+  cutOff.delete(conversationId);
+  while (cutOff.size >= HANDOFF_MAX) cutOff.delete(cutOff.keys().next().value as string);
+  cutOff.set(conversationId, { parser, at: now });
+}
+
+function takeCutOff(
+  conversationId: string,
+  accept: (p: ChatGptParser) => boolean = () => true,
+): ChatGptParser | undefined {
+  const e = cutOff.get(conversationId);
+  if (!e || Date.now() - e.at > HANDOFF_TTL_MS || !accept(e.parser)) return undefined;
+  cutOff.delete(conversationId);
+  return e.parser;
+}
+
+/** A held stream is being recorded as it stands: no resume or snapshot may take it over. */
+function releaseHeld(parser: ChatGptParser): void {
+  for (const map of [cutOff, handoffs]) {
+    for (const [k, e] of map) if (e.parser === parser) map.delete(k);
+  }
+}
+
+/**
+ * The answer of the conversation's newest turn, when it is finished. ChatGPT returns the
+ * messages as a `messages` list in order (current) or a `mapping` of nodes linked by
+ * `parent` (older), and names the newest with `current_node`. Only that message can belong
+ * to the turn in flight; an earlier finished answer is a previous turn's. The turn's
+ * messages are those after its user message, and its answer is every visible answer
+ * segment among them (or their merged message), as a stream's is.
+ */
+function finishedTurnAnswer(conv: any): { newest: any; answers: any[]; userId?: string } | undefined {
+  const turn: any[] = [];
+  let user: any;
+  if (Array.isArray(conv?.messages)) {
+    const list = conv.messages
+      .map((m: any) => m?.message ?? m)
+      .filter((m: any) => m && typeof m === 'object');
+    let i =
+      typeof conv.current_node === 'string'
+        ? list.findIndex((m: any) => m.id === conv.current_node)
+        : list.length - 1;
+    for (; i >= 0 && list[i].author?.role !== 'user'; i--) turn.unshift(list[i]);
+    if (i >= 0) user = list[i];
+  } else if (conv?.mapping && typeof conv.mapping === 'object' && typeof conv.current_node === 'string') {
+    const seen = new Set<string>();
+    for (let id: unknown = conv.current_node; typeof id === 'string' && !seen.has(id); ) {
+      seen.add(id);
+      const node = conv.mapping[id];
+      const m = node?.message;
+      if (m?.author?.role === 'user') {
+        user = m;
+        break;
+      }
+      if (m && typeof m === 'object') turn.unshift(m);
+      id = node?.parent;
+    }
+  }
+  const newest = turn[turn.length - 1];
+  if (!newest || !isAnswerText(newest)) return undefined;
+  if (newest.status !== 'finished_successfully' || newest.end_turn !== true) return undefined;
+  const userId = typeof user?.id === 'string' ? user.id : undefined;
+  return { newest, answers: answerMessages(turn), userId };
+}
+
+// Completed turns recently recorded, by turn id, and which stream recorded each.
+const recorded = new Map<string, { parser: ChatGptParser; at: number }>();
+
+function markRecorded(id: string, parser: ChatGptParser): void {
+  const now = Date.now();
+  for (const [k, e] of recorded) if (now - e.at > HANDOFF_TTL_MS) recorded.delete(k);
+  if (!recorded.has(id) && recorded.size >= HANDOFF_MAX * 4) {
+    recorded.delete(recorded.keys().next().value as string);
+  }
+  if (!recorded.has(id)) recorded.set(id, { parser, at: now });
+}
+
+function recordedBy(id: string): ChatGptParser | undefined {
+  const e = recorded.get(id);
+  return e && Date.now() - e.at <= HANDOFF_TTL_MS ? e.parser : undefined;
+}
+
+/** Test hook: forget every parked handoff, open stream, cut-off stream and recorded turn. */
+export function resetHandoffs(): void {
+  handoffs.clear();
+  owners.clear();
+  recorded.clear();
+  cutOff.clear();
+}
+
+function isResumeUrl(url: string): boolean {
+  return /\/backend-(api|anon)\/(f\/)?conversation\/resume(?:\?|$)/.test(url);
+}
+
+/** The conversation id of a GET .../conversation(s)/{id}, the conversation as JSON. */
+function snapshotConversationId(url: string): string | undefined {
+  return url.match(
+    /\/backend-(api|anon)\/conversations?\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:\?|$)/i,
+  )?.[2];
+}
+
 export const chatgptAdapter: SiteAdapter = {
   name: 'chatgpt_web',
   matchesHost: (host) =>
@@ -355,9 +734,14 @@ export const chatgptAdapter: SiteAdapter = {
     host === 'chat.openai.com' ||
     host.endsWith('.chat.openai.com'),
   // The message-send endpoint is a POST to /backend-(api|anon)/(f/)?conversation
-  // exactly — NOT sub-resources like /conversation/init or /conversation/{id}.
+  // exactly — NOT sub-resources like /conversation/init or /conversation/{id} —
+  // and a handed-off turn continues on a POST to .../conversation/resume.
+  // A GET of the conversation itself, as JSON, can finish a turn whose stream was cut off
+  // (a background tab); any other conversation fetch records nothing.
   matchesRequest: (url, method) =>
-    /\/backend-(api|anon)\/(f\/)?conversation(?:\?|$)/.test(url) && method.toUpperCase() === 'POST',
+    method.toUpperCase() === 'POST'
+      ? /\/backend-(api|anon)\/(f\/)?conversation(\/resume)?(?:\?|$)/.test(url)
+      : method.toUpperCase() === 'GET' && snapshotConversationId(url) !== undefined,
   createParser: (reqId) => new ChatGptParser(reqId),
 };
 

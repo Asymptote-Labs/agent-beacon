@@ -158,11 +158,12 @@ go run . endpoint dashboard
 
 ## Common Workflows
 
-Run CLI tests:
+Run CLI tests (`make test` builds the gitignored
+`internal/embedded/hooks.bin` first):
 
 ```bash
 cd cli/beacon
-go test ./...
+make test
 go test -race ./internal/endpoint/...
 ```
 
@@ -199,7 +200,7 @@ event schema changes, hook normalization, Collector output, or packaging changes
 prefer the full recommended set:
 
 ```bash
-cd cli/beacon && go test ./...
+cd cli/beacon && make build-hooks-current && go test ./...
 cd cli/beacon && go test -race ./internal/endpoint/...
 cd cli/beacon-hooks && go test ./...
 cd collector-builder/exporter/beaconjsonexporter && go test ./...
@@ -250,6 +251,19 @@ hermetic and cost nothing. See
 [Verify Beacon In A Sandbox](https://docs.asymptotelabs.ai/contributing/beacon-sandbox)
 for setup and limitations, including the fact that it cannot verify the macOS
 build.
+
+The `beacon mcp connect` end-to-end tests (`cli/beacon/cmd/mcp_connect_e2e_test.go`)
+run the real harness CLIs (`claude`, `codex`, `gemini`, `opencode`, `omp`,
+`copilot`) against the configs Beacon writes, in a temporary home. A plain
+`go test ./...` skips them; opt in when you change how `beacon mcp connect`
+writes a harness's config, or when a harness changes its MCP config format:
+
+```bash
+cd cli/beacon && BEACON_E2E_REAL_CLIS=1 go test ./cmd/ -run MCPConnectEndToEnd
+```
+
+Each test still skips a CLI that is not installed, and can take up to two
+minutes per CLI.
 
 ## Contribution Guidelines
 

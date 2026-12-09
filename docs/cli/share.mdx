@@ -83,11 +83,35 @@ Before anything leaves the machine:
 
 beacon.sh redacts every string again on its side. Redaction catches common credential shapes, not everything sensitive, so read `--print` before sharing a session that touched secrets.
 
+### Secret scan
+
+When [TruffleHog](https://github.com/trufflesecurity/trufflehog) is installed (`trufflehog` on `PATH`), every upload is scanned with its detectors before the first request, as a second check after Beacon's own redaction. This covers `beacon share`, `refresh`, `--follow`, `beacon feedback send --attach-share` and the [git pre-push share](/cli/git). Only what the upload is about to send is scanned: the trace body and the events beacon.sh does not have yet. The copy is written under `~/.beacon/endpoint/share-scan` (0700), beside the Beacon data it is taken from, and removed when the scan ends or times out. If the command is interrupted mid-scan, the next scan removes the leftover copy once it is 15 minutes old. The pre-push share scans every session of a push in one TruffleHog run before any upload starts, so the scan does not use up the hook's time budget one session at a time. Each upload is still judged only on what it sends, so content beacon.sh already holds (for example, shared earlier with the scan off) does not block new events. Beacon runs `trufflehog filesystem --json --no-verification --no-update`, so TruffleHog does not check a credential against its provider or update itself.
+
+When TruffleHog finds a likely secret, nothing is uploaded and the command fails. The error names each detector and the event it matched in (`AWS in event 12 (command.executed <id>)`), never the matched text. `--follow` stops instead of retrying. If the scan cannot run (TruffleHog exits with an error or times out), the share is refused the same way. Without TruffleHog, sharing works as it did before.
+
+`BEACON_SHARE_SECRET_SCAN` controls the scan:
+
+| Value | Effect |
+| --- | --- |
+| unset, `1` | Scan when `trufflehog` is on `PATH` |
+| `0`, `off` | Do not scan, for a finding that is not a secret or a credential you have rotated |
+| a path or command name | Scan with that executable, and fail if it does not exist |
+
+Beacon runs TruffleHog as a separate program and does not bundle it, so install it yourself (`brew install trufflehog`, or a release from GitHub).
+
 ### Metadata-only endpoints
 
-When this machine forwards to [Beacon Cloud](/cli/endpoint-connect) in Metadata-only privacy mode (user or system mode), `beacon share` leaves out what forwarding leaves out, so a share never sends more than the endpoint's privacy mode allows. The trace keeps the session's shape: event types and order, tool and command names, command lines, file paths, MCP servers and tools, approval and policy decisions, models, token usage and the ids that tie events together. It has no prompt text, answers or reasoning, tool arguments or results, command output, diffs, raw payloads, or approval and policy reasons. The title is not taken from the session either, because most runtimes title a session with its first prompt; pass `--title` to give the trace one. Event ids are the same in both modes, so sharing a session again with `beacon share` after the endpoint switched to Metadata-only upserts the events already on beacon.sh rather than adding copies; `refresh` sends only the newer ones. This applies to `beacon share`, `refresh`, `--follow` and the git pre-push hook. On a machine connected in system mode, these commands read the privacy mode from the system `config.json`, because the enrollment record is readable only by root; when neither can be read, they share as Metadata-only. Run `--print` to see the result.
+When this machine forwards to [Beacon Cloud](/cli/endpoint-connect) in Metadata-only privacy mode (user or system mode), `beacon share` leaves out what forwarding leaves out, so a share never sends more than the endpoint's privacy mode allows. The trace keeps the session's shape: event types and order, tool and command names, command lines, file paths, MCP servers and tools, approval and policy decisions, models, token usage and the ids that tie events together. It has no prompt text, answers or reasoning, tool arguments or results, command output, diffs, raw payloads, or approval and policy reasons. The title is not taken from the session either, because most runtimes title a session with its first prompt; pass `--title` to give the trace one. With plain metadata hashes (the default), event ids are the same in both modes, so sharing a session again with `beacon share` after the endpoint switched to Metadata-only upserts the events already on beacon.sh rather than adding copies; `refresh` sends only the newer ones. This applies to `beacon share`, `refresh`, `--follow` and the git pre-push hook. On a machine connected in system mode, these commands read the privacy mode from the system `config.json`, because the enrollment record is readable only by root; when neither can be read, they share as Metadata-only. Run `--print` to see the result.
 
-`--print` (or `--dry-run`) prints exactly that payload as JSON and sends nothing: the external id the requests go to, `trace` (the body of `PUT /v1/traces/{external_id}`) and `events` (every event the `POST /v1/traces/{external_id}/events/batch` requests would carry, at most 1,000 per request):
+Content hashes and byte counts follow the endpoint's [`--metadata-hash`](/cli/endpoint-connect#metadata-hashes) choice, as forwarding does: `plain` (default) shares SHA-256 hashes and exact sizes; `keyed` shares `hmac:` hashes and sizes rounded up to a power of two; `omit` shares neither. With `keyed` or `omit`, event ids are keyed too, since a plain id is derived from the whole event, text included. When the mode cannot be read, a share uses `omit` if a key exists.
+
+#### Event ids of a shared trace
+
+A shared trace names its events one way for as long as it exists, so sharing it again, `refresh`, `--follow` and the pre-push share add to it without copies whatever the endpoint does later. A trace first shared while the endpoint keys ids is keyed under the endpoint's own key (`metadata-hash-key` in the endpoint's directory), so its ids are the ones forwarding sends and Beacon Cloud's own shares of the session (dashboard, [auto-share](#auto-share)) land on the same events. An account that cannot read that key (a restricted system log) still shares: its trace is keyed under a new random key instead, which keeps hashes and ids as private as `keyed`. Either way the key is recorded for the trace in `~/.beacon/endpoint/share-keys.json`, readable only by you, and every later upload of that trace uses it, also after the endpoint's key is replaced, its mode changes, or the key becomes readable; hashes and sizes still follow the endpoint's mode at the time. Keep that file: without it a keyed trace can be continued only while the endpoint's key is the one it was named under.
+
+Before adding to a trace beacon.sh already holds, `beacon share` looks for the trace's last event under the recorded key, by its plain id and under the endpoint's key, in the session's store and in the runtime log, and continues the way it is found. It refuses rather than add every event a second time when none of them names it (the trace was shared from another machine or account, or built by Beacon Cloud under an endpoint key that has been replaced since), and refuses to add to a trace named by plain ids once the endpoint keys ids, since every new event would carry a plain id. Delete such a trace on beacon.sh and share the session again to start over.
+
+`--print` (or `--dry-run`) prints exactly the payload a share sends, as JSON, and sends nothing: the external id the requests go to, `trace` (the body of `PUT /v1/traces/{external_id}`) and `events` (every event the `POST /v1/traces/{external_id}/events/batch` requests would carry, at most 1,000 per request):
 
 ```json
 {
@@ -113,11 +137,11 @@ When this machine forwards to [Beacon Cloud](/cli/endpoint-connect) in Metadata-
 
 A public share asks for confirmation. Without a terminal to ask on, it is refused unless you pass `--yes`.
 
-Sharing a session again updates the same trace: each session has one stable external id (`<runtime>:<session-id>`), and every event has a stable id (its Beacon `event.id`), so nothing is duplicated. A re-share keeps the trace's visibility unless you pass `--visibility`. Change a trace's visibility by sharing it again with `--visibility`, or from the beacon.sh dashboard, where you can also delete it.
+Sharing a session again updates the same trace: each session has one stable external id (`<runtime>:<session-id>`), and every event has a stable id (its Beacon `event.id`, or that id keyed as [above](#event-ids-of-a-shared-trace)), so nothing is duplicated. A re-share keeps the trace's visibility unless you pass `--visibility`. Change a trace's visibility by sharing it again with `--visibility`, or from the beacon.sh dashboard, where you can also delete it.
 
 ## Refresh
 
-`beacon share refresh` uploads only the events a shared session has gained since it was last uploaded. beacon.sh reports the last event it has, and the events after it are sent, together with that event and everything from the earliest tool call it holds without a result. When that event is not in the session as Beacon reads it now, every event is re-sent, which changes nothing that was already there. The trace's summary is updated; its visibility is not changed.
+`beacon share refresh` uploads only the events a shared session has gained since it was last uploaded. beacon.sh reports the last event it has, and the events after it are sent, together with that event and everything from the earliest tool call it holds without a result. That event is looked up in the session's store and in the runtime log, which name events differently, and under the trace's key ([Event ids of a shared trace](#event-ids-of-a-shared-trace)); when it is in neither, the refresh is refused rather than adding every event again. The trace's summary is updated; its visibility is not changed.
 
 ```bash
 beacon share refresh claude_code:5f0c1d2e-aaaa-4bbb-8ccc-000000000001
@@ -142,7 +166,7 @@ beacon share --follow --session 5f0c1d2e --interval 30s
 
 1. On the first event Beacon's hooks see for a session (its `SessionStart` where the runtime has one), they write one `session.share_requested` event to the local runtime log, with the session id, runtime and the chosen visibility in `share.visibility`. One per session: the hooks remember which sessions they requested in `~/.beacon/endpoint/active-sessions.json`.
 2. Forwarding ships that line with the rest of the runtime log.
-3. beacon.sh creates the shared trace from the session's forwarded events with the same `beacon.trace.v1` projection `beacon share` uses (redaction and path rewriting included), and keeps it current as more arrive. Its external id is the one `beacon share` uses (`<runtime>:<session-id>`), so a session shared both ways is one trace.
+3. beacon.sh creates the shared trace from the session's forwarded events with the same `beacon.trace.v1` projection `beacon share` uses (redaction and path rewriting included), and keeps it current as more arrive. Its external id is the one `beacon share` uses (`<runtime>:<session-id>`) and its events carry the ids forwarding sent, so a session shared both ways is one trace, except a trace someone shared without read access to a keyed endpoint's key, which is named under a key of its own.
 
 ```bash
 beacon share auto enable                      # every new session, direct (link only)

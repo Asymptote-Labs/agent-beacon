@@ -10,6 +10,13 @@
 // parsed becomes a best-effort partial turn (no completedAt), or nothing if the
 // parser captured nothing. So a stream that never ends cannot hold memory, or
 // the keepalive, forever.
+//
+// A parser may ask to be held after its stream closes (`holdMs`), because a
+// later request can still take its turn over. A held stream is recorded when
+// its time is up (`releaseDue`, which the worker runs on its own timer at
+// `nextHeldDue`, and `sweep`), when its tab closes, or when room is needed;
+// its parser returns no turn if another took it over, and then it is let go at
+// once. Held streams count as active, so the worker stays awake for them.
 
 import type { ChatTurn } from '../shared/types.js';
 import type { InterceptEvent } from '../shared/types.js';
@@ -44,6 +51,8 @@ export class Assembler {
   // Map iteration order is insertion order, which makes the first entry for a
   // tab its oldest.
   private entries = new Map<string, Entry>();
+  /** Closed streams waiting to be recorded, with the time they are recorded by. */
+  private held = new Map<string, { tabId: number; parser: TurnParser; until: number }>();
   private readonly limits: AssemblerLimits;
   private readonly now: () => number;
 
@@ -112,7 +121,25 @@ export class Assembler {
     for (const [k, e] of [...this.entries]) {
       if (e.seenAt <= cutoff) this.close(k, out);
     }
+    out.push(...this.releaseDue());
     return out;
+  }
+
+  /** Record every held stream whose time is up, and let go of those another took over. */
+  releaseDue(): ChatTurn[] {
+    const out: ChatTurn[] = [];
+    const now = this.now();
+    for (const [k, h] of [...this.held]) {
+      if (h.until <= now || !(h.parser.holdMs?.() ?? 0)) this.release(k, out);
+    }
+    return out;
+  }
+
+  /** When the next held stream is due (epoch ms), or undefined when none is held. */
+  nextHeldDue(): number | undefined {
+    let due: number | undefined;
+    for (const h of this.held.values()) if (due === undefined || h.until < due) due = h.until;
+    return due;
   }
 
   /** Close every stream of a tab (the tab was closed or navigated away). */
@@ -121,12 +148,15 @@ export class Assembler {
     for (const [k, e] of [...this.entries]) {
       if (e.tabId === tabId) this.close(k, out);
     }
+    for (const [k, h] of [...this.held]) {
+      if (h.tabId === tabId) this.release(k, out);
+    }
     return out;
   }
 
-  /** Number of in-flight streams (used to decide SW keepalive). */
+  /** Number of in-flight and held streams (used to decide SW keepalive). */
   get active(): number {
-    return this.entries.size;
+    return this.entries.size + this.held.size;
   }
 
   private makeRoom(tabId: number, out: ChatTurn[]): void {
@@ -143,7 +173,23 @@ export class Assembler {
     if (!entry) return;
     this.entries.delete(k);
     entry.parser.onDone();
+    const hold = entry.parser.holdMs?.() ?? 0;
+    if (hold > 0) {
+      while (this.held.size >= this.limits.maxTotal) {
+        this.release(this.held.keys().next().value as string, out);
+      }
+      this.held.set(k, { tabId: entry.tabId, parser: entry.parser, until: this.now() + hold });
+      return;
+    }
     const turn = entry.parser.getTurn();
+    if (turn) out.push(turn);
+  }
+
+  private release(k: string, out: ChatTurn[]): void {
+    const h = this.held.get(k);
+    if (!h) return;
+    this.held.delete(k);
+    const turn = h.parser.getTurn();
     if (turn) out.push(turn);
   }
 }

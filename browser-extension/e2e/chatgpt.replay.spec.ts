@@ -1,5 +1,5 @@
 import { test, expect, seedSettings } from './fixtures.js';
-import { flatAttrs, recordByAction, resourceAttrs } from './helpers/otlp-assertions.js';
+import { allRecords, flatAttrs, recordByAction, resourceAttrs } from './helpers/otlp-assertions.js';
 
 // conversation id embedded in the fixture's resume_conversation_token
 const CONV = '6a73b75a-18d8-83ea-bbcf-984208806963';
@@ -105,4 +105,100 @@ test('captures an answer split around a web search once, with the search as a to
   expect(tool['gen_ai.tool.call.name']).toBe('web_search');
   expect(JSON.parse(String(tool['gen_ai.tool.call.arguments']))).toEqual({ queries: ['2027 Boston Marathon date'] });
   expect(JSON.parse(String(tool['gen_ai.tool.call.result'])).search_result_groups).toHaveLength(1);
+});
+
+// The handoff fixtures are synthetic (see test/unit/chatgpt.handoff.test.ts): the resume
+// endpoint and its {conversation_id, offset} body are from a real handed-off turn.
+test('records a turn handed off to the resume endpoint once, under its conversation id', async ({
+  context,
+  serviceWorker,
+  replay,
+  mockCollector,
+}) => {
+  const conv = '6b17fd76-0000-4000-8000-00000000c0de';
+  replay.setCase({
+    site: 'chatgpt',
+    name: 'handoff-send',
+    conversationId: conv,
+    prompt: 'How does Raft work?',
+    completionPath: COMPLETION_PATH,
+    resume: { path: '/backend-api/f/conversation/resume', name: 'handoff-resume' },
+  });
+  await seedSettings(serviceWorker, {
+    enabled: true,
+    retention: 'full',
+    endpoint: mockCollector.url,
+    sites: { claude_web: true, chatgpt_web: true },
+  });
+
+  const page = await context.newPage();
+  await page.goto(`https://chatgpt.com/?conv=${conv}`);
+  await expect(page.locator('[data-testid="assistant-message"]')).toHaveAttribute('data-complete', '1');
+
+  await expect
+    .poll(() => recordByAction(mockCollector.received, 'agent.response.completed'), { timeout: 10_000 })
+    .toBeTruthy();
+
+  const actions = allRecords(mockCollector.received).map((r) => flatAttrs(r.attributes)['beacon.event.action']);
+  expect(actions.filter((a) => a === 'prompt.submitted')).toHaveLength(1);
+  expect(actions.filter((a) => String(a).startsWith('agent.response'))).toHaveLength(1);
+
+  const prompt = flatAttrs(recordByAction(mockCollector.received, 'prompt.submitted')!.attributes);
+  expect(prompt['beacon.prompt.text']).toBe('How does Raft work?');
+  expect(prompt['beacon.session.id']).toBe(conv);
+
+  const attrs = flatAttrs(recordByAction(mockCollector.received, 'agent.response.completed')!.attributes);
+  expect(attrs['gen_ai.conversation.id']).toBe(conv);
+  expect(JSON.parse(String(attrs['gen_ai.output.messages']))).toEqual([
+    {
+      role: 'assistant',
+      parts: [{ type: 'text', content: 'Raft elects a leader with randomized timeouts, then replicates its log to followers.' }],
+    },
+  ]);
+});
+
+// background-send.sse and background-conversation.json are synthetic, shaped like a recorded
+// background-tab turn (see test/unit/chatgpt.background.test.ts).
+test('records a background-tab turn complete when the page cancels its stream for the conversation JSON', async ({
+  context,
+  serviceWorker,
+  replay,
+  mockCollector,
+}) => {
+  const conv = '6b18110b-0000-4000-8000-00000000b6a0';
+  replay.setCase({
+    site: 'chatgpt',
+    name: 'background-send',
+    conversationId: conv,
+    prompt: 'How many solutions does the eight queens puzzle have?',
+    completionPath: COMPLETION_PATH,
+    snapshot: { name: 'background-conversation' },
+  });
+  await seedSettings(serviceWorker, {
+    enabled: true,
+    retention: 'full',
+    endpoint: mockCollector.url,
+    sites: { claude_web: true, chatgpt_web: true },
+  });
+
+  const page = await context.newPage();
+  await page.goto(`https://chatgpt.com/?conv=${conv}`);
+  await expect(page.locator('[data-testid="assistant-message"]')).toHaveAttribute('data-complete', '1');
+
+  await expect
+    .poll(() => recordByAction(mockCollector.received, 'agent.response.completed'), { timeout: 10_000 })
+    .toBeTruthy();
+
+  const actions = allRecords(mockCollector.received).map((r) => flatAttrs(r.attributes)['beacon.event.action']);
+  expect(actions.filter((a) => a === 'prompt.submitted')).toHaveLength(1);
+  expect(actions.filter((a) => String(a).startsWith('agent.response'))).toHaveLength(1);
+
+  const attrs = flatAttrs(recordByAction(mockCollector.received, 'agent.response.completed')!.attributes);
+  expect(attrs['gen_ai.conversation.id']).toBe(conv);
+  expect(JSON.parse(String(attrs['gen_ai.output.messages']))).toEqual([
+    {
+      role: 'assistant',
+      parts: [{ type: 'text', content: 'There are 92 solutions on an 8×8 board, 12 of them distinct up to rotation and reflection.' }],
+    },
+  ]);
 });

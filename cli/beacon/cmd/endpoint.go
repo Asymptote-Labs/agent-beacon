@@ -417,6 +417,7 @@ func init() {
 	endpointTracesCmd.AddCommand(endpointTracesListCmd)
 	endpointTracesCmd.AddCommand(endpointTracesSearchCmd)
 	endpointTracesCmd.AddCommand(endpointTracesShowCmd)
+	endpointTracesCmd.AddCommand(endpointTracesDiffCmd)
 	endpointTracesCmd.AddCommand(endpointTracesResetCmd)
 	endpointCoworkCmd.AddCommand(endpointCoworkPrintConfigCmd)
 	endpointCoworkCmd.AddCommand(endpointCoworkSetupCmd)
@@ -430,7 +431,7 @@ func init() {
 	endpointVSCodeCmd.AddCommand(endpointVSCodeStatusCmd)
 	endpointVSCodeCmd.AddCommand(endpointVSCodeValidateCmd)
 
-	for _, c := range []*cobra.Command{endpointInstallCmd, endpointStatusCmd, endpointDoctorCmd, endpointInventoryCmd, endpointInventoryHeartbeatCmd, endpointInventoryInstallDaemonCmd, endpointDiscoverCmd, endpointTestEventCmd, endpointBundleDiagnosticsCmd, endpointUninstallCmd, endpointRepairCmd, endpointConfigShowCmd, endpointConfigValidateCmd, endpointIntegrationsValidateCmd, endpointUserConfigRepairInstalledCmd, endpointTracesStatusCmd, endpointTracesReindexCmd, endpointTracesListCmd, endpointTracesSearchCmd, endpointTracesShowCmd, endpointTracesResetCmd, topLevelDoctorCmd, topLevelStatusCmd, topLevelInventoryCmd} {
+	for _, c := range []*cobra.Command{endpointInstallCmd, endpointStatusCmd, endpointDoctorCmd, endpointInventoryCmd, endpointInventoryHeartbeatCmd, endpointInventoryInstallDaemonCmd, endpointDiscoverCmd, endpointTestEventCmd, endpointBundleDiagnosticsCmd, endpointUninstallCmd, endpointRepairCmd, endpointConfigShowCmd, endpointConfigValidateCmd, endpointIntegrationsValidateCmd, endpointUserConfigRepairInstalledCmd, endpointTracesStatusCmd, endpointTracesReindexCmd, endpointTracesListCmd, endpointTracesSearchCmd, endpointTracesShowCmd, endpointTracesDiffCmd, endpointTracesResetCmd, topLevelDoctorCmd, topLevelStatusCmd, topLevelInventoryCmd} {
 		c.Flags().BoolVar(&endpointOpts.userMode, "user", true, "Use per-user endpoint paths")
 		c.Flags().BoolVar(&endpointOpts.systemMode, "system", false, "Use system endpoint paths and the system collector service")
 		c.Flags().StringVar(&endpointOpts.logPath, "log-path", "", "Runtime JSONL log path")
@@ -454,6 +455,7 @@ func init() {
 	endpointInstallCmd.Flags().BoolVar(&endpointOpts.noBackfill, "no-backfill", false, "Skip reading the last 30 days of agent sessions from their local session stores into the runtime log (also "+endpointBackfillEnv+"=0)")
 	endpointInstallCmd.Flags().StringVar(&endpointOpts.email, "email", "", "Your email, so Beacon knows who installed it when you do not sign in (also "+installEmailEnv+"); never sent with your agent telemetry")
 	endpointInstallCmd.Flags().BoolVar(&endpointOpts.connect, "connect", false, "After installing, attempt to connect this endpoint to Beacon Cloud (user mode uses the signed-in account; system mode opens browser approval)")
+	endpointInstallCmd.Flags().StringVar(&connectOpts.metadataHash, "metadata-hash", "", metadataHashUsage+"; applies when this install connects")
 	endpointOnboardingCmd.Flags().BoolVar(&endpointOpts.onboardingReset, "reset", false, "Clear the onboarding record so the question is asked again")
 	endpointOnboardingCmd.Flags().BoolVar(&endpointOpts.onboardingResend, "resend", false, "Retry a signup that could not be delivered")
 	endpointOnboardingCmd.Flags().BoolVar(&endpointOpts.jsonOutput, "json", false, "Print the onboarding record as JSON")
@@ -496,12 +498,18 @@ func init() {
 	endpointDashboardCmd.Flags().StringVar(&endpointOpts.dashboardAddr, "addr", dashboard.DefaultAddr, "Local dashboard listen address")
 	endpointDashboardCmd.Flags().BoolVar(&endpointOpts.dashboardOpen, "open", false, "Open the dashboard in a browser")
 
-	for _, c := range []*cobra.Command{endpointTracesStatusCmd, endpointTracesReindexCmd, endpointTracesListCmd, endpointTracesSearchCmd, endpointTracesShowCmd} {
+	for _, c := range []*cobra.Command{endpointTracesStatusCmd, endpointTracesReindexCmd, endpointTracesListCmd, endpointTracesSearchCmd, endpointTracesShowCmd, endpointTracesDiffCmd} {
 		c.Flags().BoolVar(&endpointOpts.jsonOutput, "json", false, "Print machine-readable JSON")
 	}
 	for _, c := range []*cobra.Command{endpointTracesListCmd, endpointTracesSearchCmd, endpointTracesShowCmd} {
 		c.Flags().IntVar(&endpointTraceOpts.limit, "limit", 100, "Limit returned traces or events")
 		c.Flags().StringVar(&endpointTraceOpts.eventTypes, "event-type", "", "Filter trace events by comma-separated type")
+	}
+	for _, c := range []*cobra.Command{endpointTracesListCmd, endpointTracesSearchCmd} {
+		c.Flags().StringVar(&endpointTraceOpts.harness, "harness", "", "Filter events by harness (runtime log only)")
+		c.Flags().StringVar(&endpointTraceOpts.repository, "repository", "", "Filter events by repository substring (runtime log only)")
+		c.Flags().StringVar(&endpointTraceOpts.since, "since", "", "Filter events at or after an RFC3339 time (runtime log only)")
+		c.Flags().StringVar(&endpointTraceOpts.until, "until", "", "Filter events at or before an RFC3339 time (runtime log only)")
 	}
 	endpointTracesReindexCmd.Flags().IntVar(&endpointTraceHistoryOpts.retentionDays, "retention-days", 0, "Keep traces whose last event is newer than this many days (default 90; kept once set)")
 	endpointTracesReindexCmd.Flags().Int64Var(&endpointTraceHistoryOpts.maxSizeMB, "max-size-mb", 0, "Drop the oldest traces once the history reaches this size (default 1024; kept once set)")

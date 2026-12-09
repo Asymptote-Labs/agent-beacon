@@ -3,13 +3,13 @@ package activity
 import (
 	"fmt"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/dashboard"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 )
 
 const DefaultLimit = 100
@@ -272,24 +272,21 @@ func ListFilters(query Query) (FilterValuesResult, error) {
 	return FilterValuesResult{Meta: meta, Filters: filters}, nil
 }
 
+// InspectLog samples the runtime log the activity tools read and lists the archives of its local
+// view (writer.LocalViewLogPaths) that exist: the files those tools can answer from.
 func InspectLog(logPath string) (sampledEvents, malformedLines int, archives []string, err error) {
 	result, err := read(Query{LogPath: logPath, Limit: 25})
 	if err != nil {
 		return 0, 0, nil, err
 	}
-	dir := filepath.Dir(logPath)
-	base := filepath.Base(logPath)
-	entries, readErr := os.ReadDir(dir)
-	if readErr != nil && !os.IsNotExist(readErr) {
-		return 0, 0, nil, readErr
-	}
-	prefix := base + "."
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), prefix) {
-			archives = append(archives, filepath.Join(dir, entry.Name()))
+	for i, path := range writer.LocalViewLogPaths(logPath) {
+		if i == 0 {
+			continue // the live log, sampled above
+		}
+		if _, statErr := os.Stat(path); statErr == nil {
+			archives = append(archives, path)
 		}
 	}
-	sort.Strings(archives)
 	return len(result.Events), result.MalformedLines, archives, nil
 }
 

@@ -8,7 +8,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -250,6 +252,101 @@ func TestMemoryApproveWithEditsThenListAndShow(t *testing.T) {
 	}
 	if err := runMemoryShow(cmd, []string{"memory_missing"}); err == nil {
 		t.Fatal("showing an unknown memory should fail")
+	}
+}
+
+// Showing a superseded memory fails and names its replacement, with or without --json, so a
+// person or agent following an old link finds the current lesson (issue #1484).
+func TestMemoryShowSupersededNamesTheReplacement(t *testing.T) {
+	logPath, projectPath := writeMemoryCommandFixture(t)
+	resetMemoryOpts(t)
+	memoryOpts.userMode = true
+	memoryOpts.logPath = logPath
+	memoryOpts.projectPath = projectPath
+	project, err := learning.ResolveProject(projectPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, memory := range []asymptoteobserve.LearningMemoryV1{
+		{ID: "memory_old", CandidateID: "candidate_old", Project: project, Kind: asymptoteobserve.LearningMemoryKindGotcha, Title: "Old lesson", Body: "old", SupersededBy: "memory_new"},
+		{ID: "memory_new", CandidateID: "candidate_new", Project: project, Kind: asymptoteobserve.LearningMemoryKindGotcha, Title: "New lesson", Body: "new"},
+	} {
+		if err := memoryStore().PutMemory(memory); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, jsonOutput := range []bool{false, true} {
+		memoryOpts.jsonOutput = jsonOutput
+		var out bytes.Buffer
+		cmd := &cobra.Command{}
+		cmd.SetOut(&out)
+		err := runMemoryShow(cmd, []string{"memory_old"})
+		want := "memory memory_old was superseded by memory_new: run beacon memory show memory_new"
+		if err == nil || err.Error() != want || out.Len() != 0 {
+			t.Fatalf("json=%v: error %v, output %q; want error %q and no output", jsonOutput, err, out.String(), want)
+		}
+	}
+	memoryOpts.jsonOutput = false
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetOut(&out)
+	if err := runMemoryShow(cmd, []string{"memory_new"}); err != nil || !strings.Contains(out.String(), "New lesson") {
+		t.Fatalf("show replacement: %v, %q", err, out.String())
+	}
+	if err := runMemoryShow(cmd, []string{"memory_missing"}); err == nil || err.Error() != "memory not found: memory_missing" {
+		t.Fatalf("show unknown: %v", err)
+	}
+}
+
+func TestMemoryListFiltersByTag(t *testing.T) {
+	logPath, project := writeMemoryCommandFixture(t)
+	resetMemoryOpts(t)
+	memoryOpts.userMode = true
+	memoryOpts.logPath = logPath
+	memoryOpts.projectPath = project
+	resolved, err := learning.ResolveProject(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, memory := range []asymptoteobserve.LearningMemoryV1{
+		{ID: "memory-ci", CandidateID: "candidate-ci", Kind: asymptoteobserve.LearningMemoryKindWorkflow, Title: "Rerun flaky CI once", Tags: []string{"beacon", "ci"}},
+		{ID: "memory-ci-macos", CandidateID: "candidate-ci-macos", Kind: asymptoteobserve.LearningMemoryKindGotcha, Title: "macOS CI needs a keychain", Tags: []string{"ci", "macos"}},
+		{ID: "memory-packaging", CandidateID: "candidate-packaging", Kind: asymptoteobserve.LearningMemoryKindGotcha, Title: "Package smoke is slow", Tags: []string{"beacon", "packaging"}},
+	} {
+		memory.Project = resolved
+		if err := memoryStore().PutMemory(memory); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list := func(tags ...string) []string {
+		t.Helper()
+		memoryOpts.tags = tags
+		var out bytes.Buffer
+		cmd := &cobra.Command{}
+		cmd.SetOut(&out)
+		if err := runMemoryList(cmd, nil); err != nil {
+			t.Fatalf("runMemoryList returned error: %v", err)
+		}
+		var ids []string
+		for _, line := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+			if line != "" {
+				ids = append(ids, strings.SplitN(line, "\t", 2)[0])
+			}
+		}
+		sort.Strings(ids)
+		return ids
+	}
+	if got := list("ci"); strings.Join(got, ",") != "memory-ci,memory-ci-macos" {
+		t.Fatalf("--tag ci listed %v", got)
+	}
+	if got := list("ci", "macos"); strings.Join(got, ",") != "memory-ci-macos" {
+		t.Fatalf("--tag ci --tag macos listed %v", got)
+	}
+	if got := list("windows"); len(got) != 0 {
+		t.Fatalf("--tag windows listed %v", got)
+	}
+	if got := list(); len(got) != 3 {
+		t.Fatalf("no --tag listed %v", got)
 	}
 }
 
@@ -524,6 +621,7 @@ func resetMemoryOpts(t *testing.T) {
 		subqModel    string
 		timeout      time.Duration
 		state        string
+		status       string
 		kind         string
 		reason       string
 		replacement  string
@@ -624,6 +722,141 @@ func TestMemoryEvaluationsShowHidesPlaceholderReason(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "Retry isolates the flaky step.") {
 		t.Fatalf("show dropped a real reason:\n%s", out.String())
+	}
+}
+
+func TestMemoryListFiltersCheckTheirValues(t *testing.T) {
+	logPath, project := writeMemoryCommandFixture(t)
+	resetMemoryOpts(t)
+	memoryOpts.logPath = logPath
+	memoryOpts.projectPath = project
+	resolved, err := learning.ResolveProject(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := memoryStore()
+	for _, status := range []string{asymptoteobserve.LearningEvaluationStatusCompleted, asymptoteobserve.LearningEvaluationStatusFailed} {
+		if err := store.PutEvaluation(asymptoteobserve.LearningEvaluationV1{
+			SchemaVersion: asymptoteobserve.LearningSchemaVersion,
+			ID:            "eval-" + status,
+			Status:        status,
+			Project:       resolved,
+			Trace:         asymptoteobserve.LearningTraceRefV1{ID: "trace-" + status},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, state := range []string{asymptoteobserve.LearningCandidateStateCandidate, asymptoteobserve.LearningCandidateStateRejected} {
+		candidate := testCommandCandidate(t)
+		candidate.ID, candidate.State, candidate.Project = "candidate-"+state, state, resolved
+		if err := store.PutCandidate(candidate); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	list := func(run func(*cobra.Command, []string) error) (string, error) {
+		var out bytes.Buffer
+		cmd := &cobra.Command{}
+		cmd.SetOut(&out)
+		err := run(cmd, nil)
+		return out.String(), err
+	}
+
+	memoryOpts.status = asymptoteobserve.LearningEvaluationStatusFailed
+	got, err := list(runMemoryEvaluationsList)
+	if err != nil || !strings.Contains(got, "eval-failed") || strings.Contains(got, "eval-completed") {
+		t.Fatalf("evaluations list --status failed = %q, %v; want only eval-failed", got, err)
+	}
+	memoryOpts.status = ""
+
+	memoryOpts.state = asymptoteobserve.LearningCandidateStateRejected
+	got, err = list(runMemoryCandidatesList)
+	if err != nil || !strings.Contains(got, "candidate-rejected") || strings.Contains(got, "candidate-candidate") {
+		t.Fatalf("candidates list --state rejected = %q, %v; want only candidate-rejected", got, err)
+	}
+	memoryOpts.state = ""
+
+	for _, tc := range []struct {
+		name  string
+		set   func()
+		run   func(*cobra.Command, []string) error
+		error string
+	}{
+		{"candidate state", func() { memoryOpts.state = "pending" }, runMemoryCandidatesList, `state must be one of candidate, approved, rejected, superseded, not "pending"`},
+		{"candidate kind", func() { memoryOpts.kind = "anecdote" }, runMemoryCandidatesList, `kind must be one of workflow, correction, debugging_pattern, gotcha, convention, not "anecdote"`},
+		{"memory kind", func() { memoryOpts.kind = "anecdote" }, runMemoryList, `kind must be one of workflow, correction, debugging_pattern, gotcha, convention, not "anecdote"`},
+		{"evaluation status", func() { memoryOpts.status = "dry_run" }, runMemoryEvaluationsList, `status must be one of completed, failed, not "dry_run"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			memoryOpts.state, memoryOpts.kind, memoryOpts.status = "", "", ""
+			tc.set()
+			if _, err := list(tc.run); err == nil || err.Error() != tc.error {
+				t.Fatalf("error = %v, want %q", err, tc.error)
+			}
+		})
+	}
+}
+
+// A failed evaluation is kept, so `evaluations list --status failed` finds the trace to retry. A
+// retry that succeeds replaces it, and a later failure does not replace the completed result.
+func TestMemoryEvaluationsRunKeepsAFailureUntilARetrySucceeds(t *testing.T) {
+	logPath, project := writeMemoryCommandFixture(t)
+	var evaluatorUp atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !evaluatorUp.Load() {
+			http.Error(w, "overloaded", http.StatusServiceUnavailable)
+			return
+		}
+		_, _ = w.Write([]byte(`{"questions":[{"id":"task_success","probability":0.9},{"id":"reusable_correction","probability":0.8},{"id":"evidence_supported","probability":0.7}]}`))
+	}))
+	defer server.Close()
+
+	resetMemoryOpts(t)
+	memoryOpts.logPath = logPath
+	memoryOpts.projectPath = project
+	memoryOpts.jevEndpoint = server.URL
+	memoryOpts.jevAPIKey = "test-key"
+	memoryOpts.jevModel = "jev-test"
+	run := func() error {
+		memoryOpts.traceID = "session:cursor:s1"
+		return runMemoryEvaluationsRun(&cobra.Command{}, nil)
+	}
+	listed := func(status string) string {
+		t.Helper()
+		memoryOpts.status = status
+		var out bytes.Buffer
+		cmd := &cobra.Command{}
+		cmd.SetOut(&out)
+		if err := runMemoryEvaluationsList(cmd, nil); err != nil {
+			t.Fatalf("evaluations list --status %s: %v", status, err)
+		}
+		return out.String()
+	}
+
+	if err := run(); err == nil {
+		t.Fatal("evaluations run succeeded against a failing evaluator")
+	}
+	if got := listed("failed"); !strings.Contains(got, "session:cursor:s1") {
+		t.Fatalf("evaluations list --status failed = %q, want the failed trace", got)
+	}
+
+	evaluatorUp.Store(true)
+	if err := run(); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if got := listed("failed"); got != "" {
+		t.Fatalf("evaluations list --status failed after a successful retry = %q, want none", got)
+	}
+
+	evaluatorUp.Store(false)
+	if err := run(); err == nil {
+		t.Fatal("evaluations run succeeded against a failing evaluator")
+	}
+	if got := listed("completed"); !strings.Contains(got, "session:cursor:s1") {
+		t.Fatalf("evaluations list --status completed = %q; a later failure replaced the completed result", got)
+	}
+	if got := listed("failed"); got != "" {
+		t.Fatalf("evaluations list --status failed = %q, want none", got)
 	}
 }
 
@@ -885,4 +1118,57 @@ func TestMemoryEvaluationsRunCostPerTraceFlagsSetTheEstimate(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestMemoryEvaluationsListJSONIsAnEmptyArrayNotNull(t *testing.T) {
+	testMemoryListJSONIsAnEmptyArray(t, runMemoryEvaluationsList)
+}
+
+func TestMemoryCandidatesListJSONIsAnEmptyArrayNotNull(t *testing.T) {
+	testMemoryListJSONIsAnEmptyArray(t, runMemoryCandidatesList)
+}
+
+// testMemoryListJSONIsAnEmptyArray runs a memory list command with --json against a store that
+// does not exist yet, then against an existing store whose records the query does not match.
+// Both must print [] so scripts piping the output to jq '.[]' keep working.
+func testMemoryListJSONIsAnEmptyArray(t *testing.T, run func(*cobra.Command, []string) error) {
+	t.Helper()
+	logPath, project := writeMemoryCommandFixture(t)
+	resetMemoryOpts(t)
+	memoryOpts.userMode = true
+	memoryOpts.logPath = logPath
+	memoryOpts.projectPath = project
+	memoryOpts.jsonOutput = true
+	dbPath := learning.PathForRuntimeLog(memoryLogPath())
+	list := func(when string) {
+		t.Helper()
+		var out bytes.Buffer
+		cmd := &cobra.Command{}
+		cmd.SetOut(&out)
+		if err := run(cmd, nil); err != nil {
+			t.Fatalf("%s: list --json returned error: %v", when, err)
+		}
+		if strings.TrimSpace(out.String()) != "[]" {
+			t.Fatalf("%s: empty listing must encode as [], got %q", when, out.String())
+		}
+	}
+	if _, err := os.Stat(dbPath); !os.IsNotExist(err) {
+		t.Fatalf("memory.db should not exist yet: %v", err)
+	}
+	list("missing store")
+
+	candidate := testCommandCandidate(t)
+	resolved, err := learning.ResolveProject(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate.Project = resolved
+	if err := memoryStore().PutCandidate(candidate); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dbPath); err != nil {
+		t.Fatalf("memory.db should exist now: %v", err)
+	}
+	memoryOpts.query = "no record mentions this"
+	list("existing store, no match")
 }

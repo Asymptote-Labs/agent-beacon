@@ -185,7 +185,7 @@ func TestHandoffLinkIdsTakeTheRewriteCount(t *testing.T) {
 		t.Fatal(err)
 	}
 	link := func(rewrites int) string {
-		for _, item := range MapSession(data, MapOptions{ChatRewrites: rewrites}) {
+		for _, item := range MapSession(data, MapOptions{ChatRewrites: rewrites, Conversation: ConversationChat}) {
 			if item.Event.Event.Action == "session.handoff" {
 				return item.Event.Event.ID
 			}

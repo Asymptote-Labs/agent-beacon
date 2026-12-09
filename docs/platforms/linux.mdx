@@ -183,9 +183,10 @@ A new install is local-only. Nothing leaves the machine until you set up a desti
 | Destination | What ships the events |
 |---|---|
 | [Splunk](/log-forwarding/splunk) | The collector, over HEC |
+| [CrowdStrike Falcon](/log-forwarding/falcon#collector-forwarding) | The collector, over HEC, or Vector, tailing the runtime log |
 | [Elastic](/log-forwarding/elastic), [Datadog](/log-forwarding/datadog), [Wazuh](/log-forwarding/wazuh) | That product's own agent, tailing the log |
 | [Microsoft Sentinel](/log-forwarding/microsoft-sentinel) | Vector, through the Logs Ingestion API. Or Azure Monitor Agent, which outside Azure needs Azure Arc first |
-| [S3](/log-forwarding#aws-s3), [GCS](/log-forwarding#google-cloud-storage), [CloudWatch](/log-forwarding/cloudwatch), [Sumo Logic](/log-forwarding/sumo), [Rapid7](/log-forwarding/rapid7), [CrowdStrike Falcon](/log-forwarding/falcon) | Vector |
+| [S3](/log-forwarding#aws-s3), [GCS](/log-forwarding#google-cloud-storage), [CloudWatch](/log-forwarding/cloudwatch), [Sumo Logic](/log-forwarding/sumo), [Rapid7](/log-forwarding/rapid7) | Vector |
 | [Beacon Cloud](/log-forwarding/asymptote) | Vector, set up by `beacon endpoint connect` |
 
 Vector comes with Beacon. The `.deb` and `.rpm` install it at `/opt/beacon/bin/vector`, and the tarball carries it as `beacon-vector`. Neither is on PATH by default, and neither runs until a destination needs it. `beacon endpoint connect` finds it on its own. For the other Vector destinations, run the generated `vector.toml` with `/opt/beacon/bin/vector`, or with your own Vector 0.50 or newer.
@@ -253,7 +254,24 @@ beacon:
       - file: /etc/default/beacon
 ```
 
-The file is read, not run: each line is a `KEY=VALUE` written as a shell would read it (an `export` in front, quotes around the value, and `# comments` on their own line or after the value are allowed; a value with an unquoted space or an unclosed quote is skipped with a warning naming the key), and only the install settings the script documents are taken (`BEACON_LOG_ACCESS`, `BEACON_LOG_READERS`, `BEACON_ENDPOINT_HARNESSES`, `BEACON_OTLP_GRPC_PORT`, `BEACON_OTLP_HTTP_PORT`, `BEACON_SESSION_SYNC`, `BEACON_SERVICE`, `BEACON_NO_START`, `BEACON_COLLECTOR` and the `BEACON_SPLUNK_*` settings). Because the install script runs as root, the file is ignored, with a warning, unless root owns it and no other account can write it. A variable set in the install script's environment, or passed as one of its positional arguments when you run `/opt/beacon/scripts/install-endpoint.sh` yourself, wins over the file. A key the file sets twice takes the last value, as a shell would, so appending a line overrides an earlier one. The package reads it for both of its steps, so `BEACON_ENDPOINT_HARNESSES` reaches the system install and the agent runtimes of the people it configures. The file is read on every install and upgrade, so keep it in step with what you want the endpoint to be; an unset `BEACON_LOG_ACCESS` on an upgrade keeps the mode the endpoint has.
+The file is read, not run: each line is a `KEY=VALUE` written as a shell would read it (an `export` in front, quotes around the value, and `# comments` on their own line or after the value are allowed; a value with an unquoted space or an unclosed quote is skipped with a warning naming the key), and only the install settings the script documents are taken (`BEACON_LOG_ACCESS`, `BEACON_LOG_READERS`, `BEACON_ENDPOINT_HARNESSES`, `BEACON_OTLP_GRPC_PORT`, `BEACON_OTLP_HTTP_PORT`, `BEACON_SESSION_SYNC`, `BEACON_SERVICE`, `BEACON_NO_START`, `BEACON_COLLECTOR`, `BEACON_DASHBOARD`, and the forwarding settings below). Because the install script runs as root, the file is ignored, with a warning, unless root owns it and no other account can write it. A variable set in the install script's environment, or passed as one of its positional arguments when you run `/opt/beacon/scripts/install-endpoint.sh` yourself, wins over the file. A key the file sets twice takes the last value, as a shell would, so appending a line overrides an earlier one. The package reads it for both of its steps, so `BEACON_ENDPOINT_HARNESSES` reaches the system install and the agent runtimes of the people it configures. The file is read on every install and upgrade, so keep it in step with what you want the endpoint to be; an unset `BEACON_LOG_ACCESS` on an upgrade keeps the mode the endpoint has.
+
+| Forwarding setting | Value |
+|---|---|
+| `BEACON_SPLUNK_HEC_ENDPOINT` | Optional Splunk HEC URL |
+| `BEACON_SPLUNK_HEC_TOKEN` | Optional Splunk HEC token |
+| `BEACON_SPLUNK_INDEX` | Optional Splunk index |
+| `BEACON_SPLUNK_SOURCE` | Optional Splunk source |
+| `BEACON_SPLUNK_SOURCETYPE` | Optional Splunk sourcetype |
+| `BEACON_SPLUNK_INSECURE_SKIP_VERIFY` | accepts `1`, `true`, or `yes` |
+| `BEACON_SPLUNK_CA_FILE` | Optional CA certificate path |
+| `BEACON_FALCON_HEC_ENDPOINT` | Optional Falcon LogScale HEC URL |
+| `BEACON_FALCON_HEC_TOKEN` | Optional Falcon LogScale ingest token |
+| `BEACON_FALCON_INDEX` | Optional Falcon LogScale repository |
+| `BEACON_FALCON_SOURCE` | Optional Falcon LogScale source |
+| `BEACON_FALCON_SOURCETYPE` | Optional Falcon LogScale parser or sourcetype |
+| `BEACON_FALCON_INSECURE_SKIP_VERIFY` | accepts `1`, `true`, or `yes` |
+| `BEACON_FALCON_CA_FILE` | Optional Falcon LogScale CA certificate path |
 
 ## Managing the service
 

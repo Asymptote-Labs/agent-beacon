@@ -169,13 +169,14 @@ type BudgetOverruns struct {
 }
 
 // ScanBudgetOverruns reads the git.hook_budget_exceeded events recorded at or after since in the
-// runtime log at logPath and the rotated archives kept beside it, since a busy log rotates more
-// often than the window covers. repoRoot, when set, keeps only the events of that work tree. Only
-// lines that mention the action are decoded; a file that cannot be read counts nothing.
+// runtime log at logPath and the rotated archives of its local view (writer.LocalViewLogPaths),
+// since a busy log rotates more often than the window covers. repoRoot, when set, keeps only the
+// events of that work tree. Only lines that mention the action are decoded; a file that cannot be
+// read counts nothing.
 func ScanBudgetOverruns(logPath, repoRoot string, since time.Time) BudgetOverruns {
 	summary := BudgetOverruns{Since: schema.FormatTimestamp(since)}
 	var lastAt time.Time
-	for _, path := range writer.RetainedLogPaths(logPath) {
+	for _, path := range writer.LocalViewLogPaths(logPath) {
 		scanBudgetOverrunFile(path, repoRoot, since, &summary, &lastAt)
 	}
 	return summary

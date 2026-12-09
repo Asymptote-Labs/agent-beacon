@@ -14,6 +14,10 @@ import (
 type Package struct {
 	// Ref names it as Beacon Intel looks it up: npm:<name> or pypi:<name>, without a version.
 	Ref string `json:"ref"`
+	// Version is what the command asks for, as written after the name: 1.2.3, ^1, latest for
+	// npm and uv's name@<version>, ==1.2, >=1 for a PEP 508 requirement; "" when it names none.
+	// It is in memory only, for the Socket check of installed servers: the inventory records Ref.
+	Version string `json:"-"`
 	// Private is set when the command, the server's env or its launcher's own configuration may
 	// fetch it from a registry or index other than the public one, or when Beacon could not read
 	// that configuration. Its name may then be private too.
@@ -277,8 +281,8 @@ func npmFrom(args []string, optionsAnywhere bool) (Package, bool) {
 	if !ok {
 		return Package{}, false
 	}
-	ref, ok := npmPackage(spec)
-	return Package{Ref: ref, Private: private}, ok
+	ref, version, ok := npmPackage(spec)
+	return Package{Ref: ref, Version: version, Private: private}, ok
 }
 
 // archiveSuffixes name a local package file rather than a registry package.
@@ -296,9 +300,11 @@ func isArchive(spec string) bool {
 // npmPackage reads a registry spec, <name> or <name>@<version, range or tag>. A spec that
 // fetches from anywhere else (a git or tarball URL, a file, an npm: alias) is not a public
 // registry package, and its name may be private, so ok is false.
-func npmPackage(spec string) (string, bool) {
-	spec = strings.ToLower(strings.TrimSpace(spec))
-	name, version := spec, ""
+// The name is lowercased, as the registry compares names; the version is kept as written, since
+// an npm prerelease identifier is case-sensitive (1.0.0-RC.1 is not 1.0.0-rc.1).
+func npmPackage(spec string) (ref, version string, ok bool) {
+	spec = strings.TrimSpace(spec)
+	name := spec
 	if strings.HasPrefix(spec, "@") {
 		if at := strings.Index(spec[1:], "@"); at >= 0 {
 			name, version = spec[:at+1], spec[at+2:]
@@ -306,13 +312,14 @@ func npmPackage(spec string) (string, bool) {
 	} else if at := strings.Index(spec, "@"); at >= 0 {
 		name, version = spec[:at], spec[at+1:]
 	}
-	if strings.ContainsAny(version, ":/\\") || isArchive(name) || isArchive(version) {
-		return "", false
+	name = strings.ToLower(name)
+	if strings.ContainsAny(version, ":/\\") || isArchive(name) || isArchive(strings.ToLower(version)) {
+		return "", "", false
 	}
 	if !npmName.MatchString(name) || len(name) > 214 {
-		return "", false
+		return "", "", false
 	}
-	return "npm:" + name, true
+	return "npm:" + name, version, true
 }
 
 func pypiFrom(args []string) (Package, bool) {
@@ -320,30 +327,47 @@ func pypiFrom(args []string) (Package, bool) {
 	if !ok {
 		return Package{}, false
 	}
-	ref, ok := pypiPackage(spec)
-	return Package{Ref: ref, Private: private}, ok
+	ref, version, ok := pypiPackage(spec)
+	return Package{Ref: ref, Version: version, Private: private}, ok
 }
 
 // pypiPackage reads a PEP 508 requirement for a registry package, or uv's <name>@<version>
 // (and @latest). A direct reference (name @ url), a URL, a path or a local wheel or sdist is
 // not a public PyPI package, and its name may be private, so ok is false.
-func pypiPackage(spec string) (string, bool) {
+func pypiPackage(spec string) (ref, version string, ok bool) {
 	spec = strings.ToLower(strings.TrimSpace(spec))
-	if name, version, ok := strings.Cut(spec, "@"); ok {
-		if version == "" || strings.ContainsAny(name, " \t") || strings.ContainsAny(version, ":/\\ \t@") {
-			return "", false
+	if name, v, found := strings.Cut(spec, "@"); found {
+		if v == "" || strings.ContainsAny(name, " \t") || strings.ContainsAny(v, ":/\\ \t@") {
+			return "", "", false
 		}
-		spec = name
+		spec, version = name, v
 	}
 	if strings.ContainsAny(spec, "/\\") || strings.Contains(spec, "://") || strings.HasPrefix(spec, "git+") || isArchive(spec) {
-		return "", false
+		return "", "", false
 	}
 	if cut := strings.IndexAny(spec, "[=<>!~; "); cut >= 0 {
+		if version == "" {
+			version = requirementVersion(spec[cut:])
+		}
 		spec = spec[:cut]
 	}
 	// Lowercased only, as the index keys packages: registries list a name as it was published.
 	if !pypiName.MatchString(spec) || len(spec) > 100 {
-		return "", false
+		return "", "", false
 	}
-	return "pypi:" + spec, true
+	return "pypi:" + spec, version, true
+}
+
+// requirementVersion is the version specifier of what follows a PEP 508 requirement's name:
+// its extras and environment marker left out, so [cli]==1.2; python_version>"3" is ==1.2.
+func requirementVersion(rest string) string {
+	if strings.HasPrefix(rest, "[") {
+		end := strings.Index(rest, "]")
+		if end < 0 {
+			return ""
+		}
+		rest = rest[end+1:]
+	}
+	rest, _, _ = strings.Cut(rest, ";")
+	return strings.TrimSpace(rest)
 }

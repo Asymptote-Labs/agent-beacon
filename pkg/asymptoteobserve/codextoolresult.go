@@ -1,7 +1,6 @@
 package asymptoteobserve
 
 import (
-	"encoding/json"
 	"strconv"
 	"strings"
 )
@@ -82,7 +81,7 @@ const codexViewImageTool = "view_image"
 func NormalizeCodexToolResult(r CodexToolResult) CodexToolResultFields {
 	name := strings.TrimSpace(r.Name)
 	namespace := strings.TrimSpace(r.Namespace)
-	args := codexArguments(r.Arguments)
+	args := DecodeToolArguments(r.Arguments)
 	out := CodexToolResultFields{Severity: SeverityInfo}
 	if r.Failed {
 		out.Severity = SeverityMedium
@@ -192,23 +191,6 @@ func codexExitCode(output string) (int, bool) {
 		}
 	}
 	return 0, false
-}
-
-// codexArguments is the argument object decoded, when the runtime reported it as JSON text.
-func codexArguments(args interface{}) interface{} {
-	text, ok := args.(string)
-	if !ok {
-		return args
-	}
-	text = strings.TrimSpace(text)
-	if text == "" {
-		return nil
-	}
-	var decoded interface{}
-	if json.Unmarshal([]byte(text), &decoded) == nil {
-		return decoded
-	}
-	return text
 }
 
 // codexCommandLine is a shell tool's command line: the command argument, or the input itself for

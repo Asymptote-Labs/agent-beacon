@@ -1,0 +1,12 @@
+# Metadata hash {{METADATA_HASH}}: digests, sizes and ids are written so that nobody without this
+# endpoint's key can test a guessed text against them. The key is alone on its line and nothing on
+# the line can fail: Vector prints the source line of an expression that fails, which here would
+# be the key.
+key = "{{METADATA_HASH_SECRET}}"
+# event.id becomes a UUID-shaped (version 8) HMAC of itself, in keyed and omit modes alike: still
+# unique and the same on every upload, so deduplication by id keeps working, but no longer
+# something a guessed event reproduces.
+if is_string(event.event.id) && event.event.id != "" {
+  id = encode_base16(hmac("event.id:" + string!(event.event.id), key))
+  event.event.id = slice!(id, 0, 8) + "-" + slice!(id, 8, 12) + "-8" + slice!(id, 13, 16) + "-a" + slice!(id, 17, 20) + "-" + slice!(id, 20, 32)
+}

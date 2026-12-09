@@ -760,11 +760,13 @@ const inventoryViewLabels = {
 const inventoryRuntimeLogos = {
   antigravity: "/runtime-logos/antigravity.png",
   antigravity_cli: "/runtime-logos/antigravity.png",
+  chatgpt_desktop: "/runtime-logos/chatgpt.svg",
   chatgpt_web: "/runtime-logos/chatgpt.svg",
   claude: "/runtime-logos/claude-code.png",
   claude_code: "/runtime-logos/claude-code.png",
   claude_cowork: "/runtime-logos/claude-code.png",
   claude_web: "/runtime-logos/claude-code.png",
+  claude_desktop: "/runtime-logos/claude-code.png",
   cline: "/runtime-logos/cline.png",
   cline_cli: "/runtime-logos/cline.png",
   codex: "/runtime-logos/codex.png",
@@ -1657,6 +1659,7 @@ function captureMethodLabel(value) {
     plugin: "Plugin",
     poll: "Poll",
     gateway: "Gateway",
+    proxy: "Network proxy",
   };
   return labels[String(value).toLowerCase()] || value;
 }
@@ -2152,6 +2155,8 @@ function harnessLabel(value) {
     cursor: "Cursor",
     claude_code: "Claude Code",
     claude_web: "Claude Web",
+    claude_desktop: "Claude Desktop",
+    chatgpt_desktop: "ChatGPT Desktop",
     codex_cli: "Codex CLI",
     codex_desktop: "Codex Desktop",
     copilot_cli: "GitHub Copilot CLI",
@@ -2460,6 +2465,7 @@ function renderTokensPage(report, session) {
   renderUsageGroupRows("#token-users", report.by_user || []);
   renderUsageGroupRows("#token-runs", report.by_run || []);
   renderUsageGroupRows("#token-harnesses", report.by_harness || []);
+  renderUsageGroupRows("#token-repositories", report.by_repository || []);
   renderSessionDetail(report.session_detail, session);
 }
 
@@ -3223,7 +3229,7 @@ function renderMemoryTable(selector, items, rowFn) {
   if (!items.length) {
     const row = document.createElement("tr");
     const cell = document.createElement("td");
-    cell.colSpan = 5;
+    cell.colSpan = tbody.closest("table")?.querySelectorAll("thead th").length || 1;
     cell.className = "muted";
     cell.textContent = "No records yet.";
     row.append(cell);

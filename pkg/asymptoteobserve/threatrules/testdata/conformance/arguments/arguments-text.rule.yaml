@@ -1,0 +1,59 @@
+id: conformance-arguments-text
+version: 1
+spec: threat-rules/v2.2
+title: Arguments that are not a JSON object
+description: >
+  Conformance for e.gen_ai.tool.call.arguments_text (spec v2.2): text that is not JSON, such as
+  a free-form tool's input or JSON text a writer cut short, is used as is, trimmed; JSON text
+  that is one string is that string; a credential is redacted as the writers redact it.
+severity: info
+status: stable
+posture: detect
+match: >
+  e.gen_ai.tool.call.arguments_text == 'SELECT 1; --' ||
+  e.gen_ai.tool.call.arguments_text.startsWith('{"token":"[REDACTED')
+
+emit:
+  reason: "Arguments read"
+
+tests:
+  - name: free_text
+    verdict: match
+    events:
+      - event: { action: mcp.tool_invoked, category: mcp }
+        mcp: { server: db, tool: sql }
+        gen_ai:
+          tool:
+            name: mcp__db__sql
+            call: { id: c1, arguments: "  SELECT 1; --\n" }
+        session: { id: s1 }
+  - name: json_string
+    verdict: match
+    events:
+      - event: { action: mcp.tool_invoked, category: mcp }
+        mcp: { server: db, tool: sql }
+        gen_ai:
+          tool:
+            name: mcp__db__sql
+            call: { id: c1, arguments: '"SELECT 1; --"' }
+        session: { id: s1 }
+  - name: credential_redacted
+    verdict: match
+    events:
+      - event: { action: mcp.tool_invoked, category: mcp }
+        mcp: { server: db, tool: login }
+        gen_ai:
+          tool:
+            name: mcp__db__login
+            call: { id: c1, arguments: { token: "ghp_0123456789abcdefghijklmnopqrstuvwxyz" } }
+        session: { id: s1 }
+  - name: json_null
+    verdict: no_match
+    events:
+      - event: { action: mcp.tool_invoked, category: mcp }
+        mcp: { server: db, tool: sql }
+        gen_ai:
+          tool:
+            name: mcp__db__sql
+            call: { id: c1, arguments: "null" }
+        session: { id: s1 }

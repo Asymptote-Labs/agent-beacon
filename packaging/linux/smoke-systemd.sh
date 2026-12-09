@@ -46,12 +46,13 @@ cleanup() { docker rm -f "$CONTAINER" >/dev/null 2>&1 || true; }
 trap cleanup EXIT INT TERM
 cleanup
 
-# Pulled prebuilt when BEACON_SMOKE_REGISTRY is set, built from smoke/systemd.Dockerfile otherwise.
-IMAGE="$(sh "$ROOT_DIR/packaging/linux/smoke/image.sh" systemd)"
+# Pulled prebuilt when BEACON_SMOKE_REGISTRY is set, built from smoke/systemd.Dockerfile otherwise,
+# for the architecture of the binaries it mounts.
+IMAGE="$(BEACON_SMOKE_PLATFORM="linux/$ARCH" sh "$ROOT_DIR/packaging/linux/smoke/image.sh" systemd)"
 echo "image: $IMAGE ($ARCH)"
 
 echo "starting systemd container"
-docker run -d --name "$CONTAINER" --privileged --cgroupns=host \
+docker run -d --name "$CONTAINER" --platform "linux/$ARCH" --privileged --cgroupns=host \
   -v /sys/fs/cgroup:/sys/fs/cgroup:rw --tmpfs /run --tmpfs /run/lock \
   -v "$BEACON_BIN":/beacon/beacon:ro \
   -v "$COLLECTOR_BIN":/beacon/beacon-otelcol:ro \

@@ -29,6 +29,7 @@ const redactedValue = "[REDACTED]"
 // redactLabel ends in a credential marker. Short _PASS names must look like environment
 // variables; _PWD is limited to known password namespaces because it also means working directory.
 const redactPasswordNamespaces = `DB|DATABASE|MYSQL|MARIADB|PG|POSTGRES|POSTGRESQL|REDIS|SMTP`
+
 // Consume dot/hyphen qualifiers so the fast gate can match from the first label boundary.
 const redactPasswordEnv = `(?:[A-Za-z0-9_.-]*?[.-])?(?:(?-i:[A-Z][A-Z0-9_]*_PASS)|(?i:(?:` + redactPasswordNamespaces + `)_PASS|(?:` + redactPasswordNamespaces + `)_PWD))`
 const redactLabel = `(?:[A-Za-z0-9_.-]*?(?:api[_-]?key|access[_-]?key|secret[_-]?key|private[_-]?key|client[_-]?secret|` +

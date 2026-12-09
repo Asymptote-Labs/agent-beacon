@@ -82,7 +82,7 @@ func CandidateFromEvaluation(eval asymptoteobserve.LearningEvaluationV1) (asympt
 		Title:              title,
 		Body:               body,
 		Applicability:      candidateApplicability(eval),
-		Tags:               candidateTags(eval, kind),
+		Tags:               defaultTags(kind, eval.Trace.Harness.Name),
 		Project:            eval.Project,
 		SourceEvaluationID: eval.ID,
 		Evidence: []asymptoteobserve.LearningEvidenceV1{
@@ -111,19 +111,6 @@ type ApprovalEdits struct {
 	Tags          []string
 }
 
-// ValidMemoryKind reports whether kind is one of the memory kinds Beacon defines.
-func ValidMemoryKind(kind string) bool {
-	switch kind {
-	case asymptoteobserve.LearningMemoryKindWorkflow,
-		asymptoteobserve.LearningMemoryKindCorrection,
-		asymptoteobserve.LearningMemoryKindDebuggingPattern,
-		asymptoteobserve.LearningMemoryKindGotcha,
-		asymptoteobserve.LearningMemoryKindConvention:
-		return true
-	}
-	return false
-}
-
 func ApproveCandidate(store *Store, id, reason string) (asymptoteobserve.LearningCandidateV1, asymptoteobserve.LearningMemoryV1, error) {
 	return ApproveCandidateWithEdits(store, id, reason, ApprovalEdits{})
 }
@@ -131,7 +118,7 @@ func ApproveCandidate(store *Store, id, reason string) (asymptoteobserve.Learnin
 func ApproveCandidateWithEdits(store *Store, id, reason string, edits ApprovalEdits) (asymptoteobserve.LearningCandidateV1, asymptoteobserve.LearningMemoryV1, error) {
 	kind := strings.TrimSpace(edits.Kind)
 	if kind != "" && !ValidMemoryKind(kind) {
-		return asymptoteobserve.LearningCandidateV1{}, asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("unknown memory kind %q (want workflow, correction, debugging_pattern, gotcha, or convention)", kind)
+		return asymptoteobserve.LearningCandidateV1{}, asymptoteobserve.LearningMemoryV1{}, unknownMemoryKind(kind)
 	}
 	db, err := store.db()
 	if err != nil {
@@ -356,17 +343,27 @@ func candidateBody(eval asymptoteobserve.LearningEvaluationV1) string {
 	return strings.Join(lines, "\n")
 }
 
+// What Beacon fills in when nobody gave an applicability or tags. Search leaves out the sentences
+// and the beacon tag, which nearly every record carries (searchText).
+const (
+	defaultTaskApplicability     = "When a future agent works on a similar task in this project."
+	defaultWorkflowApplicability = "When a future agent in this project hits a similar workflow, regardless of harness."
+	beaconTag                    = "beacon"
+)
+
 func candidateApplicability(eval asymptoteobserve.LearningEvaluationV1) string {
 	if eval.Trace.Harness.Name == "" {
-		return "When a future agent works on a similar task in this project."
+		return defaultTaskApplicability
 	}
-	return "When a future agent in this project hits a similar workflow, regardless of harness."
+	return defaultWorkflowApplicability
 }
 
-func candidateTags(eval asymptoteobserve.LearningEvaluationV1, kind string) []string {
-	tags := []string{"beacon", kind}
-	if eval.Trace.Harness.Name != "" {
-		tags = append(tags, eval.Trace.Harness.Name)
+// defaultTags are the tags a record gets when nobody gave any: beacon, the kind and, when known,
+// the harness the lesson came from.
+func defaultTags(kind, harness string) []string {
+	tags := []string{beaconTag, kind}
+	if harness != "" {
+		tags = append(tags, harness)
 	}
 	return tags
 }

@@ -51,14 +51,15 @@ type fileCheckpoint struct {
 	archive int
 }
 
-// snapshotLogFiles opens every file of a runtime log while holding the writers' lock shared, so no
-// rotation can land between listing the files and opening them. The files are read after the lock
-// is released, each up to the size it had here.
+// snapshotLogFiles opens every file the rotation keeps of a runtime log (retainedSources), not
+// only the local view, while holding the writers' lock shared, so no rotation can land between
+// listing the files and opening them. The files are read after the lock is released, each up to
+// the size it had here, and a catch-up reads only what each gained since the last one.
 func snapshotLogFiles(logPath string) ([]logFile, error) {
 	unlock := lockLogShared(logPath)
 	defer unlock()
 	var files []logFile
-	for _, source := range eventSources(logPath) {
+	for _, source := range retainedSources(logPath) {
 		f, err := openLogFile(source.path)
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
@@ -414,8 +415,8 @@ const historyFlushEvery = 4096
 
 func newHistoryPass(tx *sql.Tx, sourceID int64) (*historyPass, error) {
 	insertEvent, err := tx.Prepare(`INSERT INTO events (source_id, file_key, offset, record_id, line_no, idless, trace_key, seq, event_type, event_id, ts_ns,
-			ord_ts, ord_seq, span_id, parent_span_id, otel_trace_id, span_name, hay, line)
-		VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ord_ts, ord_seq, span_id, parent_span_id, otel_trace_id, span_name, hay, line, raw_keys_version)
+		VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (source_id, file_key, offset) DO NOTHING`)
 	if err != nil {
 		return nil, err
@@ -538,7 +539,7 @@ func (p *historyPass) add(fileKey string, offset int64, record EventRecord) erro
 		idless = 1
 	}
 	result, err := p.insertEvent.Exec(p.sourceID, fileKey, offset, record.ID, record.Line, idless, row.traceKey, row.eventType, row.eventID, row.tsNS,
-		row.order.ts, int64(row.order.seq), row.spanID, row.parentSpanID, row.otelTraceID, row.spanName, row.hay, compressLine(stored))
+		row.order.ts, int64(row.order.seq), row.spanID, row.parentSpanID, row.otelTraceID, row.spanName, row.hay, compressLine(stored), historyRawKeysVersion)
 	if err != nil {
 		return err
 	}

@@ -40,7 +40,7 @@ Runtime log: ~/.beacon/endpoint/logs/runtime.jsonl
 ```
 </Accordion>
 
-By default, the dashboard binds to a loopback address and reads the configured runtime log plus its numbered local archives. It is intended for local investigation, not remote administration.
+By default, the dashboard binds to a loopback address and reads the configured runtime log plus its five newest numbered archives, about 60 MiB. It is intended for local investigation, not remote administration.
 
 Open the URL exactly as printed: it carries a secret for this run, and the dashboard refuses
 requests without it ([access control](/cli/dashboard#access-control)).
