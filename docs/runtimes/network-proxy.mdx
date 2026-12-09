@@ -1,0 +1,91 @@
+---
+title: "Claude desktop (network proxy)"
+description: "Record Claude desktop and claude.ai chats on a Mac with beacon-netd, Beacon's network proxy"
+---
+
+## Runtime overview
+
+The Claude desktop app has no hooks, plugins or session store Beacon can read. `beacon-netd`, Beacon's network proxy, records its conversations from the app's own traffic instead, and records claude.ai in any browser the same way. Each turn becomes prompt, reasoning, tool and response events in the runtime log, attributed to the account and app that sent it.
+
+Support is in beta, on macOS with a system install of the signed package. Claude's chat API is private and undocumented, so a change on Anthropic's side can stop capture until Beacon is updated. When that happens, `proxy.chat_unrecorded` events say so (see [Events](#events)).
+
+## How it works
+
+- **Only claude.ai is decrypted.** The Mac's proxy settings send connections to claude.ai to `beacon-netd` on `127.0.0.1:8899` and every other site directly, as before. If `beacon-netd` stops, apps connect directly too.
+- **A certificate authority made on the Mac.** To read claude.ai traffic, `beacon-netd` completes the app's encrypted connection itself with a certificate its own certificate authority signs, and opens its own connection to claude.ai. The authority is created on the Mac when you enable `beacon-netd`. It can sign certificates only for claude.ai, only for TLS servers, and never for an IP address, and macOS enforces those limits. Its key is readable only by root.
+- **Traffic passes unchanged.** Requests and replies are relayed as they are. A streamed reply is forwarded piece by piece as it arrives.
+- **Which app and which person.** For each connection, `beacon-netd` asks the macOS kernel which account owns it and which program opened it. A program inside `Claude.app` is the desktop app (`claude_desktop`). Anything else, a browser for example, is claude.ai on the web (`claude_web`).
+- **The port is always held.** launchd keeps `beacon-netd`'s port bound for as long as the service is installed, including while it restarts or is upgraded, so no other account on the Mac can take it.
+- **An app that refuses the certificate keeps working.** An app that checks for Anthropic's own certificate is tunneled without being read for 24 hours, and a `proxy.bypassed` event records it.
+- **Only this Mac's turns.** A reply is recorded only for a prompt sent from this Mac. The desktop app also shows replies to prompts sent from your phone or another computer, and those are not recorded here.
+
+## Prerequisites
+
+- macOS on Apple Silicon, with Beacon installed system-wide from the signed package. See [macOS](/platforms/macos).
+- No network service already uses a proxy or a proxy configuration (PAC) file. `beacon-netd` refuses to share a service with another proxy, and changes nothing in that case.
+- An administrator at the Mac. macOS asks the person enabling `beacon-netd` to approve trusting its certificate authority.
+
+## Turn it on
+
+```bash
+sudo beacon endpoint proxy enable --system
+```
+
+The command explains what it is about to change and asks for confirmation. It then:
+
+1. creates the certificate authority and trusts it in the System keychain for TLS;
+2. installs and starts `beacon-netd` as a system service;
+3. points the automatic proxy configuration of every enabled network service at it.
+
+If any step fails, the ones before it are undone. When it finishes, **quit and reopen Claude and your browsers** so they pick up the proxy.
+
+A network service that will not take a proxy configuration is reported and left alone. Some VPN apps' services are like this, and traffic through them is not recorded.
+
+Check it with:
+
+```bash
+beacon endpoint proxy status --system
+```
+
+## Turn it off
+
+```bash
+sudo beacon endpoint proxy disable --system
+```
+
+This puts back each network service's proxy configuration as it was, stops and removes `beacon-netd`, and removes the certificate authority and the trust in it. Uninstalling Beacon does the same.
+
+## Events
+
+One Claude turn produces:
+
+| Event | When |
+|-------|------|
+| `prompt.submitted` | The prompt is sent. It carries the prompt text, model and conversation |
+| `agent.reasoning` | The reply finishes, when Claude showed summaries of its reasoning |
+| `tool.invoked` | The reply finishes, once per tool Claude used, such as web search or a connector, with its call id and the input Claude showed |
+| `agent.response.completed` | The reply finishes. It carries the answer text |
+
+Events carry `harness.collection_method` of `proxy`, the conversation id as `session.id`, the prompt's id as `prompt.id`, the app's path in `harness.executable_path` and its version in `harness.version`. `user` is the account the kernel names as the owner of the app's connection. Headers, cookies and session tokens never reach an event.
+
+`beacon-netd` also records two events about itself:
+
+| Event | When |
+|-------|------|
+| `proxy.bypassed` | An app refused `beacon-netd`'s certificate, so its claude.ai traffic is not read for 24 hours |
+| `proxy.chat_unrecorded` | A chat request or reply could not be read, so its turn is not recorded. `error.type` is `unreadable` or `unsupported_encoding`. At most one per app and reason an hour |
+
+## Limits
+
+- **macOS only, system installs only.** Linux, Windows and user-mode installs are not supported.
+- **ChatGPT desktop is not covered.** Its chat runs in a helper that ignores the Mac's proxy settings.
+- **Firefox** uses its own certificate store and refuses the certificate authority unless `security.enterprise_roots.enabled` is on. Firefox's claude.ai traffic is then tunneled and recorded as `proxy.bypassed`.
+- **No token usage.** Claude's chat traffic carries no token counts.
+- **The browser extension.** If the [browser extension](/runtimes/browser-extension) also records claude.ai, a turn can be recorded twice, once with collection method `otlp` and once with `proxy`. Use one of them for claude.ai.
+- **The certificate authority lasts two years.** `beacon endpoint doctor` warns 30 days before it expires. Disable and enable `beacon-netd` to make a new one.
+
+## Troubleshooting
+
+`beacon endpoint doctor --system` includes a `network_proxy` check. It reports a service that is not running, a certificate authority that is no longer trusted, a network service that no longer uses the proxy, and a certificate authority close to expiry, each with the command that fixes it. Restoring trust or proxy settings changes them for every account on the Mac, so doctor never does it itself. Run `sudo beacon endpoint proxy enable --system` again: it keeps what it recorded the first time about each network service.
+
+The service's own log is `/Library/Logs/Beacon/com.beacon.endpoint.netd.err`.

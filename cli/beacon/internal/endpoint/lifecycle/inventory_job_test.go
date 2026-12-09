@@ -414,11 +414,12 @@ func TestStableProgramPathPrefersTheLinkedHomebrewBinary(t *testing.T) {
 // with them, and must not reach for /Library.
 func TestUserUninstallLeavesScriptForwardersAlone(t *testing.T) {
 	testenv.SetHome(t, t.TempDir())
-	old, oldSentinel := removeScriptForwarders, removeSentinelForwarder
-	called, sentinelCalled := false, false
+	old, oldSentinel, oldNetd := removeScriptForwarders, removeSentinelForwarder, removeNetd
+	called, sentinelCalled, netdCalled := false, false, false
 	removeScriptForwarders = func(bool) error { called = true; return nil }
 	removeSentinelForwarder = func(bool) error { sentinelCalled = true; return nil }
-	t.Cleanup(func() { removeScriptForwarders, removeSentinelForwarder = old, oldSentinel })
+	removeNetd = func() error { netdCalled = true; return nil }
+	t.Cleanup(func() { removeScriptForwarders, removeSentinelForwarder, removeNetd = old, oldSentinel, oldNetd })
 	if err := Uninstall(UninstallOptions{UserMode: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -428,6 +429,9 @@ func TestUserUninstallLeavesScriptForwardersAlone(t *testing.T) {
 	if sentinelCalled {
 		t.Fatal("a user-mode uninstall removed the system Sentinel forwarder")
 	}
+	if netdCalled {
+		t.Fatal("a user-mode uninstall disabled the system beacon-netd")
+	}
 }
 
 // Repair tears the endpoint down and installs it again, and Install never recreates the S3, GCS or
@@ -436,7 +440,7 @@ func TestUserUninstallLeavesScriptForwardersAlone(t *testing.T) {
 func TestRepairTeardownKeepsScriptForwarders(t *testing.T) {
 	opts := repairUninstallOptions(InstallOptions{UserMode: false})
 	if !opts.KeepForwarders {
-		t.Fatal("repair's uninstall step must keep the package-helper forwarders")
+		t.Fatal("repair's uninstall step must keep the package-helper forwarders, and beacon-netd, which only enable can set up again")
 	}
 	if !opts.KeepConfig || !opts.KeepLogs || !opts.KeepUpdater {
 		t.Fatalf("repair's uninstall step changed what it keeps: %+v", opts)

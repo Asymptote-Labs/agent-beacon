@@ -31,6 +31,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/integrations/openclaw"
 	endpointinventory "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/inventory"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lifecycle"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/netd"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sysacl"
@@ -199,6 +200,9 @@ func buildDoctorResult(status lifecycle.Status, generatedAt time.Time) doctorRes
 	}
 	if check, ok := metadataHashKeyCheck(status.RuntimeLog.EffectiveUserMode); ok {
 		checks = append(checks, check)
+	}
+	if status.Netd != nil {
+		checks = append(checks, netdCheck(*status.Netd))
 	}
 	var spoolRoots []string
 	if cfg, err := endpointconfig.Load(status.RuntimeLog.EffectiveUserMode); err == nil {
@@ -1315,6 +1319,42 @@ func serviceCheck(status lifecycle.Status) diagnostics.Check {
 	return diagnostics.Check{Name: "service", Status: diagnostics.StatusWarn, Severity: diagnostics.SeverityMedium, Message: status.Service.Message, Evidence: "service_not_loaded", Action: doctorRepairCommand(status.RuntimeLog.EffectiveUserMode)}
 }
 
+// netdCheck reports an enabled beacon-netd that has lost what it needs to record chats: its
+// service, its CA's trust, or a network service's proxy settings. Only enable can restore the trust
+// and proxy settings, since macOS asks a person to approve a trust change.
+func netdCheck(st netd.Status) diagnostics.Check {
+	check := diagnostics.Check{Name: "network_proxy", Target: netd.Label}
+	var missing []string
+	for _, s := range st.Services {
+		if !s.Proxy {
+			missing = append(missing, s.Name)
+		}
+	}
+	switch {
+	case !st.Service.Running || !st.Answering:
+		check.Status, check.Severity, check.Evidence = diagnostics.StatusFail, diagnostics.SeverityHigh, "netd_not_running"
+		check.Message = "beacon-netd is enabled but not answering; Claude desktop and claude.ai chats are not recorded"
+		check.Action = "sudo beacon endpoint repair --system"
+	case !st.CATrusted:
+		check.Status, check.Severity, check.Evidence = diagnostics.StatusFail, diagnostics.SeverityHigh, "netd_ca_untrusted"
+		check.Message = "beacon-netd's certificate authority is no longer trusted, so apps refuse it and their chats are not recorded"
+		check.Action = "sudo beacon endpoint proxy enable --system"
+	case len(missing) > 0:
+		check.Status, check.Severity, check.Evidence = diagnostics.StatusWarn, diagnostics.SeverityMedium, "netd_proxy_settings_missing"
+		check.Message = "these network services do not use beacon-netd, so chats over them are not recorded: " + strings.Join(missing, ", ")
+		check.Action = "sudo beacon endpoint proxy enable --system"
+	case st.State != nil && time.Until(st.State.CA.NotAfter) < 30*24*time.Hour:
+		check.Status, check.Severity, check.Evidence = diagnostics.StatusWarn, diagnostics.SeverityMedium, "netd_ca_expiring"
+		check.Message = "beacon-netd's certificate authority expires on " + st.State.CA.NotAfter.Format("2006-01-02") +
+			"; disable and enable beacon-netd to make a new one"
+		check.Action = "sudo beacon endpoint proxy disable --system && sudo beacon endpoint proxy enable --system"
+	default:
+		check.Status, check.Severity, check.Evidence = diagnostics.StatusOK, diagnostics.SeverityInfo, "netd_running"
+		check.Message = "beacon-netd is recording Claude desktop and claude.ai chats"
+	}
+	return check
+}
+
 func lastEventCheck(status lifecycle.Status) diagnostics.Check {
 	if status.LastEvent != "" {
 		return diagnostics.Check{Name: "last_event", Target: status.LogPath, Status: diagnostics.StatusOK, Severity: diagnostics.SeverityInfo, Message: "runtime log has events", Evidence: "last_event_present"}
@@ -1695,6 +1735,10 @@ func planDoctorFixes(result doctorResult, status lifecycle.Status) doctorFixPlan
 		// A rule file that does not load is the operator's to fix or remove; doctor names them.
 		case "rules_store":
 			addSkip(plannedAction{Action: "manual_fix", Target: check.Target, Message: check.Action})
+		// Restoring beacon-netd's trust or proxy settings changes them for every account, which
+		// needs the consent enable asks for; doctor names the command and never runs it.
+		case "network_proxy":
+			addSkip(plannedAction{Action: "manual_fix", Target: check.Target, Message: "run " + check.Action})
 		case "config", "config_valid":
 			if check.Status == diagnostics.StatusFail {
 				addSkip(plannedAction{Action: "manual_fix", Target: check.Target, Message: "review endpoint config or run " + doctorInstallCommand(status.RuntimeLog.EffectiveUserMode)})

@@ -302,6 +302,7 @@ func runEndpointInstall(cmd *cobra.Command, args []string) error {
 	reportLogAccess(details, result)
 	reportManagedForwarder(details, cmd.ErrOrStderr(), result.ManagedForwarder)
 	reportSentinelForwarder(details, cmd.ErrOrStderr(), result.SentinelForwarder)
+	reportNetd(details, cmd.ErrOrStderr(), result.Netd)
 	printLingerGap(cmd.ErrOrStderr(), result)
 	reportExcerptPlanError(cmd.ErrOrStderr(), result)
 	installHookTargetsFromEndpointInstall(details, cmd.ErrOrStderr(), selection.Hooks)
@@ -498,6 +499,9 @@ func writeEndpointStatus(w io.Writer, status lifecycle.Status) error {
 	if status.SentinelForwarder != nil {
 		fmt.Fprintln(w, sentinelForwarderStatusLine(*status.SentinelForwarder))
 	}
+	if status.Netd != nil {
+		fmt.Fprintln(w, netdStatusLine(*status.Netd))
+	}
 	otherForwarders := len(status.ScriptForwarders) > 0 || status.SentinelForwarder != nil
 	if line := cloudStatusLine(status.ManagedIngest, endpointUserMode(), otherForwarders); line != "" {
 		fmt.Fprintln(w, line)
@@ -674,6 +678,7 @@ func runEndpointRepair(cmd *cobra.Command, args []string) error {
 	reportLogAccess(os.Stdout, result)
 	reportManagedForwarder(os.Stdout, cmd.ErrOrStderr(), result.ManagedForwarder)
 	reportSentinelForwarder(os.Stdout, cmd.ErrOrStderr(), result.SentinelForwarder)
+	reportNetd(os.Stdout, cmd.ErrOrStderr(), result.Netd)
 	printLingerGap(cmd.ErrOrStderr(), result)
 	reportExcerptPlanError(cmd.ErrOrStderr(), result)
 	installHookTargetsFromEndpointInstall(os.Stdout, cmd.ErrOrStderr(), selection.Hooks)

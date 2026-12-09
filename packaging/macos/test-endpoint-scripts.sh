@@ -245,7 +245,11 @@ cat >"$PKG_TEST_ROOT/vector" <<'STUB'
 #!/bin/sh
 echo vector
 STUB
-chmod +x "$PKG_TEST_ROOT/cli/beacon/beacon" "$PKG_TEST_ROOT/collector-builder/dist/beacon-otelcol/darwin_arm64/beacon-otelcol" "$PKG_TEST_ROOT/vector"
+cat >"$PKG_TEST_ROOT/beacon-netd" <<'STUB'
+#!/bin/sh
+echo beacon-netd
+STUB
+chmod +x "$PKG_TEST_ROOT/cli/beacon/beacon" "$PKG_TEST_ROOT/collector-builder/dist/beacon-otelcol/darwin_arm64/beacon-otelcol" "$PKG_TEST_ROOT/vector" "$PKG_TEST_ROOT/beacon-netd"
 cat >"$PKG_TEST_BIN/git" <<'STUB'
 #!/bin/sh
 echo test-version
@@ -285,14 +289,19 @@ OUT_DIR="$PKG_TEST_OUT" \
 BEACON_BIN="$PKG_TEST_ROOT/cli/beacon/beacon" \
 BEACON_COLLECTOR="$PKG_TEST_ROOT/collector-builder/dist/beacon-otelcol/darwin_arm64/beacon-otelcol" \
 BEACON_VECTOR_BIN="$PKG_TEST_ROOT/vector" \
+BEACON_NETD_BIN="$PKG_TEST_ROOT/beacon-netd" \
 BEACON_APP_SIGN_IDENTITY="Developer ID Application: Example Corp (TEAMID)" \
 PKG_SIGN_IDENTITY="Developer ID Installer: Example Corp (TEAMID)" \
 PKG_TEST_LOG="$PKG_TEST_LOG" \
 PKG_CODESIGN_LOG="$PKG_CODESIGN_LOG" \
 "$PKG_BUILD_SCRIPT" >/dev/null
 
-if [ "$(wc -l < "$PKG_CODESIGN_LOG" | tr -d ' ')" != "3" ]; then
-  echo "expected codesign to sign beacon, beacon-otelcol, and vector" >&2
+if [ "$(wc -l < "$PKG_CODESIGN_LOG" | tr -d ' ')" != "4" ]; then
+  echo "expected codesign to sign beacon, beacon-otelcol, vector, and beacon-netd" >&2
+  exit 1
+fi
+if ! grep -q '/opt/beacon/bin/beacon-netd' "$PKG_CODESIGN_LOG"; then
+  echo "expected codesign to sign /opt/beacon/bin/beacon-netd" >&2
   exit 1
 fi
 if ! grep -q -- '--options runtime' "$PKG_CODESIGN_LOG"; then
@@ -1521,13 +1530,22 @@ for expected in \
   'endpoint inventory install-daemon --system' \
   'endpoint sessions install-daemon --system' \
   'endpoint asymptote reconcile --system' \
-  'endpoint sentinel forwarder reconcile --system'
+  'endpoint sentinel forwarder reconcile --system' \
+  'endpoint proxy reconcile --system'
 do
   if ! grep -qxF "$expected" "$POSTINSTALL_BEACON_LOG"; then
     echo "postinstall should run: $expected" >&2
     exit 1
   fi
 done
+
+# beacon-netd stays loaded through an upgrade: launchd holds the port every account's proxy
+# settings point at only while its job is loaded, so preinstall must never boot it out.
+if grep -q 'com.beacon.endpoint.netd' "$ROOT_DIR/packaging/macos/scripts/preinstall" &&
+  grep -v '^[[:space:]]*#' "$ROOT_DIR/packaging/macos/scripts/preinstall" | grep -q 'com.beacon.endpoint.netd'; then
+  echo "preinstall must not boot out beacon-netd" >&2
+  exit 1
+fi
 
 # A forwarder that never comes back fails the install loudly instead of leaving it stopped.
 rm -rf "$POSTINSTALL_STATE" "$POSTINSTALL_DAEMONS"/*.plist
