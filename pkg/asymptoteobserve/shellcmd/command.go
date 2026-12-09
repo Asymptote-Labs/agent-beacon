@@ -342,7 +342,7 @@ var (
 	// whether that command is allowed and does not run it. -e (sudoedit) edits its operands,
 	// and -K, -V and -h take no command.
 	wrapperSudo = wrapperSpec{
-		optionSpec: optionSpec{short: "CDghpRTtUu", long: []string{
+		optionSpec: optionSpec{short: "CDghpRrTtUu", long: []string{
 			"--chdir", "--chroot", "--close-from", "--group", "--host", "--prompt", "--role",
 			"--command-timeout", "--type", "--other-user", "--user",
 		}},
