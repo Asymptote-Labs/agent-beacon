@@ -317,20 +317,37 @@ func curlRule(expr, replacement string) redactionRule {
 const redactCommandStart = `(?:^[ \t]*["']?|[;|&($]|:[ \t]*"|\\(?:r\\)?n)[ \t]*` +
 	`(?:(?:sudo|env)[ \t]+)*(?:[A-Za-z_][A-Za-z0-9_]*=[^ \t\r\n;|&]+[ \t]+)*(?:[A-Za-z0-9_./~-]*/)?`
 
-// MySQL uses an attached -p value; sshpass reads only its own options. Redis and
-// container-registry login read the separate value forms of their password flags.
-const redactCommandPasswordFlag = `(?m)(` + redactCommandStart + `(?:` +
-	`(?:mysql[a-z]*|mariadb(?:-[a-z]+)?)` + redactCommandGap + `(?:` + redactCommandRun + `*?` + redactCommandGap + `)?-p` +
-	`|sshpass(?:` + redactCommandGap + `+(?:-[fdP]` + redactCommandGap + `*[^\s-]` + redactCommandArg + `*|-[^\sfdPp]` + redactCommandArg + `*))*` + redactCommandGap + `+-p[ \t]*` +
-	`|redis-cli` + redactCommandGap + `(?:` + redactCommandRun + `*?` + redactCommandGap + `)?(?:-a|--pass)[ \t]+` +
-	`|(?:docker|podman|nerdctl)` + redactCommandGap + `+login` + redactCommandGap + `(?:` + redactCommandRun + `*?` + redactCommandGap + `)?-p(?:[ \t]+|=)?` +
-	`|(?:zip|unzip)` + redactCommandGap + `(?:` + redactCommandRun + `*?` + redactCommandGap + `)?-P[ \t]+` +
-	`|(?:7z[az]?|rar)` + redactCommandGap + `(?:` + redactCommandRun + `*?` + redactCommandGap + `)?-p` +
-	`|ldap(?:search|add|modify|delete|whoami|compare|modrdn|passwd|exop)` + redactCommandGap + `(?:` + redactCommandRun + `*?` + redactCommandGap + `)?-w[ \t]+` +
-	`|(?:mongosh|mongo)` + redactCommandGap + `(?:` + redactCommandRun + `*?` + redactCommandGap + `)?-p[ \t]+` +
-	`|sqlcmd` + redactCommandGap + `(?:` + redactCommandRun + `*?` + redactCommandGap + `)?-P[ \t]*` +
-	`|smbclient` + redactCommandGap + `(?:` + redactCommandRun + `*?` + redactCommandGap + `)?-U[ \t]*[^\s%;|&"']*%` +
-	`)`
+// redactCommandAfter is the gap after a command's name and the arguments before its flag.
+const redactCommandAfter = redactCommandGap + `(?:` + redactCommandRun + `*?` + redactCommandGap + `)?`
+
+// redactCommandFamilyFlags are the password flags of commands named by a family prefix: MySQL
+// uses an attached -p value, and the OpenLDAP tools take -w attached or not (-W prompts).
+const redactCommandFamilyFlags = `(?:mysql[a-z]*|mariadb(?:-[a-z]+)?)` + redactCommandAfter + `-p` +
+	`|ldap(?:search|add|modify|delete|whoami|compare|modrdn|passwd|exop|vc)` + redactCommandAfter + `-w[ \t]*`
+
+// sshpass reads only its own options. Redis and container-registry login read the separate
+// value forms of their password flags.
+const redactCommandPasswordFlags = `sshpass(?:` + redactCommandGap + `+(?:-[fdP]` + redactCommandGap + `*[^\s-]` + redactCommandArg + `*|-[^\sfdPp]` + redactCommandArg + `*))*` + redactCommandGap + `+-p[ \t]*` +
+	`|redis-cli` + redactCommandAfter + `(?:-a|--pass)[ \t]+` +
+	`|(?:docker|podman|nerdctl)` + redactCommandGap + `+login` + redactCommandAfter + `-p(?:[ \t]+|=)?` +
+	`|(?:zip|unzip)` + redactCommandAfter + `-P[ \t]+` +
+	`|sqlcmd` + redactCommandAfter + `-P[ \t]*`
+
+// redactCommandPromptFlags prompt for the password when given alone, so a word that starts with a
+// dash after one is the next option (`mongosh -p --authenticationDatabase admin`), or rar's `-p-`,
+// which asks for none: it is not a password. rar's -hp also encrypts the archive's headers.
+const redactCommandPromptFlags = `(?:7z[arz]?|7zz|rar|unrar)` + redactCommandAfter + `-h?p` +
+	`|(?:mongosh|mongo)` + redactCommandAfter + `-p[ \t]+`
+
+// redactSMBUserFlag is smbclient's user flag, whose value is user%password.
+const redactSMBUserFlag = `smbclient` + redactCommandAfter + `(?:-U[ \t]*|--user(?:[ \t]+|=))`
+
+// The ldappasswd flags are its old (-a) and new (-s) passwords, each a pass of its own
+// (redactCommandPasswordPasses).
+const (
+	redactLDAPPasswdOldFlag = `ldappasswd` + redactCommandAfter + `-a[ \t]*`
+	redactLDAPPasswdNewFlag = `ldappasswd` + redactCommandAfter + `-s[ \t]*`
+)
 
 // Follow raw shell line continuations, but don't run across a line break in JSON
 // text. A paired escaped backslash is still a single token, not a line break.
@@ -339,26 +356,110 @@ const redactCommandEscape = `\\[^nr\r\n"']`
 const redactCommandArg = `(?:[^\s;|&"'\\]|` + redactCommandEscape + `)`
 const redactCommandRun = `(?:[^\r\n;|&"'\\]|` + redactCommandEscape + `|"(?:[^"\\\r\n]|\\[^\r\n])*"|'[^'\r\n]*'|\\"|\\\r?\n)`
 
-// redactCommandPasswordNeedles gate the command password rules: each holds its command's name.
-var redactCommandPasswordNeedles = newRedactNeedles(false, "mysql", "mariadb", "sshpass", "redis-cli", "docker", "podman", "nerdctl",
-	"zip", "7z", "rar", "ldap", "mongo", "sqlcmd", "smbclient")
+// redactCommandValue is an unquoted password, and redactCommandPromptValue one after a flag that
+// prompts when alone (redactCommandPromptFlags).
+const (
+	redactCommandValue       = `(?:[^\s"'\\]|` + redactCommandEscape + `)+`
+	redactCommandPromptValue = `(?:[^\s"'\\-]|` + redactCommandEscape + `)` + `(?:[^\s"'\\]|` + redactCommandEscape + `)*`
+)
 
-// redactCommandCredentialFlagRules are the rules for redactCommandPasswordFlag's values: one unquoted, and one
-// for each way quotedValues opens a quoted one, each of the kind its quote makes it.
+// The command password needles gate the command password rules, each set holding its pass's
+// command names. A name must stand as a command word, not inside another word (`library`,
+// `gzip`, `mongodb`), so ordinary prose does not reach the rules.
+var (
+	redactCommandFamilyNeedles   = commandNeedles(true, "mysql", "mariadb", "ldap")
+	redactCommandPasswordNeedles = commandNeedles(false, "sshpass", "redis-cli", "docker", "podman", "nerdctl",
+		"zip", "unzip", "7z", "7za", "7zr", "7zz", "rar", "unrar", "mongo", "mongosh", "sqlcmd", "smbclient")
+	redactLDAPPasswdNeedles = commandNeedles(false, "ldappasswd")
+)
+
+// commandNeedles is a set of command names, each found only where redactCommandStart can put a
+// command: at the start of the text or after a blank, a path's `/`, a quote, `;|&($` or an
+// escaped line break, and followed by the gap before its arguments. A name of a family is a
+// prefix, which the rest of a member's name (mysqldump, mariadb-dump, ldapsearch) may follow.
+func commandNeedles(family bool, names ...string) *redactNeedles {
+	set := newRedactNeedles(false, names...)
+	set.precededBy = func(before string) bool {
+		if before == "" {
+			return true
+		}
+		switch before[len(before)-1] {
+		case ' ', '\t', '\n', '\r', '/', '"', '\'', ';', '|', '&', '(', '$':
+			return true
+		case 'n':
+			return strings.HasSuffix(before, `\n`)
+		}
+		return false
+	}
+	set.followedBy = func(rest string) bool {
+		if family {
+			rest = strings.TrimLeft(rest, "abcdefghijklmnopqrstuvwxyz-")
+		}
+		return strings.HasPrefix(rest, " ") || strings.HasPrefix(rest, "\t") ||
+			strings.HasPrefix(rest, "\\\n") || strings.HasPrefix(rest, "\\\r\n")
+	}
+	return set
+}
+
+// redactCommandPasswordPasses are the flags the command password rules redact, a pass of rules
+// each. A pass takes one flag of a command, the first it holds, so ldappasswd's -a and -s, which
+// follow its -w, have passes of their own. The family commands have their own pass for their
+// own needles.
+var redactCommandPasswordPasses = []struct {
+	flags, prompt, user string
+	needles             *redactNeedles
+}{
+	{redactCommandFamilyFlags, "", "", redactCommandFamilyNeedles},
+	{redactCommandPasswordFlags, redactCommandPromptFlags, redactSMBUserFlag, redactCommandPasswordNeedles},
+	{redactLDAPPasswdOldFlag, "", "", redactLDAPPasswdNeedles},
+	{redactLDAPPasswdNewFlag, "", "", redactLDAPPasswdNeedles},
+}
+
+// redactCommandCredentialFlagRules are the rules for the command password flags' values, a pass
+// at a time: one unquoted, one unquoted after a flag that prompts when alone, and one for each way
+// quotedValues opens a quoted one, each of the kind its quote makes it. smbclient's password
+// follows the user and `%`, the user unquoted or in the value's quotes.
 //
 // It is written as struct literals for the reason lazyPattern gives.
 func redactCommandCredentialFlagRules() []redactionRule {
-	rules := []redactionRule{{
-		expr:        redactCommandPasswordFlag + `)(?P<value>(?:[^\s"'\\]|` + redactCommandEscape + `)+)`,
-		replacement: "${1}" + redactedValue, value: valueUnquoted, needles: redactCommandPasswordNeedles, start: startLine,
-	}}
-	for _, quoted := range quotedValues {
+	var rules []redactionRule
+	for _, pass := range redactCommandPasswordPasses {
+		flags := pass.flags
+		if pass.user != "" {
+			flags += `|` + pass.user + `[^\s%;|&"']*%`
+		}
 		rules = append(rules, redactionRule{
-			expr:        redactCommandPasswordFlag + quoted[0] + `)(?P<value>` + quoted[1] + `)`,
-			replacement: "${1}" + redactedValue, value: quotedValueKind(quoted[0]), needles: redactCommandPasswordNeedles, start: startLine,
+			expr:        `(?m)(` + redactCommandStart + `(?:` + flags + `))(?P<value>` + redactCommandValue + `)`,
+			replacement: "${1}" + redactedValue, value: valueUnquoted, needles: pass.needles, start: startLine,
 		})
+		if pass.prompt != "" {
+			rules = append(rules, redactionRule{
+				expr:        `(?m)(` + redactCommandStart + `(?:` + pass.prompt + `))(?P<value>` + redactCommandPromptValue + `)`,
+				replacement: "${1}" + redactedValue, value: valueUnquoted, needles: pass.needles, start: startLine,
+			})
+			flags += `|` + pass.prompt
+		}
+		for _, quoted := range quotedValues {
+			opened := `(?:` + flags + `)` + quoted[0]
+			if pass.user != "" {
+				opened += `|` + pass.user + quoted[0] + untilPercent(quoted[1]) + `%`
+			}
+			rules = append(rules, redactionRule{
+				expr:        `(?m)(` + redactCommandStart + `(?:` + opened + `))(?P<value>` + quoted[1] + `)`,
+				replacement: "${1}" + redactedValue, value: quotedValueKind(quoted[0]), needles: pass.needles, start: startLine,
+			})
+		}
 	}
 	return rules
+}
+
+// untilPercent is a quotedValues body that stops before a `%`, and may be empty: the user of
+// smbclient's quoted user%password.
+func untilPercent(body string) string {
+	if !strings.HasPrefix(body, "(?:[^") || !strings.HasSuffix(body, "+") {
+		panic("asymptoteobserve: a quoted body opens with a negated class and repeats: " + body)
+	}
+	return "(?:[^%" + strings.TrimSuffix(strings.TrimPrefix(body, "(?:[^"), "+") + "*"
 }
 
 // shapeRule is a rule for a credential recognized by its own shape (redactionRule.shape).

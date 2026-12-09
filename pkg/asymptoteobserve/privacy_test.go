@@ -526,9 +526,18 @@ func TestRedactStringRedactsCommandPasswordsAndServiceSecrets(t *testing.T) {
 		"7z a -pS3cretPass out.7z dir":     "7z a -p[REDACTED] out.7z dir",
 		"7za x -p'S3 cret' in.7z":          "7za x -p'[REDACTED]' in.7z",
 		"rar a -pS3cretPass out.rar dir":   "rar a -p[REDACTED] out.rar dir",
+		"unrar x -pS3cretPass in.rar":      "unrar x -p[REDACTED] in.rar",
+		"7zr a -pS3cretPass out.7z dir":    "7zr a -p[REDACTED] out.7z dir",
+		// rar's -hp also encrypts the headers.
+		"rar a -hpS3cretPass out.rar dir": "rar a -hp[REDACTED] out.rar dir",
 		// The ldap tools bind with the password after -w.
-		"ldapsearch -x -D cn=admin -w S3cretPass -b dc=x": "ldapsearch -x -D cn=admin -w [REDACTED] -b dc=x",
-		"ldapmodify -D cn=admin -w S3cretPass -f a.ldif":  "ldapmodify -D cn=admin -w [REDACTED] -f a.ldif",
+		"ldapsearch -x -D cn=admin -w S3cretPass -b dc=x":  "ldapsearch -x -D cn=admin -w [REDACTED] -b dc=x",
+		"ldapmodify -D cn=admin -w S3cretPass -f a.ldif":   "ldapmodify -D cn=admin -w [REDACTED] -f a.ldif",
+		"ldapsearch -x -D cn=admin -wS3cretPass -b dc=x":   "ldapsearch -x -D cn=admin -w[REDACTED] -b dc=x",
+		"ldapvc -x -D cn=admin -w S3cretPass uid=bob,dc=x": "ldapvc -x -D cn=admin -w [REDACTED] uid=bob,dc=x",
+		// ldappasswd also takes the old password after -a and the new one after -s.
+		"ldappasswd -x -D cn=admin -w BindPass -a OldPass -s NewPass uid=bob,dc=x": "ldappasswd -x -D cn=admin -w [REDACTED] -a [REDACTED] -s [REDACTED] uid=bob,dc=x",
+		"ldappasswd -x -D cn=admin -W -s 'New Pass' uid=bob,dc=x":                  "ldappasswd -x -D cn=admin -W -s '[REDACTED]' uid=bob,dc=x",
 		// mongosh and the legacy mongo shell take the next word after -p.
 		"mongosh -u app -p S3cretPass":  "mongosh -u app -p [REDACTED]",
 		"mongo -u app -p S3cretPass db": "mongo -u app -p [REDACTED] db",
@@ -537,6 +546,12 @@ func TestRedactStringRedactsCommandPasswordsAndServiceSecrets(t *testing.T) {
 		"sqlcmd -S db -U sa -PS3cretPass":  "sqlcmd -S db -U sa -P[REDACTED]",
 		// smbclient reads user%password from -U; the user stays.
 		"smbclient //srv/share -U app%S3cretPass": "smbclient //srv/share -U app%[REDACTED]",
+		// A domain user is quoted for its backslash; the password ends at the closing quote.
+		`smbclient //srv/share -U 'CORP\app%S3cret Pass'`:       `smbclient //srv/share -U 'CORP\app%[REDACTED]'`,
+		`smbclient //srv/share -U "CORP\\app%S3cretPass" -c ls`: `smbclient //srv/share -U "CORP\\app%[REDACTED]" -c ls`,
+		"smbclient //srv/share -U app%'S3cret Pass'":            "smbclient //srv/share -U app%'[REDACTED]'",
+		"smbclient //srv/share --user=app%S3cretPass":           "smbclient //srv/share --user=app%[REDACTED]",
+		"smbclient //srv/share --user app%S3cretPass":           "smbclient //srv/share --user app%[REDACTED]",
 		// Already covered before, and unchanged.
 		"OPENAI_KEY=sk-abcdefghijklmnopqrstuvwxyz": "OPENAI_KEY=sk-[REDACTED]",
 		"GITHUB_TOKEN=plain-value-1234567":         "GITHUB_TOKEN=[REDACTED]",
@@ -547,8 +562,12 @@ func TestRedactStringRedactsCommandPasswordsAndServiceSecrets(t *testing.T) {
 	}
 	// What the same commands write when no password is on the line.
 	for _, input := range []string{
-		"mysql -u root -p app", // -p alone prompts; app is the database
-		"7z a -p out.7z dir",   // -p alone prompts
+		"mysql -u root -p app",                             // -p alone prompts; app is the database
+		"7z a -p out.7z dir",                               // -p alone prompts
+		"rar a -p- out.rar dir",                            // -p- asks for no password
+		"mongosh -u app -p --authenticationDatabase admin", // -p alone prompts; the next word is an option
+		"mongo -u app -p -host db",
+		"smbclient -L //srv -U 'CORP\\app'",
 		"zip -r out.zip dir",
 		"unzip -l in.zip",
 		"mongosh --port 27017",

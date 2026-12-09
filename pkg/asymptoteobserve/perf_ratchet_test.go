@@ -22,6 +22,7 @@ func TestOrdinaryTextReachesNoRedactionPattern(t *testing.T) {
 		"Please refactor the token refresh logic so the api key is read from the environment.",
 		"func load(cfg Config) string { return cfg.Endpoint }",
 		"keyboard shortcuts, passport photos, secretary notes",
+		"a temporary library, rarely arbitrary: gzip the mongodb hierarchy and unzipped files",
 	}
 	for _, text := range ordinary {
 		gate := redactGate{value: text, enabled: true}
