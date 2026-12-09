@@ -47,13 +47,21 @@ FULL_CLEANUP_RECEIPT="$TMP_DIR/full-cleanup-receipt"
 FULL_CLEANUP_RUNTIME="$TMP_DIR/full-cleanup-runtime"
 FULL_CLEANUP_CONFIG="$TMP_DIR/full-cleanup-config"
 FULL_CLEANUP_OPT="$TMP_DIR/full-cleanup-opt"
-mkdir -p "$FULL_CLEANUP_BIN" "$FULL_CLEANUP_RUNTIME" "$FULL_CLEANUP_CONFIG" "$FULL_CLEANUP_OPT"
+FULL_CLEANUP_PROXY_ARGS="$TMP_DIR/full-cleanup-proxy-args"
+# beacon-netd's state is still there, as when uninstall could not turn it off.
+mkdir -p "$FULL_CLEANUP_BIN" "$FULL_CLEANUP_RUNTIME" "$FULL_CLEANUP_CONFIG/Endpoint/netd" "$FULL_CLEANUP_OPT"
 printf '%s\n' preserved >"$FULL_CLEANUP_RUNTIME/runtime.jsonl"
 cat >"$FULL_CLEANUP_BEACON" <<'STUB'
 #!/bin/sh
 case "$1" in
   version) echo "beacon test" ;;
-  endpoint) printf '%s\n' "$*" >"$FULL_CLEANUP_ARGS" ;;
+  endpoint)
+    if [ "$2" = proxy ]; then
+      printf '%s\n' "$*" >>"$FULL_CLEANUP_PROXY_ARGS"
+    else
+      printf '%s\n' "$*" >"$FULL_CLEANUP_ARGS"
+    fi
+    ;;
   *) exit 1 ;;
 esac
 STUB
@@ -82,6 +90,7 @@ chmod +x "$FULL_CLEANUP_BEACON" "$FULL_CLEANUP_BIN/launchctl" "$FULL_CLEANUP_BIN
 
 PATH="$FULL_CLEANUP_BIN:$PATH" \
 FULL_CLEANUP_ARGS="$FULL_CLEANUP_ARGS" \
+FULL_CLEANUP_PROXY_ARGS="$FULL_CLEANUP_PROXY_ARGS" \
 FULL_CLEANUP_LAUNCHCTL_LOG="$FULL_CLEANUP_LAUNCHCTL_LOG" \
 FULL_CLEANUP_RECEIPT="$FULL_CLEANUP_RECEIPT" \
 BEACON_BIN="$FULL_CLEANUP_BEACON" \
@@ -91,6 +100,7 @@ UPDATER_LABEL=com.test.beacon.updater \
 S3_FORWARDER_LABEL=com.test.beacon.s3 \
 GCS_FORWARDER_LABEL=com.test.beacon.gcs \
 FALCON_FORWARDER_LABEL=com.test.beacon.falcon \
+NETD_LABEL=com.test.beacon.netd \
 RUNTIME_DIR="$FULL_CLEANUP_RUNTIME" \
 SYSTEM_CONFIG_DIR="$FULL_CLEANUP_CONFIG" \
 OPT_BEACON_DIR="$FULL_CLEANUP_OPT" \
@@ -107,7 +117,11 @@ if [ "$(cat "$FULL_CLEANUP_RECEIPT")" != "ai.asymptote.beacon.endpoint" ]; then
   echo "full cleanup should forget only the known Beacon package receipt" >&2
   exit 1
 fi
-for label in com.test.beacon.collector com.test.beacon.updater com.test.beacon.s3 com.test.beacon.gcs com.test.beacon.falcon; do
+if [ "$(cat "$FULL_CLEANUP_PROXY_ARGS")" != "endpoint proxy disable --system" ]; then
+  echo "full cleanup should turn off beacon-netd when uninstall left its state" >&2
+  exit 1
+fi
+for label in com.test.beacon.netd com.test.beacon.collector com.test.beacon.updater com.test.beacon.s3 com.test.beacon.gcs com.test.beacon.falcon; do
   if ! grep -qx "bootout system/$label" "$FULL_CLEANUP_LAUNCHCTL_LOG"; then
     echo "full cleanup should boot out $label" >&2
     exit 1
@@ -201,6 +215,7 @@ printf '%s\n' secret-prompt >"$FULL_CLEANUP_LOCAL_RUNTIME/runtime.jsonl"
 PATH="$FULL_CLEANUP_USER_BIN:$FULL_CLEANUP_BIN:$PATH" \
 FULL_CLEANUP_HOME="$FULL_CLEANUP_LOCAL_HOME" \
 FULL_CLEANUP_ARGS="$FULL_CLEANUP_ARGS" \
+FULL_CLEANUP_PROXY_ARGS="$FULL_CLEANUP_PROXY_ARGS" \
 FULL_CLEANUP_RECEIPT="$FULL_CLEANUP_RECEIPT" \
 BEACON_BIN="$FULL_CLEANUP_BEACON" \
 COLLECTOR_LABEL=com.test.local.beacon.collector \
@@ -220,6 +235,10 @@ if grep -q -e OTEL_EXPORTER_OTLP_ENDPOINT -e CLAUDE_CODE_ENABLE_TELEMETRY -e OTE
 fi
 if [ "$(cat "$FULL_CLEANUP_ARGS")" != "endpoint uninstall --system" ]; then
   echo "full cleanup without BEACON_KEEP_LOGS should run a plain endpoint uninstall, got: $(cat "$FULL_CLEANUP_ARGS")" >&2
+  exit 1
+fi
+if [ "$(wc -l <"$FULL_CLEANUP_PROXY_ARGS" | tr -d ' ')" != 1 ]; then
+  echo "full cleanup should not run beacon-netd disable where beacon-netd left no state" >&2
   exit 1
 fi
 if [ -e "$FULL_CLEANUP_LOCAL_RUNTIME" ]; then
