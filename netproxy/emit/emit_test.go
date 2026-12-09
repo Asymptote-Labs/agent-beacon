@@ -82,7 +82,7 @@ func TestTurnEventsMatchGolden(t *testing.T) {
 		out, _ := json.Marshal(m)
 		got.Write(append(out, '\n'))
 	}
-	golden := filepath.Join("testdata", "turn.golden.jsonl")
+	golden := filepath.Join("testdata", "turn.golden")
 	if os.Getenv("UPDATE_GOLDEN") == "1" {
 		if err := os.WriteFile(golden, got.Bytes(), 0o644); err != nil {
 			t.Fatal(err)
