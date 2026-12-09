@@ -324,6 +324,12 @@ const redactCommandPasswordFlag = `(?m)(` + redactCommandStart + `(?:` +
 	`|sshpass(?:` + redactCommandGap + `+(?:-[fdP]` + redactCommandGap + `*[^\s-]` + redactCommandArg + `*|-[^\sfdPp]` + redactCommandArg + `*))*` + redactCommandGap + `+-p[ \t]*` +
 	`|redis-cli` + redactCommandGap + `(?:` + redactCommandRun + `*?` + redactCommandGap + `)?(?:-a|--pass)[ \t]+` +
 	`|(?:docker|podman|nerdctl)` + redactCommandGap + `+login` + redactCommandGap + `(?:` + redactCommandRun + `*?` + redactCommandGap + `)?-p(?:[ \t]+|=)?` +
+	`|(?:zip|unzip)` + redactCommandGap + `(?:` + redactCommandRun + `*?` + redactCommandGap + `)?-P[ \t]+` +
+	`|(?:7z[az]?|rar)` + redactCommandGap + `(?:` + redactCommandRun + `*?` + redactCommandGap + `)?-p` +
+	`|ldap(?:search|add|modify|delete|whoami|compare|modrdn|passwd|exop)` + redactCommandGap + `(?:` + redactCommandRun + `*?` + redactCommandGap + `)?-w[ \t]+` +
+	`|(?:mongosh|mongo)` + redactCommandGap + `(?:` + redactCommandRun + `*?` + redactCommandGap + `)?-p[ \t]+` +
+	`|sqlcmd` + redactCommandGap + `(?:` + redactCommandRun + `*?` + redactCommandGap + `)?-P[ \t]*` +
+	`|smbclient` + redactCommandGap + `(?:` + redactCommandRun + `*?` + redactCommandGap + `)?-U[ \t]*[^\s%;|&"']*%` +
 	`)`
 
 // Follow raw shell line continuations, but don't run across a line break in JSON
@@ -334,7 +340,8 @@ const redactCommandArg = `(?:[^\s;|&"'\\]|` + redactCommandEscape + `)`
 const redactCommandRun = `(?:[^\r\n;|&"'\\]|` + redactCommandEscape + `|"(?:[^"\\\r\n]|\\[^\r\n])*"|'[^'\r\n]*'|\\"|\\\r?\n)`
 
 // redactCommandPasswordNeedles gate the command password rules: each holds its command's name.
-var redactCommandPasswordNeedles = newRedactNeedles(false, "mysql", "mariadb", "sshpass", "redis-cli", "docker", "podman", "nerdctl")
+var redactCommandPasswordNeedles = newRedactNeedles(false, "mysql", "mariadb", "sshpass", "redis-cli", "docker", "podman", "nerdctl",
+	"zip", "7z", "rar", "ldap", "mongo", "sqlcmd", "smbclient")
 
 // redactCommandCredentialFlagRules are the rules for redactCommandPasswordFlag's values: one unquoted, and one
 // for each way quotedValues opens a quoted one, each of the kind its quote makes it.

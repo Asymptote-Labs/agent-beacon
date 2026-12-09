@@ -520,6 +520,23 @@ func TestRedactStringRedactsCommandPasswordsAndServiceSecrets(t *testing.T) {
 		`{"redis_pass": "hunter2"}`:    `{"redis_pass": "[REDACTED]"}`,
 		"SMTP_PASSWD=hunter2":          "SMTP_PASSWD=[REDACTED]",
 		"DB_PASSWORD=hunter2":          "DB_PASSWORD=[REDACTED]",
+		// zip and unzip take the next word after -P; 7z and rar take it attached to -p.
+		"zip -r -P S3cretPass out.zip dir": "zip -r -P [REDACTED] out.zip dir",
+		"unzip -P S3cretPass in.zip":       "unzip -P [REDACTED] in.zip",
+		"7z a -pS3cretPass out.7z dir":     "7z a -p[REDACTED] out.7z dir",
+		"7za x -p'S3 cret' in.7z":          "7za x -p'[REDACTED]' in.7z",
+		"rar a -pS3cretPass out.rar dir":   "rar a -p[REDACTED] out.rar dir",
+		// The ldap tools bind with the password after -w.
+		"ldapsearch -x -D cn=admin -w S3cretPass -b dc=x": "ldapsearch -x -D cn=admin -w [REDACTED] -b dc=x",
+		"ldapmodify -D cn=admin -w S3cretPass -f a.ldif":  "ldapmodify -D cn=admin -w [REDACTED] -f a.ldif",
+		// mongosh and the legacy mongo shell take the next word after -p.
+		"mongosh -u app -p S3cretPass":  "mongosh -u app -p [REDACTED]",
+		"mongo -u app -p S3cretPass db": "mongo -u app -p [REDACTED] db",
+		// sqlcmd takes it after -P, attached or not.
+		"sqlcmd -S db -U sa -P S3cretPass": "sqlcmd -S db -U sa -P [REDACTED]",
+		"sqlcmd -S db -U sa -PS3cretPass":  "sqlcmd -S db -U sa -P[REDACTED]",
+		// smbclient reads user%password from -U; the user stays.
+		"smbclient //srv/share -U app%S3cretPass": "smbclient //srv/share -U app%[REDACTED]",
 		// Already covered before, and unchanged.
 		"OPENAI_KEY=sk-abcdefghijklmnopqrstuvwxyz": "OPENAI_KEY=sk-[REDACTED]",
 		"GITHUB_TOKEN=plain-value-1234567":         "GITHUB_TOKEN=[REDACTED]",
@@ -530,9 +547,15 @@ func TestRedactStringRedactsCommandPasswordsAndServiceSecrets(t *testing.T) {
 	}
 	// What the same commands write when no password is on the line.
 	for _, input := range []string{
-		"mysql -u root -p app",    // -p alone prompts; app is the database
-		"mysql -uroot -p",         // prompts too
-		"mysql -h db -P 3306 app", // -P is the port
+		"mysql -u root -p app", // -p alone prompts; app is the database
+		"7z a -p out.7z dir",   // -p alone prompts
+		"zip -r out.zip dir",
+		"unzip -l in.zip",
+		"mongosh --port 27017",
+		"smbclient -L //srv -U app", // no password given
+		"ldapsearch -x -W -b dc=x",  // -W prompts
+		"mysql -uroot -p",           // prompts too
+		"mysql -h db -P 3306 app",   // -P is the port
 		"mysql --protocol=tcp -e 'select 1' app",
 		"mysql -uroot app -e 'select price -discount from t'",
 		"mysqladmin -u root -p status",
