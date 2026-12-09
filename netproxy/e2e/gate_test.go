@@ -8,6 +8,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/asymptote-labs/agent-beacon/netproxy/proxy"
 )
@@ -108,6 +109,16 @@ func TestGateChecksTheWholeBodyBeforeForwarding(t *testing.T) {
 			t.Fatalf("oversized request: %d", code)
 		}
 
+		// The app has its answers, but the proxy closes each flow just after it sends the last of a
+		// reply, so wait for all three.
+		for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+			tap.mu.Lock()
+			n := len(tap.sent)
+			tap.mu.Unlock()
+			if n >= 3 || time.Now().After(deadline) {
+				break
+			}
+		}
 		tap.mu.Lock()
 		defer tap.mu.Unlock()
 		mu.Lock()
