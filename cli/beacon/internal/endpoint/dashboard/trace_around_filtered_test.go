@@ -42,7 +42,11 @@ func TestShowTraceAroundOriginalNumberWithTypeFilter(t *testing.T) {
 		{"filtered pagination", TraceQuery{Offset: 2, Limit: 1, EventTypes: []string{"command"}}, []int{4}, 3, 2, 1},
 		{"filtered past end", TraceQuery{Offset: 4, Limit: 1, EventTypes: []string{"command"}}, nil, 3, 4, 0},
 		{"unfiltered", TraceQuery{AroundEvent: 4, Before: 1, After: 1}, []int{3, 4, 5}, 7, 3, 3},
-		{"unfiltered boundary", TraceQuery{AroundEvent: 1, Before: 1, After: 1}, []int{1, 2, 3}, 7, 1, 3},
+		// Near the start the window is cut short before the event, and --after still counts
+		// from the event, as it does with a filter ("first" above).
+		{"unfiltered boundary", TraceQuery{AroundEvent: 1, Before: 1, After: 1}, []int{1, 2}, 7, 1, 2},
+		{"unfiltered near start", TraceQuery{AroundEvent: 2, Before: 3, After: 1}, []int{1, 2, 3}, 7, 1, 3},
+		{"unfiltered defaults at start", TraceQuery{AroundEvent: 1}, []int{1, 2, 3, 4}, 7, 1, 4},
 	}
 	answers := map[string]string{}
 	for _, mode := range []string{"jsonl", "history"} {
