@@ -529,7 +529,9 @@ func traceRange(query TraceQuery, total int) (int, int) {
 		if offset < 1 {
 			offset = 1
 		}
-		limit = min(before, total) + 1 + min(after, total)
+		// Count the events before the anchor from where the window starts, so one cut short at
+		// the start of the trace does not run past --after at the other end.
+		limit = min(query.AroundEvent-offset, total) + 1 + min(after, total)
 	}
 	if total == 0 {
 		return 1, 0

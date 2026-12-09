@@ -6,6 +6,7 @@ import (
 	"math"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/dashboard"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
@@ -432,18 +433,15 @@ func clip(text string, max int) string {
 	return strings.TrimSpace(string(runes[:max])) + " […]"
 }
 
+// truncateBytes returns the longest prefix of s that is at most max bytes and
+// ends on a rune boundary: s[max] is where the cut falls, so the cut backs off
+// only while it would split the rune that starts before it.
 func truncateBytes(s string, max int) string {
 	if len(s) <= max {
 		return s
 	}
-	s = s[:max]
-	for len(s) > 0 && !utf8Start(s[len(s)-1]) {
-		s = s[:len(s)-1]
+	for max > 0 && !utf8.RuneStart(s[max]) {
+		max--
 	}
-	if len(s) > 0 {
-		s = s[:len(s)-1]
-	}
-	return s
+	return s[:max]
 }
-
-func utf8Start(b byte) bool { return b&0xC0 != 0x80 }

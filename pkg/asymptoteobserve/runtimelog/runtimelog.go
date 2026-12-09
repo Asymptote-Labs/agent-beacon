@@ -1,6 +1,6 @@
-// Package runtimelog appends lines to the endpoint runtime log for the collector's components: the
-// beaconjson exporter and the beacon_ingest extension, which must take the same lock, rotate the
-// same way and settle the same file modes.
+// Package runtimelog appends lines to the endpoint runtime log for writers that run as their own
+// process outside the CLI: the collector's beaconjson exporter and beacon_ingest extension, and
+// beacon-netd. They must take the same lock, rotate the same way and settle the same file modes.
 package runtimelog
 
 import (

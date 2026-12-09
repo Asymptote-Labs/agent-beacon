@@ -1010,6 +1010,7 @@ func TestDiscoverAllRegistersRuntimesUnderCanonicalNames(t *testing.T) {
 		// "hooks", not "otel_env": Qwen Code is a Gemini CLI fork without Gemini's OpenTelemetry
 		// export, so `endpoint install --harness qwen` has nothing to configure.
 		"qwen_code": "hooks",
+		"goose":     "hooks",
 	}
 	for _, h := range DiscoverAll() {
 		capability, ok := want[h.Name]

@@ -53,6 +53,26 @@ Inspect the error and rerun once before changing code.
 	}
 }
 
+// The description leads with the title's first sentence. A period inside a word, as in a file
+// name, a version or a path, does not end that sentence, nor does a lone period standing as a
+// command's argument, nor a period on a later line of a title whose first line has none.
+func TestLearningSkillDescriptionFirstSentence(t *testing.T) {
+	for title, want := range map[string]string{
+		"Pin Node 20.x in package.json engines":      "Pin Node 20.x in package.json engines.",
+		"Run go test ./... before pushing":           "Run go test ./... before pushing.",
+		"Retry package smoke once. Then debug":       "Retry package smoke once.",
+		"Regenerate go.sum. Then rerun the build":    "Regenerate go.sum.",
+		"Fix the build\nwhen go.mod changes":         "Fix the build.",
+		"Bump the version to 1.2.3.":                 "Bump the version to 1.2.3.",
+		"Avoid git add . when secrets are untracked": "Avoid git add . when secrets are untracked.",
+		"Run gofmt -l . first. Then commit":          "Run gofmt -l . first.",
+	} {
+		if got := learningSkillDescription(LearningMemoryV1{Title: title}); got != want {
+			t.Errorf("description(%q) = %q, want %q", title, got, want)
+		}
+	}
+}
+
 func TestLearningSkillSlugBounds(t *testing.T) {
 	for title, want := range map[string]string{
 		"":                        "beacon-memory-7",
@@ -72,5 +92,27 @@ func TestLearningSkillSlugBounds(t *testing.T) {
 	long := LearningMemoryV1{Title: "t", Applicability: strings.Repeat("x", 2000)}
 	if got := learningSkillDescription(long); len([]rune(got)) != maxLearningSkillDescription {
 		t.Fatalf("description is %d runes, want the %d cap", len([]rune(got)), maxLearningSkillDescription)
+	}
+}
+
+// The applicability is written into "Use this skill <applicability>" and the description's
+// "Use <applicability>" clause. Beacon's own default applicability, which every memory approved
+// without one carries, starts with a capital "When", as can a reviewer's; that capital must not
+// land mid-sentence. A first word that is not a clause opener keeps its case.
+func TestRenderLearningSkillLowercasesACapitalizedApplicabilityOpener(t *testing.T) {
+	for applicability, want := range map[string]string{
+		"When a future agent works on a similar task in this project.": "when a future agent works on a similar task in this project.",
+		"Before pushing to main":            "before pushing to main.",
+		"when package smoke fails":          "when package smoke fails.",
+		"CI fails only on the Linux runner": "CI fails only on the Linux runner.",
+	} {
+		memory := LearningMemoryV1{ID: "memory-1", Title: "Retry the smoke run", Applicability: applicability, Body: "Rerun once."}
+		rendered := RenderLearningSkill(LearningCandidateV1{ID: "candidate-1"}, memory)
+		if !strings.Contains(rendered, "\nUse this skill "+want+"\n") {
+			t.Errorf("applicability %q: body line should read %q:\n%s", applicability, "Use this skill "+want, rendered)
+		}
+		if got, wantDescription := learningSkillDescription(memory), "Retry the smoke run. Use "+want; got != wantDescription {
+			t.Errorf("applicability %q: description = %q, want %q", applicability, got, wantDescription)
+		}
 	}
 }

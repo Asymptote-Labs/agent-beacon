@@ -25,6 +25,14 @@ const (
 	// output). A resumed or compacted conversation sends such history, and so does a client
 	// writing earlier turns itself.
 	ActionGatewayHistoryUnverified = "gateway.history_unverified"
+	// ActionProxyBypassed records that an app refused beacon-netd's certificate, so its traffic to
+	// that host is tunneled without being read for a while: the app's chats there are not
+	// recorded until the bypass expires.
+	ActionProxyBypassed = "proxy.bypassed"
+	// ActionProxyChatUnrecorded records that beacon-netd relayed a chat request or reply it could
+	// not read, so that turn is not recorded. Its error.type names why; a vendor changing its
+	// private format shows here first.
+	ActionProxyChatUnrecorded = "proxy.chat_unrecorded"
 )
 
 // IsBeaconOnlyAction reports whether action is one only Beacon itself writes. Telemetry that
@@ -33,7 +41,8 @@ const (
 // bookkeeping about it with the same test.
 func IsBeaconOnlyAction(action string) bool {
 	switch strings.ToLower(strings.TrimSpace(action)) {
-	case ActionSessionShared, ActionShareRequested, ActionCommitLinked, ActionGitHookBudgetExceeded, ActionGatewayCallUnrecorded, ActionGatewayHistoryUnverified:
+	case ActionSessionShared, ActionShareRequested, ActionCommitLinked, ActionGitHookBudgetExceeded, ActionGatewayCallUnrecorded, ActionGatewayHistoryUnverified,
+		ActionProxyBypassed, ActionProxyChatUnrecorded:
 		return true
 	}
 	return false

@@ -580,6 +580,17 @@ func TestHandoffExportErrors(t *testing.T) {
 	}
 }
 
+func TestHandoffExportRejectsPrintAndJSON(t *testing.T) {
+	stubHandoffSources(t, exportFixtureSource())
+	out, _, err := runHandoff(t, "export", "claude-1", "--print", "--json")
+	if err == nil || err.Error() != "--print and --json cannot be combined" {
+		t.Fatalf("--print with --json err = %v", err)
+	}
+	if out != "" {
+		t.Fatalf("--print with --json stdout = %q, want empty", out)
+	}
+}
+
 func TestHandoffExportFindsALogSessionByPrefix(t *testing.T) {
 	stubHandoffClock(t)
 	stubHandoffSources(t, stubHandoffSource{harness: handoff.HarnessClaude})

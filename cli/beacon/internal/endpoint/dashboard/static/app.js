@@ -1423,6 +1423,7 @@ function telemetryBadge(status, detected) {
 function hookStatusBadge(hook) {
   const status = hook.status || (hook.installed ? "configured" : "not_installed");
   if (status === "needs_reinstall") return badge("needs reinstall", "badge-warn");
+  if (status === "disabled" || status === "shadowed") return badge(status, "badge-warn");
   return badge(status, hook.installed ? "badge-ok" : "badge-muted");
 }
 
@@ -1487,6 +1488,7 @@ function runtimeLabel(value) {
     copilot_cli: "GitHub Copilot CLI",
     opencode: "opencode",
     hermes: "Hermes Agent",
+    goose: "goose",
     kiro: "Kiro",
     "devin-cli": "Devin CLI",
     "devin-desktop": "Devin Desktop",
@@ -2161,6 +2163,7 @@ function harnessLabel(value) {
     codex_desktop: "Codex Desktop",
     copilot_cli: "GitHub Copilot CLI",
     grok: "Grok Build",
+    goose: "goose",
     kiro: "Kiro",
     qwen_code: "Qwen Code",
     vercel_fx: "fx (Vercel Labs)",

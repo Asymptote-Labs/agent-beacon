@@ -207,12 +207,23 @@ func TestBypassCoversOnlyTheAppThatRefused(t *testing.T) {
 		t.Fatal("the pinning app accepted the proxy's certificate")
 	}
 	e.tap.waitBypasses(t, 1)
-	if got := e.tap.bypasses(); len(got) != 1 || got[0] != "pinned.test:"+pinner {
+	if got := e.tap.bypasses(); len(got) != 1 || got[0] != "pinned.test:501:"+pinner {
 		t.Fatalf("bypasses reported: %v", got)
 	}
 
-	e.setApp(trusting)
+	// The same app run by another account on the Mac is still read.
+	e.setPeer("502", pinner)
 	resp, err := e.client(true, e.proxyCA).Get("https://pinned.test/")
+	if err != nil {
+		t.Fatalf("another account's run of the app: %v", err)
+	}
+	resp.Body.Close()
+	if issuer := resp.TLS.PeerCertificates[0].Issuer.CommonName; issuer != e.proxyCA.Certificate().Subject.CommonName {
+		t.Fatalf("another account's run of the app saw %q; one account's bypass must not cover it", issuer)
+	}
+
+	e.setApp(trusting)
+	resp, err = e.client(true, e.proxyCA).Get("https://pinned.test/")
 	if err != nil {
 		t.Fatalf("the other app: %v", err)
 	}
@@ -221,8 +232,8 @@ func TestBypassCoversOnlyTheAppThatRefused(t *testing.T) {
 	if issuer := resp.TLS.PeerCertificates[0].Issuer.CommonName; issuer != e.proxyCA.Certificate().Subject.CommonName {
 		t.Fatalf("the other app saw a certificate issued by %q, want the proxy's", issuer)
 	}
-	flows := e.tap.closedFlows(t, 1)
-	if got := flows[0].x.Peer.Executable; got != trusting {
+	flows := e.tap.closedFlows(t, 2)
+	if got := flows[1].x.Peer.Executable; got != trusting {
 		t.Fatalf("exchange came from %q, want %q", got, trusting)
 	}
 

@@ -630,6 +630,14 @@ func mcpToolFields(toolName string, toolInput, toolResponse map[string]interface
 	// it, so nothing here could tell; `is_mcp_tool` is read into currentAuggieCall when the payload
 	// is read, with the server and tool from the `mcp_metadata` Beacon's hooks opt into.
 	hasAuggieMCPCall := platformFlag == auggiePlatform && currentAuggieCall.isMCP
+	// Vibe names a provided (connector) tool `<group>.<tool>`, the group being the connector, with no
+	// "mcp" anywhere and no mcp_* argument, so every generic signal above misses it. A name that is
+	// not one of Vibe's built-ins and carries a dotted group is the connector call (vibeConnectorTool).
+	// Keyed on the platform because `a.b` is Vibe's convention and not a general one.
+	hasVibeConnectorTool := false
+	if platformFlag == vibePlatform {
+		_, _, hasVibeConnectorTool = vibeConnectorTool(toolName)
+	}
 
 	server := firstToolStringAcross([]map[string]interface{}{toolInput, toolResponse}, "server", "server_name", "mcp_server", "mcp_server_name", "mcp.server", "mcp.server.name")
 	tool := firstToolStringAcross([]map[string]interface{}{toolInput, toolResponse}, "tool", "tool_name", "function_name", "mcp_tool", "mcp_tool_name", "mcp.tool", "mcp.tool.name", "gen_ai.tool.name")
@@ -672,6 +680,16 @@ func mcpToolFields(toolName string, toolInput, toolResponse map[string]interface
 	if platformFlag == juniePlatform && tool == "" {
 		tool = junieMCPTool(toolName)
 	}
+	if hasVibeConnectorTool {
+		// The `<group>.<tool>` name is authoritative: the group is the connector (the MCP server) and
+		// the rest is the tool. Take both unconditionally and ignore any same-named `server`/`tool`
+		// argument, which is the connector's own input data, not its identity -- the same choice the
+		// Auggie branch just below makes. Filling only the empty halves would let a connector argument
+		// such as `server: "prod"` on `github.deploy` be recorded as mcp.server, so a rule on
+		// mcp.server would miss and telemetry would name the wrong server. The shared derivation below
+		// recognizes only `mcp__`/`mcp:` and would leave both halves blank.
+		server, tool, _ = vibeConnectorTool(toolName)
+	}
 	if hasAuggieMCPCall {
 		// The envelope's answer replaces whatever the call's own arguments named: an MCP tool's
 		// arguments are the server's to define, and a `tool` or `server` argument there is data.
@@ -686,7 +704,7 @@ func mcpToolFields(toolName string, toolInput, toolResponse map[string]interface
 		}
 	}
 
-	isMCP := mcpServer != "" || mcpTool != "" || mcpMethod != "" || mcpProtocol != "" || mcpResource != "" || mcpSession != "" || hasCascadeServerToolPair || hasOpenHandsMCPObservation || hasKiroMCPToolName || hasGooseMCPToolName || hasAuggieMCPCall || strings.Contains(strings.ToLower(toolName), "mcp")
+	isMCP := mcpServer != "" || mcpTool != "" || mcpMethod != "" || mcpProtocol != "" || mcpResource != "" || mcpSession != "" || hasCascadeServerToolPair || hasOpenHandsMCPObservation || hasKiroMCPToolName || hasGooseMCPToolName || hasAuggieMCPCall || hasVibeConnectorTool || strings.Contains(strings.ToLower(toolName), "mcp")
 	if !isMCP {
 		return nil
 	}
@@ -968,6 +986,18 @@ func fileOperation(toolName string, toolInput map[string]interface{}) string {
 			return operation
 		}
 	}
+	// Vibe's built-in file tools are a fixed, group-qualified set, so the operation comes from the
+	// taxonomy rather than the substring rules below (which would read `file_system.edit` as neither
+	// a create nor a modify, and could misread a non-file built-in like `process.write`). Answered
+	// here so the shared builder -- hence the policy candidate -- agrees with the telemetry path.
+	if platformFlag == vibePlatform {
+		if operation := vibeFileOperation(toolName); operation != "" {
+			return operation
+		}
+		if _, known := vibeToolKindFor(toolName); known {
+			return ""
+		}
+	}
 	// DeepSeek Harness needs the arguments for the reason this function takes them at all: its
 	// `str_replace_editor` is one name over four operations, one of which is a read.
 	if platformFlag == dshPlatform {
@@ -1137,6 +1167,16 @@ func actionForTool(hookEvent, toolName string, toolInput, toolResponse map[strin
 	}
 	if platformFlag == "antigravity" {
 		if action := asymptoteobserve.AntigravityToolAction(toolName); action != "" {
+			return action
+		}
+	}
+	if platformFlag == vibePlatform {
+		// Vibe's tool names are group-qualified (file_system.edit, file_system.write_file, and
+		// <group>.<tool> for a provided MCP/connector tool), so the generic substring rules below
+		// miss them and would hand the policy seam a tool.invoked for a write or an MCP call. Ask
+		// the adapter's own taxonomy -- the same one the recorded event uses -- so the policy
+		// candidate and the telemetry agree on the action for every built-in and connector name.
+		if action := vibeToolAction(toolName); action != "" {
 			return action
 		}
 	}
