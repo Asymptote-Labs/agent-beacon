@@ -195,6 +195,7 @@
                       "runtimes/junie-cli",
                       "runtimes/kimi-code",
                       "runtimes/kiro",
+                      "runtimes/mistral-vibe",
                       "runtimes/muse-code",
                       "runtimes/oh-my-pi",
                       "runtimes/opencode",

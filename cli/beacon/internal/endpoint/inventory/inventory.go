@@ -361,6 +361,7 @@ func candidates(home, wd string) []candidate {
 	items = append(items, kimiCandidates(home)...)
 	items = append(items, cortexCandidates(home, wd)...)
 	items = append(items, auggieCandidates(home, wd)...)
+	items = append(items, vibeCandidates(home)...)
 	items = append(items, junieCandidates(home)...)
 	items = append(items, fxCandidates(home, wd)...)
 	seen := map[string]bool{}
@@ -826,6 +827,25 @@ func auggieCandidates(home, wd string) []candidate {
 // (AUGGIE_CODING_AGENT_DIR, then AUGMENT_CACHE_DIR, then ~/.augment).
 func auggieUserDir(home string) string {
 	return hooks.AuggieAgentDirForHome(home)
+}
+
+// vibeCandidates covers Mistral Vibe's user-level hooks.toml, the one file Beacon's hooks are
+// merged into. User scope only, because Vibe reads one user-level hooks file.
+//
+// KindNativeConfig rather than KindHookConfig because the file is Vibe's own hooks file and can hold
+// other tools' hooks beside Beacon's, so the tell is the hook command, not the file existing.
+func vibeCandidates(home string) []candidate {
+	return []candidate{
+		{runtime: "mistral_vibe", path: filepath.Join(vibeUserDir(home), "hooks.toml"), scope: ScopeUser, format: formatTOML, kind: KindNativeConfig},
+	}
+}
+
+// vibeUserDir resolves Vibe's data root, mirroring the installer (VIBE_HOME, then ~/.vibe).
+func vibeUserDir(home string) string {
+	if dir := strings.TrimSpace(os.Getenv("VIBE_HOME")); dir != "" {
+		return dir
+	}
+	return filepath.Join(home, ".vibe")
 }
 
 // dshUserDir resolves the Harness home, mirroring the installer.
@@ -1360,6 +1380,9 @@ func beaconManaged(item candidate, data []byte) bool {
 	// managed.
 	case "auggie":
 		return strings.Contains(text, "--platform auggie") || strings.Contains(text, "--platform=auggie")
+	// Vibe's hooks.toml can hold other tools' hooks too; only Beacon's hook command marks it managed.
+	case "mistral_vibe":
+		return strings.Contains(text, "--platform mistral_vibe") || strings.Contains(text, "--platform=mistral_vibe")
 	// Matched on the hook command, as Qwen's and Kimi's are: Beacon merges into Junie's own
 	// config.json and has no file of its own there to stamp.
 	case "junie_cli":

@@ -615,6 +615,10 @@ func TestScanIncludesAllSupportedCurrentUserAndProjectConfigs(t *testing.T) {
 		// Junie CLI's config.json is its own file, holding every hook Junie runs; Beacon merges
 		// its hooks in, so it is KindNativeConfig and has no project row.
 		{runtime: "junie_cli", path: filepath.Join(hooks.JunieHomeDirForHome(home), "config.json"), scope: ScopeUser, format: formatJSON, kind: KindNativeConfig},
+		// Mistral Vibe's user-level hooks.toml is the one file Beacon's hooks are merged into. It is
+		// the runtime's own hooks file and can carry other tools' hooks, so it is KindNativeConfig
+		// and matched on the hook command. No project row: Vibe reads one user-level hooks file.
+		{runtime: "mistral_vibe", path: filepath.Join(vibeUserDir(home), "hooks.toml"), scope: ScopeUser, format: formatTOML, kind: KindNativeConfig},
 		// fx has no Beacon-written file, so all three are its own configuration. The two MCP files
 		// are the ones that carry information nothing else here reports: fx's profile server list
 		// and the workspace servers it shares with Claude-compatible runtimes.

@@ -338,6 +338,7 @@ Beacon supports local agents, browser agents, cloud agents, CI workflows, and ag
 | Junie CLI | Hooks | ✅ | ✅ | ✅ | ✅ | ✅ | – | ✅ | – | – |
 | Kimi Code | Hooks | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | – | ✅ Plugin |
 | Kiro | Hooks | ✅ | ✅ | ✅ | ✅ | ✅ | – | ✅ | – | ✅ Power |
+| Mistral Vibe | Hooks | ✅ | ✅ | ✅ | ✅ | ✅ | – | ✅ | ✅ | – |
 | Muse Code | Hooks | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | – | – | ✅ `.agents/skills` |
 | Oh My Pi | Extension | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ Plugin |
 | OpenClaw Gateway | Plugin + OTLP + poll | ✅ | ✅ | ✅ | ✅ | ✅ | – | ✅ | ~ | ✅ Plugin |
