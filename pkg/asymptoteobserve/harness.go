@@ -441,6 +441,12 @@ func NormalizeHarnessName(name string) string {
 		lower == "juniecli" || lower == "jetbrains_junie" || lower == "jetbrains-junie" || lower == "jetbrains junie" ||
 		lower == "@jetbrains/junie" || lower == "jetbrains/junie":
 		return "junie_cli"
+	// Crush is Charm's terminal coding agent (`crush`, github.com/charmbracelet/crush). Equality
+	// against a closed set: "crush" is an ordinary English word and Charm ships many other tools
+	// (bubbletea, glow, mods), so neither a substring rule on the word nor bare `charm` is safe.
+	case lower == "crush" || lower == "charm-crush" || lower == "charm_crush" || lower == "charm crush" ||
+		lower == "charmbracelet/crush" || lower == "github.com/charmbracelet/crush":
+		return "crush"
 	// Harness² (google-research/harness2) is a framework that drives other agents rather than
 	// being one: it refines an OpenCode or Codex executor's harness by running that executor over
 	// benchmark tasks, many times per task. Beacon reads the trajectories it records under its runs
@@ -482,6 +488,26 @@ func NormalizeHarnessName(name string) string {
 		lower == "zedagent" || lower == "zed_cli" || lower == "zed-cli" || lower == "zed cli" ||
 		lower == "zed-industries/zed" || lower == "zed_industries/zed":
 		return "zed_agent"
+	// Mistral Vibe (the `vibe` coding agent) is recorded under `mistral_vibe`. Beacon reaches it
+	// only through the engine hooks it writes into Vibe's own hooks.toml, and the
+	// `--platform mistral_vibe` the installer writes is the one writer of this name: Vibe is not
+	// configured to export OpenTelemetry.
+	//
+	// Equality against a closed set rather than Contains(lower, "vibe") or Contains(lower,
+	// "mistral"), for the reason every recent runtime gives. "mistral" is the vendor and a model
+	// family -- every Mistral model id (mistral-large, mistral-medium, codestral, magistral) names
+	// the provider, not this agent -- so a substring rule would file an event whose harness
+	// attribute carried a model string, or a Mistral provider route, as a Vibe session. "vibe" is
+	// also an ordinary word that turns up in unrelated names. Bare `vibe` is IN the set, as bare
+	// `cortex` and `auggie` are: it is the binary's name and the value Beacon's flag
+	// follows, and the vendor and model spellings are left out so they fall to the passthrough
+	// case as themselves -- a visible anomaly a person can act on rather than a silent
+	// misattribution.
+	case lower == "mistral_vibe" || lower == "mistral-vibe" || lower == "mistral vibe" ||
+		lower == "vibe" || lower == "vibe_cli" || lower == "vibe-cli" || lower == "vibe cli" ||
+		lower == "vibecli" || lower == "mistral_vibe_cli" || lower == "mistral-vibe-cli" ||
+		lower == "mistral vibe cli":
+		return "mistral_vibe"
 	case name != "":
 		// An unrecognized runtime keeps its own name rather than being coerced or dropped. A new
 		// harness should show up in the log as itself, not as "unknown".
@@ -500,6 +526,10 @@ func NormalizeHarnessName(name string) string {
 func CodexSurface(originator string) string {
 	lower := strings.ToLower(strings.TrimSpace(originator))
 	switch {
+	// Orca's native Codex chat ("orca_desktop") is the CLI's agent in another app's window, not
+	// OpenAI's desktop app; the event's user_agent names Orca.
+	case IsOrcaCodexOriginator(lower):
+		return "codex_cli"
 	case strings.Contains(lower, "desktop"):
 		return "codex_desktop"
 	// The IDE extension is the CLI's agent in an editor panel, with no harness of its own.

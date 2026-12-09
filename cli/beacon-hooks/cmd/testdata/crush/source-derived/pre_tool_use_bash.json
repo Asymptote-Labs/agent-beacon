@@ -1,0 +1,13 @@
+{
+  "event": "PreToolUse",
+  "hook_event_name": "PreToolUse",
+  "session_id": "crush-sess-1",
+  "cwd": "/repo",
+  "tool_name": "bash",
+  "tool_input": {
+    "command": "go test ./...",
+    "description": "run tests",
+    "working_dir": "/repo"
+  },
+  "tool_use_id": "call_1"
+}

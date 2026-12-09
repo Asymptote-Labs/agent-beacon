@@ -1,10 +1,18 @@
-// Command beacon-netd is Beacon's local network proxy. This is the development build: it decrypts
-// the listed hosts, reads Claude chats from claude.ai traffic, and writes Beacon events as JSON
-// lines to a file or stdout. It installs nothing.
+// Command beacon-netd is Beacon's local network proxy. It decrypts the listed hosts, reads Claude
+// chats from claude.ai traffic, and writes Beacon events.
+//
+// Installed, it runs as a root launchd daemon from the settings file `beacon endpoint proxy`
+// writes (`beacon-netd --config <path>`), takes its listening socket from launchd, and appends to
+// the runtime log. `beacon-netd init --config <path>` creates the CA for those settings and prints
+// where it is, so the CLI can trust it. Without --config it is the development build: flags set
+// everything and events go to a file or stdout.
 package main
 
 import (
 	"context"
+	"crypto/sha1"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -25,24 +33,88 @@ import (
 	"github.com/asymptote-labs/agent-beacon/netproxy/attribution"
 	"github.com/asymptote-labs/agent-beacon/netproxy/ca"
 	"github.com/asymptote-labs/agent-beacon/netproxy/emit"
+	"github.com/asymptote-labs/agent-beacon/netproxy/launchd"
 	"github.com/asymptote-labs/agent-beacon/netproxy/proxy"
+	obs "github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/accountname"
 )
 
-// defaultHosts are the hosts an adapter reads. Decrypting a host nothing reads would only add risk.
-const defaultHosts = "claude.ai"
+const (
+	// defaultHosts are the hosts an adapter reads. Decrypting a host nothing reads would only add
+	// risk.
+	defaultHosts = "claude.ai"
+	// caValidity is how long a CA is valid for. A CA cannot be used within a day of expiring.
+	caValidity = 2 * 365 * 24 * time.Hour
+	// caName and devCAName are the CA's names in the keychain, for the installed daemon and the
+	// development build.
+	caName    = "Beacon Local CA"
+	devCAName = "Beacon Local CA (development)"
+)
 
 func main() {
-	if err := run(os.Args[1:], os.Stdout, os.Stderr); err != nil {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	err := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	stop()
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "beacon-netd:", err)
 		os.Exit(1)
 	}
 }
 
-func run(args []string, stdout, stderr io.Writer) error {
+// run runs a command until it ends or ctx is done.
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	if len(args) > 0 && args[0] == "init" {
+		return runInit(args[1:], stdout, stderr)
+	}
+	return serve(ctx, args, stdout, stderr)
+}
+
+// CAInfo is what `beacon-netd init` prints: where the CA's certificate is and how to name it.
+type CAInfo struct {
+	Cert     string    `json:"cert"`
+	SHA1     string    `json:"sha1"`
+	SHA256   string    `json:"sha256"`
+	NotAfter time.Time `json:"not_after"`
+}
+
+// runInit creates the CA a settings file names, or loads it, and prints its CAInfo as JSON.
+func runInit(args []string, stdout, stderr io.Writer) error {
+	fs := flag.NewFlagSet("beacon-netd init", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	configPath := fs.String("config", "", "settings file")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *configPath == "" {
+		return errors.New("init needs --config")
+	}
+	cfg, err := loadConfig(*configPath)
+	if err != nil {
+		return err
+	}
+	hosts, err := proxy.ParseHosts(cfg.Hosts)
+	if err != nil {
+		return err
+	}
+	authority, err := ca.LoadOrCreate(cfg.CADir, caName, caValidity, hosts.Domains())
+	if err != nil {
+		return err
+	}
+	cert := authority.Certificate()
+	s1, s256 := sha1.Sum(cert.Raw), sha256.Sum256(cert.Raw)
+	return json.NewEncoder(stdout).Encode(CAInfo{
+		Cert:     filepath.Join(cfg.CADir, ca.CertFile),
+		SHA1:     strings.ToUpper(hex.EncodeToString(s1[:])),
+		SHA256:   strings.ToUpper(hex.EncodeToString(s256[:])),
+		NotAfter: cert.NotAfter.UTC(),
+	})
+}
+
+func serve(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	fs := flag.NewFlagSet("beacon-netd", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	home, _ := os.UserHomeDir()
+	configPath := fs.String("config", "", "settings file of the installed daemon; the flags below are for development")
 	listen := fs.String("listen", "127.0.0.1:8899", "loopback address to listen on")
 	caDir := fs.String("ca-dir", filepath.Join(home, ".beacon", "netd-dev"), "directory holding the proxy's CA (created when missing)")
 	hostList := fs.String("hosts", defaultHosts, "comma-separated hosts to decrypt; a leading dot also matches every host under it")
@@ -58,30 +130,46 @@ func run(args []string, stdout, stderr io.Writer) error {
 	}
 	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: level}))
 
-	hosts, err := proxy.ParseHosts(strings.Split(*hostList, ","))
+	name := devCAName
+	var cfg Config
+	out := stdout
+	var excerpts *obs.Excerpter
+	if *configPath != "" {
+		var err error
+		if cfg, err = loadConfig(*configPath); err != nil {
+			return err
+		}
+		name = caName
+		out = emit.RuntimeLog{Path: cfg.LogPath, RotateBytes: cfg.RotateBytes}
+		// An empty plan path is the built-in rules' plan, as it is for the collector.
+		excerpts = obs.ExcerptsFor(cfg.ExcerptPlan, obs.BackgroundExcerptBudget)
+	} else {
+		cfg = Config{Hosts: strings.Split(*hostList, ","), CADir: *caDir, Listen: *listen}
+		if *eventsPath != "-" {
+			f, err := os.OpenFile(*eventsPath, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+			if err != nil {
+				return err
+			}
+			defer f.Close()
+			out = f
+		}
+	}
+
+	hosts, err := proxy.ParseHosts(cfg.Hosts)
 	if err != nil {
 		return err
 	}
 	if len(hosts.Entries()) == 0 {
-		return errors.New("-hosts lists no host")
+		return errors.New("no host to decrypt")
 	}
-	authority, err := ca.LoadOrCreate(*caDir, "Beacon Local CA (development)", 2*365*24*time.Hour, hosts.Domains())
+	authority, err := ca.LoadOrCreate(cfg.CADir, name, caValidity, hosts.Domains())
 	if err != nil {
 		return err
 	}
 
-	out := stdout
-	if *eventsPath != "-" {
-		f, err := os.OpenFile(*eventsPath, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
-		if err != nil {
-			return err
-		}
-		defer f.Close()
-		out = f
-	}
 	names := accountname.NewCache()
-	events := emit.New(emit.Config{Out: out, Names: names.Lookup, Logger: log})
-	t := &tap{claude: claude.New(claude.Config{Sink: events, Logger: log})}
+	events := emit.New(emit.Config{Out: out, Names: names.Lookup, Logger: log, Excerpts: excerpts})
+	t := &tap{claude: claude.New(claude.Config{Sink: events, Logger: log}), events: events}
 	if *trace {
 		t.trace = newPrinter(stderr)
 	}
@@ -90,18 +178,21 @@ func run(args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	l, err := net.Listen("tcp", *listen)
+	l, err := listener(cfg)
 	if err != nil {
 		return err
 	}
 	log.Info("listening", "addr", l.Addr().String(), "hosts", hosts.Entries(),
-		"pac", "http://"+l.Addr().String()+"/proxy.pac", "ca", filepath.Join(*caDir, ca.CertFile), "events", *eventsPath)
+		"pac", "http://"+l.Addr().String()+"/proxy.pac", "ca", filepath.Join(cfg.CADir, ca.CertFile))
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
+	served := make(chan struct{})
+	defer close(served)
 	go func() {
-		<-ctx.Done()
-		p.Close()
+		select {
+		case <-ctx.Done():
+			p.Close()
+		case <-served:
+		}
 	}()
 	err = p.Serve(l)
 	events.Close()
@@ -114,9 +205,30 @@ func run(args []string, stdout, stderr io.Writer) error {
 	return nil
 }
 
+// listener is the socket launchd holds for the job, when the settings name one, or the configured
+// address otherwise. A named socket that cannot be had is an error, never a reason to bind the port
+// itself: launchd holds that port, and the daemon must not run without it.
+func listener(cfg Config) (net.Listener, error) {
+	if cfg.LaunchdSocket == "" {
+		return net.Listen("tcp", cfg.Listen)
+	}
+	ls, err := launchd.Listeners(cfg.LaunchdSocket)
+	if err != nil {
+		return nil, fmt.Errorf("taking over launchd socket %q: %w", cfg.LaunchdSocket, err)
+	}
+	if len(ls) != 1 {
+		for _, l := range ls {
+			l.Close()
+		}
+		return nil, fmt.Errorf("launchd socket %q holds %d listeners, want one", cfg.LaunchdSocket, len(ls))
+	}
+	return ls[0], nil
+}
+
 // tap hands each exchange to the adapter for its host, and to the trace printer when there is one.
 type tap struct {
 	claude *claude.Adapter
+	events *emit.Writer
 	trace  *printer
 }
 
@@ -139,6 +251,9 @@ func (t *tap) Open(x *proxy.Exchange) proxy.Flow {
 }
 
 func (t *tap) Bypassed(b proxy.Bypass) {
+	if b.Host == "claude.ai" {
+		t.events.Bypassed(claude.Source(b.Host, b.Peer), proxy.DefaultBypassFor)
+	}
 	if t.trace != nil {
 		t.trace.Bypassed(b)
 	}

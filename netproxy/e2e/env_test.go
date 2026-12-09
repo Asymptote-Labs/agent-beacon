@@ -36,12 +36,17 @@ type env struct {
 	mu     sync.Mutex
 	routes map[string]string // "host:443" → local address
 	app    string            // the program Identify names for new connections
+	uid    string            // and the account
 }
 
-// setApp makes the proxy name program as the app behind every connection opened from now on.
-func (e *env) setApp(program string) {
+// setApp makes the proxy name program, run by account 501, as the app behind every connection
+// opened from now on.
+func (e *env) setApp(program string) { e.setPeer("501", program) }
+
+// setPeer makes the proxy name program, run by account uid, behind new connections.
+func (e *env) setPeer(uid, program string) {
 	e.mu.Lock()
-	e.app = program
+	e.uid, e.app = uid, program
 	e.mu.Unlock()
 }
 
@@ -86,7 +91,7 @@ func newEnvWithTap(t *testing.T, tap proxy.Tap, hosts ...string) *env {
 			if e.app == "" {
 				return proxy.Peer{}
 			}
-			return proxy.Peer{UID: "501", PID: 4242, Executable: e.app}
+			return proxy.Peer{UID: e.uid, PID: 4242, Executable: e.app}
 		},
 		Logger: slog.New(slog.NewTextHandler(logOut, &slog.HandlerOptions{Level: slog.LevelDebug})),
 	})
@@ -221,7 +226,7 @@ func (r *recordTap) bypasses() []string {
 	var out []string
 	for _, b := range r.bypassed {
 		if b.Peer.Executable != "" {
-			out = append(out, b.Host+":"+b.Peer.Executable)
+			out = append(out, b.Host+":"+b.Peer.UID+":"+b.Peer.Executable)
 		} else {
 			out = append(out, b.Host)
 		}

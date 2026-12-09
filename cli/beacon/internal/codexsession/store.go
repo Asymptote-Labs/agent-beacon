@@ -72,6 +72,19 @@ func HomeDir(home string) (string, error) {
 	return absolute, nil
 }
 
+// InstallHomeDir is HomeDir for what Beacon's install writes and records. Orca, when it manages
+// the Codex account, sets CODEX_HOME in every pane to a home it rebuilds from <home>/.codex, with
+// ORCA_CODEX_HOME the same value; a CODEX_HOME equal to it is passed over, as Orca itself passes
+// it over, and orca reports that it was.
+func InstallHomeDir(home string) (dir string, orca bool, err error) {
+	override, injected := os.Getenv("CODEX_HOME"), os.Getenv("ORCA_CODEX_HOME")
+	if override != "" && injected != "" && filepath.Clean(override) == filepath.Clean(injected) {
+		return filepath.Join(home, ".codex"), true, nil
+	}
+	dir, err = HomeDir(home)
+	return dir, false, err
+}
+
 func DefaultCodexDir() (string, error) {
 	if os.Getenv("CODEX_HOME") != "" {
 		return HomeDir("")

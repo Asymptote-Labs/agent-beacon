@@ -173,7 +173,7 @@ func claudeSettingsPath(level Level) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		dir := claudesession.ConfigDir(home)
+		dir, _ := claudesession.InstallConfigDir(home)
 		if dir == "" {
 			return "", fmt.Errorf("home directory is empty")
 		}

@@ -252,6 +252,11 @@ jobs:
             (cd cli/beacon && GOOS=darwin GOARCH="$ARCH" CGO_ENABLED=0 \
               go build -a -ldflags "-s -w -X ${BEACON_LD}.Version=${VERSION} -X ${BEACON_LD}.GitCommit=$(git rev-parse --short HEAD) -X ${BEACON_LD}.BuildDate=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
               -o "../../dist/pkgbins/beacon-${ARCH}" .)
+            # beacon-netd needs cgo: it takes its listening socket from launchd through
+            # launch_activate_socket. Without it the installed daemon refuses to start.
+            CLANG_ARCH="$ARCH"; [ "$ARCH" = amd64 ] && CLANG_ARCH=x86_64
+            (cd netproxy && GOOS=darwin GOARCH="$ARCH" CGO_ENABLED=1 CC="clang -arch ${CLANG_ARCH}" \
+              go build -trimpath -ldflags "-s -w" -o "../dist/pkgbins/beacon-netd-${ARCH}" ./cmd/beacon-netd)
           done
 
       - name: Set up signing keychain
@@ -304,16 +309,19 @@ jobs:
             BEACON_BIN="$PWD/dist/pkgbins/beacon-${ARCH}" \
             BEACON_COLLECTOR="$PWD/collector-builder/dist/beacon-otelcol/darwin_${ARCH}/beacon-otelcol" \
             BEACON_VECTOR_BIN="$PWD/dist/vector/${ARCH}/vector" \
+            BEACON_NETD_BIN="$PWD/dist/pkgbins/beacon-netd-${ARCH}" \
             OUT_DIR="$PWD/dist/macos" \
               sh packaging/macos/build-signed-notarized-pkg.sh
           done
           ls -la dist/macos
-          # build-pkg.sh leaves Vector out when BEACON_VECTOR_BIN is unset, which is right for a
-          # local skeleton build and wrong for a release. awk rather than grep -q, which exits on
-          # the first match and fails the pipeline under pipefail.
+          # build-pkg.sh leaves Vector and beacon-netd out when their variables are unset, which is
+          # right for a local skeleton build and wrong for a release. awk rather than grep -q, which
+          # exits on the first match and fails the pipeline under pipefail.
           for pkg in dist/macos/*.pkg; do
-            pkgutil --payload-files "$pkg" | awk '$0 == "./opt/beacon/bin/vector" { found = 1 } END { exit !found }' || {
-              echo "$pkg has no /opt/beacon/bin/vector" >&2; exit 1; }
+            for bin in vector beacon-netd; do
+              pkgutil --payload-files "$pkg" | awk -v want="./opt/beacon/bin/$bin" '$0 == want { found = 1 } END { exit !found }' || {
+                echo "$pkg has no /opt/beacon/bin/$bin" >&2; exit 1; }
+            done
           done
 
       - name: Generate update manifest
