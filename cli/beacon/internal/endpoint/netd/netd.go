@@ -164,6 +164,9 @@ type State struct {
 	CA        CA        `json:"ca"`
 	// Services maps each network service Enable pointed at the PAC file to what it had before.
 	Services map[string]PriorProxy `json:"services"`
+	// Skipped are the services that would not take a proxy configuration when Enable last ran.
+	// They are reported, not treated as having lost what Enable set: Enable cannot set them.
+	Skipped []string `json:"skipped,omitempty"`
 }
 
 // PriorProxy is a network service's automatic proxy configuration before Enable changed it.
@@ -323,16 +326,17 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 	if err != nil {
 		return fail(err)
 	}
+	if wasEnabled && prior.CA.SHA1 != "" && prior.CA.SHA1 != ca.SHA1 {
+		// beacon-netd made a new CA because the old one's files were gone. The old certificate
+		// must not stay trusted. Only its SHA-1 still names it: the certificate path now holds the
+		// new CA, whose trust removing by that path would take away.
+		_ = untrustCA(CA{SHA1: prior.CA.SHA1})
+	}
 	if err := trustCA(ca.Cert); err != nil {
 		return fail(err)
 	}
 	if !wasEnabled {
 		undo = append(undo, func() error { return untrustCA(ca) })
-	}
-	if wasEnabled && prior.CA.SHA1 != "" && prior.CA.SHA1 != ca.SHA1 {
-		// beacon-netd made a new CA (the old one was gone or expiring): the old one's trust must
-		// not outlive it. Its certificate file is gone with it, so this removes the certificate.
-		_ = untrustCA(prior.CA)
 	}
 	if _, err := svc.WriteUnit(bin, configPath); err != nil {
 		return fail(err)
@@ -349,6 +353,11 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 	result := EnableResult{CA: ca}
 	for _, name := range services {
 		p := current[name]
+		if _, ok := recorded[name]; !ok && p.ours() {
+			// Already pointed at beacon-netd with nothing recorded about it, as after the state was
+			// lost: what it had before is unknown, so Disable turns its proxy configuration off.
+			recorded[name] = PriorProxy{}
+		}
 		if !p.ours() {
 			prev, ok := recorded[name]
 			if !ok {
@@ -372,7 +381,12 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 	if enabledAt.IsZero() {
 		enabledAt = now().UTC()
 	}
-	if err := writeState(dir, State{EnabledAt: enabledAt, CA: ca, Services: recorded}); err != nil {
+	var skipped []string
+	for _, s := range result.Skipped {
+		name, _, _ := strings.Cut(s, ": ")
+		skipped = append(skipped, name)
+	}
+	if err := writeState(dir, State{EnabledAt: enabledAt, CA: ca, Services: recorded, Skipped: skipped}); err != nil {
 		return fail(err)
 	}
 	return result, nil
@@ -380,8 +394,13 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 
 // Disable puts back every service's proxy configuration that still points at beacon-netd, stops
 // and removes the daemon, removes the CA's trust and the CA, and deletes the state directory. It
-// carries on past a step that fails and reports every failure.
+// carries on past a step that fails and reports every failure. While a service or the CA's trust
+// could not be put back, it keeps the state directory, which records what is left to undo, so
+// running it again finishes the job. It does nothing off macOS, where beacon-netd never runs.
 func Disable() error {
+	if goos != "darwin" {
+		return ErrNotEnabled
+	}
 	state, err := ReadState()
 	if err != nil && !errors.Is(err, ErrNotEnabled) {
 		return err
@@ -389,6 +408,7 @@ func Disable() error {
 	enabled := err == nil
 	svc := newService()
 	var errs []error
+	unfinished := false
 	if enabled {
 		names := make([]string, 0, len(state.Services))
 		for name := range state.Services {
@@ -404,6 +424,7 @@ func Disable() error {
 			if p.ours() {
 				if err := restorePAC(name, state.Services[name]); err != nil {
 					errs = append(errs, err)
+					unfinished = true
 				}
 			}
 		}
@@ -417,9 +438,12 @@ func Disable() error {
 	if enabled {
 		if err := untrustCA(state.CA); err != nil {
 			errs = append(errs, err)
+			unfinished = true
 		}
 	}
-	if err := os.RemoveAll(Dir()); err != nil {
+	if unfinished {
+		errs = append(errs, errors.New("beacon-netd's state is kept so that running disable again finishes undoing it"))
+	} else if err := os.RemoveAll(Dir()); err != nil {
 		errs = append(errs, err)
 	}
 	if !enabled && len(errs) == 0 {
@@ -504,6 +528,12 @@ func Reconcile(opts ReconcileOptions) (ReconcileResult, error) {
 	if err != nil {
 		return ReconcileResult{}, err
 	}
+	// A job rewritten without being loaded (a reconcile that starts nothing, as the package's
+	// install step runs) leaves launchd on the old one. The marker says the next reconcile must
+	// load it, since by then the file on disk is current.
+	reloadMarker := filepath.Join(dir, "reload-pending")
+	_, markerErr := os.Stat(reloadMarker)
+	reload := !current || markerErr == nil
 	if !current {
 		if _, err := svc.WriteUnit(bin, configPath); err != nil {
 			return ReconcileResult{}, err
@@ -512,10 +542,17 @@ func Reconcile(opts ReconcileOptions) (ReconcileResult, error) {
 	result := ReconcileResult{Warning: problems(state)}
 	switch {
 	case opts.NoStart:
+		if !current {
+			if err := os.WriteFile(reloadMarker, nil, 0o644); err != nil {
+				return ReconcileResult{}, err
+			}
+		}
 		result.NotStarted = true
-	case !current:
+	case reload:
 		// A changed job has to be loaded again, which releases launchd's socket for a moment.
-		err = svc.Load()
+		if err = svc.Load(); err == nil {
+			_ = os.Remove(reloadMarker)
+		}
 		result.Restarted = true
 	case opts.Restart || settingsChanged || !svc.Status().Running:
 		// The same job restarted in place: launchd keeps holding the port.
@@ -542,19 +579,34 @@ func problems(state State) string {
 	return strings.Join(out, "; ") + "; run `sudo beacon endpoint proxy enable --system` to restore"
 }
 
-// pacMissing lists the enabled network services not pointed at the PAC file.
-func pacMissing(State) []string {
-	services, err := networkServices()
-	if err != nil {
-		return nil
-	}
+// pacMissing lists the network services Enable pointed at the PAC file that no longer point there.
+// A service removed since is not missing, and one that refused the configuration was never set.
+func pacMissing(state State) []string {
 	var missing []string
-	for _, name := range services {
-		if p, err := readProxy(name); err == nil && !p.ours() {
-			missing = append(missing, name)
+	for _, s := range attached(state) {
+		if !s.Proxy {
+			missing = append(missing, s.Name)
 		}
 	}
 	return missing
+}
+
+// attached is each network service Enable pointed at the PAC file that still exists, and whether
+// it still points there.
+func attached(state State) []ServiceStatus {
+	enabled, err := networkServices()
+	if err != nil {
+		return nil
+	}
+	var out []ServiceStatus
+	for _, name := range enabled {
+		if _, ok := state.Services[name]; !ok {
+			continue
+		}
+		p, err := readProxy(name)
+		out = append(out, ServiceStatus{Name: name, Proxy: err == nil && p.ours()})
+	}
+	return out
 }
 
 // Status is what `beacon endpoint proxy status`, `endpoint status` and doctor report.
@@ -566,7 +618,7 @@ type Status struct {
 	Answering bool `json:"answering"`
 	// CATrusted says the CA is in the System keychain and trusted for TLS servers.
 	CATrusted bool `json:"ca_trusted"`
-	// Services are the enabled network services and whether each uses beacon-netd.
+	// Services are the network services Enable pointed at beacon-netd, and whether each still is.
 	Services []ServiceStatus `json:"services,omitempty"`
 }
 
@@ -585,12 +637,7 @@ func ReadStatus() Status {
 	st := Status{Enabled: true, State: &state, Service: newService().Status()}
 	st.Answering = healthy(time.Second) == nil
 	st.CATrusted, _ = caTrusted(state.CA.SHA1)
-	if services, err := networkServices(); err == nil {
-		for _, name := range services {
-			p, err := readProxy(name)
-			st.Services = append(st.Services, ServiceStatus{Name: name, Proxy: err == nil && p.ours()})
-		}
-	}
+	st.Services = attached(state)
 	return st
 }
 

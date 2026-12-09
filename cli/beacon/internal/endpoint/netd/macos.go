@@ -2,7 +2,6 @@ package netd
 
 import (
 	"bufio"
-	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -143,19 +142,23 @@ func trustCA(cert string) error {
 // untrustCA removes the CA's trust setting and then the certificate. The trust setting goes first,
 // while the certificate file still names it: deleting the certificate alone leaves its trust
 // setting behind.
+//
+// When the trust setting cannot be removed, the certificate is kept too, so that trying again can
+// still name it.
 func untrustCA(ca CA) error {
-	var errs []error
-	if _, err := os.Stat(ca.Cert); err == nil {
-		if out, err := run("security", "remove-trusted-cert", "-d", ca.Cert); err != nil && !notFound(out) {
-			errs = append(errs, fmt.Errorf("security remove-trusted-cert: %v: %s", err, strings.TrimSpace(out)))
+	if ca.Cert != "" {
+		if _, err := os.Stat(ca.Cert); err == nil {
+			if out, err := run("security", "remove-trusted-cert", "-d", ca.Cert); err != nil && !notFound(out) {
+				return fmt.Errorf("security remove-trusted-cert: %v: %s", err, strings.TrimSpace(out))
+			}
 		}
 	}
 	if ca.SHA1 != "" {
 		if out, err := run("security", "delete-certificate", "-Z", ca.SHA1, systemKeychain); err != nil && !notFound(out) {
-			errs = append(errs, fmt.Errorf("security delete-certificate: %v: %s", err, strings.TrimSpace(out)))
+			return fmt.Errorf("security delete-certificate: %v: %s", err, strings.TrimSpace(out))
 		}
 	}
-	return errors.Join(errs...)
+	return nil
 }
 
 func notFound(out string) bool {

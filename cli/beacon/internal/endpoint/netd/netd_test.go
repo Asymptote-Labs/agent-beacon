@@ -1,6 +1,7 @@
 package netd
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 )
 
 const testSHA1 = "0123456789ABCDEF0123456789ABCDEF01234567"
@@ -25,7 +27,10 @@ type fakeMac struct {
 	trust    map[string]bool
 	refuse   map[string]bool // services whose proxy configuration cannot be set
 	failInit bool
-	calls    []string
+	// sha names the certificate beacon-netd init last wrote to ca/ca.pem.
+	sha         string
+	failUntrust bool
+	calls       []string
 }
 
 func (f *fakeMac) run(name string, args ...string) (string, error) {
@@ -42,8 +47,8 @@ func (f *fakeMac) run(name string, args ...string) (string, error) {
 		}
 		cert := filepath.Join(f.dir, "ca", "ca.pem")
 		_ = os.MkdirAll(filepath.Dir(cert), 0o700)
-		_ = os.WriteFile(cert, []byte("cert"), 0o644)
-		return fmt.Sprintf(`{"cert":%q,"sha1":%q,"sha256":"AB","not_after":"2028-12-08T00:00:00Z"}`, cert, testSHA1), nil
+		_ = os.WriteFile(cert, []byte(f.sha), 0o644)
+		return fmt.Sprintf(`{"cert":%q,"sha1":%q,"sha256":"AB","not_after":"2028-12-08T00:00:00Z"}`, cert, f.sha), nil
 	}
 	return "", fmt.Errorf("unexpected command %s %v", name, args)
 }
@@ -95,14 +100,21 @@ func (f *fakeMac) networksetup(args []string) (string, error) {
 
 func (f *fakeMac) security(args []string) (string, error) {
 	switch args[0] {
-	case "add-trusted-cert":
-		f.keychain[testSHA1], f.trust[testSHA1] = true, true
-		return "", nil
-	case "remove-trusted-cert":
-		if !f.keychain[testSHA1] {
+	case "add-trusted-cert", "remove-trusted-cert":
+		// Both name the certificate by its file, which holds whichever CA init last wrote.
+		data, _ := os.ReadFile(args[len(args)-1])
+		sha := string(data)
+		if args[0] == "add-trusted-cert" {
+			f.keychain[sha], f.trust[sha] = true, true
+			return "", nil
+		}
+		if f.failUntrust {
+			return "SecTrustSettingsSetTrustSettings: The authorization was denied", errors.New("exit status 1")
+		}
+		if !f.keychain[sha] {
 			f.t.Errorf("trust removed after the certificate: %v", f.calls)
 		}
-		delete(f.trust, testSHA1)
+		delete(f.trust, sha)
 		return "", nil
 	case "delete-certificate":
 		delete(f.keychain, args[2])
@@ -171,16 +183,26 @@ type fixture struct {
 	mac       *fakeMac
 	svc       *fakeService
 	dir       string
+	log       string // the runtime log path, absolute on every platform
 	healthy   error
 	portTaken error
+}
+
+func (f *fixture) enable(t *testing.T) EnableResult {
+	t.Helper()
+	res, err := Enable(EnableOptions{LogPath: f.log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res
 }
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	root := t.TempDir()
-	f := &fixture{dir: filepath.Join(root, "netd"), svc: &fakeService{}}
+	f := &fixture{dir: filepath.Join(root, "netd"), log: filepath.Join(root, "logs", "runtime.jsonl"), svc: &fakeService{}}
 	f.mac = &fakeMac{
-		t: t, dir: f.dir, services: []string{"Wi-Fi", "Thunderbolt Bridge"},
+		t: t, dir: f.dir, sha: testSHA1, services: []string{"Wi-Fi", "Thunderbolt Bridge"},
 		proxies: map[string]*proxySettings{
 			"Wi-Fi":              {autoURL: "http://wpad.example/old.pac"}, // set once, turned off
 			"Thunderbolt Bridge": {},
@@ -215,7 +237,7 @@ func (f *fixture) mutations() []string {
 
 func TestEnablePointsEveryServiceAtTheDaemon(t *testing.T) {
 	f := newFixture(t)
-	res, err := Enable(EnableOptions{LogPath: "/var/log/beacon-agent/runtime.jsonl"})
+	res, err := Enable(EnableOptions{LogPath: f.log})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,19 +259,22 @@ func TestEnablePointsEveryServiceAtTheDaemon(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`"hosts": [`, `"claude.ai"`, `"log_path": "/var/log/beacon-agent/runtime.jsonl"`, `"launchd_socket": "Listener"`, `.excerpt-plan-2.json"`} {
+	logJSON, _ := json.Marshal(f.log)
+	for _, want := range []string{`"hosts": [`, `"claude.ai"`, `"log_path": ` + string(logJSON), `"launchd_socket": "Listener"`, `.excerpt-plan-2.json"`} {
 		if !strings.Contains(string(config), want) {
 			t.Errorf("settings lack %s:\n%s", want, config)
 		}
 	}
 	// Nothing here is secret (the CA's key is in a root-only directory beacon-netd makes), so any
 	// account can read the state and status works without sudo; only root writes it.
-	if info, _ := os.Stat(f.dir); info.Mode().Perm() != 0o755 {
-		t.Errorf("state directory mode %v", info.Mode().Perm())
-	}
-	for _, name := range []string{"netd.json", "state.json"} {
-		if info, _ := os.Stat(filepath.Join(f.dir, name)); info.Mode().Perm() != 0o644 {
-			t.Errorf("%s mode %v", name, info.Mode().Perm())
+	if testenv.HasPOSIXFileModes() {
+		if info, _ := os.Stat(f.dir); info.Mode().Perm() != 0o755 {
+			t.Errorf("state directory mode %v", info.Mode().Perm())
+		}
+		for _, name := range []string{"netd.json", "state.json"} {
+			if info, _ := os.Stat(filepath.Join(f.dir, name)); info.Mode().Perm() != 0o644 {
+				t.Errorf("%s mode %v", name, info.Mode().Perm())
+			}
 		}
 	}
 	state, err := ReadState()
@@ -278,7 +303,7 @@ func TestEnableRefusesServicesUsingAnotherProxy(t *testing.T) {
 			f.portTaken = errors.New("address already in use")
 			want = "in use by another program"
 		}
-		_, err := Enable(EnableOptions{LogPath: "/var/log/beacon-agent/runtime.jsonl"})
+		_, err := Enable(EnableOptions{LogPath: f.log})
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: Enable = %v", name, err)
 		}
@@ -303,7 +328,7 @@ func TestEnableUndoesAFailure(t *testing.T) {
 	} {
 		f := newFixture(t)
 		breakIt(f)
-		if _, err := Enable(EnableOptions{LogPath: "/var/log/beacon-agent/runtime.jsonl"}); err == nil {
+		if _, err := Enable(EnableOptions{LogPath: f.log}); err == nil {
 			t.Errorf("%s: Enable succeeded", name)
 			continue
 		}
@@ -328,7 +353,7 @@ func TestEnableUndoesAFailure(t *testing.T) {
 func TestEnableReportsAServiceThatRefuses(t *testing.T) {
 	f := newFixture(t)
 	f.mac.refuse["Thunderbolt Bridge"] = true
-	res, err := Enable(EnableOptions{LogPath: "/var/log/beacon-agent/runtime.jsonl"})
+	res, err := Enable(EnableOptions{LogPath: f.log})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -344,11 +369,11 @@ func TestEnableReportsAServiceThatRefuses(t *testing.T) {
 // original configuration rather than beacon-netd's own.
 func TestEnableAgainKeepsWhatWasFirstRecorded(t *testing.T) {
 	f := newFixture(t)
-	if _, err := Enable(EnableOptions{LogPath: "/var/log/beacon-agent/runtime.jsonl"}); err != nil {
+	if _, err := Enable(EnableOptions{LogPath: f.log}); err != nil {
 		t.Fatal(err)
 	}
 	first, _ := ReadState()
-	if _, err := Enable(EnableOptions{LogPath: "/var/log/beacon-agent/runtime.jsonl"}); err != nil {
+	if _, err := Enable(EnableOptions{LogPath: f.log}); err != nil {
 		t.Fatal(err)
 	}
 	second, _ := ReadState()
@@ -364,7 +389,7 @@ func TestDisablePutsTheMacBack(t *testing.T) {
 	f := newFixture(t)
 	f.mac.services = append(f.mac.services, "iPhone USB")
 	f.mac.proxies["iPhone USB"] = &proxySettings{}
-	if _, err := Enable(EnableOptions{LogPath: "/var/log/beacon-agent/runtime.jsonl"}); err != nil {
+	if _, err := Enable(EnableOptions{LogPath: f.log}); err != nil {
 		t.Fatal(err)
 	}
 	// Someone points one service elsewhere after Enable; Disable leaves it alone.
@@ -397,34 +422,34 @@ func TestDisablePutsTheMacBack(t *testing.T) {
 
 func TestReconcile(t *testing.T) {
 	f := newFixture(t)
-	if res, err := Reconcile(ReconcileOptions{LogPath: "/var/log/beacon-agent/runtime.jsonl", Restart: true}); err != nil || !res.Skipped {
+	if res, err := Reconcile(ReconcileOptions{LogPath: f.log, Restart: true}); err != nil || !res.Skipped {
 		t.Fatalf("Reconcile before Enable = %+v, %v", res, err)
 	}
-	if _, err := Enable(EnableOptions{LogPath: "/var/log/beacon-agent/runtime.jsonl"}); err != nil {
+	if _, err := Enable(EnableOptions{LogPath: f.log}); err != nil {
 		t.Fatal(err)
 	}
 	f.svc.calls = nil
 	f.mac.calls = nil
 
 	// An upgrade restarts the daemon in place, so launchd keeps holding the port.
-	res, err := Reconcile(ReconcileOptions{LogPath: "/var/log/beacon-agent/runtime.jsonl", Restart: true})
+	res, err := Reconcile(ReconcileOptions{LogPath: f.log, Restart: true})
 	if err != nil || !res.Restarted || res.Warning != "" || !slices.Equal(f.svc.calls, []string{"restart"}) {
 		t.Fatalf("upgrade reconcile = %+v, %v; service calls %v", res, err, f.svc.calls)
 	}
 	// Nothing changed and nothing asked for a restart.
 	f.svc.calls = nil
-	res, err = Reconcile(ReconcileOptions{LogPath: "/var/log/beacon-agent/runtime.jsonl"})
+	res, err = Reconcile(ReconcileOptions{LogPath: f.log})
 	if err != nil || !res.Unchanged || len(f.svc.calls) != 0 {
 		t.Fatalf("idle reconcile = %+v, %v; service calls %v", res, err, f.svc.calls)
 	}
 	// A new log path rewrites the settings and restarts in place.
-	res, err = Reconcile(ReconcileOptions{LogPath: "/var/log/beacon-agent/other.jsonl"})
+	res, err = Reconcile(ReconcileOptions{LogPath: f.log + ".other"})
 	if err != nil || !res.Restarted || !slices.Equal(f.svc.calls, []string{"restart"}) {
 		t.Fatalf("log path reconcile = %+v, %v; service calls %v", res, err, f.svc.calls)
 	}
 	// A rewritten job is loaded again.
 	f.svc.unit, f.svc.calls = "stale", nil
-	res, err = Reconcile(ReconcileOptions{LogPath: "/var/log/beacon-agent/other.jsonl"})
+	res, err = Reconcile(ReconcileOptions{LogPath: f.log + ".other"})
 	if err != nil || !res.Restarted || !slices.Equal(f.svc.calls, []string{"write", "load"}) {
 		t.Fatalf("unit reconcile = %+v, %v; service calls %v", res, err, f.svc.calls)
 	}
@@ -432,7 +457,7 @@ func TestReconcile(t *testing.T) {
 	delete(f.mac.trust, testSHA1)
 	f.mac.proxies["Wi-Fi"].autoEnabled = false
 	f.svc.calls = nil
-	res, err = Reconcile(ReconcileOptions{LogPath: "/var/log/beacon-agent/other.jsonl", NoStart: true})
+	res, err = Reconcile(ReconcileOptions{LogPath: f.log + ".other", NoStart: true})
 	if err != nil || !res.NotStarted || len(f.svc.calls) != 0 {
 		t.Fatalf("no-start reconcile = %+v, %v; service calls %v", res, err, f.svc.calls)
 	}
@@ -449,7 +474,7 @@ func TestStatus(t *testing.T) {
 	if st := ReadStatus(); st.Enabled {
 		t.Fatalf("status before Enable: %+v", st)
 	}
-	if _, err := Enable(EnableOptions{LogPath: "/var/log/beacon-agent/runtime.jsonl"}); err != nil {
+	if _, err := Enable(EnableOptions{LogPath: f.log}); err != nil {
 		t.Fatal(err)
 	}
 	f.mac.proxies["Thunderbolt Bridge"].autoEnabled = false
@@ -463,12 +488,126 @@ func TestStatus(t *testing.T) {
 }
 
 func TestEnableIsMacOSOnly(t *testing.T) {
-	newFixture(t)
+	f := newFixture(t)
 	goos = "linux"
-	if _, err := Enable(EnableOptions{LogPath: "/var/log/beacon-agent/runtime.jsonl"}); err == nil {
+	if _, err := Enable(EnableOptions{LogPath: f.log}); err == nil {
 		t.Fatal("Enable ran on Linux")
 	}
 	if res, err := Reconcile(ReconcileOptions{}); err != nil || !res.Skipped {
 		t.Fatalf("Reconcile on Linux = %+v, %v", res, err)
+	}
+}
+
+// Off macOS beacon-netd never runs, so disabling it (which every system uninstall does) touches
+// nothing: no launchd, systemd or keychain call.
+func TestDisableDoesNothingOffMacOS(t *testing.T) {
+	f := newFixture(t)
+	goos = "linux"
+	if err := Disable(); !errors.Is(err, ErrNotEnabled) {
+		t.Fatalf("Disable on Linux = %v, want ErrNotEnabled", err)
+	}
+	if len(f.svc.calls) != 0 || len(f.mac.calls) != 0 {
+		t.Fatalf("Disable on Linux ran %v %v", f.svc.calls, f.mac.calls)
+	}
+}
+
+// When the CA's files were lost and enable makes a new CA, the old one's trust goes by its SHA-1
+// alone: the certificate path now holds the new CA, which must stay trusted.
+func TestEnableAgainWithANewCAKeepsTheNewOneTrusted(t *testing.T) {
+	f := newFixture(t)
+	f.enable(t)
+	const newSHA = "FEDCBA9876543210FEDCBA9876543210FEDCBA98"
+	f.mac.sha = newSHA
+	res := f.enable(t)
+	if res.CA.SHA1 != newSHA {
+		t.Fatalf("CA %+v", res.CA)
+	}
+	if !f.mac.trust[newSHA] || !f.mac.keychain[newSHA] {
+		t.Fatal("the new CA is not trusted")
+	}
+	if f.mac.keychain[testSHA1] {
+		t.Fatal("the old CA is still in the keychain")
+	}
+}
+
+// A disable that cannot remove the CA's trust keeps the state and the certificate, and says so,
+// so running it again finishes the job.
+func TestDisableThatFailsCanBeFinished(t *testing.T) {
+	f := newFixture(t)
+	f.enable(t)
+	f.mac.failUntrust = true
+	if err := Disable(); err == nil || !strings.Contains(err.Error(), "running disable again") {
+		t.Fatalf("Disable = %v", err)
+	}
+	if !f.mac.keychain[testSHA1] {
+		t.Fatal("the certificate was deleted though its trust setting could not be removed")
+	}
+	if _, err := ReadState(); err != nil {
+		t.Fatalf("state lost after a failed disable: %v", err)
+	}
+	for name, p := range f.mac.proxies {
+		if p.ours() {
+			t.Errorf("%s still points at beacon-netd", name)
+		}
+	}
+	f.mac.failUntrust = false
+	if err := Disable(); err != nil {
+		t.Fatalf("second Disable = %v", err)
+	}
+	if f.mac.trust[testSHA1] || f.mac.keychain[testSHA1] {
+		t.Fatal("CA still trusted after the second disable")
+	}
+	if _, err := os.Stat(f.dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("state directory still there")
+	}
+}
+
+// The package's install step reconciles without starting anything; a job it rewrote must still be
+// loaded by the reconcile after it, though the file on disk is current by then.
+func TestAJobRewrittenWithoutStartingIsLoadedNextTime(t *testing.T) {
+	f := newFixture(t)
+	f.enable(t)
+	f.svc.unit, f.svc.calls = "stale", nil
+	if res, err := Reconcile(ReconcileOptions{LogPath: f.log, NoStart: true}); err != nil || !res.NotStarted {
+		t.Fatalf("no-start reconcile = %+v, %v", res, err)
+	}
+	f.svc.calls = nil
+	res, err := Reconcile(ReconcileOptions{LogPath: f.log, Restart: true})
+	if err != nil || !res.Restarted || !slices.Equal(f.svc.calls, []string{"load"}) {
+		t.Fatalf("reconcile after = %+v, %v; service calls %v, want a load", res, err, f.svc.calls)
+	}
+	f.svc.calls = nil
+	if _, err := Reconcile(ReconcileOptions{LogPath: f.log, Restart: true}); err != nil || !slices.Equal(f.svc.calls, []string{"restart"}) {
+		t.Fatalf("the reload is done once; then service calls %v", f.svc.calls)
+	}
+}
+
+// A service that refused the proxy configuration is reported once, by enable, and never afterwards
+// as one that lost it: enable cannot set it.
+func TestARefusingServiceIsNotReportedAsLost(t *testing.T) {
+	f := newFixture(t)
+	f.mac.refuse["Thunderbolt Bridge"] = true
+	f.enable(t)
+	res, err := Reconcile(ReconcileOptions{LogPath: f.log})
+	if err != nil || res.Warning != "" {
+		t.Fatalf("reconcile = %+v, %v; want no warning", res, err)
+	}
+	st := ReadStatus()
+	if !slices.Equal(st.Services, []ServiceStatus{{"Wi-Fi", true}}) || !slices.Equal(st.State.Skipped, []string{"Thunderbolt Bridge"}) {
+		t.Fatalf("status services %+v, skipped %v", st.Services, st.State.Skipped)
+	}
+}
+
+// A service already pointed at beacon-netd with nothing recorded about it, as after the state was
+// lost, is turned off by disable rather than left on a proxy that is gone.
+func TestAServiceAlreadyPointedAtTheDaemonIsTurnedOffByDisable(t *testing.T) {
+	f := newFixture(t)
+	f.mac.proxies["Thunderbolt Bridge"].autoURL, f.mac.proxies["Thunderbolt Bridge"].autoEnabled = PACURL(), true
+	f.enable(t)
+	if err := Disable(); err != nil {
+		t.Fatal(err)
+	}
+	if p := f.mac.proxies["Thunderbolt Bridge"]; p.autoEnabled {
+		t.Fatalf("Thunderbolt Bridge %+v, want its proxy configuration off", p)
 	}
 }

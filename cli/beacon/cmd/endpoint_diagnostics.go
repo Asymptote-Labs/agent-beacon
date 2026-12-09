@@ -1341,7 +1341,7 @@ func netdCheck(st netd.Status) diagnostics.Check {
 		check.Action = "sudo beacon endpoint proxy enable --system"
 	case len(missing) > 0:
 		check.Status, check.Severity, check.Evidence = diagnostics.StatusWarn, diagnostics.SeverityMedium, "netd_proxy_settings_missing"
-		check.Message = "these network services do not use beacon-netd, so chats over them are not recorded: " + strings.Join(missing, ", ")
+		check.Message = "these network services no longer use beacon-netd, so chats over them are not recorded: " + strings.Join(missing, ", ")
 		check.Action = "sudo beacon endpoint proxy enable --system"
 	case st.State != nil && time.Until(st.State.CA.NotAfter) < 30*24*time.Hour:
 		check.Status, check.Severity, check.Evidence = diagnostics.StatusWarn, diagnostics.SeverityMedium, "netd_ca_expiring"

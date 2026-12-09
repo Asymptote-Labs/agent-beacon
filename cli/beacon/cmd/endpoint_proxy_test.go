@@ -127,7 +127,7 @@ func TestProxyStatusLineNamesWhatIsWrong(t *testing.T) {
 	broken.Answering = false
 	broken.Services = []netd.ServiceStatus{{Name: "Wi-Fi", Proxy: false}}
 	got := netdStatusLine(broken)
-	for _, want := range []string{"not answering", "CA is not trusted", "Wi-Fi does not use it"} {
+	for _, want := range []string{"not answering", "CA is not trusted", "Wi-Fi no longer uses it"} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("broken: %q lacks %q", got, want)
 		}

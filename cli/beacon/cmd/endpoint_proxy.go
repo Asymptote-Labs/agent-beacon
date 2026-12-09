@@ -185,9 +185,12 @@ func runNetdStatus(cmd *cobra.Command, args []string) error {
 	for _, s := range status.Services {
 		state := "uses beacon-netd"
 		if !s.Proxy {
-			state = "does not use beacon-netd"
+			state = "no longer uses beacon-netd"
 		}
 		fmt.Fprintf(out, "  Service:  %s %s\n", s.Name, state)
+	}
+	for _, name := range status.State.Skipped {
+		fmt.Fprintf(out, "  Service:  %s would not take a proxy configuration; its traffic is not read\n", name)
 	}
 	return nil
 }
@@ -214,7 +217,7 @@ func netdStatusLine(status netd.Status) string {
 	}
 	for _, s := range status.Services {
 		if !s.Proxy {
-			problems = append(problems, s.Name+" does not use it")
+			problems = append(problems, s.Name+" no longer uses it")
 		}
 	}
 	if len(problems) > 0 {
