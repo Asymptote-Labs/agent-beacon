@@ -66,6 +66,10 @@ func runTokenUsage(cmd *cobra.Command, args []string) error {
 	if tokenUsageOpts.coverage {
 		return runTokenCoverage(cmd, runtimeLog.EffectiveLogPath, query)
 	}
+	// The aggregator applies --since itself (tokens.Options.Since): it needs the events before it
+	// to difference a cumulative counter's first in-window point.
+	since := query.Since
+	query.Since = time.Time{}
 	events, contexts, err := dashboard.ReadTokenEventsAppendOrder(runtimeLog.EffectiveLogPath, query)
 	if err != nil {
 		return err
@@ -78,6 +82,7 @@ func runTokenUsage(cmd *cobra.Command, args []string) error {
 		SessionID: tokenUsageOpts.session,
 		TopLimit:  tokenUsageOpts.top,
 		Pricer:    pricer,
+		Since:     since,
 	}
 	if bucket := strings.TrimSpace(tokenUsageOpts.bucket); bucket != "" {
 		parsed, err := time.ParseDuration(bucket)

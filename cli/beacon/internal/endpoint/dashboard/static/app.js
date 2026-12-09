@@ -2385,12 +2385,16 @@ function clearSearch() {
   clearFields();
 }
 
-// Token Usage ranges: how far back /api/tokens looks, and the bucket size that suits it.
+// Token Usage ranges: how far back /api/tokens looks, whether the throughput chart folds the
+// hourly series into the viewer's local days, and how many chart rows the range can fill. The
+// server only cuts UTC-aligned buckets, so days are built here rather than asked for as 24h
+// buckets, which would split each local day at UTC midnight. A window starting mid-hour or
+// mid-day touches one more bucket than its length, hence 25, 8 and 31.
 const TOKEN_RANGES = {
-  "24h": { ms: 24 * 60 * 60 * 1000, bucket: "1h" },
-  "7d": { ms: 7 * 24 * 60 * 60 * 1000, bucket: "24h" },
-  "30d": { ms: 30 * 24 * 60 * 60 * 1000, bucket: "24h" },
-  all: { ms: 0, bucket: "1h" },
+  "24h": { ms: 24 * 60 * 60 * 1000, days: false, rows: 25 },
+  "7d": { ms: 7 * 24 * 60 * 60 * 1000, days: true, rows: 8 },
+  "30d": { ms: 30 * 24 * 60 * 60 * 1000, days: true, rows: 31 },
+  all: { ms: 0, days: false, rows: 24 },
 };
 
 function tokenRange(params) {
@@ -2430,7 +2434,7 @@ async function loadTokens() {
   const params = new URLSearchParams(window.location.search);
   const range = tokenRange(params);
   syncTokenRangePills(range);
-  const tokenParams = new URLSearchParams({ bucket: TOKEN_RANGES[range].bucket });
+  const tokenParams = new URLSearchParams({ bucket: "1h" });
   if (TOKEN_RANGES[range].ms) {
     tokenParams.set("since", new Date(Date.now() - TOKEN_RANGES[range].ms).toISOString());
   }
@@ -2444,7 +2448,7 @@ async function loadTokens() {
     if (seq !== tokenLoadSeq) return;
     state.status = status;
     state.error = null;
-    renderTokensPage(report, session);
+    renderTokensPage(report, session, TOKEN_RANGES[range]);
   } catch (err) {
     if (seq !== tokenLoadSeq) return;
     state.error = err;
@@ -2452,11 +2456,11 @@ async function loadTokens() {
   }
 }
 
-function renderTokensPage(report, session) {
+function renderTokensPage(report, session, range = TOKEN_RANGES.all) {
   setText("#log-path", state.status?.log_path || "Runtime log unavailable");
   setText("#token-meta", `${report.events_with_usage} of ${report.total_events} events carry usage`);
   renderTokenCards(report.totals || {}, report.pricing);
-  renderTokenThroughput(report.series || []);
+  renderTokenThroughput(report.series || [], range);
   renderTokenSplit(report.totals || {});
   renderTokenBreakdowns(report);
   renderUtilizationRows(report.utilization || []);
@@ -2656,13 +2660,34 @@ function tokenBreakdownRowHTML({ title, breakdownTitle, items, emptyLabel, label
   `;
 }
 
-function renderTokenThroughput(series) {
+// localDayBuckets folds hourly buckets into the viewer's local calendar days, summing every
+// usage field, and labels each day with its date alone.
+function localDayBuckets(series) {
+  const days = new Map();
+  series.forEach((bucket) => {
+    const start = new Date(bucket.start);
+    if (Number.isNaN(start.getTime())) return;
+    const label = start.toLocaleDateString();
+    let day = days.get(label);
+    if (!day) {
+      day = { start: bucket.start, label, usage: {} };
+      days.set(label, day);
+    }
+    Object.entries(bucket.usage || {}).forEach(([field, value]) => {
+      if (typeof value === "number") day.usage[field] = (day.usage[field] || 0) + value;
+    });
+  });
+  return [...days.values()];
+}
+
+function renderTokenThroughput(series, range = TOKEN_RANGES.all) {
   const el = $("#token-throughput");
   if (!el) return;
-  const rows = series
+  const buckets = range.days ? localDayBuckets(series) : series;
+  const rows = buckets
     .map((bucket) => ({ ...bucket, total: usageTotal(bucket.usage || {}) }))
     .filter((bucket) => bucket.total > 0)
-    .slice(-24);
+    .slice(-range.rows);
   if (!rows.length) {
     el.innerHTML = `<span class="muted">No token throughput captured yet.</span>`;
     return;
@@ -2677,7 +2702,7 @@ function renderTokenThroughput(series) {
       const outputWidth = Math.max(0, Math.round((output / max) * 100));
       return `
         <div class="throughput-row">
-          <span class="muted">${escapeHTML(formatTime(bucket.start))}</span>
+          <span class="muted">${escapeHTML(bucket.label || formatTime(bucket.start))}</span>
           <div class="throughput-track" aria-hidden="true">
             <span class="throughput-input" style="width: ${Math.max(3, inputWidth)}%"></span>
             <span class="throughput-output" style="width: ${outputWidth}%"></span>

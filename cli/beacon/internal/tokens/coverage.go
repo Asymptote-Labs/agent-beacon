@@ -3,6 +3,7 @@ package tokens
 import (
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -286,7 +287,7 @@ func Coverage(events []schema.Event, installed []string) CoverageReport {
 	// covered on exactly the events that would contribute to its totals -- including the
 	// dedupe and cumulative-delta handling. Counting raw gen_ai.usage blocks here instead
 	// would report a runtime as covered whose usage the report then discards.
-	usageEvents, _ := resolveUsageEvents(events, sessionUserContexts(events), liveCaptureStarts(events))
+	usageEvents, _ := resolveUsageEvents(events, sessionUserContexts(events), liveCaptureStarts(events), time.Time{})
 
 	for _, event := range events {
 		name := asymptoteobserve.NormalizeHarnessName(strings.TrimSpace(event.Harness.Name))
