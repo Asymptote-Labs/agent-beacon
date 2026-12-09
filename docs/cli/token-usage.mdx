@@ -111,6 +111,7 @@ A runtime that reports occupancy and no spend still shows as `not_instrumented` 
 | Kimi Code | No hook payload carries a token count on any of the twenty events. Kimi Code does count tokens -- the TUI shows context occupancy and `PreCompact` carries a `token_count` -- but neither is per-call spend. See [Kimi Code](/runtimes/kimi-code) |
 | Claude.ai | The adapter parses counts, but no recorded claude.ai stream has carried a usage object. See [Claude.ai](/runtimes/claude-web#limits) |
 | ChatGPT | The chat stream reports no token counts |
+| Claude desktop, ChatGPT desktop | Read by `beacon-netd` from the same chat traffic as the sites, which carries no token counts. `beacon-netd` is in development and not yet shipped |
 | Devin Cloud | Devin bills ACUs rather than tokens. The count is preserved in the Devin raw block; there is no token or USD equivalent to normalize it into |
 
 Legacy metric-only Codex rows written before the turn trace existed remain visible in historical totals, but cannot be assigned to a session or user. See the [Codex CLI](/runtimes/codex-cli#token-usage-and-cost) and [Claude Code](/runtimes/claude-code) runtime pages for details.
