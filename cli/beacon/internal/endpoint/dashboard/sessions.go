@@ -68,11 +68,19 @@ type SessionEventRecord struct {
 	RawEvent   json.RawMessage `json:"raw_event,omitempty"`
 	Parsed     time.Time       `json:"parsed_timestamp,omitempty"`
 	WazuhLevel int             `json:"wazuh_level,omitempty"`
+	// Phase names the action the event is a phase of and every capture path's report of it.
+	Phase *RecordPhase `json:"phase,omitempty"`
 }
 
 type SessionDetail struct {
 	Session SessionRecord        `json:"session"`
 	Events  []SessionEventRecord `json:"events"`
+	// TokenUsage is the session's usage as `beacon token-usage` counts it, from every report:
+	// summing the events' own usage would count a turn two paths reported twice.
+	TokenUsage *asymptoteobserve.LensTokenUsageV1 `json:"token_usage,omitempty"`
+	// Reports are every capture path's report of the session's events, in the order they were
+	// written: what a share bundle groups into those events (asymptoteobserve.BuildShareBundle).
+	Reports []schema.Event `json:"-"`
 }
 
 func ReadSessions(path string, query EventQuery) (SessionResult, error) {
@@ -146,8 +154,10 @@ func ReadSessions(path string, query EventQuery) (SessionResult, error) {
 	}, nil
 }
 
+// ReadSessionDetail is the session id's events, each one of its phases as ReadEvents lists them,
+// in the order they happened, with the session's header and its token usage.
 func ReadSessionDetail(path, id string) (SessionDetail, bool, error) {
-	result, err := ReadEvents(path, EventQuery{Session: id, NoLimit: true})
+	result, all, err := readPhases(path, EventQuery{Session: id, NoLimit: true})
 	if err != nil {
 		return SessionDetail{}, false, err
 	}
@@ -172,10 +182,17 @@ func ReadSessionDetail(path, id string) (SessionDetail, bool, error) {
 			RawEvent:   append(json.RawMessage(nil), record.Raw...),
 			Parsed:     record.Parsed,
 			WazuhLevel: record.WazuhLevel,
+			Phase:      record.Phase,
 		})
 	}
 	acc.finish()
-	return SessionDetail{Session: acc.record, Events: events}, true, nil
+	reports := make([]schema.Event, 0, len(all))
+	for _, report := range all {
+		if sessionID(report.Event) == id {
+			reports = append(reports, report.Event)
+		}
+	}
+	return SessionDetail{Session: acc.record, Events: events, TokenUsage: lensTokenUsage(reports), Reports: reports}, true, nil
 }
 
 type sessionAccumulator struct {

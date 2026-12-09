@@ -147,6 +147,20 @@ type TraceEventV1 struct {
 	// except for a later call under a tool call id the runtime reuses, whose events BuildShareBundle
 	// gives ids of their own.
 	SourceEventID string `json:"source_event_id"`
+	// ActionID and ActionKind name the action the event is part of (the event's action block):
+	// every capture path's report of one prompt, tool call or approval names the same one, and so
+	// do a call's invocation and its result. In a shared trace each call of a tool call id the
+	// runtime reuses names its own. ReplayOf is the session a forked or branched session copied
+	// the event from.
+	ActionID   string `json:"action_id,omitempty"`
+	ActionKind string `json:"action_kind,omitempty"`
+	ReplayOf   string `json:"replay_of,omitempty"`
+	// CollectionMethods are the capture paths that reported the event, in canonical order
+	// (CanonicalMethods): more than one when it was merged from several paths' reports of it.
+	CollectionMethods []string `json:"collection_methods,omitempty"`
+	// EndedAt is the latest time its reports name, when later than Timestamp, the earliest: when the
+	// last capture path reported it.
+	EndedAt string `json:"ended_at,omitempty"`
 }
 
 type TraceEventTraceV1 struct {

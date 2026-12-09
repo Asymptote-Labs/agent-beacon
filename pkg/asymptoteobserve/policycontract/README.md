@@ -28,6 +28,14 @@ call, using the same field names as the runtime JSONL log and the open Threat
 Rules schema (`spec/threat-rules/FIELDS.md`), so a provider can match it with the
 same rule format `beacon scan` uses.
 
+It is one live report of a call that has not run yet: no other capture path has
+reported the call, so nothing is merged into it. Where the runtime names the call,
+the event carries its `gen_ai.tool.call.id` and the `action` block (`id`, `kind`)
+that every report of the call carries in the log, so a provider can join its
+decision to what was later recorded of the call. A runtime that reuses one call ID
+for several calls (Devin CLI, Kimi Code, Hermes, Oh My Pi, oh-my-opencode Senpi,
+Vercel fx) gets no `action` block, as its log lines get none.
+
 `schema.json` is the JSON Schema for the request and response objects.
 
 ## Request
@@ -43,7 +51,9 @@ same rule format `beacon scan` uses.
     "schema_version": "1.0",
     "event": { "kind": "agent_runtime", "action": "command.executed", "category": "command" },
     "command": { "command": "claude --dangerously-skip-permissions -p \"...\"" },
-    "session": { "id": "abc123" }
+    "session": { "id": "abc123" },
+    "gen_ai": { "tool": { "call": { "id": "toolu_01" } } },
+    "action": { "id": "0b6f7a52-6d1e-5c3b-9e2a-1f4d8c7b3a10", "kind": "tool_call" }
   }
 }
 ```

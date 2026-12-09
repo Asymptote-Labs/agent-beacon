@@ -2,7 +2,9 @@ package asymptoteobserve
 
 import (
 	"hash/fnv"
+	"sort"
 	"strconv"
+	"strings"
 )
 
 // ActionView is one action as the reports of it describe it together.
@@ -21,18 +23,33 @@ type ActionView struct {
 	Provenance
 }
 
-// Methods is the distinct capture paths that reported the action, in canonical order.
+// Methods is the distinct capture paths that reported the action (CanonicalMethods).
 func (v ActionView) Methods() []string {
-	seen := map[string]bool{}
+	return reportMethods(v.Reports)
+}
+
+// CanonicalMethods is methods, each capture path once and none empty, in the order the merge
+// prefers their reports: hook, plugin, OTLP, gateway, poll, then any other as first given. Every
+// list of the paths that reported something is in this order.
+func CanonicalMethods(methods []string) []string {
 	var out []string
-	for _, i := range canonicalOrder(v.Reports) {
-		method := v.Reports[i].Harness.CollectionMethod
-		if !seen[method] {
+	seen := map[string]bool{}
+	for _, method := range methods {
+		if method != "" && !seen[method] {
 			seen[method] = true
 			out = append(out, method)
 		}
 	}
+	sort.SliceStable(out, func(i, j int) bool { return methodRank(out[i]) < methodRank(out[j]) })
 	return out
+}
+
+func reportMethods(reports []Event) []string {
+	methods := make([]string, len(reports))
+	for i, report := range reports {
+		methods[i] = report.Harness.CollectionMethod
+	}
+	return CanonicalMethods(methods)
 }
 
 // Project groups reports into the actions they report and merges each one, in the order each
@@ -76,6 +93,10 @@ func Project(events []Event) []ActionView {
 // a reader that lists or counts reports shows -- RepeatFilter keeps one line of each, and a
 // PhaseView is that line with what the other paths' lines of it carried merged in.
 type PhaseView struct {
+	// ID names the phase among the log's phases: its repeat key, or, for a phase the filter does
+	// not key, its action; numbered #2, #3, ... in log order when the same path wrote another
+	// phase under it before (the next report of one capture path is a phase of its own).
+	ID string
 	// Key is the repeat key its reports share (RepeatFilter.Check), empty for a report the filter
 	// does not compare, which is a phase of its own.
 	Key string
@@ -90,9 +111,34 @@ type PhaseView struct {
 	// Reports are the phase's reports in the order they were given. The first is the line a
 	// RepeatFilter keeps; the rest are the lines it skips as repeats of it.
 	Reports []Event
+	// Indexes are the positions of Reports among the events ProjectPhases was given.
+	Indexes []int
 	// Outcome is how the phase ended, for a tool call (Outcome).
 	Outcome string
+	// Call is which call of its action's id the phase belongs to: n for the n-th call of a runtime
+	// whose tool call ids repeat (ActionGrouper), 1 for every other action, 0 for a report that
+	// names none.
+	Call int
 	Provenance
+}
+
+// Methods is the distinct capture paths that reported the phase (CanonicalMethods).
+func (v PhaseView) Methods() []string {
+	return reportMethods(v.Reports)
+}
+
+// ReportRef names one report of a view by what its line says of itself: its event.id, the capture
+// path that wrote it, whether that path observed or inferred it, and when.
+type ReportRef struct {
+	EventID          string `json:"event_id,omitempty"`
+	CollectionMethod string `json:"collection_method,omitempty"`
+	Fidelity         string `json:"fidelity,omitempty"`
+	Timestamp        string `json:"timestamp,omitempty"`
+}
+
+// RefOf is report's ReportRef.
+func RefOf(report Event) ReportRef {
+	return ReportRef{EventID: report.Event.ID, CollectionMethod: report.Harness.CollectionMethod, Fidelity: report.Event.Fidelity, Timestamp: report.Timestamp}
 }
 
 // ProjectPhases groups reports into the phases they report and merges each one, in the order each
@@ -101,20 +147,35 @@ type PhaseView struct {
 func ProjectPhases(events []Event) []PhaseView {
 	filter := NewRepeatFilter()
 	index := map[string]int{}
+	// named counts the phases each ID base has named so far (PhaseView.ID).
+	named := map[string]int{}
 	var phases []PhaseView
-	for _, event := range events {
-		key, view, kind, repeat := filter.check(event)
+	for i, event := range events {
+		key, name, repeat := filter.check(event)
 		if repeat {
 			phase := &phases[index[key]]
 			phase.Reports = append(phase.Reports, event)
+			phase.Indexes = append(phase.Indexes, i)
 			continue
 		}
 		if key == "" {
-			view, kind = filter.grouper.Add(event)
+			name = filter.grouper.add(event)
 		} else if _, ok := index[key]; !ok {
 			index[key] = len(phases)
 		}
-		phases = append(phases, PhaseView{Key: key, ActionID: view, Kind: kind, Reports: []Event{event}})
+		base := key
+		if key == "" {
+			base = "report\x00" + name.id
+			if name.kind != "" {
+				base = "action\x00" + name.id
+			}
+		}
+		named[base]++
+		id := base
+		if n := named[base]; n > 1 {
+			id += "#" + strconv.Itoa(n)
+		}
+		phases = append(phases, PhaseView{ID: id, Key: key, ActionID: name.id, Kind: name.kind, Call: name.call, Reports: []Event{event}, Indexes: []int{i}})
 	}
 	for i := range phases {
 		phase := &phases[i]
@@ -148,7 +209,10 @@ func ProjectPhases(events []Event) []PhaseView {
 // calls in turn. Each capture path reports a call's invocation before its results, so the grouper
 // follows each path's calls of an id: an invocation opens the path's next call, a result closes
 // its oldest open call, and a further result line of a call already closed -- an edit that changed
-// several files -- belongs to its latest. A path's n-th call is the id's n-th call, the same n-th
+// several files -- belongs to its latest. A path that reports no invocation of a call -- one that
+// never does, or whose invocation is before the log's start -- counts calls by their results: a
+// result is the next call unless it names a file the latest one has not reported yet, the next
+// file of an edit that changed several. A path's n-th call is the id's n-th call, the same n-th
 // call every other path reports. The first call keeps the action id; later ones are named by it
 // and their number.
 type ActionGrouper struct {
@@ -162,10 +226,22 @@ func NewActionGrouper() *ActionGrouper {
 	return &ActionGrouper{occurrences: map[string]*pathOccurrences{}, unnamed: map[string]unnamedReports{}}
 }
 
-// pathOccurrences counts, per capture path, the calls of one id each path opened and closed.
+// pathOccurrences counts, per capture path, the calls of one id each path opened and closed, and
+// the files the latest call counted by its results alone has reported.
 type pathOccurrences struct {
 	opened map[string]int
 	closed map[string]int
+	files  map[string]map[string]bool
+}
+
+// open opens path's next call: after every call it opened, and after every call it counted by
+// results alone before an invocation was in view.
+func (o *pathOccurrences) open(path string) int {
+	if o.opened[path] < o.closed[path] {
+		o.opened[path] = o.closed[path]
+	}
+	o.opened[path]++
+	return o.opened[path]
 }
 
 // unnamedReports are the reports seen under one event.id that name no action: the first one's
@@ -181,18 +257,31 @@ type unnamedReports struct {
 // the runtime's next call under a reused id it gave no action -- by a UUID derived from it and its
 // number; the same report delivered again is the same action.
 func (g *ActionGrouper) Add(event Event) (string, string) {
-	if id, kind := g.named(event); kind != "" {
-		return id, kind
+	name := g.add(event)
+	return name.id, name.kind
+}
+
+// actionName is the action a report names (ActionGrouper.Add), and which call of its id it is
+// part of (occurrence): 0 for a report that names none.
+type actionName struct {
+	id, kind string
+	call     int
+}
+
+// add is Add, and the call.
+func (g *ActionGrouper) add(event Event) actionName {
+	if name := g.named(event); name.kind != "" {
+		return name
 	}
 	key := reportKey(event)
 	delivery := reportDelivery(event)
 	reports, seen := g.unnamed[key]
 	if !seen {
 		g.unnamed[key] = unnamedReports{first: delivery, n: 1}
-		return key, ""
+		return actionName{id: key}
 	}
 	if delivery == reports.first {
-		return key, ""
+		return actionName{id: key}
 	}
 	n, ok := reports.more[delivery]
 	if !ok {
@@ -204,7 +293,7 @@ func (g *ActionGrouper) Add(event Event) (string, string) {
 		reports.more[delivery] = n
 		g.unnamed[key] = reports
 	}
-	return eventUUID("report", key+"#"+strconv.Itoa(n)), ""
+	return actionName{id: eventUUID("report", key+"#"+strconv.Itoa(n))}
 }
 
 // reportDelivery tells apart the reports under one event.id: the same report delivered again --
@@ -226,17 +315,17 @@ func reportDelivery(event Event) uint64 {
 	return h.Sum64()
 }
 
-// named is Add for a report that names an action, and empty for one that does not, which it does
+// named is add for a report that names an action, and empty for one that does not, which it does
 // not count.
-func (g *ActionGrouper) named(event Event) (string, string) {
+func (g *ActionGrouper) named(event Event) actionName {
 	action, n := g.occurrence(event)
 	if action == nil {
-		return "", ""
+		return actionName{}
 	}
 	if n <= 1 {
-		return action.ID, action.Kind
+		return actionName{id: action.ID, kind: action.Kind, call: 1}
 	}
-	return eventUUID("action", action.ID+"#"+strconv.Itoa(n)), action.Kind
+	return actionName{id: eventUUID("action", action.ID+"#"+strconv.Itoa(n)), kind: action.Kind, call: n}
 }
 
 // occurrence is the action event reports, nil for a report that names none, and which call of its
@@ -255,7 +344,7 @@ func (g *ActionGrouper) occurrence(event Event) (*ActionInfo, int) {
 	}
 	occ := g.occurrences[action.ID]
 	if occ == nil {
-		occ = &pathOccurrences{opened: map[string]int{}, closed: map[string]int{}}
+		occ = &pathOccurrences{opened: map[string]int{}, closed: map[string]int{}, files: map[string]map[string]bool{}}
 		g.occurrences[action.ID] = occ
 	}
 	path := event.Harness.CollectionMethod
@@ -268,8 +357,7 @@ func (g *ActionGrouper) occurrence(event Event) (*ActionInfo, int) {
 	var n int
 	switch {
 	case report.invocation():
-		occ.opened[path]++
-		n = occ.opened[path]
+		n = occ.open(path)
 	case occ.closed[path] < occ.opened[path]:
 		occ.closed[path]++
 		n = occ.closed[path]
@@ -277,14 +365,28 @@ func (g *ActionGrouper) occurrence(event Event) (*ActionInfo, int) {
 		// An action that names either phase, carrying no result, with no call open -- a
 		// transcript's MCP tool_use, written as mcp.tool_invoked -- starts a call, and its result
 		// closes it. A result action (file.modified of an edit's next file) never starts one.
-		occ.opened[path]++
-		n = occ.opened[path]
+		n = occ.open(path)
 	case occ.opened[path] > 0:
 		n = occ.opened[path]
 	default:
-		// A path that reports no invocations: its n-th result is the n-th call.
+		// No invocation of the call in view: the result is the next call, unless it names a file
+		// the latest call counted this way has not reported -- the next file of an edit that
+		// changed several, each reported on a line of its own.
+		file := ""
+		if event.File != nil {
+			file = strings.TrimSpace(event.File.Path)
+		}
+		if files := occ.files[path]; occ.closed[path] > 0 && file != "" && len(files) > 0 && !files[file] {
+			files[file] = true
+			n = occ.closed[path]
+			break
+		}
 		occ.closed[path]++
 		n = occ.closed[path]
+		occ.files[path] = map[string]bool{}
+		if file != "" {
+			occ.files[path][file] = true
+		}
 	}
 	return action, n
 }

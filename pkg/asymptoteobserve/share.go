@@ -205,51 +205,50 @@ type ShareOptions struct {
 	EventIDs *MetadataDigest
 }
 
-// ShareEventIDs lists the name (shareNamer) of every event BuildShareBundle would carry, in input
+// ShareEventIDs lists the name (sharePhaseName) of every event BuildShareBundle would carry, in input
 // order and before EventIDs keys it, so a caller can tell how an existing trace names its events (which
 // copy of the session, under which key) without building the trace once per candidate.
 func ShareEventIDs(events []Event) []string {
-	ids := make([]string, 0, len(events))
-	names := newShareNamer()
-	for _, event := range events {
-		if !ShareProjects(event) {
-			continue
-		}
-		if id, _, ok := names.name(event); ok {
-			ids = append(ids, id)
-		}
+	phases := sharePhases(events)
+	ids := make([]string, 0, len(phases))
+	for _, phase := range phases {
+		name, _ := sharePhaseName(phase)
+		ids = append(ids, name)
 	}
 	return ids
 }
 
-// shareNamer names the events of one shared trace, in input order, before EventIDs keys the names.
-type shareNamer struct {
-	grouper   *ActionGrouper
-	delivered map[string]bool
-}
-
-func newShareNamer() *shareNamer {
-	return &shareNamer{grouper: NewActionGrouper(), delivered: map[string]bool{}}
-}
-
-// name is event's name in the trace and the ShareEventID it derives from: the ShareEventID itself,
-// or, for a later call under a tool call id the runtime reuses (ActionGrouper numbers the calls of
-// one id), an id derived from it and the call's number -- distinct, and the same on every build.
-// ok is false for a report delivered again (the same report at the same instant), which the trace
-// carries once; it is folded before the grouper counts it as another call, while a runtime's next
+// sharePhases is the phases a shared trace carries, in the order each was first reported: the
+// reports of events ShareProjects keeps, a report delivered again (the same report at the same
+// instant) folded before the phases are counted, merged per phase (ProjectPhases). A runtime's next
 // call under a reused id is the same report at another instant.
-func (n *shareNamer) name(event Event) (id, source string, ok bool) {
-	report := ReportIdentity(event) + "\x00" + event.Timestamp
-	if n.delivered[report] {
-		return "", "", false
+func sharePhases(events []Event) []PhaseView {
+	reports := make([]Event, 0, len(events))
+	delivered := map[string]bool{}
+	for _, original := range events {
+		if !ShareProjects(original) {
+			continue
+		}
+		report := ReportIdentity(original) + "\x00" + original.Timestamp
+		if delivered[report] {
+			continue
+		}
+		delivered[report] = true
+		reports = append(reports, original)
 	}
-	n.delivered[report] = true
-	_, call := n.grouper.occurrence(event)
-	source = ShareEventID(event)
-	if call > 1 {
-		return eventUUID("share-call", source+"#"+strconv.Itoa(call)), source, true
+	return ProjectPhases(reports)
+}
+
+// sharePhaseName is phase's name in a trace, before EventIDs keys it, and the ShareEventID it
+// derives from: the ShareEventID of the phase's first report, or, for a later call under a tool
+// call id the runtime reuses (PhaseView.Call), an id derived from it and the call's number --
+// distinct, and the same on every build.
+func sharePhaseName(phase PhaseView) (name, source string) {
+	source = ShareEventID(phase.Reports[0])
+	if phase.Call > 1 {
+		return eventUUID("share-call", source+"#"+strconv.Itoa(phase.Call)), source
 	}
-	return source, source, true
+	return source, source
 }
 
 // ShareEventsAfter is what a re-share or refresh uploads of a bundle's events, given the last event
@@ -328,8 +327,8 @@ func ShareProjects(event Event) bool {
 
 // ShareEventID is the stable id of the trace event an endpoint event becomes: its event.id when it
 // has one, otherwise the id the runtime log writer would derive for it (EventIDForLine over the
-// event as the writer stamps it), so a session read from its runtime's store names its events the
-// same way on every upload.
+// event as the writer stamps it: its action named, then sanitized), so a session read from its
+// runtime's store names its events the same way on every upload.
 func ShareEventID(event Event) string {
 	if id := strings.TrimSpace(event.Event.ID); id != "" {
 		return id
@@ -339,6 +338,7 @@ func ShareEventID(event Event) string {
 	event = cloneEvent(event)
 	event.Event.ID = ""
 	AttachDerivedTrace(&event)
+	StampAction(&event)
 	event = SanitizeEvent(event, 64*1024)
 	data, err := json.Marshal(event)
 	if err != nil {
@@ -347,9 +347,22 @@ func ShareEventID(event Event) string {
 	return EventIDForLine(data)
 }
 
-// BuildShareBundle builds the trace a person publishes from one session's events: a
+// BuildShareBundle builds the trace a person publishes from one session's reports: a
 // beacon.trace.v1 bundle projected by TraceEventFromEvent and TraceBuilder, the code the local
 // dashboard uses.
+//
+// events are the session's reports in the order they were written: a runtime log's lines in
+// append order, every capture path's included, or a store's records in record order. A report
+// delivered twice (the same report at the same instant) counts once. The rest are grouped into the
+// phases they report (ProjectPhases) -- one prompt, or one phase of a tool call or an approval per
+// file -- and each phase is carried once, merged from every capture path's report of it: a
+// command's output and exit code from the hook beside its duration from the export. A phase is
+// named by its first report's id (ShareEventID), the id a bundle of that report alone carries, so
+// re-sharing upserts rather than duplicates; it names the action it is part of (action_id,
+// action_kind, replay_of), the capture paths that reported it (collection_methods) and when the
+// last did (ended_at). A later call under a tool call id the runtime reuses is a phase of its own
+// whose events would otherwise share the first call's ids: they get ids derived from those and the
+// call's number, and keep the id they derive from in source_event_id.
 //
 // Before projection every event is sanitized (SanitizeEvent) and has local paths rewritten -- the
 // session's directory becomes ".", the home directory "~" -- in every field the projection reads:
@@ -359,12 +372,13 @@ func ShareEventID(event Event) string {
 // Metadata-only forwarding keeps (StripToMetadata). Events ShareProjects rejects are left out. The
 // rest are ordered by timestamp, then with tool invocations ahead of everything else at one instant (a
 // pre-tool and a post-tool hook can share a timestamp), then by ID; events that cannot be timed keep
-// their input order after every timed one. An event that appears twice (the same report delivered
-// again) is carried once, and so is a call reported by several capture paths under one id. Each
-// event's ID is its share name (shareNamer: ShareEventID, or for a later call under a tool call id
-// the runtime reuses, an id derived from the first call's and the call's number) put through
-// EventIDs, so re-sharing with the same EventIDs upserts rather than duplicates. A later call's
-// events keep the id they derive from, put through EventIDs, in source_event_id.
+// their input order after every timed one. A report delivered again (the same report at the same
+// instant) is carried once, and the reports of one phase (ProjectPhases) are one event, merged from
+// every capture path's report. Each event's ID is its phase's share name (sharePhaseName: the
+// ShareEventID of the phase's first report, or for a later call under a tool call id the runtime
+// reuses, an id derived from it and the call's number) put through EventIDs, so re-sharing with the
+// same EventIDs upserts rather than duplicates. A later call's events keep the id they derive from,
+// put through EventIDs, in source_event_id.
 //
 // The summary is folded from the carried events, as the dashboard folds a trace, with these
 // differences for publication: session.working_directory and repository.path are dropped,
@@ -396,17 +410,9 @@ func BuildShareBundle(events []Event, opts ShareOptions) TraceBundleV1 {
 		rank  int
 	}
 	items := make([]item, 0, len(events))
-	names := newShareNamer()
-	for _, original := range events {
-		if !ShareProjects(original) {
-			continue
-		}
-		name, source, ok := names.name(original)
-		if !ok {
-			continue
-		}
-		clone := cloneEvent(original)
-		event := scrub.event(SanitizeEvent(clone, 1<<30))
+	for _, phase := range sharePhases(events) {
+		name, source := sharePhaseName(phase)
+		event := scrub.event(SanitizeEvent(cloneEvent(phase.Event), 1<<30))
 		NormalizeTraceEvent(&event)
 		if opts.Metadata != nil {
 			// After normalizing, which names a metric datapoint from its message.
@@ -416,6 +422,11 @@ func BuildShareBundle(events []Event, opts ShareOptions) TraceBundleV1 {
 		event.Event.ID = opts.EventIDs.EventID(source)
 		te := TraceEventFromEvent(event, event.Event.ID, 0)
 		te.ID = opts.EventIDs.EventID(name)
+		refs := make([]ReportRef, len(phase.Reports))
+		for i, report := range phase.Reports {
+			refs[i] = RefOf(report)
+		}
+		te.SetReports(refs)
 		if te.Tool != nil && te.Tool.Arguments == nil {
 			// A hook keeps the tool's input in raw when the runtime gave it no gen_ai call.
 			if args := rawToolArgs(event.Raw); args != nil {
@@ -454,8 +465,9 @@ func BuildShareBundle(events []Event, opts ShareOptions) TraceBundleV1 {
 	provenance.GeneratedAt = FormatTimestamp(generated)
 
 	var builder *TraceBuilder
-	// Capture paths that report one call under one call-keyed id give it one event: the first in
-	// trace order.
+	// A runtime that names no action for a call gives each capture path's report of it one
+	// call-keyed id, which the phases cannot tell from another call's: the first in trace order is
+	// carried.
 	seen := map[string]bool{}
 	for _, it := range items {
 		if seen[it.te.ID] {

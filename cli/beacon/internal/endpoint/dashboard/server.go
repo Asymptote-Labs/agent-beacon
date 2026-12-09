@@ -461,7 +461,7 @@ func Handler(opts Options) (http.Handler, error) {
 			return
 		}
 		id := r.URL.Query().Get("id")
-		record, ok, err := FindEvent(opts.LogPath, id)
+		record, ok, err := FindPhase(opts.LogPath, id)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err)
 			return

@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // This file is the one projection of Beacon endpoint events into the beacon.trace.v1 model in
@@ -124,6 +125,10 @@ func TraceEventFromEvent(event Event, fallbackID string, number int) TraceEventV
 	if event.GenAI != nil && event.GenAI.Tool != nil && event.GenAI.Tool.Call != nil {
 		te.ToolCallID = event.GenAI.Tool.Call.ID
 	}
+	if action := event.Action; action.Valid() {
+		te.ActionID, te.ActionKind, te.ReplayOf = action.ID, action.Kind, action.ReplayOf
+	}
+	te.CollectionMethods = CanonicalMethods([]string{event.Harness.CollectionMethod})
 	if content := traceEventContent(event); content != nil {
 		te.Content = content
 	}
@@ -201,6 +206,25 @@ func traceMeeting(m *MeetingInfo) *TraceMeetingV1 {
 		Title:        m.Title,
 		Start:        m.Start,
 		Participants: append([]string(nil), m.Participants...),
+	}
+}
+
+// SetReports describes te, projected from a phase's merged event (PhaseView), by every report of
+// the phase: the capture paths that reported it, and when the last of them did (EndedAt).
+func (te *TraceEventV1) SetReports(reports []ReportRef) {
+	methods := make([]string, len(reports))
+	var last time.Time
+	lastAt := ""
+	for i, report := range reports {
+		methods[i] = report.CollectionMethod
+		if t, err := ParseTimestamp(report.Timestamp); err == nil && (lastAt == "" || t.After(last)) {
+			last, lastAt = t, report.Timestamp
+		}
+	}
+	te.CollectionMethods = CanonicalMethods(methods)
+	te.EndedAt = ""
+	if start, err := ParseTimestamp(te.Timestamp); lastAt != "" && err == nil && last.After(start) {
+		te.EndedAt = lastAt
 	}
 }
 
@@ -503,6 +527,10 @@ func (b *TraceBuilder) Fold(event Event, traceEvent TraceEventV1) {
 	a.summary.UpdatedAt = event.Timestamp
 	if event.Harness.CollectionMethod != "" {
 		a.methods[event.Harness.CollectionMethod] = true
+	}
+	// A phase merged from several paths' reports names each of them, not only its line's.
+	for _, method := range traceEvent.CollectionMethods {
+		a.methods[method] = true
 	}
 	if traceEvent.Type == "user_message" || traceEvent.Type == "agent_message" {
 		a.summary.LocalMessageCount++

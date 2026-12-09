@@ -30,8 +30,13 @@ type EventRecord struct {
 	Parsed     time.Time       `json:"parsed_timestamp,omitempty"`
 	WazuhLevel int             `json:"wazuh_level,omitempty"`
 	// Repeat marks a report another capture path already wrote (asymptoteobserve.RepeatFilter),
-	// for a reader that takes every report but counts some things once.
-	Repeat bool `json:"-"`
+	// for a reader that takes every report but counts some things once, and RepeatKey is the key
+	// it was compared under, shared with the report it repeats: empty for a line never compared.
+	Repeat    bool   `json:"-"`
+	RepeatKey string `json:"-"`
+	// Phase is set on a record ReadEvents lists: the action it is a phase of, how a call ended,
+	// and every capture path's report of it.
+	Phase *RecordPhase `json:"phase,omitempty"`
 }
 
 type EventQuery struct {
@@ -71,12 +76,11 @@ type EventResult struct {
 	Truncated      bool              `json:"truncated"`
 }
 
-func ReadEvents(path string, query EventQuery) (EventResult, error) {
-	return readEvents(path, query, true)
-}
-
-// readEvents is ReadEvents, keeping every report when skipRepeats is false.
-func readEvents(path string, query EventQuery, skipRepeats bool) (EventResult, error) {
+// readKeptLines is the lines a RepeatFilter keeps, each as its capture path wrote it, nothing of
+// another path's report merged in. The trace readers list these, because the opt-in history store
+// answers what they do and keeps exactly these lines; every other reader lists the log's phases
+// (ReadEvents).
+func readKeptLines(path string, query EventQuery) (EventResult, error) {
 	limit := normalizeLimit(query.Limit)
 	query, err := resolveSessionState(path, query)
 	if err != nil {
@@ -84,7 +88,7 @@ func readEvents(path string, query EventQuery, skipRepeats bool) (EventResult, e
 	}
 	result := EventResult{Limit: limit, Query: strings.TrimSpace(query.Q), Filters: activeFilters(query)}
 	// Oldest first, so the repeat filter keeps the report written first; the result is sorted below.
-	err = scanRecords(path, skipRepeats, func() { result.MalformedLines++ }, func(record EventRecord, line []byte) error {
+	err = scanRecords(path, true, func() { result.MalformedLines++ }, func(record EventRecord, line []byte) error {
 		record = withLine(record, line)
 		if !matchesQuery(record, query) {
 			return nil
@@ -100,9 +104,7 @@ func readEvents(path string, query EventQuery, skipRepeats bool) (EventResult, e
 	if err != nil {
 		return EventResult{}, err
 	}
-	sort.SliceStable(result.Events, func(i, j int) bool {
-		return recordBefore(result.Events[j], result.Events[i])
-	})
+	sortNewestFirst(result.Events)
 	result.Returned = len(result.Events)
 	result.Truncated = result.TotalMatched > len(result.Events)
 	return result, nil
@@ -127,6 +129,13 @@ func resolveSessionState(path string, query EventQuery) (EventQuery, error) {
 		query.sessionStateIDs = ids
 	}
 	return query, nil
+}
+
+// sortNewestFirst orders records newest first, the order every event list is read in.
+func sortNewestFirst(records []EventRecord) {
+	sort.SliceStable(records, func(i, j int) bool {
+		return recordBefore(records[j], records[i])
+	})
 }
 
 // ReadEventsAppendOrder reads the full matching log (NoLimit) and returns the
@@ -184,8 +193,7 @@ func ReadTokenEventsAppendOrder(path string, query EventQuery) ([]schema.Event, 
 	var matched, sessionContexts []EventRecord
 	liveStarts := map[string]*liveStart{}
 	err = scanRecords(path, false, nil, func(record EventRecord, _ []byte) error {
-		record.Parsed, _ = asymptoteobserve.ParseTimestamp(record.Event.Timestamp)
-		record.WazuhLevel = WazuhLevel(record.Event.Event.Action)
+		record = withTime(record)
 		if record.Event.Event.Action == "session.context" {
 			sessionContexts = append(sessionContexts, record)
 		} else if key, at, ok := tokens.LiveCaptureKey(record.Event); ok {
@@ -320,11 +328,11 @@ func scanSource(source eventSource, repeats *asymptoteobserve.RepeatFilter, skip
 			continue
 		}
 		normalizeDashboardEvent(&event)
-		repeat := repeats.Repeats(event)
+		repeatKey, repeat := repeats.Check(event)
 		if repeat && skipRepeats {
 			continue
 		}
-		if err := fn(EventRecord{ID: source.lineID(lineNo), Line: lineNo, Event: event, Repeat: repeat}, line); err != nil {
+		if err := fn(EventRecord{ID: source.lineID(lineNo), Line: lineNo, Event: event, Repeat: repeat, RepeatKey: repeatKey}, line); err != nil {
 			return err
 		}
 	}
@@ -335,6 +343,11 @@ func scanSource(source eventSource, repeats *asymptoteobserve.RepeatFilter, skip
 // read: its raw line, parsed timestamp and Wazuh level.
 func withLine(record EventRecord, line []byte) EventRecord {
 	record.Raw = append(json.RawMessage(nil), line...)
+	return withTime(record)
+}
+
+// withTime is withLine without the raw line, for a record read for its event alone.
+func withTime(record EventRecord) EventRecord {
 	record.Parsed, _ = asymptoteobserve.ParseTimestamp(record.Event.Timestamp)
 	record.WazuhLevel = WazuhLevel(record.Event.Event.Action)
 	return record
@@ -400,8 +413,11 @@ func classifySessions(path string, query EventQuery, withSharing bool) (map[stri
 			return nil, nil, err
 		}
 	}
-	err := scanRecords(path, true, nil, func(record EventRecord, line []byte) error {
-		noteSessionState(record, line, stateQuery, stats, sessionRecords, shared)
+	// Every capture path's report is read: each stat is the earliest value any report gave, so a
+	// first prompt's text only the hook kept still names the session when the export's text-less
+	// copy was written first.
+	err := scanRecords(path, false, nil, func(record EventRecord, _ []byte) error {
+		noteSessionState(record, stateQuery, stats, sessionRecords, shared)
 		return nil
 	})
 	if err != nil {
@@ -496,18 +512,18 @@ func sharedSessionIDs(path string) (map[string]bool, error) {
 	return ids, nil
 }
 
-// noteSessionState folds one record of the log into its session's state stats and, for a shared
-// session, buffers it for the sharing state.
-func noteSessionState(record EventRecord, line []byte, query EventQuery, stats map[string]*sessionStateStats, sessionRecords map[string][]EventRecord, shared map[string]bool) {
+// noteSessionState folds one report of the log into its session's state stats and, for a shared
+// session, buffers it for the sharing state unless it repeats another path's report.
+func noteSessionState(record EventRecord, query EventQuery, stats map[string]*sessionStateStats, sessionRecords map[string][]EventRecord, shared map[string]bool) {
 	event := record.Event
 	if event.Session == nil || event.Session.ID == "" {
 		return
 	}
-	record = withLine(record, line)
+	record = withTime(record)
 	parsed := record.Parsed
 	// A shared session's records, slimmed to what the sharing state reads, whatever the
-	// filters. Sessions never shared are not buffered.
-	if shared[event.Session.ID] {
+	// filters. Sessions never shared are not buffered; a repeat is no activity of its own.
+	if shared[event.Session.ID] && !record.Repeat {
 		sessionRecords[event.Session.ID] = append(sessionRecords[event.Session.ID], shareRelevantRecord(record))
 		sharingRecordBuffered()
 	}

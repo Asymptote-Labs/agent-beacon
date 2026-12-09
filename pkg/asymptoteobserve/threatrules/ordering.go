@@ -32,14 +32,28 @@ import (
 // before it. That keeps it beside the events it arrived with instead of collapsing every
 // such event to the epoch and dragging it to the front of the session.
 func SortEvents(events []asymptoteobserve.Event) {
-	if len(events) < 2 {
+	order := SortOrder(events)
+	if order == nil {
 		return
 	}
+	sorted := make([]asymptoteobserve.Event, len(events))
+	for i, k := range order {
+		sorted[i] = events[k]
+	}
+	copy(events, sorted)
+}
+
+// SortOrder is the order SortEvents puts events in, as their positions: the event SortEvents puts
+// i-th is events[SortOrder(events)[i]]. It is nil for fewer than two events, which are in order.
+// A caller that keeps something beside each event uses it to keep that beside the sorted events.
+func SortOrder(events []asymptoteobserve.Event) []int {
+	if len(events) < 2 {
+		return nil
+	}
 	type keyed struct {
-		event asymptoteobserve.Event
-		at    time.Time
-		seq   uint64
-		idx   int
+		at  time.Time
+		seq uint64
+		idx int
 	}
 	keys := make([]keyed, len(events))
 	var carried time.Time
@@ -47,7 +61,7 @@ func SortEvents(events []asymptoteobserve.Event) {
 		if at, ok := eventTime(&events[i]); ok {
 			carried = at
 		}
-		keys[i] = keyed{event: events[i], at: carried, seq: events[i].Sequence, idx: i}
+		keys[i] = keyed{at: carried, seq: events[i].Sequence, idx: i}
 	}
 	sort.Slice(keys, func(i, j int) bool {
 		a, b := keys[i], keys[j]
@@ -64,7 +78,9 @@ func SortEvents(events []asymptoteobserve.Event) {
 		}
 		return a.idx < b.idx
 	})
+	order := make([]int, len(keys))
 	for i := range keys {
-		events[i] = keys[i].event
+		order[i] = keys[i].idx
 	}
+	return order
 }

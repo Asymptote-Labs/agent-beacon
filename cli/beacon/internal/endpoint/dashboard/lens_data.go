@@ -34,15 +34,28 @@ type LensDataOptions struct {
 // view does. Findings and token coverage are computed from the trace's events in the live JSONL,
 // because the rules engine evaluates whole endpoint events and the history keeps only projected
 // ones; a trace whose lines were rotated away keeps its bundle and loses only those two. Every
-// report is read: rules see each report once, token usage needs them all (lensDataFromShow).
+// report is read: rules judge each phase of the trace once, merged from every path's report of it,
+// and token usage needs them all (lensDataFromShow).
 func BuildLensData(logPath, traceID string, opts LensDataOptions) (LensDataV1, bool, error) {
 	show, ok, err := ShowTrace(logPath, traceID, TraceQuery{EventQuery: EventQuery{NoLimit: true}})
 	if err != nil || !ok {
 		return LensDataV1{}, ok, err
 	}
+	// A phase belongs to the trace of its first report, the line the trace lists: another capture
+	// path's report of it joins it there, whatever trace that path names (an OTLP export names its
+	// own), and a report whose phase the trace does not list stays out.
 	var records []EventRecord
+	firstInTrace := map[string]bool{}
 	err = scanRecords(logPath, false, nil, func(record EventRecord, _ []byte) error {
-		if traceProjectionID(record.Event) == traceID {
+		in := traceProjectionID(record.Event) == traceID
+		if key := record.RepeatKey; key != "" {
+			if first, seen := firstInTrace[key]; !seen {
+				firstInTrace[key] = in
+			} else if record.Repeat {
+				in = first
+			}
+		}
+		if in {
 			records = append(records, record)
 		}
 		return nil
@@ -56,8 +69,9 @@ func BuildLensData(logPath, traceID string, opts LensDataOptions) (LensDataV1, b
 // BuildSessionLensData is BuildLensData for the dashboard's session page, which shows every event
 // whose session ID is exactly session. A session is not always one trace: a runtime's hook
 // events project to its session while its OTLP spans project to their own trace IDs. So this
-// projects the same events the session page lists, with the trace projection code, into one bundle
-// identified like a session trace. It reads the live JSONL, as the session page does.
+// projects the same events the session page lists -- its phases, each merged from every capture
+// path's report -- with the trace projection code, into one bundle identified like a session
+// trace. It reads the live JSONL, as the session page does.
 func BuildSessionLensData(logPath, session string, opts LensDataOptions) (LensDataV1, bool, error) {
 	show, records, ok, err := sessionShow(logPath, session)
 	if err != nil || !ok {
@@ -68,9 +82,10 @@ func BuildSessionLensData(logPath, session string, opts LensDataOptions) (LensDa
 
 // sessionShow projects the events the session page lists for session, with the trace projection
 // code, into one trace identified like a session trace, and returns them with the endpoint events
-// behind it. ok is false when no event has that session ID.
+// behind it: every report, in the order they were written. ok is false when no event has that
+// session ID.
 func sessionShow(logPath, session string) (TraceShowResultV1, []EventRecord, bool, error) {
-	result, err := readEvents(logPath, EventQuery{Session: session, NoLimit: true}, false)
+	result, all, err := readPhases(logPath, EventQuery{Session: session, NoLimit: true})
 	if err != nil {
 		return TraceShowResultV1{}, nil, false, err
 	}
@@ -84,21 +99,22 @@ func sessionShow(logPath, session string) (TraceShowResultV1, []EventRecord, boo
 		return TraceShowResultV1{}, nil, false, nil
 	}
 	SortRecordsAppendOrder(records)
+	reports := make([]EventRecord, 0, len(all))
+	for _, report := range all {
+		if sessionID(report.Event) == session {
+			reports = append(reports, report)
+		}
+	}
+	SortRecordsAppendOrder(reports)
 
-	var first *schema.Event
 	var fold *traceFold
 	for _, record := range records {
-		if record.Repeat {
-			// The bundle lists each report once, as the session page does.
-			continue
-		}
 		if fold == nil {
-			first = &record.Event
-			harness := asymptoteobserve.NormalizeHarnessName(first.Harness.Name)
+			harness := asymptoteobserve.NormalizeHarnessName(record.Event.Harness.Name)
 			if harness == "" {
-				harness = strings.TrimSpace(first.Harness.Name)
+				harness = strings.TrimSpace(record.Event.Harness.Name)
 			}
-			fold = newTraceFold("session:"+harness+":"+session, *first)
+			fold = newTraceFold("session:"+harness+":"+session, record.Event)
 		}
 		fold.add(record.Event, traceEventFromRecord(record, 0))
 	}
@@ -110,12 +126,13 @@ func sessionShow(logPath, session string) (TraceShowResultV1, []EventRecord, boo
 		Spans:  asymptoteobserve.TraceSpans(events),
 		Range:  TraceRangeV1{TotalEvents: total, ReturnedEvents: total, Offset: 1, Limit: total},
 	}
-	return show, records, true, nil
+	return show, reports, true, nil
 }
 
 // lensDataFromShow finishes lens data from a projected trace and the endpoint events behind it:
-// every report, a repeat marked. Rules read each report once, as every other reader of the log
-// does; token usage reads them all, since it settles one request's usage across capture paths.
+// every report, a repeat marked. Rules judge each phase once, merged from every path's report of
+// it, as every scan does (detect.Scan); token usage reads them all, since it settles one request's
+// usage across capture paths.
 func lensDataFromShow(show TraceShowResultV1, records []EventRecord, opts LensDataOptions) LensDataV1 {
 	data := LensDataV1{
 		APIVersion: asymptoteobserve.LensAPIVersion,
@@ -125,13 +142,7 @@ func lensDataFromShow(show TraceShowResultV1, records []EventRecord, opts LensDa
 	// Findings and coverage are each optional in the contract. A rule pack that fails to load
 	// leaves Findings nil -- "not scanned" -- instead of failing the whole lens, since every other
 	// part of the data is still right.
-	scanned := make([]EventRecord, 0, len(records))
-	for _, record := range records {
-		if !record.Repeat {
-			scanned = append(scanned, record)
-		}
-	}
-	if findings, err := lensFindings(scanned, opts); err == nil {
+	if findings, err := lensFindings(records, opts); err == nil {
 		data.Findings = findings
 	}
 	raw := make([]schema.Event, 0, len(records))
@@ -201,7 +212,7 @@ func fitLensEvents(bundle *asymptoteobserve.TraceBundleV1, budget int) bool {
 	return false
 }
 
-// lensFindings runs the active rules over the trace's events. Any error, including no active rules
+// lensFindings runs the active rules over the trace's reports. Any error, including no active rules
 // (*detect.NoRulesError), leaves the caller's Findings nil: "not scanned".
 func lensFindings(records []EventRecord, opts LensDataOptions) (*asymptoteobserve.LensFindingsV1, error) {
 	if len(records) == 0 {
@@ -213,9 +224,9 @@ func lensFindings(records []EventRecord, opts LensDataOptions) (*asymptoteobserv
 		events := make([]asymptoteobserve.Event, 0, len(records))
 		for _, record := range records {
 			event := record.Event
-			// A finding's evidence cites trace.events[].id, which is the event's own ID or, for an
-			// event without one, its record's. Only these scan copies get the fallback; token
-			// aggregation and source logs keep raw IDs.
+			// A finding's evidence cites trace.events[].id: a phase's first report's own ID, which
+			// the trace lists, or, for a report without one, its record's. Only these scan copies
+			// get the fallback; token aggregation and source logs keep raw IDs.
 			if event.Event.ID == "" {
 				event.Event.ID = record.ID
 			}
@@ -240,13 +251,15 @@ func lensFindings(records []EventRecord, opts LensDataOptions) (*asymptoteobserv
 			}
 		}
 		items = append(items, asymptoteobserve.LensFindingV1{
-			RuleID:   f.RuleID,
-			Title:    f.Title,
-			Severity: f.Severity,
-			Posture:  string(f.Posture),
-			Reason:   f.Reason,
-			Taxonomy: taxonomy[f.RuleID],
-			EventIDs: ids,
+			ID:        f.ID,
+			RuleID:    f.RuleID,
+			Title:     f.Title,
+			Severity:  f.Severity,
+			Posture:   string(f.Posture),
+			Reason:    f.Reason,
+			Taxonomy:  taxonomy[f.RuleID],
+			EventIDs:  ids,
+			ActionIDs: f.ActionIDs,
 		})
 	}
 	var failed []string

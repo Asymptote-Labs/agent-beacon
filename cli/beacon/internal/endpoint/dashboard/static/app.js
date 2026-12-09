@@ -2,7 +2,6 @@ const state = {
   status: null,
   summary: null,
   events: [],
-  eventResult: null,
   sessions: [],
   sessionResult: null,
   sessionDetail: null,
@@ -195,24 +194,22 @@ async function load({ updateLocation = false, mode = "replace" } = {}) {
   const query = queryFromFilters();
   if (updateLocation) updateURL(query);
   const suffix = query ? `?${query}` : "";
-  const activityPath = isSessionsPage ? "/api/sessions" : "/api/events";
   const quiet = mode === "poll";
   state.loading = !quiet;
   state.error = null;
   if (!quiet) renderLoading();
   try {
-    const [status, summary, events] = await Promise.all([
+    // The overview renders the summary alone; only the sessions page lists what it fetches.
+    const [status, summary, sessions] = await Promise.all([
       getJSON("/api/status"),
       getJSON(`/api/summary${suffix}`),
-      getJSON(`${activityPath}${suffix}`),
+      isSessionsPage ? getJSON(`/api/sessions${suffix}`) : null,
     ]);
     if (generation !== activityLoadGeneration) return;
     state.status = status;
     state.summary = summary;
-    state.eventResult = isSessionsPage ? null : events;
-    state.sessionResult = isSessionsPage ? events : null;
-    state.events = isSessionsPage ? [] : (events.events || []);
-    state.sessions = isSessionsPage ? (events.sessions || []) : [];
+    state.sessionResult = sessions;
+    state.sessions = sessions?.sessions || [];
   } catch (err) {
     if (generation === activityLoadGeneration) state.error = err;
   } finally {
@@ -364,11 +361,11 @@ function renderInsights() {
 
 function renderSearchState() {
   if (!$("#result-meta")) return;
-  const result = isSessionsPage ? (state.sessionResult || {}) : (state.eventResult || {});
-  const returned = result.returned ?? (isSessionsPage ? state.sessions.length : state.events.length);
-  const total = isSessionsPage ? (result.total_sessions ?? 0) : (result.total_matched ?? 0);
-  const unit = isSessionsPage ? "session" : "event";
-  const suffix = isSessionsPage && result.events_matched !== undefined ? ` (${result.events_matched} matching events)` : "";
+  const result = state.sessionResult || {};
+  const returned = result.returned ?? state.sessions.length;
+  const total = result.total_sessions ?? 0;
+  const unit = "session";
+  const suffix = result.events_matched !== undefined ? ` (${result.events_matched} matching events)` : "";
   $("#result-meta").textContent = state.loading ? "Loading..." : `${returned} shown of ${total} matched ${unit}${total === 1 ? "" : "s"}${suffix}`;
 
   const notice = $("#notice");
@@ -599,6 +596,7 @@ function sessionEventRowHTML(record, index) {
   const eventID = event.event?.id || record.id || "";
   const value = sessionEventValue(event);
   const actionDetail = event.tool?.name || event.mcp?.tool || event.model || event.harness?.name || "";
+  const paths = reportedPaths(record);
   return `
     <tr>
       <td class="mono session-event-id" title="${escapeHTML(eventID)}">${escapeHTML(shortEventID(eventID))}</td>
@@ -608,6 +606,7 @@ function sessionEventRowHTML(record, index) {
       <td class="session-event-action">
         <strong>${escapeHTML(sessionActionLabel(event))}</strong>
         ${actionDetail ? `<span>${escapeHTML(actionDetail)}</span>` : ""}
+        ${paths.length > 1 ? paths.map((path) => `<span class="capture-method-badge">${escapeHTML(path)}</span>`).join("") : ""}
       </td>
       <td class="session-event-value">
         <span>${escapeHTML(truncateMiddle(value, 180) || "-")}</span>
@@ -1762,6 +1761,7 @@ function primaryArtifact(event) {
 function detailSummary(record) {
   const event = record.event || {};
   const info = event.event || {};
+  const reports = record.phase?.reports || [];
   const rows = [
     ["Action", signalAction(record)],
     ["Category", info.category],
@@ -1776,6 +1776,8 @@ function detailSummary(record) {
     ["Approval", event.approval ? [event.approval.decision, event.approval.reason].filter(Boolean).join(": ") : ""],
     ["Policy", event.policy ? [event.policy.decision, event.policy.name, event.policy.reason].filter(Boolean).join(": ") : ""],
     ["Content", event.content ? `${event.content.retention}${event.content.redacted ? ", redacted" : ""}${event.content.truncated ? ", truncated" : ""}` : ""],
+    ["Outcome", record.phase?.outcome],
+    ["Reported by", reports.length > 1 ? reports.map((report) => `${captureMethodLabel(report.collection_method || "unknown")} (${report.id})`).join(", ") : ""],
   ].filter(([, value]) => value);
   return rows
     .map(([label, value]) => {
@@ -1822,20 +1824,32 @@ function renderSessionOverview(detail) {
   }
   $("#session-badges").innerHTML = badges.join("");
 
-  renderSessionMetadata(session, events);
+  renderSessionMetadata(session, records, detail.token_usage);
   renderSessionActivity(session, records);
   bindSessionOverviewActions(session.id || "");
 }
 
-function renderSessionMetadata(session, events) {
+// reportedPaths are the capture paths that reported a row: every report of its phase, or the
+// row's own path for a record that names none.
+function reportedPaths(record) {
+  const reports = record.phase?.reports || [];
+  const methods = reports.length ? reports.map((report) => report.collection_method) : [record.event?.harness?.collection_method];
+  return uniqueValues(methods).map(captureMethodLabel);
+}
+
+function renderSessionMetadata(session, records, tokenUsage) {
+  const events = records.map((record) => record.event || {});
   const userName = firstNonEmpty(events.map((event) => event.user?.name)) || "Local user";
   const device = firstNonEmpty(events.map((event) => event.endpoint?.hostname))
     || firstNonEmpty(events.map((event) => event.endpoint?.os))
     || "Local endpoint";
   const harness = session.harness || firstNonEmpty(events.map((event) => event.harness?.name)) || "-";
-  const methods = uniqueValues(events.map((event) => event.harness?.collection_method)).map(captureMethodLabel);
+  const methods = uniqueValues(records.flatMap(reportedPaths));
   const models = uniqueValues(events.map((event) => event.model));
-  const usage = sessionUsage(events);
+  // The session's usage as the token report counts it, over every capture path's report: a sum of
+  // the rows' own usage would count a turn two paths reported twice.
+  const totals = tokenUsage?.totals || {};
+  const usage = { tokens: usageTotal(totals), cost: Number(totals.cost_usd || 0) };
   const rows = [
     {
       label: "User",
@@ -2010,21 +2024,6 @@ function sessionEventCategory(event) {
   if (event.prompt?.text) return "prompt";
   if (event.tool) return "tool";
   return "other";
-}
-
-function sessionUsage(events) {
-  let tokens = 0;
-  let cost = 0;
-  for (const event of events) {
-    const usage = event.gen_ai?.usage || {};
-    tokens += Number(usage.input_tokens || 0)
-      + Number(usage.output_tokens || 0)
-      + Number(usage.cache_read?.input_tokens || 0)
-      + Number(usage.cache_creation?.input_tokens || 0)
-      + Number(usage.reasoning?.output_tokens || 0);
-    cost += Number(usage.cost_usd || 0);
-  }
-  return { tokens, cost };
 }
 
 function firstNonEmpty(values) {
@@ -2980,8 +2979,12 @@ async function loadFindings() {
 }
 
 // A finding is the rule's match over its ordered supporting events, not its
-// current row number. Legacy events without IDs use their complete JSON value.
+// current row number: its id, which names that match across scans while its
+// evidence gains what a late capture path reported, or, for a finding from a
+// Beacon that named none, its evidence IDs. Legacy events without IDs use their
+// complete JSON value.
 function findingExpansionKey(finding) {
+  if (finding.id) return JSON.stringify(["finding", finding.id]);
   if (!finding.events?.length) return null;
   const evidence = finding.events.map((event) => event.event?.id
     ? ["id", event.event.id]

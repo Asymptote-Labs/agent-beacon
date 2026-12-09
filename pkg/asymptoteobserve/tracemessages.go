@@ -203,7 +203,7 @@ func TraceMessages(bundle TraceBundleV1) []TraceMessageV1 {
 		callMessage: map[string]*TraceMessageV1{},
 		targets:     map[string]traceToolTarget{},
 		targetCalls: map[string]string{},
-		laterCalls:  map[string]traceLaterCall{},
+		callActions: map[string]map[string]string{},
 		prompts:     map[string]*TraceMessageV1{},
 
 		pendingNames: map[string]string{},
@@ -233,9 +233,9 @@ type traceMessageBuilder struct {
 	// id, by the call id and that target (targetKey).
 	targets     map[string]traceToolTarget
 	targetCalls map[string]string
-	// laterCalls holds, by runtime call id, the later calls under an id the runtime reuses
-	// (occurrenceKey).
-	laterCalls map[string]traceLaterCall
+	// callActions holds, by runtime call id, the key of the call each action under the id is held
+	// under (occurrenceKey).
+	callActions map[string]map[string]string
 	// pending holds call ids of invocations that named no runtime call id, newest last, waiting for
 	// a completion to pair with by tool name. pendingNames holds each one's normalized tool name,
 	// worked out once rather than for every completion that looks through the queue.
@@ -254,13 +254,6 @@ type tracePromptRef struct {
 	keyed   bool
 	ts      time.Time
 	hasTS   bool
-}
-
-// traceLaterCall is the key of the latest later call under a reused call id, and how many there
-// have been.
-type traceLaterCall struct {
-	key   string
-	count int
 }
 
 // tracePromptPairWindow is how far apart two captures of one prompt may be. The hook and the
@@ -669,22 +662,30 @@ func (b *traceMessageBuilder) addTool(event TraceEventV1) {
 }
 
 // occurrenceKey is the key an event's call is held under by its runtime call id. A runtime that
-// reuses call ids names several calls with one; BuildShareBundle gives the events of the second and
-// later calls ids of their own and keeps the id each derives from in source_event_id. Such an
-// invocation opens a call of its own under the id unless the latest one is still waiting for its
-// result, and any other such event belongs to the latest. Every other event is keyed by its call id.
+// reuses call ids names several calls with one, and a shared trace names each call's action apart
+// (action_id, BuildShareBundle): the first action under an id is held under the id, and each later
+// one under the id and its number. Every action of a runtime whose call ids are unique is the one
+// action of its id, and an event that names none is keyed by its call id.
 func (b *traceMessageBuilder) occurrenceKey(event TraceEventV1) string {
 	callID := strings.TrimSpace(event.ToolCallID)
-	if callID == "" || event.SourceEventID == "" || event.SourceEventID == event.ID {
+	action := strings.TrimSpace(event.ActionID)
+	if callID == "" || action == "" {
 		return callID
 	}
-	later := b.laterCalls[callID]
-	if later.key == "" || (traceToolInvocation(event) && b.results[later.key] != nil) {
-		later.count++
-		later.key = callID + "@" + strconv.Itoa(later.count+1)
-		b.laterCalls[callID] = later
+	keys := b.callActions[callID]
+	if keys == nil {
+		keys = map[string]string{}
+		b.callActions[callID] = keys
 	}
-	return later.key
+	key, ok := keys[action]
+	if !ok {
+		key = callID
+		if n := len(keys); n > 0 {
+			key = callID + "@" + strconv.Itoa(n+1)
+		}
+		keys[action] = key
+	}
+	return key
 }
 
 // targetKey is the key of the call an event that names callID's call belongs to: callID itself

@@ -165,6 +165,68 @@ func TestSearchReportsMalformedLines(t *testing.T) {
 	}
 }
 
+// Claude Code's export of a prompt is written before the hook's copy, which alone holds the text
+// and the high severity a rule gave it, and a Bash call's exit code and duration come from two
+// paths. Each is one row with what every path saw, under the line every reader lists.
+func TestActivityListsEachPhaseOnceWithWhatEveryPathSaw(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runtime.jsonl")
+	report := func(ts, id, method, action, category string) schema.Event {
+		e := testEvent(ts, "claude_code", action, category)
+		e.Event.ID = id
+		e.Harness.CollectionMethod = method
+		e.Session = &schema.SessionInfo{ID: "s1"}
+		return e
+	}
+	const promptID = "9b2c1d7e-0000-4000-8000-000000000001"
+	exported := report("2026-05-13T01:00:00Z", "prompt-otlp", "otlp", "prompt.submitted", "prompt")
+	exported.Prompt = &schema.PromptInfo{ID: promptID}
+	hooked := report("2026-05-13T01:00:01Z", "prompt-hook", "hook", "prompt.submitted", "prompt")
+	hooked.Prompt = &schema.PromptInfo{ID: promptID, Text: "deploy the zebra service"}
+	hooked.Severity = schema.SeverityHigh
+	zero := 0
+	bash := report("2026-05-13T01:00:02Z", "bash-hook", "hook", "command.executed", "command")
+	bash.Command = &schema.CommandInfo{Command: "make deploy", ExitCode: &zero}
+	bash.GenAI = &schema.GenAIInfo{Tool: &schema.GenAIToolInfo{Call: &schema.GenAIToolCallInfo{ID: "toolu_1"}}}
+	timed := report("2026-05-13T01:00:05Z", "bash-otlp", "otlp", "command.executed", "command")
+	timed.Command = &schema.CommandInfo{Command: "make deploy", DurationMS: 812}
+	timed.GenAI = bash.GenAI
+	writeLog(t, path, exported, hooked, bash, timed)
+
+	found, err := Search(Query{LogPath: path, Q: "zebra"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found.Meta.TotalMatched != 1 {
+		t.Fatalf("q matched %d rows, want the prompt once", found.Meta.TotalMatched)
+	}
+	row := found.Events[0]
+	if row.ID != "line-1" || row.EventID != "prompt-otlp" || row.Reports != 2 || row.Severity != "high" || len(row.CollectionMethods) != 2 || row.ActionID == "" {
+		t.Fatalf("row = %+v, want the export's line with the hook's severity, from both paths", row)
+	}
+	if review, _ := Search(Query{LogPath: path, Review: "true"}); review.Meta.TotalMatched != 1 {
+		t.Fatalf("review matched %d, want the high-severity prompt", review.Meta.TotalMatched)
+	}
+	commands, _ := Search(Query{LogPath: path, Action: "command.executed"})
+	if commands.Meta.TotalMatched != 1 {
+		t.Fatalf("command rows = %d, want 1", commands.Meta.TotalMatched)
+	}
+	if c := commands.Events[0].Command; c == nil || c.ExitCode == nil || *c.ExitCode != 0 || c.DurationMS != 812 || commands.Events[0].Outcome != "succeeded" {
+		t.Fatalf("command row = %+v %+v, want the hook's exit code with the export's duration, succeeded", commands.Events[0], c)
+	}
+	if summary, _ := Summarize(Query{LogPath: path}); summary.Summary.TotalEvents != 2 {
+		t.Fatalf("summary counts %d events, want the prompt and the command", summary.Summary.TotalEvents)
+	}
+	for _, id := range []string{"line-2", "prompt-hook"} {
+		got, err := GetEvent(path, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !got.Found || got.Event.ID != "line-1" || len(got.Reports) != 2 || got.Reports[1].ID != "line-2" || got.Reports[1].CollectionMethod != "hook" {
+			t.Fatalf("get %s = %+v, want the prompt row and both its reports", id, got)
+		}
+	}
+}
+
 func hasValue(values []ValueCount, want string) bool {
 	for _, value := range values {
 		if value.Value == want {

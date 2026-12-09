@@ -18,8 +18,12 @@ type ScanReport struct {
 	Skipped []threatrules.SkippedRule
 	// Invalid are the store rules set aside because they do not load.
 	Invalid []threatrules.InvalidRule
-	// Scanned is how many events the rules ran over.
+	// Scanned is how many events the rules ran over: the log's phases (asymptoteobserve.PhaseView),
+	// each every capture path's report of one prompt, or of one phase of a tool call or an
+	// approval, merged.
 	Scanned int
+	// Reports is how many reports those were: the log's lines that parsed.
+	Reports int
 	// Findings are highest severity first, then by rule id.
 	Findings []threatrules.Finding
 	// Failed are the rules the scan could not evaluate on some events, in the order each first
@@ -36,15 +40,22 @@ type ScanReport struct {
 }
 
 // Scan is the scan `beacon scan`, the dashboard's findings page and a lens's findings run: it
-// loads and compiles the active rules, then reads the events with read and runs the rules over
-// them. The rules are compiled first, so a broken store is reported before a large log is read.
-// It returns a *NoRulesError when no rule is active.
+// loads and compiles the active rules, then reads the log's reports with read and runs the rules
+// over its phases. The rules are compiled first, so a broken store is reported before a large log
+// is read. It returns a *NoRulesError when no rule is active.
 //
-// An event is judged and reported under its own ID; Scan gives none to an event without one. A
-// caller whose output cites events by another handle (a lens, whose evidence refers to
-// trace.events[].id) sets that handle on the copies read returns.
+// read returns every report, in the order the lines were written: every line every capture path
+// wrote. The rules judge each phase once (asymptoteobserve.ProjectPhases): a prompt, or one phase of
+// a tool call or an approval for each file it touched, with what every path reported of it
+// merged. A rule sees the hook's output beside the export's duration whichever was written first,
+// and two paths' reports of one command are one event, never the two distinct events a
+// correlation rule needs. Each finding names the action and the reports behind each evidence
+// event (ActionIDs, Reports), and an ID derived from its rule, its session and its evidence phases,
+// the same in every scan of the log as it grows.
 //
-// read's slice is reordered in place.
+// An event is judged and reported under the event.id of its phase's first report; Scan gives none
+// to an event without one. A caller whose output cites events by another handle (a lens, whose
+// evidence refers to trace.events[].id) sets that handle on the reports read returns.
 func Scan(userMode bool, rulesDir string, read func() ([]asymptoteobserve.Event, error)) (ScanReport, error) {
 	loaded, skipped, invalid, err := LoadActiveSkipping(userMode, strings.TrimSpace(rulesDir))
 	if err != nil {
@@ -61,27 +72,68 @@ func Scan(userMode bool, rulesDir string, read func() ([]asymptoteobserve.Event,
 		}
 		rules = append(rules, c)
 	}
-	events, err := read()
+	reports, err := read()
 	if err != nil {
 		return ScanReport{}, err
 	}
-	// The rules engine evaluates the sequence it is handed, and the log is in append order, which
-	// is not the order the events happened: a hook writes the instant it intercepts a tool call
-	// while the exporter writes on its export interval. Ordered correlation rules silently miss
-	// without this.
-	threatrules.SortEvents(events)
+	phases := asymptoteobserve.ProjectPhases(reports)
+	events := make([]asymptoteobserve.Event, len(phases))
+	for i := range phases {
+		events[i] = phases[i].Event
+	}
+	// at[i] is the phase the i-th judged event is. The rules engine evaluates the sequence it is
+	// handed, and the log is in append order, which is not the order the events happened: a hook
+	// writes the instant it intercepts a tool call while the exporter writes on its export
+	// interval. Ordered correlation rules silently miss without this.
+	at := threatrules.SortOrder(events)
+	if at != nil {
+		sorted := make([]asymptoteobserve.Event, len(events))
+		for i, k := range at {
+			sorted[i] = events[k]
+		}
+		events = sorted
+	}
 	result := threatrules.Scan(rules, events)
+	for k := range result.Findings {
+		describeFinding(&result.Findings[k], phases, at)
+	}
 	threatrules.SortFindings(result.Findings)
 	report := ScanReport{
 		Rules:    rules,
 		Skipped:  skipped,
 		Invalid:  invalid,
 		Scanned:  len(events),
+		Reports:  len(reports),
 		Findings: result.Findings,
 		Failed:   threatrules.FailuresByRule(result.Failures),
 	}
 	report.ExcerptPlan, report.OtherPlans, report.ExcerptPlanError = excerptPlanOf(loaded, events)
 	return report, nil
+}
+
+// describeFinding names f's evidence phases, the i-th judged event being phases[at[i]] (phases[i]
+// when at is nil): the action and the reports of each, and f's ID, derived from its rule, its
+// session and those phases.
+func describeFinding(f *threatrules.Finding, phases []asymptoteobserve.PhaseView, at []int) {
+	name := f.RuleID + "\x00" + f.SessionID
+	f.ActionIDs = make([]string, len(f.Indexes))
+	f.Reports = make([][]asymptoteobserve.ReportRef, len(f.Indexes))
+	for n, i := range f.Indexes {
+		if at != nil {
+			i = at[i]
+		}
+		phase := &phases[i]
+		name += "\x00" + phase.ID
+		if phase.Kind != "" {
+			f.ActionIDs[n] = phase.ActionID
+		}
+		refs := make([]asymptoteobserve.ReportRef, len(phase.Reports))
+		for r, report := range phase.Reports {
+			refs[r] = asymptoteobserve.RefOf(report)
+		}
+		f.Reports[n] = refs
+	}
+	f.ID = asymptoteobserve.DerivedUUID("finding", name)
 }
 
 // excerptPlanOf returns the digest of the excerpt plan of the rules and how many events were

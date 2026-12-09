@@ -49,18 +49,18 @@ func (f *RepeatFilter) Repeats(event Event) bool {
 // Check is Repeats, and the repeat key event is compared under ("" for a line the filter does not
 // compare): a repeat and the report it repeats share it.
 func (f *RepeatFilter) Check(event Event) (string, bool) {
-	key, _, _, repeat := f.check(event)
+	key, _, repeat := f.check(event)
 	return key, repeat
 }
 
 // check is Check, and the action the line reports (ActionGrouper), for a line it compares.
-func (f *RepeatFilter) check(event Event) (key, view, kind string, repeat bool) {
+func (f *RepeatFilter) check(event Event) (key string, name actionName, repeat bool) {
 	if _, compared := RepeatScope(event); !compared {
-		return "", "", "", false
+		return "", actionName{}, false
 	}
-	view, kind = f.grouper.named(event)
-	if kind != ActionKindToolCall && kind != ActionKindPrompt && kind != ActionKindApproval {
-		return "", "", "", false
+	name = f.grouper.named(event)
+	if name.kind != ActionKindToolCall && name.kind != ActionKindPrompt && name.kind != ActionKindApproval {
+		return "", actionName{}, false
 	}
 	var session, path string
 	if event.Session != nil {
@@ -69,7 +69,7 @@ func (f *RepeatFilter) check(event Event) (key, view, kind string, repeat bool) 
 	if event.File != nil {
 		path = jsonFieldString(event.File.Path)
 	}
-	key = view + "\x00" + strings.ToLower(jsonFieldString(event.Event.Action)) + "\x00" + session + "\x00" + path
+	key = name.id + "\x00" + strings.ToLower(jsonFieldString(event.Event.Action)) + "\x00" + session + "\x00" + path
 	if reportsResult(toolReportOf(event)) {
 		key += "\x00result"
 	}
@@ -78,7 +78,7 @@ func (f *RepeatFilter) check(event Event) (key, view, kind string, repeat bool) 
 	if !seen {
 		f.first[key] = method
 	}
-	return key, view, kind, seen && first != method
+	return key, name, seen && first != method
 }
 
 // RepeatScope is the partition a RepeatFilter compares event's line within, and false for a line it

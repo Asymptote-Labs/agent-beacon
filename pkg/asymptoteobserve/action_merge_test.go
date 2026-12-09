@@ -252,6 +252,43 @@ func TestProjectSplitsAReusedCallIDIntoItsCalls(t *testing.T) {
 	}
 }
 
+// An Oh My Pi edit that changed three files reports one result per file. When the edit's invocation
+// is before the log's start -- rotated out of the window -- its three results are still one call,
+// and the id's next call is counted on from it. A path that reports results alone starts a call at
+// a result naming a file the latest call already reported.
+func TestProjectCountsACallWhoseInvocationIsBeforeTheLog(t *testing.T) {
+	report := func(action, path, id string) Event {
+		e := withActionCall(actionEvent("omp", CollectionMethodPlugin, action, "s1"), "edit_1")
+		e.Event.ID = id
+		if path != "" {
+			e.File = &FileInfo{Path: path}
+		}
+		return e
+	}
+	calls := func(log []Event) []string {
+		var out []string
+		for _, v := range Project(log) {
+			var ids []string
+			for _, r := range v.Reports {
+				ids = append(ids, r.Event.ID)
+			}
+			out = append(out, strings.Join(ids, "+"))
+		}
+		return out
+	}
+	edge := []Event{
+		report("file.modified", "a.go", "r1"), report("file.modified", "b.go", "r2"), report("file.modified", "c.go", "r3"),
+		report("tool.invoked", "", "i2"), report("file.modified", "a.go", "r4"),
+	}
+	if got := strings.Join(calls(edge), " "); got != "r1+r2+r3 i2+r4" {
+		t.Fatalf("calls = %s, want the edit's three files as one call, then the next call", got)
+	}
+	again := []Event{report("file.modified", "a.go", "r1"), report("file.modified", "a.go", "r2")}
+	if got := strings.Join(calls(again), " "); got != "r1 r2" {
+		t.Fatalf("calls = %s, want a call per change of the same file", got)
+	}
+}
+
 // Every capture path derives one call-keyed event.id for a call, so the hook's and the export's
 // reports of a Bash call share it. Each is still a report of its own: whichever was written first,
 // the action keeps the hook's output and the export's duration, and names both paths.

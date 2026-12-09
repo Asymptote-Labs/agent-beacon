@@ -56,8 +56,8 @@ func MergeReports(id string, reports []Event) Event {
 // how ActionGrouper and RepeatFilter group them, and how MergeReports and Outcome combine them. A
 // store that keeps what they computed, or a service that computes it again, compares the version
 // it computed under with this one and computes again when they differ. Bump it with any change to
-// those rules.
-const ActionReducerVersion = 1
+// those rules. 2: a call counted by its results alone keeps the further files of its edit.
+const ActionReducerVersion = 2
 
 // mergeReports is MergeReports, and which of reports each field of the merged event came from
 // (Provenance.Sources): nil when reports hold one distinct report, which supplied every field.

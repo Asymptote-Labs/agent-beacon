@@ -100,7 +100,8 @@ func TestShareMessagesPairsClaudeHookPreAndPost(t *testing.T) {
 			t.Fatalf("message %d order = %d", i, m.Order)
 		}
 	}
-	if messages[0].ID != "e-prompt" || messages[1].ID != "e-pre" || messages[2].ID != "e-post" {
+	// The result is one phase, named by the report given first: the export's, here.
+	if messages[0].ID != "e-prompt" || messages[1].ID != "e-pre" || messages[2].ID != "e-otlp" {
 		t.Fatalf("ids = %s %s %s", messages[0].ID, messages[1].ID, messages[2].ID)
 	}
 	if text := messages[0].Text; text != "List the files in . please" {
@@ -1392,6 +1393,65 @@ func TestShareBundleKeepsEveryCallOfAReusedCallID(t *testing.T) {
 	}
 	if len(calls) != 2 || len(results) != 2 || calls[0] == calls[1] || !slices.Equal(calls, results) {
 		t.Fatalf("messages = %v: calls %v, results %v; want two calls, each answered", partsOf(t, messages), calls, results)
+	}
+	// Each call names its own action, shared by its invocation and its result.
+	e := bundle.Events
+	if e[0].ActionID == "" || e[0].ActionID != e[1].ActionID || e[2].ActionID != e[3].ActionID || e[0].ActionID == e[2].ActionID {
+		t.Fatalf("action ids = %q %q %q %q", e[0].ActionID, e[1].ActionID, e[2].ActionID, e[3].ActionID)
+	}
+}
+
+// Claude Code's hook and its export both report a Bash call's result: the hook writes the output
+// and exit code, the export the duration. The bundle carries the result once, under the id a bundle
+// of the hook's line alone carries, with what both paths saw.
+func TestShareBundleMergesEveryCapturePathsReportOfAPhase(t *testing.T) {
+	report := func(ts, method, id string) Event {
+		e := shareEventAt(ts, "claude_code", method, "command.executed", "command")
+		e.Event.ID = id
+		return withCall(e, "toolu_1", "Bash", nil, nil)
+	}
+	hook := report("2026-10-01T10:00:02Z", CollectionMethodHook, "e-hook")
+	hook.Command = &CommandInfo{Command: "go test ./...", ExitCode: intPtr(0), Output: "ok"}
+	otlp := report("2026-10-01T10:00:07Z", CollectionMethodOTLP, "e-otlp")
+	otlp.Command = &CommandInfo{Command: "go test ./...", DurationMS: 812}
+
+	alone := BuildShareBundle([]Event{hook}, shareTestOpts)
+	bundle := BuildShareBundle([]Event{hook, otlp}, shareTestOpts)
+	if len(bundle.Events) != 1 || bundle.Events[0].ID != alone.Events[0].ID {
+		t.Fatalf("events = %+v, want the hook's line once, under its id %s", bundle.Events, alone.Events[0].ID)
+	}
+	got := bundle.Events[0]
+	if got.Command == nil || got.Command.Output == nil || got.Command.Output.Text != "ok" || got.Command.ExitCode == nil || *got.Command.ExitCode != 0 || got.Command.DurationMS != 812 {
+		t.Fatalf("command = %+v, want the hook's output and exit code beside the export's duration", got.Command)
+	}
+	if strings.Join(got.CollectionMethods, ",") != "hook,otlp" || got.EndedAt != otlp.Timestamp || got.Timestamp != hook.Timestamp {
+		t.Fatalf("methods %v, at %s, ended %s: want both paths, from the hook's report to the export's", got.CollectionMethods, got.Timestamp, got.EndedAt)
+	}
+	if got.ActionKind != ActionKindToolCall || got.ActionID == "" || got.ActionID != alone.Events[0].ActionID {
+		t.Fatalf("action = %q %q, want the call's", got.ActionKind, got.ActionID)
+	}
+	if methods := bundle.Summary.Harness.CollectionMethods; strings.Join(methods, ",") != "hook,otlp" {
+		t.Fatalf("summary methods = %v, want the export's path too", methods)
+	}
+}
+
+// A store record without an event.id gets the id the runtime log writer gives the same event: the
+// writer names its action before deriving it.
+func TestShareEventIDIsTheWritersForAnEventWithoutOne(t *testing.T) {
+	prompt := shareEventAt("2026-10-01T10:00:00Z", "claude_code", CollectionMethodPoll, "prompt.submitted", "prompt")
+	prompt.Prompt = &PromptInfo{ID: "prompt-1", Text: "run the tests"}
+	written := cloneEvent(prompt)
+	AttachDerivedTrace(&written)
+	written = PrepareEventForWrite(written, 64*1024, EventSanitizeOptions{RedactSecrets: true})
+	if written.Action == nil {
+		t.Fatal("the writer named no action: the case is not covered")
+	}
+	line, err := json.Marshal(written)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := ShareEventID(prompt), EventIDForLine(line); got != want {
+		t.Fatalf("ShareEventID = %s, want the writer's %s", got, want)
 	}
 }
 

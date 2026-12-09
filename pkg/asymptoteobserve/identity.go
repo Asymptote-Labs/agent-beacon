@@ -349,6 +349,13 @@ func eventUUID(kind, name string) string {
 	return string(out[:])
 }
 
+// DerivedUUID is the deterministic version-5 UUID Beacon names things with, kind namespacing name:
+// for an id a reader derives from what the log holds (a finding's, from its rule and evidence), so
+// it is named as every Beacon id is.
+func DerivedUUID(kind, name string) string {
+	return eventUUID(kind, name)
+}
+
 // DerivedTraceIDForSession is the trace identity used by non-OTLP collection paths.
 //
 // OTLP spans already arrive with a provider trace id. Hook, plugin and poll paths usually do not,

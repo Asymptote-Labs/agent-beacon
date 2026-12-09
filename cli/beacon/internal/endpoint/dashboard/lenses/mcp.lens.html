@@ -79,8 +79,8 @@
 
   // The server and tool a Claude-style name carries: mcp__<server>__<tool>, or MCP:<tool>. Any other
   // name in the mcp__ namespace is an MCP call whose halves the name cannot tell apart -- Oh My Pi's
-  // mcp__<server>_<tool> -- so it names neither, and the event that reports them, joined by
-  // tool_call_id, supplies both.
+  // mcp__<server>_<tool> -- so it names neither, and the event that reports them, joined to it as
+  // one call, supplies both.
   function fromName(name) {
     var text = str(name);
     var lower = text.toLowerCase();
@@ -123,25 +123,49 @@
     return result.error !== undefined && result.error !== null && result.error !== false && result.error !== "";
   }
 
+  // callKey is the key of the call an event belongs to. Events join on tool_call_id. A runtime
+  // that reuses call ids names each call's action apart (action_id, action_kind tool_call), so a
+  // tool event naming another action under the id is another call; the first action under an id
+  // is the call already held there. An event that names no call's action -- an approval, an
+  // action of its own, or an event from before actions were named -- joins the latest call under
+  // its id.
+  function callKey(held, event) {
+    var id = str(event.tool_call_id);
+    if (!id) return "";
+    var under = held[id] || (held[id] = { latest: "", actions: {}, count: 0 });
+    var action = event.action_kind === "tool_call" ? str(event.action_id) : "";
+    if (!action) return under.latest || (under.latest = id);
+    var key = under.actions[action];
+    if (!key) {
+      under.count += 1;
+      key = under.count === 1 ? id : id + "#" + under.count;
+      under.actions[action] = key;
+    }
+    under.latest = key;
+    return key;
+  }
+
   function collect(data) {
     var trace = data.trace || {};
     var events = (Array.isArray(trace.events) ? trace.events : []).filter(Boolean).slice();
     events.sort(function (a, b) { return (a.number || 0) - (b.number || 0); });
     var calls = [];
     var byID = {};
+    var held = {};
     events.forEach(function (event) {
       var found = classify(event);
       if (!found) return;
       var tool = event.tool || {};
-      // The pre-tool and post-tool events of one call share a tool_call_id: they are one call.
-      var call = event.tool_call_id ? byID[event.tool_call_id] : null;
+      // The pre-tool and post-tool events of one call, and the approval of it, are one call.
+      var key = callKey(held, event);
+      var call = key ? byID[key] : null;
       if (!call) {
         call = {
           server: found.server, tool: found.tool, toolKnown: found.toolKnown, method: found.method, resource: found.resource,
           first: event, events: [], args: undefined, result: undefined, failed: false
         };
         calls.push(call);
-        if (event.tool_call_id) byID[event.tool_call_id] = call;
+        if (key) byID[key] = call;
       }
       if (!call.server && found.server) call.server = found.server;
       if (!call.toolKnown && found.toolKnown) {
