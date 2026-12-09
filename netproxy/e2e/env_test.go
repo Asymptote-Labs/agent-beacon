@@ -229,6 +229,19 @@ func (r *recordTap) bypasses() []string {
 	return out
 }
 
+// waitBypasses waits until n bypasses have been reported. An app gives up as soon as it sends its
+// alert, and the proxy reads the alert just after, so a retry can race the bypass being recorded.
+func (r *recordTap) waitBypasses(t *testing.T, n int) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for len(r.bypasses()) < n {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d bypasses reported, want %d", len(r.bypasses()), n)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
+
 // closedFlows waits until n flows exist and are closed, and returns them.
 func (r *recordTap) closedFlows(t *testing.T, n int) []*recFlow {
 	t.Helper()

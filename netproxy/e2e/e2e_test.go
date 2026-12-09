@@ -171,6 +171,7 @@ func TestAppThatRefusesTheCertificateIsTunneledAfterwards(t *testing.T) {
 	if err == nil || !errors.As(err, &unknown) {
 		t.Fatalf("first request: %v, want an unknown-authority failure", err)
 	}
+	e.tap.waitBypasses(t, 1)
 	resp, err := app.Get("https://pinned.test/")
 	if err != nil {
 		t.Fatalf("retry: %v", err)
@@ -205,11 +206,7 @@ func TestBypassCoversOnlyTheAppThatRefused(t *testing.T) {
 	if _, err := refusing.Get("https://pinned.test/"); err == nil {
 		t.Fatal("the pinning app accepted the proxy's certificate")
 	}
-	// The app gives up as soon as it sends its alert; the proxy reads the alert just after.
-	deadline := time.Now().Add(5 * time.Second)
-	for len(e.tap.bypasses()) == 0 && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	e.tap.waitBypasses(t, 1)
 	if got := e.tap.bypasses(); len(got) != 1 || got[0] != "pinned.test:"+pinner {
 		t.Fatalf("bypasses reported: %v", got)
 	}
