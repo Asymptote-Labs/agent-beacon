@@ -127,3 +127,20 @@ func TestCodexHooksPathFollowsCodexHome(t *testing.T) {
 		t.Fatalf("codexHooksPath(user) = %q for a CODEX_HOME that does not exist, want an error", path)
 	}
 }
+
+// Orca rebuilds the home it names in CODEX_HOME (and ORCA_CODEX_HOME) from ~/.codex, so Beacon's
+// hooks go to ~/.codex.
+func TestCodexHooksPathPassesOverOrcasHome(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	orcaHome := t.TempDir()
+	t.Setenv("CODEX_HOME", orcaHome)
+	t.Setenv("ORCA_CODEX_HOME", orcaHome)
+	path, err := codexHooksPath(LevelUser)
+	if err != nil {
+		t.Fatalf("codexHooksPath(user): %v", err)
+	}
+	if want := filepath.Join(home, ".codex", "hooks.json"); path != want {
+		t.Fatalf("codexHooksPath(user) under Orca = %q, want %q", path, want)
+	}
+}

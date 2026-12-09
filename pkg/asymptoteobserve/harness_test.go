@@ -83,7 +83,7 @@ func TestCodexSurfaceNamesOnlyTheDesktopAppDesktop(t *testing.T) {
 	for want, originators := range map[string][]string{
 		"codex_desktop": {"Codex_Desktop", "Codex Desktop", "codex_desktop", "codex-desktop"},
 		"codex_cli": {"codex-tui", "codex_exec", "codex_cli_rs", "codex-cli", "codex_vscode", "codex_sdk_ts",
-			"codex_mcp_server", "codex-app-server-sdk", "other", ""},
+			"codex_mcp_server", "codex-app-server-sdk", "other", "", "orca_desktop", " Orca_Desktop "},
 	} {
 		for _, originator := range originators {
 			if got := CodexSurface(originator); got != want {

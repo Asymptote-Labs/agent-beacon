@@ -105,7 +105,7 @@ beacon endpoint hooks uninstall --harness muse
 
 **User level only.** Muse documents a project-level `.muse/hooks.json`, but the shipping build ignores it, so `--level project` is refused with an error naming the scope that works. Writing that file would report success and collect nothing.
 
-**Install refuses to take over an existing registration.** Muse reads exactly one managed hooks file, so if `managed_hooks_path` already names somebody else's, Beacon stops and says so rather than replacing it — overwriting would look like a clean install and quietly end their monitoring. The check runs before anything is written, so a refusal leaves nothing behind. The uninstall is the same property in reverse: it clears the key only while it still names Beacon's file, and leaves a hooks file Beacon did not write alone.
+**Install refuses to take over an existing registration.** Muse reads exactly one managed hooks file, so if `managed_hooks_path` already names somebody else's, Beacon stops and says so rather than replacing it — overwriting would look like a clean install and quietly end their monitoring. The check runs before anything is written, so a refusal leaves nothing behind. Orca claims the key for its own `~/.orca/agent-hooks/muse-hooks.json`, and the error says so. Named with `--harness muse` the refusal is an error; swept up by `--all` (or the default endpoint install), Muse Code is skipped with a warning and the other runtimes are still installed. The uninstall is the same property in reverse: it clears the key only while it still names Beacon's file, and leaves a hooks file Beacon did not write alone.
 
 ## Telemetry coverage
 

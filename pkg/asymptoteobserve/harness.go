@@ -517,6 +517,10 @@ func NormalizeHarnessName(name string) string {
 func CodexSurface(originator string) string {
 	lower := strings.ToLower(strings.TrimSpace(originator))
 	switch {
+	// Orca's native Codex chat ("orca_desktop") is the CLI's agent in another app's window, not
+	// OpenAI's desktop app; the event's user_agent names Orca.
+	case IsOrcaCodexOriginator(lower):
+		return "codex_cli"
 	case strings.Contains(lower, "desktop"):
 		return "codex_desktop"
 	// The IDE extension is the CLI's agent in an editor panel, with no harness of its own.

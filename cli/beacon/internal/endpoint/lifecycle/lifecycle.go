@@ -12,6 +12,7 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/atomicfile"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/brewpath"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/claudesession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/codexsession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/asymptote"
 	endpointcollector "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/collector"
@@ -178,6 +179,9 @@ func reconcileInventoryJobWith(job service.ScheduledJob, opts InventoryJobOption
 //   - CLINE_DIR is used whenever it is non-empty after trimming, as Cline uses it.
 //   - GEMINI_CLI_HOME is used whenever it is non-empty, as Gemini CLI uses it.
 //   - CLAUDE_CONFIG_DIR is used whenever it is non-empty after trimming, as Claude Code uses it.
+//   - Neither is recorded when it is the home Orca sets in its panes for an account it manages,
+//     which Orca rebuilds from the user's own (claudesession.InstallConfigDir,
+//     codexsession.InstallHomeDir): Orca's CLAUDE_CONFIG_DIR records the one it replaced, if any.
 //   - The rest are recorded whenever they are set, even to an empty value, because Oh My Pi's
 //     OMP_PROFILE and OMO's agent-directory overrides treat a set-but-empty variable differently
 //     from an unset one. See inventoryJobPathValue for how a path is recorded.
@@ -193,7 +197,7 @@ func inventoryJobEnv(userMode bool) map[string]string {
 	}
 	env := map[string]string{}
 	if os.Getenv("CODEX_HOME") != "" {
-		if dir, err := codexsession.HomeDir(""); err == nil {
+		if dir, orca, err := codexsession.InstallHomeDir(""); err == nil && !orca {
 			env["CODEX_HOME"] = dir
 		}
 	}
@@ -213,7 +217,7 @@ func inventoryJobEnv(userMode bool) map[string]string {
 			env["GEMINI_CLI_HOME"] = dir
 		}
 	}
-	if value := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); value != "" {
+	if value, _ := claudesession.InstallConfigDir(""); value != "" {
 		if dir, err := filepath.Abs(value); err == nil {
 			env["CLAUDE_CONFIG_DIR"] = dir
 		}

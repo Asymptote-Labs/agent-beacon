@@ -572,6 +572,41 @@ func TestRedactStringRedactsCommandPasswordsAndServiceSecrets(t *testing.T) {
 	}
 }
 
+// Orca's remote-pairing code is a credential for a paired Orca runtime, in every form Orca takes
+// it: its two environment variables, its --pairing-code flag and an orca://pair link.
+func TestRedactStringRedactsOrcaPairingCode(t *testing.T) {
+	const code = "ZmFrZS1wYWlyaW5nLW9mZmVy" // base64url of "fake-pairing-offer"
+	for input, want := range map[string]string{
+		"ORCA_PAIRING_CODE=orca://pair?code=" + code + " orca status":                          "ORCA_PAIRING_CODE=[REDACTED] orca status",
+		`export ORCA_REMOTE_PAIRING="` + code + `"`:                                            `export ORCA_REMOTE_PAIRING="[REDACTED]"`,
+		"orca environment add --name work --pairing-code orca://pair?code=" + code + " --json": "orca environment add --name work --pairing-code [REDACTED] --json",
+		"orca search --pairing-code='orca://pair?code=" + code + "' todo":                      "orca search --pairing-code='[REDACTED]' todo",
+		`["--pairing-code", "` + code + `"]`:                                                   `["--pairing-code", "[REDACTED]"]`,
+		"open orca://pair?code=" + code + " on the phone":                                      "open orca://pair?code=[REDACTED] on the phone",
+		"open 'orca://pair/?v=2&code=" + code + "#x'":                                          "open 'orca://pair/?[REDACTED]'",
+		"orca://pair?v=2#" + code + ", then":                                                   "orca://pair?[REDACTED], then",
+		`{"url":"orca://pair#` + code + `"}`:                                                   `{"url":"orca://pair#[REDACTED]"}`,
+		`{"pairingCode": "orca://pair?code=` + code + `"}`:                                     `{"pairingCode": "[REDACTED]"}`,
+	} {
+		if got := RedactString(input); got != want {
+			t.Errorf("RedactString(%q) = %q, want %q", input, got, want)
+		}
+	}
+	for _, input := range []string{
+		"bluetooth pairing failed",
+		"pairing: complete",
+		"retry the pairing code step",
+		"orca://pair?code=[REDACTED]",
+	} {
+		if got := RedactString(input); got != input {
+			t.Errorf("RedactString(%q) = %q, want it unchanged", input, got)
+		}
+	}
+	if !IsSecretFlag("--pairing-code") {
+		t.Error("IsSecretFlag(--pairing-code) = false, want true")
+	}
+}
+
 func TestRedactCommandPasswordReviewCases(t *testing.T) {
 	cases := []struct{ name, input, want string }{
 		{"argument is not a command", "find . -name mysql -print", "find . -name mysql -print"},
