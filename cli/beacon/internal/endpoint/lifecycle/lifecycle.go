@@ -444,9 +444,11 @@ type Status struct {
 	LastEvent     string                        `json:"last_event,omitempty"`
 	Destinations  DestinationStatus             `json:"destinations"`
 	ManagedIngest asymptote.ManagedIngestStatus `json:"managed_ingest"`
-	// LastEventAt and LastEventHarness are the last event's timestamp (RFC 3339) and canonical
-	// harness name, each set only when the event carries one, so a reader can tell how long ago
-	// telemetry last arrived without parsing LastEvent.
+	// LastEventAt is when the last event arrived (RFC 3339, UTC): when the runtime log was last
+	// written, not the event's own timestamp, because session sync and backfill append events
+	// that keep the time the agent acted. LastEventHarness is the last event's canonical harness
+	// name. Each is set only when known, so a reader can tell how long ago telemetry last arrived
+	// without parsing LastEvent.
 	LastEventAt      string `json:"last_event_at,omitempty"`
 	LastEventHarness string `json:"last_event_harness,omitempty"`
 	// InventoryHeartbeat follows the requested mode, like ManagedIngest: each mode has its own job.
@@ -1237,7 +1239,7 @@ func GetStatus(userMode bool, logPath string) Status {
 // without root anyway.
 func buildStatus(requestedUserMode bool, effectiveCfg endpointconfig.Config, runtimeLog RuntimeLogSource, managedOpts asymptote.StatusOptions) Status {
 	last, _ := writer.LastLine(effectiveCfg.LogPath)
-	lastAt, lastHarness := lastEventMetadata(last)
+	lastAt, lastHarness := lastEventMetadata(effectiveCfg.LogPath, last)
 	checks := diagnostics.Run(effectiveCfg)
 	if runtimeLog.Warning != "" {
 		checks = append(checks, diagnostics.Check{
@@ -1273,10 +1275,12 @@ func buildStatus(requestedUserMode bool, effectiveCfg endpointconfig.Config, run
 	}
 }
 
-// lastEventMetadata reads the timestamp and harness name from the runtime log's last line. Either is
-// empty when the line is not an event or does not carry it, and the timestamp is empty when it does
-// not parse as RFC 3339.
-func lastEventMetadata(line string) (at, harnessName string) {
+// lastEventMetadata says when the runtime log's last event arrived and which harness sent it. The
+// arrival time is the log's modification time: the physical last line can be an event a session
+// sync or backfill appended with the time the agent acted, days before it arrived. Only when the
+// log cannot be stat'ed is the event's own timestamp used. Both are empty for an empty log; the
+// time is also empty when neither is known, and the harness when the line does not carry one.
+func lastEventMetadata(logPath, line string) (at, harnessName string) {
 	if strings.TrimSpace(line) == "" {
 		return "", ""
 	}
@@ -1286,11 +1290,16 @@ func lastEventMetadata(line string) (at, harnessName string) {
 			Name string `json:"name"`
 		} `json:"harness"`
 	}
-	if err := json.Unmarshal([]byte(line), &event); err != nil {
-		return "", ""
+	parsedLine := json.Unmarshal([]byte(line), &event) == nil
+	if info, err := os.Stat(logPath); err == nil && !info.ModTime().IsZero() {
+		at = info.ModTime().UTC().Format(time.RFC3339Nano)
+	} else if parsedLine {
+		if parsed, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(event.Timestamp)); err == nil {
+			at = parsed.UTC().Format(time.RFC3339Nano)
+		}
 	}
-	if parsed, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(event.Timestamp)); err == nil {
-		at = parsed.UTC().Format(time.RFC3339Nano)
+	if !parsedLine {
+		return at, ""
 	}
 	return at, asymptoteobserve.NormalizeHarnessName(event.Harness.Name)
 }
