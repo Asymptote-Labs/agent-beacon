@@ -117,12 +117,25 @@ func skillFirstSentence(value string) string {
 	if value == "" {
 		return "Beacon approved project memory."
 	}
-	for _, sep := range []string{".", "\n"} {
-		if idx := strings.Index(value, sep); idx > 0 {
-			return strings.TrimSpace(value[:idx])
+	// A sentence ends at a line break, or at a period followed by whitespace or the end of the
+	// title. A period inside a word (package.json, 20.x) or a run of periods (./..., an
+	// ellipsis) does not end it, and whichever break comes first wins, so a later line's period
+	// cannot pull a line break into the result.
+	for i := 1; i < len(value); i++ {
+		switch value[i] {
+		case '\n':
+			return strings.TrimSpace(value[:i])
+		case '.':
+			if value[i-1] != '.' && (i+1 == len(value) || isSkillSentenceSpace(value[i+1])) {
+				return strings.TrimSpace(value[:i])
+			}
 		}
 	}
 	return value
+}
+
+func isSkillSentenceSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\r' || c == '\n'
 }
 
 func skillTrailingPeriod(value string) string {

@@ -53,6 +53,24 @@ Inspect the error and rerun once before changing code.
 	}
 }
 
+// The description leads with the title's first sentence. A period inside a word, as in a file
+// name, a version or a path, does not end that sentence, and neither does a period on a later line
+// of a title whose first line has none.
+func TestLearningSkillDescriptionFirstSentence(t *testing.T) {
+	for title, want := range map[string]string{
+		"Pin Node 20.x in package.json engines":   "Pin Node 20.x in package.json engines.",
+		"Run go test ./... before pushing":        "Run go test ./... before pushing.",
+		"Retry package smoke once. Then debug":    "Retry package smoke once.",
+		"Regenerate go.sum. Then rerun the build": "Regenerate go.sum.",
+		"Fix the build\nwhen go.mod changes":      "Fix the build.",
+		"Bump the version to 1.2.3.":              "Bump the version to 1.2.3.",
+	} {
+		if got := learningSkillDescription(LearningMemoryV1{Title: title}); got != want {
+			t.Errorf("description(%q) = %q, want %q", title, got, want)
+		}
+	}
+}
+
 func TestLearningSkillSlugBounds(t *testing.T) {
 	for title, want := range map[string]string{
 		"":                        "beacon-memory-7",
