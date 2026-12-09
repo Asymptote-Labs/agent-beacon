@@ -99,6 +99,17 @@ var (
 		out, err := exec.Command(name, args...).CombinedOutput()
 		return string(out), err
 	}
+	// runInput runs a command with input on its standard input and returns its combined output.
+	runInput = func(input, name string, args ...string) (string, error) {
+		cmd := exec.Command(name, args...)
+		cmd.Stdin = strings.NewReader(input)
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	// readNetworkPrefs reads the network configuration networksetup and System Settings write.
+	readNetworkPrefs = func() ([]byte, error) {
+		return os.ReadFile("/Library/Preferences/SystemConfiguration/preferences.plist")
+	}
 	findBinary = func() (string, error) {
 		if _, err := os.Stat(PackagedBinaryPath); err == nil {
 			return PackagedBinaryPath, nil
@@ -355,6 +366,8 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 		return fail(err)
 	}
 	result := EnableResult{CA: ca}
+	// Undone last, after every service is put back.
+	undo = append(undo, clearPACURLs)
 	for _, name := range services {
 		p := current[name]
 		if _, ok := recorded[name]; !ok && p.ours() {
@@ -396,8 +409,9 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 	return result, nil
 }
 
-// Disable puts back every service's proxy configuration that still points at beacon-netd, stops
-// and removes the daemon, removes the CA's trust and the CA, and deletes the state directory. It
+// Disable puts back every service's proxy configuration that still points at beacon-netd (and
+// removes beacon-netd's address from any service whose automatic proxy is off), stops and removes
+// the daemon, removes the CA's trust and the CA, and deletes the state directory. It
 // carries on past a step that fails and reports every failure. While a service or the CA's trust
 // could not be put back, it keeps the state directory, which records what is left to undo, so
 // running it again finishes the job. It does nothing off macOS, where beacon-netd never runs.
@@ -432,6 +446,11 @@ func Disable() error {
 				}
 			}
 		}
+	}
+	// What is left of beacon-netd on a service is its address, switched off: harmless, so a failure
+	// here is reported without keeping the state, and the next disable looks again.
+	if err := clearPACURLs(); err != nil {
+		errs = append(errs, err)
 	}
 	if svc.Supported() {
 		if err := svc.Unload(); err != nil {

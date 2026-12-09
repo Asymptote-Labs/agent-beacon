@@ -11,7 +11,7 @@ Support is in beta, on macOS with a system install of the signed package. Claude
 
 ## How it works
 
-- **Only claude.ai is decrypted.** The Mac's proxy settings send connections to claude.ai to `beacon-netd` on `127.0.0.1:8899` and every other site directly, as before. If `beacon-netd` stops, apps connect directly too.
+- **Only claude.ai is decrypted.** The Mac's proxy settings send connections to claude.ai to `beacon-netd` on `127.0.0.1:8899` and every other site directly, as before. If `beacon-netd` is stopped, apps connect directly too, and apps built on Chromium, such as Claude desktop, Chrome and Arc, can keep connecting directly for up to about five minutes after it starts again. A crash or an upgrade does not cause this: launchd holds the port while `beacon-netd` restarts, so apps wait for it.
 - **A certificate authority made on the Mac.** To read claude.ai traffic, `beacon-netd` completes the app's encrypted connection itself with a certificate its own certificate authority signs, and opens its own connection to claude.ai. The authority is created on the Mac when you enable `beacon-netd`. It can sign certificates only for claude.ai, only for TLS servers, and never for an IP address, and macOS enforces those limits. Its key is readable only by root.
 - **Traffic passes unchanged.** Requests and replies are relayed as they are. A streamed reply is forwarded piece by piece as it arrives.
 - **Which app and which person.** For each connection, `beacon-netd` asks the macOS kernel which account owns it and which program opened it. A program inside `Claude.app` is the desktop app (`claude_desktop`). Anything else, a browser for example, is claude.ai on the web (`claude_web`).

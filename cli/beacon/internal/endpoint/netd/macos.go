@@ -2,8 +2,14 @@ package netd
 
 import (
 	"bufio"
+	"bytes"
+	"encoding/xml"
+	"errors"
 	"fmt"
 	"os"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -113,7 +119,9 @@ func setPAC(service string) error {
 	return nil
 }
 
-// restorePAC puts back a service's automatic proxy configuration as Enable found it.
+// restorePAC puts back a service's automatic proxy configuration as Enable found it. A service that
+// had no address keeps beacon-netd's, switched off, because networksetup refuses an empty one;
+// clearPACURLs removes it.
 func restorePAC(service string, prior PriorProxy) error {
 	if prior.URL != "" {
 		if out, err := run("networksetup", "-setautoproxyurl", service, prior.URL); err != nil {
@@ -128,6 +136,137 @@ func restorePAC(service string, prior PriorProxy) error {
 		return fmt.Errorf("networksetup -setautoproxystate %q %s: %v: %s", service, state, err, strings.TrimSpace(out))
 	}
 	return nil
+}
+
+// clearPACURLs removes beacon-netd's PAC address from every network service whose automatic proxy
+// configuration is off, by editing the network preferences with scutil.
+func clearPACURLs() error {
+	ids, err := servicesKeepingPACURL()
+	if err != nil {
+		return fmt.Errorf("finding network services that keep beacon-netd's proxy address: %w", err)
+	}
+	var errs []error
+	for _, id := range ids {
+		path := "/NetworkServices/" + id + "/Proxies"
+		script := strings.Join([]string{"lock", "get " + path, "d.remove ProxyAutoConfigURLString", "set " + path, "commit", "apply", "unlock", "quit", ""}, "\n")
+		out, err := runInput(script, "scutil", "--prefs")
+		// scutil reports a command that fails on its output, and still exits 0.
+		if msg := strings.TrimSpace(out); err != nil || msg != "" {
+			if err == nil {
+				err = errors.New(msg)
+			} else if msg != "" {
+				err = fmt.Errorf("%w: %s", err, msg)
+			}
+			errs = append(errs, fmt.Errorf("removing beacon-netd's proxy address from network service %s: scutil --prefs: %w", id, err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// serviceID is how the network preferences name a service. One goes into a scutil script only
+// when it looks like one.
+var serviceID = regexp.MustCompile(`^[0-9A-Fa-f-]+$`)
+
+// servicesKeepingPACURL returns the IDs of the network services whose automatic proxy configuration
+// is off and still names beacon-netd's PAC file.
+func servicesKeepingPACURL() ([]string, error) {
+	data, err := readNetworkPrefs()
+	if err != nil {
+		return nil, err
+	}
+	prefs, err := decodePlist(data)
+	if err != nil {
+		return nil, fmt.Errorf("reading the network preferences: %w", err)
+	}
+	root, _ := prefs.(map[string]any)
+	services, _ := root["NetworkServices"].(map[string]any)
+	var ids []string
+	for id, s := range services {
+		service, _ := s.(map[string]any)
+		proxies, _ := service["Proxies"].(map[string]any)
+		on, _ := proxies["ProxyAutoConfigEnable"].(int64)
+		if proxies["ProxyAutoConfigURLString"] == PACURL() && on == 0 && serviceID.MatchString(id) {
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	return ids, nil
+}
+
+// decodePlist decodes an XML property list into maps, slices, strings, int64s and bools. Any other
+// value (data, a date, a real number) decodes as nil: the network preferences read here hold none
+// that matter.
+func decodePlist(data []byte) (any, error) {
+	d := xml.NewDecoder(bytes.NewReader(data))
+	for {
+		tok, err := d.Token()
+		if err != nil {
+			return nil, err
+		}
+		if start, ok := tok.(xml.StartElement); ok && start.Name.Local != "plist" {
+			return plistValue(d, start)
+		}
+	}
+}
+
+// plistValue decodes the value whose element start opened.
+func plistValue(d *xml.Decoder, start xml.StartElement) (any, error) {
+	switch start.Name.Local {
+	case "dict":
+		m := map[string]any{}
+		key := ""
+		err := plistChildren(d, func(child xml.StartElement) error {
+			if child.Name.Local == "key" {
+				return d.DecodeElement(&key, &child)
+			}
+			v, err := plistValue(d, child)
+			m[key] = v
+			return err
+		})
+		return m, err
+	case "array":
+		var a []any
+		err := plistChildren(d, func(child xml.StartElement) error {
+			v, err := plistValue(d, child)
+			a = append(a, v)
+			return err
+		})
+		return a, err
+	case "string":
+		var s string
+		err := d.DecodeElement(&s, &start)
+		return s, err
+	case "integer":
+		var s string
+		if err := d.DecodeElement(&s, &start); err != nil {
+			return nil, err
+		}
+		if n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64); err == nil {
+			return n, nil
+		}
+		return nil, nil // out of range: not a value read here
+	case "true", "false":
+		return start.Name.Local == "true", d.Skip()
+	}
+	return nil, d.Skip()
+}
+
+// plistChildren calls each for every element inside the one just opened, up to its end.
+func plistChildren(d *xml.Decoder, each func(xml.StartElement) error) error {
+	for {
+		tok, err := d.Token()
+		if err != nil {
+			return err
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			if err := each(t); err != nil {
+				return err
+			}
+		case xml.EndElement:
+			return nil
+		}
+	}
 }
 
 // trustCA adds the CA to the System keychain, trusted as a root for TLS servers only. macOS asks the

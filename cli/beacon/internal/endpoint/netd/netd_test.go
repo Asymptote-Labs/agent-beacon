@@ -1,9 +1,11 @@
 package netd
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"os"
 	"path/filepath"
 	"slices"
@@ -30,7 +32,58 @@ type fakeMac struct {
 	// sha names the certificate beacon-netd init last wrote to ca/ca.pem.
 	sha         string
 	failUntrust bool
+	scutilFails bool
 	calls       []string
+}
+
+// fakeServiceID names a service in the fake network preferences: its name in hex.
+func fakeServiceID(name string) string { return strings.ToUpper(hex.EncodeToString([]byte(name))) }
+
+// prefs writes the network preferences as the fake's services stand.
+func (f *fakeMac) prefs() ([]byte, error) {
+	var b strings.Builder
+	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>` + "\n" +
+		`<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">` + "\n" +
+		`<plist version="1.0"><dict><key>NetworkServices</key><dict>`)
+	for name, p := range f.proxies {
+		on := 0
+		if p.autoEnabled {
+			on = 1
+		}
+		fmt.Fprintf(&b, "<key>%s</key><dict><key>Proxies</key><dict><key>ProxyAutoConfigEnable</key><integer>%d</integer>", fakeServiceID(name), on)
+		if p.autoURL != "" {
+			b.WriteString("<key>ProxyAutoConfigURLString</key><string>" + html.EscapeString(p.autoURL) + "</string>")
+		}
+		b.WriteString("</dict></dict>")
+	}
+	b.WriteString("</dict></dict></plist>\n")
+	return []byte(b.String()), nil
+}
+
+// runInput stands in for scutil --prefs removing a service's PAC address.
+func (f *fakeMac) runInput(input, name string, args ...string) (string, error) {
+	f.calls = append(f.calls, name+" "+strings.Join(args, " "))
+	if name != "scutil" || !slices.Equal(args, []string{"--prefs"}) {
+		return "", fmt.Errorf("unexpected command %s %v", name, args)
+	}
+	if f.scutilFails {
+		return "SCPreferencesLock() failed: Permission denied\n", nil
+	}
+	id := ""
+	for _, line := range strings.Split(input, "\n") {
+		if rest, ok := strings.CutPrefix(line, "get /NetworkServices/"); ok {
+			id = strings.TrimSuffix(rest, "/Proxies")
+		}
+	}
+	raw, err := hex.DecodeString(id)
+	p := f.proxies[string(raw)]
+	want := "lock\nget /NetworkServices/" + id + "/Proxies\nd.remove ProxyAutoConfigURLString\nset /NetworkServices/" + id + "/Proxies\ncommit\napply\nunlock\nquit\n"
+	if err != nil || p == nil || input != want {
+		f.t.Errorf("unexpected scutil script:\n%s", input)
+		return "", nil
+	}
+	p.autoURL = ""
+	return "", nil
 }
 
 func (f *fakeMac) run(name string, args ...string) (string, error) {
@@ -210,16 +263,20 @@ func newFixture(t *testing.T) *fixture {
 		keychain: map[string]bool{}, trust: map[string]bool{}, refuse: map[string]bool{},
 	}
 	oldDir, oldRules, oldService, oldGOOS, oldRun, oldFind, oldHealthy, oldPort := Dir, RulesDir, newService, goos, run, findBinary, healthy, portFree
+	oldRunInput, oldPrefs := runInput, readNetworkPrefs
 	Dir = func() string { return f.dir }
 	RulesDir = func() string { return filepath.Join(root, "rules") }
 	newService = func() daemonService { return f.svc }
 	goos = "darwin"
 	run = f.mac.run
+	runInput = f.mac.runInput
+	readNetworkPrefs = f.mac.prefs
 	findBinary = func() (string, error) { return "/opt/beacon/bin/beacon-netd", nil }
 	healthy = func(time.Duration) error { return f.healthy }
 	portFree = func() error { return f.portTaken }
 	t.Cleanup(func() {
 		Dir, RulesDir, newService, goos, run, findBinary, healthy, portFree = oldDir, oldRules, oldService, oldGOOS, oldRun, oldFind, oldHealthy, oldPort
+		runInput, readNetworkPrefs = oldRunInput, oldPrefs
 	})
 	return f
 }
@@ -227,7 +284,7 @@ func newFixture(t *testing.T) *fixture {
 func (f *fixture) mutations() []string {
 	var out []string
 	for _, c := range f.mac.calls {
-		if strings.Contains(c, " -setautoproxy") || strings.Contains(c, "add-trusted") || strings.Contains(c, "delete-cert") ||
+		if strings.Contains(c, " -setautoproxy") || strings.HasPrefix(c, "scutil ") || strings.Contains(c, "add-trusted") || strings.Contains(c, "delete-cert") ||
 			strings.Contains(c, "remove-trusted") || strings.HasSuffix(strings.Fields(c)[0], "beacon-netd") {
 			out = append(out, c)
 		}
@@ -338,10 +395,11 @@ func TestEnableUndoesAFailure(t *testing.T) {
 		if f.svc.unit != "" {
 			t.Errorf("%s: left the launchd job", name)
 		}
-		for svc, p := range f.mac.proxies {
-			if p.ours() {
-				t.Errorf("%s: left %s pointed at beacon-netd", name, svc)
-			}
+		if p := f.mac.proxies["Wi-Fi"]; p.autoURL != "http://wpad.example/old.pac" || p.autoEnabled {
+			t.Errorf("%s: Wi-Fi %+v, want its old URL back, off", name, p)
+		}
+		if p := *f.mac.proxies["Thunderbolt Bridge"]; p != (proxySettings{}) {
+			t.Errorf("%s: Thunderbolt Bridge %+v, want no proxy configuration, as before", name, p)
 		}
 		if _, err := os.Stat(f.dir); !errors.Is(err, os.ErrNotExist) {
 			t.Errorf("%s: left the state directory", name)
@@ -400,8 +458,9 @@ func TestDisablePutsTheMacBack(t *testing.T) {
 	if p := f.mac.proxies["Wi-Fi"]; p.autoURL != "http://wpad.example/old.pac" || p.autoEnabled {
 		t.Errorf("Wi-Fi %+v, want its old URL back, off", p)
 	}
-	if p := f.mac.proxies["Thunderbolt Bridge"]; p.autoEnabled {
-		t.Errorf("Thunderbolt Bridge %+v, want off", p)
+	// It had no address before; networksetup cannot clear one, so scutil removed beacon-netd's.
+	if p := *f.mac.proxies["Thunderbolt Bridge"]; p != (proxySettings{}) {
+		t.Errorf("Thunderbolt Bridge %+v, want no proxy configuration, as Enable found it", p)
 	}
 	if p := f.mac.proxies["iPhone USB"]; p.autoURL != "http://elsewhere/proxy.pac" || !p.autoEnabled {
 		t.Errorf("iPhone USB %+v, want left as someone set it", p)
@@ -653,5 +712,141 @@ func TestAServiceAlreadyPointedAtTheDaemonIsTurnedOffByDisable(t *testing.T) {
 	}
 	if p := f.mac.proxies["Thunderbolt Bridge"]; p.autoEnabled {
 		t.Fatalf("Thunderbolt Bridge %+v, want its proxy configuration off", p)
+	}
+}
+
+// A failure to remove beacon-netd's switched-off address is reported, but keeps no state: the
+// next disable looks for the address again.
+func TestAnAddressLeftBehindIsRemovedByTheNextDisable(t *testing.T) {
+	f := newFixture(t)
+	f.enable(t)
+	f.mac.scutilFails = true
+	if err := Disable(); err == nil || !strings.Contains(err.Error(), "scutil --prefs: SCPreferencesLock() failed") {
+		t.Fatalf("Disable = %v", err)
+	}
+	if p := f.mac.proxies["Thunderbolt Bridge"]; p.autoURL != PACURL() || p.autoEnabled {
+		t.Fatalf("Thunderbolt Bridge %+v, want beacon-netd's address left, off", p)
+	}
+	if _, err := os.Stat(f.dir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("state kept for an address that is switched off")
+	}
+	f.mac.scutilFails = false
+	if err := Disable(); !errors.Is(err, ErrNotEnabled) {
+		t.Fatalf("second Disable = %v, want ErrNotEnabled", err)
+	}
+	if p := *f.mac.proxies["Thunderbolt Bridge"]; p != (proxySettings{}) {
+		t.Fatalf("Thunderbolt Bridge %+v after the second disable", p)
+	}
+}
+
+const networkPrefs = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CurrentSet</key>
+	<string>/Sets/0A1B</string>
+	<key>NetworkServices</key>
+	<dict>
+		<key>0000AAAA-0001</key>
+		<dict>
+			<key>IPv4</key>
+			<dict>
+				<key>ConfigMethod</key>
+				<string>DHCP</string>
+			</dict>
+			<key>Proxies</key>
+			<dict>
+				<key>ExceptionsList</key>
+				<array>
+					<string>*.local</string>
+					<string>169.254/16</string>
+				</array>
+				<key>FTPPassive</key>
+				<integer>1</integer>
+				<key>ProxyAutoConfigEnable</key>
+				<integer>0</integer>
+				<key>ProxyAutoConfigURLString</key>
+				<string>{{PAC}}</string>
+			</dict>
+		</dict>
+		<key>0000AAAA-0002</key>
+		<dict>
+			<key>Proxies</key>
+			<dict>
+				<key>ProxyAutoConfigEnable</key>
+				<integer>1</integer>
+				<key>ProxyAutoConfigURLString</key>
+				<string>{{PAC}}</string>
+			</dict>
+		</dict>
+		<key>0000AAAA-0003</key>
+		<dict>
+			<key>Proxies</key>
+			<dict>
+				<key>ProxyAutoConfigEnable</key>
+				<integer>0</integer>
+				<key>ProxyAutoConfigURLString</key>
+				<string>http://wpad.example/proxy.pac?a=1&amp;b=2</string>
+			</dict>
+		</dict>
+		<key>0000AAAA-0004</key>
+		<dict>
+			<key>Interface</key>
+			<dict>
+				<key>Blob</key>
+				<data>AAECAw==</data>
+				<key>Seen</key>
+				<date>2026-12-09T18:00:00Z</date>
+				<key>Weight</key>
+				<real>0.5</real>
+				<key>Hidden</key>
+				<true/>
+			</dict>
+		</dict>
+		<key>0000AAAA-0005</key>
+		<dict>
+			<key>Proxies</key>
+			<dict>
+				<key>ProxyAutoConfigURLString</key>
+				<string>{{PAC}}</string>
+			</dict>
+		</dict>
+		<key>quit
+lock</key>
+		<dict>
+			<key>Proxies</key>
+			<dict>
+				<key>ProxyAutoConfigEnable</key>
+				<integer>0</integer>
+				<key>ProxyAutoConfigURLString</key>
+				<string>{{PAC}}</string>
+			</dict>
+		</dict>
+	</dict>
+	<key>System</key>
+	<dict>
+		<key>Huge</key>
+		<integer>18446744073709551615</integer>
+	</dict>
+</dict>
+</plist>
+`
+
+// Only a service whose automatic proxy is off and names beacon-netd's PAC file is cleared, and only
+// one whose ID can go into a scutil script as it is.
+func TestServicesKeepingPACURL(t *testing.T) {
+	old := readNetworkPrefs
+	t.Cleanup(func() { readNetworkPrefs = old })
+	readNetworkPrefs = func() ([]byte, error) { return []byte(strings.ReplaceAll(networkPrefs, "{{PAC}}", PACURL())), nil }
+	ids, err := servicesKeepingPACURL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(ids, []string{"0000AAAA-0001", "0000AAAA-0005"}) {
+		t.Fatalf("services %v", ids)
+	}
+	readNetworkPrefs = func() ([]byte, error) { return []byte("bplist00\x00\x01"), nil }
+	if _, err := servicesKeepingPACURL(); err == nil {
+		t.Fatal("a binary property list read as XML")
 	}
 }
