@@ -58,8 +58,8 @@ stdout.
   and chat traffic an adapter cannot read is a `proxy.chat_unrecorded` event (at most one an hour
   per app and reason), so a gap in what is recorded shows in the log.
 - **Bypass.** When an app refuses the proxy's certificate (it pins the vendor's own, or has not
-  picked up the local CA yet), that host is tunneled without decryption for that app for 24 hours.
-  Other apps on the same host are still read. Only the TLS alerts that reject a certificate count;
+  picked up the local CA yet), that host is tunneled without decryption for that app, run by that
+  account, for 24 hours. Other apps, and the same app run by other accounts, are still read. Only the TLS alerts that reject a certificate count;
   a client that hangs up or fails for another reason does not.
 
 ## Layout
