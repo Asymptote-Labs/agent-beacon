@@ -538,6 +538,8 @@ func TestUnwrapped(t *testing.T) {
 		{"/usr/bin/env bash", "bash", true, []string{"bash"}},
 		{"/usr/bin/sudo -u deploy /usr/bin/env FOO=1 /bin/rm x", "rm", true, []string{"rm"}},
 		{"sudo -r sysadm_r -t sysadm_t rm x", "rm", true, []string{"rm"}},
+		{"sudo -c default -a pam rm x", "rm", true, []string{"rm"}},
+		{"sudo --login-class default --auth-type pam rm x", "rm", true, []string{"rm"}},
 		{"/usr/bin/nohup /usr/bin/time git mv a b", "git", true, []string{"git", "mv"}},
 		{"/usr/bin/sudo -i rm x", "", false, nil},
 		{"sudo --login rm x", "", false, nil},
