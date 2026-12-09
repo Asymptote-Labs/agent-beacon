@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Agent Beacon — Browser Collector",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Relays LLM chat telemetry (Claude, ChatGPT, Perplexity) into the local Agent Beacon pipeline.",
   "update_url": "https://github.com/Asymptote-Labs/agent-beacon/releases/download/ext-updates/updates.xml",
   "permissions": ["storage", "alarms"],
