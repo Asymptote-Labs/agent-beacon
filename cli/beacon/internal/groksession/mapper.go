@@ -78,10 +78,15 @@ type mapper struct {
 	// held is set when records were left for a later sweep, to be mapped once they are settled
 	// even if the session is not written again: a reply that may still be streaming, or events.jsonl
 	// rows of a turn updates.jsonl may not have finished reporting (lifecycleRows).
-	held       bool
-	out        []MappedEvent
-	toolByID   map[string]ToolCall
-	toolOutput map[string]string
+	held bool
+	// lifecycleDecided is the last events.jsonl line through which every row has been decided:
+	// mapped, or left out for good (lifecycleRows). The collector moves its cursor past it once the
+	// rows' events are written, so a row left out is not decided again after a rewrite of
+	// updates.jsonl takes away what it was left out for.
+	lifecycleDecided int
+	out              []MappedEvent
+	toolByID         map[string]ToolCall
+	toolOutput       map[string]string
 	// chatLine and chatOrdinal number the events mapped from one chat_history.jsonl line, so each
 	// is named by where it was read (see chatEventID); updatesLine and updatesOrdinal do the same
 	// for updates.jsonl.
@@ -153,19 +158,29 @@ func (m *mapper) orderedItems() []orderedItem {
 	if m.useUpdates {
 		settled := sessionSettled(m.data, m.opts)
 		updates, tailHeld := buildUpdateItems(m.data.Updates, settled)
+		plan := lifecycleRows(m.data, settled)
+		skip, heldFrom = plan.skip, plan.heldFrom
+		m.held = tailHeld || plan.retry
 		for _, item := range updates {
+			// Nothing is mapped that happened at or after a row held back: a reader that names the
+			// last event it has (a share's LastEventID) would otherwise be past the held row, and
+			// never take it once it is released.
+			if heldFrom > 0 && !plan.heldAt.IsZero() && !item.at.IsZero() && !item.at.Before(plan.heldAt) {
+				break
+			}
 			items = append(items, orderedItem{ts: item.at, seq: item.first * 100, value: item})
 		}
-		var rowsHeld bool
-		skip, heldFrom, rowsHeld = lifecycleRows(m.data, settled)
-		m.held = tailHeld || rowsHeld
 	} else {
 		for _, msg := range m.data.Chat {
 			items = append(items, orderedItem{seq: msg.Index * 100, value: msg})
 		}
 	}
 	for _, ev := range m.data.Lifecycle {
-		if ev.Type == "turn_started" || skip[ev.Index] || (heldFrom > 0 && ev.Index >= heldFrom) {
+		if heldFrom > 0 && ev.Index >= heldFrom {
+			break
+		}
+		m.lifecycleDecided = ev.Index
+		if ev.Type == "turn_started" || skip[ev.Index] {
 			continue
 		}
 		items = append(items, orderedItem{ts: parseTime(ev.TS), seq: ev.Index*100 + 50, value: ev})

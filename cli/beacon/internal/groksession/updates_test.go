@@ -348,7 +348,8 @@ func TestAnUpdatesSessionMapsNothingWhileItsUpdateStreamReadsEmpty(t *testing.T)
 // events.jsonl rows are left out only where updates.jsonl reports the same thing: a call's failed
 // update, a completed turn's turn_completed. A cancelled call or turn, and a turn with no
 // turn_completed, are still reported from their rows, once the turn is over: Grok writes a row
-// before the update that reports the same thing, so the rows of a turn still open wait.
+// before the update that reports the same thing, so the rows of a turn still running wait. A
+// turn's turn_ended row says it is over -- a turn cancelled and then quit is not held for a day.
 func TestLifecycleRowsUpdatesDoNotReportAreKept(t *testing.T) {
 	store := &Store{Dir: shellSessionDir}
 	refs, err := store.List()
@@ -385,22 +386,30 @@ func TestLifecycleRowsUpdatesDoNotReportAreKept(t *testing.T) {
 		LifecycleEvent{Type: "turn_ended", TS: "2026-12-08T19:52:02.000Z", Outcome: "cancelled", CancellationCategory: "user_interrupt", Index: last + 4},
 	)
 	cancelled.LifecycleLines = last + 4
-	open := mapSession(cancelled, MapOptions{})
+	// The same turn before its turn_ended row: still running.
+	running := cancelled
+	running.Lifecycle, running.LifecycleLines = cancelled.Lifecycle[:len(cancelled.Lifecycle)-1], last+3
+	open := mapSession(running, MapOptions{})
 	if !open.held || len(lifecycle(open.out, "tool.failed")) != 0 || len(lifecycle(open.out, "approval.requested")) != approvals+1 {
-		t.Fatalf("while the turn is open: held %v, %d tool.failed, %d approvals; want the rows from the call on held", open.held, len(lifecycle(open.out, "tool.failed")), len(lifecycle(open.out, "approval.requested")))
+		t.Fatalf("while the turn runs: held %v, %d tool.failed, %d approvals; want the rows from the call on held", open.held, len(lifecycle(open.out, "tool.failed")), len(lifecycle(open.out, "approval.requested")))
 	}
-	for _, closed := range []SessionData{cancelled, withNextTurn(cancelled)} {
-		opts := MapOptions{}
-		if len(closed.Lifecycle) == len(cancelled.Lifecycle) {
-			opts = settled
-		}
-		mapped := mapSession(closed, opts)
+	for _, c := range []struct {
+		name     string
+		data     SessionData
+		opts     MapOptions
+		turnEnds int
+	}{
+		{"turn_ended row", cancelled, MapOptions{}, 1},
+		{"settled", running, settled, 0},
+		{"next turn", withNextTurn(running), MapOptions{}, 0},
+	} {
+		mapped := mapSession(c.data, c.opts)
 		if mapped.held || len(lifecycle(mapped.out, "tool.failed")) != 1 {
-			t.Fatal("a cancelled call with no failed update was not reported once its turn was over")
+			t.Fatalf("%s: a cancelled call with no failed update was not reported once its turn was over", c.name)
 		}
 		turns := lifecycle(mapped.out, "session.context")
-		if len(turns) != 1 || rawGrokDetail(t, turns, "session.context", "turn_ended")["cancellation_category"] != "user_interrupt" {
-			t.Fatalf("the cancelled turn = %d rows", len(turns))
+		if len(turns) != c.turnEnds || (c.turnEnds == 1 && rawGrokDetail(t, turns, "session.context", "turn_ended")["cancellation_category"] != "user_interrupt") {
+			t.Fatalf("%s: the cancelled turn = %d rows", c.name, len(turns))
 		}
 	}
 
@@ -754,6 +763,104 @@ func TestAFailedGrokCommandIsStillACommand(t *testing.T) {
 	failures := byAction["tool.failed"]
 	if len(failures) != 1 || failures[0].SourceKind != SourceUpdates || failures[0].Event.Tool.Name != "todo_write" || failures[0].Event.Error == nil {
 		t.Fatalf("tool.failed = %+v, want only the todo_write, from updates.jsonl", failures)
+	}
+}
+
+// While an events.jsonl row is held, nothing that happened at or after it is mapped: a share that
+// names its last event would otherwise be past the held row and never upload it, and the sync's
+// cursor would pass it. Once the turn is over, the row and everything after it are mapped once.
+func TestNothingAfterAHeldRowIsMapped(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, urlPathEscape("/tmp/held"), "s-held")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(dir, "summary.json"), `{"created_at":"2026-12-08T19:00:00Z","current_model_id":"grok-4.7"}`)
+	writeFile(t, filepath.Join(dir, "events.jsonl"),
+		`{"ts":"2026-12-08T19:00:00.000Z","type":"turn_started","turn_number":0}`+"\n"+
+			// Grok marks the call completed in updates.jsonl, so whether this row is reported there
+			// cannot be told until the turn ends.
+			`{"ts":"2026-12-08T19:00:02.050Z","type":"tool_completed","tool_name":"run_terminal_command","outcome":"error","tool_call_id":"call-x"}`+"\n")
+	updates := filepath.Join(dir, "updates.jsonl")
+	writeFile(t, updates,
+		`{"timestamp_us":1796756400100000,"method":"session/update","params":{"update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"run it"}},"_meta":{"promptId":"p-1"}}}`+"\n"+
+			`{"timestamp_us":1796756401000000,"method":"session/update","params":{"update":{"sessionUpdate":"tool_call","toolCallId":"call-x","title":"run_terminal_command","rawInput":{"command":"false"},"_meta":{"x.ai/tool":{"name":"run_terminal_command"}}}}}`+"\n"+
+			`{"timestamp_us":1796756402000000,"method":"session/update","params":{"update":{"sessionUpdate":"tool_call_update","toolCallId":"call-x","status":"completed","rawOutput":{"exit_code":1}}}}`+"\n"+
+			`{"timestamp_us":1796756403000000,"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"It failed."}},"_meta":{"promptId":"p-1"}}}`+"\n"+
+			`{"timestamp_us":1796756403500000,"method":"_x.ai/session/update","params":{"update":{"sessionUpdate":"hook_execution","event_name":"stop"}}}`+"\n")
+	store := &Store{Dir: root}
+	refs, err := store.List()
+	if err != nil || len(refs) != 1 {
+		t.Fatalf("List() = %d refs, %v", len(refs), err)
+	}
+	data, _, err := store.Read(refs[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	heldAt := parseTime("2026-12-08T19:00:02.050Z")
+	for _, item := range MapSession(data, MapOptions{Now: time.Now()}) {
+		if at := parseTime(item.Event.Timestamp); !at.Before(heldAt) && item.SourceKind != SourceSession {
+			t.Fatalf("%s stamped %s, at or after the held row", item.Event.Event.Action, item.Event.Timestamp)
+		}
+	}
+
+	opts := CollectOptions{SessionsDir: root, StatePath: filepath.Join(t.TempDir(), "state.json"), LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}
+	if _, err := CollectOnce(opts); err != nil {
+		t.Fatal(err)
+	}
+	if counts := logActions(t, opts.LogPath); counts["command.executed"] != 1 || counts["agent.message"] != 0 || counts["tool.failed"] != 0 {
+		t.Fatalf("while the row is held: %v", counts)
+	}
+	appendLine(t, updates, `{"timestamp_us":1796756404000000,"method":"_x.ai/session/update","params":{"update":{"sessionUpdate":"turn_completed","prompt_id":"p-1","stop_reason":"end_turn"}}}`)
+	touchNewer(t, dir)
+	for range 2 {
+		if _, err := CollectOnce(opts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if counts := logActions(t, opts.LogPath); counts["command.executed"] != 1 || counts["agent.message"] != 1 || counts["tool.failed"] != 1 {
+		t.Fatalf("once the turn is over: %v", counts)
+	}
+}
+
+// The events.jsonl cursor passes the rows left out because updates.jsonl reports them, so a
+// rewrite of updates.jsonl that drops those reports does not write the rows as new events.
+func TestRowsLeftOutStayOutAfterAnUpdateStreamRewrite(t *testing.T) {
+	root := copyTree(t, shellSessionDir)
+	updates := sessionUpdatesPath(t, root)
+	statePath := filepath.Join(t.TempDir(), "state.json")
+	opts := CollectOptions{SessionsDir: root, StatePath: statePath, LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"), Write: true, UserMode: true}
+	if _, err := CollectOnce(opts); err != nil {
+		t.Fatal(err)
+	}
+	state, err := LoadState(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cursor := state.Sessions[shellSessionID]; cursor == nil || cursor.LifecycleLine != countLines(t, filepath.Join(filepath.Dir(updates), "events.jsonl")) {
+		t.Fatalf("lifecycle cursor %+v, want it past every decided row", cursor)
+	}
+	// Compacted: the turns' turn_completed lines and the failed read's update are gone.
+	raw, err := os.ReadFile(updates)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var kept []string
+	for _, line := range strings.SplitAfter(string(raw), "\n") {
+		if !strings.Contains(line, `"turn_completed"`) && !strings.Contains(line, `"status":"failed"`) {
+			kept = append(kept, line)
+		}
+	}
+	writeFile(t, updates, strings.Join(kept, ""))
+	touchNewer(t, filepath.Dir(updates))
+	if _, err := CollectOnce(opts); err != nil {
+		t.Fatal(err)
+	}
+	for _, ev := range readLogEvents(t, opts.LogPath) {
+		grok, _ := ev.Raw["grok"].(map[string]interface{})
+		if ev.Event.Action == "tool.failed" || (ev.Event.Action == "session.context" && grok["outcome"] != nil) {
+			t.Fatalf("a row left out was written after the rewrite: %s %v", ev.Event.Action, grok)
+		}
 	}
 }
 

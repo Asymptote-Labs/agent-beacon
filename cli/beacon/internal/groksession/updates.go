@@ -295,6 +295,19 @@ func sessionSettled(data SessionData, opts MapOptions) bool {
 	return opts.Settled || (!opts.Now.IsZero() && opts.Now.Sub(time.UnixMilli(data.Ref.ModTimeUnixMS)) >= pendingTurnSettle)
 }
 
+// rowPlan is what lifecycleRows decides of a session's events.jsonl rows.
+type rowPlan struct {
+	// skip holds the rows left out because updates.jsonl reports the same thing.
+	skip map[int]bool
+	// heldFrom is the first row that cannot be decided yet (0: none); it and every row after it
+	// wait for a later read. heldAt is that row's time.
+	heldFrom int
+	heldAt   time.Time
+	// retry is set when the held rows wait for their turn to end, so the session must be read
+	// again even if nothing in it changes.
+	retry bool
+}
+
 // lifecycleRows decides which events.jsonl rows are mapped for a session whose conversation is
 // read from updates.jsonl.
 //
@@ -305,16 +318,19 @@ func sessionSettled(data SessionData, opts MapOptions) bool {
 // cut off without a failed update, and a turn cancelled or interrupted, are reported by their rows
 // alone.
 //
-// Which it is can be told only once updates.jsonl holds the whole turn, since Grok writes a row
-// before the update that reports the same thing. The first such row of a turn still open -- no
-// turn_completed and no turn after it, in a session not yet settled -- holds back every row from
-// it on (heldFrom) until the turn closes, and the session is read again until then (retry). While
-// updates.jsonl reads as empty nothing can be told, and the rows wait for it to have lines again.
+// Which it is can be told only once updates.jsonl holds what it will say of the row, since Grok
+// writes a row before the update that reports the same thing. A tool_completed row can be told
+// once its turn has ended -- events.jsonl has the turn's turn_ended row, which Grok writes after
+// every tool update of the turn, or updates.jsonl its turn_completed -- and an ordinary turn_ended
+// row once its turn_completed is there; either, once a later turn has begun or the session has
+// settled. The first row that cannot be told yet holds back every row from it on (heldFrom) until
+// it can, and the session is read again until then (retry). While updates.jsonl reads as empty
+// nothing can be told, and the rows wait for it to have lines again.
 //
 // A row's turn runs from a turn_started row to the next, and is matched to turn_completed by time:
 // both files are written by the one Grok process, and a count of turns would drift once Grok
 // compacts updates.jsonl and not events.jsonl.
-func lifecycleRows(data SessionData, settled bool) (skip map[int]bool, heldFrom int, retry bool) {
+func lifecycleRows(data SessionData, settled bool) rowPlan {
 	failed := map[string]bool{}
 	var completed []time.Time
 	for _, u := range data.Updates {
@@ -333,8 +349,10 @@ func lifecycleRows(data SessionData, settled bool) (skip map[int]bool, heldFrom 
 	sort.Slice(completed, func(i, j int) bool { return completed[i].Before(completed[j]) })
 
 	type turn struct {
-		start             time.Time
-		completed, closed bool
+		start time.Time
+		// completed: updates.jsonl has its turn_completed. ended: events.jsonl has its turn_ended.
+		// over: a later turn has begun, or the session has settled.
+		completed, ended, over bool
 	}
 	turns := []turn{{}} // rows before the first turn_started belong to a turn with no start
 	turnOf := make([]int, len(data.Lifecycle))
@@ -343,6 +361,9 @@ func lifecycleRows(data SessionData, settled bool) (skip map[int]bool, heldFrom 
 			turns = append(turns, turn{start: parseTime(ev.TS)})
 		}
 		turnOf[i] = len(turns) - 1
+		if ev.Type == "turn_ended" {
+			turns[turnOf[i]].ended = true
+		}
 	}
 	for i := range turns {
 		var next time.Time
@@ -351,33 +372,35 @@ func lifecycleRows(data SessionData, settled bool) (skip map[int]bool, heldFrom 
 		}
 		at := sort.Search(len(completed), func(j int) bool { return !completed[j].Before(turns[i].start) })
 		turns[i].completed = at < len(completed) && (next.IsZero() || completed[at].Before(next))
-		turns[i].closed = turns[i].completed || i+1 < len(turns) || settled
+		turns[i].over = i+1 < len(turns) || settled
 	}
 
-	skip = map[int]bool{}
+	plan := rowPlan{skip: map[int]bool{}}
 	for i, ev := range data.Lifecycle {
-		var reported bool
+		t := turns[turnOf[i]]
+		var reported, decided bool
 		switch {
 		case ev.Type == "tool_completed" && !strings.EqualFold(ev.Outcome, "success"):
-			reported = failed[ev.ToolCallID]
+			reported, decided = failed[ev.ToolCallID], t.completed || t.ended || t.over
 		case ev.Type == "turn_ended" && ordinaryTurnEnd(ev):
-			reported = turns[turnOf[i]].completed
+			reported, decided = t.completed, t.completed || t.over
 		default:
 			continue
 		}
 		switch {
 		case data.UpdatesLines == 0:
 		case reported:
-			skip[ev.Index] = true
+			plan.skip[ev.Index] = true
 			continue
-		case turns[turnOf[i]].closed:
+		case decided:
 			continue
 		default:
-			retry = true
+			plan.retry = true
 		}
-		return skip, ev.Index, retry
+		plan.heldFrom, plan.heldAt = ev.Index, parseTime(ev.TS)
+		return plan
 	}
-	return skip, 0, false
+	return plan
 }
 
 // ordinaryTurnEnd reports a turn_ended row of a turn that ran to its end, which says nothing a

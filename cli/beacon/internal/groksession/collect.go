@@ -529,6 +529,7 @@ func collectSession(store *Store, ref SessionRef, state *State, opts CollectOpti
 	// they are written once they settle.
 	settled := !m.held
 	if len(mapped) == 0 {
+		commit(cursor, nil, 0, m.lifecycleDecided)
 		if settled {
 			cursor.UpdatedAtMS = ref.ModTimeUnixMS
 		}
@@ -537,13 +538,13 @@ func collectSession(store *Store, ref SessionRef, state *State, opts CollectOpti
 	written := 0
 	for _, item := range mapped {
 		if err := opts.sink().Emit(item.Event); err != nil {
-			commit(cursor, mapped, written)
+			commit(cursor, mapped, written, m.lifecycleDecided)
 			return true, err
 		}
 		written++
 		summary.EventsEmitted++
 	}
-	commit(cursor, mapped, written)
+	commit(cursor, mapped, written, m.lifecycleDecided)
 	if settled {
 		cursor.UpdatedAtMS = ref.ModTimeUnixMS
 	}
@@ -557,7 +558,12 @@ func collectSession(store *Store, ref SessionRef, state *State, opts CollectOpti
 // been written. A line with an unwritten event left on it stays behind the cursor, and the next
 // sweep re-emits the whole line rather than silently dropping its tail. On a clean pass there is
 // nothing unwritten and every line advances.
-func commit(cursor *Cursor, mapped []MappedEvent, written int) {
+//
+// The events.jsonl cursor also passes the rows that map to nothing, through lifecycleDecided, the
+// last line through which every row was decided (mapper.lifecycleDecided) -- but not past a line
+// with an unwritten event. A row left out because updates.jsonl reports it is then never decided
+// again, as it would be once a rewrite of updates.jsonl took the report away.
+func commit(cursor *Cursor, mapped []MappedEvent, written, lifecycleDecided int) {
 	blocked := map[SourceKind]int{}
 	for _, item := range mapped[written:] {
 		if line, seen := blocked[item.SourceKind]; !seen || item.SourceLine < line {
@@ -598,6 +604,12 @@ func commit(cursor *Cursor, mapped []MappedEvent, written int) {
 				cursor.UpdatesLine = item.SourceLine
 			}
 		}
+	}
+	if line, seen := blocked[SourceLifecycle]; seen && line-1 < lifecycleDecided {
+		lifecycleDecided = line - 1
+	}
+	if lifecycleDecided > cursor.LifecycleLine {
+		cursor.LifecycleLine = lifecycleDecided
 	}
 	cursor.Events += written
 }
