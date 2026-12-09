@@ -425,7 +425,8 @@ func prepareAgentHostRecords(data AgentHostData, turns []AgentHostTurnUsage, now
 	var plan []promptTurn
 	if data.Store == storeListed {
 		plan = pairWithStore(promptText, data.Turns, turns)
-	} else {
+	}
+	if plan == nil {
 		plan = pairByTime(promptAt, turns)
 	}
 	settled := !now.IsZero() && now.Sub(time.UnixMilli(data.Ref.ModTimeUnixMS)) >= pendingTurnSettle
@@ -510,6 +511,8 @@ type promptTurn struct {
 // no end record (running); an older turn without one was quit, and keeps its id. A prompt aligned
 // with no turn after the last one aligned with a turn is newer than the store as read (the
 // transcript is written first) and waits; ahead of it, it never had a turn.
+//
+// It returns nil for a session too long to align (alignCells), which is then paired by time.
 func pairWithStore(prompts []string, listed []listedTurn, turns []AgentHostTurnUsage) []promptTurn {
 	usage := make(map[string]*AgentHostTurnUsage, len(turns))
 	for i := range turns {
@@ -540,9 +543,13 @@ func pairWithStore(prompts []string, listed []listedTurn, turns []AgentHostTurnU
 	for k, turn := range expanded {
 		storeTexts[k] = turn.prompt
 	}
+	aligned := alignPrompts(texts, storeTexts)
+	if aligned == nil && len(texts) > 0 {
+		return nil
+	}
 	plan := make([]promptTurn, len(prompts))
 	lastAligned := -1
-	for i, k := range alignPrompts(texts, storeTexts) {
+	for i, k := range aligned {
 		if k < 0 {
 			continue
 		}
@@ -573,36 +580,61 @@ const (
 	alignSkipTurn   = 3
 )
 
+// alignCells caps prompts × store turns for alignPrompts, which keeps a byte per pair: 4 MB. A
+// session past it (thousands of prompts) is paired by time instead.
+const alignCells = 4_000_000
+
+// Moves alignPrompts records for each pair of a prompt and a store text, in the order it prefers
+// them when they cost the same.
+const (
+	alignPair byte = iota
+	alignPromptOnly
+	alignTurnOnly
+)
+
 // alignPrompts aligns prompts with store texts in order at the least total cost of the edits
-// above, and returns for each prompt the index of its store text, or -1. Of alignments that cost
-// the same, it pairs earlier prompts first: a prompt that differs from the store and a newer one
-// not listed yet align as the older one being the listed turn's.
+// above, and returns for each prompt the index of its store text, or -1; nil when the two are too
+// long to align (alignCells). Of alignments that cost the same, it pairs earlier prompts first: a
+// prompt that differs from the store and a newer one not listed yet align as the older one being
+// the listed turn's.
 func alignPrompts(prompts, store []string) []int {
 	n, m := len(prompts), len(store)
-	// cost[i][j] is the least cost of aligning prompts[i:] with store[j:].
-	cost := make([][]int, n+1)
-	for i := range cost {
-		cost[i] = make([]int, m+1)
+	if n*m > alignCells {
+		return nil
 	}
-	for i := n; i >= 0; i-- {
-		for j := m; j >= 0; j-- {
-			switch {
-			case i == n:
-				cost[i][j] = (m - j) * alignSkipTurn
-			case j == m:
-				cost[i][j] = (n - i) * alignSkipPrompt
-			default:
-				cost[i][j] = min(pairCost(prompts[i], store[j])+cost[i+1][j+1], alignSkipPrompt+cost[i+1][j], alignSkipTurn+cost[i][j+1])
+	// The least cost of aligning prompts[i:] with store[j:], computed from the last prompt back one
+	// row at a time: next holds row i+1, cur row i. move[i*m+j] is the move that cost takes first.
+	next := make([]int32, m+1)
+	cur := make([]int32, m+1)
+	move := make([]byte, n*m)
+	for j := range next {
+		next[j] = int32((m - j) * alignSkipTurn)
+	}
+	for i := n - 1; i >= 0; i-- {
+		cur[m] = int32((n - i) * alignSkipPrompt)
+		for j := m - 1; j >= 0; j-- {
+			best, how := int32(pairCost(prompts[i], store[j]))+next[j+1], alignPair
+			if c := alignSkipPrompt + next[j]; c < best {
+				best, how = c, alignPromptOnly
 			}
+			if c := alignSkipTurn + cur[j+1]; c < best {
+				best, how = c, alignTurnOnly
+			}
+			cur[j], move[i*m+j] = best, how
 		}
+		next, cur = cur, next
 	}
 	out := make([]int, n)
 	for i, j := 0, 0; i < n; {
-		switch {
-		case j < m && cost[i][j] == pairCost(prompts[i], store[j])+cost[i+1][j+1]:
+		how := alignPromptOnly
+		if j < m {
+			how = move[i*m+j]
+		}
+		switch how {
+		case alignPair:
 			out[i] = j
 			i, j = i+1, j+1
-		case cost[i][j] == alignSkipPrompt+cost[i+1][j]:
+		case alignPromptOnly:
 			out[i] = -1
 			i++
 		default:

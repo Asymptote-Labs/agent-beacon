@@ -1070,3 +1070,21 @@ func TestPairWithStoreAlignsPromptsWithTurns(t *testing.T) {
 		})
 	}
 }
+
+// A session too long to align is left to pairing by time rather than to an outsized table.
+func TestPairWithStoreLeavesOversizedSessionsToTime(t *testing.T) {
+	prompts := make([]string, 2001)
+	listed := make([]listedTurn, 2000)
+	for i := range prompts {
+		prompts[i] = "prompt"
+	}
+	for i := range listed {
+		listed[i] = listedTurn{id: "turn", prompt: "prompt", ended: true, endedID: "turn"}
+	}
+	if plan := pairWithStore(prompts, listed, nil); plan != nil {
+		t.Fatalf("pairWithStore paired %d prompts by %d turns, want nil past alignCells", len(prompts), len(listed))
+	}
+	if plan := pairWithStore(prompts[:2000], listed, nil); len(plan) != 2000 || plan[1999].id != "turn" {
+		t.Fatalf("pairWithStore at alignCells = %d prompts, want all aligned", len(plan))
+	}
+}
