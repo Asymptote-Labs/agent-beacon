@@ -57,6 +57,9 @@ const (
 	maxStream = 16 << 20
 	// maxSnapshot bounds a conversation fetched as JSON.
 	maxSnapshot = 16 << 20
+	// maxRequest bounds a send request read after it was sent: one over proxy.MaxHeldBody is
+	// forwarded without Check and read from its pieces instead, without a policy decision.
+	maxRequest = 32 << 20
 )
 
 var (
@@ -221,14 +224,52 @@ type streamFlow struct {
 	sse    stream.SSE
 	// lost says the stream stopped being read before its end, and was reported unrecorded.
 	lost bool
+	// checked says Check saw the request. Otherwise its pieces are kept here, up to maxRequest.
+	checked bool
+	req     []byte
+	reqOver bool
 }
 
 func (f *streamFlow) Check(body []byte) *http.Response {
+	f.checked = true
+	if !f.read(body) {
+		return nil
+	}
+	a, t := f.a, f.t
+	p := adapter.Prompt{Conversation: t.conv, ID: t.promptID, Text: t.promptText, Model: t.model, Time: t.started}
+	d := a.policy.Decide(f.x.Request.Context(), policy.Request{Source: t.src, Prompt: p})
+	if !d.Deny {
+		return nil
+	}
+	a.locked(func() pending {
+		out := a.sendPrompt(t) // a refused prompt is still one the person sent
+		t.reported = true      // its reply will never come
+		a.disown(t)
+		return out
+	}).run()
+	return denied(d.Reason)
+}
+
+// RequestBody keeps the pieces of a request too large for Check, to read when the reply starts.
+func (f *streamFlow) RequestBody(p []byte) {
+	if f.checked || f.reqOver {
+		return
+	}
+	if len(f.req)+len(p) > maxRequest {
+		f.req, f.reqOver = nil, true
+		return
+	}
+	f.req = append(f.req, p...)
+}
+
+// read reads a send or resume request and starts its turn. It reports whether the turn is a prompt
+// a policy may decide on.
+func (f *streamFlow) read(body []byte) bool {
 	req, err := jsonBody(f.x.Request.Header, body)
 	if err != nil {
 		f.a.log.Debug("chatgpt: request not read", "exchange", f.x.ID, "err", err)
 		f.a.sink.Unrecorded(source(f.x), why(err))
-		return nil
+		return false
 	}
 	a := f.a
 	t := &turn{src: source(f.x), account: f.x.Peer.UID, exch: f.x.ID, started: a.now(), doc: newDoc(), resume: f.resume}
@@ -250,7 +291,7 @@ func (f *streamFlow) Check(body []byte) *http.Response {
 			}
 			return nil
 		})
-		return nil
+		return false
 	}
 	a.locked(func() pending {
 		t.conv = conv
@@ -262,22 +303,7 @@ func (f *streamFlow) Check(body []byte) *http.Response {
 		}
 		return nil
 	}).run()
-
-	if t.promptText == "" {
-		return nil
-	}
-	p := adapter.Prompt{Conversation: t.conv, ID: t.promptID, Text: t.promptText, Model: t.model, Time: t.started}
-	d := a.policy.Decide(f.x.Request.Context(), policy.Request{Source: t.src, Prompt: p})
-	if !d.Deny {
-		return nil
-	}
-	a.locked(func() pending {
-		out := a.sendPrompt(t) // a refused prompt is still one the person sent
-		t.reported = true      // its reply will never come
-		a.disown(t)
-		return out
-	}).run()
-	return denied(d.Reason)
+	return t.promptText != ""
 }
 
 // adopt takes over a held send stream's prompt, and its messages when resuming mid-turn. The held
@@ -297,6 +323,16 @@ func (t *turn) adopt(from *turn, continueMessages bool) {
 }
 
 func (f *streamFlow) Response(resp *http.Response) {
+	if !f.checked {
+		f.checked = true
+		if f.reqOver {
+			f.a.log.Debug("chatgpt: request too large to read", "exchange", f.x.ID, "limit", maxRequest)
+			f.a.sink.Unrecorded(source(f.x), adapter.WhyUnreadable)
+			return
+		}
+		f.read(f.req)
+		f.req = nil
+	}
 	if f.t == nil || resp.StatusCode != http.StatusOK {
 		return
 	}

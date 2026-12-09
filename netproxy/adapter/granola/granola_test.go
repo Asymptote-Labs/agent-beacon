@@ -210,3 +210,37 @@ func gz(s string) []byte {
 	zw.Close()
 	return buf.Bytes()
 }
+
+// A request too large for the gate (a long meeting's transcript) is forwarded without Check; the
+// question is read from its pieces when the answer starts. One past maxRequest is reported unrecorded.
+func TestAQuestionTooLargeForTheGateIsReadFromItsPieces(t *testing.T) {
+	s := newSink()
+	a := New(Config{Sink: s})
+	x := &proxy.Exchange{ID: 2, Host: Host, Peer: proxy.Peer{UID: "501"}, Request: httptest.NewRequest(http.MethodPost, "https://"+Host+ChatPath, nil)}
+	flow := a.Open(x)
+	req := granolafake.Request(meetingTurn)
+	for len(req) > 0 {
+		n := min(1000, len(req))
+		flow.RequestBody(req[:n])
+		req = req[n:]
+	}
+	flow.Response(&http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/octet-stream"}}})
+	flow.ResponseBody([]byte(granolafake.Stream(meetingTurn)))
+	flow.Close(nil)
+	if len(s.prompts) != 1 || len(s.replies) != 1 || s.prompts[0].Meeting == nil || s.replies[0].Text != meetingTurn.Answer {
+		t.Fatalf("prompts %+v replies %+v", s.prompts, s.replies)
+	}
+
+	big := New(Config{Sink: s})
+	x2 := &proxy.Exchange{ID: 3, Host: Host, Request: httptest.NewRequest(http.MethodPost, "https://"+Host+ChatPath, nil)}
+	flow = big.Open(x2)
+	chunk := make([]byte, 1<<20)
+	for i := 0; i <= maxRequest>>20; i++ {
+		flow.RequestBody(chunk)
+	}
+	flow.Response(&http.Response{StatusCode: 200, Header: http.Header{}})
+	flow.Close(nil)
+	if len(s.unrecorded) != 1 || s.unrecorded[0] != adapter.WhyUnreadable {
+		t.Fatalf("unrecorded %v", s.unrecorded)
+	}
+}

@@ -40,6 +40,10 @@ const (
 	maxStream = 16 << 20
 	// maxParticipants bounds the participants copied from a meeting.
 	maxParticipants = 64
+	// maxRequest bounds a question's request read after it was sent: one over proxy.MaxHeldBody is
+	// forwarded without Check (a long meeting's transcript makes it large) and is read from its
+	// pieces instead, without a policy decision.
+	maxRequest = 32 << 20
 )
 
 // Config configures an Adapter.
@@ -98,6 +102,11 @@ type chatFlow struct {
 	prompt *adapter.Prompt
 	dec    *stream.Decoder
 
+	// checked says Check saw the request. Otherwise its pieces are kept here, up to maxRequest.
+	checked bool
+	req     []byte
+	reqOver bool
+
 	// Read on the decoder's goroutine only.
 	pending  []byte
 	decoded  int
@@ -107,6 +116,21 @@ type chatFlow struct {
 }
 
 func (f *chatFlow) Check(body []byte) *http.Response {
+	f.checked = true
+	p := f.read(body)
+	if p == nil {
+		return nil
+	}
+	d := f.a.policy.Decide(f.x.Request.Context(), policy.Request{Source: f.src, Prompt: *p})
+	if !d.Deny {
+		return nil
+	}
+	f.prompt = nil // its answer will never come
+	return denied(d.Reason)
+}
+
+// read reads the question from the request body and reports it, or reports why it could not.
+func (f *chatFlow) read(body []byte) *adapter.Prompt {
 	f.src = Source(f.x.Host, f.x.Peer)
 	req, err := jsonBody(f.x.Request.Header, body)
 	if err != nil {
@@ -133,12 +157,7 @@ func (f *chatFlow) Check(body []byte) *http.Response {
 	f.prompt = &p
 	f.replyMsg = p.ID
 	f.a.sink.Prompt(f.src, p)
-	d := f.a.policy.Decide(f.x.Request.Context(), policy.Request{Source: f.src, Prompt: p})
-	if !d.Deny {
-		return nil
-	}
-	f.prompt = nil // its answer will never come
-	return denied(d.Reason)
+	return &p
 }
 
 // lastQuestion is the text of the last question in the request's history: the one being asked.
@@ -203,10 +222,32 @@ func participants(s string) []string {
 	return out
 }
 
-func (f *chatFlow) RequestBody([]byte)      {}
+// RequestBody keeps the pieces of a request too large for Check, to read when the answer starts.
+func (f *chatFlow) RequestBody(p []byte) {
+	if f.checked || f.reqOver {
+		return
+	}
+	if len(f.req)+len(p) > maxRequest {
+		f.req, f.reqOver = nil, true
+		return
+	}
+	f.req = append(f.req, p...)
+}
+
 func (f *chatFlow) Message(proxy.WSMessage) {}
 
 func (f *chatFlow) Response(resp *http.Response) {
+	if !f.checked {
+		f.checked = true
+		if f.reqOver {
+			f.src = Source(f.x.Host, f.x.Peer)
+			f.a.log.Debug("granola: question too large to read", "exchange", f.x.ID, "limit", maxRequest)
+			f.a.sink.Unrecorded(f.src, adapter.WhyUnreadable)
+			return
+		}
+		f.read(f.req)
+		f.req = nil
+	}
 	if f.prompt == nil || resp.StatusCode != http.StatusOK {
 		return
 	}

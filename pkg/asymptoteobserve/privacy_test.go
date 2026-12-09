@@ -1474,3 +1474,30 @@ func TestRedactStringReplacesTextAfterASubstitutionFarIntoALine(t *testing.T) {
 		}
 	}
 }
+
+// A meeting's strings come from a calendar the app read: they get the raw-attribute limit and
+// secret redaction, its participants are bounded, and the event's own block is copied, not edited.
+func TestSanitizeEventCleansTheMeeting(t *testing.T) {
+	secret := "sk-ant-api03-" + strings.Repeat("a", 90)
+	long := strings.Repeat("x", DefaultRawStringLimit*2)
+	var many []string
+	for i := 0; i < maxMeetingParticipants+20; i++ {
+		many = append(many, "person@example.com")
+	}
+	orig := &MeetingInfo{ID: "doc-1", Title: "Rotate " + secret, Start: long, Participants: append([]string{"", "Pat <pat@example.com>"}, many...)}
+	ev := NewEvent(NewEventOptions{Action: "prompt.submitted", Harness: HarnessInfo{Name: "granola"}})
+	ev.Meeting = orig
+	got := SanitizeEventWith(ev, DefaultMaxEventBytes, EventSanitizeOptions{RedactSecrets: true}).Meeting
+	if strings.Contains(got.Title, secret) || !strings.HasPrefix(got.Title, "Rotate ") {
+		t.Fatalf("title %q", got.Title)
+	}
+	if len(got.Start) > DefaultRawStringLimit+64 {
+		t.Fatalf("start kept %d bytes", len(got.Start))
+	}
+	if len(got.Participants) != maxMeetingParticipants || got.Participants[0] != "Pat <pat@example.com>" {
+		t.Fatalf("%d participants, first %q", len(got.Participants), got.Participants[0])
+	}
+	if orig.Title != "Rotate "+secret {
+		t.Fatal("the event's own meeting block was edited")
+	}
+}

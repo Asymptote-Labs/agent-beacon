@@ -2656,6 +2656,9 @@ func SanitizeEventWith(event Event, maxBytes int, opts EventSanitizeOptions) Eve
 	if event.Prompt != nil {
 		event.Prompt.Text = CleanString(event.Prompt.Text, DefaultStringLimit, redact)
 	}
+	if event.Meeting != nil {
+		event.Meeting = sanitizeMeeting(event.Meeting, redact)
+	}
 	// The run, vcs and top-level model, repository and branch strings come from the environment, a
 	// runtime's attributes or the repository's own refs (a pull request names its branch), so they
 	// get the raw-attribute limit and secret redaction too.

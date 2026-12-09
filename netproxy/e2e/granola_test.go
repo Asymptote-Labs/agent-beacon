@@ -27,7 +27,7 @@ func TestAGranolaQuestionBecomesBeaconEvents(t *testing.T) {
 		DocumentID: "283bd143-0000-4000-8000-0000000e2e02", Title: "Launch review",
 		Date: "Wednesday, December 9, 2026", Time: "10:00 AM (America/New_York)",
 		Participants: "Pat Lee <pat@example.com>, Sam Roe <sam@example.com>",
-		Reasoning: "Reading the decisions.", Answer: "The launch moves to the 15th.", AnswerModel: "fake-model",
+		Reasoning:    "Reading the decisions.", Answer: "The launch moves to the 15th.", AnswerModel: "fake-model",
 	}
 	srv := &granolafake.Server{}
 	srv.Add(turn)
