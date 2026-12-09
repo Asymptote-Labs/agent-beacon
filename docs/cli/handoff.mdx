@@ -117,7 +117,7 @@ Briefs are written to `~/.beacon/endpoint/handoffs`. The directory is `0700` and
 | `--print` | Write the brief to stdout instead of a file. |
 | `--output-dir` | Directory to write the brief into. |
 | `--log-path` | Runtime log to fall back to. Defaults to the local runtime log. |
-| `--json` | Print `{"path", "from", "session"}`. `from` is `session_store` or `runtime_log`. |
+| `--json` | Print `{"path", "from", "session"}`. `from` is `session_store` or `runtime_log`. Cannot be combined with `--print`. |
 | `--harness`, `--store-dir` and the `--*-dir` flags | As for `list`. |
 
 ## `beacon handoff resume`
