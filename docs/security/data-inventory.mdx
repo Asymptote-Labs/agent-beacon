@@ -39,7 +39,8 @@ Beacon writes normalized endpoint events only when supported runtimes provide te
 The browser extension and `beacon-netd` are the two surfaces that read content
 from a site the person is signed into personally, so their boundaries are worth
 stating explicitly.
-It observes the chat request and response streams on `claude.ai`, `chatgpt.com`,
+
+The extension observes the chat request and response streams on `claude.ai`, `chatgpt.com`,
 and `chat.openai.com`, and nothing else. It has no access to other tabs, browsing
 history, or page content elsewhere, and it never writes files.
 
