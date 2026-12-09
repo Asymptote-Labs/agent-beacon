@@ -1,5 +1,6 @@
-// Command beacon-netd is Beacon's local network proxy. It decrypts the listed hosts, reads Claude
-// chats from claude.ai traffic, and writes Beacon events.
+// Command beacon-netd is Beacon's local network proxy. It decrypts the listed hosts, reads the chats
+// of the apps it has an adapter for (Claude on claude.ai, ChatGPT on chatgpt.com), and writes Beacon
+// events.
 //
 // Installed, it runs as a root launchd daemon from the settings file `beacon endpoint proxy`
 // writes (`beacon-netd --config <path>`), takes its listening socket from launchd, and appends to
@@ -29,6 +30,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/netproxy/adapter/chatgpt"
 	"github.com/asymptote-labs/agent-beacon/netproxy/adapter/claude"
 	"github.com/asymptote-labs/agent-beacon/netproxy/attribution"
 	"github.com/asymptote-labs/agent-beacon/netproxy/ca"
@@ -42,7 +44,7 @@ import (
 const (
 	// defaultHosts are the hosts an adapter reads. Decrypting a host nothing reads would only add
 	// risk.
-	defaultHosts = "claude.ai"
+	defaultHosts = "claude.ai,chatgpt.com"
 	// caValidity is how long a CA is valid for. A CA cannot be used within a day of expiring.
 	caValidity = 2 * 365 * 24 * time.Hour
 	// caName and devCAName are the CA's names in the keychain, for the installed daemon and the
@@ -169,7 +171,11 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 
 	names := accountname.NewCache()
 	events := emit.New(emit.Config{Out: out, Names: names.Lookup, Logger: log, Excerpts: excerpts})
-	t := &tap{claude: claude.New(claude.Config{Sink: events, Logger: log}), events: events}
+	t := &tap{
+		claude:  claude.New(claude.Config{Sink: events, Logger: log}),
+		chatgpt: chatgpt.New(chatgpt.Config{Sink: events, Logger: log}),
+		events:  events,
+	}
 	if *trace {
 		t.trace = newPrinter(stderr)
 	}
@@ -227,15 +233,19 @@ func listener(cfg Config) (net.Listener, error) {
 
 // tap hands each exchange to the adapter for its host, and to the trace printer when there is one.
 type tap struct {
-	claude *claude.Adapter
-	events *emit.Writer
-	trace  *printer
+	claude  *claude.Adapter
+	chatgpt *chatgpt.Adapter
+	events  *emit.Writer
+	trace   *printer
 }
 
 func (t *tap) Open(x *proxy.Exchange) proxy.Flow {
 	var f proxy.Flow
-	if x.Host == "claude.ai" {
+	switch x.Host {
+	case "claude.ai":
 		f = t.claude.Open(x)
+	case "chatgpt.com":
+		f = t.chatgpt.Open(x)
 	}
 	if t.trace == nil {
 		return f
@@ -251,8 +261,11 @@ func (t *tap) Open(x *proxy.Exchange) proxy.Flow {
 }
 
 func (t *tap) Bypassed(b proxy.Bypass) {
-	if b.Host == "claude.ai" {
+	switch b.Host {
+	case "claude.ai":
 		t.events.Bypassed(claude.Source(b.Host, b.Peer), proxy.DefaultBypassFor)
+	case "chatgpt.com":
+		t.events.Bypassed(chatgpt.Source(b.Host, b.Peer), proxy.DefaultBypassFor)
 	}
 	if t.trace != nil {
 		t.trace.Bypassed(b)

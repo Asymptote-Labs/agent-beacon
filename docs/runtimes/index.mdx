@@ -11,7 +11,7 @@ These integrations are grouped by where the agent runs and how telemetry is coll
 
 - **Local**: Agent harnesses running on an endpoint write telemetry to Beacon's local collector, hook adapter, plugin, or gateway path.
 - **Browser chat**: An optional MV3 extension for Chromium browsers and beta Firefox reads the chat streams of supported sites and posts them to the same local collector.
-- **Desktop chat**: On a Mac, `beacon-netd`, Beacon's network proxy, reads Claude desktop and claude.ai chats from the apps' own traffic, for apps that offer no hooks or telemetry.
+- **Desktop and web chat apps**: On a Mac, `beacon-netd`, Beacon's network proxy, reads chats in the Claude desktop app, claude.ai and chatgpt.com from the apps' own traffic, for apps that offer no hooks or telemetry.
 - **[CI](/concepts/core-concepts#ci-telemetry)**: Ephemeral CI jobs use a temporary collector and write normalized runtime JSONL as a build artifact or upload target instead of installing a persistent endpoint service.
 - **[Cloud](/concepts/core-concepts#cloud-agent-telemetry)**: Provider-managed cloud agents can write session telemetry from the cloud sandbox to customer-managed storage, while [SDK integrations](/concepts/core-concepts#observe-sdk) instrument agent applications that run in servers, serverless functions, workers, and hosted agent platforms.
 
@@ -75,9 +75,10 @@ Both sites are collected by one optional extension, with one build for Chromium 
 
 | Agent harness | Collection path | Telemetry coverage |
 |----------------|-----------------|--------------------|
-| [Claude desktop](/runtimes/network-proxy) (beta, macOS) | `beacon-netd`, Beacon's network proxy, reading the app's own traffic to claude.ai | Prompt, reasoning summary, tool call, and assistant response telemetry from the Claude desktop app and from claude.ai in Safari and Chromium browsers (Firefox needs a setting), attributed to the account and app that sent it. No token usage, which the traffic does not carry |
+| [Claude desktop and claude.ai](/runtimes/network-proxy) (beta, macOS) | `beacon-netd`, Beacon's network proxy, reading the app's own traffic to claude.ai | Prompt, reasoning summary, tool call, and assistant response telemetry from the Claude desktop app and from claude.ai in Safari and Chromium browsers (Firefox needs a setting), attributed to the account and app that sent it. No token usage, which the traffic does not carry |
+| [ChatGPT in a browser](/runtimes/network-proxy) (beta, macOS) | `beacon-netd` reading the browser's own traffic to chatgpt.com | Prompt, reasoning summary, web search, and assistant response telemetry from chatgpt.com in Safari and Chromium browsers, attributed to the account and browser that sent it. No token usage |
 
-`beacon-netd` is off until an administrator turns it on, and records every account on the Mac. See [Claude desktop (network proxy)](/runtimes/network-proxy) for what it records that the other paths miss.
+`beacon-netd` is off until an administrator turns it on, and records every account on the Mac. Claude and ChatGPT are recorded by default, and any other app only when named with `--apps`. See [AI chat apps (network proxy)](/runtimes/network-proxy) for what it records that the other paths miss.
 
 ### CI harnesses
 

@@ -1,11 +1,11 @@
 ---
 title: "beacon endpoint proxy"
-description: "Turn beacon-netd, Beacon's network proxy for Claude desktop and claude.ai, on and off."
+description: "Turn beacon-netd, Beacon's network proxy for AI chat apps such as Claude and ChatGPT, on and off, and choose the apps it records."
 ---
 
 ## Proxy command
 
-Use `beacon endpoint proxy` to run `beacon-netd`, which records Claude desktop and claude.ai chats on a Mac from the apps' own traffic. See [Claude desktop (network proxy)](/runtimes/network-proxy) for what it records and how. macOS and system installs only.
+Use `beacon endpoint proxy` to run `beacon-netd`, which records chats in AI chat apps on a Mac from the apps' own traffic: Claude in the desktop app and on claude.ai, and ChatGPT on chatgpt.com. See [AI chat apps (network proxy)](/runtimes/network-proxy) for what it records and how. macOS and system installs only.
 
 ```bash title="Command syntax"
 beacon endpoint proxy [command] --system
@@ -13,19 +13,26 @@ beacon endpoint proxy [command] --system
 
 ## beacon endpoint proxy enable
 
-Creates `beacon-netd`'s certificate authority and trusts it in the System keychain for TLS, installs and starts `beacon-netd` as a system service, and points the automatic proxy configuration of every enabled network service at it.
+Creates `beacon-netd`'s certificate authority for the chosen apps' hosts and trusts it in the System keychain for TLS, installs and starts `beacon-netd` as a system service, and points the automatic proxy configuration of every enabled network service at it.
 
 ```bash
 sudo beacon endpoint proxy enable --system
 ```
 
-It explains what it will change and asks for confirmation on a terminal. Without one, it needs `--yes`. It refuses a network service that already uses a proxy and then changes nothing. A failure partway undoes what was done. Running it again on a Mac where `beacon-netd` is enabled restores trust and proxy settings that were lost, and keeps what it first recorded about each network service.
+It lists the apps it will record and the hosts it will decrypt, explains what it will change, and asks for confirmation on a terminal. Without one, it needs `--yes`. It refuses a network service that already uses a proxy and then changes nothing. A failure partway undoes what was done. Running it again on a Mac where `beacon-netd` is enabled restores trust and proxy settings that were lost, and keeps what it first recorded about each network service.
 
-Quit and reopen Claude and your browsers afterwards.
+`--apps` chooses the apps. Without it, a first enable records Claude and ChatGPT, and enabling again keeps the apps already recorded. Any other app is recorded only when `--apps` names it; there is no "all". Enabling again with other apps makes a certificate authority for their hosts, restarts `beacon-netd` with it, and then removes the old one.
+
+```bash
+sudo beacon endpoint proxy enable --system --apps claude
+```
+
+Quit and reopen the apps and your browsers afterwards.
 
 | Flag | Meaning |
 |------|---------|
 | `--system` | Required: `beacon-netd` runs only with a system install |
+| `--apps` | The apps to record, comma-separated. See `beacon endpoint proxy apps` for the names |
 | `--yes` | Enable without asking for confirmation |
 | `--json` | Print the result as JSON: the certificate authority and the network services attached and skipped |
 
@@ -39,10 +46,18 @@ sudo beacon endpoint proxy disable --system
 
 ## beacon endpoint proxy status
 
-Shows whether `beacon-netd` is running and answering, whether its certificate authority is trusted and until when, and which network services use it. It changes nothing and needs no `sudo`.
+Shows whether `beacon-netd` is running and answering, which apps it records, whether its certificate authority is trusted and until when, and which network services use it. It changes nothing and needs no `sudo`.
 
 ```bash
 beacon endpoint proxy status --system [--json]
+```
+
+## beacon endpoint proxy apps
+
+Lists the apps `beacon-netd` can record: for each, its `--apps` name, what is recorded, the hosts decrypted for it, whether `enable` records it by default, and whether this Mac records it. It changes nothing and needs no `sudo`.
+
+```bash
+beacon endpoint proxy apps [--json]
 ```
 
 ## Install, repair and upgrades
