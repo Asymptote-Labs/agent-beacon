@@ -4,6 +4,7 @@ package peercred
 
 import (
 	"net"
+	"os"
 	"testing"
 )
 
@@ -39,6 +40,9 @@ func TestUIDNamesTheOwnerOfARealLoopbackConnection(t *testing.T) {
 			remote, local := server.RemoteAddr().(*net.TCPAddr), server.LocalAddr().(*net.TCPAddr)
 			if uid, err := UID(remote, local); err != nil || uid != want {
 				t.Fatalf("UID(%s -> %s) = %q, %v; want this process's %s", remote, local, uid, err, want)
+			}
+			if owner, err := Lookup(remote, local); err != nil || owner.PID != os.Getpid() {
+				t.Fatalf("Lookup(%s -> %s) = %+v, %v; want this process, %d", remote, local, owner, err, os.Getpid())
 			}
 			// The same client address paired with another destination is another connection.
 			other := &net.TCPAddr{IP: local.IP, Port: local.Port + 1}

@@ -20,7 +20,8 @@
 //     (peercred_windows.go, tcptable.go). The answer is the SID.
 //
 // The answer is a string: a decimal uid on Unix, a SID on Windows, as the ingest extension's peer
-// identity is.
+// identity is. Where the same record names the process holding the socket (macOS, Windows), Lookup
+// returns it too.
 package peercred
 
 import (
@@ -51,16 +52,34 @@ var (
 // unrelated socket another account opened to some other service; matching only P would then name
 // that account, or give up on a stray TIME_WAIT entry, instead of finding this connection.
 func UID(client, server *net.TCPAddr) (string, error) {
+	owner, err := Lookup(client, server)
+	return owner.UID, err
+}
+
+// Owner is what the kernel records about the client end of a connection.
+type Owner struct {
+	// UID is the account that owns the socket: a decimal uid on Linux and macOS, a SID on Windows.
+	UID string
+	// PID is the process holding the socket, where the platform's record names one. On macOS it is
+	// the process the socket works for: the one it was delegated to (so_e_pid), else the last one
+	// to send or receive on it (so_last_pid). On Windows it is the socket's owning process. 0 when
+	// unknown, which it always is on Linux.
+	PID int
+}
+
+// Lookup returns the owner of the client end of the connection from client to server, matched on
+// both ends as UID is.
+func Lookup(client, server *net.TCPAddr) (Owner, error) {
 	if client == nil || client.Port <= 0 || client.Port > 65535 {
-		return "", ErrNotFound
+		return Owner{}, ErrNotFound
 	}
 	if server == nil || server.Port <= 0 || server.Port > 65535 {
-		return "", ErrNotFound
+		return Owner{}, ErrNotFound
 	}
 	if !client.IP.IsLoopback() {
-		return "", ErrNotLoopback
+		return Owner{}, ErrNotLoopback
 	}
-	return lookupUID(client, server)
+	return lookup(client, server)
 }
 
 // mapped is the IPv4-mapped IPv6 form of an IPv4 address, as a dual-stack socket records it.
