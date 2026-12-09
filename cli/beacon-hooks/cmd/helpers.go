@@ -39,6 +39,11 @@ var cursorDraftRun bool
 // provider, for the same reasons; see grokRecordsThisHook.
 var duplicateGrokRun bool
 
+// duplicateDevinRun is the Devin counterpart: Devin running Beacon's Claude Code hook for an event
+// Beacon's own Devin hook records too. It writes no events and consults no policy provider, for the
+// same reasons; see devinRecordsThisHook.
+var duplicateDevinRun bool
+
 // readStdinJSON decodes JSON from stdin into a map.
 func readStdinJSON() (map[string]interface{}, error) {
 	declaredPlatform = platformFlag
@@ -46,6 +51,7 @@ func readStdinJSON() (map[string]interface{}, error) {
 	duplicateCortexRun = false
 	cursorDraftRun = false
 	duplicateGrokRun = false
+	duplicateDevinRun = false
 	relayedCloudRun := false
 	var input map[string]interface{}
 	err := json.NewDecoder(os.Stdin).Decode(&input)
@@ -56,12 +62,13 @@ func readStdinJSON() (map[string]interface{}, error) {
 		cursorDraftRun = platformFlag == "cursor" && hookCommand == "session-start" && cursorDraftComposer(input)
 		duplicateCortexRun = declaredPlatform == "claude" && platformFlag == cortexPlatform && cortexRecordsThisHook(hookCommand)
 		duplicateGrokRun = declaredPlatform != "grok" && runsUnderGrok() && grokRecordsThisHook(hookCommand)
+		duplicateDevinRun = declaredPlatform == "claude" && platformFlag == devinCLIPlatform && devinRecordsThisHook(hookCommand)
 		if platformFlag == "claude" {
 			recordClaudeTranscriptsOutsideStore(input)
 		}
 	}
 	noteAuggiePayload(input)
-	logging.SuppressEndpointEvents(duplicateCursorRun || relayedCloudRun || cursorDraftRun || duplicateCortexRun || duplicateGrokRun)
+	logging.SuppressEndpointEvents(duplicateCursorRun || relayedCloudRun || cursorDraftRun || duplicateCortexRun || duplicateGrokRun || duplicateDevinRun)
 	return input, err
 }
 
@@ -129,6 +136,11 @@ func applyPayloadPlatformOverride(input map[string]interface{}) {
 	// failed Write or Edit was recorded as a file change.
 	case runsUnderCortex(input):
 		platformFlag = cortexPlatform
+	// Devin CLI and Devin Local in Devin Desktop run the hooks in ~/.claude/settings.json with
+	// Devin's own payloads; see runsUnderDevin. Read as Claude Code, every Devin session was
+	// recorded as claude_code.
+	case runsUnderDevin(input):
+		platformFlag = devinCLIPlatform
 	}
 }
 

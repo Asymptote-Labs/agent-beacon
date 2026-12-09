@@ -380,20 +380,20 @@ func cortexRecordsThisHook(command string) bool {
 		return false
 	}
 	userPath := cortexHooksPath()
-	if cortexFileRunsHook(userPath, event, command) {
+	if settingsFileRunsHook(userPath, event, command, cortexPlatform) {
 		return true
 	}
 	project := strings.TrimSpace(os.Getenv("CORTEX_PROJECT_DIR"))
 	if project == "" || !cortexProjectTrusted(userPath, project) {
 		return false
 	}
-	return cortexFileRunsHook(filepath.Join(project, ".cortex", "settings.json"), event, command)
+	return settingsFileRunsHook(filepath.Join(project, ".cortex", "settings.json"), event, command, cortexPlatform)
 }
 
-// cortexFileRunsHook reports whether a Cortex Code hooks file (hooks.json or a settings.json, both
-// with a top-level `hooks` object) has an enabled, matcher-less Beacon entry running command under
-// event.
-func cortexFileRunsHook(path, event, command string) bool {
+// settingsFileRunsHook reports whether a hooks file with a top-level `hooks` object (Cortex Code's
+// hooks.json or settings.json, Devin's config.json) has an enabled, matcher-less Beacon entry for
+// one of platforms running command under event, started by this very binary.
+func settingsFileRunsHook(path, event, command string, platforms ...string) bool {
 	if path == "" {
 		return false
 	}
@@ -421,8 +421,13 @@ func cortexFileRunsHook(path, event, command string) bool {
 			if hook.Enabled != nil && !*hook.Enabled {
 				continue
 			}
-			if hookcmd.Runs(hook.Command, cortexPlatform, command) && entryRunsThisBinary(hook.Command) {
-				return true
+			if !entryRunsThisBinary(hook.Command) {
+				continue
+			}
+			for _, platform := range platforms {
+				if hookcmd.Runs(hook.Command, platform, command) {
+					return true
+				}
 			}
 		}
 	}

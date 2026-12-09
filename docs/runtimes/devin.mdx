@@ -21,6 +21,8 @@ Before enabling Devin CLI hooks, make sure:
 
 Devin CLI invokes Beacon's hook adapter from hook entries in Devin configuration. The adapter writes normalized endpoint events to the configured runtime JSONL log.
 
+Devin CLI, and Devin Local in Devin Desktop, also run the hooks in `~/.claude/settings.json` while `read_config_from.claude` is on, its default, so with Beacon installed for Claude Code they run Beacon's Claude Code hook for every Devin session. `beacon-hooks` recognizes those runs by `DEVIN_PROJECT_DIR`, which Devin sets on every hook it starts, together with Devin's payload, and records them as `devin-cli`. When Beacon's Devin CLI hooks in `~/.config/devin/config.json` already record the same event, the Claude Code copy writes nothing and asks no policy provider, so each event is recorded once.
+
 Beacon can also read Devin CLI's committed SQLite session store:
 
 ```bash title="Sync Devin CLI sessions"
