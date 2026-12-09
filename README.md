@@ -351,7 +351,7 @@ Beacon supports local agents, browser agents, cloud agents, CI workflows, and ag
 
 **Skills** shows how to install [Beacon Skills](https://docs.beacon.sh/concepts/beacon-skills), the Agent Skills that recall and distill project memory from these traces. Every runtime above loads Agent Skills:
 
-- **Plugin**: install the `beacon` plugin from this repository's marketplace, for example `/plugin marketplace add asymptote-labs/agent-beacon` in Claude Code.
+- **Plugin**: install the `beacon` plugin from this repository's marketplace (`.agents/plugins/marketplace.json`, plus Claude/Cursor overlays). For example `/plugin marketplace add asymptote-labs/agent-beacon` then `/plugin install beacon@beacon` in Claude Code, or `codex plugin marketplace add asymptote-labs/agent-beacon` then `codex plugin add beacon@beacon` in Codex.
 - **Package** (Pi, Prime Agent): `pi install git:github.com/asymptote-labs/agent-beacon`.
 - **Power** (Kiro): import `https://github.com/asymptote-labs/agent-beacon/tree/main/agent-skills` from the Powers panel.
 - **skills CLI**: `npx skills add asymptote-labs/agent-beacon`, optionally with `-a <agent>`.
