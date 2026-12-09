@@ -626,6 +626,19 @@ func recordBefore(a, b EventRecord) bool {
 }
 
 func readEventsFromSource(source eventSource, query EventQuery, result *EventResult, limit int) error {
+	return scanEventSource(source, query, &result.MalformedLines, func(record EventRecord) {
+		result.TotalMatched++
+		if query.NoLimit {
+			result.Events = append(result.Events, record)
+		} else {
+			result.Events = insertEventRecord(result.Events, record, limit)
+		}
+	})
+}
+
+// scanEventSource hands each record of source that query matches to fn, in file order, and counts
+// the lines that are not events in malformed.
+func scanEventSource(source eventSource, query EventQuery, malformed *int, fn func(EventRecord)) error {
 	file, err := os.Open(source.path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -647,7 +660,7 @@ func readEventsFromSource(source eventSource, query EventQuery, result *EventRes
 		}
 		var event schema.Event
 		if err := json.Unmarshal(line, &event); err != nil {
-			result.MalformedLines++
+			*malformed++
 			continue
 		}
 		normalizeDashboardEvent(&event)
@@ -663,12 +676,7 @@ func readEventsFromSource(source eventSource, query EventQuery, result *EventRes
 		if !matchesQuery(record, query) {
 			continue
 		}
-		result.TotalMatched++
-		if query.NoLimit {
-			result.Events = append(result.Events, record)
-		} else {
-			result.Events = insertEventRecord(result.Events, record, limit)
-		}
+		fn(record)
 	}
 	if err := scanner.Err(); err != nil {
 		return err
@@ -749,6 +757,45 @@ func FindEvent(path, id string) (EventRecord, bool, error) {
 		return EventRecord{}, false, err
 	}
 	return EventRecord{}, false, nil
+}
+
+// OldestRetained is the time of the first event in the oldest file of the runtime log at path:
+// how far back the log, which rotation trims, still reaches. ok is false when it holds no event.
+func OldestRetained(path string) (oldest time.Time, ok bool, err error) {
+	sources := eventSources(path)
+	for i := len(sources) - 1; i >= 0; i-- {
+		oldest, ok, err = firstEventTime(sources[i].path)
+		if err != nil || ok {
+			return oldest, ok, err
+		}
+	}
+	return time.Time{}, false, nil
+}
+
+// firstEventTime is the timestamp of the first event in the file at path that has one.
+func firstEventTime(path string) (time.Time, bool, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return time.Time{}, false, nil
+		}
+		return time.Time{}, false, err
+	}
+	defer file.Close()
+	scanner := bufio.NewScanner(file)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for scanner.Scan() {
+		var event struct {
+			Timestamp string `json:"timestamp"`
+		}
+		if json.Unmarshal(scanner.Bytes(), &event) != nil {
+			continue
+		}
+		if parsed, err := asymptoteobserve.ParseTimestamp(event.Timestamp); err == nil && !parsed.IsZero() {
+			return parsed, true, nil
+		}
+	}
+	return time.Time{}, false, scanner.Err()
 }
 
 type eventSource struct {

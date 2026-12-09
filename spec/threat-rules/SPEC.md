@@ -258,8 +258,9 @@ the steps in both orders still fires once. A single event never satisfies two st
   `exec`, `nohup`, `time`, `sudo` and `env` with their options and `NAME=value` words, and,
   since v2.0, `timeout`, `nice`, `ionice`, `stdbuf`, `doas`, `torsocks`, `proxychains`,
   `proxychains4`, `caffeinate`, `setsid` and `chronic` with their options and `timeout`'s
-  duration, and the runners `uv run`, `poetry run`, `pipenv run`, `bundle exec` and
-  `mise exec ... --`, which start the command in a project's environment; each is recognized
+  duration, and the runners `uv run`, `poetry run`, `pipenv run`, `bundle exec`,
+  `mise exec ... --` and, since v2.3, `beacon packages run ... --`, which start the command in a
+  project's environment or after a check; each is recognized
   by its base name so `/usr/bin/env` is `env`; since v2.0 a word whose value is unknown
   still names a program when what follows its last `/` is written out in letters, digits and
   `._+-@`, so `~/bin/tool`, `$HOME/go/bin/tool` and `"$dir"/tool` are `tool`, and a lone `[`
@@ -590,22 +591,26 @@ the steps in both orders still fires once. A single event never satisfies two st
   `spec: threat-rules/v2.3` or later) on an entry of `e.command.parsed_commands` lists the
   packages the command asks a package manager to install by name, each
   `{ecosystem, spec, name, version, source, registry}`, in the order the command names them
-  (the value of an option that names a package, pip's `-e`, in its place among the operands).
+  (the value of an option that names a package, in its place among the operands: pip's `-e`,
+  uv's `--from`, `--with` and `--with-editable`, pipx's `--spec` and `--preinstall`).
   The commands are, by `name`: `npm` with the subcommand `install` (or `i`, `in`, `add` and
   npm's other spellings of install), `pnpm` with `add`, `install` or `i`, `yarn` with `add`
   (also `yarn global add`), `bun` with `add`, `a`, `install` or `i`; `pip` (and `pip3`,
   `pip3.12`, ...) and `python -m pip` with `install`, `uv` with `add`, `pip install` or
   `tool install`, `poetry add`, `pipx install`; `cargo add` and `cargo install` (after a
   `+toolchain`); `go get` and `go install`. Options before the subcommand are skipped, and so
-  are the values of the package manager's options that take one; any other option is read
-  as a flag. A short option cluster is read as getopt reads it: its letters are flags up to
+  are the values of the package manager's options that take one (a JavaScript package
+  manager's install options too, which it reads there; the interpreter's `-W` and `-X` before
+  `-m pip`); any other option is read as a flag. A short option cluster is read as getopt reads it: its letters are flags up to
   the first that takes a value, whose value is the rest of the cluster or else the next word
   (`-qr requirements.txt`, `-rrequirements.txt`). Each operand that reads as a package of the ecosystem is an entry, and so is the
-  value of pip's `-e`/`--editable`; an operand whose value the parse cannot know (`"$PKG"`)
+  value of an option that names a package (pip's `-e`/`--editable`, uv's `--from`, `--with`
+  and `--with-editable`, pipx's `--spec` and `--preinstall`); an operand whose value the parse cannot know (`"$PKG"`)
   is left out, and an install from a manifest or a lockfile (`npm ci`, `npm install` alone,
   `pip install -r requirements.txt`) has none. `ecosystem` is `npm`, `pypi`, `cargo` or
   `golang`. `spec` is the operand without its quotes. `source` is `git` for a git spec
-  (`git+...`, `github:user/repo`, npm's `user/repo`, cargo's `--git`), `url` for an `http`
+  (`git+...`, `ssh://...`, `git@host.tld:path`, `github:user/repo`, npm's `user/repo`,
+  cargo's `--git`; a scheme in any case), `url` for an `http`
   or `https` URL (for PyPI any `scheme://` URL but `file:`), an archive's included, `path` for
   a file, a directory or a local archive (`.`, `./x`, `~/x`, `file:`, `.tgz`, `.whl`, cargo's
   `--path`, a Go pattern of the current module), and `registry` otherwise. A PyPI spec that
@@ -621,9 +626,13 @@ the steps in both orders still fires once. A single event never satisfies two st
   (`lib @ git+https://...`), else `""`. An npm alias (`alias@npm:real@2`) is the package it
   installs. `version` is what the spec asks for after the name, as written (`^4`, `>=2,<3`,
   `v0.9.1`, `latest`; cargo's `--version`), else `""`. `registry` is the registry or index the
-  command names (`--registry`, before or after the subcommand, the one after it if both; pip's `--index-url`, `--index`, `--default-index`, else
-  `--extra-index-url`; poetry's `--source`; cargo's `--registry` or `--index`), as written,
-  else `""`. Go's `all`, `std` and `cmd`, and a Go path whose first element is not a domain
+  command names in place of the default one, as written, else `""`: npm-style `--registry`,
+  before or after the subcommand; pip's and uv's `--index-url` (`-i`) and `--default-index`;
+  poetry's `--source`; cargo's `--registry` or `--index`. When the command gives several, the
+  last one, as the package managers read them (one after the subcommand over one before it).
+  uv's `--index` is tried before the default index and, given twice, the first one first: the
+  first `--index` is the registry when there is one. `--extra-index-url` adds an index beside the default one and is not
+  the registry. Go's `all`, `std` and `cmd`, and a Go path whose first element is not a domain
   name, are not entries. The reference derivation is `shellcmd.Read` (`Line.Installs`).
 - `runs_read` (since v2.0; a rule that selects it MUST declare `spec: threat-rules/v2.0` or
   later) on an entry of `e.command.parsed_commands` is true when the command hands a command
@@ -976,7 +985,8 @@ v1.2 set a rule that declares v2.0 aside like any newer rule.
 - **v2.3**: `package_installs` on each entry of `e.command.parsed_commands`: the packages a
   command asks npm, pnpm, yarn, bun, pip, uv, poetry, pipx, cargo or go to install by name
   ([CEL contract](#cel-contract)). A rule that selects it declares v2.3; every v2.2 rule keeps
-  its meaning.
+  its meaning. `name` and every other fact of an entry find the command behind
+  `beacon packages run [options] --`, which runs an install only after checking it.
 - **v2.2**: the derived field `e.gen_ai.tool.call.arguments_text`, an MCP tool call's arguments
   as canonical text, on the events that name the tool ([CEL contract](#cel-contract)). A rule
   that selects it declares v2.2; every v2.1 rule keeps its meaning.

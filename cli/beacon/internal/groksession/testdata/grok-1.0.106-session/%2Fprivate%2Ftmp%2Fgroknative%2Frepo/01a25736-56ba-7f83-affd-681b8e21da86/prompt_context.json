@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "prompt_mode": "extend",
+  "audience": "primary",
+  "include_browser_verification": true,
+  "agents_md_files": [],
+  "persona_summaries": [],
+  "build_timestamp_utc": "2026-12-08T19:51:55.106040+00:00",
+  "memory_v2_enabled": false,
+  "os_name": "macos",
+  "shell_path": "/bin/bash",
+  "working_directory": "/private/tmp/groknative/repo",
+  "current_date": "2026-12-08",
+  "is_non_interactive": true,
+  "system_prompt_label": "Grok"
+}

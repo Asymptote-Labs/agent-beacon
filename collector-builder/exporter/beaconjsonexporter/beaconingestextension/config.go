@@ -4,8 +4,8 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter/internal/runtimelog"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/localingest"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/runtimelog"
 )
 
 const (

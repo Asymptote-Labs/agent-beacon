@@ -370,7 +370,7 @@ func readTraceAggregates(path string, query EventQuery) (map[string]*traceAggreg
 }
 
 func traceQueryFiltersSharing(query EventQuery) bool {
-	return !query.Since.IsZero() || !query.Until.IsZero() || query.Harness != "" || query.Repository != ""
+	return len(activeFilters(query)) != 0
 }
 
 func traceAggregatesFromRecords(records []EventRecord) map[string]*traceAggregate {
@@ -529,7 +529,9 @@ func traceRange(query TraceQuery, total int) (int, int) {
 		if offset < 1 {
 			offset = 1
 		}
-		limit = min(before, total) + 1 + min(after, total)
+		// Count the events before the anchor from where the window starts, so one cut short at
+		// the start of the trace does not run past --after at the other end.
+		limit = min(query.AroundEvent-offset, total) + 1 + min(after, total)
 	}
 	if total == 0 {
 		return 1, 0
@@ -717,4 +719,44 @@ func valueOrEmpty[T any](value *T, render func(*T) string) string {
 		return ""
 	}
 	return render(value)
+}
+
+// LastAgentMessages is the text of the newest agent message in each trace among the events query
+// matches, keyed by trace ID as the trace list names traces. It keeps one message per trace, never
+// the events themselves.
+func LastAgentMessages(path string, query EventQuery) (map[string]string, error) {
+	query, err := resolveSessionState(path, query)
+	if err != nil {
+		return nil, err
+	}
+	type message struct {
+		record EventRecord
+		text   string
+	}
+	newest := map[string]message{}
+	var malformed int
+	for _, source := range eventSources(path) {
+		err := scanEventSource(source, query, &malformed, func(record EventRecord) {
+			if asymptoteobserve.TraceEventType(record.Event) != "agent_message" {
+				return
+			}
+			id := traceProjectionID(record.Event)
+			if previous, ok := newest[id]; ok && !recordBefore(previous.record, record) {
+				return
+			}
+			content := traceEventFromRecord(record, 0).Content
+			if content == nil || strings.TrimSpace(content.Text) == "" {
+				return
+			}
+			newest[id] = message{record: EventRecord{ID: record.ID, Parsed: record.Parsed, Event: schema.Event{Sequence: record.Event.Sequence}}, text: content.Text}
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	messages := make(map[string]string, len(newest))
+	for id, m := range newest {
+		messages[id] = m.text
+	}
+	return messages, nil
 }

@@ -5,8 +5,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter/internal/runtimelog"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/runtimelog"
 )
 
 type jsonlWriter struct {
@@ -99,8 +99,8 @@ func withoutRawAnswer(raw map[string]interface{}) map[string]interface{} {
 const runtimeFileMode = asymptoteobserve.SharedRuntimeLogFileMode
 
 // Keep this rotation and file-mode contract mirrored with the endpoint CLI and hook writer. The
-// implementation lives in internal/runtimelog so the beacon_ingest extension appends through the
-// same lock, rotation and file-mode handling as the exporter.
+// implementation lives in pkg/asymptoteobserve/runtimelog so the beacon_ingest extension and
+// beacon-netd append through the same lock, rotation and file-mode handling as the exporter.
 func appendJSONL(path string, line []byte, rotateBytes int64, rotateArchives int) error {
 	return runtimelog.Append(path, line, rotateBytes, rotateArchives)
 }

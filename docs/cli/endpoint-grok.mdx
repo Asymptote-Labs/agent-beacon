@@ -5,17 +5,19 @@ description: "Collect endpoint telemetry from Grok Build session records"
 
 ## Command overview
 
-`beacon endpoint grok` reads the committed session files Grok Build keeps under `~/.grok/sessions` and converts them into Beacon [endpoint events](/concepts/core-concepts#endpoint-event).
+`beacon endpoint grok` reads the committed session files Grok Build keeps under `~/.grok/agent-host` (Grok Build 2.x) and `~/.grok/sessions` (the `grok` 1.x CLI and earlier releases) and converts them into Beacon [endpoint events](/concepts/core-concepts#endpoint-event).
 
 ```bash title="Command syntax"
 beacon endpoint grok [command]
 ```
 
-The live Grok hook integration remains available through `beacon endpoint hooks install --harness grok`. This command reads committed session files under `~/.grok/sessions/<url-escaped-working-directory>/<session-id>` and maps them into endpoint events, so it can backfill historical sessions and sessions that ran without the hooks. An explicit `--sessions-dir` reads another session directory instead.
+The live Grok hook integration remains available through `beacon endpoint hooks install --harness grok`. This command reads committed session records and maps them into endpoint events, so it can backfill historical sessions and sessions that ran without the hooks. `--agent-host-dir` and `--sessions-dir` read other directories instead.
 
 Every event is marked `harness.collection_method=poll`. Beacon reads what Grok Build already wrote, so nothing here can hold, allow, or deny a tool call. Reading is local and offline. Nothing this command does reaches the network.
 
-`sync` reads `chat_history.jsonl`, `events.jsonl`, `summary.json`, `prompt_context.json`, and terminal logs where present. It records prompt telemetry, command, tool, and file telemetry, and approval records Grok committed after the fact. It records `session.started` only: Grok's `turn_ended` record ends a turn, not a session — the next prompt appends to the same session — so sync records it as `session.context` carrying the turn number and outcome, and writes no `session.ended` rather than inventing one.
+For the pre-2.0 layout, `sync` reads `updates.jsonl`, `events.jsonl`, `summary.json`, `prompt_context.json`, and terminal logs where present. `updates.jsonl` is the session's stream of conversation updates, each line stamped with the time Grok wrote it: sync records prompts, agent messages and reasoning (a reply streamed over several lines is one message), tool calls and their results or failures, command exit codes, plan updates as `session.context`, and one `token.usage` per turn from its `turn_completed` record (model, input, output, cache and reasoning tokens; a turn is counted once, even after Grok rewrites the file), every event of a turn carrying `prompt.id` set to the prompt id the live hooks record for it. Approval records, and tool calls and turns that were cancelled or interrupted, come from `events.jsonl`. A session without `updates.jsonl` is read from `chat_history.jsonl` instead once it holds a reply or has gone a day unwritten (until then Grok may still write `updates.jsonl` for it); those records carry no time, so its events are stamped with the time of the sync. A session Beacon collected from `chat_history.jsonl` before it read `updates.jsonl` stays on `chat_history.jsonl`, so nothing is written twice. Sync records `session.started` only: Grok's `turn_ended` and `turn_completed` records end a turn, not a session — the next prompt appends to the same session — so sync records them as `session.context` carrying the turn's number and outcome, or its stop reason and prompt id, and writes no `session.ended` rather than inventing one.
+
+Grok Build 2.x runs Cursor's agent engine and keeps each session as `~/.grok/agent-host/sessions/<session-id>/meta.json` and `usage.json`, with the transcript at `~/.grok/agent-host/projects/<project>/agent-transcripts/<session-id>/<session-id>.jsonl`. `sync` records `session.started`, prompts (with Grok's `<timestamp>` and `<user_query>` wrappers removed), agent messages, and tool calls from the transcript, plus one `token.usage` event per turn from `usage.json` with its model and input, output, cache-read, cache-write and reasoning tokens. Every event of a turn carries `prompt.id` set to its turn id, the `promptId` the live hooks also record. Each prompt is paired with its turn by the session's `session.sqlite`, which lists every turn with the prompt that began it, a turn Grok quit in the middle of included. A prompt whose turn is still running, or not yet listed, waits and is recorded by the first sync after the turn ends; a quit turn holds nothing back once a later turn has begun, and one that is still the newest waits until the session has gone a day without changes. Without a readable `session.sqlite`, turns are paired with prompts from `usage.json` by time (prompt times are written to the minute), and a prompt they cannot place goes without `prompt.id`. A transcript whose `usage.json` cannot be read waits for it, and is recorded without `prompt.id` once the session has gone a day without changes. The session id and workspace are the ones the live hooks record, so both land in the same session. A subagent is recorded as a session of its own, the one the live hooks report its tool calls under, from its transcript at `agent-transcripts/<session-id>/subagents/<subagent-id>/<subagent-id>.jsonl`, with the `token.usage` of its turns read once from the parent's `usage.json`; its `prompt.id` is the turn id `usage.json` gives it, which the live hooks do not record. Cloud-agent transcripts (`bc-…`), which have no local session record, are skipped.
 
 ## Commands
 
@@ -30,7 +32,8 @@ Both subcommands accept:
 
 | Flag | Description |
 |------|-------------|
-| `--sessions-dir <path>` | Grok session directory. Defaults to `~/.grok/sessions` |
+| `--agent-host-dir <path>` | Grok Build 2.x agent-host directory. Defaults to `~/.grok/agent-host` |
+| `--sessions-dir <path>` | Grok session directory of the pre-2.0 layout. Defaults to `~/.grok/sessions` |
 | `--state <path>` | Collector cursor file. Defaults to `~/.beacon/endpoint/state/grok-sessions.json` |
 | `--json` | Print the result as JSON |
 | `--user` | Use per-user endpoint paths. Enabled by default |

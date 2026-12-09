@@ -19,8 +19,9 @@ import "strings"
 // is part of the hook command written into settings.json, so changing it would only take effect
 // after every existing install were rewritten. Mapping at write time fixes existing installs too.
 //
-// Ordering matters. The browser-chat cases must precede the generic "claude" rule, which would
-// otherwise coerce claude_web into claude_code.
+// Ordering matters. The browser-chat and desktop-chat cases must precede the generic "claude"
+// rule, which would otherwise coerce claude_web and claude_desktop into claude_code, and the
+// ChatGPT desktop case must precede the generic "chatgpt" rule.
 //
 // Beacon Cloud groups forwarded sessions by these canonical names, so a new harness or spelling
 // here needs a matching Beacon Cloud change in the same release; see "Downstream consumers" in
@@ -34,6 +35,10 @@ func NormalizeHarnessName(name string) string {
 		return "claude_cowork"
 	case strings.Contains(lower, "claude_agent_sdk") || strings.Contains(lower, "claude-agent-sdk") || strings.Contains(lower, "claude agent sdk"):
 		return "claude_agent_sdk"
+	case strings.Contains(lower, "claude_desktop") || strings.Contains(lower, "claude-desktop") || strings.Contains(lower, "claude desktop"):
+		return "claude_desktop"
+	case strings.Contains(lower, "chatgpt_desktop") || strings.Contains(lower, "chatgpt-desktop") || strings.Contains(lower, "chatgpt desktop"):
+		return "chatgpt_desktop"
 	case strings.Contains(lower, "claude_web") || strings.Contains(lower, "claude-web") || lower == "claude.ai":
 		return "claude_web"
 	case strings.Contains(lower, "chatgpt") || lower == "chatgpt.com" || strings.Contains(lower, "openai_web"):
@@ -468,6 +473,26 @@ func NormalizeHarnessName(name string) string {
 		lower == "sourcegraph_amp" || lower == "sourcegraph-amp" || lower == "sourcegraph amp" ||
 		lower == "@sourcegraph/amp" || lower == "@ampcode/cli" || lower == "ampcode/cli":
 		return "amp"
+	// Mistral Vibe (the `vibe` coding agent) is recorded under `mistral_vibe`. Beacon reaches it
+	// only through the engine hooks it writes into Vibe's own hooks.toml, and the
+	// `--platform mistral_vibe` the installer writes is the one writer of this name: Vibe is not
+	// configured to export OpenTelemetry.
+	//
+	// Equality against a closed set rather than Contains(lower, "vibe") or Contains(lower,
+	// "mistral"), for the reason every recent runtime gives. "mistral" is the vendor and a model
+	// family -- every Mistral model id (mistral-large, mistral-medium, codestral, magistral) names
+	// the provider, not this agent -- so a substring rule would file an event whose harness
+	// attribute carried a model string, or a Mistral provider route, as a Vibe session. "vibe" is
+	// also an ordinary word that turns up in unrelated names. Bare `vibe` is IN the set, as bare
+	// `cortex` and `auggie` are: it is the binary's name and the value Beacon's flag
+	// follows, and the vendor and model spellings are left out so they fall to the passthrough
+	// case as themselves -- a visible anomaly a person can act on rather than a silent
+	// misattribution.
+	case lower == "mistral_vibe" || lower == "mistral-vibe" || lower == "mistral vibe" ||
+		lower == "vibe" || lower == "vibe_cli" || lower == "vibe-cli" || lower == "vibe cli" ||
+		lower == "vibecli" || lower == "mistral_vibe_cli" || lower == "mistral-vibe-cli" ||
+		lower == "mistral vibe cli":
+		return "mistral_vibe"
 	case name != "":
 		// An unrecognized runtime keeps its own name rather than being coerced or dropped. A new
 		// harness should show up in the log as itself, not as "unknown".

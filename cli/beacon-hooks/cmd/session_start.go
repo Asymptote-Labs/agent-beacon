@@ -35,6 +35,12 @@ func runSessionStart(cmd *cobra.Command, args []string) {
 		outputJSON(emptyResponse)
 		return
 	}
+	// A Cursor draft is never continued under its own id, so registering it would only leave a
+	// session log and state for the stale sweep to clear.
+	if cursorDraftRun {
+		outputJSON(emptyResponse)
+		return
+	}
 
 	sessionID := resolveSessionID(input, platformFlag)
 	if err := cloudshuttle.ResetFromEnv(); err != nil {

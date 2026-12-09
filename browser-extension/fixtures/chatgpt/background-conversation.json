@@ -1,0 +1,131 @@
+{
+ "title": "Eight queens",
+ "create_time": 0,
+ "update_time": 0,
+ "conversation_id": "6b18110b-0000-4000-8000-00000000b6a0",
+ "default_model_slug": "auto",
+ "async_status": null,
+ "is_temporary_chat": false,
+ "sectioned_conversation": null,
+ "messages": [
+  {
+   "id": "user-bg-1",
+   "author": {
+    "role": "user",
+    "name": null,
+    "metadata": {}
+   },
+   "content": {
+    "content_type": "text",
+    "parts": [
+     "How many solutions does the eight queens puzzle have?"
+    ]
+   },
+   "create_time": 0,
+   "update_time": 0,
+   "status": "finished_successfully",
+   "end_turn": null,
+   "weight": 1.0,
+   "metadata": {},
+   "recipient": "all",
+   "channel": null
+  },
+  {
+   "id": "sys-bg-1",
+   "author": {
+    "role": "system",
+    "name": null,
+    "metadata": {}
+   },
+   "content": {
+    "content_type": "text",
+    "parts": [
+     ""
+    ]
+   },
+   "create_time": 0,
+   "update_time": 0,
+   "status": "finished_successfully",
+   "end_turn": true,
+   "weight": 1.0,
+   "metadata": {
+    "model_slug": "gpt-6-t-mini"
+   },
+   "recipient": "all",
+   "channel": null
+  },
+  {
+   "id": "think-bg-1",
+   "author": {
+    "role": "assistant",
+    "name": null,
+    "metadata": {}
+   },
+   "content": {
+    "content_type": "thoughts"
+   },
+   "create_time": 0,
+   "update_time": 0,
+   "status": "finished_successfully",
+   "end_turn": false,
+   "weight": 1.0,
+   "metadata": {
+    "model_slug": "gpt-6-t-mini"
+   },
+   "recipient": "all",
+   "channel": null
+  },
+  {
+   "id": "recap-bg-1",
+   "author": {
+    "role": "assistant",
+    "name": null,
+    "metadata": {}
+   },
+   "content": {
+    "content_type": "reasoning_recap"
+   },
+   "create_time": 0,
+   "update_time": 0,
+   "status": "finished_successfully",
+   "end_turn": false,
+   "weight": 1.0,
+   "metadata": {
+    "model_slug": "gpt-6-t-mini"
+   },
+   "recipient": "all",
+   "channel": null
+  },
+  {
+   "id": "asst-bg-1",
+   "author": {
+    "role": "assistant",
+    "name": null,
+    "metadata": {}
+   },
+   "content": {
+    "content_type": "text",
+    "parts": [
+     "There are 92 solutions on an 8\u00d78 board, 12 of them distinct up to rotation and reflection."
+    ]
+   },
+   "create_time": 0,
+   "update_time": 0,
+   "status": "finished_successfully",
+   "end_turn": true,
+   "weight": 1.0,
+   "metadata": {
+    "model_slug": "gpt-6-t-mini"
+   },
+   "recipient": "all",
+   "channel": "final"
+  }
+ ],
+ "current_node": "asst-bg-1",
+ "page_info": {
+  "start_cursor": "user-bg-1",
+  "end_cursor": "asst-bg-1",
+  "has_previous_page": false,
+  "has_next_page": false
+ }
+}

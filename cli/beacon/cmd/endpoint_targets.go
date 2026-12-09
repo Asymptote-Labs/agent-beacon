@@ -64,8 +64,10 @@ var autoEndpointTargets = map[string]autoEndpointTarget{
 	"kimi_code":        {Hooks: []string{"kimi"}},
 	"cortex_code":      {Hooks: []string{"cortex"}},
 	"auggie":           {Hooks: []string{"auggie"}},
+	"mistral_vibe":     {Hooks: []string{"vibe"}},
 	"junie_cli":        {Hooks: []string{"junie"}},
 	"kiro":             {Hooks: []string{"kiro"}},
+	"goose":            {Hooks: []string{"goose"}},
 	"muse_code":        {Hooks: []string{"muse"}},
 	"openhands":        {Skip: "the CLI and GUI require project-level hooks installed from inside each repository"},
 	"hermes":           {Hooks: []string{"hermes"}},
@@ -168,6 +170,11 @@ var harnessTargets = []harnessTarget{
 	// people say it; Kiro's own documentation does not, which is why it is an alias and not the
 	// name.
 	{name: "kiro", endpointKind: endpointTargetHook, endpointAliases: []string{"kiro", "kiro-ide", "kiro-cli", "kiro-code"}, hookAliases: []string{"kiro", "kiro-ide", "kiro-cli", "kiro-code"}},
+	// goose (Block). One row covers the CLI and the desktop app because both discover plugins from
+	// the same `.agents/plugins/` directory. "goose-cli" and "goose_cli" both normalize through
+	// normalizeHarnessKey to "goose-cli". GooseAI spellings ("gooseai", "goose-ai", "goose.ai")
+	// are deliberately not aliases: GooseAI is a different company's LLM inference service.
+	{name: "goose", endpointKind: endpointTargetHook, endpointAliases: []string{"goose", "goose-cli", "goose_cli"}, hookAliases: []string{"goose", "goose-cli", "goose_cli"}},
 	// Kimi Code. One row for every surface, because the terminal CLI, the desktop app, the VS
 	// Code extension and the ACP server are front ends over one agent core that reads one
 	// user-level config.toml -- so one install covers all of them, and "kimi-code-cli" is an alias
@@ -192,6 +199,11 @@ var harnessTargets = []harnessTarget{
 	// name; "auggie-cli" is the product's name. Bare "augment" is not an alias: it names the
 	// company and its IDE extensions, which this installer does not configure.
 	{name: "auggie", endpointKind: endpointTargetHook, endpointAliases: []string{"auggie", "auggie-cli", "auggie_cli"}, hookAliases: []string{"auggie", "auggie-cli", "auggie_cli"}},
+	// Mistral Vibe. "vibe" is the binary and the --platform short name; "mistral-vibe"/"mistral_vibe"
+	// are the product's name and the canonical harness name events are written under, so a row read
+	// out of the runtime log resolves back to this install. Bare "mistral" is not an alias: it names
+	// the vendor and a model family, not this agent.
+	{name: "vibe", endpointKind: endpointTargetHook, endpointAliases: []string{"vibe", "mistral-vibe", "mistral_vibe", "vibe-cli", "vibe_cli"}, hookAliases: []string{"vibe", "mistral-vibe", "mistral_vibe", "vibe-cli", "vibe_cli"}},
 	// JetBrains Junie CLI. "junie" is the binary and the --platform value; "junie-cli" and
 	// "junie_cli" are the product's name and the canonical harness name events are written under,
 	// so a row read out of the runtime log resolves back to this install. Bare "jetbrains" is not

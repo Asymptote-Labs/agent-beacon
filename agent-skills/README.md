@@ -2,7 +2,7 @@
 
 Agent Skills that turn Beacon's cross-harness traces into reviewed project memory, bring that
 memory back to any agent in any harness, create dashboard lenses, share traces, continue
-sessions in another runtime, and send the Beacon team bug reports and feedback.
+sessions in another runtime, write standups from recorded sessions, and send the Beacon team bug reports and feedback.
 
 | Skill | What it does | Network |
 |-------|--------------|---------|
@@ -12,11 +12,24 @@ sessions in another runtime, and send the Beacon team bug reports and feedback.
 | `beacon-lens-create` | Build, lint, preview and install a lens for the local Beacon dashboard. | None |
 | `beacon-trace-share` | Share the current session as a trace on beacon.sh (`beacon share --current`) and post the link; direct by default, asks before public. | Uploads the session, on request |
 | `beacon-session-handoff` | Continue a selected local agent session in another supported runtime using Beacon's detached CLI launch. | None |
+| `beacon-standup` | Write the user's standup from yesterday's sessions across every harness (MCP `standup` prompt, `summarize_activity`, Beacon Cloud `beacon_search_sessions`, or `beacon endpoint traces list`). | None locally; Beacon Cloud MCP when connected |
 | `beacon-feedback` | Draft a bug report or feedback about Beacon with the user, show exactly what will be sent (`beacon feedback send --print`), and send it only after a yes; can attach the session when the user agrees. | Sends one report to Beacon Cloud, after approval |
 
 Every skill needs the [Beacon CLI](https://docs.beacon.sh/get-started/overview) with endpoint
 capture installed. The plugin also registers the local `beacon mcp serve` server for
 harnesses that take MCP servers from plugins.
+
+## Agent-agnostic marketplace
+
+`.agents/plugins/marketplace.json` at the repository root is the shared plugin
+catalog (Codex and other harnesses that read the Agents plugin layout). It names
+the local `beacon` plugin under `./agent-skills`. Harness-specific overlays stay
+beside it: `.claude-plugin/marketplace.json` for Claude Code, and
+`agent-skills/.codex-plugin/plugin.json` for Codex listing metadata.
+
+Both marketplaces are named `beacon`, so the install spec is `beacon@beacon` in every
+client. Claude Code and Codex keep working through their existing marketplace commands
+below.
 
 ## Install
 
@@ -57,11 +70,15 @@ agent-skills/
   plugin.json                  Agent Plugins 1.0 manifest (Codex, Copilot, VS Code, Kiro, Devin)
   mcp.json                     Agent Plugins MCP config
   .claude-plugin/plugin.json   Claude Code (also read by Droid, Devin, OpenClaw, Qwen)
-  .mcp.json                    Claude Code MCP config
+  .codex-plugin/plugin.json    Codex listing metadata (skills + MCP + interface)
+  .mcp.json                    Claude Code / Codex MCP config
   .cursor-plugin/plugin.json   Cursor
   kimi.plugin.json             Kimi Code
   gemini-extension.json        Gemini CLI extension manifest
+  assets/                      Official logo and composer icon for Codex listings
   skills/<name>/SKILL.md       agentskills.io format, shared by all
+../.agents/plugins/marketplace.json
+                               Agent-agnostic marketplace (Codex and peers)
 ../.claude-plugin/marketplace.json
                                Marketplace entry, read by Claude Code, Codex, Copilot,
                                Droid, Grok, Qwen, Oh My Pi, OpenClaw, and the skills CLI
@@ -77,8 +94,8 @@ disagree on name or version.
 ## Releasing a new version
 
 1. Bump `version` in `plugin.json`, `.claude-plugin/plugin.json`, `.cursor-plugin/plugin.json`,
-   `gemini-extension.json`, `kimi.plugin.json`, the Claude marketplace entry, and each
-   skill's `metadata.version`. The Go test enforces this.
+   `.codex-plugin/plugin.json`, `gemini-extension.json`, `kimi.plugin.json`, the Claude
+   marketplace entry, and each skill's `metadata.version`. The Go test enforces this.
 2. Run `go test ./cmd -run AgentSkills` in `cli/beacon`, and `claude plugin validate --strict agent-skills`.
 3. Merge to `main`. Marketplaces that track the repository pick up the change. Listings
    that pin a commit (the Claude community marketplace) need that commit updated.

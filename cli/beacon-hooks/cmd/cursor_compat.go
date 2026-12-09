@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 )
@@ -102,6 +103,26 @@ func cursorRelaysCloudAgent(input map[string]interface{}) bool {
 		}
 	}
 	return true
+}
+
+// cursorDraftComposerIDs matches the ids the Cursor desktop app gives a composer that has not been
+// sent yet, spelled as its own draft check (draftIds.js, Cursor 3.33): the window's empty-state
+// draft, a tile's draft, and "draft-" followed by a UUID.
+var cursorDraftComposerIDs = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`(?i)^(?:empty-state-draft|tile-draft-.*|draft-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$`)
+})
+
+// cursorDraftComposer reports whether this payload is the Cursor desktop app running a hook for a
+// composer that is still a draft.
+//
+// Cursor 3.33 (the Grok Build desktop app) runs sessionStart for drafts: the empty-state draft a
+// window opens with, and a new chat before it is sent. Recorded, each became a session of one
+// session.started and nothing else. Sending the draft does not continue it: the chat gets a fresh
+// UUID and a sessionStart of its own, so the draft's start is never followed by its prompt, tools
+// or stop, and skipping it loses nothing. Real conversations have plain UUIDs and cloud agents
+// "bc-" ones, neither of which a draft id can be mistaken for.
+func cursorDraftComposer(input map[string]interface{}) bool {
+	return cursorDraftComposerIDs().MatchString(resolveSessionID(input, "cursor"))
 }
 
 // cursorMatcherSelects reports whether a Cursor hook entry's matcher selects tool. An entry with no

@@ -195,6 +195,7 @@
                       "runtimes/junie-cli",
                       "runtimes/kimi-code",
                       "runtimes/kiro",
+                      "runtimes/mistral-vibe",
                       "runtimes/muse-code",
                       "runtimes/oh-my-pi",
                       "runtimes/opencode",
@@ -224,6 +225,7 @@
                   "runtimes/browser-extension-chrome-policy",
                   "runtimes/browser-extension-chromium",
                   "runtimes/claude-web",
+                  "runtimes/network-proxy",
                   "runtimes/chatgpt-web"
                 ]
               },
@@ -239,6 +241,7 @@
                   "runtimes/claude-code-cloud-agents",
                   "runtimes/cursor-cloud-agents",
                   "runtimes/devin-cloud-agents",
+                  "runtimes/grok-cloud-agents",
                   "runtimes/modal"
                 ]
               },
@@ -372,11 +375,13 @@
                   "cli/endpoint-grok",
                   "cli/endpoint-devin",
                   "cli/endpoint-antigravity",
+                  "cli/endpoint-hermes",
                   "cli/endpoint-dsh",
                   "cli/endpoint-fx",
                   "cli/endpoint-harness2",
                   "cli/endpoint-spool",
                   "cli/endpoint-traces",
+                  "cli/endpoint-proxy",
                   "cli/dashboard",
                   "cli/wazuh",
                   "cli/elastic",
@@ -434,6 +439,7 @@
                 ]
               },
               "cli/intel",
+              "cli/packages",
               "cli/handoff",
               "cli/share",
               "cli/feedback",

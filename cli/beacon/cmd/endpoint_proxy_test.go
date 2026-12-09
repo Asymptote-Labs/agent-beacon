@@ -1,0 +1,169 @@
+package cmd
+
+import (
+	"bytes"
+	"errors"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/diagnostics"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lifecycle"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/netd"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
+)
+
+// stubNetd replaces the netd calls and the platform checks; it returns the options Enable got and
+// how many times it was called.
+func stubNetd(t *testing.T, privileged, tty bool) (*netd.EnableOptions, *int) {
+	t.Helper()
+	var got netd.EnableOptions
+	calls := 0
+	oldEnable, oldPriv, oldTTY, oldMac := enableNetd, netdPrivileged, netdIsTTY, netdPlatformMac
+	enableNetd = func(o netd.EnableOptions) (netd.EnableResult, error) {
+		got = o
+		calls++
+		return netd.EnableResult{Services: []string{"Wi-Fi"}, Skipped: []string{"ProtonVPN: refused"},
+			CA: netd.CA{Cert: "/x/ca/ca.pem", SHA1: "AB"}}, nil
+	}
+	netdPrivileged = func() bool { return privileged }
+	netdIsTTY = func() bool { return tty }
+	netdPlatformMac = func() bool { return true }
+	for _, key := range []string{"CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "JENKINS_URL", "TEAMCITY_VERSION"} {
+		t.Setenv(key, "")
+	}
+	t.Cleanup(func() { enableNetd, netdPrivileged, netdIsTTY, netdPlatformMac = oldEnable, oldPriv, oldTTY, oldMac })
+	return &got, &calls
+}
+
+func runProxyCmd(t *testing.T, stdin string, args ...string) (string, error) {
+	t.Helper()
+	saved, savedYes, savedStdin := endpointOpts, netdConfirmYes, netdStdin
+	t.Cleanup(func() { endpointOpts, netdConfirmYes, netdStdin = saved, savedYes, savedStdin })
+	netdConfirmYes = false
+	netdStdin = strings.NewReader(stdin)
+	cmd := newEndpointProxyCommand()
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs(args)
+	err := cmd.Execute()
+	return out.String(), err
+}
+
+func TestProxyEnableAsksFirst(t *testing.T) {
+	got, calls := stubNetd(t, true, true)
+	out, err := runProxyCmd(t, "n\n", "enable", "--system")
+	if err == nil || *calls != 0 || !strings.Contains(out, "every account on this Mac") {
+		t.Fatalf("declined: %v, %d calls\n%s", err, *calls, out)
+	}
+	out, err = runProxyCmd(t, "y\n", "enable", "--system")
+	if err != nil || *calls != 1 || got.LogPath == "" {
+		t.Fatalf("accepted: %v, %d calls, %+v\n%s", err, *calls, *got, out)
+	}
+	for _, want := range []string{"Wi-Fi", "Warning: not attached to ProtonVPN", "Quit and reopen Claude"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output lacks %q:\n%s", want, out)
+		}
+	}
+}
+
+// Without a terminal to confirm on, enabling needs --yes: it records every account's chats.
+func TestProxyEnableNeedsYesWithoutATerminal(t *testing.T) {
+	_, calls := stubNetd(t, true, false)
+	if _, err := runProxyCmd(t, "", "enable", "--system"); err == nil || !strings.Contains(err.Error(), "--yes") || *calls != 0 {
+		t.Fatalf("no terminal: %v, %d calls", err, *calls)
+	}
+	if _, err := runProxyCmd(t, "", "enable", "--system", "--yes"); err != nil || *calls != 1 {
+		t.Fatalf("--yes: %v, %d calls", err, *calls)
+	}
+}
+
+func TestProxyRefusesUserModeUnprivilegedRunsAndOtherPlatforms(t *testing.T) {
+	_, calls := stubNetd(t, true, true)
+	if _, err := runProxyCmd(t, "y\n", "enable"); err == nil || !strings.Contains(err.Error(), "--system") {
+		t.Fatalf("user mode: %v", err)
+	}
+	stubNetd(t, false, true)
+	if _, err := runProxyCmd(t, "y\n", "enable", "--system"); err == nil || !strings.Contains(err.Error(), "elevated") {
+		t.Fatalf("unprivileged: %v", err)
+	}
+	netdPlatformMac = func() bool { return false }
+	if _, err := runProxyCmd(t, "y\n", "enable", "--system", "--yes"); err == nil || !strings.Contains(err.Error(), "macOS") {
+		t.Fatalf("Linux: %v", err)
+	}
+	if *calls != 0 {
+		t.Fatalf("Enable ran %d times", *calls)
+	}
+}
+
+func TestProxyDisableWhenNotEnabled(t *testing.T) {
+	stubNetd(t, true, true)
+	old := disableNetd
+	disableNetd = func() error { return netd.ErrNotEnabled }
+	t.Cleanup(func() { disableNetd = old })
+	out, err := runProxyCmd(t, "", "disable", "--system")
+	if err != nil || !strings.Contains(out, "not enabled") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	disableNetd = func() error { return errors.New("launchctl failed") }
+	if _, err := runProxyCmd(t, "", "disable", "--system"); err == nil {
+		t.Fatal("a failed disable was reported as done")
+	}
+}
+
+func TestProxyStatusLineNamesWhatIsWrong(t *testing.T) {
+	if got := netdStatusLine(netd.Status{}); got != "beacon-netd: not enabled" {
+		t.Fatalf("not enabled: %q", got)
+	}
+	if got := netdStatusLine(netd.Status{Unfinished: true}); !strings.Contains(got, "disable --system` again") {
+		t.Fatalf("unfinished: %q", got)
+	}
+	healthy := netd.Status{Enabled: true, Answering: true, CATrusted: true,
+		Service:  service.Status{Loaded: true, Running: true},
+		Services: []netd.ServiceStatus{{Name: "Wi-Fi", Proxy: true}}}
+	if got := netdStatusLine(healthy); strings.Contains(got, ";") {
+		t.Fatalf("healthy: %q", got)
+	}
+	broken := healthy
+	broken.CATrusted = false
+	broken.Answering = false
+	broken.Services = []netd.ServiceStatus{{Name: "Wi-Fi", Proxy: false}}
+	got := netdStatusLine(broken)
+	for _, want := range []string{"not answering", "CA is not trusted", "Wi-Fi no longer uses it"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("broken: %q lacks %q", got, want)
+		}
+	}
+}
+
+func TestNetdDoctorCheck(t *testing.T) {
+	healthy := netd.Status{Enabled: true, Answering: true, CATrusted: true,
+		State:    &netd.State{CA: netd.CA{NotAfter: time.Now().Add(365 * 24 * time.Hour)}},
+		Service:  service.Status{Loaded: true, Running: true},
+		Services: []netd.ServiceStatus{{Name: "Wi-Fi", Proxy: true}}}
+	if c := netdCheck(healthy); c.Status != diagnostics.StatusOK {
+		t.Fatalf("healthy: %+v", c)
+	}
+	for evidence, breakIt := range map[string]func(*netd.Status){
+		"netd_not_running":            func(s *netd.Status) { s.Answering = false },
+		"netd_ca_untrusted":           func(s *netd.Status) { s.CATrusted = false },
+		"netd_proxy_settings_missing": func(s *netd.Status) { s.Services = []netd.ServiceStatus{{Name: "Wi-Fi"}} },
+		"netd_ca_expiring": func(s *netd.Status) {
+			s.State = &netd.State{CA: netd.CA{NotAfter: time.Now().Add(10 * 24 * time.Hour)}}
+		},
+		"netd_disable_unfinished": func(s *netd.Status) { *s = netd.Status{Unfinished: true} },
+	} {
+		st := healthy
+		breakIt(&st)
+		c := netdCheck(st)
+		if c.Evidence != evidence || c.Status == diagnostics.StatusOK || c.Action == "" {
+			t.Errorf("%s: %+v", evidence, c)
+		}
+		// doctor --fix never enables beacon-netd itself: that needs a person's consent.
+		plan := planDoctorFixes(doctorResult{Checks: []diagnostics.Check{c}}, lifecycle.Status{})
+		if len(plan.Fixes) != 0 || len(plan.Skipped) != 1 {
+			t.Errorf("%s: doctor plan %+v", evidence, plan)
+		}
+	}
+}

@@ -203,6 +203,23 @@ func TestMemoryEndpointServesReadOnlyLearningState(t *testing.T) {
 	if resp.Status.Evaluations != 1 || len(resp.Evaluations) != 1 || len(resp.Candidates) != 1 || len(resp.Memories) != 1 {
 		t.Fatalf("memory response = %#v", resp)
 	}
+
+	// state filters candidates, not evaluations, whose status takes different values.
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/memory?state=approved", nil))
+	resp = MemoryResponse{}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); rec.Code != http.StatusOK || err != nil {
+		t.Fatalf("memory?state=approved status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if len(resp.Evaluations) != 1 || len(resp.Candidates) != 1 {
+		t.Fatalf("memory?state=approved = %#v, want the evaluation and the approved candidate", resp)
+	}
+
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/memory?kind=anecdote", nil))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "kind must be one of") {
+		t.Fatalf("memory?kind=anecdote status = %d body=%s, want 400 naming the kinds", rec.Code, rec.Body.String())
+	}
 }
 
 // The dashboard is read-only: the Memory view of an endpoint that never used memory answers empty
@@ -643,6 +660,55 @@ func TestTokensPageRendersEveryReportGroup(t *testing.T) {
 		if !strings.Contains(script, `renderUsageGroupRows("#`+id+`", report.`+field) {
 			t.Errorf("app.js does not render report.%s into #%s", field, id)
 		}
+	}
+}
+
+// TestTokensEndpointHonorsTheRangePillsQuery sends /api/tokens the query the Token Usage range
+// pills build: since from Date.prototype.toISOString (milliseconds and a Z suffix) and an hourly
+// bucket. Events before since must drop out of the totals and the series, and a cumulative
+// counter that started before since must count only its growth inside the window.
+func TestTokensEndpointHonorsTheRangePillsQuery(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	line := func(ts string, input int) string {
+		return `{"timestamp":"` + ts + `","vendor":"beacon","product":"endpoint-agent","schema_version":"1.0","event":{"kind":"agent_runtime","action":"tool.invoked","category":"tool"},"severity":"info","endpoint":{"os":"linux"},"harness":{"name":"asymptote_observe"},"session":{"id":"s1"},"trace":{"id":"t1","span_id":"span-` + ts + `"},"model":"gpt-4o-mini","gen_ai":{"usage":{"input_tokens":` + strconv.Itoa(input) + `}},"message":"agent.step"}`
+	}
+	counter := func(ts string, output int) string {
+		return `{"timestamp":"` + ts + `","vendor":"beacon","product":"endpoint-agent","schema_version":"1.0","event":{"kind":"agent_runtime","action":"token.usage","category":"metric"},"severity":"info","endpoint":{"os":"linux"},"harness":{"name":"claude_code"},"session":{"id":"s2"},"model":"claude-sonnet-4-5","gen_ai":{"usage":{"output_tokens":` + strconv.Itoa(output) + `}},"raw":{"metric_name":"claude_code.token.usage","metric_temporality":"cumulative"},"message":"token.usage"}`
+	}
+	lines := []string{
+		line("2026-06-01T10:00:00Z", 1000), // older than the range
+		counter("2026-06-02T10:00:00Z", 4000),
+		line("2026-06-10T10:00:00Z", 20),
+		counter("2026-06-10T10:00:00Z", 4500),
+		line("2026-06-11T09:00:00Z", 3),
+	}
+	if err := os.WriteFile(logPath, []byte(strings.Join(lines, "\n")+"\n"), 0644); err != nil {
+		t.Fatalf("write fixture log: %v", err)
+	}
+	handler, err := Handler(Options{UserMode: true, LogPath: logPath})
+	if err != nil {
+		t.Fatalf("Handler returned error: %v", err)
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/tokens?bucket=1h&since=2026-06-04T10:00:00.000Z", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status code = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var report tokens.Report
+	if err := json.Unmarshal(rec.Body.Bytes(), &report); err != nil {
+		t.Fatalf("unmarshal tokens report: %v", err)
+	}
+	if report.Totals.InputTokens != 23 {
+		t.Fatalf("input tokens = %d, want 23 (the event before since must be left out)", report.Totals.InputTokens)
+	}
+	if report.Totals.OutputTokens != 500 {
+		t.Fatalf("output tokens = %d, want 500 (the counter's growth since its pre-window point)", report.Totals.OutputTokens)
+	}
+	if report.TotalEvents != 3 {
+		t.Fatalf("total events = %d, want 3 (only the events inside the range)", report.TotalEvents)
+	}
+	if len(report.Series) != 2 {
+		t.Fatalf("series = %#v, want one hour bucket per remaining timestamp", report.Series)
 	}
 }
 

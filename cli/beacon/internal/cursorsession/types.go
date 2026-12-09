@@ -11,6 +11,7 @@ package cursorsession
 
 import (
 	"encoding/json"
+	"strings"
 	"time"
 )
 
@@ -64,6 +65,8 @@ type composerData struct {
 	CreatedAt                   jsonTimeOrNumber         `json:"createdAt"`
 	LastUpdatedAt               jsonTimeOrNumber         `json:"lastUpdatedAt"`
 	FullConversationHeadersOnly []conversationHeader     `json:"fullConversationHeadersOnly"`
+	HeaderLog                   json.RawMessage          `json:"headerLog"`
+	WorkspaceIdentifier         json.RawMessage          `json:"workspaceIdentifier"`
 	ModelConfig                 *composerModelConfig     `json:"modelConfig"`
 	Context                     map[string]interface{}   `json:"context"`
 	LatestConversationSummary   *latestConversationState `json:"latestConversationSummary"`
@@ -77,6 +80,41 @@ type composerData struct {
 
 type composerModelConfig struct {
 	ModelName string `json:"modelName"`
+}
+
+// composerHeaderLog describes where Cursor 3.33 and later keep a composer's conversation headers:
+// no longer inline in fullConversationHeadersOnly (written empty) but in ChunkCount
+// `composerConvHeaders:<composerId>:<chunk>` keys, Count headers in all.
+type composerHeaderLog struct {
+	ChunkCount int `json:"chunkCount"`
+	Count      int `json:"count"`
+}
+
+// headerLog decodes the composer's headerLog on its own, so a shape this reader does not know
+// only leaves the headers unpaged instead of dropping the whole composer.
+func (c composerData) headerLog() (composerHeaderLog, bool) {
+	var log composerHeaderLog
+	if len(c.HeaderLog) == 0 || json.Unmarshal(c.HeaderLog, &log) != nil {
+		return composerHeaderLog{}, false
+	}
+	return log, true
+}
+
+// workspaceIdentifier is the folder a Cursor 3.33+ composer was opened in.
+type workspaceIdentifier struct {
+	URI struct {
+		FSPath string `json:"fsPath"`
+	} `json:"uri"`
+}
+
+// workspacePath is the composer's workspaceIdentifier folder, or "" when it is absent or has a
+// shape this reader does not know.
+func (c composerData) workspacePath() string {
+	var ws workspaceIdentifier
+	if len(c.WorkspaceIdentifier) == 0 || json.Unmarshal(c.WorkspaceIdentifier, &ws) != nil {
+		return ""
+	}
+	return strings.TrimSpace(ws.URI.FSPath)
 }
 
 type conversationHeader struct {

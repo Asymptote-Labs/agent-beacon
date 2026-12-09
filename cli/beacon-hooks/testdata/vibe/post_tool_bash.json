@@ -1,0 +1,22 @@
+{
+  "hook_event_name": "post_tool",
+  "session_id": "vibe-sess-1",
+  "transcript_path": "/home/dev/.vibe/sessions/vibe-sess-1",
+  "cwd": "/home/dev/project",
+  "parent_session_id": "vibe-root-0",
+  "agent_name": "vibe",
+  "turn_id": "turn-7",
+  "tool_name": "file_system.bash",
+  "tool_call_id": "call-43",
+  "tool_input": {
+    "command": "go test ./..."
+  },
+  "tool_status": "success",
+  "tool_output": {
+    "exit_code": 0,
+    "stdout": "ok\n"
+  },
+  "tool_output_text": "ok\n",
+  "tool_error": null,
+  "duration_ms": 1200
+}

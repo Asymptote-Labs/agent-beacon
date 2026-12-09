@@ -63,6 +63,7 @@ For assistant message and reasoning events, an event's `content.text` is the tex
 | `beacon endpoint traces list` | List local traces with harness, update time, and title |
 | `beacon endpoint traces search <pattern>` | Search trace metadata or indexed event text |
 | `beacon endpoint traces show <trace-id>` | Show events from one trace |
+| `beacon endpoint traces diff <trace-id-a> <trace-id-b>` | Compare two local traces side by side across tokens, cost, tool calls, errors, shell commands, and files touched |
 
 ## Flags
 
@@ -160,6 +161,11 @@ beacon endpoint traces search "npm install" --result-level event
 
 ```bash title="Show a focused event window"
 beacon endpoint traces show <trace-id> --around-event 42 --before 5 --after 10
+```
+
+```bash title="Compare two local traces side by side"
+beacon endpoint traces diff <trace-id-a> <trace-id-b>
+beacon endpoint traces diff <trace-id-a> <trace-id-b> --json
 ```
 
 ## Related
