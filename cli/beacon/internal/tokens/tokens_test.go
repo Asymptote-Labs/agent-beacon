@@ -330,6 +330,37 @@ func TestAggregateDedupesCumulativeSeries(t *testing.T) {
 	}
 }
 
+// A window that starts inside a cumulative series counts only the growth inside it: the first
+// in-window point is differenced against the last point before since, not against zero.
+func TestAggregateSinceDifferencesCumulativeSeriesFromPreWindowPoint(t *testing.T) {
+	cumulative := func(ts string, value int64) schema.Event {
+		return usageEventFixture(ts, "claude_code", "s1", "claude-sonnet-4-5", func(e *schema.Event) {
+			e.GenAI.Usage.InputTokens = int64Ptr(value)
+			e.Raw = map[string]interface{}{
+				"metric_name":        "claude_code.token.usage",
+				"metric_temporality": "cumulative",
+			}
+		})
+	}
+	events := []schema.Event{
+		cumulative("2026-06-10T10:00:00Z", 1000),
+		cumulative("2026-06-10T11:00:00Z", 5000), // last point before since
+		cumulative("2026-06-11T10:00:00Z", 5200),
+		cumulative("2026-06-11T10:01:00Z", 5300),
+	}
+	since := time.Date(2026, 6, 11, 0, 0, 0, 0, time.UTC)
+	report := Aggregate(events, Options{Since: since, BucketSize: time.Hour})
+	if report.Totals.InputTokens != 300 {
+		t.Fatalf("input tokens = %d, want 300 (5300 - 5000, the growth inside the window)", report.Totals.InputTokens)
+	}
+	if report.TotalEvents != 2 || report.EventsWithUsage != 2 {
+		t.Fatalf("total/with-usage events = %d/%d, want 2/2 (only the in-window points)", report.TotalEvents, report.EventsWithUsage)
+	}
+	if len(report.Series) != 1 || report.Series[0].Usage.InputTokens != 300 {
+		t.Fatalf("series = %#v, want the one in-window hour", report.Series)
+	}
+}
+
 func TestAggregateAttributesCIRuns(t *testing.T) {
 	events := []schema.Event{
 		usageEventFixture("2026-06-11T10:00:00Z", "claude_code", "ci-1", "claude-sonnet-4-5", func(e *schema.Event) {

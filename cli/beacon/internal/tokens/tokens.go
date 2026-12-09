@@ -140,6 +140,11 @@ type Options struct {
 	// Pricer prices the list-price estimate: an overrides file over the catalog. Nil prices
 	// from the embedded catalog alone.
 	Pricer *pricing.Pricer
+	// Since, when set, reports only usage at or after it. Callers pass events from before it as
+	// well: a cumulative counter's first in-window point is differenced against its last
+	// pre-window point, which a reader that drops pre-window events never hands over, so the
+	// counter's whole running total would land in the window as one interval.
+	Since time.Time
 }
 
 type Report struct {
@@ -227,8 +232,8 @@ func aggregate(events []schema.Event, opts Options, contextEvents []schema.Event
 	if opts.NearLimitRatio <= 0 {
 		opts.NearLimitRatio = defaultNearLimitRatio
 	}
-	report := Report{TotalEvents: len(events)}
-	usageEvents, suppressed := resolveUsageEvents(events, sessionUserContexts(contextEvents), liveCaptureStarts(contextEvents, events))
+	report := Report{TotalEvents: countSince(events, opts.Since)}
+	usageEvents, suppressed := resolveUsageEvents(events, sessionUserContexts(contextEvents), liveCaptureStarts(contextEvents, events), opts.Since)
 	report.SuppressedPollEvents = suppressed
 	// Last, on the final per-event deltas: an estimate made before the passes above would price
 	// tokens they are about to remove as duplicates, and price a cumulative counter's running
@@ -332,13 +337,46 @@ func AggregateScopedWithContexts(events, contextEvents []schema.Event, runID str
 // before the log/metric dedupe, which reads what the surviving non-metric events report; a poll
 // copy still present at that point would claim fields for the metric's whole session. All three
 // run before cumulative resolution so a dropped event never seeds or breaks a counter series.
-func resolveUsageEvents(events []schema.Event, sessionUsers sessionUserIndex, liveStarts liveCaptureIndex) ([]*usageEvent, int) {
+//
+// A non-zero since leaves out contributions before it, and poll events suppressed before it from
+// the count, but only after every pass has run, so a pre-window point still seeds its counter
+// series and still claims what it duplicates.
+func resolveUsageEvents(events []schema.Event, sessionUsers sessionUserIndex, liveStarts liveCaptureIndex, since time.Time) ([]*usageEvent, int) {
 	usageEvents := collectUsageEvents(events, sessionUsers)
 	usageEvents = preferCodexTurnSpans(usageEvents)
-	usageEvents, suppressed := preferLiveOverPoll(usageEvents, liveStarts)
+	usageEvents, suppressed := preferLiveOverPoll(usageEvents, liveStarts, since)
 	usageEvents = dedupeOverlappingChannels(usageEvents)
 	resolveCumulativeSeries(usageEvents)
-	return usageEvents, suppressed
+	if since.IsZero() {
+		return usageEvents, suppressed
+	}
+	inWindow := usageEvents[:0]
+	for _, ue := range usageEvents {
+		if inSince(ue.ts, since) {
+			inWindow = append(inWindow, ue)
+		}
+	}
+	return inWindow, suppressed
+}
+
+// inSince reports whether ts falls in a window starting at since. An unparsed timestamp falls in
+// no window, as the event reader treats it.
+func inSince(ts, since time.Time) bool {
+	return since.IsZero() || !ts.IsZero() && !ts.Before(since)
+}
+
+// countSince counts the events in a window starting at since.
+func countSince(events []schema.Event, since time.Time) int {
+	if since.IsZero() {
+		return len(events)
+	}
+	n := 0
+	for _, event := range events {
+		if ts, err := schema.ParseTimestamp(event.Timestamp); err == nil && inSince(ts, since) {
+			n++
+		}
+	}
+	return n
 }
 
 type sessionContextKey struct {
@@ -808,7 +846,7 @@ func liveCaptureStarts(sources ...[]schema.Event) liveCaptureIndex {
 //
 // Context-only live events do not count: occupancy is not spend, so a live channel that reports
 // only how full the window was is no authority on what the session cost.
-func preferLiveOverPoll(events []*usageEvent, liveStarts liveCaptureIndex) ([]*usageEvent, int) {
+func preferLiveOverPoll(events []*usageEvent, liveStarts liveCaptureIndex, since time.Time) ([]*usageEvent, int) {
 	type liveCoverage struct {
 		fields  usageFieldSet
 		methods map[string]bool
@@ -862,7 +900,9 @@ func preferLiveOverPoll(events []*usageEvent, liveStarts liveCaptureIndex) ([]*u
 			if scope, ok := liveScopeFor(ue.endpoint, ue.harness, ue.session); ok {
 				if c := coverage[scope]; c != nil && c.fields.any() && !c.cutover.IsZero() && !ue.ts.Before(c.cutover) {
 					if !c.fields.clear(&ue.usage) {
-						suppressed++
+						if inSince(ue.ts, since) {
+							suppressed++
+						}
 						continue
 					}
 				}

@@ -42,9 +42,11 @@
           <h2>Token usage analytics</h2>
           <p class="muted">Token consumption, runtime-reported and list-price estimated cost, cache usage, and context-window pressure across local AI agents.</p>
         </div>
-        <div class="range-pills" aria-label="Local token analytics range">
-          <span class="active">Local log</span>
-          <span>1h buckets</span>
+        <div class="range-pills" role="group" aria-label="Token usage range">
+          <button type="button" data-token-range="24h" aria-pressed="false">24h</button>
+          <button type="button" data-token-range="7d" aria-pressed="false">7d</button>
+          <button type="button" data-token-range="30d" aria-pressed="false">30d</button>
+          <button type="button" data-token-range="all" class="active" aria-pressed="true">All</button>
         </div>
       </section>
 
