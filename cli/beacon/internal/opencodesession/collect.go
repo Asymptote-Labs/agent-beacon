@@ -4,6 +4,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 )
 
@@ -155,6 +156,8 @@ func collectTrace(store *Store, ref TraceRef, state *State, opts CollectOptions,
 		cursor.Emitted = make(map[string]bool, len(mapped))
 	}
 	sink := opts.Sink()
+	sessionsync.Sequence(mapped, func(m *MappedEvent) *schema.Event { return &m.Event },
+		func(m *MappedEvent) (int, bool) { return m.SourceOrder, true })
 	changed := false
 	live := make(map[string]bool, len(mapped))
 	for _, item := range mapped {

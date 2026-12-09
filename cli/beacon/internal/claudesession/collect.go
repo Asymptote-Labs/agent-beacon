@@ -141,7 +141,8 @@ func collectSession(store *Store, ref SessionRef, state *State, sink sessionsync
 		advanceCursor(cursor, ref, stats.Lines)
 		return false, nil
 	}
-	out := sessionsync.Emit(sink.Emit, mapped, func(m *MappedEvent) *schema.Event { return &m.Event })
+	out := sessionsync.Emit(sink.Emit, mapped, func(m *MappedEvent) *schema.Event { return &m.Event },
+		func(m *MappedEvent) (int, bool) { return m.SourceLine, true })
 	summary.EventsEmitted += out.Written
 	cursor.Started = cursor.Started || out.Started
 	if out.Err != nil {

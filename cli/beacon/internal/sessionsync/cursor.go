@@ -32,8 +32,11 @@ type Emitted struct {
 
 // Emit writes the events of mapped in order through emit, stopping at the first that fails. One
 // source record maps to several events (a reply's reasoning, text and token usage), so a stop can
-// leave a record half written; Through says how far the cursor may move then.
-func Emit[E any](emit func(schema.Event) error, mapped []E, event func(*E) *schema.Event) Emitted {
+// leave a record half written; Through says how far the cursor may move then. record is the
+// position of the record an event was mapped from, the one the collector's Through reads; the
+// events are numbered by Sequence first.
+func Emit[E any, P comparable](emit func(schema.Event) error, mapped []E, event func(*E) *schema.Event, record func(*E) (P, bool)) Emitted {
+	Sequence(mapped, event, record)
 	var out Emitted
 	for i := range mapped {
 		ev := event(&mapped[i])
@@ -47,6 +50,37 @@ func Emit[E any](emit func(schema.Event) error, mapped []E, event func(*E) *sche
 		}
 	}
 	return out
+}
+
+// Sequence numbers the events mapped from one store record 1, 2, 3 in the order the record produced
+// them, in Event.Sequence. A record maps to several events stamped with the record's own time -- a
+// reply and its token usage, a context listing and its skill listing -- and without a number
+// readers could order those only by where they landed in the log.
+//
+// record is the position of the record an event came from, ok false for an event no record
+// produced (a session.started), which is left unsequenced. A record's events are mapped together,
+// and a cursor resumes only at a whole record (Through), so a record read again on a later sweep
+// numbers its events as before. It cannot move an event.id: every collector names its events from
+// their source coordinate, which leaves the sequence out. An event that already carries a sequence
+// keeps it.
+func Sequence[E any, P comparable](mapped []E, event func(*E) *schema.Event, record func(*E) (P, bool)) {
+	var (
+		last P
+		n    uint64
+	)
+	for i := range mapped {
+		pos, ok := record(&mapped[i])
+		if !ok {
+			continue
+		}
+		if n == 0 || pos != last {
+			last, n = pos, 0
+		}
+		n++
+		if ev := event(&mapped[i]); ev.Sequence == 0 {
+			ev.Sequence = n
+		}
+	}
 }
 
 // Through is how far a cursor over source positions (a line number, a record's order, a log

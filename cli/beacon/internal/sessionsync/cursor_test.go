@@ -1,6 +1,10 @@
 package sessionsync
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+)
 
 type positioned struct{ pos, retryFrom int }
 
@@ -42,5 +46,34 @@ func TestThroughHonoursHolds(t *testing.T) {
 	}
 	if got, ok := Through(mapped, 3, position, hold); !ok || got != 2 {
 		t.Fatalf("Through = %d, %v; want 2: the usage event on line 6 accounts for line 3 on", got, ok)
+	}
+}
+
+// A store record maps to several events stamped with the record's time, so the sync numbers them
+// by record; and since a cursor resumes at a whole record, a sweep that resumes after an earlier
+// record numbers the rest as a full sweep did, even when that earlier record shares their instant.
+func TestSequenceNumbersTheEventsOfOneRecord(t *testing.T) {
+	type mapped struct {
+		line  int
+		event schema.Event
+	}
+	kept := schema.Event{Sequence: 9}
+	full := []mapped{{line: 0}, {line: 1}, {line: 1}, {line: 2}, {line: 2, event: kept}, {line: 2}, {line: 3}}
+	eventOf := func(m *mapped) *schema.Event { return &m.event }
+	recordOf := func(m *mapped) (int, bool) { return m.line, m.line > 0 }
+
+	resumed := append([]mapped(nil), full[3:]...)
+	Sequence(full, eventOf, recordOf)
+	want := []uint64{0, 1, 2, 1, 9, 3, 1}
+	for i, m := range full {
+		if m.event.Sequence != want[i] {
+			t.Errorf("event %d (line %d): sequence %d, want %d", i, m.line, m.event.Sequence, want[i])
+		}
+	}
+	Sequence(resumed, eventOf, recordOf)
+	for i, m := range resumed {
+		if m.event.Sequence != full[3+i].event.Sequence {
+			t.Errorf("resumed event %d: sequence %d, the full sweep gave %d", i, m.event.Sequence, full[3+i].event.Sequence)
+		}
 	}
 }

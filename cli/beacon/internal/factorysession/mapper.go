@@ -44,7 +44,6 @@ type mapper struct {
 	out         []MappedEvent
 	model       string
 	pendingTool map[string]pendingCall
-	order       uint64
 }
 
 // pendingCall is a tool_use block a later tool_result answers: its name and the arguments that say
@@ -272,8 +271,6 @@ func (m *mapper) base(record *Record, action string, severity schema.Severity, m
 	if m.model != "" {
 		ev.Model = m.model
 	}
-	m.order++
-	ev.Sequence = m.order
 	return ev
 }
 

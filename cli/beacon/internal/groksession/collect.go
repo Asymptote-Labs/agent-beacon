@@ -301,7 +301,7 @@ func collectAgentHostSession(store *AgentHostStore, ref AgentHostRef, state *Sta
 		Rewrites:      cursor.TranscriptRewrites,
 		Now:           time.Now(),
 	})
-	out := sessionsync.Emit(opts.Sink().Emit, mapped, func(m *MappedEvent) *schema.Event { return &m.Event })
+	out := sessionsync.Emit(opts.Sink().Emit, mapped, func(m *MappedEvent) *schema.Event { return &m.Event }, recordOf)
 	summary.EventsEmitted += out.Written
 	commitAgentHost(cursor, mapped, out.Written)
 	if out.Err != nil {
@@ -344,6 +344,19 @@ func commitAgentHost(cursor *AgentHostCursor, mapped []MappedEvent, written int)
 // each of a session's files is a cursor of its own.
 func sourcePosition(kind SourceKind) func(*MappedEvent) (int, bool) {
 	return func(m *MappedEvent) (int, bool) { return m.SourceLine, m.SourceKind == kind }
+}
+
+// sourceRecord is the record an event was mapped from: its line in a file of kind. Each of a
+// session's files numbers its own lines.
+type sourceRecord struct {
+	kind SourceKind
+	line int
+}
+
+// recordOf is the record an event was mapped from, for sessionsync.Sequence; session.started comes
+// from none.
+func recordOf(m *MappedEvent) (sourceRecord, bool) {
+	return sourceRecord{kind: m.SourceKind, line: m.SourceLine}, m.SourceKind != SourceSession
 }
 
 // Progress reports how many of the Grok sessions in sessionsDir and agentHostDir (empty for their
@@ -453,7 +466,7 @@ func collectSession(store *Store, ref SessionRef, state *State, opts CollectOpti
 		}
 		return false, nil
 	}
-	out := sessionsync.Emit(opts.Sink().Emit, mapped, func(m *MappedEvent) *schema.Event { return &m.Event })
+	out := sessionsync.Emit(opts.Sink().Emit, mapped, func(m *MappedEvent) *schema.Event { return &m.Event }, recordOf)
 	summary.EventsEmitted += out.Written
 	commit(cursor, mapped, out.Written, m.lifecycleDecided)
 	if out.Err != nil {

@@ -84,7 +84,8 @@ func (r Runtime) collectFile(store *Store, ref SessionRef, state *State, opts Co
 		advance(cursor, ref, stats.MaxLine, parent)
 		return false, nil
 	}
-	out := sessionsync.Emit(opts.Sink().Emit, mapped, func(m *MappedEvent) *schema.Event { return &m.Event })
+	out := sessionsync.Emit(opts.Sink().Emit, mapped, func(m *MappedEvent) *schema.Event { return &m.Event },
+		func(m *MappedEvent) (int, bool) { return m.SourceLine, true })
 	summary.EventsEmitted += out.Written
 	cursor.Started = cursor.Started || out.Started
 	if out.Err != nil {
