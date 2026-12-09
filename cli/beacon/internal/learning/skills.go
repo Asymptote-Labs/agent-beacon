@@ -82,7 +82,8 @@ func SkillSlug(memory asymptoteobserve.LearningMemoryV1) string {
 const (
 	// SkillStatusCurrent: re-rendering the memory gives the installed file.
 	SkillStatusCurrent = "current"
-	// SkillStatusStale: the memory exists but the installed file differs from a fresh render.
+	// SkillStatusStale: the memory exists but the installed file differs from a fresh render,
+	// or sits in a directory other than the one skills install writes it to.
 	SkillStatusStale = "stale"
 	// SkillStatusSuperseded: the memory was superseded by another approved memory.
 	SkillStatusSuperseded = "superseded"
@@ -101,6 +102,10 @@ type InstalledSkill struct {
 	Status      string `json:"status"`
 	// SupersededBy is the ID of the approved memory that replaced a superseded one.
 	SupersededBy string `json:"superseded_by,omitempty"`
+	// ExpectedSlug is set when the skill's directory is not the one skills install writes
+	// the memory to, such as a renamed directory or a slug rule that changed. Such a skill
+	// is stale: reinstalling writes a new directory and leaves this one in place.
+	ExpectedSlug string `json:"expected_slug,omitempty"`
 }
 
 // ListInstalledSkills finds the Beacon-generated skills in projectPath's .agents/skills and
@@ -165,8 +170,14 @@ func ListInstalledSkills(store *Store, projectPath string) ([]InstalledSkill, er
 			if !found {
 				candidate = asymptoteobserve.LearningCandidateV1{ID: skill.CandidateID}
 			}
+			if slug := SkillSlug(memory); slug != entry.Name() {
+				skill.ExpectedSlug = slug
+			}
+			// A checkout can turn the LF file the renderer writes into CRLF (Git for
+			// Windows' core.autocrlf), which is not a change to the skill.
+			normalized := bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n"))
 			skill.Status = SkillStatusStale
-			if bytes.Equal(data, []byte(RenderSkill(candidate, memory))) {
+			if skill.ExpectedSlug == "" && bytes.Equal(normalized, []byte(RenderSkill(candidate, memory))) {
 				skill.Status = SkillStatusCurrent
 			}
 		}

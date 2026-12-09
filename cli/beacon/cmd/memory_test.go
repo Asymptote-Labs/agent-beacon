@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -415,8 +416,10 @@ func TestMemorySkillsPreviewAndInstallCommands(t *testing.T) {
 	if err := runMemorySkillsList(cmd, nil); err != nil {
 		t.Fatalf("runMemorySkillsList returned error: %v", err)
 	}
-	if !strings.HasPrefix(list.String(), "stale\t"+memory.ID) || !strings.Contains(list.String(), "beacon memory skills install "+candidate.ID+" --force") {
-		t.Fatalf("stale list output = %q", list.String())
+	// The fix names the project and the store the list read, so it rewrites the listed file.
+	reinstall := shellCommand("beacon", "memory", "skills", "install", candidate.ID, "--project", project, "--log-path", logPath, "--force")
+	if !strings.HasPrefix(list.String(), "stale\t"+memory.ID) || !strings.Contains(list.String(), "  reinstall: "+reinstall+"\n") {
+		t.Fatalf("stale list output = %q, want reinstall %q", list.String(), reinstall)
 	}
 
 	memoryOpts.jsonOutput = true
@@ -430,6 +433,50 @@ func TestMemorySkillsPreviewAndInstallCommands(t *testing.T) {
 	}
 	if len(listed) != 1 || listed[0].Status != learning.SkillStatusStale || listed[0].Path != skillPath || listed[0].CandidateID != candidate.ID {
 		t.Fatalf("listed = %#v", listed)
+	}
+}
+
+func TestMemorySkillsListReadsAnExplicitProjectAsGiven(t *testing.T) {
+	logPath, project := writeMemoryCommandFixture(t)
+	resetMemoryOpts(t)
+	memoryOpts.userMode = true
+	memoryOpts.logPath = logPath
+	// A subdirectory of the repository, as in a monorepo: install writes there, so list
+	// must read there rather than at the repository root.
+	subdir := filepath.Join(project, "packages", "api")
+	memoryOpts.projectPath = subdir
+	candidate, memory := testApprovedCommandMemory()
+	store := memoryStore()
+	if err := store.PutCandidate(candidate); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutMemory(memory); err != nil {
+		t.Fatal(err)
+	}
+	cmd := &cobra.Command{}
+	cmd.SetOut(io.Discard)
+	if err := runMemorySkillsInstall(cmd, []string{candidate.ID}); err != nil {
+		t.Fatalf("runMemorySkillsInstall returned error: %v", err)
+	}
+	var list bytes.Buffer
+	cmd.SetOut(&list)
+	if err := runMemorySkillsList(cmd, nil); err != nil {
+		t.Fatalf("runMemorySkillsList returned error: %v", err)
+	}
+	if want := "current\t" + memory.ID + "\t" + filepath.Join(".agents", "skills", "beacon-debugging-pattern-retry-package-smoke", "SKILL.md") + "\n"; list.String() != want {
+		t.Fatalf("list output = %q, want %q", list.String(), want)
+	}
+}
+
+func TestMemorySkillsReinstallCommandNamesTheStore(t *testing.T) {
+	resetMemoryOpts(t)
+	memoryOpts.userMode = true
+	if got, want := memorySkillsReinstallCommand("candidate-1", "/repo/my app"), "beacon memory skills install candidate-1 --project '/repo/my app' --force"; got != want {
+		t.Fatalf("user store: %q, want %q", got, want)
+	}
+	memoryOpts.systemMode = true
+	if got, want := memorySkillsReinstallCommand("candidate-1", "/repo"), "beacon memory skills install candidate-1 --project /repo --system --force"; got != want {
+		t.Fatalf("--system: %q, want %q", got, want)
 	}
 }
 

@@ -218,6 +218,76 @@ func TestListInstalledSkillsReportsEachStatus(t *testing.T) {
 	}
 }
 
+func TestListInstalledSkillsReadsCRLFAsCurrent(t *testing.T) {
+	project := t.TempDir()
+	store := Open(filepath.Join(t.TempDir(), "memory.db"))
+	candidate, memory := testApprovedSkillMemory()
+	if err := store.PutCandidate(candidate); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutMemory(memory); err != nil {
+		t.Fatal(err)
+	}
+	result, err := InstallSkill(project, candidate, memory, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// As a Windows checkout with core.autocrlf leaves it.
+	data, err := os.ReadFile(result.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(result.Path, []byte(strings.ReplaceAll(string(data), "\n", "\r\n")), 0644); err != nil {
+		t.Fatal(err)
+	}
+	skills, err := ListInstalledSkills(store, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(skills) != 1 || skills[0].Status != SkillStatusCurrent {
+		t.Fatalf("skills = %#v, want one current skill", skills)
+	}
+	// A change to the content is still stale.
+	if err := os.WriteFile(result.Path, []byte(strings.ReplaceAll(string(data), "\n", "\r\n")+"edited\r\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	skills, err = ListInstalledSkills(store, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(skills) != 1 || skills[0].Status != SkillStatusStale {
+		t.Fatalf("skills = %#v, want one stale skill", skills)
+	}
+}
+
+func TestListInstalledSkillsReportsASkillOutsideItsInstallDirectory(t *testing.T) {
+	project := t.TempDir()
+	store := Open(filepath.Join(t.TempDir(), "memory.db"))
+	candidate, memory := testApprovedSkillMemory()
+	if err := store.PutCandidate(candidate); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutMemory(memory); err != nil {
+		t.Fatal(err)
+	}
+	result, err := InstallSkill(project, candidate, memory, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Renamed by hand; even with the file unchanged, install would write a second copy.
+	renamed := filepath.Join(project, ".agents", "skills", "retry-smoke")
+	if err := os.Rename(filepath.Dir(result.Path), renamed); err != nil {
+		t.Fatal(err)
+	}
+	skills, err := ListInstalledSkills(store, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(skills) != 1 || skills[0].Status != SkillStatusStale || skills[0].Slug != "retry-smoke" || skills[0].ExpectedSlug != result.Slug {
+		t.Fatalf("skills = %#v, want one stale skill expecting %s", skills, result.Slug)
+	}
+}
+
 func TestListInstalledSkillsWithoutSkillsOrStore(t *testing.T) {
 	project := t.TempDir()
 	storePath := filepath.Join(t.TempDir(), "memory.db")

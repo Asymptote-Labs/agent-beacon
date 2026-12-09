@@ -632,11 +632,11 @@ func runMemorySkillsInstall(cmd *cobra.Command, args []string) error {
 }
 
 func runMemorySkillsList(cmd *cobra.Command, args []string) error {
-	project, err := learning.ResolveProject(memoryOpts.projectPath)
+	projectPath, err := memorySkillsListProjectPath()
 	if err != nil {
 		return err
 	}
-	skills, err := learning.ListInstalledSkills(memoryStore(), project.Path)
+	skills, err := learning.ListInstalledSkills(memoryStore(), projectPath)
 	if err != nil {
 		return err
 	}
@@ -645,17 +645,23 @@ func runMemorySkillsList(cmd *cobra.Command, args []string) error {
 	}
 	var b strings.Builder
 	if len(skills) == 0 {
-		fmt.Fprintf(&b, "No Beacon memory skills installed in %s\n", project.Path)
+		fmt.Fprintf(&b, "No Beacon memory skills installed in %s\n", projectPath)
 	}
 	for _, skill := range skills {
 		path := skill.Path
-		if rel, err := filepath.Rel(project.Path, skill.Path); err == nil {
+		if rel, err := filepath.Rel(projectPath, skill.Path); err == nil {
 			path = rel
 		}
 		fmt.Fprintf(&b, "%s\t%s\t%s\n", skill.Status, skill.MemoryID, path)
 		switch skill.Status {
 		case learning.SkillStatusStale:
-			fmt.Fprintf(&b, "  reinstall: beacon memory skills install %s --force\n", skill.CandidateID)
+			reinstall := memorySkillsReinstallCommand(skill.CandidateID, projectPath)
+			if skill.ExpectedSlug != "" {
+				fmt.Fprintf(&b, "  skills install writes this memory to %s, not %s: remove %s, then run: %s\n",
+					filepath.Join(".agents", "skills", skill.ExpectedSlug), filepath.Dir(path), filepath.Dir(path), reinstall)
+			} else {
+				fmt.Fprintf(&b, "  reinstall: %s\n", reinstall)
+			}
 		case learning.SkillStatusSuperseded:
 			fmt.Fprintf(&b, "  superseded by %s\n", skill.SupersededBy)
 		case learning.SkillStatusMissing:
@@ -664,6 +670,39 @@ func runMemorySkillsList(cmd *cobra.Command, args []string) error {
 	}
 	_, err = io.WriteString(cmd.OutOrStdout(), b.String())
 	return err
+}
+
+// memorySkillsListProjectPath is the project skills list reads. An explicit --project is
+// used as given, as skills install writes to it, so a skill installed into a subdirectory
+// of a repository is listed from that subdirectory. Without --project it is the working
+// directory's repository root, as for the other memory commands.
+func memorySkillsListProjectPath() (string, error) {
+	if strings.TrimSpace(memoryOpts.projectPath) != "" {
+		abs, err := filepath.Abs(memoryOpts.projectPath)
+		if err != nil {
+			return "", err
+		}
+		return filepath.Clean(abs), nil
+	}
+	project, err := learning.ResolveProject("")
+	if err != nil {
+		return "", err
+	}
+	return project.Path, nil
+}
+
+// memorySkillsReinstallCommand is the skills install command that rewrites a listed skill:
+// it names the project and the memory store the list read, so it writes the file that was
+// listed from the memory it was compared with.
+func memorySkillsReinstallCommand(candidateID, projectPath string) string {
+	args := []string{"beacon", "memory", "skills", "install", candidateID, "--project", projectPath}
+	if !memoryUserMode() {
+		args = append(args, "--system")
+	}
+	if strings.TrimSpace(memoryOpts.logPath) != "" {
+		args = append(args, "--log-path", memoryOpts.logPath)
+	}
+	return shellCommand(append(args, "--force")...)
 }
 
 // selectedEvaluationInputs picks the traces to evaluate. Each trace is scoped to its

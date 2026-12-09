@@ -317,7 +317,7 @@ beacon memory skills list --json
 ```text
 current  <memory-id>  .agents/skills/beacon-rerun-package-smoke/SKILL.md
 stale    <memory-id>  .agents/skills/beacon-rebuild-hooks-before-tests/SKILL.md
-  reinstall: beacon memory skills install <candidate-id> --force
+  reinstall: beacon memory skills install <candidate-id> --project /path/to/repo --force
 ```
 
 Each skill under `.agents/skills` whose frontmatter carries `beacon_memory_id` is reported
@@ -326,12 +326,15 @@ with its path, memory ID, and a status:
 | Status | Meaning |
 |--------|---------|
 | `current` | Re-rendering the memory gives the installed file |
-| `stale` | The memory exists but the file differs, because the memory or the file changed after the install. `skills install --force` rewrites it, replacing any hand edits |
+| `stale` | The memory exists but the file differs, because the memory or the file changed after the install. The printed `skills install --force` command rewrites it, replacing any hand edits; it names the project and memory store the list read. A skill whose directory is not the one `skills install` writes (renamed, or a slug that changed) is also `stale`, and the hint says to remove that directory first, since reinstalling would add a second copy |
 | `superseded` | The memory was superseded. The replacement memory is named |
 | `missing` | The memory is not in this machine's store, such as a skill a teammate installed |
 
 Skills without `beacon_memory_id` are not Beacon's and are skipped. `skills list` only
-reads: it never writes or deletes a file.
+reads: it never writes or deletes a file. It reads the repository root of the current
+directory, or the path passed with `--project` exactly as given, which is where
+`skills install --project` writes. A file that differs only in line endings, as a
+Windows checkout can leave it, is `current`.
 
 ## MCP retrieval
 
