@@ -61,8 +61,8 @@ func (s *Server) registerPrompts() {
 		Description: "Draft a standup update from the agent sessions Beacon recorded across every harness " +
 			"(Claude Code, Codex, Cursor and others): by default yesterday's, or Friday through Sunday on a Monday.",
 		Arguments: []PromptArgument{
-			{Name: "since", Description: "Start of the window: RFC3339 time or YYYY-MM-DD (local). Default: the start of yesterday, or of Friday on a Monday."},
-			{Name: "until", Description: "End of the window, exclusive: RFC3339 time or YYYY-MM-DD (local). Default: the start of today."},
+			{Name: "since", Description: "Start of the window: RFC3339 time or YYYY-MM-DD (local). Default: the start of yesterday, or of Friday on a Monday; a day before until when only until is given and it is earlier."},
+			{Name: "until", Description: "End of the window, exclusive: RFC3339 time or YYYY-MM-DD (local). Default: the start of today, or now when only since is given and it is today."},
 			{Name: "repository", Description: "Only sessions in repositories matching this substring."},
 			{Name: "harness", Description: "Only sessions from this harness, such as claude_code, codex or cursor."},
 		},
@@ -117,6 +117,33 @@ func parseWindowTime(name, value string, location *time.Location) (time.Time, er
 	return time.Time{}, fmt.Errorf("%s must be an RFC3339 time or YYYY-MM-DD date", name)
 }
 
+// standupWindowFor is the window a standup asks for at now. A bound left out keeps its default
+// unless the one given is past it: a lone since at or after the start of today runs to now ("today
+// so far"), and a lone until at or before the default start begins a day before it.
+func standupWindowFor(now time.Time, sinceArg, untilArg string) (since, until time.Time, err error) {
+	since, until = StandupWindow(now)
+	if sinceArg != "" {
+		if since, err = parseWindowTime("since", sinceArg, now.Location()); err != nil {
+			return since, until, err
+		}
+	}
+	if untilArg != "" {
+		if until, err = parseWindowTime("until", untilArg, now.Location()); err != nil {
+			return since, until, err
+		}
+	}
+	switch {
+	case sinceArg != "" && untilArg == "" && !since.Before(until):
+		until = now
+	case untilArg != "" && sinceArg == "" && !since.Before(until):
+		since = until.AddDate(0, 0, -1)
+	}
+	if !since.Before(until) {
+		return since, until, errors.New("since must be before until")
+	}
+	return since, until, nil
+}
+
 type standupSession struct {
 	ID          string `json:"id"`
 	Harness     string `json:"harness"`
@@ -157,20 +184,9 @@ type standupCounts struct {
 
 func (s *Server) standupPrompt(ctx context.Context, args map[string]string) (promptResult, error) {
 	now := time.Now()
-	since, until := StandupWindow(now)
-	var err error
-	if value := strings.TrimSpace(args["since"]); value != "" {
-		if since, err = parseWindowTime("since", value, now.Location()); err != nil {
-			return promptResult{}, err
-		}
-	}
-	if value := strings.TrimSpace(args["until"]); value != "" {
-		if until, err = parseWindowTime("until", value, now.Location()); err != nil {
-			return promptResult{}, err
-		}
-	}
-	if !since.Before(until) {
-		return promptResult{}, errors.New("since must be before until")
+	since, until, err := standupWindowFor(now, strings.TrimSpace(args["since"]), strings.TrimSpace(args["until"]))
+	if err != nil {
+		return promptResult{}, err
 	}
 	data, err := s.standupData(since, until, strings.TrimSpace(args["harness"]), strings.TrimSpace(args["repository"]))
 	if err != nil {
@@ -217,9 +233,13 @@ func (s *Server) standupData(since, until time.Time, harness, repository string)
 	if err != nil {
 		return data, err
 	}
+	lastMessages, err := dashboard.LastAgentMessages(s.logPath, query)
+	if err != nil {
+		return data, err
+	}
 	data.Sessions = make([]standupSession, 0, len(traces.Traces))
 	for _, trace := range traces.Traces {
-		data.Sessions = append(data.Sessions, standupSessionOf(trace))
+		data.Sessions = append(data.Sessions, standupSessionOf(trace, lastMessages[trace.ID]))
 	}
 	data.More = traces.TotalMatched - len(traces.Traces)
 	if data.More < 0 {
@@ -248,20 +268,26 @@ func (s *Server) standupData(since, until time.Time, harness, repository string)
 	if data.More > 0 {
 		data.Caveats = append(data.Caveats, fmt.Sprintf("%d less recent sessions are not listed", data.More))
 	}
+	// The window is read from the runtime log, which rotation trims; say so when it starts before
+	// the oldest event the log still holds, rather than report part of the window as all of it.
+	if oldest, ok, err := dashboard.OldestRetained(s.logPath); err == nil && ok && since.Before(oldest) {
+		data.Caveats = append(data.Caveats, fmt.Sprintf("the runtime log holds events only from %s on; earlier sessions in the window are not included", oldest.In(since.Location()).Format(time.RFC3339)))
+	}
 	return data, nil
 }
 
-func standupSessionOf(trace asymptoteobserve.TraceSummaryV1) standupSession {
+func standupSessionOf(trace asymptoteobserve.TraceSummaryV1, lastMessage string) standupSession {
 	session := standupSession{
 		ID:          trace.ID,
 		Harness:     trace.Harness.Name,
 		StartedAt:   trace.StartedAt,
 		EndedAt:     trace.EndedAt,
 		Events:      trace.EventCount,
-		FirstPrompt: asymptoteobserve.CleanString(trace.Title, standupTitleRunes, true),
+		FirstPrompt: asymptoteobserve.CleanString(trace.Preview, standupTitleRunes, true),
+		LastMessage: asymptoteobserve.CleanString(lastMessage, standupTitleRunes, true),
 	}
-	if trace.Preview != trace.Title {
-		session.LastMessage = asymptoteobserve.CleanString(trace.Preview, standupTitleRunes, true)
+	if session.FirstPrompt == "" {
+		session.FirstPrompt = asymptoteobserve.CleanString(trace.Title, standupTitleRunes, true)
 	}
 	if trace.Session != nil && trace.Session.ID != "" {
 		session.ID = trace.Session.ID
