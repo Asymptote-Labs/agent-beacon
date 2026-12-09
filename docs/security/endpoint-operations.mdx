@@ -24,6 +24,7 @@ The macOS package installs Beacon binaries and deployment assets under `/opt/bea
 ```text
 /opt/beacon/bin/beacon
 /opt/beacon/bin/beacon-otelcol
+/opt/beacon/bin/beacon-netd
 /opt/beacon/scripts/install-endpoint.sh
 /opt/beacon/scripts/uninstall-endpoint.sh
 /opt/beacon/jamf/extension-attributes/*.sh
@@ -42,6 +43,20 @@ System endpoint install creates root-managed runtime state:
 /var/log/beacon-agent/runtime.jsonl
 /var/log/beacon-agent/runtime.jsonl.1
 ```
+
+When an administrator turns on the [network proxy](/runtimes/network-proxy) with
+`sudo beacon endpoint proxy enable --system`, it adds:
+
+```text
+/Library/LaunchDaemons/com.beacon.endpoint.netd.plist     launchd holds 127.0.0.1:8899
+/Library/Application Support/Beacon/Endpoint/netd/        settings and state; ca/ is root-only
+/Library/Logs/Beacon/com.beacon.endpoint.netd.err         the daemon's own log
+```
+
+It also trusts a certificate authority named Beacon Local CA in the System
+keychain, for TLS and for `claude.ai` only, and points each enabled network
+service's automatic proxy configuration at `http://127.0.0.1:8899/proxy.pac`.
+`sudo beacon endpoint proxy disable --system` removes all of it.
 
 ## Hook configuration paths
 

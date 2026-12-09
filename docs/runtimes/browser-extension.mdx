@@ -20,6 +20,8 @@ One extension covers both supported sites:
 
 This page covers install, configuration, and verification, which are the same for both sites. The site pages cover what each one captures and where each one falls short.
 
+For claude.ai on a Mac with a system install, [`beacon-netd`](/runtimes/network-proxy) is the alternative: it records claude.ai in every browser, Safari included, and the Claude desktop app, with nothing installed in the browser. Use one of the two for claude.ai, or each turn is recorded twice.
+
 <Note>
 The extension is in beta and is not on the Chrome Web Store. Managed fleets force-install a signed build through Chrome policy; a single machine can load it unpacked. It reads two chat streams whose APIs are private and undocumented, so a change on either site can interrupt capture until the adapter is updated.
 </Note>
