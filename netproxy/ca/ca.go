@@ -205,21 +205,25 @@ func load(certPath, keyPath string, domains []string) (*Authority, error) {
 		return nil, err
 	}
 	if exp := a.cert.NotAfter; time.Now().Add(leafValidity).After(exp) {
-		return nil, fmt.Errorf("ca: the CA in %s expires %s; remove the directory, and the CA from the keychain, to create a new one",
-			filepath.Dir(certPath), exp.Format(time.RFC3339))
+		return nil, fmt.Errorf("%w: the CA in %s expires %s; remove the directory, and the CA from the keychain, to create a new one",
+			ErrUnfit, filepath.Dir(certPath), exp.Format(time.RFC3339))
 	}
 	if !a.constrained() {
-		return nil, fmt.Errorf("ca: the CA in %s is not limited to the hosts it decrypts; remove the directory, and the CA from the keychain, to create one that is",
-			filepath.Dir(certPath))
+		return nil, fmt.Errorf("%w: the CA in %s is not limited to the hosts it decrypts; remove the directory, and the CA from the keychain, to create one that is",
+			ErrUnfit, filepath.Dir(certPath))
 	}
 	for _, d := range domains {
 		if !a.Permits(d) {
-			return nil, fmt.Errorf("ca: the CA in %s can sign only for %s, not %s; remove the directory, and the CA from the keychain, to create one for the current hosts",
-				filepath.Dir(certPath), strings.Join(a.cert.PermittedDNSDomains, ", "), d)
+			return nil, fmt.Errorf("%w: the CA in %s can sign only for %s, not %s; remove the directory, and the CA from the keychain, to create one for the current hosts",
+				ErrUnfit, filepath.Dir(certPath), strings.Join(a.cert.PermittedDNSDomains, ", "), d)
 		}
 	}
 	return a, nil
 }
+
+// ErrUnfit is LoadOrCreate's refusal of a stored CA that is sound but cannot serve: it is about to
+// expire, lacks the name constraints, or does not cover a listed host. A new one is the remedy.
+var ErrUnfit = errors.New("ca: the stored CA does not fit")
 
 // constrained reports whether the CA carries the constraints New gives it: permitted DNS domains,
 // marked critical, and every IP address excluded.

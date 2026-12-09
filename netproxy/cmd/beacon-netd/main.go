@@ -25,6 +25,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -166,6 +167,17 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return errors.New("no host to decrypt")
 	}
 	authority, err := ca.LoadOrCreate(cfg.CADir, name, caValidity, hosts.Domains())
+	if errors.Is(err, ca.ErrUnfit) && *configPath == "" {
+		// The development CA from an earlier run no longer fits the hosts (a newer build decrypts
+		// more): set it aside and make one that does. The installed daemon never does this, since
+		// the CLI decides which CA is trusted.
+		aside := cfg.CADir + ".replaced-" + strconv.FormatInt(time.Now().Unix(), 10)
+		if rerr := os.Rename(cfg.CADir, aside); rerr != nil {
+			return err
+		}
+		log.Warn("replaced the development CA, which no longer fits the hosts; remove the old one from your keychain", "old", aside, "reason", err)
+		authority, err = ca.LoadOrCreate(cfg.CADir, name, caValidity, hosts.Domains())
+	}
 	if err != nil {
 		return err
 	}
