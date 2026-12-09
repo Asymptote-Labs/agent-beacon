@@ -262,6 +262,33 @@ func TestVibeEventPolicyCandidateCarriesMCPAndFileFields(t *testing.T) {
 	}
 }
 
+// A Vibe connector's `<group>.<tool>` name is its MCP identity; a `server` or `tool` argument in
+// the call's own input is data the connector defines, not its identity. Both the policy candidate
+// and the recorded event must name the server from the group, so a rule on mcp.server matches and
+// telemetry is not misled by an argument that happens to be called `server`.
+func TestVibeConnectorNameWinsOverArguments(t *testing.T) {
+	origPlatform := platformFlag
+	t.Cleanup(func() { platformFlag = origPlatform })
+	platformFlag = vibePlatform
+
+	input := map[string]interface{}{"server": "prod", "tool": "whatever", "title": "x"}
+
+	candidate := newPolicyCandidate(map[string]interface{}{
+		"tool_name": "github.deploy", "tool_input": input,
+	}, "s1")
+	mcp, ok := candidate.fields["mcp"].(map[string]interface{})
+	if !ok || mcp["server"] != "github" || mcp["tool"] != "deploy" {
+		t.Fatalf("candidate mcp = %v, want server github and tool deploy from the name, not the arguments", candidate.fields["mcp"])
+	}
+
+	// The recorded event, built from the same shared builder, agrees.
+	fields := vibeToolFields("github.deploy", input, nil)
+	eventMCP, ok := fields["mcp"].(map[string]interface{})
+	if !ok || eventMCP["server"] != "github" || eventMCP["tool"] != "deploy" {
+		t.Fatalf("event mcp = %v, want server github and tool deploy from the name", fields["mcp"])
+	}
+}
+
 // A completed edit carries the diff built from the write's own arguments.
 func TestVibeEventPostToolEditRecordsDiff(t *testing.T) {
 	logPath := vibeTestLog(t)

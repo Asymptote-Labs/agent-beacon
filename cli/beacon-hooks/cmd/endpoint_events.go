@@ -678,16 +678,14 @@ func mcpToolFields(toolName string, toolInput, toolResponse map[string]interface
 		tool = junieMCPTool(toolName)
 	}
 	if hasVibeConnectorTool {
-		// Split `<group>.<tool>` through the adapter's own reader rather than the shared derivation
-		// below, which recognizes only `mcp__`/`mcp:` and would leave both halves blank.
-		if derivedServer, derivedTool, _ := vibeConnectorTool(toolName); server == "" || tool == "" {
-			if server == "" {
-				server = derivedServer
-			}
-			if tool == "" {
-				tool = derivedTool
-			}
-		}
+		// The `<group>.<tool>` name is authoritative: the group is the connector (the MCP server) and
+		// the rest is the tool. Take both unconditionally and ignore any same-named `server`/`tool`
+		// argument, which is the connector's own input data, not its identity -- the same choice the
+		// Auggie branch just below makes. Filling only the empty halves would let a connector argument
+		// such as `server: "prod"` on `github.deploy` be recorded as mcp.server, so a rule on
+		// mcp.server would miss and telemetry would name the wrong server. The shared derivation below
+		// recognizes only `mcp__`/`mcp:` and would leave both halves blank.
+		server, tool, _ = vibeConnectorTool(toolName)
 	}
 	if hasAuggieMCPCall {
 		// The envelope's answer replaces whatever the call's own arguments named: an MCP tool's
