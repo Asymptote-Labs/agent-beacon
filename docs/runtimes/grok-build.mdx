@@ -24,6 +24,8 @@ Grok Build has two local collection paths:
 - Live hooks: Grok invokes Beacon's hook adapter from Beacon's owned hook file. The adapter writes normalized endpoint events to the configured runtime JSONL log and can participate in Beacon's external policy seam.
 - Session sync: `beacon endpoint grok sync` reads committed sessions under `~/.grok/sessions/<url-escaped-working-directory>/<session-id>` and writes endpoint events marked `harness.collection_method=poll`. This backfills historical or unhooked sessions after Grok has written them, so it cannot hold, allow, or deny a tool call.
 
+Grok Build's CLI also runs the hooks in `~/.claude/settings.json` and `~/.cursor/hooks.json`, so with Beacon installed for Claude Code it runs Beacon's Claude Code hook for every Grok session. `beacon-hooks` recognizes those runs by `GROK_HOOK_EVENT`, which Grok's hook runner sets on every hook it starts, and records them as `grok`. When Beacon's own Grok hook file already records the same event, the Claude Code or Cursor copy writes nothing and asks no policy provider, so each event is recorded once. A user-level hook file always counts; the workspace's `.grok/hooks` file counts only once the folder is trusted in `~/.grok/trusted_folders.toml` (`/hooks-trust`), since Grok skips project hooks until then.
+
 ## Discovery and status
 
 Beacon checks for its managed Grok hook file at `~/.grok/hooks/beacon-endpoint.json` for user-level installs or `./.grok/hooks/beacon-endpoint.json` for project-level installs.
