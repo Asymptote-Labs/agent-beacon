@@ -18,11 +18,31 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/netproxy/adapter"
 	obs "github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/runtimelog"
 )
 
 // answerLimit is how much of an answer an event keeps: 16 KB, as the collector keeps for a browser
 // chat answer, since the answer is what a chat event is about.
 const answerLimit = 16 * 1024
+
+// unrecordedEvery is how often a proxy.chat_unrecorded event is written for one app and reason:
+// once a vendor changes its format, every turn fails to read, and one event an hour says so.
+const unrecordedEvery = time.Hour
+
+// RuntimeLog is an io.Writer that appends each Write, one event line, to the runtime log at Path,
+// as the collector does: under the log's lock, rotated past RotateBytes, with the file modes of
+// the log's access mode.
+type RuntimeLog struct {
+	Path        string
+	RotateBytes int64
+}
+
+func (l RuntimeLog) Write(p []byte) (int, error) {
+	if err := runtimelog.Append(l.Path, p, l.RotateBytes, runtimelog.DefaultRotateArchives); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
 
 // Config configures a Writer.
 type Config struct {
@@ -34,27 +54,43 @@ type Config struct {
 	Logger *slog.Logger
 	// Queue is how many events may wait to be written before new ones are dropped. Zero is 1024.
 	Queue int
+	// Excerpts keeps, for each text the log cuts, the excerpts the active rules would match on.
+	// Nil keeps none.
+	Excerpts *obs.Excerpter
+	// Now is the clock for Beacon's own events; nil is time.Now.
+	Now func() time.Time
 }
 
 // Writer writes the events for the turns it is given. It is an adapter.Sink.
 type Writer struct {
-	out     io.Writer
-	names   func(string) string
-	log     *slog.Logger
-	queue   chan obs.Event
-	done    chan struct{}
-	seq     obs.Sequencer
-	dropped atomic.Uint64
+	out      io.Writer
+	names    func(string) string
+	log      *slog.Logger
+	excerpts *obs.Excerpter
+	now      func() time.Time
+	queue    chan obs.Event
+	done     chan struct{}
+	seq      obs.Sequencer
+	dropped  atomic.Uint64
 
 	mu     sync.RWMutex // held to send on queue, and to close it
 	closed bool
+
+	unrecordedMu sync.Mutex
+	unrecorded   map[string]time.Time // when each app and reason was last reported
 }
 
 // New starts a Writer. Close stops it.
 func New(cfg Config) *Writer {
-	w := &Writer{out: cfg.Out, names: cfg.Names, log: cfg.Logger, done: make(chan struct{})}
+	w := &Writer{
+		out: cfg.Out, names: cfg.Names, log: cfg.Logger, excerpts: cfg.Excerpts, now: cfg.Now,
+		done: make(chan struct{}), unrecorded: map[string]time.Time{},
+	}
 	if w.log == nil {
 		w.log = slog.New(slog.DiscardHandler)
+	}
+	if w.now == nil {
+		w.now = time.Now
 	}
 	n := cfg.Queue
 	if n <= 0 {
@@ -73,6 +109,43 @@ func (w *Writer) Reply(src adapter.Source, r adapter.Reply) {
 	for _, ev := range ReplyEvents(src, r) {
 		w.enqueue(ev)
 	}
+}
+
+// Unrecorded queues a proxy.chat_unrecorded event for a chat request or reply an adapter could not
+// read, at most once an hour for each app and reason.
+func (w *Writer) Unrecorded(src adapter.Source, why string) {
+	now := w.now()
+	key := src.Harness + "\x00" + src.Peer.Executable + "\x00" + why
+	w.unrecordedMu.Lock()
+	last, seen := w.unrecorded[key]
+	if seen && now.Sub(last) < unrecordedEvery {
+		w.unrecordedMu.Unlock()
+		return
+	}
+	if len(w.unrecorded) >= 256 {
+		clear(w.unrecorded) // a bound, not a cache: an app reported again early is harmless
+	}
+	w.unrecorded[key] = now
+	w.unrecordedMu.Unlock()
+
+	ev := systemEvent(src, obs.ActionProxyChatUnrecorded, now)
+	ev.Error = &obs.ErrorInfo{Type: why}
+	ev.Message = "a chat on " + src.Host + " went through beacon-netd unrecorded: " + why
+	w.enqueue(ev)
+}
+
+// Bypassed queues the proxy.bypassed event for an app that refused the proxy's certificate: its
+// traffic to src.Host is tunneled without being read until the bypass expires.
+func (w *Writer) Bypassed(src adapter.Source, until time.Duration) {
+	ev := systemEvent(src, obs.ActionProxyBypassed, w.now())
+	ev.Error = &obs.ErrorInfo{Type: "certificate_refused"}
+	program := src.Peer.Executable
+	if program == "" {
+		program = "an app"
+	}
+	ev.Message = program + " refused beacon-netd's certificate for " + src.Host +
+		"; its chats there are not recorded for " + until.String()
+	w.enqueue(ev)
 }
 
 // Dropped is how many events were dropped because the queue was full.
@@ -126,7 +199,9 @@ func (w *Writer) run() {
 // and named by the id derived from its content.
 func (w *Writer) line(ev obs.Event) ([]byte, error) {
 	ev.Sequence = w.seq.Next()
-	ev = obs.SanitizeEventWith(ev, obs.DefaultMaxEventBytes, obs.EventSanitizeOptions{RedactSecrets: true, GenAIOutputLimit: answerLimit})
+	ev = obs.SanitizeEventWith(ev, obs.DefaultMaxEventBytes, obs.EventSanitizeOptions{
+		RedactSecrets: true, GenAIOutputLimit: answerLimit, Excerpts: w.excerpts,
+	})
 	if err := ev.Validate(); err != nil {
 		return nil, err
 	}
@@ -175,6 +250,35 @@ func ReplyEvents(src adapter.Source, r adapter.Reply) []obs.Event {
 	return append(out, ev)
 }
 
+// systemEvent is the base of Beacon's own events about the proxy: about an app's connection rather
+// than a turn, so with no session.
+func systemEvent(src adapter.Source, action string, t time.Time) obs.Event {
+	ev := obs.NewEvent(obs.NewEventOptions{
+		Action:   action,
+		Category: "system",
+		Severity: obs.SeverityLow,
+		Harness: obs.HarnessInfo{
+			Name:             src.Harness,
+			ExecutablePath:   src.Peer.Executable,
+			CollectionMethod: obs.CollectionMethodProxy,
+		},
+		Fidelity: obs.FidelityObserved,
+	})
+	ev.Event.Kind = "beacon_system"
+	ev.Timestamp = obs.FormatTimestamp(t)
+	ev.User = obs.UserInfo{UID: src.Peer.UID}
+	ev.Raw = map[string]interface{}{"proxy": proxyRaw(src)}
+	return ev
+}
+
+func proxyRaw(src adapter.Source) map[string]interface{} {
+	raw := map[string]interface{}{"host": src.Host}
+	if src.Peer.PID > 0 {
+		raw["pid"] = src.Peer.PID
+	}
+	return raw
+}
+
 // base is what every event of a turn carries.
 func base(src adapter.Source, action, category, conversation, promptID, model string, t time.Time) obs.Event {
 	ev := obs.NewEvent(obs.NewEventOptions{
@@ -204,10 +308,6 @@ func base(src adapter.Source, action, category, conversation, promptID, model st
 		ev.GenAI.Request = &obs.GenAIRequestInfo{Model: model}
 		ev.Model, _ = obs.SplitModelProvider(model)
 	}
-	proxyRaw := map[string]interface{}{"host": src.Host}
-	if src.Peer.PID > 0 {
-		proxyRaw["pid"] = src.Peer.PID
-	}
-	ev.Raw = map[string]interface{}{"proxy": proxyRaw}
+	ev.Raw = map[string]interface{}{"proxy": proxyRaw(src)}
 	return ev
 }

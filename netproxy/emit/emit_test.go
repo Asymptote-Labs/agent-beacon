@@ -170,3 +170,59 @@ func TestAFullQueueDropsRatherThanBlocks(t *testing.T) {
 		t.Fatalf("wrote %d and dropped %d of 51 events", out.n, w.Dropped())
 	}
 }
+
+// Beacon's own events about the proxy: a refused certificate, and chat traffic that could not be
+// read, the latter at most once an hour per app and reason.
+func TestSystemEvents(t *testing.T) {
+	now := clock
+	var buf bytes.Buffer
+	w := New(Config{Out: &buf, Now: func() time.Time { return now }})
+	w.Bypassed(src, 24*time.Hour)
+	w.Unrecorded(src, adapter.WhyUnreadable)
+	w.Unrecorded(src, adapter.WhyUnreadable) // within the hour: not again
+	w.Unrecorded(src, adapter.WhyUnsupportedEncoding)
+	now = now.Add(unrecordedEvery + time.Minute)
+	w.Unrecorded(src, adapter.WhyUnreadable)
+	w.Close()
+
+	var got []string
+	sc := bufio.NewScanner(&buf)
+	for sc.Scan() {
+		var ev obs.Event
+		if err := json.Unmarshal(sc.Bytes(), &ev); err != nil {
+			t.Fatal(err)
+		}
+		if err := ev.Validate(); err != nil {
+			t.Errorf("%s: %v", ev.Event.Action, err)
+		}
+		if ev.Event.Kind != "beacon_system" || ev.Event.Category != "system" || ev.Harness.CollectionMethod != "proxy" ||
+			ev.User.UID != "501" || ev.Session != nil || !obs.IsBeaconOnlyAction(ev.Event.Action) {
+			t.Errorf("%s: %+v", ev.Event.Action, ev)
+		}
+		got = append(got, ev.Event.Action+":"+ev.Error.Type)
+	}
+	want := "proxy.bypassed:certificate_refused,proxy.chat_unrecorded:unreadable," +
+		"proxy.chat_unrecorded:unsupported_encoding,proxy.chat_unrecorded:unreadable"
+	if strings.Join(got, ",") != want {
+		t.Fatalf("events %v\nwant %s", got, want)
+	}
+}
+
+// The runtime-log sink appends each event as one line, under the log's lock, as the collector does.
+func TestRuntimeLogSink(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "logs", "runtime.jsonl")
+	w := New(Config{Out: RuntimeLog{Path: path, RotateBytes: 10 << 20}})
+	w.Prompt(src, prompt)
+	w.Reply(src, reply)
+	w.Close()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := bytes.Count(data, []byte("\n")); n != 5 {
+		t.Fatalf("log holds %d lines, want 5", n)
+	}
+	if _, err := os.Stat(path + ".lock"); err != nil {
+		t.Fatalf("no lock file beside the log: %v", err)
+	}
+}
