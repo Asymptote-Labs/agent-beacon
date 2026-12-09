@@ -100,6 +100,7 @@ Optional network behavior is customer configured:
 | Endpoint self-update | Optional updater mode fetches the release manifest and signed package assets when manually invoked or explicitly enabled |
 | Customer-managed forwarding | Customer shipper, agent, or SIEM pipeline reads local JSONL |
 | Beacon Cloud ingest (opt-in) | In user mode, `beacon endpoint connect` uses the signed-in CLI account to authorize a separate per-device key; system mode uses browser approval. A Vector forwarder posts runtime and inventory JSONL over HTTPS to Beacon's ingest service; the device is revocable from the dashboard, effective within about a minute |
+| [`beacon-netd` network proxy](/runtimes/network-proxy) (opt-in, macOS) | Off until an administrator runs `sudo beacon endpoint proxy enable --system`. It points each network service's automatic proxy configuration at `127.0.0.1:8899` for `claude.ai` only, completes those TLS connections with a certificate authority created and trusted on the Mac, and relays them to claude.ai over its own connection. It makes no request of its own, and every other site connects directly |
 
 Beacon itself does not store Elastic cluster URLs or credentials, Datadog API keys or site configuration, Sumo Source URLs, tokens, collector configuration, or Rapid7 webhook URLs. Splunk HEC and Falcon LogScale HEC tokens are stored only in local collector configuration when those optional destinations are enabled. The Beacon device key is stored only in `asymptote/vector-secrets.json` (mode `0600`, inside a `0700` directory) under the endpoint base directory, read by Vector through its secret backend; `config.json` holds only the non-secret device and organization ids, and the key is never printed by any command.
 
@@ -111,6 +112,8 @@ local-only.
 ## Uninstall guarantees
 
 `beacon endpoint uninstall` unloads the local Beacon service and removes managed endpoint files. Beacon removes files listed in its install manifest, including managed config, collector config, and service files. Unless `--keep-logs` is set, it also removes the configured runtime JSONL log. A connected endpoint's Beacon forwarder service and `asymptote/` directory (Vector config, buffer, enrollment record, device key) are removed too, except that `--keep-config` keeps the enrollment record and device key; `beacon endpoint disconnect` does only that part.
+
+When the [network proxy](/runtimes/network-proxy) is on, uninstall also turns it off, with `--keep-config` too: it puts back each network service's proxy configuration, removes `beacon-netd`'s launchd job and state, and removes Beacon Local CA and its trust from the System keychain.
 
 Use retention flags when you intentionally want to preserve evidence or configuration:
 

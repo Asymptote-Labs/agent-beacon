@@ -10,7 +10,7 @@ Beacon collects Claude.ai chat telemetry through the optional [browser extension
 Support is in beta. The claude.ai chat API is private and undocumented, so a change on the site can interrupt capture until the adapter is updated.
 
 <Note>
-On a Mac with a system install, [`beacon-netd`](/runtimes/network-proxy) records claude.ai in every browser, Safari included, and the Claude desktop app, with nothing installed in the browser. Use either it or the extension for claude.ai, or each turn is recorded twice.
+On a Mac with a system install, [`beacon-netd`](/runtimes/network-proxy) records claude.ai in Safari, Chrome and the other Chromium browsers, and the Claude desktop app, with nothing installed in the browser. Use either it or the extension for claude.ai, or each turn is recorded twice. Firefox is the exception: `beacon-netd` can read it only once `security.enterprise_roots.enabled` is set, so keep the extension in Firefox until then.
 </Note>
 
 ## Prerequisites

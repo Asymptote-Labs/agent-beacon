@@ -75,7 +75,7 @@ Both sites are collected by one optional extension, with one build for Chromium 
 
 | Agent harness | Collection path | Telemetry coverage |
 |----------------|-----------------|--------------------|
-| [Claude desktop](/runtimes/network-proxy) (beta, macOS) | `beacon-netd`, Beacon's network proxy, reading the app's own traffic to claude.ai | Prompt, reasoning summary, tool call, and assistant response telemetry from the Claude desktop app and from claude.ai in any browser, attributed to the account and app that sent it. No token usage, which the traffic does not carry |
+| [Claude desktop](/runtimes/network-proxy) (beta, macOS) | `beacon-netd`, Beacon's network proxy, reading the app's own traffic to claude.ai | Prompt, reasoning summary, tool call, and assistant response telemetry from the Claude desktop app and from claude.ai in Safari and Chromium browsers (Firefox needs a setting), attributed to the account and app that sent it. No token usage, which the traffic does not carry |
 
 `beacon-netd` is off until an administrator turns it on, and records every account on the Mac. See [Claude desktop (network proxy)](/runtimes/network-proxy) for what it records that the other paths miss.
 

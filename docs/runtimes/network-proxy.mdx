@@ -11,9 +11,9 @@ Those are often the conversations where the most sensitive material goes, and Be
 
 ## What beacon-netd does
 
-`beacon-netd` is Beacon's network proxy for macOS. It records the conversations people have with Claude in the Claude desktop app and on claude.ai in any browser, by reading them from the network connection the app already makes. Each turn becomes prompt, reasoning, tool and reply events in Beacon's runtime log, next to everything else Beacon records, attributed to the Mac account and the app that sent it.
+`beacon-netd` is Beacon's network proxy for macOS. It records the conversations people have with Claude in the Claude desktop app and on claude.ai in the browser, by reading them from the network connection the app already makes. Each turn becomes prompt, reasoning, tool and reply events in Beacon's runtime log, next to everything else Beacon records, attributed to the Mac account and the app that sent it.
 
-It is one switch for the whole Mac: every browser, every account, nothing to install in the apps.
+It is one switch for the whole Mac: Safari and every Chromium browser, every account, nothing to install in the apps. Firefox needs one setting (see [Limits](#limits)).
 
 `beacon-netd` only records. It never blocks or changes a conversation, and apps work the same with it on or off. To control what people can do with AI tools, such as blocking an action before it happens, see [policy enforcement](https://docs.asymptotelabs.ai/manage/policy-enforcement) in Asymptote's enterprise platform, or [contact us](https://asymptotelabs.ai/contact).
 
