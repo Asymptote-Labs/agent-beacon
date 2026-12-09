@@ -1,6 +1,7 @@
 package asymptoteobserve
 
 import (
+	"slices"
 	"strings"
 	"unicode"
 )
@@ -36,7 +37,7 @@ func RenderLearningSkill(candidate LearningCandidateV1, memory LearningMemoryV1)
 	b.WriteString("---\n\n")
 	b.WriteString("# " + memory.Title + "\n\n")
 	if memory.Applicability != "" {
-		b.WriteString("Use this skill " + skillTrailingPeriod(memory.Applicability) + "\n\n")
+		b.WriteString("Use this skill " + skillTrailingPeriod(skillClause(memory.Applicability)) + "\n\n")
 	}
 	b.WriteString("## Guidance\n\n")
 	b.WriteString(strings.TrimSpace(memory.Body))
@@ -98,12 +99,34 @@ const maxLearningSkillDescription = 1024
 func learningSkillDescription(memory LearningMemoryV1) string {
 	description := skillTrailingPeriod(skillFirstSentence(memory.Title))
 	if applies := strings.Join(strings.Fields(memory.Applicability), " "); applies != "" {
-		description += " Use " + skillTrailingPeriod(applies)
+		description += " Use " + skillTrailingPeriod(skillClause(applies))
 	}
 	if runes := []rune(description); len(runes) > maxLearningSkillDescription {
 		description = strings.TrimSpace(string(runes[:maxLearningSkillDescription-1])) + "…"
 	}
 	return description
+}
+
+// skillClauseOpeners are the words an applicability starts with when it is written as a clause
+// ("when the build fails"). Beacon's own default applicability starts with a capital "When".
+var skillClauseOpeners = []string{"when", "whenever", "before", "after", "if", "while", "during", "once", "unless"}
+
+// skillClause lowercases a capitalized clause opener at the start of an applicability, which the
+// skill writes after "Use" and "Use this skill", so "When a future agent ..." does not put a
+// capital mid-sentence. Any other first word, such as a name or an acronym, keeps its case.
+func skillClause(value string) string {
+	value = strings.TrimSpace(value)
+	end := strings.IndexFunc(value, func(r rune) bool { return !unicode.IsLetter(r) })
+	if end < 0 {
+		end = len(value)
+	}
+	word, lower := value[:end], strings.ToLower(value[:end])
+	// Only a title-cased opener ("When"): one already lowercase needs nothing, and "WHEN" is
+	// left as the writer chose.
+	if !slices.Contains(skillClauseOpeners, lower) || word[1:] != lower[1:] {
+		return value
+	}
+	return lower + value[end:]
 }
 
 func skillYAMLQuote(value string) string {
