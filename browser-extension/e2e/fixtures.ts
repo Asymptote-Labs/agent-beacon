@@ -46,6 +46,7 @@ export const test = base.extend<Fixtures>({
       `MAP claude.ai:443 127.0.0.1:${replay.port}`,
       `MAP chatgpt.com:443 127.0.0.1:${replay.port}`,
       `MAP chat.openai.com:443 127.0.0.1:${replay.port}`,
+      `MAP www.perplexity.ai:443 127.0.0.1:${replay.port}`,
     ].join(', ');
 
     const context = await chromium.launchPersistentContext('', {

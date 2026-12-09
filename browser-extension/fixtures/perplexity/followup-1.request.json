@@ -1,0 +1,14 @@
+{
+  "query_str": "What causes ocean tides?",
+  "params": {
+    "model_preference": "turbo",
+    "mode": "copilot",
+    "search_focus": "internet",
+    "sources": [
+      "web"
+    ],
+    "query_source": "home",
+    "version": "2.18",
+    "frontend_uuid": "00000000-0000-4000-8000-000000000045"
+  }
+}

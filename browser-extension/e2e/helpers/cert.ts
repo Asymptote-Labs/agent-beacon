@@ -1,5 +1,5 @@
 // Generates a throwaway self-signed cert (via openssl) covering the chat-site
-// hostnames, so the replay server can answer https://claude.ai / https://chatgpt.com
+// hostnames, so the replay server can answer https://claude.ai / https://chatgpt.com / https://www.perplexity.ai
 // after --host-resolver-rules maps those hosts to it. Test-only; never trusted
 // beyond the automation Chromium launched with --ignore-certificate-errors.
 
@@ -22,7 +22,7 @@ export function getTestCert(): { key: string; cert: string } {
     '-days', '3',
     '-subj', '/CN=claude.ai',
     '-addext',
-    'subjectAltName=DNS:claude.ai,DNS:chatgpt.com,DNS:chat.openai.com,DNS:localhost,IP:127.0.0.1',
+    'subjectAltName=DNS:claude.ai,DNS:chatgpt.com,DNS:chat.openai.com,DNS:www.perplexity.ai,DNS:localhost,IP:127.0.0.1',
   ]);
   cached = { key: readFileSync(keyPath, 'utf8'), cert: readFileSync(certPath, 'utf8') };
   return cached;
