@@ -4,9 +4,10 @@
 conversations desktop AI apps (Claude desktop, Granola, and AI chat sites in any browser) have
 with their servers, for apps that offer Beacon no hooks, plugin or session store to read.
 
-It is in development and not shipped in any Beacon package. This build reads Claude chats, from
-the Claude desktop app and from claude.ai in a browser, and writes Beacon events as JSON lines to
-a file or stdout. It does not write to Beacon's log or install anything yet.
+It reads Claude chats, from the Claude desktop app and from claude.ai in a browser, and writes
+Beacon events. Installed, it runs as a root launchd daemon from a settings file and appends to
+Beacon's runtime log; run by hand, it is a development build that writes events to a file or
+stdout.
 
 ## How it works
 
@@ -49,9 +50,16 @@ a file or stdout. It does not write to Beacon's log or install anything yet.
   `harness.collection_method` `proxy`, the account that owns the connection as `user`, and the
   conversation as the session. Never headers, cookies or whole bodies. Writing happens apart from
   the relay, so a slow disk drops events rather than slowing apps down.
+- **Its port.** Installed, launchd binds the port as root and holds it for as long as the job is
+  loaded; beacon-netd takes the socket over when it starts (`launchd/`). The proxy settings of
+  every account point at that port, so it is never free for another account to take, not even
+  while beacon-netd restarts or is upgraded.
+- **Unread traffic is recorded too.** An app refusing the certificate is a `proxy.bypassed` event,
+  and chat traffic an adapter cannot read is a `proxy.chat_unrecorded` event (at most one an hour
+  per app and reason), so a gap in what is recorded shows in the log.
 - **Bypass.** When an app refuses the proxy's certificate (it pins the vendor's own, or has not
-  picked up the local CA yet), that host is tunneled without decryption for that app for 24 hours.
-  Other apps on the same host are still read. Only the TLS alerts that reject a certificate count;
+  picked up the local CA yet), that host is tunneled without decryption for that app, run by that
+  account, for 24 hours. Other apps, and the same app run by other accounts, are still read. Only the TLS alerts that reject a certificate count;
   a client that hangs up or fails for another reason does not.
 
 ## Layout
@@ -66,9 +74,30 @@ a file or stdout. It does not write to Beacon's log or install anything yet.
 | `adapter/claude/` | Claude chats from claude.ai traffic |
 | `policy/` | Where a build could refuse a prompt; `AllowAll` here |
 | `emit/` | Beacon events for each turn, written as JSON lines |
-| `cmd/beacon-netd/` | Development daemon |
+| `launchd/` | Takes over the socket launchd holds for the job |
+| `cmd/beacon-netd/` | The daemon: installed (`--config`, `init`) or for development (flags) |
 | `internal/` | Made-up claude.ai traffic and a fake claude.ai, for tests |
 | `e2e/` | The real proxy between real TLS clients and fake upstream servers on loopback |
+
+## Installed
+
+`beacon endpoint proxy` writes a settings file and runs `beacon-netd init --config <file>`, which
+creates the CA for the listed hosts and prints its certificate's path and fingerprints for the
+CLI to trust. The launchd job then runs `beacon-netd --config <file>`:
+
+```json
+{
+  "hosts": ["claude.ai"],
+  "ca_dir": "/Library/Application Support/Beacon/Endpoint/netd/ca",
+  "log_path": "/var/log/beacon-agent/runtime.jsonl",
+  "excerpt_plan": "/Library/Application Support/Beacon/Endpoint/rules/.excerpt-plan-2.json",
+  "launchd_socket": "Listener"
+}
+```
+
+`rotate_bytes` and `listen` (an address to bind when there is no launchd socket) are optional.
+Unknown fields are refused, so a file from a newer CLI fails rather than running with parts
+ignored.
 
 ## Trying it on a Mac
 

@@ -22,6 +22,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"mime"
@@ -189,20 +190,20 @@ func (a *Adapter) Open(x *proxy.Exchange) proxy.Flow {
 	return nil
 }
 
-// source names the app behind an exchange: the Claude desktop app when the program is inside it,
-// otherwise claude.ai in a browser (or anything else that loads the site).
 func source(x *proxy.Exchange) adapter.Source {
+	src := Source(x.Host, x.Peer)
+	src.ClientVersion = x.Request.Header.Get("Anthropic-Client-Version")
+	return src
+}
+
+// Source names the app behind a connection to claude.ai: the Claude desktop app when the program
+// is inside it, otherwise claude.ai in a browser (or anything else that loads the site).
+func Source(host string, peer proxy.Peer) adapter.Source {
 	harness := "claude_web"
-	if attribution.App(x.Peer.Executable) == "Claude" {
+	if attribution.App(peer.Executable) == "Claude" {
 		harness = "claude_desktop"
 	}
-	return adapter.Source{
-		Harness:       harness,
-		Provider:      "anthropic",
-		Host:          x.Host,
-		Peer:          x.Peer,
-		ClientVersion: x.Request.Header.Get("Anthropic-Client-Version"),
-	}
+	return adapter.Source{Harness: harness, Provider: "anthropic", Host: host, Peer: peer}
 }
 
 // actionFlow reads one PerformAction request before it is forwarded.
@@ -216,9 +217,19 @@ func (f *actionFlow) Check(body []byte) *http.Response {
 	msg, err := unary(f.x.Request.Header, body)
 	if err != nil {
 		f.a.log.Debug("claude: PerformAction not read", "exchange", f.x.ID, "err", err)
+		f.a.sink.Unrecorded(source(f.x), why(err))
 		return nil
 	}
 	return f.a.action(f.x, msg)
+}
+
+// why classifies an error reading a call for adapter.Sink.Unrecorded.
+func why(err error) string {
+	var e errEncoding
+	if errors.As(err, &e) || errors.Is(err, wire.ErrUnsupported) {
+		return adapter.WhyUnsupportedEncoding
+	}
+	return adapter.WhyUnreadable
 }
 
 // unary decodes a unary Connect request body: a protobuf message, compressed only by the HTTP
@@ -241,7 +252,7 @@ func unary(h http.Header, body []byte) (wire.Message, error) {
 			return nil, errNotRead("request expands past the limit")
 		}
 	default:
-		return nil, errNotRead("content encoding " + enc)
+		return nil, errEncoding(enc)
 	}
 	msg := wire.Message(body)
 	if !msg.Valid() {
@@ -253,6 +264,11 @@ func unary(h http.Header, body []byte) (wire.Message, error) {
 type errNotRead string
 
 func (e errNotRead) Error() string { return "claude: " + string(e) }
+
+// errEncoding is a body compressed with an encoding the adapter does not decode.
+type errEncoding string
+
+func (e errEncoding) Error() string { return "claude: content encoding " + string(e) }
 
 // action reads a PerformAction request and, for a message being sent, starts its turn and asks the
 // policy about it.
@@ -390,6 +406,7 @@ func (f *timelineFlow) Response(resp *http.Response) {
 	}
 	if enc := resp.Header.Get("Content-Encoding"); enc != "" && enc != "identity" {
 		f.a.log.Debug("claude: StreamTimeline not read", "exchange", f.x.ID, "content_encoding", enc)
+		f.a.sink.Unrecorded(source(f.x), adapter.WhyUnsupportedEncoding)
 		return
 	}
 	f.stream = &wire.StreamReader{Gzip: resp.Header.Get("Connect-Content-Encoding") == "gzip"}
@@ -401,6 +418,7 @@ func (f *timelineFlow) ResponseBody(p []byte) {
 	}
 	if err := f.stream.Feed(p, f.a.timeline); err != nil {
 		f.a.log.Debug("claude: StreamTimeline no longer read", "exchange", f.x.ID, "err", err)
+		f.a.sink.Unrecorded(source(f.x), why(err))
 		f.stream = nil
 	}
 }

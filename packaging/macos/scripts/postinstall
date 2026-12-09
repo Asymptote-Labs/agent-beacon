@@ -145,6 +145,12 @@ if command -v launchctl >/dev/null 2>&1; then
   # is set up. Non-fatal: a rejected config keeps the old one.
   "${BEACON_BIN:-/opt/beacon/bin/beacon}" endpoint sentinel forwarder reconcile --system || \
     echo "Warning: Sentinel forwarder not reconciled (endpoint is installed and running)" >&2
+  # beacon-netd, where `beacon endpoint proxy enable` turned it on, gets this version's settings and
+  # is restarted in place onto the binary this package installed. Its job stays loaded throughout,
+  # so launchd keeps holding the port every account's proxy settings point at. It never changes
+  # trust or proxy settings, and is a no-op where beacon-netd is not enabled. Non-fatal.
+  "${BEACON_BIN:-/opt/beacon/bin/beacon}" endpoint proxy reconcile --system || \
+    echo "Warning: beacon-netd not reconciled (endpoint is installed and running)" >&2
 fi
 
 exit 0

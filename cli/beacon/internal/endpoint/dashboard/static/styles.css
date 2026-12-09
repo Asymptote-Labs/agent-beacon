@@ -2139,6 +2139,7 @@ body[data-page="session-detail"] .drawer pre {
 }
 
 .range-pills span,
+.range-pills button,
 .inventory-tabs a {
   display: inline-flex;
   align-items: center;
@@ -2155,10 +2156,17 @@ body[data-page="session-detail"] .drawer pre {
 }
 
 .range-pills span.active,
+.range-pills button.active,
+.range-pills button:hover,
 .inventory-tabs a:hover {
   border-color: rgba(3, 106, 162, 0.22);
   background: var(--accent-soft);
   color: var(--accent);
+}
+
+.range-pills button {
+  cursor: pointer;
+  font-family: inherit;
 }
 
 .inventory-tabs {
