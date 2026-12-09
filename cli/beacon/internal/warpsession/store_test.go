@@ -122,23 +122,35 @@ func TestStoreToleratesMissingOptionalColumns(t *testing.T) {
 	}
 }
 
-func TestStoresReadAConversationFromTheFirstDatabaseThatHasIt(t *testing.T) {
+// A conversation in more than one database is read from the copy modified last, where the latest
+// activity went; a tie goes to the store listed first.
+func TestStoresReadAConversationFromItsMostRecentlyModifiedCopy(t *testing.T) {
 	root := t.TempDir()
 	app := newWarpDB(t, filepath.Join(root, "warp-terminal"))
 	cli := newWarpDB(t, filepath.Join(root, "warp-terminal", "tui"))
-	app.conversation(t, "shared", `{}`, "", at(0))
-	cli.conversation(t, "shared", `{}`, "", at(50))
+	app.conversation(t, "continued-in-cli", `{}`, "", at(0))
+	cli.conversation(t, "continued-in-cli", `{}`, "", at(50))
+	app.conversation(t, "continued-in-app", `{}`, "", at(70))
+	cli.conversation(t, "continued-in-app", `{}`, "", at(20))
+	app.conversation(t, "tied", `{}`, "", at(30))
+	cli.conversation(t, "tied", `{}`, "", at(30))
 	cli.conversation(t, "cli-only", `{}`, "", at(10))
-	refs, err := NewStores(app.path, cli.path).List()
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := map[string]string{}
-	for _, ref := range refs {
-		got[ref.ID] = ref.DBPath
-	}
-	if len(refs) != 2 || got["shared"] != app.path || got["cli-only"] != cli.path {
-		t.Fatalf("refs = %v", got)
+	for _, order := range [][]string{{app.path, cli.path}, {cli.path, app.path}} {
+		refs, err := NewStores(order...).List()
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := map[string]SessionRef{}
+		for _, ref := range refs {
+			got[ref.ID] = ref
+		}
+		if len(refs) != 4 || got["continued-in-cli"].DBPath != cli.path || got["continued-in-app"].DBPath != app.path ||
+			got["tied"].DBPath != order[0] || got["cli-only"].DBPath != cli.path {
+			t.Fatalf("stores %v: refs = %+v", order, got)
+		}
+		if got["continued-in-cli"].ModTimeUnixMS != at(50).UnixMilli() || got["continued-in-app"].ModTimeUnixMS != at(70).UnixMilli() {
+			t.Fatalf("stores %v: modification times = %+v", order, got)
+		}
 	}
 }
 

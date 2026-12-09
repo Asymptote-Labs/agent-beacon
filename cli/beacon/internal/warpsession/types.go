@@ -110,6 +110,8 @@ type Stats struct {
 // MappedEvent is one event mapped from a conversation.
 type MappedEvent struct {
 	Event schema.Event
-	// MessageID is the message the event was mapped from, empty for session.started.
+	// MessageID is the message the event was mapped from, and TaskID the task that holds it; both
+	// are empty for session.started.
 	MessageID string
+	TaskID    string
 }

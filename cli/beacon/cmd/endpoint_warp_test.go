@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/harness"
 	"os"
 	"path/filepath"
 	"strings"
@@ -189,4 +190,27 @@ func TestWarpStatePath(t *testing.T) {
 	if got := resolveWarpStatePath("", false); filepath.Base(got) != "warp-state.json" {
 		t.Errorf("system state = %q, want warp-state.json beside the system log", got)
 	}
+}
+
+// Doctor names each sweep-only runtime's own collector.
+func TestDoctorNamesTheWarpSync(t *testing.T) {
+	for name, want := range map[string]string{harness.WarpName: "beacon endpoint warp sync", "fx": "beacon endpoint fx sync"} {
+		h := harness.Harness{Name: name, Capability: "session_log", Detected: true, TelemetryStatus: harness.TelemetryDisabled}
+		if got := harnessAction(h, true); got != want {
+			t.Fatalf("%s: action = %q, want %q", name, got, want)
+		}
+	}
+}
+
+// Warp has no live path, so the scheduled system sweep reads it every run rather than hourly.
+func TestWarpIsReadOnEveryScheduledSweep(t *testing.T) {
+	for _, runner := range endpointBackfillRunners() {
+		if runner.Name == "Warp" {
+			if runner.SQLite {
+				t.Fatal("Warp is throttled to the hourly SQLite copy")
+			}
+			return
+		}
+	}
+	t.Fatal("no Warp runner")
 }

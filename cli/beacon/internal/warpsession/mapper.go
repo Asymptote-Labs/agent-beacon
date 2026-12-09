@@ -241,6 +241,11 @@ func (m *mapper) consume(e entry) {
 			m.emitResult(e, msg.ToolResult)
 		}
 	case KindRequestMetadata:
+		// Usage and the outcome are written while the request streams too, and an event's id does
+		// not change when Warp fills them in, so they wait like the rest of the request.
+		if !m.settled(msg) {
+			return
+		}
 		m.emitRequest(e, msg)
 	}
 }
@@ -580,7 +585,7 @@ func (m *mapper) timeOf(msg Message) time.Time {
 // append names an event by the message it was mapped from and records it.
 func (m *mapper) append(e entry, suffix string, ev schema.Event) {
 	ev.Event.ID = eventID(m.ref.ID, e.msg.ID, suffix)
-	m.out = append(m.out, MappedEvent{Event: ev, MessageID: e.msg.ID})
+	m.out = append(m.out, MappedEvent{Event: ev, MessageID: e.msg.ID, TaskID: e.task.ID})
 }
 
 // eventID names an event by the conversation, the message and which of that message's events it

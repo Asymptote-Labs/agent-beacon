@@ -409,3 +409,44 @@ func i64(p *int64) int64 {
 	}
 	return *p
 }
+
+// A request's usage and outcome are written while it streams, under an id that does not change
+// when Warp fills them in, so they are mapped only once the request is settled.
+func TestMapSessionWaitsForARequestsFinalUsage(t *testing.T) {
+	now := at(100)
+	ref := SessionRef{ID: "conv-u", ModTimeUnixMS: now.UnixMilli()}
+	task := func(meta RequestMetadata) []Task {
+		return []Task{{ID: "t", Messages: []Message{
+			{ID: "q", TaskID: "t", RequestID: "r1", Time: at(0), Kind: KindUserQuery, Query: "go"},
+			{ID: "o1", TaskID: "t", RequestID: "r1", Time: at(1), Kind: KindAgentOutput, Text: "working"},
+			{ID: "meta1", TaskID: "t", RequestID: "r1", Time: at(2), Kind: KindRequestMetadata, Metadata: &meta},
+		}}}
+	}
+	actions := func(mapped []MappedEvent) map[string]schema.Event {
+		out := map[string]schema.Event{}
+		for _, me := range mapped {
+			if me.MessageID == "meta1" {
+				out[me.Event.Event.Action] = me.Event
+			}
+		}
+		return out
+	}
+	partial := RequestMetadata{Incomplete: true, Outcome: 3, Usage: []ModelUsage{{Model: "m", Input: 10, Output: 1, CostCents: 1, HasCost: true}}}
+	if got := actions(MapSession(SessionData{Ref: ref, Tasks: task(partial)}, MapOptions{Now: now})); len(got) != 0 {
+		t.Fatalf("a streaming request mapped %v", got)
+	}
+	final := RequestMetadata{Outcome: 3, Usage: []ModelUsage{{Model: "m", Input: 500, Output: 80, CostCents: 4, HasCost: true}}}
+	busy := actions(MapSession(SessionData{Ref: ref, Tasks: task(final)}, MapOptions{Now: now}))
+	usage, ok := busy["token.usage"]
+	if !ok || i64(usage.GenAI.Usage.InputTokens) != 500 || i64(usage.GenAI.Usage.OutputTokens) != 80 || *usage.GenAI.Usage.CostUSD != 0.04 {
+		t.Fatalf("finished request mapped %+v", busy)
+	}
+	if _, ok := busy["session.error"]; !ok {
+		t.Fatalf("an errored request mapped no error: %v", busy)
+	}
+	// A request Warp never finished is mapped as it stands once the conversation is quiet.
+	quiet := actions(MapSession(SessionData{Ref: ref, Tasks: task(partial)}, MapOptions{Now: now.Add(QuietPeriod)}))
+	if u, ok := quiet["token.usage"]; !ok || i64(u.GenAI.Usage.InputTokens) != 10 {
+		t.Fatalf("quiet = %v", quiet)
+	}
+}

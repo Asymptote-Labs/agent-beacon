@@ -155,11 +155,12 @@ func (s Stores) Paths() []string {
 
 // List returns every conversation across the stores, least recently modified first. A conversation
 // found in more than one database (Warp restores cloud-synced conversations into each client that
-// opens them) is read from the first database that has it, in the order the stores were given: the
-// collector's cursor is keyed by conversation id, so the copy it reads must not change from sweep to
-// sweep.
+// opens them, and a person can go on with it in any of them) is read from the copy modified most
+// recently, the earlier store winning a tie: that is the copy the latest activity went into. Every
+// copy names its messages by the same ids, and the collector names events by them, so reading
+// another copy than last time does not write an action twice.
 func (s Stores) List() ([]SessionRef, error) {
-	seen := map[string]bool{}
+	index := map[string]int{}
 	var refs []SessionRef
 	var errs []error
 	for _, store := range s {
@@ -168,10 +169,13 @@ func (s Stores) List() ([]SessionRef, error) {
 			errs = append(errs, fmt.Errorf("%s: %w", store.DBPath, err))
 		}
 		for _, ref := range listed {
-			if seen[ref.ID] {
+			if i, seen := index[ref.ID]; seen {
+				if ref.ModTimeUnixMS > refs[i].ModTimeUnixMS {
+					refs[i] = ref
+				}
 				continue
 			}
-			seen[ref.ID] = true
+			index[ref.ID] = len(refs)
 			refs = append(refs, ref)
 		}
 	}

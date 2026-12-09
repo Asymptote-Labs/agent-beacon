@@ -1610,10 +1610,13 @@ func harnessAction(h harness.Harness, effectiveUserMode bool) string {
 		return doctorRepairCommand(effectiveUserMode)
 	case "admin_otel":
 		return "beacon endpoint integrations claude-cowork setup"
-	// fx has nothing to install into, so the remedy is to run a collection sweep rather than to
-	// configure the runtime. Pointing at `hooks install` here would name a command that cannot
-	// succeed for this harness.
+	// fx and Warp have nothing to install into, so the remedy is to run that runtime's collection
+	// sweep rather than to configure the runtime. Pointing at `hooks install` here would name a
+	// command that cannot succeed for these harnesses.
 	case "session_log":
+		if h.Name == harness.WarpName {
+			return "beacon endpoint warp sync"
+		}
 		return "beacon endpoint fx sync"
 	// Grok has both paths. This check only runs when neither is carrying telemetry, and the hooks
 	// are the remedy worth naming: they capture live and cover sessions still open, where a sync

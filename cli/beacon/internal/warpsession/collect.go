@@ -14,7 +14,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionwindow"
 )
 
-const StateVersion = 1
+const StateVersion = 2
 
 // stateCheckpointInterval is how often a sweep saves its cursors while it runs, so a first sync
 // over many conversations that is stopped partway does not start again from nothing.
@@ -30,11 +30,20 @@ const stateCheckpointInterval = 5 * time.Second
 type Cursor struct {
 	// UpdatedAtMS is the conversation's last-seen modification time. A conversation whose time has
 	// not moved since every event it maps was written is not read again.
-	UpdatedAtMS int64           `json:"updated_at_ms,omitempty"`
-	Emitted     map[string]bool `json:"emitted,omitempty"`
+	UpdatedAtMS int64 `json:"updated_at_ms,omitempty"`
+	// Emitted holds the id of every event written, with the message it was mapped from, so an id is
+	// forgotten only once Warp no longer holds that message (see collectSession).
+	Emitted map[string]EmittedFrom `json:"emitted,omitempty"`
 	// Pending says the last read held back messages still being written, so the conversation is
 	// read again even if its modification time has not moved.
 	Pending bool `json:"pending,omitempty"`
+}
+
+// EmittedFrom is the message an event was mapped from: its task and its own id, both empty for
+// session.started.
+type EmittedFrom struct {
+	Task    string `json:"t,omitempty"`
+	Message string `json:"m,omitempty"`
 }
 
 type State struct {
@@ -225,14 +234,12 @@ func collectSession(store *Store, ref SessionRef, state *State, opts CollectOpti
 		summary.PendingSessions++
 	}
 	if cursor.Emitted == nil {
-		cursor.Emitted = make(map[string]bool, len(mapped))
+		cursor.Emitted = make(map[string]EmittedFrom, len(mapped))
 	}
 	changed := false
-	live := make(map[string]bool, len(mapped))
 	for _, item := range mapped {
 		id := item.Event.Event.ID
-		live[id] = true
-		if cursor.Emitted[id] {
+		if _, written := cursor.Emitted[id]; written {
 			continue
 		}
 		if err := opts.sink().Emit(item.Event); err != nil {
@@ -242,24 +249,42 @@ func collectSession(store *Store, ref SessionRef, state *State, opts CollectOpti
 			cursor.Pending = true
 			return changed, err
 		}
-		cursor.Emitted[id] = true
+		cursor.Emitted[id] = EmittedFrom{Task: item.TaskID, Message: item.MessageID}
 		summary.EventsEmitted++
 		changed = true
 	}
-	// A read that returned no task at all -- Warp between deleting a conversation's tasks and
-	// writing them again -- keeps the cursor whole rather than forget everything already written.
-	if len(data.Tasks) > 0 {
-		// Ids the conversation no longer produces are dropped, so the cursor stays proportional to
-		// what Warp holds; a rewind, which deletes messages outright, is what makes this matter.
-		for id := range cursor.Emitted {
-			if !live[id] {
-				delete(cursor.Emitted, id)
-			}
-		}
-	}
+	forgetDeletedMessages(cursor, data.Tasks)
 	cursor.UpdatedAtMS = ref.ModTimeUnixMS
 	cursor.Pending = pending
 	return changed, nil
+}
+
+// forgetDeletedMessages drops the ids of events whose message Warp has deleted (a rewind), so the
+// cursor stays proportional to what Warp holds. Only a message missing from a task this read
+// returned counts as deleted. A task the read did not return -- not yet written again after Warp
+// deleted it to save the conversation, or skipped as malformed or oversized -- keeps its ids, and so
+// does a message that is there but maps to nothing for now (a reply streaming again after the
+// conversation changed), since either comes back with the same ids.
+func forgetDeletedMessages(cursor *Cursor, tasks []Task) {
+	held := make(map[string]map[string]bool, len(tasks))
+	for i := range tasks {
+		messages := held[tasks[i].ID]
+		if messages == nil {
+			messages = make(map[string]bool, len(tasks[i].Messages))
+			held[tasks[i].ID] = messages
+		}
+		for _, msg := range tasks[i].Messages {
+			messages[msg.ID] = true
+		}
+	}
+	for id, from := range cursor.Emitted {
+		if from.Message == "" {
+			continue
+		}
+		if messages, read := held[from.Task]; read && !messages[from.Message] {
+			delete(cursor.Emitted, id)
+		}
+	}
 }
 
 func (o CollectOptions) sink() sessionsync.Sink {

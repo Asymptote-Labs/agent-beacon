@@ -154,9 +154,20 @@ func TestCollectOnceForgetsRewoundMessages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	after := len(state.Sessions["conv-1"].Emitted)
-	if after >= before || after != 5 { // session.started, the prompt, reasoning, message and call
-		t.Fatalf("cursor held %d ids before the rewind and %d after", before, after)
+	// The root task's ids are pruned to session.started, the prompt, reasoning, message and call.
+	// The subagent's task is gone as a whole; a task the read does not return keeps its ids, since
+	// that is also how a task Warp has not written back yet looks.
+	childTask := decodeFixture(t, "child.pb").ID
+	after, childIDs := 0, 0
+	for _, from := range state.Sessions["conv-1"].Emitted {
+		if from.Task == childTask {
+			childIDs++
+		} else {
+			after++
+		}
+	}
+	if after >= before || after != 5 || childIDs == 0 {
+		t.Fatalf("cursor held %d ids before the rewind and %d (+%d of the subagent) after", before, after, childIDs)
 	}
 
 	// Messages written after the rewind are new, and are written.
@@ -181,6 +192,87 @@ func TestCollectOnceKeepsTheCursorWhenTasksAreMomentarilyGone(t *testing.T) {
 	f.w.task(t, "conv-1", "task-root", root, at(110))
 	if again := f.collect(t, at(110).Add(time.Hour)); again.EventsEmitted != 0 {
 		t.Fatalf("rewrote %d of %d events after the tasks came back", again.EventsEmitted, first.EventsEmitted)
+	}
+}
+
+// A message released only by the quiet period is held back again when the conversation changes.
+// Its id stays in the cursor meanwhile, so it is not written a second time once the conversation is
+// quiet again.
+func TestCollectOnceKeepsHeldBackMessagesWrittenOnce(t *testing.T) {
+	f := newCollectFixture(t)
+	root, child := readFixture(t, "root.pb"), readFixture(t, "child.pb")
+	f.w.conversation(t, "conv-1", `{}`, "", at(0))
+	f.w.task(t, "conv-1", "task-root", root, at(91))
+	f.w.task(t, "conv-1", "task-child", child, at(52))
+	f.collect(t, at(91).Add(QuietPeriod))
+
+	for i, touched := range []time.Time{at(200), at(400)} {
+		f.w.conversation(t, "conv-1", `{}`, "", touched)
+		f.w.task(t, "conv-1", "task-root", root, touched)
+		if busy := f.collect(t, touched.Add(10*time.Second)); busy.EventsEmitted != 0 || busy.PendingSessions != 1 {
+			t.Fatalf("change %d, busy = %+v", i, busy)
+		}
+		if quiet := f.collect(t, touched.Add(QuietPeriod)); quiet.EventsEmitted != 0 {
+			t.Fatalf("change %d wrote %d events again once quiet", i, quiet.EventsEmitted)
+		}
+	}
+	noRepeats(t, f.logged(t))
+}
+
+// A read that returns some of a conversation's tasks -- Warp part way through writing them back,
+// or one skipped as malformed -- keeps the ids of the rest, so they are not written again when
+// the missing task returns.
+func TestCollectOnceKeepsTheIDsOfTasksAReadMissed(t *testing.T) {
+	f := newCollectFixture(t)
+	root, child := readFixture(t, "root.pb"), readFixture(t, "child.pb")
+	f.w.conversation(t, "conv-1", `{}`, "", at(0))
+	f.w.task(t, "conv-1", "task-root", root, at(90))
+	f.w.task(t, "conv-1", "task-child", child, at(52))
+	f.collect(t, at(90).Add(time.Hour))
+
+	f.w.deleteTask(t, "task-child")
+	f.w.task(t, "conv-1", "task-root", root, at(200))
+	if partial := f.collect(t, at(200).Add(time.Hour)); partial.EventsEmitted != 0 {
+		t.Fatalf("partial = %+v", partial)
+	}
+	f.w.task(t, "conv-1", "task-child", []byte{0xff, 0xff}, at(210))
+	if malformed := f.collect(t, at(210).Add(time.Hour)); malformed.EventsEmitted != 0 || malformed.MalformedTasks != 1 {
+		t.Fatalf("malformed = %+v", malformed)
+	}
+	f.w.task(t, "conv-1", "task-child", child, at(220))
+	if whole := f.collect(t, at(220).Add(time.Hour)); whole.EventsEmitted != 0 {
+		t.Fatalf("the returning task wrote %d events again", whole.EventsEmitted)
+	}
+	noRepeats(t, f.logged(t))
+}
+
+// A conversation continued in a second client (the agent CLI, or Preview after Stable) is read
+// from that client's copy once it is the newer one, and what was added there is written.
+func TestCollectOnceFollowsAConversationIntoAnotherClient(t *testing.T) {
+	f := newCollectFixture(t)
+	cli := newWarpDB(t, filepath.Join(filepath.Dir(f.w.path), "tui"))
+	root := readFixture(t, "root.pb")
+	f.w.conversation(t, "conv-1", `{}`, "", at(0))
+	f.w.task(t, "conv-1", "task-root", keepMessages(t, root, 13), at(16))
+	cli.conversation(t, "conv-1", `{}`, "", at(0))
+	cli.task(t, "conv-1", "task-root", keepMessages(t, root, 13), at(10))
+	opts := f.opts(at(16).Add(time.Hour))
+	opts.DBPaths = []string{f.w.path, cli.path}
+	first, err := CollectOnce(opts)
+	if err != nil || first.EventsEmitted == 0 {
+		t.Fatalf("first = %+v, err = %v", first, err)
+	}
+
+	cli.task(t, "conv-1", "task-root", root, at(90))
+	cli.task(t, "conv-1", "task-child", readFixture(t, "child.pb"), at(52))
+	opts.Now = at(90).Add(time.Hour)
+	second, err := CollectOnce(opts)
+	if err != nil || second.EventsEmitted == 0 {
+		t.Fatalf("second = %+v, err = %v", second, err)
+	}
+	full := MapSession(SessionData{Ref: SessionRef{ID: "conv-1"}, Tasks: fixtureTasks(t)}, MapOptions{Now: at(10000)})
+	if logged := noRepeats(t, f.logged(t)); len(logged) != len(full) {
+		t.Fatalf("logged %d events, the conversation maps to %d", len(logged), len(full))
 	}
 }
 

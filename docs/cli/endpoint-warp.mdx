@@ -68,7 +68,7 @@ Warp sync: 6 conversations, 2 changed, 41 events, 0 errors
   1 conversation(s) are still being written; the rest of each is read once it settles
 ```
 
-A reply Warp is still streaming is held back until its request finishes, a later request starts, or the conversation has been quiet for two minutes. The next sweep writes it, even if Warp has not touched the conversation since.
+A reply Warp is still streaming, and the request's token usage, are held back until the request finishes, a later request starts, or the conversation has been quiet for two minutes. The next sweep writes it, even if Warp has not touched the conversation since.
 
 ## Status
 

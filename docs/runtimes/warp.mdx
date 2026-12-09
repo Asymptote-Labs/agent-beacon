@@ -43,7 +43,7 @@ Beacon looks for `warp.sqlite` in every Warp state directory it finds for the cu
 | Collector cursor (user mode) | `~/.beacon/endpoint/state/warp-sessions.json` |
 | Collector cursor (system mode) | `warp-state.json` beside the system runtime log |
 
-The database is opened read-only, and a system-mode sweep reads it from a private snapshot, as for the other SQLite stores. A conversation that appears in more than one database (Warp restores a conversation into each client that opens it) is read from the first one only.
+The database is opened read-only, and a system-mode sweep reads it from a private snapshot, as for the other SQLite stores. A conversation that appears in more than one database (Warp restores a conversation into each client that opens it) is read from the copy modified most recently, the one the latest activity went into. Every copy names its messages the same way, so moving between copies writes nothing twice.
 
 Warp rewrites a conversation as it goes: it saves every task of a conversation each time, a rewind deletes messages, and a reply is saved while it streams. So the cursor is the set of events already written rather than a position, and every event's id is derived from the Warp message it came from. A sweep writes only the events it has not written before, and re-reading is safe.
 
