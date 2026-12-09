@@ -183,6 +183,9 @@ func TestAgentSkillsManifestsAgree(t *testing.T) {
 		if p.Name != want.Name {
 			t.Errorf(".agents/plugins/marketplace.json entry name = %q, want %q", p.Name, want.Name)
 		}
+		if p.Version != "" && p.Version != want.Version {
+			t.Errorf(".agents/plugins/marketplace.json entry version = %q, want %q", p.Version, want.Version)
+		}
 	}
 	if !foundAgents {
 		t.Errorf(".agents/plugins/marketplace.json has no local entry for ./agent-skills")
