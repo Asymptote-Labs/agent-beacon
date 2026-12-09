@@ -117,16 +117,18 @@ func skillFirstSentence(value string) string {
 	if value == "" {
 		return "Beacon approved project memory."
 	}
-	// A sentence ends at a line break, or at a period followed by whitespace or the end of the
-	// title. A period inside a word (package.json, 20.x) or a run of periods (./..., an
-	// ellipsis) does not end it, and whichever break comes first wins, so a later line's period
-	// cannot pull a line break into the result.
+	// A sentence ends at a line break, or at a period that closes a word and is followed by
+	// whitespace or the end of the title. A period inside a word (package.json, 20.x), a run of
+	// periods (./..., an ellipsis) or a lone period standing as an argument (git add .) does not
+	// end it, and whichever break comes first wins, so a later line's period cannot pull a line
+	// break into the result.
 	for i := 1; i < len(value); i++ {
 		switch value[i] {
 		case '\n':
 			return strings.TrimSpace(value[:i])
 		case '.':
-			if value[i-1] != '.' && (i+1 == len(value) || isSkillSentenceSpace(value[i+1])) {
+			prev := value[i-1]
+			if prev != '.' && !isSkillSentenceSpace(prev) && (i+1 == len(value) || isSkillSentenceSpace(value[i+1])) {
 				return strings.TrimSpace(value[:i])
 			}
 		}
