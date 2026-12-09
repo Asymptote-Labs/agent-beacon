@@ -132,9 +132,9 @@ the `file` source, `remap`, `route` and `filter` transforms, and
 `gcp_cloud_storage` sink. It parses each Beacon JSONL line and re-encodes the
 original Beacon event as NDJSON so GCS receives one Beacon event per line,
 without a Vector wrapper. When two of a runtime's capture paths each log a
-report of one prompt or one phase of a tool call, Beacon marks the line that
+report of one prompt, one approval or one phase of a tool call, Beacon marks the line that
 repeats another path's report with `event.repeat: true`, and the template drops
-marked lines, so it sends one report per prompt and call phase. Every other
+marked lines, so it sends one report per prompt, approval and call phase. Every other
 line is sent. Runtime activity is written under
 `${BEACON_GCS_PREFIX}/runtime/date=.../`; inventory telemetry is written under
 `${BEACON_GCS_PREFIX}/inventory/date=.../`.

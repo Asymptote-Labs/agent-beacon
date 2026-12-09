@@ -1,8 +1,10 @@
 package asymptoteobserve
 
 import (
+	"bytes"
 	"encoding/json"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -20,49 +22,79 @@ import (
 // Rules, field by field:
 //   - Absent or empty fields are filled from the next report that has them, in canonical order:
 //     a report of the action before a replay of it, observed before inferred, then hook, plugin,
-//     OTLP, gateway, poll, then time and event id. Arrays are taken whole from one report;
-//     objects are combined key by key.
-//   - content is taken whole from the first report that retained its text, since its hash, byte
-//     count and excerpts describe that report's text and no other.
+//     OTLP, gateway, poll, then time and event id. A present 0 or false is a value, not an empty
+//     field: a hook's exit_code 0 is what the command returned. Arrays are taken whole from one
+//     report; objects are combined key by key.
+//   - Retained text (retainedTextFields: a prompt's text, a command's output, a diff, a tool's
+//     arguments and result, raw, ...) is taken field by field, each whole from one report: the
+//     first in canonical order that has it and was not cut, else the first that has it.
+//     field_truncated holds when a report text was taken from was cut. content, whose hash, byte
+//     count and excerpts describe one report's text and no other, is taken whole from the report
+//     the action's text came from first, and is left out when that report wrote none; only when
+//     no report has the action's text does it come from the first report with one. A marker
+//     never describes text it was not written for.
 //   - timestamp is the earliest; severity the highest; fidelity observed when any report observed
 //     the action.
 //   - event.action and event.category come from the most specific observed report, or, when no
 //     report observed the action, the most specific of all: a tool call's result (command.executed,
 //     file.*, mcp.tool_invoked) over its failure over its completion over its invocation; an
 //     approval's denial over its grant over its request. An inferred report -- a grant a hook
-//     assumed because it let the call run -- never overrides what was observed.
-//   - field_truncated holds only when every report was cut.
+//     assumed because it let the call run -- never overrides what was observed. A model request
+//     is token.usage when any report says so, whichever path reported it first. Whether a call
+//     failed is its Outcome, not its event.action.
+//   - trace is the session's (TraceProjectionID "session:...") when any report places the action
+//     in its session, so an action does not move between traces as paths report it.
 //
 // The merged event's event.id is id, the action's; sequence is dropped, since it orders one
 // writer's stream and the merged event belongs to none.
 func MergeReports(id string, reports []Event) Event {
+	event, _ := mergeReports(id, reports)
+	return event
+}
+
+// ActionReducerVersion is the version of the rules that turn reports into actions and phases:
+// how ActionGrouper and RepeatFilter group them, and how MergeReports and Outcome combine them. A
+// store that keeps what they computed, or a service that computes it again, compares the version
+// it computed under with this one and computes again when they differ. Bump it with any change to
+// those rules.
+const ActionReducerVersion = 1
+
+// mergeReports is MergeReports, and which of reports each field of the merged event came from
+// (Provenance.Sources): nil when reports hold one distinct report, which supplied every field.
+func mergeReports(id string, reports []Event) (Event, map[string][]int) {
 	if len(reports) == 0 {
-		return Event{}
+		return Event{}, nil
 	}
-	ordered := canonicalReports(reports)
+	order := canonicalOrder(reports)
+	ordered := make([]Event, len(order))
+	for c, i := range order {
+		ordered[c] = reports[i]
+	}
 	if len(ordered) == 1 {
 		// One report is the action as it is: combining it with nothing changes no field.
 		out := ordered[0]
 		out.Event.ID = id
 		out.Sequence = 0
-		return out
+		return out, nil
 	}
-	merged := map[string]interface{}{}
-	var content interface{}
-	truncatedAll := true
+	maps := make([]map[string]interface{}, len(ordered))
+	for c, report := range ordered {
+		maps[c] = eventMap(report)
+		// Set below from all the reports, not filled from one.
+		delete(maps[c], "sequence")
+		delete(maps[c], "field_truncated")
+	}
+	merged, truncated, text := mergeRetainedText(ordered, maps)
+	sources := map[string][]int{}
+	for field, c := range text {
+		sources[field] = []int{order[c]}
+	}
 	replayAll := true
-	for _, report := range ordered {
-		m := eventMap(report)
-		if c, ok := m["content"]; ok && (content == nil || (!contentIncluded(content) && contentIncluded(c))) {
-			content = c
+	for c, report := range ordered {
+		for _, key := range fillEmpty(merged, maps[c]) {
+			sources[key] = append(sources[key], order[c])
 		}
-		delete(m, "content")
-		fillEmpty(merged, m)
-		truncatedAll = truncatedAll && report.Truncated
 		replayAll = replayAll && replayRank(report) == 1
-	}
-	if content != nil {
-		merged["content"] = content
 	}
 	var out Event
 	data, err := json.Marshal(merged)
@@ -70,42 +102,307 @@ func MergeReports(id string, reports []Event) Event {
 		err = json.Unmarshal(data, &out)
 	}
 	if err != nil {
-		return ordered[0]
+		return ordered[0], nil
 	}
 	out.Event.ID = id
 	out.Sequence = 0
-	out.Truncated = truncatedAll
+	out.Truncated = truncated
 	// Objects merge key by key, so a replay's replay_of would mark the original as a copy.
 	if out.Action != nil && !replayAll {
 		out.Action.ReplayOf = ""
 	}
-	out.Timestamp = earliestTimestamp(ordered)
-	out.Severity = highestSeverity(ordered)
+	out.Timestamp = ordered[0].Timestamp
+	if c := earliestReport(ordered); c >= 0 {
+		out.Timestamp = ordered[c].Timestamp
+		sources["timestamp"] = []int{order[c]}
+	}
+	c := highestSeverityReport(ordered)
+	out.Severity = ordered[c].Severity
+	sources["severity"] = []int{order[c]}
 	if anyObserved(ordered) {
 		out.Event.Fidelity = FidelityObserved
 	}
-	if specific := mostSpecificReport(ordered); specific != nil {
-		out.Event.Action = specific.Event.Action
-		out.Event.Category = specific.Event.Category
+	c = mostSpecificReport(ordered)
+	if c < 0 {
+		c = reportWithAction(ordered, "token.usage")
 	}
-	return out
+	if c >= 0 {
+		out.Event.Action = ordered[c].Event.Action
+		out.Event.Category = ordered[c].Event.Category
+		sources["event.action"] = []int{order[c]}
+	}
+	for c := range ordered {
+		if strings.HasPrefix(TraceProjectionID(ordered[c]), "session:") {
+			out.Trace = ordered[c].Trace
+			sources["trace"] = []int{order[c]}
+			break
+		}
+	}
+	return out, sources
 }
 
-// canonicalReports is reports, each distinct report once, in the one order every merge reads
-// them in.
-func canonicalReports(reports []Event) []Event {
-	seen := map[string]bool{}
-	out := make([]Event, 0, len(reports))
+// Provenance is what a view's reports say of where and when its action happened, and which of
+// them each field of its merged event came from.
+type Provenance struct {
+	// FirstAt and LastAt are the earliest and latest timestamps its reports name, as written.
+	FirstAt string
+	LastAt  string
+	// Sessions are the sessions the action happened in, and ReplaySessions those a fork or a
+	// branch copied it into (action.replay_of), each in canonical order.
+	Sessions       []string
+	ReplaySessions []string
+	// Files are the files its reports name, each path once with the first report's block of it:
+	// every file of an edit that changed several, where the merged event keeps one.
+	Files []FileInfo
+	// Sources names, for each field of the merged event, the reports it was taken from, as
+	// indices into the view's Reports: a retained text field ("prompt.text", "command.output",
+	// ...) and "content" from one; an object ("command", "harness", ...) from each report that
+	// added to it; "timestamp", "severity", "event.action" and "trace" from the report that
+	// decided them. It is nil when the view has one distinct report, which supplied every field.
+	Sources map[string][]int
+}
+
+// newProvenance is the provenance of a view of reports whose merge took its fields from sources.
+func newProvenance(reports []Event, sources map[string][]int) Provenance {
+	p := Provenance{Sources: sources}
+	var first, last time.Time
 	for _, report := range reports {
-		key := ReportIdentity(report)
-		if seen[key] {
+		t := reportTime(report)
+		if t.IsZero() {
 			continue
 		}
-		seen[key] = true
-		out = append(out, report)
+		if p.FirstAt == "" || t.Before(first) {
+			p.FirstAt, first = report.Timestamp, t
+		}
+		if p.LastAt == "" || t.After(last) {
+			p.LastAt, last = report.Timestamp, t
+		}
+	}
+	seenSession, seenPath := map[string]bool{}, map[string]bool{}
+	for _, i := range canonicalOrder(reports) {
+		report := reports[i]
+		if report.Session != nil && report.Session.ID != "" {
+			key := strconv.Itoa(replayRank(report)) + report.Session.ID
+			if !seenSession[key] {
+				seenSession[key] = true
+				if replayRank(report) == 1 {
+					p.ReplaySessions = append(p.ReplaySessions, report.Session.ID)
+				} else {
+					p.Sessions = append(p.Sessions, report.Session.ID)
+				}
+			}
+		}
+		if report.File != nil && report.File.Path != "" && !seenPath[report.File.Path] {
+			seenPath[report.File.Path] = true
+			p.Files = append(p.Files, *report.File)
+		}
+	}
+	return p
+}
+
+// retainedTextFields are the fields that hold retained text, each by its JSON path: the fields
+// StripToMetadata removes (a test holds the two to one list). The first four are the writer's own
+// words, the input it read and the meeting a question was asked in, rather than what the action
+// said or did, so they never choose the content marker (actionText).
+var retainedTextFields = [][]string{
+	{"message"},
+	{"raw"},
+	{"meeting", "title"},
+	{"meeting", "participants"},
+	{"prompt", "text"},
+	{"command", "output"},
+	{"file", "diff"},
+	{"approval", "reason"},
+	{"policy", "reason"},
+	{"gen_ai", "input"},
+	{"gen_ai", "output"},
+	{"gen_ai", "system_instructions"},
+	{"gen_ai", "retrieval"},
+	{"gen_ai", "tool", "description"},
+	{"gen_ai", "tool", "definitions"},
+	{"gen_ai", "tool", "call", "arguments"},
+	{"gen_ai", "tool", "call", "result"},
+	{"gen_ai", "evaluation", "explanation"},
+	{"gen_ai", "agent", "description"},
+	{"gen_ai", "request", "stop_sequences"},
+}
+
+// actionText reports a retained text field that holds what the action said or did: any but the
+// writer's message, the raw input, and the meeting's title and participants.
+func actionText(field []string) bool {
+	return len(field) > 1 && field[0] != "meeting"
+}
+
+// mergeRetainedText takes the retained text and content of ordered (canonical order, maps their
+// events as maps) by MergeReports' rules: the merged event so far, whether a report text was taken
+// from was cut, and which report (its index in ordered) each field it set came from. It removes
+// every retained text field and content from maps, so the fill that follows cannot add another
+// report's text.
+func mergeRetainedText(ordered []Event, maps []map[string]interface{}) (map[string]interface{}, bool, map[string]int) {
+	// Whole before cut, each in canonical order.
+	byText := make([]int, len(ordered))
+	for i := range byText {
+		byText[i] = i
+	}
+	sort.SliceStable(byText, func(a, b int) bool {
+		return !ordered[byText[a]].Truncated && ordered[byText[b]].Truncated
+	})
+	merged := map[string]interface{}{}
+	from := map[string]int{}
+	truncated := false
+	source := -1
+	for _, field := range retainedTextFields {
+		for _, i := range byText {
+			value, ok := fieldAt(maps[i], field)
+			if !ok || isEmptyValue(value) {
+				continue
+			}
+			setFieldAt(merged, field, value)
+			from[strings.Join(field, ".")] = i
+			truncated = truncated || ordered[i].Truncated
+			if actionText(field) && (source < 0 || textRank(byText, i) < textRank(byText, source)) {
+				source = i
+			}
+			break
+		}
+	}
+	if source >= 0 {
+		if content, ok := maps[source]["content"]; ok {
+			merged["content"] = content
+			from["content"] = source
+		}
+	} else {
+		for i := range maps {
+			if content, ok := maps[i]["content"]; ok {
+				merged["content"] = content
+				from["content"] = i
+				break
+			}
+		}
+	}
+	for i := range maps {
+		for _, field := range retainedTextFields {
+			deleteFieldAt(maps[i], field)
+		}
+		delete(maps[i], "content")
+	}
+	return merged, truncated, from
+}
+
+// textRank is where report i stands in byText.
+func textRank(byText []int, i int) int {
+	for rank, j := range byText {
+		if j == i {
+			return rank
+		}
+	}
+	return len(byText)
+}
+
+func fieldAt(m map[string]interface{}, path []string) (interface{}, bool) {
+	for _, key := range path[:len(path)-1] {
+		inner, ok := m[key].(map[string]interface{})
+		if !ok {
+			return nil, false
+		}
+		m = inner
+	}
+	value, ok := m[path[len(path)-1]]
+	return value, ok
+}
+
+func setFieldAt(m map[string]interface{}, path []string, value interface{}) {
+	for _, key := range path[:len(path)-1] {
+		inner, ok := m[key].(map[string]interface{})
+		if !ok {
+			inner = map[string]interface{}{}
+			m[key] = inner
+		}
+		m = inner
+	}
+	m[path[len(path)-1]] = value
+}
+
+// deleteFieldAt removes path from m, and every object the removal leaves empty, as a writer leaves
+// out an empty block.
+func deleteFieldAt(m map[string]interface{}, path []string) {
+	if len(path) == 1 {
+		delete(m, path[0])
+		return
+	}
+	inner, ok := m[path[0]].(map[string]interface{})
+	if !ok {
+		return
+	}
+	deleteFieldAt(inner, path[1:])
+	if len(inner) == 0 {
+		delete(m, path[0])
+	}
+}
+
+// reportWithAction is the first of reports whose event.action is action, -1 when none is.
+func reportWithAction(reports []Event, action string) int {
+	for i := range reports {
+		if strings.EqualFold(strings.TrimSpace(reports[i].Event.Action), action) {
+			return i
+		}
+	}
+	return -1
+}
+
+// The outcomes of a tool call (Outcome).
+const (
+	OutcomeSucceeded = "succeeded"
+	OutcomeFailed    = "failed"
+)
+
+// Outcome is how a tool call ended, as its reports tell it: failed when any report says so -- a
+// tool.failed, an error, a nonzero exit code -- whatever another path reported of the same call,
+// since a report of a result (file.modified) says what was attempted, not whether it worked;
+// succeeded when a report shows the call finished and none says it failed; empty while no report
+// shows it finished, and for any other kind of action.
+func Outcome(kind string, reports []Event) string {
+	if kind != ActionKindToolCall {
+		return ""
+	}
+	finished := false
+	for _, report := range reports {
+		r := toolReportOf(report)
+		if r.action == "tool.failed" || r.errorType || (report.Command != nil && report.Command.ExitCode != nil && *report.Command.ExitCode != 0) {
+			return OutcomeFailed
+		}
+		if phase, ok := phaseOf(r.action); (ok && phase.rank >= 2) || r.completion() {
+			finished = true
+		}
+	}
+	if finished {
+		return OutcomeSucceeded
+	}
+	return ""
+}
+
+// canonicalOrder is the one order every merge reads reports in, as indices into reports, each
+// distinct report once. Of two reports with one identity whose bodies differ -- a re-swept record
+// after a mapper change -- the one whose JSON sorts first is kept, whichever was given first.
+func canonicalOrder(reports []Event) []int {
+	at := map[string]int{}
+	out := make([]int, 0, len(reports))
+	for i, report := range reports {
+		key := ReportIdentity(report)
+		k, seen := at[key]
+		if !seen {
+			at[key] = len(out)
+			out = append(out, i)
+			continue
+		}
+		kept, _ := json.Marshal(reports[out[k]])
+		this, _ := json.Marshal(report)
+		if bytes.Compare(this, kept) < 0 {
+			out[k] = i
+		}
 	}
 	sort.SliceStable(out, func(i, j int) bool {
-		a, b := out[i], out[j]
+		a, b := reports[out[i]], reports[out[j]]
 		if ra, rb := replayRank(a), replayRank(b); ra != rb {
 			return ra < rb
 		}
@@ -199,36 +496,53 @@ func eventMap(e Event) map[string]interface{} {
 }
 
 // fillEmpty copies into dst every field of src that dst lacks or holds empty, combining objects
-// key by key.
-func fillEmpty(dst, src map[string]interface{}) {
+// key by key, and returns the keys of dst it added to.
+func fillEmpty(dst, src map[string]interface{}) []string {
+	var added []string
 	for key, value := range src {
-		current, ok := dst[key]
-		if !ok || isEmptyValue(current) {
-			if !isEmptyValue(value) {
-				dst[key] = value
-			} else if !ok {
-				dst[key] = value
-			}
-			continue
-		}
-		if currentMap, ok := current.(map[string]interface{}); ok {
-			if valueMap, ok := value.(map[string]interface{}); ok {
-				fillEmpty(currentMap, valueMap)
-			}
+		if fillField(dst, key, value) {
+			added = append(added, key)
 		}
 	}
+	return added
 }
 
+// fillField is fillEmpty for one field of src, and whether it added anything to dst.
+func fillField(dst map[string]interface{}, key string, value interface{}) bool {
+	current, ok := dst[key]
+	if !ok || isEmptyValue(current) {
+		if !isEmptyValue(value) {
+			dst[key] = value
+			return true
+		}
+		if !ok {
+			dst[key] = value
+		}
+		return false
+	}
+	currentMap, isMap := current.(map[string]interface{})
+	valueMap, valueIsMap := value.(map[string]interface{})
+	if !isMap || !valueIsMap {
+		return false
+	}
+	added := false
+	for k, v := range valueMap {
+		if fillField(currentMap, k, v) {
+			added = true
+		}
+	}
+	return added
+}
+
+// isEmptyValue reports a field no report filled: absent, blank, or an object or array of nothing.
+// 0 and false are values: a writer leaves out a zero it has no value for (omitempty), so one it
+// wrote -- exit_code 0, required false -- is what it saw.
 func isEmptyValue(value interface{}) bool {
 	switch v := value.(type) {
 	case nil:
 		return true
 	case string:
 		return strings.TrimSpace(v) == ""
-	case bool:
-		return !v
-	case float64:
-		return v == 0
 	case []interface{}:
 		return len(v) == 0
 	case map[string]interface{}:
@@ -242,37 +556,27 @@ func isEmptyValue(value interface{}) bool {
 	return false
 }
 
-func contentIncluded(content interface{}) bool {
-	m, ok := content.(map[string]interface{})
-	if !ok {
-		return false
-	}
-	included, _ := m["included"].(bool)
-	return included
-}
-
-func earliestTimestamp(reports []Event) string {
-	best, bestTime := "", time.Time{}
-	for _, report := range reports {
+// earliestReport is the report that names the earliest instant, -1 when none names one.
+func earliestReport(reports []Event) int {
+	best, bestTime := -1, time.Time{}
+	for i, report := range reports {
 		t := reportTime(report)
 		if t.IsZero() {
 			continue
 		}
-		if best == "" || t.Before(bestTime) {
-			best, bestTime = report.Timestamp, t
+		if best < 0 || t.Before(bestTime) {
+			best, bestTime = i, t
 		}
-	}
-	if best == "" {
-		return reports[0].Timestamp
 	}
 	return best
 }
 
-func highestSeverity(reports []Event) Severity {
-	best := reports[0].Severity
-	for _, report := range reports[1:] {
-		if report.Severity.Rank() > best.Rank() {
-			best = report.Severity
+// highestSeverityReport is the first report of the highest severity.
+func highestSeverityReport(reports []Event) int {
+	best := 0
+	for i, report := range reports[1:] {
+		if report.Severity.Rank() > reports[best].Severity.Rank() {
+			best = i + 1
 		}
 	}
 	return best
@@ -294,23 +598,23 @@ func specificity(e Event) int {
 	return phase.rank
 }
 
-func mostSpecificReport(reports []Event) *Event {
-	if best := mostSpecificOf(reports, true); best != nil {
+// mostSpecificReport is the most specific observed report, else the most specific of all, -1 when
+// no report names a phase.
+func mostSpecificReport(reports []Event) int {
+	if best := mostSpecificOf(reports, true); best >= 0 {
 		return best
 	}
 	return mostSpecificOf(reports, false)
 }
 
-func mostSpecificOf(reports []Event, observedOnly bool) *Event {
-	var best *Event
-	bestRank := 0
+func mostSpecificOf(reports []Event, observedOnly bool) int {
+	best, bestRank := -1, 0
 	for i := range reports {
 		if observedOnly && reports[i].Event.Fidelity != FidelityObserved {
 			continue
 		}
-		rank := specificity(reports[i])
-		if rank > bestRank {
-			best, bestRank = &reports[i], rank
+		if rank := specificity(reports[i]); rank > bestRank {
+			best, bestRank = i, rank
 		}
 	}
 	return best

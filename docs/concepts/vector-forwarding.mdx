@@ -155,7 +155,7 @@ Vector stores file checkpoints below its global [`data_dir`](https://vector.dev/
 
 ### Repeat filter
 
-Beacon keeps every capture path's report of a prompt or a tool call: Claude Code's hook, its OpenTelemetry export and its transcript each write the `command.executed` of one Bash call. The line that repeats another path's report carries `event.repeat: true`, the last key of its `event` block. Before parsing, the template drops marked lines, so the bucket holds one report per prompt and call phase:
+Beacon keeps every capture path's report of a prompt or a tool call: Claude Code's hook, its OpenTelemetry export and its transcript each write the `command.executed` of one Bash call. The line that repeats another path's report carries `event.repeat: true`, the last key of its `event` block. Before parsing, the template drops marked lines, so the bucket holds one report per prompt, approval and call phase:
 
 ```toml
 [transforms.beacon_report_compared]
@@ -305,7 +305,7 @@ The same Vector pattern powers several Beacon content packs:
 - [AWS CloudWatch Logs](/log-forwarding/cloudwatch) uses Vector's `aws_cloudwatch_logs` sink to write parsed Beacon events into a log group.
 - [Sumo Logic](/log-forwarding/sumo), [Rapid7 InsightIDR](/log-forwarding/rapid7), and [Falcon LogScale](/log-forwarding/falcon) use HTTP-based Vector sinks with destination-specific headers, endpoints, and batching.
 
-Other customer-managed pipelines can use the same contract even when they do not use Vector: read the active Beacon JSONL log, checkpoint offsets, follow rotation, drop lines whose `event.repeat` is `true` to send one report per prompt and call phase, preserve each line as one event, retry transient failures, and keep destination secrets outside Beacon endpoint configuration.
+Other customer-managed pipelines can use the same contract even when they do not use Vector: read the active Beacon JSONL log, checkpoint offsets, follow rotation, drop lines whose `event.repeat` is `true` to send one report per prompt, approval and call phase, preserve each line as one event, retry transient failures, and keep destination secrets outside Beacon endpoint configuration.
 
 ## Content handling
 

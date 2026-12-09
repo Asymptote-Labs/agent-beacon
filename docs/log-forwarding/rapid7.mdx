@@ -107,14 +107,14 @@ vector --config /etc/vector/beacon-rapid7.toml
 
 In managed deployments, provide `RAPID7_WEBHOOK_URL` through the Vector service environment or your MDM/secret tooling. Do not store Rapid7 webhook URLs in Beacon endpoint configuration.
 
-The template expects a Vector version with the `file` source, `remap`, `route` and `filter` transforms, and `http` sink. It parses each Beacon JSONL line and re-encodes the original Beacon event as JSON with newline-delimited framing so Rapid7 receives one Beacon event per line, without a Vector wrapper. When two of a runtime's capture paths each log a report of one prompt or one phase of a tool call, Beacon marks the line that repeats another path's report with `event.repeat: true`, and the template drops marked lines, so it sends one report per prompt and call phase; see [Repeated reports](/log-forwarding#repeated-reports).
+The template expects a Vector version with the `file` source, `remap`, `route` and `filter` transforms, and `http` sink. It parses each Beacon JSONL line and re-encodes the original Beacon event as JSON with newline-delimited framing so Rapid7 receives one Beacon event per line, without a Vector wrapper. When two of a runtime's capture paths each log a report of one prompt, one approval or one phase of a tool call, Beacon marks the line that repeats another path's report with `event.repeat: true`, and the template drops marked lines, so it sends one report per prompt, approval and call phase; see [Repeated reports](/log-forwarding#repeated-reports).
 
 If you adapt the config or use another forwarder, it should:
 
 - Checkpoint file offsets.
 - Follow Beacon's local file rotation at the active `runtime.jsonl` path.
 - Keep each Beacon event as one JSON object per line.
-- Drop lines whose `event.repeat` is `true`, to send one report per prompt and call phase.
+- Drop lines whose `event.repeat` is `true`, to send one report per prompt, approval and call phase.
 - Batch newline-delimited JSON records.
 - Send `Content-Type: application/x-ndjson`.
 - Retry transient failures without duplicating the whole file.

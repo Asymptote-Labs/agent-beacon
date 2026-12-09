@@ -10,7 +10,7 @@ OpenTelemetry export, a transcript sync) and marks the line that repeats another
 path's report with `event.repeat: true`. `filebeat.yml` and
 `elastic-agent-standalone.yml` drop events whose `event.repeat` is `true` with a
 `drop_event` processor, and the ingest pipeline drops them too, so one report
-per prompt and call phase is indexed. If you adapt the shipper config, drop
+per prompt, approval and call phase is indexed. If you adapt the shipper config, drop
 events whose `event.repeat` is `true`.
 
 ## Local Stack

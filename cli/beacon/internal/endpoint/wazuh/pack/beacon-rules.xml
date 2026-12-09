@@ -10,7 +10,7 @@
   <!-- Beacon keeps every capture path's report of a prompt or a tool call (a hook, an
        OpenTelemetry export, a transcript sync) and marks the line that repeats another path's
        report with event.repeat true. A marked line ends here, at level 0, so it raises no alert
-       and no other Beacon rule fires on it: one report per prompt and per call phase alerts.
+       and no other Beacon rule fires on it: one report per prompt, per approval and per call phase alerts.
        Wazuh tries a level-0 child before its siblings. -->
   <rule id="100501" level="0">
     <if_sid>100500</if_sid>

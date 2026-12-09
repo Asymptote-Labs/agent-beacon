@@ -10,7 +10,7 @@ Beacon supports CrowdStrike Falcon HEC forwarding in two ways:
 - **Collector forwarding** sends OTLP events that pass through Beacon's local collector directly to Falcon.
 - **Vector runtime-log forwarding** tails Beacon's local `runtime.jsonl` file and forwards hook-written events to Falcon.
 
-Use Vector runtime-log forwarding when Claude Code telemetry is produced by Beacon hooks, or when your organization manages Claude's OTLP settings separately. Beacon still writes every normalized endpoint event to the active [runtime JSONL log](/concepts/core-concepts#runtime-jsonl-log). When two of a runtime's capture paths each report one prompt or one phase of a tool call, Beacon marks the line that repeats another path's report with `event.repeat: true`, and the generated Vector config drops marked lines, so it sends one report per prompt and call phase; see [Repeated reports](/log-forwarding#repeated-reports).
+Use Vector runtime-log forwarding when Claude Code telemetry is produced by Beacon hooks, or when your organization manages Claude's OTLP settings separately. Beacon still writes every normalized endpoint event to the active [runtime JSONL log](/concepts/core-concepts#runtime-jsonl-log). When two of a runtime's capture paths each report one prompt, one approval or one phase of a tool call, Beacon marks the line that repeats another path's report with `event.repeat: true`, and the generated Vector config drops marked lines, so it sends one report per prompt, approval and call phase; see [Repeated reports](/log-forwarding#repeated-reports).
 
 ## Runtime log paths
 

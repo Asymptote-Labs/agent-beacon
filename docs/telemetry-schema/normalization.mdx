@@ -132,7 +132,9 @@ phase -- Claude Code's `PostToolUse` hook and its `tool_result` export of one Ba
 both are written: the action layer merges them, and the dashboard, `beacon scan`, the activity
 tools and the history store read each once, the first written. So do a prompt's reports: Claude
 Code's `UserPromptSubmit` hook, its `user_prompt` export and its transcript each write the
-`prompt.submitted` of one prompt, and readers list it once. A line repeats
+`prompt.submitted` of one prompt, and readers list it once. So do an approval's: Codex's hook
+writes the grant it assumed when it let a call run and its export the decision it observed, and
+readers list one `approval.allowed`. A line repeats
 an earlier one when a different capture path (`harness.collection_method`) wrote that one with the
 same action, `event.action`, `session.id`, `file.path` and result flag; a second line from the same
 path is a report of its own. The result flag is set only on an action that names a call before it
@@ -145,14 +147,15 @@ every other action names one phase by itself. The same report sent again (a sync
 and so is one call reported by two installations, such as Cursor running a Claude Code hook. Where
 a runtime issues one call ID to several calls in a session (Devin CLI, Kimi Code, Hermes, Oh My Pi,
 oh-my-opencode Senpi, Vercel fx), readers tell the calls apart by order, so the ID's next call is
-not taken for a repeat.
+not taken for a repeat; order cannot tell those calls' approvals apart, so each is listed.
 
 The writer marks each repeat as it writes it: a line that repeats another capture path's report of
-the same prompt or call phase carries `event.repeat: true`, the last key of its `event` block, and
-every other line, a path's own second report included, carries no `repeat` (it is never written
-`false`). Lines written by earlier Beacon versions never carry it; those writers dropped repeats
-rather than writing them. A consumer that drops marked lines sends one report per prompt and per
-call phase, including for the runtimes whose call IDs are reused. The Beacon Cloud forwarder and
+the same prompt, approval or call phase carries `event.repeat: true`, the last key of its `event`
+block, and every other line, a path's own second report included, carries no `repeat` (it is never
+written `false`). Lines written by earlier Beacon versions never carry it; those writers dropped
+repeats rather than writing them. A consumer that drops marked lines sends one report per prompt,
+per approval and per call phase, including the tool calls of the runtimes whose call IDs are reused.
+The Beacon Cloud forwarder and
 every content pack do: the Vector packs in Vector, the Datadog pack with a log processing rule, the
 Elastic pack in Filebeat, Elastic Agent and its ingest pipeline, the Wazuh pack with a level-0 rule,
 and the Microsoft Sentinel pack in the DCR transform both of its paths run. A cloud agent's upload
@@ -217,8 +220,14 @@ rollout's fork and settings records and the times its turn IDs carry.
 
 `beacon endpoint actions` (experimental) reads the runtime log as actions. It groups each
 action's reports and merges them into one event that keeps what each path reported: the hook's
-command output and exit code, the export's duration, the highest severity. It prints how many
-reports each runtime wrote against how many actions they describe.
+command output and exit code, the export's duration, the highest severity. A present `0` or
+`false` is a value another path does not replace. Each text field (a prompt's text, a command's
+output, a diff, a tool's arguments and result, `raw`) comes whole from one report, a path's copy
+that was not cut before one that was, and `content` describes the report the text came from. A
+tool call any path reported as failed (`tool.failed`, an error, a nonzero exit code) shows outcome
+`failed`, even when another path reported the file it changed. It prints how many reports each
+runtime wrote against how many actions they describe, and with `--session`, each action of a
+session with its outcome.
 
 ## OpenTelemetry GenAI fields
 

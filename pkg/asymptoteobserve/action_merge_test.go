@@ -2,6 +2,10 @@ package asymptoteobserve
 
 import (
 	"encoding/json"
+	"fmt"
+	"reflect"
+	"sort"
+	"strings"
 	"testing"
 )
 
@@ -64,6 +68,53 @@ func claudeBashReports() []Event {
 	sync.Event.Fidelity = FidelityObserved
 	sync.Severity = SeverityMedium
 	return []Event{hook, otlp, pre, sync}
+}
+
+// A view says when and where its action happened and which report each merged field came from.
+func TestProjectNamesWhereEachFieldCameFrom(t *testing.T) {
+	bash := claudeBashReports() // 0 hook command.executed, 1 otlp, 2 pre-tool hook, 3 sync tool.failed
+	view := Project(bash)[0]
+	if view.FirstAt != bash[2].Timestamp || view.LastAt != bash[1].Timestamp {
+		t.Fatalf("first %s last %s, want the pre-tool hook's and the export's", view.FirstAt, view.LastAt)
+	}
+	if len(view.Sessions) != 1 || view.Sessions[0] != "s1" || view.ReplaySessions != nil {
+		t.Fatalf("sessions %v replays %v, want s1 only", view.Sessions, view.ReplaySessions)
+	}
+	for field, want := range map[string]string{
+		"command.output": "[0]", "content": "[0]", "event.action": "[0]", "severity": "[0]",
+		"timestamp": "[2]", "tool": "[2]", "command": "[0 1]",
+	} {
+		if got := fmt.Sprint(view.Sources[field]); got != want {
+			t.Fatalf("sources[%s] = %s, want %s (all: %v)", field, got, want, view.Sources)
+		}
+	}
+
+	report := func(action, path, id string) Event {
+		e := withActionCall(actionEvent("omp", CollectionMethodPlugin, action, "s1"), "toolu_edit")
+		e.Event.ID = id
+		if path != "" {
+			e.File = &FileInfo{Path: path}
+		}
+		return e
+	}
+	multi := Project([]Event{report("tool.invoked", "", "i1"), report("file.modified", "a.go", "m1"), report("file.modified", "b.go", "m2"), report("file.modified", "a.go", "m3")})[0]
+	if len(multi.Files) != 2 || multi.Files[0].Path != "a.go" || multi.Files[1].Path != "b.go" {
+		t.Fatalf("files = %+v, want a.go and b.go once each", multi.Files)
+	}
+
+	original := actionEvent("claude_code", CollectionMethodPoll, "prompt.submitted", "s1")
+	original.Prompt = &PromptInfo{ID: "p1", Text: "hi"}
+	original.Event.ID = "orig"
+	copied := original
+	copied.Session = &SessionInfo{ID: "s2-fork"}
+	StampReplay(&copied, "s1")
+	prompt := Project([]Event{original, copied})[0]
+	if fmt.Sprint(prompt.Sessions, prompt.ReplaySessions) != "[s1] [s2-fork]" {
+		t.Fatalf("sessions %v replays %v, want s1 and the fork as a replay", prompt.Sessions, prompt.ReplaySessions)
+	}
+	if alone := Project([]Event{original})[0]; alone.Sources != nil || alone.FirstAt != original.Timestamp {
+		t.Fatalf("one report's provenance = %+v, want no sources and its own time", alone.Provenance)
+	}
 }
 
 func TestMergeReportsCombinesWhatEachPathKnows(t *testing.T) {
@@ -223,16 +274,22 @@ func TestProjectKeepsReportsThatShareAnEventID(t *testing.T) {
 }
 
 // A report that names no action is an action of its own, even beside another report with its
-// event.id: VS Code Copilot reuses call_0, and two runs of one command under it are two calls.
+// event.id: VS Code Copilot reuses call_0, and two runs of one command under it are two calls. The
+// same line read twice is still one.
 func TestProjectKeepsUnnamedReportsApart(t *testing.T) {
 	first := withActionCall(actionEvent("vscode_copilot", CollectionMethodHook, "command.executed", "s1"), "call_0")
 	first.Event.ID = "same"
+	first.Timestamp = "2026-12-04T10:00:00Z"
 	first.Command = &CommandInfo{Command: "ls", Output: "a"}
 	second := first
+	second.Timestamp = "2026-12-04T10:00:05Z"
 	second.Command = &CommandInfo{Command: "ls", Output: "b"}
-	views := Project([]Event{first, second})
+	views := Project([]Event{first, first, second, second})
 	if len(views) != 2 || views[0].ID == views[1].ID || views[1].Event.Command.Output != "b" {
-		t.Fatalf("views = %d, want both runs as actions of their own", len(views))
+		t.Fatalf("views = %d, want both runs as actions of their own, each read twice", len(views))
+	}
+	if views[0].ID != "same" || len(views[1].ID) != 36 {
+		t.Fatalf("ids = %q %q, want the event.id and a UUID derived from it", views[0].ID, views[1].ID)
 	}
 }
 
@@ -273,6 +330,283 @@ func TestMergeReportsKeepsWhatWasObserved(t *testing.T) {
 	merged := MergeReports("a", []Event{inferred, observed})
 	if merged.Event.Action != "approval.requested" || merged.Event.Fidelity != FidelityObserved {
 		t.Fatalf("merged = %s/%s, want the observed request", merged.Event.Action, merged.Event.Fidelity)
+	}
+}
+
+// A hook writes exit_code 0 for a command that succeeded: a present 0 is what it saw, not a
+// field left for another report to fill.
+func TestMergeReportsKeepsAZeroExitCode(t *testing.T) {
+	zero, two := 0, 2
+	hook := withActionCall(actionEvent("claude_code", CollectionMethodHook, "command.executed", "s1"), "toolu_1")
+	hook.Event.ID = "hook"
+	hook.Command = &CommandInfo{Command: "true", ExitCode: &zero}
+	otlp := withActionCall(actionEvent("claude_code", CollectionMethodOTLP, "command.executed", "s1"), "toolu_1")
+	otlp.Event.ID = "otlp"
+	otlp.Command = &CommandInfo{Command: "true", ExitCode: &two, DurationMS: 4}
+	for _, perm := range permutations([]Event{hook, otlp}) {
+		merged := MergeReports("a", perm)
+		if c := merged.Command; c == nil || c.ExitCode == nil || *c.ExitCode != 0 || c.DurationMS != 4 {
+			t.Fatalf("command = %+v, want the hook's exit code 0 and the export's duration", c)
+		}
+	}
+}
+
+// A prompt the hook cut at its byte limit, and the same prompt whole from the transcript: the
+// action shows the whole text, with the marker that describes it, and is not cut.
+func TestMergeReportsTakesTextAndMarkerFromOneReport(t *testing.T) {
+	prompt := func(method, id, text string, truncated bool, content *ContentInfo) Event {
+		e := actionEvent("claude_code", method, "prompt.submitted", "s1")
+		e.Event.ID = id
+		e.Prompt = &PromptInfo{ID: "p1", Text: text}
+		e.Truncated = truncated
+		e.Content = content
+		return e
+	}
+	hook := prompt(CollectionMethodHook, "hook", "hello wor", true, &ContentInfo{Retention: ContentRetentionFull, Included: true, Hash: "h-cut", Bytes: 9})
+	poll := prompt(CollectionMethodPoll, "poll", "hello world", false, &ContentInfo{Retention: ContentRetentionFull, Included: true, Hash: "h-whole", Bytes: 11})
+	for _, perm := range permutations([]Event{hook, poll}) {
+		merged := MergeReports("a", perm)
+		if merged.Prompt.Text != "hello world" || merged.Content == nil || merged.Content.Hash != "h-whole" || merged.Truncated {
+			t.Fatalf("merged = %q %+v truncated %v, want the whole text, its marker, not cut", merged.Prompt.Text, merged.Content, merged.Truncated)
+		}
+	}
+
+	// A metadata-only hook kept no text; the transcript's text has no marker. The metadata
+	// marker does not describe that text, so the action carries none.
+	metadata := prompt(CollectionMethodHook, "hook", "", false, &ContentInfo{Retention: ContentRetentionMetadata})
+	bare := prompt(CollectionMethodPoll, "poll", "hello world", false, nil)
+	for _, perm := range permutations([]Event{metadata, bare}) {
+		merged := MergeReports("a", perm)
+		if merged.Prompt.Text != "hello world" || merged.Content != nil {
+			t.Fatalf("merged = %q %+v, want the text with no marker", merged.Prompt.Text, merged.Content)
+		}
+	}
+
+	// With no text anywhere, the marker says what was kept.
+	alone := MergeReports("a", []Event{metadata, prompt(CollectionMethodOTLP, "otlp", "", false, nil)})
+	if alone.Content == nil || alone.Content.Retention != ContentRetentionMetadata {
+		t.Fatalf("content = %+v, want the hook's metadata marker", alone.Content)
+	}
+}
+
+// raw is the input one path read; combining two paths' raw would make a block no path wrote.
+func TestMergeReportsTakesRawFromOneReport(t *testing.T) {
+	hook := withActionCall(actionEvent("claude_code", CollectionMethodHook, "command.executed", "s1"), "toolu_1")
+	hook.Event.ID = "hook"
+	hook.Raw = map[string]interface{}{"tool_input": "ls"}
+	otlp := withActionCall(actionEvent("claude_code", CollectionMethodOTLP, "command.executed", "s1"), "toolu_1")
+	otlp.Event.ID = "otlp"
+	otlp.Raw = map[string]interface{}{"attributes": "x"}
+	merged := MergeReports("a", []Event{otlp, hook})
+	if len(merged.Raw) != 1 || merged.Raw["tool_input"] != "ls" {
+		t.Fatalf("raw = %v, want the hook's raw whole", merged.Raw)
+	}
+}
+
+// retainedTextFields is the list of what StripToMetadata removes. Every field of an event is
+// filled, stripped, and what went missing must be the list, so a text field added to either
+// without the other fails here.
+func TestRetainedTextFieldsAreWhatMetadataOnlyRemoves(t *testing.T) {
+	var full Event
+	fillAll(reflect.ValueOf(&full).Elem(), 0)
+	stripped := full
+	StripToMetadata(&stripped, nil)
+	var removed []string
+	diffPaths(eventMap(full), eventMap(stripped), "", &removed)
+	var want []string
+	for _, field := range retainedTextFields {
+		want = append(want, strings.Join(field, "."))
+	}
+	sort.Strings(removed)
+	sort.Strings(want)
+	if strings.Join(removed, ",") != strings.Join(want, ",") {
+		t.Fatalf("StripToMetadata removes\n%v\nretainedTextFields lists\n%v", removed, want)
+	}
+}
+
+// fillAll gives every exported field under v a value.
+func fillAll(v reflect.Value, depth int) {
+	if depth > 8 {
+		return
+	}
+	switch v.Kind() {
+	case reflect.Pointer:
+		v.Set(reflect.New(v.Type().Elem()))
+		fillAll(v.Elem(), depth+1)
+	case reflect.Struct:
+		for i := 0; i < v.NumField(); i++ {
+			if v.Type().Field(i).IsExported() {
+				fillAll(v.Field(i), depth+1)
+			}
+		}
+	case reflect.String:
+		v.SetString("1")
+	case reflect.Bool:
+		v.SetBool(true)
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
+		v.SetInt(1)
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		v.SetUint(1)
+	case reflect.Float32, reflect.Float64:
+		v.SetFloat(1)
+	case reflect.Slice:
+		s := reflect.MakeSlice(v.Type(), 1, 1)
+		fillAll(s.Index(0), depth+1)
+		v.Set(s)
+	case reflect.Map:
+		m := reflect.MakeMap(v.Type())
+		key, value := reflect.New(v.Type().Key()).Elem(), reflect.New(v.Type().Elem()).Elem()
+		fillAll(key, depth+1)
+		fillAll(value, depth+1)
+		m.SetMapIndex(key, value)
+		v.Set(m)
+	case reflect.Interface:
+		v.Set(reflect.ValueOf("1"))
+	}
+}
+
+// diffPaths adds to removed the path of every field of before that after lacks or holds
+// differently, but content, whose marker the strip rewrites.
+func diffPaths(before, after map[string]interface{}, prefix string, removed *[]string) {
+	for key, value := range before {
+		path := prefix + key
+		if path == "content" {
+			continue
+		}
+		other, ok := after[key]
+		inner, isMap := value.(map[string]interface{})
+		otherInner, otherIsMap := other.(map[string]interface{})
+		switch {
+		case !ok:
+			*removed = append(*removed, path)
+		case isMap && otherIsMap:
+			diffPaths(inner, otherInner, path+".", removed)
+		case !reflect.DeepEqual(value, other):
+			*removed = append(*removed, path)
+		}
+	}
+}
+
+// A Claude Code request reported by its OTLP api_request (session.activity) and its transcript
+// (token.usage) is token.usage, whichever path sorts first.
+func TestMergeReportsNamesAModelRequestTokenUsage(t *testing.T) {
+	otlp := withRequest(actionEvent("claude_code", CollectionMethodOTLP, "session.activity", "s1"), "req_1", true)
+	otlp.Event.ID = "otlp"
+	otlp.Event.Category = "session"
+	poll := withRequest(actionEvent("claude_code", CollectionMethodPoll, "token.usage", "s1"), "req_1", true)
+	poll.Event.ID = "poll"
+	poll.Event.Category = "metric"
+	merged := MergeReports("a", []Event{otlp, poll})
+	if merged.Event.Action != "token.usage" || merged.Event.Category != "metric" {
+		t.Fatalf("merged = %s/%s, want token.usage/metric", merged.Event.Action, merged.Event.Category)
+	}
+}
+
+// The export names an OTel trace and the hook places the call in its session: the action stays in
+// the session's trace once any report places it there.
+func TestMergeReportsKeepsTheActionInItsSessionsTrace(t *testing.T) {
+	otlp := withActionCall(actionEvent("claude_code", CollectionMethodOTLP, "command.executed", "s1"), "toolu_1")
+	otlp.Event.ID = "otlp"
+	otlp.Trace = &TraceInfo{ID: "0af7651916cd43dd8448eb211c80319c"}
+	hook := withActionCall(actionEvent("claude_code", CollectionMethodHook, "command.executed", "s1"), "toolu_1")
+	hook.Event.ID = "hook"
+	for _, perm := range permutations([]Event{otlp, hook}) {
+		if got := TraceProjectionID(MergeReports("a", perm)); got != "session:claude_code:s1" {
+			t.Fatalf("trace = %s, want the session's", got)
+		}
+	}
+}
+
+// A failed edit: the hook says tool.failed, another path reports the file it was editing. The
+// action keeps its phase and says it failed.
+func TestOutcomeKeepsAnObservedFailure(t *testing.T) {
+	failed := withActionCall(actionEvent("qwen_code", CollectionMethodHook, "tool.failed", "s1"), "call_1")
+	failed.Event.ID = "failed"
+	failed.Event.Fidelity = FidelityObserved
+	modified := withActionCall(actionEvent("qwen_code", CollectionMethodPoll, "file.modified", "s1"), "call_1")
+	modified.Event.ID = "modified"
+	modified.Event.Fidelity = FidelityObserved
+	modified.File = &FileInfo{Path: "/a.go"}
+	views := Project([]Event{failed, modified})
+	if len(views) != 1 || views[0].Outcome != OutcomeFailed || views[0].Event.Event.Action != "file.modified" {
+		t.Fatalf("views = %d, outcome %q action %s, want one failed file.modified", len(views), views[0].Outcome, views[0].Event.Event.Action)
+	}
+	one, zero := 1, 0
+	for name, tc := range map[string]struct {
+		action string
+		code   *int
+		want   string
+	}{
+		"nonzero exit": {"command.executed", &one, OutcomeFailed},
+		"zero exit":    {"command.executed", &zero, OutcomeSucceeded},
+		"invoked only": {"tool.invoked", nil, ""},
+	} {
+		e := withActionCall(actionEvent("claude_code", CollectionMethodHook, tc.action, "s1"), "toolu_1")
+		if tc.code != nil {
+			e.Command = &CommandInfo{Command: "make", ExitCode: tc.code}
+		}
+		if got := Outcome(ActionKindToolCall, []Event{e}); got != tc.want {
+			t.Fatalf("%s: outcome = %q, want %q", name, got, tc.want)
+		}
+	}
+}
+
+// Two reports with one identity but different bodies -- a record re-swept after a mapper change --
+// merge to the same action in either order.
+func TestMergeReportsPicksOneOfTwoBodiesOfAReport(t *testing.T) {
+	a := withActionCall(actionEvent("claude_code", CollectionMethodPoll, "command.executed", "s1"), "toolu_1")
+	a.Event.ID = "same"
+	a.Command = &CommandInfo{Command: "ls", Output: "v1"}
+	b := a
+	b.Command = &CommandInfo{Command: "ls", Output: "v2 mapper"}
+	other := withActionCall(actionEvent("claude_code", CollectionMethodHook, "command.executed", "s1"), "toolu_1")
+	other.Event.ID = "hook"
+	if x, y := mergedJSON(t, MergeReports("x", []Event{a, b, other})), mergedJSON(t, MergeReports("x", []Event{b, other, a})); x != y {
+		t.Fatalf("order changed the action:\n%s\n%s", x, y)
+	}
+}
+
+// The phases of a log are the lines a RepeatFilter keeps, one for one, under their own event.ids,
+// each with what the other paths' reports of it carried.
+func TestProjectPhasesAreTheLinesARepeatFilterKeeps(t *testing.T) {
+	bash := claudeBashReports() // hook command.executed, otlp command.executed, pre-hook tool.invoked, poll tool.failed
+	prompt := actionEvent("claude_code", CollectionMethodHook, "prompt.submitted", "s1")
+	prompt.Event.ID = "prompt-hook"
+	prompt.Prompt = &PromptInfo{ID: "p-1", Text: "run the tests"}
+	exported := actionEvent("claude_code", CollectionMethodOTLP, "prompt.submitted", "s1")
+	exported.Event.ID = "prompt-otlp"
+	exported.Prompt = &PromptInfo{ID: "p-1"}
+	exported.GenAI = &GenAIInfo{Conversation: &GenAIConversationInfo{ID: "conv"}}
+	again := bash[1]
+	again.Event.ID = "otlp-again"
+	again.Timestamp = "2026-12-04T10:00:09.000000000Z"
+	reply := actionEvent("claude_code", CollectionMethodHook, "agent.message", "s1")
+	reply.Event.ID = "reply"
+	log := []Event{exported, prompt, bash[2], bash[1], bash[0], bash[3], again, reply}
+
+	filter := NewRepeatFilter()
+	var kept []string
+	for _, e := range log {
+		if !filter.Repeats(e) {
+			kept = append(kept, e.Event.ID)
+		}
+	}
+	phases := ProjectPhases(log)
+	var got []string
+	for _, p := range phases {
+		got = append(got, p.Event.Event.ID)
+	}
+	if strings.Join(got, ",") != strings.Join(kept, ",") || len(got) != 6 {
+		t.Fatalf("phases %v, the filter keeps %v; want the same six", got, kept)
+	}
+	if p := phases[0]; p.Event.Prompt.Text != "run the tests" || p.Event.GenAI == nil || len(p.Reports) != 2 {
+		t.Fatalf("prompt phase = %+v, want the export's line with the hook's text", p.Event.Prompt)
+	}
+	if p := phases[2]; p.Event.Command.Output != "FAIL" || p.Event.Command.DurationMS != 812 || p.Outcome != OutcomeFailed || len(p.Reports) != 2 {
+		t.Fatalf("command phase = %+v outcome %q, want the export's line with the hook's output, failed, and the same path's next line apart", p.Event.Command, p.Outcome)
+	}
+	if phases[0].ActionID == "" || phases[2].ActionID != phases[1].ActionID || phases[5].Kind != "" {
+		t.Fatalf("actions = %q %q %q, want the prompt's, the call's for its phases, none for the reply", phases[0].ActionID, phases[2].ActionID, phases[5].Kind)
 	}
 }
 

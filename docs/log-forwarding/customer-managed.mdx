@@ -26,7 +26,7 @@ Configure your pipeline to:
 - Follow Beacon's local rotation at the active `runtime.jsonl` path.
 - Checkpoint file offsets in the shipper or pipeline.
 - Treat each line as one complete JSON event.
-- Drop lines whose `event.repeat` is `true` to send one report per prompt and call phase. Beacon keeps every capture path's report of a prompt or a tool call and marks the line that repeats another path's report; see [Repeated reports](/log-forwarding#repeated-reports).
+- Drop lines whose `event.repeat` is `true` to send one report per prompt, approval and call phase. Beacon keeps every capture path's report of a prompt or a tool call and marks the line that repeats another path's report; see [Repeated reports](/log-forwarding#repeated-reports).
 - Preserve the raw Beacon JSON for investigation.
 - Keep remote destination secrets outside Beacon endpoint configuration.
 
