@@ -1,0 +1,13 @@
+event: delta_encoding
+data: "v1"
+
+event: delta
+data: {"p": "/message/content/parts/0", "o": "append", "v": " with randomized timeouts, then replicates its log to followers."}
+
+event: delta
+data: {"o": "patch", "p": "", "v": [{"p": "/message/status", "o": "replace", "v": "finished_successfully"}, {"p": "/message/end_turn", "o": "replace", "v": true}]}
+
+data: {"type": "message_stream_complete", "conversation_id": "6b17fd76-0000-4000-8000-00000000c0de"}
+
+data: [DONE]
+
