@@ -1,6 +1,7 @@
 package zedsession
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
@@ -184,22 +185,98 @@ func TestTokenUsageEventUsesCumulative(t *testing.T) {
 	}
 }
 
-// An edited turn is rewritten by Zed, so its content hash changes and its events must get fresh ids
-// rather than reuse the pre-edit ones (which readers that keep the first event per id would keep,
-// dropping the edit). An unchanged message keeps its ids so a resend after a budget stop dedupes.
-func TestEventIDChangesWithMessageContent(t *testing.T) {
-	id := func(hashes []string) string {
-		m := &mapper{data: SessionData{Ref: SessionRef{ID: "t"}, Thread: Thread{MessageHashes: hashes}}}
-		return m.eventID(1, "agent.message")
+// A turn's message events are keyed by the turn's user-message id, not by the message's content hash.
+// So while the turn streams (its text grows but the id is unchanged) its events keep their ids and
+// readers dedupe the copies successive sweeps emit; when the user edits the prompt, Zed reassigns the
+// turn a new id, so the edited turn's events get fresh ids rather than reuse the pre-edit ones.
+func TestMessageEventIDStableWhileStreamingFreshOnEdit(t *testing.T) {
+	ids := func(agentText, userID string) map[string]string {
+		thread := Thread{Messages: []Message{
+			{Kind: MessageUser, User: &UserMessage{ID: userID, Content: []UserContent{{Text: "hi"}}}},
+			{Kind: MessageAgent, Agent: &AgentMessage{Content: []AgentContent{{Kind: AgentText, Text: agentText}}}},
+		}}
+		out := map[string]string{}
+		for _, m := range MapSession(SessionData{Ref: SessionRef{ID: "t"}, Thread: thread}, MapOptions{}) {
+			out[m.Event.Event.Action] = m.Event.Event.ID
+		}
+		return out
 	}
-	before := id([]string{"h0", "h1"})
-	edited := id([]string{"h0", "h1-rewritten"})
-	resent := id([]string{"h0", "h1"})
-	if before == edited {
-		t.Error("an edited message must not reuse the pre-edit event id")
+	partial := ids("Hel", "u1")
+	streamed := ids("Hello world", "u1")
+	edited := ids("Hello world", "u2") // Zed gives the edited prompt a new id.
+
+	if partial["agent.message"] != streamed["agent.message"] {
+		t.Error("a turn that only streamed more text must keep its event ids so readers dedupe")
 	}
-	if before != resent {
-		t.Error("an unchanged message must keep its event id so a resend is deduped")
+	if partial["prompt.submitted"] != streamed["prompt.submitted"] {
+		t.Error("an unchanged prompt must keep its event id")
+	}
+	if streamed["agent.message"] == edited["agent.message"] {
+		t.Error("an edited turn (new user id) must get a fresh agent.message id")
+	}
+	if streamed["prompt.submitted"] == edited["prompt.submitted"] {
+		t.Error("an edited prompt (new id) must get a fresh prompt event id")
+	}
+}
+
+// A tool event is keyed by the tool-use id, which does not change when the call's result arrives. So
+// the copy a mid-turn sweep emits (the call with no result yet) and the copy a later sweep emits (the
+// call with its result) share an id and dedupe, rather than double-counting the command.
+func TestToolEventIDStableWhenResultArrives(t *testing.T) {
+	id := func(withResult bool) string {
+		agent := &AgentMessage{Content: []AgentContent{{Kind: AgentToolUse, ToolUse: &ToolUse{
+			ID: "call-1", Name: "terminal", Input: json.RawMessage(`{"type":"json","value":{"command":"ls"}}`),
+		}}}}
+		if withResult {
+			agent.ToolResults = map[string]ToolResult{"call-1": {
+				ToolUseID: "call-1",
+				Content:   resultContent{json.RawMessage(`{"Text":"Command executed successfully."}`)},
+			}}
+		}
+		thread := Thread{Messages: []Message{
+			{Kind: MessageUser, User: &UserMessage{ID: "u1", Content: []UserContent{{Text: "run"}}}},
+			{Kind: MessageAgent, Agent: agent},
+		}}
+		cmd := mapOne(MapSession(SessionData{Ref: SessionRef{ID: "t"}, Thread: thread}, MapOptions{}), "command.executed")
+		if cmd == nil {
+			t.Fatal("no command.executed")
+		}
+		return cmd.Event.ID
+	}
+	if id(false) != id(true) {
+		t.Error("a tool call must keep its id when its result arrives, so the partial and complete copies dedupe")
+	}
+}
+
+// Two message parts of the same kind in one turn get distinct, stable ids, numbered in document order
+// so a later part is not mistaken for an earlier one.
+func TestRepeatedMessagePartsGetDistinctStableIDs(t *testing.T) {
+	thread := Thread{Messages: []Message{
+		{Kind: MessageUser, User: &UserMessage{ID: "u1", Content: []UserContent{{Text: "hi"}}}},
+		{Kind: MessageAgent, Agent: &AgentMessage{Content: []AgentContent{
+			{Kind: AgentText, Text: "first"},
+			{Kind: AgentThinking, Thinking: "pondering"},
+			{Kind: AgentText, Text: "second"},
+		}}},
+	}}
+	run := func() []string {
+		var out []string
+		for _, m := range MapSession(SessionData{Ref: SessionRef{ID: "t"}, Thread: thread}, MapOptions{}) {
+			if m.Event.Event.Action == "agent.message" {
+				out = append(out, m.Event.Event.ID)
+			}
+		}
+		return out
+	}
+	a, b := run(), run()
+	if len(a) != 2 {
+		t.Fatalf("got %d agent.message events, want 2", len(a))
+	}
+	if a[0] == a[1] {
+		t.Error("two message parts in a turn must not share an id")
+	}
+	if a[0] != b[0] || a[1] != b[1] {
+		t.Error("message part ids must be stable across sweeps")
 	}
 }
 

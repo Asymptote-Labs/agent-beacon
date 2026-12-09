@@ -41,7 +41,6 @@ func MapSession(data SessionData, opts MapOptions) []MappedEvent {
 	promptID := ""
 	for i, msg := range data.Thread.Messages {
 		m.index = i
-		m.resetOrdinal()
 		switch msg.Kind {
 		case MessageUser:
 			if msg.User != nil {
@@ -64,13 +63,22 @@ type mapper struct {
 	opts  MapOptions
 	out   []MappedEvent
 	index int
-	// key and ordinal number the events mapped from one message, so each is named by where it was
-	// read (see eventID).
-	key     string
-	ordinal int
+	// ordinals numbers the events of one kind within one turn, so the k-th reasoning or message part
+	// of a turn is named the same way on every sweep. It is keyed by the turn and the kind (see
+	// eventID), not by message position, so an event's id does not move when another turn's events are
+	// skipped as already-emitted context.
+	ordinals map[string]int
 }
 
-func (m *mapper) resetOrdinal() { m.key, m.ordinal = "", 0 }
+// nextOrdinal returns the next 1-based ordinal for a (turn, kind) key, so repeated events of the same
+// kind in a turn are numbered in document order.
+func (m *mapper) nextOrdinal(key string) int {
+	if m.ordinals == nil {
+		m.ordinals = map[string]int{}
+	}
+	m.ordinals[key]++
+	return m.ordinals[key]
+}
 
 // emitStart writes session.started from the thread as a whole. Zed records no session-end event (a
 // thread is resumable), so none is invented.
@@ -109,15 +117,15 @@ func (m *mapper) consumeUser(user UserMessage, index int) {
 	if len(mentions) > 0 {
 		m.addRaw(&ev, "mentions", mentions)
 	}
-	m.append(ev, index, "prompt.submitted")
-	// token.usage is NOT emitted per turn here. Zed overwrites request_token_usage[turn] with each
-	// request of the turn, so that map holds only the last request and summing it undercounts a
-	// tool-looping turn; and a sweep that reads the thread mid-turn would commit a partial figure
-	// under the message hash and never re-emit it. Token spend is emitted once per sweep from the
-	// thread's cumulative_token_usage, as a delta, by the collector (see TokenUsageEvent).
+	m.append(ev, index, m.turnKey(user.ID, index)+":prompt")
+	// token.usage is NOT emitted from the message walk. The collector emits it once per sweep, as a
+	// delta since the last sweep, from the thread's cumulative_token_usage when Zed records one and
+	// otherwise per user turn from request_token_usage (see emitTokenUsage). Emitting it here instead
+	// would commit a partial figure under the message cursor and never revise it.
 }
 
 func (m *mapper) consumeAgent(agent AgentMessage, promptID string, index int) {
+	turn := m.turnKey(promptID, index)
 	for _, part := range agent.Content {
 		switch part.Kind {
 		case AgentThinking:
@@ -126,7 +134,7 @@ func (m *mapper) consumeAgent(agent AgentMessage, promptID string, index int) {
 				m.withPrompt(&ev, promptID)
 				ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.ReasoningOutputMessages(part.Thinking)}}
 				ev.Content = contentMarker(part.Thinking)
-				m.append(ev, index, "agent.reasoning")
+				m.append(ev, index, fmt.Sprintf("%s:agent.reasoning:%d", turn, m.nextOrdinal(turn+":agent.reasoning")))
 			}
 		case AgentText:
 			if text := strings.TrimSpace(part.Text); text != "" {
@@ -134,7 +142,7 @@ func (m *mapper) consumeAgent(agent AgentMessage, promptID string, index int) {
 				m.withPrompt(&ev, promptID)
 				ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(part.Text)}}
 				ev.Content = contentMarker(part.Text)
-				m.append(ev, index, "agent.message")
+				m.append(ev, index, fmt.Sprintf("%s:agent.message:%d", turn, m.nextOrdinal(turn+":agent.message")))
 			}
 		case AgentToolUse:
 			if part.ToolUse != nil {
@@ -142,7 +150,7 @@ func (m *mapper) consumeAgent(agent AgentMessage, promptID string, index int) {
 				if r, ok := agent.ToolResults[part.ToolUse.ID]; ok {
 					result = &r
 				}
-				m.append(m.toolEvent(*part.ToolUse, result, promptID), index, actionForTool(part.ToolUse.Name))
+				m.append(m.toolEvent(*part.ToolUse, result, promptID), index, m.toolCoordinate(turn, *part.ToolUse))
 			}
 		}
 	}
@@ -220,9 +228,9 @@ func (m *mapper) withPrompt(ev *schema.Event, promptID string) {
 }
 
 // append records an event mapped from a message unless the collector has already emitted that
-// message, and names it by where it was read.
-func (m *mapper) append(ev schema.Event, index int, action string) {
-	ev.Event.ID = m.eventID(index, action)
+// message, naming it by the turn-stable coordinate the caller built (see eventID).
+func (m *mapper) append(ev schema.Event, index int, coordinate string) {
+	ev.Event.ID = zedEventID(m.data.Ref.ID + ":" + coordinate)
 	if index < m.opts.FromMessage {
 		return
 	}
@@ -244,24 +252,35 @@ func (m *mapper) addRaw(ev *schema.Event, key string, value interface{}) {
 	zed[key] = value
 }
 
-// eventID names an event by the thread, the message, that message's content hash, and the event's
-// place among the message's events. Folding the content hash in means an event id changes when the
-// message's content changes and stays the same when it does not: a sweep resent after a budget stop
-// re-emits the unchanged tail under the same ids (so readers dedupe it), while a turn the user
-// edited is rewritten by Zed and so gets fresh ids rather than reusing the pre-edit ones. Without
-// the hash the edited content would inherit the old ids, and readers that keep the first event per
-// id (beacon share, trace views) would show the pre-edit prompt and reply and drop the edit.
-func (m *mapper) eventID(index int, action string) string {
-	key := "msg." + strconv.Itoa(index)
-	if key != m.key {
-		m.key, m.ordinal = key, 0
+// eventID: an event's id is a UUID of a coordinate the caller builds from values that stay fixed
+// while a turn streams but change when the user edits the turn, so readers can dedupe the copies a
+// mid-turn sweep and a later sweep both emit, yet an edited turn gets fresh ids. The coordinate is
+// never built from the message's content hash: that hash changes while a turn is still streaming
+// (Zed saves a partial Agent message, then rewrites it when more text or a tool result arrives), so
+// keying on it made every overlapping watch or scheduled sweep re-emit the turn's agent.message,
+// reasoning and tool events under new ids, double-counting commands and file activity in shares,
+// traces and detections. Instead, a tool event is keyed by the tool-use id Zed assigns the call
+// (stable across the result arriving, fresh when a re-run makes a new call), and every other event
+// by the turn's user-message id, which Zed reassigns when the prompt is edited (turnKey). The
+// content hash still drives the cursor's re-emission (commonPrefixLen), only not the ids.
+//
+// turnKey is the per-turn id prefix: the turn's user-message id when it has one, else the message
+// index as a fallback so distinct turns never share a prefix when an id is missing.
+func (m *mapper) turnKey(turnID string, index int) string {
+	if strings.TrimSpace(turnID) != "" {
+		return "turn:" + turnID
 	}
-	m.ordinal++
-	hash := ""
-	if index >= 0 && index < len(m.data.Thread.MessageHashes) {
-		hash = m.data.Thread.MessageHashes[index]
+	return "msg:" + strconv.Itoa(index)
+}
+
+// toolCoordinate names a tool event by the tool-use id Zed gave the call, so the partial copy a
+// mid-turn sweep emits and the complete copy a later sweep emits share an id and dedupe. A call with
+// no id (an older or malformed thread) falls back to its position within the turn.
+func (m *mapper) toolCoordinate(turn string, tool ToolUse) string {
+	if id := strings.TrimSpace(tool.ID); id != "" {
+		return turn + ":tool:" + id
 	}
-	return zedEventID(fmt.Sprintf("%s:%s:%s:%d:%s", m.data.Ref.ID, key, hash, m.ordinal, action))
+	return fmt.Sprintf("%s:tool.%d", turn, m.nextOrdinal(turn+":tool"))
 }
 
 func (m *mapper) title() string {
@@ -308,12 +327,28 @@ func lastPromptID(data SessionData) string {
 // reuses the id (readers dedupe it) while a grown total gets a fresh id. The collector emits it only
 // when the delta is non-empty.
 func TokenUsageEvent(data SessionData, delta, cumulative TokenUsage, promptID string) schema.Event {
+	return tokenUsageEvent(data, delta, promptID, fmt.Sprintf("token.usage:%d:%d:%d:%d",
+		cumulative.InputTokens, cumulative.OutputTokens, cumulative.CacheCreationInputTokens, cumulative.CacheReadInputTokens))
+}
+
+// RequestTokenUsageEvent builds a token.usage event for one user turn's per-request usage, used when
+// the thread records no cumulative total. It is attributed to that turn and keyed by the turn id and
+// its current per-request total, so re-emitting an unchanged turn reuses the id while a grown turn
+// (another request in its tool loop) gets a fresh one. The turn id is part of the key so two turns
+// never collide.
+func RequestTokenUsageEvent(data SessionData, delta, request TokenUsage, promptID string) schema.Event {
+	return tokenUsageEvent(data, delta, promptID, fmt.Sprintf("token.usage:req:%s:%d:%d:%d:%d", promptID,
+		request.InputTokens, request.OutputTokens, request.CacheCreationInputTokens, request.CacheReadInputTokens))
+}
+
+// tokenUsageEvent is the shared token.usage builder: the delta is the reported usage, the coordinate
+// names the event so re-emitting the same total reuses the id.
+func tokenUsageEvent(data SessionData, delta TokenUsage, promptID, coordinate string) schema.Event {
 	m := &mapper{data: data}
 	ev := m.base("token.usage", "metric", "Zed Agent token usage observed", m.messageTimestamp())
 	m.withPrompt(&ev, promptID)
 	ev.GenAI = &schema.GenAIInfo{Usage: mapUsage(delta)}
-	ev.Event.ID = zedEventID(fmt.Sprintf("%s:token.usage:%d:%d:%d:%d", data.Ref.ID,
-		cumulative.InputTokens, cumulative.OutputTokens, cumulative.CacheCreationInputTokens, cumulative.CacheReadInputTokens))
+	ev.Event.ID = zedEventID(data.Ref.ID + ":" + coordinate)
 	return ev
 }
 

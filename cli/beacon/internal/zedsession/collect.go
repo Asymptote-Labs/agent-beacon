@@ -22,9 +22,10 @@ const StateVersion = 1
 // cursor keeps a content hash of every message it has emitted rather than a count: on the next
 // sweep the hashes say how many leading messages are unchanged (the common prefix), and only the
 // messages past that prefix are emitted. Appending a turn leaves the prefix intact; editing an
-// earlier turn shortens it, so the rewritten tail is re-emitted. The message's content hash is
-// folded into its event ids (see mapper.eventID), so a resent unchanged message keeps its ids (and
-// readers dedupe it) while an edited message gets fresh ids rather than reusing the pre-edit ones.
+// earlier turn shortens it, so the rewritten tail is re-emitted. A message still streaming shortens
+// it too, so the growing turn is re-emitted; its events keep their ids (keyed by the turn and tool
+// ids, not the content hash, see mapper.eventID), so readers dedupe the re-emitted copies, while an
+// edited turn gets a fresh user-message id from Zed and so fresh ids.
 type Cursor struct {
 	// UpdatedAtMS is the thread's last-seen modification time, a cheap pre-check that skips a thread
 	// that cannot have changed. Zed's updated_at advances on an edit as well as an append.
@@ -34,9 +35,18 @@ type Cursor struct {
 	// Hashes is the content hash of each emitted message, by index.
 	Hashes []string `json:"hashes,omitempty"`
 	// CumulativeTokens is the thread's cumulative token usage as of the last token.usage this
-	// collector emitted. The next sweep emits the delta between it and the thread's current total,
-	// so token spend is captured once and never double counted. Nil until a token.usage is emitted.
+	// collector emitted from the cumulative total. The next sweep emits the delta between it and the
+	// thread's current total, so token spend is captured once and never double counted. Nil until a
+	// cumulative token.usage is emitted; a thread that emitted from per-request usage instead leaves
+	// this nil and uses RequestTokens.
 	CumulativeTokens *TokenUsage `json:"cumulative_tokens,omitempty"`
+	// RequestTokens is each user turn's per-request token usage as of the last token.usage this
+	// collector emitted for that turn, keyed by the turn's user-message id. It is used only when the
+	// thread records no cumulative total (Zed's agent leaves cumulative_token_usage at zero); the next
+	// sweep emits each turn's delta since the value here. Empty until a per-request token.usage is
+	// emitted. A thread uses one source for its life -- whichever is populated here -- so the two
+	// paths can never double-count the same spend.
+	RequestTokens map[string]TokenUsage `json:"request_tokens,omitempty"`
 	// Skipped records that this thread was skipped as a legacy format Beacon cannot decode, so the
 	// next sweep skips it again until Zed rewrites it (which advances UpdatedAtMS). It is never
 	// reported as collected.
@@ -235,14 +245,31 @@ func collectSession(store *Store, ref SessionRef, state *State, opts CollectOpti
 	return changed, nil
 }
 
-// emitTokenUsage emits one token.usage for the tokens spent since the cursor last recorded this
-// thread's cumulative total, and advances the cursor only once the event is written. A nil or empty
-// delta emits nothing.
+// emitTokenUsage emits this thread's token spend since the last sweep. Zed's agent writes per-request
+// usage keyed by user turn (request_token_usage) on every request, and declares cumulative_token_usage
+// but may leave it at zero (it is #[allow(unused)] in the agent), so the cumulative total is used only
+// when the thread actually records one; otherwise spend is emitted per user turn from request_token_usage.
+// A thread stays on whichever source it first emitted from -- recorded in the cursor -- so a thread that
+// later begins recording a cumulative total is not counted twice. The cursor advances only once each
+// event is written, so a budget stop retries the unwritten turns.
 func emitTokenUsage(data SessionData, cursor *Cursor, opts CollectOptions, summary *SummaryResult, changed *bool) error {
-	cumulative := data.Thread.CumulativeTokenUsage
-	if cumulative.empty() {
-		return nil
+	switch {
+	case cursor.CumulativeTokens != nil:
+		return emitCumulativeTokenUsage(data, cursor, opts, summary, changed)
+	case len(cursor.RequestTokens) > 0:
+		return emitRequestTokenUsage(data, cursor, opts, summary, changed)
+	case !data.Thread.CumulativeTokenUsage.empty():
+		return emitCumulativeTokenUsage(data, cursor, opts, summary, changed)
+	case hasRequestUsage(data.Thread):
+		return emitRequestTokenUsage(data, cursor, opts, summary, changed)
 	}
+	return nil
+}
+
+// emitCumulativeTokenUsage emits one token.usage for the delta of the thread's cumulative total since
+// the cursor last recorded it, attributed to the latest turn. A nil or empty delta emits nothing.
+func emitCumulativeTokenUsage(data SessionData, cursor *Cursor, opts CollectOptions, summary *SummaryResult, changed *bool) error {
+	cumulative := data.Thread.CumulativeTokenUsage
 	var prior TokenUsage
 	if cursor.CumulativeTokens != nil {
 		prior = *cursor.CumulativeTokens
@@ -251,8 +278,7 @@ func emitTokenUsage(data SessionData, cursor *Cursor, opts CollectOptions, summa
 	if delta.empty() {
 		return nil
 	}
-	ev := TokenUsageEvent(data, delta, cumulative, lastPromptID(data))
-	if err := opts.sink().Emit(ev); err != nil {
+	if err := opts.sink().Emit(TokenUsageEvent(data, delta, cumulative, lastPromptID(data))); err != nil {
 		return err
 	}
 	summary.EventsEmitted++
@@ -260,6 +286,48 @@ func emitTokenUsage(data SessionData, cursor *Cursor, opts CollectOptions, summa
 	cursor.CumulativeTokens = &recorded
 	*changed = true
 	return nil
+}
+
+// emitRequestTokenUsage emits one token.usage per user turn whose per-request usage grew since the
+// last sweep, in thread order, attributed to that turn. Zed overwrites a turn's request entry with
+// each request of its tool loop, so this is the turn's last request rather than the sum of its
+// requests; it is the per-turn spend Zed records when it keeps no cumulative total. The cursor
+// advances per turn as each event is written, so a budget stop mid-thread retries only the unwritten
+// turns.
+func emitRequestTokenUsage(data SessionData, cursor *Cursor, opts CollectOptions, summary *SummaryResult, changed *bool) error {
+	if cursor.RequestTokens == nil {
+		cursor.RequestTokens = map[string]TokenUsage{}
+	}
+	for _, msg := range data.Thread.Messages {
+		if msg.Kind != MessageUser || msg.User == nil || strings.TrimSpace(msg.User.ID) == "" {
+			continue
+		}
+		usage, ok := data.Thread.RequestTokenUsage[msg.User.ID]
+		if !ok || usage.empty() {
+			continue
+		}
+		delta := usage.minus(cursor.RequestTokens[msg.User.ID])
+		if delta.empty() {
+			continue
+		}
+		if err := opts.sink().Emit(RequestTokenUsageEvent(data, delta, usage, msg.User.ID)); err != nil {
+			return err
+		}
+		summary.EventsEmitted++
+		cursor.RequestTokens[msg.User.ID] = usage
+		*changed = true
+	}
+	return nil
+}
+
+// hasRequestUsage reports whether the thread records any non-empty per-request token usage.
+func hasRequestUsage(thread Thread) bool {
+	for _, usage := range thread.RequestTokenUsage {
+		if !usage.empty() {
+			return true
+		}
+	}
+	return false
 }
 
 // commit advances the cursor over the messages whose events were all written. A message produces
