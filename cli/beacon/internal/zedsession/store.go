@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/klauspost/compress/zstd"
@@ -139,7 +140,7 @@ func (s *Store) List() ([]SessionRef, error) {
 			UpdatedAt:        strings.TrimSpace(updatedAt.String),
 			CreatedAt:        strings.TrimSpace(createdAt.String),
 			ParentID:         strings.TrimSpace(parentID.String),
-			WorkingDirectory: firstFolderPath(folderPaths.String),
+			WorkingDirectory: primaryFolderPath(folderPaths.String, folderPathsOrder.String),
 		}
 		ref.ModTimeUnixMS = parseMillis(ref.UpdatedAt)
 		refs = append(refs, ref)
@@ -217,26 +218,30 @@ func decompressZstd(blob []byte) ([]byte, error) {
 	return out, nil
 }
 
-// decodeThread parses a DbThread blob. The version is read first; CurrentVersion is the current
-// format and anything else is Zed's legacy "agent 1" format, whose messages share the same
-// externally-tagged shape, so the same parser reads what it can and the version is kept on the
-// events' raw block.
+// decodeThread parses a DbThread blob. The version is read first: CurrentVersion is the current
+// externally-tagged format this parser reads. The legacy "agent 1" formats (0.1.0, 0.2.0 and the
+// unversioned shape) store messages as flat {id, role, segments, tool_uses, tool_results} objects,
+// not the current {"User":{...}}/{"Agent":{...}} tagging, so this parser cannot read them; a legacy
+// thread is detected by its version (isLegacy) and skipped by the collector rather than decoded into
+// empty messages and reported as collected.
 func decodeThread(jsonBytes []byte) (Thread, error) {
 	var blob struct {
-		Version           string                `json:"version"`
-		Title             string                `json:"title"`
-		Messages          []json.RawMessage     `json:"messages"`
-		Model             Model                 `json:"model"`
-		RequestTokenUsage map[string]TokenUsage `json:"request_token_usage"`
+		Version              string                `json:"version"`
+		Title                string                `json:"title"`
+		Messages             []json.RawMessage     `json:"messages"`
+		Model                Model                 `json:"model"`
+		RequestTokenUsage    map[string]TokenUsage `json:"request_token_usage"`
+		CumulativeTokenUsage TokenUsage            `json:"cumulative_token_usage"`
 	}
 	if err := json.Unmarshal(jsonBytes, &blob); err != nil {
 		return Thread{}, err
 	}
 	thread := Thread{
-		Version:           blob.Version,
-		Title:             strings.TrimSpace(blob.Title),
-		Model:             blob.Model,
-		RequestTokenUsage: blob.RequestTokenUsage,
+		Version:              blob.Version,
+		Title:                strings.TrimSpace(blob.Title),
+		Model:                blob.Model,
+		RequestTokenUsage:    blob.RequestTokenUsage,
+		CumulativeTokenUsage: blob.CumulativeTokenUsage,
 	}
 	// Each message is hashed from its raw JSON before it is decoded, so the cursor can detect a
 	// thread a user edited: Zed rewrites the edited message and everything after it, which changes
@@ -263,29 +268,68 @@ func messageHash(raw []byte) string {
 	return hex.EncodeToString(sum[:16])
 }
 
-// firstFolderPath is the first of a row's folder_paths: the directory Zed's agent worked in. Zed
-// encodes the list in a module this collector does not depend on, so the value is read leniently as
-// a JSON array of strings or a newline/NUL-separated list, and the first non-empty entry is taken.
-func firstFolderPath(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
+// primaryFolderPath is the directory Zed's agent worked in: the first folder the workspace opened,
+// which is the project the thread belongs to. Zed stores folder_paths lexicographically sorted
+// (util::path_list::PathList) and keeps the original open order in folder_paths_order, a
+// comma-separated list where entry k is the open-order index of the k-th sorted path. So the
+// first-opened folder is the sorted path whose order index is 0 -- not the alphabetically first one.
+// When folder_paths_order is absent or does not line up (an old row, or the JSON-array fallback
+// shape), the first listed path is taken, which matches Zed's own deserialize fallback.
+func primaryFolderPath(pathsRaw, orderRaw string) string {
+	paths := parseFolderPaths(pathsRaw)
+	if len(paths) == 0 {
 		return ""
 	}
-	var paths []string
-	if json.Unmarshal([]byte(raw), &paths) == nil {
-		for _, p := range paths {
-			if p = strings.TrimSpace(p); p != "" {
-				return p
+	if order := parseOrderIndices(orderRaw); len(order) == len(paths) {
+		for k, openIndex := range order {
+			if openIndex == 0 {
+				return strings.TrimSpace(paths[k])
 			}
 		}
-		return ""
 	}
-	for _, p := range strings.FieldsFunc(raw, func(r rune) bool { return r == '\n' || r == '\x00' }) {
+	for _, p := range paths {
 		if p = strings.TrimSpace(p); p != "" {
 			return p
 		}
 	}
 	return ""
+}
+
+// parseFolderPaths reads the folder_paths column leniently, since Zed encodes it in a module this
+// collector does not depend on: a JSON array of strings, or a newline/NUL-separated list (Zed's own
+// PathList::serialize joins the paths with newlines, and never emits an empty path). Order is
+// preserved. If a malformed row did carry an empty segment, the separator split drops it and the
+// count no longer matches folder_paths_order, so primaryFolderPath falls back to the first path
+// rather than returning a wrong folder.
+func parseFolderPaths(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	var paths []string
+	if json.Unmarshal([]byte(raw), &paths) == nil {
+		return paths
+	}
+	return strings.FieldsFunc(raw, func(r rune) bool { return r == '\n' || r == '\x00' })
+}
+
+// parseOrderIndices reads folder_paths_order: comma-separated non-negative integers. Any malformed
+// entry yields nil, so the caller falls back to the first listed path rather than a wrong folder.
+func parseOrderIndices(raw string) []int {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	fields := strings.Split(raw, ",")
+	order := make([]int, 0, len(fields))
+	for _, field := range fields {
+		n, err := strconv.Atoi(strings.TrimSpace(field))
+		if err != nil || n < 0 {
+			return nil
+		}
+		order = append(order, n)
+	}
+	return order
 }
 
 func parseMillis(ts string) int64 {

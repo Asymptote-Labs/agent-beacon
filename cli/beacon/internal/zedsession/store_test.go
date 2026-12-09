@@ -1,8 +1,75 @@
 package zedsession
 
 import (
+	"encoding/json"
 	"testing"
 )
+
+// primaryFolderPath picks the first-opened folder, not the alphabetically first. Zed stores
+// folder_paths lexicographically sorted and keeps the open order in folder_paths_order (entry k is
+// the open-order index of the k-th sorted path), so the workspace's primary folder is the sorted
+// path whose order index is 0.
+func TestPrimaryFolderPathUsesOpenOrder(t *testing.T) {
+	cases := []struct {
+		name, paths, order, want string
+	}{
+		{"open order points past the alphabetic first", "/home/u/api-lib\n/home/u/zproject", "1,0", "/home/u/zproject"},
+		{"already first-opened", "/a\n/b\n/c", "0,1,2", "/a"},
+		{"middle folder opened first", "/a\n/b\n/c", "2,0,1", "/b"},
+		{"no order falls back to first", "/a\n/b", "", "/a"},
+		{"mismatched order length falls back to first", "/a\n/b", "0", "/a"},
+		{"malformed order falls back to first", "/a\n/b", "x,y", "/a"},
+		{"json array shape, no order", `["/a","/b"]`, "", "/a"},
+		{"empty", "", "", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := primaryFolderPath(tc.paths, tc.order); got != tc.want {
+				t.Errorf("primaryFolderPath(%q, %q) = %q, want %q", tc.paths, tc.order, got, tc.want)
+			}
+		})
+	}
+}
+
+// List carries the open-order folder onto each thread's working directory.
+func TestListWorkingDirectoryUsesOpenOrder(t *testing.T) {
+	dir := t.TempDir()
+	writeThreadsDB(t, dir, []threadRow{{
+		ID: "s", UpdatedAt: "2026-01-01T00:00:00Z",
+		FolderPaths: "/home/u/api-lib\n/home/u/zproject", FolderPathsOrder: "1,0",
+		Data: threadJSON(userMsg("u1", "hi")),
+	}})
+	refs, err := NewStore(dir).List()
+	if err != nil || len(refs) != 1 {
+		t.Fatalf("List = %d refs, %v", len(refs), err)
+	}
+	if refs[0].WorkingDirectory != "/home/u/zproject" {
+		t.Errorf("working directory = %q, want the first-opened folder /home/u/zproject", refs[0].WorkingDirectory)
+	}
+}
+
+// A tool result whose content is a single value -- Zed's legacy shape, and a guard against format
+// drift -- decodes to one part rather than failing the whole message. The current format writes an
+// array, which must keep working too.
+func TestToolResultContentAcceptsArrayOrSingleValue(t *testing.T) {
+	cases := []struct{ name, in, want string }{
+		{"array", `{"tool_use_id":"t","content":[{"Text":"hello"}]}`, "hello"},
+		{"single object", `{"tool_use_id":"t","content":{"Text":"hello"}}`, "hello"},
+		{"bare string", `{"tool_use_id":"t","content":"hello"}`, "hello"},
+		{"null", `{"tool_use_id":"t","content":null}`, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var r ToolResult
+			if err := json.Unmarshal([]byte(tc.in), &r); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if got := r.ResultText(); got != tc.want {
+				t.Errorf("ResultText() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
 
 func TestStoreListAndReadZstd(t *testing.T) {
 	dir := t.TempDir()

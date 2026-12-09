@@ -110,13 +110,11 @@ func (m *mapper) consumeUser(user UserMessage, index int) {
 		m.addRaw(&ev, "mentions", mentions)
 	}
 	m.append(ev, index, "prompt.submitted")
-
-	if usage, ok := m.data.Thread.RequestTokenUsage[user.ID]; ok && !usage.empty() {
-		tu := m.base("token.usage", "metric", "Zed Agent token usage observed", m.messageTimestamp())
-		tu.Prompt = &schema.PromptInfo{ID: user.ID}
-		tu.GenAI = &schema.GenAIInfo{Usage: mapUsage(usage)}
-		m.append(tu, index, "token.usage")
-	}
+	// token.usage is NOT emitted per turn here. Zed overwrites request_token_usage[turn] with each
+	// request of the turn, so that map holds only the last request and summing it undercounts a
+	// tool-looping turn; and a sweep that reads the thread mid-turn would commit a partial figure
+	// under the message hash and never re-emit it. Token spend is emitted once per sweep from the
+	// thread's cumulative_token_usage, as a delta, by the collector (see TokenUsageEvent).
 }
 
 func (m *mapper) consumeAgent(agent AgentMessage, promptID string, index int) {
@@ -246,17 +244,24 @@ func (m *mapper) addRaw(ev *schema.Event, key string, value interface{}) {
 	zed[key] = value
 }
 
-// eventID names an event by the thread, the message index and its place among that message's
-// events, so the same message always gets the same ids: a sweep resent after it stopped partway
-// names what it already wrote the same way, and re-emitting a message a user edited keeps the ids
-// of the position rather than drifting.
+// eventID names an event by the thread, the message, that message's content hash, and the event's
+// place among the message's events. Folding the content hash in means an event id changes when the
+// message's content changes and stays the same when it does not: a sweep resent after a budget stop
+// re-emits the unchanged tail under the same ids (so readers dedupe it), while a turn the user
+// edited is rewritten by Zed and so gets fresh ids rather than reusing the pre-edit ones. Without
+// the hash the edited content would inherit the old ids, and readers that keep the first event per
+// id (beacon share, trace views) would show the pre-edit prompt and reply and drop the edit.
 func (m *mapper) eventID(index int, action string) string {
 	key := "msg." + strconv.Itoa(index)
 	if key != m.key {
 		m.key, m.ordinal = key, 0
 	}
 	m.ordinal++
-	return zedEventID(fmt.Sprintf("%s:%s:%d:%s", m.data.Ref.ID, key, m.ordinal, action))
+	hash := ""
+	if index >= 0 && index < len(m.data.Thread.MessageHashes) {
+		hash = m.data.Thread.MessageHashes[index]
+	}
+	return zedEventID(fmt.Sprintf("%s:%s:%s:%d:%s", m.data.Ref.ID, key, hash, m.ordinal, action))
 }
 
 func (m *mapper) title() string {
@@ -283,6 +288,33 @@ func (m *mapper) messageTimestamp() string {
 		return ts
 	}
 	return schema.FormatTimestamp(timeNow())
+}
+
+// lastPromptID is the id of the thread's most recent user turn, which a cumulative token.usage delta
+// is attributed to. Empty when the thread has no user message yet.
+func lastPromptID(data SessionData) string {
+	id := ""
+	for _, msg := range data.Thread.Messages {
+		if msg.Kind == MessageUser && msg.User != nil {
+			id = msg.User.ID
+		}
+	}
+	return id
+}
+
+// TokenUsageEvent builds the thread's token.usage event for a cumulative delta: the tokens spent
+// since the collector last recorded this thread's cumulative total. It is attributed to the last
+// user turn and keyed by the new cumulative total, so re-emitting the same total after a budget stop
+// reuses the id (readers dedupe it) while a grown total gets a fresh id. The collector emits it only
+// when the delta is non-empty.
+func TokenUsageEvent(data SessionData, delta, cumulative TokenUsage, promptID string) schema.Event {
+	m := &mapper{data: data}
+	ev := m.base("token.usage", "metric", "Zed Agent token usage observed", m.messageTimestamp())
+	m.withPrompt(&ev, promptID)
+	ev.GenAI = &schema.GenAIInfo{Usage: mapUsage(delta)}
+	ev.Event.ID = zedEventID(fmt.Sprintf("%s:token.usage:%d:%d:%d:%d", data.Ref.ID,
+		cumulative.InputTokens, cumulative.OutputTokens, cumulative.CacheCreationInputTokens, cumulative.CacheReadInputTokens))
+	return ev
 }
 
 // promptParts splits a user message into its text and its mention references. Mention content is a
@@ -391,7 +423,15 @@ func stringArg(args interface{}, keys ...string) string {
 	return ""
 }
 
-var terminalExitPattern = regexp.MustCompile(`failed with exit code (-?\d+)`)
+// terminalExitPattern and terminalSuccessPattern match Zed's own terminal-tool status lines, which
+// it writes as the first line of the result: `Command "<cmd>" failed with exit code N.` or `Command
+// executed successfully.`. Both are anchored to the start of a line (?m) so a command whose OUTPUT
+// merely contains the phrase "failed with exit code 2" (a nested build or CI log, say) is not read
+// as a failure and given a fabricated exit code.
+var (
+	terminalExitPattern    = regexp.MustCompile(`(?m)^Command .* failed with exit code (-?\d+)`)
+	terminalSuccessPattern = regexp.MustCompile(`(?m)^Command executed successfully`)
+)
 
 // parseTerminalResult reads a terminal tool's result text. Zed states a non-zero exit as
 // `Command "<cmd>" failed with exit code N.` and a success as the bare output or `Command executed
@@ -406,7 +446,7 @@ func parseTerminalResult(resultText string) (string, *int) {
 			return output, &code
 		}
 	}
-	if strings.Contains(resultText, "Command executed successfully") {
+	if terminalSuccessPattern.MatchString(resultText) {
 		zero := 0
 		return output, &zero
 	}

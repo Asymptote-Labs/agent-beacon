@@ -153,8 +153,12 @@ func reportZedSweep(cmd *cobra.Command, summary zedsession.SummaryResult) {
 		_ = json.NewEncoder(cmd.OutOrStdout()).Encode(summary)
 		return
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "zed sync: %d threads, %d changed, %d events, %d errors\n",
+	fmt.Fprintf(cmd.OutOrStdout(), "zed sync: %d threads, %d changed, %d events, %d errors",
 		summary.Sessions, summary.SessionsChanged, summary.EventsEmitted, summary.Errors)
+	if summary.Skipped > 0 {
+		fmt.Fprintf(cmd.OutOrStdout(), ", %d skipped (legacy format)", summary.Skipped)
+	}
+	fmt.Fprintln(cmd.OutOrStdout())
 	reportSyncRetention(cmd.OutOrStdout(), summary.Retention)
 }
 

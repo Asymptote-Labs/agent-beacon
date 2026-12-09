@@ -10,6 +10,12 @@
       "cache_read_input_tokens": 2048
     }
   },
+  "cumulative_token_usage": {
+    "input_tokens": 3000,
+    "output_tokens": 900,
+    "cache_creation_input_tokens": 700,
+    "cache_read_input_tokens": 4096
+  },
   "messages": [
     {
       "User": {

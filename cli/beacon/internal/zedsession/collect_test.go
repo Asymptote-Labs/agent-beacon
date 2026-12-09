@@ -1,6 +1,7 @@
 package zedsession
 
 import (
+	"bytes"
 	"database/sql"
 	"path/filepath"
 	"strings"
@@ -108,6 +109,81 @@ func TestCollectEditReemitsRewrittenTail(t *testing.T) {
 	// Only the rewritten agent.message at index 1 is re-emitted.
 	if got.EventsEmitted != 1 {
 		t.Fatalf("edit sweep emitted %d events, want 1 (the rewritten tail only)", got.EventsEmitted)
+	}
+}
+
+// Token spend is emitted once per sweep as the delta of the thread's cumulative total since the
+// cursor last recorded it: it is captured when it grows (a mid-turn or multi-request sweep), not
+// double counted when it is unchanged, and the cursor advances only once the event is written.
+func TestEmitTokenUsageEmitsDeltaOncePerGrowth(t *testing.T) {
+	data := fixtureSession(t, "thread_current.json", SessionRef{ID: "t", UpdatedAt: "2026-01-02T03:10:00Z"})
+	cursor := &Cursor{}
+	summary := &SummaryResult{}
+	opts := CollectOptions{Print: true, Out: &bytes.Buffer{}}
+
+	changed := false
+	if err := emitTokenUsage(data, cursor, opts, summary, &changed); err != nil {
+		t.Fatalf("first emit: %v", err)
+	}
+	if !changed || summary.EventsEmitted != 1 {
+		t.Fatalf("first emit: changed=%v events=%d, want true/1", changed, summary.EventsEmitted)
+	}
+	if cursor.CumulativeTokens == nil || *cursor.CumulativeTokens != data.Thread.CumulativeTokenUsage {
+		t.Fatalf("cursor cumulative = %v, want the thread total recorded", cursor.CumulativeTokens)
+	}
+
+	// Unchanged total: no re-emit, no double count.
+	changed = false
+	if err := emitTokenUsage(data, cursor, opts, summary, &changed); err != nil {
+		t.Fatalf("second emit: %v", err)
+	}
+	if changed || summary.EventsEmitted != 1 {
+		t.Fatalf("unchanged total re-emitted: changed=%v events=%d", changed, summary.EventsEmitted)
+	}
+
+	// The total grows (another request in the turn): the delta is emitted.
+	data.Thread.CumulativeTokenUsage.OutputTokens += 250
+	changed = false
+	if err := emitTokenUsage(data, cursor, opts, summary, &changed); err != nil {
+		t.Fatalf("growth emit: %v", err)
+	}
+	if !changed || summary.EventsEmitted != 2 {
+		t.Fatalf("growth emit: changed=%v events=%d, want true/2", changed, summary.EventsEmitted)
+	}
+}
+
+// A thread in a legacy format this collector cannot decode is skipped: it is not reported as
+// collected (no session.started, nothing emitted, counted as skipped), and it is not re-read until
+// Zed rewrites it to the current format, at which point it is collected normally.
+func TestCollectSkipsLegacyThread(t *testing.T) {
+	legacy := []byte(`{"version":"0.2.0","summary":"old","messages":[` +
+		`{"id":1,"role":"User","segments":[{"type":"text","text":"hi"}],"tool_uses":[],"tool_results":[]}]}`)
+	p := newSweep(t)
+	writeThreadsDB(t, p.dir, []threadRow{{ID: "s", UpdatedAt: "2026-01-01T00:00:00Z", Data: legacy}})
+
+	got := p.run(t, nil)
+	if got.EventsEmitted != 0 || got.SessionsChanged != 0 {
+		t.Fatalf("legacy thread emitted %d events / %d changed, want 0/0", got.EventsEmitted, got.SessionsChanged)
+	}
+	if got.Skipped != 1 {
+		t.Fatalf("legacy thread skipped = %d, want 1", got.Skipped)
+	}
+
+	// A second sweep does not re-read it (modification time unchanged).
+	again := p.run(t, nil)
+	if again.Skipped != 0 || again.EventsEmitted != 0 {
+		t.Fatalf("second sweep re-touched the legacy thread: skipped=%d events=%d", again.Skipped, again.EventsEmitted)
+	}
+
+	// Zed upgrades the thread to the current format on the next open (updated_at advances): now it is
+	// collected and no longer skipped.
+	upsertThread(t, p.dir, "s", "2026-01-01T01:00:00Z", threadJSON(userMsg("u1", "hi"), agentMsg("hello")))
+	upgraded := p.run(t, nil)
+	if upgraded.Skipped != 0 {
+		t.Fatalf("upgraded thread still reported skipped = %d", upgraded.Skipped)
+	}
+	if upgraded.EventsEmitted == 0 || upgraded.SessionsChanged != 1 {
+		t.Fatalf("upgraded thread not collected: events=%d changed=%d", upgraded.EventsEmitted, upgraded.SessionsChanged)
 	}
 }
 

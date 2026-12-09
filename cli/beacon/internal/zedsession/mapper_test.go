@@ -1,6 +1,7 @@
 package zedsession
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
@@ -84,23 +85,11 @@ func TestMapSessionCurrentThread(t *testing.T) {
 		t.Errorf("message event timestamp = %q, want the thread updated_at", prompt.Timestamp)
 	}
 
-	usage := mapOne(events, "token.usage")
-	if usage == nil || usage.GenAI == nil || usage.GenAI.Usage == nil {
-		t.Fatal("no token.usage")
+	// token.usage is not a message event: the collector emits it from the thread's cumulative total
+	// (see TestCollectEmitsCumulativeTokenUsageDelta), so MapSession produces none.
+	if mapOne(events, "token.usage") != nil {
+		t.Error("MapSession must not emit token.usage; it is emitted per sweep from cumulative usage")
 	}
-	if usage.Prompt == nil || usage.Prompt.ID != "u1" {
-		t.Errorf("token.usage prompt id not u1")
-	}
-	assertInt64(t, "input", usage.GenAI.Usage.InputTokens, 1200)
-	assertInt64(t, "output", usage.GenAI.Usage.OutputTokens, 340)
-	if usage.GenAI.Usage.CacheRead == nil {
-		t.Fatal("cache read usage missing")
-	}
-	assertInt64(t, "cache_read", usage.GenAI.Usage.CacheRead.InputTokens, 2048)
-	if usage.GenAI.Usage.CacheCreation == nil {
-		t.Fatal("cache creation usage missing")
-	}
-	assertInt64(t, "cache_creation", usage.GenAI.Usage.CacheCreation.InputTokens, 500)
 
 	reasoning := mapOne(events, "agent.reasoning")
 	if reasoning == nil || reasoning.Prompt == nil || reasoning.Prompt.ID != "u1" {
@@ -148,22 +137,91 @@ func TestMapSessionCurrentThread(t *testing.T) {
 		t.Error("an unknown tool must not be claimed as an MCP tool")
 	}
 
-	// The second user prompt is present; its turn had no recorded usage, so no token.usage for it.
+	// Both user prompts are present, in order.
 	var promptIDs []string
-	usageCount := 0
 	for _, m := range events {
-		switch m.Event.Event.Action {
-		case "prompt.submitted":
+		if m.Event.Event.Action == "prompt.submitted" {
 			promptIDs = append(promptIDs, m.Event.Prompt.ID)
-		case "token.usage":
-			usageCount++
 		}
 	}
 	if len(promptIDs) != 2 || promptIDs[1] != "u2" {
 		t.Errorf("prompt ids = %v, want [u1 u2]", promptIDs)
 	}
-	if usageCount != 1 {
-		t.Errorf("token.usage count = %d, want 1 (u2 had none)", usageCount)
+}
+
+// Token spend is read from the thread's cumulative total, not by summing request_token_usage: Zed
+// overwrites a turn's request entry with each request of its tool loop, so the per-turn map holds
+// only the last request and undercounts. The fixture's cumulative (3000/900/700/4096) is distinct
+// from its single request entry (1200/340/500/2048) so this pins which one is used.
+func TestTokenUsageEventUsesCumulative(t *testing.T) {
+	ref := SessionRef{ID: "thread-123", UpdatedAt: "2026-01-02T03:10:00Z"}
+	data := fixtureSession(t, "thread_current.json", ref)
+	cumulative := data.Thread.CumulativeTokenUsage
+
+	ev := TokenUsageEvent(data, cumulative.minus(TokenUsage{}), cumulative, lastPromptID(data))
+	if ev.GenAI == nil || ev.GenAI.Usage == nil {
+		t.Fatal("token.usage carries no usage")
+	}
+	assertInt64(t, "input", ev.GenAI.Usage.InputTokens, 3000)
+	assertInt64(t, "output", ev.GenAI.Usage.OutputTokens, 900)
+	if ev.GenAI.Usage.CacheCreation == nil || ev.GenAI.Usage.CacheRead == nil {
+		t.Fatal("cache usage missing")
+	}
+	assertInt64(t, "cache_creation", ev.GenAI.Usage.CacheCreation.InputTokens, 700)
+	assertInt64(t, "cache_read", ev.GenAI.Usage.CacheRead.InputTokens, 4096)
+	// Attributed to the latest turn, and keyed by the cumulative total so a resend reuses the id.
+	if ev.Prompt == nil || ev.Prompt.ID != "u2" {
+		t.Errorf("token.usage prompt id = %v, want u2 (the latest turn)", ev.Prompt)
+	}
+	again := TokenUsageEvent(data, cumulative.minus(TokenUsage{}), cumulative, lastPromptID(data))
+	if again.Event.ID != ev.Event.ID {
+		t.Error("the same cumulative total must produce the same event id")
+	}
+	grown := cumulative
+	grown.OutputTokens += 1
+	if TokenUsageEvent(data, grown.minus(cumulative), grown, lastPromptID(data)).Event.ID == ev.Event.ID {
+		t.Error("a grown cumulative total must produce a new event id")
+	}
+}
+
+// An edited turn is rewritten by Zed, so its content hash changes and its events must get fresh ids
+// rather than reuse the pre-edit ones (which readers that keep the first event per id would keep,
+// dropping the edit). An unchanged message keeps its ids so a resend after a budget stop dedupes.
+func TestEventIDChangesWithMessageContent(t *testing.T) {
+	id := func(hashes []string) string {
+		m := &mapper{data: SessionData{Ref: SessionRef{ID: "t"}, Thread: Thread{MessageHashes: hashes}}}
+		return m.eventID(1, "agent.message")
+	}
+	before := id([]string{"h0", "h1"})
+	edited := id([]string{"h0", "h1-rewritten"})
+	resent := id([]string{"h0", "h1"})
+	if before == edited {
+		t.Error("an edited message must not reuse the pre-edit event id")
+	}
+	if before != resent {
+		t.Error("an unchanged message must keep its event id so a resend is deduped")
+	}
+}
+
+// A terminal command's exit code is read only from Zed's own status line (a line beginning
+// `Command ... failed with exit code N`), never from the phrase appearing anywhere in the output,
+// so a successful command whose output quotes a nested failure is not recorded as failed.
+func TestParseTerminalResultAnchorsToStatusLine(t *testing.T) {
+	// Output quotes a nested failure but Zed's own status line reports success.
+	out, code := parseTerminalResult("running tests\nmake[1]: *** [all] failed with exit code 2\nCommand executed successfully.")
+	if code == nil || *code != 0 {
+		t.Fatalf("exit code = %v, want 0 (the nested phrase is not Zed's status line)", code)
+	}
+	if !strings.Contains(out, "failed with exit code 2") {
+		t.Error("the command output should be preserved verbatim")
+	}
+	// A real Zed failure status line is still read.
+	if _, code := parseTerminalResult(`Command "go build" failed with exit code 3.`); code == nil || *code != 3 {
+		t.Fatalf("exit code = %v, want 3 from Zed's status line", code)
+	}
+	// Bare output with no status line gets no fabricated code.
+	if _, code := parseTerminalResult("just some output\nnothing to report"); code != nil {
+		t.Fatalf("exit code = %v, want none", code)
 	}
 }
 

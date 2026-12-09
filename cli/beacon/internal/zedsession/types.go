@@ -21,6 +21,7 @@
 package zedsession
 
 import (
+	"bytes"
 	"encoding/json"
 	"strings"
 )
@@ -30,9 +31,10 @@ import (
 const Harness = "zed_agent"
 
 // CurrentVersion is the DbThread format this collector reads directly (DbThread::VERSION in Zed
-// v1.31.0). A thread whose version differs is Zed's legacy "agent 1" format, which Zed upgrades on
-// read; its messages share the same externally-tagged shape, so the parser reads what it can and
-// records the version it saw.
+// v1.31.0). A thread whose version differs is Zed's legacy "agent 1" format, whose on-disk messages
+// are flat role-tagged objects rather than the current externally-tagged shape, so this collector
+// cannot decode them. Zed upgrades such a thread to the current format the next time it is opened;
+// until then the collector skips it (see Thread.isLegacy) rather than read its messages as empty.
 const CurrentVersion = "0.3.0"
 
 // SessionRef locates one thread by its row in the threads table. The conversation blob is read
@@ -43,8 +45,10 @@ type SessionRef struct {
 	ID string
 	// Title is the thread's summary column.
 	Title string
-	// WorkingDirectory is the first of the thread's folder_paths: the directory Zed's agent worked
-	// in. Empty when the thread recorded none.
+	// WorkingDirectory is the thread's first-opened folder: the directory Zed's agent worked in. Zed
+	// stores folder_paths lexicographically sorted and the open order separately, so this is the
+	// sorted path whose open-order index is 0 (see primaryFolderPath), not the alphabetically first.
+	// Empty when the thread recorded none.
 	WorkingDirectory string
 	// ParentID links a subagent thread to the thread that spawned it (the parent_id column).
 	ParentID string
@@ -72,8 +76,27 @@ type Thread struct {
 	MessageHashes []string
 	// Model is the language model behind the thread, when the blob recorded one.
 	Model Model
-	// RequestTokenUsage maps a user message id to the token usage of the request it drove.
+	// RequestTokenUsage maps a user message id to the token usage of the request it drove. Zed
+	// overwrites a turn's entry with each request of that turn (its tool loop), so this holds only
+	// the last request of each turn and must not be summed as a turn's spend; CumulativeTokenUsage
+	// is the authoritative total.
 	RequestTokenUsage map[string]TokenUsage
+	// CumulativeTokenUsage is the thread's running total across every request, the figure Zed
+	// accumulates once per request. Token spend is read from it (as a delta between sweeps) rather
+	// than by summing RequestTokenUsage, which undercounts any turn that made more than one request.
+	CumulativeTokenUsage TokenUsage
+}
+
+// legacyVersions are the pre-agent-2 DbThread versions whose on-disk messages are flat role-tagged
+// objects rather than the current externally-tagged shape this collector reads. The empty string is
+// the unversioned legacy thread (no "version" key); a current blob always carries CurrentVersion.
+var legacyVersions = map[string]bool{"": true, "0.1.0": true, "0.2.0": true}
+
+// isLegacy reports whether the thread is one of Zed's legacy formats this collector cannot decode.
+// Zed upgrades such a thread to the current format the next time it is opened, so the collector skips
+// it (emitting nothing and not marking it collected) rather than reading its messages as empty.
+func (t Thread) isLegacy() bool {
+	return legacyVersions[strings.TrimSpace(t.Version)]
 }
 
 // Model is the language model a thread recorded. Zed stores it as a SerializedLanguageModel whose
@@ -125,6 +148,25 @@ type TokenUsage struct {
 
 func (u TokenUsage) empty() bool {
 	return u.InputTokens == 0 && u.OutputTokens == 0 && u.CacheCreationInputTokens == 0 && u.CacheReadInputTokens == 0
+}
+
+// minus is the field-wise increase of u over prior, clamped at zero. It is how a sweep turns the
+// thread's cumulative total into the spend since the last sweep: each count only ever grows, so a
+// non-empty result is exactly the tokens spent since prior was recorded. A count that somehow went
+// backwards (a thread rewritten smaller) contributes zero rather than a negative.
+func (u TokenUsage) minus(prior TokenUsage) TokenUsage {
+	sub := func(a, b int64) int64 {
+		if a < b {
+			return 0
+		}
+		return a - b
+	}
+	return TokenUsage{
+		InputTokens:              sub(u.InputTokens, prior.InputTokens),
+		OutputTokens:             sub(u.OutputTokens, prior.OutputTokens),
+		CacheCreationInputTokens: sub(u.CacheCreationInputTokens, prior.CacheCreationInputTokens),
+		CacheReadInputTokens:     sub(u.CacheReadInputTokens, prior.CacheReadInputTokens),
+	}
 }
 
 // MessageKind names which externally-tagged Message variant a message is.
@@ -356,11 +398,38 @@ func (t ToolUse) ArgumentsMap() map[string]interface{} {
 // ToolResult is the result of one tool call, joined to its ToolUse by tool_use_id. content is an
 // array of result parts; ResultText is their text.
 type ToolResult struct {
-	ToolUseID string            `json:"tool_use_id"`
-	ToolName  string            `json:"tool_name"`
-	IsError   bool              `json:"is_error"`
-	Content   []json.RawMessage `json:"content"`
-	Output    json.RawMessage   `json:"output"`
+	ToolUseID string          `json:"tool_use_id"`
+	ToolName  string          `json:"tool_name"`
+	IsError   bool            `json:"is_error"`
+	Content   resultContent   `json:"content"`
+	Output    json.RawMessage `json:"output"`
+}
+
+// resultContent is a tool result's content parts. The current Zed format writes them as a JSON
+// array (`content: Vec<LanguageModelToolResultContent>`), but the legacy format and older releases
+// wrote a single value (`{"Text":"..."}` or a bare string). Decoding accepts either, so a single
+// value is read as a one-part result rather than failing the whole message: an unmarshal error here
+// would discard the entire agent turn (every tool, message and reasoning event it produced), since
+// decodeThread keeps only messages that parse.
+type resultContent []json.RawMessage
+
+func (c *resultContent) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || string(trimmed) == "null" {
+		*c = nil
+		return nil
+	}
+	if trimmed[0] == '[' {
+		var parts []json.RawMessage
+		if err := json.Unmarshal(data, &parts); err != nil {
+			return err
+		}
+		*c = parts
+		return nil
+	}
+	// A single object or string: one content part.
+	*c = resultContent{append(json.RawMessage(nil), data...)}
+	return nil
 }
 
 // ResultText is the text of the result's content parts. Zed writes each text part as {"Text":"..."}
