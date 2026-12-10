@@ -6,13 +6,13 @@ test('empty token findings distinguish unavailable telemetry from below-threshol
     totals: {}, total_events: 1, events_with_usage: 0, insights: [],
     insight_coverage: [
       { title: 'Low cache reuse', status: 'insufficient_telemetry', detail: 'No input records reported all three cache accounting counters.' },
-      { title: 'Context pressure', status: 'not_triggered', detail: 'No measured session reached 80% of its context window.' },
+      { title: 'Context pressure', status: 'not_triggered', detail: 'No usable context sample reached 80% of its window.' },
     ],
   } }));
   await page.goto('/tokens.html');
   const panel = page.getByRole('region', { name: 'Token insights' });
   await expect(panel).toContainText('Low cache reuse: No input records reported');
-  await expect(panel).toContainText('Context pressure: No measured session reached 80%');
+  await expect(panel).toContainText('Context pressure: No usable context sample reached 80%');
   await expect(panel.getByRole('article')).toHaveCount(0);
 });
 

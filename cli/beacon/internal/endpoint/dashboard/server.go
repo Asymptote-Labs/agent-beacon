@@ -366,30 +366,14 @@ func Handler(opts Options) (http.Handler, error) {
 			methodNotAllowed(w)
 			return
 		}
-		// Token rollups need the full matching log in append order, plus
-		// unfiltered SessionStart context for user attribution. tokenOptions
-		// carries the session, so AggregateScopedWithContexts applies the exact
-		// session filter; the dashboard never scopes by run.
-		// since is applied by the aggregator rather than the reader (tokens.Options.Since): it
-		// needs the events before it to difference a cumulative counter's first in-window point.
-		query := parseQuery(r, maxEventLimit)
-		since := query.Since
-		query.Since = time.Time{}
-		query.IncludeTokenCompactions = true
-		events, contexts, err := ReadTokenEventsAppendOrder(opts.LogPath, query)
-		if err != nil {
-			writeError(w, http.StatusInternalServerError, err)
-			return
-		}
 		tokenOpts := tokenOptions(r)
-		tokenOpts.Since = since
 		tokenOpts.IncludeInsights = true
 		// The same overrides file `beacon token-usage` reads by default, re-read on every request
 		// so an edit shows on the next reload. The dashboard only reads it. An invalid file does
 		// not fail the view: the estimate falls back to list prices and the response's
 		// pricing.overrides.error says why.
 		tokenOpts.Pricer, _ = pricing.LoadPricer(pricing.Default(), pricing.DefaultOverridesPath(rulesUserMode), false)
-		writeJSON(w, tokens.AggregateScopedWithContexts(events, contexts, "", tokenOpts))
+		writeTokenReport(w, opts.LogPath, parseQuery(r, maxEventLimit), tokenOpts)
 	})
 	// Coverage answers a different question from the rollup above -- "is this all of it" rather
 	// than "what did it cost" -- so it gets its own route rather than a flag on /api/tokens. A
@@ -602,6 +586,20 @@ func parseQuery(r *http.Request, fallbackLimit int) EventQuery {
 		}
 	}
 	return query
+}
+
+func writeTokenReport(w http.ResponseWriter, logPath string, query EventQuery, opts tokens.Options) {
+	// Keep events from before since so that the first in-window cumulative point can be
+	// differenced against its predecessor. The reader also returns session attribution.
+	opts.Since = query.Since
+	query.Since = time.Time{}
+	query.IncludeTokenCompactions = opts.IncludeInsights
+	events, contexts, err := ReadTokenEventsAppendOrder(logPath, query)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	writeJSON(w, tokens.AggregateScopedWithContexts(events, contexts, "", opts))
 }
 
 func tokenOptions(r *http.Request) tokens.Options {
