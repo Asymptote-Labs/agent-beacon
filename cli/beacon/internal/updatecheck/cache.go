@@ -28,6 +28,9 @@ type Cache struct {
 	LatestVersion string    `json:"latest_version,omitempty"`
 	ReleaseURL    string    `json:"release_url,omitempty"`
 	LastCheckedAt time.Time `json:"last_checked_at"`
+	// SkippedVersion is the release the person chose to skip at the update prompt. The notice
+	// stays quiet while it is the latest release and returns when a newer one is out.
+	SkippedVersion string `json:"skipped_version,omitempty"`
 }
 
 // Disabled reports whether the automatic update check is turned off by the environment.
@@ -112,6 +115,11 @@ func (c Cache) Notice(currentVersion string) Result {
 	cmp, ok := compareVersions(currentVersion, c.LatestVersion)
 	result.UpdateAvailable = ok && cmp < 0
 	return result
+}
+
+// Skipped reports whether the cached latest release is the one the person chose to skip.
+func (c Cache) Skipped() bool {
+	return c.SkippedVersion != "" && displayVersion(c.SkippedVersion) == displayVersion(c.LatestVersion)
 }
 
 // Record folds a check into the cache: a successful lookup replaces the release, a failed one
