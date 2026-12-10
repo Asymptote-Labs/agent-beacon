@@ -303,11 +303,19 @@ func emitAntigravityPromptFromTranscript(logger *logging.Logger, input map[strin
 }
 
 func antigravityPromptFromTranscript(input map[string]interface{}, sessionID string) string {
-	path := getFirstStr(input, "transcriptPath", "transcript_path")
-	if path == "" {
-		path = defaultAntigravityTranscriptPath(sessionID)
+	if transcriptPath := getFirstStr(input, "transcriptPath", "transcript_path"); transcriptPath != "" {
+		return antigravityPromptFromTranscriptFile(transcriptPath)
 	}
-	file, err := os.Open(path)
+	for _, transcriptPath := range defaultAntigravityTranscriptPath(sessionID) {
+		if prompt := antigravityPromptFromTranscriptFile(transcriptPath); prompt != "" {
+			return prompt
+		}
+	}
+	return ""
+}
+
+func antigravityPromptFromTranscriptFile(transcriptPath string) string {
+	file, err := os.Open(transcriptPath)
 	if err != nil {
 		return ""
 	}
@@ -329,26 +337,30 @@ func antigravityPromptFromTranscript(input map[string]interface{}, sessionID str
 	return ""
 }
 
-// defaultAntigravityTranscriptPath is the transcript to read when a hook payload names none.
-// Antigravity keeps conversations under ~/.gemini/antigravity-cli/brain or ~/.gemini/antigravity/brain
-// depending on the install, so the first of them that has this conversation's transcript is used.
-// When neither has it yet, the antigravity-cli path is returned and the read fails, which leaves the
-// prompt unclaimed so a later tool call tries again.
-func defaultAntigravityTranscriptPath(sessionID string) string {
+const (
+	antigravityFullTranscriptName = "transcript_full.jsonl"
+	antigravityTranscriptName     = "transcript.jsonl"
+)
+
+// defaultAntigravityTranscriptPath returns the transcripts to try when a hook payload names none.
+// Within each of the two ~/.gemini roots, the full transcript is tried first, like the session
+// collector. Root precedence is kept over file-name precedence. Missing and non-regular files are
+// omitted, leaving the prompt unclaimed so a later tool call tries discovery again.
+func defaultAntigravityTranscriptPath(sessionID string) []string {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return ""
+		return nil
 	}
 	// Keep this order in sync with antigravitysession.DefaultBrainDirs.
-	var defaultPath string
+	var transcriptPaths []string
 	for _, brainDir := range []string{"antigravity-cli", "antigravity"} {
-		path := filepath.Join(home, ".gemini", brainDir, "brain", sessionID, ".system_generated", "logs", "transcript.jsonl")
-		if defaultPath == "" {
-			defaultPath = path
-		}
-		if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
-			return path
+		logsDir := filepath.Join(home, ".gemini", brainDir, "brain", sessionID, ".system_generated", "logs")
+		for _, name := range []string{antigravityFullTranscriptName, antigravityTranscriptName} {
+			transcriptPath := filepath.Join(logsDir, name)
+			if info, err := os.Stat(transcriptPath); err == nil && info.Mode().IsRegular() {
+				transcriptPaths = append(transcriptPaths, transcriptPath)
+			}
 		}
 	}
-	return defaultPath
+	return transcriptPaths
 }
