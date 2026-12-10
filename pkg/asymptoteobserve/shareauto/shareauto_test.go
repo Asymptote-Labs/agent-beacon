@@ -210,3 +210,40 @@ func TestMarkerOffWinsAtItsDirectoryAndTheClosestDecides(t *testing.T) {
 		t.Fatalf("child off marker under a parent's entry = %+v", d)
 	}
 }
+
+// A marker larger than any real one is not read, so a planted file cannot cost a hook its memory.
+func TestLoadMarkerRefusesAnOversizedFile(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Dir(MarkerPath(dir)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	big := `{"auto":{"enabled":false},"pad":"` + strings.Repeat("x", maxMarkerBytes) + `"}`
+	if err := os.WriteFile(MarkerPath(dir), []byte(big), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := LoadMarker(dir); ok {
+		t.Fatal("an oversized marker was read")
+	}
+}
+
+// A marker kept behind a link to a regular file still turns sharing off.
+func TestLoadMarkerFollowsALinkToARegularFile(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need privileges on Windows")
+	}
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Dir(MarkerPath(dir)), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	real := filepath.Join(t.TempDir(), "share.json")
+	if err := os.WriteFile(real, []byte(`{"auto":{"enabled":false}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, MarkerPath(dir)); err != nil {
+		t.Fatal(err)
+	}
+	m, ok := LoadMarker(dir)
+	if !ok || m.Auto.Enabled {
+		t.Fatalf("linked marker = %+v, %v", m, ok)
+	}
+}
