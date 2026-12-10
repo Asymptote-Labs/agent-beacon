@@ -26,19 +26,54 @@ var (
 	netdStdin       io.Reader = os.Stdin
 	netdConfirmYes  bool
 	netdApps        []string
-	netdPlatformMac = func() bool { return runtime.GOOS == "darwin" }
+	netdGOOS        = func() string { return runtime.GOOS }
 	plannedNetdApps = netd.PlannedApps
 )
 
+// netdMachine is how messages name the machine.
+func netdMachine() string {
+	if netdGOOS() == "windows" {
+		return "this PC"
+	}
+	return "this Mac"
+}
+
+// netdCommand is a beacon-netd command as the person runs it: with sudo on macOS, from an elevated
+// shell on Windows.
+func netdCommand(args string) string {
+	if netdGOOS() == "windows" {
+		return "beacon " + args + " (from an elevated shell)"
+	}
+	return "sudo beacon " + args
+}
+
 // netdConsent is what `beacon endpoint proxy enable` says before changing anything. Enable is the
-// consent point: it decrypts traffic and records conversations for every account on the Mac.
+// consent point: it decrypts traffic and records conversations for every account on the machine.
 func netdConsent(apps []string) string {
 	var b strings.Builder
-	b.WriteString("beacon-netd reads the chats of the apps below, for every account on this Mac, and records each\n")
+	fmt.Fprintf(&b, "beacon-netd reads the chats of the apps below, for every account on %s, and records each\n", netdMachine())
 	b.WriteString("prompt and reply in Beacon's log:\n\n")
 	for _, name := range apps {
 		a, _ := netd.Lookup(name)
 		fmt.Fprintf(&b, "  - %s (decrypts %s)\n", a.Title, strings.Join(a.Hosts, ", "))
+	}
+	if netdGOOS() == "windows" {
+		b.WriteString(`
+To do that it will:
+
+  - create a certificate authority on this PC that can sign only for those hosts, and trust it
+    in the machine's Trusted Root Certification Authorities store (LocalMachine Root);
+  - run beacon-netd as the BeaconNetd Windows service on 127.0.0.1:8899;
+  - set a machine-wide proxy auto-configuration pointing at it, for every account on this PC,
+    including accounts not signed in now: while it is enabled, it overrides their own proxy
+    settings.
+
+Only those hosts are decrypted. Every other site connects directly, as before. If beacon-netd stops,
+apps connect directly too. Apps already running may need a restart to pick up the proxy. Another
+app is recorded only when --apps names it (see 'beacon endpoint proxy apps').
+'beacon endpoint proxy disable --system', from an elevated shell, undoes all of it.
+`)
+		return b.String()
 	}
 	b.WriteString(`
 To do that it will:
@@ -69,21 +104,22 @@ func netdAppsHelp() string {
 func newEndpointProxyCommand() *cobra.Command {
 	group := &cobra.Command{
 		Use:   "proxy",
-		Short: "Record AI chat apps such as Claude and ChatGPT through beacon-netd (macOS, system installs)",
+		Short: "Record AI chat apps such as Claude and ChatGPT through beacon-netd (macOS and Windows, system installs)",
 		Long: `Run beacon-netd, Beacon's network proxy, which records the conversations people have in AI
 chat apps that offer Beacon no hooks or session store: Claude in the desktop app and on claude.ai,
 and ChatGPT on chatgpt.com. It reads the chats from the apps' own traffic, decrypting only the
-hosts of the apps it records with a certificate authority created on this Mac. Run
-'beacon endpoint proxy apps' for the apps it supports. macOS and system installs only.`,
+hosts of the apps it records with a certificate authority created on the machine. Run
+'beacon endpoint proxy apps' for the apps it supports. macOS and Windows system installs only.`,
 	}
 
 	enable := &cobra.Command{
 		Use:   "enable",
-		Short: "Start recording AI chat apps on this Mac",
+		Short: "Start recording AI chat apps on this machine",
 		Long: `Start beacon-netd: create its certificate authority and trust it for TLS, run it as a system
-service, and point every enabled network service's automatic proxy configuration at it. It refuses
-a network service that already uses a proxy, and changes nothing then. A failure partway undoes
-what was done. Asks for confirmation on a terminal; without one it needs --yes.
+service, and point every enabled network service's automatic proxy configuration at it (on
+Windows, the machine-wide proxy configuration, for every account). It refuses when another proxy
+is already configured, and changes nothing then. A failure partway undoes what was done. Asks for
+confirmation on a terminal; without one it needs --yes.
 
 --apps chooses the apps to record. Claude and ChatGPT are recorded unless --apps leaves them out;
 any other app only when --apps names it. Enabling again with other apps replaces the certificate
@@ -134,7 +170,7 @@ their own; the macOS package runs it after an upgrade.`,
 
 	apps := &cobra.Command{
 		Use:          "apps",
-		Short:        "List the apps beacon-netd can record and which it records on this Mac",
+		Short:        "List the apps beacon-netd can record and which it records on this machine",
 		SilenceUsage: true,
 		RunE:         runNetdApps,
 	}
@@ -146,8 +182,8 @@ their own; the macOS package runs it after an upgrade.`,
 
 // requireSystemNetd refuses user mode, other platforms and an unprivileged run.
 func requireSystemNetd(action string) error {
-	if !netdPlatformMac() {
-		return errors.New("beacon-netd runs on macOS only")
+	if goos := netdGOOS(); goos != "darwin" && goos != "windows" {
+		return errors.New("beacon-netd runs on macOS and Windows only")
 	}
 	if endpointUserMode() {
 		return errors.New("beacon-netd runs only with a system install; pass --system")
@@ -175,7 +211,7 @@ func runNetdEnable(cmd *cobra.Command, args []string) error {
 	}
 	if !netdConfirmYes {
 		if !netdIsTTY() || isCIEnvironment() {
-			return errors.New("enabling beacon-netd records Claude conversations for every account on this Mac; pass --yes to enable it without a terminal to confirm")
+			return fmt.Errorf("enabling beacon-netd records AI chat conversations for every account on %s; pass --yes to enable it without a terminal to confirm", netdMachine())
 		}
 		fmt.Fprint(cmd.ErrOrStderr(), netdConsent(apps))
 		fmt.Fprint(cmd.ErrOrStderr(), "\nEnable beacon-netd? [y/N] ")
@@ -192,7 +228,11 @@ func runNetdEnable(cmd *cobra.Command, args []string) error {
 	}
 	out := cmd.OutOrStdout()
 	fmt.Fprintf(out, "beacon-netd is running and recording %s.\n", joinAnd(netd.Titles(result.Apps)))
-	fmt.Fprintf(out, "  Network services: %s\n", strings.Join(result.Services, ", "))
+	if netdGOOS() == "windows" {
+		fmt.Fprintln(out, "  Proxy settings: machine-wide, for every account on this PC")
+	} else {
+		fmt.Fprintf(out, "  Network services: %s\n", strings.Join(result.Services, ", "))
+	}
 	for _, skipped := range result.Skipped {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: not attached to %s; its traffic is not read\n", skipped)
 	}
@@ -256,9 +296,9 @@ func runNetdApps(cmd *cobra.Command, args []string) error {
 		fmt.Fprintf(out, "                 Decrypts %s; %s.\n", strings.Join(v.Hosts, ", "), recorded)
 	}
 	if !status.Enabled {
-		fmt.Fprintln(out, "\nbeacon-netd is not enabled on this Mac.")
+		fmt.Fprintf(out, "\nbeacon-netd is not enabled on %s.\n", netdMachine())
 	}
-	fmt.Fprintln(out, "\nChoose apps with: sudo beacon endpoint proxy enable --system --apps <app>,<app>")
+	fmt.Fprintln(out, "\nChoose apps with: "+netdCommand("endpoint proxy enable --system --apps <app>,<app>"))
 	return nil
 }
 
@@ -322,7 +362,7 @@ func trustedWord(trusted bool) string {
 // netdStatusLine is the one line `beacon endpoint status` prints for beacon-netd.
 func netdStatusLine(status netd.Status) string {
 	if status.Unfinished {
-		return "beacon-netd: off, but its last disable did not finish; run `sudo beacon endpoint proxy disable --system` again"
+		return "beacon-netd: off, but its last disable did not finish; run `" + netdCommand("endpoint proxy disable --system") + "` again"
 	}
 	if !status.Enabled {
 		return "beacon-netd: not enabled"
@@ -332,6 +372,9 @@ func netdStatusLine(status netd.Status) string {
 		line += ", not answering on its port"
 	}
 	var problems []string
+	if status.PortHolder != "" {
+		problems = append(problems, "its port is held by "+status.PortHolder)
+	}
 	if !status.CATrusted {
 		problems = append(problems, "its CA is not trusted")
 	}

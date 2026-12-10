@@ -1346,6 +1346,9 @@ func serviceCheck(status lifecycle.Status) diagnostics.Check {
 // and proxy settings, since macOS asks a person to approve a trust change.
 func netdCheck(st netd.Status) diagnostics.Check {
 	check := diagnostics.Check{Name: "network_proxy", Target: netd.Label}
+	if netdGOOS() == "windows" {
+		check.Target = netd.WindowsService
+	}
 	var missing []string
 	for _, s := range st.Services {
 		if !s.Proxy {
@@ -1356,27 +1359,35 @@ func netdCheck(st netd.Status) diagnostics.Check {
 	case st.Unfinished:
 		check.Status, check.Severity, check.Evidence = diagnostics.StatusWarn, diagnostics.SeverityMedium, "netd_disable_unfinished"
 		check.Message = "beacon-netd is off, but its last disable could not put back every proxy setting or remove its CA's trust"
-		check.Action = "sudo beacon endpoint proxy disable --system"
+		check.Action = netdCommand("endpoint proxy disable --system")
+	case st.PortHolder != "":
+		// Checked before answering: another program on the port answers in beacon-netd's place.
+		check.Status, check.Severity, check.Evidence = diagnostics.StatusFail, diagnostics.SeverityHigh, "netd_port_owner_mismatch"
+		check.Message = fmt.Sprintf("port %d on 127.0.0.1, where apps are sent for beacon-netd, is held by %s, not the %s service; chats are not recorded", netd.Port, st.PortHolder, netd.WindowsService)
+		check.Action = "stop " + st.PortHolder + ", then " + netdCommand("endpoint repair --system")
 	case !st.Service.Running || !st.Answering:
 		check.Status, check.Severity, check.Evidence = diagnostics.StatusFail, diagnostics.SeverityHigh, "netd_not_running"
-		check.Message = "beacon-netd is enabled but not answering; Claude desktop and claude.ai chats are not recorded"
-		check.Action = "sudo beacon endpoint repair --system"
+		check.Message = "beacon-netd is enabled but not answering; the chats it records are not recorded"
+		check.Action = netdCommand("endpoint repair --system")
 	case !st.CATrusted:
 		check.Status, check.Severity, check.Evidence = diagnostics.StatusFail, diagnostics.SeverityHigh, "netd_ca_untrusted"
 		check.Message = "beacon-netd's certificate authority is no longer trusted, so apps refuse it and their chats are not recorded"
-		check.Action = "sudo beacon endpoint proxy enable --system"
+		check.Action = netdCommand("endpoint proxy enable --system")
 	case len(missing) > 0:
 		check.Status, check.Severity, check.Evidence = diagnostics.StatusWarn, diagnostics.SeverityMedium, "netd_proxy_settings_missing"
 		check.Message = "these network services no longer use beacon-netd, so chats over them are not recorded: " + strings.Join(missing, ", ")
-		check.Action = "sudo beacon endpoint proxy enable --system"
+		if netdGOOS() == "windows" {
+			check.Message = "the machine-wide proxy configuration no longer uses beacon-netd, so chats are not recorded"
+		}
+		check.Action = netdCommand("endpoint proxy enable --system")
 	case st.State != nil && netd.CAExpiring(st.State.CA):
 		check.Status, check.Severity, check.Evidence = diagnostics.StatusWarn, diagnostics.SeverityMedium, "netd_ca_expiring"
 		check.Message = "beacon-netd's certificate authority expires on " + st.State.CA.NotAfter.Format("2006-01-02") +
 			"; enable beacon-netd again to make a new one for the same apps"
-		check.Action = "sudo beacon endpoint proxy enable --system"
+		check.Action = netdCommand("endpoint proxy enable --system")
 	default:
 		check.Status, check.Severity, check.Evidence = diagnostics.StatusOK, diagnostics.SeverityInfo, "netd_running"
-		check.Message = "beacon-netd is recording Claude desktop and claude.ai chats"
+		check.Message = "beacon-netd is recording AI chat apps"
 	}
 	return check
 }
