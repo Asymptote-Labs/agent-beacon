@@ -21,10 +21,15 @@ type recorder struct {
 	lines []string
 }
 
-var trustExport = regexp.MustCompile(`\S*beacon-trust-[0-9]+\.plist`)
+var (
+	trustExport = regexp.MustCompile(`\S*beacon-trust-[0-9]+\.plist`)
+	rootPath    = regexp.MustCompile(`\$ROOT[^\s}]*`)
+)
 
 func (r *recorder) add(line string) {
 	line = strings.ReplaceAll(line, r.root, "$ROOT")
+	// Paths under the root are written with forward slashes, so the golden holds on Windows too.
+	line = rootPath.ReplaceAllStringFunc(line, filepath.ToSlash)
 	line = trustExport.ReplaceAllString(line, "$$TMP/beacon-trust.plist")
 	r.lines = append(r.lines, line)
 }
