@@ -22,7 +22,7 @@ import (
 func init() { mcpCmd.AddCommand(newMCPAuditCmd()) }
 
 func newMCPAuditCmd() *cobra.Command {
-	var sinceArg, logPath string
+	var sinceArg, logPath, catalogPath string
 	var unused, jsonOutput, user, system bool
 	cmd := &cobra.Command{
 		Use: "audit", Short: "Compare configured MCP servers with observed tool usage",
@@ -50,6 +50,10 @@ func newMCPAuditCmd() *cobra.Command {
 					return fmt.Errorf("--log-path must point to a regular file")
 				}
 			}
+			catalog, err := readMCPAuditCatalog(catalogPath)
+			if err != nil {
+				return fmt.Errorf("--tool-catalog: %w", err)
+			}
 			config := inventory.Scan(inventory.Options{WorkingDir: cwd, MCPOnly: true})
 			var coverage mcpaudit.Coverage
 			for _, file := range config.Configs {
@@ -65,7 +69,7 @@ func newMCPAuditCmd() *cobra.Command {
 				skipped, err := dashboard.StreamEventsWithDiagnostics(cmd.Context(), log.EffectiveLogPath, fn)
 				coverage.SkippedLogRecords += skipped
 				return err
-			}, unused, &coverage)
+			}, mcpaudit.ScanOptions{Unused: unused, Catalog: catalog}, &coverage)
 			if err != nil {
 				return fmt.Errorf("read MCP activity: %w", err)
 			}
@@ -81,12 +85,32 @@ func newMCPAuditCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&sinceArg, "since", "30d", "Start of the usage window (e.g. 7d, 24h, or a date)")
-	cmd.Flags().BoolVar(&unused, "unused", false, "Show configured servers with no observed calls where the agent has MCP telemetry")
+	cmd.Flags().BoolVar(&unused, "unused", false, "Show unused server and cataloged tool candidates where MCP telemetry permits")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Output JSON")
 	cmd.Flags().BoolVar(&user, "user", true, "Use per-user endpoint logs")
 	cmd.Flags().BoolVar(&system, "system", false, "Use system endpoint logs")
 	cmd.Flags().StringVar(&logPath, "log-path", "", "Runtime JSONL log path")
+	cmd.Flags().StringVar(&catalogPath, "tool-catalog", "", "Local JSON catalog of declared MCP tool names")
 	return cmd
+}
+
+func readMCPAuditCatalog(path string) (mcpaudit.ToolCatalog, error) {
+	if path == "" {
+		return mcpaudit.ToolCatalog{}, nil
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		return mcpaudit.ToolCatalog{}, err
+	}
+	if !info.Mode().IsRegular() {
+		return mcpaudit.ToolCatalog{}, fmt.Errorf("must point to a regular file")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return mcpaudit.ToolCatalog{}, err
+	}
+	defer file.Close()
+	return mcpaudit.ReadToolCatalog(file)
 }
 
 func writeMCPAudit(out io.Writer, report mcpaudit.Report, unused bool) error {
@@ -99,7 +123,7 @@ func writeMCPAudit(out io.Writer, report mcpaudit.Report, unused bool) error {
 		fmt.Fprintln(w, "Agent\tServer / Tool\tCalls\tFailed (known)\tp50\tp95\tLast used\tStatus")
 		writeStats := func(agent, name, status string, stats mcpaudit.Stats) {
 			calls, failed, p50, p95, last := strconv.Itoa(stats.Calls), "—", "—", "—", "—"
-			if stats.Calls == 0 && (stats.UnmatchedEvents > 0 || status == mcpaudit.NoTelemetry || status == mcpaudit.PossiblyUsed) {
+			if stats.Calls == 0 && (stats.UnmatchedEvents > 0 || status == mcpaudit.NoTelemetry || status == mcpaudit.PossiblyUsed || status == mcpaudit.Incomplete) {
 				calls = "—"
 			}
 			if stats.FailureRate != nil {
@@ -125,7 +149,7 @@ func writeMCPAudit(out io.Writer, report mcpaudit.Report, unused bool) error {
 		for _, row := range rows {
 			writeStats(row.Agent, row.Name, row.Status, row.Stats)
 			for _, tool := range row.Tools {
-				writeStats("", "  "+tool.Name, "", tool.Stats)
+				writeStats("", "  "+tool.Name, tool.Status, tool.Stats)
 			}
 			if row.Status == mcpaudit.NoCalls {
 				for _, loc := range row.Locations {
@@ -141,7 +165,7 @@ func writeMCPAudit(out io.Writer, report mcpaudit.Report, unused bool) error {
 	if len(report.Servers) > 0 {
 		writeRows(report.Servers)
 	} else if unused {
-		fmt.Fprintln(w, "No configured servers met the unused filter. Missing MCP telemetry, ambiguous activity, or incomplete coverage can hide candidates.")
+		fmt.Fprintln(w, "No configured servers or cataloged tools met the unused filter. Missing MCP telemetry, ambiguous activity, or incomplete coverage can hide candidates.")
 	} else {
 		fmt.Fprintln(w, "No configured MCP servers found in the current scan.")
 	}
@@ -155,7 +179,15 @@ func writeMCPAudit(out io.Writer, report mcpaudit.Report, unused bool) error {
 	if report.UnattributedActivity > 0 {
 		fmt.Fprintf(w, "\n%d MCP activity records or calls could not be attributed unambiguously.\n", report.UnattributedActivity)
 	}
-	fmt.Fprintln(w, "\nOnly observed tools are listed; no tool catalog was scanned.")
+	if report.UnmatchedCatalogServers > 0 {
+		fmt.Fprintf(w, "\n%d catalog server entries did not match the current config scan.\n", report.UnmatchedCatalogServers)
+	}
+	if report.StaleCatalogServers > 0 {
+		fmt.Fprintf(w, "\n%d servers called tools missing from their catalog. Unused tools are not inferred for those servers.\n", report.StaleCatalogServers)
+	}
+	if report.ToolCoverage == "observed_only" {
+		fmt.Fprintln(w, "\nOnly observed tools are known. Use --tool-catalog to check declared tool names for non-use.")
+	}
 	fmt.Fprintln(w, "For package and security checks, see `beacon packages installed` and `beacon intel`.")
 	return w.Flush()
 }

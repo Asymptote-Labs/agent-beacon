@@ -44,18 +44,23 @@ type Stats struct {
 }
 
 type Tool struct {
-	Name string `json:"name"`
+	Name      string `json:"name"`
+	Status    string `json:"status"`
+	InCatalog bool   `json:"in_catalog"`
 	Stats
 }
 
 type Server struct {
-	Agent     string     `json:"agent"`
-	Name      string     `json:"server"`
-	Status    string     `json:"status"`
-	Locations []Location `json:"locations,omitempty"`
-	Tools     []Tool     `json:"tools,omitempty"`
+	Agent            string     `json:"agent"`
+	Name             string     `json:"server"`
+	Status           string     `json:"status"`
+	Locations        []Location `json:"locations,omitempty"`
+	Tools            []Tool     `json:"tools,omitempty"`
+	HasToolCatalog   bool       `json:"has_tool_catalog"`
+	UncatalogedTools int        `json:"uncataloged_tools,omitempty"`
 	Stats
-	tools map[string]*Stats
+	tools          map[string]*Stats
+	unresolvedTool bool
 }
 
 type Coverage struct {
@@ -64,14 +69,16 @@ type Coverage struct {
 }
 
 type Report struct {
-	Coverage             Coverage  `json:"coverage"`
-	Since                time.Time `json:"since"`
-	Until                time.Time `json:"until"`
-	UsageScope           string    `json:"usage_scope"`
-	ToolCoverage         string    `json:"tool_coverage"`
-	Servers              []Server  `json:"servers"`
-	OutsideConfig        []Server  `json:"outside_config"`
-	UnattributedActivity int       `json:"unattributed_activity"`
+	Coverage                Coverage  `json:"coverage"`
+	Since                   time.Time `json:"since"`
+	Until                   time.Time `json:"until"`
+	UsageScope              string    `json:"usage_scope"`
+	ToolCoverage            string    `json:"tool_coverage"`
+	Servers                 []Server  `json:"servers"`
+	OutsideConfig           []Server  `json:"outside_config"`
+	UnattributedActivity    int       `json:"unattributed_activity"`
+	UnmatchedCatalogServers int       `json:"unmatched_catalog_servers,omitempty"`
+	StaleCatalogServers     int       `json:"stale_catalog_servers,omitempty"`
 }
 
 type serverKey struct{ agent, name string }
@@ -96,12 +103,17 @@ type observation struct {
 // Scan consumes the retained stream before cutting it into a time window, so a terminal
 // event cannot turn a call with a known pre-window start into a new in-window call.
 func Scan(config []inventory.MCPServer, cwd string, since, until time.Time, stream func(func(schema.Event) error) error, unused bool) (Report, error) {
-	return ScanWithCoverage(config, cwd, since, until, stream, unused, &Coverage{})
+	return ScanWithCoverage(config, cwd, since, until, stream, ScanOptions{Unused: unused}, &Coverage{})
+}
+
+type ScanOptions struct {
+	Unused  bool
+	Catalog ToolCatalog
 }
 
 // ScanWithCoverage accepts diagnostics collected by the caller, including skipped
 // records reported by stream before it returns. Incomplete data cannot prove non-use.
-func ScanWithCoverage(config []inventory.MCPServer, cwd string, since, until time.Time, stream func(func(schema.Event) error) error, unused bool, coverage *Coverage) (Report, error) {
+func ScanWithCoverage(config []inventory.MCPServer, cwd string, since, until time.Time, stream func(func(schema.Event) error) error, opts ScanOptions, coverage *Coverage) (Report, error) {
 	report := Report{Since: since.UTC(), Until: until.UTC(), UsageScope: "local log across projects", ToolCoverage: "observed_only", Servers: []Server{}, OutsideConfig: []Server{}}
 	rows := map[serverKey]*Server{}
 	configured := map[string][]string{}
@@ -170,6 +182,8 @@ func ScanWithCoverage(config []inventory.MCPServer, cwd string, since, until tim
 				row.tools[found.tool] = &Stats{}
 			}
 			row.tools[found.tool].add(obs, at, count)
+		} else {
+			row.unresolvedTool = true
 		}
 	}
 
@@ -258,27 +272,33 @@ func ScanWithCoverage(config []inventory.MCPServer, cwd string, since, until tim
 	for key, obs := range calls {
 		apply(key.agent, obs, true)
 	}
+	report.UnmatchedCatalogServers = len(opts.Catalog.tools)
 	for key, row := range rows {
-		row.finish()
-		switch {
-		case len(row.Locations) == 0:
-			row.Status = NotConfigured
-			if !unused {
+		if len(row.Locations) == 0 {
+			if !opts.Unused {
+				row.Status = NotConfigured
+				row.finish(nil, usageEvidence{}, false)
 				report.OutsideConfig = append(report.OutsideConfig, *row)
 			}
 			continue
-		case row.LastUsed != nil:
-			row.Status = Used
-		case uncertain[key]:
-			row.Status = PossiblyUsed
-		case coverage.SkippedLogRecords > 0 || coverage.IncompleteConfigs > 0:
-			row.Status = Incomplete
-		case !telemetry[key.agent]:
-			row.Status = NoTelemetry
-		default:
-			row.Status = NoCalls
 		}
-		if !unused || row.Status == NoCalls {
+		evidence := usageEvidence{
+			uncertain:  uncertain[key],
+			incomplete: coverage.SkippedLogRecords > 0 || coverage.IncompleteConfigs > 0,
+			telemetry:  telemetry[key.agent],
+		}
+		row.Status = evidence.status(row.LastUsed != nil)
+		tools, hasCatalog := opts.Catalog.tools[key]
+		if hasCatalog {
+			report.UnmatchedCatalogServers--
+			report.ToolCoverage = "catalog_and_observed"
+			row.HasToolCatalog = true
+		}
+		row.finish(tools, evidence, opts.Unused)
+		if row.UncatalogedTools > 0 {
+			report.StaleCatalogServers++
+		}
+		if !opts.Unused || row.Status == NoCalls || len(row.Tools) != 0 {
 			report.Servers = append(report.Servers, *row)
 		}
 	}
@@ -442,14 +462,10 @@ func (s *Stats) finish() {
 	s.durations = nil
 }
 
-func (r *Server) finish() {
+func (r *Server) finish(catalogNames []string, evidence usageEvidence, unusedOnly bool) {
 	r.Stats.finish()
 	slices.SortFunc(r.Locations, func(a, b Location) int { return cmp.Or(cmp.Compare(a.File, b.File), cmp.Compare(a.Key, b.Key)) })
 	r.Locations = slices.Compact(r.Locations)
-	for name, stats := range r.tools {
-		stats.finish()
-		r.Tools = append(r.Tools, Tool{Name: name, Stats: *stats})
-	}
-	slices.SortFunc(r.Tools, func(a, b Tool) int { return cmp.Compare(a.Name, b.Name) })
+	r.Tools, r.UncatalogedTools = classifyTools(r.tools, catalogNames, evidence.forTools(r.unresolvedTool), unusedOnly)
 	r.tools = nil
 }

@@ -55,6 +55,13 @@ func TestMCPAuditCommand(t *testing.T) {
 	if table := run("--unused"); !strings.Contains(table, "linear") || !strings.Contains(table, "/mcpServers/linear") || strings.Contains(table, "github") {
 		t.Fatalf("unused table: %s", table)
 	}
+	catalog := filepath.Join(project, "tools.json")
+	if err := os.WriteFile(catalog, []byte(`{"version":1,"servers":[{"agent":"cursor","server":"github","tools":["get_issue","search_issues"]}]}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if table := run("--unused", "--tool-catalog", catalog); !strings.Contains(table, "search_issues") || strings.Contains(table, "get_issue") || !strings.Contains(table, "/mcpServers/linear") {
+		t.Fatalf("unused tool under a used server or unused server missing: %s", table)
+	}
 	if err := os.WriteFile(logPath, []byte(log+"{private broken record\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -85,5 +92,10 @@ func TestMCPAuditCommand(t *testing.T) {
 	cmd.SetArgs([]string{"--log-path", filepath.Join(project, "missing.jsonl")})
 	if err := cmd.Execute(); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("missing log: %v", err)
+	}
+	cmd = newMCPAuditCmd()
+	cmd.SetArgs([]string{"--log-path", logPath, "--tool-catalog", configPath})
+	if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "--tool-catalog") {
+		t.Fatalf("invalid catalog: %v", err)
 	}
 }
