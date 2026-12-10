@@ -290,26 +290,26 @@ def read_env(path):
     return env
 
 
-daytona = Daytona()
-sandbox = daytona.v2.create(
-    "claude-agent",
-    user="agent",
-    env=read_env("beacon-daytona-gcs.env"),
-    secrets=["ANTHROPIC_API_KEY"],
-    lifecycle_policy={"timeout_seconds": 1800},
-)
-try:
-    # Name the session logs after the sandbox id the dashboard shows.
-    sandbox.update_env({"BEACON_RUN_ID": sandbox.id})
-    print("sandbox", sandbox.id)
-    result = sandbox.process.run(
-        "cd ~ && ~/.local/bin/claude -p --dangerously-skip-permissions "
-        "'Run pwd, write BEACON_SMOKE_<unique-id> to /tmp/mark.txt, then reply DONE.' < /dev/null",
-        timeout=600,
+with Daytona() as daytona:
+    sandbox = daytona.v2.create(
+        "claude-agent",
+        user="agent",
+        env=read_env("beacon-daytona-gcs.env"),
+        secrets=["ANTHROPIC_API_KEY"],
+        lifecycle_policy={"timeout_seconds": 1800},
     )
-    print(result.stdout)
-finally:
-    daytona.v2.delete(sandbox)
+    try:
+        # Name the session logs after the sandbox id the dashboard shows.
+        sandbox.update_env({"BEACON_RUN_ID": sandbox.id})
+        print("sandbox", sandbox.id)
+        result = sandbox.process.run(
+            "cd ~ && ~/.local/bin/claude -p --dangerously-skip-permissions "
+            "'Run pwd, write BEACON_SMOKE_<unique-id> to /tmp/mark.txt, then reply DONE.' < /dev/null",
+            timeout=600,
+        )
+        print(result.stdout)
+    finally:
+        daytona.v2.delete(sandbox)
 ```
 
 - `user="agent"` runs commands as the account that has Claude Code. Without it
