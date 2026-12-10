@@ -1369,11 +1369,11 @@ func netdCheck(st netd.Status) diagnostics.Check {
 		check.Status, check.Severity, check.Evidence = diagnostics.StatusWarn, diagnostics.SeverityMedium, "netd_proxy_settings_missing"
 		check.Message = "these network services no longer use beacon-netd, so chats over them are not recorded: " + strings.Join(missing, ", ")
 		check.Action = "sudo beacon endpoint proxy enable --system"
-	case st.State != nil && time.Until(st.State.CA.NotAfter) < 30*24*time.Hour:
+	case st.State != nil && netd.CAExpiring(st.State.CA):
 		check.Status, check.Severity, check.Evidence = diagnostics.StatusWarn, diagnostics.SeverityMedium, "netd_ca_expiring"
 		check.Message = "beacon-netd's certificate authority expires on " + st.State.CA.NotAfter.Format("2006-01-02") +
-			"; disable and enable beacon-netd to make a new one"
-		check.Action = "sudo beacon endpoint proxy disable --system && sudo beacon endpoint proxy enable --system"
+			"; enable beacon-netd again to make a new one for the same apps"
+		check.Action = "sudo beacon endpoint proxy enable --system"
 	default:
 		check.Status, check.Severity, check.Evidence = diagnostics.StatusOK, diagnostics.SeverityInfo, "netd_running"
 		check.Message = "beacon-netd is recording Claude desktop and claude.ai chats"
