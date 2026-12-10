@@ -112,6 +112,7 @@ Regenerate with `beacon rules fields --markdown > spec/threat-rules/FIELDS.md`.
 | `e.health.status` | string |
 | `e.jsonrpc.protocol.version` | string |
 | `e.jsonrpc.request.id` | string |
+| `e.mcp.duration_ms` | int |
 | `e.mcp.method.name` | string |
 | `e.mcp.protocol.version` | string |
 | `e.mcp.resource.uri` | string |
