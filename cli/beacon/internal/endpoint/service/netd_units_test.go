@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/netd"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sentinel"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
 )
 
@@ -37,7 +38,8 @@ func TestNetdLaunchdPlistIsUnchanged(t *testing.T) {
 }
 
 // On Windows beacon-netd is a system service registered like the forwarders: its own program with
-// its settings file, as LocalSystem, started automatically and restarted when it fails.
+// its settings file, as LocalSystem, started automatically and restarted when it fails. Unlike
+// them it starts without the boot-time delay: until it runs, apps bypass recording.
 func TestNetdWindowsServiceRegistration(t *testing.T) {
 	const (
 		program = `C:\Program Files\Beacon\bin\beacon-netd.exe`
@@ -51,7 +53,7 @@ func TestNetdWindowsServiceRegistration(t *testing.T) {
 	if reg.Program != program || !slices.Equal(reg.Args, []string{"--config", config}) || len(reg.Env) != 0 {
 		t.Fatalf("command = %q %q, env = %q", reg.Program, reg.Args, reg.Env)
 	}
-	if reg.Account != "LocalSystem" || reg.StartType != "automatic" || !reg.DelayedAutoStart {
+	if reg.Account != "LocalSystem" || reg.StartType != "automatic" || reg.DelayedAutoStart {
 		t.Fatalf("account = %q, start type = %q, delayed = %v", reg.Account, reg.StartType, reg.DelayedAutoStart)
 	}
 	wantRecovery := []time.Duration{5 * time.Second, 15 * time.Second, 60 * time.Second}
@@ -60,7 +62,7 @@ func TestNetdWindowsServiceRegistration(t *testing.T) {
 	}
 	// The same settings as a forwarder's registration, apart from what names the program.
 	forwarder := service.ForwarderRegistrationForTest(service.ForwarderManager{Kind: service.KindWindowsService}, program, config)
-	if forwarder.Account != reg.Account || forwarder.StartType != reg.StartType || forwarder.DelayedAutoStart != reg.DelayedAutoStart ||
+	if forwarder.Account != reg.Account || forwarder.StartType != reg.StartType ||
 		!slices.Equal(forwarder.RecoveryDelays, reg.RecoveryDelays) || forwarder.RecoveryReset != reg.RecoveryReset {
 		t.Fatalf("netd registration %+v differs from a forwarder's %+v", reg, forwarder)
 	}
@@ -85,5 +87,20 @@ func TestNetdSupportedOnWindowsOnlyInSystemMode(t *testing.T) {
 	// No systemd unit: beacon-netd is not offered on Linux.
 	if got := netd.Spec().SystemdUnit; got != "" {
 		t.Fatalf("netd spec has a systemd unit %q", got)
+	}
+}
+
+// Turning off the delayed start for beacon-netd leaves every other Beacon service's registration
+// as it was: the Asymptote and Sentinel forwarders keep DelayedAutoStart.
+func TestOnlyNetdStartsWithoutDelay(t *testing.T) {
+	const program, config = `C:\Program Files\Beacon\bin\vector.exe`, `C:\ProgramData\Beacon\Endpoint\vector.toml`
+	for name, spec := range map[string]service.ForwarderSpec{
+		"asymptote": service.AsymptoteForwarderSpec(),
+		"sentinel":  sentinel.ForwarderSpec(""),
+	} {
+		reg := service.ForwarderRegistrationForTest(service.ForwarderManager{Kind: service.KindWindowsService, Spec: spec}, program, config)
+		if !reg.DelayedAutoStart {
+			t.Errorf("%s: DelayedAutoStart = false", name)
+		}
 	}
 }

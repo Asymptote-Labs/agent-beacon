@@ -19,7 +19,7 @@ func stubNetd(t *testing.T, privileged, tty bool) (*netd.EnableOptions, *int) {
 	t.Helper()
 	var got netd.EnableOptions
 	calls := 0
-	oldEnable, oldPriv, oldTTY, oldMac, oldPlanned, oldRead := enableNetd, netdPrivileged, netdIsTTY, netdPlatformMac, plannedNetdApps, readNetd
+	oldEnable, oldPriv, oldTTY, oldGOOS, oldPlanned, oldRead := enableNetd, netdPrivileged, netdIsTTY, netdGOOS, plannedNetdApps, readNetd
 	enableNetd = func(o netd.EnableOptions) (netd.EnableResult, error) {
 		got = o
 		calls++
@@ -35,12 +35,12 @@ func stubNetd(t *testing.T, privileged, tty bool) (*netd.EnableOptions, *int) {
 	readNetd = func() netd.Status { return netd.Status{} }
 	netdPrivileged = func() bool { return privileged }
 	netdIsTTY = func() bool { return tty }
-	netdPlatformMac = func() bool { return true }
+	netdGOOS = func() string { return "darwin" }
 	for _, key := range []string{"CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "JENKINS_URL", "TEAMCITY_VERSION"} {
 		t.Setenv(key, "")
 	}
 	t.Cleanup(func() {
-		enableNetd, netdPrivileged, netdIsTTY, netdPlatformMac, plannedNetdApps, readNetd = oldEnable, oldPriv, oldTTY, oldMac, oldPlanned, oldRead
+		enableNetd, netdPrivileged, netdIsTTY, netdGOOS, plannedNetdApps, readNetd = oldEnable, oldPriv, oldTTY, oldGOOS, oldPlanned, oldRead
 	})
 	return &got, &calls
 }
@@ -97,7 +97,7 @@ func TestProxyRefusesUserModeUnprivilegedRunsAndOtherPlatforms(t *testing.T) {
 	if _, err := runProxyCmd(t, "y\n", "enable", "--system"); err == nil || !strings.Contains(err.Error(), "elevated") {
 		t.Fatalf("unprivileged: %v", err)
 	}
-	netdPlatformMac = func() bool { return false }
+	netdGOOS = func() string { return "linux" }
 	if _, err := runProxyCmd(t, "y\n", "enable", "--system", "--yes"); err == nil || !strings.Contains(err.Error(), "macOS") {
 		t.Fatalf("Linux: %v", err)
 	}
@@ -122,6 +122,9 @@ func TestProxyDisableWhenNotEnabled(t *testing.T) {
 }
 
 func TestProxyStatusLineNamesWhatIsWrong(t *testing.T) {
+	old := netdGOOS
+	netdGOOS = func() string { return "darwin" }
+	t.Cleanup(func() { netdGOOS = old })
 	if got := netdStatusLine(netd.Status{}); got != "beacon-netd: not enabled" {
 		t.Fatalf("not enabled: %q", got)
 	}
@@ -238,5 +241,90 @@ func TestProxyAppsListsWhatCanBeRecorded(t *testing.T) {
 	}
 	if !strings.Contains(out, `"name":"chatgpt"`) || !strings.Contains(out, `"on":true`) || !strings.Contains(out, `"on":false`) {
 		t.Fatalf("json %s", out)
+	}
+}
+
+// On Windows, enable runs elevated in system mode, and the consent says what changes for the whole
+// PC: the Root store, a machine-wide proxy configuration that overrides every account's own, even
+// accounts not signed in, and that running apps may need a restart.
+func TestProxyEnableOnWindows(t *testing.T) {
+	_, calls := stubNetd(t, true, true)
+	netdGOOS = func() string { return "windows" }
+	out, err := runProxyCmd(t, "y\n", "enable", "--system")
+	if err != nil || *calls != 1 {
+		t.Fatalf("enable: %v, %d calls\n%s", err, *calls, out)
+	}
+	for _, want := range []string{"every account on this PC", "LocalMachine Root", "only for those hosts",
+		"machine-wide proxy auto-configuration", "including accounts not signed in now", "overrides their own proxy",
+		"may need a restart", "BeaconNetd", "Proxy settings: machine-wide"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("output lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Contains(out, "sudo") || strings.Contains(out, "this Mac") || strings.Contains(out, "keychain") {
+		t.Fatalf("Windows output names macOS:\n%s", out)
+	}
+	stubNetd(t, false, true)
+	netdGOOS = func() string { return "windows" }
+	if _, err := runProxyCmd(t, "y\n", "enable", "--system"); err == nil || !strings.Contains(err.Error(), "elevated") {
+		t.Fatalf("not elevated: %v", err)
+	}
+	if _, err := runProxyCmd(t, "y\n", "enable"); err == nil || !strings.Contains(err.Error(), "--system") {
+		t.Fatalf("user mode: %v", err)
+	}
+}
+
+// Doctor on Windows names a port another program holds, and its commands run from an elevated
+// shell rather than with sudo.
+func TestNetdDoctorCheckOnWindows(t *testing.T) {
+	old := netdGOOS
+	netdGOOS = func() string { return "windows" }
+	t.Cleanup(func() { netdGOOS = old })
+	healthy := netd.Status{Enabled: true, Answering: true, CATrusted: true,
+		State:    &netd.State{CA: netd.CA{NotAfter: time.Now().Add(365 * 24 * time.Hour)}},
+		Service:  service.Status{Loaded: true, Running: true},
+		Services: []netd.ServiceStatus{{Name: "machine", Proxy: true}}}
+	if c := netdCheck(healthy); c.Status != diagnostics.StatusOK || c.Target != "BeaconNetd" {
+		t.Fatalf("healthy: %+v", c)
+	}
+	for evidence, breakIt := range map[string]func(*netd.Status){
+		"netd_port_owner_mismatch":    func(s *netd.Status) { s.PortHolder = "process 4242 (nginx.exe)" },
+		"netd_not_running":            func(s *netd.Status) { s.Service.Running = false },
+		"netd_ca_untrusted":           func(s *netd.Status) { s.CATrusted = false },
+		"netd_proxy_settings_missing": func(s *netd.Status) { s.Services = []netd.ServiceStatus{{Name: "machine"}} },
+		"netd_disable_unfinished":     func(s *netd.Status) { *s = netd.Status{Unfinished: true} },
+	} {
+		st := healthy
+		breakIt(&st)
+		c := netdCheck(st)
+		if c.Evidence != evidence || c.Status == diagnostics.StatusOK || c.Action == "" || strings.Contains(c.Action, "sudo") ||
+			!strings.Contains(c.Action, "elevated shell") {
+			t.Errorf("%s: %+v", evidence, c)
+		}
+		if evidence == "netd_port_owner_mismatch" && !strings.Contains(c.Message, "nginx.exe") {
+			t.Errorf("%s does not name the process: %s", evidence, c.Message)
+		}
+		plan := planDoctorFixes(doctorResult{Checks: []diagnostics.Check{c}}, lifecycle.Status{})
+		if len(plan.Fixes) != 0 || len(plan.Skipped) != 1 {
+			t.Errorf("%s: doctor plan %+v", evidence, plan)
+		}
+	}
+	if line := netdStatusLine(netd.Status{Enabled: true, Answering: true, CATrusted: true, PortHolder: "process 4242 (nginx.exe)",
+		Service: service.Status{Running: true}}); !strings.Contains(line, "held by process 4242") {
+		t.Fatalf("status line %q", line)
+	}
+	if line := netdStatusLine(netd.Status{Unfinished: true}); !strings.Contains(line, "`beacon endpoint proxy disable --system` again from an elevated shell") {
+		t.Fatalf("unfinished status line %q", line)
+	}
+	// Doctor run from a shell that is not elevated cannot ask the SCM about the service: a daemon
+	// answering on its port is running, and one that does not answer is still reported.
+	denied := healthy
+	denied.Service = service.Status{Unknown: true, Message: "open the Windows Service Control Manager: Access is denied."}
+	if c := netdCheck(denied); c.Status != diagnostics.StatusOK {
+		t.Fatalf("a healthy daemon the SCM would not describe: %+v", c)
+	}
+	denied.Answering = false
+	if c := netdCheck(denied); c.Evidence != "netd_not_running" {
+		t.Fatalf("a daemon not answering, the SCM not asked: %+v", c)
 	}
 }

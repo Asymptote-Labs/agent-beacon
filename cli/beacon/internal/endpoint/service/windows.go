@@ -19,6 +19,8 @@ type scmService struct {
 	// and removed when Env is empty. The collector leaves it alone, as it always has, so a value an
 	// administrator set there survives an upgrade.
 	OwnsEnv bool
+	// NoDelayedStart turns off DelayedAutoStart, which every other Beacon service has.
+	NoDelayedStart bool
 }
 
 // scmRegistration is everything createOrUpdateService registers for an scmService, as plain
@@ -61,7 +63,7 @@ func (s scmService) registration() scmRegistration {
 		Env:              s.Env,
 		Account:          scmAccountLocalSystem,
 		StartType:        scmStartAutomatic,
-		DelayedAutoStart: true,
+		DelayedAutoStart: !s.NoDelayedStart,
 		RecoveryDelays:   []time.Duration{5 * time.Second, 15 * time.Second, 60 * time.Second},
 		RecoveryReset:    24 * time.Hour,
 	}

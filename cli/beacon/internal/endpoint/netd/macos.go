@@ -19,6 +19,17 @@ import (
 // against fake commands anywhere; platformFor chooses it only on macOS.
 type macOS struct{}
 
+func (macOS) text() platformText {
+	return platformText{
+		noTargets:  "this Mac has no enabled network service to point at beacon-netd",
+		conflicts:  "beacon-netd cannot share these network services with another proxy, so nothing was changed: ",
+		conflict:   func(target, why string) string { return fmt.Sprintf("%q %s", target, why) },
+		noneTook:   "no network service took the proxy configuration: ",
+		lost:       "these network services no longer use it: ",
+		enableHint: "run `sudo beacon endpoint proxy enable --system` to restore",
+	}
+}
+
 // systemKeychain holds the CA.
 const systemKeychain = "/Library/Keychains/System.keychain"
 
@@ -116,6 +127,10 @@ func (macOS) restorePAC(service string, prior PriorProxy) error {
 	}
 	return nil
 }
+
+// restoreLeftover has nothing to do on macOS: a service that no longer points at the PAC file holds
+// nothing else of Enable's, and clearPACURLs removes the address left on it.
+func (macOS) restoreLeftover(string, PriorProxy) error { return nil }
 
 // clearPACURLs removes beacon-netd's PAC address from every network service whose automatic proxy
 // configuration is off, by editing the network preferences with scutil.

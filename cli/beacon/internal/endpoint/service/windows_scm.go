@@ -153,7 +153,8 @@ func serviceCurrent(spec scmService) (bool, error) {
 			return err
 		}
 		current = strings.EqualFold(cfg.BinaryPathName, serviceBinaryPath(spec.Program, spec.Args...)) &&
-			cfg.StartType == mgr.StartAutomatic && slices.Equal(env, spec.Env)
+			cfg.StartType == mgr.StartAutomatic && cfg.DelayedAutoStart == !spec.NoDelayedStart &&
+			slices.Equal(env, spec.Env)
 		return nil
 	})
 	return current, err

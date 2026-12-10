@@ -266,19 +266,10 @@ run security delete-certificate -Z FEDCBA9876543210FEDCBA9876543210FEDCBA98 /Lib
 -> <nil>
 
 == enable on linux
--> error: beacon-netd runs on macOS only
+-> error: beacon-netd runs on macOS and Windows only
 
 == disable on linux
 -> beacon-netd is not enabled; enable it with `sudo beacon endpoint proxy enable --system`
 
 == reconcile on linux
--> {Skipped:true Unchanged:false Restarted:false NotStarted:false Warning:}
-
-== enable on windows
--> error: beacon-netd runs on macOS only
-
-== disable on windows
--> beacon-netd is not enabled; enable it with `sudo beacon endpoint proxy enable --system`
-
-== reconcile on windows
 -> {Skipped:true Unchanged:false Restarted:false NotStarted:false Warning:}
