@@ -208,6 +208,29 @@ func Handler(opts Options) (http.Handler, error) {
 		}
 		writeJSON(w, detail)
 	})
+	// The session page's conversation and meeting views, for apps whose sessions are chats or
+	// questions about a meeting.
+	mux.HandleFunc("/api/session-conversation", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			methodNotAllowed(w)
+			return
+		}
+		session := strings.TrimSpace(r.URL.Query().Get("session"))
+		if session == "" {
+			writeError(w, http.StatusBadRequest, fmt.Errorf("session is required"))
+			return
+		}
+		conversation, ok, err := BuildSessionConversation(opts.LogPath, session)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
+		if !ok {
+			writeError(w, http.StatusNotFound, fmt.Errorf("session not found"))
+			return
+		}
+		writeJSON(w, conversation)
+	})
 	mux.HandleFunc("/api/traces", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			methodNotAllowed(w)

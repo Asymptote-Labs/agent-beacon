@@ -187,7 +187,21 @@ func TraceEventFromEvent(event Event, fallbackID string, number int) TraceEventV
 	if usage := traceUsage(event); usage != nil {
 		te.Usage = usage
 	}
+	te.Meeting = traceMeeting(event.Meeting)
 	return te
+}
+
+// traceMeeting projects an event's meeting block, or nil when it names nothing.
+func traceMeeting(m *MeetingInfo) *TraceMeetingV1 {
+	if m == nil || (m.ID == "" && m.Title == "" && m.Start == "" && len(m.Participants) == 0) {
+		return nil
+	}
+	return &TraceMeetingV1{
+		ID:           m.ID,
+		Title:        m.Title,
+		Start:        m.Start,
+		Participants: append([]string(nil), m.Participants...),
+	}
 }
 
 // TraceEventType is the trace event type an endpoint event projects to.
@@ -545,6 +559,10 @@ func (b *TraceBuilder) Fold(event Event, traceEvent TraceEventV1) {
 			a.summary.TokenUsage = &TraceUsageV1{}
 		}
 		AddTraceUsage(a.summary.TokenUsage, *traceEvent.Usage)
+	}
+	if a.summary.Meeting == nil && traceEvent.Meeting != nil {
+		meeting := *traceEvent.Meeting
+		a.summary.Meeting = &meeting
 	}
 	updateContentSummary(&a.summary.Content, event.Content)
 	a.updateRawMetadata(event.Raw)

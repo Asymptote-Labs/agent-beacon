@@ -3437,11 +3437,319 @@ pre {
   }
 }
 
-/* Lens tabs on the session page. A lens replaces the full-session panels while it is selected. */
+/* Lens tabs on the session page. A lens, or an app's conversation or meeting view, replaces the
+   full-session panels while it is selected. */
 .session-detail-main[data-view="lens"] .session-overview-panel,
 .session-detail-main[data-view="lens"] .session-activity-panel,
-.session-detail-main[data-view="lens"] .session-events-panel {
+.session-detail-main[data-view="lens"] .session-events-panel,
+.session-detail-main[data-view="conversation"] .session-overview-panel,
+.session-detail-main[data-view="conversation"] .session-activity-panel,
+.session-detail-main[data-view="conversation"] .session-events-panel {
   display: none;
+}
+
+/* The conversation and meeting views. */
+.conversation-view[hidden] {
+  display: none;
+}
+
+.convo-header {
+  margin-bottom: 1rem;
+}
+
+.convo-header h2 {
+  margin: 0 0 0.3rem;
+  color: #101318;
+  font-size: clamp(1.15rem, 2vw, 1.5rem);
+  letter-spacing: -0.03em;
+  line-height: 1.2;
+}
+
+.convo-header p {
+  margin: 0;
+  font-size: 0.78rem;
+}
+
+.convo-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 17rem;
+  gap: 1.25rem;
+  align-items: start;
+}
+
+.convo-main {
+  display: grid;
+  gap: 1rem;
+  min-width: 0;
+}
+
+.convo-turn {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.convo-msg {
+  max-width: 46rem;
+  border: 1px solid rgba(17, 24, 39, 0.12);
+  border-radius: 13px;
+  padding: 0.8rem 1rem;
+  background: #ffffff;
+}
+
+.convo-user {
+  justify-self: end;
+  border-color: #c7e3ef;
+  background: #eef8fc;
+}
+
+.convo-assistant {
+  display: grid;
+  gap: 0.6rem;
+}
+
+.convo-who {
+  color: #6b7280;
+  font-size: 0.7rem;
+  font-weight: 650;
+}
+
+.convo-text {
+  color: #1f2937;
+  font-size: 0.9rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.convo-reasoning,
+.convo-tool-result {
+  font-size: 0.8rem;
+}
+
+.convo-reasoning > summary,
+.convo-tool-result > summary {
+  width: fit-content;
+  color: #4b5563;
+  cursor: pointer;
+  font-weight: 650;
+}
+
+.convo-reasoning .convo-text {
+  margin-top: 0.4rem;
+  border-left: 2px solid var(--line);
+  padding-left: 0.7rem;
+  color: #4b5563;
+  font-size: 0.82rem;
+}
+
+.convo-tool {
+  display: grid;
+  gap: 0.3rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 0.55rem 0.75rem;
+  background: var(--panel-soft);
+}
+
+.convo-tool-failed {
+  border-color: #fca5a5;
+}
+
+.convo-tool-head {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.convo-tool-kind {
+  color: #075f85;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.convo-tool-detail {
+  color: #1f2937;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.74rem;
+  overflow-wrap: anywhere;
+}
+
+.convo-tool-result pre {
+  max-height: 16rem;
+  margin: 0.4rem 0 0;
+  overflow: auto;
+  font-size: 0.72rem;
+  white-space: pre-wrap;
+}
+
+.convo-note,
+.convo-pending {
+  color: #6b7280;
+  font-size: 0.78rem;
+}
+
+.convo-section-title {
+  margin: 0.5rem 0 0;
+  color: #374151;
+  font-size: 0.85rem;
+}
+
+.convo-side {
+  display: grid;
+  gap: 1rem;
+  border: 1px solid rgba(17, 24, 39, 0.12);
+  border-radius: 13px;
+  padding: 1rem;
+  background: #ffffff;
+}
+
+.convo-side-section h3 {
+  margin: 0 0 0.5rem;
+  color: #374151;
+  font-size: 0.78rem;
+}
+
+.convo-facts {
+  display: grid;
+  gap: 0.55rem;
+  margin: 0;
+}
+
+.convo-facts dt {
+  color: #6b7280;
+  font-size: 0.66rem;
+}
+
+.convo-facts dd {
+  margin: 0.1rem 0 0;
+  color: #1f2937;
+  font-size: 0.78rem;
+  overflow-wrap: anywhere;
+}
+
+.convo-tools-used {
+  display: grid;
+  gap: 0.35rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.78rem;
+}
+
+.convo-tools-used li {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.convo-count {
+  margin: 0;
+  font-size: 1.1rem;
+  font-weight: 700;
+}
+
+.meeting-card {
+  display: grid;
+  gap: 0.45rem;
+  border: 1px solid rgba(17, 24, 39, 0.12);
+  border-radius: 13px;
+  padding: 1rem 1.15rem;
+  background: #ffffff;
+}
+
+.meeting-card h3 {
+  margin: 0;
+  color: #101318;
+  font-size: 1.25rem;
+  letter-spacing: -0.02em;
+}
+
+.meeting-label {
+  color: #6b7280;
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.meeting-start,
+.meeting-doc {
+  margin: 0;
+  font-size: 0.82rem;
+}
+
+.meeting-people {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr));
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.meeting-people li {
+  display: flex;
+  align-items: center;
+  gap: 0.55rem;
+  min-width: 0;
+}
+
+.meeting-avatar {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 1.9rem;
+  height: 1.9rem;
+  border-radius: 999px;
+  background: #dff2fa;
+  color: #075f85;
+  font-size: 0.68rem;
+  font-weight: 700;
+}
+
+.meeting-person {
+  display: grid;
+  min-width: 0;
+  font-size: 0.78rem;
+  overflow-wrap: anywhere;
+}
+
+.meeting-note {
+  margin: 0.25rem 0 0;
+  color: #6b7280;
+  font-size: 0.74rem;
+}
+
+.meeting-question {
+  display: grid;
+  grid-template-columns: 4.5rem minmax(0, 1fr);
+  gap: 0.75rem;
+  border: 1px solid rgba(17, 24, 39, 0.12);
+  border-radius: 13px;
+  padding: 0.85rem 1rem;
+  background: #ffffff;
+}
+
+.meeting-question-time {
+  color: #6b7280;
+  font-size: 0.74rem;
+  font-weight: 650;
+}
+
+.meeting-question-body {
+  display: grid;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+@media (max-width: 900px) {
+  .convo-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .meeting-question {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 .lens-bar {
