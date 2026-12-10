@@ -372,18 +372,32 @@ func (s *Server) registerTools() {
 		Name:        "get_memory",
 		Description: "Fetch one approved Beacon memory item by ID.",
 		InputSchema: objectSchema(map[string]interface{}{
-			"id": map[string]interface{}{"type": "string", "description": "Approved memory ID."},
+			"id":         map[string]interface{}{"type": "string", "description": "Approved memory ID."},
+			"project":    map[string]interface{}{"type": "string", "description": "Project path for memory scoping."},
+			"project_id": map[string]interface{}{"type": "string", "description": "Resolved Beacon project ID for memory scoping."},
 		}, []string{"id"}),
 		handler: func(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 			id := stringArg(args, "id")
 			if id == "" {
 				return nil, errors.New("id is required")
 			}
-			memory, ok, err := s.memoryStore().GetMemory(id)
+			query, err := s.parseMemoryQuery(args)
 			if err != nil {
 				return nil, err
 			}
-			if !ok || memory.SupersededBy != "" {
+			store := s.memoryStore()
+			projectID := query.ProjectID
+			if projectID == "" {
+				// A path alone is resolved the way search_memory resolves it (Store.scopeQuery).
+				if projectID, err = store.ProjectIDForPath(query.ProjectPath); err != nil {
+					return nil, err
+				}
+			}
+			memory, ok, err := store.GetMemory(id)
+			if err != nil {
+				return nil, err
+			}
+			if !ok || memory.SupersededBy != "" || projectID == "" || memory.Project.ID != projectID {
 				return nil, fmt.Errorf("memory not found: %s", id)
 			}
 			return memory, nil

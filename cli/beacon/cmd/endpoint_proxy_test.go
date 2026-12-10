@@ -185,7 +185,7 @@ func TestProxyEnableNamesTheAppsItRecords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Claude: the desktop app and claude.ai in a browser (decrypts claude.ai)", "ChatGPT: chatgpt.com in a browser (decrypts chatgpt.com)", "--apps names it"} {
+	for _, want := range []string{"Claude: the desktop app and claude.ai in a browser (decrypts claude.ai)", "ChatGPT: the desktop app and chatgpt.com in a browser (decrypts chatgpt.com)", "--apps names it"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("consent lacks %q:\n%s", want, out)
 		}
