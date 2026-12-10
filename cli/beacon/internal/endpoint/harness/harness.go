@@ -332,6 +332,10 @@ func DiscoverCursor() Harness {
 	return h
 }
 
+// devinDesktopAppPath is the macOS Devin Desktop application bundle. Tests override it so host
+// installations do not bleed into isolated discovery checks.
+var devinDesktopAppPath = "/Applications/Devin.app"
+
 func DiscoverDevin() Harness {
 	h := known(asymptoteobserve.HarnessDevinCLI, "hooks")
 	detectExecutable(&h, "devin")
@@ -343,6 +347,18 @@ func DiscoverDevin() Harness {
 		h.ConfigPath = projectConfig
 	}
 	if !h.Detected && (dirExists(filepath.Join(home, ".config", "devin")) || dirExists(".devin")) {
+		h.Detected = true
+	}
+	// Devin Desktop 3.16+ runs Devin Local via its bundled Devin CLI binary and loads user hooks
+	// from ~/.config/devin/config.json, so detecting Devin Desktop here lets `beacon endpoint install`
+	// wire devin-cli hooks on Desktop-only machines before a first session creates ~/.config/devin.
+	bundledCLI := filepath.Join(devinDesktopAppPath, "Contents", "Resources", "app", "extensions", "windsurf", "devin", "bin", "devin")
+	if fileExists(bundledCLI) {
+		h.Detected = true
+		if h.ExecutablePath == "" {
+			h.ExecutablePath = bundledCLI
+		}
+	} else if !h.Detected && (fileExists(filepath.Join(devinDesktopAppPath, "Contents", "Info.plist")) || dirExists(filepath.Join(home, "Library", "Application Support", "Devin"))) {
 		h.Detected = true
 	}
 	if dbPath := devinsession.DefaultDBPath(); fileExists(dbPath) {
@@ -364,7 +380,7 @@ func DiscoverDevinDesktop() Harness {
 	h := known(asymptoteobserve.HarnessDevinDesktop, "hooks")
 	home, _ := os.UserHomeDir()
 	appSupport := filepath.Join(home, "Library", "Application Support", "Devin")
-	appPath := "/Applications/Devin.app"
+	appPath := devinDesktopAppPath
 	if dirExists(appSupport) {
 		h.Detected = true
 		h.ExecutablePath = appSupport
