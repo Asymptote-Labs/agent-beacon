@@ -4,8 +4,9 @@
 conversations desktop AI apps (Claude desktop, Granola, and AI chat sites in any browser) have
 with their servers, for apps that offer Beacon no hooks, plugin or session store to read.
 
-It reads Claude chats, from the Claude desktop app and from claude.ai in a browser, and ChatGPT
-chats, from the ChatGPT desktop app and from chatgpt.com in a browser, and writes Beacon events. Installed, it runs as a root launchd daemon from a settings file and appends to
+It reads Claude chats, from the Claude desktop app and from claude.ai in a browser, ChatGPT
+chats, from the ChatGPT desktop app and from chatgpt.com in a browser, Granola's questions about a
+meeting, and Perplexity and Gemini in a browser, and writes Beacon events. Installed, it runs as a root launchd daemon from a settings file and appends to
 Beacon's runtime log; run by hand, it is a development build that writes events to a file or
 stdout.
 
@@ -51,8 +52,14 @@ stdout.
   chatgpt.com sends a prompt as JSON and the reply as a gzip-compressed event stream in OpenAI's
   delta encoding (v1); `adapter/chatgpt` follows the same handoff (a resumed stream) and cut-off
   (a stream a background tab cancels, finished by the conversation's JSON) cases as the browser
-  extension. `adapter/stream` decodes a compressed body on a goroutine of its own, behind a
-  bounded queue, so the relay never waits for it.
+  extension. www.perplexity.ai streams an answer as server-sent events whose blocks are JSON
+  Patch operations against documents; `adapter/perplexity` applies them as the browser extension
+  does. gemini.google.com streams answers over a WebChannel on `geminiweb-pa.clients6.google.com`
+  whose messages are base64 protobuf, paired with the prompt from a separate uplink request by the
+  channel's session and the account; `adapter/gemini` reads them, and the older StreamGenerate
+  call, in Google's length-prefixed frames. `adapter/stream` decodes a compressed body (gzip,
+  deflate, brotli, zstd) on a goroutine of its own, behind a bounded queue, so the relay never
+  waits for it.
 - **Events.** `emit/` writes `prompt.submitted`, `agent.reasoning`, `tool.invoked` and
   `agent.response.completed`, shaped as the browser extension's chats are, with
   `harness.collection_method` `proxy`, the account that owns the connection as `user`, and the
@@ -83,12 +90,15 @@ stdout.
 | `adapter/` | Prompts and replies, independent of any app |
 | `adapter/claude/` | Claude chats from claude.ai traffic |
 | `adapter/chatgpt/` | ChatGPT chats from chatgpt.com traffic |
+| `adapter/granola/` | Granola's questions about a meeting, from stream.api.granola.ai traffic |
+| `adapter/perplexity/` | Perplexity questions and answers from www.perplexity.ai traffic |
+| `adapter/gemini/` | Gemini chats from gemini.google.com and its WebChannel's traffic |
 | `adapter/stream/` | Content-Encoding decoding and server-sent events, off the relay |
 | `policy/` | Where a build could refuse a prompt; `AllowAll` here |
 | `emit/` | Beacon events for each turn, written as JSON lines |
 | `launchd/` | Takes over the socket launchd holds for the job |
 | `cmd/beacon-netd/` | The daemon: installed (`--config`, `init`) or for development (flags) |
-| `internal/` | Made-up claude.ai and chatgpt.com traffic and fake servers, for tests |
+| `internal/` | Made-up traffic of each app and fake servers, for tests |
 | `e2e/` | The real proxy between real TLS clients and fake upstream servers on loopback |
 
 ## Installed
@@ -153,4 +163,7 @@ go vet ./... && go test -race ./...
 go test -run XXX -fuzz FuzzFrameReader ./proxy/
 go test -run XXX -fuzz FuzzTimeline ./adapter/claude/
 go test -run XXX -fuzz FuzzStream ./adapter/chatgpt/
+go test -run XXX -fuzz FuzzAsk ./adapter/perplexity/
+go test -run XXX -fuzz FuzzChannel ./adapter/gemini/
+go test -run XXX -fuzz FuzzStreamGenerate ./adapter/gemini/
 ```

@@ -38,6 +38,18 @@ var Apps = []App{
 		Records: "each question and answer, with the meeting's title, start time and participants; never the transcript or notes",
 		Hosts:   []string{"stream.api.granola.ai"},
 	},
+	{
+		Name: "perplexity", Title: "Perplexity: www.perplexity.ai in a browser",
+		Records: "questions, the web searches Perplexity ran for them, answers",
+		Hosts:   []string{"www.perplexity.ai"},
+	},
+	{
+		// gemini.google.com serves the app; its answers stream over a WebChannel on
+		// geminiweb-pa.clients6.google.com, which only Gemini uses.
+		Name: "gemini", Title: "Gemini: gemini.google.com in a browser",
+		Records: "prompts and replies",
+		Hosts:   []string{"gemini.google.com", "geminiweb-pa.clients6.google.com"},
+	},
 }
 
 // appNames are the names `--apps` accepts, for messages.

@@ -351,7 +351,7 @@ func TestARefusedPromptIsAnsweredAndRecorded(t *testing.T) {
 func TestUnreadableTrafficIsReportedUnrecorded(t *testing.T) {
 	f := newFixture(nil)
 	f.a.Open(f.exchange(http.MethodPost, sendURL, "501", safari)).(proxy.Gate).Check([]byte("{not json"))
-	f.stream(t, sendURL, "501", chatgptfake.SendRequest(basic), "br", []byte("whatever"), nil)
+	f.stream(t, sendURL, "501", chatgptfake.SendRequest(basic), "compress", []byte("whatever"), nil)
 	f.stream(t, sendURL, "501", chatgptfake.SendRequest(basic), "gzip", []byte("not gzip"), nil)
 	deadline := time.Now().Add(5 * time.Second)
 	for {
