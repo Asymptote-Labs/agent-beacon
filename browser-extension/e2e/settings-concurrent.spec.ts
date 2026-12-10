@@ -27,3 +27,40 @@ test('rapid popup changes preserve both independently edited settings', async ({
   await expect(page.locator('#enabled')).toBeChecked();
   await expect(page.locator('#retention')).toHaveValue('metadata');
 });
+
+test('saving options in a stale tab preserves unrelated changes and refreshes its form', async ({
+  context,
+  extensionId,
+  serviceWorker,
+}) => {
+  await seedSettings(serviceWorker, {
+    endpoint: 'http://127.0.0.1:4318/v1/logs',
+    sites: { claude_web: true, chatgpt_web: true, perplexity_web: true, gemini_web: true },
+  });
+  const url = `chrome-extension://${extensionId}/options.html`;
+  const siteTab = await context.newPage();
+  const endpointTab = await context.newPage();
+  await siteTab.goto(url);
+  await endpointTab.goto(url);
+  await expect(siteTab.locator('#site_gemini_web')).toBeChecked();
+  await expect(endpointTab.locator('#site_gemini_web')).toBeChecked();
+
+  await siteTab.locator('#site_gemini_web').uncheck();
+  await siteTab.locator('#save').click();
+  await expect(siteTab.locator('#saved')).toBeVisible();
+
+  await endpointTab.locator('#endpoint').fill('http://localhost:4319/v1/logs');
+  await endpointTab.locator('#save').click();
+  await expect(endpointTab.locator('#saved')).toBeVisible();
+  const stored = await serviceWorker.evaluate(async () => (await chrome.storage.local.get('settings')).settings);
+  expect(stored.endpoint).toBe('http://localhost:4319/v1/logs');
+  expect(stored.sites.gemini_web).toBe(false);
+  await expect(endpointTab.locator('#site_gemini_web')).not.toBeChecked();
+
+  // The just-loaded value is the new edit baseline, so it can be changed back.
+  await endpointTab.locator('#site_gemini_web').check();
+  await endpointTab.locator('#save').click();
+  await expect
+    .poll(() => serviceWorker.evaluate(async () => (await chrome.storage.local.get('settings')).settings.sites.gemini_web))
+    .toBe(true);
+});
