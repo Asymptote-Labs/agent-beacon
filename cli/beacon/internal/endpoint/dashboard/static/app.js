@@ -3426,7 +3426,7 @@ function adoptNativeView(harness) {
   const view = harnessView(harness);
   const native = view === "coding" ? "" : view;
   if (native === lensHost.native) {
-    if (native && $("#lens-tabs")) renderLensTabs(); // the event count in the tab
+    if (native) updateAllEventsTab();
     return;
   }
   lensHost.native = native;
@@ -3490,6 +3490,20 @@ async function initLensTabs() {
   selectLens(lensFromLocation(), { history: false });
 }
 
+// allEventsLabel is the full session's tab when the app has a view of its own.
+function allEventsLabel() {
+  const count = state.sessionDetail?.session?.event_count;
+  return count ? `All events (${count})` : "All events";
+}
+
+// updateAllEventsTab keeps the event count in the All events tab current without rebuilding the
+// tabs, which would take the focus from a keyboard user and close an open lens menu on every poll.
+function updateAllEventsTab() {
+  const label = $('#lens-tabs [data-lens=""] span');
+  const text = allEventsLabel();
+  if (label && label.textContent !== text) label.textContent = text;
+}
+
 function renderLensTabs() {
   const tabs = $("#lens-tabs");
   tabs.replaceChildren();
@@ -3512,8 +3526,7 @@ function renderLensTabs() {
   };
   if (lensHost.native) {
     tabs.append(tab(nativeViewTab, lensHost.native === "meeting" ? "Meeting" : "Conversation"));
-    const count = state.sessionDetail?.session?.event_count;
-    tabs.append(tab("", count ? `All events (${count})` : "All events"));
+    tabs.append(tab("", allEventsLabel()));
   } else {
     tabs.append(tab("", "Full session"));
   }
@@ -3660,6 +3673,9 @@ function mountLens(lens) {
     selectLens("", { history: false });
     const params = new URLSearchParams(window.location.search);
     params.delete("lens");
+    // With an app view the full session is All events, which the URL names, or a reload or
+    // back/forward would open the app view instead of what is on screen.
+    if (lensHost.native) params.set("view", "events");
     window.history.replaceState(null, "", `${window.location.pathname}?${params}`);
     notice.textContent = `The ${lens.title} lens could not be shown (${reason}). Showing the full session instead.`;
     notice.hidden = false;

@@ -119,6 +119,30 @@ test('a meeting app opens on the meeting and the questions asked about it', asyn
   await page.screenshot({ path: test.info().outputPath('meeting.png'), fullPage: true });
 });
 
+test('a refresh keeps the tabs, and the focus on them', async ({ page, context }) => {
+  await fixture(context, 'claude_desktop', '18.57.1', load('chat-claude-desktop.json'));
+  await page.goto('/session.html?id=session-1');
+  const tab = page.locator('#lens-tabs [data-lens="@view"]');
+  await expect(page.locator('#conversation-view .convo-user')).toHaveCount(2);
+  await tab.focus();
+  // The session page refreshes every 15 seconds; run one refresh now.
+  await page.evaluate(() => (window as unknown as { loadSessionPage: () => Promise<void> }).loadSessionPage());
+  expect(await tab.evaluate((element) => element === document.activeElement)).toBe(true);
+});
+
+test('a lens that fails on a chat session leaves the URL on All events', async ({ page, context }) => {
+  await fixture(context, 'claude_desktop', '18.57.1', load('chat-claude-desktop.json'));
+  // The real server lists the fixture lenses, the thrower among them.
+  await context.route('**/api/lenses', (route) => route.continue());
+  await page.goto('/session.html?id=session-1&lens=thrower');
+  await expect(page.locator('#lens-notice')).toBeVisible();
+  await expect(page.locator('.session-events-panel')).toBeVisible();
+  const url = new URL(page.url());
+  expect(url.searchParams.get('lens')).toBeNull();
+  expect(url.searchParams.get('view')).toBe('events');
+  await expect(page.locator('#lens-tabs [data-lens=""]')).toHaveAttribute('aria-selected', 'true');
+});
+
 test('a coding agent keeps the full session page and asks for no conversation', async ({ page, context }) => {
   await fixture(context, 'codex_cli', '', null);
   const asked: string[] = [];
