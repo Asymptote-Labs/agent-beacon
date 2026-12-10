@@ -175,8 +175,10 @@ Regenerate with `beacon rules fields --markdown > spec/threat-rules/FIELDS.md`.
 | `e.user_agent.name` | string |
 | `e.user_agent.version` | string |
 | `e.vcs.attribution.changed_files` | int |
+| `e.vcs.attribution.cost_usd` | double |
 | `e.vcs.attribution.matched_files` | int |
 | `e.vcs.attribution.method` | string |
+| `e.vcs.attribution.tokens` | int |
 | `e.vcs.hook.budget_ms` | int |
 | `e.vcs.hook.cut_short` | bool |
 | `e.vcs.hook.elapsed_ms` | int |

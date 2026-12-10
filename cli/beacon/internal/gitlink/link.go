@@ -47,6 +47,17 @@ type Candidate struct {
 	LastWriteAt time.Time `json:"last_write_at"`
 	// AlreadyLinked is true when the commit's note already named the session.
 	AlreadyLinked bool `json:"already_linked,omitempty"`
+	AttributionUsage
+}
+
+// AttributionUsage is the usage attributed to a commit window. CostUSD is the effective cost:
+// runtime-reported where available and list-price estimated otherwise. HasUsage distinguishes a
+// real zero from a session with no usage events and is intentionally not serialized.
+type AttributionUsage struct {
+	CostUSD    *float64 `json:"cost_usd"`
+	CostSource string   `json:"cost_source,omitempty"`
+	Tokens     *int64   `json:"tokens"`
+	HasUsage   bool     `json:"-"`
 }
 
 // Result is the outcome of attributing one commit.
@@ -60,8 +71,11 @@ type Result struct {
 	// Added are the links this run wrote (or, on a dry run, would write).
 	Added []Link `json:"added"`
 	// NoteUpdated is true when the note on the commit changed.
-	NoteUpdated bool `json:"note_updated"`
-	DryRun      bool `json:"dry_run,omitempty"`
+	NoteUpdated bool      `json:"note_updated"`
+	DryRun      bool      `json:"dry_run,omitempty"`
+	CostSince   time.Time `json:"-"`
+	CostUntil   time.Time `json:"-"`
+	AttributionUsage
 }
 
 // Window returns the span of runtime-log time attribution reads for commit: from the later of the
@@ -94,6 +108,23 @@ func Window(commit Commit, minLookback, maxLookback time.Duration) (since, until
 	return since, until
 }
 
+// CostWindow returns the disjoint span whose usage belongs to commit. Unlike Window, which is a
+// deliberately overlapping evidence search, cost attribution uses (parent, commit] so adjacent
+// commits cannot count the same token twice. Root commits and parents older than maxLookback use
+// the max-lookback cap. The one-nanosecond adjustment implements the exclusive lower bound for
+// the inclusive token aggregator.
+func CostWindow(commit Commit, maxLookback time.Duration) (since, until time.Time) {
+	if maxLookback <= 0 {
+		maxLookback = DefaultMaxLookback
+	}
+	until = commit.CommitTime
+	since = commit.CommitTime.Add(-maxLookback)
+	if !commit.ParentTime.IsZero() && commit.ParentTime.After(since) {
+		since = commit.ParentTime.Add(time.Nanosecond)
+	}
+	return since, until
+}
+
 // Attribute links the commit to the sessions in the runtime log that wrote the files it changes.
 //
 // A session is a candidate when, inside Window, it wrote at least one file the commit changes.
@@ -108,7 +139,10 @@ func Attribute(ctx context.Context, repo Repo, opts Options) (Result, error) {
 		return Result{}, err
 	}
 	since, until := Window(commit, opts.MinLookback, opts.MaxLookback)
-	result := Result{Commit: commit, RepoRoot: repo.Root, Since: since, Until: until, DryRun: opts.DryRun}
+	// Cost uses one stable default cap so a later `git notes` invocation reproduces the exact
+	// window even when link's file-evidence search used custom lookback flags.
+	costSince, costUntil := CostWindow(commit, 0)
+	result := Result{Commit: commit, RepoRoot: repo.Root, Since: since, Until: until, CostSince: costSince, CostUntil: costUntil, DryRun: opts.DryRun}
 
 	changed, err := ChangedFiles(ctx, repo.Git, commit)
 	if err != nil {

@@ -139,6 +139,22 @@ func TestTraceAndUsageCostSerializeWithSemconvNames(t *testing.T) {
 	}
 }
 
+func TestVCSAttributionUsageSerializesWithSchemaNames(t *testing.T) {
+	event := NewEvent(NewEventOptions{Action: ActionCommitLinked, Category: "session", Harness: HarnessInfo{Name: "claude_code"}})
+	event.VCS = &VCSInfo{Attribution: &VCSAttributionInfo{
+		Method: "file_overlap", ChangedFiles: 3, MatchedFiles: 2, CostUSD: 1.25, Tokens: 4200,
+	}}
+	data, err := json.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"cost_usd":1.25`, `"tokens":4200`} {
+		if !strings.Contains(string(data), want) {
+			t.Fatalf("JSON missing %s: %s", want, data)
+		}
+	}
+}
+
 func TestMCPStandardContextSerializesWithSemconvNames(t *testing.T) {
 	event := NewEvent(NewEventOptions{Action: "mcp.tool_invoked", Category: "mcp", Harness: HarnessInfo{Name: "cursor"}})
 	event.MCP = &MCPInfo{

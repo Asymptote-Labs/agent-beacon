@@ -340,6 +340,9 @@ func TestStripToMetadataRemovesExactlyWhatTheTransformRemoves(t *testing.T) {
 	if event.Content == nil || event.Content.Retention != schema.ContentRetentionMetadata || event.Content.Included || !event.Content.Redacted {
 		t.Errorf("content marker = %+v, want metadata retention", event.Content)
 	}
+	if event.VCS == nil || event.VCS.Attribution == nil || event.VCS.Attribution.CostUSD != 1 || event.VCS.Attribution.Tokens != 1 {
+		t.Errorf("vcs attribution usage = %+v, want numeric metadata retained", event.VCS)
+	}
 }
 
 // Runs the Metadata-only transform with Vector's own VRL runtime on an event with every field set,

@@ -361,6 +361,39 @@ func TestAggregateSinceDifferencesCumulativeSeriesFromPreWindowPoint(t *testing.
 	}
 }
 
+// Both window bounds are applied to the resolved deltas, not to the raw cumulative points. The
+// post-window point is therefore available while the series is differenced but contributes no
+// tokens or events to the report.
+func TestAggregateUntilDropsCumulativeDeltasAfterDifferencing(t *testing.T) {
+	cumulative := func(ts string, value int64) schema.Event {
+		return usageEventFixture(ts, "claude_code", "s1", "claude-sonnet-4-5", func(e *schema.Event) {
+			e.GenAI.Usage.InputTokens = int64Ptr(value)
+			e.Raw = map[string]interface{}{
+				"metric_name":        "claude_code.token.usage",
+				"metric_temporality": "cumulative",
+			}
+		})
+	}
+	events := []schema.Event{
+		cumulative("2026-06-11T09:59:00Z", 100),
+		cumulative("2026-06-11T10:00:00Z", 250),
+		cumulative("2026-06-11T10:01:00Z", 400),
+		cumulative("2026-06-11T10:02:00Z", 900),
+	}
+	since := time.Date(2026, 6, 11, 10, 0, 0, 0, time.UTC)
+	until := time.Date(2026, 6, 11, 10, 1, 0, 0, time.UTC)
+	report := Aggregate(events, Options{Since: since, Until: until, BucketSize: time.Minute})
+	if report.Totals.InputTokens != 300 {
+		t.Fatalf("input tokens = %d, want 300 ((250-100)+(400-250))", report.Totals.InputTokens)
+	}
+	if report.TotalEvents != 2 || report.EventsWithUsage != 2 {
+		t.Fatalf("total/with-usage events = %d/%d, want 2/2", report.TotalEvents, report.EventsWithUsage)
+	}
+	if len(report.Series) != 2 || report.Series[0].Usage.InputTokens != 150 || report.Series[1].Usage.InputTokens != 150 {
+		t.Fatalf("series = %#v, want two in-window deltas", report.Series)
+	}
+}
+
 func TestAggregateAttributesCIRuns(t *testing.T) {
 	events := []schema.Event{
 		usageEventFixture("2026-06-11T10:00:00Z", "claude_code", "ci-1", "claude-sonnet-4-5", func(e *schema.Event) {

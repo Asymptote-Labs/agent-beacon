@@ -116,6 +116,8 @@ func LinkEvents(result Result, cc CommitContext, agentVersion string) []schema.E
 				Method:       AttributionFileOverlap,
 				ChangedFiles: result.ChangedFiles,
 				MatchedFiles: len(c.Files),
+				CostUSD:      valueOrZero(c.CostUSD),
+				Tokens:       valueOrZero(c.Tokens),
 			},
 		}
 		if cc.RemoteURL != "" {
@@ -124,6 +126,13 @@ func LinkEvents(result Result, cc CommitContext, agentVersion string) []schema.E
 		events = append(events, event)
 	}
 	return events
+}
+
+func valueOrZero[T int64 | float64](value *T) T {
+	if value == nil {
+		return 0
+	}
+	return *value
 }
 
 func shortRevision(sha string) string {

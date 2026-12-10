@@ -24,6 +24,7 @@ type gitOptions struct {
 	minLookback time.Duration
 	maxLookback time.Duration
 	limit       int
+	noCost      bool
 }
 
 var gitOpts gitOptions
@@ -90,6 +91,14 @@ func runGitLink(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
+	if len(result.Added) > 0 {
+		usageLog, usageErr := readGitUsage(ctx, gitRuntimeLogPath(), result.Added, result.CostSince, result.CostUntil)
+		if usageErr != nil {
+			fmt.Fprintf(cmd.ErrOrStderr(), "warning: token usage is unavailable: %v\n", usageErr)
+		} else {
+			addResultUsage(&result, usageLog)
+		}
+	}
 	if err := recordLinkEvents(ctx, repo, result); err != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "warning: the note was written, but the runtime log was not: %v\n", err)
 	}
@@ -121,6 +130,9 @@ func recordLinkEvents(ctx context.Context, repo gitlink.Repo, result gitlink.Res
 func printGitLinkResult(out io.Writer, result gitlink.Result) {
 	fmt.Fprintf(out, "commit %s  %s\n", shortSHA(result.Commit.SHA), result.Commit.Subject)
 	fmt.Fprintf(out, "window %s .. %s\n", result.Since.Local().Format(time.DateTime), result.Until.Local().Format(time.DateTime))
+	if len(result.Added) > 0 {
+		fmt.Fprintf(out, "new links cost %s\n", formatGitUsage(result.AttributionUsage))
+	}
 	if result.ChangedFiles == 0 {
 		fmt.Fprintln(out, "The commit changes no files; nothing to link.")
 		return
@@ -168,18 +180,31 @@ func runGitNotes(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	out := cmd.OutOrStdout()
-	if gitOpts.jsonOutput {
-		if commits == nil {
-			commits = []gitlink.LinkedCommit{}
-		}
-		return writeIndentedJSON(out, commits)
-	}
 	if len(commits) == 0 {
+		if gitOpts.jsonOutput {
+			return writeIndentedJSON(out, []gitlink.LinkedCommit{})
+		}
 		fmt.Fprintf(out, "No linked commits in the last %d commit(s). `beacon git link` links one.\n", gitOpts.limit)
 		return nil
 	}
+	if gitOpts.jsonOutput || !gitOpts.noCost {
+		links, since, until := linkedCommitUsageScope(ctx, repo, commits)
+		usageLog, usageErr := readGitUsage(ctx, gitRuntimeLogPath(), links, since, until)
+		if usageErr != nil {
+			fmt.Fprintf(cmd.ErrOrStderr(), "warning: token usage is unavailable: %v\n", usageErr)
+		} else if err := addLinkedCommitUsage(ctx, repo, commits, usageLog); err != nil {
+			return fmt.Errorf("attribute token usage: %w", err)
+		}
+	}
+	if gitOpts.jsonOutput {
+		return writeIndentedJSON(out, commits)
+	}
 	for _, c := range commits {
-		fmt.Fprintf(out, "%s  %s  %s\n", shortSHA(c.SHA), c.CommitTime.Local().Format(time.DateTime), c.Subject)
+		if gitOpts.noCost {
+			fmt.Fprintf(out, "%s  %s  %s\n", shortSHA(c.SHA), c.CommitTime.Local().Format(time.DateTime), c.Subject)
+		} else {
+			fmt.Fprintf(out, "%s  %s  %s  %s\n", shortSHA(c.SHA), c.CommitTime.Local().Format(time.DateTime), c.Subject, formatGitUsage(c.AttributionUsage))
+		}
 		for _, link := range c.Links {
 			if link.URL != "" {
 				fmt.Fprintf(out, "    %s/%s  %s\n", link.Harness, link.SessionID, link.URL)
@@ -233,4 +258,6 @@ func init() {
 	lf.DurationVar(&gitOpts.minLookback, "min-lookback", gitlink.DefaultMinLookback, "Always read at least this far before the commit")
 	lf.DurationVar(&gitOpts.maxLookback, "max-lookback", gitlink.DefaultMaxLookback, "Never read further than this before the commit")
 	gitNotesCmd.Flags().IntVar(&gitOpts.limit, "limit", 20, "Number of commits to walk")
+	gitNotesCmd.Flags().StringVar(&gitOpts.logPath, "log-path", "", "Runtime JSONL log to read usage from (default the local runtime log)")
+	gitNotesCmd.Flags().BoolVar(&gitOpts.noCost, "no-cost", false, "Hide attributed cost and tokens in text output")
 }

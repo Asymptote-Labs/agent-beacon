@@ -155,6 +155,7 @@ beacon git link 3f6aa6c --dry-run
 ```text title="Example output"
 commit 3f6aa6c04b78  agent change
 window 2026-09-27 15:33:23 .. 2026-09-27 17:34:23
+new links cost ≈$0.38  (61k tok)
   linked          claude_code/sess-claude-e2e  3 of 3 file(s): keep.txt, src/app.go, stale.txt
 Wrote 1 link(s) to refs/notes/beacon.
 ```
@@ -170,6 +171,12 @@ Running `link` again adds only what is new. Links already on the commit, includi
 | `-C`, `--cwd <dir>` | Repository to operate on |
 | `--json` | Print the result, with every candidate session and its matching files, as JSON |
 
+The cost line appears only when links are added. It is the sum of each newly linked session's
+effective cost inside the disjoint cost window described below; the displayed window is the wider
+file-overlap evidence window.
+Runtime-reported cost takes precedence; otherwise Beacon estimates from its pricing catalog and
+marks the result with `≈`. A session with no usage records shows `—`.
+
 ## `beacon git notes`
 
 Lists recent linked commits reachable from a revision (default `HEAD`).
@@ -179,11 +186,24 @@ beacon git notes --limit 50
 beacon git notes origin/main --json
 ```
 
+By default each commit includes its attributed effective cost and token count. Beacon aggregates
+each linked session inside `(parent commit time, commit time]`, without the evidence window's
+two-hour floor or one-minute commit slack. Root commits and very old parents use the 24-hour
+maximum lookback. The exclusive lower bound makes adjacent commit windows disjoint, so a token is
+never counted for both commits. It is a heuristic, like the file-overlap link itself, so estimated or mixed costs are
+shown with `≈`. A commit whose linked sessions have no usage records shows `—`, not `$0.00`.
+
+Cost and tokens are computed from the local runtime log. They are never added to the git note line,
+which remains `beacon:<harness>/<session-id> [share-url]`, so pushing Beacon notes does not publish
+spend information.
+
 | Flag | Description |
 |------|-------------|
 | `--limit <n>` | Number of commits to walk (default 20); commits without links are skipped. Links fetched from remotes are included |
+| `--log-path <path>` | Runtime JSONL log to read usage from (default the local runtime log) |
+| `--no-cost` | Hide the cost and token column in text output |
 | `-C`, `--cwd <dir>` | Repository to operate on |
-| `--json` | Print commits and their links (with `url` when a link carries a share URL) as JSON |
+| `--json` | Print commits and their links (with `url` when present), plus `cost_usd`, `cost_source`, and `tokens`, as JSON |
 
 ## Runtime log events
 
@@ -199,7 +219,13 @@ Each new link is also recorded in the runtime log as a `session.commit_linked` e
   "vcs": {
     "ref": { "head": { "revision": "3f6aa6c04b78…", "name": "main", "type": "branch" } },
     "repository": { "url": { "full": "https://github.com/org/my-repo.git" } },
-    "attribution": { "method": "file_overlap", "changed_files": 3, "matched_files": 3 }
+    "attribution": {
+      "method": "file_overlap",
+      "changed_files": 3,
+      "matched_files": 3,
+      "cost_usd": 0.38,
+      "tokens": 61000
+    }
   },
   "message": "commit 3f6aa6c04b78 linked to this session: it wrote 3 of the 3 file(s) the commit changes"
 }
@@ -208,7 +234,9 @@ Each new link is also recorded in the runtime log as a `session.commit_linked` e
 - `event.fidelity` is `inferred`: the link is Beacon's conclusion from file overlap, not something the runtime reported.
 - `vcs.ref.head.name` is the branch HEAD was on at commit time. It is empty for a detached HEAD, or for an older commit linked by hand, whose branch git cannot say.
 - `vcs.repository.url.full` is the URL of the remote the branch tracks, or `origin`, with any user name, token, or query string removed.
-- The event carries identifiers and counts only: no file paths, diff, or commit message.
+- `vcs.attribution.cost_usd` is that session's effective cost and `vcs.attribution.tokens` is its
+  token total inside the commit window. They remain numeric Metadata-only fields.
+- The event carries identifiers, counts, and cost only: no file paths, diff, or commit message.
 
 A rule can match on these fields, for example a commit to `main` that one session wrote in full:
 

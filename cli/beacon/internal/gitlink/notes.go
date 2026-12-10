@@ -197,6 +197,7 @@ type LinkedCommit struct {
 	CommitTime time.Time `json:"commit_time"`
 	Subject    string    `json:"subject"`
 	Links      []Link    `json:"links"`
+	AttributionUsage
 }
 
 // ListLinked walks up to limit commits reachable from rev (HEAD when empty), newest first, and

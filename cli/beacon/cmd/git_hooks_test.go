@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -54,6 +55,59 @@ func TestGitHookPostCommitIsQuietOutsideARepositoryAndWhenDisabled(t *testing.T)
 	t.Setenv(gitlink.DisableEnv, "0")
 	if out, err := runGit(t, "hook", "post-commit", "--cwd", dir, "--json"); err != nil || out != "" {
 		t.Fatalf("disabled: %v %q", err, out)
+	}
+}
+
+func TestGitHookPostCommitSkipsUsageReadWhenNothingWasAdded(t *testing.T) {
+	root := gitCommandRepo(t)
+	mustGit(t, root, "commit", "-q", "--allow-empty", "-m", "empty")
+	old := readGitUsage
+	called := false
+	readGitUsage = func(context.Context, string, []gitlink.Link, time.Time, time.Time) (gitUsageLog, error) {
+		called = true
+		return gitUsageLog{}, nil
+	}
+	t.Cleanup(func() { readGitUsage = old })
+	if _, err := runGit(t, "hook", "post-commit", "--cwd", root, "--log-path", filepath.Join(t.TempDir(), "missing.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	if called {
+		t.Fatal("usage log was read even though attribution added no links")
+	}
+}
+
+func TestGitHookPostCommitRecordsLinkWhenUsageTimesOut(t *testing.T) {
+	root := gitCommandRepo(t)
+	top := mustGit(t, root, "rev-parse", "--show-toplevel")
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	if err := os.WriteFile(filepath.Join(root, "x.go"), []byte("1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeRuntimeEvent(t, logPath, top, "cur-1", "x.go")
+	mustGit(t, root, "add", "-A")
+	mustGit(t, root, "commit", "-q", "-m", "x")
+
+	oldRead, oldReserve := readGitUsage, gitHookRecordReserve
+	readGitUsage = func(ctx context.Context, _ string, _ []gitlink.Link, _, _ time.Time) (gitUsageLog, error) {
+		<-ctx.Done()
+		return gitUsageLog{}, ctx.Err()
+	}
+	gitHookRecordReserve = time.Hour
+	t.Cleanup(func() {
+		readGitUsage = oldRead
+		gitHookRecordReserve = oldReserve
+	})
+
+	if _, err := runGit(t, "hook", "post-commit", "--cwd", root, "--log-path", logPath); err != nil {
+		t.Fatal(err)
+	}
+	note := mustGit(t, root, "notes", "--ref="+gitlink.NotesRef, "show", "HEAD")
+	if !strings.Contains(note, "beacon:cursor/cur-1") {
+		t.Fatalf("note after usage timeout = %q", note)
+	}
+	events := linkEventsIn(t, logPath)
+	if len(events) != 1 {
+		t.Fatalf("got %d link events after usage timeout, want 1", len(events))
 	}
 }
 

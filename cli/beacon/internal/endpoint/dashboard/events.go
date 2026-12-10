@@ -3,6 +3,7 @@ package dashboard
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -206,6 +207,16 @@ func ReadTokenEventsAppendOrder(path string, query EventQuery) ([]schema.Event, 
 // streaming stops and returns it.
 func StreamEvents(path string, fn func(schema.Event) error) error {
 	return streamEventRecords(path, func(record EventRecord) error {
+		return fn(record.Event)
+	})
+}
+
+// StreamEventsContext is StreamEvents with cooperative cancellation between decoded records.
+func StreamEventsContext(ctx context.Context, path string, fn func(schema.Event) error) error {
+	return streamEventRecords(path, func(record EventRecord) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		return fn(record.Event)
 	})
 }
