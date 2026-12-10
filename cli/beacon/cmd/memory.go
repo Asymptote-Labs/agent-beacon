@@ -242,7 +242,7 @@ func init() {
 	memorySkillsCmd.AddCommand(memorySkillsInstallCmd)
 	memorySkillsCmd.AddCommand(memorySkillsListCmd)
 
-	for _, c := range []*cobra.Command{memoryListCmd, memoryShowCmd, memoryEvaluationsRunCmd, memoryEvaluationsListCmd, memoryEvaluationsShowCmd, memoryCandidatesListCmd, memoryCandidatesShowCmd, memoryCandidatesCreateCmd, memoryCandidatesApproveCmd, memoryCandidatesRejectCmd, memoryCandidatesSupersedeCmd, memorySkillsPreviewCmd, memorySkillsInstallCmd, memorySkillsListCmd} {
+	for _, c := range []*cobra.Command{memoryListCmd, memoryShowCmd, memoryRetireCmd, memoryEvaluationsRunCmd, memoryEvaluationsListCmd, memoryEvaluationsShowCmd, memoryCandidatesListCmd, memoryCandidatesShowCmd, memoryCandidatesCreateCmd, memoryCandidatesApproveCmd, memoryCandidatesRejectCmd, memoryCandidatesSupersedeCmd, memorySkillsPreviewCmd, memorySkillsInstallCmd, memorySkillsListCmd} {
 		c.Flags().BoolVar(&memoryOpts.userMode, "user", true, "Use per-user endpoint paths")
 		c.Flags().BoolVar(&memoryOpts.systemMode, "system", false, "Use system endpoint paths")
 		c.Flags().StringVar(&memoryOpts.logPath, "log-path", "", "Runtime JSONL log path")
@@ -706,6 +706,12 @@ func runMemorySkillsList(cmd *cobra.Command, args []string) error {
 			default:
 				fmt.Fprintf(&b, "  superseded by %s; run: %s, then remove %s\n", skill.SupersededBy,
 					memorySkillsReinstallCommand(skill.ReplacementCandidateID, projectPath), filepath.Dir(path))
+			}
+		case learning.SkillStatusRetired:
+			if skill.RetiredReason != "" {
+				fmt.Fprintf(&b, "  retired: %s; remove %s\n", skill.RetiredReason, filepath.Dir(path))
+			} else {
+				fmt.Fprintf(&b, "  retired; remove %s\n", filepath.Dir(path))
 			}
 		case learning.SkillStatusMissing:
 			b.WriteString("  not in this machine's memory store\n")

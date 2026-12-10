@@ -87,6 +87,9 @@ const (
 	SkillStatusStale = "stale"
 	// SkillStatusSuperseded: the memory was superseded by another approved memory.
 	SkillStatusSuperseded = "superseded"
+	// SkillStatusRetired: the memory was retired with no replacement, so the skill should be
+	// removed.
+	SkillStatusRetired = "retired"
 	// SkillStatusMissing: the memory is not in this machine's store, such as a skill a
 	// teammate installed.
 	SkillStatusMissing = "missing"
@@ -102,6 +105,8 @@ type InstalledSkill struct {
 	Status      string `json:"status"`
 	// SupersededBy is the ID of the approved memory that replaced a superseded one.
 	SupersededBy string `json:"superseded_by,omitempty"`
+	// RetiredReason is the reason a retired memory was taken out of use, when one was recorded.
+	RetiredReason string `json:"retired_reason,omitempty"`
 	// ExpectedSlug is set when the skill's directory is not the one skills install writes
 	// the memory to, such as a renamed directory or a slug rule that changed. Such a skill
 	// is stale: reinstalling writes a new directory and leaves this one in place.
@@ -173,6 +178,9 @@ func ListInstalledSkills(store *Store, projectPath string) ([]InstalledSkill, er
 				skill.ReplacementCandidateID = replacement.CandidateID
 				skill.ReplacementSlug = SkillSlug(replacement)
 			}
+		case memory.RetiredAt != "":
+			skill.Status = SkillStatusRetired
+			skill.RetiredReason = memory.RetiredReason
 		default:
 			skill.CandidateID = firstNonEmpty(candidateID, memory.CandidateID)
 			// The renderer reads only the candidate's ID, so a candidate missing from the
@@ -201,7 +209,8 @@ func ListInstalledSkills(store *Store, projectPath string) ([]InstalledSkill, er
 }
 
 // memoryInEffect follows memory's replacements to the one not itself superseded. found is false
-// when a memory in the chain is not in the store, or the chain loops.
+// when a memory in the chain is not in the store, the chain loops, or it ends at a retired
+// memory, which skills install refuses.
 func memoryInEffect(store *Store, memory asymptoteobserve.LearningMemoryV1) (asymptoteobserve.LearningMemoryV1, bool, error) {
 	seen := map[string]bool{memory.ID: true}
 	for memory.SupersededBy != "" {
@@ -211,6 +220,9 @@ func memoryInEffect(store *Store, memory asymptoteobserve.LearningMemoryV1) (asy
 		}
 		seen[next.ID] = true
 		memory = next
+	}
+	if memory.RetiredAt != "" {
+		return asymptoteobserve.LearningMemoryV1{}, false, nil
 	}
 	return memory, true, nil
 }

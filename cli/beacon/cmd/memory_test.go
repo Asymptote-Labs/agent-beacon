@@ -591,6 +591,51 @@ func TestMemorySkillsListSupersededHintInstallsTheReplacement(t *testing.T) {
 	}
 }
 
+// retire selects the store and prints JSON like show and list, so a memory in the system store or
+// a --log-path store can be retired too.
+func TestMemoryRetireTakesTheStoreAndJSONFlags(t *testing.T) {
+	for _, name := range []string{"user", "system", "log-path", "json", "project", "reason"} {
+		if memoryRetireCmd.Flags().Lookup(name) == nil {
+			t.Errorf("memory retire has no --%s flag", name)
+		}
+	}
+}
+
+func TestMemorySkillsListSaysToRemoveARetiredSkill(t *testing.T) {
+	logPath, project := writeMemoryCommandFixture(t)
+	resetMemoryOpts(t)
+	memoryOpts.userMode = true
+	memoryOpts.logPath = logPath
+	memoryOpts.projectPath = project
+	candidate, memory := testApprovedCommandMemory()
+	store := memoryStore()
+	if err := store.PutCandidate(candidate); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PutMemory(memory); err != nil {
+		t.Fatal(err)
+	}
+	cmd := &cobra.Command{}
+	cmd.SetOut(io.Discard)
+	if err := runMemorySkillsInstall(cmd, []string{candidate.ID}); err != nil {
+		t.Fatalf("runMemorySkillsInstall returned error: %v", err)
+	}
+	memoryOpts.reason = "obsolete"
+	if err := runMemoryRetire(cmd, []string{memory.ID}); err != nil {
+		t.Fatalf("runMemoryRetire returned error: %v", err)
+	}
+
+	var list bytes.Buffer
+	cmd.SetOut(&list)
+	if err := runMemorySkillsList(cmd, nil); err != nil {
+		t.Fatalf("runMemorySkillsList returned error: %v", err)
+	}
+	dir := filepath.Join(".agents", "skills", "beacon-debugging-pattern-retry-package-smoke")
+	if !strings.HasPrefix(list.String(), "retired\t"+memory.ID+"\t") || !strings.Contains(list.String(), "  retired: obsolete; remove "+dir+"\n") {
+		t.Fatalf("list output = %q", list.String())
+	}
+}
+
 func TestMemorySkillsReinstallCommandNamesTheStore(t *testing.T) {
 	resetMemoryOpts(t)
 	memoryOpts.userMode = true

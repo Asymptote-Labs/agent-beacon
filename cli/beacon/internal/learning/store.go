@@ -194,12 +194,12 @@ func ensureSchema(db *sql.DB) error {
 			return err
 		}
 	}
-	// Schema 2 added memories.retired_at. A store created before it (user_version 1) has the
-	// memories table without the column, so add it. A fresh store already has the column from the
-	// CREATE above and is still at user_version 0 here, so this runs only for an existing schema-1
-	// store and never attempts to add a column twice.
-	if version >= 1 && version < 2 {
-		if _, err := db.Exec(`ALTER TABLE memories ADD COLUMN retired_at TEXT`); err != nil {
+	// Schema 2 added memories.retired_at, which a store created before it (user_version 1) lacks.
+	// The version was read without a lock, so another process may be adding the column at the same
+	// time, or may have added it and failed to record the version: ask the table, not the version,
+	// and accept a column that appeared while the ALTER was refused.
+	if version < 2 {
+		if err := addColumnIfMissing(db, "memories", "retired_at", "TEXT"); err != nil {
 			return err
 		}
 	}
@@ -209,6 +209,44 @@ func ensureSchema(db *sql.DB) error {
 		}
 	}
 	return nil
+}
+
+func addColumnIfMissing(db *sql.DB, table, column, typ string) error {
+	if ok, err := hasColumn(db, table, column); err != nil || ok {
+		return err
+	}
+	_, alterErr := db.Exec(fmt.Sprintf(`ALTER TABLE %s ADD COLUMN %s %s`, table, column, typ))
+	if alterErr == nil {
+		return nil
+	}
+	if ok, err := hasColumn(db, table, column); err == nil && ok {
+		return nil
+	}
+	return alterErr
+}
+
+func hasColumn(db *sql.DB, table, column string) (bool, error) {
+	rows, err := db.Query(fmt.Sprintf(`PRAGMA table_info(%s)`, table))
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			cid       int
+			name, typ string
+			notNull   int
+			dflt      sql.NullString
+			pk        int
+		)
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 // ResolveProject reads git metadata to describe the project at path. It is for

@@ -244,6 +244,9 @@ func SupersedeCandidate(store *Store, id, replacementMemoryID, reason string) (a
 	if !ok {
 		return asymptoteobserve.LearningCandidateV1{}, fmt.Errorf("replacement memory not found: %s", replacementMemoryID)
 	}
+	if replacement.RetiredAt != "" {
+		return asymptoteobserve.LearningCandidateV1{}, fmt.Errorf("replacement memory %s was retired", replacementMemoryID)
+	}
 	candidate, ok, err := getCandidate(tx, id)
 	if err != nil {
 		return asymptoteobserve.LearningCandidateV1{}, err

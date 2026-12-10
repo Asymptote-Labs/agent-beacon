@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
@@ -84,6 +85,67 @@ func TestRetiredColumnIsAddedToAnExistingStore(t *testing.T) {
 	if len(after) != 0 {
 		t.Fatalf("retired memory still listed after migration: %d", len(after))
 	}
+}
+
+// The schema version is read without a lock, so the retired_at migration must not depend on it:
+// a store that already has the column at user_version 1 (another process added it and then failed
+// to record the version) opens, and so do schema-1 stores opened by several processes at once.
+func TestRetiredColumnMigrationIsIdempotent(t *testing.T) {
+	schemaOne := func(t *testing.T, withColumn bool) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "memory.db")
+		raw, err := sql.Open("sqlite", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer raw.Close()
+		columns := "superseded_by TEXT, memory_json TEXT NOT NULL"
+		if withColumn {
+			columns = "superseded_by TEXT, retired_at TEXT, memory_json TEXT NOT NULL"
+		}
+		// A real schema-1 store is already in WAL mode, which every open sets and the file keeps.
+		for _, stmt := range []string{
+			`PRAGMA journal_mode=WAL`,
+			`CREATE TABLE memories (
+				id TEXT PRIMARY KEY, candidate_id TEXT NOT NULL, project_id TEXT NOT NULL,
+				kind TEXT NOT NULL, title TEXT NOT NULL, created_at TEXT NOT NULL,
+				updated_at TEXT NOT NULL, ` + columns + `)`,
+			`PRAGMA user_version = 1`,
+		} {
+			if _, err := raw.Exec(stmt); err != nil {
+				t.Fatalf("setup %q: %v", stmt, err)
+			}
+		}
+		return path
+	}
+
+	t.Run("column already added", func(t *testing.T) {
+		store := Open(schemaOne(t, true))
+		if _, err := store.ListMemories(Query{}); err != nil {
+			t.Fatalf("opening a store that already has retired_at: %v", err)
+		}
+	})
+
+	t.Run("concurrent opens", func(t *testing.T) {
+		path := schemaOne(t, false)
+		const opens = 8
+		errs := make(chan error, opens)
+		var start sync.WaitGroup
+		start.Add(1)
+		for i := 0; i < opens; i++ {
+			go func() {
+				start.Wait()
+				_, err := Open(path).ListMemories(Query{})
+				errs <- err
+			}()
+		}
+		start.Done()
+		for i := 0; i < opens; i++ {
+			if err := <-errs; err != nil {
+				t.Fatalf("concurrent open: %v", err)
+			}
+		}
+	})
 }
 
 // A linked worktree's .git is a file pointing at .git/worktrees/<name> in the main
