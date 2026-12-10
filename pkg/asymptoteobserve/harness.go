@@ -490,6 +490,15 @@ func NormalizeHarnessName(name string) string {
 		lower == "sourcegraph_amp" || lower == "sourcegraph-amp" || lower == "sourcegraph amp" ||
 		lower == "@sourcegraph/amp" || lower == "@ampcode/cli" || lower == "ampcode/cli":
 		return "amp"
+	// Zed's built-in agent (zed-industries/zed), recorded under `zed_agent` from its own thread
+	// store. Equality against a closed set, never Contains(lower, "zed"): an agent Zed runs over the
+	// Agent Client Protocol reports its own harness name (claude_code, codex, gemini_cli), and
+	// coercing anything containing "zed" to this runtime would rename those sessions. The built-in
+	// agent has no other path into Beacon, so only Zed's own spellings resolve here.
+	case lower == "zed" || lower == "zed_agent" || lower == "zed-agent" || lower == "zed agent" ||
+		lower == "zedagent" || lower == "zed_cli" || lower == "zed-cli" || lower == "zed cli" ||
+		lower == "zed-industries/zed" || lower == "zed_industries/zed":
+		return "zed_agent"
 	// Kilo Code (`kilo`, npm @kilocode/cli) is Roo Code's successor and a fork of OpenCode's
 	// core, but it is its own harness, not opencode: Kilo's OTLP exporter reports service.name
 	// "opencode", so an OTLP-derived "opencode" must stay opencode and never be folded onto

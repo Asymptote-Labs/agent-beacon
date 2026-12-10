@@ -36,6 +36,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/warpsession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/workspacespool"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/zedsession"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/filelock"
 )
 
@@ -176,6 +177,10 @@ var endpointBackfillRunners = func() []endpointBackfillRunner {
 			s, err := openclawsession.CollectOnce(openclawsession.CollectOptions{Write: true, UserMode: r.UserMode, LogPath: r.LogPath, StatePath: resolveOpenClawSessionsStatePath("", r.UserMode), Since: r.Since, Budget: r.Budget})
 			return s.EventsEmitted, err
 		}},
+		{Name: "Zed Agent", Sync: "beacon endpoint zed sync", State: func(m bool) []string { return []string{resolveZedStatePath("", m)} }, Run: func(r endpointBackfillRun) (int, error) {
+			s, err := zedsession.CollectOnce(zedsession.CollectOptions{Write: true, UserMode: r.UserMode, LogPath: r.LogPath, StatePath: resolveZedStatePath("", r.UserMode), Since: r.Since, Budget: r.Budget})
+			return s.EventsEmitted, err
+		}, SQLite: true},
 	}
 }
 
