@@ -75,10 +75,11 @@ Sessions from apps that are not coding agents open on a view of their own, with
 the full session page one tab away as **All events**:
 
 - **Conversation**, for chat apps recorded by the [network proxy](/runtimes/network-proxy)
-  or the [browser extension](/runtimes/browser-extension): each prompt and reply in
-  turn, the reasoning summary folded under the reply, and the web searches and
-  connectors used as cards between them, with the app, account, machine, model and
-  the tools used beside the thread.
+  or the [browser extension](/runtimes/browser-extension): each prompt under the
+  account that sent it, and each reply under the app, with what the app did before it
+  answered (its reasoning summary, web searches and connectors, one line each) above
+  the answer. Beside the thread are the app, account, machine, model and the tools
+  used.
 - **Meeting**, for Granola: the meeting the questions were about (its title, start
   and participants, from the event's `meeting` field), then each question asked and
   its answer. Transcripts and notes are never recorded, so the view never shows

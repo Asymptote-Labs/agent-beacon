@@ -58,19 +58,25 @@ test('a chat app opens on its conversation, with All events one tab away', async
   await expect(view.locator('.convo-header')).toContainText('2 turns');
   await expect(view.locator('.convo-user')).toHaveCount(2);
   await expect(view.locator('.convo-user').first()).toContainText('Give me two angles for the launch announcement.');
-  await expect(view.locator('.convo-assistant .convo-who').first()).toContainText('Claude ·');
-  const reasoning = view.locator('.convo-reasoning').first();
-  await expect(reasoning).not.toHaveAttribute('open', '');
-  await expect(reasoning.locator('summary')).toHaveText('Reasoning');
-  const toolCards = view.locator('.convo-tool');
-  await expect(toolCards).toHaveCount(2);
-  await expect(toolCards.nth(0)).toContainText('Web search');
-  await expect(toolCards.nth(0)).toContainText('"AI observability launch announcement December 2026"');
-  await expect(toolCards.nth(1)).toContainText('Connector · Google Drive');
-  await expect(toolCards.nth(1)).toContainText('search "Q1 launch messaging"');
-  await expect(view.locator('.convo-side')).toContainText('Claude Desktop 18.57.1');
+  // Prompts are named for the account the events name, never "You" when they name one.
+  await expect(view.locator('.convo-user .convo-byline').first()).toContainText('alex');
+  await expect(view.locator('.convo-assistant .convo-byline').first()).toContainText('Claude');
+  // Reasoning and tool calls are one step each on the rail above the answer.
+  const steps = view.locator('.convo-turn').first().locator('.convo-step');
+  await expect(steps).toHaveCount(3);
+  await expect(steps.nth(0)).toContainText('Thought');
+  await expect(steps.nth(0).locator('details')).not.toHaveAttribute('open', '');
+  await expect(steps.nth(1)).toContainText('Searched the web');
+  await expect(steps.nth(1)).toContainText('AI observability launch announcement December 2026');
+  await expect(steps.nth(2).locator('.convo-step-title')).toHaveText('Search');
+  await expect(steps.nth(2).locator('.convo-step-source')).toHaveText('Google Drive');
+  await expect(steps.nth(2)).toContainText('Q1 launch messaging');
+  await steps.nth(2).locator('summary').click();
+  await expect(steps.nth(2).locator('details')).toHaveAttribute('open', '');
+  await expect(view.locator('.convo-side-app')).toContainText('Claude Desktop');
+  await expect(view.locator('.convo-side-app')).toContainText('18.57.1');
   await expect(view.locator('.convo-side')).toContainText('alex (501)');
-  await expect(view.locator('.convo-tools-used')).toContainText('Connector · Google Drive');
+  await expect(view.locator('.convo-tools-used')).toContainText('Search · Google Drive');
   await page.screenshot({ path: test.info().outputPath('chat.png'), fullPage: true });
 
   // All events is the full session page, as for a coding agent.
@@ -87,8 +93,10 @@ test('ChatGPT shows its web search queries', async ({ page, context }) => {
   await fixture(context, 'chatgpt_web', '', load('chat-chatgpt-web.json'));
   await page.goto('/session.html?id=session-1');
   const view = page.locator('#conversation-view');
-  await expect(view.locator('.convo-assistant .convo-who')).toContainText('ChatGPT ·');
-  await expect(view.locator('.convo-tool')).toContainText('"EU AI Act December 2026 delegated act"');
+  await expect(view.locator('.convo-assistant .convo-byline')).toContainText('ChatGPT');
+  await expect(view.locator('.convo-step').filter({ hasText: 'Searched the web' })).toContainText(
+    'EU AI Act December 2026 delegated act',
+  );
 });
 
 test('a meeting app opens on the meeting and the questions asked about it', async ({ page, context }) => {
@@ -105,18 +113,80 @@ test('a meeting app opens on the meeting and the questions asked about it', asyn
   await expect(card).toContainText('Tuesday, December 8, 2026 3:05 PM');
   await expect(card.locator('.meeting-people li')).toHaveCount(2);
   await expect(card.locator('.meeting-people li').first()).toContainText('Pat Lee');
-  await expect(card.locator('.meeting-people li').first()).toContainText('pat@example.com');
+  await expect(card.locator('.meeting-people li').first()).toHaveAttribute('title', 'pat@example.com');
   await expect(card.locator('.meeting-avatar').first()).toHaveText('PL');
-  await expect(card).toContainText('Transcripts and notes are never recorded');
+  await expect(card).toContainText('Transcript and notes are never recorded');
 
   const questions = view.locator('.meeting-question');
   await expect(questions).toHaveCount(2);
   await expect(questions.nth(0)).toContainText('What did we decide about the launch date?');
   await expect(questions.nth(0)).toContainText('You agreed to launch on January 14, after the security review.');
-  await expect(questions.nth(0).locator('.convo-reasoning')).toHaveCount(1);
+  await expect(questions.nth(0)).toContainText('alex asked');
+  await expect(questions.nth(0).locator('.convo-step')).toHaveCount(1);
   await expect(questions.nth(1)).toContainText('Pat said they would send it by Friday.');
   await expect(view.locator('.convo-side')).toContainText('Questions');
   await page.screenshot({ path: test.info().outputPath('meeting.png'), fullPage: true });
+});
+
+test('an answer renders its Markdown, and markup in it stays text', async ({ page, context }) => {
+  const answer = [
+    'Two **angles** and a [source](https://example.com/a).',
+    '',
+    '- first <img src=x onerror="window.__xss=1">',
+    '- second [bad](javascript:window.__xss=2)',
+    '',
+    '```',
+    '<script>window.__xss=3</script>',
+    '```',
+    '',
+    '221B Baker Street',
+    'London',
+    '',
+    '1. one',
+    '',
+    '2. two',
+    '',
+    '3. three',
+    '',
+    '| Option | Cost |',
+    '| --- | --- |',
+    '| A | **$1** |',
+    '| B <i>x</i> | $2 |',
+  ].join('\n');
+  const message = (id: string, kind: string, role: string, text: string) => ({
+    id,
+    kind,
+    role,
+    order: 1,
+    timestamp: '2026-12-09T18:10:00Z',
+    text,
+    parts: [{ type: 'text', order: 1, content: { text } }],
+  });
+  await fixture(context, 'claude_desktop', '18.57.1', {
+    meeting: null,
+    events: [],
+    messages: [message('p1', 'prompt', 'user', 'Give me two angles.'), message('a1', 'assistant_text', 'assistant', answer)],
+  });
+  await page.goto('/session.html?id=session-1');
+  const reply = page.locator('#conversation-view .convo-answer');
+  await expect(reply.locator('p strong')).toHaveText('angles');
+  await expect(reply.locator('a')).toHaveCount(1);
+  await expect(reply.locator('a')).toHaveAttribute('href', 'https://example.com/a');
+  await expect(reply.locator('ul > li')).toHaveCount(2);
+  await expect(reply.locator('ul > li').first()).toContainText('<img src=x onerror="window.__xss=1">');
+  // A paragraph keeps its line breaks.
+  await expect(reply.locator('p', { hasText: '221B Baker Street' }).locator('br')).toHaveCount(1);
+  // Numbered items separated by blank lines are one list.
+  await expect(reply.locator('ol')).toHaveCount(1);
+  await expect(reply.locator('ol > li')).toHaveText(['one', 'two', 'three']);
+  // A table is a table, its cells as escaped as the rest.
+  await expect(reply.locator('table th')).toHaveText(['Option', 'Cost']);
+  await expect(reply.locator('table td strong')).toHaveText('$1');
+  await expect(reply.locator('table td').nth(2)).toContainText('B <i>x</i>');
+  await expect(reply.locator('table i')).toHaveCount(0);
+  await expect(reply.locator('img')).toHaveCount(0);
+  await expect(reply.locator('pre')).toContainText('<script>window.__xss=3</script>');
+  expect(await page.evaluate(() => (window as unknown as { __xss?: number }).__xss)).toBeUndefined();
 });
 
 test('a refresh keeps the tabs, and the focus on them', async ({ page, context }) => {
