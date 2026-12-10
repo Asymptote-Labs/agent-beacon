@@ -2,6 +2,7 @@ package logging
 
 import (
 	"bytes"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -80,9 +81,13 @@ func ensureSpoolGitExclude(spoolDir string) {
 		return
 	}
 	entry := filepath.ToSlash(rel) + "/"
-	exclude := filepath.Join(root, ".git", "info", "exclude")
-	data, err := os.ReadFile(exclude)
-	if err != nil && !os.IsNotExist(err) {
+	f, ok := openSpoolGitExclude(root)
+	if !ok {
+		return
+	}
+	defer func() { _ = f.Close() }()
+	data, err := io.ReadAll(io.LimitReader(f, maxGitExcludeBytes+1))
+	if err != nil || len(data) > maxGitExcludeBytes {
 		return
 	}
 	if excludeHasEntry(data, entry) {
@@ -96,15 +101,47 @@ func ensureSpoolGitExclude(spoolDir string) {
 	}
 	out.WriteString(entry)
 	out.WriteByte('\n')
-	if err := os.MkdirAll(filepath.Dir(exclude), 0o755); err != nil {
-		return
-	}
-	f, err := os.OpenFile(exclude, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		return
-	}
-	defer func() { _ = f.Close() }()
 	_, _ = f.Write(out.Bytes())
+}
+
+// maxGitExcludeBytes bounds the .git/info/exclude ensureSpoolGitExclude reads. Real ones are a
+// few lines; a larger one is left alone rather than read into a hook's memory.
+const maxGitExcludeBytes = 1 << 20
+
+// openSpoolGitExclude opens root's .git/info/exclude for reading and appending, creating it (and
+// .git/info) when missing. The workspace is writable by the sandboxed agent, and hooks may run
+// outside that sandbox, so a planted link at .git/info or at exclude would have the hook append
+// to a file the agent could not reach itself. So .git/info must be a real directory, the file is
+// opened without following a link or blocking on a FIFO, and it must be a regular file.
+func openSpoolGitExclude(root string) (*os.File, bool) {
+	info := filepath.Join(root, ".git", "info")
+	switch fi, err := os.Lstat(info); {
+	case err == nil:
+		if !fi.IsDir() {
+			return nil, false
+		}
+	case os.IsNotExist(err):
+		if err := os.Mkdir(info, 0o755); err != nil {
+			return nil, false
+		}
+	default:
+		return nil, false
+	}
+	exclude := filepath.Join(info, "exclude")
+	if fi, err := os.Lstat(exclude); err == nil && !fi.Mode().IsRegular() {
+		return nil, false
+	} else if err != nil && !os.IsNotExist(err) {
+		return nil, false
+	}
+	f, err := os.OpenFile(exclude, os.O_RDWR|os.O_APPEND|os.O_CREATE|excludeOpenFlags, 0o644)
+	if err != nil {
+		return nil, false
+	}
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, false
+	}
+	return f, true
 }
 
 // excludeHasEntry reports whether data already lists entry as one of its pattern lines.
