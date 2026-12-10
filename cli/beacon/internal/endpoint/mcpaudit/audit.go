@@ -3,6 +3,7 @@ package mcpaudit
 
 import (
 	"cmp"
+	"errors"
 	"math"
 	"path/filepath"
 	"slices"
@@ -17,7 +18,8 @@ import (
 const (
 	Used          = "used"
 	PossiblyUsed  = "possibly used"
-	NoTelemetry   = "no telemetry"
+	NoTelemetry   = "no MCP telemetry"
+	Incomplete    = "incomplete coverage"
 	NoCalls       = "no observed calls"
 	NotConfigured = "observed, not in current config scan"
 )
@@ -56,10 +58,17 @@ type Server struct {
 	tools map[string]*Stats
 }
 
+type Coverage struct {
+	SkippedLogRecords int `json:"skipped_log_records"`
+	IncompleteConfigs int `json:"incomplete_configs"`
+}
+
 type Report struct {
+	Coverage             Coverage  `json:"coverage"`
 	Since                time.Time `json:"since"`
 	Until                time.Time `json:"until"`
 	UsageScope           string    `json:"usage_scope"`
+	ToolCoverage         string    `json:"tool_coverage"`
 	Servers              []Server  `json:"servers"`
 	OutsideConfig        []Server  `json:"outside_config"`
 	UnattributedActivity int       `json:"unattributed_activity"`
@@ -67,10 +76,16 @@ type Report struct {
 
 type serverKey struct{ agent, name string }
 type target struct{ server, tool string }
-type callKey struct{ agent, host, profile, session, id string }
+type callKey struct{ agent, host, account, profile, session, id string }
+
+var errAuditBudget = errors.New("MCP audit exceeded its retained activity budget; use --log-path with a smaller log snapshot")
+
+const maxActivityRecords = 100_000
+const maxActivityKeyBytes = 16 << 20
 
 type observation struct {
-	targets                  map[target]struct{}
+	target                   target
+	conflictingTargets       map[target]struct{}
 	possible                 map[string]struct{}
 	start, invoked, terminal time.Time
 	completed, failed        bool
@@ -81,7 +96,13 @@ type observation struct {
 // Scan consumes the retained stream before cutting it into a time window, so a terminal
 // event cannot turn a call with a known pre-window start into a new in-window call.
 func Scan(config []inventory.MCPServer, cwd string, since, until time.Time, stream func(func(schema.Event) error) error, unused bool) (Report, error) {
-	report := Report{Since: since, Until: until, UsageScope: "local log across projects", Servers: []Server{}, OutsideConfig: []Server{}}
+	return ScanWithCoverage(config, cwd, since, until, stream, unused, &Coverage{})
+}
+
+// ScanWithCoverage accepts diagnostics collected by the caller, including skipped
+// records reported by stream before it returns. Incomplete data cannot prove non-use.
+func ScanWithCoverage(config []inventory.MCPServer, cwd string, since, until time.Time, stream func(func(schema.Event) error) error, unused bool, coverage *Coverage) (Report, error) {
+	report := Report{Since: since.UTC(), Until: until.UTC(), UsageScope: "local log across projects", ToolCoverage: "observed_only", Servers: []Server{}, OutsideConfig: []Server{}}
 	rows := map[serverKey]*Server{}
 	configured := map[string][]string{}
 	for _, entry := range config {
@@ -123,23 +144,16 @@ func Scan(config []inventory.MCPServer, cwd string, since, until time.Time, stre
 		if !inWindow(at) {
 			return
 		}
-		// A server-only record and a server+tool record can identify the same call.
-		var found target
-		conflict := false
-		for t := range obs.targets {
-			if found.server != "" && (found.server != t.server || (found.tool != "" && t.tool != "" && found.tool != t.tool)) {
-				conflict = true
-			}
-			if found.server == "" || found.tool == "" {
-				found = t
-			}
-		}
-		if found.server == "" || conflict {
+		found := obs.target
+		if found.server == "" || len(obs.conflictingTargets) > 0 {
 			report.UnattributedActivity++
 			for name := range obs.possible {
 				uncertain[serverKey{agent, name}] = true
 			}
-			for t := range obs.targets {
+			if found.server != "" {
+				uncertain[serverKey{agent, found.server}] = true
+			}
+			for t := range obs.conflictingTargets {
 				uncertain[serverKey{agent, t.server}] = true
 			}
 			return
@@ -159,15 +173,8 @@ func Scan(config []inventory.MCPServer, cwd string, since, until time.Time, stre
 		}
 	}
 
+	var records, keyBytes int
 	err := stream(func(event schema.Event) error {
-		agent := agentName(event.Harness.Name)
-		at, err := asymptoteobserve.ParseTimestamp(event.Timestamp)
-		if agent == "" || err != nil || at.After(until) {
-			return nil
-		}
-		if inWindow(at) {
-			telemetry[agent] = true
-		}
 		action := event.Event.Action
 		if event.MCP == nil || (event.MCP.Method != nil && event.MCP.Method.Name != "" && event.MCP.Method.Name != "tools/call") {
 			return nil
@@ -177,16 +184,44 @@ func Scan(config []inventory.MCPServer, cwd string, since, until time.Time, stre
 		default:
 			return nil
 		}
+		agent := agentName(event.Harness.Name)
+		at, err := asymptoteobserve.ParseTimestamp(event.Timestamp)
+		if agent == "" || err != nil || at.IsZero() {
+			coverage.SkippedLogRecords++
+			return nil
+		}
+		at = at.UTC()
+		if at.After(until) {
+			return nil
+		}
+		if inWindow(at) {
+			telemetry[agent] = true
+		}
 		key := identity(agent, event)
+		toolName := ""
+		if event.Tool != nil {
+			toolName = event.Tool.Name
+		}
+		records++
+		keyBytes += len(agent) + len(key.host) + len(key.account) + len(key.profile) + len(key.session) + len(key.id) + len(event.MCP.Server) + len(event.MCP.Tool) + len(toolName)
+		if records > maxActivityRecords || keyBytes > maxActivityKeyBytes {
+			return errAuditBudget
+		}
 		obs := calls[key]
 		if obs == nil {
-			obs = &observation{targets: map[target]struct{}{}, possible: map[string]struct{}{}}
+			obs = &observation{}
+			key.id = strings.Clone(key.id)
 		}
 		t, candidates := resolve(event, configured[agent])
-		if t.server != "" {
-			obs.targets[t] = struct{}{}
+		obs.observeTarget(t)
+		if len(candidates) > 0 && obs.possible == nil {
+			obs.possible = make(map[string]struct{})
 		}
 		for _, candidate := range candidates {
+			keyBytes += len(candidate) + 32 // also budget the candidate-set entry overhead
+			if keyBytes > maxActivityKeyBytes {
+				return errAuditBudget
+			}
 			obs.possible[candidate] = struct{}{}
 		}
 		switch action {
@@ -196,12 +231,15 @@ func Scan(config []inventory.MCPServer, cwd string, since, until time.Time, stre
 			obs.invoked = earlier(obs.invoked, at)
 		case "tool.completed", "tool.failed":
 			obs.terminal = earlier(obs.terminal, at)
-			obs.completed = obs.completed || action == "tool.completed"
-			obs.failed = obs.failed || action == "tool.failed"
 		}
-		if event.Error != nil && event.Error.Type == asymptoteobserve.ToolFailedErrorType {
-			obs.failed = true
+		failed := action == "tool.failed" || (event.Error != nil && event.Error.Type == asymptoteobserve.ToolFailedErrorType)
+		if success := event.MCP.Success; success != nil {
+			obs.completed = obs.completed || *success
+			failed = failed || !*success
+		} else if action == "tool.completed" && !failed {
+			obs.completed = true
 		}
+		obs.failed = obs.failed || failed
 		if d := event.MCP.DurationMS; d != nil && *d >= 0 {
 			obs.conflictingDuration = obs.conflictingDuration || (obs.duration != nil && *obs.duration != *d)
 			obs.duration = d
@@ -216,6 +254,7 @@ func Scan(config []inventory.MCPServer, cwd string, since, until time.Time, stre
 	if err != nil {
 		return Report{}, err
 	}
+	report.Coverage = *coverage
 	for key, obs := range calls {
 		apply(key.agent, obs, true)
 	}
@@ -232,6 +271,8 @@ func Scan(config []inventory.MCPServer, cwd string, since, until time.Time, stre
 			row.Status = Used
 		case uncertain[key]:
 			row.Status = PossiblyUsed
+		case coverage.SkippedLogRecords > 0 || coverage.IncompleteConfigs > 0:
+			row.Status = Incomplete
 		case !telemetry[key.agent]:
 			row.Status = NoTelemetry
 		default:
@@ -247,13 +288,39 @@ func Scan(config []inventory.MCPServer, cwd string, since, until time.Time, stre
 	return report, nil
 }
 
+// A server-only record can be refined by a named tool. Disagreement about
+// either known field is sticky, regardless of record order.
+func (o *observation) observeTarget(t target) {
+	if t.server == "" {
+		return
+	}
+	if o.target.server == "" {
+		o.target = t
+		return
+	}
+	if t.server != o.target.server || (t.tool != "" && o.target.tool != "" && t.tool != o.target.tool) {
+		if o.conflictingTargets == nil {
+			o.conflictingTargets = make(map[target]struct{})
+		}
+		o.conflictingTargets[t] = struct{}{}
+	} else if o.target.tool == "" {
+		o.target.tool = t.tool
+	}
+}
+
 func normalize(value string) string { return strings.ToLower(strings.TrimSpace(value)) }
 func agentName(value string) string { return asymptoteobserve.NormalizeHarnessName(normalize(value)) }
 
 func identity(agent string, e schema.Event) callKey {
 	if e.Session != nil && e.Session.ID != "" && e.GenAI != nil && e.GenAI.Tool != nil && e.GenAI.Tool.Call != nil {
 		if id := strings.TrimSpace(e.GenAI.Tool.Call.ID); id != "" {
-			return callKey{agent, e.Endpoint.Hostname, e.Harness.Profile, e.Session.ID, id}
+			account := ""
+			if e.User.UID != "" {
+				account = "uid:" + e.User.UID
+			} else if e.User.Name != "" {
+				account = "name:" + e.User.Name
+			}
+			return callKey{agent, e.Endpoint.Hostname, account, e.Harness.Profile, e.Session.ID, id}
 		}
 	}
 	return callKey{}
@@ -288,17 +355,23 @@ func resolve(e schema.Event, configured []string) (target, []string) {
 		}
 		return target{}, configured
 	}
-	// Junie can omit mcp.server and store just the suffix in mcp.tool. Only
-	// infer a split if exactly one configured server for this agent can match.
-	raw = strings.TrimPrefix(raw, "mcp_")
+	// Junie can omit mcp.server and store just the suffix in mcp.tool.
+	// Current config can suggest candidates but cannot disambiguate history.
+	qualified, prefixed := strings.CutPrefix(raw, "mcp_")
+	if !prefixed {
+		qualified = raw
+	}
+	if name, tool, ok := strings.Cut(qualified, "_"); ok && name != "" && tool != "" && !strings.Contains(tool, "_") {
+		if prefixed || slices.Contains(configured, name) {
+			return target{name, tool}, nil
+		}
+	}
+	raw = qualified
 	var candidates []string
 	for _, name := range configured {
 		if suffix, ok := strings.CutPrefix(raw, name+"_"); ok && suffix != "" {
 			candidates = append(candidates, name)
 		}
-	}
-	if len(candidates) == 1 {
-		return target{candidates[0], strings.TrimPrefix(raw, candidates[0]+"_")}, nil
 	}
 	if len(candidates) == 0 {
 		return target{}, configured

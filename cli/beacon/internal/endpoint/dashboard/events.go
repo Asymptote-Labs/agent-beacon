@@ -3,6 +3,7 @@ package dashboard
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -210,8 +211,18 @@ func StreamEvents(path string, fn func(schema.Event) error) error {
 	})
 }
 
+// StreamEventsWithDiagnostics supports cancellation and counts malformed records.
+func StreamEventsWithDiagnostics(ctx context.Context, path string, fn func(schema.Event) error) (skipped int, err error) {
+	err = streamRecords(ctx, path, func(record EventRecord) error { return fn(record.Event) }, &skipped)
+	return skipped, err
+}
+
 // streamEventRecords retains source/line identity for readers that link raw events to projections.
 func streamEventRecords(path string, fn func(EventRecord) error) error {
+	return streamRecords(context.Background(), path, fn, nil)
+}
+
+func streamRecords(ctx context.Context, path string, fn func(EventRecord) error, skipped *int) error {
 	sources := eventSources(path) // [active, archive1, archive2, ...] (archives ascending)
 	// Chronological order is oldest first: highest archive index down to 1, then the
 	// active log last. Within a file, lines are already in append order.
@@ -222,14 +233,17 @@ func streamEventRecords(path string, fn func(EventRecord) error) error {
 	ordered = append(ordered, sources[0])
 
 	for _, source := range ordered {
-		if err := streamRecordSource(source, fn); err != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := streamRecordSource(ctx, source, fn, skipped); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func streamRecordSource(source eventSource, fn func(EventRecord) error) error {
+func streamRecordSource(ctx context.Context, source eventSource, fn func(EventRecord) error, skipped *int) error {
 	file, err := os.Open(source.path)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -249,8 +263,14 @@ func streamRecordSource(source eventSource, fn func(EventRecord) error) error {
 			continue
 		}
 		var event schema.Event
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := json.Unmarshal(line, &event); err != nil {
-			continue // skip malformed
+			if skipped != nil {
+				*skipped += 1
+			}
+			continue
 		}
 		normalizeDashboardEvent(&event)
 		if err := fn(EventRecord{ID: source.lineID(lineNo), Line: lineNo, Event: event}); err != nil {

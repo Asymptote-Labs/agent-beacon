@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,92 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
+
+func TestAuditCallOrderingAndAccountIsolation(t *testing.T) {
+	call := event("codex_cli", "tool.invoked", "same", "github", "get", time.Hour)
+	call.User.UID = "1001"
+	result := call
+	result.Event.Action = "mcp.tool_invoked"
+	result.Timestamp = cutoff.Add(time.Hour).In(time.FixedZone("east", 3600)).Format(time.RFC3339)
+	failure := false
+	var zero int64
+	result.MCP = &schema.MCPInfo{Server: "github", Tool: "get", Success: &failure, DurationMS: &zero}
+	other := call
+	other.User.UID = "1002"
+	other.Event.Action = "tool.completed"
+	var previous string
+	for _, records := range [][]schema.Event{{call, result, other}, {other, result, call}, {result, call, other}} {
+		r, err := Scan(nil, "", cutoff, cutoff.Add(time.Hour), stream(records...), false)
+		if err != nil || len(r.OutsideConfig) != 1 {
+			t.Fatalf("report: %+v, %v", r, err)
+		}
+		s := r.OutsideConfig[0].Stats
+		if s.Calls != 2 || s.KnownOutcomes != 2 || s.Failures != 1 || s.DurationSamples != 1 || *s.P50MS != 0 {
+			t.Fatalf("stats: %+v", s)
+		}
+		data, err := json.Marshal(r)
+		if err != nil || (previous != "" && previous != string(data)) {
+			t.Fatalf("report changed with order: %s, %v", data, err)
+		}
+		previous = string(data)
+	}
+}
+
+func TestAuditBudgetFailsWithoutPartialReport(t *testing.T) {
+	e := event("cursor", "mcp.tool_invoked", "call", "github", "get", 0)
+	r, err := Scan(nil, "", cutoff, cutoff, func(fn func(schema.Event) error) error {
+		for i := 0; i <= maxActivityRecords; i++ {
+			if err := fn(e); err != nil {
+				return err
+			}
+		}
+		return nil
+	}, false)
+	if err != errAuditBudget || len(r.Servers) != 0 || len(r.OutsideConfig) != 0 {
+		t.Fatalf("budget: %+v, %v", r, err)
+	}
+}
+
+func BenchmarkAuditRotatedLogs(b *testing.B) {
+	path := filepath.Join(b.TempDir(), "runtime.jsonl")
+	for i, name := range []string{path + ".1", path} {
+		file, err := os.Create(name)
+		if err != nil {
+			b.Fatal(err)
+		}
+		encoder := json.NewEncoder(file)
+		for j := range 5000 {
+			e := event("cursor", "mcp.tool_invoked", strconv.Itoa(i*5000+j), "github", "get", 0)
+			if err := encoder.Encode(e); err != nil {
+				file.Close()
+				b.Fatal(err)
+			}
+		}
+		if err := file.Close(); err != nil {
+			b.Fatal(err)
+		}
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		r, err := Scan(nil, "", cutoff, cutoff, func(fn func(schema.Event) error) error { return dashboard.StreamEvents(path, fn) }, false)
+		if err != nil || len(r.OutsideConfig) != 1 || r.OutsideConfig[0].Calls != 10_000 {
+			b.Fatalf("unexpected audit: %+v, %v", r, err)
+		}
+	}
+}
+
+func BenchmarkAuditAggregation(b *testing.B) {
+	events := make([]schema.Event, 10_000)
+	for i := range events {
+		events[i] = event("cursor", "mcp.tool_invoked", strconv.Itoa(i), "github", "get", 0)
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if _, err := Scan(nil, "", cutoff, cutoff, stream(events...), false); err != nil {
+			b.Fatal(err)
+		}
+	}
+}
 
 var cutoff = time.Date(2026, 6, 15, 0, 0, 0, 0, time.UTC)
 
@@ -66,7 +153,7 @@ func TestAuditStates(t *testing.T) {
 	for _, s := range full.Servers {
 		states = append(states, s.Status)
 	}
-	if !slices.Equal(states, []string{Used, NoTelemetry, NoCalls, PossiblyUsed, PossiblyUsed}) {
+	if !slices.Equal(states, []string{Used, NoTelemetry, NoTelemetry, PossiblyUsed, PossiblyUsed}) {
 		// There are two Junie entries and the Claude config is merged, leaving five rows.
 		t.Fatalf("states: %v", states)
 	}
@@ -83,7 +170,7 @@ func TestAuditStates(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(unused.Servers) != 1 || unused.Servers[0].Agent != "cursor" || len(unused.OutsideConfig) != 0 {
+	if len(unused.Servers) != 0 || len(unused.OutsideConfig) != 0 {
 		t.Fatalf("unused: %+v", unused)
 	}
 }
@@ -124,13 +211,17 @@ func TestCallState(t *testing.T) {
 
 func TestJunieRecordedSpellingWithUniqueConfig(t *testing.T) {
 	// Junie's hook fixture keeps mcp.server empty and puts the whole suffix in mcp.tool.
-	junie := event("junie", "mcp.tool_invoked", "call_mcp", "", "ijembedded_xdebug_control_session", 0)
-	r, err := Scan([]inventory.MCPServer{cfg("junie", "ijembedded", "mcp.json")}, "", cutoff, cutoff, stream(junie), false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if s := r.Servers[0]; s.Calls != 1 || s.Tools[0].Name != "xdebug_control_session" {
-		t.Fatalf("Junie: %+v", s)
+	config := []inventory.MCPServer{cfg("junie", "ijembedded", "mcp.json")}
+	for _, tc := range []struct{ raw, status string }{
+		{"ijembedded_ping", Used},
+		{"ijembedded_xdebug_control_session", PossiblyUsed},
+		{"mcp_ijembedded_ping", Used},
+	} {
+		e := event("junie", "mcp.tool_invoked", "call_mcp", "", tc.raw, 0)
+		r, err := Scan(config, "", cutoff, cutoff, stream(e), false)
+		if err != nil || len(r.Servers) != 1 || r.Servers[0].Status != tc.status {
+			t.Fatalf("Junie %q: %+v, %v", tc.raw, r, err)
+		}
 	}
 }
 
@@ -168,7 +259,7 @@ func TestAuditInventoryConfigLocations(t *testing.T) {
 		t.Fatal(err)
 	}
 	inv := inventory.Scan(inventory.Options{HomeDir: home, WorkingDir: cwd, Runtimes: []string{"claude_code"}})
-	r, err := Scan(inv.MCPServers, cwd, cutoff, cutoff, stream(event("claude_code", "session.started", "", "", "", 0)), true)
+	r, err := Scan(inv.MCPServers, cwd, cutoff, cutoff, stream(event("claude_code", "mcp.tool_invoked", "", "other-server", "ping", 0)), true)
 	if err != nil {
 		t.Fatal(err)
 	}

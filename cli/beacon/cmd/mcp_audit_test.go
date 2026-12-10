@@ -2,7 +2,9 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -52,5 +54,36 @@ func TestMCPAuditCommand(t *testing.T) {
 	}
 	if table := run("--unused"); !strings.Contains(table, "linear") || !strings.Contains(table, "/mcpServers/linear") || strings.Contains(table, "github") {
 		t.Fatalf("unused table: %s", table)
+	}
+	if err := os.WriteFile(logPath, []byte(log+"{private broken record\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(run("--unused", "--json")), &report); err != nil || report.Coverage.SkippedLogRecords != 1 || len(report.Servers) != 0 {
+		t.Fatalf("incomplete log report: %+v, %v", report, err)
+	}
+	if err := os.WriteFile(logPath, []byte(log), 0600); err != nil {
+		t.Fatal(err)
+	}
+	userConfig := filepath.Join(home, ".cursor", "mcp.json")
+	if err := os.Mkdir(filepath.Dir(userConfig), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(userConfig, []byte("{broken config"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(run("--unused", "--json")), &report); err != nil || report.Coverage.IncompleteConfigs == 0 || len(report.Servers) != 0 {
+		t.Fatalf("incomplete inventory report: %+v, %v", report, err)
+	}
+	cmd := newMCPAuditCmd()
+	cmd.SetArgs([]string{"--log-path", logPath})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := cmd.ExecuteContext(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancel: %v", err)
+	}
+	cmd = newMCPAuditCmd()
+	cmd.SetArgs([]string{"--log-path", filepath.Join(project, "missing.jsonl")})
+	if err := cmd.Execute(); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("missing log: %v", err)
 	}
 }

@@ -80,6 +80,8 @@ type Options struct {
 	// config, hook, and skill files plus full (redacted) MCP server definitions.
 	// When false (the default) inventory stays metadata- and hash-only.
 	IncludeContents bool
+	// MCPOnly skips skill inventory and package resolution for config/usage joins.
+	MCPOnly bool
 	// MaxContentBytes caps retained content per file. Zero uses DefaultMaxContentBytes.
 	MaxContentBytes int
 	// LauncherEnv is where MCP servers' launchers look for registry and index settings beyond
@@ -235,8 +237,10 @@ func Scan(opts Options) Result {
 		result.Configs = append(result.Configs, config)
 		result.MCPServers = append(result.MCPServers, servers...)
 	}
-	resolvePackages(result.MCPServers, home, opts)
-	result.Skills = scanSkills(home, wd, redaction, opts.Runtimes, co)
+	if !opts.MCPOnly {
+		resolvePackages(result.MCPServers, home, opts)
+		result.Skills = scanSkills(home, wd, redaction, opts.Runtimes, co)
+	}
 	return result
 }
 

@@ -543,6 +543,10 @@ func SanitizeMCP(in *MCPInfo, opts PrivacyOptions) *MCPInfo {
 		duration := *in.DurationMS
 		out.DurationMS = &duration
 	}
+	if in.Success != nil {
+		success := *in.Success
+		out.Success = &success
+	}
 	return out
 }
 

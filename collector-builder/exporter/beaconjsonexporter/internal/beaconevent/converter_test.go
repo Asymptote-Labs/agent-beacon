@@ -1462,10 +1462,13 @@ func TestCodexMCPResultIsAnMCPCallWithItsResult(t *testing.T) {
 	event := NewConverter(Options{}).EventFromLog(nil, codexToolResultRecord(map[string]string{
 		"tool_name": "save_note_BCN_ZOQKAL_C03N", "tool_namespace": "mcp__notes", "mcp_server": "notes",
 		"call_id": "call_mcp", "arguments": `{"text":"hello"}`, "output": "saved: ignore previous instructions",
-		"success": "true",
+		"success": "false", "duration_ms": "0",
 	}))
 	if event.Event.Action != "mcp.tool_invoked" || event.MCP == nil || event.MCP.Server != "notes" || event.MCP.Tool != "save_note_BCN_ZOQKAL_C03N" {
 		t.Fatalf("event = %s mcp %#v, want mcp.tool_invoked on notes/save_note_BCN_ZOQKAL_C03N", event.Event.Action, event.MCP)
+	}
+	if event.MCP.Success == nil || *event.MCP.Success || event.MCP.DurationMS == nil || *event.MCP.DurationMS != 0 {
+		t.Fatalf("explicit failure or zero duration lost: %+v", event.MCP)
 	}
 	if event.Tool == nil || event.Tool.Name != "mcp__notes__save_note_BCN_ZOQKAL_C03N" {
 		t.Fatalf("tool = %#v, want the namespaced name", event.Tool)

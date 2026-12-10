@@ -609,20 +609,22 @@ func NormalizeCodexToolResult(event *Event, attrs map[string]interface{}) {
 	output, _ := attrs["output"].(string)
 	truncated, _ := BoolAttr(attrs, "output_truncated")
 	success, reported := BoolAttr(attrs, "success")
-	duration, _ := Int64Attr(attrs, "duration_ms")
+	duration, durationReported := Int64Attr(attrs, "duration_ms")
 	var args interface{}
 	if text := FirstString(attrs, "arguments", "function_args"); text != "" {
 		args = text
 	}
 	fields := asymptoteobserve.NormalizeCodexToolResult(asymptoteobserve.CodexToolResult{
-		Name:            FirstString(attrs, "tool_name", "tool.name", "function_name", "tool"),
-		Namespace:       FirstString(attrs, "tool_namespace"),
-		CallID:          ToolCallID(attrs),
-		Arguments:       args,
-		Output:          output,
-		OutputTruncated: truncated,
-		Failed:          reported && !success,
-		DurationMS:      duration,
+		Name:             FirstString(attrs, "tool_name", "tool.name", "function_name", "tool"),
+		Namespace:        FirstString(attrs, "tool_namespace"),
+		CallID:           ToolCallID(attrs),
+		Arguments:        args,
+		Output:           output,
+		OutputTruncated:  truncated,
+		Failed:           reported && !success,
+		SuccessReported:  reported,
+		DurationMS:       duration,
+		DurationReported: durationReported,
 	})
 	event.Event.Action = fields.Action
 	event.Event.Category = fields.Category

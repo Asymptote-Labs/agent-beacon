@@ -356,6 +356,8 @@ type MCPInfo struct {
 	Session  *MCPSessionInfo  `json:"session,omitempty"`
 	// DurationMS is an explicit tool-call measurement, when the producer has one.
 	DurationMS *int64 `json:"duration_ms,omitempty"`
+	// Success is the result producer's explicit outcome, if reported.
+	Success *bool `json:"success,omitempty"`
 }
 
 type ApprovalInfo struct {

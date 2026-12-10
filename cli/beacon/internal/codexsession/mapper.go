@@ -516,12 +516,13 @@ func (m *mapper) emitToolResult(record Record, item *ResponseItem) {
 	}
 	output, media := toolOutput(item.Output)
 	fields := asymptoteobserve.NormalizeCodexToolResult(asymptoteobserve.CodexToolResult{
-		Name:      call.Name,
-		Namespace: call.Namespace,
-		CallID:    call.ID,
-		Arguments: call.Input,
-		Output:    output,
-		Failed:    isErrorStatus(item.Status),
+		Name:            call.Name,
+		Namespace:       call.Namespace,
+		CallID:          call.ID,
+		Arguments:       call.Input,
+		Output:          output,
+		Failed:          isErrorStatus(item.Status),
+		SuccessReported: item.Status == "completed",
 	})
 	ev := m.base(record, fields.Action, fields.Category, fields.Severity, schema.FidelityObserved, fields.Message)
 	ev.Tool = fields.Tool
