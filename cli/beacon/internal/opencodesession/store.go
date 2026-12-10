@@ -27,21 +27,48 @@ type Store struct {
 	DataDir          string
 	SQLitePath       string
 	LegacyStorageDir string
+	// harness is the runtime whose store this is: "opencode" or "kilo_code". It only changes
+	// which data directory, database name and error wording the store uses; the schema it reads
+	// is the same either way.
+	harness string
+}
+
+// label is the word the error strings name: the platform, not the canonical harness name.
+func (s *Store) label() string {
+	if s.harness == HarnessKilo {
+		return "kilo"
+	}
+	return "opencode"
 }
 
 // NewStore opens the OpenCode store at dataDir, which is a data directory or an opencode.db path.
 // Empty means where OpenCode itself writes: its data directory, with the database named by
 // OPENCODE_DB when that is set.
 func NewStore(dataDir string) (*Store, error) {
+	return NewStoreForHarness(dataDir, Harness)
+}
+
+// NewStoreForHarness opens the store for one harness at dataDir, which is a data directory or a
+// database path. Empty means where that harness itself writes. Kilo shares OpenCode's store shape,
+// so only the data directory and database name change.
+func NewStoreForHarness(dataDir, harness string) (*Store, error) {
+	if harness == "" {
+		harness = Harness
+	}
 	if strings.TrimSpace(dataDir) == "" {
-		data := DefaultDataDir()
+		data := DefaultDataDirFor(harness)
 		if data == "" {
-			return nil, errors.New("opencode data directory is empty")
+			label := "opencode"
+			if harness == HarnessKilo {
+				label = "kilo"
+			}
+			return nil, errors.New(label + " data directory is empty")
 		}
 		return &Store{
 			DataDir:          data,
-			SQLitePath:       defaultDBPath(data),
+			SQLitePath:       defaultDBPathFor(data, harness),
 			LegacyStorageDir: filepath.Join(data, "storage"),
+			harness:          harness,
 		}, nil
 	}
 	dataDir = filepath.Clean(dataDir)
@@ -50,19 +77,37 @@ func NewStore(dataDir string) (*Store, error) {
 			DataDir:          filepath.Dir(dataDir),
 			SQLitePath:       dataDir,
 			LegacyStorageDir: filepath.Join(filepath.Dir(dataDir), "storage"),
+			harness:          harness,
 		}, nil
 	}
 	return &Store{
 		DataDir:          dataDir,
-		SQLitePath:       filepath.Join(dataDir, "opencode.db"),
+		SQLitePath:       filepath.Join(dataDir, dbNameFor(harness)),
 		LegacyStorageDir: filepath.Join(dataDir, "storage"),
+		harness:          harness,
 	}, nil
+}
+
+// dbNameFor is the database file a harness writes in its data directory.
+func dbNameFor(harness string) string {
+	if harness == HarnessKilo {
+		return "kilo.db"
+	}
+	return "opencode.db"
 }
 
 // DefaultDataDir is OpenCode's data directory, which holds opencode.db and the legacy storage tree.
 // OpenCode uses XDG paths on every platform, Windows included. Its plugins and configuration live in
 // a separate directory (~/.config/opencode) that holds no sessions.
 func DefaultDataDir() string {
+	return DefaultDataDirFor(Harness)
+}
+
+// DefaultDataDirFor is the data directory for one harness.
+func DefaultDataDirFor(harness string) string {
+	if harness == HarnessKilo {
+		return DefaultKiloDataDir()
+	}
 	if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
 		return filepath.Join(xdg, "opencode")
 	}
@@ -73,10 +118,30 @@ func DefaultDataDir() string {
 	return filepath.Join(home, ".local", "share", "opencode")
 }
 
+// DefaultKiloDataDir is Kilo's data directory, which holds kilo.db. Kilo uses XDG paths on every
+// platform, as OpenCode does.
+func DefaultKiloDataDir() string {
+	if xdg := os.Getenv("XDG_DATA_HOME"); xdg != "" {
+		return filepath.Join(xdg, "kilo")
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		return ""
+	}
+	return filepath.Join(home, ".local", "share", "kilo")
+}
+
 // defaultDBPath resolves OPENCODE_DB as OpenCode does: an absolute path is used as given and a
 // relative one is resolved against the data directory. Unset, or the in-memory name, means
 // opencode.db.
 func defaultDBPath(data string) string {
+	return defaultDBPathFor(data, Harness)
+}
+
+func defaultDBPathFor(data, harness string) string {
+	if harness == HarnessKilo {
+		return defaultKiloDBPath(data)
+	}
 	name := os.Getenv("OPENCODE_DB")
 	if name == "" || name == ":memory:" {
 		return filepath.Join(data, "opencode.db")
@@ -85,6 +150,74 @@ func defaultDBPath(data string) string {
 		return filepath.Clean(name)
 	}
 	return filepath.Join(data, name)
+}
+
+// defaultKiloDBPath resolves KILO_DB as Kilo does, then the channel database name. An absolute path
+// is used as given, a relative one against the data directory, and the in-memory name means
+// kilo.db. KILO_DISABLE_CHANNEL_DB forces kilo.db; otherwise the channel database is
+// kilo-<channel>.db, falling back to a pre-existing opencode-<channel>.db.
+//
+// Kilo's channel is a build-time constant Beacon cannot read at runtime, so the database is found
+// by existence: kilo.db, then a single kilo-*.db, then a single pre-existing opencode-*.db, then
+// kilo.db. Several channel databases means Beacon cannot tell which one Kilo is running, and the
+// default name is the honest fallback.
+func defaultKiloDBPath(data string) string {
+	name := os.Getenv("KILO_DB")
+	if name != "" && name != ":memory:" {
+		if filepath.IsAbs(name) {
+			return filepath.Clean(name)
+		}
+		return filepath.Join(data, name)
+	}
+	if kiloChannelDBDisabled() {
+		return filepath.Join(data, "kilo.db")
+	}
+	if fileExists(filepath.Join(data, "kilo.db")) {
+		return filepath.Join(data, "kilo.db")
+	}
+	if match := singleChannelDB(data, "kilo-*.db"); match != "" {
+		return match
+	}
+	if match := singleChannelDB(data, "opencode-*.db"); match != "" {
+		return match
+	}
+	return filepath.Join(data, "kilo.db")
+}
+
+// kiloChannelDBDisabled reports whether KILO_DISABLE_CHANNEL_DB turns the channel database off.
+// Kilo documents the variable as boolean; "0" and "false" leave the channel database on.
+func kiloChannelDBDisabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("KILO_DISABLE_CHANNEL_DB"))) {
+	case "", "0", "false", "no", "off":
+		return false
+	default:
+		return true
+	}
+}
+
+// singleChannelDB returns the one database matching pattern in data, or "" when there is none or
+// more than one. It reads through sessionfs, as the other store readers do, so the confinement
+// rules for session data still hold.
+func singleChannelDB(data, pattern string) string {
+	entries, err := sessionfs.ReadDir(data)
+	if err != nil {
+		return ""
+	}
+	var match string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		ok, err := filepath.Match(pattern, entry.Name())
+		if err != nil || !ok {
+			continue
+		}
+		if match != "" {
+			return ""
+		}
+		match = filepath.Join(data, entry.Name())
+	}
+	return match
 }
 
 func (s *Store) Exists() bool {
@@ -129,7 +262,7 @@ func (s *Store) Read(ref TraceRef) ([]Record, error) {
 	case SourceLegacy:
 		return s.readLegacy(ref)
 	default:
-		return nil, fmt.Errorf("unknown opencode source kind %q", ref.Kind)
+		return nil, fmt.Errorf("unknown %s source kind %q", s.label(), ref.Kind)
 	}
 }
 
@@ -139,7 +272,7 @@ func (s *Store) listSQLite() ([]TraceRef, error) {
 	}
 	db, err := openSQLiteReadOnly(s.SQLitePath)
 	if err != nil {
-		return nil, fmt.Errorf("open OpenCode sqlite: %w", err)
+		return nil, fmt.Errorf("open %s sqlite: %w", s.label(), err)
 	}
 	defer db.Close()
 	// OpenCode 2.x keeps sessions in session_v2 and migrates 1.x sessions into it under the same
@@ -177,7 +310,7 @@ func (s *Store) listSQLiteTable(db *sql.DB, table string) ([]TraceRef, error) {
 	}
 	rows, err := db.Query("SELECT "+strings.Join(selects, ", ")+" FROM "+table+" ORDER BY COALESCE(time_updated, time_created, 0) DESC LIMIT ?", defaultListLimit)
 	if err != nil {
-		return nil, fmt.Errorf("read OpenCode sessions: %w", err)
+		return nil, fmt.Errorf("read %s sessions: %w", s.label(), err)
 	}
 	defer rows.Close()
 	var refs []TraceRef
@@ -216,7 +349,7 @@ func (s *Store) listSQLiteTable(db *sql.DB, table string) ([]TraceRef, error) {
 func (s *Store) readSQLite(ref TraceRef) ([]Record, error) {
 	db, err := openSQLiteReadOnly(s.SQLitePath)
 	if err != nil {
-		return nil, fmt.Errorf("open OpenCode sqlite: %w", err)
+		return nil, fmt.Errorf("open %s sqlite: %w", s.label(), err)
 	}
 	defer db.Close()
 	var records []Record
@@ -224,11 +357,11 @@ func (s *Store) readSQLite(ref TraceRef) ([]Record, error) {
 	// session_message with the same timestamps, so only what 2.x wrote after it is read from there.
 	var through int64
 	if sqliteTableExists(db, "message") && sqliteTableExists(db, "part") {
-		messages, err := readSQLiteMessages(db, ref.ID)
+		messages, err := readSQLiteMessages(db, ref.ID, s.label())
 		if err != nil {
 			return nil, err
 		}
-		parts, err := readSQLiteParts(db, ref.ID)
+		parts, err := readSQLiteParts(db, ref.ID, s.label())
 		if err != nil {
 			return nil, err
 		}
@@ -241,7 +374,7 @@ func (s *Store) readSQLite(ref TraceRef) ([]Record, error) {
 		}
 	}
 	if sqliteTableExists(db, "session_message") {
-		v2, err := readSessionMessages(db, ref.ID, through, len(records)+1)
+		v2, err := readSessionMessages(db, ref.ID, s.label(), through, len(records)+1)
 		if err != nil {
 			return nil, err
 		}
@@ -250,7 +383,7 @@ func (s *Store) readSQLite(ref TraceRef) ([]Record, error) {
 	return records, nil
 }
 
-func readSQLiteMessages(db *sql.DB, sessionID string) ([]opencodeMessage, error) {
+func readSQLiteMessages(db *sql.DB, sessionID, label string) ([]opencodeMessage, error) {
 	cols := sqliteColumns(db, "message")
 	rows, err := db.Query("SELECT "+strings.Join([]string{
 		sqliteSelectColumn(cols, "id"),
@@ -259,7 +392,7 @@ func readSQLiteMessages(db *sql.DB, sessionID string) ([]opencodeMessage, error)
 		sqliteSelectColumn(cols, "data"),
 	}, ", ")+" FROM message WHERE session_id = ? ORDER BY COALESCE(time_created, 0), id", sessionID)
 	if err != nil {
-		return nil, fmt.Errorf("read OpenCode messages: %w", err)
+		return nil, fmt.Errorf("read %s messages: %w", label, err)
 	}
 	defer rows.Close()
 	var out []opencodeMessage
@@ -280,7 +413,7 @@ func readSQLiteMessages(db *sql.DB, sessionID string) ([]opencodeMessage, error)
 	return out, rows.Err()
 }
 
-func readSQLiteParts(db *sql.DB, sessionID string) (map[string][]opencodePart, error) {
+func readSQLiteParts(db *sql.DB, sessionID, label string) (map[string][]opencodePart, error) {
 	cols := sqliteColumns(db, "part")
 	rows, err := db.Query("SELECT "+strings.Join([]string{
 		sqliteSelectColumn(cols, "id"),
@@ -290,7 +423,7 @@ func readSQLiteParts(db *sql.DB, sessionID string) (map[string][]opencodePart, e
 		sqliteSelectColumn(cols, "data"),
 	}, ", ")+" FROM part WHERE session_id = ? ORDER BY COALESCE(time_created, 0), id", sessionID)
 	if err != nil {
-		return nil, fmt.Errorf("read OpenCode parts: %w", err)
+		return nil, fmt.Errorf("read %s parts: %w", label, err)
 	}
 	defer rows.Close()
 	out := map[string][]opencodePart{}
@@ -312,10 +445,10 @@ func readSQLiteParts(db *sql.DB, sessionID string) (map[string][]opencodePart, e
 
 // readSessionMessages reads the session_message rows OpenCode 2.x wrote after through. Each row is
 // one typed entry, and an assistant step carries its text, reasoning and tool calls in content.
-func readSessionMessages(db *sql.DB, sessionID string, through int64, order int) ([]Record, error) {
+func readSessionMessages(db *sql.DB, sessionID, label string, through int64, order int) ([]Record, error) {
 	rows, err := db.Query("SELECT id, type, time_created, data FROM session_message WHERE session_id = ? AND time_created > ? ORDER BY seq", sessionID, through)
 	if err != nil {
-		return nil, fmt.Errorf("read OpenCode session messages: %w", err)
+		return nil, fmt.Errorf("read %s session messages: %w", label, err)
 	}
 	defer rows.Close()
 	var out []Record
@@ -464,7 +597,7 @@ func (s *Store) listLegacy() ([]TraceRef, error) {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("read OpenCode legacy sessions: %w", err)
+		return nil, fmt.Errorf("read %s legacy sessions: %w", s.label(), err)
 	}
 	var refs []TraceRef
 	for _, project := range projects {
@@ -495,7 +628,7 @@ func (s *Store) listLegacy() ([]TraceRef, error) {
 func (s *Store) readLegacy(ref TraceRef) ([]Record, error) {
 	session := readLegacySession(ref.SourcePath)
 	if session.ID == "" {
-		return nil, fmt.Errorf("read OpenCode legacy session %s", ref.SourcePath)
+		return nil, fmt.Errorf("read %s legacy session %s", s.label(), ref.SourcePath)
 	}
 	messageDir := filepath.Join(s.LegacyStorageDir, "message", session.ID)
 	files, err := sessionfs.ReadDir(messageDir)

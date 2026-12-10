@@ -1,0 +1,80 @@
+---
+title: "beacon cloud modal print-setup"
+description: "Print a script that installs Beacon and its Claude hooks while a Modal image builds"
+---
+
+## Command overview
+
+`beacon cloud modal print-setup` prints a script that installs Beacon into a
+[Modal](https://modal.com) image, so Claude Code sessions in every Sandbox or
+Function started from the image are recorded and uploaded.
+
+```bash title="Command syntax"
+beacon cloud modal print-setup --version vX.Y.Z
+```
+
+Run the script while the image builds:
+
+```python title="Add Beacon to a Modal image"
+image = (
+    modal.Image.debian_slim()
+    .apt_install("curl", "ca-certificates")
+    # ...install Claude Code...
+    .add_local_file("beacon-modal-setup.sh", "/opt/beacon-modal-setup.sh", copy=True)
+    .run_commands("bash /opt/beacon-modal-setup.sh")
+)
+```
+
+The script:
+
+- downloads `beacon-hooks` from the release you name into `/tmp/beacon/bin`,
+- makes `/tmp/beacon` writable by every account, with the sticky bit, so the
+  hooks can write the session log whichever user the agent runs as,
+- writes Beacon's Claude hooks, the set
+  [`beacon cloud modal print-hooks`](/cli/cloud-modal-print-hooks) prints, to the
+  managed-settings drop-in
+  `/etc/claude-code/managed-settings.d/beacon-modal-hooks.json`.
+
+Claude Code reads managed settings for every account and adds their hooks to the
+account's own, so nothing in a user's `~/.claude/settings.json` is replaced. The
+hooks mark each session as a Modal cloud run and take its run id from
+`MODAL_SANDBOX_ID` in a Sandbox or `MODAL_TASK_ID` in a Function, unless the
+container sets `BEACON_RUN_ID`. Where the log goes comes from the
+`BEACON_CLOUD_*` variables, which you pass as a Modal Secret.
+
+The image needs `curl` and `tar`.
+
+Run one Claude Code session at a time in each container. Sessions in one
+container share one log and run id, so a session that starts while another is
+still running loses the earlier session's events; leave `@modal.concurrent` off
+Functions that run Claude Code.
+
+## Examples
+
+Write the script for a specific Beacon release:
+
+```bash title="Write the setup script for a specific Beacon release"
+beacon cloud modal print-setup --version vX.Y.Z > beacon-modal-setup.sh
+```
+
+Replace `vX.Y.Z` with the latest Beacon release tag.
+
+## Related
+
+<Columns cols={2}>
+  <Card title="beacon cloud" icon="cloud" href="/cli/cloud">
+    Review cloud command group behavior.
+  </Card>
+  <Card title="beacon cloud modal print-hooks" icon="plug" href="/cli/cloud-modal-print-hooks">
+    Print the Claude hooks, to install them yourself.
+  </Card>
+  <Card title="beacon cloud gcs setup" icon="database" href="/cli/cloud-gcs-setup">
+    Create a GCS bucket and uploader for the session logs.
+  </Card>
+  <Card title="beacon cloud s3 setup" icon="database" href="/cli/cloud-s3-setup">
+    Create an S3 bucket and uploader for the session logs.
+  </Card>
+  <Card title="Modal" icon="cloud" href="/runtimes/modal">
+    Configure Modal telemetry and GCS or S3 upload end to end.
+  </Card>
+</Columns>

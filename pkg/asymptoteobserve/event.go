@@ -259,6 +259,11 @@ type ParsedCommand struct {
 	// (/dev/tcp/host/port, /dev/udp/host/port), its own or through a descriptor an earlier exec
 	// opened: where its output is sent, or its input comes from, without a network client.
 	SocketRedirects []ParsedSocketRedirect `cel:"socket_redirects" spec:"v2.0"`
+	// PackageInstalls are the packages the command asks a package manager to install by name:
+	// npm, pnpm, yarn and bun adding a package, pip, uv, poetry and pipx installing one, cargo
+	// add and cargo install, go get and go install. An install from a manifest or a lockfile
+	// names none, and a package whose word is not a literal is left out.
+	PackageInstalls []ParsedPackageInstall `cel:"package_installs" spec:"v2.3"`
 	// Pipeline identifies the command's pipeline: the stages of one pipeline share it. Stage
 	// is the 0-based position in it (curl ... | sh: sh is stage 1).
 	Pipeline int `cel:"pipeline"`
@@ -309,6 +314,21 @@ type ParsedFileRead struct {
 type ParsedSocketRedirect struct {
 	Path string `cel:"path"`
 	Op   string `cel:"op"`
+}
+
+// ParsedPackageInstall is a package a parsed command installs. Ecosystem is npm, pypi, cargo or
+// golang. Spec is the word that names it, without its quotes. Name is the package's name (a
+// PyPI name normalized as the index compares names), "" for a git, URL or path source whose
+// spec does not name it. Version is the version, range or tag asked for, as written, or "".
+// Source is registry, git, url or path. Registry is the registry or index the command names, as
+// written, or "".
+type ParsedPackageInstall struct {
+	Ecosystem string `cel:"ecosystem"`
+	Spec      string `cel:"spec"`
+	Name      string `cel:"name"`
+	Version   string `cel:"version"`
+	Source    string `cel:"source"`
+	Registry  string `cel:"registry"`
 }
 
 type MCPMethodInfo struct {
@@ -767,10 +787,11 @@ type DestinationInfo struct {
 	Status string `json:"status,omitempty"`
 }
 
-// UserAgentInfo identifies the user agent (for browser-sourced events, the browser)
-// that produced an event, in the OpenTelemetry and ECS `user_agent.*` shape. Name is
-// what the agent claims to be, e.g. "Microsoft Edge", "Brave", or "Chromium", and
-// Version is its version as reported (the browser extension sends the major version).
+// UserAgentInfo identifies the user agent (for browser-sourced events, the browser; for
+// an agent an IDE ran, the IDE, such as OrcaUserAgentName) that produced an event, in the
+// OpenTelemetry and ECS `user_agent.*` shape. Name is what the agent claims to be, e.g.
+// "Microsoft Edge", "Brave", or "Chromium", and Version is its version as reported (the
+// browser extension sends the major version).
 // It is metadata rather than content, so it survives metadata-only retention.
 type UserAgentInfo struct {
 	Name    string `json:"name,omitempty"`
@@ -1001,7 +1022,7 @@ func (e Event) Validate() error {
 		return errors.New("event.fidelity must be observed or inferred")
 	}
 	if e.Harness.CollectionMethod != "" && !ValidCollectionMethod(e.Harness.CollectionMethod) {
-		return errors.New("harness.collection_method must be hook, otlp, plugin, poll, or gateway")
+		return errors.New("harness.collection_method must be hook, otlp, plugin, poll, gateway, or proxy")
 	}
 	if e.Content != nil && e.Content.Retention != "" {
 		switch e.Content.Retention {

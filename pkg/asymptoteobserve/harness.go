@@ -19,8 +19,9 @@ import "strings"
 // is part of the hook command written into settings.json, so changing it would only take effect
 // after every existing install were rewritten. Mapping at write time fixes existing installs too.
 //
-// Ordering matters. The browser-chat cases must precede the generic "claude" rule, which would
-// otherwise coerce claude_web into claude_code.
+// Ordering matters. The browser-chat and desktop-chat cases must precede the generic "claude"
+// rule, which would otherwise coerce claude_web and claude_desktop into claude_code, and the
+// ChatGPT desktop case must precede the generic "chatgpt" rule.
 //
 // Beacon Cloud groups forwarded sessions by these canonical names, so a new harness or spelling
 // here needs a matching Beacon Cloud change in the same release; see "Downstream consumers" in
@@ -34,6 +35,10 @@ func NormalizeHarnessName(name string) string {
 		return "claude_cowork"
 	case strings.Contains(lower, "claude_agent_sdk") || strings.Contains(lower, "claude-agent-sdk") || strings.Contains(lower, "claude agent sdk"):
 		return "claude_agent_sdk"
+	case strings.Contains(lower, "claude_desktop") || strings.Contains(lower, "claude-desktop") || strings.Contains(lower, "claude desktop"):
+		return "claude_desktop"
+	case strings.Contains(lower, "chatgpt_desktop") || strings.Contains(lower, "chatgpt-desktop") || strings.Contains(lower, "chatgpt desktop"):
+		return "chatgpt_desktop"
 	case strings.Contains(lower, "claude_web") || strings.Contains(lower, "claude-web") || lower == "claude.ai":
 		return "claude_web"
 	case strings.Contains(lower, "chatgpt") || lower == "chatgpt.com" || strings.Contains(lower, "openai_web"):
@@ -210,6 +215,17 @@ func NormalizeHarnessName(name string) string {
 		lower == "fx.sh" || lower == "vercel_fx" || lower == "vercel-fx" || lower == "vercel fx" ||
 		lower == "vercel fx cli" || lower == "fx_agent" || lower == "fx-agent":
 		return "vercel_fx"
+	// Warp (warp.dev) is matched by equality against a closed set: "warp" is an ordinary English
+	// word, and a Contains rule would claim any harness attribute that happens to carry it (a
+	// "timewarp" tool, a "warp-drive" plugin). Warp calls its own agent "Oz", which is left out for
+	// the same reason fx is short: two letters say nothing. The canonical name is plain "warp"
+	// because one agent runs in the Warp app and in its agent CLI and Beacon reads both from the
+	// same store; a surface suffix would name only one of them (raw.warp.surface says which).
+	case lower == "warp" || lower == "warp_terminal" || lower == "warp-terminal" || lower == "warp terminal" ||
+		lower == "warp_agent" || lower == "warp-agent" || lower == "warp agent" ||
+		lower == "warp_cli" || lower == "warp-cli" || lower == "warp cli" ||
+		lower == "warp.dev" || lower == "warpdotdev":
+		return "warp"
 	// OpenHands (formerly All Hands AI) is matched by equality against a closed set for the same
 	// reason Qwen Code and Muse Code are, and it is the Muse case exactly: the same organization
 	// ships the agent and a model family under one name, so every OpenHands LM model id begins
@@ -436,6 +452,12 @@ func NormalizeHarnessName(name string) string {
 		lower == "juniecli" || lower == "jetbrains_junie" || lower == "jetbrains-junie" || lower == "jetbrains junie" ||
 		lower == "@jetbrains/junie" || lower == "jetbrains/junie":
 		return "junie_cli"
+	// Crush is Charm's terminal coding agent (`crush`, github.com/charmbracelet/crush). Equality
+	// against a closed set: "crush" is an ordinary English word and Charm ships many other tools
+	// (bubbletea, glow, mods), so neither a substring rule on the word nor bare `charm` is safe.
+	case lower == "crush" || lower == "charm-crush" || lower == "charm_crush" || lower == "charm crush" ||
+		lower == "charmbracelet/crush" || lower == "github.com/charmbracelet/crush":
+		return "crush"
 	// Harness² (google-research/harness2) is a framework that drives other agents rather than
 	// being one: it refines an OpenCode or Codex executor's harness by running that executor over
 	// benchmark tasks, many times per task. Beacon reads the trajectories it records under its runs
@@ -468,6 +490,44 @@ func NormalizeHarnessName(name string) string {
 		lower == "sourcegraph_amp" || lower == "sourcegraph-amp" || lower == "sourcegraph amp" ||
 		lower == "@sourcegraph/amp" || lower == "@ampcode/cli" || lower == "ampcode/cli":
 		return "amp"
+	// Zed's built-in agent (zed-industries/zed), recorded under `zed_agent` from its own thread
+	// store. Equality against a closed set, never Contains(lower, "zed"): an agent Zed runs over the
+	// Agent Client Protocol reports its own harness name (claude_code, codex, gemini_cli), and
+	// coercing anything containing "zed" to this runtime would rename those sessions. The built-in
+	// agent has no other path into Beacon, so only Zed's own spellings resolve here.
+	case lower == "zed" || lower == "zed_agent" || lower == "zed-agent" || lower == "zed agent" ||
+		lower == "zedagent" || lower == "zed_cli" || lower == "zed-cli" || lower == "zed cli" ||
+		lower == "zed-industries/zed" || lower == "zed_industries/zed":
+		return "zed_agent"
+	// Kilo Code (`kilo`, npm @kilocode/cli) is Roo Code's successor and a fork of OpenCode's
+	// core, but it is its own harness, not opencode: Kilo's OTLP exporter reports service.name
+	// "opencode", so an OTLP-derived "opencode" must stay opencode and never be folded onto
+	// Kilo, and Beacon's own Kilo writers carry the kilo spellings below.
+	//
+	// Equality against a closed set, as elsewhere: "kilo" is an ordinary word (a kilogram, a
+	// prefix), so a substring rule would file unrelated names here.
+	case lower == "kilo" || lower == "kilocode" || lower == "kilo-code" || lower == "kilo_code" || lower == "kilo code":
+		return "kilo_code"
+	// Mistral Vibe (the `vibe` coding agent) is recorded under `mistral_vibe`. Beacon reaches it
+	// only through the engine hooks it writes into Vibe's own hooks.toml, and the
+	// `--platform mistral_vibe` the installer writes is the one writer of this name: Vibe is not
+	// configured to export OpenTelemetry.
+	//
+	// Equality against a closed set rather than Contains(lower, "vibe") or Contains(lower,
+	// "mistral"), for the reason every recent runtime gives. "mistral" is the vendor and a model
+	// family -- every Mistral model id (mistral-large, mistral-medium, codestral, magistral) names
+	// the provider, not this agent -- so a substring rule would file an event whose harness
+	// attribute carried a model string, or a Mistral provider route, as a Vibe session. "vibe" is
+	// also an ordinary word that turns up in unrelated names. Bare `vibe` is IN the set, as bare
+	// `cortex` and `auggie` are: it is the binary's name and the value Beacon's flag
+	// follows, and the vendor and model spellings are left out so they fall to the passthrough
+	// case as themselves -- a visible anomaly a person can act on rather than a silent
+	// misattribution.
+	case lower == "mistral_vibe" || lower == "mistral-vibe" || lower == "mistral vibe" ||
+		lower == "vibe" || lower == "vibe_cli" || lower == "vibe-cli" || lower == "vibe cli" ||
+		lower == "vibecli" || lower == "mistral_vibe_cli" || lower == "mistral-vibe-cli" ||
+		lower == "mistral vibe cli":
+		return "mistral_vibe"
 	case name != "":
 		// An unrecognized runtime keeps its own name rather than being coerced or dropped. A new
 		// harness should show up in the log as itself, not as "unknown".
@@ -486,6 +546,10 @@ func NormalizeHarnessName(name string) string {
 func CodexSurface(originator string) string {
 	lower := strings.ToLower(strings.TrimSpace(originator))
 	switch {
+	// Orca's native Codex chat ("orca_desktop") is the CLI's agent in another app's window, not
+	// OpenAI's desktop app; the event's user_agent names Orca.
+	case IsOrcaCodexOriginator(lower):
+		return "codex_cli"
 	case strings.Contains(lower, "desktop"):
 		return "codex_desktop"
 	// The IDE extension is the CLI's agent in an editor panel, with no harness of its own.

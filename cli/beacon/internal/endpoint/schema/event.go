@@ -39,6 +39,7 @@ const (
 	CollectionMethodPlugin  = asymptoteobserve.CollectionMethodPlugin
 	CollectionMethodPoll    = asymptoteobserve.CollectionMethodPoll
 	CollectionMethodGateway = asymptoteobserve.CollectionMethodGateway
+	CollectionMethodProxy   = asymptoteobserve.CollectionMethodProxy
 
 	FidelityObserved = asymptoteobserve.FidelityObserved
 	FidelityInferred = asymptoteobserve.FidelityInferred

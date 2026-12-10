@@ -104,7 +104,7 @@ func CollectOnce(opts CollectOptions) (summary Summary, err error) {
 	if err != nil {
 		return summary, err
 	}
-	refs, listErr := store.List()
+	refs, listErr := store.ListCollected()
 	if listErr != nil && len(refs) == 0 {
 		return summary, listErr
 	}

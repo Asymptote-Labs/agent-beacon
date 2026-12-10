@@ -1,0 +1,1 @@
+{"event":"PostToolUse","hook_event_name":"PostToolUse","session_id":"3d9ef9c6-798e-439b-83e6-a18876d8c841","cwd":"/work/project","tool_name":"view","tool_input":{"file_path":"README.md"},"tool_use_id":"call_0","tool_response":"\u003cfile\u003e\n     1|hello\n     2|\n\u003c/file\u003e\n"}

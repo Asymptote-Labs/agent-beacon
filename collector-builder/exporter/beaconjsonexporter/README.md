@@ -96,7 +96,7 @@ world-writable:
   their events to (`pkg/asymptoteobserve/localingest`).
 - Each event's `user` is replaced with the sender's kernel-verified uid and account name, so a
   user can describe their own sessions but cannot write an event under someone else's account.
-- Events are appended through `internal/runtimelog`, the same lock, rotation and file-mode handling
+- Events are appended through `pkg/asymptoteobserve/runtimelog`, the same lock, rotation and file-mode handling
   the exporter uses, so both writers can share one log.
 - Shutdown removes the socket; hooks then spool their events privately until the collector is back.
 

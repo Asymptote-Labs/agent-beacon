@@ -330,6 +330,37 @@ func TestAggregateDedupesCumulativeSeries(t *testing.T) {
 	}
 }
 
+// A window that starts inside a cumulative series counts only the growth inside it: the first
+// in-window point is differenced against the last point before since, not against zero.
+func TestAggregateSinceDifferencesCumulativeSeriesFromPreWindowPoint(t *testing.T) {
+	cumulative := func(ts string, value int64) schema.Event {
+		return usageEventFixture(ts, "claude_code", "s1", "claude-sonnet-4-5", func(e *schema.Event) {
+			e.GenAI.Usage.InputTokens = int64Ptr(value)
+			e.Raw = map[string]interface{}{
+				"metric_name":        "claude_code.token.usage",
+				"metric_temporality": "cumulative",
+			}
+		})
+	}
+	events := []schema.Event{
+		cumulative("2026-06-10T10:00:00Z", 1000),
+		cumulative("2026-06-10T11:00:00Z", 5000), // last point before since
+		cumulative("2026-06-11T10:00:00Z", 5200),
+		cumulative("2026-06-11T10:01:00Z", 5300),
+	}
+	since := time.Date(2026, 6, 11, 0, 0, 0, 0, time.UTC)
+	report := Aggregate(events, Options{Since: since, BucketSize: time.Hour})
+	if report.Totals.InputTokens != 300 {
+		t.Fatalf("input tokens = %d, want 300 (5300 - 5000, the growth inside the window)", report.Totals.InputTokens)
+	}
+	if report.TotalEvents != 2 || report.EventsWithUsage != 2 {
+		t.Fatalf("total/with-usage events = %d/%d, want 2/2 (only the in-window points)", report.TotalEvents, report.EventsWithUsage)
+	}
+	if len(report.Series) != 1 || report.Series[0].Usage.InputTokens != 300 {
+		t.Fatalf("series = %#v, want the one in-window hour", report.Series)
+	}
+}
+
 func TestAggregateAttributesCIRuns(t *testing.T) {
 	events := []schema.Event{
 		usageEventFixture("2026-06-11T10:00:00Z", "claude_code", "ci-1", "claude-sonnet-4-5", func(e *schema.Event) {
@@ -777,6 +808,7 @@ func TestAggregatePrefersLiveCaptureOverPollBackfill(t *testing.T) {
 		hook   = schema.CollectionMethodHook
 		poll   = schema.CollectionMethodPoll
 		gw     = schema.CollectionMethodGateway
+		proxy  = schema.CollectionMethodProxy
 	)
 
 	cases := []struct {
@@ -1090,6 +1122,18 @@ func TestAggregatePrefersLiveCaptureOverPollBackfill(t *testing.T) {
 				event("2026-06-11T10:00:00Z", "claude_code", gw, "g1", "prompt.submitted", nil, nil),
 				event("2026-06-11T10:00:04Z", "claude_code", poll, "g1", "agent.response", &tokens{input: 12, output: 40}, model("claude-opus-4-6")),
 				event("2026-06-11T10:00:05Z", "claude_code", gw, "g1", "agent.message", &tokens{input: 12, output: 40}, model("claude-opus-4-6")),
+			},
+			want:       tokens{input: 12, output: 40},
+			wantEvents: 1,
+			suppressed: 1,
+		},
+		{
+			// beacon-netd reads a chat from the app's traffic as it happens, so it is live.
+			name: "proxy is a live channel",
+			events: []schema.Event{
+				event("2026-06-11T10:00:00Z", "claude_desktop", proxy, "p1", "prompt.submitted", nil, nil),
+				event("2026-06-11T10:00:04Z", "claude_desktop", poll, "p1", "agent.response", &tokens{input: 12, output: 40}, model("claude-opus-4-6")),
+				event("2026-06-11T10:00:05Z", "claude_desktop", proxy, "p1", "agent.response.completed", &tokens{input: 12, output: 40}, model("claude-opus-4-6")),
 			},
 			want:       tokens{input: 12, output: 40},
 			wantEvents: 1,

@@ -23,6 +23,9 @@ fi
 COLLECTOR_TARGET="${BEACON_COLLECTOR_TARGET:-$DEFAULT_COLLECTOR_TARGET}"
 COLLECTOR_BIN="${BEACON_COLLECTOR:-$ROOT_DIR/collector-builder/dist/beacon-otelcol/$COLLECTOR_TARGET/beacon-otelcol}"
 VECTOR_BIN="${BEACON_VECTOR_BIN:-${VECTOR_BIN:-}}"
+# beacon-netd, the network proxy (netproxy/), built for the package's architecture with cgo: it
+# takes its listening socket from launchd through launch_activate_socket.
+NETD_BIN="${BEACON_NETD_BIN:-}"
 PKG_ROOT="$WORK_DIR/pkgroot"
 PKG_SCRIPTS="$WORK_DIR/scripts"
 if [ -n "$ARCH" ]; then
@@ -76,6 +79,14 @@ if [ -n "$VECTOR_BIN" ]; then
   copy_file "$VECTOR_BIN" "$PKG_ROOT/opt/beacon/bin/vector"
 fi
 
+if [ -n "$NETD_BIN" ]; then
+  if [ ! -x "$NETD_BIN" ]; then
+    echo "beacon-netd binary not found or not executable: $NETD_BIN" >&2
+    exit 1
+  fi
+  copy_file "$NETD_BIN" "$PKG_ROOT/opt/beacon/bin/beacon-netd"
+fi
+
 if command -v ditto >/dev/null 2>&1; then
   ditto --norsrc --noextattr --noqtn "$ROOT_DIR/packaging/macos/jamf" "$PKG_ROOT/opt/beacon/jamf"
   ditto --norsrc --noextattr --noqtn "$ROOT_DIR/packaging/macos/fleet" "$PKG_ROOT/opt/beacon/fleet"
@@ -99,6 +110,9 @@ chmod 755 "$PKG_ROOT/opt/beacon/bin/beacon" "$PKG_ROOT/opt/beacon/bin/beacon-ote
 if [ -n "$VECTOR_BIN" ]; then
   chmod 755 "$PKG_ROOT/opt/beacon/bin/vector"
 fi
+if [ -n "$NETD_BIN" ]; then
+  chmod 755 "$PKG_ROOT/opt/beacon/bin/beacon-netd"
+fi
 chmod 755 "$PKG_ROOT/opt/beacon/scripts/install-endpoint.sh" "$PKG_ROOT/opt/beacon/scripts/uninstall-endpoint.sh"
 find "$PKG_ROOT/opt/beacon/jamf" -type f -name '*.sh' -exec chmod 755 {} \;
 find "$PKG_ROOT/opt/beacon/fleet" -type f -name '*.sh' -exec chmod 755 {} \;
@@ -108,6 +122,9 @@ sign_binary "$PKG_ROOT/opt/beacon/bin/beacon"
 sign_binary "$PKG_ROOT/opt/beacon/bin/beacon-otelcol"
 if [ -n "$VECTOR_BIN" ]; then
   sign_binary "$PKG_ROOT/opt/beacon/bin/vector"
+fi
+if [ -n "$NETD_BIN" ]; then
+  sign_binary "$PKG_ROOT/opt/beacon/bin/beacon-netd"
 fi
 
 find "$PKG_ROOT" -name '._*' -delete

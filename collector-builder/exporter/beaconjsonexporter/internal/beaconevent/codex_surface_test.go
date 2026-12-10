@@ -71,6 +71,7 @@ func TestCodexLogHarnessFollowsOriginator(t *testing.T) {
 		"desktop app":                         {appServer(), "Codex_Desktop", "codex_desktop"},
 		"desktop, any spelling":               {appServer(), "codex desktop", "codex_desktop"},
 		"desktop, upper case":                 {appServer(), "CODEX-DESKTOP", "codex_desktop"},
+		"Orca's native chat":                  {appServer(), "orca_desktop", "codex_cli"},
 		"codex exec on the app-server":        {appServer(), "codex_exec", "codex_cli"},
 		"an originator Beacon has never seen": {appServer(), "some_new_surface", "codex_cli"},
 		"app-server record without one":       {appServer(), "", "codex_cli"},
@@ -104,6 +105,51 @@ func TestCodexCLIOnTheAppServerIsNotRecordedAsDesktop(t *testing.T) {
 	for _, event := range events {
 		if event.Harness.Name != "codex_cli" {
 			t.Fatalf("%s recorded as %q, want codex_cli", event.Event.Action, event.Harness.Name)
+		}
+	}
+}
+
+// Orca's native Codex chat runs codex app-server with the client name "orca_desktop". It is not
+// OpenAI's desktop app: the conversation is codex_cli, and every record of it names Orca as the
+// user agent, the usage span without an originator included.
+func TestCodexInOrcaIsCodexCLIWithOrcaAsUserAgent(t *testing.T) {
+	converter := NewConverter(Options{CodexSurfaces: &CodexSurfaces{}})
+	events := []Event{
+		converter.EventFromLog(appServer(), codexLog("codex.user_prompt", "orca-conv", "orca_desktop")),
+		converter.EventFromSpan(appServer(), codexTurnSpan("orca-conv")),
+		converter.EventFromLog(appServer(), codexLog("codex.tool_result", "orca-conv", "")),
+	}
+	events = append(events, converter.EventsFromMetric(appServer(), codexUsageMetric("orca_desktop"))...)
+	for _, event := range events {
+		if event.Harness.Name != "codex_cli" || event.UserAgent == nil || event.UserAgent.Name != "Orca" {
+			t.Fatalf("%s recorded as %q with user_agent %#v, want codex_cli in Orca", event.Event.Action, event.Harness.Name, event.UserAgent)
+		}
+	}
+	if agent := converter.EventFromLog(appServer(), codexLog("codex.user_prompt", "cli-conv", "codex-tui")).UserAgent; agent != nil {
+		t.Fatalf("terminal CLI user_agent = %#v, want none", agent)
+	}
+	// A user agent the sender states wins.
+	stated := map[string]interface{}{"service.name": "codex-app-server", "user_agent.name": "Orca", "user_agent.version": "1.5.0"}
+	if agent := converter.EventFromLog(stated, codexLog("codex.user_prompt", "orca-conv", "orca_desktop")).UserAgent; agent == nil || agent.Version != "1.5.0" {
+		t.Fatalf("stated user_agent = %#v, want Orca 1.5.0 kept", agent)
+	}
+}
+
+// A record Sort holds until its conversation is named takes Orca as its user agent when it is.
+func TestCodexSurfacesNameAHeldOrcaRecord(t *testing.T) {
+	surfaces := &CodexSurfaces{}
+	converter := NewConverter(Options{CodexSurfaces: surfaces})
+	now := time.Now()
+	if ready := surfaces.Sort([]Event{converter.EventFromSpan(appServer(), codexTurnSpan("orca-late"))}, now); len(ready) != 0 {
+		t.Fatalf("Sort released %d records of an unnamed conversation, want them held", len(ready))
+	}
+	ready := surfaces.Sort([]Event{converter.EventFromLog(appServer(), codexLog("codex.user_prompt", "orca-late", "orca_desktop"))}, now)
+	if len(ready) != 2 {
+		t.Fatalf("Sort released %d records, want the log and the held span", len(ready))
+	}
+	for _, event := range ready {
+		if event.Harness.Name != "codex_cli" || event.UserAgent == nil || event.UserAgent.Name != "Orca" {
+			t.Fatalf("%s recorded as %q with user_agent %#v, want codex_cli in Orca", event.Event.Action, event.Harness.Name, event.UserAgent)
 		}
 	}
 }
@@ -151,7 +197,7 @@ func TestCodexSurfacesForgetTheLeastRecentlyUsedConversation(t *testing.T) {
 	converter.EventFromLog(appServer(), codexLog("codex.user_prompt", "active", "Codex_Desktop"))
 	// Two more than fit, so first-in-first-out would drop "active" too.
 	for i := 0; i < maxCodexConversations; i++ {
-		surfaces.remember(fmt.Sprintf("conv-%d", i), "codex_cli")
+		surfaces.remember(fmt.Sprintf("conv-%d", i), "codex_cli", false)
 		if i == maxCodexConversations/2 {
 			// A conversation still in use stays remembered however many start after it.
 			converter.EventFromSpan(appServer(), codexTurnSpan("active"))
@@ -215,8 +261,8 @@ func TestAcquireCodexSurfacesSharesOnePerConfig(t *testing.T) {
 	if logs == other {
 		t.Fatal("exporters built from different configs share a memory")
 	}
-	logs.remember("desktop-conv", "codex_desktop")
-	if got := traces.recall("desktop-conv"); got != "codex_desktop" {
+	logs.remember("desktop-conv", "codex_desktop", false)
+	if got, _ := traces.recall("desktop-conv"); got != "codex_desktop" {
 		t.Fatalf("traces exporter recalls %q, want codex_desktop", got)
 	}
 
@@ -294,7 +340,7 @@ func TestCodexSurfacesDrainOnShutdown(t *testing.T) {
 		converter.EventFromSpan(appServer(), codexTurnSpan("unnamed")),
 		converter.EventFromSpan(appServer(), codexTurnSpan("named-late")),
 	}, now)
-	surfaces.remember("named-late", "codex_desktop")
+	surfaces.remember("named-late", "codex_desktop", false)
 
 	drained := surfaces.Drain()
 	if len(drained) != 2 || drained[0].Harness.Name != "codex_cli" || drained[1].Harness.Name != "codex_desktop" {

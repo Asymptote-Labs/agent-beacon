@@ -1,0 +1,381 @@
+---
+title: "Modal"
+description: "Capture Claude Code sessions that run in Modal Sandboxes and Functions, and send each session log to object storage you own or to Beacon Cloud"
+---
+
+## Overview
+
+Use this integration to capture what Claude Code does when it runs inside
+[Modal](https://modal.com) containers, in a Sandbox or a Function, and send each
+session log to a Google Cloud Storage or Amazon S3 bucket you own, or to
+[Beacon Cloud](/deployment/managed).
+
+You add Beacon to the Modal image once. Every Sandbox or Function started from
+that image records its Claude Code sessions, whichever account the agent runs
+as. Nothing is added to your code or your repository.
+
+## How it works
+
+Modal containers are short-lived and have no long-running Beacon endpoint, so
+Beacon runs inside the container instead:
+
+1. While the image builds, Beacon's setup script, from
+   [`beacon cloud modal print-setup`](/cli/cloud-modal-print-setup), downloads
+   `beacon-hooks` to `/tmp/beacon/bin` and writes Beacon's Claude hooks to the
+   managed-settings drop-in
+   `/etc/claude-code/managed-settings.d/beacon-modal-hooks.json`.
+2. The image keeps both. Claude Code reads managed settings for every account
+   and adds their hooks to the account's own, so the hooks run whether the agent
+   runs as root or, more often, as a user of its own.
+3. During a session the hooks write `/tmp/beacon/runtime.jsonl`. When a turn or
+   the session ends, Beacon uploads it to your bucket, as one object per session
+   rewritten as the session grows, or to Beacon Cloud as new lines.
+
+```mermaid
+flowchart LR
+  Setup["Setup script, run at image build"] --> Hooks["Beacon hooks in the image"]
+  Agent["Claude Code in a Sandbox or Function"] --> Hooks
+  Hooks --> RuntimeLog["/tmp/beacon/runtime.jsonl"]
+  Secret["Modal Secret: BEACON_CLOUD_*"] --> RuntimeLog
+  RuntimeLog --> Storage["Your GCS or S3 bucket"]
+  RuntimeLog --> Managed["Beacon Cloud"]
+```
+
+The setup has four parts:
+
+1. Create a GCS or S3 upload path with Beacon, or get a device key for Beacon Cloud.
+2. Put Beacon's upload settings in a Modal Secret.
+3. Add Beacon's setup script to your image.
+4. Run an agent and check the session log.
+
+With a bucket, each Claude Code session writes one readable JSONL object:
+
+```text
+gs://<bucket>/<prefix>/runtime/date=YYYY-MM-DD/<timestamp>-modal-<run_id>.jsonl.gz
+```
+
+or:
+
+```text
+s3://<bucket>/<prefix>/runtime/date=YYYY-MM-DD/<timestamp>-modal-<run_id>.jsonl.gz
+```
+
+The run id is the Sandbox's id (`MODAL_SANDBOX_ID`, `sb-…`) in a Sandbox and the
+container's task id (`MODAL_TASK_ID`, `ta-…`) in a Function. If the image or a
+Secret sets `BEACON_RUN_ID`, Beacon uses that instead. A container that runs
+several Claude Code sessions one after another writes one object per session,
+each with its own timestamp and the same run id.
+
+<Warning>
+Run one Claude Code session at a time in each container. Sessions in one
+container share one log and run id, so a session that starts while another is
+still running loses the earlier session's events. Leave `@modal.concurrent` off
+Functions that run Claude Code, and don't start a second `claude` in a Sandbox
+through a parallel `sandbox.exec` before the first one exits. For parallel
+agents, use one Sandbox or Function container each.
+</Warning>
+
+## Prerequisites
+
+- The latest Beacon CLI on your workstation.
+- The Modal CLI and Python package, signed in to your workspace (`pip install modal && modal token new`).
+- An image with Claude Code installed, and `curl` and `tar`.
+- For GCS: `gcloud` installed and authenticated to a project where you can
+  create buckets, service accounts, IAM bindings, and service account keys.
+- For S3: AWS CLI installed and authenticated to an account where you can
+  create buckets, IAM users, inline policies, and access keys.
+- `jq` on the verification workstation.
+- Outbound access from the container to:
+  - For Beacon Cloud: the ingest host from your device key hand-off
+  - For GCS: `oauth2.googleapis.com` and `storage.googleapis.com`
+  - For S3: `s3.<region>.amazonaws.com`
+
+The image build also downloads Beacon from `github.com` and
+`*.githubusercontent.com`.
+
+Install or upgrade Beacon before you start:
+
+```bash
+brew update
+brew trust asymptote-labs/tap
+brew tap asymptote-labs/tap
+brew install beacon
+brew upgrade beacon
+beacon version
+```
+
+## 1. Choose where session logs go
+
+Send session logs to a bucket you own (GCS or S3) or to Beacon Cloud.
+
+### Beacon Cloud
+
+To send Modal sessions to [Beacon Cloud](/deployment/managed), where they appear
+next to your endpoints' sessions, [contact us](https://asymptotelabs.ai/contact)
+for a device key. A container has no browser, so it cannot run
+[`beacon endpoint connect`](/cli/endpoint-connect). You receive three values for
+step 2: `BEACON_CLOUD_UPLOAD=asymptote`, the ingest URL, and the key.
+
+### GCS
+
+From your workstation, review the GCP changes Beacon will make, then apply them
+and print the values for step 2:
+
+```bash
+beacon cloud gcs setup \
+  --project "$GCP_PROJECT" \
+  --bucket your-beacon-modal-traces \
+  --location us-central1 \
+  --prefix agent-traces/modal \
+  --service-account beacon-modal-trace-uploader \
+  --print
+
+beacon cloud gcs setup \
+  --project "$GCP_PROJECT" \
+  --bucket your-beacon-modal-traces \
+  --location us-central1 \
+  --prefix agent-traces/modal \
+  --service-account beacon-modal-trace-uploader \
+  --apply \
+  --print-env > beacon-modal-gcs.env
+```
+
+The file holds `BEACON_CLOUD_GCS_BUCKET`, `BEACON_CLOUD_GCS_PREFIX`, and
+`BEACON_CLOUD_GCS_CREDENTIALS_B64`, a key for an uploader service account that
+can read and write objects only under the prefix. Give Modal its own
+`--service-account`: a key handed to Modal carries everything that account can
+reach. See [`beacon cloud gcs setup`](/cli/cloud-gcs-setup).
+
+### S3
+
+```bash
+beacon cloud s3 setup \
+  --bucket your-beacon-modal-traces \
+  --region us-east-1 \
+  --prefix agent-traces/modal \
+  --iam-user beacon-modal-trace-uploader \
+  --apply \
+  --print-env > beacon-modal-s3.env
+```
+
+The file holds `BEACON_CLOUD_UPLOAD=s3`, the bucket, prefix and region, and an
+access key for an IAM user that can only upload under the prefix. See
+[`beacon cloud s3 setup`](/cli/cloud-s3-setup).
+
+## 2. Create a Modal Secret
+
+Create a Secret from the values of step 1:
+
+```bash
+modal secret create beacon-upload --from-dotenv beacon-modal-gcs.env
+rm beacon-modal-gcs.env
+```
+
+The env file holds a long-lived uploader key in plain text. Delete it once the
+Secret exists, and never commit it.
+
+`--from-dotenv` needs the `python-dotenv` package next to the Modal CLI. You can
+also pass each value as `KEY=value`, or create the Secret in the Modal
+dashboard.
+
+For Beacon Cloud the Secret holds:
+
+```bash
+BEACON_CLOUD_UPLOAD=asymptote
+BEACON_CLOUD_INGEST_URL=<ingest-url-from-your-hand-off>
+BEACON_CLOUD_DEVICE_KEY=<device-key-from-your-hand-off>
+```
+
+Optionally, set `BEACON_CLOUD_USER_ID_HASH` to a stable id for the person or
+job; Beacon records it as `user.uid`. Beacon's hooks set `BEACON_ORIGIN=cloud`,
+`BEACON_RUN_PROVIDER=modal`, `BEACON_RUN_EPHEMERAL=true`, and the run id
+themselves.
+
+## 3. Add Beacon to your image
+
+Write the setup script for the latest Beacon release next to your Modal app:
+
+```bash
+beacon cloud modal print-setup --version vX.Y.Z > beacon-modal-setup.sh
+```
+
+Replace `vX.Y.Z` with the latest Beacon release tag. Then run it as the last
+steps of the image, and attach the Secret wherever the agent runs:
+
+```python title="app.py"
+import modal
+
+image = (
+    modal.Image.debian_slim()
+    .apt_install("curl", "ca-certificates", "git")
+    .run_commands(
+        "useradd -m -s /bin/bash agent",
+        "su - agent -c 'curl -fsSL https://claude.ai/install.sh | bash'",
+    )
+    .add_local_file("beacon-modal-setup.sh", "/opt/beacon-modal-setup.sh", copy=True)
+    .run_commands("bash /opt/beacon-modal-setup.sh")
+)
+
+secrets = [
+    modal.Secret.from_name("beacon-upload"),
+    modal.Secret.from_name("anthropic"),  # your ANTHROPIC_API_KEY
+]
+```
+
+The script ends by printing two lines in the build log:
+
+```text
+Beacon installed /tmp/beacon/bin/beacon-hooks
+Beacon wrote /etc/claude-code/managed-settings.d/beacon-modal-hooks.json
+```
+
+It also makes `/tmp/beacon` writable by every account, with the sticky bit, so
+the hooks can write the log whichever user the agent runs as. The binary and the
+drop-in belong to root.
+
+To move to a newer Beacon release later, write the script for that release and
+rebuild the image.
+
+## 4. Run an agent
+
+In a Sandbox, from a script next to `app.py` (`python run_sandbox.py`):
+
+```python title="run_sandbox.py"
+import modal
+from app import image, secrets
+
+app = modal.App.lookup("my-agents", create_if_missing=True)
+sb = modal.Sandbox.create(app=app, image=image, secrets=secrets, timeout=600)
+p = sb.exec(
+    "su", "agent", "-c",
+    "cd ~ && ~/.local/bin/claude -p --dangerously-skip-permissions "
+    "'Run pwd, write BEACON_SMOKE_<unique-id> to /tmp/mark.txt, then reply DONE.' < /dev/null",
+)
+print(p.stdout.read())
+sb.terminate()
+```
+
+Claude Code refuses `--dangerously-skip-permissions` as root, which is why the
+example runs it as `agent`. `su` without `-` keeps the container's environment,
+so the hooks see the Secret's values and Modal's ids.
+
+In a Function, attach the same image and Secrets. Add to `app.py`:
+
+```python title="app.py"
+app = modal.App("my-agents")
+
+
+@app.function(image=image, secrets=secrets, timeout=600, schedule=modal.Period(hours=1))
+def nightly_review():
+    import subprocess
+
+    subprocess.run(
+        ["su", "agent", "-c",
+         "cd ~ && ~/.local/bin/claude -p --dangerously-skip-permissions "
+         "'Run pwd, write BEACON_SMOKE_<unique-id> to /tmp/mark.txt, then reply DONE.' < /dev/null"],
+        check=True,
+    )
+```
+
+Run it once with `modal run app.py::nightly_review`, or deploy the schedule with
+`modal deploy app.py`.
+
+## 5. Verify the session log
+
+For Beacon Cloud, open the dashboard's sessions view. For GCS, list the
+uploaded session objects:
+
+```bash
+gcloud storage ls --recursive "gs://your-beacon-modal-traces/agent-traces/modal/"
+```
+
+For S3:
+
+```bash
+aws s3 ls --recursive "s3://your-beacon-modal-traces/agent-traces/modal/"
+```
+
+Inspect a session:
+
+```bash
+gcloud storage cat "gs://your-beacon-modal-traces/agent-traces/modal/runtime/date=<date>/<object>.jsonl.gz" \
+  | gzip -dc \
+  | jq -c '{action: .event.action, run: .run, command: .command.command}'
+```
+
+For S3, replace `gcloud storage cat` with `aws s3 cp "s3://…" -`. You should see
+`session.started`, `prompt.submitted` with your marker, the shell command with
+its output, the agent's reply, and `session.ended`, each with:
+
+```text
+origin=cloud
+harness.name=claude_code
+run.provider=modal
+run.run_id=sb-…   (or ta-… in a Function)
+run.ephemeral=true
+```
+
+## What Beacon records
+
+Beacon records what Claude Code's hooks report, the same as for Claude Code on a
+workstation: session start and end, prompts, tool calls and their results, shell
+commands with output and exit codes, file reads and edits, MCP calls, subagents,
+permission requests, and the agent's replies.
+
+It records only Claude Code. Code in your Function that calls a model API
+directly runs no hooks; use the [SDK integrations](/sdk/integrations) for that.
+
+## Security note
+
+The bucket flows put a scoped GCS service account key or AWS access key in a
+Modal Secret. Every container the Secret is attached to can read it, so give
+Modal its own uploader with its own prefix, rotate test keys after use, and
+prefer [Beacon Cloud](/deployment/managed) for production telemetry.
+
+`/tmp/beacon` is writable by every account in the container, so any process
+there can add lines to the session log. The binary the hooks run and the hooks
+file are owned by root and cannot be changed by the agent's account.
+
+## Troubleshooting
+
+### Nothing arrives
+
+Check that the image has Beacon, from inside a Sandbox started from it:
+
+```bash
+ls -l /tmp/beacon/bin/beacon-hooks /etc/claude-code/managed-settings.d/beacon-modal-hooks.json
+```
+
+If either is missing, the setup script did not run: check the image build log
+for its two lines.
+
+Then check that the hooks wrote telemetry:
+
+```bash
+ls -l /tmp/beacon/runtime.jsonl
+cat /tmp/beacon/shuttle-state.json
+```
+
+If `runtime.jsonl` does not exist, Claude Code did not run Beacon's hooks.
+Managed-settings drop-ins need a recent Claude Code; upgrade it in the image. If
+the log exists but no `shuttle-state.json`, check the Secret is attached and
+that the container can reach your destination. A Sandbox created with
+`block_network=True`, or an `outbound_policy` that leaves out the hosts under
+[Prerequisites](#prerequisites), cannot upload.
+
+## Related
+
+<Columns cols={2}>
+  <Card title="beacon cloud modal print-setup" icon="cloud" href="/cli/cloud-modal-print-setup">
+    The setup script and what it installs.
+  </Card>
+  <Card title="Claude Code Cloud Agents" icon="cloud" href="/runtimes/claude-code-cloud-agents">
+    Capture Claude Code on the web the same way.
+  </Card>
+  <Card title="Log forwarding" icon="database" href="/log-forwarding">
+    Compare direct cloud-agent uploads with local endpoint object-storage forwarding.
+  </Card>
+  <Card title="Beacon Cloud" icon="cloud" href="/deployment/managed">
+    Use managed secure ingest for production enterprise cloud-agent telemetry.
+  </Card>
+</Columns>

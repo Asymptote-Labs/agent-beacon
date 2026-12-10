@@ -1,0 +1,1 @@
+{"event":"PostToolUseFailure","hook_event_name":"PostToolUseFailure","session_id":"3d9ef9c6-798e-439b-83e6-a18876d8c841","cwd":"/work/project","tool_name":"view","tool_input":{"file_path":"missing-file.txt"},"tool_use_id":"call_6","error":"File not found: /work/project/missing-file.txt"}

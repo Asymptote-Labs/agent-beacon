@@ -159,6 +159,35 @@ func TestInventoryJobEnvRecordsCodexHomeForUserInstalls(t *testing.T) {
 	}
 }
 
+// An install run in an Orca pane on an account Orca manages sees CODEX_HOME and CLAUDE_CONFIG_DIR
+// naming homes Orca rebuilds from the user's own. The job records the user's own instead: nothing
+// for the defaults, and the CLAUDE_CONFIG_DIR Orca replaced when there was one.
+func TestInventoryJobEnvPassesOverOrcasHomes(t *testing.T) {
+	work := t.TempDir()
+	t.Setenv("HERMES_HOME", "")
+	t.Setenv("HERMES_DATA_DIR_SUFFIX", "")
+	t.Setenv("CLINE_DIR", "")
+	t.Setenv("GEMINI_CLI_HOME", "")
+	codexHome := filepath.Join(work, "codex-runtime-home")
+	if err := os.Mkdir(codexHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CODEX_HOME", codexHome)
+	t.Setenv("ORCA_CODEX_HOME", codexHome)
+	profile := filepath.Join(work, "claude-profile")
+	t.Setenv("CLAUDE_CONFIG_DIR", profile)
+	t.Setenv("ORCA_CLAUDE_INJECTED_CONFIG_DIR", profile)
+	t.Setenv("ORCA_CLAUDE_USER_CONFIG_DIR", "")
+	if env := inventoryJobEnv(true); env != nil {
+		t.Fatalf("env with Orca's homes = %v, want none", env)
+	}
+	own := filepath.Join(work, "my-claude")
+	t.Setenv("ORCA_CLAUDE_USER_CONFIG_DIR", own)
+	if env := inventoryJobEnv(true); len(env) != 1 || env["CLAUDE_CONFIG_DIR"] != own {
+		t.Fatalf("env with Orca's profile over the user's own = %v, want only CLAUDE_CONFIG_DIR=%s", env, own)
+	}
+}
+
 // launchd and systemd start the job without the user's shell, so HERMES_HOME and the data-dir
 // suffix are recorded in it. HERMES_HOME is recorded as given, before any profile is applied, so a
 // later `hermes profile use` still reaches the job.
@@ -414,11 +443,12 @@ func TestStableProgramPathPrefersTheLinkedHomebrewBinary(t *testing.T) {
 // with them, and must not reach for /Library.
 func TestUserUninstallLeavesScriptForwardersAlone(t *testing.T) {
 	testenv.SetHome(t, t.TempDir())
-	old, oldSentinel := removeScriptForwarders, removeSentinelForwarder
-	called, sentinelCalled := false, false
+	old, oldSentinel, oldNetd := removeScriptForwarders, removeSentinelForwarder, removeNetd
+	called, sentinelCalled, netdCalled := false, false, false
 	removeScriptForwarders = func(bool) error { called = true; return nil }
 	removeSentinelForwarder = func(bool) error { sentinelCalled = true; return nil }
-	t.Cleanup(func() { removeScriptForwarders, removeSentinelForwarder = old, oldSentinel })
+	removeNetd = func() error { netdCalled = true; return nil }
+	t.Cleanup(func() { removeScriptForwarders, removeSentinelForwarder, removeNetd = old, oldSentinel, oldNetd })
 	if err := Uninstall(UninstallOptions{UserMode: true}); err != nil {
 		t.Fatal(err)
 	}
@@ -428,6 +458,9 @@ func TestUserUninstallLeavesScriptForwardersAlone(t *testing.T) {
 	if sentinelCalled {
 		t.Fatal("a user-mode uninstall removed the system Sentinel forwarder")
 	}
+	if netdCalled {
+		t.Fatal("a user-mode uninstall disabled the system beacon-netd")
+	}
 }
 
 // Repair tears the endpoint down and installs it again, and Install never recreates the S3, GCS or
@@ -436,7 +469,7 @@ func TestUserUninstallLeavesScriptForwardersAlone(t *testing.T) {
 func TestRepairTeardownKeepsScriptForwarders(t *testing.T) {
 	opts := repairUninstallOptions(InstallOptions{UserMode: false})
 	if !opts.KeepForwarders {
-		t.Fatal("repair's uninstall step must keep the package-helper forwarders")
+		t.Fatal("repair's uninstall step must keep the package-helper forwarders, and beacon-netd, which only enable can set up again")
 	}
 	if !opts.KeepConfig || !opts.KeepLogs || !opts.KeepUpdater {
 		t.Fatalf("repair's uninstall step changed what it keeps: %+v", opts)
@@ -462,6 +495,7 @@ func TestInventoryJobEnvRecordsTheOtherInventoryRootVariables(t *testing.T) {
 	}
 	set := map[string]string{
 		"KIRO_HOME":                    " kiro-dir ",
+		"GOOSE_PATH_ROOT":              "/abs/goose",
 		"KIMI_CODE_HOME":               "/abs/kimi",
 		"PI_CODING_AGENT_DIR":          "~/pi-alt",
 		"PRIME_AGENT_CODING_AGENT_DIR": "~",
@@ -470,6 +504,7 @@ func TestInventoryJobEnvRecordsTheOtherInventoryRootVariables(t *testing.T) {
 		"OMP_PROFILE":                  "",
 		"PI_PROFILE":                   "work",
 		"QWEN_HOME":                    "qwen-alt",
+		"KILO_CONFIG_DIR":              " kilo-alt ",
 		"CLINE_DIR":                    " cline-state ",
 		"GEMINI_CLI_HOME":              "gemini-home",
 		"CLAUDE_CONFIG_DIR":            " claude-alt ",
@@ -479,6 +514,7 @@ func TestInventoryJobEnvRecordsTheOtherInventoryRootVariables(t *testing.T) {
 	}
 	want := map[string]string{
 		"KIRO_HOME":                    filepath.Join(cwd, "kiro-dir"),
+		"GOOSE_PATH_ROOT":              "/abs/goose",
 		"KIMI_CODE_HOME":               "/abs/kimi",
 		"PI_CODING_AGENT_DIR":          "~/pi-alt",
 		"PRIME_AGENT_CODING_AGENT_DIR": "~",
@@ -487,23 +523,41 @@ func TestInventoryJobEnvRecordsTheOtherInventoryRootVariables(t *testing.T) {
 		"OMP_PROFILE":                  "",
 		"PI_PROFILE":                   "work",
 		"QWEN_HOME":                    filepath.Join(cwd, "qwen-alt"),
+		"KILO_CONFIG_DIR":              filepath.Join(cwd, "kilo-alt"),
 		"CLINE_DIR":                    filepath.Join(cwd, "cline-state"),
 		"GEMINI_CLI_HOME":              filepath.Join(cwd, "gemini-home"),
 		"CLAUDE_CONFIG_DIR":            filepath.Join(cwd, "claude-alt"),
 	}
 	if runtime.GOOS == "windows" {
-		// Not absolute without a drive letter, so it is resolved like any relative path.
-		abs, err := filepath.Abs("/abs/kimi")
-		if err != nil {
-			t.Fatal(err)
+		// Not absolute without a drive letter, so it is resolved like any relative path, except
+		// GOOSE_PATH_ROOT, which goose ignores unless it is absolute.
+		delete(want, "GOOSE_PATH_ROOT")
+		for _, key := range []string{"KIMI_CODE_HOME"} {
+			abs, err := filepath.Abs(want[key])
+			if err != nil {
+				t.Fatal(err)
+			}
+			want[key] = abs
 		}
-		want["KIMI_CODE_HOME"] = abs
 	}
 	if env := inventoryJobEnv(true); !reflect.DeepEqual(env, want) {
 		t.Fatalf("user mode env = %v, want %v", env, want)
 	}
 	if got := inventoryJobEnv(false); got != nil {
 		t.Fatalf("system mode env = %v, want none", got)
+	}
+}
+
+// goose ignores a relative GOOSE_PATH_ROOT, so the installer wrote under the default directory.
+// The job must not record the value made absolute, or the scheduled inventory looks for Beacon's
+// goose hooks in a directory nothing wrote and reports them missing.
+func TestInventoryJobEnvSkipsARelativeGoosePathRoot(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("GOOSE_PATH_ROOT", "goose-root")
+	if env := inventoryJobEnv(true); env != nil {
+		if value, ok := env["GOOSE_PATH_ROOT"]; ok {
+			t.Fatalf("GOOSE_PATH_ROOT recorded as %q, want it left unset", value)
+		}
 	}
 }
 

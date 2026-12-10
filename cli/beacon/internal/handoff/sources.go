@@ -158,6 +158,42 @@ func (s *openCodeSource) List() ([]Session, error) {
 	return sessions, err
 }
 
+type kiloSource struct{ dir string }
+
+func (s *kiloSource) Harness() string { return HarnessKiloCode }
+
+func (s *kiloSource) store() (*opencodesession.Store, error) {
+	return opencodesession.NewStoreForHarness(s.dir, opencodesession.HarnessKilo)
+}
+
+func (s *kiloSource) List() ([]Session, error) {
+	store, err := s.store()
+	if err != nil {
+		return nil, err
+	}
+	if !store.Exists() {
+		return nil, nil
+	}
+	// Kilo reads the same two stores OpenCode does; List returns what it could read alongside
+	// any error.
+	refs, err := store.List()
+	sessions := make([]Session, 0, len(refs))
+	for _, ref := range refs {
+		sessions = append(sessions, Session{
+			Harness:    HarnessKiloCode,
+			ID:         ref.ID,
+			Title:      oneLine(firstNonEmpty(ref.Title, ref.Preview)),
+			Directory:  ref.Directory,
+			SourcePath: ref.SourcePath,
+			Store:      string(ref.Kind),
+			UpdatedAt:  unixMS(ref.UpdatedAtUnixMS),
+			Subagent:   ref.RelationshipType == "subagent",
+			ParentID:   relatedParent(ref.RelationshipType, ref.RelatedTo),
+		})
+	}
+	return sessions, err
+}
+
 type clineSource struct{ dir string }
 
 func (s *clineSource) Harness() string { return HarnessCline }

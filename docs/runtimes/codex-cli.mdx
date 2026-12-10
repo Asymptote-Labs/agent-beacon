@@ -40,6 +40,8 @@ This reads committed files under `$CODEX_HOME/sessions` when `CODEX_HOME` is non
 
 Use `beacon endpoint codex sync --print` to preview mapped events without writing the runtime log or advancing the cursor. Use `beacon endpoint codex status` to see which session files are present and how far Beacon has read each one.
 
+See [`beacon endpoint codex`](/cli/endpoint-codex) for the complete command and flag reference.
+
 Sync also records the context Codex sends the model on its own: every block of a developer-role message, and the blocks of a user-role message that Codex wrote rather than the person typed. Each block is a `session.context` event with the text in `gen_ai.system_instructions`, matched by rules as `e.gen_ai.system_instructions_text`, and `system_context.source: transcript`. The message's role and Codex's name for the block are kept in `raw.codex_context` (`role`, `content_item_kind`). None of them is a prompt.
 
 | Codex block | Role | `system_context.kind` | Text |
@@ -62,7 +64,7 @@ An image the person attached (`codex exec --image`, a pasted image) is an `input
 
 Codex rollout files can contain prompts, assistant responses, tool inputs, command output, and code. Sync is therefore explicit: Beacon does not read `~/.codex/sessions` during normal Codex hook execution, and it never reads `~/.codex/auth.json`.
 
-Install, hook install, discovery, inventory, session status, sync, handoff, and `beacon mcp connect` honor Codex's literal `CODEX_HOME` directory: it must exist, and relative paths resolve from the current working directory. Unlike shell syntax, `~` and environment-variable references in the value are not expanded. Project-level `.codex` files are not affected. Pass `--codex-dir <path>` to select a session store explicitly.
+Install, hook install, discovery, inventory, session status, sync, handoff, and `beacon mcp connect` honor Codex's literal `CODEX_HOME` directory: it must exist, and relative paths resolve from the current working directory. Unlike shell syntax, `~` and environment-variable references in the value are not expanded. Project-level `.codex` files are not affected. The exception is an Orca terminal on a Codex account Orca manages, where `CODEX_HOME` (and `ORCA_CODEX_HOME`, the same value) names a home Orca rebuilds from `~/.codex`: install, hook install and the scheduled jobs use `~/.codex` instead. Pass `--codex-dir <path>` to select a session store explicitly.
 
 The scheduled inventory job starts without your shell's environment, so a per-user `beacon endpoint install` or `repair` writes the `CODEX_HOME` it resolved into the job's launchd, systemd or Windows Task Scheduler definition. If you change `CODEX_HOME` later, run `beacon endpoint repair` from a shell that has the new value. System-mode installs do not record it.
 

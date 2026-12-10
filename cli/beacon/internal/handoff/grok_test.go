@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/groksession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 )
@@ -242,5 +243,110 @@ func TestGrokEventsTakeTheSyncsChatRewriteCount(t *testing.T) {
 	}
 	if changed == 0 {
 		t.Fatalf("no event id changed with the sync's chat_rewrites set: share would reuse the earlier version's ids")
+	}
+}
+
+// A Grok 1.x session shared before Beacon read updates.jsonl names its events by
+// chat_history.jsonl's lines. Events now reads updates.jsonl, so AlternateEvents reads the session
+// the old way, under exactly the ids the trace on beacon.sh holds.
+func TestGrokAlternateEventsKeepTheChatHistoryIDs(t *testing.T) {
+	dirs, main := grokFixture(t)
+	source := &grokSource{dir: dirs[HarnessGrok]}
+	sessions, err := source.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var session Session
+	for _, s := range sessions {
+		if s.ID == grokSessionID {
+			session = s
+		}
+	}
+	ids := func(events []schema.Event, err error) map[string]bool {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]bool{}
+		for _, ev := range events {
+			if ev.Event.ID != "" {
+				out[ev.Event.ID] = true
+			}
+		}
+		return out
+	}
+	shared := ids(source.Events(session))
+	if _, ok, err := source.AlternateEvents(session); ok || err != nil {
+		t.Fatalf("a session with only chat_history.jsonl has an alternate: %v %v", ok, err)
+	}
+
+	writeFixture(t, filepath.Join(main, "updates.jsonl"),
+		`{"timestamp":1790247540,"timestamp_us":1790247540000000,"method":"session/update","params":{"update":{"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"tidy the router"}},"_meta":{"eventId":"u-1"}}}`+"\n"+
+			`{"timestamp":1790247541,"timestamp_us":1790247541000000,"method":"session/update","params":{"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Done."}},"_meta":{"eventId":"u-2"}}}`+"\n"+
+			`{"timestamp":1790247542,"timestamp_us":1790247542000000,"method":"_x.ai/session/update","params":{"update":{"sessionUpdate":"turn_completed","stop_reason":"end_turn"},"_meta":{"eventId":"u-3"}}}`+"\n")
+	for id := range ids(source.Events(session)) {
+		if shared[id] {
+			t.Fatalf("Events still names %s by chat_history.jsonl", id)
+		}
+	}
+	events, ok, err := source.AlternateEvents(session)
+	if !ok {
+		t.Fatal("no alternate for a session with both files")
+	}
+	alternate := ids(events, err)
+	if len(shared) == 0 || !reflect.DeepEqual(alternate, shared) {
+		t.Fatalf("alternate ids %v, want the shared trace's %v", alternate, shared)
+	}
+}
+
+// A brief of a Grok 1.x session still being written -- or one Grok was killed in, written less than
+// a day ago -- carries its last reply and the rows of its unfinished turn. `beacon share` (Events)
+// still holds them back as the sync does, so the ids it publishes are the ones a later read gives.
+func TestAGrokBriefOfALiveSessionHasItsLastReplyAndOpenTurn(t *testing.T) {
+	dirs, main := grokFixture(t)
+	source := &grokSource{dir: dirs[HarnessGrok]}
+	now := time.Now().UTC()
+	stamp := func(d time.Duration) string { return now.Add(d).Format(time.RFC3339Nano) }
+	us := func(d time.Duration) int64 { return now.Add(d).UnixMicro() }
+	writeFixture(t, filepath.Join(main, "events.jsonl"),
+		jsonLine(t, map[string]interface{}{"ts": stamp(-time.Minute), "type": "turn_started", "session_id": grokSessionID, "turn_number": 0})+
+			jsonLine(t, map[string]interface{}{"ts": stamp(-30 * time.Second), "type": "tool_completed", "tool_name": "run_terminal_command", "outcome": "cancelled", "tool_call_id": "call-cut"}))
+	updates := filepath.Join(main, "updates.jsonl")
+	writeFixture(t, updates,
+		jsonLine(t, map[string]interface{}{"timestamp_us": us(-time.Minute), "method": "session/update", "params": map[string]interface{}{"update": map[string]interface{}{"sessionUpdate": "user_message_chunk", "content": map[string]interface{}{"type": "text", "text": "tidy the router"}}}})+
+			jsonLine(t, map[string]interface{}{"timestamp_us": us(-20 * time.Second), "method": "session/update", "params": map[string]interface{}{"update": map[string]interface{}{"sessionUpdate": "agent_message_chunk", "content": map[string]interface{}{"type": "text", "text": "Half of the "}}}})+
+			jsonLine(t, map[string]interface{}{"timestamp_us": us(-10 * time.Second), "method": "session/update", "params": map[string]interface{}{"update": map[string]interface{}{"sessionUpdate": "agent_message_chunk", "content": map[string]interface{}{"type": "text", "text": "router is tidy."}}}}))
+	setModTime(t, updates, now)
+	setModTime(t, main, now)
+	sessions, err := source.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var session Session
+	for _, s := range sessions {
+		if s.ID == grokSessionID {
+			session = s
+		}
+	}
+	actions := func(events []schema.Event, err error) map[string]int {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[string]int{}
+		for _, ev := range events {
+			out[ev.Event.Action]++
+		}
+		return out
+	}
+	if shared := actions(source.Events(session)); shared["agent.message"] != 0 || shared["tool.failed"] != 0 {
+		t.Fatalf("share read %v: the streaming reply and open turn were not held back", shared)
+	}
+	events, err := BriefEvents([]Source{source}, session)
+	if got := actions(events, err); got["agent.message"] != 1 || got["tool.failed"] != 1 {
+		t.Fatalf("brief read %v, want the last reply and the cancelled call", got)
+	}
+	if brief := BuildBrief(session, events, FromSessionStore, now); brief.LastMessage != "Half of the router is tidy." || brief.ToolFailures != 1 {
+		t.Fatalf("brief last message %q, %d tool failures", brief.LastMessage, brief.ToolFailures)
 	}
 }

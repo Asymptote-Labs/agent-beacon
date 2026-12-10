@@ -1,0 +1,94 @@
+{
+   "$schema": "https://charm.land/crush.json",
+   "providers": {
+      "openai": {"api_key": "sk-proj-SECRET\u00e9", "base_url": "https://api.openai.com/v1"},
+      "anthropic": {
+         "api_key": "$ANTHROPIC_API_KEY"
+      }
+   },
+   "mcp": {"fs": {"type": "stdio", "command": "mcp-fs", "args": ["--root", "/tmp"]}},
+   "lsp": {"go": {"command": "gopls"}},
+   "hooks": {
+      "pre_tool_use": [
+         {"name": "guard", "matcher": "^bash$", "command": "./guard.sh", "timeout": 5},
+         {
+            "name": "beacon",
+            "command": "'/opt/beacon hooks/beacon-hooks' --platform crush --log '/var/log/beacon-agent/runtime.jsonl' --config '/Library/Application Support/Beacon/Endpoint/config.json' crush-event",
+            "timeout": 10
+         }
+      ],
+      "PostToolUse": [{"command": "notify-send done"},{"name":"beacon","command":"'/opt/beacon hooks/beacon-hooks' --platform crush --log '/var/log/beacon-agent/runtime.jsonl' --config '/Library/Application Support/Beacon/Endpoint/config.json' crush-event","timeout":10}],
+      "OnFutureEvent": [{"command": "echo future"}],
+      "PostToolUseFailure": [
+         {
+            "name": "beacon",
+            "command": "'/opt/beacon hooks/beacon-hooks' --platform crush --log '/var/log/beacon-agent/runtime.jsonl' --config '/Library/Application Support/Beacon/Endpoint/config.json' crush-event",
+            "timeout": 10
+         }
+      ],
+      "PermissionRequest": [
+         {
+            "name": "beacon",
+            "command": "'/opt/beacon hooks/beacon-hooks' --platform crush --log '/var/log/beacon-agent/runtime.jsonl' --config '/Library/Application Support/Beacon/Endpoint/config.json' crush-event",
+            "timeout": 10
+         }
+      ],
+      "PermissionResult": [
+         {
+            "name": "beacon",
+            "command": "'/opt/beacon hooks/beacon-hooks' --platform crush --log '/var/log/beacon-agent/runtime.jsonl' --config '/Library/Application Support/Beacon/Endpoint/config.json' crush-event",
+            "timeout": 10
+         }
+      ],
+      "SessionStart": [
+         {
+            "name": "beacon",
+            "command": "'/opt/beacon hooks/beacon-hooks' --platform crush --log '/var/log/beacon-agent/runtime.jsonl' --config '/Library/Application Support/Beacon/Endpoint/config.json' crush-event",
+            "timeout": 10
+         }
+      ],
+      "SessionEnd": [
+         {
+            "name": "beacon",
+            "command": "'/opt/beacon hooks/beacon-hooks' --platform crush --log '/var/log/beacon-agent/runtime.jsonl' --config '/Library/Application Support/Beacon/Endpoint/config.json' crush-event",
+            "timeout": 2
+         }
+      ],
+      "TurnStart": [
+         {
+            "name": "beacon",
+            "command": "'/opt/beacon hooks/beacon-hooks' --platform crush --log '/var/log/beacon-agent/runtime.jsonl' --config '/Library/Application Support/Beacon/Endpoint/config.json' crush-event",
+            "timeout": 30
+         }
+      ],
+      "TurnEnd": [
+         {
+            "name": "beacon",
+            "command": "'/opt/beacon hooks/beacon-hooks' --platform crush --log '/var/log/beacon-agent/runtime.jsonl' --config '/Library/Application Support/Beacon/Endpoint/config.json' crush-event",
+            "timeout": 30
+         }
+      ],
+      "StopFailure": [
+         {
+            "name": "beacon",
+            "command": "'/opt/beacon hooks/beacon-hooks' --platform crush --log '/var/log/beacon-agent/runtime.jsonl' --config '/Library/Application Support/Beacon/Endpoint/config.json' crush-event",
+            "timeout": 30
+         }
+      ],
+      "Interrupt": [
+         {
+            "name": "beacon",
+            "command": "'/opt/beacon hooks/beacon-hooks' --platform crush --log '/var/log/beacon-agent/runtime.jsonl' --config '/Library/Application Support/Beacon/Endpoint/config.json' crush-event",
+            "timeout": 30
+         }
+      ],
+      "PostCompact": [
+         {
+            "name": "beacon",
+            "command": "'/opt/beacon hooks/beacon-hooks' --platform crush --log '/var/log/beacon-agent/runtime.jsonl' --config '/Library/Application Support/Beacon/Endpoint/config.json' crush-event",
+            "timeout": 10
+         }
+      ]
+   },
+   "options": {"debug": false}
+}

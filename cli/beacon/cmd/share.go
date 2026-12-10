@@ -285,6 +285,9 @@ func runShare(cmd *cobra.Command) error {
 		}
 		keepSharedTitle(cmd, &payload)
 	}
+	if err := checkShareSecrets(ctx, payload.ExternalID, payload.Trace, payload.Events); err != nil {
+		return err
+	}
 	trace, err := client.PutTrace(ctx, payload.ExternalID, payload.Trace)
 	if err != nil {
 		return err
@@ -378,6 +381,9 @@ func runShareRefresh(cmd *cobra.Command, args []string) error {
 	}
 	keepSharedTitle(cmd, &payload)
 	pending := asymptoteobserve.ShareEventsAfter(payload.Events, state.LastEventID, state.MaxNumber)
+	if err := checkShareSecrets(ctx, payload.ExternalID, payload.Trace, pending); err != nil {
+		return err
+	}
 	trace, err := client.PutTrace(ctx, payload.ExternalID, payload.Trace)
 	if err != nil {
 		return err
@@ -491,6 +497,9 @@ type shareSubject struct {
 	logEvents []schema.Event
 	// selectedBy says how the session was chosen (see shareResult.SelectedBy).
 	selectedBy string
+	// alternate reads the session from its store the other way its runtime's source can
+	// (handoff.AlternateEvents): the way that names the events of the trace being continued.
+	alternate bool
 }
 
 func shareSourceNote(subject shareSubject) string {
@@ -812,7 +821,18 @@ func shareEvents(subject shareSubject) (shareSubject, []schema.Event, error) {
 	if err != nil {
 		return subject, nil, err
 	}
-	events, err := handoff.Events(handoffSources(dirs), subject.session)
+	sources := handoffSources(dirs)
+	var events []schema.Event
+	if subject.alternate {
+		var ok bool
+		if events, ok, err = handoff.AlternateEvents(sources, subject.session); err == nil && !ok {
+			// The session can no longer be read the other way: it is read the one way it can be.
+			subject.alternate = false
+		}
+	}
+	if !subject.alternate {
+		events, err = handoff.Events(sources, subject.session)
+	}
 	if err == nil {
 		return subject, events, nil
 	}

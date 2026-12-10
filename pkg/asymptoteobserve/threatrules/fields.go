@@ -257,6 +257,11 @@ var parsedCommandFieldDocs = map[string]string{
 	"socket_redirects": "Its redirections to or from bash's `/dev/tcp/host/port` and " +
 		"`/dev/udp/host/port`, also through a descriptor an earlier `exec` opened; `op` is `write`, " +
 		"`read` or `readwrite`.",
+	"package_installs": "The packages it asks a package manager to install by name, each `{ecosystem, " +
+		"spec, name, version, source, registry}`: npm, pnpm, yarn and bun adding a package, pip, uv, poetry " +
+		"and pipx installing one, `cargo add`/`install`, `go get`/`install`. `ecosystem` is `npm`, `pypi`, " +
+		"`cargo` or `golang`; `source` is `registry`, `git`, `url` or `path`; `registry` is the registry or " +
+		"index the command names. An install from a manifest or lockfile names none.",
 	"pipeline": "Identifies the command's pipeline: the stages of one pipeline share it.",
 	"stage":    "The command's 0-based position in its pipeline.",
 	"earlier_stages": "The indexes, in this list, of the commands at earlier stages of its pipeline. A " +

@@ -500,7 +500,7 @@ func TestAMalformedLineIsNotMistakenForARewrite(t *testing.T) {
 // check must NOT be made against.
 func readChatRecords(t *testing.T, path string) []ChatMessage {
 	t.Helper()
-	records, _, _, err := readJSONLines[ChatMessage](path)
+	records, _, _, err := readJSONLines[ChatMessage](path, maxLineBytes)
 	if err != nil {
 		t.Fatalf("readJSONLines(%s): %v", path, err)
 	}

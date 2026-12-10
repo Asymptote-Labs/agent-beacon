@@ -21,7 +21,9 @@ func TestMapSessionRecordsAHandoffLink(t *testing.T) {
 			{Type: "user", Content: plain, Index: 2},
 		},
 	}
-	mapped := MapSession(data, MapOptions{})
+	// A session whose chat history holds no reply yet is read from it only once told to be.
+	opts := MapOptions{Conversation: ConversationChat}
+	mapped := MapSession(data, opts)
 	var links []MappedEvent
 	for _, m := range mapped {
 		if m.Event.Event.Action == "session.handoff" {
@@ -48,7 +50,7 @@ func TestMapSessionRecordsAHandoffLink(t *testing.T) {
 	if link.Event.Event.ID == "" {
 		t.Fatal("the link has no id")
 	}
-	again := MapSession(data, MapOptions{})
+	again := MapSession(data, opts)
 	for _, m := range again {
 		if m.Event.Event.Action == "session.handoff" && m.Event.Event.ID != link.Event.Event.ID {
 			t.Fatal("the link's id must be deterministic, so reading the prompt again names the same link")

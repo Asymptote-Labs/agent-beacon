@@ -415,8 +415,8 @@ const historyFlushEvery = 4096
 
 func newHistoryPass(tx *sql.Tx, sourceID int64) (*historyPass, error) {
 	insertEvent, err := tx.Prepare(`INSERT INTO events (source_id, file_key, offset, record_id, line_no, idless, trace_key, seq, event_type, event_id, ts_ns,
-			ord_ts, ord_seq, span_id, parent_span_id, otel_trace_id, span_name, hay, line)
-		VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ord_ts, ord_seq, span_id, parent_span_id, otel_trace_id, span_name, hay, line, raw_keys_version)
+		VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (source_id, file_key, offset) DO NOTHING`)
 	if err != nil {
 		return nil, err
@@ -539,7 +539,7 @@ func (p *historyPass) add(fileKey string, offset int64, record EventRecord) erro
 		idless = 1
 	}
 	result, err := p.insertEvent.Exec(p.sourceID, fileKey, offset, record.ID, record.Line, idless, row.traceKey, row.eventType, row.eventID, row.tsNS,
-		row.order.ts, int64(row.order.seq), row.spanID, row.parentSpanID, row.otelTraceID, row.spanName, row.hay, compressLine(stored))
+		row.order.ts, int64(row.order.seq), row.spanID, row.parentSpanID, row.otelTraceID, row.spanName, row.hay, compressLine(stored), historyRawKeysVersion)
 	if err != nil {
 		return err
 	}

@@ -73,8 +73,16 @@ function ConvertTo-BeaconArgument {
     return '"' + $escaped + '"'
 }
 
+function Protect-BeaconLogText {
+    param([string]$Text, [string[]]$SensitiveValues)
+    foreach ($value in $SensitiveValues) {
+        if (-not [string]::IsNullOrEmpty($value)) { $Text = $Text.Replace($value, '[REDACTED]') }
+    }
+    return $Text
+}
+
 function Write-BeaconStream {
-    param([string]$Name, $Task)
+    param([string]$Name, $Task, [string[]]$SensitiveValues = @())
     # The pipes close once every process holding them has exited, which the stop below guarantees
     # for beacon's own process tree. A reader is still bounded, because a process outside that tree
     # could have inherited one.
@@ -83,7 +91,7 @@ function Write-BeaconStream {
             Write-BeaconPackageLog "  ($Name did not close)"
             return
         }
-        $text = $Task.Result
+        $text = Protect-BeaconLogText $Task.Result $SensitiveValues
     } catch {
         Write-BeaconPackageLog "  ($Name could not be read: $($_.Exception.Message))"
         return
@@ -91,6 +99,28 @@ function Write-BeaconStream {
     foreach ($line in ($text -split "`r?`n")) {
         if ($line.Length -gt 0) { Write-BeaconPackageLog "  $Name> $line" }
     }
+}
+
+# Formats beacon.exe arguments for diagnostics without writing destination credentials to the
+# package log. The real argument array is unchanged and still reaches beacon.exe.
+function Format-BeaconArgumentsForLog {
+    param([string[]]$Arguments)
+    $displayArguments = @()
+    $redactNext = $false
+    foreach ($argument in $Arguments) {
+        if ($redactNext) {
+            $displayArguments += '[REDACTED]'
+            $redactNext = $false
+            continue
+        }
+        if ($argument -match '^(--(?:splunk|falcon)-hec-token)=(.*)$') {
+            $displayArguments += "$($Matches[1])=[REDACTED]"
+            continue
+        }
+        $displayArguments += $argument
+        if ($argument -in @('--splunk-hec-token', '--falcon-hec-token')) { $redactNext = $true }
+    }
+    return $displayArguments -join ' '
 }
 
 # Runs beacon.exe with Arguments, waits at most TimeoutSeconds, and returns its exit code,
@@ -108,7 +138,15 @@ function Invoke-BeaconBounded {
     # stderr. Stopping a hung call must never be what fails the install or uninstall.
     $ErrorActionPreference = 'Continue'
 
-    $display = 'beacon ' + ($Arguments -join ' ')
+    $display = 'beacon ' + (Format-BeaconArgumentsForLog $Arguments)
+    $sensitiveValues = @()
+    for ($i = 0; $i -lt $Arguments.Count; $i++) {
+        if ($Arguments[$i] -in @('--splunk-hec-token', '--falcon-hec-token')) {
+            if ($i -lt $Arguments.Count - 1) { $sensitiveValues += $Arguments[$i + 1] }
+        } elseif ($Arguments[$i] -match '^--(?:splunk|falcon)-hec-token=(.*)$') {
+            $sensitiveValues += $Matches[1]
+        }
+    }
     Write-BeaconPackageLog "running: $display (bound ${TimeoutSeconds}s)"
 
     $info = New-Object System.Diagnostics.ProcessStartInfo
@@ -142,8 +180,8 @@ function Invoke-BeaconBounded {
         $global:LASTEXITCODE = 0
         $null = $process.WaitForExit(10000)
     }
-    Write-BeaconStream 'stdout' $stdout
-    Write-BeaconStream 'stderr' $stderr
+    Write-BeaconStream 'stdout' $stdout $sensitiveValues
+    Write-BeaconStream 'stderr' $stderr $sensitiveValues
 
     if (-not $exited) { return $script:BeaconTimeoutExitCode }
     Write-BeaconPackageLog "exit $($process.ExitCode): $display"

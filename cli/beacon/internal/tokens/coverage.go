@@ -3,6 +3,7 @@ package tokens
 import (
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -73,6 +74,7 @@ var usageExpectation = map[string]struct {
 	"claude_cowork": {ExpectReported, "OTLP token and cost telemetry"},
 	"cline":         {ExpectReported, "plugin reports usage once per task"},
 	"opencode":      {ExpectReported, "plugin reports usage per assistant message"},
+	"kilo_code":     {ExpectReported, "plugin reports usage per assistant message"},
 	"pi_cli":        {ExpectReported, "extension reports usage and cost"},
 	"omp":           {ExpectReported, "extension reports usage and cost"},
 	"prime_agent":   {ExpectReported, "extension reports usage and cost"},
@@ -83,6 +85,10 @@ var usageExpectation = map[string]struct {
 	// The plugin forwards each assistant message's usage from agent.end. Amp hands plugins no
 	// cost, so reports price it at list rates.
 	"amp": {ExpectReported, "plugin reports usage per assistant message; no cost"},
+	// Read from Zed's thread store: the cumulative total when Zed keeps one, otherwise each user
+	// turn's per-request counts, which Zed overwrites on every request of a tool loop, so a turn
+	// that used tools is recorded as a lower bound. Zed records no cost.
+	"zed_agent": {ExpectReported, "thread store usage; per-turn counts are a lower bound when Zed keeps no cumulative total; no cost"},
 	// Reported live by the managed plugin's `llm_output` hook, the only OpenClaw hook that carries
 	// usage. It is a conversation hook, so OpenClaw withholds it from a non-bundled plugin until
 	// `plugins.entries.beacon-endpoint.hooks.allowConversationAccess` is set -- which is why an
@@ -93,6 +99,9 @@ var usageExpectation = map[string]struct {
 	"openclaw_gateway": {ExpectReported, "plugin reports usage per model response when conversation access is granted; beacon endpoint integrations openclaw sessions sync reads it from session files"},
 	"vercel_fx":        {ExpectReported, "session store carries cumulative usage and cost"},
 	"deepseek_harness": {ExpectReported, "native session backfill reports usage when DeepSeek persists it"},
+	// Read from the server's account of each request that Warp stores with the conversation: tokens
+	// per model, and the charge Warp reported where it billed one (never its list-price estimate).
+	"warp": {ExpectReported, "beacon endpoint warp sync reads per-request usage per model and the reported charge"},
 	// Read from the executor's own stream: OpenCode's per-step usage and cost, and Codex's per-turn
 	// thread totals, differenced. Neither stream names the model, so these tokens are unpriced
 	// unless OpenCode reported a cost.
@@ -152,8 +161,11 @@ var usageExpectation = map[string]struct {
 	"qwen_code":     {ExpectNone, "Stop reports context occupancy, not per-call usage"},
 	"claude_web":    {ExpectNone, "no recorded claude.ai stream has carried a usage object"},
 	"chatgpt_web":   {ExpectNone, "the chat stream reports no token counts"},
-	"openhands":     {ExpectNone, "hook payloads carry no token counts"},
-	"kiro":          {ExpectNone, "hook payloads carry no token counts"},
+	// The desktop apps, read by beacon-netd from the same chat traffic as the sites.
+	"claude_desktop":  {ExpectNone, "the claude.ai chat stream carries no token counts"},
+	"chatgpt_desktop": {ExpectNone, "the chat stream reports no token counts"},
+	"openhands":       {ExpectNone, "hook payloads carry no token counts"},
+	"kiro":            {ExpectNone, "hook payloads carry no token counts"},
 	// Kimi Code assembles each hook payload from a fixed envelope plus per-event fields, and no
 	// usage count is among them on any of the twenty events it exposes. The runtime does count
 	// tokens -- the TUI shows context occupancy, and PreCompact carries a `token_count` for the
@@ -174,6 +186,9 @@ var usageExpectation = map[string]struct {
 	// Cortex Code's hook payloads carry no usage on any event, and Beacon reads no Cortex Code
 	// conversation store, so a Cortex Code session reporting no tokens is correct, not a gap.
 	"cortex_code": {ExpectNone, "hook payloads carry no token counts"},
+	// Crush's hook payloads carry no usage on any event, and Beacon reads no Crush session store,
+	// so a Crush session reporting no tokens is correct rather than a gap.
+	"crush": {ExpectNone, "hook payloads carry no token counts"},
 }
 
 // InstalledConfig is the part of a config-scanner row that install detection reads.
@@ -283,7 +298,7 @@ func Coverage(events []schema.Event, installed []string) CoverageReport {
 	// covered on exactly the events that would contribute to its totals -- including the
 	// dedupe and cumulative-delta handling. Counting raw gen_ai.usage blocks here instead
 	// would report a runtime as covered whose usage the report then discards.
-	usageEvents, _ := resolveUsageEvents(events, sessionUserContexts(events), liveCaptureStarts(events))
+	usageEvents, _ := resolveUsageEvents(events, sessionUserContexts(events), liveCaptureStarts(events), time.Time{})
 
 	for _, event := range events {
 		name := asymptoteobserve.NormalizeHarnessName(strings.TrimSpace(event.Harness.Name))

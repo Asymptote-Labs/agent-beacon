@@ -28,11 +28,24 @@ var duplicateCursorRun bool
 // raised by the run that leaves no record; see cortexRecordsThisHook.
 var duplicateCortexRun bool
 
+// cursorDraftRun is set when this run is the Cursor desktop app running its session start hook for
+// a composer that is still a draft. Such a run writes no events and leaves no session behind; see
+// cursorDraftComposer. Every other hook under a draft id still records, so a prompt or tool call
+// Cursor runs before giving the chat its own id is never dropped from the log.
+var cursorDraftRun bool
+
+// duplicateGrokRun is the Grok Build counterpart: Grok running Beacon's Claude Code or Cursor hook
+// for an event Beacon's own Grok hook records too. It writes no events and consults no policy
+// provider, for the same reasons; see grokRecordsThisHook.
+var duplicateGrokRun bool
+
 // readStdinJSON decodes JSON from stdin into a map.
 func readStdinJSON() (map[string]interface{}, error) {
 	declaredPlatform = platformFlag
 	duplicateCursorRun = false
 	duplicateCortexRun = false
+	cursorDraftRun = false
+	duplicateGrokRun = false
 	relayedCloudRun := false
 	var input map[string]interface{}
 	err := json.NewDecoder(os.Stdin).Decode(&input)
@@ -40,13 +53,15 @@ func readStdinJSON() (map[string]interface{}, error) {
 		applyPayloadPlatformOverride(input)
 		duplicateCursorRun = declaredPlatform == "claude" && platformFlag == "cursor" && cursorRecordsThisHook(hookCommand, input)
 		relayedCloudRun = platformFlag == "cursor" && cursorRelaysCloudAgent(input)
+		cursorDraftRun = platformFlag == "cursor" && hookCommand == "session-start" && cursorDraftComposer(input)
 		duplicateCortexRun = declaredPlatform == "claude" && platformFlag == cortexPlatform && cortexRecordsThisHook(hookCommand)
+		duplicateGrokRun = declaredPlatform != "grok" && runsUnderGrok() && grokRecordsThisHook(hookCommand)
 		if platformFlag == "claude" {
 			recordClaudeTranscriptsOutsideStore(input)
 		}
 	}
 	noteAuggiePayload(input)
-	logging.SuppressEndpointEvents(duplicateCursorRun || relayedCloudRun || duplicateCortexRun)
+	logging.SuppressEndpointEvents(duplicateCursorRun || relayedCloudRun || cursorDraftRun || duplicateCortexRun || duplicateGrokRun)
 	return input, err
 }
 
@@ -103,6 +118,10 @@ func applyPayloadPlatformOverride(input map[string]interface{}) {
 		return
 	}
 	switch {
+	// Grok Build runs the hooks in ~/.claude/settings.json with the payload its own hooks get; see
+	// runsUnderGrok. Checked first: Grok also sets CLAUDECODE=1 for its hooks.
+	case runsUnderGrok():
+		platformFlag = "grok"
 	case looksLikeCursorPayload(input):
 		platformFlag = "cursor"
 	// Cortex Code runs the hooks in ~/.claude/settings.json with its own payloads; see
@@ -163,7 +182,7 @@ func resolveSessionID(input map[string]interface{}, platform string) string {
 		return getFirstStr(input, "sessionId", "session_id", "sessionID")
 	case "hermes":
 		return hermesFirstString(input, "session_id", "sessionId", "session_key", "task_id")
-	case "opencode":
+	case "opencode", "kilo":
 		return getFirstStr(input, "session_id", "sessionID")
 	// Cline calls this a task, not a session: `taskId` is one of the base fields present on every
 	// hook payload it sends. The session_id spellings are kept as a fallback because the same
@@ -241,7 +260,7 @@ func resolveSessionIDWithTranscript(input map[string]interface{}, platform strin
 		sessionID = hermesFirstString(input, "session_id", "sessionId", "session_key", "task_id")
 		transcriptPath = hermesFirstString(input, "transcript_path", "transcriptPath")
 		return
-	case "opencode":
+	case "opencode", "kilo":
 		sessionID = getFirstStr(input, "session_id", "sessionID")
 		return
 	// No transcript path: Cline keeps conversation state under its own data directory and does not
@@ -319,7 +338,7 @@ func resolveCwd(input map[string]interface{}, platform string) string {
 		}
 		return ""
 	}
-	if platform == "opencode" {
+	if platform == "opencode" || platform == "kilo" {
 		if cwd := getFirstStr(input, "cwd", "directory", "worktree"); cwd != "" {
 			return cwd
 		}
