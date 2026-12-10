@@ -39,6 +39,7 @@ func TestEverySessionSyncRefusesARotateBytesBelowTheDefault(t *testing.T) {
 		{"opencode", endpointOpenCodeSyncCmd, runEndpointOpenCodeSync, &endpointOpenCodeOpts.rotateBytes},
 		{"pi", endpointPiSyncCmd, runEndpointPiSync, &endpointPiOpts.rotateBytes},
 		{"prime", endpointPrimeSyncCmd, runEndpointPrimeSync, &endpointPrimeOpts.rotateBytes},
+		{"warp", endpointWarpSyncCmd, runEndpointWarpSync, &endpointWarpOpts.rotateBytes},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -1,0 +1,1 @@
+{"event":"PostToolUse","hook_event_name":"PostToolUse","session_id":"3d9ef9c6-798e-439b-83e6-a18876d8c841","cwd":"/work/project","tool_name":"edit","tool_input":{"file_path":"README.md","old_string":"hello","new_string":"hello crush"},"tool_use_id":"call_1","tool_response":"\u003cresult\u003e\nContent replaced in file: /work/project/README.md\n\u003c/result\u003e\n"}

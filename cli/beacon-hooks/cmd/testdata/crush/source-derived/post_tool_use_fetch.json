@@ -1,0 +1,13 @@
+{
+  "event": "PostToolUse",
+  "hook_event_name": "PostToolUse",
+  "session_id": "crush-sess-1",
+  "cwd": "/repo",
+  "tool_name": "fetch",
+  "tool_input": {
+    "url": "https://example.com",
+    "format": "text"
+  },
+  "tool_use_id": "call_1",
+  "tool_response": "Example Domain"
+}

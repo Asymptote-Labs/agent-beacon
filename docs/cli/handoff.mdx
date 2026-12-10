@@ -22,6 +22,7 @@ Sessions come from each runtime's own local session store, supplemented by sessi
 | Claude Code | `~/.claude/projects` (`$CLAUDE_CONFIG_DIR/projects` when set) | `claude` |
 | Codex CLI | `$CODEX_HOME/sessions` when set; otherwise `~/.codex/sessions` | `codex` |
 | OpenCode | `~/.local/share/opencode` (or `$XDG_DATA_HOME/opencode`, and `OPENCODE_DB` when set; SQLite and the legacy file store) | `opencode` |
+| Kilo Code | `~/.local/share/kilo` (or `$XDG_DATA_HOME/kilo`, and `KILO_DB` when set; SQLite and the legacy file store) | `kilo` |
 | Cline | `~/.cline/data` | `cline` |
 | Pi | `~/.pi/agent/sessions` (or under `PI_CODING_AGENT_DIR`) | `pi` |
 | Prime Agent | `~/.prime/agent`, both `sessions` and `session-artifacts` (or `PRIME_AGENT_CODING_AGENT_DIR`) | `prime` |
@@ -117,7 +118,7 @@ Briefs are written to `~/.beacon/endpoint/handoffs`. The directory is `0700` and
 | `--print` | Write the brief to stdout instead of a file. |
 | `--output-dir` | Directory to write the brief into. |
 | `--log-path` | Runtime log to fall back to. Defaults to the local runtime log. |
-| `--json` | Print `{"path", "from", "session"}`. `from` is `session_store` or `runtime_log`. |
+| `--json` | Print `{"path", "from", "session"}`. `from` is `session_store` or `runtime_log`. Cannot be combined with `--print`. |
 | `--harness`, `--store-dir` and the `--*-dir` flags | As for `list`. |
 
 ## `beacon handoff resume`

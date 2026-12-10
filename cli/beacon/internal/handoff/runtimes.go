@@ -18,6 +18,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/opencodesession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/pisession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/primesession"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/zedsession"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
@@ -61,6 +62,7 @@ const (
 	HarnessClaude   = claudesession.Harness
 	HarnessCodex    = codexsession.Harness
 	HarnessOpenCode = opencodesession.Harness
+	HarnessKiloCode = opencodesession.HarnessKilo
 	HarnessCline    = clinesession.Harness
 	HarnessPi       = pisession.Harness
 	HarnessPrime    = primesession.Harness
@@ -72,6 +74,7 @@ const (
 	HarnessGrok     = groksession.Harness
 	HarnessOpenClaw = openclawsession.Harness
 	HarnessCursor   = cursorsession.Harness
+	HarnessZed      = zedsession.Harness
 
 	// Runtimes Beacon starts but whose sessions it reads only from the runtime log.
 	HarnessOhMyPi      = "omp"
@@ -129,6 +132,16 @@ var runtimes = []Runtime{
 		NewSource: func(dir string) Source { return &openCodeSource{dir: dir} },
 		Command: &runtimeCommand{
 			Executable: "opencode",
+			Resume:     func(s Session) ([]string, bool) { return []string{"--session", s.ID}, true },
+			NewSession: func(prompt string) []string { return []string{"--prompt", prompt} },
+		},
+	},
+	{
+		Harness:   HarnessKiloCode,
+		Label:     "Kilo Code",
+		NewSource: func(dir string) Source { return &kiloSource{dir: dir} },
+		Command: &runtimeCommand{
+			Executable: "kilo",
 			Resume:     func(s Session) ([]string, bool) { return []string{"--session", s.ID}, true },
 			NewSession: func(prompt string) []string { return []string{"--prompt", prompt} },
 		},
@@ -251,6 +264,15 @@ var runtimes = []Runtime{
 		// and exits, and `dsh web` is a browser UI. Its sessions continue in another runtime.
 		// Bare "deepseek" is not an alias: it names the vendor and its models, and a runtime-log row
 		// stamped with it came from a provider route, not from DeepSeek Harness.
+	},
+	{
+		Harness:   HarnessZed,
+		Label:     "Zed Agent",
+		Aliases:   []string{"zed", "zed-agent", "zed agent"},
+		NewSource: func(dir string) Source { return &zedSource{dir: dir} },
+		// Zed's built-in agent has no CLI to reopen a thread or start one from a prompt (the `zed`
+		// binary opens the editor, not an agent thread), so like DeepSeek Harness its sessions
+		// continue in another runtime rather than being reopened in place.
 	},
 	{
 		Harness:   HarnessFx,

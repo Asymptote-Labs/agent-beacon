@@ -27,6 +27,7 @@ var redactGateFragments = []string{
 	"mysql ", "mariadb-dump ", "sshpass ", "redis-cli ", "docker login ", "podman login ", "-p", " -p", "-a ", "--pass ",
 	"-f ", "-P ", ";", "\\\n", "DB_PASS", "MYSQL_PWD", "PWD", "OLDPWD", "AccountKey=", "SharedAccessSignature=",
 	"hooks.slack.com/services/", "T0/B0/XXXX",
+	"ORCA_PAIRING_CODE", "REMOTE_PAIRING", "pairing", "pairingCode", "--pairing-code", "orca://pair?code=", "orca://pair#",
 	"Proc-Type: 4,ENCRYPTED", "\\n", "[REDACTED]", "ſecret", "toKen", "Key", "İ", "ß", "é", "日本",
 }
 

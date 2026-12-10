@@ -1,0 +1,1 @@
+{"event":"PreToolUse","hook_event_name":"PreToolUse","session_id":"3d9ef9c6-798e-439b-83e6-a18876d8c841","cwd":"/work/project","tool_name":"mcp__time__get_current_time","tool_input":{"timezone":"UTC"},"tool_use_id":"call_7"}

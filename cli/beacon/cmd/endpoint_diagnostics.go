@@ -31,6 +31,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/integrations/openclaw"
 	endpointinventory "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/inventory"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lifecycle"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/netd"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sysacl"
@@ -199,6 +200,9 @@ func buildDoctorResult(status lifecycle.Status, generatedAt time.Time) doctorRes
 	}
 	if check, ok := metadataHashKeyCheck(status.RuntimeLog.EffectiveUserMode); ok {
 		checks = append(checks, check)
+	}
+	if status.Netd != nil {
+		checks = append(checks, netdCheck(*status.Netd))
 	}
 	var spoolRoots []string
 	if cfg, err := endpointconfig.Load(status.RuntimeLog.EffectiveUserMode); err == nil {
@@ -1050,10 +1054,14 @@ var userScopeOnlyHookTargets = map[string]bool{
 	"kimi": true,
 	// Junie ignores the hooks in a project's .junie/config.json as untrusted.
 	"junie": true,
+	// Mistral Vibe reads one user-level $VIBE_HOME/hooks.toml; its installer refuses --level project.
+	"vibe": true,
+	// Crush's project crush.json lives in the repository; Beacon writes only the user file.
+	"crush": true,
 }
 
 func allHookTargetsForLevel() []string {
-	all := []string{"cursor", "codex", "vscode", "factory", "opencode", "openhands", "kiro", "kimi", "cortex", "auggie", "junie", "dsh", "cline", "pi", "omp", "prime", "omo", "amp", "openclaw", "grok", "qwen", "muse", "hermes", "devin-cli", "devin-desktop", "antigravity"}
+	all := []string{"cursor", "codex", "vscode", "factory", "opencode", "kilo", "openhands", "kiro", "goose", "kimi", "cortex", "auggie", "vibe", "junie", "crush", "dsh", "cline", "pi", "omp", "prime", "omo", "amp", "openclaw", "grok", "qwen", "muse", "hermes", "devin-cli", "devin-desktop", "antigravity"}
 	if endpointOpts.hookLevel != "project" {
 		return all
 	}
@@ -1111,6 +1119,9 @@ func hookStatusesWithConfig(targets []string, cfg endpointconfig.Config) map[str
 		case "opencode":
 			status := endpointhooks.OpenCodeHookStatus(endpointhooks.OpenCodeOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
 			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.PluginPath, Raw: status}
+		case "kilo":
+			status := endpointhooks.KiloHookStatus(endpointhooks.KiloOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
+			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.PluginPath, Raw: status}
 		case "cline":
 			status := endpointhooks.ClineHookStatus(endpointhooks.ClineOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
 			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.PluginPath, Raw: status}
@@ -1147,6 +1158,12 @@ func hookStatusesWithConfig(targets []string, cfg endpointconfig.Config) map[str
 		case "auggie":
 			status := endpointhooks.AuggieHookStatus(endpointhooks.AuggieOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
 			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.SettingsPath, Raw: status}
+		case "crush":
+			status := endpointhooks.CrushHookStatus(endpointhooks.CrushOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
+			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.ConfigPath, Raw: status}
+		case "vibe":
+			status := endpointhooks.VibeHookStatus(endpointhooks.VibeOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
+			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.HooksPath, Raw: status}
 		case "junie":
 			status := endpointhooks.JunieHookStatus(endpointhooks.JunieOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
 			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.ConfigPath, Raw: status}
@@ -1159,6 +1176,15 @@ func hookStatusesWithConfig(targets []string, cfg endpointconfig.Config) map[str
 		case "kiro":
 			status := endpointhooks.KiroHookStatus(endpointhooks.KiroOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
 			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.HooksPath, Raw: status}
+		case "goose":
+			status := endpointhooks.GooseHookStatus(endpointhooks.GooseOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
+			result := hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.HooksPath, Raw: status}
+			if status.Installed && status.Disabled {
+				result.Status = "disabled"
+			} else if status.Installed && status.ShadowedBy != "" && strings.Contains(status.Message, "shadowed") {
+				result.Status = "shadowed"
+			}
+			statuses[name] = result
 		case "muse":
 			status := endpointhooks.MuseHookStatus(endpointhooks.MuseOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
 			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.HooksPath, Raw: status}
@@ -1313,6 +1339,46 @@ func serviceCheck(status lifecycle.Status) diagnostics.Check {
 		return diagnostics.Check{Name: "service", Status: diagnostics.StatusWarn, Severity: diagnostics.SeverityMedium, Message: status.Service.Message, Evidence: "service_loaded_not_running", Action: doctorRepairCommand(status.RuntimeLog.EffectiveUserMode)}
 	}
 	return diagnostics.Check{Name: "service", Status: diagnostics.StatusWarn, Severity: diagnostics.SeverityMedium, Message: status.Service.Message, Evidence: "service_not_loaded", Action: doctorRepairCommand(status.RuntimeLog.EffectiveUserMode)}
+}
+
+// netdCheck reports an enabled beacon-netd that has lost what it needs to record chats: its
+// service, its CA's trust, or a network service's proxy settings. Only enable can restore the trust
+// and proxy settings, since macOS asks a person to approve a trust change.
+func netdCheck(st netd.Status) diagnostics.Check {
+	check := diagnostics.Check{Name: "network_proxy", Target: netd.Label}
+	var missing []string
+	for _, s := range st.Services {
+		if !s.Proxy {
+			missing = append(missing, s.Name)
+		}
+	}
+	switch {
+	case st.Unfinished:
+		check.Status, check.Severity, check.Evidence = diagnostics.StatusWarn, diagnostics.SeverityMedium, "netd_disable_unfinished"
+		check.Message = "beacon-netd is off, but its last disable could not put back every proxy setting or remove its CA's trust"
+		check.Action = "sudo beacon endpoint proxy disable --system"
+	case !st.Service.Running || !st.Answering:
+		check.Status, check.Severity, check.Evidence = diagnostics.StatusFail, diagnostics.SeverityHigh, "netd_not_running"
+		check.Message = "beacon-netd is enabled but not answering; Claude desktop and claude.ai chats are not recorded"
+		check.Action = "sudo beacon endpoint repair --system"
+	case !st.CATrusted:
+		check.Status, check.Severity, check.Evidence = diagnostics.StatusFail, diagnostics.SeverityHigh, "netd_ca_untrusted"
+		check.Message = "beacon-netd's certificate authority is no longer trusted, so apps refuse it and their chats are not recorded"
+		check.Action = "sudo beacon endpoint proxy enable --system"
+	case len(missing) > 0:
+		check.Status, check.Severity, check.Evidence = diagnostics.StatusWarn, diagnostics.SeverityMedium, "netd_proxy_settings_missing"
+		check.Message = "these network services no longer use beacon-netd, so chats over them are not recorded: " + strings.Join(missing, ", ")
+		check.Action = "sudo beacon endpoint proxy enable --system"
+	case st.State != nil && time.Until(st.State.CA.NotAfter) < 30*24*time.Hour:
+		check.Status, check.Severity, check.Evidence = diagnostics.StatusWarn, diagnostics.SeverityMedium, "netd_ca_expiring"
+		check.Message = "beacon-netd's certificate authority expires on " + st.State.CA.NotAfter.Format("2006-01-02") +
+			"; disable and enable beacon-netd to make a new one"
+		check.Action = "sudo beacon endpoint proxy disable --system && sudo beacon endpoint proxy enable --system"
+	default:
+		check.Status, check.Severity, check.Evidence = diagnostics.StatusOK, diagnostics.SeverityInfo, "netd_running"
+		check.Message = "beacon-netd is recording Claude desktop and claude.ai chats"
+	}
+	return check
 }
 
 func lastEventCheck(status lifecycle.Status) diagnostics.Check {
@@ -1534,15 +1600,26 @@ func codexTokenAttributionCheck(logPath string, effectiveUserMode bool) diagnost
 func harnessAction(h harness.Harness, effectiveUserMode bool) string {
 	switch h.Capability {
 	case "hooks", "plugin":
+		if h.Name == "goose" {
+			if h.TelemetryStatus == harness.TelemetryDisabled && strings.Contains(h.Message, "disabled in ") {
+				return "remove \"beacon-endpoint\" from disabledPlugins or re-enable it in goose config"
+			}
+			if h.TelemetryStatus == harness.TelemetryMisconfigured && strings.Contains(h.Message, "shadowed") {
+				return "remove or rename the project .agents/plugins/beacon-endpoint directory so Beacon's hooks can run"
+			}
+		}
 		return "beacon endpoint hooks install --harness " + h.Name
 	case "otel_env", "otel_config":
 		return doctorRepairCommand(effectiveUserMode)
 	case "admin_otel":
 		return "beacon endpoint integrations claude-cowork setup"
-	// fx has nothing to install into, so the remedy is to run a collection sweep rather than to
-	// configure the runtime. Pointing at `hooks install` here would name a command that cannot
-	// succeed for this harness.
+	// fx and Warp have nothing to install into, so the remedy is to run that runtime's collection
+	// sweep rather than to configure the runtime. Pointing at `hooks install` here would name a
+	// command that cannot succeed for these harnesses.
 	case "session_log":
+		if h.Name == harness.WarpName {
+			return "beacon endpoint warp sync"
+		}
 		return "beacon endpoint fx sync"
 	// Grok has both paths. This check only runs when neither is carrying telemetry, and the hooks
 	// are the remedy worth naming: they capture live and cover sessions still open, where a sync
@@ -1695,6 +1772,10 @@ func planDoctorFixes(result doctorResult, status lifecycle.Status) doctorFixPlan
 		// A rule file that does not load is the operator's to fix or remove; doctor names them.
 		case "rules_store":
 			addSkip(plannedAction{Action: "manual_fix", Target: check.Target, Message: check.Action})
+		// Restoring beacon-netd's trust or proxy settings changes them for every account, which
+		// needs the consent enable asks for; doctor names the command and never runs it.
+		case "network_proxy":
+			addSkip(plannedAction{Action: "manual_fix", Target: check.Target, Message: "run " + check.Action})
 		case "config", "config_valid":
 			if check.Status == diagnostics.StatusFail {
 				addSkip(plannedAction{Action: "manual_fix", Target: check.Target, Message: "review endpoint config or run " + doctorInstallCommand(status.RuntimeLog.EffectiveUserMode)})

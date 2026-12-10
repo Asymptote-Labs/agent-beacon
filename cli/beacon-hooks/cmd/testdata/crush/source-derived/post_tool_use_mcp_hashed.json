@@ -1,0 +1,10 @@
+{
+  "event": "PostToolUse",
+  "hook_event_name": "PostToolUse",
+  "session_id": "crush-sess-1",
+  "cwd": "/repo",
+  "tool_name": "mcp__my_server__long_tool__a1b2c3",
+  "tool_input": {},
+  "tool_use_id": "call_1",
+  "tool_response": "ok"
+}

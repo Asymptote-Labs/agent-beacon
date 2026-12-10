@@ -53,6 +53,7 @@ from. A turn with no token attribution is a turn whose runtime never reported an
 | Factory Droid | input, output, cache read, cache creation, reasoning | Not reported in USD; Factory credits stay in `raw` | Yes, from `beacon endpoint factory sync` | Yes |
 | DeepSeek Harness | input, output, cache read, cache creation | Not reported | Yes, from committed session records | Yes |
 | fx (Vercel Labs) | input, output, cache read, cache creation | Reported (`cost_usd`) | Yes | Yes |
+| Warp | input, output, cache read, cache creation | Reported (`cost_usd`) when Warp billed the request; Warp's list-price estimate is not recorded | Yes, from `beacon endpoint warp sync` | Yes |
 | Harness² | input, output, cache read, cache creation, reasoning | Reported (`cost_usd`) when the OpenCode executor reports it; not emitted by Codex. Neither stream names the model, so there is no list-price estimate | Yes, per rollout from `beacon endpoint harness2 sync` | Yes |
 | GitHub Copilot CLI | input, output, cache read, cache creation, reasoning | Reported (`cost_usd`) for sessions started on or after 2026-06-01, from AI credits | Yes | Yes |
 | OpenClaw Gateway | input, output, cache read, cache creation | Not reported on the hook | Yes, per model response | Yes |
@@ -108,10 +109,11 @@ A runtime that reports occupancy and no spend still shows as `not_instrumented` 
 | Cortex Code | No hook payload carries a token count. See [Cortex Code](/runtimes/cortex-code) |
 | Auggie CLI | No hook payload carries a token count. See [Auggie CLI](/runtimes/auggie) |
 | Junie CLI | No hook payload carries a token count. See [Junie CLI](/runtimes/junie-cli) |
+| Crush | No hook payload carries a token count. See [Crush](/runtimes/crush) |
 | Kimi Code | No hook payload carries a token count on any of the twenty events. Kimi Code does count tokens -- the TUI shows context occupancy and `PreCompact` carries a `token_count` -- but neither is per-call spend. See [Kimi Code](/runtimes/kimi-code) |
 | Claude.ai | The adapter parses counts, but no recorded claude.ai stream has carried a usage object. See [Claude.ai](/runtimes/claude-web#limits) |
 | ChatGPT | The chat stream reports no token counts |
-| Claude desktop, ChatGPT desktop | Read by `beacon-netd` from the same chat traffic as the sites, which carries no token counts. `beacon-netd` is in development and not yet shipped |
+| Claude desktop | Read by [`beacon-netd`](/runtimes/network-proxy) from Claude's chat traffic, which carries no token counts |
 | Devin Cloud | Devin bills ACUs rather than tokens. The count is preserved in the Devin raw block; there is no token or USD equivalent to normalize it into |
 
 Legacy metric-only Codex rows written before the turn trace existed remain visible in historical totals, but cannot be assigned to a session or user. See the [Codex CLI](/runtimes/codex-cli#token-usage-and-cost) and [Claude Code](/runtimes/claude-code) runtime pages for details.
