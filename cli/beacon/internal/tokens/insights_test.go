@@ -1,6 +1,7 @@
 package tokens
 
 import (
+	"bytes"
 	"slices"
 	"strings"
 	"testing"
@@ -91,6 +92,50 @@ func TestTokenInsightsCacheMissingRateAndLongContextBand(t *testing.T) {
 	}
 }
 
+func TestTokenInsightsContextLabelsEstimatedPeak(t *testing.T) {
+	at := "2026-06-11T10:00:00Z"
+	model := "claude-sonnet-4-5"
+	measured := usageEventFixture(at, "claude_code", "reported", model, func(e *schema.Event) {
+		e.GenAI = &schema.GenAIInfo{Context: &schema.GenAIContextInfo{UsedTokens: int64Ptr(90_000), LimitTokens: int64Ptr(100_000)}}
+	})
+	catalogWindow := usageEventFixture(at, "claude_code", "catalog", model, func(e *schema.Event) {
+		e.GenAI = &schema.GenAIInfo{Context: &schema.GenAIContextInfo{UsedTokens: int64Ptr(196_000)}}
+	})
+	requestUsage := usageEventFixture(at, "claude_code", "usage", model, func(e *schema.Event) {
+		e.Message = "claude_code.api_request"
+		e.GenAI = &schema.GenAIInfo{
+			Usage:   &schema.GenAIUsageInfo{InputTokens: int64Ptr(85_000)},
+			Context: &schema.GenAIContextInfo{LimitTokens: int64Ptr(100_000)},
+		}
+	})
+	r := Aggregate([]schema.Event{measured, catalogWindow, requestUsage}, Options{IncludeInsights: true})
+	if len(*r.Insights) != 1 {
+		t.Fatalf("findings: %+v", *r.Insights)
+	}
+	f := (*r.Insights)[0]
+	want := ContextEvidence{ReportedSamples: 1, EstimatedSamples: 2, PeakRatio: .98, PeakEstimated: true}
+	if f.Context == nil || *f.Context != want || !strings.Contains(f.Detail, "peak 98.0% (estimated") {
+		t.Fatalf("finding = %+v, evidence = %+v", f, f.Context)
+	}
+}
+
+func TestTokenInsightsEscapesLogDerivedTerminalLabels(t *testing.T) {
+	name := "custom\x1b[31m\r\n\u202e\u2028"
+	var out bytes.Buffer
+	RenderInsights(&out, []Insight{{Title: "Test", Harness: name, Sessions: []string{name}}}, nil)
+	for _, raw := range []string{"\x1b", "\r", "\u202e", "\u2028"} {
+		if strings.Contains(out.String(), raw) {
+			t.Fatalf("unescaped %q in %q", raw, out.String())
+		}
+	}
+	if !strings.Contains(out.String(), `custom\x1b[31m\r\n\u202e\u2028`) {
+		t.Fatalf("label should remain readable as escaped text: %q", out.String())
+	}
+	if got := terminalInsightLabel("claude_code"); got != "claude_code" {
+		t.Fatalf("normal name changed: %q", got)
+	}
+}
+
 func TestTokenInsightsCoverageDistinguishesMissingFromMeasured(t *testing.T) {
 	at := "2026-06-11T10:00:00Z"
 	small := insightUsage(at, "cursor", "small", "test", 100, 0, 0)
@@ -138,6 +183,10 @@ func TestTokenInsightsContextMatchesCompactionsBySessionAndTime(t *testing.T) {
 		marker("late", "2026-06-11T09:59:00Z", started),
 	}
 	usage := []schema.Event{
+		// Log append order can differ from capture time. The later samples must not hide
+		// the 10:00 sample when matching the 10:01 marker.
+		contextEvent("started", 90_000, "2026-06-11T10:06:00Z"),
+		contextEvent("started", 90_000, "2026-06-11T10:04:00Z"),
 		contextEvent("started", 93_000, "2026-06-11T10:00:00Z"),
 		contextEvent("completed", 80_000, "2026-06-11T10:00:00Z"),
 		contextEvent("late", 88_000, "2026-06-11T10:00:00Z"),

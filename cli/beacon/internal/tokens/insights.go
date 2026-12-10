@@ -5,8 +5,10 @@ import (
 	"io"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/pricing"
@@ -34,6 +36,25 @@ type Insight struct {
 	ImpactAssumption string              `json:"impact_assumption,omitempty"`
 	Sessions         []string            `json:"sessions"`
 	Compaction       *CompactionEvidence `json:"compaction,omitempty"`
+	Context          *ContextEvidence    `json:"context,omitempty"`
+}
+
+// ContextEvidence describes only samples that reached the rule's threshold.
+// A reported sample has both occupancy and window size from the runtime.
+type ContextEvidence struct {
+	ReportedSamples  int     `json:"reported_samples"`
+	EstimatedSamples int     `json:"estimated_samples"`
+	PeakRatio        float64 `json:"peak_ratio"`
+	PeakEstimated    bool    `json:"peak_estimated"`
+}
+
+func (c *ContextEvidence) add(other ContextEvidence) {
+	c.ReportedSamples += other.ReportedSamples
+	c.EstimatedSamples += other.EstimatedSamples
+	if other.PeakRatio > c.PeakRatio || (other.PeakRatio == c.PeakRatio && !other.PeakEstimated) {
+		c.PeakRatio = other.PeakRatio
+		c.PeakEstimated = other.PeakEstimated
+	}
 }
 
 // CompactionEvidence counts sessions with each observed marker independently. A session can
@@ -101,14 +122,16 @@ func (c *cacheCohort) merge(other *cacheCohort) {
 
 type pressureSession struct {
 	at                 []time.Time
-	peak               float64
+	context            ContextEvidence
 	started, completed bool
+	outOfOrder         bool
 }
 
 func buildInsights(usage []*usageEvent, events, contexts []schema.Event, opts Options, pricer *pricing.Pricer) ([]Insight, []InsightCoverage) {
 	cache := map[string]*cacheCohort{}
 	bySession := map[insightSession]*cacheCohort{}
 	pressure := map[insightSession]*pressureSession{}
+	catalogWindows := map[string]int64{}
 	contextMeasured := false
 	for _, ue := range usage {
 		key := insightSessionKey(ue.endpoint, ue.harness, ue.session, ue.run)
@@ -130,23 +153,23 @@ func buildInsights(usage []*usageEvent, events, contexts []schema.Event, opts Op
 		if key.session == "" || ue.ts.IsZero() {
 			continue
 		}
-		if ratio, ok := contextRatioForInsight(ue); ok {
+		if sample, ok := contextSampleForInsight(ue, catalogWindows); ok {
 			contextMeasured = true
-			if ratio < opts.NearLimitRatio {
+			if sample.PeakRatio < opts.NearLimitRatio {
 				continue
 			}
 			if pressure[key] == nil {
 				pressure[key] = &pressureSession{}
 			}
 			p := pressure[key]
+			if n := len(p.at); n > 0 && ue.ts.Before(p.at[n-1]) {
+				p.outOfOrder = true
+			}
 			p.at = append(p.at, ue.ts)
-			p.peak = max(p.peak, ratio)
+			p.context.add(sample)
 		}
 	}
 
-	for _, p := range pressure {
-		sort.Slice(p.at, func(i, j int) bool { return p.at[i].Before(p.at[j]) })
-	}
 	for _, set := range [][]schema.Event{events, contexts} {
 		for _, event := range set {
 			if event.Session == nil || !IsCompactionEvent(event.Event.Action) {
@@ -164,6 +187,10 @@ func buildInsights(usage []*usageEvent, events, contexts []schema.Event, opts Op
 			at, err := schema.ParseTimestamp(event.Timestamp)
 			if err != nil || at.Before(opts.Since) {
 				continue
+			}
+			if p.outOfOrder {
+				sort.Slice(p.at, func(i, j int) bool { return p.at[i].Before(p.at[j]) })
+				p.outOfOrder = false
 			}
 			i := sort.Search(len(p.at), func(i int) bool { return p.at[i].After(at) })
 			if i == 0 || at.Sub(p.at[i-1]) > maxPressureToCompaction {
@@ -217,7 +244,7 @@ func buildInsights(usage []*usageEvent, events, contexts []schema.Event, opts Op
 
 	type pressureGroup struct {
 		sessions                  map[string]bool
-		peak                      float64
+		context                   ContextEvidence
 		count, started, completed int
 	}
 	groups := map[string]*pressureGroup{}
@@ -228,7 +255,7 @@ func buildInsights(usage []*usageEvent, events, contexts []schema.Event, opts Op
 		g := groups[key.harness]
 		g.sessions[key.session] = true
 		g.count++
-		g.peak = max(g.peak, p.peak)
+		g.context.add(p.context)
 		if p.completed {
 			g.completed++
 		}
@@ -237,11 +264,15 @@ func buildInsights(usage []*usageEvent, events, contexts []schema.Event, opts Op
 		}
 	}
 	for harness, g := range groups {
-		detail := fmt.Sprintf("%d session(s) reached at least %.0f%% of their context window; peak %.1f%%.", g.count, opts.NearLimitRatio*100, g.peak*100)
+		peakSource := "reported by the runtime"
+		if g.context.PeakEstimated {
+			peakSource = "estimated from request usage or the model catalog window"
+		}
+		detail := fmt.Sprintf("%d session(s) were at or above %.0f%% context occupancy; peak %.1f%% (%s). Near-limit samples: %d reported, %d estimated.", g.count, opts.NearLimitRatio*100, g.context.PeakRatio*100, peakSource, g.context.ReportedSamples, g.context.EstimatedSamples)
 		finding := Insight{
 			ID: "context-pressure:" + harness, Title: "Context pressure", Harness: harness, Detail: detail,
 			Recommendation: "Check the flagged sessions. For long tasks, split the work at a task boundary and carry forward a short summary.",
-			Sessions:       sortedKeys(g.sessions),
+			Sessions:       sortedKeys(g.sessions), Context: &g.context,
 		}
 		if g.started+g.completed > 0 {
 			finding.Compaction = &CompactionEvidence{
@@ -288,7 +319,7 @@ func insightCoverage(cacheMeasured, cacheEligible, cacheFound, contextMeasured, 
 		context.Detail = "No session had a usable context occupancy sample and a known window."
 	default:
 		context.Status = InsightNotTriggered
-		context.Detail = fmt.Sprintf("No measured session reached %.0f%% of its context window.", nearLimit*100)
+		context.Detail = fmt.Sprintf("No usable context sample reached %.0f%% of its window.", nearLimit*100)
 	}
 	return []InsightCoverage{cache, context}
 }
@@ -297,47 +328,54 @@ func IsCompactionEvent(action string) bool {
 	return action == "session.compacting" || action == "session.compacted"
 }
 
-func contextRatioForInsight(ue *usageEvent) (float64, bool) {
+func contextSampleForInsight(ue *usageEvent, catalogWindows map[string]int64) (ContextEvidence, bool) {
 	used, limit := float64(ue.contextUsed), ue.contextLimit
+	estimated := used <= 0 || limit <= 0
 	if used <= 0 {
 		if !requestScoped(ue) {
-			return 0, false
+			return ContextEvidence{}, false
 		}
 		used = float64(ue.usage.InputTokens) + float64(ue.usage.CacheReadInputTokens) + float64(ue.usage.CacheCreationInputTokens)
 	}
 	if limit <= 0 {
-		limit, _ = ContextWindow(ue.model)
+		var seen bool
+		if limit, seen = catalogWindows[ue.model]; !seen {
+			limit, _ = ContextWindow(ue.model)
+			catalogWindows[ue.model] = limit
+		}
 	}
 	if used <= 0 || limit <= 0 {
-		return 0, false
+		return ContextEvidence{}, false
 	}
-	return used / float64(limit), true
+	sample := ContextEvidence{PeakRatio: used / float64(limit), PeakEstimated: estimated}
+	if estimated {
+		sample.EstimatedSamples = 1
+	} else {
+		sample.ReportedSamples = 1
+	}
+	return sample, true
 }
 
 func cacheImpact(events []*usageEvent, pricer *pricing.Pricer) (pricing.Microdollars, bool) {
 	var total pricing.Microdollars
+	lookups := map[string]resolvedModel{}
 	for _, ue := range events {
 		u := ue.usage
 		if u.InputTokens == 0 {
 			continue
 		}
-		res, found := pricer.Lookup(ue.model)
-		scoped := requestScoped(ue)
-		if !found || (!scoped && len(res.Rates.Bands) > 0) || u.InputTokens > math.MaxInt64-u.CacheReadInputTokens {
+		resolved, seen := lookups[ue.model]
+		if !seen {
+			resolved.res, resolved.priced = pricer.Lookup(ue.model)
+			lookups[ue.model] = resolved
+		}
+		if !resolved.priced {
 			return 0, false
 		}
-		// Prompt size and therefore the request price band are unchanged. Price the prompt
-		// twice, moving only uncached input into cache reads; writes stay as observed.
-		before := pricing.Tokens{Input: u.InputTokens, CacheRead: u.CacheReadInputTokens, CacheCreation: u.CacheCreationInputTokens, CacheCreation1h: u.CacheCreation1hInputTokens}
-		after := before
-		after.CacheRead += after.Input
-		after.Input = 0
-		baseline, alternative := pricing.Cost(res.Rates, before, scoped), pricing.Cost(res.Rates, after, scoped)
-		if baseline.Saturated || alternative.Saturated || alternative.CacheReadAtInputRate {
-			return 0, false
-		}
-		diff := baseline.Cost - alternative.Cost
-		if diff < 0 || diff > pricing.Microdollars(math.MaxInt64)-total {
+		diff, ok := pricing.CacheHitSavings(resolved.res.Rates, pricing.Tokens{
+			Input: u.InputTokens, CacheRead: u.CacheReadInputTokens, CacheCreation: u.CacheCreationInputTokens,
+		}, requestScoped(ue))
+		if !ok || diff > pricing.Microdollars(math.MaxInt64)-total {
 			return 0, false
 		}
 		total += diff
@@ -354,7 +392,7 @@ func RenderInsights(w io.Writer, findings []Insight, coverage []InsightCoverage)
 		if i != 0 {
 			fmt.Fprintln(w)
 		}
-		fmt.Fprintf(w, "%s (%s)\n  %s\n  Try: %s\n", finding.Title, finding.Harness, finding.Detail, finding.Recommendation)
+		fmt.Fprintf(w, "%s (%s)\n  %s\n  Try: %s\n", finding.Title, terminalInsightLabel(finding.Harness), finding.Detail, finding.Recommendation)
 		if finding.ImpactUSD != nil {
 			fmt.Fprintf(w, "  Estimated savings: $%.6f. %s\n", *finding.ImpactUSD, finding.ImpactAssumption)
 		}
@@ -366,6 +404,17 @@ func RenderInsights(w io.Writer, findings []Insight, coverage []InsightCoverage)
 		fmt.Fprintln(w)
 	}
 	RenderInsightCoverage(w, coverage)
+}
+
+// Unknown runtime names come from the log. Keep normal names readable while escaping
+// control characters, bidirectional formatting codes, and Unicode line separators.
+func terminalInsightLabel(name string) string {
+	if strings.ContainsFunc(name, func(r rune) bool {
+		return unicode.IsControl(r) || unicode.Is(unicode.Cf, r) || unicode.Is(unicode.Zl, r) || unicode.Is(unicode.Zp, r)
+	}) {
+		return strconv.Quote(name)
+	}
+	return name
 }
 
 func hasCoverageNotes(coverage []InsightCoverage) bool {
