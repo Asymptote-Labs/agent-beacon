@@ -1,0 +1,82 @@
+{
+  "description": "gemini.google.com in Chrome through beacon-netd: two turns of one conversation over the processSession WebChannel, each prompt paired with its answer by the channel; the chat view.",
+  "meeting": null,
+  "messages": [
+    {
+      "id": "ac948d4c-3b98-54ef-ab22-c2776bdf0f18",
+      "role": "user",
+      "kind": "prompt",
+      "order": 1,
+      "timestamp": "2026-12-10T16:00:08Z",
+      "text": "What is Lisbon known for?",
+      "parts": [
+        {
+          "type": "text",
+          "order": 1,
+          "content": {
+            "text": "What is Lisbon known for?"
+          }
+        }
+      ]
+    },
+    {
+      "id": "9268db69-9ccc-50fa-a4bd-11e4b2488d5c",
+      "role": "assistant",
+      "kind": "assistant_text",
+      "order": 2,
+      "timestamp": "2026-12-10T16:01:24Z",
+      "model": "3.5 flash",
+      "text": "Lisbon is known for its hills, yellow trams, azulejo tiles and pastéis de nata.",
+      "parts": [
+        {
+          "type": "text",
+          "order": 1,
+          "content": {
+            "text": "Lisbon is known for its hills, yellow trams, azulejo tiles and pastéis de nata."
+          }
+        }
+      ]
+    },
+    {
+      "id": "aacc8c6c-caa9-5de7-a3ae-e882ba092a60",
+      "role": "user",
+      "kind": "prompt",
+      "order": 3,
+      "timestamp": "2026-12-10T16:01:44Z",
+      "text": "Name one dish from there.",
+      "parts": [
+        {
+          "type": "text",
+          "order": 1,
+          "content": {
+            "text": "Name one dish from there."
+          }
+        }
+      ]
+    },
+    {
+      "id": "f5f0e7e2-526d-5288-9a5d-2e205b6f3451",
+      "role": "assistant",
+      "kind": "assistant_text",
+      "order": 4,
+      "timestamp": "2026-12-10T16:02:44Z",
+      "model": "3.5 flash",
+      "text": "Bacalhau à Brás: salt cod with eggs and fried potatoes.",
+      "parts": [
+        {
+          "type": "text",
+          "order": 1,
+          "content": {
+            "text": "Bacalhau à Brás: salt cod with eggs and fried potatoes."
+          }
+        }
+      ]
+    }
+  ],
+  "events": [
+    {"content":{"bytes":25,"hash":"8a8f7aa5d7bdf741a1c07063b53d08eca5a207c40f0e53ec22c69d47b658fb2b","included":true,"retention":"full"},"endpoint":{"hostname":"example-mac","os":"darwin"},"event":{"action":"prompt.submitted","category":"prompt","fidelity":"observed","id":"ac948d4c-3b98-54ef-ab22-c2776bdf0f18","kind":"agent_runtime"},"gen_ai":{"conversation":{"id":"c_gemini"},"input":{"messages":[{"parts":[{"content":"What is Lisbon known for?","type":"text"}],"role":"user"}]},"provider":{"name":"gcp.gemini"}},"harness":{"collection_method":"proxy","executable_path":"/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper","name":"gemini_web"},"message":"gemini_web prompt.submitted","product":"endpoint-agent","prompt":{"id":"r_gemini1","text":"What is Lisbon known for?"},"raw":{"proxy":{"host":"geminiweb-pa.clients6.google.com","pid":6160}},"schema_version":"1.0","sequence":1,"session":{"id":"c_gemini"},"severity":"info","timestamp":"2026-12-10T16:00:08.000000000Z","user":{"name":"alex","uid":"501"},"vendor":"beacon"},
+    {"endpoint":{"hostname":"example-mac","os":"darwin"},"event":{"action":"agent.response.completed","category":"agent","fidelity":"observed","id":"9268db69-9ccc-50fa-a4bd-11e4b2488d5c","kind":"agent_runtime"},"gen_ai":{"conversation":{"id":"c_gemini"},"output":{"messages":[{"parts":[{"content":"Lisbon is known for its hills, yellow trams, azulejo tiles and pastéis de nata.","type":"text"}],"role":"assistant"}]},"provider":{"name":"gcp.gemini"},"request":{"model":"3.5 Flash"},"response":{"id":"rc_gemini1","model":"3.5 Flash"}},"harness":{"collection_method":"proxy","executable_path":"/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper","name":"gemini_web"},"message":"gemini_web agent.response.completed","model":"3.5 flash","product":"endpoint-agent","prompt":{"id":"r_gemini1"},"raw":{"proxy":{"host":"geminiweb-pa.clients6.google.com","pid":6160}},"schema_version":"1.0","sequence":2,"session":{"id":"c_gemini"},"severity":"info","timestamp":"2026-12-10T16:01:24.000000000Z","user":{"name":"alex","uid":"501"},"vendor":"beacon"},
+    {"content":{"bytes":25,"hash":"2197a63a4c67bd66aa698418d24d3906932566095382e706a8a87579726f9b93","included":true,"retention":"full"},"endpoint":{"hostname":"example-mac","os":"darwin"},"event":{"action":"prompt.submitted","category":"prompt","fidelity":"observed","id":"aacc8c6c-caa9-5de7-a3ae-e882ba092a60","kind":"agent_runtime"},"gen_ai":{"conversation":{"id":"c_gemini"},"input":{"messages":[{"parts":[{"content":"Name one dish from there.","type":"text"}],"role":"user"}]},"provider":{"name":"gcp.gemini"}},"harness":{"collection_method":"proxy","executable_path":"/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper","name":"gemini_web"},"message":"gemini_web prompt.submitted","product":"endpoint-agent","prompt":{"id":"r_gemini2","text":"Name one dish from there."},"raw":{"proxy":{"host":"geminiweb-pa.clients6.google.com","pid":6160}},"schema_version":"1.0","sequence":3,"session":{"id":"c_gemini"},"severity":"info","timestamp":"2026-12-10T16:01:44.000000000Z","user":{"name":"alex","uid":"501"},"vendor":"beacon"},
+    {"endpoint":{"hostname":"example-mac","os":"darwin"},"event":{"action":"agent.response.completed","category":"agent","fidelity":"observed","id":"f5f0e7e2-526d-5288-9a5d-2e205b6f3451","kind":"agent_runtime"},"gen_ai":{"conversation":{"id":"c_gemini"},"output":{"messages":[{"parts":[{"content":"Bacalhau à Brás: salt cod with eggs and fried potatoes.","type":"text"}],"role":"assistant"}]},"provider":{"name":"gcp.gemini"},"request":{"model":"3.5 Flash"},"response":{"id":"rc_gemini2","model":"3.5 Flash"}},"harness":{"collection_method":"proxy","executable_path":"/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Helpers/Google Chrome Helper.app/Contents/MacOS/Google Chrome Helper","name":"gemini_web"},"message":"gemini_web agent.response.completed","model":"3.5 flash","product":"endpoint-agent","prompt":{"id":"r_gemini2"},"raw":{"proxy":{"host":"geminiweb-pa.clients6.google.com","pid":6160}},"schema_version":"1.0","sequence":4,"session":{"id":"c_gemini"},"severity":"info","timestamp":"2026-12-10T16:02:44.000000000Z","user":{"name":"alex","uid":"501"},"vendor":"beacon"}
+  ]
+}

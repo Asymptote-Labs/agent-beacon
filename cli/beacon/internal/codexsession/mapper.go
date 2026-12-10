@@ -45,6 +45,8 @@ type mapper struct {
 	model     string
 	turnID    string
 	started   bool
+	// orca is whether the originator is Orca's native Codex chat, named as the user agent.
+	orca bool
 	// listed holds the description each MCP tool was last recorded with as mcp.tool_listed, so a
 	// tool search that returns the definition the tool already has adds nothing, while one that
 	// changes it, back to an earlier one too, is listed again.
@@ -115,6 +117,7 @@ func (m *mapper) consumeSessionMeta(record Record, emit bool) {
 	}
 	if meta.Originator != "" {
 		m.harness = asymptoteobserve.CodexSurface(meta.Originator)
+		m.orca = asymptoteobserve.IsOrcaCodexOriginator(meta.Originator)
 	}
 	if emit && !m.opts.SkipSessionStarted && !m.started {
 		ev := m.base(record, "session.started", "session", schema.SeverityInfo, schema.FidelityObserved, "Codex session started")
@@ -556,6 +559,9 @@ func (m *mapper) base(record Record, action, category string, severity schema.Se
 	}
 	if m.model != "" {
 		ev.Model = m.model
+	}
+	if m.orca {
+		ev.UserAgent = &asymptoteobserve.UserAgentInfo{Name: asymptoteobserve.OrcaUserAgentName}
 	}
 	// Codex brackets each turn with TurnStarted and TurnComplete, both carrying turn_id, and
 	// records the user's message inside the bracket, so the turn being read is the prompt every

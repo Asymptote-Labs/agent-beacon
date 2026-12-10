@@ -3,10 +3,12 @@ package dashboard
 import (
 	"encoding/json"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -248,6 +250,53 @@ func TestMemoryEndpointDoesNotCreateTheStore(t *testing.T) {
 	}
 	if _, err := os.Stat(learning.PathForRuntimeLog(logPath)); !os.IsNotExist(err) {
 		t.Fatalf("GET /api/memory created the memory store (stat err = %v)", err)
+	}
+}
+
+func TestMemoryEndpointFlagsMissingPaths(t *testing.T) {
+	dir := t.TempDir()
+	projectPath := filepath.Join(dir, "project")
+	if err := os.MkdirAll(projectPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) {
+		t.Helper()
+		cmdArgs := append([]string{"-C", projectPath}, args...)
+		if output, err := exec.Command("git", cmdArgs...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, output)
+		}
+	}
+	git("init", "--quiet")
+	project, err := learning.ResolveProject(projectPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(dir, "endpoint", "logs", "runtime.jsonl")
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	store := learning.Open(learning.PathForRuntimeLog(logPath))
+	if err := store.PutMemory(asymptoteobserve.LearningMemoryV1{
+		ID: "memory-deploy", CandidateID: "candidate-deploy", Project: project,
+		Kind: asymptoteobserve.LearningMemoryKindWorkflow, Title: "Deploy", Body: "Run `scripts/deploy.sh`.",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	handler, err := Handler(Options{UserMode: true, LogPath: logPath})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/memory", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var resp MemoryResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Memories) != 1 || resp.Memories[0].Review == nil || resp.Memories[0].Review.Status != learning.MemoryReviewNeedsReview || len(resp.Memories[0].Review.MissingPaths) != 1 {
+		t.Fatalf("memories = %#v", resp.Memories)
 	}
 }
 
@@ -806,4 +855,27 @@ func mustParseTime(t *testing.T, value string) time.Time {
 		t.Fatal(err)
 	}
 	return parsed
+}
+
+func TestListenAndServeReportsAddressInUse(t *testing.T) {
+	occupied, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen on an ephemeral port: %v", err)
+	}
+	defer occupied.Close()
+
+	err = ListenAndServe(Options{
+		Addr:    occupied.Addr().String(),
+		Token:   "test-token",
+		LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"),
+	})
+	if err == nil {
+		t.Fatal("ListenAndServe succeeded on an occupied address")
+	}
+	if !strings.Contains(err.Error(), "another dashboard is probably running") {
+		t.Errorf("error = %q, want it to say another dashboard is probably running", err)
+	}
+	if !strings.Contains(err.Error(), "--addr 127.0.0.1:0") {
+		t.Errorf("error = %q, want it to suggest --addr 127.0.0.1:0", err)
+	}
 }

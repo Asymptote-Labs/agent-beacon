@@ -14,6 +14,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/fxsession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/groksession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/warpsession"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
@@ -497,6 +498,39 @@ func TestCodexConfigFollowsCodexHome(t *testing.T) {
 	h := DiscoverCodex()
 	if h.ConfigPath != want || h.TelemetryStatus != TelemetryEnabled {
 		t.Fatalf("DiscoverCodex = path %q status %q, want %q enabled", h.ConfigPath, h.TelemetryStatus, want)
+	}
+}
+
+// In an Orca pane on accounts Orca manages, CLAUDE_CONFIG_DIR and CODEX_HOME name homes Orca
+// rebuilds from the user's own, so what install writes there would be overwritten: it goes to the
+// user's own instead, and Orca's homes are left alone.
+func TestConfigurePassesOverOrcasHomes(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	orca := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", orca)
+	t.Setenv("ORCA_CLAUDE_INJECTED_CONFIG_DIR", orca)
+	t.Setenv("ORCA_CLAUDE_USER_CONFIG_DIR", "")
+	t.Setenv("CODEX_HOME", orca)
+	t.Setenv("ORCA_CODEX_HOME", orca)
+
+	claude, err := ConfigureClaude(ConfigureOptions{Endpoint: "http://127.0.0.1:4317", UserMode: true})
+	if err != nil || claude != filepath.Join(home, ".claude", "settings.json") {
+		t.Fatalf("ConfigureClaude = %q, %v; want ~/.claude/settings.json", claude, err)
+	}
+	codex, err := ConfigureCodex(ConfigureOptions{Endpoint: "http://127.0.0.1:4317", UserMode: true})
+	if err != nil || codex != filepath.Join(home, ".codex", "config.toml") {
+		t.Fatalf("ConfigureCodex = %q, %v; want ~/.codex/config.toml", codex, err)
+	}
+	if entries, _ := os.ReadDir(orca); len(entries) != 0 {
+		t.Fatalf("Orca's home was written: %v", entries)
+	}
+	// Discovery checks what configure wrote, not Orca's copy.
+	if h := DiscoverClaude(); h.ConfigPath != claude && h.ConfigPath != "/Library/Application Support/ClaudeCode/managed-settings.json" {
+		t.Fatalf("DiscoverClaude config = %q, want %q", h.ConfigPath, claude)
+	}
+	if h := DiscoverCodex(); h.ConfigPath != codex || h.TelemetryStatus == TelemetryMissing {
+		t.Fatalf("DiscoverCodex = %q %q, want %q configured", h.ConfigPath, h.TelemetryStatus, codex)
 	}
 }
 
@@ -995,7 +1029,7 @@ func TestDiscoverAllRegistersRuntimesUnderCanonicalNames(t *testing.T) {
 	testenv.SetHome(t, t.TempDir())
 	t.Setenv("PATH", t.TempDir())
 	// The session collectors write these names; discovery has to report the same ones.
-	if FxName != fxsession.Harness || GrokName != groksession.Harness {
+	if FxName != fxsession.Harness || GrokName != groksession.Harness || WarpName != warpsession.Harness {
 		t.Fatalf("discovery reports %q/%q while the collectors write %q/%q", FxName, GrokName, fxsession.Harness, groksession.Harness)
 	}
 	want := map[string]string{
@@ -1006,6 +1040,7 @@ func TestDiscoverAllRegistersRuntimesUnderCanonicalNames(t *testing.T) {
 		"amp":         "plugin",
 		"prime_agent": "plugin",
 		FxName:        "session_log",
+		WarpName:      "session_log",
 		GrokName:      "hooks+session_log",
 		// "hooks", not "otel_env": Qwen Code is a Gemini CLI fork without Gemini's OpenTelemetry
 		// export, so `endpoint install --harness qwen` has nothing to configure.

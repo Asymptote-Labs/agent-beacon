@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net"
 	"os"
@@ -182,7 +183,7 @@ func TestLoadOrCreateRefusesLinks(t *testing.T) {
 // new CA instead of failing.
 func TestLoadOrCreateRecoversFromAnInterruptedCreation(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "netd")
-	if err := os.Mkdir(dir, 0o700); err != nil {
+	if err := makePrivateDir(dir); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, CertFile), []byte("half written"), 0o644); err != nil {
@@ -203,8 +204,8 @@ func TestLoadOrCreateRefusesAnExpiringCA(t *testing.T) {
 	if _, err := LoadOrCreate(dir, "Test CA", time.Hour, testDomains); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadOrCreate(dir, "Test CA", time.Hour, testDomains); err == nil {
-		t.Fatal("a CA expiring within the day was loaded")
+	if _, err := LoadOrCreate(dir, "Test CA", time.Hour, testDomains); !errors.Is(err, ErrUnfit) {
+		t.Fatalf("a CA expiring within the day: %v, want ErrUnfit", err)
 	}
 }
 
@@ -246,8 +247,8 @@ func TestLoadOrCreateRefusesACAThatDoesNotCoverTheHosts(t *testing.T) {
 	if _, err := LoadOrCreate(dir, "Test CA", month, []string{"claude.ai"}); err != nil {
 		t.Fatalf("a narrower host list was refused: %v", err)
 	}
-	if _, err := LoadOrCreate(dir, "Test CA", month, []string{"claude.ai", "granola.ai"}); err == nil {
-		t.Fatal("a CA that cannot sign for a listed host was loaded")
+	if _, err := LoadOrCreate(dir, "Test CA", month, []string{"claude.ai", "granola.ai"}); !errors.Is(err, ErrUnfit) {
+		t.Fatalf("a CA that cannot sign for a listed host: %v, want ErrUnfit", err)
 	}
 }
 
@@ -288,7 +289,7 @@ func TestLoadOrCreateKeepsOnlyConstrainedCAs(t *testing.T) {
 		t.Fatal("a CA was created with no domains to constrain it to")
 	}
 	dir := filepath.Join(t.TempDir(), "netd")
-	if err := os.Mkdir(dir, 0o700); err != nil {
+	if err := makePrivateDir(dir); err != nil {
 		t.Fatal(err)
 	}
 	old, _ := New("Old CA", month, nil)
@@ -299,7 +300,7 @@ func TestLoadOrCreateKeepsOnlyConstrainedCAs(t *testing.T) {
 	if err := writeAtomic(dir, filepath.Join(dir, KeyFile), keyPEM, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := LoadOrCreate(dir, "Test CA", month, testDomains); err == nil {
-		t.Fatal("an unconstrained CA was loaded")
+	if _, err := LoadOrCreate(dir, "Test CA", month, testDomains); !errors.Is(err, ErrUnfit) {
+		t.Fatalf("an unconstrained CA: %v, want ErrUnfit", err)
 	}
 }

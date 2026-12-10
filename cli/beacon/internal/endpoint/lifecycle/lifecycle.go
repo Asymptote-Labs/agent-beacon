@@ -12,6 +12,7 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/atomicfile"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/brewpath"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/claudesession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/codexsession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/asymptote"
 	endpointcollector "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/collector"
@@ -105,7 +106,10 @@ var (
 		}
 		return nil
 	}
-	netdStatus = netd.ReadStatus
+	// suspendNetd is the seam for the package upgrade's uninstall on Windows, which stops beacon-netd
+	// and removes its service but keeps it enabled, so the install that follows starts it again.
+	suspendNetd = netd.Suspend
+	netdStatus  = netd.ReadStatus
 )
 
 // InventoryJobOptions drives ReconcileInventoryJob.
@@ -178,6 +182,9 @@ func reconcileInventoryJobWith(job service.ScheduledJob, opts InventoryJobOption
 //   - CLINE_DIR is used whenever it is non-empty after trimming, as Cline uses it.
 //   - GEMINI_CLI_HOME is used whenever it is non-empty, as Gemini CLI uses it.
 //   - CLAUDE_CONFIG_DIR is used whenever it is non-empty after trimming, as Claude Code uses it.
+//   - Neither is recorded when it is the home Orca sets in its panes for an account it manages,
+//     which Orca rebuilds from the user's own (claudesession.InstallConfigDir,
+//     codexsession.InstallHomeDir): Orca's CLAUDE_CONFIG_DIR records the one it replaced, if any.
 //   - The rest are recorded whenever they are set, even to an empty value, because Oh My Pi's
 //     OMP_PROFILE and OMO's agent-directory overrides treat a set-but-empty variable differently
 //     from an unset one. See inventoryJobPathValue for how a path is recorded.
@@ -193,7 +200,7 @@ func inventoryJobEnv(userMode bool) map[string]string {
 	}
 	env := map[string]string{}
 	if os.Getenv("CODEX_HOME") != "" {
-		if dir, err := codexsession.HomeDir(""); err == nil {
+		if dir, orca, err := codexsession.InstallHomeDir(""); err == nil && !orca {
 			env["CODEX_HOME"] = dir
 		}
 	}
@@ -213,7 +220,7 @@ func inventoryJobEnv(userMode bool) map[string]string {
 			env["GEMINI_CLI_HOME"] = dir
 		}
 	}
-	if value := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); value != "" {
+	if value, _ := claudesession.InstallConfigDir(""); value != "" {
 		if dir, err := filepath.Abs(value); err == nil {
 			env["CLAUDE_CONFIG_DIR"] = dir
 		}
@@ -258,11 +265,14 @@ var inventoryJobPathEnv = []string{
 	"AUGGIE_CODING_AGENT_DIR",
 	"AUGMENT_CACHE_DIR",
 	"JUNIE_HOME",
+	"CRUSH_GLOBAL_CONFIG",
+	"CRUSH_GLOBAL_DATA",
 	"DSH_HOME",
 	"OH_PERSISTENCE_DIR",
 	"OPENCLAW_STATE_DIR",
 	"XDG_CONFIG_HOME",              // Amp, Muse, OpenCode, and VS Code on Linux
 	"OPENCODE_CONFIG_DIR",          // OpenCode
+	"KILO_CONFIG_DIR",              // Kilo Code
 	"PI_CODING_AGENT_DIR",          // Pi, Oh My Pi's default profile, and OMO's last fallback
 	"OMO_CODING_AGENT_DIR",         // OMO
 	"SENPI_CODING_AGENT_DIR",       // OMO's legacy name
@@ -984,6 +994,14 @@ func Install(opts InstallOptions) (InstallResult, error) {
 	}, nil
 }
 
+// packageUpgradeUninstall says this is a system `endpoint uninstall --keep-config` that is the first
+// half of a Windows package upgrade (packageUpgradeEnv): the MSI runs it only to free the binaries
+// it replaces, so what the endpoint is connected to and has enabled stays for the install that
+// follows.
+func packageUpgradeUninstall(cfg endpointconfig.Config, opts UninstallOptions) bool {
+	return opts.KeepConfig && !cfg.UserMode && managedForwarderKeptByPackageUninstall && os.Getenv(packageUpgradeEnv) == "1"
+}
+
 // Uninstall removes the endpoint and reports what it could not remove.
 //
 // Every step used to discard its error and the function could only return nil, so
@@ -1035,7 +1053,14 @@ func Uninstall(opts UninstallOptions) error {
 		fail("remove the Sentinel forwarder", removeSentinelForwarder(opts.KeepConfig))
 		// beacon-netd goes whole, with or without --keep-config: its CA trusted with nothing to
 		// remove it later, or proxy settings pointing at a daemon that is gone, must not outlive it.
-		fail("disable beacon-netd", removeNetd())
+		// Except in the MSI's uninstall at the start of an upgrade, which must only free
+		// beacon-netd.exe: disabling there would turn it off on every upgrade, since the install
+		// that follows never enables it (that needs a person's consent). It reconciles it instead.
+		if packageUpgradeUninstall(cfg, opts) {
+			fail("stop beacon-netd", suspendNetd())
+		} else {
+			fail("disable beacon-netd", removeNetd())
+		}
 	}
 	// The managed-ingest forwarder and its credentials go with the endpoint; server-side the
 	// device stays registered until it is revoked from the dashboard. Repair keeps all of it. On
@@ -1046,7 +1071,7 @@ func Uninstall(opts UninstallOptions) error {
 			UserMode:           cfg.UserMode,
 			LogPath:            cfg.LogPath,
 			KeepCredentials:    opts.KeepConfig,
-			KeepForwarderState: opts.KeepConfig && !cfg.UserMode && managedForwarderKeptByPackageUninstall && os.Getenv(packageUpgradeEnv) == "1",
+			KeepForwarderState: packageUpgradeUninstall(cfg, opts),
 		}))
 	}
 	manifest, _ := ReadManifest(cfg.UserMode)
@@ -1743,6 +1768,8 @@ func configureHarnesses(cfg endpointconfig.Config) ([]string, error) {
 			paths = append(paths, path)
 		case "opencode":
 			return paths, fmt.Errorf("opencode telemetry is installed with `beacon endpoint hooks install --harness opencode`, not endpoint install")
+		case "kilo", "kilo_code", "kilo-code", "kilocode":
+			return paths, fmt.Errorf("Kilo Code telemetry is installed with `beacon endpoint hooks install --harness kilo`, not endpoint install")
 		case "cline":
 			return paths, fmt.Errorf("Cline telemetry is installed with `beacon endpoint hooks install --harness cline`, not endpoint install")
 		case "pi", "pi_cli":

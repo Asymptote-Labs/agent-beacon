@@ -42,6 +42,11 @@ var contextWindows = []struct {
 	// moving Haiku with it.
 	{"claude-haiku-4-5", 200000},
 	{"gpt-5", 400000},
+	// OpenAI names these as the replacements for gpt-5, gpt-5-mini and gpt-5-nano;
+	// each vendor model page lists a 1,050,000-token context window.
+	{"gpt-6.2-sol", 1050000},
+	{"gpt-6.1-terra", 1050000},
+	{"gpt-6-luna", 1050000},
 	{"gpt-4.1", 1047576},
 	{"gpt-4o", 128000},
 	{"gpt-4-turbo", 128000},

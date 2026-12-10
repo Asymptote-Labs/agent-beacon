@@ -155,6 +155,7 @@ beacon git link 3f6aa6c --dry-run
 ```text title="Example output"
 commit 3f6aa6c04b78  agent change
 window 2026-09-27 15:33:23 .. 2026-09-27 17:34:23
+new links cost ≈$0.38  (61k tok)
   linked          claude_code/sess-claude-e2e  3 of 3 file(s): keep.txt, src/app.go, stale.txt
 Wrote 1 link(s) to refs/notes/beacon.
 ```
@@ -170,6 +171,14 @@ Running `link` again adds only what is new. Links already on the commit, includi
 | `-C`, `--cwd <dir>` | Repository to operate on |
 | `--json` | Print the result, with every candidate session and its matching files, as JSON |
 
+The cost line appears only when links are added. It is the sum of each newly linked session's
+effective cost inside the disjoint cost window described below; the displayed window is the wider
+file-overlap evidence window.
+Runtime-reported cost takes precedence; otherwise Beacon estimates from its pricing catalog and the
+same `pricing/overrides.json` that `beacon token-usage` reads, and marks the result with `≈`. A
+session with no usage records shows `—`; tokens whose model has no price show as unpriced, and
+their cost as `—` when none could be priced.
+
 ## `beacon git notes`
 
 Lists recent linked commits reachable from a revision (default `HEAD`).
@@ -179,11 +188,31 @@ beacon git notes --limit 50
 beacon git notes origin/main --json
 ```
 
+By default each commit includes its attributed effective cost and token count. Beacon splits each
+linked session's usage between the commits it is linked to, by author time: a commit gets the
+session's usage after its previous linked commit and up to the commit's own author time, at most
+24 hours back. Author time survives rebase and cherry-pick, and the split ignores branches, so a
+session that commits on two branches never has the same token counted for both, and a rebased
+commit keeps its spend. Commits with the same author time (a rebase's old and new copies) share a
+window, and work after a commit's author time (an amend) goes to the session's next linked commit.
+Only commits a branch or tag still reaches count as boundaries, so a commit replaced by
+`reset --soft`, a squash or a fixup takes no spend from the commit that replaced it. Boundaries
+come from this repository's local notes, so a session that also committed in another repository
+has its spend shown in both.
+It is a heuristic, like the file-overlap link itself, so estimated or mixed costs are shown with
+`≈`. A commit whose linked sessions have no usage records shows `—`, not `$0.00`.
+
+Cost and tokens are computed from the local runtime log. They are never added to the git note line,
+which remains `beacon:<harness>/<session-id> [share-url]`, so pushing Beacon notes does not publish
+spend information.
+
 | Flag | Description |
 |------|-------------|
 | `--limit <n>` | Number of commits to walk (default 20); commits without links are skipped. Links fetched from remotes are included |
+| `--log-path <path>` | Runtime JSONL log to read usage from (default the local runtime log) |
+| `--no-cost` | Hide the cost and token column in text output |
 | `-C`, `--cwd <dir>` | Repository to operate on |
-| `--json` | Print commits and their links (with `url` when a link carries a share URL) as JSON |
+| `--json` | Print commits and their links (with `url` when present), plus `cost_usd`, `cost_source`, `tokens` and `unpriced_tokens`, as JSON |
 
 ## Runtime log events
 
@@ -208,7 +237,9 @@ Each new link is also recorded in the runtime log as a `session.commit_linked` e
 - `event.fidelity` is `inferred`: the link is Beacon's conclusion from file overlap, not something the runtime reported.
 - `vcs.ref.head.name` is the branch HEAD was on at commit time. It is empty for a detached HEAD, or for an older commit linked by hand, whose branch git cannot say.
 - `vcs.repository.url.full` is the URL of the remote the branch tracks, or `origin`, with any user name, token, or query string removed.
-- The event carries identifiers and counts only: no file paths, diff, or commit message.
+- The event carries identifiers and counts only: no file paths, diff, commit message, tokens or
+  cost. The session's own `token.usage` events already hold its usage; `git notes` and `git link`
+  attribute it to commits when they show it, and the post-commit hook never reads it.
 
 A rule can match on these fields, for example a commit to `main` that one session wrote in full:
 

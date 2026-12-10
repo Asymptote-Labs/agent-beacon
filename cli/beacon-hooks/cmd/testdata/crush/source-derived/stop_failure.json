@@ -1,0 +1,7 @@
+{
+  "event": "StopFailure",
+  "hook_event_name": "StopFailure",
+  "session_id": "crush-sess-1",
+  "cwd": "/repo",
+  "error": "provider returned 529 overloaded"
+}

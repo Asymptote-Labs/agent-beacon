@@ -104,7 +104,7 @@ func TestMCPMemoryToolsSearchGetAndContext(t *testing.T) {
 	if !strings.Contains(search.Content[0].Text, "memory-1") {
 		t.Fatalf("search_memory missing memory: %s", search.Content[0].Text)
 	}
-	get, err := server.callTool(t.Context(), callToolParams{Name: "get_memory", Arguments: map[string]interface{}{"id": "memory-1"}})
+	get, err := server.callTool(t.Context(), callToolParams{Name: "get_memory", Arguments: map[string]interface{}{"id": "memory-1", "project_id": "project-1"}})
 	if err != nil {
 		t.Fatalf("get_memory: %v", err)
 	}
@@ -123,6 +123,97 @@ func TestMCPMemoryToolsSearchGetAndContext(t *testing.T) {
 	badKind, err := server.callTool(t.Context(), callToolParams{Name: "search_memory", Arguments: map[string]interface{}{"project_id": "project-1", "kind": "anecdote"}})
 	if err != nil || !badKind.IsError || !strings.Contains(badKind.Content[0].Text, "kind must be one of workflow") {
 		t.Fatalf("search_memory kind=anecdote = %#v, %v; want an error naming the kinds", badKind, err)
+	}
+}
+
+// get_memory must not return a memory from another project (#1669). Two projects in one store:
+// project A's memory is visible to A but looks like "not found" to project B.
+func TestGetMemoryIsProjectScoped(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "endpoint", "logs", "runtime.jsonl")
+	if err := os.MkdirAll(filepath.Dir(logPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	store := learning.Open(learning.PathForRuntimeLog(logPath))
+	pathA := filepath.Join(t.TempDir(), "repo-a")
+	pathB := filepath.Join(t.TempDir(), "repo-b")
+	memA := asymptoteobserve.LearningMemoryV1{
+		ID:          "memory-proj-a",
+		CandidateID: "candidate-a",
+		Kind:        asymptoteobserve.LearningMemoryKindDebuggingPattern,
+		Title:       "Project A tip",
+		Body:        "Secret tip for project A only.",
+		Project:     asymptoteobserve.LearningProjectV1{ID: "project-a", Path: pathA},
+	}
+	memB := asymptoteobserve.LearningMemoryV1{
+		ID:          "memory-proj-b",
+		CandidateID: "candidate-b",
+		Kind:        asymptoteobserve.LearningMemoryKindDebuggingPattern,
+		Title:       "Project B tip",
+		Body:        "Secret tip for project B only.",
+		Project:     asymptoteobserve.LearningProjectV1{ID: "project-b", Path: pathB},
+	}
+	for _, m := range []asymptoteobserve.LearningMemoryV1{memA, memB} {
+		if err := store.PutMemory(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	server := New(Options{LogPath: logPath})
+
+	// Project A can fetch its own memory.
+	got, err := server.callTool(t.Context(), callToolParams{Name: "get_memory", Arguments: map[string]interface{}{"id": "memory-proj-a", "project_id": "project-a"}})
+	if err != nil || got.IsError {
+		t.Fatalf("get_memory project-a own memory: err=%v result=%#v", err, got)
+	}
+	if !strings.Contains(got.Content[0].Text, "Project A tip") {
+		t.Fatalf("get_memory project-a: unexpected body: %s", got.Content[0].Text)
+	}
+
+	// Project B cannot see project A's memory: it looks like not found.
+	cross, err := server.callTool(t.Context(), callToolParams{Name: "get_memory", Arguments: map[string]interface{}{"id": "memory-proj-a", "project_id": "project-b"}})
+	if err != nil || !cross.IsError || !strings.Contains(cross.Content[0].Text, "memory not found") {
+		t.Fatalf("get_memory cross-project = %#v, %v; want memory not found", cross, err)
+	}
+
+	// A path alone is resolved to the project that holds it, as search_memory resolves it.
+	for _, path := range []string{pathA, filepath.Join(pathA, "sub", "dir")} {
+		got, err := server.callTool(t.Context(), callToolParams{Name: "get_memory", Arguments: map[string]interface{}{"id": "memory-proj-a", "project": path}})
+		if err != nil || got.IsError || !strings.Contains(got.Content[0].Text, "Project A tip") {
+			t.Fatalf("get_memory project=%s = %#v, %v; want project A's memory", path, got, err)
+		}
+	}
+	for _, path := range []string{pathB, filepath.Join(t.TempDir(), "unknown")} {
+		cross, err := server.callTool(t.Context(), callToolParams{Name: "get_memory", Arguments: map[string]interface{}{"id": "memory-proj-a", "project": path}})
+		if err != nil || !cross.IsError || !strings.Contains(cross.Content[0].Text, "memory not found") {
+			t.Fatalf("get_memory project=%s = %#v, %v; want memory not found", path, cross, err)
+		}
+	}
+}
+
+// get_memory treats a retired memory like a superseded one: it is not returned, so a retired lesson
+// is not handed back to an agent (#1670).
+func TestGetMemoryExcludesRetired(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "endpoint", "logs", "runtime.jsonl")
+	if err := os.MkdirAll(filepath.Dir(logPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	store := learning.Open(learning.PathForRuntimeLog(logPath))
+	path := filepath.Join(t.TempDir(), "repo")
+	if err := store.PutMemory(asymptoteobserve.LearningMemoryV1{
+		ID:            "memory-retired",
+		CandidateID:   "candidate-r",
+		Kind:          asymptoteobserve.LearningMemoryKindDebuggingPattern,
+		Title:         "Retired tip",
+		Body:          "No longer current.",
+		Project:       asymptoteobserve.LearningProjectV1{ID: "project-r", Path: path},
+		RetiredAt:     "2026-01-01T00:00:00Z",
+		RetiredReason: "obsolete",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	server := New(Options{LogPath: logPath})
+	got, err := server.callTool(t.Context(), callToolParams{Name: "get_memory", Arguments: map[string]interface{}{"id": "memory-retired", "project_id": "project-r"}})
+	if err != nil || !got.IsError || !strings.Contains(got.Content[0].Text, "memory not found") {
+		t.Fatalf("get_memory retired = %#v, %v; want memory not found", got, err)
 	}
 }
 

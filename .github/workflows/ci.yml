@@ -386,9 +386,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS is where beacon-netd runs first, and the only platform where the attribution test
-        # can name the process behind a real socket.
-        os: [ubuntu-latest, macos-latest]
+        # macOS and Windows are where beacon-netd runs, and the platforms where the attribution
+        # test can name the process behind a real socket. The Windows leg also runs the live tests
+        # of the CA directory's access list, the exclusive bind and the service handler.
+        os: [ubuntu-latest, macos-latest, windows-2025]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -402,6 +403,8 @@ jobs:
       # runner's Node.
       - name: Test netproxy
         working-directory: netproxy
+        # bash on every runner, so a failing vet fails the step on Windows too.
+        shell: bash
         run: |
           go vet ./...
           go test -race ./...
@@ -723,6 +726,8 @@ jobs:
       BEACON_SMOKE_REGISTRY: ghcr.io/asymptote-labs
     steps:
       - uses: actions/checkout@v7
+      - name: Check package install settings across platforms
+        run: python3 packaging/test-install-settings-parity.py
       # Not fatal: without a login the pull fails and image.sh builds the image itself.
       - name: Log in to GHCR
         run: echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin || echo "::warning::GHCR login failed; the smoke image will be built locally"
@@ -931,6 +936,7 @@ jobs:
             cli/beacon
             cli/beacon-hooks
             collector-builder/exporter/beaconjsonexporter
+            netproxy
 
       # Cheap, and it runs before anything is built: a syntax error in a packaging script would
       # otherwise surface inside an MSI custom action, where what the user sees is a rollback.
@@ -951,6 +957,12 @@ jobs:
           # Stands in for Entra ID and the Logs Ingestion API in the Sentinel forwarder smoke.
           go build -o sentinel-mock.exe ./internal/endpoint/sentinel/sentinelmock/cmd/sentinel-mock
           if ($LASTEXITCODE -ne 0) { throw "sentinel-mock build failed" }
+          # beacon-netd as the release builds it for Windows: no cgo, which only its launchd socket
+          # on macOS needs.
+          Set-Location ..\..\netproxy
+          $env:CGO_ENABLED = '0'
+          go build -trimpath -ldflags "-s -w" -o beacon-netd.exe ./cmd/beacon-netd
+          if ($LASTEXITCODE -ne 0) { throw "beacon-netd build failed" }
 
       - name: Build the collector
         run: |
@@ -990,6 +1002,7 @@ jobs:
               -HooksExe cli\beacon-hooks\beacon-hooks.exe `
               -CollectorExe collector-builder\beacon-otelcol.exe `
               -VectorExe $env:VECTOR_EXE `
+              -NetdExe netproxy\beacon-netd.exe `
               -OutFile "$env:GITHUB_WORKSPACE\Beacon-$version.msi"
             if (-not (Test-Path -LiteralPath "$env:GITHUB_WORKSPACE\Beacon-$version.msi")) {
               throw "no MSI was produced for $version"
@@ -1039,7 +1052,7 @@ jobs:
         run: |
           $beacon = Join-Path $env:ProgramFiles 'Beacon\bin\beacon.exe'
           if (-not (Test-Path -LiteralPath $beacon)) { throw "beacon.exe is not at $beacon" }
-          foreach ($name in @('beacon-hooks.exe', 'beacon-otelcol.exe', 'vector.exe')) {
+          foreach ($name in @('beacon-hooks.exe', 'beacon-otelcol.exe', 'vector.exe', 'beacon-netd.exe')) {
             $path = Join-Path $env:ProgramFiles "Beacon\bin\$name"
             if (-not (Test-Path -LiteralPath $path)) { throw "$name is missing from the payload" }
           }
@@ -1070,6 +1083,13 @@ jobs:
       - name: The Sentinel forwarder must deliver, keeping its credential private
         timeout-minutes: 6
         run: pwsh -NoProfile -File packaging/windows/smoke-sentinel-forwarder.ps1 -Phase setup -MockExe cli\beacon\sentinel-mock.exe
+
+      # beacon-netd as an administrator sets it up: enable changes the machine's trust and proxy
+      # settings, which the steps below must find kept through an upgrade and put back exactly by
+      # disable and by removing the MSI.
+      - name: beacon-netd must enable, serve its PAC file and be trusted
+        timeout-minutes: 4
+        run: pwsh -NoProfile -File packaging/windows/smoke-netd.ps1 -Phase enable
 
       - name: Upgrading must replace the payload and leave it running
         timeout-minutes: 20
@@ -1147,6 +1167,14 @@ jobs:
       # The restricted log access mode against a real ordinary account on the installed endpoint: its
       # hook reaches the log only through the collector's pipe, stamped as itself; it can neither read
       # nor append to the log; it spools while the collector is stopped; and shared puts it all back.
+      - name: beacon-netd must still be enabled and running after the upgrade
+        timeout-minutes: 3
+        run: pwsh -NoProfile -File packaging/windows/smoke-netd.ps1 -Phase after-upgrade
+
+      - name: beacon-netd's disable must put trust and the registry back exactly
+        timeout-minutes: 4
+        run: pwsh -NoProfile -File packaging/windows/smoke-netd.ps1 -Phase disable
+
       - name: The Sentinel forwarder must come back after the upgrade
         timeout-minutes: 4
         run: pwsh -NoProfile -File packaging/windows/smoke-sentinel-forwarder.ps1 -Phase after-upgrade
@@ -1207,7 +1235,7 @@ jobs:
             throw "the BeaconCollector service still exists after uninstall"
           }
 
-          foreach ($name in @('beacon.exe', 'vector.exe')) {
+          foreach ($name in @('beacon.exe', 'vector.exe', 'beacon-netd.exe')) {
             if (Test-Path -LiteralPath (Join-Path $env:ProgramFiles "Beacon\bin\$name")) {
               throw "the payload was not removed: $name is still installed"
             }
@@ -1237,6 +1265,10 @@ jobs:
       - name: Uninstall must remove the Sentinel forwarder service and keep its settings
         timeout-minutes: 2
         run: pwsh -NoProfile -File packaging/windows/smoke-sentinel-forwarder.ps1 -Phase after-uninstall
+
+      - name: Removing the MSI must disable beacon-netd and leave nothing of it
+        timeout-minutes: 2
+        run: pwsh -NoProfile -File packaging/windows/smoke-netd.ps1 -Phase after-uninstall
 
       - name: Stop the Sentinel mock and remove its certificates
         if: always()
@@ -1289,10 +1321,16 @@ jobs:
             @{ LogName = 'Application'; ProviderName = 'BeaconCollector' },
             @{ LogName = 'System'; ProviderName = 'Service Control Manager' }
           )) {
-            Get-WinEvent -FilterHashtable $filter -MaxEvents 25 -ErrorAction SilentlyContinue |
-              Sort-Object TimeCreated |
-              Format-List TimeCreated, ProviderName, Id, Message |
-              Out-String -Width 300 | Write-Output
+            # A provider never registered (BeaconCollector, before the collector has logged) makes
+            # Get-WinEvent throw "The parameter is incorrect", which -ErrorAction does not stop.
+            try {
+              Get-WinEvent -FilterHashtable $filter -MaxEvents 25 -ErrorAction Stop |
+                Sort-Object TimeCreated |
+                Format-List TimeCreated, ProviderName, Id, Message |
+                Out-String -Width 300 | Write-Output
+            } catch {
+              Write-Output "(no $($filter.ProviderName) events: $($_.Exception.Message))"
+            }
           }
           foreach ($name in @('install.log', 'upgrade.log', 'uninstall.log')) {
             $path = Join-Path $env:GITHUB_WORKSPACE $name

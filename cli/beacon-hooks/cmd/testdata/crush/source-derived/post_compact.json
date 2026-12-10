@@ -1,0 +1,7 @@
+{
+  "event": "PostCompact",
+  "hook_event_name": "PostCompact",
+  "session_id": "crush-sess-1",
+  "cwd": "/repo",
+  "trigger": "auto"
+}

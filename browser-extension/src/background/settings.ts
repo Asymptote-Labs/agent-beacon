@@ -46,6 +46,10 @@ export function resolveSettings(stored: unknown): Settings {
   return out;
 }
 
+/** Sites added after the managed policy schema shipped. A managed install captures them only once
+ *  its policy turns them on. */
+const POLICY_OPT_IN_SITES: readonly SiteName[] = ['perplexity_web', 'gemini_web'];
+
 /**
  * Read policy values with the same checks a stored value gets. Chrome already
  * drops values that do not match the schema; this also holds managed values to
@@ -69,6 +73,15 @@ export function resolveManaged(raw: unknown): { patch: Partial<Settings>; locked
       const on = (sites as Record<string, unknown>)[site];
       if (typeof on !== 'boolean') continue;
       patch.sites = { ...(patch.sites ?? {}), [site]: on } as Settings['sites'];
+      locked.push(`sites.${site}`);
+    }
+  }
+  // A fleet under policy does not start capturing a site added after its policy was written: until
+  // an administrator names the site, it stays off and locked.
+  if (Object.keys(m).length > 0) {
+    for (const site of POLICY_OPT_IN_SITES) {
+      if (locked.includes(`sites.${site}`)) continue;
+      patch.sites = { ...(patch.sites ?? {}), [site]: false } as Settings['sites'];
       locked.push(`sites.${site}`);
     }
   }

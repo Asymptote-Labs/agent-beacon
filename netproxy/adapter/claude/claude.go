@@ -200,7 +200,7 @@ func source(x *proxy.Exchange) adapter.Source {
 // is inside it, otherwise claude.ai in a browser (or anything else that loads the site).
 func Source(host string, peer proxy.Peer) adapter.Source {
 	harness := "claude_web"
-	if attribution.App(peer.Executable) == "Claude" {
+	if attribution.App(peer) == "Claude" {
 		harness = "claude_desktop"
 	}
 	return adapter.Source{Harness: harness, Provider: "anthropic", Host: host, Peer: peer}

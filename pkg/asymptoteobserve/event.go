@@ -787,10 +787,11 @@ type DestinationInfo struct {
 	Status string `json:"status,omitempty"`
 }
 
-// UserAgentInfo identifies the user agent (for browser-sourced events, the browser)
-// that produced an event, in the OpenTelemetry and ECS `user_agent.*` shape. Name is
-// what the agent claims to be, e.g. "Microsoft Edge", "Brave", or "Chromium", and
-// Version is its version as reported (the browser extension sends the major version).
+// UserAgentInfo identifies the user agent (for browser-sourced events, the browser; for
+// an agent an IDE ran, the IDE, such as OrcaUserAgentName) that produced an event, in the
+// OpenTelemetry and ECS `user_agent.*` shape. Name is what the agent claims to be, e.g.
+// "Microsoft Edge", "Brave", or "Chromium", and Version is its version as reported (the
+// browser extension sends the major version).
 // It is metadata rather than content, so it survives metadata-only retention.
 type UserAgentInfo struct {
 	Name    string `json:"name,omitempty"`
@@ -902,6 +903,7 @@ type Event struct {
 	Run           *RunInfo               `json:"run,omitempty"`
 	Session       *SessionInfo           `json:"session,omitempty"`
 	Handoff       *HandoffInfo           `json:"handoff,omitempty"`
+	Meeting       *MeetingInfo           `json:"meeting,omitempty"`
 	Share         *ShareInfo             `json:"share,omitempty"`
 	Trace         *TraceInfo             `json:"trace,omitempty"`
 	JSONRPC       *JSONRPCInfo           `json:"jsonrpc,omitempty"`

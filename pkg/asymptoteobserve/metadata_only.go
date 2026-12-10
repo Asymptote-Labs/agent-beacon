@@ -5,8 +5,8 @@ import "reflect"
 // StripToMetadata removes from ev every field Beacon Cloud's Metadata-only forwarding removes: the
 // prompt's text, the message, raw, command output, the file diff, gen_ai input, output and system
 // instructions, a tool's description, definitions, call arguments and result, retrieval queries and
-// documents, an evaluation's explanation, an agent's description, stop sequences, and approval and
-// policy reasons. What stays is the metadata that forwarding keeps: identifiers, names, paths, the
+// documents, an evaluation's explanation, an agent's description, stop sequences, approval and
+// policy reasons, and a meeting's title and participants. What stays is the metadata that forwarding keeps: identifiers, names, paths, the
 // command line, decisions, model and token usage. A content marker the event carries is rewritten to
 // say so (retention metadata, not included, redacted). digest decides what happens to the digests,
 // sizes and event id that stay (MetadataDigest; nil is plain): keyed or omitted, they no longer
@@ -37,6 +37,13 @@ func StripToMetadata(ev *Event, digest *MetadataDigest) {
 		command := *ev.Command
 		command.Output = ""
 		ev.Command = &command
+	}
+	if ev.Meeting != nil {
+		// The meeting's id stays; its title and who was in it are what people wrote.
+		meeting := *ev.Meeting
+		meeting.Title = ""
+		meeting.Participants = nil
+		ev.Meeting = nonZeroOrNil(meeting)
 	}
 	if ev.File != nil {
 		file := *ev.File

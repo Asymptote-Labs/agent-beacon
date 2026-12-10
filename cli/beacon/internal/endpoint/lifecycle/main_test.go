@@ -40,6 +40,7 @@ func TestMain(m *testing.M) {
 	sentinelForwarderStatus = func() sentinel.Status { return sentinel.Status{} }
 	reconcileNetd = func(string, bool) (netd.ReconcileResult, error) { return netd.ReconcileResult{Skipped: true}, nil }
 	removeNetd = func() error { return nil }
+	suspendNetd = func() error { return nil }
 	netdStatus = func() netd.Status { return netd.Status{} }
 	// Status must not depend on whether the machine running the tests has a system config.
 	systemDashboardDisabled = func() (bool, error) { return false, nil }

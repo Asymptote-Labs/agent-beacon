@@ -181,6 +181,7 @@
                       "runtimes/cline",
                       "runtimes/codex-cli",
                       "runtimes/cortex-code",
+                      "runtimes/crush",
                       "runtimes/cursor",
                       "runtimes/deepseek-harness",
                       "runtimes/devin",
@@ -193,6 +194,7 @@
                       "runtimes/grok-build",
                       "runtimes/harness2",
                       "runtimes/junie-cli",
+                      "runtimes/kilo-code",
                       "runtimes/kimi-code",
                       "runtimes/kiro",
                       "runtimes/mistral-vibe",
@@ -200,11 +202,14 @@
                       "runtimes/oh-my-pi",
                       "runtimes/opencode",
                       "runtimes/openhands",
+                      "runtimes/orca",
                       "runtimes/pi",
                       "runtimes/prime-agent",
                       "runtimes/qwen-code",
                       "runtimes/senpi",
-                      "runtimes/vscode"
+                      "runtimes/vscode",
+                      "runtimes/zed-agent",
+                      "runtimes/warp"
                     ]
                   },
                   {
@@ -225,7 +230,9 @@
                   "runtimes/browser-extension-chromium",
                   "runtimes/claude-web",
                   "runtimes/network-proxy",
-                  "runtimes/chatgpt-web"
+                  "runtimes/chatgpt-web",
+                  "runtimes/gemini-web",
+                  "runtimes/perplexity-web"
                 ]
               },
               {
@@ -369,6 +376,7 @@
                   "cli/endpoint-opencode",
                   "cli/endpoint-claude",
                   "cli/endpoint-codex",
+                  "cli/endpoint-kilo",
                   "cli/endpoint-pi",
                   "cli/endpoint-cline",
                   "cli/endpoint-cursor",
@@ -381,6 +389,8 @@
                   "cli/endpoint-dsh",
                   "cli/endpoint-fx",
                   "cli/endpoint-harness2",
+                  "cli/endpoint-zed",
+                  "cli/endpoint-warp",
                   "cli/endpoint-spool",
                   "cli/endpoint-traces",
                   "cli/endpoint-proxy",
@@ -444,6 +454,7 @@
               "cli/packages",
               "cli/handoff",
               "cli/share",
+              "cli/tail",
               "cli/feedback",
               "cli/lenses",
               "cli/git",

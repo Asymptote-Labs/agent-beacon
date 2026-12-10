@@ -1,14 +1,16 @@
 {
   "manifest_version": 3,
   "name": "Agent Beacon — Browser Collector",
-  "version": "0.2.0",
-  "description": "Relays LLM chat telemetry (Claude, ChatGPT) into the local Agent Beacon pipeline.",
+  "version": "0.4.0",
+  "description": "Relays LLM chat telemetry (Claude, ChatGPT, Perplexity, Gemini) into the local Agent Beacon pipeline.",
   "update_url": "https://github.com/Asymptote-Labs/agent-beacon/releases/download/ext-updates/updates.xml",
   "permissions": ["storage", "alarms"],
   "host_permissions": [
     "https://claude.ai/*",
     "https://chatgpt.com/*",
     "https://chat.openai.com/*",
+    "https://www.perplexity.ai/*",
+    "https://gemini.google.com/*",
     "http://127.0.0.1/*",
     "http://localhost/*"
   ],
@@ -25,13 +27,13 @@
   "options_page": "options.html",
   "content_scripts": [
     {
-      "matches": ["https://claude.ai/*", "https://chatgpt.com/*", "https://chat.openai.com/*"],
+      "matches": ["https://claude.ai/*", "https://chatgpt.com/*", "https://chat.openai.com/*", "https://www.perplexity.ai/*", "https://gemini.google.com/*"],
       "js": ["interceptor.js"],
       "run_at": "document_start",
       "world": "MAIN"
     },
     {
-      "matches": ["https://claude.ai/*", "https://chatgpt.com/*", "https://chat.openai.com/*"],
+      "matches": ["https://claude.ai/*", "https://chatgpt.com/*", "https://chat.openai.com/*", "https://www.perplexity.ai/*", "https://gemini.google.com/*"],
       "js": ["content.js"],
       "run_at": "document_start",
       "world": "ISOLATED"

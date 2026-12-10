@@ -9,6 +9,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// program is the process's program path (see executable) and no package: macOS has none.
+func program(pid int, _ func() bool) (path, pkg string) { return executable(pid), "" }
+
 // executable reads a process's program path from kern.procargs2, which ps(1) reads: the argument
 // count, then the path the program was executed from. It is readable for the caller's own
 // processes, and for every process as root.

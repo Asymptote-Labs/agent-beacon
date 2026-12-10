@@ -50,6 +50,7 @@ var autoEndpointTargets = map[string]autoEndpointTarget{
 	"antigravity_cli":  {Hooks: []string{"antigravity"}},
 	"copilot_cli":      {Skip: "its OTLP endpoint is managed through the Copilot CLI launch environment"},
 	"opencode":         {Hooks: []string{"opencode"}},
+	"kilo_code":        {Hooks: []string{"kilo"}},
 	"cline":            {Hooks: []string{"cline"}},
 	"pi_cli":           {Hooks: []string{"pi"}},
 	"omp":              {Hooks: []string{"omp"}},
@@ -59,6 +60,8 @@ var autoEndpointTargets = map[string]autoEndpointTarget{
 	"omo_senpi":        {Hooks: []string{"omo"}},
 	"amp":              {Hooks: []string{"amp"}},
 	"vercel_fx":        {Skip: "collection is enabled by running `beacon endpoint fx sync`"},
+	"zed_agent":        {Skip: "Zed's built-in agent exposes no hook or OTLP surface; collection is enabled by running `beacon endpoint zed sync`"},
+	"warp":             {Skip: "collection is enabled by running `beacon endpoint warp sync`"},
 	"deepseek_harness": {Hooks: []string{"dsh"}},
 	"qwen_code":        {Hooks: []string{"qwen"}},
 	"kimi_code":        {Hooks: []string{"kimi"}},
@@ -66,6 +69,7 @@ var autoEndpointTargets = map[string]autoEndpointTarget{
 	"auggie":           {Hooks: []string{"auggie"}},
 	"mistral_vibe":     {Hooks: []string{"vibe"}},
 	"junie_cli":        {Hooks: []string{"junie"}},
+	"crush":            {Hooks: []string{"crush"}},
 	"kiro":             {Hooks: []string{"kiro"}},
 	"goose":            {Hooks: []string{"goose"}},
 	"muse_code":        {Hooks: []string{"muse"}},
@@ -107,6 +111,13 @@ var harnessTargets = []harnessTarget{
 	{name: "cursor", endpointKind: endpointTargetHook, endpointAliases: []string{"cursor"}, hookAliases: []string{"cursor"}},
 	{name: "factory", endpointKind: endpointTargetHook, endpointAliases: []string{"factory", "droid"}, hookAliases: []string{"factory", "droid"}},
 	{name: "opencode", endpointKind: endpointTargetHook, endpointAliases: []string{"opencode"}, hookAliases: []string{"opencode"}},
+	// Kilo Code. "kilo" is the binary and the --platform value; "kilo-code" and "kilo_code" are
+	// the product's name and the canonical harness name events are written under, so a row read
+	// out of the runtime log and passed back to --harness resolves to the runtime it names.
+	// "kilocode" is the npm package's name. Bare "kilo code" with a space is deliberately not an
+	// alias here: it is what NormalizeHarnessName maps for event attribution, and a flag value
+	// with a space is a quoting accident waiting to happen.
+	{name: "kilo", endpointKind: endpointTargetHook, endpointAliases: []string{"kilo", "kilo-code", "kilo_code", "kilocode"}, hookAliases: []string{"kilo", "kilo-code", "kilo_code", "kilocode"}},
 	{name: "cline", endpointKind: endpointTargetHook, endpointAliases: []string{"cline"}, hookAliases: []string{"cline"}},
 	// pi_cli is accepted alongside pi because it is the canonical harness name events are written
 	// under, so anyone reading a Pi row out of the runtime log and passing it back to a --harness
@@ -208,6 +219,10 @@ var harnessTargets = []harnessTarget{
 	// "junie_cli" are the product's name and the canonical harness name events are written under,
 	// so a row read out of the runtime log resolves back to this install. Bare "jetbrains" is not
 	// an alias: it names the vendor of several AI products, not this agent.
+	// Charm's Crush. "crush" is the binary, the --platform value and the canonical harness name;
+	// "charm-crush" is how it is told apart from the ordinary word. Bare "charm" is not an alias:
+	// Charm ships many other tools.
+	{name: "crush", endpointKind: endpointTargetHook, endpointAliases: []string{"crush", "charm-crush"}, hookAliases: []string{"crush", "charm-crush"}},
 	{name: "junie", endpointKind: endpointTargetHook, endpointAliases: []string{"junie", "junie-cli", "junie_cli", "jetbrains-junie"}, hookAliases: []string{"junie", "junie-cli", "junie_cli", "jetbrains-junie"}},
 	// OpenClaw Gateway. One row, and it is the plugin row: `--harness openclaw` installs the
 	// Beacon-managed plugin, which is the path that collects the agent's work. The gateway's other

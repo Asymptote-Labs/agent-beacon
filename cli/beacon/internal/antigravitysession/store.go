@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -35,21 +36,65 @@ type Store struct {
 	DBPath string
 }
 
-// DefaultBrainDir is the first of Antigravity's default brain directories. NewStores reads both
-// ~/.gemini/antigravity-cli/brain and ~/.gemini/antigravity/brain by default.
+// DefaultBrainDir is the first of Antigravity's default brain directories. NewStores reads
+// ~/.gemini/antigravity-cli/brain, ~/.gemini/antigravity/brain and Orca's agy slots by default.
 func DefaultBrainDir() string {
 	return DefaultBrainDirs()[0]
 }
 
-// DefaultBrainDirs are the brain directories used by Antigravity CLI installations.
+// DefaultBrainDirs are the brain directories used by Antigravity CLI installations, followed by
+// those of the agy conversations Orca's native chat runs (orcaBrainDirs).
 func DefaultBrainDirs() []string {
 	home, err := os.UserHomeDir()
 	if err != nil || strings.TrimSpace(home) == "" {
 		home = "."
 	}
-	return []string{
+	return append([]string{
 		filepath.Join(home, ".gemini", "antigravity-cli", "brain"),
 		filepath.Join(home, ".gemini", "antigravity", "brain"),
+	}, orcaBrainDirs(home)...)
+}
+
+// orcaBrainDirs are the brain directories of the agy conversations Orca's native chat runs. Orca
+// starts each chat's `agy acp` with an --app-data-dir slot of its own, <userData>/agy-sessions/<slot>
+// (or <gemini dir>/sessions/<slot> on Windows when userData is on another drive), which holds the
+// slot's brain directory and conversation_summaries.db. Only slots with a brain directory are
+// listed, in slot-name order, so a conversation in two slots is read from the same one every sweep.
+func orcaBrainDirs(home string) []string {
+	var dirs []string
+	for _, root := range []string{
+		filepath.Join(orcaUserDataDir(home), "agy-sessions"),
+		filepath.Join(home, ".gemini", "sessions"),
+	} {
+		entries, _ := sessionfs.ReadDir(root)
+		for _, entry := range entries {
+			if !entry.IsDir() {
+				continue
+			}
+			brain := filepath.Join(root, entry.Name(), "brain")
+			if info, err := sessionfs.Stat(brain); err == nil && info.IsDir() {
+				dirs = append(dirs, brain)
+			}
+		}
+	}
+	return dirs
+}
+
+// orcaUserDataDir is Orca's Electron userData directory, named after its app name, orca.
+func orcaUserDataDir(home string) string {
+	switch runtime.GOOS {
+	case "darwin":
+		return filepath.Join(home, "Library", "Application Support", "orca")
+	case "windows":
+		if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" {
+			return filepath.Join(appData, "orca")
+		}
+		return filepath.Join(home, "AppData", "Roaming", "orca")
+	default:
+		if xdg := strings.TrimSpace(os.Getenv("XDG_CONFIG_HOME")); xdg != "" {
+			return filepath.Join(xdg, "orca")
+		}
+		return filepath.Join(home, ".config", "orca")
 	}
 }
 

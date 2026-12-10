@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -23,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/netproxy/ca"
 	obs "github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
@@ -37,7 +39,9 @@ func writeConfig(t *testing.T, c any) string {
 }
 
 func TestConfigRefusesWhatItCannotRunFrom(t *testing.T) {
-	good := map[string]any{"hosts": []string{"claude.ai"}, "ca_dir": "/x/ca", "log_path": "/x/runtime.jsonl", "launchd_socket": "Listener"}
+	// An absolute path on every platform ("/x" is not one on Windows).
+	x := t.TempDir()
+	good := map[string]any{"hosts": []string{"claude.ai"}, "ca_dir": filepath.Join(x, "ca"), "log_path": filepath.Join(x, "runtime.jsonl"), "launchd_socket": "Listener"}
 	c, err := loadConfig(writeConfig(t, good))
 	if err != nil || c.RotateBytes != defaultRotateBytes {
 		t.Fatalf("loadConfig = %+v, %v", c, err)
@@ -171,5 +175,46 @@ func TestInstalledDaemonWritesToTheRuntimeLog(t *testing.T) {
 	}
 	if runtime.GOOS == "darwin" && ev.Harness.ExecutablePath != self {
 		t.Fatalf("bypass attributed to %q, want this test, %s", ev.Harness.ExecutablePath, self)
+	}
+}
+
+// The development build replaces a CA from an earlier run that no longer fits the hosts (a newer
+// build decrypts more); the installed daemon refuses it instead, since the CLI decides which CA is
+// trusted.
+func TestOnlyTheDevelopmentBuildReplacesACAThatNoLongerFits(t *testing.T) {
+	dir := t.TempDir()
+	caDir := filepath.Join(dir, "netd-dev")
+	if _, err := ca.LoadOrCreate(caDir, devCAName, caValidity, []string{"claude.ai"}); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var stderr syncBuffer
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, []string{"-ca-dir", caDir, "-hosts", "claude.ai,chatgpt.com", "-listen", "127.0.0.1:0", "-events", filepath.Join(dir, "events.jsonl")}, io.Discard, &stderr)
+	}()
+	for deadline := time.Now().Add(5 * time.Second); !strings.Contains(stderr.String(), "listening") && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+	}
+	if !strings.Contains(stderr.String(), "replaced the development CA") {
+		cancel()
+		t.Fatalf("the development build did not replace its CA:\n%s", stderr.String())
+	}
+	cancel()
+	<-done
+	matches, _ := filepath.Glob(caDir + ".replaced-*")
+	if len(matches) != 1 {
+		t.Fatalf("old CA set aside as %v", matches)
+	}
+
+	installed := filepath.Join(dir, "installed-ca")
+	if _, err := ca.LoadOrCreate(installed, caName, caValidity, []string{"claude.ai"}); err != nil {
+		t.Fatal(err)
+	}
+	config := writeConfig(t, map[string]any{
+		"hosts": []string{"claude.ai", "chatgpt.com"}, "ca_dir": installed, "log_path": filepath.Join(dir, "runtime.jsonl"), "listen": "127.0.0.1:0",
+	})
+	if err := run(context.Background(), []string{"init", "--config", config}, io.Discard, io.Discard); !errors.Is(err, ca.ErrUnfit) {
+		t.Fatalf("installed init with a CA that does not fit: %v", err)
 	}
 }

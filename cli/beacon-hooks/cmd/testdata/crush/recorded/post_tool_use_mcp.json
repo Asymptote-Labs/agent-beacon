@@ -1,0 +1,1 @@
+{"event":"PostToolUse","hook_event_name":"PostToolUse","session_id":"3d9ef9c6-798e-439b-83e6-a18876d8c841","cwd":"/work/project","tool_name":"mcp__time__get_current_time","tool_input":{"timezone":"UTC"},"tool_use_id":"call_7","tool_response":"{\n  \"timezone\": \"UTC\",\n  \"datetime\": \"2026-12-08T22:39:54+00:00\",\n  \"day_of_week\": \"Tuesday\",\n  \"is_dst\": false\n}"}

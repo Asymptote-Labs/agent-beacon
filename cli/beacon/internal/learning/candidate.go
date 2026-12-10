@@ -244,6 +244,9 @@ func SupersedeCandidate(store *Store, id, replacementMemoryID, reason string) (a
 	if !ok {
 		return asymptoteobserve.LearningCandidateV1{}, fmt.Errorf("replacement memory not found: %s", replacementMemoryID)
 	}
+	if replacement.RetiredAt != "" {
+		return asymptoteobserve.LearningCandidateV1{}, fmt.Errorf("replacement memory %s was retired", replacementMemoryID)
+	}
 	candidate, ok, err := getCandidate(tx, id)
 	if err != nil {
 		return asymptoteobserve.LearningCandidateV1{}, err
@@ -253,6 +256,9 @@ func SupersedeCandidate(store *Store, id, replacementMemoryID, reason string) (a
 	}
 	if candidate.Project.ID != replacement.Project.ID {
 		return asymptoteobserve.LearningCandidateV1{}, fmt.Errorf("replacement memory belongs to a different project")
+	}
+	if candidate.MemoryID != "" && replacement.ID == candidate.MemoryID {
+		return asymptoteobserve.LearningCandidateV1{}, fmt.Errorf("a memory cannot supersede itself")
 	}
 	now := nowString()
 	candidate.State = asymptoteobserve.LearningCandidateStateSuperseded
@@ -279,6 +285,43 @@ func SupersedeCandidate(store *Store, id, replacementMemoryID, reason string) (a
 		return asymptoteobserve.LearningCandidateV1{}, err
 	}
 	return candidate, nil
+}
+
+// RetireMemory marks an approved memory retired, so it is excluded from list, search and MCP like a
+// superseded memory but without naming a replacement, for a memory that is simply wrong or obsolete.
+// The record is kept for history and beacon memory show reports it as retired. Retiring a memory
+// that is already retired keeps its original retirement time and records the new reason.
+func RetireMemory(store *Store, id, reason string) (asymptoteobserve.LearningMemoryV1, error) {
+	db, err := store.db()
+	if err != nil {
+		return asymptoteobserve.LearningMemoryV1{}, err
+	}
+	defer db.Close()
+	tx, err := db.Begin()
+	if err != nil {
+		return asymptoteobserve.LearningMemoryV1{}, err
+	}
+	defer tx.Rollback()
+	memory, ok, err := getMemory(tx, id)
+	if err != nil {
+		return asymptoteobserve.LearningMemoryV1{}, err
+	}
+	if !ok {
+		return asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("memory not found: %s", id)
+	}
+	now := nowString()
+	if memory.RetiredAt == "" {
+		memory.RetiredAt = now
+	}
+	memory.RetiredReason = strings.TrimSpace(reason)
+	memory.UpdatedAt = now
+	if err := putMemory(tx, memory); err != nil {
+		return asymptoteobserve.LearningMemoryV1{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return asymptoteobserve.LearningMemoryV1{}, err
+	}
+	return memory, nil
 }
 
 func candidateKind(eval asymptoteobserve.LearningEvaluationV1) string {

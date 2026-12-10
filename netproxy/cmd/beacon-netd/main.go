@@ -1,9 +1,12 @@
-// Command beacon-netd is Beacon's local network proxy. It decrypts the listed hosts, reads Claude
-// chats from claude.ai traffic, and writes Beacon events.
+// Command beacon-netd is Beacon's local network proxy. It decrypts the listed hosts, reads the chats
+// of the apps it has an adapter for (Claude on claude.ai, ChatGPT on chatgpt.com, Granola's
+// questions about a meeting on stream.api.granola.ai, Perplexity on www.perplexity.ai, Gemini on
+// gemini.google.com and its WebChannel host), and writes Beacon events.
 //
 // Installed, it runs as a root launchd daemon from the settings file `beacon endpoint proxy`
 // writes (`beacon-netd --config <path>`), takes its listening socket from launchd, and appends to
-// the runtime log. `beacon-netd init --config <path>` creates the CA for those settings and prints
+// the runtime log; on Windows it runs as a service, which stops it as SIGTERM does elsewhere.
+// `beacon-netd init --config <path>` creates the CA for those settings and prints
 // where it is, so the CLI can trust it. Without --config it is the development build: flags set
 // everything and events go to a file or stdout.
 package main
@@ -24,12 +27,17 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/netproxy/adapter/chatgpt"
 	"github.com/asymptote-labs/agent-beacon/netproxy/adapter/claude"
+	"github.com/asymptote-labs/agent-beacon/netproxy/adapter/gemini"
+	"github.com/asymptote-labs/agent-beacon/netproxy/adapter/granola"
+	"github.com/asymptote-labs/agent-beacon/netproxy/adapter/perplexity"
 	"github.com/asymptote-labs/agent-beacon/netproxy/attribution"
 	"github.com/asymptote-labs/agent-beacon/netproxy/ca"
 	"github.com/asymptote-labs/agent-beacon/netproxy/emit"
@@ -42,16 +50,27 @@ import (
 const (
 	// defaultHosts are the hosts an adapter reads. Decrypting a host nothing reads would only add
 	// risk.
-	defaultHosts = "claude.ai"
+	defaultHosts = "claude.ai,chatgpt.com"
 	// caValidity is how long a CA is valid for. A CA cannot be used within a day of expiring.
 	caValidity = 2 * 365 * 24 * time.Hour
-	// caName and devCAName are the CA's names in the keychain, for the installed daemon and the
-	// development build.
+	// caName and devCAName are the CA's names among the system's trusted certificates, for the
+	// installed daemon and the development build.
 	caName    = "Beacon Local CA"
 	devCAName = "Beacon Local CA (development)"
 )
 
 func main() {
+	// Run by the Windows service control manager, the daemon stops when the service is stopped,
+	// as it stops on SIGTERM elsewhere.
+	if service, err := runService(func(ctx context.Context) error {
+		return run(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	}); service {
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "beacon-netd:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	err := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
 	stop()
@@ -163,13 +182,31 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		return errors.New("no host to decrypt")
 	}
 	authority, err := ca.LoadOrCreate(cfg.CADir, name, caValidity, hosts.Domains())
+	if errors.Is(err, ca.ErrUnfit) && *configPath == "" {
+		// The development CA from an earlier run no longer fits the hosts (a newer build decrypts
+		// more): set it aside and make one that does. The installed daemon never does this, since
+		// the CLI decides which CA is trusted.
+		aside := cfg.CADir + ".replaced-" + strconv.FormatInt(time.Now().Unix(), 10)
+		if rerr := os.Rename(cfg.CADir, aside); rerr != nil {
+			return err
+		}
+		log.Warn("replaced the development CA, which no longer fits the hosts; remove the old one from your trusted certificates", "old", aside, "reason", err)
+		authority, err = ca.LoadOrCreate(cfg.CADir, name, caValidity, hosts.Domains())
+	}
 	if err != nil {
 		return err
 	}
 
 	names := accountname.NewCache()
 	events := emit.New(emit.Config{Out: out, Names: names.Lookup, Logger: log, Excerpts: excerpts})
-	t := &tap{claude: claude.New(claude.Config{Sink: events, Logger: log}), events: events}
+	t := &tap{
+		claude:     claude.New(claude.Config{Sink: events, Logger: log}),
+		chatgpt:    chatgpt.New(chatgpt.Config{Sink: events, Logger: log}),
+		granola:    granola.New(granola.Config{Sink: events, Logger: log}),
+		perplexity: perplexity.New(perplexity.Config{Sink: events, Logger: log}),
+		gemini:     gemini.New(gemini.Config{Sink: events, Logger: log}),
+		events:     events,
+	}
 	if *trace {
 		t.trace = newPrinter(stderr)
 	}
@@ -178,7 +215,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	l, err := listener(cfg)
+	l, err := listener(ctx, cfg)
 	if err != nil {
 		return err
 	}
@@ -206,11 +243,12 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 }
 
 // listener is the socket launchd holds for the job, when the settings name one, or the configured
-// address otherwise. A named socket that cannot be had is an error, never a reason to bind the port
-// itself: launchd holds that port, and the daemon must not run without it.
-func listener(cfg Config) (net.Listener, error) {
+// address otherwise, bound so that no other program can bind it too (see listen). A named
+// socket that cannot be had is an error, never a reason to bind the port itself: launchd holds that
+// port, and the daemon must not run without it.
+func listener(ctx context.Context, cfg Config) (net.Listener, error) {
 	if cfg.LaunchdSocket == "" {
-		return net.Listen("tcp", cfg.Listen)
+		return listen(ctx, cfg.Listen)
 	}
 	ls, err := launchd.Listeners(cfg.LaunchdSocket)
 	if err != nil {
@@ -227,15 +265,28 @@ func listener(cfg Config) (net.Listener, error) {
 
 // tap hands each exchange to the adapter for its host, and to the trace printer when there is one.
 type tap struct {
-	claude *claude.Adapter
-	events *emit.Writer
-	trace  *printer
+	claude     *claude.Adapter
+	chatgpt    *chatgpt.Adapter
+	granola    *granola.Adapter
+	perplexity *perplexity.Adapter
+	gemini     *gemini.Adapter
+	events     *emit.Writer
+	trace      *printer
 }
 
 func (t *tap) Open(x *proxy.Exchange) proxy.Flow {
 	var f proxy.Flow
-	if x.Host == "claude.ai" {
+	switch x.Host {
+	case "claude.ai":
 		f = t.claude.Open(x)
+	case "chatgpt.com":
+		f = t.chatgpt.Open(x)
+	case granola.Host:
+		f = t.granola.Open(x)
+	case perplexity.Host:
+		f = t.perplexity.Open(x)
+	case gemini.Host, gemini.ChannelHost:
+		f = t.gemini.Open(x)
 	}
 	if t.trace == nil {
 		return f
@@ -251,8 +302,17 @@ func (t *tap) Open(x *proxy.Exchange) proxy.Flow {
 }
 
 func (t *tap) Bypassed(b proxy.Bypass) {
-	if b.Host == "claude.ai" {
+	switch b.Host {
+	case "claude.ai":
 		t.events.Bypassed(claude.Source(b.Host, b.Peer), proxy.DefaultBypassFor)
+	case "chatgpt.com":
+		t.events.Bypassed(chatgpt.Source(b.Host, b.Peer), proxy.DefaultBypassFor)
+	case granola.Host:
+		t.events.Bypassed(granola.Source(b.Host, b.Peer), proxy.DefaultBypassFor)
+	case perplexity.Host:
+		t.events.Bypassed(perplexity.Source(b.Host, b.Peer), proxy.DefaultBypassFor)
+	case gemini.Host, gemini.ChannelHost:
+		t.events.Bypassed(gemini.Source(b.Host, b.Peer), proxy.DefaultBypassFor)
 	}
 	if t.trace != nil {
 		t.trace.Bypassed(b)

@@ -8,6 +8,8 @@ import (
 	"os"
 	"strings"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/claudesession"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/codexsession"
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	endpointhooks "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
 	"github.com/spf13/cobra"
@@ -70,9 +72,10 @@ func runEndpointHooksInstall(cmd *cobra.Command, args []string) error {
 
 // installEndpointHookTargets installs each target in turn and stops at the first error, except
 // that a target refused for a property of the machine rather than a failed write (a DeepSeek
-// Harness that cannot load the hook bridge, a runtime config Beacon cannot parse) is skipped with a
-// warning when it was swept up by --all rather than named. Named explicitly it is an error, and in
-// a sweep it must not abort every target after it.
+// Harness that cannot load the hook bridge, a runtime config Beacon cannot parse, a Muse Code
+// managed hooks slot another tool holds) is skipped with a warning when it was swept up by --all
+// rather than named. Named explicitly it is an error, and in a sweep it must not abort every
+// target after it.
 func installEndpointHookTargets(warnings io.Writer, targets []string, cfg endpointconfig.Config, sweep bool) error {
 	for _, name := range targets {
 		if err := installEndpointHookTarget(name, cfg); err != nil {
@@ -95,6 +98,11 @@ func skipInHookSweep(warnings io.Writer, err error) bool {
 	var unreadable *endpointhooks.UnreadableConfigError
 	if errors.As(err, &unreadable) {
 		fmt.Fprintf(warnings, "Warning: skipped %s: %v\n", unreadable.Runtime, err)
+		return true
+	}
+	var occupied *endpointhooks.MuseManagedHooksOccupiedError
+	if errors.As(err, &occupied) {
+		fmt.Fprintf(warnings, "Warning: skipped Muse Code: %v\n", err)
 		return true
 	}
 	return false
@@ -139,6 +147,9 @@ func installEndpointHookTargetTo(report, notes io.Writer, name string, cfg endpo
 			return err
 		}
 		fmt.Fprintf(report, "Claude Code hooks installed: %s\n", status.SettingsPath)
+		if _, orca := claudesession.InstallConfigDir(""); orca && endpointhooks.Level(endpointOpts.hookLevel) != endpointhooks.LevelProject {
+			fmt.Fprintln(notes, "CLAUDE_CONFIG_DIR here is the profile Orca rebuilds from your own Claude Code config for the account it manages, so Beacon configured your own instead.")
+		}
 	case "codex":
 		status, err := endpointhooks.InstallCodex(endpointhooks.CodexOptions{
 			Level:    endpointhooks.Level(endpointOpts.hookLevel),
@@ -149,6 +160,9 @@ func installEndpointHookTargetTo(report, notes io.Writer, name string, cfg endpo
 			return err
 		}
 		fmt.Fprintf(report, "Codex CLI endpoint hooks installed: %s\n", status.HooksPath)
+		if _, orca, _ := codexsession.InstallHomeDir(""); orca && endpointhooks.Level(endpointOpts.hookLevel) != endpointhooks.LevelProject {
+			fmt.Fprintln(notes, "CODEX_HOME here is the home Orca rebuilds from ~/.codex for the account it manages, so Beacon configured ~/.codex instead.")
+		}
 	case "vscode":
 		status, err := endpointhooks.InstallVSCode(endpointhooks.VSCodeOptions{
 			Level:    endpointhooks.Level(endpointOpts.hookLevel),
@@ -184,6 +198,21 @@ func installEndpointHookTargetTo(report, notes io.Writer, name string, cfg endpo
 		}
 		if status.DefaultPluginPath != "" {
 			fmt.Fprintf(notes, "Beacon's opencode plugin is also at %s, which OpenCode sessions started without OPENCODE_CONFIG_DIR use. OpenCode 1.x sessions started with it load both copies and record each event twice. If every OpenCode session sets OPENCODE_CONFIG_DIR, remove that file.\n", status.DefaultPluginPath)
+		}
+	case "kilo":
+		status, err := endpointhooks.InstallKilo(endpointhooks.KiloOptions{
+			Level:    endpointhooks.Level(endpointOpts.hookLevel),
+			LogPath:  cfg.LogPath,
+			UserMode: cfg.UserMode,
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(report, "Kilo Code plugin installed: %s\n", status.PluginPath)
+		if status.DefaultPluginPath != "" {
+			// Kilo loads plugins from both directories, so a stale default copy would have
+			// double-reported every event; install removed it, and the message says so.
+			fmt.Fprintln(notes, status.Message)
 		}
 	case "cline":
 		status, err := endpointhooks.InstallCline(endpointhooks.ClineOptions{
@@ -360,6 +389,17 @@ func installEndpointHookTargetTo(report, notes io.Writer, name string, cfg endpo
 		// Not confirmed whether a running Auggie session reloads its settings, so say what is
 		// certain to work.
 		fmt.Fprintln(notes, "Auggie CLI: a session already running may keep the hooks it loaded; start a new one to be sure Beacon's run.")
+	case "crush":
+		status, err := endpointhooks.InstallCrush(endpointhooks.CrushOptions{
+			Level:    endpointhooks.Level(endpointOpts.hookLevel),
+			LogPath:  cfg.LogPath,
+			UserMode: cfg.UserMode,
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Fprintf(report, "Crush hooks installed: %s\n", status.ConfigPath)
+		fmt.Fprintln(notes, "Crush: start a new session for the hooks to load. Crush hooks carry no prompt text and no token usage, so prompts and tokens are not recorded on this runtime yet.")
 	case "junie":
 		status, err := endpointhooks.InstallJunie(endpointhooks.JunieOptions{
 			Level:    endpointhooks.Level(endpointOpts.hookLevel),
@@ -614,6 +654,16 @@ func uninstallEndpointHookTarget(name string, cfg endpointconfig.Config) error {
 			return err
 		}
 		fmt.Println(status.Message)
+	case "kilo":
+		status, err := endpointhooks.UninstallKilo(endpointhooks.KiloOptions{
+			Level:    endpointhooks.Level(endpointOpts.hookLevel),
+			LogPath:  cfg.LogPath,
+			UserMode: cfg.UserMode,
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Println(status.Message)
 	case "cline":
 		status, err := endpointhooks.UninstallCline(endpointhooks.ClineOptions{
 			Level:    endpointhooks.Level(endpointOpts.hookLevel),
@@ -716,6 +766,16 @@ func uninstallEndpointHookTarget(name string, cfg endpointconfig.Config) error {
 		fmt.Println(status.Message)
 	case "auggie":
 		status, err := endpointhooks.UninstallAuggie(endpointhooks.AuggieOptions{
+			Level:    endpointhooks.Level(endpointOpts.hookLevel),
+			LogPath:  cfg.LogPath,
+			UserMode: cfg.UserMode,
+		})
+		if err != nil {
+			return err
+		}
+		fmt.Println(status.Message)
+	case "crush":
+		status, err := endpointhooks.UninstallCrush(endpointhooks.CrushOptions{
 			Level:    endpointhooks.Level(endpointOpts.hookLevel),
 			LogPath:  cfg.LogPath,
 			UserMode: cfg.UserMode,
@@ -892,6 +952,12 @@ func runEndpointHooksStatus(cmd *cobra.Command, args []string) error {
 				LogPath:  cfg.LogPath,
 				UserMode: cfg.UserMode,
 			})
+		case "kilo":
+			statuses["kilo"] = endpointhooks.KiloHookStatus(endpointhooks.KiloOptions{
+				Level:    endpointhooks.Level(endpointOpts.hookLevel),
+				LogPath:  cfg.LogPath,
+				UserMode: cfg.UserMode,
+			})
 		case "cline":
 			statuses["cline"] = endpointhooks.ClineHookStatus(endpointhooks.ClineOptions{
 				Level:    endpointhooks.Level(endpointOpts.hookLevel),
@@ -954,6 +1020,12 @@ func runEndpointHooksStatus(cmd *cobra.Command, args []string) error {
 			})
 		case "auggie":
 			statuses["auggie"] = endpointhooks.AuggieHookStatus(endpointhooks.AuggieOptions{
+				Level:    endpointhooks.Level(endpointOpts.hookLevel),
+				LogPath:  cfg.LogPath,
+				UserMode: cfg.UserMode,
+			})
+		case "crush":
+			statuses["crush"] = endpointhooks.CrushHookStatus(endpointhooks.CrushOptions{
 				Level:    endpointhooks.Level(endpointOpts.hookLevel),
 				LogPath:  cfg.LogPath,
 				UserMode: cfg.UserMode,
@@ -1066,6 +1138,10 @@ func runEndpointHooksStatus(cmd *cobra.Command, args []string) error {
 			status := statuses["opencode"].(endpointhooks.OpenCodeStatus)
 			fmt.Printf("opencode plugin: installed=%t path=%s\n", status.Installed, status.PluginPath)
 			fmt.Println(status.Message)
+		case "kilo":
+			status := statuses["kilo"].(endpointhooks.KiloStatus)
+			fmt.Printf("Kilo Code plugin: installed=%t path=%s\n", status.Installed, status.PluginPath)
+			fmt.Println(status.Message)
 		case "cline":
 			status := statuses["cline"].(endpointhooks.ClineStatus)
 			fmt.Printf("Cline plugin: installed=%t path=%s\n", status.Installed, status.PluginPath)
@@ -1122,6 +1198,10 @@ func runEndpointHooksStatus(cmd *cobra.Command, args []string) error {
 		case "auggie":
 			status := statuses["auggie"].(endpointhooks.AuggieStatus)
 			fmt.Printf("Auggie CLI hooks: installed=%t path=%s\n", status.Installed, status.SettingsPath)
+			fmt.Println(status.Message)
+		case "crush":
+			status := statuses["crush"].(endpointhooks.CrushStatus)
+			fmt.Printf("Crush hooks: installed=%t state=%s path=%s\n", status.Installed, status.State, status.ConfigPath)
 			fmt.Println(status.Message)
 		case "junie":
 			status := statuses["junie"].(endpointhooks.JunieStatus)

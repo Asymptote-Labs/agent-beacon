@@ -1,0 +1,1 @@
+{"event":"PostToolUse","hook_event_name":"PostToolUse","session_id":"3d9ef9c6-798e-439b-83e6-a18876d8c841","cwd":"/work/project","tool_name":"write","tool_input":{"file_path":"notes.txt","content":"beacon recording\n"},"tool_use_id":"call_2","tool_response":"\u003cresult\u003e\nFile successfully written: /work/project/notes.txt\n\u003c/result\u003e"}

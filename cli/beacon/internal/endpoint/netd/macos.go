@@ -13,8 +13,28 @@ import (
 	"strings"
 )
 
-// networkServices lists the enabled network services, as networksetup names them.
-func networkServices() ([]string, error) {
+// macOS is the platform on macOS. Its proxy targets are the enabled network services, whose
+// settings it reads and changes with networksetup (and scutil, for what networksetup cannot), and
+// it trusts the CA in the System keychain with security. It builds on every OS, so tests run it
+// against fake commands anywhere; platformFor chooses it only on macOS.
+type macOS struct{}
+
+func (macOS) text() platformText {
+	return platformText{
+		noTargets:  "this Mac has no enabled network service to point at beacon-netd",
+		conflicts:  "beacon-netd cannot share these network services with another proxy, so nothing was changed: ",
+		conflict:   func(target, why string) string { return fmt.Sprintf("%q %s", target, why) },
+		noneTook:   "no network service took the proxy configuration: ",
+		lost:       "these network services no longer use it: ",
+		enableHint: "run `sudo beacon endpoint proxy enable --system` to restore",
+	}
+}
+
+// systemKeychain holds the CA.
+const systemKeychain = "/Library/Keychains/System.keychain"
+
+// proxyTargets lists the enabled network services, as networksetup names them.
+func (macOS) proxyTargets() ([]string, error) {
 	out, err := run("networksetup", "-listallnetworkservices")
 	if err != nil {
 		return nil, fmt.Errorf("networksetup -listallnetworkservices: %v: %s", err, strings.TrimSpace(out))
@@ -32,38 +52,8 @@ func networkServices() ([]string, error) {
 	return services, nil
 }
 
-// proxySettings is one network service's proxy configuration.
-type proxySettings struct {
-	autoURL     string
-	autoEnabled bool
-	web         bool // HTTP proxy
-	secureWeb   bool // HTTPS proxy
-	socks       bool
-	discovery   bool // automatic proxy discovery (WPAD)
-}
-
-// ours reports whether the service already points at beacon-netd's PAC file.
-func (p proxySettings) ours() bool { return p.autoEnabled && p.autoURL == PACURL() }
-
-// conflict names the other proxy a service uses, or is "" when beacon-netd can take it.
-func (p proxySettings) conflict() string {
-	switch {
-	case p.autoEnabled && !p.ours():
-		return "uses the proxy configuration at " + p.autoURL
-	case p.web:
-		return "uses an HTTP proxy"
-	case p.secureWeb:
-		return "uses an HTTPS proxy"
-	case p.socks:
-		return "uses a SOCKS proxy"
-	case p.discovery:
-		return "discovers its proxy automatically"
-	}
-	return ""
-}
-
 // readProxy reads a service's proxy configuration with networksetup.
-func readProxy(service string) (proxySettings, error) {
+func (macOS) readProxy(service string) (proxySettings, error) {
 	var p proxySettings
 	auto, err := networksetup("-getautoproxyurl", service)
 	if err != nil {
@@ -112,7 +102,7 @@ func networksetup(flag, service string) (map[string]string, error) {
 }
 
 // setPAC points a service's automatic proxy configuration at beacon-netd, which also turns it on.
-func setPAC(service string) error {
+func (macOS) setPAC(service string) error {
 	if out, err := run("networksetup", "-setautoproxyurl", service, PACURL()); err != nil {
 		return fmt.Errorf("networksetup -setautoproxyurl %q: %v: %s", service, err, strings.TrimSpace(out))
 	}
@@ -122,7 +112,7 @@ func setPAC(service string) error {
 // restorePAC puts back a service's automatic proxy configuration as Enable found it. A service that
 // had no address keeps beacon-netd's, switched off, because networksetup refuses an empty one;
 // clearPACURLs removes it.
-func restorePAC(service string, prior PriorProxy) error {
+func (macOS) restorePAC(service string, prior PriorProxy) error {
 	if prior.URL != "" {
 		if out, err := run("networksetup", "-setautoproxyurl", service, prior.URL); err != nil {
 			return fmt.Errorf("networksetup -setautoproxyurl %q: %v: %s", service, err, strings.TrimSpace(out))
@@ -138,9 +128,13 @@ func restorePAC(service string, prior PriorProxy) error {
 	return nil
 }
 
+// restoreLeftover has nothing to do on macOS: a service that no longer points at the PAC file holds
+// nothing else of Enable's, and clearPACURLs removes the address left on it.
+func (macOS) restoreLeftover(string, PriorProxy) error { return nil }
+
 // clearPACURLs removes beacon-netd's PAC address from every network service whose automatic proxy
 // configuration is off, by editing the network preferences with scutil.
-func clearPACURLs() error {
+func (macOS) clearPACURLs() error {
 	ids, err := servicesKeepingPACURL()
 	if err != nil {
 		return fmt.Errorf("finding network services that keep beacon-netd's proxy address: %w", err)
@@ -271,7 +265,7 @@ func plistChildren(d *xml.Decoder, each func(xml.StartElement) error) error {
 
 // trustCA adds the CA to the System keychain, trusted as a root for TLS servers only. macOS asks the
 // person at the Mac to approve the change, which is why only Enable does it.
-func trustCA(cert string) error {
+func (macOS) trustCA(cert string) error {
 	if out, err := run("security", "add-trusted-cert", "-d", "-r", "trustRoot", "-p", "ssl", "-k", systemKeychain, cert); err != nil {
 		return fmt.Errorf("trusting beacon-netd's CA: security add-trusted-cert: %v: %s", err, strings.TrimSpace(out))
 	}
@@ -284,7 +278,7 @@ func trustCA(cert string) error {
 //
 // When the trust setting cannot be removed, the certificate is kept too, so that trying again can
 // still name it.
-func untrustCA(ca CA) error {
+func (macOS) untrustCA(ca CA) error {
 	if ca.Cert != "" {
 		if _, err := os.Stat(ca.Cert); err == nil {
 			if out, err := run("security", "remove-trusted-cert", "-d", ca.Cert); err != nil && !notFound(out) {
@@ -308,7 +302,7 @@ func notFound(out string) bool {
 
 // caTrusted reports whether the CA is in the System keychain with an admin trust setting. Both
 // reads work without root.
-func caTrusted(sha1 string) (bool, error) {
+func (macOS) caTrusted(sha1 string) (bool, error) {
 	if sha1 == "" {
 		return false, nil
 	}

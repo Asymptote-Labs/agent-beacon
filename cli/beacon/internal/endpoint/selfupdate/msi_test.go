@@ -34,6 +34,8 @@ type msiFixture struct {
 	// installErr, keyed by "/i" or "/x" and the step, is what msiexec exits with.
 	fail  map[string]error
 	calls []string
+	// properties are the public properties each call set, keyed like calls.
+	properties map[string][]string
 }
 
 func newMSIFixture(t *testing.T) *msiFixture {
@@ -51,7 +53,8 @@ func newMSIFixture(t *testing.T) *msiFixture {
 			"download":         "beacon version 1.3.41 (abc) built on today, enterprise edition",
 			"rollback-package": "beacon version 1.3.40 (abc) built on today",
 		},
-		fail: map[string]error{},
+		fail:       map[string]error{},
+		properties: map[string][]string{},
 	}
 	a := NewApplier("1.3.40")
 	a.StageDir = t.TempDir()
@@ -67,6 +70,11 @@ func newMSIFixture(t *testing.T) *msiFixture {
 		t.Fatal(err)
 	}
 	a.run = func(_ context.Context, name string, args ...string) (string, error) {
+		if name == bin && len(args) > 0 && args[0] == "endpoint" {
+			call := "beacon " + strings.Join(args, " ")
+			f.calls = append(f.calls, call)
+			return "", f.fail[call]
+		}
 		if name == bin {
 			data, err := os.ReadFile(bin)
 			return string(data), err
@@ -74,11 +82,12 @@ func newMSIFixture(t *testing.T) *msiFixture {
 		if !strings.Contains(name, "msiexec") {
 			return "", errors.New("ran " + name)
 		}
-		if len(args) != 6 || args[2] != "/qn" || args[3] != "/norestart" || args[4] != "/l*v" || !strings.HasPrefix(filepath.Base(args[5]), "msiexec-") {
+		if len(args) < 6 || args[2] != "/qn" || args[3] != "/norestart" || args[4] != "/l*v" || !strings.HasPrefix(filepath.Base(args[5]), "msiexec-") {
 			return "", errors.New("unexpected msiexec arguments: " + strings.Join(args, " "))
 		}
 		op, pkg := args[0], filepath.Base(args[1])
 		f.calls = append(f.calls, op+" "+pkg)
+		f.properties[op+" "+pkg] = args[6:]
 		failure := f.fail[op+" "+pkg]
 		if failure != nil && exitCode(failure) != msiSuccessRebootRequired {
 			return "", failure
@@ -164,9 +173,110 @@ func TestInstallPackageRollsAnMSIBackByReinstallingThePreviousOne(t *testing.T) 
 	if !slices.Equal(f.calls, want) {
 		t.Fatalf("msiexec calls = %v, want %v", f.calls, want)
 	}
+	// The removal tells the package's uninstall step it is a rollback, so what the endpoint has
+	// enabled stays for the reinstall; the installs are plain.
+	for call, want := range map[string][]string{
+		"/i download.msi":         {},
+		"/x download.msi":         {"BEACON_ROLLBACK=1"},
+		"/i rollback-package.msi": {},
+	} {
+		if got := f.properties[call]; !slices.Equal(got, want) {
+			t.Fatalf("%s set %v, want %v", call, got, want)
+		}
+	}
 	if got := f.installed(t); got != "beacon version 1.3.40 (abc) built on today" {
 		t.Fatalf("installed after rollback = %q", got)
 	}
+}
+
+// The rollback's removal keeps beacon-netd enabled for the reinstall. When the reinstall fails with
+// no Beacon package left, beacon-netd is disabled with the beacon.exe that is left rather than leave
+// its CA trusted and the machine-wide proxy set with nothing to undo them. While a package is still
+// installed (the removal failed, or found nothing because Windows Installer rolled the failed
+// upgrade back and kept the previous product) beacon-netd is the consented one and stays.
+func TestInstallPackageDisablesNetdWhenTheReinstallFailsWithNoPackageLeft(t *testing.T) {
+	disable := "beacon endpoint proxy disable --system"
+	// rollbackFails is a failed update, run by the installed beacon.exe as the updater is, whose
+	// reinstall fails too; with removed, the rollback's removal deletes beacon.exe, as removing the
+	// last Beacon package does.
+	rollbackFails := func(t *testing.T, removed bool) *msiFixture {
+		f := newMSIFixture(t)
+		bin := f.a.installedWindowsBeacon()
+		f.a.executable = func() (string, error) { return bin, nil }
+		f.reports["download"] = "beacon version 1.3.41 (abc) built on today"
+		f.a.RollbackPackage = &f.public
+		f.fail["/i rollback-package.msi"] = exitStatus(1603)
+		run := f.a.run
+		f.a.run = func(ctx context.Context, name string, args ...string) (string, error) {
+			out, err := run(ctx, name, args...)
+			if removed && len(args) > 0 && args[0] == "/x" {
+				_ = os.Remove(f.a.installedWindowsBeacon())
+			}
+			return out, err
+		}
+		return f
+	}
+	// What the rollback could not do is in the failure record, beside the update's own error.
+	failureRecord := func(t *testing.T, f *msiFixture) string {
+		t.Helper()
+		return string(mustRead(t, filepath.Join(f.a.StageDir, "last_failure.json")))
+	}
+	install := func(t *testing.T, f *msiFixture) {
+		t.Helper()
+		if res, err := f.a.InstallPackage(context.Background(), f.enterprise); err == nil || res.RolledBack {
+			t.Fatalf("err = %v, result = %+v", err, res)
+		}
+	}
+
+	t.Run("package removed", func(t *testing.T) {
+		f := rollbackFails(t, true)
+		install(t, f)
+		want := []string{"/i download.msi", "/x download.msi", "/i rollback-package.msi", disable}
+		if !slices.Equal(f.calls, want) {
+			t.Fatalf("calls = %v, want %v", f.calls, want)
+		}
+	})
+	t.Run("previous product already taken, nothing to remove", func(t *testing.T) {
+		f := rollbackFails(t, true)
+		f.fail["/x download.msi"] = exitStatus(msiUnknownProduct)
+		install(t, f)
+		if !slices.Contains(f.calls, disable) {
+			t.Fatalf("beacon-netd was left enabled with no package: %v", f.calls)
+		}
+	})
+	t.Run("disable fails", func(t *testing.T) {
+		f := rollbackFails(t, true)
+		f.fail[disable] = exitStatus(1)
+		install(t, f)
+		if diag := failureRecord(t, f); !strings.Contains(diag, "beacon-netd may still be enabled") {
+			t.Fatalf("diagnostic = %s, want a disable that failed named", diag)
+		}
+	})
+	t.Run("no beacon.exe left", func(t *testing.T) {
+		// This process runs from somewhere else, since cleaned up, so nothing was moved aside.
+		f := rollbackFails(t, true)
+		f.a.executable = func() (string, error) { return filepath.Join(t.TempDir(), "gone.exe"), nil }
+		install(t, f)
+		if diag := failureRecord(t, f); !strings.Contains(diag, "no beacon.exe is left to disable it") {
+			t.Fatalf("diagnostic = %s, want beacon-netd named as possibly still enabled", diag)
+		}
+	})
+	t.Run("previous product kept, nothing to remove", func(t *testing.T) {
+		f := rollbackFails(t, false)
+		f.fail["/x download.msi"] = exitStatus(msiUnknownProduct)
+		install(t, f)
+		if slices.Contains(f.calls, disable) {
+			t.Fatalf("disabled beacon-netd though a Beacon package is still installed: %v", f.calls)
+		}
+	})
+	t.Run("removal failed", func(t *testing.T) {
+		f := rollbackFails(t, false)
+		f.fail["/x download.msi"] = exitStatus(1603)
+		install(t, f)
+		if slices.Contains(f.calls, disable) {
+			t.Fatalf("disabled beacon-netd though the failed package was not removed: %v", f.calls)
+		}
+	})
 }
 
 // When msiexec itself fails, the failed package may not be installed at all (1605 on removal), and

@@ -4,8 +4,9 @@
 conversations desktop AI apps (Claude desktop, Granola, and AI chat sites in any browser) have
 with their servers, for apps that offer Beacon no hooks, plugin or session store to read.
 
-It reads Claude chats, from the Claude desktop app and from claude.ai in a browser, and writes
-Beacon events. Installed, it runs as a root launchd daemon from a settings file and appends to
+It reads Claude chats, from the Claude desktop app and from claude.ai in a browser, ChatGPT
+chats, from the ChatGPT desktop app and from chatgpt.com in a browser, Granola's questions about a
+meeting, and Perplexity and Gemini in a browser, and writes Beacon events. Installed, it runs as a root launchd daemon from a settings file and appends to
 Beacon's runtime log; run by hand, it is a development build that writes events to a file or
 stdout.
 
@@ -21,8 +22,9 @@ stdout.
 - **Decryption.** For a listed host the proxy completes the app's TLS handshake itself, with a
   certificate signed on the spot by a certificate authority created on this machine (`ca/`), and
   opens its own TLS connection to the real host. The app accepts that certificate only because
-  macOS has been told to trust the local CA. The CA key stays in a directory only its owner can
-  read. The CA signs TLS server certificates only, only for the listed hosts and never for an IP
+  the system has been told to trust the local CA. The CA key stays in a directory only its owner can
+  read (on Windows: a protected access list naming only SYSTEM, Administrators and the account
+  beacon-netd runs as, owned by one of them; links and junctions are refused). The CA signs TLS server certificates only, only for the listed hosts and never for an IP
   address (name constraints macOS enforces), so its key cannot be used to impersonate any other
   site.
 - **Relay.** Requests and replies are passed through unchanged, over HTTP/1.1 or HTTP/2. Streamed
@@ -30,9 +32,11 @@ stdout.
   connections are relayed byte for byte. A request on a listed host's connection must be for that
   host.
 - **Which app.** For each connection the proxy asks the kernel which account owns the app's end
-  and, on macOS, which process uses it, then reads that process's program path (`attribution/`).
-  None of it is the app's own claim. A program inside `Claude.app` is the desktop app; anything
-  else is the site in a browser.
+  and, on macOS and Windows, which process uses it, then reads that process's program path (and on
+  Windows its MSIX package family) (`attribution/`). None of it is the app's own claim. A program
+  inside `Claude.app`, in the `Claude_pzs8sxrjxfjjc` package, or in Claude's older
+  `AnthropicClaude\app-<version>` install is the desktop app, never the Claude Code agent Claude
+  keeps under a `claude-code` directory; anything else is the site in a browser.
 - **Tap.** A copy of each request body, reply body and WebSocket message (reassembled and
   decompressed) goes to a `proxy.Tap`. A tap that fails or panics stops observing; the relay
   carries on.
@@ -45,6 +49,17 @@ stdout.
   prompt comes from `PerformAction`; the reply, the summaries of the model's reasoning and the
   tools it used come from the `StreamTimeline` stream the app keeps open. A reply is recorded only
   for a prompt sent from this machine, not one the app watches arrive from another device.
+  chatgpt.com sends a prompt as JSON and the reply as a gzip-compressed event stream in OpenAI's
+  delta encoding (v1); `adapter/chatgpt` follows the same handoff (a resumed stream) and cut-off
+  (a stream a background tab cancels, finished by the conversation's JSON) cases as the browser
+  extension. www.perplexity.ai streams an answer as server-sent events whose blocks are JSON
+  Patch operations against documents; `adapter/perplexity` applies them as the browser extension
+  does. gemini.google.com streams answers over a WebChannel on `geminiweb-pa.clients6.google.com`
+  whose messages are base64 protobuf, paired with the prompt from a separate uplink request by the
+  channel's session and the account; `adapter/gemini` reads them, and the older StreamGenerate
+  call, in Google's length-prefixed frames. `adapter/stream` decodes a compressed body (gzip,
+  deflate, brotli, zstd) on a goroutine of its own, behind a bounded queue, so the relay never
+  waits for it.
 - **Events.** `emit/` writes `prompt.submitted`, `agent.reasoning`, `tool.invoked` and
   `agent.response.completed`, shaped as the browser extension's chats are, with
   `harness.collection_method` `proxy`, the account that owns the connection as `user`, and the
@@ -53,7 +68,9 @@ stdout.
 - **Its port.** Installed, launchd binds the port as root and holds it for as long as the job is
   loaded; beacon-netd takes the socket over when it starts (`launchd/`). The proxy settings of
   every account point at that port, so it is never free for another account to take, not even
-  while beacon-netd restarts or is upgraded.
+  while beacon-netd restarts or is upgraded. On Windows beacon-netd binds the port itself with
+  `SO_EXCLUSIVEADDRUSE`, so no other socket can bind it while beacon-netd holds it, and runs as a
+  Windows service: stopping the service closes the proxy as SIGTERM does elsewhere.
 - **Unread traffic is recorded too.** An app refusing the certificate is a `proxy.bypassed` event,
   and chat traffic an adapter cannot read is a `proxy.chat_unrecorded` event (at most one an hour
   per app and reason), so a gap in what is recorded shows in the log.
@@ -72,11 +89,16 @@ stdout.
 | `wire/` | Protobuf messages read field by field, and Connect streams in both framings |
 | `adapter/` | Prompts and replies, independent of any app |
 | `adapter/claude/` | Claude chats from claude.ai traffic |
+| `adapter/chatgpt/` | ChatGPT chats from chatgpt.com traffic |
+| `adapter/granola/` | Granola's questions about a meeting, from stream.api.granola.ai traffic |
+| `adapter/perplexity/` | Perplexity questions and answers from www.perplexity.ai traffic |
+| `adapter/gemini/` | Gemini chats from gemini.google.com and its WebChannel's traffic |
+| `adapter/stream/` | Content-Encoding decoding and server-sent events, off the relay |
 | `policy/` | Where a build could refuse a prompt; `AllowAll` here |
 | `emit/` | Beacon events for each turn, written as JSON lines |
 | `launchd/` | Takes over the socket launchd holds for the job |
 | `cmd/beacon-netd/` | The daemon: installed (`--config`, `init`) or for development (flags) |
-| `internal/` | Made-up claude.ai traffic and a fake claude.ai, for tests |
+| `internal/` | Made-up traffic of each app and fake servers, for tests |
 | `e2e/` | The real proxy between real TLS clients and fake upstream servers on loopback |
 
 ## Installed
@@ -87,7 +109,7 @@ CLI to trust. The launchd job then runs `beacon-netd --config <file>`:
 
 ```json
 {
-  "hosts": ["claude.ai"],
+  "hosts": ["claude.ai", "chatgpt.com"],
   "ca_dir": "/Library/Application Support/Beacon/Endpoint/netd/ca",
   "log_path": "/var/log/beacon-agent/runtime.jsonl",
   "excerpt_plan": "/Library/Application Support/Beacon/Endpoint/rules/.excerpt-plan-2.json",
@@ -106,8 +128,9 @@ cd netproxy
 go run ./cmd/beacon-netd -events /tmp/beacon-netd.jsonl
 ```
 
-It decrypts `claude.ai` only (`-hosts` changes that), and `-trace` also prints one line per
-request to stderr, which helps check that an app's traffic reaches the proxy at all.
+It decrypts `claude.ai` and `chatgpt.com` (`-hosts` changes that). A CA left by an earlier run that
+cannot sign for those hosts is set aside as `~/.beacon/netd-dev.replaced-<time>` and replaced; remove
+the old one from your trusted certificates. `-trace` also prints one line per request to stderr, which helps check that an app's traffic reaches the proxy at all.
 
 The CA is created in `~/.beacon/netd-dev`, which must belong to you and be closed to other
 accounts; the daemon refuses a directory or key file that is not. The CA can sign only for the
@@ -139,4 +162,8 @@ cd netproxy
 go vet ./... && go test -race ./...
 go test -run XXX -fuzz FuzzFrameReader ./proxy/
 go test -run XXX -fuzz FuzzTimeline ./adapter/claude/
+go test -run XXX -fuzz FuzzStream ./adapter/chatgpt/
+go test -run XXX -fuzz FuzzAsk ./adapter/perplexity/
+go test -run XXX -fuzz FuzzChannel ./adapter/gemini/
+go test -run XXX -fuzz FuzzStreamGenerate ./adapter/gemini/
 ```

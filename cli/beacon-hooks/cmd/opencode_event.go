@@ -49,8 +49,15 @@ func opencodeEndpointEvent(input map[string]interface{}, sessionID string) (stri
 }
 
 func opencodeEndpointEvents(input map[string]interface{}, sessionID string) []normalizedEvent {
+	return opencodeEndpointEventsFor(input, sessionID, "opencode")
+}
+
+// opencodeEndpointEventsFor maps a plugin payload onto endpoint events for one platform. Kilo
+// shares OpenCode's plugin payloads, so its adapter (kilo-event) calls this with "kilo" and
+// gets the same events under raw.kilo and kilo-worded messages.
+func opencodeEndpointEventsFor(input map[string]interface{}, sessionID, platform string) []normalizedEvent {
 	eventType := getFirstStr(input, "type", "event_type", "hook")
-	fields := opencodeBaseFields(input, sessionID)
+	fields := opencodeBaseFieldsFor(input, sessionID, platform)
 	one := func(action, category, severity, message string, values map[string]interface{}) []normalizedEvent {
 		return []normalizedEvent{{action: action, category: category, severity: severity, message: message, fields: values}}
 	}
@@ -60,14 +67,14 @@ func opencodeEndpointEvents(input map[string]interface{}, sessionID string) []no
 		if prompt := opencodePromptText(input); prompt != "" {
 			setPromptFields(fields, prompt)
 		}
-		events := one("prompt.submitted", "prompt", "info", "Prompt submitted to opencode", fields)
+		events := one("prompt.submitted", "prompt", "info", "Prompt submitted to "+platform, fields)
 		if link, ok := handoffLinkEvent(fields, opencodePromptText(input)); ok {
 			events = append(events, link)
 		}
 		return events
 	case "tool.execute.before":
 		mergeMap(fields, opencodeToolFields(input, false))
-		return one("tool.invoked", "tool", "info", "opencode tool invoked", fields)
+		return one("tool.invoked", "tool", "info", platform+" tool invoked", fields)
 	case "tool.execute.after":
 		mergeMap(fields, opencodeToolFields(input, true))
 		action, category := opencodeToolAction(input)
@@ -76,8 +83,8 @@ func opencodeEndpointEvents(input map[string]interface{}, sessionID string) []no
 				action, category = "tool.completed", "tool"
 			}
 		}
-		events := one(action, category, "info", opencodeToolMessage(action), fields)
-		return append(events, opencodeFileMutationEvents(input, fields)...)
+		events := one(action, category, "info", opencodeToolMessageFor(action, platform), fields)
+		return append(events, opencodeFileMutationEventsFor(input, fields, platform)...)
 	case "message.updated":
 		info := firstMap(input, "message_info", "info")
 		if len(info) == 0 {
@@ -92,51 +99,51 @@ func opencodeEndpointEvents(input map[string]interface{}, sessionID string) []no
 		if firstMap(info, "error") != nil {
 			severity = "high"
 		}
-		return one("agent.response.completed", "session", severity, "opencode assistant response completed", fields)
+		return one("agent.response.completed", "session", severity, platform+" assistant response completed", fields)
 	case "message.part.updated":
 		part := firstMap(input, "part")
 		if len(part) == 0 {
 			part = firstMap(opencodeProperties(input), "part")
 		}
-		return opencodePartEvents(fields, part)
+		return opencodePartEventsFor(fields, part, platform)
 	case "session.created":
-		return one("session.started", "session", "info", "opencode session started", fields)
+		return one("session.started", "session", "info", platform+" session started", fields)
 	case "session.deleted":
-		return one("session.ended", "session", "info", "opencode session deleted", fields)
+		return one("session.ended", "session", "info", platform+" session deleted", fields)
 	case "session.status":
 		status := firstMap(opencodeProperties(input), "status")
 		statusType := getFirstStr(status, "type")
 		switch statusType {
 		case "idle":
-			return one("session.status", "session", "info", "opencode session idle", fields)
+			return one("session.status", "session", "info", platform+" session idle", fields)
 		case "retry":
 			fields["error"] = map[string]interface{}{"type": "retry"}
-			return one("model.retry", "session", "medium", "opencode model retry", fields)
+			return one("model.retry", "session", "medium", platform+" model retry", fields)
 		default:
-			return one("session.status", "session", "info", "opencode session "+firstNonEmpty(statusType, "status updated"), fields)
+			return one("session.status", "session", "info", platform+" session "+firstNonEmpty(statusType, "status updated"), fields)
 		}
 	case "session.idle":
-		return one("session.status", "session", "info", "opencode session idle", fields)
+		return one("session.status", "session", "info", platform+" session idle", fields)
 	case "session.error":
 		errorInfo := firstMap(opencodeProperties(input), "error")
 		if len(errorInfo) > 0 {
 			fields["error"] = map[string]interface{}{"type": firstNonEmpty(getFirstStr(errorInfo, "name", "type"), "session_error")}
 		}
-		return one("session.error", "session", "high", "opencode session error", fields)
+		return one("session.error", "session", "high", platform+" session error", fields)
 	case "session.diff":
-		return opencodeDiffEvents(input, fields)
+		return opencodeDiffEventsFor(input, fields, platform)
 	case "command.execute.before":
 		if command := opencodeCommand(input); command != "" {
 			fields["command"] = map[string]interface{}{"command": command}
 			fields["tool"] = map[string]interface{}{"name": "command", "command": command}
 		}
-		return one("command.invoked", "command", "info", "opencode command invoked", fields)
+		return one("command.invoked", "command", "info", platform+" command invoked", fields)
 	case "command.executed":
 		if command := opencodeCommand(input); command != "" {
 			fields["command"] = map[string]interface{}{"command": command}
 			fields["tool"] = map[string]interface{}{"name": "command", "command": command}
 		}
-		return one("command.executed", "command", "info", "opencode command executed", fields)
+		return one("command.executed", "command", "info", platform+" command executed", fields)
 	case "permission.asked", "permission.v2.asked":
 		properties := opencodeProperties(input)
 		fields["approval"] = map[string]interface{}{"required": true, "decision": "requested"}
@@ -147,7 +154,7 @@ func opencodeEndpointEvents(input map[string]interface{}, sessionID string) []no
 			fields["tool"] = map[string]interface{}{"name": tool}
 		}
 		mergeMap(fields, opencodePermissionCorrelation(properties))
-		return one("approval.requested", "approval", "info", "opencode permission requested", fields)
+		return one("approval.requested", "approval", "info", platform+" permission requested", fields)
 	case "permission.replied", "permission.updated", "permission.v2.replied":
 		properties := opencodeProperties(input)
 		decision := opencodeDecision(input)
@@ -160,7 +167,7 @@ func opencodeEndpointEvents(input map[string]interface{}, sessionID string) []no
 		}
 		mergeMap(fields, opencodePermissionCorrelation(properties))
 		action := opencodeApprovalAction(decision)
-		return one(action, "approval", "info", "opencode permission "+decision, fields)
+		return one(action, "approval", "info", platform+" permission "+decision, fields)
 	default:
 		return nil
 	}
@@ -191,9 +198,13 @@ func supportedOpenCodeEventTypes() []string {
 }
 
 func opencodeBaseFields(input map[string]interface{}, sessionID string) map[string]interface{} {
+	return opencodeBaseFieldsFor(input, sessionID, "opencode")
+}
+
+func opencodeBaseFieldsFor(input map[string]interface{}, sessionID, platform string) map[string]interface{} {
 	fields := sessionFields(sessionID, input)
 	applyWorkspaceFields(fields, input, "")
-	fields["raw"] = map[string]interface{}{"opencode": input}
+	fields["raw"] = map[string]interface{}{platform: input}
 	if model := opencodeModel(input); model != "" {
 		fields["model"] = model
 	}
@@ -409,17 +420,21 @@ func opencodeFileOperation(name string) string {
 }
 
 func opencodeToolMessage(action string) string {
+	return opencodeToolMessageFor(action, "opencode")
+}
+
+func opencodeToolMessageFor(action, platform string) string {
 	switch action {
 	case "command.executed":
-		return "opencode shell command executed"
+		return platform + " shell command executed"
 	case "file.read":
-		return "opencode file read"
+		return platform + " file read"
 	case "file.modified":
-		return "opencode file modified"
+		return platform + " file modified"
 	case "mcp.tool_invoked":
-		return "opencode MCP tool executed"
+		return platform + " MCP tool executed"
 	default:
-		return "opencode tool completed"
+		return platform + " tool completed"
 	}
 }
 
@@ -523,6 +538,10 @@ func opencodeOutputTokens(tokens, cache map[string]interface{}, output, reasonin
 }
 
 func opencodePartEvents(base map[string]interface{}, part map[string]interface{}) []normalizedEvent {
+	return opencodePartEventsFor(base, part, "opencode")
+}
+
+func opencodePartEventsFor(base map[string]interface{}, part map[string]interface{}, platform string) []normalizedEvent {
 	if len(part) == 0 {
 		return nil
 	}
@@ -543,9 +562,9 @@ func opencodePartEvents(base map[string]interface{}, part map[string]interface{}
 			},
 		}
 		fields["content"] = retainedContentFields(text)
-		action, message := "agent.response", "opencode assistant response captured"
+		action, message := "agent.response", platform+" assistant response captured"
 		if partType == "reasoning" {
-			action, message = "agent.reasoning", "opencode agent reasoning captured"
+			action, message = "agent.reasoning", platform+" agent reasoning captured"
 		}
 		return []normalizedEvent{{action: action, category: "session", severity: "info", message: message, fields: fields}}
 	case "tool":
@@ -580,10 +599,10 @@ func opencodePartEvents(base map[string]interface{}, part map[string]interface{}
 			errText := getFirstStr(state, "error")
 			fields["error"] = map[string]interface{}{"type": "tool_error"}
 			if errText != "" {
-				fields["raw"] = mergeNested(fields["raw"], map[string]interface{}{"opencode_tool_error": errText})
+				fields["raw"] = mergeNested(fields["raw"], map[string]interface{}{platform + "_tool_error": errText})
 				fields["content"] = retainedContentFields(errText)
 			}
-			return []normalizedEvent{{action: "tool.failed", category: "tool", severity: "high", message: "opencode tool failed", fields: fields}}
+			return []normalizedEvent{{action: "tool.failed", category: "tool", severity: "high", message: platform + " tool failed", fields: fields}}
 		}
 		action, category := opencodeToolAction(toolPayload)
 		if action == "file.modified" {
@@ -591,16 +610,20 @@ func opencodePartEvents(base map[string]interface{}, part map[string]interface{}
 				action, category = "tool.completed", "tool"
 			}
 		}
-		return []normalizedEvent{{action: action, category: category, severity: "info", message: opencodeToolMessage(action), fields: fields}}
+		return []normalizedEvent{{action: action, category: category, severity: "info", message: opencodeToolMessageFor(action, platform), fields: fields}}
 	case "retry":
 		fields["error"] = map[string]interface{}{"type": "model_retry"}
-		return []normalizedEvent{{action: "model.retry", category: "session", severity: "medium", message: "opencode model retry", fields: fields}}
+		return []normalizedEvent{{action: "model.retry", category: "session", severity: "medium", message: platform + " model retry", fields: fields}}
 	default:
 		return nil
 	}
 }
 
 func opencodeDiffEvents(input map[string]interface{}, base map[string]interface{}) []normalizedEvent {
+	return opencodeDiffEventsFor(input, base, "opencode")
+}
+
+func opencodeDiffEventsFor(input map[string]interface{}, base map[string]interface{}, platform string) []normalizedEvent {
 	properties := opencodeProperties(input)
 	rawDiff, ok := properties["diff"]
 	if !ok {
@@ -631,13 +654,17 @@ func opencodeDiffEvents(input map[string]interface{}, base map[string]interface{
 		mergeMap(fields, diffFields(path, diffText))
 		events = append(events, normalizedEvent{
 			action: "file.modified", category: "file", severity: "info",
-			message: "opencode session diff observed", fields: fields,
+			message: platform + " session diff observed", fields: fields,
 		})
 	}
 	return events
 }
 
 func opencodeFileMutationEvents(input map[string]interface{}, base map[string]interface{}) []normalizedEvent {
+	return opencodeFileMutationEventsFor(input, base, "opencode")
+}
+
+func opencodeFileMutationEventsFor(input map[string]interface{}, base map[string]interface{}, platform string) []normalizedEvent {
 	command, _ := base["command"].(map[string]interface{})
 	exitCode, ok := jsonInt(command["exit_code"])
 	if !ok || exitCode != 0 {
@@ -667,7 +694,7 @@ func opencodeFileMutationEvents(input map[string]interface{}, base map[string]in
 		}
 		events = append(events, normalizedEvent{
 			action: "file.modified", category: "file", severity: "info",
-			message: "opencode file " + operation + " observed", fields: fields,
+			message: platform + " file " + operation + " observed", fields: fields,
 		})
 	}
 	return events

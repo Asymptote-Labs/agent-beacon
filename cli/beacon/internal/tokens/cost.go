@@ -212,7 +212,9 @@ func requestScoped(ue *usageEvent) bool {
 		// The hook path also attaches usage to a tool result when a build sends one there; that
 		// one is not known to be a single request.
 		return ue.action == "token.usage" || poll
-	case harness == "opencode":
+	case harness == "opencode" || harness == "kilo_code":
+		// Kilo Code runs OpenCode's core, and its plugin and session store report usage per
+		// assistant message through the same mapper.
 		return true
 	case harness == "openclaw_gateway":
 		return poll

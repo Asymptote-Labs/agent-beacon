@@ -154,6 +154,30 @@ describe("BeaconEndpointPlugin", () => {
     })
   })
 
+  // Kilo may load this same plugin file under Node, where Bun is undefined and the
+  // node:child_process fallback runs; under Bun the real spawn runs instead. Either
+  // way the plugin must never throw or hang when Beacon cannot be reached, so a
+  // failed send stays invisible to the runtime. The command here is the unreplaced
+  // placeholder, so the shell exits non-zero immediately; the Node fallback itself
+  // is untested under real Node.
+  test("fails open when the sender is missing, without throwing or hanging", async () => {
+    delete (globalThis as any)[senderKey]
+    const hooks = await plugin()
+    await expect(
+      (async () => {
+        await hooks.event!({
+          event: { type: "session.created", properties: { sessionID: "ses_1", info: { id: "ses_1" } } },
+        } as any)
+        await hooks["chat.message"]!(
+          { sessionID: "ses_1", model: { providerID: "moonshotai", modelID: "kimi-k3" } } as any,
+          { parts: [{ type: "text", text: "summarize" }] } as any,
+        )
+        await hooks["command.execute.before"]!({ sessionID: "ses_1", command: "drain" }, {})
+      })(),
+    ).resolves.toBeUndefined()
+    expect(payloads).toEqual([])
+  })
+
   test("forwards terminal text, errors, usage, and permission replies once", async () => {
     const hooks = await plugin()
 
