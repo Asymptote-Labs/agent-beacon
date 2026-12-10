@@ -8,6 +8,9 @@ Regenerate with `beacon rules fields --markdown > spec/threat-rules/FIELDS.md`.
 
 | Field | Type |
 |---|---|
+| `e.action.id` | string |
+| `e.action.kind` | string |
+| `e.action.replay_of` | string |
 | `e.approval.decision` | string |
 | `e.approval.reason` | string |
 | `e.approval.required` | bool |

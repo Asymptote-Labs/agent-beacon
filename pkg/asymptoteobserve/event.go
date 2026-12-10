@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"runtime"
+	"strings"
 	"time"
 )
 
@@ -889,11 +890,14 @@ type Event struct {
 	// loop, so neither can see the other's counter. Timestamp is the cross-writer
 	// ordering key and Sequence is the tiebreaker beneath it -- see
 	// threatrules.SortEvents, which is how correlation gets its ordered input.
-	Sequence      uint64                 `json:"sequence,omitempty"`
-	Vendor        string                 `json:"vendor"`
-	Product       string                 `json:"product"`
-	SchemaVersion string                 `json:"schema_version"`
-	Event         EventInfo              `json:"event"`
+	Sequence      uint64    `json:"sequence,omitempty"`
+	Vendor        string    `json:"vendor"`
+	Product       string    `json:"product"`
+	SchemaVersion string    `json:"schema_version"`
+	Event         EventInfo `json:"event"`
+	// Action names the real action this event is a report of, shared by every capture path's
+	// report of it; nil when no runtime identifier names one. See ActionInfo.
+	Action        *ActionInfo            `json:"action,omitempty"`
 	Severity      Severity               `json:"severity"`
 	Endpoint      EndpointInfo           `json:"endpoint"`
 	User          UserInfo               `json:"user,omitempty"`
@@ -1031,6 +1035,9 @@ func (e Event) Validate() error {
 		default:
 			return errors.New("content.retention must be metadata, redacted, or full")
 		}
+	}
+	if e.Action != nil && (strings.TrimSpace(e.Action.ID) == "" || !ValidActionKind(e.Action.Kind)) {
+		return errors.New("action needs an id and a known kind")
 	}
 	return nil
 }

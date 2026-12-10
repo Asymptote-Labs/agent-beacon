@@ -21,6 +21,7 @@ type jsonlWriter struct {
 }
 
 func (w jsonlWriter) append(event beaconEvent) error {
+	asymptoteobserve.StampAction(&event.Base)
 	event = w.sanitize(event)
 	data, err := json.Marshal(event)
 	if err != nil {

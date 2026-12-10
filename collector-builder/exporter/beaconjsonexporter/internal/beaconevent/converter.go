@@ -705,6 +705,31 @@ func (c Converter) NormalizeClaudeLogEvent(event *Event, attrs map[string]interf
 	if preserveCategory {
 		event.Event.Category = originalCategory
 	}
+	promoteClaudeRequestID(event, attrs, eventName)
+}
+
+// promoteClaudeRequestID puts the id of the model request an api_request or assistant_response
+// event reports into gen_ai.response.id. Claude Code writes the same value as requestId on every
+// transcript record of that response, so the OTLP report and the transcript's report of one
+// request share it (asymptoteobserve.ActionOf). Claude's own llm_request span puts the request id
+// there too; its log events carry it only as request_id.
+func promoteClaudeRequestID(event *Event, attrs map[string]interface{}, eventName string) {
+	if eventName != ClaudeAPIRequest && eventName != ClaudeAssistantResponse {
+		return
+	}
+	request := FirstString(attrs, "request_id")
+	if request == "" {
+		return
+	}
+	if event.GenAI == nil {
+		event.GenAI = &GenAIInfo{}
+	}
+	if event.GenAI.Response == nil {
+		event.GenAI.Response = &GenAIResponseInfo{}
+	}
+	if event.GenAI.Response.ID == "" {
+		event.GenAI.Response.ID = request
+	}
 }
 
 func ClaudeLogEventName(attrs map[string]interface{}, body string) string {

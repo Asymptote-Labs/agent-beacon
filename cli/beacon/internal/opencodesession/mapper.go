@@ -125,7 +125,7 @@ func (m *mapper) emitPrompt(record Record) {
 		return
 	}
 	ev := m.base(record, "prompt.submitted", "prompt", schema.SeverityInfo, m.label()+" prompt submitted")
-	ev.Prompt = &schema.PromptInfo{Text: text}
+	ev.Prompt = &schema.PromptInfo{ID: record.MessageID, Text: text}
 	ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
 	ev.GenAI = &schema.GenAIInfo{Input: &schema.GenAIInputInfo{Messages: asymptoteobserve.TextInputMessages(text)}}
 	m.append(record, "prompt", ev)
@@ -240,6 +240,11 @@ func (m *mapper) emitUsage(record Record) {
 	}
 	ev := m.base(record, "token.usage", "metric", schema.SeverityInfo, m.label()+" token usage")
 	ev.GenAI = &schema.GenAIInfo{Usage: usage}
+	// The assistant message is the model request: the plugin names its report of the request by
+	// the same id.
+	if record.MessageID != "" {
+		ev.GenAI.Response = &schema.GenAIResponseInfo{ID: record.MessageID}
+	}
 	m.append(record, "usage", ev)
 }
 

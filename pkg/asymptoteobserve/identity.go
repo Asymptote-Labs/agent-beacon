@@ -28,6 +28,8 @@ import (
 var ToolCallIDKeys = []string{
 	"gen_ai.tool.call.id",
 	"beacon.gen_ai.tool.call.id",
+	// Gemini CLI's tool spans spell the semconv attribute with an underscore.
+	"gen_ai.tool.call_id",
 	"tool_use_id",
 	"toolUseId",
 	"tool_call_id",
@@ -63,7 +65,8 @@ var ToolCallIDKeys = []string{
 //   - prompt_id: Gemini CLI OTLP events.
 //   - turn.id: Codex OTLP turn spans.
 //   - turn_id: Codex hooks ("the active Codex turn id" on every turn-scoped
-//     hook), Muse Code hooks, and Kimi Code hooks, where it is a number.
+//     hook) and Muse Code hooks. Kimi Code's turn_id is a per-agent counter
+//     that names no one prompt, and the hook adapter does not read it.
 //   - generation_id: Cursor hooks ("the current generation that changes with
 //     every user message"; conversation_id is the session).
 //
@@ -85,9 +88,9 @@ var PromptIDKeys = []string{
 // PromptIDFrom reads the first prompt identifier in m under PromptIDKeys.
 //
 // Strings are trimmed. Integral numbers are accepted and rendered in base 10,
-// because Kimi Code numbers its turns and a decoded JSON payload holds that as
-// a float64. Anything else -- a fractional number, an object, a bool -- is not
-// an identifier and is skipped.
+// because a decoded JSON payload holds a numbered id as a float64. Anything
+// else -- a fractional number, an object, a bool -- is not an identifier and is
+// skipped.
 func PromptIDFrom(m map[string]interface{}) string {
 	for _, key := range PromptIDKeys {
 		if id := identifierString(m[key]); id != "" {

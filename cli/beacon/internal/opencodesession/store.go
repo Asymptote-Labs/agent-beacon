@@ -477,7 +477,7 @@ func sessionMessageRecords(id, typ string, created int64, raw map[string]interfa
 		if strings.TrimSpace(text) == "" {
 			return nil
 		}
-		return []Record{{NativeID: id, TimestampMS: created, Type: "user_message", Role: "user", Content: text, ModelID: model}}
+		return []Record{{NativeID: id, MessageID: id, TimestampMS: created, Type: "user_message", Role: "user", Content: text, ModelID: model}}
 	case "shell":
 		// A command the user ran with !, recorded as the bash tool call 1.x stored it as.
 		status := "completed"
@@ -546,7 +546,7 @@ func sessionMessageUsage(id string, raw map[string]interface{}, created int64, m
 	if !hasUsage(tokens) {
 		return Record{}, false
 	}
-	return Record{NativeID: id + ":usage", TimestampMS: completed, Type: "token_usage", ModelID: model, Tokens: &tokens}, true
+	return Record{NativeID: id + ":usage", MessageID: id, TimestampMS: completed, Type: "token_usage", ModelID: model, Tokens: &tokens}, true
 }
 
 func sessionToolRecord(messageID string, item map[string]interface{}, created int64, model string) Record {
@@ -714,10 +714,21 @@ func recordsFromMessages(messages []opencodeMessage, parts map[string][]opencode
 			continue
 		}
 		msgParts := parts[msg.ID]
+		// A user message is one prompt however many text parts it has -- the typed text beside the
+		// text OpenCode adds for an attached file -- as the plugin reports it: the parts join into
+		// the message's one prompt record.
+		prompt := -1
 		for _, part := range msgParts {
 			rec, ok := recordFromPart(msg, part, order)
 			if !ok {
 				continue
+			}
+			if rec.Type == "user_message" {
+				if prompt >= 0 {
+					records[prompt].Content += "\n" + rec.Content
+					continue
+				}
+				prompt = len(records)
 			}
 			records = append(records, rec)
 			order++
@@ -726,6 +737,7 @@ func recordsFromMessages(messages []opencodeMessage, parts map[string][]opencode
 			records = append(records, Record{
 				Order:       order,
 				NativeID:    msg.ID + ":usage",
+				MessageID:   msg.ID,
 				TimestampMS: firstNonZero(msg.Time.Completed, msg.Time.Created),
 				Type:        "token_usage",
 				ModelID:     msg.ModelID,
@@ -761,7 +773,7 @@ func recordFromPart(msg opencodeMessage, part opencodePart, order int) (Record, 
 		if msg.Role == "user" {
 			recType = "user_message"
 		}
-		return Record{Order: order, NativeID: nativeID, TimestampMS: timestamp, Type: recType, Role: msg.Role, Content: part.Text, ModelID: msg.ModelID, Raw: map[string]interface{}{"part": part.Raw}}, true
+		return Record{Order: order, NativeID: nativeID, MessageID: msg.ID, TimestampMS: timestamp, Type: recType, Role: msg.Role, Content: part.Text, ModelID: msg.ModelID, Raw: map[string]interface{}{"part": part.Raw}}, true
 	case "reasoning":
 		if strings.TrimSpace(part.Text) == "" {
 			return Record{}, false

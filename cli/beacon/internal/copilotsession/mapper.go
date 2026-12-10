@@ -276,7 +276,9 @@ func (m *mapper) emitAssistant(record Record) {
 		ev := m.base(record, "agent.message", "agent", schema.SeverityInfo, "GitHub Copilot CLI assistant message")
 		ev.GenAI = withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
 			genAI.Output = &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(text)}
-			if id := firstString(record.Data, "messageId", "requestId", "serviceRequestId"); id != "" {
+			// apiCallId is the provider's response id, the value Copilot's chat span exports as
+			// gen_ai.response.id. messageId and the request ids name Copilot's own records.
+			if id := firstString(record.Data, "apiCallId", "messageId", "requestId", "serviceRequestId"); id != "" {
 				genAI.Response = &schema.GenAIResponseInfo{ID: id, Model: firstNonEmpty(m.model, firstString(record.Data, "model"))}
 			}
 		})

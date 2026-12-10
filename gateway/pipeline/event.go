@@ -67,6 +67,7 @@ func (e *Event) ID() string {
 // cite, whatever the line had to drop.
 func (e *Event) MarshalJSON() ([]byte, error) {
 	ev := *e.Written()
+	obs.StampAction(&ev)
 	if e.Metadata != nil {
 		// Before the id is set: ID is already keyed, and the written event has none to key.
 		obs.StripToMetadata(&ev, e.Metadata)

@@ -61,12 +61,18 @@ type mapper struct {
 	command *typedCommand
 	// fallbackTimestamp stamps records that carry no timestamp of their own (see fallbackTimestamp).
 	fallbackTimestamp string
+	// replayedCalls is the origin session of each tool call a replayed assistant record opened. A
+	// fork copies a call's result with no marker of its own, so the call it answers is the marker.
+	replayedCalls map[string]string
+	// copiedPrompts is the origin session of each prompt a fork copied (see copiedPrompts).
+	copiedPrompts map[string]string
 }
 
 func MapSession(ref SessionRef, records []Record, opts MapOptions) []MappedEvent {
-	m := &mapper{ref: ref, opts: opts, tools: map[string]toolCall{}, results: map[string]interface{}{}}
+	m := &mapper{ref: ref, opts: opts, tools: map[string]toolCall{}, results: map[string]interface{}{}, replayedCalls: map[string]string{}}
 	m.fallbackTimestamp = fallbackTimestamp(ref, records, opts.MinLine)
 	m.usage = planUsage(ref, records, opts.MinLine, opts.responses)
+	m.copiedPrompts = copiedPrompts(records)
 	for i := range records {
 		m.consume(records[i])
 	}
@@ -182,6 +188,9 @@ func (m *mapper) consumeAssistant(record Record, emit bool) {
 			}
 			if call.ID != "" {
 				m.tools[call.ID] = call
+				if origin := replayOrigin(entry); origin != "" {
+					m.replayedCalls[call.ID] = origin
+				}
 			}
 			if emit {
 				m.emitToolInvoked(record, i, call)
@@ -323,6 +332,7 @@ func (m *mapper) emitUsage(record Record, plan usagePlan) {
 	ev.GenAI = mergeGenAI(ev.GenAI, &schema.GenAIInfo{Usage: plan.usage})
 	m.applyResponse(&ev, record.Entry)
 	ev.Event.ID = claudeEventID(plan.coordinate)
+	m.stampReplay(record, &ev)
 	m.out = append(m.out, MappedEvent{DedupID: ev.Event.ID, SourceLine: record.Line, Event: ev, RetryFrom: plan.retryFrom})
 }
 
@@ -386,7 +396,59 @@ func (m *mapper) base(record Record, action, category string, severity schema.Se
 func (m *mapper) append(record Record, suffix string, ev schema.Event) {
 	coordinate := recordCoordinate(m.ref, record) + ":" + suffix
 	ev.Event.ID = claudeEventID(coordinate)
+	m.stampReplay(record, &ev)
 	m.out = append(m.out, MappedEvent{DedupID: ev.Event.ID, SourceLine: record.Line, Event: ev})
+}
+
+// stampReplay names a report of a record Claude Code copied into this session from another -- a
+// fork's or branch's history -- as the original's action, so the copy is not counted as work
+// done again. A fork marks only the assistant records it copies, so a user record is a copy when
+// the call it answers was opened by a copied record, or when it belongs to a copied prompt.
+func (m *mapper) stampReplay(record Record, ev *schema.Event) {
+	origin := replayOrigin(record.Entry)
+	if origin == "" && record.Entry.Type == "user" {
+		origin = m.replayedCalls[asymptoteobserve.ToolCallID(ev)]
+		if origin == "" {
+			origin = m.copiedPrompts[strings.TrimSpace(record.Entry.PromptID)]
+		}
+	}
+	asymptoteobserve.StampReplay(ev, origin)
+}
+
+// copiedPrompts is the origin session of each prompt a fork (--fork-session) copied into the file.
+// The fork writes its copy of a prompt with no marker, but every assistant record of the reply it
+// copies carries requestSessionId, and an assistant record belongs to the prompt before it. A
+// prompt keeps its id in the copy, and a prompt the fork itself takes gets a new one, whose reply
+// is the fork's own. It needs the whole file, which every sync reads.
+func copiedPrompts(records []Record) map[string]string {
+	out := map[string]string{}
+	prompt := ""
+	for _, record := range records {
+		if id := strings.TrimSpace(record.Entry.PromptID); id != "" {
+			prompt = id
+		}
+		if record.Entry.Type != "assistant" || prompt == "" {
+			continue
+		}
+		if origin := replayOrigin(record.Entry); origin != "" {
+			out[prompt] = origin
+		}
+	}
+	return out
+}
+
+// replayOrigin is the session a record was copied from, or "" for a record written in its own
+// session. requestSessionId leads back through every fork to where the record was first written;
+// forkedFrom names only the session branched from.
+func replayOrigin(entry Entry) string {
+	origin := strings.TrimSpace(entry.RequestSessionID)
+	if origin == "" && entry.ForkedFrom != nil {
+		origin = strings.TrimSpace(entry.ForkedFrom.SessionID)
+	}
+	if origin == strings.TrimSpace(entry.SessionID) {
+		return ""
+	}
+	return origin
 }
 
 func (m *mapper) raw(record Record) map[string]interface{} {
@@ -416,11 +478,15 @@ func (m *mapper) agentInfo(entry Entry) *schema.GenAIAgentInfo {
 	return agent
 }
 
+// applyResponse names the model request the record belongs to in gen_ai.response.id: its
+// requestId, which Claude Code also reports as request_id on its OTLP api_request and
+// assistant_response events, so the transcript's report of one request and the export's share it.
+// A record from a build that wrote no requestId falls back to the API message id.
 func (m *mapper) applyResponse(ev *schema.Event, entry Entry) {
 	if ev.GenAI == nil {
 		ev.GenAI = &schema.GenAIInfo{}
 	}
-	if id := stringValue(entry.Message["id"]); id != "" {
+	if id := firstNonEmpty(strings.TrimSpace(entry.RequestID), stringValue(entry.Message["id"])); id != "" {
 		ev.GenAI.Response = &schema.GenAIResponseInfo{ID: id, Model: stringValue(entry.Message["model"])}
 	}
 }

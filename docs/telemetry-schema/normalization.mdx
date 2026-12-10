@@ -123,10 +123,14 @@ Every event carries two identity fields, and both are filled on the hook path an
 
 `gen_ai.tool.call.id` is the runtime's own name for one tool invocation, read from whichever
 attribute that runtime uses: Claude Code writes `tool_use_id`, Codex and OpenCode write `call_id`,
-Cline writes `callId`, and Qwen Code writes `tool_use_id` or `tool_call_id`. It is what links a tool call to its result, an approval to the execution it
+Cline writes `callId` (`toolCall.toolCallId` in its hook input), Qwen Code writes `tool_use_id` or
+`tool_call_id`, Antigravity writes `toolCall.id`, Hermes writes `extra.tool_call_id`, and Gemini
+CLI's tool spans write `gen_ai.tool.call_id`. It is what links a tool call to its result, an approval to the execution it
 approved, and a hook event to the OTLP event describing the same action. Where two events share
 one and name the same target, they describe one call, and the writer records that call once rather
-than twice. One call can name several targets: the LLM gateway records a call whose arguments hold
+than twice. The exception is a runtime that issues one call ID to several calls in a session
+(Devin, Kimi Code, Hermes, Oh My Pi): once a capture path has reported a call's result, its next
+report under the ID is the ID's next call, and it is kept. One call can name several targets: the LLM gateway records a call whose arguments hold
 a path under two of the keys a read tool takes as one event per path, each with the call's ID, and
 every event but the one for the target the tool acts on carries the argument key it was read from
 in `tool.argument`.
@@ -139,6 +143,42 @@ carry one `event.id` even though they are written seconds apart with different f
 is compared without case or surrounding space; `tool.argument` keeps apart the targets of one call
 that differ only in those. Otherwise it is derived from the event's own content, which makes
 re-reading a log produce the IDs it already had.
+
+## Action identity
+
+`action.id` names the action a report describes, and every report of that action carries the
+same one, whichever path wrote it. A
+Claude Code prompt reported by its `UserPromptSubmit` hook, its `claude_code.user_prompt` event and
+its transcript shares one `action.id`; so do the pre-tool hook, the post-tool hook, the
+`tool_result` event and the transcript's record of one tool call; so do the `api_request` event
+and the transcript usage of one model request.
+
+The ID is a deterministic UUID derived from identifiers the runtime itself assigns, read before
+any redaction or truncation: the session and prompt ID for a prompt, the session and tool call ID
+for a tool call or its approval, and the request ID for the usage a model request reported. A
+reply's text and reasoning are not named by the request ID, because a response arrives in several
+blocks or chunks that share it. The ID uses no timestamp, message, working directory or other text
+a capture path writes in its own words.
+
+A runtime's identifiers are used only where they are known to be unique, runtime by runtime. A
+Claude Code prompt ID is a random UUID on every path, so it names a prompt. A Kimi Code turn
+number restarts for every agent, and a Gemini CLI prompt ID restarts on resume, so neither does.
+An event whose runtime gives no such identifier carries no `action` block, and it is an action of
+its own. Where a runtime issues one tool call ID for several calls in a session (Devin, Kimi Code,
+Hermes, Oh My Pi), `action.id` names the ID, and a reader tells the calls apart by order.
+
+A forked or branched session starts with a copy of the conversation it came from. Session sync
+marks what it can tell is a copy with `action.replay_of`, the session the record was first written
+in, and names it as the original's action, so the copy is not counted as work done again. Claude
+Code marks every record a `/branch` copies and the assistant records a fork copies; sync counts
+a fork's copied prompts and tool results as copies too, by the copied reply that follows each
+prompt and the copied call each result answers. Codex marks every record a fork copies, up to
+the fork's own first turn.
+
+`beacon endpoint actions` (experimental) reads the runtime log as actions. It groups each
+action's reports and merges them into one event that keeps what each path reported: the hook's
+command output and exit code, the export's duration, the highest severity. It prints how many
+reports each runtime wrote against how many actions they describe.
 
 ## OpenTelemetry GenAI fields
 

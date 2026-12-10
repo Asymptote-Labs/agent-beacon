@@ -95,6 +95,7 @@ func AppendEvent(event schema.Event, opts Options) (string, error) {
 	if opts.RotateArchives < 1 {
 		opts.RotateArchives = DefaultRotateArchives
 	}
+	asymptoteobserve.StampAction(&event)
 	asymptoteobserve.AttachDerivedTrace(&event)
 	event = asymptoteobserve.SanitizeEventWith(event, opts.MaxBytes, asymptoteobserve.EventSanitizeOptions{
 		RedactSecrets: true,

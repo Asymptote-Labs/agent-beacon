@@ -57,6 +57,7 @@ var metadataOnlyRemoved = []string{
 var metadataOnlyKept = []string{
 	"timestamp", "vendor", "product", "schema_version", "severity", "origin",
 	"event.kind", "event.action", "event.category", "event.fidelity",
+	"action.id", "action.kind", "action.replay_of",
 	"endpoint.hostname", "endpoint.os", "endpoint.agent_version",
 	"user.name", "user.uid",
 	"harness.name", "harness.version", "harness.executable_path", "harness.config_path", "harness.profile", "harness.collection_method",
