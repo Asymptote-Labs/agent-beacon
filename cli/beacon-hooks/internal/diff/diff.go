@@ -561,7 +561,11 @@ func FromDevinEdit(filePath, oldString, newString, responseOutput string) string
 	if !ok || len(newLines) == 0 || len(snippet) < len(newLines) {
 		return fromEditTool(filePath, oldString, newString)
 	}
+	// Require a unique match for newLines inside the snippet: if new_string is short or repeated
+	// (e.g. "}" or "return nil"), anchoring at the first match could place the hunk at the wrong
+	// line and mark the real edit as unchanged context.
 	matchIdx := -1
+	matches := 0
 	for i := 0; i <= len(snippet)-len(newLines); i++ {
 		matched := true
 		for j := range newLines {
@@ -572,10 +576,13 @@ func FromDevinEdit(filePath, oldString, newString, responseOutput string) string
 		}
 		if matched {
 			matchIdx = i
-			break
+			matches++
+			if matches > 1 {
+				break
+			}
 		}
 	}
-	if matchIdx < 0 {
+	if matches != 1 {
 		return fromEditTool(filePath, oldString, newString)
 	}
 	oldLines := splitLines(oldString)

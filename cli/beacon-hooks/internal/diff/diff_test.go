@@ -404,4 +404,15 @@ func TestFromDevinEditIncludesSnippetContext(t *testing.T) {
 	if fallback != wantFallback {
 		t.Fatalf("fallback diff:\n%s\nwant:\n%s", fallback, wantFallback)
 	}
+	// When new_string appears more than once in the snippet (e.g. "return nil"), fall back rather
+	// than anchoring the diff at an ambiguous line.
+	ambiguous := "The file /repo/a.go has been updated. Here's the result of running `cat -n` on a snippet of the edited file:\n" +
+		"  1|\treturn nil\n" +
+		"  2|\tfoo()\n" +
+		"  3|\treturn nil"
+	gotAmbiguous := FromDevinEdit("/repo/a.go", "\treturn err", "\treturn nil", ambiguous)
+	wantAmbiguous := "--- a/a.go\n+++ b/a.go\n@@ -1,1 +1,1 @@\n-\treturn err\n+\treturn nil"
+	if gotAmbiguous != wantAmbiguous {
+		t.Fatalf("ambiguous diff:\n%s\nwant:\n%s", gotAmbiguous, wantAmbiguous)
+	}
 }

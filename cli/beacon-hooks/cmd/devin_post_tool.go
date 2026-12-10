@@ -9,6 +9,11 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/diff"
 )
 
+// devinExecHeaderPrefix is the header Devin CLI prepends to formatted shell exec outputs.
+// Only outputs carrying this header are parsed for Devin's trailing "Exit code: N" suffix, so an
+// unformatted output whose command happened to print "Exit code: 1" last is never misclassified.
+const devinExecHeaderPrefix = "Output from command in shell "
+
 // devinExecExitLine matches the trailing exit-status line Devin CLI appends to exec tool output:
 // "Output from command in shell 72a6c4:\n...\n\nExit code: 0". Anchored to the end of the trimmed
 // output so an "Exit code:" line in the middle of a command's stdout is never misread as the exit
@@ -48,7 +53,7 @@ func applyDevinExecResult(fields map[string]interface{}, toolName string, toolRe
 	}
 	exitCode := 0
 	hasExit := false
-	if trimmed := strings.TrimRight(output, " \t\r\n"); trimmed != "" {
+	if trimmed := strings.TrimRight(output, " \t\r\n"); strings.HasPrefix(trimmed, devinExecHeaderPrefix) {
 		if match := devinExecExitLine().FindStringSubmatch(trimmed); match != nil {
 			if code, err := strconv.Atoi(match[1]); err == nil {
 				exitCode, hasExit = code, true

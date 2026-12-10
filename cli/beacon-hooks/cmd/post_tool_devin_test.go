@@ -74,6 +74,20 @@ func TestDevinExecPostToolCapturesOutputAndExitCode(t *testing.T) {
 		}
 	})
 
+	t.Run("stray exit code without Devin shell header leaves exit_code unset", func(t *testing.T) {
+		payload := postToolPayload("exec",
+			map[string]interface{}{"command": "echo 'Exit code: 1'"},
+			map[string]interface{}{
+				"success": true,
+				"output":  "Exit code: 1",
+				"error":   nil,
+			})
+		_, event := runPostToolOnce(t, "devin-cli", payload)
+		if event.Severity != "info" || event.Command == nil || event.Command.ExitCode != nil {
+			t.Fatalf("severity=%s command=%+v, want info with unset exit_code", event.Severity, event.Command)
+		}
+	})
+
 	t.Run("output past 4 KB keeps excerpts", func(t *testing.T) {
 		plan := &textscan.Plan{EngineSpec: "test", Fields: map[string]*textscan.PlanField{
 			textscan.FieldCommandOutput: {
