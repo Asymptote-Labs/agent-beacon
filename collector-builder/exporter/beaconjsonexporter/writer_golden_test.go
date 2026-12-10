@@ -100,13 +100,8 @@ func goldenWriterLines(t *testing.T) []byte {
 	var out bytes.Buffer
 	for _, tc := range cases {
 		path := filepath.Join(t.TempDir(), "runtime.jsonl")
-		writer := jsonlWriter{
-			path:           path,
-			maxEventBytes:  tc.maxBytes,
-			rotateBytes:    defaultRotateBytes,
-			rotateArchives: defaultRotateArchives,
-			redactSecrets:  tc.redact,
-		}
+		writer := testWriter(path)
+		writer.lines.MaxEventBytes, writer.lines.RedactSecrets = tc.maxBytes, tc.redact
 		if err := writer.append(tc.event); err != nil {
 			t.Fatalf("%s: append: %v", tc.name, err)
 		}

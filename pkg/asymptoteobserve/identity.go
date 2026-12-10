@@ -79,6 +79,59 @@ var PromptIDKeys = []string{
 	"github.copilot.interaction_id",
 }
 
+// ToolNameKeys are the attribute spellings of the name of the tool a call ran, as the OTLP exporter
+// and the gateway read it from a record's attributes: the semconv name and Beacon's prefixed copy
+// first, then the generic and runtime-native spellings, in no significant order because no record
+// carries two of them. Every reader of a tool's name reads this one list, so a record that names its
+// tool under any of them names it on every field the name feeds (tool.name, gen_ai.tool.name, the
+// MCP split).
+var ToolNameKeys = []string{
+	"gen_ai.tool.name",
+	"beacon.gen_ai.tool.name",
+	"tool.name",
+	"beacon.tool.name",
+	"mcp.tool.name",
+	"function_name",
+	"tool_name",
+}
+
+// MCPServerKeys are the attribute spellings of the MCP server a call reached: the MCP semconv name
+// and Beacon's prefixed copy, then the spellings runtimes and the GenAI conventions use. The one
+// list both the mcp block and the action inference read, so a server named under any of them makes
+// the call an MCP call with that server.
+var MCPServerKeys = []string{
+	"mcp.server",
+	"beacon.mcp.server",
+	"mcp.server.name",
+	"gen_ai.mcp.server",
+	"mcp_server_name",
+}
+
+// MCPToolKeys are the attribute spellings of the MCP tool a call ran, the tool's own name without
+// its server (MCPServerKeys).
+var MCPToolKeys = []string{
+	"mcp.tool",
+	"beacon.mcp.tool",
+	"mcp.tool.name",
+}
+
+// SessionIDKeys are the attribute spellings of the session (the conversation or thread) a record
+// belongs to: the semconv name and Beacon's own first, then Copilot Chat's, then the generic
+// conversation, thread and session spellings. Every reader of a record's session -- its
+// session.id, a Codex conversation's surface, the Claude API body's context listings -- reads this
+// one list, so one record is one session to all of them.
+var SessionIDKeys = []string{
+	"gen_ai.conversation.id",
+	"beacon.session.id",
+	"copilot_chat.session_id",
+	"copilot_chat.chat_session_id",
+	"conversation.id",
+	"conversation_id",
+	"thread.id",
+	"thread_id",
+	"session.id",
+}
+
 // promptIDFrom reads the first prompt identifier in m under PromptIDKeys (IdentifierString), less
 // the spellings in skip. Every capture path reads it through its runtime's key contract
 // (PromptIDFromEnvelope).

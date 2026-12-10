@@ -19,7 +19,7 @@ import (
 // capability that Beacon installs is what makes `endpoint discover` answer the question an
 // operator is actually asking.
 func DiscoverOpenClaw() Harness {
-	h := Harness{Name: "openclaw", DisplayName: asymptoteobserve.HarnessDisplayName(asymptoteobserve.HarnessOpenClawGateway), Capability: "plugin"}
+	h := known(asymptoteobserve.HarnessOpenClawGateway, "plugin")
 	detectExecutable(&h, "openclaw")
 
 	// A missing home directory leaves the config path empty rather than resolving to a relative

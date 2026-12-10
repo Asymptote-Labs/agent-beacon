@@ -11,20 +11,19 @@
 const beaconArgv: string[] = ["__BEACON_ARGV__"]
 
 const debugEnabled = process.env.BEACON_OMP_DEBUG === "1"
+const debugPrefix = "[beacon-omp]"
 
 // Where this extension's tests install a function that captures payloads instead of spawning.
 const testSenderSymbol = Symbol.for("beacon.omp.testSender")
 
-// Oh My Pi's own event objects, narrowed to the fields Beacon reads.
+// Oh My Pi's handler context, narrowed to the fields Beacon reads: the shared session fields plus
+// the run's surface, its agent kind and the effective system prompt.
 //
-// Declared here rather than imported from @oh-my-pi/pi-coding-agent on purpose. The installed file
-// sits in ~/.omp/agent/extensions with no node_modules beside it, and the loader imports it
-// directly, stripping types without resolving them. A value import would fail at load; a type
-// import would resolve for nobody. Local structural types cost the compile-time link to Oh My Pi's
-// definitions and buy a file that loads wherever Oh My Pi does.
-type OmpEvent = Record<string, unknown> & { type: string }
-
-interface OmpContext extends SessionContext {
+// Declared here rather than imported from @oh-my-pi/pi-coding-agent, for the reason the extension
+// block gives for ExtensionEvent: the installed file sits in ~/.omp/agent/extensions with no
+// node_modules beside it, and the loader imports it directly, stripping types without resolving
+// them.
+interface ExtensionContext extends SessionContext {
   mode?: string
   agent?: { kind?: string }
   getSystemPrompt?: () => string[]
@@ -118,7 +117,7 @@ interface RememberedListing {
 
 // The effective system prompt, read through Oh My Pi's supported accessor. An accessor that throws
 // or is missing costs the listings, not the model call.
-function systemPrompt(ctx: OmpContext | undefined): string[] {
+function systemPrompt(ctx: ExtensionContext | undefined): string[] {
   try {
     const prompt = ctx?.getSystemPrompt?.()
     if (Array.isArray(prompt)) return prompt.filter((block): block is string => typeof block === "string")
@@ -231,13 +230,33 @@ function finishCall(pending: Map<string, PendingCall>, key: string): string {
 }
 
 // forgetSessionCalls forgets every call a session has pending. `/new`, a resume, a fork and a
-// shutdown all end the run a session's calls belonged to, so each plugin calls this on
-// session_start and session_shutdown: a call abandoned mid-flight is then never joined to a later
-// call reusing its id when the session is picked up again.
+// shutdown all end the run a session's calls belonged to, so trackCall calls this on session_start
+// and session_shutdown: a call abandoned mid-flight is then never joined to a later call reusing
+// its id when the session is picked up again.
 function forgetSessionCalls(pending: Map<string, PendingCall>, sessionId: string) {
   const prefix = `${sessionId}\0`
   for (const key of pending.keys()) {
     if (key.startsWith(prefix)) pending.delete(key)
+  }
+}
+
+// trackCall keeps `pending` in step with one event: a tool_call proposes its call and a tool_result
+// finishes it, each envelope carrying the call's uid as beaconCallUid, and a session's start or end
+// forgets the calls it had pending. `call` builds whatever else the plugin keeps per call, and is
+// called only for a tool_call.
+function trackCall<T extends PendingCall>(
+  pending: Map<string, T>,
+  event: Record<string, unknown> & { type: string },
+  envelope: Record<string, unknown>,
+  sessionId: string,
+  call: () => Omit<T, "uid">,
+) {
+  if (event.type === "tool_call" || event.type === "tool_result") {
+    const key = pendingCallKey(sessionId, event)
+    const uid = event.type === "tool_call" ? proposeCall(pending, key, call()) : finishCall(pending, key)
+    if (uid) envelope.beaconCallUid = uid
+  } else if (event.type === "session_start" || event.type === "session_shutdown") {
+    forgetSessionCalls(pending, sessionId)
   }
 }
 // END shared/pending-calls
@@ -321,7 +340,7 @@ function isWriteTool(name: unknown): boolean {
 // `details.xdev.mode` a result carries, and the help payloads -- and
 // plugins/shared/testdata/omp-device-calls.json pins both sides to the same answers. Exported for
 // that test.
-export function writtenDevice(event: OmpEvent): string | undefined {
+export function writtenDevice(event: ExtensionEvent): string | undefined {
   const name = typeof event.toolName === "string" && event.toolName ? event.toolName : event.tool_name
   if (!isWriteTool(name)) return undefined
   const args = plainObject(event.input) ?? plainObject(event.args)
@@ -338,7 +357,7 @@ export function writtenDevice(event: OmpEvent): string | undefined {
 // already carries: the same session and call id, and the very device that write names. Any other
 // call under the id -- another loop reusing it -- is a call of its own, and a `write` is always the
 // transport's own report.
-function isDeviceReReport(key: string, event: OmpEvent): boolean {
+function isDeviceReReport(key: string, event: ExtensionEvent): boolean {
   const device = pendingToolCalls.get(key)?.deviceWrite
   return device !== undefined && !isWriteTool(event.toolName) && event.toolName === device
 }
@@ -369,15 +388,23 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null
 }
 
+// BEGIN shared/debug-log
+// Generated from plugins/shared/debug-log.ts by `bun run sync`. Edit that file, not this block:
+// `bun run check` fails when the two differ.
+
+// debugLog writes one diagnostic line to the host's stderr when the plugin's debug variable is set,
+// and nothing otherwise. Every failure a plugin swallows to keep the run it observes going is
+// reported here, so it is the one place an operator can see why an event never reached the log.
 function debugLog(message: string, extra?: unknown) {
   if (!debugEnabled) return
   try {
     // eslint-disable-next-line no-console
-    console.error("[beacon-omp]", message, extra ?? "")
+    console.error(debugPrefix, message, extra ?? "")
   } catch {
     // Debug logging must stay best-effort.
   }
 }
+// END shared/debug-log
 
 // BEGIN shared/safe-clone
 // Generated from plugins/shared/safe-clone.ts by `bun run sync`. Edit that file, not this block:
@@ -559,6 +586,29 @@ async function sendListing(
   rememberBounded(seen, key, { listing, attempts, done }, maxRememberedSessions)
 }
 
+// BEGIN shared/model-provider
+// Generated from plugins/shared/model-provider.ts by `bun run sync`. Edit that file, not this block:
+// `bun run check` fails when the two differ.
+
+// joinModelProvider is the provider-prefixed model string Beacon records for a model and the
+// provider that served it.
+//
+// The provider is always prefixed, even onto a model that already names a provider of its own: a
+// router's call (provider openrouter, model anthropic/claude-sonnet-4-5) is
+// `openrouter/anthropic/claude-sonnet-4-5`, whose provider reads back as `openrouter/anthropic` --
+// the router first, the model's own provider after it, both recoverable. A model that already
+// starts with the provider is not prefixed twice. An empty provider leaves the model as given; an
+// empty model is "".
+function joinModelProvider(provider: string | undefined, model: string): string {
+  const prefix = (provider ?? "").trim().replace(/^\/+|\/+$/g, "")
+  const name = model.trim()
+  if (!name || !prefix) return name
+  const slash = name.indexOf("/")
+  if (slash >= 0 && name.slice(0, slash).toLowerCase() === prefix.toLowerCase()) return name
+  return `${prefix}/${name}`
+}
+// END shared/model-provider
+
 // BEGIN shared/session-identity
 // Generated from plugins/shared/session-identity.ts by `bun run sync`. Edit that file, not this
 // block: `bun run check` fails when the two differ.
@@ -625,7 +675,8 @@ function sessionIdentity(ctx: SessionContext | undefined): Record<string, unknow
     // `model` is one provider-prefixed string, matching how every other Beacon collection path
     // reports it.
     const name = model.id || model.name
-    if (name) fields.model = model.provider ? `${model.provider}/${name}` : name
+    const joined = name ? joinModelProvider(model.provider, name) : ""
+    if (joined) fields.model = joined
   }
   return fields
 }
@@ -634,17 +685,14 @@ function sessionIdentity(ctx: SessionContext | undefined): Record<string, unknow
 // identity is the shared session identity plus which surface the session is running on: tui, rpc,
 // json or print. A `print` or `rpc` run is unattended, which changes how an approval row should be
 // read -- there was no human at the terminal to ask.
-function identity(ctx: OmpContext | undefined): Record<string, unknown> {
+function identity(ctx: ExtensionContext | undefined): Record<string, unknown> {
   const fields = sessionIdentity(ctx)
   if (ctx?.mode) fields.ompMode = ctx.mode
   return fields
 }
 
-type OmpExtensionAPI = {
-  on: (event: string, handler: (event: OmpEvent, ctx: OmpContext) => Promise<void> | void) => void
-}
-
-// createBeaconExtension is exported for tests; Oh My Pi loads the default export below.
+// createBeaconExtension builds the extension Oh My Pi loads through the default export below.
+// Exported for tests.
 export function createBeaconExtension() {
   // The id of the current session once it has emitted `input` ("" for a session without one), or
   // null until it has. Interactive and RPC sessions emit `input` for every submission; ACP and
@@ -657,80 +705,120 @@ export function createBeaconExtension() {
   // user message without one was sent by an extension, not typed. A session that has emitted
   // `input` is an RPC client, which reports every submission the same way. A subagent's messages
   // come from its parent's task, not an operator.
-  const submittedPromptText = (message: unknown, ctx: OmpContext | undefined, sessionId: string) => {
+  const submittedPromptText = (message: unknown, ctx: ExtensionContext | undefined, sessionId: string) => {
     if (ctx?.mode === "tui" || ctx?.agent?.kind === "sub" || inputSessionId === sessionId) return ""
     return userMessageText(message)
   }
 
-  const forward = async (event: OmpEvent, ctx: OmpContext) => {
+  return createExtension(subscribedEvents, identity, async (event, ctx, envelope, sessionId, fields) => {
+    if (event.type === "context") {
+      // Only the listings leave the extension, and only when one changed: `context` fires before
+      // every model call and carries the whole conversation. The skill index and the MCP routes
+      // are sent and remembered apart, so a change to one does not resend the other.
+      //
+      // A session without an id is remembered under "", so it is still sent once rather than
+      // before every model call.
+      const key = typeof fields.sessionId === "string" ? fields.sessionId : ""
+      const prompt = systemPrompt(ctx)
+      const listing = skillListing(prompt)
+      await sendListing(rememberedSkillListings, key, listing, { ...fields, type: "context", skillListing: listing })
+      const routes = mcpToolRoutes(prompt)
+      await sendListing(rememberedMCPToolRoutes, key, routes.length > 0 ? JSON.stringify(routes) : "", {
+        ...fields,
+        type: "context",
+        mcpToolRoutes: routes,
+      })
+      return false
+    }
+
+    if (event.type === "input") {
+      inputSessionId = sessionId
+    } else if (event.type === "message_end" && isRecord(event.message) && event.message.role === "user") {
+      // Only the role and text leave the extension: a user message can also carry image bytes
+      // and runtime bookkeeping the prompt row has no use for. One that is not a prompt is not
+      // sent at all; the mapper records nothing for it.
+      const prompt = submittedPromptText(event.message, ctx, sessionId)
+      if (prompt) await sendToBeacon({ ...fields, type: "message_end", message: { role: "user" }, prompt }, debugLog)
+      return false
+    }
+
+    // Checked before the cache is touched, so a re-report neither replaces the write's arguments
+    // nor clears them ahead of the write's own result.
+    const toolEvent = event.type === "tool_call" || event.type === "tool_result"
+    if (toolEvent && isDeviceReReport(pendingCallKey(sessionId, event), event)) return false
+    trackCall(pendingToolCalls, event, envelope, sessionId, () => ({
+      input: event.input,
+      deviceWrite: writtenDevice(event),
+    }))
+
+    if (event.type === "session_start" || event.type === "session_shutdown") {
+      // `/new`, a resume, a fork and a shutdown all end the run a session's calls belonged to, and
+      // trackCall has just forgotten them, which keeps a call abandoned mid-flight from being joined
+      // to an approval, or from dropping a later call's report, when the session is picked up
+      // again. The session's other state goes with them, here rather than in a second `pi.on`
+      // registration so the whole cache lifecycle is visible in one place.
+      inputSessionId = null
+      rememberedSkillListings.delete(sessionId)
+      rememberedMCPToolRoutes.delete(sessionId)
+    } else if (event.type === "tool_approval_requested" || event.type === "tool_approval_resolved") {
+      // The arguments of the call the approval is deciding on, attached under `input`, the same
+      // key `tool_call` uses, so the mapper reads one shape for both and an approval resolves to
+      // the same command or file path its tool call did. Absent rather than guessed when the call
+      // is unknown: an approval enriched with some other call's arguments would be worse than one
+      // with none, because it would read as evidence.
+      const decided = pendingToolCalls.get(pendingCallKey(sessionId, event))?.input
+      if (decided !== undefined) envelope.input = decided
+    }
+  })
+}
+
+// BEGIN shared/extension
+// Generated from plugins/shared/extension.ts by `bun run sync`. Edit that file, not this block:
+// `bun run check` fails when the two differ.
+
+// The runtime's own event objects, narrowed to the `type` every one carries. The fields Beacon reads
+// are checked where they are read.
+//
+// Declared here rather than imported from the runtime's package on purpose. The installed file sits
+// in the runtime's extensions directory with no node_modules beside it, and the runtime loads it
+// stripping types without resolving them. A value import would fail at load; a type import would
+// resolve for nobody. Local structural types cost the compile-time link to the runtime's
+// definitions and buy a file that loads wherever the runtime does.
+type ExtensionEvent = Record<string, unknown> & { type: string }
+
+type ExtensionAPI = {
+  on: (event: string, handler: (event: ExtensionEvent, ctx: ExtensionContext) => Promise<void> | void) => void
+}
+
+// An extension's own work on one event before it is sent. It is handed the envelope that will be
+// sent, which it may add to; the session id that envelope carries ("" for none); and the identity
+// read off the context alone, for a payload built from that rather than from the event. It returns
+// false to send nothing, having sent what the event needed itself or because the event records
+// nothing.
+type ExtensionStep = (
+  event: ExtensionEvent,
+  ctx: ExtensionContext,
+  envelope: Record<string, unknown>,
+  sessionId: string,
+  fields: Record<string, unknown>,
+) => Promise<boolean | void> | boolean | void
+
+// createExtension subscribes to `events` and sends each, with the session `identity` reads off its
+// context, to Beacon.
+function createExtension(
+  events: readonly string[],
+  identity: (ctx: ExtensionContext | undefined) => Record<string, unknown>,
+  step?: ExtensionStep,
+) {
+  const forward = async (event: ExtensionEvent, ctx: ExtensionContext) => {
     try {
       const fields = identity(ctx)
-      if (event.type === "context") {
-        // Only the listings leave the extension, and only when one changed: `context` fires before
-        // every model call and carries the whole conversation. The skill index and the MCP routes
-        // are sent and remembered apart, so a change to one does not resend the other.
-        //
-        // A session without an id is remembered under "", so it is still sent once rather than
-        // before every model call.
-        const key = typeof fields.sessionId === "string" ? fields.sessionId : ""
-        const prompt = systemPrompt(ctx)
-        const listing = skillListing(prompt)
-        await sendListing(rememberedSkillListings, key, listing, { ...fields, type: "context", skillListing: listing })
-        const routes = mcpToolRoutes(prompt)
-        await sendListing(rememberedMCPToolRoutes, key, routes.length > 0 ? JSON.stringify(routes) : "", {
-          ...fields,
-          type: "context",
-          mcpToolRoutes: routes,
-        })
-        return
-      }
-      // The event is spread last so a field it carries itself wins over the context's. `user_bash`
-      // and `user_python` both carry their own cwd, and the approval events carry their own
-      // sessionId -- in each case the event's is the one that describes this action.
+      // The event is spread last so a field it carries itself wins over the context's: `user_bash`
+      // carries its own cwd, and Oh My Pi's approval events their own sessionId, and in each case
+      // the event's is the one that describes this action.
       const envelope: Record<string, unknown> = { ...fields, ...event }
       const sessionId = typeof envelope.sessionId === "string" ? envelope.sessionId : ""
-
-      if (event.type === "input") {
-        inputSessionId = sessionId
-      } else if (event.type === "message_end" && isRecord(event.message) && event.message.role === "user") {
-        // Only the role and text leave the extension: a user message can also carry image bytes
-        // and runtime bookkeeping the prompt row has no use for. One that is not a prompt is not
-        // sent at all; the mapper records nothing for it.
-        const prompt = submittedPromptText(event.message, ctx, sessionId)
-        if (!prompt) return
-        await sendToBeacon({ ...fields, type: "message_end", message: { role: "user" }, prompt }, debugLog)
-        return
-      }
-
-      if (event.type === "tool_call" || event.type === "tool_result") {
-        const key = pendingCallKey(sessionId, event)
-        // Checked before the cache is touched, so a re-report neither replaces the write's
-        // arguments nor clears them ahead of the write's own result.
-        if (isDeviceReReport(key, event)) return
-        const uid = event.type === "tool_call"
-          ? proposeCall(pendingToolCalls, key, { input: event.input, deviceWrite: writtenDevice(event) })
-          : finishCall(pendingToolCalls, key)
-        if (uid) envelope.beaconCallUid = uid
-      } else if (event.type === "session_start" || event.type === "session_shutdown") {
-        // `/new`, a resume, a fork and a shutdown all end the run a session's calls belonged to.
-        // Forgetting them keeps a call abandoned mid-flight from being joined to an approval, or
-        // from dropping a later call's report, when the session is picked up again. Done here
-        // rather than in a second `pi.on` registration so the whole cache lifecycle is visible in
-        // one place.
-        forgetSessionCalls(pendingToolCalls, sessionId)
-        inputSessionId = null
-        rememberedSkillListings.delete(sessionId)
-        rememberedMCPToolRoutes.delete(sessionId)
-      } else if (event.type === "tool_approval_requested" || event.type === "tool_approval_resolved") {
-        // The arguments of the call the approval is deciding on, attached under `input`, the same
-        // key `tool_call` uses, so the mapper reads one shape for both and an approval resolves to
-        // the same command or file path its tool call did. Absent rather than guessed when the call
-        // is unknown: an approval enriched with some other call's arguments would be worse than one
-        // with none, because it would read as evidence.
-        const decided = pendingToolCalls.get(pendingCallKey(sessionId, event))?.input
-        if (decided !== undefined) envelope.input = decided
-      }
-
+      if (step && (await step(event, ctx, envelope, sessionId, fields)) === false) return
       await sendToBeacon(envelope, debugLog)
     } catch (err) {
       // Unreachable in practice: sendToBeacon swallows its own failures. Kept because a handler
@@ -740,22 +828,25 @@ export function createBeaconExtension() {
   }
 
   return {
-    register(pi: OmpExtensionAPI) {
-      for (const name of subscribedEvents) {
+    register(pi: ExtensionAPI) {
+      for (const name of events) {
         // Every handler returns undefined. Beacon observes; it never blocks a tool call, revises a
-        // tool's arguments, rewrites a prompt, or replaces a message. Oh My Pi reads a returned
-        // object as a request to change behavior -- `{ block: true }` or `{ input }` on tool_call,
-        // `{ result }` on user_bash and user_python, `{ content }` on tool_result -- so returning
-        // nothing is what keeps this extension an observer. Enforcement lives behind the policy
-        // provider seam in the hook adapter, not here.
+        // tool's arguments, rewrites a prompt, transforms input, or replaces a message. The runtimes
+        // read a returned object as a request to change behavior -- `{ block: true }` or `{ input }`
+        // on tool_call, `{ action: "transform" }` on input, `{ content }` on tool_result,
+        // `{ operations }` or `{ result }` on user_bash and user_python, `{ message }` on
+        // message_end -- so returning nothing is what keeps the extension an observer. Enforcement
+        // lives behind the policy provider seam in the hook adapter, not here.
         pi.on(name, forward)
       }
     },
-    // Exposed so a test can assert the subscription list without a live Oh My Pi instance.
-    subscribedEvents: [...subscribedEvents],
+    // Exposed so a test can assert the subscription list without a live runtime.
+    subscribedEvents: [...events],
   }
 }
 
-export default function beaconExtension(pi: OmpExtensionAPI) {
+// The runtime loads the default export; createBeaconExtension is exported for tests.
+export default function beaconExtension(pi: ExtensionAPI) {
   createBeaconExtension().register(pi)
 }
+// END shared/extension

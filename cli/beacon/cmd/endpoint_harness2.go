@@ -1,14 +1,11 @@
 package cmd
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lifecycle"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/harness2session"
 	"github.com/spf13/cobra"
 )
@@ -55,13 +52,8 @@ var endpointHarness2StatusCmd = &cobra.Command{
 }
 
 var endpointHarness2Opts struct {
-	runsDirs    []string
-	statePath   string
-	logPath     string
-	print       bool
-	watch       bool
-	interval    time.Duration
-	rotateBytes int64
+	runsDirs []string
+	sessionSyncFlags
 }
 
 func init() {
@@ -72,60 +64,30 @@ func init() {
 	for _, c := range []*cobra.Command{endpointHarness2SyncCmd, endpointHarness2StatusCmd} {
 		f := c.Flags()
 		f.StringArrayVar(&endpointHarness2Opts.runsDirs, "runs-dir", nil, "Harness² runs directory; repeatable (default $HARNESS2_RUNS_DIR or ~/harness2/runs, plus directories earlier syncs were given)")
-		f.StringVar(&endpointHarness2Opts.statePath, "state", "", "Collector cursor file (default ~/.beacon/endpoint/state/harness2.json)")
-		f.BoolVar(&endpointOpts.jsonOutput, "json", false, "Print the result as JSON")
-		f.BoolVar(&endpointOpts.userMode, "user", true, "Use per-user endpoint paths")
-		f.BoolVar(&endpointOpts.systemMode, "system", false, "Use system endpoint paths")
 	}
-
-	sync := endpointHarness2SyncCmd.Flags()
-	sync.StringVar(&endpointHarness2Opts.logPath, "log-path", "", "Runtime JSONL log path (default resolved endpoint log)")
-	sync.BoolVar(&endpointHarness2Opts.print, "print", false, "Print mapped events as JSON without writing them or advancing the cursor (dry run)")
-	sync.BoolVar(&endpointHarness2Opts.watch, "watch", false, "Sweep continuously on --interval (default: one sweep then exit)")
-	sync.DurationVar(&endpointHarness2Opts.interval, "interval", time.Minute, "Sweep interval for --watch")
-	addSyncRotateBytesFlag(sync, &endpointHarness2Opts.rotateBytes)
+	endpointHarness2Opts.register(endpointHarness2SyncCmd, endpointHarness2StatusCmd, harness2session.CursorFile.StateLocation)
 }
 
 func runEndpointHarness2Sync(cmd *cobra.Command, args []string) error {
-	if err := checkSyncRotateBytes(endpointHarness2Opts.rotateBytes); err != nil {
+	base, err := endpointHarness2Opts.options(cmd, harness2session.CursorFile.Resolve)
+	if err != nil {
 		return err
 	}
-	userMode := endpointUserMode()
-	opts := harness2session.CollectOptions{
-		RotateBytes: endpointHarness2Opts.rotateBytes,
-		RunsDirs:    endpointHarness2Opts.runsDirs,
-		Print:       endpointHarness2Opts.print,
-		Out:         cmd.OutOrStdout(),
-		Write:       !endpointHarness2Opts.print,
-		UserMode:    userMode,
-	}
-	// --print is a dry run in both directions: it neither writes the runtime log nor advances the
-	// cursor -- nor remembers a --runs-dir -- so running it changes nothing a later sweep would see.
-	if !endpointHarness2Opts.print {
-		opts.StatePath = resolveHarness2StatePath(endpointHarness2Opts.statePath, userMode)
-		opts.LogPath = lifecycle.ResolveRuntimeLog(userMode, endpointHarness2Opts.logPath).EffectiveLogPath
-	} else {
+	runsDirs := endpointHarness2Opts.runsDirs
+	if endpointHarness2Opts.print {
 		// A dry run still reads the directories earlier syncs remembered, so it shows what a real
-		// sweep would read; it only never writes the cursor file.
-		opts.RunsDirs = harness2PrintRoots(endpointHarness2Opts.runsDirs, resolveHarness2StatePath(endpointHarness2Opts.statePath, userMode))
+		// sweep would read; it only never writes the cursor file, nor remembers a --runs-dir.
+		runsDirs = harness2PrintRoots(runsDirs, harness2session.CursorFile.Resolve(endpointHarness2Opts.statePath, base.UserMode))
 	}
-
-	ctx := cmd.Context()
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if endpointHarness2Opts.watch && !endpointHarness2Opts.print {
-		return watchHarness2(ctx, cmd, opts)
-	}
-
-	summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, endpointSweepLockWait, harness2session.CollectOnce, opts)
-	if sweepDidNotRun(err) {
-		return err
-	}
-	// Reported even when the sweep hit an error: a sweep that read nine rollouts and failed on the
-	// tenth did nine rollouts' worth of work.
-	reportHarness2Sweep(cmd, summary)
-	return err
+	return sessionSync[harness2session.CollectOptions, harness2session.Summary]{
+		flags: &endpointHarness2Opts.sessionSyncFlags,
+		options: harness2session.CollectOptions{
+			Options:  base,
+			RunsDirs: runsDirs,
+		},
+		collect: harness2session.CollectOnce,
+		report:  reportHarness2Sweep,
+	}.run(cmd)
 }
 
 // harness2PrintRoots is the roots a dry run reads: the ones given, or the defaults and the ones a
@@ -145,33 +107,8 @@ func harness2PrintRoots(runsDirs []string, statePath string) []string {
 	return roots
 }
 
-func watchHarness2(ctx context.Context, cmd *cobra.Command, opts harness2session.CollectOptions) error {
-	interval := endpointHarness2Opts.interval
-	if interval < 5*time.Second {
-		// A sweep walks every runs root, so a very short interval spends real work on directories
-		// that hold thousands of finished rollouts.
-		interval = 5 * time.Second
-	}
-	for {
-		summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, 0, harness2session.CollectOnce, opts)
-		if err != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "Harness² sync error: %v\n", err)
-		}
-		reportHarness2Sweep(cmd, summary)
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(interval):
-		}
-	}
-}
-
 func reportHarness2Sweep(cmd *cobra.Command, summary harness2session.Summary) {
-	if endpointHarness2Opts.print {
-		return
-	}
-	if endpointOpts.jsonOutput {
-		_ = json.NewEncoder(cmd.OutOrStdout()).Encode(summary)
+	if sweepReported(cmd, &endpointHarness2Opts.sessionSyncFlags, summary) {
 		return
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Harness² sync: %d rollouts, %d changed, %d events, %d errors\n",
@@ -214,7 +151,7 @@ type harness2StatusReport struct {
 }
 
 func runEndpointHarness2Status(cmd *cobra.Command, args []string) error {
-	statePath := resolveHarness2StatePath(endpointHarness2Opts.statePath, endpointUserMode())
+	statePath := harness2session.CursorFile.Resolve(endpointHarness2Opts.statePath, endpointUserMode())
 	state, err := harness2session.LoadState(statePath)
 	if err != nil {
 		return err
@@ -251,8 +188,8 @@ func runEndpointHarness2Status(cmd *cobra.Command, args []string) error {
 		if cursor := state.Files[ref.Path]; cursor != nil {
 			status.SessionID = cursor.SessionID
 			status.Events = cursor.Events
-			status.Collected = cursor.SizeBytes == ref.SizeBytes && cursor.ModTimeUnixMS == ref.ModTimeUnixMS
 		}
+		status.Collected = state.Collected(ref)
 		report.Rollouts = append(report.Rollouts, status)
 	}
 
@@ -290,18 +227,4 @@ func nonEmpty(values ...string) []string {
 		}
 	}
 	return out
-}
-
-// resolveHarness2StatePath always returns a path so the cursor survives between runs. A system-mode
-// sweep keeps its cursor beside the system runtime log; everything else uses the per-user default.
-func resolveHarness2StatePath(override string, userMode bool) string {
-	if strings.TrimSpace(override) != "" {
-		return override
-	}
-	if !userMode {
-		if dir := filepath.Dir(lifecycle.ResolveRuntimeLog(false, "").EffectiveLogPath); dir != "" && dir != "." {
-			return filepath.Join(dir, "harness2-state.json")
-		}
-	}
-	return harness2session.DefaultStatePath()
 }

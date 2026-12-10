@@ -40,7 +40,7 @@ func runAgentThought(cmd *cobra.Command, args []string) {
 	if meta := thoughtMetadataFields(input); len(meta) > 0 {
 		event.Raw = map[string]interface{}{platformFlag: meta}
 	}
-	emitEndpointEvent(logger, "agent.reasoning", "session", "info", "Agent reasoning captured", input, event)
+	emitEndpointEvent(logger, "agent.reasoning", "info", "Agent reasoning captured", input, event)
 	outputJSON(hookNoopResponse())
 }
 

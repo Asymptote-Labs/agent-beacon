@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"encoding/json"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -16,10 +15,11 @@ import (
 // emitEndpointEvent, or returns it in normalizedEvent.event from a stream mapper.
 
 // emitEndpointEvent writes event as one hook event of the --platform runtime: enriched from the
-// runtime's payload input (enrichHookEvent), then written with the logger's base. A failed write
-// is logged and never fails the hook.
-func emitEndpointEvent(logger *logging.Logger, action, category, severity, message string, input map[string]interface{}, event *asymptoteobserve.Event) {
-	emitEndpointEventWithFidelity(logger, action, category, severity, message, asymptoteobserve.FidelityObserved, input, event)
+// runtime's payload input (enrichHookEvent), then written with the logger's base. Its category is
+// the one its action implies (asymptoteobserve.InferEventCategory), filled when the line is
+// written. A failed write is logged and never fails the hook.
+func emitEndpointEvent(logger *logging.Logger, action, severity, message string, input map[string]interface{}, event *asymptoteobserve.Event) {
+	emitEndpointEventWithFidelity(logger, action, severity, message, asymptoteobserve.FidelityObserved, input, event)
 }
 
 // emitInferredEndpointEvent is emitEndpointEvent for an action Beacon derived rather than read.
@@ -31,17 +31,17 @@ func emitEndpointEvent(logger *logging.Logger, action, category, severity, messa
 // PermissionRequest, which is a real operator decision. Marking it inferred leaves the action
 // where downstream rules expect it while letting anything that counts approvals exclude the ones
 // Beacon made up.
-func emitInferredEndpointEvent(logger *logging.Logger, action, category, severity, message string, input map[string]interface{}, event *asymptoteobserve.Event) {
-	emitEndpointEventWithFidelity(logger, action, category, severity, message, asymptoteobserve.FidelityInferred, input, event)
+func emitInferredEndpointEvent(logger *logging.Logger, action, severity, message string, input map[string]interface{}, event *asymptoteobserve.Event) {
+	emitEndpointEventWithFidelity(logger, action, severity, message, asymptoteobserve.FidelityInferred, input, event)
 }
 
-func emitEndpointEventWithFidelity(logger *logging.Logger, action, category, severity, message, fidelity string, input map[string]interface{}, event *asymptoteobserve.Event) {
+func emitEndpointEventWithFidelity(logger *logging.Logger, action, severity, message, fidelity string, input map[string]interface{}, event *asymptoteobserve.Event) {
 	if event == nil {
 		event = &asymptoteobserve.Event{}
 	}
 	seedCursorCloudRunID(input)
 	enrichHookEvent(event, input, platformFlag, "")
-	if err := logger.EndpointEventWithFidelity(action, category, severity, message, fidelity, event); err != nil {
+	if err := logger.EndpointEventWithFidelity(action, severity, message, fidelity, event); err != nil {
 		logger.Error("Failed to write endpoint event", "error", err.Error(), "action", action)
 	}
 }
@@ -227,22 +227,14 @@ func sessionEventForPlatform(sessionID string, input map[string]interface{}, pla
 func setPrompt(event *asymptoteobserve.Event, prompt string) {
 	event.Prompt = &asymptoteobserve.PromptInfo{Text: prompt}
 	genAIOf(event).Input = &asymptoteobserve.GenAIInputInfo{Messages: asymptoteobserve.TextInputMessages(prompt)}
-	event.Content = retainedContent(prompt)
+	event.Content = asymptoteobserve.ContentMarker(prompt)
 }
 
 // setOutput records an agent's output on event: messages as gen_ai.output.messages and the content
 // marker of text, the retained text they carry (an answer's or a reasoning's).
 func setOutput(event *asymptoteobserve.Event, messages []interface{}, text string) {
 	genAIOf(event).Output = &asymptoteobserve.GenAIOutputInfo{Messages: messages}
-	event.Content = retainedContent(text)
-}
-
-// retainedContent is the content marker of an event that retains text: the hash of the whole
-// redacted text and its original byte count, so both stay stable when the writer truncates the
-// stored copy. The limit is the one the hook writer cuts retained text at, which is what
-// "truncated" has to mean here.
-func retainedContent(text string) *asymptoteobserve.ContentInfo {
-	return asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
+	event.Content = asymptoteobserve.ContentMarker(text)
 }
 
 // setDiff records an edit of filePath on event: the file block, with diff, its diff_hash and
@@ -261,11 +253,12 @@ func setDiff(event *asymptoteobserve.Event, filePath, diff string) {
 }
 
 // retainDiff puts diff, its diff_hash and its diff_bytes into file, whatever operation file
-// records, and makes the diff event's content marker, all from one redaction of diff at the limit
-// retainedContent uses, so diff_hash and diff_bytes always equal the marker's hash and bytes.
+// records, and makes the diff event's content marker, all from one redaction of diff
+// (asymptoteobserve.DiffMarker), so diff_hash and diff_bytes always equal the marker's hash and
+// bytes.
 func retainDiff(event *asymptoteobserve.Event, file *asymptoteobserve.FileInfo, diff string) {
 	var content *asymptoteobserve.ContentInfo
-	content, file.DiffHash, file.DiffBytes = asymptoteobserve.RetainedDiff(diff, asymptoteobserve.DefaultStringLimit)
+	content, file.DiffHash, file.DiffBytes = asymptoteobserve.DiffMarker(diff)
 	file.Diff = diff
 	event.Content = content
 }
@@ -311,16 +304,4 @@ func addRaw(event *asymptoteobserve.Event, extra map[string]interface{}) {
 	for key, value := range extra {
 		event.Raw[key] = value
 	}
-}
-
-// cloneEvent deep-copies event so sibling events built from the same base -- a tool result plus
-// the file mutations it caused -- cannot alias each other's blocks. The copy is event as its line
-// encodes it.
-func cloneEvent(event *asymptoteobserve.Event) *asymptoteobserve.Event {
-	out := &asymptoteobserve.Event{}
-	if data, err := json.Marshal(event); err == nil && json.Unmarshal(data, out) == nil {
-		return out
-	}
-	copied := *event
-	return &copied
 }

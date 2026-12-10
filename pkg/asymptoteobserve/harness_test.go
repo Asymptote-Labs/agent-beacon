@@ -84,7 +84,7 @@ func TestHarnessSpellingsConvergeOnCanonicalNames(t *testing.T) {
 		// Names Beacon itself logged or a person types for a runtime (handoff --harness): an older
 		// Devin CLI hook's plain devin, Factory's droid binary, Hermes and Grok Build by product name.
 		"devin-cli": {"devin", "Devin", "devin_cli", "Devin CLI", "devin-cli"},
-		"factory":   {"droid", "factory-droid", "Factory Droid", "Factory"},
+		"factory":   {"droid", "factory-droid", "factory_droid", "Factory Droid", "Factory"},
 		"hermes":    {"hermes-agent", "Hermes Agent", "hermes_agent", "HERMES"},
 		"grok":      {"grok-build", "grok_build", "Grok Build", "Grok"},
 		"":          {"", "   ", "\t"},
@@ -133,7 +133,7 @@ func TestCanonicalNamesAreStableUnderRenormalization(t *testing.T) {
 		"copilot_cli", "claude_web", "chatgpt_web", "perplexity_web", "gemini_web", "claude_desktop", "chatgpt_desktop", "claude_cowork", "claude_agent_sdk",
 		"openclaw_gateway", "pi_cli", "omp", "cline", "qwen_code", "prime_agent", "omo_senpi", "vercel_fx",
 		"muse_code", "openhands", "grok_bot", "kiro", "goose", "deepseek_harness", "kimi_code", "auggie", "cortex_code", "junie_cli", "harness2", "amp", "warp", "kilo_code", "zed_agent", "granola",
-		"devin-cli", "factory", "hermes", "grok",
+		"devin-cli", "factory", "hermes", "grok", "asymptote_observe",
 	}
 	for harness := range actionContracts {
 		canonical = append(canonical, harness)

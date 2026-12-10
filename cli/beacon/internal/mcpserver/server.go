@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/activity"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/dashboard"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/inventory"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/learning"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/version"
@@ -497,21 +498,9 @@ func parseQuery(logPath string, args map[string]interface{}) (activity.Query, er
 	}
 	query.Limit = intArg(args, "limit")
 	query.Q = stringArg(args, "q")
-	query.Harness = stringArg(args, "harness")
-	query.Model = stringArg(args, "model")
-	query.Action = stringArg(args, "action")
-	query.Severity = stringArg(args, "severity")
-	query.Category = stringArg(args, "category")
-	query.Repository = stringArg(args, "repository")
-	query.Session = stringArg(args, "session")
-	query.File = stringArg(args, "file")
-	query.Command = stringArg(args, "command")
-	query.MCP = stringArg(args, "mcp")
-	query.Approval = stringArg(args, "approval")
-	query.Decision = stringArg(args, "decision")
-	query.Policy = stringArg(args, "policy")
-	query.Review = stringArg(args, "review")
-	query.WazuhLevel = stringArg(args, "wazuh_level")
+	for _, filter := range dashboard.EventFilters() {
+		filter.Set(&query.EventQuery, stringArg(args, filter.Name))
+	}
 	var err error
 	if query.Since, err = timeArg(args, "since"); err != nil {
 		return activity.Query{}, err
@@ -523,27 +512,16 @@ func parseQuery(logPath string, args map[string]interface{}) (activity.Query, er
 }
 
 func querySchema(description string) map[string]interface{} {
-	return objectSchema(map[string]interface{}{
-		"limit":       map[string]interface{}{"type": "integer", "description": "Maximum number of events to return."},
-		"since":       map[string]interface{}{"type": "string", "description": "RFC3339 lower time bound, inclusive."},
-		"until":       map[string]interface{}{"type": "string", "description": "RFC3339 upper time bound, inclusive."},
-		"q":           map[string]interface{}{"type": "string", "description": "Free-text query across structured event fields."},
-		"harness":     map[string]interface{}{"type": "string", "description": "Agent harness name, such as claude, cursor, or codex."},
-		"model":       map[string]interface{}{"type": "string", "description": "Model name substring."},
-		"action":      map[string]interface{}{"type": "string", "description": "Beacon event action."},
-		"severity":    map[string]interface{}{"type": "string", "description": "Beacon severity."},
-		"category":    map[string]interface{}{"type": "string", "description": "Event category such as prompt, tool, command, file, mcp, or approval."},
-		"repository":  map[string]interface{}{"type": "string", "description": "Repository substring."},
-		"session":     map[string]interface{}{"type": "string", "description": "Session ID substring."},
-		"file":        map[string]interface{}{"type": "string", "description": "File path substring."},
-		"command":     map[string]interface{}{"type": "string", "description": "Command or tool command substring."},
-		"mcp":         map[string]interface{}{"type": "string", "description": "MCP server or tool substring."},
-		"approval":    map[string]interface{}{"type": "string", "description": "Approval decision or reason substring."},
-		"decision":    map[string]interface{}{"type": "string", "description": "Approval or policy decision substring."},
-		"policy":      map[string]interface{}{"type": "string", "description": "Policy ID, name, decision, or reason substring."},
-		"review":      map[string]interface{}{"type": "string", "description": "Set true to return events needing review."},
-		"wazuh_level": map[string]interface{}{"type": "string", "description": "Wazuh-compatible severity level."},
-	}, nil, description)
+	properties := map[string]interface{}{
+		"limit": map[string]interface{}{"type": "integer", "description": "Maximum number of events to return."},
+		"since": map[string]interface{}{"type": "string", "description": "RFC3339 lower time bound, inclusive."},
+		"until": map[string]interface{}{"type": "string", "description": "RFC3339 upper time bound, inclusive."},
+		"q":     map[string]interface{}{"type": "string", "description": "Free-text query across structured event fields."},
+	}
+	for _, filter := range dashboard.EventFilters() {
+		properties[filter.Name] = map[string]interface{}{"type": "string", "description": filter.Description}
+	}
+	return objectSchema(properties, nil, description)
 }
 
 func objectSchema(properties map[string]interface{}, required []string, descriptions ...string) map[string]interface{} {

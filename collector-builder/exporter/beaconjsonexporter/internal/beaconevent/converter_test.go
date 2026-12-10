@@ -1047,7 +1047,8 @@ func TestCapturedClaudeCodeLogNormalization(t *testing.T) {
 		action    string
 		operation string
 	}{
-		{name: "write_result", action: "file.modified", operation: "create"},
+		// A Write is a created file on every path; only the transcript's result type says otherwise.
+		{name: "write_result", action: "file.created", operation: "create"},
 		{name: "read_result", action: "file.read", operation: "read"},
 	} {
 		event := byName[tc.name]
@@ -1238,6 +1239,22 @@ func TestClaudeNormalizationPreservesExplicitClassification(t *testing.T) {
 	})
 }
 
+// A span states its category under the keys a log record does; its tool attribute names the tool
+// it ran and is never taken for a category.
+func TestSpanCategoryIsStatedUnderTheLogKeys(t *testing.T) {
+	span := ptrace.NewSpan()
+	span.SetName("execute_tool")
+	span.Attributes().PutStr("beacon.event.action", "tool.invoked")
+	span.Attributes().PutStr("tool", "Bash")
+	if event := NewConverter(Options{}).EventFromSpan(nil, span); event.Event.Category != "tool" {
+		t.Fatalf("category = %q, want the action's tool, not the span's tool attribute", event.Event.Category)
+	}
+	span.Attributes().PutStr("category", "file")
+	if event := NewConverter(Options{}).EventFromSpan(nil, span); event.Event.Category != "file" {
+		t.Fatalf("category = %q, want the stated file", event.Event.Category)
+	}
+}
+
 func TestClaudeToolDecisionMapsRejectAndCommand(t *testing.T) {
 	record := plog.NewLogRecord()
 	record.Body().SetStr("claude_code.tool_decision")
@@ -1258,6 +1275,36 @@ func TestClaudeToolDecisionMapsRejectAndCommand(t *testing.T) {
 	}
 	if event.Command == nil || event.Command.Command != "rm -rf /tmp/example" {
 		t.Fatalf("command = %#v, want denied full command", event.Command)
+	}
+}
+
+// A tool call Claude Code reports as failed is tool.failed at high severity, as its hooks and
+// session sync record it, and still says what was attempted: a failed Bash keeps its command.
+func TestClaudeFailedToolResultIsToolFailed(t *testing.T) {
+	event := NewEvent("tool.invoked", "tool", "info", "claude_code", time.Now())
+	NormalizeClaudeToolResult(&event, map[string]interface{}{
+		"tool_name":  "Bash",
+		"success":    "false",
+		"tool_input": `{"command":"cat ~/.ssh/id_rsa"}`,
+	})
+	if event.Event.Action != "tool.failed" || event.Event.Category != "tool" || event.Severity != "high" {
+		t.Fatalf("event = %#v severity %s, want a high-severity tool.failed", event.Event, event.Severity)
+	}
+	if event.Command == nil || event.Command.Command != "cat ~/.ssh/id_rsa" {
+		t.Fatalf("command = %#v, want the attempted command kept", event.Command)
+	}
+}
+
+// An approval record from any runtime names the decision it states in its action, as the Claude
+// and Codex records do, rather than staying requested beside a denied decision.
+func TestGenericApprovalActionFollowsItsDecision(t *testing.T) {
+	record := plog.NewLogRecord()
+	record.Body().SetStr("approval")
+	record.Attributes().PutStr("service.name", "some-agent")
+	record.Attributes().PutStr("decision", "denied")
+	event := NewConverter(Options{}).EventFromLog(nil, record)
+	if event.Event.Action != "approval.denied" || event.Approval == nil || event.Approval.Decision != "denied" {
+		t.Fatalf("event = %#v approval %#v, want approval.denied", event.Event, event.Approval)
 	}
 }
 
@@ -1426,8 +1473,9 @@ func TestCodexShellResultCarriesTheOutputCodexSent(t *testing.T) {
 	if event.Content == nil || !event.Content.Truncated {
 		t.Fatalf("content = %#v, want truncated when Codex cut the output itself", event.Content)
 	}
-	if event.Severity != "medium" {
-		t.Fatalf("severity = %q, want medium for a call Codex reported failed", event.Severity)
+	// A call Codex reports as failed is tool.failed at high severity, and keeps its command.
+	if event.Event.Action != "tool.failed" || event.Severity != "high" || event.Command == nil {
+		t.Fatalf("action = %s, severity = %q, command = %+v; want a high-severity tool.failed keeping its command", event.Event.Action, event.Severity, event.Command)
 	}
 }
 

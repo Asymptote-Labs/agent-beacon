@@ -3,13 +3,11 @@ package devincloud
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"path"
 	"sort"
 
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/objectkey"
@@ -46,75 +44,64 @@ type Summary struct {
 	EventsEmitted   int
 	Uploaded        int
 	Errors          int
+	sessionsync.Retention
 }
 
 // PullOnce performs one sweep: list sessions, fetch messages for changed
 // sessions, map to Beacon events, emit new ones (print/write), and upload each
 // changed session's full snapshot. State makes it idempotent across runs.
+//
+// It is the sessionsync sweep every session collector runs: the state is saved
+// however the sweep ends, since events are appended as each session is
+// processed and a later failure must not make the next sweep write them again;
+// one bad session does not block the rest of the org; and a sweep that would
+// rotate its own output out of the local view of the log stops there.
 func PullOnce(ctx context.Context, client *Client, opts PullOptions) (sum Summary, err error) {
-	state, err := LoadState(opts.StatePath)
-	if err != nil {
-		return sum, fmt.Errorf("load state: %w", err)
-	}
-
-	// Persist dedup progress no matter how we return. Events are appended to the
-	// runtime log as each session is processed, so if a later session errors we
-	// must still save the progress made — otherwise the next sweep re-emits
-	// already-written events and duplicates log lines.
-	defer func() {
-		if saveErr := state.Save(opts.StatePath); saveErr != nil && err == nil {
-			err = fmt.Errorf("save state: %w", saveErr)
-		}
-	}()
-
 	sessions, err := client.ListSessions(ctx)
 	if err != nil {
 		return sum, err
 	}
-	sum.Sessions = len(sessions)
-
-	var errs []error
-	for _, s := range sessions {
-		ss := state.get(s.SessionID)
-		// Skip sessions already finalized, or unchanged since the last sweep.
-		// "Unchanged" relies on updated_at as the session's last-modified signal
-		// (new messages bump it); --full-resync (ForceRefresh) bypasses both
-		// skips when that assumption can't be trusted or for a backfill. A session
-		// whose snapshot still needs uploading (e.g. upload was disabled on an
-		// earlier run and is now enabled) is never skipped on the upload account.
-		if !opts.ForceRefresh {
-			uploadSatisfied := opts.Upload == nil || ss.UploadedAt == s.UpdatedAt
-			// SyncedAt == updated_at means a prior sweep FULLY processed this
-			// exact cursor; a partial failure leaves SyncedAt unadvanced so the
-			// session is retried rather than treated as complete.
-			fullySynced := ss.SyncedAt == s.UpdatedAt && ss.Status == s.Status
-			if ss.Done && uploadSatisfied {
-				continue
+	sink := opts.sink()
+	res, err := sessionsync.Sweep[Session, State]{
+		State:     stateFile,
+		StatePath: opts.StatePath,
+		// A pull has no window, so it needs no modification time.
+		SweepEmpty: true,
+		Label: func(s Session) string {
+			return asymptoteobserve.HarnessDisplayName(Provider) + " session " + s.SessionID
+		},
+		Collect: func(state *State, s Session) (bool, error) {
+			ss := state.get(s.SessionID)
+			// Skip sessions already finalized, or unchanged since the last sweep.
+			// "Unchanged" relies on updated_at as the session's last-modified signal
+			// (new messages bump it); --full-resync (ForceRefresh) bypasses both
+			// skips when that assumption can't be trusted or for a backfill. A session
+			// whose snapshot still needs uploading (e.g. upload was disabled on an
+			// earlier run and is now enabled) is never skipped on the upload account.
+			if !opts.ForceRefresh {
+				uploadSatisfied := opts.Upload == nil || ss.UploadedAt == s.UpdatedAt
+				// SyncedAt == updated_at means a prior sweep FULLY processed this
+				// exact cursor; a partial failure leaves SyncedAt unadvanced so the
+				// session is retried rather than treated as complete.
+				fullySynced := ss.SyncedAt == s.UpdatedAt && ss.Status == s.Status
+				if (ss.Done || fullySynced) && uploadSatisfied {
+					return false, nil
+				}
 			}
-			if fullySynced && uploadSatisfied {
-				continue
-			}
-		}
-
-		if perr := processSession(ctx, client, s, ss, opts, &sum); perr != nil {
-			// One bad session must not block the rest of the org. Record it and
-			// move on; its change cursor is left unadvanced so it is retried next
-			// sweep (dedup prevents re-emitting already-written events).
-			errs = append(errs, fmt.Errorf("session %s: %w", s.SessionID, perr))
-			sum.Errors++
-		}
-	}
-
-	if len(errs) > 0 {
-		return sum, errors.Join(errs...)
-	}
-	return sum, nil
+			// A session that fails keeps its change cursor unadvanced so it is retried
+			// next sweep (dedup prevents re-emitting already-written events).
+			return true, processSession(ctx, client, s, ss, opts, sink, &sum)
+		},
+		Sink: sink,
+	}.Run(sessions)
+	sum.Sessions, sum.Errors, sum.Retention = res.Listed, res.Errors, res.Retention
+	return sum, err
 }
 
 // processSession fetches and emits one session's events. State (UpdatedAt /
 // Status / Done) is advanced only on full success, so a partial failure causes
 // a retry on the next sweep.
-func processSession(ctx context.Context, client *Client, s Session, ss *SessionState, opts PullOptions, sum *Summary) error {
+func processSession(ctx context.Context, client *Client, s Session, ss *SessionState, opts PullOptions, sink sessionsync.Sink, sum *Summary) error {
 	// Mark this session incomplete until the whole sweep succeeds, so any early
 	// return below leaves it eligible for retry on the next sweep.
 	ss.SyncedAt = 0
@@ -132,7 +119,7 @@ func processSession(ctx context.Context, client *Client, s Session, ss *SessionS
 		if ss.Emitted[me.DedupID] {
 			continue
 		}
-		if err := opts.sink().Emit(me.Event); err != nil {
+		if err := sink.Emit(me.Event); err != nil {
 			return err
 		}
 		ss.Emitted[me.DedupID] = true
@@ -147,7 +134,7 @@ func processSession(ctx context.Context, client *Client, s Session, ss *SessionS
 	terminal := IsTerminal(s.Status)
 	if terminal {
 		if !ss.EndedEmitted {
-			if err := opts.sink().Emit(EndedEvent(s)); err != nil {
+			if err := sink.Emit(EndedEvent(s)); err != nil {
 				return err
 			}
 			ss.EndedEmitted = true
@@ -188,8 +175,12 @@ func processSession(ctx context.Context, client *Client, s Session, ss *SessionS
 	return nil
 }
 
+// sink is where the sweep's events go, guarded so it never rotates its own output out of the local
+// view of the runtime log.
 func (o PullOptions) sink() sessionsync.Sink {
-	return sessionsync.Sink{Print: o.Print, Out: o.Out, Write: o.Write, Log: writer.Options{Path: o.LogPath, UserMode: o.UserMode}}
+	opts := sessionsync.Options{Print: o.Print, Out: o.Out, Write: o.Write, LogPath: o.LogPath, UserMode: o.UserMode}
+	opts.GuardRetention()
+	return opts.Sink()
 }
 
 // marshalEvents builds the per-session JSONL snapshot for upload. Events are prepared as the local

@@ -26,8 +26,11 @@ import (
 
 // StateFile describes one collector's cursor file.
 type StateFile[S any] struct {
-	// Name is the collector an unreadable file's error names. Empty returns the decode error as is.
+	// Name is the collector an unreadable file's error names, the runtime's display name
+	// (asymptoteobserve.HarnessDisplayName). Empty returns the decode error as is.
 	Name string
+	// StateLocation is where the file lives when no path is given.
+	StateLocation
 	// New returns the state an empty path, a missing file or a file Valid rejects starts from.
 	New func() *S
 	// Valid reports whether a decoded file can be used, as a matching version does. Nil accepts any.
@@ -172,24 +175,6 @@ func (s Sink) Emit(event schema.Event) error {
 	}
 	_, err := writer.AppendEvent(event, s.Log)
 	return err
-}
-
-// GuardRetention gives a sweep that writes without printing a retention guard, so it stops with
-// writer.ErrRetentionWindowFull rather than rotate its own output out of the local view of the log.
-func (s *Sink) GuardRetention() {
-	if g := NewRetentionGuard(s.Print, s.Write); g != nil {
-		s.Log.Guard = g
-	}
-}
-
-// NewRetentionGuard is the guard for one sweep that writes without printing, or nil for one that
-// prints or does not write. A collector whose sink is built per event keeps it in its options for
-// the whole sweep, since the guard tracks every file the sweep's appends landed in.
-func NewRetentionGuard(print, write bool) *writer.RetentionGuard {
-	if write && !print {
-		return &writer.RetentionGuard{}
-	}
-	return nil
 }
 
 // Stopped reports whether err ends a sweep early without failing it: the budget ran out, or the

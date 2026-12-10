@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"database/sql"
 	"encoding/json"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"os"
 	"path/filepath"
 	"testing"
@@ -30,7 +31,7 @@ func TestCollectOnceEmitsAToolCompletionAfterTheSessionTimestampStops(t *testing
 
 	logPath := filepath.Join(dir, "runtime.jsonl")
 	statePath := filepath.Join(dir, "state.json")
-	opts := CollectOptions{DataDir: dir, StatePath: statePath, LogPath: logPath, Write: true}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: statePath, LogPath: logPath, Write: true}, DataDir: dir}
 
 	summary, err := CollectOnce(opts)
 	if err != nil {
@@ -185,7 +186,7 @@ func TestCollectOnceReadsOpenCode2Sessions(t *testing.T) {
 	})
 
 	logPath := filepath.Join(dir, "runtime.jsonl")
-	if _, err := CollectOnce(CollectOptions{DataDir: dir, StatePath: filepath.Join(dir, "state.json"), LogPath: logPath, Write: true}); err != nil {
+	if _, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: filepath.Join(dir, "state.json"), LogPath: logPath, Write: true}, DataDir: dir}); err != nil {
 		t.Fatal(err)
 	}
 	got := map[string]int{}

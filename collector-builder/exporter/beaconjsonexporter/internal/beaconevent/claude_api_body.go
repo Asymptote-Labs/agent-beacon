@@ -171,7 +171,7 @@ func SanitizeClaudeAPIBodyRecord(record plog.LogRecord, capture bool, listings *
 	}
 	fields := AttrsToMap(attrs)
 	kept, _ := takeClaudeAPIBody(fields, name, capture, excerpts)
-	session := FirstString(fields, "session.id")
+	session := FirstString(fields, asymptoteobserve.SessionIDKeys...)
 	var tools []claudeMCPToolDescription
 	for _, tool := range kept.mcpTools {
 		digest := ""

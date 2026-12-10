@@ -40,7 +40,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -208,7 +207,7 @@ func (a *Analyzer) Analyze(_ context.Context, t *pipeline.Turn) (pipeline.Report
 func (a *Analyzer) ReportUnrecorded(u *pipeline.UnrecordedCall) []pipeline.Record {
 	b := builder{a: a, t: &pipeline.Turn{Call: u.Call, SessionID: u.SessionID, Harness: u.Harness}}
 	e := b.event(obs.ActionGatewayCallUnrecorded, "system", obs.FidelityObserved)
-	e.Event.Kind = "beacon_system"
+	e.Event.Kind = obs.KindBeaconSystem
 	e.Severity = obs.SeverityLow
 	e.Error = &obs.ErrorInfo{Type: string(u.Why)}
 	what := "call"
@@ -341,7 +340,7 @@ func (b *builder) history() {
 	}
 	b.unverified = false
 	e := b.event(obs.ActionGatewayHistoryUnverified, "system", obs.FidelityObserved)
-	e.Event.Kind = "beacon_system"
+	e.Event.Kind = obs.KindBeaconSystem
 	e.Severity = obs.SeverityLow
 	e.Message = fmt.Sprintf("request through %s carried history its caller's earlier calls did not: %d user turns or tool results and %d model turns the client sent, recorded now", b.t.Call.Gateway, len(d.History)-d.HistoryAssistant, d.HistoryAssistant)
 	if d.HistoryMatched {
@@ -453,47 +452,20 @@ func (b *builder) systemContext(text string) obs.Event {
 
 // toolListed records an MCP tool definition: its description and its input schema, both of which
 // the model reads before it calls the tool. The schema is kept whole in gen_ai.tool.definitions;
-// the descriptions in it (a parameter's, a nested property's) also follow the tool's own in
-// gen_ai.tool.description, the field rules read, so instructions hidden in a parameter's
+// gen_ai.tool.description, the field rules read, is the text every capture path records for a
+// tool definition (asymptoteobserve.ToolDefinitionText), so instructions hidden in a parameter's
 // description are judged as instructions in the tool's are.
 func (b *builder) toolListed(tool *llm.Tool, bound harness.Call) obs.Event {
 	e := b.event("mcp.tool_listed", "mcp", obs.FidelityObserved)
-	e.MCP = &obs.MCPInfo{Server: bound.Server, Tool: bound.Tool}
+	e.MCP = mcpTarget(bound)
 	info := &obs.GenAIToolInfo{Name: tool.Name, Description: tool.Description}
 	var schema any
 	if len(tool.Parameters) > 0 && json.Unmarshal(tool.Parameters, &schema) == nil && schema != nil {
 		info.Definitions = schema
-		if texts := schemaDescriptions(nil, schema); len(texts) > 0 {
-			info.Description = strings.Join(append([]string{tool.Description}, texts...), "\n")
-		}
+		info.Description = obs.ToolDefinitionText(tool.Description, schema)
 	}
 	e.GenAI.Tool = info
 	return e
-}
-
-// schemaDescriptions appends every "description" string in a JSON schema, in a stable order.
-func schemaDescriptions(out []string, v any) []string {
-	switch v := v.(type) {
-	case map[string]any:
-		if d, ok := v["description"].(string); ok && d != "" {
-			out = append(out, d)
-		}
-		keys := make([]string, 0, len(v))
-		for k := range v {
-			keys = append(keys, k)
-		}
-		slices.Sort(keys)
-		for _, k := range keys {
-			if k != "description" {
-				out = schemaDescriptions(out, v[k])
-			}
-		}
-	case []any:
-		for _, e := range v {
-			out = schemaDescriptions(out, e)
-		}
-	}
-	return out
 }
 
 // result records one tool result. A read's or an MCP tool's result repeats its call's action,
@@ -593,7 +565,7 @@ func (b *builder) toolCall(tc llm.ToolCall, call harness.Call, complete func(*ob
 		e.File = &obs.FileInfo{Path: call.Path, Operation: "read"}
 		e.Truncated = call.TargetsTruncated
 	case harness.MCP:
-		e = b.event("mcp.tool_invoked", "mcp", obs.FidelityInferred)
+		e = b.event(obs.ActionMCPToolInvoked, "mcp", obs.FidelityInferred)
 		e.MCP = mcpTarget(call)
 		info.Arguments = obs.DecodeToolArguments(tc.Arguments)
 		complete, size = nil, 0
@@ -606,14 +578,15 @@ func (b *builder) toolCall(tc llm.ToolCall, call harness.Call, complete func(*ob
 }
 
 // usage is the reply's token counts as gen_ai.usage counts them: input, cache reads and cache
-// writes are disjoint. OpenAI's protocols count cached tokens inside the input; Anthropic's apart.
+// writes are disjoint. OpenAI's protocols and Gemini count cache reads inside the input
+// (asymptoteobserve.DisjointInput) and report no writes there; Anthropic counts both apart.
 func (b *builder) usage(u llm.Usage) *obs.GenAIUsageInfo {
 	if u == (llm.Usage{}) {
 		return nil
 	}
 	input := u.InputTokens
 	if b.t.Call.Protocol == llm.GeminiGenerateContent || b.t.Call.Protocol == llm.OpenAIChat || b.t.Call.Protocol == llm.OpenAIResponses {
-		input = max(input-u.CacheRead, 0)
+		input = obs.DisjointInput(input, u.CacheRead, 0)
 	}
 	output, read, write := u.OutputTokens, u.CacheRead, u.CacheWrite
 	return &obs.GenAIUsageInfo{
@@ -639,8 +612,10 @@ func target(call harness.Call) *obs.ToolInfo {
 	return t
 }
 
+// mcpTarget is the mcp block of a bound MCP call, nil when its name says it is MCP activity but no
+// split reads a server or tool out of it (asymptoteobserve.IsMCPToolName).
 func mcpTarget(call harness.Call) *obs.MCPInfo {
-	if call.Kind != harness.MCP {
+	if call.Kind != harness.MCP || (call.Server == "" && call.Tool == "") {
 		return nil
 	}
 	return &obs.MCPInfo{Server: call.Server, Tool: call.Tool}
@@ -650,32 +625,30 @@ func mcpTarget(call harness.Call) *obs.MCPInfo {
 // event.
 var hostname, _ = os.Hostname()
 
-// event starts an event as asymptoteobserve.NewEvent does, except that the user is the gateway's
-// resolved identity, never the process's own (on a gateway that is the service account, not the
-// person behind the call).
+// event starts an event as asymptoteobserve.NewEventAt does, at the call's time, with the gateway's
+// resolved identity as the user, never the process's own (on a gateway that is the service
+// account, not the person behind the call).
 func (b *builder) event(action, category, fidelity string) obs.Event {
 	c := b.t.Call
 	if b.session == nil {
 		b.session = &obs.SessionInfo{ID: b.t.SessionID}
 		b.conversation = &obs.GenAIConversationInfo{ID: b.t.SessionID}
 	}
-	e := obs.Event{
-		Timestamp:     obs.FormatTimestamp(c.Time),
-		Vendor:        obs.Vendor,
-		Product:       obs.Product,
-		SchemaVersion: obs.SchemaVersion,
-		Event:         obs.EventInfo{Kind: "agent_runtime", Action: action, Category: category, Fidelity: fidelity},
-		Severity:      obs.SeverityInfo,
-		Endpoint:      obs.EndpointInfo{Hostname: hostname, OS: runtime.GOOS, AgentVersion: b.a.cfg.Version},
-		Harness:       obs.HarnessInfo{Name: b.t.Harness.Name, Version: b.t.Harness.Version, CollectionMethod: obs.CollectionMethodGateway},
-		Origin:        obs.OriginLocal,
-		Session:       b.session,
-		Model:         c.Model,
-		GenAI:         &obs.GenAIInfo{Conversation: b.conversation},
-	}
+	var user obs.UserInfo
 	if id := c.Client.Identity; id.User != "" || id.Email != "" {
-		e.User = obs.UserInfo{Name: obs.FirstNonEmpty(id.Email, id.User), UID: id.User}
+		user = obs.UserInfo{Name: obs.FirstNonEmpty(id.Email, id.User), UID: id.User}
 	}
+	e := obs.NewEventAt(obs.NewEventOptions{
+		Action:       action,
+		Category:     category,
+		Fidelity:     fidelity,
+		Harness:      obs.HarnessInfo{Name: b.t.Harness.Name, Version: b.t.Harness.Version, CollectionMethod: obs.CollectionMethodGateway},
+		AgentVersion: b.a.cfg.Version,
+		Origin:       obs.OriginLocal,
+	}, hostname, user, c.Time)
+	e.Session = b.session
+	e.Model = c.Model
+	e.GenAI = &obs.GenAIInfo{Conversation: b.conversation}
 	if c.Client.Address != "" {
 		e.Client = &obs.ClientInfo{Address: c.Client.Address}
 	}
@@ -807,17 +780,28 @@ func excerpted(complete func(*obs.Event), x *obs.Excerpter, cut obs.ExcerptCut) 
 			complete(ev)
 		}
 		x.Excerpt(ev, cut, true)
-		if !ev.Truncated && cut.Size() > 0 {
-			if line, err := json.Marshal(ev); err == nil && len(line) > obs.DefaultMaxEventBytes {
-				ev.Truncated = true
-			}
+		if cut.Size() > 0 {
+			markOversized(ev)
 		}
 	}
 }
 
 // truncationCheckFrom is the retained text length from which completing an event checks its size
-// again: below it the marker and the message copy cannot take an event past obs.DefaultMaxEventBytes.
+// again (markOversized): below it the marker and the message copy cannot take an event past
+// obs.DefaultMaxEventBytes.
 const truncationCheckFrom = 4096
+
+// markOversized sets field_truncated on an event that completing it took past
+// obs.DefaultMaxEventBytes, as the writer's cut (obs.FitEventLine) will find it: what the event
+// says about its own size must hold for the line that is written.
+func markOversized(ev *obs.Event) {
+	if ev.Truncated {
+		return
+	}
+	if line, err := json.Marshal(ev); err == nil && len(line) > obs.DefaultMaxEventBytes {
+		ev.Truncated = true
+	}
+}
 
 // retained completes an event that retains text, a prompt (input) or a reply, as the session
 // readers record one: a content marker (a redaction pass and a hash of the text) and gen_ai's
@@ -838,7 +822,7 @@ func retained(text string, input bool) func(*obs.Event) {
 // retain adds to ev the content marker of text and add's input or output messages, sanitized as
 // SanitizeEvent sanitizes gen_ai. size is what the messages hold, at least text's length.
 func retain(ev *obs.Event, text string, size int, add *obs.GenAIInfo) {
-	ev.Content = obs.RetainedContent(text, obs.DefaultStringLimit)
+	ev.Content = obs.ContentMarker(text)
 	clean := obs.SanitizeGenAI(add, true)
 	genAI := *ev.GenAI
 	if add.Input != nil {
@@ -847,10 +831,8 @@ func retain(ev *obs.Event, text string, size int, add *obs.GenAIInfo) {
 		genAI.Output = clean.Output
 	}
 	ev.GenAI = &genAI
-	if !ev.Truncated && size >= truncationCheckFrom {
-		if line, err := json.Marshal(ev); err == nil && len(line) > obs.DefaultMaxEventBytes {
-			ev.Truncated = true
-		}
+	if size >= truncationCheckFrom {
+		markOversized(ev)
 	}
 }
 
@@ -891,10 +873,8 @@ func arguments(args string, shared bool) func(*obs.Event) {
 		tool.Call = &call
 		genAI.Tool = &tool
 		ev.GenAI = &genAI
-		if !ev.Truncated && size >= truncationCheckFrom {
-			if line, err := json.Marshal(ev); err == nil && len(line) > obs.DefaultMaxEventBytes {
-				ev.Truncated = true
-			}
+		if size >= truncationCheckFrom {
+			markOversized(ev)
 		}
 	}
 }

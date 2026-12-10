@@ -35,16 +35,16 @@ func runSessionEnd(cmd *cobra.Command, args []string) {
 	if sessionID != "" {
 		logger := logging.NewSessionLogger("session-end", platformFlag, sessionID)
 		logger.Info("Session ended", "session_id", sessionID, "platform", platformFlag)
-		emitEndpointEvent(logger, "session.ended", "session", "info", "Agent session ended", input, sessionEvent(sessionID, input))
+		emitEndpointEvent(logger, "session.ended", "info", "Agent session ended", input, sessionEvent(sessionID, input))
 		uploadCloudTelemetry(logger, true)
 
 		logFile := config.GetSessionLogFile(platformFlag, sessionID)
 		if err := os.Remove(logFile); err != nil && !os.IsNotExist(err) {
 			platformLogger.Warn("Failed to remove session log", "session_id", sessionID, "error", err.Error())
 		}
-	} else if isDevinLikePlatform(platformFlag) {
+	} else if platformOf(platformFlag).recordsWithoutSession {
 		platformLogger.Info("Session ended", "platform", platformFlag)
-		emitEndpointEvent(platformLogger, "session.ended", "session", "info", "Agent session ended", input, sessionEvent("", input))
+		emitEndpointEvent(platformLogger, "session.ended", "info", "Agent session ended", input, sessionEvent("", input))
 		uploadCloudTelemetry(platformLogger, true)
 	} else {
 		platformLogger.Info("Session ended", "platform", platformFlag)

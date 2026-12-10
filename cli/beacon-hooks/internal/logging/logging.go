@@ -8,13 +8,13 @@ import (
 	osuser "os/user"
 	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/config"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/runenv"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/activesession"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/localingest"
@@ -27,7 +27,7 @@ import (
 var endpointSequence asymptoteobserve.Sequencer
 
 const (
-	defaultEndpointRotateBytes    = 10 * 1024 * 1024
+	defaultEndpointRotateBytes    = asymptoteobserve.DefaultRuntimeLogRotateBytes
 	defaultEndpointRotateArchives = asymptoteobserve.DefaultRuntimeLogRotateArchives
 	// endpointRuntimeFileMode is the shared (system-mode) log's mode. A log inside the current
 	// user's home is private instead; asymptoteobserve.RuntimeLogModes decides, identically in all
@@ -136,16 +136,17 @@ func (l *Logger) write(entry map[string]interface{}) {
 // on this path: a hook or plugin fires for a specific lifecycle event and the action follows from
 // which one. Callers that instead derive an action from an adjacent observation must use
 // EndpointEventWithFidelity and say so. event is what the mapper read from the payload; nil is an
-// event with nothing beyond its base (see endpointEvent).
-func (l *Logger) EndpointEvent(action, category, severity, message string, event *asymptoteobserve.Event) error {
-	return l.EndpointEventWithFidelity(action, category, severity, message, asymptoteobserve.FidelityObserved, event)
+// event with nothing beyond its base (see endpointEvent). Its category is the one its action
+// implies, filled when the line is written (asymptoteobserve.PrepareEventForWrite).
+func (l *Logger) EndpointEvent(action, severity, message string, event *asymptoteobserve.Event) error {
+	return l.EndpointEventWithFidelity(action, severity, message, asymptoteobserve.FidelityObserved, event)
 }
 
 // EndpointEventWithFidelity is EndpointEvent with an explicit event.fidelity. It exists for the
 // handful of hook paths that report an action the payload did not contain -- synthesizing an
 // approval from a pre-tool notification, for instance -- so those events are distinguishable from
 // the ones a runtime actually reported.
-func (l *Logger) EndpointEventWithFidelity(action, category, severity, message, fidelity string, fields *asymptoteobserve.Event) error {
+func (l *Logger) EndpointEventWithFidelity(action, severity, message, fidelity string, fields *asymptoteobserve.Event) error {
 	if endpointEventsSuppressed {
 		return nil
 	}
@@ -156,7 +157,7 @@ func (l *Logger) EndpointEventWithFidelity(action, category, severity, message, 
 	if severity == "" {
 		severity = "info"
 	}
-	event := l.endpointEvent(action, category, severity, message, fidelity, fields)
+	event := l.endpointEvent(action, severity, message, fidelity, fields)
 	normalizeEventModel(&event)
 	asymptoteobserve.AttachDerivedTrace(&event)
 	if err := writeEndpointJSON(path, &event); err != nil {
@@ -221,7 +222,7 @@ func (l *Logger) requestShareOnce(event *asymptoteobserve.Event) {
 	if visibility := decision.Visibility; visibility == "public" || visibility == "direct" || visibility == "private" {
 		request.Share = &asymptoteobserve.ShareInfo{Visibility: visibility}
 	}
-	if err := l.EndpointEventWithFidelity(asymptoteobserve.ActionShareRequested, "session", "info", "Auto-share requested for this session", asymptoteobserve.FidelityInferred, request); err != nil {
+	if err := l.EndpointEventWithFidelity(asymptoteobserve.ActionShareRequested, "info", "Auto-share requested for this session", asymptoteobserve.FidelityInferred, request); err != nil {
 		// The request was not written (a read-only log, a sandbox): take the mark back so the next
 		// hook of the session asks again, rather than leave the session marked and never requested.
 		// Like the rest of this path it stays silent and never fails the hook.
@@ -322,7 +323,7 @@ func (l *Logger) stageInWorkspaceSpool(event *asymptoteobserve.Event, logPath st
 // DeepSeek Harness is the exception: `beacon endpoint dsh sync` finds its sessions through its own
 // store, so its staging stays silent as it always was.
 func reportStagedSession(w io.Writer, harness, sessionID, logPath, dir, workspace string) {
-	if harness == dshHarnessName {
+	if harness == asymptoteobserve.HarnessDeepSeek {
 		return
 	}
 	fmt.Fprintf(w, "beacon-hooks: cannot write the Beacon runtime log %s here; this session's events are held in %s until Beacon drains them.\n", logPath, dir)
@@ -467,7 +468,7 @@ func reportEndpointWriteFailure(w io.Writer, platform, path string, err error) {
 		return
 	}
 	fmt.Fprintf(w, "beacon-hooks: this event was NOT recorded: cannot write the Beacon runtime log %s (%v).\n", path, err)
-	if asymptoteobserve.NormalizeHarnessName(platform) == dshHarnessName {
+	if asymptoteobserve.NormalizeHarnessName(platform) == asymptoteobserve.HarnessDeepSeek {
 		// DeepSeek Harness runs hook commands sandboxed to the session's working directory in
 		// every sandbox mode except danger-full-access, and its sandbox policy has no writable-path
 		// allow-list, so a log under the user's home is unreachable from a hook by design (#605).
@@ -477,9 +478,6 @@ func reportEndpointWriteFailure(w io.Writer, platform, path string, err error) {
 	}
 	fmt.Fprintln(w, "beacon-hooks: check that this user can write that path (the hook may be running in a sandbox that confines writes), then run `beacon endpoint doctor`.")
 }
-
-// dshHarnessName is DeepSeek Harness's canonical harness.name.
-const dshHarnessName = "deepseek_harness"
 
 // normalizeEventModel canonicalizes event.Model in place, the way the harness name is
 // canonicalized in endpointEvent and for the same reason: every token report groups by this
@@ -518,13 +516,21 @@ func normalizeEventModel(event *asymptoteobserve.Event) {
 // base every hook event carries (who wrote it, where, through which harness, and what happened).
 // A top-level part the caller set is the caller's, as a mapper that names a session's working
 // directory names its session; every part it left zero is the base's. fields is not changed.
-func (l *Logger) endpointEvent(action, category, severity, message, fidelity string, fields *asymptoteobserve.Event) asymptoteobserve.Event {
+func (l *Logger) endpointEvent(action, severity, message, fidelity string, fields *asymptoteobserve.Event) asymptoteobserve.Event {
 	var event asymptoteobserve.Event
 	if fields != nil {
 		event = *fields
 	}
-	if event.Event == (asymptoteobserve.EventInfo{}) {
-		event.Event = asymptoteobserve.EventInfo{Kind: "agent_runtime", Action: action, Category: category, Fidelity: fidelity}
+	// Field by field, so an event built as a marker (asymptoteobserve.NewTurnEndEvent) keeps the
+	// action and category it was built with and still gets its kind and fidelity.
+	if event.Event.Kind == "" {
+		event.Event.Kind = asymptoteobserve.KindAgentRuntime
+	}
+	if event.Event.Action == "" {
+		event.Event.Action = action
+	}
+	if event.Event.Fidelity == "" {
+		event.Event.Fidelity = fidelity
 	}
 	if event.Timestamp == "" {
 		event.Timestamp = asymptoteobserve.FormatTimestamp(time.Now())
@@ -578,10 +584,10 @@ func (l *Logger) endpointEvent(action, category, severity, message, fidelity str
 		event.Message = asymptoteobserve.CleanString(message, asymptoteobserve.DefaultStringLimit, true)
 	}
 	if event.Origin == "" {
-		event.Origin = asymptoteobserve.Origin(firstEnv("BEACON_ORIGIN"))
+		event.Origin = asymptoteobserve.Origin(runenv.First("BEACON_ORIGIN"))
 	}
 	if event.Run == nil {
-		event.Run = cloudRunInfo()
+		event.Run = runenv.Run()
 	}
 	if event.Session == nil && l.sessionID != "" {
 		event.Session = &asymptoteobserve.SessionInfo{ID: l.sessionID}
@@ -597,7 +603,7 @@ func (l *Logger) endpointEvent(action, category, severity, message, fidelity str
 // configured, the OS account's uid otherwise.
 func endpointUser() asymptoteobserve.UserInfo {
 	user := asymptoteobserve.UserInfo{Name: os.Getenv("USER")}
-	if uid := firstEnv("BEACON_CLOUD_USER_ID_HASH", "BEACON_CLOUD_USER_ID"); uid != "" {
+	if uid := runenv.First("BEACON_CLOUD_USER_ID_HASH", "BEACON_CLOUD_USER_ID"); uid != "" {
 		user.UID = uid
 	} else if current, err := osuser.Current(); err == nil {
 		user.UID = current.Uid
@@ -606,41 +612,6 @@ func endpointUser() asymptoteobserve.UserInfo {
 		}
 	}
 	return user
-}
-
-// cloudRunInfo is the CI or cloud run the hook runs in, from the BEACON_RUN_* environment, or nil
-// outside one.
-func cloudRunInfo() *asymptoteobserve.RunInfo {
-	run := asymptoteobserve.RunInfo{
-		Provider:   firstEnv("BEACON_RUN_PROVIDER"),
-		RunID:      firstEnv("BEACON_RUN_ID", "CLAUDE_CODE_REMOTE_SESSION_ID"),
-		RunAttempt: firstEnv("BEACON_RUN_ATTEMPT"),
-		Workflow:   firstEnv("BEACON_RUN_WORKFLOW"),
-		Job:        firstEnv("BEACON_RUN_JOB"),
-		EventName:  firstEnv("BEACON_RUN_EVENT_NAME"),
-		Commit:     firstEnv("BEACON_RUN_COMMIT"),
-		Repository: firstEnv("BEACON_RUN_REPOSITORY"),
-		Branch:     firstEnv("BEACON_RUN_BRANCH"),
-		PR:         firstEnv("BEACON_RUN_PR"),
-		PRNumber:   firstEnv("BEACON_RUN_PR_NUMBER"),
-		Actor:      firstEnv("BEACON_RUN_ACTOR"),
-	}
-	if ephemeral := firstEnv("BEACON_RUN_EPHEMERAL"); ephemeral != "" {
-		run.Ephemeral, _ = strconv.ParseBool(ephemeral)
-	}
-	if run == (asymptoteobserve.RunInfo{}) {
-		return nil
-	}
-	return &run
-}
-
-func firstEnv(keys ...string) string {
-	for _, key := range keys {
-		if value := strings.TrimSpace(os.Getenv(key)); value != "" {
-			return value
-		}
-	}
-	return ""
 }
 
 // writeEndpointJSON appends one endpoint event to the runtime log. A variable so a test can make one
@@ -727,7 +698,7 @@ func EndpointLogConfigured() bool {
 }
 
 func endpointLogPath() string {
-	if path := firstEnv("BEACON_ENDPOINT_LOG", "BEACON_CLOUD_LOG_PATH", "BEACON_LOG_PATH", "BEACON_RUNTIME_LOG"); path != "" {
+	if path := runenv.LogPath(); path != "" {
 		return path
 	}
 	if os.Getenv("BEACON_ENDPOINT_MODE") == "" {

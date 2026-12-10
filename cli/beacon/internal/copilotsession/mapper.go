@@ -9,8 +9,10 @@ import (
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/toolclass"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/diff"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonmap"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/toolclass"
 )
 
 type mapper struct {
@@ -76,7 +78,7 @@ func MapSession(ref SessionRef, records []Record, opts MapOptions) []MappedEvent
 		outputSinceLastTotals: map[string]int64{},
 	}
 	for _, record := range records {
-		if id := firstString(record.Data, "interactionId"); id != "" {
+		if id := jsonmap.FirstText(record.Data, "interactionId"); id != "" {
 			m.interaction = id
 		}
 		// A checkpoint restates history, so it informs what follows -- the model, the workspace,
@@ -110,11 +112,11 @@ func (m *mapper) consumeContext(record Record) {
 		}
 		m.applySessionData(record.Data)
 	case "session.model_change":
-		if model := firstString(record.Data, "newModel", "selectedModel"); model != "" {
+		if model := jsonmap.FirstText(record.Data, "newModel", "selectedModel"); model != "" {
 			m.model = asymptoteobserve.NormalizeModelName(model)
 		}
 	case "assistant.message":
-		if model := firstString(record.Data, "model"); model != "" {
+		if model := jsonmap.FirstText(record.Data, "model"); model != "" {
 			m.model = asymptoteobserve.NormalizeModelName(model)
 		}
 		m.rememberAssistantOutput(record)
@@ -162,31 +164,30 @@ func (m *mapper) consume(record Record) {
 }
 
 func (m *mapper) applySessionData(data map[string]interface{}) {
-	if id := firstString(data, "sessionId", "session_id", "id"); id != "" {
+	if id := jsonmap.FirstText(data, "sessionId", "session_id", "id"); id != "" {
 		m.session.ID = id
 	}
-	if version := firstString(data, "copilotVersion", "version"); version != "" {
+	if version := jsonmap.FirstText(data, "copilotVersion", "version"); version != "" {
 		m.session.Version = version
 	}
-	if model := firstString(data, "selectedModel", "currentModel"); model != "" {
+	if model := jsonmap.FirstText(data, "selectedModel", "currentModel"); model != "" {
 		m.model = asymptoteobserve.NormalizeModelName(model)
 	}
-	ctx := firstMap(data, "context")
-	if cwd := firstString(ctx, "cwd", "workingDirectory", "git_root"); cwd != "" {
+	ctx := jsonmap.FirstMap(data, "context")
+	if cwd := jsonmap.FirstText(ctx, "cwd", "workingDirectory", "git_root"); cwd != "" {
 		m.session.Workspace = cwd
 	}
-	if repo := firstString(ctx, "repository"); repo != "" {
+	if repo := jsonmap.FirstText(ctx, "repository"); repo != "" {
 		m.session.Repository = repo
 	}
-	if branch := firstString(ctx, "branch"); branch != "" {
+	if branch := jsonmap.FirstText(ctx, "branch"); branch != "" {
 		m.session.Branch = branch
 	}
 }
 
-func (m *mapper) base(record Record, action, category string, severity schema.Severity, message string) schema.Event {
+func (m *mapper) base(record Record, action string, severity schema.Severity, message string) schema.Event {
 	ev := schema.NewEvent(schema.NewEventOptions{
 		Action:   action,
-		Category: category,
 		Severity: severity,
 		Harness: schema.HarnessInfo{
 			Name:             Harness,
@@ -210,7 +211,7 @@ func (m *mapper) base(record Record, action, category string, severity schema.Se
 		ev.Model = model
 	}
 	// A session's own events, and the totals its shutdown reports, belong to no one prompt.
-	if category != "session" && record.Type != "session.shutdown" {
+	if asymptoteobserve.InferEventCategory(action) != "session" && record.Type != "session.shutdown" {
 		asymptoteobserve.SetPromptID(&ev, m.interaction)
 	}
 	return ev
@@ -218,7 +219,7 @@ func (m *mapper) base(record Record, action, category string, severity schema.Se
 
 func (m *mapper) emitSessionStarted(record Record) {
 	m.applySessionData(record.Data)
-	ev := m.base(record, "session.started", "session", schema.SeverityInfo, "GitHub Copilot CLI session started")
+	ev := m.base(record, "session.started", schema.SeverityInfo, "GitHub Copilot CLI session started")
 	raw := map[string]interface{}{
 		"source_path": recordSourcePath(m.ref),
 		"line":        record.Line,
@@ -234,12 +235,12 @@ func (m *mapper) emitSessionStarted(record Record) {
 }
 
 func (m *mapper) emitSessionContext(record Record, change, message string) {
-	ev := m.base(record, "session.context", "session", schema.SeverityInfo, message)
+	ev := m.base(record, "session.context", schema.SeverityInfo, message)
 	raw := map[string]interface{}{"change": change, "source_path": recordSourcePath(m.ref), "line": record.Line}
-	if model := firstString(record.Data, "newModel", "selectedModel", "currentModel"); model != "" {
+	if model := jsonmap.FirstText(record.Data, "newModel", "selectedModel", "currentModel"); model != "" {
 		raw["model"] = model
 	}
-	if effort := firstString(record.Data, "reasoningEffort"); effort != "" {
+	if effort := jsonmap.FirstText(record.Data, "reasoningEffort"); effort != "" {
 		raw["reasoning_effort"] = effort
 	}
 	ev.Raw = map[string]interface{}{"copilot": raw}
@@ -247,27 +248,25 @@ func (m *mapper) emitSessionContext(record Record, change, message string) {
 }
 
 func (m *mapper) emitPrompt(record Record) {
-	text := firstStringRaw(record.Data, "content", "transformedContent")
+	text := jsonmap.FirstTextRaw(record.Data, "content", "transformedContent")
 	if strings.TrimSpace(text) == "" {
 		return
 	}
-	ev := m.base(record, "prompt.submitted", "prompt", schema.SeverityInfo, "GitHub Copilot CLI prompt submitted")
+	ev := m.base(record, "prompt.submitted", schema.SeverityInfo, "GitHub Copilot CLI prompt submitted")
 	ev.Prompt = &schema.PromptInfo{ID: asymptoteobserve.PromptID(&ev), Text: text}
-	ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
-	ev.GenAI = withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
+	ev.Content = asymptoteobserve.ContentMarker(text)
+	ev.GenAI = jsonmap.WithGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
 		genAI.Input = &schema.GenAIInputInfo{Messages: asymptoteobserve.TextInputMessages(text)}
 	})
 	ev.Raw = m.raw(record, nil)
 	m.append(record, "prompt.submitted", ev)
-	if info, ok := asymptoteobserve.ParseHandoffMarker(text); ok {
-		link := m.base(record, "session.handoff", "session", schema.SeverityInfo, "Session continued from a "+info.SourceHarness+" session")
-		link.Handoff = &info
+	if link, ok := asymptoteobserve.HandoffLink(ev, text); ok {
 		m.append(record, "prompt.submitted.handoff", link)
 	}
 }
 
 func (m *mapper) emitAssistant(record Record) {
-	if model := firstString(record.Data, "model"); model != "" {
+	if model := jsonmap.FirstText(record.Data, "model"); model != "" {
 		m.model = asymptoteobserve.NormalizeModelName(model)
 	}
 	m.rememberAssistantOutput(record)
@@ -276,31 +275,28 @@ func (m *mapper) emitAssistant(record Record) {
 			m.calls[call.ID] = call
 		}
 	}
-	if reasoning := firstStringRaw(record.Data, "reasoningText"); strings.TrimSpace(reasoning) != "" {
-		ev := m.base(record, "agent.reasoning", "agent", schema.SeverityInfo, "GitHub Copilot CLI assistant reasoning")
-		ev.GenAI = withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
-			genAI.Output = &schema.GenAIOutputInfo{Messages: []map[string]interface{}{{
-				"role":    "assistant",
-				"content": []map[string]string{{"type": "reasoning", "text": reasoning}},
-			}}}
+	if reasoning := jsonmap.FirstTextRaw(record.Data, "reasoningText"); strings.TrimSpace(reasoning) != "" {
+		ev := m.base(record, "agent.reasoning", schema.SeverityInfo, "GitHub Copilot CLI assistant reasoning")
+		ev.GenAI = jsonmap.WithGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
+			genAI.Output = &schema.GenAIOutputInfo{Messages: asymptoteobserve.ReasoningOutputMessages(reasoning)}
 		})
-		ev.Content = asymptoteobserve.RetainedContent(reasoning, asymptoteobserve.DefaultStringLimit)
+		ev.Content = asymptoteobserve.ContentMarker(reasoning)
 		ev.Raw = m.raw(record, nil)
 		m.append(record, "assistant.reasoning", ev)
 	}
-	if text := firstStringRaw(record.Data, "content"); strings.TrimSpace(text) != "" {
-		ev := m.base(record, "agent.message", "agent", schema.SeverityInfo, "GitHub Copilot CLI assistant message")
-		ev.GenAI = withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
+	if text := jsonmap.FirstTextRaw(record.Data, "content"); strings.TrimSpace(text) != "" {
+		ev := m.base(record, "agent.message", schema.SeverityInfo, "GitHub Copilot CLI assistant message")
+		ev.GenAI = jsonmap.WithGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
 			genAI.Output = &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(text)}
 			// apiCallId is the provider's response id, the value Copilot's chat span exports as
 			// gen_ai.response.id. messageId and the request ids name Copilot's own records and
 			// stay in the raw record.
-			id, model := firstString(record.Data, "apiCallId"), asymptoteobserve.FirstNonEmpty(m.model, firstString(record.Data, "model"))
+			id, model := jsonmap.FirstText(record.Data, "apiCallId"), asymptoteobserve.FirstNonEmpty(m.model, jsonmap.FirstText(record.Data, "model"))
 			if id != "" || model != "" {
 				genAI.Response = &schema.GenAIResponseInfo{ID: id, Model: model}
 			}
 		})
-		ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
+		ev.Content = asymptoteobserve.ContentMarker(text)
 		ev.Raw = m.raw(record, nil)
 		m.append(record, "assistant.message", ev)
 	}
@@ -315,7 +311,7 @@ func (m *mapper) emitToolCall(record Record) {
 	if call.Name == "" {
 		return
 	}
-	ev := m.base(record, "tool.invoked", "tool", schema.SeverityInfo, "GitHub Copilot CLI tool invoked")
+	ev := m.base(record, "tool.invoked", schema.SeverityInfo, "GitHub Copilot CLI tool invoked")
 	ev.Tool = &schema.ToolInfo{Name: call.Name}
 	applyCall(&ev, call)
 	ev.Raw = m.raw(record, nil)
@@ -335,19 +331,16 @@ func (m *mapper) emitToolResult(record Record) {
 		return
 	}
 	class := toolclass.Copilot.Classify(toolclass.Call{Name: call.Name, Failed: !result.Success})
-	action := class.Action
-	ev := m.base(record, action, class.Category, class.Severity, class.Message)
+	ev := m.base(record, class.Action, class.Severity, class.Message)
 	ev.Tool = &schema.ToolInfo{Name: call.Name}
 	applyCall(&ev, call)
-	switch action {
-	case "command.executed":
+	switch {
+	case class.Kind == toolclass.Command:
 		applyCommand(&ev, call, result)
-	case "file.read", "file.created", "file.modified":
-		applyFile(&ev, call, result, action)
-	case "mcp.tool_invoked":
-		if server, tool, ok := asymptoteobserve.SplitMCPToolName(call.Name); ok {
-			ev.MCP = &schema.MCPInfo{Server: server, Tool: tool}
-		}
+	case class.Kind.IsFile():
+		applyFile(&ev, call, result, class)
+	case class.Kind == toolclass.MCP:
+		ev.MCP = class.MCP(call.Name)
 	}
 	if !result.Success {
 		ev.Error = &schema.ErrorInfo{Type: "tool_execution_failed"}
@@ -357,31 +350,31 @@ func (m *mapper) emitToolResult(record Record) {
 }
 
 func (m *mapper) emitAbort(record Record) {
-	ev := m.base(record, "agent.error", "session", schema.SeverityHigh, "GitHub Copilot CLI request interrupted")
-	ev.Error = &schema.ErrorInfo{Type: asymptoteobserve.FirstNonEmpty(firstString(record.Data, "reason"), "aborted")}
+	ev := m.base(record, "agent.error", schema.SeverityHigh, "GitHub Copilot CLI request interrupted")
+	ev.Error = &schema.ErrorInfo{Type: asymptoteobserve.FirstNonEmpty(jsonmap.FirstText(record.Data, "reason"), "aborted")}
 	ev.Raw = m.raw(record, nil)
 	m.append(record, "abort", ev)
 }
 
 func (m *mapper) emitAssistantUsage(record Record) {
-	output, ok := int64Value(record.Data["outputTokens"])
+	output, ok := jsonmap.Count(record.Data["outputTokens"])
 	if !ok || output <= 0 {
 		return
 	}
-	ev := m.base(record, "token.usage", "metric", schema.SeverityInfo, "GitHub Copilot CLI assistant output token usage")
-	ev.GenAI = withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
-		genAI.Usage = &schema.GenAIUsageInfo{OutputTokens: &output}
+	ev := m.base(record, "token.usage", schema.SeverityInfo, "GitHub Copilot CLI assistant output token usage")
+	ev.GenAI = jsonmap.WithGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
+		genAI.Usage = asymptoteobserve.NewUsage(0, output, 0, 0, 0, 0)
 	})
 	ev.Raw = m.raw(record, map[string]interface{}{"token_source": "assistant_message_output_tokens"})
 	m.append(record, "assistant.usage", ev)
 }
 
 func (m *mapper) rememberAssistantOutput(record Record) {
-	output, ok := int64Value(record.Data["outputTokens"])
+	output, ok := jsonmap.Count(record.Data["outputTokens"])
 	if !ok || output <= 0 {
 		return
 	}
-	model := asymptoteobserve.FirstNonEmpty(asymptoteobserve.NormalizeModelName(firstString(record.Data, "model")), m.model, "_unknown")
+	model := asymptoteobserve.FirstNonEmpty(asymptoteobserve.NormalizeModelName(jsonmap.FirstText(record.Data, "model")), m.model, "_unknown")
 	m.outputSinceLastTotals[model] += output
 }
 
@@ -415,34 +408,26 @@ func (m *mapper) emitShutdownUsage(record Record) {
 	for model, current := range models {
 		previous := m.lastUsage[model]
 		outputAlreadyReported := m.outputSinceLastTotals[model]
-		usage := &schema.GenAIUsageInfo{}
-		if n := delta(current.Input, previous.Input); n > 0 {
-			usage.InputTokens = &n
-		}
-		if n := delta(current.Output, previous.Output) - outputAlreadyReported; n > 0 {
-			usage.OutputTokens = &n
-		}
-		if n := delta(current.CacheRead, previous.CacheRead); n > 0 {
-			usage.CacheRead = &schema.GenAIUsageCacheReadInfo{InputTokens: &n}
-		}
-		if n := delta(current.CacheWrite, previous.CacheWrite); n > 0 {
-			usage.CacheCreation = &schema.GenAIUsageCacheCreationInfo{InputTokens: &n}
-		}
-		if n := delta(current.Reasoning, previous.Reasoning); n > 0 {
-			usage.Reasoning = &schema.GenAIUsageReasoningInfo{OutputTokens: &n}
-		}
+		var cost float64
 		if costOnModel {
-			cost := nanoAiuToUSD(costNano)
-			usage.CostUSD = &cost
+			cost = nanoAiuToUSD(costNano)
 		}
+		usage := asymptoteobserve.NewUsage(
+			delta(current.Input, previous.Input),
+			delta(current.Output, previous.Output)-outputAlreadyReported,
+			delta(current.CacheRead, previous.CacheRead),
+			delta(current.CacheWrite, previous.CacheWrite),
+			delta(current.Reasoning, previous.Reasoning),
+			cost,
+		)
 		m.lastUsage[model] = current
 		m.outputSinceLastTotals[model] = 0
-		if emptyUsage(usage) {
+		if usage == nil {
 			continue
 		}
-		ev := m.base(record, "token.usage", "metric", schema.SeverityInfo, "GitHub Copilot CLI shutdown token usage")
+		ev := m.base(record, "token.usage", schema.SeverityInfo, "GitHub Copilot CLI shutdown token usage")
 		ev.Model = model
-		ev.GenAI = withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) { genAI.Usage = usage })
+		ev.GenAI = jsonmap.WithGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) { genAI.Usage = usage })
 		ev.Raw = m.raw(record, costRaw(map[string]interface{}{
 			"token_source":                      "session_shutdown_model_metrics_delta",
 			"output_tokens_already_reported":    outputAlreadyReported,
@@ -455,10 +440,10 @@ func (m *mapper) emitShutdownUsage(record Record) {
 		return
 	}
 	cost := nanoAiuToUSD(costNano)
-	ev := m.base(record, "token.usage", "metric", schema.SeverityInfo, "GitHub Copilot CLI session cost")
+	ev := m.base(record, "token.usage", schema.SeverityInfo, "GitHub Copilot CLI session cost")
 	ev.Model = ""
-	ev.GenAI = withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
-		genAI.Usage = &schema.GenAIUsageInfo{CostUSD: &cost}
+	ev.GenAI = jsonmap.WithGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
+		genAI.Usage = asymptoteobserve.NewUsage(0, 0, 0, 0, 0, cost)
 	})
 	ev.Raw = m.raw(record, costRaw(map[string]interface{}{
 		"cumulative_total_premium_requests": numberValue(record.Data["totalPremiumRequests"]),
@@ -475,8 +460,8 @@ func (m *mapper) append(record Record, suffix string, ev schema.Event) {
 
 func parseToolCall(record Record) toolCall {
 	return toolCall{
-		ID:        firstString(record.Data, "toolCallId", "tool_call_id", "id"),
-		Name:      firstString(record.Data, "toolName", "tool_name", "name"),
+		ID:        jsonmap.FirstText(record.Data, "toolCallId", "tool_call_id", "id"),
+		Name:      jsonmap.FirstText(record.Data, "toolName", "tool_name", "name"),
 		Arguments: argumentsFrom(record.Data["arguments"]),
 	}
 }
@@ -490,8 +475,8 @@ func toolRequests(data map[string]interface{}) []toolCall {
 			continue
 		}
 		out = append(out, toolCall{
-			ID:        firstString(m, "toolCallId", "tool_call_id", "id"),
-			Name:      firstString(m, "name", "toolName", "tool_name"),
+			ID:        jsonmap.FirstText(m, "toolCallId", "tool_call_id", "id"),
+			Name:      jsonmap.FirstText(m, "name", "toolName", "tool_name"),
 			Arguments: argumentsFrom(m["arguments"]),
 		})
 	}
@@ -503,16 +488,16 @@ func parseToolResult(record Record) toolResult {
 	if value, ok := record.Data["success"].(bool); ok {
 		success = value
 	}
-	result := firstMap(record.Data, "result")
-	errObj := firstMap(record.Data, "error")
-	text := asymptoteobserve.FirstNonBlank(firstStringRaw(result, "content", "detailedContent"), stringifyOutput(result))
-	errText := asymptoteobserve.FirstNonBlank(firstStringRaw(errObj, "message"), firstStringRaw(record.Data, "message"))
+	result := jsonmap.FirstMap(record.Data, "result")
+	errObj := jsonmap.FirstMap(record.Data, "error")
+	text := asymptoteobserve.FirstNonBlank(jsonmap.FirstTextRaw(result, "content", "detailedContent"), stringifyOutput(result))
+	errText := asymptoteobserve.FirstNonBlank(jsonmap.FirstTextRaw(errObj, "message"), jsonmap.FirstTextRaw(record.Data, "message"))
 	if !success && errText != "" {
 		text = errText
 	}
 	return toolResult{
-		CallID:    firstString(record.Data, "toolCallId", "tool_call_id", "id"),
-		Name:      firstString(record.Data, "toolName", "tool_name", "name"),
+		CallID:    jsonmap.FirstText(record.Data, "toolCallId", "tool_call_id", "id"),
+		Name:      jsonmap.FirstText(record.Data, "toolName", "tool_name", "name"),
 		Text:      text,
 		Success:   success,
 		ErrorText: errText,
@@ -521,7 +506,7 @@ func parseToolResult(record Record) toolResult {
 }
 
 func applyCall(ev *schema.Event, call toolCall) {
-	ev.GenAI = withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
+	ev.GenAI = jsonmap.WithGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
 		genAI.Operation = &schema.GenAIOperationInfo{Name: "execute_tool"}
 		genAI.Tool = &schema.GenAIToolInfo{
 			Name: call.Name,
@@ -534,45 +519,39 @@ func applyCall(ev *schema.Event, call toolCall) {
 	if path := pathFromCall(call); path != "" {
 		ev.Tool.Path = path
 	}
-	if command := firstString(call.Arguments, "command", "cmd"); command != "" {
+	if command := asymptoteobserve.ToolCommandLine(call.Name, call.Arguments); command != "" {
 		ev.Tool.Command = command
 	}
 }
 
 func applyCommand(ev *schema.Event, call toolCall, result toolResult) {
-	info := &schema.CommandInfo{Command: firstString(call.Arguments, "command", "cmd")}
+	info := &schema.CommandInfo{Command: asymptoteobserve.ToolCommandLine(call.Name, call.Arguments)}
 	if result.Text != "" {
 		info.Output = result.Text
-		ev.Content = asymptoteobserve.RetainedContent(result.Text, asymptoteobserve.DefaultStringLimit)
+		ev.Content = asymptoteobserve.ContentMarker(result.Text)
 	}
 	ev.Command = info
 }
 
-func applyFile(ev *schema.Event, call toolCall, result toolResult, action string) {
+// applyFile fills a file tool's file block. A call that failed changed nothing, so it carries no
+// diff; its result text is kept.
+func applyFile(ev *schema.Event, call toolCall, result toolResult, class toolclass.Class) {
 	path := pathFromCall(call)
-	info := &schema.FileInfo{Path: path}
-	switch action {
-	case "file.created":
-		info.Operation = "create"
-	case "file.modified":
-		info.Operation = "modify"
-	default:
-		info.Operation = "read"
-	}
+	info := &schema.FileInfo{Path: path, Operation: class.Kind.FileOperation()}
 	if path != "" {
-		info.Language = strings.TrimPrefix(filepath.Ext(path), ".")
+		info.Language = jsonmap.Language(path)
 	}
-	if diff := diffFromCall(call, path, action == "file.created"); diff != "" && action != "file.read" {
+	if diff := diffFromCall(call, path, class.Kind == toolclass.FileCreated); diff != "" && class.Kind.WritesFile() && !class.Failed {
 		info.Diff = diff
-		ev.Content, info.DiffHash, info.DiffBytes = asymptoteobserve.RetainedDiff(diff, asymptoteobserve.DefaultStringLimit)
+		ev.Content, info.DiffHash, info.DiffBytes = asymptoteobserve.DiffMarker(diff)
 	} else if result.Text != "" {
-		ev.Content = asymptoteobserve.RetainedContent(result.Text, asymptoteobserve.DefaultStringLimit)
+		ev.Content = asymptoteobserve.ContentMarker(result.Text)
 	}
 	ev.File = info
 }
 
 func pathFromCall(call toolCall) string {
-	if path := firstString(call.Arguments, "path", "file_path", "target_path", "absolute_path"); path != "" {
+	if path := asymptoteobserve.ToolPath(call.Arguments, "path", "file_path", "target_path", "absolute_path"); path != "" {
 		return path
 	}
 	if paths, ok := call.Arguments["paths"].([]interface{}); ok && len(paths) > 0 {
@@ -580,49 +559,39 @@ func pathFromCall(call toolCall) string {
 			return path
 		}
 	}
-	if paths := firstString(call.Arguments, "paths"); paths != "" {
-		return paths
-	}
-	return ""
+	return asymptoteobserve.ToolPath(call.Arguments, "paths")
 }
 
-// diffFromCall renders the change a file call made. A call that created the file has its whole
-// content as the diff.
+// diffFromCall renders the change a file call made with the shared diff builders, so the sync and
+// the hook give one call one diff: a call that created the file has its whole content as the
+// diff, an edit the text it replaced and the text it put there.
 func diffFromCall(call toolCall, path string, created bool) string {
-	content := firstStringRaw(call.Arguments, "content", "file_text")
-	if created && path != "" && content != "" {
-		return "--- /dev/null\n+++ " + path + "\n+" + strings.ReplaceAll(content, "\n", "\n+") + "\n"
+	if content := jsonmap.FirstTextRaw(call.Arguments, "content", "file_text"); created && content != "" {
+		return diff.FromContentChange(path, "", content)
 	}
-	oldText := firstStringRaw(call.Arguments, "old_string", "old_str")
-	newText := firstStringRaw(call.Arguments, "new_string", "new_str", "insert")
-	if oldText != "" || newText != "" {
-		return "-" + strings.ReplaceAll(oldText, "\n", "\n-") + "\n+" + strings.ReplaceAll(newText, "\n", "\n+") + "\n"
-	}
-	return ""
+	return diff.FromEditFragments(path,
+		jsonmap.FirstTextRaw(call.Arguments, "old_string", "old_str"),
+		jsonmap.FirstTextRaw(call.Arguments, "new_string", "new_str", "insert"))
 }
 
 func shutdownUsage(data map[string]interface{}) map[string]usageTotals {
-	metrics := firstMap(data, "modelMetrics")
+	metrics := jsonmap.FirstMap(data, "modelMetrics")
 	out := map[string]usageTotals{}
 	for model, value := range metrics {
 		modelData, _ := value.(map[string]interface{})
-		usageData := firstMap(modelData, "usage")
+		usageData := jsonmap.FirstMap(modelData, "usage")
 		if len(usageData) == 0 {
 			continue
 		}
 		out[asymptoteobserve.NormalizeModelName(model)] = usageTotals{
-			Input:      int64OrZero(firstPresent(usageData, "inputTokens", "input_tokens")),
-			Output:     int64OrZero(firstPresent(usageData, "outputTokens", "output_tokens")),
-			CacheRead:  int64OrZero(firstPresent(usageData, "cacheReadTokens", "cache_read_tokens")),
-			CacheWrite: int64OrZero(firstPresent(usageData, "cacheWriteTokens", "cache_write_tokens")),
-			Reasoning:  int64OrZero(firstPresent(usageData, "reasoningTokens", "reasoning_tokens")),
+			Input:      int64OrZero(jsonmap.FirstPresent(usageData, "inputTokens", "input_tokens")),
+			Output:     int64OrZero(jsonmap.FirstPresent(usageData, "outputTokens", "output_tokens")),
+			CacheRead:  int64OrZero(jsonmap.FirstPresent(usageData, "cacheReadTokens", "cache_read_tokens")),
+			CacheWrite: int64OrZero(jsonmap.FirstPresent(usageData, "cacheWriteTokens", "cache_write_tokens")),
+			Reasoning:  int64OrZero(jsonmap.FirstPresent(usageData, "reasoningTokens", "reasoning_tokens")),
 		}
 	}
 	return out
-}
-
-func emptyUsage(usage *schema.GenAIUsageInfo) bool {
-	return usage.InputTokens == nil && usage.OutputTokens == nil && usage.CacheRead == nil && usage.CacheCreation == nil && usage.Reasoning == nil && usage.CostUSD == nil
 }
 
 func delta(current, previous int64) int64 {
@@ -647,14 +616,6 @@ func (m *mapper) raw(record Record, extra map[string]interface{}) map[string]int
 	return map[string]interface{}{"copilot": raw}
 }
 
-func withGenAI(genAI *schema.GenAIInfo, edit func(*schema.GenAIInfo)) *schema.GenAIInfo {
-	if genAI == nil {
-		genAI = &schema.GenAIInfo{}
-	}
-	edit(genAI)
-	return genAI
-}
-
 func argumentsFrom(value interface{}) map[string]interface{} {
 	if m, ok := value.(map[string]interface{}); ok {
 		return m
@@ -667,67 +628,6 @@ func argumentsFrom(value interface{}) map[string]interface{} {
 		return map[string]interface{}{"raw": text}
 	}
 	return map[string]interface{}{}
-}
-
-func firstMap(data map[string]interface{}, keys ...string) map[string]interface{} {
-	for _, key := range keys {
-		if child, ok := data[key].(map[string]interface{}); ok {
-			return child
-		}
-	}
-	return nil
-}
-
-func firstPresent(data map[string]interface{}, keys ...string) interface{} {
-	for _, key := range keys {
-		if value, ok := data[key]; ok {
-			return value
-		}
-	}
-	return nil
-}
-
-func firstString(data map[string]interface{}, keys ...string) string {
-	for _, key := range keys {
-		if value, ok := data[key]; ok {
-			if text := strings.TrimSpace(textValue(value)); text != "" {
-				return text
-			}
-		}
-	}
-	return ""
-}
-
-func firstStringRaw(data map[string]interface{}, keys ...string) string {
-	for _, key := range keys {
-		if value, ok := data[key]; ok {
-			if text := textValue(value); text != "" {
-				return text
-			}
-		}
-	}
-	return ""
-}
-
-func textValue(value interface{}) string {
-	switch v := value.(type) {
-	case nil:
-		return ""
-	case string:
-		return v
-	case []interface{}:
-		parts := make([]string, 0, len(v))
-		for _, item := range v {
-			if text := textValue(item); text != "" {
-				parts = append(parts, text)
-			}
-		}
-		return strings.Join(parts, "\n")
-	case map[string]interface{}:
-		return asymptoteobserve.FirstNonEmpty(firstString(v, "text"), firstString(v, "content"), firstString(v, "value"))
-	default:
-		return fmt.Sprint(v)
-	}
 }
 
 func stringifyOutput(value interface{}) string {
@@ -749,27 +649,8 @@ func stringifyOutput(value interface{}) string {
 	return string(data)
 }
 
-func int64Value(value interface{}) (int64, bool) {
-	switch v := value.(type) {
-	case float64:
-		return int64(v), v >= 0
-	case int64:
-		return v, v >= 0
-	case int:
-		return int64(v), v >= 0
-	case json.Number:
-		n, err := v.Int64()
-		return n, err == nil && n >= 0
-	case string:
-		n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64)
-		return n, err == nil && n >= 0
-	default:
-		return 0, false
-	}
-}
-
 func int64OrZero(value interface{}) int64 {
-	n, _ := int64Value(value)
+	n, _ := jsonmap.Count(value)
 	return n
 }
 
@@ -787,31 +668,11 @@ func numberValue(value interface{}) interface{} {
 	return nil
 }
 
+// timestampMS is value as Unix milliseconds, read by the shared rule (ParseAnyTimestamp), or
+// fallback when it names no instant.
 func timestampMS(value interface{}, fallback int64) int64 {
-	switch v := value.(type) {
-	case float64:
-		if v < 1000000000000 {
-			return int64(v * 1000)
-		}
-		return int64(v)
-	case int64:
-		if v < 1000000000000 {
-			return v * 1000
-		}
-		return v
-	case string:
-		if n, err := strconv.ParseInt(strings.TrimSpace(v), 10, 64); err == nil {
-			if n < 1000000000000 {
-				return n * 1000
-			}
-			return n
-		}
-		if ts, err := time.Parse(time.RFC3339Nano, v); err == nil {
-			return ts.UnixMilli()
-		}
-		if ts, err := time.Parse(time.RFC3339, v); err == nil {
-			return ts.UnixMilli()
-		}
+	if ts, ok := asymptoteobserve.ParseAnyTimestamp(value); ok {
+		return ts.UnixMilli()
 	}
 	return fallback
 }

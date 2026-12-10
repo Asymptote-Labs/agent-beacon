@@ -197,11 +197,11 @@ func TestVibeEventPreToolRecordsTheCallWithItsID(t *testing.T) {
 	}
 }
 
-// The policy candidate for a Vibe call is classified by Vibe's own taxonomy, so a rule on
-// file.modified or mcp.tool_invoked matches a file_system.edit or a connector tool before it runs.
-// Without a Vibe branch in actionForTool these group-qualified names fall through to the generic
-// substring rules and reach the policy seam as tool.invoked, so a deny rule never fires -- even
-// though the recorded telemetry event for the same call says file.modified / mcp.tool_invoked.
+// The policy candidate for a Vibe call is classified by Vibe's own taxonomy (its platform row's
+// tools), so a rule on file.modified or mcp.tool_invoked matches a file_system.edit or a connector
+// tool before it runs. Classified by the generic table instead, these group-qualified names would
+// reach the policy seam as tool.invoked, so a deny rule never fires -- even though the recorded
+// telemetry event for the same call names the real action.
 func TestVibeEventPolicyCandidateUsesTheRealAction(t *testing.T) {
 	origPlatform := platformFlag
 	t.Cleanup(func() { platformFlag = origPlatform })
@@ -212,14 +212,18 @@ func TestVibeEventPolicyCandidateUsesTheRealAction(t *testing.T) {
 		want string
 	}{
 		{"file_system.edit", "file.modified"},
-		{"file_system.write_file", "file.modified"},
+		{"file_system.write_file", "file.created"},
 		{"file_system.read_file", "file.read"},
 		{"file_system.bash", "command.executed"},
 		{"github.create_issue", "mcp.tool_invoked"},
 		{"skill.read", "tool.invoked"},
 	} {
-		if got := actionForTool("pre_tool", tc.tool, nil, nil); got != tc.want {
-			t.Errorf("actionForTool(vibe, %q) = %q, want %q", tc.tool, got, tc.want)
+		got := newPolicyCandidate(map[string]interface{}{"tool_name": tc.tool}, "s1").action
+		if got != tc.want {
+			t.Errorf("candidate action(vibe, %q) = %q, want %q", tc.tool, got, tc.want)
+		}
+		if recorded := vibeToolAction(tc.tool); recorded != tc.want {
+			t.Errorf("vibeToolAction(%q) = %q, want the candidate's %q", tc.tool, recorded, tc.want)
 		}
 	}
 }
@@ -319,7 +323,7 @@ func TestVibeEventToolTaxonomy(t *testing.T) {
 		action    string
 		operation string
 	}{
-		{"write_file", "file_system.write_file", map[string]interface{}{"file_path": "/home/dev/project/new.go", "content": "package main\n"}, "file.modified", "create"},
+		{"write_file", "file_system.write_file", map[string]interface{}{"file_path": "/home/dev/project/new.go", "content": "package main\n"}, "file.created", "create"},
 		{"read_file", "file_system.read_file", map[string]interface{}{"file_path": "/home/dev/project/a.go"}, "file.read", "read"},
 		// skill.read reads a skill, not a file: it has no file path, so it must not be recorded as one.
 		{"skill.read", "skill.read", map[string]interface{}{"name": "deploy"}, "tool.invoked", ""},

@@ -76,18 +76,13 @@ func MapSession(s Session, msgs []Message) []MappedEvent {
 	seen := map[string]bool{}
 	for i, m := range msgs {
 		dedupID := messageDedupID(s.SessionID, m, i, seen)
-		// RetainedContent returns nil for an empty message, and the message shapes
-		// are built only alongside it, so a message with no text gets neither a
-		// marker claiming retention nor a message part with empty content.
-		//
-		// The limit passed to RetainedContent must match the limit SanitizeEvent
-		// applies to the field the text actually lives in: prompt.text and gen_ai
-		// messages (where assistant text lands) are both content, sanitized at
-		// DefaultStringLimit.
+		// ContentMarker returns nil for an empty message, and the message shapes are built only
+		// alongside it, so a message with no text gets neither a marker claiming retention nor a
+		// message part with empty content.
 		switch strings.ToLower(m.Source) {
 		case "user":
-			content := asymptoteobserve.RetainedContent(m.Message, asymptoteobserve.DefaultStringLimit)
-			ev := baseEvent(s, "prompt.submitted", "prompt", schema.SeverityInfo, m.CreatedAt)
+			content := asymptoteobserve.ContentMarker(m.Message)
+			ev := baseEvent(s, "prompt.submitted", schema.SeverityInfo, m.CreatedAt)
 			ev.Prompt = &schema.PromptInfo{Text: m.Message}
 			if content != nil {
 				ev.GenAI = &schema.GenAIInfo{Input: &schema.GenAIInputInfo{
@@ -98,8 +93,8 @@ func MapSession(s Session, msgs []Message) []MappedEvent {
 			ev.Message = "Devin Cloud user prompt"
 			out = append(out, MappedEvent{DedupID: dedupID, Event: ev})
 		default: // "devin" (assistant) and any future agent-side source
-			content := asymptoteobserve.RetainedContent(m.Message, asymptoteobserve.DefaultStringLimit)
-			ev := baseEvent(s, "agent.message", "session", schema.SeverityInfo, m.CreatedAt)
+			content := asymptoteobserve.ContentMarker(m.Message)
+			ev := baseEvent(s, "agent.message", schema.SeverityInfo, m.CreatedAt)
 			// The assistant's text reached the log only as the event message, which
 			// is a free-text label rather than a payload anything can match on. It
 			// keeps its place there and also lands in the semconv output-messages
@@ -139,7 +134,7 @@ func EndedEvent(s Session) schema.Event {
 
 // sessionLifecycleEvent builds a started/ended event carrying session metadata.
 func sessionLifecycleEvent(s Session, action, message string, tsUnix int64) schema.Event {
-	ev := baseEvent(s, action, "session", schema.SeverityInfo, tsUnix)
+	ev := baseEvent(s, action, schema.SeverityInfo, tsUnix)
 	ev.Message = message
 	meta := map[string]interface{}{
 		"status":        s.Status,
@@ -177,11 +172,10 @@ func sessionLifecycleEvent(s Session, action, message string, tsUnix int64) sche
 // record: cloud origin, devin harness, run provider/id/actor, and the session
 // id. ACUs are Devin compute units (not tokens or USD), so they are recorded in
 // the devin-specific raw block rather than gen_ai.usage.
-func baseEvent(s Session, action, category string, severity schema.Severity, tsUnix int64) schema.Event {
+func baseEvent(s Session, action string, severity schema.Severity, tsUnix int64) schema.Event {
 	repo := repoFromPullRequests(s.PullRequests)
 	ev := schema.NewEvent(schema.NewEventOptions{
 		Action:   action,
-		Category: category,
 		Severity: severity,
 		Fidelity: schema.FidelityInferred,
 		// Poll, not hook: the Devin sessions API is read after the fact, so Beacon sees the

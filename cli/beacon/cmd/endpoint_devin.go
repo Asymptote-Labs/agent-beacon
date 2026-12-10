@@ -1,16 +1,12 @@
 package cmd
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
-	"strings"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/devinsession"
 	endpointintegrations "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/integrations"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lifecycle"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"github.com/spf13/cobra"
 )
@@ -59,13 +55,8 @@ var endpointDevinStatusCmd = &cobra.Command{
 }
 
 var endpointDevinOpts struct {
-	dbPath      string
-	statePath   string
-	logPath     string
-	print       bool
-	watch       bool
-	interval    time.Duration
-	rotateBytes int64
+	dbPath string
+	sessionSyncFlags
 }
 
 func init() {
@@ -76,95 +67,36 @@ func init() {
 	for _, c := range []*cobra.Command{endpointDevinSyncCmd, endpointDevinStatusCmd} {
 		f := c.Flags()
 		f.StringVar(&endpointDevinOpts.dbPath, "db", "", "Devin CLI session database (default ~/.local/share/devin/cli/sessions.db, %APPDATA%\\devin\\cli\\sessions.db on Windows)")
-		f.StringVar(&endpointDevinOpts.statePath, "state", "", "Collector cursor file (default ~/.beacon/endpoint/state/devin.json)")
-		f.BoolVar(&endpointOpts.jsonOutput, "json", false, "Print the result as JSON")
-		f.BoolVar(&endpointOpts.userMode, "user", true, "Use per-user endpoint paths")
-		f.BoolVar(&endpointOpts.systemMode, "system", false, "Use system endpoint paths")
 	}
-
-	sync := endpointDevinSyncCmd.Flags()
-	sync.StringVar(&endpointDevinOpts.logPath, "log-path", "", "Runtime JSONL log path (default resolved endpoint log)")
-	sync.BoolVar(&endpointDevinOpts.print, "print", false, "Print mapped events as JSON without writing them or advancing the cursor (dry run)")
-	sync.BoolVar(&endpointDevinOpts.watch, "watch", false, "Sweep continuously on --interval (default: one sweep then exit)")
-	sync.DurationVar(&endpointDevinOpts.interval, "interval", time.Minute, "Sweep interval for --watch")
-	addSyncRotateBytesFlag(sync, &endpointDevinOpts.rotateBytes)
-}
-
-// devinSyncOptions turns the sync flags into collector options.
-func devinSyncOptions(cmd *cobra.Command) (devinsession.CollectOptions, error) {
-	if err := checkSyncRotateBytes(endpointDevinOpts.rotateBytes); err != nil {
-		return devinsession.CollectOptions{}, err
-	}
-	userMode := endpointUserMode()
-	logPath := lifecycle.ResolveRuntimeLog(userMode, endpointDevinOpts.logPath).EffectiveLogPath
-	opts := devinsession.CollectOptions{
-		DBPath:      endpointDevinOpts.dbPath,
-		Print:       endpointDevinOpts.print,
-		Out:         cmd.OutOrStdout(),
-		Write:       !endpointDevinOpts.print,
-		UserMode:    userMode,
-		RotateBytes: endpointDevinOpts.rotateBytes,
-		// Live coverage comes from the log this sweep writes to, in print and write modes
-		// alike: a dry run should show exactly what a real sweep would emit.
-		LiveCoverage: endpointDevinLiveCoverage(logPath),
-	}
-	if !endpointDevinOpts.print {
-		opts.StatePath = resolveEndpointDevinStatePath(endpointDevinOpts.statePath, userMode)
-		opts.LogPath = logPath
-	}
-	return opts, nil
+	endpointDevinOpts.register(endpointDevinSyncCmd, endpointDevinStatusCmd, devinsession.CursorFile.StateLocation)
 }
 
 func runEndpointDevinSync(cmd *cobra.Command, args []string) error {
-	opts, err := devinSyncOptions(cmd)
+	// Live coverage comes from the log this sweep writes to, in print and write modes alike: a dry
+	// run should show exactly what a real sweep would emit.
+	base, err := endpointDevinOpts.options(cmd, devinsession.CursorFile.Resolve)
 	if err != nil {
 		return err
 	}
-
-	ctx := cmd.Context()
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if endpointDevinOpts.watch && !endpointDevinOpts.print {
-		return watchEndpointDevin(ctx, cmd, opts)
-	}
-
-	summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, endpointSweepLockWait, devinsession.CollectOnce, opts)
-	if sweepDidNotRun(err) {
-		return err
-	}
-	reportEndpointDevinSweep(cmd, summary)
-	return err
-}
-
-func watchEndpointDevin(ctx context.Context, cmd *cobra.Command, opts devinsession.CollectOptions) error {
-	interval := endpointDevinOpts.interval
-	if interval < 5*time.Second {
-		interval = 5 * time.Second
-	}
-	for {
-		// Coverage is rebuilt every tick: a session the hooks start recording after the watch began
-		// would otherwise be missing from it, and every tick would record it a second time.
-		opts.LiveCoverage = endpointDevinLiveCoverage(opts.LogPath)
-		summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, 0, devinsession.CollectOnce, opts)
-		if err != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "Devin CLI sync error: %v\n", err)
-		}
-		reportEndpointDevinSweep(cmd, summary)
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(interval):
-		}
-	}
+	return sessionSync[devinsession.CollectOptions, devinsession.Summary]{
+		flags: &endpointDevinOpts.sessionSyncFlags,
+		options: devinsession.CollectOptions{
+			Options:      base,
+			DBPath:       endpointDevinOpts.dbPath,
+			LiveCoverage: endpointDevinLiveCoverage(endpointDevinOpts.runtimeLog(base.UserMode)),
+		},
+		tick: func(opts *devinsession.CollectOptions) {
+			// Coverage is rebuilt every tick: a session the hooks start recording after the watch
+			// began would otherwise be missing from it, and every tick would record it again.
+			opts.LiveCoverage = endpointDevinLiveCoverage(opts.LogPath)
+		},
+		collect: devinsession.CollectOnce,
+		report:  reportEndpointDevinSweep,
+	}.run(cmd)
 }
 
 func reportEndpointDevinSweep(cmd *cobra.Command, summary devinsession.Summary) {
-	if endpointDevinOpts.print {
-		return
-	}
-	if endpointOpts.jsonOutput {
-		_ = json.NewEncoder(cmd.OutOrStdout()).Encode(summary)
+	if sweepReported(cmd, &endpointDevinOpts.sessionSyncFlags, summary) {
 		return
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Devin CLI sync: %d sessions, %d changed, %d events, %d suppressed (live hooks), %d errors\n",
@@ -209,7 +141,7 @@ func runEndpointDevinStatus(cmd *cobra.Command, args []string) error {
 	if dbPath == "" {
 		dbPath = devinsession.DefaultDBPath()
 	}
-	statePath := resolveEndpointDevinStatePath(endpointDevinOpts.statePath, endpointUserMode())
+	statePath := devinsession.CursorFile.Resolve(endpointDevinOpts.statePath, endpointUserMode())
 	report := devinStatusReport{DBPath: dbPath, StatePath: statePath}
 
 	store, err := devinsession.OpenStore(dbPath)
@@ -252,8 +184,8 @@ func runEndpointDevinStatus(cmd *cobra.Command, args []string) error {
 		}
 		if cursor := state.Sessions[session.ID]; cursor != nil {
 			status.CollectedRowID = cursor.LastRowID
-			status.Collected = cursor.Started && cursor.LastRowID >= lastID
 		}
+		status.Collected = state.Collected(session.ID, lastID)
 		report.Sessions = append(report.Sessions, status)
 	}
 	if endpointOpts.jsonOutput {
@@ -274,19 +206,4 @@ func runEndpointDevinStatus(cmd *cobra.Command, args []string) error {
 			session.SessionID, mark, session.CollectedRowID, session.LastRowID, session.Title)
 	}
 	return nil
-}
-
-// resolveEndpointDevinStatePath keeps the cursor beside the log the sweep writes to, like the
-// other collectors: a system-mode sweep's cursor belongs next to the system runtime log rather
-// than in whichever home the operator happened to run from.
-func resolveEndpointDevinStatePath(path string, userMode bool) string {
-	if strings.TrimSpace(path) != "" {
-		return path
-	}
-	if !userMode {
-		if dir := filepath.Dir(lifecycle.ResolveRuntimeLog(false, "").EffectiveLogPath); dir != "" && dir != "." {
-			return filepath.Join(dir, "devin-state.json")
-		}
-	}
-	return devinsession.DefaultStatePath()
 }

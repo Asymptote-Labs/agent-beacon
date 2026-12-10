@@ -18,13 +18,12 @@ func handoffLinkEvent(event *asymptoteobserve.Event, prompt string) (normalizedE
 	}
 	linked := &asymptoteobserve.Event{}
 	if event != nil {
-		linked = cloneEvent(event)
+		linked = new(asymptoteobserve.CloneEvent(*event))
 	}
 	linked.Prompt, linked.GenAI, linked.Content = nil, nil, nil
 	linked.Handoff = &asymptoteobserve.HandoffInfo{SourceHarness: info.SourceHarness, SourceSessionID: info.SourceSessionID}
 	return normalizedEvent{
 		action:   "session.handoff",
-		category: "session",
 		severity: "info",
 		message:  "Session continued from a " + info.SourceHarness + " session",
 		event:    linked,

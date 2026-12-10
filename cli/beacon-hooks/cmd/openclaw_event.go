@@ -4,8 +4,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	hookdiff "github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/diff"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	hookdiff "github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/diff"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/toolclass"
 	"github.com/spf13/cobra"
 )
 
@@ -79,7 +80,7 @@ func openClawEndpointEvents(input map[string]interface{}, sessionID string) []no
 		if resumed := getFirstStr(event, "resumedFrom"); resumed != "" {
 			addRaw(ev, map[string]interface{}{"openclaw_resumed_from": resumed})
 		}
-		return openClawOne("session.started", "session", "info", "session started", ev)
+		return openClawOne("session.started", "info", "session started", ev)
 
 	case "session_end":
 		// OpenClaw names nine reasons a session ends, and they are not equivalent: `shutdown` and
@@ -100,7 +101,7 @@ func openClawEndpointEvents(input map[string]interface{}, sessionID string) []no
 			extra["openclaw_message_count"] = count
 		}
 		addRaw(ev, extra)
-		return openClawOne("session.ended", "session", "info", "session ended", ev)
+		return openClawOne("session.ended", "info", "session ended", ev)
 
 	case "message_received":
 		return openClawPromptEvents(input, event, ev)
@@ -109,9 +110,9 @@ func openClawEndpointEvents(input map[string]interface{}, sessionID string) []no
 		// The pre-execution half of a tool call: OpenClaw has resolved the tool and its arguments
 		// but nothing has run yet. Recorded as tool.invoked, and deliberately not as an approval --
 		// see the approvals note below.
-		openClawApplyTool(ev, event, nil)
+		openClawApplyTool(ev, event, nil, false)
 		setToolCallID(ev, event, openClawPlatform)
-		return openClawOne("tool.invoked", "tool", "info", "tool invoked", ev)
+		return openClawOne("tool.invoked", "info", "tool invoked", ev)
 
 	case "after_tool_call":
 		return openClawAfterToolEvents(event, ev)
@@ -123,7 +124,7 @@ func openClawEndpointEvents(input map[string]interface{}, sessionID string) []no
 		if count, ok := firstToolIntAcross([]map[string]interface{}{event}, "messageCount"); ok {
 			addRaw(ev, map[string]interface{}{"openclaw_message_count": count})
 		}
-		return openClawOne("session.compacting", "session", "info", "session compacting", ev)
+		return openClawOne("session.compacting", "info", "session compacting", ev)
 
 	case "after_compaction":
 		extra := map[string]interface{}{}
@@ -136,7 +137,7 @@ func openClawEndpointEvents(input map[string]interface{}, sessionID string) []no
 			extra["openclaw_previous_session_id"] = previous
 		}
 		addRaw(ev, extra)
-		return openClawOne("session.compacted", "session", "info", "session compacted", ev)
+		return openClawOne("session.compacted", "info", "session compacted", ev)
 
 	case "subagent_spawned":
 		extra := map[string]interface{}{}
@@ -152,7 +153,7 @@ func openClawEndpointEvents(input map[string]interface{}, sessionID string) []no
 		if model := getFirstStr(event, "resolvedModel"); model != "" {
 			ev.Model = model
 		}
-		return openClawOne("subagent.started", "session", "info", "subagent started", ev)
+		return openClawOne("subagent.started", "info", "subagent started", ev)
 
 	case "subagent_ended":
 		extra := map[string]interface{}{}
@@ -168,9 +169,9 @@ func openClawEndpointEvents(input map[string]interface{}, sessionID string) []no
 		addRaw(ev, extra)
 		if failure := getFirstStr(event, "error"); failure != "" {
 			openClawSetError(ev, "subagent_error", failure)
-			return openClawOne("subagent.stopped", "session", "high", "subagent failed", ev)
+			return openClawOne("subagent.stopped", "high", "subagent failed", ev)
 		}
-		return openClawOne("subagent.stopped", "session", "info", "subagent stopped", ev)
+		return openClawOne("subagent.stopped", "info", "subagent stopped", ev)
 
 	default:
 		return nil
@@ -198,14 +199,18 @@ func openClawEndpointEvents(input map[string]interface{}, sessionID string) []no
 // records its own decisions with `policy.enforcement` rather than borrowing this vocabulary.
 
 // openClawOne wraps a single event, prefixing the runtime's name onto the message.
-func openClawOne(action, category, severity, messageSuffix string, event *asymptoteobserve.Event) []normalizedEvent {
+func openClawOne(action, severity, messageSuffix string, event *asymptoteobserve.Event) []normalizedEvent {
 	return []normalizedEvent{{
 		action:   action,
-		category: category,
 		severity: severity,
 		message:  "OpenClaw " + messageSuffix,
 		event:    event,
 	}}
+}
+
+// openClawClassEvents wraps a tool event of class, with the class's own message.
+func openClawClassEvents(class toolclass.Class, severity string, event *asymptoteobserve.Event) []normalizedEvent {
+	return []normalizedEvent{{action: class.Action, severity: severity, message: class.Message, event: event}}
 }
 
 // openClawSetError records a failure OpenClaw reported. The schema's error block has no message,
@@ -279,7 +284,7 @@ func openClawPromptEvents(input, event map[string]interface{}, ev *asymptoteobse
 	}
 	addRaw(ev, extra)
 	events := []normalizedEvent{{
-		action: "prompt.submitted", category: "prompt", severity: "info",
+		action: "prompt.submitted", severity: "info",
 		message: "Prompt submitted to OpenClaw", event: ev,
 	}}
 	if link, ok := handoffLinkEvent(ev, prompt); ok {
@@ -300,13 +305,13 @@ func openClawLlmOutputEvents(event map[string]interface{}, ev *asymptoteobserve.
 	var events []normalizedEvent
 
 	if text := openClawAssistantText(event); text != "" {
-		message := cloneEvent(ev)
+		message := new(asymptoteobserve.CloneEvent(*ev))
 		setOutput(message, asymptoteobserve.TextOutputMessages(text), text)
-		events = append(events, openClawOne("agent.message", "agent", "info", "agent message", message)...)
+		events = append(events, openClawOne("agent.message", "info", "agent message", message)...)
 	}
 
 	if usage := openClawUsage(firstMap(event, "usage")); usage != nil {
-		usageEvent := cloneEvent(ev)
+		usageEvent := new(asymptoteobserve.CloneEvent(*ev))
 		genAI := genAIOf(usageEvent)
 		genAI.Usage = usage
 		// The context window this turn was measured against. Kept separate from usage for the
@@ -318,7 +323,7 @@ func openClawLlmOutputEvents(event map[string]interface{}, ev *asymptoteobserve.
 				genAI.Context = &asymptoteobserve.GenAIContextInfo{UsedTokens: &used, LimitTokens: &limit64}
 			}
 		}
-		events = append(events, openClawOne("token.usage", "metric", "info", "token usage", usageEvent)...)
+		events = append(events, openClawOne("token.usage", "info", "token usage", usageEvent)...)
 	}
 
 	return events
@@ -390,16 +395,18 @@ func openClawUsage(usage map[string]interface{}) *asymptoteobserve.GenAIUsageInf
 // and a row naming none would be unsearchable. That is the OpenHands shape and it is chosen for
 // the same reason.
 func openClawAfterToolEvents(event map[string]interface{}, ev *asymptoteobserve.Event) []normalizedEvent {
-	name := openClawToolName(event)
 	result := firstMap(event, "result")
-	openClawApplyTool(ev, event, result)
+	// OpenClaw reports a failed tool call on the same hook as a successful one, distinguished by
+	// an `error` string. The write that did not land must not be recorded as a write that did: it
+	// keeps its path and operation and carries no diff.
+	failure := getFirstStr(event, "error")
+	class := openClawApplyTool(ev, event, result, failure != "")
 	setToolCallID(ev, event, openClawPlatform)
 
-	// OpenClaw reports a failed tool call on the same hook as a successful one, distinguished by
-	// an `error` string. The write that did not land must not be recorded as a write that did.
-	if failure := getFirstStr(event, "error"); failure != "" {
+	if failure != "" {
 		openClawSetError(ev, "tool_error", failure)
-		return openClawOne("tool.failed", "tool", "high", "tool failed", ev)
+		class = toolclass.OpenClaw.Of(class.Kind, true)
+		return openClawClassEvents(class, string(class.Severity), ev)
 	}
 
 	if duration, ok := firstToolIntAcross([]map[string]interface{}{event}, "durationMs"); ok {
@@ -410,19 +417,15 @@ func openClawAfterToolEvents(event map[string]interface{}, ev *asymptoteobserve.
 		return openClawPatchEvents(ev, paths)
 	}
 
-	action, category := openClawToolAction(name)
 	// A file action with no file is not a file action, and a command action with no command is not
 	// a command. A custom tool registered by a plugin can share a built-in's name, and a built-in
 	// can be called with arguments that failed to resolve, so reporting either would produce a row
 	// every scoped query matches and none can explain -- the guard the Cline and Pi-family mappers
 	// apply for the same reason.
-	if strings.HasPrefix(action, "file.") && ev.File == nil {
-		action, category = "tool.completed", "tool"
+	if class.Kind.IsFile() && ev.File == nil || class.Kind == toolclass.Command && ev.Command == nil {
+		class = toolclass.OpenClaw.Of(toolclass.Tool, false)
 	}
-	if action == "command.executed" && ev.Command == nil {
-		action, category = "tool.completed", "tool"
-	}
-	return openClawOne(action, category, openClawSeverity(action, ev), openClawToolMessageSuffix(action), ev)
+	return openClawClassEvents(class, openClawSeverity(class, ev), ev)
 }
 
 // openClawPatchEvents turns one apply_patch call into one file event per path it changed.
@@ -433,15 +436,16 @@ func openClawPatchEvents(ev *asymptoteobserve.Event, paths []string) []normalize
 	patchContent := ev.Content
 	ev.Content = nil
 
+	modified := toolclass.OpenClaw.Of(toolclass.FileModified, false)
 	var events []normalizedEvent
 	for _, path := range paths {
-		pathEvent := cloneEvent(ev)
-		pathEvent.File = &asymptoteobserve.FileInfo{Path: path, Operation: "modify", Language: strings.TrimPrefix(filepath.Ext(path), ".")}
+		pathEvent := new(asymptoteobserve.CloneEvent(*ev))
+		pathEvent.File = &asymptoteobserve.FileInfo{Path: path, Operation: modified.Kind.FileOperation(), Language: strings.TrimPrefix(filepath.Ext(path), ".")}
 		if pathEvent.Tool == nil {
 			pathEvent.Tool = &asymptoteobserve.ToolInfo{}
 		}
 		pathEvent.Tool.Path = path
-		events = append(events, openClawOne("file.modified", "file", "info", "file modified", pathEvent)...)
+		events = append(events, openClawClassEvents(modified, string(modified.Severity), pathEvent)...)
 	}
 	// The patch envelope itself, retained once on the first event rather than repeated on each.
 	// It is the only record of what actually changed -- OpenClaw's apply_patch result carries a
@@ -488,76 +492,75 @@ func openClawToolName(event map[string]interface{}) string {
 	return getFirstStr(event, "toolName", "tool_name")
 }
 
-// openClawApplyTool fills the tool, command, file and MCP blocks of one OpenClaw tool event.
+// openClawApplyTool fills the tool, command, file and MCP blocks of one OpenClaw tool event, and
+// returns the call's class (toolclass.OpenClaw), as it would be had it not failed.
 //
 // OpenClaw's built-in tools have fixed, documented argument shapes, so these are read by name
 // rather than guessed at across spellings. A tool registered by another plugin carries an
 // arbitrary shape and gets `tool.name` plus its raw arguments without a command or file block
-// invented for it.
-func openClawApplyTool(ev *asymptoteobserve.Event, event map[string]interface{}, result map[string]interface{}) {
+// invented for it. A call that failed changed nothing, so it carries no diff.
+func openClawApplyTool(ev *asymptoteobserve.Event, event map[string]interface{}, result map[string]interface{}, failed bool) toolclass.Class {
 	name := openClawToolName(event)
 	params := firstMap(event, "params")
 	if params == nil {
 		params = map[string]interface{}{}
 	}
 	details := firstMap(result, "details")
+	command := getFirstStr(params, "command")
+	path := hookdiff.NormalizePath(getFirstStr(params, "path", "file_path", "filePath"))
+	class := toolclass.OpenClaw.Classify(toolclass.Call{Name: name, Command: command != "", Path: path != "", Args: params, Result: result})
 
 	tool := asymptoteobserve.ToolInfo{Name: name}
 
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "exec":
-		if command := getFirstStr(params, "command"); command != "" {
-			tool.Command = command
-			commandInfo := &asymptoteobserve.CommandInfo{Command: command}
-			// The exit code and the captured output live on the result's details, and only for a
-			// call that finished: an exec that is still running reports `status: "running"` with a
-			// tail instead. Read by status rather than by presence so a backgrounded command's
-			// partial tail is never recorded as its final output.
-			switch getFirstStr(details, "status") {
-			case "completed", "failed":
-				if code, ok := firstToolIntAcross([]map[string]interface{}{details}, "exitCode"); ok {
-					commandInfo.ExitCode = &code
-				}
-				if output := getFirstStr(details, "aggregated"); output != "" {
-					commandInfo.Output = output
-					ev.Content = retainedContent(output)
-				}
+	switch {
+	case class.Kind == toolclass.Command && command != "":
+		tool.Command = command
+		commandInfo := &asymptoteobserve.CommandInfo{Command: command}
+		// The exit code and the captured output live on the result's details, and only for a call
+		// that finished: an exec that is still running reports `status: "running"` with a tail
+		// instead. Read by status rather than by presence so a backgrounded command's partial tail
+		// is never recorded as its final output.
+		switch getFirstStr(details, "status") {
+		case "completed", "failed":
+			if code, ok := firstToolIntAcross([]map[string]interface{}{details}, "exitCode"); ok {
+				commandInfo.ExitCode = &code
 			}
-			if ev.Content == nil {
-				ev.Content = retainedContent(command)
+			if output := getFirstStr(details, "aggregated"); output != "" {
+				commandInfo.Output = output
+				ev.Content = asymptoteobserve.ContentMarker(output)
 			}
-			ev.Command = commandInfo
 		}
-	case "read", "write", "edit":
-		if path := getFirstStr(params, "path", "file_path", "filePath"); path != "" {
-			path = hookdiff.NormalizePath(path)
-			tool.Path = path
-			file := &asymptoteobserve.FileInfo{Path: path, Operation: openClawFileOperation(name), Language: strings.TrimPrefix(filepath.Ext(path), ".")}
-			if diff := openClawFileDiff(name, path, params); diff != "" {
-				// The diff text itself, alongside the hash of the whole redacted diff and the original's
-				// byte count. The `content` marker beside it says whether what landed in the log is the
-				// whole diff. setDiff builds the same three keys for the shared hook path, so a
-				// Beacon consumer reads one shape whichever runtime produced the row.
-				ev.Content, file.DiffHash, file.DiffBytes = asymptoteobserve.RetainedDiff(diff, asymptoteobserve.DefaultStringLimit)
-				file.Diff = diff
-			}
-			ev.File = file
+		if ev.Content == nil {
+			ev.Content = asymptoteobserve.ContentMarker(command)
 		}
-	case "apply_patch":
+		ev.Command = commandInfo
+	case class.Kind.IsFile() && path != "":
+		tool.Path = path
+		file := &asymptoteobserve.FileInfo{Path: path, Operation: class.Kind.FileOperation(), Language: strings.TrimPrefix(filepath.Ext(path), ".")}
+		if diff := openClawFileDiff(name, path, params); diff != "" && !failed {
+			// The diff text itself, alongside the hash of the whole redacted diff and the original's
+			// byte count. The `content` marker beside it says whether what landed in the log is the
+			// whole diff. retainDiff builds the same three keys for every hook path, so a Beacon
+			// consumer reads one shape whichever runtime produced the row.
+			retainDiff(ev, file, diff)
+		}
+		ev.File = file
+	case strings.EqualFold(strings.TrimSpace(name), "apply_patch"):
 		// The patch envelope is the whole argument. Paths come from derivedPaths in
 		// openClawPatchPaths; here it only supplies the tool block and the retained content for a
 		// call whose paths could not be derived.
 		if patch := getFirstStr(params, "input"); patch != "" {
-			ev.Content = retainedContent(patch)
+			ev.Content = asymptoteobserve.ContentMarker(patch)
 		}
 	}
 
 	if tool != (asymptoteobserve.ToolInfo{}) {
 		ev.Tool = &tool
 	}
-	if server, mcpTool, ok := asymptoteobserve.SplitOpenClawMCPToolName(name); ok {
-		applyMCPAttribution(ev, server, mcpTool)
+	if mcp := class.MCP(name); mcp != nil {
+		applyMCPAttribution(ev, mcp.Server, mcp.Tool)
 	}
+	return class
 }
 
 // openClawFileDiff builds the diff for an OpenClaw write or edit.
@@ -580,74 +583,14 @@ func openClawFileDiff(name, path string, params map[string]interface{}) string {
 	}
 }
 
-// openClawFileOperation maps an OpenClaw file tool onto the schema's operation vocabulary.
-func openClawFileOperation(name string) string {
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "read":
-		return "read"
-	case "write":
-		return "create"
-	default:
-		return "modify"
-	}
-}
-
-// openClawToolAction maps an OpenClaw tool name onto the endpoint action its completion represents.
-func openClawToolAction(name string) (string, string) {
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "exec":
-		return "command.executed", "command"
-	case "read":
-		return "file.read", "file"
-	case "write":
-		return "file.created", "file"
-	case "edit", "apply_patch":
-		return "file.modified", "file"
-	default:
-		// OpenClaw names a tool from an MCP server `<safeServerName>__<toolName>`, with no `mcp`
-		// anywhere in the name, no `mcp_*` argument, and nothing in the result that says where the
-		// tool came from, so the separator is the only signal; see
-		// asymptoteobserve.SplitOpenClawMCPToolName.
-		if _, _, ok := asymptoteobserve.SplitOpenClawMCPToolName(name); ok {
-			return "mcp.tool_invoked", "mcp"
-		}
-		// `ls`, `process`, the openclaw-family tools, and anything a plugin registered. Real tool
-		// activity with no file or command semantics worth asserting.
-		return "tool.completed", "tool"
-	}
-}
-
 // openClawSeverity raises a command event that reported a non-zero exit.
 //
 // Only commands, and only on a code the runtime actually reported: a tool whose result Beacon
 // could not read is not evidence of failure, and marking it as such would put noise where an
 // operator triages.
-func openClawSeverity(action string, ev *asymptoteobserve.Event) string {
-	if action != "command.executed" || ev.Command == nil || ev.Command.ExitCode == nil {
-		return "info"
+func openClawSeverity(class toolclass.Class, ev *asymptoteobserve.Event) string {
+	if class.Kind != toolclass.Command || ev.Command == nil || ev.Command.ExitCode == nil || *ev.Command.ExitCode == 0 {
+		return string(class.Severity)
 	}
-	if *ev.Command.ExitCode != 0 {
-		return "medium"
-	}
-	return "info"
-}
-
-// openClawToolMessageSuffix returns the human-readable half of a tool event's message.
-func openClawToolMessageSuffix(action string) string {
-	switch action {
-	case "command.executed":
-		return "command executed"
-	case "file.read":
-		return "file read"
-	case "file.created":
-		return "file created"
-	case "file.modified":
-		return "file modified"
-	case "tool.failed":
-		return "tool failed"
-	case "mcp.tool_invoked":
-		return "MCP tool invoked"
-	default:
-		return "tool completed"
-	}
+	return "medium"
 }

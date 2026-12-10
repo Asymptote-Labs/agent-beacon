@@ -2,6 +2,7 @@ package dashboard
 
 import (
 	"encoding/json"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,11 +41,8 @@ func writeCodexRollout(t *testing.T, sessionID, answer string) string {
 		t.Fatal(err)
 	}
 	summary, err := codexsession.CollectOnce(codexsession.CollectOptions{
-		CodexDir:  codexDir,
-		StatePath: filepath.Join(dir, "state", "codex.json"),
-		LogPath:   logPath,
-		Write:     true,
-		UserMode:  true,
+		Options:  sessionsync.Options{StatePath: filepath.Join(dir, "state", "codex.json"), LogPath: logPath, Write: true, UserMode: true},
+		CodexDir: codexDir,
 	})
 	if err != nil {
 		t.Fatalf("codex CollectOnce: %v", err)

@@ -112,7 +112,7 @@ func TestPostToolRecordsIngestedContentToolResults(t *testing.T) {
 			if ev.GenAI.Operation == nil || ev.GenAI.Operation.Name != "execute_tool" {
 				t.Fatalf("gen_ai.operation = %+v, want execute_tool", ev.GenAI.Operation)
 			}
-			want, _ := json.Marshal(asymptoteobserve.RetainedContent(asymptoteobserve.ToolResultPlainText(tc.response), asymptoteobserve.DefaultStringLimit))
+			want, _ := json.Marshal(asymptoteobserve.ContentMarker(asymptoteobserve.ToolResultPlainText(tc.response)))
 			if got, _ := json.Marshal(ev.Content); ev.Content == nil || string(got) != string(want) {
 				t.Fatalf("content = %s, want %s", got, want)
 			}
@@ -130,7 +130,7 @@ func TestPostToolDoesNotRecordResultsForOtherTools(t *testing.T) {
 		name, tool, action string
 		input, response    map[string]interface{}
 	}{
-		{"Write", "Write", "file.modified", map[string]interface{}{"file_path": "/repo/OUT.md", "content": ingestedInjection}, map[string]interface{}{"type": "create", "content": ingestedInjection}},
+		{"Write", "Write", "file.created", map[string]interface{}{"file_path": "/repo/OUT.md", "content": ingestedInjection}, map[string]interface{}{"type": "create", "content": ingestedInjection}},
 		{"TodoWrite", "TodoWrite", "tool.invoked", map[string]interface{}{"todos": []interface{}{}}, map[string]interface{}{"newTodos": []interface{}{ingestedInjection}}},
 		{"Task", "Task", "tool.invoked", map[string]interface{}{"prompt": "x"}, map[string]interface{}{"content": ingestedInjection}},
 	}

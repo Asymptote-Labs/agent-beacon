@@ -32,6 +32,6 @@ func runCodexSessionContext(cmd *cobra.Command, args []string) {
 	logger := logging.NewSessionLogger("codex-session-context", "codex", sessionID)
 	event := sessionEventForPlatform(sessionID, input, "codex")
 	event.Raw = map[string]interface{}{"source": "codex_session_start_hook"}
-	emitEndpointEvent(logger, "session.context", "session", "info", "Codex session context observed", input, event)
+	emitEndpointEvent(logger, "session.context", "info", "Codex session context observed", input, event)
 	outputJSON(emptyResponse)
 }

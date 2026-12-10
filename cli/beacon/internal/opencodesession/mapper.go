@@ -1,18 +1,17 @@
 package opencodesession
 
 import (
-	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/toolclass"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonmap"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/toolclass"
 )
 
-const Harness = "opencode"
+const Harness = asymptoteobserve.HarnessOpenCode
 
 // HarnessKilo is the harness name the poll path writes for Kilo Code sessions. Kilo forked
 // OpenCode's core, so its session store has the same shape; only the attribution changes.
@@ -92,10 +91,9 @@ func (m *mapper) consume(record Record) {
 	}
 }
 
-func (m *mapper) base(record Record, action, category string, severity schema.Severity, message string) schema.Event {
+func (m *mapper) base(record Record, action string, severity schema.Severity, message string) schema.Event {
 	ev := schema.NewEvent(schema.NewEventOptions{
 		Action:   action,
-		Category: category,
 		Severity: severity,
 		Fidelity: schema.FidelityObserved,
 		Message:  message,
@@ -122,14 +120,12 @@ func (m *mapper) emitPrompt(record Record) {
 	if text == "" {
 		return
 	}
-	ev := m.base(record, "prompt.submitted", "prompt", schema.SeverityInfo, m.label()+" prompt submitted")
+	ev := m.base(record, "prompt.submitted", schema.SeverityInfo, m.label()+" prompt submitted")
 	ev.Prompt = &schema.PromptInfo{ID: record.MessageID, Text: text}
-	ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
+	ev.Content = asymptoteobserve.ContentMarker(text)
 	ev.GenAI = &schema.GenAIInfo{Input: &schema.GenAIInputInfo{Messages: asymptoteobserve.TextInputMessages(text)}}
 	m.append(record, "prompt", ev)
-	if info, ok := asymptoteobserve.ParseHandoffMarker(text); ok {
-		link := m.base(record, "session.handoff", "session", schema.SeverityInfo, "Session continued from a "+info.SourceHarness+" session")
-		link.Handoff = &info
+	if link, ok := asymptoteobserve.HandoffLink(ev, text); ok {
 		m.append(record, "handoff", link)
 	}
 }
@@ -139,9 +135,9 @@ func (m *mapper) emitAgentMessage(record Record) {
 	if text == "" {
 		return
 	}
-	ev := m.base(record, "agent.message", "session", schema.SeverityInfo, m.label()+" agent message")
+	ev := m.base(record, "agent.message", schema.SeverityInfo, m.label()+" agent message")
 	ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(text)}}
-	ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
+	ev.Content = asymptoteobserve.ContentMarker(text)
 	m.append(record, "assistant", ev)
 }
 
@@ -150,23 +146,17 @@ func (m *mapper) emitReasoning(record Record) {
 	if text == "" {
 		return
 	}
-	ev := m.base(record, "agent.reasoning", "session", schema.SeverityInfo, m.label()+" agent reasoning")
-	ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: []interface{}{map[string]interface{}{
-		"role": "assistant",
-		"parts": []interface{}{map[string]interface{}{
-			"type":    "reasoning",
-			"content": text,
-		}},
-	}}}}
-	ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
+	ev := m.base(record, "agent.reasoning", schema.SeverityInfo, m.label()+" agent reasoning")
+	ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.ReasoningOutputMessages(text)}}
+	ev.Content = asymptoteobserve.ContentMarker(text)
 	m.append(record, "reasoning", ev)
 }
 
 func (m *mapper) emitToolCall(record Record) {
 	name := asymptoteobserve.FirstNonEmpty(record.ToolName, "unknown")
-	ev := m.base(record, "tool.invoked", "tool", schema.SeverityInfo, m.label()+" tool invoked")
-	ev.Tool = &schema.ToolInfo{Name: name}
+	ev := m.base(record, "tool.invoked", schema.SeverityInfo, m.label()+" tool invoked")
 	applyToolCall(&ev, name, record)
+	ev.Tool = toolBlock(name, record.Args)
 	ev.Raw = mergeRawFor(ev.Raw, record.Raw, m.rawKey())
 	m.append(record, "tool.call", ev)
 }
@@ -174,32 +164,22 @@ func (m *mapper) emitToolCall(record Record) {
 func (m *mapper) emitToolResult(record Record) {
 	name := asymptoteobserve.FirstNonEmpty(record.ToolName, "unknown")
 	class := toolclass.OpenCode.As(m.label()).Classify(toolclass.Call{Name: name, Failed: record.Status == "error"})
-	ev := m.base(record, class.Action, class.Category, class.Severity, class.Message)
-	ev.Tool = &schema.ToolInfo{Name: name}
+	ev := m.base(record, class.Action, class.Severity, class.Message)
 	applyToolCall(&ev, name, record)
-	switch class.Category {
-	case "command":
-		applyCommand(&ev, record)
-	case "file":
-		applyFile(&ev, name, record)
-	case "mcp":
-		ev.MCP = &schema.MCPInfo{Tool: name}
-	}
-	if record.Status == "error" {
-		ev.Error = &schema.ErrorInfo{Type: "tool_error"}
-	}
+	output, metadata := splitToolOutput(record.Output)
+	ApplyToolPart(&ev, class, name, record.Args, output, metadata)
 	ev.Raw = mergeRawFor(ev.Raw, record.Raw, m.rawKey())
 	m.append(record, "tool.result", ev)
 }
 
 func (m *mapper) emitCompaction(record Record) {
-	ev := m.base(record, "session.compacting", "session", schema.SeverityInfo, m.label()+" compacted session history")
+	ev := m.base(record, "session.compacting", schema.SeverityInfo, m.label()+" compacted session history")
 	ev.Raw = mergeRawFor(ev.Raw, record.Raw, m.rawKey())
 	m.append(record, "compaction", ev)
 }
 
 func (m *mapper) emitError(record Record) {
-	ev := m.base(record, "session.error", "session", schema.SeverityHigh, m.label()+" session error")
+	ev := m.base(record, "session.error", schema.SeverityHigh, m.label()+" session error")
 	ev.Error = &schema.ErrorInfo{Type: asymptoteobserve.FirstNonEmpty(record.Content, "session_error")}
 	ev.Raw = mergeRawFor(ev.Raw, record.Raw, m.rawKey())
 	m.append(record, "error", ev)
@@ -209,34 +189,16 @@ func (m *mapper) emitUsage(record Record) {
 	if record.Tokens == nil {
 		return
 	}
-	usage := &schema.GenAIUsageInfo{}
-	if record.Tokens.Input > 0 {
-		value := record.Tokens.Input
-		usage.InputTokens = &value
-	}
-	if value := record.Tokens.outputTokens(); value > 0 {
-		usage.OutputTokens = &value
-	}
-	if record.Tokens.Reasoning > 0 {
-		value := record.Tokens.Reasoning
-		usage.Reasoning = &schema.GenAIUsageReasoningInfo{OutputTokens: &value}
-	}
-	if record.Tokens.CacheRead > 0 {
-		value := record.Tokens.CacheRead
-		usage.CacheRead = &schema.GenAIUsageCacheReadInfo{InputTokens: &value}
-	}
-	if record.Tokens.CacheWrite > 0 {
-		value := record.Tokens.CacheWrite
-		usage.CacheCreation = &schema.GenAIUsageCacheCreationInfo{InputTokens: &value}
-	}
-	if record.Tokens.CostUSD > 0 {
-		value := record.Tokens.CostUSD
-		usage.CostUSD = &value
-	}
-	if usage.InputTokens == nil && usage.OutputTokens == nil && usage.Reasoning == nil && usage.CacheRead == nil && usage.CacheCreation == nil && usage.CostUSD == nil {
+	t := record.Tokens
+	// A stored message: a 1.x message with no total predates v1.1.57 and keeps reasoning inside
+	// output, and the store gives a 2.x row a total that says it does not (sessionMessageUsage).
+	usage := asymptoteobserve.OpenCodeUsage(asymptoteobserve.OpenCodeTokens{
+		Input: t.Input, Output: t.Output, Reasoning: t.Reasoning, CacheRead: t.CacheRead, CacheWrite: t.CacheWrite, Total: t.Total,
+	}, t.CostUSD, true)
+	if usage == nil {
 		return
 	}
-	ev := m.base(record, "token.usage", "metric", schema.SeverityInfo, m.label()+" token usage")
+	ev := m.base(record, "token.usage", schema.SeverityInfo, m.label()+" token usage")
 	ev.GenAI = &schema.GenAIInfo{Usage: usage}
 	// The assistant message is the model request: the plugin names its report of the request by
 	// the same id.
@@ -246,38 +208,7 @@ func (m *mapper) emitUsage(record Record) {
 	m.append(record, "usage", ev)
 }
 
-// outputTokens returns gen_ai output_tokens for a stored OpenCode message.
-// gen_ai.usage counts reasoning inside output_tokens, with
-// reasoning.output_tokens as the subset, and totals leave the subset out so
-// it is counted once. OpenCode has stored output both ways. Since v1.3.16 its
-// getUsage (packages/opencode/src/session/session.ts) sets output to the
-// provider's outputTokens minus reasoningTokens, so reasoning has to be added
-// back or it drops out of every total. Earlier releases, including every
-// message in the legacy file store, stored outputTokens whole, which already
-// holds reasoning, so adding it again would count it twice.
-//
-// Total settles which shape a message has: OpenCode copies the provider's
-// total, which is the full input side plus every output token, so it reaches
-// input + cache + output + reasoning only when output left reasoning out. A
-// reasoning count above output can only mean the same. A 1.x message with no
-// total predates v1.1.57, so it keeps its output. 2.x session_message rows
-// carry no total either; sessionMessageRecords gives them one that covers
-// reasoning.
-// The live hook mapper (cli/beacon-hooks/cmd/opencode_event.go) makes the
-// same call, except that it takes a missing total as a 2.x step event.
-func (u TokenUsage) outputTokens() int64 {
-	if u.Reasoning <= 0 {
-		return u.Output
-	}
-	if u.Reasoning > u.Output {
-		return u.Output + u.Reasoning
-	}
-	if u.Total > 0 && u.Total >= u.Input+u.CacheRead+u.CacheWrite+u.Output+u.Reasoning {
-		return u.Output + u.Reasoning
-	}
-	return u.Output
-}
-
+// applyToolCall fills the GenAI tool-call block of a tool event.
 func applyToolCall(ev *schema.Event, name string, record Record) {
 	call := &schema.GenAIToolCallInfo{ID: record.CallID}
 	if len(record.Args) > 0 {
@@ -289,86 +220,6 @@ func applyToolCall(ev *schema.Event, name string, record Record) {
 	ev.GenAI = &schema.GenAIInfo{
 		Operation: &schema.GenAIOperationInfo{Name: "execute_tool"},
 		Tool:      &schema.GenAIToolInfo{Name: name, Call: call},
-	}
-	if path := argString(record.Args, "file_path", "filePath", "path", "target", "destination"); path != "" {
-		ev.Tool.Path = path
-	}
-	if command := argString(record.Args, "command", "cmd"); command != "" {
-		ev.Tool.Command = command
-	}
-}
-
-func applyCommand(ev *schema.Event, record Record) {
-	command := ""
-	if ev.Tool != nil {
-		command = ev.Tool.Command
-	}
-	info := &schema.CommandInfo{Command: command}
-	if out := outputString(record.Output); out != "" {
-		info.Output = out
-		ev.Content = asymptoteobserve.RetainedContent(out, asymptoteobserve.DefaultStringLimit)
-	}
-	if metadata := mapFromAny(record.Output); len(metadata) > 0 {
-		if inner := mapFromAny(metadata["metadata"]); len(inner) > 0 {
-			if code, ok := exitCodeFromAny(firstMapValue(inner, "exit", "exit_code", "exitCode", "status")); ok {
-				info.ExitCode = &code
-			}
-		}
-	}
-	ev.Command = info
-}
-
-func applyFile(ev *schema.Event, name string, record Record) {
-	path := ""
-	if ev.Tool != nil {
-		path = ev.Tool.Path
-	}
-	if path == "" {
-		path = argString(record.Args, "file_path", "filePath", "path", "target", "destination")
-	}
-	operation := "modify"
-	action := ev.Event.Action
-	switch action {
-	case "file.read":
-		operation = "read"
-	case "file.created":
-		operation = "create"
-	}
-	file := &schema.FileInfo{Path: path, Operation: operation}
-	if path != "" {
-		file.Language = strings.TrimPrefix(filepath.Ext(path), ".")
-	}
-	if diff := diffText(name, record); diff != "" {
-		file.Diff = diff
-		ev.Content, file.DiffHash, file.DiffBytes = asymptoteobserve.RetainedDiff(diff, asymptoteobserve.DefaultStringLimit)
-	}
-	ev.File = file
-}
-
-func diffText(name string, record Record) string {
-	if value := argString(record.Args, "diff", "patch"); value != "" {
-		return value
-	}
-	if value := argString(record.Args, "content", "new_string", "newString"); value != "" && classifyFileOperation(name) != "read" {
-		return value
-	}
-	if out := mapFromAny(record.Output); len(out) > 0 {
-		if value := stringFromAny(out["diff"]); value != "" {
-			return value
-		}
-	}
-	return ""
-}
-
-func classifyFileOperation(name string) string {
-	lower := strings.ToLower(name)
-	switch {
-	case toolclass.HasToken(lower, "read"), toolclass.HasToken(lower, "view"), toolclass.HasToken(lower, "list"):
-		return "read"
-	case toolclass.HasToken(lower, "write"), toolclass.HasToken(lower, "create"):
-		return "create"
-	default:
-		return "modify"
 	}
 }
 
@@ -401,45 +252,9 @@ var kiloIDNamespace = [16]byte{
 	0xb5, 0x8e, 0x84, 0x61, 0x13, 0x22, 0x4f, 0x0f,
 }
 
+// mergeRawFor merges fields into the event's block of raw named key: the runtime's own key
+// (mapper.rawKey), so a Kilo record's fields sit under raw.kilo and an OpenCode one's under
+// raw.opencode.
 func mergeRawFor(existing map[string]interface{}, fields map[string]interface{}, key string) map[string]interface{} {
-	if len(fields) == 0 {
-		return existing
-	}
-	if existing == nil {
-		existing = map[string]interface{}{}
-	}
-	nested, ok := existing[key].(map[string]interface{})
-	if !ok {
-		nested = map[string]interface{}{}
-	}
-	for k, value := range fields {
-		nested[k] = value
-	}
-	existing[key] = nested
-	return existing
-}
-
-func argString(args map[string]interface{}, keys ...string) string {
-	for _, key := range keys {
-		if value := stringFromAny(args[key]); value != "" {
-			return value
-		}
-	}
-	return ""
-}
-
-func outputString(value interface{}) string {
-	if s := stringFromAny(value); s != "" {
-		return s
-	}
-	if m := mapFromAny(value); len(m) > 0 {
-		if s := stringFromAny(m["output"]); s != "" {
-			return s
-		}
-		data, err := json.Marshal(m)
-		if err == nil {
-			return string(data)
-		}
-	}
-	return ""
+	return jsonmap.MergeRaw(existing, key, fields)
 }

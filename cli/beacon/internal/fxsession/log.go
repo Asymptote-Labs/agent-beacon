@@ -2,12 +2,13 @@ package fxsession
 
 import (
 	"bufio"
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"strings"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonl"
 )
 
 // MaxFrameBytes is the largest events.jsonl line this decoder will hold in memory.
@@ -51,8 +52,6 @@ type Stats struct {
 // good ones after it -- but it is a reason to say so, which is what Stats.Malformed is for.
 type Decoder struct {
 	reader *bufio.Reader
-	limit  int64 // bytes to read, 0 for "until EOF"
-	read   int64
 	stats  Stats
 	done   bool
 }
@@ -60,7 +59,12 @@ type Decoder struct {
 // NewDecoder reads from r. When limit is positive the decoder stops after that many bytes, which is
 // how a caller restricts a read to the committed prefix fx's manifest reports; see Store.Read.
 func NewDecoder(r io.Reader, limit int64) *Decoder {
-	return &Decoder{reader: bufio.NewReaderSize(r, 64*1024), limit: limit}
+	if limit > 0 {
+		// The committed prefix ends on a frame boundary, so a line cut by it is a frame fx wrote
+		// past the watermark and has not committed yet: an unterminated tail, read once it is.
+		r = io.LimitReader(r, limit)
+	}
+	return &Decoder{reader: bufio.NewReaderSize(r, 64*1024)}
 }
 
 // Stats reports what the decoder has seen so far.
@@ -117,65 +121,27 @@ func (d *Decoder) Next() (*Event, error) {
 	}
 }
 
-// readLine returns one complete line without its newline, or io.EOF.
-//
-// Three endings are distinguished on purpose. A complete line is returned. A trailing fragment with
-// no newline is a frame fx is still writing, so it is reported through Stats.PartialTail and the
-// stream ends. A line longer than MaxFrameBytes is consumed and discarded as malformed rather than
-// buffered, so a corrupt file cannot make the collector allocate without bound.
+// readLine returns one complete line without its newline, or io.EOF (jsonl.ReadLine). A
+// trailing fragment with no newline is a frame fx is still writing, so it is reported through
+// Stats.PartialTail and the stream ends. A line longer than MaxFrameBytes is consumed and counted
+// malformed rather than buffered, so a corrupt file cannot make the collector allocate without
+// bound.
 func (d *Decoder) readLine() ([]byte, error) {
 	for {
-		var buf []byte
-		oversized := false
-		for {
-			if d.limit > 0 && d.read >= d.limit {
-				// The committed prefix ends on a frame boundary, so anything buffered here is a
-				// frame fx wrote past the watermark and has not committed yet.
-				d.notePartial(buf, oversized)
-				return nil, io.EOF
-			}
-			chunk, err := d.reader.ReadSlice('\n')
-			if d.limit > 0 && int64(len(chunk)) > d.limit-d.read {
-				chunk = chunk[:d.limit-d.read]
-				err = io.EOF
-			}
-			d.read += int64(len(chunk))
-			if oversized || len(buf)+len(chunk) > MaxFrameBytes {
-				// Discard rather than buffer: a line this long is corruption, and holding it
-				// would let a damaged file dictate the collector's memory use.
-				oversized = true
-				buf = nil
-			} else {
-				buf = append(buf, chunk...)
-			}
-			if errors.Is(err, bufio.ErrBufferFull) {
-				continue
-			}
-			if errors.Is(err, io.EOF) {
-				d.notePartial(buf, oversized)
-				return nil, io.EOF
-			}
-			if err != nil {
-				return nil, err
-			}
-			break
-		}
-		if oversized {
+		line, status, err := jsonl.ReadLine(d.reader, MaxFrameBytes)
+		switch status {
+		case jsonl.LineOK:
+			return line, nil
+		case jsonl.LineOversized:
 			d.noteMalformed(fmt.Errorf("fx event frame exceeds %d bytes", MaxFrameBytes))
-			continue
+		case jsonl.LinePartial:
+			d.stats.PartialTail = true
+			return nil, io.EOF
+		case jsonl.LineEOF:
+			return nil, io.EOF
+		default:
+			return nil, err
 		}
-		return bytes.TrimSuffix(bytes.TrimSuffix(buf, []byte("\n")), []byte("\r")), nil
-	}
-}
-
-// notePartial records an unterminated trailing frame. An oversized fragment is corruption rather
-// than a frame in flight, so it is counted as malformed instead.
-func (d *Decoder) notePartial(buf []byte, oversized bool) {
-	switch {
-	case oversized:
-		d.noteMalformed(fmt.Errorf("fx event frame exceeds %d bytes", MaxFrameBytes))
-	case len(buf) > 0:
-		d.stats.PartialTail = true
 	}
 }
 

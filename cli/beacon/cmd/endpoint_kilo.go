@@ -1,14 +1,10 @@
 package cmd
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
-	"strings"
 	"time"
 
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lifecycle"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/opencodesession"
 	"github.com/spf13/cobra"
 )
@@ -41,13 +37,8 @@ var endpointKiloStatusCmd = &cobra.Command{
 }
 
 var endpointKiloOpts struct {
-	dataDir     string
-	statePath   string
-	logPath     string
-	print       bool
-	watch       bool
-	interval    time.Duration
-	rotateBytes int64
+	dataDir string
+	sessionSyncFlags
 }
 
 func init() {
@@ -58,78 +49,31 @@ func init() {
 	for _, c := range []*cobra.Command{endpointKiloSyncCmd, endpointKiloStatusCmd} {
 		f := c.Flags()
 		f.StringVar(&endpointKiloOpts.dataDir, "data-dir", "", "Kilo data directory or kilo.db path (default $XDG_DATA_HOME/kilo or ~/.local/share/kilo, honoring KILO_DB)")
-		f.StringVar(&endpointKiloOpts.statePath, "state", "", "Collector cursor file (default ~/.beacon/endpoint/state/kilo-sessions.json)")
-		f.BoolVar(&endpointOpts.jsonOutput, "json", false, "Print the result as JSON")
-		f.BoolVar(&endpointOpts.userMode, "user", true, "Use per-user endpoint paths")
-		f.BoolVar(&endpointOpts.systemMode, "system", false, "Use system endpoint paths")
 	}
-
-	sync := endpointKiloSyncCmd.Flags()
-	sync.StringVar(&endpointKiloOpts.logPath, "log-path", "", "Runtime JSONL log path (default resolved endpoint log)")
-	sync.BoolVar(&endpointKiloOpts.print, "print", false, "Print mapped events as JSON without writing them or advancing the cursor (dry run)")
-	sync.BoolVar(&endpointKiloOpts.watch, "watch", false, "Sweep continuously on --interval (default: one sweep then exit)")
-	sync.DurationVar(&endpointKiloOpts.interval, "interval", time.Minute, "Sweep interval for --watch")
-	addSyncRotateBytesFlag(sync, &endpointKiloOpts.rotateBytes)
+	endpointKiloOpts.register(endpointKiloSyncCmd, endpointKiloStatusCmd, opencodesession.KiloCursorFile.StateLocation)
 }
 
+// runEndpointKiloSync is OpenCode's sync over Kilo's store and Kilo's own cursor file: Kilo is
+// built on OpenCode, so one collector reads both, told apart by Harness.
 func runEndpointKiloSync(cmd *cobra.Command, args []string) error {
-	if err := checkSyncRotateBytes(endpointKiloOpts.rotateBytes); err != nil {
+	base, err := endpointKiloOpts.options(cmd, opencodesession.KiloCursorFile.Resolve)
+	if err != nil {
 		return err
 	}
-	userMode := endpointUserMode()
-	opts := opencodesession.CollectOptions{
-		Harness:     opencodesession.HarnessKilo,
-		RotateBytes: endpointKiloOpts.rotateBytes,
-		DataDir:     endpointKiloOpts.dataDir,
-		Print:       endpointKiloOpts.print,
-		Out:         cmd.OutOrStdout(),
-		Write:       !endpointKiloOpts.print,
-		UserMode:    userMode,
-	}
-	if !endpointKiloOpts.print {
-		opts.StatePath = resolveKiloStatePath(endpointKiloOpts.statePath, userMode)
-		opts.LogPath = lifecycle.ResolveRuntimeLog(userMode, endpointKiloOpts.logPath).EffectiveLogPath
-	}
-	ctx := cmd.Context()
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if endpointKiloOpts.watch && !endpointKiloOpts.print {
-		return watchKilo(ctx, cmd, opts)
-	}
-	summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, endpointSweepLockWait, opencodesession.CollectOnce, opts)
-	if sweepDidNotRun(err) {
-		return err
-	}
-	reportKiloSweep(cmd, summary)
-	return err
-}
-
-func watchKilo(ctx context.Context, cmd *cobra.Command, opts opencodesession.CollectOptions) error {
-	interval := endpointKiloOpts.interval
-	if interval < 5*time.Second {
-		interval = 5 * time.Second
-	}
-	for {
-		summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, 0, opencodesession.CollectOnce, opts)
-		if err != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "kilo sync error: %v\n", err)
-		}
-		reportKiloSweep(cmd, summary)
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(interval):
-		}
-	}
+	return sessionSync[opencodesession.CollectOptions, opencodesession.Summary]{
+		flags: &endpointKiloOpts.sessionSyncFlags,
+		options: opencodesession.CollectOptions{
+			Options: base,
+			DataDir: endpointKiloOpts.dataDir,
+			Harness: opencodesession.HarnessKilo,
+		},
+		collect: opencodesession.CollectOnce,
+		report:  reportKiloSweep,
+	}.run(cmd)
 }
 
 func reportKiloSweep(cmd *cobra.Command, summary opencodesession.Summary) {
-	if endpointKiloOpts.print {
-		return
-	}
-	if endpointOpts.jsonOutput {
-		_ = json.NewEncoder(cmd.OutOrStdout()).Encode(summary)
+	if sweepReported(cmd, &endpointKiloOpts.sessionSyncFlags, summary) {
 		return
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "kilo sync: %d traces, %d changed, %d events, %d errors\n",
@@ -142,8 +86,8 @@ func runEndpointKiloStatus(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	statePath := resolveKiloStatePath(endpointKiloOpts.statePath, endpointUserMode())
-	state, err := opencodesession.LoadStateFor(statePath, opencodesession.HarnessKilo)
+	statePath := opencodesession.KiloCursorFile.Resolve(endpointKiloOpts.statePath, endpointUserMode())
+	state, err := opencodesession.KiloCursorFile.Load(statePath)
 	if err != nil {
 		return err
 	}
@@ -160,19 +104,18 @@ func runEndpointKiloStatus(cmd *cobra.Command, args []string) error {
 		Traces:     make([]openCodeStatusRef, 0, len(refs)),
 	}
 	for _, ref := range refs {
-		cursor := state.Traces[string(ref.Kind)+":"+ref.ID]
 		status := openCodeStatusRef{
 			ID:         ref.ID,
 			Source:     string(ref.Kind),
 			Workspace:  ref.Directory,
-			Collected:  cursor != nil && cursor.UpdatedAtMS >= ref.UpdatedAtUnixMS,
+			Collected:  state.Collected(ref),
 			SizeBytes:  ref.SizeBytes,
 			SourcePath: ref.SourcePath,
 		}
 		if ref.UpdatedAtUnixMS > 0 {
 			status.UpdatedAt = time.UnixMilli(ref.UpdatedAtUnixMS).UTC().Format(time.RFC3339)
 		}
-		if cursor != nil {
+		if cursor := state.Traces[opencodesession.StateKey(ref)]; cursor != nil {
 			status.EventsRead = cursor.LastOrder
 		}
 		report.Traces = append(report.Traces, status)
@@ -202,16 +145,4 @@ func runEndpointKiloStatus(cmd *cobra.Command, args []string) error {
 		fmt.Fprintln(cmd.OutOrStdout())
 	}
 	return listErr
-}
-
-func resolveKiloStatePath(path string, userMode bool) string {
-	if strings.TrimSpace(path) != "" {
-		return path
-	}
-	if !userMode {
-		if dir := filepath.Dir(lifecycle.ResolveRuntimeLog(false, "").EffectiveLogPath); dir != "" && dir != "." {
-			return filepath.Join(dir, "kilo-sessions.json")
-		}
-	}
-	return opencodesession.DefaultStatePathFor(opencodesession.HarnessKilo)
 }

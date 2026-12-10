@@ -47,10 +47,10 @@ func runSessionStart(cmd *cobra.Command, args []string) {
 		platformLogger.Warn("Failed to reset cloud telemetry log", "error", err.Error())
 	}
 	if sessionID == "" {
-		if isDevinLikePlatform(platformFlag) {
+		if platformOf(platformFlag).recordsWithoutSession {
 			logger := logging.NewLoggerForPlatform("session-start", platformFlag)
 			logger.Info("Session initialized", "platform", platformFlag)
-			emitEndpointEvent(logger, "session.started", "session", "info", "Agent session started", input, sessionEvent("", input))
+			emitEndpointEvent(logger, "session.started", "info", "Agent session started", input, sessionEvent("", input))
 		}
 		outputJSON(emptyResponse)
 		return
@@ -74,7 +74,7 @@ func runSessionStart(cmd *cobra.Command, args []string) {
 	}
 
 	logger.Info("Session initialized", "session_id", sessionID, "platform", platformFlag)
-	emitEndpointEvent(logger, "session.started", "session", "info", "Agent session started", input, sessionEvent(sessionID, input))
+	emitEndpointEvent(logger, "session.started", "info", "Agent session started", input, sessionEvent(sessionID, input))
 	if err := exportClaudeSessionEnv(sessionID); err != nil {
 		logger.Warn("Failed to export the session id to CLAUDE_ENV_FILE", "error", err.Error())
 	}

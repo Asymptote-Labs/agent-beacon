@@ -236,11 +236,35 @@ function sessionID(value) {
   return ""
 }
 
+// BEGIN shared/model-provider
+// Generated from plugins/shared/model-provider.ts by `bun run sync`. Edit that file, not this block:
+// `bun run check` fails when the two differ.
+
+// joinModelProvider is the provider-prefixed model string Beacon records for a model and the
+// provider that served it.
+//
+// The provider is always prefixed, even onto a model that already names a provider of its own: a
+// router's call (provider openrouter, model anthropic/claude-sonnet-4-5) is
+// `openrouter/anthropic/claude-sonnet-4-5`, whose provider reads back as `openrouter/anthropic` --
+// the router first, the model's own provider after it, both recoverable. A model that already
+// starts with the provider is not prefixed twice. An empty provider leaves the model as given; an
+// empty model is "".
+function joinModelProvider(provider: string | undefined, model: string): string {
+  const prefix = (provider ?? "").trim().replace(/^\/+|\/+$/g, "")
+  const name = model.trim()
+  if (!name || !prefix) return name
+  const slash = name.indexOf("/")
+  if (slash >= 0 && name.slice(0, slash).toLowerCase() === prefix.toLowerCase()) return name
+  return `${prefix}/${name}`
+}
+// END shared/model-provider
+
+// modelName is the model a hook or event names, joined with its provider when it names one.
 function modelName(value) {
-  if (value?.providerID && value?.modelID) return value.providerID + "/" + value.modelID
+  if (value?.providerID && value?.modelID) return joinModelProvider(String(value.providerID), String(value.modelID))
   const model = value?.model || value?.modelInfo
   if (!model || typeof model === "string") return model || ""
-  if (model.providerID && model.modelID) return model.providerID + "/" + model.modelID
+  if (model.providerID && model.modelID) return joinModelProvider(String(model.providerID), String(model.modelID))
   return model.modelID || model.id || model.name || ""
 }
 
@@ -256,13 +280,21 @@ function filePath(value) {
   )
 }
 
+// isFileMutationTool reports whether a tool call changes the file its arguments name, as
+// toolclass.OpenCode (pkg/asymptoteobserve/toolclass) classifies it: its rules are tried in order and
+// the first match decides, so a name an earlier rule claims -- an MCP tool, a shell, a read or view
+// -- is not a file change even when it also carries a write or edit token (`mcp_edit`,
+// `thread_create_view`). A name's tokens are its runs of lowercase letters and digits.
+// plugins/shared/testdata/opencode-mutating-tools.json, written from the table, pins this to it:
+// a call the two disagree on has its session.diff entry dropped or recorded twice.
 function isFileMutationTool(tool) {
-  const name = String(tool || "").toLowerCase()
+  const name = String(tool || "").trim().toLowerCase()
   const tokens = name.split(/[^a-z0-9]+/).filter(Boolean)
-  return (
-    ["edit", "write", "patch", "create"].some((part) => tokens.includes(part)) ||
-    ["applypatch", "multiedit"].includes(name)
-  )
+  const claimedEarlier =
+    name === "powershell" ||
+    ["mcp", "bash", "shell", "terminal", "read", "view", "list", "grep", "glob"].some((part) => tokens.includes(part))
+  if (claimedEarlier) return false
+  return ["applypatch", "multiedit"].includes(name) || ["create", "edit", "patch", "write"].some((part) => tokens.includes(part))
 }
 
 function shellMutationPaths(tool, args) {

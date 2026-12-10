@@ -3,15 +3,14 @@ package piformat
 import (
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"runtime"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonmap"
 )
 
 // The record types a tool call and a tool result have been written as, at the top level of a
@@ -111,14 +110,14 @@ func (m *mapper) consume(entry Entry) {
 		if model := asymptoteobserve.FirstNonEmpty(stringValue(data["modelId"]), stringValue(data["model"])); model != "" {
 			m.model = model
 			if emit {
-				ev := m.base(timestamp, "session.context", "session", schema.SeverityInfo, m.rt.Name+" model changed")
+				ev := m.base(timestamp, "session.context", schema.SeverityInfo, m.rt.Name+" model changed")
 				ev.Raw = m.raw(map[string]interface{}{"change": "model_change", "model_id": model})
 				m.append(entry.Line, "model_change", ev)
 			}
 		}
 	case typ == "compaction":
 		if emit {
-			ev := m.base(timestamp, "session.compacting", "session", schema.SeverityInfo, m.rt.Name+" compacted session history")
+			ev := m.base(timestamp, "session.compacting", schema.SeverityInfo, m.rt.Name+" compacted session history")
 			ev.Raw = m.raw(compactionRaw(data))
 			m.append(entry.Line, "compaction", ev)
 		}
@@ -128,7 +127,7 @@ func (m *mapper) consume(entry Entry) {
 		}
 	case typ == "custom_message":
 		if emit {
-			ev := m.base(timestamp, "agent.message", "session", schema.SeverityInfo, m.rt.Name+" custom message")
+			ev := m.base(timestamp, "agent.message", schema.SeverityInfo, m.rt.Name+" custom message")
 			ev.Raw = m.raw(map[string]interface{}{"custom_message": data})
 			m.append(entry.Line, "custom_message", ev)
 		}
@@ -142,7 +141,7 @@ func (m *mapper) consume(entry Entry) {
 		state := m.toolCallFrom(entry.Line, 0, data, timestamp)
 		m.calls[state.ID] = state
 		if emit {
-			ev := m.base(timestamp, "tool.invoked", "tool", schema.SeverityInfo, m.rt.Name+" tool invoked")
+			ev := m.base(timestamp, "tool.invoked", schema.SeverityInfo, m.rt.Name+" tool invoked")
 			m.applyToolCall(&ev, state.dispatched())
 			m.append(entry.Line, "tool_call", ev)
 		}
@@ -177,16 +176,16 @@ func (m *mapper) consumeCustom(line int, data map[string]interface{}, timestamp 
 			args["path"] = path
 		}
 		state := toolCallState{ID: callID, Name: "skill", Args: args, Timestamp: timestamp}
-		call := m.base(timestamp, "tool.invoked", "tool", schema.SeverityInfo, m.rt.Name+" skill loaded")
+		call := m.base(timestamp, "tool.invoked", schema.SeverityInfo, m.rt.Name+" skill loaded")
 		m.applyToolCall(&call, state)
 		m.append(line, "skill.loaded.call", call)
 
-		result := m.base(timestamp, "tool.completed", "tool", schema.SeverityInfo, m.rt.Name+" skill load completed")
+		result := m.base(timestamp, "tool.completed", schema.SeverityInfo, m.rt.Name+" skill load completed")
 		m.applyToolCall(&result, state)
 		result.Raw = m.raw(map[string]interface{}{"custom_type": customType, "data": data["data"]})
 		m.append(line, "skill.loaded.result", result)
 	case "prime-agent.refinement":
-		ev := m.base(timestamp, "session.context", "session", schema.SeverityInfo, m.rt.Name+" refinement state updated")
+		ev := m.base(timestamp, "session.context", schema.SeverityInfo, m.rt.Name+" refinement state updated")
 		ev.Raw = m.raw(map[string]interface{}{"custom_type": customType, "data": data["data"]})
 		m.append(line, "refinement", ev)
 	}
@@ -239,29 +238,26 @@ func (m *mapper) consumeAssistantPart(line, index int, timestamp time.Time, part
 	case kind == "thinking":
 		text := asymptoteobserve.FirstNonEmpty(stringValue(item["thinking"]), stringValue(item["text"]), stringValue(item["content"]))
 		if emit && text != "" {
-			ev := m.base(timestamp, "agent.reasoning", "reasoning", schema.SeverityInfo, m.rt.Name+" reasoning")
+			ev := m.base(timestamp, "agent.reasoning", schema.SeverityInfo, m.rt.Name+" reasoning")
 			ev.GenAI = ensureGenAI(ev.GenAI)
-			ev.GenAI.Output = &schema.GenAIOutputInfo{Messages: []interface{}{map[string]interface{}{
-				"role":  "assistant",
-				"parts": []interface{}{map[string]interface{}{"type": "reasoning", "content": text}},
-			}}}
-			ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
+			ev.GenAI.Output = &schema.GenAIOutputInfo{Messages: asymptoteobserve.ReasoningOutputMessages(text)}
+			ev.Content = asymptoteobserve.ContentMarker(text)
 			m.append(line, fmt.Sprintf("assistant.%d.thinking", index), ev)
 		}
 	case kind == "text":
 		text := asymptoteobserve.FirstNonEmpty(stringValue(item["text"]), stringValue(item["content"]))
 		if emit && text != "" {
-			ev := m.base(timestamp, "agent.message", "session", schema.SeverityInfo, m.rt.Name+" agent message")
+			ev := m.base(timestamp, "agent.message", schema.SeverityInfo, m.rt.Name+" agent message")
 			ev.GenAI = ensureGenAI(ev.GenAI)
 			ev.GenAI.Output = &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(text)}
-			ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
+			ev.Content = asymptoteobserve.ContentMarker(text)
 			m.append(line, fmt.Sprintf("assistant.%d.text", index), ev)
 		}
 	case toolCallKinds[kind]:
 		state := m.toolCallFrom(line, index, item, timestamp)
 		m.calls[state.ID] = state
 		if emit {
-			ev := m.base(timestamp, "tool.invoked", "tool", schema.SeverityInfo, m.rt.Name+" tool invoked")
+			ev := m.base(timestamp, "tool.invoked", schema.SeverityInfo, m.rt.Name+" tool invoked")
 			m.applyToolCall(&ev, state.dispatched())
 			m.append(line, fmt.Sprintf("assistant.%d.tool_call", index), ev)
 		}
@@ -296,7 +292,7 @@ func (m *mapper) toolCallFrom(line, index int, item map[string]interface{}, time
 
 func (m *mapper) emitSessionStarted() {
 	ts := timestampValue(firstNonNil(m.ref.Header["timestamp"], refTimestamp(m.ref)))
-	ev := m.base(ts, "session.started", "session", schema.SeverityInfo, m.rt.Name+" session started")
+	ev := m.base(ts, "session.started", schema.SeverityInfo, m.rt.Name+" session started")
 	raw := map[string]interface{}{"source_path": m.ref.Path}
 	if m.ref.Kind != "" {
 		raw["source_kind"] = m.ref.Kind
@@ -309,15 +305,13 @@ func (m *mapper) emitSessionStarted() {
 }
 
 func (m *mapper) emitPrompt(line, index int, timestamp time.Time, text string) {
-	ev := m.base(timestamp, "prompt.submitted", "prompt", schema.SeverityInfo, m.rt.Name+" prompt submitted")
+	ev := m.base(timestamp, "prompt.submitted", schema.SeverityInfo, m.rt.Name+" prompt submitted")
 	ev.Prompt = &schema.PromptInfo{Text: text}
-	ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
+	ev.Content = asymptoteobserve.ContentMarker(text)
 	ev.GenAI = ensureGenAI(ev.GenAI)
 	ev.GenAI.Input = &schema.GenAIInputInfo{Messages: asymptoteobserve.TextInputMessages(text)}
 	m.append(line, fmt.Sprintf("user.%d", index), ev)
-	if info, ok := asymptoteobserve.ParseHandoffMarker(text); ok {
-		link := m.base(timestamp, "session.handoff", "session", schema.SeverityInfo, "Session continued from a "+info.SourceHarness+" session")
-		link.Handoff = &info
+	if link, ok := asymptoteobserve.HandoffLink(ev, text); ok {
 		m.append(line, fmt.Sprintf("user.%d.handoff", index), link)
 	}
 }
@@ -345,7 +339,7 @@ func (m *mapper) emitToolResult(line int, timestamp time.Time, callID string, me
 		Result:   message,
 		FilePath: filePath(state.Args),
 	})
-	ev := m.base(timestamp, outcome.Action, outcome.Category, outcome.Severity, m.rt.Name+" tool result")
+	ev := m.base(timestamp, outcome.Action, outcome.Severity, m.rt.Name+" tool result")
 	if outcome.Failed {
 		ev.Error = &schema.ErrorInfo{Type: "tool_error"}
 	}
@@ -364,7 +358,7 @@ func (m *mapper) emitToolResult(line int, timestamp time.Time, callID string, me
 			ev.Command.Output = output
 		}
 		if ev.Content == nil {
-			ev.Content = asymptoteobserve.RetainedContent(output, asymptoteobserve.DefaultStringLimit)
+			ev.Content = asymptoteobserve.ContentMarker(output)
 		}
 	}
 	raw := map[string]interface{}{"tool_result": message}
@@ -375,8 +369,8 @@ func (m *mapper) emitToolResult(line int, timestamp time.Time, callID string, me
 	m.append(line, "tool_result", ev)
 
 	for i, attachment := range attachments(message) {
-		fileEvent := m.base(timestamp, "file.read", "file", schema.SeverityInfo, m.rt.Name+" context attachment")
-		fileEvent.File = &schema.FileInfo{Path: attachment.path, Operation: "read", Language: strings.TrimPrefix(filepath.Ext(attachment.path), ".")}
+		fileEvent := m.base(timestamp, "file.read", schema.SeverityInfo, m.rt.Name+" context attachment")
+		fileEvent.File = &schema.FileInfo{Path: attachment.path, Operation: "read", Language: jsonmap.Language(attachment.path)}
 		fileEvent.Raw = m.raw(map[string]interface{}{"attachment_mime_type": attachment.mimeType, "tool_call_id": callID})
 		m.append(line, fmt.Sprintf("attachment.%d", i), fileEvent)
 	}
@@ -390,7 +384,7 @@ func (m *mapper) emitBashExecution(line int, timestamp time.Time, message map[st
 	callID := fmt.Sprintf("line-%d-bash", line)
 	state := toolCallState{ID: callID, Name: "bash", Args: map[string]interface{}{"command": command}, Timestamp: timestamp}
 	output := extractTextContent(message["output"])
-	ev := m.base(timestamp, "command.executed", "command", schema.SeverityInfo, m.rt.Name+" bash command executed")
+	ev := m.base(timestamp, "command.executed", schema.SeverityInfo, m.rt.Name+" bash command executed")
 	m.applyToolCall(&ev, state)
 	ev.Command = &schema.CommandInfo{Command: command, Output: output}
 	if exitCode, ok := intValue(message["exitCode"]); ok {
@@ -400,7 +394,7 @@ func (m *mapper) emitBashExecution(line int, timestamp time.Time, message map[st
 		ev.Error = &schema.ErrorInfo{Type: "command_failed"}
 	}
 	if output != "" {
-		ev.Content = asymptoteobserve.RetainedContent(output, asymptoteobserve.DefaultStringLimit)
+		ev.Content = asymptoteobserve.ContentMarker(output)
 	}
 	ev.Raw = m.raw(map[string]interface{}{"bash_execution": message})
 	m.append(line, "bash_execution", ev)
@@ -408,9 +402,9 @@ func (m *mapper) emitBashExecution(line int, timestamp time.Time, message map[st
 
 func (m *mapper) emitError(line int, timestamp time.Time, data map[string]interface{}) {
 	text := asymptoteobserve.FirstNonEmpty(stringValue(data["errorMessage"]), stringValue(data["message"]), strings.Join(texts(data["content"]), "\n"), "Unknown error")
-	ev := m.base(timestamp, "agent.error", "session", schema.SeverityHigh, m.rt.Name+" error")
+	ev := m.base(timestamp, "agent.error", schema.SeverityHigh, m.rt.Name+" error")
 	ev.Error = &schema.ErrorInfo{Type: "runtime_error"}
-	ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
+	ev.Content = asymptoteobserve.ContentMarker(text)
 	ev.Raw = m.raw(map[string]interface{}{"error_message": text})
 	m.append(line, "error", ev)
 }
@@ -423,7 +417,7 @@ func (m *mapper) emitUsage(line int, timestamp time.Time, message map[string]int
 	if usage == nil {
 		return
 	}
-	ev := m.base(timestamp, "token.usage", "metric", schema.SeverityInfo, m.rt.Name+" token usage")
+	ev := m.base(timestamp, "token.usage", schema.SeverityInfo, m.rt.Name+" token usage")
 	ev.GenAI = ensureGenAI(ev.GenAI)
 	ev.GenAI.Usage = usage
 	if id := stringValue(message["responseId"]); id != "" {
@@ -441,7 +435,7 @@ func (m *mapper) applyToolCall(ev *schema.Event, call toolCallState) {
 	if command := asymptoteobserve.PiToolCommand(call.Name, call.Args); command != "" {
 		ev.Tool.Command = command
 		ev.Command = &schema.CommandInfo{Command: command}
-		ev.Content = asymptoteobserve.RetainedContent(command, asymptoteobserve.DefaultStringLimit)
+		ev.Content = asymptoteobserve.ContentMarker(command)
 	}
 	uri := asymptoteobserve.PiMCPResourceURI(call.Name, call.Args)
 	if path := toolPath(call.Args); path != "" {
@@ -449,7 +443,7 @@ func (m *mapper) applyToolCall(ev *schema.Event, call toolCallState) {
 		// A `read mcp://<uri>` reads an MCP resource, not a file, and neither does any other URI
 		// but `file://`.
 		if file := filePath(call.Args); file != "" && uri == "" {
-			ev.File = &schema.FileInfo{Path: file, Operation: asymptoteobserve.PiFileOperation(call.Name), Language: strings.TrimPrefix(filepath.Ext(file), ".")}
+			ev.File = &schema.FileInfo{Path: file, Operation: asymptoteobserve.PiFileOperation(call.Name), Language: jsonmap.Language(file)}
 		}
 	}
 	server, tool, _ := asymptoteobserve.PiMCPServerTool(call.Name, nil)
@@ -470,7 +464,7 @@ func (m *mapper) applyFileResult(ev *schema.Event, name string, message map[stri
 	diff := asymptoteobserve.FirstNonEmpty(stringValue(details["patch"]), stringValue(details["diff"]))
 	if diff != "" {
 		ev.File.Diff = diff
-		ev.Content, ev.File.DiffHash, ev.File.DiffBytes = asymptoteobserve.RetainedDiff(diff, asymptoteobserve.DefaultStringLimit)
+		ev.Content, ev.File.DiffHash, ev.File.DiffBytes = asymptoteobserve.DiffMarker(diff)
 	}
 }
 
@@ -488,10 +482,9 @@ func mcpInfo(server, tool, resourceURI string) *schema.MCPInfo {
 	return info
 }
 
-func (m *mapper) base(timestamp time.Time, action, category string, severity schema.Severity, message string) schema.Event {
+func (m *mapper) base(timestamp time.Time, action string, severity schema.Severity, message string) schema.Event {
 	ev := schema.NewEvent(schema.NewEventOptions{
 		Action:   action,
-		Category: category,
 		Severity: severity,
 		Fidelity: schema.FidelityObserved,
 		Message:  message,
@@ -540,7 +533,7 @@ func (m *mapper) append(line int, suffix string, ev schema.Event) {
 }
 
 func toolPath(args map[string]interface{}) string {
-	return stringArg(args, "path", "file_path", "target_path")
+	return asymptoteobserve.ToolPath(args, "path", "file_path", "target_path")
 }
 
 // filePath is the filesystem path a call's target names, or "" when the target is a URI that is
@@ -681,15 +674,6 @@ func parseArgs(value interface{}) map[string]interface{} {
 	return map[string]interface{}{"raw": value}
 }
 
-func stringArg(args map[string]interface{}, keys ...string) string {
-	for _, key := range keys {
-		if value := stringValue(args[key]); value != "" {
-			return value
-		}
-	}
-	return ""
-}
-
 func firstNonNil(values ...interface{}) interface{} {
 	for _, value := range values {
 		if value != nil {
@@ -722,43 +706,13 @@ func intValue(value interface{}) (int, bool) {
 	}
 }
 
+// timestampValue is a Pi entry's timestamp, read the way every collector reads one
+// (asymptoteobserve.ParseAnyTimestamp), or now when it names no instant.
 func timestampValue(value interface{}) time.Time {
-	switch v := value.(type) {
-	case time.Time:
-		return v
-	case float64:
-		if v > 1_000_000_000_000 {
-			return time.UnixMilli(int64(v)).UTC()
-		}
-		return time.Unix(int64(v), 0).UTC()
-	case int64:
-		if v > 1_000_000_000_000 {
-			return time.UnixMilli(v).UTC()
-		}
-		return time.Unix(v, 0).UTC()
-	case string:
-		if n, ok := floatValueFromString(v); ok {
-			if n > 1_000_000_000_000 {
-				return time.UnixMilli(int64(n)).UTC()
-			}
-			return time.Unix(int64(n), 0).UTC()
-		}
-		if t, err := time.Parse(time.RFC3339Nano, v); err == nil {
-			return t.UTC()
-		}
-		if t, err := schema.ParseTimestamp(v); err == nil {
-			return t.UTC()
-		}
+	if t, ok := asymptoteobserve.ParseAnyTimestamp(value); ok {
+		return t
 	}
 	return time.Now().UTC()
-}
-
-// floatValueFromString reads a timestamp written as a number in a string. The whole string must be
-// the number: a scan that stops at the first character it cannot read took an RFC 3339 time's year
-// for a count of seconds, and dated the event 1970.
-func floatValueFromString(value string) (float64, bool) {
-	out, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
-	return out, err == nil
 }
 
 func refTimestamp(ref SessionRef) time.Time {

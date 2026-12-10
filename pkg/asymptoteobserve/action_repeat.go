@@ -180,7 +180,7 @@ func repeatScope(event Event) (string, bool) {
 		id := jsonFieldString(event.Prompt.ID)
 		return "prompt\x00" + id, id != ""
 	}
-	if replyActions[strings.ToLower(action)] {
+	if replyAction(action) {
 		if event.Session == nil {
 			return "", false
 		}

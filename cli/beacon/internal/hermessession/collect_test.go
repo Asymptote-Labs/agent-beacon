@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,11 +23,8 @@ func TestCollectOnceMapsHermesStateDBAndAdvancesCursor(t *testing.T) {
 	statePath := filepath.Join(dir, "hermes-state.json")
 
 	summary, err := CollectOnce(CollectOptions{
-		DBPath:    dbPath,
-		StatePath: statePath,
-		LogPath:   logPath,
-		Write:     true,
-		UserMode:  true,
+		Options: sessionsync.Options{StatePath: statePath, LogPath: logPath, Write: true, UserMode: true},
+		DBPath:  dbPath,
 	})
 	if err != nil {
 		t.Fatalf("CollectOnce returned error: %v", err)
@@ -74,11 +72,8 @@ func TestCollectOnceMapsHermesStateDBAndAdvancesCursor(t *testing.T) {
 	}
 
 	second, err := CollectOnce(CollectOptions{
-		DBPath:    dbPath,
-		StatePath: statePath,
-		LogPath:   logPath,
-		Write:     true,
-		UserMode:  true,
+		Options: sessionsync.Options{StatePath: statePath, LogPath: logPath, Write: true, UserMode: true},
+		DBPath:  dbPath,
 	})
 	if err != nil {
 		t.Fatalf("second CollectOnce returned error: %v", err)
@@ -108,7 +103,7 @@ func TestCollectOnceReadsAStateDBWithoutLaterColumns(t *testing.T) {
 	}
 	db.Close()
 
-	summary, err := CollectOnce(CollectOptions{DBPath: dbPath, StatePath: filepath.Join(dir, "state.json"), LogPath: filepath.Join(dir, "runtime.jsonl"), Write: true, UserMode: true})
+	summary, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: filepath.Join(dir, "state.json"), LogPath: filepath.Join(dir, "runtime.jsonl"), Write: true, UserMode: true}, DBPath: dbPath})
 	if err != nil {
 		t.Fatalf("CollectOnce returned error: %v", err)
 	}
@@ -162,7 +157,7 @@ func TestCollectOnceKeepsHermesProfilesApart(t *testing.T) {
 		}
 		dbPath := filepath.Join(dir, "state.db")
 		createHermesFixtureDB(t, dbPath)
-		if _, err := CollectOnce(CollectOptions{DBPath: dbPath, StatePath: DefaultStatePath(dir), LogPath: logPath, Write: true, UserMode: true}); err != nil {
+		if _, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: StatePath(dir, true), LogPath: logPath, Write: true, UserMode: true}, DBPath: dbPath}); err != nil {
 			t.Fatalf("sync %s: %v", profile, err)
 		}
 	}
@@ -318,10 +313,8 @@ func TestCollectOnceKeepsCursorWhenAnEmitFails(t *testing.T) {
 
 	failing := &writerFailingAfter{limit: 3}
 	if _, err := CollectOnce(CollectOptions{
-		DBPath:    dbPath,
-		StatePath: statePath,
-		Print:     true,
-		Out:       failing,
+		Options: sessionsync.Options{StatePath: statePath, Print: true, Out: failing},
+		DBPath:  dbPath,
 	}); err == nil {
 		t.Fatal("CollectOnce returned no error although the writer failed mid-batch")
 	}
@@ -338,11 +331,8 @@ func TestCollectOnceKeepsCursorWhenAnEmitFails(t *testing.T) {
 
 	logPath := filepath.Join(dir, "runtime.jsonl")
 	if _, err := CollectOnce(CollectOptions{
-		DBPath:    dbPath,
-		StatePath: statePath,
-		LogPath:   logPath,
-		Write:     true,
-		UserMode:  true,
+		Options: sessionsync.Options{StatePath: statePath, LogPath: logPath, Write: true, UserMode: true},
+		DBPath:  dbPath,
 	}); err != nil {
 		t.Fatalf("second CollectOnce returned error: %v", err)
 	}
@@ -382,7 +372,7 @@ UPDATE sessions SET ended_at = NULL, end_reason = NULL WHERE id = 'hermes-sessio
 		t.Fatalf("trim fixture rows: %v", err)
 	}
 
-	opts := CollectOptions{DBPath: dbPath, StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}
+	opts := CollectOptions{Options: sessionsync.Options{StatePath: statePath, LogPath: logPath, Write: true, UserMode: true}, DBPath: dbPath}
 	if _, err := CollectOnce(opts); err != nil {
 		db.Close()
 		t.Fatalf("first CollectOnce returned error: %v", err)

@@ -1151,7 +1151,7 @@ func TestTraceMessageRoundTrip(t *testing.T) {
 		`{"type":"text","order":3,"content":{"text":"x"}},` +
 		`{"type":"error","order":4,"content":{"message":"e"}},` +
 		`{"type":"system_event","order":5,"content":{"subtype":"session.started"}}],` +
-		`"token_usage":{"input_tokens":1}}`
+		`"token_usage":{"input_tokens":1,"total_tokens":1}}`
 	pinned := TraceMessageV1{ID: "m1", Role: TraceRoleAssistant, Kind: TraceMessageKindToolCall, Order: 1, Timestamp: "t", Model: "m", Text: "x",
 		Parts: []TraceMessagePartV1{
 			{Type: TracePartToolCall, Order: 1, Content: &TraceToolCallContentV1{CallID: "c", ToolName: "Bash", ToolKind: TraceToolKindTerminalCommand, Args: map[string]interface{}{}, Command: "ls", FilePath: "a", Diff: "d"}},
@@ -1229,8 +1229,8 @@ func TestTraceBuilderNamesTheProject(t *testing.T) {
 }
 
 func TestShareEventsAfterResendsTheLastEventAndOpenCalls(t *testing.T) {
-	ev := func(id, action, callID string) TraceEventV1 {
-		return TraceEventV1{ID: id, Action: action, ToolCallID: callID}
+	ev := func(id, action, call string) TraceEventV1 {
+		return TraceEventV1{ID: id, Action: action, CallKey: call}
 	}
 	events := []TraceEventV1{
 		ev("p1", "prompt.submitted", ""),
@@ -1273,11 +1273,11 @@ func TestShareEventsAfterResendsTheLastEventAndOpenCalls(t *testing.T) {
 // still open on the server.
 func TestShareEventsAfterResendsAnOpenCallUnderAReusedID(t *testing.T) {
 	events := []TraceEventV1{
-		{ID: "c1", Action: "tool.invoked", ToolCallID: "read_12"},
-		{ID: "r1", Action: "file.read", Category: "file", ToolCallID: "read_12", File: &TraceFileV1{Path: "a.go"}, Command: &TraceCommandV1{ExitCode: intPtr(0)}},
-		{ID: "c2", Action: "tool.invoked", ToolCallID: "read_12"},
+		{ID: "c1", Action: "tool.invoked", ToolCallID: "read_12", CallKey: "read_12#1"},
+		{ID: "r1", Action: "file.read", Category: "file", ToolCallID: "read_12", CallKey: "read_12#1", File: &TraceFileV1{Path: "a.go"}, Command: &TraceCommandV1{ExitCode: intPtr(0)}},
+		{ID: "c2", Action: "tool.invoked", ToolCallID: "read_12", CallKey: "read_12#2"},
 		{ID: "m1", Action: "agent.response"},
-		{ID: "r2", Action: "tool.completed", ToolCallID: "read_12"},
+		{ID: "r2", Action: "tool.completed", ToolCallID: "read_12", CallKey: "read_12#2"},
 	}
 	var got []string
 	for _, e := range ShareEventsAfter(events, "m1", 0) {
@@ -1289,12 +1289,12 @@ func TestShareEventsAfterResendsAnOpenCallUnderAReusedID(t *testing.T) {
 }
 
 // A later call under a reused call id completing does not answer an earlier call of the id that is
-// still open: the bundle names each call's action apart, and a completion answers its own.
+// still open: each call of the id has a call key of its own, and a completion answers its own.
 func TestShareEventsAfterKeepsAnEarlierOpenCallUnderAReusedID(t *testing.T) {
 	events := []TraceEventV1{
-		{ID: "c1", Action: "tool.invoked", ToolCallID: "read_12", ActionID: "a1", ActionKind: ActionKindToolCall},
-		{ID: "c2", Action: "tool.invoked", ToolCallID: "read_12", ActionID: "a2", ActionKind: ActionKindToolCall},
-		{ID: "r2", Action: "tool.completed", ToolCallID: "read_12", ActionID: "a2", ActionKind: ActionKindToolCall},
+		{ID: "c1", Action: "tool.invoked", ToolCallID: "read_12", CallKey: "read_12#1"},
+		{ID: "c2", Action: "tool.invoked", ToolCallID: "read_12", CallKey: "read_12#2"},
+		{ID: "r2", Action: "tool.completed", ToolCallID: "read_12", CallKey: "read_12#2"},
 		{ID: "m1", Action: "agent.response"},
 	}
 	var got []string
@@ -1487,7 +1487,7 @@ func TestShareBundleMergesEveryCapturePathsReportOfAPhase(t *testing.T) {
 func TestShareEventIDIsTheWritersForAnEventWithoutOne(t *testing.T) {
 	prompt := shareEventAt("2026-10-01T10:00:00Z", "claude_code", CollectionMethodPoll, "prompt.submitted", "prompt")
 	prompt.Prompt = &PromptInfo{ID: "prompt-1", Text: "run the tests"}
-	written := cloneEvent(prompt)
+	written := CloneEvent(prompt)
 	AttachDerivedTrace(&written)
 	written = PrepareEventForWrite(written, 64*1024, EventSanitizeOptions{RedactSecrets: true})
 	if written.Action == nil {

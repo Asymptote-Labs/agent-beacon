@@ -1,18 +1,18 @@
 package copilotsession
 
 import (
-	"bufio"
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonl"
 
 	"gopkg.in/yaml.v3"
 )
@@ -108,78 +108,17 @@ func (s *Store) Read(ref SessionRef) ([]Record, Stats, error) {
 }
 
 func decodeRecords(r io.Reader) ([]Record, Stats, error) {
-	br := bufio.NewReaderSize(r, 64*1024)
 	var records []Record
-	var stats Stats
-	lineNo := 0
-	for {
-		line, partial, oversized, err := readLine(br)
+	read, err := jsonl.Decode(r, MaxLineBytes, false, func(line []byte, n int) error {
+		record, err := decodeRecord(line, n)
 		if err != nil {
-			if errors.Is(err, io.EOF) {
-				if partial {
-					stats.PartialTail = true
-				}
-				break
-			}
-			return records, stats, err
+			return err
 		}
-		lineNo++
-		stats.Lines = lineNo
-		if oversized {
-			stats.Malformed++
-			if stats.FirstError == nil {
-				stats.FirstError = fmt.Errorf("GitHub Copilot CLI session line exceeds %d bytes", MaxLineBytes)
-			}
-			continue
-		}
-		if len(bytes.TrimSpace(line)) == 0 {
-			continue
-		}
-		record, err := decodeRecord(line, lineNo)
-		if err != nil {
-			stats.Malformed++
-			if stats.FirstError == nil {
-				stats.FirstError = err
-			}
-			continue
-		}
-		stats.Decoded++
 		records = append(records, *record)
-	}
-	return records, stats, nil
-}
-
-func readLine(br *bufio.Reader) (line []byte, partial, oversized bool, err error) {
-	var buf []byte
-	for {
-		chunk, readErr := br.ReadSlice('\n')
-		if oversized || len(buf)+len(chunk) > MaxLineBytes {
-			oversized = true
-			buf = nil
-		} else {
-			buf = append(buf, chunk...)
-		}
-		if errors.Is(readErr, bufio.ErrBufferFull) {
-			continue
-		}
-		if errors.Is(readErr, io.EOF) {
-			if oversized {
-				return nil, false, true, nil
-			}
-			if len(buf) > 0 {
-				return buf, true, false, io.EOF
-			}
-			return nil, false, false, io.EOF
-		}
-		if readErr != nil {
-			return nil, false, false, readErr
-		}
-		break
-	}
-	if oversized {
-		return nil, false, true, nil
-	}
-	return bytes.TrimSuffix(bytes.TrimSuffix(buf, []byte("\n")), []byte("\r")), false, false, nil
+		return nil
+	})
+	stats := Stats{Lines: read.Lines, Decoded: len(records), Malformed: read.Malformed, PartialTail: read.PartialTail, FirstError: read.FirstError}
+	return records, stats, err
 }
 
 func decodeRecord(line []byte, lineNo int) (*Record, error) {

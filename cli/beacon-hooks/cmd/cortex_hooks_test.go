@@ -193,7 +193,7 @@ func TestCortexToolActions(t *testing.T) {
 		"Read":  "file.read",
 		"Glob":  "file.read",
 		"Grep":  "file.read",
-		"Write": "file.modified",
+		"Write": "file.created",
 		"Edit":  "file.modified",
 		// The shared substring rules would read "execute" as a shell command.
 		"sql_execute":     "tool.invoked",
@@ -212,7 +212,7 @@ func TestCortexToolActions(t *testing.T) {
 		// MCP tools fall through to the shared classifier.
 		"mcp__github__search": "mcp.tool_invoked",
 	} {
-		if got := actionForTool("PostToolUse", tool, nil, nil); got != want {
+		if got := hookActionFor(tool, nil, nil); got != want {
 			t.Errorf("actionForTool(%q) = %q, want %q", tool, got, want)
 		}
 	}
@@ -220,7 +220,7 @@ func TestCortexToolActions(t *testing.T) {
 		"Read": "read", "Glob": "read", "Write": "create", "Edit": "modify",
 		"sql_execute": "", "Task": "", "WebFetch": "", "NotebookEdit": "",
 	} {
-		if got := fileOperation(tool, nil); got != want {
+		if got := hookToolKind(tool, nil, nil).FileOperation(); got != want {
 			t.Errorf("fileOperation(%q) = %q, want %q", tool, got, want)
 		}
 	}
@@ -275,8 +275,8 @@ func TestCortexWriteIsACreateWithADiff(t *testing.T) {
 		"tool_use_id":   "toolu_w",
 	}))
 	event := lastEndpointEvent(t, logPath)
-	if got := leaf(event, "event", "action"); got != "file.modified" {
-		t.Fatalf("event.action = %q, want file.modified", got)
+	if got := leaf(event, "event", "action"); got != "file.created" {
+		t.Fatalf("event.action = %q, want file.created", got)
 	}
 	if got := leaf(event, "file", "operation"); got != "create" {
 		t.Fatalf("file.operation = %q, want create", got)

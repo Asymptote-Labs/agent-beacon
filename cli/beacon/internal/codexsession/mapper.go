@@ -2,7 +2,6 @@ package codexsession
 
 import (
 	"encoding/json"
-	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -11,6 +10,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonmap"
 )
 
 type MappedEvent struct {
@@ -67,7 +67,7 @@ type mapper struct {
 	// across the whole session so repeated snapshots are skipped while each
 	// new model completion is still counted once.  The total is session-scoped
 	// because Codex's total_token_usage grows across turns.
-	lastSessionTotal *TokenUsage
+	lastSessionTotal *asymptoteobserve.CodexTokenUsage
 }
 
 func MapSession(ref SessionRef, records []Record, opts MapOptions) []MappedEvent {
@@ -129,7 +129,7 @@ func (m *mapper) consumeSessionMeta(record Record, emit bool) {
 	if meta.ForkedFromID != "" && id != "" {
 		// A fork of a fork copies its parent's history, the parent's own fork point with it, so
 		// every forked thread in the copy marks where that thread's own turns begin.
-		if at, err := time.Parse(time.RFC3339Nano, meta.Timestamp); err == nil {
+		if at, ok := asymptoteobserve.ParseAnyTimestamp(meta.Timestamp); ok {
 			m.forks = append(m.forks, codexFork{thread: id, at: at})
 		}
 	}
@@ -150,7 +150,7 @@ func (m *mapper) consumeSessionMeta(record Record, emit bool) {
 		m.orca = asymptoteobserve.IsOrcaCodexOriginator(meta.Originator)
 	}
 	if emit && !m.opts.SkipSessionStarted && !m.started {
-		ev := m.base(record, "session.started", "session", schema.SeverityInfo, schema.FidelityObserved, "Codex session started")
+		ev := m.base(record, "session.started", schema.SeverityInfo, schema.FidelityObserved, "Codex session started")
 		ev.Raw = map[string]interface{}{"codex_session": m.raw(record)}
 		m.append(record, "session.started", ev)
 		m.started = true
@@ -265,9 +265,9 @@ func (m *mapper) consumeToolSearchOutput(record Record, item *ResponseItem, emit
 			if !emit {
 				continue
 			}
-			ev := m.base(record, "mcp.tool_listed", "mcp", schema.SeverityInfo, schema.FidelityObserved, "Codex MCP tool advertised to the model")
+			ev := m.base(record, "mcp.tool_listed", schema.SeverityInfo, schema.FidelityObserved, "Codex MCP tool advertised to the model")
 			ev.MCP = &schema.MCPInfo{Server: server, Tool: tool.Name}
-			ev.GenAI = mergeGenAI(ev.GenAI, &schema.GenAIInfo{Tool: &schema.GenAIToolInfo{Name: name, Description: description}})
+			ev.GenAI = jsonmap.MergeGenAI(ev.GenAI, &schema.GenAIInfo{Tool: &schema.GenAIToolInfo{Name: name, Description: description}})
 			ev.Content = contentMarker(description)
 			raw := m.raw(record)
 			raw["item_type"] = item.Type
@@ -419,7 +419,7 @@ func (m *mapper) consumeEventMessage(record Record, emit bool) {
 	}
 	switch msg.Type {
 	case "task_complete":
-		ev := m.base(record, "session.status", "session", schema.SeverityInfo, schema.FidelityObserved, "Codex task completed")
+		ev := m.base(record, "session.status", schema.SeverityInfo, schema.FidelityObserved, "Codex task completed")
 		ev.Raw = map[string]interface{}{
 			"codex_session": map[string]interface{}{
 				"source_path":            recordSourcePath(m.ref),
@@ -441,7 +441,7 @@ func (m *mapper) consumeTokenCount(record Record, msg *EventMessage, emit bool) 
 	turnID := asymptoteobserve.FirstNonEmpty(msg.TurnID, m.turnID)
 	total := msg.Info.TotalTokenUsage
 	hadPrevious := m.lastSessionTotal != nil
-	var previous TokenUsage
+	var previous asymptoteobserve.CodexTokenUsage
 	if hadPrevious {
 		previous = *m.lastSessionTotal
 	}
@@ -463,17 +463,21 @@ func (m *mapper) consumeTokenCount(record Record, msg *EventMessage, emit bool) 
 		return
 	}
 	snapshot := msg.Info.LastTokenUsage
-	if snapshot == nil {
+	if snapshot == nil && total != nil {
 		// Without the per-completion snapshot, report what the cumulative
 		// total grew by rather than the running total itself.
-		snapshot = deltaTokenUsage(total, previous, hadPrevious)
+		delta := *total
+		if hadPrevious {
+			delta = asymptoteobserve.CodexUsageDelta(*total, previous)
+		}
+		snapshot = &delta
 	}
 	usage := usageFromCodex(snapshot)
 	if usage == nil {
 		return
 	}
-	ev := m.base(record, "token.usage", "metric", schema.SeverityInfo, schema.FidelityObserved, "Codex token usage observed")
-	ev.GenAI = mergeGenAI(ev.GenAI, &schema.GenAIInfo{Usage: usage})
+	ev := m.base(record, "token.usage", schema.SeverityInfo, schema.FidelityObserved, "Codex token usage observed")
+	ev.GenAI = jsonmap.MergeGenAI(ev.GenAI, &schema.GenAIInfo{Usage: usage})
 	if ev.GenAI == nil {
 		ev.GenAI = &schema.GenAIInfo{}
 	}
@@ -486,7 +490,7 @@ func (m *mapper) consumeTokenCount(record Record, msg *EventMessage, emit bool) 
 			"source":      "codex_session_token_count",
 		},
 	}
-	m.append(record, "usage.token_count."+asymptoteobserve.FirstNonEmpty(msg.TurnID, itoa(record.Line)), ev)
+	m.append(record, "usage.token_count."+asymptoteobserve.FirstNonEmpty(msg.TurnID, strconv.Itoa(record.Line)), ev)
 }
 
 func (m *mapper) consumeTokenUsageRecord(record Record, emit bool) {
@@ -509,8 +513,8 @@ func (m *mapper) consumeTokenUsageRecord(record Record, emit bool) {
 	if usage == nil {
 		return
 	}
-	ev := m.base(record, "token.usage", "metric", schema.SeverityInfo, schema.FidelityObserved, "Codex token usage observed")
-	ev.GenAI = mergeGenAI(ev.GenAI, &schema.GenAIInfo{Usage: usage})
+	ev := m.base(record, "token.usage", schema.SeverityInfo, schema.FidelityObserved, "Codex token usage observed")
+	ev.GenAI = jsonmap.MergeGenAI(ev.GenAI, &schema.GenAIInfo{Usage: usage})
 	if ev.GenAI == nil {
 		ev.GenAI = &schema.GenAIInfo{}
 	}
@@ -526,28 +530,26 @@ func (m *mapper) consumeTokenUsageRecord(record Record, emit bool) {
 			"source":      "codex_session_token_usage_record",
 		},
 	}
-	m.append(record, "usage."+asymptoteobserve.FirstNonEmpty(usageRecord.TurnID, itoa(record.Line)), ev)
+	m.append(record, "usage."+asymptoteobserve.FirstNonEmpty(usageRecord.TurnID, strconv.Itoa(record.Line)), ev)
 }
 
 func (m *mapper) emitPrompt(record Record, text string) {
-	ev := m.base(record, "prompt.submitted", "prompt", schema.SeverityInfo, schema.FidelityObserved, "Prompt submitted to Codex")
+	ev := m.base(record, "prompt.submitted", schema.SeverityInfo, schema.FidelityObserved, "Prompt submitted to Codex")
 	ev.Prompt = &schema.PromptInfo{ID: m.turnID, Text: text}
 	ev.Content = contentMarker(text)
-	ev.GenAI = mergeGenAI(ev.GenAI, &schema.GenAIInfo{Input: &schema.GenAIInputInfo{Messages: asymptoteobserve.TextInputMessages(text)}})
+	ev.GenAI = jsonmap.MergeGenAI(ev.GenAI, &schema.GenAIInfo{Input: &schema.GenAIInputInfo{Messages: asymptoteobserve.TextInputMessages(text)}})
 	m.append(record, "prompt", ev)
-	if info, ok := asymptoteobserve.ParseHandoffMarker(text); ok {
-		link := m.base(record, "session.handoff", "session", schema.SeverityInfo, schema.FidelityObserved, "Session continued from a "+info.SourceHarness+" session")
-		link.Handoff = &info
+	if link, ok := asymptoteobserve.HandoffLink(ev, text); ok {
 		m.append(record, "handoff", link)
 	}
 }
 
 func (m *mapper) emitAgentMessage(record Record, text, responseID string) {
-	ev := m.base(record, "agent.message", "agent", schema.SeverityInfo, schema.FidelityObserved, "Codex assistant message")
+	ev := m.base(record, "agent.message", schema.SeverityInfo, schema.FidelityObserved, "Codex assistant message")
 	ev.Content = contentMarker(text)
-	ev.GenAI = mergeGenAI(ev.GenAI, &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(text)}})
+	ev.GenAI = jsonmap.MergeGenAI(ev.GenAI, &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(text)}})
 	if responseID != "" {
-		ev.GenAI = mergeGenAI(ev.GenAI, &schema.GenAIInfo{Response: &schema.GenAIResponseInfo{ID: responseID, Model: m.model}})
+		ev.GenAI = jsonmap.MergeGenAI(ev.GenAI, &schema.GenAIInfo{Response: &schema.GenAIResponseInfo{ID: responseID, Model: m.model}})
 	}
 	m.append(record, "agent.message", ev)
 }
@@ -556,14 +558,14 @@ func (m *mapper) emitToolInvoked(record Record, call codexToolCall) {
 	if call.Name == "" {
 		return
 	}
-	ev := m.base(record, "tool.invoked", "tool", schema.SeverityInfo, schema.FidelityObserved, "Codex tool invocation observed")
+	ev := m.base(record, "tool.invoked", schema.SeverityInfo, schema.FidelityObserved, "Codex tool invocation observed")
 	name := asymptoteobserve.CodexToolName(call.Name, call.Namespace)
 	ev.Tool = &schema.ToolInfo{Name: name}
-	ev.GenAI = mergeGenAI(ev.GenAI, &schema.GenAIInfo{Tool: &schema.GenAIToolInfo{Name: name, Call: &schema.GenAIToolCallInfo{ID: call.ID, Arguments: call.Input}}})
+	ev.GenAI = jsonmap.MergeGenAI(ev.GenAI, &schema.GenAIInfo{Tool: &schema.GenAIToolInfo{Name: name, Call: &schema.GenAIToolCallInfo{ID: call.ID, Arguments: call.Input}}})
 	if command := commandFromTool(call); command != "" {
 		ev.Tool.Command = command
 	}
-	m.append(record, "tool.invoked."+asymptoteobserve.FirstNonEmpty(call.ID, itoa(record.Line)), ev)
+	m.append(record, "tool.invoked."+asymptoteobserve.FirstNonEmpty(call.ID, strconv.Itoa(record.Line)), ev)
 }
 
 // emitToolResult records a tool call's result as asymptoteobserve.NormalizeCodexToolResult defines
@@ -585,13 +587,13 @@ func (m *mapper) emitToolResult(record Record, item *ResponseItem) {
 		Output:    output,
 		Failed:    isErrorStatus(item.Status),
 	})
-	ev := m.base(record, fields.Action, fields.Category, fields.Severity, schema.FidelityObserved, fields.Message)
+	ev := m.base(record, fields.Action, fields.Severity, schema.FidelityObserved, fields.Message)
 	ev.Tool = fields.Tool
 	ev.File = fields.File
 	ev.Command = fields.Command
 	ev.MCP = fields.MCP
 	ev.Content = fields.Content
-	ev.GenAI = mergeGenAI(ev.GenAI, &schema.GenAIInfo{Tool: fields.GenAITool})
+	ev.GenAI = jsonmap.MergeGenAI(ev.GenAI, &schema.GenAIInfo{Tool: fields.GenAITool})
 	if len(media) > 0 {
 		summaries := make([]interface{}, len(media))
 		for i, item := range media {
@@ -599,13 +601,12 @@ func (m *mapper) emitToolResult(record Record, item *ResponseItem) {
 		}
 		ev.Raw = map[string]interface{}{"codex_session": m.raw(record), "codex_media": summaries}
 	}
-	m.append(record, "tool.result."+asymptoteobserve.FirstNonEmpty(call.ID, itoa(record.Line)), ev)
+	m.append(record, "tool.result."+asymptoteobserve.FirstNonEmpty(call.ID, strconv.Itoa(record.Line)), ev)
 }
 
-func (m *mapper) base(record Record, action, category string, severity schema.Severity, fidelity, message string) schema.Event {
+func (m *mapper) base(record Record, action string, severity schema.Severity, fidelity, message string) schema.Event {
 	ev := schema.NewEvent(schema.NewEventOptions{
 		Action:   action,
-		Category: category,
 		Severity: severity,
 		Fidelity: fidelity,
 		Message:  message,
@@ -669,11 +670,8 @@ func (m *mapper) raw(record Record) map[string]interface{} {
 
 func eventTimestamp(entry Entry) string {
 	for _, value := range []string{entry.Timestamp, sessionMetaTimestamp(entry)} {
-		if strings.TrimSpace(value) == "" {
-			continue
-		}
-		if ts, err := time.Parse(time.RFC3339Nano, value); err == nil {
-			return schema.FormatTimestamp(ts.UTC())
+		if ts, ok := asymptoteobserve.ParseAnyTimestamp(value); ok {
+			return schema.FormatTimestamp(ts)
 		}
 	}
 	return ""
@@ -687,7 +685,7 @@ func sessionMetaTimestamp(entry Entry) string {
 }
 
 func contentMarker(text string) *schema.ContentInfo {
-	return asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
+	return asymptoteobserve.ContentMarker(text)
 }
 
 func textFromContent(value interface{}) string {
@@ -701,13 +699,13 @@ func textFromContent(value interface{}) string {
 			if !ok {
 				continue
 			}
-			switch stringValue(block["type"]) {
+			switch jsonmap.String(block["type"]) {
 			case "input_text", "output_text", "text", "summary_text":
-				if text := strings.TrimSpace(firstString(block, "text", "content")); text != "" {
+				if text := strings.TrimSpace(jsonmap.FirstString(block, "text", "content")); text != "" {
 					parts = append(parts, text)
 				}
 			case "reasoning", "reasoning_text":
-				if text := strings.TrimSpace(firstString(block, "text", "summary")); text != "" {
+				if text := strings.TrimSpace(jsonmap.FirstString(block, "text", "summary")); text != "" {
 					parts = append(parts, text)
 				}
 			}
@@ -731,10 +729,10 @@ func toolOutput(value interface{}) (string, []asymptoteobserve.Media) {
 		var media []asymptoteobserve.Media
 		for _, raw := range v {
 			if block, ok := raw.(map[string]interface{}); ok {
-				if text := strings.TrimSpace(firstString(block, "text", "content", "output")); text != "" {
+				if text := strings.TrimSpace(jsonmap.FirstString(block, "text", "content", "output")); text != "" {
 					parts = append(parts, text)
-				} else if stringValue(block["type"]) == "input_image" {
-					if image, ok := asymptoteobserve.DecodeDataURLMedia(stringValue(block["image_url"])); ok {
+				} else if jsonmap.String(block["type"]) == "input_image" {
+					if image, ok := asymptoteobserve.DecodeDataURLMedia(jsonmap.String(block["image_url"])); ok {
 						media = append(media, image)
 						if image.Text != "" {
 							parts = append(parts, image.Text)
@@ -784,83 +782,22 @@ func commandFromTool(call codexToolCall) string {
 	}
 }
 
-func usageFromCodex(raw *TokenUsage) *schema.GenAIUsageInfo {
-	if raw == nil || *raw == (TokenUsage{}) {
+// usageFromCodex is gen_ai.usage of a decoded Codex usage record, nil when the record is absent or
+// reports nothing.
+func usageFromCodex(raw *asymptoteobserve.CodexTokenUsage) *schema.GenAIUsageInfo {
+	if raw == nil {
 		return nil
 	}
-	usage := &schema.GenAIUsageInfo{}
-	uncached := raw.InputTokens - raw.CachedInputTokens - raw.CacheWriteInputTokens
-	if uncached < 0 {
-		uncached = 0
-	}
-	usage.InputTokens = &uncached
-	cached := max64(raw.CachedInputTokens, 0)
-	cacheWrite := max64(raw.CacheWriteInputTokens, 0)
-	output := max64(raw.OutputTokens, 0)
-	reasoning := max64(raw.ReasoningOutputTokens, 0)
-	usage.CacheRead = &schema.GenAIUsageCacheReadInfo{InputTokens: &cached}
-	usage.CacheCreation = &schema.GenAIUsageCacheCreationInfo{InputTokens: &cacheWrite}
-	usage.OutputTokens = &output
-	usage.Reasoning = &schema.GenAIUsageReasoningInfo{OutputTokens: &reasoning}
-	return usage
+	return asymptoteobserve.CodexUsage(*raw)
 }
 
-// deltaTokenUsage reports how much the cumulative total grew since the previous
-// snapshot, so a session without per-completion usage is not counted as the
-// running total every time it is observed.
-func deltaTokenUsage(total *TokenUsage, previous TokenUsage, hadPrevious bool) *TokenUsage {
-	if total == nil {
-		return nil
-	}
-	if !hadPrevious {
-		return total
-	}
-	delta := TokenUsage{
-		InputTokens:           max64(total.InputTokens-previous.InputTokens, 0),
-		CachedInputTokens:     max64(total.CachedInputTokens-previous.CachedInputTokens, 0),
-		CacheWriteInputTokens: max64(total.CacheWriteInputTokens-previous.CacheWriteInputTokens, 0),
-		OutputTokens:          max64(total.OutputTokens-previous.OutputTokens, 0),
-		ReasoningOutputTokens: max64(total.ReasoningOutputTokens-previous.ReasoningOutputTokens, 0),
-		TotalTokens:           max64(total.TotalTokens-previous.TotalTokens, 0),
-	}
-	return &delta
-}
-
-func firstUsage(values ...*TokenUsage) *TokenUsage {
+func firstUsage(values ...*asymptoteobserve.CodexTokenUsage) *asymptoteobserve.CodexTokenUsage {
 	for _, value := range values {
 		if value != nil {
 			return value
 		}
 	}
 	return nil
-}
-
-func mergeGenAI(base, next *schema.GenAIInfo) *schema.GenAIInfo {
-	if base == nil {
-		return next
-	}
-	if next == nil {
-		return base
-	}
-	if next.Input != nil {
-		base.Input = next.Input
-	}
-	if next.Output != nil {
-		base.Output = next.Output
-	}
-	if next.Response != nil {
-		base.Response = next.Response
-	}
-	if next.Tool != nil {
-		base.Tool = next.Tool
-	}
-	if next.Usage != nil {
-		base.Usage = next.Usage
-	}
-	if next.Conversation != nil {
-		base.Conversation = next.Conversation
-	}
-	return base
 }
 
 func isErrorStatus(status string) bool {
@@ -876,51 +813,6 @@ func recordSourcePath(ref SessionRef) string {
 	return ref.Path
 }
 
-func stringValue(value interface{}) string {
-	if s, ok := value.(string); ok {
-		return s
-	}
-	return ""
-}
-
-func firstString(m map[string]interface{}, keys ...string) string {
-	for _, key := range keys {
-		if value := stringValue(m[key]); value != "" {
-			return value
-		}
-	}
-	return ""
-}
-
-func max64(value, floor int64) int64 {
-	if value < floor {
-		return floor
-	}
-	return value
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var buf [20]byte
-	i := len(buf)
-	neg := n < 0
-	if neg {
-		n = -n
-	}
-	for n > 0 {
-		i--
-		buf[i] = byte('0' + n%10)
-		n /= 10
-	}
-	if neg {
-		i--
-		buf[i] = '-'
-	}
-	return string(buf[i:])
-}
-
 var codexIDNamespace = [16]byte{
 	0xb6, 0xa8, 0x4d, 0x69, 0x26, 0xa6, 0x45, 0x9d,
 	0x8a, 0x89, 0x1b, 0xe6, 0x65, 0x2d, 0x14, 0x5c,
@@ -928,8 +820,4 @@ var codexIDNamespace = [16]byte{
 
 func codexEventID(dedupID string) string {
 	return asymptoteobserve.NamespacedUUID(codexIDNamespace, dedupID)
-}
-
-func languageForPath(path string) string {
-	return strings.TrimPrefix(filepath.Ext(path), ".")
 }

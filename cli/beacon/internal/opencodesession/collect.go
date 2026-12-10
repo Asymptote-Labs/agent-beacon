@@ -1,13 +1,9 @@
 package opencodesession
 
 import (
-	"io"
-	"os"
-	"path/filepath"
-	"strings"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"time"
 
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 )
 
@@ -28,96 +24,60 @@ type State struct {
 	Traces  map[string]*Cursor `json:"traces"`
 }
 
-var stateFile = sessionsync.StateFile[State]{
-	Name:      "OpenCode",
-	New:       func() *State { return &State{Version: StateVersion, Traces: map[string]*Cursor{}} },
-	Valid:     func(s *State) bool { return s.Version == StateVersion && s.Traces != nil },
-	Stamp:     func(s *State) { s.Version = StateVersion },
-	BlankPath: true,
+// CursorFile is the collector's cursor file.
+var CursorFile = sessionsync.StateFile[State]{
+	Name:          asymptoteobserve.HarnessDisplayName(Harness),
+	StateLocation: sessionsync.StateLocation{File: "opencode-sessions.json", SystemFile: "opencode-sessions.json"},
+	New:           func() *State { return &State{Version: StateVersion, Traces: map[string]*Cursor{}} },
+	Valid:         func(s *State) bool { return s.Version == StateVersion && s.Traces != nil },
+	Stamp:         func(s *State) { s.Version = StateVersion },
+	BlankPath:     true,
 }
 
-var kiloStateFile = sessionsync.StateFile[State]{
-	Name:      "Kilo Code",
-	New:       func() *State { return &State{Version: StateVersion, Traces: map[string]*Cursor{}} },
-	Valid:     func(s *State) bool { return s.Version == StateVersion && s.Traces != nil },
-	Stamp:     func(s *State) { s.Version = StateVersion },
-	BlankPath: true,
+// KiloCursorFile is the cursor file of the Kilo Code collector, which reads Kilo's kilo.db through
+// this package. Kilo keeps a cursor of its own, so a Kilo session is never taken for an OpenCode
+// one already collected.
+var KiloCursorFile = sessionsync.StateFile[State]{
+	Name:          asymptoteobserve.HarnessDisplayName(HarnessKilo),
+	StateLocation: sessionsync.StateLocation{File: "kilo-sessions.json", SystemFile: "kilo-sessions.json"},
+	New:           CursorFile.New,
+	Valid:         CursorFile.Valid,
+	Stamp:         CursorFile.Stamp,
+	BlankPath:     true,
 }
 
-func stateFileFor(harness string) sessionsync.StateFile[State] {
+// CursorFileFor is the cursor file of the collector for harness: Harness or HarnessKilo.
+func CursorFileFor(harness string) sessionsync.StateFile[State] {
 	if harness == HarnessKilo {
-		return kiloStateFile
+		return KiloCursorFile
 	}
-	return stateFile
+	return CursorFile
 }
 
-func LoadState(path string) (*State, error) { return LoadStateFor(path, Harness) }
+func LoadState(path string) (*State, error) { return CursorFile.Load(path) }
 
-func LoadStateFor(path, harness string) (*State, error) { return stateFileFor(harness).Load(path) }
+func (s *State) Save(path string) error { return CursorFile.Save(path, s) }
 
-func (s *State) Save(path string) error { return s.SaveFor(path, Harness) }
-
-func (s *State) SaveFor(path, harness string) error { return stateFileFor(harness).Save(path, s) }
-
-func (s *State) cursor(ref TraceRef) *Cursor {
-	if s.Traces == nil {
-		s.Traces = map[string]*Cursor{}
-	}
-	key := stateKey(ref)
-	cursor := s.Traces[key]
-	if cursor == nil {
-		cursor = &Cursor{}
-		s.Traces[key] = cursor
-	}
-	return cursor
-}
-
-func stateKey(ref TraceRef) string {
+// StateKey is the key a trace's cursor is filed under.
+func StateKey(ref TraceRef) string {
 	return string(ref.Kind) + ":" + ref.ID
 }
 
-func DefaultStatePath() string {
-	return DefaultStatePathFor(Harness)
-}
-
-// DefaultStatePathFor is the collector cursor file for one harness. Kilo keeps its own cursor,
-// so a Kilo session is never mistaken for an OpenCode one already collected.
-func DefaultStatePathFor(harness string) string {
-	base := filepath.Join(os.TempDir(), "beacon")
-	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
-		base = filepath.Join(home, ".beacon")
-	}
-	name := "opencode-sessions.json"
-	if harness == HarnessKilo {
-		name = "kilo-sessions.json"
-	}
-	return filepath.Join(base, "endpoint", "state", name)
+// Collected reports whether the cursor has read ref as it is now. Only a trace whose store
+// timestamp moved backwards is known to have nothing new: OpenCode finishing a tool call rewrites
+// the part without necessarily touching the session's time_updated, so an unchanged timestamp is
+// not evidence that nothing changed.
+func (s *State) Collected(ref TraceRef) bool {
+	c := s.Traces[StateKey(ref)]
+	return c != nil && ref.UpdatedAtUnixMS > 0 && ref.UpdatedAtUnixMS < c.UpdatedAtMS
 }
 
 type CollectOptions struct {
-	DataDir   string
-	StatePath string
-	Write     bool
-	LogPath   string
-	UserMode  bool
-	Print     bool
-	Out       io.Writer
-	// Harness is the runtime being collected: "opencode", or HarnessKilo for Kilo Code. Empty
-	// means opencode.
+	sessionsync.Options
+	DataDir string
+	// Harness is the runtime being collected: Harness, or HarnessKilo for Kilo Code. Empty means
+	// Harness.
 	Harness string
-	// Since, when set, limits the sweep to sessions modified at or after it, newest first. Older
-	// sessions are not read and their cursors do not move, so a later sync still collects them.
-	// The install-time backfill sets it; an ordinary sync leaves it zero.
-	Since time.Time
-	// Budget, when set, caps the bytes this sweep may append. The sweep stops at the first event
-	// that does not fit and returns writer.ErrBudgetSpent, with cursors past only what was written.
-	Budget *writer.Budget
-	// RotateBytes is the size the runtime log rotates at while this sweep writes it; zero is
-	// writer.DefaultRotateBytes.
-	RotateBytes int64
-
-	// guard keeps the sweep from rotating its own output out of the log; CollectOnce sets it.
-	guard *writer.RetentionGuard
 }
 
 type Summary struct {
@@ -140,21 +100,21 @@ func CollectOnce(opts CollectOptions) (summary Summary, err error) {
 	if listErr != nil && len(refs) == 0 {
 		return summary, listErr
 	}
-	opts.guard = sessionsync.NewRetentionGuard(opts.Print, opts.Write)
-	label := collectLabel(opts.Harness)
+	opts.GuardRetention()
+	cursors := CursorFileFor(opts.Harness)
 	res, err := sessionsync.Sweep[TraceRef, State]{
-		State:      stateFileFor(opts.Harness),
+		State:      cursors,
 		StatePath:  opts.StatePath,
 		Since:      opts.Since,
 		Modified:   func(r TraceRef) int64 { return r.UpdatedAtUnixMS },
-		Label:      func(r TraceRef) string { return label + " trace " + r.ID },
+		Label:      func(r TraceRef) string { return cursors.Name + " trace " + r.ID },
 		Failed:     []error{listErr},
 		SweepEmpty: true,
 		Checkpoint: stateCheckpointInterval,
 		Collect: func(state *State, ref TraceRef) (bool, error) {
 			return collectTrace(store, ref, state, opts, &summary)
 		},
-		Sink: opts.sink(),
+		Sink: opts.Sink(),
 	}.Run(refs)
 	summary.Traces, summary.TracesChanged, summary.Errors, summary.Retention = res.Listed, res.Changed, res.Errors, res.Retention
 	return summary, err
@@ -173,13 +133,10 @@ func CollectOnce(opts CollectOptions) (summary Summary, err error) {
 // to the same id on every sweep and the set below is all the collector needs to tell a new action
 // from one already written.
 func collectTrace(store *Store, ref TraceRef, state *State, opts CollectOptions, summary *Summary) (bool, error) {
-	cursor := state.cursor(ref)
-	// Only a trace whose store timestamp moved backwards is skipped outright. An unchanged
-	// timestamp is not evidence that nothing changed: OpenCode finishing a tool call rewrites the
-	// part without necessarily touching the session's time_updated.
-	if ref.UpdatedAtUnixMS > 0 && ref.UpdatedAtUnixMS < cursor.UpdatedAtMS {
+	if state.Collected(ref) {
 		return false, nil
 	}
+	cursor := sessionsync.Cursor(&state.Traces, StateKey(ref))
 	records, err := store.Read(ref)
 	if err != nil {
 		return false, err
@@ -188,6 +145,7 @@ func collectTrace(store *Store, ref TraceRef, state *State, opts CollectOptions,
 	if cursor.Emitted == nil {
 		cursor.Emitted = make(map[string]bool, len(mapped))
 	}
+	sink := opts.Sink()
 	changed := false
 	live := make(map[string]bool, len(mapped))
 	for _, item := range mapped {
@@ -196,7 +154,7 @@ func collectTrace(store *Store, ref TraceRef, state *State, opts CollectOptions,
 		if cursor.Emitted[id] {
 			continue
 		}
-		if err := opts.sink().Emit(item.Event); err != nil {
+		if err := sink.Emit(item.Event); err != nil {
 			// The ids already written stay recorded, so a retry resumes rather than doubling the
 			// log. The trace's timestamp is left alone so the next sweep comes back for the rest.
 			return changed, err
@@ -218,16 +176,4 @@ func collectTrace(store *Store, ref TraceRef, state *State, opts CollectOptions,
 	}
 	cursor.UpdatedAtMS = ref.UpdatedAtUnixMS
 	return changed, nil
-}
-
-// collectLabel is the word the collector errors name: the platform, not the canonical harness name.
-func collectLabel(harness string) string {
-	if harness == HarnessKilo {
-		return "Kilo"
-	}
-	return "OpenCode"
-}
-
-func (o CollectOptions) sink() sessionsync.Sink {
-	return sessionsync.Sink{Print: o.Print, Out: o.Out, Write: o.Write, Log: writer.Options{Path: o.LogPath, UserMode: o.UserMode, RotateSize: o.RotateBytes, Budget: o.Budget, Guard: o.guard}}
 }

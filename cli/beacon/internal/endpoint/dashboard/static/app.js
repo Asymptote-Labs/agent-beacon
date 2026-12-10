@@ -576,7 +576,7 @@ function filteredSessionEvents() {
   const internalTypeSelected = internalSessionCategories.includes(filters.type);
   return state.events.map((record, index) => ({ record, index })).filter(({ record }) => {
     const event = record.event || {};
-    const type = sessionDisplayEventType(event);
+    const type = sessionDisplayEventType(record);
     if (!filters.showInternal && !internalTypeSelected && record.internal) return false;
     if (filters.type && type !== filters.type) return false;
     if (filters.severity && String(event.severity || "info").toLowerCase() !== filters.severity) return false;
@@ -592,7 +592,7 @@ function filteredSessionEvents() {
 function sessionEventRowHTML(record, index) {
   const event = record.event || {};
   const usage = event.gen_ai?.usage || {};
-  const type = sessionDisplayEventType(event);
+  const type = sessionDisplayEventType(record);
   const action = event.event?.action || "event";
   const eventID = event.event?.id || record.id || "";
   const value = sessionEventValue(event);
@@ -622,10 +622,10 @@ function sessionEventRowHTML(record, index) {
   `;
 }
 
-function sessionDisplayEventType(event) {
-  const category = String(event.event?.category || "").toLowerCase();
+function sessionDisplayEventType(record) {
+  const category = String(record.event?.event?.category || "").toLowerCase();
   if (category) return category;
-  return sessionEventCategory(event);
+  return sessionEventCategory(record);
 }
 
 // isDestructiveSessionEvent reads what the server decided of the event (needs_review: high
@@ -779,68 +779,38 @@ const inventoryViewLabels = {
   hooks: "Hooks",
 };
 
+// Runtime logos by canonical harness name: every runtime the API names (events, sessions,
+// detection, inventory and hook rows) is named the registry's one way.
 const inventoryRuntimeLogos = {
-  antigravity: "/runtime-logos/antigravity.png",
   antigravity_cli: "/runtime-logos/antigravity.png",
   chatgpt_desktop: "/runtime-logos/chatgpt.svg",
   chatgpt_web: "/runtime-logos/chatgpt.svg",
-  claude: "/runtime-logos/claude-code.png",
   claude_code: "/runtime-logos/claude-code.png",
   claude_cowork: "/runtime-logos/claude-code.png",
   claude_web: "/runtime-logos/claude-code.png",
   claude_desktop: "/runtime-logos/claude-code.png",
   cline: "/runtime-logos/cline.png",
-  cline_cli: "/runtime-logos/cline.png",
-  codex: "/runtime-logos/codex.png",
   codex_cli: "/runtime-logos/codex.png",
   codex_desktop: "/runtime-logos/codex.png",
-  copilot: "/runtime-logos/github-copilot.png",
   copilot_cli: "/runtime-logos/github-copilot.png",
-  github_copilot: "/runtime-logos/github-copilot.png",
-  github_copilot_cli: "/runtime-logos/github-copilot.png",
   cursor: "/runtime-logos/cursor.png",
-  devin: "/runtime-logos/devin.png",
   "devin-cli": "/runtime-logos/devin.png",
-  devin_cli: "/runtime-logos/devin.png",
   "devin-desktop": "/runtime-logos/devin.png",
-  devin_desktop: "/runtime-logos/devin.png",
+  devin_cloud: "/runtime-logos/devin.png",
   factory: "/runtime-logos/factory.png",
-  factory_droid: "/runtime-logos/factory.png",
   granola: "/runtime-logos/granola.png",
   grok: "/runtime-logos/grok-build.png",
-  grok_build: "/runtime-logos/grok-build.png",
-  "grok-build": "/runtime-logos/grok-build.png",
   hermes: "/runtime-logos/hermes-agent.png",
-  hermes_agent: "/runtime-logos/hermes-agent.png",
   kiro: "/runtime-logos/kiro.png",
-  kiro_cli: "/runtime-logos/kiro.png",
-  muse: "/runtime-logos/muse-code.png",
   muse_code: "/runtime-logos/muse-code.png",
-  "muse-code": "/runtime-logos/muse-code.png",
-  muse_cli: "/runtime-logos/muse-code.png",
   omp: "/runtime-logos/omp.png",
-  omp_cli: "/runtime-logos/omp.png",
-  "oh-my-pi": "/runtime-logos/omp.png",
-  oh_my_pi: "/runtime-logos/omp.png",
-  openclaw: "/runtime-logos/openclaw.png",
   openclaw_gateway: "/runtime-logos/openclaw.png",
   opencode: "/runtime-logos/opencode.png",
-  open_code: "/runtime-logos/opencode.png",
   openhands: "/runtime-logos/openhands.png",
-  open_hands: "/runtime-logos/openhands.png",
-  "open-hands": "/runtime-logos/openhands.png",
-  pi: "/runtime-logos/pi-agent.png",
   pi_cli: "/runtime-logos/pi-agent.png",
-  pi_agent: "/runtime-logos/pi-agent.png",
-  prime: "/runtime-logos/prime-agent.png",
   prime_agent: "/runtime-logos/prime-agent.png",
-  qwen: "/runtime-logos/qwen-code.png",
   qwen_code: "/runtime-logos/qwen-code.png",
-  qwen_cli: "/runtime-logos/qwen-code.png",
   vercel_fx: "/runtime-logos/vercel-fx.png",
-  fx: "/runtime-logos/vercel-fx.png",
-  fx_cli: "/runtime-logos/vercel-fx.png",
-  vscode: "/runtime-logos/visual-studio-code.png",
   vscode_copilot: "/runtime-logos/visual-studio-code.png",
 };
 
@@ -929,13 +899,13 @@ function renderInventoryFilterOptions(ctx) {
   }
   if (runtimeSelect) {
     const rows = inventoryRowsForView(state.inventoryView, ctx);
-    const runtimes = uniqueSorted(rows.map(inventoryRuntimeValue).filter(Boolean), runtimeLabel);
+    const runtimes = uniqueSorted(rows.map(inventoryRuntimeValue).filter(Boolean), harnessLabel);
     if (state.inventoryRuntime && !runtimes.includes(state.inventoryRuntime)) {
       state.inventoryRuntime = "";
       updateInventoryURL();
     }
     runtimeSelect.innerHTML = `<option value="">All runtimes</option>` + runtimes
-      .map((value) => `<option value="${escapeHTML(value)}"${state.inventoryRuntime === value ? " selected" : ""}>${escapeHTML(runtimeLabel(value))}</option>`)
+      .map((value) => `<option value="${escapeHTML(value)}"${state.inventoryRuntime === value ? " selected" : ""}>${escapeHTML(harnessLabel(value))}</option>`)
       .join("");
   }
 }
@@ -1076,7 +1046,7 @@ function inventoryTableForView(view, ctx) {
 
 function inventoryRuntimeCell(value) {
   if (!value) return `<span class="muted">-</span>`;
-  const label = runtimeLabel(value);
+  const label = harnessLabel(value);
   const initials = harnessInitials(value);
   const logo = inventoryRuntimeLogos[String(value).toLowerCase()];
   return `
@@ -1090,7 +1060,7 @@ function inventoryRuntimeCell(value) {
 }
 
 function harnessInitials(value) {
-  const label = runtimeLabel(value);
+  const label = harnessLabel(value);
   const words = label.split(/\s+/).filter(Boolean);
   if (!words.length) return "?";
   if (words.length === 1) return words[0].slice(0, 2).toUpperCase();
@@ -1148,7 +1118,7 @@ function inventoryRowMatchesFilters(row) {
 function inventorySearchText(row) {
   return [
     inventoryRuntimeValue(row),
-    runtimeLabel(inventoryRuntimeValue(row)),
+    harnessLabel(inventoryRuntimeValue(row)),
     inventoryIdentity().user,
     inventoryIdentity().device,
     inventoryScopeValue(row),
@@ -1172,7 +1142,7 @@ function inventorySearchText(row) {
 }
 
 function compareInventoryRows(a, b) {
-  return runtimeLabel(inventoryRuntimeValue(a)).localeCompare(runtimeLabel(inventoryRuntimeValue(b)), undefined, { numeric: true, sensitivity: "base" })
+  return harnessLabel(inventoryRuntimeValue(a)).localeCompare(harnessLabel(inventoryRuntimeValue(b)), undefined, { numeric: true, sensitivity: "base" })
     || (inventoryScopeValue(a) || "").localeCompare(inventoryScopeValue(b) || "", undefined, { numeric: true, sensitivity: "base" })
     || inventorySearchText(a).localeCompare(inventorySearchText(b), undefined, { numeric: true, sensitivity: "base" });
 }
@@ -1250,7 +1220,7 @@ function renderInventoryConfigs(configs) {
   tbody.innerHTML = rows
     .map((config) => `
       <tr class="${config.exists ? "" : "row-absent"}">
-        <td>${escapeHTML(runtimeLabel(config.runtime))}</td>
+        <td>${escapeHTML(harnessLabel(config.runtime))}</td>
         <td>${badge(config.scope || "unknown", "badge-muted")}</td>
         <td>${escapeHTML(configKindLabel(config.config_kind))}</td>
         <td>${parserBadge(config)}</td>
@@ -1275,7 +1245,7 @@ function renderInventoryMCP(servers, configs = []) {
   tbody.innerHTML = servers
     .map((server) => `
       <tr>
-        <td>${escapeHTML(runtimeLabel(server.runtime))}</td>
+        <td>${escapeHTML(harnessLabel(server.runtime))}</td>
         <td>${escapeHTML(server.server_name || server.server_name_hash || "")}</td>
         <td>${badge(server.source_scope || "unknown", "badge-muted")}</td>
         <td>${badge(server.transport || "unknown", "badge-muted")}</td>
@@ -1300,7 +1270,7 @@ function renderInventorySkills(skills) {
   tbody.innerHTML = skills
     .map((skill) => `
       <tr>
-        <td>${escapeHTML(runtimeLabel(skill.runtime))}</td>
+        <td>${escapeHTML(harnessLabel(skill.runtime))}</td>
         <td>${escapeHTML(skill.skill_name || skill.skill_name_hash || "")}</td>
         <td>${badge(skill.source_scope || "unknown", "badge-muted")}</td>
         <td>${parserBadge(skill)}</td>
@@ -1317,6 +1287,7 @@ function renderInventoryHooks(hooks, configs = []) {
   if (!tbody) return;
   const rows = hooks?.length ? hooks : configs.map((config) => ({
     target: config.runtime,
+    runtime: config.runtime,
     status: config.exists ? "configured" : "not_installed",
     installed: config.exists,
     path: config.path,
@@ -1332,7 +1303,7 @@ function renderInventoryHooks(hooks, configs = []) {
       const config = configByPath.get(hook.path) || {};
       return `
         <tr class="${hook.installed ? "" : "row-absent"}">
-          <td>${escapeHTML(runtimeLabel(hook.target))}</td>
+          <td>${escapeHTML(harnessLabel(hook.runtime))}</td>
           <td>${config.scope ? badge(config.scope, "badge-muted") : `<span class="muted">-</span>`}</td>
           <td>${hookStatusBadge(hook)}</td>
           <td>${config.beacon_managed ? badge("managed", "badge-ok") : `<span class="muted">no</span>`}</td>
@@ -1382,7 +1353,7 @@ function renderHookTargets(hooks, configs = []) {
       const config = configByPath.get(hook.path) || {};
       return `
         <tr class="${hook.installed ? "" : "row-absent"}">
-          <td>${escapeHTML(runtimeLabel(hook.target))}</td>
+          <td>${escapeHTML(harnessLabel(hook.runtime))}</td>
           <td>${hookStatusBadge(hook)}</td>
           <td>${config.scope ? badge(config.scope, "badge-muted") : `<span class="muted">-</span>`}</td>
           <td>${config.beacon_managed ? badge("managed", "badge-ok") : `<span class="muted">no</span>`}</td>
@@ -1405,7 +1376,7 @@ function renderHookManifests(hookConfigs) {
   tbody.innerHTML = hookConfigs
     .map((config) => `
       <tr>
-        <td>${escapeHTML(runtimeLabel(config.runtime))}</td>
+        <td>${escapeHTML(harnessLabel(config.runtime))}</td>
         <td>${badge(config.scope || "unknown", "badge-muted")}</td>
         <td>${parserBadge(config)}</td>
         <td>${config.beacon_managed ? badge("managed", "badge-ok") : `<span class="muted">no</span>`}</td>
@@ -1495,33 +1466,6 @@ function configsByPath(configs) {
     }
   }
   return values;
-}
-
-function runtimeLabel(value) {
-  const labels = {
-    claude_code: "Claude Code",
-    codex_cli: "Codex CLI",
-    codex_desktop: "Codex Desktop",
-    cursor: "Cursor",
-    gemini_cli: "Gemini CLI",
-    antigravity: "Antigravity CLI",
-    antigravity_cli: "Antigravity CLI",
-    vscode: "VS Code",
-    factory: "Factory Droid",
-    copilot_cli: "GitHub Copilot CLI",
-    opencode: "opencode",
-    hermes: "Hermes Agent",
-    goose: "goose",
-    kiro: "Kiro",
-    "devin-cli": "Devin CLI",
-    "devin-desktop": "Devin Desktop",
-    grok: "Grok",
-    qwen: "Qwen Code",
-    qwen_code: "Qwen Code",
-    vercel_fx: "fx (Vercel Labs)",
-    agent_skills: "Agent Skills",
-  };
-  return labels[value] || harnessLabel(value);
 }
 
 function configKindLabel(kind) {
@@ -1880,7 +1824,7 @@ function renderSessionActivity(session, records) {
     ["other", "Other", "#cbd5e1"],
   ];
   const counts = Object.fromEntries(categoryConfig.map(([key]) => [key, 0]));
-  for (const record of records) counts[sessionEventCategory(record.event || {})]++;
+  for (const record of records) counts[sessionEventCategory(record)]++;
   const duration = durationLabel(session.first_event_at, session.last_event_at);
   setText("#session-activity-summary", `${duration} session · ${records.length} events · peak ${peakEventsPerBucket(records)} per interval`);
   $("#session-activity-legend").innerHTML = categoryConfig
@@ -1992,7 +1936,7 @@ function sessionActivityBuckets(records, bucketCount) {
   for (const record of records) {
     const timestamp = new Date(record.event?.timestamp || 0).getTime();
     const index = Number.isFinite(timestamp) ? Math.min(bucketCount - 1, Math.floor(((timestamp - start) / span) * bucketCount)) : 0;
-    const category = sessionEventCategory(record.event || {});
+    const category = sessionEventCategory(record);
     buckets[index].total++;
     buckets[index].counts[category]++;
   }
@@ -2003,16 +1947,12 @@ function peakEventsPerBucket(records) {
   return Math.max(0, ...sessionActivityBuckets(records, 24).map((bucket) => bucket.total));
 }
 
-function sessionEventCategory(event) {
-  const category = event.event?.category;
-  if (["tool", "command", "file", "prompt", "approval", "mcp"].includes(category)) return category;
-  if (event.command) return "command";
-  if (event.file) return "file";
-  if (event.mcp) return "mcp";
-  if (event.approval || event.policy) return "approval";
-  if (event.prompt?.text) return "prompt";
-  if (event.tool) return "tool";
-  return "other";
+// The chart's bucket for an event, from its kind as the server decided it (EventKind, the same kind
+// the session's counts come from): the page classifies no event itself.
+const sessionKindBuckets = { user_message: "prompt", tool: "tool", command: "command", file: "file", mcp: "mcp", approval: "approval" };
+
+function sessionEventCategory(record) {
+  return sessionKindBuckets[record.kind] || "other";
 }
 
 function firstNonEmpty(values) {
@@ -2169,29 +2109,18 @@ function renderDatalist(id, values) {
   list.innerHTML = values.map((item) => `<option value="${escapeHTML(item.name)}">${escapeHTML(item.count)} events</option>`).join("");
 }
 
+// Labels for names the API reports beside runtimes that are no runtime: Beacon's own CLI, and the
+// shared .agents skills directory every skill-reading runtime loads.
+const nonRuntimeLabels = {
+  cli: "Beacon CLI",
+  agent_skills: "Agent Skills",
+};
+
+// harnessLabel is what a person is shown for a runtime: its display name in the registry the
+// server serves (status.harness_names), by canonical name. A name the registry does not know is
+// shown as written.
 function harnessLabel(value) {
-  const labels = {
-    chatgpt_web: "ChatGPT Web",
-    cline: "Cline",
-    cursor: "Cursor",
-    claude_code: "Claude Code",
-    claude_web: "Claude Web",
-    claude_desktop: "Claude Desktop",
-    chatgpt_desktop: "ChatGPT Desktop",
-    perplexity_web: "Perplexity Web",
-    gemini_web: "Gemini Web",
-    granola: "Granola",
-    codex_cli: "Codex CLI",
-    codex_desktop: "Codex Desktop",
-    copilot_cli: "GitHub Copilot CLI",
-    grok: "Grok Build",
-    goose: "goose",
-    kiro: "Kiro",
-    qwen_code: "Qwen Code",
-    vercel_fx: "fx (Vercel Labs)",
-    cli: "Beacon CLI",
-  };
-  return labels[value] || value;
+  return state.status?.harness_names?.[value] || nonRuntimeLabels[value] || value;
 }
 
 // harnessViews names the session view each harness gets on the session page: "chat" for chat apps,
@@ -2531,11 +2460,10 @@ function renderTokensPage(report, session, range = TOKEN_RANGES.all) {
   renderSessionDetail(report.session_detail, session);
 }
 
+// The server writes every usage object's total (total_tokens: input, output, cache reads and
+// writes, each once), so every view shows the one total the CLI prints.
 function usageTotal(usage = {}) {
-  return (usage.input_tokens || 0) +
-    (usage.output_tokens || 0) +
-    (usage.cache_read_input_tokens || 0) +
-    (usage.cache_creation_input_tokens || 0);
+  return usage.total_tokens || 0;
 }
 
 // The estimate is labeled wherever it appears: it is a list price from the embedded catalog

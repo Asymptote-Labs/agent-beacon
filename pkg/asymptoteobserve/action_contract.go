@@ -151,28 +151,18 @@ func callNeedsOccurrence(event *Event) bool {
 	return c.needsOccurrence(c.trustedCall(event))
 }
 
-// CallKey names the one tool call event reports, as its runtime's key contract trusts it: the call
+// oneCall names the one tool call event reports, as its runtime's key contract trusts it: the call
 // id, joined with the uid that names one call among those the id names when the event carries one.
-// It is "" when the contract trusts no call id of the event's.
-//
-// reused reports a key that names one call only until that call completes: an id the runtime issues
-// again for a later call, with no uid to tell the calls apart. A reader following the log in order
-// may hold such a key from a call's invocation to its completion -- the next report of the id after
-// that is another call -- and nothing may treat it as naming one call beyond that.
-func CallKey(event *Event) (key string, reused bool) {
+// It is "" when the contract trusts no call id of the event's, or trusts an id the runtime issues
+// again for a later call with no uid to tell the calls apart: such an id names one call only until
+// that call completes, so nothing may key it as one call.
+func oneCall(event *Event) string {
 	c := contractOf(event)
 	id, uid := c.trustedCall(event)
-	return withCallUID(id, uid), c.needsOccurrence(id, uid)
-}
-
-// oneCall is the name of the one call event reports (CallKey), or "" when it names none: no trusted
-// call id, or a reused one with no uid.
-func oneCall(event *Event) string {
-	key, reused := CallKey(event)
-	if reused {
+	if c.needsOccurrence(id, uid) {
 		return ""
 	}
-	return key
+	return withCallUID(id, uid)
 }
 
 // installCall is the call a report names when the writer compares two installations' reports of

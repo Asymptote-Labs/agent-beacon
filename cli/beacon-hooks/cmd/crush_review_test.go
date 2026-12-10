@@ -135,8 +135,8 @@ func TestCrushPolicyCandidateMatchesTheTelemetry(t *testing.T) {
 		{"lsp_replace_symbol", "file.modified", "/work/project/README.md"},
 	} {
 		c := candidate(tc.tool, map[string]interface{}{"file_path": "README.md"})
-		if c.action != tc.action || c.category != "file" {
-			t.Errorf("%s: candidate = %s/%s, want %s/file", tc.tool, c.action, c.category, tc.action)
+		if c.action != tc.action {
+			t.Errorf("%s: candidate action = %s, want %s", tc.tool, c.action, tc.action)
 		}
 		if got := leaf(encodedEvent(t, c.call), "file", "path"); got != tc.path {
 			t.Errorf("%s: candidate file.path = %q, want %q", tc.tool, got, tc.path)

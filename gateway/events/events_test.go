@@ -1191,7 +1191,7 @@ func TestCompletedAtWrite(t *testing.T) {
 			}
 			eager := e.Beacon
 			eager.Raw = map[string]interface{}{"gateway.name": "test", "gateway.call_id": "c"}
-			eager.Content = obs.RetainedContent(text, obs.DefaultStringLimit)
+			eager.Content = obs.ContentMarker(text)
 			genAI := *eager.GenAI
 			if phase == gateway.PhaseRequest {
 				eager.Prompt = &obs.PromptInfo{Text: text}

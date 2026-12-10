@@ -149,7 +149,7 @@ func TestPiAndOmpProduceTheSameShapeUnderDifferentIdentities(t *testing.T) {
 				if piEvents[i].action != ompEvents[i].action {
 					t.Fatalf("action[%d] = %q (pi) vs %q (omp)", i, piEvents[i].action, ompEvents[i].action)
 				}
-				if piEvents[i].category != ompEvents[i].category || piEvents[i].severity != ompEvents[i].severity {
+				if piEvents[i].severity != ompEvents[i].severity {
 					t.Fatalf("event[%d] category/severity differ between runtimes: %+v vs %+v",
 						i, piEvents[i], ompEvents[i])
 				}

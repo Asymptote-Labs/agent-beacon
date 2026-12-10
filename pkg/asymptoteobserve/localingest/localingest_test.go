@@ -18,7 +18,9 @@ func validLine(t *testing.T, mutate func(map[string]interface{})) []byte {
 		"vendor":         asymptoteobserve.Vendor,
 		"product":        asymptoteobserve.Product,
 		"schema_version": asymptoteobserve.SchemaVersion,
-		"event":          map[string]interface{}{"action": "tool.invoked", "category": "tool", "id": "fixed-id"},
+		"event":          map[string]interface{}{"kind": asymptoteobserve.KindAgentRuntime, "action": "tool.invoked", "category": "tool", "id": "fixed-id"},
+		"severity":       "info",
+		"endpoint":       map[string]interface{}{"os": "darwin"},
 		"user":           map[string]interface{}{"name": "alice", "uid": "501"},
 		"harness":        map[string]interface{}{"name": "claude_code", "collection_method": "hook"},
 		"gen_ai":         map[string]interface{}{"usage": map[string]interface{}{"cost_usd": json.Number("0.10")}},
@@ -48,7 +50,7 @@ func decode(t *testing.T, line []byte) map[string]interface{} {
 // callLine is a Claude Code tool result in session s1, with the action block the sender wrote.
 func callLine(t *testing.T, action map[string]interface{}) []byte {
 	return validLine(t, func(e map[string]interface{}) {
-		e["event"] = map[string]interface{}{"action": "command.executed", "category": "command"}
+		e["event"] = map[string]interface{}{"kind": asymptoteobserve.KindAgentRuntime, "action": "command.executed", "category": "command"}
 		e["session"] = map[string]interface{}{"id": "s1"}
 		e["gen_ai"] = map[string]interface{}{"tool": map[string]interface{}{"call": map[string]interface{}{"id": "toolu_1"}}}
 		if action != nil {
@@ -86,7 +88,7 @@ func TestStampLineDerivesTheActionAgain(t *testing.T) {
 func TestStampLineScopesTheActionToThePeersAccount(t *testing.T) {
 	claimingOwner := func() []byte {
 		return validLine(t, func(e map[string]interface{}) {
-			e["event"] = map[string]interface{}{"action": "command.executed", "category": "command"}
+			e["event"] = map[string]interface{}{"kind": asymptoteobserve.KindAgentRuntime, "action": "command.executed", "category": "command"}
 			e["session"] = map[string]interface{}{"id": "s1"}
 			e["gen_ai"] = map[string]interface{}{"tool": map[string]interface{}{"call": map[string]interface{}{"id": "toolu_1"}}}
 			e["user"] = map[string]interface{}{"uid": "1001"}
@@ -114,7 +116,7 @@ func TestStampLineScopesTheActionToThePeersAccount(t *testing.T) {
 // the origin session derives the action it claims, and not otherwise.
 func TestStampLineKeepsOnlyAReplayMarkTheOriginConfirms(t *testing.T) {
 	origin := stampedAction(t, validLine(t, func(e map[string]interface{}) {
-		e["event"] = map[string]interface{}{"action": "command.executed", "category": "command"}
+		e["event"] = map[string]interface{}{"kind": asymptoteobserve.KindAgentRuntime, "action": "command.executed", "category": "command"}
 		e["session"] = map[string]interface{}{"id": "s0"}
 		e["gen_ai"] = map[string]interface{}{"tool": map[string]interface{}{"call": map[string]interface{}{"id": "toolu_1"}}}
 	}))
@@ -257,6 +259,8 @@ func TestStampLineRejects(t *testing.T) {
 		"event not an object": validLine(t, func(e map[string]interface{}) { e["event"] = "tool.invoked" }),
 		"no action":           validLine(t, func(e map[string]interface{}) { delete(e["event"].(map[string]interface{}), "action") }),
 		"blank action":        validLine(t, func(e map[string]interface{}) { e["event"].(map[string]interface{})["action"] = " " }),
+		"no kind":             validLine(t, func(e map[string]interface{}) { delete(e["event"].(map[string]interface{}), "kind") }),
+		"unknown method":      validLine(t, func(e map[string]interface{}) { e["harness"].(map[string]interface{})["collection_method"] = "bogus" }),
 		"too long":            validLine(t, func(e map[string]interface{}) { e["message"] = strings.Repeat("a", MaxLineBytes) }),
 	}
 	for name, line := range cases {
@@ -353,7 +357,7 @@ func TestStampLineKeepsAnIDDerivedFromWhatIsWritten(t *testing.T) {
 // path give one call one id.
 func TestStampLineKeepsACallKeyedID(t *testing.T) {
 	call := func(e map[string]interface{}) {
-		e["event"] = map[string]interface{}{"action": "tool.invoked", "category": "tool"}
+		e["event"] = map[string]interface{}{"kind": asymptoteobserve.KindAgentRuntime, "action": "tool.invoked", "category": "tool"}
 		e["session"] = map[string]interface{}{"id": "s-1"}
 		e["tool"] = map[string]interface{}{"name": "Bash"}
 		e["command"] = map[string]interface{}{"command": "ls"}

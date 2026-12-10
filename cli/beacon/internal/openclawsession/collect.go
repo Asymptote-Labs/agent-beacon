@@ -1,14 +1,9 @@
 package openclawsession
 
 import (
-	"io"
-	"os"
-	"path/filepath"
-	"strings"
-	"time"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 )
 
@@ -24,64 +19,35 @@ type State struct {
 	Traces  map[string]*Cursor `json:"traces"`
 }
 
-var stateFile = sessionsync.StateFile[State]{
-	Name:      "OpenClaw",
-	New:       func() *State { return &State{Version: StateVersion, Traces: map[string]*Cursor{}} },
-	Valid:     func(s *State) bool { return s.Version == StateVersion && s.Traces != nil },
-	Stamp:     func(s *State) { s.Version = StateVersion },
-	BlankPath: true,
+// CursorFile is the collector's cursor file.
+var CursorFile = sessionsync.StateFile[State]{
+	Name:          asymptoteobserve.HarnessDisplayName(Harness),
+	StateLocation: sessionsync.StateLocation{File: "openclaw-sessions.json"},
+	New:           func() *State { return &State{Version: StateVersion, Traces: map[string]*Cursor{}} },
+	Valid:         func(s *State) bool { return s.Version == StateVersion && s.Traces != nil },
+	Stamp:         func(s *State) { s.Version = StateVersion },
+	BlankPath:     true,
 }
 
-func LoadState(path string) (*State, error) { return stateFile.Load(path) }
+func LoadState(path string) (*State, error) { return CursorFile.Load(path) }
 
-func (s *State) Save(path string) error { return stateFile.Save(path, s) }
+func (s *State) Save(path string) error { return CursorFile.Save(path, s) }
 
-func (s *State) cursor(ref TraceRef) *Cursor {
-	if s.Traces == nil {
-		s.Traces = map[string]*Cursor{}
-	}
-	key := stateKey(ref)
-	cursor := s.Traces[key]
-	if cursor == nil {
-		cursor = &Cursor{}
-		s.Traces[key] = cursor
-	}
-	return cursor
-}
-
-func stateKey(ref TraceRef) string {
+// StateKey is the key a trace's cursor is filed under.
+func StateKey(ref TraceRef) string {
 	return ref.Profile + ":" + ref.ID + ":" + ref.SourcePath
 }
 
-func DefaultStatePath() string {
-	base := filepath.Join(os.TempDir(), "beacon")
-	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
-		base = filepath.Join(home, ".beacon")
-	}
-	return filepath.Join(base, "endpoint", "state", "openclaw-sessions.json")
+// Collected reports whether the cursor has read ref as it is now: a trace whose timestamp has not
+// moved past the one it was last read at has nothing new.
+func (s *State) Collected(ref TraceRef) bool {
+	c := s.Traces[StateKey(ref)]
+	return c != nil && ref.UpdatedAtUnixMS > 0 && ref.UpdatedAtUnixMS < c.UpdatedAtMS
 }
 
 type CollectOptions struct {
+	sessionsync.Options
 	OpenClawDir string
-	StatePath   string
-	Write       bool
-	LogPath     string
-	UserMode    bool
-	Print       bool
-	Out         io.Writer
-	// Since, when set, limits the sweep to sessions modified at or after it, newest first. Older
-	// sessions are not read and their cursors do not move, so a later sync still collects them.
-	// The install-time backfill sets it; an ordinary sync leaves it zero.
-	Since time.Time
-	// Budget, when set, caps the bytes this sweep may append. The sweep stops at the first event
-	// that does not fit and returns writer.ErrBudgetSpent, with cursors past only what was written.
-	Budget *writer.Budget
-	// RotateBytes is the size the runtime log rotates at while this sweep writes it; zero is
-	// writer.DefaultRotateBytes.
-	RotateBytes int64
-
-	// guard keeps the sweep from rotating its own output out of the log; CollectOnce sets it.
-	guard *writer.RetentionGuard
 }
 
 type Summary struct {
@@ -101,28 +67,28 @@ func CollectOnce(opts CollectOptions) (summary Summary, err error) {
 	if err != nil {
 		return summary, err
 	}
-	opts.guard = sessionsync.NewRetentionGuard(opts.Print, opts.Write)
+	opts.GuardRetention()
 	res, err := sessionsync.Sweep[TraceRef, State]{
-		State:      stateFile,
+		State:      CursorFile,
 		StatePath:  opts.StatePath,
 		Since:      opts.Since,
 		Modified:   func(r TraceRef) int64 { return r.UpdatedAtUnixMS },
-		Label:      func(r TraceRef) string { return "OpenClaw trace " + r.ID },
+		Label:      func(r TraceRef) string { return CursorFile.Name + " trace " + r.ID },
 		SweepEmpty: true,
 		Collect: func(state *State, ref TraceRef) (bool, error) {
 			return collectTrace(store, ref, state, opts, &summary)
 		},
-		Sink: opts.sink(),
+		Sink: opts.Sink(),
 	}.Run(refs)
 	summary.Traces, summary.TracesChanged, summary.Errors, summary.Retention = res.Listed, res.Changed, res.Errors, res.Retention
 	return summary, err
 }
 
 func collectTrace(store *Store, ref TraceRef, state *State, opts CollectOptions, summary *Summary) (bool, error) {
-	cursor := state.cursor(ref)
-	if ref.UpdatedAtUnixMS > 0 && ref.UpdatedAtUnixMS < cursor.UpdatedAtMS {
+	if state.Collected(ref) {
 		return false, nil
 	}
+	cursor := sessionsync.Cursor(&state.Traces, StateKey(ref))
 	records, err := store.Read(ref)
 	if err != nil {
 		return false, err
@@ -135,39 +101,20 @@ func collectTrace(store *Store, ref TraceRef, state *State, opts CollectOptions,
 		cursor.UpdatedAtMS = ref.UpdatedAtUnixMS
 		return false, nil
 	}
-	start := cursor.LastOrder
-	for i, item := range mapped {
-		if err := emitEvent(item.Event, opts); err != nil {
-			cursor.LastOrder = partialLastOrder(start, mapped, i)
-			return true, err
-		}
-		cursor.LastOrder = item.SourceOrder
-		summary.EventsEmitted++
+	out := sessionsync.Emit(func(event schema.Event) error { return emitEvent(event, opts) }, mapped,
+		func(m *MappedEvent) *schema.Event { return &m.Event })
+	summary.EventsEmitted += out.Written
+	// The cursor passes a record only once all its events are written, so a failure partway
+	// through one retries the whole record.
+	if order, ok := sessionsync.Through(mapped, out.Written, func(m *MappedEvent) (int, bool) { return m.SourceOrder, true }, nil); ok && order > cursor.LastOrder {
+		cursor.LastOrder = order
+	}
+	if out.Err != nil {
+		return true, out.Err
 	}
 	cursor.UpdatedAtMS = ref.UpdatedAtUnixMS
 	return true, nil
 }
 
-// partialLastOrder is where the cursor stands after the write of mapped[failedIdx] failed: past
-// every record whose events were all written, so the next sweep retries the record that failed.
-// Stopping at the last written event's record would lose the rest of that record's events for
-// good once a record maps to more than one. start is the cursor before this sweep; the cursor
-// never moves back past it.
-func partialLastOrder(start int, mapped []MappedEvent, failedIdx int) int {
-	for i := failedIdx - 1; i >= 0; i-- {
-		if mapped[i].SourceOrder != mapped[failedIdx].SourceOrder {
-			if mapped[i].SourceOrder > start {
-				return mapped[i].SourceOrder
-			}
-			break
-		}
-	}
-	return start
-}
-
-// emitEvent emits through opts.sink(), swapped by tests to fail a chosen write.
-var emitEvent = func(event schema.Event, opts CollectOptions) error { return opts.sink().Emit(event) }
-
-func (o CollectOptions) sink() sessionsync.Sink {
-	return sessionsync.Sink{Print: o.Print, Out: o.Out, Write: o.Write, Log: writer.Options{Path: o.LogPath, UserMode: o.UserMode, RotateSize: o.RotateBytes, Budget: o.Budget, Guard: o.guard}}
-}
+// emitEvent emits through the options' sink, swapped by tests to fail a chosen write.
+var emitEvent = func(event schema.Event, opts CollectOptions) error { return opts.Sink().Emit(event) }

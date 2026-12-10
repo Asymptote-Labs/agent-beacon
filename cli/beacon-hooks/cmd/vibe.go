@@ -5,9 +5,10 @@ import (
 
 	"github.com/spf13/cobra"
 
-	hookdiff "github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/diff"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	hookdiff "github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/diff"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/policycontract"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/toolclass"
 )
 
 // Mistral Vibe (the `vibe` coding agent) exposes its observation surface as engine hooks: a
@@ -113,7 +114,7 @@ func runVibeEvent(cmd *cobra.Command, args []string) {
 		if event.action == "" {
 			continue
 		}
-		logger.EndpointEvent(event.action, event.category, event.severity, event.message, event.event)
+		logger.EndpointEvent(event.action, event.severity, event.message, event.event)
 	}
 }
 
@@ -127,10 +128,10 @@ func vibeEndpointEvents(input map[string]interface{}, sessionID, hookEvent strin
 		if model := getFirstStr(input, "model"); model != "" {
 			fields.Model = model
 		}
-		return vibeOne("session.started", "session", "info", "session started", fields)
+		return vibeOne("session.started", "info", "session started", fields)
 
 	case "session_end":
-		return vibeOne("session.ended", "session", "info", "session ended", vibeBaseEvent(input, sessionID))
+		return vibeOne("session.ended", "info", "session ended", vibeBaseEvent(input, sessionID))
 
 	case "pre_agent":
 		// A "context" turn is an injected context block, not a user prompt (its `prompt` is empty and
@@ -149,7 +150,7 @@ func vibeEndpointEvents(input map[string]interface{}, sessionID, hookEvent strin
 		// that opens a turn would be the one event not joined to it. Every other event keeps the id
 		// from vibeBaseEvent because none of them rebuilds the prompt object.
 		setPromptID(fields, input, vibePlatform)
-		events := vibeOne("prompt.submitted", "prompt", "info", "prompt submitted", fields)
+		events := vibeOne("prompt.submitted", "info", "prompt submitted", fields)
 		if link, ok := handoffLinkEvent(fields, prompt); ok {
 			events = append(events, link)
 		}
@@ -158,11 +159,11 @@ func vibeEndpointEvents(input map[string]interface{}, sessionID, hookEvent strin
 	case "post_agent":
 		fields := vibeBaseEvent(input, sessionID)
 		var events []normalizedEvent
-		if message := assistantMessageEvent(cloneEvent(fields), getFirstStr(input, "response_text")); message.action != "" {
+		if message := assistantMessageEvent(new(asymptoteobserve.CloneEvent(*fields)), getFirstStr(input, "response_text")); message.action != "" {
 			events = append(events, message)
 		}
 		events = append(events, normalizedEvent{
-			action: "tool.completed", category: "session", severity: "info",
+			action: "tool.completed", severity: "info",
 			message: "Agent turn completed", event: fields,
 		})
 		return events
@@ -182,15 +183,15 @@ func vibeEndpointEvents(input map[string]interface{}, sessionID, hookEvent strin
 		if strings.EqualFold(strings.TrimSpace(getFirstStr(input, "notification_type")), "turn_failed") {
 			fields := vibeBaseEvent(input, sessionID)
 			fields.Turn = &asymptoteobserve.TurnInfo{Status: "failed"}
-			return vibeOne("tool.completed", "session", "high", "agent turn failed", fields)
+			return vibeOne("tool.completed", "high", "agent turn failed", fields)
 		}
 		return nil
 	}
 	return nil
 }
 
-func vibeOne(action, category, severity, messageSuffix string, event *asymptoteobserve.Event) []normalizedEvent {
-	return []normalizedEvent{{action: action, category: category, severity: severity, message: "Vibe " + messageSuffix, event: event}}
+func vibeOne(action, severity, messageSuffix string, event *asymptoteobserve.Event) []normalizedEvent {
+	return []normalizedEvent{{action: action, severity: severity, message: "Vibe " + messageSuffix, event: event}}
 }
 
 // vibeBaseEvent builds the session, workspace and raw fields every Vibe event carries. The whole
@@ -267,51 +268,53 @@ func vibeConnectorTool(toolName string) (server, tool string, ok bool) {
 	return group, rest, true
 }
 
-// vibeToolAction maps a Vibe tool call onto the endpoint action it performs.
-func vibeToolAction(toolName string) string {
-	if kind, known := vibeToolKindFor(toolName); known {
-		switch kind {
-		case vibeToolRead:
-			return "file.read"
-		case vibeToolCreate, vibeToolModify:
-			return "file.modified"
-		case vibeToolShell:
-			return "command.executed"
-		default:
-			return "tool.invoked"
-		}
-	}
-	if _, _, ok := vibeConnectorTool(toolName); ok {
-		return "mcp.tool_invoked"
-	}
-	return "tool.invoked"
+// vibeToolTable is the hook path's classification of Vibe's tool calls (its platform row's tools
+// column), read off Vibe's own taxonomy rather than restated: the same names, the same kinds, and
+// a connector's `<group>.<tool>` split into its server and tool. Because the policy candidate and
+// the recorded event both go through it, the two name one action for every built-in and connector.
+// Built-ins with no file or command meaning are listed as plain tools so the connector rule, which
+// reads any dotted name, never claims them.
+var vibeToolTable = toolclass.Table{
+	Runtime: "Vibe",
+	Rules: []toolclass.Rule{
+		{Kind: toolclass.Command, Name: vibeToolIs(vibeToolShell)},
+		{Kind: toolclass.FileRead, Name: vibeToolIs(vibeToolRead)},
+		{Kind: toolclass.FileCreated, Name: vibeToolIs(vibeToolCreate)},
+		{Kind: toolclass.FileModified, Name: vibeToolIs(vibeToolModify)},
+		{Kind: toolclass.Tool, Name: vibeToolIs(vibeToolOther)},
+		{Kind: toolclass.MCP, Name: func(lower string) bool {
+			_, _, ok := vibeConnectorTool(lower)
+			return ok
+		}},
+	},
+	SplitMCP: vibeConnectorTool,
 }
 
-// vibeFileOperation is the file.operation value for a Vibe built-in tool, or "".
-func vibeFileOperation(toolName string) string {
-	kind, known := vibeToolKindFor(toolName)
-	if !known {
-		return ""
+// vibeToolIs is a rule name test matching Vibe's built-in tools of kind.
+func vibeToolIs(kind vibeToolKind) func(lower string) bool {
+	return func(lower string) bool {
+		got, known := vibeToolKindFor(lower)
+		return known && got == kind
 	}
-	switch kind {
-	case vibeToolRead:
-		return "read"
-	case vibeToolCreate:
-		return "create"
-	case vibeToolModify:
-		return "modify"
-	default:
-		return ""
+}
+
+// vibeToolAction maps a Vibe tool call onto the endpoint action it performs: its kind under
+// vibeToolTable, or tool.invoked for a call with no file, command or MCP meaning.
+func vibeToolAction(toolName string) string {
+	kind := vibeToolTable.Classify(toolclass.Call{Name: toolName}).Kind
+	if kind == toolclass.Tool {
+		return "tool.invoked"
 	}
+	return kind.Action()
 }
 
 // vibeToolEvent builds the tool, command, file and mcp fields for a Vibe tool call. It is the
-// shared builder: the Vibe branches in fileOperation and mcpToolInfo teach it Vibe's group-qualified
-// built-in names (so file.operation comes from the taxonomy, not a guess from the qualified name) and
-// Vibe's `<group>.<tool>` connector spelling (so a provided tool gets its mcp block). The policy
-// candidate goes through the same shared builder (newPolicyCandidate -> toolEventInSession), so the
-// recorded event and the policy candidate carry the same mcp and file fields and a rule keyed on
-// either matches.
+// shared builder under vibeToolTable (the platform row's tools), which teaches it Vibe's
+// group-qualified built-in names (so file.operation comes from the taxonomy, not a guess from the
+// qualified name) and Vibe's `<group>.<tool>` connector spelling (so a provided tool gets its mcp
+// block). The policy candidate goes through the same shared builder (newPolicyCandidate ->
+// toolEventInSession), so the recorded event and the policy candidate carry the same mcp and file
+// fields and a rule keyed on either matches.
 func vibeToolEvent(toolName string, toolInput, toolResponse map[string]interface{}) *asymptoteobserve.Event {
 	return toolEventWithResponse(toolName, toolInput, toolResponse)
 }
@@ -322,7 +325,7 @@ func vibeToolEvent(toolName string, toolInput, toolResponse map[string]interface
 // (command.executed, file.modified, mcp.tool_invoked, ...) is left to the post_tool event, so a
 // shell command or a file write is not recorded twice, and a call that is then denied or fails is
 // never recorded as having run. The policy seam still matches on the real action: it is computed
-// separately by newPolicyCandidate -> actionForTool, which classifies Vibe's names in its own right.
+// separately by newPolicyCandidate, which classifies Vibe's names by the same vibeToolTable.
 func vibeToolCallEvents(input map[string]interface{}, sessionID string) []normalizedEvent {
 	toolName := getFirstStr(input, "tool_name")
 	toolInput := resolveToolInput(input)
@@ -330,7 +333,7 @@ func vibeToolCallEvents(input map[string]interface{}, sessionID string) []normal
 	overlayEvent(fields, vibeToolEvent(toolName, toolInput, nil))
 	setToolCallID(fields, input, vibePlatform)
 	return []normalizedEvent{{
-		action: "tool.invoked", category: "tool", severity: "info",
+		action: "tool.invoked", severity: "info",
 		message: "Vibe tool invocation observed", event: fields,
 	}}
 }
@@ -357,14 +360,14 @@ func vibeToolResultEvents(input map[string]interface{}, sessionID string) []norm
 			vibeApplyShellResult(fields, input, resultText)
 		}
 		applyIngestedToolResult(fields, "tool.failed", toolName, response)
-		return vibeOne("tool.failed", "tool", "high", "tool failed", fields)
+		return vibeOne("tool.failed", "high", "tool failed", fields)
 	}
 
 	action := vibeDowngradeAction(vibeToolAction(toolName), fields)
 	switch {
 	case action == "command.executed":
 		vibeApplyShellResult(fields, input, resultText)
-	case action == "file.modified":
+	case action == "file.modified" || action == "file.created":
 		if diff := hookdiff.FromToolResponse(vibeDiffToolName(toolName), vibeDiffInput(toolInput, fields), nil); diff != "" {
 			if file := fields.File; file != nil {
 				retainDiff(fields, file, diff)
@@ -373,7 +376,7 @@ func vibeToolResultEvents(input map[string]interface{}, sessionID string) []norm
 	default:
 		applyIngestedToolResult(fields, action, toolName, response)
 	}
-	return vibeOne(action, categoryForAction(action), "info", vibeMessageSuffix(action), fields)
+	return vibeOne(action, "info", vibeMessageSuffix(action), fields)
 }
 
 // vibeDowngradeAction turns a file or command action back into tool.invoked/tool.completed when the
@@ -447,7 +450,7 @@ func vibeApplyShellResult(event *asymptoteobserve.Event, input map[string]interf
 	if resultText != "" {
 		command.Output = resultText
 		if event.Content == nil {
-			event.Content = retainedContent(resultText)
+			event.Content = asymptoteobserve.ContentMarker(resultText)
 		}
 	}
 	if structured := firstMap(input, "tool_output"); structured != nil {
@@ -470,7 +473,7 @@ func vibeModelUsageEvents(input map[string]interface{}, sessionID string) []norm
 		fields.Model = model
 	}
 	genAIOf(fields).Usage = usage
-	return vibeOne("token.usage", "metric", "info", "token usage", fields)
+	return vibeOne("token.usage", "info", "token usage", fields)
 }
 
 // vibeUsage normalizes Vibe's RustTokenUsage object into gen_ai.usage, the one token representation.
@@ -518,6 +521,8 @@ func vibeMessageSuffix(action string) string {
 		return "command executed"
 	case "file.read":
 		return "file read"
+	case "file.created":
+		return "file created"
 	case "file.modified":
 		return "file modified"
 	case "mcp.tool_invoked":

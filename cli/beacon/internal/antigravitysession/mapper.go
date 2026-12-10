@@ -9,6 +9,7 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/toolclass"
 )
 
 // Step types Antigravity writes beyond the user's own input (asymptoteobserve.IsAntigravityUserInput).
@@ -73,29 +74,27 @@ func (m *mapper) consume(step Step) {
 		if text == "" {
 			return
 		}
-		ev := m.base(step, "prompt.submitted", "prompt", "Antigravity CLI prompt submitted")
+		ev := m.base(step, "prompt.submitted", "Antigravity CLI prompt submitted")
 		ev.Prompt = &schema.PromptInfo{Text: text}
 		ev.GenAI = &schema.GenAIInfo{Input: &schema.GenAIInputInfo{Messages: asymptoteobserve.TextInputMessages(text)}}
-		ev.Content = contentMarker(text)
+		ev.Content = asymptoteobserve.ContentMarker(text)
 		m.append(ev, step)
-		if info, ok := asymptoteobserve.ParseHandoffMarker(text); ok {
-			link := m.base(step, "session.handoff", "session", "Session continued from a "+info.SourceHarness+" session")
-			link.Handoff = &info
+		if link, ok := asymptoteobserve.HandoffLink(ev, text); ok {
 			m.append(link, step)
 		}
 	case step.Type == stepPlannerResponse:
 		m.pending = nil
 		m.generation = m.generationFor(step)
 		if thinking := strings.TrimSpace(step.Thinking); thinking != "" {
-			ev := m.base(step, "agent.reasoning", "agent", "Antigravity CLI agent reasoning")
+			ev := m.base(step, "agent.reasoning", "Antigravity CLI agent reasoning")
 			ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.ReasoningOutputMessages(step.Thinking)}}
-			ev.Content = contentMarker(step.Thinking)
+			ev.Content = asymptoteobserve.ContentMarker(step.Thinking)
 			m.append(ev, step)
 		}
 		if strings.TrimSpace(step.Content) != "" {
-			ev := m.base(step, "agent.message", "agent", "Antigravity CLI agent message")
+			ev := m.base(step, "agent.message", "Antigravity CLI agent message")
 			ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(step.Content)}}
-			ev.Content = contentMarker(step.Content)
+			ev.Content = asymptoteobserve.ContentMarker(step.Content)
 			m.append(ev, step)
 		}
 		for _, call := range step.ToolCalls {
@@ -103,7 +102,7 @@ func (m *mapper) consume(step Step) {
 			m.pending = append(m.pending, call)
 		}
 		if usage := usageFor(step); usage != nil {
-			ev := m.base(step, "token.usage", "metric", "Antigravity CLI token usage observed")
+			ev := m.base(step, "token.usage", "Antigravity CLI token usage observed")
 			ev.GenAI = &schema.GenAIInfo{Usage: usage}
 			if m.generation.Model != "" {
 				ev.GenAI.Request = &schema.GenAIRequestInfo{Model: m.generation.Model}
@@ -129,7 +128,7 @@ func (m *mapper) consume(step Step) {
 // invented.
 func (m *mapper) emitStart() {
 	first := m.data.Steps[0]
-	ev := m.base(first, "session.started", "session", "Antigravity CLI session started")
+	ev := m.base(first, "session.started", "Antigravity CLI session started")
 	ev.Event.ID = antigravityEventID(m.data.Ref.ID + ":session.started")
 	if summary := m.data.Ref.Summary; summary != nil {
 		detail := map[string]interface{}{}
@@ -155,8 +154,8 @@ func (m *mapper) emitStart() {
 }
 
 func (m *mapper) toolCallEvent(step Step, call ToolCall) schema.Event {
-	ev := m.base(step, "tool.invoked", "tool", "Antigravity CLI tool invoked")
-	m.applyTool(&ev, call, actionForTool(call.Name))
+	ev := m.base(step, "tool.invoked", "Antigravity CLI tool invoked")
+	m.applyTool(&ev, call, toolclass.Antigravity.Classify(toolclass.Call{Name: call.Name}))
 	ev.GenAI = &schema.GenAIInfo{Tool: &schema.GenAIToolInfo{
 		Name: call.Name,
 		Call: &schema.GenAIToolCallInfo{Arguments: call.Arguments},
@@ -165,20 +164,20 @@ func (m *mapper) toolCallEvent(step Step, call ToolCall) schema.Event {
 }
 
 func (m *mapper) toolResultEvent(step Step, call ToolCall) schema.Event {
-	action := actionForTool(call.Name)
-	ev := m.base(step, action, categoryForAction(action), "Antigravity CLI tool completed")
-	m.applyTool(&ev, call, action)
+	class := toolclass.Antigravity.Classify(toolclass.Call{Name: call.Name})
+	// Every result has always read "Antigravity CLI tool completed"; a tool event's id names its
+	// message, so it is kept whatever the call is classified as.
+	ev := m.base(step, class.Action, "Antigravity CLI tool completed")
+	m.applyTool(&ev, call, class)
 	result := step.Content
-	if action == "command.executed" {
+	if class.Kind == toolclass.Command {
 		output, exitCode := parseCommandResult(step.Content)
 		result = output
 		ev.Command.Output = output
 		ev.Command.ExitCode = exitCode
-		ev.Content = contentMarker(output)
+		ev.Content = asymptoteobserve.ContentMarker(output)
 	}
-	if action == "mcp.tool_invoked" {
-		ev.MCP = &schema.MCPInfo{Tool: call.Name}
-	}
+	ev.MCP = class.MCP(call.Name)
 	ev.GenAI = &schema.GenAIInfo{Tool: &schema.GenAIToolInfo{
 		Name: call.Name,
 		Call: &schema.GenAIToolCallInfo{Arguments: call.Arguments, Result: result},
@@ -186,10 +185,10 @@ func (m *mapper) toolResultEvent(step Step, call ToolCall) schema.Event {
 	return ev
 }
 
-// applyTool fills the tool, command and file blocks from a call's arguments.
-func (m *mapper) applyTool(ev *schema.Event, call ToolCall, action string) {
+// applyTool fills the tool, command and file blocks from a call's arguments, by the kind class names.
+func (m *mapper) applyTool(ev *schema.Event, call ToolCall, class toolclass.Class) {
 	ev.Tool = &schema.ToolInfo{Name: call.Name}
-	if action == "command.executed" {
+	if class.Kind == toolclass.Command {
 		command := asymptoteobserve.ToolCommandLine(call.Name, call.Arguments)
 		ev.Tool.Command = command
 		ev.Command = &schema.CommandInfo{Command: command}
@@ -200,16 +199,15 @@ func (m *mapper) applyTool(ev *schema.Event, call ToolCall, action string) {
 	}
 	if path := asymptoteobserve.AntigravityToolPath(call.Arguments); path != "" {
 		ev.Tool.Path = path
-		if strings.HasPrefix(action, "file.") {
-			ev.File = &schema.FileInfo{Path: path, Operation: fileOperation(call.Name)}
+		if class.Kind.IsFile() {
+			ev.File = &schema.FileInfo{Path: path, Operation: class.Kind.FileOperation()}
 		}
 	}
 }
 
-func (m *mapper) base(step Step, action, category, message string) schema.Event {
+func (m *mapper) base(step Step, action, message string) schema.Event {
 	ev := schema.NewEvent(schema.NewEventOptions{
 		Action:   action,
-		Category: category,
 		Severity: schema.SeverityInfo,
 		Fidelity: schema.FidelityObserved,
 		Message:  message,
@@ -290,24 +288,8 @@ func parseCommandResult(content string) (string, *int) {
 // input is smaller than they are and is therefore already uncached, the same rule Beacon applies to
 // any source using the semconv names.
 func usageFor(step Step) *schema.GenAIUsageInfo {
-	input, cacheRead, output := value(step.InputTokens), value(step.CacheReadTokens), value(step.OutputTokens)
-	if input <= 0 && cacheRead <= 0 && output <= 0 {
-		return nil
-	}
-	usage := &schema.GenAIUsageInfo{}
-	if cacheRead > 0 {
-		usage.CacheRead = &schema.GenAIUsageCacheReadInfo{InputTokens: &cacheRead}
-		if input >= cacheRead {
-			input -= cacheRead
-		}
-	}
-	if input > 0 {
-		usage.InputTokens = &input
-	}
-	if output > 0 {
-		usage.OutputTokens = &output
-	}
-	return usage
+	cacheRead := value(step.CacheReadTokens)
+	return asymptoteobserve.NewUsage(asymptoteobserve.DisjointInput(value(step.InputTokens), cacheRead, 0), value(step.OutputTokens), cacheRead, 0, 0, 0)
 }
 
 func value(p *int64) int64 {
@@ -315,43 +297,6 @@ func value(p *int64) int64 {
 		return 0
 	}
 	return *p
-}
-
-// actionForTool classifies a call by Antigravity's tool name, from the vocabulary the live hook
-// adapter reads too; a call that is no command, file or MCP activity completes as a tool.
-func actionForTool(name string) string {
-	if action := asymptoteobserve.AntigravityToolAction(name); action != "" {
-		return action
-	}
-	return "tool.completed"
-}
-
-func categoryForAction(action string) string {
-	switch {
-	case strings.HasPrefix(action, "command."):
-		return "command"
-	case strings.HasPrefix(action, "file."):
-		return "file"
-	case strings.HasPrefix(action, "mcp."):
-		return "mcp"
-	default:
-		return "tool"
-	}
-}
-
-func fileOperation(tool string) string {
-	switch strings.ToLower(tool) {
-	case "view_file", "list_dir", "grep_search", "find_by_name":
-		return "read"
-	case "write_to_file", "write_file":
-		return "write"
-	default:
-		return "modify"
-	}
-}
-
-func contentMarker(text string) *schema.ContentInfo {
-	return asymptoteobserve.RetainedContent(text, 0)
 }
 
 func normalizeTimestamp(ts string) string {
@@ -363,10 +308,7 @@ func normalizeTimestamp(ts string) string {
 }
 
 func parseTime(ts string) time.Time {
-	t, err := asymptoteobserve.ParseTimestamp(ts)
-	if err != nil {
-		return time.Time{}
-	}
+	t, _ := asymptoteobserve.ParseAnyTimestamp(ts)
 	return t
 }
 

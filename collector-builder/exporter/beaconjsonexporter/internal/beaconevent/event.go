@@ -91,7 +91,7 @@ func NewEvent(action, category, severity, harnessName string, ts time.Time) Even
 		severity = "info"
 	}
 	if harnessName == "" {
-		harnessName = "unknown"
+		harnessName = asymptoteobserve.HarnessUnknown
 	}
 	base := asymptoteobserve.NewEvent(asymptoteobserve.NewEventOptions{
 		Action:   action,

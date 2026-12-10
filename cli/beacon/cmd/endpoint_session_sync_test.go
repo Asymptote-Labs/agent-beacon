@@ -2,7 +2,9 @@ package cmd
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -249,14 +251,50 @@ func TestSkippedBackfillFloorsOnlyRuntimesWithoutCursors(t *testing.T) {
 
 	recordSkippedBackfill(&bytes.Buffer{}, true)
 	floors := readSessionSyncFloors(true)
-	if _, ok := floors["Claude Code"]; ok || !floors["Codex CLI"].Equal(first) {
+	if _, ok := floors[asymptoteobserve.HarnessClaudeCode]; ok || !floors[asymptoteobserve.HarnessCodexCLI].Equal(first) {
 		t.Fatalf("floors = %v, want only Codex CLI at %s", floors, first)
 	}
 
 	endpointBackfillNow = func() time.Time { return first.Add(time.Hour) }
 	recordSkippedBackfill(&bytes.Buffer{}, true)
-	if got := readSessionSyncFloors(true)["Codex CLI"]; !got.Equal(first) {
+	if got := readSessionSyncFloors(true)[asymptoteobserve.HarnessCodexCLI]; !got.Equal(first) {
 		t.Fatalf("a second skipped backfill moved the floor to %s, want %s", got, first)
+	}
+}
+
+// A floor recorded while runners were keyed by their old display names ("OpenCode", "fx") still
+// holds for the runtime once its name changes, so a rename cannot hand the sync the window the
+// operator opted out of.
+func TestFloorUnderAnOldRunnerNameStillApplies(t *testing.T) {
+	isolateSweepState(t)
+	floor := endpointBackfillNow().Add(-48 * time.Hour)
+	data, err := json.Marshal(sessionSyncFloors{NotBefore: map[string]time.Time{"OpenCode": floor, "fx": floor}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(sessionSyncFloorPath(true)), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sessionSyncFloorPath(true), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	since := map[string]time.Time{}
+	runner := func(harness string) endpointBackfillRunner {
+		name := asymptoteobserve.HarnessDisplayName(harness)
+		return endpointBackfillRunner{Name: name, Sync: "beacon endpoint x sync", Run: func(r endpointBackfillRun) (int, error) {
+			since[name] = r.Since
+			return 0, nil
+		}}
+	}
+	stubBackfill(t, 1<<20, 1<<20, runner(asymptoteobserve.HarnessOpenCode), runner(asymptoteobserve.HarnessVercelFx))
+	runSessionSweep(filepath.Join(t.TempDir(), "runtime.jsonl"), true, true)
+	for name, got := range since {
+		if !got.Equal(floor) {
+			t.Errorf("%s read from %s, want the floor %s recorded under its old name", name, got, floor)
+		}
+	}
+	if len(since) != 2 {
+		t.Fatalf("ran %v, want both runtimes", since)
 	}
 }
 

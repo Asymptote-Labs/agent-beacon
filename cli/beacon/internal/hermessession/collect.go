@@ -6,24 +6,22 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/toolclass"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonmap"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/toolclass"
 	_ "modernc.org/sqlite"
 )
 
 const (
-	Harness      = "hermes"
+	Harness      = asymptoteobserve.HarnessHermes
 	StateVersion = 1
 )
 
@@ -52,33 +50,16 @@ type State struct {
 }
 
 type CollectOptions struct {
+	// Options.StatePath is this home's cursor file. The session home file beside it
+	// (SessionHomesPath) is shared by every home whose cursor sits in the same directory, and
+	// decides which of them keys a session's event ids by home. Without a StatePath no ids are
+	// keyed.
+	sessionsync.Options
 	DBPath string
-	// StatePath is this home's cursor file. The session home file beside it (SessionHomesPath) is
-	// shared by every home whose cursor sits in the same directory, and decides which of them keys a
-	// session's event ids by home. Without a StatePath no ids are keyed.
-	StatePath string
-	Write     bool
-	LogPath   string
-	UserMode  bool
-	Print     bool
-	Out       io.Writer
-	// Since, when set, limits the sweep to sessions modified at or after it, newest first. Older
-	// sessions are not read and their cursors do not move, so a later sync still collects them.
-	// The install-time backfill sets it; an ordinary sync leaves it zero.
-	Since time.Time
-	// Budget, when set, caps the bytes this sweep may append. The sweep stops at the first event
-	// that does not fit and returns writer.ErrBudgetSpent, with cursors past only what was written.
-	Budget *writer.Budget
 	// LegacyStatePath, when set, is the unkeyed cursor this home was advancing before cursors were
 	// keyed by home. A sweep whose StatePath holds no sessions yet starts from it, so an upgrade does not
 	// re-emit history that was already collected; the cursor is then saved to StatePath.
 	LegacyStatePath string
-	// RotateBytes is the size the runtime log rotates at while this sweep writes it; zero is
-	// writer.DefaultRotateBytes.
-	RotateBytes int64
-
-	// guard keeps the sweep from rotating its own output out of the log; CollectOnce sets it.
-	guard *writer.RetentionGuard
 }
 
 type Summary struct {
@@ -161,12 +142,11 @@ type MappedEvent struct {
 	Event           schema.Event
 }
 
-func DefaultStatePath(hermesHome string) string {
-	base := filepath.Join(os.TempDir(), "beacon")
-	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
-		base = filepath.Join(home, ".beacon")
-	}
-	return filepath.Join(base, "endpoint", "state", StateFileName("hermes", hermesHome))
+// StatePath is the cursor file a sweep in the mode keeps for the Hermes home it reads: in the
+// directory CursorFile names for the mode, named by StateFileName.
+func StatePath(hermesHome string, userMode bool) string {
+	loc := CursorFile.StateLocation
+	return filepath.Join(loc.Dir(userMode), StateFileName(strings.TrimSuffix(loc.FileName(userMode), ".json"), hermesHome))
 }
 
 // StateFileName names the cursor file for the Hermes home a sweep reads. The native root keeps the
@@ -196,27 +176,24 @@ func LoadStateSeeded(path, legacy string) (*State, error) {
 	return LoadState(legacy)
 }
 
-var stateFile = sessionsync.StateFile[State]{
-	Name:  "Hermes",
-	New:   func() *State { return &State{Version: StateVersion, Sessions: map[string]*Cursor{}} },
-	Valid: func(s *State) bool { return s.Version == StateVersion && s.Sessions != nil },
-	Stamp: func(s *State) { s.Version = StateVersion },
+// CursorFile is the collector's cursor file; StatePath names it per Hermes home.
+var CursorFile = sessionsync.StateFile[State]{
+	Name:          asymptoteobserve.HarnessDisplayName(Harness),
+	StateLocation: sessionsync.StateLocation{File: "hermes.json", SystemFile: "hermes-state.json"},
+	New:           func() *State { return &State{Version: StateVersion, Sessions: map[string]*Cursor{}} },
+	Valid:         func(s *State) bool { return s.Version == StateVersion && s.Sessions != nil },
+	Stamp:         func(s *State) { s.Version = StateVersion },
 }
 
-func LoadState(path string) (*State, error) { return stateFile.Load(path) }
+func LoadState(path string) (*State, error) { return CursorFile.Load(path) }
 
-func (s *State) Save(path string) error { return stateFile.Save(path, s) }
+func (s *State) Save(path string) error { return CursorFile.Save(path, s) }
 
-func (s *State) cursor(sessionID string) *Cursor {
-	if s.Sessions == nil {
-		s.Sessions = map[string]*Cursor{}
-	}
-	cursor := s.Sessions[sessionID]
-	if cursor == nil {
-		cursor = &Cursor{}
-		s.Sessions[sessionID] = cursor
-	}
-	return cursor
+// Collected reports whether the cursor has written session through lastMessageID, the store's
+// last message for it, session.started included, and has seen the session end if it has ended.
+func (s *State) Collected(session Session, lastMessageID int64) bool {
+	c := s.Sessions[session.ID]
+	return c != nil && c.Started && c.LastMessageID >= lastMessageID && (session.EndedAtMS == 0 || c.EndedAtMS == session.EndedAtMS)
 }
 
 func CollectOnce(opts CollectOptions) (summary Summary, err error) {
@@ -239,15 +216,15 @@ func CollectOnce(opts CollectOptions) (summary Summary, err error) {
 	if err != nil {
 		return summary, err
 	}
-	opts.guard = sessionsync.NewRetentionGuard(opts.Print, opts.Write)
+	opts.GuardRetention()
 	res, err := sessionsync.Sweep[Session, State]{
-		State:      stateFile,
+		State:      CursorFile,
 		StatePath:  opts.StatePath,
 		Load:       func() (*State, error) { return LoadStateSeeded(opts.StatePath, opts.LegacyStatePath) },
 		SweepEmpty: true,
 		Since:      opts.Since,
 		Modified:   func(r Session) int64 { return max(r.StartedAtMS, r.EndedAtMS, r.LastMessageAtMS) },
-		Label:      func(s Session) string { return "Hermes session " + s.ID },
+		Label:      func(s Session) string { return CursorFile.Name + " session " + s.ID },
 		Prepare: func(state *State, sessions []Session) error {
 			if err := assignEventIDHomes(SessionHomesPath(opts.StatePath), canonicalHome(filepath.Dir(store.Path())), sessions, state); err != nil {
 				return fmt.Errorf("assign Hermes event id homes: %w", err)
@@ -257,14 +234,14 @@ func CollectOnce(opts CollectOptions) (summary Summary, err error) {
 		Collect: func(state *State, session Session) (bool, error) {
 			return collectSession(store, session, state, opts, &summary)
 		},
-		Sink: opts.sink(),
+		Sink: opts.Sink(),
 	}.Run(sessions)
 	summary.Sessions, summary.SessionsChanged, summary.Errors, summary.Retention = res.Listed, res.Changed, res.Errors, res.Retention
 	return summary, err
 }
 
 func collectSession(store *Store, session Session, state *State, opts CollectOptions, summary *Summary) (bool, error) {
-	cursor := state.cursor(session.ID)
+	cursor := sessionsync.Cursor(&state.Sessions, session.ID)
 	messages, err := store.ReadMessages(session.ID, cursor.LastMessageID)
 	if err != nil {
 		return false, err
@@ -292,8 +269,9 @@ func collectSession(store *Store, session Session, state *State, opts CollectOpt
 		updateCursorTotals(cursor, session)
 		return false, nil
 	}
+	sink := opts.Sink()
 	for written, item := range mapped {
-		if err := opts.sink().Emit(item.Event); err != nil {
+		if err := sink.Emit(item.Event); err != nil {
 			// A spent budget or a full retention window is a planned stop, not a failure, and the
 			// next sweep resumes where it left off: move the cursor past every message whose events
 			// are all on disk. Without that, a session larger than one budget was written again
@@ -398,10 +376,6 @@ func updateCursorTotals(cursor *Cursor, session Session) {
 	if session.EndedAtMS > 0 && cursor.EndedAtMS == 0 {
 		cursor.EndedAtMS = session.EndedAtMS
 	}
-}
-
-func (o CollectOptions) sink() sessionsync.Sink {
-	return sessionsync.Sink{Print: o.Print, Out: o.Out, Write: o.Write, Log: writer.Options{Path: o.LogPath, UserMode: o.UserMode, RotateSize: o.RotateBytes, Budget: o.Budget, Guard: o.guard}}
 }
 
 type Store struct {
@@ -781,7 +755,7 @@ func (m *mapper) mapSession() {
 	if m.cursor.Started {
 		return
 	}
-	ev := m.base(m.session.StartedAtMS, "session.started", "session", schema.SeverityInfo, "Hermes session started")
+	ev := m.base(m.session.StartedAtMS, "session.started", schema.SeverityInfo, "Hermes session started")
 	ev.Raw = map[string]interface{}{"hermes": map[string]interface{}{
 		"source":            m.session.Source,
 		"title":             m.session.Title,
@@ -794,7 +768,7 @@ func (m *mapper) mapSessionEnd() {
 	if m.session.EndedAtMS == 0 || m.cursor.EndedAtMS == m.session.EndedAtMS {
 		return
 	}
-	ev := m.base(m.session.EndedAtMS, "session.ended", "session", schema.SeverityInfo, "Hermes session ended")
+	ev := m.base(m.session.EndedAtMS, "session.ended", schema.SeverityInfo, "Hermes session ended")
 	ev.Raw = map[string]interface{}{"hermes": map[string]interface{}{
 		"end_reason": m.session.EndReason,
 	}}
@@ -802,27 +776,16 @@ func (m *mapper) mapSessionEnd() {
 }
 
 func (m *mapper) mapUsage() {
-	usage := &schema.GenAIUsageInfo{}
-	if delta := m.session.InputTokens - m.cursor.InputTokens; delta > 0 {
-		usage.InputTokens = &delta
-	}
-	if delta := m.session.OutputTokens - m.cursor.OutputTokens; delta > 0 {
-		usage.OutputTokens = &delta
-	}
-	if delta := m.session.CacheReadTokens - m.cursor.CacheReadTokens; delta > 0 {
-		usage.CacheRead = &schema.GenAIUsageCacheReadInfo{InputTokens: &delta}
-	}
-	if delta := m.session.CacheWriteTokens - m.cursor.CacheWriteTokens; delta > 0 {
-		usage.CacheCreation = &schema.GenAIUsageCacheCreationInfo{InputTokens: &delta}
-	}
-	if delta := m.session.ReasoningTokens - m.cursor.ReasoningTokens; delta > 0 {
-		usage.Reasoning = &schema.GenAIUsageReasoningInfo{OutputTokens: &delta}
-	}
 	cost := sessionCost(m.session)
-	if delta := cost - m.cursor.CostUSD; delta > 0 {
-		usage.CostUSD = &delta
-	}
-	if usage.InputTokens == nil && usage.OutputTokens == nil && usage.CacheRead == nil && usage.CacheCreation == nil && usage.Reasoning == nil && usage.CostUSD == nil {
+	usage := asymptoteobserve.NewUsage(
+		m.session.InputTokens-m.cursor.InputTokens,
+		m.session.OutputTokens-m.cursor.OutputTokens,
+		m.session.CacheReadTokens-m.cursor.CacheReadTokens,
+		m.session.CacheWriteTokens-m.cursor.CacheWriteTokens,
+		m.session.ReasoningTokens-m.cursor.ReasoningTokens,
+		cost-m.cursor.CostUSD,
+	)
+	if usage == nil {
 		return
 	}
 	ts := m.session.EndedAtMS
@@ -841,8 +804,8 @@ func (m *mapper) mapUsage() {
 	if ts == 0 {
 		ts = time.Now().UnixMilli()
 	}
-	ev := m.base(ts, "token.usage", "metric", schema.SeverityInfo, "Hermes token usage")
-	ev.GenAI = m.withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) { genAI.Usage = usage })
+	ev := m.base(ts, "token.usage", schema.SeverityInfo, "Hermes token usage")
+	ev.GenAI = jsonmap.WithGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) { genAI.Usage = usage })
 	ev.Raw = map[string]interface{}{"hermes": map[string]interface{}{
 		"token_source": "session_totals_delta",
 		"cost_status":  m.session.CostStatus,
@@ -872,37 +835,35 @@ func (m *mapper) mapMessage(message Message) {
 	switch role {
 	case "user":
 		if text := strings.TrimSpace(message.Content); text != "" {
-			ev := m.base(message.TimestampMS, "prompt.submitted", "prompt", schema.SeverityInfo, "Hermes prompt submitted")
+			ev := m.base(message.TimestampMS, "prompt.submitted", schema.SeverityInfo, "Hermes prompt submitted")
 			ev.Prompt = &schema.PromptInfo{Text: text}
-			ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
+			ev.Content = asymptoteobserve.ContentMarker(text)
 			m.appendMessage(message, "prompt.submitted", ev)
-			if info, ok := asymptoteobserve.ParseHandoffMarker(text); ok {
-				link := m.base(message.TimestampMS, "session.handoff", "session", schema.SeverityInfo, "Session continued from a "+info.SourceHarness+" session")
-				link.Handoff = &info
+			if link, ok := asymptoteobserve.HandoffLink(ev, text); ok {
 				m.appendMessage(message, "prompt.submitted.handoff", link)
 			}
 		}
 	case "assistant":
 		for idx, text := range reasoningParts(message) {
-			ev := m.base(message.TimestampMS, "agent.reasoning", "session", schema.SeverityInfo, "Hermes agent reasoning")
-			ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
-			ev.GenAI = m.withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
-				genAI.Output = &schema.GenAIOutputInfo{Messages: []map[string]interface{}{{"role": "assistant", "content": text, "type": "reasoning"}}}
+			ev := m.base(message.TimestampMS, "agent.reasoning", schema.SeverityInfo, "Hermes agent reasoning")
+			ev.Content = asymptoteobserve.ContentMarker(text)
+			ev.GenAI = jsonmap.WithGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
+				genAI.Output = &schema.GenAIOutputInfo{Messages: asymptoteobserve.ReasoningOutputMessages(text)}
 			})
 			ev.Raw = map[string]interface{}{"hermes": map[string]interface{}{"reasoning_part": idx}}
 			m.appendMessage(message, fmt.Sprintf("reasoning.%d", idx), ev)
 		}
 		if text := strings.TrimSpace(message.Content); text != "" {
-			ev := m.base(message.TimestampMS, "agent.message", "agent", schema.SeverityInfo, "Hermes assistant message")
-			ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
-			ev.GenAI = m.withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
-				genAI.Output = &schema.GenAIOutputInfo{Messages: []map[string]interface{}{{"role": "assistant", "content": text}}}
+			ev := m.base(message.TimestampMS, "agent.message", schema.SeverityInfo, "Hermes assistant message")
+			ev.Content = asymptoteobserve.ContentMarker(text)
+			ev.GenAI = jsonmap.WithGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
+				genAI.Output = &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(text)}
 			})
 			m.appendMessage(message, "agent.message", ev)
 		}
 		for idx, call := range parseToolCalls(message.ToolCalls) {
 			m.calls[call.ID] = call
-			ev := m.toolEvent(message.TimestampMS, call, "tool.invoked", "tool", schema.SeverityInfo, "Hermes tool invoked")
+			ev := m.toolEvent(message.TimestampMS, call, "tool.invoked", schema.SeverityInfo, "Hermes tool invoked")
 			m.appendMessage(message, fmt.Sprintf("tool_call.%d", idx), ev)
 		}
 	case "tool":
@@ -920,54 +881,61 @@ func (m *mapper) mapMessage(message Message) {
 
 func (m *mapper) mapToolResult(message Message, call toolCall) {
 	result := decodeJSONObject(message.Content)
+	command := asymptoteobserve.ToolCommandLine(call.Name, call.Arguments)
 	class := toolclass.Hermes.Classify(toolclass.Call{
 		Name:    call.Name,
-		Failed:  firstString(result, "error") != "" || boolArg(result, "error") || boolArg(result, "failed"),
-		Command: stringArg(call.Arguments, "command", "cmd") != "",
+		Failed:  strings.TrimSpace(jsonmap.FirstString(result, "error")) != "" || boolArg(result, "error") || boolArg(result, "failed"),
+		Command: command != "",
 	})
-	action := class.Action
-	ev := m.toolEvent(message.TimestampMS, call, action, class.Category, class.Severity, class.Message)
-	if output := firstString(result, "output", "stdout", "stderr", "result", "content"); output != "" {
-		ev.Content = asymptoteobserve.RetainedContent(output, asymptoteobserve.DefaultStringLimit)
+	ev := m.toolEvent(message.TimestampMS, call, class.Action, class.Severity, class.Message)
+	if output := jsonmap.FirstTextRaw(result, "output", "stdout", "stderr", "result", "content"); output != "" {
+		ev.Content = asymptoteobserve.ContentMarker(output)
 	}
-	switch action {
-	case "command.executed":
-		ev.Command = &schema.CommandInfo{Command: stringArg(call.Arguments, "command", "cmd")}
-		if output := firstString(result, "output", "stdout", "stderr", "result"); output != "" {
+	switch {
+	case class.Kind == toolclass.Command:
+		ev.Command = &schema.CommandInfo{Command: command}
+		if output := jsonmap.FirstTextRaw(result, "output", "stdout", "stderr", "result"); output != "" {
 			ev.Command.Output = output
 		}
-		if code, ok := intArg(result, "exit_code", "exitCode", "code"); ok {
+		if code, ok := exitCode(result); ok {
 			ev.Command.ExitCode = &code
 			if code != 0 {
 				ev.Error = &schema.ErrorInfo{Type: "command_failed"}
 			}
 		}
-	case "file.read", "file.created", "file.modified":
-		path := stringArg(call.Arguments, "path", "file_path", "target_path")
-		ev.File = &schema.FileInfo{Path: path, Operation: fileOperationForAction(action)}
-		if path != "" {
-			ev.File.Language = strings.TrimPrefix(filepath.Ext(path), ".")
-		}
-		if diff := firstString(call.Arguments, "diff", "patch"); diff != "" {
+	case class.Kind.IsFile():
+		path := asymptoteobserve.ToolPath(call.Arguments, hermesPathKeys...)
+		ev.File = &schema.FileInfo{Path: path, Operation: class.Kind.FileOperation(), Language: jsonmap.Language(path)}
+		if diff := jsonmap.FirstString(call.Arguments, "diff", "patch"); strings.TrimSpace(diff) != "" && !class.Failed {
 			ev.File.Diff = diff
-			ev.Content, ev.File.DiffHash, ev.File.DiffBytes = asymptoteobserve.RetainedDiff(diff, asymptoteobserve.DefaultStringLimit)
+			ev.Content, ev.File.DiffHash, ev.File.DiffBytes = asymptoteobserve.DiffMarker(diff)
 		}
-	case "mcp.tool_invoked":
-		ev.MCP = &schema.MCPInfo{Tool: call.Name}
+	case class.Kind == toolclass.MCP:
+		ev.MCP = class.MCP(call.Name)
 	}
-	if errorText := firstString(result, "error"); errorText != "" && ev.Error == nil {
+	if ev.Error == nil && strings.TrimSpace(jsonmap.FirstString(result, "error")) != "" {
 		ev.Error = &schema.ErrorInfo{Type: "tool_error"}
 	}
-	ev.Raw = mergeRaw(ev.Raw, map[string]interface{}{"hermes": map[string]interface{}{
-		"tool_result": result,
-	}})
+	ev.Raw = jsonmap.MergeRaw(ev.Raw, "hermes", map[string]interface{}{"tool_result": result})
 	m.appendMessage(message, "tool_result", ev)
 }
 
-func (m *mapper) base(timestampMS int64, action, category string, severity schema.Severity, message string) schema.Event {
+// hermesPathKeys are the argument names Hermes's file tools give their path.
+var hermesPathKeys = []string{"path", "file_path", "target_path"}
+
+// exitCode is a command result's exit code, from the first of Hermes's keys that holds an integer.
+func exitCode(result map[string]interface{}) (int, bool) {
+	for _, key := range []string{"exit_code", "exitCode", "code"} {
+		if n, ok := jsonmap.Int64(result[key]); ok {
+			return int(n), true
+		}
+	}
+	return 0, false
+}
+
+func (m *mapper) base(timestampMS int64, action string, severity schema.Severity, message string) schema.Event {
 	ev := schema.NewEvent(schema.NewEventOptions{
 		Action:   action,
-		Category: category,
 		Severity: severity,
 		Message:  message,
 		Origin:   schema.OriginLocal,
@@ -983,23 +951,23 @@ func (m *mapper) base(timestampMS int64, action, category string, severity schem
 	ev.Session = &schema.SessionInfo{ID: m.session.ID, WorkingDirectory: m.session.CWD}
 	if m.session.Model != "" {
 		ev.Model = asymptoteobserve.NormalizeModelName(m.session.Model)
-		ev.GenAI = m.withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
+		ev.GenAI = jsonmap.WithGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
 			genAI.Request = &schema.GenAIRequestInfo{Model: ev.Model}
 		})
 	}
 	return ev
 }
 
-func (m *mapper) toolEvent(timestampMS int64, call toolCall, action, category string, severity schema.Severity, message string) schema.Event {
-	ev := m.base(timestampMS, action, category, severity, message)
+func (m *mapper) toolEvent(timestampMS int64, call toolCall, action string, severity schema.Severity, message string) schema.Event {
+	ev := m.base(timestampMS, action, severity, message)
 	ev.Tool = &schema.ToolInfo{Name: call.Name}
-	if command := stringArg(call.Arguments, "command", "cmd"); command != "" {
+	if command := asymptoteobserve.ToolCommandLine(call.Name, call.Arguments); command != "" {
 		ev.Tool.Command = command
 	}
-	if path := stringArg(call.Arguments, "path", "file_path", "target_path"); path != "" {
+	if path := asymptoteobserve.ToolPath(call.Arguments, hermesPathKeys...); path != "" {
 		ev.Tool.Path = path
 	}
-	ev.GenAI = m.withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
+	ev.GenAI = jsonmap.WithGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
 		genAI.Operation = &schema.GenAIOperationInfo{Name: "execute_tool"}
 		genAI.Tool = &schema.GenAIToolInfo{
 			Name: call.Name,
@@ -1038,14 +1006,6 @@ func (m *mapper) emit(sourceMessageID, keyID int64, suffix string, ev schema.Eve
 	m.out = append(m.out, MappedEvent{SourceMessageID: sourceMessageID, Event: ev})
 }
 
-func (m *mapper) withGenAI(genAI *schema.GenAIInfo, edit func(*schema.GenAIInfo)) *schema.GenAIInfo {
-	if genAI == nil {
-		genAI = &schema.GenAIInfo{}
-	}
-	edit(genAI)
-	return genAI
-}
-
 func parseToolCalls(raw string) []toolCall {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -1057,35 +1017,22 @@ func parseToolCalls(raw string) []toolCall {
 	}
 	out := make([]toolCall, 0, len(items))
 	for _, item := range items {
-		id := firstString(item, "id", "call_id")
-		fn := asMap(item["function"])
-		name := firstString(item, "name", "tool_name")
+		id := jsonmap.FirstString(item, "id", "call_id")
+		fn := jsonmap.Map(item["function"])
+		name := jsonmap.FirstString(item, "name", "tool_name")
 		args := map[string]interface{}{}
 		if fn != nil {
-			name = asymptoteobserve.FirstNonEmpty(name, firstString(fn, "name"))
+			name = asymptoteobserve.FirstNonEmpty(name, jsonmap.FirstString(fn, "name"))
 			args = decodeArguments(fn["arguments"])
 		} else {
 			args = decodeArguments(item["arguments"])
 		}
 		if id == "" {
-			id = firstString(item, "tool_call_id")
+			id = jsonmap.FirstString(item, "tool_call_id")
 		}
 		out = append(out, toolCall{ID: id, Name: name, Arguments: args})
 	}
 	return out
-}
-
-func fileOperationForAction(action string) string {
-	switch action {
-	case "file.read":
-		return "read"
-	case "file.created":
-		return "create"
-	case "file.modified":
-		return "modify"
-	default:
-		return ""
-	}
 }
 
 func reasoningParts(message Message) []string {
@@ -1125,57 +1072,6 @@ func decodeJSONObject(raw string) map[string]interface{} {
 	return out
 }
 
-func asMap(value interface{}) map[string]interface{} {
-	if m, ok := value.(map[string]interface{}); ok {
-		return m
-	}
-	return nil
-}
-
-func stringArg(m map[string]interface{}, keys ...string) string {
-	return firstString(m, keys...)
-}
-
-func firstString(m map[string]interface{}, keys ...string) string {
-	for _, key := range keys {
-		switch v := m[key].(type) {
-		case string:
-			if strings.TrimSpace(v) != "" {
-				return v
-			}
-		case fmt.Stringer:
-			if strings.TrimSpace(v.String()) != "" {
-				return v.String()
-			}
-		case float64:
-			return strconv.FormatFloat(v, 'f', -1, 64)
-		case int:
-			return strconv.Itoa(v)
-		case int64:
-			return strconv.FormatInt(v, 10)
-		}
-	}
-	return ""
-}
-
-func intArg(m map[string]interface{}, keys ...string) (int, bool) {
-	for _, key := range keys {
-		switch v := m[key].(type) {
-		case float64:
-			return int(v), true
-		case int:
-			return v, true
-		case int64:
-			return int(v), true
-		case string:
-			if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil {
-				return n, true
-			}
-		}
-	}
-	return 0, false
-}
-
 func boolArg(m map[string]interface{}, keys ...string) bool {
 	for _, key := range keys {
 		v, ok := m[key].(bool)
@@ -1184,16 +1080,6 @@ func boolArg(m map[string]interface{}, keys ...string) bool {
 		}
 	}
 	return false
-}
-
-func mergeRaw(raw map[string]interface{}, next map[string]interface{}) map[string]interface{} {
-	if raw == nil {
-		raw = map[string]interface{}{}
-	}
-	for k, v := range next {
-		raw[k] = v
-	}
-	return raw
 }
 
 func secondsToMillis(value sql.NullFloat64) int64 {

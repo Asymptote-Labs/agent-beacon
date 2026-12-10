@@ -59,7 +59,7 @@ func recordRuntimeEnvelope(platform string, events func(input map[string]interfa
 	logger := newHookLogger(platform+"-event", platform, sessionID)
 	recorded := 0
 	for _, event := range envelopeEvents(platform, events, input, sessionID) {
-		if logger.EndpointEvent(event.action, event.category, event.severity, event.message, event.event) == nil && logging.EndpointLogConfigured() {
+		if logger.EndpointEvent(event.action, event.severity, event.message, event.event) == nil && logging.EndpointLogConfigured() {
 			recorded++
 		}
 	}

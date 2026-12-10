@@ -5,9 +5,10 @@ import (
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/config"
-	hookdiff "github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/diff"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/logging"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	hookdiff "github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/diff"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/toolclass"
 )
 
 // OpenHands payload readers and tool taxonomy.
@@ -48,74 +49,6 @@ import (
 
 const openHandsPlatform = "openhands"
 
-// openHandsCommandTools are the built-ins that execute a shell command.
-//
-// One entry, and the generic classifier in actionForTool would reach the same answer for it by
-// substring ("terminal"). It is stated anyway because this map is what the OpenHands taxonomy is
-// read from: a reader checking whether shell execution is captured should find the answer here,
-// not have to work out which generic substring rule happens to fire.
-var openHandsCommandTools = map[string]bool{
-	"terminal": true,
-}
-
-// openHandsFileEditorTools are the built-ins that multiplex several file operations onto one tool
-// name, selected by the action's `command` argument.
-//
-// They need their own set because a name alone cannot classify them. `file_editor` with
-// command="view" is a read and with command="str_replace" is a write, and both arrive as the same
-// tool_name -- so the generic classifier, which only ever sees the name, is wrong on one of the two
-// whichever way it answers. planning_file_editor is the same tool over plan files: its action and
-// observation subclass FileEditorAction and FileEditorObservation, so it takes the same commands
-// and reports the same fields.
-var openHandsFileEditorTools = map[string]bool{
-	"file_editor":          true,
-	"planning_file_editor": true,
-}
-
-// openHandsReadTools are the built-ins that read from the filesystem without changing it.
-//
-// `glob` and `grep` take a `path` that is a directory to search rather than a file that was read.
-// Recording that directory under file.path with operation "read" is the same shape Qwen Code's
-// `glob` and `grep_search` already produce, and it is the honest one: a search did happen, and the
-// directory is what it touched.
-var openHandsReadTools = map[string]bool{
-	"read_file":      true,
-	"list_directory": true,
-	"glob":           true,
-	"grep":           true,
-}
-
-// openHandsEditTools are the built-ins that create or modify a file under a name that says so.
-//
-// `edit` and `write_file` are the Gemini-compatible tool set OpenHands ships alongside its own
-// editor; they are not in the default preset, and they are here because a hook installed once
-// receives payloads from whatever tools the agent was configured with. Both report old_content and
-// new_content on the observation, so they take the same diff path file_editor does.
-//
-// `edit` is a short, generic name that an MCP server could also use. That is survivable rather
-// than ignored: openHandsToolAction asks whether the observation is an MCP result before it
-// consults this map, so a post-tool payload for an MCP `edit` is classified as MCP. A pre-tool
-// payload has no observation to ask, so it is classified as a file edit -- which is the same
-// exposure the Qwen taxonomy carries for its own `edit`, and it costs a category rather than a
-// missing event.
-var openHandsEditTools = map[string]bool{
-	"apply_patch": true,
-	"write_file":  true,
-	"edit":        true,
-}
-
-// openHandsMCPObservationKind is the `kind` discriminator on an MCP tool result.
-//
-// OpenHands does not prefix MCP tool names -- an MCP tool is called by whatever name its server
-// gave it -- so the generic MCP detection, which looks for "mcp" in the tool name or for an
-// mcp_* argument, sees nothing. The observation is what says so: every tool result is a pydantic
-// dump carrying `kind` set to its model class name, and an MCP call returns MCPToolObservation.
-//
-// Matched exactly rather than by substring because `kind` is a class name from a closed set, not
-// free text; a substring rule here would claim any future observation class whose name merely
-// contained these letters.
-const openHandsMCPObservationKind = "MCPToolObservation"
-
 // openHandsWorkingDir resolves the directory the agent is working in.
 //
 // The payload field is `working_dir`, which the shared resolveCwd does not read. The environment
@@ -143,98 +76,6 @@ func openHandsWorkingDir(input map[string]interface{}) string {
 // nothing to do with OpenHands.
 func openHandsPrompt(input map[string]interface{}) string {
 	return getFirstStr(input, "message")
-}
-
-// openHandsIsMCPToolCall reports whether a tool result came back from an MCP server.
-func openHandsIsMCPToolCall(toolResponse map[string]interface{}) bool {
-	return firstToolString(toolResponse, "kind") == openHandsMCPObservationKind
-}
-
-// openHandsFileEditorCommand reads which operation a file_editor call performed.
-//
-// Both sides are consulted because they answer at different times: the action carries `command` on
-// PreToolUse, where there is no observation yet, and the observation echoes it on PostToolUse. The
-// action is preferred so that the two phases classify the same call the same way.
-//
-// Only ever called for the tools in openHandsFileEditorTools. `command` means something entirely
-// different on a terminal action -- it is the shell command -- and reading it for any other tool
-// would classify a shell string as an editor operation.
-func openHandsFileEditorCommand(toolInput, toolResponse map[string]interface{}) string {
-	return strings.ToLower(firstToolStringAcross(
-		[]map[string]interface{}{toolInput, toolResponse}, "command"))
-}
-
-// openHandsToolAction maps an OpenHands tool call onto an endpoint event action, or returns "" to
-// let the generic classifier decide.
-//
-// Returning "" rather than a default is what keeps the tools with no filesystem or shell meaning
-// -- think, finish, task_tracker, the browser set, invoke_skill, ask_oracle -- on the shared path,
-// where the tool.invoked fallback is already the right answer for them.
-//
-// MCP is asked first because an MCP tool's name is chosen by whoever wrote the server and can
-// collide with any built-in id in the maps below. A tool result that says it came from MCP is a
-// statement by the runtime; a name that happens to match is a coincidence.
-func openHandsToolAction(toolName string, toolInput, toolResponse map[string]interface{}) string {
-	if openHandsIsMCPToolCall(toolResponse) {
-		return "mcp.tool_invoked"
-	}
-	lower := strings.ToLower(strings.TrimSpace(toolName))
-	switch {
-	case openHandsFileEditorTools[lower]:
-		switch openHandsFileEditorCommand(toolInput, toolResponse) {
-		case "view":
-			return "file.read"
-		case "create", "str_replace", "insert", "undo_edit":
-			return "file.modified"
-		default:
-			// A file_editor call whose command did not arrive, or is one this build has not seen.
-			// tool.invoked says a tool ran and nothing about what it did to the file, which is
-			// exactly what is known. Falling through to the generic classifier instead would let
-			// the substring rules answer from the tool's name, and the name is what cannot
-			// distinguish a view from a write on this runtime.
-			return "tool.invoked"
-		}
-	case openHandsCommandTools[lower]:
-		return "command.executed"
-	case openHandsReadTools[lower]:
-		return "file.read"
-	case openHandsEditTools[lower]:
-		return "file.modified"
-	default:
-		return ""
-	}
-}
-
-// openHandsFileOperation is the `file.operation` value for an OpenHands tool, or "" to fall
-// through to the generic reader.
-//
-// Separate from openHandsToolAction, as the Qwen pair is, because the two answer different
-// questions and disagree in both directions on this runtime. The generic fileOperation matches
-// substrings, so `file_editor` reads as an edit whatever command it ran -- a view would carry
-// operation "modify" -- while `apply_patch` matches "patch" and gets the right answer by accident.
-func openHandsFileOperation(toolName string, toolInput, toolResponse map[string]interface{}) string {
-	lower := strings.ToLower(strings.TrimSpace(toolName))
-	switch {
-	case openHandsFileEditorTools[lower]:
-		switch openHandsFileEditorCommand(toolInput, toolResponse) {
-		case "view":
-			return "read"
-		case "create":
-			return "create"
-		case "str_replace", "insert", "undo_edit":
-			return "modify"
-		default:
-			return ""
-		}
-	case openHandsReadTools[lower]:
-		return "read"
-	case lower == "write_file":
-		return "create"
-	case openHandsEditTools[lower]:
-		return "modify"
-	default:
-		return ""
-	}
 }
 
 // openHandsToolFailed reports whether a tool result describes a failure.
@@ -293,17 +134,14 @@ func openHandsObservationText(toolResponse map[string]interface{}) string {
 	return out.String()
 }
 
-// applyOpenHandsToolResult attaches what the shared toolEventWithResponse cannot reach: the
-// operation an editor call performed, and a shell command's exit code and output.
+// applyOpenHandsToolResult attaches what the shared toolEventWithResponse cannot reach: a shell
+// command's exit code and output.
 //
 // The exit code and output live on the observation rather than in the tool's arguments, which is
 // where toolEventWithResponse looks for the command itself, so without this a terminal event
 // records what was run and nothing about how it went.
 func applyOpenHandsToolResult(event *asymptoteobserve.Event, toolName string, toolInput, toolResponse map[string]interface{}) {
-	if operation := openHandsFileOperation(toolName, toolInput, toolResponse); operation != "" && event.File != nil {
-		event.File.Operation = operation
-	}
-	if !openHandsCommandTools[strings.ToLower(strings.TrimSpace(toolName))] {
+	if hookToolKind(toolName, toolInput, toolResponse) != toolclass.Command {
 		return
 	}
 	// exit_code is optional on the observation and null while a command is still running or was
@@ -318,7 +156,7 @@ func applyOpenHandsToolResult(event *asymptoteobserve.Event, toolName string, to
 		// there is output to describe -- and it is not overwritten, because a caller that already
 		// retained something (a diff) has the more specific claim.
 		if event.Content == nil {
-			event.Content = retainedContent(output)
+			event.Content = asymptoteobserve.ContentMarker(output)
 		}
 	}
 }
@@ -346,25 +184,21 @@ func parseOpenHandsEdits(input map[string]interface{}, logger *logging.Logger) [
 		return nil
 	}
 
-	lower := strings.ToLower(strings.TrimSpace(toolName))
-	switch {
-	case lower == "apply_patch":
+	if strings.EqualFold(strings.TrimSpace(toolName), "apply_patch") {
 		return openHandsPatchEdits(input, toolName, toolResponse, logger)
-	case openHandsFileEditorTools[lower], openHandsEditTools[lower]:
-		if openHandsToolAction(toolName, toolInput, toolResponse) != "file.modified" {
-			return nil
-		}
-		path := firstToolStringAcross(
-			[]map[string]interface{}{toolResponse, toolInput}, "path", "file_path")
-		oldContent := firstToolString(toolResponse, "old_content")
-		newContent := firstToolString(toolResponse, "new_content")
-		if edit := openHandsContentEdit(input, toolName, path, oldContent, newContent, logger); edit != nil {
-			return []*evaluationParams{edit}
-		}
-		return nil
-	default:
+	}
+	kind := hookToolKind(toolName, toolInput, toolResponse)
+	if !writesContent(kind) {
 		return nil
 	}
+	path := firstToolStringAcross(
+		[]map[string]interface{}{toolResponse, toolInput}, "path", "file_path")
+	oldContent := firstToolString(toolResponse, "old_content")
+	newContent := firstToolString(toolResponse, "new_content")
+	if edit := openHandsContentEdit(input, toolName, path, oldContent, newContent, kind, logger); edit != nil {
+		return []*evaluationParams{edit}
+	}
+	return nil
 }
 
 // openHandsPatchEdits reads the per-file changes an apply_patch call committed.
@@ -396,7 +230,7 @@ func openHandsPatchEdits(input map[string]interface{}, toolName string, toolResp
 			input, toolName, target,
 			firstToolString(change, "old_content"),
 			firstToolString(change, "new_content"),
-			logger)
+			toolclass.FileModified, logger)
 		if edit != nil {
 			edits = append(edits, edit)
 		}
@@ -406,7 +240,7 @@ func openHandsPatchEdits(input map[string]interface{}, toolName string, toolResp
 
 // openHandsContentEdit builds one recordable edit from a path and the file's content on either
 // side of it, or nil when there is nothing to record.
-func openHandsContentEdit(input map[string]interface{}, toolName, path, oldContent, newContent string, logger *logging.Logger) *evaluationParams {
+func openHandsContentEdit(input map[string]interface{}, toolName, path, oldContent, newContent string, kind toolclass.Kind, logger *logging.Logger) *evaluationParams {
 	path = hookdiff.NormalizePath(path)
 	if path == "" {
 		return nil
@@ -425,5 +259,6 @@ func openHandsContentEdit(input map[string]interface{}, toolName, path, oldConte
 		toolName:  toolName,
 		filePath:  path,
 		diffStr:   diffStr,
+		kind:      kind,
 	}
 }

@@ -3,13 +3,14 @@ package openclawsession
 import (
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/toolclass"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/diff"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonmap"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/toolclass"
 )
 
 type MappedEvent struct {
@@ -62,10 +63,9 @@ func (m *mapper) consume(record Record) {
 	}
 }
 
-func (m *mapper) base(record Record, action, category string, severity schema.Severity, message string) schema.Event {
+func (m *mapper) base(record Record, action string, severity schema.Severity, message string) schema.Event {
 	ev := schema.NewEvent(schema.NewEventOptions{
 		Action:   action,
-		Category: category,
 		Severity: severity,
 		Fidelity: schema.FidelityObserved,
 		Message:  message,
@@ -86,7 +86,7 @@ func (m *mapper) base(record Record, action, category string, severity schema.Se
 }
 
 func (m *mapper) emitSessionStarted(record Record) {
-	ev := m.base(record, "session.started", "session", schema.SeverityInfo, "OpenClaw session started")
+	ev := m.base(record, "session.started", schema.SeverityInfo, "OpenClaw session started")
 	ev.Raw = mergeRaw(ev.Raw, record.Raw)
 	m.append(record, "session.started", ev)
 }
@@ -96,15 +96,13 @@ func (m *mapper) emitPrompt(record Record) {
 	if text == "" {
 		return
 	}
-	ev := m.base(record, "prompt.submitted", "prompt", schema.SeverityInfo, "OpenClaw prompt submitted")
+	ev := m.base(record, "prompt.submitted", schema.SeverityInfo, "OpenClaw prompt submitted")
 	ev.Prompt = &schema.PromptInfo{Text: text}
-	ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
+	ev.Content = asymptoteobserve.ContentMarker(text)
 	ev.GenAI = &schema.GenAIInfo{Input: &schema.GenAIInputInfo{Messages: asymptoteobserve.TextInputMessages(text)}}
 	ev.Raw = mergeRaw(ev.Raw, record.Raw)
 	m.append(record, "prompt", ev)
-	if info, ok := asymptoteobserve.ParseHandoffMarker(text); ok {
-		link := m.base(record, "session.handoff", "session", schema.SeverityInfo, "Session continued from a "+info.SourceHarness+" session")
-		link.Handoff = &info
+	if link, ok := asymptoteobserve.HandoffLink(ev, text); ok {
 		m.append(record, "prompt.handoff", link)
 	}
 }
@@ -114,9 +112,9 @@ func (m *mapper) emitAgentMessage(record Record) {
 	if text == "" {
 		return
 	}
-	ev := m.base(record, "agent.message", "session", schema.SeverityInfo, "OpenClaw agent message")
+	ev := m.base(record, "agent.message", schema.SeverityInfo, "OpenClaw agent message")
 	ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(text)}}
-	ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
+	ev.Content = asymptoteobserve.ContentMarker(text)
 	ev.Raw = mergeRaw(ev.Raw, record.Raw)
 	m.append(record, "assistant", ev)
 }
@@ -126,19 +124,16 @@ func (m *mapper) emitReasoning(record Record) {
 	if text == "" {
 		return
 	}
-	ev := m.base(record, "agent.reasoning", "session", schema.SeverityInfo, "OpenClaw agent reasoning")
-	ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: []any{map[string]any{
-		"role":  "assistant",
-		"parts": []any{map[string]any{"type": "reasoning", "content": text}},
-	}}}}
-	ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
+	ev := m.base(record, "agent.reasoning", schema.SeverityInfo, "OpenClaw agent reasoning")
+	ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.ReasoningOutputMessages(text)}}
+	ev.Content = asymptoteobserve.ContentMarker(text)
 	ev.Raw = mergeRaw(ev.Raw, record.Raw)
 	m.append(record, "reasoning", ev)
 }
 
 func (m *mapper) emitToolCall(record Record) {
 	name := asymptoteobserve.FirstNonEmpty(record.ToolName, "unknown")
-	ev := m.base(record, "tool.invoked", "tool", schema.SeverityInfo, "OpenClaw tool invoked")
+	ev := m.base(record, "tool.invoked", schema.SeverityInfo, "OpenClaw tool invoked")
 	ev.Tool = &schema.ToolInfo{Name: name}
 	applyToolCall(&ev, name, record)
 	ev.Raw = mergeRaw(ev.Raw, record.Raw)
@@ -148,18 +143,16 @@ func (m *mapper) emitToolCall(record Record) {
 func (m *mapper) emitToolResult(record Record) {
 	name := asymptoteobserve.FirstNonEmpty(record.ToolName, "unknown")
 	class := toolclass.OpenClaw.Classify(toolclass.Call{Name: name, Failed: record.Status == "error" || record.Status == "failed" || record.Status == "failure"})
-	ev := m.base(record, class.Action, class.Category, class.Severity, class.Message)
+	ev := m.base(record, class.Action, class.Severity, class.Message)
 	ev.Tool = &schema.ToolInfo{Name: name}
 	applyToolCall(&ev, name, record)
-	switch class.Category {
-	case "command":
+	switch {
+	case class.Kind == toolclass.Command:
 		applyCommand(&ev, record)
-	case "file":
-		applyFile(&ev, name, record)
-	case "mcp":
-		// toolclass.OpenClaw files a call under mcp only when its name splits.
-		server, tool, _ := asymptoteobserve.SplitOpenClawMCPToolName(name)
-		ev.MCP = &schema.MCPInfo{Server: server, Tool: tool}
+	case class.Kind.IsFile():
+		applyFile(&ev, name, record, class)
+	case class.Kind == toolclass.MCP:
+		ev.MCP = class.MCP(name)
 	}
 	if record.Status == "error" || record.Status == "failed" || record.Status == "failure" {
 		ev.Error = &schema.ErrorInfo{Type: "tool_error"}
@@ -169,13 +162,13 @@ func (m *mapper) emitToolResult(record Record) {
 }
 
 func (m *mapper) emitContext(record Record) {
-	ev := m.base(record, "session.context", "session", schema.SeverityInfo, "OpenClaw runtime context injected")
+	ev := m.base(record, "session.context", schema.SeverityInfo, "OpenClaw runtime context injected")
 	ev.Raw = mergeRaw(ev.Raw, record.Raw)
 	m.append(record, "context", ev)
 }
 
 func (m *mapper) emitError(record Record) {
-	ev := m.base(record, "session.error", "session", schema.SeverityHigh, "OpenClaw session error")
+	ev := m.base(record, "session.error", schema.SeverityHigh, "OpenClaw session error")
 	ev.Error = &schema.ErrorInfo{Type: asymptoteobserve.FirstNonEmpty(record.Content, "session_error")}
 	ev.Raw = mergeRaw(ev.Raw, record.Raw)
 	m.append(record, "error", ev)
@@ -185,32 +178,11 @@ func (m *mapper) emitUsage(record Record) {
 	if record.Tokens == nil {
 		return
 	}
-	usage := &schema.GenAIUsageInfo{}
-	if record.Tokens.Input > 0 {
-		v := record.Tokens.Input
-		usage.InputTokens = &v
-	}
-	if record.Tokens.Output > 0 {
-		v := record.Tokens.Output
-		usage.OutputTokens = &v
-	}
-	if record.Tokens.CacheRead > 0 {
-		v := record.Tokens.CacheRead
-		usage.CacheRead = &schema.GenAIUsageCacheReadInfo{InputTokens: &v}
-	}
-	if record.Tokens.CacheWrite > 0 {
-		v := record.Tokens.CacheWrite
-		usage.CacheCreation = &schema.GenAIUsageCacheCreationInfo{InputTokens: &v}
-	}
-	reasoning := firstNonZero(record.Tokens.Reasoning, record.Tokens.ReasoningTokens)
-	if reasoning > 0 {
-		v := reasoning
-		usage.Reasoning = &schema.GenAIUsageReasoningInfo{OutputTokens: &v}
-	}
-	if usage.InputTokens == nil && usage.OutputTokens == nil && usage.CacheRead == nil && usage.CacheCreation == nil && usage.Reasoning == nil {
+	usage := record.Tokens.genAI()
+	if usage == nil {
 		return
 	}
-	ev := m.base(record, "token.usage", "metric", schema.SeverityInfo, "OpenClaw token usage")
+	ev := m.base(record, "token.usage", schema.SeverityInfo, "OpenClaw token usage")
 	ev.GenAI = &schema.GenAIInfo{Usage: usage}
 	ev.Raw = mergeRaw(ev.Raw, record.Raw)
 	m.append(record, "usage", ev)
@@ -231,10 +203,10 @@ func applyToolCall(ev *schema.Event, name string, record Record) {
 	if ev.Tool == nil {
 		ev.Tool = &schema.ToolInfo{Name: name}
 	}
-	if path := argString(record.Args, "path", "file_path", "filePath", "target", "destination"); path != "" {
+	if path := asymptoteobserve.ToolPath(record.Args, "path", "file_path", "filePath", "target", "destination"); path != "" {
 		ev.Tool.Path = path
 	}
-	if command := argString(record.Args, "command", "cmd"); command != "" {
+	if command := asymptoteobserve.ToolCommandLine(name, record.Args); command != "" {
 		ev.Tool.Command = command
 	}
 }
@@ -247,7 +219,7 @@ func applyCommand(ev *schema.Event, record Record) {
 	info := &schema.CommandInfo{Command: command}
 	if out := outputString(record.Output); out != "" {
 		info.Output = out
-		ev.Content = asymptoteobserve.RetainedContent(out, asymptoteobserve.DefaultStringLimit)
+		ev.Content = asymptoteobserve.ContentMarker(out)
 	}
 	if code, ok := exitCode(record.Output); ok {
 		info.ExitCode = &code
@@ -255,42 +227,34 @@ func applyCommand(ev *schema.Event, record Record) {
 	ev.Command = info
 }
 
-func applyFile(ev *schema.Event, name string, record Record) {
+// applyFile fills a file tool's file block. A call that failed changed nothing, so it carries no
+// diff.
+func applyFile(ev *schema.Event, name string, record Record, class toolclass.Class) {
 	path := ""
 	if ev.Tool != nil {
 		path = ev.Tool.Path
 	}
-	operation := "modify"
-	switch ev.Event.Action {
-	case "file.read":
-		operation = "read"
-	case "file.created":
-		operation = "create"
-	}
-	file := &schema.FileInfo{Path: path, Operation: operation}
-	if path != "" {
-		file.Language = strings.TrimPrefix(filepath.Ext(path), ".")
-	}
-	if diff := diffText(name, record); diff != "" {
-		file.Diff = diff
-		ev.Content, file.DiffHash, file.DiffBytes = asymptoteobserve.RetainedDiff(diff, asymptoteobserve.DefaultStringLimit)
+	file := &schema.FileInfo{Path: path, Operation: class.Kind.FileOperation(), Language: jsonmap.Language(path)}
+	if text := diffText(name, path, record); text != "" && !class.Failed {
+		file.Diff = text
+		ev.Content, file.DiffHash, file.DiffBytes = asymptoteobserve.DiffMarker(text)
 	}
 	ev.File = file
 }
 
-func diffText(name string, record Record) string {
-	if value := argString(record.Args, "diff", "patch", "input"); value != "" && strings.EqualFold(name, "apply_patch") {
-		return value
-	}
-	if strings.EqualFold(name, "write") {
-		return argString(record.Args, "content")
-	}
-	if strings.EqualFold(name, "edit") {
-		old := argString(record.Args, "oldText", "old_string", "oldString")
-		newText := argString(record.Args, "newText", "new_string", "newString")
-		if old != "" || newText != "" {
-			return "- " + old + "\n+ " + newText + "\n"
-		}
+// diffText is the diff of an OpenClaw file call, built as the OpenClaw hook builds it so both
+// report one diff_hash for one call: apply_patch carries its patch, edit's oldText/newText pair is
+// a fragment of the file (diff.FromEditFragments), and write's whole content is a creation.
+func diffText(name, path string, record Record) string {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "apply_patch":
+		return jsonmap.FirstString(record.Args, "diff", "patch", "input")
+	case "edit":
+		return diff.FromEditFragments(path,
+			jsonmap.FirstString(record.Args, "oldText", "old_string", "oldString"),
+			jsonmap.FirstString(record.Args, "newText", "new_string", "newString"))
+	case "write":
+		return diff.FromContentChange(path, "", jsonmap.FirstString(record.Args, "content"))
 	}
 	return ""
 }
@@ -310,31 +274,9 @@ func openClawEventID(dedupID string) string {
 	return asymptoteobserve.NamespacedUUID(openClawIDNamespace, dedupID)
 }
 
+// mergeRaw merges fields into the event's openclaw block of raw.
 func mergeRaw(existing map[string]any, fields map[string]any) map[string]any {
-	if len(fields) == 0 {
-		return existing
-	}
-	if existing == nil {
-		existing = map[string]any{}
-	}
-	nested, ok := existing["openclaw"].(map[string]any)
-	if !ok {
-		nested = map[string]any{}
-	}
-	for key, value := range fields {
-		nested[key] = value
-	}
-	existing["openclaw"] = nested
-	return existing
-}
-
-func argString(args map[string]any, keys ...string) string {
-	for _, key := range keys {
-		if value := textFromAny(args[key]); value != "" {
-			return value
-		}
-	}
-	return ""
+	return jsonmap.MergeRaw(existing, "openclaw", fields)
 }
 
 func outputString(value any) string {

@@ -50,7 +50,7 @@ func zedCollectionStatus(store *zedsession.Store) (TelemetryStatus, string) {
 		return TelemetryMissing, "Zed has written no agent threads on this machine"
 	}
 
-	state, err := zedsession.LoadState(zedsession.DefaultStatePath())
+	state, err := zedsession.LoadState(zedsession.CursorFile.Path(true))
 	if err != nil {
 		return TelemetryMisconfigured, "Zed collector state could not be read: " + err.Error()
 	}

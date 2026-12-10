@@ -91,5 +91,5 @@ func emitHermesApproval(logger *logging.Logger, input map[string]interface{}, se
 		event.Tool = &asymptoteobserve.ToolInfo{Name: "terminal", Command: command}
 	}
 	action := setEventApproval(event, decision, description)
-	emitEndpointEvent(logger, action, "approval", "info", message, input, event)
+	emitEndpointEvent(logger, action, "info", message, input, event)
 }

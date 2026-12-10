@@ -230,16 +230,3 @@ func TestSetDiffWithoutADiffWritesNoContentMarker(t *testing.T) {
 		t.Fatal("file metadata should still be recorded without a diff")
 	}
 }
-
-func TestRetainedContentUsesTheHookWritersLimit(t *testing.T) {
-	// The hook writer cuts retained text at DefaultStringLimit, so that is the limit
-	// "truncated" has to mean on this path.
-	short := strings.Repeat("z", asymptoteobserve.DefaultStringLimit)
-	if content := retainedContent(short); content.Truncated {
-		t.Fatalf("text at the limit should not be marked truncated: %#v", content)
-	}
-	long := strings.Repeat("z", asymptoteobserve.DefaultStringLimit+1)
-	if content := retainedContent(long); !content.Truncated {
-		t.Fatalf("text over the limit should be marked truncated: %#v", content)
-	}
-}

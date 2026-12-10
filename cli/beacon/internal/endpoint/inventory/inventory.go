@@ -25,6 +25,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/launchpkg"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonmap"
 )
 
 const (
@@ -300,7 +301,7 @@ func withoutProjectScope(items []candidate, wd string) []candidate {
 }
 
 func filterCandidates(items []candidate, runtimes []string) []candidate {
-	allowed := runtimeSet(runtimes)
+	allowed := RuntimeSet(runtimes)
 	if len(allowed) == 0 {
 		return items
 	}
@@ -313,14 +314,16 @@ func filterCandidates(items []candidate, runtimes []string) []candidate {
 	return out
 }
 
-func runtimeSet(runtimes []string) map[string]bool {
+// RuntimeSet is a configured runtime filter as canonical names, nil for no filter, so a filter
+// written with any spelling of a runtime (vscode, claude) selects the rows inventory names
+// canonically.
+func RuntimeSet(runtimes []string) map[string]bool {
 	if len(runtimes) == 0 {
 		return nil
 	}
 	out := map[string]bool{}
 	for _, runtime := range runtimes {
-		runtime = strings.TrimSpace(runtime)
-		if runtime != "" {
+		if runtime = asymptoteobserve.NormalizeHarnessName(runtime); runtime != "" {
 			out[runtime] = true
 		}
 	}
@@ -429,10 +432,10 @@ func antigravityCandidates(home, wd string) []candidate {
 
 func vscodeCandidates(home, wd string) []candidate {
 	return []candidate{
-		{runtime: "vscode", path: vscodeUserSettingsPath(home), scope: ScopeUser, format: formatJSON, kind: KindNativeConfig},
-		{runtime: "vscode", path: filepath.Join(wd, ".vscode", "settings.json"), scope: ScopeProject, format: formatJSON, kind: KindNativeConfig},
-		{runtime: "vscode", path: filepath.Join(home, ".copilot", "hooks", "beacon.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
-		{runtime: "vscode", path: filepath.Join(wd, ".github", "hooks", "beacon.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
+		{runtime: asymptoteobserve.HarnessVSCodeCopilot, path: vscodeUserSettingsPath(home), scope: ScopeUser, format: formatJSON, kind: KindNativeConfig},
+		{runtime: asymptoteobserve.HarnessVSCodeCopilot, path: filepath.Join(wd, ".vscode", "settings.json"), scope: ScopeProject, format: formatJSON, kind: KindNativeConfig},
+		{runtime: asymptoteobserve.HarnessVSCodeCopilot, path: filepath.Join(home, ".copilot", "hooks", "beacon.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
+		{runtime: asymptoteobserve.HarnessVSCodeCopilot, path: filepath.Join(wd, ".github", "hooks", "beacon.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
 	}
 }
 
@@ -1161,8 +1164,8 @@ func looksLikeServerDefinition(def map[string]interface{}) bool {
 }
 
 func serverFromDefinition(item candidate, name string, def map[string]interface{}, redaction string, co contentOptions) MCPServer {
-	command := firstString(def["command"])
-	url := firstString(def["url"])
+	command := jsonmap.String(def["command"])
+	url := jsonmap.String(def["url"])
 	envKeys := mapKeys(def["env"])
 	// Fingerprint the redacted definition, not the raw one. The raw block is where an MCP server's
 	// API token actually lives (`env: {GITHUB_TOKEN: ghp_...}`), and this is the only field that
@@ -1203,7 +1206,7 @@ func serverFromDefinition(item candidate, name string, def map[string]interface{
 }
 
 func inferTransport(def map[string]interface{}, url, command string) string {
-	transport := strings.ToLower(firstString(def["transport"]))
+	transport := strings.ToLower(jsonmap.String(def["transport"]))
 	switch transport {
 	case TransportStdio, TransportHTTP, TransportSSE, TransportWebSocket:
 		return transport
@@ -1304,19 +1307,10 @@ func sliceLen(raw interface{}) int {
 	return len(values)
 }
 
-func firstString(raw interface{}) string {
-	switch typed := raw.(type) {
-	case string:
-		return typed
-	default:
-		return ""
-	}
-}
-
 func beaconManaged(item candidate, data []byte) bool {
 	text := string(data)
 	switch item.runtime {
-	case asymptoteobserve.HarnessClaudeCode, asymptoteobserve.HarnessCursor, asymptoteobserve.HarnessAntigravityCLI, "vscode", asymptoteobserve.HarnessFactory, asymptoteobserve.HarnessHermes, asymptoteobserve.HarnessDevinCLI, asymptoteobserve.HarnessDevinDesktop:
+	case asymptoteobserve.HarnessClaudeCode, asymptoteobserve.HarnessCursor, asymptoteobserve.HarnessAntigravityCLI, asymptoteobserve.HarnessVSCodeCopilot, asymptoteobserve.HarnessFactory, asymptoteobserve.HarnessHermes, asymptoteobserve.HarnessDevinCLI, asymptoteobserve.HarnessDevinDesktop:
 		if strings.Contains(text, "BEACON_ENDPOINT_MODE=1") {
 			return true
 		}
@@ -1440,7 +1434,7 @@ func beaconManaged(item candidate, data []byte) bool {
 	if item.runtime == asymptoteobserve.HarnessGeminiCLI && strings.Contains(text, "otlpEndpoint") && localEndpointText(text) {
 		return true
 	}
-	if item.runtime == "vscode" && strings.Contains(text, "github.copilot.chat.otel.otlpEndpoint") && localEndpointText(text) {
+	if item.runtime == asymptoteobserve.HarnessVSCodeCopilot && strings.Contains(text, "github.copilot.chat.otel.otlpEndpoint") && localEndpointText(text) {
 		return true
 	}
 	if item.runtime == asymptoteobserve.HarnessFactory {

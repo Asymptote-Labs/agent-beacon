@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/asymptote-labs/agent-beacon/gateway/internal/jsonscan"
 	"github.com/asymptote-labs/agent-beacon/gateway/llm"
 	"github.com/asymptote-labs/agent-beacon/gateway/llm/codec"
 )
@@ -26,7 +27,7 @@ func TestDecodeRequestMatchesFullDecode(t *testing.T) {
 		if err := decodeRequest([]byte(body), &got); err != nil {
 			t.Fatalf("%s: %v", body, err)
 		}
-		if err := json.Unmarshal([]byte(body), &want, decodeOptions); err != nil {
+		if err := json.Unmarshal([]byte(body), &want, jsonscan.DecodeOptions); err != nil {
 			t.Fatalf("%s: full decode: %v", body, err)
 		}
 		got.messages = nil // the walk's split of the messages, which no decode makes

@@ -2,12 +2,14 @@ package claudesession
 
 import (
 	"encoding/json"
-	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonmap"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/toolclass"
 )
 
 type MappedEvent struct {
@@ -151,13 +153,13 @@ func (m *mapper) consumeUser(record Record, emit bool) {
 		if !ok {
 			continue
 		}
-		switch stringValue(block["type"]) {
+		switch jsonmap.String(block["type"]) {
 		case "text":
-			if text := cleanUserText(stringValue(block["text"])); text != "" {
+			if text := cleanUserText(jsonmap.String(block["text"])); text != "" {
 				textParts = append(textParts, text)
 			}
 		case "tool_result":
-			if id := stringValue(block["tool_use_id"]); id != "" {
+			if id := jsonmap.String(block["tool_use_id"]); id != "" {
 				m.results[id] = block["content"]
 			}
 			if emit {
@@ -214,16 +216,16 @@ func (m *mapper) consumeAssistant(record Record, emit bool) {
 		if !ok {
 			continue
 		}
-		switch stringValue(block["type"]) {
+		switch jsonmap.String(block["type"]) {
 		case "thinking":
-			if text := strings.TrimSpace(firstString(block, "thinking", "text")); text != "" {
+			if text := strings.TrimSpace(jsonmap.FirstString(block, "thinking", "text")); text != "" {
 				reasoningParts = append(reasoningParts, text)
 			}
 		case "tool_use":
 			call := toolCall{
-				ID:    stringValue(block["id"]),
-				Name:  stringValue(block["name"]),
-				Input: mapValue(block["input"]),
+				ID:    jsonmap.String(block["id"]),
+				Name:  jsonmap.String(block["name"]),
+				Input: jsonmap.Map(block["input"]),
 			}
 			if call.ID != "" {
 				m.tools[call.ID] = call
@@ -333,10 +335,10 @@ func assistantText(entry Entry) string {
 	var parts []string
 	for _, raw := range blocks {
 		block, ok := raw.(map[string]interface{})
-		if !ok || stringValue(block["type"]) != "text" {
+		if !ok || jsonmap.String(block["type"]) != "text" {
 			continue
 		}
-		if text := strings.TrimSpace(stringValue(block["text"])); text != "" {
+		if text := strings.TrimSpace(jsonmap.String(block["text"])); text != "" {
 			parts = append(parts, text)
 		}
 	}
@@ -344,7 +346,7 @@ func assistantText(entry Entry) string {
 }
 
 func (m *mapper) emitSessionStarted(record Record) {
-	ev := m.base(record, "session.started", "session", schema.SeverityInfo, schema.FidelityObserved, "Claude Code session started")
+	ev := m.base(record, "session.started", schema.SeverityInfo, schema.FidelityObserved, "Claude Code session started")
 	ev.Raw = map[string]interface{}{"claude_session": m.raw(record)}
 	m.append(record, "session.started", ev)
 }
@@ -357,13 +359,13 @@ func (m *mapper) emitSkillListing(record Record, attachment map[string]interface
 	var names []string
 	listed, _ := attachment["names"].([]interface{})
 	for _, name := range listed {
-		names = append(names, stringValue(name))
+		names = append(names, jsonmap.String(name))
 	}
 	listing := asymptoteobserve.ParseSkillListing(asymptoteobserve.SystemContextSourceTranscript, toolResultText(attachment["content"]), names)
 	if len(listing.Entries) == 0 {
 		return
 	}
-	ev := m.base(record, "session.context", "session", schema.SeverityInfo, schema.FidelityObserved, "Claude Code skill listing exposed to the model")
+	ev := m.base(record, "session.context", schema.SeverityInfo, schema.FidelityObserved, "Claude Code skill listing exposed to the model")
 	listing.Apply(&ev, asymptoteobserve.DefaultStringLimit)
 	provenance := map[string]interface{}{"type": "skill_listing"}
 	for key, field := range map[string]string{"isInitial": "is_initial", "skillCount": "skill_count"} {
@@ -376,30 +378,28 @@ func (m *mapper) emitSkillListing(record Record, attachment map[string]interface
 }
 
 func (m *mapper) emitPrompt(record Record, text, messageID string) {
-	ev := m.base(record, "prompt.submitted", "prompt", schema.SeverityInfo, schema.FidelityObserved, "Prompt submitted to Claude Code")
+	ev := m.base(record, "prompt.submitted", schema.SeverityInfo, schema.FidelityObserved, "Prompt submitted to Claude Code")
 	ev.Prompt = &schema.PromptInfo{ID: m.promptID, Text: text, MessageID: messageID}
 	ev.Content = contentMarker(text)
-	ev.GenAI = mergeGenAI(ev.GenAI, &schema.GenAIInfo{Input: &schema.GenAIInputInfo{Messages: asymptoteobserve.TextInputMessages(text)}})
+	ev.GenAI = jsonmap.MergeGenAI(ev.GenAI, &schema.GenAIInfo{Input: &schema.GenAIInputInfo{Messages: asymptoteobserve.TextInputMessages(text)}})
 	m.append(record, "prompt", ev)
-	if info, ok := asymptoteobserve.ParseHandoffMarker(text); ok {
-		link := m.base(record, "session.handoff", "session", schema.SeverityInfo, schema.FidelityObserved, "Session continued from a "+info.SourceHarness+" session")
-		link.Handoff = &info
+	if link, ok := asymptoteobserve.HandoffLink(ev, text); ok {
 		m.append(record, "handoff", link)
 	}
 }
 
 func (m *mapper) emitAgentMessage(record Record, text string) {
-	ev := m.base(record, "agent.message", "agent", schema.SeverityInfo, schema.FidelityObserved, "Claude Code assistant message")
+	ev := m.base(record, "agent.message", schema.SeverityInfo, schema.FidelityObserved, "Claude Code assistant message")
 	ev.Content = contentMarker(text)
-	ev.GenAI = mergeGenAI(ev.GenAI, &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(text)}})
+	ev.GenAI = jsonmap.MergeGenAI(ev.GenAI, &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(text)}})
 	m.applyResponse(&ev, record.Entry)
 	m.append(record, "agent.message", ev)
 }
 
 func (m *mapper) emitAgentReasoning(record Record, text string) {
-	ev := m.base(record, "agent.reasoning", "agent", schema.SeverityInfo, schema.FidelityObserved, "Claude Code reasoning observed")
+	ev := m.base(record, "agent.reasoning", schema.SeverityInfo, schema.FidelityObserved, "Claude Code reasoning observed")
 	ev.Content = contentMarker(text)
-	ev.GenAI = mergeGenAI(ev.GenAI, &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.ReasoningOutputMessages(text)}})
+	ev.GenAI = jsonmap.MergeGenAI(ev.GenAI, &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.ReasoningOutputMessages(text)}})
 	m.applyResponse(&ev, record.Entry)
 	m.append(record, "agent.reasoning", ev)
 }
@@ -408,10 +408,9 @@ func (m *mapper) emitToolInvoked(record Record, block int, call toolCall) {
 	if call.Name == "" {
 		return
 	}
-	action, category := "tool.invoked", "tool"
-	ev := m.base(record, action, category, schema.SeverityInfo, schema.FidelityObserved, "Claude Code tool invocation observed")
+	ev := m.base(record, "tool.invoked", schema.SeverityInfo, schema.FidelityObserved, "Claude Code tool invocation observed")
 	ev.Tool = &schema.ToolInfo{Name: call.Name}
-	ev.GenAI = mergeGenAI(ev.GenAI, &schema.GenAIInfo{Tool: &schema.GenAIToolInfo{Name: call.Name, Call: &schema.GenAIToolCallInfo{ID: call.ID, Arguments: call.Input}}})
+	ev.GenAI = jsonmap.MergeGenAI(ev.GenAI, &schema.GenAIInfo{Tool: &schema.GenAIToolInfo{Name: call.Name, Call: &schema.GenAIToolCallInfo{ID: call.ID, Arguments: call.Input}}})
 	if command := asymptoteobserve.ToolCommandLine(call.Name, call.Input); command != "" {
 		ev.Tool.Command = command
 	}
@@ -419,73 +418,89 @@ func (m *mapper) emitToolInvoked(record Record, block int, call toolCall) {
 		ev.Tool.Path = path
 	}
 	// A call in the mcp__ namespace is MCP activity even when its name cannot say which server.
-	if asymptoteobserve.IsMCPToolName(call.Name) {
-		ev.Event.Action = "mcp.tool_invoked"
-		ev.Event.Category = "mcp"
-		if server, tool, ok := asymptoteobserve.SplitMCPToolName(call.Name); ok {
-			ev.MCP = &schema.MCPInfo{Server: server, Tool: tool}
-		}
+	if class := toolclass.Claude.Classify(toolclass.Call{Name: call.Name}); class.Kind == toolclass.MCP {
+		ev.Event.Action = class.Action
+		ev.MCP = class.MCP(call.Name)
 	}
-	m.append(record, "tool.invoked."+itoa(block), ev)
+	m.append(record, "tool.invoked."+strconv.Itoa(block), ev)
 }
 
 func (m *mapper) emitToolResult(record Record, block int, result map[string]interface{}) {
-	callID := stringValue(result["tool_use_id"])
+	callID := jsonmap.String(result["tool_use_id"])
 	call := m.tools[callID]
 	if call.ID == "" {
 		call.ID = callID
 	}
 	content := toolResultText(result["content"])
 	isError, _ := result["is_error"].(bool)
+	path := pathFromTool(call)
+	// The entry's toolUseResult is what the hook receives as tool_response: a Write's says whether
+	// it created the file or replaced one.
+	toolResult, _ := record.Entry.ToolUseResult.(map[string]interface{})
+	class := toolclass.Claude.Classify(toolclass.Call{Name: call.Name, Failed: isError, Path: path != "", Args: call.Input, Result: toolResult})
+	if class.Kind == toolclass.MCP {
+		// The call's own event recorded the MCP invocation (emitToolInvoked); its result reports
+		// that the call finished, and an mcp.tool_invoked here would name the same call twice.
+		class = toolclass.Claude.Of(toolclass.Tool, isError)
+	}
+	ev := m.base(record, class.Action, class.Severity, schema.FidelityObserved, claudeResultMessage(class))
+	ev.GenAI = toolResultGenAI(call, content)
 	switch {
-	case asymptoteobserve.IsShellCommandTool(call.Name):
+	case class.Kind == toolclass.Command:
 		command := asymptoteobserve.ToolCommandLine(call.Name, call.Input)
-		ev := m.base(record, "command.executed", "command", severityForError(isError), schema.FidelityObserved, "Claude Code command completed")
 		ev.Command = &schema.CommandInfo{Command: command, Output: content}
 		ev.Tool = &schema.ToolInfo{Name: call.Name, Command: command}
-		ev.GenAI = toolResultGenAI(call, content)
-		m.append(record, "tool.result."+itoa(block), ev)
-	case isFileTool(call):
-		ev := m.base(record, fileAction(call), "file", severityForError(isError), schema.FidelityObserved, "Claude Code file activity observed")
-		ev.File = &schema.FileInfo{Path: pathFromTool(call), Operation: fileOperation(call), Language: languageForPath(pathFromTool(call))}
-		ev.Tool = &schema.ToolInfo{Name: call.Name, Path: pathFromTool(call)}
-		ev.GenAI = toolResultGenAI(call, content)
-		m.append(record, "tool.result."+itoa(block), ev)
-	default:
-		action := "tool.completed"
-		if isError {
-			action = "tool.failed"
+	case class.Kind.IsFile():
+		ev.Tool = &schema.ToolInfo{Name: call.Name, Path: path}
+		if path != "" {
+			ev.File = &schema.FileInfo{Path: path, Operation: class.Kind.FileOperation(), Language: jsonmap.Language(path)}
 		}
-		ev := m.base(record, action, "tool", severityForError(isError), schema.FidelityObserved, "Claude Code tool completed")
+	default:
 		ev.Tool = &schema.ToolInfo{Name: call.Name}
-		ev.GenAI = toolResultGenAI(call, content)
-		m.append(record, "tool.result."+itoa(block), ev)
+	}
+	m.append(record, "tool.result."+strconv.Itoa(block), ev)
+}
+
+// claudeResultMessage is the message this collector has always written for a result it classifies
+// the same way, and the shared one for a call it now reads differently (a failed command or file
+// call, now tool.failed). A tool event's id names its message, so an unchanged call keeps its id.
+func claudeResultMessage(class toolclass.Class) string {
+	switch {
+	case class.Failed && class.Kind == toolclass.Tool:
+		return "Claude Code tool completed"
+	case class.Failed:
+		return class.Message
+	case class.Kind == toolclass.Command:
+		return "Claude Code command completed"
+	case class.Kind.IsFile():
+		return "Claude Code file activity observed"
+	default:
+		return class.Message
 	}
 }
 
 func (m *mapper) emitUsage(record Record, plan usagePlan) {
-	ev := m.base(record, "token.usage", "metric", schema.SeverityInfo, schema.FidelityObserved, "Claude Code token usage observed")
-	ev.GenAI = mergeGenAI(ev.GenAI, &schema.GenAIInfo{Usage: plan.usage})
+	ev := m.base(record, "token.usage", schema.SeverityInfo, schema.FidelityObserved, "Claude Code token usage observed")
+	ev.GenAI = jsonmap.MergeGenAI(ev.GenAI, &schema.GenAIInfo{Usage: plan.usage})
 	m.applyResponse(&ev, record.Entry)
 	m.emit(record, plan.coordinate, plan.retryFrom, ev)
 }
 
 func (m *mapper) emitSummary(record Record) {
-	summary := firstString(record.Entry.Message, "summary", "content")
+	summary := jsonmap.FirstString(record.Entry.Message, "summary", "content")
 	if summary == "" {
 		return
 	}
-	ev := m.base(record, "session.summary", "session", schema.SeverityInfo, schema.FidelityObserved, "Claude Code session summary observed")
+	ev := m.base(record, "session.summary", schema.SeverityInfo, schema.FidelityObserved, "Claude Code session summary observed")
 	ev.Content = contentMarker(summary)
 	ev.Raw = map[string]interface{}{"claude_session": map[string]interface{}{"summary": summary}}
 	m.append(record, "summary", ev)
 }
 
-func (m *mapper) base(record Record, action, category string, severity schema.Severity, fidelity, message string) schema.Event {
+func (m *mapper) base(record Record, action string, severity schema.Severity, fidelity, message string) schema.Event {
 	entry := record.Entry
 	ev := schema.NewEvent(schema.NewEventOptions{
 		Action:   action,
-		Category: category,
 		Severity: severity,
 		Fidelity: fidelity,
 		Message:  message,
@@ -512,11 +527,11 @@ func (m *mapper) base(record Record, action, category string, severity schema.Se
 	if branch := asymptoteobserve.FirstNonEmpty(entry.GitBranch, indexBranch(m.ref)); branch != "" {
 		ev.Branch = branch
 	}
-	if model := stringValue(entry.Message["model"]); model != "" {
+	if model := jsonmap.String(entry.Message["model"]); model != "" {
 		ev.Model = asymptoteobserve.NormalizeModelName(model)
 	}
 	if entry.IsSidechain || m.ref.IsSidechain {
-		ev.GenAI = mergeGenAI(ev.GenAI, &schema.GenAIInfo{Agent: m.agentInfo(entry)})
+		ev.GenAI = jsonmap.MergeGenAI(ev.GenAI, &schema.GenAIInfo{Agent: m.agentInfo(entry)})
 	}
 	// Orca's native Claude chat runs Claude Code with CLAUDE_CODE_ENTRYPOINT=orca, which the
 	// transcript records; its version is not there.
@@ -624,42 +639,42 @@ func (m *mapper) applyResponse(ev *schema.Event, entry Entry) {
 	if ev.GenAI == nil {
 		ev.GenAI = &schema.GenAIInfo{}
 	}
-	if id := asymptoteobserve.FirstNonEmpty(strings.TrimSpace(entry.RequestID), stringValue(entry.Message["id"])); id != "" {
-		ev.GenAI.Response = &schema.GenAIResponseInfo{ID: id, Model: stringValue(entry.Message["model"])}
+	if id := asymptoteobserve.FirstNonEmpty(strings.TrimSpace(entry.RequestID), jsonmap.String(entry.Message["id"])); id != "" {
+		ev.GenAI.Response = &schema.GenAIResponseInfo{ID: id, Model: jsonmap.String(entry.Message["model"])}
 	}
 }
 
 func contentMarker(text string) *schema.ContentInfo {
-	return asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
+	return asymptoteobserve.ContentMarker(text)
 }
 
 func usageFromMessage(message map[string]interface{}) *schema.GenAIUsageInfo {
-	raw := mapValue(message["usage"])
+	raw := jsonmap.Map(message["usage"])
 	if len(raw) == 0 {
 		return nil
 	}
 	usage := &schema.GenAIUsageInfo{}
-	if v, ok := int64Value(raw["input_tokens"]); ok {
+	if v, ok := jsonmap.Int64(raw["input_tokens"]); ok {
 		usage.InputTokens = &v
 	}
-	if v, ok := int64Value(raw["output_tokens"]); ok {
+	if v, ok := jsonmap.Int64(raw["output_tokens"]); ok {
 		usage.OutputTokens = &v
 	}
-	if v, ok := int64Value(firstValue(raw, "cache_creation_input_tokens", "cache_creation_tokens")); ok {
+	if v, ok := jsonmap.Int64(jsonmap.FirstPresent(raw, "cache_creation_input_tokens", "cache_creation_tokens")); ok {
 		// The API response breaks cache writes down by TTL under cache_creation. Only the
 		// one-hour part is kept: it is billed at 2x input against 1.25x for five-minute writes,
 		// and the five-minute part is the remainder. Builds that write no breakdown leave the
 		// split absent rather than zero.
 		var oneHour *int64
-		if h, ok := int64Value(mapValue(raw["cache_creation"])["ephemeral_1h_input_tokens"]); ok {
+		if h, ok := jsonmap.Int64(jsonmap.Map(raw["cache_creation"])["ephemeral_1h_input_tokens"]); ok {
 			oneHour = &h
 		}
 		usage.CacheCreation = asymptoteobserve.NewCacheCreationUsage(v, oneHour)
 	}
-	if v, ok := int64Value(firstValue(raw, "cache_read_input_tokens", "cache_read_tokens")); ok {
+	if v, ok := jsonmap.Int64(jsonmap.FirstPresent(raw, "cache_read_input_tokens", "cache_read_tokens")); ok {
 		usage.CacheRead = &schema.GenAIUsageCacheReadInfo{InputTokens: &v}
 	}
-	if v, ok := int64Value(firstValue(raw, "reasoning_output_tokens")); ok {
+	if v, ok := jsonmap.Int64(jsonmap.FirstPresent(raw, "reasoning_output_tokens")); ok {
 		usage.Reasoning = &schema.GenAIUsageReasoningInfo{OutputTokens: &v}
 	}
 	if usage.InputTokens == nil && usage.OutputTokens == nil && usage.CacheCreation == nil && usage.CacheRead == nil && usage.Reasoning == nil {
@@ -672,50 +687,11 @@ func toolResultGenAI(call toolCall, result string) *schema.GenAIInfo {
 	return &schema.GenAIInfo{Tool: &schema.GenAIToolInfo{Name: call.Name, Call: &schema.GenAIToolCallInfo{ID: call.ID, Arguments: call.Input, Result: result}}}
 }
 
-func mergeGenAI(base, next *schema.GenAIInfo) *schema.GenAIInfo {
-	if base == nil {
-		return next
-	}
-	if next == nil {
-		return base
-	}
-	if next.Agent != nil {
-		base.Agent = next.Agent
-	}
-	if next.Input != nil {
-		base.Input = next.Input
-	}
-	if next.Output != nil {
-		base.Output = next.Output
-	}
-	if next.Response != nil {
-		base.Response = next.Response
-	}
-	if next.Tool != nil {
-		base.Tool = next.Tool
-	}
-	if next.Usage != nil {
-		base.Usage = next.Usage
-	}
-	return base
-}
-
 func parseTimestamp(value string) string {
-	if ts, ok := recordTime(value); ok {
+	if ts, ok := asymptoteobserve.ParseAnyTimestamp(value); ok {
 		return schema.FormatTimestamp(ts)
 	}
 	return ""
-}
-
-func recordTime(value string) (time.Time, bool) {
-	if strings.TrimSpace(value) == "" {
-		return time.Time{}, false
-	}
-	ts, err := time.Parse(time.RFC3339Nano, value)
-	if err != nil {
-		return time.Time{}, false
-	}
-	return ts.UTC(), true
 }
 
 // fallbackTimestamp is the time given to a record that has none of its own. Claude Code writes
@@ -728,7 +704,7 @@ func recordTime(value string) (time.Time, bool) {
 func fallbackTimestamp(ref SessionRef, records []Record, minLine int) string {
 	var earliest, earliestPastCursor time.Time
 	for _, record := range records {
-		ts, ok := recordTime(record.Entry.Timestamp)
+		ts, ok := asymptoteobserve.ParseAnyTimestamp(record.Entry.Timestamp)
 		if !ok {
 			continue
 		}
@@ -769,7 +745,7 @@ func toolResultText(value interface{}) string {
 			if !ok {
 				continue
 			}
-			if text := firstString(block, "text", "content"); text != "" {
+			if text := jsonmap.FirstString(block, "text", "content"); text != "" {
 				parts = append(parts, text)
 			} else if media, ok := blockMedia(block); ok && media.Text != "" {
 				// An image or PDF a tool returned, such as a Read of one: its text, not its bytes.
@@ -786,47 +762,8 @@ func toolResultText(value interface{}) string {
 	}
 }
 
-func isFileTool(call toolCall) bool {
-	switch strings.ToLower(call.Name) {
-	case "read", "write", "edit", "multiedit", "notebookread", "notebookedit":
-		return pathFromTool(call) != ""
-	default:
-		return false
-	}
-}
-
 func pathFromTool(call toolCall) string {
-	return firstString(call.Input, "file_path", "filePath", "path", "notebook_path")
-}
-
-func fileAction(call toolCall) string {
-	if strings.EqualFold(call.Name, "Read") || strings.EqualFold(call.Name, "NotebookRead") {
-		return "file.read"
-	}
-	return "file.modified"
-}
-
-func fileOperation(call toolCall) string {
-	switch strings.ToLower(call.Name) {
-	case "read", "notebookread":
-		return "read"
-	case "write":
-		return "create"
-	default:
-		return "modify"
-	}
-}
-
-func languageForPath(path string) string {
-	ext := strings.TrimPrefix(filepath.Ext(path), ".")
-	return ext
-}
-
-func severityForError(isError bool) schema.Severity {
-	if isError {
-		return schema.SeverityMedium
-	}
-	return schema.SeverityInfo
+	return asymptoteobserve.ToolPath(call.Input, "file_path", "filePath", "path", "notebook_path")
 }
 
 func recordSourcePath(ref SessionRef) string {
@@ -841,79 +778,6 @@ func indexBranch(ref SessionRef) string {
 		return ""
 	}
 	return ref.Index.GitBranch
-}
-
-func mapValue(value interface{}) map[string]interface{} {
-	if value == nil {
-		return nil
-	}
-	if m, ok := value.(map[string]interface{}); ok {
-		return m
-	}
-	return nil
-}
-
-func stringValue(value interface{}) string {
-	if s, ok := value.(string); ok {
-		return s
-	}
-	return ""
-}
-
-func firstString(m map[string]interface{}, keys ...string) string {
-	for _, key := range keys {
-		if value := stringValue(m[key]); value != "" {
-			return value
-		}
-	}
-	return ""
-}
-
-func firstValue(m map[string]interface{}, keys ...string) interface{} {
-	for _, key := range keys {
-		if value, ok := m[key]; ok {
-			return value
-		}
-	}
-	return nil
-}
-
-func int64Value(value interface{}) (int64, bool) {
-	switch v := value.(type) {
-	case int64:
-		return v, true
-	case int:
-		return int64(v), true
-	case float64:
-		return int64(v), true
-	case json.Number:
-		n, err := v.Int64()
-		return n, err == nil
-	default:
-		return 0, false
-	}
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	var buf [20]byte
-	i := len(buf)
-	neg := n < 0
-	if neg {
-		n = -n
-	}
-	for n > 0 {
-		i--
-		buf[i] = byte('0' + n%10)
-		n /= 10
-	}
-	if neg {
-		i--
-		buf[i] = '-'
-	}
-	return string(buf[i:])
 }
 
 var claudeIDNamespace = [16]byte{

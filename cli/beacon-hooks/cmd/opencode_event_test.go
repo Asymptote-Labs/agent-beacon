@@ -18,7 +18,7 @@ func opencodeEndpointEvent(input map[string]interface{}, sessionID string) (stri
 		return "", "", "", "", nil
 	}
 	event := events[0]
-	return event.action, event.category, event.severity, event.message, event.event
+	return event.action, asymptoteobserve.InferEventCategory(event.action), event.severity, event.message, event.event
 }
 
 func TestOpenCodeEventRecordsPrompt(t *testing.T) {
@@ -201,7 +201,7 @@ func TestOpenCodeToolLifecycleNormalization(t *testing.T) {
 			name: "write", tool: "write",
 			input:    map[string]interface{}{"filePath": "/repo/test.txt", "content": "token=fixture-secret"},
 			response: map[string]interface{}{"output": "ok"},
-			action:   "file.modified", category: "file",
+			action:   "file.created", category: "file",
 		},
 		{
 			name: "webfetch", tool: "webfetch",
@@ -313,7 +313,7 @@ func TestOpenCodePartNormalization(t *testing.T) {
 		partType string
 		action   string
 	}{
-		{partType: "text", action: "agent.response"},
+		{partType: "text", action: "agent.message"},
 		{partType: "reasoning", action: "agent.reasoning"},
 	} {
 		t.Run(tt.partType, func(t *testing.T) {
@@ -507,7 +507,7 @@ func TestOpenCodeTidyPlanetTraceReplay(t *testing.T) {
 		"tool.invoked", "file.read",
 		"tool.invoked", "tool.completed",
 		"prompt.submitted", "tool.invoked", "tool.completed",
-		"prompt.submitted", "tool.invoked", "file.modified",
+		"prompt.submitted", "tool.invoked", "file.created",
 		"prompt.submitted", "tool.invoked", "command.executed",
 	}
 	if strings.Join(actions, ",") != strings.Join(want, ",") {
@@ -603,10 +603,10 @@ func TestOpenCodeUsageCountsReasoningInsideOutput(t *testing.T) {
 			wantReasoning: 120,
 		},
 		{
-			name:          "no reasoning",
-			tokens:        map[string]interface{}{"input": 1200, "output": 412, "reasoning": 0, "cache": map[string]interface{}{"read": 64, "write": 0}},
-			wantOutput:    412,
-			wantReasoning: 0,
+			// A zero count is not recorded (OpenCodeUsage drops zero counts).
+			name:       "no reasoning",
+			tokens:     map[string]interface{}{"input": 1200, "output": 412, "reasoning": 0, "cache": map[string]interface{}{"read": 64, "write": 0}},
+			wantOutput: 412,
 		},
 		{
 			name:          "reasoning without output field",

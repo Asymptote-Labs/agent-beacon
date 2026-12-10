@@ -11,20 +11,19 @@
 const beaconArgv: string[] = ["__BEACON_ARGV__"]
 
 const debugEnabled = process.env.BEACON_PI_DEBUG === "1"
+const debugPrefix = "[beacon-pi]"
 
 // Where this extension's tests install a function that captures payloads instead of spawning.
 const testSenderSymbol = Symbol.for("beacon.pi.testSender")
 
-// Pi's own event objects, narrowed to the fields Beacon reads.
+// Pi's handler context, narrowed to the fields Beacon reads: the shared session fields plus Pi's
+// run mode.
 //
-// Declared here rather than imported from @earendil-works/pi-coding-agent on purpose. The installed
-// file sits in ~/.pi/agent/extensions with no node_modules beside it, and Pi loads it through jiti,
-// which strips types without resolving them. A value import would fail at load; a type import would
-// resolve for nobody. Local structural types cost the compile-time link to Pi's definitions and buy
-// a file that loads wherever Pi does.
-type PiEvent = Record<string, unknown> & { type: string }
-
-interface PiContext extends SessionContext {
+// Declared here rather than imported from @earendil-works/pi-coding-agent, for the reason the
+// extension block gives for ExtensionEvent: the installed file sits in ~/.pi/agent/extensions with
+// no node_modules beside it, and Pi loads it through jiti, which strips types without resolving
+// them.
+interface ExtensionContext extends SessionContext {
   mode?: string
 }
 
@@ -54,15 +53,23 @@ const subscribedEvents = [
   "message_end",
 ] as const
 
+// BEGIN shared/debug-log
+// Generated from plugins/shared/debug-log.ts by `bun run sync`. Edit that file, not this block:
+// `bun run check` fails when the two differ.
+
+// debugLog writes one diagnostic line to the host's stderr when the plugin's debug variable is set,
+// and nothing otherwise. Every failure a plugin swallows to keep the run it observes going is
+// reported here, so it is the one place an operator can see why an event never reached the log.
 function debugLog(message: string, extra?: unknown) {
   if (!debugEnabled) return
   try {
     // eslint-disable-next-line no-console
-    console.error("[beacon-pi]", message, extra ?? "")
+    console.error(debugPrefix, message, extra ?? "")
   } catch {
     // Debug logging must stay best-effort.
   }
 }
+// END shared/debug-log
 
 // BEGIN shared/safe-clone
 // Generated from plugins/shared/safe-clone.ts by `bun run sync`. Edit that file, not this block:
@@ -220,6 +227,29 @@ async function sendToBeacon(
 }
 // END shared/send-to-beacon
 
+// BEGIN shared/model-provider
+// Generated from plugins/shared/model-provider.ts by `bun run sync`. Edit that file, not this block:
+// `bun run check` fails when the two differ.
+
+// joinModelProvider is the provider-prefixed model string Beacon records for a model and the
+// provider that served it.
+//
+// The provider is always prefixed, even onto a model that already names a provider of its own: a
+// router's call (provider openrouter, model anthropic/claude-sonnet-4-5) is
+// `openrouter/anthropic/claude-sonnet-4-5`, whose provider reads back as `openrouter/anthropic` --
+// the router first, the model's own provider after it, both recoverable. A model that already
+// starts with the provider is not prefixed twice. An empty provider leaves the model as given; an
+// empty model is "".
+function joinModelProvider(provider: string | undefined, model: string): string {
+  const prefix = (provider ?? "").trim().replace(/^\/+|\/+$/g, "")
+  const name = model.trim()
+  if (!name || !prefix) return name
+  const slash = name.indexOf("/")
+  if (slash >= 0 && name.slice(0, slash).toLowerCase() === prefix.toLowerCase()) return name
+  return `${prefix}/${name}`
+}
+// END shared/model-provider
+
 // BEGIN shared/session-identity
 // Generated from plugins/shared/session-identity.ts by `bun run sync`. Edit that file, not this
 // block: `bun run check` fails when the two differ.
@@ -286,28 +316,74 @@ function sessionIdentity(ctx: SessionContext | undefined): Record<string, unknow
     // `model` is one provider-prefixed string, matching how every other Beacon collection path
     // reports it.
     const name = model.id || model.name
-    if (name) fields.model = model.provider ? `${model.provider}/${name}` : name
+    const joined = name ? joinModelProvider(model.provider, name) : ""
+    if (joined) fields.model = joined
   }
   return fields
 }
 // END shared/session-identity
 
 // identity is the shared session identity plus Pi's run mode: tui, rpc, json or print.
-function identity(ctx: PiContext | undefined): Record<string, unknown> {
+function identity(ctx: ExtensionContext | undefined): Record<string, unknown> {
   const fields = sessionIdentity(ctx)
   if (ctx?.mode) fields.piMode = ctx.mode
   return fields
 }
 
-type PiExtensionAPI = {
-  on: (event: string, handler: (event: PiEvent, ctx: PiContext) => Promise<void> | void) => void
+// createBeaconExtension builds the extension Pi loads through the default export below. Pi's events
+// are sent as they come, with nothing of the extension's own to add. Exported for tests.
+export function createBeaconExtension() {
+  return createExtension(subscribedEvents, identity)
 }
 
-// createBeaconExtension is exported for tests; Pi loads the default export below.
-export function createBeaconExtension() {
-  const forward = async (event: PiEvent, ctx: PiContext) => {
+// BEGIN shared/extension
+// Generated from plugins/shared/extension.ts by `bun run sync`. Edit that file, not this block:
+// `bun run check` fails when the two differ.
+
+// The runtime's own event objects, narrowed to the `type` every one carries. The fields Beacon reads
+// are checked where they are read.
+//
+// Declared here rather than imported from the runtime's package on purpose. The installed file sits
+// in the runtime's extensions directory with no node_modules beside it, and the runtime loads it
+// stripping types without resolving them. A value import would fail at load; a type import would
+// resolve for nobody. Local structural types cost the compile-time link to the runtime's
+// definitions and buy a file that loads wherever the runtime does.
+type ExtensionEvent = Record<string, unknown> & { type: string }
+
+type ExtensionAPI = {
+  on: (event: string, handler: (event: ExtensionEvent, ctx: ExtensionContext) => Promise<void> | void) => void
+}
+
+// An extension's own work on one event before it is sent. It is handed the envelope that will be
+// sent, which it may add to; the session id that envelope carries ("" for none); and the identity
+// read off the context alone, for a payload built from that rather than from the event. It returns
+// false to send nothing, having sent what the event needed itself or because the event records
+// nothing.
+type ExtensionStep = (
+  event: ExtensionEvent,
+  ctx: ExtensionContext,
+  envelope: Record<string, unknown>,
+  sessionId: string,
+  fields: Record<string, unknown>,
+) => Promise<boolean | void> | boolean | void
+
+// createExtension subscribes to `events` and sends each, with the session `identity` reads off its
+// context, to Beacon.
+function createExtension(
+  events: readonly string[],
+  identity: (ctx: ExtensionContext | undefined) => Record<string, unknown>,
+  step?: ExtensionStep,
+) {
+  const forward = async (event: ExtensionEvent, ctx: ExtensionContext) => {
     try {
-      await sendToBeacon({ ...identity(ctx), ...event }, debugLog)
+      const fields = identity(ctx)
+      // The event is spread last so a field it carries itself wins over the context's: `user_bash`
+      // carries its own cwd, and Oh My Pi's approval events their own sessionId, and in each case
+      // the event's is the one that describes this action.
+      const envelope: Record<string, unknown> = { ...fields, ...event }
+      const sessionId = typeof envelope.sessionId === "string" ? envelope.sessionId : ""
+      if (step && (await step(event, ctx, envelope, sessionId, fields)) === false) return
+      await sendToBeacon(envelope, debugLog)
     } catch (err) {
       // Unreachable in practice: sendToBeacon swallows its own failures. Kept because a handler
       // that rejects is a handler that can break the run it was observing.
@@ -316,21 +392,25 @@ export function createBeaconExtension() {
   }
 
   return {
-    register(pi: PiExtensionAPI) {
-      for (const name of subscribedEvents) {
-        // Every handler returns undefined. Beacon observes; it never blocks a tool call, rewrites a
-        // prompt, transforms input, or replaces a message. Pi reads a returned object as a request
-        // to change behavior -- `{ block: true }` on tool_call, `{ action: "transform" }` on input
-        // -- so returning nothing is what keeps this extension an observer. Enforcement lives
-        // behind the policy provider seam in the hook adapter, not here.
+    register(pi: ExtensionAPI) {
+      for (const name of events) {
+        // Every handler returns undefined. Beacon observes; it never blocks a tool call, revises a
+        // tool's arguments, rewrites a prompt, transforms input, or replaces a message. The runtimes
+        // read a returned object as a request to change behavior -- `{ block: true }` or `{ input }`
+        // on tool_call, `{ action: "transform" }` on input, `{ content }` on tool_result,
+        // `{ operations }` or `{ result }` on user_bash and user_python, `{ message }` on
+        // message_end -- so returning nothing is what keeps the extension an observer. Enforcement
+        // lives behind the policy provider seam in the hook adapter, not here.
         pi.on(name, forward)
       }
     },
-    // Exposed so a test can assert the subscription list without a live Pi instance.
-    subscribedEvents: [...subscribedEvents],
+    // Exposed so a test can assert the subscription list without a live runtime.
+    subscribedEvents: [...events],
   }
 }
 
-export default function beaconExtension(pi: PiExtensionAPI) {
+// The runtime loads the default export; createBeaconExtension is exported for tests.
+export default function beaconExtension(pi: ExtensionAPI) {
   createBeaconExtension().register(pi)
 }
+// END shared/extension

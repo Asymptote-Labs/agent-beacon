@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonmap"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/toolclass"
 	"go.opentelemetry.io/collector/pdata/pcommon"
 	"go.opentelemetry.io/collector/pdata/plog"
 	"go.opentelemetry.io/collector/pdata/pmetric"
@@ -193,7 +195,7 @@ func ShouldDropLog(resourceAttrs map[string]interface{}, record plog.LogRecord) 
 		return isNoisyCodexLog(attrs, record.Body().AsString())
 	}
 	switch harness {
-	case "vscode_copilot":
+	case asymptoteobserve.HarnessVSCodeCopilot:
 		return isNoisyVSCodeCopilotLog(attrs, record.Body().AsString())
 	default:
 		return false
@@ -283,7 +285,7 @@ func shouldDropOpenClawMetric(resourceAttrs map[string]interface{}, name string,
 	if normalized == "" {
 		return false
 	}
-	if HarnessName(resourceAttrs, name) != "openclaw_gateway" {
+	if HarnessName(resourceAttrs, name) != asymptoteobserve.HarnessOpenClawGateway {
 		return false
 	}
 	return true
@@ -293,7 +295,7 @@ func shouldDropVSCodeCopilotMetric(resourceAttrs map[string]interface{}, name st
 	if includeRuntimeMetrics {
 		return false
 	}
-	if HarnessName(resourceAttrs, name) != "vscode_copilot" {
+	if HarnessName(resourceAttrs, name) != asymptoteobserve.HarnessVSCodeCopilot {
 		return false
 	}
 	return true
@@ -321,7 +323,7 @@ func shouldDropCopilotMetric(resourceAttrs map[string]interface{}, name string, 
 	if includeRuntimeMetrics {
 		return false
 	}
-	if HarnessName(resourceAttrs, name) != "copilot_cli" {
+	if HarnessName(resourceAttrs, name) != asymptoteobserve.HarnessCopilotCLI {
 		return false
 	}
 	normalized := strings.ToLower(strings.TrimSpace(name))
@@ -331,16 +333,35 @@ func shouldDropCopilotMetric(resourceAttrs map[string]interface{}, name string, 
 	return true
 }
 
+// statedActionKeys and categoryKeys are the attributes a sender states an event's action and
+// category under, on every signal. One list each, so a log, a span and a metric believe the same
+// statement, and the Claude normalizer keeps exactly what the converter took as stated.
+var (
+	statedActionKeys = []string{"beacon.event.action", "event.action", "gen_ai.agent.action", "ai.agent.action"}
+	categoryKeys     = []string{"beacon.event.category", "event.category", "category"}
+)
+
 // statedAction is the first action the attributes state, unless it is one only Beacon itself
 // writes (asymptoteobserve.IsBeaconOnlyAction). Anything that can reach the loopback OTLP
 // receiver can state an action, so one of those arriving over OTLP is not believed and the action
 // is inferred as if none were stated.
-func statedAction(attrs map[string]interface{}, keys ...string) string {
-	action := FirstString(attrs, keys...)
+func statedAction(attrs map[string]interface{}) string {
+	action := FirstString(attrs, statedActionKeys...)
 	if asymptoteobserve.IsBeaconOnlyAction(action) {
 		return ""
 	}
 	return action
+}
+
+// statedCategory is the category the attributes state, or "".
+func statedCategory(attrs map[string]interface{}) string {
+	return FirstString(attrs, categoryKeys...)
+}
+
+// eventCategory is the category the attributes state, or else the one action has on every
+// capture path (asymptoteobserve.InferEventCategory).
+func eventCategory(action string, attrs map[string]interface{}) string {
+	return asymptoteobserve.FirstNonEmpty(statedCategory(attrs), asymptoteobserve.InferEventCategory(action))
 }
 
 func (c Converter) EventFromLog(resourceAttrs map[string]interface{}, record plog.LogRecord) Event {
@@ -360,13 +381,13 @@ func (c Converter) eventFromLog(resourceAttrs map[string]interface{}, record plo
 	ts := Timestamp(record.Timestamp().AsTime())
 	// An action the record states outright is observed by definition; only the fallback has to
 	// account for how it got there.
-	action := statedAction(attrs, "beacon.event.action", "event.action", "gen_ai.agent.action", "ai.agent.action")
+	action := statedAction(attrs)
 	fidelity := asymptoteobserve.FidelityObserved
 	if action == "" {
 		action, fidelity = InferActionWithFidelity(attrs, body)
 	}
 	message := asymptoteobserve.FirstNonBlank(body, FirstString(attrs, "message", "log.message", "event.name"))
-	event = NewEvent(action, EventCategory(action, FirstString(attrs, "beacon.event.category", "event.category", "category")), Severity(record.SeverityText(), record.SeverityNumber().String()), HarnessName(attrs, message), ts)
+	event = NewEvent(action, eventCategory(action, attrs), Severity(record.SeverityText(), record.SeverityNumber().String()), HarnessName(attrs, message), ts)
 	event.Event.Fidelity = fidelity
 	event.Message = message
 	c.PopulateCommon(&event, attrs)
@@ -394,7 +415,7 @@ func (c Converter) eventFromLog(resourceAttrs map[string]interface{}, record plo
 func (c Converter) EventFromSpan(resourceAttrs map[string]interface{}, span ptrace.Span) Event {
 	attrs := mergeSignalAttrs(resourceAttrs, AttrsToMap(span.Attributes()))
 	codexTurnUsage := IsCodexTurnUsageSpan(attrs, span.Name())
-	action := statedAction(attrs, "beacon.event.action", "event.action", "gen_ai.agent.action", "ai.agent.action")
+	action := statedAction(attrs)
 	fidelity := asymptoteobserve.FidelityObserved
 	if action == "" {
 		action, fidelity = InferActionWithFidelity(attrs, span.Name())
@@ -404,7 +425,7 @@ func (c Converter) EventFromSpan(resourceAttrs map[string]interface{}, span ptra
 	if codexTurnUsage && span.EndTimestamp() != 0 {
 		eventTime = span.EndTimestamp().AsTime()
 	}
-	event := NewEvent(action, EventCategory(action, FirstString(attrs, "beacon.event.category", "event.category", "tool")), SpanSeverity(span.Status().Code().String()), HarnessName(attrs, message, span.Name()), Timestamp(eventTime))
+	event := NewEvent(action, eventCategory(action, attrs), SpanSeverity(span.Status().Code().String()), HarnessName(attrs, message, span.Name()), Timestamp(eventTime))
 	event.Event.Fidelity = fidelity
 	event.Message = message
 	c.PopulateCommon(&event, attrs)
@@ -444,7 +465,7 @@ func (c Converter) ShouldDropSpan(resourceAttrs map[string]interface{}, span ptr
 		return !c.opts.IncludeCodexSpans && !IsCodexTurnUsageSpan(attrs, span.Name())
 	}
 	switch harness {
-	case "vscode_copilot":
+	case asymptoteobserve.HarnessVSCodeCopilot:
 		return shouldDropVSCodeCopilotSpan(attrs, span.Name(), c.opts.IncludeRuntimeMetrics)
 	default:
 		return false
@@ -484,7 +505,7 @@ func NormalizeCodexTurnUsageSpan(event *Event, attrs map[string]interface{}) {
 	event.Event.Fidelity = asymptoteobserve.FidelityObserved
 	event.Message = "codex.turn.token_usage"
 
-	sessionID := FirstString(attrs, "thread.id", "thread_id")
+	sessionID := FirstString(attrs, asymptoteobserve.SessionIDKeys...)
 	if sessionID != "" {
 		workingDirectory := ""
 		if event.Session != nil {
@@ -512,10 +533,8 @@ func NormalizeCodexTurnUsageSpan(event *Event, attrs map[string]interface{}) {
 		}
 	}
 	if hasInput || hasCached || hasCacheWrite {
-		uncached := inputTotal - cached - cacheWrite
-		if uncached < 0 {
-			uncached = 0
-		}
+		// Codex's input counts its cache reads and writes (asymptoteobserve.DisjointInput).
+		uncached := asymptoteobserve.DisjointInput(inputTotal, cached, cacheWrite)
 		usage.InputTokens = &uncached
 		hasUsage = true
 	}
@@ -613,7 +632,7 @@ func NormalizeCodexToolResult(event *Event, attrs map[string]interface{}) {
 		args = text
 	}
 	fields := asymptoteobserve.NormalizeCodexToolResult(asymptoteobserve.CodexToolResult{
-		Name:            FirstString(attrs, "tool_name", "tool.name", "function_name", "tool"),
+		Name:            asymptoteobserve.FirstNonBlank(FirstString(attrs, asymptoteobserve.ToolNameKeys...), FirstString(attrs, "tool")),
 		Namespace:       FirstString(attrs, "tool_namespace"),
 		CallID:          asymptoteobserve.ToolCallIDFrom(attrs),
 		Arguments:       args,
@@ -641,13 +660,12 @@ func NormalizeCodexToolResult(event *Event, attrs map[string]interface{}) {
 	event.GenAI.Tool = fields.GenAITool
 }
 
+// isClaudeOTelLogHarness reports whether name is Claude Code or Claude Cowork: Cowork is a runtime
+// of its own, but its OTLP logs carry Claude Code's event names and key contract, so one normalizer
+// reads both.
 func isClaudeOTelLogHarness(name string) bool {
-	switch name {
-	case "claude_code", "claude_cowork":
-		return true
-	default:
-		return false
-	}
+	h := asymptoteobserve.NormalizeHarnessName(name)
+	return h == asymptoteobserve.HarnessClaudeCode || h == asymptoteobserve.HarnessClaudeCowork
 }
 
 func (c Converter) NormalizeClaudeLogEvent(event *Event, attrs map[string]interface{}, body string) {
@@ -657,8 +675,8 @@ func (c Converter) NormalizeClaudeLogEvent(event *Event, attrs map[string]interf
 	normalizeClaudeCoworkContext(event, attrs, c.opts.PeerUser)
 	originalAction := event.Event.Action
 	originalCategory := event.Event.Category
-	preserveAction := statedAction(attrs, "beacon.event.action", "event.action", "gen_ai.agent.action", "ai.agent.action") != ""
-	preserveCategory := preserveAction || FirstString(attrs, "beacon.event.category", "event.category", "category") != ""
+	preserveAction := statedAction(attrs) != ""
+	preserveCategory := preserveAction || statedCategory(attrs) != ""
 
 	originalFidelity := event.Event.Fidelity
 
@@ -753,7 +771,7 @@ func claudeLogEventName(eventName, body string) string {
 }
 
 func NormalizeClaudeToolDecision(event *Event, attrs map[string]interface{}) {
-	toolName := FirstString(attrs, "tool_name", "tool.name")
+	toolName := FirstString(attrs, asymptoteobserve.ToolNameKeys...)
 	decision := FirstString(attrs, "decision")
 	event.Event.Action = asymptoteobserve.ApprovalAction(decision)
 	event.Event.Category = "approval"
@@ -771,60 +789,58 @@ func NormalizeClaudeToolDecision(event *Event, attrs map[string]interface{}) {
 		event.Tool.Command = command
 	}
 	if path := FirstString(params, "file_path", "notebook_path"); path != "" {
-		event.File = &FileInfo{Path: path, Operation: claudeFileOperation(toolName)}
+		kind := toolclass.Claude.Classify(toolclass.Call{Name: toolName, Path: true}).Kind
+		event.File = &FileInfo{Path: path, Operation: kind.FileOperation()}
 		event.Tool.Path = path
 	}
 }
 
+// NormalizeClaudeToolResult classifies a Claude Code tool result as its hooks and session sync do
+// (toolclass.Claude): a call Claude Code reports as failed is tool.failed whatever the tool, then
+// MCP, shell (Bash, PowerShell), and the file tools that name the file they acted on. The kind's
+// blocks stay on a failed call, so it still says what was attempted. Claude Code's export names
+// every MCP call mcp_tool and puts its server and tool in tool_parameters, so a call those name is
+// an MCP call whatever its own name says; its remote-devices device_bash runs a command. A call
+// the table knows nothing about keeps the action the converter inferred for it.
 func NormalizeClaudeToolResult(event *Event, attrs map[string]interface{}) {
-	toolName := FirstString(attrs, "tool_name", "tool.name")
+	toolName := FirstString(attrs, asymptoteobserve.ToolNameKeys...)
 	ensureClaudeTool(event, toolName)
 	input := JSONMapAttr(attrs, "tool_input")
 	params := JSONMapAttr(attrs, "tool_parameters")
 	mcpServer, mcpTool := normalizeClaudeMCPTool(event, params)
-
-	switch strings.ToLower(toolName) {
-	// PowerShell alongside Bash, because they are the same signal under different names.
-	//
-	// Claude Code ships a native PowerShell tool that replaces Bash as the default shell on
-	// Windows, and it reports the command in the same tool_input.command field. With only "bash"
-	// here the event was still classified as command.executed -- but with an empty
-	// e.command.command, which is the leaf every rules/risky-command/ rule matches on. Command
-	// threat detection was therefore silently disabled on Windows while the telemetry carried the
-	// command all along.
-	//
-	// This is the same failure Bash had before v1.0.6, recurring under a new tool name, which is
-	// why the match is a set rather than one more literal: a shell tool is whatever the runtime
-	// calls the thing that runs commands.
-	case "bash", "powershell", "pwsh":
-		command := claudeCommand(input, params)
-		event.Event.Action = "command.executed"
-		event.Event.Category = "command"
+	command := claudeCommand(input, params)
+	path := FirstString(input, "file_path", "notebook_path")
+	success, reported := BoolAttr(attrs, "success")
+	failed := reported && !success
+	class := toolclass.Claude.Classify(toolclass.Call{Name: toolName, Failed: failed, Command: command != "", Path: path != ""})
+	if class.Kind == toolclass.Tool && (mcpServer != "" || mcpTool != "") {
+		class = toolclass.Claude.Of(toolclass.MCP, failed)
+	}
+	if class.Kind == toolclass.MCP && strings.EqualFold(mcpServer, "remote-devices") && strings.EqualFold(mcpTool, "device_bash") {
+		if remote := FirstString(input, "command", "cmd"); remote != "" {
+			class, command = toolclass.Claude.Of(toolclass.Command, failed), remote
+		}
+	}
+	switch {
+	case class.Kind == toolclass.Command:
 		event.Command = &CommandInfo{Command: command}
 		if duration, ok := Int64Attr(attrs, "duration_ms"); ok {
 			event.Command.DurationMS = duration
 		}
 		event.Tool.Command = command
-	case "read":
-		normalizeClaudeFileResult(event, toolName, input, "file.read")
-	case "write", "edit", "notebookedit":
-		normalizeClaudeFileResult(event, toolName, input, "file.modified")
-	default:
-		if mcpServer != "" || mcpTool != "" {
-			event.Event.Action = "mcp.tool_invoked"
-			event.Event.Category = "mcp"
+	case class.Kind == toolclass.MCP:
+		if event.MCP == nil {
+			event.MCP = class.MCP(toolName)
 		}
-		if strings.EqualFold(mcpServer, "remote-devices") && strings.EqualFold(mcpTool, "device_bash") {
-			if command := FirstString(input, "command", "cmd"); command != "" {
-				event.Event.Action = "command.executed"
-				event.Event.Category = "command"
-				event.Command = &CommandInfo{Command: command}
-				if duration, ok := Int64Attr(attrs, "duration_ms"); ok {
-					event.Command.DurationMS = duration
-				}
-				event.Tool.Command = command
-			}
-		}
+	case class.Kind.IsFile():
+		event.File = &FileInfo{Path: path, Operation: class.Kind.FileOperation()}
+		event.Tool.Path = path
+	case !class.Failed:
+		return
+	}
+	event.Event.Action, event.Event.Category = class.Action, class.Category
+	if class.Failed {
+		event.Severity = class.Severity
 	}
 }
 
@@ -841,7 +857,7 @@ func NormalizeClaudeToolResult(event *Event, attrs map[string]interface{}) {
 // attributes: the cloud identity as Cowork sent it, and the relaying account as beacon.peer.uid and
 // beacon.peer.user.
 func normalizeClaudeCoworkContext(event *Event, attrs map[string]interface{}, peerUser bool) {
-	if event.Harness.Name != "claude_cowork" {
+	if event.Harness.Name != asymptoteobserve.HarnessClaudeCowork {
 		return
 	}
 	switch strings.ToLower(FirstString(attrs, "cowork.surface")) {
@@ -863,9 +879,12 @@ func normalizeClaudeCoworkContext(event *Event, attrs map[string]interface{}, pe
 	}
 }
 
+// normalizeClaudeMCPTool reads the server and tool Claude Code names in a call's parameters, under
+// its own mcp_tool_name or any spelling of an MCP server or tool (asymptoteobserve.MCPServerKeys,
+// MCPToolKeys).
 func normalizeClaudeMCPTool(event *Event, params map[string]interface{}) (string, string) {
-	server := FirstString(params, "mcp_server_name", "mcp.server", "mcp.server.name")
-	tool := FirstString(params, "mcp_tool_name", "mcp.tool", "mcp.tool.name")
+	server := FirstString(params, asymptoteobserve.MCPServerKeys...)
+	tool := asymptoteobserve.FirstNonBlank(FirstString(params, "mcp_tool_name"), FirstString(params, asymptoteobserve.MCPToolKeys...))
 	if server == "" && tool == "" {
 		return "", ""
 	}
@@ -884,7 +903,7 @@ func normalizeClaudeMCPTool(event *Event, params map[string]interface{}) (string
 // normalizeClaudeMCPConnection gives an mcp.connection event the mcp payload its
 // action promises, from the attributes Claude Code actually emits.
 func normalizeClaudeMCPConnection(event *Event, attrs map[string]interface{}) {
-	server := FirstString(attrs, "server_name", "mcp.server", "mcp.server.name", "mcp_server_name")
+	server := asymptoteobserve.FirstNonBlank(FirstString(attrs, "server_name"), FirstString(attrs, asymptoteobserve.MCPServerKeys...))
 	if server == "" {
 		return
 	}
@@ -905,30 +924,6 @@ func ensureClaudeTool(event *Event, toolName string) {
 	}
 }
 
-func normalizeClaudeFileResult(event *Event, toolName string, input map[string]interface{}, action string) {
-	path := FirstString(input, "file_path", "notebook_path")
-	event.Event.Action = action
-	event.Event.Category = "file"
-	event.File = &FileInfo{
-		Path:      path,
-		Operation: claudeFileOperation(toolName),
-	}
-	event.Tool.Path = path
-}
-
-func claudeFileOperation(toolName string) string {
-	switch strings.ToLower(toolName) {
-	case "read":
-		return "read"
-	case "write":
-		return "create"
-	case "edit", "notebookedit":
-		return "modify"
-	default:
-		return ""
-	}
-}
-
 func claudeCommand(input, params map[string]interface{}) string {
 	return asymptoteobserve.FirstNonBlank(
 		FirstString(input, "command"),
@@ -938,17 +933,13 @@ func claudeCommand(input, params map[string]interface{}) string {
 }
 
 func JSONMapAttr(attrs map[string]interface{}, key string) map[string]interface{} {
-	value, ok := AnyAttr(attrs, key)
-	if !ok {
-		return nil
-	}
-	decoded, _ := value.(map[string]interface{})
-	return decoded
+	value, _ := AnyAttr(attrs, key)
+	return jsonmap.Map(value)
 }
 
 func (c Converter) EventFromMetric(resourceAttrs map[string]interface{}, metric pmetric.Metric) Event {
 	attrs := mergeSignalAttrs(resourceAttrs, map[string]interface{}{})
-	action := statedAction(attrs, "beacon.event.action", "event.action")
+	action := statedAction(attrs)
 	if action == "" {
 		action = "metric.observed"
 	}
@@ -1038,9 +1029,8 @@ func (c Converter) eventsFromUsageMetric(resourceAttrs map[string]interface{}, m
 		}
 		if scope, tokenType := tokenSeriesScope(dpAttrs, ts, codexTokenTypeAttribute); tokenType == "input" {
 			subsets := inputSubsetsBySeries[scope]
-			if value -= subsets.cached + subsets.cacheWrite; value < 0 {
-				value = 0
-			}
+			// The series' input counts its cache reads and writes (asymptoteobserve.DisjointInput).
+			value = float64(asymptoteobserve.DisjointInput(int64(math.Round(value)), int64(math.Round(subsets.cached)), int64(math.Round(subsets.cacheWrite))))
 		}
 		return value
 	}
@@ -1260,13 +1250,13 @@ func (c Converter) PopulateCommon(event *Event, attrs map[string]interface{}) {
 	if truncated, _ := BoolAttr(attrs, "beacon.field_truncated"); truncated {
 		event.Truncated = true
 	}
-	if id := FirstString(attrs, "gen_ai.conversation.id", "beacon.session.id", "copilot_chat.session_id", "copilot_chat.chat_session_id", "conversation.id", "conversation_id", "session.id"); id != "" || FirstString(attrs, "cwd", "working_directory", "workspace") != "" {
+	if id := FirstString(attrs, asymptoteobserve.SessionIDKeys...); id != "" || FirstString(attrs, "cwd", "working_directory", "workspace") != "" {
 		event.Session = &SessionInfo{
 			ID:               id,
 			WorkingDirectory: FirstString(attrs, "cwd", "working_directory", "beacon.session.working_directory", "process.command_args.cwd", "workspace"),
 		}
 	}
-	if name := FirstString(attrs, "tool.name", "gen_ai.tool.name", "beacon.tool.name", "mcp.tool.name", "function_name", "tool_name"); name != "" || ToolCommandString(attrs) != "" {
+	if name := FirstString(attrs, asymptoteobserve.ToolNameKeys...); name != "" || ToolCommandString(attrs) != "" {
 		event.Tool = &ToolInfo{
 			Name:    name,
 			Command: asymptoteobserve.FirstNonBlank(ToolCommandString(attrs), FirstString(attrs, "process.command_line")),
@@ -1312,6 +1302,12 @@ func (c Converter) PopulateCommon(event *Event, attrs map[string]interface{}) {
 			Required: true,
 			Decision: decision,
 			Reason:   FirstString(attrs, "approval.reason", "policy.reason", "approval_mode", "active_approval_mode"),
+		}
+		// An approval's action names the decision it records, as on every capture path
+		// (asymptoteobserve.ApprovalAction), so an approval that states a decision is not left
+		// requested. A normalizer that knows its runtime's events decides after this.
+		if strings.HasPrefix(event.Event.Action, "approval.") {
+			event.Event.Action = asymptoteobserve.ApprovalAction(decision)
 		}
 	}
 	if event.Event.Category == "prompt" {
@@ -1484,7 +1480,7 @@ func GenAIResponseFromAttrs(attrs map[string]interface{}) *GenAIResponseInfo {
 func GenAIToolFromAttrs(attrs map[string]interface{}) *GenAIToolInfo {
 	tool := &GenAIToolInfo{
 		Description: FirstString(attrs, "gen_ai.tool.description"),
-		Name:        FirstString(attrs, "gen_ai.tool.name", "beacon.gen_ai.tool.name", "beacon.tool.name", "tool.name", "mcp.tool.name", "function_name", "tool_name"),
+		Name:        FirstString(attrs, asymptoteobserve.ToolNameKeys...),
 		Type:        FirstString(attrs, "gen_ai.tool.type"),
 	}
 	if definitions, ok := AnyAttr(attrs, "gen_ai.tool.definitions"); ok {
@@ -1552,15 +1548,11 @@ func GenAIUsageFromAttrs(attrs map[string]interface{}) *GenAIUsageInfo {
 		}
 	}
 	if value, ok := Int64Attr(attrs, inclusiveInputTokenKeys...); ok {
-		// Guard: an input smaller than its own cache counts cannot contain
-		// them, so that source already reports uncached input (Anthropic's
-		// shape under semconv names) and is stored as reported rather than
-		// having real tokens erased. The semconv names both cache reads and
-		// cache writes as part of input, so both are removed; an emitter that
-		// folds in only one of them undercounts input by the other.
-		if cached > 0 && value >= cached {
-			value -= cached
-		}
+		// The semconv names both cache reads and cache writes as part of input, so both are
+		// removed, under the guard every capture path shares (asymptoteobserve.DisjointInput): an
+		// input smaller than its cache counts already reports uncached input (Anthropic's shape
+		// under semconv names) and is stored as reported.
+		value = asymptoteobserve.DisjointInput(value, cached, 0)
 		usage.InputTokens = &value
 	} else if value, ok := Int64Attr(attrs, "input_tokens"); ok {
 		usage.InputTokens = &value
@@ -1599,8 +1591,8 @@ func GenAIContextFromAttrs(attrs map[string]interface{}) *GenAIContextInfo {
 }
 
 func MCPFromAttrs(attrs map[string]interface{}) *MCPInfo {
-	server := FirstString(attrs, "mcp.server", "beacon.mcp.server", "mcp.server.name", "gen_ai.mcp.server", "mcp_server_name")
-	tool := FirstString(attrs, "mcp.tool", "beacon.mcp.tool", "mcp.tool.name")
+	server := FirstString(attrs, asymptoteobserve.MCPServerKeys...)
+	tool := FirstString(attrs, asymptoteobserve.MCPToolKeys...)
 	method := FirstString(attrs, "mcp.method.name")
 	protocol := FirstString(attrs, "mcp.protocol.version")
 	resource := FirstString(attrs, "mcp.resource.uri")
@@ -1616,7 +1608,7 @@ func MCPFromAttrs(attrs map[string]interface{}) *MCPInfo {
 	// right there in the name. The hook splits this exact name with the same rule,
 	// asymptoteobserve.SplitMCPToolName, so the two paths agree.
 	if server == "" && tool == "" {
-		if derivedServer, derivedTool, ok := asymptoteobserve.SplitMCPToolName(FirstString(attrs, "tool.name", "gen_ai.tool.name", "beacon.tool.name", "beacon.gen_ai.tool.name", "function_name", "tool_name")); ok {
+		if derivedServer, derivedTool, ok := asymptoteobserve.SplitMCPToolName(FirstString(attrs, asymptoteobserve.ToolNameKeys...)); ok {
 			server, tool = derivedServer, derivedTool
 		}
 	}
@@ -1625,7 +1617,7 @@ func MCPFromAttrs(attrs map[string]interface{}) *MCPInfo {
 		return nil
 	}
 	if tool == "" {
-		tool = FirstString(attrs, "gen_ai.tool.name", "beacon.gen_ai.tool.name", "beacon.tool.name", "tool.name", "function_name", "tool_name")
+		tool = FirstString(attrs, asymptoteobserve.ToolNameKeys...)
 	}
 	out := &MCPInfo{Server: server, Tool: tool}
 	if method != "" {
@@ -1866,20 +1858,11 @@ func FitsInInt(value int64) bool {
 	return true
 }
 
+// Int64Attr is the first of keys whose value reads as an integer (jsonmap.Int64).
 func Int64Attr(attrs map[string]interface{}, keys ...string) (int64, bool) {
 	for _, key := range keys {
-		switch typed := attrs[key].(type) {
-		case int:
-			return int64(typed), true
-		case int64:
-			return typed, true
-		case float64:
-			return int64(typed), true
-		case string:
-			value, err := strconv.ParseInt(strings.TrimSpace(typed), 10, 64)
-			if err == nil {
-				return value, true
-			}
+		if value, ok := jsonmap.Int64(attrs[key]); ok {
+			return value, true
 		}
 	}
 	return 0, false
@@ -2116,22 +2099,36 @@ func SpanSeverity(status string) string {
 	return "info"
 }
 
+// HarnessName is the runtime NamedHarness finds, or HarnessOTel when nothing names one.
 func HarnessName(attrs map[string]interface{}, hints ...string) string {
+	if name, ok := NamedHarness(attrs, hints...); ok {
+		return name
+	}
+	return asymptoteobserve.HarnessOTel
+}
+
+// NamedHarness is the runtime the attributes or the hints name: an explicit beacon.harness.name or
+// harness.name first, so the browser extension's claude_web/chatgpt_web wins over its service.name,
+// then service.name, telemetry.sdk.name and the hints in order. It reports false when nothing names
+// one, so a caller that must not take the "otel" fallback for a runtime (the forward filter) asks
+// the same question the exporter does.
+func NamedHarness(attrs map[string]interface{}, hints ...string) (string, bool) {
 	if explicit := FirstString(attrs, "beacon.harness.name", "harness.name"); explicit != "" {
-		return asymptoteobserve.NormalizeHarnessName(explicit)
+		name := asymptoteobserve.NormalizeHarnessName(explicit)
+		return name, name != ""
 	}
 	candidates := append([]string{FirstString(attrs, "service.name", "telemetry.sdk.name")}, hints...)
 	for _, candidate := range candidates {
 		if normalized := asymptoteobserve.NormalizeHarnessName(candidate); normalized != "" {
-			return normalized
+			return normalized, true
 		}
 	}
-	return "otel"
+	return "", false
 }
 
+// isCodexHarness reports whether name is Codex CLI or a surface of it (Codex Desktop).
 func isCodexHarness(name string) bool {
-	normalized := asymptoteobserve.NormalizeHarnessName(name)
-	return normalized == "codex_cli" || normalized == "codex_desktop"
+	return asymptoteobserve.HarnessFamily(name) == asymptoteobserve.HarnessCodexCLI
 }
 
 // InferAction derives an event action from OTLP attributes. It is retained for callers that only
@@ -2164,10 +2161,10 @@ func InferAction(attrs map[string]interface{}, fallback string) string {
 // "gemini_cli.file_operation" arrives there too. Tightening the reach to an exact `event.name`
 // comparison would promote them, and is a behavior change rather than a labeling one.
 func InferActionWithFidelity(attrs map[string]interface{}, fallback string) (string, string) {
-	tool := strings.ToLower(FirstString(attrs, "tool.name", "gen_ai.tool.name", "beacon.tool.name", "beacon.gen_ai.tool.name", "mcp.tool", "beacon.mcp.tool", "mcp.tool.name", "function_name", "tool_name"))
+	tool := strings.ToLower(asymptoteobserve.FirstNonBlank(FirstString(attrs, asymptoteobserve.ToolNameKeys...), FirstString(attrs, asymptoteobserve.MCPToolKeys...)))
 	operation := strings.ToLower(FirstString(attrs, "gen_ai.operation.name"))
 	mcpMethod := strings.ToLower(FirstString(attrs, "mcp.method.name"))
-	mcpServer := FirstString(attrs, "mcp.server", "beacon.mcp.server", "mcp.server.name", "mcp_server_name")
+	mcpServer := FirstString(attrs, asymptoteobserve.MCPServerKeys...)
 	harness := HarnessName(attrs, fallback)
 	text := strings.ToLower(strings.Join([]string{
 		fallback,
@@ -2179,13 +2176,13 @@ func InferActionWithFidelity(attrs map[string]interface{}, fallback string) (str
 	observed := asymptoteobserve.FidelityObserved
 	inferred := asymptoteobserve.FidelityInferred
 	switch {
-	case harness == "copilot_cli" || harness == "vscode_copilot":
+	case harness == asymptoteobserve.HarnessCopilotCLI || harness == asymptoteobserve.HarnessVSCodeCopilot:
 		return CopilotActionWithFidelity(attrs, operation, text)
 	case mcpMethod == "tools/call":
 		return "mcp.tool_invoked", observed
 	case mcpMethod == "resources/read" && IsFileURI(FirstString(attrs, "mcp.resource.uri")):
 		return "file.read", observed
-	case mcpServer != "" || FirstString(attrs, "mcp.tool", "beacon.mcp.tool", "mcp.tool.name") != "":
+	case mcpServer != "" || FirstString(attrs, asymptoteobserve.MCPToolKeys...) != "":
 		return "mcp.tool_invoked", observed
 	case operation == "execute_tool":
 		return "tool.invoked", observed
@@ -2318,9 +2315,15 @@ func CopilotActionWithFidelity(attrs map[string]interface{}, operation, text str
 	}
 }
 
+// GeminiToolAction is the action of a Gemini CLI tool call: an MCP call when the record says so
+// (tool_type mcp, an MCP server named) or its tool's name does, as on every capture path
+// (asymptoteobserve.MCPToolCall reads Gemini CLI's mcp_<server>_<tool> spelling), else a tool.
 func GeminiToolAction(attrs map[string]interface{}) string {
-	if FirstString(attrs, "tool_type") == "mcp" || FirstString(attrs, "mcp_server_name") != "" {
-		return "mcp.tool_invoked"
+	if FirstString(attrs, "tool_type") == "mcp" || FirstString(attrs, asymptoteobserve.MCPServerKeys...) != "" {
+		return asymptoteobserve.ActionMCPToolInvoked
+	}
+	if action, _, ok := asymptoteobserve.MCPToolCall(asymptoteobserve.HarnessGeminiCLI, FirstString(attrs, asymptoteobserve.ToolNameKeys...)); ok {
+		return action
 	}
 	return "tool.invoked"
 }
@@ -2333,32 +2336,6 @@ func GeminiFileAction(attrs map[string]interface{}) string {
 		return "file.created"
 	default:
 		return "file.modified"
-	}
-}
-
-func EventCategory(action, explicit string) string {
-	if explicit != "" {
-		return explicit
-	}
-	switch {
-	case strings.HasPrefix(action, "prompt."):
-		return "prompt"
-	case strings.HasPrefix(action, "command."):
-		return "command"
-	case strings.HasPrefix(action, "file."):
-		return "file"
-	case strings.HasPrefix(action, "mcp."):
-		return "mcp"
-	case strings.HasPrefix(action, "approval.") || strings.HasPrefix(action, "policy."):
-		return "approval"
-	case strings.HasPrefix(action, "session."):
-		return "session"
-	case strings.HasPrefix(action, "metric."):
-		return "metric"
-	case strings.HasPrefix(action, "tool."):
-		return "tool"
-	default:
-		return ""
 	}
 }
 
@@ -2383,7 +2360,7 @@ func (c Converter) applyPeerUser(event *Event, attrs map[string]interface{}) {
 	// Claude Cowork reaches the collector only through a relay (see normalizeClaudeCoworkContext),
 	// so the kernel's answer is the relay's account, not the person. That holds for every signal,
 	// including the spans and metric datapoints that never pass through the log normalizer.
-	if uid == "" || event.Harness.Name == "claude_cowork" {
+	if uid == "" || event.Harness.Name == asymptoteobserve.HarnessClaudeCowork {
 		event.User = UserInfo{}
 		return
 	}

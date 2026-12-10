@@ -1,14 +1,10 @@
 package cmd
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
-	"strings"
 	"time"
 
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lifecycle"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/opencodesession"
 	"github.com/spf13/cobra"
 )
@@ -41,13 +37,8 @@ var endpointOpenCodeStatusCmd = &cobra.Command{
 }
 
 var endpointOpenCodeOpts struct {
-	dataDir     string
-	statePath   string
-	logPath     string
-	print       bool
-	watch       bool
-	interval    time.Duration
-	rotateBytes int64
+	dataDir string
+	sessionSyncFlags
 }
 
 func init() {
@@ -58,77 +49,28 @@ func init() {
 	for _, c := range []*cobra.Command{endpointOpenCodeSyncCmd, endpointOpenCodeStatusCmd} {
 		f := c.Flags()
 		f.StringVar(&endpointOpenCodeOpts.dataDir, "data-dir", "", "OpenCode data directory or opencode.db path (default $XDG_DATA_HOME/opencode or ~/.local/share/opencode, honoring OPENCODE_DB)")
-		f.StringVar(&endpointOpenCodeOpts.statePath, "state", "", "Collector cursor file (default ~/.beacon/endpoint/state/opencode-sessions.json)")
-		f.BoolVar(&endpointOpts.jsonOutput, "json", false, "Print the result as JSON")
-		f.BoolVar(&endpointOpts.userMode, "user", true, "Use per-user endpoint paths")
-		f.BoolVar(&endpointOpts.systemMode, "system", false, "Use system endpoint paths")
 	}
-
-	sync := endpointOpenCodeSyncCmd.Flags()
-	sync.StringVar(&endpointOpenCodeOpts.logPath, "log-path", "", "Runtime JSONL log path (default resolved endpoint log)")
-	sync.BoolVar(&endpointOpenCodeOpts.print, "print", false, "Print mapped events as JSON without writing them or advancing the cursor (dry run)")
-	sync.BoolVar(&endpointOpenCodeOpts.watch, "watch", false, "Sweep continuously on --interval (default: one sweep then exit)")
-	sync.DurationVar(&endpointOpenCodeOpts.interval, "interval", time.Minute, "Sweep interval for --watch")
-	addSyncRotateBytesFlag(sync, &endpointOpenCodeOpts.rotateBytes)
+	endpointOpenCodeOpts.register(endpointOpenCodeSyncCmd, endpointOpenCodeStatusCmd, opencodesession.CursorFile.StateLocation)
 }
 
 func runEndpointOpenCodeSync(cmd *cobra.Command, args []string) error {
-	if err := checkSyncRotateBytes(endpointOpenCodeOpts.rotateBytes); err != nil {
+	base, err := endpointOpenCodeOpts.options(cmd, opencodesession.CursorFile.Resolve)
+	if err != nil {
 		return err
 	}
-	userMode := endpointUserMode()
-	opts := opencodesession.CollectOptions{
-		RotateBytes: endpointOpenCodeOpts.rotateBytes,
-		DataDir:     endpointOpenCodeOpts.dataDir,
-		Print:       endpointOpenCodeOpts.print,
-		Out:         cmd.OutOrStdout(),
-		Write:       !endpointOpenCodeOpts.print,
-		UserMode:    userMode,
-	}
-	if !endpointOpenCodeOpts.print {
-		opts.StatePath = resolveOpenCodeStatePath(endpointOpenCodeOpts.statePath, userMode)
-		opts.LogPath = lifecycle.ResolveRuntimeLog(userMode, endpointOpenCodeOpts.logPath).EffectiveLogPath
-	}
-	ctx := cmd.Context()
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if endpointOpenCodeOpts.watch && !endpointOpenCodeOpts.print {
-		return watchOpenCode(ctx, cmd, opts)
-	}
-	summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, endpointSweepLockWait, opencodesession.CollectOnce, opts)
-	if sweepDidNotRun(err) {
-		return err
-	}
-	reportOpenCodeSweep(cmd, summary)
-	return err
-}
-
-func watchOpenCode(ctx context.Context, cmd *cobra.Command, opts opencodesession.CollectOptions) error {
-	interval := endpointOpenCodeOpts.interval
-	if interval < 5*time.Second {
-		interval = 5 * time.Second
-	}
-	for {
-		summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, 0, opencodesession.CollectOnce, opts)
-		if err != nil {
-			fmt.Fprintf(cmd.ErrOrStderr(), "opencode sync error: %v\n", err)
-		}
-		reportOpenCodeSweep(cmd, summary)
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(interval):
-		}
-	}
+	return sessionSync[opencodesession.CollectOptions, opencodesession.Summary]{
+		flags: &endpointOpenCodeOpts.sessionSyncFlags,
+		options: opencodesession.CollectOptions{
+			Options: base,
+			DataDir: endpointOpenCodeOpts.dataDir,
+		},
+		collect: opencodesession.CollectOnce,
+		report:  reportOpenCodeSweep,
+	}.run(cmd)
 }
 
 func reportOpenCodeSweep(cmd *cobra.Command, summary opencodesession.Summary) {
-	if endpointOpenCodeOpts.print {
-		return
-	}
-	if endpointOpts.jsonOutput {
-		_ = json.NewEncoder(cmd.OutOrStdout()).Encode(summary)
+	if sweepReported(cmd, &endpointOpenCodeOpts.sessionSyncFlags, summary) {
 		return
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "opencode sync: %d traces, %d changed, %d events, %d errors\n",
@@ -161,7 +103,7 @@ func runEndpointOpenCodeStatus(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	statePath := resolveOpenCodeStatePath(endpointOpenCodeOpts.statePath, endpointUserMode())
+	statePath := opencodesession.CursorFile.Resolve(endpointOpenCodeOpts.statePath, endpointUserMode())
 	state, err := opencodesession.LoadState(statePath)
 	if err != nil {
 		return err
@@ -179,19 +121,18 @@ func runEndpointOpenCodeStatus(cmd *cobra.Command, args []string) error {
 		Traces:     make([]openCodeStatusRef, 0, len(refs)),
 	}
 	for _, ref := range refs {
-		cursor := state.Traces[string(ref.Kind)+":"+ref.ID]
 		status := openCodeStatusRef{
 			ID:         ref.ID,
 			Source:     string(ref.Kind),
 			Workspace:  ref.Directory,
-			Collected:  cursor != nil && cursor.UpdatedAtMS >= ref.UpdatedAtUnixMS,
+			Collected:  state.Collected(ref),
 			SizeBytes:  ref.SizeBytes,
 			SourcePath: ref.SourcePath,
 		}
 		if ref.UpdatedAtUnixMS > 0 {
 			status.UpdatedAt = time.UnixMilli(ref.UpdatedAtUnixMS).UTC().Format(time.RFC3339)
 		}
-		if cursor != nil {
+		if cursor := state.Traces[opencodesession.StateKey(ref)]; cursor != nil {
 			status.EventsRead = cursor.LastOrder
 		}
 		report.Traces = append(report.Traces, status)
@@ -221,16 +162,4 @@ func runEndpointOpenCodeStatus(cmd *cobra.Command, args []string) error {
 		fmt.Fprintln(cmd.OutOrStdout())
 	}
 	return listErr
-}
-
-func resolveOpenCodeStatePath(path string, userMode bool) string {
-	if strings.TrimSpace(path) != "" {
-		return path
-	}
-	if !userMode {
-		if dir := filepath.Dir(lifecycle.ResolveRuntimeLog(false, "").EffectiveLogPath); dir != "" && dir != "." {
-			return filepath.Join(dir, "opencode-sessions.json")
-		}
-	}
-	return opencodesession.DefaultStatePath()
 }

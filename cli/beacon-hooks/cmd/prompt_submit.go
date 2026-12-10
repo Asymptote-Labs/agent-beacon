@@ -80,9 +80,9 @@ func emitPromptSubmitted(logger *logging.Logger, input map[string]interface{}, e
 	// The link is built before the prompt event is written, since writing fills the event's
 	// blocks with the logger's base.
 	link, linked := handoffLinkEvent(event, prompt)
-	emitEndpointEvent(logger, "prompt.submitted", "prompt", "info", "Prompt submitted to agent", input, event)
+	emitEndpointEvent(logger, "prompt.submitted", "info", "Prompt submitted to agent", input, event)
 	if linked {
-		emitEndpointEvent(logger, link.action, link.category, link.severity, link.message, input, link.event)
+		emitEndpointEvent(logger, link.action, link.severity, link.message, input, link.event)
 	}
 }
 

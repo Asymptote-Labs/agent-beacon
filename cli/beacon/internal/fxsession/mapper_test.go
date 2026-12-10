@@ -60,7 +60,7 @@ func TestOneTurnProducesTheEventsItJustifies(t *testing.T) {
 		"prompt.submitted",
 		"file.read",
 		"file.modified",
-		"command.executed",
+		"tool.failed",
 		"agent.message",
 		"token.usage",
 	}
@@ -156,7 +156,7 @@ func TestPromptCarriesTextRetentionAndSemconvMessages(t *testing.T) {
 func TestPromptIsTimestampedAtTurnStartNotTurnCommit(t *testing.T) {
 	mapped := mapFixture(t, []string{sessionStartedLine(1, "/repo"), assistantTurnLine(2)}, MapOptions{})
 	prompt := find(t, mapped, "prompt.submitted")
-	command := find(t, mapped, "command.executed")
+	command := find(t, mapped, "tool.failed")
 
 	if prompt.Timestamp >= command.Timestamp {
 		t.Fatalf("prompt at %s is not before the command it caused at %s", prompt.Timestamp, command.Timestamp)
@@ -167,12 +167,12 @@ func TestPromptIsTimestampedAtTurnStartNotTurnCommit(t *testing.T) {
 	}
 }
 
-// A command that exits non-zero is still a command that ran. fx marks it status=failure, and a
-// mapper that classified on status would file it as tool.failed -- invisible to every rule that
-// matches command.executed, which is most of the rule corpus.
-func TestFailingCommandStaysACommandEvent(t *testing.T) {
+// A command that exits non-zero is a call fx marks status=failure, and a failed call is tool.failed
+// on every path. What it was stays on the event: its command block, exit code and output, so a
+// rule that reads command.* still sees the command that ran.
+func TestFailingCommandIsToolFailedAndKeepsItsCommand(t *testing.T) {
 	mapped := mapFixture(t, []string{sessionStartedLine(1, "/repo"), assistantTurnLine(2)}, MapOptions{})
-	command := find(t, mapped, "command.executed")
+	command := find(t, mapped, "tool.failed")
 
 	if command.Command == nil {
 		t.Fatal("command block missing")
@@ -189,8 +189,8 @@ func TestFailingCommandStaysACommandEvent(t *testing.T) {
 	if command.Error == nil || command.Error.Type == "" {
 		t.Error("a failed tool call must still be marked as an error on the event")
 	}
-	if len(findAll(mapped, "tool.failed")) != 0 {
-		t.Error("the failing command was also reported as tool.failed, double-counting one action")
+	if len(findAll(mapped, "command.executed")) != 0 {
+		t.Error("the failing command was also reported as command.executed, double-counting one action")
 	}
 }
 
@@ -209,7 +209,7 @@ func TestOnlyAnExitCodeIsWrittenAsAnExitCode(t *testing.T) {
 		t.Run(outcome.name, func(t *testing.T) {
 			line := strings.Replace(assistantTurnLine(2), `{"kind":"exit_code","value":1}`, outcome.json, 1)
 			mapped := mapFixture(t, []string{sessionStartedLine(1, "/repo"), line}, MapOptions{})
-			command := find(t, mapped, "command.executed")
+			command := find(t, mapped, "tool.failed")
 			if command.Command.ExitCode != nil {
 				t.Errorf("exit code = %d for a %s outcome, want none", *command.Command.ExitCode, outcome.name)
 			}
@@ -272,9 +272,9 @@ func TestFileActionsComeFromFxEvidenceNotToolNames(t *testing.T) {
 func TestToolCallIDIsPromotedOnEveryToolEvent(t *testing.T) {
 	mapped := mapFixture(t, []string{sessionStartedLine(1, "/repo"), assistantTurnLine(2)}, MapOptions{})
 	want := map[string]string{
-		"file.read":        "call_read_1",
-		"file.modified":    "call_edit_1",
-		"command.executed": "call_cmd_1",
+		"file.read":     "call_read_1",
+		"file.modified": "call_edit_1",
+		"tool.failed":   "call_cmd_1",
 	}
 	for action, callID := range want {
 		ev := find(t, mapped, action)
@@ -605,7 +605,7 @@ func TestPermissionFeedbackIsRecordedWithoutSynthesizingAnApproval(t *testing.T)
 			t.Fatalf("%s carries an approval block fx never recorded", item.Event.Event.Action)
 		}
 	}
-	command := find(t, mapped, "command.executed")
+	command := find(t, mapped, "tool.failed")
 	raw := rawFx(t, command)
 	feedback, ok := raw["permission_feedback"].([]interface{})
 	if !ok || len(feedback) != 1 {
@@ -678,7 +678,7 @@ func TestNonUTF8CommandOutputSurvivesIntoTheEvent(t *testing.T) {
 		`"status":"failure","output":"1 test failed"`,
 		`"status":"failure","output":{"encoding":"base64","data":"/w=="}`, 1)
 	mapped := mapFixture(t, []string{sessionStartedLine(1, "/repo"), line}, MapOptions{})
-	command := find(t, mapped, "command.executed")
+	command := find(t, mapped, "tool.failed")
 	if command.Command.Output == "" {
 		t.Fatal("non-UTF-8 output was dropped, which reads as a command that printed nothing")
 	}

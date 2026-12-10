@@ -127,15 +127,6 @@ func boolFromAny(value interface{}) bool {
 	}
 }
 
-func firstMapValue(m map[string]interface{}, keys ...string) interface{} {
-	for _, key := range keys {
-		if value, ok := m[key]; ok {
-			return value
-		}
-	}
-	return nil
-}
-
 func tokenUsageFromAny(value interface{}) TokenUsage {
 	m := mapFromAny(value)
 	cache := mapFromAny(m["cache"])

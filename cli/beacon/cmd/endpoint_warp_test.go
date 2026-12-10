@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/warpsession"
 	"github.com/spf13/cobra"
 )
 
@@ -179,15 +180,15 @@ func TestEndpointWarpOnAMachineWithoutWarpIsAQuietNoOp(t *testing.T) {
 }
 
 func TestWarpStatePath(t *testing.T) {
-	if got := resolveWarpStatePath("/explicit/path.json", true); got != "/explicit/path.json" {
+	if got := warpsession.CursorFile.Resolve("/explicit/path.json", true); got != "/explicit/path.json" {
 		t.Errorf("an explicit --state was overridden: %q", got)
 	}
 	home := t.TempDir()
 	testenv.SetHome(t, home)
-	if got, want := resolveWarpStatePath("", true), filepath.Join(home, ".beacon", "endpoint", "state", "warp-sessions.json"); got != want {
+	if got, want := warpsession.CursorFile.Resolve("", true), filepath.Join(home, ".beacon", "endpoint", "state", "warp-sessions.json"); got != want {
 		t.Errorf("user state = %q, want %q", got, want)
 	}
-	if got := resolveWarpStatePath("", false); filepath.Base(got) != "warp-state.json" {
+	if got := warpsession.CursorFile.Resolve("", false); filepath.Base(got) != "warp-state.json" {
 		t.Errorf("system state = %q, want warp-state.json beside the system log", got)
 	}
 }

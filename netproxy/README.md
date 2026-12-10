@@ -60,8 +60,9 @@ stdout.
   call, in Google's length-prefixed frames. `adapter/stream` decodes a compressed body (gzip,
   deflate, brotli, zstd) on a goroutine of its own, behind a bounded queue, so the relay never
   waits for it.
-- **Events.** `emit/` writes `prompt.submitted`, `agent.reasoning`, `tool.invoked` and
-  `agent.response.completed`, shaped as the browser extension's chats are, with
+- **Events.** `emit/` writes `prompt.submitted`, `agent.reasoning`, `tool.invoked` (or
+  `mcp.tool_invoked` with its `mcp` server and tool) and `agent.message`, shaped as the browser
+  extension's chats are, with
   `harness.collection_method` `proxy`, the account that owns the connection as `user`, and the
   conversation as the session. Never headers, cookies or whole bodies. Writing happens apart from
   the relay, so a slow disk drops events rather than slowing apps down.

@@ -119,6 +119,9 @@ type PhaseView struct {
 	// whose tool call ids repeat (ActionGrouper), 1 for every other action, 0 for a report that
 	// names none.
 	Call int
+	// CallKey names the tool call the phase is part of, or decides (PhaseCallKey): the one key its
+	// trace event carries (TraceEventV1.CallKey) and a denial shares with the call it blocked.
+	CallKey string
 	Provenance
 }
 
@@ -240,6 +243,7 @@ func MergePhase(place PhasePlace, reports []Event) PhaseView {
 	phase.Provenance = newProvenance(reports, sources)
 	phase.Event.Sequence = first.Sequence
 	phase.Outcome = Outcome(phase.Kind, reports)
+	phase.CallKey = PhaseCallKey(first, phase.Kind, phase.Call)
 	if phase.Kind == "" {
 		return phase
 	}

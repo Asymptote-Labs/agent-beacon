@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -917,20 +918,13 @@ func fidelityRank(fidelity string) int {
 	return 1
 }
 
+// methodRank is method's place in collectionMethods, the merge's preference; a method outside it
+// ranks after every defined one.
 func methodRank(method string) int {
-	switch method {
-	case CollectionMethodHook:
-		return 0
-	case CollectionMethodPlugin:
-		return 1
-	case CollectionMethodOTLP:
-		return 2
-	case CollectionMethodGateway:
-		return 3
-	case CollectionMethodPoll:
-		return 4
+	if i := slices.Index(collectionMethods, method); i >= 0 {
+		return i
 	}
-	return 5
+	return len(collectionMethods)
 }
 
 // reportTime is the instant a report names, zero when it names none.

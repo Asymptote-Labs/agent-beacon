@@ -11,6 +11,7 @@
 const beaconArgv = ["__BEACON_ARGV__"]
 
 const debugEnabled = process.env.BEACON_OPENCLAW_DEBUG === "1"
+const debugPrefix = "[beacon-openclaw]"
 
 // Where this plugin's tests install a function that captures payloads instead of spawning.
 const testSenderSymbol = Symbol.for("beacon.openclaw.testSender")
@@ -99,14 +100,23 @@ function takeDerivedPaths(pending, event) {
   return paths
 }
 
+// BEGIN shared/debug-log
+// Generated from plugins/shared/debug-log.ts by `bun run sync`. Edit that file, not this block:
+// `bun run check` fails when the two differ.
+
+// debugLog writes one diagnostic line to the host's stderr when the plugin's debug variable is set,
+// and nothing otherwise. Every failure a plugin swallows to keep the run it observes going is
+// reported here, so it is the one place an operator can see why an event never reached the log.
 function debugLog(message, extra) {
   if (!debugEnabled) return
   try {
-    console.error("[beacon-openclaw]", message, extra ?? "")
+    // eslint-disable-next-line no-console
+    console.error(debugPrefix, message, extra ?? "")
   } catch {
     // Debug logging must stay best-effort.
   }
 }
+// END shared/debug-log
 
 // BEGIN shared/safe-clone
 // Generated from plugins/shared/safe-clone.ts by `bun run sync`. Edit that file, not this block:
@@ -287,6 +297,29 @@ function rememberBounded(map, key, value, limit) {
 }
 // END shared/bounded-map
 
+// BEGIN shared/model-provider
+// Generated from plugins/shared/model-provider.ts by `bun run sync`. Edit that file, not this block:
+// `bun run check` fails when the two differ.
+
+// joinModelProvider is the provider-prefixed model string Beacon records for a model and the
+// provider that served it.
+//
+// The provider is always prefixed, even onto a model that already names a provider of its own: a
+// router's call (provider openrouter, model anthropic/claude-sonnet-4-5) is
+// `openrouter/anthropic/claude-sonnet-4-5`, whose provider reads back as `openrouter/anthropic` --
+// the router first, the model's own provider after it, both recoverable. A model that already
+// starts with the provider is not prefixed twice. An empty provider leaves the model as given; an
+// empty model is "".
+function joinModelProvider(provider, model) {
+  const prefix = (provider ?? "").trim().replace(/^\/+|\/+$/g, "")
+  const name = model.trim()
+  if (!name || !prefix) return name
+  const slash = name.indexOf("/")
+  if (slash >= 0 && name.slice(0, slash).toLowerCase() === prefix.toLowerCase()) return name
+  return `${prefix}/${name}`
+}
+// END shared/model-provider
+
 // identity lifts the session and workspace fields Beacon needs out of the hook context.
 //
 // Read per event rather than captured once at load, because a gateway process serves many
@@ -322,10 +355,8 @@ function identity(ctx) {
   // then splits back into the canonical model name and `gen_ai.provider.name`. Sending the bare
   // model id would leave the provider unrecorded, and a gateway routes one model through several.
   if (typeof ctx.modelId === "string" && ctx.modelId) {
-    fields.model =
-      typeof ctx.modelProviderId === "string" && ctx.modelProviderId
-        ? `${ctx.modelProviderId}/${ctx.modelId}`
-        : ctx.modelId
+    const model = joinModelProvider(typeof ctx.modelProviderId === "string" ? ctx.modelProviderId : "", ctx.modelId)
+    if (model) fields.model = model
   }
   return fields
 }

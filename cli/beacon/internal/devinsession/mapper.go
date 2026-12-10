@@ -6,12 +6,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonmap"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/toolclass"
 )
 
 // internalModelLabels are values metadata.generation_model takes on rows the compactor wrote,
@@ -84,7 +85,7 @@ func newMapper(session Session, cursor *Cursor) *mapper {
 // mapSessionStarted is the one event that precedes the rows: it is not tied to a row, so its
 // SourceRowID is 0 and collecting it does not move LastRowID.
 func (m *mapper) mapSessionStarted(timestampMS int64) MappedEvent {
-	ev := m.base(timestampMS, "session.started", "session", schema.SeverityInfo, "Devin CLI session started", m.fallbackModel())
+	ev := m.base(timestampMS, "session.started", schema.SeverityInfo, "Devin CLI session started", m.fallbackModel())
 	raw := map[string]interface{}{
 		"title":        m.session.Title,
 		"agent_mode":   m.session.AgentMode,
@@ -92,7 +93,7 @@ func (m *mapper) mapSessionStarted(timestampMS int64) MappedEvent {
 		"hidden":       m.session.Hidden,
 	}
 	for key, field := range map[string]string{"total_acu_cost": "total_acu_cost", "total_credit_cost": "total_credit_cost"} {
-		if value, ok := mapValue(m.sessionMetadata())[key]; ok && value != nil {
+		if value, ok := jsonmap.Map(m.sessionMetadata())[key]; ok && value != nil {
 			raw[field] = value
 		}
 	}
@@ -101,7 +102,7 @@ func (m *mapper) mapSessionStarted(timestampMS int64) MappedEvent {
 }
 
 func (m *mapper) sessionMetadata() map[string]interface{} {
-	return decodeObject(m.session.Metadata)
+	return jsonmap.DecodeObject(m.session.Metadata)
 }
 
 // mapRow maps one row into its events, which the collector emits before advancing the cursor
@@ -111,7 +112,7 @@ func (m *mapper) sessionMetadata() map[string]interface{} {
 // new one.
 func (m *mapper) mapRow(row Row, priorMessageIDs map[int64]string) []MappedEvent {
 	m.out = nil
-	msg := decodeObject(row.ChatMessage)
+	msg := jsonmap.DecodeObject(row.ChatMessage)
 	if len(msg) == 0 {
 		return nil
 	}
@@ -139,13 +140,13 @@ func (m *mapper) mapRow(row Row, priorMessageIDs map[int64]string) []MappedEvent
 		return nil
 	}
 
-	role := strings.ToLower(strings.TrimSpace(stringValue(msg["role"])))
+	role := strings.ToLower(strings.TrimSpace(jsonmap.String(msg["role"])))
 	// A third re-insert shape: an assistant row rewritten with a NEW message_id but the same
 	// request_id (real data carries groups of them, usage included, so missing this double-counts
 	// token.usage). The request id joins the same ring under a "req:" marker, and the message id
 	// is still recorded so a later copy of exactly this row is caught either way.
 	if role == "assistant" {
-		if requestID := stringValue(mapValue(msg["metadata"])["request_id"]); requestID != "" {
+		if requestID := jsonmap.String(jsonmap.Map(msg["metadata"])["request_id"]); requestID != "" {
 			if m.seenMessageID("req:" + requestID) {
 				m.recordMessageID(messageID)
 				return nil
@@ -179,22 +180,22 @@ func (m *mapper) mapRow(row Row, priorMessageIDs map[int64]string) []MappedEvent
 // chisel/acp-content-blocks). Non-input user rows are skipped except hook feedback notes such as a
 // Stop hook block reason.
 func (m *mapper) mapUser(row Row, msg map[string]interface{}) {
-	meta := mapValue(msg["metadata"])
+	meta := jsonmap.Map(msg["metadata"])
 	if isUserInput, _ := meta["is_user_input"].(bool); !isUserInput {
 		m.mapNonInputUser(row, msg)
 		return
 	}
-	text := strings.TrimSpace(stringValue(msg["content"]))
+	text := strings.TrimSpace(jsonmap.String(msg["content"]))
 	if text == "" {
 		return
 	}
 	messageID := messageIDOf(msg)
-	isSubagentTask := strings.ToLower(strings.TrimSpace(stringValue(mapValue(meta["telemetry"])["source"]))) == "subagent_task"
+	isSubagentTask := strings.ToLower(strings.TrimSpace(jsonmap.String(jsonmap.Map(meta["telemetry"])["source"]))) == "subagent_task"
 	if !isSubagentTask {
 		m.cursor.PromptID = messageID
 	}
 	ts := rowTimestampMS(row, meta)
-	ev := m.base(ts, "prompt.submitted", "prompt", schema.SeverityInfo, "Devin CLI prompt submitted", m.fallbackModel())
+	ev := m.base(ts, "prompt.submitted", schema.SeverityInfo, "Devin CLI prompt submitted", m.fallbackModel())
 	// A subagent_task row is a distinct prompt in the trace: reusing the parent's prompt.id would
 	// make traceMessageBuilder.samePrompt treat it as a duplicate of the parent prompt and drop
 	// the task text. Give it its own message_id while keeping m.cursor.PromptID on the parent turn.
@@ -203,22 +204,20 @@ func (m *mapper) mapUser(row Row, msg map[string]interface{}) {
 		promptID = messageID
 	}
 	ev.Prompt = &schema.PromptInfo{ID: promptID, Text: text}
-	ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
+	ev.Content = asymptoteobserve.ContentMarker(text)
 	m.append(row.RowID, ts, messageID, "prompt.submitted", ev)
 	m.mapCommandExpansion(row, msg, ts, text)
-	if info, ok := asymptoteobserve.ParseHandoffMarker(text); ok {
-		link := m.base(ts, "session.handoff", "session", schema.SeverityInfo, "Session continued from a "+info.SourceHarness+" session", m.fallbackModel())
-		link.Handoff = &info
+	if link, ok := asymptoteobserve.HandoffLink(ev, text); ok {
 		m.append(row.RowID, ts, messageID, "prompt.submitted.handoff", link)
 	}
 }
 
 func (m *mapper) mapAssistant(row Row, msg map[string]interface{}) {
-	meta := mapValue(msg["metadata"])
-	ext := mapValue(meta["extensions"])
+	meta := jsonmap.Map(msg["metadata"])
+	ext := jsonmap.Map(meta["extensions"])
 	ts := rowTimestampMS(row, meta)
 	messageID := messageIDOf(msg)
-	genModel := strings.TrimSpace(stringValue(meta["generation_model"]))
+	genModel := strings.TrimSpace(jsonmap.String(meta["generation_model"]))
 
 	// Rows the compactor itself produced are bookkeeping, not a reply: their content is the
 	// summary text the following devin-rs/summary system row then carries. Reporting it as
@@ -238,7 +237,7 @@ func (m *mapper) mapAssistant(row Row, msg map[string]interface{}) {
 	if realModel := realGenerationModel(genModel); realModel != "" {
 		rowModel = realModel
 		if m.cursor.LastModel != "" && m.cursor.LastModel != realModel {
-			ev := m.base(ts, "session.context", "session", schema.SeverityInfo, "Devin CLI session model changed", realModel)
+			ev := m.base(ts, "session.context", schema.SeverityInfo, "Devin CLI session model changed", realModel)
 			ev.Raw = map[string]interface{}{"devin": map[string]interface{}{
 				"change": "model_change",
 				"from":   m.cursor.LastModel,
@@ -247,30 +246,30 @@ func (m *mapper) mapAssistant(row Row, msg map[string]interface{}) {
 			m.append(row.RowID, ts, messageID, "model_change", ev)
 		}
 		m.cursor.LastModel = realModel
-	} else if subModel := asymptoteobserve.NormalizeModelName(stringValue(ext["subagent/model"])); subModel != "" {
+	} else if subModel := asymptoteobserve.NormalizeModelName(jsonmap.String(ext["subagent/model"])); subModel != "" {
 		// A subagent row without its own generation_model runs on the subagent's profile model.
 		rowModel = subModel
 	}
 
-	if thinking := strings.TrimSpace(stringValue(mapValue(msg["thinking"])["thinking"])); thinking != "" {
-		ev := m.base(ts, "agent.reasoning", "agent", schema.SeverityInfo, "Devin CLI agent reasoning", rowModel)
-		ev.Content = asymptoteobserve.RetainedContent(thinking, asymptoteobserve.DefaultStringLimit)
-		ev.GenAI = withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
+	if thinking := strings.TrimSpace(jsonmap.String(jsonmap.Map(msg["thinking"])["thinking"])); thinking != "" {
+		ev := m.base(ts, "agent.reasoning", schema.SeverityInfo, "Devin CLI agent reasoning", rowModel)
+		ev.Content = asymptoteobserve.ContentMarker(thinking)
+		ev.GenAI = jsonmap.WithGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
 			genAI.Output = &schema.GenAIOutputInfo{Messages: asymptoteobserve.ReasoningOutputMessages(thinking)}
 		})
-		ev.Raw = mergeDevin(ev.Raw, subRaw)
+		ev.Raw = jsonmap.MergeRaw(ev.Raw, "devin", subRaw)
 		m.append(row.RowID, ts, messageID, "reasoning", ev)
 	}
 
-	if text := strings.TrimSpace(stringValue(msg["content"])); text != "" {
-		ev := m.base(ts, "agent.message", "agent", schema.SeverityInfo, "Devin CLI assistant message", rowModel)
-		ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
-		ev.GenAI = withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
+	if text := strings.TrimSpace(jsonmap.String(msg["content"])); text != "" {
+		ev := m.base(ts, "agent.message", schema.SeverityInfo, "Devin CLI assistant message", rowModel)
+		ev.Content = asymptoteobserve.ContentMarker(text)
+		ev.GenAI = jsonmap.WithGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
 			genAI.Output = &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(text)}
 		})
-		ev.Raw = mergeDevin(ev.Raw, subRaw)
-		if finish := stringValue(meta["finish_reason"]); finish != "" {
-			ev.Raw = mergeDevin(ev.Raw, map[string]interface{}{"finish_reason": finish})
+		ev.Raw = jsonmap.MergeRaw(ev.Raw, "devin", subRaw)
+		if finish := jsonmap.String(meta["finish_reason"]); finish != "" {
+			ev.Raw = jsonmap.MergeRaw(ev.Raw, "devin", map[string]interface{}{"finish_reason": finish})
 		}
 		m.append(row.RowID, ts, messageID, "agent.message", ev)
 	}
@@ -285,21 +284,22 @@ func (m *mapper) mapAssistant(row Row, msg map[string]interface{}) {
 func (m *mapper) mapToolCall(row Row, msg map[string]interface{}, ts int64, call toolCall, idx int, rowModel string, subRaw map[string]interface{}) {
 	messageID := messageIDOf(msg)
 	server, tool := mcpForCall(call)
-	action, category, message := "tool.invoked", "tool", "Devin CLI tool invoked"
-	if server != "" || tool != "" {
-		action, category, message = "mcp.tool_invoked", "mcp", "Devin CLI MCP tool invoked"
+	action, message := "tool.invoked", "Devin CLI tool invoked"
+	isMCP := server != "" || tool != "" || toolclass.Devin.Classify(toolclass.Call{Name: call.Name}).Kind == toolclass.MCP
+	if isMCP {
+		action, message = "mcp.tool_invoked", "Devin CLI MCP tool invoked"
 	}
-	ev := m.base(ts, action, category, schema.SeverityInfo, message, rowModel)
+	ev := m.base(ts, action, schema.SeverityInfo, message, rowModel)
 	ev.Tool = &schema.ToolInfo{Name: call.Name, Command: call.Command, Path: call.Path}
-	ev.GenAI = withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
+	ev.GenAI = jsonmap.WithGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
 		genAI.Operation = &schema.GenAIOperationInfo{Name: "execute_tool"}
 		genAI.Tool = &schema.GenAIToolInfo{
 			Name: call.Name,
 			Call: &schema.GenAIToolCallInfo{ID: call.ID, Arguments: call.Arguments},
 		}
 	})
-	if server != "" || tool != "" {
-		ev.MCP = &schema.MCPInfo{Server: server, Tool: tool}
+	if isMCP {
+		ev.MCP = &schema.MCPInfo{Server: server, Tool: asymptoteobserve.FirstNonEmpty(tool, strings.TrimSpace(call.Name))}
 	}
 	if call.ID != "" {
 		// Only the fields a later result needs are persisted -- arguments can be hundreds of
@@ -323,53 +323,40 @@ func (m *mapper) mapToolCall(row Row, msg map[string]interface{}, ts int64, call
 	if call.ID == "" {
 		suffix = fmt.Sprintf("tool_call.%d", idx)
 	}
-	ev.Raw = mergeDevin(ev.Raw, subRaw)
+	ev.Raw = jsonmap.MergeRaw(ev.Raw, "devin", subRaw)
 	m.append(row.RowID, ts, messageID, suffix, ev)
 }
 
 func (m *mapper) mapUsage(row Row, msg map[string]interface{}, ts int64, model string) {
-	meta := mapValue(msg["metadata"])
-	metrics := mapValue(meta["metrics"])
-	usage := &schema.GenAIUsageInfo{}
-	present := false
-	if v, ok := numberField(metrics, "input_tokens"); ok {
-		// Devin's input count excludes cache reads and writes, the same additive shape
-		// gen_ai.usage uses.
-		usage.InputTokens = &v
-		present = true
+	meta := jsonmap.Map(msg["metadata"])
+	metrics := jsonmap.Map(meta["metrics"])
+	field := func(key string) int64 {
+		v, _ := numberField(metrics, key)
+		return v
 	}
-	if v, ok := numberField(metrics, "output_tokens"); ok {
-		usage.OutputTokens = &v
-		present = true
-	}
-	if v, ok := numberField(metrics, "cache_read_tokens"); ok {
-		usage.CacheRead = &schema.GenAIUsageCacheReadInfo{InputTokens: &v}
-		present = true
-	}
-	if v, ok := numberField(metrics, "cache_creation_tokens"); ok {
-		usage.CacheCreation = &schema.GenAIUsageCacheCreationInfo{InputTokens: &v}
-		present = true
-	}
-	if !present {
+	// Devin's input count excludes cache reads and writes, the same additive shape gen_ai.usage
+	// uses.
+	usage := asymptoteobserve.NewUsage(field("input_tokens"), field("output_tokens"), field("cache_read_tokens"), field("cache_creation_tokens"), 0, 0)
+	if usage == nil {
 		return
 	}
-	ev := m.base(ts, "token.usage", "metric", schema.SeverityInfo, "Devin CLI token usage", model)
-	ev.GenAI = withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) { genAI.Usage = usage })
-	raw := subagentRaw(mapValue(meta["extensions"]))
-	raw["generation_model"] = stringValue(meta["generation_model"])
-	if requestID := stringValue(meta["request_id"]); requestID != "" {
+	ev := m.base(ts, "token.usage", schema.SeverityInfo, "Devin CLI token usage", model)
+	ev.GenAI = jsonmap.WithGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) { genAI.Usage = usage })
+	raw := subagentRaw(jsonmap.Map(meta["extensions"]))
+	raw["generation_model"] = jsonmap.String(meta["generation_model"])
+	if requestID := jsonmap.String(meta["request_id"]); requestID != "" {
 		raw["request_id"] = requestID
 	}
-	ev.Raw = mergeDevin(ev.Raw, raw)
+	ev.Raw = jsonmap.MergeRaw(ev.Raw, "devin", raw)
 	m.append(row.RowID, ts, messageIDOf(msg), "usage", ev)
 }
 
 func (m *mapper) mapToolResult(row Row, msg map[string]interface{}) {
-	meta := mapValue(msg["metadata"])
-	ext := mapValue(meta["extensions"])
+	meta := jsonmap.Map(msg["metadata"])
+	ext := jsonmap.Map(meta["extensions"])
 	ts := rowTimestampMS(row, meta)
 	messageID := messageIDOf(msg)
-	callID := stringValue(msg["tool_call_id"])
+	callID := jsonmap.String(msg["tool_call_id"])
 
 	// The call id is how a result finds its invocation, but it is not trusted as unique: some
 	// models mint ids like "read_12" or "functions.read:3" and reuse them inside a session for
@@ -386,16 +373,16 @@ func (m *mapper) mapToolResult(row Row, msg map[string]interface{}) {
 	if call.Name == "" {
 		// Calls the pending map never saw (invoked before Beacon's cursor, or an id collision)
 		// still carry the tool's own name in telemetry.operation.
-		call.Name = stringValue(mapValue(meta["telemetry"])["operation"])
+		call.Name = jsonmap.String(jsonmap.Map(meta["telemetry"])["operation"])
 	}
 	model := call.Model
 	if model == "" {
 		model = m.fallbackModel()
 	}
 
-	resultMeta := mapValue(ext["chisel/tool_result_meta"])
-	terminal := mapValue(ext["chisel/terminal_output"])
-	kind := strings.ToLower(strings.TrimSpace(stringValue(resultMeta["kind"])))
+	resultMeta := jsonmap.Map(ext["chisel/tool_result_meta"])
+	terminal := jsonmap.Map(ext["chisel/terminal_output"])
+	kind := strings.ToLower(strings.TrimSpace(jsonmap.String(resultMeta["kind"])))
 	failure := failureReason(resultMeta["failure_reason"])
 
 	success := true
@@ -404,83 +391,48 @@ func (m *mapper) mapToolResult(row Row, msg map[string]interface{}) {
 	} else if failure.present {
 		success = false
 	}
-	exitCode, hasExit := intField(mapValue(terminal["exit"]), "exit_code")
+	exitCode, hasExit := intField(jsonmap.Map(terminal["exit"]), "exit_code")
+	// The runtime's own success flag says whether the call failed; a command that ran and exited
+	// non-zero is still a command, marked with the error its exit code names.
 	failed := !success || (hasExit && exitCode != 0)
 
-	severity := schema.SeverityInfo
-	if failed {
-		severity = schema.SeverityMedium
-	}
-
-	content := stringValue(msg["content"])
+	content := jsonmap.String(msg["content"])
 	// Only a call whose recorded arguments carry the command is a command event: Devin's
 	// execute-kind tools (get_output and friends) have no command argument, so classifying by
 	// kind or name alone produced command.executed events with an empty command on real data.
+	class := toolclass.Devin.Classify(toolclass.Call{Name: call.Name, Failed: !success, Command: call.Command != "", Result: resultMeta})
+	isMCP := class.Kind == toolclass.MCP || call.MCPServer != "" || call.MCPTool != ""
+	if class.Kind == toolclass.MCP {
+		// The call's own event recorded the MCP invocation (mapToolCall); its result reports that
+		// the call finished, and an mcp.tool_invoked here would name the same call twice.
+		class = toolclass.Devin.Of(toolclass.Tool, !success)
+	}
+	ev := m.base(ts, class.Action, class.Severity, class.Message, model)
+	if failed {
+		ev.Error = &schema.ErrorInfo{Type: errorType(call, failure, hasExit, exitCode)}
+	}
 	switch {
-	case call.Command != "":
-		ev := m.base(ts, "command.executed", "command", severity, "Devin CLI command executed", model)
+	case class.Kind == toolclass.Command:
 		ev.Command = &schema.CommandInfo{Command: call.Command, Output: content}
 		if hasExit {
 			ev.Command.ExitCode = &exitCode
 		}
-		if failed {
-			ev.Error = &schema.ErrorInfo{Type: errorType(call, failure, hasExit, exitCode)}
-		}
 		ev.Tool = &schema.ToolInfo{Name: call.Name, Command: call.Command}
-		ev.GenAI = withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
-			genAI.Tool = &schema.GenAIToolInfo{Name: call.Name, Call: &schema.GenAIToolCallInfo{ID: callID, Result: content}}
-		})
-		ev.Content = asymptoteobserve.RetainedContent(content, asymptoteobserve.DefaultStringLimit)
-		ev.Raw = mergeDevin(ev.Raw, m.resultRaw(kind, resultMeta, terminal, ext, hasExit, exitCode))
-		m.append(row.RowID, ts, messageID, "tool_result", ev)
-	case kind == "read" || strings.EqualFold(call.Name, "read"):
-		ev := m.base(ts, "file.read", "file", severity, "Devin CLI file read", model)
-		ev.File = &schema.FileInfo{Path: call.Path, Operation: "read", Language: languageForPath(call.Path)}
-		if failed {
-			ev.Error = &schema.ErrorInfo{Type: errorType(call, failure, hasExit, exitCode)}
-		}
+	case class.Kind.IsFile():
+		ev.File = &schema.FileInfo{Path: call.Path, Operation: class.Kind.FileOperation(), Language: jsonmap.Language(call.Path)}
 		ev.Tool = &schema.ToolInfo{Name: call.Name, Path: call.Path}
-		ev.GenAI = withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
-			genAI.Tool = &schema.GenAIToolInfo{Name: call.Name, Call: &schema.GenAIToolCallInfo{ID: callID, Result: content}}
-		})
-		ev.Content = asymptoteobserve.RetainedContent(content, asymptoteobserve.DefaultStringLimit)
-		ev.Raw = mergeDevin(ev.Raw, m.resultRaw(kind, resultMeta, terminal, ext, hasExit, exitCode))
-		m.append(row.RowID, ts, messageID, "tool_result", ev)
-	case kind == "edit" || strings.EqualFold(call.Name, "edit") || strings.EqualFold(call.Name, "write"):
-		ev := m.base(ts, "file.modified", "file", severity, "Devin CLI file modified", model)
-		ev.File = &schema.FileInfo{Path: call.Path, Operation: "modify", Language: languageForPath(call.Path)}
-		if failed {
-			ev.Error = &schema.ErrorInfo{Type: errorType(call, failure, hasExit, exitCode)}
-		}
-		ev.Tool = &schema.ToolInfo{Name: call.Name, Path: call.Path}
-		ev.GenAI = withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
-			genAI.Tool = &schema.GenAIToolInfo{Name: call.Name, Call: &schema.GenAIToolCallInfo{ID: callID, Result: content}}
-		})
-		ev.Content = asymptoteobserve.RetainedContent(content, asymptoteobserve.DefaultStringLimit)
-		ev.Raw = mergeDevin(ev.Raw, m.resultRaw(kind, resultMeta, terminal, ext, hasExit, exitCode))
-		m.append(row.RowID, ts, messageID, "tool_result", ev)
 	default:
-		action := "tool.completed"
-		message := "Devin CLI tool completed"
-		if failed {
-			action = "tool.failed"
-			message = "Devin CLI tool failed"
-		}
-		ev := m.base(ts, action, "tool", severity, message, model)
-		if failed {
-			ev.Error = &schema.ErrorInfo{Type: errorType(call, failure, hasExit, exitCode)}
-		}
-		if call.MCPServer != "" || call.MCPTool != "" {
-			ev.MCP = &schema.MCPInfo{Server: call.MCPServer, Tool: call.MCPTool}
+		if isMCP {
+			ev.MCP = &schema.MCPInfo{Server: call.MCPServer, Tool: asymptoteobserve.FirstNonEmpty(call.MCPTool, strings.TrimSpace(call.Name))}
 		}
 		ev.Tool = &schema.ToolInfo{Name: call.Name, Command: call.Command, Path: call.Path}
-		ev.GenAI = withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
-			genAI.Tool = &schema.GenAIToolInfo{Name: call.Name, Call: &schema.GenAIToolCallInfo{ID: callID, Result: content}}
-		})
-		ev.Content = asymptoteobserve.RetainedContent(content, asymptoteobserve.DefaultStringLimit)
-		ev.Raw = mergeDevin(ev.Raw, m.resultRaw(kind, resultMeta, terminal, ext, hasExit, exitCode))
-		m.append(row.RowID, ts, messageID, "tool_result", ev)
 	}
+	ev.GenAI = jsonmap.WithGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
+		genAI.Tool = &schema.GenAIToolInfo{Name: call.Name, Call: &schema.GenAIToolCallInfo{ID: callID, Result: content}}
+	})
+	ev.Content = asymptoteobserve.ContentMarker(content)
+	ev.Raw = jsonmap.MergeRaw(ev.Raw, "devin", m.resultRaw(kind, resultMeta, terminal, ext, hasExit, exitCode))
+	m.append(row.RowID, ts, messageID, "tool_result", ev)
 
 	// A PostToolUse hook that rewrote the tool's output leaves the original output in
 	// chisel/terminal_output.text while content holds what the model actually received.
@@ -489,7 +441,7 @@ func (m *mapper) mapToolResult(row Row, msg map[string]interface{}) {
 	// An operator's rejection of the call is a second fact the tool result alone does not
 	// carry, so it gets its own event the way a denied approval does on the hook path.
 	if failure.rejected {
-		ev := m.base(ts, asymptoteobserve.ApprovalAction(asymptoteobserve.ApprovalDecisionDeny), "approval", schema.SeverityMedium, "Devin CLI tool call rejected", model)
+		ev := m.base(ts, asymptoteobserve.ApprovalAction(asymptoteobserve.ApprovalDecisionDeny), schema.SeverityMedium, "Devin CLI tool call rejected", model)
 		reason := strings.TrimSpace(content)
 		if reason == "" {
 			reason = "rejected without prompting"
@@ -499,11 +451,11 @@ func (m *mapper) mapToolResult(row Row, msg map[string]interface{}) {
 		}
 		ev.Approval = &schema.ApprovalInfo{Required: true, Decision: asymptoteobserve.ApprovalDecisionDeny, Reason: reason}
 		ev.Tool = &schema.ToolInfo{Name: call.Name}
-		ev.GenAI = withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
+		ev.GenAI = jsonmap.WithGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
 			genAI.Tool = &schema.GenAIToolInfo{Name: call.Name, Call: &schema.GenAIToolCallInfo{ID: callID, Result: content}}
 		})
 		if content != "" {
-			ev.Content = asymptoteobserve.RetainedContent(content, asymptoteobserve.DefaultStringLimit)
+			ev.Content = asymptoteobserve.ContentMarker(content)
 		}
 		ev.Raw = map[string]interface{}{"devin": map[string]interface{}{"rejected_interactive": failure.interactive}}
 		m.append(row.RowID, ts, messageID, "approval", ev)
@@ -514,18 +466,18 @@ func (m *mapper) mapToolResult(row Row, msg map[string]interface{}) {
 // and delegates runtime-injected context rows (rules, skills, hooks, MCP instructions, subagent
 // profiles and custom subagent prompts) to mapSystemContext.
 func (m *mapper) mapSystem(row Row, msg map[string]interface{}) {
-	meta := mapValue(msg["metadata"])
-	ext := mapValue(meta["extensions"])
-	summary := mapValue(ext["devin-rs/summary"])
+	meta := jsonmap.Map(msg["metadata"])
+	ext := jsonmap.Map(meta["extensions"])
+	summary := jsonmap.Map(ext["devin-rs/summary"])
 	if len(summary) == 0 {
 		m.mapSystemContext(row, msg)
 		return
 	}
 	ts := rowTimestampMS(row, meta)
-	text := strings.TrimSpace(stringValue(msg["content"]))
-	ev := m.base(ts, "session.compacted", "session", schema.SeverityInfo, "Devin CLI session compacted", m.fallbackModel())
-	ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
-	raw := map[string]interface{}{"summary_source": stringValue(summary["source"])}
+	text := strings.TrimSpace(jsonmap.String(msg["content"]))
+	ev := m.base(ts, "session.compacted", schema.SeverityInfo, "Devin CLI session compacted", m.fallbackModel())
+	ev.Content = asymptoteobserve.ContentMarker(text)
+	raw := map[string]interface{}{"summary_source": jsonmap.String(summary["source"])}
 	if text != "" {
 		// The content marker is only a marker; the summary text itself goes in raw, as the
 		// other collectors do for summaries.
@@ -538,10 +490,9 @@ func (m *mapper) mapSystem(row Row, msg map[string]interface{}) {
 	m.append(row.RowID, ts, messageIDOf(msg), "compacted", ev)
 }
 
-func (m *mapper) base(timestampMS int64, action, category string, severity schema.Severity, message, model string) schema.Event {
+func (m *mapper) base(timestampMS int64, action string, severity schema.Severity, message, model string) schema.Event {
 	ev := schema.NewEvent(schema.NewEventOptions{
 		Action:   action,
-		Category: category,
 		Severity: severity,
 		Message:  message,
 		Origin:   schema.OriginLocal,
@@ -560,7 +511,7 @@ func (m *mapper) base(timestampMS int64, action, category string, severity schem
 	}
 	if model != "" {
 		ev.Model = model
-		ev.GenAI = withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
+		ev.GenAI = jsonmap.WithGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
 			genAI.Request = &schema.GenAIRequestInfo{Model: model}
 		})
 	}
@@ -592,10 +543,10 @@ func (m *mapper) fallbackModel() string {
 // under which profile.
 func subagentRaw(ext map[string]interface{}) map[string]interface{} {
 	raw := map[string]interface{}{}
-	if id := stringValue(ext["subagent/agent_id"]); id != "" {
+	if id := jsonmap.String(ext["subagent/agent_id"]); id != "" {
 		raw["subagent_id"] = id
 	}
-	if profile := stringValue(ext["subagent/profile_name"]); profile != "" {
+	if profile := jsonmap.String(ext["subagent/profile_name"]); profile != "" {
 		raw["subagent_profile"] = profile
 	}
 	return raw
@@ -612,10 +563,10 @@ func (m *mapper) resultRaw(kind string, resultMeta, terminal, ext map[string]int
 	if hasExit {
 		raw["exit_code"] = exitCode
 	}
-	if approved := stringValue(ext["chisel/approved_by"]); approved != "" {
+	if approved := jsonmap.String(ext["chisel/approved_by"]); approved != "" {
 		raw["approved_by"] = approved
 	}
-	if cwd := stringValue(terminal["cwd"]); cwd != "" {
+	if cwd := jsonmap.String(terminal["cwd"]); cwd != "" {
 		raw["cwd"] = cwd
 	}
 	return raw
@@ -695,17 +646,18 @@ func toolCallsOf(msg map[string]interface{}) []toolCall {
 	}
 	out := make([]toolCall, 0, len(raw))
 	for _, item := range raw {
-		entry := mapValue(item)
+		entry := jsonmap.Map(item)
 		if len(entry) == 0 {
 			continue
 		}
 		args := decodeArguments(entry["arguments"])
+		name := asymptoteobserve.FirstNonEmpty(jsonmap.String(entry["name"]), jsonmap.String(jsonmap.Map(entry["function"])["name"]))
 		call := toolCall{
-			ID:        asymptoteobserve.FirstNonEmpty(stringValue(entry["id"]), stringValue(entry["tool_call_id"])),
-			Name:      asymptoteobserve.FirstNonEmpty(stringValue(entry["name"]), stringValue(mapValue(entry["function"])["name"])),
+			ID:        asymptoteobserve.FirstNonEmpty(jsonmap.String(entry["id"]), jsonmap.String(entry["tool_call_id"])),
+			Name:      name,
 			Arguments: args,
-			Command:   stringValue(args["command"]),
-			Path:      asymptoteobserve.FirstNonEmpty(stringValue(args["file_path"]), stringValue(args["path"])),
+			Command:   asymptoteobserve.ToolCommandLine(name, args),
+			Path:      asymptoteobserve.ToolPath(args, "file_path", "path"),
 		}
 		out = append(out, call)
 	}
@@ -716,7 +668,7 @@ func toolCallsOf(msg map[string]interface{}) []toolCall {
 // name or the mcp_call_tool adapter carrying them in its arguments.
 func mcpForCall(call toolCall) (server, tool string) {
 	if call.Name == "mcp_call_tool" {
-		return stringValue(call.Arguments["server_name"]), stringValue(call.Arguments["tool_name"])
+		return jsonmap.String(call.Arguments["server_name"]), jsonmap.String(call.Arguments["tool_name"])
 	}
 	server, tool, _ = asymptoteobserve.SplitMCPToolName(call.Name)
 	return server, tool
@@ -738,7 +690,7 @@ func failureReason(value interface{}) failureInfo {
 	case string:
 		return failureInfo{present: true, label: typed}
 	default:
-		rejected := mapValue(mapValue(typed)["Rejected"])
+		rejected := jsonmap.Map(jsonmap.Map(typed)["Rejected"])
 		if rejected == nil {
 			return failureInfo{present: true}
 		}
@@ -778,15 +730,11 @@ func snakeCase(label string) string {
 	return out.String()
 }
 
-func languageForPath(path string) string {
-	return strings.TrimPrefix(filepath.Ext(path), ".")
-}
-
 // rowTimestampMS prefers the message's own metadata.created_at (ISO-8601 with microseconds, when
 // the runtime recorded the turn) and falls back to the node's created_at seconds.
 func rowTimestampMS(row Row, meta map[string]interface{}) int64 {
-	if value := strings.TrimSpace(stringValue(meta["created_at"])); value != "" {
-		if ts, err := time.Parse(time.RFC3339Nano, value); err == nil {
+	if value := strings.TrimSpace(jsonmap.String(meta["created_at"])); value != "" {
+		if ts, ok := asymptoteobserve.ParseAnyTimestamp(value); ok {
 			return ts.UnixMilli()
 		}
 	}
@@ -798,7 +746,7 @@ func rowTimestampMS(row Row, meta map[string]interface{}) int64 {
 // right identity -- the same row re-read anywhere is the same row, and two different rows are
 // different.
 func messageIDOf(msg map[string]interface{}) string {
-	if id := stringValue(msg["message_id"]); id != "" {
+	if id := jsonmap.String(msg["message_id"]); id != "" {
 		return id
 	}
 	digest := sha256.New()
@@ -807,7 +755,7 @@ func messageIDOf(msg map[string]interface{}) string {
 		msg["content"],
 		msg["tool_call_id"],
 		msg["tool_calls"],
-		mapValue(msg["thinking"])["thinking"],
+		jsonmap.Map(msg["thinking"])["thinking"],
 	} {
 		switch typed := part.(type) {
 		case string:
@@ -828,19 +776,19 @@ func nodeMetadata(row Row) map[string]interface{} {
 	if raw == "" || raw == "null" {
 		return nil
 	}
-	return decodeObject(raw)
+	return jsonmap.DecodeObject(raw)
 }
 
 // priorNodeIDs reads the compaction linkage out of a row's node metadata.
 func priorNodeIDs(row Row) []int64 {
-	ext := mapValue(nodeMetadata(row)["extensions"])
+	ext := jsonmap.Map(nodeMetadata(row)["extensions"])
 	list, _ := ext["compact/prior_node_ids"].([]interface{})
 	if len(list) == 0 {
 		return nil
 	}
 	out := make([]int64, 0, len(list))
 	for _, item := range list {
-		if id, ok := numberToInt64(item); ok {
+		if id, ok := jsonmap.Int64(item); ok {
 			out = append(out, id)
 		}
 	}
@@ -863,41 +811,15 @@ func collectPriorNodeIDs(rows []Row) []int64 {
 	return out
 }
 
-func decodeObject(raw string) map[string]interface{} {
-	raw = strings.TrimSpace(raw)
-	if raw == "" || raw == "null" {
-		return nil
-	}
-	var out map[string]interface{}
-	if err := json.Unmarshal([]byte(raw), &out); err != nil {
-		return nil
-	}
-	return out
-}
-
 func decodeArguments(value interface{}) map[string]interface{} {
 	switch typed := value.(type) {
 	case string:
-		return decodeObject(typed)
+		return jsonmap.DecodeObject(typed)
 	case map[string]interface{}:
 		return typed
 	default:
 		return nil
 	}
-}
-
-func mapValue(value interface{}) map[string]interface{} {
-	if m, ok := value.(map[string]interface{}); ok {
-		return m
-	}
-	return nil
-}
-
-func stringValue(value interface{}) string {
-	if s, ok := value.(string); ok {
-		return s
-	}
-	return ""
 }
 
 func truthy(value interface{}) bool {
@@ -919,56 +841,12 @@ func numberField(m map[string]interface{}, key string) (int64, bool) {
 	if !ok || value == nil {
 		return 0, false
 	}
-	return numberToInt64(value)
-}
-
-func numberToInt64(value interface{}) (int64, bool) {
-	switch typed := value.(type) {
-	case float64:
-		return int64(typed), true
-	case int64:
-		return typed, true
-	case int:
-		return int64(typed), true
-	case json.Number:
-		n, err := typed.Int64()
-		return n, err == nil
-	}
-	return 0, false
+	return jsonmap.Int64(value)
 }
 
 func intField(m map[string]interface{}, key string) (int, bool) {
 	v, ok := numberField(m, key)
 	return int(v), ok
-}
-
-func withGenAI(genAI *schema.GenAIInfo, edit func(*schema.GenAIInfo)) *schema.GenAIInfo {
-	if genAI == nil {
-		genAI = &schema.GenAIInfo{}
-	}
-	edit(genAI)
-	return genAI
-}
-
-// mergeDevin merges fields into raw's "devin" sub-map: several contributors can add raw fields
-// to one event (subagent provenance, finish_reason, usage ids), and a shallow merge would have
-// each replace the ones before it.
-func mergeDevin(raw map[string]interface{}, fields map[string]interface{}) map[string]interface{} {
-	if len(fields) == 0 {
-		return raw
-	}
-	if raw == nil {
-		raw = map[string]interface{}{}
-	}
-	sub, _ := raw["devin"].(map[string]interface{})
-	if sub == nil {
-		sub = map[string]interface{}{}
-	}
-	for k, v := range fields {
-		sub[k] = v
-	}
-	raw["devin"] = sub
-	return raw
 }
 
 var devinIDNamespace = [16]byte{

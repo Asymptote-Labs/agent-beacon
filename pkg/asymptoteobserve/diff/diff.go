@@ -116,8 +116,8 @@ func resolveEditString(snakeKey, camelKey, shortKey string, maps ...map[string]i
 	return GetStringFromMaps(shortKey, maps...)
 }
 
-// fromCopilotPatch parses Copilot's patch format and converts to unified diff.
-// Format:
+// fromCopilotPatch converts an apply_patch envelope (ParsePatch) into a unified diff: each file's
+// header becomes its ---/+++ pair and Copilot's @@@ hunk markers become @@. Format:
 //
 //	*** Begin Patch
 //	*** Update File: path/to/file.py
@@ -126,80 +126,33 @@ func resolveEditString(snakeKey, camelKey, shortKey string, maps ...map[string]i
 //	-removed line
 //	+added line
 //	*** End Patch
+//
+// Input that holds no file section is recorded whole under filePath's header.
 func fromCopilotPatch(filePath, patchInput string) string {
-	lines := strings.Split(patchInput, "\n")
-	var result []string
-
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-
-		// Skip patch boundaries
-		if trimmed == "*** Begin Patch" || trimmed == "*** End Patch" {
-			continue
-		}
-
-		// File headers: extract filename and emit appropriate diff header
-		if oldPath, newPath, ok := parsePatchFileHeader(trimmed, filePath); ok {
-			result = append(result, oldPath, newPath)
-			continue
-		}
-
-		// Convert @@@ markers to standard @@ markers
-		if strings.HasPrefix(trimmed, "@@@") {
-			result = append(result, strings.Replace(line, "@@@", "@@", 2))
-			continue
-		}
-
-		// Pass through diff content lines (context, additions, removals)
-		if len(result) > 0 {
-			result = append(result, line)
-		}
-	}
-
-	if len(result) == 0 {
+	sections := ParsePatch(patchInput)
+	if len(sections) == 0 {
 		filename := filepath.Base(filePath)
 		return fmt.Sprintf("--- a/%s\n+++ b/%s\n%s", filename, filename, patchInput)
 	}
-
+	var result []string
+	for _, section := range sections {
+		name := filepath.Base(section.Path)
+		switch section.Operation {
+		case PatchCreate:
+			result = append(result, "--- /dev/null", "+++ b/"+name)
+		case PatchDelete:
+			result = append(result, "--- a/"+name, "+++ /dev/null")
+		default:
+			result = append(result, "--- a/"+name, "+++ b/"+name)
+		}
+		for _, line := range section.Body {
+			if strings.HasPrefix(strings.TrimSpace(line), "@@@") {
+				line = strings.Replace(line, "@@@", "@@", 2)
+			}
+			result = append(result, line)
+		}
+	}
 	return strings.Join(result, "\n")
-}
-
-// parsePatchFileHeader parses a Copilot patch file header line and returns the
-// diff header lines. Returns ok=true if the line was a file header.
-func parsePatchFileHeader(trimmed, fallbackPath string) (oldPath, newPath string, ok bool) {
-	type headerDef struct {
-		prefix string
-		oldFmt string
-		newFmt string
-	}
-
-	headers := []headerDef{
-		{"*** Update File:", "--- a/%s", "+++ b/%s"},
-		{"*** Add File:", "--- /dev/null", "+++ b/%s"},
-		{"*** Delete File:", "--- a/%s", "+++ /dev/null"},
-	}
-
-	for _, h := range headers {
-		if !strings.HasPrefix(trimmed, h.prefix) {
-			continue
-		}
-		file := strings.TrimSpace(strings.TrimPrefix(trimmed, h.prefix))
-		if file == "" {
-			file = fallbackPath
-		}
-		name := filepath.Base(file)
-
-		old := h.oldFmt
-		if strings.Contains(old, "%s") {
-			old = fmt.Sprintf(old, name)
-		}
-		newP := h.newFmt
-		if strings.Contains(newP, "%s") {
-			newP = fmt.Sprintf(newP, name)
-		}
-		return old, newP, true
-	}
-	return "", "", false
 }
 
 func fromStructuredPatch(filePath string, structuredPatch []interface{}) string {

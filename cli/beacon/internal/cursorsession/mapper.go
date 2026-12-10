@@ -3,13 +3,14 @@ package cursorsession
 import (
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/toolclass"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/diff"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonmap"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/toolclass"
 )
 
 type MappedEvent struct {
@@ -76,7 +77,10 @@ func MapTraceAs(p Profile, ref TraceRef, records []Record, opts MapOptions) []Ma
 		out = append(out, mapped)
 		// The link shares its prompt's record, so a sync that resumes from that record's order
 		// never splits the pair.
-		if link, ok := handoffLink(p, ref, record); ok {
+		if record.Type != "user_message" {
+			continue
+		}
+		if link, ok := asymptoteobserve.HandoffLink(ev, record.Content); ok {
 			link.Event.ID = p.EventID(key + ":handoff")
 			out = append(out, MappedEvent{SourceOrder: record.Order, Event: link})
 		}
@@ -84,33 +88,18 @@ func MapTraceAs(p Profile, ref TraceRef, records []Record, opts MapOptions) []Ma
 	return out
 }
 
-// handoffLink is the session.handoff event for a prompt that carries the handoff marker.
-func handoffLink(p Profile, ref TraceRef, record Record) (schema.Event, bool) {
-	if record.Type != "user_message" {
-		return schema.Event{}, false
-	}
-	info, ok := asymptoteobserve.ParseHandoffMarker(record.Content)
-	if !ok {
-		return schema.Event{}, false
-	}
-	link := baseEvent(p, ref, record, "session.handoff", "session", schema.SeverityInfo, schema.FidelityObserved, "Session continued from a "+info.SourceHarness+" session")
-	link.Handoff = &info
-	return link, true
-}
-
 func mapRecord(p Profile, ref TraceRef, record Record) (schema.Event, bool) {
-	ev := baseEvent(p, ref, record, "tool.completed", "tool", schema.SeverityInfo, schema.FidelityObserved, p.Label+" session event")
+	ev := baseEvent(p, ref, record, "tool.completed", schema.SeverityInfo, schema.FidelityObserved, p.Label+" session event")
 	switch record.Type {
 	case "user_message":
 		if strings.TrimSpace(record.Content) == "" {
 			return schema.Event{}, false
 		}
 		ev.Event.Action = "prompt.submitted"
-		ev.Event.Category = "prompt"
 		ev.Message = p.Label + " prompt submitted"
 		ev.Prompt = &schema.PromptInfo{Text: record.Content}
-		ev.Content = asymptoteobserve.RetainedContent(record.Content, asymptoteobserve.DefaultStringLimit)
-		ev.GenAI = withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
+		ev.Content = asymptoteobserve.ContentMarker(record.Content)
+		ev.GenAI = jsonmap.WithGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
 			genAI.Input = &schema.GenAIInputInfo{Messages: asymptoteobserve.TextInputMessages(record.Content)}
 		})
 	case "agent_text":
@@ -118,10 +107,9 @@ func mapRecord(p Profile, ref TraceRef, record Record) (schema.Event, bool) {
 			return schema.Event{}, false
 		}
 		ev.Event.Action = "agent.message"
-		ev.Event.Category = "session"
 		ev.Message = p.Label + " agent message"
-		ev.Content = asymptoteobserve.RetainedContent(record.Content, asymptoteobserve.DefaultStringLimit)
-		ev.GenAI = withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
+		ev.Content = asymptoteobserve.ContentMarker(record.Content)
+		ev.GenAI = jsonmap.WithGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
 			genAI.Output = &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(record.Content)}
 		})
 	case "agent_thinking":
@@ -129,57 +117,44 @@ func mapRecord(p Profile, ref TraceRef, record Record) (schema.Event, bool) {
 			return schema.Event{}, false
 		}
 		ev.Event.Action = "agent.reasoning"
-		ev.Event.Category = "session"
 		ev.Message = p.Label + " agent reasoning"
-		ev.Content = asymptoteobserve.RetainedContent(record.Content, asymptoteobserve.DefaultStringLimit)
-		ev.GenAI = withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
-			genAI.Output = &schema.GenAIOutputInfo{Messages: []interface{}{
-				map[string]interface{}{
-					"role": "assistant",
-					"parts": []interface{}{
-						map[string]interface{}{"type": "reasoning", "content": record.Content},
-					},
-				},
-			}}
+		ev.Content = asymptoteobserve.ContentMarker(record.Content)
+		ev.GenAI = jsonmap.WithGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
+			genAI.Output = &schema.GenAIOutputInfo{Messages: asymptoteobserve.ReasoningOutputMessages(record.Content)}
 		})
 	case "tool_call":
 		ev.Event.Action = "tool.invoked"
-		ev.Event.Category = "tool"
 		ev.Message = p.Label + " tool invoked"
 		applyTool(&ev, record)
 	case "tool_result":
 		class := toolclass.Cursor.As(p.Label).Classify(toolclass.Call{
 			Name:    record.ToolName,
 			Failed:  record.Status == "error",
-			Command: commandFromArgs(record.Args) != "",
+			Command: commandFromArgs(record.ToolName, record.Args) != "",
 			Path:    pathFromArgs(record.Args) != "",
 		})
-		action := class.Action
-		ev.Event.Action = action
-		ev.Event.Category = class.Category
+		ev.Event.Action = class.Action
+		ev.Severity = class.Severity
 		ev.Message = class.Message
 		applyTool(&ev, record)
 		if record.Status == "error" {
 			ev.Error = &schema.ErrorInfo{Type: "tool_execution_failed"}
 		}
-		if action == "command.executed" {
+		switch {
+		case class.Kind == toolclass.Command:
 			applyCommand(&ev, record)
-		}
-		if strings.HasPrefix(action, "file.") {
-			applyFile(&ev, record)
-		}
-		if action == "mcp.tool_invoked" {
-			ev.MCP = &schema.MCPInfo{Tool: record.ToolName}
+		case class.Kind.IsFile():
+			applyFile(&ev, record, class)
+		case class.Kind == toolclass.MCP:
+			ev.MCP = class.MCP(record.ToolName)
 		}
 	case "error":
 		ev.Event.Action = "tool.failed"
-		ev.Event.Category = "tool"
 		ev.Severity = schema.SeverityHigh
 		ev.Message = asymptoteobserve.FirstNonBlank(record.Content, p.Label+" session error")
 		ev.Error = &schema.ErrorInfo{Type: p.RawKey + "_session_error"}
 	case "system_event":
 		ev.Event.Action = "session.compacting"
-		ev.Event.Category = "session"
 		ev.Message = p.Label + " compacted session history"
 	default:
 		return schema.Event{}, false
@@ -200,10 +175,9 @@ func mapRecord(p Profile, ref TraceRef, record Record) (schema.Event, bool) {
 	return ev, true
 }
 
-func baseEvent(p Profile, ref TraceRef, record Record, action, category string, severity schema.Severity, fidelity, message string) schema.Event {
+func baseEvent(p Profile, ref TraceRef, record Record, action string, severity schema.Severity, fidelity, message string) schema.Event {
 	ev := schema.NewEvent(schema.NewEventOptions{
 		Action:   action,
-		Category: category,
 		Severity: severity,
 		Fidelity: fidelity,
 		Message:  message,
@@ -223,7 +197,7 @@ func baseEvent(p Profile, ref TraceRef, record Record, action, category string, 
 		ev.Model = asymptoteobserve.NormalizeModelName(record.Model)
 	}
 	if record.ContextUsedTokens > 0 || record.ContextLimitTokens > 0 {
-		ev.GenAI = withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
+		ev.GenAI = jsonmap.WithGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
 			context := &schema.GenAIContextInfo{}
 			if record.ContextUsedTokens > 0 {
 				context.UsedTokens = &record.ContextUsedTokens
@@ -242,10 +216,10 @@ func applyTool(ev *schema.Event, record Record) {
 	if path := pathFromArgs(record.Args); path != "" {
 		ev.Tool.Path = path
 	}
-	if command := commandFromArgs(record.Args); command != "" {
+	if command := commandFromArgs(record.ToolName, record.Args); command != "" {
 		ev.Tool.Command = command
 	}
-	ev.GenAI = withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
+	ev.GenAI = jsonmap.WithGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
 		genAI.Operation = &schema.GenAIOperationInfo{Name: "execute_tool"}
 		genAI.Tool = &schema.GenAIToolInfo{
 			Name: record.ToolName,
@@ -261,10 +235,10 @@ func applyTool(ev *schema.Event, record Record) {
 }
 
 func applyCommand(ev *schema.Event, record Record) {
-	info := &schema.CommandInfo{Command: commandFromArgs(record.Args)}
+	info := &schema.CommandInfo{Command: commandFromArgs(record.ToolName, record.Args)}
 	if strings.TrimSpace(record.Output) != "" {
 		info.Output = record.Output
-		ev.Content = asymptoteobserve.RetainedContent(record.Output, asymptoteobserve.DefaultStringLimit)
+		ev.Content = asymptoteobserve.ContentMarker(record.Output)
 	}
 	if record.DurationMS > 0 {
 		info.DurationMS = record.DurationMS
@@ -272,78 +246,38 @@ func applyCommand(ev *schema.Event, record Record) {
 	ev.Command = info
 }
 
-func applyFile(ev *schema.Event, record Record) {
+// applyFile fills a file tool's file block. A call that failed changed nothing, so it carries no
+// diff.
+func applyFile(ev *schema.Event, record Record, class toolclass.Class) {
 	path := pathFromArgs(record.Args)
-	info := &schema.FileInfo{Path: path, Operation: fileOperation(record)}
+	info := &schema.FileInfo{Path: path, Operation: class.Kind.FileOperation()}
 	if path != "" {
-		info.Language = strings.TrimPrefix(filepath.Ext(path), ".")
+		info.Language = jsonmap.Language(path)
 	}
-	if diff := diffFromArgs(record.Args); diff != "" {
-		info.Diff = diff
-		ev.Content, info.DiffHash, info.DiffBytes = asymptoteobserve.RetainedDiff(diff, asymptoteobserve.DefaultStringLimit)
+	if text := diffFromArgs(record.Args); text != "" && !class.Failed {
+		info.Diff = text
+		ev.Content, info.DiffHash, info.DiffBytes = asymptoteobserve.DiffMarker(text)
 	}
 	ev.File = info
 }
 
-func fileOperation(record Record) string {
-	name := strings.ToLower(record.ToolName)
-	switch {
-	case strings.Contains(name, "read") || strings.Contains(name, "grep") || strings.Contains(name, "search") || strings.Contains(name, "list"):
-		return "read"
-	case strings.Contains(name, "write") || strings.Contains(name, "create"):
-		return "create"
-	default:
-		return "modify"
-	}
-}
-
 func pathFromArgs(args map[string]interface{}) string {
-	for _, key := range []string{"path", "file_path", "filePath", "targetFile", "target_file", "target_path", "relativeWorkspacePath"} {
-		if value, ok := args[key].(string); ok && strings.TrimSpace(value) != "" {
-			return value
-		}
-	}
-	return ""
+	return asymptoteobserve.ToolPath(args, "path", "file_path", "filePath", "targetFile", "target_file", "target_path", "relativeWorkspacePath")
 }
 
-func commandFromArgs(args map[string]interface{}) string {
-	for _, key := range []string{"command", "cmd", "commandLine"} {
-		if value, ok := args[key].(string); ok && strings.TrimSpace(value) != "" {
-			return value
-		}
-	}
-	return ""
+func commandFromArgs(name string, args map[string]interface{}) string {
+	return asymptoteobserve.ToolCommandLine(name, args)
 }
 
+// diffFromArgs is the diff of an old_string/new_string edit, built the way the Cursor hook builds
+// its edit's diff, so both reports of one edit carry one diff.
 func diffFromArgs(args map[string]interface{}) string {
 	oldText, oldOK := args["old_string"].(string)
 	newText, newOK := args["new_string"].(string)
 	if !oldOK || !newOK {
 		return ""
 	}
-	path := pathFromArgs(args)
-	var b strings.Builder
-	if path != "" {
-		b.WriteString("--- a/")
-		b.WriteString(path)
-		b.WriteString("\n+++ b/")
-		b.WriteString(path)
-		b.WriteString("\n")
-	}
-	b.WriteString("-")
-	b.WriteString(strings.ReplaceAll(oldText, "\n", "\n-"))
-	b.WriteString("\n+")
-	b.WriteString(strings.ReplaceAll(newText, "\n", "\n+"))
-	b.WriteString("\n")
-	return b.String()
-}
-
-func withGenAI(genAI *schema.GenAIInfo, edit func(*schema.GenAIInfo)) *schema.GenAIInfo {
-	if genAI == nil {
-		genAI = &schema.GenAIInfo{}
-	}
-	edit(genAI)
-	return genAI
+	return diff.FromEditFragments(pathFromArgs(args), oldText, newText)
 }
 
 var cursorIDNamespace = [16]byte{

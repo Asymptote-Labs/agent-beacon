@@ -156,8 +156,8 @@ func ReasoningOutputMessages(text string) []interface{} {
 	return GenAIMessages(RoleAssistant, GenAIPartTypeReasoning, text)
 }
 
-// RetainedContent builds the content marker for an event that keeps text
-// verbatim -- a prompt, an assistant response, command output, a diff.
+// ContentMarker is the content marker of text stored in a content field -- a prompt, an assistant
+// response, command output, a tool result, a diff.
 //
 // Hash is computed over the whole text after secret redaction (RedactString)
 // and before the writer's truncation; Bytes is the size of the original text.
@@ -173,15 +173,18 @@ func ReasoningOutputMessages(text string) []interface{} {
 // says nothing the stored text does not. Text with nothing to redact hashes
 // exactly as it is.
 //
-// storeLimit is the per-string truncation limit the writer emitting this event
-// will apply to the text: the limit of the field the text is stored in
-// (fieldLimits), DefaultStringLimit for prompt.text and gen_ai messages.
-// Truncated has to describe the limit that actually applied, or it is a claim
-// about a copy of the text that nobody stored. Pass 0 to leave Truncated unset.
-//
-// Returns nil for empty text: an event with nothing retained gets no marker
-// rather than one asserting it retained the empty string.
-func RetainedContent(text string, storeLimit int) *ContentInfo {
+// Every content field is cut at the content class's limit (fieldLimits), so Truncated answers
+// against that limit, read here rather than passed in: a caller that passed none left a cut text
+// reading as stored whole. Empty text gets no marker rather than one asserting it retained the
+// empty string.
+func ContentMarker(text string) *ContentInfo {
+	return retainedContent(text, contentField.limit())
+}
+
+// retainedContent is the content marker of text cut at storeLimit, for ContentMarker and for the
+// writers in this package that set Truncated themselves (a listing cut entry by entry, a result
+// Codex cut at its source).
+func retainedContent(text string, storeLimit int) *ContentInfo {
 	if text == "" {
 		return nil
 	}
@@ -197,7 +200,7 @@ func RetainedContent(text string, storeLimit int) *ContentInfo {
 	return info
 }
 
-// CutContent is RetainedContent for a writer that cuts text itself before it builds the event, and
+// CutContent is ContentMarker for a writer that cuts text itself before it builds the event, and
 // hands on only the copy it keeps (the collector's Claude Code API body policy, whose processor
 // forwards that copy in place of the body). It returns that copy, text redacted and cut at limit
 // (head); the whole redacted text, for the excerpts past the cut; and the marker of the whole text,
@@ -206,7 +209,7 @@ func RetainedContent(text string, storeLimit int) *ContentInfo {
 // The marker is the one to keep with head wherever head goes: a marker computed later over head
 // would hash and size the copy rather than the text, so two texts that differ only past the cut
 // would carry one identity, and the same text would not carry the identity every other writer
-// gives it. Returns nil for empty text, as RetainedContent does.
+// gives it. Returns nil for empty text, as ContentMarker does.
 func CutContent(text string, limit int) (head, redacted string, content *ContentInfo) {
 	if text == "" {
 		return "", "", nil
@@ -241,38 +244,27 @@ func (c *ContentInfo) redactionOf(text string) (string, bool) {
 	return c.redaction.redacted, true
 }
 
-// RetainedDiff is RetainedContent for a retained diff, together with the
-// file.diff_hash and file.diff_bytes that sit beside it. All three come from one
-// redaction of diff, so diff_hash is the marker's hash of the redacted diff,
-// diff_bytes its original size, and every capture path computes them the same
-// way. An empty diff returns nil, "" and 0.
-func RetainedDiff(diff string, storeLimit int) (content *ContentInfo, diffHash string, diffBytes int) {
-	content = RetainedContent(diff, storeLimit)
+// DiffMarker is ContentMarker for file.diff, together with the file.diff_hash and file.diff_bytes
+// that sit beside it. All three come from one redaction of diff, so diff_hash is the marker's hash
+// of the redacted diff, diff_bytes its original size, and every capture path computes them the
+// same way. An empty diff returns nil, "" and 0.
+func DiffMarker(diff string) (content *ContentInfo, diffHash string, diffBytes int) {
+	return retainedDiff(ContentMarker(diff))
+}
+
+func retainedDiff(content *ContentInfo) (*ContentInfo, string, int) {
 	if content == nil {
 		return nil, "", 0
 	}
 	return content, content.Hash, content.Bytes
 }
 
-// RetainedDiffFields is RetainedDiff in the map form used by the hook adapter.
-func RetainedDiffFields(diff string, storeLimit int) (content map[string]interface{}, diffHash string, diffBytes int) {
-	info, diffHash, diffBytes := RetainedDiff(diff, storeLimit)
-	return contentFields(info), diffHash, diffBytes
-}
-
-// RetainedContentFields is RetainedContent in the map form used by the hook
-// adapter, which assembles events as maps rather than as the Event struct.
-//
-// The two forms must serialize identically -- a marker written by a hook and one
-// written by the collector are the same object under the same keys -- and
-// TestRetainedContentFieldsMatchesTheTypedMarker is what holds them together.
-// Built field by field rather than round-tripped through JSON so the numbers stay
-// integers: a float64 byte count would serialize the same but sit next to
-// file.diff_bytes, an int, in the same fields map.
-func RetainedContentFields(text string, storeLimit int) map[string]interface{} {
-	return contentFields(RetainedContent(text, storeLimit))
-}
-
+// contentFields is a marker in the map form a skill listing's map event carries (SkillListing.Fields).
+// The two forms must serialize identically -- a reader cannot be asked to know which writer
+// produced an event before it reads the marker -- and TestContentFieldsMatchTheTypedMarker holds
+// them together. Built field by field rather than round-tripped through JSON so the numbers stay
+// integers: a float64 byte count would serialize the same but sit next to file.diff_bytes, an int,
+// in the same fields map.
 func contentFields(info *ContentInfo) map[string]interface{} {
 	if info == nil {
 		return nil

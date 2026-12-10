@@ -891,26 +891,22 @@ func otlpForwardOptions() (*endpointconfig.OTLPForward, error) {
 }
 
 // otlpForwardHarnesses turns --otlp-forward-harness into canonical harness names; empty keeps the
-// default (Claude Code and Codex). Codex CLI and the desktop app export under one name, so
+// default (Claude Code and Codex). Naming a runtime forwards every surface of it
+// (asymptoteobserve.HarnessFamilyMembers): Codex CLI and the desktop app are one runtime, so
 // naming either forwards both.
 func otlpForwardHarnesses(value string) ([]string, error) {
 	var names []string
 	seen := map[string]bool{}
-	add := func(name string) {
-		if !seen[name] {
-			seen[name] = true
-			names = append(names, name)
-		}
-	}
 	for _, raw := range splitHarnessCSV(value) {
-		name := asymptoteobserve.NormalizeHarnessName(strings.TrimSpace(raw))
-		if name == "" {
+		members := asymptoteobserve.HarnessFamilyMembers(raw)
+		if len(members) == 0 {
 			return nil, fmt.Errorf("--otlp-forward-harness: unknown runtime %q", raw)
 		}
-		add(name)
-		if name == "codex_cli" || name == "codex_desktop" {
-			add("codex_cli")
-			add("codex_desktop")
+		for _, name := range members {
+			if !seen[name] {
+				seen[name] = true
+				names = append(names, name)
+			}
 		}
 	}
 	return names, nil

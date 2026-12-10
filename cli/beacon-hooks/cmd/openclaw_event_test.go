@@ -146,8 +146,8 @@ func TestOpenClawPromptFromMessageReceived(t *testing.T) {
 		"content": "deploy staging", "from": "U42",
 	}, map[string]interface{}{"channel": "slack", "runId": "run-7"})
 
-	if event.action != "prompt.submitted" || event.category != "prompt" {
-		t.Fatalf("action/category = %q/%q", event.action, event.category)
+	if event.action != "prompt.submitted" {
+		t.Fatalf("action = %q", event.action)
 	}
 	if got := nested(t, event.fields, "prompt")["text"]; got != "deploy staging" {
 		t.Fatalf("prompt.text = %v", got)
@@ -191,8 +191,8 @@ func TestOpenClawExecCommand(t *testing.T) {
 		},
 	}, nil)
 
-	if event.action != "command.executed" || event.category != "command" {
-		t.Fatalf("action/category = %q/%q", event.action, event.category)
+	if event.action != "command.executed" {
+		t.Fatalf("action = %q", event.action)
 	}
 	command := nested(t, event.fields, "command")
 	if command["command"] != "git push origin main" {
@@ -317,8 +317,8 @@ func TestOpenClawFileToolWithoutPathFallsBackToTool(t *testing.T) {
 	event := openClawSingle(t, "after_tool_call", map[string]interface{}{
 		"toolName": "read", "params": map[string]interface{}{},
 	}, nil)
-	if event.action != "tool.completed" || event.category != "tool" {
-		t.Fatalf("action/category = %q/%q, want tool.completed/tool", event.action, event.category)
+	if event.action != "tool.completed" {
+		t.Fatalf("action = %q", event.action)
 	}
 }
 
@@ -377,8 +377,8 @@ func TestOpenClawMCPToolAttribution(t *testing.T) {
 		"toolName": "github__create_issue",
 		"params":   map[string]interface{}{"title": "bug"},
 	}, nil)
-	if event.action != "mcp.tool_invoked" || event.category != "mcp" {
-		t.Fatalf("action/category = %q/%q", event.action, event.category)
+	if event.action != "mcp.tool_invoked" {
+		t.Fatalf("action = %q", event.action)
 	}
 	mcp := nested(t, event.fields, "mcp")
 	if mcp["server"] != "github" || mcp["tool"] != "create_issue" {

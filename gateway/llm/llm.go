@@ -6,7 +6,10 @@
 // in a tool message, and both are results.
 package llm
 
-import "strings"
+import (
+	"strings"
+	"unsafe"
+)
 
 // Protocol names a model API wire format.
 type Protocol string
@@ -104,6 +107,13 @@ type Message struct {
 	// (codec.WithoutCacheMarkers): RawHash when it has none. Clients move their markers on every
 	// call, so it is what the history chain hashes. Set with Raw.
 	ChainHash uint64
+}
+
+// SameElement reports that two messages' raw bytes (Message.Raw) are the same element of the
+// request's message array, which an element standing for two messages gives both: the same bytes
+// in memory, not merely equal ones, since a client can send one element twice.
+func SameElement(a, b []byte) bool {
+	return unsafe.SliceData(a) == unsafe.SliceData(b) && len(a) == len(b)
 }
 
 // PartKind is what a part holds.

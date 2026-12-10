@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -47,19 +48,18 @@ func TestKiloEventRecordsPrompt(t *testing.T) {
 }
 
 // Kilo shares OpenCode's plugin payloads, so the OpenCode fixtures exercise the Kilo mapper too:
-// same actions and categories, with the raw payload under raw.kilo instead of raw.opencode.
+// same actions, with the raw payload under raw.kilo instead of raw.opencode.
 func TestKiloFixtureContracts(t *testing.T) {
 	tests := []struct {
-		file     string
-		action   string
-		category string
+		file   string
+		action string
 	}{
-		{file: "tool_execute_after_bash.json", action: "command.executed", category: "command"},
-		{file: "chat_message.json", action: "prompt.submitted", category: "prompt"},
-		{file: "tool_part_error.json", action: "tool.failed", category: "tool"},
-		{file: "assistant_completed.json", action: "agent.response.completed", category: "session"},
-		{file: "session_diff.json", action: "file.modified", category: "file"},
-		{file: "permission_replied.json", action: "approval.denied", category: "approval"},
+		{file: "tool_execute_after_bash.json", action: "command.executed"},
+		{file: "chat_message.json", action: "prompt.submitted"},
+		{file: "tool_part_error.json", action: "tool.failed"},
+		{file: "assistant_completed.json", action: "agent.response.completed"},
+		{file: "session_diff.json", action: "file.modified"},
+		{file: "permission_replied.json", action: "approval.denied"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.file, func(t *testing.T) {
@@ -70,8 +70,11 @@ func TestKiloFixtureContracts(t *testing.T) {
 			if len(events) == 0 {
 				t.Fatalf("no events for %s", tt.file)
 			}
-			if events[0].action != tt.action || events[0].category != tt.category {
-				t.Fatalf("event = %s/%s, want %s/%s", events[0].action, events[0].category, tt.action, tt.category)
+			if events[0].action != tt.action {
+				t.Fatalf("event action = %s, want %s", events[0].action, tt.action)
+			}
+			if !strings.HasPrefix(events[0].message, "kilo ") && !strings.HasSuffix(events[0].message, "kilo") {
+				t.Fatalf("event message = %q, want it worded for kilo", events[0].message)
 			}
 			raw, ok := encodedEvent(t, events[0].event)["raw"].(map[string]interface{})
 			if !ok || raw["kilo"] == nil {

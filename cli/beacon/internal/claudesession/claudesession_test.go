@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
+
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
@@ -161,7 +163,7 @@ func TestPrintSweepShowsEveryEventAndLeavesTheSessionForSync(t *testing.T) {
 	writeFile(t, filepath.Join(projects, "-tmp-repo", "sess-1.jsonl"), userLine("sess-1", "u1", "first")+"\n")
 
 	var printed strings.Builder
-	summary, err := CollectOnce(CollectOptions{ProjectsDir: projects, Print: true, Out: &printed})
+	summary, err := CollectOnce(CollectOptions{Options: sessionsync.Options{Print: true, Out: &printed}, ProjectsDir: projects})
 	if err != nil {
 		t.Fatalf("print CollectOnce: %v", err)
 	}
@@ -182,7 +184,7 @@ func TestPrintSweepShowsEveryEventAndLeavesTheSessionForSync(t *testing.T) {
 	}
 
 	logPath := filepath.Join(dir, "runtime.jsonl")
-	real, err := CollectOnce(CollectOptions{ProjectsDir: projects, StatePath: filepath.Join(dir, "state", "claude.json"), LogPath: logPath, Write: true, UserMode: true})
+	real, err := CollectOnce(CollectOptions{Options: sessionsync.Options{StatePath: filepath.Join(dir, "state", "claude.json"), LogPath: logPath, Write: true, UserMode: true}, ProjectsDir: projects})
 	if err != nil {
 		t.Fatalf("sync after print: %v", err)
 	}

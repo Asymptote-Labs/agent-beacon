@@ -2,10 +2,12 @@ package codexsession
 
 import (
 	"encoding/json"
+	"strconv"
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/jsonmap"
 )
 
 // contextBlockKinds maps the kind Codex names a content block it wrote itself with (content_item_kinds
@@ -77,7 +79,7 @@ func messageBlocks(item *ResponseItem) []contextBlock {
 	blocks := make([]contextBlock, len(raw))
 	for i, value := range raw {
 		block, _ := value.(map[string]interface{})
-		blocks[i] = contextBlock{index: i, text: firstString(block, "text", "content")}
+		blocks[i] = contextBlock{index: i, text: jsonmap.FirstString(block, "text", "content")}
 		if len(kinds) == len(raw) {
 			blocks[i].codexKind = kinds[i]
 		}
@@ -135,7 +137,7 @@ func (m *mapper) emitContextBlocks(record Record, role, suffix string, blocks []
 		if !recorded {
 			continue
 		}
-		ev := m.base(record, "session.context", "session", schema.SeverityInfo, schema.FidelityObserved, "Codex context exposed to the model")
+		ev := m.base(record, "session.context", schema.SeverityInfo, schema.FidelityObserved, "Codex context exposed to the model")
 		if kind == asymptoteobserve.SystemContextSkillListing {
 			listing := codexSkillListing(block.text)
 			if len(listing.Entries) == 0 {
@@ -150,7 +152,7 @@ func (m *mapper) emitContextBlocks(record Record, role, suffix string, blocks []
 			provenance["content_item_kind"] = block.codexKind
 		}
 		ev.Raw = map[string]interface{}{"codex_session": m.raw(record), "codex_context": provenance}
-		m.append(record, suffix+itoa(block.index), ev)
+		m.append(record, suffix+strconv.Itoa(block.index), ev)
 	}
 }
 
@@ -169,14 +171,14 @@ func (m *mapper) emitAttachedImages(record Record, item *ResponseItem) {
 	kinds := item.contentItemKinds()
 	for i, value := range raw {
 		block, _ := value.(map[string]interface{})
-		if stringValue(block["type"]) != "input_image" {
+		if jsonmap.String(block["type"]) != "input_image" {
 			continue
 		}
-		media, ok := asymptoteobserve.DecodeDataURLMedia(stringValue(block["image_url"]))
+		media, ok := asymptoteobserve.DecodeDataURLMedia(jsonmap.String(block["image_url"]))
 		if !ok {
 			continue
 		}
-		ev := m.base(record, "session.context", "session", schema.SeverityInfo, schema.FidelityObserved, "Codex context exposed to the model")
+		ev := m.base(record, "session.context", schema.SeverityInfo, schema.FidelityObserved, "Codex context exposed to the model")
 		asymptoteobserve.ApplyAttachedMedia(&ev, asymptoteobserve.SystemContextSourceTranscript, media)
 		provenance := media.Summary()
 		provenance["role"] = "user"
@@ -184,7 +186,7 @@ func (m *mapper) emitAttachedImages(record Record, item *ResponseItem) {
 			provenance["content_item_kind"] = kinds[i]
 		}
 		ev.Raw = map[string]interface{}{"codex_session": m.raw(record), "codex_context": provenance}
-		m.append(record, "session.context."+itoa(i), ev)
+		m.append(record, "session.context."+strconv.Itoa(i), ev)
 	}
 }
 
@@ -214,7 +216,7 @@ func (m *mapper) consumeCompacted(record Record, emit bool) {
 				fresh = append(fresh, block)
 			}
 		}
-		m.emitContextBlocks(record, role, "compacted."+itoa(i)+".session.context.", fresh, emit)
+		m.emitContextBlocks(record, role, "compacted."+strconv.Itoa(i)+".session.context.", fresh, emit)
 	}
 }
 
@@ -222,7 +224,7 @@ func (m *mapper) consumeCompacted(record Record, emit bool) {
 // prompt (SessionMeta.customBaseInstructions) as a session.context event, with raw.codex_context
 // naming the system role and the base_instructions they came from.
 func (m *mapper) emitBaseInstructions(record Record, text string) {
-	ev := m.base(record, "session.context", "session", schema.SeverityInfo, schema.FidelityObserved, "Codex context exposed to the model")
+	ev := m.base(record, "session.context", schema.SeverityInfo, schema.FidelityObserved, "Codex context exposed to the model")
 	if !asymptoteobserve.ApplyContext(&ev, asymptoteobserve.SystemContextInstructions, asymptoteobserve.SystemContextSourceTranscript, []string{text}) {
 		return
 	}
