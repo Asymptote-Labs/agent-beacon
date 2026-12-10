@@ -25,6 +25,33 @@ func ReadNote(ctx context.Context, g Git, commit string) (string, error) {
 	return readNote(ctx, g, NotesRef, commit)
 }
 
+// ReadFetchedNotes returns the notes on commit from every fetched remote notes ref. The refs are
+// the read-only copies written by `beacon git notes fetch` or a configured notes fetch refspec;
+// the local note remains separate so callers can apply their own union and ordering rules.
+func ReadFetchedNotes(ctx context.Context, g Git, commit string) ([]string, error) {
+	refs, err := TrackingRefs(ctx, g)
+	if err != nil {
+		return nil, err
+	}
+	return ReadFetchedNotesFromRefs(ctx, g, commit, refs)
+}
+
+// ReadFetchedNotesFromRefs returns the notes on commit from refs previously returned by
+// TrackingRefs. Callers walking several commits can list the refs once and reuse them.
+func ReadFetchedNotesFromRefs(ctx context.Context, g Git, commit string, refs []string) ([]string, error) {
+	var notes []string
+	for _, ref := range refs {
+		note, err := readNote(ctx, g, ref, commit)
+		if err != nil {
+			return nil, err
+		}
+		if note != "" {
+			notes = append(notes, note)
+		}
+	}
+	return notes, nil
+}
+
 func readNote(ctx context.Context, g Git, ref, commit string) (string, error) {
 	out, err := g.Run(ctx, nil, "notes", "--ref="+ref, "show", commit)
 	if err != nil {

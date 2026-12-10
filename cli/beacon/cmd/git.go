@@ -66,8 +66,12 @@ func gitRepo(ctx context.Context) (gitlink.Repo, error) {
 	return gitlink.OpenRepo(ctx, gitlink.Git{Dir: gitOpts.dir})
 }
 
-func gitRuntimeLogPath() string {
-	return lifecycle.ResolveRuntimeLog(true, gitOpts.logPath).EffectiveLogPath
+func gitRuntimeLogPath(explicit ...string) string {
+	path := gitOpts.logPath
+	if len(explicit) > 0 {
+		path = explicit[0]
+	}
+	return lifecycle.ResolveRuntimeLog(true, path).EffectiveLogPath
 }
 
 func runGitLink(cmd *cobra.Command, args []string) error {
