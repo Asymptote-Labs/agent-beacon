@@ -219,7 +219,7 @@ func TestPromptsOnHandshakesAreEachRecorded(t *testing.T) {
 	again := lisbon
 	again.Response, again.Candidate = "r_6666", "rc_7777"
 	for i, turn := range []geminifake.Turn{lisbon, porto, again} {
-		handshake := "?VER=8&gsessionid=gs-1&RID=1&CVER=22"
+		handshake := "?VER=8&gsessionid=gs-1&RID=" + itoa(500+i) + "&CVER=22"
 		stream := downlinkOn(t, a, "501", "", "?VER=8&gsessionid=gs-1&SID=sid-"+itoa(i+1)+"&RID=rpc&AID=0")
 		uplinkOn(t, a, "501", handshake, geminifake.ConfigBody(turn))
 		uplinkOn(t, a, "501", handshake, geminifake.PromptBody(turn))
@@ -228,6 +228,26 @@ func TestPromptsOnHandshakesAreEachRecorded(t *testing.T) {
 		now = now.Add(3 * time.Minute)
 	}
 	if len(s.prompts) != 3 || len(s.replies) != 3 || s.prompts[1].Text != "And Porto?" || s.prompts[2].Text != lisbon.Prompt {
+		t.Fatalf("prompts %+v replies %+v", s.prompts, s.replies)
+	}
+}
+
+// The same words sent twice ("continue"), each on its own WebChannel with its own RID, are two
+// turns, however soon the second follows.
+func TestTheSamePromptTwiceIsTwoTurns(t *testing.T) {
+	s := &sink{}
+	a := New(Config{Sink: s})
+	again := lisbon
+	again.Response, again.Candidate = "r_6666", "rc_7777"
+	for i, turn := range []geminifake.Turn{lisbon, again} {
+		query := "?VER=8&gsessionid=gs-1&SID=sid-" + itoa(i+1) + "&RID=" + itoa(10000*(i+1)) + "&AID=0"
+		stream := downlinkOn(t, a, "501", "", query)
+		uplinkOn(t, a, "501", query, geminifake.ConfigBody(turn))
+		uplinkOn(t, a, "501", query, geminifake.PromptBody(turn))
+		stream([]byte(geminifake.Downlink(turn)), nil)
+		s.settle(t, i+1)
+	}
+	if len(s.prompts) != 2 || len(s.replies) != 2 || s.prompts[1].ID != "r_6666" {
 		t.Fatalf("prompts %+v replies %+v", s.prompts, s.replies)
 	}
 }
