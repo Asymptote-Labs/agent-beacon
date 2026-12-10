@@ -52,8 +52,6 @@ const (
 	Port = 8899
 	// socketName is the launchd socket entry the daemon takes over.
 	socketName = "Listener"
-	// systemKeychain holds the CA.
-	systemKeychain = "/Library/Keychains/System.keychain"
 	// healthTimeout bounds the wait for a started daemon to answer.
 	healthTimeout = 15 * time.Second
 )
@@ -278,8 +276,9 @@ func CAExpiring(ca CA) bool {
 // undoes what was done, so the Mac is left as it was. Enabling again keeps what the first Enable
 // recorded about each service.
 func Enable(opts EnableOptions) (EnableResult, error) {
-	if goos != "darwin" {
-		return EnableResult{}, errors.New("beacon-netd runs on macOS only")
+	plat, ok := platformFor(goos)
+	if !ok {
+		return EnableResult{}, errUnsupported
 	}
 	if !filepath.IsAbs(opts.LogPath) {
 		return EnableResult{}, fmt.Errorf("the runtime log path %q is not absolute", opts.LogPath)
@@ -292,7 +291,7 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 	if !svc.Supported() {
 		return EnableResult{}, errors.New(svc.UnsupportedReason())
 	}
-	services, err := networkServices()
+	services, err := plat.proxyTargets()
 	if err != nil {
 		return EnableResult{}, err
 	}
@@ -324,7 +323,7 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 	current := map[string]proxySettings{}
 	var conflicts []string
 	for _, name := range services {
-		p, err := readProxy(name)
+		p, err := plat.readProxy(name)
 		if err != nil {
 			return EnableResult{}, err
 		}
@@ -418,14 +417,14 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 		// beacon-netd made a new CA because the old one's files were gone. The old certificate
 		// must not stay trusted. Only its SHA-1 still names it: the certificate path now holds the
 		// new CA, whose trust removing by that path would take away.
-		_ = untrustCA(CA{SHA1: prior.CA.SHA1})
+		_ = plat.untrustCA(CA{SHA1: prior.CA.SHA1})
 	}
-	if err := trustCA(ca.Cert); err != nil {
+	if err := plat.trustCA(ca.Cert); err != nil {
 		return fail(err)
 	}
 	if !wasEnabled || rotate {
 		// Undone while the new certificate is still in place, so its trust can be named by it.
-		undo = append(undo, func() error { return untrustCA(ca) })
+		undo = append(undo, func() error { return plat.untrustCA(ca) })
 	}
 	if _, err := svc.WriteUnit(bin, configPath); err != nil {
 		return fail(err)
@@ -442,7 +441,7 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 	_ = os.Remove(reloadMarker)
 	result := EnableResult{CA: ca, Apps: apps}
 	// Undone last, after every service is put back.
-	undo = append(undo, clearPACURLs)
+	undo = append(undo, plat.clearPACURLs)
 	for _, name := range services {
 		p := current[name]
 		if _, ok := recorded[name]; !ok && p.ours() {
@@ -457,12 +456,12 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 			}
 			// Some services (a VPN app's, for one) refuse a proxy configuration. That service's
 			// traffic goes unread, which is reported, but the others are still worth setting.
-			if err := setPAC(name); err != nil {
+			if err := plat.setPAC(name); err != nil {
 				result.Skipped = append(result.Skipped, name+": "+err.Error())
 				continue
 			}
 			recorded[name] = prev
-			undo = append(undo, func() error { return restorePAC(name, prev) })
+			undo = append(undo, func() error { return plat.restorePAC(name, prev) })
 		}
 		result.Services = append(result.Services, name)
 	}
@@ -485,7 +484,7 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 		// The old certificate, set aside, still names its trust setting.
 		aside := caDir + ".previous"
 		if oldSHA1 != "" && oldSHA1 != ca.SHA1 {
-			_ = untrustCA(CA{Cert: filepath.Join(aside, "ca.pem"), SHA1: oldSHA1})
+			_ = plat.untrustCA(CA{Cert: filepath.Join(aside, "ca.pem"), SHA1: oldSHA1})
 		}
 		_ = os.RemoveAll(aside)
 	}
@@ -499,7 +498,8 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 // could not be put back, it keeps the state directory, which records what is left to undo, so
 // running it again finishes the job. It does nothing off macOS, where beacon-netd never runs.
 func Disable() error {
-	if goos != "darwin" {
+	plat, ok := platformFor(goos)
+	if !ok {
 		return ErrNotEnabled
 	}
 	state, err := ReadState()
@@ -517,13 +517,13 @@ func Disable() error {
 		}
 		slices.Sort(names)
 		for _, name := range names {
-			p, err := readProxy(name)
+			p, err := plat.readProxy(name)
 			if err != nil {
 				// A service removed since Enable has nothing to put back.
 				continue
 			}
 			if p.ours() {
-				if err := restorePAC(name, state.Services[name]); err != nil {
+				if err := plat.restorePAC(name, state.Services[name]); err != nil {
 					errs = append(errs, err)
 					unfinished = true
 				}
@@ -532,7 +532,7 @@ func Disable() error {
 	}
 	// What is left of beacon-netd on a service is its address, switched off: harmless, so a failure
 	// here is reported without keeping the state, and the next disable looks again.
-	if err := clearPACURLs(); err != nil {
+	if err := plat.clearPACURLs(); err != nil {
 		errs = append(errs, err)
 	}
 	if svc.Supported() {
@@ -542,7 +542,7 @@ func Disable() error {
 		svc.RemoveUnits()
 	}
 	if enabled {
-		if err := untrustCA(state.CA); err != nil {
+		if err := plat.untrustCA(state.CA); err != nil {
 			errs = append(errs, err)
 			unfinished = true
 		}
@@ -614,7 +614,8 @@ func Reconcile(opts ReconcileOptions) (ReconcileResult, error) {
 		return ReconcileResult{}, err
 	}
 	svc := newService()
-	if state.Disabling || goos != "darwin" || !svc.Supported() {
+	plat, ok := platformFor(goos)
+	if state.Disabling || !ok || !svc.Supported() {
 		return ReconcileResult{Skipped: true}, nil
 	}
 	bin, err := findBinary()
@@ -649,7 +650,7 @@ func Reconcile(opts ReconcileOptions) (ReconcileResult, error) {
 			return ReconcileResult{}, err
 		}
 	}
-	result := ReconcileResult{Warning: problems(state)}
+	result := ReconcileResult{Warning: problems(plat, state)}
 	switch {
 	case opts.NoStart:
 		if !current {
@@ -675,12 +676,12 @@ func Reconcile(opts ReconcileOptions) (ReconcileResult, error) {
 }
 
 // problems names what an enabled daemon has lost that only Enable can put back.
-func problems(state State) string {
+func problems(plat platform, state State) string {
 	var out []string
-	if trusted, err := caTrusted(state.CA.SHA1); err == nil && !trusted {
+	if trusted, err := plat.caTrusted(state.CA.SHA1); err == nil && !trusted {
 		out = append(out, "its CA is no longer trusted")
 	}
-	if missing := pacMissing(state); len(missing) > 0 {
+	if missing := pacMissing(plat, state); len(missing) > 0 {
 		out = append(out, "these network services no longer use it: "+strings.Join(missing, ", "))
 	}
 	if len(out) == 0 {
@@ -692,9 +693,9 @@ func problems(state State) string {
 // pacMissing lists the enabled network services that do not point at the PAC file: ones that lost
 // it, and ones added since Enable ran, which enabling again sets up. One that refused the
 // configuration is left out: Enable cannot set it.
-func pacMissing(state State) []string {
+func pacMissing(plat platform, state State) []string {
 	var missing []string
-	for _, s := range serviceStatuses(state) {
+	for _, s := range serviceStatuses(plat, state) {
 		if !s.Proxy {
 			missing = append(missing, s.Name)
 		}
@@ -704,8 +705,8 @@ func pacMissing(state State) []string {
 
 // serviceStatuses is each enabled network service but those that refused the configuration, and
 // whether it points at the PAC file.
-func serviceStatuses(state State) []ServiceStatus {
-	enabled, err := networkServices()
+func serviceStatuses(plat platform, state State) []ServiceStatus {
+	enabled, err := plat.proxyTargets()
 	if err != nil {
 		return nil
 	}
@@ -714,7 +715,7 @@ func serviceStatuses(state State) []ServiceStatus {
 		if slices.Contains(state.Skipped, name) {
 			continue
 		}
-		p, err := readProxy(name)
+		p, err := plat.readProxy(name)
 		out = append(out, ServiceStatus{Name: name, Proxy: err == nil && p.ours()})
 	}
 	return out
@@ -754,8 +755,10 @@ func ReadStatus() Status {
 	}
 	st := Status{Enabled: true, State: &state, Service: newService().Status()}
 	st.Answering = healthy(time.Second) == nil
-	st.CATrusted, _ = caTrusted(state.CA.SHA1)
-	st.Services = serviceStatuses(state)
+	if plat, ok := platformFor(goos); ok {
+		st.CATrusted, _ = plat.caTrusted(state.CA.SHA1)
+		st.Services = serviceStatuses(plat, state)
+	}
 	return st
 }
 
