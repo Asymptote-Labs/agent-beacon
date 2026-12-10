@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.beacon.endpoint.netd</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/opt/beacon/bin/beacon-netd</string>
+    <string>--config</string>
+    <string>/Library/Application Support/Beacon/Endpoint/netd/netd.json</string>
+  </array>
+  <key>Sockets</key>
+  <dict>
+    <key>Listener</key>
+    <dict>
+      <key>SockNodeName</key>
+      <string>127.0.0.1</string>
+      <key>SockServiceName</key>
+      <string>8899</string>
+      <key>SockType</key>
+      <string>stream</string>
+      <key>SockFamily</key>
+      <string>IPv4</string>
+    </dict>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>StandardOutPath</key>
+  <string>/Library/Logs/Beacon/com.beacon.endpoint.netd.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/Library/Logs/Beacon/com.beacon.endpoint.netd.err.log</string>
+</dict>
+</plist>

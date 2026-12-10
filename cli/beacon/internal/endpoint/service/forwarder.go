@@ -22,7 +22,8 @@ const (
 // forwarderStartTimeout bounds the wait for a Windows forwarder to reach RUNNING after a start.
 const forwarderStartTimeout = 60 * time.Second
 
-// ForwarderManager manages a long-running Vector process that ships Beacon JSONL. It follows
+// ForwarderManager manages a long-running program run as `<program> --config <path>`: Vector
+// shipping Beacon JSONL for the Asymptote and Sentinel forwarders, or beacon-netd. It follows
 // UpdaterManager's shape (unit write/load/unload/status) but is resident like the collector rather
 // than scheduled. The Asymptote forwarder exists in both user and system modes, because a per-user
 // Beacon install forwards that user's log.
@@ -34,7 +35,7 @@ type ForwarderManager struct {
 	Spec ForwarderSpec
 }
 
-// ForwarderSpec is one forwarder's identity under each service manager, and how Vector is run.
+// ForwarderSpec is one forwarder's identity under each service manager, and how its program is run.
 type ForwarderSpec struct {
 	// Label is the launchd label.
 	Label string
@@ -47,12 +48,12 @@ type ForwarderSpec struct {
 	Description string
 	// Documentation is the systemd Documentation= URL.
 	Documentation string
-	// Args follow `--config <path>` on Vector's command line.
+	// Args follow `--config <path>` on the program's command line.
 	Args []string
-	// Env is added to Vector's environment, as NAME=value entries in a fixed order.
+	// Env is added to the program's environment, as NAME=value entries in a fixed order.
 	Env []string
-	// StopTimeout bounds a Windows stop; zero means serviceStopTimeout. It has to outlast Vector's
-	// own drain limit, or a stop gives up while Vector is still flushing.
+	// StopTimeout bounds a Windows stop; zero means serviceStopTimeout. For Vector it has to outlast
+	// Vector's own drain limit, or a stop gives up while Vector is still flushing.
 	StopTimeout time.Duration
 	// SupervisedName, when set, offers the forwarder to a user-mode endpoint on Windows as a
 	// supervised Vector process (see forwarder_supervised.go), the way the user-mode collector runs
@@ -61,7 +62,10 @@ type ForwarderSpec struct {
 	SupervisedName string
 	// Sockets are listening sockets launchd binds as root when it loads the job and holds for as
 	// long as the job stays loaded, handing them to the program when it starts
-	// (launch_activate_socket). Only the launchd plist renders them.
+	// (launch_activate_socket). Only the launchd plist renders them: systemd and the Windows
+	// service ignore them. On Windows the program binds its own port, exclusively, so no other
+	// account can share it; unlike launchd's socket, the port is not held while the service
+	// restarts.
 	Sockets []LaunchdSocket
 }
 
@@ -100,13 +104,13 @@ func (m ForwarderManager) spec() ForwarderSpec {
 	return m.Spec
 }
 
-func (m ForwarderManager) scmService(vectorBin, configPath string) scmService {
+func (m ForwarderManager) scmService(program, configPath string) scmService {
 	spec := m.spec()
 	return scmService{
 		Name:        spec.WindowsService,
 		DisplayName: spec.Description,
 		Description: spec.Description,
-		Program:     vectorBin,
+		Program:     program,
 		Args:        append([]string{"--config", configPath}, spec.Args...),
 		Env:         spec.Env,
 		OwnsEnv:     true,
@@ -280,8 +284,8 @@ func (m ForwarderManager) RemoveUnits() {
 	}
 }
 
-// WriteUnit installs a service definition that runs `vectorBin --config configPath`.
-func (m ForwarderManager) WriteUnit(vectorBin, configPath string) (string, error) {
+// WriteUnit installs a service definition that runs `program --config configPath`.
+func (m ForwarderManager) WriteUnit(program, configPath string) (string, error) {
 	if !m.Supported() {
 		return "", fmt.Errorf("%s", m.UnsupportedReason())
 	}
@@ -290,10 +294,10 @@ func (m ForwarderManager) WriteUnit(vectorBin, configPath string) (string, error
 		return "", err
 	}
 	if m.windowsUserSupervised() {
-		return m.writeSupervisedUnit(vectorBin, configPath)
+		return m.writeSupervisedUnit(program, configPath)
 	}
 	if m.resolvedKind() == KindWindowsService {
-		return path, createOrUpdateService(m.scmService(vectorBin, configPath))
+		return path, createOrUpdateService(m.scmService(program, configPath))
 	}
 	if err := ensureDir(path); err != nil {
 		return "", err
@@ -303,7 +307,7 @@ func (m ForwarderManager) WriteUnit(vectorBin, configPath string) (string, error
 			return "", err
 		}
 	}
-	content, err := m.unitContent(vectorBin, configPath)
+	content, err := m.unitContent(program, configPath)
 	if err != nil {
 		return "", err
 	}
@@ -321,12 +325,12 @@ func (m ForwarderManager) WriteUnit(vectorBin, configPath string) (string, error
 // UnitCurrent reports whether the installed unit is the one WriteUnit would write now. Reconcile
 // rewrites one that is not, so a unit an earlier release wrote, such as one logging to /tmp, is
 // brought up to date by an upgrade rather than only by a fresh connect.
-func (m ForwarderManager) UnitCurrent(vectorBin, configPath string) (bool, error) {
+func (m ForwarderManager) UnitCurrent(program, configPath string) (bool, error) {
 	if m.windowsUserSupervised() {
-		return m.supervisedUnitCurrent(vectorBin, configPath)
+		return m.supervisedUnitCurrent(program, configPath)
 	}
 	if m.resolvedKind() == KindWindowsService {
-		return serviceCurrent(m.scmService(vectorBin, configPath))
+		return serviceCurrent(m.scmService(program, configPath))
 	}
 	path, err := m.UnitPath()
 	if err != nil {
@@ -336,23 +340,23 @@ func (m ForwarderManager) UnitCurrent(vectorBin, configPath string) (bool, error
 	if err != nil {
 		return false, err
 	}
-	want, err := m.unitContent(vectorBin, configPath)
+	want, err := m.unitContent(program, configPath)
 	if err != nil {
 		return false, err
 	}
 	return string(installed) == want, nil
 }
 
-func (m ForwarderManager) unitContent(vectorBin, configPath string) (string, error) {
+func (m ForwarderManager) unitContent(program, configPath string) (string, error) {
 	spec := m.spec()
 	if m.resolvedKind() == KindSystemd {
-		return forwarderUnitFile(spec, vectorBin, configPath, m.UserMode), nil
+		return forwarderUnitFile(spec, program, configPath, m.UserMode), nil
 	}
 	stdout, stderr, err := launchdLogPaths(m.UserMode, spec.Label)
 	if err != nil {
 		return "", err
 	}
-	return forwarderPlist(spec, vectorBin, configPath, stdout, stderr), nil
+	return forwarderPlist(spec, program, configPath, stdout, stderr), nil
 }
 
 // Load registers and starts the forwarder. An already-loaded launchd job is re-bootstrapped so a
@@ -377,7 +381,7 @@ func (m ForwarderManager) Load() error {
 		return nil
 	case KindWindowsService:
 		// A restart, not a start, so a rewritten config takes effect, then a wait for RUNNING: the
-		// SCM reports a start as accepted long before Vector has loaded its config.
+		// SCM reports a start as accepted long before the program has loaded its config.
 		if err := restartService(spec.WindowsService, m.stopTimeout(), true); err != nil {
 			return err
 		}
@@ -463,7 +467,7 @@ func (m ForwarderManager) Unload() error {
 		}
 		return bootoutLaunchdJob(serviceDomain(m.UserMode), spec.Label)
 	case KindWindowsService:
-		// Stops, waits for Vector's process to exit so vector.exe can be replaced, and deletes the
+		// Stops, waits for the program's process to exit so its executable can be replaced, and deletes the
 		// registration. A missing service is success.
 		if !m.Supported() {
 			return nil
@@ -519,9 +523,9 @@ func (m ForwarderManager) Status() Status {
 	return status
 }
 
-// forwarderUnitFile renders the systemd unit. Vector reads its own config; the unit adds only the
+// forwarderUnitFile renders the systemd unit. The program reads its own config; the unit adds only the
 // spec's environment.
-func forwarderUnitFile(spec ForwarderSpec, vectorBin, configPath string, userMode bool) string {
+func forwarderUnitFile(spec ForwarderSpec, program, configPath string, userMode bool) string {
 	var b strings.Builder
 	b.WriteString("[Unit]\n")
 	fmt.Fprintf(&b, "Description=%s\n", spec.Description)
@@ -532,7 +536,7 @@ func forwarderUnitFile(spec ForwarderSpec, vectorBin, configPath string, userMod
 	b.WriteString("Wants=network-online.target\n")
 	b.WriteString("\n[Service]\n")
 	b.WriteString("Type=simple\n")
-	args := []string{systemdArg(vectorBin), "--config", systemdArg(configPath)}
+	args := []string{systemdArg(program), "--config", systemdArg(configPath)}
 	for _, arg := range spec.Args {
 		args = append(args, systemdArg(arg))
 	}
@@ -558,9 +562,9 @@ func forwarderUnitFile(spec ForwarderSpec, vectorBin, configPath string, userMod
 }
 
 // forwarderPlist renders the launchd job: resident, restarted by launchd, started at load.
-func forwarderPlist(spec ForwarderSpec, vectorBin, configPath, stdoutPath, stderrPath string) string {
+func forwarderPlist(spec ForwarderSpec, program, configPath, stdoutPath, stderrPath string) string {
 	var args strings.Builder
-	for _, arg := range append([]string{vectorBin, "--config", configPath}, spec.Args...) {
+	for _, arg := range append([]string{program, "--config", configPath}, spec.Args...) {
 		fmt.Fprintf(&args, "    <string>%s</string>\n", xmlEscape(arg))
 	}
 	var env string

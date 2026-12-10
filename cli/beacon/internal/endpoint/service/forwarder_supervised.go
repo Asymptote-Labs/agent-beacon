@@ -76,22 +76,22 @@ func (m ForwarderManager) writeSupervised(st supervisedState) error {
 }
 
 // writeSupervisedUnit records the command Load starts, keeping track of a forwarder already running.
-func (m ForwarderManager) writeSupervisedUnit(vectorBin, configPath string) (string, error) {
+func (m ForwarderManager) writeSupervisedUnit(program, configPath string) (string, error) {
 	path, _ := m.supervisedPidPath()
 	existing, _ := m.readSupervised()
-	st := supervisedState{Program: vectorBin, ConfigPath: configPath}
+	st := supervisedState{Program: program, ConfigPath: configPath}
 	if existing.running() {
 		st.PID, st.StartedAt, st.StartedProgram = existing.PID, existing.StartedAt, existing.StartedProgram
 	}
 	return path, m.writeSupervised(st)
 }
 
-func (m ForwarderManager) supervisedUnitCurrent(vectorBin, configPath string) (bool, error) {
+func (m ForwarderManager) supervisedUnitCurrent(program, configPath string) (bool, error) {
 	st, err := m.readSupervised()
 	if err != nil {
 		return false, err
 	}
-	return strings.EqualFold(st.Program, vectorBin) && strings.EqualFold(st.ConfigPath, configPath), nil
+	return strings.EqualFold(st.Program, program) && strings.EqualFold(st.ConfigPath, configPath), nil
 }
 
 // loadSupervised (re)starts Vector, so a rewritten config takes effect, and waits long enough to
