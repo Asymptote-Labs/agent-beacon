@@ -34,10 +34,11 @@ var toolNameSeparators = strings.NewReplacer("_", "", "-", "")
 // agent's context whatever action it was classified as: an MCP tool (mcp__server__tool,
 // MCP:tool), a web fetch or search (Amp's read_web_page among them), an MCP resource read or listing (Codex's
 // read_mcp_resource, list_mcp_resources, list_mcp_resource_templates: the server's resource
-// text, names and descriptions), or a language-server query (Claude Code's LSP: the hover text,
+// text, names and descriptions), a language-server query (Claude Code's LSP: the hover text,
 // symbols and references of files the agent did not write, a dependency's doc comment among
-// them). Those are recorded as tool.invoked or tool.completed on most capture paths, so the
-// action alone misses them.
+// them), or a skill loader (Devin CLI's skill, Muse Code's read_skill: a SKILL.md body loaded
+// into context). Those are recorded as tool.invoked or tool.completed on most capture paths, so
+// the action alone misses them.
 func IngestedContentToolName(name string) bool {
 	lower := strings.ToLower(strings.TrimSpace(name))
 	if strings.HasPrefix(lower, "mcp__") || strings.HasPrefix(lower, "mcp:") {
@@ -46,7 +47,8 @@ func IngestedContentToolName(name string) bool {
 	switch toolNameSeparators.Replace(lower) {
 	case "webfetch", "websearch", "fetch", "fetchurl", "readurl", "readwebpage",
 		"readmcpresource", "listmcpresources", "listmcpresourcetemplates", "lsp",
-		"readmcpresourcetool", "listmcpresourcestool":
+		"readmcpresourcetool", "listmcpresourcestool",
+		"skill", "readskill":
 		return true
 	}
 	return false

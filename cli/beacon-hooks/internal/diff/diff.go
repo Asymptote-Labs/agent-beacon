@@ -3,7 +3,10 @@ package diff
 import (
 	"fmt"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
+	"sync"
 )
 
 // FromToolResponse builds a diff from any supported tool type
@@ -498,4 +501,106 @@ func FromEditFragments(filePath, before, after string) string {
 		return ""
 	}
 	return fromEditTool(filePath, before, after)
+}
+
+var devinSnippetLine = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`^\s*(\d+)\|(.*)$`)
+})
+
+// parseDevinEditSnippet extracts the numbered `cat -n` snippet lines that Devin CLI's edit tool
+// returns in tool_response.output (e.g. "  1|# Edited target line.\n  2|# Neighboring line.").
+func parseDevinEditSnippet(responseOutput string) (startLine int, lines []string, ok bool) {
+	if responseOutput == "" {
+		return 0, nil, false
+	}
+	re := devinSnippetLine()
+	found := false
+	for _, raw := range strings.Split(strings.TrimSuffix(responseOutput, "\n"), "\n") {
+		m := re.FindStringSubmatch(raw)
+		if m == nil {
+			if found {
+				break
+			}
+			continue
+		}
+		num, err := strconv.Atoi(m[1])
+		if err != nil || num <= 0 {
+			if found {
+				break
+			}
+			continue
+		}
+		if !found {
+			startLine = num
+			found = true
+		}
+		lines = append(lines, m[2])
+	}
+	return startLine, lines, found && len(lines) > 0
+}
+
+// HasDevinEditSnippet reports whether a Devin edit tool response carries a numbered file snippet
+// showing surrounding lines of the edited file to the model.
+func HasDevinEditSnippet(responseOutput string) bool {
+	_, _, ok := parseDevinEditSnippet(responseOutput)
+	return ok
+}
+
+// FromDevinEdit builds a unified diff for Devin CLI's edit tool. When tool_response.output carries
+// Devin's `cat -n` snippet of the edited file and the replaced text appears in it, the surrounding
+// snippet lines are kept as unified-diff context lines so text beside an edited line that Devin
+// showed the model is preserved in file.diff (as Claude Code's structuredPatch preserves it).
+// Otherwise it falls back to the plain old_string/new_string hunk.
+func FromDevinEdit(filePath, oldString, newString, responseOutput string) string {
+	filePath = NormalizePath(filePath)
+	if filePath == "" || (oldString == "" && newString == "") {
+		return ""
+	}
+	startLine, snippet, ok := parseDevinEditSnippet(responseOutput)
+	newLines := splitLines(newString)
+	if !ok || len(newLines) == 0 || len(snippet) < len(newLines) {
+		return fromEditTool(filePath, oldString, newString)
+	}
+	matchIdx := -1
+	for i := 0; i <= len(snippet)-len(newLines); i++ {
+		matched := true
+		for j := range newLines {
+			if snippet[i+j] != newLines[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			matchIdx = i
+			break
+		}
+	}
+	if matchIdx < 0 {
+		return fromEditTool(filePath, oldString, newString)
+	}
+	oldLines := splitLines(oldString)
+	before := snippet[:matchIdx]
+	after := snippet[matchIdx+len(newLines):]
+	oldCount := len(before) + len(oldLines) + len(after)
+	newCount := len(before) + len(newLines) + len(after)
+	filename := filepath.Base(filePath)
+	out := make([]string, 0, 3+len(before)+len(oldLines)+len(newLines)+len(after))
+	out = append(out,
+		fmt.Sprintf("--- a/%s", filename),
+		fmt.Sprintf("+++ b/%s", filename),
+		fmt.Sprintf("@@ -%d,%d +%d,%d @@", startLine, oldCount, startLine, newCount),
+	)
+	for _, line := range before {
+		out = append(out, " "+line)
+	}
+	for _, line := range oldLines {
+		out = append(out, "-"+line)
+	}
+	for _, line := range newLines {
+		out = append(out, "+"+line)
+	}
+	for _, line := range after {
+		out = append(out, " "+line)
+	}
+	return strings.Join(out, "\n")
 }

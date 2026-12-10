@@ -55,7 +55,7 @@ beacon endpoint hooks install --harness devin-cli --level project
 | Area | Support |
 |------|---------|
 | Prompt telemetry | Supported through `UserPromptSubmit` hooks |
-| Command, tool, and file telemetry | Supported for session, prompt, pre-tool, post-tool, permission request, stop, session-end, approval, and file telemetry where Devin CLI exposes payloads |
+| Command, tool, and file telemetry | Supported for session, prompt, pre-tool, post-tool, permission request, stop, session-end, approval, and file telemetry where Devin CLI exposes payloads. Live `PostToolUse` hooks record `exec` command output and parsed exit codes (including >4 KB rule excerpts), `read`/`grep`/`glob`/`find_file_by_name`/`skill` tool results in `gen_ai.tool.call.result`, and surrounding snippet context lines on `edit` diffs |
 | Agent responses and reasoning | `agent.message` and `agent.reasoning` from the session database sync; the hook payload does not carry them |
 | Token usage | `token.usage` per assistant message from the session database sync: input, output, cache read, and cache creation counts. Devin records credits/ACUs, not dollars, so no USD cost is reported |
 | Model attribution | The session database sync stamps the per-turn `generation_model` on every event and records `session.context` model-change events; the hook payload carries no model |
