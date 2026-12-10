@@ -504,10 +504,12 @@ func (w windowsPlatform) writeValues(prior *WindowsPrior) error {
 	return errors.Join(errs...)
 }
 
-// restorePAC puts the machine-wide configuration back exactly as Enable recorded it. With nothing
-// recorded (Enable found it already pointed at beacon-netd, its state lost), it takes beacon-netd's
-// configuration out instead. A failure partway puts back what was there, so the next disable finds
-// it still pointed at beacon-netd and tries again.
+// restorePAC puts the machine-wide configuration back as Enable recorded it: each recorded value
+// that still holds what Enable wrote (writtenValues), so a dial-up or VPN connection an
+// administrator changed since keeps its change. With nothing recorded (Enable found it already
+// pointed at beacon-netd, its state lost), it takes beacon-netd's configuration out instead. A
+// failure partway puts back what was there, so the next disable finds it still pointed at
+// beacon-netd and tries again.
 func (w windowsPlatform) restorePAC(target string, prior PriorProxy) error {
 	if err := checkTarget(target); err != nil {
 		return err
@@ -517,7 +519,10 @@ func (w windowsPlatform) restorePAC(target string, prior PriorProxy) error {
 		return err
 	}
 	if prior.Windows != nil {
-		err = w.writeValues(prior.Windows)
+		var values *WindowsPrior
+		if values, err = w.writtenValues(prior.Windows); err == nil {
+			err = w.writeValues(values)
+		}
 	} else {
 		err = w.removePAC(true)
 	}
@@ -587,37 +592,34 @@ func (w windowsPlatform) restoreLeftover(target string, prior PriorProxy) error 
 	if prior.Windows == nil {
 		return nil
 	}
-	// The policy first, as writeValues does.
-	values := slices.Clone(prior.Windows.Values)
-	slices.Reverse(values)
+	values, err := w.writtenValues(prior.Windows)
+	err = errors.Join(err, w.writeValues(values))
+	if len(values.Values) > 0 {
+		_ = w.notify()
+	}
+	if err != nil {
+		return fmt.Errorf("restoring the machine-wide proxy settings: %w", err)
+	}
+	return nil
+}
+
+// writtenValues is the recorded values whose registry value still holds what Enable wrote in their
+// place: what Disable puts back. A value changed or deleted since Enable is someone else's and is
+// left out. The error names the values that could not be read; the others are still returned.
+func (w windowsPlatform) writtenValues(prior *WindowsPrior) (*WindowsPrior, error) {
+	out := &WindowsPrior{}
 	var errs []error
-	changed := false
-	for _, v := range values {
+	for _, v := range prior.Values {
 		cur, ok, err := w.reg.value(v.Key, v.Name)
 		if err != nil {
 			errs = append(errs, fmt.Errorf(`reading %s\%s: %w`, v.Key, v.Name, err))
 			continue
 		}
-		if !ok || !writtenByEnable(v, cur) {
-			continue
-		}
-		changed = true
-		if v.Present {
-			err = w.reg.setValue(v.Key, v.Name, regValue{Type: v.Type, Data: v.Data})
-		} else {
-			err = w.reg.deleteValue(v.Key, v.Name)
-		}
-		if err != nil {
-			errs = append(errs, fmt.Errorf(`%s\%s: %w`, v.Key, v.Name, err))
+		if ok && writtenByEnable(v, cur) {
+			out.Values = append(out.Values, v)
 		}
 	}
-	if changed {
-		_ = w.notify()
-	}
-	if err := errors.Join(errs...); err != nil {
-		return fmt.Errorf("restoring the machine-wide proxy settings: %w", err)
-	}
-	return nil
+	return out, errors.Join(errs...)
 }
 
 // writtenByEnable reports whether a value holds what Enable wrote in place of the recorded one.

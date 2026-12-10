@@ -799,6 +799,31 @@ func TestWindowsDisableWithAConnectionAddedSince(t *testing.T) {
 	}
 }
 
+// A dial-up or VPN connection an administrator gives its own proxy after Enable is theirs: Disable,
+// which still finds the policy and LAN settings Enable's, puts those back and leaves that
+// connection as the administrator set it.
+func TestWindowsDisableKeepsAConnectionChangedSince(t *testing.T) {
+	f := newWinFixture(t)
+	f.reg.keys[connectionsKey]["Contoso VPN"] = regValue{Type: regBinary, Data: blobHex(t, win11Default)}
+	before := f.reg.dump()
+	f.enable(t)
+	admin := regValue{Type: regBinary, Data: blobHex(t, corpProxy)}
+	f.reg.keys[connectionsKey]["Contoso VPN"] = admin
+	if !f.machine(t).pointed() {
+		t.Fatal("the policy and LAN settings no longer read as Enable's")
+	}
+	if err := Disable(); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(f.reg.keys[connectionsKey]["Contoso VPN"].Data, admin.Data) {
+		t.Fatal("Disable replaced the proxy an administrator set on the VPN connection")
+	}
+	f.reg.keys[connectionsKey]["Contoso VPN"] = blobOf(t, before, "Contoso VPN")
+	if got := f.reg.dump(); got != before {
+		t.Fatalf("registry:\n%s\nwant:\n%s", got, before)
+	}
+}
+
 // Enabling again after the state was lost, with a connection added since, records nothing for a
 // configuration that was already beacon-netd's: the LAN settings it found are Enable's own, and
 // recording them would have Disable put the PAC file back. Disable turns it all off instead.
