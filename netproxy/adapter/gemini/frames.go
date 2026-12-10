@@ -139,14 +139,16 @@ func advance(b []byte, n int) (end int, complete bool) {
 	return end, true
 }
 
-// resync drops text up to the next length line, keeping trailing digits that may begin one.
+// resync drops text up to the next length line, keeping trailing digits that may begin one. It
+// always drops at least the first byte, so a buffer next found unreadable is shorter each time and
+// feed's loop ends.
 func (f *frames) resync() {
 	if loc := nextLength.FindIndex(f.buf[1:]); loc != nil {
 		f.buf = f.buf[1+loc[0]:]
 		return
 	}
 	i := len(f.buf)
-	for i > 0 && (f.buf[i-1] >= '0' && f.buf[i-1] <= '9' || f.buf[i-1] == '\r') {
+	for i > 1 && (f.buf[i-1] >= '0' && f.buf[i-1] <= '9' || f.buf[i-1] == '\r') {
 		i--
 	}
 	f.buf = append(f.buf[:0], f.buf[i:]...)

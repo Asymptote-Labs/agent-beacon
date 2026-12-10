@@ -248,6 +248,10 @@ type channel struct {
 	order     []string          // response ids, oldest first
 	downlinks int
 	seen      time.Time
+	// nextMsg is the WebChannel id of the first message not yet read: an uplink's messages are
+	// numbered from its ofs, and a client resends a failed uplink at the same ofs, so a message
+	// below nextMsg was already read and is not recorded again.
+	nextMsg int
 }
 
 // turnPrompt is a prompt an uplink carried, waiting for the reply that names its turn.
@@ -310,13 +314,14 @@ func (a *Adapter) sendPrompt(tp *turnPrompt, conv, turn string) pending {
 		return nil
 	}
 	tp.sent = true
-	p := tp.p
+	// The conversation is settled here, on the turn, so its reply is recorded under the same one.
 	if conv != "" {
-		p.Conversation = conv
+		tp.p.Conversation = conv
 	}
-	if p.Conversation == "" {
-		p.Conversation = "gemini-unknown-" + strconv.FormatUint(uint64(p.Time.UnixNano()), 36)
+	if tp.p.Conversation == "" {
+		tp.p.Conversation = "gemini-unknown-" + strconv.FormatUint(uint64(tp.p.Time.UnixNano()), 36)
 	}
+	p := tp.p
 	p.ID = turn
 	src := tp.src
 	return pending{func() { a.sink.Prompt(src, p) }}
@@ -386,6 +391,8 @@ func (f *uplinkFlow) read(body []byte, decide bool) *http.Response {
 		}
 	}
 	sort.Slice(fields, func(i, j int) bool { return fields[i].n < fields[j].n })
+	ofs, err := strconv.Atoi(form.Get("ofs"))
+	numbered := err == nil && ofs >= 0
 	unreadable := false
 	for _, fd := range fields {
 		conv, text, ok := uplinkMessage(fd.value)
@@ -409,8 +416,15 @@ func (f *uplinkFlow) read(body []byte, decide bool) *http.Response {
 				return answer
 			}
 		}
+		id := ofs + fd.n
 		f.a.locked(func() pending {
 			ch, out := f.a.channel(f.key)
+			if numbered {
+				if id < ch.nextMsg {
+					return out // a resend of a prompt already read; the policy still saw it
+				}
+				ch.nextMsg = id + 1
+			}
 			tp.p.Conversation = ch.conv
 			ch.prompts = append(ch.prompts, tp)
 			for len(ch.prompts) > maxPrompts {

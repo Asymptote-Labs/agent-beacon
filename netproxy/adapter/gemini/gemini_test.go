@@ -159,6 +159,40 @@ func TestAPromptWithNoReplyIsRecordedWhenTheChannelCloses(t *testing.T) {
 	}
 }
 
+// A client resends a failed uplink with the same ofs; its prompt is recorded once.
+func TestAResentUplinkRecordsItsPromptOnce(t *testing.T) {
+	s := &sink{}
+	a := New(Config{Sink: s})
+	stream := downlink(t, a, "501", "")
+	uplink(t, a, "501", geminifake.ConfigBody(lisbon))
+	uplink(t, a, "501", geminifake.PromptBody(lisbon))
+	uplink(t, a, "501", geminifake.PromptBody(lisbon))
+	stream([]byte(geminifake.Downlink(lisbon)), nil)
+	s.settle(t, 1)
+	if len(s.prompts) != 1 || len(s.replies) != 1 || s.prompts[0].ID != "r_2222" {
+		t.Fatalf("prompts %+v replies %+v", s.prompts, s.replies)
+	}
+}
+
+// A turn whose conversation nothing names gets one made-up conversation, for its prompt and its
+// reply both, so the two still pair.
+func TestATurnWithNoConversationKeepsItsPromptAndReplyTogether(t *testing.T) {
+	s := &sink{}
+	a := New(Config{Sink: s})
+	stream := downlink(t, a, "501", "")
+	turn := lisbon
+	turn.Conversation = ""
+	uplink(t, a, "501", geminifake.PromptBody(turn))
+	stream([]byte(geminifake.Downlink(turn)), nil)
+	s.settle(t, 1)
+	if len(s.prompts) != 1 || len(s.replies) != 1 {
+		t.Fatalf("prompts %+v replies %+v", s.prompts, s.replies)
+	}
+	if c := s.prompts[0].Conversation; !strings.HasPrefix(c, "gemini-unknown-") || s.replies[0].Conversation != c {
+		t.Fatalf("prompt conversation %q, reply conversation %q", c, s.replies[0].Conversation)
+	}
+}
+
 // A reply is reported only when its text is final, and only for a prompt this Mac sent: a
 // downlink of another account, or one whose prompt was never seen, reports nothing.
 func TestOnlyFinalRepliesToPromptsSentHereAreReported(t *testing.T) {
@@ -311,6 +345,34 @@ func TestFramesCountUTF16Units(t *testing.T) {
 	}
 }
 
+// A buffer of only digits and stray carriage returns is unreadable but never stalls the reader:
+// each skip drops at least a byte, so feed returns.
+func TestFramesNeverSpinOnDigitsAndCarriageReturns(t *testing.T) {
+	for _, input := range []string{"1\r2", "5\r\r", "123\r\r\r9", "\r1\r\r2\r3", "99999\r99999\r"} {
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			f := frames{count: countPayload}
+			f.feed([]byte(input), func([]byte) {})
+			f.feed([]byte("3\n[1]"), func([]byte) {})
+		}()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("feed(%q) did not return", input)
+		}
+	}
+	// The reader still finds the frame after the unreadable text. (Trailing digits are kept, since
+	// they may begin the next length line, so the unreadable text here ends in a carriage return.)
+	var got []string
+	f := frames{count: countPayload}
+	f.feed([]byte("5\r\r"), func(p []byte) { got = append(got, string(p)) })
+	f.feed([]byte("\n3\n[1]"), func(p []byte) { got = append(got, string(p)) })
+	if strings.Join(got, "|") != "[1]" {
+		t.Errorf("after unreadable text: got %q", got)
+	}
+}
+
 func utf16Units(s string) []uint16 {
 	var out []uint16
 	for _, r := range s {
@@ -372,9 +434,10 @@ func TestTheExtensionsFixturesReadTheSame(t *testing.T) {
 	s = &sink{}
 	a := New(Config{Sink: s})
 	stream := downlink(t, a, "501", "")
-	for _, q := range []string{"First question?", "Second question?"} {
+	// Each uplink's messages are numbered from its ofs, as a WebChannel client numbers them.
+	for i, q := range []string{"First question?", "Second question?"} {
 		data, _ := json.Marshal([]any{nil, []any{1, nil, nil, nil, nil, nil, nil, nil, []any{q}}})
-		uplink(t, a, "501", "count=1&ofs=1&req0___data__="+url.QueryEscape(string(data)))
+		uplink(t, a, "501", "count=1&ofs="+itoa(i+1)+"&req0___data__="+url.QueryEscape(string(data)))
 	}
 	stream(read("process-session-two-replies"), nil)
 	s.settle(t, 2)
