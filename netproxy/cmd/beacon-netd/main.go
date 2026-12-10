@@ -210,7 +210,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	l, err := listener(cfg)
+	l, err := listener(ctx, cfg)
 	if err != nil {
 		return err
 	}
@@ -238,12 +238,12 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 }
 
 // listener is the socket launchd holds for the job, when the settings name one, or the configured
-// address otherwise, bound so that no other program can bind it too (see listenConfig). A named
+// address otherwise, bound so that no other program can bind it too (see listen). A named
 // socket that cannot be had is an error, never a reason to bind the port itself: launchd holds that
 // port, and the daemon must not run without it.
-func listener(cfg Config) (net.Listener, error) {
+func listener(ctx context.Context, cfg Config) (net.Listener, error) {
 	if cfg.LaunchdSocket == "" {
-		return listenConfig().Listen(context.Background(), "tcp", cfg.Listen)
+		return listen(ctx, cfg.Listen)
 	}
 	ls, err := launchd.Listeners(cfg.LaunchdSocket)
 	if err != nil {

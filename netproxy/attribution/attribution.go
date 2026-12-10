@@ -50,14 +50,14 @@ func Identify(client, local net.Addr) proxy.Peer {
 // "/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper" is
 // "Claude".
 //
-// On Windows it is decided by the process's package family when it has one (packageApps,
-// packageNameApps), and otherwise by the program's path (windowsApp).
+// On Windows it is decided by the program's path (windowsApp): a program inside an MSIX package's
+// install directory is that package's app (packageApps, packageNameApps), and the process's package
+// family, when it has one, must be that same package. The package alone never names the app: a
+// program the app starts (a browser opened to sign in, an MCP server, a shell) inherits its
+// package identity but runs from somewhere else.
 func App(peer proxy.Peer) string {
-	if app := packageApp(peer.Package, peer.Executable); app != "" {
-		return app
-	}
 	if isWindowsPath(peer.Executable) {
-		return windowsApp(peer.Executable)
+		return windowsApp(peer.Executable, peer.Package)
 	}
 	return bundleApp(peer.Executable)
 }
@@ -93,10 +93,12 @@ var packageNameApps = map[string]string{
 // agentDirs are directories that hold a coding agent Beacon records on its own, never the desktop
 // app it sits beside. Claude desktop keeps the Claude Code it runs (also a claude.exe) under a
 // "claude-code" directory ("%APPDATA%\Claude\claude-code", "...\Claude-3p\claude-code", or the
-// package's own data), and a program it starts inherits the package's identity.
+// package's own data). Those lie outside the package's install directory, which already keeps them
+// from being the app; this also holds should one ever ship inside it.
 var agentDirs = []string{"claude-code"}
 
-// packageApp is the app a package family names, unless the program is an agent inside it.
+// packageApp is the app a package family names, unless the program is an agent inside it. The
+// family is the one the program's install directory names (windowsApp).
 func packageApp(family, program string) string {
 	if family == "" || inAgentDir(program) {
 		return ""
@@ -112,18 +114,22 @@ func packageApp(family, program string) string {
 	return packageNameApps[family[:i]]
 }
 
-// windowsApp is the app a Windows program's path names, for a process whose package was not
-// learned:
+// windowsApp is the app a Windows program's path names, given the package family of its process
+// ("" when it has none or it was not learned):
 //   - a program inside an MSIX package's install directory,
 //     `C:\Program Files\WindowsApps\<name>_<version>_<arch>_<resource>_<publisher>\...`, is that
-//     package's app, by the same rules as its package family;
+//     package's app, unless the process belongs to another package;
 //   - Claude desktop from its older (Squirrel) installer runs as
 //     `%LOCALAPPDATA%\AnthropicClaude\app-<version>\claude.exe`.
-func windowsApp(program string) string {
+func windowsApp(program, family string) string {
 	parts := splitPath(program)
 	for i, part := range parts {
 		if strings.EqualFold(part, "WindowsApps") && i+1 < len(parts) {
-			return packageApp(familyOf(parts[i+1]), program)
+			dir := familyOf(parts[i+1])
+			if family != "" && !strings.EqualFold(family, dir) {
+				return ""
+			}
+			return packageApp(dir, program)
 		}
 	}
 	n := len(parts)

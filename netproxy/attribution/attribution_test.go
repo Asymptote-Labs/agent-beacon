@@ -28,9 +28,10 @@ func TestAppIsTheOutermostBundle(t *testing.T) {
 	}
 }
 
-// On Windows the package family names the app first; a program's path names it when the package is
-// not known. The Claude Code agent, a different claude.exe that Claude desktop keeps beside it and
-// may start with its package identity, is never the Claude app.
+// On Windows a program's path names the app, and a package family, when known, must agree with it.
+// A program the app starts inherits its package identity, so the package alone names nothing: the
+// Claude Code agent (a different claude.exe that Claude desktop keeps beside it), a browser opened
+// to sign in, or a shell is never the Claude app.
 func TestAppOnWindows(t *testing.T) {
 	const (
 		msix      = `C:\Program Files\WindowsApps\Claude_1.0.3218.0_x64__pzs8sxrjxfjjc\app\claude.exe`
@@ -64,6 +65,11 @@ func TestAppOnWindows(t *testing.T) {
 		{"chatgpt classic by path", proxy.Peer{Executable: `C:\Program Files\WindowsApps\OpenAI.ChatGPT-Desktop_1.2024.285.0_x64__2p2nqsd0c76g0\app\ChatGPT.exe`}, "ChatGPT"},
 		{"chatgpt", proxy.Peer{Executable: `C:\Program Files\WindowsApps\OpenAI.Codex_26.1.0.0_x64__2p2nqsd0c76g0\app\Codex.exe`, Package: "OpenAI.Codex_2p2nqsd0c76g0"}, "ChatGPT"},
 		{"chatgpt without a publisher", proxy.Peer{Package: "OpenAI.Codex_"}, ""},
+		{"package without a program", proxy.Peer{Package: "Claude_pzs8sxrjxfjjc"}, ""},
+		{"browser started by the app", proxy.Peer{Executable: chrome, Package: "Claude_pzs8sxrjxfjjc"}, ""},
+		{"mcp server started by the app", proxy.Peer{Executable: `C:\Program Files\nodejs\node.exe`, Package: "Claude_pzs8sxrjxfjjc"}, ""},
+		{"shell started by chatgpt", proxy.Peer{Executable: `C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe`, Package: "OpenAI.Codex_2p2nqsd0c76g0"}, ""},
+		{"claude's install directory, another package", proxy.Peer{Executable: msix, Package: "Microsoft.WindowsTerminal_8wekyb3d8bbwe"}, ""},
 		{"unknown package", proxy.Peer{Executable: `C:\Program Files\WindowsApps\Microsoft.WindowsTerminal_1.0.0.0_x64__8wekyb3d8bbwe\wt.exe`, Package: "Microsoft.WindowsTerminal_8wekyb3d8bbwe"}, ""},
 		{"WindowsApps, not a package directory", proxy.Peer{Executable: `C:\Program Files\WindowsApps\claude.exe`}, ""},
 		{"browser", proxy.Peer{Executable: chrome}, ""},

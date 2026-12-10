@@ -15,8 +15,9 @@ import (
 
 // On Windows who may use the CA is the access list (DACL) of its directory and files, not modes.
 // The directory is created with a protected DACL, so it inherits nothing from its parent, that
-// grants full control to SYSTEM, the Administrators group and the running account and to no one
-// else; the files written into it inherit exactly that. Loading refuses a directory or file that
+// grants full control to SYSTEM and the Administrators group, and to the running account only when
+// it is neither (see privateDirSDDL), and to no one else; the files written into it inherit exactly
+// that. Loading refuses a directory or file that
 // is a link (any reparse point: a symbolic link, a junction, a mount point), is owned by anyone
 // but those three, or whose DACL grants anyone else access, as the Unix check refuses another
 // owner and group or other permission bits.
@@ -27,13 +28,9 @@ func makePrivateDir(dir string) error {
 	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		return err
 	}
-	me, err := currentUser()
+	sddl, err := privateDirSDDL()
 	if err != nil {
 		return err
-	}
-	sddl := "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
-	if !me.IsWellKnown(windows.WinLocalSystemSid) {
-		sddl += "(A;OICI;FA;;;" + me.String() + ")"
 	}
 	sd, err := windows.SecurityDescriptorFromString(sddl)
 	if err != nil {
@@ -51,6 +48,36 @@ func makePrivateDir(dir string) error {
 		return &os.PathError{Op: "mkdir", Path: dir, Err: err}
 	}
 	return nil
+}
+
+// privateDirSDDL is the security descriptor makePrivateDir gives the directory. It must name only
+// accounts that every process that loads the CA trusts, because the account that creates it is
+// often not the one that uses it: the CLI, run elevated by an administrator, runs `beacon-netd init`
+// before the service starts as SYSTEM, which would refuse an entry for that administrator's own
+// account. So SYSTEM and an administrator (whose token has the Administrators group enabled) get a
+// directory owned by and open to SYSTEM and Administrators alone; only an account that is neither,
+// a development run, adds an entry for itself, since it could not otherwise read what it wrote.
+func privateDirSDDL() (string, error) {
+	me, err := currentUser()
+	if err != nil {
+		return "", err
+	}
+	const shared = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)"
+	if me.IsWellKnown(windows.WinLocalSystemSid) {
+		return shared, nil
+	}
+	admins, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
+	if err != nil {
+		return "", fmt.Errorf("ca: name the Administrators group: %w", err)
+	}
+	// Token 0 is the effective token of this thread; IsMember counts only an enabled group, so a
+	// filtered (unelevated) administrator is not one.
+	if admin, err := windows.Token(0).IsMember(admins); err == nil && admin {
+		// The owner is set too, rather than left to the token's default owner, which a policy can
+		// make the administrator's own account.
+		return "O:BA" + shared, nil
+	}
+	return shared + "(A;OICI;FA;;;" + me.String() + ")", nil
 }
 
 // checkPrivate judges path through one handle opened without following a reparse point, so what

@@ -17,7 +17,7 @@ import (
 // While the daemon holds its port, no other socket can bind the same address, not even one that
 // asks to share it with SO_REUSEADDR.
 func TestTheListenerHoldsItsAddressExclusively(t *testing.T) {
-	l, err := listener(Config{Listen: "127.0.0.1:0"})
+	l, err := listener(context.Background(), Config{Listen: "127.0.0.1:0"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -42,11 +42,40 @@ func TestTheListenerHoldsItsAddressExclusively(t *testing.T) {
 		t.Fatalf("a second socket bound %s while the daemon held it", addr)
 	}
 	l.Close()
-	again, err := listener(Config{Listen: addr})
+	again, err := listener(context.Background(), Config{Listen: addr})
 	if err != nil {
 		t.Fatalf("the address was not free again once the daemon closed it: %v", err)
 	}
 	again.Close()
+}
+
+// A restart soon after a stop finds the port in use while the old listener's connections are in
+// TIME_WAIT; listen waits for it rather than failing, and gives up when the daemon is stopped.
+func TestTheListenerWaitsForItsPort(t *testing.T) {
+	every := bindRetryEvery
+	bindRetryEvery = 20 * time.Millisecond
+	defer func() { bindRetryEvery = every }()
+
+	held, err := listen(context.Background(), "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := held.Addr().String()
+	time.AfterFunc(200*time.Millisecond, func() { held.Close() })
+	l, err := listen(context.Background(), addr)
+	if err != nil {
+		t.Fatalf("listen did not wait for the port to be free: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(100*time.Millisecond, cancel)
+	if second, err := listen(ctx, addr); err == nil || !errors.Is(err, windows.WSAEADDRINUSE) {
+		if second != nil {
+			second.Close()
+		}
+		t.Fatalf("listen with a cancelled context = %v, want the port in use", err)
+	}
+	l.Close()
 }
 
 // Stopping the service, or shutting down, cancels the daemon's context and waits for it to finish

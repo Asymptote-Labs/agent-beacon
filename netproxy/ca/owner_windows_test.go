@@ -14,8 +14,9 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// The directory is created with a protected access list naming only SYSTEM, Administrators and the
-// running account, and the files written into it inherit exactly that.
+// The directory is created with a protected access list naming only SYSTEM, Administrators and, for
+// an account that is neither, the running account, and the files written into it inherit exactly
+// that.
 func TestLoadOrCreateKeepsTheCAPrivateOnWindows(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "netd")
 	if _, err := LoadOrCreate(dir, "Test CA", month, testDomains); err != nil {
@@ -36,6 +37,36 @@ func TestLoadOrCreateKeepsTheCAPrivateOnWindows(t *testing.T) {
 		}
 		if path == dir && !strings.HasPrefix(dacl(sd), "D:P") {
 			t.Errorf("%s: the access list is not protected: %s", path, sd)
+		}
+	}
+}
+
+// A CA an administrator creates (the CLI runs `beacon-netd init` elevated) is one the service,
+// running as SYSTEM, accepts: nothing in it names the administrator's own account.
+func TestACAAnAdministratorCreatesIsOneSystemAccepts(t *testing.T) {
+	admins, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if admin, err := windows.Token(0).IsMember(admins); err != nil || !admin {
+		t.Skip("not running as an administrator")
+	}
+	dir := filepath.Join(t.TempDir(), "netd")
+	if _, err := LoadOrCreate(dir, "Test CA", month, testDomains); err != nil {
+		t.Fatal(err)
+	}
+	system, err := windows.CreateWellKnownSid(windows.WinLocalSystemSid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{dir, filepath.Join(dir, KeyFile), filepath.Join(dir, CertFile)} {
+		sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
+			windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := judge(path, sd, path == dir, true, system); err != nil {
+			t.Errorf("%s: SYSTEM would refuse it: %v (%s)", path, err, sd)
 		}
 	}
 }
