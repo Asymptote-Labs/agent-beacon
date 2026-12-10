@@ -44,9 +44,10 @@ type Stats struct {
 }
 
 type Tool struct {
-	Name      string `json:"name"`
-	Status    string `json:"status"`
-	InCatalog bool   `json:"in_catalog"`
+	Name       string `json:"name"`
+	Status     string `json:"status"`
+	InCatalog  bool   `json:"in_catalog"`
+	Advertised bool   `json:"advertised"`
 	Stats
 }
 
@@ -60,6 +61,7 @@ type Server struct {
 	UncatalogedTools int        `json:"uncataloged_tools,omitempty"`
 	Stats
 	tools          map[string]*Stats
+	advertised     map[string]struct{}
 	unresolvedTool bool
 }
 
@@ -190,11 +192,16 @@ func ScanWithCoverage(config []inventory.MCPServer, cwd string, since, until tim
 	var records, keyBytes int
 	err := stream(func(event schema.Event) error {
 		action := event.Event.Action
-		if event.MCP == nil || (event.MCP.Method != nil && event.MCP.Method.Name != "" && event.MCP.Method.Name != "tools/call") {
+		if event.MCP == nil {
 			return nil
 		}
 		switch action {
+		case "mcp.tool_listed":
+			// An advertisement provides tool names, not evidence of invocation.
 		case "tool.invoked", "mcp.tool_invoked", "tool.completed", "tool.failed":
+			if m := event.MCP.Method; m != nil && m.Name != "" && m.Name != "tools/call" {
+				return nil
+			}
 		default:
 			return nil
 		}
@@ -206,6 +213,27 @@ func ScanWithCoverage(config []inventory.MCPServer, cwd string, since, until tim
 		}
 		at = at.UTC()
 		if at.After(until) {
+			return nil
+		}
+		if action == "mcp.tool_listed" {
+			if !inWindow(at) {
+				return nil
+			}
+			row := rows[serverKey{agent, normalize(event.MCP.Server)}]
+			// Require explicit attribution. Some producers emit only an opaque
+			// route name, which cannot be joined reliably to inventory.
+			if row == nil || len(row.Locations) == 0 || !validCatalogLabel(event.MCP.Tool) {
+				return nil
+			}
+			records++
+			keyBytes += len(event.MCP.Tool) + 32
+			if records > maxActivityRecords || keyBytes > maxActivityKeyBytes {
+				return errAuditBudget
+			}
+			if row.advertised == nil {
+				row.advertised = make(map[string]struct{})
+			}
+			row.advertised[normalize(event.MCP.Tool)] = struct{}{}
 			return nil
 		}
 		if inWindow(at) {
@@ -226,7 +254,7 @@ func ScanWithCoverage(config []inventory.MCPServer, cwd string, since, until tim
 			obs = &observation{}
 			key.id = strings.Clone(key.id)
 		}
-		t, candidates := resolve(event, configured[agent])
+		t, candidates := resolve(agent, event, configured[agent])
 		obs.observeTarget(t)
 		if len(candidates) > 0 && obs.possible == nil {
 			obs.possible = make(map[string]struct{})
@@ -277,7 +305,7 @@ func ScanWithCoverage(config []inventory.MCPServer, cwd string, since, until tim
 		if len(row.Locations) == 0 {
 			if !opts.Unused {
 				row.Status = NotConfigured
-				row.finish(nil, usageEvidence{}, false)
+				row.finish(toolDeclarations{}, usageEvidence{}, false)
 				report.OutsideConfig = append(report.OutsideConfig, *row)
 			}
 			continue
@@ -291,10 +319,12 @@ func ScanWithCoverage(config []inventory.MCPServer, cwd string, since, until tim
 		tools, hasCatalog := opts.Catalog.tools[key]
 		if hasCatalog {
 			report.UnmatchedCatalogServers--
-			report.ToolCoverage = "catalog_and_observed"
 			row.HasToolCatalog = true
 		}
-		row.finish(tools, evidence, opts.Unused)
+		if hasCatalog || len(row.advertised) > 0 {
+			report.ToolCoverage = "declared_and_observed"
+		}
+		row.finish(toolDeclarations{catalog: tools, advertised: row.advertised}, evidence, opts.Unused)
 		if row.UncatalogedTools > 0 {
 			report.StaleCatalogServers++
 		}
@@ -346,7 +376,7 @@ func identity(agent string, e schema.Event) callKey {
 	return callKey{}
 }
 
-func resolve(e schema.Event, configured []string) (target, []string) {
+func resolve(agent string, e schema.Event, configured []string) (target, []string) {
 	server, tool := normalize(e.MCP.Server), normalize(e.MCP.Tool)
 	raw := tool
 	if e.Tool != nil && strings.HasPrefix(normalize(e.Tool.Name), "mcp_") {
@@ -379,7 +409,12 @@ func resolve(e schema.Event, configured []string) (target, []string) {
 	// Current config can suggest candidates but cannot disambiguate history.
 	qualified, prefixed := strings.CutPrefix(raw, "mcp_")
 	if !prefixed {
-		qualified = raw
+		switch agent {
+		case "junie_cli", "crush":
+			qualified = raw // These producers can record only the suffix of a legacy name.
+		default:
+			return target{}, configured // A bare name may be unqualified or use a different ordering.
+		}
 	}
 	if name, tool, ok := strings.Cut(qualified, "_"); ok && name != "" && tool != "" && !strings.Contains(tool, "_") {
 		if prefixed || slices.Contains(configured, name) {
@@ -462,10 +497,11 @@ func (s *Stats) finish() {
 	s.durations = nil
 }
 
-func (r *Server) finish(catalogNames []string, evidence usageEvidence, unusedOnly bool) {
+func (r *Server) finish(declared toolDeclarations, evidence usageEvidence, unusedOnly bool) {
 	r.Stats.finish()
 	slices.SortFunc(r.Locations, func(a, b Location) int { return cmp.Or(cmp.Compare(a.File, b.File), cmp.Compare(a.Key, b.Key)) })
 	r.Locations = slices.Compact(r.Locations)
-	r.Tools, r.UncatalogedTools = classifyTools(r.tools, catalogNames, evidence.forTools(r.unresolvedTool), unusedOnly)
+	r.Tools, r.UncatalogedTools = classifyTools(r.tools, declared, evidence.forTools(r.unresolvedTool), unusedOnly)
 	r.tools = nil
+	r.advertised = nil
 }

@@ -85,7 +85,7 @@ func newMCPAuditCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&sinceArg, "since", "30d", "Start of the usage window (e.g. 7d, 24h, or a date)")
-	cmd.Flags().BoolVar(&unused, "unused", false, "Show unused server and cataloged tool candidates where MCP telemetry permits")
+	cmd.Flags().BoolVar(&unused, "unused", false, "Show unused server and known tool candidates where MCP telemetry permits")
 	cmd.Flags().BoolVar(&jsonOutput, "json", false, "Output JSON")
 	cmd.Flags().BoolVar(&user, "user", true, "Use per-user endpoint logs")
 	cmd.Flags().BoolVar(&system, "system", false, "Use system endpoint logs")
@@ -165,7 +165,7 @@ func writeMCPAudit(out io.Writer, report mcpaudit.Report, unused bool) error {
 	if len(report.Servers) > 0 {
 		writeRows(report.Servers)
 	} else if unused {
-		fmt.Fprintln(w, "No configured servers or cataloged tools met the unused filter. Missing MCP telemetry, ambiguous activity, or incomplete coverage can hide candidates.")
+		fmt.Fprintln(w, "No configured servers or known tools met the unused filter. Missing MCP telemetry, ambiguous activity, or incomplete coverage can hide candidates.")
 	} else {
 		fmt.Fprintln(w, "No configured MCP servers found in the current scan.")
 	}
@@ -186,7 +186,7 @@ func writeMCPAudit(out io.Writer, report mcpaudit.Report, unused bool) error {
 		fmt.Fprintf(w, "\n%d servers called tools missing from their catalog. Unused tools are not inferred for those servers.\n", report.StaleCatalogServers)
 	}
 	if report.ToolCoverage == "observed_only" {
-		fmt.Fprintln(w, "\nOnly observed tools are known. Use --tool-catalog to check declared tool names for non-use.")
+		fmt.Fprintln(w, "\nNo tool declarations were found in the current scan. Use --tool-catalog to supply known tool names.")
 	}
 	fmt.Fprintln(w, "For package and security checks, see `beacon packages installed` and `beacon intel`.")
 	return w.Flush()

@@ -10,6 +10,37 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 )
 
+func TestAdvertisedToolsAreNotCallsOrProofOfCallCapture(t *testing.T) {
+	config := []inventory.MCPServer{cfg("claude_code", "notes", "mcp.json")}
+	listed := event("claude_code", "mcp.tool_listed", "", "notes", "search", 0)
+	old := event("claude_code", "mcp.tool_listed", "", "notes", "retired_tool", -time.Hour)
+	call := event("claude_code", "mcp.tool_invoked", "read", "notes", "read", 0)
+	for _, tc := range []struct {
+		name                       string
+		events                     []schema.Event
+		serverStatus, searchStatus string
+		calls                      int
+	}{
+		{"advertisement only", []schema.Event{old, listed, listed}, "no MCP telemetry", "no MCP telemetry", 0},
+		{"advertisement and call", []schema.Event{old, listed, call, listed}, "used", "no observed calls", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := Scan(config, "", cutoff, cutoff, stream(tc.events...), false)
+			if err != nil || len(r.Servers) != 1 || r.ToolCoverage != "declared_and_observed" {
+				t.Fatalf("report: %+v, %v", r, err)
+			}
+			row := r.Servers[0]
+			if row.Status != tc.serverStatus || row.Calls != tc.calls || len(row.Tools) != 1+tc.calls {
+				t.Fatalf("listing counted as activity or duplicated: %+v", row)
+			}
+			search := row.Tools[len(row.Tools)-1]
+			if search.Name != "search" || search.Status != tc.searchStatus || !search.Advertised || search.InCatalog || search.LastUsed != nil || search.Calls != 0 {
+				t.Fatalf("search: %+v", search)
+			}
+		})
+	}
+}
+
 func TestCatalogToolEvidence(t *testing.T) {
 	catalog, err := ReadToolCatalog(strings.NewReader(`{"version":1,"servers":[
 		{"agent":"cursor","server":"notes","tools":["Read","Search"]},
@@ -42,7 +73,7 @@ func TestCatalogToolEvidence(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, err := ScanWithCoverage(config, "", cutoff, cutoff.Add(time.Hour), stream(tc.events...), ScanOptions{Catalog: catalog}, &tc.coverage)
-			if err != nil || len(r.Servers) != 1 || r.ToolCoverage != "catalog_and_observed" || r.UnmatchedCatalogServers != 2 || r.StaleCatalogServers != tc.staleCount {
+			if err != nil || len(r.Servers) != 1 || r.ToolCoverage != "declared_and_observed" || r.UnmatchedCatalogServers != 2 || r.StaleCatalogServers != tc.staleCount {
 				t.Fatalf("report: %+v, %v", r, err)
 			}
 			row := r.Servers[0]

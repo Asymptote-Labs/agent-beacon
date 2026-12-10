@@ -33,32 +33,44 @@ func (e usageEvidence) forTools(unresolvedTool bool) usageEvidence {
 	return e
 }
 
+type toolDeclarations struct {
+	catalog    []string
+	advertised map[string]struct{}
+}
+
 // classifyTools joins observed calls with declared names. A catalog can nominate
 // candidates for non-use, not prove it. An observed name absent from a declared
 // catalog is evidence that the catalog may be stale, so suppress those candidates.
-func classifyTools(observed map[string]*Stats, catalogNames []string, evidence usageEvidence, unusedOnly bool) ([]Tool, int) {
-	catalog := make(map[string]struct{}, len(catalogNames))
-	for _, name := range catalogNames {
-		catalog[name] = struct{}{}
+func classifyTools(observed map[string]*Stats, declared toolDeclarations, evidence usageEvidence, unusedOnly bool) ([]Tool, int) {
+	names := make(map[string]Tool, len(declared.catalog)+len(declared.advertised))
+	for _, name := range declared.catalog {
+		names[name] = Tool{Name: name, InCatalog: true}
+	}
+	for name := range declared.advertised {
+		tool := names[name]
+		tool.Name, tool.Advertised = name, true
+		names[name] = tool
 	}
 	var tools []Tool
 	uncataloged := 0
 	for name, stats := range observed {
-		_, listed := catalog[name]
-		if !listed && catalogNames != nil {
+		tool := names[name]
+		if !tool.InCatalog && declared.catalog != nil {
 			uncataloged++
 		}
 		if !unusedOnly {
 			stats.finish()
-			tools = append(tools, Tool{Name: name, Status: Used, InCatalog: listed, Stats: *stats})
+			tool.Name, tool.Status, tool.Stats = name, Used, *stats
+			tools = append(tools, tool)
 		}
 	}
 	evidence.incomplete = evidence.incomplete || uncataloged > 0
 	status := evidence.status(false)
 	if !unusedOnly || status == NoCalls {
-		for _, name := range catalogNames {
+		for name, tool := range names {
 			if _, seen := observed[name]; !seen {
-				tools = append(tools, Tool{Name: name, Status: status, InCatalog: true})
+				tool.Status = status
+				tools = append(tools, tool)
 			}
 		}
 	}
