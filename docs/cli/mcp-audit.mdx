@@ -10,7 +10,7 @@ beacon mcp audit --unused --tool-catalog /path/to/mcp-tools.json
 beacon mcp audit --since 2026-06-15 --json
 ```
 
-The audit scans MCP configuration for the current user and project, then reads the local runtime log and the recent archives available to Beacon’s local views. It matches usage by agent and server name. Usage can come from any project in the local log, so a call does not prove which config file supplied the server. Servers observed in the log but absent from the current config scan appear separately.
+The audit scans MCP configuration for the current user and project, then reads the local runtime log and the recent archives available to Beacon’s local views. It matches usage by agent and server name. Codex CLI and Desktop share an inventory configuration, so activity from both is shown under `codex_cli`; their call IDs are still tracked separately. Usage can come from any project in the local log, so a call does not prove which config file supplied the server. Servers observed in the log but absent from the current config scan appear separately.
 
 `--since` defaults to `30d`. It accepts durations such as `24h` and `7d`, a date at local midnight, or an RFC3339 timestamp. Calls are included by their recorded start time when available. For terminal-only calls, the report uses the result event time.
 

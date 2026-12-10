@@ -56,7 +56,7 @@ func ReadToolCatalog(r io.Reader) (ToolCatalog, error) {
 		if !validCatalogLabel(entry.Agent) || !validCatalogLabel(entry.Server) || entry.Tools == nil {
 			return ToolCatalog{}, fmt.Errorf("tool catalog servers[%d] requires valid agent and server names and a tools array", i)
 		}
-		key := serverKey{agentName(entry.Agent), normalize(entry.Server)}
+		key := serverKey{configAgent(agentName(entry.Agent)), normalize(entry.Server)}
 		if _, exists := catalog.tools[key]; exists {
 			return ToolCatalog{}, fmt.Errorf("duplicate agent/server at tool catalog servers[%d]", i)
 		}

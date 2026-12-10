@@ -121,7 +121,7 @@ func ScanWithCoverage(config []inventory.MCPServer, cwd string, since, until tim
 	rows := map[serverKey]*Server{}
 	configured := map[string][]string{}
 	for _, entry := range config {
-		key := serverKey{agentName(entry.Runtime), normalize(entry.ServerName)}
+		key := serverKey{configAgent(agentName(entry.Runtime)), normalize(entry.ServerName)}
 		if key.agent == "" || key.name == "" {
 			continue
 		}
@@ -162,6 +162,7 @@ func ScanWithCoverage(config []inventory.MCPServer, cwd string, since, until tim
 		if !inWindow(at) {
 			return
 		}
+		agent = configAgent(agent)
 		found := obs.target
 		if found.server == "" || len(obs.conflictingTargets) > 0 {
 			report.UnattributedActivity++
@@ -204,6 +205,7 @@ func ScanWithCoverage(config []inventory.MCPServer, cwd string, since, until tim
 			return nil
 		}
 		agent := agentName(event.Harness.Name)
+		configOwner := configAgent(agent)
 		mcp := event.MCP
 		key := identity(agent, event)
 		toolName := recordedToolName(event)
@@ -235,7 +237,7 @@ func ScanWithCoverage(config []inventory.MCPServer, cwd string, since, until tim
 			if !inWindow(at) {
 				return nil
 			}
-			row := rows[serverKey{agent, normalize(mcp.Server)}]
+			row := rows[serverKey{configOwner, normalize(mcp.Server)}]
 			// Require explicit attribution. Some producers emit only an opaque
 			// route name, which cannot be joined reliably to inventory.
 			if row == nil || len(row.Locations) == 0 || !validCatalogLabel(mcp.Tool) {
@@ -253,7 +255,7 @@ func ScanWithCoverage(config []inventory.MCPServer, cwd string, since, until tim
 			return nil
 		}
 		if mcp != nil && inWindow(at) {
-			telemetry[agent] = true
+			telemetry[configOwner] = true
 		}
 		records++
 		keyBytes += len(agent) + len(key.host) + len(key.account) + len(key.profile) + len(key.session) + len(key.id)
@@ -270,7 +272,7 @@ func ScanWithCoverage(config []inventory.MCPServer, cwd string, since, until tim
 		}
 		if mcp != nil {
 			obs.mcpEvidence = true
-			t, candidates := resolve(agent, mcp, toolName, configured[agent])
+			t, candidates := resolve(agent, mcp, toolName, configured[configOwner])
 			obs.observeTarget(t)
 			if len(candidates) > 0 && obs.possible == nil {
 				obs.possible = make(map[string]struct{})
@@ -372,6 +374,15 @@ func (o *observation) observeTarget(t target) {
 
 func normalize(value string) string { return strings.ToLower(strings.TrimSpace(value)) }
 func agentName(value string) string { return asymptoteobserve.NormalizeHarnessName(normalize(value)) }
+
+// configAgent maps only surfaces known to share an inventory configuration.
+// Call identity still uses the emitting harness, not this configuration key.
+func configAgent(agent string) string {
+	if agent == "codex_desktop" {
+		return "codex_cli"
+	}
+	return agent
+}
 
 func identity(agent string, e schema.Event) callKey {
 	if e.Session != nil && e.Session.ID != "" && e.GenAI != nil && e.GenAI.Tool != nil && e.GenAI.Tool.Call != nil {
