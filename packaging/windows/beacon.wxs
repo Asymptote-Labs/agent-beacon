@@ -75,6 +75,15 @@
       <Component Id="BeaconVector" Directory="BinFolder">
         <File Id="VectorExeFile" Source="$(var.StageDir)\bin\vector.exe" KeyPath="yes" />
       </Component>
+      <!--
+        beacon-netd, the network proxy that records AI chat apps. Installed as beacon-netd.exe beside
+        beacon.exe, where `beacon endpoint proxy` looks for it. Like Vector, the package only lays the
+        file down: nothing runs it until an administrator runs `beacon endpoint proxy enable --system`,
+        which is where trust and the machine's proxy settings are consented to.
+      -->
+      <Component Id="BeaconNetd" Directory="BinFolder">
+        <File Id="BeaconNetdExeFile" Source="$(var.StageDir)\bin\beacon-netd.exe" KeyPath="yes" />
+      </Component>
       <Component Id="InstallScript" Directory="ScriptsFolder">
         <File Id="InstallEndpointScriptFile" Source="$(var.StageDir)\scripts\install-endpoint.ps1" KeyPath="yes" />
       </Component>

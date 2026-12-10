@@ -66,15 +66,17 @@ function Stop-BeaconService {
     $global:LASTEXITCODE = 0
 }
 
-# The services that hold a file the package is about to remove or replace: the collector, and the
-# Sentinel and Beacon Cloud forwarders' Vector when they are set up. `endpoint uninstall
-# --keep-config` keeps a Beacon Cloud connection's state and removes only its service, which the
-# install action of an upgrade registers again.
+# The services that hold a file the package is about to remove or replace: the collector, the
+# Sentinel and Beacon Cloud forwarders' Vector when they are set up, and beacon-netd when it is
+# enabled. `endpoint uninstall --keep-config` keeps a Beacon Cloud connection's state and removes
+# only its service, which the install action of an upgrade registers again; during an upgrade it does
+# the same for beacon-netd (its trust, proxy settings and state stay).
 function Stop-BeaconServices {
     param([string]$InstallRoot)
     Stop-BeaconService -Name 'BeaconCollector' -Executable (Join-Path $InstallRoot 'bin\beacon-otelcol.exe')
     Stop-BeaconService -Name 'BeaconSentinelForwarder' -Executable (Join-Path $InstallRoot 'bin\vector.exe')
     Stop-BeaconService -Name 'BeaconAsymptoteForwarder' -Executable (Join-Path $InstallRoot 'bin\vector.exe')
+    Stop-BeaconService -Name 'BeaconNetd' -Executable (Join-Path $InstallRoot 'bin\beacon-netd.exe')
 }
 
 # Ends the user-mode collectors and Beacon Cloud forwarders still running the package's own
@@ -230,6 +232,19 @@ if ($code -eq $script:BeaconTimeoutExitCode) {
     # uninstall` is idempotent -- so a non-zero exit is worth surfacing but not worth wedging an MSI
     # removal over. A user who cannot uninstall the package has a worse problem than a leftover file.
     Write-BeaconPackageLog "beacon: endpoint uninstall exited $code; check 'beacon endpoint status --system'"
+}
+# beacon-netd's state outlives `endpoint uninstall` on a removal only when its disable did not finish
+# (or never ran: a timeout), which leaves its CA trusted or the machine's proxy settings pointing at
+# a port nothing will answer on. The removal is about to delete the beacon.exe that could undo that,
+# so it tries once more here. An upgrade keeps beacon-netd enabled on purpose: only its service goes.
+$netdState = Join-Path $env:ProgramData 'Beacon\Endpoint\netd'
+if ([string]::IsNullOrWhiteSpace($UpgradingProductCode) -and (Test-Path -LiteralPath $netdState)) {
+    Write-BeaconPackageLog "beacon: beacon-netd is still set up; disabling it before the package is removed"
+    $netdCode = Invoke-BeaconBounded -Beacon $beaconBin -Arguments @('endpoint', 'proxy', 'disable', '--system') -TimeoutSeconds 90
+    if ($netdCode -ne 0) {
+        Write-BeaconPackageLog "beacon: 'beacon endpoint proxy disable --system' exited $netdCode; beacon-netd's certificate authority or proxy settings may remain (see $netdState)"
+    }
+    Stop-BeaconService -Name 'BeaconNetd' -Executable (Join-Path $installRoot 'bin\beacon-netd.exe')
 }
 # After `endpoint uninstall`, which has stopped the services, so what is left running the package's
 # binaries is a user-mode endpoint's.
