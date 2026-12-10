@@ -276,6 +276,39 @@ and `--page` count only matching memory.
 Superseded memory is not listed, and `memory show` on one exits non-zero with an error
 naming the memory that replaced it.
 
+Beacon also checks conservative file references in each memory's body and evidence against the
+project's current Git index when `memory list` or `memory show` reads it. A flagged list row keeps
+`id<TAB>kind<TAB>title` and appends `<TAB>needs_review`; `memory show` also lists the missing
+paths, and JSON includes a derived `review` object with `status: "needs_review"` and
+`missing_paths`. A token without a slash counts when its filename or extension is familiar. A
+token with a slash counts only when its last segment has a familiar filename or extension, or when
+it ends in `/` to explicitly name a directory. This avoids treating prose such as `read/write`
+as a path. Bare `.js` names whose stem starts with an uppercase letter, such as `Node.js`,
+`Next.js`, `Vue.js`, and `D3.js`, are treated as product names rather than files; lower-case names
+such as `server.js` and paths such as `components/Button.js` still count.
+
+Repository-relative references match an exact indexed path or any path ending with the same
+segment-bounded suffix: for example, `memory.go` and `cmd/memory.go` can both match
+`cli/beacon/cmd/memory.go`. Directory references use the same rule for indexed directories.
+Absolute paths inside the project remain exact after conversion to a root-relative path. Beacon
+examines at most 32 unique references per memory and builds the lookup with one five-second-bounded
+`git ls-files --cached --stage` call per project root. Exact and basename matching have a
+case-insensitive fallback, and a Git submodule entry covers references at or below that submodule.
+Before reporting a reference missing, Beacon also accepts an existing root-relative worktree path,
+including ignored and untracked files. It ignores URLs, paths outside the project, home paths,
+flags, variables, globs, and parent traversal. For CLI reads, a matching operator-resolved
+`--project`/working-directory checkout is checked before the root recorded in memory; the dashboard
+keeps using only the recorded root. If a candidate's Git inspection fails or times out, Beacon
+tries the next root. If every candidate root fails or times out, review state is omitted.
+
+`needs_review` is advisory: Beacon does not retire or change the memory automatically. It currently
+covers missing paths only. Recommended commands that later fail are not considered until Beacon
+has the command-failure data tracked in issue #1664.
+
+The local MCP memory tools (`search_memory`, `get_memory`, and `get_memory_context`) do not include
+this derived `review` field yet. Adding it consistently to those tool responses is a possible
+follow-up; this change does not modify the MCP server.
+
 Retire a memory that is simply wrong or obsolete and has no replacement:
 
 ```bash
@@ -362,8 +395,9 @@ These tools let future agents retrieve approved project knowledge regardless of 
 harness originally produced the trace.
 
 The local dashboard also includes a read-only Memory page showing evaluation,
-candidate, and approved-memory counts. Mutating actions still live in this CLI
-workflow.
+candidate, and approved-memory counts. Approved memories whose referenced paths are missing show
+the same `needs_review` marker; hover it to see the missing paths. Mutating actions still live in
+this CLI workflow.
 
 Sessions forwarded to Beacon Cloud can go through the same review over
 [Beacon Cloud MCP](/deployment/managed-mcp#memory), which keeps its own candidates and

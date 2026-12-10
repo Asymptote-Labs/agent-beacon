@@ -3310,9 +3310,16 @@ function renderMemory() {
   renderMemoryTable("#memory-approved", data.memories || [], (item) => [
     item.id || "",
     item.kind || "",
+    memoryReviewMarker(item.review),
     item.title || "",
     item.applicability || "",
   ]);
+}
+
+function memoryReviewMarker(review) {
+  if (!review || review.status !== "needs_review") return "";
+  const missing = (review.missing_paths || []).join(", ");
+  return { text: "needs_review", className: "badge badge-warn", title: missing ? `Missing from the Git tree: ${missing}` : "" };
 }
 
 function renderMemoryTable(selector, items, rowFn) {
@@ -3333,7 +3340,15 @@ function renderMemoryTable(selector, items, rowFn) {
     const row = document.createElement("tr");
     for (const value of rowFn(item)) {
       const cell = document.createElement("td");
-      cell.textContent = value;
+      if (value && typeof value === "object") {
+        const marker = document.createElement("span");
+        marker.textContent = value.text || "";
+        marker.className = value.className || "";
+        if (value.title) marker.title = value.title;
+        cell.append(marker);
+      } else {
+        cell.textContent = value;
+      }
       row.append(cell);
     }
     tbody.append(row);
