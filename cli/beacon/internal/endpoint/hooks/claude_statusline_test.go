@@ -24,6 +24,9 @@ func TestInstallClaudeStatusLineLeavesAnExistingCommand(t *testing.T) {
 	if !strings.Contains(result.Message, "left it unchanged") {
 		t.Fatalf("message = %q", result.Message)
 	}
+	if !strings.Contains(result.Message, `printf '%s' "$input"`) {
+		t.Fatalf("hint does not forward the status JSON: %q", result.Message)
+	}
 	got, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)

@@ -82,9 +82,9 @@ func UninstallClaudeStatusLine(settingsPath, executable string) (StatusLineResul
 
 func statusLineChainMessage() string {
 	return `Claude Code already has a statusLine command. Beacon left it unchanged.
-To show Beacon's numbers from that command, print the line beacon statusline writes:
+To show Beacon's numbers from that command, pipe it the status JSON you already read:
 
-  line="$(beacon statusline --no-color)"
+  line="$(printf '%s' "$input" | beacon statusline --no-color)"
   printf '%s\n' "$line"`
 }
 

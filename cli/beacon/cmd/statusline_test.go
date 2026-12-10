@@ -22,7 +22,7 @@ func TestStatuslineCommandReadsStdinAndSurvivesABadLog(t *testing.T) {
 	if err := os.WriteFile(logPath, []byte(line), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	statuslineStdin = strings.NewReader(`{"session_id":"from-stdin","model":"gpt-4o","workspace":{"current_dir":"/tmp/work"},"unknown":true}`)
+	statuslineStdin = strings.NewReader(`{"session_id":"from-stdin","model":{"id":"gpt-4o","display_name":"GPT-4o"},"workspace":{"current_dir":"/tmp/work"},"unknown":true}`)
 	t.Cleanup(func() { statuslineStdin = nil })
 	out := runStatuslineForTest(t, "--log-path", logPath, "--no-color")
 	if !strings.Contains(out, "session") || strings.Contains(out, "◆ beacon\n") && strings.TrimSpace(out) == "◆ beacon" {
@@ -46,6 +46,40 @@ func TestStatuslineCommandReadsStdinAndSurvivesABadLog(t *testing.T) {
 	out = runStatuslineForTest(t, "--log-path", dirLog, "--session", "s")
 	if strings.TrimSpace(out) != "◆ beacon" {
 		t.Fatalf("directory log output = %q", out)
+	}
+}
+
+func TestStatuslineKeepsSessionWhenModelIsNotAStringOrObject(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	logPath := filepath.Join(home, "runtime.jsonl")
+	line := `{"timestamp":"` + schema.FormatTimestamp(time.Now()) + `","harness":{"name":"claude_code"},"session":{"id":"from-stdin"},"model":"gpt-4o","event":{"action":"token.usage"},"gen_ai":{"usage":{"input_tokens":8}}}` + "\n"
+	if err := os.WriteFile(logPath, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	statuslineStdin = strings.NewReader(`{"session_id":"from-stdin","model":42}`)
+	t.Cleanup(func() { statuslineStdin = nil })
+	out := runStatuslineForTest(t, "--log-path", logPath, "--no-color")
+	if strings.TrimSpace(out) == "◆ beacon" || !strings.Contains(out, "session") {
+		t.Fatalf("output = %q", out)
+	}
+}
+
+func TestStatuslineSystemKeepsTheCacheInTheUserDir(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	logPath := filepath.Join(home, "runtime.jsonl")
+	line := `{"timestamp":"` + schema.FormatTimestamp(time.Now()) + `","harness":{"name":"claude_code"},"session":{"id":"s"},"event":{"action":"token.usage"},"gen_ai":{"usage":{"input_tokens":8}}}` + "\n"
+	if err := os.WriteFile(logPath, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := runStatuslineForTest(t, "--system", "--log-path", logPath, "--session", "s", "--no-color")
+	if strings.TrimSpace(out) == "◆ beacon" {
+		t.Fatalf("output = %q", out)
+	}
+	cache := filepath.Join(home, ".beacon", "endpoint", "statusline", "cache.json")
+	if _, err := os.Stat(cache); err != nil {
+		t.Fatalf("user cache: %v", err)
 	}
 }
 

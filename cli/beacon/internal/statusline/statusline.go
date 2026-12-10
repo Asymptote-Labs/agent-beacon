@@ -29,6 +29,7 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/atomicfile"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/pricing"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/tokens"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -358,6 +359,17 @@ func localDay(t time.Time) string {
 	return t.In(time.Local).Format("2006-01-02")
 }
 
+// localMidnight is the start of day, a local YYYY-MM-DD, in the local zone.
+// tokens.Aggregate uses it as Since so a cumulative counter is differenced
+// against its last point from before midnight.
+func localMidnight(day string) time.Time {
+	t, err := time.ParseInLocation("2006-01-02", day, time.Local)
+	if err != nil {
+		return time.Time{}
+	}
+	return t
+}
+
 func pricingStamp(p *pricing.Pricer) string {
 	if p == nil {
 		return "catalog"
@@ -436,26 +448,18 @@ func sameArchives(a, b []archiveStamp) bool {
 	return true
 }
 
+// listArchives is the rotated files a local view reads: path.1 through path.5
+// from writer.LocalViewLogPaths, skipping any that are missing. Archives past
+// that exist for forwarding and are not part of this total.
 func listArchives(logPath string) ([]int, error) {
-	dir := filepath.Dir(logPath)
-	base := filepath.Base(logPath)
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, err
-	}
-	prefix := base + "."
+	paths := writer.LocalViewLogPaths(logPath)
 	var indexes []int
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		suffix, ok := strings.CutPrefix(entry.Name(), prefix)
-		if !ok {
-			continue
-		}
-		n, err := strconv.Atoi(suffix)
-		if err != nil || n <= 0 {
-			continue
+	for n := 1; n < len(paths); n++ {
+		if _, err := os.Lstat(paths[n]); err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			return nil, err
 		}
 		indexes = append(indexes, n)
 	}
@@ -759,22 +763,24 @@ func summarize(events []schema.Event, markers map[string]storedMarker, pricer *p
 	for _, ev := range combined {
 		noteContext(sessions, ev, sessionID, fallbackModel)
 	}
-	var todayEvents []schema.Event
-	for _, ev := range combined {
-		ts, ok := eventTime(ev)
-		if ok && localDay(ts) == today {
-			todayEvents = append(todayEvents, ev)
-		}
-	}
-	todayReport := tokens.AggregateScopedWithContexts(todayEvents, combined, "", tokens.Options{Pricer: pricer})
+	// Since, not a pre-filtered slice: a cumulative counter's first point today
+	// has to be differenced against its last point from before midnight.
+	todayReport := tokens.Aggregate(combined, tokens.Options{Pricer: pricer, Since: localMidnight(today)})
 	return summary{
 		sessions: sessions,
 		today: storedDay{
 			Cost:      todayReport.Totals.EffectiveCostUSD,
-			Estimated: todayReport.Totals.CostSource == tokens.CostSourceEstimated,
+			Estimated: todayMarksEstimate(todayReport.Totals.CostSource),
 			Harnesses: len(todayReport.ByHarness),
 		},
 	}
+}
+
+// todayMarksEstimate is the tilde on today's total. A mixed total still
+// includes list-price estimates from sessions that reported no cost. A single
+// session does not: any reported cost in that session wins for the whole session.
+func todayMarksEstimate(source string) bool {
+	return source == tokens.CostSourceEstimated || source == tokens.CostSourceMixed
 }
 
 func sessionFromUsage(u tokens.Usage) storedSession {

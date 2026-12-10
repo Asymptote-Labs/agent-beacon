@@ -95,18 +95,18 @@ func runStatusline(cmd *cobra.Command, args []string) error {
 			model = strings.TrimSpace(parsed.Model)
 		}
 	}
-	userMode := statuslineOpts.userMode
-	if statuslineOpts.systemMode {
-		userMode = false
-	}
-	pricer, err := tokenUsagePricer(userMode, statuslineOpts.pricingFile)
+	// --system selects the log. The cache and the default pricing file stay in
+	// the user's directory: the system directory is root-owned, and a failure
+	// to create the cache would blank the status bar.
+	logMode := statuslineOpts.userMode && !statuslineOpts.systemMode
+	pricer, err := tokenUsagePricer(true, statuslineOpts.pricingFile)
 	if err != nil {
 		return neutral()
 	}
-	logPath := lifecycle.ResolveRuntimeLog(userMode, statuslineOpts.logPath).EffectiveLogPath
+	logPath := lifecycle.ResolveRuntimeLog(logMode, statuslineOpts.logPath).EffectiveLogPath
 	view, err := statusline.Load(statusline.Options{
 		LogPath:   logPath,
-		CacheDir:  filepath.Join(endpointconfig.BaseDir(userMode), "statusline"),
+		CacheDir:  filepath.Join(endpointconfig.BaseDir(true), "statusline"),
 		SessionID: session,
 		Model:     model,
 		Pricer:    pricer,
@@ -192,11 +192,11 @@ func statuslineColor(cmd *cobra.Command) bool {
 }
 
 type claudeStatusInput struct {
-	SessionID string `json:"session_id"`
-	Model     string `json:"model"`
+	SessionID string
+	Model     string
 	Workspace struct {
-		CurrentDir string `json:"current_dir"`
-	} `json:"workspace"`
+		CurrentDir string
+	}
 }
 
 func readClaudeStatus(r io.Reader) (claudeStatusInput, error) {
@@ -210,12 +210,43 @@ func readClaudeStatus(r io.Reader) (claudeStatusInput, error) {
 	if len(bytes.TrimSpace(data)) == 0 {
 		return claudeStatusInput{}, nil
 	}
-	var in claudeStatusInput
+	var raw struct {
+		SessionID string          `json:"session_id"`
+		Model     json.RawMessage `json:"model"`
+		Workspace struct {
+			CurrentDir string `json:"current_dir"`
+		} `json:"workspace"`
+	}
 	dec := json.NewDecoder(bytes.NewReader(data))
-	if err := dec.Decode(&in); err != nil {
+	if err := dec.Decode(&raw); err != nil {
 		return claudeStatusInput{}, err
 	}
-	return in, nil
+	return claudeStatusInput{
+		SessionID: raw.SessionID,
+		Model:     claudeModelID(raw.Model),
+		Workspace: struct{ CurrentDir string }{CurrentDir: raw.Workspace.CurrentDir},
+	}, nil
+}
+
+// claudeModelID accepts the string form and Claude Code's object form
+// ({"id","display_name"}). A shape it cannot read leaves the model empty
+// instead of failing the status line: session_id is enough to show spend.
+func claudeModelID(raw json.RawMessage) string {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		return ""
+	}
+	var text string
+	if err := json.Unmarshal(raw, &text); err == nil {
+		return strings.TrimSpace(text)
+	}
+	var object struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(raw, &object); err == nil {
+		return strings.TrimSpace(object.ID)
+	}
+	return ""
 }
 
 func init() {

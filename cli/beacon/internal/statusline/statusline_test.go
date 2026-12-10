@@ -82,6 +82,12 @@ func TestStatuslineJoinsTwoHarnesses(t *testing.T) {
 	if strings.Contains(line, "9.99") || strings.Contains(line, "~$1.50") {
 		t.Fatalf("line = %s", line)
 	}
+	if view.SessionEstimated {
+		t.Fatalf("reported session marked estimated: %+v", view)
+	}
+	if !view.TodayEstimated {
+		t.Fatalf("mixed today total unmarked: %+v line %s", view, line)
+	}
 	codex := opts
 	codex.SessionID = "s2"
 	codex.CacheDir = filepath.Join(dir, "cache-s2")
@@ -167,6 +173,47 @@ func TestStatuslineArchiveIsReadBeforeTheActiveLog(t *testing.T) {
 	}
 	if view.SessionTokens != 3000 {
 		t.Fatalf("tokens = %d, want 3000 (archive then active)", view.SessionTokens)
+	}
+}
+
+func TestStatuslineReadsTheLocalViewOldestFirstAndSkipsOlderArchives(t *testing.T) {
+	now := time.Now()
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "runtime.jsonl")
+	// .6 is outside the local view. Reading it would make this series total 50900.
+	writeLog(t, logPath+".6", cumulativeLine(now.Add(-3*time.Second), 50000))
+	writeLog(t, logPath+".5", cumulativeLine(now.Add(-2*time.Second), 100))
+	writeLog(t, logPath+".1", cumulativeLine(now.Add(-time.Second), 400))
+	writeLog(t, logPath, cumulativeLine(now, 900))
+	view, err := Load(testOpts(dir, logPath, "s", now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.SessionTokens != 900 {
+		t.Fatalf("tokens = %d, want 900 from .5, .1, then the live log", view.SessionTokens)
+	}
+}
+
+func TestStatuslineTodayDifferencesACumulativeCounterAtMidnight(t *testing.T) {
+	loc := time.Local
+	now := time.Now().In(loc)
+	todayNoon := time.Date(now.Year(), now.Month(), now.Day(), 12, 0, 0, 0, loc)
+	yesterday := todayNoon.Add(-24 * time.Hour)
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "runtime.jsonl")
+	writeLog(t, logPath,
+		cumulativeLine(yesterday, 1000),
+		cumulativeLine(todayNoon, 2500),
+	)
+	view, err := Load(testOpts(dir, logPath, "s", todayNoon))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.SessionTokens != 2500 {
+		t.Fatalf("session tokens = %d, want the whole counter 2500", view.SessionTokens)
+	}
+	if view.TodayCost <= 0 || view.TodayCost >= view.SessionCost {
+		t.Fatalf("today cost = %v, session cost = %v, want only the post-midnight delta", view.TodayCost, view.SessionCost)
 	}
 }
 

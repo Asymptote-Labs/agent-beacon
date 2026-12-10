@@ -29,7 +29,12 @@ A cost Beacon estimated, because the runtime reported none, is marked with a til
 beacon statusline install
 ```
 
-This writes Claude Code's user `statusLine` setting, and only when one is not already set. If you already have a status line, Beacon leaves it alone and prints how to call `beacon statusline` from your own script.
+This writes Claude Code's user `statusLine` setting, and only when one is not already set. If you already have a status line, Beacon leaves it alone. Pipe it the status JSON that script already read:
+
+```bash
+line="$(printf '%s' "$input" | beacon statusline --no-color)"
+printf '%s\n' "$line"
+```
 
 ```bash
 beacon statusline uninstall
