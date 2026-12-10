@@ -194,6 +194,29 @@ func TestStatuslineReadsTheLocalViewOldestFirstAndSkipsOlderArchives(t *testing.
 	}
 }
 
+func TestStatuslineContextIgnoresMetricDatapoints(t *testing.T) {
+	now := time.Now()
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "runtime.jsonl")
+	request := fmt.Sprintf(
+		`{"timestamp":%q,"harness":{"name":"claude_code"},"session":{"id":"s"},"model":"claude-sonnet-4-5","event":{"action":"token.usage"},"gen_ai":{"usage":{"input_tokens":100,"cache_read":{"input_tokens":900}},"context":{"used_tokens":124000,"limit_tokens":200000}}}`,
+		schema.FormatTimestamp(now),
+	)
+	// One token type, summed over the export. Reading it as context is 240%.
+	metric := fmt.Sprintf(
+		`{"timestamp":%q,"harness":{"name":"claude_code"},"session":{"id":"s"},"model":"claude-sonnet-4-5","event":{"action":"token.usage"},"gen_ai":{"usage":{"cache_read":{"input_tokens":480000}}},"raw":{"metric_name":"claude_code.token.usage","metric_temporality":"delta"}}`,
+		schema.FormatTimestamp(now.Add(time.Second)),
+	)
+	writeLog(t, logPath, request, metric)
+	view, err := Load(testOpts(dir, logPath, "s", now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !view.ContextKnown || view.ContextRatio < 0.61 || view.ContextRatio > 0.63 {
+		t.Fatalf("context = known %v ratio %v, want 62%% from the request", view.ContextKnown, view.ContextRatio)
+	}
+}
+
 func TestStatuslineTodayDifferencesACumulativeCounterAtMidnight(t *testing.T) {
 	loc := time.Local
 	now := time.Now().In(loc)

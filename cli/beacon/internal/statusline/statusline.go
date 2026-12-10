@@ -817,30 +817,54 @@ func noteContext(sessions map[string]storedSession, ev schema.Event, sessionID, 
 }
 
 func contextCandidate(ev schema.Event) (used, limit int64, model string, ok bool) {
-	if ev.GenAI.Context != nil {
-		if ev.GenAI.Context.UsedTokens != nil {
-			used = *ev.GenAI.Context.UsedTokens
-		}
+	// Metric datapoints and cumulative counters are not one request's fill.
+	// A claude_code.token.usage point is a single token type summed over the
+	// export, so treating it as context reads near 0% or past 100%.
+	if metricDatapoint(ev) {
+		return 0, 0, "", false
+	}
+	if ev.GenAI.Context != nil && ev.GenAI.Context.UsedTokens != nil && *ev.GenAI.Context.UsedTokens > 0 {
+		used = *ev.GenAI.Context.UsedTokens
 		if ev.GenAI.Context.LimitTokens != nil {
 			limit = *ev.GenAI.Context.LimitTokens
 		}
+		return used, limit, ev.Model, true
 	}
-	if used <= 0 && ev.GenAI.Usage != nil {
-		u := ev.GenAI.Usage
-		if u.InputTokens != nil {
-			used += *u.InputTokens
-		}
-		if u.CacheRead != nil && u.CacheRead.InputTokens != nil {
-			used += *u.CacheRead.InputTokens
-		}
-		if u.CacheCreation != nil && u.CacheCreation.InputTokens != nil {
-			used += *u.CacheCreation.InputTokens
-		}
+	// A poll copy of live usage is not a request either. A poll event that
+	// carries gen_ai.context already returned above.
+	if ev.Harness.CollectionMethod == asymptoteobserve.CollectionMethodPoll {
+		return 0, 0, "", false
+	}
+	if ev.GenAI.Usage == nil {
+		return 0, 0, "", false
+	}
+	u := ev.GenAI.Usage
+	if u.InputTokens != nil {
+		used += *u.InputTokens
+	}
+	if u.CacheRead != nil && u.CacheRead.InputTokens != nil {
+		used += *u.CacheRead.InputTokens
+	}
+	if u.CacheCreation != nil && u.CacheCreation.InputTokens != nil {
+		used += *u.CacheCreation.InputTokens
 	}
 	if used <= 0 {
 		return 0, 0, "", false
 	}
 	return used, limit, ev.Model, true
+}
+
+func metricDatapoint(ev schema.Event) bool {
+	if ev.Raw == nil {
+		return false
+	}
+	if name, _ := ev.Raw["metric_name"].(string); strings.TrimSpace(name) != "" {
+		return true
+	}
+	if temp, _ := ev.Raw["metric_temporality"].(string); strings.EqualFold(temp, "cumulative") {
+		return true
+	}
+	return false
 }
 
 func contextResolvable(used, limit int64, model string) bool {
