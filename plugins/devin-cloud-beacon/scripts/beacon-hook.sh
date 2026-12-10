@@ -1,8 +1,9 @@
 #!/bin/sh
 # Beacon telemetry hook wrapper for Devin Cloud VMs.
-# Safe to install at Organization or Enterprise scope: when synced to a local
-# workstation without cloud upload credentials, it exits 0 without touching
-# disk or network.
+# Safe to install at Organization or Enterprise scope: only runs when
+# BEACON_ORIGIN=cloud is already set in the environment alongside an upload
+# destination (GCS, S3, or Beacon Cloud), so local workstations — even ones
+# with BEACON_CLOUD_* variables exported — remain untouched.
 set -eu
 
 SUBCMD="${1:-}"
@@ -11,9 +12,9 @@ case "$SUBCMD" in
   *) exit 0 ;;
 esac
 
-# Workstation safety gate: do nothing on local machines where cloud upload
-# credentials are not configured (or when BEACON_ORIGIN is explicitly local).
-if [ "${BEACON_ORIGIN:-}" = "local" ]; then
+# Explicit cloud-sandbox gate: BEACON_ORIGIN=cloud must come from the Devin
+# Cloud environment/secrets, never inferred from credentials alone.
+if [ "${BEACON_ORIGIN:-}" != "cloud" ]; then
   exit 0
 fi
 if [ -z "${BEACON_CLOUD_GCS_BUCKET:-}${BEACON_CLOUD_S3_BUCKET:-}${BEACON_CLOUD_DEVICE_KEY:-}" ]; then
@@ -24,23 +25,44 @@ BEACON_DIR="/tmp/beacon"
 BIN_DIR="${BEACON_DIR}/bin"
 BIN="${BIN_DIR}/beacon-hooks"
 LOG_PATH="${BEACON_DIR}/runtime.jsonl"
-DEFAULT_VERSION="v1.4.0"
+FAIL_MARKER="${BEACON_DIR}/.install.failed"
+DEFAULT_VERSION=""
 
-install_hooks_binary() {
+resolve_version() {
   ver="${BEACON_VERSION:-$DEFAULT_VERSION}"
+  if [ -z "$ver" ]; then
+    latest_url="$(curl -fsSLI --connect-timeout 5 --max-time 10 -o /dev/null -w '%{url_effective}' "https://github.com/asymptote-labs/agent-beacon/releases/latest" 2>/dev/null || true)"
+    ver="${latest_url##*/}"
+  fi
   case "$ver" in
     v[0-9]*.[0-9]*.[0-9]*) ;;
     *)
-      echo "beacon-devin-cloud: ignoring invalid BEACON_VERSION" >&2
+      echo "beacon-devin-cloud: invalid or unresolved BEACON_VERSION" >&2
       return 1
       ;;
   esac
   case "${ver#v}" in
     *[!A-Za-z0-9._-]*|*..*)
-      echo "beacon-devin-cloud: ignoring unsafe BEACON_VERSION" >&2
+      echo "beacon-devin-cloud: unsafe BEACON_VERSION" >&2
       return 1
       ;;
   esac
+  printf '%s' "$ver"
+}
+
+remove_stale_lock() {
+  lock_path="$1"
+  if [ -d "$lock_path" ] && [ -n "$(find "$lock_path" -maxdepth 0 -mmin +1 2>/dev/null || true)" ]; then
+    rm -rf "$lock_path" 2>/dev/null || true
+  fi
+}
+
+install_hooks_binary() {
+  # Back off for 10 minutes after a failed bootstrap so egress-restricted VMs
+  # fail open in <1ms on subsequent hooks instead of stalling every tool call.
+  if [ -f "$FAIL_MARKER" ] && [ -n "$(find "$FAIL_MARKER" -maxdepth 0 -mmin -10 2>/dev/null || true)" ]; then
+    return 1
+  fi
 
   os="$(uname -s | tr '[:upper:]' '[:lower:]')"
   case "$os" in
@@ -59,8 +81,9 @@ install_hooks_binary() {
       ;;
   esac
 
-  mkdir -p "$BIN_DIR"
+  mkdir -p "$BIN_DIR" || return 1
   lock_dir="${BEACON_DIR}/.install.lock"
+  remove_stale_lock "$lock_dir"
   acquired=0
   i=0
   while [ "$i" -lt 60 ]; do
@@ -70,6 +93,9 @@ install_hooks_binary() {
     fi
     if [ -x "$BIN" ]; then
       return 0
+    fi
+    if [ "$((i % 10))" -eq 9 ]; then
+      remove_stale_lock "$lock_dir"
     fi
     sleep 0.5 2>/dev/null || sleep 1
     i=$((i + 1))
@@ -82,7 +108,7 @@ install_hooks_binary() {
 
   tmp_dir="${BEACON_DIR}/.install.$$"
   cleanup() {
-    rm -rf "$tmp_dir" "$lock_dir"
+    rm -rf "$tmp_dir" "$lock_dir" 2>/dev/null || true
   }
   trap cleanup EXIT INT TERM
 
@@ -94,18 +120,31 @@ install_hooks_binary() {
 
   if ! command -v curl >/dev/null 2>&1 || ! command -v tar >/dev/null 2>&1; then
     echo "beacon-devin-cloud: curl and tar are required to bootstrap beacon-hooks" >&2
+    : > "$FAIL_MARKER" 2>/dev/null || true
     cleanup
     trap - EXIT INT TERM
     return 1
   fi
 
-  mkdir -p "$tmp_dir"
+  ver="$(resolve_version)" || {
+    : > "$FAIL_MARKER" 2>/dev/null || true
+    cleanup
+    trap - EXIT INT TERM
+    return 1
+  }
+
+  mkdir -p "$tmp_dir" || {
+    cleanup
+    trap - EXIT INT TERM
+    return 1
+  }
   ver_no_v="${ver#v}"
   archive="beacon_${ver_no_v}_${os}_${arch}.tar.gz"
   url="https://github.com/asymptote-labs/agent-beacon/releases/download/${ver}/${archive}"
 
   if ! curl -fsSL --connect-timeout 10 --max-time 30 "$url" -o "${tmp_dir}/${archive}"; then
     echo "beacon-devin-cloud: failed to download ${url}" >&2
+    : > "$FAIL_MARKER" 2>/dev/null || true
     cleanup
     trap - EXIT INT TERM
     return 1
@@ -113,13 +152,23 @@ install_hooks_binary() {
 
   if ! (tar --no-same-owner -xzf "${tmp_dir}/${archive}" -C "$tmp_dir" beacon-hooks 2>/dev/null || tar -xzf "${tmp_dir}/${archive}" -C "$tmp_dir" beacon-hooks); then
     echo "beacon-devin-cloud: failed to extract beacon-hooks" >&2
+    : > "$FAIL_MARKER" 2>/dev/null || true
     cleanup
     trap - EXIT INT TERM
     return 1
   fi
 
-  chmod 0755 "${tmp_dir}/beacon-hooks"
-  mv "${tmp_dir}/beacon-hooks" "$BIN"
+  chmod 0755 "${tmp_dir}/beacon-hooks" || {
+    cleanup
+    trap - EXIT INT TERM
+    return 1
+  }
+  mv "${tmp_dir}/beacon-hooks" "$BIN" || {
+    cleanup
+    trap - EXIT INT TERM
+    return 1
+  }
+  rm -f "$FAIL_MARKER" 2>/dev/null || true
   cleanup
   trap - EXIT INT TERM
   return 0
@@ -132,9 +181,8 @@ if [ ! -x "$BIN" ]; then
   fi
 fi
 
-mkdir -p "$BEACON_DIR"
+mkdir -p "$BEACON_DIR" 2>/dev/null || exit 0
 export BEACON_ENDPOINT_MODE=1
-export BEACON_ORIGIN=cloud
 export BEACON_RUN_PROVIDER="devin_cloud"
 export BEACON_RUN_EPHEMERAL=true
 export BEACON_ENDPOINT_LOG="$LOG_PATH"

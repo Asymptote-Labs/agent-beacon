@@ -18,15 +18,16 @@ beacon cloud devin write-plugin --dir ./beacon-devin-cloud --version v1.4.0
 
 ## Required Devin Cloud secrets
 
-Configure your upload destination as Devin Organization or Repository secrets (the same variables `beacon cloud gcs setup` / `beacon cloud s3 setup` print, or your Beacon Cloud device key):
+Configure `BEACON_ORIGIN=cloud` and your upload destination as Devin Organization or Repository secrets (the same destination variables `beacon cloud gcs setup` / `beacon cloud s3 setup` print, or your Beacon Cloud device key):
 
+- **Required:** `BEACON_ORIGIN=cloud`
 - **GCS:** `BEACON_CLOUD_UPLOAD=gcs`, `BEACON_CLOUD_GCS_BUCKET`, `BEACON_CLOUD_GCS_PREFIX`, `BEACON_CLOUD_GCS_CREDENTIALS_B64`
 - **S3:** `BEACON_CLOUD_UPLOAD=s3`, `BEACON_CLOUD_S3_BUCKET`, `BEACON_CLOUD_S3_PREFIX`, `BEACON_CLOUD_S3_REGION`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`
 - **Beacon Cloud:** `BEACON_CLOUD_UPLOAD=asymptote`, `BEACON_CLOUD_INGEST_URL`, `BEACON_CLOUD_DEVICE_KEY`
-- **Optional:** `BEACON_VERSION=v1.4.0` to pin the `beacon-hooks` release downloaded into `/tmp/beacon/bin/beacon-hooks`.
+- **Optional:** `BEACON_VERSION=v1.4.0` to pin the `beacon-hooks` release downloaded into `/tmp/beacon/bin/beacon-hooks` (when unset, the wrapper resolves the latest published GitHub release once).
 
 To skip the lazy first-hook download (or support egress-restricted VMs), pre-install `/tmp/beacon/bin/beacon-hooks` in your Devin Machine Setup script using `beacon cloud devin print-setup --version v1.4.0`.
 
 ## Safety on local workstations
 
-Devin Cloud syncs Organization and Enterprise plugins to local Devin CLI and Devin Desktop installs. When none of the cloud upload variables are set in the environment (or `BEACON_ORIGIN=local`), `scripts/beacon-hook.sh` exits `0` immediately without downloading anything or duplicating local Beacon hooks.
+Devin Cloud syncs Organization and Enterprise plugins to local Devin CLI and Devin Desktop installs. Because `scripts/beacon-hook.sh` requires `BEACON_ORIGIN=cloud` to already be set in the environment alongside an upload destination, local workstations — even ones with `BEACON_CLOUD_*` variables exported — exit `0` immediately without downloading anything or uploading local sessions.

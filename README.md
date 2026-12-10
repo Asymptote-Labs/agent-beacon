@@ -381,7 +381,7 @@ The [Beacon Skills page](https://docs.beacon.sh/concepts/beacon-skills#install) 
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Claude Code Cloud Agents | Sandbox hooks → GCS or S3 | ✅ | ✅ | ✅ | ✅ | ✅ | – |
 | Cursor Cloud Agents | Sandbox hooks → GCS or S3 | – | ✅ | ✅ | ✅ | ✅ | – |
-| Devin Cloud Agents | Plugin hooks + API poll → GCS / S3 / Beacon Cloud | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Devin Cloud Agents | Plugin hooks or API poll → GCS / S3 / Beacon Cloud | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | CI jobs | `beacon ci exec` → temporary local collector | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 
 ### SDK Instrumentation

@@ -34,10 +34,21 @@ func TestRenderDevinCloudHooks(t *testing.T) {
 	}
 }
 
-func TestRenderDevinCloudSetup(t *testing.T) {
+func TestDevinCloudCommandsRequireExplicitVersion(t *testing.T) {
+	if _, err := renderDevinCloudSetup(""); err == nil {
+		t.Fatal("expected empty setup version to fail")
+	}
 	if _, err := renderDevinCloudSetup("not-a-tag"); err == nil {
 		t.Fatal("expected invalid release tag to fail")
 	}
+	// Verify init() did not bind print-setup and write-plugin --version to a shared default.
+	if devinCloudPluginOpts.setupVersion != "" {
+		t.Fatalf("setupVersion defaulted to %q, want empty", devinCloudPluginOpts.setupVersion)
+	}
+	if devinCloudPluginOpts.pluginVersion != "" {
+		t.Fatalf("pluginVersion defaulted to %q, want empty", devinCloudPluginOpts.pluginVersion)
+	}
+
 	script, err := renderDevinCloudSetup("v1.4.0")
 	if err != nil {
 		t.Fatalf("renderDevinCloudSetup: %v", err)
@@ -56,11 +67,12 @@ func TestRenderDevinCloudSetup(t *testing.T) {
 
 func TestWriteDevinCloudPluginMatchesRepoPluginAndPassesShellChecks(t *testing.T) {
 	dir := t.TempDir()
-	if err := writeDevinCloudPlugin(dir, devinCloudPluginDefaultVersion); err != nil {
+	// Empty version produces the repo's checked-in plugin (resolves latest release unless BEACON_VERSION is set).
+	if err := writeDevinCloudPlugin(dir, ""); err != nil {
 		t.Fatalf("writeDevinCloudPlugin: %v", err)
 	}
 
-	// Ensure the checked-in plugins/devin-cloud-beacon/ stays byte-identical with write-plugin.
+	// Ensure the checked-in plugins/devin-cloud-beacon/ stays byte-identical with the generator.
 	repoPluginDir := filepath.Join("..", "..", "..", "plugins", "devin-cloud-beacon")
 	for _, rel := range []string{
 		filepath.Join(".devin-plugin", "plugin.json"),
@@ -78,6 +90,19 @@ func TestWriteDevinCloudPluginMatchesRepoPluginAndPassesShellChecks(t *testing.T
 		if string(got) != string(want) {
 			t.Fatalf("generated %s drifted from plugins/devin-cloud-beacon/%s", rel, rel)
 		}
+	}
+
+	// Pinned write-plugin embeds the requested release version cleanly.
+	pinnedDir := t.TempDir()
+	if err := writeDevinCloudPlugin(pinnedDir, "v1.4.0"); err != nil {
+		t.Fatalf("writeDevinCloudPlugin(v1.4.0): %v", err)
+	}
+	pinnedScript, err := os.ReadFile(filepath.Join(pinnedDir, "scripts", "beacon-hook.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(pinnedScript), `DEFAULT_VERSION="v1.4.0"`) {
+		t.Fatalf("pinned script did not embed v1.4.0")
 	}
 
 	var hooks map[string]interface{}
@@ -100,27 +125,34 @@ func TestWriteDevinCloudPluginMatchesRepoPluginAndPassesShellChecks(t *testing.T
 		t.Fatalf("/bin/sh -n failed: %v\n%s", err, out)
 	}
 
-	// Workstation safety gate: without cloud upload variables, the hook script must exit 0 with
-	// empty stdout/stderr without touching /tmp/beacon or the network.
+	// Workstation safety gate 1: without cloud variables, must no-op silently.
 	cmd := exec.Command("/bin/sh", scriptPath, "post-tool")
 	cmd.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + t.TempDir()}
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("workstation no-op failed: %v\n%s", err, out)
-	}
-	if len(out) != 0 {
-		t.Fatalf("workstation no-op produced output %q, want empty", out)
+	if out, err := cmd.CombinedOutput(); err != nil || len(out) != 0 {
+		t.Fatalf("workstation no-op failed: err=%v out=%q", err, out)
 	}
 
-	// Explicit BEACON_ORIGIN=local must also no-op even if a cloud bucket variable happens to exist.
-	cmdLocal := exec.Command("/bin/sh", scriptPath, "post-tool")
-	cmdLocal.Env = []string{
+	// Workstation safety gate 2: even with BEACON_CLOUD_S3_BUCKET exported in a workstation shell,
+	// missing BEACON_ORIGIN=cloud must still no-op so local sessions are never uploaded as devin_cloud.
+	cmdCredsOnly := exec.Command("/bin/sh", scriptPath, "post-tool")
+	cmdCredsOnly.Env = []string{
 		"PATH=/usr/bin:/bin",
 		"HOME=" + t.TempDir(),
-		"BEACON_ORIGIN=local",
-		"BEACON_CLOUD_S3_BUCKET=ignored",
+		"BEACON_CLOUD_S3_BUCKET=workstation-bucket",
+		"BEACON_CLOUD_DEVICE_KEY=dev-key",
 	}
-	if out, err := cmdLocal.CombinedOutput(); err != nil || len(out) != 0 {
-		t.Fatalf("BEACON_ORIGIN=local failed or emitted output: err=%v out=%q", err, out)
+	if out, err := cmdCredsOnly.CombinedOutput(); err != nil || len(out) != 0 {
+		t.Fatalf("credentials without BEACON_ORIGIN=cloud failed or emitted output: err=%v out=%q", err, out)
+	}
+
+	// Workstation safety gate 3: BEACON_ORIGIN=cloud without any destination must also no-op.
+	cmdOriginOnly := exec.Command("/bin/sh", scriptPath, "post-tool")
+	cmdOriginOnly.Env = []string{
+		"PATH=/usr/bin:/bin",
+		"HOME=" + t.TempDir(),
+		"BEACON_ORIGIN=cloud",
+	}
+	if out, err := cmdOriginOnly.CombinedOutput(); err != nil || len(out) != 0 {
+		t.Fatalf("BEACON_ORIGIN=cloud without destination failed or emitted output: err=%v out=%q", err, out)
 	}
 }
