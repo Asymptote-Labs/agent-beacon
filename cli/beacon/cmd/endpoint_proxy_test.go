@@ -19,28 +19,37 @@ func stubNetd(t *testing.T, privileged, tty bool) (*netd.EnableOptions, *int) {
 	t.Helper()
 	var got netd.EnableOptions
 	calls := 0
-	oldEnable, oldPriv, oldTTY, oldMac := enableNetd, netdPrivileged, netdIsTTY, netdPlatformMac
+	oldEnable, oldPriv, oldTTY, oldMac, oldPlanned, oldRead := enableNetd, netdPrivileged, netdIsTTY, netdPlatformMac, plannedNetdApps, readNetd
 	enableNetd = func(o netd.EnableOptions) (netd.EnableResult, error) {
 		got = o
 		calls++
 		return netd.EnableResult{Services: []string{"Wi-Fi"}, Skipped: []string{"ProtonVPN: refused"},
-			CA: netd.CA{Cert: "/x/ca/ca.pem", SHA1: "AB"}}, nil
+			CA: netd.CA{Cert: "/x/ca/ca.pem", SHA1: "AB"}, Apps: o.Apps}, nil
 	}
+	plannedNetdApps = func(names []string) ([]string, error) {
+		if names != nil {
+			return netd.ParseApps(names)
+		}
+		return netd.DefaultApps(), nil
+	}
+	readNetd = func() netd.Status { return netd.Status{} }
 	netdPrivileged = func() bool { return privileged }
 	netdIsTTY = func() bool { return tty }
 	netdPlatformMac = func() bool { return true }
 	for _, key := range []string{"CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS", "GITLAB_CI", "BUILDKITE", "JENKINS_URL", "TEAMCITY_VERSION"} {
 		t.Setenv(key, "")
 	}
-	t.Cleanup(func() { enableNetd, netdPrivileged, netdIsTTY, netdPlatformMac = oldEnable, oldPriv, oldTTY, oldMac })
+	t.Cleanup(func() {
+		enableNetd, netdPrivileged, netdIsTTY, netdPlatformMac, plannedNetdApps, readNetd = oldEnable, oldPriv, oldTTY, oldMac, oldPlanned, oldRead
+	})
 	return &got, &calls
 }
 
 func runProxyCmd(t *testing.T, stdin string, args ...string) (string, error) {
 	t.Helper()
-	saved, savedYes, savedStdin := endpointOpts, netdConfirmYes, netdStdin
-	t.Cleanup(func() { endpointOpts, netdConfirmYes, netdStdin = saved, savedYes, savedStdin })
-	netdConfirmYes = false
+	saved, savedYes, savedStdin, savedApps := endpointOpts, netdConfirmYes, netdStdin, netdApps
+	t.Cleanup(func() { endpointOpts, netdConfirmYes, netdStdin, netdApps = saved, savedYes, savedStdin, savedApps })
+	netdConfirmYes, netdApps = false, nil
 	netdStdin = strings.NewReader(stdin)
 	cmd := newEndpointProxyCommand()
 	var out bytes.Buffer
@@ -61,7 +70,7 @@ func TestProxyEnableAsksFirst(t *testing.T) {
 	if err != nil || *calls != 1 || got.LogPath == "" {
 		t.Fatalf("accepted: %v, %d calls, %+v\n%s", err, *calls, *got, out)
 	}
-	for _, want := range []string{"Wi-Fi", "Warning: not attached to ProtonVPN", "Quit and reopen Claude"} {
+	for _, want := range []string{"recording Claude and ChatGPT", "Wi-Fi", "Warning: not attached to ProtonVPN", "Quit and reopen the apps"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("output lacks %q:\n%s", want, out)
 		}
@@ -165,5 +174,61 @@ func TestNetdDoctorCheck(t *testing.T) {
 		if len(plan.Fixes) != 0 || len(plan.Skipped) != 1 {
 			t.Errorf("%s: doctor plan %+v", evidence, plan)
 		}
+	}
+}
+
+// The consent text names each app to be recorded and the hosts decrypted for it; --apps chooses
+// them, and an app that does not exist is refused before anything is asked or changed.
+func TestProxyEnableNamesTheAppsItRecords(t *testing.T) {
+	got, calls := stubNetd(t, true, true)
+	out, err := runProxyCmd(t, "y\n", "enable", "--system")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Claude: the desktop app and claude.ai in a browser (decrypts claude.ai)", "ChatGPT: chatgpt.com in a browser (decrypts chatgpt.com)", "--apps names it"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("consent lacks %q:\n%s", want, out)
+		}
+	}
+	if strings.Join(got.Apps, ",") != "claude,chatgpt" {
+		t.Fatalf("apps %v", got.Apps)
+	}
+
+	out, err = runProxyCmd(t, "y\n", "enable", "--system", "--apps", "chatgpt")
+	if err != nil || strings.Join(got.Apps, ",") != "chatgpt" || strings.Contains(out, "decrypts claude.ai") {
+		t.Fatalf("--apps chatgpt: %v %v\n%s", err, got.Apps, out)
+	}
+
+	before := *calls
+	for _, bad := range []string{"all", "copilot", ""} {
+		if _, err := runProxyCmd(t, "y\n", "enable", "--system", "--apps", bad); err == nil {
+			t.Errorf("--apps %q accepted", bad)
+		}
+	}
+	if *calls != before {
+		t.Fatal("Enable ran for apps that do not exist")
+	}
+}
+
+func TestProxyAppsListsWhatCanBeRecorded(t *testing.T) {
+	stubNetd(t, false, false)
+	out, err := runProxyCmd(t, "", "apps")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"claude", "chatgpt", "Decrypts chatgpt.com; recorded unless --apps leaves it out", "not enabled on this Mac", "--apps <app>,<app>"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("apps output lacks %q:\n%s", want, out)
+		}
+	}
+	readNetd = func() netd.Status {
+		return netd.Status{Enabled: true, State: &netd.State{Apps: []string{"chatgpt"}}}
+	}
+	out, err = runProxyCmd(t, "", "apps", "--json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, `"name":"chatgpt"`) || !strings.Contains(out, `"on":true`) || !strings.Contains(out, `"on":false`) {
+		t.Fatalf("json %s", out)
 	}
 }

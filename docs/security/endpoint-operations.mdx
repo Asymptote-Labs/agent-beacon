@@ -54,7 +54,7 @@ When an administrator turns on the [network proxy](/runtimes/network-proxy) with
 ```
 
 It also trusts a certificate authority named Beacon Local CA in the System
-keychain, for TLS and for `claude.ai` only, and points each enabled network
+keychain, for TLS and for the chosen apps' hosts only, and points each enabled network
 service's automatic proxy configuration at `http://127.0.0.1:8899/proxy.pac`.
 `sudo beacon endpoint proxy disable --system` removes all of it.
 
@@ -100,7 +100,7 @@ Optional network behavior is customer configured:
 | Endpoint self-update | Optional updater mode fetches the release manifest and signed package assets when manually invoked or explicitly enabled |
 | Customer-managed forwarding | Customer shipper, agent, or SIEM pipeline reads local JSONL |
 | Beacon Cloud ingest (opt-in) | In user mode, `beacon endpoint connect` uses the signed-in CLI account to authorize a separate per-device key; system mode uses browser approval. A Vector forwarder posts runtime and inventory JSONL over HTTPS to Beacon's ingest service; the device is revocable from the dashboard, effective within about a minute |
-| [`beacon-netd` network proxy](/runtimes/network-proxy) (opt-in, macOS) | Off until an administrator runs `sudo beacon endpoint proxy enable --system`. It points each network service's automatic proxy configuration at `127.0.0.1:8899` for `claude.ai` only, completes those TLS connections with a certificate authority created and trusted on the Mac, and relays them to claude.ai over its own connection. It makes no request of its own, and every other site connects directly |
+| [`beacon-netd` network proxy](/runtimes/network-proxy) (opt-in, macOS) | Off until an administrator runs `sudo beacon endpoint proxy enable --system`. It points each network service's automatic proxy configuration at `127.0.0.1:8899` for the chosen apps' hosts only (`claude.ai` and `chatgpt.com` by default), completes those TLS connections with a certificate authority created and trusted on the Mac, and relays them to those hosts over its own connections. It makes no request of its own, and every other site connects directly |
 
 Beacon itself does not store Elastic cluster URLs or credentials, Datadog API keys or site configuration, Sumo Source URLs, tokens, collector configuration, or Rapid7 webhook URLs. Splunk HEC and Falcon LogScale HEC tokens are stored only in local collector configuration when those optional destinations are enabled. The Beacon device key is stored only in `asymptote/vector-secrets.json` (mode `0600`, inside a `0700` directory) under the endpoint base directory, read by Vector through its secret backend; `config.json` holds only the non-secret device and organization ids, and the key is never printed by any command.
 

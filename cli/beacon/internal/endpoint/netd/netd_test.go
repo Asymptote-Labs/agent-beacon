@@ -1,6 +1,7 @@
 package netd
 
 import (
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -32,6 +33,7 @@ type fakeMac struct {
 	// sha names the certificate beacon-netd init last wrote to ca/ca.pem.
 	sha         string
 	failUntrust bool
+	failTrust   bool
 	scutilFails bool
 	calls       []string
 }
@@ -158,6 +160,9 @@ func (f *fakeMac) security(args []string) (string, error) {
 		data, _ := os.ReadFile(args[len(args)-1])
 		sha := string(data)
 		if args[0] == "add-trusted-cert" {
+			if f.failTrust {
+				return "SecTrustSettingsSetTrustSettings: The authorization was denied", errors.New("exit status 1")
+			}
 			f.keychain[sha], f.trust[sha] = true, true
 			return "", nil
 		}
@@ -848,5 +853,241 @@ func TestServicesKeepingPACURL(t *testing.T) {
 	readNetworkPrefs = func() ([]byte, error) { return []byte("bplist00\x00\x01"), nil }
 	if _, err := servicesKeepingPACURL(); err == nil {
 		t.Fatal("a binary property list read as XML")
+	}
+}
+
+func settingsHosts(t *testing.T, f *fixture) []string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(f.dir, "netd.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var s struct{ Hosts []string }
+	if err := json.Unmarshal(data, &s); err != nil {
+		t.Fatal(err)
+	}
+	return s.Hosts
+}
+
+// A first enable records Claude and ChatGPT; naming apps records exactly those.
+func TestEnableRecordsTheDefaultOrTheNamedApps(t *testing.T) {
+	f := newFixture(t)
+	res := f.enable(t)
+	if !slices.Equal(res.Apps, []string{"claude", "chatgpt"}) || !slices.Equal(settingsHosts(t, f), []string{"claude.ai", "chatgpt.com"}) {
+		t.Fatalf("apps %v hosts %v", res.Apps, settingsHosts(t, f))
+	}
+	if st, _ := ReadState(); !slices.Equal(st.Apps, []string{"claude", "chatgpt"}) {
+		t.Fatalf("state apps %v", st.Apps)
+	}
+
+	g := newFixture(t)
+	res, err := Enable(EnableOptions{LogPath: g.log, Apps: []string{"ChatGPT"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(res.Apps, []string{"chatgpt"}) || !slices.Equal(settingsHosts(t, g), []string{"chatgpt.com"}) {
+		t.Fatalf("apps %v hosts %v", res.Apps, settingsHosts(t, g))
+	}
+}
+
+func TestParseApps(t *testing.T) {
+	got, err := ParseApps([]string{" chatgpt", "CLAUDE", "chatgpt", ""})
+	if err != nil || !slices.Equal(got, []string{"claude", "chatgpt"}) {
+		t.Fatalf("%v %v", got, err)
+	}
+	for _, bad := range [][]string{{"all"}, {"claude", "copilot"}, {}, {" "}} {
+		if _, err := ParseApps(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		} else if !strings.Contains(err.Error(), "claude, chatgpt") {
+			t.Errorf("%q: the error does not list the apps: %v", bad, err)
+		}
+	}
+	if !slices.Equal(DefaultApps(), []string{"claude", "chatgpt"}) {
+		t.Fatalf("defaults %v", DefaultApps())
+	}
+}
+
+// Another set of apps needs a CA constrained to their hosts: enable makes one, restarts the daemon
+// in place, and removes the old CA's trust only once the new one serves. Enabling again without
+// naming apps keeps them.
+func TestChangingAppsReplacesTheCA(t *testing.T) {
+	f := newFixture(t)
+	f.enable(t)
+	old := f.mac.sha
+	f.mac.sha = "FEDCBA9876543210FEDCBA9876543210FEDCBA98"
+	f.svc.calls = nil
+	res, err := Enable(EnableOptions{LogPath: f.log, Apps: []string{"claude"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.CA.SHA1 != f.mac.sha || !f.mac.trust[f.mac.sha] {
+		t.Fatalf("new CA %+v not trusted", res.CA)
+	}
+	if f.mac.trust[old] || f.mac.keychain[old] {
+		t.Fatal("the old CA is still trusted")
+	}
+	if !slices.Equal(settingsHosts(t, f), []string{"claude.ai"}) {
+		t.Fatalf("hosts %v", settingsHosts(t, f))
+	}
+	if !slices.Contains(f.svc.calls, "restart") || slices.Contains(f.svc.calls, "load") {
+		t.Fatalf("service calls %v: want a restart in place", f.svc.calls)
+	}
+	if _, err := os.Stat(filepath.Join(f.dir, "ca.previous")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("the old CA's files were left aside")
+	}
+
+	f.svc.calls = nil
+	res, err = Enable(EnableOptions{LogPath: f.log})
+	if err != nil || !slices.Equal(res.Apps, []string{"claude"}) || res.CA.SHA1 != f.mac.sha {
+		t.Fatalf("enable again: %+v %v", res, err)
+	}
+}
+
+// A change of apps that fails leaves the daemon on its old CA and settings, still trusted.
+func TestAFailedChangeOfAppsPutsTheOldOnesBack(t *testing.T) {
+	for name, breakIt := range map[string]func(*fixture){
+		"trust refused":    func(f *fixture) { f.mac.failTrust = true },
+		"daemon is silent": func(f *fixture) { f.healthy = errors.New("no answer") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.enable(t)
+			old := f.mac.sha
+			before, _ := os.ReadFile(filepath.Join(f.dir, "netd.json"))
+			f.mac.sha = "FEDCBA9876543210FEDCBA9876543210FEDCBA98"
+			breakIt(f)
+			if _, err := Enable(EnableOptions{LogPath: f.log, Apps: []string{"claude"}}); err == nil {
+				t.Fatal("enable succeeded")
+			}
+			if !f.mac.trust[old] || f.mac.trust[f.mac.sha] {
+				t.Fatalf("trust %v: want only the old CA", f.mac.trust)
+			}
+			after, _ := os.ReadFile(filepath.Join(f.dir, "netd.json"))
+			if !bytes.Equal(before, after) {
+				t.Fatalf("settings not put back:\n%s", after)
+			}
+			cert, _ := os.ReadFile(filepath.Join(f.dir, "ca", "ca.pem"))
+			if string(cert) != old {
+				t.Fatalf("CA files not put back: %q", cert)
+			}
+			if st, _ := ReadState(); !slices.Equal(st.Apps, []string{"claude", "chatgpt"}) || st.CA.SHA1 != old {
+				t.Fatalf("state changed: %+v", st)
+			}
+		})
+	}
+}
+
+// Install, repair and upgrades render the recorded apps' hosts.
+func TestReconcileKeepsTheRecordedApps(t *testing.T) {
+	f := newFixture(t)
+	if _, err := Enable(EnableOptions{LogPath: f.log, Apps: []string{"chatgpt"}}); err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(filepath.Join(f.dir, "netd.json"))
+	if _, err := Reconcile(ReconcileOptions{LogPath: f.log, Restart: true}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(settingsHosts(t, f), []string{"chatgpt.com"}) {
+		t.Fatalf("hosts %v", settingsHosts(t, f))
+	}
+}
+
+// A CA that a disable which did not finish left behind is replaced when it does not fit the apps
+// now chosen, and its trust removed; one whose state is gone is replaced whatever the apps.
+func TestALeftoverCAThatDoesNotFitIsReplaced(t *testing.T) {
+	f := newFixture(t)
+	if _, err := Enable(EnableOptions{LogPath: f.log, Apps: []string{"claude"}}); err != nil {
+		t.Fatal(err)
+	}
+	old := f.mac.sha
+	f.mac.failUntrust = true
+	if err := Disable(); err == nil {
+		t.Fatal("disable finished though the trust could not be removed")
+	}
+	f.mac.failUntrust = false
+	f.mac.sha = "FEDCBA9876543210FEDCBA9876543210FEDCBA98"
+	res, err := Enable(EnableOptions{LogPath: f.log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.CA.SHA1 != f.mac.sha || !slices.Equal(res.Apps, []string{"claude", "chatgpt"}) {
+		t.Fatalf("result %+v", res)
+	}
+	if f.mac.trust[old] || f.mac.keychain[old] {
+		t.Fatal("the leftover CA is still trusted")
+	}
+
+	g := newFixture(t)
+	g.enable(t)
+	os.Remove(filepath.Join(g.dir, "state.json")) // the state is lost; the CA's files are not
+	g.mac.sha = "FEDCBA9876543210FEDCBA9876543210FEDCBA98"
+	if res, err := Enable(EnableOptions{LogPath: g.log}); err != nil || res.CA.SHA1 != g.mac.sha {
+		t.Fatalf("enable with lost state: %+v %v", res, err)
+	}
+}
+
+// Enabling again renews a CA that expires within CARenewal and keeps the recorded apps, which a
+// disable and enable would put back to the defaults. A CA further from expiry is kept.
+func TestEnableRenewsAnExpiringCAForTheSameApps(t *testing.T) {
+	f := newFixture(t)
+	if _, err := Enable(EnableOptions{LogPath: f.log, Apps: []string{"claude"}}); err != nil {
+		t.Fatal(err)
+	}
+	// Rotation sets the CA directory aside and deletes it; a CA that is kept keeps this file.
+	kept := filepath.Join(f.dir, "ca", "kept")
+	if err := os.WriteFile(kept, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Enable(EnableOptions{LogPath: f.log}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(kept); err != nil {
+		t.Fatalf("a CA far from expiry was replaced: %v", err)
+	}
+
+	old := f.mac.sha
+	f.mac.sha = "FEDCBA9876543210FEDCBA9876543210FEDCBA98"
+	t.Cleanup(func() { now = time.Now })
+	now = func() time.Time { return time.Date(2028, 11, 20, 0, 0, 0, 0, time.UTC) } // the fake CA ends 2028-12-08
+	f.svc.calls = nil
+	res, err := Enable(EnableOptions{LogPath: f.log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.CA.SHA1 != f.mac.sha || !f.mac.trust[f.mac.sha] {
+		t.Fatalf("CA %+v not renewed", res.CA)
+	}
+	if f.mac.trust[old] || f.mac.keychain[old] {
+		t.Fatal("the expiring CA is still trusted")
+	}
+	if !slices.Equal(res.Apps, []string{"claude"}) || !slices.Equal(settingsHosts(t, f), []string{"claude.ai"}) {
+		t.Fatalf("apps %v hosts %v: want the recorded apps", res.Apps, settingsHosts(t, f))
+	}
+	if !slices.Contains(f.svc.calls, "restart") {
+		t.Fatalf("service calls %v: want a restart in place", f.svc.calls)
+	}
+}
+
+// A job the package rewrote without loading is loaded by the next enable, not restarted in place,
+// since launchd still has the old one.
+func TestEnableLoadsAJobLeftForReload(t *testing.T) {
+	f := newFixture(t)
+	f.enable(t)
+	marker := filepath.Join(f.dir, "reload-pending")
+	if err := os.WriteFile(marker, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f.svc.calls = nil
+	f.enable(t)
+	if !slices.Contains(f.svc.calls, "load") || slices.Contains(f.svc.calls, "restart") {
+		t.Fatalf("service calls %v: want a load", f.svc.calls)
+	}
+	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("the reload marker was left behind")
+	}
+	f.svc.calls = nil
+	f.enable(t)
+	if !slices.Contains(f.svc.calls, "restart") || slices.Contains(f.svc.calls, "load") {
+		t.Fatalf("service calls %v: want a restart in place", f.svc.calls)
 	}
 }

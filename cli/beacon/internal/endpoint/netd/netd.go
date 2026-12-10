@@ -19,7 +19,10 @@ package netd
 
 import (
 	"bytes"
+	"crypto/sha1"
+	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -54,9 +57,6 @@ const (
 	// healthTimeout bounds the wait for a started daemon to answer.
 	healthTimeout = 15 * time.Second
 )
-
-// Hosts are the hosts beacon-netd decrypts: those an adapter reads.
-var Hosts = []string{"claude.ai"}
 
 // PACURL is the address every network service's automatic proxy configuration points at.
 func PACURL() string { return fmt.Sprintf("http://127.0.0.1:%d/proxy.pac", Port) }
@@ -173,6 +173,9 @@ type CA struct {
 type State struct {
 	EnabledAt time.Time `json:"enabled_at"`
 	CA        CA        `json:"ca"`
+	// Apps are the apps beacon-netd records (App.Name). Empty in state written before it recorded
+	// more than Claude.
+	Apps []string `json:"apps,omitempty"`
 	// Services maps each network service Enable pointed at the PAC file to what it had before.
 	Services map[string]PriorProxy `json:"services"`
 	// Skipped are the services that would not take a proxy configuration when Enable last ran.
@@ -193,10 +196,10 @@ func paths(dir string) (config, state, caDir string) {
 	return filepath.Join(dir, "netd.json"), filepath.Join(dir, "state.json"), filepath.Join(dir, "ca")
 }
 
-func renderSettings(dir, logPath string) ([]byte, error) {
+func renderSettings(dir, logPath string, apps []string) ([]byte, error) {
 	_, _, caDir := paths(dir)
 	s := settings{
-		Hosts:         Hosts,
+		Hosts:         HostsFor(apps),
 		CADir:         caDir,
 		LogPath:       logPath,
 		RotateBytes:   writer.DefaultRotateBytes,
@@ -240,16 +243,29 @@ func writeState(dir string, s State) error {
 type EnableOptions struct {
 	// LogPath is the runtime log the daemon appends to.
 	LogPath string
+	// Apps are the apps to record (App.Name). Nil keeps the apps an earlier enable recorded, or is
+	// DefaultApps on a first enable.
+	Apps []string
 }
 
 // EnableResult says what Enable did.
 type EnableResult struct {
 	CA CA
+	// Apps are the apps beacon-netd records.
+	Apps []string
 	// Services are the network services now pointed at the PAC file.
 	Services []string
 	// Skipped are the services that would not take a proxy configuration, with why. Traffic that
 	// leaves through one of them is not read.
 	Skipped []string
+}
+
+// CARenewal is how long before its CA expires that enable replaces it, and doctor says so.
+const CARenewal = 30 * 24 * time.Hour
+
+// CAExpiring reports whether ca expires within CARenewal. A CA with no recorded expiry is not.
+func CAExpiring(ca CA) bool {
+	return !ca.NotAfter.IsZero() && ca.NotAfter.Sub(now()) < CARenewal
 }
 
 // Enable installs and starts beacon-netd and points the Mac's network services at it. A failure
@@ -285,6 +301,15 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 	// call added is undone. After a disable that did not finish, the daemon is already gone, but
 	// what each service had before is still the record to keep.
 	wasEnabled := err == nil && !prior.Disabling
+	apps := DefaultApps()
+	if wasEnabled {
+		apps = recordedApps(prior)
+	}
+	if opts.Apps != nil {
+		if apps, err = ParseApps(opts.Apps); err != nil {
+			return EnableResult{}, err
+		}
+	}
 	recorded := prior.Services
 	if recorded == nil {
 		recorded = map[string]PriorProxy{}
@@ -329,8 +354,50 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 	if err := ensureDir(dir); err != nil {
 		return fail(err)
 	}
-	configPath, _, _ := paths(dir)
-	rendered, err := renderSettings(dir, opts.LogPath)
+	configPath, _, caDir := paths(dir)
+	reloadMarker := filepath.Join(dir, "reload-pending")
+	reload := svc.Load
+	if wasEnabled {
+		// A daemon already running restarts in place, so launchd keeps its port held and apps never
+		// see it refuse a connection; unless the package rewrote the job without loading it, when
+		// launchd still has the old one and only a load picks the new one up.
+		_, pending := os.Stat(reloadMarker)
+		if current, err := svc.UnitCurrent(bin, configPath); err == nil && current && pending != nil {
+			reload = svc.Restart
+		}
+	}
+	// The CA can sign for exactly its apps' hosts, so a CA on disk for other hosts is replaced: one
+	// an enable made for other apps, one a disable that did not finish left, or one whose state is
+	// gone, whose hosts are unknown. One that expires within CARenewal is replaced too, so enabling
+	// again renews it and keeps the recorded apps, which a disable would forget.
+	_, caErr := os.Stat(caDir)
+	rotate := caErr == nil && (prior.CA.SHA1 == "" || !slices.Equal(HostsFor(apps), HostsFor(recordedApps(prior))) || CAExpiring(prior.CA))
+	oldSHA1 := prior.CA.SHA1
+	if rotate {
+		// Keep the running daemon's CA and settings until the new ones work: a failure puts them
+		// back and restarts it on them, and the old CA's trust goes only once the new one serves.
+		aside := caDir + ".previous"
+		oldSettings, settingsErr := os.ReadFile(configPath)
+		_ = os.RemoveAll(aside)
+		if err := os.Rename(caDir, aside); err != nil {
+			return fail(err)
+		}
+		if oldSHA1 == "" {
+			oldSHA1 = certSHA1(filepath.Join(aside, "ca.pem"))
+		}
+		undo = append(undo, func() error {
+			_ = os.RemoveAll(caDir)
+			_ = os.Rename(aside, caDir)
+			if settingsErr == nil {
+				_ = atomicfile.Write(configPath, oldSettings, 0o644)
+			}
+			if wasEnabled {
+				return reload()
+			}
+			return nil
+		})
+	}
+	rendered, err := renderSettings(dir, opts.LogPath, apps)
 	if err != nil {
 		return fail(err)
 	}
@@ -341,7 +408,7 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 	if err != nil {
 		return fail(err)
 	}
-	if wasEnabled && prior.CA.SHA1 != "" && prior.CA.SHA1 != ca.SHA1 {
+	if replaced := wasEnabled && prior.CA.SHA1 != "" && prior.CA.SHA1 != ca.SHA1; replaced && !rotate {
 		// beacon-netd made a new CA because the old one's files were gone. The old certificate
 		// must not stay trusted. Only its SHA-1 still names it: the certificate path now holds the
 		// new CA, whose trust removing by that path would take away.
@@ -350,7 +417,8 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 	if err := trustCA(ca.Cert); err != nil {
 		return fail(err)
 	}
-	if !wasEnabled {
+	if !wasEnabled || rotate {
+		// Undone while the new certificate is still in place, so its trust can be named by it.
 		undo = append(undo, func() error { return untrustCA(ca) })
 	}
 	if _, err := svc.WriteUnit(bin, configPath); err != nil {
@@ -359,13 +427,14 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 	if !wasEnabled {
 		undo = append(undo, func() error { _ = svc.Unload(); svc.RemoveUnits(); return nil })
 	}
-	if err := svc.Load(); err != nil {
+	if err := reload(); err != nil {
 		return fail(err)
 	}
 	if err := healthy(healthTimeout); err != nil {
 		return fail(err)
 	}
-	result := EnableResult{CA: ca}
+	_ = os.Remove(reloadMarker)
+	result := EnableResult{CA: ca, Apps: apps}
 	// Undone last, after every service is put back.
 	undo = append(undo, clearPACURLs)
 	for _, name := range services {
@@ -403,8 +472,16 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 		name, _, _ := strings.Cut(s, ": ")
 		skipped = append(skipped, name)
 	}
-	if err := writeState(dir, State{EnabledAt: enabledAt, CA: ca, Services: recorded, Skipped: skipped}); err != nil {
+	if err := writeState(dir, State{EnabledAt: enabledAt, CA: ca, Apps: apps, Services: recorded, Skipped: skipped}); err != nil {
 		return fail(err)
+	}
+	if rotate {
+		// The old certificate, set aside, still names its trust setting.
+		aside := caDir + ".previous"
+		if oldSHA1 != "" && oldSHA1 != ca.SHA1 {
+			_ = untrustCA(CA{Cert: filepath.Join(aside, "ca.pem"), SHA1: oldSHA1})
+		}
+		_ = os.RemoveAll(aside)
 	}
 	return result, nil
 }
@@ -540,7 +617,7 @@ func Reconcile(opts ReconcileOptions) (ReconcileResult, error) {
 	}
 	dir := Dir()
 	configPath, _, _ := paths(dir)
-	rendered, err := renderSettings(dir, opts.LogPath)
+	rendered, err := renderSettings(dir, opts.LogPath, recordedApps(state))
 	if err != nil {
 		return ReconcileResult{}, err
 	}
@@ -696,4 +773,18 @@ func ensureDir(dir string) error {
 		return err
 	}
 	return os.Chmod(dir, 0o755)
+}
+
+// certSHA1 is the SHA-1 of the certificate in a PEM file, as the keychain names it, or empty.
+func certSHA1(path string) string {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	block, _ := pem.Decode(data)
+	if block == nil || block.Type != "CERTIFICATE" {
+		return ""
+	}
+	sum := sha1.Sum(block.Bytes)
+	return strings.ToUpper(hex.EncodeToString(sum[:]))
 }

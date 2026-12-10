@@ -25,50 +25,80 @@ var (
 	netdIsTTY                 = func() bool { return isTerminal(os.Stdin) }
 	netdStdin       io.Reader = os.Stdin
 	netdConfirmYes  bool
+	netdApps        []string
 	netdPlatformMac = func() bool { return runtime.GOOS == "darwin" }
+	plannedNetdApps = netd.PlannedApps
 )
 
 // netdConsent is what `beacon endpoint proxy enable` says before changing anything. Enable is the
 // consent point: it decrypts traffic and records conversations for every account on the Mac.
-const netdConsent = `beacon-netd reads Claude conversations from the Claude desktop app and from claude.ai in any
-browser, for every account on this Mac, and records each prompt and reply in Beacon's log. To do
-that it will:
+func netdConsent(apps []string) string {
+	var b strings.Builder
+	b.WriteString("beacon-netd reads the chats of the apps below, for every account on this Mac, and records each\n")
+	b.WriteString("prompt and reply in Beacon's log:\n\n")
+	for _, name := range apps {
+		a, _ := netd.Lookup(name)
+		fmt.Fprintf(&b, "  - %s (decrypts %s)\n", a.Title, strings.Join(a.Hosts, ", "))
+	}
+	b.WriteString(`
+To do that it will:
 
-  - create a certificate authority on this Mac that can sign only for claude.ai, and trust it in
-    the System keychain for TLS (macOS may ask you to approve this);
+  - create a certificate authority on this Mac that can sign only for those hosts, and trust it
+    in the System keychain for TLS (macOS may ask you to approve this);
   - run beacon-netd as a system service on 127.0.0.1:8899;
   - point the automatic proxy configuration of every enabled network service at it.
 
-Only claude.ai is decrypted. Every other site connects directly, as before. If beacon-netd stops,
-apps connect directly too. 'sudo beacon endpoint proxy disable --system' undoes all of it.
-`
+Only those hosts are decrypted. Every other site connects directly, as before. If beacon-netd stops,
+apps connect directly too. Another app is recorded only when --apps names it (see
+'beacon endpoint proxy apps'). 'sudo beacon endpoint proxy disable --system' undoes all of it.
+`)
+	return b.String()
+}
+
+// netdAppsHelp describes --apps from the apps beacon-netd has.
+func netdAppsHelp() string {
+	var names []string
+	for _, a := range netd.Apps {
+		names = append(names, a.Name)
+	}
+	return fmt.Sprintf("Apps to record, comma-separated, from: %s. Without it: the apps already recorded, or %s on a first enable. Any other app is recorded only when named here",
+		strings.Join(names, ", "), strings.Join(netd.DefaultApps(), ","))
+}
 
 // newEndpointProxyCommand is `beacon endpoint proxy`: beacon-netd on a macOS system install.
 func newEndpointProxyCommand() *cobra.Command {
 	group := &cobra.Command{
 		Use:   "proxy",
-		Short: "Record Claude desktop and claude.ai chats through beacon-netd (macOS, system installs)",
-		Long: `Run beacon-netd, Beacon's network proxy, which records the conversations people have with
-Claude in the Claude desktop app and on claude.ai in any browser. Those apps offer Beacon no
-hooks or session store, so beacon-netd reads the chats from the apps' own traffic, decrypting
-only claude.ai with a certificate authority created on this Mac. macOS and system installs only.`,
+		Short: "Record AI chat apps such as Claude and ChatGPT through beacon-netd (macOS, system installs)",
+		Long: `Run beacon-netd, Beacon's network proxy, which records the conversations people have in AI
+chat apps that offer Beacon no hooks or session store: Claude in the desktop app and on claude.ai,
+and ChatGPT on chatgpt.com. It reads the chats from the apps' own traffic, decrypting only the
+hosts of the apps it records with a certificate authority created on this Mac. Run
+'beacon endpoint proxy apps' for the apps it supports. macOS and system installs only.`,
 	}
 
 	enable := &cobra.Command{
 		Use:   "enable",
-		Short: "Start recording Claude desktop and claude.ai chats on this Mac",
+		Short: "Start recording AI chat apps on this Mac",
 		Long: `Start beacon-netd: create its certificate authority and trust it for TLS, run it as a system
 service, and point every enabled network service's automatic proxy configuration at it. It refuses
 a network service that already uses a proxy, and changes nothing then. A failure partway undoes
 what was done. Asks for confirmation on a terminal; without one it needs --yes.
 
-Quit and reopen Claude and your browsers afterwards, so they pick up the proxy.`,
-		Example:      `  sudo beacon endpoint proxy enable --system`,
+--apps chooses the apps to record. Claude and ChatGPT are recorded unless --apps leaves them out;
+any other app only when --apps names it. Enabling again with other apps replaces the certificate
+authority, since it can sign only for the recorded apps' hosts.
+
+Quit and reopen the apps and your browsers afterwards, so they pick up the proxy.`,
+		Example: `  sudo beacon endpoint proxy enable --system
+  sudo beacon endpoint proxy enable --system --apps claude
+  beacon endpoint proxy apps`,
 		SilenceUsage: true,
 		RunE:         runNetdEnable,
 	}
 	addEndpointPathFlags(enable)
 	enable.Flags().BoolVar(&netdConfirmYes, "yes", false, "Enable without asking for confirmation")
+	enable.Flags().StringSliceVar(&netdApps, "apps", nil, netdAppsHelp())
 	enable.Flags().BoolVar(&endpointOpts.jsonOutput, "json", false, "Print output as JSON")
 
 	disable := &cobra.Command{
@@ -102,7 +132,15 @@ their own; the macOS package runs it after an upgrade.`,
 	}
 	addEndpointPathFlags(reconcile)
 
-	group.AddCommand(enable, disable, status, reconcile)
+	apps := &cobra.Command{
+		Use:          "apps",
+		Short:        "List the apps beacon-netd can record and which it records on this Mac",
+		SilenceUsage: true,
+		RunE:         runNetdApps,
+	}
+	apps.Flags().BoolVar(&endpointOpts.jsonOutput, "json", false, "Print output as JSON")
+
+	group.AddCommand(enable, disable, status, apps, reconcile)
 	return group
 }
 
@@ -124,17 +162,28 @@ func runNetdEnable(cmd *cobra.Command, args []string) error {
 	if err := requireSystemNetd("enabling"); err != nil {
 		return err
 	}
+	var named []string
+	if cmd.Flags().Changed("apps") {
+		named = netdApps
+		if named == nil {
+			named = []string{}
+		}
+	}
+	apps, err := plannedNetdApps(named)
+	if err != nil {
+		return err
+	}
 	if !netdConfirmYes {
 		if !netdIsTTY() || isCIEnvironment() {
 			return errors.New("enabling beacon-netd records Claude conversations for every account on this Mac; pass --yes to enable it without a terminal to confirm")
 		}
-		fmt.Fprint(cmd.ErrOrStderr(), netdConsent)
+		fmt.Fprint(cmd.ErrOrStderr(), netdConsent(apps))
 		fmt.Fprint(cmd.ErrOrStderr(), "\nEnable beacon-netd? [y/N] ")
 		if !confirmNo(netdStdin) {
 			return errors.New("not enabled")
 		}
 	}
-	result, err := enableNetd(netd.EnableOptions{LogPath: loadOrDefaultConfig().LogPath})
+	result, err := enableNetd(netd.EnableOptions{LogPath: loadOrDefaultConfig().LogPath, Apps: apps})
 	if err != nil {
 		return err
 	}
@@ -142,13 +191,74 @@ func runNetdEnable(cmd *cobra.Command, args []string) error {
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(result)
 	}
 	out := cmd.OutOrStdout()
-	fmt.Fprintln(out, "beacon-netd is running and recording Claude chats.")
+	fmt.Fprintf(out, "beacon-netd is running and recording %s.\n", joinAnd(netd.Titles(result.Apps)))
 	fmt.Fprintf(out, "  Network services: %s\n", strings.Join(result.Services, ", "))
 	for _, skipped := range result.Skipped {
 		fmt.Fprintf(cmd.ErrOrStderr(), "Warning: not attached to %s; its traffic is not read\n", skipped)
 	}
 	fmt.Fprintf(out, "  CA: %s (SHA-1 %s, valid until %s)\n", result.CA.Cert, result.CA.SHA1, result.CA.NotAfter.Format("2006-01-02"))
-	fmt.Fprintln(out, "Quit and reopen Claude and your browsers so they pick up the proxy.")
+	fmt.Fprintln(out, "Quit and reopen the apps and your browsers so they pick up the proxy.")
+	return nil
+}
+
+// joinAnd joins names as a sentence does: "Claude and ChatGPT".
+func joinAnd(names []string) string {
+	switch len(names) {
+	case 0:
+		return "nothing"
+	case 1:
+		return names[0]
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " and " + names[len(names)-1]
+}
+
+// netdAppView is one app as `beacon endpoint proxy apps` shows it.
+type netdAppView struct {
+	netd.App
+	// On says this Mac records the app.
+	On bool `json:"on"`
+}
+
+func runNetdApps(cmd *cobra.Command, args []string) error {
+	status := readNetd()
+	on := map[string]bool{}
+	if status.Enabled && status.State != nil {
+		apps := status.State.Apps
+		if len(apps) == 0 {
+			apps = []string{"claude"}
+		}
+		for _, a := range apps {
+			on[a] = true
+		}
+	}
+	views := make([]netdAppView, 0, len(netd.Apps))
+	for _, a := range netd.Apps {
+		views = append(views, netdAppView{App: a, On: on[a.Name]})
+	}
+	if endpointOpts.jsonOutput {
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(views)
+	}
+	out := cmd.OutOrStdout()
+	fmt.Fprintln(out, "Apps beacon-netd can record:")
+	for _, v := range views {
+		state := "off"
+		if !status.Enabled {
+			state = "-"
+		} else if v.On {
+			state = "on"
+		}
+		recorded := "recorded only when --apps names it"
+		if v.Default {
+			recorded = "recorded unless --apps leaves it out"
+		}
+		fmt.Fprintf(out, "\n  %-9s %-4s %s\n", v.Name, state, v.Title)
+		fmt.Fprintf(out, "                 Records %s.\n", v.Records)
+		fmt.Fprintf(out, "                 Decrypts %s; %s.\n", strings.Join(v.Hosts, ", "), recorded)
+	}
+	if !status.Enabled {
+		fmt.Fprintln(out, "\nbeacon-netd is not enabled on this Mac.")
+	}
+	fmt.Fprintln(out, "\nChoose apps with: sudo beacon endpoint proxy enable --system --apps <app>,<app>")
 	return nil
 }
 
@@ -179,6 +289,13 @@ func runNetdStatus(cmd *cobra.Command, args []string) error {
 	fmt.Fprintln(out, netdStatusLine(status))
 	if !status.Enabled {
 		return nil
+	}
+	if status.State != nil {
+		apps := status.State.Apps
+		if len(apps) == 0 {
+			apps = []string{"claude"}
+		}
+		fmt.Fprintf(out, "  Apps:     %s\n", strings.Join(apps, ", "))
 	}
 	fmt.Fprintf(out, "  CA:       %s, SHA-1 %s, valid until %s\n", trustedWord(status.CATrusted), status.State.CA.SHA1,
 		status.State.CA.NotAfter.Format("2006-01-02"))
