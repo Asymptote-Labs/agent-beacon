@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -41,12 +42,16 @@ type ReviewedMemory struct {
 func ReviewMemories(memories []asymptoteobserve.LearningMemoryV1, fallback asymptoteobserve.LearningProjectV1) []ReviewedMemory {
 	result := make([]ReviewedMemory, 0, len(memories))
 	trees := make(map[string]gitTree)
+	// One deadline for the whole review, however many roots it lists: the dashboard reviews on
+	// every poll, and a root still unread when it passes is unknown, not missing.
+	ctx, cancel := context.WithTimeout(context.Background(), gitReviewTimeout)
+	defer cancel()
 	for _, memory := range memories {
 		reviewed := ReviewedMemory{LearningMemoryV1: memory}
 		for _, root := range reviewProjectRoots(memory.Project, fallback) {
 			tree, ok := trees[root]
 			if !ok {
-				tree = readGitTree(root)
+				tree = cachedGitTree(ctx, root)
 				trees[root] = tree
 			}
 			if !tree.known {
@@ -119,13 +124,84 @@ type memoryPath struct {
 	exact     bool
 }
 
+// gitTreeCache keeps each root's listing between reviews while its index file is unchanged, so a
+// dashboard polling the same projects starts no git process until one of them changes.
+var gitTreeCache = struct {
+	sync.Mutex
+	trees map[string]cachedTree
+}{trees: make(map[string]cachedTree)}
+
+const maxCachedGitTrees = 64
+
+type cachedTree struct {
+	index indexStamp
+	tree  gitTree
+}
+
+// indexStamp identifies one version of a checkout's index file.
+type indexStamp struct {
+	modTime time.Time
+	size    int64
+}
+
+func cachedGitTree(ctx context.Context, root string) gitTree {
+	stamp, stamped := gitIndexStamp(root)
+	if stamped {
+		gitTreeCache.Lock()
+		cached, ok := gitTreeCache.trees[root]
+		gitTreeCache.Unlock()
+		if ok && cached.index == stamp {
+			return cached.tree
+		}
+	}
+	tree := readGitTree(ctx, root)
+	if stamped && tree.known {
+		gitTreeCache.Lock()
+		if len(gitTreeCache.trees) >= maxCachedGitTrees {
+			clear(gitTreeCache.trees)
+		}
+		gitTreeCache.trees[root] = cachedTree{index: stamp, tree: tree}
+		gitTreeCache.Unlock()
+	}
+	return tree
+}
+
+// gitIndexStamp is the modification time and size of root's index file, following a linked
+// worktree's or submodule's `.git` file to its git directory. It reports false when the index
+// cannot be found, and the tree is then read every time.
+func gitIndexStamp(root string) (indexStamp, bool) {
+	dotGit := filepath.Join(root, ".git")
+	info, err := os.Lstat(dotGit)
+	if err != nil {
+		return indexStamp{}, false
+	}
+	gitDir := dotGit
+	if !info.IsDir() {
+		data, err := os.ReadFile(dotGit)
+		if err != nil {
+			return indexStamp{}, false
+		}
+		dir, ok := strings.CutPrefix(strings.TrimSpace(string(data)), "gitdir:")
+		if !ok {
+			return indexStamp{}, false
+		}
+		gitDir = strings.TrimSpace(dir)
+		if !filepath.IsAbs(gitDir) {
+			gitDir = filepath.Join(root, gitDir)
+		}
+	}
+	index, err := os.Stat(filepath.Join(gitDir, "index"))
+	if err != nil {
+		return indexStamp{}, false
+	}
+	return indexStamp{modTime: index.ModTime(), size: index.Size()}, true
+}
+
 // readGitTree asks Git for the index once instead of spawning one process per referenced path.
 // The index is the deterministic local representation of the project's current Git tree and also
 // works before the first commit. A timeout or failure means the checkout is unavailable, not that
 // paths vanished.
-func readGitTree(root string) gitTree {
-	ctx, cancel := context.WithTimeout(context.Background(), gitReviewTimeout)
-	defer cancel()
+func readGitTree(ctx context.Context, root string) gitTree {
 	cmd := exec.CommandContext(ctx, "git", "-C", root, "ls-files", "--cached", "--stage", "-z")
 	output, err := cmd.Output()
 	if err != nil || ctx.Err() != nil {
@@ -289,11 +365,11 @@ func pathHasPrefixFold(path, prefix string) bool {
 	return path == prefix || strings.HasPrefix(path, prefix+"/")
 }
 
+// memoryPaths reads path references from the lesson the reviewer approved, never from evidence:
+// an evidence summary is the trace's title, the session's first prompt cut at 80 bytes, which
+// can name a file the session deleted or end in half a path, and approval cannot edit it.
 func memoryPaths(memory asymptoteobserve.LearningMemoryV1, root string) []memoryPath {
 	texts := []string{memory.Body}
-	for _, evidence := range memory.Evidence {
-		texts = append(texts, evidence.Summary)
-	}
 	seen := make(map[string]int)
 	paths := make([]memoryPath, 0, maxMemoryReviewPaths)
 	for _, text := range texts {

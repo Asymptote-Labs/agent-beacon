@@ -138,7 +138,7 @@ func TestReviewMemoriesMarksOnlyMissingGitPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	memories := []asymptoteobserve.LearningMemoryV1{
-		{ID: "missing", Project: project, Body: "Check docs/runbook.md.", Evidence: []asymptoteobserve.LearningEvidenceV1{{Summary: "The deleted file was `removed/obsolete.go`."}}},
+		{ID: "missing", Project: project, Body: "Check docs/runbook.md, then `removed/obsolete.go`."},
 		{ID: "current", Project: project, Body: "Follow `docs/runbook.md`."},
 		{ID: "subdirectory-relative", Project: project, Body: "Update `cmd/memory.go`, then run `scripts/deploy.sh`."},
 		{ID: "bare-filename", Project: project, Body: "Inspect `memory.go` before editing."},
@@ -152,6 +152,9 @@ func TestReviewMemoriesMarksOnlyMissingGitPaths(t *testing.T) {
 		{ID: "prose-slashes", Project: project, Body: "Use read/write locks for client/server input/output over TCP/IP, and/or retry."},
 		{ID: "no-paths", Project: project, Body: "Retry once after a transient failure."},
 		{ID: "unknown-root", Project: asymptoteobserve.LearningProjectV1{ID: "unknown", Path: filepath.Join(root, "gone")}, Body: "Run removed/obsolete.go."},
+		// Evidence summaries are trace titles, not reviewed text: a file the session deleted, or a
+		// path cut at 80 bytes, must not flag the lesson.
+		{ID: "evidence-only", Project: project, Body: "Follow `docs/runbook.md`.", Evidence: []asymptoteobserve.LearningEvidenceV1{{Summary: "Delete removed/obsolete.go and update package.js"}}},
 	}
 	got := ReviewMemories(memories, asymptoteobserve.LearningProjectV1{})
 	if got[0].Review == nil || got[0].Review.Status != MemoryReviewNeedsReview || !reflect.DeepEqual(got[0].Review.MissingPaths, []string{"removed/obsolete.go"}) {
@@ -160,10 +163,38 @@ func TestReviewMemoriesMarksOnlyMissingGitPaths(t *testing.T) {
 	if got[10].Review == nil || !reflect.DeepEqual(got[10].Review.MissingPaths, []string{"cmd/memory.go"}) {
 		t.Fatalf("absolute review = %#v, want exact root-relative miss", got[10].Review)
 	}
-	for _, index := range []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13} {
+	for _, index := range []int{1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14} {
 		if got[index].Review != nil {
 			t.Fatalf("memory %s review = %#v, want nil", got[index].ID, got[index].Review)
 		}
+	}
+}
+
+// The dashboard reviews on every poll. A root whose index has not changed is not listed again, and
+// one whose index changed is.
+func TestReviewMemoriesReusesAListingUntilTheIndexChanges(t *testing.T) {
+	root := initReviewGitProject(t)
+	writeReviewFile(t, root, "docs/runbook.md")
+	writeReviewFile(t, root, "docs/old.md")
+	runReviewGit(t, root, "add", ".")
+	project, err := ResolveProject(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	memories := []asymptoteobserve.LearningMemoryV1{{ID: "m", Project: project, Body: "Read `docs/runbook.md` and `docs/old.md`."}}
+	if got := ReviewMemories(memories, asymptoteobserve.LearningProjectV1{}); got[0].Review != nil {
+		t.Fatalf("review = %#v, want nil", got[0].Review)
+	}
+
+	runReviewGit(t, root, "rm", "-f", "--quiet", "docs/old.md")
+	want := []string{"docs/old.md"}
+	if got := ReviewMemories(memories, asymptoteobserve.LearningProjectV1{}); got[0].Review == nil || !reflect.DeepEqual(got[0].Review.MissingPaths, want) {
+		t.Fatalf("after the index changed, review = %#v, want %v missing", got[0].Review, want)
+	}
+	// With no git to run, the unchanged index's listing still answers.
+	t.Setenv("PATH", "")
+	if got := ReviewMemories(memories, asymptoteobserve.LearningProjectV1{}); got[0].Review == nil || !reflect.DeepEqual(got[0].Review.MissingPaths, want) {
+		t.Fatalf("from the cache, review = %#v, want %v missing", got[0].Review, want)
 	}
 }
 
