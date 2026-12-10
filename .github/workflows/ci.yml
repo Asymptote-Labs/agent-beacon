@@ -386,9 +386,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS is where beacon-netd runs first, and the only platform where the attribution test
-        # can name the process behind a real socket.
-        os: [ubuntu-latest, macos-latest]
+        # macOS and Windows are where beacon-netd runs, and the platforms where the attribution
+        # test can name the process behind a real socket. The Windows leg also runs the live tests
+        # of the CA directory's access list, the exclusive bind and the service handler.
+        os: [ubuntu-latest, macos-latest, windows-2025]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -402,6 +403,8 @@ jobs:
       # runner's Node.
       - name: Test netproxy
         working-directory: netproxy
+        # bash on every runner, so a failing vet fails the step on Windows too.
+        shell: bash
         run: |
           go vet ./...
           go test -race ./...

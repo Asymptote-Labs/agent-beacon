@@ -149,14 +149,16 @@ func parseKey(b *pem.Block) (crypto.Signer, error) {
 // LoadOrCreate loads the CA kept in dir, or creates one there. The directory must be a real
 // directory owned by the running account with no access for anyone else, and the files in it must
 // be regular files owned by that account, so no other account can plant a CA certificate or key
-// for this one to trust or load. A new CA is constrained to domains (see New), which must not be
+// for this one to trust or load. On Windows "the running account" also admits SYSTEM and the
+// Administrators group, which own what an administrator creates, and the directory is created
+// with, and must keep, a protected access list naming only them and the running account. A new CA is constrained to domains (see New), which must not be
 // empty. A stored CA that has expired or will within a day, that is not constrained, or whose
 // constraints leave out one of domains, is refused.
 func LoadOrCreate(dir, name string, validity time.Duration, domains []string) (*Authority, error) {
 	if len(domains) == 0 {
 		return nil, errors.New("ca: no domains to constrain the CA to")
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := makePrivateDir(dir); err != nil {
 		return nil, err
 	}
 	if err := checkOwned(dir, true); err != nil {
@@ -205,16 +207,16 @@ func load(certPath, keyPath string, domains []string) (*Authority, error) {
 		return nil, err
 	}
 	if exp := a.cert.NotAfter; time.Now().Add(leafValidity).After(exp) {
-		return nil, fmt.Errorf("%w: the CA in %s expires %s; remove the directory, and the CA from the keychain, to create a new one",
+		return nil, fmt.Errorf("%w: the CA in %s expires %s; remove the directory, and the CA from the system's trusted certificates, to create a new one",
 			ErrUnfit, filepath.Dir(certPath), exp.Format(time.RFC3339))
 	}
 	if !a.constrained() {
-		return nil, fmt.Errorf("%w: the CA in %s is not limited to the hosts it decrypts; remove the directory, and the CA from the keychain, to create one that is",
+		return nil, fmt.Errorf("%w: the CA in %s is not limited to the hosts it decrypts; remove the directory, and the CA from the system's trusted certificates, to create one that is",
 			ErrUnfit, filepath.Dir(certPath))
 	}
 	for _, d := range domains {
 		if !a.Permits(d) {
-			return nil, fmt.Errorf("%w: the CA in %s can sign only for %s, not %s; remove the directory, and the CA from the keychain, to create one for the current hosts",
+			return nil, fmt.Errorf("%w: the CA in %s can sign only for %s, not %s; remove the directory, and the CA from the system's trusted certificates, to create one for the current hosts",
 				ErrUnfit, filepath.Dir(certPath), strings.Join(a.cert.PermittedDNSDomains, ", "), d)
 		}
 	}
@@ -258,21 +260,15 @@ func (a *Authority) Permits(host string) bool {
 }
 
 // checkOwned refuses a path that is a link, is not a directory (dir) or regular file, is owned by
-// another account, or (for a directory or the key) is accessible to anyone else.
+// another account, or (for a directory or the key) is accessible to anyone else. A certificate may
+// be readable by others, but not writable.
 func checkOwned(path string, dir bool) error {
-	st, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-	switch {
-	case dir && !st.IsDir(), !dir && !st.Mode().IsRegular():
-		return fmt.Errorf("ca: %s is not a plain %s", path, map[bool]string{true: "directory", false: "file"}[dir])
-	case !ownedByMe(st):
-		return fmt.Errorf("ca: %s is owned by another account", path)
-	case posixModes && (dir || filepath.Base(path) == KeyFile) && st.Mode().Perm()&0o077 != 0:
-		return fmt.Errorf("ca: %s is accessible to other accounts (mode %v)", path, st.Mode().Perm())
-	}
-	return nil
+	return checkPrivate(path, dir, dir || filepath.Base(path) == KeyFile)
+}
+
+// notPlain is checkPrivate's refusal of a path that is not a plain directory (dir) or file.
+func notPlain(path string, dir bool) error {
+	return fmt.Errorf("ca: %s is not a plain %s", path, map[bool]string{true: "directory", false: "file"}[dir])
 }
 
 // writeAtomic writes data to a new file in dir and renames it over path, which replaces a link

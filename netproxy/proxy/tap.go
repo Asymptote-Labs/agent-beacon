@@ -32,6 +32,10 @@ type Peer struct {
 	PID int
 	// Executable is the path of the process's program.
 	Executable string
+	// Package is the Windows package family name of the process ("Claude_pzs8sxrjxfjjc"), for a
+	// program installed as an MSIX package. It is empty for any other program and on every other
+	// platform.
+	Package string
 }
 
 // Bypass describes an app refusing the proxy's certificate.
