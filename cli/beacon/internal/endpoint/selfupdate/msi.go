@@ -228,8 +228,9 @@ func (a *Applier) restoreAside(aside string) {
 // The removal sets rollbackProperty, so the package's uninstall step treats it as the first half
 // of an upgrade, as it is: what the endpoint has enabled (beacon-netd, the managed forwarder's
 // state) stays for the reinstall instead of being turned off as a removal would. When the
-// reinstall then fails, beacon-netd is disabled with the beacon.exe that is left
-// (disableNetdWithoutPackage), so its CA and proxy settings do not outlive the package.
+// reinstall then fails with no Beacon package left installed, beacon-netd is disabled with the
+// beacon.exe that is left (disableNetdWithoutPackage), so its CA and proxy settings do not outlive
+// the package.
 //
 // Without a previous package there is nothing to reinstall, and that is reported as a failed
 // rollback rather than claimed as one.
@@ -248,11 +249,17 @@ func (a *Applier) rollbackMSI(ctx context.Context, failed, reinstall, aside stri
 			return fmt.Errorf("removing the failed package: %v; reinstalling the previous one: %w", removeErr, err)
 		}
 		err = fmt.Errorf("reinstalling the previous package: %w", err)
-		// The removal kept beacon-netd enabled for a reinstall that did not happen, so its CA and
-		// the machine-wide proxy settings would outlive the package with nothing left to undo them.
-		a.restoreAside(aside)
-		if nerr := a.disableNetdWithoutPackage(ctx); nerr != nil {
-			err = fmt.Errorf("%w; %v", err, nerr)
+		// With no Beacon package left (the removal took the failed one, or the failed upgrade had
+		// already taken the previous one), beacon-netd, kept enabled for a reinstall that did not
+		// happen, would leave its CA and the machine-wide proxy settings with nothing to undo
+		// them. While a package is still installed (a removal that found nothing, 1605, after
+		// Windows Installer rolled the failed upgrade back) beacon-netd is the consented one and
+		// stays. Checked before restoreAside, which puts a beacon.exe back either way.
+		if _, statErr := os.Stat(a.installedWindowsBeacon()); errors.Is(statErr, os.ErrNotExist) {
+			a.restoreAside(aside)
+			if nerr := a.disableNetdWithoutPackage(ctx); nerr != nil {
+				err = fmt.Errorf("%w; %v", err, nerr)
+			}
 		}
 		return err
 	}
