@@ -92,11 +92,16 @@ func runGitLink(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	if len(result.Added) > 0 {
-		usageLog, usageErr := readGitUsage(ctx, gitRuntimeLogPath(), result.Added, result.CostSince, result.CostUntil)
+		since, until := gitResultUsageSpan(result.Commit)
+		usageLog, usageErr := readGitUsage(ctx, gitRuntimeLogPath(), candidateLinks(result), since, until)
+		if usageErr == nil {
+			var sessions gitlink.SessionLinks
+			sessions, usageErr = gitlink.ReadSessionLinks(ctx, repo.Git)
+			usageLog.pricer = gitUsagePricer(cmd.ErrOrStderr())
+			addResultUsage(&result, usageLog, sessions)
+		}
 		if usageErr != nil {
 			fmt.Fprintf(cmd.ErrOrStderr(), "warning: token usage is unavailable: %v\n", usageErr)
-		} else {
-			addResultUsage(&result, usageLog)
 		}
 	}
 	if err := recordLinkEvents(ctx, repo, result); err != nil {
@@ -188,12 +193,17 @@ func runGitNotes(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 	if gitOpts.jsonOutput || !gitOpts.noCost {
-		links, since, until := linkedCommitUsageScope(ctx, repo, commits)
+		links, since, until := linkedCommitUsageScope(commits)
 		usageLog, usageErr := readGitUsage(ctx, gitRuntimeLogPath(), links, since, until)
+		var sessions gitlink.SessionLinks
+		if usageErr == nil {
+			sessions, usageErr = gitlink.ReadSessionLinks(ctx, repo.Git)
+		}
 		if usageErr != nil {
 			fmt.Fprintf(cmd.ErrOrStderr(), "warning: token usage is unavailable: %v\n", usageErr)
-		} else if err := addLinkedCommitUsage(ctx, repo, commits, usageLog); err != nil {
-			return fmt.Errorf("attribute token usage: %w", err)
+		} else {
+			usageLog.pricer = gitUsagePricer(cmd.ErrOrStderr())
+			addLinkedCommitUsage(commits, usageLog, sessions)
 		}
 	}
 	if gitOpts.jsonOutput {

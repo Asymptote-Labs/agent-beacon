@@ -38,13 +38,41 @@ func TestSanitizeRemoteURL(t *testing.T) {
 	}
 }
 
+// An event stores only a cost the runtime reported for all of the usage: a list-price estimate is
+// labeled where it is shown and never written into an event. Tokens are always stored.
+func TestLinkEventsStoreOnlyReportedCost(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		usage AttributionUsage
+		want  float64
+	}{
+		{"reported", AttributionUsage{CostUSD: float64Pointer(1.25), CostSource: CostSourceReported, Tokens: int64Pointer(4200), HasUsage: true}, 1.25},
+		{"estimated", AttributionUsage{CostUSD: float64Pointer(1.25), CostSource: "estimated", Tokens: int64Pointer(4200), HasUsage: true}, 0},
+		{"mixed", AttributionUsage{CostUSD: float64Pointer(1.25), CostSource: "mixed", Tokens: int64Pointer(4200), HasUsage: true}, 0},
+		{"partly unpriced", AttributionUsage{CostUSD: float64Pointer(1.25), CostSource: CostSourceReported, Tokens: int64Pointer(4200), UnpricedTokens: 100, HasUsage: true}, 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			link := Link{Harness: "claude_code", SessionID: "s1"}
+			result := Result{
+				Commit:     Commit{SHA: "0123456789abcdef0123456789abcdef01234567"},
+				Candidates: []Candidate{{Link: link, Files: []string{"a.go"}, AttributionUsage: test.usage}},
+				Added:      []Link{link},
+			}
+			attribution := LinkEvents(result, CommitContext{}, "1.2.3")[0].VCS.Attribution
+			if attribution.CostUSD != test.want || attribution.Tokens != 4200 {
+				t.Fatalf("attribution %+v, want cost %v and tokens 4200", attribution, test.want)
+			}
+		})
+	}
+}
+
 func TestLinkEventsShape(t *testing.T) {
 	result := Result{
 		Commit:       Commit{SHA: "0123456789abcdef0123456789abcdef01234567"},
 		RepoRoot:     "/work/repo",
 		ChangedFiles: 3,
 		Candidates: []Candidate{
-			{Link: Link{Harness: "claude_code", SessionID: "s1"}, Files: []string{"a.go", "b.go"}, AttributionUsage: AttributionUsage{CostUSD: float64Pointer(1.25), Tokens: int64Pointer(4200), HasUsage: true}},
+			{Link: Link{Harness: "claude_code", SessionID: "s1"}, Files: []string{"a.go", "b.go"}, AttributionUsage: AttributionUsage{CostUSD: float64Pointer(1.25), CostSource: CostSourceReported, Tokens: int64Pointer(4200), HasUsage: true}},
 			{Link: Link{Harness: "cursor", SessionID: "c1"}, Files: []string{"a.go"}, AlreadyLinked: true},
 		},
 		Added:       []Link{{Harness: "claude_code", SessionID: "s1"}},

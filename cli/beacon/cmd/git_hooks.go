@@ -345,11 +345,16 @@ func gitPostCommit(ctx context.Context, run *gitlink.HookRun) (gitlink.Result, s
 	}
 	if len(result.Added) > 0 {
 		usageCtx, cancelUsage := gitHookUsageContext(ctx)
-		usageLog, usageErr := readGitUsage(usageCtx, gitRuntimeLogPath(), result.Added, result.CostSince, result.CostUntil)
-		cancelUsage()
+		since, until := gitResultUsageSpan(result.Commit)
+		usageLog, usageErr := readGitUsage(usageCtx, gitRuntimeLogPath(), candidateLinks(result), since, until)
 		if usageErr == nil {
-			addResultUsage(&result, usageLog)
+			var sessions gitlink.SessionLinks
+			if sessions, usageErr = gitlink.ReadSessionLinks(usageCtx, repo.Git); usageErr == nil {
+				usageLog.pricer = gitUsagePricer(nil)
+				addResultUsage(&result, usageLog, sessions)
+			}
 		}
+		cancelUsage()
 	}
 	// The note is the link; the event is its echo in the session's timeline. A log the hook cannot
 	// write (a system-mode log this user may not append to) costs only the echo.

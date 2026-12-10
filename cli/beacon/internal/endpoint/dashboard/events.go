@@ -3,7 +3,6 @@ package dashboard
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -91,6 +90,13 @@ func ReadEvents(path string, query EventQuery) (EventResult, error) {
 
 // resolveSessionState normalizes query's session-state filter and, when one is set, resolves the
 // sessions in that state, which every reader must do before it matches a single event.
+// ResolveSessionState classifies the query's session state over its own window and keeps the
+// result on the query. A token reader that then clears the bounds, so the aggregator can
+// difference cumulative counters, still filters by the sessions captured in that window.
+func ResolveSessionState(path string, query EventQuery) (EventQuery, error) {
+	return resolveSessionState(path, query)
+}
+
 func resolveSessionState(path string, query EventQuery) (EventQuery, error) {
 	query.SessionState = normalizeSessionState(query.SessionState)
 	if query.SessionState != "" && query.sessionStateIDs == nil {
@@ -207,16 +213,6 @@ func ReadTokenEventsAppendOrder(path string, query EventQuery) ([]schema.Event, 
 // streaming stops and returns it.
 func StreamEvents(path string, fn func(schema.Event) error) error {
 	return streamEventRecords(path, func(record EventRecord) error {
-		return fn(record.Event)
-	})
-}
-
-// StreamEventsContext is StreamEvents with cooperative cancellation between decoded records.
-func StreamEventsContext(ctx context.Context, path string, fn func(schema.Event) error) error {
-	return streamEventRecords(path, func(record EventRecord) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
 		return fn(record.Event)
 	})
 }

@@ -3,6 +3,8 @@ package gitlink
 import (
 	"context"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -51,13 +53,29 @@ type Candidate struct {
 }
 
 // AttributionUsage is the usage attributed to a commit window. CostUSD is the effective cost:
-// runtime-reported where available and list-price estimated otherwise. HasUsage distinguishes a
-// real zero from a session with no usage events and is intentionally not serialized.
+// runtime-reported where available and list-price estimated otherwise, and nil when none of the
+// tokens could be priced. UnpricedTokens counts tokens whose model has no price, so a partial
+// cost never reads as complete. HasUsage distinguishes a real zero from a session with no usage
+// events and is intentionally not serialized.
 type AttributionUsage struct {
-	CostUSD    *float64 `json:"cost_usd"`
-	CostSource string   `json:"cost_source,omitempty"`
-	Tokens     *int64   `json:"tokens"`
-	HasUsage   bool     `json:"-"`
+	CostUSD        *float64 `json:"cost_usd"`
+	CostSource     string   `json:"cost_source,omitempty"`
+	Tokens         *int64   `json:"tokens"`
+	UnpricedTokens int64    `json:"unpriced_tokens,omitempty"`
+	HasUsage       bool     `json:"-"`
+}
+
+// CostSourceReported is the cost source (tokens.CostSourceReported) of a cost the runtime itself
+// reported for every priced token, the only cost an event stores.
+const CostSourceReported = "reported"
+
+// ReportedCostUSD is the cost to store in an event: only one the runtime reported for all of the
+// usage, never a list-price estimate, which is labeled as one wherever it is shown instead.
+func (u AttributionUsage) ReportedCostUSD() float64 {
+	if u.CostUSD == nil || u.CostSource != CostSourceReported || u.UnpricedTokens > 0 {
+		return 0
+	}
+	return *u.CostUSD
 }
 
 // Result is the outcome of attributing one commit.
@@ -71,10 +89,8 @@ type Result struct {
 	// Added are the links this run wrote (or, on a dry run, would write).
 	Added []Link `json:"added"`
 	// NoteUpdated is true when the note on the commit changed.
-	NoteUpdated bool      `json:"note_updated"`
-	DryRun      bool      `json:"dry_run,omitempty"`
-	CostSince   time.Time `json:"-"`
-	CostUntil   time.Time `json:"-"`
+	NoteUpdated bool `json:"note_updated"`
+	DryRun      bool `json:"dry_run,omitempty"`
 	AttributionUsage
 }
 
@@ -108,19 +124,69 @@ func Window(commit Commit, minLookback, maxLookback time.Duration) (since, until
 	return since, until
 }
 
-// CostWindow returns the disjoint span whose usage belongs to commit. Unlike Window, which is a
-// deliberately overlapping evidence search, cost attribution uses (parent, commit] so adjacent
-// commits cannot count the same token twice. Root commits and parents older than maxLookback use
-// the max-lookback cap. The one-nanosecond adjustment implements the exclusive lower bound for
-// the inclusive token aggregator.
-func CostWindow(commit Commit, maxLookback time.Duration) (since, until time.Time) {
+// SessionLinks holds, for each linked session (Link.Key), the author times of the commits whose
+// local note names it: how cost windows split that session's spend between its commits.
+type SessionLinks map[string][]time.Time
+
+// ReadSessionLinks reads every local Beacon note with its commit's author time: two git processes
+// however many commits are linked. Links fetched from remotes are left out; their sessions ran on
+// other machines, whose usage this log does not hold.
+func ReadSessionLinks(ctx context.Context, g Git) (SessionLinks, error) {
+	listed, err := g.Run(ctx, nil, "notes", "--ref="+NotesRef, "list")
+	if err != nil {
+		return nil, err
+	}
+	var commits []string
+	for _, line := range strings.Split(listed, "\n") {
+		if fields := strings.Fields(line); len(fields) == 2 {
+			commits = append(commits, fields[1])
+		}
+	}
+	links := SessionLinks{}
+	if len(commits) == 0 {
+		return links, nil
+	}
+	out, err := g.Run(ctx, []byte(strings.Join(commits, "\n")+"\n"), "log", "--no-walk=unsorted", "--ignore-missing",
+		"--no-notes", "--notes="+NotesRef, "--format=%at%x00%N%x1e", "--stdin")
+	if err != nil {
+		return nil, err
+	}
+	for _, record := range strings.Split(out, "\x1e") {
+		at, note, ok := strings.Cut(strings.TrimLeft(record, "\r\n"), "\x00")
+		if !ok {
+			continue
+		}
+		seconds, err := strconv.ParseInt(strings.TrimSpace(at), 10, 64)
+		if err != nil {
+			continue
+		}
+		for _, link := range ParseNote(note) {
+			links[link.Key()] = append(links[link.Key()], time.Unix(seconds, 0).UTC())
+		}
+	}
+	return links, nil
+}
+
+// CostWindow returns the span whose usage by link's session belongs to a commit authored at
+// authored: (the session's previous linked commit, authored], by author time, capped at
+// maxLookback (DefaultMaxLookback when zero). Unlike Window, a deliberately overlapping evidence
+// search, these windows split each session's spend between its own commits, so no token counts
+// twice even when the session committed on two branches, and author time keeps a rebased or
+// cherry-picked commit's window where it was. Commits with the same author time (a rebase's old
+// and new copies) share one window. Spend after authored (an amend's extra work) goes to the
+// session's next linked commit. The one-nanosecond step makes the lower bound exclusive for the
+// inclusive token aggregator.
+func CostWindow(authored time.Time, link Link, sessions SessionLinks, maxLookback time.Duration) (since, until time.Time) {
 	if maxLookback <= 0 {
 		maxLookback = DefaultMaxLookback
 	}
-	until = commit.CommitTime
-	since = commit.CommitTime.Add(-maxLookback)
-	if !commit.ParentTime.IsZero() && commit.ParentTime.After(since) {
-		since = commit.ParentTime.Add(time.Nanosecond)
+	until = authored
+	since = authored.Add(-maxLookback)
+	for _, at := range sessions[link.Key()] {
+		// The latest earlier commit of the session bounds the window.
+		if next := at.Add(time.Nanosecond); at.Before(authored) && next.After(since) {
+			since = next
+		}
 	}
 	return since, until
 }
@@ -139,10 +205,7 @@ func Attribute(ctx context.Context, repo Repo, opts Options) (Result, error) {
 		return Result{}, err
 	}
 	since, until := Window(commit, opts.MinLookback, opts.MaxLookback)
-	// Cost uses one stable default cap so a later `git notes` invocation reproduces the exact
-	// window even when link's file-evidence search used custom lookback flags.
-	costSince, costUntil := CostWindow(commit, 0)
-	result := Result{Commit: commit, RepoRoot: repo.Root, Since: since, Until: until, CostSince: costSince, CostUntil: costUntil, DryRun: opts.DryRun}
+	result := Result{Commit: commit, RepoRoot: repo.Root, Since: since, Until: until, DryRun: opts.DryRun}
 
 	changed, err := ChangedFiles(ctx, repo.Git, commit)
 	if err != nil {

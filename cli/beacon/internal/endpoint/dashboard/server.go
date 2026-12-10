@@ -372,7 +372,11 @@ func Handler(opts Options) (http.Handler, error) {
 		// session filter; the dashboard never scopes by run.
 		// Both bounds are applied by the aggregator rather than the reader: it needs the complete
 		// series to difference cumulative counters before dropping out-of-window contributions.
-		query := parseQuery(r, maxEventLimit)
+		query, err := ResolveSessionState(opts.LogPath, parseQuery(r, maxEventLimit))
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
 		since := query.Since
 		until := query.Until
 		query.Since = time.Time{}

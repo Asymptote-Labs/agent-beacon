@@ -69,6 +69,11 @@ func runTokenUsage(cmd *cobra.Command, args []string) error {
 	}
 	// The aggregator applies both bounds itself (tokens.Options.Since/Until): it needs the complete
 	// series to difference cumulative counters before dropping out-of-window contributions.
+	// Session state is classified over the requested window before the bounds are cleared.
+	query, err = dashboard.ResolveSessionState(runtimeLog.EffectiveLogPath, query)
+	if err != nil {
+		return err
+	}
 	since := query.Since
 	until := query.Until
 	query.Since = time.Time{}
