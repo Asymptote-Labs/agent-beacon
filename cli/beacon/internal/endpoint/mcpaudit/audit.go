@@ -93,6 +93,7 @@ const maxActivityRecords = 100_000
 const maxActivityKeyBytes = 16 << 20
 
 type observation struct {
+	mcpEvidence              bool
 	target                   target
 	conflictingTargets       map[target]struct{}
 	possible                 map[string]struct{}
@@ -148,6 +149,9 @@ func ScanWithCoverage(config []inventory.MCPServer, cwd string, since, until tim
 	calls := map[callKey]*observation{}
 	inWindow := func(at time.Time) bool { return !at.IsZero() && !at.Before(since) && !at.After(until) }
 	apply := func(agent string, obs *observation, count bool) {
+		if !obs.mcpEvidence {
+			return // An unnamed result cannot establish that a call was MCP.
+		}
 		at := obs.start
 		if at.IsZero() {
 			at = obs.invoked
@@ -192,20 +196,32 @@ func ScanWithCoverage(config []inventory.MCPServer, cwd string, since, until tim
 	var records, keyBytes int
 	err := stream(func(event schema.Event) error {
 		action := event.Event.Action
-		if event.MCP == nil {
-			return nil
-		}
 		switch action {
-		case "mcp.tool_listed":
-			// An advertisement provides tool names, not evidence of invocation.
-		case "tool.invoked", "mcp.tool_invoked", "tool.completed", "tool.failed":
-			if m := event.MCP.Method; m != nil && m.Name != "" && m.Name != "tools/call" {
-				return nil
-			}
+		case "mcp.tool_listed", "tool.invoked", "mcp.tool_invoked", "tool.completed", "tool.failed":
+			// Handled below.
+
 		default:
 			return nil
 		}
 		agent := agentName(event.Harness.Name)
+		mcp := event.MCP
+		key := identity(agent, event)
+		toolName := recordedToolName(event)
+		if mcp == nil {
+			if action != "tool.completed" && action != "tool.failed" {
+				return nil
+			}
+			if qualifiedMCPName(toolName).server != "" {
+				mcp = &schema.MCPInfo{Tool: toolName}
+			} else if strings.TrimSpace(toolName) != "" || key.id == "" || agent != "claude_code" || event.Harness.CollectionMethod != asymptoteobserve.CollectionMethodPoll {
+				return nil
+			}
+		}
+		if mcp != nil && action != "mcp.tool_listed" {
+			if m := mcp.Method; m != nil && m.Name != "" && m.Name != "tools/call" {
+				return nil
+			}
+		}
 		at, err := asymptoteobserve.ParseTimestamp(event.Timestamp)
 		if agent == "" || err != nil || at.IsZero() {
 			coverage.SkippedLogRecords++
@@ -219,33 +235,31 @@ func ScanWithCoverage(config []inventory.MCPServer, cwd string, since, until tim
 			if !inWindow(at) {
 				return nil
 			}
-			row := rows[serverKey{agent, normalize(event.MCP.Server)}]
+			row := rows[serverKey{agent, normalize(mcp.Server)}]
 			// Require explicit attribution. Some producers emit only an opaque
 			// route name, which cannot be joined reliably to inventory.
-			if row == nil || len(row.Locations) == 0 || !validCatalogLabel(event.MCP.Tool) {
+			if row == nil || len(row.Locations) == 0 || !validCatalogLabel(mcp.Tool) {
 				return nil
 			}
 			records++
-			keyBytes += len(event.MCP.Tool) + 32
+			keyBytes += len(mcp.Tool) + 32
 			if records > maxActivityRecords || keyBytes > maxActivityKeyBytes {
 				return errAuditBudget
 			}
 			if row.advertised == nil {
 				row.advertised = make(map[string]struct{})
 			}
-			row.advertised[normalize(event.MCP.Tool)] = struct{}{}
+			row.advertised[normalize(mcp.Tool)] = struct{}{}
 			return nil
 		}
-		if inWindow(at) {
+		if mcp != nil && inWindow(at) {
 			telemetry[agent] = true
 		}
-		key := identity(agent, event)
-		toolName := ""
-		if event.Tool != nil {
-			toolName = event.Tool.Name
-		}
 		records++
-		keyBytes += len(agent) + len(key.host) + len(key.account) + len(key.profile) + len(key.session) + len(key.id) + len(event.MCP.Server) + len(event.MCP.Tool) + len(toolName)
+		keyBytes += len(agent) + len(key.host) + len(key.account) + len(key.profile) + len(key.session) + len(key.id)
+		if mcp != nil {
+			keyBytes += len(mcp.Server) + len(mcp.Tool) + len(toolName)
+		}
 		if records > maxActivityRecords || keyBytes > maxActivityKeyBytes {
 			return errAuditBudget
 		}
@@ -254,17 +268,20 @@ func ScanWithCoverage(config []inventory.MCPServer, cwd string, since, until tim
 			obs = &observation{}
 			key.id = strings.Clone(key.id)
 		}
-		t, candidates := resolve(agent, event, configured[agent])
-		obs.observeTarget(t)
-		if len(candidates) > 0 && obs.possible == nil {
-			obs.possible = make(map[string]struct{})
-		}
-		for _, candidate := range candidates {
-			keyBytes += len(candidate) + 32 // also budget the candidate-set entry overhead
-			if keyBytes > maxActivityKeyBytes {
-				return errAuditBudget
+		if mcp != nil {
+			obs.mcpEvidence = true
+			t, candidates := resolve(agent, mcp, toolName, configured[agent])
+			obs.observeTarget(t)
+			if len(candidates) > 0 && obs.possible == nil {
+				obs.possible = make(map[string]struct{})
 			}
-			obs.possible[candidate] = struct{}{}
+			for _, candidate := range candidates {
+				keyBytes += len(candidate) + 32 // also budget the candidate-set entry overhead
+				if keyBytes > maxActivityKeyBytes {
+					return errAuditBudget
+				}
+				obs.possible[candidate] = struct{}{}
+			}
 		}
 		switch action {
 		case "tool.invoked":
@@ -275,9 +292,11 @@ func ScanWithCoverage(config []inventory.MCPServer, cwd string, since, until tim
 			obs.terminal = earlier(obs.terminal, at)
 		}
 		obs.outcome.observe(event, agent, at)
-		if d := event.MCP.DurationMS; d != nil && *d >= 0 {
-			obs.conflictingDuration = obs.conflictingDuration || (obs.duration != nil && *obs.duration != *d)
-			obs.duration = d
+		if mcp != nil {
+			if d := mcp.DurationMS; d != nil && *d >= 0 {
+				obs.conflictingDuration = obs.conflictingDuration || (obs.duration != nil && *obs.duration != *d)
+				obs.duration = d
+			}
 		}
 		if key.id == "" {
 			apply(agent, obs, action == "tool.invoked" || action == "mcp.tool_invoked")
@@ -369,11 +388,30 @@ func identity(agent string, e schema.Event) callKey {
 	return callKey{}
 }
 
-func resolve(agent string, e schema.Event, configured []string) (target, []string) {
-	server, tool := normalize(e.MCP.Server), normalize(e.MCP.Tool)
+func recordedToolName(e schema.Event) string {
+	if e.Tool != nil && strings.TrimSpace(e.Tool.Name) != "" {
+		return e.Tool.Name
+	}
+	if e.GenAI != nil && e.GenAI.Tool != nil {
+		return e.GenAI.Tool.Name
+	}
+	return ""
+}
+
+func qualifiedMCPName(raw string) target {
+	if qualified, ok := strings.CutPrefix(normalize(raw), "mcp__"); ok {
+		if server, tool, ok := strings.Cut(qualified, "__"); ok && server != "" && tool != "" {
+			return target{server, tool}
+		}
+	}
+	return target{}
+}
+
+func resolve(agent string, mcp *schema.MCPInfo, toolName string, configured []string) (target, []string) {
+	server, tool := normalize(mcp.Server), normalize(mcp.Tool)
 	raw := tool
-	if e.Tool != nil && strings.HasPrefix(normalize(e.Tool.Name), "mcp_") {
-		raw = normalize(e.Tool.Name)
+	if name := normalize(toolName); strings.HasPrefix(name, "mcp_") {
+		raw = name
 	}
 	if server != "" {
 		if strings.HasPrefix(tool, "mcp__"+server+"__") {
@@ -392,9 +430,9 @@ func resolve(agent string, e schema.Event, configured []string) (target, []strin
 		}
 		return target{server, tool}, nil
 	}
-	if qualified, ok := strings.CutPrefix(raw, "mcp__"); ok {
-		if name, tool, ok := strings.Cut(qualified, "__"); ok && name != "" && tool != "" {
-			return target{name, tool}, nil
+	if strings.HasPrefix(raw, "mcp__") {
+		if t := qualifiedMCPName(raw); t.server != "" {
+			return t, nil
 		}
 		return target{}, configured
 	}
