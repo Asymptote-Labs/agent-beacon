@@ -227,7 +227,9 @@ func (a *Applier) restoreAside(aside string) {
 //
 // The removal sets rollbackProperty, so the package's uninstall step treats it as the first half
 // of an upgrade, as it is: what the endpoint has enabled (beacon-netd, the managed forwarder's
-// state) stays for the reinstall instead of being turned off as a removal would.
+// state) stays for the reinstall instead of being turned off as a removal would. When the
+// reinstall then fails, beacon-netd is disabled with the beacon.exe that is left
+// (disableNetdWithoutPackage), so its CA and proxy settings do not outlive the package.
 //
 // Without a previous package there is nothing to reinstall, and that is reported as a failed
 // rollback rather than claimed as one.
@@ -245,9 +247,39 @@ func (a *Applier) rollbackMSI(ctx context.Context, failed, reinstall, aside stri
 		if removeErr != nil {
 			return fmt.Errorf("removing the failed package: %v; reinstalling the previous one: %w", removeErr, err)
 		}
-		return fmt.Errorf("reinstalling the previous package: %w", err)
+		err = fmt.Errorf("reinstalling the previous package: %w", err)
+		// The removal kept beacon-netd enabled for a reinstall that did not happen, so its CA and
+		// the machine-wide proxy settings would outlive the package with nothing left to undo them.
+		a.restoreAside(aside)
+		if nerr := a.disableNetdWithoutPackage(ctx); nerr != nil {
+			err = fmt.Errorf("%w; %v", err, nerr)
+		}
+		return err
 	}
 	result.RolledBack = true
+	return nil
+}
+
+// disableNetdWithoutPackage runs `endpoint proxy disable --system` with whatever beacon.exe is left
+// after a rollback whose reinstall failed: the installed one restoreAside put back, or this running
+// one. On a PC where beacon-netd is not enabled it changes nothing.
+func (a *Applier) disableNetdWithoutPackage(ctx context.Context) error {
+	bin := a.installedWindowsBeacon()
+	if _, err := os.Stat(bin); err != nil {
+		executable := a.executable
+		if executable == nil {
+			executable = os.Executable
+		}
+		if bin, err = executable(); err == nil {
+			_, err = os.Stat(bin)
+		}
+		if err != nil {
+			return errors.New("beacon-netd may still be enabled (its CA trusted and the machine-wide proxy set) and no beacon.exe is left to disable it; reinstall Beacon and run `beacon endpoint proxy disable --system` from an elevated shell")
+		}
+	}
+	if out, err := a.runner()(ctx, bin, "endpoint", "proxy", "disable", "--system"); err != nil {
+		return fmt.Errorf("beacon-netd may still be enabled: `beacon endpoint proxy disable --system` failed: %v: %s", err, strings.TrimSpace(out))
+	}
 	return nil
 }
 
