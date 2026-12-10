@@ -1148,9 +1148,9 @@ func actionForTool(hookEvent, toolName string, toolInput, toolResponse map[strin
 			return "mcp.tool_invoked"
 		case lower == "exec":
 			return "command.executed"
-		case lower == "read":
+		case lower == "read" || lower == "grep" || lower == "glob" || lower == "find_file_by_name" || lower == "notebook_read":
 			return "file.read"
-		case lower == "edit" || lower == "write":
+		case lower == "edit" || lower == "write" || lower == "notebook_edit" || lower == "apply_patch":
 			return "file.modified"
 		}
 	}
