@@ -167,3 +167,50 @@ test('a page on another origin cannot submit perplexity_web turns', async ({
     expect(flatAttrs(record.attributes)['beacon.prompt.text']).not.toBe('What causes ocean tides?');
   }
 });
+
+// The same rule for Gemini: adapterForHost runs on the page that sent the request, so a
+// claude.ai page cannot make a request look like a gemini.google.com StreamGenerate turn.
+test('a page on another origin cannot submit gemini_web turns', async ({
+  context,
+  serviceWorker,
+  replay,
+  mockCollector,
+}) => {
+  replay.setCase({
+    site: 'gemini',
+    name: 'simple-turn',
+    conversationId: 'elsewhere',
+    prompt: 'What is the capital of France?',
+    completionPath: '/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate',
+    requestStyle: 'xhr',
+  });
+  replay.setCase({
+    site: 'claude',
+    name: 'simple-turn',
+    conversationId: BARRIER,
+    prompt: 'A later real turn',
+    completionPath: COMPLETION_PATH,
+  });
+  await seedSettings(serviceWorker, {
+    enabled: true,
+    retention: 'full',
+    endpoint: mockCollector.url,
+    sites: { claude_web: true, chatgpt_web: true, perplexity_web: true, gemini_web: true },
+  });
+
+  const page = await context.newPage();
+  await page.goto('https://claude.ai/chat?conv=elsewhere');
+  await expect(page.locator('[data-testid="assistant-message"]')).toHaveAttribute('data-complete', '1');
+
+  const barrier = await context.newPage();
+  await barrier.goto(`https://claude.ai/chat?conv=${BARRIER}`);
+  await expect
+    .poll(() => recordByAction(mockCollector.received, 'agent.response.completed'), { timeout: 10_000 })
+    .toBeTruthy();
+
+  const harnesses = mockCollector.received.map((env) => resourceAttrs(env)['beacon.harness.name']);
+  expect(harnesses).not.toContain('gemini_web');
+  for (const record of allRecords(mockCollector.received)) {
+    expect(flatAttrs(record.attributes)['beacon.prompt.text']).not.toBe('What is the capital of France?');
+  }
+});

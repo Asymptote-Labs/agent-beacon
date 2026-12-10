@@ -48,7 +48,7 @@ export function resolveSettings(stored: unknown): Settings {
 
 /** Sites added after the managed policy schema shipped. A managed install captures them only once
  *  its policy turns them on. */
-const POLICY_OPT_IN_SITES: readonly SiteName[] = ['perplexity_web'];
+const POLICY_OPT_IN_SITES: readonly SiteName[] = ['perplexity_web', 'gemini_web'];
 
 /**
  * Read policy values with the same checks a stored value gets. Chrome already

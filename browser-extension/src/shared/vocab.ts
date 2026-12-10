@@ -48,6 +48,9 @@ export function providerFor(site: SiteName): string {
       // Perplexity serves the request even when the person picked a Claude or GPT model; the
       // model it ran is gen_ai.response.model.
       return 'perplexity';
+    case 'gemini_web':
+      // OTel GenAI's provider name for the Gemini API / Gemini app.
+      return 'gcp.gemini';
   }
 }
 
