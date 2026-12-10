@@ -67,14 +67,3 @@ func devinRecordsThisHook(command string, input map[string]interface{}) bool {
 	}
 	return settingsFileRunsHook(devinUserConfigPath(), event, command, devinCLIPlatform, "devin")
 }
-
-// applyCompatHookSource tags events that arrived via a foreign hook configuration relabelled to
-// devin-cli (e.g. Devin executing ~/.claude/settings.json). Session sync's LiveCoverage checks
-// this marker so a session recorded only through Claude Code's matcher-narrowed hooks is not
-// treated as having full native Devin hook coverage.
-func applyCompatHookSource(fields map[string]interface{}) {
-	if fields == nil || declaredPlatform == "" || declaredPlatform == platformFlag || platformFlag != devinCLIPlatform {
-		return
-	}
-	fields["raw"] = mergeNested(fields["raw"], map[string]interface{}{"beacon_compat_source": declaredPlatform})
-}

@@ -53,7 +53,10 @@ func setupDevinCompatRun(t *testing.T, command string) string {
 	logPath := setupCursorCompatRun(t, "claude", command)
 	t.Setenv("DEVIN_PROJECT_DIR", "/repo")
 	t.Setenv("BEACON_DISABLE_GIT_METADATA", "1")
-	t.Cleanup(func() { duplicateDevinRun = false })
+	t.Cleanup(func() {
+		duplicateDevinRun = false
+		logging.SetCompatHookSource("")
+	})
 	return logPath
 }
 
@@ -209,12 +212,13 @@ func TestDevinPostToolUseFailureFromClaudeHooksIsNotSuppressedAndLogsToolFailed(
 	if got := leaf(event, "harness", "name"); got != devinCLIPlatform {
 		t.Fatalf("harness.name = %q, want %s", got, devinCLIPlatform)
 	}
-	if got := leaf(event, "raw", "beacon_compat_source"); got != "claude" {
-		t.Fatalf("raw.beacon_compat_source = %q, want claude", got)
+	if got := leaf(event, "harness", "compat_source"); got != "claude" {
+		t.Fatalf("harness.compat_source = %q, want claude", got)
 	}
 }
 
-// Relabelled events from Claude's hook config carry raw.beacon_compat_source so session sync's
+// Relabelled events from Claude's hook config carry harness.compat_source (stamped by the logger
+// on every event, surviving >64 KiB raw trimming and auto-share events) so session sync's
 // LiveCoverage does not treat Claude's matcher-narrowed hooks as full native Devin hook coverage.
 // Native devin-cli hook runs carry no compat marker.
 func TestDevinCompatSourceMarksRelabelledClaudeEventsOnly(t *testing.T) {
@@ -233,14 +237,14 @@ func TestDevinCompatSourceMarksRelabelledClaudeEventsOnly(t *testing.T) {
 	if got := leaf(editEvent, "event", "action"); got != "file.modified" {
 		t.Fatalf("event.action = %q, want file.modified", got)
 	}
-	if got := leaf(editEvent, "raw", "beacon_compat_source"); got != "claude" {
-		t.Fatalf("relabelled edit raw.beacon_compat_source = %q, want claude", got)
+	if got := leaf(editEvent, "harness", "compat_source"); got != "claude" {
+		t.Fatalf("relabelled edit harness.compat_source = %q, want claude", got)
 	}
 
 	nativeLog := setupCursorCompatRun(t, "devin-cli", "prompt-submit")
 	runHookWithInput(t, runPromptSubmit, devinEvent("UserPromptSubmit", "d-native", map[string]interface{}{"prompt": "hi"}))
 	nativeEvent := lastEndpointEvent(t, nativeLog)
-	if got := leaf(nativeEvent, "raw", "beacon_compat_source"); got != "" {
-		t.Fatalf("native devin-cli raw.beacon_compat_source = %q, want empty", got)
+	if got := leaf(nativeEvent, "harness", "compat_source"); got != "" {
+		t.Fatalf("native devin-cli harness.compat_source = %q, want empty", got)
 	}
 }

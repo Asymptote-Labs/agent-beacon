@@ -32,7 +32,7 @@ func TestHookCoverageReadsTheArchivesOfTheLocalView(t *testing.T) {
 
 func TestHookCoverageIgnoresCompatRelabelledEvents(t *testing.T) {
 	logPath := t.TempDir() + "/runtime.jsonl"
-	lines := `{"timestamp":"2026-05-13T16:20:40Z","event":{"action":"prompt.submitted"},"harness":{"name":"devin-cli","collection_method":"hook"},"session":{"id":"claude-only"},"content":{"hash":"h-1"},"raw":{"beacon_compat_source":"claude"}}` + "\n" +
+	lines := `{"timestamp":"2026-05-13T16:20:40Z","event":{"action":"session.share_requested"},"harness":{"name":"devin-cli","collection_method":"hook","compat_source":"claude"},"session":{"id":"claude-only"}}` + "\n" +
 		`{"timestamp":"2026-05-13T16:20:41Z","event":{"action":"prompt.submitted"},"harness":{"name":"devin-cli","collection_method":"hook"},"session":{"id":"native-devin"},"content":{"hash":"h-2"}}` + "\n"
 	if err := os.WriteFile(logPath, []byte(lines), 0o600); err != nil {
 		t.Fatal(err)

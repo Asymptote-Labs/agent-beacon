@@ -162,7 +162,6 @@ func emitHookEventWithFidelity(logger *logging.Logger, action, category, severit
 	if key := rawPayloadKey(platformFlag); key != "" {
 		fields["raw"] = mergeNested(fields["raw"], map[string]interface{}{key: input})
 	}
-	applyCompatHookSource(fields)
 	applyToolCallID(fields, input)
 	applyPromptID(fields, input)
 	applyContextSize(fields, input)

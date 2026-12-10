@@ -386,7 +386,6 @@ func recordLocalEdit(params *evaluationParams, input map[string]interface{}, log
 		fields["raw"] = mergeNested(fields["raw"], map[string]interface{}{"junie": input})
 	}
 	applyPromptID(fields, input)
-	applyCompatHookSource(fields)
 	logger.EndpointEvent("file.modified", "file", "info", "File edit observed", fields)
 }
 

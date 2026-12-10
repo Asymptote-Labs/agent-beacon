@@ -69,6 +69,11 @@ func readStdinJSON() (map[string]interface{}, error) {
 	}
 	noteAuggiePayload(input)
 	logging.SuppressEndpointEvents(duplicateCursorRun || relayedCloudRun || cursorDraftRun || duplicateCortexRun || duplicateGrokRun || duplicateDevinRun)
+	compatSource := ""
+	if declaredPlatform == "claude" && platformFlag == devinCLIPlatform {
+		compatSource = declaredPlatform
+	}
+	logging.SetCompatHookSource(compatSource)
 	return input, err
 }
 

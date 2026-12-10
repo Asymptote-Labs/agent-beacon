@@ -41,10 +41,22 @@ const (
 // its own.
 var endpointEventsSuppressed bool
 
+// compatHookSource records the foreign hook platform (e.g. "claude") when a runtime executes
+// another runtime's hook config and Beacon relabels it (such as Devin running ~/.claude/settings.json).
+// Stamped on harness.compat_source inside baseEndpointEvent so every event emitted in the process
+// (including requestShareOnce and >64 KiB events whose raw block is trimmed) carries it.
+var compatHookSource string
+
 // SuppressEndpointEvents turns endpoint event writes off (true) or back on (false) for the rest of
 // this process.
 func SuppressEndpointEvents(suppress bool) {
 	endpointEventsSuppressed = suppress
+}
+
+// SetCompatHookSource marks endpoint events emitted by this process with harness.compat_source
+// (or clears the mark when source is empty).
+func SetCompatHookSource(source string) {
+	compatHookSource = strings.TrimSpace(source)
 }
 
 // Logger provides structured JSON logging for hook events
@@ -564,6 +576,9 @@ func (l *Logger) baseEndpointEvent(action, category, severity, message, fidelity
 	// OTLP telemetry share a harness name.
 	if method := asymptoteobserve.CollectionMethodForPlatform(l.platform); method != "" {
 		harnessBlock["collection_method"] = method
+	}
+	if compatHookSource != "" {
+		harnessBlock["compat_source"] = compatHookSource
 	}
 	event := map[string]interface{}{
 		"timestamp": asymptoteobserve.FormatTimestamp(time.Now()),
