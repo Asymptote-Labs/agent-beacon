@@ -94,6 +94,16 @@ func (p proxySettings) ours() bool {
 	return p.autoEnabled && p.autoURL == PACURL()
 }
 
+// pointed reports whether Enable's settings are in place on the target: on Windows the policy and
+// LAN settings, even when a connection added since does not name the PAC file yet. Enable and
+// Disable decide by it; ours, which needs every connection, is what status reports.
+func (p proxySettings) pointed() bool {
+	if p.win != nil {
+		return p.win.pointed
+	}
+	return p.ours()
+}
+
 // prior is what Enable records about a target it is about to change.
 func (p proxySettings) prior() PriorProxy {
 	prior := PriorProxy{URL: p.autoURL, Enabled: p.autoEnabled}

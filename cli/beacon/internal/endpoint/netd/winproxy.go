@@ -144,8 +144,11 @@ type PriorValue struct {
 type windowsProxy struct {
 	// prior is every value Enable would change, as it is now.
 	prior *WindowsPrior
-	// ours says the machine-wide configuration points at beacon-netd for every account.
+	// ours says the machine-wide configuration points at beacon-netd for every account, on every
+	// connection.
 	ours bool
+	// pointed says the policy and LAN settings are Enable's, whatever the other connections hold.
+	pointed bool
 	// conflict names the other proxy configurations found, or is "".
 	conflict string
 }
@@ -280,7 +283,7 @@ func (w windowsPlatform) readProxy(target string) (proxySettings, error) {
 		return proxySettings{}, err
 	}
 	m := decodeMachine(snap)
-	p := proxySettings{win: &windowsProxy{prior: snap, ours: m.ours()}}
+	p := proxySettings{win: &windowsProxy{prior: snap, ours: m.ours(), pointed: m.pointed()}}
 	if m.connOK {
 		p.autoURL, p.autoEnabled = m.conn.AutoURL, m.conn.Flags&proxyTypeAutoURL != 0
 	}
@@ -450,18 +453,24 @@ func (w windowsPlatform) setPAC(target string) error {
 	return err
 }
 
+// pacConnection is the connection settings Enable writes in place of the recorded value v: v
+// pointed at the PAC file, or a new value pointed at it when there was none.
+func pacConnection(v PriorValue) connectionSettings {
+	c := newConnectionSettings()
+	if v.Present && v.Type == regBinary {
+		if got, err := decodeConnectionSettings(v.Data); err == nil {
+			c = got
+		}
+	}
+	return c.withPAC()
+}
+
 func (w windowsPlatform) writePAC(before *WindowsPrior) error {
 	for _, v := range before.Values {
 		if v.Key != connectionsKey {
 			continue
 		}
-		c := newConnectionSettings()
-		if v.Present && v.Type == regBinary {
-			if got, err := decodeConnectionSettings(v.Data); err == nil {
-				c = got
-			}
-		}
-		if err := w.reg.setValue(connectionsKey, v.Name, regValue{Type: regBinary, Data: c.withPAC().encode()}); err != nil {
+		if err := w.reg.setValue(connectionsKey, v.Name, regValue{Type: regBinary, Data: pacConnection(v).encode()}); err != nil {
 			return fmt.Errorf(`writing %s\%s: %w`, connectionsKey, v.Name, err)
 		}
 	}
@@ -618,8 +627,14 @@ func writtenByEnable(prior PriorValue, cur regValue) bool {
 	}
 	switch {
 	case prior.Key == connectionsKey:
+		// Every field Enable wrote, not just the PAC URL: Internet Options keeps the script URL
+		// when its box is cleared, so a proxy server set since still names the PAC file.
 		c, err := decodeConnectionSettings(cur.Data)
-		return cur.Type == regBinary && err == nil && c.AutoURL == PACURL()
+		if cur.Type != regBinary || err != nil {
+			return false
+		}
+		wrote := pacConnection(prior)
+		return c.Flags == wrote.Flags && c.Proxy == wrote.Proxy && c.Bypass == wrote.Bypass && c.AutoURL == wrote.AutoURL
 	case prior.Name == autoConfigURL:
 		return stringOf(cur.Type, cur.Data) == PACURL()
 	case prior.Name == perUserValue:
@@ -659,7 +674,7 @@ func (w windowsPlatform) clearPACURLs() error {
 	if err != nil {
 		return err
 	}
-	if decodeMachine(snap).ours() {
+	if decodeMachine(snap).pointed() {
 		return nil
 	}
 	err = w.removePAC(false)

@@ -780,6 +780,89 @@ func TestWindowsDisablePutsBackWhatEnableLeft(t *testing.T) {
 	})
 }
 
+// A dial-up or VPN connection added since Enable leaves the policy and LAN settings Enable's, so
+// Disable still puts back what Enable recorded rather than treating the machine as someone else's.
+// The connection Enable never saw keeps what it has.
+func TestWindowsDisableWithAConnectionAddedSince(t *testing.T) {
+	f := newWinFixture(t)
+	def := blobHex(t, win11Default)
+	before := f.reg.dump()
+	f.enable(t)
+	f.reg.keys[connectionsKey]["Branch VPN"] = regValue{Type: regBinary, Data: def}
+	if err := Disable(); err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Join(slices.Sorted(slices.Values(append(strings.Split(before, "\n"),
+		fmt.Sprintf(`%s\%s = %d:%x`, connectionsKey, "Branch VPN", regBinary, def)))), "\n")
+	if got := f.reg.dump(); got != want {
+		t.Fatalf("registry:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// Enabling again after the state was lost, with a connection added since, records nothing for a
+// configuration that was already beacon-netd's: the LAN settings it found are Enable's own, and
+// recording them would have Disable put the PAC file back. Disable turns it all off instead.
+func TestWindowsEnableAfterLostStateWithAConnectionAddedSince(t *testing.T) {
+	f := newWinFixture(t)
+	f.enable(t)
+	if err := os.Remove(filepath.Join(f.dir, "state.json")); err != nil {
+		t.Fatal(err)
+	}
+	f.reg.keys[connectionsKey]["Branch VPN"] = regValue{Type: regBinary, Data: blobHex(t, win11Default)}
+	f.enable(t)
+	if !f.machine(t).ours() {
+		t.Fatal("enabling again did not set up the new connection")
+	}
+	state, _ := ReadState()
+	if p := state.Services[machineTarget]; p.Windows != nil {
+		t.Fatalf("recorded %+v for a configuration that was already beacon-netd's", p)
+	}
+	if err := Disable(); err != nil {
+		t.Fatal(err)
+	}
+	m := f.machine(t)
+	if !m.perUser || m.perUserSet || m.conn.AutoURL != "" || m.autoConfig != "" {
+		t.Fatalf("after disable %+v", m)
+	}
+	for name, c := range m.others {
+		if c.AutoURL != "" || c.Flags&proxyTypeAutoURL != 0 {
+			t.Fatalf("%s still names beacon-netd: %+v", name, c)
+		}
+	}
+}
+
+// Internet Options keeps the script URL when its box is cleared, so an administrator who turns
+// beacon-netd's PAC off and sets a proxy server leaves a value that still names the PAC file. That
+// value is theirs: Disable keeps the proxy server and takes out only the leftover URL.
+func TestWindowsDisableKeepsAProxyServerSetSince(t *testing.T) {
+	f := newWinFixture(t)
+	f.enable(t)
+	c, err := decodeConnectionSettings(f.reg.keys[connectionsKey][defaultConnection].Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Counter++
+	c.Flags = proxyTypeDirect | proxyTypeProxy
+	c.Proxy = "proxy.corp.example:8080"
+	f.reg.keys[connectionsKey][defaultConnection] = regValue{Type: regBinary, Data: c.encode()}
+	if err := Disable(); err != nil {
+		t.Fatal(err)
+	}
+	got, err := decodeConnectionSettings(f.reg.keys[connectionsKey][defaultConnection].Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Proxy != c.Proxy || got.Flags&proxyTypeProxy == 0 {
+		t.Fatalf("Disable replaced the proxy server an administrator set: %+v", got)
+	}
+	if got.AutoURL != "" {
+		t.Fatalf("the PAC URL is still there: %+v", got)
+	}
+	if _, ok := f.reg.keys[policyKey][perUserValue]; ok {
+		t.Fatal("the ProxySettingsPerUser policy Enable set is still there")
+	}
+}
+
 // blobOf is a Connections value as a dump of the registry recorded it.
 func blobOf(t *testing.T, dump, name string) regValue {
 	t.Helper()

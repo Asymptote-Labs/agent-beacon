@@ -470,7 +470,7 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 	undo = append(undo, plat.clearPACURLs)
 	for _, name := range services {
 		p := current[name]
-		if _, ok := recorded[name]; !ok && p.ours() {
+		if _, ok := recorded[name]; !ok && p.pointed() {
 			// Already pointed at beacon-netd with nothing recorded about it, as after the state was
 			// lost: what it had before is unknown, so Disable turns its proxy configuration off.
 			recorded[name] = PriorProxy{}
@@ -558,7 +558,7 @@ func Disable() error {
 				}
 				continue
 			}
-			if p.ours() {
+			if p.pointed() {
 				err = plat.restorePAC(name, state.Services[name])
 			} else {
 				err = plat.restoreLeftover(name, state.Services[name])
