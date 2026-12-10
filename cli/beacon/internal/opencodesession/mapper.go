@@ -16,19 +16,29 @@ import (
 
 const Harness = "opencode"
 
+// HarnessKilo is the harness name the poll path writes for Kilo Code sessions. Kilo forked
+// OpenCode's core, so its session store has the same shape; only the attribution changes.
+const HarnessKilo = "kilo_code"
+
 type MappedEvent struct {
 	DedupID     string
 	SourceOrder int
 	Event       schema.Event
 }
 
-// MapOptions is deliberately empty: a trace is mapped whole on every read and the collector decides
-// what is new by event id. Filtering here by how far the last sweep read would reintroduce exactly
-// what that dedup exists to avoid -- see collectTrace.
-type MapOptions struct{}
+// MapOptions carries the harness a trace is mapped under. It is deliberately not a filter: a trace
+// is mapped whole on every read and the collector decides what is new by event id. Filtering here by
+// how far the last sweep read would reintroduce exactly what that dedup exists to avoid -- see
+// collectTrace. Empty means opencode.
+type MapOptions struct {
+	Harness string
+}
 
 func MapTrace(ref TraceRef, records []Record, opts MapOptions) []MappedEvent {
 	m := &mapper{ref: ref, opts: opts}
+	if m.opts.Harness == "" {
+		m.opts.Harness = Harness
+	}
 	for i := range records {
 		m.consume(records[i])
 	}
@@ -39,6 +49,28 @@ type mapper struct {
 	ref  TraceRef
 	opts MapOptions
 	out  []MappedEvent
+}
+
+// label is the word the human-readable messages name: the platform, not the canonical harness name.
+func (m *mapper) label() string {
+	if m.opts.Harness == HarnessKilo {
+		return "kilo"
+	}
+	return "opencode"
+}
+
+// rawKey is the key the raw record is nested under: "opencode" for OpenCode, "kilo" for Kilo.
+func (m *mapper) rawKey() string {
+	return m.label()
+}
+
+// eventID derives the event id under this harness's namespace, so a Kilo session and an OpenCode
+// session with the same records never share an event id.
+func (m *mapper) eventID(dedupID string) string {
+	if m.opts.Harness == HarnessKilo {
+		return eventIDWithNamespace(dedupID, kiloIDNamespace)
+	}
+	return opencodeEventID(dedupID)
 }
 
 func (m *mapper) consume(record Record) {
@@ -71,7 +103,7 @@ func (m *mapper) base(record Record, action, category string, severity schema.Se
 		Message:  message,
 		Origin:   schema.OriginLocal,
 		Harness: schema.HarnessInfo{
-			Name:             Harness,
+			Name:             m.opts.Harness,
 			CollectionMethod: schema.CollectionMethodPoll,
 		},
 	})
@@ -92,7 +124,7 @@ func (m *mapper) emitPrompt(record Record) {
 	if text == "" {
 		return
 	}
-	ev := m.base(record, "prompt.submitted", "prompt", schema.SeverityInfo, "opencode prompt submitted")
+	ev := m.base(record, "prompt.submitted", "prompt", schema.SeverityInfo, m.label()+" prompt submitted")
 	ev.Prompt = &schema.PromptInfo{Text: text}
 	ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
 	ev.GenAI = &schema.GenAIInfo{Input: &schema.GenAIInputInfo{Messages: asymptoteobserve.TextInputMessages(text)}}
@@ -109,7 +141,7 @@ func (m *mapper) emitAgentMessage(record Record) {
 	if text == "" {
 		return
 	}
-	ev := m.base(record, "agent.message", "session", schema.SeverityInfo, "opencode agent message")
+	ev := m.base(record, "agent.message", "session", schema.SeverityInfo, m.label()+" agent message")
 	ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(text)}}
 	ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultRawStringLimit)
 	m.append(record, "assistant", ev)
@@ -120,7 +152,7 @@ func (m *mapper) emitReasoning(record Record) {
 	if text == "" {
 		return
 	}
-	ev := m.base(record, "agent.reasoning", "session", schema.SeverityInfo, "opencode agent reasoning")
+	ev := m.base(record, "agent.reasoning", "session", schema.SeverityInfo, m.label()+" agent reasoning")
 	ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: []interface{}{map[string]interface{}{
 		"role": "assistant",
 		"parts": []interface{}{map[string]interface{}{
@@ -134,16 +166,16 @@ func (m *mapper) emitReasoning(record Record) {
 
 func (m *mapper) emitToolCall(record Record) {
 	name := firstNonEmpty(record.ToolName, "unknown")
-	ev := m.base(record, "tool.invoked", "tool", schema.SeverityInfo, "opencode tool invoked")
+	ev := m.base(record, "tool.invoked", "tool", schema.SeverityInfo, m.label()+" tool invoked")
 	ev.Tool = &schema.ToolInfo{Name: name}
 	applyToolCall(&ev, name, record)
-	ev.Raw = mergeRaw(ev.Raw, record.Raw)
+	ev.Raw = mergeRawFor(ev.Raw, record.Raw, m.rawKey())
 	m.append(record, "tool.call", ev)
 }
 
 func (m *mapper) emitToolResult(record Record) {
 	name := firstNonEmpty(record.ToolName, "unknown")
-	action, category, severity, message := classifyTool(name, record)
+	action, category, severity, message := m.classifyTool(name, record)
 	ev := m.base(record, action, category, severity, message)
 	ev.Tool = &schema.ToolInfo{Name: name}
 	applyToolCall(&ev, name, record)
@@ -158,20 +190,20 @@ func (m *mapper) emitToolResult(record Record) {
 	if record.Status == "error" {
 		ev.Error = &schema.ErrorInfo{Type: "tool_error"}
 	}
-	ev.Raw = mergeRaw(ev.Raw, record.Raw)
+	ev.Raw = mergeRawFor(ev.Raw, record.Raw, m.rawKey())
 	m.append(record, "tool.result", ev)
 }
 
 func (m *mapper) emitCompaction(record Record) {
-	ev := m.base(record, "session.compacting", "session", schema.SeverityInfo, "opencode compacted session history")
-	ev.Raw = mergeRaw(ev.Raw, record.Raw)
+	ev := m.base(record, "session.compacting", "session", schema.SeverityInfo, m.label()+" compacted session history")
+	ev.Raw = mergeRawFor(ev.Raw, record.Raw, m.rawKey())
 	m.append(record, "compaction", ev)
 }
 
 func (m *mapper) emitError(record Record) {
-	ev := m.base(record, "session.error", "session", schema.SeverityHigh, "opencode session error")
+	ev := m.base(record, "session.error", "session", schema.SeverityHigh, m.label()+" session error")
 	ev.Error = &schema.ErrorInfo{Type: firstNonEmpty(record.Content, "session_error")}
-	ev.Raw = mergeRaw(ev.Raw, record.Raw)
+	ev.Raw = mergeRawFor(ev.Raw, record.Raw, m.rawKey())
 	m.append(record, "error", ev)
 }
 
@@ -206,7 +238,7 @@ func (m *mapper) emitUsage(record Record) {
 	if usage.InputTokens == nil && usage.OutputTokens == nil && usage.Reasoning == nil && usage.CacheRead == nil && usage.CacheCreation == nil && usage.CostUSD == nil {
 		return
 	}
-	ev := m.base(record, "token.usage", "metric", schema.SeverityInfo, "opencode token usage")
+	ev := m.base(record, "token.usage", "metric", schema.SeverityInfo, m.label()+" token usage")
 	ev.GenAI = &schema.GenAIInfo{Usage: usage}
 	m.append(record, "usage", ev)
 }
@@ -243,23 +275,24 @@ func (u TokenUsage) outputTokens() int64 {
 	return u.Output
 }
 
-func classifyTool(name string, record Record) (action, category string, severity schema.Severity, message string) {
+func (m *mapper) classifyTool(name string, record Record) (action, category string, severity schema.Severity, message string) {
 	lower := strings.ToLower(strings.TrimSpace(name))
+	label := m.label()
 	switch {
 	case toolNameHasToken(lower, "mcp"):
-		return "mcp.tool_invoked", "mcp", schema.SeverityInfo, "opencode MCP tool invoked"
+		return "mcp.tool_invoked", "mcp", schema.SeverityInfo, label + " MCP tool invoked"
 	case toolNameHasToken(lower, "bash") || toolNameHasToken(lower, "shell") || toolNameHasToken(lower, "terminal") || lower == "powershell":
-		return "command.executed", "command", schema.SeverityInfo, "opencode command executed"
+		return "command.executed", "command", schema.SeverityInfo, label + " command executed"
 	case toolNameHasToken(lower, "read") || toolNameHasToken(lower, "view") || toolNameHasToken(lower, "list") || toolNameHasToken(lower, "grep") || toolNameHasToken(lower, "glob"):
-		return "file.read", "file", schema.SeverityInfo, "opencode file read"
+		return "file.read", "file", schema.SeverityInfo, label + " file read"
 	case toolNameHasToken(lower, "write") || toolNameHasToken(lower, "create"):
-		return "file.created", "file", schema.SeverityInfo, "opencode file created"
+		return "file.created", "file", schema.SeverityInfo, label + " file created"
 	case toolNameHasToken(lower, "edit") || toolNameHasToken(lower, "patch") || lower == "applypatch" || lower == "multiedit":
-		return "file.modified", "file", schema.SeverityInfo, "opencode file modified"
+		return "file.modified", "file", schema.SeverityInfo, label + " file modified"
 	case record.Status == "error":
-		return "tool.failed", "tool", schema.SeverityHigh, "opencode tool failed"
+		return "tool.failed", "tool", schema.SeverityHigh, label + " tool failed"
 	default:
-		return "tool.completed", "tool", schema.SeverityInfo, "opencode tool completed"
+		return "tool.completed", "tool", schema.SeverityInfo, label + " tool completed"
 	}
 }
 
@@ -365,7 +398,7 @@ func classifyFileOperation(name string) string {
 // a tool call beside its invocation.
 func (m *mapper) append(record Record, suffix string, ev schema.Event) {
 	dedupID := fmt.Sprintf("%s:%s:%s:%s", m.ref.Kind, m.ref.ID, record.NativeID, suffix)
-	ev.Event.ID = opencodeEventID(dedupID)
+	ev.Event.ID = m.eventID(dedupID)
 	m.out = append(m.out, MappedEvent{DedupID: dedupID, SourceOrder: record.Order, Event: ev})
 }
 
@@ -375,8 +408,20 @@ var opencodeIDNamespace = [16]byte{
 }
 
 func opencodeEventID(dedupID string) string {
+	return eventIDWithNamespace(dedupID, opencodeIDNamespace)
+}
+
+// kiloIDNamespace is the event-id namespace for Kilo Code sessions: distinct from OpenCode's, so
+// a Kilo session and an OpenCode session holding the same records never share an event id and the
+// collector never mistakes one for the other.
+var kiloIDNamespace = [16]byte{
+	0xbb, 0xb5, 0x2e, 0xc1, 0x31, 0x09, 0x4b, 0xbe,
+	0xb5, 0x8e, 0x84, 0x61, 0x13, 0x22, 0x4f, 0x0f,
+}
+
+func eventIDWithNamespace(dedupID string, namespace [16]byte) string {
 	digest := sha1.New()
-	digest.Write(opencodeIDNamespace[:])
+	digest.Write(namespace[:])
 	io.WriteString(digest, dedupID)
 	var id [16]byte
 	copy(id[:], digest.Sum(nil))
@@ -398,21 +443,21 @@ func toolNameHasToken(name, token string) bool {
 	return false
 }
 
-func mergeRaw(existing map[string]interface{}, fields map[string]interface{}) map[string]interface{} {
+func mergeRawFor(existing map[string]interface{}, fields map[string]interface{}, key string) map[string]interface{} {
 	if len(fields) == 0 {
 		return existing
 	}
 	if existing == nil {
 		existing = map[string]interface{}{}
 	}
-	nested, ok := existing["opencode"].(map[string]interface{})
+	nested, ok := existing[key].(map[string]interface{})
 	if !ok {
 		nested = map[string]interface{}{}
 	}
-	for key, value := range fields {
-		nested[key] = value
+	for k, value := range fields {
+		nested[k] = value
 	}
-	existing["opencode"] = nested
+	existing[key] = nested
 	return existing
 }
 

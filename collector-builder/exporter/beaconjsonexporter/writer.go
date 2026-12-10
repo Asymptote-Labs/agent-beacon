@@ -57,12 +57,12 @@ func (w jsonlWriter) sanitize(event beaconEvent) beaconEvent {
 	return event
 }
 
-// A claude.ai or chatgpt.com answer is what a browser chat event is about, and most run past the
+// A claude.ai, chatgpt.com, perplexity.ai or gemini.google.com answer is what a browser chat event is about, and most run past the
 // 2 KB raw-attribute limit the rest of gen_ai keeps, so the log keeps up to 16 KB of it. A coding
 // agent's reply rarely needs more, and its OTLP gen_ai fields can carry whole message histories.
 const browserResponseStringLimit = 16 * 1024
 
-var browserChatHarnesses = map[string]bool{"claude_web": true, "chatgpt_web": true}
+var browserChatHarnesses = map[string]bool{"claude_web": true, "chatgpt_web": true, "perplexity_web": true, "gemini_web": true}
 
 // withoutRawAnswer is raw without the answer's copy in its attributes: the answer is in
 // gen_ai.output.messages already, so the raw copy would only add its first 2 KB to the line again.

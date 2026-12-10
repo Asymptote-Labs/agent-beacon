@@ -1,0 +1,12 @@
+{
+  "event": "PostToolUse",
+  "hook_event_name": "PostToolUse",
+  "session_id": "crush-sess-1",
+  "cwd": "/repo",
+  "tool_name": "bash",
+  "tool_input": {
+    "command": "echo 'build ok'; echo 'Exit code 3'"
+  },
+  "tool_use_id": "call_2",
+  "tool_response": "build ok\nExit code 3\n\n\n<cwd>/repo</cwd>"
+}

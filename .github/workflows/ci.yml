@@ -723,6 +723,8 @@ jobs:
       BEACON_SMOKE_REGISTRY: ghcr.io/asymptote-labs
     steps:
       - uses: actions/checkout@v7
+      - name: Check package install settings across platforms
+        run: python3 packaging/test-install-settings-parity.py
       # Not fatal: without a login the pull fails and image.sh builds the image itself.
       - name: Log in to GHCR
         run: echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin || echo "::warning::GHCR login failed; the smoke image will be built locally"

@@ -23,7 +23,9 @@
       "type": "object",
       "properties": {
         "claude_web": { "title": "claude.ai", "type": "boolean" },
-        "chatgpt_web": { "title": "chatgpt.com", "type": "boolean" }
+        "chatgpt_web": { "title": "chatgpt.com", "type": "boolean" },
+        "perplexity_web": { "title": "perplexity.ai", "type": "boolean" },
+        "gemini_web": { "title": "gemini.google.com", "type": "boolean" }
       }
     }
   }

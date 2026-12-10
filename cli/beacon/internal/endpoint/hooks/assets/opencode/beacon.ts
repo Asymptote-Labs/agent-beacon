@@ -63,10 +63,56 @@ async function debugLog(client, message, extra) {
   }
 }
 
+// node:child_process equivalent of sendToBeacon for runtimes without Bun: Kilo may
+// load plugins under Node, where Bun.spawn does not exist. Same contract: a 2s
+// timeout, errors swallowed, and never anything that blocks the agent's tool calls.
+async function sendToBeaconWithNode(client, payload) {
+  let childProcess
+  try {
+    childProcess = await import("node:child_process")
+  } catch {
+    return
+  }
+  try {
+    await new Promise((resolve) => {
+      const proc = childProcess.spawn("/bin/sh", ["-lc", beaconCommand], {
+        stdio: ["pipe", "ignore", "ignore"],
+      })
+      const timer = setTimeout(() => {
+        proc.kill()
+        resolve()
+      }, sendTimeoutMs)
+      proc.on("error", () => {
+        clearTimeout(timer)
+        resolve()
+      })
+      proc.on("close", () => {
+        clearTimeout(timer)
+        resolve()
+      })
+      proc.stdin.on("error", () => {})
+      proc.stdin.write(JSON.stringify(payload))
+      proc.stdin.end()
+    })
+  } catch (err) {
+    await debugLog(client, "Beacon hook command failed", {
+      error: err instanceof Error ? err.message : String(err),
+      type: payload?.type,
+    })
+    // Beacon telemetry must never interrupt the agent's execution.
+  }
+}
+
 async function sendToBeacon(client, payload) {
   const testSender = globalThis[Symbol.for("beacon.opencode.testSender")]
   if (typeof testSender === "function") {
     await testSender(payload)
+    return
+  }
+  // Kilo may load this plugin under Node rather than Bun, where Bun.spawn does not
+  // exist. Fall back to node:child_process so the same file works in both runtimes.
+  if (typeof Bun === "undefined") {
+    await sendToBeaconWithNode(client, payload)
     return
   }
   let proc

@@ -702,7 +702,7 @@ func listJSON[T any](s *Store, query Query, selectSQL string, args []interface{}
 		wantTags = nil
 	}
 	filter := strings.TrimSpace(query.Q) != "" || len(wantTags) > 0
-	selectSQL += ` ORDER BY updated_at DESC`
+	selectSQL += ` ORDER BY updated_at DESC, id ASC`
 	if !filter {
 		selectSQL += ` LIMIT ? OFFSET ?`
 		args = append(args, limit, skip)

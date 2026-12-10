@@ -127,6 +127,61 @@ func TestEndpointEventPrefersCloudUserHash(t *testing.T) {
 	}
 }
 
+// An agent Orca launched names Orca as its user agent on every hook event, and nothing else of
+// Orca's environment, which holds tokens, reaches the event.
+func TestEndpointEventNamesOrcaAsUserAgent(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
+	t.Setenv("TERM_PROGRAM", "Orca")
+	t.Setenv("TERM_PROGRAM_VERSION", "1.4.2")
+	t.Setenv("ORCA_APP_VERSION", "1.5.0")
+	t.Setenv("ORCA_AGENT_HOOK_TOKEN", "orca-hook-secret")
+
+	logger := NewLoggerForPlatform("session-start", "claude")
+	if err := logger.EndpointEvent("session.started", "session", "info", "Session started", nil); err != nil {
+		t.Fatalf("EndpointEvent returned error: %v", err)
+	}
+	event := decodeSingleEndpointEvent(t, logPath)
+	if name, _ := nestedString(t, event, "user_agent", "name"); name != "Orca" {
+		t.Fatalf("user_agent.name = %q, want Orca", name)
+	}
+	if version, _ := nestedString(t, event, "user_agent", "version"); version != "1.5.0" {
+		t.Fatalf("user_agent.version = %q, want 1.5.0", version)
+	}
+	if harness, _ := nestedString(t, event, "harness", "name"); harness != "claude_code" {
+		t.Fatalf("harness.name = %q, want claude_code", harness)
+	}
+	if data, _ := os.ReadFile(logPath); strings.Contains(string(data), "orca-hook-secret") {
+		t.Fatalf("event carries Orca's hook token: %s", data)
+	}
+
+	// A user_agent the caller reports wins over the environment's.
+	if err := os.Remove(logPath); err != nil {
+		t.Fatal(err)
+	}
+	fields := map[string]interface{}{"user_agent": map[string]interface{}{"name": "Brave"}}
+	if err := logger.EndpointEvent("session.started", "session", "info", "Session started", fields); err != nil {
+		t.Fatalf("EndpointEvent returned error: %v", err)
+	}
+	if name, _ := nestedString(t, decodeSingleEndpointEvent(t, logPath), "user_agent", "name"); name != "Brave" {
+		t.Fatalf("user_agent.name = %q, want the caller's Brave", name)
+	}
+}
+
+func TestEndpointEventHasNoUserAgentOutsideOrca(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	t.Setenv("BEACON_ENDPOINT_LOG", logPath)
+	t.Setenv("TERM_PROGRAM", "iTerm.app")
+
+	logger := NewLoggerForPlatform("session-start", "claude")
+	if err := logger.EndpointEvent("session.started", "session", "info", "Session started", nil); err != nil {
+		t.Fatalf("EndpointEvent returned error: %v", err)
+	}
+	if agent, ok := decodeSingleEndpointEvent(t, logPath)["user_agent"]; ok {
+		t.Fatalf("user_agent = %#v outside Orca, want none", agent)
+	}
+}
+
 func TestEndpointEventDoesNotInventCloudRunID(t *testing.T) {
 	dir := t.TempDir()
 	logPath := filepath.Join(dir, "runtime.jsonl")

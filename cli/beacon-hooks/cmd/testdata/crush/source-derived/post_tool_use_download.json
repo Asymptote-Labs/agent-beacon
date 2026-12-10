@@ -1,0 +1,10 @@
+{
+  "event": "PostToolUse",
+  "hook_event_name": "PostToolUse",
+  "session_id": "crush-sess-1",
+  "cwd": "/repo",
+  "tool_name": "download",
+  "tool_input": {"url":"https://example.com/a.tgz","file_path":"a.tgz"},
+  "tool_use_id": "call_4",
+  "tool_response": "done"
+}

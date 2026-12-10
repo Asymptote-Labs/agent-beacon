@@ -260,6 +260,14 @@ type EnableResult struct {
 	Skipped []string
 }
 
+// CARenewal is how long before its CA expires that enable replaces it, and doctor says so.
+const CARenewal = 30 * 24 * time.Hour
+
+// CAExpiring reports whether ca expires within CARenewal. A CA with no recorded expiry is not.
+func CAExpiring(ca CA) bool {
+	return !ca.NotAfter.IsZero() && ca.NotAfter.Sub(now()) < CARenewal
+}
+
 // Enable installs and starts beacon-netd and points the Mac's network services at it. A failure
 // undoes what was done, so the Mac is left as it was. Enabling again keeps what the first Enable
 // recorded about each service.
@@ -360,9 +368,10 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 	}
 	// The CA can sign for exactly its apps' hosts, so a CA on disk for other hosts is replaced: one
 	// an enable made for other apps, one a disable that did not finish left, or one whose state is
-	// gone, whose hosts are unknown.
+	// gone, whose hosts are unknown. One that expires within CARenewal is replaced too, so enabling
+	// again renews it and keeps the recorded apps, which a disable would forget.
 	_, caErr := os.Stat(caDir)
-	rotate := caErr == nil && (prior.CA.SHA1 == "" || !slices.Equal(HostsFor(apps), HostsFor(recordedApps(prior))))
+	rotate := caErr == nil && (prior.CA.SHA1 == "" || !slices.Equal(HostsFor(apps), HostsFor(recordedApps(prior))) || CAExpiring(prior.CA))
 	oldSHA1 := prior.CA.SHA1
 	if rotate {
 		// Keep the running daemon's CA and settings until the new ones work: a failure puts them

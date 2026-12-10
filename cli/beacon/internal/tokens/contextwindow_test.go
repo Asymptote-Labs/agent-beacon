@@ -30,6 +30,25 @@ func TestContextWindowMatchesModelVariants(t *testing.T) {
 	}
 }
 
+func TestContextWindowMatchesOpenAIGPT6Replacements(t *testing.T) {
+	for _, model := range []string{
+		"gpt-6.2-sol",
+		"gpt-6.1-terra",
+		"gpt-6-luna",
+		"openai/gpt-6.1-terra",
+		"gpt-6-luna-2026-11-01",
+	} {
+		got, known := ContextWindow(model)
+		if !known || got != 1050000 {
+			t.Errorf("ContextWindow(%q) = %d/%v, want 1050000/true", model, got, known)
+		}
+	}
+
+	if got, known := ContextWindow("gpt-6-astra"); known {
+		t.Errorf("ContextWindow(%q) = %d/true, want unknown", "gpt-6-astra", got)
+	}
+}
+
 // Sonnet 4.5 (200K) and Sonnet 5 (1M) differ by one character in a position that a
 // careless prefix rule gets wrong, and getting it wrong is invisible: the ratio still
 // renders, just against the wrong denominator.

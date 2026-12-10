@@ -159,6 +159,22 @@ func TestRootsAddClaudeOnlyWhenClaudeIsSetUp(t *testing.T) {
 	}
 }
 
+// From a pane on an account Orca manages, skills go to the user's own Claude directory, not the
+// profile copy Orca rebuilds (CLAUDE_CONFIG_DIR = ORCA_CLAUDE_INJECTED_CONFIG_DIR).
+func TestRootsPassOverOrcasProfile(t *testing.T) {
+	home := t.TempDir()
+	profile := t.TempDir()
+	t.Setenv("CLAUDE_CONFIG_DIR", profile)
+	t.Setenv("ORCA_CLAUDE_INJECTED_CONFIG_DIR", profile)
+	t.Setenv("ORCA_CLAUDE_USER_CONFIG_DIR", "")
+	if err := os.Mkdir(filepath.Join(home, ".claude"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if roots := Roots(home); len(roots) != 2 || roots[1] != filepath.Join(home, ".claude", "skills") {
+		t.Fatalf("roots = %v", roots)
+	}
+}
+
 func TestManagedReadsOnlyARegularMarker(t *testing.T) {
 	root := t.TempDir()
 	for _, r := range Install([]string{root}) {

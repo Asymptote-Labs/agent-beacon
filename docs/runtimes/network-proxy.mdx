@@ -226,7 +226,7 @@ This puts back each network service's proxy configuration as `enable` found it, 
 - **No token usage.** The apps' chat traffic carries no token counts.
 - **The browser extension.** If the [browser extension](/runtimes/browser-extension) also records claude.ai or chatgpt.com, a turn can be recorded twice, once with collection method `otlp` and once with `proxy`. Use one of them for each site.
 - **Another proxy.** A Mac whose network services already use a proxy or PAC file cannot use `beacon-netd` yet.
-- **The certificate authority lasts two years.** `beacon endpoint doctor` warns 30 days before it expires. Disable and enable `beacon-netd` to make a new one.
+- **The certificate authority lasts two years.** `beacon endpoint doctor` warns 30 days before it expires. Run `sudo beacon endpoint proxy enable --system` again to make a new one: from 30 days before expiry, enabling again replaces the certificate authority and keeps the apps you chose.
 
 ## Troubleshooting
 
@@ -241,7 +241,7 @@ beacon endpoint doctor --system
 | `beacon-netd is enabled but not answering` | `sudo beacon endpoint repair --system` |
 | `beacon-netd's certificate authority is no longer trusted` | `sudo beacon endpoint proxy enable --system` |
 | `these network services no longer use beacon-netd` | `sudo beacon endpoint proxy enable --system` |
-| `beacon-netd's certificate authority expires on ...` | `sudo beacon endpoint proxy disable --system && sudo beacon endpoint proxy enable --system` |
+| `beacon-netd's certificate authority expires on ...` | `sudo beacon endpoint proxy enable --system` |
 | `beacon-netd is off, but its last disable could not put back every proxy setting` | `sudo beacon endpoint proxy disable --system` |
 
 Changing trust or proxy settings affects every account on the Mac, so doctor never does it itself, including with `--fix`. Running `enable` again is safe: it keeps the apps and what it recorded the first time about each network service, so `disable` still puts back the original settings.

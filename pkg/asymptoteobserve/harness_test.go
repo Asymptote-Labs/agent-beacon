@@ -12,6 +12,10 @@ func TestHarnessSpellingsConvergeOnCanonicalNames(t *testing.T) {
 	for want, spellings := range map[string][]string{
 		"claude_code": {"claude", "claude-code"},
 		"claude_web":  {"claude.ai", "claude_web"}, // ordered before the generic claude rule
+		// The perplexity.ai chat surface. Bare "perplexity" and "comet" are not it (below).
+		"perplexity_web": {"perplexity_web", "perplexity-web", "perplexity.ai", "www.perplexity.ai", "Perplexity.ai"},
+		// The gemini.google.com chat surface, ordered before the generic gemini_cli rule.
+		"gemini_web": {"gemini_web", "gemini-web", "gemini.google.com", "Gemini.google.com"},
 		// The desktop chat apps, named by beacon-netd; ordered before the generic claude and
 		// chatgpt rules.
 		"claude_desktop":  {"claude_desktop", "claude-desktop", "Claude Desktop"},
@@ -34,7 +38,10 @@ func TestHarnessSpellingsConvergeOnCanonicalNames(t *testing.T) {
 		"prime_agent": {"prime", "prime_agent", "prime-agent", "Prime Agent", "primeagent", "prime_cli", "prime-cli", "prime cli", "prime-intellect", "Prime Intellect"},
 		"omo_senpi":   {"omo", "omo_senpi", "omo-senpi", "Omo Senpi", "omo senpi"},
 		"vercel_fx":   {"fx", "fx_cli", "fx-cli", "fx cli", "fx.sh", "vercel_fx", "vercel-fx", "Vercel FX", "vercel fx cli", "fx_agent", "fx-agent"},
-		"muse_code":   {"muse", "muse_code", "muse-code", "Muse Code", "musecode", "muse_cli", "muse-cli", "Muse CLI"},
+		"zed_agent":   {"zed", "Zed", "ZED", "zed_agent", "zed-agent", "zed agent", "Zed Agent", "zedagent", "zed_cli", "zed-cli", "zed cli", "zed-industries/zed", "zed_industries/zed"},
+		"warp": {"warp", "Warp", "warp_terminal", "warp-terminal", "Warp Terminal", "warp_agent", "warp-agent", "Warp Agent",
+			"warp_cli", "warp-cli", "Warp CLI", "warp.dev", "warpdotdev"},
+		"muse_code": {"muse", "muse_code", "muse-code", "Muse Code", "musecode", "muse_cli", "muse-cli", "Muse CLI"},
 		"openhands": {"openhands", "open_hands", "open-hands", "Open Hands", "openhands_cli", "openhands-cli", "OpenHands CLI",
 			"openhands_agent", "openhands-agent", "OpenHands Agent", "openhands.dev"},
 		"grok_bot": {"grok_bot", "grok-bot", "Grok Bot", "grokbot", "grok_bot_desktop", "grok-bot-desktop", "cursor.grok_bot",
@@ -58,13 +65,20 @@ func TestHarnessSpellingsConvergeOnCanonicalNames(t *testing.T) {
 		// junie is the binary and the --platform value Beacon's installer writes.
 		"junie_cli": {"junie", "Junie", "junie_cli", "junie-cli", "Junie CLI", "juniecli", "jetbrains_junie", "jetbrains-junie",
 			"JetBrains Junie", "@jetbrains/junie", "jetbrains/junie"},
+		// crush is the binary and the --platform value Beacon's installer writes.
+		"crush": {"crush", "Crush", "CRUSH", "charm-crush", "charm_crush", "Charm Crush", "charmbracelet/crush",
+			"github.com/charmbracelet/crush"},
 		// Harness² writes its own name with a superscript; the session collector writes harness2.
 		"harness2": {"harness2", "Harness2", "Harness²", "harness^2", "harness_2", "harness-2", "Harness 2", "harness2_cli",
 			"harness2-cli", "google-research/harness2", "google_research/harness2", "google_harness2", "google-harness2"},
 		// @sourcegraph/amp is the old npm name; @ampcode/cli replaced it.
 		"amp": {"amp", "Amp", "AMP", "amp_cli", "amp-cli", "Amp CLI", "ampcode", "AmpCode", "amp_code", "amp-code", "Amp Code",
 			"sourcegraph_amp", "sourcegraph-amp", "Sourcegraph Amp", "@sourcegraph/amp", "@ampcode/cli", "ampcode/cli"},
-		"": {"", "   ", "\t"},
+		// Kilo Code forked OpenCode's core, but its OTLP exporter sets service.name to
+		// "opencode", so "opencode" must keep mapping to itself (see
+		// TestUnrecognizedNamesArePreserved) and never onto Kilo.
+		"kilo_code": {"kilo", "kilo_code", "kilo-code", "Kilo Code", "kilocode"},
+		"":          {"", "   ", "\t"},
 	} {
 		for _, in := range spellings {
 			if got := NormalizeHarnessName(in); got != want {
@@ -80,7 +94,7 @@ func TestCodexSurfaceNamesOnlyTheDesktopAppDesktop(t *testing.T) {
 	for want, originators := range map[string][]string{
 		"codex_desktop": {"Codex_Desktop", "Codex Desktop", "codex_desktop", "codex-desktop"},
 		"codex_cli": {"codex-tui", "codex_exec", "codex_cli_rs", "codex-cli", "codex_vscode", "codex_sdk_ts",
-			"codex_mcp_server", "codex-app-server-sdk", "other", ""},
+			"codex_mcp_server", "codex-app-server-sdk", "other", "", "orca_desktop", " Orca_Desktop "},
 	} {
 		for _, originator := range originators {
 			if got := CodexSurface(originator); got != want {
@@ -104,9 +118,9 @@ func TestCodexSurfaceNamesOnlyTheDesktopAppDesktop(t *testing.T) {
 func TestCanonicalNamesAreStableUnderRenormalization(t *testing.T) {
 	for _, canonical := range []string{
 		"claude_code", "codex_cli", "codex_desktop", "gemini_cli", "antigravity_cli", "vscode_copilot",
-		"copilot_cli", "claude_web", "chatgpt_web", "claude_desktop", "chatgpt_desktop", "claude_cowork", "claude_agent_sdk",
+		"copilot_cli", "claude_web", "chatgpt_web", "perplexity_web", "gemini_web", "claude_desktop", "chatgpt_desktop", "claude_cowork", "claude_agent_sdk",
 		"openclaw_gateway", "pi_cli", "omp", "cline", "qwen_code", "prime_agent", "omo_senpi", "vercel_fx",
-		"muse_code", "openhands", "grok_bot", "kiro", "goose", "deepseek_harness", "kimi_code", "auggie", "cortex_code", "junie_cli", "harness2", "amp", "granola",
+		"muse_code", "openhands", "grok_bot", "kiro", "goose", "deepseek_harness", "kimi_code", "auggie", "cortex_code", "junie_cli", "harness2", "amp", "warp", "kilo_code", "zed_agent", "granola",
 	} {
 		if got := NormalizeHarnessName(canonical); got != canonical {
 			t.Errorf("NormalizeHarnessName(%q) = %q; a canonical name must survive being normalized again", canonical, got)
@@ -126,6 +140,7 @@ func TestUnrecognizedNamesArePreserved(t *testing.T) {
 		".clinerules", "clinerules-sync", "decline-bot",
 		"qwen3-coder-plus", "qwen-max", "qwen2.5-coder-32b-instruct",
 		"fxagent", "sfx", "myfx-cli", "fx-runner",
+		"timewarp", "warp-drive", "warpgate", "oz",
 	} {
 		if got := NormalizeHarnessName(name); got != name {
 			t.Errorf("NormalizeHarnessName(%q) = %q, want it preserved", name, got)
@@ -166,6 +181,9 @@ func TestLookalikeNamesAreNotAttributedToTheHarness(t *testing.T) {
 		// JetBrains ships other AI products; only the Junie agent is this harness.
 		"junie_cli": {"jetbrains", "JetBrains AI Assistant", "jetbrains_ai_assistant", "mellum", "mcp_ijembedded_xdebug_control_session",
 			"~/.junie", "JUNIE_HOME", ".junie/config.json", "junie-agent-sandbox", "junior"},
+		// Charm ships other tools, and "crush" is an ordinary word; only the agent is this harness.
+		"crush": {"charm", "charmbracelet", "charmbracelet/bubbletea", "glow", "mods", "crushed", "crush.db",
+			"~/.config/crush", "CRUSH_GLOBAL_CONFIG", "candy-crush", "crushftp"},
 		// Harness (harness.io) is a CI/CD product with its own CLI, and "harness" is the generic word
 		// for the code around a model. Harness² drives OpenCode and Codex, which keep their own names.
 		"harness2": {"harness", "Harness", "harness.io", "harness-cli", "harness_cli", "harness-delegate", "harness_ci",
@@ -173,11 +191,27 @@ func TestLookalikeNamesAreNotAttributedToTheHarness(t *testing.T) {
 		// Three letters live inside many words, so only the exact spellings are Amp.
 		"amp": {"ampere", "amplify", "camp", "example", "timestamp", "champion", "amp_server", "amp-worker", "amps",
 			"ampcode.com", "@ampcode/plugin", "@ampcode/sdk", "sourcegraph", "cody", "google_amp", "~/.config/amp"},
+		// "kilo" is a unit prefix; only the exact spellings are Kilo Code.
+		"kilo_code": {"kilogram", "kilograms", "kilobyte", "kilobytes", "kilometer", "kilometers", "kilowatt", "kilo-"},
+		// "zed" sits inside many words and could be a model id; only the exact spellings are Zed's
+		// built-in agent. An agent Zed runs over the Agent Client Protocol keeps its own name.
+		"zed_agent": {"zedboard", "bzed", "razed", "dozed", "buzzed", "seized", "customized", "zedekiah",
+			"zed-coder", "zed-lm", "zed-lm-7b", "zed_industries", "gazed", "zedillo"},
 	} {
 		for _, name := range names {
 			if got := NormalizeHarnessName(name); got == harness {
 				t.Errorf("NormalizeHarnessName(%q) = %q; a lookalike must not be reported as that harness", name, got)
 			}
+		}
+	}
+}
+
+// Bare "perplexity" names the company and "comet" its browser, whose own assistant is #395's
+// question; neither is the perplexity.ai chat surface, so neither becomes perplexity_web.
+func TestPerplexityCompanyAndBrowserAreNotTheChatSurface(t *testing.T) {
+	for _, name := range []string{"perplexity", "comet"} {
+		if got := NormalizeHarnessName(name); got != name {
+			t.Errorf("NormalizeHarnessName(%q) = %q, want it unchanged", name, got)
 		}
 	}
 }

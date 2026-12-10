@@ -12,6 +12,7 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/atomicfile"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/brewpath"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/claudesession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/codexsession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/asymptote"
 	endpointcollector "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/collector"
@@ -178,6 +179,9 @@ func reconcileInventoryJobWith(job service.ScheduledJob, opts InventoryJobOption
 //   - CLINE_DIR is used whenever it is non-empty after trimming, as Cline uses it.
 //   - GEMINI_CLI_HOME is used whenever it is non-empty, as Gemini CLI uses it.
 //   - CLAUDE_CONFIG_DIR is used whenever it is non-empty after trimming, as Claude Code uses it.
+//   - Neither is recorded when it is the home Orca sets in its panes for an account it manages,
+//     which Orca rebuilds from the user's own (claudesession.InstallConfigDir,
+//     codexsession.InstallHomeDir): Orca's CLAUDE_CONFIG_DIR records the one it replaced, if any.
 //   - The rest are recorded whenever they are set, even to an empty value, because Oh My Pi's
 //     OMP_PROFILE and OMO's agent-directory overrides treat a set-but-empty variable differently
 //     from an unset one. See inventoryJobPathValue for how a path is recorded.
@@ -193,7 +197,7 @@ func inventoryJobEnv(userMode bool) map[string]string {
 	}
 	env := map[string]string{}
 	if os.Getenv("CODEX_HOME") != "" {
-		if dir, err := codexsession.HomeDir(""); err == nil {
+		if dir, orca, err := codexsession.InstallHomeDir(""); err == nil && !orca {
 			env["CODEX_HOME"] = dir
 		}
 	}
@@ -213,13 +217,18 @@ func inventoryJobEnv(userMode bool) map[string]string {
 			env["GEMINI_CLI_HOME"] = dir
 		}
 	}
-	if value := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); value != "" {
+	if value, _ := claudesession.InstallConfigDir(""); value != "" {
 		if dir, err := filepath.Abs(value); err == nil {
 			env["CLAUDE_CONFIG_DIR"] = dir
 		}
 	}
 	for _, name := range inventoryJobPathEnv {
 		if value, ok := os.LookupEnv(name); ok {
+			if inventoryJobAbsoluteOnlyEnv[name] && !filepath.IsAbs(value) {
+				// The runtime ignores this value, so recording it made absolute would send
+				// the scan to a directory the installer never wrote.
+				continue
+			}
 			env[name] = inventoryJobPathValue(value)
 		}
 	}
@@ -246,23 +255,32 @@ func inventoryJobEnv(userMode bool) map[string]string {
 // *PathForHome resolvers it calls), beyond the ones inventoryJobEnv resolves itself.
 var inventoryJobPathEnv = []string{
 	"KIRO_HOME",
+	"GOOSE_PATH_ROOT",
 	"KIMI_CODE_HOME",
 	"CORTEX_HOME",    // Cortex Code's hooks.json
 	"SNOWFLAKE_HOME", // Cortex Code, when CORTEX_HOME is unset
 	"AUGGIE_CODING_AGENT_DIR",
 	"AUGMENT_CACHE_DIR",
 	"JUNIE_HOME",
+	"CRUSH_GLOBAL_CONFIG",
+	"CRUSH_GLOBAL_DATA",
 	"DSH_HOME",
 	"OH_PERSISTENCE_DIR",
 	"OPENCLAW_STATE_DIR",
 	"XDG_CONFIG_HOME",              // Amp, Muse, OpenCode, and VS Code on Linux
 	"OPENCODE_CONFIG_DIR",          // OpenCode
+	"KILO_CONFIG_DIR",              // Kilo Code
 	"PI_CODING_AGENT_DIR",          // Pi, Oh My Pi's default profile, and OMO's last fallback
 	"OMO_CODING_AGENT_DIR",         // OMO
 	"SENPI_CODING_AGENT_DIR",       // OMO's legacy name
 	"PRIME_AGENT_CODING_AGENT_DIR", // Prime Agent
 	"QWEN_HOME",                    // Qwen Code
 }
+
+// inventoryJobAbsoluteOnlyEnv are the inventoryJobPathEnv variables whose runtime uses them only
+// when they hold an absolute path and otherwise falls back to its default directory: goose ignores
+// a relative GOOSE_PATH_ROOT. A relative value is not recorded, so the job resolves the default too.
+var inventoryJobAbsoluteOnlyEnv = map[string]bool{"GOOSE_PATH_ROOT": true}
 
 // inventoryJobNameEnv are the variables the inventory scan reads as names rather than paths, so
 // they are recorded exactly as set: Oh My Pi's config directory name under the home directory and
@@ -1732,6 +1750,8 @@ func configureHarnesses(cfg endpointconfig.Config) ([]string, error) {
 			paths = append(paths, path)
 		case "opencode":
 			return paths, fmt.Errorf("opencode telemetry is installed with `beacon endpoint hooks install --harness opencode`, not endpoint install")
+		case "kilo", "kilo_code", "kilo-code", "kilocode":
+			return paths, fmt.Errorf("Kilo Code telemetry is installed with `beacon endpoint hooks install --harness kilo`, not endpoint install")
 		case "cline":
 			return paths, fmt.Errorf("Cline telemetry is installed with `beacon endpoint hooks install --harness cline`, not endpoint install")
 		case "pi", "pi_cli":

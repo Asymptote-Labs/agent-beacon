@@ -12,7 +12,7 @@ When you finish, Chrome on every machine in scope:
 
 - Installs the signed Beacon browser extension without anyone clicking anything. Employees can't remove it or turn it off.
 - Runs it with the settings you lock, such as capture on and full retention. The extension's popup shows them as managed by your organization.
-- Captures chats on claude.ai and chatgpt.com and hands them to the Beacon agent on the same machine. Beacon sends them to the same destination as the rest of its telemetry: your own SIEM or storage, such as [Microsoft Sentinel](/log-forwarding/microsoft-sentinel), [Splunk](/log-forwarding/splunk), or an S3 bucket, or [Beacon Cloud](/log-forwarding/asymptote). The extension itself sends nothing anywhere else.
+- Captures chats on claude.ai, chatgpt.com, perplexity.ai and gemini.google.com and hands them to the Beacon agent on the same machine. Beacon sends them to the same destination as the rest of its telemetry: your own SIEM or storage, such as [Microsoft Sentinel](/log-forwarding/microsoft-sentinel), [Splunk](/log-forwarding/splunk), or an S3 bucket, or [Beacon Cloud](/log-forwarding/asymptote). The extension itself sends nothing anywhere else.
 - Updates it by itself when a new version is released.
 
 ```mermaid
@@ -160,7 +160,11 @@ Choose the settings employees should not change. Any setting you push is shown a
 | `enabled` | boolean | Capture on (`true`) or off (`false`) | `true` |
 | `retention` | string | `full` keeps prompt and answer text, `redacted` keeps it with email addresses and token-like strings masked, `metadata` keeps no text, only counts, models, and IDs | `full` |
 | `endpoint` | string | The Beacon collector's OTLP logs URL. Only `127.0.0.1`, `localhost`, or `[::1]` are accepted | `http://127.0.0.1:4318/v1/logs` |
-| `sites` | object | `claude_web` and `chatgpt_web`, each `true` or `false` | both `true` |
+| `sites` | object | `claude_web`, `chatgpt_web`, `perplexity_web` and `gemini_web`, each `true` or `false` | `claude_web` and `chatgpt_web` `true`; `perplexity_web` and `gemini_web` `true` without a policy and `false` under any policy that leaves them out |
+
+<Note>
+  Perplexity capture arrived in version 0.3.0 and Gemini capture in 0.4.0. So that a fleet already under policy does not start capturing a new site when the extension updates, `perplexity_web` and `gemini_web` stay off and show as managed until your policy sets them. To capture those chats, add `"perplexity_web": true` or `"gemini_web": true` to `sites` and tell employees that the site is now captured.
+</Note>
 
 The examples lock capture on with full retention.
 
@@ -215,7 +219,7 @@ The examples lock capture on with full retention.
     </plist>
     ```
 
-    For per-site switches, add a `sites` dictionary with `claude_web` and `chatgpt_web` booleans.
+    For per-site switches, add a `sites` dictionary with `claude_web`, `chatgpt_web`, `perplexity_web` and `gemini_web` booleans.
   </Tab>
   <Tab title="Windows (Group Policy, Intune)">
     Chrome reads an extension's settings from its own registry key. Push these values with Group Policy Preferences, an Intune script, or another tool:
@@ -228,7 +232,7 @@ The examples lock capture on with full retention.
     "retention"="full"
     ```
 
-    Booleans are `DWORD` values (`1` or `0`) and strings are `REG_SZ`. For per-site switches, add a `sites` subkey under `policy` with `claude_web` and `chatgpt_web` `DWORD` values.
+    Booleans are `DWORD` values (`1` or `0`) and strings are `REG_SZ`. For per-site switches, add a `sites` subkey under `policy` with `claude_web`, `chatgpt_web`, `perplexity_web` and `gemini_web` `DWORD` values.
   </Tab>
   <Tab title="Linux">
     Add the settings to a policy file under the `3rdparty` key:
@@ -263,11 +267,11 @@ Apply the policies to one test machine first.
 
    <CodeGroup>
    ```bash macOS and Linux
-   sudo grep -E 'claude_web|chatgpt_web' /var/log/beacon-agent/runtime.jsonl | tail -n 5
+   sudo grep -E 'claude_web|chatgpt_web|perplexity_web|gemini_web' /var/log/beacon-agent/runtime.jsonl | tail -n 5
    ```
 
    ```powershell Windows
-   Select-String -Path "$env:ProgramData\Beacon\Endpoint\logs\runtime.jsonl" -Pattern 'claude_web|chatgpt_web' | Select-Object -Last 5
+   Select-String -Path "$env:ProgramData\Beacon\Endpoint\logs\runtime.jsonl" -Pattern 'claude_web|chatgpt_web|perplexity_web|gemini_web' | Select-Object -Last 5
    ```
    </CodeGroup>
 
@@ -339,11 +343,11 @@ If Chrome can't reach GitHub, or you want to approve each version before it reac
   <Accordion title="Chats are in the runtime log but not in your SIEM">
     Browser chats reach your destination only through Beacon's forwarding, the same path as the rest of its telemetry. Check that forwarding to that destination is set up and running; see [Log forwarding](/log-forwarding).
 
-    In Microsoft Sentinel, browser chats land in `BeaconRuntime_CL` with `HarnessName` `claude_web` or `chatgpt_web`. The prompt and answer text are inside `RawData`, so a custom data collection rule transform that drops `RawData` loses them. To see them:
+    In Microsoft Sentinel, browser chats land in `BeaconRuntime_CL` with `HarnessName` `claude_web`, `chatgpt_web`, `perplexity_web` or `gemini_web`. The prompt and answer text are inside `RawData`, so a custom data collection rule transform that drops `RawData` loses them. To see them:
 
     ```kusto
     BeaconRuntime_CL
-    | where HarnessName in ("claude_web", "chatgpt_web")
+    | where HarnessName in ("claude_web", "chatgpt_web", "perplexity_web", "gemini_web")
     | extend Event = todynamic(tostring(RawData))
     | project TimeGenerated, HarnessName, EventAction,
         Retention = tostring(Event.raw.attributes["beacon.content.retention"]),

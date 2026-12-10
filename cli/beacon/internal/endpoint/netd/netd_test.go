@@ -1031,6 +1031,48 @@ func TestALeftoverCAThatDoesNotFitIsReplaced(t *testing.T) {
 	}
 }
 
+// Enabling again renews a CA that expires within CARenewal and keeps the recorded apps, which a
+// disable and enable would put back to the defaults. A CA further from expiry is kept.
+func TestEnableRenewsAnExpiringCAForTheSameApps(t *testing.T) {
+	f := newFixture(t)
+	if _, err := Enable(EnableOptions{LogPath: f.log, Apps: []string{"claude"}}); err != nil {
+		t.Fatal(err)
+	}
+	// Rotation sets the CA directory aside and deletes it; a CA that is kept keeps this file.
+	kept := filepath.Join(f.dir, "ca", "kept")
+	if err := os.WriteFile(kept, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Enable(EnableOptions{LogPath: f.log}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(kept); err != nil {
+		t.Fatalf("a CA far from expiry was replaced: %v", err)
+	}
+
+	old := f.mac.sha
+	f.mac.sha = "FEDCBA9876543210FEDCBA9876543210FEDCBA98"
+	t.Cleanup(func() { now = time.Now })
+	now = func() time.Time { return time.Date(2028, 11, 20, 0, 0, 0, 0, time.UTC) } // the fake CA ends 2028-12-08
+	f.svc.calls = nil
+	res, err := Enable(EnableOptions{LogPath: f.log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.CA.SHA1 != f.mac.sha || !f.mac.trust[f.mac.sha] {
+		t.Fatalf("CA %+v not renewed", res.CA)
+	}
+	if f.mac.trust[old] || f.mac.keychain[old] {
+		t.Fatal("the expiring CA is still trusted")
+	}
+	if !slices.Equal(res.Apps, []string{"claude"}) || !slices.Equal(settingsHosts(t, f), []string{"claude.ai"}) {
+		t.Fatalf("apps %v hosts %v: want the recorded apps", res.Apps, settingsHosts(t, f))
+	}
+	if !slices.Contains(f.svc.calls, "restart") {
+		t.Fatalf("service calls %v: want a restart in place", f.svc.calls)
+	}
+}
+
 // A job the package rewrote without loading is loaded by the next enable, not restarted in place,
 // since launchd still has the old one.
 func TestEnableLoadsAJobLeftForReload(t *testing.T) {
