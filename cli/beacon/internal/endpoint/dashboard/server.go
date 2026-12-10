@@ -83,7 +83,7 @@ type MemoryResponse struct {
 	Status      asymptoteobserve.LearningStatusV1       `json:"status"`
 	Evaluations []asymptoteobserve.LearningEvaluationV1 `json:"evaluations"`
 	Candidates  []asymptoteobserve.LearningCandidateV1  `json:"candidates"`
-	Memories    []asymptoteobserve.LearningMemoryV1     `json:"memories"`
+	Memories    []learning.ReviewedMemory               `json:"memories"`
 }
 
 var (

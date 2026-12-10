@@ -5,6 +5,7 @@ import (
 	"strconv"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/learning"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 func ReadMemory(logPath string, query learning.Query) (MemoryResponse, error) {
@@ -25,10 +26,13 @@ func ReadMemory(logPath string, query learning.Query) (MemoryResponse, error) {
 	if err != nil {
 		return MemoryResponse{}, err
 	}
-	memories, err := store.ListMemories(query)
+	storedMemories, err := store.ListMemories(query)
 	if err != nil {
 		return MemoryResponse{}, err
 	}
+	// The empty fallback is intentional: query.ProjectPath came from an HTTP request and must
+	// never reach the filesystem. Review uses only project roots already recorded in the store.
+	memories := learning.ReviewMemories(storedMemories, asymptoteobserve.LearningProjectV1{})
 	return MemoryResponse{
 		Status:      status,
 		Evaluations: evaluations,

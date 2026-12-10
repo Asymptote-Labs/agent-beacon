@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -20,6 +22,7 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/learning"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
@@ -253,6 +256,95 @@ func TestMemoryApproveWithEditsThenListAndShow(t *testing.T) {
 	}
 	if err := runMemoryShow(cmd, []string{"memory_missing"}); err == nil {
 		t.Fatal("showing an unknown memory should fail")
+	}
+}
+
+func TestMemoryListAndShowFlagMissingPaths(t *testing.T) {
+	testenv.RequireCommands(t, "git")
+	dir := t.TempDir()
+	projectPath := filepath.Join(dir, "project")
+	if err := os.MkdirAll(projectPath, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) {
+		t.Helper()
+		cmdArgs := append([]string{"-C", projectPath}, args...)
+		if output, err := exec.Command("git", cmdArgs...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, output)
+		}
+	}
+	git("init", "--quiet")
+	path := filepath.Join(projectPath, "scripts", "deploy.sh")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git("add", ".")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	git("add", "-u")
+	logPath := filepath.Join(dir, "endpoint", "logs", "runtime.jsonl")
+	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	resetMemoryOpts(t)
+	memoryOpts.userMode = true
+	memoryOpts.logPath = logPath
+	memoryOpts.projectPath = projectPath
+	project, err := learning.ResolveProject(projectPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	memory := asymptoteobserve.LearningMemoryV1{
+		ID: "memory-deploy", CandidateID: "candidate-deploy", Project: project,
+		Kind: asymptoteobserve.LearningMemoryKindWorkflow, Title: "Deploy safely",
+		Body: "Run `scripts/deploy.sh` after validation.",
+	}
+	if err := memoryStore().PutMemory(memory); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, run := range []struct {
+		name string
+		fn   func(*cobra.Command) error
+	}{
+		{"list", func(cmd *cobra.Command) error { return runMemoryList(cmd, nil) }},
+		{"show", func(cmd *cobra.Command) error { return runMemoryShow(cmd, []string{memory.ID}) }},
+	} {
+		t.Run(run.name+" text", func(t *testing.T) {
+			memoryOpts.jsonOutput = false
+			var out bytes.Buffer
+			cmd := &cobra.Command{}
+			cmd.SetOut(&out)
+			if err := run.fn(cmd); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(out.String(), "needs_review") || (run.name == "show" && !strings.Contains(out.String(), "scripts/deploy.sh")) {
+				t.Fatalf("output = %q", out.String())
+			}
+			if run.name == "list" {
+				fields := strings.Split(strings.TrimSpace(out.String()), "\t")
+				want := []string{memory.ID, string(memory.Kind), memory.Title, learning.MemoryReviewNeedsReview}
+				if !reflect.DeepEqual(fields, want) {
+					t.Fatalf("list fields = %#v, want %#v", fields, want)
+				}
+			}
+		})
+		t.Run(run.name+" json", func(t *testing.T) {
+			memoryOpts.jsonOutput = true
+			var out bytes.Buffer
+			cmd := &cobra.Command{}
+			cmd.SetOut(&out)
+			if err := run.fn(cmd); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(out.String(), `"review":{"status":"needs_review","missing_paths":["scripts/deploy.sh"]}`) {
+				t.Fatalf("output = %q", out.String())
+			}
+		})
 	}
 }
 
