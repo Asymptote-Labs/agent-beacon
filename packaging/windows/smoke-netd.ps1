@@ -121,7 +121,8 @@ function Assert-Enabled {
     if ($null -eq $health -or $health.StatusCode -ne 200) { throw "${When}: $base/healthz does not answer" }
 
     $pac = Get-Http '/proxy.pac'
-    $text = [string]$pac.Content
+    # PowerShell hands back bytes for a content type it does not know as text, as the PAC file's is.
+    $text = if ($pac.Content -is [byte[]]) { [System.Text.Encoding]::UTF8.GetString($pac.Content) } else { [string]$pac.Content }
     if ($pac.StatusCode -ne 200 -or $text -notmatch 'FindProxyForURL' -or $text -notmatch 'claude\.ai' -or $text -notmatch 'return "DIRECT"') {
         Write-Output $text
         throw "${When}: $base/proxy.pac is not beacon-netd's PAC file"
