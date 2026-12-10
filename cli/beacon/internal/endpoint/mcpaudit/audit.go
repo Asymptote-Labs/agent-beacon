@@ -97,7 +97,7 @@ type observation struct {
 	conflictingTargets       map[target]struct{}
 	possible                 map[string]struct{}
 	start, invoked, terminal time.Time
-	completed, failed        bool
+	outcome                  callOutcome
 	duration                 *int64
 	conflictingDuration      bool
 }
@@ -274,14 +274,7 @@ func ScanWithCoverage(config []inventory.MCPServer, cwd string, since, until tim
 		case "tool.completed", "tool.failed":
 			obs.terminal = earlier(obs.terminal, at)
 		}
-		failed := action == "tool.failed" || (event.Error != nil && event.Error.Type == asymptoteobserve.ToolFailedErrorType)
-		if success := event.MCP.Success; success != nil {
-			obs.completed = obs.completed || *success
-			failed = failed || !*success
-		} else if action == "tool.completed" && !failed {
-			obs.completed = true
-		}
-		obs.failed = obs.failed || failed
+		obs.outcome.observe(event, agent, at)
 		if d := event.MCP.DurationMS; d != nil && *d >= 0 {
 			obs.conflictingDuration = obs.conflictingDuration || (obs.duration != nil && *obs.duration != *d)
 			obs.duration = d
@@ -468,13 +461,13 @@ func (s *Stats) add(obs *observation, at time.Time, count bool) {
 		return
 	}
 	s.Calls++
-	switch {
-	case obs.completed && obs.failed:
+	switch obs.outcome.resolve() {
+	case outcomeConflicting:
 		s.ConflictingOutcomes++
-	case obs.failed:
+	case outcomeFailed:
 		s.KnownOutcomes++
 		s.Failures++
-	case obs.completed:
+	case outcomeSucceeded:
 		s.KnownOutcomes++
 	}
 	if obs.duration != nil && !obs.conflictingDuration {

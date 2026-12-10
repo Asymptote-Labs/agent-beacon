@@ -114,7 +114,7 @@ func event(agent, action, id, server, tool string, offset time.Duration) schema.
 		e.MCP = &schema.MCPInfo{Server: server, Tool: tool}
 	}
 	if id != "" {
-		e.GenAI = &schema.GenAIInfo{Tool: &asymptoteobserve.GenAIToolInfo{Call: &asymptoteobserve.GenAIToolCallInfo{ID: id, Arguments: "private arguments", Result: "private result"}}}
+		e.GenAI = &schema.GenAIInfo{Tool: &asymptoteobserve.GenAIToolInfo{Call: &asymptoteobserve.GenAIToolCallInfo{ID: id, Arguments: "private arguments"}}}
 	}
 	return e
 }
@@ -232,7 +232,7 @@ func TestExistingLocalLogFixture(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := r.Servers[0]; s.Calls != 4 || s.Failures != 1 || s.KnownOutcomes != 1 || s.P50MS != nil {
+	if s := r.Servers[0]; s.Calls != 4 || s.Failures != 2 || s.KnownOutcomes != 4 || s.FailureRate == nil || *s.FailureRate != 0.5 || s.P50MS != nil {
 		t.Fatalf("GitHub: %+v", s)
 	}
 	if s := r.Servers[1]; s.Calls != 1 || s.Failures != 1 {
