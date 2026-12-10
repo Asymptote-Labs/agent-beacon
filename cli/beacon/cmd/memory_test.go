@@ -299,6 +299,67 @@ func TestMemoryShowSupersededNamesTheReplacement(t *testing.T) {
 	}
 }
 
+// Retiring a memory hides it from list and show, and show reports the reason, so a retired lesson is
+// not read as current and an old link learns it was taken out of use (issue #1670).
+func TestMemoryRetireHidesItAndShowReportsIt(t *testing.T) {
+	logPath, projectPath := writeMemoryCommandFixture(t)
+	resetMemoryOpts(t)
+	memoryOpts.userMode = true
+	memoryOpts.logPath = logPath
+	memoryOpts.projectPath = projectPath
+	project, err := learning.ResolveProject(projectPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := memoryStore().PutMemory(asymptoteobserve.LearningMemoryV1{
+		ID: "memory_old", CandidateID: "candidate_old", Project: project,
+		Kind: asymptoteobserve.LearningMemoryKindGotcha, Title: "Old lesson", Body: "old",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	memoryOpts.reason = "obsolete after the API changed"
+	var retireOut bytes.Buffer
+	retireCmd := &cobra.Command{}
+	retireCmd.SetOut(&retireOut)
+	if err := runMemoryRetire(retireCmd, []string{"memory_old"}); err != nil {
+		t.Fatalf("retire: %v", err)
+	}
+	if want := "Retired memory_old: obsolete after the API changed\n"; retireOut.String() != want {
+		t.Fatalf("retire output = %q, want %q", retireOut.String(), want)
+	}
+
+	// show now fails and gives the reason, with and without --json, and prints nothing.
+	for _, jsonOutput := range []bool{false, true} {
+		memoryOpts.jsonOutput = jsonOutput
+		var out bytes.Buffer
+		cmd := &cobra.Command{}
+		cmd.SetOut(&out)
+		err := runMemoryShow(cmd, []string{"memory_old"})
+		want := "memory memory_old was retired: obsolete after the API changed"
+		if err == nil || err.Error() != want || out.Len() != 0 {
+			t.Fatalf("json=%v: error %v, output %q; want error %q and no output", jsonOutput, err, out.String(), want)
+		}
+	}
+
+	// list no longer shows it.
+	memoryOpts.jsonOutput = false
+	var listOut bytes.Buffer
+	listCmd := &cobra.Command{}
+	listCmd.SetOut(&listOut)
+	if err := runMemoryList(listCmd, nil); err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if strings.Contains(listOut.String(), "memory_old") {
+		t.Fatalf("retired memory still listed: %q", listOut.String())
+	}
+
+	// Retiring an unknown memory is reported as not found.
+	if err := runMemoryRetire(&cobra.Command{}, []string{"memory_missing"}); err == nil {
+		t.Fatal("retiring an unknown memory should fail")
+	}
+}
+
 func TestMemoryListFiltersByTag(t *testing.T) {
 	logPath, project := writeMemoryCommandFixture(t)
 	resetMemoryOpts(t)

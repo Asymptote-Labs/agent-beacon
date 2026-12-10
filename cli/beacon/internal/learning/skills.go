@@ -36,7 +36,7 @@ func CandidateMemoryForSkill(store *Store, candidateID string) (asymptoteobserve
 	if err != nil {
 		return asymptoteobserve.LearningCandidateV1{}, asymptoteobserve.LearningMemoryV1{}, err
 	}
-	if !ok || memory.SupersededBy != "" {
+	if !ok || memory.SupersededBy != "" || memory.RetiredAt != "" {
 		return asymptoteobserve.LearningCandidateV1{}, asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("approved memory not found: %s", candidate.MemoryID)
 	}
 	return candidate, memory, nil

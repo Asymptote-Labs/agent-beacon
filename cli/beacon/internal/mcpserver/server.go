@@ -397,7 +397,7 @@ func (s *Server) registerTools() {
 			if err != nil {
 				return nil, err
 			}
-			if !ok || memory.SupersededBy != "" || projectID == "" || memory.Project.ID != projectID {
+			if !ok || memory.SupersededBy != "" || memory.RetiredAt != "" || projectID == "" || memory.Project.ID != projectID {
 				return nil, fmt.Errorf("memory not found: %s", id)
 			}
 			return memory, nil

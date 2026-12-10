@@ -10,7 +10,7 @@ approved project memory.
 
 The commands are grouped by resource:
 
-- `beacon memory list|show` for approved memory
+- `beacon memory list|show|retire` for approved memory
 - `beacon memory evaluations run|list|show`
 - `beacon memory candidates list|show|create|approve|reject|supersede`
 - `beacon memory skills preview|install|list`
@@ -275,6 +275,17 @@ repeat it or comma-separate (`--tag ci,macos`). Tags compare case-insensitively,
 and `--page` count only matching memory.
 Superseded memory is not listed, and `memory show` on one exits non-zero with an error
 naming the memory that replaced it.
+
+Retire a memory that is simply wrong or obsolete and has no replacement:
+
+```bash
+beacon memory retire <memory-id> --reason "obsolete after the API changed"
+```
+
+A retired memory is kept for history but, like a superseded one, is left out of `memory list`,
+search, the installed Agent Skills, and the MCP memory tools. `memory show` on it exits non-zero
+and names the reason it was retired. Retiring a memory that is already retired keeps its original
+retirement time and records the new reason.
 
 ## Install Agent Skills
 

@@ -1,6 +1,8 @@
 package learning
 
 import (
+	"database/sql"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +17,72 @@ func TestPathForRuntimeLogUsesEndpointBaseDir(t *testing.T) {
 	want := filepath.Join("/tmp", "beacon", "memory.db")
 	if got != want {
 		t.Fatalf("PathForRuntimeLog = %s, want %s", got, want)
+	}
+}
+
+// A store created before schema 2 has the memories table without the retired_at column. Opening it
+// with the current code adds the column (the first additive migration) and keeps the existing rows,
+// so a memory from such a store can still be retired.
+func TestRetiredColumnIsAddedToAnExistingStore(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "memory.db")
+	memory := asymptoteobserve.LearningMemoryV1{
+		SchemaVersion: asymptoteobserve.LearningSchemaVersion,
+		ID:            "memory_old",
+		CandidateID:   "candidate_old",
+		Kind:          asymptoteobserve.LearningMemoryKindGotcha,
+		Title:         "Old lesson",
+		Body:          "old",
+		Project:       asymptoteobserve.LearningProjectV1{ID: "project-1"},
+	}
+	data, err := json.Marshal(memory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Build a schema-1 store by hand: the memories table without retired_at, user_version 1.
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`CREATE TABLE memories (
+			id TEXT PRIMARY KEY, candidate_id TEXT NOT NULL, project_id TEXT NOT NULL,
+			kind TEXT NOT NULL, title TEXT NOT NULL, created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL, superseded_by TEXT, memory_json TEXT NOT NULL)`,
+		`PRAGMA user_version = 1`,
+	} {
+		if _, err := raw.Exec(stmt); err != nil {
+			t.Fatalf("setup %q: %v", stmt, err)
+		}
+	}
+	if _, err := raw.Exec(
+		`INSERT INTO memories (id, candidate_id, project_id, kind, title, created_at, updated_at, superseded_by, memory_json) VALUES (?,?,?,?,?,?,?,?,?)`,
+		memory.ID, memory.CandidateID, memory.Project.ID, memory.Kind, memory.Title, "", "", "", string(data),
+	); err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	if err := raw.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Open with the current code: ensureSchema runs the migration.
+	store := Open(path)
+	got, ok, err := store.GetMemory("memory_old")
+	if err != nil || !ok {
+		t.Fatalf("GetMemory after migration: %v ok=%v", err, ok)
+	}
+	if got.Title != "Old lesson" {
+		t.Fatalf("migrated memory = %#v", got)
+	}
+	// Retiring it now works, which proves the column exists and is written.
+	if _, err := RetireMemory(store, "memory_old", "obsolete"); err != nil {
+		t.Fatalf("RetireMemory after migration: %v", err)
+	}
+	after, err := store.ListMemories(Query{ProjectID: "project-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(after) != 0 {
+		t.Fatalf("retired memory still listed after migration: %d", len(after))
 	}
 }
 

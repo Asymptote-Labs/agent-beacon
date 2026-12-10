@@ -189,6 +189,34 @@ func TestGetMemoryIsProjectScoped(t *testing.T) {
 	}
 }
 
+// get_memory treats a retired memory like a superseded one: it is not returned, so a retired lesson
+// is not handed back to an agent (#1670).
+func TestGetMemoryExcludesRetired(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "endpoint", "logs", "runtime.jsonl")
+	if err := os.MkdirAll(filepath.Dir(logPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	store := learning.Open(learning.PathForRuntimeLog(logPath))
+	path := filepath.Join(t.TempDir(), "repo")
+	if err := store.PutMemory(asymptoteobserve.LearningMemoryV1{
+		ID:            "memory-retired",
+		CandidateID:   "candidate-r",
+		Kind:          asymptoteobserve.LearningMemoryKindDebuggingPattern,
+		Title:         "Retired tip",
+		Body:          "No longer current.",
+		Project:       asymptoteobserve.LearningProjectV1{ID: "project-r", Path: path},
+		RetiredAt:     "2026-01-01T00:00:00Z",
+		RetiredReason: "obsolete",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	server := New(Options{LogPath: logPath})
+	got, err := server.callTool(t.Context(), callToolParams{Name: "get_memory", Arguments: map[string]interface{}{"id": "memory-retired", "project_id": "project-r"}})
+	if err != nil || !got.IsError || !strings.Contains(got.Content[0].Text, "memory not found") {
+		t.Fatalf("get_memory retired = %#v, %v; want memory not found", got, err)
+	}
+}
+
 // An agent's memory tools only read: on an endpoint that never used memory they answer empty and
 // do not create the store (#1358).
 func TestMCPMemoryToolsDoNotCreateTheStore(t *testing.T) {
