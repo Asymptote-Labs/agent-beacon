@@ -47,6 +47,21 @@ func netdCommand(args string) string {
 	return "sudo beacon " + args
 }
 
+// netdExample is a command's help examples: with sudo on macOS, and on Windows under a line that
+// says to run them from an elevated shell.
+func netdExample(commands ...string) string {
+	var lines []string
+	prefix := "sudo beacon "
+	if netdGOOS() == "windows" {
+		lines = append(lines, "  # from an elevated shell")
+		prefix = "beacon "
+	}
+	for _, c := range commands {
+		lines = append(lines, "  "+prefix+c)
+	}
+	return strings.Join(lines, "\n")
+}
+
 // netdConsent is what `beacon endpoint proxy enable` says before changing anything. Enable is the
 // consent point: it decrypts traffic and records conversations for every account on the machine.
 func netdConsent(apps []string) string {
@@ -101,7 +116,7 @@ func netdAppsHelp() string {
 		strings.Join(names, ", "), strings.Join(netd.DefaultApps(), ","))
 }
 
-// newEndpointProxyCommand is `beacon endpoint proxy`: beacon-netd on a macOS system install.
+// newEndpointProxyCommand is `beacon endpoint proxy`: beacon-netd on a macOS or Windows system install.
 func newEndpointProxyCommand() *cobra.Command {
 	group := &cobra.Command{
 		Use:   "proxy",
@@ -127,9 +142,8 @@ any other app only when --apps names it. Enabling again with other apps replaces
 authority, since it can sign only for the recorded apps' hosts.
 
 Quit and reopen the apps and your browsers afterwards, so they pick up the proxy.`,
-		Example: `  sudo beacon endpoint proxy enable --system
-  sudo beacon endpoint proxy enable --system --apps claude
-  beacon endpoint proxy apps`,
+		Example: netdExample("endpoint proxy enable --system", "endpoint proxy enable --system --apps claude") +
+			"\n  beacon endpoint proxy apps",
 		SilenceUsage: true,
 		RunE:         runNetdEnable,
 	}
@@ -142,7 +156,7 @@ Quit and reopen the apps and your browsers afterwards, so they pick up the proxy
 		Use:          "disable",
 		Short:        "Stop beacon-netd and undo everything enable changed",
 		Long:         `Put back each network service's proxy configuration, stop and remove beacon-netd, and remove its certificate authority and the trust in it.`,
-		Example:      `  sudo beacon endpoint proxy disable --system`,
+		Example:      netdExample("endpoint proxy disable --system"),
 		SilenceUsage: true,
 		RunE:         runNetdDisable,
 	}
@@ -256,7 +270,7 @@ func joinAnd(names []string) string {
 // netdAppView is one app as `beacon endpoint proxy apps` shows it.
 type netdAppView struct {
 	netd.App
-	// On says this Mac records the app.
+	// On says this machine records the app.
 	On bool `json:"on"`
 }
 
