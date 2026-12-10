@@ -55,6 +55,9 @@ type EventQuery struct {
 	WazuhLevel      string
 	SessionState    string
 	sessionStateIDs map[string]bool
+
+	// IncludeTokenCompactions keeps compaction markers in the token reader's session context.
+	IncludeTokenCompactions bool
 }
 
 type EventResult struct {
@@ -129,6 +132,7 @@ func ReadEventsAppendOrder(path string, query EventQuery) ([]schema.Event, error
 // time/model/session slice while session-level facts can reach back past it:
 //
 //   - every session.context event, so user attribution reaches back to SessionStart;
+//   - optional compaction markers even under a model filter, since a marker may not name a model;
 //   - for each session and live collection method, the earliest event that arrived
 //     over that method (tokens.LiveCaptureKey), so the live/poll cutover is where the
 //     live channel started capturing the session rather than where the window starts
@@ -151,11 +155,13 @@ func ReadTokenEventsAppendOrder(path string, query EventQuery) ([]schema.Event, 
 		first, start EventRecord
 	}
 	var matched, sessionContexts []EventRecord
+	compactionQuery := query
+	compactionQuery.Model = ""
 	liveStarts := map[string]*liveStart{}
 	err = streamEventRecords(path, func(record EventRecord) error {
 		record.Parsed, _ = asymptoteobserve.ParseTimestamp(record.Event.Timestamp)
 		record.WazuhLevel = WazuhLevel(record.Event.Event.Action)
-		if record.Event.Event.Action == "session.context" {
+		if action := record.Event.Event.Action; action == "session.context" {
 			sessionContexts = append(sessionContexts, record)
 		} else if key, at, ok := tokens.LiveCaptureKey(record.Event); ok {
 			if live := liveStarts[key]; live == nil {
@@ -168,6 +174,9 @@ func ReadTokenEventsAppendOrder(path string, query EventQuery) ([]schema.Event, 
 					live.at, live.start = at, record
 				}
 			}
+		}
+		if query.IncludeTokenCompactions && tokens.IsCompactionEvent(record.Event.Event.Action) && matchesQuery(record, compactionQuery) {
+			sessionContexts = append(sessionContexts, record)
 		}
 		if matchesQuery(record, query) {
 			matched = append(matched, record)
@@ -193,7 +202,13 @@ func ReadTokenEventsAppendOrder(path string, query EventQuery) ([]schema.Event, 
 		contexts = append(contexts, record.Event)
 	}
 	for _, live := range starts {
-		contexts = append(contexts, live.start.Event)
+		event := live.start.Event
+		if query.IncludeTokenCompactions && tokens.IsCompactionEvent(event.Event.Action) {
+			// This copy is only a live-channel timestamp. The query-scoped copy above
+			// supplies the marker, so a live start outside the window cannot leak in.
+			event.Event.Action = ""
+		}
+		contexts = append(contexts, event)
 	}
 	return events, contexts, nil
 }
