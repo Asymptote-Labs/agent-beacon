@@ -14,5 +14,6 @@ documented frame shapes with sanitized ids and text. Replace them with recording
 | `multi-byte.sse` | a reply whose UTF-16 length differs from its UTF-8 byte length |
 | `process-session-two-replies.sse` | a processSession downlink carrying two `response_committed` replies |
 
-The length marker counts UTF-16 code units, including the newline after the digits, matching
-JavaScript `String.length` (see `src/adapters/lengthframes.ts`).
+Length markers count UTF-16 code units, matching JavaScript `String.length`. The StreamGenerate
+fixtures count the newline after the digits as well; `process-session-two-replies.sse` counts the JSON
+only, as Closure's WebChannel does (see `src/adapters/lengthframes.ts`).

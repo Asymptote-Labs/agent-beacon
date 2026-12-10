@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -59,7 +59,37 @@ function downlink(reqId = 'req-downlink-0001'): TurnParser {
   return parser;
 }
 
+/** A WebChannel downlink frame: the length counts the JSON only. */
+function channelFrame(value: unknown): string {
+  const json = JSON.stringify(value);
+  return `${json.length}\n${json}`;
+}
+
+/** A downlink frame carrying one generation root for reply `rid`. */
+function replyFrame(aid: number, rid: string, text: string | null, committed: boolean): string {
+  const root: unknown[] = [];
+  root[1] = ['c_channel', rid, `rc_${rid}`];
+  if (text !== null) {
+    const candidate: unknown[] = [];
+    candidate[0] = `rc_${rid}`;
+    candidate[1] = [text];
+    if (committed) candidate[8] = [2];
+    root[4] = [candidate];
+  }
+  if (committed) root[25] = 'response_committed';
+  const message: unknown[] = [];
+  message[1] = [];
+  (message[1] as unknown[])[6] = [[null, null, null, [null, null, null, root]]];
+  return channelFrame([[aid, [message]]]);
+}
+
+function drain(parser: TurnParser, body: string): ReturnType<TurnParser['getTurn']>[] {
+  parser.onChunk(body);
+  return parser.takeTurns?.() ?? [];
+}
+
 beforeEach(() => resetPrompts());
+afterEach(() => vi.useRealTimers());
 
 describe('gemini adapter — request matching', () => {
   it('reads only gemini.google.com pages', () => {
@@ -176,7 +206,73 @@ describe('gemini adapter — processSession', () => {
   });
 });
 
+describe('gemini adapter — processSession reply bookkeeping', () => {
+  it('records a reply once even when frames for it follow its commit', () => {
+    uplink('First question?');
+    uplink('Second question?', 'req-uplink-0002');
+    const down = downlink();
+    const turns = [
+      ...drain(down, replyFrame(1, 'r_one', 'First reply.', true)),
+      // A repeated commit and a trailing metadata frame for the same reply.
+      ...drain(down, replyFrame(2, 'r_one', 'First reply.', true)),
+      ...drain(down, replyFrame(3, 'r_one', 'First reply.', false)),
+      ...drain(down, replyFrame(4, 'r_two', 'Second reply.', true)),
+    ];
+    down.onDone();
+    turns.push(...(down.takeTurns?.() ?? []));
+    expect(turns.map((t) => [t?.promptText, t?.responseText])).toEqual([
+      ['First question?', 'First reply.'],
+      ['Second question?', 'Second reply.'],
+    ]);
+  });
+
+  it('pairs each reply with its own prompt after a reply with no text', () => {
+    uplink('Blocked question?');
+    const down = downlink();
+    // An error or blocked answer: committed, no candidate text.
+    const blocked = drain(down, replyFrame(1, 'r_blocked', null, true));
+    expect(blocked.map((t) => [t?.promptText, t?.responseText])).toEqual([['Blocked question?', '']]);
+
+    uplink('Next question?', 'req-uplink-0002');
+    const next = drain(down, replyFrame(2, 'r_next', 'Next reply.', true));
+    expect(next.map((t) => [t?.promptText, t?.responseText])).toEqual([['Next question?', 'Next reply.']]);
+  });
+
+  it('expires each parked prompt by its own age', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-01T10:00:00Z'));
+    uplink('Abandoned question?');
+    vi.setSystemTime(new Date('2026-12-01T10:09:00Z'));
+    uplink('Fresh question?', 'req-uplink-0002');
+    vi.setSystemTime(new Date('2026-12-01T10:10:30Z'));
+    const down = downlink();
+    const turns = drain(down, replyFrame(1, 'r_fresh', 'Fresh reply.', true));
+    expect(turns.map((t) => t?.promptText)).toEqual(['Fresh question?']);
+  });
+});
+
 describe('gemini adapter — assembler integration', () => {
+  it('bounds a long-lived downlink per reply, not over its whole life', () => {
+    const replies = ['a'.repeat(300), 'b'.repeat(300), 'c'.repeat(300)].map((text, i) =>
+      replyFrame(i + 1, `r_${i}`, text, true),
+    );
+    // Each reply fits the cap on its own; together they do not.
+    const assembler = new Assembler({ maxEntryBytes: replies[0].length + 50 });
+    const tab = 1;
+    assembler.handle('gemini.google.com', tab, {
+      kind: 'request',
+      reqId: 'req-downlink-cap',
+      url: `${CHANNEL_HOST}?gsessionid=${SESSION}&VER=8&RID=rpc&SID=sid-1&CI=0&TYPE=xmlhttp`,
+      method: 'GET',
+      body: null,
+    });
+    const turns = replies.flatMap((chunk) =>
+      assembler.handle('gemini.google.com', tab, { kind: 'chunk', reqId: 'req-downlink-cap', chunk }),
+    );
+    expect(turns.map((t) => t.responseText.slice(0, 1))).toEqual(['a', 'b', 'c']);
+  });
+
+
   it('returns several completed turns from one long-lived stream', () => {
     const assembler = new Assembler();
     const tab = 1;

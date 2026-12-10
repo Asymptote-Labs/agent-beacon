@@ -20,7 +20,7 @@ Support is experimental. Gemini's web protocol is private and undocumented, and 
 The extension's main-world interceptor tees Gemini's own network requests from the page. It reads two transports:
 
 - **StreamGenerate**, a `POST` to `…/assistant.lamda.BardFrontendService/StreamGenerate`, usually over `XMLHttpRequest`. The form body carries `f.req`; the prompt is `inner[0][0]`. The response is a length-prefixed stream (`)]}'`, then `<len>\n<json>` frames) whose `wrb.fr` rows carry a second JSON document with the answer.
-- **processSession**, a WebChannel to `https://geminiweb-pa.clients6.google.com/v1/processSession`. The prompt arrives on an uplink `POST`; the answer streams on a long-lived downlink `GET`. Frames are length-prefixed, and a finished reply is marked by `response_committed`.
+- **processSession**, a WebChannel to `https://geminiweb-pa.clients6.google.com/v1/processSession`. The prompt arrives on an uplink `POST`; the answer streams on a long-lived downlink `GET`. Frames are length-prefixed, and a finished reply is marked by `response_committed`. Each reply is recorded once, paired with the oldest prompt still waiting in that channel; a reply with no text (an error or a blocked answer) is recorded with its prompt alone, so later replies keep their own prompts.
 
 The adapter keeps the longest cumulative snapshot of `cand[1][0]`, takes the session id from `cid`, and takes the turn id from `rid`/`rcid`. It takes the model from `body[42]` when the site reports it and leaves it unset otherwise; it never maps the 16-hex model header to a guessed display name.
 

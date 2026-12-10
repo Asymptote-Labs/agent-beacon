@@ -20,7 +20,9 @@
 //    accounts started using in 2026. The prompt arrives on an uplink POST as
 //    [null, [1, null×7, [prompt]]] in a reqN___data__ form field; the answer
 //    streams on a long-lived downlink GET. Downlink frames are also
-//    <len>\n<json>, holding [[aid, payload], ...]; the generation root sits at
+//    <len>\n<json>, holding [[aid, payload], ...], but as in Closure's
+//    WebChannel the length counts the JSON only, where StreamGenerate's also
+//    counts the newline (see lengthframes.ts). The generation root sits at
 //    message[1][6][i][3][3] and marks a finished reply with
 //    root[25] === "response_committed". A downlink can carry several replies.
 //
@@ -51,11 +53,14 @@ interface Builder {
 }
 
 const STREAM_KEY = '\u0000stream';
+/** Replies a downlink remembers having recorded, so a late frame for one is ignored. */
+const MAX_EMITTED_KEYS = 256;
 
 class GeminiParser implements TurnParser {
-  private frames = new LengthFrameParser();
+  private frames = new LengthFrameParser('newline');
   private transport: Transport = 'none';
   private builders = new Map<string, Builder>();
+  private emittedKeys = new Set<string>();
   private completedTurns: ChatTurn[] = [];
   private reqId: string;
   private sessionKey = '';
@@ -81,6 +86,7 @@ class GeminiParser implements TurnParser {
     this.sessionKey = channelSessionKey(target);
     if (method.toUpperCase() === 'GET') {
       this.transport = 'downlink';
+      this.frames = new LengthFrameParser('payload');
       return;
     }
     this.transport = 'uplink';
@@ -102,9 +108,7 @@ class GeminiParser implements TurnParser {
       for (const frame of this.frames.flush()) this.readDownlinkFrame(frame);
       // A downlink that closed before a response_committed still yields the
       // replies it had, as unfinished turns.
-      for (const builder of this.builders.values()) {
-        if (!builder.emitted && builder.text) this.emit(builder, undefined);
-      }
+      for (const builder of [...this.builders.values()]) this.emit(builder, undefined);
     }
   }
 
@@ -183,8 +187,8 @@ class GeminiParser implements TurnParser {
       if (!Array.isArray(message)) continue;
       // The end frame is [null, null, null, []].
       if (message.length === 4 && message[1] === null && Array.isArray(message[3])) {
-        for (const builder of this.builders.values()) {
-          if (!builder.emitted) this.emit(builder, builder.complete ? Date.now() : undefined);
+        for (const builder of [...this.builders.values()]) {
+          this.emit(builder, builder.complete ? Date.now() : undefined);
         }
         continue;
       }
@@ -218,7 +222,15 @@ class GeminiParser implements TurnParser {
     }
     const rcid = stringAt(best, [0]) ?? '';
     const model = typeof root[42] === 'string' ? root[42] : undefined;
-    const key = transport === 'stream' ? STREAM_KEY : `${cid}\u0000${rid}\u0000${rcid}`;
+    // A reply is named by its response id; its first frame can come before any
+    // candidate, so the candidate id is only a fallback. A downlink frame that
+    // names no reply and carries no text has nothing to record.
+    const replyId = rid || rcid;
+    if (transport === 'downlink' && !replyId && !bestText) return;
+    const key = transport === 'stream' ? STREAM_KEY : `${cid}\u0000${replyId}`;
+    // A frame for a reply already recorded (a repeated commit, trailing
+    // metadata) must not record it again or take another reply's prompt.
+    if (this.emittedKeys.has(key)) return;
     let builder = this.builders.get(key);
     if (!builder) {
       builder = { key, cid, rid, rcid, text: '', complete: false, emitted: false };
@@ -237,10 +249,18 @@ class GeminiParser implements TurnParser {
   private emit(builder: Builder, completedAt: number | undefined): void {
     if (builder.emitted) return;
     builder.emitted = true;
-    const prompt = builder.text ? takePrompt(this.sessionKey) : undefined;
+    this.builders.delete(builder.key);
+    this.emittedKeys.add(builder.key);
+    while (this.emittedKeys.size > MAX_EMITTED_KEYS) {
+      this.emittedKeys.delete(this.emittedKeys.values().next().value as string);
+    }
+    // Every finished reply answers the oldest parked prompt, text or not: an
+    // error, abort or blocked answer that left its prompt parked would pair
+    // every later reply in the session with the prompt before its own. A reply
+    // with no text is still recorded, as its prompt alone.
+    const prompt = takePrompt(this.sessionKey);
     const turn = this.makeTurn(builder, completedAt, prompt ?? '');
     if (turn) this.completedTurns.push(turn);
-    this.builders.delete(builder.key);
   }
 
   private makeTurn(builder: Builder | undefined, completedAt: number | undefined, prompt: string): ChatTurn | null {
@@ -352,29 +372,40 @@ function channelSessionKey(url: URL): string {
 const PROMPT_TTL_MS = 10 * 60_000;
 const PROMPT_MAX_SESSIONS = 32;
 const PROMPT_MAX_PER_SESSION = 16;
-const pendingPrompts = new Map<string, { prompts: string[]; at: number }>();
+// Each prompt expires by its own age, so an old unanswered prompt never
+// expires a newer one queued behind it.
+const pendingPrompts = new Map<string, { text: string; at: number }[]>();
+
+/** Drop a session's expired prompts; forget the session once none are left. */
+function expirePrompts(sessionKey: string, now: number): void {
+  const queue = pendingPrompts.get(sessionKey);
+  if (!queue) return;
+  while (queue.length > 0 && now - queue[0].at > PROMPT_TTL_MS) queue.shift();
+  if (queue.length === 0) pendingPrompts.delete(sessionKey);
+}
 
 function parkPrompt(sessionKey: string, prompt: string): void {
   if (!sessionKey || !prompt) return;
   const now = Date.now();
-  for (const [key, entry] of pendingPrompts) if (now - entry.at > PROMPT_TTL_MS) pendingPrompts.delete(key);
-  let entry = pendingPrompts.get(sessionKey);
-  if (!entry) {
+  for (const key of [...pendingPrompts.keys()]) expirePrompts(key, now);
+  let queue = pendingPrompts.get(sessionKey);
+  if (!queue) {
     while (pendingPrompts.size >= PROMPT_MAX_SESSIONS) {
       pendingPrompts.delete(pendingPrompts.keys().next().value as string);
     }
-    entry = { prompts: [], at: now };
-    pendingPrompts.set(sessionKey, entry);
+    queue = [];
+    pendingPrompts.set(sessionKey, queue);
   }
-  entry.prompts.push(prompt);
-  while (entry.prompts.length > PROMPT_MAX_PER_SESSION) entry.prompts.shift();
+  queue.push({ text: prompt, at: now });
+  while (queue.length > PROMPT_MAX_PER_SESSION) queue.shift();
 }
 
 function takePrompt(sessionKey: string): string | undefined {
-  const entry = pendingPrompts.get(sessionKey);
-  if (!entry || Date.now() - entry.at > PROMPT_TTL_MS) return undefined;
-  const prompt = entry.prompts.shift();
-  if (entry.prompts.length === 0) pendingPrompts.delete(sessionKey);
+  if (!sessionKey) return undefined;
+  expirePrompts(sessionKey, Date.now());
+  const queue = pendingPrompts.get(sessionKey);
+  const prompt = queue?.shift()?.text;
+  if (queue && queue.length === 0) pendingPrompts.delete(sessionKey);
   return prompt;
 }
 

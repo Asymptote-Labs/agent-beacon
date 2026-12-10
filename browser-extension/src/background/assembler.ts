@@ -5,7 +5,8 @@
 //
 // The state is bounded. A tab holds at most `maxPerTab` open streams and the
 // worker at most `maxTotal`; a stream with no event for `maxIdleMs`, or one
-// that has buffered more than `maxEntryBytes`, is closed. Closing a stream that
+// that has buffered more than `maxEntryBytes` since its last finished turn, is
+// closed. Closing a stream that
 // never saw `done` finalizes it the same way an aborted stream is: whatever was
 // parsed becomes a best-effort partial turn (no completedAt), or nothing if the
 // parser captured nothing. So a stream that never ends cannot hold memory, or
@@ -105,8 +106,17 @@ export class Assembler {
           return out;
         }
         entry.parser.onChunk(event.chunk);
-        // A long-lived stream can finish several turns before it ends.
-        out.push(...(entry.parser.takeTurns?.() ?? []));
+        // A long-lived stream can finish several turns before it ends. The byte
+        // cap bounds one turn, not the stream's life: a turn it finished starts
+        // the count again, so a downlink that stays open for a whole chat does
+        // not drop every reply after the cap.
+        {
+          const finished = entry.parser.takeTurns?.() ?? [];
+          if (finished.length > 0) {
+            entry.bytes = 0;
+            out.push(...finished);
+          }
+        }
         return out;
       case 'done':
       case 'error':
