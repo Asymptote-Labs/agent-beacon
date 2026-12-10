@@ -29,10 +29,11 @@ var (
 // user-mode job records each one set at install, as the inventory job does, or a store moved with
 // it would be read at install and never again.
 var sessionSyncJobPathEnv = []string{
-	"COPILOT_HOME",      // GitHub Copilot CLI
-	"XDG_DATA_HOME",     // OpenCode, Kilo Code and Devin on Linux
-	"HARNESS2_RUNS_DIR", // Harness²
-	"XDG_STATE_HOME",    // Warp on Linux
+	"COPILOT_HOME",          // GitHub Copilot CLI
+	"XDG_DATA_HOME",         // OpenCode, Kilo Code and Devin on Linux, and Zed on Linux
+	"FLATPAK_XDG_DATA_HOME", // Zed installed as a Flatpak on Linux
+	"HARNESS2_RUNS_DIR",     // Harness²
+	"XDG_STATE_HOME",        // Warp on Linux
 }
 
 // sessionSyncJobNameEnv are read as names, not paths, and recorded exactly as set: OPENCODE_DB is

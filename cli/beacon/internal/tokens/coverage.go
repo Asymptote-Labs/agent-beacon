@@ -85,6 +85,10 @@ var usageExpectation = map[string]struct {
 	// The plugin forwards each assistant message's usage from agent.end. Amp hands plugins no
 	// cost, so reports price it at list rates.
 	"amp": {ExpectReported, "plugin reports usage per assistant message; no cost"},
+	// Read from Zed's thread store: the cumulative total when Zed keeps one, otherwise each user
+	// turn's per-request counts, which Zed overwrites on every request of a tool loop, so a turn
+	// that used tools is recorded as a lower bound. Zed records no cost.
+	"zed_agent": {ExpectReported, "thread store usage; per-turn counts are a lower bound when Zed keeps no cumulative total; no cost"},
 	// Reported live by the managed plugin's `llm_output` hook, the only OpenClaw hook that carries
 	// usage. It is a conversation hook, so OpenClaw withholds it from a non-bundled plugin until
 	// `plugins.entries.beacon-endpoint.hooks.allowConversationAccess` is set -- which is why an
