@@ -207,6 +207,31 @@ func TestANewChannelOnTheSameSessionNumbersItsMessagesAgain(t *testing.T) {
 	}
 }
 
+// A prompt that rides a WebChannel's handshake (no SID yet) leaves nothing that would make the next
+// WebChannel's prompt read as a resend, and the same words asked again after the resend window are
+// a new prompt.
+func TestPromptsOnHandshakesAreEachRecorded(t *testing.T) {
+	s := &sink{}
+	now := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	a := New(Config{Sink: s, Now: func() time.Time { return now }})
+	porto := lisbon
+	porto.Response, porto.Candidate, porto.Prompt, porto.Answer = "r_4444", "rc_5555", "And Porto?", "Porto is known for port wine."
+	again := lisbon
+	again.Response, again.Candidate = "r_6666", "rc_7777"
+	for i, turn := range []geminifake.Turn{lisbon, porto, again} {
+		handshake := "?VER=8&gsessionid=gs-1&RID=1&CVER=22"
+		stream := downlinkOn(t, a, "501", "", "?VER=8&gsessionid=gs-1&SID=sid-"+itoa(i+1)+"&RID=rpc&AID=0")
+		uplinkOn(t, a, "501", handshake, geminifake.ConfigBody(turn))
+		uplinkOn(t, a, "501", handshake, geminifake.PromptBody(turn))
+		stream([]byte(geminifake.Downlink(turn)), nil)
+		s.settle(t, i+1)
+		now = now.Add(3 * time.Minute)
+	}
+	if len(s.prompts) != 3 || len(s.replies) != 3 || s.prompts[1].Text != "And Porto?" || s.prompts[2].Text != lisbon.Prompt {
+		t.Fatalf("prompts %+v replies %+v", s.prompts, s.replies)
+	}
+}
+
 // A turn whose conversation nothing names gets one made-up conversation, for its prompt and its
 // reply both, so the two still pair.
 func TestATurnWithNoConversationKeepsItsPromptAndReplyTogether(t *testing.T) {

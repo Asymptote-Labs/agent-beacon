@@ -23,6 +23,7 @@ package gemini
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -67,6 +68,8 @@ const (
 	maxPrompts  = 16
 	maxReplies  = 64
 	channelIdle = 10 * time.Minute
+	// resendWindow is how long a prompt message read is remembered, to know a resend of it.
+	resendWindow = 2 * time.Minute
 )
 
 // Config configures an Adapter.
@@ -248,13 +251,39 @@ type channel struct {
 	order     []string          // response ids, oldest first
 	downlinks int
 	seen      time.Time
-	// nextMsg is the WebChannel id of the first message not yet read: an uplink's messages are
-	// numbered from its ofs, and a client resends a failed uplink at the same ofs, so a message
-	// below nextMsg was already read and is not recorded again. The numbering belongs to one
-	// WebChannel, named by its SID (the handshake that opens one has none yet), so a new
-	// WebChannel on the same key starts it again.
-	nextMsg int
-	sid     string
+	// read holds the prompt messages read lately, by their WebChannel id (ofs + N) and content,
+	// with when: a client resends a failed uplink with the same messages at the same ofs, so one
+	// seen again within resendWindow is not recorded twice. A new WebChannel on the same key, which
+	// numbers its messages from 0 again, carries a new prompt and so new content. (The same words
+	// asked again on a new WebChannel within resendWindow are taken for a resend.)
+	read map[string]time.Time
+}
+
+// resent reports whether msg, a prompt message's id and content, was read within resendWindow, and
+// otherwise remembers it. Called with a.mu held.
+func (ch *channel) resent(msg string, now time.Time) bool {
+	for k, at := range ch.read {
+		if now.Sub(at) > resendWindow {
+			delete(ch.read, k)
+		}
+	}
+	if at, ok := ch.read[msg]; ok && now.Sub(at) <= resendWindow {
+		return true
+	}
+	if ch.read == nil {
+		ch.read = map[string]time.Time{}
+	}
+	for len(ch.read) >= maxPrompts {
+		oldest := ""
+		for k, at := range ch.read {
+			if oldest == "" || at.Before(ch.read[oldest]) {
+				oldest = k
+			}
+		}
+		delete(ch.read, oldest)
+	}
+	ch.read[msg] = now
+	return false
 }
 
 // turnPrompt is a prompt an uplink carried, waiting for the reply that names its turn.
@@ -394,8 +423,7 @@ func (f *uplinkFlow) read(body []byte, decide bool) *http.Response {
 		}
 	}
 	sort.Slice(fields, func(i, j int) bool { return fields[i].n < fields[j].n })
-	ofs, err := strconv.Atoi(form.Get("ofs"))
-	numbered := err == nil && ofs >= 0
+	ofs := form.Get("ofs")
 	unreadable := false
 	for _, fd := range fields {
 		conv, text, ok := uplinkMessage(fd.value)
@@ -419,22 +447,12 @@ func (f *uplinkFlow) read(body []byte, decide bool) *http.Response {
 				return answer
 			}
 		}
-		id := ofs + fd.n
-		sid := f.x.Request.URL.Query().Get("SID")
+		sum := sha256.Sum256([]byte(fd.value))
+		msg := ofs + "+" + strconv.Itoa(fd.n) + "\x00" + string(sum[:])
 		f.a.locked(func() pending {
 			ch, out := f.a.channel(f.key)
-			if numbered {
-				switch {
-				case sid == "" && ch.sid != "", sid != "" && ch.sid != "" && sid != ch.sid:
-					// A new WebChannel on this key: its handshake, or an uplink of another SID.
-					ch.sid, ch.nextMsg = sid, 0
-				case sid != "" && ch.sid == "":
-					ch.sid = sid // the WebChannel the handshake opened has its SID
-				}
-				if id < ch.nextMsg {
-					return out // a resend of a prompt already read; the policy still saw it
-				}
-				ch.nextMsg = id + 1
+			if ch.resent(msg, tp.p.Time) {
+				return out // a resend of a prompt already read; the policy still saw it
 			}
 			tp.p.Conversation = ch.conv
 			ch.prompts = append(ch.prompts, tp)
