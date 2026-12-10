@@ -3,6 +3,8 @@ package gitlink
 import (
 	"context"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -47,6 +49,20 @@ type Candidate struct {
 	LastWriteAt time.Time `json:"last_write_at"`
 	// AlreadyLinked is true when the commit's note already named the session.
 	AlreadyLinked bool `json:"already_linked,omitempty"`
+	AttributionUsage
+}
+
+// AttributionUsage is the usage attributed to a commit window. CostUSD is the effective cost:
+// runtime-reported where available and list-price estimated otherwise, and nil when none of the
+// tokens could be priced. UnpricedTokens counts tokens whose model has no price, so a partial
+// cost never reads as complete. HasUsage distinguishes a real zero from a session with no usage
+// events and is intentionally not serialized.
+type AttributionUsage struct {
+	CostUSD        *float64 `json:"cost_usd"`
+	CostSource     string   `json:"cost_source,omitempty"`
+	Tokens         *int64   `json:"tokens"`
+	UnpricedTokens int64    `json:"unpriced_tokens,omitempty"`
+	HasUsage       bool     `json:"-"`
 }
 
 // Result is the outcome of attributing one commit.
@@ -62,6 +78,7 @@ type Result struct {
 	// NoteUpdated is true when the note on the commit changed.
 	NoteUpdated bool `json:"note_updated"`
 	DryRun      bool `json:"dry_run,omitempty"`
+	AttributionUsage
 }
 
 // Window returns the span of runtime-log time attribution reads for commit: from the later of the
@@ -90,6 +107,97 @@ func Window(commit Commit, minLookback, maxLookback time.Duration) (since, until
 	}
 	if floor := commit.CommitTime.Add(-minLookback); since.After(floor) {
 		since = floor
+	}
+	return since, until
+}
+
+// SessionLinks holds, for each linked session (Link.Key), the author times of the commits whose
+// local note names it: how cost windows split that session's spend between its commits.
+type SessionLinks map[string][]time.Time
+
+// ReadSessionLinks reads the local Beacon notes on commits reachable from a ref and committed at
+// or after since (zero for every one), each with its commit's author time: three git processes
+// however many commits are linked. A note left on a commit no ref reaches (one a reset, squash or
+// fixup replaced) is no boundary, or it would take spend from the commit that replaced it; a
+// rebase's copies are reachable again and keep their author times. Links fetched from remotes are
+// left out; their sessions ran on other machines, whose usage this log does not hold.
+func ReadSessionLinks(ctx context.Context, g Git, since time.Time) (SessionLinks, error) {
+	listed, err := g.Run(ctx, nil, "notes", "--ref="+NotesRef, "list")
+	if err != nil {
+		return nil, err
+	}
+	links := SessionLinks{}
+	var noted []string
+	for _, line := range strings.Split(listed, "\n") {
+		if fields := strings.Fields(line); len(fields) == 2 {
+			noted = append(noted, fields[1])
+		}
+	}
+	if len(noted) == 0 {
+		return links, nil
+	}
+	args := []string{"rev-list", "--all"}
+	if !since.IsZero() {
+		args = append(args, "--since="+strconv.FormatInt(since.Unix(), 10))
+	}
+	reachable, err := g.Run(ctx, nil, args...)
+	if err != nil {
+		return nil, err
+	}
+	live := make(map[string]bool)
+	for _, sha := range strings.Fields(reachable) {
+		live[sha] = true
+	}
+	var commits []string
+	for _, sha := range noted {
+		if live[sha] {
+			commits = append(commits, sha)
+		}
+	}
+	if len(commits) == 0 {
+		return links, nil
+	}
+	out, err := g.Run(ctx, []byte(strings.Join(commits, "\n")+"\n"), "log", "--no-walk=unsorted", "--ignore-missing",
+		"--no-notes", "--notes="+NotesRef, "--format=%at%x00%N%x1e", "--stdin")
+	if err != nil {
+		return nil, err
+	}
+	for _, record := range strings.Split(out, "\x1e") {
+		at, note, ok := strings.Cut(strings.TrimLeft(record, "\r\n"), "\x00")
+		if !ok {
+			continue
+		}
+		seconds, err := strconv.ParseInt(strings.TrimSpace(at), 10, 64)
+		if err != nil {
+			continue
+		}
+		for _, link := range ParseNote(note) {
+			links[link.Key()] = append(links[link.Key()], time.Unix(seconds, 0).UTC())
+		}
+	}
+	return links, nil
+}
+
+// CostWindow returns the span whose usage by link's session belongs to a commit authored at
+// authored: (the session's previous linked commit, authored], by author time, capped at
+// maxLookback (DefaultMaxLookback when zero). Unlike Window, a deliberately overlapping evidence
+// search, these windows split each session's spend between its own commits, so no token counts
+// twice even when the session committed on two branches, and author time keeps a rebased or
+// cherry-picked commit's window where it was. Commits with the same author time (a rebase's old
+// and new copies) share one window. Spend after authored (an amend's extra work) goes to the
+// session's next linked commit. The one-nanosecond step makes the lower bound exclusive for the
+// inclusive token aggregator.
+func CostWindow(authored time.Time, link Link, sessions SessionLinks, maxLookback time.Duration) (since, until time.Time) {
+	if maxLookback <= 0 {
+		maxLookback = DefaultMaxLookback
+	}
+	until = authored
+	since = authored.Add(-maxLookback)
+	for _, at := range sessions[link.Key()] {
+		// The latest earlier commit of the session bounds the window.
+		if next := at.Add(time.Nanosecond); at.Before(authored) && next.After(since) {
+			since = next
+		}
 	}
 	return since, until
 }
