@@ -243,7 +243,7 @@ const kiroMCPToolPrefix = "@"
 // see auggiePolicyDenial.
 func hookStdoutIsConsumedAsAgentContext(platform string) bool {
 	return platform == kiroPlatform || platform == kimiPlatform || platform == cortexPlatform || platform == auggiePlatform ||
-		platform == juniePlatform
+		platform == juniePlatform || platform == crushPlatform
 }
 
 // kiroToolKindFor classifies a Kiro tool by name, and reports whether the name is known at all.

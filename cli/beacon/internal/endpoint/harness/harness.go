@@ -68,6 +68,7 @@ func DiscoverAll() []Harness {
 		DiscoverAntigravity(),
 		DiscoverCopilotCLI(),
 		DiscoverOpenCode(),
+		DiscoverKilo(),
 		DiscoverCline(),
 		DiscoverPi(),
 		DiscoverOmp(),
@@ -77,13 +78,17 @@ func DiscoverAll() []Harness {
 		DiscoverOmo(),
 		DiscoverAmp(),
 		DiscoverFx(),
+		DiscoverWarp(),
 		DiscoverDsh(),
 		DiscoverQwen(),
 		DiscoverKimi(),
 		DiscoverCortex(),
 		DiscoverAuggie(),
+		DiscoverVibe(),
 		DiscoverJunie(),
+		DiscoverCrush(),
 		DiscoverKiro(),
+		DiscoverGoose(),
 		DiscoverMuse(),
 		DiscoverOpenHands(),
 		DiscoverHermes(),
@@ -126,7 +131,10 @@ func DiscoverClaude() Harness {
 	h := Harness{Name: "claude_code", DisplayName: "Claude Code", Capability: "otel_env"}
 	detectExecutable(&h, "claude")
 	home, _ := os.UserHomeDir()
-	configDir := claudesession.ConfigDir(home)
+	// The settings ConfigureClaude writes, which in an Orca pane are the user's own rather than the
+	// profile copy Orca rebuilds; detection still counts the directory Claude Code runs with.
+	configDir, _ := claudesession.InstallConfigDir(home)
+	runtimeDir := claudesession.ConfigDir(home)
 	userConfig := ""
 	if configDir != "" {
 		userConfig = filepath.Join(configDir, "settings.json")
@@ -147,7 +155,7 @@ func DiscoverClaude() Harness {
 		h.TelemetryStatus = TelemetryMissing
 		h.Message = "Claude settings file was not found"
 	}
-	if !h.Detected && configDir != "" && dirExists(configDir) {
+	if !h.Detected && ((configDir != "" && dirExists(configDir)) || (runtimeDir != "" && dirExists(runtimeDir))) {
 		h.Detected = true
 	}
 	return h
@@ -157,7 +165,8 @@ func DiscoverCodex() Harness {
 	h := Harness{Name: "codex_cli", DisplayName: "Codex CLI", Capability: "otel_config"}
 	detectExecutable(&h, "codex")
 	home, _ := os.UserHomeDir()
-	dir, err := codexsession.HomeDir(home)
+	// The config ConfigureCodex writes: in an Orca pane, the user's own home.
+	dir, _, err := codexsession.InstallHomeDir(home)
 	if err != nil {
 		h.TelemetryStatus = TelemetryMissing
 		h.Message = "Codex home directory could not be resolved: " + err.Error()
@@ -403,7 +412,8 @@ func ConfigureClaude(opts ConfigureOptions) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	path := filepath.Join(claudesession.ConfigDir(home), "settings.json")
+	dir, _ := claudesession.InstallConfigDir(home)
+	path := filepath.Join(dir, "settings.json")
 	settings, err := readSettingsForUpdate("Claude", path)
 	if err != nil {
 		return "", err
@@ -463,7 +473,7 @@ func ConfigureCodex(opts ConfigureOptions) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dir, err := codexsession.HomeDir(home)
+	dir, _, err := codexsession.InstallHomeDir(home)
 	if err != nil {
 		return "", err
 	}

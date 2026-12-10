@@ -1,0 +1,22 @@
+{
+  "event": "PostToolUse",
+  "hook_event_name": "PostToolUse",
+  "session_id": "crush-sess-1",
+  "cwd": "/repo",
+  "tool_name": "multiedit",
+  "tool_input": {
+    "file_path": "/repo/a.go",
+    "edits": [
+      {
+        "old_string": "a",
+        "new_string": "b"
+      },
+      {
+        "old_string": "c",
+        "new_string": "d"
+      }
+    ]
+  },
+  "tool_use_id": "call_1",
+  "tool_response": "Applied 2 edits"
+}

@@ -74,6 +74,7 @@ var usageExpectation = map[string]struct {
 	"claude_cowork": {ExpectReported, "OTLP token and cost telemetry"},
 	"cline":         {ExpectReported, "plugin reports usage once per task"},
 	"opencode":      {ExpectReported, "plugin reports usage per assistant message"},
+	"kilo_code":     {ExpectReported, "plugin reports usage per assistant message"},
 	"pi_cli":        {ExpectReported, "extension reports usage and cost"},
 	"omp":           {ExpectReported, "extension reports usage and cost"},
 	"prime_agent":   {ExpectReported, "extension reports usage and cost"},
@@ -94,6 +95,9 @@ var usageExpectation = map[string]struct {
 	"openclaw_gateway": {ExpectReported, "plugin reports usage per model response when conversation access is granted; beacon endpoint integrations openclaw sessions sync reads it from session files"},
 	"vercel_fx":        {ExpectReported, "session store carries cumulative usage and cost"},
 	"deepseek_harness": {ExpectReported, "native session backfill reports usage when DeepSeek persists it"},
+	// Read from the server's account of each request that Warp stores with the conversation: tokens
+	// per model, and the charge Warp reported where it billed one (never its list-price estimate).
+	"warp": {ExpectReported, "beacon endpoint warp sync reads per-request usage per model and the reported charge"},
 	// Read from the executor's own stream: OpenCode's per-step usage and cost, and Codex's per-turn
 	// thread totals, differenced. Neither stream names the model, so these tokens are unpriced
 	// unless OpenCode reported a cost.
@@ -179,6 +183,9 @@ var usageExpectation = map[string]struct {
 	// Cortex Code's hook payloads carry no usage on any event, and Beacon reads no Cortex Code
 	// conversation store, so a Cortex Code session reporting no tokens is correct, not a gap.
 	"cortex_code": {ExpectNone, "hook payloads carry no token counts"},
+	// Crush's hook payloads carry no usage on any event, and Beacon reads no Crush session store,
+	// so a Crush session reporting no tokens is correct rather than a gap.
+	"crush": {ExpectNone, "hook payloads carry no token counts"},
 }
 
 // InstalledConfig is the part of a config-scanner row that install detection reads.

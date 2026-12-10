@@ -453,12 +453,22 @@ func ListenAndServe(opts Options) error {
 	if err := ValidateLoopbackAddr(opts.Addr); err != nil {
 		return err
 	}
-	handler, err := servedHandler(opts)
-	if err != nil {
-		return err
+	if opts.Token == "" {
+		return errNoToken
 	}
 	ln, err := net.Listen("tcp", opts.Addr)
 	if err != nil {
+		if isAddrInUse(err) {
+			return fmt.Errorf("cannot listen on %s: another dashboard is probably running; stop it or pass --addr 127.0.0.1:0: %w", opts.Addr, err)
+		}
+		return err
+	}
+	// The bound address, not the configured one, names the cookie: every --addr 127.0.0.1:0 launch
+	// would otherwise share beacon_dashboard_0, and a second one would lock the first one's tab out.
+	opts.Addr = ln.Addr().String()
+	handler, err := servedHandler(opts)
+	if err != nil {
+		ln.Close()
 		return err
 	}
 	if opts.Ready != nil {
@@ -626,6 +636,13 @@ func hookStatuses(logPath string, userMode bool) []HookStatus {
 	add("openhands", openhands.Installed, openhands.HooksPath, openhands.BinaryPath, openhands.Message)
 	kiro := endpointhooks.KiroHookStatus(endpointhooks.KiroOptions{Level: level, LogPath: logPath, UserMode: userMode})
 	add("kiro", kiro.Installed, kiro.HooksPath, kiro.BinaryPath, kiro.Message)
+	goose := endpointhooks.GooseHookStatus(endpointhooks.GooseOptions{Level: level, LogPath: logPath, UserMode: userMode})
+	add("goose", goose.Installed, goose.HooksPath, goose.BinaryPath, goose.Message)
+	if goose.Installed && goose.Disabled {
+		out[len(out)-1].Status = "disabled"
+	} else if goose.Installed && goose.ShadowedBy != "" && strings.Contains(goose.Message, "shadowed") {
+		out[len(out)-1].Status = "shadowed"
+	}
 	// The hooks file is the path reported, because it is the one a person would open. The patch
 	// file that mounts the bridge at it is not shown here -- this row carries one path -- and
 	// `beacon endpoint hooks status` reports both.
@@ -637,8 +654,12 @@ func hookStatuses(logPath string, userMode bool) []HookStatus {
 	add("cortex", cortex.Installed, cortex.HooksPath, cortex.BinaryPath, cortex.Message)
 	auggie := endpointhooks.AuggieHookStatus(endpointhooks.AuggieOptions{Level: level, LogPath: logPath, UserMode: userMode})
 	add("auggie", auggie.Installed, auggie.SettingsPath, auggie.BinaryPath, auggie.Message)
+	crush := endpointhooks.CrushHookStatus(endpointhooks.CrushOptions{Level: level, LogPath: logPath, UserMode: userMode})
+	add("crush", crush.Installed, crush.ConfigPath, crush.BinaryPath, crush.Message)
 	junie := endpointhooks.JunieHookStatus(endpointhooks.JunieOptions{Level: level, LogPath: logPath, UserMode: userMode})
 	add("junie", junie.Installed, junie.ConfigPath, junie.BinaryPath, junie.Message)
+	vibe := endpointhooks.VibeHookStatus(endpointhooks.VibeOptions{Level: level, LogPath: logPath, UserMode: userMode})
+	add("vibe", vibe.Installed, vibe.HooksPath, vibe.BinaryPath, vibe.Message)
 	muse := endpointhooks.MuseHookStatus(endpointhooks.MuseOptions{Level: level, LogPath: logPath, UserMode: userMode})
 	add("muse", muse.Installed, muse.HooksPath, muse.BinaryPath, muse.Message)
 	qwen := endpointhooks.QwenHookStatus(endpointhooks.QwenOptions{Level: level, LogPath: logPath, UserMode: userMode})

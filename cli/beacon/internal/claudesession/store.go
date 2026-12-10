@@ -66,6 +66,26 @@ func ConfigDir(home string) string {
 	return asymptoteobserve.ClaudeConfigDir(home)
 }
 
+// InstallConfigDir is ConfigDir for what Beacon's install writes and records. Orca, when it
+// manages the Claude account, sets CLAUDE_CONFIG_DIR in every pane and chat to a profile home
+// (ORCA_CLAUDE_INJECTED_CONFIG_DIR, the same value) that it rebuilds from the user's own config
+// directory (ORCA_CLAUDE_USER_CONFIG_DIR, the value it replaced, empty for <home>/.claude), so
+// Beacon's settings belong in that one. orca reports that Orca's value was passed over.
+func InstallConfigDir(home string) (dir string, orca bool) {
+	configured := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR"))
+	injected := strings.TrimSpace(os.Getenv("ORCA_CLAUDE_INJECTED_CONFIG_DIR"))
+	if configured == "" || injected == "" || filepath.Clean(configured) != filepath.Clean(injected) {
+		return ConfigDir(home), false
+	}
+	if user := strings.TrimSpace(os.Getenv("ORCA_CLAUDE_USER_CONFIG_DIR")); user != "" {
+		return user, true
+	}
+	if strings.TrimSpace(home) == "" {
+		return "", true
+	}
+	return filepath.Join(home, ".claude"), true
+}
+
 // StateFile is Claude Code's user state file, the one `claude mcp add --scope user` writes:
 // <home>/.claude.json, or .claude.json inside CLAUDE_CONFIG_DIR when that is set. Unlike the
 // config directory's other files it sits beside .claude, not in it, by default. Empty under the
@@ -73,6 +93,22 @@ func ConfigDir(home string) string {
 func StateFile(home string) string {
 	if dir := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); dir != "" {
 		return filepath.Join(dir, ".claude.json")
+	}
+	if strings.TrimSpace(home) == "" {
+		return ""
+	}
+	return filepath.Join(home, ".claude.json")
+}
+
+// InstallStateFile is StateFile for what Beacon's install writes, resolved like InstallConfigDir:
+// in a pane or chat on an account Orca manages it is the user's own state file, beside
+// <home>/.claude by default or inside ORCA_CLAUDE_USER_CONFIG_DIR when Orca replaced that.
+func InstallStateFile(home string) string {
+	if _, orca := InstallConfigDir(home); !orca {
+		return StateFile(home)
+	}
+	if user := strings.TrimSpace(os.Getenv("ORCA_CLAUDE_USER_CONFIG_DIR")); user != "" {
+		return filepath.Join(user, ".claude.json")
 	}
 	if strings.TrimSpace(home) == "" {
 		return ""

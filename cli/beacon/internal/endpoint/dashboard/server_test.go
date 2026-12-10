@@ -3,6 +3,7 @@ package dashboard
 import (
 	"encoding/json"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -806,4 +807,27 @@ func mustParseTime(t *testing.T, value string) time.Time {
 		t.Fatal(err)
 	}
 	return parsed
+}
+
+func TestListenAndServeReportsAddressInUse(t *testing.T) {
+	occupied, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen on an ephemeral port: %v", err)
+	}
+	defer occupied.Close()
+
+	err = ListenAndServe(Options{
+		Addr:    occupied.Addr().String(),
+		Token:   "test-token",
+		LogPath: filepath.Join(t.TempDir(), "runtime.jsonl"),
+	})
+	if err == nil {
+		t.Fatal("ListenAndServe succeeded on an occupied address")
+	}
+	if !strings.Contains(err.Error(), "another dashboard is probably running") {
+		t.Errorf("error = %q, want it to say another dashboard is probably running", err)
+	}
+	if !strings.Contains(err.Error(), "--addr 127.0.0.1:0") {
+		t.Errorf("error = %q, want it to suggest --addr 127.0.0.1:0", err)
+	}
 }

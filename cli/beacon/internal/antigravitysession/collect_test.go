@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +20,14 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
+
+// Orca's userData, where DefaultBrainDirs looks for agy slots, follows XDG_CONFIG_HOME on Linux, so
+// it is cleared: every default brain directory lands under the home a test sets, never in a
+// developer's real Orca data.
+func TestMain(m *testing.M) {
+	_ = os.Unsetenv("XDG_CONFIG_HOME")
+	os.Exit(m.Run())
+}
 
 const fixtureConversation = "11111111-2222-4333-8444-555555555555"
 
@@ -209,6 +218,56 @@ func TestDefaultStoresReadEachBrainDirsOwnSummariesDatabase(t *testing.T) {
 	}
 	if workdirs["first"] != "/work/first" || workdirs["second"] != "/work/second" {
 		t.Fatalf("working directories = %v", workdirs)
+	}
+}
+
+// Orca's native chat runs each agy conversation in a slot of its own under Orca's userData (or
+// under ~/.gemini/sessions on Windows across drives). A slot's conversation is read with the slot's
+// own summaries, and one the CLI's directory also holds is still read from the CLI's directory.
+func TestDefaultStoresReadOrcaAgySlots(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	userData := filepath.Join(home, ".config", "orca")
+	switch runtime.GOOS {
+	case "darwin":
+		userData = filepath.Join(home, "Library", "Application Support", "orca")
+	case "windows":
+		userData = filepath.Join(home, "AppData", "Roaming", "orca")
+	}
+	defaults := DefaultBrainDirs()
+	cli := fixture{brainDir: defaults[0]}
+	slot := fixture{brainDir: filepath.Join(userData, "agy-sessions", "slot-a", "brain")}
+	crossDrive := fixture{brainDir: filepath.Join(home, ".gemini", "sessions", "slot-b", "brain")}
+	cliCopy := cli.writeConversation(t, "duplicate", fullTranscriptName, onePrompt("cli copy"))
+	slot.writeConversation(t, "duplicate", fullTranscriptName, onePrompt("slot copy"))
+	slot.writeConversation(t, "orca-chat", fullTranscriptName, onePrompt("from orca"))
+	slot.writeSummaries(t, map[string]string{"orca-chat": `["file:///work/orca"]`})
+	crossDrive.writeConversation(t, "cross-drive", fullTranscriptName, onePrompt("cross drive"))
+	// A slot agy has not written a conversation to yet has no brain directory and is not listed.
+	if err := os.MkdirAll(filepath.Join(userData, "agy-sessions", "slot-new", "conversations"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	want := []string{defaults[0], defaults[1], slot.brainDir, crossDrive.brainDir}
+	if got := NewStores("").Dirs(); strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("Dirs() = %v, want %v", got, want)
+	}
+	refs, err := NewStores("").List()
+	if err != nil || len(refs) != 3 {
+		t.Fatalf("List() = %d refs, %v; want 3", len(refs), err)
+	}
+	byID := map[string]SessionRef{}
+	for _, ref := range refs {
+		byID[ref.ID] = ref
+	}
+	if got := byID["duplicate"].TranscriptPath; got != cliCopy {
+		t.Fatalf("duplicate transcript = %q, want the CLI directory's %q", got, cliCopy)
+	}
+	if summary := byID["orca-chat"].Summary; summary == nil || summary.WorkingDirectory != "/work/orca" {
+		t.Fatalf("orca-chat summary = %+v, want the slot's row", summary)
+	}
+	if _, ok := byID["cross-drive"]; !ok {
+		t.Fatalf("refs = %+v, want the cross-drive slot's conversation", refs)
 	}
 }
 

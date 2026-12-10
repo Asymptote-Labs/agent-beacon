@@ -1054,10 +1054,14 @@ var userScopeOnlyHookTargets = map[string]bool{
 	"kimi": true,
 	// Junie ignores the hooks in a project's .junie/config.json as untrusted.
 	"junie": true,
+	// Mistral Vibe reads one user-level $VIBE_HOME/hooks.toml; its installer refuses --level project.
+	"vibe": true,
+	// Crush's project crush.json lives in the repository; Beacon writes only the user file.
+	"crush": true,
 }
 
 func allHookTargetsForLevel() []string {
-	all := []string{"cursor", "codex", "vscode", "factory", "opencode", "openhands", "kiro", "kimi", "cortex", "auggie", "junie", "dsh", "cline", "pi", "omp", "prime", "omo", "amp", "openclaw", "grok", "qwen", "muse", "hermes", "devin-cli", "devin-desktop", "antigravity"}
+	all := []string{"cursor", "codex", "vscode", "factory", "opencode", "kilo", "openhands", "kiro", "goose", "kimi", "cortex", "auggie", "vibe", "junie", "crush", "dsh", "cline", "pi", "omp", "prime", "omo", "amp", "openclaw", "grok", "qwen", "muse", "hermes", "devin-cli", "devin-desktop", "antigravity"}
 	if endpointOpts.hookLevel != "project" {
 		return all
 	}
@@ -1115,6 +1119,9 @@ func hookStatusesWithConfig(targets []string, cfg endpointconfig.Config) map[str
 		case "opencode":
 			status := endpointhooks.OpenCodeHookStatus(endpointhooks.OpenCodeOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
 			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.PluginPath, Raw: status}
+		case "kilo":
+			status := endpointhooks.KiloHookStatus(endpointhooks.KiloOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
+			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.PluginPath, Raw: status}
 		case "cline":
 			status := endpointhooks.ClineHookStatus(endpointhooks.ClineOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
 			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.PluginPath, Raw: status}
@@ -1151,6 +1158,12 @@ func hookStatusesWithConfig(targets []string, cfg endpointconfig.Config) map[str
 		case "auggie":
 			status := endpointhooks.AuggieHookStatus(endpointhooks.AuggieOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
 			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.SettingsPath, Raw: status}
+		case "crush":
+			status := endpointhooks.CrushHookStatus(endpointhooks.CrushOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
+			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.ConfigPath, Raw: status}
+		case "vibe":
+			status := endpointhooks.VibeHookStatus(endpointhooks.VibeOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
+			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.HooksPath, Raw: status}
 		case "junie":
 			status := endpointhooks.JunieHookStatus(endpointhooks.JunieOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
 			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.ConfigPath, Raw: status}
@@ -1163,6 +1176,15 @@ func hookStatusesWithConfig(targets []string, cfg endpointconfig.Config) map[str
 		case "kiro":
 			status := endpointhooks.KiroHookStatus(endpointhooks.KiroOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
 			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.HooksPath, Raw: status}
+		case "goose":
+			status := endpointhooks.GooseHookStatus(endpointhooks.GooseOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
+			result := hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.HooksPath, Raw: status}
+			if status.Installed && status.Disabled {
+				result.Status = "disabled"
+			} else if status.Installed && status.ShadowedBy != "" && strings.Contains(status.Message, "shadowed") {
+				result.Status = "shadowed"
+			}
+			statuses[name] = result
 		case "muse":
 			status := endpointhooks.MuseHookStatus(endpointhooks.MuseOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
 			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.HooksPath, Raw: status}
@@ -1578,15 +1600,26 @@ func codexTokenAttributionCheck(logPath string, effectiveUserMode bool) diagnost
 func harnessAction(h harness.Harness, effectiveUserMode bool) string {
 	switch h.Capability {
 	case "hooks", "plugin":
+		if h.Name == "goose" {
+			if h.TelemetryStatus == harness.TelemetryDisabled && strings.Contains(h.Message, "disabled in ") {
+				return "remove \"beacon-endpoint\" from disabledPlugins or re-enable it in goose config"
+			}
+			if h.TelemetryStatus == harness.TelemetryMisconfigured && strings.Contains(h.Message, "shadowed") {
+				return "remove or rename the project .agents/plugins/beacon-endpoint directory so Beacon's hooks can run"
+			}
+		}
 		return "beacon endpoint hooks install --harness " + h.Name
 	case "otel_env", "otel_config":
 		return doctorRepairCommand(effectiveUserMode)
 	case "admin_otel":
 		return "beacon endpoint integrations claude-cowork setup"
-	// fx has nothing to install into, so the remedy is to run a collection sweep rather than to
-	// configure the runtime. Pointing at `hooks install` here would name a command that cannot
-	// succeed for this harness.
+	// fx and Warp have nothing to install into, so the remedy is to run that runtime's collection
+	// sweep rather than to configure the runtime. Pointing at `hooks install` here would name a
+	// command that cannot succeed for these harnesses.
 	case "session_log":
+		if h.Name == harness.WarpName {
+			return "beacon endpoint warp sync"
+		}
 		return "beacon endpoint fx sync"
 	// Grok has both paths. This check only runs when neither is carrying telemetry, and the hooks
 	// are the remedy worth naming: they capture live and cover sessions still open, where a sync

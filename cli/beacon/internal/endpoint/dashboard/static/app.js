@@ -104,6 +104,28 @@ function queryFromFilters() {
   return params.toString();
 }
 
+// Whether the Sessions page has a filter or search applied beyond the defaults
+// (the "Captured sessions" tab, the result limit and the "Last 30 days" range). It tells "nothing
+// captured yet" apart from "nothing matches the search".
+function hasActiveSessionFilters() {
+  const params = new URLSearchParams(queryFromFilters());
+  for (const [key, value] of params.entries()) {
+    if (key === "limit") continue;
+    if (key === "session_state" && (value === "" || value === "captured")) continue;
+    if (key === "since" && isDefaultRangeSince(value)) continue;
+    if (!value) continue;
+    return true;
+  }
+  return false;
+}
+
+// Whether since is the one the default "Last 30 days" range sets, which is not a search.
+function isDefaultRangeSince(value) {
+  const range = $("#range-filter");
+  const since = $("#since-filter");
+  return Boolean(range && since && range.value === "30d" && since.dataset.fromRange === value);
+}
+
 function hydrateFiltersFromURL() {
   if (!$("#filters")) return;
   const params = new URLSearchParams(window.location.search);
@@ -146,6 +168,9 @@ function ensureLimitOption(select, value) {
 function updateURL(query) {
   const params = new URLSearchParams(query);
   const range = $("#range-filter");
+  // A since the range set is left out: the range stands for it and sets it again on load.
+  const since = $("#since-filter");
+  if (since?.dataset.fromRange && params.get("since") === since.dataset.fromRange) params.delete("since");
   if (range) {
     if (range.value && range.value !== "30d") {
       params.set("range", range.value);
@@ -1423,6 +1448,7 @@ function telemetryBadge(status, detected) {
 function hookStatusBadge(hook) {
   const status = hook.status || (hook.installed ? "configured" : "not_installed");
   if (status === "needs_reinstall") return badge("needs reinstall", "badge-warn");
+  if (status === "disabled" || status === "shadowed") return badge(status, "badge-warn");
   return badge(status, hook.installed ? "badge-ok" : "badge-muted");
 }
 
@@ -1487,6 +1513,7 @@ function runtimeLabel(value) {
     copilot_cli: "GitHub Copilot CLI",
     opencode: "opencode",
     hermes: "Hermes Agent",
+    goose: "goose",
     kiro: "Kiro",
     "devin-cli": "Devin CLI",
     "devin-desktop": "Devin Desktop",
@@ -1525,7 +1552,10 @@ function renderSessions() {
     return;
   }
   if (!state.sessions.length) {
-    $("#events").innerHTML = `<tr><td colspan="9">No sessions match this search. Clear filters or broaden the query.</td></tr>`;
+    const message = hasActiveSessionFilters()
+      ? "No sessions match this search. Clear filters or broaden the query."
+      : "No sessions captured yet. Run a supported agent, or `beacon endpoint test-event`. If nothing appears, run `beacon endpoint doctor`.";
+    $("#events").innerHTML = `<tr><td colspan="9">${message}</td></tr>`;
     return;
   }
   $("#events").innerHTML = state.sessions
@@ -2161,6 +2191,7 @@ function harnessLabel(value) {
     codex_desktop: "Codex Desktop",
     copilot_cli: "GitHub Copilot CLI",
     grok: "Grok Build",
+    goose: "goose",
     kiro: "Kiro",
     qwen_code: "Qwen Code",
     vercel_fx: "fx (Vercel Labs)",
@@ -2255,6 +2286,8 @@ function syncSinceFromRange({ preserveExisting = false } = {}) {
     "30d": 30 * 24 * 60 * 60 * 1000,
   };
   since.value = durations[range.value] ? new Date(Date.now() - durations[range.value]).toISOString() : "";
+  // Remembered so hasActiveSessionFilters can tell the default range's since from one a link set.
+  since.dataset.fromRange = since.value;
 }
 
 function firstCount(values) {
@@ -2855,7 +2888,7 @@ function renderDetections(resp) {
   const tbody = $("#detections-rows");
   if (!tbody) return;
   if (!rules.length) {
-    tbody.innerHTML = `<tr><td colspan="7" class="muted">No active rules.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="7" class="muted">No active rules. Run <code>beacon rules pull https://github.com/asymptote-labs/agent-beacon/releases/latest/download/threat-rules.tar.gz</code> to fetch the rule set.</td></tr>`;
     return;
   }
   tbody.innerHTML = rules
@@ -2947,7 +2980,7 @@ function renderFindings(resp) {
   if (!tbody) return;
   if (!findings.length) {
     state.findingsExpanded.clear();
-    tbody.innerHTML = `<tr><td colspan="5" class="muted">No findings.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="5" class="muted">No findings. No rule matched the captured events yet.</td></tr>`;
     return;
   }
   tbody.innerHTML = findings
@@ -3256,7 +3289,7 @@ function renderMemoryTable(selector, items, rowFn) {
     const cell = document.createElement("td");
     cell.colSpan = tbody.closest("table")?.querySelectorAll("thead th").length || 1;
     cell.className = "muted";
-    cell.textContent = "No records yet.";
+    cell.innerHTML = `No records yet. See the <a href="https://github.com/Asymptote-Labs/agent-beacon/blob/main/docs/cli/memory.mdx" target="_blank" rel="noopener noreferrer">memory docs</a> to review traces into approved memory.`;
     row.append(cell);
     tbody.append(row);
     return;

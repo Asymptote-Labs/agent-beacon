@@ -67,7 +67,7 @@ func TestRecordTracesSendsOnlyKnownHarnessNames(t *testing.T) {
 // Every name NormalizeHarnessName resolves to is a known one, so a runtime Beacon supports is never
 // reported as other.
 func TestTraceHarnessesCoverNormalizedNames(t *testing.T) {
-	for _, spelling := range []string{"claude", "codex", "codex_desktop", "gemini", "copilot", "vscode", "cowork", "claude_agent_sdk", "claude.ai", "chatgpt", "perplexity.ai", "perplexity-web", "claude_desktop", "chatgpt_desktop", "openclaw", "antigravity", "pi", "omp", "prime", "omo", "amp", "cline", "qwen", "kimi", "cortex", "muse", "dsh", "fx", "harness2", "goose", "kiro", "openhands", "cursor", "opencode", "devin", "devin-cli", "devin-desktop", "factory", "grok", "junie", "hermes", "auggie", "augment", "@augmentcode/auggie"} {
+	for _, spelling := range []string{"claude", "codex", "codex_desktop", "gemini", "copilot", "vscode", "cowork", "claude_agent_sdk", "claude.ai", "chatgpt", "perplexity.ai", "perplexity-web", "claude_desktop", "chatgpt_desktop", "openclaw", "antigravity", "pi", "omp", "prime", "omo", "amp", "cline", "qwen", "kimi", "cortex", "muse", "dsh", "fx", "harness2", "goose", "kiro", "openhands", "cursor", "opencode", "devin", "devin-cli", "devin-desktop", "factory", "grok", "junie", "hermes", "auggie", "augment", "@augmentcode/auggie", "crush", "charm-crush", "kilo", "kilocode", "kilo-code"} {
 		if name := asymptoteobserve.NormalizeHarnessName(spelling); traceHarness(name) != name {
 			t.Errorf("%q normalizes to %q, which is reported as %q", spelling, name, TraceHarnessOther)
 		}

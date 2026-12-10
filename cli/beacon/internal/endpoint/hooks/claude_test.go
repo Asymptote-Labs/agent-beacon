@@ -252,3 +252,21 @@ func TestClaudeSettingsPathUserLevelFollowsClaudeConfigDir(t *testing.T) {
 		t.Fatalf("project settings path = %q, want %q (CLAUDE_CONFIG_DIR must not move it)", got, want)
 	}
 }
+
+// Orca rebuilds the profile it names in CLAUDE_CONFIG_DIR from the user's own config directory,
+// so Beacon's hooks go to the user's, ~/.claude when Orca replaced no CLAUDE_CONFIG_DIR.
+func TestClaudeSettingsPathPassesOverOrcasProfile(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	profile := filepath.Join(t.TempDir(), "claude-profiles", "id", "home")
+	t.Setenv("CLAUDE_CONFIG_DIR", profile)
+	t.Setenv("ORCA_CLAUDE_INJECTED_CONFIG_DIR", profile)
+	t.Setenv("ORCA_CLAUDE_USER_CONFIG_DIR", "")
+	got, err := claudeSettingsPath(LevelUser)
+	if err != nil {
+		t.Fatalf("claudeSettingsPath returned error: %v", err)
+	}
+	if want := filepath.Join(home, ".claude", "settings.json"); got != want {
+		t.Fatalf("user settings path under Orca = %q, want %q", got, want)
+	}
+}

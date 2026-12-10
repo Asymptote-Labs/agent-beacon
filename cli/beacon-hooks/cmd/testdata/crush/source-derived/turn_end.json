@@ -1,0 +1,7 @@
+{
+  "event": "TurnEnd",
+  "hook_event_name": "TurnEnd",
+  "session_id": "crush-sess-1",
+  "cwd": "/repo",
+  "last_assistant_message": "All tests pass."
+}
