@@ -34,6 +34,7 @@ func TestConservativeMemoryPath(t *testing.T) {
 		{"https://example.com/docs/runbook.md", ""},
 		{"github.com/acme/tool", ""},
 		{"/tmp/out.log", ""},
+		{"/etc/nginx/nginx.conf", ""},
 		{"~/src/tool.go", ""},
 		{"../secret.txt", ""},
 		{"./...", ""},
@@ -54,6 +55,63 @@ func TestConservativeMemoryPath(t *testing.T) {
 				t.Fatalf("conservativeMemoryPath(%q) = %q, want %q", tc.token, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestReviewMemoriesTreatsBareKnownFilenameAsStem(t *testing.T) {
+	withREADME := initReviewGitProject(t)
+	writeReviewFile(t, withREADME, "README.md")
+	runReviewGit(t, withREADME, "add", "README.md")
+	withREADMEProject, err := ResolveProject(withREADME)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	withoutREADME := initReviewGitProject(t)
+	withoutREADMEProject, err := ResolveProject(withoutREADME)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	memories := []asymptoteobserve.LearningMemoryV1{
+		{Project: withREADMEProject, Body: "Update the README when adding commands."},
+		{Project: withoutREADMEProject, Body: "Update the README when adding commands."},
+	}
+	got := ReviewMemories(memories, asymptoteobserve.LearningProjectV1{})
+	if got[0].Review != nil {
+		t.Fatalf("review with README.md = %#v, want nil", got[0].Review)
+	}
+	if got[1].Review == nil || !reflect.DeepEqual(got[1].Review.MissingPaths, []string{"README"}) {
+		t.Fatalf("review without README = %#v, want missing README", got[1].Review)
+	}
+}
+
+func TestReviewMemoriesTreatsBareKnownFilenameAsDelimitedStem(t *testing.T) {
+	root := initReviewGitProject(t)
+	writeReviewFile(t, root, "LICENSE-MIT")
+	runReviewGit(t, root, "add", "LICENSE-MIT")
+	project, err := ResolveProject(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := ReviewMemory(asymptoteobserve.LearningMemoryV1{Project: project, Body: "Keep the LICENSE headers."}, asymptoteobserve.LearningProjectV1{})
+	if got.Review != nil {
+		t.Fatalf("review with LICENSE-MIT = %#v, want nil", got.Review)
+	}
+}
+
+func TestReviewMemoriesTreatsUntrackedRootKnownFilenameAsStem(t *testing.T) {
+	root := initReviewGitProject(t)
+	writeReviewFile(t, root, "README.md")
+	project, err := ResolveProject(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := ReviewMemory(asymptoteobserve.LearningMemoryV1{Project: project, Body: "Update the README when adding commands."}, asymptoteobserve.LearningProjectV1{})
+	if got.Review != nil {
+		t.Fatalf("review with untracked README.md = %#v, want nil", got.Review)
 	}
 }
 

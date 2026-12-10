@@ -108,6 +108,7 @@ type gitTree struct {
 	dirsFold    map[string]struct{}
 	gitlinks    map[string]struct{}
 	filesByBase map[string][]string
+	fileStems   map[string]struct{}
 	dirsByBase  map[string][]string
 	root        string
 }
@@ -138,6 +139,7 @@ func readGitTree(root string) gitTree {
 		dirsFold:    make(map[string]struct{}),
 		gitlinks:    make(map[string]struct{}),
 		filesByBase: make(map[string][]string),
+		fileStems:   make(map[string]struct{}),
 		dirsByBase:  make(map[string][]string),
 		root:        root,
 	}
@@ -161,6 +163,9 @@ func readGitTree(root string) gitTree {
 		tree.filesFold[strings.ToLower(path)] = struct{}{}
 		base := strings.ToLower(filepath.Base(path))
 		tree.filesByBase[base] = append(tree.filesByBase[base], path)
+		if delimiter := strings.IndexAny(base, ".-_"); delimiter > 0 {
+			tree.fileStems[base[:delimiter]] = struct{}{}
+		}
 		for dir := filepath.ToSlash(filepath.Dir(path)); dir != "."; dir = filepath.ToSlash(filepath.Dir(dir)) {
 			if _, exists := tree.directories[dir]; exists {
 				continue
@@ -192,12 +197,46 @@ func (t gitTree) contains(reference memoryPath) bool {
 	if reference.exact {
 		return false
 	}
+	if !reference.directory && !strings.Contains(path, "/") && filepath.Ext(path) == "" &&
+		knownMemoryFilename(strings.ToLower(path)) && t.containsBareKnownStem(path) {
+		return true
+	}
 	for _, candidate := range byBase[strings.ToLower(filepath.Base(path))] {
 		if hasPathSuffixFold(candidate, path) {
 			return true
 		}
 	}
 	return false
+}
+
+func (t gitTree) containsBareKnownStem(path string) bool {
+	stem := strings.ToLower(filepath.Base(path))
+	if _, ok := t.fileStems[stem]; ok {
+		return true
+	}
+	entries, err := os.ReadDir(t.root)
+	if err != nil {
+		return false
+	}
+	for _, entry := range entries {
+		name := entry.Name()
+		if hasDelimitedStem(strings.ToLower(name), stem) && t.existsInWorktree(name) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasDelimitedStem(name, stem string) bool {
+	if len(name) <= len(stem) || !strings.HasPrefix(name, stem) {
+		return false
+	}
+	switch name[len(stem)] {
+	case '.', '-', '_':
+		return true
+	default:
+		return false
+	}
 }
 
 func (t gitTree) inGitlink(path string, exact bool) bool {
@@ -317,6 +356,9 @@ func parseMemoryPath(token, root string) (memoryPath, bool) {
 			return memoryPath{}, false
 		}
 		token = filepath.ToSlash(rel)
+	}
+	if strings.HasPrefix(token, "/") {
+		return memoryPath{}, false
 	}
 	if strings.ContainsAny(token, "\x00*?[]{}$%\\") ||
 		strings.Contains(token, "](") || strings.Contains(token, "://") || strings.HasPrefix(token, "-") ||
