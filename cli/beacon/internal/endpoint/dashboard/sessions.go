@@ -186,6 +186,12 @@ type sessionAccumulator struct {
 	lastActivity time.Time
 	lastShared   time.Time
 	share        shareActivity
+	// counted and flagged hold the event.ids the session has counted, and counted for review.
+	// Two capture paths can report one action under one id -- Claude Code's hook and OTLP export
+	// each report every prompt and tool call -- and the session counts it once, for review when
+	// any report of it is flagged: the first may lack what raised a later one's severity.
+	counted map[string]bool
+	flagged map[string]bool
 }
 
 // noteSharing reads a session.shared record, and otherwise notes when the session last did
@@ -243,9 +249,22 @@ func (acc *sessionAccumulator) finish() {
 func (acc *sessionAccumulator) add(record EventRecord) {
 	event := record.Event
 	acc.noteSharing(record)
-	acc.record.EventCount++
-	if isNeedsReview(record) {
+	id := event.Event.ID
+	repeat := id != "" && acc.counted[id]
+	if id != "" {
+		if acc.counted == nil {
+			acc.counted, acc.flagged = map[string]bool{}, map[string]bool{}
+		}
+		acc.counted[id] = true
+	}
+	if !repeat {
+		acc.record.EventCount++
+	}
+	if isNeedsReview(record) && (id == "" || !acc.flagged[id]) {
 		acc.record.ReviewCount++
+		if id != "" {
+			acc.flagged[id] = true
+		}
 	}
 	acc.record.MaxSeverity = maxSeverity(acc.record.MaxSeverity, string(event.Severity))
 	if event.Harness.Name != "" && acc.record.Harness == "" {
@@ -266,18 +285,19 @@ func (acc *sessionAccumulator) add(record EventRecord) {
 	if acc.record.OriginalPrompt == "" && isPromptEvent(event) {
 		acc.record.OriginalPrompt = promptText(event)
 	}
-	switch event.Event.Category {
-	case "prompt":
+	switch category := event.Event.Category; {
+	case repeat: // counted with the event's first report
+	case category == "prompt":
 		acc.record.PromptCount++
-	case "tool":
+	case category == "tool":
 		acc.record.ToolCount++
-	case "command":
+	case category == "command":
 		acc.record.CommandCount++
-	case "file":
+	case category == "file":
 		acc.record.FileCount++
-	case "mcp":
+	case category == "mcp":
 		acc.record.MCPCount++
-	case "approval":
+	case category == "approval":
 		acc.record.ApprovalCount++
 	}
 	if record.Parsed.IsZero() {

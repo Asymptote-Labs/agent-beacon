@@ -204,6 +204,15 @@ exits with a non-zero status, Beacon also records the exit code in
 `command.exit_code` and sets the event's severity to `high`. Output is redacted
 and size-limited like other retained content.
 
+With both hooks and OTLP enabled, Claude Code reports each prompt and each tool
+call twice, once from a hook and once from the export. Both reports of a tool
+call carry Claude's tool call ID, and both reports of a prompt carry its
+`prompt.id` (Claude Code 2.1.302 sends it in the `UserPromptSubmit` hook
+payload), so each pair gets one `event.id`. The runtime log keeps both lines,
+each with what its path recorded; the dashboard's session counts and Beacon
+Cloud count the prompt or call once. A prompt from a Claude Code release whose
+hook payload has no `prompt_id` is still counted twice.
+
 Detailed tool inputs can contain sensitive command arguments, paths, URLs, search terms, and MCP request data. Beacon sends this telemetry only to the configured local collector during normal endpoint execution; apply the same access, retention, and redaction controls used for other retained prompt and tool data.
 
 ## Session-file sync

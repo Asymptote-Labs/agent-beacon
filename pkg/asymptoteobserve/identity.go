@@ -155,13 +155,17 @@ var eventIDNamespace = [16]byte{
 // re-reading a log, merging two reports of one action, or uploading a trace
 // twice can all name the same event rather than guessing at it by position.
 //
-// Two identities are possible and the event decides which it gets:
+// Three identities are possible and the event decides which it gets:
 //
 //   - When the runtime named the action itself -- a tool call ID plus a
 //     resolvable target -- the ID is derived from session, action, target and
 //     call ID alone. Timestamps and content are deliberately excluded, so the
 //     hook report and the OTLP report of one real action derive one ID even
 //     though they are written seconds apart with different fields.
+//   - A prompt whose runtime names each prompt uniquely (uniquePromptIDs) is
+//     named the same way, by session and prompt.id: Claude Code's
+//     UserPromptSubmit hook and its OTLP user_prompt event report one prompt
+//     under one prompt.id, and so derive one ID.
 //   - Otherwise the ID is a digest of the event itself, which is unique to the
 //     extent the event is. Two events that agree on every recorded byte,
 //     including the timestamp, are indistinguishable in the log and get one ID;
@@ -172,6 +176,9 @@ var eventIDNamespace = [16]byte{
 // content digest means "nothing recorded tells these apart", which is a weaker
 // claim than "this is the same action" and not one to drop an event over. The
 // call ID carries that claim, and duplicate suppression keys on it directly.
+// Two reports of one action keep one ID in the log, so a reader counts the
+// action once by counting IDs, and Beacon Cloud, which keeps one event per ID,
+// stores it once.
 //
 // line must be the event's JSON with event.id absent; passing a line that
 // already carries one derives an ID for a different event than the caller
@@ -184,17 +191,40 @@ func EventIDForLine(line []byte) string {
 		return eventUUID("content", string(line))
 	}
 	action := nestedString(event, "event", "action")
+	session := nestedString(event, "session", "id")
 	callID := nestedString(event, "gen_ai", "tool", "call", "id")
 	target := dedupeTarget(action, event)
 	if callID != "" && target != "" {
 		return eventUUID("call", strings.Join([]string{
-			nestedString(event, "session", "id"),
+			session,
 			strings.ToLower(strings.TrimSpace(action)),
 			target,
 			callID,
 		}, "\x00"))
 	}
+	if id := promptIdentity(action, nestedString(event, "harness", "name"), session, nestedString(event, "prompt", "id")); id != "" {
+		return id
+	}
 	return eventUUID("content", string(line))
+}
+
+// promptIdentity is the ID of a prompt.submitted event named by its runtime's prompt id, or "" for
+// any other event. Every event of a turn carries the turn's prompt.id, so only the prompt itself is
+// named by it.
+func promptIdentity(action, harness, session, promptID string) string {
+	if promptID == "" || !strings.EqualFold(strings.TrimSpace(action), "prompt.submitted") || !uniquePromptIDs(harness) {
+		return ""
+	}
+	return eventUUID("prompt", session+"\x00"+promptID)
+}
+
+// uniquePromptIDs reports whether a runtime's prompt.id names one prompt and nothing else, so that
+// two prompt.submitted reports carrying it are one prompt. Claude Code's is a UUID that its
+// UserPromptSubmit hook payload (prompt_id; 2.1.302 sends it), its OTLP user_prompt event
+// (prompt.id) and its transcript (promptId) all carry. Other runtimes' prompt ids are not known to
+// be unique -- Kimi Code numbers its turns -- so their prompts keep a content identity.
+func uniquePromptIDs(harness string) bool {
+	return NormalizeHarnessName(harness) == "claude_code"
 }
 
 // EventID is EventIDForLine over event serialized with event.id absent, without the round trip
@@ -210,15 +240,20 @@ func EventIDForLine(line []byte) string {
 func EventID(event Event) string {
 	action := jsonFieldString(event.Event.Action)
 	var callID, session string
+	if event.Session != nil {
+		session = jsonFieldString(event.Session.ID)
+	}
 	if g := event.GenAI; g != nil && g.Tool != nil && g.Tool.Call != nil {
 		callID = jsonFieldString(g.Tool.Call.ID)
 	}
 	if callID != "" {
 		if target := eventDedupeTarget(action, &event); target != "" {
-			if event.Session != nil {
-				session = jsonFieldString(event.Session.ID)
-			}
 			return eventUUID("call", session+"\x00"+strings.ToLower(action)+"\x00"+target+"\x00"+callID)
+		}
+	}
+	if event.Prompt != nil {
+		if id := promptIdentity(action, jsonFieldString(event.Harness.Name), session, jsonFieldString(event.Prompt.ID)); id != "" {
+			return id
 		}
 	}
 	event.Event.ID = ""
@@ -298,8 +333,8 @@ func eventActionTarget(action string, event *Event) string {
 }
 
 // eventUUID renders a name under eventIDNamespace as an RFC 4122 version 5
-// UUID. The kind prefix keeps the two identity modes in separate value spaces,
-// so a content digest can never collide with a call identity.
+// UUID. The kind prefix keeps the identity modes in separate value spaces, so
+// a content digest can never collide with a call or prompt identity.
 //
 // SHA-1 is what version 5 specifies. It is used here as a namespaced identifier
 // function over data Beacon just wrote, never as a security boundary.
