@@ -309,10 +309,19 @@ func runMemoryList(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	if memoryOpts.jsonOutput {
-		return json.NewEncoder(cmd.OutOrStdout()).Encode(memories)
+	project, err := learning.ResolveProject(memoryOpts.projectPath)
+	if err != nil {
+		return err
 	}
-	for _, memory := range memories {
+	reviewed := learning.ReviewMemories(memories, project)
+	if memoryOpts.jsonOutput {
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(reviewed)
+	}
+	for _, memory := range reviewed {
+		if memory.Review != nil {
+			fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\t%s\n", memory.ID, memory.Kind, memory.Title, memory.Review.Status)
+			continue
+		}
 		fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\n", memory.ID, memory.Kind, memory.Title)
 	}
 	return nil
@@ -339,23 +348,35 @@ func runMemoryShow(cmd *cobra.Command, args []string) error {
 		}
 		return fmt.Errorf("memory %s was retired", memory.ID)
 	}
-	if memoryOpts.jsonOutput {
-		return json.NewEncoder(cmd.OutOrStdout()).Encode(memory)
+	project, err := learning.ResolveProject(memoryOpts.projectPath)
+	if err != nil {
+		return err
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\n", memory.ID, memory.Kind)
-	fmt.Fprintln(cmd.OutOrStdout(), memory.Title)
-	if memory.Applicability != "" {
-		fmt.Fprintln(cmd.OutOrStdout(), "Applies "+memory.Applicability)
+	reviewed := learning.ReviewMemory(memory, project)
+	if memoryOpts.jsonOutput {
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(reviewed)
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\n", reviewed.ID, reviewed.Kind)
+	if reviewed.Review != nil {
+		fmt.Fprintln(cmd.OutOrStdout(), "Review "+reviewed.Review.Status)
+		fmt.Fprintln(cmd.OutOrStdout(), "Missing paths:")
+		for _, path := range reviewed.Review.MissingPaths {
+			fmt.Fprintln(cmd.OutOrStdout(), "  "+path)
+		}
+	}
+	fmt.Fprintln(cmd.OutOrStdout(), reviewed.Title)
+	if reviewed.Applicability != "" {
+		fmt.Fprintln(cmd.OutOrStdout(), "Applies "+reviewed.Applicability)
 	}
 	fmt.Fprintln(cmd.OutOrStdout())
-	fmt.Fprintln(cmd.OutOrStdout(), memory.Body)
-	for _, evidence := range memory.Evidence {
+	fmt.Fprintln(cmd.OutOrStdout(), reviewed.Body)
+	for _, evidence := range reviewed.Evidence {
 		fmt.Fprintf(cmd.OutOrStdout(), "\nTrace %s", evidence.TraceID)
 		if evidence.Summary != "" {
 			fmt.Fprintf(cmd.OutOrStdout(), ": %s", evidence.Summary)
 		}
 	}
-	if len(memory.Evidence) > 0 {
+	if len(reviewed.Evidence) > 0 {
 		fmt.Fprintln(cmd.OutOrStdout())
 	}
 	return nil
