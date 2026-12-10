@@ -11,6 +11,9 @@ import (
 	"io"
 	"strings"
 	"sync"
+
+	"github.com/andybalholm/brotli"
+	"github.com/klauspost/compress/zstd"
 )
 
 const (
@@ -20,6 +23,9 @@ const (
 	// MaxDecoded bounds what one body may decode to, so a small compressed body cannot expand
 	// without limit.
 	MaxDecoded = 64 << 20
+	// maxZstdWindow bounds the memory a zstd body may ask the decoder for. Browsers accept windows
+	// up to 8 MB for HTTP, as RFC 9659 asks; a body that needs more is a DecodeError.
+	maxZstdWindow = 8 << 20
 )
 
 var (
@@ -69,6 +75,18 @@ func NewDecoder(encoding string, out func([]byte), end func(error)) (*Decoder, e
 		open = func(r io.Reader) (io.Reader, error) { return gzip.NewReader(r) }
 	case "deflate":
 		open = func(r io.Reader) (io.Reader, error) { return flate.NewReader(r), nil }
+	case "br":
+		open = func(r io.Reader) (io.Reader, error) { return brotli.NewReader(r), nil }
+	case "zstd":
+		open = func(r io.Reader) (io.Reader, error) {
+			// One goroutine, the decoder's: zstd decodes synchronously at a concurrency of one.
+			d, err := zstd.NewReader(r, zstd.WithDecoderConcurrency(1), zstd.WithDecoderLowmem(true),
+				zstd.WithDecoderMaxWindow(maxZstdWindow), zstd.WithDecoderMaxMemory(MaxDecoded))
+			if err != nil {
+				return nil, err
+			}
+			return d.IOReadCloser(), nil
+		}
 	default:
 		return nil, fmt.Errorf("%w: %s", ErrUnsupported, enc)
 	}
@@ -184,6 +202,9 @@ func (d *Decoder) decode(open func(io.Reader) (io.Reader, error)) {
 			err = &DecodeError{Err: oerr}
 		}
 		return
+	}
+	if c, ok := r.(io.Closer); ok {
+		defer c.Close() // a zstd decoder holds buffers until it is closed
 	}
 	buf := make([]byte, 32<<10)
 	total := 0
