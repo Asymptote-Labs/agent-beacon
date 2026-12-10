@@ -444,6 +444,9 @@ func TestFollowTailContinuesThroughASameContentCopy(t *testing.T) {
 			if err := os.WriteFile(copyPath, data, 0o600); err != nil {
 				t.Fatal(err)
 			}
+			if err := os.Rename(logPath, filepath.Join(dir, "held.jsonl")); err != nil {
+				t.Fatal(err)
+			}
 			if err := os.Rename(copyPath, logPath); err != nil {
 				t.Fatal(err)
 			}
