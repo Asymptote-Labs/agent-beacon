@@ -43,6 +43,11 @@ const SITES: Record<string, SiteConfig> = {
     // /conversation/{id}, or /conversation/gen_title — hence the end/query anchor.
     isCompletion: (u) => /\/backend-(api|anon)\/(f\/)?conversation(?:\?|$)/.test(u),
   },
+  perplexity: {
+    startUrl: 'https://www.perplexity.ai/',
+    // The ask stream only; anchored so /rest/sse/perplexity_ask/reconnect/<id> is not taken.
+    isCompletion: (u) => /\/rest\/sse\/perplexity_ask(?:\?|$)/.test(u),
+  },
 };
 
 function arg(name: string, fallback?: string): string {
@@ -92,10 +97,39 @@ async function main() {
   await client.send('Network.enable');
 
   const pending = new Map<string, { url: string; postData?: string }>();
+  // --nth N records N completions in one session: ask N questions in the same window, so a
+  // follow-up is recorded in the thread the first answer opened.
+  const nth = Number(arg('nth', '1'));
+  if (!Number.isInteger(nth) || nth < 1) throw new Error(`--nth must be a positive integer, not ${nth}`);
+  const completionOrder = new Map<string, number>();
+
+  // --log-requests: print the method and path of every request to the site, and the status and
+  // content type of its response, to find a completion endpoint that moved. Never bodies,
+  // headers or query strings: they carry the session's auth and the person's text.
+  if (process.argv.includes('--log-requests')) {
+    const siteHost = new URL(cfg.startUrl).host;
+    const methods = new Map<string, string>();
+    client.on('Network.requestWillBeSent', (e: any) => {
+      const url = new URL(e.request.url);
+      if (url.host !== siteHost) return;
+      methods.set(e.requestId, e.request.method);
+      console.log(`→ ${e.request.method} ${url.pathname} (${e.type ?? 'unknown'})`);
+    });
+    client.on('Network.responseReceived', (e: any) => {
+      const method = methods.get(e.requestId);
+      if (!method) return;
+      console.log(`← ${e.response.status} ${method} ${new URL(e.response.url).pathname} ${e.response.mimeType}`);
+    });
+    client.on('Network.webSocketCreated', (e: any) => {
+      const url = new URL(e.url);
+      if (url.host === siteHost) console.log(`⇄ WebSocket ${url.pathname}`);
+    });
+  }
 
   client.on('Network.requestWillBeSent', (e: any) => {
     if ((e.request.method || '').toUpperCase() === 'POST' && cfg.isCompletion(e.request.url)) {
       pending.set(e.requestId, { url: e.request.url, postData: e.request.postData });
+      completionOrder.set(e.requestId, completionOrder.size + 1);
     }
   });
 
@@ -105,38 +139,72 @@ async function main() {
     return;
   }
 
-  let done = false;
-  client.on('Network.loadingFinished', async (e: any) => {
-    if (done) return;
-    const meta = pending.get(e.requestId);
-    if (!meta) return;
-    done = true;
+  // The body is collected as it streams (Network.streamResourceContent, then dataReceived),
+  // because a page may cancel its own stream once the answer is in (perplexity.ai does): Chrome
+  // then reports loadingFailed and keeps no body for getResponseBody.
+  const streamed = new Map<string, Buffer[]>();
+  client.on('Network.responseReceived', async (e: any) => {
+    if (!pending.has(e.requestId)) return;
+    streamed.set(e.requestId, []);
     try {
-      const { body, base64Encoded } = await client.send('Network.getResponseBody', {
-        requestId: e.requestId,
-      });
-      const sse = base64Encoded ? Buffer.from(body, 'base64').toString('utf8') : body;
+      const { bufferedData } = await client.send('Network.streamResourceContent', { requestId: e.requestId });
+      streamed.get(e.requestId)!.unshift(Buffer.from(bufferedData ?? '', 'base64'));
+    } catch {
+      streamed.delete(e.requestId); // not streamable: fall back to getResponseBody
+    }
+  });
+  client.on('Network.dataReceived', (e: any) => {
+    if (e.data) streamed.get(e.requestId)?.push(Buffer.from(e.data, 'base64'));
+  });
+  const responseBody = async (requestId: string): Promise<string> => {
+    const chunks = streamed.get(requestId);
+    if (chunks) return Buffer.concat(chunks).toString('utf8');
+    const { body, base64Encoded } = await client.send('Network.getResponseBody', { requestId });
+    return base64Encoded ? Buffer.from(body, 'base64').toString('utf8') : body;
+  };
+
+  let done = false;
+  const ended = new Set<string>();
+  const onStreamEnd = async (e: any) => {
+    const meta = pending.get(e.requestId);
+    if (done || !meta || ended.has(e.requestId)) return;
+    ended.add(e.requestId);
+    const order = completionOrder.get(e.requestId) ?? 1;
+    // With --nth, every answer of the session is saved as <name>-<k>, so a follow-up can be
+    // compared with the answer it follows; the session ends after answer N.
+    const file = nth > 1 ? `${name}-${order}` : name;
+    const last = order >= nth;
+    if (last) done = true;
+    try {
+      if (e.errorText) console.log(`  (the page ended the stream itself: ${e.errorText})`);
+      const sse = await responseBody(e.requestId);
       const html = await page.content();
 
-      writeFileSync(path.join(outDir, `${name}.sse`), sse);
-      writeFileSync(path.join(outDir, `${name}.page.html`), html);
+      writeFileSync(path.join(outDir, `${file}.sse`), sse);
+      writeFileSync(path.join(outDir, `${file}.page.html`), html);
       writeFileSync(
-        path.join(outDir, `${name}.meta.json`),
+        path.join(outDir, `${file}.meta.json`),
         JSON.stringify({ url: meta.url, requestBody: safeJson(meta.postData) }, null, 2),
       );
 
-      console.log(`\n✅ Captured ${site}/${name}:`);
-      console.log(`   • ${name}.sse        (${sse.length} bytes of SSE)`);
-      console.log(`   • ${name}.meta.json  (request URL + prompt body)`);
-      console.log(`   • ${name}.page.html  (DOM snapshot)`);
-      console.log('\n⚠ Review these for personal content before committing.\n');
+      console.log(`\n✅ Captured ${site}/${file}:`);
+      console.log(`   • ${file}.sse        (${sse.length} bytes of SSE)`);
+      console.log(`   • ${file}.meta.json  (request URL + prompt body)`);
+      console.log(`   • ${file}.page.html  (DOM snapshot)`);
+      if (!last) console.log(`  Now ask question ${order + 1} of ${nth} in the same thread.`);
+      else console.log('\n⚠ Review these for personal content before committing.\n');
     } catch (err) {
       console.error('capture failed:', err);
+      done = true;
     } finally {
-      await context.close();
-      process.exit(0);
+      if (done) {
+        await context.close();
+        process.exit(0);
+      }
     }
-  });
+  };
+  client.on('Network.loadingFinished', onStreamEnd);
+  client.on('Network.loadingFailed', onStreamEnd);
 
   await page.goto(cfg.startUrl);
   // Stay open until a completion is captured (loadingFinished handler exits).

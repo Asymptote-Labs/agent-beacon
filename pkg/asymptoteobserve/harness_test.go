@@ -12,6 +12,8 @@ func TestHarnessSpellingsConvergeOnCanonicalNames(t *testing.T) {
 	for want, spellings := range map[string][]string{
 		"claude_code": {"claude", "claude-code"},
 		"claude_web":  {"claude.ai", "claude_web"}, // ordered before the generic claude rule
+		// The perplexity.ai chat surface. Bare "perplexity" and "comet" are not it (below).
+		"perplexity_web": {"perplexity_web", "perplexity-web", "perplexity.ai", "www.perplexity.ai", "Perplexity.ai"},
 		// The desktop chat apps, named by beacon-netd; ordered before the generic claude and
 		// chatgpt rules.
 		"claude_desktop":  {"claude_desktop", "claude-desktop", "Claude Desktop"},
@@ -114,7 +116,7 @@ func TestCodexSurfaceNamesOnlyTheDesktopAppDesktop(t *testing.T) {
 func TestCanonicalNamesAreStableUnderRenormalization(t *testing.T) {
 	for _, canonical := range []string{
 		"claude_code", "codex_cli", "codex_desktop", "gemini_cli", "antigravity_cli", "vscode_copilot",
-		"copilot_cli", "claude_web", "chatgpt_web", "claude_desktop", "chatgpt_desktop", "claude_cowork", "claude_agent_sdk",
+		"copilot_cli", "claude_web", "chatgpt_web", "perplexity_web", "claude_desktop", "chatgpt_desktop", "claude_cowork", "claude_agent_sdk",
 		"openclaw_gateway", "pi_cli", "omp", "cline", "qwen_code", "prime_agent", "omo_senpi", "vercel_fx",
 		"muse_code", "openhands", "grok_bot", "kiro", "goose", "deepseek_harness", "kimi_code", "auggie", "cortex_code", "junie_cli", "harness2", "amp", "warp", "kilo_code", "zed_agent",
 	} {
@@ -198,6 +200,16 @@ func TestLookalikeNamesAreNotAttributedToTheHarness(t *testing.T) {
 			if got := NormalizeHarnessName(name); got == harness {
 				t.Errorf("NormalizeHarnessName(%q) = %q; a lookalike must not be reported as that harness", name, got)
 			}
+		}
+	}
+}
+
+// Bare "perplexity" names the company and "comet" its browser, whose own assistant is #395's
+// question; neither is the perplexity.ai chat surface, so neither becomes perplexity_web.
+func TestPerplexityCompanyAndBrowserAreNotTheChatSurface(t *testing.T) {
+	for _, name := range []string{"perplexity", "comet"} {
+		if got := NormalizeHarnessName(name); got != name {
+			t.Errorf("NormalizeHarnessName(%q) = %q, want it unchanged", name, got)
 		}
 	}
 }

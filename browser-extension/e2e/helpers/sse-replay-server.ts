@@ -1,4 +1,4 @@
-// HTTPS server that impersonates claude.ai / chatgpt.com for tests. It serves a
+// HTTPS server that impersonates claude.ai / chatgpt.com / www.perplexity.ai for tests. It serves a
 // minimal chat page (whose DOM mirrors the real message list) that fires the
 // same completion fetch the real site would, and it streams a recorded .sse
 // fixture back with realistic chunking. Combined with --host-resolver-rules,
@@ -43,6 +43,9 @@ export interface ReplayCase {
    *  page fetches GET /backend-api/conversations/{conv} (fixture `name`.json, its messages
    *  stamped with the current time) and then cancels the stream */
   snapshot?: { name: string };
+  /** bytes per piece the stream is written in (default 24). A recorded perplexity.ai
+   *  answer is ~200 KB, which 24-byte pieces on 1 ms ticks take tens of seconds to send */
+  chunkSize?: number;
 }
 
 export interface ReplayServer {
@@ -66,7 +69,7 @@ export async function startReplayServer(): Promise<ReplayServer> {
     if (req.method === 'POST') {
       for (const c of cases.values()) {
         if (url.pathname === c.completionPath.replace('{conv}', c.conversationId)) {
-          streamFixture(res, c.site, c.name, c.snapshot != null);
+          streamFixture(res, c.site, c.name, c.snapshot != null, c.chunkSize);
           return;
         }
         if (c.resume && url.pathname === c.resume.path) {
@@ -116,7 +119,13 @@ function readFixture(site: string, name: string): string {
   return readFileSync(path.join(fixturesDir, site, `${name}.sse`), 'utf8');
 }
 
-function streamFixture(res: import('node:http').ServerResponse, site: string, name: string, hold = false): void {
+function streamFixture(
+  res: import('node:http').ServerResponse,
+  site: string,
+  name: string,
+  hold = false,
+  chunkSize = 24,
+): void {
   res.writeHead(200, {
     'content-type': 'text/event-stream',
     'cache-control': 'no-cache',
@@ -126,7 +135,7 @@ function streamFixture(res: import('node:http').ServerResponse, site: string, na
   // Chunk on a coarse boundary that does NOT respect SSE frame boundaries, to
   // exercise the parser's buffering; write each piece on its own timer tick so
   // they arrive as separate network reads.
-  const pieces = chunkify(body);
+  const pieces = chunkify(body, chunkSize);
   let i = 0;
   const tick = () => {
     if (i >= pieces.length) {
@@ -141,8 +150,7 @@ function streamFixture(res: import('node:http').ServerResponse, site: string, na
 }
 
 /** Split into byte-ish pieces that don't respect SSE frame boundaries. */
-function chunkify(body: string): string[] {
-  const size = 24;
+function chunkify(body: string, size: number): string[] {
   const out: string[] = [];
   for (let i = 0; i < body.length; i += size) out.push(body.slice(i, i + size));
   return out;
@@ -152,9 +160,12 @@ function chunkify(body: string): string[] {
 function pageHtml(c: ReplayCase): string {
   const completionUrl = c.completionPath.replace('{conv}', c.conversationId);
   // Per-site request body: ChatGPT posts messages[].content.parts (conv id comes
-  // back in the stream); Claude posts {prompt, conversation_id}.
+  // back in the stream); Perplexity posts the recorded, sanitized {query_str, params}
+  // of the fixture (<name>.request.json); Claude posts {prompt, conversation_id}.
   const bodyStr =
-    c.site === 'chatgpt'
+    c.site === 'perplexity'
+      ? readFileSync(path.join(fixturesDir, c.site, `${c.name}.request.json`), 'utf8')
+      : c.site === 'chatgpt'
       ? JSON.stringify({
           action: 'next',
           conversation_id: null,

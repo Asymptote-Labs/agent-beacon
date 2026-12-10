@@ -4,7 +4,7 @@ import { mountPermissionBanner } from '../shared/permissions.js';
 import type { LockedSetting, Settings, SiteName } from '../shared/types.js';
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
-const SITES: readonly SiteName[] = ['claude_web', 'chatgpt_web'];
+const SITES: readonly SiteName[] = ['claude_web', 'chatgpt_web', 'perplexity_web'];
 const siteBox = (site: SiteName) => $(`site_${site}`) as HTMLInputElement;
 
 interface SettingsReply {

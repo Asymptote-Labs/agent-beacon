@@ -81,7 +81,7 @@ export function isAllowedEndpoint(raw: unknown): raw is string {
 }
 
 const RETENTIONS: readonly Retention[] = ['metadata', 'redacted', 'full'];
-const SITES: readonly SiteName[] = ['claude_web', 'chatgpt_web'];
+const SITES: readonly SiteName[] = ['claude_web', 'chatgpt_web', 'perplexity_web'];
 
 export type PatchResult = { ok: true; patch: Partial<Settings> } | { ok: false; error: string };
 
