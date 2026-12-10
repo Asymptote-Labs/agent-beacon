@@ -62,12 +62,6 @@ func HookCoverage(logPath, marker string, harnesses ...string) sessionsync.LiveC
 			if !slices.Contains(harnesses, name) || event.Harness.CollectionMethod != asymptoteobserve.CollectionMethodHook {
 				continue
 			}
-			// Relabelled events from another runtime's hook config (e.g. Devin executing Claude
-			// Code's matcher-narrowed hooks) do not imply full native hook coverage, so leave the
-			// session uncovered for poll backfill to capture any calls the foreign matcher skipped.
-			if strings.TrimSpace(event.Harness.CompatSource) != "" {
-				continue
-			}
 			sessionID := strings.TrimSpace(event.Session.ID)
 			if sessionID == "" {
 				continue
@@ -76,11 +70,24 @@ func HookCoverage(logPath, marker string, harnesses ...string) sessionsync.LiveC
 			if err != nil {
 				continue
 			}
-			if coverage.From == nil {
-				coverage.From = map[string]time.Time{}
-			}
-			if earliest, ok := coverage.From[sessionID]; !ok || ts.Before(earliest) {
-				coverage.From[sessionID] = ts
+			// Relabelled events from another runtime's hook config (e.g. Devin executing Claude
+			// Code's matcher-narrowed PreToolUse hook) populate CompatFrom rather than From so
+			// session start, prompts, and post-tool events stay deduplicated while poll backfill
+			// can still record tool.invoked calls the foreign PreToolUse matcher skipped.
+			if strings.TrimSpace(event.Harness.CompatSource) != "" {
+				if coverage.CompatFrom == nil {
+					coverage.CompatFrom = map[string]time.Time{}
+				}
+				if earliest, ok := coverage.CompatFrom[sessionID]; !ok || ts.Before(earliest) {
+					coverage.CompatFrom[sessionID] = ts
+				}
+			} else {
+				if coverage.From == nil {
+					coverage.From = map[string]time.Time{}
+				}
+				if earliest, ok := coverage.From[sessionID]; !ok || ts.Before(earliest) {
+					coverage.From[sessionID] = ts
+				}
 			}
 			if event.Event.Action == "prompt.submitted" && event.Content.Hash != "" {
 				if coverage.Prompts == nil {
