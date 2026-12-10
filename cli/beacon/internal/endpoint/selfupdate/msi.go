@@ -33,6 +33,11 @@ const replacedBeaconPrefix = "replaced-beacon-"
 
 func isMSI(path string) bool { return strings.HasSuffix(strings.ToLower(path), ".msi") }
 
+// rollbackProperty is the MSI property that tells the package's uninstall step (beacon.wxs,
+// uninstall-endpoint.ps1 -Rollback) a removal is a failed update being rolled back, which a
+// reinstall of the previous package follows.
+const rollbackProperty = "BEACON_ROLLBACK"
+
 // msiexecPath is Windows Installer's own msiexec.exe, named by path so nothing earlier on PATH
 // stands in for it. Elsewhere (tests) it is the bare name.
 func msiexecPath() string {
@@ -74,11 +79,13 @@ func exitCode(err error) int {
 }
 
 // msiexec runs msiexec op (/i or /x) on pkg quietly, without letting it restart the machine, and
-// with a verbose log in the staging directory named for step. A request for a restart is success:
-// a file in use (a hook running beacon-hooks.exe) is replaced at the next restart, and is noted.
-func (a *Applier) msiexec(ctx context.Context, step, op, pkg string) error {
+// with a verbose log in the staging directory named for step, setting the public properties given
+// (NAME=value). A request for a restart is success: a file in use (a hook running beacon-hooks.exe)
+// is replaced at the next restart, and is noted.
+func (a *Applier) msiexec(ctx context.Context, step, op, pkg string, properties ...string) error {
 	log := filepath.Join(a.stageDir(), "msiexec-"+step+".log")
-	out, err := a.runner()(ctx, msiexecPath(), op, pkg, "/qn", "/norestart", "/l*v", log)
+	args := append([]string{op, pkg, "/qn", "/norestart", "/l*v", log}, properties...)
+	out, err := a.runner()(ctx, msiexecPath(), args...)
 	if err == nil {
 		return nil
 	}
@@ -218,6 +225,10 @@ func (a *Applier) restoreAside(aside string) {
 // It also covers a failed upgrade that had already removed the previous product, which Windows
 // Installer does not bring back.
 //
+// The removal sets rollbackProperty, so the package's uninstall step treats it as the first half
+// of an upgrade, as it is: what the endpoint has enabled (beacon-netd, the managed forwarder's
+// state) stays for the reinstall instead of being turned off as a removal would.
+//
 // Without a previous package there is nothing to reinstall, and that is reported as a failed
 // rollback rather than claimed as one.
 func (a *Applier) rollbackMSI(ctx context.Context, failed, reinstall, aside string, result *ApplyResult) error {
@@ -225,7 +236,7 @@ func (a *Applier) rollbackMSI(ctx context.Context, failed, reinstall, aside stri
 	if reinstall == "" {
 		return errors.New("there is no previous package to reinstall, so the machine is left as msiexec left it")
 	}
-	removeErr := a.msiexec(ctx, "remove-failed", "/x", failed)
+	removeErr := a.msiexec(ctx, "remove-failed", "/x", failed, rollbackProperty+"=1")
 	var me *msiError
 	if errors.As(removeErr, &me) && me.code == msiUnknownProduct {
 		removeErr = nil

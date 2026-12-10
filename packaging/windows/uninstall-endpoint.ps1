@@ -17,9 +17,14 @@
 # half of a major upgrade. The script then sets BEACON_PACKAGE_UPGRADE=1 for `endpoint uninstall`,
 # so an edition that keeps state across upgrades (the enterprise edition keeps enforcement on) can
 # tell an upgrade from a removal. A removal passes an empty value.
+#
+# -Rollback is the MSI's BEACON_ROLLBACK, which beacon's self-updater sets to 1 when it removes a
+# package whose update failed before reinstalling the previous one. That removal is also the first
+# half of an upgrade, so it is treated as one.
 [CmdletBinding()]
 param(
-    [string]$UpgradingProductCode = ''
+    [string]$UpgradingProductCode = '',
+    [string]$Rollback = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -141,10 +146,16 @@ function Get-EnvOrDefault {
 $installRoot = Get-EnvOrDefault 'BEACON_INSTALL_ROOT' (Join-Path $env:ProgramFiles 'Beacon')
 $beaconBin = Get-EnvOrDefault 'BEACON_BIN' (Join-Path $installRoot 'bin\beacon.exe')
 $purge = Get-EnvOrDefault 'BEACON_PURGE' '0'
-if (-not [string]::IsNullOrWhiteSpace($UpgradingProductCode)) {
+# A package follows this removal: the upgrade's new one, or the previous one a rollback reinstalls.
+$reinstalling = (-not [string]::IsNullOrWhiteSpace($UpgradingProductCode)) -or ($Rollback -eq '1')
+if ($reinstalling) {
     # Inherited by the bounded `endpoint uninstall` below (ProcessStartInfo copies this environment).
     $env:BEACON_PACKAGE_UPGRADE = '1'
-    Write-BeaconPackageLog "beacon: removing the previous version as part of an upgrade to $UpgradingProductCode"
+    if ($Rollback -eq '1') {
+        Write-BeaconPackageLog "beacon: removing a failed update; the previous version is reinstalled next"
+    } else {
+        Write-BeaconPackageLog "beacon: removing the previous version as part of an upgrade to $UpgradingProductCode"
+    }
 }
 
 if (-not (Test-Path -LiteralPath $beaconBin)) {
@@ -238,7 +249,7 @@ if ($code -eq $script:BeaconTimeoutExitCode) {
 # a port nothing will answer on. The removal is about to delete the beacon.exe that could undo that,
 # so it tries once more here. An upgrade keeps beacon-netd enabled on purpose: only its service goes.
 $netdState = Join-Path $env:ProgramData 'Beacon\Endpoint\netd'
-if ([string]::IsNullOrWhiteSpace($UpgradingProductCode) -and (Test-Path -LiteralPath $netdState)) {
+if ((-not $reinstalling) -and (Test-Path -LiteralPath $netdState)) {
     Write-BeaconPackageLog "beacon: beacon-netd is still set up; disabling it before the package is removed"
     $netdCode = Invoke-BeaconBounded -Beacon $beaconBin -Arguments @('endpoint', 'proxy', 'disable', '--system') -TimeoutSeconds 90
     if ($netdCode -ne 0) {
@@ -252,7 +263,7 @@ Stop-BeaconUserProcesses -InstallRoot $installRoot
 # The system tasks are `endpoint uninstall`'s to remove; this catches what a timed-out or failed run
 # left. A removal also takes the user-mode tasks that would start the package's beacon.exe once it
 # is gone; an upgrade keeps them, since they run the path the new version installs.
-if ([string]::IsNullOrWhiteSpace($UpgradingProductCode)) {
+if (-not $reinstalling) {
     Remove-BeaconScheduledTasks -Beacon $beaconBin -IncludeUserTasks
 } else {
     Remove-BeaconScheduledTasks -Beacon $beaconBin

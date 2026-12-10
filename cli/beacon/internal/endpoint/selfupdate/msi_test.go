@@ -34,6 +34,8 @@ type msiFixture struct {
 	// installErr, keyed by "/i" or "/x" and the step, is what msiexec exits with.
 	fail  map[string]error
 	calls []string
+	// properties are the public properties each call set, keyed like calls.
+	properties map[string][]string
 }
 
 func newMSIFixture(t *testing.T) *msiFixture {
@@ -51,7 +53,8 @@ func newMSIFixture(t *testing.T) *msiFixture {
 			"download":         "beacon version 1.3.41 (abc) built on today, enterprise edition",
 			"rollback-package": "beacon version 1.3.40 (abc) built on today",
 		},
-		fail: map[string]error{},
+		fail:       map[string]error{},
+		properties: map[string][]string{},
 	}
 	a := NewApplier("1.3.40")
 	a.StageDir = t.TempDir()
@@ -74,11 +77,12 @@ func newMSIFixture(t *testing.T) *msiFixture {
 		if !strings.Contains(name, "msiexec") {
 			return "", errors.New("ran " + name)
 		}
-		if len(args) != 6 || args[2] != "/qn" || args[3] != "/norestart" || args[4] != "/l*v" || !strings.HasPrefix(filepath.Base(args[5]), "msiexec-") {
+		if len(args) < 6 || args[2] != "/qn" || args[3] != "/norestart" || args[4] != "/l*v" || !strings.HasPrefix(filepath.Base(args[5]), "msiexec-") {
 			return "", errors.New("unexpected msiexec arguments: " + strings.Join(args, " "))
 		}
 		op, pkg := args[0], filepath.Base(args[1])
 		f.calls = append(f.calls, op+" "+pkg)
+		f.properties[op+" "+pkg] = args[6:]
 		failure := f.fail[op+" "+pkg]
 		if failure != nil && exitCode(failure) != msiSuccessRebootRequired {
 			return "", failure
@@ -163,6 +167,17 @@ func TestInstallPackageRollsAnMSIBackByReinstallingThePreviousOne(t *testing.T) 
 	want := []string{"/i download.msi", "/x download.msi", "/i rollback-package.msi"}
 	if !slices.Equal(f.calls, want) {
 		t.Fatalf("msiexec calls = %v, want %v", f.calls, want)
+	}
+	// The removal tells the package's uninstall step it is a rollback, so what the endpoint has
+	// enabled stays for the reinstall; the installs are plain.
+	for call, want := range map[string][]string{
+		"/i download.msi":         {},
+		"/x download.msi":         {"BEACON_ROLLBACK=1"},
+		"/i rollback-package.msi": {},
+	} {
+		if got := f.properties[call]; !slices.Equal(got, want) {
+			t.Fatalf("%s set %v, want %v", call, got, want)
+		}
 	}
 	if got := f.installed(t); got != "beacon version 1.3.40 (abc) built on today" {
 		t.Fatalf("installed after rollback = %q", got)

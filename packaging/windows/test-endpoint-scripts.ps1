@@ -150,6 +150,17 @@ if ($wxs -notmatch [regex]::Escape('-UpgradingProductCode &quot;[UPGRADINGPRODUC
 if ($uninstall -notmatch [regex]::Escape("`$env:BEACON_PACKAGE_UPGRADE = '1'")) {
     Fail "uninstall-endpoint.ps1 no longer sets BEACON_PACKAGE_UPGRADE during an upgrade"
 }
+# The self-updater's rollback removes the failed package before reinstalling the previous one, and
+# says so with BEACON_ROLLBACK; that removal must keep what an upgrade keeps (beacon-netd stays on).
+if ($wxs -notmatch [regex]::Escape('-Rollback &quot;[BEACON_ROLLBACK]&quot;')) {
+    Fail "beacon.wxs no longer passes [BEACON_ROLLBACK] to uninstall-endpoint.ps1"
+}
+if ($wxs -notmatch [regex]::Escape('<Property Id="BEACON_ROLLBACK" Secure="yes" />')) {
+    Fail "beacon.wxs no longer declares BEACON_ROLLBACK as a secure property"
+}
+if ($uninstall -notmatch [regex]::Escape("(`$Rollback -eq '1')")) {
+    Fail "uninstall-endpoint.ps1 no longer treats a rollback's removal as the first half of an upgrade"
+}
 
 # A user-mode endpoint runs the package's beacon-otelcol.exe and vector.exe as plain processes that
 # `endpoint uninstall --system` does not reach; left running they hold those files through an upgrade.
