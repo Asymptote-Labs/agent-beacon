@@ -569,6 +569,13 @@ type pathScrubber struct {
 	home string
 }
 
+// ScrubEventPaths rewrites local paths in event using the same rules as a shared trace: the
+// working directory becomes "." and the home directory becomes "~". Fields that are rewritten
+// are copied rather than changed in event.
+func ScrubEventPaths(event Event, workingDirectory, homeDirectory string) Event {
+	return newPathScrubber(workingDirectory, homeDirectory).event(event)
+}
+
 func newPathScrubber(work, home string) pathScrubber {
 	clean := func(p string) string {
 		p = strings.TrimRight(p, `/\`)

@@ -48,7 +48,7 @@ jobs:
           summary_file="${RUNNER_TEMP}/beacon-pr-summary-comment.md"
           { printf '%s\n' "$marker"; cat beacon-pr-summary.md; } > "$summary_file"
           comment_id=$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" --paginate \
-            --jq '.[] | select(.body | contains("<!-- beacon-pr-summary -->")) | .id' | tail -n 1)
+            --jq '.[] | select((.body | contains("<!-- beacon-pr-summary -->")) and .user.login == "github-actions[bot]") | .id' | tail -n 1)
           if [ -n "$comment_id" ]; then
             jq -n --rawfile body "$summary_file" '{body: $body}' | \
               gh api --method PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${comment_id}" --input -

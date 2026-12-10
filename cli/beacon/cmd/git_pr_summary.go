@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -325,10 +326,16 @@ func canonicalGitPRSummaryHarness(name string) string {
 
 func populateGitPRSummarySession(repo gitlink.Repo, summary *gitPRSummarySession, events []schema.Event, promptMode string, fullPrompts bool) {
 	seenFiles := map[string]bool{}
+	home, _ := os.UserHomeDir()
 	for _, raw := range events {
 		event := writer.SanitizeEvent(raw, writer.MaxLineBytes)
-		if event.Prompt != nil && strings.TrimSpace(event.Prompt.Text) != "" {
-			prompt := strings.TrimSpace(event.Prompt.Text)
+		workingDirectory := ""
+		if event.Session != nil {
+			workingDirectory = event.Session.WorkingDirectory
+		}
+		displayEvent := asymptoteobserve.ScrubEventPaths(event, workingDirectory, home)
+		if displayEvent.Prompt != nil && strings.TrimSpace(displayEvent.Prompt.Text) != "" {
+			prompt := strings.TrimSpace(displayEvent.Prompt.Text)
 			if !fullPrompts {
 				prompt = oneLinePrompt(prompt)
 			}
@@ -339,18 +346,18 @@ func populateGitPRSummarySession(repo gitlink.Repo, summary *gitPRSummarySession
 				summary.Prompts = append(summary.Prompts, prompt)
 			}
 		}
-		if event.Event.Action == "command.executed" && event.Command != nil && isVerificationCommand(event.Command.Command) {
+		if displayEvent.Event.Action == "command.executed" && displayEvent.Command != nil && isVerificationCommand(displayEvent.Command.Command) {
 			status := "unknown"
-			if event.Command.ExitCode != nil {
-				if *event.Command.ExitCode == 0 {
+			if displayEvent.Command.ExitCode != nil {
+				if *displayEvent.Command.ExitCode == 0 {
 					status = "passed"
 				} else {
 					status = "failed"
 				}
 			}
 			summary.VerificationCommands = append(summary.VerificationCommands, gitPRSummaryCommand{
-				SessionID: summary.ID, Harness: summary.Harness, Command: event.Command.Command,
-				ExitCode: event.Command.ExitCode, Status: status,
+				SessionID: summary.ID, Harness: summary.Harness, Command: displayEvent.Command.Command,
+				ExitCode: displayEvent.Command.ExitCode, Status: status,
 			})
 		}
 		if !gitPRSummaryWriteAction(event.Event.Action) || event.File == nil {
@@ -638,7 +645,7 @@ func renderGitPRSummaryMarkdownBody(out io.Writer, report gitPRSummaryReport) {
 		fmt.Fprintln(out, "- —")
 	}
 	for _, group := range groups {
-		fmt.Fprintf(out, "- %s %s\n", markdownCodeSpan(group.command), strings.Join(group.statuses, " then "))
+		fmt.Fprintf(out, "- %s %s\n", markdownCodeSpan(oneLinePrompt(group.command)), strings.Join(group.statuses, " then "))
 	}
 	fmt.Fprintln(out)
 	fmt.Fprintln(out, "### Files changed by agents")
@@ -647,7 +654,7 @@ func renderGitPRSummaryMarkdownBody(out io.Writer, report gitPRSummaryReport) {
 	} else {
 		files := make([]string, 0, len(report.Files))
 		for _, file := range report.Files {
-			files = append(files, fmt.Sprintf("%s (%s)", markdownCodeSpan(file.Path), strings.Join(file.Agents, ", ")))
+			files = append(files, fmt.Sprintf("%s (%s)", markdownCodeSpan(oneLinePrompt(file.Path)), strings.Join(file.Agents, ", ")))
 		}
 		fmt.Fprintf(out, "- %s\n", strings.Join(files, ", "))
 	}

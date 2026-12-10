@@ -282,6 +282,57 @@ func TestGitPRSummaryMarkdownEscapesUntrustedTextAndCapsOutput(t *testing.T) {
 	}
 }
 
+func TestGitPRSummaryMarkdownCollapsesCodeSpansToOneLine(t *testing.T) {
+	report := gitPRSummaryReport{
+		NoCost: true,
+		VerificationCommands: []gitPRSummaryCommand{{
+			Command: "go test ./...\n# ping @alice\n<b>", Status: "passed",
+		}},
+		Files: []gitPRSummaryFile{{Path: "pkg/report.go\n# ping @alice\n<b>", Agents: []string{"codex_cli"}}},
+	}
+	var out bytes.Buffer
+	renderGitPRSummaryMarkdown(&out, report)
+	text := out.String()
+	for _, want := range []string{
+		"`go test ./... # ping @alice <b>` ✅",
+		"`pkg/report.go # ping @alice <b>` (codex_cli)",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("Markdown missing collapsed code span %q:\n%s", want, text)
+		}
+	}
+	for _, unsafe := range []string{"\n# ping @alice", "\n<b>"} {
+		if strings.Contains(text, unsafe) {
+			t.Errorf("Markdown contains live continuation %q:\n%s", unsafe, text)
+		}
+	}
+}
+
+func TestPopulateGitPRSummaryScrubsHomeAndWorkingDirectory(t *testing.T) {
+	home := filepath.Join(t.TempDir(), "home")
+	work := filepath.Join(home, "project")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	exit0 := 0
+	events := []schema.Event{
+		prSummaryEvent(time.Now(), "codex_cli", "session", work, "prompt.submitted", &schema.PromptInfo{
+			Text: "inspect " + work + "/pkg and " + home + "/notes",
+		}, nil, nil),
+		prSummaryEvent(time.Now(), "codex_cli", "session", work, "command.executed", nil, &schema.CommandInfo{
+			Command: "go test " + work + "/pkg " + home + "/cache", ExitCode: &exit0,
+		}, nil),
+	}
+	summary := gitPRSummarySession{ID: "session", Harness: "codex_cli"}
+	populateGitPRSummarySession(gitlink.Repo{Root: work}, &summary, events, "all", true)
+
+	if !reflect.DeepEqual(summary.Prompts, []string{"inspect ./pkg and ~/notes"}) {
+		t.Fatalf("prompts = %q", summary.Prompts)
+	}
+	if len(summary.VerificationCommands) != 1 || summary.VerificationCommands[0].Command != "go test ./pkg ~/cache" {
+		t.Fatalf("commands = %+v", summary.VerificationCommands)
+	}
+}
+
 func gitPRSummaryFixture(t *testing.T) (root, logPath string, shas []string) {
 	t.Helper()
 	root = gitCommandRepo(t)

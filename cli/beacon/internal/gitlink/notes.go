@@ -53,7 +53,7 @@ func ReadFetchedNotesFromRefs(ctx context.Context, g Git, commit string, refs []
 }
 
 func readNote(ctx context.Context, g Git, ref, commit string) (string, error) {
-	out, err := g.Run(ctx, nil, "notes", "--ref="+ref, "show", commit)
+	out, err := g.WithExtraEnv("LC_ALL=C", "LANGUAGE=C").Run(ctx, nil, "notes", "--ref="+ref, "show", commit)
 	if err != nil {
 		var gitErr *GitError
 		if errors.As(err, &gitErr) && strings.Contains(strings.ToLower(gitErr.Message), "no note found") {
