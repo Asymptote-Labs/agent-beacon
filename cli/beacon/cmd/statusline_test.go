@@ -1,0 +1,87 @@
+package cmd
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
+)
+
+func TestStatuslineCommandReadsStdinAndSurvivesABadLog(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	logPath := filepath.Join(home, "runtime.jsonl")
+	now := time.Now()
+	line := `{"timestamp":"` + schema.FormatTimestamp(now) + `","harness":{"name":"claude_code"},"session":{"id":"from-stdin"},"model":"gpt-4o","event":{"action":"token.usage"},"gen_ai":{"usage":{"input_tokens":8}}}` + "\n"
+	if err := os.WriteFile(logPath, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	statuslineStdin = strings.NewReader(`{"session_id":"from-stdin","model":"gpt-4o","workspace":{"current_dir":"/tmp/work"},"unknown":true}`)
+	t.Cleanup(func() { statuslineStdin = nil })
+	out := runStatuslineForTest(t, "--log-path", logPath, "--no-color")
+	if !strings.Contains(out, "session") || strings.Contains(out, "◆ beacon\n") && strings.TrimSpace(out) == "◆ beacon" {
+		t.Fatalf("output = %q", out)
+	}
+	if !strings.Contains(out, "$") {
+		t.Fatalf("output = %q", out)
+	}
+
+	statuslineStdin = strings.NewReader(`not json`)
+	out = runStatuslineForTest(t, "--log-path", logPath)
+	if strings.TrimSpace(out) != "◆ beacon" {
+		t.Fatalf("bad stdin output = %q", out)
+	}
+
+	dirLog := filepath.Join(home, "not-a-log")
+	if err := os.Mkdir(dirLog, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	statuslineStdin = nil
+	out = runStatuslineForTest(t, "--log-path", dirLog, "--session", "s")
+	if strings.TrimSpace(out) != "◆ beacon" {
+		t.Fatalf("directory log output = %q", out)
+	}
+}
+
+func TestStatuslineInstallWritesClaudeSettings(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	t.Setenv("CLAUDE_CONFIG_DIR", filepath.Join(home, ".claude"))
+	var out bytes.Buffer
+	statuslineInstallCmd.SetOut(&out)
+	defer statuslineInstallCmd.SetOut(nil)
+	if err := runStatuslineInstall(statuslineInstallCmd, nil); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(home, ".claude", "settings.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "statusline") {
+		t.Fatalf("settings = %s", data)
+	}
+	if !strings.Contains(out.String(), "Installed Beacon") {
+		t.Fatalf("output = %q", out.String())
+	}
+}
+
+func runStatuslineForTest(t *testing.T, args ...string) string {
+	t.Helper()
+	statuslineOpts = statuslineOptions{userMode: true}
+	if err := statuslineCmd.Flags().Parse(args); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	statuslineCmd.SetOut(&out)
+	t.Cleanup(func() { statuslineCmd.SetOut(nil) })
+	if err := runStatusline(statuslineCmd, nil); err != nil {
+		t.Fatalf("statusline: %v", err)
+	}
+	return out.String()
+}

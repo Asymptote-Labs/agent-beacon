@@ -455,6 +455,7 @@
               "cli/lenses",
               "cli/git",
               "cli/token-usage",
+              "cli/statusline",
               "cli/pricing",
               "cli/version",
               "cli/telemetry"
