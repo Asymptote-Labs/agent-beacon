@@ -57,6 +57,7 @@ func TestStoreReadDecodesTasksAndCountsBadOnes(t *testing.T) {
 	w.conversation(t, "conv-1", `{}`, "", at(0))
 	w.task(t, "conv-1", "task-root", readFixture(t, "root.pb"), at(1))
 	w.task(t, "conv-1", "task-bad", []byte{0xff, 0xff, 0xff}, at(1))
+	insertOversizedTask(t, w)
 	w.task(t, "conv-1", "task-child", readFixture(t, "child.pb"), at(1))
 	w.task(t, "conv-other", "task-legacy", readFixture(t, "legacy.pb"), at(1))
 
@@ -65,7 +66,7 @@ func TestStoreReadDecodesTasksAndCountsBadOnes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stats.Malformed != 1 || stats.Oversized != 0 {
+	if stats.Malformed != 1 || stats.Oversized != 1 {
 		t.Fatalf("stats = %+v", stats)
 	}
 	var ids []string
@@ -74,6 +75,30 @@ func TestStoreReadDecodesTasksAndCountsBadOnes(t *testing.T) {
 	}
 	if !reflect.DeepEqual(ids, []string{"task-root", "task-child"}) {
 		t.Fatalf("tasks = %v", ids)
+	}
+}
+
+func insertOversizedTask(t testing.TB, w *warpDB) {
+	t.Helper()
+	if _, err := w.db.Exec(`INSERT INTO agent_tasks (conversation_id, task_id, task)
+		VALUES ('conv-1', 'oversized', zeroblob(?))`, MaxTaskBytes+1); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func BenchmarkStoreReadOversizedTask(b *testing.B) {
+	w := newWarpDB(b, b.TempDir())
+	w.task(b, "conv-1", "small", readFixture(b, "root.pb"), at(1))
+	insertOversizedTask(b, w)
+	store := &Store{DBPath: w.path}
+	ref := SessionRef{ID: "conv-1", DBPath: w.path}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for b.Loop() {
+		data, stats, err := store.Read(ref)
+		if err != nil || stats.Oversized != 1 || stats.Malformed != 0 || len(data.Tasks) != 1 {
+			b.Fatalf("got %d tasks, stats %+v, error %v", len(data.Tasks), stats, err)
+		}
 	}
 }
 
