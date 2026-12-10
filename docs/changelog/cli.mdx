@@ -11,6 +11,10 @@ Stay up to date with the latest changes to the Agent Beacon CLI.
 
 ## December 2026
 
+### Unreleased
+
+- **GPT-6 replacement utilization** · Calls using OpenAI's `gpt-6.2-sol`, `gpt-6.1-terra` and `gpt-6-luna` showed raw input tokens without a utilization ratio · Beacon now uses each model's vendor-listed 1,050,000-token context window, including provider-prefixed and date-suffixed IDs.
+
 ### v1.3.76 · December 10, 2026
 
 - **Zed Agent support** · Beacon now collects the agent built into [Zed](/runtimes/zed-agent)'s Agent Panel. Zed's built-in agent has no hook, plugin or OpenTelemetry surface, so `beacon endpoint zed sync` (alias `zed-agent`) reads the threads Zed commits to its local `threads/threads.db` and records session start, prompts (mentions as references, never the file body), agent messages and reasoning, commands with output and the exit code when the result states one, file reads, edits, creates and deletes, other tool calls, and per-prompt token usage, under harness `zed_agent` with `harness.collection_method=poll`. A prompt you edit re-records only the rewritten tail of the thread. Agents Zed runs over the Agent Client Protocol (Claude Code, Codex, Gemini CLI) keep their own integrations. The install backfill and the scheduled session sync include Zed, and `beacon handoff` can continue a Zed thread in another runtime. See [`beacon endpoint zed`](/cli/endpoint-zed).
