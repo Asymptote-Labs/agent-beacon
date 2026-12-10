@@ -138,6 +138,20 @@ test('an answer renders its Markdown, and markup in it stays text', async ({ pag
     '```',
     '<script>window.__xss=3</script>',
     '```',
+    '',
+    '221B Baker Street',
+    'London',
+    '',
+    '1. one',
+    '',
+    '2. two',
+    '',
+    '3. three',
+    '',
+    '| Option | Cost |',
+    '| --- | --- |',
+    '| A | **$1** |',
+    '| B <i>x</i> | $2 |',
   ].join('\n');
   const message = (id: string, kind: string, role: string, text: string) => ({
     id,
@@ -155,11 +169,21 @@ test('an answer renders its Markdown, and markup in it stays text', async ({ pag
   });
   await page.goto('/session.html?id=session-1');
   const reply = page.locator('#conversation-view .convo-answer');
-  await expect(reply.locator('strong')).toHaveText('angles');
+  await expect(reply.locator('p strong')).toHaveText('angles');
   await expect(reply.locator('a')).toHaveCount(1);
   await expect(reply.locator('a')).toHaveAttribute('href', 'https://example.com/a');
-  await expect(reply.locator('li')).toHaveCount(2);
-  await expect(reply.locator('li').first()).toContainText('<img src=x onerror="window.__xss=1">');
+  await expect(reply.locator('ul > li')).toHaveCount(2);
+  await expect(reply.locator('ul > li').first()).toContainText('<img src=x onerror="window.__xss=1">');
+  // A paragraph keeps its line breaks.
+  await expect(reply.locator('p', { hasText: '221B Baker Street' }).locator('br')).toHaveCount(1);
+  // Numbered items separated by blank lines are one list.
+  await expect(reply.locator('ol')).toHaveCount(1);
+  await expect(reply.locator('ol > li')).toHaveText(['one', 'two', 'three']);
+  // A table is a table, its cells as escaped as the rest.
+  await expect(reply.locator('table th')).toHaveText(['Option', 'Cost']);
+  await expect(reply.locator('table td strong')).toHaveText('$1');
+  await expect(reply.locator('table td').nth(2)).toContainText('B <i>x</i>');
+  await expect(reply.locator('table i')).toHaveCount(0);
   await expect(reply.locator('img')).toHaveCount(0);
   await expect(reply.locator('pre')).toContainText('<script>window.__xss=3</script>');
   expect(await page.evaluate(() => (window as unknown as { __xss?: number }).__xss)).toBeUndefined();

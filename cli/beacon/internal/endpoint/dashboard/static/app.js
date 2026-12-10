@@ -3920,41 +3920,54 @@ function conversationToolStep(call) {
   return { icon: conversationToolIcon(call.toolName, "wrench"), title: tool, name: tool, detail, mono: !call.input && detail !== "" };
 }
 
-// conversationMarkdown renders the little Markdown chat apps answer in (paragraphs, lists,
-// headings, bold, italics, inline and fenced code, links) from escaped text, so nothing in an
-// answer becomes markup of its own.
+// conversationMarkdown renders the little Markdown chat apps answer in (paragraphs that keep
+// their line breaks, lists, tables, headings, bold, italics, inline and fenced code, links) from
+// escaped text, so nothing in an answer becomes markup of its own.
 function conversationMarkdown(text) {
+  const lines = String(text || "").replace(/\r\n?/g, "\n").split("\n");
   const out = [];
   let paragraph = [];
   let list = null;
-  let fence = null;
+  // gap is a blank line inside a list: the list goes on if the next line is another of its items,
+  // so "1." and "2." separated by a blank line stay one list.
+  let gap = false;
   const flushParagraph = () => {
-    if (paragraph.length) out.push(`<p>${conversationInline(paragraph.join(" "))}</p>`);
+    if (paragraph.length) out.push(`<p>${paragraph.map(conversationInline).join("<br>")}</p>`);
     paragraph = [];
   };
   const flushList = () => {
-    if (list) out.push(`<${list.tag}>${list.items.map((item) => `<li>${conversationInline(item)}</li>`).join("")}</${list.tag}>`);
-    list = null;
-  };
-  for (const line of String(text || "").replace(/\r\n?/g, "\n").split("\n")) {
-    if (fence) {
-      if (/^\s*```/.test(line)) {
-        out.push(`<pre><code>${escapeHTML(fence.join("\n"))}</code></pre>`);
-        fence = null;
-      } else {
-        fence.push(line);
-      }
-      continue;
+    if (list) {
+      const start = list.tag === "ol" && list.start !== 1 ? ` start="${list.start}"` : "";
+      out.push(`<${list.tag}${start}>${list.items.map((item) => `<li>${conversationInline(item)}</li>`).join("")}</${list.tag}>`);
     }
+    list = null;
+    gap = false;
+  };
+  for (let index = 0; index < lines.length; index++) {
+    const line = lines[index];
     if (/^\s*```/.test(line)) {
       flushParagraph();
       flushList();
-      fence = [];
+      const code = [];
+      for (index++; index < lines.length && !/^\s*```/.test(lines[index]); index++) code.push(lines[index]);
+      out.push(`<pre><code>${escapeHTML(code.join("\n"))}</code></pre>`);
       continue;
     }
     if (!line.trim()) {
       flushParagraph();
+      if (list) gap = true;
+      continue;
+    }
+    if (conversationTableRow(line) && conversationTableRule(lines[index + 1] || "")) {
+      flushParagraph();
       flushList();
+      const head = conversationTableCells(line);
+      const rows = [];
+      for (index += 2; index < lines.length && conversationTableRow(lines[index]); index++) rows.push(conversationTableCells(lines[index]));
+      index--;
+      out.push(`<div class="convo-table"><table><thead><tr>${head.map((cell) => `<th>${conversationInline(cell)}</th>`).join("")}</tr></thead><tbody>${rows
+        .map((row) => `<tr>${row.map((cell) => `<td>${conversationInline(cell)}</td>`).join("")}</tr>`)
+        .join("")}</tbody></table></div>`);
       continue;
     }
     const heading = /^\s{0,3}#{1,6}\s+(.*)$/.exec(line);
@@ -3964,28 +3977,42 @@ function conversationMarkdown(text) {
       out.push(`<h4>${conversationInline(heading[1])}</h4>`);
       continue;
     }
-    const item = /^\s*[-*+]\s+(.*)$/.exec(line) || /^\s*\d+[.)]\s+(.*)$/.exec(line);
-    if (item) {
+    const bullet = /^\s*[-*+]\s+(.*)$/.exec(line);
+    const numbered = /^\s*(\d+)[.)]\s+(.*)$/.exec(line);
+    if (bullet || numbered) {
       flushParagraph();
-      const tag = /^\s*\d/.test(line) ? "ol" : "ul";
+      const tag = numbered ? "ol" : "ul";
       if (!list || list.tag !== tag) {
         flushList();
-        list = { tag, items: [] };
+        list = { tag, items: [], start: numbered ? Number(numbered[1]) : 1 };
       }
-      list.items.push(item[1]);
+      list.items.push(numbered ? numbered[2] : bullet[1]);
+      gap = false;
       continue;
     }
     if (list && /^\s{2,}\S/.test(line)) {
       list.items[list.items.length - 1] += ` ${line.trim()}`;
+      gap = false;
       continue;
     }
     flushList();
     paragraph.push(line.trim());
   }
-  if (fence) out.push(`<pre><code>${escapeHTML(fence.join("\n"))}</code></pre>`);
   flushParagraph();
   flushList();
   return `<div class="convo-answer">${out.join("")}</div>`;
+}
+
+function conversationTableRow(line) {
+  return /^\s*\|.*\|\s*$/.test(line);
+}
+
+function conversationTableRule(line) {
+  return /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(line);
+}
+
+function conversationTableCells(line) {
+  return line.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map((cell) => cell.trim());
 }
 
 function conversationInline(text) {

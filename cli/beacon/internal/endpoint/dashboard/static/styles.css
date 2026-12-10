@@ -3662,6 +3662,36 @@ pre {
   background: transparent;
 }
 
+.convo-table {
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 0.75rem;
+}
+
+.convo-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.86rem;
+  line-height: 1.5;
+}
+
+.convo-table th,
+.convo-table td {
+  border-bottom: 1px solid var(--line);
+  padding: 0.5rem 0.75rem;
+  text-align: left;
+  vertical-align: top;
+}
+
+.convo-table th {
+  background: var(--panel-soft);
+  font-weight: 650;
+}
+
+.convo-table tr:last-child td {
+  border-bottom: 0;
+}
+
 .convo-steps {
   position: relative;
   display: grid;
