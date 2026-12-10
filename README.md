@@ -351,6 +351,7 @@ Beacon supports local agents, browser agents, cloud agents, CI workflows, and ag
 | Qwen Code | Hooks | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | – | – | ✅ Plugin |
 | Senpi | Extension | ✅ | ✅ | ✅ | ✅ | ✅ | – | – | ✅ | ✅ `.agents/skills` |
 | VS Code | OTLP + hooks | ✅ | ✅ | ✅ | ~ | ~ | – | ~ | – | ✅ Plugin |
+| Warp | Poll | ✅ | ✅ | ✅ | ✅ | ✅ | – | ✅ | ✅ | – |
 | Zed Agent | Poll | ✅ | ✅ | ✅ | ✅ | ✅ | – | – | ✅ | – |
 
 **Skills** shows how to install [Beacon Skills](https://docs.beacon.sh/concepts/beacon-skills), the Agent Skills that recall and distill project memory from these traces. Every runtime above loads Agent Skills:
