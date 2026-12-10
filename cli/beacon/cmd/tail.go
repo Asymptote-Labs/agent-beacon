@@ -217,7 +217,7 @@ func replayTail(out io.Writer, opts tailOptions, active *tailFile, activeLimit i
 	// The pinned active segment is replayed separately below. Never reopen paths[0]:
 	// rotation may have replaced it since the descriptor was pinned.
 	for i := len(paths) - 1; i >= 1; i-- {
-		file, err := os.Open(paths[i])
+		file, err := openTailLogFile(paths[i])
 		if err != nil {
 			if errors.Is(err, fs.ErrNotExist) {
 				continue
@@ -258,7 +258,7 @@ type tailFile struct {
 }
 
 func openTailFile(logPath string, end bool) (*tailFile, error) {
-	file, err := os.Open(logPath)
+	file, err := openTailLogFile(logPath)
 	if err != nil {
 		return nil, err
 	}
@@ -340,7 +340,7 @@ func scanTailLines(reader io.Reader, fn func(tailRecord) error) error {
 }
 
 func (t *tailFile) replaced(logPath string) (bool, error) {
-	file, err := os.Open(logPath)
+	file, err := openTailLogFile(logPath)
 	if err != nil {
 		return false, err
 	}
