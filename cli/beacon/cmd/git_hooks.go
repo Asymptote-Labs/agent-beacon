@@ -22,11 +22,6 @@ import (
 // bound is for the case nothing anticipated, because a person is waiting on `git commit`.
 var gitHookBudget = 3 * time.Second
 
-// gitHookRecordReserve leaves enough of the post-commit budget to resolve commit context and
-// append session.commit_linked after the optional usage scan. Tests replace it to exercise the
-// timeout path without waiting for most of the production hook budget.
-var gitHookRecordReserve = 500 * time.Millisecond
-
 var gitSetupCmd = &cobra.Command{
 	Use:   "setup",
 	Short: "Install git hooks that link each new commit to the sessions that wrote it",
@@ -343,32 +338,11 @@ func gitPostCommit(ctx context.Context, run *gitlink.HookRun) (gitlink.Result, s
 	if run.Check(ctx, err); err != nil {
 		return gitlink.Result{}, repo.Root, false
 	}
-	if len(result.Added) > 0 {
-		usageCtx, cancelUsage := gitHookUsageContext(ctx)
-		since, until := gitResultUsageSpan(result.Commit)
-		usageLog, usageErr := readGitUsage(usageCtx, gitRuntimeLogPath(), candidateLinks(result), since, until)
-		if usageErr == nil {
-			var sessions gitlink.SessionLinks
-			if sessions, usageErr = gitlink.ReadSessionLinks(usageCtx, repo.Git); usageErr == nil {
-				usageLog.pricer = gitUsagePricer(nil)
-				addResultUsage(&result, usageLog, sessions)
-			}
-		}
-		cancelUsage()
-	}
 	// The note is the link; the event is its echo in the session's timeline. A log the hook cannot
 	// write (a system-mode log this user may not append to) costs only the echo.
 	run.Phase("record_link_event")
 	run.Check(ctx, recordLinkEvents(ctx, repo, result))
 	return result, repo.Root, true
-}
-
-func gitHookUsageContext(ctx context.Context) (context.Context, context.CancelFunc) {
-	deadline, ok := ctx.Deadline()
-	if !ok {
-		return context.WithCancel(ctx)
-	}
-	return context.WithDeadline(ctx, deadline.Add(-gitHookRecordReserve))
 }
 
 // runGitHookPostRewrite reads git's `<old-sha> <new-sha> [<extra>]` lines and normalizes the note

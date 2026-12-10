@@ -38,41 +38,13 @@ func TestSanitizeRemoteURL(t *testing.T) {
 	}
 }
 
-// An event stores only a cost the runtime reported for all of the usage: a list-price estimate is
-// labeled where it is shown and never written into an event. Tokens are always stored.
-func TestLinkEventsStoreOnlyReportedCost(t *testing.T) {
-	for _, test := range []struct {
-		name  string
-		usage AttributionUsage
-		want  float64
-	}{
-		{"reported", AttributionUsage{CostUSD: float64Pointer(1.25), CostSource: CostSourceReported, Tokens: int64Pointer(4200), HasUsage: true}, 1.25},
-		{"estimated", AttributionUsage{CostUSD: float64Pointer(1.25), CostSource: "estimated", Tokens: int64Pointer(4200), HasUsage: true}, 0},
-		{"mixed", AttributionUsage{CostUSD: float64Pointer(1.25), CostSource: "mixed", Tokens: int64Pointer(4200), HasUsage: true}, 0},
-		{"partly unpriced", AttributionUsage{CostUSD: float64Pointer(1.25), CostSource: CostSourceReported, Tokens: int64Pointer(4200), UnpricedTokens: 100, HasUsage: true}, 0},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			link := Link{Harness: "claude_code", SessionID: "s1"}
-			result := Result{
-				Commit:     Commit{SHA: "0123456789abcdef0123456789abcdef01234567"},
-				Candidates: []Candidate{{Link: link, Files: []string{"a.go"}, AttributionUsage: test.usage}},
-				Added:      []Link{link},
-			}
-			attribution := LinkEvents(result, CommitContext{}, "1.2.3")[0].VCS.Attribution
-			if attribution.CostUSD != test.want || attribution.Tokens != 4200 {
-				t.Fatalf("attribution %+v, want cost %v and tokens 4200", attribution, test.want)
-			}
-		})
-	}
-}
-
 func TestLinkEventsShape(t *testing.T) {
 	result := Result{
 		Commit:       Commit{SHA: "0123456789abcdef0123456789abcdef01234567"},
 		RepoRoot:     "/work/repo",
 		ChangedFiles: 3,
 		Candidates: []Candidate{
-			{Link: Link{Harness: "claude_code", SessionID: "s1"}, Files: []string{"a.go", "b.go"}, AttributionUsage: AttributionUsage{CostUSD: float64Pointer(1.25), CostSource: CostSourceReported, Tokens: int64Pointer(4200), HasUsage: true}},
+			{Link: Link{Harness: "claude_code", SessionID: "s1"}, Files: []string{"a.go", "b.go"}},
 			{Link: Link{Harness: "cursor", SessionID: "c1"}, Files: []string{"a.go"}, AlreadyLinked: true},
 		},
 		Added:       []Link{{Harness: "claude_code", SessionID: "s1"}},
@@ -95,15 +67,14 @@ func TestLinkEventsShape(t *testing.T) {
 	v := e.VCS
 	if v == nil || v.Ref.Head.Revision != result.Commit.SHA || v.Ref.Head.Name != "main" || v.Ref.Head.Type != "branch" ||
 		v.Repository.URL.Full != "https://github.com/org/repo.git" ||
-		v.Attribution.Method != AttributionFileOverlap || v.Attribution.ChangedFiles != 3 || v.Attribution.MatchedFiles != 2 ||
-		v.Attribution.CostUSD != 1.25 || v.Attribution.Tokens != 4200 {
+		v.Attribution.Method != AttributionFileOverlap || v.Attribution.ChangedFiles != 3 || v.Attribution.MatchedFiles != 2 {
 		t.Fatalf("vcs %+v", v)
 	}
 	if e.File != nil || e.Command != nil || e.Tool != nil || e.GenAI != nil || e.Prompt != nil {
 		t.Fatal("a link event must carry no file, command, tool or content fields")
 	}
 	data, _ := json.Marshal(e)
-	for _, key := range []string{`"vcs":{"ref":{"head":{"revision":"0123456789abcdef0123456789abcdef01234567","name":"main","type":"branch"}}`, `"url":{"full":`, `"attribution":{"method":"file_overlap"`, `"cost_usd":1.25`, `"tokens":4200`} {
+	for _, key := range []string{`"vcs":{"ref":{"head":{"revision":"0123456789abcdef0123456789abcdef01234567","name":"main","type":"branch"}}`, `"url":{"full":`, `"attribution":{"method":"file_overlap"`} {
 		if !strings.Contains(string(data), key) {
 			t.Errorf("serialized event lacks %s:\n%s", key, data)
 		}
@@ -117,9 +88,6 @@ func TestLinkEventsShape(t *testing.T) {
 		t.Fatal("no links, no events")
 	}
 }
-
-func float64Pointer(value float64) *float64 { return &value }
-func int64Pointer(value int64) *int64       { return &value }
 
 func TestResolveCommitContext(t *testing.T) {
 	r := newTestRepo(t)

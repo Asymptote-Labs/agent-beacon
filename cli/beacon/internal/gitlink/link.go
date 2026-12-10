@@ -65,19 +65,6 @@ type AttributionUsage struct {
 	HasUsage       bool     `json:"-"`
 }
 
-// CostSourceReported is the cost source (tokens.CostSourceReported) of a cost the runtime itself
-// reported for every priced token, the only cost an event stores.
-const CostSourceReported = "reported"
-
-// ReportedCostUSD is the cost to store in an event: only one the runtime reported for all of the
-// usage, never a list-price estimate, which is labeled as one wherever it is shown instead.
-func (u AttributionUsage) ReportedCostUSD() float64 {
-	if u.CostUSD == nil || u.CostSource != CostSourceReported || u.UnpricedTokens > 0 {
-		return 0
-	}
-	return *u.CostUSD
-}
-
 // Result is the outcome of attributing one commit.
 type Result struct {
 	Commit       Commit      `json:"commit"`
@@ -128,21 +115,45 @@ func Window(commit Commit, minLookback, maxLookback time.Duration) (since, until
 // local note names it: how cost windows split that session's spend between its commits.
 type SessionLinks map[string][]time.Time
 
-// ReadSessionLinks reads every local Beacon note with its commit's author time: two git processes
-// however many commits are linked. Links fetched from remotes are left out; their sessions ran on
-// other machines, whose usage this log does not hold.
-func ReadSessionLinks(ctx context.Context, g Git) (SessionLinks, error) {
+// ReadSessionLinks reads the local Beacon notes on commits reachable from a ref and committed at
+// or after since (zero for every one), each with its commit's author time: three git processes
+// however many commits are linked. A note left on a commit no ref reaches (one a reset, squash or
+// fixup replaced) is no boundary, or it would take spend from the commit that replaced it; a
+// rebase's copies are reachable again and keep their author times. Links fetched from remotes are
+// left out; their sessions ran on other machines, whose usage this log does not hold.
+func ReadSessionLinks(ctx context.Context, g Git, since time.Time) (SessionLinks, error) {
 	listed, err := g.Run(ctx, nil, "notes", "--ref="+NotesRef, "list")
 	if err != nil {
 		return nil, err
 	}
-	var commits []string
+	links := SessionLinks{}
+	var noted []string
 	for _, line := range strings.Split(listed, "\n") {
 		if fields := strings.Fields(line); len(fields) == 2 {
-			commits = append(commits, fields[1])
+			noted = append(noted, fields[1])
 		}
 	}
-	links := SessionLinks{}
+	if len(noted) == 0 {
+		return links, nil
+	}
+	args := []string{"rev-list", "--all"}
+	if !since.IsZero() {
+		args = append(args, "--since="+strconv.FormatInt(since.Unix(), 10))
+	}
+	reachable, err := g.Run(ctx, nil, args...)
+	if err != nil {
+		return nil, err
+	}
+	live := make(map[string]bool)
+	for _, sha := range strings.Fields(reachable) {
+		live[sha] = true
+	}
+	var commits []string
+	for _, sha := range noted {
+		if live[sha] {
+			commits = append(commits, sha)
+		}
+	}
 	if len(commits) == 0 {
 		return links, nil
 	}

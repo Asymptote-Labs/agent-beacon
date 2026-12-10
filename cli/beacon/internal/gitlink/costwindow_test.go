@@ -79,7 +79,7 @@ func TestReadSessionLinksReadsAuthorTimesOnEveryBranch(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	sessions, err := ReadSessionLinks(ctx, g)
+	sessions, err := ReadSessionLinks(ctx, g, time.Time{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -99,8 +99,51 @@ func TestReadSessionLinksWithoutNotes(t *testing.T) {
 	r := newTestRepo(t)
 	r.write("a.txt", "a")
 	r.commitAt("a", time.Date(2026, 6, 11, 10, 0, 0, 0, time.UTC))
-	sessions, err := ReadSessionLinks(context.Background(), r.gitClient())
+	sessions, err := ReadSessionLinks(context.Background(), r.gitClient(), time.Time{})
 	if err != nil || len(sessions) != 0 {
 		t.Fatalf("sessions = %v, err %v", sessions, err)
+	}
+}
+
+// A note left on a commit no ref reaches any more (a reset --soft and recommit, a squash) is no
+// boundary: the commit that replaced it keeps the spend. Notes on commits older than since are not
+// read either.
+func TestReadSessionLinksSkipsUnreachableAndOlderCommits(t *testing.T) {
+	r := newTestRepo(t)
+	ctx := context.Background()
+	g := r.gitClient()
+	at := func(h, m int) time.Time { return time.Date(2026, 6, 11, h, m, 0, 0, time.UTC) }
+	link := Link{Harness: "claude_code", SessionID: "s1"}
+
+	r.write("base.txt", "base")
+	base := r.commitAt("base", at(8, 0))
+	r.write("a.txt", "a")
+	a := r.commitAt("a", at(10, 30))
+	r.git("reset", "-q", "--soft", base)
+	r.write("a.txt", "a2")
+	replacement := r.commitAt("a again", at(11, 0))
+	for _, sha := range []string{base, a, replacement} {
+		if _, err := AddLinks(ctx, g, sha, []Link{link}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	sessions, err := ReadSessionLinks(ctx, g, at(9, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := sessions[link.Key()]; len(got) != 1 || !got[0].Equal(at(11, 0)) {
+		t.Fatalf("session link times = %v, want only the reachable commit after since", got)
+	}
+	if since, _ := CostWindow(at(11, 0), link, sessions, 0); !since.Equal(at(11, 0).Add(-DefaultMaxLookback)) {
+		t.Fatalf("replacement window starts %v, want the cap: the orphaned commit takes nothing", since)
+	}
+
+	all, err := ReadSessionLinks(ctx, g, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := all[link.Key()]; len(got) != 2 {
+		t.Fatalf("session link times with no since = %v, want base and the replacement", got)
 	}
 }

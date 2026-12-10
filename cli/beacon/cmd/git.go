@@ -96,9 +96,12 @@ func runGitLink(cmd *cobra.Command, args []string) error {
 		usageLog, usageErr := readGitUsage(ctx, gitRuntimeLogPath(), candidateLinks(result), since, until)
 		if usageErr == nil {
 			var sessions gitlink.SessionLinks
-			sessions, usageErr = gitlink.ReadSessionLinks(ctx, repo.Git)
-			usageLog.pricer = gitUsagePricer(cmd.ErrOrStderr())
-			addResultUsage(&result, usageLog, sessions)
+			// Without the session's other commits a window would reach back the whole cap and
+			// count again what an earlier commit already holds, so no usage is better.
+			if sessions, usageErr = gitlink.ReadSessionLinks(ctx, repo.Git, since); usageErr == nil {
+				usageLog.pricer = gitUsagePricer(cmd.ErrOrStderr())
+				addResultUsage(&result, usageLog, sessions)
+			}
 		}
 		if usageErr != nil {
 			fmt.Fprintf(cmd.ErrOrStderr(), "warning: token usage is unavailable: %v\n", usageErr)
@@ -197,7 +200,7 @@ func runGitNotes(cmd *cobra.Command, args []string) error {
 		usageLog, usageErr := readGitUsage(ctx, gitRuntimeLogPath(), links, since, until)
 		var sessions gitlink.SessionLinks
 		if usageErr == nil {
-			sessions, usageErr = gitlink.ReadSessionLinks(ctx, repo.Git)
+			sessions, usageErr = gitlink.ReadSessionLinks(ctx, repo.Git, since)
 		}
 		if usageErr != nil {
 			fmt.Fprintf(cmd.ErrOrStderr(), "warning: token usage is unavailable: %v\n", usageErr)

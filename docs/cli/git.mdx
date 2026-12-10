@@ -195,6 +195,10 @@ session's usage after its previous linked commit and up to the commit's own auth
 session that commits on two branches never has the same token counted for both, and a rebased
 commit keeps its spend. Commits with the same author time (a rebase's old and new copies) share a
 window, and work after a commit's author time (an amend) goes to the session's next linked commit.
+Only commits a branch or tag still reaches count as boundaries, so a commit replaced by
+`reset --soft`, a squash or a fixup takes no spend from the commit that replaced it. Boundaries
+come from this repository's local notes, so a session that also committed in another repository
+has its spend shown in both.
 It is a heuristic, like the file-overlap link itself, so estimated or mixed costs are shown with
 `≈`. A commit whose linked sessions have no usage records shows `—`, not `$0.00`.
 
@@ -224,13 +228,7 @@ Each new link is also recorded in the runtime log as a `session.commit_linked` e
   "vcs": {
     "ref": { "head": { "revision": "3f6aa6c04b78…", "name": "main", "type": "branch" } },
     "repository": { "url": { "full": "https://github.com/org/my-repo.git" } },
-    "attribution": {
-      "method": "file_overlap",
-      "changed_files": 3,
-      "matched_files": 3,
-      "cost_usd": 0.38,
-      "tokens": 61000
-    }
+    "attribution": { "method": "file_overlap", "changed_files": 3, "matched_files": 3 }
   },
   "message": "commit 3f6aa6c04b78 linked to this session: it wrote 3 of the 3 file(s) the commit changes"
 }
@@ -239,11 +237,9 @@ Each new link is also recorded in the runtime log as a `session.commit_linked` e
 - `event.fidelity` is `inferred`: the link is Beacon's conclusion from file overlap, not something the runtime reported.
 - `vcs.ref.head.name` is the branch HEAD was on at commit time. It is empty for a detached HEAD, or for an older commit linked by hand, whose branch git cannot say.
 - `vcs.repository.url.full` is the URL of the remote the branch tracks, or `origin`, with any user name, token, or query string removed.
-- `vcs.attribution.tokens` is that session's token total inside the commit's cost window, and
-  `vcs.attribution.cost_usd` its cost there only when the runtime reported all of it. A list-price
-  estimate is never stored in the event; `git notes` and `git link` compute it when they show it.
-  Both remain numeric Metadata-only fields.
-- The event carries identifiers, counts, and cost only: no file paths, diff, or commit message.
+- The event carries identifiers and counts only: no file paths, diff, commit message, tokens or
+  cost. The session's own `token.usage` events already hold its usage; `git notes` and `git link`
+  attribute it to commits when they show it, and the post-commit hook never reads it.
 
 A rule can match on these fields, for example a commit to `main` that one session wrote in full:
 

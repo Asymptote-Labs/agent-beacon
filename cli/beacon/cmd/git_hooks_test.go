@@ -58,25 +58,10 @@ func TestGitHookPostCommitIsQuietOutsideARepositoryAndWhenDisabled(t *testing.T)
 	}
 }
 
-func TestGitHookPostCommitSkipsUsageReadWhenNothingWasAdded(t *testing.T) {
-	root := gitCommandRepo(t)
-	mustGit(t, root, "commit", "-q", "--allow-empty", "-m", "empty")
-	old := readGitUsage
-	called := false
-	readGitUsage = func(context.Context, string, []gitlink.Link, time.Time, time.Time) (gitUsageLog, error) {
-		called = true
-		return gitUsageLog{}, nil
-	}
-	t.Cleanup(func() { readGitUsage = old })
-	if _, err := runGit(t, "hook", "post-commit", "--cwd", root, "--log-path", filepath.Join(t.TempDir(), "missing.jsonl")); err != nil {
-		t.Fatal(err)
-	}
-	if called {
-		t.Fatal("usage log was read even though attribution added no links")
-	}
-}
-
-func TestGitHookPostCommitRecordsLinkWhenUsageTimesOut(t *testing.T) {
+// The post-commit hook only links: usage is read when a person asks for it (git link, git notes),
+// never while git commit waits, and the link event carries no usage.
+func TestGitHookPostCommitNeverReadsUsage(t *testing.T) {
+	relaxGitBudgets(t)
 	root := gitCommandRepo(t)
 	top := mustGit(t, root, "rev-parse", "--show-toplevel")
 	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
@@ -87,27 +72,21 @@ func TestGitHookPostCommitRecordsLinkWhenUsageTimesOut(t *testing.T) {
 	mustGit(t, root, "add", "-A")
 	mustGit(t, root, "commit", "-q", "-m", "x")
 
-	oldRead, oldReserve := readGitUsage, gitHookRecordReserve
-	readGitUsage = func(ctx context.Context, _ string, _ []gitlink.Link, _, _ time.Time) (gitUsageLog, error) {
-		<-ctx.Done()
-		return gitUsageLog{}, ctx.Err()
+	old := readGitUsage
+	readGitUsage = func(context.Context, string, []gitlink.Link, time.Time, time.Time) (gitUsageLog, error) {
+		t.Error("the post-commit hook read the usage log")
+		return gitUsageLog{}, nil
 	}
-	gitHookRecordReserve = time.Hour
-	t.Cleanup(func() {
-		readGitUsage = oldRead
-		gitHookRecordReserve = oldReserve
-	})
+	t.Cleanup(func() { readGitUsage = old })
 
 	if _, err := runGit(t, "hook", "post-commit", "--cwd", root, "--log-path", logPath); err != nil {
 		t.Fatal(err)
 	}
-	note := mustGit(t, root, "notes", "--ref="+gitlink.NotesRef, "show", "HEAD")
-	if !strings.Contains(note, "beacon:cursor/cur-1") {
-		t.Fatalf("note after usage timeout = %q", note)
+	if note := mustGit(t, root, "notes", "--ref="+gitlink.NotesRef, "show", "HEAD"); !strings.Contains(note, "beacon:cursor/cur-1") {
+		t.Fatalf("note = %q", note)
 	}
-	events := linkEventsIn(t, logPath)
-	if len(events) != 1 {
-		t.Fatalf("got %d link events after usage timeout, want 1", len(events))
+	if events := linkEventsIn(t, logPath); len(events) != 1 {
+		t.Fatalf("got %d link events, want 1", len(events))
 	}
 }
 

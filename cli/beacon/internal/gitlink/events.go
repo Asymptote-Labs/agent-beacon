@@ -116,10 +116,6 @@ func LinkEvents(result Result, cc CommitContext, agentVersion string) []schema.E
 				Method:       AttributionFileOverlap,
 				ChangedFiles: result.ChangedFiles,
 				MatchedFiles: len(c.Files),
-				// Only a cost the runtime reported is stored; a list-price estimate is computed
-				// and labeled when shown, never written into an event.
-				CostUSD: c.ReportedCostUSD(),
-				Tokens:  valueOrZero(c.Tokens),
 			},
 		}
 		if cc.RemoteURL != "" {
@@ -128,13 +124,6 @@ func LinkEvents(result Result, cc CommitContext, agentVersion string) []schema.E
 		events = append(events, event)
 	}
 	return events
-}
-
-func valueOrZero[T int64](value *T) T {
-	if value == nil {
-		return 0
-	}
-	return *value
 }
 
 func shortRevision(sha string) string {

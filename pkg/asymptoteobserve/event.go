@@ -836,15 +836,11 @@ type VCSRepositoryURLInfo struct {
 
 // VCSAttributionInfo records how a commit was matched to a session. Method names the rule
 // (file_overlap: the session wrote files the commit changes); ChangedFiles is how many files the
-// commit changes and MatchedFiles how many of those the session wrote. Tokens is the session's
-// token total inside the commit's cost window, and CostUSD its cost there only when the runtime
-// reported all of it; a list-price estimate is never stored.
+// commit changes and MatchedFiles how many of those the session wrote.
 type VCSAttributionInfo struct {
-	Method       string  `json:"method,omitempty"`
-	ChangedFiles int     `json:"changed_files,omitempty"`
-	MatchedFiles int     `json:"matched_files,omitempty"`
-	CostUSD      float64 `json:"cost_usd,omitempty"`
-	Tokens       int64   `json:"tokens,omitempty"`
+	Method       string `json:"method,omitempty"`
+	ChangedFiles int    `json:"changed_files,omitempty"`
+	MatchedFiles int    `json:"matched_files,omitempty"`
 }
 
 // VCSHookInfo is one run of a Beacon git hook that ran past its time budget. Name is the hook

@@ -588,10 +588,7 @@ func SanitizeVCS(in *VCSInfo, opts PrivacyOptions) *VCSInfo {
 		}
 	}
 	if a := in.Attribution; a != nil {
-		out.Attribution = &VCSAttributionInfo{
-			Method: g.text(a.Method), ChangedFiles: a.ChangedFiles, MatchedFiles: a.MatchedFiles,
-			CostUSD: a.CostUSD, Tokens: a.Tokens,
-		}
+		out.Attribution = &VCSAttributionInfo{Method: g.text(a.Method), ChangedFiles: a.ChangedFiles, MatchedFiles: a.MatchedFiles}
 	}
 	if h := in.Hook; h != nil {
 		out.Hook = &VCSHookInfo{
