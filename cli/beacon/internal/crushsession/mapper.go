@@ -17,23 +17,31 @@ import (
 // did not grow can still differ from the recorded cost in its last bits.
 const costEpsilonUSD = 1e-9
 
-// MapSession converts one session into endpoint events.
+// mapSession converts one session into endpoint events and reports whether its newest
+// non-summary message is an unfinished reply that needs another sweep. Older unfinished replies
+// are skipped: Crush has moved on, and we never record partial reply text.
 //
-// It walks every message, because a tool result names its call only by id and the call may sit in
-// a message the cursor has passed, but emits only what lies past opts. It stops at the first
-// assistant message Crush has not finished writing, and everything after it waits for the next
-// sweep, so a reply is never recorded half-streamed.
-func MapSession(data SessionData, opts MapOptions) []MappedEvent {
+// It still reads messages the cursor has passed, because a tool result names its call only by id.
+func mapSession(data SessionData, opts MapOptions) (events []MappedEvent, heldBack bool) {
 	m := &mapper{data: data, opts: opts, calls: map[string]ToolCallPart{}}
 	m.emitStart()
-	for _, message := range data.Messages {
+	last := len(data.Messages) - 1
+	for last >= 0 && data.Messages[last].Summary {
+		last--
+	}
+	for i := 0; i <= last; i++ {
+		message := data.Messages[i]
+		if message.Summary {
+			continue
+		}
 		if message.Role == RoleAssistant && !message.Finished {
-			break
+			heldBack = i == last
+			continue
 		}
 		m.consume(message)
 	}
 	m.emitCost()
-	return m.out
+	return m.out, heldBack
 }
 
 type mapper struct {
@@ -50,9 +58,6 @@ type mapper struct {
 }
 
 func (m *mapper) consume(message Message) {
-	if message.Summary {
-		return
-	}
 	switch message.Role {
 	case RoleUser:
 		m.prompt(message)
@@ -175,6 +180,10 @@ func (m *mapper) emitStart() {
 // cursor and records nothing.
 func (m *mapper) emitCost() {
 	ref := m.data.Ref
+	if ref.ParentSessionID != "" {
+		// Crush rolls subagent spend into the parent's total. Reporting it here would count it twice.
+		return
+	}
 	growth := ref.CostUSD - m.opts.CostSeenUSD
 	if growth <= costEpsilonUSD {
 		if ref.CostUSD < m.opts.CostSeenUSD {

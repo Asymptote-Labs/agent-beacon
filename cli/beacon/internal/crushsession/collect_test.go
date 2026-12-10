@@ -328,12 +328,13 @@ func TestAGrowingSessionYieldsOnlyItsNewMessages(t *testing.T) {
 	}
 }
 
-// An assistant reply Crush is still writing is held back with everything after it, and read
-// whole once Crush finishes it.
+// The newest reply waits until Crush finishes it, even with a summary after it.
 func TestAnUnfinishedReplyIsHeldBack(t *testing.T) {
 	f := newFixture(t, "run2.db")
-	lastReply := `(SELECT MAX(rowid) FROM messages WHERE session_id = ? AND role = 'assistant')`
+	lastReply := `(SELECT MAX(rowid) FROM messages WHERE session_id = ? AND role = 'assistant' AND is_summary_message = 0)`
 	f.exec(t, `UPDATE messages SET finished_at = NULL WHERE rowid = `+lastReply, run2Session)
+	f.exec(t, `INSERT INTO messages (id, session_id, role, parts, created_at, updated_at, is_summary_message)
+		VALUES ('trailing-summary', ?, 'assistant', '[]', 1, 1, 1)`, run2Session)
 	f.collect(t)
 	got := actionsOf(readLog(t, f.logPath), run2Session)
 	if slices.Contains(got, "agent.message") {
@@ -345,6 +346,67 @@ func TestAnUnfinishedReplyIsHeldBack(t *testing.T) {
 	if got := actionsOf(readLog(t, f.logPath), run2Session); !slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(run2Actions))) {
 		t.Fatalf("after the reply finished the log holds %v", got)
 	}
+}
+
+func TestAnUnfinishedReplyDoesNotBlockAResumedSession(t *testing.T) {
+	f := newFixture(t, "run2.db")
+	f.collect(t)
+	before := len(readLog(t, f.logPath))
+	f.exec(t, `INSERT INTO messages (id, session_id, role, parts, created_at, updated_at, finished_at, is_summary_message) VALUES
+		('interrupted', ?, 'assistant', '[{"type":"text","data":{"text":"partial reply"}}]', 2, 2, NULL, 0),
+		('interrupted-summary', ?, 'assistant', '[]', 2, 2, NULL, 1),
+		('resumed-prompt', ?, 'user', '[{"type":"text","data":{"text":"continue"}}]', 3, 3, NULL, 0),
+		('resumed-reply', ?, 'assistant', '[{"type":"text","data":{"text":"complete reply"}}]', 3, 3, 3, 0)`,
+		run2Session, run2Session, run2Session, run2Session)
+	f.collect(t)
+	if got := actionsOf(readLog(t, f.logPath)[before:], run2Session); !slices.Equal(got, []string{"prompt.submitted", "agent.message"}) {
+		t.Fatalf("resume wrote %v", got)
+	}
+	assertCollected(t, f, run2Session)
+	if got := f.collect(t); got.EventsEmitted != 0 {
+		t.Fatalf("unchanged sweep wrote %+v", got)
+	}
+}
+
+func assertCollected(t *testing.T, f fixture, sessionID string) {
+	t.Helper()
+	refs, err := NewStore(f.dataDir, "").List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	state, err := LoadState(f.statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range refs {
+		if ref.ID == sessionID {
+			if cursor := state.Cursor(ref); !cursor.Collected(ref) {
+				t.Fatalf("session %s not collected: cursor %+v, ref %+v", sessionID, cursor, ref)
+			}
+			return
+		}
+	}
+	t.Fatalf("session %s not found", sessionID)
+}
+
+func TestSubagentCostIsReportedOnlyByTheParent(t *testing.T) {
+	f := newFixture(t, "run2.db")
+	f.exec(t, `UPDATE sessions SET cost = 0.5 WHERE id = ?`, run2Session)
+	f.exec(t, `INSERT INTO sessions (id, parent_session_id, title, cost, created_at, updated_at)
+		VALUES ('child', ?, 'subagent', 0.125, 2, 2)`, run2Session)
+	f.exec(t, `INSERT INTO messages (id, session_id, role, parts, created_at, updated_at, finished_at) VALUES
+		('child-prompt', 'child', 'user', '[{"type":"text","data":{"text":"subtask"}}]', 2, 2, NULL),
+		('child-reply', 'child', 'assistant', '[{"type":"text","data":{"text":"done"}},{"type":"tool_call","data":{"id":"child-call","name":"view","input":"{}","finished":true}}]', 2, 2, 2)`)
+	f.collect(t)
+	events := readLog(t, f.logPath)
+	if got := actionsOf(events, "child"); !slices.Equal(got, []string{"session.started", "prompt.submitted", "agent.message", "tool.invoked"}) {
+		t.Fatalf("child events = %v", got)
+	}
+	usage := only(t, events, "token.usage")
+	if usage.Session.ID != run2Session || usage.GenAI.Usage.CostUSD == nil || *usage.GenAI.Usage.CostUSD != 0.5 {
+		t.Fatalf("expected rolled-up cost of $0.50 on the parent, got %+v", usage)
+	}
+	assertCollected(t, f, "child")
 }
 
 // A cost that went down (Crush reset or summarized the session) is a new baseline: nothing
@@ -405,8 +467,9 @@ func TestABudgetStopsTheSweepWithTheCursorPastOnlyWhatWasWritten(t *testing.T) {
 func TestASummaryIsSkippedAndItsReusedRowIDIsStillRead(t *testing.T) {
 	f := newFixture(t, "run2.db")
 	f.exec(t, `INSERT INTO messages (id, session_id, role, parts, created_at, updated_at, finished_at, is_summary_message)
-		VALUES ('summary-1', ?, 'assistant', '[{"type":"text","data":{"text":"summary of the session"}}]', 1, 1, 1, 1)`, run2Session)
+		VALUES ('summary-1', ?, 'assistant', '[{"type":"text","data":{"text":"summary of the session"}}]', 1, 1, NULL, 1)`, run2Session)
 	f.collect(t)
+	assertCollected(t, f, run2Session)
 	for _, ev := range readLog(t, f.logPath) {
 		if carries(ev, "summary of the session") {
 			t.Fatalf("the summary was recorded as %s", ev.Event.Action)

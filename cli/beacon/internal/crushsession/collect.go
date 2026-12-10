@@ -85,11 +85,11 @@ func (s *State) cursor(ref SessionRef) *Cursor {
 }
 
 // Collected reports whether the cursor has read the session as it stands: nothing updated since,
-// no newer message row, and the cost already recorded. The time alone is not enough, since it is
-// in whole seconds.
+// no newer message row, and any cost reportable by this session already recorded. The time alone
+// is not enough, since it is in whole seconds.
 func (c *Cursor) Collected(ref SessionRef) bool {
 	return c != nil && c.Events > 0 && c.UpdatedAtMS >= ref.UpdatedAtMS && c.SeenRowID >= ref.MaxRowID &&
-		math.Abs(c.CostUSD-ref.CostUSD) <= costEpsilonUSD
+		(ref.ParentSessionID != "" || math.Abs(c.CostUSD-ref.CostUSD) <= costEpsilonUSD)
 }
 
 type CollectOptions struct {
@@ -193,8 +193,7 @@ func collectSession(ref SessionRef, state *State, opts CollectOptions, summary *
 	if err != nil {
 		return false, err
 	}
-	mapped := MapSession(data, MapOptions{AfterRowID: cursor.RowID, SkipStarted: cursor.Started, CostSeenUSD: cursor.CostUSD})
-	heldBack := hasUnfinishedReply(data)
+	mapped, heldBack := mapSession(data, MapOptions{AfterRowID: cursor.RowID, SkipStarted: cursor.Started, CostSeenUSD: cursor.CostUSD})
 	written, changed := 0, false
 	for _, item := range mapped {
 		if item.SourceKind == SourceCost && item.Event.Event.Action == "" {
@@ -220,17 +219,6 @@ func collectSession(ref SessionRef, state *State, opts CollectOptions, summary *
 		cursor.UpdatedAtMS, cursor.SeenRowID = ref.UpdatedAtMS, ref.MaxRowID
 	}
 	return changed, nil
-}
-
-// hasUnfinishedReply reports whether the session has an assistant message Crush is still
-// writing, which MapSession stops at.
-func hasUnfinishedReply(data SessionData) bool {
-	for _, message := range data.Messages {
-		if message.Role == RoleAssistant && !message.Finished {
-			return true
-		}
-	}
-	return false
 }
 
 // liveDuplicate reports whether the live hooks already recorded item. Crush hooks carry no prompt
