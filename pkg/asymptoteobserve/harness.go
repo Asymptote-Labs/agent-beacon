@@ -550,7 +550,8 @@ func NormalizeHarnessName(name string) string {
 // client name as `originator`: on OTLP records sanitized to a metric tag ("codex-tui",
 // "codex_exec", "Codex_Desktop"), and verbatim in a rollout's session_meta ("Codex Desktop"). The
 // live collector and `codex sync` both name a conversation from it, so one conversation gets one
-// name on both paths. Only the desktop app is codex_desktop.
+// name on both paths. Only the desktop app is codex_desktop: the Codex app ("Codex Desktop"), and
+// the ChatGPT desktop app, whose Codex and Work threads run its bundled app-server as "Codex".
 func CodexSurface(originator string) string {
 	lower := strings.ToLower(strings.TrimSpace(originator))
 	switch {
@@ -558,7 +559,7 @@ func CodexSurface(originator string) string {
 	// OpenAI's desktop app; the event's user_agent names Orca.
 	case IsOrcaCodexOriginator(lower):
 		return "codex_cli"
-	case strings.Contains(lower, "desktop"):
+	case strings.Contains(lower, "desktop"), lower == "codex":
 		return "codex_desktop"
 	// The IDE extension is the CLI's agent in an editor panel, with no harness of its own.
 	case lower == "codex_vscode":

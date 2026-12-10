@@ -11,7 +11,7 @@ Those are often the conversations where the most sensitive material goes, and Be
 
 ## What beacon-netd does
 
-`beacon-netd` is Beacon's network proxy for macOS. It records the conversations people have in AI chat apps by reading them from the network connection the app already makes: today Claude, in the Claude desktop app and on claude.ai, ChatGPT on chatgpt.com, and, when you choose it, the questions people ask Granola about a meeting. Each turn becomes prompt, reasoning, tool and reply events in Beacon's runtime log, next to everything else Beacon records, attributed to the Mac account and the app that sent it.
+`beacon-netd` is Beacon's network proxy for macOS. It records the conversations people have in AI chat apps by reading them from the network connection the app already makes: today Claude, in the Claude desktop app and on claude.ai, ChatGPT, in the ChatGPT desktop app and on chatgpt.com, and, when you choose it, the questions people ask Granola about a meeting. Each turn becomes prompt, reasoning, tool and reply events in Beacon's runtime log, next to everything else Beacon records, attributed to the Mac account and the app that sent it.
 
 It is one switch for the whole Mac: Safari and every Chromium browser, every account, nothing to install in the apps. Firefox needs one setting (see [Limits](#limits)).
 
@@ -50,7 +50,7 @@ In those chats `beacon-netd` records:
 - the Mac account that sent it, as the macOS kernel reports it, and which app it was;
 - for Granola, which meeting the question was about: its title, start time and participants, never its transcript or notes.
 
-Apps it has no adapter for connect directly, as before, and are not recorded. ChatGPT desktop is not covered: its chat runs in a helper that ignores the Mac's proxy settings.
+Apps it has no adapter for connect directly, as before, and are not recorded. The ChatGPT desktop app's Codex and Work threads are not read here: they run on the Codex agent bundled in the app, which the [Codex integration](/runtimes/codex-cli) records.
 
 ## The apps
 
@@ -59,7 +59,7 @@ Apps it has no adapter for connect directly, as before, and are not recorded. Ch
 | App | `--apps` name | What is recorded | Host decrypted | Recorded |
 |---|---|---|---|---|
 | Claude: the desktop app and claude.ai in a browser | `claude` | Prompts, reasoning summaries, tools and connectors used, replies | `claude.ai` | Unless `--apps` leaves it out |
-| ChatGPT: chatgpt.com in a browser | `chatgpt` | Prompts, reasoning summaries, web searches, replies | `chatgpt.com` | Unless `--apps` leaves it out |
+| ChatGPT: the desktop app and chatgpt.com in a browser | `chatgpt` | Prompts, reasoning summaries, web searches, replies | `chatgpt.com` | Unless `--apps` leaves it out |
 | Granola: questions asked about a meeting in the meeting-notes app | `granola` | Each question and answer, with the meeting's title, start time and participants. Never the transcript, summary or notes | `stream.api.granola.ai` | Only when `--apps` names it |
 
 Claude and ChatGPT are recorded by default. Granola, and any app added in a later release, is recorded only when `--apps` names it: there is no "all apps" choice, so an update never starts recording a new app on its own. To see the apps your version supports and which this Mac records:
@@ -89,7 +89,7 @@ flowchart LR
 - **Only the chosen apps' hosts go through it.** `enable` points the Mac's automatic proxy configuration at a short script (a PAC file) that sends connections to those hosts to `beacon-netd` and every other site directly, as before.
 - **A certificate authority made on the Mac.** To read an app's traffic, `beacon-netd` completes the app's encrypted connection itself with a certificate its own certificate authority signs, and opens its own connection to the app's host. The authority is created on the Mac when you enable `beacon-netd`. It can sign certificates only for the chosen apps' hosts, only for TLS servers, and never for an IP address, and macOS enforces those limits, so it cannot be used to impersonate your bank or any other site. Its key is readable only by root, and `disable` deletes it. Choosing other apps later makes a new certificate authority for their hosts and removes the old one.
 - **Traffic passes unchanged.** Requests and replies are relayed as they are, and a streamed reply is forwarded piece by piece as it arrives. `beacon-netd` makes no network request of its own.
-- **Which app and which person.** For each connection, `beacon-netd` asks the macOS kernel which account owns it and which program opened it. A program inside `Claude.app` is the Claude desktop app (`claude_desktop`). A browser is claude.ai or chatgpt.com on the web (`claude_web`, `chatgpt_web`).
+- **Which app and which person.** For each connection, `beacon-netd` asks the macOS kernel which account owns it and which program opened it. A program inside `Claude.app` is the Claude desktop app (`claude_desktop`), and one inside `ChatGPT.app` the ChatGPT desktop app (`chatgpt_desktop`). A browser, ChatGPT Atlas included, is claude.ai or chatgpt.com on the web (`claude_web`, `chatgpt_web`).
 - **Only this Mac's turns.** A reply is recorded only for a prompt sent from this Mac. The apps also show replies to prompts sent from your phone or another computer, and those are not recorded here.
 - **An app that refuses the certificate keeps working.** An app that accepts only the vendor's own certificate is passed through without being read, for that app and account, for 24 hours. A `proxy.bypassed` event records it.
 
@@ -140,9 +140,9 @@ flowchart LR
     Status needs no `sudo`. `beacon endpoint status --system` and `beacon endpoint doctor --system` include the same information.
   </Step>
   <Step title="Send a test chat and find it">
-    Send a short message in each app you chose: the Claude desktop app, claude.ai or chatgpt.com in a browser, or a question in a Granola meeting's chat. Within a few seconds of each reply, the turn is in the runtime log:
+    Send a short message in each app you chose: the Claude or ChatGPT desktop app, claude.ai or chatgpt.com in a browser, or a question in a Granola meeting's chat. Quit a desktop app completely and open it again first, so it picks up the proxy. Within a few seconds of each reply, the turn is in the runtime log:
 
-    - **Local dashboard.** Run `beacon endpoint dashboard`. The chats are listed as sessions of **Claude Desktop**, **Claude Web**, **ChatGPT Web** and **Granola**.
+    - **Local dashboard.** Run `beacon endpoint dashboard`. The chats are listed as sessions of **Claude Desktop**, **Claude Web**, **ChatGPT Desktop**, **ChatGPT Web** and **Granola**.
     - **Command line.** The events of each turn carry `harness.collection_method` `proxy`:
 
       ```bash
@@ -181,7 +181,7 @@ Each event carries:
 
 | Field | Value |
 |-------|-------|
-| `harness.name` | `claude_desktop` for the Claude desktop app; `claude_web` or `chatgpt_web` for a browser; `granola` for Granola |
+| `harness.name` | `claude_desktop` or `chatgpt_desktop` for a desktop app; `claude_web` or `chatgpt_web` for a browser; `granola` for Granola |
 | `harness.collection_method` | `proxy` |
 | `harness.version`, `harness.executable_path` | The app's version and path |
 | `session.id` | The conversation's id, the same on every turn of a conversation |
@@ -220,7 +220,8 @@ This puts back each network service's proxy configuration as `enable` found it, 
 ## Limits
 
 - **macOS only, system installs only.** Linux, Windows and user-mode installs are not supported.
-- **The listed apps only.** ChatGPT desktop and apps without an adapter are not read.
+- **The listed apps only.** Apps without an adapter are not read.
+- **ChatGPT chats, not Codex or Work.** In the ChatGPT desktop app, `beacon-netd` reads the chats (Instant, Thinking and the rest). Codex and Work threads run on the app's bundled Codex agent: Work Local threads are recorded by the [Codex integration](/runtimes/codex-cli) as `codex_desktop`, and Work Cloud threads, which run on OpenAI's servers, are not recorded.
 - **Firefox** uses its own certificate store and refuses the certificate authority unless `security.enterprise_roots.enabled` is set to `true` in `about:config`. Without it, Firefox's traffic to the apps' hosts is passed through unread and recorded as `proxy.bypassed`.
 - **VPN apps.** A network service that will not take a proxy configuration is left alone, and chats over it are not recorded.
 - **No token usage.** The apps' chat traffic carries no token counts.

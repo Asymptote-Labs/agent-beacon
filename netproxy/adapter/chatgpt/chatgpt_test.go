@@ -393,11 +393,18 @@ func TestOnlyChatCallsAreRead(t *testing.T) {
 }
 
 func TestTheDesktopAppIsNamedApart(t *testing.T) {
-	if s := Source("chatgpt.com", proxy.Peer{Executable: "/Applications/ChatGPT.app/Contents/Frameworks/ChatGPT Helper.app/Contents/MacOS/ChatGPT Helper"}); s.Harness != "chatgpt_desktop" {
-		t.Fatalf("harness %s", s.Harness)
-	}
-	if s := Source("chatgpt.com", proxy.Peer{Executable: safari}); s.Harness != "chatgpt_web" {
-		t.Fatalf("harness %s", s.Harness)
+	// The desktop app's chat is chatgpt.com in a web view, fetched by Chromium's network service, a
+	// helper inside the app's framework.
+	for program, want := range map[string]string{
+		"/Applications/ChatGPT.app/Contents/Frameworks/Codex Framework.framework/Versions/152.0.7977.83/Helpers/Codex (Service).app/Contents/MacOS/Codex (Service)": "chatgpt_desktop",
+		"/Applications/ChatGPT.app/Contents/MacOS/ChatGPT": "chatgpt_desktop",
+		safari: "chatgpt_web",
+		// ChatGPT Atlas is a browser: chatgpt.com in it is the site.
+		"/Applications/ChatGPT Atlas.app/Contents/MacOS/ChatGPT Atlas": "chatgpt_web",
+	} {
+		if s := Source("chatgpt.com", proxy.Peer{Executable: program}); s.Harness != want {
+			t.Errorf("%s: harness %s, want %s", program, s.Harness, want)
+		}
 	}
 }
 

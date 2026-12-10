@@ -11,7 +11,7 @@ These integrations are grouped by where the agent runs and how telemetry is coll
 
 - **Local**: Agent harnesses running on an endpoint write telemetry to Beacon's local collector, hook adapter, plugin, or gateway path.
 - **Browser chat**: An optional MV3 extension for Chromium browsers and beta Firefox reads the chat streams of supported sites and posts them to the same local collector.
-- **Desktop and web chat apps**: On a Mac, `beacon-netd`, Beacon's network proxy, reads chats in the Claude desktop app, claude.ai and chatgpt.com, and questions asked in Granola, from the apps' own traffic, for apps that offer no hooks or telemetry.
+- **Desktop and web chat apps**: On a Mac, `beacon-netd`, Beacon's network proxy, reads chats in the Claude and ChatGPT desktop apps, claude.ai and chatgpt.com, and questions asked in Granola, from the apps' own traffic, for apps that offer no hooks or telemetry.
 - **[CI](/concepts/core-concepts#ci-telemetry)**: Ephemeral CI jobs use a temporary collector and write normalized runtime JSONL as a build artifact or upload target instead of installing a persistent endpoint service.
 - **[Cloud](/concepts/core-concepts#cloud-agent-telemetry)**: Provider-managed cloud agents can write session telemetry from the cloud sandbox to customer-managed storage, while [SDK integrations](/concepts/core-concepts#observe-sdk) instrument agent applications that run in servers, serverless functions, workers, and hosted agent platforms.
 
