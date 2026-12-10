@@ -539,6 +539,10 @@ func SanitizeMCP(in *MCPInfo, opts PrivacyOptions) *MCPInfo {
 	if in.Session != nil {
 		out.Session = &MCPSessionInfo{ID: g.text(in.Session.ID)}
 	}
+	if in.DurationMS != nil {
+		duration := *in.DurationMS
+		out.DurationMS = &duration
+	}
 	return out
 }
 

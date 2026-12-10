@@ -142,12 +142,15 @@ type Config struct {
 }
 
 type MCPServer struct {
-	Runtime         string                 `json:"runtime"`
-	ServerName      string                 `json:"server_name,omitempty"`
-	ServerNameHash  string                 `json:"server_name_hash,omitempty"`
-	SourcePath      string                 `json:"source_path,omitempty"`
-	SourcePathHash  string                 `json:"source_path_hash,omitempty"`
-	SourceScope     string                 `json:"source_scope"`
+	Runtime        string `json:"runtime"`
+	ServerName     string `json:"server_name,omitempty"`
+	ServerNameHash string `json:"server_name_hash,omitempty"`
+	SourcePath     string `json:"source_path,omitempty"`
+	SourcePathHash string `json:"source_path_hash,omitempty"`
+	SourceScope    string `json:"source_scope"`
+	// SourceKeys holds local config entry paths using JSON Pointer escaping (also for TOML/YAML).
+	// Keep these out of inventory snapshots: nested entry keys can include project paths.
+	SourceKeys      []string               `json:"-"`
 	Transport       string                 `json:"transport"`
 	CommandPresent  bool                   `json:"command_present"`
 	CommandName     string                 `json:"command_name,omitempty"`
@@ -1073,32 +1076,37 @@ func parseMCPServers(item candidate, data []byte, redaction string, co contentOp
 }
 
 func serversFromMap(item candidate, root map[string]interface{}, redaction string, co contentOptions) []MCPServer {
-	servers := serversFromNestedMCPBlocks(item, root, redaction, co)
+	servers := serversFromNestedMCPBlocks(item, root, redaction, co, "")
 	if raw, ok := root["servers"]; ok {
-		servers = append(servers, serversFromBlock(item, raw, redaction, co)...)
+		servers = append(servers, serversFromBlock(item, raw, redaction, co, "/servers")...)
 	}
 	return dedupeServers(servers)
 }
 
-func serversFromNestedMCPBlocks(item candidate, value interface{}, redaction string, co contentOptions) []MCPServer {
+func sourceKey(parent, key string) string {
+	return parent + "/" + strings.ReplaceAll(strings.ReplaceAll(key, "~", "~0"), "/", "~1")
+}
+
+func serversFromNestedMCPBlocks(item candidate, value interface{}, redaction string, co contentOptions, parent string) []MCPServer {
 	var servers []MCPServer
 	switch typed := value.(type) {
 	case map[string]interface{}:
 		for key, nested := range typed {
+			path := sourceKey(parent, key)
 			if key == "projects" {
 				if projects, ok := nested.(map[string]interface{}); ok {
-					servers = append(servers, serversFromProjects(item, projects, redaction, co)...)
+					servers = append(servers, serversFromProjects(item, projects, redaction, co, path)...)
 					continue
 				}
 			}
 			if isMCPServerBlockKey(key) {
-				servers = append(servers, serversFromBlock(item, nested, redaction, co)...)
+				servers = append(servers, serversFromBlock(item, nested, redaction, co, path)...)
 			}
-			servers = append(servers, serversFromNestedMCPBlocks(item, nested, redaction, co)...)
+			servers = append(servers, serversFromNestedMCPBlocks(item, nested, redaction, co, path)...)
 		}
 	case []interface{}:
-		for _, nested := range typed {
-			servers = append(servers, serversFromNestedMCPBlocks(item, nested, redaction, co)...)
+		for i, nested := range typed {
+			servers = append(servers, serversFromNestedMCPBlocks(item, nested, redaction, co, fmt.Sprintf("%s/%d", parent, i))...)
 		}
 	}
 	return servers
@@ -1106,10 +1114,10 @@ func serversFromNestedMCPBlocks(item candidate, value interface{}, redaction str
 
 // serversFromProjects reads a projects block keyed by project directory (Claude Code's
 // ~/.claude.json), and records each server's project so a reader knows where it is started.
-func serversFromProjects(item candidate, projects map[string]interface{}, redaction string, co contentOptions) []MCPServer {
+func serversFromProjects(item candidate, projects map[string]interface{}, redaction string, co contentOptions, parent string) []MCPServer {
 	var servers []MCPServer
 	for dir, nested := range projects {
-		found := serversFromNestedMCPBlocks(item, nested, redaction, co)
+		found := serversFromNestedMCPBlocks(item, nested, redaction, co, sourceKey(parent, dir))
 		if filepath.IsAbs(dir) {
 			for i := range found {
 				if len(found[i].projectDirs) == 0 {
@@ -1131,7 +1139,7 @@ func isMCPServerBlockKey(key string) bool {
 	}
 }
 
-func serversFromBlock(item candidate, raw interface{}, redaction string, co contentOptions) []MCPServer {
+func serversFromBlock(item candidate, raw interface{}, redaction string, co contentOptions, parent string) []MCPServer {
 	block, ok := raw.(map[string]interface{})
 	if !ok {
 		return nil
@@ -1143,13 +1151,13 @@ func serversFromBlock(item candidate, raw interface{}, redaction string, co cont
 			continue
 		}
 		if looksLikeServerDefinition(def) {
-			servers = append(servers, serverFromDefinition(item, name, def, redaction, co))
+			servers = append(servers, serverFromDefinition(item, name, def, redaction, co, sourceKey(parent, name)))
 			continue
 		}
 		for nestedName, nestedValue := range def {
 			nestedDef, ok := nestedValue.(map[string]interface{})
 			if ok && looksLikeServerDefinition(nestedDef) {
-				servers = append(servers, serverFromDefinition(item, nestedName, nestedDef, redaction, co))
+				servers = append(servers, serverFromDefinition(item, nestedName, nestedDef, redaction, co, sourceKey(sourceKey(parent, name), nestedName)))
 			}
 		}
 	}
@@ -1165,7 +1173,7 @@ func looksLikeServerDefinition(def map[string]interface{}) bool {
 	return false
 }
 
-func serverFromDefinition(item candidate, name string, def map[string]interface{}, redaction string, co contentOptions) MCPServer {
+func serverFromDefinition(item candidate, name string, def map[string]interface{}, redaction string, co contentOptions, key string) MCPServer {
 	command := firstString(def["command"])
 	url := firstString(def["url"])
 	envKeys := mapKeys(def["env"])
@@ -1186,6 +1194,7 @@ func serverFromDefinition(item candidate, name string, def map[string]interface{
 		SourcePath:     valueForPath(item.path, redaction),
 		SourcePathHash: hashString(item.path),
 		SourceScope:    item.scope,
+		SourceKeys:     []string{key},
 		Transport:      inferTransport(def, url, command),
 		CommandPresent: command != "",
 		CommandName:    valueForName(filepath.Base(command), redaction),
@@ -1246,6 +1255,7 @@ func dedupeServers(servers []MCPServer) []MCPServer {
 		if i, ok := seen[key]; ok {
 			// The same definition in several projects is one entry, started in each of them.
 			out[i].projectDirs = mergeDirs(out[i].projectDirs, server.projectDirs)
+			out[i].SourceKeys = mergeDirs(out[i].SourceKeys, server.SourceKeys)
 			continue
 		}
 		seen[key] = len(out)

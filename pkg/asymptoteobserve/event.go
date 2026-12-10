@@ -354,6 +354,8 @@ type MCPInfo struct {
 	Protocol *MCPProtocolInfo `json:"protocol,omitempty"`
 	Resource *MCPResourceInfo `json:"resource,omitempty"`
 	Session  *MCPSessionInfo  `json:"session,omitempty"`
+	// DurationMS is an explicit tool-call measurement, when the producer has one.
+	DurationMS *int64 `json:"duration_ms,omitempty"`
 }
 
 type ApprovalInfo struct {
