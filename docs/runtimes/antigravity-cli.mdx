@@ -71,7 +71,7 @@ Beacon writes user-level Antigravity hooks to `~/.gemini/config/hooks.json` and 
 | Local JSONL and dashboard | Supported |
 | MDM deployment | Supported for the endpoint agent. Antigravity hooks are installed separately in the logged-in user's context or project context |
 
-Hooks written by Beacon v1.3.60 have no `PreInvocation` handler. For them, the first prompt of a session is recovered from the transcript on its first tool call (from the payload's `transcriptPath`, or else from the conversation's `transcript.jsonl` under `~/.gemini/antigravity-cli/brain` or `~/.gemini/antigravity/brain`), and later prompts are not recorded; package repair, or rerunning `beacon endpoint hooks install --harness antigravity` at the same level, adds the handler. Beacon remembers that a session's first prompt was recorded for 14 days, so neither path records it again when a conversation is resumed within that time.
+Hooks written by Beacon v1.3.60 have no `PreInvocation` handler. For them, the first prompt of a session is recovered from the transcript on its first tool call (from the payload's `transcriptPath`, or else from the conversation's `transcript_full.jsonl`, or `transcript.jsonl` when the full one has no prompt, under `~/.gemini/antigravity-cli/brain` or `~/.gemini/antigravity/brain`), and later prompts are not recorded; package repair, or rerunning `beacon endpoint hooks install --harness antigravity` at the same level, adds the handler. Beacon remembers that a session's first prompt was recorded for 14 days, so neither path records it again when a conversation is resumed within that time.
 
 ## Deployment notes
 
