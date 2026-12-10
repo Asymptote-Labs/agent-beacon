@@ -137,6 +137,8 @@ type Options struct {
 	SessionID string
 	// TopLimit caps each group list (0 keeps all groups).
 	TopLimit int
+	// IncludeInsights derives findings from the same deduplicated usage as the totals.
+	IncludeInsights bool
 	// Pricer prices the list-price estimate: an overrides file over the catalog. Nil prices
 	// from the embedded catalog alone.
 	Pricer *pricing.Pricer
@@ -160,6 +162,7 @@ type Report struct {
 	SessionDetail   *SessionDetail     `json:"session_detail,omitempty"`
 	EventsWithUsage int                `json:"events_with_usage"`
 	TotalEvents     int                `json:"total_events"`
+	Insights        *[]Insight         `json:"insights,omitempty"`
 	// Pricing says where every estimate in the report came from: the catalog, the rates each
 	// model was priced at, and the models it could not price.
 	Pricing *PricingSummary `json:"pricing,omitempty"`
@@ -194,12 +197,14 @@ type usageEvent struct {
 	contextOnly  bool
 	contextUsed  int64
 	contextLimit int64
-	cumulative   bool
-	metricName   string
-	rawSource    string
-	sourceStart  time.Time
-	seriesField  string
-	seriesValue  float64
+	// Distinguish explicit zero counters from fields the producer did not report.
+	cacheAccounting bool
+	cumulative      bool
+	metricName      string
+	rawSource       string
+	sourceStart     time.Time
+	seriesField     string
+	seriesValue     float64
 
 	// collectionMethod is harness.collection_method, lowercased: whether this usage came from
 	// live capture or from a poll of the runtime's own session store. requestScoped (cost.go)
@@ -243,6 +248,10 @@ func aggregate(events []schema.Event, opts Options, contextEvents []schema.Event
 		pricer = pricing.NewPricer(priceCatalog(), nil)
 	}
 	report.Pricing = priceUsageEvents(usageEvents, pricer)
+	if opts.IncludeInsights {
+		insights := buildInsights(usageEvents, events, contextEvents, opts, pricer)
+		report.Insights = &insights
+	}
 
 	byModel := map[string]*Usage{}
 	bySession := map[string]*Usage{}
@@ -602,6 +611,9 @@ func collectUsageEvents(events []schema.Event, sessionUsers sessionUserIndex) []
 			ue.spanID = event.Trace.SpanID
 			ue.parentSpanID = event.Trace.ParentSpanID
 		}
+		ue.cacheAccounting = usage.InputTokens != nil &&
+			usage.CacheRead != nil && usage.CacheRead.InputTokens != nil &&
+			usage.CacheCreation != nil && usage.CacheCreation.InputTokens != nil
 		if usage.InputTokens != nil {
 			ue.usage.InputTokens = *usage.InputTokens
 		}
@@ -899,7 +911,7 @@ func preferLiveOverPoll(events []*usageEvent, liveStarts liveCaptureIndex, since
 		if ue.collectionMethod == schema.CollectionMethodPoll && !ue.contextOnly && !ue.ts.IsZero() {
 			if scope, ok := liveScopeFor(ue.endpoint, ue.harness, ue.session); ok {
 				if c := coverage[scope]; c != nil && c.fields.any() && !c.cutover.IsZero() && !ue.ts.Before(c.cutover) {
-					if !c.fields.clear(&ue.usage) {
+					if !c.fields.clearEvent(ue) {
 						if inSince(ue.ts, since) {
 							suppressed++
 						}
@@ -953,7 +965,7 @@ func dedupeOverlappingChannels(events []*usageEvent) []*usageEvent {
 			if fs := logFields[scopeKey(ue)]; fs != nil {
 				// Drop a metric event left with no usage so it neither inflates
 				// event counts nor seeds an empty cumulative series.
-				if !fs.clear(&ue.usage) {
+				if !fs.clearEvent(ue) {
 					continue
 				}
 			}
@@ -980,6 +992,13 @@ func (fs *usageFieldSet) mark(u Usage) {
 
 func (fs *usageFieldSet) any() bool {
 	return fs.input || fs.output || fs.cacheRead || fs.cacheCreation || fs.reasoning || fs.cost
+}
+
+func (fs *usageFieldSet) clearEvent(ue *usageEvent) bool {
+	if fs.input || fs.cacheRead || fs.cacheCreation {
+		ue.cacheAccounting = false
+	}
+	return fs.clear(&ue.usage)
 }
 
 // clear zeroes the fields in the set on u and reports whether u still carries any usage.
