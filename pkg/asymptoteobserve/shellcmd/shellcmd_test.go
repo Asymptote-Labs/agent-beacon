@@ -655,6 +655,12 @@ func TestHereInput(t *testing.T) {
 		{"bash <<'EOF'\nrm a\nrm b\nEOF", "rm a\nrm b\n", true},
 		{"bash <<EOF\necho $HOME\nEOF\n", "echo $HOME\n", true},
 		{"bash <<-EOF\n\trm a\n\tEOF", "\trm a\n", true},
+		// Unless the delimiter is quoted, a backslash quotes $, ` and \ and joins lines; it stays
+		// before anything else, and an expansion keeps its source.
+		{"bash <<EOF\nX=\\$(cat .env) \\`id\\` \\\\ \\\"a\\\" \\n b\\\nc ${y:-\\$z}\nEOF", "X=$(cat .env) `id` \\ \\\"a\\\" \\n bc ${y:-\\$z}\n", true},
+		{"bash <<-EOF\n\techo \\$x\n\tEOF", "\techo $x\n", true},
+		{"bash <<'EOF'\nX=\\$(cat .env)\nEOF", "X=\\$(cat .env)\n", true},
+		{"bash <<\\EOF\nX=\\$(cat .env)\nEOF", "X=\\$(cat .env)\n", true},
 		{"cat <<EOF\nEOF", "", true},
 		{"cat <<A <<'B'\none\nA\ntwo\nB", "two\n", true},
 		{`bash <<< 'rm a'`, "rm a", true},

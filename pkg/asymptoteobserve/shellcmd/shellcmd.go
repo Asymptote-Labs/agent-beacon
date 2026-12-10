@@ -58,6 +58,9 @@ type Redirect struct {
 	// Body is a here-document's text as written, expansions included, without the line that
 	// ends it.
 	Body string
+	// input is the text the here-document puts on standard input: Body, less the backslashes
+	// the shell removes from its literal text when the delimiter is not quoted.
+	input string
 }
 
 // redirKind is what a redirection does, by its operator.
@@ -667,8 +670,44 @@ func (p *parser) redirect(r *syntax.Redirect) Redirect {
 	}
 	if r.Hdoc != nil {
 		out.Body = hereBody(p.raw(r.Hdoc), out.Target.Unquoted, r.Op == syntax.DashHdoc)
+		out.input = out.Body
+		if out.Target.Raw == out.Target.Unquoted { // a quoted delimiter leaves the body literal
+			out.input = hereInput(r.Hdoc, out.Body)
+		}
 	}
 	return out
+}
+
+// hereInput returns the body of an unquoted here-document as the shell puts it on standard
+// input. Outside its substitutions a backslash quotes only $, ` and \, and one before a newline
+// joins the lines (`\$HOME` is $HOME, `\"` stays); the substitutions keep their source.
+func hereInput(hdoc *syntax.Word, body string) string {
+	var b strings.Builder
+	unescape := func(text string) {
+		for i := 0; i < len(text); i++ {
+			if text[i] == '\\' && i+1 < len(text) && strings.IndexByte("$`\\\n", text[i+1]) >= 0 {
+				if i++; text[i] == '\n' {
+					continue
+				}
+			}
+			b.WriteByte(text[i])
+		}
+	}
+	start, at := int(hdoc.Pos().Offset()), 0
+	for _, part := range hdoc.Parts {
+		if _, ok := part.(*syntax.Lit); ok {
+			continue
+		}
+		from, to := int(part.Pos().Offset())-start, int(part.End().Offset())-start
+		if from < at || from > to || to > len(body) {
+			continue
+		}
+		unescape(body[at:from])
+		b.WriteString(body[from:to])
+		at = to
+	}
+	unescape(body[at:])
+	return b.String()
 }
 
 // hereBody returns a here-document's text without the delimiter line that ends it, which the
