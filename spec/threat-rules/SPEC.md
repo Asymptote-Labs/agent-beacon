@@ -167,8 +167,8 @@ the steps in both orders still fires once. A single event never satisfies two st
   `file.read` or `mcp.tool_invoked`, `mcp.server`/`mcp.tool` is set, or the tool is named
   as an MCP tool (`mcp__…`, `MCP:…`), a web fetch/search tool, an MCP resource tool
   (`read_mcp_resource`, `list_mcp_resources`, `list_mcp_resource_templates`,
-  `ReadMcpResourceTool`, `ListMcpResourcesTool`) or the
-  language-server tool `LSP` (names compared without case, `_` or `-`), or `tool.path` is an
+  `ReadMcpResourceTool`, `ListMcpResourcesTool`), the
+  language-server tool `LSP`, or a skill loader (`skill`, `read_skill`) (names compared without case, `_` or `-`), or `tool.path` is an
   `http` or `https` URL with a host — and its `content`
   marker, if present, is `included` with a `retention` other than `metadata`. The
   reference derivation is `threatrules.ToolResultText`.

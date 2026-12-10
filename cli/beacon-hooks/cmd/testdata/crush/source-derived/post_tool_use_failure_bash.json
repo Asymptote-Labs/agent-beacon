@@ -1,0 +1,12 @@
+{
+  "event": "PostToolUseFailure",
+  "hook_event_name": "PostToolUseFailure",
+  "session_id": "crush-sess-1",
+  "cwd": "/repo",
+  "tool_name": "bash",
+  "tool_input": {
+    "command": "sudo rm -rf /tmp/x"
+  },
+  "tool_use_id": "call_1",
+  "error": "command is not allowed for security reasons: \"sudo\""
+}

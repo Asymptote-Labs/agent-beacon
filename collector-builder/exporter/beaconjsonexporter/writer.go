@@ -5,8 +5,8 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter/internal/runtimelog"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/runtimelog"
 )
 
 type jsonlWriter struct {
@@ -21,6 +21,7 @@ type jsonlWriter struct {
 }
 
 func (w jsonlWriter) append(event beaconEvent) error {
+	asymptoteobserve.StampAction(&event.Base)
 	event = w.sanitize(event)
 	data, err := json.Marshal(event)
 	if err != nil {
@@ -57,12 +58,12 @@ func (w jsonlWriter) sanitize(event beaconEvent) beaconEvent {
 	return event
 }
 
-// A claude.ai or chatgpt.com answer is what a browser chat event is about, and most run past the
+// A claude.ai, chatgpt.com, perplexity.ai or gemini.google.com answer is what a browser chat event is about, and most run past the
 // 2 KB raw-attribute limit the rest of gen_ai keeps, so the log keeps up to 16 KB of it. A coding
 // agent's reply rarely needs more, and its OTLP gen_ai fields can carry whole message histories.
 const browserResponseStringLimit = 16 * 1024
 
-var browserChatHarnesses = map[string]bool{"claude_web": true, "chatgpt_web": true}
+var browserChatHarnesses = map[string]bool{"claude_web": true, "chatgpt_web": true, "perplexity_web": true, "gemini_web": true}
 
 // withoutRawAnswer is raw without the answer's copy in its attributes: the answer is in
 // gen_ai.output.messages already, so the raw copy would only add its first 2 KB to the line again.
@@ -99,8 +100,8 @@ func withoutRawAnswer(raw map[string]interface{}) map[string]interface{} {
 const runtimeFileMode = asymptoteobserve.SharedRuntimeLogFileMode
 
 // Keep this rotation and file-mode contract mirrored with the endpoint CLI and hook writer. The
-// implementation lives in internal/runtimelog so the beacon_ingest extension appends through the
-// same lock, rotation and file-mode handling as the exporter.
+// implementation lives in pkg/asymptoteobserve/runtimelog so the beacon_ingest extension and
+// beacon-netd append through the same lock, rotation and file-mode handling as the exporter.
 func appendJSONL(path string, line []byte, rotateBytes int64, rotateArchives int) error {
 	return runtimelog.Append(path, line, rotateBytes, rotateArchives)
 }

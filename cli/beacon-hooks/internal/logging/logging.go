@@ -596,6 +596,14 @@ func (l *Logger) baseEndpointEvent(action, category, severity, message, fidelity
 	if l.sessionID != "" {
 		event["session"] = map[string]interface{}{"id": l.sessionID}
 	}
+	// The IDE the agent runs in, when Orca launched it. A user_agent the caller's fields carry wins.
+	if agent := asymptoteobserve.OrcaUserAgent(os.Getenv); agent != nil {
+		userAgent := map[string]interface{}{"name": agent.Name}
+		if agent.Version != "" {
+			userAgent["version"] = agent.Version
+		}
+		event["user_agent"] = userAgent
+	}
 	return event
 }
 
@@ -716,6 +724,7 @@ func writeEndpointJSONFile(path string, event map[string]interface{}) error {
 // sanitizes the map again. written says the event was decoded from a line a hook already wrote (a
 // staged one), whose texts are what that hook kept (Excerpter.ExcerptWrittenEventMap).
 func encodeEndpointLine(event map[string]interface{}, written bool) ([]byte, error) {
+	asymptoteobserve.StampActionMap(event)
 	excerpts := asymptoteobserve.ExcerptsFor(excerptPlanPath(), asymptoteobserve.InlineExcerptBudget)
 	if written {
 		excerpts.ExcerptWrittenEventMap(event)

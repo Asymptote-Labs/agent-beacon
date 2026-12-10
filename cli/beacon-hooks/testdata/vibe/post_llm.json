@@ -1,0 +1,20 @@
+{
+  "hook_event_name": "post_llm",
+  "session_id": "vibe-sess-1",
+  "transcript_path": "/home/dev/.vibe/sessions/vibe-sess-1",
+  "cwd": "/home/dev/project",
+  "parent_session_id": "vibe-root-0",
+  "agent_name": "vibe",
+  "turn_id": "turn-7",
+  "model": "mistral-large-latest",
+  "response_text": "Fixed the build.",
+  "tool_calls": [],
+  "finish_reason": "stop",
+  "usage": {
+    "input_tokens": 1500,
+    "output_tokens": 120,
+    "total_tokens": 1620,
+    "cached_input_tokens": 1000,
+    "cache_write_tokens": 200
+  }
+}

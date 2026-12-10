@@ -8,6 +8,9 @@ Regenerate with `beacon rules fields --markdown > spec/threat-rules/FIELDS.md`.
 
 | Field | Type |
 |---|---|
+| `e.action.id` | string |
+| `e.action.kind` | string |
+| `e.action.replay_of` | string |
 | `e.approval.decision` | string |
 | `e.approval.reason` | string |
 | `e.approval.required` | bool |
@@ -118,6 +121,10 @@ Regenerate with `beacon rules fields --markdown > spec/threat-rules/FIELDS.md`.
 | `e.mcp.server` | string |
 | `e.mcp.session.id` | string |
 | `e.mcp.tool` | string |
+| `e.meeting.id` | string |
+| `e.meeting.participants` | list(string) |
+| `e.meeting.start` | string |
+| `e.meeting.title` | string |
 | `e.message` | string |
 | `e.model` | string |
 | `e.network.protocol.name` | string |
@@ -222,7 +229,7 @@ A field marked with a spec version needs a rule that declares that version or la
   results (`file.read`, `mcp.tool_invoked`, MCP-named tools, web fetch/search tools, MCP
   resource tools (`read_mcp_resource`, `list_mcp_resources`, `list_mcp_resource_templates`,
   `ReadMcpResourceTool`, `ListMcpResourcesTool`),
-  the language-server tool `LSP`, a `tool.path` that is an http(s) URL) whose content was
+  the language-server tool `LSP`, skill loaders (`skill`, `read_skill`), a `tool.path` that is an http(s) URL) whose content was
   retained. String leaves of an
   object or list result are joined one per line;
   content blocks in a list contribute their text without metadata or encoded bytes.

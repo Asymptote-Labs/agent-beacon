@@ -1,0 +1,275 @@
+
+== enable (fresh)
+run networksetup -listallnetworkservices
+run networksetup -getautoproxyurl Wi-Fi
+run networksetup -getwebproxy Wi-Fi
+run networksetup -getsecurewebproxy Wi-Fi
+run networksetup -getsocksfirewallproxy Wi-Fi
+run networksetup -getproxyautodiscovery Wi-Fi
+run networksetup -getautoproxyurl Thunderbolt Bridge
+run networksetup -getwebproxy Thunderbolt Bridge
+run networksetup -getsecurewebproxy Thunderbolt Bridge
+run networksetup -getsocksfirewallproxy Thunderbolt Bridge
+run networksetup -getproxyautodiscovery Thunderbolt Bridge
+run /opt/beacon/bin/beacon-netd init --config $ROOT/netd/netd.json
+run security add-trusted-cert -d -r trustRoot -p ssl -k /Library/Keychains/System.keychain $ROOT/netd/ca/ca.pem
+service write-unit /opt/beacon/bin/beacon-netd $ROOT/netd/netd.json
+service load
+run networksetup -setautoproxyurl Wi-Fi http://127.0.0.1:8899/proxy.pac
+run networksetup -setautoproxyurl Thunderbolt Bridge http://127.0.0.1:8899/proxy.pac
+-> {CA:{Cert:$ROOT/netd/ca/ca.pem SHA1:0123456789ABCDEF0123456789ABCDEF01234567 SHA256:AB NotAfter:2028-12-08 00:00:00 +0000 UTC} Apps:[claude chatgpt] Services:[Wi-Fi Thunderbolt Bridge] Skipped:[]}
+
+== enable again
+run networksetup -listallnetworkservices
+run networksetup -getautoproxyurl Wi-Fi
+run networksetup -getwebproxy Wi-Fi
+run networksetup -getsecurewebproxy Wi-Fi
+run networksetup -getsocksfirewallproxy Wi-Fi
+run networksetup -getproxyautodiscovery Wi-Fi
+run networksetup -getautoproxyurl Thunderbolt Bridge
+run networksetup -getwebproxy Thunderbolt Bridge
+run networksetup -getsecurewebproxy Thunderbolt Bridge
+run networksetup -getsocksfirewallproxy Thunderbolt Bridge
+run networksetup -getproxyautodiscovery Thunderbolt Bridge
+service unit-current
+run /opt/beacon/bin/beacon-netd init --config $ROOT/netd/netd.json
+run security add-trusted-cert -d -r trustRoot -p ssl -k /Library/Keychains/System.keychain $ROOT/netd/ca/ca.pem
+service write-unit /opt/beacon/bin/beacon-netd $ROOT/netd/netd.json
+service restart
+-> {CA:{Cert:$ROOT/netd/ca/ca.pem SHA1:0123456789ABCDEF0123456789ABCDEF01234567 SHA256:AB NotAfter:2028-12-08 00:00:00 +0000 UTC} Apps:[claude chatgpt] Services:[Wi-Fi Thunderbolt Bridge] Skipped:[]}
+
+== reconcile (restart)
+service unit-current
+run security find-certificate -a -Z /Library/Keychains/System.keychain
+run security trust-settings-export -d $TMP/beacon-trust.plist
+run networksetup -listallnetworkservices
+run networksetup -getautoproxyurl Wi-Fi
+run networksetup -getwebproxy Wi-Fi
+run networksetup -getsecurewebproxy Wi-Fi
+run networksetup -getsocksfirewallproxy Wi-Fi
+run networksetup -getproxyautodiscovery Wi-Fi
+run networksetup -getautoproxyurl Thunderbolt Bridge
+run networksetup -getwebproxy Thunderbolt Bridge
+run networksetup -getsecurewebproxy Thunderbolt Bridge
+run networksetup -getsocksfirewallproxy Thunderbolt Bridge
+run networksetup -getproxyautodiscovery Thunderbolt Bridge
+service restart
+-> {Skipped:false Unchanged:false Restarted:true NotStarted:false Warning:}
+
+== reconcile (nothing changed)
+service unit-current
+run security find-certificate -a -Z /Library/Keychains/System.keychain
+run security trust-settings-export -d $TMP/beacon-trust.plist
+run networksetup -listallnetworkservices
+run networksetup -getautoproxyurl Wi-Fi
+run networksetup -getwebproxy Wi-Fi
+run networksetup -getsecurewebproxy Wi-Fi
+run networksetup -getsocksfirewallproxy Wi-Fi
+run networksetup -getproxyautodiscovery Wi-Fi
+run networksetup -getautoproxyurl Thunderbolt Bridge
+run networksetup -getwebproxy Thunderbolt Bridge
+run networksetup -getsecurewebproxy Thunderbolt Bridge
+run networksetup -getsocksfirewallproxy Thunderbolt Bridge
+run networksetup -getproxyautodiscovery Thunderbolt Bridge
+service status
+-> {Skipped:false Unchanged:true Restarted:false NotStarted:false Warning:}
+
+== reconcile (job rewritten, not started)
+service unit-current
+service write-unit /opt/beacon/bin/beacon-netd $ROOT/netd/netd.json
+run security find-certificate -a -Z /Library/Keychains/System.keychain
+run security trust-settings-export -d $TMP/beacon-trust.plist
+run networksetup -listallnetworkservices
+run networksetup -getautoproxyurl Wi-Fi
+run networksetup -getwebproxy Wi-Fi
+run networksetup -getsecurewebproxy Wi-Fi
+run networksetup -getsocksfirewallproxy Wi-Fi
+run networksetup -getproxyautodiscovery Wi-Fi
+run networksetup -getautoproxyurl Thunderbolt Bridge
+run networksetup -getwebproxy Thunderbolt Bridge
+run networksetup -getsecurewebproxy Thunderbolt Bridge
+run networksetup -getsocksfirewallproxy Thunderbolt Bridge
+run networksetup -getproxyautodiscovery Thunderbolt Bridge
+-> {Skipped:false Unchanged:false Restarted:false NotStarted:true Warning:}
+
+== reconcile (after one that did not start)
+service unit-current
+run security find-certificate -a -Z /Library/Keychains/System.keychain
+run security trust-settings-export -d $TMP/beacon-trust.plist
+run networksetup -listallnetworkservices
+run networksetup -getautoproxyurl Wi-Fi
+run networksetup -getwebproxy Wi-Fi
+run networksetup -getsecurewebproxy Wi-Fi
+run networksetup -getsocksfirewallproxy Wi-Fi
+run networksetup -getproxyautodiscovery Wi-Fi
+run networksetup -getautoproxyurl Thunderbolt Bridge
+run networksetup -getwebproxy Thunderbolt Bridge
+run networksetup -getsecurewebproxy Thunderbolt Bridge
+run networksetup -getsocksfirewallproxy Thunderbolt Bridge
+run networksetup -getproxyautodiscovery Thunderbolt Bridge
+service load
+-> {Skipped:false Unchanged:false Restarted:true NotStarted:false Warning:}
+
+== reconcile (a service lost the PAC file)
+service unit-current
+run security find-certificate -a -Z /Library/Keychains/System.keychain
+run security trust-settings-export -d $TMP/beacon-trust.plist
+run networksetup -listallnetworkservices
+run networksetup -getautoproxyurl Wi-Fi
+run networksetup -getwebproxy Wi-Fi
+run networksetup -getsecurewebproxy Wi-Fi
+run networksetup -getsocksfirewallproxy Wi-Fi
+run networksetup -getproxyautodiscovery Wi-Fi
+run networksetup -getautoproxyurl Thunderbolt Bridge
+run networksetup -getwebproxy Thunderbolt Bridge
+run networksetup -getsecurewebproxy Thunderbolt Bridge
+run networksetup -getsocksfirewallproxy Thunderbolt Bridge
+run networksetup -getproxyautodiscovery Thunderbolt Bridge
+service status
+-> {Skipped:false Unchanged:true Restarted:false NotStarted:false Warning:these network services no longer use it: Thunderbolt Bridge; run `sudo beacon endpoint proxy enable --system` to restore}
+
+== status
+service status
+run security find-certificate -a -Z /Library/Keychains/System.keychain
+run security trust-settings-export -d $TMP/beacon-trust.plist
+run networksetup -listallnetworkservices
+run networksetup -getautoproxyurl Wi-Fi
+run networksetup -getwebproxy Wi-Fi
+run networksetup -getsecurewebproxy Wi-Fi
+run networksetup -getsocksfirewallproxy Wi-Fi
+run networksetup -getproxyautodiscovery Wi-Fi
+run networksetup -getautoproxyurl Thunderbolt Bridge
+run networksetup -getwebproxy Thunderbolt Bridge
+run networksetup -getsecurewebproxy Thunderbolt Bridge
+run networksetup -getsocksfirewallproxy Thunderbolt Bridge
+run networksetup -getproxyautodiscovery Thunderbolt Bridge
+-> enabled=true trusted=true answering=true services=[{Name:Wi-Fi Proxy:true} {Name:Thunderbolt Bridge Proxy:true}]
+
+== disable (trust cannot be removed)
+run networksetup -getautoproxyurl Thunderbolt Bridge
+run networksetup -getwebproxy Thunderbolt Bridge
+run networksetup -getsecurewebproxy Thunderbolt Bridge
+run networksetup -getsocksfirewallproxy Thunderbolt Bridge
+run networksetup -getproxyautodiscovery Thunderbolt Bridge
+run networksetup -setautoproxystate Thunderbolt Bridge off
+run networksetup -getautoproxyurl Wi-Fi
+run networksetup -getwebproxy Wi-Fi
+run networksetup -getsecurewebproxy Wi-Fi
+run networksetup -getsocksfirewallproxy Wi-Fi
+run networksetup -getproxyautodiscovery Wi-Fi
+run networksetup -setautoproxyurl Wi-Fi http://wpad.example/old.pac
+run networksetup -setautoproxystate Wi-Fi off
+run scutil --prefs <<< "lock\nget /NetworkServices/5468756E646572626F6C7420427269646765/Proxies\nd.remove ProxyAutoConfigURLString\nset /NetworkServices/5468756E646572626F6C7420427269646765/Proxies\ncommit\napply\nunlock\nquit\n"
+service unload
+service remove-units
+run security remove-trusted-cert -d $ROOT/netd/ca/ca.pem
+-> security remove-trusted-cert: exit status 1: SecTrustSettingsSetTrustSettings: The authorization was denied
+beacon-netd is off, and its state is kept so that running disable again finishes undoing it
+
+== reconcile (after a half-done disable)
+-> {Skipped:true Unchanged:false Restarted:false NotStarted:false Warning:}
+
+== disable (again, finishing)
+run networksetup -getautoproxyurl Thunderbolt Bridge
+run networksetup -getwebproxy Thunderbolt Bridge
+run networksetup -getsecurewebproxy Thunderbolt Bridge
+run networksetup -getsocksfirewallproxy Thunderbolt Bridge
+run networksetup -getproxyautodiscovery Thunderbolt Bridge
+run networksetup -getautoproxyurl Wi-Fi
+run networksetup -getwebproxy Wi-Fi
+run networksetup -getsecurewebproxy Wi-Fi
+run networksetup -getsocksfirewallproxy Wi-Fi
+run networksetup -getproxyautodiscovery Wi-Fi
+service unload
+service remove-units
+run security remove-trusted-cert -d $ROOT/netd/ca/ca.pem
+run security delete-certificate -Z 0123456789ABCDEF0123456789ABCDEF01234567 /Library/Keychains/System.keychain
+-> <nil>
+
+== disable (not enabled)
+service unload
+service remove-units
+-> beacon-netd is not enabled; enable it with `sudo beacon endpoint proxy enable --system`
+
+== enable (a service refuses)
+run networksetup -listallnetworkservices
+run networksetup -getautoproxyurl Wi-Fi
+run networksetup -getwebproxy Wi-Fi
+run networksetup -getsecurewebproxy Wi-Fi
+run networksetup -getsocksfirewallproxy Wi-Fi
+run networksetup -getproxyautodiscovery Wi-Fi
+run networksetup -getautoproxyurl Thunderbolt Bridge
+run networksetup -getwebproxy Thunderbolt Bridge
+run networksetup -getsecurewebproxy Thunderbolt Bridge
+run networksetup -getsocksfirewallproxy Thunderbolt Bridge
+run networksetup -getproxyautodiscovery Thunderbolt Bridge
+run networksetup -getautoproxyurl VPN
+run networksetup -getwebproxy VPN
+run networksetup -getsecurewebproxy VPN
+run networksetup -getsocksfirewallproxy VPN
+run networksetup -getproxyautodiscovery VPN
+run /opt/beacon/bin/beacon-netd init --config $ROOT/netd/netd.json
+run security add-trusted-cert -d -r trustRoot -p ssl -k /Library/Keychains/System.keychain $ROOT/netd/ca/ca.pem
+service write-unit /opt/beacon/bin/beacon-netd $ROOT/netd/netd.json
+service load
+run networksetup -setautoproxyurl Wi-Fi http://127.0.0.1:8899/proxy.pac
+run networksetup -setautoproxyurl Thunderbolt Bridge http://127.0.0.1:8899/proxy.pac
+run networksetup -setautoproxyurl VPN http://127.0.0.1:8899/proxy.pac
+-> {CA:{Cert:$ROOT/netd/ca/ca.pem SHA1:0123456789ABCDEF0123456789ABCDEF01234567 SHA256:AB NotAfter:2028-12-08 00:00:00 +0000 UTC} Apps:[claude chatgpt] Services:[Wi-Fi Thunderbolt Bridge] Skipped:[VPN: networksetup -setautoproxyurl "VPN": exit status 4: ** Error: The parameters were not valid.]}
+
+== enable again (other apps, new CA)
+run networksetup -listallnetworkservices
+run networksetup -getautoproxyurl Wi-Fi
+run networksetup -getwebproxy Wi-Fi
+run networksetup -getsecurewebproxy Wi-Fi
+run networksetup -getsocksfirewallproxy Wi-Fi
+run networksetup -getproxyautodiscovery Wi-Fi
+run networksetup -getautoproxyurl Thunderbolt Bridge
+run networksetup -getwebproxy Thunderbolt Bridge
+run networksetup -getsecurewebproxy Thunderbolt Bridge
+run networksetup -getsocksfirewallproxy Thunderbolt Bridge
+run networksetup -getproxyautodiscovery Thunderbolt Bridge
+run networksetup -getautoproxyurl VPN
+run networksetup -getwebproxy VPN
+run networksetup -getsecurewebproxy VPN
+run networksetup -getsocksfirewallproxy VPN
+run networksetup -getproxyautodiscovery VPN
+service unit-current
+run /opt/beacon/bin/beacon-netd init --config $ROOT/netd/netd.json
+run security add-trusted-cert -d -r trustRoot -p ssl -k /Library/Keychains/System.keychain $ROOT/netd/ca/ca.pem
+service write-unit /opt/beacon/bin/beacon-netd $ROOT/netd/netd.json
+service restart
+run networksetup -setautoproxyurl VPN http://127.0.0.1:8899/proxy.pac
+run security remove-trusted-cert -d $ROOT/netd/ca.previous/ca.pem
+run security delete-certificate -Z 0123456789ABCDEF0123456789ABCDEF01234567 /Library/Keychains/System.keychain
+-> {CA:{Cert:$ROOT/netd/ca/ca.pem SHA1:FEDCBA9876543210FEDCBA9876543210FEDCBA98 SHA256:AB NotAfter:2028-12-08 00:00:00 +0000 UTC} Apps:[claude granola] Services:[Wi-Fi Thunderbolt Bridge] Skipped:[VPN: networksetup -setautoproxyurl "VPN": exit status 4: ** Error: The parameters were not valid.]}
+
+== disable
+run networksetup -getautoproxyurl Thunderbolt Bridge
+run networksetup -getwebproxy Thunderbolt Bridge
+run networksetup -getsecurewebproxy Thunderbolt Bridge
+run networksetup -getsocksfirewallproxy Thunderbolt Bridge
+run networksetup -getproxyautodiscovery Thunderbolt Bridge
+run networksetup -setautoproxystate Thunderbolt Bridge off
+run networksetup -getautoproxyurl Wi-Fi
+run networksetup -getwebproxy Wi-Fi
+run networksetup -getsecurewebproxy Wi-Fi
+run networksetup -getsocksfirewallproxy Wi-Fi
+run networksetup -getproxyautodiscovery Wi-Fi
+run networksetup -setautoproxyurl Wi-Fi http://wpad.example/old.pac
+run networksetup -setautoproxystate Wi-Fi off
+run scutil --prefs <<< "lock\nget /NetworkServices/5468756E646572626F6C7420427269646765/Proxies\nd.remove ProxyAutoConfigURLString\nset /NetworkServices/5468756E646572626F6C7420427269646765/Proxies\ncommit\napply\nunlock\nquit\n"
+service unload
+service remove-units
+run security remove-trusted-cert -d $ROOT/netd/ca/ca.pem
+run security delete-certificate -Z FEDCBA9876543210FEDCBA9876543210FEDCBA98 /Library/Keychains/System.keychain
+-> <nil>
+
+== enable on linux
+-> error: beacon-netd runs on macOS and Windows only
+
+== disable on linux
+-> beacon-netd is not enabled; enable it with `sudo beacon endpoint proxy enable --system`
+
+== reconcile on linux
+-> {Skipped:true Unchanged:false Restarted:false NotStarted:false Warning:}

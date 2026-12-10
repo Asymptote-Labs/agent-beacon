@@ -96,6 +96,28 @@ func TestIsDuplicateEndpointEvent(t *testing.T) {
 			candidate: `{"timestamp":"2026-08-21T18:00:01Z","event":{"action":"command.executed"},"harness":{"name":"cursor"},"session":{"id":"s1","working_directory":"/repo"},"command":{"command":"printf a"}}`,
 			want:      true,
 		},
+		// Devin's models reuse call ids. Once the path has reported the first call's result, its
+		// next invocation under read_12 is the id's second call; an invocation repeated with nothing
+		// between, as Oh My Pi's device reports the call its write just reported, is the same call;
+		// and another path's report of a call already written is the same call.
+		{
+			name: "reused call ID, same path, after the call's result: the next call",
+			existing: `{"timestamp":"2026-08-21T18:00:01Z","event":{"action":"tool.invoked"},"harness":{"name":"devin-cli","collection_method":"hook"},"session":{"id":"s1","working_directory":"/repo"},"tool":{"name":"read"},"gen_ai":{"tool":{"call":{"id":"read_12"}}}}` + "\n" +
+				`{"timestamp":"2026-08-21T18:00:02Z","event":{"action":"file.read"},"harness":{"name":"devin-cli","collection_method":"hook"},"session":{"id":"s1","working_directory":"/repo"},"file":{"path":"/repo/a.go"},"gen_ai":{"tool":{"call":{"id":"read_12"}}}}`,
+			candidate: `{"timestamp":"2026-08-21T18:00:09Z","event":{"action":"tool.invoked"},"harness":{"name":"devin-cli","collection_method":"hook"},"session":{"id":"s1","working_directory":"/repo"},"tool":{"name":"read"},"gen_ai":{"tool":{"call":{"id":"read_12"}}}}`,
+		},
+		{
+			name:      "reused call ID, same path, repeated at once: the same call",
+			existing:  `{"timestamp":"2026-08-21T18:00:01Z","event":{"action":"tool.invoked"},"harness":{"name":"omp","collection_method":"plugin"},"session":{"id":"s1","working_directory":"/repo"},"tool":{"name":"mcp__notes__read"},"gen_ai":{"tool":{"call":{"id":"toolu_1"}}}}`,
+			candidate: `{"timestamp":"2026-08-21T18:00:01Z","event":{"action":"tool.invoked"},"harness":{"name":"omp","collection_method":"plugin"},"session":{"id":"s1","working_directory":"/repo"},"tool":{"name":"mcp__notes__read"},"gen_ai":{"tool":{"call":{"id":"toolu_1"}}}}`,
+			want:      true,
+		},
+		{
+			name:      "reused call ID, another path: the same call",
+			existing:  `{"timestamp":"2026-08-21T18:00:01Z","event":{"action":"tool.invoked"},"harness":{"name":"devin-cli","collection_method":"hook"},"session":{"id":"s1","working_directory":"/repo"},"tool":{"name":"read"},"gen_ai":{"tool":{"call":{"id":"read_12"}}}}`,
+			candidate: `{"timestamp":"2026-08-21T18:00:09Z","event":{"action":"tool.invoked"},"harness":{"name":"devin-cli","collection_method":"poll"},"session":{"id":"s1","working_directory":"/repo"},"tool":{"name":"read"},"gen_ai":{"tool":{"call":{"id":"read_12"}}}}`,
+			want:      true,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "runtime.jsonl")

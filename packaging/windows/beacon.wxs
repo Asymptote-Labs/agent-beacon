@@ -42,6 +42,13 @@
         AllowSameVersionUpgrades="yes"
         DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
 
+    <!--
+      Set to 1 only by beacon's self-updater, on the removal of a package whose update failed, which
+      a reinstall of the previous package follows (selfupdate/msi.go rollbackMSI). The uninstall
+      script then keeps what an upgrade keeps. Secure, so a managed install passes it to the server.
+    -->
+    <Property Id="BEACON_ROLLBACK" Secure="yes" />
+
     <MediaTemplate EmbedCab="yes" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
@@ -74,6 +81,15 @@
       -->
       <Component Id="BeaconVector" Directory="BinFolder">
         <File Id="VectorExeFile" Source="$(var.StageDir)\bin\vector.exe" KeyPath="yes" />
+      </Component>
+      <!--
+        beacon-netd, the network proxy that records AI chat apps. Installed as beacon-netd.exe beside
+        beacon.exe, where `beacon endpoint proxy` looks for it. Like Vector, the package only lays the
+        file down: nothing runs it until an administrator enables it (beacon endpoint proxy enable),
+        which is where trust and the machine's proxy settings are consented to.
+      -->
+      <Component Id="BeaconNetd" Directory="BinFolder">
+        <File Id="BeaconNetdExeFile" Source="$(var.StageDir)\bin\beacon-netd.exe" KeyPath="yes" />
       </Component>
       <Component Id="InstallScript" Directory="ScriptsFolder">
         <File Id="InstallEndpointScriptFile" Source="$(var.StageDir)\scripts\install-endpoint.ps1" KeyPath="yes" />
@@ -130,7 +146,7 @@
     -->
     <CustomAction Id="BeaconUninstallEndpoint"
                   Directory="ScriptsFolder"
-                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;uninstall-endpoint.ps1&quot; -UpgradingProductCode &quot;[UPGRADINGPRODUCTCODE]&quot;"
+                  ExeCommand="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -ExecutionPolicy Bypass -File &quot;uninstall-endpoint.ps1&quot; -UpgradingProductCode &quot;[UPGRADINGPRODUCTCODE]&quot; -Rollback &quot;[BEACON_ROLLBACK]&quot;"
                   Execute="deferred"
                   Impersonate="no"
                   Return="check" />

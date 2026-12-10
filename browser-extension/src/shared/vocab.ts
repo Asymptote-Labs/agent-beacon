@@ -39,7 +39,19 @@ export function severityNumber(sev: Severity): number {
 
 /** gen_ai.provider.name for a site. */
 export function providerFor(site: SiteName): string {
-  return site === 'claude_web' ? 'anthropic' : 'openai';
+  switch (site) {
+    case 'claude_web':
+      return 'anthropic';
+    case 'chatgpt_web':
+      return 'openai';
+    case 'perplexity_web':
+      // Perplexity serves the request even when the person picked a Claude or GPT model; the
+      // model it ran is gen_ai.response.model.
+      return 'perplexity';
+    case 'gemini_web':
+      // OTel GenAI's provider name for the Gemini API / Gemini app.
+      return 'gcp.gemini';
+  }
 }
 
 /** service.name reported to the collector. */

@@ -23,6 +23,7 @@ func TestOpenCodeEventRecordsPrompt(t *testing.T) {
 		"directory":  "/tmp/project",
 		"model":      "anthropic/claude-sonnet-4",
 		"output": map[string]interface{}{
+			"message": map[string]interface{}{"id": "msg_user_1", "role": "user"},
 			"parts": []interface{}{
 				map[string]interface{}{"type": "text", "text": "summarize token=opencode-secret"},
 			},
@@ -40,6 +41,10 @@ func TestOpenCodeEventRecordsPrompt(t *testing.T) {
 	}
 	if got := event["prompt"].(map[string]interface{})["text"]; got != "summarize token=[REDACTED]" {
 		t.Fatalf("prompt.text = %q, want redacted prompt", got)
+	}
+	// The user message's id names the prompt: the store records the same message under it.
+	if got := event["prompt"].(map[string]interface{})["id"]; got != "msg_user_1" {
+		t.Fatalf("prompt.id = %q, want the user message id", got)
 	}
 	// opencode reports provider and model separately and the mapper joins them; the logging
 	// layer splits them back into `model` and gen_ai.provider.name so the bare id groups with

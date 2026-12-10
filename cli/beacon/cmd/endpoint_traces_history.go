@@ -105,6 +105,7 @@ func historyProgress(out io.Writer) func(done, total int64) {
 var endpointTracesResetCmd = &cobra.Command{
 	Use:          "reset",
 	Short:        "Delete the local trace history",
+	Args:         cobra.NoArgs,
 	Long:         "Delete the local trace history (history.db). The runtime log is not touched. Sessions the log has already rotated away cannot be recovered.",
 	SilenceUsage: true,
 	RunE: func(cmd *cobra.Command, args []string) error {

@@ -79,21 +79,21 @@ func TestCodexTurnIDBecomesPromptIDOnPromptAndTools(t *testing.T) {
 	}
 }
 
-// Kimi Code numbers its turns. A decoded payload holds that as a float64, and the id is its
-// integer rendering rather than "3e+00" or nothing.
-func TestKimiNumberedTurnBecomesPromptID(t *testing.T) {
+// Kimi Code's turn_id counts per agent from 0 -- the main agent and every subagent alike -- so it
+// names no one prompt of a session, and a Kimi event carries no prompt id rather than a wrong one.
+func TestKimiTurnNumberIsNotAPromptID(t *testing.T) {
 	logPath := kimiTestSetup(t)
 
 	runHookWithInput(t, runPermissionRequest, kimiEvent("PermissionResult", "k-turn", map[string]interface{}{
-		"turn_id":      float64(3),
+		"turn_id":      float64(0),
 		"tool_call_id": "call_z",
 		"tool_name":    "Bash",
 		"tool_input":   map[string]interface{}{"command": "ls"},
 		"decision":     "approved",
 	}))
 
-	if got := promptIDOfEvent(lastEndpointEvent(t, logPath)); got != "3" {
-		t.Fatalf("prompt.id = %q, want 3", got)
+	if got := promptIDOfEvent(lastEndpointEvent(t, logPath)); got != "" {
+		t.Fatalf("prompt.id = %q, want none", got)
 	}
 }
 

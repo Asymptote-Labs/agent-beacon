@@ -20,7 +20,7 @@ function Fail {
     $script:failures++
 }
 
-$scripts = @('install-endpoint.ps1', 'uninstall-endpoint.ps1', 'package-common.ps1', 'build-msi.ps1', 'fetch-vector.ps1', 'smoke-restricted-log.ps1', 'smoke-sentinel-forwarder.ps1')
+$scripts = @('install-endpoint.ps1', 'uninstall-endpoint.ps1', 'package-common.ps1', 'build-msi.ps1', 'fetch-vector.ps1', 'smoke-restricted-log.ps1', 'smoke-sentinel-forwarder.ps1', 'smoke-netd.ps1')
 foreach ($name in $scripts) {
     $path = Join-Path $scriptDir $name
     if (-not (Test-Path -LiteralPath $path)) {
@@ -149,6 +149,17 @@ if ($wxs -notmatch [regex]::Escape('-UpgradingProductCode &quot;[UPGRADINGPRODUC
 }
 if ($uninstall -notmatch [regex]::Escape("`$env:BEACON_PACKAGE_UPGRADE = '1'")) {
     Fail "uninstall-endpoint.ps1 no longer sets BEACON_PACKAGE_UPGRADE during an upgrade"
+}
+# The self-updater's rollback removes the failed package before reinstalling the previous one, and
+# says so with BEACON_ROLLBACK; that removal must keep what an upgrade keeps (beacon-netd stays on).
+if ($wxs -notmatch [regex]::Escape('-Rollback &quot;[BEACON_ROLLBACK]&quot;')) {
+    Fail "beacon.wxs no longer passes [BEACON_ROLLBACK] to uninstall-endpoint.ps1"
+}
+if ($wxs -notmatch [regex]::Escape('<Property Id="BEACON_ROLLBACK" Secure="yes" />')) {
+    Fail "beacon.wxs no longer declares BEACON_ROLLBACK as a secure property"
+}
+if ($uninstall -notmatch [regex]::Escape("(`$Rollback -eq '1')")) {
+    Fail "uninstall-endpoint.ps1 no longer treats a rollback's removal as the first half of an upgrade"
 }
 
 # A user-mode endpoint runs the package's beacon-otelcol.exe and vector.exe as plain processes that
@@ -519,6 +530,21 @@ if ($wxs -notmatch [regex]::Escape('scripts\package-common.ps1') -or $build -not
 # Vector ships in the MSI as it does in the .pkg and the Linux packages, and only from the pinned build.
 if ($wxs -notmatch [regex]::Escape('bin\vector.exe') -or $build -notmatch [regex]::Escape("'bin\vector.exe'")) {
     Fail "the MSI no longer ships bin\vector.exe"
+}
+# beacon-netd ships in the MSI as it does in the .pkg, and a build without it fails rather than
+# producing a package whose `beacon endpoint proxy enable` finds no daemon.
+if ($wxs -notmatch [regex]::Escape('bin\beacon-netd.exe') -or $build -notmatch [regex]::Escape("'bin\beacon-netd.exe'") -or
+    $build -notmatch [regex]::Escape('[Parameter(Mandatory = $true)][string]$NetdExe')) {
+    Fail "the MSI no longer ships bin\beacon-netd.exe, or build-msi.ps1 no longer requires -NetdExe"
+}
+# The uninstall step must free beacon-netd.exe for an upgrade (its service is stopped and removed by
+# `endpoint uninstall`, or by the fallback here), and a removal must not leave beacon-netd's trust or
+# proxy settings behind once beacon.exe is gone.
+if ($uninstall -notmatch [regex]::Escape("Stop-BeaconService -Name 'BeaconNetd'")) {
+    Fail "uninstall-endpoint.ps1 no longer stops the BeaconNetd service before the package replaces beacon-netd.exe"
+}
+if ($uninstall -notmatch [regex]::Escape("@('endpoint', 'proxy', 'disable', '--system')")) {
+    Fail "uninstall-endpoint.ps1 no longer finishes disabling beacon-netd on a removal"
 }
 $fetch = Get-Content -Raw -LiteralPath (Join-Path $scriptDir 'fetch-vector.ps1')
 if ($fetch -notmatch [regex]::Escape('packaging\vector\vector-$Version-SHA256SUMS') -or $fetch -match '(?i)timber\.io[^\n]*SHA256SUMS') {

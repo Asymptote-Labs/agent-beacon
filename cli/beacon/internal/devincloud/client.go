@@ -1,11 +1,11 @@
 // Package devincloud pulls Devin Cloud (autonomous agent) telemetry from the
 // Devin v3 organization API and maps it into Beacon endpoint events.
 //
-// The autonomous Devin Cloud agent does not run the Devin CLI hook engine, so
-// in-sandbox capture is not possible. Instead an org-scoped service key
-// (cog_ prefix) is used from a central runner to enumerate every user's
-// sessions org-wide, which is what lets an organization self-manage telemetry
-// capture for all of its cloud sessions from one place.
+// Beacon ships no in-sandbox capture for the autonomous Devin Cloud agent
+// (its VMs run plugin hooks, but no Beacon plugin exists for them). Instead an
+// org-scoped service key (cog_ prefix) is used from a central runner to
+// enumerate every user's sessions org-wide, which is what lets an organization
+// self-manage telemetry capture for all of its cloud sessions from one place.
 package devincloud
 
 import (

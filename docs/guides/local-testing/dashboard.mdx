@@ -88,6 +88,16 @@ Open **Agent Activity** to review aggregate event totals, needs-review counts,
 high or critical activity, denied or blocked activity, failed tools, sessions,
 top harnesses, top models, top repositories, and MCP servers.
 
+Open **Memory** to review approved project memory. A `needs_review` badge means a conservative path
+reference in that memory's body or evidence is absent from the project's Git index; hover the badge
+for the missing paths. Slash references require a known filename or extension in the final segment
+or an explicit trailing `/`; bare uppercase-stem `.js` product names are skipped. Relative
+references can match a case-insensitive, segment-bounded path suffix. Ignored and untracked
+worktree paths and files below Git submodules count as present. Beacon checks at most 32 references
+from one five-second-bounded `git ls-files --cached --stage` lookup of the recorded root. An unknown
+root or failed/timed-out lookup produces no badge, the marker never retires a memory, and
+command-failure review remains deferred until the data from issue #1664 is available.
+
 ## 4. Review Memory, Findings, and Inventory
 
 Use the remaining local views to check adjacent state:

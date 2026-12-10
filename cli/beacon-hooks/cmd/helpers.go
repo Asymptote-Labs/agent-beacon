@@ -194,7 +194,7 @@ func resolveSessionID(input map[string]interface{}, platform string) string {
 		return getFirstStr(input, "sessionId", "session_id", "sessionID")
 	case "hermes":
 		return hermesFirstString(input, "session_id", "sessionId", "session_key", "task_id")
-	case "opencode":
+	case "opencode", "kilo":
 		return getFirstStr(input, "session_id", "sessionID")
 	// Cline calls this a task, not a session: `taskId` is one of the base fields present on every
 	// hook payload it sends. The session_id spellings are kept as a fallback because the same
@@ -272,7 +272,7 @@ func resolveSessionIDWithTranscript(input map[string]interface{}, platform strin
 		sessionID = hermesFirstString(input, "session_id", "sessionId", "session_key", "task_id")
 		transcriptPath = hermesFirstString(input, "transcript_path", "transcriptPath")
 		return
-	case "opencode":
+	case "opencode", "kilo":
 		sessionID = getFirstStr(input, "session_id", "sessionID")
 		return
 	// No transcript path: Cline keeps conversation state under its own data directory and does not
@@ -350,7 +350,7 @@ func resolveCwd(input map[string]interface{}, platform string) string {
 		}
 		return ""
 	}
-	if platform == "opencode" {
+	if platform == "opencode" || platform == "kilo" {
 		if cwd := getFirstStr(input, "cwd", "directory", "worktree"); cwd != "" {
 			return cwd
 		}

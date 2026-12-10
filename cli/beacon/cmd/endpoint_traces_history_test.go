@@ -134,6 +134,22 @@ func TestTraceHistoryResetNeedsConfirmation(t *testing.T) {
 	}
 }
 
+func TestTraceHistoryResetRejectsTraceID(t *testing.T) {
+	logPath, historyPath, _ := traceHistoryFixture(t, false, "")
+	t.Setenv("BEACON_TELEMETRY", "0")
+	if err := dashboard.ReindexTraceStore(logPath); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := runBeaconCLI(t, "endpoint", "traces", "reset", "--log-path", logPath, "--yes", "s1")
+	if err == nil {
+		t.Errorf("reset accepted an unexpected trace ID: %s", out)
+	}
+	if _, err := os.Stat(historyPath); err != nil {
+		t.Errorf("local history should remain after rejected reset: %v", err)
+	}
+}
+
 func TestTraceHistoryReindexRejectsOutOfRangeLimits(t *testing.T) {
 	traceHistoryFixture(t, false, "")
 	for _, set := range []func(){

@@ -39,7 +39,7 @@ func writeCopilotFixture(t *testing.T, root string) (string, string) {
 		`{"id":"t2","timestamp":1770000000500,"type":"tool.execution_complete","data":{"toolCallId":"call_bash","turnId":"turn1","success":true,"result":{"content":"ok","detailedContent":"ok"},"toolTelemetry":{"properties":{"command":"go test ./..."}}}}`,
 		`{"id":"t3","timestamp":1770000000600,"type":"tool.execution_start","data":{"toolCallId":"call_view","toolName":"view","turnId":"turn1","arguments":{"path":"README.md"}}}`,
 		`{"id":"t4","timestamp":1770000000700,"type":"tool.execution_complete","data":{"toolCallId":"call_view","turnId":"turn1","success":true,"result":{"content":"# Beacon"}}}`,
-		`{"id":"a1","timestamp":1770000000800,"type":"assistant.message","data":{"content":"Done.","messageId":"msg1","model":"gpt-5.3-codex","outputTokens":20,"turnId":"turn1"}}`,
+		`{"id":"a1","timestamp":1770000000800,"type":"assistant.message","data":{"content":"Done.","messageId":"msg1","apiCallId":"chatcmpl-1","model":"gpt-5.3-codex","outputTokens":20,"turnId":"turn1"}}`,
 		`{"id":"x1","timestamp":1770000000900,"type":"session.shutdown","data":{"currentModel":"gpt-5.3-codex","modelMetrics":{"gpt-5.3-codex":{"requests":{"count":1,"cost":0.01},"totalNanoAiu":1000,"usage":{"inputTokens":100,"outputTokens":20,"cacheReadTokens":2,"cacheWriteTokens":3,"reasoningTokens":5}}},"totalPremiumRequests":1,"totalNanoAiu":1000}}`,
 	}
 	path := filepath.Join(dir, EventsFile)
@@ -88,12 +88,15 @@ func TestMapSessionReconstructsCommandsFilesAndUsage(t *testing.T) {
 	var command schema.Event
 	var fileRead schema.Event
 	var shutdownUsage schema.Event
+	var reply schema.Event
 	for _, item := range events {
 		switch item.Event.Event.Action {
 		case "command.executed":
 			command = item.Event
 		case "file.read":
 			fileRead = item.Event
+		case "agent.message":
+			reply = item.Event
 		case "token.usage":
 			if item.Event.GenAI != nil && item.Event.GenAI.Usage != nil && item.Event.GenAI.Usage.InputTokens != nil {
 				shutdownUsage = item.Event
@@ -105,6 +108,9 @@ func TestMapSessionReconstructsCommandsFilesAndUsage(t *testing.T) {
 	}
 	if fileRead.File == nil || fileRead.File.Path != "README.md" || fileRead.File.Operation != "read" {
 		t.Fatalf("file event = %+v", fileRead.File)
+	}
+	if reply.GenAI == nil || reply.GenAI.Response == nil || reply.GenAI.Response.ID != "chatcmpl-1" {
+		t.Fatalf("reply response = %+v, want the provider's apiCallId", reply.GenAI)
 	}
 	if shutdownUsage.GenAI == nil || shutdownUsage.GenAI.Usage == nil || shutdownUsage.GenAI.Usage.OutputTokens != nil {
 		t.Fatalf("shutdown usage double-counted output tokens: %+v", shutdownUsage.GenAI)

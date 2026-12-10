@@ -4,7 +4,7 @@
 // messages and forged port hand-overs from page scripts are ignored, while the
 // real turn is still captured.
 import { test, expect, seedSettings } from './fixtures.js';
-import { allRecords, flatAttrs, recordByAction } from './helpers/otlp-assertions.js';
+import { allRecords, flatAttrs, recordByAction, resourceAttrs } from './helpers/otlp-assertions.js';
 
 const CONV = '11111111-2222-3333-4444-555555555555';
 const BARRIER = '33333333-4444-5555-6666-777777777777';
@@ -115,4 +115,102 @@ test('page scripts cannot inject telemetry, and the real turn is still captured'
   expect(prompts()).toEqual(['What is the capital of France?', 'A later real turn']);
   expect(JSON.stringify(mockCollector.received)).not.toContain(FORGED);
   expect(JSON.stringify(mockCollector.received)).not.toContain('forged-model');
+});
+
+// The adapter is chosen by the host of the page that sent the request, never by the request's
+// URL, so a page on another origin that fetches perplexity.ai's ask path (here a claude.ai page,
+// whose fetch the interceptor tees because the path looks like a chat request) records nothing as
+// perplexity_web.
+test('a page on another origin cannot submit perplexity_web turns', async ({
+  context,
+  serviceWorker,
+  replay,
+  mockCollector,
+}) => {
+  replay.setCase({
+    site: 'perplexity',
+    name: 'auto',
+    conversationId: 'elsewhere',
+    prompt: 'What causes ocean tides?',
+    completionPath: '/rest/sse/perplexity_ask',
+    chunkSize: 1024,
+  });
+  replay.setCase({
+    site: 'claude',
+    name: 'simple-turn',
+    conversationId: BARRIER,
+    prompt: 'A later real turn',
+    completionPath: COMPLETION_PATH,
+  });
+  await seedSettings(serviceWorker, {
+    enabled: true,
+    retention: 'full',
+    endpoint: mockCollector.url,
+    sites: { claude_web: true, chatgpt_web: true, perplexity_web: true },
+  });
+
+  const page = await context.newPage();
+  await page.goto('https://claude.ai/chat?conv=elsewhere');
+  await expect(page.locator('[data-testid="assistant-message"]')).toHaveAttribute('data-complete', '1');
+
+  // A real claude.ai turn afterwards is the barrier: once it arrives, the forged stream has been
+  // through the service worker too.
+  const barrier = await context.newPage();
+  await barrier.goto(`https://claude.ai/chat?conv=${BARRIER}`);
+  await expect
+    .poll(() => recordByAction(mockCollector.received, 'agent.response.completed'), { timeout: 10_000 })
+    .toBeTruthy();
+
+  const harnesses = mockCollector.received.map((env) => resourceAttrs(env)['beacon.harness.name']);
+  expect(harnesses).not.toContain('perplexity_web');
+  for (const record of allRecords(mockCollector.received)) {
+    expect(flatAttrs(record.attributes)['beacon.prompt.text']).not.toBe('What causes ocean tides?');
+  }
+});
+
+// The same rule for Gemini: adapterForHost runs on the page that sent the request, so a
+// claude.ai page cannot make a request look like a gemini.google.com StreamGenerate turn.
+test('a page on another origin cannot submit gemini_web turns', async ({
+  context,
+  serviceWorker,
+  replay,
+  mockCollector,
+}) => {
+  replay.setCase({
+    site: 'gemini',
+    name: 'simple-turn',
+    conversationId: 'elsewhere',
+    prompt: 'What is the capital of France?',
+    completionPath: '/_/BardChatUi/data/assistant.lamda.BardFrontendService/StreamGenerate',
+    requestStyle: 'xhr',
+  });
+  replay.setCase({
+    site: 'claude',
+    name: 'simple-turn',
+    conversationId: BARRIER,
+    prompt: 'A later real turn',
+    completionPath: COMPLETION_PATH,
+  });
+  await seedSettings(serviceWorker, {
+    enabled: true,
+    retention: 'full',
+    endpoint: mockCollector.url,
+    sites: { claude_web: true, chatgpt_web: true, perplexity_web: true, gemini_web: true },
+  });
+
+  const page = await context.newPage();
+  await page.goto('https://claude.ai/chat?conv=elsewhere');
+  await expect(page.locator('[data-testid="assistant-message"]')).toHaveAttribute('data-complete', '1');
+
+  const barrier = await context.newPage();
+  await barrier.goto(`https://claude.ai/chat?conv=${BARRIER}`);
+  await expect
+    .poll(() => recordByAction(mockCollector.received, 'agent.response.completed'), { timeout: 10_000 })
+    .toBeTruthy();
+
+  const harnesses = mockCollector.received.map((env) => resourceAttrs(env)['beacon.harness.name']);
+  expect(harnesses).not.toContain('gemini_web');
+  for (const record of allRecords(mockCollector.received)) {
+    expect(flatAttrs(record.attributes)['beacon.prompt.text']).not.toBe('What is the capital of France?');
+  }
 });

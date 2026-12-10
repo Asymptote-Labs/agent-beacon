@@ -15,6 +15,7 @@ Beacon writes normalized endpoint events only when supported runtimes provide te
 | Codex CLI | Local OTLP logs and a selective usage trace plus endpoint hooks | Session, prompt, approval, and tool-result activity; per-user/session/model token usage; metadata-only user context and inventory triggers from hooks |
 | Codex Desktop | Local OTLP logs and a selective usage trace through Codex app-server | Session, prompt, approval, and tool-result activity; per-session/model token usage |
 | Gemini CLI | Opt-in local OTLP | Prompts, tool calls, MCP activity, file operations, and approval-related events emitted through OTLP |
+| goose | Managed plugin hooks plus optional manual OTLP HTTP | Session start and end, prompts, pre-tool and post-tool activity, failed tools, command lines, file creates and edits with diffs, and MCP tool calls; manual OTLP adds token usage, model, provider, response ids, and reasoning; no tool output or approval decisions on the hook path |
 | Grok Build | Native hooks | Session, prompt, pre-tool, post-tool, failed tool, stop, session-end, command, and file telemetry |
 | OpenCode | Managed plugin hooks | Prompts, assistant text/reasoning, model and usage metadata, tool inputs/results/failures, commands and output, file activity/diffs, web/MCP calls, approvals, and session lifecycle/errors |
 | Cline | Managed plugin hooks | Prompts, model and task usage metadata, tool inputs/results/failures, commands and output, file activity/diffs, MCP calls, and task lifecycle/errors |
@@ -33,11 +34,17 @@ Beacon writes normalized endpoint events only when supported runtimes provide te
 | Claude Cowork | Admin-configured OTLP | Prompt and assistant response content; approvals; command, tool, file, and MCP activity; session lifecycle; model and token usage; runtime-reported cost; source user identifier and cloud origin when emitted through Cowork OTLP |
 | OpenClaw Gateway | Managed plugin, plus gateway-configured OTLP/HTTP | Prompts (the inbound chat message, with the sender and the chat channel), tool inputs and results, commands with exit code and output, file activity and diffs, MCP calls, agent response text, token usage, session and subagent lifecycle, and compaction; the verbatim hook envelope is retained under `raw.openclaw`. Gateway traces and metrics come separately from OpenClaw's own diagnostics export |
 | [Claude.ai](/runtimes/claude-web) (`claude_web`) | Managed browser extension over local OTLP | Prompt text, assistant response text, request and response model, tool call id/name/arguments/results, conversation id, and token usage when the stream carries it, from the claude.ai chat stream |
+| [Claude desktop, claude.ai and chatgpt.com](/runtimes/network-proxy) (`claude_desktop`, `claude_web`, `chatgpt_web`) | `beacon-netd` network proxy on macOS, written to the runtime log | Prompt text, reasoning summaries, the tools the model used with the input the app showed, reply text, model and conversation id, read from the app's own traffic; the account and program the macOS kernel names as the connection's owner. No token usage, which the traffic does not carry. Headers, cookies and session tokens are never recorded |
+| [Granola](/runtimes/network-proxy#granola) (`granola`) | `beacon-netd` network proxy on macOS, opt-in with `--apps granola` | Each question asked about a meeting and the answer, the model, the chat thread id, and the meeting's document id, title, start time and participants. The transcript, summary, notes and people's profiles the app sends with each question are never recorded. No token usage |
 | [ChatGPT](/runtimes/chatgpt-web) (`chatgpt_web`) | Managed browser extension over local OTLP | Prompt text, assistant response text, model, tool call activity, and conversation id from the chatgpt.com chat stream. ChatGPT web does not report token usage in its stream |
+| [Perplexity](/runtimes/perplexity-web) (`perplexity_web`) | Managed browser extension over local OTLP | Query text, answer text, the model asked for and the model that answered, web search queries and source names and URLs, and thread id from the perplexity.ai answer stream. Never the thread's `read_write_token`, cookies, visitor or user ids, location or attachment URLs. Perplexity does not report token usage in its stream |
+| [Gemini](/runtimes/gemini-web) (`gemini_web`) | Managed browser extension over local OTLP | Prompt text, reply text, the routed model when reported, and chat/turn ids from the gemini.google.com StreamGenerate or processSession stream. Never the `at`/`SNlM0e` token, auth headers, cookies, API key or account email. Gemini reports no token usage in either stream |
 
-The browser extension is the only surface that reads content from a site the
-person is signed into personally, so its boundaries are worth stating explicitly.
-It observes the chat request and response streams on `claude.ai`, `chatgpt.com`,
+The browser extension and `beacon-netd` are the two surfaces that read content
+from a site the person is signed into personally, so their boundaries are worth
+stating explicitly.
+
+The extension observes the chat request and response streams on `claude.ai`, `chatgpt.com`,
 and `chat.openai.com`, and nothing else. It has no access to other tabs, browsing
 history, or page content elsewhere, and it never writes files.
 
@@ -47,6 +54,14 @@ in the extension's options page. `redacted` scrubs emails and API-key-shaped
 tokens; `metadata` retains no chat text at all. Retention is applied in the
 browser before anything is sent, so under `metadata` the text never leaves the
 page.
+
+`beacon-netd` reads only the hosts of the apps an administrator chose (`claude.ai`
+and `chatgpt.com` by default): the Mac's proxy settings send every other site
+directly, and its certificate authority, created on the Mac, can sign only for
+those hosts. It records full prompt and reply text for every account on the
+Mac. It is off until an administrator runs `sudo beacon endpoint proxy enable
+--system`, which explains what it changes and asks for confirmation. See
+[AI chat apps (network proxy)](/runtimes/network-proxy#what-is-kept).
 
 ## Local inventory metadata
 

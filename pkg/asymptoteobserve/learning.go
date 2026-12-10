@@ -119,6 +119,8 @@ type LearningMemoryV1 struct {
 	CreatedAt     string               `json:"created_at"`
 	UpdatedAt     string               `json:"updated_at"`
 	SupersededBy  string               `json:"superseded_by,omitempty"`
+	RetiredAt     string               `json:"retired_at,omitempty"`
+	RetiredReason string               `json:"retired_reason,omitempty"`
 }
 
 type LearningStatusV1 struct {

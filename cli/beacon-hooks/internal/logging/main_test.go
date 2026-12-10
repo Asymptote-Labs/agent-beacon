@@ -26,6 +26,10 @@ func TestMain(m *testing.M) {
 		Client: localingest.Client{SocketPath: filepath.Join(dir, "no-ingest.sock")},
 		Spool:  localingest.Spool{Dir: filepath.Join(dir, "spool")},
 	}
+	// A suite run inside Orca must not record Orca as every event's user agent.
+	for _, key := range []string{"TERM_PROGRAM", "TERM_PROGRAM_VERSION", "ORCA_STRUCTURED_SESSION", "ORCA_AGENT_PANE", "ORCA_PANE_KEY", "ORCA_APP_VERSION", "CLAUDE_CODE_ENTRYPOINT"} {
+		os.Unsetenv(key)
+	}
 	code := m.Run()
 	os.RemoveAll(dir)
 	os.Exit(code)

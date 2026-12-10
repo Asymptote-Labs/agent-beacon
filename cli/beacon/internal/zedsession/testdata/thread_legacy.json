@@ -1,0 +1,19 @@
+{
+  "version": "0.1.0",
+  "title": "Legacy thread",
+  "model": { "provider_id": "openai", "model_id": "gpt-4.1" },
+  "messages": [
+    {
+      "User": {
+        "id": "lu1",
+        "content": [{ "Text": "Explain this function" }]
+      }
+    },
+    {
+      "Agent": {
+        "content": [{ "Text": "It returns the sum." }],
+        "tool_results": {}
+      }
+    }
+  ]
+}

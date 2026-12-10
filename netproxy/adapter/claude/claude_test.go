@@ -23,10 +23,17 @@ const desktop = "/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/
 var clock = time.Date(2026, 12, 8, 17, 0, 0, 0, time.UTC)
 
 type sink struct {
-	mu      sync.Mutex
-	prompts []adapter.Prompt
-	replies []adapter.Reply
-	sources []adapter.Source
+	mu         sync.Mutex
+	prompts    []adapter.Prompt
+	replies    []adapter.Reply
+	sources    []adapter.Source
+	unrecorded []string
+}
+
+func (s *sink) Unrecorded(src adapter.Source, why string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.unrecorded = append(s.unrecorded, src.Harness+":"+why)
 }
 
 func (s *sink) Prompt(src adapter.Source, p adapter.Prompt) {
@@ -229,9 +236,20 @@ func TestIgnoresWhatItCannotRead(t *testing.T) {
 	br := streamHeader()
 	br.Set("Content-Encoding", "br")
 	stream(a, claudefake.Stream(claudefake.Timeline(weatherTurn), false), 4096, br)
-	stream(a, []byte("this is not a Connect stream"), 4096, streamHeader())
+	stream(a, []byte("data: this is not a Connect stream\n\n"), 4096, streamHeader())
 	if len(s.replies) != 0 {
 		t.Fatalf("read %d replies from streams it cannot read", len(s.replies))
+	}
+	// Each one is reported, with why; a readable action that sends nothing is not a failure.
+	want := []string{
+		"claude_desktop:unsupported_encoding", // zstd request
+		"claude_desktop:unreadable",           // JSON request
+		"claude_desktop:unreadable",           // malformed request
+		"claude_desktop:unsupported_encoding", // br stream
+		"claude_desktop:unreadable",           // not a Connect stream
+	}
+	if !reflect.DeepEqual(s.unrecorded, want) {
+		t.Fatalf("unrecorded %v, want %v", s.unrecorded, want)
 	}
 }
 

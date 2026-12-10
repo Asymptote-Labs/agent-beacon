@@ -19,7 +19,7 @@ Before enabling Hermes Agent hooks, make sure:
 
 ## Collection path
 
-Beacon merges shell-hook entries into the `config.yaml` of the Hermes home directory, `~/.hermes/config.yaml` by default. Hermes invokes Beacon's hook adapter for supported lifecycle, prompt, tool, approval, and subagent events, and the adapter writes normalized endpoint events to the configured runtime JSONL log.
+Beacon merges shell-hook entries into the `config.yaml` of the Hermes home directory, `~/.hermes/config.yaml` by default. It rewrites only that file's top-level `hooks:` block and leaves the rest of the file, comments included, as it was. Hermes invokes Beacon's hook adapter for supported lifecycle, prompt, tool, approval, and subagent events, and the adapter writes normalized endpoint events to the configured runtime JSONL log.
 
 Beacon can also read Hermes Agent's committed SQLite session store:
 
@@ -76,6 +76,8 @@ The scheduled inventory job runs without your shell's environment, so a per-user
 ## Session database sync
 
 `beacon endpoint hermes sync` reads committed rows from Hermes Agent's state database after Hermes has written them. Session status, sync, and handoff use the `state.db` in the [Hermes home directory](#hermes-home-and-profiles), following `HERMES_HOME` and a sticky profile. Pass `--db <path>` to status/sync or `--store-dir hermes=<path>` to handoff to select a database explicitly.
+
+See [`beacon endpoint hermes`](/cli/endpoint-hermes) for the complete command and flag reference.
 
 Synced events record the Hermes home they were read from in `harness.config_path` and its profile in `harness.profile`: the `<name>` of a `<root>/profiles/<name>` home, and `default` otherwise.
 

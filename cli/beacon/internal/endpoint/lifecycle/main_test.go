@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"testing"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/netd"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/sentinel"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/telemetry"
@@ -37,6 +38,10 @@ func TestMain(m *testing.M) {
 	}
 	removeSentinelForwarder = func(bool) error { return nil }
 	sentinelForwarderStatus = func() sentinel.Status { return sentinel.Status{} }
+	reconcileNetd = func(string, bool) (netd.ReconcileResult, error) { return netd.ReconcileResult{Skipped: true}, nil }
+	removeNetd = func() error { return nil }
+	suspendNetd = func() error { return nil }
+	netdStatus = func() netd.Status { return netd.Status{} }
 	// Status must not depend on whether the machine running the tests has a system config.
 	systemDashboardDisabled = func() (bool, error) { return false, nil }
 	// On Windows the scheduled jobs are Task Scheduler tasks: never register real ones.

@@ -1,0 +1,10 @@
+{
+  "event": "PostToolUse",
+  "hook_event_name": "PostToolUse",
+  "session_id": "crush-sess-1",
+  "cwd": "/repo",
+  "tool_name": "lsp_replace_symbol",
+  "tool_input": {"symbol":"Foo","file_path":"/repo/x.go","replacement":"func Foo() {}"},
+  "tool_use_id": "call_4",
+  "tool_response": "done"
+}

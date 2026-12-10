@@ -16,11 +16,13 @@ UPDATER_LABEL="${UPDATER_LABEL:-com.beacon.endpoint.updater}"
 S3_FORWARDER_LABEL="${S3_FORWARDER_LABEL:-com.beacon.endpoint.s3-forwarder}"
 GCS_FORWARDER_LABEL="${GCS_FORWARDER_LABEL:-com.beacon.endpoint.gcs-forwarder}"
 FALCON_FORWARDER_LABEL="${FALCON_FORWARDER_LABEL:-com.beacon.endpoint.falcon-forwarder}"
+NETD_LABEL="${NETD_LABEL:-com.beacon.endpoint.netd}"
 
 RUNTIME_DIR="${RUNTIME_DIR:-/var/log/beacon-agent}"
 SYSTEM_CONFIG_DIR="${SYSTEM_CONFIG_DIR:-/Library/Application Support/Beacon}"
 BEACON_CONFIG_PATH="${BEACON_CONFIG_PATH:-$SYSTEM_CONFIG_DIR/Endpoint/config.json}"
 OPT_BEACON_DIR="${OPT_BEACON_DIR:-/opt/beacon}"
+NETD_STATE_DIR="${NETD_STATE_DIR:-$SYSTEM_CONFIG_DIR/Endpoint/netd}"
 
 warn() {
   echo "WARNING: $*" >&2
@@ -556,8 +558,20 @@ if [ -x "$BEACON_BIN" ]; then
   esac
 fi
 
+# beacon-netd changed the trust and proxy settings of every account, and uninstall puts them back.
+# Its state directory is gone once that is done; when it is still here, try disable on its own.
+if [ -d "$NETD_STATE_DIR" ] && [ -x "$BEACON_BIN" ]; then
+  echo
+  echo "Turning off beacon-netd..."
+  "$BEACON_BIN" endpoint proxy disable --system ||
+    warn "beacon-netd disable failed; network services may still point at http://127.0.0.1:8899/proxy.pac and Beacon Local CA may still be trusted in the System keychain"
+fi
+
 echo
 echo "Stopping/removing leftover Beacon launch daemons..."
+# Stopping beacon-netd's job releases the port launchd holds for it, so apps whose proxy settings
+# still name it connect directly instead of waiting on a daemon that is no longer there.
+bootout_label "$NETD_LABEL"
 bootout_label "$COLLECTOR_LABEL"
 bootout_label "$UPDATER_LABEL"
 bootout_label "$S3_FORWARDER_LABEL"

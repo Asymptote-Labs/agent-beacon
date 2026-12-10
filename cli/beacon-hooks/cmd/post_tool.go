@@ -272,6 +272,9 @@ func parseClaudeCopilotInput(input map[string]interface{}, logger *logging.Logge
 	if (platformFlag == "grok" || platformFlag == "claude") && reportedPostToolFailure(getFirstStr(input, "hook_event_name", "hookEventName"), input) {
 		return nil
 	}
+	if isDevinLikePlatform(platformFlag) && devinToolFailed(toolResponse) {
+		return nil
+	}
 
 	filePath := diff.GetStringFromMaps("file_path", toolInput, toolResponse)
 	if filePath == "" {
@@ -315,17 +318,25 @@ func parseClaudeCopilotInput(input map[string]interface{}, logger *logging.Logge
 	logger.Debug("Constructing diff", "tool_name", toolName, "file_path", filePath,
 		"has_tool_input", toolInput != nil, "has_tool_response", toolResponse != nil)
 
-	diffStr := diff.FromToolResponse(toolName, toolInput, toolResponse)
+	var diffStr string
+	var extraFields map[string]interface{}
+	if isDevinLikePlatform(platformFlag) {
+		diffStr = devinEditDiff(toolName, filePath, toolInput, toolResponse)
+		extraFields = devinEditExtraFields(toolName, toolResponse)
+	} else {
+		diffStr = diff.FromToolResponse(toolName, toolInput, toolResponse)
+	}
 	if diffStr == "" {
 		logger.Debug("Could not construct diff, skipping", "tool_name", toolName)
 		return nil
 	}
 
 	return &evaluationParams{
-		sessionID: sessionID,
-		toolName:  toolName,
-		filePath:  filePath,
-		diffStr:   diffStr,
+		sessionID:   sessionID,
+		toolName:    toolName,
+		filePath:    filePath,
+		diffStr:     diffStr,
+		extraFields: extraFields,
 	}
 }
 
@@ -519,6 +530,10 @@ func emitPostToolObserved(logger *logging.Logger, input map[string]interface{}) 
 		emitHookEvent(logger, "command.executed", "command", "high", "Shell command failed", input, fields)
 		return
 	}
+	if isDevinLikePlatform(platformFlag) && applyDevinExecResult(fields, toolName, toolResponse) {
+		emitHookEvent(logger, "command.executed", "command", "high", "Shell command failed", input, fields)
+		return
+	}
 	// Kimi Code's result is read before the shared failure branch below, unlike every other
 	// runtime's, and the ordering is the whole point. Kimi Code reports a failure by sending
 	// `PostToolUseFailure` -- the exact spelling that branch matches -- so it is the branch that
@@ -576,6 +591,13 @@ func emitPostToolObserved(logger *logging.Logger, input map[string]interface{}) 
 	// the same question. Calling the predicate rather than restating its logic is what stops that
 	// pair drifting a second time.
 	if platformFlag == "qwen" && qwenToolFailed(input) {
+		emitHookEvent(logger, "tool.failed", "tool", "high", "Tool execution failed", input, fields)
+		return
+	}
+	// Devin reports a failed non-MCP, non-exec call via tool_response.success == false or
+	// tool_response.error. MCP failures stay mcp.tool_invoked with error.type already populated by
+	// mcpStandardFields so MCP rules and result_text still see the server's error text.
+	if isDevinLikePlatform(platformFlag) && fields["mcp"] == nil && devinToolFailed(toolResponse) {
 		emitHookEvent(logger, "tool.failed", "tool", "high", "Tool execution failed", input, fields)
 		return
 	}

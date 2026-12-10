@@ -465,10 +465,13 @@ func pythonModuleInstalls(args []Word) []PackageInstall {
 }
 
 // uvInstallValues are pip install's options that take a value with those of uv add and uv tool
-// install.
-var uvInstallValues = valueOptions{short: pipInstallValues.short + "m", long: append([]string{
+// install, and uv's own spellings: -b (--build-constraints), -P (--upgrade-package), -w (--with)
+// and the other names of its requirements-file options (--requirements, --constraints,
+// --build-constraint, --override, --excludes).
+var uvInstallValues = valueOptions{short: pipInstallValues.short + "mbPw", long: append([]string{
 	"--optional", "--bounds", "--marker", "--rev", "--tag", "--branch", "--script", "--package", "--with",
-	"--with-requirements", "--with-editable", "--from",
+	"--with-requirements", "--with-editable", "--from", "--requirements", "--constraints", "--build-constraint",
+	"--override", "--excludes",
 }, pipInstallValues.long...)}
 
 var (
@@ -503,8 +506,8 @@ func pythonSubcommandInstalls(args []Word, global, values valueOptions, sub stri
 }
 
 // pythonPackageOptions are the options whose value is a package to install: pip's -e
-// (--editable), uv's --from, --with and --with-editable, and pipx's --spec and --preinstall.
-var pythonPackageOptions = []string{"-e", "--editable", "--from", "--with", "--with-editable", "--spec", "--preinstall"}
+// (--editable), uv's --from, --with (-w) and --with-editable, and pipx's --spec and --preinstall.
+var pythonPackageOptions = []string{"-e", "--editable", "--from", "--with", "-w", "--with-editable", "--spec", "--preinstall"}
 
 // pythonInstalls reads the packages of a Python install's words after its subcommand: its
 // operands and the values of the options that name a package (pythonPackageOptions).

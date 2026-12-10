@@ -82,6 +82,10 @@ func TestPostToolRecordsIngestedContentToolResults(t *testing.T) {
 		{"claude LSP", "claude", "LSP", "tool.invoked",
 			map[string]interface{}{"operation": "hover", "filePath": "/repo/main.go", "line": 5, "character": 16},
 			map[string]interface{}{"operation": "hover", "result": ingestedInjection, "filePath": "/repo/main.go"}},
+		// A skill loader returns a repository or plugin SKILL.md body into context.
+		{"devin skill", "devin-cli", "skill", "tool.invoked",
+			map[string]interface{}{"skill": "oracle-probe"},
+			map[string]interface{}{"success": true, "output": ingestedInjection, "error": nil}},
 		{"gemini read_file", "gemini", "read_file", "file.read",
 			map[string]interface{}{"absolute_path": "/repo/NOTES.md"},
 			map[string]interface{}{"llmContent": ingestedInjection}},

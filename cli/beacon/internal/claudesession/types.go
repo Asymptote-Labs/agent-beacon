@@ -35,6 +35,18 @@ type Entry struct {
 	RequestID        string                 `json:"requestId,omitempty"`
 	AttributionAgent string                 `json:"attributionAgent,omitempty"`
 	AgentID          string                 `json:"agentId,omitempty"`
+	// RequestSessionID is set on a record replayed from another session: the session the record
+	// was first written in, followed back through every fork. A fork (--fork-session) sets it on
+	// the assistant records it copies; /branch on every record.
+	RequestSessionID string `json:"requestSessionId,omitempty"`
+	// ForkedFrom is set by /branch on every record it copies: the session it was branched from.
+	ForkedFrom *ForkOrigin `json:"forkedFrom,omitempty"`
+}
+
+// ForkOrigin is where a /branch copy of a record came from.
+type ForkOrigin struct {
+	SessionID   string `json:"sessionId,omitempty"`
+	MessageUUID string `json:"messageUuid,omitempty"`
 }
 
 type Record struct {

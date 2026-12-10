@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -72,6 +73,14 @@ var memoryShowCmd = &cobra.Command{
 	Args:         cobra.ExactArgs(1),
 	SilenceUsage: true,
 	RunE:         runMemoryShow,
+}
+
+var memoryRetireCmd = &cobra.Command{
+	Use:          "retire <memory-id>",
+	Short:        "Retire an approved memory that is wrong or obsolete, without naming a replacement",
+	Args:         cobra.ExactArgs(1),
+	SilenceUsage: true,
+	RunE:         runMemoryRetire,
 }
 
 var memoryEvaluationsCmd = &cobra.Command{
@@ -160,7 +169,25 @@ var memoryCandidatesSupersedeCmd = &cobra.Command{
 
 var memorySkillsCmd = &cobra.Command{
 	Use:   "skills",
-	Short: "Preview and install approved memory as Agent Skills",
+	Short: "Preview, install, and list approved memory as Agent Skills",
+}
+
+var memorySkillsListCmd = &cobra.Command{
+	Use:   "list",
+	Short: "List installed memory skills and whether each is current",
+	Long: `List the Agent Skills that beacon memory skills install wrote into the project's
+.agents/skills, with the memory each came from and a status:
+
+  current     re-rendering the memory gives the installed file
+  stale       the memory exists but the file differs; reinstall with skills install --force
+  superseded  the memory was superseded; the replacement and how to install it are named
+  missing     the memory is not in this machine's memory store, such as a teammate's install
+
+Skills without Beacon provenance are skipped. The command only reads: it never writes or
+deletes a file.`,
+	Args:         cobra.NoArgs,
+	SilenceUsage: true,
+	RunE:         runMemorySkillsList,
 }
 
 var memorySkillsPreviewCmd = &cobra.Command{
@@ -198,6 +225,7 @@ func init() {
 	rootCmd.AddCommand(memoryCmd)
 	memoryCmd.AddCommand(memoryListCmd)
 	memoryCmd.AddCommand(memoryShowCmd)
+	memoryCmd.AddCommand(memoryRetireCmd)
 	memoryCmd.AddCommand(memoryEvaluationsCmd)
 	memoryCmd.AddCommand(memoryCandidatesCmd)
 	memoryCmd.AddCommand(memorySkillsCmd)
@@ -212,8 +240,9 @@ func init() {
 	memoryCandidatesCmd.AddCommand(memoryCandidatesSupersedeCmd)
 	memorySkillsCmd.AddCommand(memorySkillsPreviewCmd)
 	memorySkillsCmd.AddCommand(memorySkillsInstallCmd)
+	memorySkillsCmd.AddCommand(memorySkillsListCmd)
 
-	for _, c := range []*cobra.Command{memoryListCmd, memoryShowCmd, memoryEvaluationsRunCmd, memoryEvaluationsListCmd, memoryEvaluationsShowCmd, memoryCandidatesListCmd, memoryCandidatesShowCmd, memoryCandidatesCreateCmd, memoryCandidatesApproveCmd, memoryCandidatesRejectCmd, memoryCandidatesSupersedeCmd, memorySkillsPreviewCmd, memorySkillsInstallCmd} {
+	for _, c := range []*cobra.Command{memoryListCmd, memoryShowCmd, memoryRetireCmd, memoryEvaluationsRunCmd, memoryEvaluationsListCmd, memoryEvaluationsShowCmd, memoryCandidatesListCmd, memoryCandidatesShowCmd, memoryCandidatesCreateCmd, memoryCandidatesApproveCmd, memoryCandidatesRejectCmd, memoryCandidatesSupersedeCmd, memorySkillsPreviewCmd, memorySkillsInstallCmd, memorySkillsListCmd} {
 		c.Flags().BoolVar(&memoryOpts.userMode, "user", true, "Use per-user endpoint paths")
 		c.Flags().BoolVar(&memoryOpts.systemMode, "system", false, "Use system endpoint paths")
 		c.Flags().StringVar(&memoryOpts.logPath, "log-path", "", "Runtime JSONL log path")
@@ -248,6 +277,7 @@ func init() {
 		c.Flags().StringVar(&memoryOpts.reason, "reason", "", "Review reason recorded with the candidate")
 	}
 	memoryCandidatesSupersedeCmd.Flags().StringVar(&memoryOpts.replacement, "replacement", "", "Approved memory ID that supersedes this candidate")
+	memoryRetireCmd.Flags().StringVar(&memoryOpts.reason, "reason", "", "Reason the memory was retired")
 	memorySkillsInstallCmd.Flags().BoolVar(&memoryOpts.force, "force", false, "Overwrite an existing generated skill")
 	memoryEvaluationsRunCmd.Flags().StringVar(&memoryOpts.harness, "harness", "", "Filter traces by harness")
 	memoryEvaluationsRunCmd.Flags().StringVar(&memoryOpts.traceID, "trace", "", "Evaluate a single trace ID")
@@ -279,10 +309,19 @@ func runMemoryList(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return err
 	}
-	if memoryOpts.jsonOutput {
-		return json.NewEncoder(cmd.OutOrStdout()).Encode(memories)
+	project, err := learning.ResolveProject(memoryOpts.projectPath)
+	if err != nil {
+		return err
 	}
-	for _, memory := range memories {
+	reviewed := learning.ReviewMemories(memories, project)
+	if memoryOpts.jsonOutput {
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(reviewed)
+	}
+	for _, memory := range reviewed {
+		if memory.Review != nil {
+			fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\t%s\n", memory.ID, memory.Kind, memory.Title, memory.Review.Status)
+			continue
+		}
 		fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\t%s\n", memory.ID, memory.Kind, memory.Title)
 	}
 	return nil
@@ -301,24 +340,60 @@ func runMemoryShow(cmd *cobra.Command, args []string) error {
 	if memory.SupersededBy != "" {
 		return fmt.Errorf("memory %s was superseded by %s: run beacon memory show %s", memory.ID, memory.SupersededBy, memory.SupersededBy)
 	}
-	if memoryOpts.jsonOutput {
-		return json.NewEncoder(cmd.OutOrStdout()).Encode(memory)
+	// A retired memory likewise fails, with --json too, so nothing reads an exit 0 as a lesson to
+	// apply; the error gives the reason it was taken out of use when one was recorded.
+	if memory.RetiredAt != "" {
+		if memory.RetiredReason != "" {
+			return fmt.Errorf("memory %s was retired: %s", memory.ID, memory.RetiredReason)
+		}
+		return fmt.Errorf("memory %s was retired", memory.ID)
 	}
-	fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\n", memory.ID, memory.Kind)
-	fmt.Fprintln(cmd.OutOrStdout(), memory.Title)
-	if memory.Applicability != "" {
-		fmt.Fprintln(cmd.OutOrStdout(), "Applies "+memory.Applicability)
+	project, err := learning.ResolveProject(memoryOpts.projectPath)
+	if err != nil {
+		return err
+	}
+	reviewed := learning.ReviewMemory(memory, project)
+	if memoryOpts.jsonOutput {
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(reviewed)
+	}
+	fmt.Fprintf(cmd.OutOrStdout(), "%s\t%s\n", reviewed.ID, reviewed.Kind)
+	if reviewed.Review != nil {
+		fmt.Fprintln(cmd.OutOrStdout(), "Review "+reviewed.Review.Status)
+		fmt.Fprintln(cmd.OutOrStdout(), "Missing paths:")
+		for _, path := range reviewed.Review.MissingPaths {
+			fmt.Fprintln(cmd.OutOrStdout(), "  "+path)
+		}
+	}
+	fmt.Fprintln(cmd.OutOrStdout(), reviewed.Title)
+	if reviewed.Applicability != "" {
+		fmt.Fprintln(cmd.OutOrStdout(), "Applies "+reviewed.Applicability)
 	}
 	fmt.Fprintln(cmd.OutOrStdout())
-	fmt.Fprintln(cmd.OutOrStdout(), memory.Body)
-	for _, evidence := range memory.Evidence {
+	fmt.Fprintln(cmd.OutOrStdout(), reviewed.Body)
+	for _, evidence := range reviewed.Evidence {
 		fmt.Fprintf(cmd.OutOrStdout(), "\nTrace %s", evidence.TraceID)
 		if evidence.Summary != "" {
 			fmt.Fprintf(cmd.OutOrStdout(), ": %s", evidence.Summary)
 		}
 	}
-	if len(memory.Evidence) > 0 {
+	if len(reviewed.Evidence) > 0 {
 		fmt.Fprintln(cmd.OutOrStdout())
+	}
+	return nil
+}
+
+func runMemoryRetire(cmd *cobra.Command, args []string) error {
+	memory, err := learning.RetireMemory(memoryStore(), args[0], memoryOpts.reason)
+	if err != nil {
+		return err
+	}
+	if memoryOpts.jsonOutput {
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(memory)
+	}
+	if memory.RetiredReason != "" {
+		fmt.Fprintf(cmd.OutOrStdout(), "Retired %s: %s\n", memory.ID, memory.RetiredReason)
+	} else {
+		fmt.Fprintf(cmd.OutOrStdout(), "Retired %s\n", memory.ID)
 	}
 	return nil
 }
@@ -609,6 +684,95 @@ func runMemorySkillsInstall(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Fprintf(cmd.OutOrStdout(), "Installed %s\n", result.Path)
 	return nil
+}
+
+func runMemorySkillsList(cmd *cobra.Command, args []string) error {
+	projectPath, err := memorySkillsListProjectPath()
+	if err != nil {
+		return err
+	}
+	skills, err := learning.ListInstalledSkills(memoryStore(), projectPath)
+	if err != nil {
+		return err
+	}
+	if memoryOpts.jsonOutput {
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(skills)
+	}
+	var b strings.Builder
+	if len(skills) == 0 {
+		fmt.Fprintf(&b, "No Beacon memory skills installed in %s\n", projectPath)
+	}
+	for _, skill := range skills {
+		path := skill.Path
+		if rel, err := filepath.Rel(projectPath, skill.Path); err == nil {
+			path = rel
+		}
+		fmt.Fprintf(&b, "%s\t%s\t%s\n", skill.Status, skill.MemoryID, path)
+		switch skill.Status {
+		case learning.SkillStatusStale:
+			reinstall := memorySkillsReinstallCommand(skill.CandidateID, projectPath)
+			if skill.ExpectedSlug != "" {
+				fmt.Fprintf(&b, "  skills install writes this memory to %s, not %s: remove %s, then run: %s\n",
+					filepath.Join(".agents", "skills", skill.ExpectedSlug), filepath.Dir(path), filepath.Dir(path), reinstall)
+			} else {
+				fmt.Fprintf(&b, "  reinstall: %s\n", reinstall)
+			}
+		case learning.SkillStatusSuperseded:
+			switch {
+			case skill.ReplacementCandidateID == "":
+				fmt.Fprintf(&b, "  superseded by %s\n", skill.SupersededBy)
+			case skill.ReplacementSlug == skill.Slug:
+				fmt.Fprintf(&b, "  superseded by %s; replace it: %s\n", skill.SupersededBy,
+					memorySkillsReinstallCommand(skill.ReplacementCandidateID, projectPath))
+			default:
+				fmt.Fprintf(&b, "  superseded by %s; run: %s, then remove %s\n", skill.SupersededBy,
+					memorySkillsReinstallCommand(skill.ReplacementCandidateID, projectPath), filepath.Dir(path))
+			}
+		case learning.SkillStatusRetired:
+			if skill.RetiredReason != "" {
+				fmt.Fprintf(&b, "  retired: %s; remove %s\n", skill.RetiredReason, filepath.Dir(path))
+			} else {
+				fmt.Fprintf(&b, "  retired; remove %s\n", filepath.Dir(path))
+			}
+		case learning.SkillStatusMissing:
+			b.WriteString("  not in this machine's memory store\n")
+		}
+	}
+	_, err = io.WriteString(cmd.OutOrStdout(), b.String())
+	return err
+}
+
+// memorySkillsListProjectPath is the project skills list reads. An explicit --project is
+// used as given, as skills install writes to it, so a skill installed into a subdirectory
+// of a repository is listed from that subdirectory. Without --project it is the working
+// directory's repository root, as for the other memory commands.
+func memorySkillsListProjectPath() (string, error) {
+	if strings.TrimSpace(memoryOpts.projectPath) != "" {
+		abs, err := filepath.Abs(memoryOpts.projectPath)
+		if err != nil {
+			return "", err
+		}
+		return filepath.Clean(abs), nil
+	}
+	project, err := learning.ResolveProject("")
+	if err != nil {
+		return "", err
+	}
+	return project.Path, nil
+}
+
+// memorySkillsReinstallCommand is the skills install command that rewrites a listed skill:
+// it names the project and the memory store the list read, so it writes the file that was
+// listed from the memory it was compared with.
+func memorySkillsReinstallCommand(candidateID, projectPath string) string {
+	args := []string{"beacon", "memory", "skills", "install", candidateID, "--project", projectPath}
+	if !memoryUserMode() {
+		args = append(args, "--system")
+	}
+	if strings.TrimSpace(memoryOpts.logPath) != "" {
+		args = append(args, "--log-path", memoryOpts.logPath)
+	}
+	return shellCommand(append(args, "--force")...)
 }
 
 // selectedEvaluationInputs picks the traces to evaluate. Each trace is scoped to its

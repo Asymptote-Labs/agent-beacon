@@ -1,0 +1,73 @@
+---
+title: "beacon endpoint proxy"
+description: "Turn beacon-netd, Beacon's network proxy for AI chat apps such as Claude and ChatGPT, on and off, and choose the apps it records."
+---
+
+## Proxy command
+
+Use `beacon endpoint proxy` to run `beacon-netd`, which records chats in AI chat apps on a Mac or a Windows PC from the apps' own traffic: Claude in the desktop app and on claude.ai, and ChatGPT in the desktop app and on chatgpt.com. See [AI chat apps (network proxy)](/runtimes/network-proxy) for what it records and how. macOS and Windows (x64, from the MSI), system installs only; Linux is not supported.
+
+On Windows, run the commands that change something (`enable`, `disable`) from an elevated shell, without `sudo`.
+
+```bash title="Command syntax"
+beacon endpoint proxy [command] --system
+```
+
+## beacon endpoint proxy enable
+
+Creates `beacon-netd`'s certificate authority for the chosen apps' hosts and trusts it in the System keychain for TLS, installs and starts `beacon-netd` as a system service, and points the automatic proxy configuration of every enabled network service at it.
+
+On Windows it trusts the certificate authority in the LocalMachine Root store, runs `beacon-netd` as the `BeaconNetd` service, and sets a machine-wide proxy auto-configuration that every account uses (`ProxySettingsPerUser` 0), including accounts not signed in now, overriding their own proxy settings while it is enabled. It refuses when the machine or any signed-in account already uses a proxy or a PAC file, or group policy already sets a machine-wide proxy configuration. See [On Windows](/runtimes/network-proxy#on-windows).
+
+```bash
+sudo beacon endpoint proxy enable --system
+```
+
+It lists the apps it will record and the hosts it will decrypt, explains what it will change, and asks for confirmation on a terminal. Without one, it needs `--yes`. It refuses a network service that already uses a proxy and then changes nothing. A failure partway undoes what was done. Running it again on a machine where `beacon-netd` is enabled restores trust and proxy settings that were lost, and keeps what it first recorded about each network service.
+
+`--apps` chooses the apps. Without it, a first enable records Claude and ChatGPT, and enabling again keeps the apps already recorded. Any other app is recorded only when `--apps` names it; there is no "all". Enabling again with other apps makes a certificate authority for their hosts, restarts `beacon-netd` with it, and then removes the old one.
+
+```bash
+sudo beacon endpoint proxy enable --system --apps claude
+sudo beacon endpoint proxy enable --system --apps claude,chatgpt,granola
+sudo beacon endpoint proxy enable --system --apps claude,chatgpt,perplexity,gemini
+```
+
+Quit and reopen the apps and your browsers afterwards.
+
+| Flag | Meaning |
+|------|---------|
+| `--system` | Required: `beacon-netd` runs only with a system install |
+| `--apps` | The apps to record, comma-separated. See `beacon endpoint proxy apps` for the names |
+| `--yes` | Enable without asking for confirmation |
+| `--json` | Print the result as JSON: the certificate authority and the network services attached and skipped |
+
+## beacon endpoint proxy disable
+
+Puts back each network service's proxy configuration as `enable` found it (on Windows, the machine-wide settings and the `ProxySettingsPerUser` policy value), stops and removes `beacon-netd`, and removes the certificate authority and the trust in it. A network service whose proxy configuration someone changed since is left alone.
+
+```bash
+sudo beacon endpoint proxy disable --system
+```
+
+## beacon endpoint proxy status
+
+Shows whether `beacon-netd` is running and answering, which apps it records, whether its certificate authority is trusted and until when, and which network services use it. It changes nothing and needs no `sudo`.
+
+```bash
+beacon endpoint proxy status --system [--json]
+```
+
+## beacon endpoint proxy apps
+
+Lists the apps `beacon-netd` can record: for each, its `--apps` name, what is recorded, the hosts decrypted for it, whether `enable` records it by default, and whether this machine records it. It changes nothing and needs no `sudo`.
+
+```bash
+beacon endpoint proxy apps [--json]
+```
+
+## Install, repair and upgrades
+
+`beacon endpoint install`, `repair` and package upgrades keep an enabled `beacon-netd`'s settings and service current and restart it in place. They never enable it, and never change trust or proxy settings. `beacon endpoint uninstall` disables it.
+
+On Windows, an MSI upgrade stops and removes the `BeaconNetd` service so it can replace `beacon-netd.exe`, and the install step that follows registers and starts it again; `beacon-netd` stays enabled, with its trust, proxy settings and apps. Removing the MSI disables it.

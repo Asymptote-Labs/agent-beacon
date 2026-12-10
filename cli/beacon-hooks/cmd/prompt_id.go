@@ -34,6 +34,11 @@ func applyPromptID(fields, input map[string]interface{}) {
 			return
 		}
 	}
+	// Kimi Code's turn_id is a counter every agent starts at 0, the main agent and each subagent
+	// alike, and it never reaches the prompt's own event, so it names no one prompt of a session.
+	if platformFlag == kimiPlatform {
+		return
+	}
 	id := asymptoteobserve.PromptIDFrom(input)
 	if id == "" && platformFlag == "claude" && claudeTurnScopedHook(input) {
 		id = claudeTranscriptPromptID(getFirstStr(input, "transcript_path", "transcriptPath"))

@@ -190,6 +190,9 @@ func runHandoffExport(cmd *cobra.Command, args []string) error {
 	if handoffOpts.print && strings.TrimSpace(handoffOpts.outputDir) != "" {
 		return fmt.Errorf("--print and --output-dir cannot be combined")
 	}
+	if handoffOpts.print && handoffOpts.jsonOutput {
+		return fmt.Errorf("--print and --json cannot be combined")
+	}
 	brief, err := loadHandoffBrief(args[0])
 	if err != nil {
 		return err

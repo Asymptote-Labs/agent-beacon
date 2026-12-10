@@ -256,6 +256,11 @@ func newPolicyCandidate(input map[string]interface{}, sessionID string) policyCa
 	}
 
 	fields := sessionFields(sessionID, input)
+	if platformFlag == crushPlatform {
+		toolFields, action := crushPolicyFields(toolName, toolInput, getFirstStr(input, "cwd"))
+		mergeMap(fields, toolFields)
+		return policyCandidate{action: action, category: categoryForAction(action), fields: fields}
+	}
 	for key, value := range toolFields(toolName, toolInput) {
 		fields[key] = value
 	}
@@ -390,8 +395,14 @@ func policyDenyFor(reason string, phase policycontract.Phase) *policyDenial {
 	if platformFlag == cortexPlatform {
 		return cortexPolicyDenial(reason, phase)
 	}
+	if platformFlag == vibePlatform {
+		return vibePolicyDenial(reason, phase)
+	}
 	if platformFlag == auggiePlatform {
 		return auggiePolicyDenial(reason, phase)
+	}
+	if platformFlag == crushPlatform {
+		return crushPolicyDenial(reason, phase)
 	}
 	if response := policyDenyResponse(reason, phase); response != nil {
 		return &policyDenial{response: response}

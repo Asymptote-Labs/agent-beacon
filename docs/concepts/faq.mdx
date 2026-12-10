@@ -79,6 +79,10 @@ approvals, or file edits.
 
 Beacon uses the runtime's native hook points. It does not replace the model,
 proxy all traffic, or require a hosted service for normal local hook execution.
+The one exception is opt-in: on a Mac, [`beacon-netd`](/runtimes/network-proxy)
+reads chats in the Claude and ChatGPT desktop apps, claude.ai and chatgpt.com from the apps' own
+traffic, because those apps have no hooks. It decrypts only the chosen apps' hosts,
+and every other site connects directly.
 
 ### Can open-source Beacon forward logs through AWS S3?
 
