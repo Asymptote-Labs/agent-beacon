@@ -630,13 +630,16 @@ func writtenByEnable(prior PriorValue, cur regValue) bool {
 	switch {
 	case prior.Key == connectionsKey:
 		// Every field Enable wrote, not just the PAC URL: Internet Options keeps the script URL
-		// when its box is cleared, so a proxy server set since still names the PAC file.
+		// when its box is cleared, so a proxy server set since still names the PAC file. Windows
+		// sets automatic detection again on its own when it rewrites the value (the counter moves
+		// on too), so that flag is not a sign anyone changed it.
 		c, err := decodeConnectionSettings(cur.Data)
 		if cur.Type != regBinary || err != nil {
 			return false
 		}
 		wrote := pacConnection(prior)
-		return c.Flags == wrote.Flags && c.Proxy == wrote.Proxy && c.Bypass == wrote.Bypass && c.AutoURL == wrote.AutoURL
+		return c.Flags&^proxyTypeAutoDetect == wrote.Flags&^proxyTypeAutoDetect &&
+			c.Proxy == wrote.Proxy && c.Bypass == wrote.Bypass && c.AutoURL == wrote.AutoURL
 	case prior.Name == autoConfigURL:
 		return stringOf(cur.Type, cur.Data) == PACURL()
 	case prior.Name == perUserValue:

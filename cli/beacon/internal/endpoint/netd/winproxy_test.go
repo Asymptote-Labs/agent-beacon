@@ -799,6 +799,32 @@ func TestWindowsDisableWithAConnectionAddedSince(t *testing.T) {
 	}
 }
 
+// On a PC with no connection settings yet (as on the CI runner), Windows rewrites the values Enable
+// wrote, turning automatic detection back on and moving the counter on. They are still Enable's,
+// so Disable removes them and the registry is as it was.
+func TestWindowsDisableAfterWindowsRewroteTheSettings(t *testing.T) {
+	f := newWinFixture(t)
+	delete(f.reg.keys[connectionsKey], defaultConnection)
+	delete(f.reg.keys[connectionsKey], savedLegacy)
+	before := f.reg.dump()
+	f.enable(t)
+	for _, name := range []string{defaultConnection, savedLegacy} {
+		c, err := decodeConnectionSettings(f.reg.keys[connectionsKey][name].Data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Counter++
+		c.Flags |= proxyTypeAutoDetect
+		f.reg.keys[connectionsKey][name] = regValue{Type: regBinary, Data: c.encode()}
+	}
+	if err := Disable(); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.reg.dump(); got != before {
+		t.Fatalf("registry:\n%s\nwant:\n%s", got, before)
+	}
+}
+
 // A dial-up or VPN connection an administrator gives its own proxy after Enable is theirs: Disable,
 // which still finds the policy and LAN settings Enable's, puts those back and leaves that
 // connection as the administrator set it.
