@@ -1,0 +1,25 @@
+{
+  "enabled_at": "2026-12-01T09:30:00Z",
+  "ca": {
+    "cert": "{{DIR}}/ca/ca.pem",
+    "sha1": "0123456789ABCDEF0123456789ABCDEF01234567",
+    "sha256": "AB",
+    "not_after": "2028-12-08T00:00:00Z"
+  },
+  "apps": [
+    "claude",
+    "chatgpt"
+  ],
+  "services": {
+    "Thunderbolt Bridge": {
+      "enabled": false
+    },
+    "Wi-Fi": {
+      "url": "http://wpad.example/old.pac",
+      "enabled": true
+    }
+  },
+  "skipped": [
+    "VPN"
+  ]
+}
