@@ -3868,10 +3868,12 @@ function conversationHumanize(name) {
   return phrase[0].toUpperCase() + phrase.slice(1);
 }
 
-// conversationTitle names a connector the way its product is named: google_drive reads "Google Drive".
+// conversationTitle names a connector the way its product is named: google_drive reads "Google
+// Drive", and a name already cased (GitHub) keeps its case.
 function conversationTitle(name) {
-  return conversationHumanize(name)
-    .split(" ")
+  return String(name || "")
+    .split(/[\s_-]+/)
+    .filter(Boolean)
     .map((word) => word[0].toUpperCase() + word.slice(1))
     .join(" ");
 }

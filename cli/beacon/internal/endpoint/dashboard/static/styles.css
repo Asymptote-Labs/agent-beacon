@@ -3937,6 +3937,8 @@ pre {
 .convo-side {
   position: sticky;
   top: 1.5rem;
+  max-height: calc(100vh - 3rem);
+  overflow-y: auto;
   display: grid;
   gap: 1.15rem;
   border: 1px solid rgba(17, 24, 39, 0.1);
@@ -4251,6 +4253,7 @@ pre {
 
   .convo-side {
     position: static;
+    max-height: none;
   }
 
   .convo-thread,
