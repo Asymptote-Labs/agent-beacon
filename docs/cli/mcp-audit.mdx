@@ -1,0 +1,20 @@
+---
+title: "mcp audit"
+description: "Compare configured MCP servers with observed local tool usage"
+---
+
+```sh
+beacon mcp audit
+beacon mcp audit --since 7d --unused
+beacon mcp audit --since 2026-06-15 --json
+```
+
+The audit scans MCP configuration for the current user and project, then reads the local runtime log and its retained archives. It matches usage by agent and server name. Usage can come from any project in the local log, so a call does not prove which config file supplied the server. Servers observed in the log but absent from the current config scan appear separately.
+
+`--since` defaults to `30d`. It accepts durations such as `24h` and `7d`, a date at local midnight, or an RFC3339 timestamp. Calls are included by their recorded start time when available. For terminal-only calls, the report uses the result event time.
+
+`--unused` lists configured servers with no observed calls when the agent had other telemetry in the window. Servers with no agent telemetry or ambiguous activity don’t appear in that list. Each entry includes a config file and key path (shown using [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901) notation, including for TOML and YAML). The audit does not edit config, start or contact servers, or show tool arguments and results.
+
+Failure rates use calls with known outcomes. Calls without a reliable outcome still contribute to the call count. Latency percentiles appear only when the log contains explicit MCP call durations; `n` is the number of samples. An empty log or rotated-out events can’t prove a server never ran. Tool stats cover observed tools only, since the inventory does not list every tool a server exposes.
+
+Use `--log-path` to read a specific runtime JSONL log or `--system` to select the system endpoint log. For security and package checks, see [`beacon intel`](/cli/intel) and [`beacon packages installed`](/cli/packages).

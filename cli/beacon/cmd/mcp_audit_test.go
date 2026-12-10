@@ -1,0 +1,56 @@
+package cmd
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/mcpaudit"
+)
+
+func TestMCPAuditCommand(t *testing.T) {
+	home, project := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Chdir(project)
+	configPath := filepath.Join(project, ".cursor", "mcp.json")
+	if err := os.Mkdir(filepath.Dir(configPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, []byte(`{"mcpServers":{"github":{"command":"test","args":["config-value-not-for-output"]},"linear":{"command":"test"}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(project, "runtime.jsonl")
+	log := `{"timestamp":"` + time.Now().UTC().Format(time.RFC3339) + `","event":{"action":"mcp.tool_invoked"},"harness":{"name":"cursor"},"mcp":{"server":"github","tool":"get_issue"},"gen_ai":{"tool":{"call":{"arguments":"payload-not-for-output"}}}}` + "\n"
+	if err := os.WriteFile(logPath, []byte(log), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(options ...string) string {
+		t.Helper()
+		var out bytes.Buffer
+		cmd := newMCPAuditCmd()
+		cmd.SetOut(&out)
+		cmd.SetArgs(append([]string{"--log-path", logPath}, options...))
+		if err := cmd.Execute(); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(out.String(), "not-for-output") {
+			t.Fatalf("private value in output: %s", &out)
+		}
+		return out.String()
+	}
+	var report mcpaudit.Report
+	if err := json.Unmarshal([]byte(run("--json")), &report); err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Servers) != 2 || report.Servers[0].Status != mcpaudit.Used || report.Servers[0].Calls != 1 || report.Servers[1].Status != mcpaudit.NoCalls {
+		t.Fatalf("report: %+v", report)
+	}
+	if table := run("--unused"); !strings.Contains(table, "linear") || !strings.Contains(table, "/mcpServers/linear") || strings.Contains(table, "github") {
+		t.Fatalf("unused table: %s", table)
+	}
+}
