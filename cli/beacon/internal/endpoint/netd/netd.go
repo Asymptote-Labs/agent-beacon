@@ -74,6 +74,9 @@ func Spec() service.ForwarderSpec {
 		WindowsService: WindowsService,
 		Description:    "Beacon network proxy (beacon-netd)",
 		Sockets:        []service.LaunchdSocket{{Name: socketName, Address: "127.0.0.1", Port: Port}},
+		// The machine's proxy settings point at the daemon, and until it starts apps connect
+		// directly, unrecorded: no delay after boot.
+		NoDelayedStart: true,
 	}
 }
 

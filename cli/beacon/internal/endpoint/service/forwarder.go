@@ -67,6 +67,10 @@ type ForwarderSpec struct {
 	// account can share it; unlike launchd's socket, the port is not held while the service
 	// restarts.
 	Sockets []LaunchdSocket
+	// NoDelayedStart registers the Windows service to start automatically at boot without the
+	// delay every other Beacon service takes. beacon-netd needs it: the machine's proxy settings
+	// point at it, and until it starts apps connect directly and nothing is recorded.
+	NoDelayedStart bool
 }
 
 // LaunchdSocket is one entry of a launchd job's Sockets: a TCP listener on one address.
@@ -114,6 +118,8 @@ func (m ForwarderManager) scmService(program, configPath string) scmService {
 		Args:        append([]string{"--config", configPath}, spec.Args...),
 		Env:         spec.Env,
 		OwnsEnv:     true,
+		// Zero for every spec but beacon-netd's, so their registrations are unchanged.
+		NoDelayedStart: spec.NoDelayedStart,
 	}
 }
 
