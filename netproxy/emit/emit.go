@@ -223,7 +223,16 @@ func PromptEvent(src adapter.Source, p adapter.Prompt) obs.Event {
 	ev.Prompt.Text = text
 	ev.Content = obs.RetainedContent(text, obs.DefaultStringLimit)
 	ev.GenAI.Input = &obs.GenAIInputInfo{Messages: obs.TextInputMessages(text)}
+	ev.Meeting = meetingInfo(p.Meeting)
 	return ev
+}
+
+// meetingInfo is the event's meeting block, or nil for a turn about no meeting.
+func meetingInfo(m *adapter.Meeting) *obs.MeetingInfo {
+	if m == nil {
+		return nil
+	}
+	return &obs.MeetingInfo{ID: m.ID, Title: m.Title, Start: m.Start, Participants: m.Participants}
 }
 
 // ReplyEvents are the events for a finished reply, in order: what the app showed of the model's
@@ -248,7 +257,11 @@ func ReplyEvents(src adapter.Source, r adapter.Reply) []obs.Event {
 	ev := base(src, "agent.response.completed", "agent", r.Conversation, r.Prompt, r.Model, r.Time)
 	ev.GenAI.Output = &obs.GenAIOutputInfo{Messages: obs.TextOutputMessages(r.Text)}
 	ev.GenAI.Response = &obs.GenAIResponseInfo{ID: r.ID, Model: r.Model}
-	return append(out, ev)
+	out = append(out, ev)
+	for i := range out {
+		out[i].Meeting = meetingInfo(r.Meeting)
+	}
+	return out
 }
 
 // systemEvent is the base of Beacon's own events about the proxy: about an app's connection rather

@@ -199,7 +199,7 @@ var traceHarnesses = map[string]bool{
 	"claude_code": true, "claude_cowork": true, "claude_desktop": true, "claude_web": true, "cline": true, "codex_cli": true, "codex_desktop": true,
 	"copilot_cli": true, "cortex_code": true, "crush": true, "cursor": true, "deepseek_harness": true, "devin": true, "devin-cli": true,
 	"devin-desktop": true, "factory": true, "gemini_cli": true, "goose": true, "grok": true,
-	"amp": true, "grok_bot": true, "harness2": true, "hermes": true, "junie_cli": true, "kimi_code": true, "kilo_code": true, "kiro": true,
+	"amp": true, "granola": true, "grok_bot": true, "harness2": true, "hermes": true, "junie_cli": true, "kimi_code": true, "kilo_code": true, "kiro": true,
 	"mistral_vibe": true, "muse_code": true, "omo_senpi": true, "omp": true, "openclaw_gateway": true, "opencode": true,
 	"gemini_web": true, "openhands": true, "perplexity_web": true, "pi_cli": true, "prime_agent": true, "qwen_code": true, "vercel_fx": true,
 	"vscode_copilot": true, "warp": true, "zed_agent": true,

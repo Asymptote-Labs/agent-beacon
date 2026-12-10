@@ -166,6 +166,7 @@ var usageExpectation = map[string]struct {
 	// The desktop apps, read by beacon-netd from the same chat traffic as the sites.
 	"claude_desktop":  {ExpectNone, "the claude.ai chat stream carries no token counts"},
 	"chatgpt_desktop": {ExpectNone, "the chat stream reports no token counts"},
+	"granola":         {ExpectNone, "the answer stream reports no token counts"},
 	"openhands":       {ExpectNone, "hook payloads carry no token counts"},
 	"kiro":            {ExpectNone, "hook payloads carry no token counts"},
 	// Kimi Code assembles each hook payload from a fixed envelope plus per-event fields, and no

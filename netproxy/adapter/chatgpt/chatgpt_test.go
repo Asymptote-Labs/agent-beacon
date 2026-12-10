@@ -420,3 +420,22 @@ func TestAnErrorAnswerReportsNoReply(t *testing.T) {
 		t.Fatal("unreachable")
 	}
 }
+
+// A send request too large for the gate is read from its pieces when the reply starts.
+func TestARequestTooLargeForTheGateIsReadFromItsPieces(t *testing.T) {
+	f := newFixture(nil)
+	flow := f.a.Open(f.exchange(http.MethodPost, sendURL, "501", safari))
+	req := chatgptfake.SendRequest(basic)
+	for len(req) > 0 {
+		n := min(100, len(req))
+		flow.RequestBody(req[:n])
+		req = req[n:]
+	}
+	flow.Response(&http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}})
+	flow.ResponseBody([]byte(chatgptfake.Stream(basic)))
+	flow.Close(nil)
+	prompts, replies, _ := f.sink.snapshot()
+	if len(prompts) != 1 || len(replies) != 1 || replies[0].Text != basic.Answer {
+		t.Fatalf("prompts %+v replies %+v", prompts, replies)
+	}
+}

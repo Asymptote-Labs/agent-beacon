@@ -118,6 +118,10 @@ Regenerate with `beacon rules fields --markdown > spec/threat-rules/FIELDS.md`.
 | `e.mcp.server` | string |
 | `e.mcp.session.id` | string |
 | `e.mcp.tool` | string |
+| `e.meeting.id` | string |
+| `e.meeting.participants` | list(string) |
+| `e.meeting.start` | string |
+| `e.meeting.title` | string |
 | `e.message` | string |
 | `e.model` | string |
 | `e.network.protocol.name` | string |
