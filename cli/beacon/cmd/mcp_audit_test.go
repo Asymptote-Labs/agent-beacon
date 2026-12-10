@@ -12,12 +12,12 @@ import (
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/mcpaudit"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 )
 
 func TestMCPAuditCommand(t *testing.T) {
 	home, project := t.TempDir(), t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("USERPROFILE", home)
+	testenv.SetHome(t, home)
 	t.Chdir(project)
 	configPath := filepath.Join(project, ".cursor", "mcp.json")
 	if err := os.Mkdir(filepath.Dir(configPath), 0700); err != nil {
