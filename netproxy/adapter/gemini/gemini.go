@@ -250,8 +250,11 @@ type channel struct {
 	seen      time.Time
 	// nextMsg is the WebChannel id of the first message not yet read: an uplink's messages are
 	// numbered from its ofs, and a client resends a failed uplink at the same ofs, so a message
-	// below nextMsg was already read and is not recorded again.
+	// below nextMsg was already read and is not recorded again. The numbering belongs to one
+	// WebChannel, named by its SID (the handshake that opens one has none yet), so a new
+	// WebChannel on the same key starts it again.
 	nextMsg int
+	sid     string
 }
 
 // turnPrompt is a prompt an uplink carried, waiting for the reply that names its turn.
@@ -417,9 +420,17 @@ func (f *uplinkFlow) read(body []byte, decide bool) *http.Response {
 			}
 		}
 		id := ofs + fd.n
+		sid := f.x.Request.URL.Query().Get("SID")
 		f.a.locked(func() pending {
 			ch, out := f.a.channel(f.key)
 			if numbered {
+				switch {
+				case sid == "" && ch.sid != "", sid != "" && ch.sid != "" && sid != ch.sid:
+					// A new WebChannel on this key: its handshake, or an uplink of another SID.
+					ch.sid, ch.nextMsg = sid, 0
+				case sid != "" && ch.sid == "":
+					ch.sid = sid // the WebChannel the handshake opened has its SID
+				}
 				if id < ch.nextMsg {
 					return out // a resend of a prompt already read; the policy still saw it
 				}

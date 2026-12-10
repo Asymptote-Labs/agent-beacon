@@ -80,7 +80,13 @@ const session = "?VER=8&gsessionid=gs-1&SID=sid-1&RID=1&AID=0"
 // uplink sends one uplink body on a channel.
 func uplink(t *testing.T, a *Adapter, uid, body string) *http.Response {
 	t.Helper()
-	f := a.Open(exchange(10, http.MethodPost, ChannelHost, ChannelPath+session, uid))
+	return uplinkOn(t, a, uid, session, body)
+}
+
+// uplinkOn sends one uplink body with the given query.
+func uplinkOn(t *testing.T, a *Adapter, uid, query, body string) *http.Response {
+	t.Helper()
+	f := a.Open(exchange(10, http.MethodPost, ChannelHost, ChannelPath+query, uid))
 	gate, ok := f.(proxy.Gate)
 	if !ok {
 		t.Fatal("an uplink is not a gate")
@@ -97,7 +103,13 @@ func uplink(t *testing.T, a *Adapter, uid, body string) *http.Response {
 // downlink opens a downlink and returns a function that streams body through it and closes it.
 func downlink(t *testing.T, a *Adapter, uid, encoding string) func(body []byte, err error) {
 	t.Helper()
-	f := a.Open(exchange(11, http.MethodGet, ChannelHost, ChannelPath+session+"&TYPE=xmlhttp", uid))
+	return downlinkOn(t, a, uid, encoding, session)
+}
+
+// downlinkOn opens a downlink with the given query.
+func downlinkOn(t *testing.T, a *Adapter, uid, encoding, query string) func(body []byte, err error) {
+	t.Helper()
+	f := a.Open(exchange(11, http.MethodGet, ChannelHost, ChannelPath+query+"&TYPE=xmlhttp", uid))
 	if f == nil {
 		t.Fatal("the downlink is not read")
 	}
@@ -170,6 +182,27 @@ func TestAResentUplinkRecordsItsPromptOnce(t *testing.T) {
 	stream([]byte(geminifake.Downlink(lisbon)), nil)
 	s.settle(t, 1)
 	if len(s.prompts) != 1 || len(s.replies) != 1 || s.prompts[0].ID != "r_2222" {
+		t.Fatalf("prompts %+v replies %+v", s.prompts, s.replies)
+	}
+}
+
+// A new WebChannel on the same gsessionid numbers its messages from 0 again; its prompt is not
+// mistaken for a resend of the last WebChannel's, while a resend within one still is.
+func TestANewChannelOnTheSameSessionNumbersItsMessagesAgain(t *testing.T) {
+	s := &sink{}
+	a := New(Config{Sink: s})
+	porto := lisbon
+	porto.Response, porto.Candidate, porto.Prompt, porto.Answer = "r_4444", "rc_5555", "And Porto?", "Porto is known for port wine."
+	for i, turn := range []geminifake.Turn{lisbon, porto} {
+		query := "?VER=8&gsessionid=gs-1&SID=sid-" + itoa(i+1) + "&RID=1&AID=0"
+		stream := downlinkOn(t, a, "501", "", query)
+		uplinkOn(t, a, "501", query, geminifake.ConfigBody(turn))
+		uplinkOn(t, a, "501", query, geminifake.PromptBody(turn))
+		uplinkOn(t, a, "501", query, geminifake.PromptBody(turn))
+		stream([]byte(geminifake.Downlink(turn)), nil)
+		s.settle(t, i+1)
+	}
+	if len(s.prompts) != 2 || len(s.replies) != 2 || s.prompts[1].Text != "And Porto?" || s.replies[1].Text != "Porto is known for port wine." {
 		t.Fatalf("prompts %+v replies %+v", s.prompts, s.replies)
 	}
 }
