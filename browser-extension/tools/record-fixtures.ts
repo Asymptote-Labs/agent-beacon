@@ -48,6 +48,12 @@ const SITES: Record<string, SiteConfig> = {
     // The ask stream only; anchored so /rest/sse/perplexity_ask/reconnect/<id> is not taken.
     isCompletion: (u) => /\/rest\/sse\/perplexity_ask(?:\?|$)/.test(u),
   },
+  gemini: {
+    startUrl: 'https://gemini.google.com/app',
+    // StreamGenerate is length-prefixed, not SSE, but the raw body is saved in the same
+    // .sse file; the adapter and tests call it a stream regardless of framing.
+    isCompletion: (u) => /\/assistant\.lamda\.BardFrontendService\/StreamGenerate(?:\?|$)/.test(u),
+  },
 };
 
 function arg(name: string, fallback?: string): string {

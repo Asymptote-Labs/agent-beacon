@@ -231,6 +231,7 @@
                   "runtimes/claude-web",
                   "runtimes/network-proxy",
                   "runtimes/chatgpt-web",
+                  "runtimes/gemini-web",
                   "runtimes/perplexity-web"
                 ]
               },

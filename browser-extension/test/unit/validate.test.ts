@@ -99,7 +99,7 @@ describe('parseSettingsPatch', () => {
     ['a non-boolean enabled', { enabled: 'yes' }],
     ['an unknown retention', { retention: 'everything' }],
     ['a remote endpoint', { endpoint: 'https://attacker.example/v1/logs' }],
-    ['an unknown site', { sites: { gemini_web: true } }],
+    ['an unknown site', { sites: { other_site: true } }],
     ['a non-boolean site', { sites: { claude_web: 1 } }],
     ['a non-object', 'enabled'],
     ['an array', []],
@@ -114,7 +114,7 @@ describe('parseSettingsPatch', () => {
 });
 
 describe('resolveSettings', () => {
-  // A site added since the settings were saved (perplexity_web here) takes its default.
+  // A site added since the settings were saved takes its default.
   it('falls back to defaults for stored values that no longer validate', () => {
     const s = resolveSettings({
       enabled: false,
@@ -125,7 +125,7 @@ describe('resolveSettings', () => {
     expect(s).toEqual({
       ...DEFAULT_SETTINGS,
       enabled: false,
-      sites: { claude_web: false, chatgpt_web: true, perplexity_web: true },
+      sites: { claude_web: false, chatgpt_web: true, perplexity_web: true, gemini_web: true },
     });
   });
 

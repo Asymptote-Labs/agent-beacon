@@ -105,6 +105,8 @@ export class Assembler {
           return out;
         }
         entry.parser.onChunk(event.chunk);
+        // A long-lived stream can finish several turns before it ends.
+        out.push(...(entry.parser.takeTurns?.() ?? []));
         return out;
       case 'done':
       case 'error':
@@ -173,6 +175,10 @@ export class Assembler {
     if (!entry) return;
     this.entries.delete(k);
     entry.parser.onDone();
+    // Drain turns completed before the stream closed; an unfinished final turn
+    // is still reported below through getTurn.
+    const completed = entry.parser.takeTurns?.() ?? [];
+    if (completed.length > 0) out.push(...completed);
     const hold = entry.parser.holdMs?.() ?? 0;
     if (hold > 0) {
       while (this.held.size >= this.limits.maxTotal) {

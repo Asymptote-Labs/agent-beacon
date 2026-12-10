@@ -162,6 +162,6 @@ describe('chrome self-hosted build', () => {
     const schema = JSON.parse(readFileSync(path.join(root, 'src', 'managed_schema.json'), 'utf8'));
     expect(schema.type).toBe('object');
     expect(Object.keys(schema.properties).sort()).toEqual(['enabled', 'endpoint', 'retention', 'sites']);
-    expect(Object.keys(schema.properties.sites.properties).sort()).toEqual(['chatgpt_web', 'claude_web', 'perplexity_web']);
+    expect(Object.keys(schema.properties.sites.properties).sort()).toEqual(['chatgpt_web', 'claude_web', 'gemini_web', 'perplexity_web']);
   });
 });

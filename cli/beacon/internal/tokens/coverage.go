@@ -162,6 +162,7 @@ var usageExpectation = map[string]struct {
 	"claude_web":     {ExpectNone, "no recorded claude.ai stream has carried a usage object"},
 	"chatgpt_web":    {ExpectNone, "the chat stream reports no token counts"},
 	"perplexity_web": {ExpectNone, "the answer stream reports no token counts"},
+	"gemini_web":     {ExpectNone, "the Gemini web streams report no token counts"},
 	// The desktop apps, read by beacon-netd from the same chat traffic as the sites.
 	"claude_desktop":  {ExpectNone, "the claude.ai chat stream carries no token counts"},
 	"chatgpt_desktop": {ExpectNone, "the chat stream reports no token counts"},

@@ -342,6 +342,7 @@ func TestJSONLWriterKeepsBrowserChatAnswersToTheResponseLimit(t *testing.T) {
 		{harness: "claude_web", answer: strings.Repeat("Sunny, high of 70. ", 500), limit: browserResponseStringLimit},
 		{harness: "chatgpt_web", answer: strings.Repeat("Sunny, high of 70. ", 2000), limit: browserResponseStringLimit},
 		{harness: "perplexity_web", answer: strings.Repeat("Sunny, high of 70. ", 2000), limit: browserResponseStringLimit},
+		{harness: "gemini_web", answer: strings.Repeat("Sunny, high of 70. ", 2000), limit: browserResponseStringLimit},
 		{harness: "claude_code", answer: strings.Repeat("Sunny, high of 70. ", 500), limit: asymptoteobserve.DefaultRawStringLimit, wantRawCopy: true},
 	} {
 		messages := []interface{}{map[string]interface{}{

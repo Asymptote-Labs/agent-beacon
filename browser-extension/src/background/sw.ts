@@ -4,6 +4,7 @@
 import '../adapters/claude.js'; // registers the Claude adapter (side effect)
 import '../adapters/chatgpt.js'; // registers the ChatGPT adapter (side effect)
 import '../adapters/perplexity.js'; // registers the Perplexity adapter (side effect)
+import '../adapters/gemini.js'; // registers the Gemini web adapter (side effect)
 import { ext } from '../shared/browser.js';
 import type { ChatTurn } from '../shared/types.js';
 import { getSettingsState, lockedIn, saveSettings, siteEnabled } from './settings.js';

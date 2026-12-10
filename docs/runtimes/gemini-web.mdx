@@ -1,0 +1,102 @@
+---
+title: "Gemini"
+description: "Beacon support details for gemini.google.com browser chat telemetry"
+---
+
+## Runtime overview
+
+Beacon collects Gemini chat telemetry through the optional [browser extension](/runtimes/browser-extension). Every reply on gemini.google.com becomes prompt and response events in the local runtime log, attributed to the `gemini_web` harness so it stays separate from the Gemini CLI.
+
+Support is experimental. Gemini's web protocol is private and undocumented, and it changed transport during 2026, so a change on the site can interrupt capture until the adapter is updated.
+
+## Prerequisites
+
+- The Beacon endpoint is installed and running, and the browser extension is loaded. See [Browser Extension](/runtimes/browser-extension) for both steps.
+- gemini.google.com is enabled in the extension's options page. It is enabled by default for a hand-installed copy; a fleet under Chrome policy opts in by naming `sites.gemini_web`.
+- The Gemini page is open in a tab. Accounts whose generation moved to a WebChannel that the page does not expose to an in-page hook may not be captured; see [Limits](#limits).
+
+## Collection path
+
+The extension's main-world interceptor tees Gemini's own network requests from the page. It reads two transports:
+
+- **StreamGenerate**, a `POST` to `…/assistant.lamda.BardFrontendService/StreamGenerate`, usually over `XMLHttpRequest`. The form body carries `f.req`; the prompt is `inner[0][0]`. The response is a length-prefixed stream (`)]}'`, then `<len>\n<json>` frames) whose `wrb.fr` rows carry a second JSON document with the answer.
+- **processSession**, a WebChannel to `https://geminiweb-pa.clients6.google.com/v1/processSession`. The prompt arrives on an uplink `POST`; the answer streams on a long-lived downlink `GET`. Frames are length-prefixed, and a finished reply is marked by `response_committed`.
+
+The adapter keeps the longest cumulative snapshot of `cand[1][0]`, takes the session id from `cid`, and takes the turn id from `rid`/`rcid`. It takes the model from `body[42]` when the site reports it and leaves it unset otherwise; it never maps the 16-hex model header to a guessed display name.
+
+A single processSession downlink can carry more than one reply. Each completed reply is recorded as its own turn, correlated with its uplink prompt by the WebChannel session id.
+
+The service worker posts each turn to the local collector as OTLP GenAI logs. Events carry `harness.collection_method` of `otlp` and `gen_ai.provider.name` of `gcp.gemini`.
+
+A reply whose stream is cut off before completion is still delivered, recorded as `agent.response` rather than `agent.response.completed`.
+
+## Events
+
+One Gemini reply produces:
+
+| Event | When |
+|-------|------|
+| `prompt.submitted` | The request carried prompt text |
+| `agent.response.completed` | The reply was reported complete, or the downlink marked it `response_committed` |
+| `agent.response` | The stream ended early, so the response is partial |
+
+Turns from one chat share a session id, so a conversation reads as a session in the dashboard.
+
+## Telemetry coverage
+
+| Area | Support |
+|------|---------|
+| Prompt telemetry | Supported, with full prompt text under `full` and `redacted` retention |
+| Assistant response telemetry | Supported, with the response text and, when reported, the routed model |
+| Reasoning telemetry | Not recorded. Gemini's `cand[37]` thoughts are reasoning text and are treated like Claude's thinking blocks |
+| Tool telemetry | Not available. No Gemini tool call is documented in these streams, and none is synthesized |
+| Token usage | Not available. Neither transport reports token counts in the page |
+| Cost | Not available. Gemini does not report per-reply cost to the page |
+| Command and file telemetry | Not applicable. Browser chat performs no local commands or file edits |
+| Approval telemetry | Not available. Gemini does not expose approval decisions to a page script |
+| Session lifecycle | Partial. Turns are correlated by chat id; there is no session start or stop signal |
+| Local JSONL and dashboard | Supported after events reach the collector |
+| MDM deployment | Through browser policy, not Beacon's MDM assets. The admin `sites.gemini_web` lock controls capture |
+
+## Confirm it is working
+
+Send one message on gemini.google.com, then look for the event:
+
+```bash
+grep -c '"gemini_web"' ~/.beacon/endpoint/logs/runtime.jsonl
+```
+
+To read the most recent one:
+
+```bash
+grep '"gemini_web"' ~/.beacon/endpoint/logs/runtime.jsonl | tail -1 | jq '{action: .event.action, harness: .harness.name, model, session: .session.id}'
+```
+
+On a system-mode install the log lives at `/var/log/beacon-agent/runtime.jsonl` instead, and reading it needs `sudo`.
+
+If nothing arrives, work through the [troubleshooting steps](/runtimes/browser-extension#troubleshooting) on the extension page.
+
+## Limits
+
+- **The protocol is private and has changed.** StreamGenerate and processSession are both read, but neither is documented by Google. A site change can stop capture until the adapter is updated.
+- **Some accounts may not be visible.** If Gemini moves generation into a worker that the page's XHR/fetch hook cannot see, those accounts are not captured. Beacon does not fall back to scraping the DOM.
+- **No token usage.** Nothing in either stream carries token counts, and Beacon does not estimate them.
+- **Only chat generation is read.** History reads (`batchexecute`), other Google origins, Gemini Enterprise, and Gemini inside Gmail or Docs are out of scope.
+- **Retention defaults to `full`.** Prompt and response text is retained unless you change the mode in the extension's popup. See [retained content](/runtimes/browser-extension#retained-content).
+
+## Related
+
+<Columns cols={2}>
+  <Card title="Browser Extension" icon="download" href="/runtimes/browser-extension">
+    Install, configure, and verify the extension.
+  </Card>
+  <Card title="ChatGPT" icon="message" href="/runtimes/chatgpt-web">
+    The other supported consumer chat surface with no token usage.
+  </Card>
+  <Card title="Supported agent harnesses" icon="list-check" href="/runtimes">
+    Return to the runtime support overview.
+  </Card>
+  <Card title="Retention and redaction" icon="shield" href="/security/retention-redaction">
+    How retained content is handled once it reaches the endpoint.
+  </Card>
+</Columns>
