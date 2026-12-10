@@ -19,11 +19,20 @@ type Option struct {
 // menu where the terminal cannot do raw input, and returns the index of the answer. Enter, or an
 // empty typed answer, picks the first option.
 func Choose(in io.Reader, out io.Writer, question string, options []Option) (int, error) {
+	return ChooseWithNote(in, out, question, "", options)
+}
+
+// ChooseWithNote is Choose with a dimmed line of context under the question.
+func ChooseWithNote(in io.Reader, out io.Writer, question, note string, options []Option) (int, error) {
 	if len(options) == 0 {
 		return 0, errors.New("no options to choose from")
 	}
 	color := supportsColor(out)
-	fmt.Fprintf(out, "  %s%s%s\n\n", title(color), question, reset(color))
+	fmt.Fprintf(out, "  %s%s%s\n", title(color), question, reset(color))
+	if note != "" {
+		fmt.Fprintf(out, "  %s%s%s\n", dim(color), note, reset(color))
+	}
+	fmt.Fprintln(out)
 	if tty, ok := terminalFile(in); ok {
 		rows := make([]choice, len(options))
 		for i, option := range options {

@@ -19,6 +19,7 @@ import (
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/selfupdate"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/service"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/onboarding"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/telemetry"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/updatecheck"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/version"
@@ -33,7 +34,10 @@ Beacon-hosted backend.`,
 	Version:          version.GetVersion(),
 	PersistentPreRun: startTelemetry,
 	Run: func(cmd *cobra.Command, args []string) {
-		maybePrintRootUpdateNotice(cmd)
+		if maybePrintRootUpdateNotice(cmd) {
+			// This process is the old binary; the person runs the new one.
+			return
+		}
 		printRootSplash(cmd)
 	},
 }
@@ -54,6 +58,8 @@ var (
 	rootNow                = time.Now
 	rootStartUpdateRefresh = startDetachedUpdateRefresh
 	rootDetectInstall      = selfupdate.DetectInstall
+	rootChooseUpdate       = onboarding.ChooseWithNote
+	rootRunUpdate          = runUpdateSteps
 )
 
 var beaconBanner = []string{
@@ -69,19 +75,22 @@ var beaconBanner = []string{
 // cached result of an earlier lookup, so bare `beacon` never waits on the network. When the
 // cache is older than updatecheck.CacheTTL it starts a detached `beacon version refresh` that
 // updates the cache for the next run. BEACON_UPDATE_CHECK=0 or CI turns all of it off.
-func maybePrintRootUpdateNotice(cmd *cobra.Command) {
+// It reports whether Beacon was just updated, in which case the caller stops.
+func maybePrintRootUpdateNotice(cmd *cobra.Command) bool {
 	in, inOK := cmd.InOrStdin().(*os.File)
 	out, outOK := cmd.OutOrStdout().(*os.File)
 	if !inOK || !outOK || !isTerminal(in) || !isTerminal(out) {
-		return
+		return false
 	}
-	showCachedUpdateNotice(out, shouldUseColor(out), os.Getenv)
+	return showCachedUpdateNotice(in, out, shouldUseColor(out), os.Getenv)
 }
 
-func showCachedUpdateNotice(out io.Writer, color bool, getenv func(string) string) {
+// showCachedUpdateNotice offers the update as a prompt when this install has a command that
+// updates it (Homebrew, the system package) and in is given, and otherwise draws the notice box.
+func showCachedUpdateNotice(in io.Reader, out io.Writer, color bool, getenv func(string) string) bool {
 	current := version.GetVersion()
 	if updatecheck.Disabled(getenv) || !updatecheck.CanCheckVersion(current) {
-		return
+		return false
 	}
 
 	path := updateCachePath()
@@ -90,10 +99,89 @@ func showCachedUpdateNotice(out io.Writer, color bool, getenv func(string) strin
 		_ = rootStartUpdateRefresh()
 	}
 	result := cache.Notice(current)
-	if !result.UpdateAvailable {
-		return
+	if !result.UpdateAvailable || cache.Skipped() {
+		return false
 	}
-	printRootUpdateNotice(out, result, color, rootDetectInstall())
+	install := rootDetectInstall()
+	if steps := updateSteps(install); in != nil && len(steps) > 0 {
+		return promptRootUpdate(in, out, result, adviceFor(install, "").command, steps, func() error {
+			cache.SkippedVersion = cache.LatestVersion
+			return updatecheck.SaveCache(path, cache)
+		})
+	}
+	printRootUpdateNotice(out, result, color, install)
+	return false
+}
+
+const (
+	updateNow       = 0
+	updateSkip      = 1
+	updateSkipUntil = 2
+)
+
+// promptRootUpdate asks Codex's three questions: update now, skip, or skip this release.
+// Esc and ^C skip. It reports whether the update ran and succeeded.
+func promptRootUpdate(in io.Reader, out io.Writer, result updatecheck.Result, command string, steps [][]string, skipVersion func() error) bool {
+	question := fmt.Sprintf("Update available · %s -> %s", result.CurrentVersion, result.LatestVersion)
+	choice, err := rootChooseUpdate(in, out, question, "Release notes: "+beaconCLIChangelogURL, []onboarding.Option{
+		{Label: fmt.Sprintf("Update now (runs `%s`)", command)},
+		{Label: "Skip"},
+		{Label: "Skip until next version"},
+	})
+	if err != nil {
+		choice = updateSkip
+	}
+	switch choice {
+	case updateNow:
+		fmt.Fprintln(out)
+		if err := rootRunUpdate(steps, in, out); err != nil {
+			fmt.Fprintf(out, "\nUpdate failed: %v\nRun `%s` to try again.\n\n", err, command)
+			return false
+		}
+		fmt.Fprintf(out, "\nBeacon updated to %s. Run `beacon` again to use it.\n", result.LatestVersion)
+		return true
+	case updateSkipUntil:
+		if err := skipVersion(); err != nil {
+			fmt.Fprintf(out, "Could not save the choice to skip %s: %v\n", result.LatestVersion, err)
+		}
+	}
+	fmt.Fprintln(out)
+	return false
+}
+
+// updateSteps are the commands that update this install in place, or none when nothing does.
+func updateSteps(install selfupdate.Install) [][]string {
+	switch install.Kind {
+	case selfupdate.InstallHomebrew:
+		return [][]string{{"brew", "update"}, {"brew", "upgrade", "beacon"}}
+	case selfupdate.InstallSystemPkg:
+		if runtime.GOOS == "windows" {
+			return nil
+		}
+		bin := install.BinaryPath
+		if bin == "" {
+			bin = selfupdate.SystemBeaconPath()
+		}
+		apply := []string{bin, "endpoint", "update", "--apply"}
+		if os.Geteuid() == 0 {
+			return [][]string{apply}
+		}
+		return [][]string{append([]string{"sudo"}, apply...)}
+	}
+	return nil
+}
+
+// runUpdateSteps runs each step in this terminal, so brew's progress and sudo's password
+// prompt reach the person, and stops at the first that fails.
+func runUpdateSteps(steps [][]string, in io.Reader, out io.Writer) error {
+	for _, step := range steps {
+		child := exec.Command(step[0], step[1:]...)
+		child.Stdin, child.Stdout, child.Stderr = in, out, os.Stderr
+		if err := child.Run(); err != nil {
+			return fmt.Errorf("%s: %w", strings.Join(step, " "), err)
+		}
+	}
+	return nil
 }
 
 func updateCachePath() string {

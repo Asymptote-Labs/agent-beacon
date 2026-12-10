@@ -2,8 +2,12 @@ package cmd
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/selfupdate"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/onboarding"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/updatecheck"
 )
@@ -207,7 +212,7 @@ func TestShowCachedUpdateNoticeReadsTheCacheAndRefreshesWhenStale(t *testing.T) 
 
 	run := func() string {
 		var out bytes.Buffer
-		showCachedUpdateNotice(&out, false, getenv)
+		showCachedUpdateNotice(nil, &out, false, getenv)
 		return out.String()
 	}
 
@@ -252,8 +257,138 @@ func TestShowCachedUpdateNoticeSkipsDevBuilds(t *testing.T) {
 		return nil
 	}
 	var out bytes.Buffer
-	showCachedUpdateNotice(&out, false, func(string) string { return "" })
+	showCachedUpdateNotice(nil, &out, false, func(string) string { return "" })
 	if out.Len() != 0 {
 		t.Fatalf("dev build printed %q", out.String())
+	}
+}
+
+func TestRootUpdatePrompt(t *testing.T) {
+	now := time.Date(2026, 10, 11, 12, 0, 0, 0, time.UTC)
+	setup := func(t *testing.T, choice int, chooseErr error, runErr error) (ran *[][]string, run func() (string, bool)) {
+		testenv.SetHome(t, t.TempDir())
+		restoreVersion := setVersionForTest(t, "v1.3.33")
+		t.Cleanup(restoreVersion)
+		oldNow, oldRefresh, oldDetect, oldChoose, oldRun := rootNow, rootStartUpdateRefresh, rootDetectInstall, rootChooseUpdate, rootRunUpdate
+		t.Cleanup(func() {
+			rootNow, rootStartUpdateRefresh, rootDetectInstall, rootChooseUpdate, rootRunUpdate = oldNow, oldRefresh, oldDetect, oldChoose, oldRun
+		})
+		rootNow = func() time.Time { return now }
+		rootStartUpdateRefresh = func() error { return nil }
+		rootDetectInstall = func() selfupdate.Install { return selfupdate.Install{Kind: selfupdate.InstallHomebrew} }
+		rootChooseUpdate = func(_ io.Reader, out io.Writer, question, note string, options []onboarding.Option) (int, error) {
+			fmt.Fprintln(out, question)
+			fmt.Fprintln(out, note)
+			for _, o := range options {
+				fmt.Fprintln(out, o.Label)
+			}
+			return choice, chooseErr
+		}
+		var steps [][]string
+		rootRunUpdate = func(s [][]string, _ io.Reader, _ io.Writer) error {
+			steps = append(steps, s...)
+			return runErr
+		}
+		if err := updatecheck.SaveCache(updateCachePath(), updatecheck.Cache{LatestVersion: "v1.3.34", LastCheckedAt: now}); err != nil {
+			t.Fatal(err)
+		}
+		return &steps, func() (string, bool) {
+			var out bytes.Buffer
+			updated := showCachedUpdateNotice(strings.NewReader(""), &out, false, func(string) string { return "" })
+			return out.String(), updated
+		}
+	}
+
+	t.Run("update now runs the install's own updater", func(t *testing.T) {
+		ran, run := setup(t, updateNow, nil, nil)
+		got, updated := run()
+		for _, want := range []string{
+			"Update available · v1.3.33 -> v1.3.34",
+			"Release notes: " + beaconCLIChangelogURL,
+			"Update now (runs `brew update && brew upgrade beacon`)",
+			"Skip until next version",
+			"Beacon updated to v1.3.34",
+		} {
+			if !strings.Contains(got, want) {
+				t.Fatalf("prompt missing %q:\n%s", want, got)
+			}
+		}
+		if !updated {
+			t.Fatal("a successful update did not stop the old binary")
+		}
+		if fmt.Sprint(*ran) != "[[brew update] [brew upgrade beacon]]" {
+			t.Fatalf("ran %v", *ran)
+		}
+	})
+
+	t.Run("a failed update says how to retry and carries on", func(t *testing.T) {
+		_, run := setup(t, updateNow, nil, errors.New("exit status 1"))
+		got, updated := run()
+		if updated || !strings.Contains(got, "Update failed: exit status 1") || !strings.Contains(got, "Run `brew update && brew upgrade beacon` to try again.") {
+			t.Fatalf("updated=%v output:\n%s", updated, got)
+		}
+	})
+
+	for _, tt := range []struct {
+		name   string
+		choice int
+		err    error
+	}{
+		{"skip", updateSkip, nil},
+		{"esc", 0, onboarding.ErrPromptAborted},
+	} {
+		t.Run(tt.name+" asks again next time", func(t *testing.T) {
+			ran, run := setup(t, tt.choice, tt.err, nil)
+			if _, updated := run(); updated || len(*ran) != 0 {
+				t.Fatalf("updated=%v ran=%v", updated, *ran)
+			}
+			if got, _ := run(); !strings.Contains(got, "Update available") {
+				t.Fatalf("skip silenced the next run:\n%s", got)
+			}
+		})
+	}
+
+	t.Run("skip until next version stays quiet until a newer release", func(t *testing.T) {
+		ran, run := setup(t, updateSkipUntil, nil, nil)
+		if _, updated := run(); updated || len(*ran) != 0 {
+			t.Fatalf("updated=%v ran=%v", updated, *ran)
+		}
+		if got, _ := run(); got != "" {
+			t.Fatalf("skipped release prompted again:\n%s", got)
+		}
+		cache := updatecheck.LoadCache(updateCachePath())
+		cache.LatestVersion = "v1.3.35"
+		if err := updatecheck.SaveCache(updateCachePath(), cache); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := run(); !strings.Contains(got, "v1.3.33 -> v1.3.35") {
+			t.Fatalf("newer release was not offered:\n%s", got)
+		}
+	})
+
+	t.Run("installs with nothing to run get the box", func(t *testing.T) {
+		_, run := setup(t, updateNow, nil, nil)
+		rootDetectInstall = func() selfupdate.Install { return selfupdate.Install{Kind: selfupdate.InstallOther} }
+		got, updated := run()
+		if updated || !strings.Contains(got, "╭") || strings.Contains(got, "Update now") {
+			t.Fatalf("updated=%v output:\n%s", updated, got)
+		}
+	})
+}
+
+func TestUpdateStepsForTheSystemPackage(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		if steps := updateSteps(selfupdate.Install{Kind: selfupdate.InstallSystemPkg}); steps != nil {
+			t.Fatalf("windows steps %v", steps)
+		}
+		return
+	}
+	steps := updateSteps(selfupdate.Install{Kind: selfupdate.InstallSystemPkg, BinaryPath: "/opt/beacon/bin/beacon"})
+	want := "[[sudo /opt/beacon/bin/beacon endpoint update --apply]]"
+	if os.Geteuid() == 0 {
+		want = "[[/opt/beacon/bin/beacon endpoint update --apply]]"
+	}
+	if fmt.Sprint(steps) != want {
+		t.Fatalf("steps %v, want %s", steps, want)
 	}
 }

@@ -12,14 +12,30 @@ beacon version
 ```
 
 Running `beacon` by itself in an interactive terminal also tells you when a newer
-release is out. When one is available, a boxed notice above the banner shows the installed
-and latest versions, links to the [CLI changelog](/changelog/cli), and prints how to update for the
-detected installation: `brew update && brew upgrade beacon` for Homebrew,
-`sudo beacon endpoint update --apply` for the system package (including `install.sh`),
-and the release download for every other install (tarball, `go install`, the Windows
-MSI, or a source build). For the Windows MSI it also says to run the new MSI, which
-upgrades the install in place. `beacon version check` and `beacon endpoint update` give the
-same advice.
+release is out, with the installed and latest versions and a link to the
+[CLI changelog](/changelog/cli).
+
+For an install Beacon can update in place, it asks what to do:
+
+```text
+  Update available · v1.3.70 -> v1.3.76
+  Release notes: https://docs.beacon.sh/changelog/cli
+
+  ❯ Update now (runs `brew update && brew upgrade beacon`)
+    Skip
+    Skip until next version
+```
+
+**Update now** runs `brew update && brew upgrade beacon` for Homebrew, or
+`sudo beacon endpoint update --apply` for the system package (including `install.sh`), in
+the same terminal, then asks you to run `beacon` again. **Skip** (or Esc) asks again next
+time. **Skip until next version** stays quiet until a newer release than the skipped one
+is out.
+
+Every other install (tarball, `go install`, the Windows MSI, or a source build) gets a
+boxed notice with the release download instead. For the Windows MSI it also says to run
+the new MSI, which upgrades the install in place. `beacon version check` and
+`beacon endpoint update` give the same advice.
 
 The check works like the update notices in Codex and Claude Code: it never makes
 `beacon` wait on the network. The notice comes from a cached answer in
