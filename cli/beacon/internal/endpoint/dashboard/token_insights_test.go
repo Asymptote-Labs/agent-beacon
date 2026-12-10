@@ -1,0 +1,52 @@
+package dashboard
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/tokens"
+)
+
+func TestTokensEndpointInsightsRetainModelLessCompactionWithinFilters(t *testing.T) {
+	testenv.SetHome(t, t.TempDir())
+	log := filepath.Join(t.TempDir(), "runtime.jsonl")
+	lines := `{"timestamp":"2026-06-11T10:00:00Z","event":{"action":"token.usage"},"endpoint":{"hostname":"host"},"harness":{"name":"cursor"},"session":{"id":"s"},"model":"claude-sonnet-4-5","gen_ai":{"context":{"used_tokens":93000,"limit_tokens":100000}}}
+{"timestamp":"2026-06-11T10:01:00Z","event":{"action":"session.compacting"},"endpoint":{"hostname":"host"},"harness":{"name":"cursor"},"session":{"id":"s"}}
+{"timestamp":"2026-06-11T10:03:00Z","event":{"action":"session.compacted"},"endpoint":{"hostname":"host"},"harness":{"name":"cursor","collection_method":"hook"},"session":{"id":"s"}}
+`
+	if err := os.WriteFile(log, []byte(lines), 0600); err != nil {
+		t.Fatal(err)
+	}
+	h, err := Handler(Options{UserMode: true, LogPath: log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := func(endpoint string) tokens.Report {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, endpoint, nil))
+		var report tokens.Report
+		if err := json.Unmarshal(rec.Body.Bytes(), &report); rec.Code != http.StatusOK || err != nil {
+			t.Fatalf("status %d: %s (%v)", rec.Code, rec.Body, err)
+		}
+		return report
+	}
+	full := get("/api/tokens?model=claude-sonnet-4-5")
+	if full.TotalEvents != 1 || full.EventsWithUsage != 0 || full.Insights == nil || len(*full.Insights) != 1 || !strings.Contains((*full.Insights)[0].Detail, "completed in 1 session(s)") {
+		t.Fatalf("full report: %+v", full.Insights)
+	}
+	bounded := get("/api/tokens?model=claude-sonnet-4-5&until=2026-06-11T10:02:00Z")
+	if bounded.Insights == nil || len(*bounded.Insights) != 1 || !strings.Contains((*bounded.Insights)[0].Detail, "completed in 0 session(s) and started without a recorded completion in 1") {
+		t.Fatalf("bounded report: %+v", bounded.Insights)
+	}
+	empty := get("/api/tokens?model=nonexistent")
+	if empty.Insights == nil || len(*empty.Insights) != 0 {
+		t.Fatalf("empty report: %+v", empty.Insights)
+	}
+}
