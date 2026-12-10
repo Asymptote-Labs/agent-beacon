@@ -207,7 +207,8 @@
                       "runtimes/prime-agent",
                       "runtimes/qwen-code",
                       "runtimes/senpi",
-                      "runtimes/vscode"
+                      "runtimes/vscode",
+                      "runtimes/warp"
                     ]
                   },
                   {
@@ -382,6 +383,7 @@
                   "cli/endpoint-dsh",
                   "cli/endpoint-fx",
                   "cli/endpoint-harness2",
+                  "cli/endpoint-warp",
                   "cli/endpoint-spool",
                   "cli/endpoint-traces",
                   "cli/endpoint-proxy",

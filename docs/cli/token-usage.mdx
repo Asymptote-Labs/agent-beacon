@@ -53,6 +53,7 @@ from. A turn with no token attribution is a turn whose runtime never reported an
 | Factory Droid | input, output, cache read, cache creation, reasoning | Not reported in USD; Factory credits stay in `raw` | Yes, from `beacon endpoint factory sync` | Yes |
 | DeepSeek Harness | input, output, cache read, cache creation | Not reported | Yes, from committed session records | Yes |
 | fx (Vercel Labs) | input, output, cache read, cache creation | Reported (`cost_usd`) | Yes | Yes |
+| Warp | input, output, cache read, cache creation | Reported (`cost_usd`) when Warp billed the request; Warp's list-price estimate is not recorded | Yes, from `beacon endpoint warp sync` | Yes |
 | Harness² | input, output, cache read, cache creation, reasoning | Reported (`cost_usd`) when the OpenCode executor reports it; not emitted by Codex. Neither stream names the model, so there is no list-price estimate | Yes, per rollout from `beacon endpoint harness2 sync` | Yes |
 | GitHub Copilot CLI | input, output, cache read, cache creation, reasoning | Reported (`cost_usd`) for sessions started on or after 2026-06-01, from AI credits | Yes | Yes |
 | OpenClaw Gateway | input, output, cache read, cache creation | Not reported on the hook | Yes, per model response | Yes |

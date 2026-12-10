@@ -1,0 +1,106 @@
+---
+title: "beacon endpoint warp"
+description: "Collect endpoint telemetry from the agent conversations Warp keeps on this machine"
+---
+
+## Command overview
+
+`beacon endpoint warp` collects telemetry from the agent in [Warp](/runtimes/warp), in the Warp app and its agent CLI, by reading the agent conversations Warp keeps in its local `warp.sqlite` and converting them into Beacon [endpoint events](/concepts/core-concepts#endpoint-event).
+
+```bash title="Command syntax"
+beacon endpoint warp [command]
+```
+
+Warp has no hook, plugin or OpenTelemetry surface for its agent, so collecting from it means reading what it saved. Every event is marked `harness.collection_method=poll`, and nothing here can hold or deny a tool call.
+
+Reading is local and offline. Nothing this command does reaches the network.
+
+## Commands
+
+| Command | Description |
+|---------|-------------|
+| `beacon endpoint warp sync` | Read new Warp agent activity into the runtime log |
+| `beacon endpoint warp status` | Show Warp agent conversations on this machine and whether each has been collected |
+
+## Flags
+
+Both subcommands accept:
+
+| Flag | Description |
+|------|-------------|
+| `--db <path>` | A `warp.sqlite` to read. Repeatable. Defaults to every Warp channel, data profile and agent CLI database found for this user |
+| `--state <path>` | Collector cursor file. Defaults to `~/.beacon/endpoint/state/warp-sessions.json` |
+| `--json` | Print the result as JSON |
+| `--user` | Use per-user endpoint paths. Enabled by default |
+| `--system` | Use system endpoint paths. The cursor moves beside the system runtime log |
+
+`sync` also accepts:
+
+| Flag | Description |
+|------|-------------|
+| `--log-path <path>` | Runtime JSONL log path. Defaults to the resolved endpoint log |
+| `--print` | Print mapped events as JSON without writing them or advancing the cursor |
+| `--watch` | Sweep continuously on `--interval` instead of sweeping once and exiting |
+| `--interval <duration>` | Sweep interval for `--watch`. Defaults to `1m`, with a 5-second floor |
+| `--rotate-bytes <bytes>` | Rotate the runtime log at this many bytes while this sync writes it. Defaults to 10485760, the size every Beacon writer uses; must not be smaller |
+
+## Sweeping
+
+```bash title="Sweep once"
+beacon endpoint warp sync
+```
+
+```bash title="Preview without writing anything"
+beacon endpoint warp sync --print
+```
+
+```bash title="Sweep continuously"
+beacon endpoint warp sync --watch --interval 5m
+```
+
+Unless the [scheduled session sync](/cli/endpoint-install#scheduled-session-sync) is on, nothing sweeps on its own.
+
+A sweep prints what it did, and names what it skipped or held back:
+
+```text
+Warp sync: 6 conversations, 2 changed, 41 events, 0 errors
+  1 conversation(s) delegated to another agent's CLI were skipped; that agent records its own telemetry
+  1 conversation(s) are still being written; the rest of each is read once it settles
+```
+
+A reply Warp is still streaming, and the request's token usage, are held back until the request finishes, a later request starts, or the conversation has been quiet for two minutes. The next sweep writes it, even if Warp has not touched the conversation since.
+
+## Status
+
+```bash title="Show Warp conversations and collection progress"
+beacon endpoint warp status
+```
+
+```text
+Warp conversations: 3 in /Users/you/Library/Group Containers/2BBY89MBSN.dev.warp/Library/Application Support/dev.warp.Warp-Stable/warp.sqlite
+  3f1c…  collected  41 events  Fix the flaky test
+  9a07…  pending  0 events  Add a health check
+  c2d4…  skipped (delegated:claude)  0 events  Refactor the parser
+```
+
+`collected` means a sweep has read the conversation as it is now and held nothing back.
+
+## Cursor behavior
+
+A Warp conversation is not an append-only log: Warp saves every task of a conversation each time, a rewind deletes messages, and a reply is rewritten while it streams. So the cursor records the ids of the events already written, and every event's id is derived from the Warp message it came from. A sweep writes only events it has not written before, and drops ids Warp no longer holds so the cursor stays the size of the conversation.
+
+| Mode | Default cursor path |
+|------|--------------------|
+| User | `~/.beacon/endpoint/state/warp-sessions.json` |
+| System | `warp-state.json` beside the system runtime log |
+
+## Related
+
+<Columns cols={2}>
+  <Card title="Warp" icon="code" href="/runtimes/warp">
+    Telemetry coverage, discovery, and known gaps for the runtime.
+  </Card>
+  <Card title="beacon endpoint discover" icon="magnifying-glass" href="/cli/endpoint-discover">
+    Check whether Warp is detected and how much has been collected.
+  </Card>
+</Columns>
