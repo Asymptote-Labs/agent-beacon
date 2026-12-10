@@ -187,6 +187,14 @@ Check macOS packaging scripts:
 sh packaging/macos/test-endpoint-scripts.sh
 ```
 
+Check the managed-setting contract before changing a package install setting.
+This reads all three installers without needing Windows, macOS, or a running
+endpoint. The platform tests still exercise the values that reach Beacon.
+
+```bash
+python3 packaging/test-install-settings-parity.py
+```
+
 Run the macOS endpoint smoke test:
 
 ```bash
