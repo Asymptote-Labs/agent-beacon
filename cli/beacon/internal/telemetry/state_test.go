@@ -10,6 +10,12 @@ import (
 func TestUpdateStateSerializesWriters(t *testing.T) {
 	home := t.TempDir()
 	const writers = 20
+	// The test is about serialization, not the wait bound. With the production second, the last
+	// of 20 writers queued behind 19 atomic writes can give up on a slow CI runner, which is the
+	// skip lockWait is for, not a lost update.
+	old := lockWait
+	lockWait = time.Minute
+	t.Cleanup(func() { lockWait = old })
 	var wg sync.WaitGroup
 	for i := 0; i < writers; i++ {
 		wg.Add(1)

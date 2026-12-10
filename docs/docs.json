@@ -208,7 +208,8 @@
                       "runtimes/qwen-code",
                       "runtimes/senpi",
                       "runtimes/vscode",
-                      "runtimes/zed-agent"
+                      "runtimes/zed-agent",
+                      "runtimes/warp"
                     ]
                   },
                   {
@@ -384,6 +385,7 @@
                   "cli/endpoint-fx",
                   "cli/endpoint-harness2",
                   "cli/endpoint-zed",
+                  "cli/endpoint-warp",
                   "cli/endpoint-spool",
                   "cli/endpoint-traces",
                   "cli/endpoint-proxy",

@@ -61,6 +61,7 @@ var autoEndpointTargets = map[string]autoEndpointTarget{
 	"amp":              {Hooks: []string{"amp"}},
 	"vercel_fx":        {Skip: "collection is enabled by running `beacon endpoint fx sync`"},
 	"zed_agent":        {Skip: "Zed's built-in agent exposes no hook or OTLP surface; collection is enabled by running `beacon endpoint zed sync`"},
+	"warp":             {Skip: "collection is enabled by running `beacon endpoint warp sync`"},
 	"deepseek_harness": {Hooks: []string{"dsh"}},
 	"qwen_code":        {Hooks: []string{"qwen"}},
 	"kimi_code":        {Hooks: []string{"kimi"}},

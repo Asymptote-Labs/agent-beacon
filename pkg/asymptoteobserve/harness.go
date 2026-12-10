@@ -215,6 +215,17 @@ func NormalizeHarnessName(name string) string {
 		lower == "fx.sh" || lower == "vercel_fx" || lower == "vercel-fx" || lower == "vercel fx" ||
 		lower == "vercel fx cli" || lower == "fx_agent" || lower == "fx-agent":
 		return "vercel_fx"
+	// Warp (warp.dev) is matched by equality against a closed set: "warp" is an ordinary English
+	// word, and a Contains rule would claim any harness attribute that happens to carry it (a
+	// "timewarp" tool, a "warp-drive" plugin). Warp calls its own agent "Oz", which is left out for
+	// the same reason fx is short: two letters say nothing. The canonical name is plain "warp"
+	// because one agent runs in the Warp app and in its agent CLI and Beacon reads both from the
+	// same store; a surface suffix would name only one of them (raw.warp.surface says which).
+	case lower == "warp" || lower == "warp_terminal" || lower == "warp-terminal" || lower == "warp terminal" ||
+		lower == "warp_agent" || lower == "warp-agent" || lower == "warp agent" ||
+		lower == "warp_cli" || lower == "warp-cli" || lower == "warp cli" ||
+		lower == "warp.dev" || lower == "warpdotdev":
+		return "warp"
 	// OpenHands (formerly All Hands AI) is matched by equality against a closed set for the same
 	// reason Qwen Code and Muse Code are, and it is the Muse case exactly: the same organization
 	// ships the agent and a model family under one name, so every OpenHands LM model id begins

@@ -33,6 +33,7 @@ var sessionSyncJobPathEnv = []string{
 	"XDG_DATA_HOME",         // OpenCode, Kilo Code and Devin on Linux, and Zed on Linux
 	"FLATPAK_XDG_DATA_HOME", // Zed installed as a Flatpak on Linux
 	"HARNESS2_RUNS_DIR",     // Harness²
+	"XDG_STATE_HOME",        // Warp on Linux
 }
 
 // sessionSyncJobNameEnv are read as names, not paths, and recorded exactly as set: OPENCODE_DB is
