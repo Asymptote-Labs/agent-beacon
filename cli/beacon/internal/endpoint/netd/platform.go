@@ -11,14 +11,19 @@ import "errors"
 type platform interface {
 	// proxyTargets lists the targets whose proxy settings Enable points at the PAC file.
 	proxyTargets() ([]string, error)
-	// readProxy reads one target's proxy settings. An error for a target Enable recorded means it
-	// is gone, and Disable has nothing to put back there.
+	// readProxy reads one target's proxy settings. An error for a target Enable recorded that
+	// proxyTargets no longer lists means it is gone, and Disable has nothing to put back there; for
+	// one still listed, Disable keeps its record so running it again finishes.
 	readProxy(target string) (proxySettings, error)
 	// setPAC points a target's automatic proxy configuration at PACURL and turns it on. Some
 	// targets refuse; Enable reports and skips them.
 	setPAC(target string) error
 	// restorePAC puts back a target's automatic proxy configuration as Enable recorded it.
 	restorePAC(target string, prior PriorProxy) error
+	// restoreLeftover puts back what Enable set on a target that no longer points at the PAC file
+	// as a whole but still holds some of what Enable wrote (on Windows, the policy that keeps every
+	// account on the machine's settings). macOS has nothing of the kind.
+	restoreLeftover(target string, prior PriorProxy) error
 	// clearPACURLs removes PACURL from every target that still names it with its automatic proxy
 	// configuration off (what restorePAC may leave on macOS, where an empty address is refused).
 	clearPACURLs() error

@@ -7,9 +7,9 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
 	"unicode/utf16"
@@ -48,15 +48,42 @@ const (
 	defaultConnection = "DefaultConnectionSettings"
 	savedLegacy       = "SavedLegacySettings"
 	autoConfigURL     = "AutoConfigURL"
+	// winHTTPSettings is WinHTTP's own proxy setting (netsh winhttp), kept in the Connections key
+	// in a layout of its own. WinINet does not read it, and Enable leaves it alone.
+	winHTTPSettings = "WinHttpSettings"
 )
 
-// machineValues are the values Enable writes, in the order it writes them: the settings first, then
-// the policy that makes every account use them, so no account is ever sent to a half-written one.
-var machineValues = []struct{ key, name string }{
-	{connectionsKey, defaultConnection},
-	{connectionsKey, savedLegacy},
-	{internetSettingsKey, autoConfigURL},
-	{policyKey, perUserValue},
+// regName names one registry value.
+type regName struct{ key, name string }
+
+// values lists the values Enable writes, in the order it writes them: every connection's settings
+// first (the LAN's, its copy, and each dial-up or VPN connection's, which WinINet reads instead of
+// the LAN's while that connection is up), then AutoConfigURL, then the policy that makes every
+// account use them, so no account is ever sent to a half-written one.
+func (w windowsPlatform) values() ([]regName, error) {
+	names, err := w.reg.valueNames(connectionsKey)
+	if err != nil {
+		return nil, fmt.Errorf(`listing %s: %w`, connectionsKey, err)
+	}
+	out := []regName{{connectionsKey, defaultConnection}, {connectionsKey, savedLegacy}}
+	slices.Sort(names)
+	for _, name := range names {
+		if otherConnection(name) {
+			out = append(out, regName{connectionsKey, name})
+		}
+	}
+	return append(out, regName{internetSettingsKey, autoConfigURL}, regName{policyKey, perUserValue}), nil
+}
+
+// otherConnection reports whether a value of the Connections key is a dial-up or VPN connection's
+// settings: anything but the LAN's, its copy and WinHTTP's. Value names are case-insensitive.
+func otherConnection(name string) bool {
+	for _, known := range []string{defaultConnection, savedLegacy, winHTTPSettings} {
+		if strings.EqualFold(name, known) {
+			return false
+		}
+	}
+	return true
 }
 
 // Registry value types, as the Windows API numbers them.
@@ -82,6 +109,8 @@ type winRegistry interface {
 	deleteValue(key, name string) error
 	// subkeys lists the names of a key's subkeys; a key that does not exist has none.
 	subkeys(key string) ([]string, error)
+	// valueNames lists the names of a key's values; a key that does not exist has none.
+	valueNames(key string) ([]string, error)
 }
 
 // winCertStore is the LocalMachine Root certificate store. Tests use a map.
@@ -141,13 +170,26 @@ func checkTarget(target string) error {
 
 func (windowsPlatform) proxyTargets() ([]string, error) { return []string{machineTarget}, nil }
 
-// snapshot reads every value Enable changes.
+// snapshot reads every value Enable changes. A dial-up or VPN connection's value is included only
+// when it holds connection settings, since only then does Enable write it.
 func (w windowsPlatform) snapshot() (*WindowsPrior, error) {
+	values, err := w.values()
+	if err != nil {
+		return nil, err
+	}
 	prior := &WindowsPrior{}
-	for _, v := range machineValues {
+	for _, v := range values {
 		got, ok, err := w.reg.value(v.key, v.name)
 		if err != nil {
 			return nil, fmt.Errorf(`reading %s\%s: %w`, v.key, v.name, err)
+		}
+		if v.key == connectionsKey && otherConnection(v.name) {
+			if !ok || got.Type != regBinary {
+				continue
+			}
+			if _, err := decodeConnectionSettings(got.Data); err != nil {
+				continue
+			}
 		}
 		pv := PriorValue{Key: v.key, Name: v.name, Present: ok}
 		if ok {
@@ -175,6 +217,8 @@ type machineConfig struct {
 	conn       connectionSettings
 	connOK     bool // DefaultConnectionSettings exists and decodes
 	autoConfig string
+	// others are the dial-up and VPN connections' settings, by value name.
+	others map[string]connectionSettings
 }
 
 func decodeMachine(s *WindowsPrior) machineConfig {
@@ -192,12 +236,38 @@ func decodeMachine(s *WindowsPrior) machineConfig {
 	if v := s.lookup(internetSettingsKey, autoConfigURL); v.Present {
 		m.autoConfig = stringOf(v.Type, v.Data)
 	}
+	for _, v := range s.Values {
+		if v.Key != connectionsKey || !otherConnection(v.Name) || !v.Present || v.Type != regBinary {
+			continue
+		}
+		if c, err := decodeConnectionSettings(v.Data); err == nil {
+			if m.others == nil {
+				m.others = map[string]connectionSettings{}
+			}
+			m.others[v.Name] = c
+		}
+	}
 	return m
 }
 
-// ours reports whether every account uses the machine's configuration and it points at the PAC
-// file.
-func (m machineConfig) ours() bool { return !m.perUser && m.connOK && m.conn.ours() }
+// pointed reports whether every account uses the machine's configuration and its LAN settings
+// point at the PAC file: what Enable set, whatever has happened to the other connections since.
+func (m machineConfig) pointed() bool { return !m.perUser && m.connOK && m.conn.ours() }
+
+// ours reports whether every account uses the machine's configuration and every connection's
+// settings point at the PAC file. A dial-up or VPN connection added since Enable makes it false, so
+// status reports it and enabling again sets it up.
+func (m machineConfig) ours() bool {
+	if !m.pointed() {
+		return false
+	}
+	for _, c := range m.others {
+		if !c.ours() {
+			return false
+		}
+	}
+	return true
+}
 
 // readProxy reads the machine-wide configuration, and looks for every other proxy configuration
 // Enable's would override: the machine's own, and each loaded account's.
@@ -215,7 +285,12 @@ func (w windowsPlatform) readProxy(target string) (proxySettings, error) {
 		p.autoURL, p.autoEnabled = m.conn.AutoURL, m.conn.Flags&proxyTypeAutoURL != 0
 	}
 	found := w.machineConflicts(m)
-	found = append(found, w.accountConflicts()...)
+	if !m.pointed() {
+		// Once the machine's configuration is beacon-netd's for every account, the accounts' own
+		// settings are already overridden, as the consent said; enabling again (for other apps, a
+		// new CA) is not refused for them.
+		found = append(found, w.accountConflicts()...)
+	}
 	p.win.conflict = summarize(found)
 	return p, nil
 }
@@ -226,13 +301,19 @@ func (w windowsPlatform) machineConflicts(m machineConfig) []string {
 		return nil
 	}
 	var out []string
+	describe := func(where string, c connectionSettings) {
+		if c.Flags&proxyTypeProxy != 0 && c.Proxy != "" {
+			out = append(out, where+" use the proxy server "+short(c.Proxy, 80))
+		}
+		if c.Flags&proxyTypeAutoURL != 0 && c.AutoURL != "" && c.AutoURL != PACURL() {
+			out = append(out, where+" use the proxy configuration at "+shortURL(c.AutoURL))
+		}
+	}
 	if m.connOK {
-		if m.conn.Flags&proxyTypeProxy != 0 && m.conn.Proxy != "" {
-			out = append(out, "the machine-wide connection settings (HKLM) use the proxy server "+short(m.conn.Proxy, 80))
-		}
-		if m.conn.Flags&proxyTypeAutoURL != 0 && m.conn.AutoURL != "" && m.conn.AutoURL != PACURL() {
-			out = append(out, "the machine-wide connection settings (HKLM) use the proxy configuration at "+shortURL(m.conn.AutoURL))
-		}
+		describe("the machine-wide connection settings (HKLM)", m.conn)
+	}
+	for _, name := range slices.Sorted(maps.Keys(m.others)) {
+		describe("the machine-wide settings of the connection "+short(name, 80)+" (HKLM)", m.others[name])
 	}
 	if m.autoConfig != "" && m.autoConfig != PACURL() {
 		out = append(out, "HKLM's AutoConfigURL names the proxy configuration at "+shortURL(m.autoConfig))
@@ -242,7 +323,13 @@ func (w windowsPlatform) machineConflicts(m machineConfig) []string {
 			out = append(out, "HKLM's ProxyEnable turns on a proxy server")
 		}
 	}
-	if m.perUserSet && !m.perUser && len(out) == 0 {
+	if m.perUserSet && m.perUser {
+		// Group policy ("Make proxy settings per-machine" set to Disabled) keeps each account on its
+		// own settings. Enable would overwrite the policy, and the next policy refresh would put it
+		// back and silently stop recording.
+		out = append(out, "group policy keeps each account's own proxy settings (ProxySettingsPerUser is not 0 in HKLM's policies)")
+	}
+	if m.perUserSet && !m.perUser && len(out) == 0 && !m.pointed() {
 		// Policy already makes every account use the machine's settings, which are not beacon-netd's:
 		// an administrator chose them, and Enable would replace them.
 		out = append(out, "group policy already sets a machine-wide proxy configuration (ProxySettingsPerUser is 0 in HKLM)")
@@ -250,9 +337,18 @@ func (w windowsPlatform) machineConflicts(m machineConfig) []string {
 	return out
 }
 
-// accountSID matches the hives of local and domain accounts in HKEY_USERS. The service accounts
-// (S-1-5-18 and the like) and each account's _Classes hive are left out.
-var accountSID = regexp.MustCompile(`^S-1-5-21-[0-9]+(-[0-9]+)*$`)
+// accountHive reports whether a hive in HKEY_USERS is an account's own: every one but .DEFAULT, the
+// service accounts' (S-1-5-18, -19, -20) and each account's _Classes hive. A local or domain
+// account's (S-1-5-21-...) and an Entra ID account's (S-1-12-1-...) are both read.
+func accountHive(name string) bool {
+	switch {
+	case !strings.HasPrefix(name, "S-1-"), strings.HasSuffix(strings.ToLower(name), "_classes"):
+		return false
+	case name == "S-1-5-18", name == "S-1-5-19", name == "S-1-5-20":
+		return false
+	}
+	return true
+}
 
 // accountConflicts names the loaded accounts whose own proxy settings Enable's machine-wide
 // configuration would silently override. Accounts not signed in have no hive loaded to read; the
@@ -265,7 +361,7 @@ func (w windowsPlatform) accountConflicts() []string {
 	slices.Sort(sids)
 	var out []string
 	for _, sid := range sids {
-		if !accountSID.MatchString(sid) {
+		if !accountHive(sid) {
 			continue
 		}
 		key := `HKU\` + sid + `\` + userInternetSettings
@@ -355,15 +451,18 @@ func (w windowsPlatform) setPAC(target string) error {
 }
 
 func (w windowsPlatform) writePAC(before *WindowsPrior) error {
-	for _, name := range []string{defaultConnection, savedLegacy} {
+	for _, v := range before.Values {
+		if v.Key != connectionsKey {
+			continue
+		}
 		c := newConnectionSettings()
-		if v := before.lookup(connectionsKey, name); v.Present && v.Type == regBinary {
+		if v.Present && v.Type == regBinary {
 			if got, err := decodeConnectionSettings(v.Data); err == nil {
 				c = got
 			}
 		}
-		if err := w.reg.setValue(connectionsKey, name, regValue{Type: regBinary, Data: c.withPAC().encode()}); err != nil {
-			return fmt.Errorf(`writing %s\%s: %w`, connectionsKey, name, err)
+		if err := w.reg.setValue(connectionsKey, v.Name, regValue{Type: regBinary, Data: c.withPAC().encode()}); err != nil {
+			return fmt.Errorf(`writing %s\%s: %w`, connectionsKey, v.Name, err)
 		}
 	}
 	if err := w.reg.setValue(internetSettingsKey, autoConfigURL, regValue{Type: regSZ, Data: szData(PACURL())}); err != nil {
@@ -439,7 +538,14 @@ func (w windowsPlatform) removePAC(policy bool) error {
 			errs = append(errs, err)
 		}
 	}
-	for _, name := range []string{defaultConnection, savedLegacy} {
+	names, err := w.reg.valueNames(connectionsKey)
+	if err != nil {
+		errs = append(errs, err)
+	}
+	for _, name := range names {
+		if strings.EqualFold(name, winHTTPSettings) {
+			continue
+		}
 		v, ok, err := w.reg.value(connectionsKey, name)
 		if err != nil {
 			errs = append(errs, err)
@@ -457,6 +563,92 @@ func (w windowsPlatform) removePAC(policy bool) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// restoreLeftover puts back, on a machine whose configuration no longer points at beacon-netd as a
+// whole, each value Enable wrote that still holds what it wrote: a connection's settings that still
+// name the PAC file, AutoConfigURL naming it, and the ProxySettingsPerUser policy at 0 where it was
+// not. Without it, the policy Enable set would keep every account on the machine's settings once
+// the state recording what it was is gone. A value changed since Enable is someone else's and
+// stays; one still naming the PAC file with nothing recorded is left to clearPACURLs.
+func (w windowsPlatform) restoreLeftover(target string, prior PriorProxy) error {
+	if err := checkTarget(target); err != nil {
+		return err
+	}
+	if prior.Windows == nil {
+		return nil
+	}
+	// The policy first, as writeValues does.
+	values := slices.Clone(prior.Windows.Values)
+	slices.Reverse(values)
+	var errs []error
+	changed := false
+	for _, v := range values {
+		cur, ok, err := w.reg.value(v.Key, v.Name)
+		if err != nil {
+			errs = append(errs, fmt.Errorf(`reading %s\%s: %w`, v.Key, v.Name, err))
+			continue
+		}
+		if !ok || !writtenByEnable(v, cur) {
+			continue
+		}
+		changed = true
+		if v.Present {
+			err = w.reg.setValue(v.Key, v.Name, regValue{Type: v.Type, Data: v.Data})
+		} else {
+			err = w.reg.deleteValue(v.Key, v.Name)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf(`%s\%s: %w`, v.Key, v.Name, err))
+		}
+	}
+	if changed {
+		_ = w.notify()
+	}
+	if err := errors.Join(errs...); err != nil {
+		return fmt.Errorf("restoring the machine-wide proxy settings: %w", err)
+	}
+	return nil
+}
+
+// writtenByEnable reports whether a value holds what Enable wrote in place of the recorded one.
+func writtenByEnable(prior PriorValue, cur regValue) bool {
+	if prior.Present && prior.Type == cur.Type && bytes.Equal(prior.Data, cur.Data) {
+		return false
+	}
+	switch {
+	case prior.Key == connectionsKey:
+		c, err := decodeConnectionSettings(cur.Data)
+		return cur.Type == regBinary && err == nil && c.AutoURL == PACURL()
+	case prior.Name == autoConfigURL:
+		return stringOf(cur.Type, cur.Data) == PACURL()
+	case prior.Name == perUserValue:
+		n, ok := dwordOf(cur.Type, cur.Data)
+		return ok && n == 0
+	}
+	return false
+}
+
+// adding is a recorded prior with the values of cur it lacks, as enabling again records a dial-up
+// or VPN connection added since the first Enable without forgetting what the rest were before it.
+// New connections go before the values that are not connections, keeping the order Enable writes.
+func (p PriorProxy) adding(cur PriorProxy) PriorProxy {
+	if p.Windows == nil || cur.Windows == nil {
+		return p
+	}
+	values := slices.Clone(p.Windows.Values)
+	for _, v := range cur.Windows.Values {
+		if slices.ContainsFunc(values, func(r PriorValue) bool { return r.Key == v.Key && r.Name == v.Name }) {
+			continue
+		}
+		at := slices.IndexFunc(values, func(r PriorValue) bool { return r.Key != connectionsKey })
+		if at < 0 || v.Key != connectionsKey {
+			at = len(values)
+		}
+		values = slices.Insert(values, at, v)
+	}
+	p.Windows = &WindowsPrior{Values: values}
+	return p
 }
 
 // clearPACURLs removes beacon-netd's PAC URL wherever it remains while the machine-wide

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 )
 
@@ -89,5 +90,36 @@ func TestUninstallKeepLogsKeepsTheArchives(t *testing.T) {
 		if _, err := os.Stat(p); err != nil {
 			t.Errorf("%s was removed despite --keep-logs", filepath.Base(p))
 		}
+	}
+}
+
+// The MSI runs `endpoint uninstall --system --keep-logs --keep-config` at the start of every upgrade.
+// Disabling beacon-netd there turned it off on every upgrade, since only enable, with a person's
+// consent, turns it on, so that one uninstall only stops it. Every other one disables it.
+func TestOnlyThePackageUpgradeKeepsBeaconNetdEnabled(t *testing.T) {
+	old := managedForwarderKeptByPackageUninstall
+	managedForwarderKeptByPackageUninstall = true
+	t.Cleanup(func() { managedForwarderKeptByPackageUninstall = old })
+	system := endpointconfig.Config{UserMode: false}
+	upgrade := UninstallOptions{KeepConfig: true, KeepLogs: true}
+
+	t.Setenv(packageUpgradeEnv, "1")
+	if !packageUpgradeUninstall(system, upgrade) {
+		t.Fatal("the MSI upgrade's uninstall would disable beacon-netd")
+	}
+	if packageUpgradeUninstall(system, UninstallOptions{KeepLogs: true}) {
+		t.Fatal("an uninstall that does not keep config kept beacon-netd enabled")
+	}
+	if packageUpgradeUninstall(endpointconfig.Config{UserMode: true}, upgrade) {
+		t.Fatal("a user-mode uninstall counted as the package upgrade")
+	}
+	t.Setenv(packageUpgradeEnv, "")
+	if packageUpgradeUninstall(system, upgrade) {
+		t.Fatal("removing the MSI (no upgrade) kept beacon-netd enabled")
+	}
+	managedForwarderKeptByPackageUninstall = false
+	t.Setenv(packageUpgradeEnv, "1")
+	if packageUpgradeUninstall(system, upgrade) {
+		t.Fatal("an uninstall off Windows counted as the MSI upgrade")
 	}
 }

@@ -479,6 +479,10 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 			prev, ok := recorded[name]
 			if !ok {
 				prev = p.prior()
+			} else {
+				// What the first Enable recorded stays; only what it did not see (on Windows, a VPN
+				// connection added since) is recorded now.
+				prev = prev.adding(p.prior())
 			}
 			// Some services (a VPN app's, for one) refuse a proxy configuration. That service's
 			// traffic goes unread, which is reported, but the others are still worth setting.
@@ -546,14 +550,22 @@ func Disable() error {
 		for _, name := range names {
 			p, err := plat.readProxy(name)
 			if err != nil {
-				// A service removed since Enable has nothing to put back.
-				continue
-			}
-			if p.ours() {
-				if err := plat.restorePAC(name, state.Services[name]); err != nil {
+				// A service removed since Enable has nothing to put back. One still there that
+				// cannot be read may still hold what Enable set, so its record is kept.
+				if targets, terr := plat.proxyTargets(); terr != nil || slices.Contains(targets, name) {
 					errs = append(errs, err)
 					unfinished = true
 				}
+				continue
+			}
+			if p.ours() {
+				err = plat.restorePAC(name, state.Services[name])
+			} else {
+				err = plat.restoreLeftover(name, state.Services[name])
+			}
+			if err != nil {
+				errs = append(errs, err)
+				unfinished = true
 			}
 		}
 	}
@@ -587,6 +599,21 @@ func Disable() error {
 		return ErrNotEnabled
 	}
 	return errors.Join(errs...)
+}
+
+// Suspend stops beacon-netd and removes its service, keeping its state, its CA's trust and the proxy
+// settings, for the uninstall that starts a Windows package upgrade: the MSI must replace
+// beacon-netd.exe, and the install that follows registers the service again (Reconcile) where
+// Disable would have left beacon-netd off with nothing to turn it back on. While it is stopped,
+// apps find no proxy at the PAC address and connect directly.
+func Suspend() error {
+	svc := newService()
+	if !svc.Supported() {
+		return nil
+	}
+	err := svc.Unload()
+	svc.RemoveUnits()
+	return err
 }
 
 // ReconcileOptions configures Reconcile.
@@ -629,6 +656,18 @@ func (r ReconcileResult) Message() string {
 	return msg
 }
 
+// registered reports whether the daemon's service is there to compare. Only a Windows service can be
+// missing while beacon-netd is enabled, after the package upgrade's Suspend; Reconcile registers it
+// again. A launchd job is removed only by Disable, so it counts as there and a missing one is an
+// error, as before.
+func registered(svc daemonService) bool {
+	r, ok := svc.(interface {
+		Installed() bool
+		RestoresRegistration() bool
+	})
+	return !ok || !r.RestoresRegistration() || r.Installed()
+}
+
 // Reconcile keeps an enabled daemon's settings and launchd job current and restarts it in place. It
 // does nothing when beacon-netd is not enabled. It never changes the keychain or proxy settings,
 // and only warns when either has lost what Enable set.
@@ -662,9 +701,11 @@ func Reconcile(opts ReconcileOptions) (ReconcileResult, error) {
 			return ReconcileResult{}, err
 		}
 	}
-	current, err := svc.UnitCurrent(bin, configPath)
-	if err != nil {
-		return ReconcileResult{}, err
+	current := false
+	if registered(svc) {
+		if current, err = svc.UnitCurrent(bin, configPath); err != nil {
+			return ReconcileResult{}, err
+		}
 	}
 	// A job rewritten without being loaded (a reconcile that starts nothing, as the package's
 	// install step runs) leaves launchd on the old one. The marker says the next reconcile must

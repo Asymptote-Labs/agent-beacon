@@ -316,4 +316,15 @@ func TestNetdDoctorCheckOnWindows(t *testing.T) {
 	if line := netdStatusLine(netd.Status{Unfinished: true}); !strings.Contains(line, "`beacon endpoint proxy disable --system` again from an elevated shell") {
 		t.Fatalf("unfinished status line %q", line)
 	}
+	// Doctor run from a shell that is not elevated cannot ask the SCM about the service: a daemon
+	// answering on its port is running, and one that does not answer is still reported.
+	denied := healthy
+	denied.Service = service.Status{Unknown: true, Message: "open the Windows Service Control Manager: Access is denied."}
+	if c := netdCheck(denied); c.Status != diagnostics.StatusOK {
+		t.Fatalf("a healthy daemon the SCM would not describe: %+v", c)
+	}
+	denied.Answering = false
+	if c := netdCheck(denied); c.Evidence != "netd_not_running" {
+		t.Fatalf("a daemon not answering, the SCM not asked: %+v", c)
+	}
 }

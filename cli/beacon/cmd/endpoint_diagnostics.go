@@ -1365,7 +1365,9 @@ func netdCheck(st netd.Status) diagnostics.Check {
 		check.Status, check.Severity, check.Evidence = diagnostics.StatusFail, diagnostics.SeverityHigh, "netd_port_owner_mismatch"
 		check.Message = fmt.Sprintf("port %d on 127.0.0.1, where apps are sent for beacon-netd, is held by %s, not the %s service; chats are not recorded", netd.Port, st.PortHolder, netd.WindowsService)
 		check.Action = "stop " + st.PortHolder + ", then " + netdCommand("endpoint repair --system")
-	case !st.Service.Running || !st.Answering:
+	case !st.Answering || (!st.Service.Running && !st.Service.Unknown):
+		// A service manager that cannot be asked (the Windows SCM, to a shell that is not elevated)
+		// leaves the daemon answering on its port as the evidence that it runs.
 		check.Status, check.Severity, check.Evidence = diagnostics.StatusFail, diagnostics.SeverityHigh, "netd_not_running"
 		check.Message = "beacon-netd is enabled but not answering; the chats it records are not recorded"
 		check.Action = netdCommand("endpoint repair --system")

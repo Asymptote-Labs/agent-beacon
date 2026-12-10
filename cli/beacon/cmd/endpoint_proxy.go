@@ -66,9 +66,10 @@ To do that it will:
   - run beacon-netd as the BeaconNetd Windows service on 127.0.0.1:8899;
   - set a machine-wide proxy auto-configuration pointing at it, for every account on this PC,
     including accounts not signed in now: while it is enabled, it overrides their own proxy
-    settings.
+    settings, and turns off automatic proxy detection (WPAD), whose answer would take its place.
 
-Only those hosts are decrypted. Every other site connects directly, as before. If beacon-netd stops,
+Only those hosts are decrypted. Every other site connects directly; on a network whose proxy is
+found by automatic detection, that proxy is not used while beacon-netd is enabled. If beacon-netd stops,
 apps connect directly too. Apps already running may need a restart to pick up the proxy. Another
 app is recorded only when --apps names it (see 'beacon endpoint proxy apps').
 'beacon endpoint proxy disable --system', from an elevated shell, undoes all of it.

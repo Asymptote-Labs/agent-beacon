@@ -128,6 +128,10 @@ func (macOS) restorePAC(service string, prior PriorProxy) error {
 	return nil
 }
 
+// restoreLeftover has nothing to do on macOS: a service that no longer points at the PAC file holds
+// nothing else of Enable's, and clearPACURLs removes the address left on it.
+func (macOS) restoreLeftover(string, PriorProxy) error { return nil }
+
 // clearPACURLs removes beacon-netd's PAC address from every network service whose automatic proxy
 // configuration is off, by editing the network preferences with scutil.
 func (macOS) clearPACURLs() error {

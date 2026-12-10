@@ -155,6 +155,18 @@ func (systemRegistry) deleteValue(key, name string) error {
 	return nil
 }
 
+func (systemRegistry) valueNames(key string) ([]string, error) {
+	k, done, err := openKey(key, registry.QUERY_VALUE)
+	if errors.Is(err, registry.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer done()
+	return k.ReadValueNames(-1)
+}
+
 func (systemRegistry) subkeys(key string) ([]string, error) {
 	k, done, err := openKey(key, registry.ENUMERATE_SUB_KEYS)
 	if errors.Is(err, registry.ErrNotExist) {

@@ -28,6 +28,7 @@ func (unavailableRegistry) value(string, string) (regValue, bool, error) {
 func (unavailableRegistry) setValue(string, string, regValue) error { return errNotWindows }
 func (unavailableRegistry) deleteValue(string, string) error        { return errNotWindows }
 func (unavailableRegistry) subkeys(string) ([]string, error)        { return nil, errNotWindows }
+func (unavailableRegistry) valueNames(string) ([]string, error)     { return nil, errNotWindows }
 
 type unavailableCertStore struct{}
 

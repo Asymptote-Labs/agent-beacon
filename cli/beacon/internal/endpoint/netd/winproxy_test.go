@@ -61,6 +61,13 @@ func (r *fakeRegistry) deleteValue(key, name string) error {
 	return nil
 }
 
+func (r *fakeRegistry) valueNames(key string) ([]string, error) {
+	if r.unreadable[key] {
+		return nil, errors.New("access is denied")
+	}
+	return slices.Sorted(maps.Keys(r.keys[key])), nil
+}
+
 func (r *fakeRegistry) subkeys(key string) ([]string, error) {
 	seen := map[string]bool{}
 	for k := range r.keys {
@@ -315,6 +322,16 @@ func TestWindowsEnableRefuses(t *testing.T) {
 		"account connection settings": {func(t *testing.T, f *winFixture) {
 			f.reg.keys[accountKey+`\Connections`][defaultConnection] = regValue{Type: regBinary, Data: proxyBlob(t)}
 		}, "uses the proxy server proxy.corp.example:8080 (connection settings)"},
+		"Entra ID account proxy server": {func(t *testing.T, f *winFixture) {
+			f.reg.keys[`HKU\S-1-12-1-3311427386-1243225447-2849137806-4012584291\`+userInternetSettings] = map[string]regValue{
+				"ProxyEnable": {Type: regDWORD, Data: dwordData(1)}, "ProxyServer": {Type: regSZ, Data: szData("proxy.entra.example:3128")}}
+		}, "account S-1-12-1-3311427386-1243225447-2849137806-4012584291 uses the proxy server proxy.entra.example:3128"},
+		"policy keeping per-account settings": {func(t *testing.T, f *winFixture) {
+			f.reg.keys[policyKey] = map[string]regValue{perUserValue: {Type: regDWORD, Data: dwordData(1)}}
+		}, "group policy keeps each account's own proxy settings"},
+		"VPN connection proxy server": {func(t *testing.T, f *winFixture) {
+			f.reg.keys[connectionsKey]["Contoso VPN"] = regValue{Type: regBinary, Data: proxyBlob(t)}
+		}, "settings of the connection Contoso VPN (HKLM) use the proxy server proxy.corp.example:8080"},
 		"port taken": {func(_ *testing.T, f *winFixture) {
 			f.portTaken = errors.New("process 4242 (nginx.exe) listens on it")
 		}, "in use by another program, so nothing was changed: process 4242 (nginx.exe)"},
@@ -661,5 +678,181 @@ func TestWindowsFindsTheBinaryBesideBeacon(t *testing.T) {
 	t.Setenv("ProgramFiles", `D:\Apps`)
 	if got := windowsPackagedBinary(); got != filepath.Join(`D:\Apps`, "Beacon", "bin", "beacon-netd.exe") {
 		t.Fatalf("packaged path %q", got)
+	}
+}
+
+// Enabling again (other apps, a new CA, restored trust) is not refused for an account that set its
+// own proxy since: the machine-wide configuration already overrides it, as the consent said.
+func TestWindowsEnableAgainWithAnAccountProxy(t *testing.T) {
+	f := newWinFixture(t)
+	f.enable(t)
+	f.reg.keys[accountKey]["ProxyEnable"] = regValue{Type: regDWORD, Data: dwordData(1)}
+	f.ca = "two"
+	if _, err := Enable(EnableOptions{LogPath: f.log}); err != nil {
+		t.Fatalf("enable again = %v", err)
+	}
+}
+
+// Dial-up and VPN connections keep their own settings, which WinINet reads while they are up:
+// Enable points each at the PAC file and records it, a connection added since is reported and set
+// by enabling again, and Disable puts every one back. WinHTTP's setting is not WinINet's and stays.
+func TestWindowsVPNConnections(t *testing.T) {
+	f := newWinFixture(t)
+	def := blobHex(t, win11Default)
+	winhttp := regValue{Type: regBinary, Data: []byte{0x18, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0}}
+	f.reg.keys[connectionsKey]["Contoso VPN"] = regValue{Type: regBinary, Data: def}
+	f.reg.keys[connectionsKey][winHTTPSettings] = winhttp
+	before := f.reg.dump()
+	f.enable(t)
+	if c, err := decodeConnectionSettings(f.reg.keys[connectionsKey]["Contoso VPN"].Data); err != nil || !c.ours() {
+		t.Fatalf("the VPN connection does not use beacon-netd: %+v, %v", c, err)
+	}
+	if !bytes.Equal(f.reg.keys[connectionsKey][winHTTPSettings].Data, winhttp.Data) {
+		t.Fatal("Enable changed WinHTTP's proxy setting")
+	}
+	if !f.machine(t).ours() {
+		t.Fatal("the machine does not read as pointed at beacon-netd")
+	}
+
+	// A connection added since Enable is not covered until enable runs again.
+	f.reg.keys[connectionsKey]["Branch VPN"] = regValue{Type: regBinary, Data: def}
+	if st := ReadStatus(); st.Services[0].Proxy {
+		t.Fatalf("status counts a connection beacon-netd does not reach: %+v", st)
+	}
+	f.enable(t)
+	if !f.machine(t).ours() {
+		t.Fatal("enabling again did not set up the new connection")
+	}
+	// Disable puts the new connection back as enabling again found it, and the rest as the first
+	// Enable did.
+	if err := Disable(); err != nil {
+		t.Fatal(err)
+	}
+	want := strings.Join(slices.Sorted(slices.Values(append(strings.Split(before, "\n"),
+		fmt.Sprintf(`%s\%s = %d:%x`, connectionsKey, "Branch VPN", regBinary, def)))), "\n")
+	if got := f.reg.dump(); got != want {
+		t.Fatalf("registry:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// After the machine-wide settings stop pointing at beacon-netd as a whole (an administrator edits
+// them, or the policy is reset), Disable still puts back each value that holds what Enable wrote,
+// so the policy never keeps every account on the machine's settings with nothing left to undo it.
+// A value someone changed since is theirs and stays.
+func TestWindowsDisablePutsBackWhatEnableLeft(t *testing.T) {
+	t.Run("settings changed", func(t *testing.T) {
+		f := newWinFixture(t)
+		before := f.reg.dump()
+		f.enable(t)
+		admin := regValue{Type: regBinary, Data: blobHex(t, corpProxy)}
+		f.reg.keys[connectionsKey][defaultConnection] = admin
+		if err := Disable(); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := f.reg.keys[policyKey][perUserValue]; ok {
+			t.Fatal("the ProxySettingsPerUser policy Enable set is still there")
+		}
+		if _, ok := f.reg.keys[internetSettingsKey][autoConfigURL]; ok {
+			t.Fatal("AutoConfigURL still names beacon-netd")
+		}
+		if !bytes.Equal(f.reg.keys[connectionsKey][defaultConnection].Data, admin.Data) {
+			t.Fatal("Disable replaced the settings an administrator wrote since")
+		}
+		if !bytes.Equal(f.reg.keys[connectionsKey][savedLegacy].Data, blobOf(t, before, savedLegacy).Data) {
+			t.Fatal("SavedLegacySettings was not put back")
+		}
+		if _, err := os.Stat(f.dir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatal("state directory still there")
+		}
+	})
+	t.Run("policy reset", func(t *testing.T) {
+		f := newWinFixture(t)
+		before := f.reg.dump()
+		f.enable(t)
+		delete(f.reg.keys[policyKey], perUserValue)
+		if err := Disable(); err != nil {
+			t.Fatal(err)
+		}
+		// The connection settings come back exactly, automatic detection included.
+		if got := f.reg.dump(); got != before {
+			t.Fatalf("registry:\n%s\nwant:\n%s", got, before)
+		}
+	})
+}
+
+// blobOf is a Connections value as a dump of the registry recorded it.
+func blobOf(t *testing.T, dump, name string) regValue {
+	t.Helper()
+	prefix := connectionsKey + `\` + name + " = 3:"
+	for _, line := range strings.Split(dump, "\n") {
+		if rest, ok := strings.CutPrefix(line, prefix); ok {
+			data, err := hex.DecodeString(rest)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return regValue{Type: regBinary, Data: data}
+		}
+	}
+	t.Fatalf("no %s in the dump", name)
+	return regValue{}
+}
+
+// A registry value Disable cannot read may still hold what Enable set, so the record of what it was
+// is kept and running disable again finishes.
+func TestWindowsDisableKeepsTheRecordWhenTheRegistryCannotBeRead(t *testing.T) {
+	f := newWinFixture(t)
+	before := f.reg.dump()
+	f.enable(t)
+	f.reg.unreadable[policyKey] = true
+	if err := Disable(); err == nil || !strings.Contains(err.Error(), "running disable again") {
+		t.Fatalf("Disable = %v", err)
+	}
+	if state, err := ReadState(); err != nil || !state.Disabling || state.Services[machineTarget].Windows == nil {
+		t.Fatalf("state after the failed read: %+v, %v", state, err)
+	}
+	f.reg.unreadable[policyKey] = false
+	if err := Disable(); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.reg.dump(); got != before {
+		t.Fatalf("registry:\n%s\nwant:\n%s", got, before)
+	}
+}
+
+// registeredService is a Windows service: removed, it is not there to compare, and Reconcile
+// registers it again.
+type registeredService struct{ *fakeService }
+
+func (s registeredService) UnitCurrent(bin, config string) (bool, error) {
+	if s.unit == "" {
+		return false, errors.New("The specified service does not exist as an installed service.")
+	}
+	return s.fakeService.UnitCurrent(bin, config)
+}
+func (s registeredService) Installed() bool            { return s.unit != "" }
+func (s registeredService) RestoresRegistration() bool { return true }
+
+// The MSI's uninstall at the start of an upgrade stops beacon-netd and removes its service so
+// beacon-netd.exe can be replaced, keeping it enabled: its state, the CA's trust and the proxy
+// settings. The install that follows registers and starts it again.
+func TestWindowsUpgradeSuspendsAndReconcileRestores(t *testing.T) {
+	f := newWinFixture(t)
+	f.enable(t)
+	newService = func() daemonService { return registeredService{f.svc} }
+	enabled := f.reg.dump()
+	f.svc.calls = nil
+	if err := Suspend(); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(f.svc.calls, []string{"unload", "remove"}) || f.svc.unit != "" {
+		t.Fatalf("service calls %v, unit %q", f.svc.calls, f.svc.unit)
+	}
+	if _, err := ReadState(); err != nil || f.reg.dump() != enabled || !f.certs.certs[caSHA("one")] {
+		t.Fatalf("Suspend changed what keeps beacon-netd enabled: %v", err)
+	}
+	f.svc.calls = nil
+	res, err := Reconcile(ReconcileOptions{LogPath: f.log, Restart: true})
+	if err != nil || !res.Restarted || !slices.Equal(f.svc.calls, []string{"write", "load"}) || !f.svc.running {
+		t.Fatalf("Reconcile = %+v, %v; service calls %v", res, err, f.svc.calls)
 	}
 }

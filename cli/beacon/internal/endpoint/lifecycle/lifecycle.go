@@ -106,7 +106,10 @@ var (
 		}
 		return nil
 	}
-	netdStatus = netd.ReadStatus
+	// suspendNetd is the seam for the package upgrade's uninstall on Windows, which stops beacon-netd
+	// and removes its service but keeps it enabled, so the install that follows starts it again.
+	suspendNetd = netd.Suspend
+	netdStatus  = netd.ReadStatus
 )
 
 // InventoryJobOptions drives ReconcileInventoryJob.
@@ -991,6 +994,14 @@ func Install(opts InstallOptions) (InstallResult, error) {
 	}, nil
 }
 
+// packageUpgradeUninstall says this is a system `endpoint uninstall --keep-config` that is the first
+// half of a Windows package upgrade (packageUpgradeEnv): the MSI runs it only to free the binaries
+// it replaces, so what the endpoint is connected to and has enabled stays for the install that
+// follows.
+func packageUpgradeUninstall(cfg endpointconfig.Config, opts UninstallOptions) bool {
+	return opts.KeepConfig && !cfg.UserMode && managedForwarderKeptByPackageUninstall && os.Getenv(packageUpgradeEnv) == "1"
+}
+
 // Uninstall removes the endpoint and reports what it could not remove.
 //
 // Every step used to discard its error and the function could only return nil, so
@@ -1042,7 +1053,14 @@ func Uninstall(opts UninstallOptions) error {
 		fail("remove the Sentinel forwarder", removeSentinelForwarder(opts.KeepConfig))
 		// beacon-netd goes whole, with or without --keep-config: its CA trusted with nothing to
 		// remove it later, or proxy settings pointing at a daemon that is gone, must not outlive it.
-		fail("disable beacon-netd", removeNetd())
+		// Except in the MSI's uninstall at the start of an upgrade, which must only free
+		// beacon-netd.exe: disabling there would turn it off on every upgrade, since the install
+		// that follows never enables it (that needs a person's consent). It reconciles it instead.
+		if packageUpgradeUninstall(cfg, opts) {
+			fail("stop beacon-netd", suspendNetd())
+		} else {
+			fail("disable beacon-netd", removeNetd())
+		}
 	}
 	// The managed-ingest forwarder and its credentials go with the endpoint; server-side the
 	// device stays registered until it is revoked from the dashboard. Repair keeps all of it. On
@@ -1053,7 +1071,7 @@ func Uninstall(opts UninstallOptions) error {
 			UserMode:           cfg.UserMode,
 			LogPath:            cfg.LogPath,
 			KeepCredentials:    opts.KeepConfig,
-			KeepForwarderState: opts.KeepConfig && !cfg.UserMode && managedForwarderKeptByPackageUninstall && os.Getenv(packageUpgradeEnv) == "1",
+			KeepForwarderState: packageUpgradeUninstall(cfg, opts),
 		}))
 	}
 	manifest, _ := ReadManifest(cfg.UserMode)
