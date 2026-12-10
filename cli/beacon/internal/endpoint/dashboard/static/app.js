@@ -3785,7 +3785,7 @@ async function loadConversation() {
 function conversationLoadingHTML() {
   return `
     <div class="convo-sheet convo-loading" aria-label="Loading the conversation">
-      <div class="convo-skeleton-row"><span class="convo-skeleton convo-skeleton-avatar"></span><span class="convo-skeleton convo-skeleton-bubble"></span></div>
+      <div class="convo-skeleton-row convo-skeleton-user"><span class="convo-skeleton convo-skeleton-bubble"></span><span class="convo-skeleton convo-skeleton-avatar"></span></div>
       <div class="convo-skeleton-row">
         <span class="convo-skeleton convo-skeleton-avatar"></span>
         <div class="convo-skeleton-lines"><span class="convo-skeleton"></span><span class="convo-skeleton"></span><span class="convo-skeleton"></span></div>
@@ -4110,11 +4110,11 @@ function conversationReplyHTML(harness, replies) {
 function conversationPromptHTML(message, person) {
   return `
     <div class="convo-msg convo-user">
-      <span class="convo-avatar convo-user-avatar" aria-hidden="true">${escapeHTML(meetingInitials(person))}</span>
       <div class="convo-msg-body">
         ${conversationByline(person, message.timestamp)}
         <div class="convo-bubble">${escapeHTML(message.text || "")}</div>
       </div>
+      <span class="convo-avatar convo-user-avatar" aria-hidden="true">${escapeHTML(meetingInitials(person))}</span>
     </div>`;
 }
 

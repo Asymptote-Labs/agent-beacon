@@ -3493,7 +3493,6 @@ pre {
 .convo-thread {
   display: grid;
   gap: 2.25rem;
-  max-width: 52rem;
   padding: 1.75rem;
 }
 
@@ -3515,6 +3514,25 @@ pre {
   justify-items: start;
   gap: 0.5rem;
   min-width: 0;
+}
+
+/* Replies keep a readable width; prompts sit on the right edge of the card. */
+.convo-assistant .convo-msg-body {
+  max-width: 52rem;
+}
+
+.convo-user {
+  justify-content: flex-end;
+}
+
+.convo-user .convo-msg-body {
+  flex: 0 1 auto;
+  justify-items: end;
+  max-width: min(75%, 44rem);
+}
+
+.convo-user .convo-byline {
+  justify-content: flex-end;
 }
 
 .convo-avatar {
@@ -3565,7 +3583,7 @@ pre {
 
 .convo-bubble {
   max-width: 100%;
-  border-radius: 0.375rem 1rem 1rem 1rem;
+  border-radius: 1rem 0.375rem 1rem 1rem;
   padding: 0.6rem 1rem;
   background: #f0f9ff;
   box-shadow: inset 0 0 0 1px #e0f2fe;
@@ -3863,8 +3881,11 @@ pre {
 .convo-loading {
   display: grid;
   gap: 2rem;
-  max-width: 52rem;
   padding: 1.75rem;
+}
+
+.convo-skeleton-user {
+  justify-content: flex-end;
 }
 
 .convo-skeleton-row {
