@@ -122,6 +122,9 @@ func TestProxyDisableWhenNotEnabled(t *testing.T) {
 }
 
 func TestProxyStatusLineNamesWhatIsWrong(t *testing.T) {
+	old := netdGOOS
+	netdGOOS = func() string { return "darwin" }
+	t.Cleanup(func() { netdGOOS = old })
 	if got := netdStatusLine(netd.Status{}); got != "beacon-netd: not enabled" {
 		t.Fatalf("not enabled: %q", got)
 	}
@@ -309,5 +312,8 @@ func TestNetdDoctorCheckOnWindows(t *testing.T) {
 	if line := netdStatusLine(netd.Status{Enabled: true, Answering: true, CATrusted: true, PortHolder: "process 4242 (nginx.exe)",
 		Service: service.Status{Running: true}}); !strings.Contains(line, "held by process 4242") {
 		t.Fatalf("status line %q", line)
+	}
+	if line := netdStatusLine(netd.Status{Unfinished: true}); !strings.Contains(line, "`beacon endpoint proxy disable --system` again from an elevated shell") {
+		t.Fatalf("unfinished status line %q", line)
 	}
 }
