@@ -1321,10 +1321,16 @@ jobs:
             @{ LogName = 'Application'; ProviderName = 'BeaconCollector' },
             @{ LogName = 'System'; ProviderName = 'Service Control Manager' }
           )) {
-            Get-WinEvent -FilterHashtable $filter -MaxEvents 25 -ErrorAction SilentlyContinue |
-              Sort-Object TimeCreated |
-              Format-List TimeCreated, ProviderName, Id, Message |
-              Out-String -Width 300 | Write-Output
+            # A provider never registered (BeaconCollector, before the collector has logged) makes
+            # Get-WinEvent throw "The parameter is incorrect", which -ErrorAction does not stop.
+            try {
+              Get-WinEvent -FilterHashtable $filter -MaxEvents 25 -ErrorAction Stop |
+                Sort-Object TimeCreated |
+                Format-List TimeCreated, ProviderName, Id, Message |
+                Out-String -Width 300 | Write-Output
+            } catch {
+              Write-Output "(no $($filter.ProviderName) events: $($_.Exception.Message))"
+            }
           }
           foreach ($name in @('install.log', 'upgrade.log', 'uninstall.log')) {
             $path = Join-Path $env:GITHUB_WORKSPACE $name
