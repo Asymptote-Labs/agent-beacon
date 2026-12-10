@@ -1,6 +1,7 @@
 // Command beacon-netd is Beacon's local network proxy. It decrypts the listed hosts, reads the chats
 // of the apps it has an adapter for (Claude on claude.ai, ChatGPT on chatgpt.com, Granola's
-// questions about a meeting on stream.api.granola.ai), and writes Beacon events.
+// questions about a meeting on stream.api.granola.ai, Perplexity on www.perplexity.ai, Gemini on
+// gemini.google.com and its WebChannel host), and writes Beacon events.
 //
 // Installed, it runs as a root launchd daemon from the settings file `beacon endpoint proxy`
 // writes (`beacon-netd --config <path>`), takes its listening socket from launchd, and appends to
@@ -34,7 +35,9 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/netproxy/adapter/chatgpt"
 	"github.com/asymptote-labs/agent-beacon/netproxy/adapter/claude"
+	"github.com/asymptote-labs/agent-beacon/netproxy/adapter/gemini"
 	"github.com/asymptote-labs/agent-beacon/netproxy/adapter/granola"
+	"github.com/asymptote-labs/agent-beacon/netproxy/adapter/perplexity"
 	"github.com/asymptote-labs/agent-beacon/netproxy/attribution"
 	"github.com/asymptote-labs/agent-beacon/netproxy/ca"
 	"github.com/asymptote-labs/agent-beacon/netproxy/emit"
@@ -197,10 +200,12 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	names := accountname.NewCache()
 	events := emit.New(emit.Config{Out: out, Names: names.Lookup, Logger: log, Excerpts: excerpts})
 	t := &tap{
-		claude:  claude.New(claude.Config{Sink: events, Logger: log}),
-		chatgpt: chatgpt.New(chatgpt.Config{Sink: events, Logger: log}),
-		granola: granola.New(granola.Config{Sink: events, Logger: log}),
-		events:  events,
+		claude:     claude.New(claude.Config{Sink: events, Logger: log}),
+		chatgpt:    chatgpt.New(chatgpt.Config{Sink: events, Logger: log}),
+		granola:    granola.New(granola.Config{Sink: events, Logger: log}),
+		perplexity: perplexity.New(perplexity.Config{Sink: events, Logger: log}),
+		gemini:     gemini.New(gemini.Config{Sink: events, Logger: log}),
+		events:     events,
 	}
 	if *trace {
 		t.trace = newPrinter(stderr)
@@ -260,11 +265,13 @@ func listener(ctx context.Context, cfg Config) (net.Listener, error) {
 
 // tap hands each exchange to the adapter for its host, and to the trace printer when there is one.
 type tap struct {
-	claude  *claude.Adapter
-	chatgpt *chatgpt.Adapter
-	granola *granola.Adapter
-	events  *emit.Writer
-	trace   *printer
+	claude     *claude.Adapter
+	chatgpt    *chatgpt.Adapter
+	granola    *granola.Adapter
+	perplexity *perplexity.Adapter
+	gemini     *gemini.Adapter
+	events     *emit.Writer
+	trace      *printer
 }
 
 func (t *tap) Open(x *proxy.Exchange) proxy.Flow {
@@ -276,6 +283,10 @@ func (t *tap) Open(x *proxy.Exchange) proxy.Flow {
 		f = t.chatgpt.Open(x)
 	case granola.Host:
 		f = t.granola.Open(x)
+	case perplexity.Host:
+		f = t.perplexity.Open(x)
+	case gemini.Host, gemini.ChannelHost:
+		f = t.gemini.Open(x)
 	}
 	if t.trace == nil {
 		return f
@@ -298,6 +309,10 @@ func (t *tap) Bypassed(b proxy.Bypass) {
 		t.events.Bypassed(chatgpt.Source(b.Host, b.Peer), proxy.DefaultBypassFor)
 	case granola.Host:
 		t.events.Bypassed(granola.Source(b.Host, b.Peer), proxy.DefaultBypassFor)
+	case perplexity.Host:
+		t.events.Bypassed(perplexity.Source(b.Host, b.Peer), proxy.DefaultBypassFor)
+	case gemini.Host, gemini.ChannelHost:
+		t.events.Bypassed(gemini.Source(b.Host, b.Peer), proxy.DefaultBypassFor)
 	}
 	if t.trace != nil {
 		t.trace.Bypassed(b)

@@ -178,3 +178,38 @@ func TestReadTokenEventsSessionStateKeepsCumulativeAppendOrder(t *testing.T) {
 		})
 	}
 }
+
+// A session is classified over the requested window: one that repeats its prompt only after
+// `until` is still captured inside it, though the reader clears the bounds for the aggregator.
+func TestTokensEndpointClassifiesSessionStateInTheWindow(t *testing.T) {
+	testenv.SetHome(t, t.TempDir())
+	var events []schema.Event
+	for _, session := range []struct {
+		ts, id string
+		input  int64
+	}{{"2026-06-11T10:00:00Z", "early", 10}, {"2026-06-11T11:00:00Z", "later", 20}} {
+		start := recurringTestEvent(session.ts, session.id, "repeat this task", "cursor", "repo-a", "alice")
+		usage := testSchemaEvent(session.ts, "cursor", "token.usage", "metric", "repo-a")
+		usage.Session = start.Session
+		usage.Model = "model-a"
+		usage.GenAI = &schema.GenAIInfo{Usage: &schema.GenAIUsageInfo{InputTokens: int64Ptr(session.input)}}
+		events = append(events, start, usage)
+	}
+	path := newTestLog(t, marshalEvents(t, events...))
+	handler, err := Handler(Options{UserMode: true, LogPath: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/tokens?session_state=captured&until=2026-06-11T10:30:00Z", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var report tokens.Report
+	if err := json.Unmarshal(rec.Body.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	if report.Totals.InputTokens != 10 {
+		t.Fatalf("captured input = %d, want 10 from the early session, which recurs only after until", report.Totals.InputTokens)
+	}
+}

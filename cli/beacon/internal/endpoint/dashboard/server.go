@@ -589,10 +589,14 @@ func parseQuery(r *http.Request, fallbackLimit int) EventQuery {
 }
 
 func writeTokenReport(w http.ResponseWriter, logPath string, query EventQuery, opts tokens.Options) {
-	// Keep events from before since so that the first in-window cumulative point can be
-	// differenced against its predecessor. The reader also returns session attribution.
-	opts.Since = query.Since
-	query.Since = time.Time{}
+	query, err := ResolveSessionState(logPath, query)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err)
+		return
+	}
+	// The aggregator needs the full cumulative series and applies both time bounds.
+	opts.Since, opts.Until = query.Since, query.Until
+	query.Since, query.Until = time.Time{}, time.Time{}
 	query.IncludeTokenCompactions = opts.IncludeInsights
 	events, contexts, err := ReadTokenEventsAppendOrder(logPath, query)
 	if err != nil {

@@ -914,6 +914,32 @@ func TestParseApps(t *testing.T) {
 	if err != nil || !slices.Equal(got, []string{"claude", "granola"}) || !slices.Equal(HostsFor(got), []string{"claude.ai", "stream.api.granola.ai"}) {
 		t.Fatalf("%v %v %v", got, err, HostsFor(got))
 	}
+	// So are Perplexity and Gemini, whose answers stream from a host of their own.
+	got, err = ParseApps([]string{"gemini", "perplexity", "chatgpt"})
+	if err != nil || !slices.Equal(got, []string{"chatgpt", "perplexity", "gemini"}) ||
+		!slices.Equal(HostsFor(got), []string{"chatgpt.com", "www.perplexity.ai", "gemini.google.com", "geminiweb-pa.clients6.google.com"}) {
+		t.Fatalf("%v %v %v", got, err, HostsFor(got))
+	}
+}
+
+// Every app beacon-netd records only when named is left out of the defaults, and no two apps
+// decrypt the same host, so enabling one app never decrypts another's.
+func TestOptInAppsAreNotDefaultsAndShareNoHost(t *testing.T) {
+	seen := map[string]string{}
+	for _, a := range Apps {
+		if a.Default != (a.Name == "claude" || a.Name == "chatgpt") {
+			t.Errorf("%s: default %v", a.Name, a.Default)
+		}
+		if len(a.Hosts) == 0 || a.Title == "" || a.Records == "" {
+			t.Errorf("%s: incomplete %+v", a.Name, a)
+		}
+		for _, h := range a.Hosts {
+			if other, ok := seen[h]; ok {
+				t.Errorf("%s and %s both decrypt %s", other, a.Name, h)
+			}
+			seen[h] = a.Name
+		}
+	}
 }
 
 // Another set of apps needs a CA constrained to their hosts: enable makes one, restarts the daemon

@@ -93,6 +93,13 @@ func ReadEvents(path string, query EventQuery) (EventResult, error) {
 
 // resolveSessionState normalizes query's session-state filter and, when one is set, resolves the
 // sessions in that state, which every reader must do before it matches a single event.
+// ResolveSessionState classifies the query's session state over its own window and keeps the
+// result on the query. A token reader that then clears the bounds, so the aggregator can
+// difference cumulative counters, still filters by the sessions captured in that window.
+func ResolveSessionState(path string, query EventQuery) (EventQuery, error) {
+	return resolveSessionState(path, query)
+}
+
 func resolveSessionState(path string, query EventQuery) (EventQuery, error) {
 	query.SessionState = normalizeSessionState(query.SessionState)
 	if query.SessionState != "" && query.sessionStateIDs == nil {
