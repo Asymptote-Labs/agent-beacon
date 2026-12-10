@@ -9,8 +9,7 @@ Use this integration to capture telemetry from **autonomous Devin Cloud agents**
 (sessions at [app.devin.ai](https://app.devin.ai)) for every user in your
 organization, using the Beacon CLI. Unlike the [Devin CLI](/runtimes/devin) and
 [Devin Desktop](/runtimes/devin-desktop) integrations, which capture telemetry
-through local hooks, the autonomous Devin Cloud agent does not run the Devin
-hook engine. Beacon instead pulls session activity from the Devin
+through local hooks, this integration pulls session activity from the Devin
 **organization API** with a single command you run centrally.
 
 <Info>
@@ -55,6 +54,14 @@ Beacon uses the Devin session id as the `run_id` and the Devin user id as
   not available through this path. For command and file telemetry, use the
   [Devin CLI](/runtimes/devin) or [Devin Desktop](/runtimes/devin-desktop) hook
   integrations.
+</Note>
+
+<Note>
+  Devin Cloud VMs do run plugin hooks. In a test session, a plugin's
+  `SessionStart`, `PreToolUse` and `PostToolUse` (with the full command and
+  output) and `Stop` hooks fired; `UserPromptSubmit` and `SessionEnd` did not.
+  Beacon does not yet ship a Devin Cloud plugin, so this API pull is the
+  supported path today.
 </Note>
 
 ## Prerequisites
