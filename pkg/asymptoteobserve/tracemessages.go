@@ -204,6 +204,8 @@ func TraceMessages(bundle TraceBundleV1) []TraceMessageV1 {
 		targets:     map[string]traceToolTarget{},
 		targetCalls: map[string]string{},
 		prompts:     map[string]*TraceMessageV1{},
+
+		pendingNames: map[string]string{},
 	}
 	for _, event := range events {
 		b.add(event)
@@ -229,8 +231,10 @@ type traceMessageBuilder struct {
 	targets     map[string]traceToolTarget
 	targetCalls map[string]string
 	// pending holds call ids of invocations that named no runtime call id, newest last, waiting for
-	// a completion to pair with by tool name.
-	pending []string
+	// a completion to pair with by tool name. pendingNames holds each one's normalized tool name,
+	// worked out once rather than for every completion that looks through the queue.
+	pending      []string
+	pendingNames map[string]string
 	// prompts holds user messages by prompt id, so one prompt captured by two paths (a hook and the
 	// OTLP export) is written once. lastPrompt is the newest user message, for the copy that carries
 	// no prompt id (Claude Code's UserPromptSubmit hook runs before the prompt is recorded, so it
@@ -563,6 +567,7 @@ func (b *traceMessageBuilder) addTool(event TraceEventV1) {
 		// already whole; queuing it would turn the next read of the same file into its result.
 		if !named && explicit {
 			b.pending = append(b.pending, callID)
+			b.pendingNames[callID] = normalizeToolName(call.ToolName)
 		}
 		return
 	}
@@ -680,13 +685,14 @@ func (t traceToolTarget) conflicts(held traceToolTarget) bool {
 // tool, removes it from the queue and returns its call id.
 func (b *traceMessageBuilder) pairPending(event TraceEventV1, toolName string) string {
 	command, path := traceMessageCommand(event), traceMessageFilePath(event)
+	wanted := normalizeToolName(toolName)
 	for i := len(b.pending) - 1; i >= 0; i-- {
 		id := b.pending[i]
 		call := b.calls[id]
 		if call == nil || b.results[id] != nil {
 			continue
 		}
-		if normalizeToolName(call.ToolName) != normalizeToolName(toolName) {
+		if b.pendingNames[id] != wanted {
 			continue
 		}
 		if command != "" && call.Command != "" && command != call.Command {
@@ -696,6 +702,7 @@ func (b *traceMessageBuilder) pairPending(event TraceEventV1, toolName string) s
 			continue
 		}
 		b.pending = append(b.pending[:i], b.pending[i+1:]...)
+		delete(b.pendingNames, id)
 		return id
 	}
 	return ""

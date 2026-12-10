@@ -3960,8 +3960,12 @@ function conversationSideHTML(data, view) {
 // meetingParticipant reads a participant as the app names one: "Name <email>", a name or an email.
 function meetingParticipant(entry) {
   const text = String(entry || "").trim();
-  const match = /^(.*?)\s*<([^<>]+)>$/.exec(text);
-  if (match) return { name: match[1].trim() || match[2], email: match[1].trim() ? match[2] : "" };
+  const open = text.lastIndexOf("<");
+  if (open >= 0 && text.endsWith(">")) {
+    const email = text.slice(open + 1, -1);
+    const name = text.slice(0, open).trim();
+    if (email && !email.includes("<")) return { name: name || email, email: name ? email : "" };
+  }
   return { name: text, email: "" };
 }
 
