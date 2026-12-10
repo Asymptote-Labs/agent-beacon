@@ -78,7 +78,7 @@
       <!--
         beacon-netd, the network proxy that records AI chat apps. Installed as beacon-netd.exe beside
         beacon.exe, where `beacon endpoint proxy` looks for it. Like Vector, the package only lays the
-        file down: nothing runs it until an administrator runs `beacon endpoint proxy enable --system`,
+        file down: nothing runs it until an administrator enables it (beacon endpoint proxy enable),
         which is where trust and the machine's proxy settings are consented to.
       -->
       <Component Id="BeaconNetd" Directory="BinFolder">
