@@ -39,7 +39,9 @@ func writeConfig(t *testing.T, c any) string {
 }
 
 func TestConfigRefusesWhatItCannotRunFrom(t *testing.T) {
-	good := map[string]any{"hosts": []string{"claude.ai"}, "ca_dir": "/x/ca", "log_path": "/x/runtime.jsonl", "launchd_socket": "Listener"}
+	// An absolute path on every platform ("/x" is not one on Windows).
+	x := t.TempDir()
+	good := map[string]any{"hosts": []string{"claude.ai"}, "ca_dir": filepath.Join(x, "ca"), "log_path": filepath.Join(x, "runtime.jsonl"), "launchd_socket": "Listener"}
 	c, err := loadConfig(writeConfig(t, good))
 	if err != nil || c.RotateBytes != defaultRotateBytes {
 		t.Fatalf("loadConfig = %+v, %v", c, err)

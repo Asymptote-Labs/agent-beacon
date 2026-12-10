@@ -183,7 +183,7 @@ func TestLoadOrCreateRefusesLinks(t *testing.T) {
 // new CA instead of failing.
 func TestLoadOrCreateRecoversFromAnInterruptedCreation(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "netd")
-	if err := os.Mkdir(dir, 0o700); err != nil {
+	if err := makePrivateDir(dir); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, CertFile), []byte("half written"), 0o644); err != nil {
@@ -289,7 +289,7 @@ func TestLoadOrCreateKeepsOnlyConstrainedCAs(t *testing.T) {
 		t.Fatal("a CA was created with no domains to constrain it to")
 	}
 	dir := filepath.Join(t.TempDir(), "netd")
-	if err := os.Mkdir(dir, 0o700); err != nil {
+	if err := makePrivateDir(dir); err != nil {
 		t.Fatal(err)
 	}
 	old, _ := New("Old CA", month, nil)

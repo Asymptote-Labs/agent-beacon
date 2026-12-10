@@ -4,7 +4,8 @@
 //
 // Installed, it runs as a root launchd daemon from the settings file `beacon endpoint proxy`
 // writes (`beacon-netd --config <path>`), takes its listening socket from launchd, and appends to
-// the runtime log. `beacon-netd init --config <path>` creates the CA for those settings and prints
+// the runtime log; on Windows it runs as a service, which stops it as SIGTERM does elsewhere.
+// `beacon-netd init --config <path>` creates the CA for those settings and prints
 // where it is, so the CLI can trust it. Without --config it is the development build: flags set
 // everything and events go to a file or stdout.
 package main
@@ -49,13 +50,24 @@ const (
 	defaultHosts = "claude.ai,chatgpt.com"
 	// caValidity is how long a CA is valid for. A CA cannot be used within a day of expiring.
 	caValidity = 2 * 365 * 24 * time.Hour
-	// caName and devCAName are the CA's names in the keychain, for the installed daemon and the
-	// development build.
+	// caName and devCAName are the CA's names among the system's trusted certificates, for the
+	// installed daemon and the development build.
 	caName    = "Beacon Local CA"
 	devCAName = "Beacon Local CA (development)"
 )
 
 func main() {
+	// Run by the Windows service control manager, the daemon stops when the service is stopped,
+	// as it stops on SIGTERM elsewhere.
+	if service, err := runService(func(ctx context.Context) error {
+		return run(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	}); service {
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "beacon-netd:", err)
+			os.Exit(1)
+		}
+		return
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	err := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
 	stop()
@@ -175,7 +187,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		if rerr := os.Rename(cfg.CADir, aside); rerr != nil {
 			return err
 		}
-		log.Warn("replaced the development CA, which no longer fits the hosts; remove the old one from your keychain", "old", aside, "reason", err)
+		log.Warn("replaced the development CA, which no longer fits the hosts; remove the old one from your trusted certificates", "old", aside, "reason", err)
 		authority, err = ca.LoadOrCreate(cfg.CADir, name, caValidity, hosts.Domains())
 	}
 	if err != nil {
@@ -198,7 +210,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 	if err != nil {
 		return err
 	}
-	l, err := listener(cfg)
+	l, err := listener(ctx, cfg)
 	if err != nil {
 		return err
 	}
@@ -226,11 +238,12 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 }
 
 // listener is the socket launchd holds for the job, when the settings name one, or the configured
-// address otherwise. A named socket that cannot be had is an error, never a reason to bind the port
-// itself: launchd holds that port, and the daemon must not run without it.
-func listener(cfg Config) (net.Listener, error) {
+// address otherwise, bound so that no other program can bind it too (see listen). A named
+// socket that cannot be had is an error, never a reason to bind the port itself: launchd holds that
+// port, and the daemon must not run without it.
+func listener(ctx context.Context, cfg Config) (net.Listener, error) {
 	if cfg.LaunchdSocket == "" {
-		return net.Listen("tcp", cfg.Listen)
+		return listen(ctx, cfg.Listen)
 	}
 	ls, err := launchd.Listeners(cfg.LaunchdSocket)
 	if err != nil {

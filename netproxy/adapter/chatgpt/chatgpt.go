@@ -135,7 +135,7 @@ func New(cfg Config) *Adapter {
 // desktop app when the program is inside it.
 func Source(host string, peer proxy.Peer) adapter.Source {
 	harness := "chatgpt_web"
-	if attribution.App(peer.Executable) == "ChatGPT" {
+	if attribution.App(peer) == "ChatGPT" {
 		harness = "chatgpt_desktop"
 	}
 	return adapter.Source{Harness: harness, Provider: "openai", Host: host, Peer: peer}

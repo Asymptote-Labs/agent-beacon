@@ -21,8 +21,9 @@ stdout.
 - **Decryption.** For a listed host the proxy completes the app's TLS handshake itself, with a
   certificate signed on the spot by a certificate authority created on this machine (`ca/`), and
   opens its own TLS connection to the real host. The app accepts that certificate only because
-  macOS has been told to trust the local CA. The CA key stays in a directory only its owner can
-  read. The CA signs TLS server certificates only, only for the listed hosts and never for an IP
+  the system has been told to trust the local CA. The CA key stays in a directory only its owner can
+  read (on Windows: a protected access list naming only SYSTEM, Administrators and the account
+  beacon-netd runs as, owned by one of them; links and junctions are refused). The CA signs TLS server certificates only, only for the listed hosts and never for an IP
   address (name constraints macOS enforces), so its key cannot be used to impersonate any other
   site.
 - **Relay.** Requests and replies are passed through unchanged, over HTTP/1.1 or HTTP/2. Streamed
@@ -30,9 +31,11 @@ stdout.
   connections are relayed byte for byte. A request on a listed host's connection must be for that
   host.
 - **Which app.** For each connection the proxy asks the kernel which account owns the app's end
-  and, on macOS, which process uses it, then reads that process's program path (`attribution/`).
-  None of it is the app's own claim. A program inside `Claude.app` is the desktop app; anything
-  else is the site in a browser.
+  and, on macOS and Windows, which process uses it, then reads that process's program path (and on
+  Windows its MSIX package family) (`attribution/`). None of it is the app's own claim. A program
+  inside `Claude.app`, in the `Claude_pzs8sxrjxfjjc` package, or in Claude's older
+  `AnthropicClaude\app-<version>` install is the desktop app, never the Claude Code agent Claude
+  keeps under a `claude-code` directory; anything else is the site in a browser.
 - **Tap.** A copy of each request body, reply body and WebSocket message (reassembled and
   decompressed) goes to a `proxy.Tap`. A tap that fails or panics stops observing; the relay
   carries on.
@@ -58,7 +61,9 @@ stdout.
 - **Its port.** Installed, launchd binds the port as root and holds it for as long as the job is
   loaded; beacon-netd takes the socket over when it starts (`launchd/`). The proxy settings of
   every account point at that port, so it is never free for another account to take, not even
-  while beacon-netd restarts or is upgraded.
+  while beacon-netd restarts or is upgraded. On Windows beacon-netd binds the port itself with
+  `SO_EXCLUSIVEADDRUSE`, so no other socket can bind it while beacon-netd holds it, and runs as a
+  Windows service: stopping the service closes the proxy as SIGTERM does elsewhere.
 - **Unread traffic is recorded too.** An app refusing the certificate is a `proxy.bypassed` event,
   and chat traffic an adapter cannot read is a `proxy.chat_unrecorded` event (at most one an hour
   per app and reason), so a gap in what is recorded shows in the log.
@@ -115,7 +120,7 @@ go run ./cmd/beacon-netd -events /tmp/beacon-netd.jsonl
 
 It decrypts `claude.ai` and `chatgpt.com` (`-hosts` changes that). A CA left by an earlier run that
 cannot sign for those hosts is set aside as `~/.beacon/netd-dev.replaced-<time>` and replaced; remove
-the old one from your keychain. `-trace` also prints one line per request to stderr, which helps check that an app's traffic reaches the proxy at all.
+the old one from your trusted certificates. `-trace` also prints one line per request to stderr, which helps check that an app's traffic reaches the proxy at all.
 
 The CA is created in `~/.beacon/netd-dev`, which must belong to you and be closed to other
 accounts; the daemon refuses a directory or key file that is not. The CA can sign only for the
