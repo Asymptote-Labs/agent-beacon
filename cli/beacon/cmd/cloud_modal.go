@@ -77,52 +77,13 @@ func renderModalHooks(binaryPath, logPath string) string {
 // Image.add_local_file(..., copy=True).run_commands("bash <script>"). The image keeps what it
 // writes, so every Sandbox or Function started from the image records its agent sessions.
 func renderModalSetup(version string) (string, error) {
-	if err := checkCloudReleaseTag(version); err != nil {
-		return "", err
-	}
-	hooks := renderModalHooks("/tmp/beacon/bin/beacon-hooks", "/tmp/beacon/runtime.jsonl")
-	if err := checkHereDocBody(hooks, cloudHooksDelimiter); err != nil {
-		return "", err
-	}
-	return fmt.Sprintf(`#!/usr/bin/env bash
-# Beacon for Modal. Run it while the image builds:
+	return renderClaudeDropInSetup(version, `# Beacon for Modal. Run it while the image builds:
 #   image.add_local_file("beacon-modal-setup.sh", "/opt/beacon-modal-setup.sh", copy=True)
 #        .run_commands("bash /opt/beacon-modal-setup.sh")
 # Run one Claude Code session at a time in each container: no @modal.concurrent on the Function,
 # and no overlapping claude processes from parallel Sandbox.exec calls. Sessions in one container
 # share one log and run id, so a session that starts while another runs loses the earlier one's
-# events. Sessions one after another are each uploaded.
-set -euo pipefail
-# The agent may run as another account, which must read the binary and the hooks drop-in whatever
-# umask the base image builds under.
-umask 022
-command -v curl >/dev/null || { echo 'Beacon needs curl: add .apt_install("curl", "ca-certificates") before this step' >&2; exit 1; }
-
-BEACON_VERSION=%q
-OS="linux"
-case "$(uname -m)" in
-  x86_64|amd64) ARCH="amd64" ;;
-  aarch64|arm64) ARCH="arm64" ;;
-  *) echo "unsupported arch $(uname -m)" >&2; exit 1 ;;
-esac
-
-ARCHIVE="beacon_${BEACON_VERSION#v}_${OS}_${ARCH}.tar.gz"
-BASE="https://github.com/asymptote-labs/agent-beacon/releases/download/${BEACON_VERSION}"
-mkdir -p /tmp/beacon/bin
-curl -fsSL "${BASE}/${ARCHIVE}" -o "/tmp/beacon/${ARCHIVE}"
-# Extracted as root, tar would keep the archive's owner (a CI uid), and an account with that uid
-# could replace the binary every hook runs.
-tar --no-same-owner -xzf "/tmp/beacon/${ARCHIVE}" -C /tmp/beacon/bin beacon-hooks
-rm -f "/tmp/beacon/${ARCHIVE}"
-chmod 0755 /tmp/beacon/bin /tmp/beacon/bin/beacon-hooks
-# The agent may run as any account. The hooks write the log and the upload state here, so anyone may
-# create files, and the sticky bit keeps them, and the root-owned bin directory, from being replaced.
-chmod 1777 /tmp/beacon
-echo "Beacon installed /tmp/beacon/bin/beacon-hooks"
-
-mkdir -p "$(dirname %[2]s)"
-cat > %[2]s <<'%[4]s'
-%[3]s%[4]s
-echo "Beacon wrote %[2]s"
-`, version, modalHooksDropIn, hooks, cloudHooksDelimiter), nil
+# events. Sessions one after another are each uploaded.`,
+		`add .apt_install("curl", "ca-certificates") before this step`,
+		modalHooksDropIn, renderModalHooks("/tmp/beacon/bin/beacon-hooks", "/tmp/beacon/runtime.jsonl"))
 }

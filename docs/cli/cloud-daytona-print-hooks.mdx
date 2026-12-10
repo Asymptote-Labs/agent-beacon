@@ -1,0 +1,41 @@
+---
+title: "beacon cloud daytona print-hooks"
+description: "Print Claude hook settings for agents running in Daytona"
+---
+
+## Command overview
+
+`beacon cloud daytona print-hooks` prints the Claude hook settings that
+[`beacon cloud daytona print-setup`](/cli/cloud-daytona-print-setup) installs.
+
+```bash title="Command syntax"
+beacon cloud daytona print-hooks --binary-path /tmp/beacon/bin/beacon-hooks
+```
+
+This command is mostly useful for debugging or custom image builds. Each hook
+sets `BEACON_ORIGIN=cloud`, `BEACON_RUN_PROVIDER=daytona` and
+`BEACON_RUN_EPHEMERAL=true`, and takes the run id from `BEACON_RUN_ID` or
+`DAYTONA_SANDBOX_ID`, the first one set.
+
+`--log-path` defaults to `/tmp/beacon/runtime.jsonl` and must name a file under `/tmp/beacon`, the only directory the cloud shuttle uploads from; any other path is rejected.
+
+## Examples
+
+Print hook settings for a Daytona sandbox:
+
+```bash title="Print hook settings for a Daytona sandbox"
+beacon cloud daytona print-hooks \
+  --binary-path /tmp/beacon/bin/beacon-hooks \
+  --log-path /tmp/beacon/runtime.jsonl
+```
+
+## Related
+
+<Columns cols={2}>
+  <Card title="beacon cloud" icon="cloud" href="/cli/cloud">
+    Review cloud command group behavior.
+  </Card>
+  <Card title="beacon cloud daytona print-setup" icon="cloud" href="/cli/cloud-daytona-print-setup">
+    Print a script that installs Beacon while a Daytona image builds.
+  </Card>
+</Columns>

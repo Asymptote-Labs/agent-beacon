@@ -1,0 +1,85 @@
+---
+title: "beacon cloud daytona print-setup"
+description: "Print a script that installs Beacon and its Claude hooks while a Daytona image builds"
+---
+
+## Command overview
+
+`beacon cloud daytona print-setup` prints a script that installs Beacon into a
+[Daytona](https://www.daytona.com/docs) image, so Claude Code sessions in every
+sandbox started from the image are recorded and uploaded.
+
+```bash title="Command syntax"
+beacon cloud daytona print-setup --version vX.Y.Z
+```
+
+Run the script as root while the image builds, from a Dockerfile next to it in
+the directory you use as the build context:
+
+```dockerfile title="claude-agent/Dockerfile"
+FROM debian:trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates
+# ...install Claude Code...
+COPY beacon-daytona-setup.sh /opt/beacon-daytona-setup.sh
+RUN bash /opt/beacon-daytona-setup.sh
+```
+
+```bash title="Build the image"
+daytona image build claude-agent --context claude-agent
+```
+
+The script:
+
+- downloads `beacon-hooks` from the release you name into `/tmp/beacon/bin`,
+- makes `/tmp/beacon` writable by every account, with the sticky bit, so the
+  hooks can write the session log whichever user the agent runs as,
+- writes Beacon's Claude hooks, the set
+  [`beacon cloud daytona print-hooks`](/cli/cloud-daytona-print-hooks) prints,
+  to the managed-settings drop-in
+  `/etc/claude-code/managed-settings.d/beacon-daytona-hooks.json`.
+
+Claude Code reads managed settings for every account and adds their hooks to the
+account's own, so nothing in a user's `~/.claude/settings.json` is replaced. The
+hooks mark each session as a Daytona cloud run and take its run id from
+`BEACON_RUN_ID`, or else from `DAYTONA_SANDBOX_ID`, which Daytona sets to the
+sandbox's internal UUID rather than the `sbx_…` id the dashboard shows. Set
+`BEACON_RUN_ID` to the sandbox id after create to name session logs after it.
+Where the log goes comes from the `BEACON_CLOUD_*` variables, which you pass
+when you create the sandbox.
+
+The image needs `curl` and `tar`.
+
+Run one Claude Code session at a time in each sandbox. Sessions in one sandbox
+share one log and run id, so a session that starts while another is still
+running loses the earlier session's events.
+
+## Examples
+
+Write the script for a specific Beacon release:
+
+```bash title="Write the setup script for a specific Beacon release"
+mkdir claude-agent
+beacon cloud daytona print-setup --version vX.Y.Z > claude-agent/beacon-daytona-setup.sh
+```
+
+Replace `vX.Y.Z` with the latest Beacon release tag.
+
+## Related
+
+<Columns cols={2}>
+  <Card title="beacon cloud" icon="cloud" href="/cli/cloud">
+    Review cloud command group behavior.
+  </Card>
+  <Card title="beacon cloud daytona print-hooks" icon="plug" href="/cli/cloud-daytona-print-hooks">
+    Print the Claude hooks, to install them yourself.
+  </Card>
+  <Card title="beacon cloud gcs setup" icon="database" href="/cli/cloud-gcs-setup">
+    Create a GCS bucket and uploader for the session logs.
+  </Card>
+  <Card title="beacon cloud s3 setup" icon="database" href="/cli/cloud-s3-setup">
+    Create an S3 bucket and uploader for the session logs.
+  </Card>
+  <Card title="Daytona" icon="cloud" href="/runtimes/daytona">
+    Configure Daytona telemetry and upload end to end.
+  </Card>
+</Columns>

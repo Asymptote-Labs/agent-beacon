@@ -34,6 +34,25 @@ const (
 	maxIngestBatchBytes = 4 << 20 // uncompressed; the service caps compressed bodies at 8 MiB
 )
 
+// A Daytona v2 sandbox holds an opaque dtns_… placeholder in place of an attached Daytona Secret,
+// and Daytona's egress proxy puts the real value into HTTPS requests to the hosts the Secret
+// allows. With the device key as a Secret the key itself never enters the sandbox the agent runs
+// in. Beacon cannot tell what the placeholder stands for, so the Secret's allowed domains, not this
+// package, are what keep the key from going anywhere but managed ingest. The proxy replaces
+// placeholders in uncompressed request bodies too: a session log in which the agent printed its
+// environment holds the placeholder, and it stays one only because the upload body is gzip.
+const (
+	daytonaProvider     = "daytona"
+	daytonaSecretPrefix = "dtns_"
+)
+
+// daytonaSecretPlaceholder reports whether the configured device key is a Daytona Secret
+// placeholder, which is accepted only from the Daytona hooks.
+func daytonaSecretPlaceholder(cfg Config) bool {
+	key := strings.TrimSpace(cfg.DeviceKey)
+	return cfg.Provider == daytonaProvider && len(key) > len(daytonaSecretPrefix) && strings.HasPrefix(key, daytonaSecretPrefix)
+}
+
 // asymptoteBatchLines is a variable so tests can force several batches from a small log.
 var asymptoteBatchLines = maxIngestBatchLines
 
@@ -55,7 +74,7 @@ func IsSecureIngestURL(raw string) bool {
 }
 
 func asymptoteConfigured(cfg Config) bool {
-	return IsSecureIngestURL(cfg.IngestURL) && strings.HasPrefix(strings.TrimSpace(cfg.DeviceKey), deviceKeyPrefix)
+	return IsSecureIngestURL(cfg.IngestURL) && (strings.HasPrefix(strings.TrimSpace(cfg.DeviceKey), deviceKeyPrefix) || daytonaSecretPlaceholder(cfg))
 }
 
 // uploadAsymptoteIncremental sends the log's new lines to managed ingest and updates the
@@ -149,6 +168,8 @@ func postIngestBatch(ctx context.Context, cfg Config, ndjson []byte) error {
 	switch {
 	case resp.StatusCode >= 200 && resp.StatusCode < 300:
 		return nil
+	case resp.StatusCode == http.StatusUnauthorized && daytonaSecretPlaceholder(cfg):
+		return fmt.Errorf("managed ingest rejected the request (HTTP 401): the Daytona Secret behind BEACON_CLOUD_DEVICE_KEY does not allow the ingest host, so its placeholder was sent as is, or the device key is revoked or expired")
 	case resp.StatusCode == http.StatusUnauthorized:
 		return fmt.Errorf("managed ingest rejected the device key (HTTP 401): revoked, expired, or its approver left the organization")
 	default:

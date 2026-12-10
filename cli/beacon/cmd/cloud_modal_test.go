@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,24 +9,6 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
 )
-
-type renderedClaudeHooks struct {
-	Hooks map[string][]struct {
-		Matcher string `json:"matcher"`
-		Hooks   []struct {
-			Command string `json:"command"`
-		} `json:"hooks"`
-	} `json:"hooks"`
-}
-
-func decodeClaudeHooks(t *testing.T, text string) renderedClaudeHooks {
-	t.Helper()
-	var hooks renderedClaudeHooks
-	if err := json.Unmarshal([]byte(text), &hooks); err != nil {
-		t.Fatalf("decode rendered hooks: %v\n%s", err, text)
-	}
-	return hooks
-}
 
 // Every hook must mark the session as a Modal cloud run: without BEACON_ORIGIN=cloud the shuttle
 // never uploads, and without the provider the object is named claude_code_web.
@@ -98,6 +79,8 @@ func TestRenderModalSetupInstallsHooksForEveryAccount(t *testing.T) {
 	}
 	for _, want := range []string{
 		`BEACON_VERSION="v1.3.71"`,
+		// A preamble that swallowed this line would leave the script running past failed steps.
+		"\nset -euo pipefail\n",
 		// Root owns the binary every hook runs, not the uid stored in the release archive.
 		`tar --no-same-owner -xzf "/tmp/beacon/${ARCHIVE}" -C /tmp/beacon/bin beacon-hooks`,
 		"chmod 1777 /tmp/beacon",

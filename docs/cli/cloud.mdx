@@ -7,11 +7,13 @@ description: "Configure Beacon telemetry for provider-managed cloud agents"
 
 `beacon cloud` prints setup helpers for provider-managed cloud agent
 environments. Supported flows capture Claude Code or Cursor cloud agent
-telemetry, and Claude Code running in Modal containers, and upload the
-session's `runtime.jsonl` to customer-managed Google Cloud Storage or Amazon S3.
+telemetry, and Claude Code running in Modal containers or Daytona sandboxes,
+and upload the session's `runtime.jsonl` to customer-managed Google Cloud
+Storage or Amazon S3.
 
 For complete walkthroughs, see [Claude Code Cloud Agents](/runtimes/claude-code-cloud-agents),
-[Cursor Cloud Agents](/runtimes/cursor-cloud-agents), and [Modal](/runtimes/modal).
+[Cursor Cloud Agents](/runtimes/cursor-cloud-agents), [Modal](/runtimes/modal), and
+[Daytona](/runtimes/daytona).
 
 ## Commands
 
@@ -21,6 +23,8 @@ For complete walkthroughs, see [Claude Code Cloud Agents](/runtimes/claude-code-
 <span id="beacon-cloud-cursor-print-hooks" />
 <span id="beacon-cloud-modal-print-setup" />
 <span id="beacon-cloud-modal-print-hooks" />
+<span id="beacon-cloud-daytona-print-setup" />
+<span id="beacon-cloud-daytona-print-hooks" />
 <span id="beacon-cloud-gcs-setup" />
 <span id="beacon-cloud-s3-setup" />
 
@@ -42,6 +46,12 @@ For complete walkthroughs, see [Claude Code Cloud Agents](/runtimes/claude-code-
   </Card>
   <Card title="beacon cloud modal print-hooks" icon="plug" href="/cli/cloud-modal-print-hooks">
     Print Claude hook settings for agents running in Modal.
+  </Card>
+  <Card title="beacon cloud daytona print-setup" icon="cloud" href="/cli/cloud-daytona-print-setup">
+    Print a script that installs Beacon and its Claude hooks while a Daytona image builds.
+  </Card>
+  <Card title="beacon cloud daytona print-hooks" icon="plug" href="/cli/cloud-daytona-print-hooks">
+    Print Claude hook settings for agents running in Daytona.
   </Card>
   <Card title="beacon cloud gcs setup" icon="database" href="/cli/cloud-gcs-setup">
     Create or print self-serve GCS setup commands for cloud-agent telemetry.

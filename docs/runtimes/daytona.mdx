@@ -1,0 +1,463 @@
+---
+title: "Daytona"
+description: "Capture Claude Code sessions that run in Daytona sandboxes, and send each session log to object storage you own or to Beacon Cloud"
+---
+
+## Overview
+
+Use this integration to capture what Claude Code does when it runs inside
+[Daytona](https://www.daytona.com/docs) sandboxes, and send each session log to
+a Google Cloud Storage or Amazon S3 bucket you own, or to
+[Beacon Cloud](/deployment/managed).
+
+You add Beacon to a Daytona image once. Every sandbox started from that image
+records its Claude Code sessions, whichever account the agent runs as. Nothing
+is added to your code or your repository.
+
+This page covers Daytona v2 (the `daytona.v2` namespace of the Daytona SDKs and
+the `daytona` CLI).
+
+## How it works
+
+Daytona sandboxes are short-lived and have no long-running Beacon endpoint, so
+Beacon runs inside the sandbox instead:
+
+1. While the image builds, Beacon's setup script, from
+   [`beacon cloud daytona print-setup`](/cli/cloud-daytona-print-setup),
+   downloads `beacon-hooks` to `/tmp/beacon/bin` and writes Beacon's Claude
+   hooks to the managed-settings drop-in
+   `/etc/claude-code/managed-settings.d/beacon-daytona-hooks.json`.
+2. The image keeps both. Claude Code reads managed settings for every account
+   and adds their hooks to the account's own, so the hooks run whether the agent
+   runs as root or as a user of its own.
+3. During a session the hooks write `/tmp/beacon/runtime.jsonl`. When a turn or
+   the session ends, Beacon uploads it to your bucket, as one object per session
+   rewritten as the session grows, or to Beacon Cloud as new lines.
+
+```mermaid
+flowchart LR
+  Setup["Setup script, run at image build"] --> Hooks["Beacon hooks in the image"]
+  Agent["Claude Code in a Daytona sandbox"] --> Hooks
+  Hooks --> RuntimeLog["/tmp/beacon/runtime.jsonl"]
+  Env["Sandbox env and Secrets: BEACON_CLOUD_*"] --> RuntimeLog
+  RuntimeLog --> Storage["Your GCS or S3 bucket"]
+  RuntimeLog --> Managed["Beacon Cloud"]
+```
+
+The setup has four parts:
+
+1. Create a GCS or S3 upload path with Beacon, or get a device key for Beacon Cloud.
+2. Build an image with Claude Code and Beacon's setup script.
+3. Create a sandbox with Beacon's upload settings, and run an agent.
+4. Check the session log.
+
+With a bucket, each Claude Code session writes one readable JSONL object:
+
+```text
+gs://<bucket>/<prefix>/runtime/date=YYYY-MM-DD/<timestamp>-daytona-<run_id>.jsonl.gz
+```
+
+or:
+
+```text
+s3://<bucket>/<prefix>/runtime/date=YYYY-MM-DD/<timestamp>-daytona-<run_id>.jsonl.gz
+```
+
+The run id is `BEACON_RUN_ID` when the sandbox sets it. Otherwise it is
+`DAYTONA_SANDBOX_ID`, which Daytona sets inside every sandbox to an internal
+UUID, not the `sbx_…` id the dashboard, CLI and API show. The example in step 3
+sets `BEACON_RUN_ID` to the sandbox id right after create, so each object is
+named after the sandbox you see in the dashboard. A sandbox that runs several
+Claude Code sessions one after another writes one object per session, each with
+its own timestamp and the same run id.
+
+<Warning>
+Run one Claude Code session at a time in each sandbox. Sessions in one sandbox
+share one log and run id, so a session that starts while another is still
+running loses the earlier session's events. Don't start a second `claude`
+through a parallel `process.run` or session command before the first one exits.
+For parallel agents, use one sandbox each.
+</Warning>
+
+## Prerequisites
+
+- The latest Beacon CLI on your workstation.
+- The Daytona CLI, signed in to your project
+  (`brew install daytonaio/cli/daytona`, then `daytona login`).
+- The Daytona Python SDK (`pip install "daytona>=2,<3"`) and an API key for it.
+  The key needs to create and delete sandboxes and attach Secrets:
+
+  ```bash
+  daytona key mint --name beacon-agents --expires 720h \
+    --permission read:sandboxes,write:sandboxes,delete:sandboxes,read:secrets
+  ```
+
+  The command shows the token once. Export it as `DAYTONA_API_KEY` in the shell
+  that runs step 3.
+
+- For GCS: `gcloud` installed and authenticated to a project where you can
+  create buckets, service accounts, IAM bindings, and service account keys.
+- For S3: AWS CLI installed and authenticated to an account where you can
+  create buckets, IAM users, inline policies, and access keys.
+- `jq` on the verification workstation.
+- Outbound access from the sandbox to:
+  - For Beacon Cloud: the ingest host from your device key hand-off
+  - For GCS: `oauth2.googleapis.com` and `storage.googleapis.com`
+  - For S3: `s3.<region>.amazonaws.com`
+
+The image build also downloads Beacon from `github.com` and
+`*.githubusercontent.com`.
+
+Install or upgrade Beacon before you start:
+
+```bash
+brew update
+brew trust asymptote-labs/tap
+brew tap asymptote-labs/tap
+brew install beacon
+brew upgrade beacon
+beacon version
+```
+
+## 1. Choose where session logs go
+
+Send session logs to a bucket you own (GCS or S3) or to Beacon Cloud. Run the
+commands on this page from one working directory.
+
+### Beacon Cloud
+
+To send Daytona sessions to [Beacon Cloud](/deployment/managed), where they
+appear next to your endpoints' sessions,
+[contact us](https://asymptotelabs.ai/contact) for a device key. A sandbox has no
+browser, so it cannot run [`beacon endpoint connect`](/cli/endpoint-connect).
+You receive the ingest URL and the key.
+
+Store the key as a [Daytona Secret](https://www.daytona.com/docs/secrets) that
+may only be sent to the ingest host. With `BEACON_DEVICE_KEY` holding the key
+and `BEACON_INGEST_HOST` the host name of the ingest URL, with no scheme, port
+or path:
+
+```bash
+printf %s "$BEACON_DEVICE_KEY" | daytona secret set BEACON_CLOUD_DEVICE_KEY \
+  --stdin --allowed-domain "$BEACON_INGEST_HOST"
+```
+
+Allow only that host, and no wildcard: the allowed domains are what keep the key
+from being sent anywhere else.
+
+The sandbox then holds a `dtns_…` placeholder in place of the key. Beacon sends
+the placeholder as the bearer token, and Daytona's egress proxy puts the real
+key into HTTPS requests to the ingest host. The agent never holds the key and
+cannot send it to another host. See the [security note](#security-note) for what
+a process in the sandbox can still do.
+
+The setup script must install a Beacon release that has the
+`beacon cloud daytona` command. An older `beacon-hooks` does not send a
+placeholder, and uploads nothing.
+
+### GCS
+
+From your workstation, review the GCP changes Beacon will make, then apply them
+and print the values for step 3:
+
+```bash
+beacon cloud gcs setup \
+  --project "$GCP_PROJECT" \
+  --bucket your-beacon-daytona-traces \
+  --location us-central1 \
+  --prefix agent-traces/daytona \
+  --service-account beacon-daytona-trace-uploader \
+  --print
+
+(umask 077; beacon cloud gcs setup \
+  --project "$GCP_PROJECT" \
+  --bucket your-beacon-daytona-traces \
+  --location us-central1 \
+  --prefix agent-traces/daytona \
+  --service-account beacon-daytona-trace-uploader \
+  --apply \
+  --print-env > beacon-daytona-gcs.env)
+```
+
+The file holds `BEACON_CLOUD_GCS_BUCKET`, `BEACON_CLOUD_GCS_PREFIX`, and
+`BEACON_CLOUD_GCS_CREDENTIALS_B64`, a key for an uploader service account that
+can read and write objects only under the prefix. Give Daytona its own
+`--service-account`: a key handed to Daytona carries everything that account can
+reach. See [`beacon cloud gcs setup`](/cli/cloud-gcs-setup).
+
+### S3
+
+```bash
+(umask 077; beacon cloud s3 setup \
+  --bucket your-beacon-daytona-traces \
+  --region us-east-1 \
+  --prefix agent-traces/daytona \
+  --iam-user beacon-daytona-trace-uploader \
+  --apply \
+  --print-env > beacon-daytona-s3.env)
+```
+
+The file holds `BEACON_CLOUD_UPLOAD=s3`, the bucket, prefix and region, and an
+access key for an IAM user that can only upload under the prefix. See
+[`beacon cloud s3 setup`](/cli/cloud-s3-setup).
+
+<Warning>
+The env file holds a long-lived uploader key in plain text, and step 3 reads it
+every time it creates a sandbox. Never commit it, and keep it out of the
+`claude-agent` directory, which is uploaded whole as the image build context.
+Delete it and rotate the key when you are done, or load the values from your
+secret manager in `run_sandbox.py` instead.
+</Warning>
+
+<Note>
+Pass bucket credentials as plain environment variables, not Daytona Secrets.
+Beacon signs GCS and S3 requests with the key inside the sandbox, which a
+Secret's placeholder cannot do. Only the Beacon Cloud device key, which is sent
+as is, works as a Secret.
+</Note>
+
+## 2. Build an image with Beacon
+
+Write the setup script for the latest Beacon release into a directory of its
+own, which becomes the image build context:
+
+```bash
+mkdir claude-agent
+beacon cloud daytona print-setup --version vX.Y.Z > claude-agent/beacon-daytona-setup.sh
+```
+
+Replace `vX.Y.Z` with the latest Beacon release tag. Add a Dockerfile next to
+the script that runs it as the last step of the image:
+
+```dockerfile title="claude-agent/Dockerfile"
+FROM debian:trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates git \
+    && rm -rf /var/lib/apt/lists/*
+RUN useradd -m -s /bin/bash agent \
+    && su - agent -c 'curl -fsSL https://claude.ai/install.sh | bash'
+COPY beacon-daytona-setup.sh /opt/beacon-daytona-setup.sh
+RUN bash /opt/beacon-daytona-setup.sh
+```
+
+Build it with the directory as the build context:
+
+```bash
+daytona image build claude-agent --context claude-agent
+```
+
+The script ends by printing two lines to the build output:
+
+```text
+Beacon installed /tmp/beacon/bin/beacon-hooks
+Beacon wrote /etc/claude-code/managed-settings.d/beacon-daytona-hooks.json
+```
+
+It also makes `/tmp/beacon` writable by every account, with the sticky bit, so
+the hooks can write the log whichever user the agent runs as. The binary and the
+drop-in belong to root. The first check under [Troubleshooting](#nothing-arrives)
+confirms both files from a sandbox.
+
+To move to a newer Beacon release later, write the script for that release and
+build the image again.
+
+## 3. Run an agent
+
+Store your Anthropic key as a Daytona Secret, so Claude Code can use it without
+the sandbox holding it:
+
+```bash
+printf %s "$ANTHROPIC_API_KEY" | daytona secret set ANTHROPIC_API_KEY \
+  --stdin --allowed-domain api.anthropic.com
+```
+
+Then create a sandbox from the image and run Claude Code in it. Save this in
+your working directory, next to the env file from step 1 if you made one, and
+run `python run_sandbox.py` with `DAYTONA_API_KEY` set:
+
+```python title="run_sandbox.py"
+from daytona import Daytona
+
+
+def read_env(path):
+    env = {}
+    with open(path) as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            env[key.strip()] = value.strip()
+    return env
+
+
+with Daytona() as daytona:
+    sandbox = daytona.v2.create(
+        "claude-agent",
+        user="agent",
+        env=read_env("beacon-daytona-gcs.env"),
+        secrets=["ANTHROPIC_API_KEY"],
+        lifecycle_policy={"timeout_seconds": 1800},
+    )
+    try:
+        # Name the session logs after the sandbox id the dashboard shows.
+        sandbox.update_env({"BEACON_RUN_ID": sandbox.id})
+        print("sandbox", sandbox.id)
+        result = sandbox.process.run(
+            "cd ~ && ~/.local/bin/claude -p --dangerously-skip-permissions "
+            "'Run pwd, write BEACON_SMOKE_<unique-id> to /tmp/mark.txt, then reply DONE.' < /dev/null",
+            timeout=600,
+        )
+        print(result.stdout)
+    finally:
+        daytona.v2.delete(sandbox)
+```
+
+- `user="agent"` runs commands as the account that has Claude Code. Without it
+  a sandbox runs as the image's `USER`, which is root for this image, and Claude
+  Code refuses `--dangerously-skip-permissions` as root.
+- `env` carries the upload settings from step 1. For Beacon Cloud, pass
+  `{"BEACON_CLOUD_UPLOAD": "asymptote", "BEACON_CLOUD_INGEST_URL": "<ingest-url>"}`
+  and add `"BEACON_CLOUD_DEVICE_KEY"` to `secrets`.
+- A sandbox is deleted 300 seconds after it starts unless your project sets
+  another default, which can cut a session off mid-turn. `lifecycle_policy`
+  gives it longer.
+
+Optionally, set `BEACON_CLOUD_USER_ID_HASH` in `env` to a stable id for the
+person or job; Beacon records it as `user.uid`. Beacon's hooks set
+`BEACON_ORIGIN=cloud`, `BEACON_RUN_PROVIDER=daytona`, `BEACON_RUN_EPHEMERAL=true`,
+and the run id themselves.
+
+## 4. Verify the session log
+
+For Beacon Cloud, open the dashboard's sessions view. For GCS, list the
+uploaded session objects:
+
+```bash
+gcloud storage ls --recursive "gs://your-beacon-daytona-traces/agent-traces/daytona/"
+```
+
+For S3:
+
+```bash
+aws s3 ls --recursive "s3://your-beacon-daytona-traces/agent-traces/daytona/"
+```
+
+Inspect a session:
+
+```bash
+gcloud storage cat "gs://your-beacon-daytona-traces/agent-traces/daytona/runtime/date=<date>/<object>.jsonl.gz" \
+  | gzip -dc \
+  | jq -c '{action: .event.action, run: .run, command: .command.command}'
+```
+
+For S3, replace `gcloud storage cat` with `aws s3 cp "s3://…" -`. You should see
+`session.started`, `prompt.submitted` with your marker, the shell command with
+its output, the agent's reply, and `session.ended`, each with:
+
+```text
+origin=cloud
+harness.name=claude_code
+run.provider=daytona
+run.run_id=sbx_…
+run.ephemeral=true
+```
+
+## What Beacon records
+
+Beacon records what Claude Code's hooks report, the same as for Claude Code on a
+workstation: session start and end, prompts, tool calls and their results, shell
+commands with output and exit codes, file reads and edits, MCP calls, subagents,
+permission requests, and the agent's replies.
+
+It records only Claude Code. Code in the sandbox that calls a model API directly
+runs no hooks; use the [SDK integrations](/sdk/integrations) for that.
+
+## Security note
+
+The bucket flows put a scoped GCS service account key or AWS access key in the
+sandbox's environment, where every process in the sandbox, the agent included,
+can read it. With the GCS key a process can read, overwrite and delete every
+session log under the prefix; with the S3 key it can overwrite them. Give
+Daytona its own uploader with its own prefix, use a prefix for each group of
+agents that must not see each other's logs, rotate test keys after use, and
+prefer [Beacon Cloud](/deployment/managed) with the device key as a Daytona
+Secret for production telemetry.
+
+With the device key as a Daytona Secret, the sandbox holds only the placeholder,
+and the key is not sent to a host the Secret does not allow. A process in the
+sandbox can still send its own requests to the ingest host, which Daytona's
+proxy completes with the key, for as long as the sandbox runs. An agent that
+prints its environment puts the placeholder, not the key, in its session log.
+
+The session log and its upload state under `/tmp/beacon` belong to the account
+the agent runs as, which can add, change or remove lines before they are
+uploaded. The run id and the upload settings are whatever the sandbox's
+environment says. Treat a session log as written by its sandbox.
+
+The binary the hooks run and the hooks file are owned by root. An agent that
+runs as another account, as with `user="agent"` above, cannot change them; an
+agent that runs as root can.
+
+## Troubleshooting
+
+### Nothing arrives
+
+`run_sandbox.py` deletes the sandbox when it finishes, and these checks need the
+sandbox that ran the session. Replace `daytona.v2.delete(sandbox)` with `pass`
+while you troubleshoot, run the checks against the id the script prints, then
+delete the sandbox with `daytona sandbox delete <sandbox-id>`.
+
+Check that the image has Beacon:
+
+```bash
+daytona sandbox exec <sandbox-id> -- ls -l /tmp/beacon/bin/beacon-hooks /etc/claude-code/managed-settings.d/beacon-daytona-hooks.json
+```
+
+If either is missing, the setup script did not run: build the image again and
+look for its two lines in the build output.
+
+Then check that the hooks wrote telemetry:
+
+```bash
+daytona sandbox exec <sandbox-id> -- sh -c 'ls -l /tmp/beacon/runtime.jsonl; cat /tmp/beacon/shuttle-state.json'
+```
+
+If `runtime.jsonl` does not exist, Claude Code did not run Beacon's hooks.
+Managed-settings drop-ins need a recent Claude Code; upgrade it in the image.
+
+If the log exists but no `shuttle-state.json`, nothing was uploaded:
+
+- Check that the sandbox has the `BEACON_CLOUD_*` settings and a run id. This
+  prints them with the keys cut short:
+
+  ```bash
+  daytona sandbox exec <sandbox-id> -- sh -c 'env | grep -E "^(BEACON_|DAYTONA_SANDBOX_ID)" | sed -E "s/^([A-Z0-9_]*(KEY|CREDENTIALS_B64)=.{5}).*/\1.../"'
+  ```
+
+  With neither `BEACON_RUN_ID` nor `DAYTONA_SANDBOX_ID` set, Beacon uploads
+  nothing.
+- Check that the sandbox can reach your destination. A sandbox created with a
+  network policy that blocks all egress, or whose `allow_domains` leaves out the
+  hosts under [Prerequisites](#prerequisites), cannot upload.
+- For Beacon Cloud with a Daytona Secret, `BEACON_CLOUD_DEVICE_KEY` should start
+  with `dtns_` inside the sandbox, the image needs a Beacon release that has
+  `beacon cloud daytona`, and the Secret's allowed domain must be the host of
+  `BEACON_CLOUD_INGEST_URL`, on port 443. Otherwise Daytona sends the
+  placeholder as is and ingest answers 401.
+
+## Related
+
+<Columns cols={2}>
+  <Card title="beacon cloud daytona print-setup" icon="cloud" href="/cli/cloud-daytona-print-setup">
+    The setup script and what it installs.
+  </Card>
+  <Card title="Modal" icon="cloud" href="/runtimes/modal">
+    Capture Claude Code in Modal containers the same way.
+  </Card>
+  <Card title="Log forwarding" icon="database" href="/log-forwarding">
+    Compare direct cloud-agent uploads with local endpoint object-storage forwarding.
+  </Card>
+  <Card title="Beacon Cloud" icon="cloud" href="/deployment/managed">
+    Use managed secure ingest for production enterprise cloud-agent telemetry.
+  </Card>
+</Columns>
