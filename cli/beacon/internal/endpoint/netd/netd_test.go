@@ -197,17 +197,21 @@ func (f *fakeMac) security(args []string) (string, error) {
 
 // fakeService stands in for the launchd job.
 type fakeService struct {
-	unit     string
-	loaded   bool
-	running  bool
-	failLoad bool
-	calls    []string
+	unit      string
+	loaded    bool
+	running   bool
+	failLoad  bool
+	failWrite bool
+	calls     []string
 }
 
 func (s *fakeService) Supported() bool           { return true }
 func (s *fakeService) UnsupportedReason() string { return "" }
 func (s *fakeService) WriteUnit(bin, config string) (string, error) {
 	s.calls = append(s.calls, "write")
+	if s.failWrite {
+		return "", errors.New("CreateService: access is denied")
+	}
 	s.unit = bin + " " + config
 	return "/Library/LaunchDaemons/" + Label + ".plist", nil
 }

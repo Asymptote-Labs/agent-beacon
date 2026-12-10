@@ -1,5 +1,5 @@
-// Package netd installs and manages beacon-netd on a macOS endpoint: the proxy that reads Claude
-// chats from the traffic of the Claude desktop app and of browsers (netproxy/).
+// Package netd installs and manages beacon-netd on a macOS or Windows endpoint: the proxy that reads
+// AI chats from the traffic of desktop apps and of browsers (netproxy/).
 //
 // Enable does four things, which Disable undoes in reverse:
 //
@@ -15,6 +15,10 @@
 // Reconcile, which install, repair and package upgrades run, keeps the settings and the launchd
 // job current and restarts the daemon in place. It never touches the keychain or proxy settings:
 // changing trust needs a person at the Mac, and Enable is where they consent to both.
+//
+// On Windows the same steps trust the CA in the LocalMachine Root store, run the daemon as the
+// BeaconNetd service (which binds its own port), and point the machine-wide WinINet proxy
+// configuration at the PAC file for every account (winproxy.go).
 package netd
 
 import (
@@ -48,6 +52,8 @@ const (
 	Label = "com.beacon.endpoint.netd"
 	// PackagedBinaryPath is where the macOS package installs beacon-netd.
 	PackagedBinaryPath = "/opt/beacon/bin/beacon-netd"
+	// windowsBinaryName is beacon-netd's file name in the MSI's bin directory, beside beacon.exe.
+	windowsBinaryName = "beacon-netd.exe"
 	// Port is the loopback port the daemon serves the proxy and its PAC file on.
 	Port = 8899
 	// socketName is the launchd socket entry the daemon takes over.
@@ -118,21 +124,30 @@ var (
 		return os.ReadFile("/Library/Preferences/SystemConfiguration/preferences.plist")
 	}
 	findBinary = func() (string, error) {
-		if _, err := os.Stat(PackagedBinaryPath); err == nil {
-			return PackagedBinaryPath, nil
+		packaged, name, pkg := PackagedBinaryPath, "beacon-netd", "the Beacon package for macOS"
+		if goos == "windows" {
+			packaged, name, pkg = windowsPackagedBinary(), windowsBinaryName, "the Beacon MSI"
 		}
-		// A development build keeps beacon-netd beside beacon.
+		if _, err := os.Stat(packaged); err == nil {
+			return packaged, nil
+		}
+		// A development build keeps beacon-netd beside beacon, as the MSI does.
 		if exe, err := os.Executable(); err == nil {
-			path := filepath.Join(filepath.Dir(exe), "beacon-netd")
+			path := filepath.Join(filepath.Dir(exe), name)
 			if _, err := os.Stat(path); err == nil {
 				return path, nil
 			}
 		}
-		return "", fmt.Errorf("beacon-netd is not installed at %s; install the Beacon package for macOS", PackagedBinaryPath)
+		return "", fmt.Errorf("beacon-netd is not installed at %s; install %s", packaged, pkg)
 	}
 	// healthy waits for the daemon to answer on its port.
 	// portFree reports whether the daemon's port can be bound.
 	portFree = func() error {
+		// On Windows a listener on the port may not stop a bind (another socket can still take a
+		// more specific address), so the table of listeners is asked first.
+		if pid, who, err := portListener(); err == nil && pid != 0 {
+			return fmt.Errorf("%s listens on it", who)
+		}
 		l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", Port))
 		if err != nil {
 			return err
@@ -166,6 +181,8 @@ type settings struct {
 	RotateBytes   int64    `json:"rotate_bytes,omitempty"`
 	ExcerptPlan   string   `json:"excerpt_plan,omitempty"`
 	LaunchdSocket string   `json:"launchd_socket,omitempty"`
+	// Listen is the address the daemon binds itself, on Windows, where no launchd holds it.
+	Listen string `json:"listen,omitempty"`
 }
 
 // CA is what `beacon-netd init` reports about the CA it created or loaded.
@@ -197,6 +214,8 @@ type State struct {
 type PriorProxy struct {
 	URL     string `json:"url,omitempty"`
 	Enabled bool   `json:"enabled"`
+	// Windows is every registry value Enable changed on Windows, as it was; nil on macOS.
+	Windows *WindowsPrior `json:"windows,omitempty"`
 }
 
 func paths(dir string) (config, state, caDir string) {
@@ -212,6 +231,10 @@ func renderSettings(dir, logPath string, apps []string) ([]byte, error) {
 		RotateBytes:   writer.DefaultRotateBytes,
 		ExcerptPlan:   textscan.PlanPath(RulesDir()),
 		LaunchdSocket: socketName,
+	}
+	if goos == "windows" {
+		// The Windows service binds its own port, exclusively.
+		s.LaunchdSocket, s.Listen = "", fmt.Sprintf("127.0.0.1:%d", Port)
 	}
 	data, err := json.MarshalIndent(s, "", "  ")
 	return append(data, '\n'), err
@@ -299,7 +322,7 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 		return EnableResult{}, err
 	}
 	if len(services) == 0 {
-		return EnableResult{}, errors.New("this Mac has no enabled network service to point at beacon-netd")
+		return EnableResult{}, errors.New(plat.text().noTargets)
 	}
 	prior, err := ReadState()
 	if err != nil && !errors.Is(err, ErrNotEnabled) {
@@ -332,11 +355,11 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 		}
 		current[name] = p
 		if why := p.conflict(); why != "" {
-			conflicts = append(conflicts, fmt.Sprintf("%q %s", name, why))
+			conflicts = append(conflicts, plat.text().conflict(name, why))
 		}
 	}
 	if len(conflicts) > 0 {
-		return EnableResult{}, fmt.Errorf("beacon-netd cannot share these network services with another proxy, so nothing was changed: %s", strings.Join(conflicts, "; "))
+		return EnableResult{}, errors.New(plat.text().conflicts + strings.Join(conflicts, "; "))
 	}
 	// launchd binds the port when it loads the job. Taken by another program, the job would never
 	// start; say so before anything changes.
@@ -455,7 +478,7 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 		if !p.ours() {
 			prev, ok := recorded[name]
 			if !ok {
-				prev = PriorProxy{URL: p.autoURL, Enabled: p.autoEnabled}
+				prev = p.prior()
 			}
 			// Some services (a VPN app's, for one) refuse a proxy configuration. That service's
 			// traffic goes unread, which is reported, but the others are still worth setting.
@@ -469,7 +492,7 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 		result.Services = append(result.Services, name)
 	}
 	if len(result.Services) == 0 {
-		return fail(fmt.Errorf("no network service took the proxy configuration: %s", strings.Join(result.Skipped, "; ")))
+		return fail(errors.New(plat.text().noneTook + strings.Join(result.Skipped, "; ")))
 	}
 	enabledAt := prior.EnabledAt
 	if enabledAt.IsZero() {
@@ -499,7 +522,8 @@ func Enable(opts EnableOptions) (EnableResult, error) {
 // the daemon, removes the CA's trust and the CA, and deletes the state directory. It
 // carries on past a step that fails and reports every failure. While a service or the CA's trust
 // could not be put back, it keeps the state directory, which records what is left to undo, so
-// running it again finishes the job. It does nothing off macOS, where beacon-netd never runs.
+// running it again finishes the job. It does nothing off macOS and Windows, where beacon-netd never
+// runs.
 func Disable() error {
 	plat, ok := platformFor(goos)
 	if !ok {
@@ -685,12 +709,16 @@ func problems(plat platform, state State) string {
 		out = append(out, "its CA is no longer trusted")
 	}
 	if missing := pacMissing(plat, state); len(missing) > 0 {
-		out = append(out, "these network services no longer use it: "+strings.Join(missing, ", "))
+		lost := plat.text().lost
+		if strings.HasSuffix(lost, ": ") {
+			lost += strings.Join(missing, ", ")
+		}
+		out = append(out, lost)
 	}
 	if len(out) == 0 {
 		return ""
 	}
-	return strings.Join(out, "; ") + "; run `sudo beacon endpoint proxy enable --system` to restore"
+	return strings.Join(out, "; ") + "; " + plat.text().enableHint
 }
 
 // pacMissing lists the enabled network services that do not point at the PAC file: ones that lost
@@ -739,6 +767,9 @@ type Status struct {
 	// Unfinished says a disable could not undo everything: beacon-netd is off, and running
 	// disable again finishes.
 	Unfinished bool `json:"disable_unfinished,omitempty"`
+	// PortHolder names the process that listens on the daemon's port when it is not the daemon's
+	// service (Windows only, where no launchd holds the port for it).
+	PortHolder string `json:"port_holder,omitempty"`
 }
 
 // ServiceStatus is one network service.
@@ -761,6 +792,9 @@ func ReadStatus() Status {
 	if plat, ok := platformFor(goos); ok {
 		st.CATrusted, _ = plat.caTrusted(state.CA.SHA1)
 		st.Services = serviceStatuses(plat, state)
+	}
+	if goos == "windows" {
+		st.PortHolder = portHolder()
 	}
 	return st
 }

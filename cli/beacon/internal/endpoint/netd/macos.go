@@ -19,6 +19,17 @@ import (
 // against fake commands anywhere; platformFor chooses it only on macOS.
 type macOS struct{}
 
+func (macOS) text() platformText {
+	return platformText{
+		noTargets:  "this Mac has no enabled network service to point at beacon-netd",
+		conflicts:  "beacon-netd cannot share these network services with another proxy, so nothing was changed: ",
+		conflict:   func(target, why string) string { return fmt.Sprintf("%q %s", target, why) },
+		noneTook:   "no network service took the proxy configuration: ",
+		lost:       "these network services no longer use it: ",
+		enableHint: "run `sudo beacon endpoint proxy enable --system` to restore",
+	}
+}
+
 // systemKeychain holds the CA.
 const systemKeychain = "/Library/Keychains/System.keychain"
 
