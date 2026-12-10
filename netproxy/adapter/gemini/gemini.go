@@ -69,7 +69,7 @@ const (
 	maxReplies  = 64
 	channelIdle = 10 * time.Minute
 	// resendWindow is how long a prompt message read is remembered, to know a resend of it.
-	resendWindow = 2 * time.Minute
+	resendWindow = 5 * time.Minute
 )
 
 // Config configures an Adapter.
@@ -251,12 +251,13 @@ type channel struct {
 	order     []string          // response ids, oldest first
 	downlinks int
 	seen      time.Time
-	// read holds the prompt messages read lately, by the uplink's RID, their WebChannel id (ofs + N)
-	// and their content, with when. A client resends a failed uplink as the same request: the same
-	// RID, the same messages at the same ofs, so one seen again within resendWindow is not recorded
-	// twice. Anything else is a new message, however alike: a new WebChannel starts from a random
-	// RID, and a later uplink on one has the next RID and ofs. When unsure this records a prompt
-	// twice rather than lose one.
+	// read holds the prompt messages read lately, by the WebChannel they were sent on (its SID),
+	// their id there (ofs + N) and their content, with when. A client resends a failed uplink's
+	// messages on the same WebChannel at the same ofs (under a new RID), so one seen again within
+	// resendWindow is not recorded twice. A new WebChannel has a new SID, so the same words sent
+	// again there are a new message. The handshake that opens a WebChannel has no SID yet; its
+	// messages are never taken for a resend. When unsure this records a prompt twice rather than
+	// lose one.
 	read map[string]time.Time
 }
 
@@ -425,7 +426,10 @@ func (f *uplinkFlow) read(body []byte, decide bool) *http.Response {
 	}
 	sort.Slice(fields, func(i, j int) bool { return fields[i].n < fields[j].n })
 	ofs := form.Get("ofs")
-	rid := f.x.Request.URL.Query().Get("RID")
+	webChannel := f.x.Request.URL.Query().Get("SID")
+	if webChannel == "" {
+		webChannel = "handshake " + strconv.FormatUint(f.x.ID, 10)
+	}
 	unreadable := false
 	for _, fd := range fields {
 		conv, text, ok := uplinkMessage(fd.value)
@@ -450,7 +454,7 @@ func (f *uplinkFlow) read(body []byte, decide bool) *http.Response {
 			}
 		}
 		sum := sha256.Sum256([]byte(fd.value))
-		msg := rid + "\x00" + ofs + "+" + strconv.Itoa(fd.n) + "\x00" + string(sum[:])
+		msg := webChannel + "\x00" + ofs + "+" + strconv.Itoa(fd.n) + "\x00" + string(sum[:])
 		f.a.locked(func() pending {
 			ch, out := f.a.channel(f.key)
 			if ch.resent(msg, tp.p.Time) {

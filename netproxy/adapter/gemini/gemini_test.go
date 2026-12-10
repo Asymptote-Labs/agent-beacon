@@ -232,6 +232,22 @@ func TestPromptsOnHandshakesAreEachRecorded(t *testing.T) {
 	}
 }
 
+// A client resends a failed uplink under a new RID, on the same WebChannel at the same ofs; its
+// prompt is recorded once.
+func TestAResendUnderANewRIDRecordsItsPromptOnce(t *testing.T) {
+	s := &sink{}
+	a := New(Config{Sink: s})
+	stream := downlink(t, a, "501", "")
+	uplinkOn(t, a, "501", "?VER=8&gsessionid=gs-1&SID=sid-1&RID=11&AID=0", geminifake.ConfigBody(lisbon))
+	uplinkOn(t, a, "501", "?VER=8&gsessionid=gs-1&SID=sid-1&RID=12&AID=0", geminifake.PromptBody(lisbon))
+	uplinkOn(t, a, "501", "?VER=8&gsessionid=gs-1&SID=sid-1&RID=13&AID=0", geminifake.PromptBody(lisbon))
+	stream([]byte(geminifake.Downlink(lisbon)), nil)
+	s.settle(t, 1)
+	if len(s.prompts) != 1 || len(s.replies) != 1 {
+		t.Fatalf("prompts %+v replies %+v", s.prompts, s.replies)
+	}
+}
+
 // The same words sent twice ("continue"), each on its own WebChannel with its own RID, are two
 // turns, however soon the second follows.
 func TestTheSamePromptTwiceIsTwoTurns(t *testing.T) {
