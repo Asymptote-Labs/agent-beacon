@@ -159,6 +159,9 @@ func TestCandidateBases(t *testing.T) {
 		return func(key string) string { return values[key] }
 	}
 	home := filepath.FromSlash("/home/dev")
+	// An absolute path on the host running the test: the XDG check is filepath.IsAbs, and on
+	// Windows a path without a drive letter is not absolute.
+	xdgState := filepath.Join(t.TempDir(), "xdg", "state")
 	tests := []struct {
 		goos string
 		env  map[string]string
@@ -169,7 +172,7 @@ func TestCandidateBases(t *testing.T) {
 			{Dir: filepath.Join(home, "Library", "Application Support"), Prefixes: []string{"dev.warp.Warp"}},
 		}},
 		{"linux", nil, []candidateBase{{Dir: filepath.Join(home, ".local", "state"), Prefixes: []string{"warp-terminal", "warp-oss"}}}},
-		{"linux", map[string]string{"XDG_STATE_HOME": filepath.FromSlash("/xdg/state")}, []candidateBase{{Dir: filepath.FromSlash("/xdg/state"), Prefixes: []string{"warp-terminal", "warp-oss"}}}},
+		{"linux", map[string]string{"XDG_STATE_HOME": xdgState}, []candidateBase{{Dir: xdgState, Prefixes: []string{"warp-terminal", "warp-oss"}}}},
 		// A relative XDG directory is invalid by the spec and ignored, as the directories crate does.
 		{"linux", map[string]string{"XDG_STATE_HOME": "relative"}, []candidateBase{{Dir: filepath.Join(home, ".local", "state"), Prefixes: []string{"warp-terminal", "warp-oss"}}}},
 		{"windows", map[string]string{"LOCALAPPDATA": filepath.FromSlash("/appdata/local")}, []candidateBase{{Dir: filepath.Join(filepath.FromSlash("/appdata/local"), "warp"), Prefixes: []string{"Warp"}, Sub: "data"}}},
