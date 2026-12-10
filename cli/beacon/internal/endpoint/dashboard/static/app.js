@@ -3761,13 +3761,17 @@ function mountLens(lens) {
 async function loadConversation() {
   const view = $("#conversation-view");
   if (!view || !lensHost.session) return;
-  if (!lensHost.conversationKey) view.innerHTML = `<p class="muted">Loading the conversation...</p>`;
+  if (!lensHost.conversationKey) view.innerHTML = conversationLoadingHTML();
   let data;
   try {
     data = await getJSON(`/api/session-conversation?session=${encodeURIComponent(lensHost.session)}`);
   } catch (err) {
     if (!lensHost.conversationKey) {
-      view.innerHTML = `<p class="notice">Unable to load the conversation: ${escapeHTML(err.message)}</p>`;
+      view.innerHTML = `
+        <div class="convo-error">
+          ${convoIcon("x")}
+          <div><strong>The conversation could not be loaded</strong><span>${escapeHTML(err.message)}</span></div>
+        </div>`;
     }
     return;
   }
@@ -3776,6 +3780,17 @@ async function loadConversation() {
   if (key === lensHost.conversationKey) return;
   lensHost.conversationKey = key;
   view.innerHTML = lensHost.native === "meeting" ? meetingViewHTML(data) : chatViewHTML(data);
+}
+
+function conversationLoadingHTML() {
+  return `
+    <div class="convo-sheet convo-loading" aria-label="Loading the conversation">
+      <div class="convo-skeleton-row"><span class="convo-skeleton convo-skeleton-avatar"></span><span class="convo-skeleton convo-skeleton-bubble"></span></div>
+      <div class="convo-skeleton-row">
+        <span class="convo-skeleton convo-skeleton-avatar"></span>
+        <div class="convo-skeleton-lines"><span class="convo-skeleton"></span><span class="convo-skeleton"></span><span class="convo-skeleton"></span></div>
+      </div>
+    </div>`;
 }
 
 // conversationTurns groups messages into turns: a prompt and everything after it until the next.
@@ -3803,10 +3818,6 @@ function conversationTime(timestamp) {
   return parsed.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 }
 
-function conversationText(text) {
-  return `<div class="convo-text">${escapeHTML(text || "")}</div>`;
-}
-
 function conversationClip(text, limit) {
   const value = String(text || "");
   return value.length > limit ? `${value.slice(0, limit - 1)}…` : value;
@@ -3816,76 +3827,302 @@ function conversationPart(message) {
   return (message.parts || [])[0]?.content || {};
 }
 
-function conversationReasoning(message) {
-  return `<details class="convo-reasoning"><summary>Reasoning</summary>${conversationText(message.text)}</details>`;
+// convoIcons are Lucide's outlines (ISC license), drawn inline so the dashboard loads nothing.
+const convoIcons = {
+  search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  globe: '<circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/>',
+  weather:
+    '<path d="M12 2v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="M20 12h2"/><path d="m19.07 4.93-1.41 1.41"/><path d="M15.947 12.65a4 4 0 0 0-5.925-4.128"/><path d="M13 22H7a5 5 0 1 1 4.9-6H13a3 3 0 0 1 0 6Z"/>',
+  plug: '<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>',
+  terminal: '<polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>',
+  file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M16 13H8"/><path d="M16 17H8"/>',
+  wrench:
+    '<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"/>',
+  sparkles:
+    '<path d="M9.937 15.5A2 2 0 0 0 8.5 14.063l-6.135-1.582a.5.5 0 0 1 0-.962L8.5 9.936A2 2 0 0 0 9.937 8.5l1.582-6.135a.5.5 0 0 1 .963 0L14.063 8.5A2 2 0 0 0 15.5 9.937l6.135 1.581a.5.5 0 0 1 0 .964L15.5 14.063a2 2 0 0 0-1.437 1.437l-1.582 6.135a.5.5 0 0 1-.963 0z"/>',
+  mail: '<rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>',
+  message: '<path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>',
+  calendar: '<path d="M8 2v4"/><path d="M16 2v4"/><rect width="18" height="18" x="3" y="4" rx="2"/><path d="M3 10h18"/>',
+  clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
+  lock: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  users:
+    '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>',
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  chevron: '<path d="m9 18 6-6-6-6"/>',
+};
+
+function convoIcon(name, className = "convo-icon") {
+  return `<svg class="${className}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${convoIcons[name] || convoIcons.wrench}</svg>`;
 }
 
-// conversationToolLabel is how a tool call reads in a conversation: what kind of tool it is, and
-// what it was asked.
-function conversationToolLabel(call) {
+// conversationHumanize turns a tool's own name into words: weather_fetch and WeatherFetch both
+// read "Weather fetch".
+function conversationHumanize(name) {
+  const words = String(name || "")
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .split(/[\s_-]+/)
+    .filter(Boolean)
+    .map((word) => word.toLowerCase());
+  if (words.length === 0) return "";
+  const phrase = words.join(" ");
+  return phrase[0].toUpperCase() + phrase.slice(1);
+}
+
+// conversationTitle names a connector the way its product is named: google_drive reads "Google Drive".
+function conversationTitle(name) {
+  return conversationHumanize(name)
+    .split(" ")
+    .map((word) => word[0].toUpperCase() + word.slice(1))
+    .join(" ");
+}
+
+function conversationToolIcon(name, fallback) {
+  const text = String(name || "").toLowerCase();
+  if (/weather|forecast/.test(text)) return "weather";
+  if (/search|query|lookup/.test(text)) return "search";
+  if (/calendar|event|meeting/.test(text)) return "calendar";
+  if (/mail|gmail|inbox/.test(text)) return "mail";
+  if (/slack|message|chat/.test(text)) return "message";
+  if (/bash|shell|command|exec|terminal/.test(text)) return "terminal";
+  if (/file|drive|doc|read|write/.test(text)) return "file";
+  if (/fetch|browse|url|web|http/.test(text)) return "globe";
+  return fallback;
+}
+
+// conversationToolStep is how a tool call reads in a conversation: what the app did (title), the
+// tool as the side panel counts it (name), the connector it went through, and what it asked for.
+function conversationToolStep(call) {
   const args = call.args || {};
   const firstString = Object.values(args).find((value) => typeof value === "string") || "";
   if (call.toolKind === "web_search") {
     const queries = Array.isArray(args.queries) ? args.queries.filter((q) => typeof q === "string") : [];
-    const query = args.query || queries.join(" · ") || call.input || firstString;
-    return { kind: "Web search", detail: query ? `"${query}"` : "" };
+    const query = (typeof args.query === "string" ? args.query : "") || queries.join(" · ") || call.input || firstString;
+    return { icon: "search", title: "Searched the web", name: "Web search", detail: query, mono: false };
   }
   if (call.toolKind === "mcp") {
     const match = /^mcp__(.+?)__(.+)$/.exec(call.toolName || "");
-    const server = match
-      ? match[1].split(/[_-]+/).filter(Boolean).map((word) => word[0].toUpperCase() + word.slice(1)).join(" ")
-      : "";
-    const tool = match ? match[2] : call.toolName || "";
-    const value = firstString || call.input || "";
+    const tool = conversationHumanize(match ? match[2] : call.toolName) || "Connector";
     return {
-      kind: server ? `Connector · ${server}` : "Connector",
-      detail: [tool, value ? `"${value}"` : ""].filter(Boolean).join(" "),
+      icon: conversationToolIcon(call.toolName, "plug"),
+      title: tool,
+      name: tool,
+      source: match ? conversationTitle(match[1]) : "",
+      detail: firstString || call.input || "",
+      mono: false,
     };
   }
-  const detail = call.command || call.filePath || call.input || (Object.keys(args).length ? JSON.stringify(args) : "");
-  return { kind: call.toolName ? `Tool · ${call.toolName}` : "Tool", detail };
+  if (call.command) return { icon: "terminal", title: "Ran a command", name: "Command", detail: call.command, mono: true };
+  const tool = conversationHumanize(call.toolName) || "Tool";
+  if (call.filePath) return { icon: "file", title: tool, name: tool, detail: call.filePath, mono: true };
+  const detail = call.input || (Object.keys(args).length ? JSON.stringify(args) : "");
+  return { icon: conversationToolIcon(call.toolName, "wrench"), title: tool, name: tool, detail, mono: !call.input && detail !== "" };
 }
 
-function conversationToolHTML(call, result) {
-  const label = conversationToolLabel(call);
-  const failed = result?.status === "error";
+// conversationMarkdown renders the little Markdown chat apps answer in (paragraphs, lists,
+// headings, bold, italics, inline and fenced code, links) from escaped text, so nothing in an
+// answer becomes markup of its own.
+function conversationMarkdown(text) {
+  const out = [];
+  let paragraph = [];
+  let list = null;
+  let fence = null;
+  const flushParagraph = () => {
+    if (paragraph.length) out.push(`<p>${conversationInline(paragraph.join(" "))}</p>`);
+    paragraph = [];
+  };
+  const flushList = () => {
+    if (list) out.push(`<${list.tag}>${list.items.map((item) => `<li>${conversationInline(item)}</li>`).join("")}</${list.tag}>`);
+    list = null;
+  };
+  for (const line of String(text || "").replace(/\r\n?/g, "\n").split("\n")) {
+    if (fence) {
+      if (/^\s*```/.test(line)) {
+        out.push(`<pre><code>${escapeHTML(fence.join("\n"))}</code></pre>`);
+        fence = null;
+      } else {
+        fence.push(line);
+      }
+      continue;
+    }
+    if (/^\s*```/.test(line)) {
+      flushParagraph();
+      flushList();
+      fence = [];
+      continue;
+    }
+    if (!line.trim()) {
+      flushParagraph();
+      flushList();
+      continue;
+    }
+    const heading = /^\s{0,3}#{1,6}\s+(.*)$/.exec(line);
+    if (heading) {
+      flushParagraph();
+      flushList();
+      out.push(`<h4>${conversationInline(heading[1])}</h4>`);
+      continue;
+    }
+    const item = /^\s*[-*+]\s+(.*)$/.exec(line) || /^\s*\d+[.)]\s+(.*)$/.exec(line);
+    if (item) {
+      flushParagraph();
+      const tag = /^\s*\d/.test(line) ? "ol" : "ul";
+      if (!list || list.tag !== tag) {
+        flushList();
+        list = { tag, items: [] };
+      }
+      list.items.push(item[1]);
+      continue;
+    }
+    if (list && /^\s{2,}\S/.test(line)) {
+      list.items[list.items.length - 1] += ` ${line.trim()}`;
+      continue;
+    }
+    flushList();
+    paragraph.push(line.trim());
+  }
+  if (fence) out.push(`<pre><code>${escapeHTML(fence.join("\n"))}</code></pre>`);
+  flushParagraph();
+  flushList();
+  return `<div class="convo-answer">${out.join("")}</div>`;
+}
+
+function conversationInline(text) {
+  const codes = [];
+  const html = escapeHTML(text)
+    .replace(/`([^`]+)`/g, (_, code) => {
+      codes.push(code);
+      return `\u0000${codes.length - 1}\u0000`;
+    })
+    .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+    .replace(/(^|[^*\w])\*([^*\s][^*]*?)\*(?!\w)/g, "$1<em>$2</em>")
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, href) => `<a href="${href}" target="_blank" rel="noopener noreferrer">${label}</a>`);
+  return html.replace(/\u0000(\d+)\u0000/g, (_, index) => `<code>${codes[Number(index)]}</code>`);
+}
+
+function conversationByline(name, timestamp) {
+  const at = conversationTime(timestamp);
+  return `<div class="convo-byline"><strong>${escapeHTML(name)}</strong>${
+    at ? `<span aria-hidden="true">·</span><time datetime="${escapeHTML(timestamp)}">${escapeHTML(at)}</time>` : ""
+  }</div>`;
+}
+
+function conversationAppLogo(harness, className = "convo-avatar convo-app-logo") {
+  const logo = inventoryRuntimeLogos[String(harness || "").toLowerCase()];
+  return `<span class="${className}">${
+    logo
+      ? `<img src="${escapeHTML(logo)}" alt="${escapeHTML(harnessLabel(harness))} logo" loading="lazy" />`
+      : escapeHTML(harnessInitials(harness))
+  }</span>`;
+}
+
+function conversationChevron() {
+  return convoIcon("chevron", "convo-icon convo-chevron");
+}
+
+function conversationThoughtHTML(message) {
+  const first = String(message.text || "").split("\n").find((line) => line.trim()) || "";
   return `
-    <div class="convo-tool${failed ? " convo-tool-failed" : ""}">
-      <div class="convo-tool-head">
-        <span class="convo-tool-kind">${escapeHTML(label.kind)}</span>
-        ${failed ? `<span class="badge badge-danger">failed</span>` : ""}
-      </div>
-      ${label.detail ? `<div class="convo-tool-detail">${escapeHTML(conversationClip(label.detail, 300))}</div>` : ""}
-      ${result?.output ? `<details class="convo-tool-result"><summary>Result</summary><pre>${escapeHTML(result.output)}</pre></details>` : ""}
-    </div>
-  `;
+    <li class="convo-step">
+      <details>
+        <summary>
+          <span class="convo-step-dot">${convoIcon("sparkles")}</span>
+          <span class="convo-step-title">Thought</span>
+          <span class="convo-step-detail convo-step-preview">${escapeHTML(first)}</span>
+          ${conversationChevron()}
+        </summary>
+        <div class="convo-step-body">${escapeHTML(message.text || "")}</div>
+      </details>
+    </li>`;
 }
 
-function conversationRepliesHTML(replies) {
+function conversationToolStepHTML(call, result) {
+  const step = conversationToolStep(call);
+  const failed = result?.status === "error";
+  const dot = `<span class="convo-step-dot${failed ? " convo-step-failed" : ""}">${convoIcon(failed ? "x" : step.icon)}</span>`;
+  const row = `
+    ${dot}
+    <span class="convo-step-title">${escapeHTML(step.title)}</span>
+    ${step.source ? `<span class="convo-step-source">${escapeHTML(step.source)}</span>` : ""}
+    ${step.detail ? `<span class="convo-step-detail convo-step-preview${step.mono ? " mono" : ""}">${escapeHTML(step.detail)}</span>` : ""}
+    ${failed ? `<span class="convo-step-error">Failed</span>` : ""}`;
+  if (!step.detail && !result?.output) return `<li class="convo-step"><div class="convo-step-row">${row}</div></li>`;
+  return `
+    <li class="convo-step">
+      <details>
+        <summary>${row}${conversationChevron()}</summary>
+        ${step.detail ? `<div class="convo-step-body${step.mono ? " mono" : ""}">${escapeHTML(conversationClip(step.detail, 4000))}</div>` : ""}
+        ${result?.output ? `<pre class="convo-step-output">${escapeHTML(result.output)}</pre>` : ""}
+      </details>
+    </li>`;
+}
+
+const conversationStepsShown = 4;
+
+// conversationStepsHTML is what the app did before it answered: its reasoning and the tools it
+// called, in order, on one rail.
+function conversationStepsHTML(replies) {
   const results = {};
+  const called = new Set();
   for (const message of replies) {
     const content = conversationPart(message);
     if (message.kind === "tool_result" && content.callId) results[content.callId] = content;
+    if (message.kind === "tool_call" && content.callId) called.add(content.callId);
   }
-  const shown = new Set();
-  return replies
-    .map((message) => {
-      const content = conversationPart(message);
-      switch (message.kind) {
-        case "thinking":
-          return conversationReasoning(message);
-        case "assistant_text":
-          return conversationText(message.text);
-        case "tool_call":
-          shown.add(content.callId);
-          return conversationToolHTML(content, results[content.callId]);
-        case "tool_result":
-          return shown.has(content.callId) ? "" : conversationToolHTML({ toolName: content.toolName, args: {} }, content);
-        default:
-          return `<div class="convo-note">${escapeHTML(message.text || message.kind)}</div>`;
-      }
+  const steps = replies
+    .filter((message) => {
+      if (message.kind === "thinking" || message.kind === "tool_call") return true;
+      if (message.kind !== "tool_result") return false;
+      const callId = conversationPart(message).callId;
+      return !callId || !called.has(callId);
     })
-    .join("");
+    .map((message) => {
+      if (message.kind === "thinking") return conversationThoughtHTML(message);
+      const content = conversationPart(message);
+      if (message.kind === "tool_call") return conversationToolStepHTML(content, results[content.callId]);
+      return conversationToolStepHTML({ toolName: content.toolName, args: {} }, content);
+    });
+  if (steps.length === 0) return "";
+  if (steps.length <= conversationStepsShown + 1) return `<ol class="convo-steps">${steps.join("")}</ol>`;
+  const hidden = steps.length - conversationStepsShown;
+  return `
+    <ol class="convo-steps">${steps.slice(0, conversationStepsShown).join("")}</ol>
+    <details class="convo-more-steps">
+      <summary>Show ${hidden} more ${hidden === 1 ? "step" : "steps"}</summary>
+      <ol class="convo-steps">${steps.slice(conversationStepsShown).join("")}</ol>
+    </details>`;
+}
+
+function conversationReplyHTML(harness, replies) {
+  const answers = replies.filter((message) => message.kind === "assistant_text");
+  const others = replies.filter((message) => !["thinking", "tool_call", "tool_result", "assistant_text"].includes(message.kind));
+  return `
+    <div class="convo-msg convo-assistant">
+      ${conversationAppLogo(harness)}
+      <div class="convo-msg-body">
+        ${conversationByline(harnessAppName(harness), replies[0]?.timestamp)}
+        ${conversationStepsHTML(replies)}
+        ${answers.length ? answers.map((message) => conversationMarkdown(message.text)).join("") : `<p class="convo-pending">No reply was recorded.</p>`}
+        ${others.map((message) => `<p class="convo-note">${escapeHTML(message.text || message.kind)}</p>`).join("")}
+      </div>
+    </div>`;
+}
+
+function conversationPromptHTML(message, person) {
+  return `
+    <div class="convo-msg convo-user">
+      <span class="convo-avatar convo-user-avatar" aria-hidden="true">${escapeHTML(meetingInitials(person))}</span>
+      <div class="convo-msg-body">
+        ${conversationByline(person, message.timestamp)}
+        <div class="convo-bubble">${escapeHTML(message.text || "")}</div>
+      </div>
+    </div>`;
+}
+
+// conversationPerson is who sent the prompts: the account the events name ("alex (501)" reads
+// "alex"), or "You" when they name none.
+function conversationPerson(data) {
+  const account = String(data.account || "").replace(/\s*\([^)]*\)\s*$/, "").trim();
+  return account || "You";
 }
 
 // conversationHeaderHTML names the session above its view: its title, the app, and how many turns.
@@ -3904,70 +4141,85 @@ function conversationCount(count, one, many) {
 }
 
 function chatViewHTML(data) {
-  const app = harnessAppName(data.trace?.harness?.name);
+  const harness = data.trace?.harness?.name;
+  const person = conversationPerson(data);
   const turns = conversationTurns(data.messages);
   const thread = turns.length
-    ? turns
-        .map((turn) => {
-          const first = turn.replies[0];
-          const prompt = turn.prompt
-            ? `<div class="convo-msg convo-user">
-                <div class="convo-who">You · ${escapeHTML(conversationTime(turn.prompt.timestamp))}</div>
-                ${conversationText(turn.prompt.text)}
-              </div>`
-            : "";
-          const reply = first
-            ? `<div class="convo-msg convo-assistant">
-                <div class="convo-who">${escapeHTML(app)} · ${escapeHTML(conversationTime(first.timestamp))}</div>
-                ${conversationRepliesHTML(turn.replies)}
-              </div>`
-            : `<p class="muted convo-pending">No reply recorded.</p>`;
-          return `<article class="convo-turn">${prompt}${reply}</article>`;
-        })
-        .join("")
-    : `<p class="muted">No messages were recorded in this session.</p>`;
+    ? `<div class="convo-thread">${turns
+        .map(
+          (turn) => `
+            <article class="convo-turn">
+              ${turn.prompt ? conversationPromptHTML(turn.prompt, person) : ""}
+              ${turn.replies.length ? conversationReplyHTML(harness, turn.replies) : `<p class="convo-pending convo-indent">No reply was recorded.</p>`}
+            </article>`,
+        )
+        .join("")}</div>`
+    : `<p class="convo-empty">No messages were recorded in this session.</p>`;
   const header = conversationHeaderHTML(data, data.trace?.title, conversationCount(turns.length, "turn", "turns"));
-  return `${header}<div class="convo-layout"><div class="convo-main">${thread}</div>${conversationSideHTML(data, "chat")}</div>`;
+  return `${header}<div class="convo-layout"><div class="convo-main"><section class="convo-sheet">${thread}</section></div>${conversationSideHTML(data, "chat")}</div>`;
 }
 
 function conversationSideHTML(data, view) {
   const trace = data.trace || {};
   const harness = trace.harness || {};
+  const messages = data.messages || [];
   const facts = [
-    ["App", [harnessLabel(harness.name), harness.version].filter(Boolean).join(" ")],
     ["Account", data.account],
     ["Machine", data.machine],
     ["Model", trace.model?.primary],
     ["Collection", (harness.collection_methods || []).join(", ")],
   ].filter(([, value]) => value);
-  let more;
-  if (view === "meeting") {
-    const questions = (data.messages || []).filter((message) => message.kind === "prompt").length;
-    more = `<section class="convo-side-section"><h3>Questions</h3><p class="convo-count">${questions}</p></section>`;
-  } else {
-    const counts = new Map();
-    for (const message of data.messages || []) {
-      if (message.kind !== "tool_call") continue;
-      const kind = conversationToolLabel(conversationPart(message)).kind;
-      counts.set(kind, (counts.get(kind) || 0) + 1);
-    }
-    more = `<section class="convo-side-section"><h3>Tools used</h3>${
-      counts.size
-        ? `<ul class="convo-tools-used">${[...counts]
-            .map(([kind, count]) => `<li><span>${escapeHTML(kind)}</span><strong>${count}</strong></li>`)
-            .join("")}</ul>`
-        : `<p class="muted">None.</p>`
-    }</section>`;
+  const tools = new Map();
+  for (const message of messages) {
+    if (message.kind !== "tool_call") continue;
+    const step = conversationToolStep(conversationPart(message));
+    const key = `${step.name}\u0000${step.source || ""}`;
+    const entry = tools.get(key) || { step, count: 0 };
+    entry.count += 1;
+    tools.set(key, entry);
   }
+  const prompts = messages.filter((message) => message.kind === "prompt").length;
+  const calls = [...tools.values()].reduce((sum, entry) => sum + entry.count, 0);
+  const stats =
+    view === "meeting"
+      ? [["Questions", prompts], ["Participants", (trace.meeting?.participants || []).length]]
+      : [["Prompts", prompts], ["Tool calls", calls]];
   return `
     <aside class="convo-side">
-      <section class="convo-side-section">
-        <h3>Session</h3>
-        <dl class="convo-facts">${facts
-          .map(([label, value]) => `<div><dt>${escapeHTML(label)}</dt><dd>${escapeHTML(value)}</dd></div>`)
-          .join("")}</dl>
-      </section>
-      ${more}
+      <div class="convo-side-app">
+        ${conversationAppLogo(harness.name, "convo-side-logo")}
+        <div>
+          <strong>${escapeHTML(harnessLabel(harness.name))}</strong>
+          <span>${escapeHTML([harness.version, view === "meeting" ? "Questions about a meeting" : "Chat"].filter(Boolean).join(" · "))}</span>
+        </div>
+      </div>
+      <dl class="convo-stats">${stats
+        .map(([label, value]) => `<div><dt>${escapeHTML(label)}</dt><dd>${Number(value).toLocaleString()}</dd></div>`)
+        .join("")}</dl>
+      ${
+        facts.length
+          ? `<dl class="convo-facts">${facts
+              .map(([label, value]) => `<div><dt>${escapeHTML(label)}</dt><dd>${escapeHTML(value)}</dd></div>`)
+              .join("")}</dl>`
+          : ""
+      }
+      ${
+        view === "chat" && tools.size
+          ? `<section class="convo-side-section">
+              <h3>Tools</h3>
+              <ul class="convo-tools-used">${[...tools.values()]
+                .map(
+                  ({ step, count }) => `
+                    <li>
+                      <span class="convo-tool-icon">${convoIcon(step.icon)}</span>
+                      <span class="convo-tool-name">${escapeHTML(step.name)}${step.source ? `<span> · ${escapeHTML(step.source)}</span>` : ""}</span>
+                      <span class="convo-tool-count">${count}</span>
+                    </li>`,
+                )
+                .join("")}</ul>
+            </section>`
+          : ""
+      }
     </aside>
   `;
 }
@@ -3990,70 +4242,75 @@ function meetingInitials(name) {
   return (words.length > 1 ? words[0][0] + words[words.length - 1][0] : words[0].slice(0, 2)).toUpperCase();
 }
 
+// meetingAvatarTone gives each participant one of a few soft colors, the same one every time.
+function meetingAvatarTone(name) {
+  let hash = 0;
+  for (const char of String(name)) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
+  return `meeting-tone-${hash % 6}`;
+}
+
 function meetingCardHTML(meeting) {
-  const note = `<p class="meeting-note">Transcripts and notes are never recorded, only the questions asked and their answers.</p>`;
+  const badge = `<span class="meeting-badge">${convoIcon("lock")}Transcript and notes are never recorded</span>`;
+  const top = `<div class="meeting-card-top"><span class="meeting-label">${convoIcon("calendar")}Meeting</span>${badge}</div>`;
   if (!meeting) {
-    return `<section class="meeting-card"><span class="meeting-label">Meeting</span><p class="muted">The app did not say which meeting these questions were about.</p>${note}</section>`;
+    return `<section class="convo-sheet meeting-card">${top}<p class="muted">The app did not say which meeting these questions were about.</p></section>`;
   }
   const people = (meeting.participants || []).map(meetingParticipant);
   const id = meeting.id || "";
   return `
-    <section class="meeting-card">
-      <span class="meeting-label">Meeting</span>
+    <section class="convo-sheet meeting-card">
+      ${top}
       <h3>${escapeHTML(meeting.title || "Untitled meeting")}</h3>
-      ${meeting.start ? `<p class="meeting-start">${escapeHTML(meeting.start)}</p>` : ""}
-      ${id ? `<p class="muted mono meeting-doc" title="${escapeHTML(id)}">document ${escapeHTML(conversationClip(id, 9))}</p>` : ""}
       ${
-        people.length
-          ? `<span class="meeting-label">Participants</span>
-            <ul class="meeting-people">${people
-              .map(
-                (person) => `<li>
-                  <span class="meeting-avatar" aria-hidden="true">${escapeHTML(meetingInitials(person.name))}</span>
-                  <span class="meeting-person"><strong>${escapeHTML(person.name)}</strong>${
-                    person.email ? `<span class="muted">${escapeHTML(person.email)}</span>` : ""
-                  }</span>
-                </li>`,
-              )
-              .join("")}</ul>`
+        meeting.start || id
+          ? `<div class="meeting-facts">
+              ${meeting.start ? `<span class="meeting-start">${convoIcon("clock")}${escapeHTML(meeting.start)}</span>` : ""}
+              ${id ? `<span class="mono meeting-doc" title="${escapeHTML(id)}">doc ${escapeHTML(conversationClip(id, 9))}</span>` : ""}
+            </div>`
           : ""
       }
-      ${note}
+      ${
+        people.length
+          ? `<div class="meeting-people-block">
+              <span class="meeting-label">${convoIcon("users")}${people.length} ${people.length === 1 ? "participant" : "participants"}</span>
+              <ul class="meeting-people">${people
+                .map(
+                  (person) => `<li title="${escapeHTML(person.email)}">
+                    <span class="meeting-avatar ${meetingAvatarTone(person.name)}" aria-hidden="true">${escapeHTML(meetingInitials(person.name))}</span>
+                    <span class="meeting-person">${escapeHTML(person.name)}</span>
+                  </li>`,
+                )
+                .join("")}</ul>
+            </div>`
+          : ""
+      }
     </section>
   `;
 }
 
 function meetingViewHTML(data) {
   const meeting = data.trace?.meeting || null;
+  const harness = data.trace?.harness?.name;
+  const person = conversationPerson(data);
   const turns = conversationTurns(data.messages).filter((turn) => turn.prompt);
   const questions = turns.length
-    ? turns
+    ? `<ol class="meeting-questions">${turns
         .map((turn) => {
           const asked = turn.prompt.meeting;
           const elsewhere = asked && asked.id && meeting && asked.id !== meeting.id;
-          const answer = turn.replies
-            .filter((message) => message.kind === "assistant_text")
-            .map((message) => message.text)
-            .join("\n\n");
           return `
-            <article class="meeting-question">
-              <div class="meeting-question-time">${escapeHTML(conversationTime(turn.prompt.timestamp))}</div>
-              <div class="meeting-question-body">
-                <span class="meeting-label">Question</span>
-                ${conversationText(turn.prompt.text)}
-                ${elsewhere ? `<p class="muted">About ${escapeHTML(asked.title || asked.id)}</p>` : ""}
-                <span class="meeting-label">Answer</span>
-                ${turn.replies.filter((message) => message.kind === "thinking").map(conversationReasoning).join("")}
-                ${answer ? conversationText(answer) : `<p class="muted">No answer recorded.</p>`}
-              </div>
-            </article>
-          `;
+            <li class="meeting-question">
+              ${conversationByline(`${person} asked`, turn.prompt.timestamp)}
+              <p class="meeting-question-text">${escapeHTML(turn.prompt.text || "")}</p>
+              ${elsewhere ? `<p class="muted meeting-elsewhere">About ${escapeHTML(asked.title || asked.id)}</p>` : ""}
+              ${conversationReplyHTML(harness, turn.replies)}
+            </li>`;
         })
-        .join("")
-    : `<p class="muted">No questions were recorded in this session.</p>`;
+        .join("")}</ol>`
+    : `<p class="convo-empty">No questions were recorded in this session.</p>`;
   const title = meeting?.title ? `Questions about ${meeting.title}` : data.trace?.title;
   const header = conversationHeaderHTML(data, title, conversationCount(turns.length, "question", "questions"));
-  return `${header}<div class="convo-layout"><div class="convo-main">${meetingCardHTML(meeting)}<h3 class="convo-section-title">Questions asked</h3>${questions}</div>${conversationSideHTML(data, "meeting")}</div>`;
+  return `${header}<div class="convo-layout"><div class="convo-main">${meetingCardHTML(meeting)}<section class="convo-sheet meeting-questions-sheet">${questions}</section></div>${conversationSideHTML(data, "meeting")}</div>`;
 }
 
 if (isDetectionsPage) {

@@ -3483,204 +3483,667 @@ pre {
   min-width: 0;
 }
 
+.convo-sheet {
+  border: 1px solid rgba(17, 24, 39, 0.1);
+  border-radius: 1rem;
+  background: #ffffff;
+  box-shadow: var(--shadow-sm);
+}
+
+.convo-thread {
+  display: grid;
+  gap: 2.25rem;
+  max-width: 52rem;
+  padding: 1.75rem;
+}
+
 .convo-turn {
   display: grid;
-  gap: 0.75rem;
+  gap: 1.25rem;
 }
 
 .convo-msg {
-  max-width: 46rem;
-  border: 1px solid rgba(17, 24, 39, 0.12);
-  border-radius: 13px;
-  padding: 0.8rem 1rem;
-  background: #ffffff;
+  display: flex;
+  gap: 0.75rem;
+  min-width: 0;
 }
 
-.convo-user {
-  justify-self: end;
-  border-color: #c7e3ef;
-  background: #eef8fc;
-}
-
-.convo-assistant {
+.convo-msg-body {
   display: grid;
-  gap: 0.6rem;
+  flex: 1;
+  align-content: start;
+  justify-items: start;
+  gap: 0.5rem;
+  min-width: 0;
 }
 
-.convo-who {
-  color: #6b7280;
+.convo-avatar {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 1.75rem;
+  height: 1.75rem;
+  margin-top: 0.1rem;
+  overflow: hidden;
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 650;
+}
+
+.convo-user-avatar {
+  background: #0284c7;
+  color: #ffffff;
+}
+
+.convo-app-logo {
+  border: 1px solid rgba(17, 24, 39, 0.1);
+  background: #ffffff;
+  color: #111827;
+}
+
+.convo-app-logo img,
+.convo-side-logo img {
+  width: 100%;
+  height: 100%;
+  padding: 0.22rem;
+  object-fit: contain;
+}
+
+.convo-byline {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+
+.convo-byline strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.convo-bubble {
+  max-width: 100%;
+  border-radius: 0.375rem 1rem 1rem 1rem;
+  padding: 0.6rem 1rem;
+  background: #f0f9ff;
+  box-shadow: inset 0 0 0 1px #e0f2fe;
+  color: #0f172a;
+  font-size: 0.94rem;
+  line-height: 1.5rem;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.convo-answer {
+  display: grid;
+  gap: 0.75rem;
+  width: 100%;
+  color: #1f2937;
+  font-size: 0.94rem;
+  line-height: 1.7;
+  overflow-wrap: anywhere;
+}
+
+.convo-answer p,
+.convo-answer ul,
+.convo-answer ol,
+.convo-answer h4,
+.convo-answer pre {
+  margin: 0;
+}
+
+.convo-answer ul,
+.convo-answer ol {
+  display: grid;
+  gap: 0.35rem;
+  padding-left: 1.25rem;
+}
+
+.convo-answer li::marker {
+  color: var(--muted);
+}
+
+.convo-answer strong,
+.convo-answer h4 {
+  color: #111827;
+  font-weight: 650;
+}
+
+.convo-answer h4 {
+  padding-top: 0.35rem;
+  font-size: 0.98rem;
+}
+
+.convo-answer a {
+  color: var(--accent);
+  font-weight: 550;
+  text-decoration: underline;
+  text-decoration-color: rgba(3, 105, 161, 0.3);
+  text-underline-offset: 2px;
+}
+
+.convo-answer code {
+  border-radius: 0.375rem;
+  padding: 0.1rem 0.35rem;
+  background: var(--panel-soft);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.82rem;
+}
+
+.convo-answer pre {
+  overflow-x: auto;
+  border-radius: 0.75rem;
+  padding: 0.9rem 1rem;
+  background: var(--panel-soft);
+}
+
+.convo-answer pre code {
+  padding: 0;
+  background: transparent;
+}
+
+.convo-steps {
+  position: relative;
+  display: grid;
+  gap: 0.35rem;
+  width: 100%;
+  margin: 0.15rem 0 0.35rem;
+  padding: 0;
+  list-style: none;
+}
+
+.convo-steps::before {
+  position: absolute;
+  top: 0.65rem;
+  bottom: 0.65rem;
+  left: 0.6rem;
+  width: 1px;
+  background: var(--line);
+  content: "";
+}
+
+.convo-step {
+  position: relative;
+  min-width: 0;
+}
+
+.convo-step summary,
+.convo-step-row {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+  font-size: 0.82rem;
+  line-height: 1.5rem;
+}
+
+.convo-step summary {
+  cursor: pointer;
+  list-style: none;
+}
+
+.convo-step summary::-webkit-details-marker {
+  display: none;
+}
+
+.convo-step-dot {
+  position: relative;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 1.25rem;
+  height: 1.25rem;
+  margin-right: 0.25rem;
+  border-radius: 999px;
+  background: #ffffff;
+  box-shadow: 0 0 0 1px var(--line);
+  color: var(--muted);
+}
+
+.convo-step-dot .convo-icon {
+  width: 0.75rem;
+  height: 0.75rem;
+}
+
+.convo-step-failed {
+  background: #fff1f2;
+  box-shadow: 0 0 0 1px #fecdd3;
+  color: #e11d48;
+}
+
+.convo-step-title {
+  flex-shrink: 0;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.convo-step-source {
+  flex-shrink: 0;
+  border-radius: 0.375rem;
+  padding: 0 0.4rem;
+  background: var(--panel-soft);
+  color: var(--muted);
+  font-size: 0.7rem;
+  font-weight: 550;
+  line-height: 1.1rem;
+}
+
+.convo-step-detail {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.convo-step-detail.mono,
+.convo-step-body.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.76rem;
+}
+
+.convo-step details[open] .convo-step-preview {
+  display: none;
+}
+
+.convo-step-error {
+  flex-shrink: 0;
+  color: #e11d48;
   font-size: 0.7rem;
   font-weight: 650;
 }
 
-.convo-text {
-  color: #1f2937;
-  font-size: 0.9rem;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
+.convo-icon {
+  width: 0.875rem;
+  height: 0.875rem;
+  flex-shrink: 0;
 }
 
-.convo-reasoning,
-.convo-tool-result {
-  font-size: 0.8rem;
+.convo-chevron {
+  color: #9ca3af;
+  transition: transform 120ms ease;
 }
 
-.convo-reasoning > summary,
-.convo-tool-result > summary {
-  width: fit-content;
-  color: #4b5563;
-  cursor: pointer;
-  font-weight: 650;
+.convo-step summary:hover .convo-chevron {
+  color: var(--text);
 }
 
-.convo-reasoning .convo-text {
-  margin-top: 0.4rem;
-  border-left: 2px solid var(--line);
-  padding-left: 0.7rem;
-  color: #4b5563;
+.convo-step details[open] .convo-chevron {
+  transform: rotate(90deg);
+}
+
+.convo-step-body {
+  margin: 0.15rem 0 0.35rem 2rem;
+  color: var(--muted);
   font-size: 0.82rem;
-}
-
-.convo-tool {
-  display: grid;
-  gap: 0.3rem;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 0.55rem 0.75rem;
-  background: var(--panel-soft);
-}
-
-.convo-tool-failed {
-  border-color: #fca5a5;
-}
-
-.convo-tool-head {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-}
-
-.convo-tool-kind {
-  color: #075f85;
-  font-size: 0.72rem;
-  font-weight: 700;
-}
-
-.convo-tool-detail {
-  color: #1f2937;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 0.74rem;
+  line-height: 1.5rem;
   overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
-.convo-tool-result pre {
+.convo-step-output {
   max-height: 16rem;
-  margin: 0.4rem 0 0;
+  margin: 0.25rem 0 0.35rem 2rem;
   overflow: auto;
-  font-size: 0.72rem;
+  border-radius: 0.6rem;
+  padding: 0.75rem;
+  background: var(--panel-soft);
+  font-size: 0.74rem;
   white-space: pre-wrap;
+}
+
+.convo-more-steps > summary {
+  width: fit-content;
+  margin: 0 0 0.35rem 2rem;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 0.75rem;
+  font-weight: 550;
+  list-style: none;
+}
+
+.convo-more-steps > summary::-webkit-details-marker {
+  display: none;
+}
+
+.convo-more-steps > summary:hover {
+  color: var(--text);
+}
+
+.convo-more-steps[open] > summary {
+  display: none;
 }
 
 .convo-note,
-.convo-pending {
-  color: #6b7280;
-  font-size: 0.78rem;
+.convo-pending,
+.convo-empty {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.82rem;
 }
 
-.convo-section-title {
-  margin: 0.5rem 0 0;
-  color: #374151;
-  font-size: 0.85rem;
+.convo-pending {
+  font-style: italic;
+}
+
+.convo-indent {
+  padding-left: 2.5rem;
+}
+
+.convo-empty {
+  padding: 3rem 1.5rem;
+  text-align: center;
+}
+
+.convo-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  border: 1px solid #fecdd3;
+  border-radius: 1rem;
+  padding: 1rem;
+  background: #fff1f2;
+  color: #be123c;
+  font-size: 0.86rem;
+}
+
+.convo-error .convo-icon {
+  width: 1rem;
+  height: 1rem;
+  margin-top: 0.1rem;
+}
+
+.convo-error strong {
+  display: block;
+}
+
+.convo-loading {
+  display: grid;
+  gap: 2rem;
+  max-width: 52rem;
+  padding: 1.75rem;
+}
+
+.convo-skeleton-row {
+  display: flex;
+  gap: 0.75rem;
+}
+
+.convo-skeleton {
+  display: block;
+  height: 0.75rem;
+  border-radius: 0.25rem;
+  background: var(--panel-soft);
+  animation: convo-pulse 1.6s ease-in-out infinite;
+}
+
+.convo-skeleton-avatar {
+  width: 1.75rem;
+  height: 1.75rem;
+  flex-shrink: 0;
+  border-radius: 999px;
+}
+
+.convo-skeleton-bubble {
+  width: 40%;
+  height: 2.75rem;
+  border-radius: 1rem;
+}
+
+.convo-skeleton-lines {
+  display: grid;
+  flex: 1;
+  gap: 0.6rem;
+}
+
+.convo-skeleton-lines .convo-skeleton:nth-child(2) {
+  width: 92%;
+}
+
+.convo-skeleton-lines .convo-skeleton:nth-child(3) {
+  width: 75%;
+}
+
+@keyframes convo-pulse {
+  50% {
+    opacity: 0.5;
+  }
 }
 
 .convo-side {
+  position: sticky;
+  top: 1.5rem;
   display: grid;
-  gap: 1rem;
-  border: 1px solid rgba(17, 24, 39, 0.12);
-  border-radius: 13px;
-  padding: 1rem;
+  gap: 1.15rem;
+  border: 1px solid rgba(17, 24, 39, 0.1);
+  border-radius: 1rem;
+  padding: 1.25rem;
   background: #ffffff;
+  box-shadow: var(--shadow-sm);
 }
 
-.convo-side-section h3 {
-  margin: 0 0 0.5rem;
-  color: #374151;
-  font-size: 0.78rem;
+.convo-side-app {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.convo-side-logo {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  overflow: hidden;
+  border: 1px solid rgba(17, 24, 39, 0.1);
+  border-radius: 0.6rem;
+  font-size: 0.7rem;
+  font-weight: 650;
+}
+
+.convo-side-app div {
+  display: grid;
+  min-width: 0;
+}
+
+.convo-side-app strong {
+  overflow: hidden;
+  font-size: 0.88rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.convo-side-app span {
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+
+.convo-stats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.5rem;
+  margin: 0;
+}
+
+.convo-stats div {
+  border-radius: 0.75rem;
+  padding: 0.6rem 0.75rem;
+  background: var(--panel-soft);
+}
+
+.convo-stats dt {
+  color: var(--muted);
+  font-size: 0.7rem;
+  font-weight: 550;
+}
+
+.convo-stats dd {
+  margin: 0.1rem 0 0;
+  font-size: 1.1rem;
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
 }
 
 .convo-facts {
   display: grid;
-  gap: 0.55rem;
+  gap: 0.6rem;
   margin: 0;
 }
 
-.convo-facts dt {
-  color: #6b7280;
-  font-size: 0.66rem;
+.convo-facts dt,
+.convo-side-section h3 {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.68rem;
+  font-weight: 550;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
 }
 
 .convo-facts dd {
-  margin: 0.1rem 0 0;
-  color: #1f2937;
-  font-size: 0.78rem;
+  margin: 0.2rem 0 0;
+  font-size: 0.8rem;
   overflow-wrap: anywhere;
+}
+
+.convo-side-section {
+  display: grid;
+  gap: 0.6rem;
 }
 
 .convo-tools-used {
   display: grid;
-  gap: 0.35rem;
+  gap: 0.5rem;
   margin: 0;
   padding: 0;
   list-style: none;
-  font-size: 0.78rem;
 }
 
 .convo-tools-used li {
   display: flex;
-  justify-content: space-between;
-  gap: 0.5rem;
-}
-
-.convo-count {
-  margin: 0;
-  font-size: 1.1rem;
-  font-weight: 700;
-}
-
-.meeting-card {
-  display: grid;
-  gap: 0.45rem;
-  border: 1px solid rgba(17, 24, 39, 0.12);
-  border-radius: 13px;
-  padding: 1rem 1.15rem;
-  background: #ffffff;
-}
-
-.meeting-card h3 {
-  margin: 0;
-  color: #101318;
-  font-size: 1.25rem;
-  letter-spacing: -0.02em;
-}
-
-.meeting-label {
-  color: #6b7280;
-  font-size: 0.66rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-
-.meeting-start,
-.meeting-doc {
-  margin: 0;
+  align-items: center;
+  gap: 0.6rem;
+  min-width: 0;
   font-size: 0.82rem;
 }
 
-.meeting-people {
+.convo-tool-icon {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 0.375rem;
+  background: var(--panel-soft);
+  color: var(--muted);
+}
+
+.convo-tool-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.convo-tool-name span {
+  color: var(--muted);
+}
+
+.convo-tool-count {
+  flex-shrink: 0;
+  border-radius: 999px;
+  padding: 0 0.5rem;
+  background: var(--panel-soft);
+  color: var(--muted);
+  font-size: 0.7rem;
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+}
+
+.meeting-card {
+  padding: 1.6rem 1.75rem;
+}
+
+.meeting-card-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.meeting-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 550;
+}
+
+.meeting-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  border-radius: 999px;
+  padding: 0.25rem 0.65rem;
+  background: var(--panel-soft);
+  color: var(--muted);
+  font-size: 0.7rem;
+  font-weight: 550;
+}
+
+.meeting-badge .convo-icon {
+  width: 0.75rem;
+  height: 0.75rem;
+}
+
+.meeting-card h3 {
+  margin: 0.75rem 0 0;
+  color: #101318;
+  font-size: 1.5rem;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+.meeting-facts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 1rem;
+  margin-top: 0.5rem;
+  color: var(--muted);
+  font-size: 0.88rem;
+}
+
+.meeting-start {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.meeting-doc {
+  font-size: 0.75rem;
+}
+
+.meeting-people-block {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(13rem, 1fr));
+  gap: 0.75rem;
+  margin-top: 1.5rem;
+  border-top: 1px solid var(--line);
+  padding-top: 1.25rem;
+}
+
+.meeting-people {
+  display: flex;
+  flex-wrap: wrap;
   gap: 0.5rem;
   margin: 0;
   padding: 0;
@@ -3690,56 +4153,74 @@ pre {
 .meeting-people li {
   display: flex;
   align-items: center;
-  gap: 0.55rem;
+  gap: 0.5rem;
   min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 0.25rem 0.75rem 0.25rem 0.25rem;
 }
 
 .meeting-avatar {
-  display: inline-grid;
-  flex: none;
-  place-items: center;
-  width: 1.9rem;
-  height: 1.9rem;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  width: 1.5rem;
+  height: 1.5rem;
   border-radius: 999px;
-  background: #dff2fa;
-  color: #075f85;
-  font-size: 0.68rem;
-  font-weight: 700;
+  font-size: 0.62rem;
+  font-weight: 650;
 }
+
+.meeting-tone-0 { background: #e0f2fe; color: #075985; }
+.meeting-tone-1 { background: #d1fae5; color: #065f46; }
+.meeting-tone-2 { background: #fef3c7; color: #92400e; }
+.meeting-tone-3 { background: #ffe4e6; color: #9f1239; }
+.meeting-tone-4 { background: #ccfbf1; color: #115e59; }
+.meeting-tone-5 { background: #ffedd5; color: #9a3412; }
 
 .meeting-person {
-  display: grid;
-  min-width: 0;
-  font-size: 0.78rem;
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  font-size: 0.75rem;
+  font-weight: 550;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.meeting-note {
-  margin: 0.25rem 0 0;
-  color: #6b7280;
-  font-size: 0.74rem;
+.meeting-questions {
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
 .meeting-question {
   display: grid;
-  grid-template-columns: 4.5rem minmax(0, 1fr);
-  gap: 0.75rem;
-  border: 1px solid rgba(17, 24, 39, 0.12);
-  border-radius: 13px;
-  padding: 0.85rem 1rem;
-  background: #ffffff;
+  gap: 0.5rem;
+  padding: 1.75rem;
 }
 
-.meeting-question-time {
-  color: #6b7280;
-  font-size: 0.74rem;
+.meeting-question + .meeting-question {
+  border-top: 1px solid var(--line);
+}
+
+.meeting-question > * {
+  max-width: 52rem;
+}
+
+.meeting-question-text {
+  margin: 0 0 0.75rem;
+  color: #101318;
+  font-size: 1.06rem;
   font-weight: 650;
+  letter-spacing: -0.01em;
+  line-height: 1.75rem;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
-.meeting-question-body {
-  display: grid;
-  gap: 0.4rem;
-  min-width: 0;
+.meeting-elsewhere {
+  margin: -0.5rem 0 0.75rem;
+  font-size: 0.75rem;
 }
 
 @media (max-width: 900px) {
@@ -3747,8 +4228,14 @@ pre {
     grid-template-columns: minmax(0, 1fr);
   }
 
+  .convo-side {
+    position: static;
+  }
+
+  .convo-thread,
+  .convo-loading,
   .meeting-question {
-    grid-template-columns: minmax(0, 1fr);
+    padding: 1.25rem;
   }
 }
 
