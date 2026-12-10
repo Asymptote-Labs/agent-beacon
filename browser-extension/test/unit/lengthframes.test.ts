@@ -85,4 +85,36 @@ describe('lengthframes', () => {
     expect(parser.push(frame('[3]'))).toEqual([]);
     expect(parser.flush()).toEqual([]);
   });
+  it('reports desync on a one-line reply that is not framed, rather than an empty stream', () => {
+    for (const body of ['{"error":"unavailable"}', `${PREFIX}{"error":1}`, `${PREFIX}\nnot framed`]) {
+      for (let chunkSize = 1; chunkSize <= body.length; chunkSize += 1) {
+        const result = feed(body, chunkSize);
+        expect(result.payloads, `${body} / chunk size ${chunkSize}`).toEqual([]);
+        expect(result.desynced, `${body} / chunk size ${chunkSize}`).toBe(true);
+      }
+    }
+  });
+
+  it('treats digits cut off at the end of the stream as a truncated header, not a desync', () => {
+    const result = feed(`${PREFIX}\n${frame('[1]')}12`, 2);
+    expect(result.payloads).toEqual(['[1]']);
+    expect(result.desynced).toBe(false);
+  });
+
+  it('reads a bare-number frame under either reading, split at every offset', () => {
+    const cases: Array<[string, string[]]> = [
+      [`${PREFIX}\n${frame('123')}${frame('[4]')}`, ['123', '[4]']],
+      [`${PREFIX}\n${frame('[4]')}${frame('123')}`, ['[4]', '123']],
+      [`${PREFIX}\n${frameCountingNewline('123')}${frame('[45]')}`, ['123', '[45]']],
+      [`${PREFIX}\n${frameCountingNewline('123')}${frameCountingNewline('[45]')}`, ['123', '[45]']],
+      [`${PREFIX}\n${frameCountingNewline('[4]')}${frameCountingNewline('42')}`, ['[4]', '42']],
+    ];
+    for (const [body, expected] of cases) {
+      for (let chunkSize = 1; chunkSize <= body.length; chunkSize += 1) {
+        const result = feed(body, chunkSize);
+        expect(result.payloads, `${JSON.stringify(body)} / chunk size ${chunkSize}`).toEqual(expected);
+        expect(result.desynced, `${JSON.stringify(body)} / chunk size ${chunkSize}`).toBe(false);
+      }
+    }
+  });
 });

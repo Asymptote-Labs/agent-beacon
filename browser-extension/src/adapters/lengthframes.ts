@@ -37,29 +37,56 @@ function isJSON(text: string): boolean {
   }
 }
 
-/** Reads one frame from the head of `buf`, or null when it is not complete yet. */
-function readFrame(buf: string): Frame | typeof INVALID | null {
+/** What text at `pos` would be read as: a length header, the start of one, or neither. */
+function nextHeader(buf: string, pos: number): 'header' | 'partial' | 'other' {
+  const rest = buf.slice(pos).replace(/^[\r\n]+/, '');
+  const newline = rest.indexOf('\n');
+  if (newline === -1) return /^\s*\d*$/.test(rest) ? 'partial' : 'other';
+  return /^\d+$/.test(rest.slice(0, newline).trim()) ? 'header' : 'other';
+}
+
+/**
+ * Reads one frame from the head of `buf`, or null when it is not complete yet.
+ * `final` says the stream has ended, so nothing more can arrive to settle it.
+ */
+function readFrame(buf: string, final: boolean): Frame | typeof INVALID | null {
   const newline = buf.indexOf('\n');
-  if (newline === -1) return null; // the length header itself is still arriving
+  // The length header itself is still arriving, unless what is here can never be one.
+  if (newline === -1) return /^\s*\d*$/.test(buf) ? null : INVALID;
   const header = buf.slice(0, newline).trim();
   if (!/^\d+$/.test(header)) return INVALID;
   const length = Number(header);
   const start = newline + 1;
   if (length === 0) return INVALID;
 
+  // Until the stream ends, decide only once both readings can be compared: a
+  // bare number cut one unit short is still valid JSON.
+  const exactReady = buf.length >= start + length;
+  if (!exactReady && !final) return null;
+
   // The length excludes the separator: the payload is exactly `length` units.
-  if (buf.length >= start + length) {
-    const exact = buf.slice(start, start + length);
-    if (isJSON(exact)) return { payload: exact, consumed: start + length };
-  }
+  const exactPayload = exactReady ? buf.slice(start, start + length) : '';
+  const exact = isJSON(exactPayload) ? { payload: exactPayload, consumed: start + length } : null;
   // The length includes the separator: the payload is one unit shorter.
-  if (buf.length >= start + length - 1) {
-    const short = buf.slice(start, start + length - 1);
-    if (isJSON(short)) return { payload: short, consumed: start + length - 1 };
+  const shortPayload = buf.length >= start + length - 1 ? buf.slice(start, start + length - 1) : '';
+  const short = isJSON(shortPayload) ? { payload: shortPayload, consumed: start + length - 1 } : null;
+
+  if (exact && short) {
+    // Only a scalar payload (a bare number) parses both ways. Keep the reading
+    // after which the next frame's length header starts, preferring the exact
+    // one, and wait while what follows could still turn out either way.
+    const afterExact = nextHeader(buf, exact.consumed);
+    if (afterExact === 'header') return exact;
+    if (afterExact === 'partial' && !final) return null;
+    const afterShort = nextHeader(buf, short.consumed);
+    if (afterShort === 'header') return short;
+    if (afterShort === 'partial' && !final) return null;
+    return afterExact === 'partial' || afterShort !== 'partial' ? exact : short;
   }
+  if (exact) return exact;
+  if (short) return short;
   // Nothing complete yet, or a length that fits neither reading.
-  if (buf.length < start + length) return null;
-  return INVALID;
+  return exactReady ? INVALID : null;
 }
 
 /**
@@ -81,17 +108,17 @@ export class LengthFrameParser {
 
   push(chunk: string): string[] {
     this.buffer += chunk;
-    return this.drain();
+    return this.drain(false);
   }
 
   /** Drops any trailing partial frame and returns nothing further. */
   flush(): string[] {
-    const out = this.drain();
+    const out = this.drain(true);
     this.buffer = '';
     return out;
   }
 
-  private drain(): string[] {
+  private drain(final: boolean): string[] {
     const out: string[] = [];
     if (this.lostSync) {
       this.buffer = '';
@@ -108,7 +135,7 @@ export class LengthFrameParser {
       // Newlines between frames are separators, and the one after the prefix can
       // arrive in its own chunk; neither belongs to a frame.
       this.buffer = this.buffer.replace(/^[\r\n]+/, '');
-      const frame = readFrame(this.buffer);
+      const frame = readFrame(this.buffer, final);
       if (frame === null) break;
       if (frame === INVALID) {
         this.lostSync = true;
