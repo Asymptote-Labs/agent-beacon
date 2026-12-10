@@ -98,7 +98,7 @@ func TestTokenInsightsContextLabelsEstimatedPeak(t *testing.T) {
 	measured := usageEventFixture(at, "claude_code", "reported", model, func(e *schema.Event) {
 		e.GenAI = &schema.GenAIInfo{Context: &schema.GenAIContextInfo{UsedTokens: int64Ptr(90_000), LimitTokens: int64Ptr(100_000)}}
 	})
-	catalogWindow := usageEventFixture(at, "claude_code", "catalog", model, func(e *schema.Event) {
+	catalogWindow := usageEventFixture(at, "claude_code", "catalog", "claude-haiku-4-5", func(e *schema.Event) {
 		e.GenAI = &schema.GenAIInfo{Context: &schema.GenAIContextInfo{UsedTokens: int64Ptr(196_000)}}
 	})
 	requestUsage := usageEventFixture(at, "claude_code", "usage", model, func(e *schema.Event) {
@@ -116,6 +116,24 @@ func TestTokenInsightsContextLabelsEstimatedPeak(t *testing.T) {
 	want := ContextEvidence{ReportedSamples: 1, EstimatedSamples: 2, PeakRatio: .98, PeakEstimated: true}
 	if f.Context == nil || *f.Context != want || !strings.Contains(f.Detail, "peak 98.0% (estimated") {
 		t.Fatalf("finding = %+v, evidence = %+v", f, f.Context)
+	}
+}
+
+func TestTokenInsightsPreferReportedTierToCatalog(t *testing.T) {
+	model := "claude-sonnet-4-5"
+	context := usageEventFixture("2026-06-11T10:00:00Z", "claude_code", "tier", model, func(e *schema.Event) {
+		e.GenAI = &schema.GenAIInfo{Context: &schema.GenAIContextInfo{UsedTokens: int64Ptr(100_000), LimitTokens: int64Ptr(1_000_000)}}
+	})
+	request := usageEventFixture("2026-06-11T10:01:00Z", "claude_code", "tier", model, func(e *schema.Event) {
+		e.Message = "claude_code.api_request"
+		e.GenAI = &schema.GenAIInfo{Usage: &schema.GenAIUsageInfo{InputTokens: int64Ptr(300_000)}}
+	})
+	r := Aggregate([]schema.Event{request, context}, Options{IncludeInsights: true})
+	if len(*r.Insights) != 0 || r.InsightCoverage[1].Status != InsightNotTriggered {
+		t.Fatalf("unexpected pressure finding: %+v, coverage: %+v", *r.Insights, r.InsightCoverage)
+	}
+	if len(r.Utilization) != 1 || r.Utilization[0].ContextWindow != 1_000_000 || r.Utilization[0].MaxRatio != .3 {
+		t.Fatalf("utilization = %+v", r.Utilization)
 	}
 }
 

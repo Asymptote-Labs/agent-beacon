@@ -127,11 +127,10 @@ type pressureSession struct {
 	outOfOrder         bool
 }
 
-func buildInsights(usage []*usageEvent, events, contexts []schema.Event, opts Options, pricer *pricing.Pricer) ([]Insight, []InsightCoverage) {
+func buildInsights(usage []*usageEvent, events, contexts []schema.Event, opts Options, pricer *pricing.Pricer, modelWindows map[string]int64) ([]Insight, []InsightCoverage) {
 	cache := map[string]*cacheCohort{}
 	bySession := map[insightSession]*cacheCohort{}
 	pressure := map[insightSession]*pressureSession{}
-	catalogWindows := map[string]int64{}
 	contextMeasured := false
 	for _, ue := range usage {
 		key := insightSessionKey(ue.endpoint, ue.harness, ue.session, ue.run)
@@ -153,7 +152,7 @@ func buildInsights(usage []*usageEvent, events, contexts []schema.Event, opts Op
 		if key.session == "" || ue.ts.IsZero() {
 			continue
 		}
-		if sample, ok := contextSampleForInsight(ue, catalogWindows); ok {
+		if sample, ok := contextSampleForInsight(ue, modelWindows); ok {
 			contextMeasured = true
 			if sample.PeakRatio < opts.NearLimitRatio {
 				continue
@@ -185,7 +184,7 @@ func buildInsights(usage []*usageEvent, events, contexts []schema.Event, opts Op
 				continue
 			}
 			at, err := schema.ParseTimestamp(event.Timestamp)
-			if err != nil || at.Before(opts.Since) {
+			if err != nil || !inWindowInclusive(at, opts.Since, opts.Until) {
 				continue
 			}
 			if p.outOfOrder {
@@ -266,7 +265,7 @@ func buildInsights(usage []*usageEvent, events, contexts []schema.Event, opts Op
 	for harness, g := range groups {
 		peakSource := "reported by the runtime"
 		if g.context.PeakEstimated {
-			peakSource = "estimated from request usage or the model catalog window"
+			peakSource = "estimated from request usage or a fallback context window"
 		}
 		detail := fmt.Sprintf("%d session(s) were at or above %.0f%% context occupancy; peak %.1f%% (%s). Near-limit samples: %d reported, %d estimated.", g.count, opts.NearLimitRatio*100, g.context.PeakRatio*100, peakSource, g.context.ReportedSamples, g.context.EstimatedSamples)
 		finding := Insight{
@@ -328,7 +327,7 @@ func IsCompactionEvent(action string) bool {
 	return action == "session.compacting" || action == "session.compacted"
 }
 
-func contextSampleForInsight(ue *usageEvent, catalogWindows map[string]int64) (ContextEvidence, bool) {
+func contextSampleForInsight(ue *usageEvent, modelWindows map[string]int64) (ContextEvidence, bool) {
 	used, limit := float64(ue.contextUsed), ue.contextLimit
 	estimated := used <= 0 || limit <= 0
 	if used <= 0 {
@@ -338,11 +337,7 @@ func contextSampleForInsight(ue *usageEvent, catalogWindows map[string]int64) (C
 		used = float64(ue.usage.InputTokens) + float64(ue.usage.CacheReadInputTokens) + float64(ue.usage.CacheCreationInputTokens)
 	}
 	if limit <= 0 {
-		var seen bool
-		if limit, seen = catalogWindows[ue.model]; !seen {
-			limit, _ = ContextWindow(ue.model)
-			catalogWindows[ue.model] = limit
-		}
+		limit = modelWindows[ue.model]
 	}
 	if used <= 0 || limit <= 0 {
 		return ContextEvidence{}, false

@@ -51,3 +51,31 @@ func TestTokensEndpointInsightsRetainModelLessCompactionWithinFilters(t *testing
 		t.Fatalf("empty report: %+v", empty.Insights)
 	}
 }
+
+func TestTokensEndpointInsightsCompactionCannotClaimSessionUser(t *testing.T) {
+	testenv.SetHome(t, t.TempDir())
+	log := filepath.Join(t.TempDir(), "runtime.jsonl")
+	lines := `{"timestamp":"2026-06-11T10:00:00Z","event":{"action":"session.started"},"endpoint":{"hostname":"host"},"harness":{"name":"cursor","collection_method":"hook"},"session":{"id":"s"},"user":{"name":"alice","uid":"501"}}
+{"timestamp":"2026-06-11T10:01:00Z","event":{"action":"token.usage"},"endpoint":{"hostname":"host"},"harness":{"name":"cursor"},"session":{"id":"s"},"model":"claude-sonnet-4-5","gen_ai":{"usage":{"input_tokens":10},"context":{"used_tokens":93000,"limit_tokens":100000}}}
+{"timestamp":"2026-06-11T10:02:00Z","event":{"action":"session.compacted"},"endpoint":{"hostname":"host"},"harness":{"name":"cursor","collection_method":"poll"},"session":{"id":"s"},"user":{"name":"sync","uid":"999"}}
+`
+	if err := os.WriteFile(log, []byte(lines), 0600); err != nil {
+		t.Fatal(err)
+	}
+	h, err := Handler(Options{UserMode: true, LogPath: log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/tokens", nil))
+	var report tokens.Report
+	if err := json.Unmarshal(rec.Body.Bytes(), &report); rec.Code != http.StatusOK || err != nil {
+		t.Fatalf("status %d: %s (%v)", rec.Code, rec.Body, err)
+	}
+	if len(report.ByUser) != 1 || report.ByUser[0].Key != "alice [501]" {
+		t.Fatalf("users = %+v; want the live session user", report.ByUser)
+	}
+	if report.Insights == nil || len(*report.Insights) != 1 || (*report.Insights)[0].Compaction == nil || (*report.Insights)[0].Compaction.CompletionSessions != 1 {
+		t.Fatalf("compaction missing from findings: %+v", report.Insights)
+	}
+}
