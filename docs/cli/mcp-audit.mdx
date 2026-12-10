@@ -6,6 +6,7 @@ description: "Compare configured MCP servers with observed local tool usage"
 ```sh
 beacon mcp audit
 beacon mcp audit --since 7d --unused
+beacon mcp audit --unused --tool-catalog /path/to/mcp-tools.json
 beacon mcp audit --since 2026-06-15 --json
 ```
 
@@ -13,9 +14,27 @@ The audit scans MCP configuration for the current user and project, then reads t
 
 `--since` defaults to `30d`. It accepts durations such as `24h` and `7d`, a date at local midnight, or an RFC3339 timestamp. Calls are included by their recorded start time when available. For terminal-only calls, the report uses the result event time.
 
-`--unused` lists configured servers with no observed calls only when the agent had MCP call telemetry in the window. It does not prove that a server never ran. Servers with ambiguous activity are excluded, and skipped log records or config read/parse failures suppress unused results. Plain session activity is not evidence of MCP coverage. Each entry includes a config file and key path (shown using [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901) notation, including for TOML and YAML). The audit does not edit config, start or contact servers, or show tool arguments and results.
+`--unused` lists configured servers and known tools with no observed calls, including unused tools on a server that did receive calls. Results require MCP call telemetry for the agent in the window. Ambiguous activity suppresses affected candidates, and skipped log records or config read/parse failures suppress unused results. This is evidence from the local log, not proof of non-use. Unused server entries include the config file and key path ([JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901), including for TOML and YAML). The audit does not edit config, start or contact servers, or show tool arguments, results, or descriptions.
 
-Failure rates use calls with known outcomes. Calls without a reliable outcome still contribute to the call count. Latency percentiles appear only when the log contains explicit MCP call durations; `n` is the number of samples. An empty log or rotated-out events can’t prove a server never ran. Tool stats cover observed tools only (`tool_coverage: "observed_only"` in JSON). The inventory does not list every tool a server exposes, so the audit cannot identify never-observed tools.
+Failure rates use calls with known outcomes. Calls without a reliable outcome still contribute to the call count. Latency percentiles appear only when the log contains explicit MCP call durations; `n` is the number of samples. An empty log or rotated-out events can’t prove a server never ran.
+
+## Where tool names come from
+
+Beacon combines calls with `mcp.tool_listed` events in the selected window when those listings name both a configured server and its tool. A listing is evidence that an agent was offered a tool, not a call or evidence that invocation capture worked. Some agents don't emit usable listings, and a retained log can contain only part of a tool list.
+
+If the log cannot name the tools you want to audit, pass `--tool-catalog` with a local JSON file. Use the names the agent reports for the server and its tools, with no descriptions, credentials, or connection settings. List the current tools for each agent/server you want to check; when multiple config entries share an agent/server name, supply the combined list. For example:
+
+```json
+{
+  "version": 1,
+  "servers": [
+    { "agent": "claude_code", "server": "github", "tools": ["get_issue", "list_issues"] },
+    { "agent": "cursor", "server": "filesystem", "tools": ["read_file", "write_file"] }
+  ]
+}
+```
+
+Catalog entries that don't match the current config scan are reported and ignored. If an observed call names a tool missing from its catalog, Beacon treats the catalog for that server as potentially stale and withholds unused-tool results for it. JSON reports `tool_coverage` as `observed_only` when no declarations were found, or `declared_and_observed` otherwise. The `advertised` and `in_catalog` flags show where each declared name came from; neither implies the list is exhaustive.
 
 When an event lacks an explicit server name, a single-underscore tool name with multiple possible splits is reported as unattributed. Current config cannot prove which historical server ran the tool.
 
