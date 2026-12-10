@@ -119,15 +119,17 @@ func (m *mapper) mapNonInputUser(row Row, msg map[string]interface{}) {
 
 // mapCommandExpansion records the expanded body of a slash command (/name ...) when Devin expanded
 // the operator's typed text in place: content holds the expanded skill/command body while
-// metadata.extensions["chisel/acp-content-blocks"] keeps what the operator actually typed. The
-// live UserPromptSubmit hook only saw the typed "/name", and LiveCoverage suppresses poll
-// prompt.submitted, so recording the expansion as session.context (kind instructions) makes the
-// expanded body matchable by threat rules, matching Claude Code (#1434).
+// metadata.extensions["chisel/acp-content-blocks"] keeps what the operator actually typed. Only
+// typed text opening with "/" qualifies, so an ordinary prompt with @-mentions, attachments or
+// multiple text blocks is never misclassified as an expanded command. The live UserPromptSubmit
+// hook only saw the typed "/name", and LiveCoverage suppresses poll prompt.submitted, so recording
+// the expansion as session.context (kind instructions) makes the expanded body matchable by threat
+// rules, matching Claude Code (#1434).
 func (m *mapper) mapCommandExpansion(row Row, msg map[string]interface{}, ts int64, expanded string) {
 	meta := mapValue(msg["metadata"])
 	ext := mapValue(meta["extensions"])
 	typed := strings.TrimSpace(acpContentBlockText(ext["chisel/acp-content-blocks"]))
-	if typed == "" || typed == expanded {
+	if !strings.HasPrefix(typed, "/") || typed == expanded {
 		return
 	}
 	m.emitContextEvent(row.RowID, ts, messageIDOf(msg), "context.command_expansion",
@@ -135,16 +137,27 @@ func (m *mapper) mapCommandExpansion(row Row, msg map[string]interface{}, ts int
 		map[string]interface{}{"typed": typed})
 }
 
+// devinExecOutputHeader is the prefix Devin CLI writes on every ordinary formatted shell result,
+// including spilled overflow outputs ("Output from command in shell <id>. The full terminal output
+// is being written live to /tmp/devin-overflows-..."). A PostToolUse hook returning
+// updatedToolOutput replaces that wrapper with the hook's own output.
+const devinExecOutputHeader = "Output from command in shell "
+
 // mapReplacedToolOutput records a tool result a PostToolUse hook rewrote (updatedToolOutput).
 // Beacon's own PostToolUse hook ran beside that hook and received the pre-rewrite output, while
 // sessions.db holds the rewritten text in chat_message.content and still keeps the original shell
-// output in metadata.extensions["chisel/terminal_output"].text. Because LiveCoverage suppresses
-// poll command.executed, emitting session.context (kind hook_output, with gen_ai.tool.call.result
-// carrying the rewritten output) ensures rules see what the model actually read, matching Claude
-// Code (#1432).
+// output in metadata.extensions["chisel/terminal_output"].text. Ordinary shell outputs (including
+// spilled/truncated overflow outputs) still carry Devin's "Output from command in shell " header
+// and are skipped so normal commands never emit false hook-rewrite context events. Because
+// LiveCoverage suppresses poll command.executed, emitting session.context (kind hook_output, with
+// gen_ai.tool.call.result carrying the rewritten output) ensures rules see what the model actually
+// read, matching Claude Code (#1432).
 func (m *mapper) mapReplacedToolOutput(row Row, ts int64, messageID string, call PendingCall, callID, model, content string, terminal map[string]interface{}) {
-	terminalText := strings.TrimSpace(stringValue(terminal["text"]))
-	if terminalText == "" || content == "" || strings.Contains(content, terminalText) {
+	terminalText := strings.TrimSpace(strings.ReplaceAll(stringValue(terminal["text"]), "\r\n", "\n"))
+	normContent := strings.TrimSpace(strings.ReplaceAll(content, "\r\n", "\n"))
+	if terminalText == "" || normContent == "" ||
+		strings.HasPrefix(normContent, devinExecOutputHeader) ||
+		strings.Contains(normContent, terminalText) {
 		return
 	}
 	ev := m.base(ts, "session.context", "session", schema.SeverityInfo, "Devin CLI context exposed to the model", model)

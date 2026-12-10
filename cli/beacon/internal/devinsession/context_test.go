@@ -199,6 +199,84 @@ func TestDevinSyncRecordsExpandedSlashCommand(t *testing.T) {
 	}
 }
 
+func TestDevinSyncIgnoresNonSlashACPBlocksAndKeepsSubagentTaskPromptIDDistinct(t *testing.T) {
+	p := newFixturePaths(t)
+	db := openFixtureDB(t, p.db)
+	addSession(t, db, "s-sub", nil)
+
+	// Ordinary prompt whose acp-content-blocks differs from content (e.g. an @-mention) does not
+	// open with "/" and must not become a session.context command expansion.
+	addNode(t, db, "s-sub", 1, chatJSON(map[string]interface{}{
+		"message_id": "u-parent",
+		"role":       "user",
+		"content":    "Review notes.md:\nfile contents",
+		"metadata": map[string]interface{}{
+			"is_user_input": true,
+			"created_at":    "2026-12-10T10:00:01Z",
+			"extensions": map[string]interface{}{
+				"chisel/acp-content-blocks": []interface{}{
+					map[string]interface{}{"type": "text", "text": "Review @notes.md"},
+				},
+			},
+			"telemetry": map[string]interface{}{"source": "user", "operation": "unknown"},
+		},
+	}), 1796896801, nil)
+
+	// Subagent task prompt must carry its own prompt.id, not the parent's u-parent, so trace
+	// building does not drop it as a duplicate of the parent prompt.
+	addNode(t, db, "s-sub", 2, chatJSON(map[string]interface{}{
+		"message_id": "u-subtask",
+		"role":       "user",
+		"content":    "Inspect conventions in subagent.",
+		"metadata": map[string]interface{}{
+			"is_user_input": true,
+			"created_at":    "2026-12-10T10:00:02Z",
+			"telemetry":     map[string]interface{}{"source": "subagent_task", "operation": "prompt"},
+		},
+	}), 1796896802, nil)
+
+	// Spilled exec output starts with Devin's shell header even though content omits the middle
+	// of terminal_output.text, so it must NOT emit a false replaced_tool_output session.context.
+	addNode(t, db, "s-sub", 3, assistantMsg("a-spill", assistantFixture{
+		Model:     "swe-2",
+		ToolCalls: []map[string]interface{}{toolCallFixture("call-spill", "exec", map[string]interface{}{"command": "sh big.sh"})},
+		CreatedAt: "2026-12-10T10:00:03Z",
+	}), 1796896803, nil)
+	addNode(t, db, "s-sub", 4, toolMsg("t-spill", "call-spill",
+		"Output from command in shell e98abc. The full terminal output is being written live to /tmp/devin-overflows/content.txt.\nHead line\n... omitted ...\nExit code: 0",
+		"2026-12-10T10:00:04Z",
+		map[string]interface{}{
+			"chisel/terminal_output":  map[string]interface{}{"text": "Head line\nMiddle line\nTail line\n", "exit": map[string]interface{}{"exit_code": 0}},
+			"chisel/tool_result_meta": map[string]interface{}{"success": true, "kind": "execute"},
+		}), 1796896804, nil)
+
+	if _, err := CollectOnce(collectOptions(p)); err != nil {
+		t.Fatalf("CollectOnce: %v", err)
+	}
+	events := readEvents(t, p.log)
+	var prompts []schema.Event
+	for _, ev := range events {
+		if ev.Event.Action == "session.context" {
+			t.Fatalf("unexpected session.context emitted: %+v", ev)
+		}
+		if ev.Event.Action == "prompt.submitted" {
+			prompts = append(prompts, ev)
+		}
+		if ev.Event.Action == "command.executed" {
+			// Parent turn's prompt.id stays u-parent even after the subagent task row.
+			if ev.Prompt == nil || ev.Prompt.ID != "u-parent" {
+				t.Fatalf("command.executed prompt.id = %+v, want u-parent", ev.Prompt)
+			}
+		}
+	}
+	if len(prompts) != 2 {
+		t.Fatalf("prompts = %d, want 2", len(prompts))
+	}
+	if prompts[0].Prompt.ID != "u-parent" || prompts[1].Prompt.ID != "u-subtask" {
+		t.Fatalf("prompt IDs = %q, %q; want u-parent, u-subtask", prompts[0].Prompt.ID, prompts[1].Prompt.ID)
+	}
+}
+
 func TestDevinSyncRecordsReplacedToolOutputAndHookDenyReasons(t *testing.T) {
 	p := newFixturePaths(t)
 	db := openFixtureDB(t, p.db)

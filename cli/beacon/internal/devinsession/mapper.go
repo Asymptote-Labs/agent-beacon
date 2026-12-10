@@ -190,12 +190,20 @@ func (m *mapper) mapUser(row Row, msg map[string]interface{}) {
 		return
 	}
 	messageID := messageIDOf(msg)
-	if strings.ToLower(strings.TrimSpace(stringValue(mapValue(meta["telemetry"])["source"]))) != "subagent_task" {
+	isSubagentTask := strings.ToLower(strings.TrimSpace(stringValue(mapValue(meta["telemetry"])["source"]))) == "subagent_task"
+	if !isSubagentTask {
 		m.cursor.PromptID = messageID
 	}
 	ts := rowTimestampMS(row, meta)
 	ev := m.base(ts, "prompt.submitted", "prompt", schema.SeverityInfo, "Devin CLI prompt submitted", m.fallbackModel())
-	ev.Prompt = &schema.PromptInfo{ID: m.cursor.PromptID, Text: text}
+	// A subagent_task row is a distinct prompt in the trace: reusing the parent's prompt.id would
+	// make traceMessageBuilder.samePrompt treat it as a duplicate of the parent prompt and drop
+	// the task text. Give it its own message_id while keeping m.cursor.PromptID on the parent turn.
+	promptID := m.cursor.PromptID
+	if isSubagentTask {
+		promptID = messageID
+	}
+	ev.Prompt = &schema.PromptInfo{ID: promptID, Text: text}
 	ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
 	m.append(row.RowID, ts, messageID, "prompt.submitted", ev)
 	m.mapCommandExpansion(row, msg, ts, text)
