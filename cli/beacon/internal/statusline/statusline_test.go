@@ -194,6 +194,91 @@ func TestStatuslineReadsTheLocalViewOldestFirstAndSkipsOlderArchives(t *testing.
 	}
 }
 
+func TestStatuslinePollOnlySessionKeepsContextAndSuppressedPollDoesNotOverwriteLive(t *testing.T) {
+	now := time.Now()
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "runtime.jsonl")
+	pollOnly := fmt.Sprintf(
+		`{"timestamp":%q,"harness":{"name":"fx","collection_method":"poll"},"session":{"id":"p1"},"model":"gpt-4o","event":{"action":"token.usage"},"gen_ai":{"usage":{"input_tokens":64000}}}`,
+		schema.FormatTimestamp(now),
+	)
+	live := fmt.Sprintf(
+		`{"timestamp":%q,"harness":{"name":"claude_code","collection_method":"otlp"},"session":{"id":"l1"},"model":"claude-sonnet-4-5","event":{"action":"token.usage"},"gen_ai":{"usage":{"input_tokens":100000}}}`,
+		schema.FormatTimestamp(now),
+	)
+	suppressedPoll := fmt.Sprintf(
+		`{"timestamp":%q,"harness":{"name":"claude_code","collection_method":"poll"},"session":{"id":"l1"},"model":"claude-sonnet-4-5","event":{"action":"token.usage"},"gen_ai":{"usage":{"input_tokens":180000}}}`,
+		schema.FormatTimestamp(now.Add(time.Second)),
+	)
+	writeLog(t, logPath, pollOnly, live, suppressedPoll)
+
+	pView, err := Load(testOpts(dir, logPath, "p1", now))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !pView.ContextKnown || pView.ContextRatio < 0.49 || pView.ContextRatio > 0.51 {
+		t.Fatalf("poll-only context = known %v ratio %v, want 50%%", pView.ContextKnown, pView.ContextRatio)
+	}
+
+	lOpts := testOpts(dir, logPath, "l1", now)
+	lView, err := Load(lOpts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !lView.ContextKnown || lView.ContextRatio < 0.49 || lView.ContextRatio > 0.51 {
+		t.Fatalf("live+poll context = known %v ratio %v, want 50%% from live", lView.ContextKnown, lView.ContextRatio)
+	}
+}
+
+func TestStatuslineFallbackModelResolvesOnWarmCacheHit(t *testing.T) {
+	now := time.Now()
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "runtime.jsonl")
+	noModel := fmt.Sprintf(
+		`{"timestamp":%q,"harness":{"name":"claude_code"},"session":{"id":"s1"},"event":{"action":"token.usage"},"gen_ai":{"usage":{"input_tokens":64000}}}`,
+		schema.FormatTimestamp(now),
+	)
+	writeLog(t, logPath, noModel)
+
+	// Another session builds the cache first without s1's stdin model.
+	if _, err := Load(testOpts(dir, logPath, "other", now)); err != nil {
+		t.Fatal(err)
+	}
+	opts := testOpts(dir, logPath, "s1", now)
+	opts.Model = "gpt-4o"
+	view, err := Load(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !view.ContextKnown || view.ContextRatio < 0.49 || view.ContextRatio > 0.51 {
+		t.Fatalf("warm fallback context = known %v ratio %v, want 50%%", view.ContextKnown, view.ContextRatio)
+	}
+}
+
+func TestStatuslineNonUsageAppendSkipsReplay(t *testing.T) {
+	now := time.Now()
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "runtime.jsonl")
+	writeLog(t, logPath, usageLine(now, "claude_code", "s1", "gpt-4o", 100, 50, 0, f64(1.25), ""))
+	opts := testOpts(dir, logPath, "s1", now)
+	first, err := Load(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Corrupt replay.jsonl so any full reload would wipe the session total.
+	if err := os.WriteFile(filepath.Join(opts.CacheDir, "replay.jsonl"), []byte("not-json\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	appendLog(t, logPath, fmt.Sprintf(`{"timestamp":%q,"harness":{"name":"claude_code"},"session":{"id":"s1"},"event":{"action":"tool.invoked"}}`, schema.FormatTimestamp(now.Add(time.Second))))
+	second, err := Load(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.SessionTokens != first.SessionTokens || second.SessionCost != first.SessionCost {
+		t.Fatalf("after non-usage append = %+v, want %+v", second, first)
+	}
+}
+
 func TestStatuslineContextIgnoresMetricDatapoints(t *testing.T) {
 	now := time.Now()
 	dir := t.TempDir()

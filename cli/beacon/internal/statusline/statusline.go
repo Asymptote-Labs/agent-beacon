@@ -255,6 +255,15 @@ func loadLocked(opts Options) (View, error) {
 			}
 			return applyTail(opts, st, tail, newOffset, head, archives, today, stamp)
 		}
+		if newOffset > st.Offset {
+			st.Offset = newOffset
+			if st.Pricing == stamp && st.Today == today {
+				if err := writeState(opts.CacheDir, st); err != nil {
+					return View{}, err
+				}
+				return viewFrom(st, opts), nil
+			}
+		}
 	}
 	if st.Pricing != stamp || st.Today != today {
 		return recompute(opts, st, today, stamp)
@@ -292,7 +301,7 @@ func rebuild(opts Options, head string, archives []archiveStamp, today, stamp st
 		return View{}, err
 	}
 	events := eventsFrom(recs)
-	sum := summarize(events, markers, opts.Pricer, today, opts.SessionID, opts.Model)
+	sum := summarize(events, markers, opts.Pricer, today)
 	st := sum.state(opts.LogPath, offset, head, archives, stamp, today, markers, sawPoll)
 	if err := writeState(opts.CacheDir, st); err != nil {
 		return View{}, err
@@ -301,20 +310,37 @@ func rebuild(opts Options, head string, archives []archiveStamp, today, stamp st
 }
 
 func applyTail(opts Options, st state, tail []logLine, newOffset int64, head string, archives []archiveStamp, today, stamp string) (View, error) {
+	markers := st.Markers
+	markerChanged := false
+	var usageTail []logLine
+	for _, line := range tail {
+		if st.MarkersScanned {
+			if markers == nil {
+				markers = map[string]storedMarker{}
+			}
+			if updateMarker(markers, line.line) {
+				markerChanged = true
+			}
+		}
+		if isUsageLine(line.line) {
+			usageTail = append(usageTail, line)
+		}
+	}
+	// Non-usage hook lines are most appends. When none of them change a poll
+	// cutover and neither the day nor pricing moved, just advance the offset.
+	if len(usageTail) == 0 && !markerChanged && st.Pricing == stamp && st.Today == today {
+		st.Offset = newOffset
+		if err := writeState(opts.CacheDir, st); err != nil {
+			return View{}, err
+		}
+		return viewFrom(st, opts), nil
+	}
 	events, keys, err := loadReplay(opts.CacheDir)
 	if err != nil {
 		return View{}, err
 	}
 	var extra []replayRec
-	markers := st.Markers
-	if markers == nil {
-		markers = map[string]storedMarker{}
-	}
-	for _, line := range tail {
-		updateMarker(markers, line.line)
-		if !isUsageLine(line.line) {
-			continue
-		}
+	for _, line := range usageTail {
 		key := "L\t" + strconv.FormatInt(line.offset, 10)
 		if _, ok := keys[key]; ok {
 			continue
@@ -330,7 +356,7 @@ func applyTail(opts Options, st state, tail []logLine, newOffset int64, head str
 	if err := appendReplay(opts.CacheDir, extra); err != nil {
 		return View{}, err
 	}
-	sum := summarize(events, markers, opts.Pricer, today, opts.SessionID, opts.Model)
+	sum := summarize(events, markers, opts.Pricer, today)
 	next := sum.state(opts.LogPath, newOffset, head, archives, stamp, today, markers, st.MarkersScanned)
 	if err := writeState(opts.CacheDir, next); err != nil {
 		return View{}, err
@@ -343,7 +369,7 @@ func recompute(opts Options, st state, today, stamp string) (View, error) {
 	if err != nil {
 		return View{}, err
 	}
-	sum := summarize(events, st.Markers, opts.Pricer, today, opts.SessionID, opts.Model)
+	sum := summarize(events, st.Markers, opts.Pricer, today)
 	next := sum.state(st.LogPath, st.Offset, st.FirstLineHash, st.Archives, stamp, today, st.Markers, st.MarkersScanned)
 	if err := writeState(opts.CacheDir, next); err != nil {
 		return View{}, err
@@ -701,24 +727,24 @@ func isLiveCandidate(line []byte) bool {
 		bytes.Contains(line, []byte(`"plugin"`))
 }
 
-func updateMarker(markers map[string]storedMarker, line []byte) {
+func updateMarker(markers map[string]storedMarker, line []byte) bool {
 	if !isLiveCandidate(line) {
-		return
+		return false
 	}
 	ev, ok := parseEvent(line)
 	if !ok {
-		return
+		return false
 	}
 	key, ts, ok := tokens.LiveCaptureKey(ev)
 	if !ok {
-		return
+		return false
 	}
 	inReplay := isUsageLine(line) && ev.GenAI != nil
 	cur, seen := markers[key]
 	if seen {
 		prev, err := schema.ParseTimestamp(cur.At)
 		if err == nil && !ts.Before(prev) {
-			return
+			return false
 		}
 	}
 	m := storedMarker{At: schema.FormatTimestamp(ts), InReplay: inReplay}
@@ -726,6 +752,7 @@ func updateMarker(markers map[string]storedMarker, line []byte) {
 		m.Line = string(line)
 	}
 	markers[key] = m
+	return true
 }
 
 func eventsFrom(recs []replayRec) []schema.Event {
@@ -744,7 +771,7 @@ type summary struct {
 	today    storedDay
 }
 
-func summarize(events []schema.Event, markers map[string]storedMarker, pricer *pricing.Pricer, today, sessionID, fallbackModel string) summary {
+func summarize(events []schema.Event, markers map[string]storedMarker, pricer *pricing.Pricer, today string) summary {
 	combined := append([]schema.Event(nil), events...)
 	for _, m := range markers {
 		if m.InReplay || m.Line == "" {
@@ -760,8 +787,13 @@ func summarize(events []schema.Event, markers map[string]storedMarker, pricer *p
 	for _, group := range report.BySession {
 		sessions[group.Key] = sessionFromUsage(group.Usage)
 	}
+	liveCutovers := liveContextCutovers(combined)
+	sessionModels := map[string]string{}
 	for _, ev := range combined {
-		noteContext(sessions, ev, sessionID, fallbackModel)
+		if ev.Session != nil && strings.TrimSpace(ev.Session.ID) != "" && strings.TrimSpace(ev.Model) != "" {
+			sessionModels[strings.ToLower(strings.TrimSpace(ev.Session.ID))] = ev.Model
+		}
+		noteContext(sessions, ev, sessionModels, isSuppressedPoll(ev, liveCutovers))
 	}
 	// Since, not a pre-filtered slice: a cumulative counter's first point today
 	// has to be differenced against its last point from before midnight.
@@ -794,21 +826,97 @@ func sessionFromUsage(u tokens.Usage) storedSession {
 	}
 }
 
-func noteContext(sessions map[string]storedSession, ev schema.Event, sessionID, fallbackModel string) {
-	if ev.Session == nil || ev.GenAI == nil {
+func liveContextScope(ev schema.Event) (string, bool) {
+	if ev.Session == nil || strings.TrimSpace(ev.Session.ID) == "" {
+		return "", false
+	}
+	harness := asymptoteobserve.NormalizeHarnessName(ev.Harness.Name)
+	return harness + "\x00" + strings.ToLower(strings.TrimSpace(ev.Session.ID)), true
+}
+
+func isLiveMethod(method string) bool {
+	switch strings.ToLower(strings.TrimSpace(method)) {
+	case asymptoteobserve.CollectionMethodHook,
+		asymptoteobserve.CollectionMethodOTLP,
+		asymptoteobserve.CollectionMethodPlugin:
+		return true
+	default:
+		return false
+	}
+}
+
+// liveContextCutovers records the earliest live timestamp for each session
+// that has live usage, so poll copies at or after that cutover do not
+// overwrite live per-request context samples. Poll-only sessions stay intact.
+func liveContextCutovers(events []schema.Event) map[string]time.Time {
+	hasLiveUsage := map[string]bool{}
+	earliestLive := map[string]time.Time{}
+	for _, ev := range events {
+		if !isLiveMethod(ev.Harness.CollectionMethod) {
+			continue
+		}
+		scope, ok := liveContextScope(ev)
+		if !ok {
+			continue
+		}
+		if ev.GenAI != nil && ev.GenAI.Usage != nil {
+			hasLiveUsage[scope] = true
+		}
+		if ts, ok := eventTime(ev); ok {
+			if cur, seen := earliestLive[scope]; !seen || ts.Before(cur) {
+				earliestLive[scope] = ts
+			}
+		}
+	}
+	cutovers := map[string]time.Time{}
+	for scope := range hasLiveUsage {
+		if ts, ok := earliestLive[scope]; ok {
+			cutovers[scope] = ts
+		}
+	}
+	return cutovers
+}
+
+func isSuppressedPoll(ev schema.Event, liveCutovers map[string]time.Time) bool {
+	if !strings.EqualFold(strings.TrimSpace(ev.Harness.CollectionMethod), asymptoteobserve.CollectionMethodPoll) {
+		return false
+	}
+	scope, ok := liveContextScope(ev)
+	if !ok {
+		return false
+	}
+	cutover, hasLive := liveCutovers[scope]
+	if !hasLive {
+		return false
+	}
+	ts, ok := eventTime(ev)
+	if !ok {
+		return false
+	}
+	return !ts.Before(cutover)
+}
+
+func noteContext(sessions map[string]storedSession, ev schema.Event, sessionModels map[string]string, suppressedPoll bool) {
+	if ev.Session == nil || strings.TrimSpace(ev.Session.ID) == "" || ev.GenAI == nil {
 		return
 	}
-	used, limit, model, ok := contextCandidate(ev)
+	used, limit, model, ok := contextCandidate(ev, suppressedPoll)
 	if !ok {
 		return
 	}
-	if model == "" && strings.EqualFold(ev.Session.ID, sessionID) {
-		model = fallbackModel
+	if model == "" {
+		model = sessionModels[strings.ToLower(strings.TrimSpace(ev.Session.ID))]
 	}
-	if !contextResolvable(used, limit, model) {
+	// Do not let an unknown named model wipe an earlier resolvable fill.
+	// A model-less sample (limit == 0 && model == "") is kept so a warm call
+	// can still resolve it against the status payload's FallbackModel.
+	if model != "" && !contextResolvable(used, limit, model) {
 		return
 	}
 	s := sessions[ev.Session.ID]
+	if limit == 0 && model == "" && s.CtxSample && contextResolvable(s.CtxUsed, s.CtxLimit, s.CtxModel) {
+		return
+	}
 	s.CtxUsed = used
 	s.CtxLimit = limit
 	s.CtxModel = model
@@ -816,7 +924,7 @@ func noteContext(sessions map[string]storedSession, ev schema.Event, sessionID, 
 	sessions[ev.Session.ID] = s
 }
 
-func contextCandidate(ev schema.Event) (used, limit int64, model string, ok bool) {
+func contextCandidate(ev schema.Event, suppressedPoll bool) (used, limit int64, model string, ok bool) {
 	// Metric datapoints and cumulative counters are not one request's fill.
 	// A claude_code.token.usage point is a single token type summed over the
 	// export, so treating it as context reads near 0% or past 100%.
@@ -830,9 +938,9 @@ func contextCandidate(ev schema.Event) (used, limit int64, model string, ok bool
 		}
 		return used, limit, ev.Model, true
 	}
-	// A poll copy of live usage is not a request either. A poll event that
-	// carries gen_ai.context already returned above.
-	if ev.Harness.CollectionMethod == asymptoteobserve.CollectionMethodPoll {
+	// Skip poll copies already covered by live capture. Poll-only runtimes
+	// (session sync, fx, hermes) still use their per-turn usage here.
+	if suppressedPoll {
 		return 0, 0, "", false
 	}
 	if ev.GenAI.Usage == nil {

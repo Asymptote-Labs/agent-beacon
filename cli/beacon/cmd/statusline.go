@@ -17,6 +17,7 @@ import (
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lifecycle"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/pricing"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/statusline"
 )
 
@@ -95,11 +96,11 @@ func runStatusline(cmd *cobra.Command, args []string) error {
 			model = strings.TrimSpace(parsed.Model)
 		}
 	}
-	// --system selects the log. The cache and the default pricing file stay in
+	// --system selects the log and its pricing overrides. The cache stays in
 	// the user's directory: the system directory is root-owned, and a failure
 	// to create the cache would blank the status bar.
 	logMode := statuslineOpts.userMode && !statuslineOpts.systemMode
-	pricer, err := tokenUsagePricer(true, statuslineOpts.pricingFile)
+	pricer, err := statuslinePricer(logMode, statuslineOpts.pricingFile)
 	if err != nil {
 		return neutral()
 	}
@@ -126,6 +127,14 @@ func runStatusline(cmd *cobra.Command, args []string) error {
 	}
 	fmt.Fprintln(out, line)
 	return nil
+}
+
+func statuslinePricer(logMode bool, explicit string) (*pricing.Pricer, error) {
+	p, err := tokenUsagePricer(logMode, explicit)
+	if err != nil && strings.TrimSpace(explicit) == "" && !logMode && errors.Is(err, os.ErrPermission) {
+		return pricing.NewPricer(pricing.Default(), nil), nil
+	}
+	return p, err
 }
 
 func runStatuslineInstall(cmd *cobra.Command, args []string) error {

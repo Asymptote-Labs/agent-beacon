@@ -83,6 +83,34 @@ func TestStatuslineSystemKeepsTheCacheInTheUserDir(t *testing.T) {
 	}
 }
 
+func TestStatuslineSystemDoesNotUseUserPricingOverrides(t *testing.T) {
+	home := t.TempDir()
+	testenv.SetHome(t, home)
+	// Put a custom price for an unknown model in the user's overrides file.
+	// --system must read system overrides (none here), not the user's file.
+	overridesDir := filepath.Join(home, ".beacon", "endpoint", "pricing")
+	if err := os.MkdirAll(overridesDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	overrides := `{"schema":"beacon.pricing.overrides/v1","models":{"custom-statusline-model":{"input_usd_per_mtok":100,"output_usd_per_mtok":100}}}`
+	if err := os.WriteFile(filepath.Join(overridesDir, "overrides.json"), []byte(overrides), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	logPath := filepath.Join(home, "runtime.jsonl")
+	line := `{"timestamp":"` + schema.FormatTimestamp(time.Now()) + `","harness":{"name":"codex_cli"},"session":{"id":"s"},"model":"custom-statusline-model","event":{"action":"token.usage"},"gen_ai":{"usage":{"input_tokens":100000}}}` + "\n"
+	if err := os.WriteFile(logPath, []byte(line), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	userOut := runStatuslineForTest(t, "--log-path", logPath, "--session", "s", "--no-color")
+	if !strings.Contains(userOut, "~$10.00 session") {
+		t.Fatalf("user mode should use user overrides, got %q", userOut)
+	}
+	sysOut := runStatuslineForTest(t, "--system", "--log-path", logPath, "--session", "s", "--no-color")
+	if strings.Contains(sysOut, "10.00") {
+		t.Fatalf("--system used user pricing overrides: %q", sysOut)
+	}
+}
+
 func TestStatuslineInstallWritesClaudeSettings(t *testing.T) {
 	home := t.TempDir()
 	testenv.SetHome(t, home)
