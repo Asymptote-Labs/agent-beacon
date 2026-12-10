@@ -64,12 +64,18 @@ func PACURL() string { return fmt.Sprintf("http://127.0.0.1:%d/proxy.pac", Port)
 // ErrNotEnabled is returned when beacon-netd is not enabled.
 var ErrNotEnabled = errors.New("beacon-netd is not enabled; enable it with `sudo beacon endpoint proxy enable --system`")
 
-// Spec is the daemon's launchd job.
+// WindowsService is the daemon's Service Control Manager name.
+const WindowsService = "BeaconNetd"
+
+// Spec is the daemon's launchd job and Windows service. It has no systemd unit: beacon-netd is
+// not offered on Linux. launchd binds the daemon's port for it (Sockets); the Windows service binds
+// its own.
 func Spec() service.ForwarderSpec {
 	return service.ForwarderSpec{
-		Label:       Label,
-		Description: "Beacon network proxy (beacon-netd)",
-		Sockets:     []service.LaunchdSocket{{Name: socketName, Address: "127.0.0.1", Port: Port}},
+		Label:          Label,
+		WindowsService: WindowsService,
+		Description:    "Beacon network proxy (beacon-netd)",
+		Sockets:        []service.LaunchdSocket{{Name: socketName, Address: "127.0.0.1", Port: Port}},
 	}
 }
 

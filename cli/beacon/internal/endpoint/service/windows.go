@@ -3,6 +3,7 @@ package service
 import (
 	"fmt"
 	"runtime"
+	"time"
 )
 
 // scmService is one service registration with the Windows Service Control Manager: the collector,
@@ -18,6 +19,52 @@ type scmService struct {
 	// and removed when Env is empty. The collector leaves it alone, as it always has, so a value an
 	// administrator set there survives an upgrade.
 	OwnsEnv bool
+}
+
+// scmRegistration is everything createOrUpdateService registers for an scmService, as plain
+// values, so what a service is registered with can be checked on every OS.
+type scmRegistration struct {
+	Name        string
+	DisplayName string
+	Description string
+	Program     string
+	Args        []string
+	Env         []string
+	// Account is the account the service runs as. LocalSystem is what the SCM uses when no account
+	// is named, which is how every Beacon service is registered.
+	Account string
+	// StartType is "automatic": the equivalent of launchd's RunAtLoad and systemd's
+	// WantedBy=multi-user.target.
+	StartType string
+	// DelayedAutoStart keeps the service out of the boot-time contention while the network stack
+	// settles.
+	DelayedAutoStart bool
+	// RecoveryDelays are the restarts after the first, second and later failures.
+	RecoveryDelays []time.Duration
+	// RecoveryReset returns the failure count to zero after this long without one.
+	RecoveryReset time.Duration
+}
+
+const (
+	scmAccountLocalSystem = "LocalSystem"
+	scmStartAutomatic     = "automatic"
+)
+
+// registration is what createOrUpdateService registers for s.
+func (s scmService) registration() scmRegistration {
+	return scmRegistration{
+		Name:             s.Name,
+		DisplayName:      s.DisplayName,
+		Description:      s.Description,
+		Program:          s.Program,
+		Args:             s.Args,
+		Env:              s.Env,
+		Account:          scmAccountLocalSystem,
+		StartType:        scmStartAutomatic,
+		DelayedAutoStart: true,
+		RecoveryDelays:   []time.Duration{5 * time.Second, 15 * time.Second, 60 * time.Second},
+		RecoveryReset:    24 * time.Hour,
+	}
 }
 
 // collectorService is the collector's registration.
