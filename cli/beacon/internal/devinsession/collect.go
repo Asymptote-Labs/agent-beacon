@@ -65,6 +65,9 @@ type Cursor struct {
 	// LastModel is the last real generation_model seen in this session, used as the model for
 	// events that carry none of their own (prompts, session events, results of unknown calls).
 	LastModel string `json:"last_model,omitempty"`
+	// PromptID is the current turn's prompt id (the message_id of the latest operator user row),
+	// stamped onto events belonging to that turn across sweeps.
+	PromptID string `json:"prompt_id,omitempty"`
 	// Recent holds 16-hex-char prefixes of sha256(message_id), most recent last, capped at
 	// recentMessageIDLimit. It is what catches Devin's re-inserted rows across sweeps.
 	Recent []string `json:"recent_message_ids,omitempty"`
@@ -201,6 +204,7 @@ func (s *State) cursor(sessionID string) *Cursor {
 // would attribute its result wrongly.
 type rowJournal struct {
 	lastModel      string
+	promptID       string
 	recentLen      int
 	recentAdded    []string
 	recentEvicted  []string

@@ -726,7 +726,7 @@ func TestRejectedToolCallEmitsToolFailedAndApprovalDenied(t *testing.T) {
 		t.Fatalf("rejected command = %#v / %#v", failed.Severity, failed.Error)
 	}
 	denied := findAction(t, events, "approval.denied")
-	if denied.Approval == nil || denied.Approval.Decision != "deny" || denied.Approval.Reason != "operator rejected the tool call" {
+	if denied.Approval == nil || denied.Approval.Decision != "deny" || denied.Approval.Reason != "rejected by operator" {
 		t.Fatalf("approval = %#v", denied.Approval)
 	}
 	if denied.GenAI == nil || denied.GenAI.Tool == nil || denied.GenAI.Tool.Call == nil || denied.GenAI.Tool.Call.ID != "call-1" {

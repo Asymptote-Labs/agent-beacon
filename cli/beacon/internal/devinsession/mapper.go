@@ -36,7 +36,11 @@ type mapper struct {
 
 // beginRow starts a journal for the row about to be mapped.
 func (m *mapper) beginRow() *rowJournal {
-	m.journal = &rowJournal{lastModel: m.cursor.LastModel, recentLen: len(m.cursor.Recent)}
+	m.journal = &rowJournal{
+		lastModel: m.cursor.LastModel,
+		promptID:  m.cursor.PromptID,
+		recentLen: len(m.cursor.Recent),
+	}
 	return m.journal
 }
 
@@ -45,6 +49,7 @@ func (m *mapper) beginRow() *rowJournal {
 func (m *mapper) rollbackRow(j *rowJournal) {
 	m.journal = nil
 	m.cursor.LastModel = j.lastModel
+	m.cursor.PromptID = j.promptID
 	// The ring only ever appends and evicts from the front, so the row's changes undo as:
 	// drop the appended tail, put the evicted head back.
 	base := m.cursor.Recent[:len(m.cursor.Recent)-len(j.recentAdded)]
@@ -159,35 +164,45 @@ func (m *mapper) mapRow(row Row, priorMessageIDs map[int64]string) []MappedEvent
 	case "system":
 		m.mapSystem(row, msg)
 	}
-	// Only conversation rows join the ring: system bookkeeping rows (rules, keepalives, the
-	// compaction summary marker itself) are not what re-inserts replay.
+	// Conversation rows and system context rows both join the ring: Devin re-inserts the same
+	// system-prefix rows (rules, skills, MCP servers, subagent profiles, custom agent prompts)
+	// across turns with the same message_id, so recording their id deduplicates them across turns
+	// and sweeps.
 	switch role {
-	case "user", "assistant", "tool":
+	case "user", "assistant", "tool", "system":
 		m.recordMessageID(messageID)
 	}
 	return m.out
 }
 
-// mapUser emits a prompt only for an operator's own input. Devin also writes user rows the
-// compactor feeds itself and keepalive rows, none of which carry metadata.is_user_input.
+// mapUser emits a prompt for an operator's own input (and a session.context event when Devin
+// expanded a slash command into content while keeping the typed command in
+// chisel/acp-content-blocks). Non-input user rows are skipped except hook feedback notes such as a
+// Stop hook block reason.
 func (m *mapper) mapUser(row Row, msg map[string]interface{}) {
 	meta := mapValue(msg["metadata"])
 	if isUserInput, _ := meta["is_user_input"].(bool); !isUserInput {
+		m.mapNonInputUser(row, msg)
 		return
 	}
 	text := strings.TrimSpace(stringValue(msg["content"]))
 	if text == "" {
 		return
 	}
+	messageID := messageIDOf(msg)
+	if strings.ToLower(strings.TrimSpace(stringValue(mapValue(meta["telemetry"])["source"]))) != "subagent_task" {
+		m.cursor.PromptID = messageID
+	}
 	ts := rowTimestampMS(row, meta)
 	ev := m.base(ts, "prompt.submitted", "prompt", schema.SeverityInfo, "Devin CLI prompt submitted", m.fallbackModel())
-	ev.Prompt = &schema.PromptInfo{Text: text}
+	ev.Prompt = &schema.PromptInfo{ID: m.cursor.PromptID, Text: text}
 	ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
-	m.append(row.RowID, ts, messageIDOf(msg), "prompt.submitted", ev)
+	m.append(row.RowID, ts, messageID, "prompt.submitted", ev)
+	m.mapCommandExpansion(row, msg, ts, text)
 	if info, ok := asymptoteobserve.ParseHandoffMarker(text); ok {
 		link := m.base(ts, "session.handoff", "session", schema.SeverityInfo, "Session continued from a "+info.SourceHarness+" session", m.fallbackModel())
 		link.Handoff = &info
-		m.append(row.RowID, ts, messageIDOf(msg), "prompt.submitted.handoff", link)
+		m.append(row.RowID, ts, messageID, "prompt.submitted.handoff", link)
 	}
 }
 
@@ -460,32 +475,43 @@ func (m *mapper) mapToolResult(row Row, msg map[string]interface{}) {
 		m.append(row.RowID, ts, messageID, "tool_result", ev)
 	}
 
+	// A PostToolUse hook that rewrote the tool's output leaves the original output in
+	// chisel/terminal_output.text while content holds what the model actually received.
+	m.mapReplacedToolOutput(row, ts, messageID, call, callID, model, content, terminal)
+
 	// An operator's rejection of the call is a second fact the tool result alone does not
 	// carry, so it gets its own event the way a denied approval does on the hook path.
 	if failure.rejected {
 		ev := m.base(ts, "approval.denied", "approval", schema.SeverityMedium, "Devin CLI tool call rejected", model)
-		reason := "rejected without prompting"
-		if failure.interactive {
-			reason = "operator rejected the tool call"
+		reason := strings.TrimSpace(content)
+		if reason == "" {
+			reason = "rejected without prompting"
+			if failure.interactive {
+				reason = "operator rejected the tool call"
+			}
 		}
 		ev.Approval = &schema.ApprovalInfo{Required: true, Decision: "deny", Reason: reason}
 		ev.Tool = &schema.ToolInfo{Name: call.Name}
 		ev.GenAI = withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
 			genAI.Tool = &schema.GenAIToolInfo{Name: call.Name, Call: &schema.GenAIToolCallInfo{ID: callID, Result: content}}
 		})
+		if content != "" {
+			ev.Content = asymptoteobserve.RetainedContent(content, asymptoteobserve.DefaultStringLimit)
+		}
 		ev.Raw = map[string]interface{}{"devin": map[string]interface{}{"rejected_interactive": failure.interactive}}
 		m.append(row.RowID, ts, messageID, "approval", ev)
 	}
 }
 
-// mapSystem emits only for the compaction summary row: the system row whose extensions carry
-// devin-rs/summary. Every other system row (prompts, rules, keepalives) is bookkeeping the
-// endpoint does not model.
+// mapSystem maps a compaction summary row (extensions["devin-rs/summary"]) to session.compacted
+// and delegates runtime-injected context rows (rules, skills, hooks, MCP instructions, subagent
+// profiles and custom subagent prompts) to mapSystemContext.
 func (m *mapper) mapSystem(row Row, msg map[string]interface{}) {
 	meta := mapValue(msg["metadata"])
 	ext := mapValue(meta["extensions"])
 	summary := mapValue(ext["devin-rs/summary"])
 	if len(summary) == 0 {
+		m.mapSystemContext(row, msg)
 		return
 	}
 	ts := rowTimestampMS(row, meta)
@@ -522,6 +548,9 @@ func (m *mapper) base(timestampMS int64, action, category string, severity schem
 		ev.Timestamp = schema.FormatTimestamp(time.UnixMilli(timestampMS))
 	}
 	ev.Session = &schema.SessionInfo{ID: m.session.ID, WorkingDirectory: m.session.WorkingDirectory}
+	if action != "session.started" {
+		asymptoteobserve.SetPromptID(&ev, m.cursor.PromptID)
+	}
 	if model != "" {
 		ev.Model = model
 		ev.GenAI = withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
