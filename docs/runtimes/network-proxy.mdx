@@ -1,6 +1,6 @@
 ---
 title: "AI chat apps (network proxy)"
-description: "Record Claude and ChatGPT chats, and questions asked in Granola, on a Mac, with beacon-netd, Beacon's network proxy"
+description: "Record Claude and ChatGPT chats, and questions asked in Granola, on a Mac or a Windows PC, with beacon-netd, Beacon's network proxy"
 ---
 
 ## The problem
@@ -11,14 +11,14 @@ Those are often the conversations where the most sensitive material goes, and Be
 
 ## What beacon-netd does
 
-`beacon-netd` is Beacon's network proxy for macOS. It records the conversations people have in AI chat apps by reading them from the network connection the app already makes: today Claude, in the Claude desktop app and on claude.ai, ChatGPT, in the ChatGPT desktop app and on chatgpt.com, and, when you choose it, the questions people ask Granola about a meeting. Each turn becomes prompt, reasoning, tool and reply events in Beacon's runtime log, next to everything else Beacon records, attributed to the Mac account and the app that sent it.
+`beacon-netd` is Beacon's network proxy for macOS and Windows. It records the conversations people have in AI chat apps by reading them from the network connection the app already makes: today Claude, in the Claude desktop app and on claude.ai, ChatGPT, in the ChatGPT desktop app and on chatgpt.com, and, when you choose it, the questions people ask Granola about a meeting. Each turn becomes prompt, reasoning, tool and reply events in Beacon's runtime log, next to everything else Beacon records, attributed to the account and the app that sent it.
 
-It is one switch for the whole Mac: Safari and every Chromium browser, every account, nothing to install in the apps. Firefox needs one setting (see [Limits](#limits)).
+It is one switch for the whole machine: Safari on a Mac, Edge and every other Chromium browser, every account, nothing to install in the apps. Firefox needs one setting (see [Limits](#limits)).
 
 `beacon-netd` only records. It never blocks or changes a conversation, and apps work the same with it on or off. To control what people can do with AI tools, such as blocking an action before it happens, see [policy enforcement](https://docs.asymptotelabs.ai/manage/policy-enforcement) in Asymptote's enterprise platform, or [contact us](https://asymptotelabs.ai/contact).
 
 <Note>
-`beacon-netd` is in beta, on macOS, with a system install of the signed Beacon package. The apps' chat APIs are private and undocumented, so a change on a vendor's side can stop capture of that app until Beacon is updated. When that happens, Beacon records a `proxy.chat_unrecorded` event saying so (see [Events](#events)).
+`beacon-netd` is in beta, on macOS with a system install of the signed Beacon package, and on Windows with a system install from the Beacon MSI (see [On Windows](#on-windows)). Linux is not supported. The apps' chat APIs are private and undocumented, so a change on a vendor's side can stop capture of that app until Beacon is updated. When that happens, Beacon records a `proxy.chat_unrecorded` event saying so (see [Events](#events)).
 </Note>
 
 ## What it records that other sources miss
@@ -37,7 +37,7 @@ Beacon learns what AI tools do in four other ways, and each one needs something 
 | Claude desktop app chats, including web search, connectors and other tools | No | No | Yes |
 | claude.ai and chatgpt.com in Safari | No | No | Yes |
 | claude.ai and chatgpt.com in Chrome, Edge, Arc or Brave | No | Yes, once installed in each browser | Yes, in every browser at once |
-| claude.ai and chatgpt.com in Firefox | No | Beta | Only with Firefox set to trust the Mac's certificates (see [Limits](#limits)) |
+| claude.ai and chatgpt.com in Firefox | No | Beta | Only with Firefox set to trust the system's certificates (see [Limits](#limits)) |
 | Questions asked in Granola about a meeting | No | No | Yes, when `--apps` names it |
 | Claude Code and other coding agents, in a terminal or an editor | Yes | No | Not needed: they talk to the vendors' API hosts, which `beacon-netd` does not read |
 
@@ -47,7 +47,7 @@ In those chats `beacon-netd` records:
 - the reasoning summaries the app showed;
 - each tool the model used, such as web search, web fetch or a connector, with the input it showed;
 - the reply;
-- the Mac account that sent it, as the macOS kernel reports it, and which app it was;
+- the account that sent it, as the operating system reports it for the app's connection, and which app it was;
 - for Granola, which meeting the question was about: its title, start time and participants, never its transcript or notes.
 
 Apps it has no adapter for connect directly, as before, and are not recorded. The ChatGPT desktop app's Codex and Work threads are not read here: they run on the Codex agent bundled in the app, which the [Codex integration](/runtimes/codex-cli) records.
@@ -87,13 +87,15 @@ flowchart LR
 ```
 
 - **Only the chosen apps' hosts go through it.** `enable` points the Mac's automatic proxy configuration at a short script (a PAC file) that sends connections to those hosts to `beacon-netd` and every other site directly, as before.
-- **A certificate authority made on the Mac.** To read an app's traffic, `beacon-netd` completes the app's encrypted connection itself with a certificate its own certificate authority signs, and opens its own connection to the app's host. The authority is created on the Mac when you enable `beacon-netd`. It can sign certificates only for the chosen apps' hosts, only for TLS servers, and never for an IP address, and macOS enforces those limits, so it cannot be used to impersonate your bank or any other site. Its key is readable only by root, and `disable` deletes it. Choosing other apps later makes a new certificate authority for their hosts and removes the old one.
+- **A certificate authority made on the Mac.** To read an app's traffic, `beacon-netd` completes the app's encrypted connection itself with a certificate its own certificate authority signs, and opens its own connection to the app's host. The authority is created on the Mac when you enable `beacon-netd`. It can sign certificates only for the chosen apps' hosts, only for TLS servers, and never for an IP address, and the operating system enforces those limits (critical name constraints), so it cannot be used to impersonate your bank or any other site. Its key is readable only by root on a Mac, and only by SYSTEM and Administrators on Windows, and `disable` deletes it. Choosing other apps later makes a new certificate authority for their hosts and removes the old one.
 - **Traffic passes unchanged.** Requests and replies are relayed as they are, and a streamed reply is forwarded piece by piece as it arrives. `beacon-netd` makes no network request of its own.
-- **Which app and which person.** For each connection, `beacon-netd` asks the macOS kernel which account owns it and which program opened it. A program inside `Claude.app` is the Claude desktop app (`claude_desktop`), and one inside `ChatGPT.app` the ChatGPT desktop app (`chatgpt_desktop`). A browser, ChatGPT Atlas included, is claude.ai or chatgpt.com on the web (`claude_web`, `chatgpt_web`).
+- **Which app and which person.** For each connection, `beacon-netd` asks the macOS kernel which account owns it and which program opened it. A program inside `Claude.app` is the Claude desktop app (`claude_desktop`), and one inside `ChatGPT.app` the ChatGPT desktop app (`chatgpt_desktop`). A browser, ChatGPT Atlas included, is claude.ai or chatgpt.com on the web (`claude_web`, `chatgpt_web`). On Windows the program's path and its package identity decide instead: a program inside the Claude or ChatGPT app's installed package (or the older Claude installer's directory) is the desktop app, and anything else, a browser included, is the web.
 - **Only this Mac's turns.** A reply is recorded only for a prompt sent from this Mac. The apps also show replies to prompts sent from your phone or another computer, and those are not recorded here.
 - **An app that refuses the certificate keeps working.** An app that accepts only the vendor's own certificate is passed through without being read, for that app and account, for 24 hours. A `proxy.bypassed` event records it.
 
 ## Before you start
+
+These steps are for a Mac. On a Windows PC, see [On Windows](#on-windows) for what differs.
 
 - A Mac on Apple Silicon with Beacon installed system-wide from the signed package. See [macOS](/platforms/macos).
 - An administrator at the Mac. macOS may ask them to approve trusting the certificate authority.
@@ -156,6 +158,30 @@ flowchart LR
   </Step>
 </Steps>
 
+## On Windows
+
+`beacon-netd` runs on Windows x64 with a system install from the [Beacon MSI](/platforms/windows), which installs `beacon-netd.exe` beside `beacon.exe` in `%ProgramFiles%\Beacon\bin`. The commands are the same, run from an elevated shell (PowerShell or Terminal opened with **Run as administrator**) instead of with `sudo`:
+
+```powershell
+& "$env:ProgramFiles\Beacon\bin\beacon.exe" endpoint proxy enable --system
+```
+
+What `enable` changes is machine-wide, and the confirmation says so:
+
+- **Trust.** The certificate authority is added to the machine's Trusted Root Certification Authorities store (LocalMachine Root). It can sign only for the chosen apps' hosts, as on a Mac.
+- **The service.** `beacon-netd` runs as the `BeaconNetd` Windows service, which starts with Windows and listens on `127.0.0.1:8899`.
+- **Proxy settings for every account.** It sets a machine-wide proxy auto-configuration pointing at the PAC file, and the group policy value that makes every account use the machine's settings (`ProxySettingsPerUser` 0). That covers every account on the PC, including accounts not signed in now, and while `beacon-netd` is enabled it overrides each account's own proxy settings. Only the chosen apps' hosts go through `beacon-netd`; every other site connects directly.
+
+`enable` refuses, and changes nothing, when the machine's settings or any signed-in account's already use a proxy server or a proxy configuration (PAC) file, or when group policy already sets a machine-wide proxy configuration. Accounts not signed in cannot be checked. Apps and browsers already running may need a restart to pick up the proxy and the certificate authority.
+
+Other differences from a Mac:
+
+- **Which app.** Decided by the program's path and package identity, as described in [How it works](#how-it-works). The `user` on each event is the account Windows reports as the owner of the app's connection.
+- **The port during a restart.** launchd holds the port open while `beacon-netd` restarts on a Mac. On Windows `beacon-netd` binds the port itself, exclusively, so no other program can listen on it while the service runs. While the service is stopped or restarting (an upgrade, a crash), apps connect directly and are not recorded, and another program on the PC could take the port. Such a program could see which hosts apps connect to, but not read their encrypted traffic: it has no access to the certificate authority's key. `beacon endpoint doctor --system` reports a port held by anything but the `BeaconNetd` service.
+- **Status.** `beacon endpoint proxy status --system` reports `Proxy settings: machine-wide, for every account on this PC` instead of a list of network services.
+- **Upgrades and removal.** An MSI upgrade stops and removes the `BeaconNetd` service so it can replace `beacon-netd.exe`, then registers and starts it again; trust, proxy settings and the chosen apps stay. Removing the MSI disables `beacon-netd`: it puts the proxy settings back as `enable` found them and removes the service, the certificate authority and the trust in it.
+- **Troubleshooting.** Where this page shows `sudo beacon ...`, run `beacon ...` from an elevated shell. To restart the service after fixing a `proxy.bypassed` cause, run `Restart-Service BeaconNetd`. To see connections to the proxy, run `Get-NetTCPConnection -LocalPort 8899 -State Established`.
+
 ## Change the apps
 
 Run `enable` again with the apps you want:
@@ -206,7 +232,7 @@ Each event carries:
 
 ## When beacon-netd stops or restarts
 
-- **A crash, an upgrade or a restart.** launchd keeps `beacon-netd`'s port open while it starts again, so apps wait a moment and carry on. A reply that was streaming when it stopped may not be recorded.
+- **A crash, an upgrade or a restart.** On a Mac, launchd keeps `beacon-netd`'s port open while it starts again, so apps wait a moment and carry on. On Windows nothing holds the port while the service restarts, so apps connect directly, unrecorded, until it is back. A reply that was streaming when it stopped may not be recorded.
 - **Stopped or removed.** If `beacon-netd` is not running at all, apps connect directly and keep working, and nothing is recorded. Apps built on Chromium, such as Claude desktop, Chrome and Arc, can keep connecting directly for up to about five minutes after it starts again. Quitting and reopening the app ends that sooner.
 
 ## Turn it off
@@ -215,18 +241,18 @@ Each event carries:
 sudo beacon endpoint proxy disable --system
 ```
 
-This puts back each network service's proxy configuration as `enable` found it, stops and removes `beacon-netd`, and removes the certificate authority and the trust in it. A network service whose proxy configuration someone changed since is left alone. Uninstalling Beacon does the same.
+This puts back each network service's proxy configuration as `enable` found it, stops and removes `beacon-netd`, and removes the certificate authority and the trust in it. A network service whose proxy configuration someone changed since is left alone. Uninstalling Beacon does the same. On Windows, run it from an elevated shell without `sudo`; it puts back the machine-wide settings and the `ProxySettingsPerUser` policy value as they were, and removing the MSI does the same.
 
 ## Limits
 
-- **macOS only, system installs only.** Linux, Windows and user-mode installs are not supported.
+- **macOS and Windows, system installs only.** Linux and user-mode installs are not supported. On Windows, x64 only, from the MSI.
 - **The listed apps only.** Apps without an adapter are not read.
 - **ChatGPT chats, not Codex or Work.** In the ChatGPT desktop app, `beacon-netd` reads the chats (Instant, Thinking and the rest). Codex and Work threads run on the app's bundled Codex agent: Work Local threads are recorded by the [Codex integration](/runtimes/codex-cli) as `codex_desktop`, and Work Cloud threads, which run on OpenAI's servers, are not recorded.
 - **Firefox** uses its own certificate store and refuses the certificate authority unless `security.enterprise_roots.enabled` is set to `true` in `about:config`. Without it, Firefox's traffic to the apps' hosts is passed through unread and recorded as `proxy.bypassed`.
 - **VPN apps.** A network service that will not take a proxy configuration is left alone, and chats over it are not recorded.
 - **No token usage.** The apps' chat traffic carries no token counts.
 - **The browser extension.** If the [browser extension](/runtimes/browser-extension) also records claude.ai or chatgpt.com, a turn can be recorded twice, once with collection method `otlp` and once with `proxy`. Use one of them for each site.
-- **Another proxy.** A Mac whose network services already use a proxy or PAC file cannot use `beacon-netd` yet.
+- **Another proxy.** A Mac whose network services already use a proxy or PAC file, or a Windows PC whose machine or signed-in accounts do, cannot use `beacon-netd` yet.
 - **The certificate authority lasts two years.** `beacon endpoint doctor` warns 30 days before it expires. Run `sudo beacon endpoint proxy enable --system` again to make a new one: from 30 days before expiry, enabling again replaces the certificate authority and keeps the apps you chose.
 
 ## Troubleshooting
@@ -282,4 +308,4 @@ Changing trust or proxy settings affects every account on the Mac, so doctor nev
   </Accordion>
 </AccordionGroup>
 
-`beacon-netd`'s own log is `/Library/Logs/Beacon/com.beacon.endpoint.netd.err`.
+`beacon-netd`'s own log is `/Library/Logs/Beacon/com.beacon.endpoint.netd.err` on a Mac.

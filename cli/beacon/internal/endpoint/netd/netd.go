@@ -66,7 +66,22 @@ const (
 func PACURL() string { return fmt.Sprintf("http://127.0.0.1:%d/proxy.pac", Port) }
 
 // ErrNotEnabled is returned when beacon-netd is not enabled.
-var ErrNotEnabled = errors.New("beacon-netd is not enabled; enable it with `sudo beacon endpoint proxy enable --system`")
+var ErrNotEnabled error = notEnabledError{}
+
+// notEnabledError words itself for the platform when printed (goos, which tests set), so one
+// sentinel serves errors.Is on every platform.
+type notEnabledError struct{}
+
+func (notEnabledError) Error() string { return notEnabledMessage(goos) }
+
+// notEnabledMessage is ErrNotEnabled's text: the command is run with sudo on macOS and from an
+// elevated shell on Windows.
+func notEnabledMessage(goos string) string {
+	if goos == "windows" {
+		return "beacon-netd is not enabled; enable it with `beacon endpoint proxy enable --system` from an elevated shell"
+	}
+	return "beacon-netd is not enabled; enable it with `sudo beacon endpoint proxy enable --system`"
+}
 
 // WindowsService is the daemon's Service Control Manager name.
 const WindowsService = "BeaconNetd"

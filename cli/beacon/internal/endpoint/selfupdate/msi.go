@@ -33,6 +33,11 @@ const replacedBeaconPrefix = "replaced-beacon-"
 
 func isMSI(path string) bool { return strings.HasSuffix(strings.ToLower(path), ".msi") }
 
+// rollbackProperty is the MSI property that tells the package's uninstall step (beacon.wxs,
+// uninstall-endpoint.ps1 -Rollback) a removal is a failed update being rolled back, which a
+// reinstall of the previous package follows.
+const rollbackProperty = "BEACON_ROLLBACK"
+
 // msiexecPath is Windows Installer's own msiexec.exe, named by path so nothing earlier on PATH
 // stands in for it. Elsewhere (tests) it is the bare name.
 func msiexecPath() string {
@@ -74,11 +79,13 @@ func exitCode(err error) int {
 }
 
 // msiexec runs msiexec op (/i or /x) on pkg quietly, without letting it restart the machine, and
-// with a verbose log in the staging directory named for step. A request for a restart is success:
-// a file in use (a hook running beacon-hooks.exe) is replaced at the next restart, and is noted.
-func (a *Applier) msiexec(ctx context.Context, step, op, pkg string) error {
+// with a verbose log in the staging directory named for step, setting the public properties given
+// (NAME=value). A request for a restart is success: a file in use (a hook running beacon-hooks.exe)
+// is replaced at the next restart, and is noted.
+func (a *Applier) msiexec(ctx context.Context, step, op, pkg string, properties ...string) error {
 	log := filepath.Join(a.stageDir(), "msiexec-"+step+".log")
-	out, err := a.runner()(ctx, msiexecPath(), op, pkg, "/qn", "/norestart", "/l*v", log)
+	args := append([]string{op, pkg, "/qn", "/norestart", "/l*v", log}, properties...)
+	out, err := a.runner()(ctx, msiexecPath(), args...)
 	if err == nil {
 		return nil
 	}
@@ -218,6 +225,13 @@ func (a *Applier) restoreAside(aside string) {
 // It also covers a failed upgrade that had already removed the previous product, which Windows
 // Installer does not bring back.
 //
+// The removal sets rollbackProperty, so the package's uninstall step treats it as the first half
+// of an upgrade, as it is: what the endpoint has enabled (beacon-netd, the managed forwarder's
+// state) stays for the reinstall instead of being turned off as a removal would. When the
+// reinstall then fails with no Beacon package left installed, beacon-netd is disabled with the
+// beacon.exe that is left (disableNetdWithoutPackage), so its CA and proxy settings do not outlive
+// the package.
+//
 // Without a previous package there is nothing to reinstall, and that is reported as a failed
 // rollback rather than claimed as one.
 func (a *Applier) rollbackMSI(ctx context.Context, failed, reinstall, aside string, result *ApplyResult) error {
@@ -225,7 +239,7 @@ func (a *Applier) rollbackMSI(ctx context.Context, failed, reinstall, aside stri
 	if reinstall == "" {
 		return errors.New("there is no previous package to reinstall, so the machine is left as msiexec left it")
 	}
-	removeErr := a.msiexec(ctx, "remove-failed", "/x", failed)
+	removeErr := a.msiexec(ctx, "remove-failed", "/x", failed, rollbackProperty+"=1")
 	var me *msiError
 	if errors.As(removeErr, &me) && me.code == msiUnknownProduct {
 		removeErr = nil
@@ -234,9 +248,45 @@ func (a *Applier) rollbackMSI(ctx context.Context, failed, reinstall, aside stri
 		if removeErr != nil {
 			return fmt.Errorf("removing the failed package: %v; reinstalling the previous one: %w", removeErr, err)
 		}
-		return fmt.Errorf("reinstalling the previous package: %w", err)
+		err = fmt.Errorf("reinstalling the previous package: %w", err)
+		// With no Beacon package left (the removal took the failed one, or the failed upgrade had
+		// already taken the previous one), beacon-netd, kept enabled for a reinstall that did not
+		// happen, would leave its CA and the machine-wide proxy settings with nothing to undo
+		// them. While a package is still installed (a removal that found nothing, 1605, after
+		// Windows Installer rolled the failed upgrade back) beacon-netd is the consented one and
+		// stays. Checked before restoreAside, which puts a beacon.exe back either way.
+		if _, statErr := os.Stat(a.installedWindowsBeacon()); errors.Is(statErr, os.ErrNotExist) {
+			a.restoreAside(aside)
+			if nerr := a.disableNetdWithoutPackage(ctx); nerr != nil {
+				err = fmt.Errorf("%w; %v", err, nerr)
+			}
+		}
+		return err
 	}
 	result.RolledBack = true
+	return nil
+}
+
+// disableNetdWithoutPackage runs `endpoint proxy disable --system` with whatever beacon.exe is left
+// after a rollback whose reinstall failed: the installed one restoreAside put back, or this running
+// one. On a PC where beacon-netd is not enabled it changes nothing.
+func (a *Applier) disableNetdWithoutPackage(ctx context.Context) error {
+	bin := a.installedWindowsBeacon()
+	if _, err := os.Stat(bin); err != nil {
+		executable := a.executable
+		if executable == nil {
+			executable = os.Executable
+		}
+		if bin, err = executable(); err == nil {
+			_, err = os.Stat(bin)
+		}
+		if err != nil {
+			return errors.New("beacon-netd may still be enabled (its CA trusted and the machine-wide proxy set) and no beacon.exe is left to disable it; reinstall Beacon and run `beacon endpoint proxy disable --system` from an elevated shell")
+		}
+	}
+	if out, err := a.runner()(ctx, bin, "endpoint", "proxy", "disable", "--system"); err != nil {
+		return fmt.Errorf("beacon-netd may still be enabled: `beacon endpoint proxy disable --system` failed: %v: %s", err, strings.TrimSpace(out))
+	}
 	return nil
 }
 

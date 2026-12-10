@@ -8,9 +8,11 @@ import (
 	"golang.org/x/sys/windows/svc"
 )
 
-// serviceName is the name given to the service control manager's dispatcher. A service that runs
-// in its own process, as beacon-netd does, is dispatched whatever its registered name is.
-const serviceName = "beacon-netd"
+// serviceName is the name given to the service control manager's dispatcher: the name the CLI
+// registers the service under, netd.WindowsService in cli/beacon/internal/endpoint/netd (this module
+// cannot import the CLI's). A service that runs in its own process, as beacon-netd does, is
+// dispatched whatever name it passes, but the two are kept equal so logs and errors agree.
+const serviceName = "BeaconNetd"
 
 // runService runs the daemon under the service control manager when it started it, and reports
 // whether it did. Stopping the service, or shutting the machine down, cancels the daemon's

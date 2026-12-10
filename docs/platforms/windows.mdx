@@ -89,7 +89,7 @@ Each step has a time limit: 10 minutes for the install, 5 for configuring the si
 
 ## Running `beacon` without the full path
 
-The MSI does not change `PATH`, so `beacon` on its own is not recognized in a new terminal. `%ProgramFiles%\Beacon\bin` also holds `vector.exe` and `beacon-otelcol.exe`, and a `PATH` entry for that folder could put them ahead of a `vector` or `beacon` you installed yourself. Run Beacon by its full path, `C:\Program Files\Beacon\bin\beacon.exe`:
+The MSI does not change `PATH`, so `beacon` on its own is not recognized in a new terminal. `%ProgramFiles%\Beacon\bin` also holds `vector.exe`, `beacon-otelcol.exe` and `beacon-netd.exe`, and a `PATH` entry for that folder could put them ahead of a `vector` or `beacon` you installed yourself. Run Beacon by its full path, `C:\Program Files\Beacon\bin\beacon.exe`:
 
 ```powershell title="Run Beacon by its full path"
 & "$env:ProgramFiles\Beacon\bin\beacon.exe" version
@@ -187,7 +187,7 @@ See the [event schema](/telemetry-schema/event-schema) for the full field refere
 
 | Step | Result |
 |---|---|
-| Unpack | `beacon.exe`, `beacon-hooks.exe`, `beacon-otelcol.exe`, and `vector.exe` under `%ProgramFiles%\Beacon\bin` |
+| Unpack | `beacon.exe`, `beacon-hooks.exe`, `beacon-otelcol.exe`, `vector.exe`, and `beacon-netd.exe` under `%ProgramFiles%\Beacon\bin` |
 | System install | Config and collector config under `%ProgramData%\Beacon\Endpoint`, with `%ProgramData%\Beacon` owned by Administrators and locked down |
 | Service | `BeaconCollector`, registered with the SCM, automatic start, restart on failure |
 | Runtime log | `%ProgramData%\Beacon\Endpoint\logs\runtime.jsonl` |
@@ -196,7 +196,9 @@ See the [event schema](/telemetry-schema/event-schema) for the full field refere
 
 `vector.exe` is [Vector](https://vector.dev) 0.56.0, the log forwarder the macOS and Linux packages also carry. The package only installs it: nothing runs it until you set up a forwarder, such as [Beacon Cloud](/cli/endpoint-connect#on-windows) with `beacon endpoint connect` or the [Microsoft Sentinel forwarder](/log-forwarding/microsoft-sentinel#vector-and-the-logs-ingestion-api). An upgrade stops a forwarder's service so it can replace `vector.exe` and starts it again afterwards, keeping its connection and read position.
 
-If you run AppLocker or Windows Defender Application Control, allow the four programs in `%ProgramFiles%\Beacon\bin`. None of them is code-signed yet (see below), so a publisher rule cannot match them; use a path or file hash rule.
+`beacon-netd.exe` is [beacon-netd](/runtimes/network-proxy), Beacon's network proxy for AI chat apps (beta). The package only installs it: nothing runs it, and nothing changes the machine's trusted certificates or proxy settings, until an administrator runs `beacon endpoint proxy enable --system`. Once enabled, an upgrade stops its `BeaconNetd` service so it can replace `beacon-netd.exe` and starts it again afterwards, keeping it enabled; removing the package disables it.
+
+If you run AppLocker or Windows Defender Application Control, allow the five programs in `%ProgramFiles%\Beacon\bin`. None of them is code-signed yet (see below), so a publisher rule cannot match them; use a path or file hash rule.
 
 Two of those rows deserve explanation.
 
