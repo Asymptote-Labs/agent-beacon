@@ -173,13 +173,16 @@ func runPostTool(cmd *cobra.Command, args []string) {
 			emitPostToolObserved(logger, input)
 		}
 		maybeUploadCursorCloudTelemetry(logger)
+		maybeUploadDevinCloudTelemetry(logger)
 		outputJSON(emptyResponse)
 		return
 	}
 
 	seedCursorCloudRunID(input)
+	seedDevinCloudRunID(input)
 	recordLocalEdit(params, input, logger)
 	maybeUploadCursorCloudTelemetry(logger)
+	maybeUploadDevinCloudTelemetry(logger)
 	outputJSON(emptyResponse)
 }
 

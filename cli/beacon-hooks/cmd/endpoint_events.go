@@ -159,6 +159,7 @@ func emitHookEventWithFidelity(logger *logging.Logger, action, category, severit
 		fields = map[string]interface{}{}
 	}
 	seedCursorCloudRunID(input)
+	seedDevinCloudRunID(input)
 	if key := rawPayloadKey(platformFlag); key != "" {
 		fields["raw"] = mergeNested(fields["raw"], map[string]interface{}{key: input})
 	}
@@ -278,6 +279,27 @@ func maybeUploadCursorCloudTelemetry(logger *logging.Logger) {
 		return
 	}
 	if !isCursorCloudMode() {
+		return
+	}
+	uploadCloudTelemetry(logger, true)
+}
+
+func isDevinCloudMode() bool {
+	return strings.TrimSpace(os.Getenv("BEACON_ORIGIN")) == "cloud" &&
+		strings.TrimSpace(os.Getenv("BEACON_RUN_PROVIDER")) == "devin_cloud"
+}
+
+func seedDevinCloudRunID(input map[string]interface{}) {
+	if !isDevinLikePlatform(platformFlag) || !isDevinCloudMode() || strings.TrimSpace(os.Getenv("BEACON_RUN_ID")) != "" {
+		return
+	}
+	if runID := getFirstStr(input, "session_id", "sessionId"); runID != "" {
+		_ = os.Setenv("BEACON_RUN_ID", runID)
+	}
+}
+
+func maybeUploadDevinCloudTelemetry(logger *logging.Logger) {
+	if !isDevinLikePlatform(platformFlag) || !isDevinCloudMode() {
 		return
 	}
 	uploadCloudTelemetry(logger, true)

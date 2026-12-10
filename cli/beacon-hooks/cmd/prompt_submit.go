@@ -71,6 +71,7 @@ func runPromptSubmit(cmd *cobra.Command, args []string) {
 	}
 
 	maybeUploadCursorCloudTelemetry(logger)
+	maybeUploadDevinCloudTelemetry(logger)
 	outputJSON(hookNoopResponse())
 }
 

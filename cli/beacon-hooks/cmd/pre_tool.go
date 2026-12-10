@@ -104,6 +104,7 @@ func runPreTool(cmd *cobra.Command, args []string) {
 		// wrong even more often than on Muse, because PreToolUse on Kimi Code fires *before* the
 		// permission check runs, so at that moment nobody has been asked anything yet.
 		emitPreToolObserved(logger, input, sessionID)
+		maybeUploadDevinCloudTelemetry(logger)
 	} else {
 		emitPreToolDecision(logger, input, sessionID, "approval.allowed", "allow", "Pre-tool observed", asymptoteobserve.FidelityInferred)
 	}
