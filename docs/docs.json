@@ -227,6 +227,7 @@
                 "pages": [
                   "runtimes/browser-extension",
                   "runtimes/browser-extension-chrome-policy",
+                  "runtimes/browser-extension-edge-policy",
                   "runtimes/browser-extension-chromium",
                   "runtimes/claude-web",
                   "runtimes/network-proxy",
