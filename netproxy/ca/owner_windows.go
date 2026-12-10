@@ -66,18 +66,46 @@ func privateDirSDDL() (string, error) {
 	if me.IsWellKnown(windows.WinLocalSystemSid) {
 		return shared, nil
 	}
-	admins, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
-	if err != nil {
-		return "", fmt.Errorf("ca: name the Administrators group: %w", err)
-	}
-	// Token 0 is the effective token of this thread; IsMember counts only an enabled group, so a
-	// filtered (unelevated) administrator is not one.
-	if admin, err := windows.Token(0).IsMember(admins); err == nil && admin {
-		// The owner is set too, rather than left to the token's default owner, which a policy can
-		// make the administrator's own account.
+	if isAdmin() {
+		// The owner is set too, rather than left to the token's default owner, which can be the
+		// administrator's own account (setOwner does the same for the files).
 		return "O:BA" + shared, nil
 	}
 	return shared + "(A;OICI;FA;;;" + me.String() + ")", nil
+}
+
+// isAdmin reports whether this process runs as an administrator other than SYSTEM: its token has
+// the Administrators group enabled. Token 0 is the effective token of this thread; IsMember counts
+// only an enabled group, so a filtered (unelevated) administrator is not one.
+func isAdmin() bool {
+	me, err := currentUser()
+	if err != nil || me.IsWellKnown(windows.WinLocalSystemSid) {
+		return false
+	}
+	admins, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
+	if err != nil {
+		return false
+	}
+	admin, err := windows.Token(0).IsMember(admins)
+	return err == nil && admin
+}
+
+// setOwner makes Administrators the owner of a file an administrator wrote, as privateDirSDDL does
+// for the directory. A file's owner is the token's default owner, which for an administrator is
+// often the account itself (the runner's is), and SYSTEM would refuse a CA owned by it.
+func setOwner(path string) error {
+	if !isAdmin() {
+		return nil
+	}
+	admins, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
+	if err != nil {
+		return fmt.Errorf("ca: name the Administrators group: %w", err)
+	}
+	if err := windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION,
+		admins, nil, nil, nil); err != nil {
+		return fmt.Errorf("ca: make Administrators the owner of %s: %w", path, err)
+	}
+	return nil
 }
 
 // checkPrivate judges path through one handle opened without following a reparse point, so what

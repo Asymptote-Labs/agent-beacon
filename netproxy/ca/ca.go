@@ -291,6 +291,9 @@ func writeAtomic(dir, path string, data []byte, mode os.FileMode) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
+	if err := setOwner(tmp); err != nil {
+		return err
+	}
 	return os.Rename(tmp, path)
 }
 

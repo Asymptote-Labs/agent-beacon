@@ -11,6 +11,9 @@ import (
 // makePrivateDir creates dir, and any missing parent, for this account alone.
 func makePrivateDir(dir string) error { return os.MkdirAll(dir, 0o700) }
 
+// setOwner leaves a file the account that wrote it.
+func setOwner(string) error { return nil }
+
 // checkPrivate refuses a path that is a link, is not a directory (dir) or regular file, is owned by
 // another account, or, when private, has any permission bit for the group or others.
 func checkPrivate(path string, dir, private bool) error {
