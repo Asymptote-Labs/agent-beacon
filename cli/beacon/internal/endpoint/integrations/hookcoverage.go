@@ -53,12 +53,21 @@ func HookCoverage(logPath, marker string, harnesses ...string) sessionsync.LiveC
 				Content struct {
 					Hash string `json:"hash"`
 				} `json:"content"`
+				Raw struct {
+					BeaconCompatSource string `json:"beacon_compat_source"`
+				} `json:"raw"`
 			}
 			if json.Unmarshal(line, &event) != nil {
 				continue
 			}
 			name := asymptoteobserve.NormalizeHarnessName(event.Harness.Name)
 			if !slices.Contains(harnesses, name) || event.Harness.CollectionMethod != asymptoteobserve.CollectionMethodHook {
+				continue
+			}
+			// Relabelled events from another runtime's hook config (e.g. Devin executing Claude
+			// Code's matcher-narrowed hooks) do not imply full native hook coverage, so leave the
+			// session uncovered for poll backfill to capture any calls the foreign matcher skipped.
+			if strings.TrimSpace(event.Raw.BeaconCompatSource) != "" {
 				continue
 			}
 			sessionID := strings.TrimSpace(event.Session.ID)

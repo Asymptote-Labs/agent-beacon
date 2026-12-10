@@ -269,7 +269,7 @@ func parseClaudeCopilotInput(input map[string]interface{}, logger *logging.Logge
 	// found its file changed since it was read, or a Write refused for permission, changed nothing,
 	// and recording it as file.modified with a diff gave commit links and rules a change that never
 	// landed.
-	if (platformFlag == "grok" || platformFlag == "claude") && reportedPostToolFailure(getFirstStr(input, "hook_event_name", "hookEventName"), input) {
+	if (platformFlag == "grok" || platformFlag == "claude" || isDevinLikePlatform(platformFlag)) && reportedPostToolFailure(getFirstStr(input, "hook_event_name", "hookEventName"), input) {
 		return nil
 	}
 	if isDevinLikePlatform(platformFlag) && devinToolFailed(toolResponse) {
@@ -386,6 +386,7 @@ func recordLocalEdit(params *evaluationParams, input map[string]interface{}, log
 		fields["raw"] = mergeNested(fields["raw"], map[string]interface{}{"junie": input})
 	}
 	applyPromptID(fields, input)
+	applyCompatHookSource(fields)
 	logger.EndpointEvent("file.modified", "file", "info", "File edit observed", fields)
 }
 

@@ -62,7 +62,7 @@ func readStdinJSON() (map[string]interface{}, error) {
 		cursorDraftRun = platformFlag == "cursor" && hookCommand == "session-start" && cursorDraftComposer(input)
 		duplicateCortexRun = declaredPlatform == "claude" && platformFlag == cortexPlatform && cortexRecordsThisHook(hookCommand)
 		duplicateGrokRun = declaredPlatform != "grok" && runsUnderGrok() && grokRecordsThisHook(hookCommand)
-		duplicateDevinRun = declaredPlatform == "claude" && platformFlag == devinCLIPlatform && devinRecordsThisHook(hookCommand)
+		duplicateDevinRun = declaredPlatform == "claude" && platformFlag == devinCLIPlatform && devinRecordsThisHook(hookCommand, input)
 		if platformFlag == "claude" {
 			recordClaudeTranscriptsOutsideStore(input)
 		}

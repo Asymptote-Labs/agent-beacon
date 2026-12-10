@@ -181,3 +181,66 @@ func TestDuplicateDevinRunDoesNotAskThePolicyProvider(t *testing.T) {
 	}
 	assertDenialEvent(t, logPath)
 }
+
+// PostToolUseFailure is wired by Claude's installer but not by Beacon's Devin hooks (which only
+// wire PostToolUse). Devin firing PostToolUseFailure from Claude's settings must neither be
+// suppressed by Devin's PostToolUse entry nor misclassified as a completed file edit.
+func TestDevinPostToolUseFailureFromClaudeHooksIsNotSuppressedAndLogsToolFailed(t *testing.T) {
+	writeDevinUserConfig(t, map[string][]map[string]interface{}{
+		"PostToolUse": {cortexGroup(beaconDevinHook("devin-cli", "post-tool"))},
+	})
+	logPath := setupDevinCompatRun(t, "post-tool")
+	runHookWithInput(t, runPostTool, devinEvent("PostToolUseFailure", "d-fail-edit", map[string]interface{}{
+		"tool_name": "edit",
+		"tool_input": map[string]interface{}{
+			"file_path":  "/repo/app.go",
+			"old_string": "a",
+			"new_string": "b",
+		},
+		"error": "old_string not found",
+	}))
+	if n := countEndpointEvents(t, logPath); n != 1 {
+		t.Fatalf("PostToolUseFailure wrote %d events, want 1", n)
+	}
+	event := lastEndpointEvent(t, logPath)
+	if got := leaf(event, "event", "action"); got != "tool.failed" {
+		t.Fatalf("event.action = %q, want tool.failed", got)
+	}
+	if got := leaf(event, "harness", "name"); got != devinCLIPlatform {
+		t.Fatalf("harness.name = %q, want %s", got, devinCLIPlatform)
+	}
+	if got := leaf(event, "raw", "beacon_compat_source"); got != "claude" {
+		t.Fatalf("raw.beacon_compat_source = %q, want claude", got)
+	}
+}
+
+// Relabelled events from Claude's hook config carry raw.beacon_compat_source so session sync's
+// LiveCoverage does not treat Claude's matcher-narrowed hooks as full native Devin hook coverage.
+// Native devin-cli hook runs carry no compat marker.
+func TestDevinCompatSourceMarksRelabelledClaudeEventsOnly(t *testing.T) {
+	writeDevinUserConfig(t, nil)
+	logPath := setupDevinCompatRun(t, "post-tool")
+	runHookWithInput(t, runPostTool, devinEvent("PostToolUse", "d-compat-edit", map[string]interface{}{
+		"tool_name": "edit",
+		"tool_input": map[string]interface{}{
+			"file_path":  "/repo/app.go",
+			"old_string": "a",
+			"new_string": "b",
+		},
+		"tool_response": map[string]interface{}{"success": true, "output": "ok"},
+	}))
+	editEvent := lastEndpointEvent(t, logPath)
+	if got := leaf(editEvent, "event", "action"); got != "file.modified" {
+		t.Fatalf("event.action = %q, want file.modified", got)
+	}
+	if got := leaf(editEvent, "raw", "beacon_compat_source"); got != "claude" {
+		t.Fatalf("relabelled edit raw.beacon_compat_source = %q, want claude", got)
+	}
+
+	nativeLog := setupCursorCompatRun(t, "devin-cli", "prompt-submit")
+	runHookWithInput(t, runPromptSubmit, devinEvent("UserPromptSubmit", "d-native", map[string]interface{}{"prompt": "hi"}))
+	nativeEvent := lastEndpointEvent(t, nativeLog)
+	if got := leaf(nativeEvent, "raw", "beacon_compat_source"); got != "" {
+		t.Fatalf("native devin-cli raw.beacon_compat_source = %q, want empty", got)
+	}
+}

@@ -42,8 +42,9 @@ var devinUserConfigPath = func() string {
 	return filepath.Join(home, ".config", "devin", "config.json")
 }
 
-// devinRecordsThisHook reports whether Beacon's own Devin hooks run command, so that a run of
-// Beacon's Claude Code hook that Devin started is a second recording of the same event.
+// devinRecordsThisHook reports whether Beacon's own Devin hooks run command for the event in
+// input, so that a run of Beacon's Claude Code hook that Devin started is a second recording of
+// the same event.
 //
 // Only the user config counts. Every Devin session reads it, so an entry there runs wherever this
 // run does. A project-level install (`.devin/hooks.v1.json`) is not counted: whether Devin loads
@@ -51,13 +52,29 @@ var devinUserConfigPath = func() string {
 // when it does not would lose the event. A duplicate beats a lost event.
 //
 // Only an entry under the event Beacon's installer wires the subcommand to counts
-// (hookcmd.DevinEvents), with no narrowing matcher, naming the devin-cli platform or the devin
-// spelling older installs wrote, and starting this very binary (entryRunsThisBinary). A file that
-// cannot be read or parsed counts as not installed.
-func devinRecordsThisHook(command string) bool {
+// (hookcmd.DevinEvents), matching the payload's hook_event_name when present (so a Claude-only
+// event like PostToolUseFailure is never suppressed by a Devin PostToolUse entry), with no
+// narrowing matcher, naming the devin-cli platform or the devin spelling older installs wrote, and
+// starting this very binary (entryRunsThisBinary). A file that cannot be read or parsed counts as
+// not installed.
+func devinRecordsThisHook(command string, input map[string]interface{}) bool {
 	event := hookcmd.DevinEvents[command]
 	if event == "" {
 		return false
 	}
+	if hookEvent := strings.TrimSpace(getFirstStr(input, "hook_event_name", "hookEventName")); hookEvent != "" && hookEvent != event {
+		return false
+	}
 	return settingsFileRunsHook(devinUserConfigPath(), event, command, devinCLIPlatform, "devin")
+}
+
+// applyCompatHookSource tags events that arrived via a foreign hook configuration relabelled to
+// devin-cli (e.g. Devin executing ~/.claude/settings.json). Session sync's LiveCoverage checks
+// this marker so a session recorded only through Claude Code's matcher-narrowed hooks is not
+// treated as having full native Devin hook coverage.
+func applyCompatHookSource(fields map[string]interface{}) {
+	if fields == nil || declaredPlatform == "" || declaredPlatform == platformFlag || platformFlag != devinCLIPlatform {
+		return
+	}
+	fields["raw"] = mergeNested(fields["raw"], map[string]interface{}{"beacon_compat_source": declaredPlatform})
 }
