@@ -98,15 +98,18 @@ func (s Store) Databases() ([]Database, error) {
 	// database, whose sessions cannot be told apart by project, so it gets no project path.
 	index := map[string]int{}
 	for _, project := range list.Projects {
+		projectPath := strings.TrimSpace(project.Path)
 		dataDir := strings.TrimSpace(project.DataDir)
-		if dataDir == "" && strings.TrimSpace(project.Path) != "" {
-			dataDir = filepath.Join(project.Path, defaultProjectDataDir)
-		}
 		if dataDir == "" {
-			continue
+			dataDir = defaultProjectDataDir
+		}
+		if !filepath.IsAbs(dataDir) {
+			if projectPath == "" {
+				continue
+			}
+			dataDir = filepath.Join(projectPath, dataDir)
 		}
 		path := filepath.Join(dataDir, databaseFileName)
-		projectPath := strings.TrimSpace(project.Path)
 		if at, ok := index[path]; ok {
 			if databases[at].ProjectPath != projectPath {
 				databases[at].ProjectPath = ""

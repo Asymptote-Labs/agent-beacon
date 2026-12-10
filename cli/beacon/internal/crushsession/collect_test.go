@@ -561,6 +561,15 @@ func TestDiscovery(t *testing.T) {
 			t.Fatalf("summary = %+v", summary)
 		}
 	})
+	t.Run("a relative data_dir is resolved under the project", func(t *testing.T) {
+		f := newFixture(t, "run2.db")
+		project := filepath.Dir(filepath.Dir(f.database))
+		copyFile(t, f.database, filepath.Join(project, "custom-data", databaseFileName))
+		f.writeProjects(t, `{"projects":[{"path":`+quote(project)+`,"data_dir":"custom-data"}]}`)
+		if summary := f.collect(t); summary.Sessions != 1 || summary.EventsEmitted != len(run2Actions) {
+			t.Fatalf("summary = %+v", summary)
+		}
+	})
 	t.Run("a moved data_directory is read where projects.json says", func(t *testing.T) {
 		f := newFixture(t, "run2.db")
 		moved := filepath.Join(t.TempDir(), "state")
