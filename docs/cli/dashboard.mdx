@@ -33,7 +33,10 @@ poll, and OTLP collection paths.
   Captured has user-visible activity, Recurring is described below, and Empty
   contains only lifecycle, metric, or internal events.
 - **Session detail:** open a session timeline with metadata, activity and severity
-  summaries, event filters, raw JSON, and value inspectors.
+  summaries, event filters, raw JSON, and value inspectors. A chat app's session
+  (the Claude desktop app, claude.ai, chatgpt.com) opens on its
+  [conversation](#conversation-and-meeting-views), and a Granola session on the
+  meeting it asked about.
 - **Sharing state:** a session shared with [`beacon share`](/cli/share) is marked
   **Shared** in the session list and on its page, which links to the trace on
   beacon.sh. It is marked **stale** when the session has activity newer than its
@@ -65,6 +68,26 @@ The Detections and Findings screens mirror the same local rule resolution and sc
 
 The Memory screen is also read-only. Candidate approval, rejection, superseding,
 trace evaluation (Jev or SubQ), and Agent Skill installation stay in [`beacon memory`](/cli/memory).
+
+### Conversation and meeting views
+
+Sessions from apps that are not coding agents open on a view of their own, with
+the full session page one tab away as **All events**:
+
+- **Conversation**, for chat apps recorded by the [network proxy](/runtimes/network-proxy)
+  or the [browser extension](/runtimes/browser-extension): each prompt and reply in
+  turn, the reasoning summary folded under the reply, and the web searches and
+  connectors used as cards between them, with the app, account, machine, model and
+  the tools used beside the thread.
+- **Meeting**, for Granola: the meeting the questions were about (its title, start
+  and participants, from the event's `meeting` field), then each question asked and
+  its answer. Transcripts and notes are never recorded, so the view never shows
+  them.
+
+Coding agents keep the full session page as before. The **Agent harnesses & AI
+apps** filter on the sessions list covers both kinds. The conversation comes from
+the same derivation beacon.sh renders for a [shared trace](/cli/share), so a
+session reads the same in both places.
 
 ### Recurring sessions
 

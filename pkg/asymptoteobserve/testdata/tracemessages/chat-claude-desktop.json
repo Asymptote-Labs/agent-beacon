@@ -1,0 +1,150 @@
+{
+  "description": "Claude desktop through beacon-netd: two turns, the first with a reasoning summary, a web search and a Google Drive connector call; the chat view.",
+  "meeting": null,
+  "messages": [
+    {
+      "id": "1cf41f39-b529-5f8f-8448-940673c76151",
+      "role": "user",
+      "kind": "prompt",
+      "order": 1,
+      "timestamp": "2026-12-09T18:10:00Z",
+      "model": "claude-opus-5-5",
+      "text": "Give me two angles for the launch announcement.",
+      "parts": [
+        {
+          "type": "text",
+          "order": 1,
+          "content": {
+            "text": "Give me two angles for the launch announcement."
+          }
+        }
+      ]
+    },
+    {
+      "id": "56e44224-dfa6-5ac1-b996-4fca3bca640f",
+      "role": "assistant",
+      "kind": "thinking",
+      "order": 2,
+      "timestamp": "2026-12-09T18:10:20Z",
+      "model": "claude-opus-5-5",
+      "text": "Searching recent announcements, then comparing angles.",
+      "parts": [
+        {
+          "type": "thinking",
+          "order": 1,
+          "content": {
+            "text": "Searching recent announcements, then comparing angles."
+          }
+        }
+      ]
+    },
+    {
+      "id": "58e710f4-938f-5fc3-ab65-0c15d36d8ccd",
+      "role": "assistant",
+      "kind": "tool_call",
+      "order": 3,
+      "timestamp": "2026-12-09T18:10:20Z",
+      "model": "claude-opus-5-5",
+      "text": "web_search",
+      "parts": [
+        {
+          "type": "tool_call",
+          "order": 1,
+          "content": {
+            "callId": "toolu_search",
+            "toolName": "web_search",
+            "toolKind": "web_search",
+            "args": {},
+            "input": "AI observability launch announcement December 2026"
+          }
+        }
+      ]
+    },
+    {
+      "id": "d26723a2-dd80-56d6-8e4f-c463b778a542",
+      "role": "assistant",
+      "kind": "tool_call",
+      "order": 4,
+      "timestamp": "2026-12-09T18:10:20Z",
+      "model": "claude-opus-5-5",
+      "text": "mcp__google_drive__search",
+      "parts": [
+        {
+          "type": "tool_call",
+          "order": 1,
+          "content": {
+            "callId": "toolu_drive",
+            "toolName": "mcp__google_drive__search",
+            "toolKind": "mcp",
+            "args": {
+              "query": "Q1 launch messaging"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "1f625375-d21d-5a67-8fd0-d21fd81434c4",
+      "role": "assistant",
+      "kind": "assistant_text",
+      "order": 5,
+      "timestamp": "2026-12-09T18:10:20Z",
+      "model": "claude-opus-5-5",
+      "text": "1. See every AI conversation your team has, in one place.\n2. From coding agents to chat apps: one record of AI at work.",
+      "parts": [
+        {
+          "type": "text",
+          "order": 1,
+          "content": {
+            "text": "1. See every AI conversation your team has, in one place.\n2. From coding agents to chat apps: one record of AI at work."
+          }
+        }
+      ]
+    },
+    {
+      "id": "50c3b0e8-de74-5e39-b841-99f075fc3557",
+      "role": "user",
+      "kind": "prompt",
+      "order": 6,
+      "timestamp": "2026-12-09T18:14:00Z",
+      "model": "claude-opus-5-5",
+      "text": "Make the second one shorter.",
+      "parts": [
+        {
+          "type": "text",
+          "order": 1,
+          "content": {
+            "text": "Make the second one shorter."
+          }
+        }
+      ]
+    },
+    {
+      "id": "b5a3930b-1770-59bd-bdf1-060365679e67",
+      "role": "assistant",
+      "kind": "assistant_text",
+      "order": 7,
+      "timestamp": "2026-12-09T18:14:06Z",
+      "model": "claude-opus-5-5",
+      "text": "Coding agents to chat apps: one record of AI at work.",
+      "parts": [
+        {
+          "type": "text",
+          "order": 1,
+          "content": {
+            "text": "Coding agents to chat apps: one record of AI at work."
+          }
+        }
+      ]
+    }
+  ],
+  "events": [
+    {"content":{"bytes":47,"hash":"e3c48dfd66406af36e54a987d12127899011756e43a25bd893963b1b95492867","included":true,"retention":"full"},"endpoint":{"hostname":"example-mac","os":"darwin"},"event":{"action":"prompt.submitted","category":"prompt","fidelity":"observed","id":"1cf41f39-b529-5f8f-8448-940673c76151","kind":"agent_runtime"},"gen_ai":{"conversation":{"id":"conv-claude"},"input":{"messages":[{"parts":[{"content":"Give me two angles for the launch announcement.","type":"text"}],"role":"user"}]},"provider":{"name":"anthropic"},"request":{"model":"claude-opus-5-5"}},"harness":{"collection_method":"proxy","executable_path":"/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper","name":"claude_desktop","version":"18.57.1"},"message":"claude_desktop prompt.submitted","model":"claude-opus-5-5","product":"endpoint-agent","prompt":{"id":"prompt-1","text":"Give me two angles for the launch announcement."},"raw":{"proxy":{"host":"claude.ai","pid":4242}},"schema_version":"1.0","sequence":1,"session":{"id":"conv-claude"},"severity":"info","timestamp":"2026-12-09T18:10:00.000000000Z","user":{"name":"alex","uid":"501"},"vendor":"beacon"},
+    {"endpoint":{"hostname":"example-mac","os":"darwin"},"event":{"action":"agent.reasoning","category":"session","fidelity":"observed","id":"56e44224-dfa6-5ac1-b996-4fca3bca640f","kind":"agent_runtime"},"gen_ai":{"conversation":{"id":"conv-claude"},"output":{"messages":[{"parts":[{"content":"Searching recent announcements, then comparing angles.","type":"reasoning"}],"role":"assistant"}]},"provider":{"name":"anthropic"},"request":{"model":"claude-opus-5-5"}},"harness":{"collection_method":"proxy","executable_path":"/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper","name":"claude_desktop","version":"18.57.1"},"message":"claude_desktop agent.reasoning","model":"claude-opus-5-5","product":"endpoint-agent","prompt":{"id":"prompt-1"},"raw":{"proxy":{"host":"claude.ai","pid":4242}},"schema_version":"1.0","sequence":2,"session":{"id":"conv-claude"},"severity":"info","timestamp":"2026-12-09T18:10:20.000000000Z","user":{"name":"alex","uid":"501"},"vendor":"beacon"},
+    {"endpoint":{"hostname":"example-mac","os":"darwin"},"event":{"action":"tool.invoked","category":"tool","fidelity":"observed","id":"58e710f4-938f-5fc3-ab65-0c15d36d8ccd","kind":"agent_runtime"},"gen_ai":{"conversation":{"id":"conv-claude"},"provider":{"name":"anthropic"},"request":{"model":"claude-opus-5-5"},"tool":{"call":{"arguments":"AI observability launch announcement December 2026","id":"toolu_search"},"name":"web_search"}},"harness":{"collection_method":"proxy","executable_path":"/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper","name":"claude_desktop","version":"18.57.1"},"message":"claude_desktop tool.invoked web_search","model":"claude-opus-5-5","product":"endpoint-agent","prompt":{"id":"prompt-1"},"raw":{"proxy":{"host":"claude.ai","pid":4242}},"schema_version":"1.0","sequence":3,"session":{"id":"conv-claude"},"severity":"info","timestamp":"2026-12-09T18:10:20.000000000Z","tool":{"name":"web_search"},"user":{"name":"alex","uid":"501"},"vendor":"beacon"},
+    {"endpoint":{"hostname":"example-mac","os":"darwin"},"event":{"action":"tool.invoked","category":"tool","fidelity":"observed","id":"d26723a2-dd80-56d6-8e4f-c463b778a542","kind":"agent_runtime"},"gen_ai":{"conversation":{"id":"conv-claude"},"provider":{"name":"anthropic"},"request":{"model":"claude-opus-5-5"},"tool":{"call":{"arguments":"{\"query\":\"Q1 launch messaging\"}","id":"toolu_drive"},"name":"mcp__google_drive__search"}},"harness":{"collection_method":"proxy","executable_path":"/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper","name":"claude_desktop","version":"18.57.1"},"message":"claude_desktop tool.invoked mcp__google_drive__search","model":"claude-opus-5-5","product":"endpoint-agent","prompt":{"id":"prompt-1"},"raw":{"proxy":{"host":"claude.ai","pid":4242}},"schema_version":"1.0","sequence":4,"session":{"id":"conv-claude"},"severity":"info","timestamp":"2026-12-09T18:10:20.000000000Z","tool":{"name":"mcp__google_drive__search"},"user":{"name":"alex","uid":"501"},"vendor":"beacon"},
+    {"endpoint":{"hostname":"example-mac","os":"darwin"},"event":{"action":"agent.response.completed","category":"agent","fidelity":"observed","id":"1f625375-d21d-5a67-8fd0-d21fd81434c4","kind":"agent_runtime"},"gen_ai":{"conversation":{"id":"conv-claude"},"output":{"messages":[{"parts":[{"content":"1. See every AI conversation your team has, in one place.\n2. From coding agents to chat apps: one record of AI at work.","type":"text"}],"role":"assistant"}]},"provider":{"name":"anthropic"},"request":{"model":"claude-opus-5-5"},"response":{"id":"reply-1","model":"claude-opus-5-5"}},"harness":{"collection_method":"proxy","executable_path":"/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper","name":"claude_desktop","version":"18.57.1"},"message":"claude_desktop agent.response.completed","model":"claude-opus-5-5","product":"endpoint-agent","prompt":{"id":"prompt-1"},"raw":{"proxy":{"host":"claude.ai","pid":4242}},"schema_version":"1.0","sequence":5,"session":{"id":"conv-claude"},"severity":"info","timestamp":"2026-12-09T18:10:20.000000000Z","user":{"name":"alex","uid":"501"},"vendor":"beacon"},
+    {"content":{"bytes":28,"hash":"1b7846b99483bc8331f93e8edc3be61f793393b4e76d55e56f3cb4812fabe318","included":true,"retention":"full"},"endpoint":{"hostname":"example-mac","os":"darwin"},"event":{"action":"prompt.submitted","category":"prompt","fidelity":"observed","id":"50c3b0e8-de74-5e39-b841-99f075fc3557","kind":"agent_runtime"},"gen_ai":{"conversation":{"id":"conv-claude"},"input":{"messages":[{"parts":[{"content":"Make the second one shorter.","type":"text"}],"role":"user"}]},"provider":{"name":"anthropic"},"request":{"model":"claude-opus-5-5"}},"harness":{"collection_method":"proxy","executable_path":"/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper","name":"claude_desktop","version":"18.57.1"},"message":"claude_desktop prompt.submitted","model":"claude-opus-5-5","product":"endpoint-agent","prompt":{"id":"prompt-2","text":"Make the second one shorter."},"raw":{"proxy":{"host":"claude.ai","pid":4242}},"schema_version":"1.0","sequence":6,"session":{"id":"conv-claude"},"severity":"info","timestamp":"2026-12-09T18:14:00.000000000Z","user":{"name":"alex","uid":"501"},"vendor":"beacon"},
+    {"endpoint":{"hostname":"example-mac","os":"darwin"},"event":{"action":"agent.response.completed","category":"agent","fidelity":"observed","id":"b5a3930b-1770-59bd-bdf1-060365679e67","kind":"agent_runtime"},"gen_ai":{"conversation":{"id":"conv-claude"},"output":{"messages":[{"parts":[{"content":"Coding agents to chat apps: one record of AI at work.","type":"text"}],"role":"assistant"}]},"provider":{"name":"anthropic"},"request":{"model":"claude-opus-5-5"},"response":{"id":"reply-2","model":"claude-opus-5-5"}},"harness":{"collection_method":"proxy","executable_path":"/Applications/Claude.app/Contents/Frameworks/Claude Helper.app/Contents/MacOS/Claude Helper","name":"claude_desktop","version":"18.57.1"},"message":"claude_desktop agent.response.completed","model":"claude-opus-5-5","product":"endpoint-agent","prompt":{"id":"prompt-2"},"raw":{"proxy":{"host":"claude.ai","pid":4242}},"schema_version":"1.0","sequence":7,"session":{"id":"conv-claude"},"severity":"info","timestamp":"2026-12-09T18:14:06.000000000Z","user":{"name":"alex","uid":"501"},"vendor":"beacon"}
+  ]
+}

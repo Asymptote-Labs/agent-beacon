@@ -58,9 +58,20 @@ func BuildLensData(logPath, traceID string, opts LensDataOptions) (LensDataV1, b
 // projects the same events the session page lists, with the trace projection code, into one bundle
 // identified like a session trace. It reads the live JSONL, as the session page does.
 func BuildSessionLensData(logPath, session string, opts LensDataOptions) (LensDataV1, bool, error) {
+	show, records, ok, err := sessionShow(logPath, session)
+	if err != nil || !ok {
+		return LensDataV1{}, ok, err
+	}
+	return lensDataFromShow(show, records, opts), true, nil
+}
+
+// sessionShow projects the events the session page lists for session, with the trace projection
+// code, into one trace identified like a session trace, and returns them with the endpoint events
+// behind it. ok is false when no event has that session ID.
+func sessionShow(logPath, session string) (TraceShowResultV1, []EventRecord, bool, error) {
 	result, err := ReadEvents(logPath, EventQuery{Session: session, NoLimit: true})
 	if err != nil {
-		return LensDataV1{}, false, err
+		return TraceShowResultV1{}, nil, false, err
 	}
 	records := make([]EventRecord, 0, len(result.Events))
 	for _, record := range result.Events {
@@ -69,7 +80,7 @@ func BuildSessionLensData(logPath, session string, opts LensDataOptions) (LensDa
 		}
 	}
 	if len(records) == 0 {
-		return LensDataV1{}, false, nil
+		return TraceShowResultV1{}, nil, false, nil
 	}
 	SortRecordsAppendOrder(records)
 
@@ -90,7 +101,7 @@ func BuildSessionLensData(logPath, session string, opts LensDataOptions) (LensDa
 		Spans:  asymptoteobserve.TraceSpans(events),
 		Range:  TraceRangeV1{TotalEvents: total, ReturnedEvents: total, Offset: 1, Limit: total},
 	}
-	return lensDataFromShow(show, records, opts), true, nil
+	return show, records, true, nil
 }
 
 // lensDataFromShow finishes lens data from a projected trace and the endpoint events behind it.

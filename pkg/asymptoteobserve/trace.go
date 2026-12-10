@@ -42,6 +42,9 @@ type TraceSummaryV1 struct {
 	Remote             *TraceRemoteV1        `json:"remote,omitempty"`
 	Content            TraceContentSummaryV1 `json:"content"`
 	Sharing            TraceSharingV1        `json:"sharing"`
+	// Meeting is the meeting the trace's first question about one was about, for an app that
+	// answers questions about meetings.
+	Meeting *TraceMeetingV1 `json:"meeting,omitempty"`
 }
 
 type TraceHarnessV1 struct {
@@ -139,6 +142,7 @@ type TraceEventV1 struct {
 	Error         *TraceErrorV1    `json:"error,omitempty"`
 	Model         string           `json:"model,omitempty"`
 	Usage         *TraceUsageV1    `json:"usage,omitempty"`
+	Meeting       *TraceMeetingV1  `json:"meeting,omitempty"`
 	SourceEventID string           `json:"source_event_id"`
 }
 
@@ -205,6 +209,15 @@ type TracePolicyV1 struct {
 	Decision    string `json:"decision,omitempty"`
 	Enforcement string `json:"enforcement,omitempty"`
 	Reason      string `json:"reason,omitempty"`
+}
+
+// TraceMeetingV1 is the event's meeting block: the meeting a question was about, never its
+// transcript or notes. Participants are as the app names them ("Name <email>", or one of the two).
+type TraceMeetingV1 struct {
+	ID           string   `json:"id,omitempty"`
+	Title        string   `json:"title,omitempty"`
+	Start        string   `json:"start,omitempty"`
+	Participants []string `json:"participants,omitempty"`
 }
 
 // TraceErrorV1 is the failure an event recorded, such as a tool or MCP call that a runtime

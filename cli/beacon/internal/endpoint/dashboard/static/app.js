@@ -424,6 +424,7 @@ async function loadSessionPage() {
     state.loading = false;
     renderSessionPage();
   }
+  if (!initialLoad && lensHost.active === nativeViewTab) loadConversation().catch(console.error);
 }
 
 function renderSessionPage() {
@@ -436,6 +437,7 @@ function renderSessionPage() {
   renderSessionOverview(detail);
   renderSessionEventFilters();
   renderSessionEventTable();
+  if (detail.session) adoptNativeView(detail.session.harness);
   setSessionDetailViewState("ready");
   if ($("#notice")) {
     $("#notice").hidden = !state.error;
@@ -809,6 +811,7 @@ const inventoryRuntimeLogos = {
   devin_desktop: "/runtime-logos/devin.png",
   factory: "/runtime-logos/factory.png",
   factory_droid: "/runtime-logos/factory.png",
+  granola: "/runtime-logos/granola.png",
   grok: "/runtime-logos/grok-build.png",
   grok_build: "/runtime-logos/grok-build.png",
   "grok-build": "/runtime-logos/grok-build.png",
@@ -2132,7 +2135,7 @@ function renderHarnessSelect(values) {
   if (!select) return;
   const current = select.value;
   const options = [
-    `<option value="">All agent harnesses</option>`,
+    `<option value="">All agent harnesses & AI apps</option>`,
     ...values.map((item) => `<option value="${escapeHTML(item.name)}">${escapeHTML(harnessLabel(item.name))} (${escapeHTML(item.count)})</option>`),
   ];
   select.innerHTML = options.join("");
@@ -2199,6 +2202,37 @@ function harnessLabel(value) {
     cli: "Beacon CLI",
   };
   return labels[value] || value;
+}
+
+// harnessViews names the session view each harness gets on the session page: "chat" for chat apps,
+// "meeting" for apps that answer questions about a meeting, and the default, "coding", for agents,
+// which keep the full session page. A new app picks its view here.
+const harnessViews = {
+  claude_desktop: "chat",
+  claude_web: "chat",
+  chatgpt_desktop: "chat",
+  chatgpt_web: "chat",
+  gemini_web: "chat",
+  perplexity_web: "chat",
+  granola: "meeting",
+};
+
+function harnessView(value) {
+  return harnessViews[String(value || "").toLowerCase()] || "coding";
+}
+
+// harnessAppName is what a conversation calls the app's side of it.
+function harnessAppName(value) {
+  const names = {
+    claude_desktop: "Claude",
+    claude_web: "Claude",
+    chatgpt_desktop: "ChatGPT",
+    chatgpt_web: "ChatGPT",
+    gemini_web: "Gemini",
+    perplexity_web: "Perplexity",
+    granola: "Granola",
+  };
+  return names[String(value || "").toLowerCase()] || harnessLabel(value) || "Assistant";
 }
 
 function renderFacets() {
@@ -3366,7 +3400,38 @@ const lensHost = {
   added: [],
   active: "",
   mount: null,
+  // native is the session view the session's app gets (harnessView: "chat" or "meeting"), shown as
+  // the first tab, or "" for a coding agent, which keeps the full session page.
+  native: "",
+  // conversationKey is the conversation on screen, so a refresh that changed nothing leaves it.
+  conversationKey: "",
 };
+
+// nativeViewTab is the tab id of the conversation or meeting view. A lens id is a file name, so it
+// cannot start with "@".
+const nativeViewTab = "@view";
+
+// lensFromLocation is the tab the URL names: a lens, the full session ("view=events" when the app
+// has a view of its own), or the app's own view.
+function lensFromLocation() {
+  const params = new URLSearchParams(window.location.search);
+  const id = (params.get("lens") || "").trim();
+  if (lensByID(id)) return id;
+  if (lensHost.native && params.get("view") !== "events") return nativeViewTab;
+  return "";
+}
+
+// adoptNativeView gives the session its app's view once the session says which app it is.
+function adoptNativeView(harness) {
+  const view = harnessView(harness);
+  const native = view === "coding" ? "" : view;
+  if (native === lensHost.native) {
+    if (native && $("#lens-tabs")) renderLensTabs(); // the event count in the tab
+    return;
+  }
+  lensHost.native = native;
+  if ($("#lens-tabs")) selectLens(lensFromLocation(), { history: false });
+}
 
 function readAddedLenses() {
   try {
@@ -3418,12 +3483,11 @@ async function initLensTabs() {
     if (event.key === "Escape") toggleLensMenu(false);
   });
   window.addEventListener("popstate", () => {
-    const id = new URLSearchParams(window.location.search).get("lens") || "";
-    selectLens(lensByID(id) ? id : "", { history: false });
+    selectLens(lensFromLocation(), { history: false });
   });
 
   renderLensTabs();
-  selectLens(lensByID(wanted) ? wanted : "", { history: false });
+  selectLens(lensFromLocation(), { history: false });
 }
 
 function renderLensTabs() {
@@ -3446,7 +3510,13 @@ function renderLensTabs() {
     button.append(label);
     return button;
   };
-  tabs.append(tab("", "Full session"));
+  if (lensHost.native) {
+    tabs.append(tab(nativeViewTab, lensHost.native === "meeting" ? "Meeting" : "Conversation"));
+    const count = state.sessionDetail?.session?.event_count;
+    tabs.append(tab("", count ? `All events (${count})` : "All events"));
+  } else {
+    tabs.append(tab("", "Full session"));
+  }
   for (const id of lensHost.added) {
     const lens = lensByID(id);
     const button = tab(id, lens.title);
@@ -3521,7 +3591,9 @@ function removeLens(id) {
 }
 
 function selectLens(id, { history = true } = {}) {
-  if (id && !lensHost.added.includes(id)) {
+  if (id === nativeViewTab && !lensHost.native) id = "";
+  const native = id === nativeViewTab;
+  if (id && !native && !lensHost.added.includes(id)) {
     // Reached through history after its tab was removed: show the tab again with the lens.
     lensHost.added.push(id);
     writeAddedLenses(lensHost.added);
@@ -3529,16 +3601,20 @@ function selectLens(id, { history = true } = {}) {
   lensHost.active = id;
   if (history) {
     const params = new URLSearchParams(window.location.search);
-    if (id) params.set("lens", id);
-    else params.delete("lens");
+    params.delete("lens");
+    params.delete("view");
+    if (id && !native) params.set("lens", id);
+    else if (!id && lensHost.native) params.set("view", "events");
     window.history.pushState(null, "", `${window.location.pathname}?${params}`);
   }
   if (id) $("#lens-notice").hidden = true;
-  $("#session-detail-view").dataset.view = id ? "lens" : "full";
-  $("#lens-view").hidden = !id;
+  $("#session-detail-view").dataset.view = native ? "conversation" : id ? "lens" : "full";
+  $("#lens-view").hidden = !id || native;
+  $("#conversation-view").hidden = !native;
   renderLensTabs();
-  if (id) mountLens(lensByID(id));
+  if (id && !native) mountLens(lensByID(id));
   else unmountLens();
+  if (native) loadConversation().catch(console.error);
 }
 
 function lensData(mount) {
@@ -3646,6 +3722,303 @@ function mountLens(lens) {
     frame.contentWindow.postMessage({ type: "beacon.lens.connect", version: 1 }, "*", [channel.port2]);
   });
   $("#lens-frame-slot").append(frame);
+}
+
+// The conversation and meeting views. Both render the messages /api/session-conversation derives
+// with asymptoteobserve.TraceMessages, the derivation beacon.sh's shared trace page renders.
+
+async function loadConversation() {
+  const view = $("#conversation-view");
+  if (!view || !lensHost.session) return;
+  if (!lensHost.conversationKey) view.innerHTML = `<p class="muted">Loading the conversation...</p>`;
+  let data;
+  try {
+    data = await getJSON(`/api/session-conversation?session=${encodeURIComponent(lensHost.session)}`);
+  } catch (err) {
+    if (!lensHost.conversationKey) {
+      view.innerHTML = `<p class="notice">Unable to load the conversation: ${escapeHTML(err.message)}</p>`;
+    }
+    return;
+  }
+  if (lensHost.active !== nativeViewTab) return;
+  const key = JSON.stringify(data);
+  if (key === lensHost.conversationKey) return;
+  lensHost.conversationKey = key;
+  view.innerHTML = lensHost.native === "meeting" ? meetingViewHTML(data) : chatViewHTML(data);
+}
+
+// conversationTurns groups messages into turns: a prompt and everything after it until the next.
+function conversationTurns(messages) {
+  const turns = [];
+  let turn = null;
+  for (const message of messages || []) {
+    if (message.kind === "prompt") {
+      turn = { prompt: message, replies: [] };
+      turns.push(turn);
+      continue;
+    }
+    if (!turn) {
+      turn = { prompt: null, replies: [] };
+      turns.push(turn);
+    }
+    turn.replies.push(message);
+  }
+  return turns;
+}
+
+function conversationTime(timestamp) {
+  const parsed = new Date(timestamp);
+  if (!timestamp || Number.isNaN(parsed.getTime())) return "";
+  return parsed.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+}
+
+function conversationText(text) {
+  return `<div class="convo-text">${escapeHTML(text || "")}</div>`;
+}
+
+function conversationClip(text, limit) {
+  const value = String(text || "");
+  return value.length > limit ? `${value.slice(0, limit - 1)}…` : value;
+}
+
+function conversationPart(message) {
+  return (message.parts || [])[0]?.content || {};
+}
+
+function conversationReasoning(message) {
+  return `<details class="convo-reasoning"><summary>Reasoning</summary>${conversationText(message.text)}</details>`;
+}
+
+// conversationToolLabel is how a tool call reads in a conversation: what kind of tool it is, and
+// what it was asked.
+function conversationToolLabel(call) {
+  const args = call.args || {};
+  const firstString = Object.values(args).find((value) => typeof value === "string") || "";
+  if (call.toolKind === "web_search") {
+    const queries = Array.isArray(args.queries) ? args.queries.filter((q) => typeof q === "string") : [];
+    const query = args.query || queries.join(" · ") || call.input || firstString;
+    return { kind: "Web search", detail: query ? `"${query}"` : "" };
+  }
+  if (call.toolKind === "mcp") {
+    const match = /^mcp__(.+?)__(.+)$/.exec(call.toolName || "");
+    const server = match
+      ? match[1].split(/[_-]+/).filter(Boolean).map((word) => word[0].toUpperCase() + word.slice(1)).join(" ")
+      : "";
+    const tool = match ? match[2] : call.toolName || "";
+    const value = firstString || call.input || "";
+    return {
+      kind: server ? `Connector · ${server}` : "Connector",
+      detail: [tool, value ? `"${value}"` : ""].filter(Boolean).join(" "),
+    };
+  }
+  const detail = call.command || call.filePath || call.input || (Object.keys(args).length ? JSON.stringify(args) : "");
+  return { kind: call.toolName ? `Tool · ${call.toolName}` : "Tool", detail };
+}
+
+function conversationToolHTML(call, result) {
+  const label = conversationToolLabel(call);
+  const failed = result?.status === "error";
+  return `
+    <div class="convo-tool${failed ? " convo-tool-failed" : ""}">
+      <div class="convo-tool-head">
+        <span class="convo-tool-kind">${escapeHTML(label.kind)}</span>
+        ${failed ? `<span class="badge badge-danger">failed</span>` : ""}
+      </div>
+      ${label.detail ? `<div class="convo-tool-detail">${escapeHTML(conversationClip(label.detail, 300))}</div>` : ""}
+      ${result?.output ? `<details class="convo-tool-result"><summary>Result</summary><pre>${escapeHTML(result.output)}</pre></details>` : ""}
+    </div>
+  `;
+}
+
+function conversationRepliesHTML(replies) {
+  const results = {};
+  for (const message of replies) {
+    const content = conversationPart(message);
+    if (message.kind === "tool_result" && content.callId) results[content.callId] = content;
+  }
+  const shown = new Set();
+  return replies
+    .map((message) => {
+      const content = conversationPart(message);
+      switch (message.kind) {
+        case "thinking":
+          return conversationReasoning(message);
+        case "assistant_text":
+          return conversationText(message.text);
+        case "tool_call":
+          shown.add(content.callId);
+          return conversationToolHTML(content, results[content.callId]);
+        case "tool_result":
+          return shown.has(content.callId) ? "" : conversationToolHTML({ toolName: content.toolName, args: {} }, content);
+        default:
+          return `<div class="convo-note">${escapeHTML(message.text || message.kind)}</div>`;
+      }
+    })
+    .join("");
+}
+
+// conversationHeaderHTML names the session above its view: its title, the app, and how many turns.
+function conversationHeaderHTML(data, title, count) {
+  const facts = [harnessLabel(data.trace?.harness?.name), formatTime(data.trace?.started_at), count].filter(Boolean);
+  return `
+    <header class="convo-header">
+      <h2>${escapeHTML(conversationClip(title || "Untitled session", 160))}</h2>
+      <p class="muted">${escapeHTML(facts.join(" · "))}</p>
+    </header>
+  `;
+}
+
+function conversationCount(count, one, many) {
+  return `${count} ${count === 1 ? one : many}`;
+}
+
+function chatViewHTML(data) {
+  const app = harnessAppName(data.trace?.harness?.name);
+  const turns = conversationTurns(data.messages);
+  const thread = turns.length
+    ? turns
+        .map((turn) => {
+          const first = turn.replies[0];
+          const prompt = turn.prompt
+            ? `<div class="convo-msg convo-user">
+                <div class="convo-who">You · ${escapeHTML(conversationTime(turn.prompt.timestamp))}</div>
+                ${conversationText(turn.prompt.text)}
+              </div>`
+            : "";
+          const reply = first
+            ? `<div class="convo-msg convo-assistant">
+                <div class="convo-who">${escapeHTML(app)} · ${escapeHTML(conversationTime(first.timestamp))}</div>
+                ${conversationRepliesHTML(turn.replies)}
+              </div>`
+            : `<p class="muted convo-pending">No reply recorded.</p>`;
+          return `<article class="convo-turn">${prompt}${reply}</article>`;
+        })
+        .join("")
+    : `<p class="muted">No messages were recorded in this session.</p>`;
+  const header = conversationHeaderHTML(data, data.trace?.title, conversationCount(turns.length, "turn", "turns"));
+  return `${header}<div class="convo-layout"><div class="convo-main">${thread}</div>${conversationSideHTML(data, "chat")}</div>`;
+}
+
+function conversationSideHTML(data, view) {
+  const trace = data.trace || {};
+  const harness = trace.harness || {};
+  const facts = [
+    ["App", [harnessLabel(harness.name), harness.version].filter(Boolean).join(" ")],
+    ["Account", data.account],
+    ["Machine", data.machine],
+    ["Model", trace.model?.primary],
+    ["Collection", (harness.collection_methods || []).join(", ")],
+  ].filter(([, value]) => value);
+  let more;
+  if (view === "meeting") {
+    const questions = (data.messages || []).filter((message) => message.kind === "prompt").length;
+    more = `<section class="convo-side-section"><h3>Questions</h3><p class="convo-count">${questions}</p></section>`;
+  } else {
+    const counts = new Map();
+    for (const message of data.messages || []) {
+      if (message.kind !== "tool_call") continue;
+      const kind = conversationToolLabel(conversationPart(message)).kind;
+      counts.set(kind, (counts.get(kind) || 0) + 1);
+    }
+    more = `<section class="convo-side-section"><h3>Tools used</h3>${
+      counts.size
+        ? `<ul class="convo-tools-used">${[...counts]
+            .map(([kind, count]) => `<li><span>${escapeHTML(kind)}</span><strong>${count}</strong></li>`)
+            .join("")}</ul>`
+        : `<p class="muted">None.</p>`
+    }</section>`;
+  }
+  return `
+    <aside class="convo-side">
+      <section class="convo-side-section">
+        <h3>Session</h3>
+        <dl class="convo-facts">${facts
+          .map(([label, value]) => `<div><dt>${escapeHTML(label)}</dt><dd>${escapeHTML(value)}</dd></div>`)
+          .join("")}</dl>
+      </section>
+      ${more}
+    </aside>
+  `;
+}
+
+// meetingParticipant reads a participant as the app names one: "Name <email>", a name or an email.
+function meetingParticipant(entry) {
+  const text = String(entry || "").trim();
+  const match = /^(.*?)\s*<([^<>]+)>$/.exec(text);
+  if (match) return { name: match[1].trim() || match[2], email: match[1].trim() ? match[2] : "" };
+  return { name: text, email: "" };
+}
+
+function meetingInitials(name) {
+  const words = String(name).replace(/@.*$/, "").split(/[\s._-]+/).filter(Boolean);
+  if (words.length === 0) return "?";
+  return (words.length > 1 ? words[0][0] + words[words.length - 1][0] : words[0].slice(0, 2)).toUpperCase();
+}
+
+function meetingCardHTML(meeting) {
+  const note = `<p class="meeting-note">Transcripts and notes are never recorded, only the questions asked and their answers.</p>`;
+  if (!meeting) {
+    return `<section class="meeting-card"><span class="meeting-label">Meeting</span><p class="muted">The app did not say which meeting these questions were about.</p>${note}</section>`;
+  }
+  const people = (meeting.participants || []).map(meetingParticipant);
+  const id = meeting.id || "";
+  return `
+    <section class="meeting-card">
+      <span class="meeting-label">Meeting</span>
+      <h3>${escapeHTML(meeting.title || "Untitled meeting")}</h3>
+      ${meeting.start ? `<p class="meeting-start">${escapeHTML(meeting.start)}</p>` : ""}
+      ${id ? `<p class="muted mono meeting-doc" title="${escapeHTML(id)}">document ${escapeHTML(conversationClip(id, 9))}</p>` : ""}
+      ${
+        people.length
+          ? `<span class="meeting-label">Participants</span>
+            <ul class="meeting-people">${people
+              .map(
+                (person) => `<li>
+                  <span class="meeting-avatar" aria-hidden="true">${escapeHTML(meetingInitials(person.name))}</span>
+                  <span class="meeting-person"><strong>${escapeHTML(person.name)}</strong>${
+                    person.email ? `<span class="muted">${escapeHTML(person.email)}</span>` : ""
+                  }</span>
+                </li>`,
+              )
+              .join("")}</ul>`
+          : ""
+      }
+      ${note}
+    </section>
+  `;
+}
+
+function meetingViewHTML(data) {
+  const meeting = data.trace?.meeting || null;
+  const turns = conversationTurns(data.messages).filter((turn) => turn.prompt);
+  const questions = turns.length
+    ? turns
+        .map((turn) => {
+          const asked = turn.prompt.meeting;
+          const elsewhere = asked && asked.id && meeting && asked.id !== meeting.id;
+          const answer = turn.replies
+            .filter((message) => message.kind === "assistant_text")
+            .map((message) => message.text)
+            .join("\n\n");
+          return `
+            <article class="meeting-question">
+              <div class="meeting-question-time">${escapeHTML(conversationTime(turn.prompt.timestamp))}</div>
+              <div class="meeting-question-body">
+                <span class="meeting-label">Question</span>
+                ${conversationText(turn.prompt.text)}
+                ${elsewhere ? `<p class="muted">About ${escapeHTML(asked.title || asked.id)}</p>` : ""}
+                <span class="meeting-label">Answer</span>
+                ${turn.replies.filter((message) => message.kind === "thinking").map(conversationReasoning).join("")}
+                ${answer ? conversationText(answer) : `<p class="muted">No answer recorded.</p>`}
+              </div>
+            </article>
+          `;
+        })
+        .join("")
+    : `<p class="muted">No questions were recorded in this session.</p>`;
+  const title = meeting?.title ? `Questions about ${meeting.title}` : data.trace?.title;
+  const header = conversationHeaderHTML(data, title, conversationCount(turns.length, "question", "questions"));
+  return `${header}<div class="convo-layout"><div class="convo-main">${meetingCardHTML(meeting)}<h3 class="convo-section-title">Questions asked</h3>${questions}</div>${conversationSideHTML(data, "meeting")}</div>`;
 }
 
 if (isDetectionsPage) {

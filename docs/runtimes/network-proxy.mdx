@@ -142,7 +142,7 @@ flowchart LR
   <Step title="Send a test chat and find it">
     Send a short message in each app you chose: the Claude desktop app, claude.ai or chatgpt.com in a browser, or a question in a Granola meeting's chat. Within a few seconds of each reply, the turn is in the runtime log:
 
-    - **Local dashboard.** Run `beacon endpoint dashboard`. The chats are listed as sessions of **Claude Desktop**, **Claude Web**, **ChatGPT Web** and **Granola**.
+    - **Local dashboard.** Run `beacon endpoint dashboard`. The chats are listed as sessions of **Claude Desktop**, **Claude Web**, **ChatGPT Web** and **Granola**. A chat opens on its [conversation](/cli/dashboard#conversation-and-meeting-views), and a Granola session on the meeting and the questions asked about it.
     - **Command line.** The events of each turn carry `harness.collection_method` `proxy`:
 
       ```bash

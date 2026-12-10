@@ -1,0 +1,129 @@
+{
+  "description": "Granola through beacon-netd: two questions about one meeting, every event carrying the meeting block; the meeting view. The transcript and notes are never in an event.",
+  "meeting": {
+    "id": "283bd143-5f0e-4c1a-9a57-0d1e2f3a4b5c",
+    "title": "Weekly planning",
+    "start": "Tuesday, December 8, 2026 3:05 PM",
+    "participants": [
+      "Pat Lee <pat@example.com>",
+      "Sam Roe <sam@example.com>"
+    ]
+  },
+  "messages": [
+    {
+      "id": "cec459c8-501a-5ac5-997f-975046197f18",
+      "role": "user",
+      "kind": "prompt",
+      "order": 1,
+      "timestamp": "2026-12-09T18:10:00Z",
+      "model": "gpt-6-sol",
+      "text": "What did we decide about the launch date?",
+      "parts": [
+        {
+          "type": "text",
+          "order": 1,
+          "content": {
+            "text": "What did we decide about the launch date?"
+          }
+        }
+      ],
+      "meeting": {
+        "id": "283bd143-5f0e-4c1a-9a57-0d1e2f3a4b5c",
+        "title": "Weekly planning",
+        "start": "Tuesday, December 8, 2026 3:05 PM",
+        "participants": [
+          "Pat Lee <pat@example.com>",
+          "Sam Roe <sam@example.com>"
+        ]
+      }
+    },
+    {
+      "id": "28dd736b-f2fe-5e9d-aeee-9fb96165ec54",
+      "role": "assistant",
+      "kind": "thinking",
+      "order": 2,
+      "timestamp": "2026-12-09T18:10:08Z",
+      "model": "gpt-6-sol",
+      "text": "Reading the decisions section.",
+      "parts": [
+        {
+          "type": "thinking",
+          "order": 1,
+          "content": {
+            "text": "Reading the decisions section."
+          }
+        }
+      ]
+    },
+    {
+      "id": "749989fc-fe70-506f-aa69-5d39f4799e7c",
+      "role": "assistant",
+      "kind": "assistant_text",
+      "order": 3,
+      "timestamp": "2026-12-09T18:10:08Z",
+      "model": "gpt-6-sol",
+      "text": "You agreed to launch on January 14, after the security review.",
+      "parts": [
+        {
+          "type": "text",
+          "order": 1,
+          "content": {
+            "text": "You agreed to launch on January 14, after the security review."
+          }
+        }
+      ]
+    },
+    {
+      "id": "90cae687-fe38-588d-bd0c-9272b4b19544",
+      "role": "user",
+      "kind": "prompt",
+      "order": 4,
+      "timestamp": "2026-12-09T18:12:00Z",
+      "model": "gpt-6-sol",
+      "text": "Who owns the follow-up email?",
+      "parts": [
+        {
+          "type": "text",
+          "order": 1,
+          "content": {
+            "text": "Who owns the follow-up email?"
+          }
+        }
+      ],
+      "meeting": {
+        "id": "283bd143-5f0e-4c1a-9a57-0d1e2f3a4b5c",
+        "title": "Weekly planning",
+        "start": "Tuesday, December 8, 2026 3:05 PM",
+        "participants": [
+          "Pat Lee <pat@example.com>",
+          "Sam Roe <sam@example.com>"
+        ]
+      }
+    },
+    {
+      "id": "108d94da-99e9-52dc-bb9c-8f450014512e",
+      "role": "assistant",
+      "kind": "assistant_text",
+      "order": 5,
+      "timestamp": "2026-12-09T18:12:05Z",
+      "model": "gpt-6-sol",
+      "text": "Pat said they would send it by Friday.",
+      "parts": [
+        {
+          "type": "text",
+          "order": 1,
+          "content": {
+            "text": "Pat said they would send it by Friday."
+          }
+        }
+      ]
+    }
+  ],
+  "events": [
+    {"content":{"bytes":41,"hash":"12acf5886bb9d1f42d6507e0afd967ead38dc801f902864801e931e7e1b457a4","included":true,"retention":"full"},"endpoint":{"hostname":"example-mac","os":"darwin"},"event":{"action":"prompt.submitted","category":"prompt","fidelity":"observed","id":"cec459c8-501a-5ac5-997f-975046197f18","kind":"agent_runtime"},"gen_ai":{"conversation":{"id":"thread-1"},"input":{"messages":[{"parts":[{"content":"What did we decide about the launch date?","type":"text"}],"role":"user"}]},"provider":{"name":"granola"},"request":{"model":"gpt-6-sol"}},"harness":{"collection_method":"proxy","executable_path":"/Applications/Granola.app/Contents/Frameworks/Granola Helper.app/Contents/MacOS/Granola Helper","name":"granola"},"meeting":{"id":"283bd143-5f0e-4c1a-9a57-0d1e2f3a4b5c","participants":["Pat Lee <pat@example.com>","Sam Roe <sam@example.com>"],"start":"Tuesday, December 8, 2026 3:05 PM","title":"Weekly planning"},"message":"granola prompt.submitted","model":"gpt-6-sol","product":"endpoint-agent","prompt":{"id":"answer-1","text":"What did we decide about the launch date?"},"raw":{"proxy":{"host":"stream.api.granola.ai","pid":6262}},"schema_version":"1.0","sequence":1,"session":{"id":"thread-1"},"severity":"info","timestamp":"2026-12-09T18:10:00.000000000Z","user":{"name":"alex","uid":"501"},"vendor":"beacon"},
+    {"endpoint":{"hostname":"example-mac","os":"darwin"},"event":{"action":"agent.reasoning","category":"session","fidelity":"observed","id":"28dd736b-f2fe-5e9d-aeee-9fb96165ec54","kind":"agent_runtime"},"gen_ai":{"conversation":{"id":"thread-1"},"output":{"messages":[{"parts":[{"content":"Reading the decisions section.","type":"reasoning"}],"role":"assistant"}]},"provider":{"name":"granola"},"request":{"model":"gpt-6-sol"}},"harness":{"collection_method":"proxy","executable_path":"/Applications/Granola.app/Contents/Frameworks/Granola Helper.app/Contents/MacOS/Granola Helper","name":"granola"},"meeting":{"id":"283bd143-5f0e-4c1a-9a57-0d1e2f3a4b5c","participants":["Pat Lee <pat@example.com>","Sam Roe <sam@example.com>"],"start":"Tuesday, December 8, 2026 3:05 PM","title":"Weekly planning"},"message":"granola agent.reasoning","model":"gpt-6-sol","product":"endpoint-agent","prompt":{"id":"answer-1"},"raw":{"proxy":{"host":"stream.api.granola.ai","pid":6262}},"schema_version":"1.0","sequence":2,"session":{"id":"thread-1"},"severity":"info","timestamp":"2026-12-09T18:10:08.000000000Z","user":{"name":"alex","uid":"501"},"vendor":"beacon"},
+    {"endpoint":{"hostname":"example-mac","os":"darwin"},"event":{"action":"agent.response.completed","category":"agent","fidelity":"observed","id":"749989fc-fe70-506f-aa69-5d39f4799e7c","kind":"agent_runtime"},"gen_ai":{"conversation":{"id":"thread-1"},"output":{"messages":[{"parts":[{"content":"You agreed to launch on January 14, after the security review.","type":"text"}],"role":"assistant"}]},"provider":{"name":"granola"},"request":{"model":"gpt-6-sol"},"response":{"id":"answer-1","model":"gpt-6-sol"}},"harness":{"collection_method":"proxy","executable_path":"/Applications/Granola.app/Contents/Frameworks/Granola Helper.app/Contents/MacOS/Granola Helper","name":"granola"},"meeting":{"id":"283bd143-5f0e-4c1a-9a57-0d1e2f3a4b5c","participants":["Pat Lee <pat@example.com>","Sam Roe <sam@example.com>"],"start":"Tuesday, December 8, 2026 3:05 PM","title":"Weekly planning"},"message":"granola agent.response.completed","model":"gpt-6-sol","product":"endpoint-agent","prompt":{"id":"answer-1"},"raw":{"proxy":{"host":"stream.api.granola.ai","pid":6262}},"schema_version":"1.0","sequence":3,"session":{"id":"thread-1"},"severity":"info","timestamp":"2026-12-09T18:10:08.000000000Z","user":{"name":"alex","uid":"501"},"vendor":"beacon"},
+    {"content":{"bytes":29,"hash":"cccc14f8b4c4c3be279ae13754c4ff8903a9384e38d32108a9ad56589bbbfcf0","included":true,"retention":"full"},"endpoint":{"hostname":"example-mac","os":"darwin"},"event":{"action":"prompt.submitted","category":"prompt","fidelity":"observed","id":"90cae687-fe38-588d-bd0c-9272b4b19544","kind":"agent_runtime"},"gen_ai":{"conversation":{"id":"thread-1"},"input":{"messages":[{"parts":[{"content":"Who owns the follow-up email?","type":"text"}],"role":"user"}]},"provider":{"name":"granola"},"request":{"model":"gpt-6-sol"}},"harness":{"collection_method":"proxy","executable_path":"/Applications/Granola.app/Contents/Frameworks/Granola Helper.app/Contents/MacOS/Granola Helper","name":"granola"},"meeting":{"id":"283bd143-5f0e-4c1a-9a57-0d1e2f3a4b5c","participants":["Pat Lee <pat@example.com>","Sam Roe <sam@example.com>"],"start":"Tuesday, December 8, 2026 3:05 PM","title":"Weekly planning"},"message":"granola prompt.submitted","model":"gpt-6-sol","product":"endpoint-agent","prompt":{"id":"answer-2","text":"Who owns the follow-up email?"},"raw":{"proxy":{"host":"stream.api.granola.ai","pid":6262}},"schema_version":"1.0","sequence":4,"session":{"id":"thread-1"},"severity":"info","timestamp":"2026-12-09T18:12:00.000000000Z","user":{"name":"alex","uid":"501"},"vendor":"beacon"},
+    {"endpoint":{"hostname":"example-mac","os":"darwin"},"event":{"action":"agent.response.completed","category":"agent","fidelity":"observed","id":"108d94da-99e9-52dc-bb9c-8f450014512e","kind":"agent_runtime"},"gen_ai":{"conversation":{"id":"thread-1"},"output":{"messages":[{"parts":[{"content":"Pat said they would send it by Friday.","type":"text"}],"role":"assistant"}]},"provider":{"name":"granola"},"request":{"model":"gpt-6-sol"},"response":{"id":"answer-2","model":"gpt-6-sol"}},"harness":{"collection_method":"proxy","executable_path":"/Applications/Granola.app/Contents/Frameworks/Granola Helper.app/Contents/MacOS/Granola Helper","name":"granola"},"meeting":{"id":"283bd143-5f0e-4c1a-9a57-0d1e2f3a4b5c","participants":["Pat Lee <pat@example.com>","Sam Roe <sam@example.com>"],"start":"Tuesday, December 8, 2026 3:05 PM","title":"Weekly planning"},"message":"granola agent.response.completed","model":"gpt-6-sol","product":"endpoint-agent","prompt":{"id":"answer-2"},"raw":{"proxy":{"host":"stream.api.granola.ai","pid":6262}},"schema_version":"1.0","sequence":5,"session":{"id":"thread-1"},"severity":"info","timestamp":"2026-12-09T18:12:05.000000000Z","user":{"name":"alex","uid":"501"},"vendor":"beacon"}
+  ]
+}
