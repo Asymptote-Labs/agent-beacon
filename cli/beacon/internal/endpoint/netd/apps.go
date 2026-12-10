@@ -29,7 +29,7 @@ var Apps = []App{
 		Hosts:   []string{"claude.ai"}, Default: true,
 	},
 	{
-		Name: "chatgpt", Title: "ChatGPT: chatgpt.com in a browser",
+		Name: "chatgpt", Title: "ChatGPT: the desktop app and chatgpt.com in a browser",
 		Records: "prompts, reasoning summaries, web searches, replies",
 		Hosts:   []string{"chatgpt.com"}, Default: true,
 	},

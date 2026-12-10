@@ -92,7 +92,7 @@ func TestHarnessSpellingsConvergeOnCanonicalNames(t *testing.T) {
 // OTLP carries and, for the desktop app, the raw one a rollout's session_meta carries.
 func TestCodexSurfaceNamesOnlyTheDesktopAppDesktop(t *testing.T) {
 	for want, originators := range map[string][]string{
-		"codex_desktop": {"Codex_Desktop", "Codex Desktop", "codex_desktop", "codex-desktop"},
+		"codex_desktop": {"Codex_Desktop", "Codex Desktop", "codex_desktop", "codex-desktop", "Codex", " codex "},
 		"codex_cli": {"codex-tui", "codex_exec", "codex_cli_rs", "codex-cli", "codex_vscode", "codex_sdk_ts",
 			"codex_mcp_server", "codex-app-server-sdk", "other", "", "orca_desktop", " Orca_Desktop "},
 	} {

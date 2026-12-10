@@ -5,7 +5,7 @@ conversations desktop AI apps (Claude desktop, Granola, and AI chat sites in any
 with their servers, for apps that offer Beacon no hooks, plugin or session store to read.
 
 It reads Claude chats, from the Claude desktop app and from claude.ai in a browser, and ChatGPT
-chats on chatgpt.com in a browser, and writes Beacon events. Installed, it runs as a root launchd daemon from a settings file and appends to
+chats, from the ChatGPT desktop app and from chatgpt.com in a browser, and writes Beacon events. Installed, it runs as a root launchd daemon from a settings file and appends to
 Beacon's runtime log; run by hand, it is a development build that writes events to a file or
 stdout.
 
