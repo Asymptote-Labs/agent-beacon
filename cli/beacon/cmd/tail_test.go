@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 func TestFollowTailPrintsAppendsAndFollowsRotation(t *testing.T) {
@@ -279,6 +280,190 @@ func TestTailContentIsOptIn(t *testing.T) {
 	}
 	if got := tailSummary(event, true); !strings.Contains(got, "secret prompt text") {
 		t.Fatalf("prompt missing with --content: %q", got)
+	}
+}
+
+// Harnesses write replies as agent.message (most), assistant.message, agent.response or
+// agent.response.completed. --content shows the retained reply text for all of them and never the
+// event's message, which is a label.
+func TestTailContentShowsEveryHarnessReply(t *testing.T) {
+	for _, action := range []string{"agent.message", "assistant.message", "agent.response", "agent.response.completed"} {
+		event := tailTestEvent(action, "claude_code", action)
+		event.Event.Category = "agent"
+		event.Message = "Claude Code assistant message"
+		event.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages("the answer is 42")}}
+		if got := tailSummary(event, true); got != "response  the answer is 42" {
+			t.Fatalf("%s with --content = %q, want the reply text", action, got)
+		}
+		if got := tailSummary(event, false); got != action {
+			t.Fatalf("%s without --content = %q, want the action only", action, got)
+		}
+	}
+	// OpenCode's end of turn carries no reply text, only a label, which is never shown as one.
+	done := tailTestEvent("done", "opencode", "agent.response.completed")
+	done.Event.Category = "session"
+	done.Message = "OpenCode assistant response completed"
+	if got := tailSummary(done, true); got != "agent.response.completed" {
+		t.Fatalf("turn end with --content = %q, want the action, not the label", got)
+	}
+}
+
+// --harness takes the install name (claude, codex) as well as the recorded one, as the other
+// harness filters do.
+func TestTailHarnessFilterNormalizesNames(t *testing.T) {
+	event := tailTestEvent("h", "claude_code", "tool.completed")
+	for _, flag := range []string{"claude", "claude_code", "Claude-Code"} {
+		if !tailMatches(event, tailOptions{harness: asymptoteobserve.NormalizeHarnessName(flag)}) {
+			t.Fatalf("--harness %s did not match a claude_code event", flag)
+		}
+	}
+	if tailMatches(event, tailOptions{harness: asymptoteobserve.NormalizeHarnessName("codex")}) {
+		t.Fatal("--harness codex matched a claude_code event")
+	}
+}
+
+// --project/--cwd accepts . and relative or trailing-slash paths, resolved like beacon share --cwd,
+// and still a bare project name.
+func TestTailProjectFilterResolvesPaths(t *testing.T) {
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := tailTestEvent("p", "codex_cli", "file.modified")
+	event.Session.WorkingDirectory = wd
+	for _, flag := range []string{".", wd + string(os.PathSeparator), "../" + filepath.Base(wd), filepath.Base(wd)} {
+		want, err := tailProjectFilter(flag)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !tailProjectMatches(event, want) {
+			t.Fatalf("--project %q (resolved %q) did not match cwd %q", flag, want, wd)
+		}
+	}
+	other, _ := tailProjectFilter(filepath.Join(wd, "elsewhere"))
+	if tailProjectMatches(event, other) {
+		t.Fatal("a different directory matched")
+	}
+}
+
+// Ctrl-C cancels ctx; a replay or first read stops at the next line instead of running to the end.
+func TestTailScanStopsWhenCanceled(t *testing.T) {
+	var lines bytes.Buffer
+	file, err := os.CreateTemp(t.TempDir(), "runtime-*.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	encodeTailEvents(t, file, tailTestEvent("a", "claude_code", "tool.completed"), tailTestEvent("b", "claude_code", "tool.completed"))
+	_ = file.Close()
+	data, _ := os.ReadFile(file.Name())
+	lines.Write(data)
+	ctx, cancel := context.WithCancel(context.Background())
+	seen := 0
+	err = scanTailLines(ctx, &lines, func(tailRecord) error { seen++; cancel(); return nil })
+	if seen != 1 || err == nil {
+		t.Fatalf("read %d events after cancel, err %v; want 1 and the context error", seen, err)
+	}
+}
+
+func TestRenderTailLineKeepsApprovalHighlightAfterHarness(t *testing.T) {
+	event := tailTestEvent("approval", "claude_code", "approval.requested")
+	event.Command = &schema.CommandInfo{Command: "rm -rf build"}
+	got := renderTailLine(event, tailOptions{color: true})
+	_, after, ok := strings.Cut(got, "claude_code"+resetColor)
+	if !ok || !strings.HasPrefix(after, boldColor+beaconOrange) {
+		t.Fatalf("highlight not restored after the harness field: %q", got)
+	}
+}
+
+// Lines the writer appends to the old file between tail's last read and the rename are read from
+// the held file before tail moves to the new one.
+func TestFollowTailReadsTheOldFileOnceMoreOnRotation(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	writeTailEvents(t, logPath, tailTestEvent("old", "claude_code", "tool.completed"))
+	late := tailTestEvent("late", "claude_code", "command.executed")
+	late.Command = &schema.CommandInfo{Command: "echo late-line"}
+	fresh := tailTestEvent("fresh", "claude_code", "command.executed")
+	fresh.Command = &schema.CommandInfo{Command: "echo fresh-line"}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rotated := false
+	afterRead := func() {
+		if rotated {
+			return
+		}
+		rotated = true
+		// Appended and rotated after tail's read and before its rotation check.
+		appendTailEvents(t, logPath, late)
+		if err := os.Rename(logPath, logPath+".1"); err != nil {
+			t.Fatal(err)
+		}
+		writeTailEvents(t, logPath, fresh)
+	}
+	step := 0
+	wait := func(context.Context, time.Duration) error {
+		step++
+		if step == 3 {
+			cancel()
+			return context.Canceled
+		}
+		return nil
+	}
+	var out bytes.Buffer
+	if err := followTail(ctx, &out, tailOptions{path: logPath, wait: wait, afterRead: afterRead, pollInterval: time.Nanosecond}); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"late-line", "fresh-line"} {
+		if !strings.Contains(out.String(), want) {
+			t.Fatalf("output missing %q:\n%s", want, out.String())
+		}
+	}
+}
+
+// Restricting or sharing a system log swaps in a same-content copy; tail carries on from where it
+// was rather than printing the log again.
+func TestFollowTailContinuesThroughASameContentCopy(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "runtime.jsonl")
+	first := tailTestEvent("first", "claude_code", "command.executed")
+	first.Command = &schema.CommandInfo{Command: "echo first-line"}
+	writeTailEvents(t, logPath, first)
+	after := tailTestEvent("after", "claude_code", "command.executed")
+	after.Command = &schema.CommandInfo{Command: "echo after-line"}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	step := 0
+	wait := func(context.Context, time.Duration) error {
+		step++
+		switch step {
+		case 1:
+			data, err := os.ReadFile(logPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			copyPath := filepath.Join(dir, "copy.jsonl")
+			if err := os.WriteFile(copyPath, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(copyPath, logPath); err != nil {
+				t.Fatal(err)
+			}
+		case 2:
+			appendTailEvents(t, logPath, after)
+		case 4:
+			cancel()
+			return context.Canceled
+		}
+		return nil
+	}
+	var out bytes.Buffer
+	if err := followTail(ctx, &out, tailOptions{path: logPath, since: time.Unix(0, 0), wait: wait, pollInterval: time.Nanosecond}); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Count(out.String(), "first-line"); got != 1 {
+		t.Fatalf("first event printed %d times, want once:\n%s", got, out.String())
+	}
+	if !strings.Contains(out.String(), "after-line") {
+		t.Fatalf("event appended to the copy missing:\n%s", out.String())
 	}
 }
 

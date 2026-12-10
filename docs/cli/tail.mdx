@@ -23,10 +23,11 @@ beacon tail --since 10m
 
 ## Filter the feed
 
-Filters can be combined. `--action` accepts a glob, and `--cwd` is an alias for `--project`.
+Filters can be combined. `--action` accepts a glob, and `--cwd` is an alias for `--project`. `--harness` takes the recorded name (`claude_code`) or the install name (`claude`). `--project` takes a project name or a directory; a relative path such as `.` is resolved from the current directory.
 
 ```bash
-beacon tail --harness claude_code --project agent-beacon
+beacon tail --harness claude --project agent-beacon
+beacon tail --cwd .
 beacon tail --session session-123 --action 'command.*'
 beacon tail --failures
 ```
@@ -35,7 +36,9 @@ beacon tail --failures
 
 ## Content privacy
 
-Prompt and response text is hidden by default. This keeps the ordinary feed suitable for screen sharing. Pass `--content` only when you want the first 80 characters of prompt submissions and completed responses.
+Prompt and response text is hidden from the line output by default. This keeps the ordinary feed suitable for screen sharing. Pass `--content` only when you want the first 80 characters of prompt submissions and agent replies.
+
+`--json` is different: it writes each raw event, which includes the full prompt and response text, whether or not `--content` is passed. Don't show `--json` output on a shared screen.
 
 ```bash
 beacon tail --content
@@ -43,7 +46,7 @@ beacon tail --content
 
 ## JSON output
 
-`--json` writes each matching raw event as one JSON line and disables terminal colors.
+`--json` writes each matching raw event as one JSON line, prompt and response text included, and disables terminal colors.
 
 ```bash
 beacon tail --json --action 'tool.*' | jq -c '{time: .timestamp, action: .event.action}'
@@ -58,14 +61,14 @@ An account reading a system log configured with restricted access must belong to
 | Flag | Description |
 |------|-------------|
 | `--since <time>` | Replay events since a duration such as `10m`, a date, or an RFC3339 timestamp |
-| `--harness <name>` | Only show one harness |
-| `--project <name-or-path>` | Only show a project name or working directory |
+| `--harness <name>` | Only show one harness, by recorded or install name |
+| `--project <name-or-path>` | Only show a project name or working directory (relative paths resolve from the current directory) |
 | `--cwd <name-or-path>` | Alias for `--project` |
 | `--session <id>` | Only show one session id |
 | `--action <glob>` | Only show actions matching a glob such as `command.*` |
 | `--failures` | Only show failed tools, non-zero commands, and denied approvals |
-| `--content` | Include prompt and response excerpts; off by default |
-| `--json` | Print each raw event as one JSON line |
+| `--content` | Include prompt and response excerpts in the line output; off by default |
+| `--json` | Print each raw event as one JSON line, including prompt and response text |
 | `--user` | Use per-user endpoint paths. Enabled by default |
 | `--system` | Use system endpoint paths |
 | `--log-path <path>` | Read an explicit runtime JSONL path |

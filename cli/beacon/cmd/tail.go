@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/signal"
 	"path"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -64,6 +65,8 @@ type tailOptions struct {
 	pollInterval time.Duration
 	wait         func(context.Context, time.Duration) error
 	beforeReplay func()
+	// afterRead runs between a read and the rotation check, where a writer can append and rotate.
+	afterRead func()
 }
 
 type tailRecord struct {
@@ -86,13 +89,17 @@ func runTail(cmd *cobra.Command, args []string) error {
 	if runtimeLog.Warning != "" {
 		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", runtimeLog.Warning)
 	}
+	project, err := tailProjectFilter(tailOpts.project)
+	if err != nil {
+		return err
+	}
 	ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt)
 	defer stop()
 	opts := tailOptions{
 		path:         runtimeLog.EffectiveLogPath,
 		since:        since,
-		harness:      strings.TrimSpace(tailOpts.harness),
-		project:      strings.TrimSpace(tailOpts.project),
+		harness:      asymptoteobserve.NormalizeHarnessName(tailOpts.harness),
+		project:      project,
 		session:      strings.TrimSpace(tailOpts.session),
 		action:       strings.TrimSpace(tailOpts.action),
 		failures:     tailOpts.failures,
@@ -104,6 +111,21 @@ func runTail(cmd *cobra.Command, args []string) error {
 		wait:         tailPollWait,
 	}
 	return followTail(ctx, cmd.OutOrStdout(), opts)
+}
+
+// tailProjectFilter resolves a --project/--cwd value that looks like a path (it has a separator or
+// is . or ..) to a clean absolute directory, as `beacon share --cwd` does, so `.`, `../repo` and a
+// tab-completed trailing slash match. A bare name is kept and matched against project base names.
+func tailProjectFilter(value string) (string, error) {
+	value = strings.TrimSpace(value)
+	if value == "" || (value != "." && value != ".." && !strings.ContainsAny(value, `/\`)) {
+		return value, nil
+	}
+	abs, err := filepath.Abs(value)
+	if err != nil {
+		return "", fmt.Errorf("resolve --project %s: %w", value, err)
+	}
+	return filepath.Clean(abs), nil
 }
 
 func tailPollWait(ctx context.Context, interval time.Duration) error {
@@ -140,7 +162,10 @@ func followTail(ctx context.Context, out io.Writer, opts tailOptions) error {
 		if opts.beforeReplay != nil {
 			opts.beforeReplay()
 		}
-		if err := replayTail(out, opts, current, activeLimit); err != nil {
+		if err := replayTail(ctx, out, opts, current, activeLimit); err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
 			return tailReadError(opts.path, err)
 		}
 		// If the active log did not exist during replay, the first file that appears
@@ -167,16 +192,40 @@ func followTail(ctx context.Context, out io.Writer, opts tailOptions) error {
 			current = opened
 		}
 		if current != nil {
-			if err := current.readNew(func(record tailRecord) error { return emitTail(out, opts, record) }); err != nil {
+			emit := func(record tailRecord) error { return emitTail(out, opts, record) }
+			if err := current.readNew(ctx, emit); err != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
 				return tailReadError(opts.path, err)
 			}
-			rotated, err := current.replaced(opts.path)
+			if opts.afterRead != nil {
+				opts.afterRead()
+			}
+			change, err := current.replaced(opts.path)
 			if err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return tailReadError(opts.path, err)
 			}
-			if rotated {
+			if change != tailFileSame {
+				// The writer may have appended to the old file after the read above and before the
+				// rename; nothing writes to it now, so one more read takes every remaining line.
+				if err := current.readNew(ctx, emit); err != nil {
+					if ctx.Err() != nil {
+						return nil
+					}
+					return tailReadError(opts.path, err)
+				}
+				offset, _ := current.file.Seek(0, io.SeekCurrent)
 				_ = current.file.Close()
 				current = nil
+				if change == tailFileCopied {
+					// Restricting or sharing a system log swaps in a copy with the same content:
+					// carry on from the same place instead of printing the whole log again.
+					current, err = openTailFileAt(opts.path, offset)
+					if err != nil && !errors.Is(err, fs.ErrNotExist) {
+						return tailReadError(opts.path, err)
+					}
+				}
 			}
 		}
 		if err := opts.wait(ctx, opts.pollInterval); err != nil {
@@ -195,7 +244,7 @@ func tailReadError(logPath string, err error) error {
 	return fmt.Errorf("read Beacon runtime log %s: %w", logPath, err)
 }
 
-func replayTail(out io.Writer, opts tailOptions, active *tailFile, activeLimit int64) error {
+func replayTail(ctx context.Context, out io.Writer, opts tailOptions, active *tailFile, activeLimit int64) error {
 	paths := writer.LocalViewLogPaths(opts.path)
 	var activeInfo fs.FileInfo
 	if active != nil {
@@ -206,7 +255,7 @@ func replayTail(out io.Writer, opts tailOptions, active *tailFile, activeLimit i
 		}
 	}
 	replay := func(reader io.Reader) error {
-		return scanTailLines(reader, func(record tailRecord) error {
+		return scanTailLines(ctx, reader, func(record tailRecord) error {
 			when, parseErr := asymptoteobserve.ParseTimestamp(record.event.Timestamp)
 			if parseErr != nil || when.Before(opts.since) {
 				return nil
@@ -279,6 +328,21 @@ func openTailFile(logPath string, end bool) (*tailFile, error) {
 	return &tailFile{file: file, head: head}, nil
 }
 
+// openTailFileAt opens the log at offset, or from the start when it is now shorter than that.
+func openTailFileAt(logPath string, offset int64) (*tailFile, error) {
+	opened, err := openTailFile(logPath, false)
+	if err != nil {
+		return nil, err
+	}
+	if info, err := opened.file.Stat(); err == nil && info.Size() >= offset {
+		if _, err := opened.file.Seek(offset, io.SeekStart); err != nil {
+			_ = opened.file.Close()
+			return nil, err
+		}
+	}
+	return opened, nil
+}
+
 // seekTailBoundary positions file after its last complete line. A writer can be between the JSON
 // bytes and newline when tail starts; beginning after that fragment would permanently lose it.
 func seekTailBoundary(file *os.File) (int64, error) {
@@ -308,13 +372,18 @@ func seekTailBoundary(file *os.File) (int64, error) {
 	return 0, err
 }
 
-func (t *tailFile) readNew(fn func(tailRecord) error) error {
-	return scanTailLines(t.file, fn)
+func (t *tailFile) readNew(ctx context.Context, fn func(tailRecord) error) error {
+	return scanTailLines(ctx, t.file, fn)
 }
 
-func scanTailLines(reader io.Reader, fn func(tailRecord) error) error {
+// scanTailLines stops at the first line after ctx is done, so Ctrl-C interrupts a long replay or
+// the first read of a large log rather than waiting for it to finish.
+func scanTailLines(ctx context.Context, reader io.Reader, fn func(tailRecord) error) error {
 	buffered := bufio.NewReader(reader)
 	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		line, err := buffered.ReadBytes('\n')
 		if err != nil {
 			if errors.Is(err, io.EOF) {
@@ -339,31 +408,48 @@ func scanTailLines(reader io.Reader, fn func(tailRecord) error) error {
 	}
 }
 
-func (t *tailFile) replaced(logPath string) (bool, error) {
+// tailFileChange is what replaced found at the log's path.
+type tailFileChange int
+
+const (
+	tailFileSame    tailFileChange = iota
+	tailFileRotated                // a new log: read it from the start
+	tailFileCopied                 // a same-content copy (access changed): read on from the same offset
+)
+
+func (t *tailFile) replaced(logPath string) (tailFileChange, error) {
 	file, err := openTailLogFile(logPath)
 	if err != nil {
-		return false, err
+		return tailFileSame, err
 	}
 	defer file.Close()
 	head, err := tailFileHead(file)
 	if err != nil {
-		return false, err
+		return tailFileSame, err
 	}
 	oldInfo, oldErr := t.file.Stat()
 	newInfo, newErr := file.Stat()
 	if oldErr != nil {
-		return false, oldErr
+		return tailFileSame, oldErr
 	}
 	if newErr != nil {
-		return false, newErr
+		return tailFileSame, newErr
 	}
-	if !os.SameFile(oldInfo, newInfo) || head != "" && t.head != "" && head != t.head {
-		return true, nil
+	if head != "" && t.head != "" && head != t.head {
+		return tailFileRotated, nil
+	}
+	if !os.SameFile(oldInfo, newInfo) {
+		// Rotation always starts a new, empty or different file. The same first line in a
+		// different file is the copy RestrictSystemLog (or sharing it again) swaps in.
+		if head != "" && head == t.head {
+			return tailFileCopied, nil
+		}
+		return tailFileRotated, nil
 	}
 	if t.head == "" {
 		t.head = head
 	}
-	return false, nil
+	return tailFileSame, nil
 }
 
 func tailFileHead(file *os.File) (string, error) {
@@ -397,7 +483,7 @@ func emitTail(out io.Writer, opts tailOptions, record tailRecord) error {
 }
 
 func tailMatches(event schema.Event, opts tailOptions) bool {
-	if opts.harness != "" && !strings.EqualFold(event.Harness.Name, opts.harness) {
+	if opts.harness != "" && !strings.EqualFold(asymptoteobserve.NormalizeHarnessName(event.Harness.Name), opts.harness) {
 		return false
 	}
 	if opts.project != "" && !tailProjectMatches(event, opts.project) {
@@ -438,12 +524,26 @@ func tailFailure(event schema.Event) bool {
 }
 
 func tailProjectMatches(event schema.Event, want string) bool {
+	wantPath := portableClean(want)
 	for _, candidate := range tailProjectCandidates(event) {
-		if strings.EqualFold(candidate, want) || strings.EqualFold(portableBase(candidate), want) {
+		if candidate == "" {
+			continue
+		}
+		if strings.EqualFold(portableClean(candidate), wantPath) || strings.EqualFold(portableBase(candidate), want) {
 			return true
 		}
 	}
 	return false
+}
+
+// portableClean is value as a clean forward-slash path, so a Windows path recorded with
+// backslashes or a trailing separator compares equal to the same directory written either way.
+func portableClean(value string) string {
+	value = strings.ReplaceAll(strings.TrimSpace(value), "\\", "/")
+	if value == "" {
+		return ""
+	}
+	return path.Clean(value)
 }
 
 func tailProjectCandidates(event schema.Event) []string {
@@ -484,9 +584,14 @@ func renderTailLine(event schema.Event, opts tailOptions) string {
 	harness := termLine(orDash(event.Harness.Name), 4096)
 	project := termLine(tailProject(event), 4096)
 	summary := termLine(tailSummary(event, opts.content), 4096)
+	highlight := opts.color && event.Event.Action == "approval.requested"
 	harnessField := harness
 	if opts.color {
 		harnessField = tailHarnessColor(harness) + harness + resetColor
+		if highlight {
+			// resetColor clears the whole style, so the highlight is put back for the rest of the line.
+			harnessField += boldColor + beaconOrange
+		}
 	}
 	line := when + " " + harnessField + " " + project + " " + summary
 	if opts.width > 0 {
@@ -497,7 +602,7 @@ func renderTailLine(event schema.Event, opts tailOptions) string {
 	if !opts.color {
 		return line
 	}
-	if event.Event.Action == "approval.requested" {
+	if highlight {
 		line = boldColor + beaconOrange + line + resetColor
 	}
 	return line
@@ -577,13 +682,14 @@ func tailSummary(event schema.Event, content bool) string {
 			return "prompt  " + termLine(text, 80)
 		}
 		return action
-	case action == "agent.response.completed":
+	case asymptoteobserve.TraceEventType(event) == "agent_message":
+		// Every harness's reply (agent.message, assistant.message, agent.response and OpenCode's
+		// agent.response.completed). The text is the retained output only, never the event's
+		// message, which is a label such as "OpenCode assistant response completed".
 		if content {
-			text := asymptoteobserve.RetainedOutputText(event.GenAI, asymptoteobserve.GenAIPartTypeText)
-			if text == "" {
-				text = event.Message
+			if text := asymptoteobserve.RetainedOutputText(event.GenAI, asymptoteobserve.GenAIPartTypeText); text != "" {
+				return "response  " + termLine(text, 80)
 			}
-			return "response  " + termLine(text, 80)
 		}
 		return action
 	default:
@@ -638,7 +744,7 @@ func init() {
 	tailCmd.Flags().StringVar(&tailOpts.session, "session", "", "Only show events from this session id")
 	tailCmd.Flags().StringVar(&tailOpts.action, "action", "", "Only show event actions matching this glob")
 	tailCmd.Flags().BoolVar(&tailOpts.failures, "failures", false, "Only show failed tools, non-zero commands, and denied approvals")
-	tailCmd.Flags().BoolVar(&tailOpts.content, "content", false, "Show prompt and response text (hidden by default)")
-	tailCmd.Flags().BoolVar(&tailOpts.jsonOutput, "json", false, "Output each raw event as one JSON line")
+	tailCmd.Flags().BoolVar(&tailOpts.content, "content", false, "Show prompt and response text in the line output (hidden by default; --json always includes it)")
+	tailCmd.Flags().BoolVar(&tailOpts.jsonOutput, "json", false, "Output each raw event as one JSON line, including prompt and response text")
 	rootCmd.AddCommand(tailCmd)
 }
