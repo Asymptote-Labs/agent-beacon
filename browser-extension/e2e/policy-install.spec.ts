@@ -27,10 +27,20 @@ const enabled = process.platform === 'linux' && process.env.POLICY_E2E === '1';
 test.skip(!enabled, 'needs Linux and POLICY_E2E=1: it writes browser machine policy under /etc');
 
 const dist = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'dist');
-// Which Chromium-family browser the policy targets: BROWSER_CHANNEL names the Playwright
-// channel (chromium, chrome, msedge, ...), the same variable the launch below reads.
-const channel = (process.env.BROWSER_CHANNEL ?? 'chromium').trim();
-const isEdge = /^msedge/.test(channel);
+// Which Chromium-family browser the policy targets, from the same resolveBrowserTarget the
+// launch below uses: BROWSER_EXECUTABLE wins over BROWSER_CHANNEL there. An arbitrary executable's
+// path does not say whether it is Edge, so this spec refuses BROWSER_EXECUTABLE rather than write
+// policy for one browser and launch another.
+if (enabled && process.env.BROWSER_EXECUTABLE?.trim()) {
+  throw new Error(
+    'e2e/policy-install.spec.ts does not support BROWSER_EXECUTABLE: set BROWSER_CHANNEL ' +
+      '(chromium, chrome or msedge) instead, so the policy is written for the browser that launches.',
+  );
+}
+// Only resolved when the spec runs: loading it must not fail the other specs over a
+// BROWSER_CHANNEL value this one would reject.
+const browserTarget = enabled ? resolveBrowserTarget(process.env) : undefined;
+const isEdge = /^msedge/.test(browserTarget?.launch.channel ?? '');
 // Chrome, Chromium and Chrome for Testing each read their own directory. Writing all three lets
 // the spec run in whichever BROWSER_CHANNEL is set; CI runs it in branded Chrome. Edge reads
 // only /etc/opt/edge/policies/managed.
@@ -196,7 +206,7 @@ test.beforeAll(async () => {
     .map((host) => `MAP ${host}:443 127.0.0.1:${replay.port}`)
     .join(', ');
   context = await chromium.launchPersistentContext(path.join(work, 'profile'), {
-    ...resolveBrowserTarget(process.env).launch,
+    ...browserTarget!.launch,
     headless: process.env.HEADED !== '1',
     ignoreHTTPSErrors: true,
     // Playwright turns off extensions and the background networking the extension updater runs
