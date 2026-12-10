@@ -235,4 +235,21 @@ describe('applyPatch', () => {
     applyPatch(doc, { op: 'replace', path: '/a/1', value: 1 });
     expect(doc).toEqual({ a: [1] });
   });
+
+  it('never writes through a prototype key', () => {
+    const doc = { a: {} };
+    const paths = [
+      '/__proto__/polluted',
+      '/constructor/prototype/polluted',
+      '/a/__proto__/polluted',
+      '/toString/polluted',
+      '/polluted/__proto__',
+    ];
+    for (const path of paths) {
+      applyPatch(doc, { op: 'add', path, value: true });
+    }
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    expect(Object.getPrototypeOf(doc.a)).toBe(Object.prototype);
+    expect(doc).toEqual({ a: {} });
+  });
 });

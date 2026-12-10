@@ -160,7 +160,11 @@ Choose the settings employees should not change. Any setting you push is shown a
 | `enabled` | boolean | Capture on (`true`) or off (`false`) | `true` |
 | `retention` | string | `full` keeps prompt and answer text, `redacted` keeps it with email addresses and token-like strings masked, `metadata` keeps no text, only counts, models, and IDs | `full` |
 | `endpoint` | string | The Beacon collector's OTLP logs URL. Only `127.0.0.1`, `localhost`, or `[::1]` are accepted | `http://127.0.0.1:4318/v1/logs` |
-| `sites` | object | `claude_web`, `chatgpt_web` and `perplexity_web`, each `true` or `false` | all `true` |
+| `sites` | object | `claude_web`, `chatgpt_web` and `perplexity_web`, each `true` or `false` | `claude_web` and `chatgpt_web` `true`; `perplexity_web` `true` without a policy and `false` under any policy that leaves it out |
+
+<Note>
+  Perplexity capture arrived in version 0.3.0. So that a fleet already under policy does not start capturing perplexity.ai when the extension updates, `perplexity_web` stays off and shows as managed until your policy sets it. To capture Perplexity chats, add `"perplexity_web": true` to `sites` and tell employees that perplexity.ai is now captured.
+</Note>
 
 The examples lock capture on with full retention.
 

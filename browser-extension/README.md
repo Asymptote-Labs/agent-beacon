@@ -212,7 +212,7 @@ apply to whatever the extension does send, but they are a safety net, not a cont
 Note that retained prompt text also appears verbatim under `raw.attributes` in the written event,
 which is consistent with how every other OTLP source is recorded.
 
-The extension reads only the chat streams on `claude.ai`, `chatgpt.com`, and `chat.openai.com`.
+The extension reads only the chat streams on `claude.ai`, `chatgpt.com`, `chat.openai.com`, and `www.perplexity.ai`.
 It has no access to other tabs, browsing history, or page content elsewhere, and it never writes
 files.
 

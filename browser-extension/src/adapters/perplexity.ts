@@ -232,6 +232,8 @@ function textOf(text: Json | undefined, chunks: Json | undefined): string {
     .join('');
 }
 
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
 /**
  * Applies one RFC 6902 operation (add, replace, remove; the others are not sent) to a copy-free
  * document and returns the document, which is new only when the path is "". A path that does
@@ -243,9 +245,15 @@ export function applyPatch(document: Json, patch: Patch): Json {
     .split('/')
     .slice(1)
     .map((key) => key.replace(/~1/g, '/').replace(/~0/g, '~'));
+  // A path through a prototype key would write onto a shared prototype, not the document.
+  if (keys.some((key) => UNSAFE_KEYS.has(key))) return document;
   let target: Json | undefined = document;
   for (const key of keys.slice(0, -1)) {
-    target = Array.isArray(target) ? target[Number(key)] : asObject(target)?.[key];
+    if (Array.isArray(target)) target = target[Number(key)];
+    else {
+      const object = asObject(target);
+      target = object && Object.hasOwn(object, key) ? object[key] : undefined;
+    }
     if (target === undefined) return document;
   }
   const last = keys[keys.length - 1];
