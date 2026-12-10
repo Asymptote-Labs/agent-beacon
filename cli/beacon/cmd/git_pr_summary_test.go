@@ -226,6 +226,14 @@ func TestGitPRSummaryFilePathNormalizesRelativeWindowsPath(t *testing.T) {
 }
 
 func TestGitPRSummaryFilePathUsesSessionDirectoryAndFiltersFileURIs(t *testing.T) {
+	fileURI := func(path string) string {
+		slashPath := filepath.ToSlash(path)
+		if !strings.HasPrefix(slashPath, "/") {
+			slashPath = "/" + slashPath
+		}
+		return "file://" + slashPath
+	}
+
 	root := t.TempDir()
 	repo := gitlink.Repo{Root: root}
 	sessionDir := filepath.Join(root, "nested")
@@ -233,11 +241,11 @@ func TestGitPRSummaryFilePathUsesSessionDirectoryAndFiltersFileURIs(t *testing.T
 	if got := gitPRSummaryFilePath(repo, `src\report.go`, session); got != "nested/src/report.go" {
 		t.Fatalf("session-relative path = %q", got)
 	}
-	inside := "file://" + filepath.ToSlash(filepath.Join(root, "inside.go"))
+	inside := fileURI(filepath.Join(root, "inside.go"))
 	if got := gitPRSummaryFilePath(repo, inside, session); got != "inside.go" {
 		t.Fatalf("inside file URI = %q", got)
 	}
-	outside := "file://" + filepath.ToSlash(filepath.Join(filepath.Dir(root), "private.go"))
+	outside := fileURI(filepath.Join(filepath.Dir(root), "private.go"))
 	if got := gitPRSummaryFilePath(repo, outside, session); got != "" {
 		t.Fatalf("outside file URI leaked as %q", got)
 	}
