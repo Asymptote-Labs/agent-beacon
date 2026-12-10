@@ -75,6 +75,14 @@ var memoryShowCmd = &cobra.Command{
 	RunE:         runMemoryShow,
 }
 
+var memoryRetireCmd = &cobra.Command{
+	Use:          "retire <memory-id>",
+	Short:        "Retire an approved memory that is wrong or obsolete, without naming a replacement",
+	Args:         cobra.ExactArgs(1),
+	SilenceUsage: true,
+	RunE:         runMemoryRetire,
+}
+
 var memoryEvaluationsCmd = &cobra.Command{
 	Use:   "evaluations",
 	Short: "Run and inspect local trace evaluations",
@@ -217,6 +225,7 @@ func init() {
 	rootCmd.AddCommand(memoryCmd)
 	memoryCmd.AddCommand(memoryListCmd)
 	memoryCmd.AddCommand(memoryShowCmd)
+	memoryCmd.AddCommand(memoryRetireCmd)
 	memoryCmd.AddCommand(memoryEvaluationsCmd)
 	memoryCmd.AddCommand(memoryCandidatesCmd)
 	memoryCmd.AddCommand(memorySkillsCmd)
@@ -233,7 +242,7 @@ func init() {
 	memorySkillsCmd.AddCommand(memorySkillsInstallCmd)
 	memorySkillsCmd.AddCommand(memorySkillsListCmd)
 
-	for _, c := range []*cobra.Command{memoryListCmd, memoryShowCmd, memoryEvaluationsRunCmd, memoryEvaluationsListCmd, memoryEvaluationsShowCmd, memoryCandidatesListCmd, memoryCandidatesShowCmd, memoryCandidatesCreateCmd, memoryCandidatesApproveCmd, memoryCandidatesRejectCmd, memoryCandidatesSupersedeCmd, memorySkillsPreviewCmd, memorySkillsInstallCmd, memorySkillsListCmd} {
+	for _, c := range []*cobra.Command{memoryListCmd, memoryShowCmd, memoryRetireCmd, memoryEvaluationsRunCmd, memoryEvaluationsListCmd, memoryEvaluationsShowCmd, memoryCandidatesListCmd, memoryCandidatesShowCmd, memoryCandidatesCreateCmd, memoryCandidatesApproveCmd, memoryCandidatesRejectCmd, memoryCandidatesSupersedeCmd, memorySkillsPreviewCmd, memorySkillsInstallCmd, memorySkillsListCmd} {
 		c.Flags().BoolVar(&memoryOpts.userMode, "user", true, "Use per-user endpoint paths")
 		c.Flags().BoolVar(&memoryOpts.systemMode, "system", false, "Use system endpoint paths")
 		c.Flags().StringVar(&memoryOpts.logPath, "log-path", "", "Runtime JSONL log path")
@@ -268,6 +277,7 @@ func init() {
 		c.Flags().StringVar(&memoryOpts.reason, "reason", "", "Review reason recorded with the candidate")
 	}
 	memoryCandidatesSupersedeCmd.Flags().StringVar(&memoryOpts.replacement, "replacement", "", "Approved memory ID that supersedes this candidate")
+	memoryRetireCmd.Flags().StringVar(&memoryOpts.reason, "reason", "", "Reason the memory was retired")
 	memorySkillsInstallCmd.Flags().BoolVar(&memoryOpts.force, "force", false, "Overwrite an existing generated skill")
 	memoryEvaluationsRunCmd.Flags().StringVar(&memoryOpts.harness, "harness", "", "Filter traces by harness")
 	memoryEvaluationsRunCmd.Flags().StringVar(&memoryOpts.traceID, "trace", "", "Evaluate a single trace ID")
@@ -321,6 +331,14 @@ func runMemoryShow(cmd *cobra.Command, args []string) error {
 	if memory.SupersededBy != "" {
 		return fmt.Errorf("memory %s was superseded by %s: run beacon memory show %s", memory.ID, memory.SupersededBy, memory.SupersededBy)
 	}
+	// A retired memory likewise fails, with --json too, so nothing reads an exit 0 as a lesson to
+	// apply; the error gives the reason it was taken out of use when one was recorded.
+	if memory.RetiredAt != "" {
+		if memory.RetiredReason != "" {
+			return fmt.Errorf("memory %s was retired: %s", memory.ID, memory.RetiredReason)
+		}
+		return fmt.Errorf("memory %s was retired", memory.ID)
+	}
 	if memoryOpts.jsonOutput {
 		return json.NewEncoder(cmd.OutOrStdout()).Encode(memory)
 	}
@@ -339,6 +357,22 @@ func runMemoryShow(cmd *cobra.Command, args []string) error {
 	}
 	if len(memory.Evidence) > 0 {
 		fmt.Fprintln(cmd.OutOrStdout())
+	}
+	return nil
+}
+
+func runMemoryRetire(cmd *cobra.Command, args []string) error {
+	memory, err := learning.RetireMemory(memoryStore(), args[0], memoryOpts.reason)
+	if err != nil {
+		return err
+	}
+	if memoryOpts.jsonOutput {
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(memory)
+	}
+	if memory.RetiredReason != "" {
+		fmt.Fprintf(cmd.OutOrStdout(), "Retired %s: %s\n", memory.ID, memory.RetiredReason)
+	} else {
+		fmt.Fprintf(cmd.OutOrStdout(), "Retired %s\n", memory.ID)
 	}
 	return nil
 }
@@ -672,6 +706,12 @@ func runMemorySkillsList(cmd *cobra.Command, args []string) error {
 			default:
 				fmt.Fprintf(&b, "  superseded by %s; run: %s, then remove %s\n", skill.SupersededBy,
 					memorySkillsReinstallCommand(skill.ReplacementCandidateID, projectPath), filepath.Dir(path))
+			}
+		case learning.SkillStatusRetired:
+			if skill.RetiredReason != "" {
+				fmt.Fprintf(&b, "  retired: %s; remove %s\n", skill.RetiredReason, filepath.Dir(path))
+			} else {
+				fmt.Fprintf(&b, "  retired; remove %s\n", filepath.Dir(path))
 			}
 		case learning.SkillStatusMissing:
 			b.WriteString("  not in this machine's memory store\n")

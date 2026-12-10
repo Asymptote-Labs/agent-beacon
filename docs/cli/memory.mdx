@@ -10,7 +10,7 @@ approved project memory.
 
 The commands are grouped by resource:
 
-- `beacon memory list|show` for approved memory
+- `beacon memory list|show|retire` for approved memory
 - `beacon memory evaluations run|list|show`
 - `beacon memory candidates list|show|create|approve|reject|supersede`
 - `beacon memory skills preview|install|list`
@@ -276,6 +276,19 @@ and `--page` count only matching memory.
 Superseded memory is not listed, and `memory show` on one exits non-zero with an error
 naming the memory that replaced it.
 
+Retire a memory that is simply wrong or obsolete and has no replacement:
+
+```bash
+beacon memory retire <memory-id> --reason "obsolete after the API changed"
+```
+
+A retired memory is kept for history but, like a superseded one, is left out of `memory list`,
+search, and the MCP memory tools, and `memory skills install` refuses it. A skill already installed
+from it is listed by `memory skills list` as `retired`, with the directory to remove. It also
+cannot be named as the replacement when superseding another memory. `memory show` on it exits non-zero
+and names the reason it was retired. Retiring a memory that is already retired keeps its original
+retirement time and records the new reason.
+
 ## Install Agent Skills
 
 Preview the skill content without writing:
@@ -328,6 +341,7 @@ with its path, memory ID, and a status:
 | `current` | Re-rendering the memory gives the installed file |
 | `stale` | The memory exists but the file differs, because the memory or the file changed after the install. The printed `skills install --force` command rewrites it, replacing any hand edits; it names the project and memory store the list read. A skill whose directory is not the one `skills install` writes (renamed, or a slug that changed) is also `stale`, and the hint says to remove that directory first, since reinstalling would add a second copy |
 | `superseded` | The memory was superseded. The replacement memory is named, with the `skills install` command for the memory now in effect and, when it installs to another directory, the old directory to remove |
+| `retired` | The memory was retired with no replacement. The reason is shown when one was recorded, with the skill's directory to remove |
 | `missing` | The memory is not in this machine's store, such as a skill a teammate installed |
 
 Skills without `beacon_memory_id` are not Beacon's and are skipped. `skills list` only

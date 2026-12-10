@@ -20,7 +20,7 @@ import (
 
 const (
 	storeFile          = "memory.db"
-	storeSchemaVersion = 1
+	storeSchemaVersion = 2
 )
 
 type Store struct {
@@ -183,6 +183,7 @@ func ensureSchema(db *sql.DB) error {
 			created_at TEXT NOT NULL,
 			updated_at TEXT NOT NULL,
 			superseded_by TEXT,
+			retired_at TEXT,
 			memory_json TEXT NOT NULL
 		)`,
 		`CREATE INDEX IF NOT EXISTS memories_by_project_updated ON memories (project_id, updated_at DESC)`,
@@ -193,12 +194,59 @@ func ensureSchema(db *sql.DB) error {
 			return err
 		}
 	}
+	// Schema 2 added memories.retired_at, which a store created before it (user_version 1) lacks.
+	// The version was read without a lock, so another process may be adding the column at the same
+	// time, or may have added it and failed to record the version: ask the table, not the version,
+	// and accept a column that appeared while the ALTER was refused.
+	if version < 2 {
+		if err := addColumnIfMissing(db, "memories", "retired_at", "TEXT"); err != nil {
+			return err
+		}
+	}
 	if version != storeSchemaVersion {
 		if _, err := db.Exec(fmt.Sprintf(`PRAGMA user_version = %d`, storeSchemaVersion)); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func addColumnIfMissing(db *sql.DB, table, column, typ string) error {
+	if ok, err := hasColumn(db, table, column); err != nil || ok {
+		return err
+	}
+	_, alterErr := db.Exec(fmt.Sprintf(`ALTER TABLE %s ADD COLUMN %s %s`, table, column, typ))
+	if alterErr == nil {
+		return nil
+	}
+	if ok, err := hasColumn(db, table, column); err == nil && ok {
+		return nil
+	}
+	return alterErr
+}
+
+func hasColumn(db *sql.DB, table, column string) (bool, error) {
+	rows, err := db.Query(fmt.Sprintf(`PRAGMA table_info(%s)`, table))
+	if err != nil {
+		return false, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			cid       int
+			name, typ string
+			notNull   int
+			dflt      sql.NullString
+			pk        int
+		)
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+			return false, err
+		}
+		if name == column {
+			return true, nil
+		}
+	}
+	return false, rows.Err()
 }
 
 // ResolveProject reads git metadata to describe the project at path. It is for
@@ -466,7 +514,7 @@ func (s *Store) Status() (asymptoteobserve.LearningStatusV1, error) {
 	status.SizeBytes = fileSize(s.dbPath)
 	_ = db.QueryRow(`SELECT COUNT(*) FROM evaluations`).Scan(&status.Evaluations)
 	_ = db.QueryRow(`SELECT COUNT(*) FROM candidates`).Scan(&status.Candidates)
-	_ = db.QueryRow(`SELECT COUNT(*) FROM memories WHERE superseded_by IS NULL OR superseded_by = ''`).Scan(&status.ApprovedMemories)
+	_ = db.QueryRow(`SELECT COUNT(*) FROM memories WHERE (superseded_by IS NULL OR superseded_by = '') AND (retired_at IS NULL OR retired_at = '')`).Scan(&status.ApprovedMemories)
 	return status, nil
 }
 
@@ -651,10 +699,10 @@ func putMemory(db recordDB, m asymptoteobserve.LearningMemoryV1) error {
 	if err != nil {
 		return err
 	}
-	_, err = db.Exec(`INSERT INTO memories (id, candidate_id, project_id, kind, title, created_at, updated_at, superseded_by, memory_json)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(id) DO UPDATE SET title = excluded.title, updated_at = excluded.updated_at, superseded_by = excluded.superseded_by, memory_json = excluded.memory_json`,
-		m.ID, m.CandidateID, m.Project.ID, m.Kind, m.Title, m.CreatedAt, m.UpdatedAt, m.SupersededBy, string(data))
+	_, err = db.Exec(`INSERT INTO memories (id, candidate_id, project_id, kind, title, created_at, updated_at, superseded_by, retired_at, memory_json)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET title = excluded.title, updated_at = excluded.updated_at, superseded_by = excluded.superseded_by, retired_at = excluded.retired_at, memory_json = excluded.memory_json`,
+		m.ID, m.CandidateID, m.Project.ID, m.Kind, m.Title, m.CreatedAt, m.UpdatedAt, m.SupersededBy, m.RetiredAt, string(data))
 	return err
 }
 
@@ -667,10 +715,11 @@ func (s *Store) ListMemories(query Query) ([]asymptoteobserve.LearningMemoryV1, 
 		return nil, err
 	}
 	where, args := queryWhere(query, "project_id", "", "kind")
+	active := `(superseded_by IS NULL OR superseded_by = '') AND (retired_at IS NULL OR retired_at = '')`
 	if where == "" {
-		where = ` WHERE (superseded_by IS NULL OR superseded_by = '')`
+		where = ` WHERE ` + active
 	} else {
-		where += ` AND (superseded_by IS NULL OR superseded_by = '')`
+		where += ` AND ` + active
 	}
 	return listJSON(s, query, `SELECT memory_json FROM memories`+where, args, func(m asymptoteobserve.LearningMemoryV1) []string {
 		return searchText(m.ID, m.Title, m.Body, m.Kind, m.Applicability, m.Tags)

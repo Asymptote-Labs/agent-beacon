@@ -225,6 +225,83 @@ func TestListInstalledSkillsReportsEachStatus(t *testing.T) {
 	}
 }
 
+// A retired memory's skill is reported for removal, and a superseded skill whose replacement was
+// retired names no replacement to install, since skills install refuses a retired memory.
+func TestListInstalledSkillsReportsRetiredMemories(t *testing.T) {
+	project := t.TempDir()
+	store := Open(filepath.Join(t.TempDir(), "memory.db"))
+	add := func(name string) (asymptoteobserve.LearningCandidateV1, asymptoteobserve.LearningMemoryV1, string) {
+		t.Helper()
+		candidate, memory := testApprovedSkillMemory()
+		candidate.ID, candidate.MemoryID = "candidate-"+name, "memory-"+name
+		memory.ID, memory.CandidateID, memory.Title = "memory-"+name, "candidate-"+name, "Lesson "+name
+		if err := store.PutCandidate(candidate); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.PutMemory(memory); err != nil {
+			t.Fatal(err)
+		}
+		result, err := InstallSkill(project, candidate, memory, false)
+		if err != nil {
+			t.Fatalf("InstallSkill: %v", err)
+		}
+		return candidate, memory, result.Path
+	}
+
+	_, retired, retiredPath := add("retired")
+	if _, err := RetireMemory(store, retired.ID, "obsolete after the API changed"); err != nil {
+		t.Fatalf("RetireMemory: %v", err)
+	}
+
+	oldCandidate, _, oldPath := add("old")
+	_, replacement, _ := add("replacement")
+	if _, err := SupersedeCandidate(store, oldCandidate.ID, replacement.ID, "replaced"); err != nil {
+		t.Fatalf("SupersedeCandidate: %v", err)
+	}
+	if _, err := RetireMemory(store, replacement.ID, ""); err != nil {
+		t.Fatalf("RetireMemory: %v", err)
+	}
+
+	skills, err := ListInstalledSkills(store, project)
+	if err != nil {
+		t.Fatalf("ListInstalledSkills: %v", err)
+	}
+	got := map[string]InstalledSkill{}
+	for _, skill := range skills {
+		got[skill.Path] = skill
+	}
+	if skill := got[retiredPath]; skill.Status != SkillStatusRetired || skill.RetiredReason != "obsolete after the API changed" {
+		t.Errorf("retired skill = %#v", skill)
+	}
+	if skill := got[oldPath]; skill.Status != SkillStatusSuperseded || skill.ReplacementCandidateID != "" || skill.ReplacementSlug != "" {
+		t.Errorf("skill superseded by a retired memory = %#v, want no replacement", skill)
+	}
+}
+
+func TestSupersedeRefusesARetiredReplacement(t *testing.T) {
+	store := Open(filepath.Join(t.TempDir(), "memory.db"))
+	candidate, memory := testApprovedSkillMemory()
+	replacementCandidate, replacement := testApprovedSkillMemory()
+	replacementCandidate.ID, replacementCandidate.MemoryID = "candidate-replacement", "memory-replacement"
+	replacement.ID, replacement.CandidateID = "memory-replacement", "candidate-replacement"
+	for _, c := range []asymptoteobserve.LearningCandidateV1{candidate, replacementCandidate} {
+		if err := store.PutCandidate(c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, m := range []asymptoteobserve.LearningMemoryV1{memory, replacement} {
+		if err := store.PutMemory(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := RetireMemory(store, replacement.ID, "wrong"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SupersedeCandidate(store, candidate.ID, replacement.ID, "replaced"); err == nil || !strings.Contains(err.Error(), "was retired") {
+		t.Fatalf("SupersedeCandidate with a retired replacement: %v", err)
+	}
+}
+
 func TestListInstalledSkillsReadsCRLFAsCurrent(t *testing.T) {
 	project := t.TempDir()
 	store := Open(filepath.Join(t.TempDir(), "memory.db"))
