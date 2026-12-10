@@ -295,6 +295,11 @@ func runNetdApps(cmd *cobra.Command, args []string) error {
 	}
 	out := cmd.OutOrStdout()
 	fmt.Fprintln(out, "Apps beacon-netd can record:")
+	width := 0
+	for _, v := range views {
+		width = max(width, len(v.Name))
+	}
+	indent := strings.Repeat(" ", 2+width+1+4+1) // under the title
 	for _, v := range views {
 		state := "off"
 		if !status.Enabled {
@@ -306,9 +311,9 @@ func runNetdApps(cmd *cobra.Command, args []string) error {
 		if v.Default {
 			recorded = "recorded unless --apps leaves it out"
 		}
-		fmt.Fprintf(out, "\n  %-9s %-4s %s\n", v.Name, state, v.Title)
-		fmt.Fprintf(out, "                 Records %s.\n", v.Records)
-		fmt.Fprintf(out, "                 Decrypts %s; %s.\n", strings.Join(v.Hosts, ", "), recorded)
+		fmt.Fprintf(out, "\n  %-*s %-4s %s\n", width, v.Name, state, v.Title)
+		fmt.Fprintf(out, "%sRecords %s.\n", indent, v.Records)
+		fmt.Fprintf(out, "%sDecrypts %s; %s.\n", indent, strings.Join(v.Hosts, ", "), recorded)
 	}
 	if !status.Enabled {
 		fmt.Fprintf(out, "\nbeacon-netd is not enabled on %s.\n", netdMachine())
