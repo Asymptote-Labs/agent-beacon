@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/charmbracelet/lipgloss"
 	"github.com/spf13/cobra"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/selfupdate"
@@ -54,9 +55,9 @@ func TestPrintRootUpdateNotice(t *testing.T) {
 			printRootUpdateNotice(&out, result, false, tt.install)
 			got := out.String()
 			for _, want := range []string{
-				"Update available · v1.3.33 → v1.3.34",
-				"Release notes: https://docs.beacon.sh/changelog/cli",
-				"Update with: " + tt.command,
+				"Update available! v1.3.33 -> v1.3.34",
+				"https://docs.beacon.sh/changelog/cli",
+				"Run " + tt.command + " to update.",
 			} {
 				if !strings.Contains(got, want) {
 					t.Fatalf("update notice missing %q:\n%s", want, got)
@@ -69,6 +70,24 @@ func TestPrintRootUpdateNotice(t *testing.T) {
 	}
 }
 
+func TestPrintRootUpdateNoticeDrawsAnAlignedBox(t *testing.T) {
+	result := updatecheck.Result{CurrentVersion: "v1.3.33", LatestVersion: "v1.3.34", UpdateAvailable: true}
+	for _, color := range []bool{false, true} {
+		var out bytes.Buffer
+		printRootUpdateNotice(&out, result, color, selfupdate.Install{Kind: selfupdate.InstallHomebrew})
+		lines := strings.Split(strings.TrimRight(out.String(), "\n"), "\n")
+		if len(lines) < 3 || !strings.Contains(lines[0], "╭") || !strings.Contains(lines[len(lines)-1], "╰") {
+			t.Fatalf("color=%v: notice is not boxed:\n%s", color, out.String())
+		}
+		want := lipgloss.Width(lines[0])
+		for _, line := range lines {
+			if got := lipgloss.Width(line); got != want {
+				t.Fatalf("color=%v: line %q is %d columns, border is %d:\n%s", color, line, got, want, out.String())
+			}
+		}
+	}
+}
+
 func TestPrintRootUpdateNoticePointsOtherInstallsAtTheRelease(t *testing.T) {
 	other := selfupdate.Install{Kind: selfupdate.InstallOther}
 	for _, tt := range []struct {
@@ -76,8 +95,8 @@ func TestPrintRootUpdateNoticePointsOtherInstallsAtTheRelease(t *testing.T) {
 		result updatecheck.Result
 		want   string
 	}{
-		{name: "release url", result: updatecheck.Result{CurrentVersion: "v1.3.33", LatestVersion: "v1.3.34", ReleaseURL: "https://example.test/v1.3.34"}, want: "Download: https://example.test/v1.3.34"},
-		{name: "no release url", result: updatecheck.Result{CurrentVersion: "v1.3.33", LatestVersion: "v1.3.34"}, want: "Download: " + beaconReleasesURL},
+		{name: "release url", result: updatecheck.Result{CurrentVersion: "v1.3.33", LatestVersion: "v1.3.34", ReleaseURL: "https://example.test/v1.3.34"}, want: "https://example.test/v1.3.34"},
+		{name: "no release url", result: updatecheck.Result{CurrentVersion: "v1.3.33", LatestVersion: "v1.3.34"}, want: beaconReleasesURL},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var out bytes.Buffer
@@ -201,7 +220,7 @@ func TestShowCachedUpdateNoticeReadsTheCacheAndRefreshesWhenStale(t *testing.T) 
 	if err := updatecheck.SaveCache(updateCachePath(), updatecheck.Cache{LatestVersion: "v1.3.34", LastCheckedAt: now.Add(-time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
-	if got := run(); !strings.Contains(got, "Update available · v1.3.33 → v1.3.34") || refreshes != 1 {
+	if got := run(); !strings.Contains(got, "Update available! v1.3.33 -> v1.3.34") || refreshes != 1 {
 		t.Fatalf("fresh cache: output %q, refreshes %d; want notice and no refresh", got, refreshes)
 	}
 

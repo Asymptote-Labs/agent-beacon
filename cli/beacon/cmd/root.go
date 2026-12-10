@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/charmbracelet/lipgloss"
 	"github.com/spf13/cobra"
 	"github.com/spf13/cobra/doc"
 	"golang.org/x/term"
@@ -41,6 +42,9 @@ const (
 	beaconPurple = "\x1b[38;5;141m"
 	beaconOrange = "\x1b[38;5;208m"
 	resetColor   = "\x1b[0m"
+	boldColor    = "\x1b[1m"
+	dimColor     = "\x1b[2m"
+	underline    = "\x1b[4m"
 
 	beaconCLIChangelogURL = "https://docs.beacon.sh/changelog/cli"
 	beaconReleasesURL     = "https://github.com/asymptote-labs/agent-beacon/releases/latest"
@@ -113,34 +117,95 @@ func startDetachedUpdateRefresh() error {
 	return child.Process.Release()
 }
 
+// printRootUpdateNotice draws the notice as a box above the splash, the way Codex does, so an
+// out-of-date install is hard to miss. A terminal too narrow for the box gets the same lines
+// unboxed rather than a border that wraps.
 func printRootUpdateNotice(out io.Writer, result updatecheck.Result, color bool, install selfupdate.Install) {
-	if color {
-		fmt.Fprint(out, beaconOrange)
+	style := func(code, text string) string {
+		if !color {
+			return text
+		}
+		return code + text + resetColor
 	}
-	fmt.Fprintf(out, "Update available · %s → %s\n", result.CurrentVersion, result.LatestVersion)
-	if color {
-		fmt.Fprint(out, resetColor)
+	lines := []string{
+		"✨ " + style(boldColor+beaconOrange, "Update available!") + " " +
+			style(boldColor, result.CurrentVersion+" -> "+result.LatestVersion),
 	}
-	fmt.Fprintf(out, "Release notes: %s\n", beaconCLIChangelogURL)
-	printUpdateAdvice(out, install, releaseDownloadURL(result))
+	advice := adviceFor(install, releaseDownloadURL(result))
+	if advice.command != "" {
+		lines = append(lines, "Run "+style(beaconPurple, advice.command)+" to update.")
+	} else {
+		lines = append(lines, "Download the new release:", style(underline+beaconPurple, advice.download))
+		if advice.msi {
+			lines = append(lines, msiAdvice)
+		}
+	}
+	lines = append(lines, "", "See full release notes:", style(underline+beaconPurple, beaconCLIChangelogURL))
+
+	inner := 0
+	for _, line := range lines {
+		inner = max(inner, lipgloss.Width(line))
+	}
+	if width := terminalWidth(out); width > 0 && inner+4 > width {
+		for _, line := range lines {
+			fmt.Fprintln(out, line)
+		}
+		fmt.Fprintln(out)
+		return
+	}
+	border := func(text string) string { return style(dimColor, text) }
+	fmt.Fprintln(out, border("╭"+strings.Repeat("─", inner+2)+"╮"))
+	for _, line := range lines {
+		pad := strings.Repeat(" ", inner-lipgloss.Width(line))
+		fmt.Fprintln(out, border("│")+" "+line+pad+" "+border("│"))
+	}
+	fmt.Fprintln(out, border("╰"+strings.Repeat("─", inner+2)+"╯"))
 	fmt.Fprintln(out)
 }
 
-// printUpdateAdvice prints how to update this install: with the tool that owns it, or from the
+func terminalWidth(out io.Writer) int {
+	file, ok := out.(*os.File)
+	if !ok || !isTerminal(file) {
+		return 0
+	}
+	width, _, err := term.GetSize(int(file.Fd()))
+	if err != nil {
+		return 0
+	}
+	return width
+}
+
+// updateAdvice says how to update this install: the command for the tool that owns it, or the
 // release download for installs that nothing updates in place.
-func printUpdateAdvice(out io.Writer, install selfupdate.Install, downloadURL string) {
+type updateAdvice struct {
+	command  string // run this to update, or
+	download string // download the release from here
+	msi      bool   // and then run the new MSI
+}
+
+func adviceFor(install selfupdate.Install, downloadURL string) updateAdvice {
 	switch install.Kind {
 	case selfupdate.InstallHomebrew:
-		fmt.Fprintln(out, "Update with: brew update && brew upgrade beacon")
+		return updateAdvice{command: "brew update && brew upgrade beacon"}
 	case selfupdate.InstallSystemPkg:
-		fmt.Fprintln(out, "Update with: sudo beacon endpoint update --apply")
-	default:
-		// Tarballs, go install, the MSI and source builds have no in-place updater:
-		// `beacon endpoint update` only applies to the system package.
-		fmt.Fprintf(out, "Download: %s\n", downloadURL)
-		if isMSIInstall(install) {
-			fmt.Fprintln(out, "Then run the new BeaconEndpointAgent MSI; it upgrades this install in place.")
-		}
+		return updateAdvice{command: "sudo beacon endpoint update --apply"}
+	}
+	// Tarballs, go install, the MSI and source builds have no in-place updater:
+	// `beacon endpoint update` only applies to the system package.
+	return updateAdvice{download: downloadURL, msi: isMSIInstall(install)}
+}
+
+const msiAdvice = "Then run the new BeaconEndpointAgent MSI; it upgrades this install in place."
+
+func printUpdateAdvice(out io.Writer, install selfupdate.Install, downloadURL string) {
+	advice := adviceFor(install, downloadURL)
+	if advice.command != "" {
+		fmt.Fprintf(out, "Update with: %s\n", advice.command)
+		return
+	}
+	fmt.Fprintf(out, "Download: %s\n", advice.download)
+	if advice.msi {
+		fmt.Fprintln(out, msiAdvice)
 	}
 }
 
