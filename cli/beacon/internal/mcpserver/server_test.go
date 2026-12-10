@@ -134,13 +134,15 @@ func TestGetMemoryIsProjectScoped(t *testing.T) {
 		t.Fatal(err)
 	}
 	store := learning.Open(learning.PathForRuntimeLog(logPath))
+	pathA := filepath.Join(t.TempDir(), "repo-a")
+	pathB := filepath.Join(t.TempDir(), "repo-b")
 	memA := asymptoteobserve.LearningMemoryV1{
 		ID:          "memory-proj-a",
 		CandidateID: "candidate-a",
 		Kind:        asymptoteobserve.LearningMemoryKindDebuggingPattern,
 		Title:       "Project A tip",
 		Body:        "Secret tip for project A only.",
-		Project:     asymptoteobserve.LearningProjectV1{ID: "project-a"},
+		Project:     asymptoteobserve.LearningProjectV1{ID: "project-a", Path: pathA},
 	}
 	memB := asymptoteobserve.LearningMemoryV1{
 		ID:          "memory-proj-b",
@@ -148,7 +150,7 @@ func TestGetMemoryIsProjectScoped(t *testing.T) {
 		Kind:        asymptoteobserve.LearningMemoryKindDebuggingPattern,
 		Title:       "Project B tip",
 		Body:        "Secret tip for project B only.",
-		Project:     asymptoteobserve.LearningProjectV1{ID: "project-b"},
+		Project:     asymptoteobserve.LearningProjectV1{ID: "project-b", Path: pathB},
 	}
 	for _, m := range []asymptoteobserve.LearningMemoryV1{memA, memB} {
 		if err := store.PutMemory(m); err != nil {
@@ -170,6 +172,20 @@ func TestGetMemoryIsProjectScoped(t *testing.T) {
 	cross, err := server.callTool(t.Context(), callToolParams{Name: "get_memory", Arguments: map[string]interface{}{"id": "memory-proj-a", "project_id": "project-b"}})
 	if err != nil || !cross.IsError || !strings.Contains(cross.Content[0].Text, "memory not found") {
 		t.Fatalf("get_memory cross-project = %#v, %v; want memory not found", cross, err)
+	}
+
+	// A path alone is resolved to the project that holds it, as search_memory resolves it.
+	for _, path := range []string{pathA, filepath.Join(pathA, "sub", "dir")} {
+		got, err := server.callTool(t.Context(), callToolParams{Name: "get_memory", Arguments: map[string]interface{}{"id": "memory-proj-a", "project": path}})
+		if err != nil || got.IsError || !strings.Contains(got.Content[0].Text, "Project A tip") {
+			t.Fatalf("get_memory project=%s = %#v, %v; want project A's memory", path, got, err)
+		}
+	}
+	for _, path := range []string{pathB, filepath.Join(t.TempDir(), "unknown")} {
+		cross, err := server.callTool(t.Context(), callToolParams{Name: "get_memory", Arguments: map[string]interface{}{"id": "memory-proj-a", "project": path}})
+		if err != nil || !cross.IsError || !strings.Contains(cross.Content[0].Text, "memory not found") {
+			t.Fatalf("get_memory project=%s = %#v, %v; want memory not found", path, cross, err)
+		}
 	}
 }
 

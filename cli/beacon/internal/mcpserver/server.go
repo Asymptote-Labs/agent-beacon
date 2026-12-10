@@ -385,11 +385,19 @@ func (s *Server) registerTools() {
 			if err != nil {
 				return nil, err
 			}
-			memory, ok, err := s.memoryStore().GetMemory(id)
+			store := s.memoryStore()
+			projectID := query.ProjectID
+			if projectID == "" {
+				// A path alone is resolved the way search_memory resolves it (Store.scopeQuery).
+				if projectID, err = store.ProjectIDForPath(query.ProjectPath); err != nil {
+					return nil, err
+				}
+			}
+			memory, ok, err := store.GetMemory(id)
 			if err != nil {
 				return nil, err
 			}
-			if !ok || memory.SupersededBy != "" || memory.Project.ID != query.ProjectID {
+			if !ok || memory.SupersededBy != "" || projectID == "" || memory.Project.ID != projectID {
 				return nil, fmt.Errorf("memory not found: %s", id)
 			}
 			return memory, nil
