@@ -451,6 +451,7 @@
               "cli/packages",
               "cli/handoff",
               "cli/share",
+              "cli/tail",
               "cli/feedback",
               "cli/lenses",
               "cli/git",
