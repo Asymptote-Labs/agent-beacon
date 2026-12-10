@@ -1,5 +1,21 @@
 import { expect, test } from '@playwright/test';
 
+test('empty token findings distinguish unavailable telemetry from below-threshold usage', async ({ page }) => {
+  await page.route('**/api/status', (route) => route.fulfill({ json: {} }));
+  await page.route('**/api/tokens?*', (route) => route.fulfill({ json: {
+    totals: {}, total_events: 1, events_with_usage: 0, insights: [],
+    insight_coverage: [
+      { title: 'Low cache reuse', status: 'insufficient_telemetry', detail: 'No input records reported all three cache accounting counters.' },
+      { title: 'Context pressure', status: 'not_triggered', detail: 'No measured session reached 80% of its context window.' },
+    ],
+  } }));
+  await page.goto('/tokens.html');
+  const panel = page.getByRole('region', { name: 'Token insights' });
+  await expect(panel).toContainText('Low cache reuse: No input records reported');
+  await expect(panel).toContainText('Context pressure: No measured session reached 80%');
+  await expect(panel.getByRole('article')).toHaveCount(0);
+});
+
 test('token insights label conditional savings and link to session detail', async ({ page }) => {
   await page.route('**/api/status', (route) => route.fulfill({ json: {} }));
   await page.route('**/api/tokens?*', (route) => route.fulfill({ json: {

@@ -163,6 +163,7 @@ type Report struct {
 	EventsWithUsage int                `json:"events_with_usage"`
 	TotalEvents     int                `json:"total_events"`
 	Insights        *[]Insight         `json:"insights,omitempty"`
+	InsightCoverage []InsightCoverage  `json:"insight_coverage,omitempty"`
 	// Pricing says where every estimate in the report came from: the catalog, the rates each
 	// model was priced at, and the models it could not price.
 	Pricing *PricingSummary `json:"pricing,omitempty"`
@@ -249,8 +250,9 @@ func aggregate(events []schema.Event, opts Options, contextEvents []schema.Event
 	}
 	report.Pricing = priceUsageEvents(usageEvents, pricer)
 	if opts.IncludeInsights {
-		insights := buildInsights(usageEvents, events, contextEvents, opts, pricer)
+		insights, coverage := buildInsights(usageEvents, events, contextEvents, opts, pricer)
 		report.Insights = &insights
+		report.InsightCoverage = coverage
 	}
 
 	byModel := map[string]*Usage{}

@@ -38,15 +38,16 @@ func TestTokensEndpointInsightsRetainModelLessCompactionWithinFilters(t *testing
 		return report
 	}
 	full := get("/api/tokens?model=claude-sonnet-4-5")
-	if full.TotalEvents != 1 || full.EventsWithUsage != 0 || full.Insights == nil || len(*full.Insights) != 1 || !strings.Contains((*full.Insights)[0].Detail, "completed in 1 session(s)") {
+	if full.TotalEvents != 1 || full.EventsWithUsage != 0 || full.Insights == nil || len(*full.Insights) != 1 || !strings.Contains((*full.Insights)[0].Detail, "completions in 1") {
 		t.Fatalf("full report: %+v", full.Insights)
 	}
 	bounded := get("/api/tokens?model=claude-sonnet-4-5&until=2026-06-11T10:02:00Z")
-	if bounded.Insights == nil || len(*bounded.Insights) != 1 || !strings.Contains((*bounded.Insights)[0].Detail, "completed in 0 session(s) and started without a recorded completion in 1") {
+	if bounded.Insights == nil || len(*bounded.Insights) != 1 || !strings.Contains((*bounded.Insights)[0].Detail, "starts were observed in 1 session(s) and completions in 0") {
 		t.Fatalf("bounded report: %+v", bounded.Insights)
 	}
 	empty := get("/api/tokens?model=nonexistent")
-	if empty.Insights == nil || len(*empty.Insights) != 0 {
+	if empty.Insights == nil || len(*empty.Insights) != 0 || len(empty.InsightCoverage) != 2 ||
+		empty.InsightCoverage[0].Status != tokens.InsightInsufficientTelemetry || empty.InsightCoverage[1].Status != tokens.InsightInsufficientTelemetry {
 		t.Fatalf("empty report: %+v", empty.Insights)
 	}
 }

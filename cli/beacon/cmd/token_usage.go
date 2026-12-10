@@ -101,12 +101,13 @@ func runTokenUsage(cmd *cobra.Command, args []string) error {
 		encoder := json.NewEncoder(out)
 		encoder.SetIndent("", "  ")
 		if report.Insights != nil {
+			tokens.RenderInsightCoverage(cmd.ErrOrStderr(), report.InsightCoverage)
 			return encoder.Encode(*report.Insights)
 		}
 		return encoder.Encode(report)
 	}
 	if report.Insights != nil {
-		tokens.RenderInsights(out, *report.Insights)
+		tokens.RenderInsights(out, *report.Insights, report.InsightCoverage)
 		return nil
 	}
 	tokens.RenderText(out, report)

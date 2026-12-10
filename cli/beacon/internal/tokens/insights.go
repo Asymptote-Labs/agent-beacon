@@ -25,15 +25,38 @@ const (
 // Insight is derived from observations, with an optional conditional list-price estimate.
 // ImpactUSD is nil when there is no defensible estimate, not a zero-dollar finding.
 type Insight struct {
-	ID               string   `json:"id"`
-	Title            string   `json:"title"`
-	Harness          string   `json:"harness"`
-	Detail           string   `json:"detail"`
-	Recommendation   string   `json:"recommendation"`
-	ImpactUSD        *float64 `json:"impact_usd"`
-	ImpactAssumption string   `json:"impact_assumption,omitempty"`
-	Sessions         []string `json:"sessions"`
+	ID               string              `json:"id"`
+	Title            string              `json:"title"`
+	Harness          string              `json:"harness"`
+	Detail           string              `json:"detail"`
+	Recommendation   string              `json:"recommendation"`
+	ImpactUSD        *float64            `json:"impact_usd"`
+	ImpactAssumption string              `json:"impact_assumption,omitempty"`
+	Sessions         []string            `json:"sessions"`
+	Compaction       *CompactionEvidence `json:"compaction,omitempty"`
 }
+
+// CompactionEvidence counts sessions with each observed marker independently. A session can
+// appear in both counts; the events do not identify which start goes with which completion.
+type CompactionEvidence struct {
+	StartSessions      int `json:"start_sessions"`
+	CompletionSessions int `json:"completion_sessions"`
+	WindowSeconds      int `json:"window_seconds"`
+}
+
+type InsightCoverage struct {
+	Rule   string `json:"rule"`
+	Title  string `json:"title"`
+	Status string `json:"status"`
+	Detail string `json:"detail"`
+}
+
+const (
+	InsightFound                 = "found"
+	InsightNotTriggered          = "not_triggered"
+	InsightInsufficientTelemetry = "insufficient_telemetry"
+	InsightBelowSampleMinimum    = "below_sample_minimum"
+)
 
 type insightSession struct{ endpoint, harness, session, run string }
 
@@ -82,10 +105,11 @@ type pressureSession struct {
 	started, completed bool
 }
 
-func buildInsights(usage []*usageEvent, events, contexts []schema.Event, opts Options, pricer *pricing.Pricer) []Insight {
+func buildInsights(usage []*usageEvent, events, contexts []schema.Event, opts Options, pricer *pricing.Pricer) ([]Insight, []InsightCoverage) {
 	cache := map[string]*cacheCohort{}
 	bySession := map[insightSession]*cacheCohort{}
 	pressure := map[insightSession]*pressureSession{}
+	contextMeasured := false
 	for _, ue := range usage {
 		key := insightSessionKey(ue.endpoint, ue.harness, ue.session, ue.run)
 		if key.harness == "" {
@@ -106,7 +130,11 @@ func buildInsights(usage []*usageEvent, events, contexts []schema.Event, opts Op
 		if key.session == "" || ue.ts.IsZero() {
 			continue
 		}
-		if ratio, ok := contextRatioForInsight(ue); ok && ratio >= opts.NearLimitRatio {
+		if ratio, ok := contextRatioForInsight(ue); ok {
+			contextMeasured = true
+			if ratio < opts.NearLimitRatio {
+				continue
+			}
 			if pressure[key] == nil {
 				pressure[key] = &pressureSession{}
 			}
@@ -160,7 +188,10 @@ func buildInsights(usage []*usageEvent, events, contexts []schema.Event, opts Op
 		lowByHarness[key.harness].merge(cohort)
 		lowSessions[key.harness][key.session] = true
 	}
+	cacheMeasured, cacheEligible, cacheFound := false, false, false
 	for harness, cohort := range cache {
+		cacheMeasured = cacheMeasured || cohort.known > 0
+		cacheEligible = cacheEligible || cohort.input >= minCacheInputTokens
 		scope := "across the agent"
 		if !cohort.low() {
 			cohort = lowByHarness[harness]
@@ -178,9 +209,10 @@ func buildInsights(usage []*usageEvent, events, contexts []schema.Event, opts Op
 		if saving, ok := cacheImpact(cohort.measured, pricer); ok && saving > 0 {
 			usd := saving.USD()
 			finding.ImpactUSD = &usd
-			finding.ImpactAssumption = "List-price difference if all measured uncached input tokens were cache hits; excludes the cost of warming the cache."
+			finding.ImpactAssumption = "Difference at the selected rates if all measured uncached input tokens were cache hits; excludes the cost of warming the cache."
 		}
 		findings = append(findings, finding)
+		cacheFound = true
 	}
 
 	type pressureGroup struct {
@@ -199,20 +231,25 @@ func buildInsights(usage []*usageEvent, events, contexts []schema.Event, opts Op
 		g.peak = max(g.peak, p.peak)
 		if p.completed {
 			g.completed++
-		} else if p.started {
+		}
+		if p.started {
 			g.started++
 		}
 	}
 	for harness, g := range groups {
 		detail := fmt.Sprintf("%d session(s) reached at least %.0f%% of their context window; peak %.1f%%.", g.count, opts.NearLimitRatio*100, g.peak*100)
-		if g.started+g.completed > 0 {
-			detail += fmt.Sprintf(" Within 15 minutes of a pressure sample, Beacon observed compaction completed in %d session(s) and started without a recorded completion in %d.", g.completed, g.started)
-		}
-		findings = append(findings, Insight{
+		finding := Insight{
 			ID: "context-pressure:" + harness, Title: "Context pressure", Harness: harness, Detail: detail,
 			Recommendation: "Check the flagged sessions. For long tasks, split the work at a task boundary and carry forward a short summary.",
 			Sessions:       sortedKeys(g.sessions),
-		})
+		}
+		if g.started+g.completed > 0 {
+			finding.Compaction = &CompactionEvidence{
+				StartSessions: g.started, CompletionSessions: g.completed, WindowSeconds: int(maxPressureToCompaction.Seconds()),
+			}
+			finding.Detail += fmt.Sprintf(" Within %.0f minutes of a pressure sample, compaction starts were observed in %d session(s) and completions in %d. These counts can overlap; markers are not paired.", maxPressureToCompaction.Minutes(), g.started, g.completed)
+		}
+		findings = append(findings, finding)
 	}
 	sort.Slice(findings, func(i, j int) bool {
 		a, b := findings[i], findings[j]
@@ -224,7 +261,36 @@ func buildInsights(usage []*usageEvent, events, contexts []schema.Event, opts Op
 		}
 		return a.ID < b.ID
 	})
-	return findings
+	return findings, insightCoverage(cacheMeasured, cacheEligible, cacheFound, contextMeasured, len(groups) > 0, opts.NearLimitRatio)
+}
+
+func insightCoverage(cacheMeasured, cacheEligible, cacheFound, contextMeasured, contextFound bool, nearLimit float64) []InsightCoverage {
+	cache := InsightCoverage{Rule: "low-cache-hit", Title: "Low cache reuse"}
+	switch {
+	case cacheFound:
+		cache.Status = InsightFound
+	case !cacheMeasured:
+		cache.Status = InsightInsufficientTelemetry
+		cache.Detail = "No input records reported all three cache accounting counters."
+	case !cacheEligible:
+		cache.Status = InsightBelowSampleMinimum
+		cache.Detail = fmt.Sprintf("No agent reached the minimum of %d input tokens with known cache accounting.", minCacheInputTokens)
+	default:
+		cache.Status = InsightNotTriggered
+		cache.Detail = fmt.Sprintf("No measured agent or session with enough input had a cache-hit rate below %.0f%%.", lowCacheHitRatio*100)
+	}
+	context := InsightCoverage{Rule: "context-pressure", Title: "Context pressure"}
+	switch {
+	case contextFound:
+		context.Status = InsightFound
+	case !contextMeasured:
+		context.Status = InsightInsufficientTelemetry
+		context.Detail = "No session had a usable context occupancy sample and a known window."
+	default:
+		context.Status = InsightNotTriggered
+		context.Detail = fmt.Sprintf("No measured session reached %.0f%% of its context window.", nearLimit*100)
+	}
+	return []InsightCoverage{cache, context}
 }
 
 func IsCompactionEvent(action string) bool {
@@ -279,8 +345,8 @@ func cacheImpact(events []*usageEvent, pricer *pricing.Pricer) (pricing.Microdol
 	return total, true
 }
 
-func RenderInsights(w io.Writer, findings []Insight) {
-	if len(findings) == 0 {
+func RenderInsights(w io.Writer, findings []Insight, coverage []InsightCoverage) {
+	if len(findings) == 0 && len(coverage) == 0 {
 		fmt.Fprintln(w, "No findings from the available cache and context telemetry in this window.")
 		return
 	}
@@ -294,6 +360,27 @@ func RenderInsights(w io.Writer, findings []Insight) {
 		}
 		if len(finding.Sessions) > 0 {
 			fmt.Fprintf(w, "  Sessions: %q\n", finding.Sessions)
+		}
+	}
+	if len(findings) > 0 && hasCoverageNotes(coverage) {
+		fmt.Fprintln(w)
+	}
+	RenderInsightCoverage(w, coverage)
+}
+
+func hasCoverageNotes(coverage []InsightCoverage) bool {
+	for _, rule := range coverage {
+		if rule.Detail != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func RenderInsightCoverage(w io.Writer, coverage []InsightCoverage) {
+	for _, rule := range coverage {
+		if rule.Detail != "" {
+			fmt.Fprintf(w, "%s: %s\n", rule.Title, rule.Detail)
 		}
 	}
 }

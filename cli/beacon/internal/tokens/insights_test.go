@@ -91,6 +91,29 @@ func TestTokenInsightsCacheMissingRateAndLongContextBand(t *testing.T) {
 	}
 }
 
+func TestTokenInsightsCoverageDistinguishesMissingFromMeasured(t *testing.T) {
+	at := "2026-06-11T10:00:00Z"
+	small := insightUsage(at, "cursor", "small", "test", 100, 0, 0)
+	healthy := insightUsage(at, "cursor", "healthy", "test", 5_000, 15_000, 0)
+	healthy.GenAI.Context = &schema.GenAIContextInfo{UsedTokens: int64Ptr(500), LimitTokens: int64Ptr(1_000)}
+	for _, tc := range []struct {
+		name           string
+		events         []schema.Event
+		cache, context string
+	}{
+		{"no telemetry", nil, InsightInsufficientTelemetry, InsightInsufficientTelemetry},
+		{"small sample", []schema.Event{small}, InsightBelowSampleMinimum, InsightInsufficientTelemetry},
+		{"measured below both thresholds", []schema.Event{healthy}, InsightNotTriggered, InsightNotTriggered},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			report := Aggregate(tc.events, Options{IncludeInsights: true})
+			if len(*report.Insights) != 0 || len(report.InsightCoverage) != 2 || report.InsightCoverage[0].Status != tc.cache || report.InsightCoverage[1].Status != tc.context {
+				t.Fatalf("insights = %+v; coverage = %+v", *report.Insights, report.InsightCoverage)
+			}
+		})
+	}
+}
+
 func TestTokenInsightsContextMatchesCompactionsBySessionAndTime(t *testing.T) {
 	contextEvent := func(session string, used int64, at string) schema.Event {
 		return usageEventFixture(at, "cursor", session, "claude-sonnet-4-5", func(e *schema.Event) {
@@ -109,6 +132,8 @@ func TestTokenInsightsContextMatchesCompactionsBySessionAndTime(t *testing.T) {
 	markers := []schema.Event{
 		marker("started", "2026-06-11T10:01:00Z", started), wrongEndpoint,
 		marker("completed", "2026-06-11T10:02:00Z", finished),
+		// A later start in the same session is still evidence, even with an earlier completion.
+		marker("completed", "2026-06-11T10:03:00Z", started),
 		marker("late", "2026-06-11T10:16:00Z", finished),
 		marker("late", "2026-06-11T09:59:00Z", started),
 	}
@@ -125,7 +150,8 @@ func TestTokenInsightsContextMatchesCompactionsBySessionAndTime(t *testing.T) {
 	}
 	finding := (*got.Insights)[0]
 	if finding.Title != "Context pressure" || finding.ImpactUSD != nil || !strings.Contains(finding.Detail, "peak 93.0%") ||
-		!strings.Contains(finding.Detail, "completed in 1 session(s) and started without a recorded completion in 1") ||
+		finding.Compaction == nil || *finding.Compaction != (CompactionEvidence{StartSessions: 2, CompletionSessions: 1, WindowSeconds: 900}) ||
+		!strings.Contains(finding.Detail, "markers are not paired") ||
 		!slices.Equal(finding.Sessions, []string{"completed", "late", "started"}) {
 		t.Fatalf("finding = %+v", finding)
 	}

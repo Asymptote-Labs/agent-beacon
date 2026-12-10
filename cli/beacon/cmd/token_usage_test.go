@@ -90,7 +90,13 @@ func TestTokenUsageInsightsOutput(t *testing.T) {
 	if err := os.WriteFile(path, []byte(line), 0600); err != nil {
 		t.Fatal(err)
 	}
+	var notes bytes.Buffer
+	tokenUsageCmd.SetErr(&notes)
+	t.Cleanup(func() { tokenUsageCmd.SetErr(nil) })
 	out := runTokenUsageCommand(t, "--log-path", path, "--insights", "--json")
+	if !strings.Contains(notes.String(), "No input records reported all three cache accounting counters") {
+		t.Fatalf("missing telemetry note on stderr: %s", &notes)
+	}
 	var findings []tokens.Insight
 	if err := json.Unmarshal([]byte(out), &findings); err != nil || len(findings) != 1 || findings[0].Title != "Context pressure" {
 		t.Fatalf("insights JSON: %s (%v)", out, err)

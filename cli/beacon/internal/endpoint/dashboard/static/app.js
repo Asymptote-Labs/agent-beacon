@@ -2528,7 +2528,7 @@ function renderTokensPage(report, session, range = TOKEN_RANGES.all) {
   setText("#log-path", state.status?.log_path || "Runtime log unavailable");
   setText("#token-meta", `${report.events_with_usage} of ${report.total_events} events carry usage`);
   renderTokenCards(report.totals || {}, report.pricing);
-  renderTokenInsights(report.insights || []);
+  renderTokenInsights(report.insights || [], report.insight_coverage || []);
   renderTokenThroughput(report.series || [], range);
   renderTokenSplit(report.totals || {});
   renderTokenBreakdowns(report);
@@ -2542,14 +2542,17 @@ function renderTokensPage(report, session, range = TOKEN_RANGES.all) {
   renderSessionDetail(report.session_detail, session);
 }
 
-function renderTokenInsights(insights) {
+function renderTokenInsights(insights, coverage) {
   const panel = $("#token-insights");
   if (!panel) return;
-  if (!insights.length) {
+  const notes = coverage.filter((rule) => rule.detail).map((rule) =>
+    `<p class="muted"><strong>${escapeHTML(rule.title)}:</strong> ${escapeHTML(rule.detail)}</p>`
+  );
+  if (!insights.length && !notes.length) {
     panel.textContent = "No findings from the available cache and context telemetry in this window.";
     return;
   }
-  panel.innerHTML = insights.map((item) => {
+  const cards = insights.map((item) => {
     const sessions = item.sessions || [];
     const links = sessions.slice(0, 5).map((session) => {
       const params = new URLSearchParams(window.location.search);
@@ -2563,7 +2566,8 @@ function renderTokenInsights(insights) {
       ${typeof item.impact_usd === "number" ? `<p class="muted">Estimated savings: $${escapeHTML(item.impact_usd.toFixed(6))}. ${escapeHTML(item.impact_assumption)}</p>` : ""}
       ${links.length ? `<p>Sessions: ${links.join(", ")}${sessions.length > links.length ? ` and ${sessions.length - links.length} more` : ""}</p>` : ""}
     </article>`;
-  }).join("");
+  });
+  panel.innerHTML = [...cards, ...notes].join("");
 }
 
 function usageTotal(usage = {}) {
