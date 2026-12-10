@@ -110,34 +110,51 @@ const maxGitExcludeBytes = 1 << 20
 
 // openSpoolGitExclude opens root's .git/info/exclude for reading and appending, creating it (and
 // .git/info) when missing. The workspace is writable by the sandboxed agent, and hooks may run
-// outside that sandbox, so a planted link at .git/info or at exclude would have the hook append
-// to a file the agent could not reach itself. So .git/info must be a real directory, the file is
-// opened without following a link or blocking on a FIFO, and it must be a regular file.
+// outside that sandbox, so whatever the agent plants under .git must not have the hook append to
+// a file the agent could not reach itself:
+//   - every name is resolved through an os.Root on the worktree, so no link (planted beforehand or
+//     swapped in between a check and the open) leads outside it;
+//   - .git/info must be a real directory and exclude must be the regular file at that name, before
+//     and after the open, so a link cannot point the write at another file inside the worktree
+//     either, such as .git/config;
+//   - the file must be regular, so a FIFO cannot hang the hook (it is opened without blocking);
+//   - it must have one link, so a hard link to a file elsewhere (~/.bashrc, another repository's
+//     exclude) is refused.
 func openSpoolGitExclude(root string) (*os.File, bool) {
-	info := filepath.Join(root, ".git", "info")
-	switch fi, err := os.Lstat(info); {
+	tree, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, false
+	}
+	defer func() { _ = tree.Close() }()
+	info := filepath.Join(".git", "info")
+	switch fi, err := tree.Lstat(info); {
 	case err == nil:
 		if !fi.IsDir() {
 			return nil, false
 		}
 	case os.IsNotExist(err):
-		if err := os.Mkdir(info, 0o755); err != nil {
+		if err := tree.Mkdir(info, 0o755); err != nil {
 			return nil, false
 		}
 	default:
 		return nil, false
 	}
 	exclude := filepath.Join(info, "exclude")
-	if fi, err := os.Lstat(exclude); err == nil && !fi.Mode().IsRegular() {
+	if li, err := tree.Lstat(exclude); err == nil && !li.Mode().IsRegular() {
 		return nil, false
 	} else if err != nil && !os.IsNotExist(err) {
 		return nil, false
 	}
-	f, err := os.OpenFile(exclude, os.O_RDWR|os.O_APPEND|os.O_CREATE|excludeOpenFlags, 0o644)
+	f, err := tree.OpenFile(exclude, os.O_RDWR|os.O_APPEND|os.O_CREATE|excludeOpenFlags, 0o644)
 	if err != nil {
 		return nil, false
 	}
-	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+	// os.Root follows a link at the final name when it stays inside the worktree, so check after
+	// opening that the name is still the regular file the descriptor holds: a link swapped in
+	// between the Lstat above and the open shows here as a different file.
+	fi, ferr := f.Stat()
+	li, lerr := tree.Lstat(exclude)
+	if ferr != nil || lerr != nil || !fi.Mode().IsRegular() || !li.Mode().IsRegular() || !os.SameFile(fi, li) || !singleLink(fi) {
 		_ = f.Close()
 		return nil, false
 	}

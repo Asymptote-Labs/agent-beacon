@@ -31,6 +31,14 @@ func TestSpoolGitExcludeDoesNotFollowPlantedLinks(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
+		{"exclude is a hard link", func(t *testing.T, root, target string) {
+			if err := os.MkdirAll(filepath.Join(root, ".git", "info"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Link(target, filepath.Join(root, ".git", "info", "exclude")); err != nil {
+				t.Skipf("hard link across temp dirs: %v", err)
+			}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
@@ -52,5 +60,28 @@ func TestSpoolGitExcludeDoesNotFollowPlantedLinks(t *testing.T) {
 				t.Fatalf("the link's target was written:\n%s", data)
 			}
 		})
+	}
+}
+
+// A link that stays inside the worktree is refused too: it could point the write at another git
+// file, such as .git/config.
+func TestSpoolGitExcludeDoesNotFollowALinkInsideTheRepository(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".git", "info"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	config := filepath.Join(root, ".git", "config")
+	const original = "[core]\n\tbare = false\n"
+	if err := os.WriteFile(config, []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../config", filepath.Join(root, ".git", "info", "exclude")); err != nil {
+		t.Fatal(err)
+	}
+
+	ensureSpoolGitExclude(filepath.Join(root, "pkg", ".beacon", "spool"))
+
+	if data, err := os.ReadFile(config); err != nil || string(data) != original {
+		t.Fatalf(".git/config was written (%v):\n%s", err, data)
 	}
 }
