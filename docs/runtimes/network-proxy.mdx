@@ -66,7 +66,7 @@ The apps, `beacon-netd` and the runtime log are on the Mac or Windows PC. Read t
 ### Components
 
 - **PAC file.** A short script that names only the chosen apps' hosts. If `beacon-netd` is not answering, apps fall back to connecting directly, so they keep working.
-- **Certificate authority.** Created on the machine when you enable `beacon-netd`. It can sign certificates only for the chosen apps' hosts, only for TLS servers, and never for an IP address, and the operating system enforces those limits (critical name constraints), so it cannot be used to impersonate your bank or any other site. Its key is readable only by root on a Mac, and only by SYSTEM and Administrators on Windows. Choosing other apps makes a new certificate authority for their hosts and removes the old one, and `disable` deletes it.
+- **Certificate authority.** Created on the machine when you enable `beacon-netd`. It can sign certificates only for the chosen apps' domains and their subdomains (`claude.ai` and `*.claude.ai`, for example), only for TLS servers, and never for an IP address, and the operating system enforces those limits (critical name constraints), so it cannot be used to impersonate your bank or any other site. Its key is readable only by root on a Mac, and only by SYSTEM and Administrators on Windows. Choosing other apps makes a new certificate authority for their hosts and removes the old one, and `disable` deletes it.
 - **Relay.** Carries HTTP/1.1, HTTP/2, server-sent events and WebSockets unchanged. It refuses to connect anywhere but the chosen hosts on port 443.
 - **App adapters.** One per app, reading only that app's chat requests and replies. A request it cannot read is passed through and recorded as `proxy.chat_unrecorded`.
 - **Attribution.** For each connection, `beacon-netd` asks the operating system which account owns it and which program opened it. That decides the event's `user`, and whether a chat came from a desktop app (`claude_desktop`) or a browser (`claude_web`). The app's own claims are never used.
@@ -78,10 +78,10 @@ The apps, `beacon-netd` and the runtime log are on the Mac or Windows PC. Read t
 | Where people use AI | Hooks, OpenTelemetry or session files | Browser extension | `beacon-netd` |
 |---|---|---|---|
 | Claude and ChatGPT desktop app chats, including web search, connectors and other tools | No | No | Yes |
-| claude.ai, chatgpt.com, Perplexity and Gemini in Safari | No | No | Yes |
-| The same sites in Chrome, Edge, Arc or Brave | No | Yes, once installed in each browser | Yes, in every browser at once |
-| Questions asked in Granola about a meeting | No | No | Yes |
-| Claude Code, Codex and other coding agents | Yes | No | Not needed: they talk to the vendors' API hosts, which `beacon-netd` does not read |
+| claude.ai, chatgpt.com, Perplexity and Gemini in Safari | No | No | Yes, Perplexity and Gemini when named with `--apps` |
+| The same sites in Chrome, Edge, Arc or Brave | No | Yes, once installed in each browser | Yes, in every browser at once, Perplexity and Gemini when named with `--apps` |
+| Questions asked in Granola about a meeting | No | No | Yes, when named with `--apps` |
+| Claude Code, Codex and other coding agents | Yes | No | Not needed: their hooks, OpenTelemetry and session files record them |
 
 In a chat, it records:
 
@@ -152,19 +152,19 @@ To check a site yourself, open your bank's site in Safari, click the padlock, an
 
 - **macOS and Windows, system installs only.** Linux and user-mode installs are not supported. On Windows, x64 only, from the MSI.
 - **The listed apps only.** Apps without an adapter connect directly and are not recorded.
-- **ChatGPT chats, not Codex or Work.** In the ChatGPT desktop app, `beacon-netd` reads the chats. Codex and Work threads run on the app's bundled Codex agent: Work Local threads are recorded by the [Codex integration](/runtimes/codex-cli) as `codex_desktop`, and Work Cloud threads, which run on OpenAI's servers, are not recorded.
-- **Firefox** uses its own certificate store and refuses the certificate authority unless `security.enterprise_roots.enabled` is set to `true` in `about:config`. Without it, Firefox's traffic to the apps' hosts is passed through unread and recorded as `proxy.bypassed`.
+- **ChatGPT chats, not Codex or Work.** The ChatGPT desktop app's Codex and Work threads are not read here. See [ChatGPT](/runtimes/ai-apps#chatgpt).
+- **Firefox** trusts the system's certificates by default from version 120 on macOS and Windows. An older Firefox, or one with that turned off (`security.enterprise_roots.enabled`), refuses the certificate authority: its traffic to the apps' hosts is passed through unread and recorded as `proxy.bypassed`.
 - **VPN apps.** A network service that will not take a proxy configuration is left alone, and chats over it are not recorded.
 - **No token usage.** The apps' chat traffic carries no token counts.
 - **The browser extension.** If the [browser extension](/runtimes/browser-extension) also records a site, a turn can be recorded twice, once with collection method `otlp` and once with `proxy`. Use one of them for each site.
-- **Another proxy.** A machine whose network settings already use a proxy or PAC file cannot use `beacon-netd` yet.
+- **Another proxy.** A Mac whose network services already use a proxy, a PAC file or automatic proxy discovery, or a Windows PC whose machine settings, signed-in accounts or group policy set a proxy configuration, cannot use `beacon-netd` yet. See [On Windows](/runtimes/network-proxy-setup#on-windows).
 - **Records only.** `beacon-netd` never blocks or changes a conversation.
 
 ## In Asymptote's enterprise platform
 
 `beacon-netd` is part of open-source Beacon, and the Beacon package in [Asymptote's enterprise platform](https://docs.asymptotelabs.ai/runtimes/network-proxy) carries the same `beacon-netd`, enabled with the same command. Its chats reach Asymptote with the rest of the machine's telemetry and open there as conversations and meetings, as they do in Beacon Cloud.
 
-For controls over AI tools and their network activity, such as blocking a prompt or a tool call before it happens, see [policy enforcement](https://docs.asymptotelabs.ai/manage/policy-enforcement) in Asymptote's enterprise platform.
+`beacon-netd` records only. For controls over AI tools and their network activity, see [policy enforcement](https://docs.asymptotelabs.ai/manage/policy-enforcement) in Asymptote's enterprise platform, which today blocks prompts and tool calls in Claude Code, Cursor and Codex.
 
 ## Related
 

@@ -45,7 +45,7 @@ from a site the person is signed into personally, so their boundaries are worth
 stating explicitly.
 
 The extension observes the chat request and response streams on `claude.ai`, `chatgpt.com`,
-and `chat.openai.com`, and nothing else. It has no access to other tabs, browsing
+`chat.openai.com`, `www.perplexity.ai` and `gemini.google.com`, and nothing else. It has no access to other tabs, browsing
 history, or page content elsewhere, and it never writes files.
 
 Its retention setting defaults to `full`, so complete prompt and assistant
@@ -56,9 +56,11 @@ browser before anything is sent, so under `metadata` the text never leaves the
 page.
 
 `beacon-netd` reads only the hosts of the apps an administrator chose (`claude.ai`
-and `chatgpt.com` by default): the machine's proxy settings send every other site
+and `chatgpt.com` by default, plus `stream.api.granola.ai`, `www.perplexity.ai`, or
+`gemini.google.com` and `geminiweb-pa.clients6.google.com` for each of Granola,
+Perplexity and Gemini that is named): the machine's proxy settings send every other site
 directly, and its certificate authority, created on the machine, can sign only for
-those hosts. It records full prompt and reply text for every account on the
+those apps' domains. It records full prompt and reply text for every account on the
 machine. It is off until an administrator runs `sudo beacon endpoint proxy enable
 --system`, which explains what it changes and asks for confirmation. See
 [Network proxy](/runtimes/network-proxy#what-is-kept).
