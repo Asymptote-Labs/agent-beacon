@@ -246,25 +246,23 @@ func oldestFirst(sources []eventSource) []eventSource {
 	return append(ordered, sources[0])
 }
 
-// scanRecords gives fn each record of the log's view (readLogView), oldest first: every line that
-// parses as an event, normalized, as a record naming its line (ID, Line, Event) with its time and
-// Wazuh level, a repeat marked Repeat, or, with skipRepeats, skipped. It returns how many lines did
-// not parse. A missing file is not an error; an error from fn stops the scan and is returned.
-// Records share their events with the view: fn must not write through their pointers.
+// scanRecords gives fn each record of one read of the log (openLogRead), oldest first: every line
+// that parses as an event, normalized, as a record naming its line (ID, Line, Event) with its time
+// and Wazuh level, a repeat marked Repeat, or, with skipRepeats, skipped. It returns how many lines
+// did not parse. A missing file is not an error; an error from fn stops the scan and is returned.
+// Records may share their events with a cached view: fn must not write through their pointers.
 func scanRecords(path string, skipRepeats bool, fn func(EventRecord) error) (int, error) {
-	view, err := readLogView(path)
+	read, err := openLogRead(path)
 	if err != nil {
 		return 0, err
 	}
-	for _, record := range view.records {
+	defer read.close()
+	return read.each(func(record EventRecord) error {
 		if record.Repeat && skipRepeats {
-			continue
+			return nil
 		}
-		if err := fn(record); err != nil {
-			return view.malformed, err
-		}
-	}
-	return view.malformed, nil
+		return fn(record)
+	})
 }
 
 // withTime is record with what readers that match and order records read: its parsed timestamp
@@ -328,19 +326,25 @@ func classifySessions(path string, query EventQuery, withSharing bool) (map[stri
 	}
 	stats := map[string]*sessionStateStats{}
 	sessionRecords := map[string][]EventRecord{}
-	view, err := readLogView(path)
+	read, err := openLogRead(path)
 	if err != nil {
 		return nil, nil, err
 	}
+	defer read.close()
 	shared := map[string]bool{}
 	if withSharing {
-		shared = sharedSessionIDs(view)
+		if shared, err = sharedSessionIDs(read); err != nil {
+			return nil, nil, err
+		}
 	}
 	// Every capture path's report is read: each stat is the earliest value any report gave, so a
 	// first prompt's text only the hook kept still names the session when the export's text-less
 	// copy was written first.
-	for _, record := range view.records {
+	if _, err := read.each(func(record EventRecord) error {
 		noteSessionState(record, stateQuery, stats, sessionRecords, shared)
+		return nil
+	}); err != nil {
+		return nil, nil, err
 	}
 	// Sharing state depends on the order of a session's events, so fold them in append order
 	// (across rotated archives), as ReadSessionDetail and the trace history do.
@@ -390,14 +394,15 @@ func classifySessions(path string, query EventQuery, withSharing bool) (map[stri
 var sharingRecordBuffered = func() {}
 
 // sharedSessionIDs names the sessions that have a session.shared record.
-func sharedSessionIDs(view *logView) map[string]bool {
+func sharedSessionIDs(read *logRead) (map[string]bool, error) {
 	ids := map[string]bool{}
-	for _, record := range view.records {
+	_, err := read.each(func(record EventRecord) error {
 		if record.Event.Event.Action == "session.shared" && record.Event.Session != nil && record.Event.Session.ID != "" {
 			ids[record.Event.Session.ID] = true
 		}
-	}
-	return ids
+		return nil
+	})
+	return ids, err
 }
 
 // noteSessionState folds one report of the log into its session's state stats and, for a shared

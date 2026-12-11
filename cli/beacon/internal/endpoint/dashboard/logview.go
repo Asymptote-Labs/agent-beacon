@@ -39,31 +39,69 @@ type lineRef struct {
 	length int
 }
 
-// readLogView reads the log at path: the cached view while the log's files are unchanged, for a
-// log a long-running reader cached (cacheLogViews), and a fresh read otherwise.
-func readLogView(path string) (*logView, error) {
+// logRead is one consistent read of a runtime log, as of the moment its files were opened together
+// (snapshotLogFiles), which a reader may go over more than once: the cached view of a log a
+// long-running reader cached (cacheLogViews), or else the log's files themselves, read again on
+// each pass, each up to the size it had when opened, and never held -- a CLI command reading a
+// large log holds one line at a time. A file that cannot be read again (a pipe or FIFO given as a
+// log path) is read to its end once, into a view.
+type logRead struct {
+	view  *logView
+	files []logFile
+}
+
+// openLogRead opens a read of the log at path. Close it when done.
+func openLogRead(path string) (*logRead, error) {
 	files, err := snapshotLogFiles(path, eventSources)
 	if err != nil {
 		return nil, err
 	}
-	defer closeLogFiles(files)
+	regular := true
+	for _, lf := range files {
+		regular = regular && lf.regular
+	}
 	key := logViewKey(files)
 	entry := cachedLogView(path)
+	if regular && entry == nil {
+		return &logRead{files: files}, nil
+	}
+	defer closeLogFiles(files)
 	if entry == nil {
-		return buildLogView(files, key)
+		view, err := buildLogView(files, key)
+		if err != nil {
+			return nil, err
+		}
+		return &logRead{view: view}, nil
 	}
 	// One read per change: a request that arrives while another reads the same log waits for it.
 	entry.mu.Lock()
 	defer entry.mu.Unlock()
-	if entry.view != nil && entry.view.key == key {
-		return entry.view, nil
+	if entry.view == nil || entry.view.key != key {
+		view, err := buildLogView(files, key)
+		if err != nil {
+			return nil, err
+		}
+		entry.view = view
 	}
-	view, err := buildLogView(files, key)
-	if err != nil {
-		return nil, err
+	return &logRead{view: entry.view}, nil
+}
+
+// each gives fn every record of the read, oldest first, and returns how many lines did not parse.
+// An error from fn stops the pass and is returned.
+func (r *logRead) each(fn func(EventRecord) error) (int, error) {
+	if r.view == nil {
+		return eachLogRecord(r.files, fn)
 	}
-	entry.view = view
-	return view, nil
+	for _, record := range r.view.records {
+		if err := fn(record); err != nil {
+			return r.view.malformed, err
+		}
+	}
+	return r.view.malformed, nil
+}
+
+func (r *logRead) close() {
+	closeLogFiles(r.files)
 }
 
 // logViewKey names files by what a view read from them: each file's identity, size and
@@ -77,49 +115,75 @@ func logViewKey(files []logFile) string {
 	return b.String()
 }
 
-// buildLogView reads files, oldest first, each up to the size it had when it was opened. Every
-// line goes through one asymptoteobserve.RepeatFilter -- the one place a reader of the log decides
-// which lines are repeats. Lines are numbered as written, blank and malformed ones included, so a
-// record's ID (line-12, archive-1-line-4) names its line.
+// buildLogView reads files into a view (eachLogRecord).
 func buildLogView(files []logFile, key string) (*logView, error) {
 	view := &logView{key: key}
+	var err error
+	view.malformed, err = eachLogRecord(files, func(record EventRecord) error {
+		view.records = append(view.records, record)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return view, nil
+}
+
+// eachLogRecord reads files, oldest first, each up to the size it had when it was opened -- a file
+// that is not a regular file to its end -- and gives fn each line that parses as an event, as a
+// record, and returns how many lines did not. Every line goes through one
+// asymptoteobserve.RepeatFilter -- the one place a reader of the log decides which lines are
+// repeats. Lines are numbered as written, blank and malformed ones included, so a record's ID
+// (line-12, archive-1-line-4) names its line. An error from fn stops the read and is returned.
+func eachLogRecord(files []logFile, fn func(EventRecord) error) (int, error) {
 	repeats := asymptoteobserve.NewRepeatFilter()
+	malformed := 0
+	var stopped error
 	for _, lf := range files {
 		source := eventSource{path: lf.path, archive: lf.archive}
 		file := lf.key()
+		var r io.Reader = lf.f
+		if lf.regular {
+			r = io.NewSectionReader(lf.f, 0, lf.size)
+		}
 		lineNo := 0
-		err := eachLine(io.NewSectionReader(lf.f, 0, lf.size), maxLogLineBytes, func(line []byte, offset int64, tooLong bool) {
+		err := eachLine(r, maxLogLineBytes, func(line []byte, offset int64, tooLong bool) bool {
 			lineNo++
 			if tooLong {
-				view.malformed++
-				return
+				malformed++
+				return true
 			}
 			trimmed := bytes.TrimSpace(line)
 			if len(trimmed) == 0 {
-				return
+				return true
 			}
 			var event schema.Event
 			if err := json.Unmarshal(trimmed, &event); err != nil {
-				view.malformed++
-				return
+				malformed++
+				return true
 			}
 			normalizeDashboardEvent(&event)
 			repeatKey, repeat := repeats.Check(event)
 			record := withTime(EventRecord{ID: source.lineID(lineNo), Line: lineNo, Event: event, Repeat: repeat, RepeatKey: repeatKey})
 			lead := len(line) - len(bytes.TrimLeft(line, " \t\r\n"))
 			record.ref = lineRef{file: file, offset: offset + int64(lead), length: len(trimmed)}
-			view.records = append(view.records, record)
+			stopped = fn(record)
+			return stopped == nil
 		})
 		if err != nil {
-			return nil, err
+			return malformed, err
+		}
+		if stopped != nil {
+			return malformed, stopped
 		}
 	}
-	return view, nil
+	return malformed, nil
 }
 
-// eachLine calls fn with each line of r, without its newline, and the line's offset: the last line
-// too when it has no newline. A line longer than max is given as tooLong, without its bytes.
-func eachLine(r io.Reader, max int, fn func(line []byte, offset int64, tooLong bool)) error {
+// eachLine calls fn with each line of r, without its newline, and the line's offset, until fn
+// returns false: the last line too when it has no newline. A line longer than max is given as
+// tooLong, without its bytes.
+func eachLine(r io.Reader, max int, fn func(line []byte, offset int64, tooLong bool) bool) error {
 	reader := bufio.NewReaderSize(r, 64*1024)
 	var line []byte
 	var offset, start int64
@@ -142,7 +206,9 @@ func eachLine(r io.Reader, max int, fn func(line []byte, offset int64, tooLong b
 		}
 		ended := err == nil
 		if ended || long || len(line) > 0 {
-			fn(bytes.TrimSuffix(line, []byte("\n")), start, long)
+			if !fn(bytes.TrimSuffix(line, []byte("\n")), start, long) {
+				return nil
+			}
 		}
 		if !ended {
 			return nil

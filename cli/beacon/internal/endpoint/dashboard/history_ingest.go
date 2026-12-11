@@ -37,6 +37,9 @@ type logFile struct {
 	// mod is the modification time, in nanoseconds: a log view tells a file rewritten in place to
 	// the same size by it (logViewKey).
 	mod int64
+	// regular is false for a file that cannot be read again or measured -- a pipe or FIFO given as
+	// a log path -- which is read once to its end (logRead).
+	regular bool
 }
 
 func (lf logFile) key() string {
@@ -78,9 +81,11 @@ func snapshotLogFiles(logPath string, list func(string) []eventSource) ([]logFil
 		if err == nil {
 			lf.size = info.Size()
 			lf.mod = info.ModTime().UnixNano()
+			lf.regular = info.Mode().IsRegular()
 			lf.dev, lf.ino, err = logFileIdentity(f)
 		}
-		if err == nil {
+		// A pipe has no first line to read in place; it is read once, to its end (logRead).
+		if err == nil && lf.regular {
 			lf.head, err = readLogHead(f, lf.size)
 		}
 		if err != nil {

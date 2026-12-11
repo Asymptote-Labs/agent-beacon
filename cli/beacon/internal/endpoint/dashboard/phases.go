@@ -54,43 +54,46 @@ func (p *RecordPhase) refs() []asymptoteobserve.ReportRef {
 // said of it. q matches when the merged event or any one report matches it: a term only one
 // path's line holds still finds the phase.
 //
-// It goes over one read of the log (readLogView) twice and copies none of it: the first pass finds
+// It goes over one read of the log (openLogRead) twice and holds none of it: the first pass finds
 // where each phase's last report is, and the second merges each phase there, lists it or not, and
-// lets its reports go. Beyond the view a poll shares, a page of fifty events holds a key per phase,
-// the phases still open and the page, on a large log as on a small one.
+// lets its reports go. Beyond the view the dashboard caches, a page of fifty events holds a key per
+// phase, the phases still open and the page, on a large log as on a small one.
 func ReadEvents(path string, query EventQuery) (EventResult, error) {
 	query, err := resolveSessionState(path, query)
 	if err != nil {
 		return EventResult{}, err
 	}
-	view, err := readLogView(path)
+	logRead, err := openLogRead(path)
 	if err != nil {
 		return EventResult{}, err
 	}
-	scoped := func(fn func(EventRecord)) {
-		for _, record := range view.records {
+	defer logRead.close()
+	scoped := func(fn func(EventRecord)) (int, error) {
+		return logRead.each(func(record EventRecord) error {
 			if inPhaseScope(record, query) {
 				fn(record)
 			}
-		}
+			return nil
+		})
 	}
 	var last []int
 	assigner := asymptoteobserve.NewPhaseAssigner()
 	read := 0
-	scoped(func(record EventRecord) {
+	if _, err := scoped(func(record EventRecord) {
 		if n, _ := assigner.Add(record.Event); n == len(last) {
 			last = append(last, read)
 		} else {
 			last[n] = read
 		}
 		read++
-	})
+	}); err != nil {
+		return EventResult{}, err
+	}
 	list := newPhaseList(query)
-	list.result.MalformedLines = view.malformed
 	open := map[int]*openPhase{}
 	assigner = asymptoteobserve.NewPhaseAssigner()
 	seen := 0
-	scoped(func(record EventRecord) {
+	list.result.MalformedLines, err = scoped(func(record EventRecord) {
 		n, first := assigner.Add(record.Event)
 		if first != nil {
 			open[n] = &openPhase{view: *first, reports: []EventRecord{record}}
@@ -107,6 +110,9 @@ func ReadEvents(path string, query EventQuery) (EventResult, error) {
 		}
 		seen++
 	})
+	if err != nil {
+		return EventResult{}, err
+	}
 	return list.done(), nil
 }
 
