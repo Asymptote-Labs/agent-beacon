@@ -82,11 +82,18 @@ var Cline = Table{Runtime: "Cline", Rules: []Rule{
 // the shared mcp__<server>__<tool> convention. Copilot CLI edits through apply_patch on GPT models.
 // VS Code also runs the hooks Copilot CLI's config installs (~/.copilot/hooks, .github/hooks), so a
 // hook on this table also sees VS Code Copilot Chat's internal tool ids (copilot_createFile,
-// copilot_insertEdit, ...); they are listed here so that hook keeps their diffs.
+// copilot_insertEdit, ...); they are listed here so that hook keeps their diffs. Its shell is bash,
+// or powershell on Windows, and VS Code's is run_in_terminal (copilot_runInTerminal inside), so a
+// command is any shared shell tool. A name with "read" in it is not a read: read_bash reads the
+// output of a shell Copilot left running.
 var Copilot = Table{Runtime: "GitHub Copilot CLI", Rules: []Rule{
 	{Kind: MCP, Name: asymptoteobserve.IsMCPToolName},
-	{Kind: Command, Exact: []string{"bash"}},
-	{Kind: FileRead, Exact: []string{"view", "read", "read_file", "glob", "rg", "grep", "search"}},
+	{Kind: Command, Name: asymptoteobserve.IsShellCommandTool},
+	{Kind: Command, Exact: []string{"copilot_runinterminal"}},
+	{Kind: FileRead, Exact: []string{
+		"view", "read", "read_file", "glob", "rg", "grep", "search",
+		"copilot_readfile", "copilot_listdirectory",
+	}},
 	{Kind: FileCreated, Exact: []string{"create", "write", "create_file", "copilot_createfile"}},
 	{Kind: FileModified, Exact: []string{
 		"edit", "str_replace_editor", "replace", "patch", "apply_patch",

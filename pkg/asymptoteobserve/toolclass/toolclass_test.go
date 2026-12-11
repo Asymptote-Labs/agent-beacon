@@ -52,6 +52,11 @@ func TestClassifyKeepsEveryRuntimesClassification(t *testing.T) {
 		{Copilot, Call{Name: "create"}, FileCreated},
 		{Copilot, Call{Name: "str_replace_editor"}, FileModified},
 		{Copilot, Call{Name: "read_bash"}, Tool},
+		{Copilot, Call{Name: "powershell"}, Command},
+		{Copilot, Call{Name: "run_in_terminal"}, Command},
+		{Copilot, Call{Name: "copilot_runInTerminal"}, Command},
+		{Copilot, Call{Name: "copilot_readFile"}, FileRead},
+		{Copilot, Call{Name: "copilot_listDirectory"}, FileRead},
 
 		{Cursor, Call{Name: "mcp_linear_get"}, MCP},
 		{Cursor, Call{Name: "server__tool"}, MCP},
