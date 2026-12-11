@@ -56,6 +56,13 @@ func TestParseSkillListingWithoutNames(t *testing.T) {
 	}
 }
 
+func TestParseSkillListingBlankNamesFallsBackToUnnamed(t *testing.T) {
+	listing := ParseSkillListing(SystemContextSourceSystemPrompt, "- deploy: Deploy applications.\n- review: Review a diff.", []string{"", ""})
+	if got, want := entryNames(listing), []string{"deploy", "review"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("entry names = %q, want %q", got, want)
+	}
+}
+
 func TestSkillListingKeepsEachSkillAsItsOwnPart(t *testing.T) {
 	listing := ParseSkillListing(SystemContextSourceTranscript, "- a: one\n- b: "+strings.Repeat("x", 3000), []string{"a", "b"})
 	event := Event{GenAI: &GenAIInfo{Agent: &GenAIAgentInfo{ID: "sub-1"}}}
