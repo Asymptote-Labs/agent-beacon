@@ -245,8 +245,13 @@ if [ "${BEACON_ORIGIN:-}" != "cloud" ] || [ -z "${BEACON_CLOUD_GCS_BUCKET:-}${BE
     && [ -f /opt/.devin/.devin_secrets.sh ] && [ ! -L /opt/.devin/.devin_secrets.sh ] \
     && [ -O /opt/.devin/.devin_secrets.sh ] && [ -r /opt/.devin/.devin_secrets.sh ]; then
     set +u
-    # shellcheck disable=SC1091
-    . /opt/.devin/.devin_secrets.sh 2>/dev/null || true
+    # Dry-run in a subshell first: in non-interactive POSIX sh (dash), a parse
+    # or special-builtin error inside ` + "`" + `.` + "`" + ` exits 2 even with ` + "`" + `|| true` + "`" + `, which
+    # would block PreToolUse instead of failing open.
+    if ( . /opt/.devin/.devin_secrets.sh ) >/dev/null 2>&1; then
+      # shellcheck disable=SC1091
+      . /opt/.devin/.devin_secrets.sh >/dev/null 2>&1 || true
+    fi
     set -u
   fi
 fi

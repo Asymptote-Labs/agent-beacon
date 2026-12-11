@@ -155,4 +155,28 @@ func TestWriteDevinCloudPluginMatchesRepoPluginAndPassesShellChecks(t *testing.T
 	if out, err := cmdOriginOnly.CombinedOutput(); err != nil || len(out) != 0 {
 		t.Fatalf("BEACON_ORIGIN=cloud without destination failed or emitted output: err=%v out=%q", err, out)
 	}
+
+	// Verify the subshell dry-run guard keeps non-interactive POSIX sh fail-open (exit 0)
+	// when a sourced secrets file contains bash-only syntax such as array assignment.
+	badSecrets := filepath.Join(t.TempDir(), "bad_secrets.sh")
+	if err := os.WriteFile(badSecrets, []byte("a=(x)\nexport BEACON_ORIGIN=cloud\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rewritten := strings.ReplaceAll(string(pinnedScript), "/opt/.devin/.devin_secrets.sh", badSecrets)
+	rewritten = strings.ReplaceAll(rewritten, "/opt/.devin", filepath.Dir(badSecrets))
+	badScriptPath := filepath.Join(t.TempDir(), "beacon-hook-bad-secrets.sh")
+	if err := os.WriteFile(badScriptPath, []byte(rewritten), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	shells := []string{"/bin/sh"}
+	if _, err := os.Stat("/bin/dash"); err == nil {
+		shells = append(shells, "/bin/dash")
+	}
+	for _, sh := range shells {
+		cmdBadSecrets := exec.Command(sh, badScriptPath, "pre-tool")
+		cmdBadSecrets.Env = []string{"PATH=/usr/bin:/bin", "HOME=" + t.TempDir()}
+		if out, err := cmdBadSecrets.CombinedOutput(); err != nil || len(out) != 0 {
+			t.Fatalf("%s: bash-only secrets file should fail open cleanly (exit 0, no output): err=%v out=%q", sh, err, out)
+		}
+	}
 }
