@@ -374,6 +374,51 @@ func TestHistoryKeepsEventsThatShareAnID(t *testing.T) {
 	}
 }
 
+// Claude Code's hook and OTLP export both report a Bash call's result, under one call-keyed
+// event.id. When the export's report lands after the catch-up that read the hook's, the store still
+// sets it aside as the JSONL scan skips it: a catch-up's filter knows what earlier ones read.
+func TestHistorySetsAsideARepeatOfALineReadInAnEarlierCatchUp(t *testing.T) {
+	report := func(ts, method, session, callID string) schema.Event {
+		event := testSchemaEvent(ts, "claude_code", "command.executed", "command", "repo-a")
+		event.Event.ID = "executed-" + callID
+		event.Harness.CollectionMethod = method
+		event.Session = &schema.SessionInfo{ID: session}
+		event.Command = &schema.CommandInfo{Command: "go test ./..."}
+		event.GenAI = &schema.GenAIInfo{Tool: &schema.GenAIToolInfo{Name: "Bash", Call: &schema.GenAIToolCallInfo{ID: callID}}}
+		return event
+	}
+	hook := report("2026-06-11T10:00:00Z", schema.CollectionMethodHook, "s1", "toolu_1")
+	path := traceStoreIndexedLog(t, marshalEvents(t, hook))
+	before, err := TraceStoreStatus(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The export's report of the hook's call, then another session's call, which shows the second
+	// catch-up read past the repeat.
+	writeTestLog(t, path, marshalEvents(t, hook,
+		report("2026-06-11T10:00:05Z", schema.CollectionMethodOTLP, "s1", "toolu_1"),
+		report("2026-06-11T10:01:00Z", schema.CollectionMethodHook, "s2", "toolu_2"))...)
+	after, err := TraceStoreStatus(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Traces != before.Traces+1 || after.Events != before.Events+1 {
+		t.Fatalf("status before %#v after %#v, want one more trace and event: s2's call alone", before, after)
+	}
+	got, ok, err := ShowTrace(path, "session:claude_code:s1", TraceQuery{Limit: 10})
+	if err != nil || !ok || len(got.Events) != 1 {
+		t.Fatalf("ShowTrace ok=%v err=%v events=%d, want the hook's report alone", ok, err, len(got.Events))
+	}
+	withoutHistory(t)
+	want, _, err := ShowTrace(path, "session:claude_code:s1", TraceQuery{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mustJSON(t, got) != mustJSON(t, want) {
+		t.Fatalf("history\n got %s\nJSONL scan\nwant %s", mustJSON(t, got), mustJSON(t, want))
+	}
+}
+
 // Two logs can describe the same session. Each is its own source.
 func TestHistoryScopesTracesBySourceLog(t *testing.T) {
 	withHistory(t)
@@ -751,6 +796,209 @@ func TestHistoryRebuildsDerivedDataForANewProjection(t *testing.T) {
 	if err != nil || result.TotalMatched != 1 {
 		t.Fatalf("search after rebuild = %#v err=%v", result, err)
 	}
+}
+
+// historyRepeatLog is a log holding repeats: the hook's and the OTLP export's report of one Bash
+// call, and the hook's and a transcript poll's report of one Read under different event IDs. A
+// store keeps four of its lines as events: the prompt and one report of each call.
+func historyRepeatLog(t *testing.T) [][]byte {
+	t.Helper()
+	report := func(ts, method, session, id, action, category, callID string) schema.Event {
+		event := testSchemaEvent(ts, "claude_code", action, category, "repo-a")
+		event.Event.ID = id
+		event.Harness.CollectionMethod = method
+		event.Session = &schema.SessionInfo{ID: session}
+		if callID != "" {
+			event.GenAI = &schema.GenAIInfo{Tool: &schema.GenAIToolInfo{Call: &schema.GenAIToolCallInfo{ID: callID}}}
+		}
+		return event
+	}
+	command := func(event schema.Event) schema.Event {
+		event.Command = &schema.CommandInfo{Command: "go test ./..."}
+		return event
+	}
+	read := func(event schema.Event) schema.Event {
+		event.File = &schema.FileInfo{Path: "/repo/a.go"}
+		return event
+	}
+	return marshalEvents(t,
+		report("2026-06-11T10:00:00Z", schema.CollectionMethodHook, "s1", "prompt-1", "prompt.submitted", "prompt", ""),
+		command(report("2026-06-11T10:00:01Z", schema.CollectionMethodHook, "s1", "executed-toolu_1", "command.executed", "command", "toolu_1")),
+		command(report("2026-06-11T10:00:05Z", schema.CollectionMethodOTLP, "s1", "executed-toolu_1", "command.executed", "command", "toolu_1")),
+		read(report("2026-06-11T10:00:06Z", schema.CollectionMethodHook, "s1", "read-hook", "file.read", "file", "toolu_2")),
+		read(report("2026-06-11T10:00:09Z", schema.CollectionMethodPoll, "s1", "read-poll", "file.read", "file", "toolu_2")),
+		command(report("2026-06-11T10:01:00Z", schema.CollectionMethodHook, "s2", "executed-toolu_3", "command.executed", "command", "toolu_3")),
+	)
+}
+
+// A store written before the repeat filter holds as events the lines the filter now sets aside. The
+// rebuild a new derivation runs reads the stored lines through the filter again, so the upgraded
+// store is the one a fresh catch-up of the log builds, each call's repeats set aside.
+func TestHistoryRebuildSetsAsideRepeatsAnOlderStoreKept(t *testing.T) {
+	lines := historyRepeatLog(t)
+	path := traceStoreIndexedLog(t, lines)
+	want := historyDump(t)
+	wantStatus, err := TraceStoreStatus(path)
+	if err != nil || wantStatus.Events != 4 {
+		t.Fatalf("fresh store status %#v err=%v, want 4 events: the prompt and one report of each call", wantStatus, err)
+	}
+
+	// What a Beacon from before the filter left: every line an events row, in log order, with
+	// derived columns of its own projection, no call_lines and no summaries of the current one.
+	store, err := openHistoryStore(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sourceID int64
+	var fileKey string
+	if err := store.db.QueryRow(`SELECT source_id, printf('%d:%d:%s', dev, ino, head) FROM files`).Scan(&sourceID, &fileKey); err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`INSERT INTO event_fts (event_fts) VALUES ('delete-all')`,
+		`INSERT INTO trace_fts (trace_fts) VALUES ('delete-all')`,
+		`DELETE FROM call_lines`,
+		`DELETE FROM events`,
+		`DELETE FROM traces`,
+		`DELETE FROM trace_checkpoints`,
+		`UPDATE meta SET value = '17' WHERE key = 'derivation_version'`,
+	} {
+		if _, err := store.db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var offset int64
+	for i, line := range lines {
+		stored, err := storedLine(line)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.db.Exec(`INSERT INTO events (source_id, file_key, offset, record_id, line_no, idless, trace_key, seq, event_type, event_id, ts_ns, ord_ts, ord_seq, hay, line)
+			VALUES (?, ?, ?, ?, ?, 0, 'stale', 0, 'other', '', 0, 0, 0, 'stale', ?)`,
+			sourceID, fileKey, offset, fmt.Sprintf("line-%d", i+1), i+1, compressLine(stored)); err != nil {
+			t.Fatal(err)
+		}
+		offset += int64(len(line)) + 1
+	}
+	store.close()
+
+	gotStatus, err := TraceStoreStatus(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := historyDump(t); got != want {
+		t.Fatalf("upgraded store\n%s\nfresh store\n%s", got, want)
+	}
+	if gotStatus.Events != wantStatus.Events || gotStatus.Traces != wantStatus.Traces {
+		t.Fatalf("upgraded status %#v, fresh %#v", gotStatus, wantStatus)
+	}
+	got, ok, err := ShowTrace(path, "session:claude_code:s1", TraceQuery{Limit: 10})
+	if err != nil || !ok {
+		t.Fatalf("ShowTrace ok=%v err=%v", ok, err)
+	}
+	withoutHistory(t)
+	scanned, _, err := ShowTrace(path, "session:claude_code:s1", TraceQuery{Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mustJSON(t, got) != mustJSON(t, scanned) {
+		t.Fatalf("history\n got %s\nJSONL scan\nwant %s", mustJSON(t, got), mustJSON(t, scanned))
+	}
+}
+
+// A store whose filter set aside a line the current one keeps cannot make it an event from what it
+// holds; the rebuild reads that log again from its start, so the store is the one a fresh catch-up
+// builds.
+func TestHistoryRebuildRereadsALogWhoseSetAsideLineIsNowKept(t *testing.T) {
+	path := traceStoreIndexedLog(t, historyRepeatLog(t))
+	want := historyDump(t)
+	wantStatus, err := TraceStoreStatus(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// s2's call, the one report of it, set aside as an older filter might have: filed under the
+	// prompt's row, its events row gone.
+	store, err := openHistoryStore(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`INSERT INTO call_lines (source_id, call, event_row, file_key, offset, line)
+			SELECT c.source_id, c.call, (SELECT min(id) FROM events), e.file_key, e.offset, e.line
+			FROM call_lines c JOIN events e ON e.id = c.event_row WHERE e.event_id = 'executed-toolu_3'`,
+		`DELETE FROM call_lines WHERE line IS NULL AND event_row = (SELECT id FROM events WHERE event_id = 'executed-toolu_3')`,
+		`DELETE FROM events WHERE event_id = 'executed-toolu_3'`,
+		`UPDATE meta SET value = '17' WHERE key = 'derivation_version'`,
+	} {
+		if _, err := store.db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store.close()
+
+	gotStatus, err := TraceStoreStatus(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := historyDump(t); got != want {
+		t.Fatalf("rebuilt store\n%s\nfresh store\n%s", got, want)
+	}
+	if gotStatus.Events != wantStatus.Events || gotStatus.Traces != wantStatus.Traces {
+		t.Fatalf("rebuilt status %#v, fresh %#v", gotStatus, wantStatus)
+	}
+}
+
+// historyDump is the store's content apart from row IDs, which a rebuild leaves where they were: the
+// events, what the repeat filter read (a filed line by the place of its events row), the summaries
+// and the search index.
+func historyDump(t *testing.T) string {
+	t.Helper()
+	store, err := openHistoryStore(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.close()
+	var out strings.Builder
+	for _, query := range []string{
+		`SELECT file_key, offset, record_id, line_no, idless, trace_key, seq, event_type, event_id, ts_ns, ord_ts, ord_seq,
+			span_id, parent_span_id, otel_trace_id, span_name, hay, hex(line) FROM events ORDER BY id`,
+		`SELECT c.source_id, c.call, e.offset, ifnull(c.file_key, ''), ifnull(c.offset, -1), ifnull(hex(c.line), '')
+			FROM call_lines c JOIN events e ON e.id = c.event_row ORDER BY c.id`,
+		`SELECT trace_key, started_ns, updated_ns, retain_ns, state, visibility, event_count, aggregate, hay FROM traces ORDER BY trace_key`,
+		`SELECT e.offset, f.hay FROM event_fts f JOIN events e ON e.id = f.rowid ORDER BY e.id`,
+		`SELECT t.trace_key, f.hay FROM trace_fts f JOIN traces t ON t.id = f.rowid ORDER BY t.trace_key`,
+	} {
+		rows, err := store.db.Query(query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		columns, err := rows.Columns()
+		if err != nil {
+			t.Fatal(err)
+		}
+		values := make([]any, len(columns))
+		targets := make([]any, len(columns))
+		for i := range values {
+			targets[i] = &values[i]
+		}
+		for rows.Next() {
+			if err := rows.Scan(targets...); err != nil {
+				t.Fatal(err)
+			}
+			for _, value := range values {
+				if raw, ok := value.([]byte); ok {
+					value = string(raw)
+				}
+				fmt.Fprintf(&out, "%v\t", value)
+			}
+			out.WriteString("\n")
+		}
+		if err := rows.Close(); err != nil {
+			t.Fatal(err)
+		}
+		out.WriteString("--\n")
+	}
+	return out.String()
 }
 
 func TestHistoryResetRemovesTheStore(t *testing.T) {

@@ -10,17 +10,18 @@ test('failures: every failed call once, its output, and what the next identical 
     'Of 5 failed calls, 2 succeeded on the next identical call, 1 failed again and 2 had no later identical call.',
   );
 
-  // The OTLP copy of the first test run (#4) shares its call id: it is the same call, not a row of
-  // its own and not a later attempt that succeeded.
+  // The OTLP copy of the first test run shares its call id and phase: it is the same report of the
+  // same call, listed once with the hook's (the bundle sets another path's repeat aside), so it is
+  // neither a row of its own nor a later attempt that succeeded.
   const rows = frame.locator('tbody tr:not(.detail)');
   await expect(rows).toHaveCount(5);
-  await expect(rows.locator('td:first-child')).toHaveText(['#3', '#6', '#10', '#14', '#16']);
+  await expect(rows.locator('td:first-child')).toHaveText(['#3', '#5', '#9', '#13', '#15']);
 
   const firstRun = rows.nth(0).locator('td');
   await expect(firstRun.nth(2)).toHaveText('command');
   await expect(firstRun.nth(3)).toHaveText('go test ./...');
   await expect(firstRun.nth(4)).toHaveText('exit 1');
-  await expect(firstRun.nth(5)).toHaveText('failed again at #10');
+  await expect(firstRun.nth(5)).toHaveText('failed again at #9');
   await expect(frame.locator('tbody tr.detail pre').first()).toContainText('want 3 attempts, got 2');
 
   // A successful edit of another file is not a retry of the failed one.
@@ -33,7 +34,7 @@ test('failures: every failed call once, its output, and what the next identical 
   // Claude Code reports a successful command with no exit code; a result that did not fail is the success.
   const secondRun = rows.nth(2).locator('td');
   await expect(secondRun.nth(3)).toHaveText('go test ./...');
-  await expect(secondRun.nth(5)).toHaveText('succeeded at #12');
+  await expect(secondRun.nth(5)).toHaveText('succeeded at #11');
 
   // Output that was not retained shows its size and hash, never the event's label.
   const lint = rows.nth(3).locator('td');
@@ -49,7 +50,7 @@ test('failures: every failed call once, its output, and what the next identical 
   await expect(mcp.nth(2)).toHaveText('MCP call');
   await expect(mcp.nth(3)).toHaveText('github / create_issue');
   await expect(mcp.nth(4)).toHaveText('tool_execution_failed');
-  await expect(mcp.nth(5)).toHaveText('succeeded at #18');
+  await expect(mcp.nth(5)).toHaveText('succeeded at #17');
   await expect(frame.locator('#root')).not.toContainText('Tool execution failed');
 });
 

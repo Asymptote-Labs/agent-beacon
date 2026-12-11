@@ -125,6 +125,47 @@ func TestValidateSinceIgnoresOldMalformedLines(t *testing.T) {
 	}
 }
 
+// One runtime's hook and OTLP reports of one Bash call: the second repeats the first, so it is not
+// another event to count, but it is still validated -- a broken line is broken whatever it repeats.
+func TestValidateChecksARepeatButCountsItOnce(t *testing.T) {
+	report := func(method string, valid bool) string {
+		event := NewSessionEvent("command.executed", "Bash", nil)
+		event.Harness = schema.HarnessInfo{Name: "claude_code", CollectionMethod: method}
+		data, err := json.Marshal(event)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var line map[string]any
+		if err := json.Unmarshal(data, &line); err != nil {
+			t.Fatal(err)
+		}
+		line["session"] = map[string]any{"id": "s1"}
+		line["gen_ai"] = map[string]any{"tool": map[string]any{"call": map[string]any{"id": "toolu_1"}}}
+		if !valid {
+			delete(line, "vendor")
+		}
+		if data, err = json.Marshal(line); err != nil {
+			t.Fatal(err)
+		}
+		return string(data) + "\n"
+	}
+	validate := func(hook, otlp string) ValidationResult {
+		path := filepath.Join(t.TempDir(), "runtime.jsonl")
+		if err := os.WriteFile(path, []byte(hook+otlp), 0644); err != nil {
+			t.Fatal(err)
+		}
+		return Validate(ValidationOptions{LogPath: path, MinEvents: 1, RequireHarness: "claude"})
+	}
+
+	if result := validate(report("hook", true), report("otlp", true)); result.Status != "ok" || result.EventCount != 1 {
+		t.Fatalf("two capture paths' reports of one call: status %q, EventCount %d, want ok and 1; stages=%#v", result.Status, result.EventCount, result.Stages)
+	}
+	result := validate(report("hook", true), report("otlp", false))
+	if result.Status != "fail" || len(result.Stages) < 2 || result.Stages[1].Name != "runtime_log_parseable" || result.Stages[1].Status != "fail" {
+		t.Fatalf("an invalid repeat must fail validation; status %q, stages=%#v", result.Status, result.Stages)
+	}
+}
+
 func writeEventLine(t *testing.T, path string, event schema.Event) {
 	t.Helper()
 	data, err := json.Marshal(event)

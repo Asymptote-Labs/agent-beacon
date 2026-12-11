@@ -4,7 +4,6 @@ import (
 	"errors"
 	"os"
 	"runtime"
-	"strings"
 	"time"
 )
 
@@ -23,6 +22,22 @@ const (
 	SeverityHigh     Severity = "high"
 	SeverityCritical Severity = "critical"
 )
+
+// Rank orders severities from info (0) to critical (4); an unknown value ranks as info. It is the
+// single ordering every reader compares severities by.
+func (s Severity) Rank() int {
+	switch s {
+	case SeverityLow:
+		return 1
+	case SeverityMedium:
+		return 2
+	case SeverityHigh:
+		return 3
+	case SeverityCritical:
+		return 4
+	}
+	return 0
+}
 
 type Origin string
 
@@ -61,6 +76,12 @@ type EventInfo struct {
 	// See FidelityObserved / FidelityInferred in provenance.go. Empty when the question does
 	// not apply, as it does not for events Beacon emits about itself.
 	Fidelity string `json:"fidelity,omitempty"`
+	// Repeat marks a line its writer judged to repeat another capture path's report of the same
+	// prompt or the same phase of a tool call, which the log already held (ScreenEndpointLine). A
+	// consumer that cannot follow the log in order drops marked lines to keep one report per prompt
+	// and per call phase; Beacon's own readers decide the same with a RepeatFilter. It is never
+	// written false.
+	Repeat bool `json:"repeat,omitempty"`
 }
 
 type EndpointInfo struct {
@@ -958,10 +979,6 @@ type NewEventOptions struct {
 
 func NewEvent(opts NewEventOptions) Event {
 	hostname, _ := os.Hostname()
-	userName := os.Getenv("USER")
-	if userName == "" {
-		userName = os.Getenv("USERNAME")
-	}
 	severity := opts.Severity
 	if severity == "" {
 		severity = SeverityInfo
@@ -983,10 +1000,7 @@ func NewEvent(opts NewEventOptions) Event {
 			OS:           runtime.GOOS,
 			AgentVersion: opts.AgentVersion,
 		},
-		User: UserInfo{
-			Name: userName,
-			UID:  os.Getenv("UID"),
-		},
+		User:    ProcessUser(),
 		Harness: opts.Harness,
 		Origin:  opts.Origin,
 		Run:     opts.Run,
@@ -1036,7 +1050,7 @@ func (e Event) Validate() error {
 			return errors.New("content.retention must be metadata, redacted, or full")
 		}
 	}
-	if e.Action != nil && (strings.TrimSpace(e.Action.ID) == "" || !ValidActionKind(e.Action.Kind)) {
+	if e.Action != nil && !e.Action.Valid() {
 		return errors.New("action needs an id and a known kind")
 	}
 	return nil

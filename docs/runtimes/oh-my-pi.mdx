@@ -44,7 +44,7 @@ The two paths resolve asymmetrically, which matters if you set any of Oh My Pi's
 | `PI_CODING_AGENT_DIR` | Replaces the default profile's agent directory, so the extension goes to `$PI_CODING_AGENT_DIR/extensions/beacon.ts`. A named profile ignores it, as Oh My Pi does. Oh My Pi sets it, with the profile variables, on its own process when a named profile is active |
 | `PI_CONFIG_DIR` | Renames the `.omp` directory under your home directory only, including for a named profile. The project path stays `./.omp/extensions/` |
 
-Beacon identifies its own extension by the marker `beacon-managed-omp-extension:v1`, which is distinct from Pi's. The version suffix is part of the contract with the extension source: it is what lets a repair recognize a stale file instead of leaving it in place. A `beacon.ts` without the marker belongs to somebody else, so install will not overwrite it and discovery does not report it as Beacon telemetry.
+Beacon identifies its own extension by the marker `beacon-managed-omp-extension:v2`, which is distinct from Pi's. The version suffix is part of the contract with the extension source: it is what lets a repair recognize a stale file instead of leaving it in place. An extension carrying an older version of the marker (one installed by an earlier Beacon, which logged a device's repeated tool calls twice) is reported as needing a reinstall, and install, repair and the upgrade's repair replace it. A `beacon.ts` without the marker belongs to somebody else, so install will not overwrite it and discovery does not report it as Beacon telemetry.
 
 Oh My Pi has no OpenTelemetry export for Beacon to configure, so there is no OTLP path for this runtime.
 

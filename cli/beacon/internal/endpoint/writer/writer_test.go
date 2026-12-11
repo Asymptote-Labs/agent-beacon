@@ -171,7 +171,7 @@ func TestSanitizeEventRedactsToolPolicyAndRawValues(t *testing.T) {
 		},
 	}
 
-	sanitized := SanitizeEvent(event, MaxEventBytes)
+	sanitized := asymptoteobserve.SanitizeEvent(event, MaxEventBytes)
 	data, err := json.Marshal(sanitized)
 	if err != nil {
 		t.Fatalf("marshal sanitized event: %v", err)
@@ -272,14 +272,15 @@ func TestAppendEventStampsAStableEventIDAndDerivedTrace(t *testing.T) {
 	}
 }
 
-// The regression the call ID exists to fix: after harness normalization both
-// capture paths report claude_code, and the collector's batch lands seconds
-// after the hook's write. Nothing but a shared call ID can collapse that pair.
-func TestAppendEventCollapsesTheHookAndCollectorReportsOfOneCall(t *testing.T) {
+// After harness normalization both capture paths report claude_code, and the collector's batch
+// lands seconds after the hook's write. Each report is kept, under the one event.id and action.id
+// that let readers skip the repeat and the action layer merge the two; the same report sent again
+// is not written twice.
+func TestAppendEventKeepsEachPathsReportOfOneCallOnce(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "runtime.jsonl")
 	hook := schema.NewEvent(schema.NewEventOptions{
 		Action:  "command.executed",
-		Harness: schema.HarnessInfo{Name: "claude_code"},
+		Harness: schema.HarnessInfo{Name: "claude_code", CollectionMethod: schema.CollectionMethodHook},
 		Message: "Shell command executed",
 	})
 	hook.Timestamp = "2026-08-21T18:00:01Z"
@@ -288,22 +289,32 @@ func TestAppendEventCollapsesTheHookAndCollectorReportsOfOneCall(t *testing.T) {
 	hook.GenAI = &schema.GenAIInfo{Tool: &schema.GenAIToolInfo{Call: &schema.GenAIToolCallInfo{ID: "toolu_1"}}}
 
 	collector := hook
+	collector.Harness.CollectionMethod = schema.CollectionMethodOTLP
 	collector.Timestamp = "2026-08-21T18:00:07Z"
 	collector.Message = "Tool execution observed"
 
-	if _, err := AppendEvent(hook, Options{Path: path}); err != nil {
-		t.Fatalf("first AppendEvent returned error: %v", err)
-	}
-	if _, err := AppendEvent(collector, Options{Path: path}); err != nil {
-		t.Fatalf("second AppendEvent returned error: %v", err)
+	for _, event := range []schema.Event{hook, collector, hook} {
+		if _, err := AppendEvent(event, Options{Path: path}); err != nil {
+			t.Fatalf("AppendEvent returned error: %v", err)
+		}
 	}
 
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read log: %v", err)
 	}
-	if lines := strings.Split(strings.TrimSpace(string(data)), "\n"); len(lines) != 1 {
-		t.Fatalf("one Bash call was recorded %d times: %s", len(lines), string(data))
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("recorded %d lines, want the hook's and the collector's report once each: %s", len(lines), string(data))
+	}
+	var written [2]schema.Event
+	for i, line := range lines {
+		if err := json.Unmarshal([]byte(line), &written[i]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if written[0].Event.ID != written[1].Event.ID || written[0].Action == nil || written[1].Action == nil || written[0].Action.ID != written[1].Action.ID {
+		t.Fatalf("the two reports name different events or actions: %s", string(data))
 	}
 }
 

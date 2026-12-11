@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 type ValidationOptions struct {
@@ -96,6 +98,9 @@ func readStructuredEvents(path string, since time.Time) ([]schema.Event, []strin
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	lineNo := 0
 	filtering := !since.IsZero()
+	// Every line is validated; another capture path's repeat of a report already read is then not
+	// another event to count. The filter is given every line, oldest first.
+	repeats := asymptoteobserve.NewRepeatFilter()
 	for scanner.Scan() {
 		lineNo++
 		line := bytes.TrimSpace(scanner.Bytes())
@@ -110,6 +115,7 @@ func readStructuredEvents(path string, since time.Time) ([]schema.Event, []strin
 			malformed = append(malformed, fmt.Sprintf("line %d: %v", lineNo, err))
 			continue
 		}
+		repeat := repeats.Repeats(event)
 		if filtering {
 			ts, err := schema.ParseTimestamp(event.Timestamp)
 			if err != nil || ts.Before(since) {
@@ -118,6 +124,9 @@ func readStructuredEvents(path string, since time.Time) ([]schema.Event, []strin
 		}
 		if err := event.Validate(); err != nil {
 			malformed = append(malformed, fmt.Sprintf("line %d: %v", lineNo, err))
+			continue
+		}
+		if repeat {
 			continue
 		}
 		events = append(events, event)
@@ -135,37 +144,23 @@ func filterHarness(events []schema.Event, harness string) []schema.Event {
 	}
 	var out []schema.Event
 	for _, event := range events {
-		for _, want := range required {
-			if harnessMatches(event.Harness.Name, want) {
-				out = append(out, event)
-				break
-			}
+		if slices.Contains(required, asymptoteobserve.ActionHarness(event.Harness.Name)) {
+			out = append(out, event)
 		}
 	}
 	return out
 }
 
+// validationHarnesses is the runtimes the comma-separated harness list names, each by its canonical
+// name (asymptoteobserve.ActionHarness), so every spelling of a runtime satisfies it.
 func validationHarnesses(harness string) []string {
 	var out []string
 	for _, part := range strings.Split(harness, ",") {
-		trimmed := strings.TrimSpace(part)
-		if trimmed != "" {
-			out = append(out, trimmed)
+		if canonical := asymptoteobserve.ActionHarness(part); canonical != "" {
+			out = append(out, canonical)
 		}
 	}
 	return out
-}
-
-func harnessMatches(got, want string) bool {
-	got = strings.TrimSpace(got)
-	switch strings.TrimSpace(want) {
-	case "claude", "claude_code":
-		return got == "claude" || got == "claude_code"
-	case "codex", "codex_cli":
-		return got == "codex" || got == "codex_cli"
-	default:
-		return got == want
-	}
 }
 
 func harnessValidationMessage(harness string) string {

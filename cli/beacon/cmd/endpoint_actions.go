@@ -3,6 +3,7 @@ package cmd
 import (
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"slices"
 	"sort"
@@ -17,9 +18,10 @@ import (
 )
 
 // `beacon endpoint actions` reads the runtime log as actions rather than lines: every report of
-// one real action, from any capture path, grouped and merged (asymptoteobserve.Project). It is the
-// shadow view of the action layer -- nothing else reads actions yet -- so its job is to show how
-// the log's reports collapse, per runtime and kind, before any count Beacon reports moves onto it.
+// one real action, from any capture path, grouped and merged (asymptoteobserve.Project). Its job is
+// to show how the log's reports collapse, per runtime and kind, before the counts Beacon reports
+// move onto actions; readers that list lines only consult the action block to skip another
+// path's repeat of a report (asymptoteobserve.RepeatFilter).
 var endpointActionsCmd = &cobra.Command{
 	Use:   "actions",
 	Short: "Experimental: read the runtime log as actions, every capture path's report of one action merged",
@@ -50,7 +52,7 @@ func runEndpointActions(cmd *cobra.Command, _ []string) error {
 	out := cmd.OutOrStdout()
 	if session := endpointActionsOpts.session; session != "" {
 		var events []schema.Event
-		err := dashboard.StreamEvents(endpointTraceLogPath(), func(event schema.Event) error {
+		err := dashboard.StreamReports(endpointTraceLogPath(), func(event schema.Event) error {
 			if event.Session != nil && event.Session.ID == session {
 				events = append(events, event)
 			}
@@ -78,35 +80,47 @@ type actionSummaryRow struct {
 	Kind    string `json:"kind"`
 	Reports int    `json:"reports"`
 	Actions int    `json:"actions"`
-	// Merged is the actions more than one report describes; MultiPath, those more than one
-	// capture path reported.
+	// Merged is the actions more than one distinct report describes; MultiPath, those more than
+	// one capture path reported.
 	Merged    int `json:"merged"`
 	MultiPath int `json:"multi_path"`
 }
 
-// actionTally is what the summary keeps of one action while it reads the log: counts, never the
-// reports, so a log of any size is summarized in the memory its actions' ids take.
+// actionTally is what the summary keeps of one action while it reads the log: a hash of each
+// distinct report (addReport), never the reports, so a log of any size is summarized in the memory
+// its actions' ids and report hashes take.
 type actionTally struct {
 	harness string
 	kind    string
-	reports int
+	reports []uint64
 	methods []string
+}
+
+// addReport adds event's report hash to reports unless a report of the same identity is in it
+// already (asymptoteobserve.ReportIdentity: a redelivered line is one report).
+func addReport(reports []uint64, event schema.Event) []uint64 {
+	hash := fnv.New64a()
+	_, _ = io.WriteString(hash, asymptoteobserve.ReportIdentity(event))
+	if sum := hash.Sum64(); !slices.Contains(reports, sum) {
+		reports = append(reports, sum)
+	}
+	return reports
 }
 
 func summarizeActions(logPath string) ([]actionSummaryRow, error) {
 	grouper := asymptoteobserve.NewActionGrouper()
 	tallies := map[string]*actionTally{}
-	err := dashboard.StreamEvents(logPath, func(event schema.Event) error {
+	err := dashboard.StreamReports(logPath, func(event schema.Event) error {
 		id, kind := grouper.Add(event)
 		tally := tallies[id]
 		if tally == nil {
 			if kind == "" {
 				kind = "(report)"
 			}
-			tally = &actionTally{harness: event.Harness.Name, kind: kind}
+			tally = &actionTally{harness: asymptoteobserve.ActionHarness(event.Harness.Name), kind: kind}
 			tallies[id] = tally
 		}
-		tally.reports++
+		tally.reports = addReport(tally.reports, event)
 		if method := event.Harness.CollectionMethod; !slices.Contains(tally.methods, method) {
 			tally.methods = append(tally.methods, method)
 		}
@@ -123,9 +137,9 @@ func summarizeActions(logPath string) ([]actionSummaryRow, error) {
 			row = &actionSummaryRow{Harness: tally.harness, Kind: tally.kind}
 			rows[key] = row
 		}
-		row.Reports += tally.reports
+		row.Reports += len(tally.reports)
 		row.Actions++
-		if tally.reports > 1 {
+		if len(tally.reports) > 1 {
 			row.Merged++
 		}
 		if len(tally.methods) > 1 {
@@ -172,13 +186,17 @@ type sessionAction struct {
 func printSessionActions(out io.Writer, views []asymptoteobserve.ActionView, asJSON bool) error {
 	rows := make([]sessionAction, 0, len(views))
 	for _, view := range views {
+		var reports []uint64
+		for _, report := range view.Reports {
+			reports = addReport(reports, report)
+		}
 		rows = append(rows, sessionAction{
 			ID:        view.ID,
 			Kind:      view.Kind,
 			Timestamp: view.Event.Timestamp,
 			Action:    view.Event.Event.Action,
 			Methods:   view.Methods(),
-			Reports:   len(view.Reports),
+			Reports:   len(reports),
 			Summary:   actionSummaryText(view.Event),
 		})
 	}

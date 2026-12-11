@@ -771,6 +771,38 @@ func writeTestLog(t *testing.T, path string, lines ...[]byte) {
 	}
 }
 
+// Every reader of the log reads it through one scanner, so a capture path's repeat of a report is
+// skipped by all that list reports and read by StreamReports alone, and a malformed line is
+// counted where it is reported.
+func TestLogReadersAgreeOnRepeats(t *testing.T) {
+	call := func(id, method string) []byte {
+		return []byte(`{"timestamp":"2026-08-02T18:00:01.000000000Z","vendor":"beacon","product":"endpoint-agent","schema_version":"1.0","event":{"id":"` + id + `","kind":"agent_runtime","action":"command.executed","category":"command"},"severity":"info","harness":{"name":"claude_code","collection_method":"` + method + `"},"session":{"id":"s1"},"tool":{"name":"Bash"},"gen_ai":{"tool":{"call":{"id":"toolu_1"}}},"command":{"command":"ls"}}`)
+	}
+	path := filepath.Join(t.TempDir(), "runtime.jsonl")
+	writeTestLog(t, path, call("evt-hook", "hook"), []byte("{not-json"), call("evt-otlp", "otlp"))
+
+	result, err := ReadEvents(path, EventQuery{NoLimit: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.TotalMatched != 1 || result.MalformedLines != 1 || result.Events[0].Event.Event.ID != "evt-hook" {
+		t.Fatalf("ReadEvents = %d matched, %d malformed, want the hook's report once and 1 malformed: %+v", result.TotalMatched, result.MalformedLines, result.Events)
+	}
+	count := func(stream func(string, func(schema.Event) error) error) int {
+		n := 0
+		if err := stream(path, func(schema.Event) error { n++; return nil }); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	if got := count(StreamEvents); got != 1 {
+		t.Errorf("StreamEvents read %d reports, want 1", got)
+	}
+	if got := count(StreamReports); got != 2 {
+		t.Errorf("StreamReports read %d lines, want both paths' 2", got)
+	}
+}
+
 func testEvent(ts, harness, action, category, repo string) []byte {
 	event := testSchemaEvent(ts, harness, action, category, repo)
 	data, _ := json.Marshal(event)

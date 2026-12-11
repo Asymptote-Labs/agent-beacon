@@ -1,9 +1,6 @@
 package asymptoteobserve
 
-import (
-	"strconv"
-	"strings"
-)
+import "strconv"
 
 // ActionView is one action as the reports of it describe it together.
 type ActionView struct {
@@ -99,20 +96,43 @@ type pathOccurrences struct {
 
 // Add names the action event reports: its id, and its kind, empty for a report that names none.
 func (g *ActionGrouper) Add(event Event) (string, string) {
+	if id, kind := g.named(event); kind != "" {
+		return id, kind
+	}
+	key := reportKey(event)
+	g.unnamed[key]++
+	if n := g.unnamed[key]; n > 1 {
+		return key + "#" + strconv.Itoa(n), ""
+	}
+	return key, ""
+}
+
+// named is Add for a report that names an action, and empty for one that does not, which it does
+// not count.
+func (g *ActionGrouper) named(event Event) (string, string) {
+	action, n := g.occurrence(event)
+	if action == nil {
+		return "", ""
+	}
+	if n <= 1 {
+		return action.ID, action.Kind
+	}
+	return eventUUID("action", action.ID+"#"+strconv.Itoa(n)), action.Kind
+}
+
+// occurrence is the action event reports, nil for a report that names none, and which call of its
+// id it is: the n-th call of a runtime whose tool call ids repeat, 1 for every other action. A
+// report that names no action is not counted.
+func (g *ActionGrouper) occurrence(event Event) (*ActionInfo, int) {
 	action := event.Action
-	if action == nil || action.ID == "" || !ValidActionKind(action.Kind) {
+	if !action.Valid() {
 		action = ActionOf(event)
 	}
 	if action == nil {
-		key := reportKey(event)
-		g.unnamed[key]++
-		if n := g.unnamed[key]; n > 1 {
-			return key + "#" + strconv.Itoa(n), ""
-		}
-		return key, ""
+		return nil, 0
 	}
 	if action.Kind != ActionKindToolCall || actionCallIDTrust(event.Harness.Name) != callIDsReused {
-		return action.ID, action.Kind
+		return action, 1
 	}
 	occ := g.occurrences[action.ID]
 	if occ == nil {
@@ -125,14 +145,21 @@ func (g *ActionGrouper) Add(event Event) (string, string) {
 	if action.ReplayOf != "" && event.Session != nil {
 		path += "\x00" + event.Session.ID
 	}
+	report := toolReportOf(event)
 	var n int
 	switch {
-	case invocationReport(event):
+	case report.invocation():
 		occ.opened[path]++
 		n = occ.opened[path]
 	case occ.closed[path] < occ.opened[path]:
 		occ.closed[path]++
 		n = occ.closed[path]
+	case report.dualPhase() && !report.evidence():
+		// An action that names either phase, carrying no result, with no call open -- a
+		// transcript's MCP tool_use, written as mcp.tool_invoked -- starts a call, and its result
+		// closes it. A result action (file.modified of an edit's next file) never starts one.
+		occ.opened[path]++
+		n = occ.opened[path]
 	case occ.opened[path] > 0:
 		n = occ.opened[path]
 	default:
@@ -140,18 +167,5 @@ func (g *ActionGrouper) Add(event Event) (string, string) {
 		occ.closed[path]++
 		n = occ.closed[path]
 	}
-	if n <= 1 {
-		return action.ID, action.Kind
-	}
-	return eventUUID("action", action.ID+"#"+strconv.Itoa(n)), action.Kind
-}
-
-// invocationReport says a tool call report is of the call starting, not of its result: a
-// pre-tool hook's tool.invoked, or an MCP call reported before it returned.
-func invocationReport(event Event) bool {
-	switch strings.ToLower(strings.TrimSpace(event.Event.Action)) {
-	case "tool.invoked", "mcp.tool_invoked":
-		return event.GenAI == nil || event.GenAI.Tool == nil || event.GenAI.Tool.Call == nil || event.GenAI.Tool.Call.Result == nil
-	}
-	return false
+	return action, n
 }

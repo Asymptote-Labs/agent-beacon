@@ -331,9 +331,7 @@ func (m *mapper) emitUsage(record Record, plan usagePlan) {
 	ev := m.base(record, "token.usage", "metric", schema.SeverityInfo, schema.FidelityObserved, "Claude Code token usage observed")
 	ev.GenAI = mergeGenAI(ev.GenAI, &schema.GenAIInfo{Usage: plan.usage})
 	m.applyResponse(&ev, record.Entry)
-	ev.Event.ID = claudeEventID(plan.coordinate)
-	m.stampReplay(record, &ev)
-	m.out = append(m.out, MappedEvent{DedupID: ev.Event.ID, SourceLine: record.Line, Event: ev, RetryFrom: plan.retryFrom})
+	m.emit(record, plan.coordinate, plan.retryFrom, ev)
 }
 
 func (m *mapper) emitSummary(record Record) {
@@ -394,10 +392,14 @@ func (m *mapper) base(record Record, action, category string, severity schema.Se
 }
 
 func (m *mapper) append(record Record, suffix string, ev schema.Event) {
-	coordinate := recordCoordinate(m.ref, record) + ":" + suffix
+	m.emit(record, recordCoordinate(m.ref, record)+":"+suffix, 0, ev)
+}
+
+// emit writes ev under the event id of coordinate, named as a replay when its record is a copy.
+func (m *mapper) emit(record Record, coordinate string, retryFrom int, ev schema.Event) {
 	ev.Event.ID = claudeEventID(coordinate)
 	m.stampReplay(record, &ev)
-	m.out = append(m.out, MappedEvent{DedupID: ev.Event.ID, SourceLine: record.Line, Event: ev})
+	m.out = append(m.out, MappedEvent{DedupID: ev.Event.ID, SourceLine: record.Line, Event: ev, RetryFrom: retryFrom})
 }
 
 // stampReplay names a report of a record Claude Code copied into this session from another -- a
@@ -409,7 +411,7 @@ func (m *mapper) stampReplay(record Record, ev *schema.Event) {
 	if origin == "" && record.Entry.Type == "user" {
 		origin = m.replayedCalls[asymptoteobserve.ToolCallID(ev)]
 		if origin == "" {
-			origin = m.copiedPrompts[strings.TrimSpace(record.Entry.PromptID)]
+			origin = m.copiedPrompts[asymptoteobserve.PromptID(ev)]
 		}
 	}
 	asymptoteobserve.StampReplay(ev, origin)

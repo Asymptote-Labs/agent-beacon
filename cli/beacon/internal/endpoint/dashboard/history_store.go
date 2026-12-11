@@ -32,9 +32,13 @@ import (
 // the first-run prompt. Until then every trace read scans the JSONL, as it also does whenever the
 // store cannot answer a query.
 //
-// The store must answer the same question the JSONL scan answers. Every event is stored, in log
-// order, and projected by the same code (asymptoteobserve.TraceEventFromEvent and TraceBuilder), so trace
-// membership, event numbers, summaries and search results match the JSONL path for the same log.
+// The store must answer the same question the JSONL scan answers. Every event the scan reads is
+// stored, in log order, and projected by the same code (asymptoteobserve.TraceEventFromEvent and
+// TraceBuilder), so trace membership, event numbers, summaries and search results match the JSONL
+// path for the same log. A line the scan skips as a repeat of a report it has read
+// (asymptoteobserve.RepeatFilter) is set aside, not stored as an event (historyRepeats); a rebuild
+// reads the stored lines through the filter again, so a store written before a filter change
+// sets aside what the scan skips too.
 
 const (
 	// historySchemaVersion is the table layout. A store written by another layout is not read;
@@ -43,7 +47,7 @@ const (
 	// historyDerivationVersion covers everything computed from a stored line: trace keys, event
 	// numbers, types, summaries and search text. Bump it when that projection changes; the next
 	// catch-up recomputes it from the stored lines, so history survives the change.
-	historyDerivationVersion = 18 // 18: trace events and summaries carry the meeting block; 17: a tool.failed without an error of its own carries error.type tool_execution_failed; 16: retained browser role/text messages are readable; 15: completed assistant responses and plans retain their answer; 14: trace labels preserve UTF-8 at byte limits; 2: trace events carry the event's policy block; 3: and its error; 4: usage carries the 1h cache-write split; 5: agent.response is an agent message; 6: the summary names its project; 7-11 were the sharing-staleness steps on a parallel branch; 12: sharing goes stale on activity after what a share covered (shared_through), ignoring a share's own events and events the share projection skips, and carries a refresh command; 13: redaction recognizes more credential shapes, so trace text and search text change
+	historyDerivationVersion = 20 // 20: the repeat filter compares prompts too, so another capture path's report of a prompt is set aside; 19: the repeat filter compares a call's phase reports by repeat key, not event.id, the kept lines it compares are filed by call in call_lines, and a rebuild reads the stored lines through it again; 18: trace events and summaries carry the meeting block; 17: a tool.failed without an error of its own carries error.type tool_execution_failed; 16: retained browser role/text messages are readable; 15: completed assistant responses and plans retain their answer; 14: trace labels preserve UTF-8 at byte limits; 2: trace events carry the event's policy block; 3: and its error; 4: usage carries the 1h cache-write split; 5: agent.response is an agent message; 6: the summary names its project; 7-11 were the sharing-staleness steps on a parallel branch; 12: sharing goes stale on activity after what a share covered (shared_through), ignoring a share's own events and events the share projection skips, and carries a refresh command; 13: redaction recognizes more credential shapes, so trace text and search text change
 
 	defaultHistoryRetentionDays = 90
 	// maxHistoryRetentionDays is 100 years: a retention this long or longer means nothing expires.
@@ -62,6 +66,30 @@ var (
 	errHistoryNotEnabled     = errors.New("local history is not set up")
 	errTraceStoreUnsupported = errors.New("local history does not support this query")
 )
+
+// historyCallLinesSchema is what the store's repeat filter has read (historyRepeats): every line
+// the filter compares -- a prompt or a report of a tool call's phase that names its prompt or call
+// id (asymptoteobserve.RepeatScope) -- filed by the hash of that partition, in the order the store read
+// it. A line the store keeps is its events row. A repeat, which no events row holds, carries its
+// line here; its event_row is the kept report first read under its repeat key, so it is pruned with
+// that report, and its place in the log keeps a re-read from filing it twice.
+//
+// It came after schema 1 shipped: a store opened without it gains it, and the rebuild every
+// derivation change runs files the lines the store already holds.
+var historyCallLinesSchema = []string{
+	`CREATE TABLE IF NOT EXISTS call_lines (
+		id INTEGER PRIMARY KEY,
+		source_id INTEGER NOT NULL,
+		call INTEGER NOT NULL,
+		event_row INTEGER NOT NULL,
+		file_key TEXT,
+		offset INTEGER,
+		line BLOB
+	)`,
+	`CREATE INDEX IF NOT EXISTS call_lines_by_call ON call_lines (source_id, call)`,
+	`CREATE INDEX IF NOT EXISTS call_lines_by_event ON call_lines (event_row)`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS call_lines_repeat_at ON call_lines (source_id, file_key, offset) WHERE line IS NOT NULL`,
+}
 
 // HistoryStatus is `beacon endpoint traces status`. The first seven fields keep the names the
 // traces.db status used.
@@ -252,7 +280,10 @@ func (s *historyStore) ensureSchema() error {
 		} else if codec != historyLineCodec {
 			return fmt.Errorf("local history line encoding %q is not supported by this Beacon version; run `beacon endpoint traces reset` to start over", codec)
 		}
-		return s.ensureEventsRawKeysVersionColumn()
+		if err := s.ensureEventsRawKeysVersionColumn(); err != nil {
+			return err
+		}
+		return s.ensureCallLines()
 	}
 	// auto_vacuum only takes effect before the first table exists. Incremental mode lets pruning
 	// hand pages back to the file system, so the size cap is a real bound on disk use.
@@ -291,9 +322,10 @@ func (s *historyStore) ensureSchema() error {
 			archive INTEGER NOT NULL,
 			PRIMARY KEY (source_id, dev, ino, head)
 		)`,
-		// One row per log line that parsed as an event, in log order. The row key is the file and
-		// byte offset rather than the event ID: two lines can share an ID (a repeated line, or a
-		// hook and an OTLP capture of one call) and the JSONL path keeps both.
+		// One row per log line that parsed as an event and is not set aside as a repeat, in log
+		// order. The row key is the file and byte offset rather than the event ID: two lines can
+		// share an ID -- reports that carry no call id, or two calls under a reused one -- and the
+		// JSONL path keeps both.
 		`CREATE TABLE events (
 			id INTEGER PRIMARY KEY,
 			source_id INTEGER NOT NULL,
@@ -357,7 +389,7 @@ func (s *historyStore) ensureSchema() error {
 		`CREATE VIRTUAL TABLE event_fts USING fts5(hay, content='events', content_rowid='id', tokenize='trigram case_sensitive 1')`,
 		`CREATE VIRTUAL TABLE trace_fts USING fts5(hay, content='traces', content_rowid='id', tokenize='trigram case_sensitive 1')`,
 	}
-	for _, stmt := range stmts {
+	for _, stmt := range append(stmts, historyCallLinesSchema...) {
 		if _, err := conn.ExecContext(context.Background(), stmt); err != nil {
 			return err
 		}
@@ -416,6 +448,25 @@ func (s *historyStore) ensureEventsRawKeysVersionColumn() error {
 		return err
 	}
 	return nil
+}
+
+// ensureCallLines adds call_lines to a store written before it.
+func (s *historyStore) ensureCallLines() error {
+	var tables int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'call_lines'`).Scan(&tables); err != nil || tables == 1 {
+		return err
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, stmt := range historyCallLinesSchema {
+		if _, err := tx.Exec(stmt); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *historyStore) meta(key string) (string, error) {

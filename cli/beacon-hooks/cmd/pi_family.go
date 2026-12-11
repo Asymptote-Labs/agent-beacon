@@ -359,11 +359,11 @@ var ompDeviceHelpContent = sync.OnceValue(func() *regexp.Regexp { return regexp.
 // details it reported, which the runtime nests under `details.xdev`.
 //
 // The runtime also reports most device calls a second time from inside the dispatch, as the
-// device's own tool_call and tool_result under the same toolCallId. Both reports now describe the
-// same tool with the same call id, which is exactly what the endpoint writer's call-id dedupe treats
-// as one call -- so the call lands in the log once, as it would on any other runtime. Devices the
-// runtime handles in-process (report_issue, and its plan resolve/reject/propose devices) send no
-// second report, and are recorded from the write alone; nothing here needs to know which is which.
+// device's own tool_call and tool_result under the same toolCallId. The Oh My Pi plugin forwards
+// only the write's reports and drops that re-report, so the call lands in the log once, as it would
+// on any other runtime. Devices the runtime handles in-process (report_issue, and its plan
+// resolve/reject/propose devices) send no second report and are recorded from the write the same
+// way; nothing here needs to know which is which.
 //
 // A help request is a documentation lookup, the same as reading the device's URI, and is left as
 // the write it is.

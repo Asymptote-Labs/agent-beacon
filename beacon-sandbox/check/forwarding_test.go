@@ -123,6 +123,13 @@ func TestForwardingFailsEachRequirementIndependently(t *testing.T) {
 		{"key in vector's output", func(f *Forward) {
 			f.Text["vector.out"] = "token=bcn_device_test_0123456789abcdef"
 		}, "forwarding.no_device_key_leak"},
+		{"repeat forwarded", func(f *Forward) {
+			call := func(method string) string {
+				return `{"vendor":"beacon","event":{"action":"command.executed","id":"e-` + method + `"},"harness":{"name":"claude_code","collection_method":"` + method + `"},"session":{"id":"s1"},"gen_ai":{"tool":{"call":{"id":"toolu_1"}}},"command":{"command":"echo ` + fwdCanary + `"}}`
+			}
+			f.Runtime = logOf(t, "runtime.jsonl", fwdValidation, call("hook"), call("poll"))
+			f.Received = logOf(t, "forwarded.ndjson", fwdValidation, call("hook"), call("poll"))
+		}, "forwarding.once"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

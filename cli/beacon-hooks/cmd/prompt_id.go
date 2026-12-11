@@ -14,14 +14,16 @@ import (
 // applyPromptID records which user prompt a hook event belongs to, as prompt.id.
 //
 // The runtime's own identifier is read from the payload's top level through the shared alias list,
-// so Cursor's generation_id, Codex's and Muse Code's turn_id and Kimi Code's numbered turn_id all
-// land in the one field the collector fills from Claude Code's and Gemini CLI's OTLP attributes.
-// The envelope only, for the reason tool call ids are read from it only: tool arguments are
-// model-authored, and an argument that happened to be named turn_id is not the runtime naming its
-// turn.
+// so Cursor's generation_id and Codex's and Muse Code's turn_id land in the one field the collector
+// fills from Claude Code's and Gemini CLI's OTLP attributes. Which of those spellings name this
+// runtime's prompt is its key contract's call (asymptoteobserve.PromptIDFromEnvelope): Kimi Code's
+// numbered turn_id does not. The envelope only, for the reason tool call ids are read from it
+// only: tool arguments are model-authored, and an argument that happened to be named turn_id is
+// not the runtime naming its turn.
 //
-// Claude Code's hook payloads carry no prompt id, but they carry the transcript path, and Claude
-// Code writes the prompt's id into that transcript; see claudeTranscriptPromptID.
+// Claude Code's hook payloads carry prompt_id only from 2.1.196, but every version carries the
+// transcript path, and Claude Code writes the prompt's id into that transcript; see
+// claudeTranscriptPromptID.
 //
 // Every event a payload produces gets the id -- a tool call and the file edits it caused belong to
 // the same prompt -- and an id a mapper already set is left alone.
@@ -34,12 +36,7 @@ func applyPromptID(fields, input map[string]interface{}) {
 			return
 		}
 	}
-	// Kimi Code's turn_id is a counter every agent starts at 0, the main agent and each subagent
-	// alike, and it never reaches the prompt's own event, so it names no one prompt of a session.
-	if platformFlag == kimiPlatform {
-		return
-	}
-	id := asymptoteobserve.PromptIDFrom(input)
+	id := asymptoteobserve.PromptIDFromEnvelope(platformFlag, input)
 	if id == "" && platformFlag == "claude" && claudeTurnScopedHook(input) {
 		id = claudeTranscriptPromptID(getFirstStr(input, "transcript_path", "transcriptPath"))
 	}
