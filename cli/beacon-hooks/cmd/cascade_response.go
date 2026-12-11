@@ -26,13 +26,15 @@ func init() {
 // Markdown, and a parser guessing at it could drop the answer.
 func runCascadeResponse(cmd *cobra.Command, args []string) {
 	input, err := readStdinJSON()
-	if err != nil || !isCascadePlatform(platformFlag) {
+	if err != nil || !isCascadePlatform(declaredPlatform) {
 		outputJSON(hookNoopResponse())
 		return
 	}
 	info := cascadeToolInfo(input)
 	response := getFirstStr(info, "response")
-	sessionID := resolveSessionID(input, platformFlag)
+	// Resolve the session id under declaredPlatform so a Cascade payload relabelled to devin-cli
+	// still reads trajectory_id (which Devin populates with its own session_id).
+	sessionID := resolveSessionID(input, declaredPlatform)
 	logger := newHookLogger("cascade-response", platformFlag, sessionID)
 	// raw.cascade keeps the whole Cascade payload on every event of this runtime. The response is
 	// already the event's gen_ai output, so the raw copy leaves it out instead of storing it twice.
