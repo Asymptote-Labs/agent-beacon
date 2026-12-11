@@ -3,7 +3,6 @@ package harness
 import (
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
 )
@@ -58,6 +57,10 @@ func DiscoverOmp() Harness {
 // A file carrying Pi's marker at this path is also not an Oh My Pi install. The two runtimes read
 // different directories today, so it should not happen -- but the markers are distinct precisely so
 // that the answer does not depend on that staying true.
+//
+// An extension an earlier Beacon wrote is Beacon's, but it is not the extension this version
+// installs, so it reads as disabled with the reinstall that replaces it -- the same treatment
+// `hooks status` gives it.
 func ompStatus(path string) (TelemetryStatus, string) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -66,7 +69,11 @@ func ompStatus(path string) (TelemetryStatus, string) {
 		}
 		return TelemetryMissing, err.Error()
 	}
-	if !strings.Contains(string(data), hooks.OmpManagedExtensionMarker) {
+	current, stale := hooks.OmpExtensionMarkers(data)
+	if stale {
+		return TelemetryDisabled, hooks.OmpOutdatedExtensionMessage(hooks.LevelUser)
+	}
+	if !current {
 		return TelemetryDisabled, "Oh My Pi extension file exists but Beacon endpoint extension was not found"
 	}
 	return TelemetryEnabled, "Beacon Oh My Pi extension is configured"

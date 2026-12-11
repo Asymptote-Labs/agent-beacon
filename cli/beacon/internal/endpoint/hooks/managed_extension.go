@@ -31,6 +31,12 @@ type managedExtension struct {
 	// marker identifies a file as one Beacon wrote. See the exported per-runtime constants for why
 	// it is versioned.
 	marker string
+	// staleMarker, when set, is the marker with its version suffix removed. Every marker the
+	// runtime has ever written contains it, so a file that carries it without the current marker is
+	// one an earlier Beacon wrote: still Beacon's to overwrite and remove, and still installed so a
+	// repair rewrites it, but reported as needing a reinstall. Left empty, a file without the
+	// current marker is somebody else's.
+	staleMarker string
 	// template is the extension source with its placeholders still in it.
 	template string
 	// configPath resolves the file Beacon manages for an install level.
@@ -85,7 +91,7 @@ func (m managedExtension) render(binaryPath, logPath, configPath string) (string
 
 func (m managedExtension) install(path, binaryPath, logPath, configPath string) error {
 	if existing, err := os.ReadFile(path); err == nil {
-		if !strings.Contains(string(existing), m.marker) {
+		if !m.owns(string(existing)) {
 			return fmt.Errorf("refusing to overwrite unmanaged %s extension at %s", m.displayName, path)
 		}
 	} else if !os.IsNotExist(err) {
@@ -106,7 +112,7 @@ func (m managedExtension) remove(path string) (bool, error) {
 		}
 		return false, err
 	}
-	if !strings.Contains(string(data), m.marker) {
+	if !m.owns(string(data)) {
 		return false, nil
 	}
 	return true, os.Remove(path)
@@ -117,7 +123,24 @@ func (m managedExtension) installedAt(path string) bool {
 	if err != nil {
 		return false
 	}
-	return strings.Contains(string(data), m.marker)
+	return m.owns(string(data))
+}
+
+// owns reports whether source is an extension Beacon wrote for this runtime, current or stale.
+func (m managedExtension) owns(source string) bool {
+	return strings.Contains(source, m.marker) || m.stale(source)
+}
+
+// stale reports whether source is an extension an earlier Beacon wrote for this runtime: it carries
+// the runtime's marker family but not the current marker.
+func (m managedExtension) stale(source string) bool {
+	return m.staleMarker != "" && !strings.Contains(source, m.marker) && strings.Contains(source, m.staleMarker)
+}
+
+// staleAt reports whether the file at path is an extension an earlier Beacon wrote.
+func (m managedExtension) staleAt(path string) bool {
+	data, err := os.ReadFile(path)
+	return err == nil && m.stale(string(data))
 }
 
 // reachableStatus downgrades an "installed" verdict that the file on disk does not support.
