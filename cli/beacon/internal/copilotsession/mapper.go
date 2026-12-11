@@ -277,9 +277,11 @@ func (m *mapper) emitAssistant(record Record) {
 		ev.GenAI = withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
 			genAI.Output = &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(text)}
 			// apiCallId is the provider's response id, the value Copilot's chat span exports as
-			// gen_ai.response.id. messageId and the request ids name Copilot's own records.
-			if id := firstString(record.Data, "apiCallId", "messageId", "requestId", "serviceRequestId"); id != "" {
-				genAI.Response = &schema.GenAIResponseInfo{ID: id, Model: firstNonEmpty(m.model, firstString(record.Data, "model"))}
+			// gen_ai.response.id. messageId and the request ids name Copilot's own records and
+			// stay in the raw record.
+			id, model := firstString(record.Data, "apiCallId"), firstNonEmpty(m.model, firstString(record.Data, "model"))
+			if id != "" || model != "" {
+				genAI.Response = &schema.GenAIResponseInfo{ID: id, Model: model}
 			}
 		})
 		ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultRawStringLimit)

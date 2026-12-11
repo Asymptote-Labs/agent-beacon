@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	osuser "os/user"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -527,17 +526,10 @@ func normalizeEventModel(event map[string]interface{}) {
 
 func (l *Logger) baseEndpointEvent(action, category, severity, message, fidelity string) map[string]interface{} {
 	hostname, _ := os.Hostname()
-	userName := os.Getenv("USER")
-	user := map[string]interface{}{
-		"name": userName,
-	}
-	if uid := firstEnv("BEACON_CLOUD_USER_ID_HASH", "BEACON_CLOUD_USER_ID"); uid != "" {
-		user["uid"] = uid
-	} else if current, err := osuser.Current(); err == nil {
-		user["uid"] = current.Uid
-		if userName == "" {
-			user["name"] = current.Username
-		}
+	account := asymptoteobserve.ProcessUser()
+	user := map[string]interface{}{"name": account.Name}
+	if account.UID != "" {
+		user["uid"] = account.UID
 	}
 	// Both blocks are assembled before the event literal so the provenance keys can be omitted
 	// rather than written empty. This path builds raw maps instead of the shared Event struct, so
@@ -719,28 +711,34 @@ func writeEndpointJSONFile(path string, event map[string]interface{}) error {
 }
 
 // encodeEndpointLine is the line an endpoint event is written as: its cut texts' excerpts kept,
-// sanitized, then fitted to the event size limit and stamped with its event.id the way every
-// writer does (FitEventLine). Excerpts are found once, before the first sanitize, since the stamp
-// sanitizes the map again. written says the event was decoded from a line a hook already wrote (a
-// staged one), whose texts are what that hook kept (Excerpter.ExcerptWrittenEventMap).
+// prepared for writing (asymptoteobserve.PrepareEventMapForWrite: its action named, sanitized),
+// then fitted to the event size limit and stamped with its event.id the way every writer does
+// (FitEventLine). The id is set on event too, so an event encoded again (staged after a failed
+// write) keeps it. written says the event was decoded from a line a hook already wrote (a staged
+// one), whose texts are what that hook kept (Excerpter.ExcerptWrittenEventMap).
 func encodeEndpointLine(event map[string]interface{}, written bool) ([]byte, error) {
-	asymptoteobserve.StampActionMap(event)
 	excerpts := asymptoteobserve.ExcerptsFor(excerptPlanPath(), asymptoteobserve.InlineExcerptBudget)
 	if written {
 		excerpts.ExcerptWrittenEventMap(event)
 	} else {
 		excerpts.ExcerptEventMap(event)
 	}
-	data, err := json.Marshal(sanitizeEndpointMap(event))
+	line := asymptoteobserve.PrepareEventMapForWrite(event, asymptoteobserve.PrivacyOptions{
+		RedactSecrets: true,
+		StringLimit:   asymptoteobserve.DefaultStringLimit,
+	})
+	data, err := json.Marshal(line)
 	if err != nil {
 		return nil, err
 	}
 	var stamp func(id string) ([]byte, error)
 	if info, ok := event["event"].(map[string]interface{}); ok {
 		if id, _ := info["id"].(string); strings.TrimSpace(id) == "" {
+			lineInfo, _ := line["event"].(map[string]interface{})
 			stamp = func(id string) ([]byte, error) {
 				info["id"] = id
-				return json.Marshal(sanitizeEndpointMap(event))
+				lineInfo["id"] = id
+				return json.Marshal(line)
 			}
 		}
 	}
@@ -806,13 +804,6 @@ func endpointLogPath() string {
 	return filepath.Join(home, ".beacon", "endpoint", "logs", "runtime.jsonl")
 }
 
-func sanitizeEndpointMap(input map[string]interface{}) map[string]interface{} {
-	return asymptoteobserve.SanitizeMap(input, asymptoteobserve.PrivacyOptions{
-		RedactSecrets: true,
-		StringLimit:   asymptoteobserve.DefaultStringLimit,
-	})
-}
-
 // excerptPlanPath is the excerpt plan of the endpoint's rules store: rules/ beside the endpoint
 // config the hook was given, or the user's own store. It is read only when a hook cuts a text.
 func excerptPlanPath() string {
@@ -854,7 +845,8 @@ func appendEndpointJSONL(path string, line []byte, rotateBytes int64, rotateArch
 	// Unlock before closing: LIFO defer ordering means the close listed first runs last.
 	defer lock.Close()
 	defer held.Release()
-	if asymptoteobserve.IsDuplicateEndpointEvent(path, line, asymptoteobserve.EndpointDuplicateWindow) {
+	line, write := asymptoteobserve.ScreenEndpointLine(path, line, asymptoteobserve.EndpointDuplicateWindow)
+	if !write {
 		return nil
 	}
 	// A rotation that cannot happen now is deferred, never fatal, and the event is appended past the

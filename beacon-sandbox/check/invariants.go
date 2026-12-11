@@ -34,7 +34,7 @@ var KnownActions = map[string]bool{
 	"approval.requested": true, "approval.allowed": true, "approval.denied": true,
 	"policy.blocked":   true,
 	"subagent.started": true, "subagent.stopped": true,
-	"agent.reasoning": true, "agent.response": true, "model.retry": true,
+	"agent.message": true, "agent.reasoning": true, "agent.response": true, "model.retry": true,
 	"token.usage": true, "cost.usage": true, "metric.observed": true,
 	"trace.unclassified": true,
 	// endpoint management
@@ -61,7 +61,7 @@ type Secrets struct {
 // Invariants checks properties that hold regardless of what the agent chose to do, so they
 // need no scenario knowledge and no ground truth.
 func Invariants(v *Verdict, log Log, secrets Secrets) {
-	v.EventCount = len(log.Events)
+	v.EventCount = log.EventCount()
 	v.Histogram = log.ActionHistogram()
 	v.Harnesses = log.HarnessNames()
 
@@ -152,6 +152,11 @@ func checkTimestamps(v *Verdict, log Log) {
 			unparseable = append(unparseable, fmt.Sprintf("%s:%d (%q)", log.Path, e.Line, e.Typed.Timestamp))
 			continue
 		}
+		// A repeat carries its report's timestamp but is written when its capture path catches
+		// up, so only a report's first line says where the session was.
+		if e.Repeat {
+			continue
+		}
 		sess := ""
 		if e.Typed.Session != nil {
 			sess = e.Typed.Session.ID
@@ -226,8 +231,9 @@ func checkOrdering(v *Verdict, log Log) {
 		if e.Typed.Session != nil {
 			session = e.Typed.Session.ID
 		}
-		// A shared timestamp is only a problem when nothing else separates the two events.
-		if e.Typed.Sequence != 0 {
+		// A shared timestamp is only a problem when nothing else separates the two events. A
+		// repeat shares its report's timestamp by design.
+		if e.Typed.Sequence != 0 || e.Repeat {
 			continue
 		}
 		key := collisionKey{session: session, at: parsed.UnixNano()}

@@ -304,14 +304,25 @@ func newFakeShareServer(t *testing.T) *fakeShareServer {
 			data, _ := io.ReadAll(zr)
 			var batch asymptoteobserve.ShareEventsBatchV1
 			_ = json.Unmarshal(data, &batch)
+			// As beacon.sh places events: an event with no number keeps the place stored under
+			// its id, or goes after every stored event. The fake keeps that place in Number.
 			for _, e := range batch.Events {
-				replaced := false
+				at, last := -1, 0
 				for i := range f.events {
 					if f.events[i].ID == e.ID {
-						f.events[i], replaced = e, true
+						at = i
 					}
+					last = max(last, f.events[i].Number)
 				}
-				if !replaced {
+				switch {
+				case e.Number == 0 && at >= 0:
+					e.Number = f.events[at].Number
+				case e.Number == 0:
+					e.Number = last + 1
+				}
+				if at >= 0 {
+					f.events[at] = e
+				} else {
 					f.events = append(f.events, e)
 				}
 			}

@@ -21,7 +21,6 @@ type jsonlWriter struct {
 }
 
 func (w jsonlWriter) append(event beaconEvent) error {
-	asymptoteobserve.StampAction(&event.Base)
 	event = w.sanitize(event)
 	data, err := json.Marshal(event)
 	if err != nil {
@@ -45,16 +44,16 @@ func (w jsonlWriter) append(event beaconEvent) error {
 	return appendJSONL(w.path, append(data, '\n'), w.rotateBytes, w.rotateArchives)
 }
 
-// sanitize is asymptoteobserve.SanitizeEventWith with the exporter's choices: secret redaction as
-// configured (redact_secrets), and a browser chat answer kept to browserResponseStringLimit with its
-// duplicate in raw dropped.
+// sanitize is asymptoteobserve.PrepareEventForWrite with the exporter's choices: secret redaction
+// as configured (redact_secrets), and a browser chat answer kept to browserResponseStringLimit with
+// its duplicate in raw dropped.
 func (w jsonlWriter) sanitize(event beaconEvent) beaconEvent {
 	opts := asymptoteobserve.EventSanitizeOptions{RedactSecrets: w.redactSecrets, Excerpts: w.excerpts}
 	if event.GenAI != nil && event.GenAI.Output != nil && browserChatHarnesses[event.Harness.Name] {
 		opts.GenAIOutputLimit = browserResponseStringLimit
 		event.Raw = withoutRawAnswer(event.Raw)
 	}
-	event.Base = asymptoteobserve.SanitizeEventWith(event.Base, w.maxEventBytes, opts)
+	event.Base = asymptoteobserve.PrepareEventForWrite(event.Base, w.maxEventBytes, opts)
 	return event
 }
 

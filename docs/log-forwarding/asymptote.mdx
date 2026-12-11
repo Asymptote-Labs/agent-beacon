@@ -14,7 +14,10 @@ Generate the pack with [`beacon endpoint asymptote`](/cli/asymptote). `beacon en
 ## What leaves the machine
 
 For runtime telemetry, Standard mode forwards every line written after the
-forwarder starts exactly as Beacon wrote it locally. Pre-connect runtime history is
+forwarder starts exactly as Beacon wrote it locally, except the lines Beacon
+marked as another capture path's repeat (`event.repeat: true`), which it drops so
+one report per prompt and call phase is sent; see
+[Repeated reports](/log-forwarding#repeated-reports). Pre-connect runtime history is
 not sent, except the bounded [session backfill](/cli/endpoint-connect#session-backfill)
 each connect stages, in user and system mode: the last 30 days of events read from the agents'
 own session stores (at most 24 MiB), which go through the same privacy transform.

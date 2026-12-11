@@ -16,6 +16,18 @@ On a desktop or server outside Azure, the Vector path is usually simpler.
 
 Beacon's `config.json` never holds Azure values. On the Vector path, the forwarder keeps its settings and credential in a directory only root can read (SYSTEM and Administrators on Windows).
 
+### Repeated reports
+
+When two of a runtime's capture paths each log a report of one prompt or one phase of a tool call, such as Claude Code's hook and its OpenTelemetry export of one Bash command, Beacon keeps both lines and marks the one that repeats another path's report with `event.repeat: true`. The pack's DCR transform drops marked lines, and both paths run it, so the table holds one row per prompt and call phase whichever path filled it, including for runtimes that reuse call IDs. The Vector path also drops marked lines before sending them. A DCR deployed from a pack generated before `event.repeat` existed keeps every line; deploy it again from a newly generated pack. See [Repeated reports](/log-forwarding#repeated-reports).
+
+If you write your own transform, drop lines whose `event.repeat` is `true`:
+
+```kql title="Drop marked repeats"
+source
+| extend RawEvent = todynamic(RawData)
+| where tostring(RawEvent.event.repeat) != "true"
+```
+
 ## Runtime log paths
 
 | Mode | Runtime log |
@@ -138,7 +150,7 @@ Paste the contents of `dcr-transform.kql` into the transformation editor and con
 | `Branch` | `Message` | `ContentRetention` |
 | `RawData` | | |
 
-The DCR uses Custom Text Logs because Beacon writes newline-delimited JSON. The transform parses each `RawData` line with `todynamic(RawData)`, projects common hunting columns, preserves the original Beacon event in `RawData`, and routes output to `BeaconRuntime_CL`.
+The DCR uses Custom Text Logs because Beacon writes newline-delimited JSON. The transform parses each `RawData` line with `todynamic(RawData)`, drops the lines Beacon marked as another capture path's repeat (`event.repeat`), projects common hunting columns, preserves the original Beacon event in `RawData`, and routes output to `BeaconRuntime_CL`.
 
 ### 5. Choose the ingestion path
 
@@ -156,7 +168,7 @@ A host that cannot reach Azure at all cannot use either path.
 
 Vector reads `runtime.jsonl` and posts each line to the [Logs Ingestion API](https://learn.microsoft.com/en-us/azure/azure-monitor/logs/logs-ingestion-api-overview) with a Microsoft Entra app registration. It needs no Arc, no AMA, and no Azure resource per machine. Vector ships with Beacon on all three platforms: the macOS package and the Linux `.deb` and `.rpm` install it at `/opt/beacon/bin/vector`, and the Windows MSI installs `vector.exe` beside `beacon.exe`. `beacon endpoint sentinel forwarder install` runs it as a system service, so one command sets up forwarding the same way on every machine.
 
-Each record carries the original Beacon line as `RawData`. The Logs Ingestion DCR runs the same transform as the AMA path, so the rows are identical either way.
+Each record carries the original Beacon line as `RawData`. The Logs Ingestion DCR runs the same transform as the AMA path, so a line becomes the same row either way, and both paths keep one report per prompt and call phase; see [Repeated reports](#repeated-reports).
 
 ### 1. Azure side, once
 
@@ -222,7 +234,7 @@ sudo /opt/beacon/bin/beacon endpoint sentinel forwarder status --system
 - Uninstall removes the service. A non-purge uninstall (`--keep-config`, or a Windows MSI removal without `BEACON_PURGE=1`) keeps its settings, so installing Beacon again brings it back. `beacon endpoint sentinel forwarder remove --system` deletes the settings and credential too.
 - With [restricted log access](/security/restricted-log-access), nothing changes: the forwarder runs as root or SYSTEM and can read the log.
 
-Vector saves its place in the log only after Azure has accepted a batch, and retries throttling, server errors and `401`/`403` answers without a limit. An outage or a role assignment that has not applied yet holds lines back rather than dropping them. After a crash some lines can be sent twice. Every row's `RawData` carries the event's `event.id`, so you can remove duplicates in a query.
+Vector saves its place in the log only after Azure has accepted a batch, and retries throttling, server errors and `401`/`403` answers without a limit. An outage or a role assignment that has not applied yet holds lines back rather than dropping them. After a crash some lines can be sent twice. A resent row repeats its `RawData` exactly, so `summarize arg_min(TimeGenerated, *) by tostring(RawData)` removes it.
 
 One case is not retried. When Microsoft Entra ID refuses the credential itself, because the tenant or client ID is wrong or the certificate or secret has expired or been removed, Vector drops the batches it cannot get a token for, and `status` shows Entra's error. Lines written while the credential is refused are not sent. Renew the certificate or secret before it expires, and run `forwarder install` again with the new one.
 

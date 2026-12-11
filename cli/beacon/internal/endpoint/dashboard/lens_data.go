@@ -33,14 +33,15 @@ type LensDataOptions struct {
 // The bundle comes from ShowTrace, so it answers from the opted-in history exactly when the trace
 // view does. Findings and token coverage are computed from the trace's events in the live JSONL,
 // because the rules engine evaluates whole endpoint events and the history keeps only projected
-// ones; a trace whose lines were rotated away keeps its bundle and loses only those two.
+// ones; a trace whose lines were rotated away keeps its bundle and loses only those two. Every
+// report is read: rules see each report once, token usage needs them all (lensDataFromShow).
 func BuildLensData(logPath, traceID string, opts LensDataOptions) (LensDataV1, bool, error) {
 	show, ok, err := ShowTrace(logPath, traceID, TraceQuery{EventQuery: EventQuery{NoLimit: true}})
 	if err != nil || !ok {
 		return LensDataV1{}, ok, err
 	}
 	var records []EventRecord
-	err = streamEventRecords(logPath, func(record EventRecord) error {
+	err = scanRecords(logPath, false, nil, func(record EventRecord, _ []byte) error {
 		if traceProjectionID(record.Event) == traceID {
 			records = append(records, record)
 		}
@@ -69,7 +70,7 @@ func BuildSessionLensData(logPath, session string, opts LensDataOptions) (LensDa
 // code, into one trace identified like a session trace, and returns them with the endpoint events
 // behind it. ok is false when no event has that session ID.
 func sessionShow(logPath, session string) (TraceShowResultV1, []EventRecord, bool, error) {
-	result, err := ReadEvents(logPath, EventQuery{Session: session, NoLimit: true})
+	result, err := readEvents(logPath, EventQuery{Session: session, NoLimit: true}, false)
 	if err != nil {
 		return TraceShowResultV1{}, nil, false, err
 	}
@@ -84,13 +85,21 @@ func sessionShow(logPath, session string) (TraceShowResultV1, []EventRecord, boo
 	}
 	SortRecordsAppendOrder(records)
 
-	first := records[0].Event
-	harness := asymptoteobserve.NormalizeHarnessName(first.Harness.Name)
-	if harness == "" {
-		harness = strings.TrimSpace(first.Harness.Name)
-	}
-	fold := newTraceFold("session:"+harness+":"+session, first)
+	var first *schema.Event
+	var fold *traceFold
 	for _, record := range records {
+		if record.Repeat {
+			// The bundle lists each report once, as the session page does.
+			continue
+		}
+		if fold == nil {
+			first = &record.Event
+			harness := asymptoteobserve.NormalizeHarnessName(first.Harness.Name)
+			if harness == "" {
+				harness = strings.TrimSpace(first.Harness.Name)
+			}
+			fold = newTraceFold("session:"+harness+":"+session, *first)
+		}
 		fold.add(record.Event, traceEventFromRecord(record, 0))
 	}
 	events := fold.builder.Events()
@@ -104,7 +113,9 @@ func sessionShow(logPath, session string) (TraceShowResultV1, []EventRecord, boo
 	return show, records, true, nil
 }
 
-// lensDataFromShow finishes lens data from a projected trace and the endpoint events behind it.
+// lensDataFromShow finishes lens data from a projected trace and the endpoint events behind it:
+// every report, a repeat marked. Rules read each report once, as every other reader of the log
+// does; token usage reads them all, since it settles one request's usage across capture paths.
 func lensDataFromShow(show TraceShowResultV1, records []EventRecord, opts LensDataOptions) LensDataV1 {
 	data := LensDataV1{
 		APIVersion: asymptoteobserve.LensAPIVersion,
@@ -114,7 +125,13 @@ func lensDataFromShow(show TraceShowResultV1, records []EventRecord, opts LensDa
 	// Findings and coverage are each optional in the contract. A rule pack that fails to load
 	// leaves Findings nil -- "not scanned" -- instead of failing the whole lens, since every other
 	// part of the data is still right.
-	if findings, err := lensFindings(records, opts); err == nil {
+	scanned := make([]EventRecord, 0, len(records))
+	for _, record := range records {
+		if !record.Repeat {
+			scanned = append(scanned, record)
+		}
+	}
+	if findings, err := lensFindings(scanned, opts); err == nil {
 		data.Findings = findings
 	}
 	raw := make([]schema.Event, 0, len(records))

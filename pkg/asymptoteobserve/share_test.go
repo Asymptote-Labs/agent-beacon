@@ -3,6 +3,7 @@ package asymptoteobserve
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -1235,6 +1236,162 @@ func TestShareEventsAfterResendsTheLastEventAndOpenCalls(t *testing.T) {
 		if got := ids(ShareEventsAfter(events, tc.last, tc.max)); got != tc.want {
 			t.Errorf("after %q/%d = %s, want %s", tc.last, tc.max, got, tc.want)
 		}
+	}
+}
+
+// An earlier finished call under a reused call id does not hide a later call of the id that is
+// still open on the server.
+func TestShareEventsAfterResendsAnOpenCallUnderAReusedID(t *testing.T) {
+	events := []TraceEventV1{
+		{ID: "c1", Action: "tool.invoked", ToolCallID: "read_12"},
+		{ID: "r1", Action: "file.read", Category: "file", ToolCallID: "read_12", File: &TraceFileV1{Path: "a.go"}, Command: &TraceCommandV1{ExitCode: intPtr(0)}},
+		{ID: "c2", Action: "tool.invoked", ToolCallID: "read_12"},
+		{ID: "m1", Action: "agent.response"},
+		{ID: "r2", Action: "tool.completed", ToolCallID: "read_12"},
+	}
+	var got []string
+	for _, e := range ShareEventsAfter(events, "m1", 0) {
+		got = append(got, e.ID)
+	}
+	if strings.Join(got, ",") != "c2,m1,r2" {
+		t.Fatalf("after m1 = %v, want the open call c2 onwards", got)
+	}
+}
+
+// sharedTracePositions places uploaded events as beacon.sh does (writeSharedTraceEvents): an event
+// with a number at it; one without at the place stored under its id, or, when new, after every
+// stored event in upload order.
+type sharedTracePositions map[string]int
+
+func (s sharedTracePositions) upload(events []TraceEventV1) {
+	next := 0
+	for _, at := range s {
+		next = max(next, at)
+	}
+	for _, e := range events {
+		at, stored := s[e.ID]
+		switch {
+		case e.Number != 0:
+			at = e.Number
+		case !stored:
+			next++
+			at = next
+		}
+		s[e.ID] = at
+	}
+}
+
+// order is the trace as beacon.sh reads it: by position, then id.
+func (s sharedTracePositions) order() []string {
+	ids := make([]string, 0, len(s))
+	for id := range s {
+		ids = append(ids, id)
+	}
+	slices.SortFunc(ids, func(a, b string) int {
+		if s[a] != s[b] {
+			return s[a] - s[b]
+		}
+		return strings.Compare(a, b)
+	})
+	return ids
+}
+
+// A trace uploaded before the RepeatFilter holds repeats that today's build of the session no
+// longer carries, so the build numbers the last stored event lower than beacon.sh does. A refresh
+// must not renumber what is stored: new events go after every stored one, and the last stored
+// event stays the trace's last until they do.
+func TestShareEventsAfterNeverMovesStoredEvents(t *testing.T) {
+	number := func(ids ...string) []TraceEventV1 {
+		out := make([]TraceEventV1, len(ids))
+		for i, id := range ids {
+			out[i] = TraceEventV1{ID: id, Number: i + 1, Action: "agent.response"}
+		}
+		return out
+	}
+	stored := number("p1", "a1", "repeat1", "a2", "repeat2", "a3")
+	server := sharedTracePositions{}
+	server.upload(stored)
+
+	build := number("p1", "a1", "a2", "a3", "p2", "a4")
+	pending := ShareEventsAfter(build, "a3", len(stored))
+	for _, e := range pending {
+		if e.Number != 0 {
+			t.Fatalf("%s is sent as number %d: beacon.sh would place it among stored events", e.ID, e.Number)
+		}
+	}
+	if build[3].Number != 4 {
+		t.Fatal("ShareEventsAfter renumbered the caller's events")
+	}
+	before := maps.Clone(server)
+	server.upload(pending)
+	for id, at := range server {
+		if was, ok := before[id]; ok && was != at {
+			t.Fatalf("stored %s moved from %d to %d", id, was, at)
+		}
+		if _, ok := before[id]; !ok && at <= 6 {
+			t.Fatalf("new %s placed at %d, at or before stored events", id, at)
+		}
+	}
+	if got := strings.Join(server.order(), ","); got != "p1,a1,repeat1,a2,repeat2,a3,p2,a4" {
+		t.Fatalf("trace after refresh = %s", got)
+	}
+}
+
+// Oh My Pi reuses call ids: two reads of one file are both read_12, and each call's reports carry
+// the same call-keyed event.id as the other's. Both calls are shared, each with its own events, and
+// the first keeps the ids it always had.
+func TestShareBundleKeepsEveryCallOfAReusedCallID(t *testing.T) {
+	report := func(ts, action, category, id string) Event {
+		e := shareEventAt(ts, "omp", CollectionMethodHook, action, category)
+		e.Event.ID = id
+		e = withCall(e, "read_12", "read", map[string]interface{}{"path": "a.go"}, nil)
+		e.File = &FileInfo{Path: "/home/dev/src/app/a.go"}
+		return e
+	}
+	log := []Event{
+		report("2026-10-01T10:00:01Z", "tool.invoked", "tool", "call-read_12"),
+		report("2026-10-01T10:00:02Z", "file.read", "file", "read-read_12"),
+		report("2026-10-01T10:00:03Z", "tool.invoked", "tool", "call-read_12"),
+		report("2026-10-01T10:00:04Z", "file.read", "file", "read-read_12"),
+	}
+	ids := func(bundle TraceBundleV1) []string {
+		var out []string
+		for _, e := range bundle.Events {
+			out = append(out, e.ID)
+		}
+		return out
+	}
+	bundle := BuildShareBundle(log, shareTestOpts)
+	got := ids(bundle)
+	if len(got) != 4 || got[0] != "call-read_12" || got[1] != "read-read_12" {
+		t.Fatalf("events = %v, want both calls, the first under its own ids", got)
+	}
+	if len(slices.Compact(slices.Sorted(slices.Values(got)))) != 4 {
+		t.Fatalf("events = %v, want four distinct ids", got)
+	}
+	if bundle.Events[2].SourceEventID != "call-read_12" || bundle.Events[3].SourceEventID != "read-read_12" {
+		t.Fatalf("second call's source ids = %q %q", bundle.Events[2].SourceEventID, bundle.Events[3].SourceEventID)
+	}
+	// The same line delivered twice is one report, not a third call.
+	redelivered := append(append([]Event(nil), log...), log[2])
+	if again := ids(BuildShareBundle(redelivered, shareTestOpts)); !slices.Equal(again, got) {
+		t.Fatalf("ids changed across builds: %v, then %v", got, again)
+	}
+
+	messages := TraceMessages(bundle)
+	var calls, results []string
+	for _, m := range messages {
+		for _, p := range m.Parts {
+			switch c := p.Content.(type) {
+			case *TraceToolCallContentV1:
+				calls = append(calls, c.CallID)
+			case *TraceToolResultContentV1:
+				results = append(results, c.CallID)
+			}
+		}
+	}
+	if len(calls) != 2 || len(results) != 2 || calls[0] == calls[1] || !slices.Equal(calls, results) {
+		t.Fatalf("messages = %v: calls %v, results %v; want two calls, each answered", partsOf(t, messages), calls, results)
 	}
 }
 

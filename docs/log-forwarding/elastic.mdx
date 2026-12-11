@@ -11,7 +11,7 @@ Use this path when you want Beacon events in Elastic Cloud, a self-managed Elast
 
 ## How forwarding works
 
-Beacon writes endpoint telemetry to one local JSONL file. Filebeat or standalone Elastic Agent tails that file, parses each line as JSON, and forwards the events to Elasticsearch. The generated Elastic assets install the index lifecycle policy, templates, ingest pipeline, and starter Kibana objects used to normalize Beacon events into ECS-adjacent fields and searchable `beacon.*` fields.
+Beacon writes endpoint telemetry to one local JSONL file. Filebeat or standalone Elastic Agent tails that file, parses each line as JSON, and forwards the events to Elasticsearch. The generated Elastic assets install the index lifecycle policy, templates, ingest pipeline, and starter Kibana objects used to normalize Beacon events into ECS-adjacent fields and searchable `beacon.*` fields. When two of a runtime's capture paths each report one prompt or one phase of a tool call, Beacon marks the line that repeats another path's report with `event.repeat: true`. The generated `filebeat.yml` and `elastic-agent-standalone.yml` drop events whose `event.repeat` is `true` with a `drop_event` processor, and the ingest pipeline drops them too, so one report per prompt and call phase is indexed; see [Repeated reports](/log-forwarding#repeated-reports). If you adapt the shipper config, drop events whose `event.repeat` is `true` to send one report per prompt and call phase.
 
 ```mermaid
 flowchart LR

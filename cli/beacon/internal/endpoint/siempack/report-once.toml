@@ -1,0 +1,24 @@
+# One runtime can report a prompt or a phase of a tool call more than once: Claude Code's hook, its
+# OTLP export and its transcript each write the prompt.submitted of one prompt and the
+# command.executed of one Bash call, and Beacon keeps every one for its own views to merge. The
+# writer marks each line that repeats another capture path's report with "repeat":true, the last
+# key of the line's event block, and this forwarder drops the marked lines, so it sends one report
+# per prompt and per call phase. Every other line is sent: a capture path's own second report, every
+# line of a runtime with no action contract, every line an older Beacon wrote (older writers kept
+# no repeats to mark), and a line that is not JSON.
+#
+# Only a line holding the marker's text can be marked, so only those are parsed, in
+# beacon_report_once, which drops the line when its decoded event.repeat is true: the same text in
+# another block, or quoted in a string, is not the marker.
+[transforms.beacon_report_compared]
+type = "route"
+inputs = ["{{REPORT_ONCE_INPUT}}"]
+route.compared = 'contains(string(.message) ?? "", "\"repeat\":true")'
+
+[transforms.beacon_report_once]
+type = "filter"
+inputs = ["beacon_report_compared.compared"]
+condition = '''
+line, err = parse_json(string(.message) ?? "")
+err != null || !is_object(line) || line.event.repeat != true
+'''

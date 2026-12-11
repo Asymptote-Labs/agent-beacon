@@ -128,22 +128,25 @@ type TraceEventV1 struct {
 	ToolCallID string             `json:"tool_call_id,omitempty"`
 	// PromptID is prompt.id: the runtime's name for the turn the event belongs to, from its prompt
 	// through everything done for it.
-	PromptID      string           `json:"prompt_id,omitempty"`
-	Actor         string           `json:"actor,omitempty"`
-	Title         string           `json:"title,omitempty"`
-	Summary       string           `json:"summary,omitempty"`
-	Content       *TraceContentV1  `json:"content,omitempty"`
-	Tool          *TraceToolV1     `json:"tool,omitempty"`
-	Command       *TraceCommandV1  `json:"command,omitempty"`
-	File          *TraceFileV1     `json:"file,omitempty"`
-	MCP           *TraceMCPV1      `json:"mcp,omitempty"`
-	Approval      *TraceApprovalV1 `json:"approval,omitempty"`
-	Policy        *TracePolicyV1   `json:"policy,omitempty"`
-	Error         *TraceErrorV1    `json:"error,omitempty"`
-	Model         string           `json:"model,omitempty"`
-	Usage         *TraceUsageV1    `json:"usage,omitempty"`
-	Meeting       *TraceMeetingV1  `json:"meeting,omitempty"`
-	SourceEventID string           `json:"source_event_id"`
+	PromptID string           `json:"prompt_id,omitempty"`
+	Actor    string           `json:"actor,omitempty"`
+	Title    string           `json:"title,omitempty"`
+	Summary  string           `json:"summary,omitempty"`
+	Content  *TraceContentV1  `json:"content,omitempty"`
+	Tool     *TraceToolV1     `json:"tool,omitempty"`
+	Command  *TraceCommandV1  `json:"command,omitempty"`
+	File     *TraceFileV1     `json:"file,omitempty"`
+	MCP      *TraceMCPV1      `json:"mcp,omitempty"`
+	Approval *TraceApprovalV1 `json:"approval,omitempty"`
+	Policy   *TracePolicyV1   `json:"policy,omitempty"`
+	Error    *TraceErrorV1    `json:"error,omitempty"`
+	Model    string           `json:"model,omitempty"`
+	Usage    *TraceUsageV1    `json:"usage,omitempty"`
+	Meeting  *TraceMeetingV1  `json:"meeting,omitempty"`
+	// SourceEventID is the id of the Beacon event the trace event was built from: the same as ID,
+	// except for a later call under a tool call id the runtime reuses, whose events BuildShareBundle
+	// gives ids of their own.
+	SourceEventID string `json:"source_event_id"`
 }
 
 type TraceEventTraceV1 struct {

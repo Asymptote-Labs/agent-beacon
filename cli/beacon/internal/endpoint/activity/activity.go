@@ -2,14 +2,12 @@ package activity
 
 import (
 	"fmt"
-	"os"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/dashboard"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 )
 
 const DefaultLimit = 100
@@ -197,8 +195,10 @@ func Search(query Query) (SearchResult, error) {
 	return SearchResult{Meta: metaFromResult(result), Events: events}, nil
 }
 
+// Summarize counts every event the query matches, as the dashboard's summary does: a breakdown of
+// only the newest Limit events beside a total of all of them would not add up.
 func Summarize(query Query) (SummaryResult, error) {
-	result, err := read(query)
+	result, err := readAll(query)
 	if err != nil {
 		return SummaryResult{}, err
 	}
@@ -220,8 +220,9 @@ func GetEvent(logPath, id string) (EventResult, error) {
 	return EventResult{Found: true, Event: &event}, nil
 }
 
+// ListFilters counts the values of every event the query matches.
 func ListFilters(query Query) (FilterValuesResult, error) {
-	result, err := read(query)
+	result, err := readAll(query)
 	if err != nil {
 		return FilterValuesResult{}, err
 	}
@@ -265,11 +266,7 @@ func ListFilters(query Query) (FilterValuesResult, error) {
 	for name, values := range counts {
 		filters[name] = topValues(values, 20)
 	}
-	meta := metaFromResult(result)
-	if result.Truncated {
-		meta.Caveats = append(meta.Caveats, "filter values are based on the returned event window")
-	}
-	return FilterValuesResult{Meta: meta, Filters: filters}, nil
+	return FilterValuesResult{Meta: metaFromResult(result), Filters: filters}, nil
 }
 
 // InspectLog samples the runtime log the activity tools read and lists the archives of its local
@@ -279,22 +276,28 @@ func InspectLog(logPath string) (sampledEvents, malformedLines int, archives []s
 	if err != nil {
 		return 0, 0, nil, err
 	}
-	for i, path := range writer.LocalViewLogPaths(logPath) {
-		if i == 0 {
-			continue // the live log, sampled above
-		}
-		if _, statErr := os.Stat(path); statErr == nil {
-			archives = append(archives, path)
-		}
-	}
-	return len(result.Events), result.MalformedLines, archives, nil
+	return len(result.Events), result.MalformedLines, dashboard.LogArchives(logPath), nil
 }
 
 func read(query Query) (dashboard.EventResult, error) {
 	if query.LogPath == "" {
 		return dashboard.EventResult{}, fmt.Errorf("runtime log path is required")
 	}
-	return dashboard.ReadEvents(query.LogPath, dashboard.EventQuery{
+	return dashboard.ReadEvents(query.LogPath, eventQuery(query))
+}
+
+// readAll is read with no limit, for answers about every matching event rather than a page of them.
+func readAll(query Query) (dashboard.EventResult, error) {
+	if query.LogPath == "" {
+		return dashboard.EventResult{}, fmt.Errorf("runtime log path is required")
+	}
+	q := eventQuery(query)
+	q.NoLimit = true
+	return dashboard.ReadEvents(query.LogPath, q)
+}
+
+func eventQuery(query Query) dashboard.EventQuery {
+	return dashboard.EventQuery{
 		Limit:      limitOrDefault(query.Limit),
 		Since:      query.Since,
 		Until:      query.Until,
@@ -314,7 +317,7 @@ func read(query Query) (dashboard.EventResult, error) {
 		Policy:     query.Policy,
 		Review:     query.Review,
 		WazuhLevel: query.WazuhLevel,
-	})
+	}
 }
 
 func limitOrDefault(limit int) int {

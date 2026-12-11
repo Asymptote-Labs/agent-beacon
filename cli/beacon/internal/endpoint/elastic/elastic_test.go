@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 func TestInstallPackWritesExpectedFiles(t *testing.T) {
@@ -166,6 +168,53 @@ func TestInputSnippet_DefaultLogPath(t *testing.T) {
 	}
 	if got != want {
 		t.Fatalf("InputSnippet with empty logPath should use DefaultLogPath %q, got: %s", DefaultLogPath, got)
+	}
+}
+
+// Filebeat and Elastic Agent drop the lines Beacon marked as another capture path's repeat. The
+// condition's value must be the boolean true the ndjson parser decodes the mark to: a quoted "true"
+// compares as a string and drops nothing.
+func TestShippersDropMarkedRepeats(t *testing.T) {
+	type processor struct {
+		DropEvent *struct {
+			When struct {
+				Equals map[string]interface{} `yaml:"equals"`
+			} `yaml:"when"`
+		} `yaml:"drop_event"`
+	}
+	type stream struct {
+		Parsers []struct {
+			NDJSON struct {
+				KeysUnderRoot bool `yaml:"keys_under_root"`
+			} `yaml:"ndjson"`
+		} `yaml:"parsers"`
+		Processors []processor `yaml:"processors"`
+	}
+	var filebeat struct {
+		Inputs []stream `yaml:"filebeat.inputs"`
+	}
+	var agent struct {
+		Inputs []struct {
+			Streams []stream `yaml:"streams"`
+		} `yaml:"inputs"`
+	}
+	if err := yaml.Unmarshal([]byte(mustRead("pack/filebeat.yml.tmpl")), &filebeat); err != nil {
+		t.Fatal(err)
+	}
+	if err := yaml.Unmarshal([]byte(mustRead("pack/elastic-agent-standalone.yml.tmpl")), &agent); err != nil {
+		t.Fatal(err)
+	}
+	if len(filebeat.Inputs) != 1 || len(agent.Inputs) != 1 || len(agent.Inputs[0].Streams) != 1 {
+		t.Fatalf("want one Beacon input in each config: filebeat %d, agent %+v", len(filebeat.Inputs), agent.Inputs)
+	}
+	for name, s := range map[string]stream{"filebeat.yml": filebeat.Inputs[0], "elastic-agent-standalone.yml": agent.Inputs[0].Streams[0]} {
+		if len(s.Parsers) != 1 || !s.Parsers[0].NDJSON.KeysUnderRoot {
+			t.Errorf("%s does not decode the line's keys under the root, where event.repeat is read", name)
+		}
+		if len(s.Processors) != 1 || s.Processors[0].DropEvent == nil ||
+			len(s.Processors[0].DropEvent.When.Equals) != 1 || s.Processors[0].DropEvent.When.Equals["event.repeat"] != true {
+			t.Errorf("%s does not drop exactly the events whose event.repeat is true: %+v", name, s.Processors)
+		}
 	}
 }
 

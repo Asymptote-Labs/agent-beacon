@@ -765,13 +765,17 @@ func (b *builder) unverifiedRawBlock() (map[string]interface{}, int) {
 	return b.unverifiedRaw, b.unverifiedRawBytes
 }
 
-// finish sanitizes the event as Beacon's writers do, with the call's raw block, sanitized once. A
+// finish prepares the event as Beacon's writers do, with the call's raw block, sanitized once. Its
+// action is named first, from the call as reported, as asymptoteobserve.PrepareEventForWrite names
+// it before sanitizing: a bounded identifier would name another action than the endpoint's writers
+// name for the same call. Analyzers read that action on the event, and it is the one written. A
 // recorded event is stamped with its sequence; its id is derived when it is written or cited.
 func (b *builder) finish(e obs.Event, record bool) *pipeline.Event {
 	raw, rawBytes := b.rawBlock()
 	if b.unverified {
 		raw, rawBytes = b.unverifiedRawBlock()
 	}
+	obs.StampAction(&e)
 	// The size check that sets field_truncated runs without raw, against the room raw leaves.
 	boundIdentifiers(&e)
 	e = obs.SanitizeEvent(e, maxEventBytes-rawBytes)

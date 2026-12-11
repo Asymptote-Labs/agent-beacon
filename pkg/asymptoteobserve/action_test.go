@@ -205,15 +205,24 @@ func TestActionOfMapAgreesWithActionOf(t *testing.T) {
 }
 
 // An action id is a contract like an event id: logs, shares and Cloud rows name actions by it, so
-// a change to its derivation renames every action ever written.
+// a change to its derivation renames every action ever written. An event that records no account
+// names its action as it did before actions were scoped by account.
 func TestActionIDIsStableAcrossReleases(t *testing.T) {
 	e := withActionCall(actionEvent("claude_code", CollectionMethodHook, "command.executed", "s1"), "toolu_1")
-	const want = "3dde31b3-56c7-5fbc-a4eb-96d05a4242b6"
-	if got := actionID(t, e); got != want {
-		t.Fatalf("action id = %s, want %s -- if this is deliberate, every action id Beacon has written just changed meaning", got, want)
-	}
-	if !uuidV5Pattern.MatchString(want) {
-		t.Fatal("action id is not a version 5 UUID")
+	for _, tc := range []struct {
+		user UserInfo
+		want string
+	}{
+		{UserInfo{}, "3dde31b3-56c7-5fbc-a4eb-96d05a4242b6"},
+		{UserInfo{Name: "alice", UID: "501"}, "21d4cb3e-2f19-5e93-9d8a-940d2e010003"},
+	} {
+		e.User = tc.user
+		if got := actionID(t, e); got != tc.want {
+			t.Fatalf("action id under %+v = %s, want %s -- if this is deliberate, every action id Beacon has written just changed meaning", tc.user, got, tc.want)
+		}
+		if !uuidV5Pattern.MatchString(tc.want) {
+			t.Fatal("action id is not a version 5 UUID")
+		}
 	}
 }
 
@@ -238,5 +247,31 @@ func TestFitEventLineKeepsTheAction(t *testing.T) {
 	}
 	if cut.Action == nil || cut.Action.ID != e.Action.ID {
 		t.Fatalf("cut line lost its action: %s", line)
+	}
+}
+
+// One account's reports of a call name one action whichever encoding wrote them -- the export's
+// event and the hook adapter's map, each under the process's account -- and another account's
+// report of the same session and call names another.
+func TestActionOfScopesAnActionByItsAccount(t *testing.T) {
+	exported := withActionCall(actionEvent("claude_code", CollectionMethodOTLP, "command.executed", "s1"), "toolu_1")
+	hook := map[string]interface{}{
+		"event":   map[string]interface{}{"action": "command.executed"},
+		"harness": map[string]interface{}{"name": "claude_code", "collection_method": CollectionMethodHook},
+		"user":    map[string]interface{}{"uid": ProcessUser().UID},
+		"session": map[string]interface{}{"id": "s1"},
+		"gen_ai":  map[string]interface{}{"tool": map[string]interface{}{"call": map[string]interface{}{"id": "toolu_1"}}},
+	}
+	own := ActionOf(exported)
+	if own == nil || ProcessUser().UID == "" {
+		t.Fatalf("action = %#v under account %+v, want a scoped tool_call", own, ProcessUser())
+	}
+	if got := ActionOfMap(hook); got == nil || got.ID != own.ID {
+		t.Fatalf("the hook's report names %#v, want the export's %s", got, own.ID)
+	}
+	other := exported
+	other.User = UserInfo{UID: ProcessUser().UID + "-other"}
+	if got := ActionOf(other); got == nil || got.ID == own.ID {
+		t.Fatalf("another account's report names %#v, want an action of its own", got)
 	}
 }

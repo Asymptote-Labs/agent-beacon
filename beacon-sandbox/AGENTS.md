@@ -64,6 +64,7 @@ real money on the user's account, so:
 | File read or write signals | `--scenario s03-file-write` or `s04-file-read` |
 | Prompt, session, token, or cost capture | `--scenario s01-hello` |
 | Approval or permission handling | `--scenario s07-denied-tool` |
+| Capture paths, the writer's dedupe, or the repeat rule readers count by | `--scenario s08-capture-paths` |
 | `endpoint install`, config paths, service startup | `--scenario i01-install-supervised` |
 | The systemd backend, unit files, Linux system mode | `--scenario i02-install-systemd` |
 | A Vector pack, the bundled Vector version, or its secrets file | `--scenario i04-vector-forwarding` |

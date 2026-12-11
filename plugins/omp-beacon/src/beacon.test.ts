@@ -617,6 +617,98 @@ describe("beacon oh my pi extension", () => {
     expect(sent[2].input).toBeUndefined()
   })
 
+  // A device call is a `write` to `xd://<device>`. Most devices report the same call again from
+  // inside the dispatch, under the write's call id; the write already carries all of it, so only the
+  // write's call and result are forwarded. A device handled in-process sends no second report, and a
+  // later call reusing the id is an ordinary call.
+  test("forwards a device call once, as its write", async () => {
+    const sent = captureSends()
+    const omp = fakeOmp()
+    createBeaconExtension().register(omp.api)
+    const write = { path: "xd://mcp__notes_read", content: "{}" }
+    const inProcess = { path: "xd://report_issue", content: "broken" }
+
+    for (const event of [
+      { type: "tool_call", toolName: "write", toolCallId: "t1", input: write },
+      { type: "tool_call", toolName: "mcp__notes_read", toolCallId: "t1", input: {} },
+      { type: "tool_result", toolName: "mcp__notes_read", toolCallId: "t1", input: {} },
+      { type: "tool_result", toolName: "write", toolCallId: "t1", input: write },
+      { type: "tool_call", toolName: "write", toolCallId: "t2", input: inProcess },
+      { type: "tool_result", toolName: "write", toolCallId: "t2", input: inProcess },
+      { type: "tool_call", toolName: "bash", toolCallId: "t1", input: { command: "ls" } },
+    ]) {
+      await omp.fire(event, context())
+    }
+
+    expect(sent.map((s) => `${s.type}:${s.toolName}:${s.toolCallId}`)).toEqual([
+      "tool_call:write:t1",
+      "tool_result:write:t1",
+      "tool_call:write:t2",
+      "tool_result:write:t2",
+      "tool_call:bash:t1",
+    ])
+  })
+
+  // Within a session, another loop can reuse the id of a device write still pending. Only the device
+  // that write names repeats it; any other tool under the id is a call of its own.
+  test("forwards another loop's call under a pending device write's id", async () => {
+    const sent = captureSends()
+    const omp = fakeOmp()
+    createBeaconExtension().register(omp.api)
+    const write = { path: "xd://mcp__notes_read", content: "{}" }
+
+    for (const event of [
+      { type: "tool_call", toolName: "write", toolCallId: "t1", input: write },
+      { type: "tool_call", toolName: "mcp__notes_read", toolCallId: "t1", input: {} },
+      { type: "tool_call", toolName: "bash", toolCallId: "t1", input: { command: "ls" } },
+      { type: "tool_result", toolName: "bash", toolCallId: "t1", input: { command: "ls" } },
+      { type: "tool_result", toolName: "write", toolCallId: "t1", input: write },
+    ]) {
+      await omp.fire(event, context())
+    }
+
+    expect(sent.map((s) => `${s.type}:${s.toolName}:${s.toolCallId}`)).toEqual([
+      "tool_call:write:t1",
+      "tool_call:bash:t1",
+      "tool_result:bash:t1",
+      "tool_result:write:t1",
+    ])
+  })
+
+  // A subagent's loop runs in the same process and issues call ids of its own. One session's pending
+  // calls -- a device write, its arguments, the session's end -- never reach another session's call
+  // under the same id.
+  test("keeps each session's pending calls apart", async () => {
+    const sent = captureSends()
+    const omp = fakeOmp()
+    createBeaconExtension().register(omp.api)
+    const session = (id: string) => context({ sessionManager: { getSessionId: () => id, getCwd: () => "/repo" } })
+    const write = { path: "xd://mcp__notes_read", content: "{}" }
+
+    await omp.fire({ type: "tool_call", toolName: "write", toolCallId: "t1", input: write }, session("parent"))
+    await omp.fire({ type: "tool_call", toolName: "mcp__notes_read", toolCallId: "t1", input: {} }, session("sub"))
+    await omp.fire({ type: "session_start" }, session("sub"))
+    await omp.fire({ type: "tool_call", toolName: "mcp__notes_read", toolCallId: "t1", input: {} }, session("parent"))
+    await omp.fire(
+      { type: "tool_approval_requested", sessionId: "parent", toolName: "write", toolCallId: "t1" },
+      session("parent"),
+    )
+    await omp.fire(
+      { type: "tool_approval_requested", sessionId: "sub", toolName: "mcp__notes_read", toolCallId: "t1" },
+      session("sub"),
+    )
+
+    expect(sent.map((s) => `${s.type}:${s.sessionId}:${s.toolName}`)).toEqual([
+      "tool_call:parent:write",
+      "tool_call:sub:mcp__notes_read",
+      "session_start:sub:undefined",
+      "tool_approval_requested:parent:write",
+      "tool_approval_requested:sub:mcp__notes_read",
+    ])
+    expect(sent[3].input).toEqual(write)
+    expect(sent[4].input).toBeUndefined()
+  })
+
   // `/new`, a resume, a fork and a shutdown all end the run a pending call belonged to.
   test("forgets pending calls when the session ends or restarts", async () => {
     for (const boundary of ["session_start", "session_shutdown"]) {

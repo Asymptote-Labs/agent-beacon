@@ -107,7 +107,7 @@ func TestPiFamilyRuntimesInstallToDifferentDirectories(t *testing.T) {
 func TestPiFamilyManagedExtensionMarkersAreStable(t *testing.T) {
 	for got, want := range map[string]string{
 		PiManagedExtensionMarker:    "beacon-managed-pi-extension:v1",
-		OmpManagedExtensionMarker:   "beacon-managed-omp-extension:v1",
+		OmpManagedExtensionMarker:   "beacon-managed-omp-extension:v2",
 		OmoManagedExtensionMarker:   "beacon-managed-omo-extension:v1",
 		PrimeManagedExtensionMarker: "beacon-managed-prime-extension:v1",
 	} {

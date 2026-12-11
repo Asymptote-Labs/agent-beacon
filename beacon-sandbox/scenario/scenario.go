@@ -34,6 +34,15 @@ type Expect struct {
 	Fields []string `yaml:"fields,omitempty"`
 	// MinCount defaults to 1.
 	MinCount int `yaml:"min_count,omitempty"`
+	// MaxCount, when set, caps how many matching reports may be counted. Counting skips a line
+	// that repeats another capture path's report of the same phase of a call (obs.RepeatFilter),
+	// so max_count: 1 on a call every path reported asserts that readers see it once.
+	MaxCount int `yaml:"max_count,omitempty"`
+	// Methods requires a matching line from each of these capture paths
+	// (harness.collection_method: hook, plugin, otlp, gateway, poll), repeats included. It asserts
+	// what the writer kept, where counting asserts what readers see: every path's report of one
+	// call is written, and each carries its own part of what happened.
+	Methods []string `yaml:"methods,omitempty"`
 	// Optional records the expectation without failing the run. Use for signals that
 	// are known-missing and tracked in BACKLOG.md, so a regression is still visible.
 	Optional bool `yaml:"optional,omitempty"`
@@ -131,6 +140,11 @@ type Install struct {
 	// on a stripped host would all ship unnoticed. The stand-in serves the ingest contract on
 	// 127.0.0.1, so the run needs no account and no egress beyond the model API.
 	VerifyVectorForwarding bool `yaml:"verify_vector_forwarding,omitempty"`
+	// SyncSessions runs `beacon endpoint claude sync` -- what the scheduled session sync job runs
+	// -- after the session, once the collector is quiet, so the log holds the transcript's reports
+	// beside the hooks' and the export's. The scheduled job runs every 15 minutes and not at load,
+	// so without this a run never sees the transcript path.
+	SyncSessions bool `yaml:"sync_sessions,omitempty"`
 }
 
 // Platform selects the guest OS family a scenario is written for.
@@ -303,6 +317,12 @@ func (s Scenario) Validate() error {
 				return fmt.Errorf("%s: verify_unprivileged_uninstall_fails requires mode=system; "+
 					"a user-mode uninstall is supposed to succeed unprivileged", s.ID)
 			}
+			// The sync runs as the agent user against its own ~/.claude and the user-mode log; a
+			// system install would read root's transcripts and write the system log.
+			if s.Install.SyncSessions && s.Install.Mode == "system" {
+				return fmt.Errorf("%s: sync_sessions requires mode=user; the sync runs as the agent "+
+					"user against the user-mode log", s.ID)
+			}
 			switch s.Install.ExpectServiceKind {
 			case "", "systemd", "launchd", "windows-service", "none":
 			default:
@@ -317,6 +337,20 @@ func (s Scenario) Validate() error {
 			}
 		}
 
+		if e.MaxCount > 0 && e.MaxCount < e.MinCount {
+			return fmt.Errorf("%s: expect[%d] max_count %d is below min_count %d", s.ID, i, e.MaxCount, e.MinCount)
+		}
+		for _, m := range e.Methods {
+			switch m {
+			case "hook", "plugin", "otlp", "gateway", "poll":
+			default:
+				return fmt.Errorf("%s: expect[%d] method %q must be hook, plugin, otlp, gateway or poll", s.ID, i, m)
+			}
+			if m == "poll" && (s.Install == nil || !s.Install.SyncSessions) {
+				return fmt.Errorf("%s: expect[%d] requires a poll report, but nothing syncs sessions; "+
+					"set install.sync_sessions", s.ID, i)
+			}
+		}
 		// A setup step that writes the sentinel makes the gate unfalsifiable: the file is present
 		// before the agent runs, so INCONCLUSIVE can never fire and an idle agent is misreported as
 		// a capture failure. s04 shipped with exactly this mistake, so the rule is enforced here

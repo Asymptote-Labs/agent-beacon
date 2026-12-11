@@ -6,24 +6,14 @@ import (
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
-// severityRank orders severities for filtering and sorting findings.
-var severityRank = map[asymptoteobserve.Severity]int{
-	asymptoteobserve.SeverityInfo:     0,
-	asymptoteobserve.SeverityLow:      1,
-	asymptoteobserve.SeverityMedium:   2,
-	asymptoteobserve.SeverityHigh:     3,
-	asymptoteobserve.SeverityCritical: 4,
-}
-
-// SeverityRank returns the comparable rank of a severity (info=0 … critical=4).
-// Unknown values rank as 0. It is the single ordering shared by the `beacon scan`
-// command and the dashboard findings view.
-func SeverityRank(s asymptoteobserve.Severity) int { return severityRank[s] }
+// SeverityRank returns the comparable rank of a severity (info=0 … critical=4), as
+// asymptoteobserve.Severity.Rank orders it. Unknown values rank as 0.
+func SeverityRank(s asymptoteobserve.Severity) int { return s.Rank() }
 
 // SortFindings orders findings highest-severity first, then by rule id, in place.
 func SortFindings(findings []Finding) {
 	sort.SliceStable(findings, func(i, j int) bool {
-		ri, rj := severityRank[findings[i].Severity], severityRank[findings[j].Severity]
+		ri, rj := findings[i].Severity.Rank(), findings[j].Severity.Rank()
 		if ri != rj {
 			return ri > rj
 		}
@@ -35,7 +25,7 @@ func SortFindings(findings []Finding) {
 func FilterBySeverity(findings []Finding, minRank int) []Finding {
 	out := findings[:0]
 	for _, f := range findings {
-		if severityRank[f.Severity] >= minRank {
+		if f.Severity.Rank() >= minRank {
 			out = append(out, f)
 		}
 	}
@@ -46,7 +36,7 @@ func FilterBySeverity(findings []Finding, minRank int) []Finding {
 func CountAtOrAbove(findings []Finding, rank int) int {
 	n := 0
 	for _, f := range findings {
-		if severityRank[f.Severity] >= rank {
+		if f.Severity.Rank() >= rank {
 			n++
 		}
 	}

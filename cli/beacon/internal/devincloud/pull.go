@@ -11,6 +11,7 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/objectkey"
 )
 
@@ -191,13 +192,14 @@ func (o PullOptions) sink() sessionsync.Sink {
 	return sessionsync.Sink{Print: o.Print, Out: o.Out, Write: o.Write, Log: writer.Options{Path: o.LogPath, UserMode: o.UserMode}}
 }
 
-// marshalEvents builds the per-session JSONL snapshot for upload. Events are run
-// through the same redaction/truncation/size controls as the local writer so
-// the GCS snapshot never carries more raw content than the local log.
+// marshalEvents builds the per-session JSONL snapshot for upload. Events are prepared as the local
+// writer prepares its lines -- action named, then redaction, truncation and size controls -- so
+// the GCS snapshot never carries more raw content than the local log, and names what it names.
 func marshalEvents(mapped []MappedEvent) ([]byte, error) {
 	var buf []byte
 	for _, me := range mapped {
-		data, err := json.Marshal(writer.SanitizeEvent(me.Event, writer.MaxEventBytes))
+		event := asymptoteobserve.PrepareEventForWrite(me.Event, writer.MaxEventBytes, asymptoteobserve.EventSanitizeOptions{RedactSecrets: true})
+		data, err := json.Marshal(event)
 		if err != nil {
 			return nil, err
 		}

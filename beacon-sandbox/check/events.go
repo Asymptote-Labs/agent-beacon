@@ -27,6 +27,10 @@ type Event struct {
 	Typed obs.Event
 	// ParseErr is set when the line is not valid JSON.
 	ParseErr error
+	// Repeat marks a line that repeats a report already read (obs.RepeatFilter: another capture
+	// path's report of the same phase of one tool call). Checks of what was written -- schema,
+	// size, secrets -- read it like any line; counts of what was captured skip it.
+	Repeat bool
 }
 
 // Action returns event.action, or "" when absent.
@@ -63,7 +67,7 @@ func (e Event) Field(path string) (any, bool) {
 	}
 }
 
-// Log is a parsed runtime JSONL file.
+// Log is a parsed runtime JSONL file: every line, in file order.
 type Log struct {
 	Path   string
 	Events []Event
@@ -75,6 +79,10 @@ type Log struct {
 // lines (internal/endpoint/dashboard/events.go) -- a corrupt writer would look clean. Bad
 // lines are retained here as events carrying ParseErr so the invariant layer can fail on
 // them.
+//
+// Every line is kept. Lines that repeat a report already read are marked Repeat, in append
+// order, so checks of what was written see them and counts of what was captured, which skip
+// them, mean what they meant when writers dropped them.
 func ReadLog(path string) (Log, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -83,6 +91,7 @@ func ReadLog(path string) (Log, error) {
 	defer f.Close()
 
 	log := Log{Path: path}
+	repeats := obs.NewRepeatFilter()
 	sc := bufio.NewScanner(f)
 	// Events are capped at 64 KiB by the writer, but a corrupt line could be longer and
 	// we want to see it rather than error out mid-scan.
@@ -100,6 +109,8 @@ func ReadLog(path string) (Log, error) {
 		}
 		if err := json.Unmarshal([]byte(raw), &ev.Typed); err != nil {
 			ev.ParseErr = fmt.Errorf("decode into schema struct: %w", err)
+		} else {
+			ev.Repeat = repeats.Repeats(ev.Typed)
 		}
 		log.Events = append(log.Events, ev)
 	}
@@ -113,7 +124,7 @@ func ReadLog(path string) (Log, error) {
 func (l Log) ActionHistogram() map[string]int {
 	h := map[string]int{}
 	for _, e := range l.Events {
-		if e.ParseErr != nil {
+		if e.ParseErr != nil || e.Repeat {
 			continue
 		}
 		h[e.Action()]++
@@ -121,15 +132,26 @@ func (l Log) ActionHistogram() map[string]int {
 	return h
 }
 
-// HarnessNames reports the distinct harness.name values seen. More than one for a single
-// runtime is a known inconsistency between the OTLP and hook capture paths.
+// HarnessNames reports the distinct harness.name values seen, with the reports of each. More
+// than one for a single runtime is a known inconsistency between the OTLP and hook capture paths.
 func (l Log) HarnessNames() map[string]int {
 	h := map[string]int{}
 	for _, e := range l.Events {
-		if e.ParseErr != nil {
+		if e.ParseErr != nil || e.Repeat {
 			continue
 		}
 		h[e.Typed.Harness.Name]++
 	}
 	return h
+}
+
+// EventCount is the events captured: the log's lines less repeats.
+func (l Log) EventCount() int {
+	n := 0
+	for _, e := range l.Events {
+		if !e.Repeat {
+			n++
+		}
+	}
+	return n
 }

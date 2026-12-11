@@ -531,56 +531,17 @@ func applyClaudeBashResult(fields, input map[string]interface{}, toolName string
 	return exited
 }
 
-// toolCallIDFromEnvelope reads the runtime's own identifier for one tool
-// invocation out of a hook payload's envelope.
-//
-// The envelope only. The runtime writes this field itself, whereas tool_input is
-// model-authored and tool_response is the tool's own output -- neither is a
-// statement by the runtime about which call this is, and reading identity out of
-// either lets a tool argument masquerade as the join key.
-//
-// The alias list is shared with the OTLP path so both capture paths promote the
-// same value to the same field, which is what lets duplicate suppression
-// recognise the two reports of one action as one action.
+// toolCallIDFromEnvelope reads the runtime's own identifier for one tool invocation out of a hook
+// payload's envelope, as asymptoteobserve.ToolCallIDFromEnvelope does for the runtime this hook
+// was installed for. The alias list and the nested places are the runtime's key contract, shared
+// with the OTLP path, so both capture paths promote the same value to the same field.
 func toolCallIDFromEnvelope(input map[string]interface{}) string {
-	return toolCallIDFromEnvelopeOf(platformFlag, input)
+	return asymptoteobserve.ToolCallIDFromEnvelope(platformFlag, input)
 }
 
-// envelopeCallIDPaths are where a runtime nests its own id for a tool call inside the envelope,
-// below the top level: the object the runtime describes the call with, or the block it keeps its
-// own metadata in. Each is the runtime's documented or source-read field, never a key found by
-// searching the payload, for the reason tool arguments are never read.
-var envelopeCallIDPaths = map[string][][]string{
-	// Cline's hook input names the call as toolCall.toolCallId.
-	"cline": {{"toolCall", "toolCallId"}, {"tool_call", "toolCallId"}},
-	// Antigravity's PreToolUse and PostToolUse carry toolCall.id, "the same id as in PreToolUse
-	// for this call".
-	"antigravity": {{"toolCall", "id"}},
-	// Hermes passes the provider's call id in extra.tool_call_id on its tool hooks.
-	"hermes": {{"extra", "tool_call_id"}},
-}
-
-// toolCallIDFromEnvelopeOf is toolCallIDFromEnvelope for a named runtime: the top-level aliases,
-// then the runtime's own nested places for the id.
-func toolCallIDFromEnvelopeOf(platform string, input map[string]interface{}) string {
-	if id := firstToolStringAcross([]map[string]interface{}{input}, asymptoteobserve.ToolCallIDKeys...); id != "" {
-		return id
-	}
-	for _, path := range envelopeCallIDPaths[platform] {
-		parent := input
-		for _, key := range path[:len(path)-1] {
-			parent, _ = parent[key].(map[string]interface{})
-		}
-		if id := firstToolString(parent, path[len(path)-1]); id != "" {
-			return id
-		}
-	}
-	return ""
-}
-
-// applyToolCallID promotes a call ID carried at the top level of a hook payload,
-// which is where Claude Code puts tool_use_id -- outside tool_input, so no
-// amount of reading the tool arguments would ever have found it.
+// applyToolCallID promotes the call ID a runtime carries in a hook payload's envelope -- Claude
+// Code's top-level tool_use_id, or the nested place the runtime's key contract names --
+// outside tool_input, so no amount of reading the tool arguments would ever have found it.
 //
 // The envelope is the only source of a call ID anywhere in the hook path, so
 // this is a plain promotion rather than a contest between sources. Tool

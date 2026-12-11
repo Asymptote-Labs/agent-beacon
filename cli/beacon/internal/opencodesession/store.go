@@ -715,8 +715,8 @@ func recordsFromMessages(messages []opencodeMessage, parts map[string][]opencode
 		}
 		msgParts := parts[msg.ID]
 		// A user message is one prompt however many text parts it has -- the typed text beside the
-		// text OpenCode adds for an attached file -- as the plugin reports it: the parts join into
-		// the message's one prompt record.
+		// text OpenCode adds for an attached file: its text parts join into the message's one prompt
+		// record. Unlike the plugin's prompt, it names no file or agent parts.
 		prompt := -1
 		for _, part := range msgParts {
 			rec, ok := recordFromPart(msg, part, order)

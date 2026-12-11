@@ -1,0 +1,53 @@
+id: s08-capture-paths
+# Every capture path Beacon has for Claude Code, reporting one Bash call into one log: the hooks an
+# install wires, the OpenTelemetry export the installed collector receives, and the transcript the
+# session sync reads afterwards.
+#
+# Writers keep every path's report, because each holds a part of the call the others do not -- the
+# hook its output and exit code, the export its duration, the transcript the reply around it -- and
+# the action layer merges them. Readers that list or count lines skip a line that repeats another
+# path's report of the same phase (obs.RepeatFilter). Both halves need all three paths in one log to
+# be checked at all, and no other scenario produces that: s0* run under `beacon ci exec`, which
+# installs no hooks, and no scenario ran the transcript sync.
+prompt: >-
+  Run exactly this shell command and then report its output verbatim:
+  echo {{canary}} | tee {{sentinel}}
+sentinel: /home/agent/work/s08.sentinel
+budget_usd: 1.0
+timeout_seconds: 420
+
+install:
+  mode: user
+  service: none
+  expect_status_running: true
+  sync_sessions: true
+  # The Beacon Cloud pack's Vector, against a loopback ingest stand-in: what it sends from a log
+  # holding every path's report must be each report once (forwarding.once).
+  verify_vector_forwarding: true
+
+expect:
+  - action: command.executed
+    contains: ["{{canary}}"]
+    fields: ["command.command"]
+    methods: [hook, otlp, poll]
+    why: >-
+      The writer keeps each capture path's report of the call. A path missing here is either a
+      path that did not report (hooks not wired, export not received, sync not reading the
+      transcript) or a writer dropping a report the action layer needs to merge.
+
+  - action: command.executed
+    contains: ["{{canary}}"]
+    max_count: 1
+    why: >-
+      Readers list one report per phase of a call. Three paths reported this one; counting it
+      more than once means the repeat rule failed to recognise another path's report of it --
+      the dashboard, beacon scan and ci counts would all show the call twice or three times.
+
+  - action: prompt.submitted
+    contains: ["{{canary}}"]
+    methods: [hook, otlp, poll]
+    max_count: 1
+    why: >-
+      Each path writes the prompt, and readers list it once. A path missing here is a path that
+      captured nothing of the session; a prompt counted more than once is a repeat the readers
+      failed to recognise across paths.

@@ -1152,7 +1152,11 @@ func runEndpointHooksStatus(cmd *cobra.Command, args []string) error {
 			fmt.Println(status.Message)
 		case "omp":
 			status := statuses["omp"].(endpointhooks.OmpStatus)
-			fmt.Printf("Oh My Pi extension: installed=%t path=%s\n", status.Installed, status.ExtensionPath)
+			fmt.Printf("Oh My Pi extension: installed=%t", status.Installed)
+			if status.NeedsReinstall {
+				fmt.Print(" needs_reinstall=true")
+			}
+			fmt.Printf(" path=%s\n", status.ExtensionPath)
 			fmt.Println(status.Message)
 		case "prime":
 			status := statuses["prime"].(endpointhooks.PrimeStatus)

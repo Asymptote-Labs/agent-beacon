@@ -97,7 +97,7 @@ func canonicalReports(reports []Event) []Event {
 	seen := map[string]bool{}
 	out := make([]Event, 0, len(reports))
 	for _, report := range reports {
-		key := reportIdentity(report)
+		key := ReportIdentity(report)
 		if seen[key] {
 			continue
 		}
@@ -118,7 +118,7 @@ func canonicalReports(reports []Event) []Event {
 		if ta, tb := reportTime(a), reportTime(b); !ta.Equal(tb) {
 			return ta.Before(tb)
 		}
-		return reportIdentity(a) < reportIdentity(b)
+		return ReportIdentity(a) < ReportIdentity(b)
 	})
 	return out
 }
@@ -130,11 +130,11 @@ func reportKey(e Event) string {
 	return EventID(e)
 }
 
-// reportIdentity tells one report from another: the same line delivered twice is one report.
+// ReportIdentity tells one report from another: the same line delivered twice is one report.
 // event.id alone does not: a call-keyed event.id is the same on every capture path's report of the
 // call, and a fork's copy of a record keeps the original's, so the path, the session and the
 // replay mark are part of it.
-func reportIdentity(e Event) string {
+func ReportIdentity(e Event) string {
 	session, replay := "", ""
 	if e.Session != nil {
 		session = e.Session.ID
@@ -177,6 +177,7 @@ func methodRank(method string) int {
 	return 5
 }
 
+// reportTime is the instant a report names, zero when it names none.
 func reportTime(e Event) time.Time {
 	t, err := ParseTimestamp(e.Timestamp)
 	if err != nil {
@@ -253,8 +254,8 @@ func contentIncluded(content interface{}) bool {
 func earliestTimestamp(reports []Event) string {
 	best, bestTime := "", time.Time{}
 	for _, report := range reports {
-		t, err := ParseTimestamp(report.Timestamp)
-		if err != nil || t.IsZero() {
+		t := reportTime(report)
+		if t.IsZero() {
 			continue
 		}
 		if best == "" || t.Before(bestTime) {
@@ -267,12 +268,10 @@ func earliestTimestamp(reports []Event) string {
 	return best
 }
 
-var severityOrder = map[Severity]int{SeverityInfo: 1, SeverityLow: 2, SeverityMedium: 3, SeverityHigh: 4, SeverityCritical: 5}
-
 func highestSeverity(reports []Event) Severity {
 	best := reports[0].Severity
 	for _, report := range reports[1:] {
-		if severityOrder[report.Severity] > severityOrder[best] {
+		if report.Severity.Rank() > best.Rank() {
 			best = report.Severity
 		}
 	}
@@ -288,21 +287,11 @@ func anyObserved(reports []Event) bool {
 	return false
 }
 
-// actionSpecificity ranks the event actions that report one tool call or one approval: a higher
-// rank says more about what happened.
-var actionSpecificity = map[string]int{
-	"tool.invoked":       1,
-	"tool.completed":     2,
-	"tool.failed":        3,
-	"mcp.tool_invoked":   4,
-	"file.read":          4,
-	"file.modified":      4,
-	"file.created":       4,
-	"file.deleted":       4,
-	"command.executed":   4,
-	"approval.requested": 1,
-	"approval.allowed":   2,
-	"approval.denied":    3,
+// specificity is how much a report says about what happened, by the phase it reports
+// (actionPhases): 0 for an action no phase names.
+func specificity(e Event) int {
+	phase, _ := phaseOf(e.Event.Action)
+	return phase.rank
 }
 
 func mostSpecificReport(reports []Event) *Event {
@@ -319,7 +308,7 @@ func mostSpecificOf(reports []Event, observedOnly bool) *Event {
 		if observedOnly && reports[i].Event.Fidelity != FidelityObserved {
 			continue
 		}
-		rank := actionSpecificity[strings.ToLower(strings.TrimSpace(reports[i].Event.Action))]
+		rank := specificity(reports[i])
 		if rank > bestRank {
 			best, bestRank = &reports[i], rank
 		}
