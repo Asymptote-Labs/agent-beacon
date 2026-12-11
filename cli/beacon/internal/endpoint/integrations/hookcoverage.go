@@ -48,8 +48,11 @@ func HookCoverage(logPath, marker string, harnesses ...string) sessionsync.LiveC
 				Event     struct {
 					Action string `json:"action"`
 				} `json:"event"`
-				Harness asymptoteobserve.HarnessInfo `json:"harness"`
-				Run     *asymptoteobserve.RunInfo    `json:"run"`
+				Harness struct {
+					asymptoteobserve.HarnessInfo
+					CompatSource string `json:"compat_source"`
+				} `json:"harness"`
+				Run     *asymptoteobserve.RunInfo `json:"run"`
 				Session struct {
 					ID string `json:"id"`
 				} `json:"session"`
@@ -60,7 +63,7 @@ func HookCoverage(logPath, marker string, harnesses ...string) sessionsync.LiveC
 			if json.Unmarshal(line, &event) != nil {
 				continue
 			}
-			name := asymptoteobserve.EventHarness(&asymptoteobserve.Event{Harness: event.Harness, Run: event.Run})
+			name := asymptoteobserve.EventHarness(&asymptoteobserve.Event{Harness: event.Harness.HarnessInfo, Run: event.Run})
 			if !slices.Contains(canonical, name) || event.Harness.CollectionMethod != asymptoteobserve.CollectionMethodHook {
 				continue
 			}
@@ -72,11 +75,24 @@ func HookCoverage(logPath, marker string, harnesses ...string) sessionsync.LiveC
 			if err != nil {
 				continue
 			}
-			if coverage.From == nil {
-				coverage.From = map[string]time.Time{}
-			}
-			if earliest, ok := coverage.From[sessionID]; !ok || ts.Before(earliest) {
-				coverage.From[sessionID] = ts
+			// Relabelled events from another runtime's hook config (e.g. Devin executing Claude
+			// Code's matcher-narrowed PreToolUse hook) populate CompatFrom rather than From so
+			// session start, prompts, and post-tool events stay deduplicated while poll backfill
+			// can still record tool.invoked calls the foreign PreToolUse matcher skipped.
+			if strings.TrimSpace(event.Harness.CompatSource) != "" {
+				if coverage.CompatFrom == nil {
+					coverage.CompatFrom = map[string]time.Time{}
+				}
+				if earliest, ok := coverage.CompatFrom[sessionID]; !ok || ts.Before(earliest) {
+					coverage.CompatFrom[sessionID] = ts
+				}
+			} else {
+				if coverage.From == nil {
+					coverage.From = map[string]time.Time{}
+				}
+				if earliest, ok := coverage.From[sessionID]; !ok || ts.Before(earliest) {
+					coverage.From[sessionID] = ts
+				}
 			}
 			if event.Event.Action == "prompt.submitted" && event.Content.Hash != "" {
 				if coverage.Prompts == nil {

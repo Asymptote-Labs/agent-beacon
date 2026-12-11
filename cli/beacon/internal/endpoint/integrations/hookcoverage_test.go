@@ -29,3 +29,38 @@ func TestHookCoverageReadsTheArchivesOfTheLocalView(t *testing.T) {
 		t.Fatalf("coverage %+v read archive .%d, past the local view", coverage, writer.LocalViewArchives+1)
 	}
 }
+
+func TestHookCoverageSeparatesCompatRelabelledEventsFromNativeCoverage(t *testing.T) {
+	logPath := t.TempDir() + "/runtime.jsonl"
+	lines := `{"timestamp":"2026-05-13T16:20:40Z","event":{"action":"session.share_requested"},"harness":{"name":"devin-cli","collection_method":"hook","compat_source":"claude"},"session":{"id":"claude-only"}}` + "\n" +
+		`{"timestamp":"2026-05-13T16:20:40Z","event":{"action":"prompt.submitted"},"harness":{"name":"devin-cli","collection_method":"hook","compat_source":"claude"},"session":{"id":"claude-only"},"content":{"hash":"h-1"}}` + "\n" +
+		`{"timestamp":"2026-05-13T16:20:41Z","event":{"action":"prompt.submitted"},"harness":{"name":"devin-cli","collection_method":"hook"},"session":{"id":"native-devin"},"content":{"hash":"h-2"}}` + "\n"
+	if err := os.WriteFile(logPath, []byte(lines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	coverage := HookCoverage(logPath, "devin", "devin-cli", "devin")
+	if _, ok := coverage.From["claude-only"]; ok {
+		t.Fatalf("coverage.From %+v counted compat-relabelled session as full native coverage", coverage)
+	}
+	tsMS := coverage.CompatFrom["claude-only"].UnixMilli()
+	if tsMS == 0 {
+		t.Fatalf("coverage.CompatFrom %+v missed compat-relabelled session", coverage)
+	}
+	if !coverage.RecordedPrompt("claude-only", "h-1") {
+		t.Fatalf("coverage.Prompts missed compat-relabelled prompt hash h-1")
+	}
+	// Compat coverage suppresses prompts, session start, and post-tool results, while letting poll
+	// backfill tool.invoked calls that Claude's PreToolUse matcher may have skipped.
+	for _, suppressed := range []string{"session.started", "prompt.submitted", "command.executed", "file.modified"} {
+		if !coverage.Suppresses("claude-only", suppressed, tsMS) {
+			t.Fatalf("compat coverage failed to suppress %s", suppressed)
+		}
+	}
+	if coverage.Suppresses("claude-only", "tool.invoked", tsMS) {
+		t.Fatal("compat coverage must not suppress poll tool.invoked")
+	}
+	if !coverage.Suppresses("native-devin", "tool.invoked", coverage.From["native-devin"].UnixMilli()) {
+		t.Fatal("native coverage must suppress poll tool.invoked")
+	}
+}
