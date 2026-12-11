@@ -39,11 +39,11 @@ func devinExecExitCode(output string) (int, bool) {
 	return code, err == nil
 }
 
-// devinToolFailed reports whether a Devin PostToolUse tool_response says the tool call failed.
-// Devin reports failures inside tool_response (success: false or a non-empty error string) rather
-// than as a separate PostToolUseFailure event, and a shell command that exited non-zero only by
-// its exit line. It is the failure Devin's session sync reads from its own store, so the hook and
-// the sync record a failed call as the same action.
+// devinToolFailed reports whether a Devin PostToolUse tool_response says the tool call itself
+// failed (success: false or a non-empty error string). A shell command that ran and exited
+// non-zero with success: true still executed, so it stays command.executed with its exit code and
+// high severity (applyDevinExecResult) -- matching Devin's session sync (devinsession/mapper.go)
+// and Codex (NormalizeCodexToolResult), and keeping command threat rules seeing it.
 func devinToolFailed(toolResponse map[string]interface{}) bool {
 	if toolResponse == nil {
 		return false
@@ -51,11 +51,7 @@ func devinToolFailed(toolResponse map[string]interface{}) bool {
 	if success, ok := toolResponse["success"].(bool); ok && !success {
 		return true
 	}
-	if getFirstStr(toolResponse, "error") != "" {
-		return true
-	}
-	code, ok := devinExecExitCode(getFirstStr(toolResponse, "output"))
-	return ok && code != 0
+	return getFirstStr(toolResponse, "error") != ""
 }
 
 // applyDevinExecResult records Devin CLI's exec result on event: the command's output and the exit
@@ -74,6 +70,12 @@ func applyDevinExecResult(event *asymptoteobserve.Event, toolName string, toolRe
 	}
 	if code, ok := devinExecExitCode(output); ok {
 		commandOf(event).ExitCode = &code
+		if code != 0 {
+			event.Severity = asymptoteobserve.SeverityHigh
+			if event.Error == nil {
+				event.Error = &asymptoteobserve.ErrorInfo{Type: "tool_error"}
+			}
+		}
 	}
 	if output != "" {
 		commandOf(event).Output = output
