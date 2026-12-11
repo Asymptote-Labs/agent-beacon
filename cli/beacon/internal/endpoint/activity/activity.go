@@ -59,6 +59,19 @@ type SummaryResult struct {
 type EventResult struct {
 	Found bool          `json:"found"`
 	Event *EventSummary `json:"event,omitempty"`
+	// Reports are every capture path's report of the event, in the order they were written: the
+	// lines it was merged from.
+	Reports []ReportSummary `json:"reports,omitempty"`
+}
+
+// ReportSummary is one capture path's report of an event: its line's id, its event.id, the path
+// that wrote it, whether that path observed or inferred it, and when.
+type ReportSummary struct {
+	ID               string `json:"id"`
+	EventID          string `json:"event_id,omitempty"`
+	CollectionMethod string `json:"collection_method,omitempty"`
+	Fidelity         string `json:"fidelity,omitempty"`
+	Timestamp        string `json:"timestamp,omitempty"`
 }
 
 type FilterValuesResult struct {
@@ -108,8 +121,21 @@ type Summary struct {
 	TopMCPServers            []Count        `json:"top_mcp_servers"`
 }
 
+// EventSummary is one row of the log as the activity tools list it: one prompt, or one phase of a
+// tool call or an approval, with what every capture path reported of it merged (dashboard.ReadEvents).
 type EventSummary struct {
-	ID         string           `json:"id"`
+	// ID is the row's line (line-12, archive-1-line-4): the line every reader lists for it.
+	ID string `json:"id"`
+	// EventID is that line's event.id, the id memory and lens evidence cite.
+	EventID string `json:"event_id,omitempty"`
+	// ActionID names the action the row is a phase of; every capture path's report of it carries it.
+	ActionID string `json:"action_id,omitempty"`
+	// CollectionMethods are the capture paths that reported it, and Reports how many reports were
+	// merged into the row.
+	CollectionMethods []string `json:"collection_methods,omitempty"`
+	Reports           int      `json:"reports,omitempty"`
+	// Outcome is how a tool call ended: failed when any path reported it failed.
+	Outcome    string           `json:"outcome,omitempty"`
 	Timestamp  string           `json:"timestamp"`
 	Harness    string           `json:"harness,omitempty"`
 	Action     string           `json:"action,omitempty"`
@@ -205,11 +231,14 @@ func Summarize(query Query) (SummaryResult, error) {
 	return SummaryResult{Meta: metaFromResult(result), Summary: activitySummary(dashboard.BuildSummary(result))}, nil
 }
 
+// GetEvent is the event a search row, or any of its reports, names: by the line id search_activity
+// returned (line-12, archive-1-line-4), the line id of another capture path's report of it, or the
+// event.id of any of them. It returns the event merged from every path's report, and the reports.
 func GetEvent(logPath, id string) (EventResult, error) {
 	if logPath == "" {
 		return EventResult{}, fmt.Errorf("runtime log path is required")
 	}
-	record, ok, err := dashboard.FindEvent(logPath, id)
+	record, ok, err := dashboard.FindPhase(logPath, id)
 	if err != nil {
 		return EventResult{}, err
 	}
@@ -217,7 +246,11 @@ func GetEvent(logPath, id string) (EventResult, error) {
 		return EventResult{Found: false}, nil
 	}
 	event := summarizeRecord(record)
-	return EventResult{Found: true, Event: &event}, nil
+	reports := make([]ReportSummary, 0, len(record.Phase.Reports))
+	for _, report := range record.Phase.Reports {
+		reports = append(reports, ReportSummary{ID: report.ID, EventID: report.EventID, CollectionMethod: report.CollectionMethod, Fidelity: report.Fidelity, Timestamp: report.Timestamp})
+	}
+	return EventResult{Found: true, Event: &event, Reports: reports}, nil
 }
 
 // ListFilters counts the values of every event the query matches.
@@ -279,6 +312,8 @@ func InspectLog(logPath string) (sampledEvents, malformedLines int, archives []s
 	return len(result.Events), result.MalformedLines, dashboard.LogArchives(logPath), nil
 }
 
+// read is the query's rows: the log's phases, each every capture path's report of one prompt or
+// one phase of a call or an approval, merged (dashboard.ReadEvents).
 func read(query Query) (dashboard.EventResult, error) {
 	if query.LogPath == "" {
 		return dashboard.EventResult{}, fmt.Errorf("runtime log path is required")
@@ -350,6 +385,7 @@ func summarizeRecord(record dashboard.EventRecord) EventSummary {
 	event := record.Event
 	summary := EventSummary{
 		ID:         record.ID,
+		EventID:    event.Event.ID,
 		Timestamp:  event.Timestamp,
 		Harness:    event.Harness.Name,
 		Action:     event.Event.Action,
@@ -360,6 +396,14 @@ func summarizeRecord(record dashboard.EventRecord) EventSummary {
 		Repository: event.Repository,
 		Branch:     event.Branch,
 		WazuhLevel: record.WazuhLevel,
+	}
+	if phase := record.Phase; phase != nil {
+		if phase.Kind != "" {
+			summary.ActionID = phase.ActionID
+		}
+		summary.CollectionMethods = phase.Methods()
+		summary.Reports = len(phase.Reports)
+		summary.Outcome = phase.Outcome
 	}
 	if event.Session != nil {
 		summary.Session = &SessionSummary{ID: event.Session.ID, WorkingDirectory: event.Session.WorkingDirectory}

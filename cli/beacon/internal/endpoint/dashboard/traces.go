@@ -337,7 +337,7 @@ func TraceBundleFromShow(show TraceShowResultV1, beaconVersion string) TraceBund
 
 func readTraceAggregates(path string, query EventQuery) (map[string]*traceAggregate, error) {
 	query.NoLimit = true
-	result, err := ReadEvents(path, query)
+	result, err := readKeptLines(path, query)
 	if err != nil {
 		return nil, err
 	}
@@ -394,9 +394,13 @@ func traceAggregatesFromRecords(records []EventRecord) map[string]*traceAggregat
 }
 
 // traceEventFromRecord is the trace projection of one log record; the line's ID names an event
-// that carries no event.id.
+// that carries no event.id. A phase ReadEvents read names every report merged into it.
 func traceEventFromRecord(record EventRecord, number int) TraceEventV1 {
-	return asymptoteobserve.TraceEventFromEvent(record.Event, record.ID, number)
+	te := asymptoteobserve.TraceEventFromEvent(record.Event, record.ID, number)
+	if record.Phase != nil {
+		te.SetReports(record.Phase.refs())
+	}
+	return te
 }
 
 func traceProjectionID(event schema.Event) string {

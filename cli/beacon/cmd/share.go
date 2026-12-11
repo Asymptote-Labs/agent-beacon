@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
 	"time"
 
@@ -490,7 +489,8 @@ func keepSharedTitle(cmd *cobra.Command, payload *sharePayload) {
 	}
 }
 
-// shareSubject is a session to share and, when it came from the runtime log, its events.
+// shareSubject is a session to share and, when it came from the runtime log, every capture path's
+// report of its events, in the order they were written (handoff.LogSessionReports).
 type shareSubject struct {
 	session   handoff.Session
 	fromLog   bool
@@ -548,7 +548,7 @@ func resolveShareID(sources []handoff.Source, harness, id string) (shareSubject,
 	var notFound *handoff.NotFoundError
 	isNotFound := errors.As(findErr, &notFound)
 	logPath := shareLogPath()
-	session, events, found, err := handoff.LogSession(logPath, id, harness)
+	session, events, found, err := handoff.LogSessionReports(logPath, id, harness)
 	if err != nil {
 		if !isNotFound {
 			return shareSubject{}, findErr
@@ -693,7 +693,7 @@ func shareActiveIsNewest(entry activesession.Entry, candidates []handoff.Session
 
 func resolveShareLog(session handoff.Session) (shareSubject, error) {
 	logPath := shareLogPath()
-	found, events, ok, err := handoff.LogSession(logPath, session.ID, session.Harness)
+	found, events, ok, err := handoff.LogSessionReports(logPath, session.ID, session.Harness)
 	if err != nil {
 		return shareSubject{}, fmt.Errorf("read runtime log %s: %w", logPath, err)
 	}
@@ -894,7 +894,6 @@ func prepareShare(subject shareSubject) (sharePlan, error) {
 // trace's key), so publishing a session never sends more than the endpoint's privacy mode allows.
 func (p sharePlan) payload() (sharePayload, error) {
 	session, events := p.subject.session, p.events
-	sort.SliceStable(events, func(i, j int) bool { return shareEventTime(events[i]).Before(shareEventTime(events[j])) })
 	var metadata *asymptoteobserve.MetadataDigest
 	if p.fwd.metadataOnly {
 		var err error
@@ -992,14 +991,6 @@ func shareSummaryFromSession(summary *asymptoteobserve.TraceSummaryV1, session h
 	} else {
 		summary.Repository = repo
 	}
-}
-
-func shareEventTime(event schema.Event) time.Time {
-	ts, err := schema.ParseTimestamp(event.Timestamp)
-	if err != nil {
-		return time.Time{}
-	}
-	return ts
 }
 
 func lastURLSegment(value string) string {

@@ -54,6 +54,22 @@ test('failures: every failed call once, its output, and what the next identical 
   await expect(frame.locator('#root')).not.toContainText('Tool execution failed');
 });
 
+// Oh My Pi gives both runs of npm test the call id bash_3. Each run names its own action, so the
+// failed run is one call and the next run, which passed, is a later attempt rather than a second
+// result of the same call.
+test('failures: two calls under one reused call id are two calls', async ({ page }) => {
+  await page.goto('/session.html?id=reused-retry&lens=failures');
+  const frame = page.frameLocator('iframe.lens-frame');
+  await expect(frame.locator('#root')).toBeVisible();
+  const rows = frame.locator('tbody tr:not(.detail)');
+  await expect(rows).toHaveCount(1);
+  const run = rows.nth(0).locator('td');
+  await expect(run.nth(0)).toHaveText('#2');
+  await expect(run.nth(3)).toHaveText('npm test');
+  await expect(run.nth(4)).toHaveText('exit 1');
+  await expect(run.nth(5)).toHaveText('succeeded at #4');
+});
+
 test('failures: an error.type on an event that is not a call counts, as an error', async ({ page }) => {
   await page.goto('/session.html?id=erred&lens=failures');
   const frame = page.frameLocator('iframe.lens-frame');

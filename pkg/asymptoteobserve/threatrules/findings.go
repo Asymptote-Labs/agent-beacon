@@ -46,6 +46,11 @@ func CountAtOrAbove(findings []Finding, rank int) int {
 // Finding is a rule match with its supporting evidence, produced when evaluating a rule
 // over a real event stream (as opposed to the boolean Verdict used for conformance).
 type Finding struct {
+	// ID names the finding across scans of a log: set by a caller that judges a log's phases
+	// (the CLI's detect.Scan), from the rule, the session and the evidence phases, so a rescan of
+	// the grown log names the same finding the same way. The engine sets none of ID, ActionIDs and
+	// Reports.
+	ID        string                    `json:"id,omitempty"`
 	RuleID    string                    `json:"rule_id"`
 	Title     string                    `json:"title"`
 	Severity  asymptoteobserve.Severity `json:"severity"`
@@ -56,9 +61,21 @@ type Finding struct {
 	// matched step events for a correlation rule (in step order for a sequence, in the
 	// order they happened for order: any).
 	Events []asymptoteobserve.Event `json:"events"`
+	// ActionIDs are the action each evidence event is part of, and Reports what every capture
+	// path wrote of it, both beside Events and in its order: one evidence event is one phase of
+	// an action, merged from those reports.
+	ActionIDs []string                       `json:"action_ids,omitempty"`
+	Reports   [][]asymptoteobserve.ReportRef `json:"reports,omitempty"`
+	// Indexes are the positions of Events in the sequence the scan was given.
+	Indexes []int `json:"-"`
 }
 
-func (c *CompiledRule) newFinding(evidence []asymptoteobserve.Event) Finding {
+// newFinding is the rule's finding with events[at...] as its evidence.
+func (c *CompiledRule) newFinding(events []asymptoteobserve.Event, at []int) Finding {
+	evidence := make([]asymptoteobserve.Event, len(at))
+	for k, i := range at {
+		evidence[k] = events[i]
+	}
 	sessionID := ""
 	if len(evidence) > 0 {
 		sessionID = sessionOf(&evidence[0])
@@ -71,6 +88,7 @@ func (c *CompiledRule) newFinding(evidence []asymptoteobserve.Event) Finding {
 		SessionID: sessionID,
 		Reason:    c.rule.Emit.Reason,
 		Events:    evidence,
+		Indexes:   at,
 	}
 }
 
@@ -187,7 +205,7 @@ func scan(rules []*CompiledRule, events []asymptoteobserve.Event, policy failure
 					return fail(single[k], i, err)
 				}
 				if held {
-					found[at[k]] = append(found[at[k]], single[k].newFinding([]asymptoteobserve.Event{events[i]}))
+					found[at[k]] = append(found[at[k]], single[k].newFinding(events, []int{i}))
 				}
 				return true
 			})

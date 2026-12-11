@@ -269,6 +269,9 @@ func newPolicyCandidate(input map[string]interface{}, sessionID string) policyCa
 			fields["command"] = map[string]interface{}{"command": command}
 		}
 	}
+	// The runtime's call id, as the telemetry path writes it, so the provider can name the call it
+	// judged and its decision joins the call's reports (event()).
+	applyToolCallID(fields, input)
 
 	// The candidate describes a call that has not run yet, so there is no result to pass. On a
 	// runtime whose MCP calls are only identifiable from their result, an MCP tool therefore
@@ -301,7 +304,11 @@ func categoryForAction(action string) string {
 
 // event builds the asymptoteobserve.Event sent to the provider via a JSON
 // round-trip of the same field map the telemetry writer uses, so the provider
-// sees the same shape it would match in the runtime JSONL.
+// sees the same shape it would match in the runtime JSONL, with the user and the
+// action block a writer stamps: the provider's decision names the call's
+// action.id, the one every capture path's report of the call carries, which is
+// scoped by that account. The candidate is still one live report of a call that
+// has not run, never merged with another path's.
 func (c policyCandidate) event() asymptoteobserve.Event {
 	envelope := map[string]interface{}{
 		"vendor":         "beacon",
@@ -320,10 +327,12 @@ func (c policyCandidate) event() asymptoteobserve.Event {
 			// observation for the action to be faithful to.
 			"collection_method": asymptoteobserve.CollectionMethodForPlatform(platformFlag),
 		},
+		"user": asymptoteobserve.ProcessUserMap(),
 	}
 	for key, value := range c.fields {
 		envelope[key] = value
 	}
+	asymptoteobserve.StampActionMap(envelope)
 	var ev asymptoteobserve.Event
 	data, err := json.Marshal(envelope)
 	if err != nil {

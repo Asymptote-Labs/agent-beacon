@@ -74,8 +74,11 @@ func BuildDetections(userMode bool, rulesDir string) (DetectionsResponse, error)
 // active rules over the runtime log, plus how many events were scanned.
 type FindingsResponse struct {
 	Findings []threatrules.Finding `json:"findings"`
-	Scanned  int                   `json:"scanned"`
-	Count    int                   `json:"count"`
+	// Scanned is how many events the rules judged, each every capture path's report of one phase
+	// merged (detect.ScanReport.Scanned), and Reports how many reports those were.
+	Scanned int `json:"scanned"`
+	Reports int `json:"reports"`
+	Count   int `json:"count"`
 	// Skipped lists rule files left out because they need a newer Beacon.
 	Skipped []string `json:"skipped,omitempty"`
 	// Invalid lists the store's rule files left out because they do not load.
@@ -127,16 +130,16 @@ func RunScan(userMode bool, logPath, rulesDir, session, minSeverity string) (Fin
 	for _, f := range report.Failed {
 		failed = append(failed, FailedRuleView{RuleID: f.RuleID, Events: f.Events, FirstEventID: f.First.EventID, FirstSessionID: f.First.SessionID, Error: f.First.Err.Error()})
 	}
-	return FindingsResponse{Findings: findings, Scanned: report.Scanned, Count: len(findings), Skipped: detect.SkippedStrings(report.Skipped), Invalid: detect.InvalidStrings(report.Invalid), Failed: failed}, nil
+	return FindingsResponse{Findings: findings, Scanned: report.Scanned, Reports: report.Reports, Count: len(findings), Skipped: detect.SkippedStrings(report.Skipped), Invalid: detect.InvalidStrings(report.Invalid), Failed: failed}, nil
 }
 
-// ReadScanEvents reads the events a scan of the runtime log judges: every event in the log and
-// its rotated archives, in append order, or, when session is set, those of the sessions whose ID
-// contains it (case-insensitive).
+// ReadScanEvents reads the reports a scan of the runtime log judges (detect.Scan): every line in
+// the log and its rotated archives, every capture path's, in append order, or, when session is
+// set, those of the sessions whose ID contains it (case-insensitive).
 func ReadScanEvents(logPath, session string) ([]asymptoteobserve.Event, error) {
 	query := strings.ToLower(strings.TrimSpace(session))
 	var events []asymptoteobserve.Event
-	err := StreamEvents(logPath, func(e schema.Event) error {
+	err := StreamReports(logPath, func(e schema.Event) error {
 		if query != "" && (e.Session == nil || !strings.Contains(strings.ToLower(e.Session.ID), query)) {
 			return nil
 		}

@@ -526,11 +526,7 @@ func normalizeEventModel(event map[string]interface{}) {
 
 func (l *Logger) baseEndpointEvent(action, category, severity, message, fidelity string) map[string]interface{} {
 	hostname, _ := os.Hostname()
-	account := asymptoteobserve.ProcessUser()
-	user := map[string]interface{}{"name": account.Name}
-	if account.UID != "" {
-		user["uid"] = account.UID
-	}
+	user := asymptoteobserve.ProcessUserMap()
 	// Both blocks are assembled before the event literal so the provenance keys can be omitted
 	// rather than written empty. This path builds raw maps instead of the shared Event struct, so
 	// it does not get `omitempty` for free, and an empty "collection_method" on every event would

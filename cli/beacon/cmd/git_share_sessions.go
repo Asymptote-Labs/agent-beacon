@@ -362,7 +362,7 @@ func gitShareFindAndUpload(ctx context.Context, c *gitShareCollector, repo gitli
 			if !inLog[harness+"\x00"+link.SessionID] {
 				continue // a teammate's session, or one this machine no longer has
 			}
-			session, events, found, err := handoff.LogSession(logPath, link.SessionID, harness)
+			session, events, found, err := handoff.LogSessionReports(logPath, link.SessionID, harness)
 			if err != nil || !found || session.ID != link.SessionID || session.Harness != harness {
 				continue
 			}

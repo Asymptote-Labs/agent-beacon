@@ -11,26 +11,53 @@ import (
 
 // LogSession reads a session back from Beacon's runtime log, for a session whose runtime no longer
 // has it (a deleted transcript, another machine's log). It works for any runtime Beacon captured,
-// but the log keeps less of each step than the runtime's own store.
+// but the log keeps less of each step than the runtime's own store. Each event is one prompt, or
+// one phase of a tool call or an approval, with what every capture path reported of it merged
+// (dashboard.ReadSessionDetail): the hook's prompt text when the export's copy was written first
+// without it, a command's exit code beside its duration.
 //
 // id is the full session id or, as with Find, a unique prefix of at least MinPrefixLength
 // characters. harness, when set, limits a prefix to that runtime's sessions. found is false when
 // the log has no such session; an id or prefix naming several returns an *AmbiguousError.
 func LogSession(logPath, id, harness string) (session Session, events []schema.Event, found bool, err error) {
+	session, detail, found, err := logSessionDetail(logPath, id, harness)
+	if !found || err != nil {
+		return Session{}, nil, found, err
+	}
+	events = make([]schema.Event, 0, len(detail.Events))
+	for _, record := range detail.Events {
+		events = append(events, record.Event)
+	}
+	return session, events, true, nil
+}
+
+// LogSessionReports is LogSession with every capture path's report of the session's events, in
+// the order they were written: what a share bundle groups and merges into those events
+// (asymptoteobserve.BuildShareBundle), each under the id of the report written first.
+func LogSessionReports(logPath, id, harness string) (session Session, reports []schema.Event, found bool, err error) {
+	session, detail, found, err := logSessionDetail(logPath, id, harness)
+	if !found || err != nil {
+		return Session{}, nil, found, err
+	}
+	return session, detail.Reports, true, nil
+}
+
+// logSessionDetail is the session id or prefix names in the log, as LogSession resolves it.
+func logSessionDetail(logPath, id, harness string) (Session, dashboard.SessionDetail, bool, error) {
 	detail, found, err := dashboard.ReadSessionDetail(logPath, id)
 	if err != nil {
-		return Session{}, nil, false, err
+		return Session{}, dashboard.SessionDetail{}, false, err
 	}
 	if !found {
 		full, err := logSessionForPrefix(logPath, id, harness)
 		if err != nil || full == "" {
-			return Session{}, nil, false, err
+			return Session{}, dashboard.SessionDetail{}, false, err
 		}
 		if detail, found, err = dashboard.ReadSessionDetail(logPath, full); err != nil || !found {
-			return Session{}, nil, false, err
+			return Session{}, dashboard.SessionDetail{}, false, err
 		}
 	}
-	session = Session{
+	session := Session{
 		ID: detail.Session.ID,
 		// Older log rows carry a runtime's raw name ("claude", "devin"); every comparison uses the
 		// canonical one.
@@ -41,11 +68,7 @@ func LogSession(logPath, id, harness string) (session Session, events []schema.E
 	if last, err := time.Parse(time.RFC3339Nano, detail.Session.LastEventAt); err == nil {
 		session.UpdatedAt = last.UTC()
 	}
-	events = make([]schema.Event, 0, len(detail.Events))
-	for _, record := range detail.Events {
-		events = append(events, record.Event)
-	}
-	return session, events, true, nil
+	return session, detail, true, nil
 }
 
 // logSessionForPrefix returns the one session id in the log that starts with prefix, "" when none
@@ -56,7 +79,7 @@ func logSessionForPrefix(logPath, prefix, harness string) (string, error) {
 	}
 	matches := map[string]string{}
 	var order []string
-	err := dashboard.StreamEvents(logPath, func(event schema.Event) error {
+	err := dashboard.StreamReports(logPath, func(event schema.Event) error {
 		if event.Session == nil || !strings.HasPrefix(event.Session.ID, prefix) {
 			return nil
 		}
@@ -96,11 +119,12 @@ func beaconBookkeeping(action string) bool {
 // LogSessions lists the sessions in Beacon's runtime log, newest first, narrowed by filter the way
 // List narrows a store listing: a runtime, a directory the session ran in or below, and a limit. It
 // is how a runtime whose store Beacon does not read, or a session its store no longer has, is found
-// by directory. Title is the session's first prompt, cut to one line.
+// by directory. Title is the session's first prompt, cut to one line. Every capture path's report
+// is read, so a title, a directory or a branch only one path recorded is found.
 func LogSessions(logPath string, filter Filter) ([]Session, error) {
 	byKey := map[string]*Session{}
 	var order []string
-	err := dashboard.StreamEvents(logPath, func(event schema.Event) error {
+	err := dashboard.StreamReports(logPath, func(event schema.Event) error {
 		if event.Session == nil || strings.TrimSpace(event.Session.ID) == "" || beaconBookkeeping(event.Event.Action) {
 			return nil
 		}

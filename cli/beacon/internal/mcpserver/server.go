@@ -324,9 +324,9 @@ func (s *Server) registerTools() {
 	})
 	s.register(Tool{
 		Name:        "get_activity_event",
-		Description: "Fetch one compact Beacon activity log entry by ID returned from search_activity.",
+		Description: "Fetch one Beacon activity entry by an id search_activity returned, or by event.id: the entry merged from every capture path's report of it, and those reports.",
 		InputSchema: objectSchema(map[string]interface{}{
-			"id": map[string]interface{}{"type": "string", "description": "Event ID, such as line-12 or archive-1-line-4."},
+			"id": map[string]interface{}{"type": "string", "description": "An entry's id, such as line-12 or archive-1-line-4, the id of another capture path's report of it, or an event_id."},
 		}, []string{"id"}),
 		handler: func(ctx context.Context, args map[string]interface{}) (interface{}, error) {
 			id, _ := args["id"].(string)

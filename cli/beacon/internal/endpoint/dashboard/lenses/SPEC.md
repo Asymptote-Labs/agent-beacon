@@ -118,6 +118,18 @@ trace view uses. Its main parts:
   whose `type` is not `error` (a failed MCP call keeps type `mcp`). Every
   `tool.failed` carries one: it is a `tool_result`, with `error.type`
   `tool_execution_failed` when the runtime named no type of its own.
+- An event can also name the action it is part of: `action_id`, `action_kind`
+  (`prompt`, `tool_call`, `approval`, `model_request`) and `replay_of` (the
+  session a forked or branched session copied it from). A call's invocation
+  and its result name the same `action_id`, and so does every capture path's
+  report of it; where a runtime gives several calls one `tool_call_id`, each
+  call names its own. Join a call's events on `tool_call_id`, and tell apart
+  the calls under one by their `action_id` (`action_kind` `tool_call`); an
+  approval is an action of its own and gates the latest call under its
+  `tool_call_id`. `collection_methods` are the capture paths that reported the
+  event (`hook`, `plugin`, `otlp`, `gateway`, `poll`): an event merged from
+  several paths' reports names each, and `ended_at` is when the last of them
+  reported it, when that is later than `timestamp`.
 - `type` is one of `user_message`, `agent_message`, `agent_reasoning`,
   `tool_call`, `tool_result`, `command`, `file`, `mcp`, `approval`,
   `token_usage`, `session`, `error` or `other`. The list may grow (see
@@ -130,9 +142,13 @@ trace view uses. Its main parts:
 - `trace.spans[]` and `trace.range` (`total_events`, `returned_events`).
 
 `findings.items[]` are the active threat rules' matches over this trace's
-own events: `rule_id`, `title`, `severity` (`info` … `critical`), `posture`,
-`reason`, `taxonomy`, and `event_ids`. The evidence is referenced by
-`trace.events[].id`, not copied. `findings.skipped` names rules not evaluated
+own events: `id`, `rule_id`, `title`, `severity` (`info` … `critical`),
+`posture`, `reason`, `taxonomy`, `event_ids` and `action_ids`. The evidence is
+referenced by `trace.events[].id`, not copied. The rules judge each event once
+with what every capture path reported of it merged, and `action_ids` names the
+action each evidence event is part of (`""` for one that names none), in the
+order of `event_ids`. `id` names the same match across scans, so a lens can keep
+a finding's state as the trace grows. `findings.skipped` names rules not evaluated
 because they need a newer spec; `findings.invalid` names rule files in the
 user's rules store not evaluated because they do not load (a hand edit, an
 engine that changed: they need fixing or removing, not a newer Beacon), each
@@ -320,3 +336,6 @@ warns on the features above.
   prefetching. A lens that follows this spec uses none of them; the
   [trust model](#trust-model) says what this does and does not guarantee.
 - `lenses/v1` (clarification): every `tool.failed` event carries `error.type`.
+- `lenses/v1` (additive): `trace.events[].action_id`, `action_kind`,
+  `replay_of`, `collection_methods` and `ended_at`. The built-in lenses tell
+  apart the calls under one reused `tool_call_id` by their `action_id`.
