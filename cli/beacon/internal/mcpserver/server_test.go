@@ -347,3 +347,47 @@ func testEvent(ts, harness, action, category string) schema.Event {
 		Message:       action,
 	}
 }
+
+// After an edit the MCP memory tools see only the latest version: search and context return it,
+// and get_memory answers the earlier version as not found, as it does a superseded memory (#1672).
+func TestMCPMemoryToolsReturnOnlyTheLatestVersion(t *testing.T) {
+	logPath := filepath.Join(t.TempDir(), "endpoint", "logs", "runtime.jsonl")
+	if err := os.MkdirAll(filepath.Dir(logPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	store := learning.Open(learning.PathForRuntimeLog(logPath))
+	if err := store.PutMemory(asymptoteobserve.LearningMemoryV1{
+		ID:          "memory-v1",
+		CandidateID: "candidate-1",
+		Kind:        asymptoteobserve.LearningMemoryKindDebuggingPattern,
+		Title:       "Retry package smoke after a transient failure",
+		Body:        "If package smoke fails with ECONNRESET, rerun once.",
+		Project:     asymptoteobserve.LearningProjectV1{ID: "project-1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	latest, err := learning.EditMemory(store, "memory-v1", "", learning.ApprovalEdits{Body: "If package smoke fails with ECONNRESET, rerun once and check the proxy."})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := New(Options{LogPath: logPath})
+	search, err := server.callTool(t.Context(), callToolParams{Name: "search_memory", Arguments: map[string]interface{}{"project_id": "project-1", "q": "ECONNRESET"}})
+	if err != nil || search.IsError {
+		t.Fatalf("search_memory: %#v, %v", search, err)
+	}
+	if text := search.Content[0].Text; !strings.Contains(text, latest.ID) || strings.Contains(text, `"memory-v1"`) {
+		t.Fatalf("search_memory returned other than the latest version: %s", text)
+	}
+	context, err := server.callTool(t.Context(), callToolParams{Name: "get_memory_context", Arguments: map[string]interface{}{"project_id": "project-1", "task": "package smoke ECONNRESET"}})
+	if err != nil || context.IsError || !strings.Contains(context.Content[0].Text, "check the proxy") {
+		t.Fatalf("get_memory_context: %#v, %v", context, err)
+	}
+	old, err := server.callTool(t.Context(), callToolParams{Name: "get_memory", Arguments: map[string]interface{}{"id": "memory-v1", "project_id": "project-1"}})
+	if err != nil || !old.IsError || !strings.Contains(old.Content[0].Text, "memory not found") {
+		t.Fatalf("get_memory of the earlier version = %#v, %v; want memory not found", old, err)
+	}
+	got, err := server.callTool(t.Context(), callToolParams{Name: "get_memory", Arguments: map[string]interface{}{"id": latest.ID, "project_id": "project-1"}})
+	if err != nil || got.IsError || !strings.Contains(got.Content[0].Text, "check the proxy") {
+		t.Fatalf("get_memory of the latest version = %#v, %v", got, err)
+	}
+}

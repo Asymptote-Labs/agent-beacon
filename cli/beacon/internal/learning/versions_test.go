@@ -3,8 +3,10 @@ package learning
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -259,5 +261,45 @@ func TestVersionColumnsAreAddedToASchemaTwoStore(t *testing.T) {
 	duplicate.ID = "memory_duplicate"
 	if err := store.PutMemory(duplicate); err == nil {
 		t.Fatal("a second version 1 for the same candidate must be refused")
+	}
+}
+
+// Edits of the same version racing each other leave exactly one latest version: the review
+// transaction takes the write lock at BEGIN, so every edit after the first sees the version
+// superseded and is refused instead of writing a second version 2.
+func TestConcurrentEditsLeaveOneLatestVersion(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "memory.db")
+	store := Open(path)
+	_, first := approvedTestMemory(t, store)
+	const editors = 8
+	errs := make(chan error, editors)
+	var start sync.WaitGroup
+	start.Add(1)
+	for i := 0; i < editors; i++ {
+		go func(i int) {
+			start.Wait()
+			_, err := EditMemory(Open(path), first.ID, "", ApprovalEdits{Title: fmt.Sprintf("Title %d", i)})
+			errs <- err
+		}(i)
+	}
+	start.Done()
+	succeeded := 0
+	for i := 0; i < editors; i++ {
+		if err := <-errs; err == nil {
+			succeeded++
+		} else if !strings.Contains(err.Error(), "superseded") {
+			t.Fatalf("a losing edit failed for another reason: %v", err)
+		}
+	}
+	if succeeded != 1 {
+		t.Fatalf("%d edits succeeded, want exactly 1", succeeded)
+	}
+	history, _, err := store.MemoryHistory(first.ID)
+	if err != nil || len(history) != 2 {
+		t.Fatalf("history = %d versions, %v; want 2", len(history), err)
+	}
+	listed, err := store.ListMemories(Query{ProjectID: first.Project.ID})
+	if err != nil || len(listed) != 1 {
+		t.Fatalf("listed %d memories, %v; want 1", len(listed), err)
 	}
 }
