@@ -21,7 +21,7 @@ permissions:
 
 jobs:
   summary:
-    # Never expose a self-hosted runner's Beacon runtime log to code from a fork.
+    # Blocks fork code only; collaborators can still read the runner's Beacon runtime log.
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: self-hosted
     steps:
@@ -57,9 +57,15 @@ jobs:
           fi
 ```
 
-The job is limited to same-repository branches. A public repository must not run fork pull request
-code on a self-hosted runner that holds a Beacon runtime log: a fork author could read and exfiltrate
-that session history. The fetch step is allowed to be empty for a repository that has not pushed `refs/notes/beacon` yet.
+The job excludes fork branches, but this does not protect the runtime log from collaborators. Every
+user with push access to the repository can read the runner's Beacon runtime log. So can every job
+that runs on the runner. Run the runner as a dedicated runner user, or use a dedicated runner or
+runner group only for this repository. Its Beacon runtime log should hold only sessions meant to be
+shared with this repository's collaborators, not a developer's personal session history.
+
+A public repository must not run fork pull request code on a self-hosted runner that holds a Beacon
+runtime log: a fork author could read and exfiltrate that session history. The fetch step is allowed
+to be empty for a repository that has not pushed `refs/notes/beacon` yet.
 If other fetch failures should stop the workflow, replace `|| true` with a ref-existence check before
 the fetch. The hidden marker identifies this workflow's comment, and the comment API updates that
 specific comment by id rather than accidentally editing another workflow's latest comment.
