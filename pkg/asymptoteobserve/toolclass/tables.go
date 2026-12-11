@@ -21,9 +21,11 @@ import (
 // genericRules are what the hook adapter's shared classifier decides for a name a runtime's own
 // table does not know: the shared MCP and shell predicates, then the read verb and Claude Code's
 // file tools, the convention most runtimes copied. A table whose runtime ships tools this build has
-// not seen ends with them.
+// not seen ends with them. A name with "mcp" anywhere in it is MCP: the Gemini CLI lineage names an
+// MCP tool mcp_<server>_<tool>, which no shared spelling covers, and other runtimes their own way.
 var genericRules = []Rule{
 	{Kind: MCP, Name: asymptoteobserve.IsMCPToolName},
+	{Kind: MCP, Contains: []string{"mcp"}},
 	{Kind: Command, Name: asymptoteobserve.IsShellCommandTool},
 	{Kind: FileRead, Contains: []string{"read"}},
 	{Kind: FileCreated, Exact: []string{"write"}},

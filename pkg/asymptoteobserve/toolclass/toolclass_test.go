@@ -58,6 +58,11 @@ func TestClassifyKeepsEveryRuntimesClassification(t *testing.T) {
 		{Copilot, Call{Name: "copilot_readFile"}, FileRead},
 		{Copilot, Call{Name: "copilot_listDirectory"}, FileRead},
 
+		// The Gemini CLI lineage's mcp_<server>_<tool>, beside the shared spelling.
+		{Generic, Call{Name: "mcp_github_create_issue"}, MCP},
+		{Qwen, Call{Name: "mcp_github_create_issue"}, MCP},
+		{Qwen, Call{Name: "mcp__notion__edit"}, MCP},
+
 		{Cursor, Call{Name: "mcp_linear_get"}, MCP},
 		{Cursor, Call{Name: "server__tool"}, MCP},
 		{Cursor, Call{Name: "MCP:search"}, MCP},
