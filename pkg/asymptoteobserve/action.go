@@ -119,6 +119,16 @@ func dualPhaseAction(action string) bool {
 	return toolPhase(action) == toolPhaseInvocation || strings.EqualFold(strings.TrimSpace(action), "mcp.tool_invoked")
 }
 
+// ToolCallAction reports whether action reports a phase of one tool call (actionPhases), and
+// whether that phase is the call's invocation: a report written before the call ran, which says
+// nothing of its outcome. A reader that asks which actions belong to a tool call asks this, so an
+// action a runtime's rules newly record a call under (file.created, file.deleted) is one wherever
+// it is asked.
+func ToolCallAction(action string) (call, invocation bool) {
+	rank := toolPhase(action)
+	return rank != 0, rank == toolPhaseInvocation
+}
+
 // phaseOf is the phase an event action reports, if it reports one.
 func phaseOf(action string) (actionPhase, bool) {
 	phase, ok := actionPhases[strings.ToLower(strings.TrimSpace(action))]

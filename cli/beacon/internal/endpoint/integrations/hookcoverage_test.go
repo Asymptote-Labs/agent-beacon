@@ -52,7 +52,9 @@ func TestHookCoverageSeparatesCompatRelabelledEventsFromNativeCoverage(t *testin
 	}
 	// Compat coverage suppresses prompts, session start, and post-tool results, while letting poll
 	// backfill tool.invoked calls that Claude's PreToolUse matcher may have skipped.
-	for _, suppressed := range []string{"session.started", "prompt.submitted", "command.executed", "file.modified"} {
+	// Every action a tool call is recorded under counts, file.created and file.deleted included:
+	// the hooks classify a call by the same rules as the poll mapper.
+	for _, suppressed := range []string{"session.started", "prompt.submitted", "command.executed", "file.modified", "file.created", "file.deleted", "mcp.tool_invoked", "tool.failed"} {
 		if !coverage.Suppresses("claude-only", suppressed, tsMS) {
 			t.Fatalf("compat coverage failed to suppress %s", suppressed)
 		}
@@ -60,7 +62,15 @@ func TestHookCoverageSeparatesCompatRelabelledEventsFromNativeCoverage(t *testin
 	if coverage.Suppresses("claude-only", "tool.invoked", tsMS) {
 		t.Fatal("compat coverage must not suppress poll tool.invoked")
 	}
-	if !coverage.Suppresses("native-devin", "tool.invoked", coverage.From["native-devin"].UnixMilli()) {
-		t.Fatal("native coverage must suppress poll tool.invoked")
+	native := coverage.From["native-devin"].UnixMilli()
+	for _, suppressed := range []string{"tool.invoked", "file.created", "file.deleted"} {
+		if !coverage.Suppresses("native-devin", suppressed, native) {
+			t.Fatalf("native coverage must suppress poll %s", suppressed)
+		}
+	}
+	for _, kept := range []string{"agent.message", "agent.reasoning", "token.usage", "approval.allowed"} {
+		if coverage.Suppresses("native-devin", kept, native) {
+			t.Fatalf("coverage suppressed %s, which hooks never record", kept)
+		}
 	}
 }

@@ -1,6 +1,10 @@
 package sessionsync
 
-import "time"
+import (
+	"time"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+)
 
 // liveCoverageSkew is how far before a session's first hook event a poll event still counts as
 // covered, for the clock difference between the hook process and the runtime's own timestamps.
@@ -26,7 +30,9 @@ type LiveCoverage struct {
 
 // Suppresses reports whether a poll event with action, mapped from a record at timestampMS in
 // sessionID, duplicates one the live hooks recorded. Hook payloads carry the prompt and every tool
-// call as it happens, so those actions are suppressed from the session's first hook event on.
+// call as it happens, so those actions are suppressed from the session's first hook event on: every
+// phase of a tool call, as the action table names them (asymptoteobserve.ToolCallAction), since the
+// hooks and the poll mapper classify a call by the same rules and record it under the same action.
 // What hooks cannot see -- agent messages, reasoning, token usage, context and compaction,
 // approvals -- is never suppressed, and neither is anything from before the hooks started or a
 // record with no timestamp, which cannot be placed after it.
@@ -36,22 +42,18 @@ func (c LiveCoverage) Suppresses(sessionID, action string, timestampMS int64) bo
 	if timestampMS == 0 {
 		return false
 	}
+	call, invocation := asymptoteobserve.ToolCallAction(action)
+	switch action {
+	case "session.started", "prompt.submitted", "session.handoff":
+		call, invocation = true, false
+	}
 	if cutover, ok := c.From[sessionID]; ok && timestampMS >= cutover.Add(-liveCoverageSkew).UnixMilli() {
-		switch action {
-		case "session.started", "prompt.submitted", "session.handoff",
-			"tool.invoked", "mcp.tool_invoked",
-			"command.executed", "file.read", "file.modified", "tool.completed", "tool.failed":
-			return true
-		}
-		return false
+		return call
 	}
 	if cutover, ok := c.CompatFrom[sessionID]; ok && timestampMS >= cutover.Add(-liveCoverageSkew).UnixMilli() {
-		switch action {
-		case "session.started", "prompt.submitted", "session.handoff",
-			"mcp.tool_invoked",
-			"command.executed", "file.read", "file.modified", "tool.completed", "tool.failed":
-			return true
-		}
+		// A foreign runtime's pre-tool hook runs under a narrowing matcher, so an invocation it
+		// skipped is the poll's to record.
+		return call && !invocation
 	}
 	return false
 }
