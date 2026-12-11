@@ -286,16 +286,24 @@ func LineAction(event Event) *ActionInfo {
 		}
 		return nil
 	}
-	origin := ""
+	origin, wroteReply := "", false
 	if event.Action != nil {
 		origin = strings.TrimSpace(event.Action.ReplayOf)
+		wroteReply = event.Action.Valid() && event.Action.Kind == ActionKindReply
 	}
 	event.Action = nil
 	if origin != "" {
 		StampReplay(&event, origin)
 		return event.Action
 	}
-	return stampedAction(event)
+	action := stampedAction(event)
+	// A reply is named only on a line whose writer named it. A writer from before replies were
+	// named wrote a request's text blocks as replies of their own, each under the request's id, and
+	// naming them alike now would merge them and keep one block's text.
+	if action != nil && action.Kind == ActionKindReply && !wroteReply {
+		return nil
+	}
+	return action
 }
 
 // identifiersDamaged reports a line one of whose action identifiers -- its session, prompt, call

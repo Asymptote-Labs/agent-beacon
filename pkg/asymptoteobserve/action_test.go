@@ -92,6 +92,24 @@ func TestActionOfNamesOneClaudeActionAlikeOnEveryPath(t *testing.T) {
 	}
 }
 
+// A writer from before replies were named wrote each text block of a request as a reply of its own,
+// all under the request's id and stamped with no reply. A reader keeps those blocks apart, and
+// names a reply where its writer stamped one.
+func TestLineActionNamesAReplyOnlyWhereItsWriterDid(t *testing.T) {
+	block := withRequest(actionEvent("claude_code", CollectionMethodPoll, "agent.message", "s1"), "req_1", false)
+	if got := LineAction(block); got != nil {
+		t.Fatalf("an older writer's reply block = %+v, want none", got)
+	}
+	stamped := block
+	StampAction(&stamped)
+	if stamped.Action == nil || stamped.Action.Kind != ActionKindReply {
+		t.Fatalf("a writer today stamps %+v, want a reply", stamped.Action)
+	}
+	if got := LineAction(stamped); got == nil || *got != *stamped.Action {
+		t.Fatalf("a stamped reply = %+v, want %+v", got, stamped.Action)
+	}
+}
+
 // The gateway and beacon-netd read gen_ai.response.id off the provider's reply: not the request id
 // a runtime reports, and one an OpenAI-compatible provider can repeat across requests. Their usage
 // lines name no request, so two requests that share a provider id never become one action; the tool
