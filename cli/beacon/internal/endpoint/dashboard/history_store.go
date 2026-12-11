@@ -45,7 +45,8 @@ import (
 const (
 	// historySchemaVersion is the table layout. A store of an older layout is migrated when it is
 	// opened; one of a newer layout is not read, and every query falls back to the JSONL scan.
-	historySchemaVersion = 2
+	// 3: reports.counts_tokens.
+	historySchemaVersion = 3
 	// historyDerivationVersion covers everything computed from a stored line beyond the action
 	// layer's own rules (asymptoteobserve.ActionReducerVersion, which the store records beside it):
 	// trace keys, event numbers, types, summaries and search text. Bump it when that projection
@@ -70,13 +71,18 @@ var (
 	errHistoryNewer = errors.New("local history was written by a newer Beacon version; trace commands read the runtime log until this one is updated")
 )
 
+// historyTokenReportsIndex finds the reports of a phase a token total counts without reading the
+// rest: a trace's total is recounted from these alone (traceTokenReports).
+const historyTokenReportsIndex = `CREATE INDEX reports_tokens_by_event ON reports (event_row) WHERE counts_tokens = 1`
+
 // historyReportsSchema is what the store holds of each line it read, and what placing lines into
 // phases remembers between catch-ups.
 //
 // reports is every line, in log order: the row ID rises with every line read, oldest file first.
 // event_row is the events row of the line's phase -- the line's own ID when it starts the phase --
-// and repeat_key, action_id, kind and call where the projector placed it. line_no is the line's
-// number in its file, unknown for a line a schema-1 store set aside.
+// and repeat_key, action_id, kind and call where the projector placed it. counts_tokens marks a
+// line a token total counts (countsTowardTokens), so a trace's total is recounted from those lines
+// alone. line_no is the line's number in its file, unknown for a line a schema-1 store set aside.
 //
 // phase_keys holds, per repeat key, the capture path that reported it first and the events row of
 // the phase it started; phase_calls the call counts of each action of a runtime whose call ids
@@ -98,9 +104,11 @@ var historyReportsSchema = []string{
 		-- The raw-key set the stored line kept (historyRawKeysVersion); a line stored before the
 		-- token aggregator's raw keys were kept is 1.
 		raw_keys_version INTEGER NOT NULL DEFAULT 1,
+		counts_tokens INTEGER NOT NULL DEFAULT 0,
 		UNIQUE (source_id, file_key, offset)
 	)`,
 	`CREATE INDEX reports_by_event ON reports (event_row)`,
+	historyTokenReportsIndex,
 	`CREATE TABLE phase_keys (
 		source_id INTEGER NOT NULL,
 		key TEXT NOT NULL,
@@ -340,6 +348,8 @@ func (s *historyStore) ensureSchema() error {
 		return nil
 	case number == 1:
 		return s.migrateSchema1()
+	case number == 2:
+		return s.migrateSchema2()
 	case number > historySchemaVersion:
 		return errHistoryNewer
 	}

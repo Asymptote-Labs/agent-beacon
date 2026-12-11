@@ -143,6 +143,18 @@ func liveCaptureStarts(reports []schema.Event) map[string]int64 {
 	return starts
 }
 
+// countsTowardTokens reports whether a token total counts report: it carries usage
+// (tokens.CarriesUsage) or starts a live-capture key (tokens.LiveCaptureKey). A total depends on
+// those reports and on nothing else, so the total of only the reports this marks is the total of
+// every report, and the history store recounts a trace from them alone.
+func countsTowardTokens(report schema.Event) bool {
+	if tokens.CarriesUsage(report) {
+		return true
+	}
+	_, _, ok := tokens.LiveCaptureKey(report)
+	return ok
+}
+
 // tokenTotalMoves reports whether adding reports to a trace whose total was counted under starts
 // could change that total: one of them carries usage, or starts a live-capture key earlier than
 // the trace's reports did. Any other report leaves it as it was.

@@ -668,7 +668,7 @@ func (p *historyPass) foldTrace(traceKey string, added []*historyEvent, from int
 	base := 0
 	var existing []*historyEvent
 	// carried is the stored fold when its token total still holds: the total is recounted from
-	// every report the trace holds only when a report that could move it arrived
+	// the reports of the trace a token total counts only when a report that could move it arrived
 	// (tokenTotalMoves) or a phase left or changed in the trace (from).
 	var carried *traceFold
 	if state.exists {
@@ -834,13 +834,13 @@ func (f *traceFolder) fold(ev *historyEvent) error {
 }
 
 // finish writes the trace's summary. carried is the stored fold whose token total still holds, or
-// nil when the total is to be counted again from every report the trace holds.
+// nil when the total is to be counted again from the reports of the trace it counts.
 func (f *traceFolder) finish(previous historyTraceState, carried *traceFold) error {
 	p := f.pass
 	if carried != nil {
 		f.agg.tokens, f.agg.liveStarts = carried.tokens, carried.liveStarts
 	} else {
-		reports, err := p.traceReports(f.traceKey)
+		reports, err := p.traceTokenReports(f.traceKey)
 		if err != nil {
 			return err
 		}
@@ -881,10 +881,13 @@ func (f *traceFolder) finish(previous historyTraceState, carried *traceFold) err
 	return err
 }
 
-// traceReports is every report the store holds of the trace's phases, in the order they were
-// written: report rows are stored in log order, so row order is that order.
-func (p *historyPass) traceReports(traceKey string) ([]schema.Event, error) {
-	rows, err := p.tx.Query(`SELECT r.line FROM events e JOIN reports r ON r.event_row = e.id
+// traceTokenReports is every report the store holds of the trace's phases that a token total
+// counts (reports.counts_tokens), in the order they were written: report rows are stored in log
+// order, so row order is that order. The total counted from these is the total counted from every
+// report (countsTowardTokens), and a live session's catch-up, which recounts on nearly every poll,
+// decodes only these rather than every report of the trace.
+func (p *historyPass) traceTokenReports(traceKey string) ([]schema.Event, error) {
+	rows, err := p.tx.Query(`SELECT r.line FROM events e JOIN reports r ON r.event_row = e.id AND r.counts_tokens = 1
 		WHERE e.source_id = ? AND e.trace_key = ? AND e.seq > 0 ORDER BY r.id`, p.sourceID, traceKey)
 	if err != nil {
 		return nil, err
@@ -1078,7 +1081,7 @@ func replayHistoryReports(tx *sql.Tx, sourceID int64) error {
 			if err != nil {
 				return err
 			}
-			r := placed{report: row.id, place: phases.projector.Place(event)}
+			r := placed{report: row.id, place: phases.projector.Place(event), tokens: countsTowardTokens(event)}
 			if r.place.Repeat {
 				r.phase = phases.state.phaseRow(r.place.Key)
 			}

@@ -91,3 +91,46 @@ func (s *historyStore) migrateSchema1() error {
 	_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 	return nil
 }
+
+// migrateSchema2 moves a schema-2 store to schema 3, from the store alone. Schema 3 marks the
+// reports a token total counts (reports.counts_tokens); the rebuild places every stored report
+// again, which sets the mark, and recounts every trace from the marked reports. A store still
+// unmarked would recount each trace from only the reports its next catch-up adds.
+//
+// It runs in one transaction under the store's lock, as migrateSchema1 does.
+func (s *historyStore) migrateSchema2() error {
+	unlock, err := s.lockExclusive()
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if version, err := s.meta("schema_version"); err != nil {
+		return err
+	} else if version != "2" {
+		return s.ensureSchema()
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	for _, stmt := range []string{
+		`ALTER TABLE reports ADD COLUMN counts_tokens INTEGER NOT NULL DEFAULT 0`,
+		historyTokenReportsIndex,
+	} {
+		if _, err := tx.Exec(stmt); err != nil {
+			return err
+		}
+	}
+	if err := rebuildHistoryDerived(tx); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE meta SET value = ? WHERE key = 'schema_version'`, strconv.Itoa(historySchemaVersion)); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
+	return nil
+}

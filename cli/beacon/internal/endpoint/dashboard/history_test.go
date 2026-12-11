@@ -1022,6 +1022,35 @@ func TestHistoryMigratesASchema1Store(t *testing.T) {
 	}
 }
 
+// A schema-2 store did not mark the reports a token total counts. Migrated, it marks every one it
+// holds, so a trace's total recounted at the next catch-up still counts the usage stored before the
+// migration, and the store answers as the log does.
+func TestHistoryMigratesASchema2StoreAndKeepsItsTokenTotals(t *testing.T) {
+	usage := func(id, ts string, input, output int) []byte {
+		return []byte(fmt.Sprintf(`{"timestamp":"%s","event":{"id":"%s","action":"token.usage","category":"metric"},"harness":{"name":"claude_code","collection_method":"otlp"},"session":{"id":"s1"},"gen_ai":{"usage":{"input_tokens":%d,"output_tokens":%d}},"model":"claude-opus-5"}`, ts, id, input, output))
+	}
+	lines := [][]byte{
+		[]byte(`{"timestamp":"2026-06-11T11:00:00Z","event":{"id":"u0","action":"prompt.submitted","category":"prompt"},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"s1"},"prompt":{"text":"count my tokens"}}`),
+		usage("u1", "2026-06-11T11:00:01Z", 120, 30),
+	}
+	path := traceStoreIndexedLog(t, lines)
+	historyToSchema2(t)
+	writeTestLog(t, path, append(lines, usage("u2", "2026-06-11T11:00:02Z", 200, 50))...)
+
+	got, ok, err := ShowTrace(path, "session:claude_code:s1", TraceQuery{Limit: 10})
+	if err != nil || !ok {
+		t.Fatalf("ShowTrace ok=%v err=%v", ok, err)
+	}
+	if usage := got.Trace.TokenUsage; usage == nil || usage.InputTokens != 320 || usage.OutputTokens != 80 {
+		t.Fatalf("migrated store's token total = %+v, want both usage reports counted", usage)
+	}
+	withoutHistory(t)
+	want, ok, err := ShowTrace(path, "session:claude_code:s1", TraceQuery{Limit: 10})
+	if err != nil || !ok || mustJSON(t, got) != mustJSON(t, want) {
+		t.Fatalf("migrated ShowTrace ok=%v err=%v\n got %s\nwant %s", ok, err, mustJSON(t, got), mustJSON(t, want))
+	}
+}
+
 // A store laid out by a newer Beacon is not read, and not changed: every query reads the log.
 func TestHistoryLeavesANewerStoreAlone(t *testing.T) {
 	path := traceStoreIndexedLog(t, historyRepeatLog(t))
@@ -1064,6 +1093,26 @@ func TestHistoryLeavesANewerStoreAlone(t *testing.T) {
 				t.Fatalf("newer store changed: %s=%q err=%v", key, value, err)
 			}
 		})
+	}
+}
+
+// historyToSchema2 lays the store out as a schema-2 store holds the same log: no report marked as
+// one a token total counts.
+func historyToSchema2(t *testing.T) {
+	t.Helper()
+	store, err := openHistoryStore(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.close()
+	for _, stmt := range []string{
+		`DROP INDEX reports_tokens_by_event`,
+		`ALTER TABLE reports DROP COLUMN counts_tokens`,
+		`UPDATE meta SET value = '2' WHERE key = 'schema_version'`,
+	} {
+		if _, err := store.db.Exec(stmt); err != nil {
+			t.Fatalf("%v\n%s", err, stmt)
+		}
 	}
 }
 
@@ -1132,7 +1181,7 @@ func historyDump(t *testing.T) string {
 	for _, query := range []string{
 		`SELECT r.file_key, r.offset, e.record_id, e.idless, e.trace_key, e.seq, e.event_type, e.event_id, e.ts_ns, e.ord_ts, e.ord_seq,
 			e.span_id, e.parent_span_id, e.otel_trace_id, e.span_name, e.hay FROM events e JOIN reports r ON r.id = e.id ORDER BY e.id`,
-		`SELECT r.file_key, r.offset, p.offset, r.repeat_key, r.action_id, r.kind, r.call, hex(r.line)
+		`SELECT r.file_key, r.offset, p.offset, r.repeat_key, r.action_id, r.kind, r.call, r.counts_tokens, hex(r.line)
 			FROM reports r JOIN reports p ON p.id = r.event_row ORDER BY r.id`,
 		`SELECT k.key, k.method, r.offset FROM phase_keys k JOIN reports r ON r.id = k.event_row ORDER BY k.key`,
 		`SELECT action_id, counts FROM phase_calls ORDER BY action_id`,
