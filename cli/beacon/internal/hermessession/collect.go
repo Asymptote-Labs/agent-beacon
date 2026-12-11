@@ -270,6 +270,8 @@ func collectSession(store *Store, session Session, state *State, opts CollectOpt
 		return false, nil
 	}
 	sink := opts.Sink()
+	sessionsync.Sequence(mapped, func(m *MappedEvent) *schema.Event { return &m.Event },
+		func(m *MappedEvent) (int64, bool) { return m.SourceMessageID, m.SourceMessageID != 0 })
 	for written, item := range mapped {
 		if err := sink.Emit(item.Event); err != nil {
 			// A spent budget or a full retention window is a planned stop, not a failure, and the

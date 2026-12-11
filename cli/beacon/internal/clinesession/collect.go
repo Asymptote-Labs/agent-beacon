@@ -117,7 +117,7 @@ func collectTrace(store *Store, ref TraceRef, state *State, opts CollectOptions,
 		return false, nil
 	}
 	out := sessionsync.Emit(func(event schema.Event) error { return emitEvent(event, opts) }, mapped,
-		func(m *MappedEvent) *schema.Event { return &m.Event })
+		func(m *MappedEvent) *schema.Event { return &m.Event }, func(m *MappedEvent) (int, bool) { return m.SourceOrder, true })
 	summary.EventsEmitted += out.Written
 	cursor.Started = cursor.Started || out.Started
 	// A record can map to several events (a prompt and its session.handoff link). The cursor, and

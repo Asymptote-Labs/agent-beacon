@@ -301,7 +301,7 @@ func collectAgentHostSession(store *AgentHostStore, ref AgentHostRef, state *Sta
 		Rewrites:      cursor.TranscriptRewrites,
 		Now:           time.Now(),
 	})
-	out := sessionsync.Emit(opts.Sink().Emit, mapped, func(m *MappedEvent) *schema.Event { return &m.Event })
+	out := sessionsync.Emit(opts.Sink().Emit, mapped, func(m *MappedEvent) *schema.Event { return &m.Event }, recordOf)
 	summary.EventsEmitted += out.Written
 	commitAgentHost(cursor, mapped, out.Written)
 	if out.Err != nil {
@@ -344,6 +344,27 @@ func commitAgentHost(cursor *AgentHostCursor, mapped []MappedEvent, written int)
 // each of a session's files is a cursor of its own.
 func sourcePosition(kind SourceKind) func(*MappedEvent) (int, bool) {
 	return func(m *MappedEvent) (int, bool) { return m.SourceLine, m.SourceKind == kind }
+}
+
+// recordOf is the position of the record an event was mapped from, for sessionsync.Sequence.
+// Each of a session's files numbers its own lines, and their lines say nothing of one another, so
+// the file is the high part of the position and the line the low: at one instant, a session's
+// conversation records come before the usage updates that report on them, and those before its
+// lifecycle rows; an agent host's transcript before its usage. session.started comes from no
+// record.
+func recordOf(m *MappedEvent) (int64, bool) {
+	var file int64
+	switch m.SourceKind {
+	case SourceChat, SourceTranscript:
+		file = 0
+	case SourceUpdates, SourceUsage:
+		file = 1
+	case SourceLifecycle:
+		file = 2
+	default:
+		return 0, false
+	}
+	return file<<32 | int64(m.SourceLine), true
 }
 
 // Progress reports how many of the Grok sessions in sessionsDir and agentHostDir (empty for their
@@ -453,7 +474,7 @@ func collectSession(store *Store, ref SessionRef, state *State, opts CollectOpti
 		}
 		return false, nil
 	}
-	out := sessionsync.Emit(opts.Sink().Emit, mapped, func(m *MappedEvent) *schema.Event { return &m.Event })
+	out := sessionsync.Emit(opts.Sink().Emit, mapped, func(m *MappedEvent) *schema.Event { return &m.Event }, recordOf)
 	summary.EventsEmitted += out.Written
 	commit(cursor, mapped, out.Written, m.lifecycleDecided)
 	if out.Err != nil {

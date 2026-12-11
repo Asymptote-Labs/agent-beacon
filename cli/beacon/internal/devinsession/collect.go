@@ -309,7 +309,10 @@ func collectSession(store *Store, session Session, state *State, opts CollectOpt
 		// acceptable -- a row emits at most a handful of events.
 		for _, row := range rows {
 			journal := m.beginRow()
-			for _, item := range m.mapRow(row, priorIDs) {
+			items := m.mapRow(row, priorIDs)
+			sessionsync.Sequence(items, func(m *MappedEvent) *schema.Event { return &m.Event },
+				func(m *MappedEvent) (int64, bool) { return m.SourceRowID, true })
+			for _, item := range items {
 				if opts.LiveCoverage.Suppresses(session.ID, item.Event.Event.Action, item.TimestampMS) {
 					summary.EventsSuppressedLive++
 					continue

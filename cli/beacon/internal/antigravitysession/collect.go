@@ -3,6 +3,7 @@ package antigravitysession
 import (
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 )
 
@@ -141,6 +142,7 @@ func collectSession(ref SessionRef, state *State, opts CollectOptions, summary *
 	// written is how far through mapped the sweep got: an event suppressed as a live duplicate is
 	// passed over exactly as if it had been written, so the cursor moves past it.
 	sink := opts.Sink()
+	sessionsync.Sequence(mapped, func(m *MappedEvent) *schema.Event { return &m.Event }, recordOf)
 	written, recordedPromptLine := 0, 0
 	for _, item := range mapped {
 		if liveDuplicate(item, ref.ID, opts.LiveCoverage, &recordedPromptLine) {
@@ -199,11 +201,13 @@ func commit(cursor *Cursor, mapped []MappedEvent, written int) {
 			cursor.Started = true
 		}
 	}
-	line, ok := sessionsync.Through(mapped, written, func(m *MappedEvent) (int, bool) {
-		return m.SourceLine, m.SourceKind == SourceTranscript
-	}, nil)
+	line, ok := sessionsync.Through(mapped, written, recordOf, nil)
 	if ok && line > cursor.Line {
 		cursor.Line = line
 	}
 	cursor.Events += written
 }
+
+// recordOf is the transcript line an event was mapped from, the position commit moves the cursor
+// by; session.started comes from no line.
+func recordOf(m *MappedEvent) (int, bool) { return m.SourceLine, m.SourceKind == SourceTranscript }

@@ -221,7 +221,8 @@ func collectFile(store *Store, ref TrajectoryRef, state *State, opts CollectOpti
 		cursor.SizeBytes, cursor.ModTimeUnixMS = ref.SizeBytes, ref.ModTimeUnixMS
 		return false, nil
 	}
-	out := sessionsync.Emit(opts.Sink().Emit, mapped, func(m *MappedEvent) *schema.Event { return &m.Event })
+	out := sessionsync.Emit(opts.Sink().Emit, mapped, func(m *MappedEvent) *schema.Event { return &m.Event },
+		func(m *MappedEvent) (int, bool) { return m.SourceLine, true })
 	summary.EventsEmitted += out.Written
 	commit(cursor, mapped, out, trajectory.LineCount)
 	if out.Err != nil {

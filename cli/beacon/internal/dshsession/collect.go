@@ -122,7 +122,7 @@ func collectSession(store *Store, ref SessionRef, state *State, opts CollectOpti
 		return false, nil
 	}
 	out := sessionsync.Emit(func(event schema.Event) error { return emitEvent(event, opts) }, mapped,
-		func(m *MappedEvent) *schema.Event { return &m.Event })
+		func(m *MappedEvent) *schema.Event { return &m.Event }, func(m *MappedEvent) (int, bool) { return m.SourceLine, true })
 	summary.EventsEmitted += out.Written
 	cursor.Events += out.Written
 	cursor.Started = cursor.Started || out.Started
