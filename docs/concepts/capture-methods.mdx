@@ -77,7 +77,7 @@ CI jobs and provider-managed cloud agents use the same methods in a short-lived 
 
 ### Can a method stop an action?
 
-Only hooks, with [policy enforcement](https://docs.asymptotelabs.ai/manage/policy-enforcement) in Asymptote's enterprise platform, which blocks prompts and tool calls in Claude Code, Cursor and Codex. Every other method records only. The network proxy and the LLM gateway relay traffic unchanged and never block it.
+Only hooks. [Guardrails](/cloud/guardrails) in Beacon Cloud, and [policy enforcement](https://docs.asymptotelabs.ai/manage/policy-enforcement) in Asymptote's enterprise platform, check prompts and tool calls against your rules in Claude Code, Codex and Cursor, and can steer the agent, ask you first, or block the call. Every other method records only. The network proxy and the LLM gateway relay traffic unchanged and never block it.
 
 ## Which method Beacon uses
 
