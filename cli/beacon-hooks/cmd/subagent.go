@@ -48,32 +48,34 @@ func runSubagentLifecycle(action, message string) {
 		}
 	}
 	logger := newHookLogger("subagent", platformFlag, sessionID)
-	fields := sessionFields(sessionID, input)
-	subagent := map[string]interface{}{
-		"id":   getFirstID(input, "subagent_id", "subagentId", "agent_id", "agentId"),
-		"type": getFirstStr(input, "subagent_type", "subagentType", "agent_type", "agentType"),
+	event := sessionEvent(sessionID, input)
+	// The schema has no subagent block, so what the payload says of the subagent is kept under
+	// raw.subagent, its empty values left out.
+	raw := map[string]interface{}{}
+	put := func(key string, value interface{}) {
+		if value != "" && value != nil {
+			raw[key] = value
+		}
 	}
+	put("id", getFirstID(input, "subagent_id", "subagentId", "agent_id", "agentId"))
+	put("type", getFirstStr(input, "subagent_type", "subagentType", "agent_type", "agentType"))
 	if platformFlag == "cursor" {
-		subagent = mergeNested(subagent, map[string]interface{}{
-			"status":              getFirstStr(input, "status"),
-			"summary":             getFirstStr(input, "summary"),
-			"description":         getFirstStr(input, "description"),
-			"parent_conversation": getFirstID(input, "parent_conversation_id"),
-			"tool_call_id":        getFirstID(input, "tool_call_id"),
-			"model":               getFirstStr(input, "subagent_model"),
-			"duration_ms":         input["duration_ms"],
-			"message_count":       input["message_count"],
-			"tool_call_count":     input["tool_call_count"],
-		})
+		put("status", getFirstStr(input, "status"))
+		put("summary", getFirstStr(input, "summary"))
+		put("description", getFirstStr(input, "description"))
+		put("parent_conversation", getFirstID(input, "parent_conversation_id"))
+		put("tool_call_id", getFirstID(input, "tool_call_id"))
+		put("model", getFirstStr(input, "subagent_model"))
+		put("duration_ms", input["duration_ms"])
+		put("message_count", input["message_count"])
+		put("tool_call_count", input["tool_call_count"])
 	}
 	if platformFlag == "hermes" {
 		if extra := hermesExtra(input); extra != nil {
-			subagent = mergeNested(subagent, map[string]interface{}{
-				"role":        firstToolString(extra, "child_role"),
-				"status":      firstToolString(extra, "child_status"),
-				"summary":     firstToolString(extra, "child_summary"),
-				"duration_ms": extra["duration_ms"],
-			})
+			put("role", firstToolString(extra, "child_role"))
+			put("status", firstToolString(extra, "child_status"))
+			put("summary", firstToolString(extra, "child_summary"))
+			put("duration_ms", extra["duration_ms"])
 		}
 	}
 	// Muse Code names the child session on the subagent event, and the parent nowhere.
@@ -90,9 +92,7 @@ func runSubagentLifecycle(action, message string) {
 	// path, not this one, and inventing a parent id from a hook payload that does not carry one
 	// would be a fabricated join key in a security log.
 	if platformFlag == "muse" {
-		subagent = mergeNested(subagent, map[string]interface{}{
-			"child_session_id": getFirstID(input, "child_session_id", "childSessionId"),
-		})
+		put("child_session_id", getFirstID(input, "child_session_id", "childSessionId"))
 	}
 	// Grok Build names the subagent `subagentId` and its type `subagentType` (read above), and the
 	// task the parent gave it as `description` on SubagentStart. Its SubagentStop fires inside the
@@ -100,29 +100,12 @@ func runSubagentLifecycle(action, message string) {
 	// (grokSubagentParent), and the child's session is kept here, because Grok reports what happens
 	// inside the subagent, its SessionEnd included, under that session.
 	if platformFlag == "grok" {
-		subagent = mergeNested(subagent, map[string]interface{}{
-			"child_session_id": grokChildSession,
-			"child_prompt_id":  grokChildPrompt,
-			"description":      getFirstStr(input, "description"),
-		})
+		put("child_session_id", grokChildSession)
+		put("child_prompt_id", grokChildPrompt)
+		put("description", getFirstStr(input, "description"))
 	}
-	fields["raw"] = mergeNested(fields["raw"], map[string]interface{}{"subagent": map[string]interface{}{
-		"child_session_id":    subagent["child_session_id"],
-		"child_prompt_id":     subagent["child_prompt_id"],
-		"id":                  subagent["id"],
-		"type":                subagent["type"],
-		"role":                subagent["role"],
-		"status":              subagent["status"],
-		"summary":             subagent["summary"],
-		"description":         subagent["description"],
-		"parent_conversation": subagent["parent_conversation"],
-		"tool_call_id":        subagent["tool_call_id"],
-		"model":               subagent["model"],
-		"duration_ms":         subagent["duration_ms"],
-		"message_count":       subagent["message_count"],
-		"tool_call_count":     subagent["tool_call_count"],
-	}})
-	emitHookEvent(logger, action, "session", "info", message, input, fields)
+	event.Raw = map[string]interface{}{"subagent": raw}
+	emitEndpointEvent(logger, action, "session", "info", message, input, event)
 	maybeUploadCursorCloudTelemetry(logger)
 	outputJSON(emptyResponse)
 }

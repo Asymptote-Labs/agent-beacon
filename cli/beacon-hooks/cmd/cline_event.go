@@ -89,19 +89,19 @@ func clineStage(input map[string]interface{}) string {
 // well beyond the lifecycle points above, and turning each into an undifferentiated
 // "something happened" record would fill the runtime log with rows no query asks for.
 func clineEndpointEvents(input map[string]interface{}, sessionID string) []normalizedEvent {
-	fields := clineBaseFields(input, sessionID)
-	one := func(action, category, severity, message string, values map[string]interface{}) []normalizedEvent {
-		return []normalizedEvent{{action: action, category: category, severity: severity, message: message, fields: values}}
+	event := clineBaseEvent(input, sessionID)
+	one := func(action, category, severity, message string, ev *asymptoteobserve.Event) []normalizedEvent {
+		return []normalizedEvent{{action: action, category: category, severity: severity, message: message, event: ev}}
 	}
 
 	switch clineStage(input) {
 	case clineStageTaskStart:
-		events := one("session.started", "session", "info", "Cline task started", fields)
+		events := one("session.started", "session", "info", "Cline task started", event)
 		// Cline's run-start context carries the message that started the task, so the prompt is
 		// recorded from the same payload rather than waiting for a prompt hook that only the
 		// file-based surface has.
 		if prompt := clinePromptText(input); prompt != "" {
-			events = append(events, clinePromptEvents(cloneFields(fields), prompt)...)
+			events = append(events, clinePromptEvents(cloneEvent(event), prompt)...)
 		}
 		return events
 	case clineStagePrompt:
@@ -109,36 +109,34 @@ func clineEndpointEvents(input map[string]interface{}, sessionID string) []norma
 		if prompt == "" {
 			return nil
 		}
-		return clinePromptEvents(fields, prompt)
+		return clinePromptEvents(event, prompt)
 	case clineStageToolBefore:
-		mergeMap(fields, clineToolFields(input, false))
-		return one("tool.invoked", "tool", "info", "Cline tool invoked", fields)
+		setClineTool(event, input, false)
+		return one("tool.invoked", "tool", "info", "Cline tool invoked", event)
 	case clineStageToolAfter:
-		return clineToolAfterEvents(input, fields)
+		return clineToolAfterEvents(input, event)
 	case clineStageTaskEnd:
 		// A task end does not imply a task success. The plugin surface has one run-completion
 		// handler for all three outcomes, so a cancel or a failure arrives here rather than at
 		// the cancel and error stages, which only the file-based surface names separately.
 		switch clineTaskOutcome(input) {
 		case clineOutcomeCancelled:
-			return clineCancelEvents(input, fields, one)
+			return clineCancelEvents(input, event, one)
 		case clineOutcomeFailed:
-			return clineErrorEvents(input, fields, one)
+			return clineErrorEvents(input, event, one)
 		}
-		if usage := clineUsage(input); len(usage) > 0 {
-			fields["gen_ai"] = mergeNested(fields["gen_ai"], map[string]interface{}{"usage": usage})
-		}
-		return one("session.ended", "session", "info", "Cline task completed", fields)
+		setClineUsage(event, input)
+		return one("session.ended", "session", "info", "Cline task completed", event)
 	case clineStageTaskCancel:
-		return clineCancelEvents(input, fields, one)
+		return clineCancelEvents(input, event, one)
 	case clineStageTaskError:
-		return clineErrorEvents(input, fields, one)
+		return clineErrorEvents(input, event, one)
 	default:
 		return nil
 	}
 }
 
-// clineBaseFields builds the fields every Cline event carries.
+// clineBaseEvent builds the event every Cline event starts from.
 //
 // The workspace is resolved for "cline" by name rather than through platformFlag, as the shared
 // enrichment step resolves the rest (recordRuntimeEnvelope). The shared helpers once defaulted to
@@ -146,30 +144,28 @@ func clineEndpointEvents(input map[string]interface{}, sessionID string) []norma
 // default reader found none of Cline's keys and the event carried no working directory, repository
 // or branch, while the file path beside it resolved correctly because that path already named the
 // runtime.
-func clineBaseFields(input map[string]interface{}, sessionID string) map[string]interface{} {
-	fields := sessionFieldsForPlatform(sessionID, input, "cline")
-	fields["raw"] = map[string]interface{}{"cline": input}
-	if model := clineModel(input); model != "" {
-		fields["model"] = model
-	}
-	return fields
+func clineBaseEvent(input map[string]interface{}, sessionID string) *asymptoteobserve.Event {
+	event := sessionEventForPlatform(sessionID, input, "cline")
+	event.Raw = map[string]interface{}{"cline": input}
+	event.Model = clineModel(input)
+	return event
 }
 
 // clinePromptEvents is the prompt event plus, when the prompt carries a handoff marker, the
 // session.handoff link.
-func clinePromptEvents(fields map[string]interface{}, prompt string) []normalizedEvent {
-	events := []normalizedEvent{clinePromptEvent(fields, prompt)}
-	if link, ok := handoffLinkEvent(fields, prompt); ok {
+func clinePromptEvents(event *asymptoteobserve.Event, prompt string) []normalizedEvent {
+	events := []normalizedEvent{clinePromptEvent(event, prompt)}
+	if link, ok := handoffLinkEvent(event, prompt); ok {
 		events = append(events, link)
 	}
 	return events
 }
 
-func clinePromptEvent(fields map[string]interface{}, prompt string) normalizedEvent {
-	setPromptFields(fields, prompt)
+func clinePromptEvent(event *asymptoteobserve.Event, prompt string) normalizedEvent {
+	setPrompt(event, prompt)
 	return normalizedEvent{
 		action: "prompt.submitted", category: "prompt", severity: "info",
-		message: "Prompt submitted to Cline", fields: fields,
+		message: "Prompt submitted to Cline", event: event,
 	}
 }
 
@@ -523,32 +519,34 @@ func clineToolPath(toolInput map[string]interface{}, root string) string {
 	)
 }
 
-func clineToolFields(input map[string]interface{}, completed bool) map[string]interface{} {
+// setClineTool records a Cline tool call on event: the blocks its name, arguments and output
+// spell, the execute_tool gen_ai block, and, once it completed, the diff of a file edit or the
+// result of a command.
+func setClineTool(event *asymptoteobserve.Event, input map[string]interface{}, completed bool) {
 	toolName := clineToolName(input)
 	toolInput := clineToolInput(input)
 	toolResponse := clineToolResponse(input)
-	fields := toolFieldsWithResponse(toolName, toolInput, toolResponse)
+	tool := toolEventWithResponse(toolName, toolInput, toolResponse)
 
-	call := map[string]interface{}{}
+	call := &asymptoteobserve.GenAIToolCallInfo{}
 	if len(toolInput) > 0 {
-		call["arguments"] = toolInput
+		call.Arguments = toolInput
 	}
 	if completed && len(toolResponse) > 0 {
 		if output, ok := toolResponse["output"]; ok {
-			call["result"] = output
+			call.Result = output
 		} else {
-			call["result"] = toolResponse
+			call.Result = toolResponse
 		}
 	}
-	fields["gen_ai"] = map[string]interface{}{
-		"operation": map[string]interface{}{"name": "execute_tool"},
-		"tool": map[string]interface{}{
-			"name": toolName,
-			"call": call,
-		},
+	tool.GenAI = &asymptoteobserve.GenAIInfo{
+		Operation: &asymptoteobserve.GenAIOperationInfo{Name: "execute_tool"},
+		Tool:      &asymptoteobserve.GenAIToolInfo{Name: toolName, Call: call},
 	}
+	// The event has no tool field for a call's duration, so it stays under raw where it has always
+	// been written.
 	if duration, ok := firstToolIntAcross([]map[string]interface{}{input, toolResponse}, "durationMs", "duration_ms"); ok {
-		fields["tool"] = mergeNested(fields["tool"], map[string]interface{}{"duration_ms": duration})
+		tool.Raw = map[string]interface{}{"tool": map[string]interface{}{"duration_ms": duration}}
 	}
 
 	// resolveCwd is asked for the cline shape explicitly rather than through platformFlag: this
@@ -561,43 +559,44 @@ func clineToolFields(input map[string]interface{}, completed bool) map[string]in
 		if operation == "" {
 			// A path on a tool that does nothing to files -- a search root, a project directory --
 			// is not file activity, and recording it as such would put unread files in the log.
-			delete(fields, "file")
-			if tool, ok := fields["tool"].(map[string]interface{}); ok {
-				delete(tool, "path")
+			tool.File = nil
+			if tool.Tool != nil {
+				tool.Tool.Path = ""
 			}
 		} else {
-			fields["file"] = map[string]interface{}{
-				"path":      path,
-				"operation": operation,
-				"language":  strings.TrimPrefix(filepath.Ext(path), "."),
+			tool.File = &asymptoteobserve.FileInfo{
+				Path:      path,
+				Operation: operation,
+				Language:  strings.TrimPrefix(filepath.Ext(path), "."),
 			}
-			fields["tool"] = mergeNested(fields["tool"], map[string]interface{}{"name": toolName, "path": path})
+			if tool.Tool == nil {
+				tool.Tool = &asymptoteobserve.ToolInfo{}
+			}
+			tool.Tool.Name, tool.Tool.Path = toolName, path
 		}
 	}
 
 	if completed {
 		action, _ := clineToolAction(toolName)
 		if action == "file.modified" && path != "" {
-			mergeMap(fields, clineDiffFields(toolName, toolInput, toolResponse, path))
-			if file, ok := fields["file"].(map[string]interface{}); ok {
-				// diffFields records every diff as a modification; a create stays a create.
-				file["operation"] = clineFileOperation(toolName)
-			}
+			setClineDiff(tool, toolName, toolInput, toolResponse, path)
+			// setDiff records every diff as a modification; a create stays a create.
+			tool.File.Operation = clineFileOperation(toolName)
 		}
 		if action == "command.executed" {
-			fields["command"] = clineCommandFields(input, toolInput, toolResponse)
+			tool.Command = clineCommand(input, toolInput, toolResponse)
 		}
 	}
 
-	if _, hasContent := fields["content"]; !hasContent {
+	if tool.Content == nil {
 		if encoded, err := json.Marshal(map[string]interface{}{"input": toolInput, "response": toolResponse}); err == nil && len(encoded) > 0 {
-			fields["content"] = retainedContentFields(string(encoded))
+			tool.Content = retainedContent(string(encoded))
 		}
 	}
-	return fields
+	overlayEvent(event, tool)
 }
 
-// clineDiffFields builds the file diff for a mutation.
+// setClineDiff records the file diff of a mutation on event.
 //
 // write_to_file goes through the shared builder, which turns its `content` argument into an
 // added-lines diff. replace_in_file deliberately does not: its `diff` argument is already a diff,
@@ -606,52 +605,48 @@ func clineToolFields(input map[string]interface{}, completed bool) map[string]in
 //
 // The path is only used for the event field. The shared builder names files by base name in diff
 // headers, the same for every runtime, so it needs nothing resolved.
-func clineDiffFields(toolName string, toolInput, toolResponse map[string]interface{}, path string) map[string]interface{} {
+func setClineDiff(event *asymptoteobserve.Event, toolName string, toolInput, toolResponse map[string]interface{}, path string) {
 	diffText := hookdiff.FromToolResponse(toolName, toolInput, toolResponse)
 	if diffText == "" {
 		diffText = firstToolString(toolInput, "diff", "content", "new_string", "newString")
 	}
-	return diffFields(path, diffText)
+	setDiff(event, path, diffText)
 }
 
-func clineCommandFields(input, toolInput, toolResponse map[string]interface{}) map[string]interface{} {
-	fields := map[string]interface{}{"command": normalizeToolString(asymptoteobserve.ToolCommandLine("", toolInput))}
-	if output := firstToolString(toolResponse, "output", "stdout", "text", "result"); output != "" {
-		fields["output"] = output
-	}
+func clineCommand(input, toolInput, toolResponse map[string]interface{}) *asymptoteobserve.CommandInfo {
+	command := &asymptoteobserve.CommandInfo{Command: normalizeToolString(asymptoteobserve.ToolCommandLine("", toolInput))}
+	command.Output = firstToolString(toolResponse, "output", "stdout", "text", "result")
 	if exitCode, ok := firstToolIntAcross([]map[string]interface{}{toolResponse, input}, "exit_code", "exitCode"); ok {
-		fields["exit_code"] = exitCode
+		command.ExitCode = &exitCode
 	}
 	if duration, ok := firstToolIntAcross([]map[string]interface{}{input, toolResponse}, "durationMs", "duration_ms"); ok {
-		fields["duration_ms"] = duration
+		command.DurationMS = int64(duration)
 	}
-	return fields
+	return command
 }
 
-func clineToolAfterEvents(input map[string]interface{}, fields map[string]interface{}) []normalizedEvent {
-	mergeMap(fields, clineToolFields(input, true))
+func clineToolAfterEvents(input map[string]interface{}, event *asymptoteobserve.Event) []normalizedEvent {
+	setClineTool(event, input, true)
 	if errText, failed := clineToolFailure(input); failed {
-		fields["error"] = map[string]interface{}{"type": clineToolErrorType(input)}
+		event.Error = &asymptoteobserve.ErrorInfo{Type: clineToolErrorType(input)}
 		if errText != "" {
-			fields["content"] = retainedContentFields(errText)
+			event.Content = retainedContent(errText)
 		}
 		return []normalizedEvent{{
 			action: "tool.failed", category: "tool", severity: "high",
-			message: "Cline tool failed", fields: fields,
+			message: "Cline tool failed", event: event,
 		}}
 	}
 	action, category := clineToolAction(clineToolName(input))
 	// A file action with no file is not a file action. Cline's read tools accept a directory or a
 	// pattern instead of a path, and reporting those as file.read with no file field produces a row
 	// that every file-scoped query matches and none can explain.
-	if strings.HasPrefix(action, "file.") {
-		if _, ok := fields["file"]; !ok {
-			action, category = "tool.completed", "tool"
-		}
+	if strings.HasPrefix(action, "file.") && event.File == nil {
+		action, category = "tool.completed", "tool"
 	}
 	return []normalizedEvent{{
 		action: action, category: category, severity: "info",
-		message: clineToolMessage(action), fields: fields,
+		message: clineToolMessage(action), event: event,
 	}}
 }
 
@@ -708,22 +703,27 @@ func clineTaskOutcome(input map[string]interface{}) string {
 
 // clineCancelEvents and clineErrorEvents keep the cancel and failure shapes in one place, since
 // both the stage-named surface and the outcome-carrying one have to produce them identically.
-func clineCancelEvents(input, fields map[string]interface{}, one func(action, category, severity, message string, values map[string]interface{}) []normalizedEvent) []normalizedEvent {
-	if usage := clineUsage(input); len(usage) > 0 {
-		fields["gen_ai"] = mergeNested(fields["gen_ai"], map[string]interface{}{"usage": usage})
-	}
-	fields["session"] = mergeNested(fields["session"], map[string]interface{}{"cancel_reason": clineCancelReason(input)})
-	return one("session.ended", "session", "info", "Cline task cancelled", fields)
+func clineCancelEvents(input map[string]interface{}, event *asymptoteobserve.Event, one func(action, category, severity, message string, ev *asymptoteobserve.Event) []normalizedEvent) []normalizedEvent {
+	setClineUsage(event, input)
+	// The event has no session field for why a task was cancelled, so the reason is kept under
+	// raw.session where it has always been written.
+	addRaw(event, map[string]interface{}{"session": map[string]interface{}{"cancel_reason": clineCancelReason(input)}})
+	return one("session.ended", "session", "info", "Cline task cancelled", event)
 }
 
-func clineErrorEvents(input, fields map[string]interface{}, one func(action, category, severity, message string, values map[string]interface{}) []normalizedEvent) []normalizedEvent {
+func clineErrorEvents(input map[string]interface{}, event *asymptoteobserve.Event, one func(action, category, severity, message string, ev *asymptoteobserve.Event) []normalizedEvent) []normalizedEvent {
 	// Usage is recorded on a failed task too: the tokens were spent whether or not the task
 	// finished, and dropping them would understate the task's cost.
-	if usage := clineUsage(input); len(usage) > 0 {
-		fields["gen_ai"] = mergeNested(fields["gen_ai"], map[string]interface{}{"usage": usage})
+	setClineUsage(event, input)
+	event.Error = &asymptoteobserve.ErrorInfo{Type: clineErrorType(input)}
+	return one("session.error", "session", "high", "Cline task ended with an error", event)
+}
+
+// setClineUsage records the token usage a task-end payload reports, when it reports any.
+func setClineUsage(event *asymptoteobserve.Event, input map[string]interface{}) {
+	if usage := clineUsage(input); usage != nil {
+		genAIOf(event).Usage = usage
 	}
-	fields["error"] = map[string]interface{}{"type": clineErrorType(input)}
-	return one("session.error", "session", "high", "Cline task ended with an error", fields)
 }
 
 // clineCancelReason reports why a task ended without completing: cancelled, abandoned, or whatever
@@ -774,7 +774,7 @@ func clineCancelReason(input map[string]interface{}) string {
 // place it can be read without guessing at a field path.
 //
 // Cost is taken only as Cline reports it. Beacon never derives cost from a local price table.
-func clineUsage(input map[string]interface{}) map[string]interface{} {
+func clineUsage(input map[string]interface{}) *asymptoteobserve.GenAIUsageInfo {
 	usage := firstMap(input, "usage", "tokens")
 	if usage == nil {
 		for _, key := range []string{"result", "run", "output", "metrics"} {
@@ -789,21 +789,28 @@ func clineUsage(input map[string]interface{}) map[string]interface{} {
 		return nil
 	}
 	sources := []map[string]interface{}{usage}
-	out := map[string]interface{}{}
+	count := func(value int) *int64 {
+		v := int64(value)
+		return &v
+	}
+	out := &asymptoteobserve.GenAIUsageInfo{}
 	if value, ok := firstToolIntAcross(sources, "inputTokens", "input_tokens", "tokensIn", "tokens_in", "promptTokens", "prompt_tokens"); ok {
-		out["input_tokens"] = value
+		out.InputTokens = count(value)
 	}
 	if value, ok := firstToolIntAcross(sources, "outputTokens", "output_tokens", "tokensOut", "tokens_out", "completionTokens", "completion_tokens"); ok {
-		out["output_tokens"] = value
+		out.OutputTokens = count(value)
 	}
 	if value, ok := firstToolIntAcross(sources, "cacheReadTokens", "cache_read_tokens", "cachedTokens", "cached_tokens"); ok {
-		out["cache_read"] = map[string]interface{}{"input_tokens": value}
+		out.CacheRead = &asymptoteobserve.GenAIUsageCacheReadInfo{InputTokens: count(value)}
 	}
 	if value, ok := firstToolIntAcross(sources, "cacheWriteTokens", "cache_write_tokens", "cacheCreationTokens", "cache_creation_tokens"); ok {
-		out["cache_creation"] = map[string]interface{}{"input_tokens": value}
+		out.CacheCreation = &asymptoteobserve.GenAIUsageCacheCreationInfo{InputTokens: count(value)}
 	}
 	if value, ok := clineCost(usage, input); ok {
-		out["cost_usd"] = value
+		out.CostUSD = &value
+	}
+	if *out == (asymptoteobserve.GenAIUsageInfo{}) {
+		return nil
 	}
 	return out
 }

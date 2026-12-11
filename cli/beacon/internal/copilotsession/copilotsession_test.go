@@ -9,6 +9,7 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 func writeCopilotFixture(t *testing.T, root string) (string, string) {
@@ -244,6 +245,57 @@ func TestMapSessionAppliesLiveContextChangesToLaterEvents(t *testing.T) {
 	}
 	if prompt.Model != "newer-model" {
 		t.Fatalf("prompt model = %q, want newer-model", prompt.Model)
+	}
+}
+
+// A journal Copilot continues in a new file opens with a prefix of checkpoint records restating the
+// session: they inform what follows (the model, the calls still open) and report nothing new. A
+// sub-agent's event forwarded to its parent happened at occurredAt, not when it was copied.
+func TestCheckpointRecordsRestateAndForwardedEventsKeepTheirTime(t *testing.T) {
+	ref := SessionRef{ID: "session-1", Path: "/tmp/copilot/events.jsonl", ModTimeUnixMS: 1770000000000}
+	records := []Record{
+		{Line: 1, Type: "session.start", Checkpoint: true, Time: float64(1770000000000), Data: map[string]interface{}{"sessionId": "session-1", "selectedModel": "gpt-5"}},
+		{Line: 2, Type: "user.message", Checkpoint: true, Time: float64(1770000000100), Data: map[string]interface{}{"content": "run the tests"}},
+		{Line: 3, Type: "assistant.message", Checkpoint: true, Time: float64(1770000000200), Data: map[string]interface{}{
+			"toolRequests": []interface{}{map[string]interface{}{"toolCallId": "call_1", "name": "bash", "arguments": map[string]interface{}{"command": "go test ./..."}}},
+		}},
+		{Line: 4, Type: "tool.execution_complete", Time: float64(1770000000900), OccurredAt: "2026-02-02T02:40:00.300Z", Data: map[string]interface{}{
+			"toolCallId": "call_1", "success": true, "result": map[string]interface{}{"content": "ok"},
+		}},
+	}
+	events := MapSession(ref, records, MapOptions{})
+	if len(events) != 1 {
+		t.Fatalf("events = %d (%v), want only the result past the checkpoint", len(events), events)
+	}
+	result := events[0].Event
+	if result.Command == nil || result.Command.Command != "go test ./..." || result.Model != "gpt-5" {
+		t.Fatalf("result = %+v %+v, want the call and model the checkpoint restated", result.Command, result.Model)
+	}
+	if result.Timestamp != "2026-02-02T02:40:00.300000000Z" {
+		t.Fatalf("result timestamp = %s, want when it occurred", result.Timestamp)
+	}
+}
+
+// Copilot names a user message and the model calls and tool runs it led to by its interactionId,
+// the value its chat span exports: it is the prompt id of every event of the turn, including a
+// record that does not repeat it. The totals a shutdown reports belong to no one prompt.
+func TestEventsOfATurnCarryTheUserMessagesInteractionID(t *testing.T) {
+	ref := SessionRef{ID: "session-1", Path: "/tmp/copilot/events.jsonl", ModTimeUnixMS: 1770000000000}
+	records := []Record{
+		{Line: 1, Type: "user.message", Time: float64(1770000000100), Data: map[string]interface{}{"content": "run the tests", "interactionId": "interaction-1"}},
+		{Line: 2, Type: "tool.execution_start", Time: float64(1770000000200), Data: map[string]interface{}{"toolCallId": "call_1", "toolName": "bash", "arguments": map[string]interface{}{"command": "go test ./..."}}},
+		{Line: 3, Type: "tool.execution_complete", Time: float64(1770000000300), Data: map[string]interface{}{"toolCallId": "call_1", "interactionId": "interaction-1", "success": true, "result": map[string]interface{}{"content": "ok"}}},
+		{Line: 4, Type: "session.shutdown", Time: float64(1770000000400), Data: map[string]interface{}{"modelMetrics": map[string]interface{}{"gpt-5": map[string]interface{}{"usage": map[string]interface{}{"inputTokens": 10, "outputTokens": 5}}}}},
+	}
+	for _, item := range MapSession(ref, records, MapOptions{SkipSessionStarted: true}) {
+		ev := item.Event
+		want := "interaction-1"
+		if ev.Event.Category == "session" || ev.Event.Action == "token.usage" {
+			want = ""
+		}
+		if got := asymptoteobserve.PromptID(&ev); got != want {
+			t.Errorf("%s prompt id = %q, want %q", ev.Event.Action, got, want)
+		}
 	}
 }
 

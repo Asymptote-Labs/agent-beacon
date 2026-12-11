@@ -103,6 +103,9 @@ type HarnessInfo struct {
 	// Profile names the runtime profile the event came from, for runtimes that keep separate
 	// configuration and state per profile on one host.
 	Profile string `json:"profile,omitempty"`
+	// CompatSource is the foreign hook platform whose hook configuration ran this event, when a
+	// runtime executes another runtime's hooks and Beacon relabels the event to the actual runtime.
+	CompatSource string `json:"compat_source,omitempty"`
 	// CollectionMethod records the mechanism that carried this event off the runtime.
 	// See the CollectionMethod* constants in provenance.go. Empty for events Beacon emits
 	// about itself, which no harness collected.

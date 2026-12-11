@@ -1,8 +1,6 @@
 package antigravitysession
 
 import (
-	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -11,7 +9,6 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionwindow"
 )
 
 const StateVersion = 1
@@ -126,56 +123,21 @@ func CollectOnce(opts CollectOptions) (summary SummaryResult, err error) {
 	if listErr != nil && len(refs) == 0 {
 		return summary, listErr
 	}
-	refs = sessionwindow.Recent(refs, opts.Since, func(r SessionRef) int64 { return r.ModTimeUnixMS })
-	summary.Sessions = len(refs)
-	if len(refs) == 0 {
-		return summary, listErr
-	}
-	state, err := LoadState(opts.StatePath)
-	if err != nil {
-		return summary, err
-	}
-	defer func() {
-		if saveErr := state.Save(opts.StatePath); saveErr != nil && err == nil {
-			err = fmt.Errorf("save Antigravity CLI session collector state: %w", saveErr)
-		}
-	}()
-
-	var errs []error
-	if listErr != nil {
-		summary.Errors++
-		errs = append(errs, listErr)
-	}
 	opts.guard = sessionsync.NewRetentionGuard(opts.Print, opts.Write)
-	var stopErr error
-	for _, ref := range refs {
-		changed, collectErr := collectSession(ref, state, opts, &summary)
-		if sessionsync.Stopped(collectErr) {
-			// Not a failed conversation: this one and the rest are left for a later sync, with
-			// cursors that have not moved past anything that was not written.
-			if changed {
-				summary.SessionsChanged++
-			}
-			stopErr = collectErr
-			errs = append(errs, collectErr)
-			break
-		}
-		if collectErr != nil {
-			summary.Errors++
-			errs = append(errs, fmt.Errorf("Antigravity CLI conversation %s: %w", ref.ID, collectErr))
-			continue
-		}
-		if changed {
-			summary.SessionsChanged++
-		}
-	}
-	if rotatedOut := summary.Finish(opts.sink(), stopErr); rotatedOut != nil {
-		errs = append(errs, rotatedOut)
-	}
-	if len(errs) > 0 {
-		return summary, errors.Join(errs...)
-	}
-	return summary, nil
+	res, err := sessionsync.Sweep[SessionRef, State]{
+		State:     stateFile,
+		StatePath: opts.StatePath,
+		Since:     opts.Since,
+		Modified:  func(r SessionRef) int64 { return r.ModTimeUnixMS },
+		Label:     func(r SessionRef) string { return "Antigravity CLI conversation " + r.ID },
+		Failed:    []error{listErr},
+		Collect: func(state *State, ref SessionRef) (bool, error) {
+			return collectSession(ref, state, opts, &summary)
+		},
+		Sink: opts.sink(),
+	}.Run(refs)
+	summary.Sessions, summary.SessionsChanged, summary.Errors, summary.Retention = res.Listed, res.Changed, res.Errors, res.Retention
+	return summary, err
 }
 
 func collectSession(ref SessionRef, state *State, opts CollectOptions, summary *SummaryResult) (bool, error) {

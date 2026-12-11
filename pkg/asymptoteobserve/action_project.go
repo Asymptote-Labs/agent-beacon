@@ -178,6 +178,13 @@ type PhaseAssigner struct {
 }
 
 // NewPhaseAssigner is an assigner at the start of a log.
+func eventSessionKey(event Event) string {
+	if event.Session == nil {
+		return "session:"
+	}
+	return "session:" + jsonFieldString(event.Session.ID)
+}
+
 func NewPhaseAssigner() *PhaseAssigner {
 	return &PhaseAssigner{projector: NewPhaseProjector(newMemoryPhaseState()), index: map[string]int{}, named: map[string]int{}}
 }
@@ -194,7 +201,7 @@ func (a *PhaseAssigner) Add(event Event) (int, *PhaseView) {
 	if base == "" {
 		base = "report\x00" + place.ActionID
 		if place.Kind != "" {
-			base = "action\x00" + place.ActionID
+			base = "action\x00" + place.ActionID + "\x00" + eventSessionKey(event)
 		}
 	} else if _, ok := a.index[base]; !ok {
 		a.index[base] = a.phases

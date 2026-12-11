@@ -1,8 +1,6 @@
 package opencodesession
 
 import (
-	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -11,7 +9,6 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionwindow"
 )
 
 const StateVersion = 1
@@ -143,59 +140,24 @@ func CollectOnce(opts CollectOptions) (summary Summary, err error) {
 	if listErr != nil && len(refs) == 0 {
 		return summary, listErr
 	}
-	refs = sessionwindow.Recent(refs, opts.Since, func(r TraceRef) int64 { return r.UpdatedAtUnixMS })
-	summary.Traces = len(refs)
-	state, err := LoadStateFor(opts.StatePath, opts.Harness)
-	if err != nil {
-		return summary, err
-	}
-	defer func() {
-		if saveErr := state.SaveFor(opts.StatePath, opts.Harness); saveErr != nil && err == nil {
-			err = fmt.Errorf("save %s collector state: %w", collectLabel(opts.Harness), saveErr)
-		}
-	}()
-
-	var errs []error
-	if listErr != nil {
-		summary.Errors++
-		errs = append(errs, listErr)
-	}
-	saved := time.Now()
 	opts.guard = sessionsync.NewRetentionGuard(opts.Print, opts.Write)
-	var stopErr error
-	for _, ref := range refs {
-		if time.Since(saved) >= stateCheckpointInterval {
-			if err := state.SaveFor(opts.StatePath, opts.Harness); err == nil {
-				saved = time.Now()
-			}
-		}
-		changed, collectErr := collectTrace(store, ref, state, opts, &summary)
-		if sessionsync.Stopped(collectErr) {
-			// Not a failed session: this one and the rest are left for a later sync, with cursors
-			// that have not moved past anything that was not written.
-			if changed {
-				summary.TracesChanged++
-			}
-			stopErr = collectErr
-			errs = append(errs, collectErr)
-			break
-		}
-		if collectErr != nil {
-			summary.Errors++
-			errs = append(errs, fmt.Errorf("%s trace %s: %w", collectLabel(opts.Harness), ref.ID, collectErr))
-			continue
-		}
-		if changed {
-			summary.TracesChanged++
-		}
-	}
-	if rotatedOut := summary.Finish(opts.sink(), stopErr); rotatedOut != nil {
-		errs = append(errs, rotatedOut)
-	}
-	if len(errs) > 0 {
-		return summary, errors.Join(errs...)
-	}
-	return summary, nil
+	label := collectLabel(opts.Harness)
+	res, err := sessionsync.Sweep[TraceRef, State]{
+		State:      stateFileFor(opts.Harness),
+		StatePath:  opts.StatePath,
+		Since:      opts.Since,
+		Modified:   func(r TraceRef) int64 { return r.UpdatedAtUnixMS },
+		Label:      func(r TraceRef) string { return label + " trace " + r.ID },
+		Failed:     []error{listErr},
+		SweepEmpty: true,
+		Checkpoint: stateCheckpointInterval,
+		Collect: func(state *State, ref TraceRef) (bool, error) {
+			return collectTrace(store, ref, state, opts, &summary)
+		},
+		Sink: opts.sink(),
+	}.Run(refs)
+	summary.Traces, summary.TracesChanged, summary.Errors, summary.Retention = res.Listed, res.Changed, res.Errors, res.Retention
+	return summary, err
 }
 
 // collectTrace writes whatever this trace still owes the runtime log.

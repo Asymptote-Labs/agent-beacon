@@ -302,8 +302,8 @@ func TestRunPostToolEmitsCursorMCPFailureResponseFields(t *testing.T) {
 	if severity := event["severity"]; severity != "high" {
 		t.Fatalf("severity = %q, want high", severity)
 	}
-	if tool := event["tool"].(map[string]interface{}); tool["failure_type"] != "tool_error" {
-		t.Fatalf("tool = %#v, want failure_type tool_error", tool)
+	if tool := event["raw"].(map[string]interface{})["tool"].(map[string]interface{}); tool["failure_type"] != "tool_error" {
+		t.Fatalf("raw.tool = %#v, want failure_type tool_error", tool)
 	}
 	errorFields := event["error"].(map[string]interface{})
 	if got := errorFields["type"]; got != "tool_error" {
@@ -491,8 +491,8 @@ func TestRunPostToolEmitsDevinDesktopFileModifiedEvent(t *testing.T) {
 		t.Fatalf("harness = %q, want devin-desktop", harness)
 	}
 	session := event["session"].(map[string]interface{})
-	if session["id"] != "cascade-session" || session["execution_id"] != "cascade-turn" {
-		t.Fatalf("session = %#v, want Cascade trajectory and execution IDs", session)
+	if session["id"] != "cascade-session" || leaf(event, "raw", "session", "execution_id") != "cascade-turn" {
+		t.Fatalf("session = %#v, raw = %#v, want Cascade trajectory and execution IDs", session, event["raw"])
 	}
 	file := event["file"].(map[string]interface{})
 	if file["path"] != "/repo/main.go" {
@@ -560,9 +560,9 @@ func TestRunPostToolEmitsDevinDesktopCascadeObservedEvents(t *testing.T) {
 			if _, ok := event[tt.wantField]; !ok {
 				t.Fatalf("event missing %q field: %#v", tt.wantField, event)
 			}
-			tool := event["tool"].(map[string]interface{})
+			tool := event["raw"].(map[string]interface{})["tool"].(map[string]interface{})
 			if tool["execution_id"] != "cascade-turn" || tool["action"] != tt.actionName {
-				t.Fatalf("tool = %#v, want Cascade action and execution IDs", tool)
+				t.Fatalf("raw.tool = %#v, want Cascade action and execution IDs", tool)
 			}
 		})
 	}

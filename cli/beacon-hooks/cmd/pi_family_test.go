@@ -1,7 +1,7 @@
 package cmd
 
 import (
-	"reflect"
+	"encoding/json"
 	"testing"
 
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -14,20 +14,24 @@ var piFamilyRuntimes = []piFamily{piRuntime, ompRuntime}
 
 func piFamilyToolCallID(t *testing.T, event normalizedEvent) string {
 	t.Helper()
-	genAI, ok := event.fields["gen_ai"].(map[string]interface{})
-	if !ok {
-		return ""
+	if ev := event.event; ev != nil && ev.GenAI != nil && ev.GenAI.Tool != nil && ev.GenAI.Tool.Call != nil {
+		return ev.GenAI.Tool.Call.ID
 	}
-	tool, ok := genAI["tool"].(map[string]interface{})
-	if !ok {
-		return ""
+	return ""
+}
+
+// encodedAs reports whether got and want encode to the same JSON: what a written line would hold.
+func encodedAs(t *testing.T, got, want interface{}) bool {
+	t.Helper()
+	gotJSON, err := json.Marshal(got)
+	if err != nil {
+		t.Fatal(err)
 	}
-	call, ok := tool["call"].(map[string]interface{})
-	if !ok {
-		return ""
+	wantJSON, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
 	}
-	id, _ := call["id"].(string)
-	return id
+	return string(gotJSON) == string(wantJSON)
 }
 
 // The join key. Both halves of a tool call carry the runtime's own `toolCallId`, and it is the only
@@ -66,20 +70,20 @@ func TestOmpContextEventMapsSkillListingAsSystemContext(t *testing.T) {
 	if len(events) != 1 || events[0].action != "session.context" || events[0].category != "session" {
 		t.Fatalf("events = %+v, want one session.context", events)
 	}
-	want := asymptoteobserve.ParseSkillListing(asymptoteobserve.SystemContextSourceSystemPrompt, listing, nil).Fields(asymptoteobserve.DefaultStringLimit)
-	genAI, _ := events[0].fields["gen_ai"].(map[string]interface{})
-	if !reflect.DeepEqual(genAI, want["gen_ai"]) {
-		t.Fatalf("gen_ai = %#v, want only the listing's system_instructions, one part per skill", genAI)
+	want := &asymptoteobserve.Event{}
+	asymptoteobserve.ParseSkillListing(asymptoteobserve.SystemContextSourceSystemPrompt, listing, nil).Apply(want, asymptoteobserve.DefaultStringLimit)
+	got := events[0].event
+	if !encodedAs(t, got.GenAI, want.GenAI) {
+		t.Fatalf("gen_ai = %#v, want only the listing's system_instructions, one part per skill", got.GenAI)
 	}
-	if !reflect.DeepEqual(events[0].fields["system_context"], want["system_context"]) || !reflect.DeepEqual(events[0].fields["content"], want["content"]) {
-		t.Fatalf("system_context = %#v content = %#v, want the shared builder's", events[0].fields["system_context"], events[0].fields["content"])
+	if !encodedAs(t, got.SystemContext, want.SystemContext) || !encodedAs(t, got.Content, want.Content) {
+		t.Fatalf("system_context = %#v content = %#v, want the shared builder's", got.SystemContext, got.Content)
 	}
-	if _, ok := events[0].fields["prompt"]; ok {
-		t.Fatalf("session context was mislabeled as operator prompt: %#v", events[0].fields["prompt"])
+	if got.Prompt != nil {
+		t.Fatalf("session context was mislabeled as operator prompt: %#v", got.Prompt)
 	}
-	raw, _ := events[0].fields["raw"].(map[string]interface{})
-	if !reflect.DeepEqual(raw, map[string]interface{}{"omp": map[string]interface{}{"type": "context"}}) {
-		t.Fatalf("raw = %#v, want event-type metadata without a copy of the listing", raw)
+	if !encodedAs(t, got.Raw, map[string]interface{}{"omp": map[string]interface{}{"type": "context"}}) {
+		t.Fatalf("raw = %#v, want event-type metadata without a copy of the listing", got.Raw)
 	}
 }
 
@@ -96,11 +100,10 @@ func TestOmpContextEventMapsSkillListingAndMCPRoutesApart(t *testing.T) {
 	if len(events) != 2 || events[0].action != "session.context" || events[1].action != "mcp.tool_listed" {
 		t.Fatalf("events = %+v, want session.context then mcp.tool_listed", events)
 	}
-	if _, ok := events[1].fields["system_context"]; ok {
-		t.Fatalf("route listing inherited the skill listing's system_context: %#v", events[1].fields)
+	if events[1].event.SystemContext != nil {
+		t.Fatalf("route listing inherited the skill listing's system_context: %#v", events[1].event.SystemContext)
 	}
-	genAI, _ := events[1].fields["gen_ai"].(map[string]interface{})
-	if _, ok := genAI["system_instructions"]; ok {
+	if genAI := events[1].event.GenAI; genAI != nil && genAI.SystemInstructions != nil {
 		t.Fatalf("route listing inherited the skill listing's system_instructions: %#v", genAI)
 	}
 }
@@ -143,7 +146,7 @@ func TestPiFamilyToolCallIDSurvivesOntoFileAndCommandActions(t *testing.T) {
 
 // Only an event that describes a tool action takes a join key. A session lifecycle payload or a
 // prompt that happened to echo an ID is not a tool call, and giving it the join key of one would
-// join it to work it did not do -- the invariant applyToolCallID exists to keep.
+// join it to work it did not do -- the invariant setToolCallID exists to keep.
 func TestPiFamilyNonToolEventsTakeNoToolCallID(t *testing.T) {
 	for _, runtime := range piFamilyRuntimes {
 		for _, payload := range []map[string]interface{}{

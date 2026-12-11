@@ -433,8 +433,8 @@ func TestRunPromptSubmitEmitsDevinDesktopPromptWithDesktopHarness(t *testing.T) 
 		t.Fatalf("harness = %q, want devin-desktop", harness)
 	}
 	session := event["session"].(map[string]interface{})
-	if session["id"] != "cascade-session" || session["execution_id"] != "cascade-turn" {
-		t.Fatalf("session = %#v, want Cascade trajectory and execution IDs", session)
+	if session["id"] != "cascade-session" || leaf(event, "raw", "session", "execution_id") != "cascade-turn" {
+		t.Fatalf("session = %#v, raw = %#v, want Cascade trajectory and execution IDs", session, event["raw"])
 	}
 	if got := event["repository"]; got != "/repo" {
 		t.Fatalf("repository = %q, want Cascade workspace path", got)

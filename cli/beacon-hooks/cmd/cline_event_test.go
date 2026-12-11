@@ -197,7 +197,7 @@ func TestClineEventWriteToFileRecordsDiff(t *testing.T) {
 	if got := file["path"]; got != "/Users/example/projects/beacon-demo/src/health.ts" {
 		t.Errorf("file.path = %q, want the resolved workspace path", got)
 	}
-	// write_to_file creates a file. diffFields records every diff as a modification, so a create
+	// write_to_file creates a file. setDiff records every diff as a modification, so a create
 	// that came back as "modify" would mean the operation was overwritten by the diff builder.
 	if got := file["operation"]; got != "create" {
 		t.Errorf("file.operation = %q, want create", got)
@@ -211,8 +211,8 @@ func TestClineEventWriteToFileRecordsDiff(t *testing.T) {
 	if !strings.Contains(diff, "+++ b/health.ts") || !strings.Contains(diff, "+export const health") {
 		t.Errorf("diff does not describe the written file: %q", diff)
 	}
-	if got := nested(t, event, "tool")["duration_ms"]; got != float64(34) {
-		t.Errorf("tool.duration_ms = %v, want 34", got)
+	if got := nested(t, event, "raw", "tool")["duration_ms"]; got != float64(34) {
+		t.Errorf("raw.tool.duration_ms = %v, want 34", got)
 	}
 }
 
@@ -575,8 +575,8 @@ func TestClineEventTaskCancelIsAnEndNotAnError(t *testing.T) {
 	}
 	// The reason field is what lets a rollup separate cancels from completions without parsing the
 	// message text.
-	if got := nested(t, event, "session")["cancel_reason"]; got != "cancelled" {
-		t.Errorf("session.cancel_reason = %v, want cancelled", got)
+	if got := nested(t, event, "raw", "session")["cancel_reason"]; got != "cancelled" {
+		t.Errorf("raw.session.cancel_reason = %v, want cancelled", got)
 	}
 	// A cancelled task still reports what it spent.
 	if got := nested(t, event, "gen_ai", "usage")["input_tokens"]; got != float64(40) {
@@ -728,13 +728,15 @@ func TestClineEventAfterRunHonorsTheRunOutcome(t *testing.T) {
 				t.Errorf("severity = %q, want %q", got, tc.wantSeverity)
 			}
 			if tc.wantCancel == "" {
-				if session, ok := event["session"].(map[string]interface{}); ok {
-					if reason, ok := session["cancel_reason"]; ok {
-						t.Errorf("cancel_reason = %v, want none", reason)
+				if raw, ok := event["raw"].(map[string]interface{}); ok {
+					if session, ok := raw["session"].(map[string]interface{}); ok {
+						if reason, ok := session["cancel_reason"]; ok {
+							t.Errorf("cancel_reason = %v, want none", reason)
+						}
 					}
 				}
-			} else if got := nested(t, event, "session")["cancel_reason"]; got != tc.wantCancel {
-				t.Errorf("session.cancel_reason = %v, want %q", got, tc.wantCancel)
+			} else if got := nested(t, event, "raw", "session")["cancel_reason"]; got != tc.wantCancel {
+				t.Errorf("raw.session.cancel_reason = %v, want %q", got, tc.wantCancel)
 			}
 			if tc.wantErrType == "" {
 				if _, ok := event["error"]; ok {

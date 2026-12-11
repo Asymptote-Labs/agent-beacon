@@ -58,29 +58,29 @@ func supportedAmpEventTypes() []string {
 // Beacon's plugin always allows. A tool the operator refused arrives as a cancelled tool.result,
 // which is recorded as what it is -- a call that did not run -- and not as a denial nobody saw.
 func ampEndpointEvents(input map[string]interface{}, sessionID string) []normalizedEvent {
-	fields := ampBaseFields(input, sessionID)
+	event := ampBaseEvent(input, sessionID)
 	switch getFirstStr(input, "type") {
 	case "session.start":
 		// Amp fires this when a thread session starts: a new thread's first message, or opening or
 		// switching to an existing thread. It has no session-end counterpart, so none is invented.
-		return ampOne("session.started", "session", "info", "session started", fields)
+		return ampOne("session.started", "session", "info", "session started", event)
 
 	case "agent.start":
 		prompt := getFirstStr(input, "message")
 		if prompt == "" {
 			return nil
 		}
-		setPromptFields(fields, prompt)
-		applyPromptID(fields, input, ampPlatform)
+		setPrompt(event, prompt)
+		setPromptID(event, input, ampPlatform)
 		if workflow := getFirstStr(input, "changesWorkflow"); workflow != "" {
 			// Ship and Push to Branch start a turn with a prompt the client wrote, not the operator.
-			fields["raw"] = mergeNested(fields["raw"], map[string]interface{}{"amp_changes_workflow": workflow})
+			addRaw(event, map[string]interface{}{"amp_changes_workflow": workflow})
 		}
 		events := []normalizedEvent{{
 			action: "prompt.submitted", category: "prompt", severity: "info",
-			message: "Prompt submitted to Amp", fields: fields,
+			message: "Prompt submitted to Amp", event: event,
 		}}
-		if link, ok := handoffLinkEvent(fields, prompt); ok {
+		if link, ok := handoffLinkEvent(event, prompt); ok {
 			events = append(events, link)
 		}
 		return events
@@ -88,35 +88,33 @@ func ampEndpointEvents(input map[string]interface{}, sessionID string) []normali
 	case "tool.call":
 		name := getFirstStr(input, "tool")
 		toolInput := firstMap(input, "input")
-		mergeMap(fields, toolFieldsWithResponse(name, toolInput, nil))
-		applyToolCallID(fields, input, ampPlatform)
-		return ampOne("tool.invoked", "tool", "info", "tool invoked", fields)
+		overlayEvent(event, toolEventWithResponse(name, toolInput, nil))
+		setToolCallID(event, input, ampPlatform)
+		return ampOne("tool.invoked", "tool", "info", "tool invoked", event)
 
 	case "tool.result":
-		return ampToolResultEvents(input, fields)
+		return ampToolResultEvents(input, event)
 
 	case "agent.end":
-		return ampAgentEndEvents(input, fields)
+		return ampAgentEndEvents(input, event)
 	}
 	return nil
 }
-
-func ampOne(action, category, severity, messageSuffix string, fields map[string]interface{}) []normalizedEvent {
-	return []normalizedEvent{{action: action, category: category, severity: severity, message: "Amp " + messageSuffix, fields: fields}}
+func ampOne(action, category, severity, messageSuffix string, event *asymptoteobserve.Event) []normalizedEvent {
+	return []normalizedEvent{{action: action, category: category, severity: severity, message: "Amp " + messageSuffix, event: event}}
 }
-
-func ampBaseFields(input map[string]interface{}, sessionID string) map[string]interface{} {
-	fields := sessionFieldsForPlatform(sessionID, input, ampPlatform)
-	applyWorkspaceFieldsForPlatform(fields, input, "", ampPlatform)
+func ampBaseEvent(input map[string]interface{}, sessionID string) *asymptoteobserve.Event {
+	event := sessionEventForPlatform(sessionID, input, ampPlatform)
+	setWorkspace(event, input, "", ampPlatform)
 	raw := input
 	if getFirstStr(input, "type") == "agent.end" {
 		// The summarized messages are recorded as events of their own; keeping them under raw too
 		// would store every reply twice.
 		raw = map[string]interface{}{"type": "agent.end", "status": input["status"], "promptId": input["promptId"]}
 	}
-	fields["raw"] = map[string]interface{}{ampPlatform: raw}
-	applyPromptID(fields, input, ampPlatform)
-	return fields
+	event.Raw = map[string]interface{}{ampPlatform: raw}
+	setPromptID(event, input, ampPlatform)
+	return event
 }
 
 // ampToolKind is what one of Amp's built-in tools does, by its exact name. Names come from the
@@ -180,35 +178,35 @@ func ampFileOperation(toolName string) (string, bool) {
 	return "", true
 }
 
-func ampToolResultEvents(input, fields map[string]interface{}) []normalizedEvent {
+func ampToolResultEvents(input map[string]interface{}, event *asymptoteobserve.Event) []normalizedEvent {
 	name := getFirstStr(input, "tool")
 	toolInput := firstMap(input, "input")
 	output := input["output"]
 	response := ampToolResponse(output)
-	mergeMap(fields, toolFieldsWithResponse(name, toolInput, response))
-	applyToolCallID(fields, input, ampPlatform)
+	overlayEvent(event, toolEventWithResponse(name, toolInput, response))
+	setToolCallID(event, input, ampPlatform)
 	kind, _ := ampToolKindFor(name)
 
 	if kind == ampKindShell {
-		ampApplyShellResult(fields, output)
+		ampApplyShellResult(event, output)
 	}
 
 	switch getFirstStr(input, "status") {
 	case "error":
 		// Output and exit code are kept: a failing command's own output is what an investigation of
 		// it reads. No diff, because a write that failed did not land.
-		fields["error"] = map[string]interface{}{"type": "tool_error"}
-		applyIngestedToolResult(fields, "tool.failed", name, response)
-		return ampOne("tool.failed", "tool", "high", "tool failed", fields)
+		event.Error = &asymptoteobserve.ErrorInfo{Type: "tool_error"}
+		applyIngestedToolResult(event, "tool.failed", name, response)
+		return ampOne("tool.failed", "tool", "high", "tool failed", event)
 	case "cancelled":
 		// Cancelled covers both a turn the operator stopped and a call the operator refused; Amp's
 		// plugin API does not say which, so neither is claimed.
-		fields["error"] = map[string]interface{}{"type": "tool_cancelled"}
-		return ampOne("tool.failed", "tool", "info", "tool cancelled", fields)
+		event.Error = &asymptoteobserve.ErrorInfo{Type: "tool_cancelled"}
+		return ampOne("tool.failed", "tool", "info", "tool cancelled", event)
 	}
 
 	if kind == ampKindPatch {
-		if edits := ampApplyPatchEvents(toolInput, fields); len(edits) > 0 {
+		if edits := ampApplyPatchEvents(toolInput, event); len(edits) > 0 {
 			return edits
 		}
 	}
@@ -222,32 +220,25 @@ func ampToolResultEvents(input, fields map[string]interface{}) []normalizedEvent
 	case kind == ampKindCreate || kind == ampKindModify || kind == ampKindDelete || kind == ampKindPatch:
 		action, category = "file.modified", "file"
 		if kind == ampKindCreate || kind == ampKindModify {
-			if diff := hookdiff.FromToolResponse(name, toolInput, nil); diff != "" {
-				if file, ok := fields["file"].(map[string]interface{}); ok {
-					fields["content"] = retainedDiffFields(file, diff)
-				}
+			if diff := hookdiff.FromToolResponse(name, toolInput, nil); diff != "" && event.File != nil {
+				retainDiff(event, event.File, diff)
 			}
 		}
 	default:
-		if _, ok := fields["mcp"]; ok {
+		if event.MCP != nil {
 			action, category = "mcp.tool_invoked", "mcp"
 		}
 	}
 	// A file action with no file, or a command action with no command, is not that action.
-	if category == "file" {
-		if _, ok := fields["file"]; !ok {
-			action, category = "tool.completed", "tool"
-		}
+	if category == "file" && event.File == nil {
+		action, category = "tool.completed", "tool"
 	}
-	if category == "command" {
-		if _, ok := fields["command"]; !ok {
-			action, category = "tool.completed", "tool"
-		}
+	if category == "command" && event.Command == nil {
+		action, category = "tool.completed", "tool"
 	}
-	applyIngestedToolResult(fields, action, name, response)
-	return ampOne(action, category, "info", ampMessageSuffix(action), fields)
+	applyIngestedToolResult(event, action, name, response)
+	return ampOne(action, category, "info", ampMessageSuffix(action), event)
 }
-
 func ampMessageSuffix(action string) string {
 	switch action {
 	case "command.executed":
@@ -287,11 +278,11 @@ func ampToolResponse(output interface{}) map[string]interface{} {
 // reports one. The output shape is not documented, so this reads the plain string Amp gives the
 // model, or an object's output/stdout (with stderr appended), and an exitCode/exit_code that is a
 // whole number. No exit code is ever assumed: a missing one is not exit 0.
-func ampApplyShellResult(fields map[string]interface{}, output interface{}) {
-	command := mutableChild(fields["command"])
-	if len(command) == 0 {
+func ampApplyShellResult(event *asymptoteobserve.Event, output interface{}) {
+	if event.Command == nil {
 		return
 	}
+	command := *event.Command
 	text := ""
 	switch typed := output.(type) {
 	case string:
@@ -305,17 +296,16 @@ func ampApplyShellResult(fields map[string]interface{}, output interface{}) {
 			text += stderr
 		}
 		if code, ok := ampExitCode(typed); ok {
-			command["exit_code"] = code
+			command.ExitCode = &code
 		}
 	case []interface{}:
 		text = asymptoteobserve.ToolResultPlainText(typed)
 	}
 	if text != "" {
-		command["output"] = text
+		command.Output = text
 	}
-	fields["command"] = command
+	event.Command = &command
 }
-
 func ampExitCode(m map[string]interface{}) (int, bool) {
 	for _, key := range []string{"exitCode", "exit_code"} {
 		if value, ok := jsonFloat(m[key]); ok && value == float64(int(value)) {
@@ -328,16 +318,14 @@ func ampExitCode(m map[string]interface{}) (int, bool) {
 // ampApplyPatchEvents records an apply_patch call as one file event per file it touches, each with
 // that file's own diff. Amp's patch text is the `*** Begin Patch` format: Add, Update (optionally
 // with Move to) and Delete sections.
-func ampApplyPatchEvents(toolInput, fields map[string]interface{}) []normalizedEvent {
+func ampApplyPatchEvents(toolInput map[string]interface{}, event *asymptoteobserve.Event) []normalizedEvent {
 	patch := firstToolString(toolInput, "patchText", "patch", "input")
 	if patch == "" {
 		return nil
 	}
 	cwd := ""
-	if session, ok := fields["session"].(map[string]interface{}); ok {
-		if dir, _ := session["working_directory"].(string); dir != "" {
-			cwd = dir
-		}
+	if event.Session != nil {
+		cwd = event.Session.WorkingDirectory
 	}
 	var events []normalizedEvent
 	for _, section := range ampSplitPatch(patch) {
@@ -351,21 +339,26 @@ func ampApplyPatchEvents(toolInput, fields map[string]interface{}) []normalizedE
 		if !filepath.IsAbs(path) && cwd != "" {
 			path = filepath.Join(cwd, path)
 		}
-		edit := cloneFields(fields)
-		delete(edit, "content")
-		file := map[string]interface{}{
-			"path":      path,
-			"operation": section.operation,
-			"language":  strings.TrimPrefix(filepath.Ext(path), "."),
+		edit := cloneEvent(event)
+		edit.Content = nil
+		file := &asymptoteobserve.FileInfo{
+			Path:      path,
+			Operation: section.operation,
+			Language:  strings.TrimPrefix(filepath.Ext(path), "."),
 		}
-		edit["file"] = file
-		edit["tool"] = mergeNested(edit["tool"], map[string]interface{}{"path": path})
+		edit.File = file
+		tool := asymptoteobserve.ToolInfo{}
+		if edit.Tool != nil {
+			tool = *edit.Tool
+		}
+		tool.Path = path
+		edit.Tool = &tool
 		body := "*** Begin Patch\n" + section.text + "\n*** End Patch"
 		if diff := hookdiff.FromToolResponse("apply_patch", map[string]interface{}{"input": body, "file_path": path}, nil); diff != "" {
-			edit["content"] = retainedDiffFields(file, diff)
+			retainDiff(edit, file, diff)
 		}
 		if section.moveTo != "" {
-			edit["raw"] = mergeNested(edit["raw"], map[string]interface{}{"amp_moved_from": section.path})
+			addRaw(edit, map[string]interface{}{"amp_moved_from": section.path})
 		}
 		events = append(events, ampOne("file.modified", "file", "info", "file modified", edit)...)
 	}
@@ -425,7 +418,7 @@ func ampPatchHeader(line string) (operation, path string, ok bool) {
 
 // ampAgentEndEvents records the end of a turn: each assistant message's reasoning and token usage,
 // the turn's final reply, and the turn end itself with Amp's own status word.
-func ampAgentEndEvents(input, fields map[string]interface{}) []normalizedEvent {
+func ampAgentEndEvents(input map[string]interface{}, event *asymptoteobserve.Event) []normalizedEvent {
 	messages, _ := input["assistant"].([]interface{})
 	var events []normalizedEvent
 	reply := ""
@@ -434,49 +427,42 @@ func ampAgentEndEvents(input, fields map[string]interface{}) []normalizedEvent {
 		if !ok {
 			continue
 		}
-		perMessage := cloneFields(fields)
+		perMessage := cloneEvent(event)
 		if id := ampMessageID(message["id"]); id != "" {
 			// Two messages of one turn can report identical usage; their ids keep the events apart.
-			perMessage["raw"] = mergeNested(perMessage["raw"], map[string]interface{}{"amp_message_id": id})
+			addRaw(perMessage, map[string]interface{}{"amp_message_id": id})
 		}
 		usageInfo := firstMap(message, "usage")
 		if model := getFirstStr(usageInfo, "model"); model != "" {
-			perMessage["model"] = model
+			perMessage.Model = model
 		}
 		if reasoning := getFirstStr(message, "reasoning"); reasoning != "" {
-			reasoningFields := cloneFields(perMessage)
-			reasoningFields["gen_ai"] = mergeNested(reasoningFields["gen_ai"], map[string]interface{}{
-				"output": map[string]interface{}{"messages": []interface{}{map[string]interface{}{
-					"role":  "assistant",
-					"parts": []interface{}{map[string]interface{}{"type": "reasoning", "content": reasoning}},
-				}}},
-			})
-			reasoningFields["content"] = retainedContentFields(reasoning)
-			events = append(events, ampOne("agent.reasoning", "reasoning", "info", "agent reasoning", reasoningFields)...)
+			reasoningEvent := cloneEvent(perMessage)
+			setOutput(reasoningEvent, asymptoteobserve.ReasoningOutputMessages(reasoning), reasoning)
+			events = append(events, ampOne("agent.reasoning", "reasoning", "info", "agent reasoning", reasoningEvent)...)
 		}
-		if usage := ampUsage(usageInfo); len(usage) > 0 {
-			usageFields := cloneFields(perMessage)
-			usageFields["gen_ai"] = mergeNested(usageFields["gen_ai"], map[string]interface{}{"usage": usage})
-			events = append(events, ampOne("token.usage", "metric", "info", "token usage", usageFields)...)
+		if usage := ampUsage(usageInfo); usage != nil {
+			usageEvent := cloneEvent(perMessage)
+			genAIOf(usageEvent).Usage = usage
+			events = append(events, ampOne("token.usage", "metric", "info", "token usage", usageEvent)...)
 		}
 		if text := getFirstStr(message, "text"); strings.TrimSpace(text) != "" {
 			reply = text
 		}
 	}
-	if event := assistantMessageEvent(cloneFields(fields), reply); event.action != "" {
-		events = append(events, event)
+	if message := assistantMessageEvent(cloneEvent(event), reply); message.action != "" {
+		events = append(events, message)
 	}
-	end := cloneFields(fields)
+	end := cloneEvent(event)
 	if status := strings.TrimSpace(getFirstStr(input, "status")); status != "" {
-		end["turn"] = map[string]interface{}{"status": status}
+		end.Turn = &asymptoteobserve.TurnInfo{Status: status}
 	}
 	events = append(events, normalizedEvent{
 		action: "tool.completed", category: "tool", severity: "info",
-		message: "Agent response completed", fields: end,
+		message: "Agent response completed", event: end,
 	})
 	return events
 }
-
 func ampMessageID(value interface{}) string {
 	switch typed := value.(type) {
 	case string:
@@ -493,25 +479,29 @@ func ampMessageID(value interface{}) string {
 // Anthropic's API does -- inputTokens, outputTokens, cacheCreationInputTokens and
 // cacheReadInputTokens -- and, as there, the cache counts are disjoint from inputTokens. A null
 // cache count means the provider reported none and is left absent rather than written as zero.
-func ampUsage(usage map[string]interface{}) map[string]interface{} {
+func ampUsage(usage map[string]interface{}) *asymptoteobserve.GenAIUsageInfo {
 	if usage == nil {
 		return nil
 	}
 	sources := []map[string]interface{}{usage}
-	out := map[string]interface{}{}
+	count := func(value int) *int64 {
+		v := int64(value)
+		return &v
+	}
+	out := &asymptoteobserve.GenAIUsageInfo{}
 	if value, ok := firstToolIntAcross(sources, "inputTokens"); ok {
-		out["input_tokens"] = value
+		out.InputTokens = count(value)
 	}
 	if value, ok := firstToolIntAcross(sources, "outputTokens"); ok {
-		out["output_tokens"] = value
+		out.OutputTokens = count(value)
 	}
 	if value, ok := firstToolIntAcross(sources, "cacheReadInputTokens"); ok {
-		out["cache_read"] = map[string]interface{}{"input_tokens": value}
+		out.CacheRead = &asymptoteobserve.GenAIUsageCacheReadInfo{InputTokens: count(value)}
 	}
 	if value, ok := firstToolIntAcross(sources, "cacheCreationInputTokens"); ok {
-		out["cache_creation"] = map[string]interface{}{"input_tokens": value}
+		out.CacheCreation = &asymptoteobserve.GenAIUsageCacheCreationInfo{InputTokens: count(value)}
 	}
-	if len(out) == 0 {
+	if *out == (asymptoteobserve.GenAIUsageInfo{}) {
 		return nil
 	}
 	return out

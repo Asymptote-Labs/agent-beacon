@@ -24,6 +24,12 @@ func TestSanitizeEventTypedFields(t *testing.T) {
 		"empty": []any{}, "nil": []any(nil), "bad": "x\xffy",
 	}
 	e := Event{
+		Error:         &ErrorInfo{Type: "api_key=abcdefgh12345678"},
+		JSONRPC:       &JSONRPCInfo{Request: &JSONRPCRequestInfo{ID: "token=abcdefgh12345678"}, Protocol: &JSONRPCProtocolInfo{Version: "2.0"}},
+		Network:       &NetworkInfo{Transport: "bearer abcdefgh12345678", Protocol: &NetworkProtocolInfo{Name: "http", Version: "1.1"}},
+		RPC:           &RPCInfo{Response: &RPCResponseInfo{StatusCode: "password=hunter2hunter2"}},
+		Server:        &ServerInfo{Address: "postgres://admin:secret12345678@db:5432"},
+		Turn:          &TurnInfo{Status: "error token=abcdefgh12345678"},
 		MCP:           &MCPInfo{Server: "notes\xff", Tool: "get"},
 		SystemContext: &SystemContextInfo{Kind: SystemContextSkillListing, Skills: []SkillRefInfo{}},
 		GenAI: &GenAIInfo{
@@ -39,6 +45,9 @@ func TestSanitizeEventTypedFields(t *testing.T) {
 	}
 	got := SanitizeEvent(e, 65536)
 
+	if got.Error.Type != "api_key=[REDACTED]" || got.JSONRPC.Request.ID != "token=[REDACTED]" || got.Network.Transport != "bearer [REDACTED]" || got.RPC.Response.StatusCode != "password=[REDACTED]" || got.Server.Address != "postgres://admin:[REDACTED]@db:5432" || got.Turn.Status != "error token=[REDACTED]" {
+		t.Errorf("protocol blocks not redacted: error=%q jsonrpc=%q network=%q rpc=%q server=%q turn=%q", got.Error.Type, got.JSONRPC.Request.ID, got.Network.Transport, got.RPC.Response.StatusCode, got.Server.Address, got.Turn.Status)
+	}
 	if got.MCP.Server != "notes\uFFFD" || got.MCP.Tool != "get" {
 		t.Errorf("mcp = %+v", got.MCP)
 	}
@@ -171,7 +180,7 @@ func TestSanitizeGenAIUnrepresentable(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			for _, got := range []*GenAIInfo{
 				SanitizeEvent(Event{GenAI: build()}, 65536).GenAI,
-				SanitizeGenAI(build(), PrivacyOptions{RedactSecrets: true, StringLimit: DefaultRawStringLimit}),
+				SanitizeGenAI(build(), true),
 			} {
 				data, err := json.Marshal(got)
 				if err != nil {
@@ -184,8 +193,8 @@ func TestSanitizeGenAIUnrepresentable(t *testing.T) {
 				if len(result) > DefaultStringLimit || len(result) <= DefaultRawStringLimit || !strings.HasSuffix(result, "...[truncated]") {
 					t.Errorf("result not cut to %d bytes: %d", DefaultStringLimit, len(result))
 				}
-				if path := got.Tool.Call.Arguments.(map[string]any)["path"].(string); len(path) > DefaultRawStringLimit {
-					t.Errorf("argument not cut: %d bytes", len(path))
+				if path := got.Tool.Call.Arguments.(map[string]any)["path"].(string); len(path) > DefaultStringLimit || len(path) <= DefaultRawStringLimit {
+					t.Errorf("argument not cut to %d bytes: %d", DefaultStringLimit, len(path))
 				}
 				if d := got.Tool.Description; len(d) > DefaultStringLimit || !strings.HasSuffix(d, "...[truncated]") {
 					t.Errorf("description not cut to %d bytes: %d", DefaultStringLimit, len(d))
@@ -193,7 +202,7 @@ func TestSanitizeGenAIUnrepresentable(t *testing.T) {
 				tc.check(t, got)
 			}
 			// With redaction off, as the collector can be configured, text is still cut.
-			got := SanitizeGenAI(build(), PrivacyOptions{StringLimit: DefaultRawStringLimit})
+			got := SanitizeGenAI(build(), false)
 			if result := got.Tool.Call.Result.(string); len(result) > DefaultStringLimit {
 				t.Errorf("result not cut with redaction off: %d bytes", len(result))
 			}
@@ -320,7 +329,7 @@ func TestFieldIsDecodedThenSanitized(t *testing.T) {
 		{RedactSecrets: true, StringLimit: 40},
 		{RedactSecrets: false, StringLimit: DefaultStringLimit},
 	} {
-		g := newGenericSanitizer(opts)
+		g := newGenericSanitizer(opts.RedactSecrets, opts.StringLimit)
 		for i, v := range values {
 			got, want := g.field(v), g.sanitizeDecoded(decodedField(v))
 			if !reflect.DeepEqual(got, want) {
@@ -405,17 +414,16 @@ func TestTypedConversionKeepsEveryField(t *testing.T) {
 	for _, v := range []any{&mcp, &context, &genAI, &run, &vcs} {
 		fill(reflect.ValueOf(v).Elem())
 	}
-	opts := PrivacyOptions{RedactSecrets: true, StringLimit: DefaultRawStringLimit}
-	if got := SanitizeMCP(&mcp, opts); !reflect.DeepEqual(*got, mcp) {
+	if got := SanitizeMCP(&mcp, true); !reflect.DeepEqual(*got, mcp) {
 		t.Errorf("mcp = %+v, want %+v", *got, mcp)
 	}
-	if got := sanitizeSystemContext(&context, opts); !reflect.DeepEqual(*got, context) {
+	if got := sanitizeSystemContext(&context, true); !reflect.DeepEqual(*got, context) {
 		t.Errorf("system context = %+v, want %+v", *got, context)
 	}
-	if got := SanitizeRun(&run, opts); !reflect.DeepEqual(*got, run) {
+	if got := SanitizeRun(&run, true); !reflect.DeepEqual(*got, run) {
 		t.Errorf("run = %+v, want %+v", *got, run)
 	}
-	if got := SanitizeVCS(&vcs, opts); !reflect.DeepEqual(*got, vcs) {
+	if got := SanitizeVCS(&vcs, true); !reflect.DeepEqual(*got, vcs) {
 		t.Errorf("vcs = %s\nwant %s", mustJSON(t, got), mustJSON(t, vcs))
 	}
 	want := genAI
@@ -424,7 +432,7 @@ func TestTypedConversionKeepsEveryField(t *testing.T) {
 	call := *tool.Call
 	call.ResultText, call.ArgumentsText = "", ""
 	tool.Call, want.Tool = &call, &tool
-	if got := SanitizeGenAI(&genAI, opts); !reflect.DeepEqual(*got, want) {
+	if got := SanitizeGenAI(&genAI, true); !reflect.DeepEqual(*got, want) {
 		t.Errorf("gen_ai = %s\nwant %s", mustJSON(t, got), mustJSON(t, want))
 	}
 }

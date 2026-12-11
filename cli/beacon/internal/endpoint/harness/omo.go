@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // DiscoverOmo reports whether Senpi (the standalone edition of oh-my-openagent) is present and
@@ -17,7 +18,7 @@ import (
 // is the TypeScript extension API, so what Beacon installs is one extension file, and what this
 // function reports is the state of that file.
 func DiscoverOmo() Harness {
-	h := Harness{Name: "omo_senpi", DisplayName: "Senpi", Capability: "plugin"}
+	h := known(asymptoteobserve.HarnessOMOSenpi, "plugin")
 	// The distributed command is `omo`. It is deliberately probed for over `senpi`: `senpi` is the
 	// upstream engine's own binary name, and a machine could have plain, un-OMO'd Senpi installed
 	// without oh-my-openagent at all -- reporting that as this harness would claim an install this

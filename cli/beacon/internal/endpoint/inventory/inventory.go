@@ -52,11 +52,6 @@ const (
 	ScopeSystem    = "system"
 	ScopeUnknown   = "unknown"
 
-	// fxRuntime is the runtime key inventory files fx's configuration under. It is the same
-	// canonical harness name the collector writes on every fx event, so an inventory row and a log
-	// line describe one runtime rather than two.
-	fxRuntime = "vercel_fx"
-
 	StatusOK          = "ok"
 	StatusPartial     = "partial"
 	StatusParseFailed = "parse_failed"
@@ -384,14 +379,14 @@ func candidates(home, wd string) []candidate {
 func claudeCandidates(home, wd string) []candidate {
 	items := []candidate{}
 	if state := claudesession.StateFile(home); state != "" {
-		items = append(items, candidate{runtime: "claude_code", path: state, scope: ScopeUser, format: formatJSON, kind: KindNativeConfig, volatile: true})
+		items = append(items, candidate{runtime: asymptoteobserve.HarnessClaudeCode, path: state, scope: ScopeUser, format: formatJSON, kind: KindNativeConfig, volatile: true})
 	}
 	if dir := claudesession.ConfigDir(home); dir != "" {
-		items = append(items, candidate{runtime: "claude_code", path: filepath.Join(dir, "settings.json"), scope: ScopeUser, format: formatJSON, kind: KindNativeConfig})
+		items = append(items, candidate{runtime: asymptoteobserve.HarnessClaudeCode, path: filepath.Join(dir, "settings.json"), scope: ScopeUser, format: formatJSON, kind: KindNativeConfig})
 	}
 	return append(items,
-		candidate{runtime: "claude_code", path: filepath.Join(wd, ".claude", "settings.json"), scope: ScopeProject, format: formatJSON, kind: KindNativeConfig},
-		candidate{runtime: "claude_code", path: "/Library/Application Support/ClaudeCode/managed-settings.json", scope: ScopeManaged, format: formatJSON, kind: KindManagedConfig},
+		candidate{runtime: asymptoteobserve.HarnessClaudeCode, path: filepath.Join(wd, ".claude", "settings.json"), scope: ScopeProject, format: formatJSON, kind: KindNativeConfig},
+		candidate{runtime: asymptoteobserve.HarnessClaudeCode, path: "/Library/Application Support/ClaudeCode/managed-settings.json", scope: ScopeManaged, format: formatJSON, kind: KindManagedConfig},
 	)
 }
 
@@ -402,33 +397,33 @@ func codexCandidates(home, wd string) []candidate {
 	items := []candidate{}
 	if dir, err := codexsession.HomeDir(home); err == nil {
 		items = append(items,
-			candidate{runtime: "codex_cli", path: filepath.Join(dir, "config.toml"), scope: ScopeUser, format: formatTOML, kind: KindNativeConfig},
-			candidate{runtime: "codex_cli", path: filepath.Join(dir, "hooks.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
+			candidate{runtime: asymptoteobserve.HarnessCodexCLI, path: filepath.Join(dir, "config.toml"), scope: ScopeUser, format: formatTOML, kind: KindNativeConfig},
+			candidate{runtime: asymptoteobserve.HarnessCodexCLI, path: filepath.Join(dir, "hooks.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
 		)
 	}
 	return append(items,
-		candidate{runtime: "codex_cli", path: filepath.Join(wd, ".codex", "config.toml"), scope: ScopeProject, format: formatTOML, kind: KindNativeConfig},
-		candidate{runtime: "codex_cli", path: filepath.Join(wd, ".codex", "hooks.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
+		candidate{runtime: asymptoteobserve.HarnessCodexCLI, path: filepath.Join(wd, ".codex", "config.toml"), scope: ScopeProject, format: formatTOML, kind: KindNativeConfig},
+		candidate{runtime: asymptoteobserve.HarnessCodexCLI, path: filepath.Join(wd, ".codex", "hooks.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
 	)
 }
 
 func cursorCandidates(home, wd string) []candidate {
 	return []candidate{
-		{runtime: "cursor", path: filepath.Join(home, ".cursor", "mcp.json"), scope: ScopeUser, format: formatJSON, kind: KindNativeConfig},
-		{runtime: "cursor", path: filepath.Join(wd, ".cursor", "mcp.json"), scope: ScopeProject, format: formatJSON, kind: KindNativeConfig},
-		{runtime: "cursor", path: filepath.Join(home, ".cursor", "hooks.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
-		{runtime: "cursor", path: filepath.Join(wd, ".cursor", "hooks.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
+		{runtime: asymptoteobserve.HarnessCursor, path: filepath.Join(home, ".cursor", "mcp.json"), scope: ScopeUser, format: formatJSON, kind: KindNativeConfig},
+		{runtime: asymptoteobserve.HarnessCursor, path: filepath.Join(wd, ".cursor", "mcp.json"), scope: ScopeProject, format: formatJSON, kind: KindNativeConfig},
+		{runtime: asymptoteobserve.HarnessCursor, path: filepath.Join(home, ".cursor", "hooks.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
+		{runtime: asymptoteobserve.HarnessCursor, path: filepath.Join(wd, ".cursor", "hooks.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
 	}
 }
 
 func geminiCandidates(home string) []candidate {
-	return []candidate{{runtime: "gemini_cli", path: harness.GeminiSettingsPath(home), scope: ScopeUser, format: formatJSON, kind: KindNativeConfig}}
+	return []candidate{{runtime: asymptoteobserve.HarnessGeminiCLI, path: harness.GeminiSettingsPath(home), scope: ScopeUser, format: formatJSON, kind: KindNativeConfig}}
 }
 
 func antigravityCandidates(home, wd string) []candidate {
 	return []candidate{
-		{runtime: "antigravity_cli", path: filepath.Join(home, ".gemini", "config", "hooks.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
-		{runtime: "antigravity_cli", path: filepath.Join(wd, ".agents", "hooks.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
+		{runtime: asymptoteobserve.HarnessAntigravityCLI, path: filepath.Join(home, ".gemini", "config", "hooks.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
+		{runtime: asymptoteobserve.HarnessAntigravityCLI, path: filepath.Join(wd, ".agents", "hooks.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
 	}
 }
 
@@ -443,14 +438,14 @@ func vscodeCandidates(home, wd string) []candidate {
 
 func factoryCandidates(home, wd string) []candidate {
 	return []candidate{
-		{runtime: "factory", path: shellProfilePath(home), scope: ScopeUser, format: formatMetadataOnly, kind: KindProfile},
-		{runtime: "factory", path: filepath.Join(home, ".factory", "settings.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
-		{runtime: "factory", path: filepath.Join(wd, ".factory", "settings.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
+		{runtime: asymptoteobserve.HarnessFactory, path: shellProfilePath(home), scope: ScopeUser, format: formatMetadataOnly, kind: KindProfile},
+		{runtime: asymptoteobserve.HarnessFactory, path: filepath.Join(home, ".factory", "settings.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
+		{runtime: asymptoteobserve.HarnessFactory, path: filepath.Join(wd, ".factory", "settings.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
 	}
 }
 
 func copilotCandidates(home string) []candidate {
-	return []candidate{{runtime: "copilot_cli", path: shellProfilePath(home), scope: ScopeUser, format: formatMetadataOnly, kind: KindProfile}}
+	return []candidate{{runtime: asymptoteobserve.HarnessCopilotCLI, path: shellProfilePath(home), scope: ScopeUser, format: formatMetadataOnly, kind: KindProfile}}
 }
 
 // opencodeCandidates resolves the user plugin through OPENCODE_CONFIG_DIR and XDG_CONFIG_HOME, as
@@ -458,9 +453,9 @@ func copilotCandidates(home string) []candidate {
 func opencodeCandidates(home, wd string) []candidate {
 	items := []candidate{}
 	if dir, err := hooks.OpenCodeConfigDir(home); err == nil {
-		items = append(items, candidate{runtime: "opencode", path: filepath.Join(dir, "plugins", "beacon.ts"), scope: ScopeUser, format: formatMetadataOnly, kind: KindPlugin})
+		items = append(items, candidate{runtime: asymptoteobserve.HarnessOpenCode, path: filepath.Join(dir, "plugins", "beacon.ts"), scope: ScopeUser, format: formatMetadataOnly, kind: KindPlugin})
 	}
-	return append(items, candidate{runtime: "opencode", path: filepath.Join(wd, ".opencode", "plugins", "beacon.ts"), scope: ScopeProject, format: formatMetadataOnly, kind: KindPlugin})
+	return append(items, candidate{runtime: asymptoteobserve.HarnessOpenCode, path: filepath.Join(wd, ".opencode", "plugins", "beacon.ts"), scope: ScopeProject, format: formatMetadataOnly, kind: KindPlugin})
 }
 
 // kiloCandidates resolves the user plugin through KILO_CONFIG_DIR and XDG_CONFIG_HOME, as
@@ -478,9 +473,9 @@ func kiloCandidates(home, wd string) []candidate {
 func clineCandidates(home, wd string) []candidate {
 	items := []candidate{}
 	if dir := clinesession.ClineDir(home); dir != "" {
-		items = append(items, candidate{runtime: "cline", path: filepath.Join(dir, "plugins", "beacon.ts"), scope: ScopeUser, format: formatMetadataOnly, kind: KindPlugin})
+		items = append(items, candidate{runtime: asymptoteobserve.HarnessCline, path: filepath.Join(dir, "plugins", "beacon.ts"), scope: ScopeUser, format: formatMetadataOnly, kind: KindPlugin})
 	}
-	return append(items, candidate{runtime: "cline", path: filepath.Join(wd, ".cline", "plugins", "beacon.ts"), scope: ScopeProject, format: formatMetadataOnly, kind: KindPlugin})
+	return append(items, candidate{runtime: asymptoteobserve.HarnessCline, path: filepath.Join(wd, ".cline", "plugins", "beacon.ts"), scope: ScopeProject, format: formatMetadataOnly, kind: KindPlugin})
 }
 
 // piCandidates covers both documented Pi extension locations.
@@ -495,7 +490,7 @@ func piCandidates(home, wd string) []candidate {
 	if home != "" {
 		if path, err := hooks.PiExtensionPathForHome(home); err == nil {
 			items = append(items, candidate{
-				runtime: "pi_cli",
+				runtime: asymptoteobserve.HarnessPiCLI,
 				path:    path,
 				scope:   ScopeUser, format: formatMetadataOnly, kind: KindPlugin,
 			})
@@ -503,7 +498,7 @@ func piCandidates(home, wd string) []candidate {
 	}
 	if wd != "" {
 		items = append(items, candidate{
-			runtime: "pi_cli",
+			runtime: asymptoteobserve.HarnessPiCLI,
 			path:    filepath.Join(wd, ".pi", "extensions", "beacon.ts"),
 			scope:   ScopeProject, format: formatMetadataOnly, kind: KindPlugin,
 		})
@@ -522,7 +517,7 @@ func ompCandidates(home, wd string) []candidate {
 	if home != "" {
 		if path, err := hooks.OmpExtensionPathForHome(home, hooks.LevelUser); err == nil {
 			items = append(items, candidate{
-				runtime: "omp",
+				runtime: asymptoteobserve.HarnessOMP,
 				path:    path,
 				scope:   ScopeUser, format: formatMetadataOnly, kind: KindPlugin,
 			})
@@ -530,7 +525,7 @@ func ompCandidates(home, wd string) []candidate {
 	}
 	if wd != "" {
 		items = append(items, candidate{
-			runtime: "omp",
+			runtime: asymptoteobserve.HarnessOMP,
 			path:    filepath.Join(wd, ".omp", "extensions", "beacon.ts"),
 			scope:   ScopeProject, format: formatMetadataOnly, kind: KindPlugin,
 		})
@@ -552,7 +547,7 @@ func openClawCandidates(home, wd string) []candidate {
 	if home != "" {
 		if path, err := hooks.OpenClawEntryPathForHome(home, hooks.LevelUser); err == nil {
 			items = append(items, candidate{
-				runtime: "openclaw_gateway",
+				runtime: asymptoteobserve.HarnessOpenClawGateway,
 				path:    path,
 				scope:   ScopeUser, format: formatMetadataOnly, kind: KindPlugin,
 			})
@@ -560,7 +555,7 @@ func openClawCandidates(home, wd string) []candidate {
 	}
 	if wd != "" {
 		items = append(items, candidate{
-			runtime: "openclaw_gateway",
+			runtime: asymptoteobserve.HarnessOpenClawGateway,
 			path:    filepath.Join(wd, ".openclaw", "extensions", "beacon-endpoint", "beacon.js"),
 			scope:   ScopeProject, format: formatMetadataOnly, kind: KindPlugin,
 		})
@@ -580,7 +575,7 @@ func primeCandidates(home, wd string) []candidate {
 	if home != "" {
 		if path, err := hooks.PrimeExtensionPathForHome(home, hooks.LevelUser); err == nil {
 			items = append(items, candidate{
-				runtime: "prime_agent",
+				runtime: asymptoteobserve.HarnessPrimeAgent,
 				path:    path,
 				scope:   ScopeUser, format: formatMetadataOnly, kind: KindPlugin,
 			})
@@ -588,7 +583,7 @@ func primeCandidates(home, wd string) []candidate {
 	}
 	if wd != "" {
 		items = append(items, candidate{
-			runtime: "prime_agent",
+			runtime: asymptoteobserve.HarnessPrimeAgent,
 			path:    filepath.Join(wd, ".prime", "agent", "extensions", "beacon.ts"),
 			scope:   ScopeProject, format: formatMetadataOnly, kind: KindPlugin,
 		})
@@ -608,7 +603,7 @@ func omoCandidates(home, wd string) []candidate {
 	if home != "" {
 		if path, err := hooks.OmoExtensionPathForHome(home, hooks.LevelUser); err == nil {
 			items = append(items, candidate{
-				runtime: "omo_senpi",
+				runtime: asymptoteobserve.HarnessOMOSenpi,
 				path:    path,
 				scope:   ScopeUser, format: formatMetadataOnly, kind: KindPlugin,
 			})
@@ -616,7 +611,7 @@ func omoCandidates(home, wd string) []candidate {
 	}
 	if wd != "" {
 		items = append(items, candidate{
-			runtime: "omo_senpi",
+			runtime: asymptoteobserve.HarnessOMOSenpi,
 			path:    filepath.Join(wd, ".omo", "agent", "extensions", "beacon.ts"),
 			scope:   ScopeProject, format: formatMetadataOnly, kind: KindPlugin,
 		})
@@ -630,11 +625,11 @@ func ampCandidates(home, wd string) []candidate {
 	items := []candidate{}
 	if home != "" {
 		if path, err := hooks.AmpPluginPathForHome(home, hooks.LevelUser); err == nil {
-			items = append(items, candidate{runtime: "amp", path: path, scope: ScopeUser, format: formatMetadataOnly, kind: KindPlugin})
+			items = append(items, candidate{runtime: asymptoteobserve.HarnessAmp, path: path, scope: ScopeUser, format: formatMetadataOnly, kind: KindPlugin})
 		}
 	}
 	if wd != "" {
-		items = append(items, candidate{runtime: "amp", path: filepath.Join(wd, ".amp", "plugins", "beacon.ts"), scope: ScopeProject, format: formatMetadataOnly, kind: KindPlugin})
+		items = append(items, candidate{runtime: asymptoteobserve.HarnessAmp, path: filepath.Join(wd, ".amp", "plugins", "beacon.ts"), scope: ScopeProject, format: formatMetadataOnly, kind: KindPlugin})
 	}
 	return items
 }
@@ -646,15 +641,15 @@ func hermesCandidates(home string) []candidate {
 	if err != nil {
 		return nil
 	}
-	return []candidate{{runtime: "hermes", path: filepath.Join(dir, "config.yaml"), scope: ScopeUser, format: formatYAML, kind: KindNativeConfig}}
+	return []candidate{{runtime: asymptoteobserve.HarnessHermes, path: filepath.Join(dir, "config.yaml"), scope: ScopeUser, format: formatYAML, kind: KindNativeConfig}}
 }
 
 func devinCandidates(home, wd string) []candidate {
 	return []candidate{
-		{runtime: "devin-cli", path: filepath.Join(home, ".config", "devin", "config.json"), scope: ScopeUser, format: formatJSON, kind: KindNativeConfig},
-		{runtime: "devin-cli", path: filepath.Join(wd, ".devin", "hooks.v1.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
-		{runtime: "devin-desktop", path: filepath.Join(home, ".codeium", "windsurf", "hooks.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
-		{runtime: "devin-desktop", path: filepath.Join(wd, ".windsurf", "hooks.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
+		{runtime: asymptoteobserve.HarnessDevinCLI, path: filepath.Join(home, ".config", "devin", "config.json"), scope: ScopeUser, format: formatJSON, kind: KindNativeConfig},
+		{runtime: asymptoteobserve.HarnessDevinCLI, path: filepath.Join(wd, ".devin", "hooks.v1.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
+		{runtime: asymptoteobserve.HarnessDevinDesktop, path: filepath.Join(home, ".codeium", "windsurf", "hooks.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
+		{runtime: asymptoteobserve.HarnessDevinDesktop, path: filepath.Join(wd, ".windsurf", "hooks.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
 	}
 }
 
@@ -667,9 +662,9 @@ func devinCandidates(home, wd string) []candidate {
 func qwenCandidates(home, wd string) []candidate {
 	items := []candidate{}
 	if path, err := hooks.QwenSettingsPathForHome(hooks.LevelUser, home); err == nil {
-		items = append(items, candidate{runtime: "qwen_code", path: path, scope: ScopeUser, format: formatJSON, kind: KindHookConfig})
+		items = append(items, candidate{runtime: asymptoteobserve.HarnessQwenCode, path: path, scope: ScopeUser, format: formatJSON, kind: KindHookConfig})
 	}
-	return append(items, candidate{runtime: "qwen_code", path: filepath.Join(wd, ".qwen", "settings.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig})
+	return append(items, candidate{runtime: asymptoteobserve.HarnessQwenCode, path: filepath.Join(wd, ".qwen", "settings.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig})
 }
 
 // Muse Code is two files: the managed hooks file Beacon owns outright, and Muse's own settings.json,
@@ -687,8 +682,8 @@ func qwenCandidates(home, wd string) []candidate {
 func museCandidates(home string) []candidate {
 	dir := museConfigDir(home)
 	return []candidate{
-		{runtime: "muse_code", path: filepath.Join(dir, "beacon-endpoint-hooks.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
-		{runtime: "muse_code", path: filepath.Join(dir, "settings.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
+		{runtime: asymptoteobserve.HarnessMuseCode, path: filepath.Join(dir, "beacon-endpoint-hooks.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
+		{runtime: asymptoteobserve.HarnessMuseCode, path: filepath.Join(dir, "settings.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
 	}
 }
 
@@ -706,8 +701,8 @@ func museCandidates(home string) []candidate {
 // scanning the wrong directory reports "not installed" for a working install.
 func openHandsCandidates(home, wd string) []candidate {
 	return []candidate{
-		{runtime: "openhands", path: filepath.Join(openHandsUserDir(home), "hooks.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
-		{runtime: "openhands", path: filepath.Join(wd, ".openhands", "hooks.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
+		{runtime: asymptoteobserve.HarnessOpenHands, path: filepath.Join(openHandsUserDir(home), "hooks.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
+		{runtime: asymptoteobserve.HarnessOpenHands, path: filepath.Join(wd, ".openhands", "hooks.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
 	}
 }
 
@@ -726,8 +721,8 @@ func openHandsCandidates(home, wd string) []candidate {
 // directory reports "not installed" for a working install.
 func kiroCandidates(home, wd string) []candidate {
 	return []candidate{
-		{runtime: "kiro", path: filepath.Join(kiroUserDir(home), "hooks", "beacon-endpoint.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
-		{runtime: "kiro", path: filepath.Join(wd, ".kiro", "hooks", "beacon-endpoint.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
+		{runtime: asymptoteobserve.HarnessKiro, path: filepath.Join(kiroUserDir(home), "hooks", "beacon-endpoint.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
+		{runtime: asymptoteobserve.HarnessKiro, path: filepath.Join(wd, ".kiro", "hooks", "beacon-endpoint.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
 	}
 }
 
@@ -781,8 +776,8 @@ func gooseCandidates(home, wd string) []candidate {
 func dshCandidates(home string) []candidate {
 	dir := dshUserDir(home)
 	items := []candidate{
-		{runtime: "deepseek_harness", path: filepath.Join(dir, "beacon-endpoint-hooks.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
-		{runtime: "deepseek_harness", path: filepath.Join(dir, "cordis.patch.yml"), scope: ScopeUser, format: formatYAML, kind: KindHookConfig},
+		{runtime: asymptoteobserve.HarnessDeepSeek, path: filepath.Join(dir, "beacon-endpoint-hooks.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
+		{runtime: asymptoteobserve.HarnessDeepSeek, path: filepath.Join(dir, "cordis.patch.yml"), scope: ScopeUser, format: formatYAML, kind: KindHookConfig},
 	}
 	entries, _ := readDirPath(filepath.Join(dir, "profiles"))
 	for _, entry := range entries {
@@ -791,7 +786,7 @@ func dshCandidates(home string) []candidate {
 		}
 		layer := filepath.Join(dir, "profiles", entry.Name(), "cordis.patch.yml")
 		if _, err := statPath(layer); err == nil {
-			items = append(items, candidate{runtime: "deepseek_harness", path: layer, scope: ScopeUser, format: formatYAML, kind: KindHookConfig})
+			items = append(items, candidate{runtime: asymptoteobserve.HarnessDeepSeek, path: layer, scope: ScopeUser, format: formatYAML, kind: KindHookConfig})
 		}
 	}
 	return items
@@ -811,7 +806,7 @@ func dshCandidates(home string) []candidate {
 // than taken and ignored -- the same shape as dsh above.
 func kimiCandidates(home string) []candidate {
 	return []candidate{
-		{runtime: "kimi_code", path: filepath.Join(kimiUserDir(home), "config.toml"), scope: ScopeUser, format: formatTOML, kind: KindNativeConfig},
+		{runtime: asymptoteobserve.HarnessKimiCode, path: filepath.Join(kimiUserDir(home), "config.toml"), scope: ScopeUser, format: formatTOML, kind: KindNativeConfig},
 	}
 }
 
@@ -821,8 +816,8 @@ func kimiCandidates(home string) []candidate {
 // only Beacon's hook command marks either one managed.
 func cortexCandidates(home, wd string) []candidate {
 	return []candidate{
-		{runtime: "cortex_code", path: filepath.Join(hooks.CortexHomeDirForHome(home), "hooks.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
-		{runtime: "cortex_code", path: filepath.Join(wd, ".cortex", "settings.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
+		{runtime: asymptoteobserve.HarnessCortexCode, path: filepath.Join(hooks.CortexHomeDirForHome(home), "hooks.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
+		{runtime: asymptoteobserve.HarnessCortexCode, path: filepath.Join(wd, ".cortex", "settings.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
 	}
 }
 
@@ -833,7 +828,7 @@ func cortexCandidates(home, wd string) []candidate {
 // untrusted.
 func junieCandidates(home string) []candidate {
 	return []candidate{
-		{runtime: "junie_cli", path: filepath.Join(hooks.JunieHomeDirForHome(home), "config.json"), scope: ScopeUser, format: formatJSON, kind: KindNativeConfig},
+		{runtime: asymptoteobserve.HarnessJunieCLI, path: filepath.Join(hooks.JunieHomeDirForHome(home), "config.json"), scope: ScopeUser, format: formatJSON, kind: KindNativeConfig},
 	}
 }
 
@@ -858,8 +853,8 @@ func kimiUserDir(home string) string {
 // trust prompt, so a repository can carry an install.
 func auggieCandidates(home, wd string) []candidate {
 	return []candidate{
-		{runtime: "auggie", path: filepath.Join(auggieUserDir(home), "settings.json"), scope: ScopeUser, format: formatJSON, kind: KindNativeConfig},
-		{runtime: "auggie", path: filepath.Join(wd, ".augment", "settings.json"), scope: ScopeProject, format: formatJSON, kind: KindNativeConfig},
+		{runtime: asymptoteobserve.HarnessAuggie, path: filepath.Join(auggieUserDir(home), "settings.json"), scope: ScopeUser, format: formatJSON, kind: KindNativeConfig},
+		{runtime: asymptoteobserve.HarnessAuggie, path: filepath.Join(wd, ".augment", "settings.json"), scope: ScopeProject, format: formatJSON, kind: KindNativeConfig},
 	}
 }
 
@@ -954,16 +949,16 @@ func museConfigDir(home string) string {
 // gets its servers inventoried once.
 func fxCandidates(home, wd string) []candidate {
 	return []candidate{
-		{runtime: fxRuntime, path: filepath.Join(home, ".fx", "settings.json"), scope: ScopeUser, format: formatJSON, kind: KindNativeConfig},
-		{runtime: fxRuntime, path: filepath.Join(home, ".fx", "mcp.json"), scope: ScopeUser, format: formatJSON, kind: KindNativeConfig},
-		{runtime: fxRuntime, path: filepath.Join(wd, ".mcp.json"), scope: ScopeProject, format: formatJSON, kind: KindNativeConfig},
+		{runtime: asymptoteobserve.HarnessVercelFx, path: filepath.Join(home, ".fx", "settings.json"), scope: ScopeUser, format: formatJSON, kind: KindNativeConfig},
+		{runtime: asymptoteobserve.HarnessVercelFx, path: filepath.Join(home, ".fx", "mcp.json"), scope: ScopeUser, format: formatJSON, kind: KindNativeConfig},
+		{runtime: asymptoteobserve.HarnessVercelFx, path: filepath.Join(wd, ".mcp.json"), scope: ScopeProject, format: formatJSON, kind: KindNativeConfig},
 	}
 }
 
 func grokCandidates(home, wd string) []candidate {
 	return []candidate{
-		{runtime: "grok", path: filepath.Join(home, ".grok", "hooks", "beacon-endpoint.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
-		{runtime: "grok", path: filepath.Join(wd, ".grok", "hooks", "beacon-endpoint.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
+		{runtime: asymptoteobserve.HarnessGrok, path: filepath.Join(home, ".grok", "hooks", "beacon-endpoint.json"), scope: ScopeUser, format: formatJSON, kind: KindHookConfig},
+		{runtime: asymptoteobserve.HarnessGrok, path: filepath.Join(wd, ".grok", "hooks", "beacon-endpoint.json"), scope: ScopeProject, format: formatJSON, kind: KindHookConfig},
 	}
 }
 
@@ -1321,7 +1316,7 @@ func firstString(raw interface{}) string {
 func beaconManaged(item candidate, data []byte) bool {
 	text := string(data)
 	switch item.runtime {
-	case "claude_code", "cursor", "antigravity_cli", "vscode", "factory", "hermes", "devin-cli", "devin-desktop":
+	case asymptoteobserve.HarnessClaudeCode, asymptoteobserve.HarnessCursor, asymptoteobserve.HarnessAntigravityCLI, "vscode", asymptoteobserve.HarnessFactory, asymptoteobserve.HarnessHermes, asymptoteobserve.HarnessDevinCLI, asymptoteobserve.HarnessDevinDesktop:
 		if strings.Contains(text, "BEACON_ENDPOINT_MODE=1") {
 			return true
 		}
@@ -1329,52 +1324,52 @@ func beaconManaged(item candidate, data []byte) bool {
 		if managed, _ := hooks.ConfigHasEndpointHook(data, ""); managed {
 			return true
 		}
-	case "opencode":
+	case asymptoteobserve.HarnessOpenCode:
 		return strings.Contains(text, "beacon-managed-opencode-plugin:v1")
-	case "cline":
+	case asymptoteobserve.HarnessCline:
 		return strings.Contains(text, "beacon-managed-cline-plugin:v1")
 	// Read from the installer's own constant rather than repeated as a literal here, unlike the
 	// markers above. Two spellings of a marker is how discovery comes to report on a file the
 	// installer does not write -- the reason hooks.PiManagedExtensionMarker is exported at all.
-	case "pi_cli":
+	case asymptoteobserve.HarnessPiCLI:
 		return strings.Contains(text, hooks.PiManagedExtensionMarker)
 	// Distinct from Pi's marker, and matched separately, so a file found at either runtime's path
 	// is attributed to the runtime that actually loads it rather than to whichever case ran first.
 	// An extension an earlier Beacon wrote is still Beacon's.
-	case "omp":
+	case asymptoteobserve.HarnessOMP:
 		current, stale := hooks.OmpExtensionMarkers(data)
 		return current || stale
 	// The plugin entry's marker, read from the installer's own constant for the reason the Pi case
 	// gives. The manifests beside it carry no marker because they are identical for every install.
-	case "openclaw_gateway":
+	case asymptoteobserve.HarnessOpenClawGateway:
 		return strings.Contains(text, hooks.OpenClawManagedPluginMarker)
 	// Third distinct marker in this family, matched separately for the same reason: a file found at
 	// any of the three paths is attributed to the runtime that actually loads it rather than to
 	// whichever case ran first.
-	case "prime_agent":
+	case asymptoteobserve.HarnessPrimeAgent:
 		return strings.Contains(text, hooks.PrimeManagedExtensionMarker)
 	// Fourth distinct marker in this family, matched separately for the same reason: a file found
 	// at any of the four paths is attributed to the runtime that actually loads it rather than to
 	// whichever case ran first.
-	case "omo_senpi":
+	case asymptoteobserve.HarnessOMOSenpi:
 		return strings.Contains(text, hooks.OmoManagedExtensionMarker)
-	case "amp":
+	case asymptoteobserve.HarnessAmp:
 		return strings.Contains(text, hooks.AmpManagedPluginMarker)
-	case "kilo_code":
+	case asymptoteobserve.HarnessKiloCode:
 		return strings.Contains(text, hooks.KiloManagedPluginMarker)
-	case "grok":
+	case asymptoteobserve.HarnessGrok:
 		return strings.Contains(text, "beacon-managed-grok-hooks:v1")
 	// Matched on the hook command rather than on a marker, because Beacon merges into Qwen's own
 	// settings.json and has no file of its own there to stamp. `--platform qwen` is what the
 	// installer writes and what uninstall keys on, so it is the same string in all three places.
-	case "qwen_code":
+	case asymptoteobserve.HarnessQwenCode:
 		return strings.Contains(text, "--platform qwen") || strings.Contains(text, "--platform=qwen")
 	// Two files with two different tells, both matched by one case because both are Muse Code's.
 	// The managed hooks file carries Beacon's marker, since Beacon owns it outright; settings.json
 	// does not, because Beacon edits one key of a file the user also edits, so it is recognized by
 	// the path that key names. Matching either is what lets the inventory report a half-install --
 	// which on Muse is the failure that looks most like success.
-	case "muse_code":
+	case asymptoteobserve.HarnessMuseCode:
 		return strings.Contains(text, "beacon-managed-muse-hooks:v1") ||
 			strings.Contains(text, "beacon-endpoint-hooks.json")
 	// Matched on the hook command, like Qwen Code above and for a stronger version of the same
@@ -1382,14 +1377,14 @@ func beaconManaged(item candidate, data []byte) bool {
 	// would not merely be untidy -- it would fail validation and take every hook in the file down.
 	// `--platform openhands` is what the installer writes and what uninstall keys on, so it is the
 	// same string in all three places.
-	case "openhands":
+	case asymptoteobserve.HarnessOpenHands:
 		return strings.Contains(text, "--platform openhands") || strings.Contains(text, "--platform=openhands")
 	// Matched on the hook command rather than on a marker, even though Beacon owns this whole
 	// file. Kiro's v1 schema publishes exactly two top-level keys and says nothing about what it
 	// does with a third, so a marker would be a guess about a loader that fails silently -- and
 	// the command is stronger evidence anyway: it is what the installer writes, what uninstall
 	// keys on, and what survives someone renaming the hooks inside the file.
-	case "kiro":
+	case asymptoteobserve.HarnessKiro:
 		return strings.Contains(text, "--platform kiro") || strings.Contains(text, "--platform=kiro")
 	// Matched on the hook command rather than on a custom marker, because goose's hooks.json
 	// follows the Open Plugins schema with no extra top-level keys, and the command is the same
@@ -1409,7 +1404,7 @@ func beaconManaged(item candidate, data []byte) bool {
 	//
 	// A patch layer that mounts the bridge by path (a Nix store path names no package) is
 	// recognized by the hooks file it points the bridge at, which is Beacon's.
-	case "deepseek_harness":
+	case asymptoteobserve.HarnessDeepSeek:
 		return strings.Contains(text, "--platform dsh") || strings.Contains(text, "--platform=dsh") ||
 			strings.Contains(text, "@deepseek-ai/dsh-hooks-claude-code") ||
 			strings.Contains(text, "beacon-endpoint-hooks.json")
@@ -1419,41 +1414,41 @@ func beaconManaged(item candidate, data []byte) bool {
 	// `[[hooks]]` entries and drops every comment in the document. A marker-based tell would
 	// report "not managed" on any machine that had been through that upgrade, for an install that
 	// is still running.
-	case "kimi_code":
+	case asymptoteobserve.HarnessKimiCode:
 		return strings.Contains(text, "--platform kimi") || strings.Contains(text, "--platform=kimi")
 	// Cortex Code's hooks.json and project settings.json carry the person's own hooks too; only
 	// Beacon's hook command marks them managed.
-	case "cortex_code":
+	case asymptoteobserve.HarnessCortexCode:
 		return strings.Contains(text, "--platform cortex") || strings.Contains(text, "--platform=cortex")
 	// Auggie's settings.json is the user's whole settings; only Beacon's hook command marks it
 	// managed.
-	case "auggie":
+	case asymptoteobserve.HarnessAuggie:
 		return strings.Contains(text, "--platform auggie") || strings.Contains(text, "--platform=auggie")
 	// Vibe's hooks.toml can hold other tools' hooks too; only Beacon's hook command marks it managed.
 	case "mistral_vibe":
 		return strings.Contains(text, "--platform mistral_vibe") || strings.Contains(text, "--platform=mistral_vibe")
 	// Matched on the hook command, as Qwen's and Kimi's are: Beacon merges into Junie's own
 	// config.json and has no file of its own there to stamp.
-	case "junie_cli":
+	case asymptoteobserve.HarnessJunieCLI:
 		return strings.Contains(text, "--platform junie") || strings.Contains(text, "--platform=junie")
 	}
-	if item.runtime == "claude_code" || item.runtime == "codex_cli" {
+	if item.runtime == asymptoteobserve.HarnessClaudeCode || item.runtime == asymptoteobserve.HarnessCodexCLI {
 		if strings.Contains(text, "OTEL_EXPORTER_OTLP_ENDPOINT") && localEndpointText(text) {
 			return true
 		}
 	}
-	if item.runtime == "gemini_cli" && strings.Contains(text, "otlpEndpoint") && localEndpointText(text) {
+	if item.runtime == asymptoteobserve.HarnessGeminiCLI && strings.Contains(text, "otlpEndpoint") && localEndpointText(text) {
 		return true
 	}
 	if item.runtime == "vscode" && strings.Contains(text, "github.copilot.chat.otel.otlpEndpoint") && localEndpointText(text) {
 		return true
 	}
-	if item.runtime == "factory" {
+	if item.runtime == asymptoteobserve.HarnessFactory {
 		if ep := shellExportValue(text, "OTEL_TELEMETRY_ENDPOINT"); ep != "" && localEndpointText(ep) {
 			return true
 		}
 	}
-	if item.runtime == "copilot_cli" && copilotOTELEnabled(text) {
+	if item.runtime == asymptoteobserve.HarnessCopilotCLI && copilotOTELEnabled(text) {
 		return true
 	}
 	return false

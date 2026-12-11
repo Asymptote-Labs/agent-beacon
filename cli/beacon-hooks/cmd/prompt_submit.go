@@ -35,9 +35,9 @@ func runPromptSubmit(cmd *cobra.Command, args []string) {
 	logger := newHookLogger("prompt-submit", platformFlag, sessionID)
 
 	logger.Debug("Prompt submit observed")
-	fields := sessionFields(sessionID, input)
+	event := sessionEvent(sessionID, input)
 	if isCascadePlatform(platformFlag) {
-		fields = cascadeMetadataFields(sessionID, input)
+		event = cascadeMetadataEvent(sessionID, input)
 	}
 	prompt := getFirstStr(input, "prompt", "user_prompt", "userPrompt", "text", "promptText", "input")
 	if platformFlag == "hermes" {
@@ -59,9 +59,9 @@ func runPromptSubmit(cmd *cobra.Command, args []string) {
 	}
 	hasPrompt := prompt != ""
 	if hasPrompt {
-		setPromptFields(fields, prompt)
+		setPrompt(event, prompt)
 	}
-	emitPromptSubmitted(logger, input, fields, prompt)
+	emitPromptSubmitted(logger, input, event, prompt)
 
 	if platformFlag == "antigravity" && sessionID != "" && hasPrompt {
 		st := state.NewSessionState(sessionID, "antigravity")
@@ -74,12 +74,15 @@ func runPromptSubmit(cmd *cobra.Command, args []string) {
 	outputJSON(hookNoopResponse())
 }
 
-// emitPromptSubmitted writes the prompt.submitted event for fields, and the session.handoff link
-// when prompt carries a handoff marker.
-func emitPromptSubmitted(logger *logging.Logger, input, fields map[string]interface{}, prompt string) {
-	emitHookEvent(logger, "prompt.submitted", "prompt", "info", "Prompt submitted to agent", input, fields)
-	if link, ok := handoffLinkEvent(fields, prompt); ok {
-		emitHookEvent(logger, link.action, link.category, link.severity, link.message, input, link.fields)
+// emitPromptSubmitted writes the prompt.submitted event, and the session.handoff link when prompt
+// carries a handoff marker.
+func emitPromptSubmitted(logger *logging.Logger, input map[string]interface{}, event *asymptoteobserve.Event, prompt string) {
+	// The link is built before the prompt event is written, since writing fills the event's
+	// blocks with the logger's base.
+	link, linked := handoffLinkEvent(event, prompt)
+	emitEndpointEvent(logger, "prompt.submitted", "prompt", "info", "Prompt submitted to agent", input, event)
+	if linked {
+		emitEndpointEvent(logger, link.action, link.category, link.severity, link.message, input, link.event)
 	}
 }
 

@@ -1,8 +1,6 @@
 package groksession
 
 import (
-	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -13,7 +11,6 @@ import (
 	endpointconfig "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionwindow"
 )
 
 const StateVersion = 1
@@ -269,61 +266,28 @@ func CollectOnce(opts CollectOptions) (summary SummaryResult, err error) {
 	if err != nil {
 		return summary, err
 	}
-	items := sessionwindow.Recent(sweepItems(refs, hostRefs), opts.Since, func(item sweepItem) int64 { return item.modTimeMS })
-	summary.Sessions = len(items)
-	if len(items) == 0 {
-		return summary, nil
-	}
-	state, err := LoadState(opts.StatePath)
-	if err != nil {
-		return summary, err
-	}
-	defer func() {
-		if saveErr := state.Save(opts.StatePath); saveErr != nil && err == nil {
-			err = fmt.Errorf("save Grok session collector state: %w", saveErr)
-		}
-	}()
-
-	var errs []error
 	opts.guard = sessionsync.NewRetentionGuard(opts.Print, opts.Write)
-	var stopErr error
-	for _, item := range items {
-		var changed bool
-		var collectErr error
-		id := ""
-		if item.host != nil {
-			id = item.host.ID
-			changed, collectErr = collectAgentHostSession(hostStore, *item.host, state, opts, &summary)
-		} else {
-			id = item.legacy.ID
-			changed, collectErr = collectSession(store, *item.legacy, state, opts, &summary)
-		}
-		if sessionsync.Stopped(collectErr) {
-			// Not a failed session: this one and the rest are left for a later sync, with cursors
-			// that have not moved past anything that was not written.
-			if changed {
-				summary.SessionsChanged++
+	res, err := sessionsync.Sweep[sweepItem, State]{
+		State:     stateFile,
+		StatePath: opts.StatePath,
+		Since:     opts.Since,
+		Modified:  func(item sweepItem) int64 { return item.modTimeMS },
+		Label: func(item sweepItem) string {
+			if item.host != nil {
+				return "Grok session " + item.host.ID
 			}
-			stopErr = collectErr
-			errs = append(errs, collectErr)
-			break
-		}
-		if collectErr != nil {
-			summary.Errors++
-			errs = append(errs, fmt.Errorf("Grok session %s: %w", id, collectErr))
-			continue
-		}
-		if changed {
-			summary.SessionsChanged++
-		}
-	}
-	if rotatedOut := summary.Finish(opts.sink(), stopErr); rotatedOut != nil {
-		errs = append(errs, rotatedOut)
-	}
-	if len(errs) > 0 {
-		return summary, errors.Join(errs...)
-	}
-	return summary, nil
+			return "Grok session " + item.legacy.ID
+		},
+		Collect: func(state *State, item sweepItem) (bool, error) {
+			if item.host != nil {
+				return collectAgentHostSession(hostStore, *item.host, state, opts, &summary)
+			}
+			return collectSession(store, *item.legacy, state, opts, &summary)
+		},
+		Sink: opts.sink(),
+	}.Run(sweepItems(refs, hostRefs))
+	summary.Sessions, summary.SessionsChanged, summary.Errors, summary.Retention = res.Listed, res.Changed, res.Errors, res.Retention
+	return summary, err
 }
 
 // sweepItem is one session to sweep, from either layout.

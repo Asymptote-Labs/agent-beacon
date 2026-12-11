@@ -56,12 +56,15 @@ var ToolCallIDKeys = []string{
 //   - turn.id: Codex OTLP turn spans.
 //   - turn_id: Codex and Muse Code hooks.
 //   - generation_id: Cursor hooks (conversation_id is the session).
+//   - github.copilot.interaction_id: GitHub Copilot CLI chat spans; its session store writes the
+//     same value as interactionId.
 //
 // The list says only what a field is called. Whether a runtime's value names one prompt is its key
 // contract's call (actionContracts): Codex's turn_id and Gemini CLI's prompt_id are written here but
 // not trusted to identify a prompt, and Kimi Code's turn_id, a per-agent counter, is not read at
 // all (PromptIDFromEnvelope). GitHub Copilot's turn ids are absent: Copilot opens a turn for each
-// model call inside one prompt, so its turn id is finer than a prompt.
+// model call inside one prompt, so its turn id is finer than a prompt; its interaction id is the
+// user message's.
 //
 // Canonical names come first so an explicitly mapped value always beats a runtime-native one; no
 // payload carries two of the native names.
@@ -73,6 +76,7 @@ var PromptIDKeys = []string{
 	"turn.id",
 	"turn_id",
 	"generation_id",
+	"github.copilot.interaction_id",
 }
 
 // promptIDFrom reads the first prompt identifier in m under PromptIDKeys (IdentifierString), less
@@ -192,20 +196,20 @@ var eventIDNamespace = [16]byte{
 // already carries one derives an ID for a different event than the caller
 // meant, so callers marshal with the field empty and fill it afterwards.
 func EventIDForLine(line []byte) string {
-	var fields map[string]interface{}
-	if err := json.Unmarshal(line, &fields); err != nil {
+	var event Event
+	if err := json.Unmarshal(line, &event); err != nil {
 		// An event Beacon cannot parse is still an event Beacon is about to
 		// write, so it gets a content identity rather than no identity.
 		return eventUUID("content", string(line))
 	}
-	if key := callKey(identityEvent(fields)); key != "" {
+	if key := callKey(event); key != "" {
 		return eventUUID("call", key)
 	}
 	return eventUUID("content", string(line))
 }
 
 // EventID is EventIDForLine over event serialized with event.id absent, without the round trip
-// where it can be avoided. EventIDForLine parses the line back into a map to find the action, call
+// where it can be avoided. EventIDForLine decodes the line back into an Event to find the action, call
 // id and target, which costs more than writing the line did; most events a call-keyed identity
 // names (tool calls and results) are named by session, action, target and call id alone, and those
 // fields are read from the struct here, as the serialized form would present them: invalid UTF-8
@@ -290,8 +294,7 @@ func eventDedupeTarget(action string, event *Event) string {
 	return withArgument(eventActionTarget(action, event), argument)
 }
 
-// eventActionTarget is what a tool call phase acts on, the one place it is computed: a map-held
-// event is read into the struct first (identityEvent).
+// eventActionTarget is what a tool call phase acts on, the one place it is computed.
 func eventActionTarget(action string, event *Event) string {
 	str := jsonFieldString
 	switch strings.ToLower(action) {
@@ -397,28 +400,6 @@ func AttachDerivedTrace(event *Event) {
 	if strings.TrimSpace(event.Trace.SpanID) == "" {
 		event.Trace.SpanID = ToolCallID(event)
 	}
-}
-
-// AttachDerivedTraceMap is AttachDerivedTrace for an event still held as a map, as the hook logger
-// builds its events, so both write one trace for one session.
-func AttachDerivedTraceMap(event map[string]interface{}) {
-	session := nestedIdentifier(event, "session", "id")
-	if session == "" {
-		return
-	}
-	trace, _ := event["trace"].(map[string]interface{})
-	if trace == nil {
-		trace = map[string]interface{}{}
-	}
-	if nestedString(trace, "id") == "" {
-		trace["id"] = SessionTraceID(nestedString(event, "harness", "name"), session)
-	}
-	if nestedString(trace, "span_id") == "" {
-		if callID := nestedIdentifier(event, "gen_ai", "tool", "call", "id"); callID != "" {
-			trace["span_id"] = callID
-		}
-	}
-	event["trace"] = trace
 }
 
 // ToolCallID returns the promoted runtime identifier for one tool invocation.

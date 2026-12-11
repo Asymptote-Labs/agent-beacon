@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/toolclass"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
@@ -140,7 +141,7 @@ func (m *mapper) emitAgentMessage(record Record) {
 	}
 	ev := m.base(record, "agent.message", "session", schema.SeverityInfo, m.label()+" agent message")
 	ev.GenAI = &schema.GenAIInfo{Output: &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(text)}}
-	ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultRawStringLimit)
+	ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
 	m.append(record, "assistant", ev)
 }
 
@@ -157,7 +158,7 @@ func (m *mapper) emitReasoning(record Record) {
 			"content": text,
 		}},
 	}}}}
-	ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultRawStringLimit)
+	ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
 	m.append(record, "reasoning", ev)
 }
 
@@ -172,11 +173,11 @@ func (m *mapper) emitToolCall(record Record) {
 
 func (m *mapper) emitToolResult(record Record) {
 	name := asymptoteobserve.FirstNonEmpty(record.ToolName, "unknown")
-	action, category, severity, message := m.classifyTool(name, record)
-	ev := m.base(record, action, category, severity, message)
+	class := toolclass.OpenCode.As(m.label()).Classify(toolclass.Call{Name: name, Failed: record.Status == "error"})
+	ev := m.base(record, class.Action, class.Category, class.Severity, class.Message)
 	ev.Tool = &schema.ToolInfo{Name: name}
 	applyToolCall(&ev, name, record)
-	switch category {
+	switch class.Category {
 	case "command":
 		applyCommand(&ev, record)
 	case "file":
@@ -277,27 +278,6 @@ func (u TokenUsage) outputTokens() int64 {
 	return u.Output
 }
 
-func (m *mapper) classifyTool(name string, record Record) (action, category string, severity schema.Severity, message string) {
-	lower := strings.ToLower(strings.TrimSpace(name))
-	label := m.label()
-	switch {
-	case toolNameHasToken(lower, "mcp"):
-		return "mcp.tool_invoked", "mcp", schema.SeverityInfo, label + " MCP tool invoked"
-	case toolNameHasToken(lower, "bash") || toolNameHasToken(lower, "shell") || toolNameHasToken(lower, "terminal") || lower == "powershell":
-		return "command.executed", "command", schema.SeverityInfo, label + " command executed"
-	case toolNameHasToken(lower, "read") || toolNameHasToken(lower, "view") || toolNameHasToken(lower, "list") || toolNameHasToken(lower, "grep") || toolNameHasToken(lower, "glob"):
-		return "file.read", "file", schema.SeverityInfo, label + " file read"
-	case toolNameHasToken(lower, "write") || toolNameHasToken(lower, "create"):
-		return "file.created", "file", schema.SeverityInfo, label + " file created"
-	case toolNameHasToken(lower, "edit") || toolNameHasToken(lower, "patch") || lower == "applypatch" || lower == "multiedit":
-		return "file.modified", "file", schema.SeverityInfo, label + " file modified"
-	case record.Status == "error":
-		return "tool.failed", "tool", schema.SeverityHigh, label + " tool failed"
-	default:
-		return "tool.completed", "tool", schema.SeverityInfo, label + " tool completed"
-	}
-}
-
 func applyToolCall(ev *schema.Event, name string, record Record) {
 	call := &schema.GenAIToolCallInfo{ID: record.CallID}
 	if len(record.Args) > 0 {
@@ -383,9 +363,9 @@ func diffText(name string, record Record) string {
 func classifyFileOperation(name string) string {
 	lower := strings.ToLower(name)
 	switch {
-	case toolNameHasToken(lower, "read"), toolNameHasToken(lower, "view"), toolNameHasToken(lower, "list"):
+	case toolclass.HasToken(lower, "read"), toolclass.HasToken(lower, "view"), toolclass.HasToken(lower, "list"):
 		return "read"
-	case toolNameHasToken(lower, "write"), toolNameHasToken(lower, "create"):
+	case toolclass.HasToken(lower, "write"), toolclass.HasToken(lower, "create"):
 		return "create"
 	default:
 		return "modify"
@@ -419,17 +399,6 @@ func opencodeEventID(dedupID string) string {
 var kiloIDNamespace = [16]byte{
 	0xbb, 0xb5, 0x2e, 0xc1, 0x31, 0x09, 0x4b, 0xbe,
 	0xb5, 0x8e, 0x84, 0x61, 0x13, 0x22, 0x4f, 0x0f,
-}
-
-func toolNameHasToken(name, token string) bool {
-	for _, part := range strings.FieldsFunc(name, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z') && !(r >= '0' && r <= '9')
-	}) {
-		if part == token {
-			return true
-		}
-	}
-	return false
 }
 
 func mergeRawFor(existing map[string]interface{}, fields map[string]interface{}, key string) map[string]interface{} {

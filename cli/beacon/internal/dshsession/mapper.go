@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/toolclass"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
@@ -181,7 +182,7 @@ func (m *mapper) emitAssistant(record Record) {
 					"content": []map[string]string{{"type": "reasoning", "text": part.text}},
 				}}}
 			})
-			ev.Content = asymptoteobserve.RetainedContent(part.text, asymptoteobserve.DefaultRawStringLimit)
+			ev.Content = asymptoteobserve.RetainedContent(part.text, asymptoteobserve.DefaultStringLimit)
 			ev.Raw = m.rawDsh(record, nil)
 			m.append(record, fmt.Sprintf("assistant.reasoning.%d", i), ev)
 		case "text":
@@ -190,7 +191,7 @@ func (m *mapper) emitAssistant(record Record) {
 			ev.GenAI = withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
 				genAI.Output = &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(part.text)}
 			})
-			ev.Content = asymptoteobserve.RetainedContent(part.text, asymptoteobserve.DefaultRawStringLimit)
+			ev.Content = asymptoteobserve.RetainedContent(part.text, asymptoteobserve.DefaultStringLimit)
 			ev.Raw = m.rawDsh(record, nil)
 			m.append(record, fmt.Sprintf("assistant.text.%d", i), ev)
 		}
@@ -225,8 +226,9 @@ func (m *mapper) emitToolResult(record Record) {
 	if call.Name == "" {
 		return
 	}
-	action, category, severity, message := classifyDsh(call, result)
-	ev := m.base(record, action, category, severity, message)
+	class := toolclass.DeepSeek.Classify(toolclass.Call{Name: call.Name, Failed: result.IsError, Evidence: dshToolClass(call.Name, call.Arguments)})
+	action := class.Action
+	ev := m.base(record, action, class.Category, class.Severity, class.Message)
 	ev.Tool = &schema.ToolInfo{Name: call.Name}
 	applyCall(&ev, call)
 	switch action {
@@ -364,25 +366,6 @@ func parseToolResult(record Record) toolResult {
 	isError := boolValue(data["isError"]) || boolValue(data["is_error"]) || boolValue(data["error"])
 	text := resultText(data)
 	return toolResult{CallID: callID, Name: name, Text: text, IsError: isError, Raw: data}
-}
-
-func classifyDsh(call toolCall, result toolResult) (action, category string, severity schema.Severity, message string) {
-	if asymptoteobserve.IsMCPToolName(call.Name) {
-		return "mcp.tool_invoked", "mcp", schema.SeverityInfo, "DeepSeek MCP tool invoked"
-	}
-	if result.IsError {
-		return "tool.failed", "tool", schema.SeverityHigh, "DeepSeek tool failed"
-	}
-	switch dshToolAction(call.Name, call.Arguments) {
-	case "command.executed":
-		return "command.executed", "command", schema.SeverityInfo, "DeepSeek command executed"
-	case "file.read":
-		return "file.read", "file", schema.SeverityInfo, "DeepSeek file read"
-	case "file.modified":
-		return "file.modified", "file", schema.SeverityInfo, "DeepSeek file modified"
-	default:
-		return "tool.completed", "tool", schema.SeverityInfo, "DeepSeek tool completed"
-	}
 }
 
 func applyCall(ev *schema.Event, call toolCall) {

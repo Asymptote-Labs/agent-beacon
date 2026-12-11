@@ -710,8 +710,8 @@ func (c Converter) NormalizeClaudeLogEvent(event *Event, attrs map[string]interf
 // event reports into gen_ai.response.id. Claude Code writes the same value as requestId on every
 // transcript record of that response, so the OTLP report and the transcript's report of one
 // request share it (asymptoteobserve.ActionOf). Claude's own llm_request span puts the request id
-// there too; its log events carry it only as request_id. Cowork's events take the same path and get
-// the field, but its key contract trusts no request id, so they are not keyed by it.
+// there too; its log events carry it only as request_id. Cowork's events take the same path: they
+// are the Claude Code it runs.
 func promoteClaudeRequestID(event *Event, attrs map[string]interface{}, eventName string) {
 	if eventName != ClaudeAPIRequest && eventName != ClaudeAssistantResponse {
 		return

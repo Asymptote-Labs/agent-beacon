@@ -521,36 +521,6 @@ func jsonFloat(value interface{}) (float64, bool) {
 	}
 }
 
-// cloneFields deep-copies an event field map so sibling events built from the same base cannot
-// alias each other's nested maps.
-//
-// One payload can expand into several events -- a tool result plus the file mutations it caused --
-// and each needs its own copy: mutating a shared nested map would retroactively edit an event that
-// was already assembled. Round-trips through JSON because the values are decoded JSON to begin
-// with, and falls back to a shallow copy if that fails, which is strictly better than returning
-// the original.
-func cloneFields(input map[string]interface{}) map[string]interface{} {
-	if data, err := json.Marshal(input); err == nil {
-		var out map[string]interface{}
-		if err := json.Unmarshal(data, &out); err == nil {
-			return out
-		}
-	}
-	out := make(map[string]interface{}, len(input))
-	for key, value := range input {
-		out[key] = value
-	}
-	return out
-}
-
-// mergeMap copies src's top-level keys over dst, replacing rather than merging nested values. Use
-// mergeNested when a nested map has to survive.
-func mergeMap(dst, src map[string]interface{}) {
-	for key, value := range src {
-		dst[key] = value
-	}
-}
-
 // toolNameHasToken reports whether a tool name contains the given word as a whole token.
 //
 // Tool names are compound and inconsistently punctuated across runtimes -- write_to_file,

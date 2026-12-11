@@ -392,18 +392,16 @@ func kimiExitCode(output string) (int, bool) {
 	return code, true
 }
 
-// applyKimiToolResult attaches what the shared toolFieldsWithResponse cannot reach: the operation
+// applyKimiToolResult attaches what the shared toolEventWithResponse cannot reach: the operation
 // an append performed, and a shell command's output and exit status.
 //
 // It takes the whole payload rather than a tool response, unlike its Kiro and DeepSeek
 // counterparts, because Kimi Code has no tool-response object: the output is a sibling of
 // `tool_name` at the top level, under `tool_output` or inside `error`. Passing the map
 // resolveToolResponse returns would pass nil on every Kimi Code payload.
-func applyKimiToolResult(fields map[string]interface{}, toolName string, toolInput, input map[string]interface{}) {
-	if operation := kimiFileOperation(toolName, toolInput); operation != "" {
-		if file, ok := fields["file"].(map[string]interface{}); ok {
-			file["operation"] = operation
-		}
+func applyKimiToolResult(event *asymptoteobserve.Event, toolName string, toolInput, input map[string]interface{}) {
+	if operation := kimiFileOperation(toolName, toolInput); operation != "" && event.File != nil {
+		event.File.Operation = operation
 	}
 	kind, known := kimiEffectiveToolKind(toolName, toolInput)
 	if !known || kind != kimiToolShell {
@@ -413,16 +411,15 @@ func applyKimiToolResult(fields map[string]interface{}, toolName string, toolInp
 	if output == "" {
 		return
 	}
-	command := mutableChild(fields["command"])
-	command["output"] = output
+	command := commandOf(event)
+	command.Output = output
 	if code, ok := kimiExitCode(output); ok {
-		command["exit_code"] = code
+		command.ExitCode = &code
 	}
-	fields["command"] = command
 	// The retention marker describes the command output specifically, so it is not overwritten: a
 	// caller that already retained something -- a diff -- has the more specific claim.
-	if _, exists := fields["content"]; !exists {
-		fields["content"] = retainedContentFields(output)
+	if event.Content == nil {
+		event.Content = retainedContent(output)
 	}
 }
 
@@ -567,17 +564,16 @@ func emitKimiApproval(logger *logging.Logger, input map[string]interface{}, sess
 	toolName := getFirstStr(input, "tool_name")
 	toolInput := resolveToolInput(input)
 
-	fields := sessionFields(sessionID, input)
-	for key, value := range toolFields(toolName, toolInput) {
-		fields[key] = value
-	}
+	event := toolEventWithResponse(toolName, toolInput, nil)
+	base := sessionEvent(sessionID, input)
+	event.Session, event.Repository = base.Session, base.Repository
 
 	// The runtime's own account of why, when it gave one. `action` is the runtime's description of
 	// what was being approved ("Editing src/main.go"), which is the closest thing a request payload
 	// has to a reason; an operator's typed `feedback` is more specific and wins.
-	action := setApproval(fields, decision, asymptoteobserve.FirstNonEmpty(getFirstStr(input, "feedback"), getFirstStr(input, "action")))
+	action := setEventApproval(event, decision, asymptoteobserve.FirstNonEmpty(getFirstStr(input, "feedback"), getFirstStr(input, "action")))
 
-	emitHookEvent(logger, action, "approval", "info", message, input, fields)
+	emitEndpointEvent(logger, action, "approval", "info", message, input, event)
 }
 
 // kimiPolicyDenial is how the optional policy seam refuses a call on Kimi Code, or nil when the

@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 func promptIDOfEvent(event map[string]interface{}) string {
@@ -121,7 +123,7 @@ func TestPromptIDIgnoresToolArguments(t *testing.T) {
 }
 
 // One Cursor turn seen through every hook family it fires: the prompt, a file edit (written by the
-// local-edit emitter, which does not go through emitHookEvent), and the stop that ends the turn.
+// local-edit emitter, which does not go through emitEndpointEvent), and the stop that ends the turn.
 // All of them carry the generation's id, and a later generation starts a new one.
 func TestCursorTurnCarriesOneIDAcrossHookFamilies(t *testing.T) {
 	setupHookConfigDirs(t)
@@ -153,8 +155,8 @@ func TestCursorTurnCarriesOneIDAcrossHookFamilies(t *testing.T) {
 	// arguments runStop passes it, as in the Kimi, Qwen and Kiro stop tests.
 	stopInput := envelope("stop", "gen-1", map[string]interface{}{"status": "completed"})
 	stopSession := resolveSessionID(stopInput, "cursor")
-	emitHookEvent(newHookLogger("stop", "cursor", stopSession), "tool.completed", "tool", "info",
-		"Agent response completed", stopInput, stopFields(stopSession, stopInput))
+	emitEndpointEvent(newHookLogger("stop", "cursor", stopSession), "tool.completed", "tool", "info",
+		"Agent response completed", stopInput, stopEvent(stopSession, stopInput))
 	runHookWithInput(t, runPromptSubmit, envelope("beforeSubmitPrompt", "gen-2", map[string]interface{}{"prompt": "now a license"}))
 
 	events := endpointEvents(t, logPath)
@@ -331,19 +333,19 @@ func TestOnlyClaudeReadsTheTranscriptForAPromptID(t *testing.T) {
 	transcript := writeClaudeTranscript(t, `{"type":"user","promptId":"p-claude"}`)
 	for _, platform := range []string{"muse", "dsh", "qwen"} {
 		t.Run(platform, func(t *testing.T) {
-			fields := map[string]interface{}{"command": map[string]interface{}{"command": "ls"}}
-			applyPromptID(fields, map[string]interface{}{
+			event := &asymptoteobserve.Event{Command: &asymptoteobserve.CommandInfo{Command: "ls"}}
+			setPromptID(event, map[string]interface{}{
 				"hook_event_name": "PostToolUse",
 				"transcript_path": transcript,
 			}, platform)
-			if _, ok := fields["prompt"]; ok {
-				t.Fatalf("%s took a prompt id from the transcript: %#v", platform, fields["prompt"])
+			if event.Prompt != nil {
+				t.Fatalf("%s took a prompt id from the transcript: %#v", platform, event.Prompt)
 			}
 		})
 	}
-	fields := map[string]interface{}{}
-	applyPromptID(fields, map[string]interface{}{"hook_event_name": "PostToolUse", "transcript_path": transcript}, "claude")
-	if got := leaf(fields, "prompt", "id"); got != "p-claude" {
-		t.Fatalf("claude prompt.id = %q, want p-claude", got)
+	event := &asymptoteobserve.Event{}
+	setPromptID(event, map[string]interface{}{"hook_event_name": "PostToolUse", "transcript_path": transcript}, "claude")
+	if event.Prompt == nil || event.Prompt.ID != "p-claude" {
+		t.Fatalf("claude prompt = %#v, want id p-claude", event.Prompt)
 	}
 }

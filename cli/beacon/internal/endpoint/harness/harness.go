@@ -19,6 +19,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/integrations/cowork"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/hermessession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/tomledit"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 	"gopkg.in/yaml.v3"
 )
@@ -42,6 +43,12 @@ type Harness struct {
 	TelemetryStatus TelemetryStatus `json:"telemetry_status"`
 	Capability      string          `json:"capability,omitempty"`
 	Message         string          `json:"message,omitempty"`
+}
+
+// known is the detection row of a runtime in Beacon's harness registry, named as the registry names
+// it, so the endpoint shows a runtime under the same name and title as every other reader.
+func known(name, capability string) Harness {
+	return Harness{Name: name, DisplayName: asymptoteobserve.HarnessDisplayName(name), Capability: capability}
 }
 
 type ConfigureOptions struct {
@@ -103,7 +110,7 @@ func DiscoverAll() []Harness {
 }
 
 func DiscoverAntigravity() Harness {
-	h := Harness{Name: "antigravity_cli", DisplayName: "Antigravity CLI", Capability: "hooks"}
+	h := known(asymptoteobserve.HarnessAntigravityCLI, "hooks")
 	detectExecutable(&h, "antigravity", "antigravity-cli", "agy")
 	home, _ := os.UserHomeDir()
 	userConfig := filepath.Join(home, ".gemini", "config", "hooks.json")
@@ -129,7 +136,7 @@ func DiscoverAntigravity() Harness {
 }
 
 func DiscoverClaude() Harness {
-	h := Harness{Name: "claude_code", DisplayName: "Claude Code", Capability: "otel_env"}
+	h := known(asymptoteobserve.HarnessClaudeCode, "otel_env")
 	detectExecutable(&h, "claude")
 	home, _ := os.UserHomeDir()
 	// The settings ConfigureClaude writes, which in an Orca pane are the user's own rather than the
@@ -163,7 +170,7 @@ func DiscoverClaude() Harness {
 }
 
 func DiscoverCodex() Harness {
-	h := Harness{Name: "codex_cli", DisplayName: "Codex CLI", Capability: "otel_config"}
+	h := known(asymptoteobserve.HarnessCodexCLI, "otel_config")
 	detectExecutable(&h, "codex")
 	home, _ := os.UserHomeDir()
 	// The config ConfigureCodex writes: in an Orca pane, the user's own home.
@@ -186,7 +193,7 @@ func DiscoverCodex() Harness {
 }
 
 func DiscoverFactory() Harness {
-	h := Harness{Name: "factory", DisplayName: "Factory Droid", Capability: "otel_env"}
+	h := known(asymptoteobserve.HarnessFactory, "otel_env")
 	detectExecutable(&h, "droid")
 	home, _ := os.UserHomeDir()
 	h.ConfigPath = factoryProfilePath(home)
@@ -202,7 +209,7 @@ func DiscoverFactory() Harness {
 }
 
 func DiscoverOpenCode() Harness {
-	h := Harness{Name: "opencode", DisplayName: "opencode", Capability: "plugin"}
+	h := known(asymptoteobserve.HarnessOpenCode, "plugin")
 	detectExecutable(&h, "opencode")
 	home, _ := os.UserHomeDir()
 	configDir, dirErr := hooks.OpenCodeConfigDir(home)
@@ -238,7 +245,7 @@ func DiscoverOpenCode() Harness {
 // installs. The ~/.cline directory is what every host shares, and the CLI binary is treated as an
 // extra signal rather than the deciding one.
 func DiscoverCline() Harness {
-	h := Harness{Name: "cline", DisplayName: "Cline", Capability: "plugin"}
+	h := known(asymptoteobserve.HarnessCline, "plugin")
 	detectExecutable(&h, "cline")
 	// The guard below is the point: Cline's project install is ".cline/plugins/beacon.ts", the user
 	// layout with the home prefix removed, so an unresolved home directory does not merely produce a
@@ -277,7 +284,7 @@ func DiscoverCline() Harness {
 }
 
 func DiscoverHermes() Harness {
-	h := Harness{Name: "hermes", DisplayName: "Hermes Agent", Capability: "hooks"}
+	h := known(asymptoteobserve.HarnessHermes, "hooks")
 	detectExecutable(&h, "hermes")
 	home, _ := os.UserHomeDir()
 	dir, err := hermessession.HomeDir(home)
@@ -302,7 +309,7 @@ func DiscoverHermes() Harness {
 }
 
 func DiscoverCursor() Harness {
-	h := Harness{Name: "cursor", DisplayName: "Cursor", Capability: "hooks"}
+	h := known(asymptoteobserve.HarnessCursor, "hooks")
 	detectExecutable(&h, "cursor")
 	home, _ := os.UserHomeDir()
 	h.ConfigPath = filepath.Join(home, ".cursor", "hooks.json")
@@ -326,7 +333,7 @@ func DiscoverCursor() Harness {
 }
 
 func DiscoverDevin() Harness {
-	h := Harness{Name: "devin-cli", DisplayName: "Devin CLI", Capability: "hooks"}
+	h := known(asymptoteobserve.HarnessDevinCLI, "hooks")
 	detectExecutable(&h, "devin")
 	home, _ := os.UserHomeDir()
 	userConfig := filepath.Join(home, ".config", "devin", "config.json")
@@ -354,7 +361,7 @@ func DiscoverDevin() Harness {
 }
 
 func DiscoverDevinDesktop() Harness {
-	h := Harness{Name: "devin-desktop", DisplayName: "Devin Desktop", Capability: "hooks"}
+	h := known(asymptoteobserve.HarnessDevinDesktop, "hooks")
 	home, _ := os.UserHomeDir()
 	appSupport := filepath.Join(home, "Library", "Application Support", "Devin")
 	appPath := "/Applications/Devin.app"
@@ -391,7 +398,7 @@ func DiscoverDevinDesktop() Harness {
 }
 
 func DiscoverClaudeCowork() Harness {
-	h := Harness{Name: "claude_cowork", DisplayName: "Claude Cowork", Capability: "admin_otel"}
+	h := known(asymptoteobserve.HarnessClaudeCowork, "admin_otel")
 	// Detection asks the cowork package where Claude Desktop lives, rather than keeping a second copy
 	// of that list here. The two answers were allowed to drift and did: this one knew only the macOS
 	// path, so a Windows machine with Claude Desktop installed reported it as absent -- and an operator

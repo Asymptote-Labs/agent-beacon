@@ -4,6 +4,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"testing"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // leaf reads a string at a dotted path, returning "" for anything missing along
@@ -59,7 +61,7 @@ func TestRunPostToolPromotesClaudeToolUseID(t *testing.T) {
 }
 
 // A Claude Edit reaches the log through recordLocalEdit, which writes its event
-// without going through emitHookEvent. Every file edit is recorded twice --
+// without going through emitEndpointEvent. Every file edit is recorded twice --
 // once here, once from OTLP -- so this is the path that most needs the join key.
 func TestRunPostToolPromotesToolUseIDOnFileEdits(t *testing.T) {
 	setupHookConfigDirs(t)
@@ -99,21 +101,22 @@ func TestRunPostToolPromotesToolUseIDOnFileEdits(t *testing.T) {
 // A session lifecycle payload that happens to echo an ID is not a tool call.
 // Giving it the join key of one would join it to work it did not do.
 func TestSessionEventsDoNotTakeAToolCallID(t *testing.T) {
-	fields := map[string]interface{}{"session": map[string]interface{}{"id": "s1"}}
-	applyToolCallID(fields, map[string]interface{}{"tool_use_id": "toolu_01abc"}, "claude")
-	if _, ok := fields["gen_ai"]; ok {
-		t.Fatalf("a session event took a tool call ID: %#v", fields)
+	event := &asymptoteobserve.Event{Session: &asymptoteobserve.SessionInfo{ID: "s1"}}
+	setToolCallID(event, map[string]interface{}{"tool_use_id": "toolu_01abc"}, "claude")
+	if event.GenAI != nil {
+		t.Fatalf("a session event took a tool call ID: %#v", event.GenAI)
 	}
 }
 
 // An MCP event already builds a gen_ai object for its arguments, so the call ID
 // has to be written into it rather than over it.
 func TestToolCallIDDoesNotDisplaceMCPToolFields(t *testing.T) {
-	fields := toolFieldsWithResponse("mcp__linear__list_issues", map[string]interface{}{
+	event := toolEventWithResponse("mcp__linear__list_issues", map[string]interface{}{
 		"mcp_server": "linear",
 		"team":       "beacon",
 	}, nil)
-	setToolCallField(fields, "id", "call_42")
+	toolCallOf(event).ID = "call_42"
+	fields := encodedEvent(t, event)
 	if got := callIDOfEvent(fields); got != "call_42" {
 		t.Fatalf("gen_ai.tool.call.id = %q, want call_42", got)
 	}
@@ -164,11 +167,12 @@ func TestArgumentNamedCallIDNeverBecomesTheJoinKey(t *testing.T) {
 // not be promoted at all, because a wrong join key mis-joins events, which is
 // worse than no join key.
 func TestArgumentNamedCallIDIsNotPromotedOnItsOwn(t *testing.T) {
-	fields := toolFieldsWithResponse("mcp__stripe__get_charge", map[string]interface{}{
+	event := toolEventWithResponse("mcp__stripe__get_charge", map[string]interface{}{
 		"mcp_server": "stripe",
 		"call_id":    "ch_ARGUMENT",
 	}, nil)
-	applyToolCallID(fields, map[string]interface{}{"session_id": "s1"}, "claude")
+	setToolCallID(event, map[string]interface{}{"session_id": "s1"}, "claude")
+	fields := encodedEvent(t, event)
 	if got := callIDOfEvent(fields); got != "" {
 		t.Fatalf("gen_ai.tool.call.id = %q, want empty: a tool argument is not an identity", got)
 	}
@@ -203,7 +207,7 @@ func TestHookEventsCarryAnEventID(t *testing.T) {
 
 // recordLocalEdit is where this change and Qwen's raw-payload attachment (#380)
 // landed on the same line while both branches were open, because it is the one
-// emitter that bypasses emitHookEvent and so has to repeat by hand whatever that
+// emitter that bypasses emitEndpointEvent and so has to repeat by hand whatever that
 // function does. Each was written without the other in the tree, so a resolution
 // that kept either alone would compile and pass that branch's own tests while
 // silently dropping the other's field -- the same shape of accident as the

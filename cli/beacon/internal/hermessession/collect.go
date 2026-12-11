@@ -17,7 +17,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionwindow"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/toolclass"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	_ "modernc.org/sqlite"
 )
@@ -239,51 +239,28 @@ func CollectOnce(opts CollectOptions) (summary Summary, err error) {
 	if err != nil {
 		return summary, err
 	}
-	sessions = sessionwindow.Recent(sessions, opts.Since, func(r Session) int64 { return max(r.StartedAtMS, r.EndedAtMS, r.LastMessageAtMS) })
-	summary.Sessions = len(sessions)
-	state, err := LoadStateSeeded(opts.StatePath, opts.LegacyStatePath)
-	if err != nil {
-		return summary, err
-	}
-	if err := assignEventIDHomes(SessionHomesPath(opts.StatePath), canonicalHome(filepath.Dir(store.Path())), sessions, state); err != nil {
-		return summary, fmt.Errorf("assign Hermes event id homes: %w", err)
-	}
-	defer func() {
-		if saveErr := state.Save(opts.StatePath); saveErr != nil && err == nil {
-			err = fmt.Errorf("save Hermes collector state: %w", saveErr)
-		}
-	}()
-	var errs []error
 	opts.guard = sessionsync.NewRetentionGuard(opts.Print, opts.Write)
-	var stopErr error
-	for _, session := range sessions {
-		changed, collectErr := collectSession(store, session, state, opts, &summary)
-		if sessionsync.Stopped(collectErr) {
-			// Not a failed session: this one and the rest are left for a later sync, with cursors
-			// that have not moved past anything that was not written.
-			if changed {
-				summary.SessionsChanged++
+	res, err := sessionsync.Sweep[Session, State]{
+		State:      stateFile,
+		StatePath:  opts.StatePath,
+		Load:       func() (*State, error) { return LoadStateSeeded(opts.StatePath, opts.LegacyStatePath) },
+		SweepEmpty: true,
+		Since:      opts.Since,
+		Modified:   func(r Session) int64 { return max(r.StartedAtMS, r.EndedAtMS, r.LastMessageAtMS) },
+		Label:      func(s Session) string { return "Hermes session " + s.ID },
+		Prepare: func(state *State, sessions []Session) error {
+			if err := assignEventIDHomes(SessionHomesPath(opts.StatePath), canonicalHome(filepath.Dir(store.Path())), sessions, state); err != nil {
+				return fmt.Errorf("assign Hermes event id homes: %w", err)
 			}
-			stopErr = collectErr
-			errs = append(errs, collectErr)
-			break
-		}
-		if collectErr != nil {
-			summary.Errors++
-			errs = append(errs, fmt.Errorf("Hermes session %s: %w", session.ID, collectErr))
-			continue
-		}
-		if changed {
-			summary.SessionsChanged++
-		}
-	}
-	if rotatedOut := summary.Finish(opts.sink(), stopErr); rotatedOut != nil {
-		errs = append(errs, rotatedOut)
-	}
-	if len(errs) > 0 {
-		return summary, errors.Join(errs...)
-	}
-	return summary, nil
+			return nil
+		},
+		Collect: func(state *State, session Session) (bool, error) {
+			return collectSession(store, session, state, opts, &summary)
+		},
+		Sink: opts.sink(),
+	}.Run(sessions)
+	summary.Sessions, summary.SessionsChanged, summary.Errors, summary.Retention = res.Listed, res.Changed, res.Errors, res.Retention
+	return summary, err
 }
 
 func collectSession(store *Store, session Session, state *State, opts CollectOptions, summary *Summary) (bool, error) {
@@ -943,8 +920,13 @@ func (m *mapper) mapMessage(message Message) {
 
 func (m *mapper) mapToolResult(message Message, call toolCall) {
 	result := decodeJSONObject(message.Content)
-	action, category, severity, msg := classifyTool(call.Name, call.Arguments, result)
-	ev := m.toolEvent(message.TimestampMS, call, action, category, severity, msg)
+	class := toolclass.Hermes.Classify(toolclass.Call{
+		Name:    call.Name,
+		Failed:  firstString(result, "error") != "" || boolArg(result, "error") || boolArg(result, "failed"),
+		Command: stringArg(call.Arguments, "command", "cmd") != "",
+	})
+	action := class.Action
+	ev := m.toolEvent(message.TimestampMS, call, action, class.Category, class.Severity, class.Message)
 	if output := firstString(result, "output", "stdout", "stderr", "result", "content"); output != "" {
 		ev.Content = asymptoteobserve.RetainedContent(output, asymptoteobserve.DefaultStringLimit)
 	}
@@ -1091,42 +1073,6 @@ func parseToolCalls(raw string) []toolCall {
 		out = append(out, toolCall{ID: id, Name: name, Arguments: args})
 	}
 	return out
-}
-
-func classifyTool(name string, args, result map[string]interface{}) (string, string, schema.Severity, string) {
-	lower := strings.ToLower(strings.TrimSpace(name))
-	if strings.Contains(lower, "__") || strings.HasPrefix(lower, "mcp_") {
-		return "mcp.tool_invoked", "mcp", schema.SeverityInfo, "Hermes MCP tool invoked"
-	}
-	failed := firstString(result, "error") != "" || boolArg(result, "error") || boolArg(result, "failed")
-	if lower == "terminal" || strings.Contains(lower, "shell") || strings.Contains(lower, "bash") || stringArg(args, "command", "cmd") != "" {
-		return "command.executed", "command", schema.SeverityInfo, "Hermes command executed"
-	}
-	if isFileReadTool(lower) {
-		return "file.read", "file", schema.SeverityInfo, "Hermes file read"
-	}
-	if isFileCreateTool(lower) {
-		return "file.created", "file", schema.SeverityInfo, "Hermes file created"
-	}
-	if isFileEditTool(lower) {
-		return "file.modified", "file", schema.SeverityInfo, "Hermes file modified"
-	}
-	if failed {
-		return "tool.failed", "tool", schema.SeverityHigh, "Hermes tool failed"
-	}
-	return "tool.completed", "tool", schema.SeverityInfo, "Hermes tool completed"
-}
-
-func isFileReadTool(lower string) bool {
-	return strings.Contains(lower, "read") || strings.Contains(lower, "grep") || strings.Contains(lower, "search") || strings.Contains(lower, "list") || strings.Contains(lower, "find")
-}
-
-func isFileCreateTool(lower string) bool {
-	return strings.Contains(lower, "create") || strings.Contains(lower, "write")
-}
-
-func isFileEditTool(lower string) bool {
-	return strings.Contains(lower, "edit") || strings.Contains(lower, "patch") || strings.Contains(lower, "replace")
 }
 
 func fileOperationForAction(action string) string {

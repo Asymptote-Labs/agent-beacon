@@ -329,8 +329,9 @@ func TestCortexFailedEditIsAFailureWithNoDiff(t *testing.T) {
 	if diff := leaf(event, "file", "diff"); diff != "" {
 		t.Fatalf("file.diff = %q on a failed edit; the file did not change", diff)
 	}
-	if got := leaf(event, "tool", "error"); !strings.Contains(got, "old_string not found") {
-		t.Fatalf("tool.error = %q, want the result text", got)
+	// The schema's tool block has no error, so the text is under raw.tool.error.
+	if got := leaf(event, "raw", "tool", "error"); !strings.Contains(got, "old_string not found") {
+		t.Fatalf("raw.tool.error = %q, want the result text", got)
 	}
 }
 

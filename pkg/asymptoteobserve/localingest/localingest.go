@@ -166,7 +166,17 @@ func StampLine(line []byte, peer Peer, lookupName func(uid string) string) ([]by
 	// The action block is derived again here, as the event's id is: what the sender claims about
 	// which action its report describes is not taken on its word. It is derived after the verified
 	// account replaces the one the sender wrote, since an action is scoped by its account.
-	asymptoteobserve.RederiveActionMap(event)
+	if stamped, err := marshalLine(event); err == nil {
+		var reported asymptoteobserve.Event
+		if json.Unmarshal(stamped, &reported) == nil {
+			asymptoteobserve.RederiveAction(&reported)
+			if reported.Action != nil {
+				event["action"] = reported.Action
+			} else {
+				delete(event, "action")
+			}
+		}
+	}
 	withoutID, err := marshalLine(event)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrRejected, err)

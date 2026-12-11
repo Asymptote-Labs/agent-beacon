@@ -24,7 +24,7 @@ const GrokName = groksession.Harness
 // the policy seam, and they cover sessions that are still open. Session sync is a poll path that
 // sees records after the fact, so it is what discovery falls back to.
 func DiscoverGrok() Harness {
-	h := Harness{Name: GrokName, DisplayName: "Grok Build", Capability: "hooks+session_log"}
+	h := known(GrokName, "hooks+session_log")
 	detectExecutable(&h, "grok")
 
 	home, _ := os.UserHomeDir()

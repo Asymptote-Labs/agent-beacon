@@ -138,8 +138,8 @@ func TestPiAndOmpProduceTheSameShapeUnderDifferentIdentities(t *testing.T) {
 			continue
 		}
 		t.Run(name, func(t *testing.T) {
-			piEvents := piRuntime.endpointEvents(cloneFields(payload), "sess-1")
-			ompEvents := ompRuntime.endpointEvents(cloneFields(payload), "sess-1")
+			piEvents := piRuntime.endpointEvents(clonePayload(t, payload), "sess-1")
+			ompEvents := ompRuntime.endpointEvents(clonePayload(t, payload), "sess-1")
 
 			if len(piEvents) != len(ompEvents) {
 				t.Fatalf("pi produced %d events and omp %d for %q; the shared mapper should emit "+
@@ -157,11 +157,11 @@ func TestPiAndOmpProduceTheSameShapeUnderDifferentIdentities(t *testing.T) {
 					t.Fatalf("event[%d] message %q is identical for both runtimes; a reader could "+
 						"not tell which one produced it", i, piEvents[i].message)
 				}
-				if _, ok := piEvents[i].fields["raw"].(map[string]interface{})["pi"]; !ok {
-					t.Fatalf("pi event[%d] raw block is not keyed by pi: %v", i, piEvents[i].fields["raw"])
+				if _, ok := piEvents[i].event.Raw["pi"]; !ok {
+					t.Fatalf("pi event[%d] raw block is not keyed by pi: %v", i, piEvents[i].event.Raw)
 				}
-				if _, ok := ompEvents[i].fields["raw"].(map[string]interface{})["omp"]; !ok {
-					t.Fatalf("omp event[%d] raw block is not keyed by omp: %v", i, ompEvents[i].fields["raw"])
+				if _, ok := ompEvents[i].event.Raw["omp"]; !ok {
+					t.Fatalf("omp event[%d] raw block is not keyed by omp: %v", i, ompEvents[i].event.Raw)
 				}
 			}
 		})
@@ -533,7 +533,7 @@ func TestOmpToolResultsAreRecordedWhereRulesReadThem(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			logPath := ompTestLog(t)
-			payload := cloneFields(tc.payload)
+			payload := clonePayload(t, tc.payload)
 			// "/repo", not a path under /home: on macOS /home is an automount, and every stat of a
 			// path beneath it costs ~40ms.
 			payload["type"], payload["toolCallId"], payload["sessionId"], payload["cwd"] = "tool_result", "call-1", "sess-1", "/repo"

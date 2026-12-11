@@ -26,7 +26,7 @@ const FxName = fxsession.Harness
 // flowing is that a sweep has actually run and knows about the sessions on this machine, so that is
 // what this reports -- not the mere presence of fx, which would claim coverage nobody has collected.
 func DiscoverFx() Harness {
-	h := Harness{Name: FxName, DisplayName: "fx (Vercel Labs)", Capability: "session_log"}
+	h := known(FxName, "session_log")
 	detectExecutable(&h, "fx")
 
 	home, _ := os.UserHomeDir()

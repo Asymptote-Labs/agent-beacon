@@ -4,6 +4,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/logging"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // pi-event is the single entry point for every Pi lifecycle payload.
@@ -58,7 +59,7 @@ func recordRuntimeEnvelope(platform string, events func(input map[string]interfa
 	logger := newHookLogger(platform+"-event", platform, sessionID)
 	recorded := 0
 	for _, event := range envelopeEvents(platform, events, input, sessionID) {
-		if logger.EndpointEvent(event.action, event.category, event.severity, event.message, event.fields) == nil && logging.EndpointLogConfigured() {
+		if logger.EndpointEvent(event.action, event.category, event.severity, event.message, event.event) == nil && logging.EndpointLogConfigured() {
 			recorded++
 		}
 	}
@@ -66,7 +67,7 @@ func recordRuntimeEnvelope(platform string, events func(input map[string]interfa
 }
 
 // envelopeEvents is what one envelope of platform's writes: the events its mapper returns, each
-// through the same enrichment step a command-per-hook event takes (enrichHookFields), named for
+// through the same enrichment step a command-per-hook event takes (enrichHookEvent), named for
 // platform rather than for the --platform flag. A runtime's mapper reads what is particular to its
 // payloads and nothing the step already reads for every runtime. An event with no action is
 // dropped.
@@ -77,10 +78,10 @@ func envelopeEvents(platform string, events func(input map[string]interface{}, s
 		if event.action == "" {
 			continue
 		}
-		if event.fields == nil {
-			event.fields = map[string]interface{}{}
+		if event.event == nil {
+			event.event = &asymptoteobserve.Event{}
 		}
-		enrichHookFields(event.fields, input, platform, "")
+		enrichHookEvent(event.event, input, platform, "")
 		out = append(out, event)
 	}
 	return out

@@ -6,6 +6,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/diff"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/logging"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 func cascadeActionName(input map[string]interface{}) string {
@@ -57,36 +58,43 @@ func cascadeToolName(input map[string]interface{}) string {
 	}
 }
 
-func cascadeMetadataFields(sessionID string, input map[string]interface{}) map[string]interface{} {
-	fields := sessionFields(sessionID, input)
+// cascadeMetadataEvent is the identity every Cascade event carries: its session, and the whole
+// payload under raw.cascade. The execution id has no session field in the schema, so it is kept
+// at raw.session.execution_id, where it has always been written.
+func cascadeMetadataEvent(sessionID string, input map[string]interface{}) *asymptoteobserve.Event {
+	event := sessionEvent(sessionID, input)
+	event.Raw = map[string]interface{}{"cascade": input}
 	if executionID := cascadeExecutionID(input); executionID != "" {
-		fields["session"] = mergeNested(fields["session"], map[string]interface{}{"execution_id": executionID})
+		event.Raw["session"] = map[string]interface{}{"execution_id": executionID}
 	}
-	fields["raw"] = mergeNested(fields["raw"], map[string]interface{}{"cascade": input})
-	return fields
+	return event
 }
 
-func cascadeToolEventFields(input map[string]interface{}) map[string]interface{} {
-	sessionID := resolveSessionID(input, platformFlag)
-	fields := cascadeMetadataFields(sessionID, input)
-	toolName := cascadeToolName(input)
-	toolInfo := cascadeToolInfo(input)
-	for key, value := range toolFields(toolName, toolInfo) {
-		fields[key] = value
-	}
+// cascadeToolEvent is a Cascade tool call: the metadata event with the tool's blocks. Cascade's
+// action name and execution id have no tool field in the schema, so they are kept at
+// raw.tool.action and raw.tool.execution_id.
+func cascadeToolEvent(input map[string]interface{}) *asymptoteobserve.Event {
+	event := cascadeMetadataEvent(resolveSessionID(input, platformFlag), input)
+	tool := toolEventWithResponse(cascadeToolName(input), cascadeToolInfo(input), nil)
+	event.Tool, event.Command, event.File, event.MCP = tool.Tool, tool.Command, tool.File, tool.MCP
+	event.GenAI, event.Content = tool.GenAI, tool.Content
+	rawTool := map[string]interface{}{}
 	if action := cascadeActionName(input); action != "" {
-		fields["tool"] = mergeNested(fields["tool"], map[string]interface{}{"action": action})
+		rawTool["action"] = action
 	}
 	if executionID := cascadeExecutionID(input); executionID != "" {
-		fields["tool"] = mergeNested(fields["tool"], map[string]interface{}{"execution_id": executionID})
+		rawTool["execution_id"] = executionID
 	}
-	return fields
+	if len(rawTool) > 0 {
+		event.Raw["tool"] = rawTool
+	}
+	return event
 }
 
 func emitCascadePostToolObserved(logger *logging.Logger, input map[string]interface{}) {
 	actionName := cascadeActionName(input)
 	action, category, message := cascadeEventClassification(actionName, cascadeToolName(input))
-	emitHookEvent(logger, action, category, "info", message, input, cascadeToolEventFields(input))
+	emitEndpointEvent(logger, action, category, "info", message, input, cascadeToolEvent(input))
 }
 
 func cascadeEventClassification(actionName, toolName string) (action, category, message string) {
@@ -133,10 +141,10 @@ func parseCascadeWriteInput(input map[string]interface{}, logger *logging.Logger
 		return nil
 	}
 	return &evaluationParams{
-		sessionID:   resolveSessionID(input, platformFlag),
-		toolName:    cascadeToolName(input),
-		filePath:    filePath,
-		diffStr:     diffStr,
-		extraFields: cascadeMetadataFields(resolveSessionID(input, platformFlag), input),
+		sessionID: resolveSessionID(input, platformFlag),
+		toolName:  cascadeToolName(input),
+		filePath:  filePath,
+		diffStr:   diffStr,
+		extra:     cascadeMetadataEvent(resolveSessionID(input, platformFlag), input),
 	}
 }

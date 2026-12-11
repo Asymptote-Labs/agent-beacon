@@ -13,6 +13,7 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/config"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/state"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 var stopCmd = &cobra.Command{
@@ -64,7 +65,7 @@ func runStop(cmd *cobra.Command, args []string) {
 	if sessionID == "" {
 		if isDevinLikePlatform(platformFlag) {
 			logger.Info("stop completed")
-			emitHookEvent(logger, "tool.completed", "tool", "info", "Agent response completed", input, stopFields("", input))
+			emitEndpointEvent(logger, "tool.completed", "tool", "info", "Agent response completed", input, stopEvent("", input))
 			uploadCloudTelemetry(logger, true)
 			outputJSON(stopResponse())
 			return
@@ -83,12 +84,12 @@ func runStop(cmd *cobra.Command, args []string) {
 
 	elapsed := time.Since(start)
 	logger.Info("stop completed", "duration_ms", elapsed.Milliseconds())
-	emitHookEvent(logger, "tool.completed", "tool", "info", "Agent response completed", input, stopFields(sessionID, input))
+	emitEndpointEvent(logger, "tool.completed", "tool", "info", "Agent response completed", input, stopEvent(sessionID, input))
 	uploadCloudTelemetry(logger, true)
 	outputJSONAndExit(stopResponse())
 }
 
-// stopFields is the turn-end event's fields: the session, plus how the turn ended when the runtime
+// stopEvent is the turn-end event: the session, plus how the turn ended when the runtime
 // says so.
 //
 // The action and message stay tool.completed / "Agent response completed" on every runtime, because
@@ -102,19 +103,19 @@ func runStop(cmd *cobra.Command, args []string) {
 // and Qwen nest one per background task, which is not the turn's outcome), so a status key showing
 // up elsewhere is not known to mean how the turn ended. A payload with no status gets no turn block
 // at all rather than a default.
-func stopFields(sessionID string, input map[string]interface{}) map[string]interface{} {
-	fields := sessionFields(sessionID, input)
+func stopEvent(sessionID string, input map[string]interface{}) *asymptoteobserve.Event {
+	event := sessionEvent(sessionID, input)
 	if platformFlag == auggiePlatform {
-		auggieStopFields(fields, input)
-		return fields
+		auggieStop(event, input)
+		return event
 	}
 	if platformFlag != "cursor" {
-		return fields
+		return event
 	}
 	if status := strings.TrimSpace(getFirstStr(input, "status")); status != "" {
-		fields["turn"] = map[string]interface{}{"status": status}
+		event.Turn = &asymptoteobserve.TurnInfo{Status: status}
 	}
-	return fields
+	return event
 }
 
 // platformToTranscriptName maps the platform flag to the transcript platform identifier.

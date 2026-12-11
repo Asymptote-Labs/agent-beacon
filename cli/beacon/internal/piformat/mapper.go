@@ -207,12 +207,11 @@ func (m *mapper) consumeMessage(line int, message map[string]interface{}, fallba
 			m.model = model
 		}
 		content, _ := message["content"].([]interface{})
-		start := len(m.out)
 		for i, part := range content {
 			m.consumeAssistantPart(line, i, timestamp, part, emit)
 		}
 		if emit {
-			m.emitUsage(line, timestamp, message, start)
+			m.emitUsage(line, timestamp, message)
 		}
 	case "toolresult", "tool_result", "tool":
 		callID := asymptoteobserve.FirstNonEmpty(stringValue(message["toolCallId"]), stringValue(message["callId"]), fmt.Sprintf("line-%d", line))
@@ -255,7 +254,7 @@ func (m *mapper) consumeAssistantPart(line, index int, timestamp time.Time, part
 			ev := m.base(timestamp, "agent.message", "session", schema.SeverityInfo, m.rt.Name+" agent message")
 			ev.GenAI = ensureGenAI(ev.GenAI)
 			ev.GenAI.Output = &schema.GenAIOutputInfo{Messages: asymptoteobserve.TextOutputMessages(text)}
-			ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultRawStringLimit)
+			ev.Content = asymptoteobserve.RetainedContent(text, asymptoteobserve.DefaultStringLimit)
 			m.append(line, fmt.Sprintf("assistant.%d.text", index), ev)
 		}
 	case toolCallKinds[kind]:
@@ -416,22 +415,20 @@ func (m *mapper) emitError(line int, timestamp time.Time, data map[string]interf
 	m.append(line, "error", ev)
 }
 
-func (m *mapper) emitUsage(line int, timestamp time.Time, message map[string]interface{}, since int) {
+// emitUsage records what one assistant message's model request used, as a token.usage of its own
+// named by the provider's responseId, which the extension's message_end carries too: one request,
+// whichever path reported it, and the same request in a fork's copy.
+func (m *mapper) emitUsage(line int, timestamp time.Time, message map[string]interface{}) {
 	usage := asymptoteobserve.PiUsage(childMap(message["usage"]))
 	if usage == nil {
 		return
 	}
-	for i := len(m.out) - 1; i >= since; i-- {
-		action := m.out[i].Event.Event.Action
-		if action == "agent.message" || action == "agent.reasoning" || action == "tool.invoked" || action == "agent.error" {
-			m.out[i].Event.GenAI = ensureGenAI(m.out[i].Event.GenAI)
-			m.out[i].Event.GenAI.Usage = usage
-			return
-		}
-	}
 	ev := m.base(timestamp, "token.usage", "metric", schema.SeverityInfo, m.rt.Name+" token usage")
 	ev.GenAI = ensureGenAI(ev.GenAI)
 	ev.GenAI.Usage = usage
+	if id := stringValue(message["responseId"]); id != "" {
+		ev.GenAI.Response = &schema.GenAIResponseInfo{ID: id, Model: m.model}
+	}
 	m.append(line, "usage", ev)
 }
 

@@ -50,7 +50,7 @@ func runSessionStart(cmd *cobra.Command, args []string) {
 		if isDevinLikePlatform(platformFlag) {
 			logger := logging.NewLoggerForPlatform("session-start", platformFlag)
 			logger.Info("Session initialized", "platform", platformFlag)
-			emitHookEvent(logger, "session.started", "session", "info", "Agent session started", input, sessionFields("", input))
+			emitEndpointEvent(logger, "session.started", "session", "info", "Agent session started", input, sessionEvent("", input))
 		}
 		outputJSON(emptyResponse)
 		return
@@ -74,7 +74,7 @@ func runSessionStart(cmd *cobra.Command, args []string) {
 	}
 
 	logger.Info("Session initialized", "session_id", sessionID, "platform", platformFlag)
-	emitHookEvent(logger, "session.started", "session", "info", "Agent session started", input, sessionFields(sessionID, input))
+	emitEndpointEvent(logger, "session.started", "session", "info", "Agent session started", input, sessionEvent(sessionID, input))
 	if err := exportClaudeSessionEnv(sessionID); err != nil {
 		logger.Warn("Failed to export the session id to CLAUDE_ENV_FILE", "error", err.Error())
 	}

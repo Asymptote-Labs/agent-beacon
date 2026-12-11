@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/toolclass"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
@@ -51,8 +52,9 @@ func (m *mapper) emitOpenCodeTool(line Line, ts int64, part map[string]interface
 		ts = end
 	}
 	args := object(state, "input")
-	action, category, severity, message := classifyOpenCodeTool(name, status)
-	ev := m.base(line, ts, action, category, severity, schema.FidelityObserved, message)
+	class := toolclass.Harness2.Classify(toolclass.Call{Name: name, Failed: status == "error"})
+	action, category := class.Action, class.Category
+	ev := m.base(line, ts, action, category, class.Severity, schema.FidelityObserved, class.Message)
 	ev.Tool = &schema.ToolInfo{Name: name}
 	if path := argString(args, "filePath", "file_path", "path"); path != "" {
 		ev.Tool.Path = path
@@ -93,29 +95,6 @@ func (m *mapper) emitOpenCodeTool(line Line, ts int64, part map[string]interface
 		}
 	}
 	m.append(line, "tool."+asymptoteobserve.FirstNonEmpty(str(part, "callID"), str(part, "id")), ev)
-}
-
-// classifyOpenCodeTool sorts OpenCode's tool names into Beacon's event families the way the OpenCode
-// session collector does (opencodesession.classifyTool), so a tool call reads the same whichever
-// path recorded it.
-func classifyOpenCodeTool(name, status string) (action, category string, severity schema.Severity, message string) {
-	lower := strings.ToLower(strings.TrimSpace(name))
-	switch {
-	case nameHasToken(lower, "mcp"):
-		return "mcp.tool_invoked", "mcp", schema.SeverityInfo, "Harness² executor MCP tool invoked"
-	case nameHasToken(lower, "bash") || nameHasToken(lower, "shell") || nameHasToken(lower, "terminal") || lower == "powershell":
-		return "command.executed", "command", schema.SeverityInfo, "Harness² executor command executed"
-	case nameHasToken(lower, "read") || nameHasToken(lower, "view") || nameHasToken(lower, "list") || nameHasToken(lower, "grep") || nameHasToken(lower, "glob"):
-		return "file.read", "file", schema.SeverityInfo, "Harness² executor file read"
-	case nameHasToken(lower, "write") || nameHasToken(lower, "create"):
-		return "file.created", "file", schema.SeverityInfo, "Harness² executor file created"
-	case nameHasToken(lower, "edit") || nameHasToken(lower, "patch") || lower == "applypatch" || lower == "multiedit":
-		return "file.modified", "file", schema.SeverityInfo, "Harness² executor file modified"
-	case status == "error":
-		return "tool.failed", "tool", schema.SeverityHigh, "Harness² executor tool failed"
-	default:
-		return "tool.completed", "tool", schema.SeverityInfo, "Harness² executor tool completed"
-	}
 }
 
 func openCodeFile(action, path string, args, metadata map[string]interface{}) *schema.FileInfo {
@@ -173,15 +152,4 @@ func openCodeUsage(part map[string]interface{}) *schema.GenAIUsageInfo {
 
 func argString(args map[string]interface{}, keys ...string) string {
 	return str(args, keys...)
-}
-
-func nameHasToken(name, token string) bool {
-	for _, part := range strings.FieldsFunc(name, func(r rune) bool {
-		return !(r >= 'a' && r <= 'z') && !(r >= '0' && r <= '9')
-	}) {
-		if part == token {
-			return true
-		}
-	}
-	return false
 }

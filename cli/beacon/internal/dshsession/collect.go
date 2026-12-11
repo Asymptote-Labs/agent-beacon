@@ -1,8 +1,6 @@
 package dshsession
 
 import (
-	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -12,7 +10,6 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionwindow"
 )
 
 type Cursor struct {
@@ -109,68 +106,27 @@ func CollectOnce(opts CollectOptions) (summary Summary, err error) {
 	if err != nil {
 		return summary, err
 	}
-	refs = filterRefs(refs, opts)
-	refs = sessionwindow.Recent(refs, opts.Since, func(r SessionRef) int64 { return r.ModTimeUnixMS })
-	summary.Sessions = len(refs)
-	if len(refs) == 0 {
-		return summary, nil
-	}
-	state, err := LoadState(opts.StatePath)
-	if err != nil {
-		return summary, err
-	}
-	defer func() {
-		if saveErr := state.Save(opts.StatePath); saveErr != nil && err == nil {
-			err = fmt.Errorf("save DeepSeek collector state: %w", saveErr)
-		}
-	}()
-	var errs []error
 	opts.guard = sessionsync.NewRetentionGuard(opts.Print, opts.Write)
-	var stopErr error
-	for _, ref := range refs {
-		// Drain before the store mapping so the live hook copy of an event lands first.
-		// The writer keeps the line it saw and skips a matching candidate, so wherever the
-		// two capture paths describe one event identically (same key, same call id), the
-		// surviving copy is the collection_method=hook line doctor's capture check counts,
-		// not the poll backfill of the same moment.
-		drainErr := drainSessionSpool(ref, opts, &summary)
-		if sessionsync.Stopped(drainErr) {
-			// As for the store below: the rest stays staged for a later sync.
-			stopErr = drainErr
-			errs = append(errs, drainErr)
-			break
-		}
-		if drainErr != nil {
-			summary.Errors++
-			errs = append(errs, fmt.Errorf("DeepSeek session %s spool: %w", ref.ID, drainErr))
-		}
-		changed, collectErr := collectSession(store, ref, state, opts, &summary)
-		if sessionsync.Stopped(collectErr) {
-			// Not a failed session: this one and the rest are left for a later sync, with cursors
-			// that have not moved past anything that was not written.
-			if changed {
-				summary.SessionsChanged++
-			}
-			stopErr = collectErr
-			errs = append(errs, collectErr)
-			break
-		}
-		if collectErr != nil {
-			summary.Errors++
-			errs = append(errs, fmt.Errorf("DeepSeek session %s: %w", ref.ID, collectErr))
-			continue
-		}
-		if changed {
-			summary.SessionsChanged++
-		}
-	}
-	if rotatedOut := summary.Finish(opts.sink(), stopErr); rotatedOut != nil {
-		errs = append(errs, rotatedOut)
-	}
-	if len(errs) > 0 {
-		return summary, errors.Join(errs...)
-	}
-	return summary, nil
+	res, err := sessionsync.Sweep[SessionRef, State]{
+		State:     stateFile,
+		StatePath: opts.StatePath,
+		Since:     opts.Since,
+		Modified:  func(r SessionRef) int64 { return r.ModTimeUnixMS },
+		Label:     func(r SessionRef) string { return "DeepSeek session " + r.ID },
+		// Drain before the store mapping so the live hook copy of an event lands first. The writer
+		// keeps the line it saw and skips a matching candidate, so wherever the two capture paths
+		// describe one event identically (same key, same call id), the surviving copy is the
+		// collection_method=hook line doctor's capture check counts, not the poll backfill of the
+		// same moment. A stop leaves the rest staged for a later sync.
+		Prelude:     func(ref SessionRef) error { return drainSessionSpool(ref, opts, &summary) },
+		PreludeName: "spool",
+		Collect: func(state *State, ref SessionRef) (bool, error) {
+			return collectSession(store, ref, state, opts, &summary)
+		},
+		Sink: opts.sink(),
+	}.Run(filterRefs(refs, opts))
+	summary.Sessions, summary.SessionsChanged, summary.Errors, summary.Retention = res.Listed, res.Changed, res.Errors, res.Retention
+	return summary, err
 }
 
 func collectSession(store *Store, ref SessionRef, state *State, opts CollectOptions, summary *Summary) (bool, error) {

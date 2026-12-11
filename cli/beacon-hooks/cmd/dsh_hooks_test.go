@@ -279,7 +279,7 @@ func TestDshShellCommandSurvivesTheEditorGuard(t *testing.T) {
 				t.Fatalf("dshEditorCommandIsOperation(%q) = true; `command` is the command line "+
 					"on this tool", toolName)
 			}
-			fields := toolFields(toolName, input)
+			fields := encodedEvent(t, toolEventWithResponse(toolName, input, nil))
 			command, ok := fields["command"].(map[string]interface{})
 			if !ok || command["command"] != "git push --force" {
 				t.Fatalf("command field = %#v, want the command line", fields["command"])
@@ -704,7 +704,7 @@ func TestDshUnwritableRuntimeLogStaysNonBlockingAndSaysWhy(t *testing.T) {
 			"tool_name": "bash", "tool_input": map[string]interface{}{"command": "ls"}, "tool_use_id": "call-ro-1",
 		})},
 		// stop is deliberately absent: runStop ends with os.Exit(0) after writing its response,
-		// which cannot run in-process. Session start and prompt submit take the same emitHookEvent
+		// which cannot run in-process. Session start and prompt submit take the same emitEndpointEvent
 		// path as pre-tool, which is the one where exit 2 would block.
 	}
 	for _, tc := range cases {

@@ -25,7 +25,7 @@ func TestShareActivityMatchesTheShareCallsCompletion(t *testing.T) {
 	}{
 		"reused id":   {"devin-cli", []bool{false, false, true}},
 		"unique id":   {"claude_code", []bool{false, false, false}},
-		"no contract": {"factory", []bool{false, false, false}},
+		"no contract": {"kiro", []bool{false, false, false}},
 	} {
 		var s shareActivity
 		events := []schema.Event{

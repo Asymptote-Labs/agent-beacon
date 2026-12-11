@@ -33,7 +33,6 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionwindow"
 	_ "modernc.org/sqlite"
 )
 
@@ -232,66 +231,36 @@ func CollectOnce(opts CollectOptions) (summary Summary, err error) {
 	if err != nil {
 		return summary, err
 	}
-	sessions = sessionwindow.Recent(sessions, opts.Since, func(s Session) int64 {
-		if s.LastActivityAtMS > s.CreatedAtMS {
-			return s.LastActivityAtMS
-		}
-		return s.CreatedAtMS
-	})
-	summary.Sessions = len(sessions)
-	state, err := LoadState(opts.StatePath)
-	if err != nil {
-		return summary, err
-	}
-	defer func() {
-		if saveErr := state.Save(opts.StatePath); saveErr != nil && err == nil {
-			err = fmt.Errorf("save Devin collector state: %w", saveErr)
-		}
-	}()
-
 	sink := opts.sink()
 	sink.GuardRetention()
-	var errs []error
-	for i, session := range sessions {
-		changed, collectErr := collectSession(store, session, state, opts, sink, &summary)
-		if errors.Is(collectErr, writer.ErrRetentionWindowFull) {
-			// Not a failed session: this one and the rest are left for the next sweep, with
-			// cursors that have not moved past anything that was not written.
-			if changed {
-				summary.SessionsChanged++
+	res, err := sessionsync.Sweep[Session, State]{
+		State:     stateFile,
+		StatePath: opts.StatePath,
+		Since:     opts.Since,
+		Modified: func(s Session) int64 {
+			if s.LastActivityAtMS > s.CreatedAtMS {
+				return s.LastActivityAtMS
 			}
-			summary.RetentionLimited = true
-			summary.SessionsPending = 1 + countPending(store, sessions[i+1:], state)
-			errs = append(errs, fmt.Errorf("stopped after %d events with %d Devin CLI session(s) pending: %w",
-				summary.EventsEmitted, summary.SessionsPending, collectErr))
-			break
-		}
-		if errors.Is(collectErr, writer.ErrBudgetSpent) {
-			// Same: the budget is spent and the rest wait for a later sync.
-			if changed {
-				summary.SessionsChanged++
+			return s.CreatedAtMS
+		},
+		Label:      func(s Session) string { return "Devin CLI session " + s.ID },
+		SweepEmpty: true,
+		Collect: func(state *State, session Session) (bool, error) {
+			return collectSession(store, session, state, opts, sink, &summary)
+		},
+		Stop: func(state *State, rest []Session, err error) error {
+			if !errors.Is(err, writer.ErrRetentionWindowFull) {
+				return err
 			}
-			errs = append(errs, collectErr)
-			break
-		}
-		if collectErr != nil {
-			summary.Errors++
-			errs = append(errs, fmt.Errorf("Devin CLI session %s: %w", session.ID, collectErr))
-			continue
-		}
-		if changed {
-			summary.SessionsChanged++
-		}
-	}
-	var rotatedOut error
-	summary.EventsRetained, summary.EventsRotatedOut, rotatedOut = sink.Retention()
-	if rotatedOut != nil {
-		errs = append(errs, rotatedOut)
-	}
-	if len(errs) > 0 {
-		return summary, errors.Join(errs...)
-	}
-	return summary, nil
+			summary.SessionsPending = 1 + countPending(store, rest, state)
+			return fmt.Errorf("stopped after %d events with %d Devin CLI session(s) pending: %w",
+				summary.EventsEmitted, summary.SessionsPending, err)
+		},
+		Sink: sink,
+	}.Run(sessions)
+	summary.Sessions, summary.SessionsChanged, summary.Errors = res.Listed, res.Changed, res.Errors
+	summary.EventsRetained, summary.EventsRotatedOut, summary.RetentionLimited = res.EventsRetained, res.EventsRotatedOut, res.RetentionLimited
+	return summary, err
 }
 
 // countPending is how many of sessions have rows the cursor has not reached, which is what a

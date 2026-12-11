@@ -241,9 +241,10 @@ func TestVibeEventPolicyCandidateCarriesMCPAndFileFields(t *testing.T) {
 	if connector.action != "mcp.tool_invoked" {
 		t.Fatalf("connector action = %q, want mcp.tool_invoked", connector.action)
 	}
-	mcp, ok := connector.fields["mcp"].(map[string]interface{})
+	connectorFields := encodedEvent(t, connector.call)
+	mcp, ok := connectorFields["mcp"].(map[string]interface{})
 	if !ok {
-		t.Fatalf("connector candidate has no mcp block: %v", connector.fields)
+		t.Fatalf("connector candidate has no mcp block: %v", connectorFields)
 	}
 	if mcp["server"] != "github" || mcp["tool"] != "create_issue" {
 		t.Fatalf("candidate mcp = %v, want server github and tool create_issue", mcp)
@@ -253,9 +254,10 @@ func TestVibeEventPolicyCandidateCarriesMCPAndFileFields(t *testing.T) {
 		"tool_name":  "file_system.edit",
 		"tool_input": map[string]interface{}{"file_path": "/home/dev/project/main.go", "old_string": "a", "new_string": "b"},
 	}, "s1")
-	file, ok := edit.fields["file"].(map[string]interface{})
+	editFields := encodedEvent(t, edit.call)
+	file, ok := editFields["file"].(map[string]interface{})
 	if !ok {
-		t.Fatalf("edit candidate has no file block: %v", edit.fields)
+		t.Fatalf("edit candidate has no file block: %v", editFields)
 	}
 	if file["operation"] != "modify" {
 		t.Fatalf("candidate file.operation = %v, want modify (matching the telemetry event)", file["operation"])
@@ -276,13 +278,14 @@ func TestVibeConnectorNameWinsOverArguments(t *testing.T) {
 	candidate := newPolicyCandidate(map[string]interface{}{
 		"tool_name": "github.deploy", "tool_input": input,
 	}, "s1")
-	mcp, ok := candidate.fields["mcp"].(map[string]interface{})
+	candidateFields := encodedEvent(t, candidate.call)
+	mcp, ok := candidateFields["mcp"].(map[string]interface{})
 	if !ok || mcp["server"] != "github" || mcp["tool"] != "deploy" {
-		t.Fatalf("candidate mcp = %v, want server github and tool deploy from the name, not the arguments", candidate.fields["mcp"])
+		t.Fatalf("candidate mcp = %v, want server github and tool deploy from the name, not the arguments", candidateFields["mcp"])
 	}
 
 	// The recorded event, built from the same shared builder, agrees.
-	fields := vibeToolFields("github.deploy", input, nil)
+	fields := encodedEvent(t, vibeToolEvent("github.deploy", input, nil))
 	eventMCP, ok := fields["mcp"].(map[string]interface{})
 	if !ok || eventMCP["server"] != "github" || eventMCP["tool"] != "deploy" {
 		t.Fatalf("event mcp = %v, want server github and tool deploy from the name", fields["mcp"])
@@ -394,8 +397,12 @@ func TestVibeEventFailedToolIsHighKeepsOutputNoDiff(t *testing.T) {
 	if failed["severity"] != "high" {
 		t.Fatalf("severity = %v, want high", failed["severity"])
 	}
-	if got := nested(t, failed, "error")["message"]; got != "could not find old_string" {
-		t.Fatalf("error.message = %v, want the tool error", got)
+	if failed["error"] == nil || nested(t, failed, "error")["type"] != "tool_error" {
+		t.Fatalf("error = %v, want type tool_error", failed["error"])
+	}
+	// The schema's error block has no message, so the tool error is kept as raw.error.message.
+	if got := nested(t, nested(t, failed, "raw"), "error")["message"]; got != "could not find old_string" {
+		t.Fatalf("raw.error.message = %v, want the tool error", got)
 	}
 	if file, ok := failed["file"].(map[string]interface{}); ok && file["diff"] != nil {
 		t.Fatalf("a failed edit carries a diff: %v", file["diff"])
@@ -472,8 +479,9 @@ func TestVibeEventNotificationOnlyTurnFailed(t *testing.T) {
 	if len(failed) != 1 || failed[0].action != "tool.completed" || failed[0].severity != "high" {
 		t.Fatalf("turn_failed = %v, want one high tool.completed", failed)
 	}
-	if turn, _ := failed[0].fields["turn"].(map[string]interface{}); turn["status"] != "failed" {
-		t.Fatalf("turn = %v, want status failed", failed[0].fields["turn"])
+	failedFields := encodedEvent(t, failed[0].event)
+	if turn, _ := failedFields["turn"].(map[string]interface{}); turn["status"] != "failed" {
+		t.Fatalf("turn = %v, want status failed", failedFields["turn"])
 	}
 	for _, kind := range []string{"turn_completed", "approval_requested", "question_asked", ""} {
 		got := vibeEndpointEvents(vibeEnvelope("notification", map[string]interface{}{"notification_type": kind}), "vibe-sess-1", "notification")
@@ -550,9 +558,10 @@ func TestVibeEventRawPreservesTheWholeEnvelope(t *testing.T) {
 	if len(events) == 0 {
 		t.Fatal("post_llm produced no event")
 	}
-	raw, ok := events[0].fields["raw"].(map[string]interface{})
+	fields := encodedEvent(t, events[0].event)
+	raw, ok := fields["raw"].(map[string]interface{})
 	if !ok {
-		t.Fatalf("no raw field: %v", events[0].fields)
+		t.Fatalf("no raw field: %v", fields)
 	}
 	envelope, ok := raw["mistral_vibe"].(map[string]interface{})
 	if !ok {
@@ -570,7 +579,7 @@ func TestVibeEventWithoutAWorkspaceHasNoWorkingDirectory(t *testing.T) {
 	envelope := vibeEnvelope("session_start", map[string]interface{}{"source": "startup"})
 	delete(envelope, "cwd")
 	events := vibeEndpointEvents(envelope, "vibe-sess-1", "session_start")
-	if session, _ := events[0].fields["session"].(map[string]interface{}); session["working_directory"] != nil {
+	if session, _ := encodedEvent(t, events[0].event)["session"].(map[string]interface{}); session["working_directory"] != nil {
 		t.Fatalf("working_directory = %v, want none", session["working_directory"])
 	}
 }

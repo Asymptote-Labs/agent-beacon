@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"runtime"
@@ -16,12 +15,12 @@ import (
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/policycontract"
 )
 
-// policyCandidate describes the imminent tool call. The same fields feed both the
-// provider request event and, on a deny, the denial telemetry event.
+// policyCandidate describes the imminent tool call. The same event feeds both the provider request
+// event and, on a deny, the denial telemetry event.
 type policyCandidate struct {
 	action   string
 	category string
-	fields   map[string]interface{}
+	call     *asymptoteobserve.Event
 }
 
 // policyDenial is one runtime's way of saying "do not run this call".
@@ -255,23 +254,18 @@ func newPolicyCandidate(input map[string]interface{}, sessionID string) policyCa
 		hookEvent = gooseHookEvent(input)
 	}
 
-	fields := sessionFields(sessionID, input)
 	if platformFlag == crushPlatform {
-		toolFields, action := crushPolicyFields(toolName, toolInput, getFirstStr(input, "cwd"))
-		mergeMap(fields, toolFields)
-		return policyCandidate{action: action, category: categoryForAction(action), fields: fields}
+		return crushPolicyCandidate(input, sessionID, toolName, toolInput)
 	}
-	for key, value := range toolFields(toolName, toolInput) {
-		fields[key] = value
-	}
-	if _, ok := fields["command"]; !ok {
+	event := toolEventInSession(sessionID, input, toolName, toolInput, nil)
+	if event.Command == nil {
 		if command := getFirstStr(input, "command"); command != "" {
-			fields["command"] = map[string]interface{}{"command": command}
+			event.Command = &asymptoteobserve.CommandInfo{Command: command}
 		}
 	}
 	// The runtime's call id, as the telemetry path writes it, so the provider can name the call it
 	// judged and its decision joins the call's reports (event()).
-	applyToolCallID(fields, input, platformFlag)
+	setToolCallID(event, input, platformFlag)
 
 	// The candidate describes a call that has not run yet, so there is no result to pass. On a
 	// runtime whose MCP calls are only identifiable from their result, an MCP tool therefore
@@ -280,11 +274,11 @@ func newPolicyCandidate(input map[string]interface{}, sessionID string) policyCa
 	action := actionForTool(hookEvent, toolName, toolInput, nil)
 	// A command-bearing call with no more specific action is a command execution.
 	if action == "tool.invoked" {
-		if _, ok := fields["command"]; ok {
+		if event.Command != nil {
 			action = "command.executed"
 		}
 	}
-	return policyCandidate{action: action, category: categoryForAction(action), fields: fields}
+	return policyCandidate{action: action, category: categoryForAction(action), call: event}
 }
 
 func categoryForAction(action string) string {
@@ -302,43 +296,28 @@ func categoryForAction(action string) string {
 	}
 }
 
-// event builds the asymptoteobserve.Event sent to the provider via a JSON
-// round-trip of the same field map the telemetry writer uses, so the provider
-// sees the same shape it would match in the runtime JSONL, with the user and the
-// action block a writer stamps: the provider's decision names the call's
-// action.id, the one every capture path's report of the call carries, which is
-// scoped by that account. The candidate is still one live report of a call that
-// has not run, never merged with another path's.
+// event builds the asymptoteobserve.Event sent to the provider from the same blocks the telemetry
+// writer uses, so the provider sees the same shape it would match in the runtime JSONL, with the
+// user and action block a writer stamps: the provider's decision names the call's action.id, the
+// one every capture path's report of the call carries, scoped by that account. The candidate is
+// still one live report of a call that has not run, never merged with another path's. A copy, so
+// the denial event built from the same candidate does not alias it.
 func (c policyCandidate) event() asymptoteobserve.Event {
-	envelope := map[string]interface{}{
-		"vendor":         "beacon",
-		"product":        "endpoint-agent",
-		"schema_version": "1.0",
-		"event": map[string]interface{}{
-			"kind":     "agent_runtime",
-			"action":   c.action,
-			"category": c.category,
-		},
-		"harness": map[string]interface{}{
-			"name": platformFlag,
-			// The contract promises the provider the same field names it would match in the
-			// runtime JSONL, so the provenance marker belongs here too. No fidelity counterpart:
-			// this event describes a tool call that has not happened yet, so there is no
-			// observation for the action to be faithful to.
-			"collection_method": asymptoteobserve.CollectionMethodForPlatform(platformFlag),
-		},
-		"user": asymptoteobserve.ProcessUserMap(),
+	ev := *cloneEvent(c.call)
+	ev.Vendor, ev.Product, ev.SchemaVersion = asymptoteobserve.Vendor, asymptoteobserve.Product, asymptoteobserve.SchemaVersion
+	ev.Event = asymptoteobserve.EventInfo{Kind: "agent_runtime", Action: c.action, Category: c.category}
+	ev.Harness = asymptoteobserve.HarnessInfo{
+		Name: platformFlag,
+		// The contract promises the provider the same field names it would match in the runtime
+		// JSONL, so the provenance marker belongs here too. No fidelity counterpart: this event
+		// describes a tool call that has not happened yet, so there is no observation for the
+		// action to be faithful to.
+		CollectionMethod: asymptoteobserve.CollectionMethodForPlatform(platformFlag),
 	}
-	for key, value := range c.fields {
-		envelope[key] = value
+	if ev.User == (asymptoteobserve.UserInfo{}) {
+		ev.User = asymptoteobserve.ProcessUser()
 	}
-	asymptoteobserve.StampActionMap(envelope)
-	var ev asymptoteobserve.Event
-	data, err := json.Marshal(envelope)
-	if err != nil {
-		return ev
-	}
-	_ = json.Unmarshal(data, &ev)
+	asymptoteobserve.StampAction(&ev)
 	return ev
 }
 
@@ -346,23 +325,15 @@ func (c policyCandidate) event() asymptoteobserve.Event {
 // policy.enforcement=enforce / policy.decision=deny and the matching approval
 // fields.
 func emitPolicyDenied(logger *logging.Logger, input map[string]interface{}, c policyCandidate, resp policycontract.Response, reason string) {
-	fields := c.fields
-	action := setApproval(fields, asymptoteobserve.ApprovalDecisionDeny, reason)
-	policyField := map[string]interface{}{
-		"enforcement": "enforce",
-		"decision":    "deny",
-		"reason":      reason,
-	}
-	if resp.RuleID != "" {
-		policyField["id"] = resp.RuleID
-	}
-	fields["policy"] = policyField
+	event := c.call
+	action := setEventApproval(event, asymptoteobserve.ApprovalDecisionDeny, reason)
+	event.Policy = &asymptoteobserve.PolicyInfo{Enforcement: "enforce", Decision: "deny", Reason: reason, ID: resp.RuleID}
 
 	severity := strings.TrimSpace(resp.Severity)
 	if severity == "" {
 		severity = "high"
 	}
-	emitHookEvent(logger, action, "approval", severity, reason, input, fields)
+	emitEndpointEvent(logger, action, "approval", severity, reason, input, event)
 }
 
 // policyDenyFor returns the runtime-specific denial. A nil return means the

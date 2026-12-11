@@ -7,7 +7,19 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
+
+// opencodeEndpointEvent is the first event an opencode payload maps to, unenriched.
+func opencodeEndpointEvent(input map[string]interface{}, sessionID string) (string, string, string, string, *asymptoteobserve.Event) {
+	events := opencodeEndpointEvents(input, sessionID)
+	if len(events) == 0 {
+		return "", "", "", "", nil
+	}
+	event := events[0]
+	return event.action, event.category, event.severity, event.message, event.event
+}
 
 func TestOpenCodeEventRecordsPrompt(t *testing.T) {
 	setupHookConfigDirs(t)
@@ -74,11 +86,11 @@ func TestOpenCodeFixtureContracts(t *testing.T) {
 		t.Run(tt.file, func(t *testing.T) {
 			input := readHookFixture(t, "opencode", tt.file)
 			sessionID := resolveSessionID(input, "opencode")
-			action, category, _, _, fields := opencodeEndpointEvent(input, sessionID)
+			action, category, _, _, event := opencodeEndpointEvent(input, sessionID)
 			if action != tt.action || category != tt.category {
 				t.Fatalf("event = %s/%s, want %s/%s", action, category, tt.action, tt.category)
 			}
-			if fields["raw"] == nil {
+			if event.Raw == nil {
 				t.Fatal("raw opencode payload missing")
 			}
 		})
@@ -123,16 +135,15 @@ func TestOpenCodeEventMapsPermissionDecision(t *testing.T) {
 		"tool":       "bash",
 		"decision":   "accepted",
 	}
-	action, category, _, _, eventFields := opencodeEndpointEvent(fields, "session-1")
+	action, category, _, _, event := opencodeEndpointEvent(fields, "session-1")
 	if category != "approval" {
 		t.Fatalf("category = %q, want approval", category)
 	}
 	if action != "approval.allowed" {
 		t.Fatalf("action = %q, want approval.allowed", action)
 	}
-	approval := eventFields["approval"].(map[string]interface{})
-	if approval["decision"] != "accepted" {
-		t.Fatalf("approval.decision = %q, want accepted", approval["decision"])
+	if event.Approval.Decision != "accepted" {
+		t.Fatalf("approval.decision = %q, want accepted", event.Approval.Decision)
 	}
 }
 
@@ -217,21 +228,15 @@ func TestOpenCodeToolLifecycleNormalization(t *testing.T) {
 				"tool_input":    tt.input,
 				"tool_response": tt.response,
 			}
-			action, category, _, _, fields := opencodeEndpointEvent(input, "ses_test")
+			action, category, _, _, event := opencodeEndpointEvent(input, "ses_test")
 			if action != tt.action || category != tt.category {
 				t.Fatalf("event = %s/%s, want %s/%s", action, category, tt.action, tt.category)
 			}
-			genAI := fields["gen_ai"].(map[string]interface{})
-			tool := genAI["tool"].(map[string]interface{})
-			call := tool["call"].(map[string]interface{})
-			if call["id"] != "call_"+tt.name {
-				t.Fatalf("call id = %#v", call["id"])
+			if id := event.GenAI.Tool.Call.ID; id != "call_"+tt.name {
+				t.Fatalf("call id = %#v", id)
 			}
-			if tt.category == "file" {
-				file := fields["file"].(map[string]interface{})
-				if file["path"] == "" {
-					t.Fatalf("file path missing: %#v", file)
-				}
+			if tt.category == "file" && event.File.Path == "" {
+				t.Fatalf("file path missing: %#v", event.File)
 			}
 		})
 	}
@@ -239,7 +244,7 @@ func TestOpenCodeToolLifecycleNormalization(t *testing.T) {
 
 func TestOpenCodeToolClassificationUsesWholeNameTokens(t *testing.T) {
 	for _, name := range []string{"thread", "credit_report"} {
-		action, category, _, _, fields := opencodeEndpointEvent(map[string]interface{}{
+		action, category, _, _, event := opencodeEndpointEvent(map[string]interface{}{
 			"type":          "tool.execute.after",
 			"session_id":    "ses_test",
 			"tool_name":     name,
@@ -250,8 +255,8 @@ func TestOpenCodeToolClassificationUsesWholeNameTokens(t *testing.T) {
 		if action != "tool.completed" || category != "tool" {
 			t.Fatalf("%s classified as %s/%s", name, action, category)
 		}
-		if _, ok := fields["file"]; ok {
-			t.Fatalf("%s produced file fields: %#v", name, fields["file"])
+		if event.File != nil {
+			t.Fatalf("%s produced file fields: %#v", name, event.File)
 		}
 	}
 }
@@ -272,19 +277,19 @@ func TestOpenCodeCompletedAssistantNormalizesUsageOnce(t *testing.T) {
 			},
 		},
 	}
-	action, _, _, _, fields := opencodeEndpointEvent(input, "ses_test")
+	action, _, _, _, event := opencodeEndpointEvent(input, "ses_test")
 	if action != "agent.response.completed" {
 		t.Fatalf("action = %q", action)
 	}
-	usage := fields["gen_ai"].(map[string]interface{})["usage"].(map[string]interface{})
+	usage := event.GenAI.Usage
 	// OpenCode stores output without its reasoning (5 + 2).
-	if usage["input_tokens"] != 10 || usage["output_tokens"] != 7 || usage["cost_usd"] != 0.42 {
+	if *usage.InputTokens != 10 || *usage.OutputTokens != 7 || *usage.CostUSD != 0.42 {
 		t.Fatalf("usage = %#v", usage)
 	}
 }
 
 func TestOpenCodeAssistantPreservesCostWithoutTokens(t *testing.T) {
-	action, _, _, _, fields := opencodeEndpointEvent(map[string]interface{}{
+	action, _, _, _, event := opencodeEndpointEvent(map[string]interface{}{
 		"type":       "message.updated",
 		"session_id": "ses_test",
 		"properties": map[string]interface{}{
@@ -298,8 +303,7 @@ func TestOpenCodeAssistantPreservesCostWithoutTokens(t *testing.T) {
 	if action != "agent.response.completed" {
 		t.Fatalf("action = %q", action)
 	}
-	usage := fields["gen_ai"].(map[string]interface{})["usage"].(map[string]interface{})
-	if usage["cost_usd"] != 0.25 {
+	if usage := event.GenAI.Usage; usage == nil || usage.CostUSD == nil || *usage.CostUSD != 0.25 {
 		t.Fatalf("usage = %#v", usage)
 	}
 }
@@ -313,7 +317,7 @@ func TestOpenCodePartNormalization(t *testing.T) {
 		{partType: "reasoning", action: "agent.reasoning"},
 	} {
 		t.Run(tt.partType, func(t *testing.T) {
-			action, _, _, _, fields := opencodeEndpointEvent(map[string]interface{}{
+			action, _, _, _, event := opencodeEndpointEvent(map[string]interface{}{
 				"type":       "message.part.updated",
 				"session_id": "ses_test",
 				"part": map[string]interface{}{
@@ -323,8 +327,8 @@ func TestOpenCodePartNormalization(t *testing.T) {
 			if action != tt.action {
 				t.Fatalf("action = %q, want %q", action, tt.action)
 			}
-			if fields["content"] == nil || fields["gen_ai"] == nil {
-				t.Fatalf("missing content/gen_ai: %#v", fields)
+			if event.Content == nil || event.GenAI == nil {
+				t.Fatalf("missing content/gen_ai: %#v", event)
 			}
 		})
 	}
@@ -348,8 +352,8 @@ func TestOpenCodeStructuredDiffSuppressesEmptyAndEmitsChangedFiles(t *testing.T)
 	if len(events) != 1 {
 		t.Fatalf("events = %d, want 1", len(events))
 	}
-	file := events[0].fields["file"].(map[string]interface{})
-	if file["path"] != "/repo/a.go" || file["diff_hash"] == "" {
+	file := events[0].event.File
+	if file.Path != "/repo/a.go" || file.DiffHash == "" {
 		t.Fatalf("file = %#v", file)
 	}
 }
@@ -391,12 +395,11 @@ func TestOpenCodeSuccessfulRMEmitsCorrelatedFileDeletion(t *testing.T) {
 	if len(events) != 2 || events[0].action != "command.executed" || events[1].action != "file.modified" {
 		t.Fatalf("events = %#v", events)
 	}
-	file := events[1].fields["file"].(map[string]interface{})
-	if file["operation"] != "delete" {
+	file := events[1].event.File
+	if file.Operation != "delete" {
 		t.Fatalf("file = %#v", file)
 	}
-	call := events[1].fields["gen_ai"].(map[string]interface{})["tool"].(map[string]interface{})["call"].(map[string]interface{})
-	if call["id"] != "call_rm" {
+	if call := events[1].event.GenAI.Tool.Call; call.ID != "call_rm" {
 		t.Fatalf("call = %#v", call)
 	}
 
@@ -408,7 +411,7 @@ func TestOpenCodeSuccessfulRMEmitsCorrelatedFileDeletion(t *testing.T) {
 	if len(failed) != 1 {
 		t.Fatalf("failed rm emitted %d events, want command only", len(failed))
 	}
-	if got := failed[0].fields["command"].(map[string]interface{})["exit_code"]; got != 1 {
+	if got := failed[0].event.Command.ExitCode; got == nil || *got != 1 {
 		t.Fatalf("exit_code = %#v, want 1 from metadata.exit", got)
 	}
 	input["tool_response"] = map[string]interface{}{"output": "unknown", "metadata": map[string]interface{}{}}
@@ -435,17 +438,13 @@ func TestOpenCodeSiblingEventsDoNotShareNestedFields(t *testing.T) {
 	if len(events) != 2 {
 		t.Fatalf("events = %d", len(events))
 	}
-	firstCall := events[0].fields["gen_ai"].(map[string]interface{})["tool"].(map[string]interface{})["call"].(map[string]interface{})
-	delete(firstCall, "arguments")
-	firstContent := events[0].fields["content"].(map[string]interface{})
-	firstContent["included"] = false
+	events[0].event.GenAI.Tool.Call.Arguments = nil
+	events[0].event.Content.Included = false
 
-	secondCall := events[1].fields["gen_ai"].(map[string]interface{})["tool"].(map[string]interface{})["call"].(map[string]interface{})
-	if secondCall["arguments"] == nil {
+	if events[1].event.GenAI.Tool.Call.Arguments == nil {
 		t.Fatal("mutating first event removed second event arguments")
 	}
-	secondContent := events[1].fields["content"].(map[string]interface{})
-	if secondContent["included"] != true {
+	if secondContent := events[1].event.Content; secondContent.Included != true {
 		t.Fatalf("mutating first event changed second content: %#v", secondContent)
 	}
 }
@@ -498,11 +497,8 @@ func TestOpenCodeTidyPlanetTraceReplay(t *testing.T) {
 	for _, payload := range payloads {
 		for _, event := range opencodeEndpointEvents(payload, "ses_tidy") {
 			actions = append(actions, event.action)
-			genAI, _ := event.fields["gen_ai"].(map[string]interface{})
-			tool, _ := genAI["tool"].(map[string]interface{})
-			call, _ := tool["call"].(map[string]interface{})
-			if id, _ := call["id"].(string); id != "" {
-				calls[id]++
+			if genAI := event.event.GenAI; genAI != nil && genAI.Tool != nil && genAI.Tool.Call != nil && genAI.Tool.Call.ID != "" {
+				calls[genAI.Tool.Call.ID]++
 			}
 		}
 	}
@@ -626,18 +622,17 @@ func TestOpenCodeUsageCountsReasoningInsideOutput(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			usage := opencodeUsage(map[string]interface{}{"tokens": tt.tokens})
-			if usage["output_tokens"] != tt.wantOutput {
-				t.Fatalf("output_tokens = %#v, want %#v (usage %#v)", usage["output_tokens"], tt.wantOutput, usage)
+			if usage.OutputTokens == nil || int(*usage.OutputTokens) != tt.wantOutput {
+				t.Fatalf("output_tokens = %#v, want %#v (usage %#v)", usage.OutputTokens, tt.wantOutput, usage)
 			}
-			reasoning, hasReasoning := usage["reasoning"].(map[string]interface{})
 			if tt.wantReasoning == nil {
-				if hasReasoning {
-					t.Fatalf("reasoning = %#v, want none", reasoning)
+				if usage.Reasoning != nil {
+					t.Fatalf("reasoning = %#v, want none", usage.Reasoning)
 				}
 				return
 			}
-			if !hasReasoning || reasoning["output_tokens"] != tt.wantReasoning {
-				t.Fatalf("reasoning = %#v, want %#v", usage["reasoning"], tt.wantReasoning)
+			if usage.Reasoning == nil || usage.Reasoning.OutputTokens == nil || int(*usage.Reasoning.OutputTokens) != tt.wantReasoning {
+				t.Fatalf("reasoning = %#v, want %#v", usage.Reasoning, tt.wantReasoning)
 			}
 		})
 	}

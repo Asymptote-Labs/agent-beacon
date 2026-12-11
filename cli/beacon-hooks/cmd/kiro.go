@@ -6,6 +6,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/config"
 	hookdiff "github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/diff"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/logging"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // Kiro payload readers and tool taxonomy.
@@ -487,17 +488,15 @@ func kiroAssistantResponse(input map[string]interface{}) string {
 	return getFirstStr(input, "assistant_response")
 }
 
-// applyKiroToolResult attaches what the shared toolFieldsWithResponse cannot reach: the operation a
+// applyKiroToolResult attaches what the shared toolEventWithResponse cannot reach: the operation a
 // write call performed, and a shell command's output.
 //
 // The operation has to be applied here rather than left to fileOperation because a multiplexed
 // write's operation lives in its arguments, and the shared reader has already written its answer
 // into the file field by the time this runs.
-func applyKiroToolResult(fields map[string]interface{}, toolName string, toolInput, toolResponse map[string]interface{}) {
-	if operation := kiroFileOperation(toolName, toolInput, toolResponse); operation != "" {
-		if file, ok := fields["file"].(map[string]interface{}); ok {
-			file["operation"] = operation
-		}
+func applyKiroToolResult(event *asymptoteobserve.Event, toolName string, toolInput, toolResponse map[string]interface{}) {
+	if operation := kiroFileOperation(toolName, toolInput, toolResponse); operation != "" && event.File != nil {
+		event.File.Operation = operation
 	}
 	kind, known := kiroToolKindFor(toolName)
 	if !known || kind != kiroToolShell {
@@ -507,13 +506,11 @@ func applyKiroToolResult(fields map[string]interface{}, toolName string, toolInp
 	if output == "" {
 		return
 	}
-	command := mutableChild(fields["command"])
-	command["output"] = output
-	fields["command"] = command
+	commandOf(event).Output = output
 	// The retention marker describes the command output specifically, so it is not overwritten:
 	// a caller that already retained something -- a diff -- has the more specific claim.
-	if _, exists := fields["content"]; !exists {
-		fields["content"] = retainedContentFields(output)
+	if event.Content == nil {
+		event.Content = retainedContent(output)
 	}
 }
 

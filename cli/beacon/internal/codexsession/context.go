@@ -141,7 +141,7 @@ func (m *mapper) emitContextBlocks(record Record, role, suffix string, blocks []
 			if len(listing.Entries) == 0 {
 				continue
 			}
-			listing.Apply(&ev, asymptoteobserve.DefaultRawStringLimit)
+			listing.Apply(&ev, asymptoteobserve.DefaultStringLimit)
 		} else if !asymptoteobserve.ApplyContext(&ev, kind, asymptoteobserve.SystemContextSourceTranscript, []string{block.text}) {
 			continue
 		}

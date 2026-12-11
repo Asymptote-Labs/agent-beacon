@@ -7,6 +7,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/config"
 	hookdiff "github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/diff"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/logging"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/policycontract"
 )
 
@@ -189,35 +190,33 @@ func junieMCPTool(toolName string) string {
 // when Junie sent one. Its reference says it is absent when the command timed out or was started
 // in the background, and writing 0 for either would make it indistinguishable from a command that
 // succeeded.
-func applyJunieToolResult(fields map[string]interface{}, toolName string, toolResponse map[string]interface{}) {
-	if operation := junieFileOperation(toolName); operation != "" {
-		if file, ok := fields["file"].(map[string]interface{}); ok {
-			file["operation"] = operation
-		}
+func applyJunieToolResult(event *asymptoteobserve.Event, toolName string, toolResponse map[string]interface{}) {
+	if operation := junieFileOperation(toolName); operation != "" && event.File != nil {
+		event.File.Operation = operation
 	}
 	kind, known := junieToolKindFor(toolName)
 	if !known || kind != junieToolShell || toolResponse == nil {
 		return
 	}
-	command := mutableChild(fields["command"])
 	output := firstToolString(toolResponse, "stdout")
 	if output == "" {
 		output = firstToolString(toolResponse, "output")
 	}
-	if output != "" {
-		command["output"] = output
-		if _, exists := fields["content"]; !exists {
-			fields["content"] = retainedContentFields(output)
+	code, hasCode := junieExitCode(toolResponse["exit_code"])
+	if output != "" || hasCode {
+		command := commandOf(event)
+		if output != "" {
+			command.Output = output
+			if event.Content == nil {
+				event.Content = retainedContent(output)
+			}
+		}
+		if hasCode {
+			command.ExitCode = &code
 		}
 	}
-	if code, ok := junieExitCode(toolResponse["exit_code"]); ok {
-		command["exit_code"] = code
-	}
-	if len(command) > 0 {
-		fields["command"] = command
-	}
 	if interrupted, _ := toolResponse["interrupted"].(bool); interrupted {
-		fields["raw"] = mergeNested(fields["raw"], map[string]interface{}{"junie_interrupted": true})
+		addRaw(event, map[string]interface{}{"junie_interrupted": true})
 	}
 }
 
@@ -410,17 +409,13 @@ func junieApplyPatchCandidates(input map[string]interface{}, base policyCandidat
 	}
 	var candidates []policyCandidate
 	for _, change := range junieApplyPatchChanges(input, resolveToolInput(input)) {
-		fields := map[string]interface{}{}
-		for key, value := range base.fields {
-			fields[key] = value
+		call := cloneEvent(base.call)
+		call.Content = nil
+		setDiff(call, change.path, change.diff)
+		if call.File != nil {
+			call.File.Operation = change.operation
 		}
-		for key, value := range diffFields(change.path, change.diff) {
-			fields[key] = value
-		}
-		if file, ok := fields["file"].(map[string]interface{}); ok {
-			file["operation"] = change.operation
-		}
-		candidates = append(candidates, policyCandidate{action: "file.modified", category: "file", fields: fields})
+		candidates = append(candidates, policyCandidate{action: "file.modified", category: "file", call: call})
 	}
 	return candidates
 }

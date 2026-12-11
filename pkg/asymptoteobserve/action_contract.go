@@ -1,5 +1,7 @@
 package asymptoteobserve
 
+import "strings"
+
 // actionContract says which of a runtime's own identifiers name an action, on every capture path
 // Beacon reads it through. It is a statement about the runtime, read from its source or binary and
 // recorded with evidence in Beacon's native-key research, not a guess from field names: a field
@@ -69,101 +71,46 @@ const (
 )
 
 // actionContracts is the key contract of every runtime whose identifiers Beacon trusts, keyed by
-// canonical harness name. Each row records what the runtime's own source, binary or docs say about
-// its identifiers; the comment on a row gives that evidence where the row is not the default
-// reading (call ids unique per session, nothing else trusted).
-var actionContracts = map[string]actionContract{
-	// Claude Code mints a random UUID per prompt and sends the same value as hook prompt_id
-	// (2.1.196+), OTLP prompt.id and transcript promptId. A message queued mid-turn (2.1.325+) keeps
-	// the running turn's prompt id; its OTLP user_prompt (delivery.mode mid_turn) carries
-	// message.uuid, the uuid of its transcript record, one value in the binary. Its request id is
-	// api_request.request_id and transcript requestId, one value in the binary. Tool use ids are
-	// global, except two constants it mints for internal permission checks. Its transcript writes a
-	// request's text blocks as records of their own, which session sync joins into one reply, and
-	// its OTLP assistant_response carries the request's whole text; its Stop hook's
-	// last_assistant_message names no request, and is a reply of its own.
-	"claude_code": {
-		promptIDs:        true,
-		promptMessageIDs: true,
-		calls:            callIDsUnique,
-		excludeCall:      claudeConstantCallID,
-		requestIDs:       true,
-		replies:          true,
-	},
-	// Codex call ids are unique per thread. turn_id is not a prompt id (steering adds prompts to
-	// a running turn), and the rollout's response id is on no OTLP record.
-	"codex_cli":     {calls: callIDsUnique},
-	"codex_desktop": {calls: callIDsUnique},
-	// Gemini CLI's prompt_id restarts its counter on resume.
-	"gemini_cli": {calls: callIDsUnique},
-	// Qwen Code seeds its hook prompt_id counter from history, so it names one prompt of the
-	// session. Its hook tool_use_id is made up by the hook layer but unique per call and shared by
-	// the call's pre and post hooks, so it names the call among hook reports; it never equals the
-	// provider's call_id, so a report carrying that stays apart. No adapter writes Qwen's
-	// response_id, so its model requests are counted per report.
-	"qwen_code": {promptIDs: true, calls: callIDsUnique},
-	// Copilot's provider response id is the chat span's gen_ai.response.id and the store's
-	// apiCallId, but no two reports of a request carry it: the store's usage line has none, and a
-	// user-initiated chat span is reported as the prompt it answers.
-	"copilot_cli": {calls: callIDsUnique},
-	"goose":       {calls: callIDsUnique},
-	// OpenCode's user message id is the prompt and its assistant message id the request, both
-	// written alike by the plugin and the store. Kilo Code runs OpenCode's core: its plugin and its
-	// kilo.db write the same ids the same way.
-	"opencode":  {promptIDs: true, calls: callIDsUnique, requestIDs: true},
-	"kilo_code": {promptIDs: true, calls: callIDsUnique, requestIDs: true},
-	// Cline's hook input names the call as toolCall.toolCallId.
-	"cline": {
-		calls:           callIDsUnique,
-		envelopeCallIDs: [][]string{{"toolCall", "toolCallId"}, {"tool_call", "toolCallId"}},
-	},
-	"pi_cli":           {calls: callIDsUnique},
-	"prime_agent":      {calls: callIDsUnique},
-	"openclaw_gateway": {calls: callIDsUnique},
-	// Antigravity's PreToolUse and PostToolUse carry toolCall.id, "the same id as in PreToolUse
-	// for this call".
-	"antigravity_cli":  {calls: callIDsUnique, envelopeCallIDs: [][]string{{"toolCall", "id"}}},
-	"deepseek_harness": {calls: callIDsUnique},
-	// Muse Code's hooks write turn_id, which lands in prompt.id but is not trusted as a key.
-	"muse_code": {calls: callIDsUnique},
-	// Cursor's generation_id is a prompt id in the interactive CLI and the IDE; elsewhere it
-	// repeats the conversation id.
-	"cursor": {
-		promptIDs:   true,
-		promptValid: func(promptID, session string) bool { return promptID != session },
-		calls:       callIDsUnique,
-	},
-	// Devin's hooks and OTLP share prompt_id; its models reuse call ids (read_12).
-	"devin-cli": {promptIDs: true, calls: callIDsReused},
-	// Grok Build's hooks carry the call's tool_use_id on both halves of the call.
-	"grok": {calls: callIDsUnique},
-	// Call ids that repeat within a session: per agent (Kimi), deterministic or reissued after
-	// compaction (Hermes), across concurrent loops (Oh My Pi), after completion (fx).
-	//
-	// Kimi Code's turn_id is a counter every agent starts at 0, the main agent and each subagent
-	// alike, and it never reaches the prompt's own event, so it names no one prompt of a session.
-	// Its PermissionRequest and PermissionResult carry the approval's own id (approval_<uuid>); its
-	// tool hooks carry none.
-	"kimi_code": {calls: callIDsReused, notPromptIDKeys: []string{"turn_id"}, callUIDs: true, envelopeApprovalUIDs: [][]string{{"id"}}},
-	// Hermes passes the provider's call id in extra.tool_call_id on its tool hooks. Its hook and
-	// its store sync share no per-call value, so its calls are counted. It keeps no prompt or turn
-	// id on its rows; a prompt's message_uid, minted once and kept by every copy compaction,
-	// rotation or a branch makes, is its prompt.id, which only session sync reports.
-	"hermes": {promptIDs: true, calls: callIDsReused, envelopeCallIDs: [][]string{{"extra", "tool_call_id"}}},
-	// Oh My Pi's approval events carry approvalId; Beacon's extension mints beaconCallUid when a
-	// call starts and sends it with the call's result. Both reach the log through the extension
-	// alone.
-	"omp": {calls: callIDsReused, callUIDs: true, envelopeCallUIDs: [][]string{{"beaconCallUid"}}, envelopeApprovalUIDs: [][]string{{"approvalId"}}},
-	// oh-my-opencode Senpi reports no approvals; Beacon's extension mints beaconCallUid as Oh My
-	// Pi's does.
-	"omo_senpi": {calls: callIDsReused, callUIDs: true, envelopeCallUIDs: [][]string{{"beaconCallUid"}}},
-	// fx is read from its session log alone, and the session sync names each call by the log
-	// record and the step and index it holds.
-	"vercel_fx": {calls: callIDsReused, callUIDs: true},
+// canonical harness name. Each contract lives on its runtime's record in harnessRegistry, beside
+// the name it is keyed by, where the evidence for it is given; this is only its index.
+var actionContracts = func() map[string]actionContract {
+	contracts := make(map[string]actionContract, len(harnessRegistry))
+	for _, h := range harnessRegistry {
+		if h.contract != nil {
+			contracts[h.Name] = *h.contract
+		}
+	}
+	return contracts
+}()
+
+// claudeCodeContract is Claude Code's key contract.
+//
+// Claude Code mints a random UUID per prompt and sends the same value as hook prompt_id (2.1.196+),
+// OTLP prompt.id and transcript promptId. A message queued mid-turn (2.1.325+) keeps the running
+// turn's prompt id; its OTLP user_prompt (delivery.mode mid_turn) carries message.uuid, the uuid of
+// its transcript record, one value in the binary. Its request id is api_request.request_id and
+// transcript requestId, one value in the binary. Tool use ids are global, except two constants it
+// mints for internal permission checks. Its transcript writes a request's text blocks as records of
+// their own, which session sync joins into one reply, and its OTLP assistant_response carries the
+// request's whole text; its Stop hook's last_assistant_message names no request, and is a reply of
+// its own.
+var claudeCodeContract = actionContract{
+	promptIDs:        true,
+	promptMessageIDs: true,
+	calls:            callIDsUnique,
+	excludeCall:      claudeConstantCallID,
+	requestIDs:       true,
+	replies:          true,
 }
 
 func claudeConstantCallID(callID string) bool {
 	return callID == "toolu_plugin_check" || callID == "toolu_01AAAAAAAAAAAAAAAAAAAAAA"
+}
+
+// vscodeRawCallID reports a VS Code Copilot Chat call id without the hook's __vscode-<n> suffix:
+// the model's own id, which it can give to more than one call.
+func vscodeRawCallID(callID string) bool {
+	return !strings.Contains(callID, "__vscode-")
 }
 
 // contractOf is the key contract of the runtime event was reported by.

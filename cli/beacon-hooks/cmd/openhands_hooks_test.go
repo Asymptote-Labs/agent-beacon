@@ -246,8 +246,8 @@ func TestOpenHandsPolicyCandidateDoesNotUpgradeFileEditorToCommand(t *testing.T)
 	if candidate.action == "command.executed" {
 		t.Fatalf("policy candidate action = command.executed; file_editor view is not a shell command")
 	}
-	if _, ok := candidate.fields["command"]; ok {
-		t.Fatalf("policy candidate carried a command block: %#v", candidate.fields["command"])
+	if candidate.call.Command != nil {
+		t.Fatalf("policy candidate carried a command block: %#v", candidate.call.Command)
 	}
 }
 
@@ -883,7 +883,7 @@ func TestOpenHandsSessionLifecycleEvents(t *testing.T) {
 	// Stop fires when the agent tries to finish. Its metadata carries reason="agent_finished", a
 	// constant the SDK passes at its single call site, which is why the payload is not retained.
 	//
-	// The event is built through emitHookEvent with the arguments runStop passes it, rather than by
+	// The event is built through emitEndpointEvent with the arguments runStop passes it, rather than by
 	// running the command: runStop ends the session-bearing path with outputJSONAndExit, and os.Exit
 	// in an in-process test aborts the run. The mapping this asserts -- that an OpenHands Stop
 	// payload yields a session-bearing tool.completed with the workspace attached -- is exactly what
@@ -898,8 +898,8 @@ func TestOpenHandsSessionLifecycleEvents(t *testing.T) {
 	if stopSession != "oh-session-1" {
 		t.Fatalf("stop session id = %q; the mapping under test would not run", stopSession)
 	}
-	emitHookEvent(newHookLogger("stop", platformFlag, stopSession), "tool.completed", "tool", "info",
-		"Agent response completed", stopInput, stopFields(stopSession, stopInput))
+	emitEndpointEvent(newHookLogger("stop", platformFlag, stopSession), "tool.completed", "tool", "info",
+		"Agent response completed", stopInput, stopEvent(stopSession, stopInput))
 	stopEvent := lastEndpointEvent(t, logPath)
 	if got := leaf(stopEvent, "event", "action"); got != "tool.completed" {
 		t.Fatalf("event.action = %q, want tool.completed", got)

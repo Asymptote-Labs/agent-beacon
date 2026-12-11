@@ -8,6 +8,7 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/clinesession"
 	clineplugin "github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks/assets/cline"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 const (
@@ -32,7 +33,7 @@ type ClineStatus struct {
 // directory, handled exactly as the Pi family's extensions are.
 var clineExtension = managedExtension{
 	platform:    "cline",
-	displayName: "Cline",
+	displayName: asymptoteobserve.HarnessDisplayName(asymptoteobserve.HarnessCline),
 	kind:        "plugin",
 	marker:      clineManagedPluginMarker,
 	template:    clineplugin.Template,

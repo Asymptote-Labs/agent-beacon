@@ -171,7 +171,7 @@ func TestPostToolDoesNotRecordResultsForOtherTools(t *testing.T) {
 	})
 }
 
-// MCP already recorded its result through toolFieldsWithResponse; the new path must leave it
+// MCP already recorded its result through toolEventWithResponse; the new path must leave it
 // byte-for-byte as it was.
 func TestPostToolMCPResultUnchanged(t *testing.T) {
 	input := map[string]interface{}{"id": "12"}
@@ -180,8 +180,8 @@ func TestPostToolMCPResultUnchanged(t *testing.T) {
 	if ev.Event.Action != "mcp.tool_invoked" {
 		t.Fatalf("action = %q", ev.Event.Action)
 	}
-	want := genAIToolFields("get_issue", input, response)
-	want["tool"].(map[string]interface{})["call"].(map[string]interface{})["id"] = "toolu_743"
+	want := genAIToolInfo("get_issue", input, response)
+	want.Tool.Call.ID = "toolu_743"
 	wantJSON, _ := json.Marshal(want)
 	var wantMap map[string]interface{}
 	_ = json.Unmarshal(wantJSON, &wantMap)

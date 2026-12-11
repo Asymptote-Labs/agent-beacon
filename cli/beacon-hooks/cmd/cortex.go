@@ -10,6 +10,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/config"
 	hookdiff "github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/diff"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/logging"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/policycontract"
 )
@@ -217,11 +218,9 @@ func cortexResultText(toolResponse map[string]interface{}) string {
 // applyCortexToolResult attaches what the shared toolFieldsWithResponse does not read from a
 // Cortex Code result: the file operation from the taxonomy, a shell command's output, and a
 // failed call's error text.
-func applyCortexToolResult(fields map[string]interface{}, toolName string, input map[string]interface{}) {
-	if operation := cortexFileOperation(toolName); operation != "" {
-		if file, ok := fields["file"].(map[string]interface{}); ok {
-			file["operation"] = operation
-		}
+func applyCortexToolResult(event *asymptoteobserve.Event, toolName string, input map[string]interface{}) {
+	if operation := cortexFileOperation(toolName); operation != "" && event.File != nil {
+		event.File.Operation = operation
 	}
 	toolResponse := cortexToolResponse(input)
 	text := cortexResultText(toolResponse)
@@ -229,14 +228,13 @@ func applyCortexToolResult(fields map[string]interface{}, toolName string, input
 		return
 	}
 	if cortexToolFailed(input) {
-		fields["tool"] = mergeNested(fields["tool"], map[string]interface{}{"error": text})
+		// The schema's tool block has no error, so the failure's text is kept under raw.tool.error.
+		addRaw(event, map[string]interface{}{"tool": map[string]interface{}{"error": text}})
 	}
 	if kind, known := cortexToolKindFor(toolName); known && kind == cortexToolShell {
-		command := mutableChild(fields["command"])
-		command["output"] = text
-		fields["command"] = command
-		if _, exists := fields["content"]; !exists {
-			fields["content"] = retainedContentFields(text)
+		commandOf(event).Output = text
+		if event.Content == nil {
+			event.Content = retainedContent(text)
 		}
 	}
 }

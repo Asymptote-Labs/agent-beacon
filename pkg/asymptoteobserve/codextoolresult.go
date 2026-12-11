@@ -127,9 +127,9 @@ func NormalizeCodexToolResult(r CodexToolResult) CodexToolResultFields {
 
 	if r.Output != "" && out.Command == nil {
 		out.GenAITool.Call.Result = r.Output
-		// Both writers store gen_ai at the raw-attribute limit, so that is the limit the marker
-		// has to answer against.
-		out.Content = codexRetainedOutput(r.Output, DefaultRawStringLimit, r.OutputTruncated)
+		// Every writer stores a tool call's result at the content limit, so that is the limit the
+		// marker has to answer against.
+		out.Content = codexRetainedOutput(r.Output, DefaultStringLimit, r.OutputTruncated)
 	}
 	return out
 }

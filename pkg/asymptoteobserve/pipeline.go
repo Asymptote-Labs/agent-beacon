@@ -131,11 +131,7 @@ func hasPrivacyProcessor(processors []Processor) bool {
 }
 
 func prepareEventForSink(event Event, maxBytes int) Event {
-	out := copyEvent(event)
-	if out.Raw != nil {
-		out.Raw = SanitizeMap(out.Raw, PrivacyOptions{RedactSecrets: true, StringLimit: DefaultRawStringLimit})
-	}
-	return SanitizeEvent(out, maxBytes)
+	return SanitizeEvent(copyEvent(event), maxBytes)
 }
 
 func copyEvent(event Event) Event {

@@ -11,6 +11,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/config"
 	hookdiff "github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/diff"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/logging"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/policycontract"
 )
 
@@ -318,38 +319,41 @@ func auggieExitCode(text string) (int, bool) {
 //
 // The exit code of a successful call is not written. Auggie's bash tool treats a command killed by
 // a signal as a success, so success does not mean 0.
-func applyAuggieToolResult(fields map[string]interface{}, toolName string, input map[string]interface{}) bool {
-	auggieResolveFieldPaths(fields)
-	if operation := auggieFileOperation(toolName); operation != "" {
-		if file, ok := fields["file"].(map[string]interface{}); ok {
-			file["operation"] = operation
-		}
+func applyAuggieToolResult(event *asymptoteobserve.Event, toolName string, input map[string]interface{}) bool {
+	auggieResolveEventPaths(event)
+	if operation := auggieFileOperation(toolName); operation != "" && event.File != nil {
+		event.File.Operation = operation
 	}
 	failed := auggieToolFailed(input)
 	if failed {
-		fields["tool"] = mergeNested(fields["tool"], map[string]interface{}{"name": toolName, "error": getFirstStr(input, "tool_error", "tool_output")})
+		tool := asymptoteobserve.ToolInfo{}
+		if event.Tool != nil {
+			tool = *event.Tool
+		}
+		tool.Name = toolName
+		event.Tool = &tool
+		// The schema's tool block has no error, so the failure's text is kept under raw.tool.error.
+		if text := getFirstStr(input, "tool_error", "tool_output"); text != "" {
+			addRaw(event, map[string]interface{}{"tool": map[string]interface{}{"error": text}})
+		}
 	}
 	kind, known := auggieToolKindFor(toolName)
 	if currentAuggieCall.isMCP || !known || kind != auggieToolShell {
 		return false
 	}
 	output := getFirstStr(input, "tool_output", "tool_error")
-	command := mutableChild(fields["command"])
 	if output != "" {
-		command["output"] = output
-		if _, exists := fields["content"]; !exists {
-			fields["content"] = retainedContentFields(output)
+		commandOf(event).Output = output
+		if event.Content == nil {
+			event.Content = retainedContent(output)
 		}
 	}
 	exited := false
 	if failed {
 		if code, ok := auggieExitCode(output); ok {
-			command["exit_code"] = code
+			commandOf(event).ExitCode = &code
 			exited = true
 		}
-	}
-	if len(command) > 0 {
-		fields["command"] = command
 	}
 	return exited
 }
@@ -362,24 +366,20 @@ func auggieFieldPath(path string) string {
 	return path
 }
 
-// auggieResolveFieldPaths rewrites the file path the shared reader took from the tool's arguments
-// into the path Auggie acted on. toolFieldsWithResponse already resolves it, so this is a no-op for
-// fields it built; it stays for fields assembled another way.
-func auggieResolveFieldPaths(fields map[string]interface{}) {
-	file, ok := fields["file"].(map[string]interface{})
-	if !ok {
+// auggieResolveEventPaths rewrites the file path the shared reader took from the tool's arguments
+// into the path Auggie acted on. toolEventWithResponse already resolves it, so this is a no-op for
+// an event it built; it stays for an event assembled another way.
+func auggieResolveEventPaths(event *asymptoteobserve.Event) {
+	if event.File == nil {
 		return
 	}
-	path, _ := file["path"].(string)
-	resolved := auggieFieldPath(path)
-	if resolved == "" || resolved == path {
+	resolved := auggieFieldPath(event.File.Path)
+	if resolved == "" || resolved == event.File.Path {
 		return
 	}
-	file["path"] = resolved
-	if tool, ok := fields["tool"].(map[string]interface{}); ok {
-		if _, has := tool["path"]; has {
-			tool["path"] = resolved
-		}
+	event.File.Path = resolved
+	if event.Tool != nil && event.Tool.Path != "" {
+		event.Tool.Path = resolved
 	}
 }
 
@@ -462,13 +462,12 @@ func parseAuggieEdits(input map[string]interface{}, logger *logging.Logger) []*e
 	return edits
 }
 
-// auggieStopFields adds how the turn ended, which Auggie reports as `agent_stop_cause`:
-// `end_turn`, `interrupted`, `error` or `empty_completion`. Recorded verbatim as turn.status, the
-// field Cursor's stop status uses, so an interrupted or failed turn does not read like a finished
-// one.
-func auggieStopFields(fields, input map[string]interface{}) {
+// auggieStop adds how the turn ended, which Auggie reports as `agent_stop_cause`: `end_turn`,
+// `interrupted`, `error` or `empty_completion`. Recorded verbatim as turn.status, the field
+// Cursor's stop status uses, so an interrupted or failed turn does not read like a finished one.
+func auggieStop(event *asymptoteobserve.Event, input map[string]interface{}) {
 	if cause := strings.TrimSpace(getFirstStr(input, "agent_stop_cause")); cause != "" {
-		fields["turn"] = map[string]interface{}{"status": cause}
+		event.Turn = &asymptoteobserve.TurnInfo{Status: cause}
 	}
 }
 

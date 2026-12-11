@@ -7,6 +7,7 @@ import (
 	"sync"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/diff"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // devinExecHeaderPrefix is the header Devin CLI prepends to formatted shell exec outputs.
@@ -43,7 +44,7 @@ func devinToolFailed(toolResponse map[string]interface{}) bool {
 // Keeping the full output in command.output gives rules (and the writer's >4 KB Excerpter) every
 // byte the model received, and parsing the trailing Exit code line records command.exit_code and
 // raises severity to high on non-zero exit.
-func applyDevinExecResult(fields map[string]interface{}, toolName string, toolResponse map[string]interface{}) bool {
+func applyDevinExecResult(event *asymptoteobserve.Event, toolName string, toolResponse map[string]interface{}) bool {
 	if !strings.EqualFold(strings.TrimSpace(toolName), "exec") || toolResponse == nil {
 		return false
 	}
@@ -60,18 +61,14 @@ func applyDevinExecResult(fields map[string]interface{}, toolName string, toolRe
 			}
 		}
 	}
-	command := mutableChild(fields["command"])
 	if hasExit {
-		command["exit_code"] = exitCode
+		commandOf(event).ExitCode = &exitCode
 	}
 	if output != "" {
-		command["output"] = output
-		if _, exists := fields["content"]; !exists {
-			fields["content"] = retainedContentFields(output)
+		commandOf(event).Output = output
+		if event.Content == nil {
+			event.Content = retainedContent(output)
 		}
-	}
-	if len(command) > 0 {
-		fields["command"] = command
 	}
 	return (hasExit && exitCode != 0) || devinToolFailed(toolResponse)
 }
@@ -91,22 +88,18 @@ func devinEditDiff(toolName, filePath string, toolInput, toolResponse map[string
 	return diff.FromToolResponse(toolName, toolInput, toolResponse)
 }
 
-// devinEditExtraFields attaches gen_ai.tool.call.result on a Devin edit event when Devin returned a
-// file snippet to the model in tool_response.output, so the tool result stays linked to the call.
-func devinEditExtraFields(toolName string, toolResponse map[string]interface{}) map[string]interface{} {
+// devinEditResult is what a Devin edit event carries beyond the edit itself: the tool's result as
+// gen_ai.tool.call.result, when Devin returned a file snippet to the model in tool_response.output,
+// so the tool result stays linked to the call. It is nil for any other call.
+func devinEditResult(toolName string, toolResponse map[string]interface{}) *asymptoteobserve.Event {
 	if !strings.EqualFold(toolName, "edit") || toolResponse == nil {
 		return nil
 	}
 	if !diff.HasDevinEditSnippet(getFirstStr(toolResponse, "output")) {
 		return nil
 	}
-	return map[string]interface{}{
-		"gen_ai": map[string]interface{}{
-			"operation": map[string]interface{}{"name": "execute_tool"},
-			"tool": map[string]interface{}{
-				"name": toolName,
-				"call": map[string]interface{}{"result": toolResponse},
-			},
-		},
-	}
+	return &asymptoteobserve.Event{GenAI: &asymptoteobserve.GenAIInfo{
+		Operation: &asymptoteobserve.GenAIOperationInfo{Name: "execute_tool"},
+		Tool:      &asymptoteobserve.GenAIToolInfo{Name: toolName, Call: &asymptoteobserve.GenAIToolCallInfo{Result: toolResponse}},
+	}}
 }
