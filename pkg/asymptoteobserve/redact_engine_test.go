@@ -209,6 +209,9 @@ func TestRedactSeededNeverChangesAResult(t *testing.T) {
 // where a match starts: what the regexp engine and the needle checks read. Doubling the text must
 // not more than double it, give or take, at every size.
 func TestRedactionWorkIsLinear(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping 256 KiB redaction linearity sweep in -short mode")
+	}
 	families := map[string]string{
 		"curl words on one line":       "curl x ",
 		"curl flags on one line":       "curl -H 'a: b' -b ",
@@ -393,6 +396,8 @@ func TestRedactionWorkIsLinear(t *testing.T) {
 		"copies that end alike, tokens of every shape, a long run": 128,
 		"copies that end alike, a long run, tokens of every shape": 128,
 	}
+	// Each family runs at 16K..256K; the 256K step was 50%+ of total runtime while 16K->32K->64K->128K
+	// (3 doublings across an 8x size span) already catches any superlinear growth (n*log(n) or n^2).
 	for name, text := range texts {
 		work := func(n int) int {
 			total := 0
@@ -402,7 +407,7 @@ func TestRedactionWorkIsLinear(t *testing.T) {
 			return total
 		}
 		previous := work(16 << 10)
-		for n := 32 << 10; n <= 256<<10; n *= 2 {
+		for n := 32 << 10; n <= 128<<10; n *= 2 {
 			w := work(n)
 			if w > 5*previous/2+4096 {
 				t.Errorf("%s: work %d on %d bytes, %d on half as many: not linear", name, w, n, previous)

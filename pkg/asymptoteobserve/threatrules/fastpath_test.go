@@ -6,8 +6,10 @@ import (
 	"math/rand/v2"
 	"reflect"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -97,17 +99,45 @@ func referenceRule(t testing.TB, rule *Rule) *CompiledRule {
 	return c
 }
 
-// compiledCorpus compiles the open corpus and the embedded baseline both ways.
+// compiledCorpus compiles the open corpus and the embedded baseline both ways. Compiling every
+// rule in parallel saturates the runner's cores (cel-go's nativeEnv compiles each rule
+// independently).
 func compiledCorpus(t testing.TB) (rules []*Rule, fast, reference []*CompiledRule) {
 	t.Helper()
 	rules = corpusRules(t)
-	for _, r := range rules {
-		c, err := Compile(r)
+	fast = make([]*CompiledRule, len(rules))
+	reference = make([]*CompiledRule, len(rules))
+	errs := make([]error, len(rules))
+	workers := min(runtime.GOMAXPROCS(0), len(rules))
+	if workers < 1 {
+		workers = 1
+	}
+	var next atomic.Int64
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				i := int(next.Add(1) - 1)
+				if i >= len(rules) {
+					return
+				}
+				c, err := Compile(rules[i])
+				if err != nil {
+					errs[i] = fmt.Errorf("%s: %w", rules[i].ID, err)
+					continue
+				}
+				fast[i] = c
+				reference[i] = referenceRule(t, rules[i])
+			}
+		}()
+	}
+	wg.Wait()
+	for _, err := range errs {
 		if err != nil {
-			t.Fatalf("%s: %v", r.ID, err)
+			t.Fatal(err)
 		}
-		fast = append(fast, c)
-		reference = append(reference, referenceRule(t, r))
 	}
 	return rules, fast, reference
 }
@@ -245,6 +275,9 @@ func eventStrings(t testing.TB, events []asymptoteobserve.Event) []string {
 // CEL cost (the cost limit is a safety contract) of cel-go's default program and of the reference
 // engine.
 func TestFastPathChangesNothing(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping full corpus fast-path equivalence in -short mode")
+	}
 	big := strings.Repeat("a", asymptoteobserve.DefaultMaxEventBytes)
 	var compared atomic.Int64
 	t.Run("rules", func(t *testing.T) {
@@ -412,22 +445,71 @@ func agree(t testing.TB, what string, fast, reference []*CompiledRule, events []
 		t.Fatal(err)
 	}
 	referenceSteps := correlationRules(reference)
-	for i, e := range events {
-		what := fmt.Sprintf("event %d (%s) alone", i, e.Event.Action)
-		got, gotErr := scanner.ScanEvent(e)
-		want, wantErr := ScanEvents(singleReference, []asymptoteobserve.Event{e})
-		same(what, got, want, gotErr, wantErr)
-		// The prepared event is scanned, then its steps matched, on one set of activations.
-		p := PrepareEvent(e)
-		got, gotErr = scanner.ScanPrepared(p)
-		same(what+", prepared", got, want, gotErr, wantErr)
-		any, anyErr := steps.AnyStep(p)
-		wantAny, wantAnyErr := anyStepReference(referenceSteps, e)
-		if any != wantAny || fmt.Sprint(anyErr) != fmt.Sprint(wantAnyErr) {
-			t.Fatalf("%s: AnyStep %v, %v; reference %v, %v", what, any, anyErr, wantAny, wantAnyErr)
-		}
+	// Each event's single-event and step-matcher comparison is independent, so fan across cores.
+	workers := min(runtime.GOMAXPROCS(0), len(events))
+	if workers < 1 {
+		workers = 1
 	}
-	return findings, errs
+	var next atomic.Int64
+	var addFindings, addErrs atomic.Int64
+	var firstFail atomic.Pointer[string]
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				if firstFail.Load() != nil {
+					return
+				}
+				i := int(next.Add(1) - 1)
+				if i >= len(events) {
+					return
+				}
+				e := events[i]
+				label := fmt.Sprintf("event %d (%s) alone", i, e.Event.Action)
+				check := func(how string, g, w []Finding, ge, we error) bool {
+					if fmt.Sprint(ge) != fmt.Sprint(we) {
+						msg := fmt.Sprintf("%s, %s: error %v, reference %v", what, how, ge, we)
+						firstFail.CompareAndSwap(nil, &msg)
+						return false
+					}
+					if !reflect.DeepEqual(g, w) {
+						msg := fmt.Sprintf("%s, %s: %d findings %v, reference %d %v", what, how, len(g), findingRuleIDs(g), len(w), findingRuleIDs(w))
+						firstFail.CompareAndSwap(nil, &msg)
+						return false
+					}
+					addFindings.Add(int64(len(g)))
+					if ge != nil {
+						addErrs.Add(1)
+					}
+					return true
+				}
+				got, gotErr := scanner.ScanEvent(e)
+				want, wantErr := ScanEvents(singleReference, []asymptoteobserve.Event{e})
+				if !check(label, got, want, gotErr, wantErr) {
+					return
+				}
+				p := PrepareEvent(e)
+				got, gotErr = scanner.ScanPrepared(p)
+				if !check(label+", prepared", got, want, gotErr, wantErr) {
+					return
+				}
+				any, anyErr := steps.AnyStep(p)
+				wantAny, wantAnyErr := anyStepReference(referenceSteps, e)
+				if any != wantAny || fmt.Sprint(anyErr) != fmt.Sprint(wantAnyErr) {
+					msg := fmt.Sprintf("%s: AnyStep %v, %v; reference %v, %v", label, any, anyErr, wantAny, wantAnyErr)
+					firstFail.CompareAndSwap(nil, &msg)
+					return
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	if msg := firstFail.Load(); msg != nil {
+		t.Fatal(*msg)
+	}
+	return findings + int(addFindings.Load()), errs + int(addErrs.Load())
 }
 
 func correlationRules(rules []*CompiledRule) []*CompiledRule {
@@ -475,6 +557,9 @@ func findingRuleIDs(fs []Finding) []string {
 // engine. Running every event against every rule is what tests the action limits: a rule limited
 // to the wrong actions misses a fixture of its own.
 func TestScanAgreesWithReference(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping full corpus reference equivalence in -short mode")
+	}
 	rules, fast, reference := compiledCorpus(t)
 	fixtures := fixtureEvents(t, rules)
 	if len(fast) < 50 || len(fixtures) < 500 {
@@ -532,6 +617,9 @@ func TestScanAgreesWithReference(t *testing.T) {
 // the reference's error for every fixture event: skipping a rule that cannot match must never hide
 // the error of one that runs.
 func TestScanAgreesWithReferenceAtLowCostLimits(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping low-cost-limit corpus equivalence in -short mode")
+	}
 	t.Cleanup(func() { evalCostLimit = MaxEvalCost })
 	errs, events := 0, 0
 	for _, limit := range []uint64{100, 1000, 10000} {

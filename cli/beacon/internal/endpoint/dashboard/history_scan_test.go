@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
+	"sync"
 	"testing"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/detect"
@@ -27,8 +28,23 @@ func historyScanPack(t *testing.T) string {
 	return pack
 }
 
+var (
+	sharedHistoryRulesOnce sync.Once
+	sharedHistoryRules     *detect.ScanRules
+	sharedHistoryRulesErr  error
+)
+
 func historyScanRules(t *testing.T, pack string) *detect.ScanRules {
 	t.Helper()
+	if pack == historyScanPack(t) {
+		sharedHistoryRulesOnce.Do(func() {
+			sharedHistoryRules, sharedHistoryRulesErr = detect.LoadScanRules(true, pack)
+		})
+		if sharedHistoryRulesErr != nil {
+			t.Fatal(sharedHistoryRulesErr)
+		}
+		return sharedHistoryRules
+	}
 	rules, err := detect.LoadScanRules(true, pack)
 	if err != nil {
 		t.Fatal(err)
@@ -100,10 +116,11 @@ func TestScanHistoryFindsWhatTheLogScanFinds(t *testing.T) {
 	pack := historyScanPack(t)
 	rules := historyScanRules(t, pack)
 	for _, session := range []string{"", "S-CURL", "secret", "nothing"} {
-		want, err := detect.Scan(true, pack, func() ([]asymptoteobserve.Event, error) { return ReadScanEvents(path, session) })
+		events, err := ReadScanEvents(path, session)
 		if err != nil {
 			t.Fatal(err)
 		}
+		want := rules.Judge(events)
 		got, err := ScanHistory(path, rules, session)
 		if err != nil {
 			t.Fatal(err)
@@ -173,10 +190,11 @@ func TestScanHistoryJudgesOnlyChangedSessions(t *testing.T) {
 	if grown.Judged != 1 || !ruleFired(grown.ScanReport, "secret-read-then-egress", "s-quiet") {
 		t.Fatalf("one session grew: judged %d sessions, findings %v, want 1 and a finding in s-quiet", grown.Judged, findingKeys(grown.ScanReport))
 	}
-	want, err := detect.Scan(true, pack, func() ([]asymptoteobserve.Event, error) { return ReadScanEvents(path, "") })
+	allEvents, err := ReadScanEvents(path, "")
 	if err != nil {
 		t.Fatal(err)
 	}
+	want := rules.Judge(allEvents)
 	if g, w := findingKeys(grown.ScanReport), findingKeys(want); !slices.Equal(g, w) {
 		t.Fatalf("after growing: history findings\n%v\nlog findings\n%v", g, w)
 	}

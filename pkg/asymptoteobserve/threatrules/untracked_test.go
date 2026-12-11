@@ -62,6 +62,9 @@ func sizeClassEdges() []asymptoteobserve.Event {
 // within the cost limit; so an evaluation the limit would stop is never untracked. It runs at
 // the real limit and at limits low enough that rules fail.
 func TestUntrackedCostIsBounded(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping untracked cost bound sweep in -short mode")
+	}
 	t.Cleanup(func() { evalCostLimit = MaxEvalCost })
 	rules := corpusRules(t)
 	random := randomEvents(t, rand.New(rand.NewPCG(9, 10)), fixtureEvents(t, rules), 400)
@@ -316,46 +319,55 @@ func TestEventSizes(t *testing.T) {
 // answers with is no less than the class's own estimate, and the expression runs untracked on
 // exactly the classes whose own estimate is within the limit.
 func TestBoundsFollowFromEstimates(t *testing.T) {
-	rng := rand.New(rand.NewPCG(3, 4))
-	asked, untrackedClasses := 0, 0
-	for _, r := range corpusRules(t) {
-		for _, expr := range ruleExpressions(r) {
-			m, err := compileMatcher(r.lib, expr)
-			if err != nil {
-				t.Fatal(err)
-			}
-			u := m.untracked
-			if u == nil {
-				continue
-			}
-			for range 120 {
-				c := sizeClass(rng.IntN(sizeClasses))
-				tiers := c.tiers()
-				own := u.estimate(tiers)
-				// A class that holds this one: some of its tiers raised.
-				wider := tiers
-				for k := range wider {
-					wider[k] += uint8(rng.IntN(len(measureTiers[k]) - int(wider[k])))
-				}
-				if above := u.estimate(wider); above < own {
-					t.Fatalf("%s: estimate %d for tiers %v, %d for %v, which holds it\n%s", r.ID, own, tiers, above, wider, expr)
-				}
-				bound := u.bound(c)
-				if bound < own {
-					t.Fatalf("%s: bound %d for tiers %v, whose own estimate is %d\n%s", r.ID, bound, tiers, own, expr)
-				}
-				if fits := u.fits(c); fits != (own <= u.limit) {
-					t.Fatalf("%s: tiers %v run untracked: %v; their estimate is %d, the limit %d\n%s", r.ID, tiers, fits, own, u.limit, expr)
-				}
-				asked++
-				if own <= u.limit {
-					untrackedClasses++
-				}
-			}
-		}
+	if testing.Short() {
+		t.Skip("skipping size-class monotonicity sweep in -short mode")
 	}
-	if asked < 5000 || untrackedClasses == 0 || untrackedClasses == asked {
-		t.Fatalf("%d classes asked, %d within the limit; want many of both kinds", asked, untrackedClasses)
+	var asked, untrackedClasses atomic.Int64
+	rules := corpusRules(t)
+	t.Run("rules", func(t *testing.T) {
+		for idx, r := range rules {
+			t.Run(r.ID, func(t *testing.T) {
+				t.Parallel()
+				rng := rand.New(rand.NewPCG(3, uint64(4+idx)))
+				for _, expr := range ruleExpressions(r) {
+					m, err := compileMatcher(r.lib, expr)
+					if err != nil {
+						t.Fatal(err)
+					}
+					u := m.untracked
+					if u == nil {
+						continue
+					}
+					for range 120 {
+						c := sizeClass(rng.IntN(sizeClasses))
+						tiers := c.tiers()
+						own := u.estimate(tiers)
+						// A class that holds this one: some of its tiers raised.
+						wider := tiers
+						for k := range wider {
+							wider[k] += uint8(rng.IntN(len(measureTiers[k]) - int(wider[k])))
+						}
+						if above := u.estimate(wider); above < own {
+							t.Fatalf("%s: estimate %d for tiers %v, %d for %v, which holds it\n%s", r.ID, own, tiers, above, wider, expr)
+						}
+						bound := u.bound(c)
+						if bound < own {
+							t.Fatalf("%s: bound %d for tiers %v, whose own estimate is %d\n%s", r.ID, bound, tiers, own, expr)
+						}
+						if fits := u.fits(c); fits != (own <= u.limit) {
+							t.Fatalf("%s: tiers %v run untracked: %v; their estimate is %d, the limit %d\n%s", r.ID, tiers, fits, own, u.limit, expr)
+						}
+						asked.Add(1)
+						if own <= u.limit {
+							untrackedClasses.Add(1)
+						}
+					}
+				}
+			})
+		}
+	})
+	if asked.Load() < 5000 || untrackedClasses.Load() == 0 || untrackedClasses.Load() == asked.Load() {
+		t.Fatalf("%d classes asked, %d within the limit; want many of both kinds", asked.Load(), untrackedClasses.Load())
 	}
 }
 
