@@ -15,20 +15,23 @@ import (
 const Harness = "claude_code"
 
 type Entry struct {
-	ParentUUID       string                 `json:"parentUuid,omitempty"`
-	IsSidechain      bool                   `json:"isSidechain,omitempty"`
-	PromptID         string                 `json:"promptId,omitempty"`
-	Type             string                 `json:"type"`
-	Subtype          string                 `json:"subtype,omitempty"`
-	UUID             string                 `json:"uuid,omitempty"`
-	Timestamp        string                 `json:"timestamp,omitempty"`
-	UserType         string                 `json:"userType,omitempty"`
-	Entrypoint       string                 `json:"entrypoint,omitempty"`
-	CWD              string                 `json:"cwd,omitempty"`
-	SessionID        string                 `json:"sessionId,omitempty"`
-	Version          string                 `json:"version,omitempty"`
-	GitBranch        string                 `json:"gitBranch,omitempty"`
-	IsMeta           bool                   `json:"isMeta,omitempty"`
+	ParentUUID  string `json:"parentUuid,omitempty"`
+	IsSidechain bool   `json:"isSidechain,omitempty"`
+	PromptID    string `json:"promptId,omitempty"`
+	Type        string `json:"type"`
+	Subtype     string `json:"subtype,omitempty"`
+	UUID        string `json:"uuid,omitempty"`
+	Timestamp   string `json:"timestamp,omitempty"`
+	UserType    string `json:"userType,omitempty"`
+	Entrypoint  string `json:"entrypoint,omitempty"`
+	CWD         string `json:"cwd,omitempty"`
+	SessionID   string `json:"sessionId,omitempty"`
+	Version     string `json:"version,omitempty"`
+	GitBranch   string `json:"gitBranch,omitempty"`
+	IsMeta      bool   `json:"isMeta,omitempty"`
+	// IsCompactSummary marks the user record Claude Code writes after compacting a conversation:
+	// the summary the session continues from, which nobody typed.
+	IsCompactSummary bool                   `json:"isCompactSummary,omitempty"`
 	SourceToolUseID  string                 `json:"sourceToolUseID,omitempty"`
 	Message          map[string]interface{} `json:"message,omitempty"`
 	Attachment       map[string]interface{} `json:"attachment,omitempty"`

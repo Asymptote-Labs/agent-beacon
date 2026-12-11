@@ -17,6 +17,10 @@ type Cursor struct {
 	// SubagentOf is the session that spawned this one, kept so the events of a later sweep name it
 	// even if the transcript's header no longer can.
 	SubagentOf string `json:"subagent_of,omitempty"`
+	// CopiedThrough is the last line of the copy of its parent's conversation a fork or branch
+	// starts with (Store.copies). The copy is written ahead of the session's own entries, so a sweep
+	// past it need not read the parent again.
+	CopiedThrough int `json:"copied_through,omitempty"`
 }
 
 type State struct {

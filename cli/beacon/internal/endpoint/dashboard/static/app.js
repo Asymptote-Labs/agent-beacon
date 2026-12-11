@@ -1659,25 +1659,18 @@ function renderLoading() {
   if ($("#events")) $("#events").innerHTML = `<tr><td colspan="${columns}">Loading ${isSessionsPage ? "sessions" : "events"}...</td></tr>`;
 }
 
-function harnessCell(event) {
-  const harness = event.harness || {};
-  if (!harness.name) return "";
-  const label = harnessLabel(harness.name);
-  const logo = inventoryRuntimeLogos[String(harness.name).toLowerCase()];
+function sessionHarnessCell(session) {
+  if (!session.harness) return "";
+  const label = harnessLabel(session.harness);
+  const logo = inventoryRuntimeLogos[String(session.harness).toLowerCase()];
   return `
     <span class="session-harness-cell">
       <span class="session-harness-logo">
-        ${logo ? `<img src="${escapeHTML(logo)}" alt="${escapeHTML(label)} logo" loading="lazy" />` : escapeHTML(harnessInitials(harness.name))}
+        ${logo ? `<img src="${escapeHTML(logo)}" alt="${escapeHTML(label)} logo" loading="lazy" />` : escapeHTML(harnessInitials(session.harness))}
       </span>
       <span class="session-harness-name">${escapeHTML(label)}</span>
-      ${harness.collection_method ? `<span class="capture-method-badge">${escapeHTML(captureMethodLabel(harness.collection_method))}</span>` : ""}
     </span>
   `;
-}
-
-function sessionHarnessCell(session) {
-  if (!session.harness) return "";
-  return harnessCell({ harness: { name: session.harness } });
 }
 
 function captureMethodLabel(value) {

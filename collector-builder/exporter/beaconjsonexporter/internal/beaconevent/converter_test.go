@@ -1092,7 +1092,7 @@ func TestCapturedClaudeCodeLifecycleTaxonomy(t *testing.T) {
 	}
 	expected := map[string]eventClassification{
 		"user_prompt":             {action: "prompt.submitted", category: "prompt"},
-		"assistant_response":      {action: "session.activity", category: "session"},
+		"assistant_response":      {action: "agent.message", category: "agent"},
 		"api_request":             {action: "session.activity", category: "session"},
 		"api_error":               {action: "session.error", category: "session"},
 		"api_refusal":             {action: "session.status", category: "session"},
@@ -1158,8 +1158,8 @@ func TestClaudeLifecycleUsesResourceHarnessIdentity(t *testing.T) {
 	if len(events) != 1 {
 		t.Fatalf("events = %d, want 1", len(events))
 	}
-	if events[0].Harness.Name != "claude_code" || events[0].Event.Action != "session.activity" || events[0].Event.Category != "session" {
-		t.Fatalf("event = %#v, want resource-scoped Claude session activity", events[0])
+	if events[0].Harness.Name != "claude_code" || events[0].Event.Action != "agent.message" || events[0].Event.Category != "agent" {
+		t.Fatalf("event = %#v, want resource-scoped Claude reply", events[0])
 	}
 }
 
@@ -1212,7 +1212,7 @@ func TestClaudeNormalizationPreservesExplicitClassification(t *testing.T) {
 		record.Attributes().PutStr("beacon.event.category", "custom")
 
 		event := NewConverter(Options{}).EventFromLog(nil, record)
-		if event.Event.Action != "session.activity" || event.Event.Category != "custom" {
+		if event.Event.Action != "agent.message" || event.Event.Category != "custom" {
 			t.Fatalf("event = %#v, want taxonomy action with explicit category", event.Event)
 		}
 	})
@@ -1508,8 +1508,8 @@ func TestCapturedClaudeCoworkNormalizesThroughClaudeOTelPipeline(t *testing.T) {
 	}
 
 	response := byName["assistant_response"]
-	if response.Event.Action != "session.activity" || response.Event.Category != "session" {
-		t.Fatalf("assistant response event = %#v, want session.activity/session", response.Event)
+	if response.Event.Action != "agent.message" || response.Event.Category != "agent" {
+		t.Fatalf("assistant response event = %#v, want agent.message/agent", response.Event)
 	}
 	if response.GenAI == nil || response.GenAI.Output == nil || firstPartContent(t, response.GenAI.Output.Messages) != "COWORK_RESPONSE_MARKER" {
 		t.Fatalf("assistant response content = %#v, want promoted output message", response.GenAI)
@@ -1979,9 +1979,9 @@ func TestFidelityUpgradedWhenCodexNormalizerResolvesAction(t *testing.T) {
 // consumer which of the two it is holding.
 func TestFidelitySeparatesKnownFromUnknownClaudeEvents(t *testing.T) {
 	known := plog.NewLogRecord()
-	known.Body().SetStr("claude_code.assistant_response")
+	known.Body().SetStr("claude_code.auth")
 	known.Attributes().PutStr("service.name", "claude-code")
-	known.Attributes().PutStr("event.name", "assistant_response")
+	known.Attributes().PutStr("event.name", "auth")
 
 	unknown := plog.NewLogRecord()
 	unknown.Body().SetStr("claude_code.future_lifecycle_event")

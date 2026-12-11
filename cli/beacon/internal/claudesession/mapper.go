@@ -24,6 +24,10 @@ type MappedEvent struct {
 type MapOptions struct {
 	MinLine            int
 	SkipSessionStarted bool
+	// Sweep says the map is one sweep of a file Claude Code may still be writing, read from MinLine
+	// on by the sweeps after it: a request still last in the file is left to the next sweep
+	// (planReplies). A reader that maps the file once reads it as it stands.
+	Sweep bool
 	// responses is what this sweep has already counted for each API response across the files
 	// it read before this one. Nil maps the file on its own.
 	responses responseLedger
@@ -62,15 +66,31 @@ type mapper struct {
 	replayedCalls map[string]string
 	// copiedPrompts is the origin session of each prompt a fork copied (see copiedPrompts).
 	copiedPrompts map[string]string
+	// promptMessages are the prompt ids a user message has been read under: a later message under
+	// one is queued into its running turn (userMessage).
+	promptMessages map[string]bool
+	// replies are the replies each record line completes (planReplies).
+	replies map[int][]plannedReply
 }
 
 func MapSession(ref SessionRef, records []Record, opts MapOptions) []MappedEvent {
-	m := &mapper{ref: ref, opts: opts, tools: map[string]toolCall{}, results: map[string]interface{}{}, replayedCalls: map[string]string{}}
+	m := &mapper{ref: ref, opts: opts, tools: map[string]toolCall{}, results: map[string]interface{}{}, replayedCalls: map[string]string{}, promptMessages: map[string]bool{}}
 	m.fallbackTimestamp = fallbackTimestamp(ref, records, opts.MinLine)
 	m.usage = planUsage(ref, records, opts.MinLine, opts.responses)
+	var unfinished []plannedReply
+	m.replies, unfinished = planReplies(records)
 	m.copiedPrompts = copiedPrompts(records)
 	for i := range records {
 		m.consume(records[i])
+	}
+	// A reader that maps the file once reads a request still last in it as it stands; a sweep
+	// leaves it to the sweep that reads the record after it (planReplies).
+	if !opts.Sweep {
+		for _, reply := range unfinished {
+			if reply.first.Line > opts.MinLine {
+				m.emitAgentMessage(reply.first, reply.text)
+			}
+		}
 	}
 	return m.out
 }
@@ -83,6 +103,9 @@ func (m *mapper) consume(record Record) {
 	}
 	if id := strings.TrimSpace(entry.PromptID); id != "" {
 		m.promptID = id
+	}
+	if emit {
+		m.emitCompletedReplies(record)
 	}
 
 	switch entry.Type {
@@ -115,10 +138,7 @@ func (m *mapper) consumeUser(record Record, emit bool) {
 	// that follows it.
 	m.command = parseTypedCommand(content)
 	if text, ok := content.(string); ok {
-		text = cleanUserText(text)
-		if emit && text != "" {
-			m.emitPrompt(record, text)
-		}
+		m.userMessage(record, cleanUserText(text), emit)
 		return
 	}
 	blocks, ok := content.([]interface{})
@@ -149,18 +169,45 @@ func (m *mapper) consumeUser(record Record, emit bool) {
 			}
 		}
 	}
-	if emit {
-		if text := strings.TrimSpace(strings.Join(textParts, "\n")); text != "" {
-			m.emitPrompt(record, text)
-		}
+	m.userMessage(record, strings.TrimSpace(strings.Join(textParts, "\n")), emit)
+}
+
+// userMessage is a message the user typed: the first under its prompt id is the prompt, and any
+// later one under the same id is a message the user queued while the turn ran, which Claude Code
+// gives the running turn's promptId. Such a message is told apart by its record uuid, the
+// message.uuid its OTLP user_prompt carries (PromptInfo.MessageID). Every message is noted,
+// written or not, so a sync resumed past a prompt still knows its later messages are queued.
+//
+// A user record Claude Code writes itself is no message (claudeWroteUserText): it is neither a
+// prompt nor a queued message, and does not make the next message under its prompt id a queued one.
+func (m *mapper) userMessage(record Record, text string, emit bool) {
+	if text == "" || claudeWroteUserText(record.Entry, text) {
+		return
 	}
+	messageID := ""
+	if m.promptID != "" {
+		if m.promptMessages[m.promptID] {
+			messageID = strings.TrimSpace(record.Entry.UUID)
+		}
+		m.promptMessages[m.promptID] = true
+	}
+	if emit {
+		m.emitPrompt(record, text, messageID)
+	}
+}
+
+// claudeWroteUserText reports a user record Claude Code writes itself rather than one the user
+// typed: the marker it writes when the user interrupts a turn ("[Request interrupted by user]", or
+// "... for tool use" when they rejected a tool call), and the summary a compacted conversation
+// continues from (isCompactSummary). Both carry the running turn's promptId.
+func claudeWroteUserText(entry Entry, text string) bool {
+	return entry.IsCompactSummary || strings.HasPrefix(text, "[Request interrupted by user")
 }
 
 func (m *mapper) consumeAssistant(record Record, emit bool) {
 	entry := record.Entry
 	m.command = nil
 	blocks, _ := entry.Message["content"].([]interface{})
-	var textParts []string
 	var reasoningParts []string
 	for i, raw := range blocks {
 		block, ok := raw.(map[string]interface{})
@@ -168,10 +215,6 @@ func (m *mapper) consumeAssistant(record Record, emit bool) {
 			continue
 		}
 		switch stringValue(block["type"]) {
-		case "text":
-			if text := strings.TrimSpace(stringValue(block["text"])); text != "" {
-				textParts = append(textParts, text)
-			}
 		case "thinking":
 			if text := strings.TrimSpace(firstString(block, "thinking", "text")); text != "" {
 				reasoningParts = append(reasoningParts, text)
@@ -194,8 +237,10 @@ func (m *mapper) consumeAssistant(record Record, emit bool) {
 		}
 	}
 	if emit {
-		if text := strings.TrimSpace(strings.Join(textParts, "\n")); text != "" {
-			m.emitAgentMessage(record, text)
+		for _, reply := range m.replies[record.Line] {
+			if reply.first.Line == record.Line {
+				m.emitAgentMessage(record, reply.text)
+			}
 		}
 		if text := strings.TrimSpace(strings.Join(reasoningParts, "\n")); text != "" {
 			m.emitAgentReasoning(record, text)
@@ -204,6 +249,98 @@ func (m *mapper) consumeAssistant(record Record, emit bool) {
 			m.emitUsage(record, plan)
 		}
 	}
+}
+
+// emitCompletedReplies writes the replies of the requests record completes (planReplies): each on
+// the request's first text record, under that record's event id, and placed at record's line, so
+// the sweep that first reads record writes it, once, and a sweep that stops before it writes it
+// again.
+func (m *mapper) emitCompletedReplies(record Record) {
+	for _, reply := range m.replies[record.Line] {
+		if reply.first.Line == record.Line {
+			continue
+		}
+		m.emitAgentMessage(reply.first, reply.text)
+		m.out[len(m.out)-1].SourceLine = record.Line
+	}
+}
+
+// plannedReply is one reply: the request's first text record, and every text block of it joined.
+type plannedReply struct {
+	first Record
+	text  string
+}
+
+// planReplies decides, before any record is mapped, which replies there are and the record line
+// that completes each.
+//
+// Claude Code writes a response's content blocks as records of their own, all sharing its
+// requestId, and names the request by that id on its OTLP assistant_response, which carries the
+// whole reply. So a request's text blocks are joined into one agent.message, a reply the export's
+// report of the request names alike (asymptoteobserve.ActionKindReply), on the request's first
+// text record under that record's event id, the id a reply of one block has always had. A record
+// that names no response is a reply of its own, complete on its own line.
+//
+// Each block is its own append, and a sweep can land between two of them. A reply written then
+// would hold only the blocks before it, and a later sweep could not add the rest to a reply already
+// written. So a request's reply is complete only once a record that is not one of the request's
+// follows them -- the tool result its call returns, the next request, the system record Claude Code
+// writes when the turn stops -- and is written by the sweep that reads that record. unfinished are
+// the replies of the requests still last in the file, in order, which a sweep leaves to the next.
+func planReplies(records []Record) (replies map[int][]plannedReply, unfinished []plannedReply) {
+	replies = map[int][]plannedReply{}
+	open := map[string]*plannedReply{}
+	var order []string
+	for _, record := range records {
+		key := ""
+		if record.Entry.Type == "assistant" {
+			key = responseKey(record.Entry)
+		}
+		if _, ours := open[key]; !ours || key == "" {
+			for _, k := range order {
+				replies[record.Line] = append(replies[record.Line], *open[k])
+				delete(open, k)
+			}
+			order = order[:0]
+		}
+		if record.Entry.Type != "assistant" {
+			continue
+		}
+		text := assistantText(record.Entry)
+		if text == "" {
+			continue
+		}
+		if key == "" {
+			replies[record.Line] = append(replies[record.Line], plannedReply{first: record, text: text})
+			continue
+		}
+		if reply, ok := open[key]; ok {
+			reply.text += "\n" + text
+			continue
+		}
+		open[key] = &plannedReply{first: record, text: text}
+		order = append(order, key)
+	}
+	for _, key := range order {
+		unfinished = append(unfinished, *open[key])
+	}
+	return replies, unfinished
+}
+
+// assistantText is the text blocks of an assistant record, joined.
+func assistantText(entry Entry) string {
+	blocks, _ := entry.Message["content"].([]interface{})
+	var parts []string
+	for _, raw := range blocks {
+		block, ok := raw.(map[string]interface{})
+		if !ok || stringValue(block["type"]) != "text" {
+			continue
+		}
+		if text := strings.TrimSpace(stringValue(block["text"])); text != "" {
+			parts = append(parts, text)
+		}
+	}
+	return strings.Join(parts, "\n")
 }
 
 func (m *mapper) emitSessionStarted(record Record) {
@@ -238,9 +375,9 @@ func (m *mapper) emitSkillListing(record Record, attachment map[string]interface
 	m.append(record, "session.context:skill_listing", ev)
 }
 
-func (m *mapper) emitPrompt(record Record, text string) {
+func (m *mapper) emitPrompt(record Record, text, messageID string) {
 	ev := m.base(record, "prompt.submitted", "prompt", schema.SeverityInfo, schema.FidelityObserved, "Prompt submitted to Claude Code")
-	ev.Prompt = &schema.PromptInfo{ID: m.promptID, Text: text}
+	ev.Prompt = &schema.PromptInfo{ID: m.promptID, Text: text, MessageID: messageID}
 	ev.Content = contentMarker(text)
 	ev.GenAI = mergeGenAI(ev.GenAI, &schema.GenAIInfo{Input: &schema.GenAIInputInfo{Messages: asymptoteobserve.TextInputMessages(text)}})
 	m.append(record, "prompt", ev)

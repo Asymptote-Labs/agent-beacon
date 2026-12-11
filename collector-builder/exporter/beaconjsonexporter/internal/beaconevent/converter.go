@@ -41,7 +41,7 @@ type eventClassification struct {
 
 var claudeLogEventClassifications = map[string]eventClassification{
 	"claude_code.user_prompt":             {action: "prompt.submitted", category: "prompt"},
-	ClaudeAssistantResponse:               {action: "session.activity", category: "session"},
+	ClaudeAssistantResponse:               {action: "agent.message", category: "agent"},
 	ClaudeToolResult:                      {},
 	ClaudeAPIRequest:                      {action: "session.activity", category: "session"},
 	"claude_code.api_error":               {action: "session.error", category: "session"},
@@ -1327,6 +1327,12 @@ func (c Converter) PopulateCommon(event *Event, attrs map[string]interface{}) {
 			event.Prompt = &PromptInfo{}
 		}
 		event.Prompt.ID = id
+	}
+	// A message queued into a running turn (delivery.mode mid_turn) keeps the turn's prompt.id and
+	// carries a message.uuid of its own, which names it among the turn's messages. The turn's first
+	// message carries one too, but needs none: every path names it by the prompt id alone.
+	if event.Event.Category == "prompt" && event.Prompt != nil && strings.EqualFold(FirstString(attrs, "delivery.mode"), "mid_turn") {
+		event.Prompt.MessageID = FirstString(attrs, "message.uuid")
 	}
 }
 

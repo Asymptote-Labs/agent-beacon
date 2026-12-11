@@ -119,7 +119,7 @@ trace view uses. Its main parts:
   `tool.failed` carries one: it is a `tool_result`, with `error.type`
   `tool_execution_failed` when the runtime named no type of its own.
 - An event can also name the action it is part of: `action_id`, `action_kind`
-  (`prompt`, `tool_call`, `approval`, `model_request`) and `replay_of` (the
+  (`prompt`, `tool_call`, `approval`, `model_request`, `reply`) and `replay_of` (the
   session a forked or branched session copied it from). A call's invocation
   and its result name the same `action_id`, and so does every capture path's
   report of it; where a runtime gives several calls one `tool_call_id`, each

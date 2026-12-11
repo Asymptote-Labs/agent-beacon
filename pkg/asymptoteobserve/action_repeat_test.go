@@ -336,9 +336,11 @@ func TestRepeatFilterListsAPromptOnceAcrossPaths(t *testing.T) {
 	}
 }
 
-// screenedLine is event as a writer encodes it: event.id stamped by FitEventLine.
+// screenedLine is event as a writer encodes it: its action stamped (PrepareEventForWrite) and
+// event.id stamped by FitEventLine.
 func screenedLine(t *testing.T, event Event) []byte {
 	t.Helper()
+	StampAction(&event)
 	data, err := json.Marshal(event)
 	if err != nil {
 		t.Fatal(err)
@@ -416,4 +418,96 @@ func TestScreenEndpointLineMarksAnotherPathsRepeat(t *testing.T) {
 	if want := []bool{false, true, true, false, false, true, true, false, true, false, true}; !sameRepeats(got, want) {
 		t.Fatalf("marked = %v, want %v", got, want)
 	}
+}
+
+// The export's and the transcript's report of one request's reply are one reply, so the writer
+// marks whichever comes second; another request's reply, and the Stop hook's, which names no
+// request, are not repeats.
+func TestScreenEndpointLineMarksAnotherPathsReplyRepeat(t *testing.T) {
+	reply := func(method, request string) Event {
+		e := actionEvent("claude_code", method, "agent.message", "s1")
+		if request != "" {
+			e = withRequest(e, request, false)
+		}
+		return e
+	}
+	got := screenEach(t, []Event{
+		reply(CollectionMethodOTLP, "req_1"), reply(CollectionMethodPoll, "req_1"),
+		reply(CollectionMethodPoll, "req_2"), reply(CollectionMethodHook, ""),
+	})
+	if want := []bool{false, true, false, false}; !sameRepeats(got, want) {
+		t.Fatalf("marked = %v, want %v", got, want)
+	}
+}
+
+// turnReply is a Claude Code reply as its writer stamps it: the export's or the transcript's under
+// its request, or the Stop hook's under none.
+func turnReply(method, request, text string) Event {
+	e := actionEvent("claude_code", method, "agent.message", "s1")
+	e.GenAI = &GenAIInfo{Output: &GenAIOutputInfo{Messages: TextOutputMessages(text)}}
+	if request != "" {
+		e.GenAI.Response = &GenAIResponseInfo{ID: request}
+	}
+	StampAction(&e)
+	return e
+}
+
+// The Stop hook reports the turn's last reply again, under no request, and usually before the
+// export flushes it, long before the transcript is synced. In either order it is one phase with
+// the reply its request names, joined by its text whatever white space each path joined blocks
+// with; a Stop reply that says something else is a phase of its own.
+func TestAStopReplyJoinsTheReplyItRepeats(t *testing.T) {
+	stop := turnReply(CollectionMethodHook, "", "All done. The build passes.")
+	export := turnReply(CollectionMethodOTLP, "req_1", "All done. The build passes.")
+	transcript := turnReply(CollectionMethodPoll, "req_1", "All done.\nThe build passes.")
+	for name, log := range map[string][]Event{
+		"stop first":   {stop, export, transcript},
+		"export first": {export, stop, transcript},
+		"stop last":    {export, transcript, stop},
+	} {
+		if phases := ProjectPhases(log); len(phases) != 1 || len(phases[0].Reports) != 3 {
+			t.Errorf("%s: %d phases, want the three reports in one", name, len(phases))
+		}
+	}
+	other := turnReply(CollectionMethodHook, "", "Something else.")
+	if phases := ProjectPhases([]Event{export, other}); len(phases) != 2 {
+		t.Errorf("a Stop reply with other text joined: %d phases, want 2", len(phases))
+	}
+	// The writer marks the later path's report whichever came first, so a forwarder sends one.
+	if got, want := screenEach(t, []Event{stop, export, transcript}), []bool{false, true, true}; !sameRepeats(got, want) {
+		t.Errorf("stop first: marked = %v, want %v", got, want)
+	}
+	if got, want := screenEach(t, []Event{export, stop}), []bool{false, true}; !sameRepeats(got, want) {
+		t.Errorf("export first: marked = %v, want %v", got, want)
+	}
+}
+
+// screenEach appends each event to a new log as a writer does (ScreenEndpointLine), a second apart,
+// and returns which it marked a repeat.
+func screenEach(t *testing.T, log []Event) []bool {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "runtime.jsonl")
+	var got []bool
+	for i, event := range log {
+		event.Timestamp = fmt.Sprintf("2026-05-01T10:00:%02dZ", i)
+		line, written := ScreenEndpointLine(path, screenedLine(t, event), EndpointDuplicateWindow)
+		if !written {
+			t.Fatalf("line %d was dropped as a duplicate", i)
+		}
+		var decoded Event
+		if err := json.Unmarshal(line, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, decoded.Event.Repeat)
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = f.Write(line)
+		f.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	return got
 }

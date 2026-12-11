@@ -1,9 +1,9 @@
-# One runtime can report a prompt, an approval or a phase of a tool call more than once: Claude Code's hook, its
+# One runtime can report a prompt, a reply, an approval or a phase of a tool call more than once: Claude Code's hook, its
 # OTLP export and its transcript each write the prompt.submitted of one prompt and the
 # command.executed of one Bash call, and Beacon keeps every one for its own views to merge. The
 # writer marks each line that repeats another capture path's report with "repeat":true, the last
 # key of the line's event block, and this forwarder drops the marked lines, so it sends one report
-# per prompt, per approval and per call phase. Every other line is sent: a capture path's own second report, every
+# per prompt, per reply, per approval and per call phase. Every other line is sent: a capture path's own second report, every
 # line of a runtime with no action contract, every line an older Beacon wrote (older writers kept
 # no repeats to mark), and a line that is not JSON.
 #

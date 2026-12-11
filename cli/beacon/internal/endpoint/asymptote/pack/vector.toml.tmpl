@@ -85,11 +85,11 @@ if !contains(raw, "\"validation\"") {
 }
 '''
 
-# A runtime reports a prompt, an approval or a phase of a tool call from up to three capture paths (Claude Code's
+# A runtime reports a prompt, a reply, an approval or a phase of a tool call from up to three capture paths (Claude Code's
 # hook, its export and its transcript), and the transcript's lines carry event.ids of their own, so
 # the ingest service's event.id dedupe cannot fold them. The writer marks every report that repeats
 # another path's with event.repeat, and the shared fragment drops the marked lines, across the live
-# log and the backfill, so one report per prompt, per approval and per call phase is sent.
+# log and the backfill, so one report per prompt, per reply, per approval and per call phase is sent.
 {{REPORT_ONCE:beacon_runtime_shippable}}
 
 # BEACON_PRIVACY_TRANSFORMS

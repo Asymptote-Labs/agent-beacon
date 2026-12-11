@@ -131,6 +131,10 @@ type PhasePlace struct {
 	// Key is the repeat key the report is compared under, "" for a report no other path's report
 	// is compared with, which is a phase of its own.
 	Key string
+	// Also is a second key the phase a report starts answers to: a reply's text, which the turn's
+	// Stop reply shares with the reply its request names (repeatFilter.checkReply). A later report
+	// placed under Also is a repeat of this phase, so a reader maps it to the phase too.
+	Also string
 	// Repeat is set when the report joins the phase the first report of Key started: another
 	// capture path's report of it. Otherwise it starts a phase.
 	Repeat bool
@@ -143,9 +147,9 @@ type PhasePlace struct {
 
 // Place places report.
 func (p *PhaseProjector) Place(report Event) PhasePlace {
-	key, name, repeat := p.filter.check(report)
+	key, also, name, repeat := p.filter.check(report)
 	if key == "" {
 		name = p.filter.grouper.add(report)
 	}
-	return PhasePlace{Key: key, Repeat: repeat, ActionID: name.id, Kind: name.kind, Call: name.call}
+	return PhasePlace{Key: key, Also: also, Repeat: repeat, ActionID: name.id, Kind: name.kind, Call: name.call}
 }

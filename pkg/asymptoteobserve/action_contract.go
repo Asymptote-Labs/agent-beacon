@@ -15,6 +15,9 @@ type actionContract struct {
 	// promptValid, when set, rejects a prompt id that does not name a prompt even though the
 	// runtime put one there.
 	promptValid func(promptID, session string) bool
+	// promptMessageIDs says prompt.message_id, on a message queued into a running prompt, names
+	// that message among the messages its prompt id covers, the same on every path that reports it.
+	promptMessageIDs bool
 	// calls says how far gen_ai.tool.call.id can be trusted.
 	calls callIDTrust
 	// excludeCall, when set, rejects a call id that names no one call: a constant the runtime
@@ -33,6 +36,10 @@ type actionContract struct {
 	// requestIDs says gen_ai.response.id names one model request, the same on every path that
 	// reports it.
 	requestIDs bool
+	// replies says an agent.message's gen_ai.response.id names one model request's whole reply,
+	// the same on every path that reports it: each path reports a request's text once, every text
+	// block of it in one report, so naming the reports alike loses no block.
+	replies bool
 	// callUIDs says gen_ai.tool.call.uid, when a report carries it, names one call or one approval
 	// among those a reused call id names, the same on every path that reports it -- the runtime has
 	// one path, or every path writes the same value. A report that carries none is counted in log
@@ -67,14 +74,21 @@ const (
 // reading (call ids unique per session, nothing else trusted).
 var actionContracts = map[string]actionContract{
 	// Claude Code mints a random UUID per prompt and sends the same value as hook prompt_id
-	// (2.1.196+), OTLP prompt.id and transcript promptId. Its request id is api_request.request_id
-	// and transcript requestId, one value in the binary. Tool use ids are global, except two
-	// constants it mints for internal permission checks.
+	// (2.1.196+), OTLP prompt.id and transcript promptId. A message queued mid-turn (2.1.325+) keeps
+	// the running turn's prompt id; its OTLP user_prompt (delivery.mode mid_turn) carries
+	// message.uuid, the uuid of its transcript record, one value in the binary. Its request id is
+	// api_request.request_id and transcript requestId, one value in the binary. Tool use ids are
+	// global, except two constants it mints for internal permission checks. Its transcript writes a
+	// request's text blocks as records of their own, which session sync joins into one reply, and
+	// its OTLP assistant_response carries the request's whole text; its Stop hook's
+	// last_assistant_message names no request, and is a reply of its own.
 	"claude_code": {
-		promptIDs:   true,
-		calls:       callIDsUnique,
-		excludeCall: claudeConstantCallID,
-		requestIDs:  true,
+		promptIDs:        true,
+		promptMessageIDs: true,
+		calls:            callIDsUnique,
+		excludeCall:      claudeConstantCallID,
+		requestIDs:       true,
+		replies:          true,
 	},
 	// Codex call ids are unique per thread. turn_id is not a prompt id (steering adds prompts to
 	// a running turn), and the rollout's response id is on no OTLP record.
@@ -132,8 +146,10 @@ var actionContracts = map[string]actionContract{
 	// tool hooks carry none.
 	"kimi_code": {calls: callIDsReused, notPromptIDKeys: []string{"turn_id"}, callUIDs: true, envelopeApprovalUIDs: [][]string{{"id"}}},
 	// Hermes passes the provider's call id in extra.tool_call_id on its tool hooks. Its hook and
-	// its store sync share no per-call value, so its calls are counted.
-	"hermes": {calls: callIDsReused, envelopeCallIDs: [][]string{{"extra", "tool_call_id"}}},
+	// its store sync share no per-call value, so its calls are counted. It keeps no prompt or turn
+	// id on its rows; a prompt's message_uid, minted once and kept by every copy compaction,
+	// rotation or a branch makes, is its prompt.id, which only session sync reports.
+	"hermes": {promptIDs: true, calls: callIDsReused, envelopeCallIDs: [][]string{{"extra", "tool_call_id"}}},
 	// Oh My Pi's approval events carry approvalId; Beacon's extension mints beaconCallUid when a
 	// call starts and sends it with the call's result. Both reach the log through the extension
 	// alone.

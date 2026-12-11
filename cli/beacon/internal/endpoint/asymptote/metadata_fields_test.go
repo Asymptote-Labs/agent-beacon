@@ -84,7 +84,7 @@ var metadataOnlyKept = []string{
 	"mcp.server", "mcp.tool", "mcp.method.name", "mcp.protocol.version", "mcp.resource.uri", "mcp.session.id",
 	"approval.decision",
 	"policy.id", "policy.name", "policy.decision", "policy.enforcement",
-	"prompt.id",
+	"prompt.id", "prompt.message_id",
 	"turn.status",
 	"system_context.kind", "system_context.source",
 	"system_context.skills.skill_name", "system_context.skills.skill_name_hash",
