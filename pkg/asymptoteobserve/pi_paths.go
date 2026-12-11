@@ -109,7 +109,7 @@ func PiFilePath(target, goos string) string {
 // not absolute there, and was then joined onto the working directory.
 func FileURLPath(target, goos string) string {
 	parsed, err := url.Parse(target)
-	if err != nil {
+	if err != nil || !strings.EqualFold(parsed.Scheme, "file") {
 		return ""
 	}
 	host, escaped := parsed.Host, parsed.EscapedPath()
