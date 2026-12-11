@@ -346,7 +346,7 @@ func TestDevinDesktopCascadeHooksDeduplicateAgainstDevinCLIHooks(t *testing.T) {
 		})
 	}
 
-	t.Run("post_cascade_response is kept because Devin Stop carries no live reply", func(t *testing.T) {
+	t.Run("post_cascade_response relabels to devin-cli under same session when Devin CLI hooks cover the turn", func(t *testing.T) {
 		writeDevinUserConfig(t, allDevinHooks)
 		setDevinCascadeEnv(t)
 		logPath := setupCursorCompatRun(t, "devin-desktop", "cascade-response")
@@ -359,8 +359,37 @@ func TestDevinDesktopCascadeHooksDeduplicateAgainstDevinCLIHooks(t *testing.T) {
 		if n := countEndpointEvents(t, logPath); n != 1 {
 			t.Fatalf("post_cascade_response wrote %d events, want 1 (live agent.message)", n)
 		}
-		if got := leaf(lastEndpointEvent(t, logPath), "event", "action"); got != "agent.message" {
+		ev := lastEndpointEvent(t, logPath)
+		if got := leaf(ev, "event", "action"); got != "agent.message" {
 			t.Fatalf("event.action = %q, want agent.message", got)
+		}
+		if got := leaf(ev, "harness", "name"); got != "devin-cli" {
+			t.Fatalf("harness.name = %q, want devin-cli (same harness as prompt and tools)", got)
+		}
+		if got := leaf(ev, "session", "id"); got != "walnut-opinion" {
+			t.Fatalf("session.id = %q, want walnut-opinion (from trajectory_id)", got)
+		}
+	})
+
+	t.Run("post_cascade_response stays devin-desktop when Devin CLI hooks are absent", func(t *testing.T) {
+		writeDevinUserConfig(t, nil)
+		setDevinCascadeEnv(t)
+		logPath := setupCursorCompatRun(t, "devin-desktop", "cascade-response")
+		runHookWithInput(t, runCascadeResponse, map[string]interface{}{
+			"agent_action_name": "post_cascade_response",
+			"trajectory_id":     "walnut-opinion",
+			"execution_id":      "exec-1",
+			"tool_info":         map[string]interface{}{"response": "done"},
+		})
+		if n := countEndpointEvents(t, logPath); n != 1 {
+			t.Fatalf("post_cascade_response wrote %d events, want 1", n)
+		}
+		ev := lastEndpointEvent(t, logPath)
+		if got := leaf(ev, "harness", "name"); got != "devin-desktop" {
+			t.Fatalf("harness.name = %q, want devin-desktop", got)
+		}
+		if got := leaf(ev, "session", "id"); got != "walnut-opinion" {
+			t.Fatalf("session.id = %q, want walnut-opinion", got)
 		}
 	})
 }
