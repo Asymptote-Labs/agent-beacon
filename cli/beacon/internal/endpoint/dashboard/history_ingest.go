@@ -82,7 +82,10 @@ func snapshotLogFiles(logPath string, list func(string) []eventSource) ([]logFil
 			lf.regular = info.Mode().IsRegular()
 			lf.dev, lf.ino, err = logFileIdentity(f)
 		}
-		if err == nil {
+		// A pipe has no first line to read in place: reading at an offset fails on it (macOS
+		// reports the bytes waiting in its buffer as its size), and it is read once, to its end
+		// (logRead).
+		if err == nil && lf.regular {
 			lf.head, err = writer.LogFileID(f, lf.size)
 		}
 		if err != nil {
