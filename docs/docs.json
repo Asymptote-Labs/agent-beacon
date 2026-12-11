@@ -131,6 +131,7 @@
             "pages": [
               "concepts/core-concepts",
               "concepts/capture-methods",
+              "concepts/endpoint-binary",
               "concepts/llm-spend-attribution",
               {
                 "group": "System Architecture",
