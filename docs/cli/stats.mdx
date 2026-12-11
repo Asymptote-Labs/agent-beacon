@@ -33,7 +33,7 @@ Periods are half-open: an event at the period start is included and an event exa
 - **Tokens** uses the same `internal/tokens` aggregation as [`beacon token-usage`](/cli/token-usage), including cumulative-counter differencing and overlapping-channel de-duplication. Total tokens are input + output + cache read + cache creation tokens.
 - **Spend** is effective spend from `internal/tokens`: runtime-reported cost where the runtime reported it and the local price estimate for the remaining usage. The text and Markdown reports show how many effective-spend dollars were estimated and their share of effective spend. Unpriced usage contributes tokens but no estimated dollars.
 - **Cache hit rate** is cache-read input tokens divided by uncached input + cache-read input + cache-creation input tokens. It is unavailable when that denominator is zero.
-- **Tool failure rate** counts terminal `tool.completed`, `tool.failed`, and `command.executed` results, at most once per session and non-empty `gen_ai.tool.call.id` pair. A result is failed when its action is `tool.failed`, it carries an `error`, or it is a command with a reported non-zero `command.exit_code`. Invocation events are not in the denominator; a command with no exit code or error is not treated as failed.
+- **Tool failure rate** counts each tool call once after it has a terminal result. Terminal results include `tool.completed`, `tool.failed`, `command.executed`, file result actions such as `file.read` and `file.modified`, `mcp.tool_invoked`, and post-tool `tool.invoked` reports that carry result evidence. Reports with the same runtime call identity are merged, and the call is failed when any report says it failed (`tool.failed`, an `error`, or a non-zero `command.exit_code`). Pre-tool invocation reports and payloadless Stop-hook turn ends are not in the denominator.
 - **Commits linked** is the number of distinct non-empty VCS commit revisions in `session.commit_linked` events.
 - **Approvals requested** and **approvals denied** are the numbers of `approval.requested` and `approval.denied` events.
 - **By agent** and **by repository** report distinct sessions, effective spend, total tokens, tool events, tool failures, and tool failure rate for each recorded harness or repository. Missing grouping values are omitted.
@@ -62,7 +62,9 @@ Text and Markdown comparisons show absolute changes for count metrics, percent c
       "total_tokens": 375,
       "effective_spend_usd": 86.1,
       "estimated_spend_usd": 12.3,
-      "estimated_spend_share": 0.142857
+      "estimated_spend_share": 0.142857,
+      "unpriced_events": 2,
+      "unpriced_tokens": 1200
     },
     "cache_hit_rate": 0.615385,
     "tool_failure_rate": 0.041,
@@ -86,7 +88,9 @@ Text and Markdown comparisons show absolute changes for count metrics, percent c
       "total_tokens": 345,
       "effective_spend_usd": 100.12,
       "estimated_spend_usd": 10.0,
-      "estimated_spend_share": 0.09988
+      "estimated_spend_share": 0.09988,
+      "unpriced_events": 0,
+      "unpriced_tokens": 0
     },
     "cache_hit_rate": 0.517241,
     "tool_failure_rate": 0.053,
@@ -113,7 +117,7 @@ Text and Markdown comparisons show absolute changes for count metrics, percent c
 }
 ```
 
-Each `by_harness`, `by_repository`, and `top_repositories` item has `name`, `sessions`, `tokens`, `effective_spend_usd`, `tool_events`, `tool_failures`, and nullable `tool_failure_rate`. `previous` has the same complete shape as `current`.
+Each `tokens` object also reports `unpriced_events` and `unpriced_tokens`. When either period contains unpriced usage, text and Markdown label spend as partial, or unknown when no priced or runtime-reported spend is available; unpriced usage is never presented as free. Each `by_harness`, `by_repository`, and `top_repositories` item has `name`, `sessions`, `tokens`, `effective_spend_usd`, `tool_events`, `tool_failures`, and nullable `tool_failure_rate`. `previous` has the same complete shape as `current`.
 
 ## Output formats
 

@@ -17,7 +17,8 @@ func writeStatsFixture(t *testing.T) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "runtime.jsonl")
 	archive := strings.Join([]string{
-		`{"timestamp":"2026-12-01T18:00:00Z","event":{"action":"tool.completed","category":"tool"},"harness":{"name":"claude_code"},"session":{"id":"old"},"repository":"/work/old"}`,
+		`{"timestamp":"2026-12-01T18:00:00Z","event":{"action":"tool.completed","category":"tool"},"harness":{"name":"claude_code"},"session":{"id":"old"},"repository":"/work/old","tool":{"name":"Read"}}`,
+		`{"timestamp":"2026-12-01T19:00:00Z","event":{"action":"tool.completed","category":"tool"},"message":"Agent response completed","harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"old"},"repository":"/work/old"}`,
 		`{"timestamp":"2026-12-02T18:00:00Z","event":{"action":"session.commit_linked","category":"session"},"harness":{"name":"claude_code"},"session":{"id":"old"},"repository":"/work/old"}`,
 	}, "\n") + "\n"
 	active := strings.Join([]string{
@@ -72,7 +73,7 @@ func TestStatsJSONSchemaAndArchives(t *testing.T) {
 	current := document["current"].(map[string]any)
 	assertJSONKeys(t, current, "approvals_denied", "approvals_requested", "busiest_day", "by_harness", "by_repository", "cache_hit_rate", "commits_linked", "sessions", "tokens", "tool_events", "tool_failure_rate", "tool_failures", "top_repositories")
 	assertJSONKeys(t, document["period"].(map[string]any), "end", "start")
-	assertJSONKeys(t, current["tokens"].(map[string]any), "cache_creation_input_tokens", "cache_read_input_tokens", "effective_spend_usd", "estimated_spend_share", "estimated_spend_usd", "input_tokens", "output_tokens", "total_tokens")
+	assertJSONKeys(t, current["tokens"].(map[string]any), "cache_creation_input_tokens", "cache_read_input_tokens", "effective_spend_usd", "estimated_spend_share", "estimated_spend_usd", "input_tokens", "output_tokens", "total_tokens", "unpriced_events", "unpriced_tokens")
 	assertJSONKeys(t, document["comparison"].(map[string]any), "approvals_denied", "approvals_requested", "cache_hit_rate_points", "commits_linked", "effective_spend_pct", "sessions", "tokens_pct", "tool_failure_rate_points")
 	harnesses := current["by_harness"].([]any)
 	if len(harnesses) != 1 {
@@ -84,6 +85,12 @@ func TestStatsJSONSchemaAndArchives(t *testing.T) {
 	}
 	if current["tool_failures"] != float64(1) {
 		t.Fatalf("tool failures = %#v", current["tool_failures"])
+	}
+	if current["tool_events"] != float64(1) {
+		t.Fatalf("tool events = %#v, payloadless Stop hook must not enter the denominator", current["tool_events"])
+	}
+	if document["previous"].(map[string]any)["tool_events"] != float64(1) {
+		t.Fatalf("previous tool events = %#v, payloadless Stop hook must not enter the denominator", document["previous"].(map[string]any)["tool_events"])
 	}
 }
 

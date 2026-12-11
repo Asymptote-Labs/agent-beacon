@@ -133,6 +133,44 @@ func TestAggregateCountsOneTerminalResultPerToolCall(t *testing.T) {
 	}
 }
 
+func TestAggregateUsesTerminalToolResultsAndFailureOutcome(t *testing.T) {
+	current, previous := CalendarDay(time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC))
+	result := func(id, action string) schema.Event {
+		event := fixtureEvent("2026-12-10T01:00:00Z", "s1", "cursor", "/repo", action, "tool", nil, nil)
+		setToolCallID(&event, id)
+		event.GenAI.Tool.Call.Result = "ok"
+		return event
+	}
+	read := result("read", "file.read")
+	read.File = &schema.FileInfo{Path: "/repo/a.go", Operation: "read"}
+	failed := result("read", "tool.failed")
+	failed.Error = &schema.ErrorInfo{Type: "tool_execution_failed"}
+	modified := result("modified", "file.modified")
+	modified.File = &schema.FileInfo{Path: "/repo/b.go", Operation: "modify"}
+	mcp := result("mcp", "mcp.tool_invoked")
+	mcp.MCP = &schema.MCPInfo{Server: "github", Tool: "get_issue"}
+	postTool := result("post-tool", "tool.invoked")
+	command := result("command", "command.executed")
+	exit0 := 0
+	command.Command = &schema.CommandInfo{Command: "true", ExitCode: &exit0}
+
+	report := Aggregate([]schema.Event{read, failed, modified, mcp, postTool, command}, Options{Period: current, PreviousPeriod: previous})
+	if report.Current.ToolEvents != 5 || report.Current.ToolFailures != 1 || report.Current.ToolFailureRate == nil || math.Abs(*report.Current.ToolFailureRate-.2) > 1e-9 {
+		t.Fatalf("tool reliability = events %d, failures %d, rate %v", report.Current.ToolEvents, report.Current.ToolFailures, report.Current.ToolFailureRate)
+	}
+}
+
+func TestAggregateExcludesPayloadlessStopHookFromToolResults(t *testing.T) {
+	current, previous := CalendarDay(time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC))
+	stop := fixtureEvent("2026-12-10T01:00:00Z", "s1", "claude_code", "/repo", "tool.completed", "tool", nil, nil)
+	stop.Tool = nil
+	stop.Message = "Agent response completed"
+	report := Aggregate([]schema.Event{stop}, Options{Period: current, PreviousPeriod: previous})
+	if report.Current.ToolEvents != 0 || report.Current.ToolFailures != 0 || report.Current.ToolFailureRate != nil {
+		t.Fatalf("Stop-hook turn end counted as a tool result: %#v", report.Current)
+	}
+}
+
 func TestAggregateExcludesBookkeepingFromSessionsAndDeduplicatesCommits(t *testing.T) {
 	current, previous := CalendarDay(time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC))
 	events := []schema.Event{
@@ -161,6 +199,39 @@ func TestAggregateTreatsResultErrorAsToolFailure(t *testing.T) {
 	report := Aggregate([]schema.Event{event}, Options{Period: current, PreviousPeriod: previous})
 	if report.Current.ToolEvents != 1 || report.Current.ToolFailures != 1 {
 		t.Fatalf("tool reliability = events %d, failures %d", report.Current.ToolEvents, report.Current.ToolFailures)
+	}
+}
+
+func TestTokenTotalsAndRenderersFlagUnpricedSpend(t *testing.T) {
+	current, previous := CalendarDay(time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC))
+	event := usageEvent("2026-12-10T01:00:00Z", "s1", "cursor", "/repo", 100, 20, 0, 0)
+	event.Model = "model-with-no-price"
+	report := Aggregate([]schema.Event{event}, Options{Period: current, PreviousPeriod: previous})
+	if report.Current.Tokens.UnpricedEvents != 1 || report.Current.Tokens.UnpricedTokens != 120 {
+		t.Fatalf("unpriced totals = %#v", report.Current.Tokens)
+	}
+	data, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"unpriced_events":1`) || !strings.Contains(string(data), `"unpriced_tokens":120`) {
+		t.Fatalf("JSON omitted unpriced totals: %s", data)
+	}
+	for name, render := range map[string]func(*strings.Builder, Report){
+		"text":     func(w *strings.Builder, r Report) { RenderText(w, r) },
+		"markdown": func(w *strings.Builder, r Report) { RenderMarkdown(w, r) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var output strings.Builder
+			render(&output, report)
+			if !strings.Contains(output.String(), "unknown (120 tokens unpriced)") {
+				t.Fatalf("renderer did not flag unknown spend:\n%s", output.String())
+			}
+		})
+	}
+	partial := TokenTotals{EffectiveSpendUSD: 1.25, UnpricedEvents: 1, UnpricedTokens: 20}
+	if got := spend(partial); got != "$1.25 (partial; 20 tokens unpriced)" {
+		t.Fatalf("partial spend = %q", got)
 	}
 }
 
@@ -215,6 +286,9 @@ func fixtureEvent(timestamp, session, harness, repository, action, category stri
 	}
 	if exit != nil {
 		event.Command = &schema.CommandInfo{ExitCode: exit}
+	}
+	if category == "tool" {
+		event.Tool = &schema.ToolInfo{Name: "test-tool"}
 	}
 	if usage != nil {
 		event.GenAI = &schema.GenAIInfo{Usage: usage}

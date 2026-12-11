@@ -151,7 +151,7 @@ func isAssistantOutput(event schema.Event) bool {
 	case "agent.message", "agent.reasoning", "agent.response", "agent.response.completed":
 		return true
 	case "tool.completed":
-		return isPayloadlessTurnEnd(event)
+		return asymptoteobserve.PayloadlessTurnEnd(event)
 	}
 	if event.Command != nil || event.Tool != nil || event.File != nil || event.MCP != nil {
 		return false
@@ -164,16 +164,4 @@ func isAssistantOutput(event schema.Event) bool {
 		return false
 	}
 	return event.GenAI != nil && event.GenAI.Usage != nil
-}
-
-// isPayloadlessTurnEnd is a completion event that names no tool call: no call id and no tool,
-// command, file or MCP payload, which is how a turn-end hook (Claude Code's Stop) records itself.
-func isPayloadlessTurnEnd(event schema.Event) bool {
-	if asymptoteobserve.ToolCallID(&event) != "" || event.Command != nil || event.File != nil || event.MCP != nil {
-		return false
-	}
-	if event.Tool != nil && (event.Tool.Name != "" || event.Tool.Command != "" || event.Tool.Path != "") {
-		return false
-	}
-	return true
 }

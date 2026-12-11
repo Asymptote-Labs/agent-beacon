@@ -91,6 +91,8 @@ type TokenTotals struct {
 	EffectiveSpendUSD        float64 `json:"effective_spend_usd"`
 	EstimatedSpendUSD        float64 `json:"estimated_spend_usd"`
 	EstimatedSpendShare      float64 `json:"estimated_spend_share"`
+	UnpricedEvents           int     `json:"unpriced_events"`
+	UnpricedTokens           int64   `json:"unpriced_tokens"`
 }
 
 type Group struct {
@@ -151,7 +153,7 @@ func summarizeWithContexts(events, tokenContexts []schema.Event, period Period, 
 	harnesses := map[string]*groupAccumulator{}
 	repositories := map[string]*groupAccumulator{}
 	days := map[string]map[string]struct{}{}
-	toolResults := map[string]toolResult{}
+	var toolReports []schema.Event
 	commits := map[string]struct{}{}
 
 	for _, event := range events {
@@ -177,17 +179,8 @@ func summarizeWithContexts(events, tokenContexts []schema.Event, period Period, 
 			days[date][session] = struct{}{}
 		}
 
-		if toolResultAction(action) {
-			failed := action == "tool.failed" || event.Error != nil || action == "command.executed" && event.Command != nil && event.Command.ExitCode != nil && *event.Command.ExitCode != 0
-			result := toolResult{harness: harness, repository: repository, failed: failed}
-			if key := toolCallKey(event, session); key == "" {
-				countToolResult(&summary, harnesses, repositories, result)
-			} else if prior, ok := toolResults[key]; !ok {
-				toolResults[key] = result
-			} else if failed && !prior.failed {
-				prior.failed = true
-				toolResults[key] = prior
-			}
+		if action != "tool.completed" || !asymptoteobserve.PayloadlessTurnEnd(event) {
+			toolReports = append(toolReports, event)
 		}
 		switch action {
 		case "session.commit_linked":
@@ -202,7 +195,20 @@ func summarizeWithContexts(events, tokenContexts []schema.Event, period Period, 
 			summary.ApprovalsDenied++
 		}
 	}
-	for _, result := range toolResults {
+	// The action layer is the shared definition of a terminal tool result and its outcome. It
+	// groups every report of one runtime call before deciding that the call succeeded or failed,
+	// so file.*, mcp.tool_invoked, tool.invoked post-tool reports, commands, and tool.failed all
+	// enter the same denominator and a failure reported on any path wins.
+	for _, action := range asymptoteobserve.Project(toolReports) {
+		if action.Outcome == "" {
+			continue
+		}
+		event := action.Event
+		result := toolResult{
+			harness:    asymptoteobserve.NormalizeHarnessName(strings.TrimSpace(event.Harness.Name)),
+			repository: strings.TrimSpace(event.Repository),
+			failed:     action.Outcome == asymptoteobserve.OutcomeFailed,
+		}
 		countToolResult(&summary, harnesses, repositories, result)
 	}
 	summary.CommitsLinked = len(commits)
@@ -241,21 +247,6 @@ type toolResult struct {
 	harness    string
 	repository string
 	failed     bool
-}
-
-func toolResultAction(action string) bool {
-	return action == "tool.completed" || action == "tool.failed" || action == "command.executed"
-}
-
-func toolCallKey(event schema.Event, session string) string {
-	if event.GenAI == nil || event.GenAI.Tool == nil || event.GenAI.Tool.Call == nil {
-		return ""
-	}
-	id := strings.TrimSpace(event.GenAI.Tool.Call.ID)
-	if id == "" {
-		return ""
-	}
-	return session + "\x00" + id
 }
 
 func countToolResult(summary *Summary, harnesses, repositories map[string]*groupAccumulator, result toolResult) {
@@ -339,6 +330,7 @@ func tokenTotals(usage tokens.Usage) TokenTotals {
 		CacheReadInputTokens: usage.CacheReadInputTokens, CacheCreationInputTokens: usage.CacheCreationInputTokens,
 		TotalTokens: usage.TotalTokens(), EffectiveSpendUSD: usage.EffectiveCostUSD,
 		EstimatedSpendUSD: estimated, EstimatedSpendShare: share,
+		UnpricedEvents: usage.UnpricedEvents, UnpricedTokens: usage.UnpricedTokens,
 	}
 }
 

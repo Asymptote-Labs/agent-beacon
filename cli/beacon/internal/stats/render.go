@@ -115,6 +115,15 @@ func isMidnight(value time.Time) bool {
 }
 
 func spend(t TokenTotals) string {
+	if t.UnpricedEvents > 0 {
+		if t.EffectiveSpendUSD == 0 {
+			return fmt.Sprintf("unknown (%d tokens unpriced)", t.UnpricedTokens)
+		}
+		if t.EstimatedSpendUSD > 0 {
+			return fmt.Sprintf("$%.2f (partial; ≈ $%.2f estimated, %.0f%%; %d tokens unpriced)", t.EffectiveSpendUSD, t.EstimatedSpendUSD, t.EstimatedSpendShare*100, t.UnpricedTokens)
+		}
+		return fmt.Sprintf("$%.2f (partial; %d tokens unpriced)", t.EffectiveSpendUSD, t.UnpricedTokens)
+	}
 	if t.EstimatedSpendUSD > 0 {
 		return fmt.Sprintf("$%.2f (≈ $%.2f estimated, %.0f%%)", t.EffectiveSpendUSD, t.EstimatedSpendUSD, t.EstimatedSpendShare*100)
 	}
