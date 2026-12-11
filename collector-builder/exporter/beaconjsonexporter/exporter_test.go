@@ -1366,6 +1366,7 @@ func TestCopilotUserChatSpanNamesThePromptTheStoreNames(t *testing.T) {
 	}
 	store := asymptoteobserve.Event{
 		Event:   asymptoteobserve.EventInfo{Action: "prompt.submitted", Category: "prompt"},
+		User:    event.Base.User,
 		Harness: asymptoteobserve.HarnessInfo{Name: "copilot_cli", CollectionMethod: asymptoteobserve.CollectionMethodPoll},
 		Session: &asymptoteobserve.SessionInfo{ID: "session-1"},
 		Prompt:  &asymptoteobserve.PromptInfo{ID: "interaction-1", Text: "run the tests"},
