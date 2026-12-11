@@ -1,0 +1,179 @@
+---
+title: "Set Up the Network Proxy"
+description: "Turn on beacon-netd on a Mac or a Windows PC, check that it records, change the apps, turn it off, and troubleshoot"
+---
+
+These steps are for a Mac. On a Windows PC, see [On Windows](#on-windows) for what differs. For what `beacon-netd` is and how it works, see [Network proxy](/runtimes/network-proxy).
+
+## Before you start
+
+- A Mac on Apple Silicon with Beacon installed system-wide from the signed package. See [macOS](/platforms/macos).
+- An administrator at the Mac. macOS may ask them to approve trusting the certificate authority.
+- No network service already uses a proxy, a proxy configuration (PAC) file, or automatic proxy discovery. `beacon-netd` will not share a service with another proxy, and changes nothing when it finds one.
+- The people who use the Mac know their chats in the chosen apps are recorded. `beacon-netd` records every account on the Mac, and keeps the full text of each prompt and reply (see [What is kept](/runtimes/network-proxy#what-is-kept)).
+
+## Set it up
+
+<Steps>
+  <Step title="Enable beacon-netd">
+    ```bash
+    sudo beacon endpoint proxy enable --system
+    ```
+
+    To choose the apps, name them: `--apps claude` records Claude alone, and `--apps claude,chatgpt,granola` adds Granola. See [Supported AI apps](/runtimes/ai-apps) for the names. The command lists the apps it will record and the hosts it will decrypt, explains what it is about to change, and asks `Enable beacon-netd? [y/N]`. Without a terminal (an MDM script, for example) pass `--yes` instead. It then creates and trusts the certificate authority, starts `beacon-netd` as a system service, and points every enabled network service at it. If any step fails, the steps before it are undone.
+
+    On success it prints:
+
+    ```text
+    beacon-netd is running and recording Claude and ChatGPT.
+      Network services: Wi-Fi, Thunderbolt Bridge
+      CA: /Library/Application Support/Beacon/Endpoint/netd/ca/ca.pem (SHA-1 73EB6F33..., valid until 2028-12-08)
+    Quit and reopen the apps and your browsers so they pick up the proxy.
+    ```
+
+    A line starting `Warning: not attached to` names a network service that would not take the proxy configuration. Some VPN apps' services behave this way. Chats over that service are not recorded.
+  </Step>
+  <Step title="Quit and reopen the apps and your browsers">
+    Apps read the proxy configuration and the trusted certificates when they start, so quit each one fully and open it again. Closing its window is not enough:
+
+    - **Most apps:** Cmd+Q.
+    - **Arc:** right-click its Dock icon and choose **Quit**. Cmd+Q alone may not quit it.
+    - **Granola:** it keeps running in the menu bar. Choose **Quit Granola** from its menu bar icon.
+  </Step>
+  <Step title="Check that it is running">
+    ```bash
+    beacon endpoint proxy status --system
+    ```
+
+    ```text
+    beacon-netd: loaded=true running=true
+      Apps:     claude, chatgpt
+      CA:       trusted, SHA-1 73EB6F33..., valid until 2028-12-08
+      Service:  Wi-Fi uses beacon-netd
+      Service:  Thunderbolt Bridge uses beacon-netd
+    ```
+
+    Status needs no `sudo`. `beacon endpoint status --system` and `beacon endpoint doctor --system` include the same information.
+  </Step>
+  <Step title="Send a test chat and find it">
+    Send a short message in each app you chose. Within a few seconds of each reply, the turn is in the runtime log:
+
+    - **Local dashboard.** Run `beacon endpoint dashboard`. The chats are listed as sessions of **Claude Desktop**, **Claude Web**, **ChatGPT Desktop**, **ChatGPT Web**, **Granola**, **Perplexity Web** and **Gemini Web**. A chat opens on its [conversation](/cli/dashboard#conversation-and-meeting-views), and a Granola session on the meeting and the questions asked about it.
+    - **Command line.** The events of each turn carry `harness.collection_method` `proxy`:
+
+      ```bash
+      grep '"collection_method":"proxy"' /var/log/beacon-agent/runtime.jsonl | tail -n 4
+      ```
+
+      With [restricted log access](/security/restricted-log-access), run it with `sudo` or as a member of `beacon-log`.
+    - **Forwarding.** If the Mac forwards its log to your SIEM, object storage or Beacon Cloud, the chats arrive there like any other event.
+
+    If nothing shows up, see [Troubleshooting](#troubleshooting).
+  </Step>
+</Steps>
+
+## On Windows
+
+`beacon-netd` runs on Windows x64 with a system install from the [Beacon MSI](/platforms/windows), which installs `beacon-netd.exe` beside `beacon.exe` in `%ProgramFiles%\Beacon\bin`. The commands are the same, run from an elevated shell (PowerShell or Terminal opened with **Run as administrator**) instead of with `sudo`:
+
+```powershell
+& "$env:ProgramFiles\Beacon\bin\beacon.exe" endpoint proxy enable --system
+```
+
+What `enable` changes is machine-wide, and the confirmation says so:
+
+- **Trust.** The certificate authority is added to the machine's Trusted Root Certification Authorities store (LocalMachine Root). It can sign only for the chosen apps' hosts, as on a Mac.
+- **The service.** `beacon-netd` runs as the `BeaconNetd` Windows service, which starts with Windows and listens on `127.0.0.1:8899`.
+- **Proxy settings for every account.** It sets a machine-wide proxy auto-configuration pointing at the PAC file, and the group policy value that makes every account use the machine's settings (`ProxySettingsPerUser` 0). That covers every account on the PC, including accounts not signed in now, and while `beacon-netd` is enabled it overrides each account's own proxy settings. Only the chosen apps' hosts go through `beacon-netd`; every other site connects directly.
+
+`enable` refuses, and changes nothing, when the machine's settings or any signed-in account's already use a proxy server or a proxy configuration (PAC) file, or when group policy already sets a machine-wide proxy configuration. Accounts not signed in cannot be checked. Apps and browsers already running may need a restart to pick up the proxy and the certificate authority.
+
+Other differences from a Mac:
+
+- **Which app.** Decided by the program's path and package identity: a program inside the Claude or ChatGPT app's installed package (or the older Claude installer's directory) is the desktop app, and anything else, a browser included, is the web. The `user` on each event is the account Windows reports as the owner of the app's connection.
+- **The port during a restart.** launchd holds the port open while `beacon-netd` restarts on a Mac. On Windows `beacon-netd` binds the port itself, exclusively, so no other program can listen on it while the service runs. While the service is stopped or restarting (an upgrade, a crash), apps connect directly and are not recorded, and another program on the PC could take the port. Such a program could see which hosts apps connect to, but not read their encrypted traffic: it has no access to the certificate authority's key. `beacon endpoint doctor --system` reports a port held by anything but the `BeaconNetd` service.
+- **Status.** `beacon endpoint proxy status --system` reports `Proxy settings: machine-wide, for every account on this PC` instead of a list of network services.
+- **Upgrades and removal.** An MSI upgrade stops and removes the `BeaconNetd` service so it can replace `beacon-netd.exe`, then registers and starts it again; trust, proxy settings and the chosen apps stay. Removing the MSI disables `beacon-netd`: it puts the proxy settings back as `enable` found them and removes the service, the certificate authority and the trust in it.
+- **Troubleshooting.** Where this page shows `sudo beacon ...`, run `beacon ...` from an elevated shell. To restart the service after fixing a `proxy.bypassed` cause, run `Restart-Service BeaconNetd`. To see connections to the proxy, run `Get-NetTCPConnection -LocalPort 8899 -State Established`.
+
+## Change the apps
+
+Run `enable` again with the apps you want:
+
+```bash
+sudo beacon endpoint proxy enable --system --apps claude
+```
+
+`--apps` replaces the whole list, so name every app you want. It makes a certificate authority for the new apps' hosts, trusts it, restarts `beacon-netd` with it, and only then removes the old certificate authority, so a failure leaves the Mac recording what it recorded before. Quit and reopen the apps afterwards, since they must pick up the new certificate authority. Enabling again without `--apps` keeps the apps already recorded.
+
+## When beacon-netd stops or restarts
+
+- **A crash, an upgrade or a restart.** On a Mac, launchd keeps `beacon-netd`'s port open while it starts again, so apps wait a moment and carry on. On Windows nothing holds the port while the service restarts, so apps connect directly, unrecorded, until it is back. A reply that was streaming when it stopped may not be recorded.
+- **Stopped or removed.** If `beacon-netd` is not running at all, apps connect directly and keep working, and nothing is recorded. Apps built on Chromium, such as Claude desktop, Chrome and Arc, can keep connecting directly for up to about five minutes after it starts again. Quitting and reopening the app ends that sooner.
+
+## Turn it off
+
+```bash
+sudo beacon endpoint proxy disable --system
+```
+
+This puts back each network service's proxy configuration as `enable` found it, stops and removes `beacon-netd`, and removes the certificate authority and the trust in it. A network service whose proxy configuration someone changed since is left alone. Uninstalling Beacon does the same. On Windows, run it from an elevated shell without `sudo`; it puts back the machine-wide settings and the `ProxySettingsPerUser` policy value as they were, and removing the MSI does the same.
+
+## Renew the certificate authority
+
+The certificate authority lasts two years. `beacon endpoint doctor` warns 30 days before it expires. Run `sudo beacon endpoint proxy enable --system` again to make a new one: from 30 days before expiry, enabling again replaces the certificate authority and keeps the apps you chose.
+
+## Troubleshooting
+
+Start with doctor. Its `network_proxy` check names the problem and the command that fixes it:
+
+```bash
+beacon endpoint doctor --system
+```
+
+| Doctor says | Fix |
+|---|---|
+| `beacon-netd is enabled but not answering` | `sudo beacon endpoint repair --system` |
+| `beacon-netd's certificate authority is no longer trusted` | `sudo beacon endpoint proxy enable --system` |
+| `these network services no longer use beacon-netd` | `sudo beacon endpoint proxy enable --system` |
+| `beacon-netd's certificate authority expires on ...` | `sudo beacon endpoint proxy enable --system` |
+| `beacon-netd is off, but its last disable could not put back every proxy setting` | `sudo beacon endpoint proxy disable --system` |
+
+Changing trust or proxy settings affects every account on the Mac, so doctor never does it itself, including with `--fix`. Running `enable` again is safe: it keeps the apps and what it recorded the first time about each network service, so `disable` still puts back the original settings.
+
+<AccordionGroup>
+  <Accordion title="Chats do not show up">
+    1. Check that `beacon endpoint proxy status --system` says `running=true`, lists the app under `Apps`, the CA is `trusted`, and the network service you are on `uses beacon-netd`.
+    2. Quit and reopen the app, as in [Set it up](#set-it-up). Apps pick up the proxy and the certificate authority only when they start, and some keep running after their window closes.
+    3. If `beacon-netd` was stopped recently, a Chromium-based app may still be connecting directly. Wait five minutes or reopen the app. In Chrome, `chrome://net-internals/#proxy` lists `127.0.0.1:8899` under bad proxies while this lasts, with a button to clear it.
+    4. Check whether the app is going through `beacon-netd`. While it is open, this lists its connections to the proxy:
+
+       ```bash
+       lsof -nP -iTCP:8899 -sTCP:ESTABLISHED
+       ```
+
+       Run it as the account using the app, or with `sudo` for every account. No lines from the app means it is connecting directly: it was not reopened, the network service in use is not attached (a VPN, for example), or it ignores the Mac's proxy settings.
+    5. Look for `proxy.bypassed` and `proxy.chat_unrecorded` events in the runtime log, described below.
+  </Accordion>
+  <Accordion title="A proxy.bypassed event">
+    An app refused `beacon-netd`'s certificate, usually because it was opened before the certificate authority was trusted, or because it uses its own certificate store, as Firefox does. That app's traffic to the host is passed through unread for 24 hours, for that account only. Fix the cause (reopen the app; for Firefox, set `security.enterprise_roots.enabled`), then restart `beacon-netd` to try again at once:
+
+    ```bash
+    sudo launchctl kickstart -k system/com.beacon.endpoint.netd
+    ```
+  </Accordion>
+  <Accordion title="A proxy.chat_unrecorded event">
+    `beacon-netd` saw a chat but could not read it, most likely because the vendor changed its chat API. The app keeps working; only the recording stops. Update Beacon when a new release is out, and tell us if one is not.
+  </Accordion>
+  <Accordion title="enable refuses: cannot share these network services with another proxy">
+    The message names each network service and the proxy it uses: a PAC file, an HTTP, HTTPS or SOCKS proxy, or automatic proxy discovery. Nothing was changed. `beacon-netd` cannot work alongside another proxy yet. If the other setting is not needed, turn it off in **System Settings > Network > (the service) > Details > Proxies** and run `enable` again.
+  </Accordion>
+  <Accordion title="enable refuses: port 8899 is in use by another program">
+    Another program is listening on `127.0.0.1:8899`, which `beacon-netd` needs. Nothing was changed. Find it with `sudo lsof -nP -iTCP:8899 -sTCP:LISTEN`, stop it, and run `enable` again.
+  </Accordion>
+  <Accordion title="Is another site's traffic being decrypted?">
+    No. Only the chosen apps' hosts are sent to `beacon-netd`, and its certificate authority cannot sign for any other name. To see for yourself, open your bank's site in Safari, click the padlock, and choose **Show Certificate**: the issuer is the bank's own certificate authority, not Beacon Local CA.
+  </Accordion>
+</AccordionGroup>
+
+`beacon-netd`'s own log is `/Library/Logs/Beacon/com.beacon.endpoint.netd.err` on a Mac.

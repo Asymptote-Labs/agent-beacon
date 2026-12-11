@@ -128,6 +128,7 @@
             "icon": "book-open",
             "pages": [
               "concepts/core-concepts",
+              "concepts/capture-methods",
               {
                 "group": "System Architecture",
                 "root": "architecture/system-architecture",
@@ -223,13 +224,20 @@
                 ]
               },
               {
+                "group": "AI Apps",
+                "pages": [
+                  "runtimes/network-proxy",
+                  "runtimes/network-proxy-setup",
+                  "runtimes/ai-apps"
+                ]
+              },
+              {
                 "group": "Browser Chat",
                 "pages": [
                   "runtimes/browser-extension",
                   "runtimes/browser-extension-chrome-policy",
                   "runtimes/browser-extension-chromium",
                   "runtimes/claude-web",
-                  "runtimes/network-proxy",
                   "runtimes/chatgpt-web",
                   "runtimes/gemini-web",
                   "runtimes/perplexity-web"

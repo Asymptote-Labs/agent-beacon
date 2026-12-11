@@ -26,7 +26,7 @@ One extension covers all four supported sites:
 
 This page covers install, configuration, and verification, which are the same for every site. The site pages cover what each one captures and where each one falls short.
 
-For claude.ai and chatgpt.com on a Mac with a system install, [`beacon-netd`](/runtimes/network-proxy) is the alternative: it records both sites in Safari, Chrome and the other Chromium browsers, and the Claude desktop app, with nothing installed in the browser. Use one of the two for each site, or each turn is recorded twice. Firefox is the exception: `beacon-netd` can read it only once `security.enterprise_roots.enabled` is set, so keep the extension in Firefox until then.
+On a Mac or Windows PC with a system install, the [network proxy](/runtimes/network-proxy) is the alternative for all four sites: it records them in Safari, Edge, Chrome and the other Chromium browsers at once, and the Claude and ChatGPT desktop apps, with nothing installed in the browser. Use one of the two for each site, or each turn is recorded twice. Firefox is the exception: `beacon-netd` can read it only once `security.enterprise_roots.enabled` is set, so keep the extension in Firefox until then.
 
 <Note>
 The extension is in beta and is not on the Chrome Web Store. Managed fleets force-install a signed build through Chrome policy; a single machine can load it unpacked. It reads four chat streams whose APIs are private and undocumented, so a change on any of these sites can interrupt capture until the adapter is updated.

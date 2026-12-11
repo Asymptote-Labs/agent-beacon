@@ -12,7 +12,7 @@ Both `chatgpt.com` and the older `chat.openai.com` host are covered.
 Support is in beta. The ChatGPT chat API is private and undocumented, so a change on the site can interrupt capture until the adapter is updated.
 
 <Note>
-On a Mac with a system install, [`beacon-netd`](/runtimes/network-proxy) records chatgpt.com in Safari, Chrome and the other Chromium browsers, with nothing installed in the browser, and the chats in the ChatGPT desktop app as `chatgpt_desktop`, which the extension cannot reach. Use either it or the extension for chatgpt.com, or each turn is recorded twice. Firefox is the exception: `beacon-netd` can read it only once `security.enterprise_roots.enabled` is set, so keep the extension in Firefox until then.
+On a Mac or Windows PC with a system install, the [network proxy](/runtimes/network-proxy) records chatgpt.com in Safari, Chrome and the other Chromium browsers, with nothing installed in the browser, and the chats in the ChatGPT desktop app as `chatgpt_desktop`, which the extension cannot reach. Use either it or the extension for chatgpt.com, or each turn is recorded twice. Firefox is the exception: `beacon-netd` can read it only once `security.enterprise_roots.enabled` is set, so keep the extension in Firefox until then.
 </Note>
 
 ## Prerequisites

@@ -7,11 +7,22 @@ description: "Beacon agent harness support overview and runtime-specific pages"
 
 Beacon supports multiple [runtime surfaces](/concepts/core-concepts#runtime-surface) because each [agent harness](/concepts/core-concepts#agent-harness) exposes telemetry differently. Beacon collects and normalizes supported local, CI, and cloud-agent telemetry, while Beacon Cloud adds hosted ingest, visibility, and governance on top of the same surfaces.
 
-These integrations are grouped by where the agent runs and how telemetry is collected:
+Beacon captures telemetry in these ways, using whichever each tool allows (see [How Beacon captures telemetry](/concepts/capture-methods) for a side-by-side comparison):
+
+- **Hooks**: the tool runs Beacon's hook at each step. Most coding agents.
+- **Managed plugins and extensions**: a Beacon plugin in the tool's own plugin API. OpenCode, Cline, the Pi family, Amp.
+- **OpenTelemetry**: the tool exports its own telemetry to Beacon's local collector. Claude Code, Codex CLI, Gemini CLI, GitHub Copilot CLI.
+- **Session files**: Beacon reads the history the tool keeps on disk, for backfill or for tools with no live surface.
+- **[Network proxy](/runtimes/network-proxy)**: `beacon-netd` reads conversations from an app's own traffic, for AI apps with none of the above, such as the Claude and ChatGPT desktop apps and Granola.
+- **[Browser extension](/runtimes/browser-extension)**: reads supported chat sites in the browsers it is installed in.
+- **[LLM gateway](/runtimes/llm-gateway)**: records model calls at a gateway, with nothing installed on developer machines.
+- **[Observe SDK](/sdk)**: instruments agents in your own code.
+
+The integrations below are grouped by where the agent runs:
 
 - **Local**: Agent harnesses running on an endpoint write telemetry to Beacon's local collector, hook adapter, plugin, or gateway path.
+- **AI apps**: `beacon-netd`, Beacon's network proxy, records the Claude and ChatGPT desktop apps, claude.ai, chatgpt.com, Granola, Perplexity and Gemini on macOS and Windows.
 - **Browser chat**: An optional MV3 extension for Chromium browsers and beta Firefox reads the chat streams of supported sites and posts them to the same local collector.
-- **Desktop and web chat apps**: On a Mac, `beacon-netd`, Beacon's network proxy, reads chats in the Claude and ChatGPT desktop apps, claude.ai and chatgpt.com, and questions asked in Granola, from the apps' own traffic, for apps that offer no hooks or telemetry.
 - **[CI](/concepts/core-concepts#ci-telemetry)**: Ephemeral CI jobs use a temporary collector and write normalized runtime JSONL as a build artifact or upload target instead of installing a persistent endpoint service.
 - **[Cloud](/concepts/core-concepts#cloud-agent-telemetry)**: Provider-managed cloud agents can write session telemetry from the cloud sandbox to customer-managed storage, while [SDK integrations](/concepts/core-concepts#observe-sdk) instrument agent applications that run in servers, serverless functions, workers, and hosted agent platforms.
 
@@ -68,6 +79,20 @@ Poll collection reads records a runtime has already committed to disk, so every 
 | [Hermes Agent](/runtimes/hermes-agent) | Shell hooks plus optional poll of `~/.hermes/state.db` through `beacon endpoint hermes sync` | Hooks: prompt, observed tool, command, file, approval request and response, session lifecycle, and subagent stop telemetry. Poll: historical committed sessions and messages from Hermes Agent's local state database |
 | [OpenClaw Gateway](/runtimes/openclaw-gateway) | Managed plugin, gateway-configured OTLP/HTTP, plus poll of committed session files through `beacon endpoint integrations openclaw sessions sync` | Plugin: session lifecycle, prompts with the sender and chat channel, tool, command with exit code and output, file with diffs, MCP, compaction, subagent, and token usage. OTLP: gateway traces and metrics from OpenClaw's own diagnostics export. Poll: historical committed session files. Approvals are not exposed by OpenClaw and are not synthesized |
 
+### AI apps
+
+AI apps that offer no hooks, plugins or telemetry are recorded by [`beacon-netd`](/runtimes/network-proxy), Beacon's network proxy, on macOS and Windows (beta). It reads each conversation from the app's own traffic to its vendor, with nothing installed in the app.
+
+| AI app | Collection path | Telemetry coverage |
+|--------|-----------------|--------------------|
+| [Claude](/runtimes/ai-apps#claude): the desktop app and claude.ai | `beacon-netd` reading the app's or browser's traffic to claude.ai | Prompts, reasoning summaries, tools and connectors used, and replies, attributed to the account and app that sent them (`claude_desktop`, `claude_web`) |
+| [ChatGPT](/runtimes/ai-apps#chatgpt): the desktop app and chatgpt.com | `beacon-netd` reading the app's or browser's traffic to chatgpt.com | Prompts, reasoning summaries, web searches and replies (`chatgpt_desktop`, `chatgpt_web`). The desktop app's Codex and Work threads are recorded by the [Codex integration](/runtimes/codex-cli) |
+| [Granola](/runtimes/ai-apps#granola) (opt-in) | `beacon-netd` reading Granola's traffic to stream.api.granola.ai | Each question asked about a meeting and its answer, with the meeting's title, start time and participants. Never the transcript or notes (`granola`) |
+| [Perplexity](/runtimes/ai-apps#perplexity) (opt-in) | `beacon-netd` reading the browser's traffic to www.perplexity.ai | Questions, the web searches run for them, and answers (`perplexity_web`) |
+| [Gemini](/runtimes/ai-apps#gemini) (opt-in) | `beacon-netd` reading the browser's traffic to gemini.google.com | Prompts and replies (`gemini_web`) |
+
+`beacon-netd` is off until an administrator turns it on, and records every account on the machine. Claude and ChatGPT are recorded by default, and the others only when named with `--apps`. None of them records token usage, which the apps' traffic does not carry. See [Network proxy](/runtimes/network-proxy) for how it works.
+
 ### Browser chat surfaces
 
 | Agent harness | Collection path | Telemetry coverage |
@@ -77,17 +102,7 @@ Poll collection reads records a runtime has already committed to disk, so every 
 | [Perplexity](/runtimes/perplexity-web) (beta) | Managed browser extension over local OTLP | Query, answer, the model asked for and the model that answered, and web search queries and sources from the perplexity.ai answer stream. No token usage, which the site does not report |
 | [Gemini](/runtimes/gemini-web) (experimental) | Managed browser extension over local OTLP | Prompt, reply and, when reported, the routed model from the gemini.google.com StreamGenerate and processSession streams. No token usage, which the site does not report |
 
-All four sites are collected by one optional extension, with one build for Chromium browsers and a separate beta Firefox build. Browser chat resolves to the `claude_web`, `chatgpt_web`, `perplexity_web` and `gemini_web` harness names, so it stays distinguishable from CLI agents. The extension retains full prompt and response text by default. See [Browser Extension](/runtimes/browser-extension) to install it and to change the retention mode.
-
-### Desktop chat
-
-| Agent harness | Collection path | Telemetry coverage |
-|----------------|-----------------|--------------------|
-| [Claude desktop and claude.ai](/runtimes/network-proxy) (beta, macOS) | `beacon-netd`, Beacon's network proxy, reading the app's own traffic to claude.ai | Prompt, reasoning summary, tool call, and assistant response telemetry from the Claude desktop app and from claude.ai in Safari and Chromium browsers (Firefox needs a setting), attributed to the account and app that sent it. No token usage, which the traffic does not carry |
-| [ChatGPT in a browser](/runtimes/network-proxy) (beta, macOS) | `beacon-netd` reading the browser's own traffic to chatgpt.com | Prompt, reasoning summary, web search, and assistant response telemetry from chatgpt.com in Safari and Chromium browsers, attributed to the account and browser that sent it. No token usage |
-| [Granola](/runtimes/network-proxy#granola) (beta, macOS, opt-in) | `beacon-netd` reading Granola's own traffic to stream.api.granola.ai | Each question asked about a meeting and its answer, with the meeting's title, start time and participants in the `meeting` field. Never the transcript or notes. No token usage |
-
-`beacon-netd` is off until an administrator turns it on, and records every account on the Mac. Claude and ChatGPT are recorded by default, and any other app only when named with `--apps`. See [AI chat apps (network proxy)](/runtimes/network-proxy) for what it records that the other paths miss.
+All four sites are collected by one optional extension, with one build for Chromium browsers and a separate beta Firefox build. Browser chat resolves to the `claude_web`, `chatgpt_web`, `perplexity_web` and `gemini_web` harness names, so it stays distinguishable from CLI agents. The extension retains full prompt and response text by default. See [Browser Extension](/runtimes/browser-extension) to install it and to change the retention mode. The [network proxy](#ai-apps) records the same sites in every browser at once, plus the desktop apps; use one of the two for each site.
 
 ### CI harnesses
 
@@ -177,6 +192,12 @@ If a system collector is running while the CLI is reading the default per-user l
   </Card>
   <Card title="Agent harness integration model" icon="plug" href="/runtimes/integration-model">
     See how Beacon discovers and configures each runtime.
+  </Card>
+  <Card title="How Beacon captures telemetry" icon="diagram-project" href="/concepts/capture-methods">
+    Every capture method, side by side.
+  </Card>
+  <Card title="Network proxy" icon="network-wired" href="/runtimes/network-proxy">
+    Record AI apps that offer no hooks or telemetry.
   </Card>
   <Card title="Hooks" icon="plug" href="/cli/hooks">
     Install, inspect, and uninstall runtime hook integrations.

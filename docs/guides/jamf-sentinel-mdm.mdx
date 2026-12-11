@@ -46,7 +46,7 @@ flowchart LR
 The Macs do not need Beacon installed beforehand. Jamf installs it in Policy 1.
 
 <Note>
-  Claude Desktop chat is not part of this rollout. Beacon records that app only through [`beacon-netd`](/runtimes/network-proxy), which a person enables on each Mac. Claude Code is the `claude` CLI and the Claude Code extension. Codex is the Codex CLI. Cursor is the Cursor app.
+  Claude Desktop chat is not part of this rollout. Beacon records that app, and other AI apps with no hooks, through the [network proxy](/runtimes/network-proxy), turned on with `sudo beacon endpoint proxy enable --system --yes` on each Mac, which a Jamf policy script can run after the install. Claude Code is the `claude` CLI and the Claude Code extension. Codex is the Codex CLI. Cursor is the Cursor app.
 </Note>
 
 ## 1. Look at Beacon on one Mac (optional)
