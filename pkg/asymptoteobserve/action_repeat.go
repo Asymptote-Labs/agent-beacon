@@ -7,10 +7,11 @@ import (
 )
 
 // repeatFilter is how a PhaseProjector tells which reports repeat one it has already placed:
-// another capture path's report of the same prompt, or of the same phase of the same tool call --
-// the hook's, the export's and the transcript's prompt.submitted of one prompt, or the hook's and
-// the transcript's command.executed of one Bash call. A repeat joins the phase its first report
-// started; every other report starts one.
+// another capture path's report of the same prompt, of the same phase of the same tool call, or of
+// the same reply -- the hook's, the export's and the transcript's prompt.submitted of one prompt,
+// the hook's and the transcript's command.executed of one Bash call, or the export's and the
+// transcript's agent.message of one request. A repeat joins the phase its first report started;
+// every other report starts one.
 //
 // Writers append every report, so the action layer can merge what each path saw (Project). A
 // reader that shows one line per phase reads the log's phases (ProjectPhases), or places its
@@ -19,8 +20,8 @@ import (
 //
 // A line is compared by its repeat key: the action it reports (as ActionGrouper names it), its
 // event.action, its session.id, its file.path, and, for an action that names either phase of a
-// call, whether it carries the result (reportsResult) -- one key per prompt, per phase of an
-// approval, and per phase and per file a call touched. It repeats when a line from another capture
+// call, whether it carries the result (reportsResult) -- one key per prompt, per reply, per phase of
+// an approval, and per phase and per file a call touched. It repeats when a line from another capture
 // path had its key first. A second line from the same path is a report of its own (a runtime's
 // next call under a reused id is told apart by its uid or by the grouper; a prompt or call its
 // runtime names no action for has no key, and neither does an approval under a reused call id that
@@ -49,7 +50,7 @@ func (f *repeatFilter) check(event Event) (key string, name actionName, repeat b
 		return "", actionName{}, false
 	}
 	name = f.grouper.named(event)
-	if name.kind != ActionKindToolCall && name.kind != ActionKindPrompt && name.kind != ActionKindApproval {
+	if name.kind != ActionKindToolCall && name.kind != ActionKindPrompt && name.kind != ActionKindApproval && name.kind != ActionKindReply {
 		return "", actionName{}, false
 	}
 	var session, path string
@@ -72,17 +73,25 @@ func (f *repeatFilter) check(event Event) (key string, name actionName, repeat b
 }
 
 // repeatScope is the partition a repeatFilter compares event's line within, and false for a line it
-// never compares: one that reports neither a prompt nor a phase of a tool call or an approval,
-// names no id for it, or is an approval under a call id its runtime reuses that no uid names
-// (callNeedsOccurrence). The filter compares a line only with lines of the same prompt id or the same
-// call id -- every action a key names is named by one.
+// never compares: one that reports neither a prompt, a reply nor a phase of a tool call or an
+// approval, names no id for it, or is an approval under a call id its runtime reuses that no uid
+// names (callNeedsOccurrence). The filter compares a line only with lines of the same prompt id,
+// request id or call id -- every action a key names is named by one.
 func repeatScope(event Event) (string, bool) {
-	if strings.EqualFold(jsonFieldString(event.Event.Action), "prompt.submitted") {
+	action := jsonFieldString(event.Event.Action)
+	if strings.EqualFold(action, "prompt.submitted") {
 		if event.Prompt == nil {
 			return "", false
 		}
 		id := jsonFieldString(event.Prompt.ID)
 		return "prompt\x00" + id, id != ""
+	}
+	if replyActions[strings.ToLower(action)] {
+		if event.GenAI == nil || event.GenAI.Response == nil {
+			return "", false
+		}
+		id := jsonFieldString(event.GenAI.Response.ID)
+		return "reply\x00" + id, id != ""
 	}
 	phase, ok := phaseOf(event.Event.Action)
 	if !ok {
@@ -104,11 +113,11 @@ func reportsResult(r toolReport) bool {
 }
 
 // repeatCandidate is line decoded, and true, when a repeatFilter would compare it: it reports a
-// prompt, an approval or a phase of a tool call under an id (repeatScope), and no writer marked it
-// a repeat already. A line that holds neither a prompt.submitted nor a gen_ai.tool.call block cannot
-// be one, and is not decoded.
+// prompt, a reply, an approval or a phase of a tool call under an id (repeatScope), and no writer
+// marked it a repeat already. A line that holds neither a prompt.submitted, an agent.message nor a
+// gen_ai.tool.call block cannot be one, and is not decoded.
 func repeatCandidate(line []byte) (Event, bool) {
-	if !containsFold(line, "prompt.submitted") && !bytes.Contains(line, []byte(`"call":{`)) {
+	if !containsFold(line, "prompt.submitted") && !containsFold(line, "agent.message") && !bytes.Contains(line, []byte(`"call":{`)) {
 		return Event{}, false
 	}
 	var event Event
@@ -121,11 +130,15 @@ func repeatCandidate(line []byte) (Event, bool) {
 
 // repeatsTail reports whether event repeats another capture path's report in the log's tail: what
 // a repeatFilter given each earlier line of event's partition (repeatScope), in order, says of it.
-// A line can only share the partition when it holds its prompt or call id, so lines without the
-// id's bytes are skipped undecoded, as dedupeSessionNeedle and mayDuplicate skip them.
+// A line can only share the partition when it holds its prompt, request or call id, so lines without
+// the id's bytes are skipped undecoded, as dedupeSessionNeedle and mayDuplicate skip them.
 func repeatsTail(tail []byte, event Event) bool {
 	scope, _ := repeatScope(event)
-	needle := dedupeSessionNeedle(strings.TrimPrefix(scope, "prompt\x00"))
+	id := scope
+	if _, after, kinded := strings.Cut(scope, "\x00"); kinded {
+		id = after
+	}
+	needle := dedupeSessionNeedle(id)
 	filter := newRepeatFilter(newMemoryPhaseState())
 	for _, line := range bytes.Split(tail, []byte{'\n'}) {
 		if len(line) == 0 || needle != nil && !bytes.Contains(line, needle) &&

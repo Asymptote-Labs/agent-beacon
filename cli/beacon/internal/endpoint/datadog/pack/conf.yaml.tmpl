@@ -12,7 +12,7 @@ logs:
     # Beacon keeps every capture path's report of a prompt or a tool call (a hook, an OpenTelemetry
     # export, a transcript sync) and marks the line that repeats another path's report with
     # "repeat":true, the last key of the line's event block. Dropping marked lines sends one report
-    # per prompt, per approval and per call phase. The pattern walks the line's top-level fields to its own event
+    # per prompt, per reply, per approval and per call phase. The pattern walks the line's top-level fields to its own event
     # block and matches only that block, so the same text inside raw, another block or a string
     # never matches.
     log_processing_rules:

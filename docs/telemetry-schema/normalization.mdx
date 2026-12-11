@@ -156,11 +156,11 @@ by order, so the ID's next call is not taken for a repeat; order cannot tell tho
 apart, so each is listed.
 
 The writer marks each repeat as it writes it: a line that repeats another capture path's report of
-the same prompt, approval or call phase carries `event.repeat: true`, the last key of its `event`
+the same prompt, reply, approval or call phase carries `event.repeat: true`, the last key of its `event`
 block, and every other line, a path's own second report included, carries no `repeat` (it is never
 written `false`). Lines written by earlier Beacon versions never carry it; those writers dropped
 repeats rather than writing them. A consumer that drops marked lines sends one report per prompt,
-per approval and per call phase, including the tool calls of the runtimes whose call IDs are reused.
+per reply, per approval and per call phase, including the tool calls of the runtimes whose call IDs are reused.
 The Beacon Cloud forwarder and
 every content pack do: the Vector packs in Vector, the Datadog pack with a log processing rule, the
 Elastic pack in Filebeat, Elastic Agent and its ingest pipeline, the Wazuh pack with a level-0 rule,

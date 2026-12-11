@@ -65,7 +65,7 @@ func MergeReports(id string, reports []Event) Event {
 // stamped action stands only where today's contract names it too, or its identifiers were damaged
 // on the way to the log (LineAction). 5: a message queued into a running prompt is a prompt of its
 // own (PromptInfo.MessageID). 6: a reply is named by its request where every path reports it whole
-// (ActionKindReply). 7: a line its writer cut to fit keeps its stamped action, and a reply is named only on a line whose writer stamped one.
+// (ActionKindReply). 7: a line its writer cut to fit keeps its stamped action, a reply is named only on a line whose writer stamped one, and another path's report of a reply repeats it.
 const ActionReducerVersion = 7
 
 // mergeReports is MergeReports, and which of reports each field of the merged event came from

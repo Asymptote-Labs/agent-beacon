@@ -419,3 +419,46 @@ func TestScreenEndpointLineMarksAnotherPathsRepeat(t *testing.T) {
 		t.Fatalf("marked = %v, want %v", got, want)
 	}
 }
+
+// The export's and the transcript's report of one request's reply are one reply, so the writer
+// marks whichever comes second; another request's reply, and the Stop hook's, which names no
+// request, are not repeats.
+func TestScreenEndpointLineMarksAnotherPathsReplyRepeat(t *testing.T) {
+	reply := func(method, request string) Event {
+		e := actionEvent("claude_code", method, "agent.message", "s1")
+		if request != "" {
+			e = withRequest(e, request, false)
+		}
+		return e
+	}
+	log := []Event{
+		reply(CollectionMethodOTLP, "req_1"), reply(CollectionMethodPoll, "req_1"),
+		reply(CollectionMethodPoll, "req_2"), reply(CollectionMethodHook, ""),
+	}
+	path := filepath.Join(t.TempDir(), "runtime.jsonl")
+	var got []bool
+	for i, event := range log {
+		event.Timestamp = fmt.Sprintf("2026-05-01T10:00:%02dZ", i)
+		line, written := ScreenEndpointLine(path, screenedLine(t, event), EndpointDuplicateWindow)
+		if !written {
+			t.Fatalf("line %d was dropped as a duplicate", i)
+		}
+		var decoded Event
+		if err := json.Unmarshal(line, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, decoded.Event.Repeat)
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = f.Write(line)
+		f.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want := []bool{false, true, false, false}; !sameRepeats(got, want) {
+		t.Fatalf("marked = %v, want %v", got, want)
+	}
+}
