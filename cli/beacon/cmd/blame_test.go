@@ -290,6 +290,44 @@ func TestBlameCommandShowReadsWholeTraceForLateTurn(t *testing.T) {
 	}
 }
 
+// TestBlameCommandShowReadsOTLPSessionTrace guards --show for a session captured over OTLP, whose
+// events carry a provider trace id and so project under trace:<id>, not session:<harness>:<id>.
+// Reading one session-stamped trace would miss the turn's commands; --show must gather them from the
+// session wherever its events landed.
+func TestBlameCommandShowReadsOTLPSessionTrace(t *testing.T) {
+	root := gitCommandRepo(t)
+	top := mustGit(t, root, "rev-parse", "--show-toplevel")
+	if err := os.WriteFile(filepath.Join(root, "cost.go"), []byte("the-line\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mustGit(t, root, "add", "-A")
+	mustGit(t, root, "commit", "-q", "-m", "add cost")
+	sha := mustGit(t, root, "rev-parse", "HEAD")
+	mustGit(t, root, "notes", "--ref="+gitlink.NotesRef, "add", "-m", "beacon:claude_code/s1", sha)
+
+	at := time.Now().Add(-10 * time.Minute)
+	events := []schema.Event{
+		blamePromptEvent(top, "claude_code", "s1", "p1", "make the cost math exact", at.Add(-2*time.Minute)),
+		blameFileEvent(top, "claude_code", "s1", "p1", "cost.go", "+the-line\n", at),
+		blameCmdEvent(top, "claude_code", "s1", "p1", "go build otlp-path", at.Add(time.Second)),
+	}
+	// Every event carries a provider trace id, so all of them project under trace:t-otlp and none
+	// under the session-stamped trace that SessionTraceID names.
+	for i := range events {
+		events[i].Trace = &schema.TraceInfo{ID: "t-otlp"}
+	}
+	out, err := execBlame(t, "cost.go", "--cwd", root, "--log-path", blameWriteLog(t, events), "--show", "1")
+	if err != nil {
+		t.Fatalf("blame --show: %v", err)
+	}
+	if !strings.Contains(out, "make the cost math exact") {
+		t.Errorf("--show missing the prompt:\n%s", out)
+	}
+	if !strings.Contains(out, "go build otlp-path") {
+		t.Errorf("--show dropped the turn's command for an OTLP-traced session:\n%s", out)
+	}
+}
+
 func TestBlameCommandNoNote(t *testing.T) {
 	root := gitCommandRepo(t)
 	if err := os.WriteFile(filepath.Join(root, "plain.go"), []byte("hand written\n"), 0o644); err != nil {

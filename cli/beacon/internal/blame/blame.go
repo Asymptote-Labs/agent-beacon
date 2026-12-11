@@ -39,13 +39,16 @@ type Options struct {
 	LogPath string
 }
 
-// window is the span of runtime-log time one commit's writes fall in: the same span beacon git link
-// used when it linked the session (gitlink.Window of the commit). Blame counts a write as a commit's
-// evidence only inside it, so an amend, a cherry-pick, or a later edit of the same file before
-// another commit never leaks a wrong session or prompt onto a line.
+// window is the span of runtime-log time one commit's writes fall in: the span beacon git link used
+// when it linked the session (gitlink.Window of the commit), widened to also cover the author time
+// so a rebased commit keeps its writes (blameWindow). Blame counts a write as a commit's evidence
+// only inside it, so an amend, a cherry-pick, or a later edit of the same file before another commit
+// never leaks a wrong session or prompt onto a line. commit is the commit's own time, used to prefer
+// a write made for the commit over one that only falls in the trailing slack.
 type window struct {
-	since time.Time
-	until time.Time
+	since  time.Time
+	until  time.Time
+	commit time.Time
 }
 
 func (w window) contains(t time.Time) bool {
@@ -210,11 +213,25 @@ func selectSession(links []gitlink.Link, path, content string, w window,
 	bestAt := writeTime(best, path, w, evidence, scans)
 	for _, l := range pool[1:] {
 		at := writeTime(l, path, w, evidence, scans)
-		if at.After(bestAt) || (at.Equal(bestAt) && l.Key() < best.Key()) {
+		if betterWrite(at, bestAt, w.commit) || (at.Equal(bestAt) && l.Key() < best.Key()) {
 			best, bestAt = l, at
 		}
 	}
 	return buildAttribution(best, path, content, w, evidence, scans)
+}
+
+// betterWrite reports whether write time a should win over b as the write that produced the commit.
+// The window admits a small slack after the commit (a write event's clock can run a little ahead of
+// the commit's), but a write genuinely after the commit cannot have produced it, so one at or before
+// the commit beats one after it; within the same side of the commit the more recent write wins. A
+// zero commit time (unknown) leaves recency alone to decide.
+func betterWrite(a, b, commit time.Time) bool {
+	if !commit.IsZero() {
+		if aAfter, bAfter := a.After(commit), b.After(commit); aAfter != bAfter {
+			return !aAfter
+		}
+	}
+	return a.After(b)
 }
 
 // isWriterInWindow reports whether the runtime log shows the session wrote path inside the commit's
@@ -370,11 +387,26 @@ func parsePorcelain(out string) ([]rawLine, map[string]*commitInfo) {
 			ci.subject = strings.TrimSpace(rest)
 		} else if rest, ok := strings.CutPrefix(line, "filename "); ok {
 			if ci.path == "" {
-				ci.path = strings.TrimSpace(rest)
+				ci.path = unquotePorcelainPath(strings.TrimSpace(rest))
 			}
 		}
 	}
 	return lines, commits
+}
+
+// unquotePorcelainPath decodes the filename git prints in blame porcelain. With core.quotePath on
+// (git's default) a path with non-ASCII bytes, a control character, a double quote or a backslash is
+// printed C-quoted: wrapped in double quotes with octal (\nnn) and backslash escapes. strconv.Unquote
+// reads exactly that quoting; a value that is not quoted, or that does not decode, is returned as is.
+// Keyed by the real path, the scan and the evidence would otherwise never match a quoted one, so a
+// file with such a name would lose its session and prompt on every agent-written line.
+func unquotePorcelainPath(s string) string {
+	if strings.HasPrefix(s, `"`) {
+		if unquoted, err := strconv.Unquote(s); err == nil {
+			return unquoted
+		}
+	}
+	return s
 }
 
 // parseBlameHeader reads a porcelain header line, returning the commit and its final line number.
@@ -445,12 +477,9 @@ func refExists(ctx context.Context, g gitlink.Git, ref string) bool {
 	return err == nil
 }
 
-// resolveWindows computes, for each linked commit, the span of runtime-log time beacon git link used
-// when it linked the session (gitlink.Window of the commit). Reusing that exact span is what keeps
-// blame and the link in agreement: a write counts as a commit's evidence only inside it, which bounds
-// an amend, a cherry-pick or a later re-edit out. ResolveCommit reads the committer time (which those
-// reset, unlike the porcelain's author time) and the parent time Window needs; when it cannot (a
-// commit the object store no longer has) it falls back to the porcelain committer time.
+// resolveWindows computes each linked commit's evidence window (blameWindow). ResolveCommit reads the
+// committer and author times and the parent time the window needs; when it cannot (a commit the
+// object store no longer has) it falls back to the porcelain times, which carry both.
 func resolveWindows(ctx context.Context, g gitlink.Git, notes map[string][]gitlink.Link,
 	commits map[string]*commitInfo) map[string]window {
 	windows := make(map[string]window, len(notes))
@@ -461,12 +490,36 @@ func resolveWindows(ctx context.Context, g gitlink.Git, notes map[string][]gitli
 			if ci == nil || ci.committerTime.IsZero() {
 				continue
 			}
-			commit = gitlink.Commit{SHA: sha, CommitTime: ci.committerTime}
+			commit = gitlink.Commit{SHA: sha, CommitTime: ci.committerTime, AuthorTime: ci.authorTime}
 		}
-		since, until := gitlink.Window(commit, 0, 0)
-		windows[sha] = window{since: since, until: until}
+		windows[sha] = blameWindow(commit)
 	}
 	return windows
+}
+
+// blameWindow is the span of runtime-log time one commit's writes fall in. It starts from the
+// gitlink.Window beacon git link used when it linked the session -- built from the committer time, so
+// blame and the link agree for an ordinary commit -- then widens to also cover the span around the
+// author time when that is earlier. A rebase, the usual way a PR branch is updated, resets the
+// committer time (and the parent's) to the rebase moment, which moves the committer-time window off
+// the original writes even though notes.rewriteRef carried the note to the new commit; the author
+// time survives rebase, cherry-pick and amend, so anchoring on it as well keeps those writes in view.
+// For a commit never rewritten the author and committer times are equal and this adds nothing. The
+// upper bound stays the committer time plus slack, so a later re-edit is still bounded out.
+func blameWindow(commit gitlink.Commit) window {
+	since, until := gitlink.Window(commit, 0, 0)
+	if !commit.AuthorTime.IsZero() && commit.AuthorTime.Before(commit.CommitTime) {
+		// Build the author-anchored span with no parent time: after a rebase the parent is the rebase
+		// moment too, and letting it floor this span forward would defeat the widening.
+		aSince, aUntil := gitlink.Window(gitlink.Commit{SHA: commit.SHA, CommitTime: commit.AuthorTime}, 0, 0)
+		if aSince.Before(since) {
+			since = aSince
+		}
+		if aUntil.After(until) {
+			until = aUntil
+		}
+	}
+	return window{since: since, until: until, commit: commit.CommitTime}
 }
 
 // readLog reads gitlink.ReadEvidence (which sessions wrote which files) and the blame scan (the

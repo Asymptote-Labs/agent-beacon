@@ -591,6 +591,86 @@ func TestBlameUncommittedLineJSONOmitsCommitted(t *testing.T) {
 	}
 }
 
+// TestBlameRebaseKeepsAttributionViaAuthorTime covers a rebased commit: a recent parent floors the
+// committer-time window to about two hours before the rebase, which would drop writes made hours
+// earlier, but the note survived the rebase (notes.rewriteRef) and the author time did too, so blame
+// keeps the attribution by widening the window to the author time.
+func TestBlameRebaseKeepsAttributionViaAuthorTime(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	// A recent parent, so a committer-time-only window floors to ~2h before the child commit.
+	h.commit(map[string]string{"base.go": "base\n"}, "base", now.Add(-6*time.Minute))
+	// Authored hours ago, rebased just now: committer time (and the parent's) is recent, author time
+	// is the original and survives the rebase.
+	authorAt := now.Add(-5 * time.Hour)
+	committerAt := now.Add(-4 * time.Minute)
+	sha := h.commitWithDates(map[string]string{"feature.go": "agent line\n"}, "feature", authorAt, committerAt)
+	h.link(sha, gitlink.Link{Harness: "claude_code", SessionID: "s"})
+	h.add(
+		logEvent{at: authorAt.Add(-time.Minute), harness: "claude_code", session: "s", action: "prompt.submitted", promptID: "p", prompt: "write the feature"},
+		logEvent{at: authorAt, harness: "claude_code", session: "s", action: "file.edited", filePath: "feature.go", op: "edit", diff: "+agent line\n", promptID: "p"},
+	)
+	line := lineFor(h.blame("feature.go", 1, 1), 1)
+	if line.Session == nil {
+		t.Fatalf("line 1 has no session; the rebase moved the committer-time window off the writes: %+v", line)
+	}
+	if line.Session.SessionID != "s" || !strings.HasPrefix(line.Session.Prompt, "write the feature") {
+		t.Fatalf("session = %+v, want s with its prompt via the surviving author time", line.Session)
+	}
+}
+
+// TestBlameAttributesFileWithQuotedPath covers a file whose name has non-ASCII bytes: git blame
+// prints its porcelain filename C-quoted (core.quotePath), and blame must unquote it to match the
+// real path the scan and the evidence key writes by, or the line loses its session and prompt.
+func TestBlameAttributesFileWithQuotedPath(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	// Force the quoting git applies by default to a non-ASCII path, so the test exercises it.
+	h.git("config", "core.quotePath", "true")
+	commitAt, writeAt, promptAt := times()
+	const name = "docs/café.md"
+	sha := h.commit(map[string]string{name: "agent line\n"}, "add doc", commitAt)
+	h.link(sha, gitlink.Link{Harness: "claude_code", SessionID: "s"})
+	h.add(
+		logEvent{at: promptAt, harness: "claude_code", session: "s", action: "prompt.submitted", promptID: "p", prompt: "write the doc"},
+		logEvent{at: writeAt, harness: "claude_code", session: "s", action: "file.edited", filePath: name, op: "edit", diff: "+agent line\n", promptID: "p"},
+	)
+	line := lineFor(h.blame(name, 1, 1), 1)
+	if line.Session == nil {
+		t.Fatalf("line 1 has no session for a quoted-path file: %+v", line)
+	}
+	if !strings.HasPrefix(line.Session.Prompt, "write the doc") {
+		t.Fatalf("prompt = %+v, want it found under the unquoted path", line.Session)
+	}
+}
+
+// TestBlamePromptBeforeWindowIsStillFound covers a turn whose prompt was submitted before the
+// commit's evidence window opened, while the write it produced is in-window: the prompt must still be
+// found, because the scan reads prompts from before the window even though it bounds writes to it.
+func TestBlamePromptBeforeWindowIsStillFound(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	now := time.Now().UTC().Truncate(time.Second)
+	// A recent parent floors the window to ~2h before the commit.
+	h.commit(map[string]string{"base.go": "base\n"}, "base", now.Add(-7*time.Minute))
+	cAt := now.Add(-5 * time.Minute)
+	sha := h.commitWithDates(map[string]string{"feature.go": "the line\n"}, "feature", cAt, cAt)
+	h.link(sha, gitlink.Link{Harness: "claude_code", SessionID: "s"})
+	h.add(
+		// Prompt ~3h ago, before the window start; the write it produced is inside the window.
+		logEvent{at: now.Add(-3 * time.Hour), harness: "claude_code", session: "s", action: "prompt.submitted", promptID: "p", prompt: "start the feature"},
+		logEvent{at: now.Add(-90 * time.Minute), harness: "claude_code", session: "s", action: "file.edited", filePath: "feature.go", op: "edit", diff: "+the line\n", promptID: "p"},
+	)
+	line := lineFor(h.blame("feature.go", 1, 1), 1)
+	if line.Session == nil {
+		t.Fatalf("line 1 has no session: %+v", line)
+	}
+	if !strings.HasPrefix(line.Session.Prompt, "start the feature") {
+		t.Fatalf("prompt = %+v, want the pre-window prompt, read from before the window start", line.Session)
+	}
+}
+
 func TestBlameJSONShape(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

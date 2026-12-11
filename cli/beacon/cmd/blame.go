@@ -262,22 +262,24 @@ func showBlameTurn(out io.Writer, logPath string, result blame.Result) error {
 		fmt.Fprintln(out, "\nprompt:")
 		fmt.Fprintln(out, indentTraceText(att.Prompt))
 	}
-	traceID := asymptoteobserve.SessionTraceID(att.Harness, att.SessionID)
-	return printBlameTurnEvents(out, logPath, traceID, att.PromptID)
+	return printBlameTurnEvents(out, logPath, att.Harness, att.SessionID, att.PromptID)
 }
 
-// printBlameTurnEvents prints the agent's replies and commands for one turn, read from the local
-// trace exactly as `beacon endpoint traces show` reads them. When the turn id is unknown (a runtime
-// whose events carry no prompt.id), it points at the whole-session view rather than guess.
-func printBlameTurnEvents(out io.Writer, logPath, traceID, turn string) error {
+// printBlameTurnEvents prints the agent's replies and commands for one turn, read from the local log
+// exactly as the dashboard projects it. It reads the turn from the session itself, across every
+// trace the session's events project to (dashboard.ShowSessionTurn), so a session captured over OTLP
+// -- whose events carry a provider trace id, not the session-stamped one -- still shows its reply and
+// commands. When the turn id is unknown (a runtime whose events carry no prompt.id), it points at the
+// whole-session view rather than guess.
+func printBlameTurnEvents(out io.Writer, logPath, harness, session, turn string) error {
 	if turn == "" {
-		fmt.Fprintf(out, "\nThe turn is not identified in the log; see `beacon endpoint traces show %s` for the whole session.\n", traceID)
+		fmt.Fprintf(out, "\nThe turn is not identified in the log; see `beacon endpoint traces show %s` for the whole session.\n", asymptoteobserve.SessionTraceID(harness, session))
 		return nil
 	}
-	// NoLimit, not a large Limit: ShowTrace caps any Limit at its own maximum (2000 events), which
-	// would hide the reply of a turn that comes late in a long session -- exactly the turn --show is
-	// asked about. NoLimit reads the whole trace, as the dashboard's own session view does.
-	show, ok, err := dashboard.ShowTrace(logPath, traceID, dashboard.TraceQuery{EventQuery: dashboard.EventQuery{NoLimit: true}})
+	// ShowSessionTurn reads the whole log (NoLimit): the reply of a turn that comes late in a long
+	// session sits past the dashboard's 2000-event cap, and that late turn is exactly what --show is
+	// asked about.
+	events, ok, err := dashboard.ShowSessionTurn(logPath, harness, session, turn)
 	if err != nil {
 		return err
 	}
@@ -286,10 +288,7 @@ func printBlameTurnEvents(out io.Writer, logPath, traceID, turn string) error {
 		return nil
 	}
 	printed := false
-	for _, event := range show.Events {
-		if event.PromptID != turn {
-			continue
-		}
+	for _, event := range events {
 		// The prompt is already shown above under "prompt:"; the turn listing is the reply and the
 		// actions taken for it.
 		if event.Type == "user_message" {

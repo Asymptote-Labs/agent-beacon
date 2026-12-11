@@ -137,6 +137,12 @@ func (s *sessionScan) addedLine(rel, line string, w window) bool {
 // both inclusive. It mirrors gitlink.ReadEvidence's bounded, newest-first walk of the local log
 // view, so it costs no more than that and stops at the first archive older than the window.
 func scanSessions(ctx context.Context, repo gitlink.Repo, logPath string, since, until time.Time) (map[string]*sessionScan, error) {
+	// Prompts are read from before the window. A turn's prompt.submitted can precede the commit's
+	// window start -- the user types the prompt, the agent writes the file minutes later, the commit
+	// lands hours after that -- while the write it produced is in-window evidence. Reading prompts
+	// back one maxLookback keeps that prompt findable, by id or as the write's nearest preceding
+	// prompt; writes stay bounded by the window, so no earlier commit's write is ever counted.
+	promptSince := since.Add(-gitlink.DefaultMaxLookback)
 	sessions := map[string]*sessionScan{}
 	pending := map[string][]pendingWrite{}
 	for _, path := range writer.LocalViewLogPaths(logPath) {
@@ -144,10 +150,10 @@ func scanSessions(ctx context.Context, repo gitlink.Repo, logPath string, since,
 		if err != nil {
 			continue
 		}
-		if info.ModTime().Before(since) {
+		if info.ModTime().Before(promptSince) {
 			break
 		}
-		if err := scanLogFile(ctx, path, repo, since, until, sessions, pending); err != nil {
+		if err := scanLogFile(ctx, path, repo, promptSince, since, until, sessions, pending); err != nil {
 			return nil, err
 		}
 	}
@@ -188,7 +194,7 @@ func (s *sessionScan) recordWrite(rel string, at time.Time, promptID string, add
 	s.writes[rel] = append(s.writes[rel], rec)
 }
 
-func scanLogFile(ctx context.Context, path string, repo gitlink.Repo, since, until time.Time,
+func scanLogFile(ctx context.Context, path string, repo gitlink.Repo, promptSince, since, until time.Time,
 	sessions map[string]*sessionScan, pending map[string][]pendingWrite) error {
 	file, err := os.Open(path)
 	if err != nil {
@@ -222,7 +228,16 @@ func scanLogFile(ctx context.Context, path string, repo gitlink.Repo, since, unt
 			continue
 		}
 		at, err := schema.ParseTimestamp(event.Timestamp)
-		if err != nil || at.Before(since) || at.After(until) {
+		if err != nil || at.After(until) {
+			continue
+		}
+		// A prompt is kept from promptSince, so a turn whose prompt preceded the window is still
+		// found; every other event (the writes) stays bounded by the window's own start.
+		lower := since
+		if event.Event.Action == "prompt.submitted" {
+			lower = promptSince
+		}
+		if at.Before(lower) {
 			continue
 		}
 		link := gitlink.Link{
