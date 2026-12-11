@@ -727,7 +727,7 @@ func matchesQuery(record EventRecord, query EventQuery) bool {
 	if query.Model != "" && !containsFold(event.Model, query.Model) {
 		return false
 	}
-	if query.Action != "" && !strings.EqualFold(event.Event.Action, query.Action) {
+	if query.Action != "" && !matchesActionFilter(event.Event.Action, query.Action) {
 		return false
 	}
 	if query.Severity != "" && !strings.EqualFold(string(event.Severity), query.Severity) {
@@ -795,6 +795,20 @@ func matchesQuery(record EventRecord, query EventQuery) bool {
 		return false
 	}
 	return true
+}
+
+// matchesActionFilter reports whether action matches filter, which may be one action name or a
+// comma-separated list (such as "file.created,file.modified" for the dashboard's write presets).
+func matchesActionFilter(action, filter string) bool {
+	if !strings.Contains(filter, ",") {
+		return strings.EqualFold(action, strings.TrimSpace(filter))
+	}
+	for _, want := range strings.Split(filter, ",") {
+		if want = strings.TrimSpace(want); want != "" && strings.EqualFold(action, want) {
+			return true
+		}
+	}
+	return false
 }
 
 func containsFold(value, needle string) bool {
