@@ -207,7 +207,17 @@ func JudgedEvents(reports []asymptoteobserve.Event) (phases []asymptoteobserve.P
 	phases = asymptoteobserve.ProjectPhases(reports)
 	events = make([]asymptoteobserve.Event, len(phases))
 	for i := range phases {
-		events[i] = phases[i].Event
+		ev := phases[i].Event
+		// A shell command whose tool call failed (PostToolUseFailure, is_error, non-zero exit on a
+		// runtime that reports it as a failure) is recorded as tool.failed while keeping its
+		// command block. The rule corpus matches command rules on event.action == "command.executed",
+		// so a command that actually ran and failed would be invisible to every command rule unless
+		// it is judged as a command. The phase itself keeps tool.failed, and describeFinding puts
+		// the phase's own event back as evidence.
+		if ev.Event.Action == "tool.failed" && ev.Command != nil && strings.TrimSpace(ev.Command.Command) != "" {
+			ev.Event.Action = "command.executed"
+		}
+		events[i] = ev
 	}
 	at = threatrules.SortOrder(events)
 	if at != nil {
@@ -232,6 +242,11 @@ func describeFinding(f *threatrules.Finding, phases []asymptoteobserve.PhaseView
 			i = at[i]
 		}
 		phase := &phases[i]
+		// Restore the phase's recorded event (e.g. tool.failed for a failed shell command) so
+		// finding evidence reports what the log holds rather than the action it was judged under.
+		if n < len(f.Events) {
+			f.Events[n] = phase.Event
+		}
 		name += "\x00" + phase.ID
 		if phase.Kind != "" {
 			f.ActionIDs[n] = phase.ActionID
