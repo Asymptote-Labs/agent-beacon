@@ -63,7 +63,8 @@ func readStdinJSON() (map[string]interface{}, error) {
 		cursorDraftRun = platformFlag == "cursor" && hookCommand == "session-start" && cursorDraftComposer(input)
 		duplicateCortexRun = declaredPlatform == "claude" && platformFlag == cortexPlatform && cortexRecordsThisHook(hookCommand)
 		duplicateGrokRun = declaredPlatform != "grok" && runsUnderGrok() && grokRecordsThisHook(hookCommand)
-		duplicateDevinRun = declaredPlatform == "claude" && platformFlag == devinCLIPlatform && devinRecordsThisHook(hookCommand, input)
+		duplicateDevinRun = (declaredPlatform == "claude" && platformFlag == devinCLIPlatform && devinRecordsThisHook(hookCommand, input)) ||
+			(declaredPlatform == "devin-desktop" && runsCascadeUnderDevin() && devinRecordsCascadeHook(hookCommand))
 		if platformFlag == "claude" {
 			recordClaudeTranscriptsOutsideStore(input)
 		}
@@ -123,6 +124,14 @@ func isCascadePlatform(platform string) bool {
 }
 
 func applyPayloadPlatformOverride(input map[string]interface{}) {
+	// Devin Local (and Devin CLI) runs post_cascade_response from ~/.codeium/windsurf/hooks.json
+	// beside ~/.config/devin/config.json, setting trajectory_id to Devin's own session_id. When
+	// Beacon's devin-cli hooks record the turn's prompt and tools (suppressing the Cascade copies),
+	// relabel the kept reply onto devin-cli so the whole turn stays in one session.
+	if platformFlag == "devin-desktop" && relabelCascadeResponseToDevin() {
+		platformFlag = devinCLIPlatform
+		return
+	}
 	if platformFlag != "claude" {
 		return
 	}

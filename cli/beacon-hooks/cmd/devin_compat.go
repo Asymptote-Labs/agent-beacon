@@ -67,3 +67,54 @@ func devinRecordsThisHook(command string, input map[string]interface{}) bool {
 	}
 	return settingsFileRunsHook(devinUserConfigPath(), event, command, devinCLIPlatform, "devin")
 }
+
+// runsCascadeUnderDevin reports whether a Cascade hook (~/.codeium/windsurf/hooks.json) is being
+// executed by Devin CLI or Devin Local rather than by legacy Windsurf/Cascade.
+//
+// Because Cascade payloads never carry a `.jsonl` transcript_path, DEVIN_PROJECT_DIR alone cannot
+// distinguish a real Devin hook run from a legacy Cascade IDE launched with an inherited variable.
+// Devin's hook runner always sets DEVIN_PROJECT_DIR, CLAUDE_PROJECT_DIR (to the same project path),
+// and DEVIN_TRACEPARENT together (measured on Devin CLI 3000.16.16, whereas Devin's exec shell sets
+// neither DEVIN_PROJECT_DIR nor CLAUDE_PROJECT_DIR). Requiring all three ensures a legacy Cascade
+// session is never silently suppressed.
+func runsCascadeUnderDevin() bool {
+	devinDir := strings.TrimSpace(os.Getenv("DEVIN_PROJECT_DIR"))
+	if devinDir == "" {
+		return false
+	}
+	if strings.TrimSpace(os.Getenv("CLAUDE_PROJECT_DIR")) != devinDir {
+		return false
+	}
+	return strings.TrimSpace(os.Getenv("DEVIN_TRACEPARENT")) != ""
+}
+
+// devinRecordsCascadeHook reports whether Beacon's own Devin CLI hooks in ~/.config/devin/config.json
+// already record live events for the Cascade hook subcommand Devin Local (or Devin CLI) is running
+// from ~/.codeium/windsurf/hooks.json.
+//
+// Only prompt-submit, pre-tool, and post-tool are suppressed here because Devin CLI's own hooks
+// record those events live. post_cascade_response (`cascade-response`) is kept because Devin's Stop
+// hook carries no assistant reply text, and is relabelled onto devin-cli (see
+// relabelCascadeResponseToDevin) so the reply stays in the same devin-cli session as the turn's
+// prompt and tools instead of creating a reply-only devin-desktop session.
+func devinRecordsCascadeHook(command string) bool {
+	switch command {
+	case "prompt-submit", "pre-tool", "post-tool":
+		return devinRecordsThisHook(command, nil)
+	default:
+		return false
+	}
+}
+
+// relabelCascadeResponseToDevin reports whether a post_cascade_response run invoked via
+// `--platform devin-desktop` should be recorded under devin-cli (keyed by trajectory_id, which
+// Devin sets to its own session_id) so the live reply lands in the same devin-cli session as the
+// turn's prompt and tools rather than splitting into an orphan devin-desktop session.
+//
+// Only applies when Devin's own user hooks are actually recording the turn under devin-cli; when
+// only devin-desktop hooks are installed (or under legacy Cascade), the reply stays devin-desktop
+// beside the kept Cascade prompt and tool events.
+func relabelCascadeResponseToDevin() bool {
+	return hookCommand == "cascade-response" && runsCascadeUnderDevin() &&
+		(devinRecordsThisHook("prompt-submit", nil) || devinRecordsThisHook("post-tool", nil))
+}

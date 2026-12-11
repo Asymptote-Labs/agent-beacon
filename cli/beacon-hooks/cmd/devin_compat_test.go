@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/logging"
+	"github.com/spf13/cobra"
 )
 
 // devinEvent is the payload Devin hands every hook it runs, Beacon's Claude Code hook included:
@@ -247,4 +248,148 @@ func TestDevinCompatSourceMarksRelabelledClaudeEventsOnly(t *testing.T) {
 	if got := leaf(nativeEvent, "harness", "compat_source"); got != "" {
 		t.Fatalf("native devin-cli harness.compat_source = %q, want empty", got)
 	}
+}
+
+// Devin Local in Devin Desktop 3.16+ (and Devin CLI) executes ~/.codeium/windsurf/hooks.json
+// beside ~/.config/devin/config.json with DEVIN_PROJECT_DIR, matching CLAUDE_PROJECT_DIR, and
+// DEVIN_TRACEPARENT set. When Beacon's devin-cli user hooks record the event live (prompt-submit,
+// pre-tool, post-tool), the duplicate devin-desktop Cascade run writes nothing. post_cascade_response
+// is kept because Devin's Stop hook carries no live reply text, and legacy Cascade (missing the
+// Devin hook env witnesses) and machines without devin-cli user hooks keep recording normally.
+func TestDevinDesktopCascadeHooksDeduplicateAgainstDevinCLIHooks(t *testing.T) {
+	t.Setenv("BEACON_DISABLE_GIT_METADATA", "1")
+	t.Cleanup(func() {
+		duplicateDevinRun = false
+		logging.SetCompatHookSource("")
+	})
+
+	allDevinHooks := map[string][]map[string]interface{}{
+		"UserPromptSubmit": {cortexGroup(beaconDevinHook("devin-cli", "prompt-submit"))},
+		"PostToolUse":      {cortexGroup(beaconDevinHook("devin-cli", "post-tool"))},
+		"Stop":             {cortexGroup(beaconDevinHook("devin-cli", "stop"))},
+	}
+
+	setDevinCascadeEnv := func(t *testing.T) {
+		t.Helper()
+		t.Setenv("DEVIN_PROJECT_DIR", "/repo")
+		t.Setenv("CLAUDE_PROJECT_DIR", "/repo")
+		t.Setenv("DEVIN_TRACEPARENT", "00-c54124491ff83ec3df767180a2959524-56e7eb204f9eabe6-01")
+	}
+
+	dedupCases := []struct {
+		name    string
+		command string
+		run     func(*cobra.Command, []string)
+		payload map[string]interface{}
+	}{
+		{
+			name:    "pre_user_prompt",
+			command: "prompt-submit",
+			run:     runPromptSubmit,
+			payload: map[string]interface{}{
+				"agent_action_name": "pre_user_prompt",
+				"trajectory_id":     "walnut-opinion",
+				"execution_id":      "exec-1",
+				"tool_info":         map[string]interface{}{"user_prompt": "echo hi", "source": "user"},
+			},
+		},
+		{
+			name:    "post_run_command",
+			command: "post-tool",
+			run:     runPostTool,
+			payload: map[string]interface{}{
+				"agent_action_name": "post_run_command",
+				"trajectory_id":     "walnut-opinion",
+				"execution_id":      "exec-1",
+				"tool_info":         map[string]interface{}{"command_line": "echo hi"},
+			},
+		},
+	}
+
+	for _, tc := range dedupCases {
+		t.Run("suppressed when Devin CLI hooks cover "+tc.name, func(t *testing.T) {
+			writeDevinUserConfig(t, allDevinHooks)
+			setDevinCascadeEnv(t)
+			logPath := setupCursorCompatRun(t, "devin-desktop", tc.command)
+			runHookWithInput(t, tc.run, tc.payload)
+			if n := countEndpointEvents(t, logPath); n != 0 {
+				t.Fatalf("duplicate devin-desktop %s wrote %d events, want 0", tc.name, n)
+			}
+		})
+
+		t.Run("kept when Devin CLI hooks are absent for "+tc.name, func(t *testing.T) {
+			writeDevinUserConfig(t, nil)
+			setDevinCascadeEnv(t)
+			logPath := setupCursorCompatRun(t, "devin-desktop", tc.command)
+			runHookWithInput(t, tc.run, tc.payload)
+			if n := countEndpointEvents(t, logPath); n != 1 {
+				t.Fatalf("uncovered devin-desktop %s wrote %d events, want 1", tc.name, n)
+			}
+			if got := leaf(lastEndpointEvent(t, logPath), "harness", "name"); got != "devin-desktop" {
+				t.Fatalf("harness.name = %q, want devin-desktop", got)
+			}
+		})
+
+		t.Run("kept for legacy Cascade with only inherited DEVIN_PROJECT_DIR on "+tc.name, func(t *testing.T) {
+			writeDevinUserConfig(t, allDevinHooks)
+			t.Setenv("DEVIN_PROJECT_DIR", "/repo")
+			t.Setenv("CLAUDE_PROJECT_DIR", "")
+			t.Setenv("DEVIN_TRACEPARENT", "")
+			logPath := setupCursorCompatRun(t, "devin-desktop", tc.command)
+			runHookWithInput(t, tc.run, tc.payload)
+			if n := countEndpointEvents(t, logPath); n != 1 {
+				t.Fatalf("legacy Cascade %s with inherited DEVIN_PROJECT_DIR wrote %d events, want 1", tc.name, n)
+			}
+			if got := leaf(lastEndpointEvent(t, logPath), "harness", "name"); got != "devin-desktop" {
+				t.Fatalf("harness.name = %q, want devin-desktop", got)
+			}
+		})
+	}
+
+	t.Run("post_cascade_response relabels to devin-cli under same session when Devin CLI hooks cover the turn", func(t *testing.T) {
+		writeDevinUserConfig(t, allDevinHooks)
+		setDevinCascadeEnv(t)
+		logPath := setupCursorCompatRun(t, "devin-desktop", "cascade-response")
+		runHookWithInput(t, runCascadeResponse, map[string]interface{}{
+			"agent_action_name": "post_cascade_response",
+			"trajectory_id":     "walnut-opinion",
+			"execution_id":      "exec-1",
+			"tool_info":         map[string]interface{}{"response": "done"},
+		})
+		if n := countEndpointEvents(t, logPath); n != 1 {
+			t.Fatalf("post_cascade_response wrote %d events, want 1 (live agent.message)", n)
+		}
+		ev := lastEndpointEvent(t, logPath)
+		if got := leaf(ev, "event", "action"); got != "agent.message" {
+			t.Fatalf("event.action = %q, want agent.message", got)
+		}
+		if got := leaf(ev, "harness", "name"); got != "devin-cli" {
+			t.Fatalf("harness.name = %q, want devin-cli (same harness as prompt and tools)", got)
+		}
+		if got := leaf(ev, "session", "id"); got != "walnut-opinion" {
+			t.Fatalf("session.id = %q, want walnut-opinion (from trajectory_id)", got)
+		}
+	})
+
+	t.Run("post_cascade_response stays devin-desktop when Devin CLI hooks are absent", func(t *testing.T) {
+		writeDevinUserConfig(t, nil)
+		setDevinCascadeEnv(t)
+		logPath := setupCursorCompatRun(t, "devin-desktop", "cascade-response")
+		runHookWithInput(t, runCascadeResponse, map[string]interface{}{
+			"agent_action_name": "post_cascade_response",
+			"trajectory_id":     "walnut-opinion",
+			"execution_id":      "exec-1",
+			"tool_info":         map[string]interface{}{"response": "done"},
+		})
+		if n := countEndpointEvents(t, logPath); n != 1 {
+			t.Fatalf("post_cascade_response wrote %d events, want 1", n)
+		}
+		ev := lastEndpointEvent(t, logPath)
+		if got := leaf(ev, "harness", "name"); got != "devin-desktop" {
+			t.Fatalf("harness.name = %q, want devin-desktop", got)
+		}
+		if got := leaf(ev, "session", "id"); got != "walnut-opinion" {
+			t.Fatalf("session.id = %q, want walnut-opinion", got)
+		}
+	})
 }

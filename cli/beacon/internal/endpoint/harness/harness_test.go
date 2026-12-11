@@ -814,6 +814,67 @@ func TestDiscoverDevinDesktopDetectsAppSupport(t *testing.T) {
 	}
 }
 
+func TestDiscoverDevinDetectsDevinDesktopBundleAndAppSupport(t *testing.T) {
+	origAppPath := devinDesktopAppPath
+	t.Cleanup(func() { devinDesktopAppPath = origAppPath })
+
+	t.Run("not detected when absent", func(t *testing.T) {
+		home := t.TempDir()
+		testenv.SetHome(t, home)
+		t.Setenv("PATH", t.TempDir())
+		t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+		devinDesktopAppPath = filepath.Join(t.TempDir(), "Devin.app")
+		t.Chdir(t.TempDir())
+
+		h := DiscoverDevin()
+		if h.Detected {
+			t.Fatalf("DiscoverDevin unexpectedly detected absent Devin: %#v", h)
+		}
+	})
+
+	t.Run("detects bundled devin CLI inside Devin.app", func(t *testing.T) {
+		home := t.TempDir()
+		testenv.SetHome(t, home)
+		t.Setenv("PATH", t.TempDir())
+		t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+		appPath := filepath.Join(t.TempDir(), "Devin.app")
+		bundled := filepath.Join(appPath, "Contents", "Resources", "app", "extensions", "windsurf", "devin", "bin", "devin")
+		if err := os.MkdirAll(filepath.Dir(bundled), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(bundled, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		devinDesktopAppPath = appPath
+		t.Chdir(t.TempDir())
+
+		h := DiscoverDevin()
+		if !h.Detected {
+			t.Fatalf("DiscoverDevin did not detect Devin.app bundled CLI: %#v", h)
+		}
+		if h.ExecutablePath != bundled {
+			t.Fatalf("ExecutablePath = %q, want %q", h.ExecutablePath, bundled)
+		}
+	})
+
+	t.Run("detects Devin Desktop Application Support dir", func(t *testing.T) {
+		home := t.TempDir()
+		testenv.SetHome(t, home)
+		t.Setenv("PATH", t.TempDir())
+		t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+		devinDesktopAppPath = filepath.Join(t.TempDir(), "Devin.app")
+		if err := os.MkdirAll(filepath.Join(home, "Library", "Application Support", "Devin"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(t.TempDir())
+
+		h := DiscoverDevin()
+		if !h.Detected {
+			t.Fatalf("DiscoverDevin did not detect Devin Application Support dir: %#v", h)
+		}
+	})
+}
+
 func TestDevinStatusVariants(t *testing.T) {
 	dir := t.TempDir()
 	tests := []struct {
