@@ -104,6 +104,8 @@
                 "group": "Detections",
                 "root": "detections/index",
                 "pages": [
+                  "detections/prompt-injection",
+                  "detections/data-loss-prevention",
                   "detections/yaml-schema",
                   "detections/standard",
                   "detections/engine"
