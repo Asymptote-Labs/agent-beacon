@@ -218,6 +218,11 @@ func parityFixture() [][]byte {
 		`{"timestamp":"2026-06-11T16:00:00Z","event":{"id":"k1","action":"prompt.submitted","category":"prompt"},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"s8"},"prompt":{"text":"shared and current"}}`,
 		`{"timestamp":"2026-06-11T16:01:00Z","event":{"id":"k2","action":"session.shared","category":"session","fidelity":"inferred"},"harness":{"name":"claude_code"},"session":{"id":"s8"},"raw":{"shared_url":"https://beacon.sh/s/s8trace","visibility":"private","shared_at":"2026-06-11T16:01:00Z","last_refreshed_at":"2026-06-11T16:01:00Z","shared_through":"2026-06-11T16:00:59Z"}}`,
 		`{"timestamp":"2026-06-11T16:02:00Z","event":{"id":"k3","action":"session.commit_linked","category":"session","fidelity":"inferred"},"harness":{"name":"claude_code"},"session":{"id":"s8"},"message":"commit linked"}`,
+		// The hook reports one prompt twice -- two phases of one path -- and then the export does:
+		// the export's report joins the first phase, which alone shows its model.
+		`{"timestamp":"2026-06-11T17:00:00Z","event":{"id":"r1","action":"prompt.submitted","category":"prompt"},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"s9"},"prompt":{"id":"6b1d1a0e-3c2f-4b7e-9a8d-1f2e3d4c5b6a","text":"first ask"}}`,
+		`{"timestamp":"2026-06-11T17:00:05Z","event":{"id":"r2","action":"prompt.submitted","category":"prompt"},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"s9"},"prompt":{"id":"6b1d1a0e-3c2f-4b7e-9a8d-1f2e3d4c5b6a","text":"second ask"}}`,
+		`{"timestamp":"2026-06-11T17:00:09Z","event":{"id":"r3","action":"prompt.submitted","category":"prompt"},"harness":{"name":"claude_code","collection_method":"otlp"},"session":{"id":"s9"},"prompt":{"id":"6b1d1a0e-3c2f-4b7e-9a8d-1f2e3d4c5b6a"},"model":"claude-opus-5"}`,
 	}
 	out := make([][]byte, len(lines))
 	for i, line := range lines {
@@ -228,7 +233,7 @@ func parityFixture() [][]byte {
 
 var parityShowIDs = []string{
 	"session:cursor:s1", "trace:t-abc", "session:codex_cli:s3", "session:opencode:s4", "session:opencode:s5",
-	"session:codex_cli:s6", "session:claude_code:s7", "session:claude_code:s8", "event:m1", "missing",
+	"session:codex_cli:s6", "session:claude_code:s7", "session:claude_code:s8", "session:claude_code:s9", "event:m1", "missing",
 }
 
 // The core promise: for the same log, the history answers every list, search and show exactly
@@ -759,6 +764,43 @@ func TestHistoryPrunesByRetentionAndSize(t *testing.T) {
 	}
 	if result.TotalMatched != status.Traces {
 		t.Fatalf("search matched %d events, want one per remaining trace (%d)", result.TotalMatched, status.Traces)
+	}
+}
+
+// A pruned trace takes with it the counts of the reports that name no action, a line written
+// without an event.id included: they would otherwise outlive retention and the size cap.
+func TestHistoryPruneDropsTheCountsOfItsUnnamedReports(t *testing.T) {
+	withHistory(t)
+	old := testSchemaEvent("2020-01-01T00:00:00Z", "cursor", "session.activity", "session", "repo-a")
+	old.Event.ID = ""
+	old.Session = &schema.SessionInfo{ID: "old-session"}
+	recent := testSchemaEvent(time.Now().UTC().Add(-time.Minute).Format(time.RFC3339), "cursor", "session.activity", "session", "repo-a")
+	recent.Event.ID = "recent"
+	recent.Session = &schema.SessionInfo{ID: "recent-session"}
+	path := newTestLog(t, marshalEvents(t, old, recent))
+	if _, err := EnableHistoryStore(path, HistoryOptions{RetentionDays: 30}); err != nil {
+		t.Fatal(err)
+	}
+	store, err := openHistoryStore(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.close()
+	var keys []string
+	rows, err := store.db.Query(`SELECT event_key FROM phase_deliveries ORDER BY event_key`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var key string
+		if err := rows.Scan(&key); err != nil {
+			t.Fatal(err)
+		}
+		keys = append(keys, key)
+	}
+	rows.Close()
+	if len(keys) != 1 || keys[0] != "recent" {
+		t.Fatalf("delivery counts = %v, want only the recent trace's", keys)
 	}
 }
 

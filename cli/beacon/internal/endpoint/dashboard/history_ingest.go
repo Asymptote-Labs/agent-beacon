@@ -1304,14 +1304,18 @@ func deleteHistoryTrace(tx *sql.Tx, trace historyTraceRow) error {
 	// a later report of a pruned phase's key starts a phase of its own. A call's counts stay, so
 	// the calls after a pruned one keep their numbers.
 	inTrace := `SELECT id FROM events WHERE source_id = ? AND trace_key = ?`
+	// A report that names no action was counted under its event.id -- for a line written without
+	// one, the id its content derives -- and the first report counted under it carries that key as
+	// the name it was placed under (action_id). The counts go with that report: a later report of
+	// the key starts counting again.
 	for _, stmt := range []struct {
 		query string
 		args  []any
 	}{
+		{`DELETE FROM phase_deliveries WHERE source_id = ? AND event_key IN (SELECT action_id FROM reports WHERE kind = '' AND event_row IN (` + inTrace + `))`,
+			[]any{trace.sourceID, trace.sourceID, trace.traceKey}},
 		{`DELETE FROM reports WHERE event_row IN (` + inTrace + `)`, []any{trace.sourceID, trace.traceKey}},
 		{`DELETE FROM phase_keys WHERE event_row IN (` + inTrace + `)`, []any{trace.sourceID, trace.traceKey}},
-		{`DELETE FROM phase_deliveries WHERE source_id = ? AND event_key IN (SELECT event_id FROM events WHERE source_id = ? AND trace_key = ?)`,
-			[]any{trace.sourceID, trace.sourceID, trace.traceKey}},
 	} {
 		if _, err := tx.Exec(stmt.query, stmt.args...); err != nil {
 			return err

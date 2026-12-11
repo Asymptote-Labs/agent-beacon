@@ -98,10 +98,12 @@ func (p *historyPhases) add(fileKey string, offset int64, lineNo int, event sche
 	return out, nil
 }
 
-// place records that report r belongs to its phase, and, for a report that starts a phase under a
-// repeat key, that later repeats of the key join it.
+// place records that report r belongs to its phase, and, for a report that starts the first phase
+// under a repeat key, that later repeats of the key join it. A later phase under the key -- the same
+// path's next report of it -- does not take its repeats: they join the first, as ProjectPhases
+// joins them.
 func (p *historyPhases) place(r placed) error {
-	if r.starts && r.place.Key != "" {
+	if r.starts && r.place.Key != "" && p.state.phaseRow(r.place.Key) == 0 {
 		p.state.setPhaseRow(r.place.Key, r.phase)
 	}
 	_, err := p.setPhase.Exec(r.phase, r.place.Key, r.place.ActionID, r.place.Kind, r.place.Call, r.report)
