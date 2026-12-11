@@ -51,7 +51,7 @@ func runClaudePostTool(t *testing.T, payload map[string]interface{}, existing ..
 }
 
 // claudeCommandLine is a command.executed line for the call in claudeBashFailurePayload, in the
-// shape another capture path writes it.
+// shape another capture path writes it: under the account every writer on the device records.
 func claudeCommandLine(t *testing.T, fields map[string]interface{}) string {
 	t.Helper()
 	event := map[string]interface{}{
@@ -60,6 +60,7 @@ func claudeCommandLine(t *testing.T, fields map[string]interface{}) string {
 		"product":        "endpoint-agent",
 		"schema_version": "1.0",
 		"event":          map[string]interface{}{"action": "command.executed", "category": "command"},
+		"user":           map[string]interface{}{"uid": asymptoteobserve.ProcessUser().UID},
 		"tool":           map[string]interface{}{"name": "Bash", "command": "npm test"},
 		"gen_ai":         map[string]interface{}{"tool": map[string]interface{}{"call": map[string]interface{}{"id": "toolu_743"}, "name": "Bash"}},
 	}

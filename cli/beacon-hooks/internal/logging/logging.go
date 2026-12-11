@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	osuser "os/user"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -527,17 +526,10 @@ func normalizeEventModel(event map[string]interface{}) {
 
 func (l *Logger) baseEndpointEvent(action, category, severity, message, fidelity string) map[string]interface{} {
 	hostname, _ := os.Hostname()
-	userName := os.Getenv("USER")
-	user := map[string]interface{}{
-		"name": userName,
-	}
-	if uid := firstEnv("BEACON_CLOUD_USER_ID_HASH", "BEACON_CLOUD_USER_ID"); uid != "" {
-		user["uid"] = uid
-	} else if current, err := osuser.Current(); err == nil {
-		user["uid"] = current.Uid
-		if userName == "" {
-			user["name"] = current.Username
-		}
+	account := asymptoteobserve.ProcessUser()
+	user := map[string]interface{}{"name": account.Name}
+	if account.UID != "" {
+		user["uid"] = account.UID
 	}
 	// Both blocks are assembled before the event literal so the provenance keys can be omitted
 	// rather than written empty. This path builds raw maps instead of the shared Event struct, so

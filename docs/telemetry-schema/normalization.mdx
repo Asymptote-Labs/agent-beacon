@@ -183,12 +183,19 @@ its transcript shares one `action.id`; so do the pre-tool hook, the post-tool ho
 `tool_result` event and the transcript's record of one tool call; so do the `api_request` event
 and the transcript usage of one model request.
 
-The ID is a deterministic UUID derived from identifiers the runtime itself assigns, read before
-any redaction or truncation: the session and prompt ID for a prompt, the session and tool call ID
-for a tool call or its approval, and the request ID for the usage a model request reported. A
+The ID is a deterministic UUID derived from the account that reported the action (`user.uid`) and
+identifiers the runtime itself assigns, read before any redaction or truncation: the session and
+prompt ID for a prompt, the session and tool call ID for a tool call or its approval, and the
+request ID for the usage a model request reported. A
 reply's text and reasoning are not named by the request ID, because a response arrives in several
 blocks or chunks that share it. The ID uses no timestamp, message, working directory or other text
 a capture path writes in its own words.
+
+Every capture path on a device records the account alike: the account the writing process runs as
+(its uid on Linux and macOS, its SID on Windows), the person a cloud agent run names in
+`BEACON_CLOUD_USER_ID_HASH`, or, for the restricted mode's socket and a peer-attributed export, the
+account the operating system verified. So one person's reports of an action share its ID, and a
+report another account writes under the same session and call IDs is an action of its own.
 
 A runtime's identifiers are used only where they are known to be unique, runtime by runtime. A
 Claude Code prompt ID is a random UUID on every path, so it names a prompt. A Kimi Code turn

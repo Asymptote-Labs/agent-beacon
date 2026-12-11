@@ -1501,7 +1501,6 @@ func TestClaudeNormalizerDoesNotAffectOtherHarnesses(t *testing.T) {
 }
 
 func TestCapturedClaudeCoworkNormalizesThroughClaudeOTelPipeline(t *testing.T) {
-	t.Setenv("UID", "501")
 	fixture, events := capturedLogEvents(t, "claude-cowork-2.1.251.json")
 	if len(events) != len(fixture.Records) {
 		t.Fatalf("events = %d, want %d", len(events), len(fixture.Records))

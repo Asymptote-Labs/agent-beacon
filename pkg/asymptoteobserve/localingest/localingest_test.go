@@ -80,6 +80,36 @@ func TestStampLineDerivesTheActionAgain(t *testing.T) {
 	}
 }
 
+// An action is one account's. A peer naming another account's session and call, even under that
+// account's uid, joins no action of that account: the action is derived under the verified peer.
+// The account's own report through the socket derives the action its hook and export name.
+func TestStampLineScopesTheActionToThePeersAccount(t *testing.T) {
+	claimingOwner := func() []byte {
+		return validLine(t, func(e map[string]interface{}) {
+			e["event"] = map[string]interface{}{"action": "command.executed", "category": "command"}
+			e["session"] = map[string]interface{}{"id": "s1"}
+			e["gen_ai"] = map[string]interface{}{"tool": map[string]interface{}{"call": map[string]interface{}{"id": "toolu_1"}}}
+			e["user"] = map[string]interface{}{"uid": "1001"}
+		})
+	}
+	owners := asymptoteobserve.ActionOfMap(decode(t, claimingOwner()))
+	stamp := func(peer string) string {
+		out, err := StampLine(claimingOwner(), Peer{UID: peer}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		action, _ := decode(t, out)["action"].(map[string]interface{})
+		id, _ := action["id"].(string)
+		return id
+	}
+	if got := stamp("1001"); got != owners.ID {
+		t.Fatalf("the owner's report names %s, want its action %s", got, owners.ID)
+	}
+	if got := stamp("1002"); got == owners.ID || got == "" {
+		t.Fatalf("another account's report names %q, want an action of its own", got)
+	}
+}
+
 // A session sync marks a fork's copied record as a replay of its origin. The mark survives when
 // the origin session derives the action it claims, and not otherwise.
 func TestStampLineKeepsOnlyAReplayMarkTheOriginConfirms(t *testing.T) {

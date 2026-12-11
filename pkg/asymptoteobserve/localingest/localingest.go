@@ -159,9 +159,6 @@ func StampLine(line []byte, peer Peer, lookupName func(uid string) string) ([]by
 	if strings.TrimSpace(peer.UID) == "" {
 		return nil, errors.New("the peer has no account")
 	}
-	// The action block is derived again here, as the event's id is: what the sender claims about
-	// which action its report describes is not taken on its word.
-	asymptoteobserve.RederiveActionMap(event)
 	user := map[string]interface{}{"uid": peer.UID}
 	if lookupName != nil {
 		if name := strings.TrimSpace(lookupName(peer.UID)); name != "" {
@@ -169,6 +166,10 @@ func StampLine(line []byte, peer Peer, lookupName func(uid string) string) ([]by
 		}
 	}
 	event["user"] = user
+	// The action block is derived again here, as the event's id is: what the sender claims about
+	// which action its report describes is not taken on its word. It is derived after the verified
+	// account replaces the one the sender wrote, since an action is scoped by its account.
+	asymptoteobserve.RederiveActionMap(event)
 	withoutID, err := marshalLine(event)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrRejected, err)

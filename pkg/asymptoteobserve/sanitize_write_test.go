@@ -31,6 +31,7 @@ func TestPrepareEventForWriteNamesTheActionBeforeSanitizing(t *testing.T) {
 	m := map[string]interface{}{
 		"event":   map[string]interface{}{"action": "file.read"},
 		"harness": map[string]interface{}{"name": "claude_code", "collection_method": CollectionMethodHook},
+		"user":    map[string]interface{}{"uid": ProcessUser().UID},
 		"session": map[string]interface{}{"id": "s1"},
 		"tool":    map[string]interface{}{"name": "Read", "argument": argument},
 		"gen_ai":  map[string]interface{}{"tool": map[string]interface{}{"call": map[string]interface{}{"id": "toolu_1"}}},

@@ -109,6 +109,11 @@ func ActionOf(event Event) *ActionInfo {
 	if event.Session != nil {
 		session = jsonFieldString(event.Session.ID)
 	}
+	// An action is one account's: a report another account wrote under the same session and call
+	// ids -- a restricted-mode socket peer naming a session it does not own -- names an action of
+	// its own rather than joining this one. Every local capture path records the account alike
+	// (ProcessUser, or the account the kernel verified), so one person's reports still join.
+	account := jsonFieldString(event.User.UID)
 	if strings.EqualFold(action, "prompt.submitted") {
 		if event.Prompt == nil || !contract.promptIDs {
 			return nil
@@ -117,7 +122,7 @@ func ActionOf(event Event) *ActionInfo {
 		if id == "" || session == "" || (contract.promptValid != nil && !contract.promptValid(id, session)) {
 			return nil
 		}
-		return newAction(ActionKindPrompt, harness, session, id)
+		return newAction(ActionKindPrompt, harness, account, session, id)
 	}
 	if phase, ok := phaseOf(action); ok {
 		id := jsonFieldString(ToolCallID(&event))
@@ -128,16 +133,16 @@ func ActionOf(event Event) *ActionInfo {
 			return nil
 		}
 		if phase.kind == ActionKindApproval {
-			return newAction(ActionKindApproval, harness, session, id)
+			return newAction(ActionKindApproval, harness, account, session, id)
 		}
 		// A gateway call that names several targets is one event per target, each with the
 		// argument it was read from: the parts of one call stay apart.
 		if event.Tool != nil {
 			if argument := jsonFieldString(event.Tool.Argument); argument != "" {
-				return newAction(ActionKindToolCall, harness, session, id, argument)
+				return newAction(ActionKindToolCall, harness, account, session, id, argument)
 			}
 		}
-		return newAction(ActionKindToolCall, harness, session, id)
+		return newAction(ActionKindToolCall, harness, account, session, id)
 	}
 	if !contract.requestIDs || replyActions[strings.ToLower(action)] || readOffTheWire(&event) || event.GenAI == nil || event.GenAI.Response == nil || event.GenAI.Usage == nil {
 		return nil
@@ -149,7 +154,7 @@ func ActionOf(event Event) *ActionInfo {
 	// A request id is the provider's, unique across sessions, so a model request is named without
 	// its session: a forked session replays the request it copied under a new session id, and the
 	// copy is the same request, billed once.
-	return newAction(ActionKindModelRequest, harness, request)
+	return newAction(ActionKindModelRequest, harness, account, request)
 }
 
 // readOffTheWire reports a line a capture path read off the traffic between the runtime and its
@@ -196,6 +201,7 @@ func eventForAction(event map[string]interface{}) Event {
 	stub := Event{
 		Event:   EventInfo{Action: nestedString(event, "event", "action")},
 		Harness: HarnessInfo{Name: nestedString(event, "harness", "name"), CollectionMethod: nestedString(event, "harness", "collection_method")},
+		User:    UserInfo{UID: nestedString(event, "user", "uid")},
 		Session: &SessionInfo{ID: nestedString(event, "session", "id")},
 		Prompt:  &PromptInfo{ID: nestedString(event, "prompt", "id")},
 		Tool:    &ToolInfo{Argument: nestedString(event, "tool", "argument")},
@@ -273,8 +279,14 @@ func RederiveActionMap(event map[string]interface{}) {
 	StampActionMap(event)
 }
 
-func newAction(kind, harness string, parts ...string) *ActionInfo {
+// newAction names an action by its kind, runtime and account and the identifiers its contract
+// trusts. An event that records no account (a gateway call whose client named nobody) names the
+// action by the rest alone.
+func newAction(kind, harness, account string, parts ...string) *ActionInfo {
 	name := kind + "\x00" + harness
+	if account != "" {
+		name += "\x00account:" + account
+	}
 	for _, part := range parts {
 		name += "\x00" + part
 	}
