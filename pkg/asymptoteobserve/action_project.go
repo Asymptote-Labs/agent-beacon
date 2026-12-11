@@ -199,6 +199,11 @@ func (a *PhaseAssigner) Add(event Event) (int, *PhaseView) {
 	} else if _, ok := a.index[base]; !ok {
 		a.index[base] = a.phases
 	}
+	if place.Also != "" {
+		if _, ok := a.index[place.Also]; !ok {
+			a.index[place.Also] = a.phases
+		}
+	}
 	a.named[base]++
 	id := base
 	if n := a.named[base]; n > 1 {

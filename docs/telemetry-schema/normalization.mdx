@@ -160,7 +160,9 @@ the same prompt, reply, approval or call phase carries `event.repeat: true`, the
 block, and every other line, a path's own second report included, carries no `repeat` (it is never
 written `false`). Lines written by earlier Beacon versions never carry it; those writers dropped
 repeats rather than writing them. A consumer that drops marked lines sends one report per prompt,
-per reply, per approval and per call phase, including the tool calls of the runtimes whose call IDs are reused.
+per reply, per approval and per call phase, including the tool calls of the runtimes whose call IDs are reused. The
+reply Claude Code's `Stop` hook reports names no request; it repeats the reply of its session with the
+same text (white space aside), whichever of the two reached the log first.
 The Beacon Cloud forwarder and
 every content pack do: the Vector packs in Vector, the Datadog pack with a log processing rule, the
 Elastic pack in Filebeat, Elastic Agent and its ingest pipeline, the Wazuh pack with a level-0 rule,

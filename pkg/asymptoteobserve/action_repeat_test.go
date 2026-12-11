@@ -431,10 +431,61 @@ func TestScreenEndpointLineMarksAnotherPathsReplyRepeat(t *testing.T) {
 		}
 		return e
 	}
-	log := []Event{
+	got := screenEach(t, []Event{
 		reply(CollectionMethodOTLP, "req_1"), reply(CollectionMethodPoll, "req_1"),
 		reply(CollectionMethodPoll, "req_2"), reply(CollectionMethodHook, ""),
+	})
+	if want := []bool{false, true, false, false}; !sameRepeats(got, want) {
+		t.Fatalf("marked = %v, want %v", got, want)
 	}
+}
+
+// turnReply is a Claude Code reply as its writer stamps it: the export's or the transcript's under
+// its request, or the Stop hook's under none.
+func turnReply(method, request, text string) Event {
+	e := actionEvent("claude_code", method, "agent.message", "s1")
+	e.GenAI = &GenAIInfo{Output: &GenAIOutputInfo{Messages: TextOutputMessages(text)}}
+	if request != "" {
+		e.GenAI.Response = &GenAIResponseInfo{ID: request}
+	}
+	StampAction(&e)
+	return e
+}
+
+// The Stop hook reports the turn's last reply again, under no request, and usually before the
+// export flushes it, long before the transcript is synced. In either order it is one phase with
+// the reply its request names, joined by its text whatever white space each path joined blocks
+// with; a Stop reply that says something else is a phase of its own.
+func TestAStopReplyJoinsTheReplyItRepeats(t *testing.T) {
+	stop := turnReply(CollectionMethodHook, "", "All done. The build passes.")
+	export := turnReply(CollectionMethodOTLP, "req_1", "All done. The build passes.")
+	transcript := turnReply(CollectionMethodPoll, "req_1", "All done.\nThe build passes.")
+	for name, log := range map[string][]Event{
+		"stop first":   {stop, export, transcript},
+		"export first": {export, stop, transcript},
+		"stop last":    {export, transcript, stop},
+	} {
+		if phases := ProjectPhases(log); len(phases) != 1 || len(phases[0].Reports) != 3 {
+			t.Errorf("%s: %d phases, want the three reports in one", name, len(phases))
+		}
+	}
+	other := turnReply(CollectionMethodHook, "", "Something else.")
+	if phases := ProjectPhases([]Event{export, other}); len(phases) != 2 {
+		t.Errorf("a Stop reply with other text joined: %d phases, want 2", len(phases))
+	}
+	// The writer marks the later path's report whichever came first, so a forwarder sends one.
+	if got, want := screenEach(t, []Event{stop, export, transcript}), []bool{false, true, true}; !sameRepeats(got, want) {
+		t.Errorf("stop first: marked = %v, want %v", got, want)
+	}
+	if got, want := screenEach(t, []Event{export, stop}), []bool{false, true}; !sameRepeats(got, want) {
+		t.Errorf("export first: marked = %v, want %v", got, want)
+	}
+}
+
+// screenEach appends each event to a new log as a writer does (ScreenEndpointLine), a second apart,
+// and returns which it marked a repeat.
+func screenEach(t *testing.T, log []Event) []bool {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "runtime.jsonl")
 	var got []bool
 	for i, event := range log {
@@ -458,7 +509,5 @@ func TestScreenEndpointLineMarksAnotherPathsReplyRepeat(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if want := []bool{false, true, false, false}; !sameRepeats(got, want) {
-		t.Fatalf("marked = %v, want %v", got, want)
-	}
+	return got
 }
