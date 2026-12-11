@@ -17,7 +17,96 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Decides which subsystems a pull request touched so unrelated suites (e.g. TypeScript SDK,
+  # browser extension, Terraform, apt-repository, or every binary smoke on a docs-only PR) skip
+  # cleanly on PRs. Pushes to main always run every job unconditionally.
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      go: ${{ steps.detect.outputs.go }}
+      observe: ${{ steps.detect.outputs.observe }}
+      lens_e2e: ${{ steps.detect.outputs.lens_e2e }}
+      netproxy: ${{ steps.detect.outputs.netproxy }}
+      sandbox: ${{ steps.detect.outputs.sandbox }}
+      packaging_macos: ${{ steps.detect.outputs.packaging_macos }}
+      packaging_linux: ${{ steps.detect.outputs.packaging_linux }}
+      packaging_windows: ${{ steps.detect.outputs.packaging_windows }}
+      apt: ${{ steps.detect.outputs.apt }}
+      ts_sdk: ${{ steps.detect.outputs.ts_sdk }}
+      browser_ext: ${{ steps.detect.outputs.browser_ext }}
+      terraform: ${{ steps.detect.outputs.terraform }}
+    steps:
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - id: detect
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          all_true() {
+            for k in go observe lens_e2e netproxy sandbox packaging_macos packaging_linux packaging_windows apt ts_sdk browser_ext terraform; do
+              echo "$k=true" >> "$GITHUB_OUTPUT"
+            done
+          }
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            all_true
+            exit 0
+          fi
+          files="$(git diff --name-only "$BASE_SHA...$HEAD_SHA" 2>/dev/null || git diff --name-only "$BASE_SHA" "$HEAD_SHA" || true)"
+          if [ -z "$files" ]; then
+            all_true
+            exit 0
+          fi
+          # Workflow or shared action changes run everything.
+          # Here-strings, not pipes: under pipefail an early grep -q exit can SIGPIPE printf
+          # and turn a match into a failure.
+          if grep -qE '^(\.github/workflows/ci\.yml|\.github/actions/)' <<<"$files"; then
+            all_true
+            exit 0
+          fi
+          match() {
+            if grep -qE "$1" <<<"$files"; then echo "true"; else echo "false"; fi
+          }
+          # Only two docs pages are pinned by Go tests: docs/platforms/linux.mdx (release signing
+          # fingerprint) and docs/detections/yaml-schema.mdx (field spec table). Every other docs/
+          # change skips all Go, packaging, browser and SDK suites on pull requests.
+          go=$(match '^(cli/|pkg/|collector-builder/|plugins/|rules/|spec/|agent-skills/|packaging/(vector|macos|windows)/|packaging/linux/[^/]+$|docs/platforms/linux\.mdx$|package\.json$|\.(claude|cursor)-plugin/)')
+          observe=$(match '^(pkg/asymptoteobserve/|rules/|spec/threat-rules/|spec/lenses/|docs/detections/yaml-schema\.mdx$)')
+          lens_e2e=$(match '^(cli/beacon/|cli/beacon-hooks/|pkg/asymptoteobserve/|rules/|spec/lenses/|spec/threat-rules/)')
+          netproxy=$(match '^(netproxy/|pkg/asymptoteobserve/)')
+          # beacon-sandbox also runs gofmt over every tracked *.go file.
+          sandbox=$(match '^(beacon-sandbox/|pkg/asymptoteobserve/)|\.go$')
+          packaging_macos=$(match '^(cli/|pkg/|collector-builder/|netproxy/|plugins/|rules/|packaging/(macos|vector|test-install-settings-parity\.py))')
+          packaging_linux=$(match '^(cli/|pkg/|collector-builder/|plugins/|rules/|packaging/(linux/(smoke|[^/]+$)|vector|test-install-settings-parity\.py))')
+          packaging_windows=$(match '^(cli/|pkg/|collector-builder/|netproxy/|plugins/|rules/|packaging/(windows|vector|test-install-settings-parity\.py))')
+          apt=$(match '^packaging/linux/apt/')
+          ts_sdk=$(match '^packages/asymptote-sdk-js/')
+          browser_ext=$(match '^browser-extension/')
+          terraform=$(match '^terraform/')
+          {
+            echo "go=$go"
+            echo "observe=$observe"
+            echo "lens_e2e=$lens_e2e"
+            echo "netproxy=$netproxy"
+            echo "sandbox=$sandbox"
+            echo "packaging_macos=$packaging_macos"
+            echo "packaging_linux=$packaging_linux"
+            echo "packaging_windows=$packaging_windows"
+            echo "apt=$apt"
+            echo "ts_sdk=$ts_sdk"
+            echo "browser_ext=$browser_ext"
+            echo "terraform=$terraform"
+          } >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+
   typescript-sdk:
+    needs: changes
+    if: needs.changes.outputs.ts_sdk == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -59,6 +148,8 @@ jobs:
   # relies on what the runner image ships (Edge, and Chromium's system libraries alongside Chrome)
   # instead of installing them from Ubuntu's mirrors, so the image has to be a known one.
   browser-extension:
+    needs: changes
+    if: needs.changes.outputs.browser_ext == 'true'
     runs-on: ubuntu-26.04
     # The e2e launches a persistent Chromium context against a local HTTPS replay
     # server. A wedged browser is a plausible failure mode, so bound it rather
@@ -204,6 +295,8 @@ jobs:
   # device-management check, and the runner's passwordless sudo writes it.
   # Pinned to 26.04 for the reason browser-extension is.
   browser-extension-policy:
+    needs: changes
+    if: needs.changes.outputs.browser_ext == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     strategy:
@@ -258,7 +351,28 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
+  # Runs the full pkg/asymptoteobserve + threat-rules conformance, reference-equivalence, cost-bound,
+  # and redaction-linearity suites once in parallel on Linux. The platform jobs (go-test, linux-test,
+  # windows-test) run pkg/asymptoteobserve with -short so they still exercise every OS-dependent
+  # package (localingest, peercred, runtimelog, filelock) without repeating 3.5 min of pure-CPU
+  # CEL/regexp sweeps three times sequentially on the critical path.
+  observe-threatrules:
+    needs: changes
+    if: needs.changes.outputs.observe == 'true' || needs.changes.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: ./.github/actions/setup-go
+        with:
+          modules: |
+            pkg/asymptoteobserve
+      - name: Test observe SDK and full threat-rules conformance
+        working-directory: pkg/asymptoteobserve
+        run: go test ./...
+
   go-test:
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -300,10 +414,14 @@ jobs:
         # The tests that install or run hooks need the real binary for this runner
         # (InstallFactory requires one), so build it before testing.
         run: make build-hooks-current
-      - name: Test CLI
+      # Run endpoint packages under -race and every other CLI package once without -race so
+      # heavy endpoint packages (dashboard, detect, collector) are not executed twice serially.
+      - name: Test CLI (non-endpoint packages)
         working-directory: cli/beacon
-        run: go test ./...
-      - name: Test CLI race-sensitive packages
+        run: |
+          pkgs=$(go list ./... | grep -Ev '/internal/endpoint(/|$)' || true)
+          if [ -n "$pkgs" ]; then go test $pkgs; fi
+      - name: Test CLI endpoint packages with the race detector
         working-directory: cli/beacon
         run: go test -race ./internal/endpoint/...
       - name: Test hooks
@@ -312,9 +430,12 @@ jobs:
       - name: Test collector exporter
         working-directory: collector-builder/exporter/beaconjsonexporter
         run: go test ./...
-      - name: Test observe SDK + threat-rules conformance
+      # Pure-CPU corpus equivalence/cost-bound/256 KiB redaction sweeps run in full in
+      # observe-threatrules; -short here still runs every OS-specific package (peercred,
+      # localingest, runtimelog, filelock, concepts, shellcmd, threatrules core).
+      - name: Test observe SDK (macOS)
         working-directory: pkg/asymptoteobserve
-        run: go test ./...
+        run: go test -short ./...
       - name: Public CLI command tree smoke test
         working-directory: cli/beacon
         run: |
@@ -344,6 +465,8 @@ jobs:
           done
 
   beacon-sandbox:
+    needs: changes
+    if: needs.changes.outputs.sandbox == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -379,6 +502,8 @@ jobs:
           go test ./...
 
   netproxy:
+    needs: changes
+    if: needs.changes.outputs.netproxy == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -406,6 +531,8 @@ jobs:
           go test -race ./...
 
   terraform:
+    needs: changes
+    if: needs.changes.outputs.terraform == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -436,6 +563,8 @@ jobs:
           done
 
   cross-build:
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -516,7 +645,7 @@ jobs:
       run:
         working-directory: gateway
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: ./.github/actions/setup-go
         with:
           go-version-file: gateway/go.mod
@@ -546,6 +675,8 @@ jobs:
   # refused, and a lens that throws, stalls or navigates must give way to the full session.
   # Pinned to 26.04 for the reason browser-extension is.
   lens-e2e:
+    needs: changes
+    if: needs.changes.outputs.lens_e2e == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 20
     defaults:
@@ -569,9 +700,21 @@ jobs:
         run: make build-hooks-current
       - name: Install test dependencies
         run: npm ci
+      - name: Resolve Playwright version
+        id: pw
+        run: echo "version=$(node -p "require('@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+      # Share the Playwright Chromium cache key with browser-extension so lens-e2e reuses the
+      # cached browser instead of downloading ~160 MB on every run.
+      - name: Cache Playwright browsers
+        id: pw-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-ubuntu-26.04-${{ steps.pw.outputs.version }}
       # Chromium only, from Playwright's CDN. No `--with-deps`: the runner image carries Chromium's
       # system libraries, and the apt run against Ubuntu's mirrors failed this job in an outage.
       - name: Install Chromium
+        if: steps.pw-cache.outputs.cache-hit != 'true'
         run: npx playwright install chromium
       - name: Run lens sandbox e2e
         run: npx playwright test
@@ -587,6 +730,8 @@ jobs:
           retention-days: 14
 
   linux-test:
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -602,17 +747,28 @@ jobs:
       - name: Build platform-matched hooks binary
         working-directory: cli/beacon
         run: make build-hooks-current
-      - name: Test beacon CLI on Linux
+      # Run endpoint packages under -race and every other CLI package once without -race so
+      # heavy endpoint packages (dashboard, detect, collector) are not executed twice serially.
+      - name: Test beacon CLI on Linux (non-endpoint packages)
         working-directory: cli/beacon
-        run: go test ./...
+        run: |
+          pkgs=$(go list ./... | grep -Ev '/internal/endpoint(/|$)' || true)
+          if [ -n "$pkgs" ]; then go test $pkgs; fi
       - name: Test endpoint packages with the race detector
         working-directory: cli/beacon
         run: go test -race ./internal/endpoint/...
       # The Sentinel forwarder's config run by the Vector the packages ship, against a mock of
       # Entra ID and the Logs Ingestion API: retried 403s, a rotation, a restart, the log copy.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: linux-vector-cache
+        with:
+          path: ${{ runner.temp }}/vector
+          key: linux-amd64-vector-${{ hashFiles('packaging/linux/fetch-vector.sh', 'packaging/vector/*') }}
       - name: Run the Sentinel forwarder against real Vector
         run: |
-          sh packaging/linux/fetch-vector.sh "$RUNNER_TEMP/vector" amd64
+          if [ ! -x "$RUNNER_TEMP/vector/linux_amd64/beacon-vector" ]; then
+            sh packaging/linux/fetch-vector.sh "$RUNNER_TEMP/vector" amd64
+          fi
           cd cli/beacon
           BEACON_TEST_VECTOR_BIN="$RUNNER_TEMP/vector/linux_amd64/beacon-vector" \
             go test -count=1 -run TestForwarderConfigDeliversThroughRealVector -v ./internal/endpoint/sentinel/
@@ -622,15 +778,18 @@ jobs:
       - name: Test collector exporter on Linux
         working-directory: collector-builder/exporter/beaconjsonexporter
         run: go test ./...
-      - name: Test observe SDK and threat rules on Linux
+      # Full pure-CPU threat-rules sweeps run in parallel in observe-threatrules.
+      - name: Test observe SDK on Linux
         working-directory: pkg/asymptoteobserve
-        run: go test ./...
+        run: go test -short ./...
 
   # Runs the unit suites on a real Windows runner. The cross-build matrix proves the code compiles
   # for windows/amd64; this proves the per-OS implementations behave -- file locking through
   # LockFileEx, file identity through GetFileInformationByHandle, and process liveness through
   # OpenProcess, none of which a cross-compile exercises at all.
   windows-test:
+    needs: changes
+    if: needs.changes.outputs.go == 'true'
     runs-on: windows-2025
     # Bounded because a hang here is a plausible failure mode rather than a hypothetical: a pipe
     # deadlock in a test helper held this job for the full 10-minute Go test timeout, and without a
@@ -660,6 +819,8 @@ jobs:
           "GOCACHE=$(Join-Path $env:RUNNER_TEMP go-build)" >> $env:GITHUB_ENV
       - uses: ./.github/actions/setup-go
         with:
+          # windows-test runs with -count=1 (never reading Go's test cache); keeping its build
+          # cache bounded keeps total repo cache well below the 10 GB eviction cliff.
           modules: |
             cli/beacon
             cli/beacon-hooks
@@ -721,10 +882,18 @@ jobs:
             ./internal/endpoint/service/...
       # The same real-Vector run as on Linux. The mock's CA goes into LocalMachine\Root, which is
       # where Vector's token client looks on Windows; the test removes it again.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: win-test-vector-cache
+        with:
+          path: ${{ runner.temp }}\vector
+          key: windows-vector-${{ hashFiles('packaging/windows/fetch-vector.ps1', 'packaging/vector/*') }}
       - name: Run the Sentinel forwarder against real Vector
         run: |
-          $vector = pwsh -NoProfile -File packaging\windows\fetch-vector.ps1 -OutDir "$env:RUNNER_TEMP\vector" | Select-Object -Last 1
-          if ($LASTEXITCODE -ne 0) { throw "fetch-vector.ps1 failed" }
+          $vector = Join-Path $env:RUNNER_TEMP 'vector\vector.exe'
+          if (-not (Test-Path -LiteralPath $vector)) {
+            $vector = pwsh -NoProfile -File packaging\windows\fetch-vector.ps1 -OutDir "$env:RUNNER_TEMP\vector" | Select-Object -Last 1
+            if ($LASTEXITCODE -ne 0) { throw "fetch-vector.ps1 failed" }
+          }
           Set-Location cli\beacon
           $env:BEACON_TEST_VECTOR_BIN = $vector
           $env:BEACON_TEST_SENTINEL_TRUST_STORE = '1'
@@ -736,9 +905,12 @@ jobs:
       - name: Test collector exporter on Windows
         working-directory: collector-builder/exporter/beaconjsonexporter
         run: go test -count=1 ./...
-      - name: Test observe SDK and threat rules on Windows
+      # Full pure-CPU threat-rules sweeps run in parallel in observe-threatrules; -short still
+      # runs every Windows-specific package (localingest named pipe, peercred TCP table, filelock,
+      # runtimelog, concepts, shellcmd, core threatrules).
+      - name: Test observe SDK on Windows
         working-directory: pkg/asymptoteobserve
-        run: go test -count=1 ./...
+        run: go test -short -count=1 ./...
       # Runs the generated-PowerShell parse test, which skips on a machine without pwsh.
       - name: Test the sandbox harness on Windows
         working-directory: beacon-sandbox
@@ -749,6 +921,8 @@ jobs:
   # PID 1, which only a privileged container provides -- the GitHub runner's own systemd is not
   # ours to install units into.
   linux-systemd-smoke:
+    needs: changes
+    if: needs.changes.outputs.packaging_linux == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -798,6 +972,8 @@ jobs:
   # package alone yields a running system-mode endpoint. smoke-systemd covers the service backend;
   # this covers the package postinstall doing it for the user, which is what they actually do.
   linux-package-smoke:
+    needs: changes
+    if: needs.changes.outputs.packaging_linux == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -903,6 +1079,8 @@ jobs:
   # older versions installable and that a replaced package, a tampered index and the wrong key are
   # refused, all through a real apt-get running as an ordinary user.
   apt-repository:
+    needs: changes
+    if: needs.changes.outputs.apt == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -915,6 +1093,8 @@ jobs:
         run: sh packaging/linux/apt/test-apt-repo.sh
 
   package-smoke:
+    needs: changes
+    if: needs.changes.outputs.packaging_macos == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -953,6 +1133,8 @@ jobs:
   #
   # The mirror of linux-package-smoke, which installs the .deb and checks the endpoint came up.
   windows-package-smoke:
+    needs: changes
+    if: needs.changes.outputs.packaging_windows == 'true'
     runs-on: windows-2025
     # Bounded for the same reason windows-test is: a wedged msiexec would otherwise hold a runner for
     # the GitHub default of six hours. A healthy run takes about five minutes; the bound leaves room
@@ -963,6 +1145,11 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Keep temporary files and the Go build cache on D: (same win measured on windows-test #1160).
+      - name: Keep temporary files and the Go build cache on D
+        run: |
+          foreach ($name in 'TEMP', 'TMP', 'GOTMPDIR') { "$name=$env:RUNNER_TEMP" >> $env:GITHUB_ENV }
+          "GOCACHE=$(Join-Path $env:RUNNER_TEMP go-build)" >> $env:GITHUB_ENV
       - uses: ./.github/actions/setup-go
         with:
           # The exporter is listed because builder.yaml compiles it into the
@@ -1021,9 +1208,17 @@ jobs:
           Copy-Item $produced beacon-otelcol.exe
 
       # The same pinned build the release ships, checked against packaging/vector/ before it is used.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: win-vector-cache
+        with:
+          path: ${{ runner.temp }}\vector
+          key: windows-vector-${{ hashFiles('packaging/windows/fetch-vector.ps1', 'packaging/vector/*') }}
       - name: Fetch Vector
         run: |
-          $vector = pwsh -NoProfile -File packaging\windows\fetch-vector.ps1 -OutDir "$env:RUNNER_TEMP\vector" | Select-Object -Last 1
+          $vector = Join-Path $env:RUNNER_TEMP 'vector\vector.exe'
+          if (-not (Test-Path -LiteralPath $vector)) {
+            $vector = pwsh -NoProfile -File packaging\windows\fetch-vector.ps1 -OutDir "$env:RUNNER_TEMP\vector" | Select-Object -Last 1
+          }
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $vector)) { throw "fetch-vector.ps1 staged no vector.exe" }
           "VECTOR_EXE=$vector" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
@@ -1033,15 +1228,34 @@ jobs:
           # from a first install, and on Windows it is the harder one: MSI cannot replace a file that a
           # running service holds open, so an upgrade that does not stop the endpoint first either
           # fails, defers to a reboot, or silently keeps the old collector.
+          # Pre-install WiX once so both MSI builds can run concurrently without racing dotnet tool install.
+          if (-not (Get-Command wix -ErrorAction SilentlyContinue)) {
+            & dotnet tool install --global wix --version 5.0.2
+            if ($LASTEXITCODE -ne 0) { throw "installing WiX failed with exit code $LASTEXITCODE" }
+            $env:PATH = "$env:PATH;$env:USERPROFILE\.dotnet\tools"
+          }
+          $jobs = foreach ($version in @('0.0.1', '0.0.2')) {
+            Start-ThreadJob -ScriptBlock {
+              param($root, $ver, $vec, $ws, $pathEnv)
+              $ErrorActionPreference = 'Stop'
+              $env:PATH = $pathEnv
+              Set-Location $root
+              pwsh -NoProfile -File packaging\windows\build-msi.ps1 `
+                -Version $ver `
+                -BeaconExe cli\beacon\beacon.exe `
+                -HooksExe cli\beacon-hooks\beacon-hooks.exe `
+                -CollectorExe collector-builder\beacon-otelcol.exe `
+                -VectorExe $vec `
+                -NetdExe netproxy\beacon-netd.exe `
+                -OutFile "$ws\Beacon-$ver.msi"
+              if ($LASTEXITCODE -ne 0) { throw "build-msi.ps1 failed for $ver (exit $LASTEXITCODE)" }
+            } -ArgumentList (Get-Location).Path, $version, $env:VECTOR_EXE, $env:GITHUB_WORKSPACE, $env:PATH
+          }
+          $jobs | Wait-Job | Receive-Job
+          $failed = @($jobs | Where-Object { $_.State -ne 'Completed' })
+          $jobs | Remove-Job -Force
+          if ($failed.Count -gt 0) { throw "MSI build job failed" }
           foreach ($version in @('0.0.1', '0.0.2')) {
-            pwsh -NoProfile -File packaging\windows\build-msi.ps1 `
-              -Version $version `
-              -BeaconExe cli\beacon\beacon.exe `
-              -HooksExe cli\beacon-hooks\beacon-hooks.exe `
-              -CollectorExe collector-builder\beacon-otelcol.exe `
-              -VectorExe $env:VECTOR_EXE `
-              -NetdExe netproxy\beacon-netd.exe `
-              -OutFile "$env:GITHUB_WORKSPACE\Beacon-$version.msi"
             if (-not (Test-Path -LiteralPath "$env:GITHUB_WORKSPACE\Beacon-$version.msi")) {
               throw "no MSI was produced for $version"
             }
@@ -1398,3 +1612,45 @@ jobs:
             ${{ github.workspace }}/uninstall.log
             ${{ github.workspace }}/package-logs/
           if-no-files-found: ignore
+
+  # Single aggregator job so branch protection can require one stable check even when path filters
+  # skip unrelated subsystem jobs on a pull request.
+  ci-gate:
+    if: always()
+    needs:
+      - changes
+      - observe-threatrules
+      - go-test
+      - linux-test
+      - windows-test
+      - lens-e2e
+      - netproxy
+      - gateway
+      - beacon-sandbox
+      - cross-build
+      - package-smoke
+      - linux-systemd-smoke
+      - linux-package-smoke
+      - windows-package-smoke
+      - apt-repository
+      - typescript-sdk
+      - browser-extension
+      - browser-extension-policy
+      - terraform
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify every non-skipped job succeeded
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          bad = {k: v["result"] for k, v in needs.items() if v["result"] not in ("success", "skipped")}
+          for k, v in sorted(needs.items()):
+              res = v["result"]
+              print(f"{k:28s}: {res}")
+          if bad:
+              print("FAILED:", bad, file=sys.stderr)
+              sys.exit(1)
+          PY
