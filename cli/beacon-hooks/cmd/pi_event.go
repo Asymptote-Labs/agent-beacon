@@ -41,38 +41,47 @@ func runPiEvent(cmd *cobra.Command, args []string) {
 // envelope that did not parse, a log that cannot be written, a log that is not configured and an
 // event type this build does not map all end the same way.
 func runPiFamilyEvent(runtime piFamily) {
+	outputJSON(map[string]interface{}{"recorded": recordRuntimeEnvelope(runtime.platform, runtime.endpointEvents)})
+}
+
+// recordRuntimeEnvelope is the body of every command named for its runtime (pi-event, cline-event,
+// opencode-event, ...): the runtime's extension or plugin spawns it and writes one JSON envelope to
+// its stdin. It writes the events the envelope justifies under platform's name and returns how many
+// reached the log, a duplicate the log already holds included; an envelope that did not parse
+// writes none.
+func recordRuntimeEnvelope(platform string, events func(input map[string]interface{}, sessionID string) []normalizedEvent) int {
 	input, err := readStdinJSON()
 	if err != nil {
-		outputJSON(map[string]interface{}{"recorded": 0})
-		return
+		return 0
 	}
-	sessionID := resolveSessionID(input, runtime.platform)
-	logger := newHookLogger(runtime.platform+"-event", runtime.platform, sessionID)
+	sessionID := resolveSessionID(input, platform)
+	logger := newHookLogger(platform+"-event", platform, sessionID)
 	recorded := 0
-	for _, event := range runtime.endpointEvents(input, sessionID) {
-		if event.action == "" {
-			continue
-		}
+	for _, event := range envelopeEvents(platform, events, input, sessionID) {
 		if logger.EndpointEvent(event.action, event.category, event.severity, event.message, event.fields) == nil && logging.EndpointLogConfigured() {
 			recorded++
 		}
 	}
-	outputJSON(map[string]interface{}{"recorded": recorded})
+	return recorded
 }
 
-// supportedPiEventTypes lists every Pi event type this mapper handles.
-//
-// These strings are the contract between the managed extension's subscription list and the mapper.
-// A typo on either side produces no telemetry rather than an error, so both sides pin the list and
-// a test asserts each entry still maps to an event.
-func supportedPiEventTypes() []string {
-	return []string{
-		"session_start",
-		"session_shutdown",
-		"input",
-		"tool_call",
-		"tool_result",
-		"user_bash",
-		"message_end",
+// envelopeEvents is what one envelope of platform's writes: the events its mapper returns, each
+// through the same enrichment step a command-per-hook event takes (enrichHookFields), named for
+// platform rather than for the --platform flag. A runtime's mapper reads what is particular to its
+// payloads and nothing the step already reads for every runtime. An event with no action is
+// dropped.
+func envelopeEvents(platform string, events func(input map[string]interface{}, sessionID string) []normalizedEvent, input map[string]interface{}, sessionID string) []normalizedEvent {
+	mapped := events(input, sessionID)
+	out := mapped[:0]
+	for _, event := range mapped {
+		if event.action == "" {
+			continue
+		}
+		if event.fields == nil {
+			event.fields = map[string]interface{}{}
+		}
+		enrichHookFields(event.fields, input, platform, "")
+		out = append(out, event)
 	}
+	return out
 }

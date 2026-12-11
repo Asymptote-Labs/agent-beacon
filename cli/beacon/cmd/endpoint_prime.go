@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/lifecycle"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/piformat"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/primesession"
 	"github.com/spf13/cobra"
 )
@@ -79,7 +80,7 @@ func runEndpointPrimeSync(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	userMode := endpointUserMode()
-	opts := primesession.CollectOptions{
+	opts := piformat.CollectOptions{
 		RotateBytes:  endpointPrimeOpts.rotateBytes,
 		SessionsDir:  endpointPrimeOpts.sessionsDir,
 		ArtifactsDir: endpointPrimeOpts.artifactsDir,
@@ -100,7 +101,7 @@ func runEndpointPrimeSync(cmd *cobra.Command, args []string) error {
 	if endpointPrimeOpts.watch && !endpointPrimeOpts.print {
 		return watchPrime(ctx, cmd, opts)
 	}
-	summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, endpointSweepLockWait, primesession.CollectOnce, opts)
+	summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, endpointSweepLockWait, primesession.Runtime.CollectOnce, opts)
 	if sweepDidNotRun(err) {
 		return err
 	}
@@ -108,13 +109,13 @@ func runEndpointPrimeSync(cmd *cobra.Command, args []string) error {
 	return err
 }
 
-func watchPrime(ctx context.Context, cmd *cobra.Command, opts primesession.CollectOptions) error {
+func watchPrime(ctx context.Context, cmd *cobra.Command, opts piformat.CollectOptions) error {
 	interval := endpointPrimeOpts.interval
 	if interval < 5*time.Second {
 		interval = 5 * time.Second
 	}
 	for {
-		summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, 0, primesession.CollectOnce, opts)
+		summary, err := collectUnderSweepLock(opts.Write, opts.UserMode, 0, primesession.Runtime.CollectOnce, opts)
 		if err != nil {
 			fmt.Fprintf(cmd.ErrOrStderr(), "Prime Agent sync error: %v\n", err)
 		}
@@ -127,7 +128,7 @@ func watchPrime(ctx context.Context, cmd *cobra.Command, opts primesession.Colle
 	}
 }
 
-func reportPrimeSweep(cmd *cobra.Command, summary primesession.Summary) {
+func reportPrimeSweep(cmd *cobra.Command, summary piformat.Summary) {
 	if endpointPrimeOpts.print {
 		return
 	}
@@ -163,12 +164,12 @@ type primeStatusReport struct {
 }
 
 func runEndpointPrimeStatus(cmd *cobra.Command, args []string) error {
-	store, err := primesession.NewStore(endpointPrimeOpts.sessionsDir, endpointPrimeOpts.artifactsDir)
+	store, err := primesession.Runtime.NewStore(endpointPrimeOpts.sessionsDir, endpointPrimeOpts.artifactsDir)
 	if err != nil {
 		return err
 	}
 	statePath := resolvePrimeStatePath(endpointPrimeOpts.statePath, endpointUserMode())
-	state, err := primesession.LoadState(statePath)
+	state, err := primesession.Runtime.LoadState(statePath)
 	if err != nil {
 		return err
 	}
@@ -184,12 +185,12 @@ func runEndpointPrimeStatus(cmd *cobra.Command, args []string) error {
 		Sessions:     make([]primeSessionStatus, 0, len(refs)),
 	}
 	for _, ref := range refs {
-		cursor := state.Files[primeStatusKey(ref.Path)]
+		cursor := state.Files[piformat.StateKey(ref.Path)]
 		status := primeSessionStatus{
 			SessionID:  ref.ID,
 			SourcePath: ref.Path,
 			Kind:       ref.Kind,
-			Workspace:  stringFromMap(ref.Header, "cwd"),
+			Workspace:  ref.Workspace,
 			SizeBytes:  ref.SizeBytes,
 		}
 		if ref.ModTimeMS > 0 {
@@ -231,20 +232,5 @@ func resolvePrimeStatePath(override string, userMode bool) string {
 			return filepath.Join(dir, "prime-state.json")
 		}
 	}
-	return primesession.DefaultStatePath()
-}
-
-func primeStatusKey(path string) string {
-	if abs, err := filepath.Abs(path); err == nil {
-		return abs
-	}
-	return path
-}
-
-func stringFromMap(values map[string]interface{}, key string) string {
-	if values == nil {
-		return ""
-	}
-	value, _ := values[key].(string)
-	return value
+	return primesession.Runtime.DefaultStatePath()
 }

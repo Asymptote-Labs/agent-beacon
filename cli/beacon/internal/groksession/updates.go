@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
@@ -89,7 +90,7 @@ func buildUpdateItems(updates []Update, settled bool) (items []updateItem, held 
 			pending = body.PromptID
 			continue
 		}
-		if id := firstNonEmpty(u.Params.Meta.PromptID, body.PromptID); id != "" && turn > 0 && promptOf[turn] == "" {
+		if id := asymptoteobserve.FirstNonEmpty(u.Params.Meta.PromptID, body.PromptID); id != "" && turn > 0 && promptOf[turn] == "" {
 			promptOf[turn] = id
 		}
 		if body.Meta.ModelID != "" && modelOf[turn] == "" {
@@ -137,7 +138,7 @@ func (m *mapper) consumeUpdate(item updateItem) {
 	if !item.at.IsZero() {
 		ts = item.at.UTC().Format(time.RFC3339Nano)
 	}
-	model := firstNonEmpty(item.model, m.summary().CurrentModelID)
+	model := asymptoteobserve.FirstNonEmpty(item.model, m.summary().CurrentModelID)
 	switch item.kind {
 	case "user_message_chunk":
 		text := strings.TrimSpace(item.text)
@@ -178,7 +179,7 @@ func (m *mapper) consumeUpdate(item updateItem) {
 	case "tool_call":
 		// rawInput is the model's arguments; the tool_call_update lines that follow restate them in
 		// Grok's own shape ({"variant":"Bash",...}), so the call keeps these.
-		call := ToolCall{ID: item.body.ToolCallID, Name: firstNonEmpty(item.body.Meta.Tool.Name, item.body.Title), Arguments: item.body.RawInput}
+		call := ToolCall{ID: item.body.ToolCallID, Name: asymptoteobserve.FirstNonEmpty(item.body.Meta.Tool.Name, item.body.Title), Arguments: item.body.RawInput}
 		m.toolByID[call.ID] = call
 		ev := m.toolCallEvent(ts, call)
 		ev.Model = model
@@ -233,7 +234,7 @@ func (m *mapper) consumeToolUpdate(ts string, item updateItem) {
 	id := item.body.ToolCallID
 	call, ok := m.toolByID[id]
 	if !ok {
-		call = ToolCall{ID: id, Name: firstNonEmpty(item.body.Meta.Tool.Name, item.body.Title)}
+		call = ToolCall{ID: id, Name: asymptoteobserve.FirstNonEmpty(item.body.Meta.Tool.Name, item.body.Title)}
 	}
 	output := acpText(item.body.Content)
 	if log := m.data.TerminalLogs[id]; log != "" {
@@ -270,7 +271,7 @@ func (m *mapper) appendUpdate(ev schema.Event, item updateItem) {
 // token usage it has written: its prompt id, or failing that the time the line was written. Both
 // survive a rewrite of updates.jsonl that keeps the line, where its position does not.
 func turnKey(item updateItem) string {
-	if id := firstNonEmpty(item.body.PromptID, item.promptID); id != "" {
+	if id := asymptoteobserve.FirstNonEmpty(item.body.PromptID, item.promptID); id != "" {
 		return id
 	}
 	if !item.at.IsZero() {
@@ -462,7 +463,7 @@ func (m *mapper) updatesEventID(ev schema.Event, line int) string {
 		m.updatesLine, m.updatesOrdinal = line, 0
 	}
 	m.updatesOrdinal++
-	return grokEventID(m.updatesRewriteKey(fmt.Sprintf("%s:%s:updates:%d:%d:%s", m.data.Ref.ID, m.data.Ref.SourcePath, line, m.updatesOrdinal, ev.Event.Action)))
+	return grokEventID(m.updatesRewriteKey(sessionsync.EventCoordinate(m.data.Ref.ID, line, "updates:"+strconv.Itoa(m.updatesOrdinal)+":"+ev.Event.Action)))
 }
 
 // updatesRewriteKey is rewriteKey for updates.jsonl: once the file has been rewritten, the count

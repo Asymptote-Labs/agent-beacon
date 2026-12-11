@@ -35,7 +35,7 @@ type Expect struct {
 	// MinCount defaults to 1.
 	MinCount int `yaml:"min_count,omitempty"`
 	// MaxCount, when set, caps how many matching reports may be counted. Counting skips a line
-	// that repeats another capture path's report of the same phase of a call (obs.RepeatFilter),
+	// that repeats another capture path's report of the same phase of a call (obs.PhaseProjector),
 	// so max_count: 1 on a call every path reported asserts that readers see it once.
 	MaxCount int `yaml:"max_count,omitempty"`
 	// Methods requires a matching line from each of these capture paths

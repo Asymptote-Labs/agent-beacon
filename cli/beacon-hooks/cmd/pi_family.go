@@ -1,8 +1,6 @@
 package cmd
 
 import (
-	"encoding/json"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -156,7 +154,6 @@ func (f piFamily) endpointEvents(input map[string]interface{}, sessionID string)
 		call := piToolCallOf(input)
 		mergeMap(fields, f.toolFields(call, input, false))
 		f.applyPythonMarker(fields, call.name)
-		applyToolCallID(fields, input)
 		return f.one("tool.invoked", "tool", "info", "tool invoked", fields)
 
 	case "tool_result":
@@ -201,15 +198,16 @@ func (f piFamily) endpointEvents(input map[string]interface{}, sessionID string)
 		return f.one("command.executed", "command", "info", "user Python executed", fields)
 
 	case "tool_approval_requested":
-		return f.approvalEvents(input, fields, "approval.requested", "requested", "approval requested")
+		return f.approvalEvents(input, fields, asymptoteobserve.ApprovalDecisionRequested, "approval requested")
 
 	case "tool_approval_resolved":
 		// The runtime states the outcome as a boolean rather than as a word, so there is no
-		// unknown case to fall back to: an event that reached here had a decision made on it.
+		// unknown case to fall back to: an event that reached here had a decision made on it. It
+		// has no word of its own, so the decision is Beacon's allow or deny.
 		if approved, _ := input["approved"].(bool); approved {
-			return f.approvalEvents(input, fields, "approval.allowed", "approve", "approval allowed")
+			return f.approvalEvents(input, fields, asymptoteobserve.ApprovalDecisionAllow, "approval allowed")
 		}
-		return f.approvalEvents(input, fields, "approval.denied", "deny", "approval denied")
+		return f.approvalEvents(input, fields, asymptoteobserve.ApprovalDecisionDeny, "approval denied")
 
 	case "message_end":
 		return f.messageEndEvents(input, fields)
@@ -237,20 +235,16 @@ func (f piFamily) endpointEvents(input map[string]interface{}, sessionID string)
 // event still records the decision, the tool name and the call id. The call id is the join back to
 // the tool.invoked that does carry the arguments, which is why it is promoted here as carefully as
 // on the tool events themselves.
-func (f piFamily) approvalEvents(input, fields map[string]interface{}, action, decision, messageSuffix string) []normalizedEvent {
+func (f piFamily) approvalEvents(input, fields map[string]interface{}, decision, messageSuffix string) []normalizedEvent {
 	if piToolName(input) != "" {
 		// toolFields resolves the command, file and MCP blocks from the decided call's arguments
 		// when the extension attached them, and yields just the tool name when it did not.
 		mergeMap(fields, f.toolFields(piToolCallOf(input), input, false))
 	}
 
-	approval := map[string]interface{}{"required": true, "decision": decision}
 	// The runtime's own words for why, when it gave any. Left absent rather than filled with a
 	// Beacon-authored sentence, so a reader can tell an operator's reason from a default.
-	if reason := getFirstStr(input, "reason"); reason != "" {
-		approval["reason"] = reason
-	}
-	fields["approval"] = approval
+	action := setApproval(fields, decision, getFirstStr(input, "reason"))
 
 	// Which approval policy the session was running under. "yolo" means the operator turned the
 	// prompts off, which is the single most load-bearing fact about any approval row: it is the
@@ -259,7 +253,6 @@ func (f piFamily) approvalEvents(input, fields map[string]interface{}, action, d
 		fields["raw"] = mergeNested(fields["raw"], map[string]interface{}{f.rawKey("approval_mode"): mode})
 	}
 
-	applyToolCallID(fields, input)
 	return f.one(action, "approval", "info", messageSuffix, fields)
 }
 
@@ -279,11 +272,7 @@ func (f piFamily) one(action, category, severity, messageSuffix string, values m
 
 func (f piFamily) baseFields(input map[string]interface{}, sessionID string) map[string]interface{} {
 	fields := sessionFieldsForPlatform(sessionID, input, f.platform)
-	applyWorkspaceFieldsForPlatform(fields, input, "", f.platform)
 	fields["raw"] = map[string]interface{}{f.platform: input}
-	if model := getFirstStr(input, "model"); model != "" {
-		fields["model"] = model
-	}
 	return fields
 }
 
@@ -322,7 +311,7 @@ func piToolInput(input map[string]interface{}) map[string]interface{} {
 //
 // It is usually just the payload's own toolName, input and details. The exception is a call routed
 // through Oh My Pi's tool-device transport, which reaches the tool by writing to an `xd://` URI;
-// see ompDeviceCall.
+// see asymptoteobserve.OMPDeviceCall.
 type piToolCall struct {
 	name    string
 	args    map[string]interface{}
@@ -332,155 +321,10 @@ type piToolCall struct {
 // piToolCallOf reads the tool call a tool_call, tool_result or approval payload describes.
 func piToolCallOf(input map[string]interface{}) piToolCall {
 	call := piToolCall{name: piToolName(input), args: piToolInput(input), details: firstMap(input, "details")}
-	if device, ok := ompDeviceCall(call); ok {
-		return device
+	if device, ok := asymptoteobserve.OMPDeviceCall(call.name, call.args, call.details); ok {
+		return piToolCall{name: device.Name, args: device.Args, details: device.Details}
 	}
 	return call
-}
-
-// ompDeviceScheme is the URI scheme through which Oh My Pi's read and write tools reach a tool
-// device: `read xd://<tool>` returns the tool's documentation, and `write xd://<tool>` with a JSON
-// payload calls it.
-const ompDeviceScheme = "xd://"
-
-// ompDeviceHelpContent matches a device write that asks for documentation rather than making a
-// call: an empty payload, `?`, or `help`. It mirrors HELP_CONTENT_RE in Oh My Pi's tools/xdev.ts,
-// which is how the runtime itself tells the two apart before anything has run.
-var ompDeviceHelpContent = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`(?i)^\s*(\?|help)?\s*$`) })
-
-// ompDeviceCall resolves a write to `xd://<tool>` into the call of <tool> it carries.
-//
-// Oh My Pi exposes MCP tools and its optional built-in tools as devices rather than as top-level
-// tools, so the model calls one by writing its arguments to the device's URI. Nothing is written
-// anywhere: the write tool is the transport, and the device is the tool that ran. Recording the
-// write as itself would put a file.created for `xd://mcp__…` in the log, and would name the call
-// `write` -- a different tool from the one every other runtime records when its agent calls the same
-// MCP server. So the call is recorded as the device: its name, the arguments it was given, and the
-// details it reported, which the runtime nests under `details.xdev`.
-//
-// The runtime also reports most device calls a second time from inside the dispatch, as the
-// device's own tool_call and tool_result under the same toolCallId. The Oh My Pi plugin forwards
-// only the write's reports and drops that re-report, so the call lands in the log once, as it would
-// on any other runtime. Devices the runtime handles in-process (report_issue, and its plan
-// resolve/reject/propose devices) send no second report and are recorded from the write the same
-// way; nothing here needs to know which is which.
-//
-// A help request is a documentation lookup, the same as reading the device's URI, and is left as
-// the write it is.
-func ompDeviceCall(call piToolCall) (piToolCall, bool) {
-	if !strings.EqualFold(call.name, "write") {
-		return piToolCall{}, false
-	}
-	device, ok := strings.CutPrefix(getFirstStr(call.args, "path"), ompDeviceScheme)
-	if !ok || device == "" || strings.Contains(device, "/") {
-		return piToolCall{}, false
-	}
-	xdev := firstMap(call.details, "xdev")
-	if xdev != nil {
-		if getFirstStr(xdev, "mode") != "execute" {
-			return piToolCall{}, false
-		}
-	} else if ompDeviceHelpContent().MatchString(getFirstStr(call.args, "content")) {
-		return piToolCall{}, false
-	}
-
-	dispatched := piToolCall{name: device, args: firstMap(xdev, "args"), details: firstMap(xdev, "inner")}
-	if dispatched.args == nil {
-		// The tool_call and approval halves carry only the payload the model wrote. The result
-		// carries the runtime's validated arguments instead, but not when validation is what failed.
-		_ = json.Unmarshal([]byte(getFirstStr(call.args, "content")), &dispatched.args)
-	}
-	if dispatched.args == nil {
-		dispatched.args = map[string]interface{}{}
-	}
-	return dispatched, true
-}
-
-// piFilePath returns the filesystem path a read, edit or write target names, or "" when the target
-// is not a file.
-//
-// Oh My Pi's read and write tools take URIs as well as paths: `https://` fetches a web page, and its
-// internal schemes -- `artifact://`, `agent://`, `skill://`, `local://`, `proc://`, `xd://` and the
-// rest -- address runtime resources such as a spilled tool output, a subagent's report, a background
-// job, or a tool device. None of those is file activity, and recording one under file.path would put
-// a value that is not a filesystem path into the field every file rule, git helper and SIEM query
-// treats as one; the goose mapper refuses web URLs there for the same reason, and the collector
-// accepts only `file://` URIs. The runtime draws the same line: it reports a read's source as a
-// `path`, a `url` or an `internal` resource. A `file://` URI is a path spelled as a URI, and is
-// recorded as the path; see fileURLPath.
-func piFilePath(target string) string {
-	scheme, _, ok := strings.Cut(target, "://")
-	if !ok || !isURIScheme(scheme) {
-		return target
-	}
-	if !strings.EqualFold(scheme, "file") {
-		return ""
-	}
-	return fileURLPath(target, runtime.GOOS)
-}
-
-// fileURLPath returns the path a `file://` URL names on goos, or "" when it names none.
-//
-// It follows Node's url.fileURLToPath, which is what these runtimes, written in TypeScript, use
-// to turn the URL into the path they read. The two platforms disagree. On Windows,
-// `file:///C:/Users/me/a.go` names `C:\Users\me\a.go` and `file://server/share/a.go` names the
-// share `\\server\share\a.go`; a URL with no drive and no host names nothing. Elsewhere the
-// URL's path is the path, and a URL with a host names nothing. An encoded separator never names a
-// path on either. Taking the URL's path as written on Windows gave `/C:/Users/me/a.go`, which is
-// not absolute there, and was then joined onto the working directory.
-func fileURLPath(target, goos string) string {
-	parsed, err := url.Parse(target)
-	if err != nil {
-		return ""
-	}
-	host, escaped := parsed.Host, parsed.EscapedPath()
-	if strings.EqualFold(host, "localhost") {
-		host = ""
-	}
-	// `file://C:/a.go` puts the drive where a host would go; the URL standard reads it as the
-	// path's drive letter.
-	if len(host) == 2 && host[1] == ':' && isDriveLetter(host[:1]) {
-		escaped, host = "/"+host+escaped, ""
-	}
-	lower := strings.ToLower(escaped)
-	if strings.Contains(lower, "%2f") || (goos == "windows" && strings.Contains(lower, "%5c")) {
-		return ""
-	}
-	p, err := url.PathUnescape(escaped)
-	if err != nil {
-		return ""
-	}
-	if goos != "windows" {
-		if host != "" {
-			return ""
-		}
-		return p
-	}
-	p = strings.ReplaceAll(p, "/", `\`)
-	if host != "" {
-		return `\\` + host + p
-	}
-	if len(p) < 3 || !isDriveLetter(p[1:2]) || p[2] != ':' {
-		return ""
-	}
-	return p[1:]
-}
-
-// isURIScheme reports whether s is an RFC 3986 scheme. A single letter is not accepted, so a
-// Windows drive letter is never mistaken for one.
-func isURIScheme(s string) bool {
-	if len(s) < 2 {
-		return false
-	}
-	for i, r := range s {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z':
-		case i > 0 && (r >= '0' && r <= '9' || r == '+' || r == '-' || r == '.'):
-		default:
-			return false
-		}
-	}
-	return true
 }
 
 // filePath returns the file a read, edit or write call touched, or "" when its target is not a
@@ -500,7 +344,7 @@ func (f piFamily) filePath(call piToolCall, input map[string]interface{}, target
 			return path
 		}
 	}
-	path := piFilePath(target)
+	path := asymptoteobserve.PiFilePath(target, runtime.GOOS)
 	if path == "" || !f.resolvesToolPaths {
 		return path
 	}
@@ -595,7 +439,7 @@ func ompStripPathMarker(target string) string {
 	if strings.HasPrefix(rest, "/") || rest == "~" || strings.HasPrefix(rest, "~/") || ompWindowsAbsolute().MatchString(rest) {
 		return rest
 	}
-	if scheme, _, ok := strings.Cut(rest, "://"); ok && isURIScheme(scheme) {
+	if scheme, _, ok := strings.Cut(rest, "://"); ok && asymptoteobserve.IsURIScheme(scheme) {
 		switch strings.ToLower(scheme) {
 		case "file", "http", "https":
 		default:
@@ -685,9 +529,9 @@ func ompDriveAliasPath(p, goos string, wsl bool) string {
 		}
 		var drive string
 		tail := parts[2:]
-		if isDriveLetter(parts[1]) {
+		if asymptoteobserve.IsDriveLetter(parts[1]) {
 			drive = strings.ToUpper(parts[1])
-		} else if len(parts) >= 3 && strings.EqualFold(parts[1], "mnt") && isDriveLetter(parts[2]) {
+		} else if len(parts) >= 3 && strings.EqualFold(parts[1], "mnt") && asymptoteobserve.IsDriveLetter(parts[2]) {
 			drive = strings.ToUpper(parts[2])
 			tail = parts[3:]
 		}
@@ -724,10 +568,6 @@ func ompDriveAliasPath(p, goos string, wsl bool) string {
 
 var ompWindowsDrivePath = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^([A-Za-z]):\\(.*)$`) })
 
-func isDriveLetter(s string) bool {
-	return len(s) == 1 && (s[0] >= 'a' && s[0] <= 'z' || s[0] >= 'A' && s[0] <= 'Z')
-}
-
 func nonEmpty(parts []string) []string {
 	out := parts[:0:0]
 	for _, part := range parts {
@@ -741,29 +581,6 @@ func nonEmpty(parts []string) []string {
 // ompIsWSL reports whether the hook runs under WSL, the way Oh My Pi's isWsl decides it.
 func ompIsWSL() bool {
 	return runtime.GOOS == "linux" && (os.Getenv("WSL_DISTRO_NAME") != "" || os.Getenv("WSL_INTEROP") != "")
-}
-
-// ompMCPResourceScheme is the URI scheme through which Oh My Pi's read tool reads an MCP resource:
-// `read mcp://<resource-uri>` asks whichever connected server lists that resource.
-const ompMCPResourceScheme = "mcp://"
-
-// ompMCPResourceURI returns the resource URI a `read mcp://<uri>` call asks for, or "".
-//
-// Such a read is an MCP resources/read, and is recorded as one: the same mcp.tool_invoked other
-// runtimes record for a resource read, with the URI in mcp.resource.uri. The server cannot be
-// named. The runtime picks it by matching the URI against every connected server and reports the
-// choice only in a note its read tool discards. The runtime also sends a resource URI whose scheme
-// it does not handle itself to MCP, but telling those apart from its own schemes would mean
-// copying its scheme registry, so only the explicit `mcp://` form is recognized.
-func ompMCPResourceURI(call piToolCall) string {
-	if !strings.EqualFold(call.name, "read") {
-		return ""
-	}
-	target := getFirstStr(call.args, "path")
-	if len(target) <= len(ompMCPResourceScheme) || !strings.EqualFold(target[:len(ompMCPResourceScheme)], ompMCPResourceScheme) {
-		return ""
-	}
-	return target[len(ompMCPResourceScheme):]
 }
 
 // toolFields builds the tool, command, and file blocks for one Pi-family tool event.
@@ -780,28 +597,20 @@ func (f piFamily) toolFields(call piToolCall, input map[string]interface{}, with
 		tool["name"] = name
 	}
 
+	// Prime Agent's ipython is its only default tool. It executes Python in a persistent kernel,
+	// and that kernel is where essentially all of its agent activity happens: it reads and writes
+	// files, and it runs shell commands through a `bash()` helper rather than through a separate
+	// shell tool. So its code is recorded in the command category rather than as an anonymous tool
+	// call, for the reason Oh My Pi's operator `$` code is -- `os.system("rm -rf /")` is a shell
+	// command wearing a Python hat, and the risky-command rules all match on `command.command`. It
+	// is marked as Python in `raw` rather than passed off as a shell command. Pi and Oh My Pi never
+	// ship a tool by that name.
+	if command := asymptoteobserve.PiToolCommand(name, args); command != "" {
+		tool["command"] = command
+		fields["command"] = map[string]interface{}{"command": command}
+		fields["content"] = retainedContentFields(command)
+	}
 	switch strings.ToLower(name) {
-	case "bash":
-		if command := getFirstStr(args, "command"); command != "" {
-			tool["command"] = command
-			fields["command"] = map[string]interface{}{"command": command}
-			fields["content"] = retainedContentFields(command)
-		}
-	// Prime Agent's only default tool. It executes Python in a persistent kernel, and that kernel
-	// is where essentially all of its agent activity happens: it reads and writes files, and it
-	// runs shell commands through a `bash()` helper rather than through a separate shell tool. So
-	// the code is recorded in the command category rather than as an anonymous tool call, for the
-	// reason Oh My Pi's operator `$` code is -- `os.system("rm -rf /")` is a shell command wearing
-	// a Python hat, and the risky-command rules all match on `command.command`. It is marked as
-	// Python in `raw` rather than passed off as a shell command.
-	//
-	// Pi and Oh My Pi never reach this case: neither ships a tool by this name.
-	case "ipython":
-		if code := getFirstStr(args, "code"); code != "" {
-			tool["command"] = code
-			fields["command"] = map[string]interface{}{"command": code}
-			fields["content"] = retainedContentFields(code)
-		}
 	case "read", "edit", "write":
 		// tool.path keeps the target as the tool was given it, URI and selector included, so the
 		// row still says what was asked for; only a file becomes a file block, under its real path.
@@ -810,12 +619,12 @@ func (f piFamily) toolFields(call piToolCall, input map[string]interface{}, with
 			if path := f.filePath(call, input, target); path != "" {
 				fields["file"] = map[string]interface{}{
 					"path":      path,
-					"operation": piFileOperation(name),
+					"operation": asymptoteobserve.PiFileOperation(name),
 					"language":  strings.TrimPrefix(filepath.Ext(path), "."),
 				}
 			}
 		}
-		if uri := ompMCPResourceURI(call); uri != "" {
+		if uri := asymptoteobserve.PiMCPResourceURI(name, args); uri != "" {
 			fields["mcp"] = map[string]interface{}{
 				"method":   map[string]interface{}{"name": "resources/read"},
 				"resource": map[string]interface{}{"uri": uri},
@@ -826,71 +635,15 @@ func (f piFamily) toolFields(call piToolCall, input map[string]interface{}, with
 	if len(tool) > 0 {
 		fields["tool"] = tool
 	}
-	f.applyMCPAttribution(fields, call)
+	if server, tool, ok := asymptoteobserve.PiMCPServerTool(call.name, call.details); ok {
+		applyMCPAttribution(fields, server, tool)
+	}
 	if withResult {
-		if usage := piUsage(firstMap(input, "usage")); len(usage) > 0 {
+		if usage := piUsageFields(asymptoteobserve.PiUsage(firstMap(input, "usage"))); len(usage) > 0 {
 			fields["gen_ai"] = mergeNested(fields["gen_ai"], map[string]interface{}{"usage": usage})
 		}
 	}
 	return fields
-}
-
-// piFileOperation maps a Pi-family file tool onto the operation vocabulary the event schema uses.
-func piFileOperation(name string) string {
-	switch strings.ToLower(name) {
-	case "read":
-		return "read"
-	case "write":
-		return "create"
-	default:
-		return "modify"
-	}
-}
-
-// applyMCPAttribution fills the `mcp` block when the call is known to have reached an MCP server.
-//
-// Without it an MCP call lands in the log as a tool named `mcp__github_create_issue` and nothing
-// else -- no server, no tool -- so the two questions actually asked about MCP activity ("which
-// server did this agent reach, and what did it call there") have no field to answer them.
-func (f piFamily) applyMCPAttribution(fields map[string]interface{}, call piToolCall) {
-	server, tool := piMCPServerTool(call)
-	if server == "" && tool == "" {
-		return
-	}
-	mcp := map[string]interface{}{}
-	if server != "" {
-		mcp["server"] = server
-	}
-	if tool != "" {
-		mcp["tool"] = tool
-	}
-	fields["mcp"] = mergeNested(fields["mcp"], mcp)
-	fields["gen_ai"] = mergeNested(fields["gen_ai"], map[string]interface{}{
-		"operation": map[string]interface{}{"name": "execute_tool"},
-	})
-}
-
-// piMCPServerTool returns the MCP server and tool a Pi-family call reached, when that is known.
-//
-// The runtime's own statement wins, as it does in the shared hook mapper and the collector: Oh My
-// Pi's MCP results carry `serverName` and `mcpToolName` in their details, on failures as well as
-// successes, and those are the server's configured name and the tool's own name exactly.
-//
-// Without them only the reversible `mcp__<server>__<tool>` spelling is read. Oh My Pi's own names
-// are not reversible, so a tool_call or approval that carries nothing but one is given no server
-// rather than a guessed one. The runtime mints `mcp__<server>_<tool>` by lowercasing both halves,
-// turning every other character run into `_`, dropping a tool's redundant server prefix, and
-// hashing names past 64 characters -- so `beacon-managed`'s `beacon_lookup` becomes
-// `mcp__beacon_managed_beacon_lookup`, and no split of that string recovers the server. Splitting at
-// the first underscore reported it as server `beacon`, the name of Beacon's own local server. The
-// call's result, joined to it by gen_ai.tool.call.id, names the server.
-func piMCPServerTool(call piToolCall) (string, string) {
-	server := getFirstStr(call.details, "serverName")
-	tool := getFirstStr(call.details, "mcpToolName")
-	if server != "" && tool != "" {
-		return server, tool
-	}
-	return deriveMCPServerTool(call.name)
 }
 
 // mcpToolListedEvents records each MCP tool route the extension read from Oh My Pi's system prompt,
@@ -898,7 +651,8 @@ func piMCPServerTool(call piToolCall) (string, string) {
 //
 // They are advertisements rather than calls, so they are mcp.tool_listed, which no tool or MCP
 // activity count includes. There is no mcp block, because the device name does not split back into
-// a server and a tool (see piMCPServerTool) and nothing else in the route names them.
+// a server and a tool (see asymptoteobserve.PiMCPServerTool) and nothing else in the route names
+// them.
 func (f piFamily) mcpToolListedEvents(input map[string]interface{}, sessionID string) []normalizedEvent {
 	routes, _ := input["mcpToolRoutes"].([]interface{})
 	var events []normalizedEvent
@@ -906,7 +660,7 @@ func (f piFamily) mcpToolListedEvents(input map[string]interface{}, sessionID st
 		route, _ := value.(map[string]interface{})
 		name := getFirstStr(route, "name")
 		description := getFirstStr(route, "description")
-		if !strings.HasPrefix(name, "mcp__") || description == "" {
+		if !asymptoteobserve.IsMCPToolName(name) || description == "" {
 			continue
 		}
 		fields := f.baseFields(input, sessionID)
@@ -922,24 +676,12 @@ func (f piFamily) mcpToolListedEvents(input map[string]interface{}, sessionID st
 	return events
 }
 
-// piIsMCPTool reports whether a call is MCP activity, whether or not its server is known.
-//
-// `mcp__` is the namespace Oh My Pi reserves for MCP tools, and the test its own isMCPToolName
-// applies, so a call carrying the prefix is MCP activity even where only its result can say which
-// server it reached.
-func piIsMCPTool(call piToolCall) bool {
-	if server, tool := piMCPServerTool(call); server != "" || tool != "" {
-		return true
-	}
-	rest, ok := strings.CutPrefix(strings.TrimSpace(call.name), "mcp__")
-	return ok && rest != ""
-}
-
-// toolResultEvents maps a completed tool call onto its outcome event.
+// toolResultEvents maps a completed tool call onto its outcome event. What the call is recorded as
+// is asymptoteobserve.ClassifyPiToolResult's to decide, the rule the Pi and Prime Agent session
+// collectors apply to the same call, so the hook's record and the session file's agree and merge.
 func (f piFamily) toolResultEvents(input map[string]interface{}, fields map[string]interface{}) []normalizedEvent {
 	call := piToolCallOf(input)
 	mergeMap(fields, f.toolFields(call, input, true))
-	applyToolCallID(fields, input)
 	name := call.name
 	f.applyPythonMarker(fields, name)
 
@@ -958,11 +700,22 @@ func (f piFamily) toolResultEvents(input map[string]interface{}, fields map[stri
 	response := contentBlockResponse(blocks)
 	applyShellOutput(fields, name, blocks)
 
-	if isErr, ok := input["isError"].(bool); ok && isErr {
+	// The file this call touched, as toolFields resolved it: a read of a URL or of one of the
+	// runtime's own resources has none, and the classifier records it as a tool rather than a file.
+	var filePath string
+	if file, ok := fields["file"].(map[string]interface{}); ok {
+		filePath, _ = file["path"].(string)
+	}
+	outcome := asymptoteobserve.ClassifyPiToolResult(asymptoteobserve.PiToolResult{
+		Name: name, Args: call.args, Details: call.details, Result: input, FilePath: filePath,
+	})
+	severity := string(outcome.Severity)
+
+	if outcome.Failed {
 		fields["error"] = map[string]interface{}{"type": "tool_error"}
 		// What a failing MCP server or web page returned still reached the model.
-		applyIngestedToolResult(fields, "tool.failed", name, response)
-		return append(f.one("tool.failed", "tool", "high", "tool failed", fields), kernelWrites...)
+		applyIngestedToolResult(fields, outcome.Action, name, response)
+		return append(f.one(outcome.Action, outcome.Category, severity, piToolMessageSuffix(outcome.Action), fields), kernelWrites...)
 	}
 
 	if edits := f.perFileEditEvents(call, fields); len(edits) > 0 {
@@ -973,23 +726,8 @@ func (f piFamily) toolResultEvents(input map[string]interface{}, fields map[stri
 		fields["content"] = retainedContentFields(diff)
 	}
 
-	action, category := piToolAction(call)
-	// A file action with no file is not a file action. The read tool accepts a path that failed to
-	// resolve and a target that is not a file at all, and a custom tool can share a built-in's name,
-	// so reporting file.read with no file field would produce a row every file-scoped query matches
-	// and none can explain -- the same guard clineToolAfterEvents applies for the same reason.
-	if strings.HasPrefix(action, "file.") {
-		if _, ok := fields["file"]; !ok {
-			action, category = "tool.completed", "tool"
-		}
-	}
-	if action == "command.executed" {
-		if _, ok := fields["command"]; !ok {
-			action, category = "tool.completed", "tool"
-		}
-	}
-	applyIngestedToolResult(fields, action, name, response)
-	return append(f.one(action, category, "info", piToolMessageSuffix(action), fields), kernelWrites...)
+	applyIngestedToolResult(fields, outcome.Action, name, response)
+	return append(f.one(outcome.Action, outcome.Category, severity, piToolMessageSuffix(outcome.Action), fields), kernelWrites...)
 }
 
 // applyShellOutput records what the agent's `bash` tool printed as command.output, the field the
@@ -1228,35 +966,6 @@ func ompEditOperation(op string) string {
 	}
 }
 
-// piToolAction maps a Pi-family tool call onto the endpoint action its completion represents.
-func piToolAction(call piToolCall) (string, string) {
-	switch strings.ToLower(call.name) {
-	case "bash", "ipython":
-		return "command.executed", "command"
-	case "read":
-		if ompMCPResourceURI(call) != "" {
-			return "mcp.tool_invoked", "mcp"
-		}
-		return "file.read", "file"
-	case "edit":
-		return "file.modified", "file"
-	case "write":
-		return "file.created", "file"
-	default:
-		// An MCP-routed tool is real, attributable activity rather than an anonymous custom tool,
-		// and mcp.tool_invoked is the action every other Beacon capture path already uses for it --
-		// so an MCP call through Oh My Pi joins the same rows a detection reads for Cline, Cursor
-		// and Claude Code rather than hiding under tool.completed.
-		if piIsMCPTool(call) {
-			return "mcp.tool_invoked", "mcp"
-		}
-		// grep, glob, and any tool another extension registered. These are real tool activity with
-		// no file or command semantics worth asserting: grep takes a pattern, not a path, and a
-		// custom tool's arguments mean whatever its author decided.
-		return "tool.completed", "tool"
-	}
-}
-
 // piToolMessageSuffix returns the runtime-independent half of a tool event's message.
 func piToolMessageSuffix(action string) string {
 	switch action {
@@ -1345,7 +1054,7 @@ func (f piFamily) messageEndEvents(input map[string]interface{}, fields map[stri
 		events = append(events, reply)
 	}
 
-	if usage := piUsage(firstMap(message, "usage")); len(usage) > 0 {
+	if usage := piUsageFields(asymptoteobserve.PiUsage(firstMap(message, "usage"))); len(usage) > 0 {
 		usageFields := cloneFields(fields)
 		usageFields["gen_ai"] = mergeNested(usageFields["gen_ai"], map[string]interface{}{"usage": usage})
 		events = append(events, f.one("token.usage", "metric", "info", "token usage", usageFields)...)
@@ -1375,55 +1084,34 @@ func piPartsText(message map[string]interface{}, partType string, keys ...string
 	return strings.Join(parts, "\n")
 }
 
-// piUsage normalizes a Pi-family Usage object into gen_ai.usage.
-//
-// These runtimes name their fields input/output/cacheRead/cacheWrite/reasoning and nest cost under
-// `cost`, none of which match the OTel GenAI semconv names Beacon writes, and two of which are
-// nested objects on Beacon's side rather than scalars. The mapping is spelled out against the
-// canonical GenAIUsageInfo shape rather than copied through, so gen_ai.usage stays the only token
-// representation in the log and no parallel per-harness field appears beside it.
-//
-// `output` already includes `reasoning` tokens, so reasoning is recorded under its own key but
-// never added to anything: treating it as a separate bucket would double-count it in any total.
-// A `totalTokens` is also reported and deliberately dropped -- Beacon's usage shape has no total,
-// and a redundant field that can disagree with its own parts is worse than an absent one.
-func piUsage(usage map[string]interface{}) map[string]interface{} {
+// piUsageFields is asymptoteobserve.PiUsage, the one Pi-family usage mapping, in the field-map form
+// the hook builds events in.
+func piUsageFields(usage *asymptoteobserve.GenAIUsageInfo) map[string]interface{} {
 	if usage == nil {
 		return nil
 	}
-	sources := []map[string]interface{}{usage}
 	out := map[string]interface{}{}
-	if value, ok := firstToolIntAcross(sources, "input"); ok {
-		out["input_tokens"] = value
+	if usage.InputTokens != nil {
+		out["input_tokens"] = *usage.InputTokens
 	}
-	if value, ok := firstToolIntAcross(sources, "output"); ok {
-		out["output_tokens"] = value
+	if usage.OutputTokens != nil {
+		out["output_tokens"] = *usage.OutputTokens
 	}
-	if value, ok := firstToolIntAcross(sources, "cacheRead"); ok {
-		out["cache_read"] = map[string]interface{}{"input_tokens": value}
+	if usage.CacheRead != nil && usage.CacheRead.InputTokens != nil {
+		out["cache_read"] = map[string]interface{}{"input_tokens": *usage.CacheRead.InputTokens}
 	}
-	if value, ok := firstToolIntAcross(sources, "cacheWrite"); ok {
-		creation := map[string]interface{}{"input_tokens": value}
-		// cacheWrite1h is the subset of cacheWrite written with one-hour retention, which Pi fills
-		// only for Anthropic (billed at 2x input against 1.25x for five-minute writes). It is a
-		// breakdown inside cache_creation, never a count of its own, and cannot exceed cacheWrite.
-		if oneHour, ok := firstToolIntAcross(sources, "cacheWrite1h"); ok {
-			creation["ephemeral_1h_input_tokens"] = min(max(oneHour, 0), max(value, 0))
+	if c := usage.CacheCreation; c != nil && c.InputTokens != nil {
+		creation := map[string]interface{}{"input_tokens": *c.InputTokens}
+		if c.Ephemeral1hInputTokens != nil {
+			creation["ephemeral_1h_input_tokens"] = *c.Ephemeral1hInputTokens
 		}
 		out["cache_creation"] = creation
 	}
-	if value, ok := firstToolIntAcross(sources, "reasoning"); ok {
-		out["reasoning"] = map[string]interface{}{"output_tokens": value}
+	if usage.Reasoning != nil && usage.Reasoning.OutputTokens != nil {
+		out["reasoning"] = map[string]interface{}{"output_tokens": *usage.Reasoning.OutputTokens}
 	}
-	// Runtime-reported cost only. Beacon never derives cost from a local pricing table, so a build
-	// or provider that reports no cost leaves the field absent rather than estimated.
-	if cost := firstMap(usage, "cost"); cost != nil {
-		if value, ok := jsonFloat(cost["total"]); ok {
-			out["cost_usd"] = value
-		}
-	}
-	if len(out) == 0 {
-		return nil
+	if usage.CostUSD != nil {
+		out["cost_usd"] = *usage.CostUSD
 	}
 	return out
 }

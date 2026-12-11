@@ -29,19 +29,7 @@ func init() {
 }
 
 func runClineEvent(cmd *cobra.Command, args []string) {
-	input, err := readStdinJSON()
-	if err != nil {
-		outputJSON(emptyResponse)
-		return
-	}
-	sessionID := resolveSessionID(input, "cline")
-	logger := newHookLogger("cline-event", "cline", sessionID)
-	for _, event := range clineEndpointEvents(input, sessionID) {
-		if event.action == "" {
-			continue
-		}
-		_ = logger.EndpointEvent(event.action, event.category, event.severity, event.message, event.fields)
-	}
+	recordRuntimeEnvelope("cline", clineEndpointEvents)
 	outputJSON(emptyResponse)
 }
 
@@ -150,46 +138,16 @@ func clineEndpointEvents(input map[string]interface{}, sessionID string) []norma
 	}
 }
 
-// supportedClineEventTypes lists every spelling clineStage recognizes.
-//
-// Exists so a test can assert that each one still maps to an event: these strings are the contract
-// between this mapper and the managed plugin, and a silent typo on either side produces no
-// telemetry rather than an error.
-func supportedClineEventTypes() []string {
-	return []string{
-		"PostToolUse",
-		"PreToolUse",
-		"TaskCancel",
-		"TaskComplete",
-		"TaskResume",
-		"TaskStart",
-		"UserPromptSubmit",
-		"afterRun",
-		"afterTool",
-		"beforeRun",
-		"beforeTool",
-		"error",
-		"input",
-		"run_end",
-		"run_start",
-		"session_shutdown",
-		"session_start",
-		"stop_error",
-		"tool_call_after",
-		"tool_call_before",
-	}
-}
-
 // clineBaseFields builds the fields every Cline event carries.
 //
-// The workspace is resolved for "cline" by name rather than through platformFlag. The shared
-// helpers default to the flag, which made this depend on how the binary was invoked: without
-// --platform cline the default reader found none of Cline's keys and the event carried no working
-// directory, repository or branch, while the file path beside it resolved correctly because that
-// path already named the runtime.
+// The workspace is resolved for "cline" by name rather than through platformFlag, as the shared
+// enrichment step resolves the rest (recordRuntimeEnvelope). The shared helpers once defaulted to
+// the flag, which made this depend on how the binary was invoked: without --platform cline the
+// default reader found none of Cline's keys and the event carried no working directory, repository
+// or branch, while the file path beside it resolved correctly because that path already named the
+// runtime.
 func clineBaseFields(input map[string]interface{}, sessionID string) map[string]interface{} {
 	fields := sessionFieldsForPlatform(sessionID, input, "cline")
-	applyWorkspaceFieldsForPlatform(fields, input, "", "cline")
 	fields["raw"] = map[string]interface{}{"cline": input}
 	if model := clineModel(input); model != "" {
 		fields["model"] = model
@@ -281,7 +239,7 @@ func clineModel(input map[string]interface{}) string {
 	if model == "" {
 		info := firstMap(input, "modelInfo", "model_info", "model", "api", "apiConfiguration")
 		model = getFirstStr(info, "modelId", "model_id", "model", "id", "name")
-		provider = firstNonEmpty(provider, getFirstStr(info, "apiProvider", "api_provider", "provider", "providerId", "provider_id"))
+		provider = asymptoteobserve.FirstNonEmpty(provider, getFirstStr(info, "apiProvider", "api_provider", "provider", "providerId", "provider_id"))
 	}
 	if model == "" {
 		return ""
@@ -370,7 +328,7 @@ func clineErrorType(input map[string]interface{}) string {
 			return name
 		}
 	}
-	return firstNonEmpty(getFirstStr(input, "errorType", "error_type", "reason"), "task_error")
+	return asymptoteobserve.FirstNonEmpty(getFirstStr(input, "errorType", "error_type", "reason"), "task_error")
 }
 
 // clineToolAction classifies a Cline tool call into an endpoint action and category.
@@ -581,9 +539,6 @@ func clineToolFields(input map[string]interface{}, completed bool) map[string]in
 		} else {
 			call["result"] = toolResponse
 		}
-	}
-	if callID := asymptoteobserve.ToolCallIDFromEnvelope("cline", input); callID != "" {
-		call["id"] = callID
 	}
 	fields["gen_ai"] = map[string]interface{}{
 		"operation": map[string]interface{}{"name": "execute_tool"},

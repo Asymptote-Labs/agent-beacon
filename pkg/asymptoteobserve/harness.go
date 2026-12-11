@@ -2,7 +2,29 @@ package asymptoteobserve
 
 import "strings"
 
-// NormalizeHarnessName maps whatever a runtime calls itself onto Beacon's canonical harness name.
+// HarnessDevinCloud is the canonical harness name of Devin Cloud, which is also its run provider.
+const HarnessDevinCloud = "devin_cloud"
+
+// EventHarness is the canonical runtime an event reports: its normalized harness name, except
+// that a Devin Cloud line written before Devin Cloud named itself devin_cloud is Devin Cloud.
+// Those older releases stamped Devin Cloud events `devin`, which now canonically names Devin CLI;
+// their run provider (devin_cloud) still tells them apart. Every reader that compares, groups,
+// keys, or shows an event's runtime goes through this, so an old Devin Cloud line does not read as
+// Devin CLI and a Devin Cloud session pulled across the upgrade stays one session.
+func EventHarness(event *Event) string {
+	if event == nil {
+		return ""
+	}
+	name := NormalizeHarnessName(event.Harness.Name)
+	if name == "devin-cli" && event.Run != nil && strings.EqualFold(strings.TrimSpace(event.Run.Provider), HarnessDevinCloud) {
+		return HarnessDevinCloud
+	}
+	return name
+}
+
+// NormalizeHarnessName maps whatever a runtime calls itself onto Beacon's canonical harness name:
+// the one form every writer stamps and every reader compares, groups, scopes an action (ActionOf)
+// or keys a trace (SessionTraceID) by. Its result is always a fixed point of it.
 //
 // This lives in the shared module because two independent paths write the same field and must
 // agree. The OTLP path derives a name from resource attributes and event names in the collector
@@ -536,12 +558,27 @@ func NormalizeHarnessName(name string) string {
 		lower == "vibecli" || lower == "mistral_vibe_cli" || lower == "mistral-vibe-cli" ||
 		lower == "mistral vibe cli":
 		return "mistral_vibe"
-	case name != "":
-		// An unrecognized runtime keeps its own name rather than being coerced or dropped. A new
-		// harness should show up in the log as itself, not as "unknown".
-		return name
+	// Spellings Beacon itself has logged or accepted for a runtime besides its canonical name, each
+	// by equality for the reasons the closed sets above give. Hooks an older Devin CLI install wrote
+	// recorded plain "devin" (Devin Cloud names itself devin_cloud); the rest are the names a
+	// person types for a runtime (`beacon handoff --harness droid`), which handoff resolves here.
+	case lower == "devin" || lower == "devin_cli" || lower == "devin cli":
+		return "devin-cli"
+	case lower == "droid" || lower == "factory-droid" || lower == "factory droid":
+		return "factory"
+	case lower == "hermes-agent" || lower == "hermes_agent" || lower == "hermes agent":
+		return "hermes"
+	case lower == "grok-build" || lower == "grok_build" || lower == "grok build":
+		return "grok"
+	case lower == "agy":
+		return "antigravity_cli"
 	default:
-		return ""
+		// An unrecognized runtime keeps its own name rather than being coerced or dropped -- a new
+		// harness should show up in the log as itself, not as "unknown" -- but trimmed and lower
+		// case, so every spelling of it is one name to every reader that groups or compares by
+		// runtime, and so is every name this function returns: it is canonical, a fixed point of
+		// itself.
+		return lower
 	}
 }
 

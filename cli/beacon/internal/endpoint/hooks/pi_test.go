@@ -175,20 +175,6 @@ func TestRemovePiExtensionIsQuietWhenNothingIsInstalled(t *testing.T) {
 	}
 }
 
-func TestPiEmbeddedExtensionMatchesRootSource(t *testing.T) {
-	embedded, err := os.ReadFile(piEmbeddedExtensionSourcePath())
-	if err != nil {
-		t.Fatalf("read embedded extension source: %v", err)
-	}
-	root, err := os.ReadFile(piRootExtensionSourcePath())
-	if err != nil {
-		t.Fatalf("read root extension source: %v", err)
-	}
-	if string(embedded) != string(root) {
-		t.Fatal("embedded Pi extension source drifted from root package source; run `bun run sync` in plugins/pi-beacon")
-	}
-}
-
 // A Windows path is the case a hand-rolled quoting rule gets wrong: the argv must decode back to
 // the unescaped path, and the status check must find the binary in its JSON-escaped form.
 func TestPiExtensionReferencesBinaryHandlesWindowsPaths(t *testing.T) {

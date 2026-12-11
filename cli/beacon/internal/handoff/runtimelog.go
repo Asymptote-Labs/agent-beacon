@@ -61,7 +61,7 @@ func logSessionDetail(logPath, id, harness string) (Session, dashboard.SessionDe
 		ID: detail.Session.ID,
 		// Older log rows carry a runtime's raw name ("claude", "devin"); every comparison uses the
 		// canonical one.
-		Harness:   canonicalHarness(asymptoteobserve.NormalizeHarnessName(detail.Session.Harness)),
+		Harness:   logHarness(asymptoteobserve.NormalizeHarnessName(detail.Session.Harness)),
 		Directory: detail.Session.WorkingDir,
 		Branch:    detail.Session.Branch,
 	}
@@ -83,7 +83,7 @@ func logSessionForPrefix(logPath, prefix, harness string) (string, error) {
 		if event.Session == nil || !strings.HasPrefix(event.Session.ID, prefix) {
 			return nil
 		}
-		name := canonicalHarness(asymptoteobserve.NormalizeHarnessName(event.Harness.Name))
+		name := logHarness(asymptoteobserve.EventHarness(&event))
 		if harness != "" && name != harness {
 			return nil
 		}
@@ -109,33 +109,37 @@ func logSessionForPrefix(logPath, prefix, harness string) (string, error) {
 	return "", &AmbiguousError{ID: prefix, Candidates: candidates}
 }
 
-// beaconBookkeeping reports whether action is a record Beacon writes into a session's timeline
-// after the fact (sharing it, linking it to a commit). Those are stamped when Beacon wrote them, so
-// counting them would move an old session to the top of "most recent" the moment it is shared.
-func beaconBookkeeping(action string) bool {
-	return action == "session.shared" || action == "session.share_requested" || action == "session.commit_linked"
+// promptedSession is a session LogSessions lists while it reads the log, with the first prompt it
+// is titled by.
+type promptedSession struct {
+	Session
+	prompt asymptoteobserve.FirstPrompt
 }
 
 // LogSessions lists the sessions in Beacon's runtime log, newest first, narrowed by filter the way
 // List narrows a store listing: a runtime, a directory the session ran in or below, and a limit. It
 // is how a runtime whose store Beacon does not read, or a session its store no longer has, is found
-// by directory. Title is the session's first prompt, cut to one line. Every capture path's report
-// is read, so a title, a directory or a branch only one path recorded is found.
+// by directory. Title is the session's first prompt (asymptoteobserve.FirstPrompt), cut to one
+// line. Every capture path's report is read, so a title, a directory or a branch only one path
+// recorded is found. What only Beacon writes (asymptoteobserve.IsBeaconOnlyAction: sharing a
+// session, linking it to a commit, its own notices) is stamped when Beacon wrote it, so it is
+// skipped: counting it would move an old session to the top of "most recent" the moment it is
+// shared.
 func LogSessions(logPath string, filter Filter) ([]Session, error) {
-	byKey := map[string]*Session{}
+	byKey := map[string]*promptedSession{}
 	var order []string
 	err := dashboard.StreamReports(logPath, func(event schema.Event) error {
-		if event.Session == nil || strings.TrimSpace(event.Session.ID) == "" || beaconBookkeeping(event.Event.Action) {
+		if event.Session == nil || strings.TrimSpace(event.Session.ID) == "" || asymptoteobserve.IsBeaconOnlyAction(event.Event.Action) {
 			return nil
 		}
-		name := canonicalHarness(asymptoteobserve.NormalizeHarnessName(event.Harness.Name))
+		name := logHarness(asymptoteobserve.EventHarness(&event))
 		if name == "" || (filter.Harness != "" && name != filter.Harness) {
 			return nil
 		}
 		key := name + "\x00" + event.Session.ID
 		session := byKey[key]
 		if session == nil {
-			session = &Session{Harness: name, ID: event.Session.ID, FromLog: true}
+			session = &promptedSession{Session: Session{Harness: name, ID: event.Session.ID, FromLog: true}}
 			byKey[key] = session
 			order = append(order, key)
 		}
@@ -145,9 +149,7 @@ func LogSessions(logPath string, filter Filter) ([]Session, error) {
 		if session.Branch == "" {
 			session.Branch = strings.TrimSpace(event.Branch)
 		}
-		if session.Title == "" && event.Prompt != nil && strings.TrimSpace(event.Prompt.Text) != "" {
-			session.Title = oneLine(event.Prompt.Text)
-		}
+		session.prompt.Observe(event)
 		if ts, err := asymptoteobserve.ParseTimestamp(event.Timestamp); err == nil && ts.After(session.UpdatedAt) {
 			session.UpdatedAt = ts.UTC()
 		}
@@ -158,7 +160,11 @@ func LogSessions(logPath string, filter Filter) ([]Session, error) {
 	}
 	var sessions []Session
 	for _, key := range order {
-		sessions = append(sessions, *byKey[key])
+		session := byKey[key]
+		if session.prompt.Text != "" {
+			session.Title = oneLine(session.prompt.Text)
+		}
+		sessions = append(sessions, session.Session)
 	}
 	return filterSessions(sessions, filter), nil
 }

@@ -7,16 +7,15 @@ import (
 	"strings"
 )
 
-// A managed extension is a single TypeScript file Beacon writes into a runtime's extension
+// A managed extension is a single source file Beacon writes into a runtime's extension or plugin
 // directory, which forwards that runtime's events to the `beacon-hooks` binary.
 //
-// Two runtimes are integrated this shape today, Pi and Oh My Pi, and both arrived at it for the
-// same reason: neither has a hooks configuration file to merge into and neither exports
-// OpenTelemetry, so the extension API is the only observation surface either offers. Everything
-// about handling that file is identical between them -- render the argv into a template, refuse to
-// overwrite a file Beacon did not write, remove only a file carrying Beacon's marker, and report
-// installed only when the installed file can actually reach the binary. Only the four facts below
-// differ.
+// Pi, Oh My Pi, Prime Agent, Senpi (omo) and Cline are integrated this shape, and opencode renders
+// its plugin through the same render: each runtime loads a source file Beacon drops into a
+// directory it scans, and that file is how Beacon observes it. Everything about handling that file
+// is identical between them -- render the argv into a template, refuse to overwrite a file Beacon
+// did not write, remove only a file carrying Beacon's marker, and report installed only when the
+// installed file can actually reach the binary. Only the facts below differ.
 //
 // Sharing this matters more than it saves lines. The install/uninstall/status trio has to agree
 // about the marker and the render, and the failure when it does not is silent: an install that
@@ -28,6 +27,9 @@ type managedExtension struct {
 	platform string
 	// displayName is how the runtime is named in status and error messages.
 	displayName string
+	// kind is what the runtime calls the file in status and error messages: "extension" for the Pi
+	// family, "plugin" for Cline, whose host is itself an editor extension.
+	kind string
 	// marker identifies a file as one Beacon wrote. See the exported per-runtime constants for why
 	// it is versioned.
 	marker string
@@ -37,7 +39,7 @@ type managedExtension struct {
 	// repair rewrites it, but reported as needing a reinstall. Left empty, a file without the
 	// current marker is somebody else's.
 	staleMarker string
-	// template is the extension source with its placeholders still in it.
+	// template is the source with its placeholders still in it.
 	template string
 	// configPath resolves the file Beacon manages for an install level.
 	configPath func(Level) (string, error)
@@ -80,11 +82,11 @@ func (m managedExtension) render(binaryPath, logPath, configPath string) (string
 	}
 	source := strings.ReplaceAll(m.template, managedMarkerPlaceholder, m.marker)
 	if !strings.Contains(source, argvPlaceholder) {
-		return "", fmt.Errorf("%s extension template is missing the %s placeholder", m.platform, argvPlaceholder)
+		return "", fmt.Errorf("%s %s template is missing the %s placeholder", m.platform, m.kind, argvPlaceholder)
 	}
 	source = strings.ReplaceAll(source, argvPlaceholder, string(argv))
 	if strings.Contains(source, "__BEACON_") {
-		return "", fmt.Errorf("%s extension template contains unresolved Beacon placeholders", m.platform)
+		return "", fmt.Errorf("%s %s template contains unresolved Beacon placeholders", m.platform, m.kind)
 	}
 	return source, nil
 }
@@ -92,7 +94,7 @@ func (m managedExtension) render(binaryPath, logPath, configPath string) (string
 func (m managedExtension) install(path, binaryPath, logPath, configPath string) error {
 	if existing, err := os.ReadFile(path); err == nil {
 		if !m.owns(string(existing)) {
-			return fmt.Errorf("refusing to overwrite unmanaged %s extension at %s", m.displayName, path)
+			return fmt.Errorf("refusing to overwrite unmanaged %s %s at %s", m.displayName, m.kind, path)
 		}
 	} else if !os.IsNotExist(err) {
 		return err
@@ -145,27 +147,26 @@ func (m managedExtension) staleAt(path string) bool {
 
 // reachableStatus downgrades an "installed" verdict that the file on disk does not support.
 //
-// The marker alone is not enough, for the same reasons it is not enough for Cline: an extension
-// file survives a Beacon uninstall, a partially applied update, or a home directory restored onto a
-// machine where the binary lives elsewhere. In each case the runtime loads an extension that spawns
-// nothing, and reporting that as installed tells an operator telemetry is being collected when none
-// is.
+// The marker alone is not enough: an extension file survives a Beacon uninstall, a partially
+// applied update, or a home directory restored onto a machine where the binary lives elsewhere. In
+// each case the runtime loads an extension that spawns nothing, and reporting that as installed
+// tells an operator telemetry is being collected when none is.
 func (m managedExtension) reachableStatus(status runtimeStatus) runtimeStatus {
 	if !status.Installed || status.BinaryPath == "" {
 		return status
 	}
 	if _, err := os.Stat(status.BinaryPath); err != nil {
 		status.Installed = false
-		status.Message = fmt.Sprintf("%s extension is installed, but Beacon hook binary is missing at %s",
-			m.displayName, status.BinaryPath)
+		status.Message = fmt.Sprintf("%s %s is installed, but Beacon hook binary is missing at %s",
+			m.displayName, m.kind, status.BinaryPath)
 		return status
 	}
 	data, err := os.ReadFile(status.ConfigPath)
 	if err != nil || !extensionReferencesBinary(string(data), status.BinaryPath) ||
 		strings.Contains(string(data), "__BEACON_") {
 		status.Installed = false
-		status.Message = fmt.Sprintf("%s extension at %s does not reference the active Beacon hook binary",
-			m.displayName, status.ConfigPath)
+		status.Message = fmt.Sprintf("%s %s at %s does not reference the active Beacon hook binary",
+			m.displayName, m.kind, status.ConfigPath)
 	}
 	return status
 }
@@ -173,10 +174,10 @@ func (m managedExtension) reachableStatus(status runtimeStatus) runtimeStatus {
 // extensionReferencesBinary reports whether a rendered extension spawns the given hook binary.
 //
 // The path is compared in the form the file actually holds it. The installer writes argv through
-// json.Marshal, which escapes a backslash as two, so searching for the raw path finds nothing on
-// Windows. Marshalling the path and stripping the surrounding quotes produces exactly the substring
-// the file contains, on every platform, rather than a second escaping rule maintained by hand --
-// the same fix clinePluginReferencesBinary documents from having gotten it wrong first.
+// json.Marshal, which escapes a backslash as two, so searching for the raw path found nothing on
+// Windows and every correctly installed Windows plugin was reported as not referencing its own
+// binary. Marshalling the path and stripping the surrounding quotes produces exactly the substring
+// the file contains, on every platform, rather than a second escaping rule maintained by hand.
 func extensionReferencesBinary(source, binaryPath string) bool {
 	if binaryPath == "" {
 		return false

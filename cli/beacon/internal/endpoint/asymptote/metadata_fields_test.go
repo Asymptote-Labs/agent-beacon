@@ -107,7 +107,7 @@ var metadataOnlyKept = []string{
 	"gen_ai.request.encoding_formats", "gen_ai.request.model",
 	"gen_ai.response.finish_reasons", "gen_ai.response.id", "gen_ai.response.model",
 	"gen_ai.token.type",
-	"gen_ai.tool.call.id", "gen_ai.tool.name", "gen_ai.tool.type",
+	"gen_ai.tool.call.id", "gen_ai.tool.call.uid", "gen_ai.tool.name", "gen_ai.tool.type",
 	"gen_ai.workflow.name",
 	"model", "repository", "branch",
 }

@@ -2,7 +2,6 @@ package threatrules
 
 import (
 	"sort"
-	"time"
 
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
@@ -17,20 +16,10 @@ import (
 // spec/threat-rules/SPEC.md), which makes putting the stream in order the caller's job:
 // every ordered-window rule silently misses when it is handed append order instead.
 //
-// The key is (timestamp, sequence, input position):
-//
-//   - Timestamp first, because it is the only field both writers stamp from the same
-//     clock and is therefore the one thing comparable across capture paths.
-//   - Sequence second, but only when both events carry one, since it orders a single
-//     writer's stream rather than the log as a whole (see asymptoteobserve.Event.Sequence).
-//     It is what separates a batch of metric datapoints that all carry one export's
-//     collection instant.
-//   - Input position last, so the result is a total order and one log always sorts one
-//     way, rather than depending on the sort implementation.
-//
-// An event whose timestamp is absent or unparseable inherits the last timestamp seen
-// before it. That keeps it beside the events it arrived with instead of collapsing every
-// such event to the epoch and dragging it to the front of the session.
+// The order is asymptoteobserve.OrderKey's, the one every reader of the log sorts by, with the
+// event's input position as its position: timestamp, then sequence (an unsequenced event before a
+// sequenced one at the same instant), then input position. An event whose timestamp is absent or
+// unparseable comes after every timed one.
 func SortEvents(events []asymptoteobserve.Event) {
 	order := SortOrder(events)
 	if order == nil {
@@ -50,37 +39,14 @@ func SortOrder(events []asymptoteobserve.Event) []int {
 	if len(events) < 2 {
 		return nil
 	}
-	type keyed struct {
-		at  time.Time
-		seq uint64
-		idx int
-	}
-	keys := make([]keyed, len(events))
-	var carried time.Time
+	keys := make([]asymptoteobserve.OrderKey, len(events))
 	for i := range events {
-		if at, ok := eventTime(&events[i]); ok {
-			carried = at
-		}
-		keys[i] = keyed{at: carried, seq: events[i].Sequence, idx: i}
+		keys[i] = asymptoteobserve.NewOrderKey(events[i].Timestamp, events[i].Sequence, int64(i))
 	}
-	sort.Slice(keys, func(i, j int) bool {
-		a, b := keys[i], keys[j]
-		if !a.at.Equal(b.at) {
-			return a.at.Before(b.at)
-		}
-		aHasSeq := a.seq != 0
-		bHasSeq := b.seq != 0
-		if aHasSeq != bHasSeq {
-			return !aHasSeq // unsequenced before sequenced
-		}
-		if aHasSeq && a.seq != b.seq {
-			return a.seq < b.seq
-		}
-		return a.idx < b.idx
-	})
+	sort.Slice(keys, func(i, j int) bool { return keys[i].Compare(keys[j]) < 0 })
 	order := make([]int, len(keys))
 	for i := range keys {
-		order[i] = keys[i].idx
+		order[i] = int(keys[i].Position)
 	}
 	return order
 }

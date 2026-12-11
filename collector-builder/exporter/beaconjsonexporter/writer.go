@@ -2,8 +2,6 @@ package beaconjsonexporter
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/runtimelog"
@@ -37,11 +35,7 @@ func (w jsonlWriter) append(event beaconEvent) error {
 	if err != nil {
 		return err
 	}
-	_, dirMode, _ := asymptoteobserve.RuntimeLogModes(w.path)
-	if err := os.MkdirAll(filepath.Dir(w.path), dirMode); err != nil {
-		return err
-	}
-	return appendJSONL(w.path, append(data, '\n'), w.rotateBytes, w.rotateArchives)
+	return runtimelog.Append(w.path, append(data, '\n'), w.rotateBytes, w.rotateArchives)
 }
 
 // sanitize is asymptoteobserve.PrepareEventForWrite with the exporter's choices: secret redaction
@@ -97,10 +91,3 @@ func withoutRawAnswer(raw map[string]interface{}) map[string]interface{} {
 // 0700 directory): asymptoteobserve.RuntimeLogModes decides from the path,
 // identically in all three writers.
 const runtimeFileMode = asymptoteobserve.SharedRuntimeLogFileMode
-
-// Keep this rotation and file-mode contract mirrored with the endpoint CLI and hook writer. The
-// implementation lives in pkg/asymptoteobserve/runtimelog so the beacon_ingest extension and
-// beacon-netd append through the same lock, rotation and file-mode handling as the exporter.
-func appendJSONL(path string, line []byte, rotateBytes int64, rotateArchives int) error {
-	return runtimelog.Append(path, line, rotateBytes, rotateArchives)
-}

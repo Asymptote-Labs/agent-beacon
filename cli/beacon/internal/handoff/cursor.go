@@ -3,6 +3,7 @@ package handoff
 import (
 	"crypto/md5"
 	"encoding/hex"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"os"
 	"path/filepath"
 	"sort"
@@ -41,7 +42,7 @@ func (s *cursorSource) List() ([]Session, error) {
 		session := Session{
 			Harness:    HarnessCursor,
 			ID:         ref.ID,
-			Title:      oneLine(firstNonEmpty(ref.Title, ref.Preview)),
+			Title:      oneLine(asymptoteobserve.FirstNonBlank(ref.Title, ref.Preview)),
 			Directory:  ref.Workspace,
 			SourcePath: ref.SourcePath,
 			Store:      string(ref.Kind),
@@ -62,7 +63,7 @@ func (s *cursorSource) List() ([]Session, error) {
 			// Only the transcript knows a conversation is a subagent's; the Composer record kept
 			// in its place is still that subagent.
 			session.Subagent = session.Subagent || prev.Subagent
-			session.ParentID = firstNonEmpty(session.ParentID, prev.ParentID)
+			session.ParentID = asymptoteobserve.FirstNonEmpty(session.ParentID, prev.ParentID)
 		}
 		byID[ref.ID] = session
 	}

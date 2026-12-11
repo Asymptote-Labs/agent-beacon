@@ -27,7 +27,7 @@ func TestSearchReturnsTruncationSummary(t *testing.T) {
 		t.Fatalf("matched events = total %d len %d, want 1/1", result.Meta.TotalMatched, len(result.Events))
 	}
 	got := result.Events[0]
-	if got.ID == "" || got.Action != "prompt.submitted" || got.Harness != "claude" {
+	if got.ID == "" || got.Action != "prompt.submitted" || got.Harness != "claude_code" {
 		t.Fatalf("unexpected event summary: %#v", got)
 	}
 	if got.Content == nil || !got.Content.FieldTruncated {
@@ -74,7 +74,7 @@ func TestListFiltersIncludesRotatedArchives(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListFilters returned error: %v", err)
 	}
-	if !hasValue(result.Filters["harnesses"], "claude") || !hasValue(result.Filters["mcp_servers"], "github") {
+	if !hasValue(result.Filters["harnesses"], "claude_code") || !hasValue(result.Filters["mcp_servers"], "github") {
 		t.Fatalf("filters missing archive values: %#v", result.Filters)
 	}
 }
@@ -124,7 +124,7 @@ func TestSummariesCountEveryMatchingEventNotTheLimit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !hasValue(filters.Filters["harnesses"], "claude") || !hasValue(filters.Filters["harnesses"], "cursor") || filters.Meta.Truncated {
+	if !hasValue(filters.Filters["harnesses"], "claude_code") || !hasValue(filters.Filters["harnesses"], "cursor") || filters.Meta.Truncated {
 		t.Fatalf("filters = %#v meta %#v, want both harnesses from every event", filters.Filters["harnesses"], filters.Meta)
 	}
 }

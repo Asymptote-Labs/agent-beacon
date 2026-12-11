@@ -14,6 +14,7 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 
 	_ "modernc.org/sqlite"
 )
@@ -323,13 +324,13 @@ func (s *Store) listSQLiteTable(db *sql.DB, table string) ([]TraceRef, error) {
 		if !id.Valid || strings.TrimSpace(id.String) == "" {
 			continue
 		}
-		dir := firstNonEmpty(nullString(directory), nullString(worktree))
+		dir := asymptoteobserve.FirstNonEmpty(nullString(directory), nullString(worktree))
 		ref := TraceRef{
 			ID:              id.String,
 			Kind:            SourceSQLite,
 			SourcePath:      s.SQLitePath,
-			Title:           firstNonEmpty(nullString(title), "Untitled Session"),
-			Preview:         firstNonEmpty(nullString(title), "(No preview)"),
+			Title:           asymptoteobserve.FirstNonEmpty(nullString(title), "Untitled Session"),
+			Preview:         asymptoteobserve.FirstNonEmpty(nullString(title), "(No preview)"),
 			Directory:       dir,
 			CreatedAtUnixMS: normalizeMillis(nullInt(created)),
 			UpdatedAtUnixMS: normalizeMillis(firstNonZero(nullInt(updated), nullInt(created))),
@@ -403,8 +404,8 @@ func readSQLiteMessages(db *sql.DB, sessionID, label string) ([]opencodeMessage,
 			continue
 		}
 		msg := parseMessageJSON(nullString(data))
-		msg.ID = firstNonEmpty(msg.ID, nullString(id))
-		msg.SessionID = firstNonEmpty(msg.SessionID, nullString(sid), sessionID)
+		msg.ID = asymptoteobserve.FirstNonEmpty(msg.ID, nullString(id))
+		msg.SessionID = asymptoteobserve.FirstNonEmpty(msg.SessionID, nullString(sid), sessionID)
 		if msg.Time.Created == 0 {
 			msg.Time.Created = normalizeMillis(nullInt(created))
 		}
@@ -434,9 +435,9 @@ func readSQLiteParts(db *sql.DB, sessionID, label string) (map[string][]opencode
 			continue
 		}
 		part := parsePartJSON(nullString(data))
-		part.ID = firstNonEmpty(part.ID, nullString(id))
-		part.MessageID = firstNonEmpty(part.MessageID, nullString(messageID))
-		part.SessionID = firstNonEmpty(part.SessionID, nullString(sid), sessionID)
+		part.ID = asymptoteobserve.FirstNonEmpty(part.ID, nullString(id))
+		part.MessageID = asymptoteobserve.FirstNonEmpty(part.MessageID, nullString(messageID))
+		part.SessionID = asymptoteobserve.FirstNonEmpty(part.SessionID, nullString(sid), sessionID)
 		part.TimeCreated = normalizeMillis(nullInt(created))
 		out[part.MessageID] = append(out[part.MessageID], part)
 	}
@@ -493,7 +494,7 @@ func sessionMessageRecords(id, typ string, created int64, raw map[string]interfa
 			recType = "tool_call"
 		}
 		return []Record{{NativeID: id, TimestampMS: firstNonZero(normalizeMillis(intFromAny(mapFromAny(raw["time"])["completed"])), created), Type: recType,
-			ToolName: "bash", CallID: firstNonEmpty(stringFromMap(raw, "shellID"), id), Args: map[string]interface{}{"command": stringFromMap(raw, "command")},
+			ToolName: "bash", CallID: asymptoteobserve.FirstNonEmpty(stringFromMap(raw, "shellID"), id), Args: map[string]interface{}{"command": stringFromMap(raw, "command")},
 			Output: output, Status: status, Raw: map[string]interface{}{"message": raw}}}
 	case "compaction":
 		// A completed compaction carries the usage of the model call that summarized the history.
@@ -561,7 +562,7 @@ func sessionToolRecord(messageID string, item map[string]interface{}, created in
 		ToolName:    stringFromMap(item, "name"),
 		CallID:      stringFromMap(item, "id"),
 		Args:        mapFromAny(state["input"]),
-		Status:      firstNonEmpty(status, "invoked"),
+		Status:      asymptoteobserve.FirstNonEmpty(status, "invoked"),
 		Raw:         map[string]interface{}{"part": item},
 	}
 	if status != "completed" && status != "error" {
@@ -668,7 +669,7 @@ func (s *Store) readLegacy(ref TraceRef) ([]Record, error) {
 			}
 			part := readLegacyPart(filepath.Join(partDir, file.Name()))
 			if part.ID != "" {
-				part.MessageID = firstNonEmpty(part.MessageID, msg.ID)
+				part.MessageID = asymptoteobserve.FirstNonEmpty(part.MessageID, msg.ID)
 				parts[msg.ID] = append(parts[msg.ID], part)
 			}
 		}
@@ -763,7 +764,7 @@ func recordsFromMessages(messages []opencodeMessage, parts map[string][]opencode
 
 func recordFromPart(msg opencodeMessage, part opencodePart, order int) (Record, bool) {
 	timestamp := firstNonZero(partTimestamp(part), msg.Time.Created)
-	nativeID := firstNonEmpty(msg.ID+":"+part.ID, strconv.Itoa(order))
+	nativeID := asymptoteobserve.FirstNonEmpty(msg.ID+":"+part.ID, strconv.Itoa(order))
 	switch part.Type {
 	case "text", "file":
 		if strings.TrimSpace(part.Text) == "" {
@@ -830,7 +831,7 @@ func toolRecord(msg opencodeMessage, part opencodePart, order int, nativeID stri
 		Type:        recType,
 		ModelID:     msg.ModelID,
 		ToolName:    part.Tool,
-		CallID:      firstNonEmpty(part.CallID, part.ID),
+		CallID:      asymptoteobserve.FirstNonEmpty(part.CallID, part.ID),
 		Args:        args,
 		Output:      out,
 		Status:      status,
@@ -909,9 +910,9 @@ func readLegacySessionRef(path, projectDir string) (TraceRef, bool) {
 		ID:              session.ID,
 		Kind:            SourceLegacy,
 		SourcePath:      path,
-		Title:           firstNonEmpty(stringFromMap(session.Raw, "title"), "Untitled Session"),
-		Preview:         firstNonEmpty(stringFromMap(session.Raw, "title"), "(No preview)"),
-		Directory:       firstNonEmpty(projectDir, stringFromMap(session.Raw, "directory")),
+		Title:           asymptoteobserve.FirstNonEmpty(stringFromMap(session.Raw, "title"), "Untitled Session"),
+		Preview:         asymptoteobserve.FirstNonEmpty(stringFromMap(session.Raw, "title"), "(No preview)"),
+		Directory:       asymptoteobserve.FirstNonEmpty(projectDir, stringFromMap(session.Raw, "directory")),
 		CreatedAtUnixMS: normalizeMillis(created),
 		UpdatedAtUnixMS: normalizeMillis(updated),
 		SizeBytes:       info.Size(),
@@ -933,7 +934,7 @@ func readLegacySession(path string) opencodeMessage {
 		return opencodeMessage{}
 	}
 	msg := messageFromMap(raw)
-	msg.ID = firstNonEmpty(msg.ID, strings.TrimSuffix(filepath.Base(path), ".json"))
+	msg.ID = asymptoteobserve.FirstNonEmpty(msg.ID, strings.TrimSuffix(filepath.Base(path), ".json"))
 	return msg
 }
 
@@ -947,7 +948,7 @@ func readLegacyMessage(path string) opencodeMessage {
 		return opencodeMessage{}
 	}
 	msg := messageFromMap(raw)
-	msg.ID = firstNonEmpty(msg.ID, strings.TrimSuffix(filepath.Base(path), ".json"))
+	msg.ID = asymptoteobserve.FirstNonEmpty(msg.ID, strings.TrimSuffix(filepath.Base(path), ".json"))
 	return msg
 }
 
@@ -961,7 +962,7 @@ func readLegacyPart(path string) opencodePart {
 		return opencodePart{}
 	}
 	part := partFromMap(raw)
-	part.ID = firstNonEmpty(part.ID, strings.TrimSuffix(filepath.Base(path), ".json"))
+	part.ID = asymptoteobserve.FirstNonEmpty(part.ID, strings.TrimSuffix(filepath.Base(path), ".json"))
 	return part
 }
 
@@ -974,7 +975,7 @@ func legacyProjectDirectory(path string) string {
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return ""
 	}
-	return firstNonEmpty(stringFromMap(raw, "worktree"), stringFromMap(raw, "directory"), stringFromMap(raw, "name"))
+	return asymptoteobserve.FirstNonEmpty(stringFromMap(raw, "worktree"), stringFromMap(raw, "directory"), stringFromMap(raw, "name"))
 }
 
 // openSQLiteReadOnly opens OpenCode's store read-only, with query_only in place of a busy timeout.
@@ -1053,15 +1054,6 @@ func firstNonZero(values ...int64) int64 {
 		}
 	}
 	return 0
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return value
-		}
-	}
-	return ""
 }
 
 func naturalLess(a, b string) bool {

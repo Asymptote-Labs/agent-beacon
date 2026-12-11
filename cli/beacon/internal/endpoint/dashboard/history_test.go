@@ -21,6 +21,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/testenv"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // Every test in this package runs with the local history pointed at a path that does not exist,
@@ -1021,18 +1022,47 @@ func TestHistoryMigratesASchema1Store(t *testing.T) {
 	}
 }
 
+// A schema-2 store did not mark the reports a token total counts. Migrated, it marks every one it
+// holds, so a trace's total recounted at the next catch-up still counts the usage stored before the
+// migration, and the store answers as the log does.
+func TestHistoryMigratesASchema2StoreAndKeepsItsTokenTotals(t *testing.T) {
+	usage := func(id, ts string, input, output int) []byte {
+		return []byte(fmt.Sprintf(`{"timestamp":"%s","event":{"id":"%s","action":"token.usage","category":"metric"},"harness":{"name":"claude_code","collection_method":"otlp"},"session":{"id":"s1"},"gen_ai":{"usage":{"input_tokens":%d,"output_tokens":%d}},"model":"claude-opus-5"}`, ts, id, input, output))
+	}
+	lines := [][]byte{
+		[]byte(`{"timestamp":"2026-06-11T11:00:00Z","event":{"id":"u0","action":"prompt.submitted","category":"prompt"},"harness":{"name":"claude_code","collection_method":"hook"},"session":{"id":"s1"},"prompt":{"text":"count my tokens"}}`),
+		usage("u1", "2026-06-11T11:00:01Z", 120, 30),
+	}
+	path := traceStoreIndexedLog(t, lines)
+	historyToSchema2(t)
+	writeTestLog(t, path, append(lines, usage("u2", "2026-06-11T11:00:02Z", 200, 50))...)
+
+	got, ok, err := ShowTrace(path, "session:claude_code:s1", TraceQuery{Limit: 10})
+	if err != nil || !ok {
+		t.Fatalf("ShowTrace ok=%v err=%v", ok, err)
+	}
+	if usage := got.Trace.TokenUsage; usage == nil || usage.InputTokens != 320 || usage.OutputTokens != 80 {
+		t.Fatalf("migrated store's token total = %+v, want both usage reports counted", usage)
+	}
+	withoutHistory(t)
+	want, ok, err := ShowTrace(path, "session:claude_code:s1", TraceQuery{Limit: 10})
+	if err != nil || !ok || mustJSON(t, got) != mustJSON(t, want) {
+		t.Fatalf("migrated ShowTrace ok=%v err=%v\n got %s\nwant %s", ok, err, mustJSON(t, got), mustJSON(t, want))
+	}
+}
+
 // A store laid out by a newer Beacon is not read, and not changed: every query reads the log.
 func TestHistoryLeavesANewerStoreAlone(t *testing.T) {
 	path := traceStoreIndexedLog(t, historyRepeatLog(t))
-	for _, key := range []string{"schema_version", "derivation_version"} {
+	newer := map[string]string{"schema_version": strconv.Itoa(historySchemaVersion + 1)}
+	for key, version := range historyDerivationVersions {
+		newer[key] = strconv.FormatInt(version+1, 10)
+	}
+	for key, newer := range newer {
 		t.Run(key, func(t *testing.T) {
 			store, err := openHistoryStore(false)
 			if err != nil {
 				t.Fatal(err)
-			}
-			newer := strconv.Itoa(historyDerivationVersion + 1)
-			if key == "schema_version" {
-				newer = strconv.Itoa(historySchemaVersion + 1)
 			}
 			old, err := store.meta(key)
 			if err != nil {
@@ -1063,6 +1093,26 @@ func TestHistoryLeavesANewerStoreAlone(t *testing.T) {
 				t.Fatalf("newer store changed: %s=%q err=%v", key, value, err)
 			}
 		})
+	}
+}
+
+// historyToSchema2 lays the store out as a schema-2 store holds the same log: no report marked as
+// one a token total counts.
+func historyToSchema2(t *testing.T) {
+	t.Helper()
+	store, err := openHistoryStore(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.close()
+	for _, stmt := range []string{
+		`DROP INDEX reports_tokens_by_event`,
+		`ALTER TABLE reports DROP COLUMN counts_tokens`,
+		`UPDATE meta SET value = '2' WHERE key = 'schema_version'`,
+	} {
+		if _, err := store.db.Exec(stmt); err != nil {
+			t.Fatalf("%v\n%s", err, stmt)
+		}
 	}
 }
 
@@ -1131,7 +1181,7 @@ func historyDump(t *testing.T) string {
 	for _, query := range []string{
 		`SELECT r.file_key, r.offset, e.record_id, e.idless, e.trace_key, e.seq, e.event_type, e.event_id, e.ts_ns, e.ord_ts, e.ord_seq,
 			e.span_id, e.parent_span_id, e.otel_trace_id, e.span_name, e.hay FROM events e JOIN reports r ON r.id = e.id ORDER BY e.id`,
-		`SELECT r.file_key, r.offset, p.offset, r.repeat_key, r.action_id, r.kind, r.call, hex(r.line)
+		`SELECT r.file_key, r.offset, p.offset, r.repeat_key, r.action_id, r.kind, r.call, r.counts_tokens, hex(r.line)
 			FROM reports r JOIN reports p ON p.id = r.event_row ORDER BY r.id`,
 		`SELECT k.key, k.method, r.offset FROM phase_keys k JOIN reports r ON r.id = k.event_row ORDER BY k.key`,
 		`SELECT action_id, counts FROM phase_calls ORDER BY action_id`,
@@ -1481,7 +1531,9 @@ func TestHistoryRenamesIDlessEventsWhenTheirFileRotates(t *testing.T) {
 
 // An event's error and policy blocks are part of the trace projection, served and searchable on the
 // JSONL scan and the history alike. A session-store MCP failure keeps its mcp action and records only
-// error.type, so without it no lens could tell the call failed.
+// error.type, so without it no lens could tell the call failed; a command that exited nonzero
+// failed (asymptoteobserve.Outcome), and is named so too. Cursor names no call, so its hook and
+// export reports of e3 are two phases, and only the one that exited 1 failed.
 func TestTraceEventsCarryTheErrorTypeAndPolicyBlock(t *testing.T) {
 	path := newTestLog(t, parityFixture())
 	for name, setup := range map[string]func(){
@@ -1498,6 +1550,10 @@ func TestTraceEventsCarryTheErrorTypeAndPolicyBlock(t *testing.T) {
 			switch {
 			case event.ID == "e6" && (event.Error == nil || event.Error.Type != "mcp_timeout"):
 				t.Fatalf("%s: e6 error = %#v, want mcp_timeout", name, event.Error)
+			case event.ID == "e3" && event.Command != nil && event.Command.ExitCode != nil && *event.Command.ExitCode != 0:
+				if event.Error == nil || event.Error.Type != asymptoteobserve.ToolFailedErrorType {
+					t.Fatalf("%s: failed e3 error = %#v, want %s", name, event.Error, asymptoteobserve.ToolFailedErrorType)
+				}
 			case event.ID != "e6" && event.Error != nil:
 				t.Fatalf("%s: %s error = %#v, want none", name, event.ID, event.Error)
 			}

@@ -593,6 +593,7 @@ func parseQuery(r *http.Request, fallbackLimit int) EventQuery {
 		Command:      q.Get("command"),
 		MCP:          q.Get("mcp"),
 		Approval:     q.Get("approval"),
+		Outcome:      q.Get("outcome"),
 		Decision:     q.Get("decision"),
 		Policy:       q.Get("policy"),
 		Review:       q.Get("review"),

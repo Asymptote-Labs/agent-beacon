@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"gopkg.in/yaml.v3"
 )
 
@@ -326,5 +328,43 @@ func TestIngestPipelineKeepsPromptID(t *testing.T) {
 	prompt := beacon["prompt"].(map[string]interface{})["properties"].(map[string]interface{})
 	if id, _ := prompt["id"].(map[string]interface{}); id["type"] != "keyword" {
 		t.Fatalf("beacon.prompt.id mapping = %#v, want keyword", prompt["id"])
+	}
+}
+
+// The pipeline resolves approval.decision into event.outcome from a copy of the decision table,
+// because Painless cannot call into Go. Every word the writers resolve to allowed or denied must
+// resolve the same way here, or an Elastic query on event.outcome counts a different set of
+// denials than the dashboard does.
+func TestIngestPipelineApprovalOutcomesMatchDecisionTable(t *testing.T) {
+	pipeline := mustRead("pack/ingest-pipeline.json")
+	got := map[string]string{}
+	for name, outcome := range map[string]string{
+		"allowedDecisions": asymptoteobserve.ApprovalOutcomeAllowed,
+		"deniedDecisions":  asymptoteobserve.ApprovalOutcomeDenied,
+	} {
+		match := regexp.MustCompile(`List ` + name + ` = \[([^\]]*)\];`).FindStringSubmatch(pipeline)
+		if match == nil {
+			t.Fatalf("ingest pipeline has no %s list", name)
+		}
+		for _, word := range regexp.MustCompile(`'([^']*)'`).FindAllStringSubmatch(match[1], -1) {
+			if previous, seen := got[word[1]]; seen {
+				t.Fatalf("ingest pipeline lists %q as both %s and %s", word[1], previous, outcome)
+			}
+			got[word[1]] = outcome
+		}
+	}
+	want := asymptoteobserve.ApprovalDecisionAliases()
+	for word, outcome := range want {
+		if got[word] != outcome {
+			t.Errorf("ingest pipeline resolves %q to %q, want %q", word, got[word], outcome)
+		}
+	}
+	for word := range got {
+		if _, ok := want[word]; !ok {
+			t.Errorf("ingest pipeline resolves %q, which the decision table does not know", word)
+		}
+	}
+	if !strings.Contains(pipeline, "String decisionWord = decision.trim().toLowerCase();") {
+		t.Fatal("ingest pipeline must compare the decision trimmed and lowercased, as ApprovalOutcome does")
 	}
 }

@@ -27,7 +27,7 @@ type Event struct {
 	Typed obs.Event
 	// ParseErr is set when the line is not valid JSON.
 	ParseErr error
-	// Repeat marks a line that repeats a report already read (obs.RepeatFilter: another capture
+	// Repeat marks a line that repeats a report already read (obs.PhaseProjector: another capture
 	// path's report of the same phase of one tool call). Checks of what was written -- schema,
 	// size, secrets -- read it like any line; counts of what was captured skip it.
 	Repeat bool
@@ -91,7 +91,7 @@ func ReadLog(path string) (Log, error) {
 	defer f.Close()
 
 	log := Log{Path: path}
-	repeats := obs.NewRepeatFilter()
+	projector := obs.NewPhaseProjector(nil)
 	sc := bufio.NewScanner(f)
 	// Events are capped at 64 KiB by the writer, but a corrupt line could be longer and
 	// we want to see it rather than error out mid-scan.
@@ -110,7 +110,7 @@ func ReadLog(path string) (Log, error) {
 		if err := json.Unmarshal([]byte(raw), &ev.Typed); err != nil {
 			ev.ParseErr = fmt.Errorf("decode into schema struct: %w", err)
 		} else {
-			ev.Repeat = repeats.Repeats(ev.Typed)
+			ev.Repeat = projector.Place(ev.Typed).Repeat
 		}
 		log.Events = append(log.Events, ev)
 	}

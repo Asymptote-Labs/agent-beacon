@@ -35,7 +35,7 @@ func TestAPipeGivenAsTheLogIsReadToItsEnd(t *testing.T) {
 		written <- err
 	}()
 	var ids []string
-	if err := StreamEvents(path, func(e schema.Event) error {
+	if err := StreamReports(path, func(e schema.Event) error {
 		ids = append(ids, e.Event.ID)
 		return nil
 	}); err != nil {

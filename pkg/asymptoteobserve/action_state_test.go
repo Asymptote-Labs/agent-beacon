@@ -89,7 +89,7 @@ func TestPhaseProjectorResumesAnywhere(t *testing.T) {
 		}
 		return out
 	}
-	whole := place(NewPhaseProjector(newMemoryPhaseState()), log)
+	whole := place(NewPhaseProjector(nil), log)
 	for split := 0; split <= len(log); split++ {
 		state := &jsonPhaseState{values: map[string][]byte{}}
 		got := append(place(NewPhaseProjector(state), log[:split]), place(NewPhaseProjector(state), log[split:])...)

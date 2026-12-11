@@ -1,4 +1,4 @@
-package primesession
+package piformat
 
 import (
 	"errors"
@@ -9,10 +9,13 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionsync"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionwindow"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 type CollectOptions struct {
-	SessionsDir  string
+	SessionsDir string
+	// ArtifactsDir is the root of subagent transcripts; "" is the runtime's default, which is none
+	// for a runtime without ArtifactsSubdir.
 	ArtifactsDir string
 	StatePath    string
 	Write        bool
@@ -44,8 +47,10 @@ type Summary struct {
 	sessionsync.Retention
 }
 
-func CollectOnce(opts CollectOptions) (summary Summary, err error) {
-	store, err := NewStore(opts.SessionsDir, opts.ArtifactsDir)
+// CollectOnce sweeps the runtime's transcripts once, emitting what each has gained since its
+// cursor.
+func (r Runtime) CollectOnce(opts CollectOptions) (summary Summary, err error) {
+	store, err := r.NewStore(opts.SessionsDir, opts.ArtifactsDir)
 	if err != nil {
 		return summary, err
 	}
@@ -58,13 +63,14 @@ func CollectOnce(opts CollectOptions) (summary Summary, err error) {
 	if len(refs) == 0 {
 		return summary, nil
 	}
-	state, err := LoadState(opts.StatePath)
+	stateFile := r.stateFile()
+	state, err := stateFile.Load(opts.StatePath)
 	if err != nil {
 		return summary, err
 	}
 	defer func() {
-		if saveErr := state.Save(opts.StatePath); saveErr != nil && err == nil {
-			err = fmt.Errorf("save Prime Agent collector state: %w", saveErr)
+		if saveErr := stateFile.Save(opts.StatePath, state); saveErr != nil && err == nil {
+			err = fmt.Errorf("save %s collector state: %w", r.Name, saveErr)
 		}
 	}()
 
@@ -72,7 +78,7 @@ func CollectOnce(opts CollectOptions) (summary Summary, err error) {
 	opts.guard = sessionsync.NewRetentionGuard(opts.Print, opts.Write)
 	var stopErr error
 	for _, ref := range refs {
-		changed, collectErr := collectFile(store, ref, state, opts, &summary)
+		changed, collectErr := r.collectFile(store, ref, state, opts, &summary)
 		if sessionsync.Stopped(collectErr) {
 			// Not a failed session: this one and the rest are left for a later sync, with cursors
 			// that have not moved past anything that was not written.
@@ -85,7 +91,7 @@ func CollectOnce(opts CollectOptions) (summary Summary, err error) {
 		}
 		if collectErr != nil {
 			summary.Errors++
-			errs = append(errs, fmt.Errorf("Prime Agent session %s: %w", ref.Path, collectErr))
+			errs = append(errs, fmt.Errorf("%s session %s: %w", r.Name, ref.Path, collectErr))
 			continue
 		}
 		if changed {
@@ -101,7 +107,7 @@ func CollectOnce(opts CollectOptions) (summary Summary, err error) {
 	return summary, nil
 }
 
-func collectFile(store *Store, ref SessionRef, state *State, opts CollectOptions, summary *Summary) (bool, error) {
+func (r Runtime) collectFile(store *Store, ref SessionRef, state *State, opts CollectOptions, summary *Summary) (bool, error) {
 	cursor := state.cursor(ref.Path)
 	if cursor.LastLine > 0 && cursor.ModTimeMS == ref.ModTimeMS && cursor.SizeBytes == ref.SizeBytes {
 		return false, nil
@@ -111,8 +117,8 @@ func collectFile(store *Store, ref SessionRef, state *State, opts CollectOptions
 	if err != nil {
 		return false, err
 	}
-	parent := firstNonEmpty(stringValue(ref.Header["parentSession"]), cursor.SubagentOf)
-	mapped := MapSession(ref, entries, MapOptions{
+	parent := asymptoteobserve.FirstNonEmpty(stringValue(ref.Header["parentSession"]), cursor.SubagentOf)
+	mapped := r.MapSession(ref, entries, MapOptions{
 		MinLine:     cursor.LastLine,
 		SkipStarted: cursor.Started,
 		SubagentOf:  parent,
@@ -144,13 +150,13 @@ func advance(cursor *Cursor, ref SessionRef, line int, parent string) {
 	cursor.SubagentOf = parent
 }
 
-// advancePartial moves the cursor past source lines whose mapped events were
-// all emitted, without updating file identity (ModTimeMS, SizeBytes) so the
-// next sweep re-reads the file and retries the remaining events.
+// advancePartial moves the cursor past source lines whose mapped events were all emitted, without
+// updating file identity (ModTimeMS, SizeBytes), so the next sweep re-reads the file and retries
+// from the failed source line.
 func advancePartial(cursor *Cursor, mapped []MappedEvent, failedIdx int, parent string) {
 	var lastCompleteLine int
 	found := false
-	for i := 0; i < failedIdx; i++ {
+	for i := range failedIdx {
 		if i+1 < len(mapped) && mapped[i+1].SourceLine != mapped[i].SourceLine {
 			lastCompleteLine = mapped[i].SourceLine
 			found = true

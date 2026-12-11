@@ -214,7 +214,7 @@ func TestClaudeBashFailureMatchesTheTranscriptCopy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	filter := asymptoteobserve.NewRepeatFilter()
+	projector := asymptoteobserve.NewPhaseProjector(nil)
 	var repeats []bool
 	for _, line := range append(strings.Split(strings.TrimSpace(string(data)), "\n"), poll) {
 		var event asymptoteobserve.Event
@@ -224,7 +224,7 @@ func TestClaudeBashFailureMatchesTheTranscriptCopy(t *testing.T) {
 		if event.Event.ID == "" {
 			event.Event.ID = asymptoteobserve.EventID(event)
 		}
-		repeats = append(repeats, filter.Repeats(event))
+		repeats = append(repeats, projector.Place(event).Repeat)
 	}
 	if !repeats[len(repeats)-1] {
 		t.Fatal("the transcript copy of a failed command should repeat the hook's report")

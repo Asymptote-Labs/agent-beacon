@@ -68,8 +68,15 @@ type SessionEventRecord struct {
 	RawEvent   json.RawMessage `json:"raw_event,omitempty"`
 	Parsed     time.Time       `json:"parsed_timestamp,omitempty"`
 	WazuhLevel int             `json:"wazuh_level,omitempty"`
-	// Phase names the action the event is a phase of and every capture path's report of it.
+	// Phase names the action the event is a phase of, how a call ended, and every capture path's
+	// report of it.
 	Phase *RecordPhase `json:"phase,omitempty"`
+	// Internal is an event that is not the session's own activity (asymptoteobserve.SessionActivity).
+	// The session page hides these until asked.
+	Internal bool `json:"internal,omitempty"`
+	// NeedsReview is an event the summary counts as needing review (isNeedsReview): high severity,
+	// a denial or block, a failed call.
+	NeedsReview bool `json:"needs_review,omitempty"`
 }
 
 type SessionDetail struct {
@@ -181,97 +188,96 @@ func ReadSessionDetail(path, id string) (SessionDetail, bool, error) {
 	for i, record := range records {
 		acc.add(record)
 		events = append(events, SessionEventRecord{
-			ID:         record.ID,
-			Line:       record.Line,
-			Event:      record.Event,
-			RawEvent:   lines[i],
-			Parsed:     record.Parsed,
-			WazuhLevel: record.WazuhLevel,
-			Phase:      record.Phase,
+			ID:          record.ID,
+			Line:        record.Line,
+			Event:       record.Event,
+			RawEvent:    lines[i],
+			Parsed:      record.Parsed,
+			WazuhLevel:  record.WazuhLevel,
+			Phase:       record.Phase,
+			Internal:    !asymptoteobserve.SessionActivity(record.Event),
+			NeedsReview: isNeedsReview(record),
 		})
 	}
 	acc.finish()
-	reports := make([]schema.Event, 0, len(all))
+	acc.record.Sharing = sharingOf(id, records)
+	var reports []schema.Event
 	for _, report := range all {
 		if sessionID(report.Event) == id {
 			reports = append(reports, report.Event)
 		}
 	}
-	return SessionDetail{Session: acc.record, Events: events, TokenUsage: lensTokenUsage(reports), Reports: reports}, true, nil
+	return SessionDetail{Session: acc.record, Events: events, TokenUsage: lensTokenUsage(tokenInput(reports)), Reports: reports}, true, nil
 }
 
+// sessionAccumulator folds a session's phases, in the order they happened, into its row.
 type sessionAccumulator struct {
 	record SessionRecord
 	first  time.Time
 	last   time.Time
-	// lastActivity and lastShared drive SessionSharing.State: see traceAggregate.
-	lastActivity time.Time
-	lastShared   time.Time
-	share        shareActivity
+	prompt asymptoteobserve.FirstPrompt
 }
 
-// noteSharing reads a session.shared record, and otherwise notes when the session last did
-// something of its own.
-func (acc *sessionAccumulator) noteSharing(record EventRecord) {
-	event := record.Event
-	counts := acc.share.counts(event)
-	if event.Event.Action == "session.shared" {
+// sharingOf is a shared session's state (SessionSharing) from its phases in the order they
+// happened, nil for a session never shared. It reads every phase of the session whatever filters a
+// view applies: a session.shared record outside them still marks the session shared, and activity
+// outside them still makes the share stale (traceStaleness, as a trace decides it).
+func sharingOf(id string, phases []EventRecord) *SessionSharing {
+	var sharing *SessionSharing
+	var stale traceStaleness
+	harness := ""
+	for _, record := range phases {
+		event := record.Event
+		if harness == "" {
+			harness = asymptoteobserve.EventHarness(&event)
+		}
+		stale.observe(event)
+		if event.Event.Action != asymptoteobserve.ActionSessionShared {
+			continue
+		}
 		url := rawString(event.Raw, "shared_url")
 		if url == "" {
-			return
+			continue
 		}
-		if acc.record.Sharing == nil {
-			acc.record.Sharing = &SessionSharing{}
+		if sharing == nil {
+			sharing = &SessionSharing{}
 		}
-		s := acc.record.Sharing
-		s.URL = url
+		sharing.URL = url
 		if v := rawString(event.Raw, "visibility"); v != "" {
-			s.Visibility = v
+			sharing.Visibility = v
 		}
-		if v := rawString(event.Raw, "shared_at"); v != "" && s.SharedAt == "" {
-			s.SharedAt = v
+		if v := rawString(event.Raw, "shared_at"); v != "" && sharing.SharedAt == "" {
+			sharing.SharedAt = v
 		}
 		if v := rawString(event.Raw, "last_refreshed_at"); v != "" {
-			s.LastRefreshedAt = v
+			sharing.LastRefreshedAt = v
 		}
-		// What the upload covered: the session as read for it (shared_through), or, for a
-		// record from before that field, the record's own time.
-		covered := record.Parsed
-		if through, err := asymptoteobserve.ParseTimestamp(rawString(event.Raw, "shared_through")); err == nil && !through.IsZero() {
-			covered = through
-		}
-		if covered.After(acc.lastShared) {
-			acc.lastShared = covered
-		}
-		return
 	}
-	if counts && record.Parsed.After(acc.lastActivity) {
-		acc.lastActivity = record.Parsed
+	if sharing == nil {
+		return nil
 	}
+	sharing.State = "shared"
+	if stale.stale() {
+		sharing.State = "stale"
+	}
+	sharing.RefreshCommand = asymptoteobserve.ShareRefreshCommand(harness, id)
+	return sharing
 }
 
+// finish completes the row once every phase is added.
 func (acc *sessionAccumulator) finish() {
-	s := acc.record.Sharing
-	if s == nil {
-		return
-	}
-	s.State = "shared"
-	if !acc.lastShared.IsZero() && acc.lastActivity.After(acc.lastShared) {
-		s.State = "stale"
-	}
-	s.RefreshCommand = asymptoteobserve.ShareRefreshCommand(acc.record.Harness, acc.record.ID)
+	acc.record.OriginalPrompt = acc.prompt.Text
 }
 
 func (acc *sessionAccumulator) add(record EventRecord) {
 	event := record.Event
-	acc.noteSharing(record)
 	acc.record.EventCount++
 	if isNeedsReview(record) {
 		acc.record.ReviewCount++
 	}
 	acc.record.MaxSeverity = maxSeverity(acc.record.MaxSeverity, string(event.Severity))
-	if event.Harness.Name != "" && acc.record.Harness == "" {
-		acc.record.Harness = event.Harness.Name
+	if harness := asymptoteobserve.EventHarness(&event); harness != "" && acc.record.Harness == "" {
+		acc.record.Harness = harness
 	}
 	if event.Model != "" && acc.record.Model == "" {
 		acc.record.Model = event.Model
@@ -285,21 +291,19 @@ func (acc *sessionAccumulator) add(record EventRecord) {
 	if event.Session != nil && event.Session.WorkingDirectory != "" && acc.record.WorkingDir == "" {
 		acc.record.WorkingDir = event.Session.WorkingDirectory
 	}
-	if acc.record.OriginalPrompt == "" && isPromptEvent(event) {
-		acc.record.OriginalPrompt = promptText(event)
-	}
-	switch event.Event.Category {
-	case "prompt":
+	acc.prompt.Observe(event)
+	switch asymptoteobserve.EventKind(event) {
+	case asymptoteobserve.EventKindUserMessage:
 		acc.record.PromptCount++
-	case "tool":
+	case asymptoteobserve.EventKindTool:
 		acc.record.ToolCount++
-	case "command":
+	case asymptoteobserve.EventKindCommand:
 		acc.record.CommandCount++
-	case "file":
+	case asymptoteobserve.EventKindFile:
 		acc.record.FileCount++
-	case "mcp":
+	case asymptoteobserve.EventKindMCP:
 		acc.record.MCPCount++
-	case "approval":
+	case asymptoteobserve.EventKindApproval:
 		acc.record.ApprovalCount++
 	}
 	if record.Parsed.IsZero() {
@@ -309,12 +313,12 @@ func (acc *sessionAccumulator) add(record EventRecord) {
 		acc.first = record.Parsed
 		acc.record.FirstEventAt = event.Timestamp
 	}
-	if acc.last.IsZero() || record.Parsed.After(acc.last) || record.Parsed.Equal(acc.last) {
+	if acc.last.IsZero() || !record.Parsed.Before(acc.last) {
 		acc.last = record.Parsed
 		acc.record.LastEventAt = event.Timestamp
 		acc.record.LastAction = event.Event.Action
 		acc.record.LastMessage = event.Message
-		acc.record.LastArtifact = sessionArtifact(event)
+		acc.record.LastArtifact = asymptoteobserve.EventLabel(event)
 	}
 }
 
@@ -323,44 +327,6 @@ func sessionID(event schema.Event) string {
 		return ""
 	}
 	return event.Session.ID
-}
-
-func sessionArtifact(event schema.Event) string {
-	if event.Prompt != nil && event.Prompt.Text != "" {
-		return event.Prompt.Text
-	}
-	if event.Command != nil && event.Command.Command != "" {
-		return event.Command.Command
-	}
-	if event.File != nil && event.File.Path != "" {
-		return event.File.Path
-	}
-	if event.MCP != nil && (event.MCP.Server != "" || event.MCP.Tool != "") {
-		if event.MCP.Server == "" {
-			return event.MCP.Tool
-		}
-		if event.MCP.Tool == "" {
-			return event.MCP.Server
-		}
-		return event.MCP.Server + " / " + event.MCP.Tool
-	}
-	if event.Tool != nil && event.Tool.Name != "" {
-		return event.Tool.Name
-	}
-	return ""
-}
-
-func promptText(event schema.Event) string {
-	if event.Prompt != nil && event.Prompt.Text != "" {
-		return event.Prompt.Text
-	}
-	if text := rawString(event.Raw, "first_prompt"); text != "" {
-		return text
-	}
-	if event.Event.Action == "prompt.submitted" {
-		return event.Message
-	}
-	return ""
 }
 
 func maxSeverity(a, b string) string {

@@ -8,6 +8,7 @@ import (
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/dashboard"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 const DefaultLimit = 100
@@ -275,7 +276,7 @@ func ListFilters(query Query) (FilterValuesResult, error) {
 		event := record.Event
 		add(counts["actions"], event.Event.Action)
 		add(counts["categories"], event.Event.Category)
-		add(counts["harnesses"], event.Harness.Name)
+		add(counts["harnesses"], asymptoteobserve.EventHarness(&event))
 		add(counts["models"], event.Model)
 		add(counts["repositories"], event.Repository)
 		if event.Session != nil {
@@ -387,7 +388,7 @@ func summarizeRecord(record dashboard.EventRecord) EventSummary {
 		ID:         record.ID,
 		EventID:    event.Event.ID,
 		Timestamp:  event.Timestamp,
-		Harness:    event.Harness.Name,
+		Harness:    asymptoteobserve.EventHarness(&event),
 		Action:     event.Event.Action,
 		Category:   event.Event.Category,
 		Severity:   string(event.Severity),

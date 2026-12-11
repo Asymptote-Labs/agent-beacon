@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
 	"io"
 	"io/fs"
 	"os"
@@ -14,6 +13,9 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/sessionfs"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 const (
@@ -143,7 +145,7 @@ func (s *Store) readSessionsIndex(root string) []TraceRef {
 			continue
 		}
 		updated := parseTimestamp(entry.UpdatedAt, 0)
-		dir := firstNonEmpty(entry.WorkspaceDir, directoryFromAny(entry.SystemPromptReport))
+		dir := asymptoteobserve.FirstNonEmpty(entry.WorkspaceDir, directoryFromAny(entry.SystemPromptReport))
 		if ref, ok := s.readTraceMetadata(sourcePath, updated, dir); ok {
 			ref.Profile = profileFromSessionRoot(root)
 			ref.SessionKey = key
@@ -367,13 +369,4 @@ func chooseDirectory(current, candidate string) string {
 		return current
 	}
 	return strings.TrimSpace(candidate)
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return value
-		}
-	}
-	return ""
 }

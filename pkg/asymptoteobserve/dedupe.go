@@ -22,8 +22,14 @@ type endpointDedupeEvent struct {
 	method    string
 	sessionID string
 	key       string
-	callID    string
-	ts        time.Time
+	// report is the call id and uid exactly as the line carries them: part of what tells one
+	// report sent again from another report on its path. It claims nothing about which call
+	// the line reports, so no key contract is consulted for it.
+	report string
+	// call names the one call the line reports, as its runtime's key contract trusts it
+	// (oneCall): "" when the contract trusts no id of it, or the id is reused with no uid.
+	call string
+	ts   time.Time
 }
 
 // ScreenEndpointLine is what a writer holding the runtime log's lock appends for line, and false
@@ -103,7 +109,7 @@ func DuplicateEndpointLines(existing, candidate []byte, window time.Duration) bo
 // One runtime's capture paths -- its hook, its export, its session sync -- each
 // report what they saw of an action, and every report is kept: the action layer
 // merges them (Project), and a reader that lists lines skips another path's
-// repeat of a report it has read (RepeatFilter). Two lines are duplicates only
+// repeat of a report it has read (PhaseProjector). Two lines are duplicates only
 // when one is the same report sent again -- a sync re-run or a backfill replaying
 // what its path already wrote -- or when two installations report one action:
 // Cursor running a Claude Code hook, say, records the call under both names.
@@ -111,17 +117,18 @@ func duplicateEndpointEvents(existing, candidate endpointDedupeEvent, effectiveW
 	if existing.key != candidate.key {
 		return false
 	}
-	sameCall := existing.callID != "" && existing.callID == candidate.callID
 	if existing.harness == candidate.harness {
 		// The same report again: the call's path wrote this phase of it at this instant
 		// already. Another path's report differs in its path, and a runtime's next call
 		// under a reused id in its time.
-		return sameCall && existing.method == candidate.method && existing.ts.Equal(candidate.ts)
+		return existing.report != "" && existing.report == candidate.report &&
+			existing.method == candidate.method && existing.ts.Equal(candidate.ts)
 	}
-	// An equal, non-empty tool call ID is the runtime's own statement that these
-	// two lines describe one call, and it settles the question on its own: no
-	// window, because one installation can write seconds after the other.
-	if sameCall {
+	// An equal call that names one call is the runtime's own statement that these two
+	// lines describe it, and it settles the question on its own: no window, because one
+	// installation can write seconds after the other. A reused id with no uid says no
+	// such thing: it names whichever call the runtime is on (installCall).
+	if existing.call != "" && existing.call == candidate.call {
 		return true
 	}
 	// Otherwise only the timing heuristic is left. Unequal IDs are not evidence of
@@ -163,42 +170,46 @@ func endpointDedupeCandidate(line []byte) (endpointDedupeEvent, bool) {
 	if len(line) == 0 {
 		return endpointDedupeEvent{}, false
 	}
-	var event map[string]interface{}
-	if err := json.Unmarshal(line, &event); err != nil {
+	var fields map[string]interface{}
+	if err := json.Unmarshal(line, &fields); err != nil {
 		return endpointDedupeEvent{}, false
 	}
-	action := nestedString(event, "event", "action")
+	event := identityEvent(fields)
+	action := event.Event.Action
 	if !dedupeAction(action) {
 		return endpointDedupeEvent{}, false
 	}
-	sessionID := nestedString(event, "session", "id")
+	sessionID := event.Session.ID
 	if sessionID == "" {
 		return endpointDedupeEvent{}, false
 	}
-	ts, err := ParseTimestamp(stringValue(event["timestamp"]))
+	ts, err := ParseTimestamp(nestedString(fields, "timestamp"))
 	if err != nil || ts.IsZero() {
 		return endpointDedupeEvent{}, false
 	}
-	// The runtime, not the name it was logged under: an older install's plain "devin" is Devin
-	// CLI, one runtime to the action layer and so one here.
-	harness := ActionHarness(nestedString(event, "harness", "name"))
-	method := nestedString(event, "harness", "collection_method")
-	callID := nestedString(event, "gen_ai", "tool", "call", "id")
-	target := dedupeTarget(action, event)
+	target := eventDedupeTarget(action, &event)
 	if target == "" {
 		return endpointDedupeEvent{}, false
 	}
-	workspace := firstNonEmptyString(
-		nestedString(event, "session", "working_directory"),
-		stringValue(event["repository"]),
-	)
-	key := strings.Join([]string{
-		strings.ToLower(action),
-		sessionID,
-		strings.ToLower(workspace),
-		target,
-	}, "\x00")
-	return endpointDedupeEvent{action: strings.ToLower(action), harness: harness, method: method, sessionID: sessionID, key: key, callID: callID, ts: ts.UTC()}, true
+	report := withCallUID(ToolCallID(&event), ToolCallUID(&event))
+	call := installCall(&event)
+	// The key is what a call-keyed event.id names a report by (callKey) less the call: the
+	// session already scopes it to one conversation, so no workspace is part of it. A
+	// working directory or repository would only split two paths' reports of one call,
+	// when one records the directory and the other only the repository.
+	key := strings.Join([]string{strings.ToLower(action), sessionID, target}, "\x00")
+	// The runtime, not the name it was logged under: an older install's plain "devin" is Devin
+	// CLI, or Devin Cloud on a devin_cloud run (EventHarness), one name once canonical.
+	return endpointDedupeEvent{
+		action:    strings.ToLower(action),
+		harness:   EventHarness(&event),
+		method:    event.Harness.CollectionMethod,
+		sessionID: sessionID,
+		key:       key,
+		report:    report,
+		call:      call,
+		ts:        ts.UTC(),
+	}, true
 }
 
 // dedupeSessionNeedle is the bytes every log line describing sessionID holds, or nil when there is
@@ -209,17 +220,14 @@ func endpointDedupeCandidate(line []byte) (endpointDedupeEvent, bool) {
 // session.id and its event.action are the same (the action compared without case), and a value of
 // printable ASCII without a quote or backslash has one spelling in JSON that does not escape
 // ordinary characters, so a line that does not hold both verbatim can be skipped undecoded. An id
-// that a JSON number, literal, object or array would also produce (stringValue accepts those) gets
-// no needle, and mayDuplicate still decodes every line with a \u or \/ escape in it. Every action
+// that an integral JSON number would also produce (IdentifierString accepts those) gets no needle,
+// and mayDuplicate still decodes every line with a \u or \/ escape in it. Every action
 // dedupeAction accepts is such a value.
 func dedupeSessionNeedle(sessionID string) []byte {
-	if sessionID == "" || sessionID == "true" || sessionID == "false" || sessionID == "null" {
+	if sessionID == "" || sessionID[0] == '-' || (sessionID[0] >= '0' && sessionID[0] <= '9') {
 		return nil
 	}
-	if sessionID[0] == '{' || sessionID[0] == '[' || sessionID[0] == '-' || (sessionID[0] >= '0' && sessionID[0] <= '9') {
-		return nil
-	}
-	for i := 0; i < len(sessionID); i++ {
+	for i := range len(sessionID) {
 		if c := sessionID[i]; c < 0x20 || c > 0x7e || c == '"' || c == '\\' {
 			return nil
 		}
@@ -281,10 +289,6 @@ func dedupeAction(action string) bool {
 	return ok && phase.kind == ActionKindToolCall
 }
 
-func dedupeTarget(action string, event map[string]interface{}) string {
-	return withArgument(actionTarget(action, event), nestedString(event, "tool", "argument"))
-}
-
 // withArgument keys target to the argument it was read from (tool.argument), when the event names
 // one. A call whose arguments name several targets is recorded as one event per target under the
 // call's id; the target alone, case folded and space trimmed, cannot tell apart two that differ
@@ -295,42 +299,6 @@ func withArgument(target, argument string) string {
 		return target
 	}
 	return target + "\x00argument:" + argument
-}
-
-func actionTarget(action string, event map[string]interface{}) string {
-	switch strings.ToLower(strings.TrimSpace(action)) {
-	case "mcp.tool_invoked":
-		return canonicalTarget("mcp",
-			nestedString(event, "mcp", "server"),
-			firstNonEmptyString(
-				nestedString(event, "mcp", "tool"),
-				nestedString(event, "tool", "name"),
-				stringValue(event["message"]),
-			),
-		)
-	case "command.executed":
-		return canonicalLiteralTarget("command", nestedString(event, "command", "command"), nestedString(event, "tool", "command"))
-	case "file.read", "file.modified", "file.created", "file.deleted":
-		// The path alone, deliberately. file.operation is the one part of a file
-		// event the two capture paths describe differently for the same action:
-		// a Claude Code Write reaches the hook through diffFields, which records
-		// "modify", and reaches the collector as "create". Including it in the
-		// target let one action fail to match itself, so every Write stayed in
-		// the log twice however well the two events were identified otherwise.
-		//
-		// Nothing is lost by dropping it. The action already separates a read
-		// from a write, and within file.modified the operation only ever varies
-		// between two words for the same event -- so it discriminated nothing
-		// and disagreed often. The sandbox checker's mirror of this key has
-		// always used the path alone.
-		return canonicalLiteralTarget("file", nestedString(event, "file", "path"))
-	case "tool.completed":
-		return canonicalTarget("tool.completed", stringValue(event["model"]), stringValue(event["message"]))
-	case "tool.invoked", "tool.failed":
-		return canonicalTarget("tool", nestedString(event, "tool", "name"), nestedString(event, "tool", "path"), stringValue(event["message"]))
-	default:
-		return ""
-	}
 }
 
 // canonicalTarget builds a dedupe key from values that name an MCP server or
@@ -374,47 +342,35 @@ func joinCanonicalTarget(prefix string, values []string, aliasMCPNames bool) str
 	return prefix + ":" + strings.Join(parts, "|")
 }
 
-func nestedString(root map[string]interface{}, keys ...string) string {
+func nestedValue(root map[string]interface{}, keys ...string) interface{} {
 	var current interface{} = root
 	for _, key := range keys {
 		next, ok := current.(map[string]interface{})
 		if !ok {
-			return ""
+			return nil
 		}
 		current = next[key]
 	}
-	return stringValue(current)
+	return current
 }
 
-func stringValue(value interface{}) string {
-	switch typed := value.(type) {
-	case string:
-		return strings.TrimSpace(typed)
+// nestedString is the text at keys, trimmed: a string as it is, any other JSON value as JSON.
+func nestedString(root map[string]interface{}, keys ...string) string {
+	switch typed := nestedValue(root, keys...).(type) {
 	case nil:
 		return ""
-	default:
-		return strings.TrimSpace(toString(typed))
-	}
-}
-
-func toString(value interface{}) string {
-	switch typed := value.(type) {
-	case []byte:
-		return string(typed)
+	case string:
+		return strings.TrimSpace(typed)
 	default:
 		data, err := json.Marshal(typed)
 		if err != nil {
 			return ""
 		}
-		return strings.Trim(string(data), `"`)
+		return strings.TrimSpace(strings.Trim(string(data), `"`))
 	}
 }
 
-func firstNonEmptyString(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return strings.TrimSpace(value)
-		}
-	}
-	return ""
+// nestedIdentifier is the identifier at keys (IdentifierString).
+func nestedIdentifier(root map[string]interface{}, keys ...string) string {
+	return IdentifierString(nestedValue(root, keys...))
 }

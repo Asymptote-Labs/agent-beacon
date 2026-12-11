@@ -39,6 +39,25 @@ func TestValidateFailsOnMalformedJSONL(t *testing.T) {
 	}
 }
 
+// Validation runs once capture has ended, so a last line without a newline is a write that never
+// finished -- a killed writer, a full disk -- and the log is not clean.
+func TestValidateFailsOnATruncatedLastLine(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runtime.jsonl")
+	event := NewSessionEvent("ci.test", "test event", nil)
+	event.Harness.Name = "claude_code"
+	data, err := json.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, append(append(data, '\n'), `{"timestamp":`...), 0644); err != nil {
+		t.Fatal(err)
+	}
+	result := Validate(ValidationOptions{LogPath: path, MinEvents: 1})
+	if result.Status != "fail" || len(result.Stages) < 2 || result.Stages[1].Name != "runtime_log_parseable" || result.Stages[1].Status != "fail" {
+		t.Fatalf("a truncated last line must fail validation; status %q, stages=%#v", result.Status, result.Stages)
+	}
+}
+
 func TestValidateFailsWhenHarnessEventMissing(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "runtime.jsonl")
 	event := NewSessionEvent("ci.test", "test event", nil)

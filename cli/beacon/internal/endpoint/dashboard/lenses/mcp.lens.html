@@ -77,33 +77,19 @@
     return typeof value === "string" ? value.trim() : "";
   }
 
-  // The server and tool a Claude-style name carries: mcp__<server>__<tool>, or MCP:<tool>. Any other
-  // name in the mcp__ namespace is an MCP call whose halves the name cannot tell apart -- Oh My Pi's
-  // mcp__<server>_<tool> -- so it names neither, and the event that reports them, joined to it as
-  // one call, supplies both.
-  function fromName(name) {
-    var text = str(name);
-    var lower = text.toLowerCase();
-    if (lower.indexOf("mcp__") === 0) {
-      var parts = text.split("__");
-      if (parts.length >= 3) return { server: parts[1], tool: parts.slice(2).join("__") };
-      if (text.length > 5) return { server: "", tool: "" };
-    }
-    if (lower.indexOf("mcp:") === 0) return { server: "", tool: text.slice(4).trim() };
-    return null;
-  }
-
-  // classify returns the MCP call an event is part of, or null. toolKnown says whether the tool is
-  // the MCP tool's own name rather than the runtime's name for it, so a later event of the same call
-  // that does know it can replace it.
+  // classify returns the MCP call an event is part of, or null. Beacon gives every MCP call an mcp
+  // block: the server and tool the runtime reported, or the halves of an mcp__<server>__<tool>
+  // name. A name in the mcp__ namespace that cannot be split -- Oh My Pi's mcp__<server>_<tool> --
+  // gets an empty block, and the event that reports the halves, joined to it as one call, supplies
+  // both. toolKnown says whether the tool is the MCP tool's own name rather than the runtime's name
+  // for it, so a later event of the same call that does know it can replace it.
   function classify(event) {
     var mcp = event.mcp;
-    var named = fromName(event.tool && event.tool.name);
-    if (!mcp && !named && event.type !== "mcp") return null;
+    if (!mcp && event.type !== "mcp") return null;
     mcp = mcp || {};
-    var tool = str(mcp.tool) || (named && named.tool) || "";
+    var tool = str(mcp.tool);
     return {
-      server: str(mcp.server) || (named && named.server) || "",
+      server: str(mcp.server),
       tool: tool || str(event.tool && event.tool.name) || str(mcp.method) || "(tool not reported)",
       toolKnown: !!tool,
       method: str(mcp.method),

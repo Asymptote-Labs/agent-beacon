@@ -139,7 +139,7 @@ func localShareURLs(logPath string) map[string]string {
 			var event schema.Event
 			if json.Unmarshal(line, &event) == nil && event.Event.Action == asymptoteobserve.ActionSessionShared && event.Session != nil && event.Session.ID != "" {
 				if u, _ := event.Raw["shared_url"].(string); gitlink.ValidShareURL(u) {
-					urls[gitShareKey(event.Harness.Name, event.Session.ID)] = u
+					urls[gitShareKey(asymptoteobserve.EventHarness(&event), event.Session.ID)] = u
 				}
 			}
 		}

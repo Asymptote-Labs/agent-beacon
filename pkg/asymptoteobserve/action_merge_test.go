@@ -252,6 +252,53 @@ func TestProjectSplitsAReusedCallIDIntoItsCalls(t *testing.T) {
 	}
 }
 
+// A runtime that reuses call ids issues one id to several calls, and to each call's approval. With
+// no uid to name each approval, every approval of the id is counted on its path as its calls are:
+// a later denial is an approval of its own and never hides an earlier grant, and a path that
+// records decisions alone (Devin CLI's session store, one denial per rejected call) has its n-th
+// decision matched to the n-th approval another path reports.
+func TestProjectSplitsAReusedCallIDsApprovals(t *testing.T) {
+	report := func(harness, method, action, id string) Event {
+		e := withActionCall(actionEvent(harness, method, action, "s1"), "read_12")
+		e.Event.ID = id
+		return e
+	}
+	approvals := func(log []Event) []string {
+		var out []string
+		for _, v := range Project(log) {
+			var ids []string
+			for _, r := range v.Reports {
+				ids = append(ids, r.Event.ID)
+			}
+			sort.Strings(ids)
+			out = append(out, strings.Join(ids, "+")+"="+v.Event.Event.Action)
+		}
+		return out
+	}
+
+	kimi := []Event{
+		report("kimi_code", CollectionMethodHook, "approval.requested", "h1"),
+		report("kimi_code", CollectionMethodHook, "approval.allowed", "h2"),
+		report("kimi_code", CollectionMethodHook, "approval.requested", "h3"),
+		report("kimi_code", CollectionMethodHook, "approval.denied", "h4"),
+	}
+	if got, want := strings.Join(approvals(kimi), " "), "h1+h2=approval.allowed h3+h4=approval.denied"; got != want {
+		t.Fatalf("Kimi approvals = %s, want %s", got, want)
+	}
+
+	devin := []Event{
+		report("devin-cli", CollectionMethodHook, "approval.requested", "h1"),
+		report("devin-cli", CollectionMethodPoll, "approval.denied", "p1"),
+		report("devin-cli", CollectionMethodHook, "approval.denied", "h2"),
+		report("devin-cli", CollectionMethodHook, "approval.requested", "h3"),
+		report("devin-cli", CollectionMethodPoll, "approval.denied", "p2"),
+		report("devin-cli", CollectionMethodHook, "approval.denied", "h4"),
+	}
+	if got, want := strings.Join(approvals(devin), " "), "h1+h2+p1=approval.denied h3+h4+p2=approval.denied"; got != want {
+		t.Fatalf("Devin approvals = %s, want %s", got, want)
+	}
+}
+
 // An Oh My Pi edit that changed three files reports one result per file, the lines of one record.
 // When the edit's invocation is before the log's start -- rotated out of the window -- its three
 // results are still one call, and the id's next call is counted on from it. A path that reports
@@ -615,9 +662,10 @@ func TestMergeReportsPicksOneOfTwoBodiesOfAReport(t *testing.T) {
 	}
 }
 
-// The phases of a log are the lines a RepeatFilter keeps, one for one, under their own event.ids,
-// each with what the other paths' reports of it carried.
-func TestProjectPhasesAreTheLinesARepeatFilterKeeps(t *testing.T) {
+// The phases of a log are the lines that start a phase as a PhaseProjector places them one at a
+// time, one for one, under their own event.ids, each with what the other paths' reports of it
+// carried.
+func TestProjectPhasesAreTheLinesThatStartAPhase(t *testing.T) {
 	bash := claudeBashReports() // hook command.executed, otlp command.executed, pre-hook tool.invoked, poll tool.failed
 	prompt := actionEvent("claude_code", CollectionMethodHook, "prompt.submitted", "s1")
 	prompt.Event.ID = "prompt-hook"
@@ -633,10 +681,10 @@ func TestProjectPhasesAreTheLinesARepeatFilterKeeps(t *testing.T) {
 	reply.Event.ID = "reply"
 	log := []Event{exported, prompt, bash[2], bash[1], bash[0], bash[3], again, reply}
 
-	filter := NewRepeatFilter()
+	projector := NewPhaseProjector(nil)
 	var kept []string
 	for _, e := range log {
-		if !filter.Repeats(e) {
+		if !projector.Place(e).Repeat {
 			kept = append(kept, e.Event.ID)
 		}
 	}

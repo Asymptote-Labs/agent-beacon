@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // goldenEvent builds a fixture event from JSON, with every machine-dependent field fixed, so the
@@ -75,8 +77,8 @@ func goldenWriterLines(t *testing.T) []byte {
 		redact   bool
 		maxBytes int
 	}{
-		{"every sanitized field", goldenEvent(t, "cursor", everySanitizedField()), true, defaultMaxEventBytes},
-		{"redaction off", goldenEvent(t, "cursor", everySanitizedField()), false, defaultMaxEventBytes},
+		{"every sanitized field", goldenEvent(t, "cursor", everySanitizedField()), true, asymptoteobserve.DefaultMaxEventBytes},
+		{"redaction off", goldenEvent(t, "cursor", everySanitizedField()), false, asymptoteobserve.DefaultMaxEventBytes},
 		{"browser answer past the raw limit", goldenEvent(t, "claude_web", map[string]interface{}{
 			"message": "assistant answered",
 			"gen_ai": map[string]interface{}{
@@ -86,13 +88,13 @@ func goldenWriterLines(t *testing.T) []byte {
 				"gen_ai.output.messages": browserAnswer,
 				"gen_ai.system":          "anthropic",
 			}},
-		}), true, defaultMaxEventBytes},
+		}), true, asymptoteobserve.DefaultMaxEventBytes},
 		{"coding agent answer past the raw limit", goldenEvent(t, "codex", map[string]interface{}{
 			"gen_ai": map[string]interface{}{
 				"output": map[string]interface{}{"messages": []interface{}{map[string]interface{}{"role": "assistant", "content": browserAnswer}}},
 			},
 			"raw": map[string]interface{}{"attributes": map[string]interface{}{"gen_ai.output.messages": browserAnswer}},
-		}), true, defaultMaxEventBytes},
+		}), true, asymptoteobserve.DefaultMaxEventBytes},
 		{"over the event limit", goldenEvent(t, "cursor", everySanitizedField()), true, 16 * 1024},
 	}
 	var out bytes.Buffer

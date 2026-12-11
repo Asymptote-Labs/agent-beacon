@@ -250,7 +250,8 @@ func TestMissingEventWithoutSentinelFails(t *testing.T) {
 	}
 }
 
-// The matcher must model asymptoteobserve.IsDuplicateEndpointEvent, not an approximation of it.
+// The matcher must model the writer's duplicate check (asymptoteobserve.ScreenEndpointLine), not an
+// approximation of it.
 //
 // This test previously asserted the approximation: that any two identical events inside the 2s
 // window collapse. That is wrong for the case every sandbox run actually produces. All events

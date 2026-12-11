@@ -58,7 +58,7 @@ func newExporter(raw component.Config, set exporter.Settings) (*beaconExporter, 
 		return nil, fmt.Errorf("unexpected config type %T", raw)
 	}
 	if cfg.MaxEventBytes == 0 {
-		cfg.MaxEventBytes = defaultMaxEventBytes
+		cfg.MaxEventBytes = asymptoteobserve.DefaultMaxEventBytes
 	}
 	if cfg.RotateBytes <= 0 {
 		cfg.RotateBytes = defaultRotateBytes
@@ -259,14 +259,6 @@ func mergeMaps(a, b map[string]interface{}) map[string]interface{} {
 	return beaconevent.MergeMaps(a, b)
 }
 
-func firstString(attrs map[string]interface{}, keys ...string) string {
-	return beaconevent.FirstString(attrs, keys...)
-}
-
-func firstNonEmpty(values ...string) string {
-	return beaconevent.FirstNonEmpty(values...)
-}
-
 func intAttr(attrs map[string]interface{}, keys ...string) (int, bool) {
 	return beaconevent.IntAttr(attrs, keys...)
 }
@@ -289,10 +281,6 @@ func spanSeverity(status string) string {
 
 func harnessName(attrs map[string]interface{}, hints ...string) string {
 	return beaconevent.HarnessName(attrs, hints...)
-}
-
-func normalizeHarnessName(name string) string {
-	return beaconevent.NormalizeHarnessName(name)
 }
 
 func inferAction(attrs map[string]interface{}, fallback string) string {

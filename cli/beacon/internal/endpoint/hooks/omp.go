@@ -144,6 +144,7 @@ type OmpStatus struct {
 var ompExtension = managedExtension{
 	platform:    "omp",
 	displayName: "Oh My Pi",
+	kind:        "extension",
 	marker:      OmpManagedExtensionMarker,
 	staleMarker: ompManagedExtensionMarkerFamily,
 	template:    ompextension.Template,
@@ -208,14 +209,6 @@ func ompStatusFromRuntime(status runtimeStatus) OmpStatus {
 		ExtensionPath: status.ConfigPath,
 		Message:       status.Message,
 	}
-}
-
-func ompEmbeddedExtensionSourcePath() string {
-	return filepath.Clean(filepath.Join("assets", "omp", "beacon.ts"))
-}
-
-func ompRootExtensionSourcePath() string {
-	return filepath.Clean(filepath.Join("..", "..", "..", "..", "..", "plugins", "omp-beacon", "src", "beacon.ts"))
 }
 
 // OmpExtensionPath returns the extension file Beacon manages for a given install level.

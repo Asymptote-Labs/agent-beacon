@@ -196,12 +196,15 @@ embedded copy under `cli/beacon/internal/endpoint/hooks/assets/`; a Go test fail
 `openclaw-beacon` syncs three files rather than one, because OpenClaw discovers a plugin as a
 directory: the entry plus the two manifests it is declared in.
 
-The payload serializer (`safeClone` and its `maxDepth`) has one source, `plugins/shared/safe-clone.ts`.
-Every plugin except OpenCode carries a generated copy between `// BEGIN shared/safe-clone` and
-`// END shared/safe-clone`, because each installs as one self-contained file and cannot import it.
-Edit only the shared file, then run `bun run sync` in `plugins/shared` to rewrite every plugin source
-and embedded copy (OpenClaw's `.js` copy has its two type annotations stripped). Each plugin's
-`bun run check` and `plugins/shared`'s tests fail when any copy differs.
+Code the plugins share has one source each under `plugins/shared/`: `safe-clone.ts` (the payload
+serializer), `send-to-beacon.ts` (spawning the hook and reading its reply), `session-identity.ts`,
+`bounded-map.ts` and `pending-calls.ts` (the per-call uid the Pi-family extensions mint). A plugin
+carries a generated copy of each block it uses between `// BEGIN shared/<block>` and
+`// END shared/<block>`, because each installs as one self-contained file and cannot import it;
+`plugins/shared/sync-shared.ts` lists which plugins carry which blocks. Edit only the shared file,
+then run `bun run sync` in `plugins/shared` to rewrite every plugin source and embedded copy
+(OpenClaw's `.js` copy has its type annotations stripped). Each plugin's `bun run check` and
+`plugins/shared`'s tests fail when any copy differs.
 
 Run the lens sandbox browser tests (the real dashboard plus hostile fixture lenses; the hooks
 binary must be built first). In a cloud session with a preinstalled Chromium, set `CHROMIUM_PATH`

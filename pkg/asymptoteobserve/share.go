@@ -170,6 +170,11 @@ func ShareExternalID(harness, sessionID string) string {
 	if name == "" {
 		name = strings.ToLower(strings.TrimSpace(harness))
 	}
+	return shareExternalID(name, sessionID)
+}
+
+// shareExternalID is the external id of sessionID's trace under the prefix name, as written.
+func shareExternalID(name, sessionID string) string {
 	if !ValidShareExternalID(name) || strings.Contains(name, ":") {
 		name = "unknown"
 	}
@@ -178,6 +183,39 @@ func ShareExternalID(harness, sessionID string) string {
 	}
 	sum := sha256.Sum256([]byte(sessionID))
 	return name + ":sha256-" + hex.EncodeToString(sum[:])[:32]
+}
+
+// ShareEarlierExternalIDs is the external ids, besides ShareExternalID(harness, sessionID), that a
+// share of the session made before every reader spelled a runtime's name one way may have used.
+// Such a share took its prefix from the name the session's lines carry: an unknown runtime's own
+// capitals (MyAgent, where the trace is now myagent), and for a Devin Cloud session written before
+// it named itself devin_cloud, the Devin CLI name its plain devin read as (EventHarness). events
+// are the session's lines; a session none of whose lines spell its runtime another way has none.
+func ShareEarlierExternalIDs(harness, sessionID string, events []Event) []string {
+	current := ShareExternalID(harness, sessionID)
+	seen := map[string]bool{current: true}
+	var ids []string
+	add := func(prefix string) {
+		if !ValidShareExternalID(prefix) || strings.Contains(prefix, ":") {
+			return
+		}
+		if id := shareExternalID(prefix, sessionID); !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	for i := range events {
+		written := events[i].Harness.Name
+		normalized := NormalizeHarnessName(written)
+		if normalized == strings.ToLower(strings.TrimSpace(written)) {
+			// A name no table spells another way was used as written.
+			add(written)
+		}
+		if normalized != EventHarness(&events[i]) {
+			add(normalized)
+		}
+	}
+	return ids
 }
 
 // ShareOptions tunes BuildShareBundle. The zero value takes the working directory from the events,
@@ -256,9 +294,12 @@ func sharePhaseName(phase PhaseView) (name, source string) {
 // re-sending that last event and every event from the earliest tool call it holds without a
 // completion after it, since a call still open on the server is the part of a trace most likely to
 // have been rewritten (a call recorded before its result arrives). A completion answers only the
-// invocations of its call id ahead of it, so under a call id a runtime reuses, an earlier finished
-// call does not hide a later open one. Events are upserted by id, so a re-send is harmless. When
-// lastID is not among events, or neither watermark applies, every event is returned.
+// invocations of its own call ahead of it: the call's action (ActionID), which in a bundle names
+// each call of a tool call id the runtime reuses apart, so an earlier finished call does not hide a
+// later open one, and a later call's completion does not answer an earlier open one. An event whose
+// runtime names no action for the call falls back to its call id. Events are upserted by id, so a
+// re-send is harmless. When lastID is not among events, or neither watermark applies, every event
+// is returned.
 //
 // The events are returned as copies numbered 0. beacon.sh keeps the stored position of an event it
 // holds that arrives with number 0, and places a new one after every stored event, in the order the
@@ -281,18 +322,22 @@ func ShareEventsAfter(events []TraceEventV1, lastID string, maxNumber int) []Tra
 	start := 0
 	if end >= 0 {
 		start = end
-		// Backwards, so each invocation knows whether a completion of its call id follows it.
+		// Backwards, so each invocation knows whether a completion of its call follows it.
 		completedAfter := map[string]bool{}
 		for i := end; i >= 0; i-- {
 			event := events[i]
+			call := event.ToolCallID
+			if event.ActionKind == ActionKindToolCall && event.ActionID != "" {
+				call = event.ActionID
+			}
 			switch {
-			case event.ToolCallID == "":
+			case call == "":
 			case traceToolInvocation(event):
-				if !completedAfter[event.ToolCallID] {
+				if !completedAfter[call] {
 					start = i
 				}
 			case traceToolCompletion(event):
-				completedAfter[event.ToolCallID] = true
+				completedAfter[call] = true
 			}
 		}
 	}
@@ -304,31 +349,48 @@ func ShareEventsAfter(events []TraceEventV1, lastID string, maxNumber int) []Tra
 	return out
 }
 
-// ShareProjects reports whether a shared trace carries event: false for Beacon's bookkeeping about
-// the session (session.shared, session.share_requested, session.commit_linked), for Beacon's own
-// telemetry and runtime status pings (heartbeats, inventory, destination health, idle/activity
-// status, MCP tool listings, runtime detection), for metric datapoints that carry no token usage,
-// and for an event with no action. It is the one definition of what a share publishes, so a local
-// view can tell when a shared trace is behind the session: an event ShareProjects accepts that is
-// newer than the share.
+// SessionActivity reports whether event is something the session itself did: not what only Beacon
+// writes (IsBeaconOnlyAction: its bookkeeping about the session, its own notices), not Beacon's
+// telemetry or a runtime's status pings, not a session's start or end, not a metric datapoint, and
+// not an event with no action. It is the one test of a session's own activity: a session with none
+// is empty in the local views and has nothing to share.
+func SessionActivity(event Event) bool {
+	activity, _ := shareClass(event)
+	return activity
+}
+
+// ShareProjects reports whether a shared trace carries event: the session's activity
+// (SessionActivity), its start and end, and a metric datapoint's token usage, the only part of a
+// datapoint a trace has use for. A shared trace is behind its session once the session has an
+// event this accepts that is newer than the share: a refresh would send it.
 func ShareProjects(event Event) bool {
+	activity, carried := shareClass(event)
+	return activity || carried
+}
+
+// shareClass is whether event is the session's activity, and whether a shared trace carries it
+// without its being activity: a session's start or end, a datapoint's token usage.
+func shareClass(event Event) (activity, carried bool) {
 	NormalizeTraceEvent(&event)
 	action := strings.ToLower(strings.TrimSpace(event.Event.Action))
 	category := strings.ToLower(strings.TrimSpace(event.Event.Category))
 	switch {
-	case action == "" || shareBookkeepingActions[action] || traceNoise(action, category):
-		return false
+	case action == "" || IsBeaconOnlyAction(action) || traceNoise(action, category):
+		return false, false
 	case category == "metric" || strings.HasPrefix(action, "token.") || strings.HasPrefix(action, "metric."):
-		// Usage is the only part of a datapoint a trace has use for.
-		return event.GenAI != nil && event.GenAI.Usage != nil
+		return false, event.GenAI != nil && event.GenAI.Usage != nil
+	case traceLifecycle(action) || traceLifecycle(event.Message):
+		return false, true
 	}
-	return true
+	return true, false
 }
 
-// ShareEventID is the stable id of the trace event an endpoint event becomes: its event.id when it
-// has one, otherwise the id the runtime log writer would derive for it (EventIDForLine over the
-// event as the writer stamps it: its action named, then sanitized), so a session read from its
-// runtime's store names its events the same way on every upload.
+// ShareEventID is the stable id of the trace event an endpoint event becomes in a shared trace: its
+// event.id when it has one, otherwise the id the runtime log writer would derive for it
+// (EventIDForLine over the event as the writer stamps it: its action named, then sanitized at
+// DefaultMaxEventBytes), so a session read from its runtime's store names its events the same way
+// on every upload. The local views name such a line by its place in the log instead (line-12), the
+// one name a reader can follow back to the line, and two identical lines are told apart by.
 func ShareEventID(event Event) string {
 	if id := strings.TrimSpace(event.Event.ID); id != "" {
 		return id
@@ -339,7 +401,7 @@ func ShareEventID(event Event) string {
 	event.Event.ID = ""
 	AttachDerivedTrace(&event)
 	StampAction(&event)
-	event = SanitizeEvent(event, 64*1024)
+	event = SanitizeEvent(event, DefaultMaxEventBytes)
 	data, err := json.Marshal(event)
 	if err != nil {
 		return eventUUID("share", event.Timestamp+"\x00"+event.Event.Action+"\x00"+event.Message)
@@ -359,10 +421,11 @@ func ShareEventID(event Event) string {
 // command's output and exit code from the hook beside its duration from the export. A phase is
 // named by its first report's id (ShareEventID), the id a bundle of that report alone carries, so
 // re-sharing upserts rather than duplicates; it names the action it is part of (action_id,
-// action_kind, replay_of), the capture paths that reported it (collection_methods) and when the
-// last did (ended_at). A later call under a tool call id the runtime reuses is a phase of its own
-// whose events would otherwise share the first call's ids: they get ids derived from those and the
-// call's number, and keep the id they derive from in source_event_id.
+// action_kind, replay_of), the capture paths that reported it (collection_methods), when the last
+// did (ended_at), and, for a call that failed, its error (TraceEventV1.SetPhase). A later call
+// under a tool call id the runtime reuses is a phase of its own whose events would otherwise share
+// the first call's ids: they get ids derived from those and the call's number, and keep the id
+// they derive from in source_event_id.
 //
 // Before projection every event is sanitized (SanitizeEvent) and has local paths rewritten -- the
 // session's directory becomes ".", the home directory "~" -- in every field the projection reads:
@@ -370,22 +433,20 @@ func ShareEventID(event Event) string {
 // tool command, path, arguments and result, MCP fields, approval and policy reasons, error, the
 // working directory and the repository. With Metadata, every event is then cut down to what
 // Metadata-only forwarding keeps (StripToMetadata). Events ShareProjects rejects are left out. The
-// rest are ordered by timestamp, then with tool invocations ahead of everything else at one instant (a
-// pre-tool and a post-tool hook can share a timestamp), then by ID; events that cannot be timed keep
-// their input order after every timed one. A report delivered again (the same report at the same
-// instant) is carried once, and the reports of one phase (ProjectPhases) are one event, merged from
-// every capture path's report. Each event's ID is its phase's share name (sharePhaseName: the
-// ShareEventID of the phase's first report, or for a later call under a tool call id the runtime
-// reuses, an id derived from it and the call's number) put through EventIDs, so re-sharing with the
-// same EventIDs upserts rather than duplicates. A later call's events keep the id they derive from,
-// put through EventIDs, in source_event_id.
+// rest are in the order the events happened (OrderKey), the order the dashboard lists them in. A
+// report delivered again (the same report at the same instant) is carried once, and the reports of
+// one phase (ProjectPhases) are one event, merged from every capture path's report. Each event's ID
+// is its phase's share name (sharePhaseName: the ShareEventID of the phase's first report, or for a
+// later call under a tool call id the runtime reuses, an id derived from it and the call's number)
+// put through EventIDs, so re-sharing with the same EventIDs upserts rather than duplicates. A later
+// call's events keep the id they derive from, put through EventIDs, in source_event_id.
 //
 // The summary is folded from the carried events, as the dashboard folds a trace, with these
 // differences for publication: session.working_directory and repository.path are dropped,
 // project.name is the project's directory name (never the home directory's name, which is the local
 // account's), and repository.remote_url and ref come from the session's commit links and CI run,
-// with credentials removed (ShareRemoteURL). Token usage is the plain sum of the carried events'
-// usage, as in the local view.
+// with credentials removed (ShareRemoteURL). Like every folded summary it carries no token usage
+// (TraceBuilder): the caller counts it from the session's reports.
 func BuildShareBundle(events []Event, opts ShareOptions) TraceBundleV1 {
 	if opts.WorkingDirectory == "" {
 		for _, event := range events {
@@ -405,9 +466,7 @@ func BuildShareBundle(events []Event, opts ShareOptions) TraceBundleV1 {
 	type item struct {
 		event Event
 		te    TraceEventV1
-		ts    time.Time
-		hasTS bool
-		rank  int
+		order OrderKey
 	}
 	items := make([]item, 0, len(events))
 	for _, phase := range sharePhases(events) {
@@ -426,36 +485,16 @@ func BuildShareBundle(events []Event, opts ShareOptions) TraceBundleV1 {
 		for i, report := range phase.Reports {
 			refs[i] = RefOf(report)
 		}
-		te.SetReports(refs)
+		te.SetPhase(phase.Outcome, refs)
 		if te.Tool != nil && te.Tool.Arguments == nil {
 			// A hook keeps the tool's input in raw when the runtime gave it no gen_ai call.
 			if args := rawToolArgs(event.Raw); args != nil {
 				te.Tool.Arguments = args
 			}
 		}
-		it := item{event: event, te: te, rank: 1}
-		it.ts, it.hasTS = traceEventTime(te)
-		if traceToolInvocation(te) {
-			it.rank = 0
-		}
-		items = append(items, it)
+		items = append(items, item{event: event, te: te, order: NewOrderKey(event.Timestamp, event.Sequence, int64(len(items)))})
 	}
-	sort.SliceStable(items, func(i, j int) bool {
-		a, b := items[i], items[j]
-		if a.hasTS != b.hasTS {
-			return a.hasTS
-		}
-		if !a.hasTS {
-			return false
-		}
-		if !a.ts.Equal(b.ts) {
-			return a.ts.Before(b.ts)
-		}
-		if a.rank != b.rank {
-			return a.rank < b.rank
-		}
-		return a.te.ID < b.te.ID
-	})
+	sort.Slice(items, func(i, j int) bool { return items[i].order.Compare(items[j].order) < 0 })
 
 	provenance := TraceProvenanceV1{Source: ShareSourceCLI, BeaconVersion: opts.BeaconVersion}
 	generated := opts.GeneratedAt
@@ -494,11 +533,7 @@ func BuildShareBundle(events []Event, opts ShareOptions) TraceBundleV1 {
 // shareTraceID names the shared bundle the way the dashboard names a session's trace.
 func shareTraceID(event Event) string {
 	if event.Session != nil && strings.TrimSpace(event.Session.ID) != "" {
-		harness := NormalizeHarnessName(event.Harness.Name)
-		if harness == "" {
-			harness = strings.TrimSpace(event.Harness.Name)
-		}
-		return "session:" + harness + ":" + strings.TrimSpace(event.Session.ID)
+		return SessionTraceID(EventHarness(&event), event.Session.ID)
 	}
 	return TraceProjectionID(event)
 }
@@ -588,7 +623,7 @@ func shareProjectName(value, home string) string {
 }
 
 // NewShareTrace is the PUT body for a bundle built by BuildShareBundle: its summary, the requested
-// visibility, a title from its first prompt (ShareTitle), and its provenance.
+// visibility, a title from its first prompt (FirstPrompt, ShareTitle), and its provenance.
 func NewShareTrace(bundle TraceBundleV1, visibility string) ShareTraceV1 {
 	trace := ShareTraceV1{
 		SchemaVersion: TraceSchemaVersion,
@@ -598,11 +633,12 @@ func NewShareTrace(bundle TraceBundleV1, visibility string) ShareTraceV1 {
 		Provenance:    bundle.Provenance,
 	}
 	trace.Summary.Sharing = TraceSharingV1{State: "shared", Visibility: visibility}
+	var first FirstPrompt
 	for _, event := range bundle.Events {
-		if event.Type == "user_message" && event.Content != nil && strings.TrimSpace(event.Content.Text) != "" {
-			trace.Title = ShareTitle(event.Content.Text)
-			break
-		}
+		first.ObserveTraceEvent(event)
+	}
+	if first.Text != "" {
+		trace.Title = ShareTitle(first.Text)
 	}
 	return trace
 }

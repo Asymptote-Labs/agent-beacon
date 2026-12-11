@@ -159,26 +159,44 @@ func emitHookEventWithFidelity(logger *logging.Logger, action, category, severit
 		fields = map[string]interface{}{}
 	}
 	seedCursorCloudRunID(input)
-	if key := rawPayloadKey(platformFlag); key != "" {
-		fields["raw"] = mergeNested(fields["raw"], map[string]interface{}{key: input})
-	}
-	applyToolCallID(fields, input)
-	applyPromptID(fields, input)
-	applyContextSize(fields, input)
-	if model := getFirstStr(input, "model"); model != "" {
-		fields["model"] = model
-	}
-	cwd := resolveCwd(input, platformFlag)
-	if cwd != "" {
-		fields["session"] = mergeNested(fields["session"], map[string]interface{}{"working_directory": cwd})
-		fields["repository"] = cwd
-	}
-	if branch := resolveBranch(input, cwd); branch != "" {
-		fields["branch"] = branch
-	}
+	enrichHookFields(fields, input, platformFlag, "")
 	if err := logger.EndpointEventWithFidelity(action, category, severity, message, fidelity, fields); err != nil {
 		logger.Error("Failed to write endpoint event", "error", err.Error(), "action", action)
 	}
+}
+
+// enrichHookFields is the one step every hook event passes through between its mapper and the log:
+// what any payload of platform's says about the event beyond what the mapper read from it.
+//
+//   - The whole payload under raw.<key>, for the runtimes in rawPayloadKeys.
+//   - The runtime's call id and uid (applyToolCallID), its prompt id (applyPromptID) and the
+//     context size it reported (applyContextSize), each read through the runtime's key contract.
+//   - The model a payload names at its top level, the working directory, repository and branch --
+//     each only where the mapper set none, because a mapper that read a runtime-specific spelling
+//     (OpenClaw's provider-qualified resolvedRef, a subagent's own model) knows better.
+//
+// platform is the runtime the payload came from: the --platform flag for a command-per-hook
+// runtime, and the command's own runtime for one whose extension calls it (pi-event, cline-event,
+// ...), however the binary was invoked. fallbackDir seeds branch resolution for an event with no
+// working directory, such as a file edit known only by its path.
+//
+// It is one step rather than a list each emitter repeats because the lists drifted: the runtimes
+// whose extensions call their own command wrote their events with none of it, so a Pi-family or
+// opencode event never carried a prompt id or a context size its payload stated, and the file-edit
+// path kept the raw payload for two runtimes and dropped it for the rest.
+func enrichHookFields(fields, input map[string]interface{}, platform, fallbackDir string) {
+	if key := rawPayloadKey(platform); key != "" {
+		fields["raw"] = mergeNested(fields["raw"], map[string]interface{}{key: input})
+	}
+	applyToolCallID(fields, input, platform)
+	applyPromptID(fields, input, platform)
+	applyContextSize(fields, input)
+	if existing, _ := fields["model"].(string); existing == "" {
+		if model := getFirstStr(input, "model"); model != "" {
+			fields["model"] = model
+		}
+	}
+	applyWorkspaceFieldsForPlatform(fields, input, fallbackDir, platform)
 }
 
 // normalizedEvent is one endpoint event a mapper has decided to write, before it reaches the
@@ -210,18 +228,11 @@ func resolveBranch(input map[string]interface{}, cwd string) string {
 	return git.CurrentBranch(cwd)
 }
 
-// applyWorkspaceFields fills workspace context (session.working_directory,
-// repository, branch) for emitters that write endpoint events without going
-// through emitHookEvent, mirroring emitHookEvent's enrichment. fallbackDir
-// seeds branch resolution when the payload carries no working directory,
-// such as a file edit identified only by its path; it is never used for
-// repository, which must reflect the actual workspace path.
-func applyWorkspaceFields(fields map[string]interface{}, input map[string]interface{}, fallbackDir string) {
-	applyWorkspaceFieldsForPlatform(fields, input, fallbackDir, platformFlag)
-}
-
-// applyWorkspaceFieldsForPlatform is applyWorkspaceFields for a named runtime. See
-// sessionFieldsForPlatform for why a single-runtime mapper should name its runtime.
+// applyWorkspaceFieldsForPlatform fills workspace context (session.working_directory, repository,
+// branch) from platform's payload, leaving whatever the caller already set. fallbackDir seeds
+// branch resolution when the payload carries no working directory, such as a file edit identified
+// only by its path; it is never used for repository, which must reflect the actual workspace path.
+// See sessionFieldsForPlatform for why a single-runtime mapper should name its runtime.
 func applyWorkspaceFieldsForPlatform(fields map[string]interface{}, input map[string]interface{}, fallbackDir, platform string) {
 	cwd := resolveCwd(input, platform)
 	if cwd != "" {
@@ -268,7 +279,7 @@ func seedCursorCloudRunID(input map[string]interface{}) {
 	if platformFlag != "cursor" || !isCursorCloudMode() || strings.TrimSpace(os.Getenv("BEACON_RUN_ID")) != "" {
 		return
 	}
-	if runID := getFirstStr(input, "conversation_id", "parent_conversation_id"); runID != "" {
+	if runID := getFirstID(input, "conversation_id", "parent_conversation_id"); runID != "" {
 		_ = os.Setenv("BEACON_RUN_ID", runID)
 	}
 }
@@ -531,17 +542,15 @@ func applyClaudeBashResult(fields, input map[string]interface{}, toolName string
 	return exited
 }
 
-// toolCallIDFromEnvelope reads the runtime's own identifier for one tool invocation out of a hook
-// payload's envelope, as asymptoteobserve.ToolCallIDFromEnvelope does for the runtime this hook
-// was installed for. The alias list and the nested places are the runtime's key contract, shared
-// with the OTLP path, so both capture paths promote the same value to the same field.
-func toolCallIDFromEnvelope(input map[string]interface{}) string {
-	return asymptoteobserve.ToolCallIDFromEnvelope(platformFlag, input)
-}
-
-// applyToolCallID promotes the call ID a runtime carries in a hook payload's envelope -- Claude
-// Code's top-level tool_use_id, or the nested place the runtime's key contract names --
-// outside tool_input, so no amount of reading the tool arguments would ever have found it.
+// applyToolCallID promotes the call ID platform's runtime carries in a hook payload's envelope --
+// Claude Code's top-level tool_use_id, or the nested place the runtime's key contract names
+// (asymptoteobserve.ToolCallIDFromEnvelope, shared with the OTLP path, so both capture paths
+// promote the same value to the same field) -- outside tool_input, so no amount of reading the
+// tool arguments would ever have found it.
+//
+// The platform is the caller's to name: a command-per-hook runtime is the one --platform names,
+// and a runtime whose extension calls its own command (pi-event, cline-event, ...) is the one the
+// command names, however the binary was invoked.
 //
 // The envelope is the only source of a call ID anywhere in the hook path, so
 // this is a plain promotion rather than a contest between sources. Tool
@@ -553,12 +562,23 @@ func toolCallIDFromEnvelope(input map[string]interface{}) string {
 // Only an event that already describes a tool action takes one. A session
 // lifecycle payload that happens to echo an ID is not a tool call, and giving it
 // the join key of one would join it to work it did not do.
-func applyToolCallID(fields, input map[string]interface{}) {
+//
+// With the call ID goes the uid that names this one call, or this approval, among
+// those the ID names, where the runtime's key contract says its payload carries
+// one (asymptoteobserve.ToolCallUIDFromEnvelope). A uid qualifies an ID, so a
+// payload without an ID takes neither.
+func applyToolCallID(fields, input map[string]interface{}, platform string) {
 	if fields == nil || !describesToolAction(fields) {
 		return
 	}
-	if callID := toolCallIDFromEnvelope(input); callID != "" {
-		setToolCallID(fields, callID)
+	callID := asymptoteobserve.ToolCallIDFromEnvelope(platform, input)
+	if callID == "" {
+		return
+	}
+	setToolCallField(fields, "id", callID)
+	_, approval := fields["approval"]
+	if uid := asymptoteobserve.ToolCallUIDFromEnvelope(platform, input, approval); uid != "" {
+		setToolCallField(fields, "uid", uid)
 	}
 }
 
@@ -571,15 +591,15 @@ func describesToolAction(fields map[string]interface{}) bool {
 	return false
 }
 
-// setToolCallID writes gen_ai.tool.call.id, creating the objects on the way down
-// and leaving whatever is already in them alone. mergeNested cannot do this: it
-// is a one-level merge, so writing the call through it would replace the whole
-// tool object and drop the name and arguments an MCP event puts there.
-func setToolCallID(fields map[string]interface{}, callID string) {
+// setToolCallField writes one field of gen_ai.tool.call, creating the objects on
+// the way down and leaving whatever is already in them alone. mergeNested cannot
+// do this: it is a one-level merge, so writing the call through it would replace
+// the whole tool object and drop the name and arguments an MCP event puts there.
+func setToolCallField(fields map[string]interface{}, key, value string) {
 	genAI := mutableChild(fields["gen_ai"])
 	tool := mutableChild(genAI["tool"])
 	call := mutableChild(tool["call"])
-	call["id"] = callID
+	call[key] = value
 	tool["call"] = call
 	genAI["tool"] = tool
 	fields["gen_ai"] = genAI
@@ -641,7 +661,7 @@ func mcpToolFields(toolName string, toolInput, toolResponse map[string]interface
 	session := firstToolStringAcross([]map[string]interface{}{toolInput, toolResponse}, "mcp.session.id", "mcp_session_id")
 
 	if hasKiroMCPToolName {
-		// Read before the shared derivation rather than after, because deriveMCPServerTool
+		// Read before the shared derivation rather than after, because SplitMCPToolName
 		// recognizes only the `mcp:` and `mcp__` spellings and would leave both halves empty for
 		// an `@server/tool` name -- recording an MCP call whose server and tool are blank.
 		if server == "" || tool == "" {
@@ -688,7 +708,7 @@ func mcpToolFields(toolName string, toolInput, toolResponse map[string]interface
 		// arguments are the server's to define, and a `tool` or `server` argument there is data.
 		server, tool = auggieMCPServerTool(toolName)
 	}
-	if derivedServer, derivedTool := deriveMCPServerTool(toolName); derivedServer != "" || derivedTool != "" {
+	if derivedServer, derivedTool, ok := asymptoteobserve.SplitMCPToolName(toolName); ok {
 		if server == "" {
 			server = derivedServer
 		}
@@ -723,19 +743,24 @@ func mcpToolFields(toolName string, toolInput, toolResponse map[string]interface
 	return out
 }
 
-func deriveMCPServerTool(toolName string) (string, string) {
-	trimmed := strings.TrimSpace(toolName)
-	lower := strings.ToLower(trimmed)
-	if strings.HasPrefix(lower, "mcp:") {
-		return "", strings.TrimSpace(trimmed[len("MCP:"):])
+// applyMCPAttribution fills the `mcp` block with the server and tool a mapper resolved for a call
+// it knows reached an MCP server, either of which may be unknown.
+//
+// Without it an MCP call lands in the log as a tool named `mcp__github__create_issue` and nothing
+// else -- no server, no tool -- so the two questions actually asked about MCP activity ("which
+// server did this agent reach, and what did it call there") have no field to answer them.
+func applyMCPAttribution(fields map[string]interface{}, server, tool string) {
+	mcp := map[string]interface{}{}
+	if server != "" {
+		mcp["server"] = server
 	}
-	if strings.HasPrefix(lower, "mcp__") {
-		parts := strings.Split(trimmed, "__")
-		if len(parts) >= 3 {
-			return parts[1], strings.Join(parts[2:], "__")
-		}
+	if tool != "" {
+		mcp["tool"] = tool
 	}
-	return "", ""
+	fields["mcp"] = mergeNested(fields["mcp"], mcp)
+	fields["gen_ai"] = mergeNested(fields["gen_ai"], map[string]interface{}{
+		"operation": map[string]interface{}{"name": "execute_tool"},
+	})
 }
 
 func genAIToolFields(tool string, toolInput, toolResponse map[string]interface{}) map[string]interface{} {

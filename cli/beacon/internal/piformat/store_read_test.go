@@ -1,4 +1,4 @@
-package primesession
+package piformat
 
 import (
 	"bufio"
@@ -13,19 +13,37 @@ import (
 	"time"
 )
 
-func primeMessage(role, text string) string {
+// testRuntime is a Pi-format runtime with a second root of transcripts, as Prime Agent has.
+var testRuntime = Runtime{
+	Harness:         "test_pi_format",
+	Name:            "Test",
+	RawKey:          "test",
+	StateFile:       "test.json",
+	AgentDirEnv:     "BEACON_TEST_PI_FORMAT_AGENT_DIR",
+	HomeDir:         ".test-pi-format",
+	ArtifactsSubdir: "session-artifacts",
+}
+
+func writeJSONL(t *testing.T, path string, lines []string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func jsonlMessage(role, text string) string {
 	return `{"type":"message","message":{"role":"` + role + `","content":[{"type":"text","text":"` + text + `"}]}}`
 }
 
 func TestReadSkipsAnOversizedLine(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "session-1.jsonl")
 	huge := strings.Repeat("x", maxLineBytes+1024)
-	writePrimeJSONL(t, path, []string{
+	writeJSONL(t, path, []string{
 		`{"type":"session","id":"session-1","cwd":"/repo"}`,
-		primeMessage("user", "before the long line"),
-		primeMessage("user", huge),
-		primeMessage("user", "after the long line"),
-		primeMessage("assistant", "final answer"),
+		jsonlMessage("user", "before the long line"),
+		jsonlMessage("user", huge),
+		jsonlMessage("user", "after the long line"),
+		jsonlMessage("assistant", "final answer"),
 	})
 
 	entries, stats, err := (&Store{}).Read(SessionRef{Path: path})
@@ -46,7 +64,7 @@ func TestReadSkipsAnOversizedLine(t *testing.T) {
 func TestReadWithholdsAnOversizedTailUntilItIsComplete(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "session-1.jsonl")
 	huge := strings.Repeat("x", maxLineBytes+1024)
-	if err := os.WriteFile(path, []byte(primeMessage("user", "first")+"\n"+`{"type":"message","message":{"role":"user","content":[{"type":"text","text":"`+huge), 0o644); err != nil {
+	if err := os.WriteFile(path, []byte(jsonlMessage("user", "first")+"\n"+`{"type":"message","message":{"role":"user","content":[{"type":"text","text":"`+huge), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -62,7 +80,7 @@ func TestReadWithholdsAnOversizedTailUntilItIsComplete(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := file.WriteString(`"}]}}` + "\n" + primeMessage("user", "third") + "\n"); err != nil {
+	if _, err := file.WriteString(`"}]}}` + "\n" + jsonlMessage("user", "third") + "\n"); err != nil {
 		file.Close()
 		t.Fatal(err)
 	}
@@ -89,12 +107,12 @@ func TestReadWithholdsAShortPartialTail(t *testing.T) {
 		name string
 		tail string
 	}{
-		{name: "valid", tail: primeMessage("user", "still writing")},
+		{name: "valid", tail: jsonlMessage("user", "still writing")},
 		{name: "malformed", tail: `{"type":"message"`},
 	} {
 		t.Run("short_"+tc.name, func(t *testing.T) {
 			shortPath := filepath.Join(t.TempDir(), "session.jsonl")
-			if err := os.WriteFile(shortPath, []byte(primeMessage("user", "first")+"\n"+tc.tail), 0o644); err != nil {
+			if err := os.WriteFile(shortPath, []byte(jsonlMessage("user", "first")+"\n"+tc.tail), 0o644); err != nil {
 				t.Fatal(err)
 			}
 			got, gotStats, err := store.Read(SessionRef{Path: shortPath})
@@ -168,17 +186,17 @@ func TestCollectOnceReadsPastAnOversizedLine(t *testing.T) {
 	}
 	sessionPath := filepath.Join(sessions, "session-1.jsonl")
 	huge := "oversized-content-" + strings.Repeat("x", maxLineBytes+1024)
-	writePrimeJSONL(t, sessionPath, []string{
+	writeJSONL(t, sessionPath, []string{
 		`{"type":"session","id":"session-1","cwd":"/repo"}`,
-		primeMessage("user", "before the long line"),
-		primeMessage("user", huge),
-		primeMessage("user", "after the long line"),
-		primeMessage("assistant", "final answer"),
+		jsonlMessage("user", "before the long line"),
+		jsonlMessage("user", huge),
+		jsonlMessage("user", "after the long line"),
+		jsonlMessage("assistant", "final answer"),
 	})
 
 	statePath := filepath.Join(dir, "state.json")
 	var out bytes.Buffer
-	summary, err := CollectOnce(CollectOptions{
+	summary, err := testRuntime.CollectOnce(CollectOptions{
 		SessionsDir:  sessions,
 		ArtifactsDir: filepath.Join(dir, "session-artifacts"),
 		StatePath:    statePath,
@@ -204,7 +222,7 @@ func TestCollectOnceReadsPastAnOversizedLine(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := file.WriteString(primeMessage("user", "appended later") + "\n"); err != nil {
+	if _, err := file.WriteString(jsonlMessage("user", "appended later") + "\n"); err != nil {
 		file.Close()
 		t.Fatal(err)
 	}
@@ -216,7 +234,7 @@ func TestCollectOnceReadsPastAnOversizedLine(t *testing.T) {
 		t.Fatal(err)
 	}
 	out.Reset()
-	if _, err := CollectOnce(CollectOptions{
+	if _, err := testRuntime.CollectOnce(CollectOptions{
 		SessionsDir:  sessions,
 		ArtifactsDir: filepath.Join(dir, "session-artifacts"),
 		StatePath:    statePath,

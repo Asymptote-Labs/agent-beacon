@@ -2,6 +2,7 @@ package handoff
 
 import (
 	"encoding/json"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"os"
 	"path/filepath"
 	"strings"
@@ -38,7 +39,7 @@ func (s *grokSource) List() ([]Session, error) {
 		if ref.Summary != nil {
 			summary = *ref.Summary
 		}
-		title := oneLine(firstNonEmpty(summary.GeneratedTitle, summary.SessionSummary))
+		title := oneLine(asymptoteobserve.FirstNonBlank(summary.GeneratedTitle, summary.SessionSummary))
 		if title == "" {
 			title = oneLine(readGrokFirstPrompt(filepath.Join(ref.SourcePath, "chat_history.jsonl")))
 		}

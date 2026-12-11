@@ -6,14 +6,15 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 )
 
 // This file derives the chat view of a trace: TraceMessages turns a beacon.trace.v1 bundle's events
 // into the messages a reader scrolls through -- what the user asked, what the assistant said and
-// thought, each tool call paired with its result, approvals and lifecycle as system notes. It is
-// derived from the bundle and never stored or uploaded, so the local dashboard, beacon.sh and
-// anything else that holds a bundle show one trace as the same conversation.
+// thought, each tool call paired with its result, approvals and other runtime notices as system
+// notes. It is derived from the bundle and never stored or uploaded, so the local dashboard,
+// beacon.sh and anything else that holds a bundle show one trace as the same conversation.
 
 // Message roles.
 const (
@@ -275,26 +276,31 @@ const (
 	traceMessageError
 )
 
-// shareBookkeepingActions are the events Beacon writes about a session rather than the session's
-// own activity: the record of a share, an auto-share request, and a commit link.
-var shareBookkeepingActions = map[string]bool{
-	"session.shared":          true,
-	"session.share_requested": true,
-	"session.commit_linked":   true,
-}
-
 // traceNoise reports Beacon's own telemetry and runtime status pings: heartbeats, inventory,
-// destination health, idle/activity status, MCP tool listings and runtime detection. None of it is
-// something the agent did.
+// validation, destination health, idle/activity status, MCP tool listings and runtime detection.
+// None of it is something the agent did.
 func traceNoise(action, category string) bool {
 	switch {
-	case category == "inventory" || category == "health" || category == "telemetry" ||
+	case category == "inventory" || category == "health" || category == "telemetry" || category == "validation" ||
 		strings.HasPrefix(action, "endpoint.") || strings.HasPrefix(action, "telemetry.") ||
 		strings.HasPrefix(action, "inventory.") || strings.HasPrefix(action, "destination.") ||
-		strings.HasPrefix(action, "health."):
+		strings.HasPrefix(action, "health.") || strings.HasPrefix(action, "validation."):
 		return true
 	case action == "session.activity" || action == "session.idle" || action == "session.status" ||
 		action == "session.lock" || action == "mcp.tool_listed" || action == "agent.detected":
+		return true
+	}
+	return false
+}
+
+// traceLifecycle reports a session's start or end, however a runtime spells it (session.started,
+// agent_session_ended, "Session started").
+func traceLifecycle(value string) bool {
+	words := strings.FieldsFunc(strings.ToLower(value), func(r rune) bool {
+		return r == '.' || r == '_' || r == '-' || unicode.IsSpace(r)
+	})
+	switch strings.Join(words, " ") {
+	case "session started", "agent session started", "session ended", "agent session ended":
 		return true
 	}
 	return false
@@ -304,7 +310,7 @@ func classifyTraceMessage(event TraceEventV1) traceMessageClass {
 	action := strings.ToLower(strings.TrimSpace(event.Action))
 	category := strings.ToLower(strings.TrimSpace(event.Category))
 	switch {
-	case action == "" || shareBookkeepingActions[action] || traceNoise(action, category):
+	case action == "" || IsBeaconOnlyAction(action) || traceNoise(action, category):
 		return traceMessageSkip
 	case category == "metric" || strings.HasPrefix(action, "token.") || strings.HasPrefix(action, "metric."):
 		return traceMessageSkip
@@ -497,7 +503,7 @@ func (b *traceMessageBuilder) add(event TraceEventV1) {
 	case traceMessageApproval:
 		b.addApproval(event)
 	case traceMessageError:
-		msg := traceFirstNonEmpty(event.Summary, traceErrorType(event), event.Action)
+		msg := FirstNonEmpty(event.Summary, traceErrorType(event), event.Action)
 		b.append(event, TraceRoleSystem, TraceMessageKindError, msg, TraceMessagePartV1{Type: TracePartError, Content: TraceErrorContentV1{Message: msg}})
 	default:
 		b.addSystem(event)
@@ -832,7 +838,10 @@ func traceToolResultContent(event TraceEventV1, callID, toolName string) *TraceT
 			result.DurationMS = &ms
 		}
 	}
-	if traceToolFailed(event) {
+	// A failed call is one whose outcome is failed (Outcome): the projection names it by its
+	// error.type (TraceEventV1.SetPhase), and a non-zero exit is a failure by the same rule, which
+	// is all a bundle shared before the projection named failures carries of one.
+	if traceErrorType(event) != "" || (result.ExitCode != nil && *result.ExitCode != 0) {
 		result.Status = TraceToolStatusError
 	}
 	return result
@@ -917,7 +926,7 @@ func (b *traceMessageBuilder) addSystem(event TraceEventV1) {
 	putString(content, "fidelity", event.Fidelity)
 	summary := TruncateString(strings.TrimSpace(event.Summary), 500)
 	putString(content, "summary", summary)
-	b.append(event, TraceRoleSystem, TraceMessageKindSystem, traceFirstNonEmpty(summary, event.Action), TraceMessagePartV1{Type: TracePartSystemEvent, Content: content})
+	b.append(event, TraceRoleSystem, TraceMessageKindSystem, FirstNonEmpty(summary, event.Action), TraceMessagePartV1{Type: TracePartSystemEvent, Content: content})
 }
 
 // traceMessageMeeting is a copy of the event's meeting, so a message never shares the bundle's.
@@ -1062,17 +1071,6 @@ func traceToolOutput(event TraceEventV1) string {
 	return ""
 }
 
-func traceToolFailed(event TraceEventV1) bool {
-	action := strings.ToLower(event.Action)
-	if strings.Contains(action, "fail") || strings.Contains(action, "error") || strings.Contains(action, "denied") {
-		return true
-	}
-	if event.Error != nil && event.Error.Type != "" {
-		return true
-	}
-	return event.Command != nil && event.Command.ExitCode != nil && *event.Command.ExitCode != 0
-}
-
 func traceErrorType(event TraceEventV1) string {
 	if event.Error != nil {
 		return event.Error.Type
@@ -1081,7 +1079,7 @@ func traceErrorType(event TraceEventV1) string {
 }
 
 func traceToolCallText(call *TraceToolCallContentV1) string {
-	detail := traceFirstNonEmpty(call.Command, call.FilePath)
+	detail := FirstNonEmpty(call.Command, call.FilePath)
 	if detail == "" {
 		return call.ToolName
 	}
@@ -1100,13 +1098,8 @@ func traceToolResultText(result *TraceToolResultContentV1) string {
 
 // traceEventTime parses an event's timestamp.
 func traceEventTime(event TraceEventV1) (time.Time, bool) {
-	if ts, err := ParseTimestamp(event.Timestamp); err == nil {
-		return ts, true
-	}
-	if ts, err := time.Parse(time.RFC3339Nano, event.Timestamp); err == nil {
-		return ts, true
-	}
-	return time.Time{}, false
+	ts, err := ParseTimestamp(event.Timestamp)
+	return ts, err == nil
 }
 
 func traceMessageTimestamp(event TraceEventV1) string {

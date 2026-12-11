@@ -38,14 +38,14 @@ func (m *mapper) mapOpenCode(lines []Line) {
 			m.emitUsage(line, ts, openCodeUsage(part))
 		case "error":
 			errObj := object(line.Object, "error")
-			m.emitError(line, ts, schema.SeverityHigh, str(errObj, "name"), firstNonEmpty(str(object(errObj, "data"), "message"), str(errObj, "message")))
+			m.emitError(line, ts, schema.SeverityHigh, str(errObj, "name"), asymptoteobserve.FirstNonBlank(str(object(errObj, "data"), "message"), str(errObj, "message")))
 		}
 	}
 }
 
 func (m *mapper) emitOpenCodeTool(line Line, ts int64, part map[string]interface{}) {
 	state := object(part, "state")
-	name := firstNonEmpty(str(part, "tool"), "unknown")
+	name := asymptoteobserve.FirstNonEmpty(str(part, "tool"), "unknown")
 	status := str(state, "status")
 	if end := positive(object(state, "time"), "end"); end > 0 {
 		ts = end
@@ -68,7 +68,7 @@ func (m *mapper) emitOpenCodeTool(line Line, ts int64, part map[string]interface
 	if len(args) > 0 {
 		callArgs = args
 	}
-	toolCall(&ev, name, firstNonEmpty(str(part, "callID"), str(part, "id")), callArgs, result)
+	toolCall(&ev, name, asymptoteobserve.FirstNonEmpty(str(part, "callID"), str(part, "id")), callArgs, result)
 	output := outputText(result)
 	switch category {
 	case "command":
@@ -92,7 +92,7 @@ func (m *mapper) emitOpenCodeTool(line Line, ts int64, part map[string]interface
 			ev.Raw["error_message"] = truncate(text, 2000)
 		}
 	}
-	m.append(line, "tool."+firstNonEmpty(str(part, "callID"), str(part, "id")), ev)
+	m.append(line, "tool."+asymptoteobserve.FirstNonEmpty(str(part, "callID"), str(part, "id")), ev)
 }
 
 // classifyOpenCodeTool sorts OpenCode's tool names into Beacon's event families the way the OpenCode
@@ -131,7 +131,7 @@ func openCodeFile(action, path string, args, metadata map[string]interface{}) *s
 		file.Language = strings.TrimPrefix(filepath.Ext(path), ".")
 	}
 	if operation != "read" {
-		file.Diff = firstNonEmpty(str(metadata, "diff"), argString(args, "diff", "patch", "patchText"), argString(args, "content", "newString", "new_string"))
+		file.Diff = asymptoteobserve.FirstNonBlank(str(metadata, "diff"), argString(args, "diff", "patch", "patchText"), argString(args, "content", "newString", "new_string"))
 	}
 	return file
 }

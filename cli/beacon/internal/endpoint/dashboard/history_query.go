@@ -128,6 +128,7 @@ func traceStoreSupportsQuery(query TraceQuery) bool {
 		eq.MCP == "" &&
 		eq.Approval == "" &&
 		eq.Decision == "" &&
+		eq.Outcome == "" &&
 		eq.Policy == "" &&
 		eq.Review == "" &&
 		eq.WazuhLevel == "" &&

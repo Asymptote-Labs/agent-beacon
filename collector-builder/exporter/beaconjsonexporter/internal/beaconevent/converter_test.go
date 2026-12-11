@@ -1350,31 +1350,6 @@ func TestClaudeMCPToolResultDerivesServerAndTool(t *testing.T) {
 	}
 }
 
-func TestDeriveMCPServerToolFromName(t *testing.T) {
-	for _, tc := range []struct {
-		name       string
-		wantServer string
-		wantTool   string
-	}{
-		{name: "mcp__notion__create_page", wantServer: "notion", wantTool: "create_page"},
-		// The tool leaf may itself contain the "__" separator; only the first split is the server.
-		{name: "mcp__github__issues__create", wantServer: "github", wantTool: "issues__create"},
-		// Cursor's flattened form carries a tool but no server.
-		{name: "MCP:search", wantServer: "", wantTool: "search"},
-		// A built-in tool is not MCP and must not be promoted (guards the external-tool contract).
-		{name: "Bash", wantServer: "", wantTool: ""},
-		{name: "mcp__onlyserver", wantServer: "", wantTool: ""},
-		{name: "", wantServer: "", wantTool: ""},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			server, tool := deriveMCPServerToolFromName(tc.name)
-			if server != tc.wantServer || tool != tc.wantTool {
-				t.Fatalf("derive(%q) = (%q, %q), want (%q, %q)", tc.name, server, tool, tc.wantServer, tc.wantTool)
-			}
-		})
-	}
-}
-
 // Codex names its calls call_id rather than tool_use_id. Both are read from one
 // shared alias list, so a runtime cannot be supported on one capture path and
 // invisible on the other.
@@ -1383,8 +1358,9 @@ func TestCapturedCodexLogNormalizationIsUnchanged(t *testing.T) {
 	if len(events) != len(fixture.Records) {
 		t.Fatalf("events = %d, want %d", len(events), len(fixture.Records))
 	}
-	if events[0].Event.Action != "approval.requested" || events[0].Approval == nil || events[0].Approval.Decision != "approved" {
-		t.Fatalf("Codex decision changed: %#v", events[0])
+	// Codex's "approved" is an allow; it used to be filed as a request nobody had answered.
+	if events[0].Event.Action != "approval.allowed" || events[0].Approval == nil || events[0].Approval.Decision != "approved" {
+		t.Fatalf("Codex decision = %#v, want approval.allowed with the decision Codex wrote", events[0])
 	}
 	if events[1].Event.Action != "command.executed" || events[1].Command == nil || events[1].Command.Command != "echo CODEX_MARKER" {
 		t.Fatalf("Codex result changed: %#v", events[1])
@@ -1658,7 +1634,7 @@ func TestNormalizeHarnessNameBrowserSources(t *testing.T) {
 		"chatgpt.com": "chatgpt_web",
 	}
 	for in, want := range cases {
-		if got := NormalizeHarnessName(in); got != want {
+		if got := asymptoteobserve.NormalizeHarnessName(in); got != want {
 			t.Errorf("NormalizeHarnessName(%q) = %q, want %q", in, got, want)
 		}
 	}

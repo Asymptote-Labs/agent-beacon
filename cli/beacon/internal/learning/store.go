@@ -291,7 +291,7 @@ func ProjectForTrace(path string, trace asymptoteobserve.TraceSummaryV1) (asympt
 }
 
 func ProjectID(project asymptoteobserve.LearningProjectV1) string {
-	key := firstNonEmpty(project.RemoteURL, project.Path)
+	key := asymptoteobserve.FirstNonEmpty(project.RemoteURL, project.Path)
 	if key == "" {
 		key = "unknown"
 	}
@@ -960,13 +960,4 @@ func fileSize(path string) int64 {
 
 func nowString() string {
 	return time.Now().UTC().Format(time.RFC3339Nano)
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return strings.TrimSpace(value)
-		}
-	}
-	return ""
 }

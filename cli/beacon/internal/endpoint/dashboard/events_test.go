@@ -111,7 +111,7 @@ func TestBuildSummaryAggregatesSignals(t *testing.T) {
 				Model:     "claude-4-sonnet",
 				Session:   &schema.SessionInfo{ID: "s2"},
 				MCP:       &schema.MCPInfo{Server: "github", Tool: "get_issue"},
-			}, WazuhLevel: WazuhLevel("mcp.tool_invoked")},
+			}, WazuhLevel: WazuhLevel("mcp.tool_invoked", "")},
 			{Event: schema.Event{
 				Timestamp: "2026-05-13T01:02:00Z",
 				Event:     schema.EventInfo{Action: "approval.denied", Category: "approval"},
@@ -119,7 +119,7 @@ func TestBuildSummaryAggregatesSignals(t *testing.T) {
 				Harness:   schema.HarnessInfo{Name: "cursor"},
 				Session:   &schema.SessionInfo{ID: "s3"},
 				Approval:  &schema.ApprovalInfo{Decision: "denied"},
-			}, WazuhLevel: WazuhLevel("approval.denied")},
+			}, WazuhLevel: WazuhLevel("approval.denied", "")},
 			{Event: schema.Event{
 				Timestamp:  "2026-05-13T01:03:00Z",
 				Event:      schema.EventInfo{Action: "policy.blocked", Category: "approval"},
@@ -179,7 +179,7 @@ func TestDashboardAPIsSurfaceVSCodeEvents(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &summary); err != nil {
 		t.Fatalf("unmarshal summary: %v", err)
 	}
-	if summary.CountsByHarness["vscode"] != 2 || summary.CountsByHarness["vscode_copilot"] != 1 {
+	if summary.CountsByHarness["vscode_copilot"] != 3 || len(summary.CountsByHarness) != 1 {
 		t.Fatalf("VS Code harness counts = %#v", summary.CountsByHarness)
 	}
 	if summary.PromptEvents != 1 || summary.ToolEvents != 1 || summary.FileEvents != 1 {
@@ -772,8 +772,8 @@ func writeTestLog(t *testing.T, path string, lines ...[]byte) {
 }
 
 // Every reader of the log reads it through one scanner, so a capture path's repeat of a report is
-// skipped by all that list reports and read by StreamReports alone, and a malformed line is
-// counted where it is reported.
+// one phase to every reader that lists phases, StreamReports reads every line, and a malformed line
+// is counted where it is reported.
 func TestLogReadersAgreeOnRepeats(t *testing.T) {
 	call := func(id, method string) []byte {
 		return []byte(`{"timestamp":"2026-08-02T18:00:01.000000000Z","vendor":"beacon","product":"endpoint-agent","schema_version":"1.0","event":{"id":"` + id + `","kind":"agent_runtime","action":"command.executed","category":"command"},"severity":"info","harness":{"name":"claude_code","collection_method":"` + method + `"},"session":{"id":"s1"},"tool":{"name":"Bash"},"gen_ai":{"tool":{"call":{"id":"toolu_1"}}},"command":{"command":"ls"}}`)
@@ -788,18 +788,12 @@ func TestLogReadersAgreeOnRepeats(t *testing.T) {
 	if result.TotalMatched != 1 || result.MalformedLines != 1 || result.Events[0].Event.Event.ID != "evt-hook" {
 		t.Fatalf("ReadEvents = %d matched, %d malformed, want the hook's report once and 1 malformed: %+v", result.TotalMatched, result.MalformedLines, result.Events)
 	}
-	count := func(stream func(string, func(schema.Event) error) error) int {
-		n := 0
-		if err := stream(path, func(schema.Event) error { n++; return nil }); err != nil {
-			t.Fatal(err)
-		}
-		return n
+	n := 0
+	if err := StreamReports(path, func(schema.Event) error { n++; return nil }); err != nil {
+		t.Fatal(err)
 	}
-	if got := count(StreamEvents); got != 1 {
-		t.Errorf("StreamEvents read %d reports, want 1", got)
-	}
-	if got := count(StreamReports); got != 2 {
-		t.Errorf("StreamReports read %d lines, want both paths' 2", got)
+	if n != 2 {
+		t.Errorf("StreamReports read %d lines, want both paths' 2", n)
 	}
 }
 

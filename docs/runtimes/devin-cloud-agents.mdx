@@ -185,9 +185,13 @@ vendor=beacon
 product=endpoint-agent
 schema_version=1.0
 origin=cloud
-harness.name=devin
+harness.name=devin_cloud
 run.provider=devin_cloud
 ```
+
+Releases before this one wrote `harness.name=devin`, which is also what older
+Devin CLI hooks wrote; Beacon now reads `devin` as Devin CLI (`devin-cli`), so
+Devin Cloud events carry their own name.
 
 ## Forward to a SIEM
 

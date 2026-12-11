@@ -16,12 +16,12 @@ import (
 // kernel verified. An action is scoped by it (ActionOf): a report from another account never joins
 // an action this account's reports name.
 func ProcessUser() UserInfo {
-	name := firstNonEmptyString(os.Getenv("USER"), os.Getenv("USERNAME"))
-	uid := firstNonEmptyString(os.Getenv("BEACON_CLOUD_USER_ID_HASH"), os.Getenv("BEACON_CLOUD_USER_ID"))
+	name := FirstNonEmpty(os.Getenv("USER"), os.Getenv("USERNAME"))
+	uid := FirstNonEmpty(os.Getenv("BEACON_CLOUD_USER_ID_HASH"), os.Getenv("BEACON_CLOUD_USER_ID"))
 	if uid == "" || name == "" {
 		if current, err := processAccount(); err == nil {
-			uid = firstNonEmptyString(uid, current.Uid)
-			name = firstNonEmptyString(name, current.Username)
+			uid = FirstNonEmpty(uid, current.Uid)
+			name = FirstNonEmpty(name, current.Username)
 		}
 	}
 	return UserInfo{Name: name, UID: uid}

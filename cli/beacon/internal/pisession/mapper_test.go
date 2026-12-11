@@ -1,9 +1,13 @@
 package pisession
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/piformat"
+)
 
 func TestMapSessionPiTranscript(t *testing.T) {
-	ref := SessionRef{
+	ref := piformat.SessionRef{
 		ID:   "session-1",
 		Path: "/tmp/pi-session-1.jsonl",
 		Header: map[string]interface{}{
@@ -16,7 +20,7 @@ func TestMapSessionPiTranscript(t *testing.T) {
 			},
 		},
 	}
-	entries := []Entry{
+	entries := []piformat.Entry{
 		{Line: 1, Data: ref.Header},
 		{Line: 2, Data: map[string]interface{}{"type": "message", "timestamp": "2026-09-19T01:00:00Z", "message": map[string]interface{}{
 			"role": "user", "content": []interface{}{map[string]interface{}{"text": "inspect the repo"}},
@@ -40,7 +44,7 @@ func TestMapSessionPiTranscript(t *testing.T) {
 		{Line: 6, Data: map[string]interface{}{"type": "custom", "customType": "context:skill_loaded", "timestamp": "2026-09-19T01:00:04Z", "data": map[string]interface{}{"name": "share-to-traces", "path": "/work/project/.pi/skills/share/SKILL.md"}}},
 	}
 
-	mapped := MapSession(ref, entries, MapOptions{})
+	mapped := Runtime.MapSession(ref, entries, piformat.MapOptions{})
 	actions := actionsOf(mapped)
 	want := []string{
 		"session.started",
@@ -82,13 +86,13 @@ func TestMapSessionPiTranscript(t *testing.T) {
 }
 
 func TestMapSessionSupportsTopLevelToolRecords(t *testing.T) {
-	ref := SessionRef{ID: "session-1", Path: "/tmp/pi-session-1.jsonl", Header: map[string]interface{}{"type": "session", "id": "session-1"}}
-	entries := []Entry{
+	ref := piformat.SessionRef{ID: "session-1", Path: "/tmp/pi-session-1.jsonl", Header: map[string]interface{}{"type": "session", "id": "session-1"}}
+	entries := []piformat.Entry{
 		{Line: 1, Data: ref.Header},
 		{Line: 2, Data: map[string]interface{}{"type": "tool_call", "id": "call-1", "toolName": "edit", "input": map[string]interface{}{"path": "/work/file.go"}}},
 		{Line: 3, Data: map[string]interface{}{"type": "tool_result", "toolCallId": "call-1", "details": map[string]interface{}{"patch": "--- a/file.go\n+++ b/file.go\n@@\n-old\n+new\n"}}},
 	}
-	mapped := MapSession(ref, entries, MapOptions{})
+	mapped := Runtime.MapSession(ref, entries, piformat.MapOptions{})
 	if got := actionsOf(mapped); len(got) != 3 || got[1] != "tool.invoked" || got[2] != "file.modified" {
 		t.Fatalf("actions = %#v", got)
 	}
@@ -102,8 +106,8 @@ func TestMapSessionSupportsTopLevelToolRecords(t *testing.T) {
 // cannot be told apart. The live hook mapper reads the same way, and a hook event and a session-file
 // event for one call are merged only when they agree.
 func TestMapSessionAttributesMCPToTheServerTheResultNames(t *testing.T) {
-	ref := SessionRef{ID: "session-1", Path: "/tmp/pi-session-1.jsonl", Header: map[string]interface{}{"type": "session", "id": "session-1"}}
-	entries := []Entry{
+	ref := piformat.SessionRef{ID: "session-1", Path: "/tmp/pi-session-1.jsonl", Header: map[string]interface{}{"type": "session", "id": "session-1"}}
+	entries := []piformat.Entry{
 		{Line: 1, Data: ref.Header},
 		{Line: 2, Data: map[string]interface{}{"type": "tool_call", "id": "call-1", "toolName": "mcp__beacon_managed_beacon_lookup", "input": map[string]interface{}{"kind": "harness"}}},
 		{Line: 3, Data: map[string]interface{}{"type": "tool_result", "toolCallId": "call-1",
@@ -111,7 +115,7 @@ func TestMapSessionAttributesMCPToTheServerTheResultNames(t *testing.T) {
 		{Line: 4, Data: map[string]interface{}{"type": "tool_call", "id": "call-2", "toolName": "mcp__github_create_issue", "input": map[string]interface{}{}}},
 		{Line: 5, Data: map[string]interface{}{"type": "tool_result", "toolCallId": "call-2"}},
 	}
-	mapped := MapSession(ref, entries, MapOptions{})
+	mapped := Runtime.MapSession(ref, entries, piformat.MapOptions{})
 	if got := actionsOf(mapped); len(got) != 5 || got[2] != "mcp.tool_invoked" || got[4] != "mcp.tool_invoked" {
 		t.Fatalf("actions = %#v", got)
 	}
@@ -125,7 +129,7 @@ func TestMapSessionAttributesMCPToTheServerTheResultNames(t *testing.T) {
 	}
 }
 
-func actionsOf(items []MappedEvent) []string {
+func actionsOf(items []piformat.MappedEvent) []string {
 	out := make([]string, 0, len(items))
 	for _, item := range items {
 		out = append(out, item.Event.Event.Action)

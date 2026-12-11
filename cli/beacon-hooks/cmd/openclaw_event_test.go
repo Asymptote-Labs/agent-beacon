@@ -374,20 +374,6 @@ func TestOpenClawMCPToolAttribution(t *testing.T) {
 	}
 }
 
-// OpenClaw's own Codex and Claude harness bridges mint Claude-style `mcp__server__tool` names.
-// Splitting those on the first separator would report the server as "mcp". Built-in names are
-// never MCP.
-func TestOpenClawMCPServerToolSplit(t *testing.T) {
-	if server, tool := openClawMCPServerTool("mcp__openclaw__automations"); server != "openclaw" || tool != "automations" {
-		t.Fatalf("server/tool = %q/%q", server, tool)
-	}
-	for _, name := range []string{"exec", "read", "apply_patch", "ls", "process", "", "trailing__"} {
-		if server, tool := openClawMCPServerTool(name); server != "" || tool != "" {
-			t.Fatalf("%q read as MCP server %q tool %q", name, server, tool)
-		}
-	}
-}
-
 func TestOpenClawToolFailure(t *testing.T) {
 	event := openClawSingle(t, "after_tool_call", map[string]interface{}{
 		"toolName": "write",

@@ -20,8 +20,8 @@ import (
 // `beacon endpoint actions` reads the runtime log as actions rather than lines: every report of
 // one real action, from any capture path, grouped and merged (asymptoteobserve.Project). Its job is
 // to show how the log's reports collapse, per runtime and kind, before the counts Beacon reports
-// move onto actions; readers that list lines only consult the action block to skip another
-// path's repeat of a report (asymptoteobserve.RepeatFilter).
+// move onto actions; readers that list lines list each phase once, the report that starts it
+// (asymptoteobserve.PhaseProjector).
 var endpointActionsCmd = &cobra.Command{
 	Use:   "actions",
 	Short: "Experimental: read the runtime log as actions, every capture path's report of one action merged",
@@ -117,7 +117,7 @@ func summarizeActions(logPath string) ([]actionSummaryRow, error) {
 			if kind == "" {
 				kind = "(report)"
 			}
-			tally = &actionTally{harness: asymptoteobserve.ActionHarness(event.Harness.Name), kind: kind}
+			tally = &actionTally{harness: asymptoteobserve.EventHarness(&event), kind: kind}
 			tallies[id] = tally
 		}
 		tally.reports = addReport(tally.reports, event)
@@ -214,20 +214,10 @@ func printSessionActions(out io.Writer, views []asymptoteobserve.ActionView, asJ
 	return w.Flush()
 }
 
+// actionSummaryText is an action's one-line subject (asymptoteobserve.EventLabel), or its message
+// when it names none, cut to a table column.
 func actionSummaryText(event schema.Event) string {
-	text := ""
-	switch {
-	case event.Prompt != nil && event.Prompt.Text != "":
-		text = event.Prompt.Text
-	case event.Command != nil && event.Command.Command != "":
-		text = event.Command.Command
-	case event.File != nil && event.File.Path != "":
-		text = event.File.Path
-	case event.Tool != nil && event.Tool.Name != "":
-		text = event.Tool.Name
-	default:
-		text = event.Message
-	}
+	text := asymptoteobserve.FirstNonEmpty(asymptoteobserve.EventLabel(event), event.Message)
 	text = strings.Join(strings.Fields(text), " ")
 	if len(text) > 80 {
 		text = text[:77] + "..."

@@ -147,7 +147,7 @@ func vibeEndpointEvents(input map[string]interface{}, sessionID, hookEvent strin
 		// vibeBaseFields set from turn_id, so the turn id is reapplied here -- otherwise the one event
 		// that opens a turn would be the one event not joined to it. Every other event keeps the id
 		// from vibeBaseFields because none of them rebuilds the prompt object.
-		applyPromptID(fields, input)
+		applyPromptID(fields, input, vibePlatform)
 		events := vibeOne("prompt.submitted", "prompt", "info", "prompt submitted", fields)
 		if link, ok := handoffLinkEvent(fields, prompt); ok {
 			events = append(events, link)
@@ -199,7 +199,7 @@ func vibeBaseFields(input map[string]interface{}, sessionID string) map[string]i
 	fields := sessionFieldsForPlatform(sessionID, input, vibePlatform)
 	applyWorkspaceFieldsForPlatform(fields, input, "", vibePlatform)
 	fields["raw"] = map[string]interface{}{vibePlatform: input}
-	applyPromptID(fields, input)
+	applyPromptID(fields, input, vibePlatform)
 	return fields
 }
 
@@ -326,7 +326,7 @@ func vibeToolCallEvents(input map[string]interface{}, sessionID string) []normal
 	toolInput := resolveToolInput(input)
 	fields := vibeBaseFields(input, sessionID)
 	mergeMap(fields, vibeToolFields(toolName, toolInput, nil))
-	applyToolCallID(fields, input)
+	applyToolCallID(fields, input, vibePlatform)
 	return []normalizedEvent{{
 		action: "tool.invoked", category: "tool", severity: "info",
 		message: "Vibe tool invocation observed", fields: fields,
@@ -341,7 +341,7 @@ func vibeToolResultEvents(input map[string]interface{}, sessionID string) []norm
 	response := vibeToolResponse(resultText)
 	fields := vibeBaseFields(input, sessionID)
 	mergeMap(fields, vibeToolFields(toolName, toolInput, response))
-	applyToolCallID(fields, input)
+	applyToolCallID(fields, input, vibePlatform)
 
 	if vibeToolFailed(input) {
 		// Output is kept -- a failing command's own output is what an investigation reads -- but no

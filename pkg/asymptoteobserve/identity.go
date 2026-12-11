@@ -1,10 +1,7 @@
 package asymptoteobserve
 
 import (
-	"crypto/sha1"
-	"encoding/hex"
 	"encoding/json"
-	"io"
 	"math"
 	"slices"
 	"strconv"
@@ -78,30 +75,42 @@ var PromptIDKeys = []string{
 	"generation_id",
 }
 
-// PromptIDFrom reads the first prompt identifier in m under PromptIDKeys.
-//
-// Strings are trimmed. Integral numbers are accepted and rendered in base 10, because a decoded
-// JSON payload holds every number as a float64 and the spelling, not the type, says what a field
-// names; whether a runtime's numbered id names one prompt is its key contract's call. Anything
-// else -- a fractional number, an object, a bool -- is not an identifier and is skipped.
-func PromptIDFrom(m map[string]interface{}) string {
-	return promptIDFrom(m, nil)
-}
-
-// promptIDFrom is PromptIDFrom without the spellings in skip.
+// promptIDFrom reads the first prompt identifier in m under PromptIDKeys (IdentifierString), less
+// the spellings in skip. Every capture path reads it through its runtime's key contract
+// (PromptIDFromEnvelope).
 func promptIDFrom(m map[string]interface{}, skip []string) string {
 	for _, key := range PromptIDKeys {
 		if slices.Contains(skip, key) {
 			continue
 		}
-		if id := identifierString(m[key]); id != "" {
+		if id := IdentifierString(m[key]); id != "" {
 			return id
 		}
 	}
 	return ""
 }
 
-func identifierString(value interface{}) string {
+// ToolCallIDFrom reads the first tool call identifier at the top level of m under ToolCallIDKeys
+// (IdentifierString): what an OTLP record's flat attributes carry. A hook payload, which a runtime
+// may nest its id in, is read by ToolCallIDFromEnvelope.
+func ToolCallIDFrom(m map[string]interface{}) string {
+	for _, key := range ToolCallIDKeys {
+		if id := IdentifierString(m[key]); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
+// IdentifierString is value read as an identifier: a string trimmed, an integral number in base 10,
+// and "" for anything else (a fractional number, a bool, an object), which names nothing.
+//
+// It is the one coercion every id read takes -- prompt, call, uid, session, request -- on every
+// capture path. A decoded JSON payload holds every number as a float64 and the spelling, not the
+// type, says what a field names, so a runtime that writes an id as a number names the same thing
+// on every path, and never as 1e+06. Whether a runtime's numbered id names one prompt or call is
+// its key contract's call.
+func IdentifierString(value interface{}) string {
 	switch typed := value.(type) {
 	case string:
 		return strings.TrimSpace(typed)
@@ -161,11 +170,13 @@ var eventIDNamespace = [16]byte{
 //
 // Two identities are possible and the event decides which it gets:
 //
-//   - When the runtime named the action itself -- a tool call ID plus a
-//     resolvable target -- the ID is derived from session, action, target and
-//     call ID alone. Timestamps and content are deliberately excluded, so the
-//     hook report and the OTLP report of one real action derive one ID even
-//     though they are written seconds apart with different fields.
+//   - When the runtime named the call itself -- a tool call ID its key contract
+//     trusts to name one call (oneCall), plus a resolvable target -- the ID is
+//     derived from session, action, target and call alone. Timestamps and
+//     content are deliberately excluded, so the hook report and the OTLP report
+//     of one real action derive one ID even though they are written seconds
+//     apart with different fields. An id the contract does not trust, or one
+//     the runtime reuses with no uid to say which call, names no one call.
 //   - Otherwise the ID is a digest of the event itself, which is unique to the
 //     extent the event is. Two events that agree on every recorded byte,
 //     including the timestamp, are indistinguishable in the log and get one ID;
@@ -181,22 +192,14 @@ var eventIDNamespace = [16]byte{
 // already carries one derives an ID for a different event than the caller
 // meant, so callers marshal with the field empty and fill it afterwards.
 func EventIDForLine(line []byte) string {
-	var event map[string]interface{}
-	if err := json.Unmarshal(line, &event); err != nil {
+	var fields map[string]interface{}
+	if err := json.Unmarshal(line, &fields); err != nil {
 		// An event Beacon cannot parse is still an event Beacon is about to
 		// write, so it gets a content identity rather than no identity.
 		return eventUUID("content", string(line))
 	}
-	action := nestedString(event, "event", "action")
-	callID := nestedString(event, "gen_ai", "tool", "call", "id")
-	target := dedupeTarget(action, event)
-	if callID != "" && target != "" {
-		return eventUUID("call", strings.Join([]string{
-			nestedString(event, "session", "id"),
-			strings.ToLower(strings.TrimSpace(action)),
-			target,
-			callID,
-		}, "\x00"))
+	if key := callKey(identityEvent(fields)); key != "" {
+		return eventUUID("call", key)
 	}
 	return eventUUID("content", string(line))
 }
@@ -224,15 +227,13 @@ func EventID(event Event) string {
 }
 
 // callKey is the name a call-keyed event.id hashes: the session, the action, the target the event
-// acts on (with tool.argument, when it names one) and the runtime's call id, read as the written
-// line presents them -- the struct twin of what EventIDForLine reads from a line. It is "" for an
-// event that names no call or no target, whose event.id is a content digest.
+// acts on (with tool.argument, when it names one) and the one call the event reports (oneCall),
+// read as the written line presents them. It is "" for an event that names no one call -- its
+// runtime's key contract trusts no call id of it, or the id is one the runtime reuses with no uid
+// to say which call -- or no target, whose event.id is a content digest.
 func callKey(event Event) string {
-	var callID string
-	if g := event.GenAI; g != nil && g.Tool != nil && g.Tool.Call != nil {
-		callID = jsonFieldString(g.Tool.Call.ID)
-	}
-	if callID == "" {
+	call := oneCall(&event)
+	if call == "" {
 		return ""
 	}
 	action := jsonFieldString(event.Event.Action)
@@ -244,7 +245,18 @@ func callKey(event Event) string {
 	if event.Session != nil {
 		session = jsonFieldString(event.Session.ID)
 	}
-	return session + "\x00" + strings.ToLower(action) + "\x00" + target + "\x00" + callID
+	return session + "\x00" + strings.ToLower(action) + "\x00" + target + "\x00" + call
+}
+
+// withCallUID is the name of one call a call-keyed identity reads: the runtime's call id, and the
+// uid that names one call among those the id names (GenAIToolCallInfo.UID), when the line carries
+// one. Two calls under a reused id that agree on everything else then get identities of their own.
+// A line without a call id names no call, whatever uid it carries.
+func withCallUID(callID, uid string) string {
+	if callID == "" || uid == "" {
+		return callID
+	}
+	return callID + "\x00" + uid
 }
 
 // jsonFieldString is a string field as EventIDForLine reads it back from the serialized event.
@@ -267,7 +279,9 @@ func jsonFieldString(s string) string {
 	return strings.TrimSpace(s)
 }
 
-// eventDedupeTarget is dedupeTarget over the struct. action is already trimmed.
+// eventDedupeTarget is what event acts on, keyed to the argument it was read from (withArgument):
+// the target a call-keyed event.id and the writer's duplicate check both read. action is already
+// trimmed.
 func eventDedupeTarget(action string, event *Event) string {
 	var argument string
 	if event.Tool != nil {
@@ -276,6 +290,8 @@ func eventDedupeTarget(action string, event *Event) string {
 	return withArgument(eventActionTarget(action, event), argument)
 }
 
+// eventActionTarget is what a tool call phase acts on, the one place it is computed: a map-held
+// event is read into the struct first (identityEvent).
 func eventActionTarget(action string, event *Event) string {
 	str := jsonFieldString
 	switch strings.ToLower(action) {
@@ -287,7 +303,7 @@ func eventActionTarget(action string, event *Event) string {
 		if event.Tool != nil {
 			toolName = str(event.Tool.Name)
 		}
-		return canonicalTarget("mcp", server, firstNonEmptyString(tool, toolName, str(event.Message)))
+		return canonicalTarget("mcp", server, FirstNonEmpty(tool, toolName, str(event.Message)))
 	case "command.executed":
 		var command, toolCommand string
 		if event.Command != nil {
@@ -298,6 +314,12 @@ func eventActionTarget(action string, event *Event) string {
 		}
 		return canonicalLiteralTarget("command", command, toolCommand)
 	case "file.read", "file.modified", "file.created", "file.deleted":
+		// The path alone, deliberately. file.operation is the one part of a file event the two
+		// capture paths describe differently for the same action: a Claude Code Write reaches the
+		// hook through diffFields, which records "modify", and reaches the collector as "create".
+		// Including it let one action fail to match itself. The action already separates a read
+		// from a write, and within file.modified the operation only varies between two words for
+		// the same event, so it discriminated nothing and disagreed often.
 		var path string
 		if event.File != nil {
 			path = str(event.File.Path)
@@ -315,38 +337,12 @@ func eventActionTarget(action string, event *Event) string {
 	return ""
 }
 
-// eventUUID renders a name under eventIDNamespace as an RFC 4122 version 5
-// UUID. The kind prefix keeps the two identity modes in separate value spaces,
-// so a content digest can never collide with a call identity.
-//
-// SHA-1 is what version 5 specifies. It is used here as a namespaced identifier
-// function over data Beacon just wrote, never as a security boundary.
-//
-// The parts are streamed into the hash rather than concatenated into a sized
-// buffer first. name is a whole serialized event, so sizing an allocation from
-// its length is a computation on a value the event's own content decides -- and
-// there is no reason to hold a second copy of the event in memory to hash it.
+// eventUUID renders a name under eventIDNamespace as an RFC 4122 version 5 UUID (namespacedUUID).
+// The kind prefix keeps the two identity modes in separate value spaces, so a content digest can
+// never collide with a call identity. kind and name are streamed into the hash, not joined: name
+// is a whole serialized event, and there is no reason to hold a second copy of it to hash it.
 func eventUUID(kind, name string) string {
-	digest := sha1.New()
-	// hash.Hash.Write is documented never to return an error.
-	digest.Write(eventIDNamespace[:])
-	io.WriteString(digest, kind)
-	io.WriteString(digest, name)
-	var sum [sha1.Size]byte
-	id := digest.Sum(sum[:0])[:16]
-	id[6] = (id[6] & 0x0f) | 0x50 // version 5
-	id[8] = (id[8] & 0x3f) | 0x80 // RFC 4122 variant
-	var out [36]byte
-	hex.Encode(out[0:8], id[0:4])
-	out[8] = '-'
-	hex.Encode(out[9:13], id[4:6])
-	out[13] = '-'
-	hex.Encode(out[14:18], id[6:8])
-	out[18] = '-'
-	hex.Encode(out[19:23], id[8:10])
-	out[23] = '-'
-	hex.Encode(out[24:36], id[10:16])
-	return string(out[:])
+	return namespacedUUID(eventIDNamespace, kind, name)
 }
 
 // DerivedUUID is the deterministic version-5 UUID Beacon names things with, kind namespacing name:
@@ -356,28 +352,27 @@ func DerivedUUID(kind, name string) string {
 	return eventUUID(kind, name)
 }
 
-// DerivedTraceIDForSession is the trace identity used by non-OTLP collection paths.
-//
-// OTLP spans already arrive with a provider trace id. Hook, plugin and poll paths usually do not,
-// but they do carry the runtime session id that the dashboard already uses as the trace grouping
-// key. Writing that grouping key into event.trace makes the event self-describing for consumers
-// that do not know Beacon's dashboard fallback rules.
-func DerivedTraceIDForSession(harnessName, sessionID string) string {
-	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" {
+// SessionTraceID is the trace a session's events group under when no provider trace id names one:
+// session:<harness>:<session>, the harness in its canonical form (NormalizeHarnessName). It is the
+// one spelling, because a writer stamps it into event.trace and every reader computes it for an
+// event that carries none, and the two must name one session's events alike. A session without a
+// harness keeps the empty segment (session::<session>) rather than dropping it: a session id may
+// hold a colon, and without the segment session:a:b would read as session b of harness a. It is
+// "" when session is blank, which names no session.
+func SessionTraceID(harness, session string) string {
+	session = strings.TrimSpace(session)
+	if session == "" {
 		return ""
 	}
-	harness := NormalizeHarnessName(harnessName)
-	if harness == "" {
-		harness = strings.TrimSpace(harnessName)
-	}
-	if harness == "" {
-		return "session:" + sessionID
-	}
-	return "session:" + harness + ":" + sessionID
+	return "session:" + NormalizeHarnessName(harness) + ":" + session
 }
 
 // AttachDerivedTrace fills event.trace from the stable identities Beacon already promotes.
+//
+// OTLP spans already arrive with a provider trace id. Hook, plugin and poll paths usually do not,
+// but they do carry the runtime session id the dashboard already groups a trace by. Writing that
+// grouping key into event.trace (SessionTraceID) makes the event self-describing for consumers
+// that do not know Beacon's dashboard fallback rules. The span is the runtime's tool call id.
 // Existing trace fields, such as OTLP trace/span ids, always win.
 func AttachDerivedTrace(event *Event) {
 	if event == nil || event.Session == nil {
@@ -388,7 +383,7 @@ func AttachDerivedTrace(event *Event) {
 		traceID = strings.TrimSpace(event.Trace.ID)
 	}
 	if traceID == "" {
-		traceID = DerivedTraceIDForSession(event.Harness.Name, event.Session.ID)
+		traceID = SessionTraceID(EventHarness(event), event.Session.ID)
 	}
 	if traceID == "" {
 		return
@@ -404,12 +399,43 @@ func AttachDerivedTrace(event *Event) {
 	}
 }
 
+// AttachDerivedTraceMap is AttachDerivedTrace for an event still held as a map, as the hook logger
+// builds its events, so both write one trace for one session.
+func AttachDerivedTraceMap(event map[string]interface{}) {
+	session := nestedIdentifier(event, "session", "id")
+	if session == "" {
+		return
+	}
+	trace, _ := event["trace"].(map[string]interface{})
+	if trace == nil {
+		trace = map[string]interface{}{}
+	}
+	if nestedString(trace, "id") == "" {
+		trace["id"] = SessionTraceID(nestedString(event, "harness", "name"), session)
+	}
+	if nestedString(trace, "span_id") == "" {
+		if callID := nestedIdentifier(event, "gen_ai", "tool", "call", "id"); callID != "" {
+			trace["span_id"] = callID
+		}
+	}
+	event["trace"] = trace
+}
+
 // ToolCallID returns the promoted runtime identifier for one tool invocation.
 func ToolCallID(event *Event) string {
 	if event == nil || event.GenAI == nil || event.GenAI.Tool == nil || event.GenAI.Tool.Call == nil {
 		return ""
 	}
 	return strings.TrimSpace(event.GenAI.Tool.Call.ID)
+}
+
+// ToolCallUID returns what names one call, or one approval, among those a reused call id names
+// (GenAIToolCallInfo.UID), as the event carries it.
+func ToolCallUID(event *Event) string {
+	if event == nil || event.GenAI == nil || event.GenAI.Tool == nil || event.GenAI.Tool.Call == nil {
+		return ""
+	}
+	return strings.TrimSpace(event.GenAI.Tool.Call.UID)
 }
 
 // ContextUsedKeys and ContextLimitKeys are the names a runtime uses for how full the model's

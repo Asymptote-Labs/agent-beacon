@@ -32,9 +32,9 @@ func newHistoryPhases(tx *sql.Tx, sourceID int64) (*historyPhases, error) {
 		query string
 	}{
 		{&p.held, `SELECT EXISTS (SELECT 1 FROM reports WHERE source_id = ? AND file_key = ? AND offset = ?)`},
-		{&p.insert, `INSERT INTO reports (source_id, file_key, offset, line_no, event_row, repeat_key, action_id, kind, call, line, raw_keys_version)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`},
-		{&p.setPhase, `UPDATE reports SET event_row = ?, repeat_key = ?, action_id = ?, kind = ?, call = ? WHERE id = ?`},
+		{&p.insert, `INSERT INTO reports (source_id, file_key, offset, line_no, event_row, repeat_key, action_id, kind, call, line, raw_keys_version, counts_tokens)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`},
+		{&p.setPhase, `UPDATE reports SET event_row = ?, repeat_key = ?, action_id = ?, kind = ?, call = ?, counts_tokens = ? WHERE id = ?`},
 	} {
 		prepared, err := tx.Prepare(stmt.query)
 		if err != nil {
@@ -64,12 +64,13 @@ func (p *historyPhases) holds(fileKey string, offset int64) (bool, error) {
 }
 
 // placed is where a stored report went: its id, and the events row of its phase -- its own id
-// when it starts the phase.
+// when it starts the phase -- and whether a token total counts it (countsTowardTokens).
 type placed struct {
 	report int64
 	phase  int64
 	starts bool
 	place  asymptoteobserve.PhasePlace
+	tokens bool
 }
 
 // add places event and stores its line as a report. A report that starts a phase is its phase's
@@ -80,7 +81,8 @@ func (p *historyPhases) add(fileKey string, offset int64, lineNo int, event sche
 	if place.Repeat {
 		phase = p.state.phaseRow(place.Key)
 	}
-	result, err := p.insert.Exec(p.sourceID, fileKey, offset, lineNo, phase, place.Key, place.ActionID, place.Kind, place.Call, line, historyRawKeysVersion)
+	tokens := countsTowardTokens(event)
+	result, err := p.insert.Exec(p.sourceID, fileKey, offset, lineNo, phase, place.Key, place.ActionID, place.Kind, place.Call, line, historyRawKeysVersion, tokens)
 	if err != nil {
 		return placed{}, err
 	}
@@ -88,7 +90,7 @@ func (p *historyPhases) add(fileKey string, offset int64, lineNo int, event sche
 	if err != nil {
 		return placed{}, err
 	}
-	out := placed{report: id, phase: phase, place: place}
+	out := placed{report: id, phase: phase, place: place, tokens: tokens}
 	if phase == 0 {
 		out.phase, out.starts = id, true
 		if err := p.place(out); err != nil {
@@ -106,7 +108,7 @@ func (p *historyPhases) place(r placed) error {
 	if r.starts && r.place.Key != "" && p.state.phaseRow(r.place.Key) == 0 {
 		p.state.setPhaseRow(r.place.Key, r.phase)
 	}
-	_, err := p.setPhase.Exec(r.phase, r.place.Key, r.place.ActionID, r.place.Kind, r.place.Call, r.report)
+	_, err := p.setPhase.Exec(r.phase, r.place.Key, r.place.ActionID, r.place.Kind, r.place.Call, r.tokens, r.report)
 	return err
 }
 
@@ -326,7 +328,7 @@ func loadHistoryPhases(q queryer, where string, args ...any) ([]*historyEvent, e
 type historyEvent struct {
 	id      int64
 	seq     int
-	order   historyOrder
+	order   asymptoteobserve.OrderKey
 	record  EventRecord
 	reports []schema.Event
 }
@@ -339,7 +341,7 @@ func newHistoryEvent(id int64, seq int, recordID string, place asymptoteobserve.
 	return &historyEvent{
 		id:      id,
 		seq:     seq,
-		order:   historyOrder{ts: orderTime(view.Event.Timestamp), seq: view.Event.Sequence, id: id},
+		order:   asymptoteobserve.NewOrderKey(view.Event.Timestamp, view.Event.Sequence, id),
 		record:  record,
 		reports: reports,
 	}

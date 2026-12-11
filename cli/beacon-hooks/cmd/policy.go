@@ -271,7 +271,7 @@ func newPolicyCandidate(input map[string]interface{}, sessionID string) policyCa
 	}
 	// The runtime's call id, as the telemetry path writes it, so the provider can name the call it
 	// judged and its decision joins the call's reports (event()).
-	applyToolCallID(fields, input)
+	applyToolCallID(fields, input, platformFlag)
 
 	// The candidate describes a call that has not run yet, so there is no result to pass. On a
 	// runtime whose MCP calls are only identifiable from their result, an MCP tool therefore
@@ -347,11 +347,7 @@ func (c policyCandidate) event() asymptoteobserve.Event {
 // fields.
 func emitPolicyDenied(logger *logging.Logger, input map[string]interface{}, c policyCandidate, resp policycontract.Response, reason string) {
 	fields := c.fields
-	fields["approval"] = map[string]interface{}{
-		"required": true,
-		"decision": "deny",
-		"reason":   reason,
-	}
+	action := setApproval(fields, asymptoteobserve.ApprovalDecisionDeny, reason)
 	policyField := map[string]interface{}{
 		"enforcement": "enforce",
 		"decision":    "deny",
@@ -366,7 +362,7 @@ func emitPolicyDenied(logger *logging.Logger, input map[string]interface{}, c po
 	if severity == "" {
 		severity = "high"
 	}
-	emitHookEvent(logger, "approval.denied", "approval", severity, reason, input, fields)
+	emitHookEvent(logger, action, "approval", severity, reason, input, fields)
 }
 
 // policyDenyFor returns the runtime-specific denial. A nil return means the

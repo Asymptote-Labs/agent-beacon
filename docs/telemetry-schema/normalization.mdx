@@ -146,8 +146,14 @@ carries what only a finished call has: `gen_ai.tool.call.result`, a non-empty `c
 every other action names one phase by itself. The same report sent again (a sync re-run, a backfill) is written once,
 and so is one call reported by two installations, such as Cursor running a Claude Code hook. Where
 a runtime issues one call ID to several calls in a session (Devin CLI, Kimi Code, Hermes, Oh My Pi,
-oh-my-opencode Senpi, Vercel fx), readers tell the calls apart by order, so the ID's next call is
-not taken for a repeat; order cannot tell those calls' approvals apart, so each is listed.
+oh-my-opencode Senpi, Vercel fx), `gen_ai.tool.call.uid` names which call or approval a line is
+about where the runtime provides one: Vercel fx names each call by its session-log record, Oh My Pi
+and oh-my-opencode Senpi's Beacon extensions mint one per call and send it with the call's result,
+and Oh My Pi's `approvalId` and Kimi Code's permission `id` name each approval. A line with one
+carries an `action` naming that one call or approval, and its call-keyed `event.id` differs from
+another call's under the same ID. Readers tell a line without one apart from the ID's other calls
+by order, so the ID's next call is not taken for a repeat; order cannot tell those calls' approvals
+apart, so each is listed.
 
 The writer marks each repeat as it writes it: a line that repeats another capture path's report of
 the same prompt, approval or call phase carries `event.repeat: true`, the last key of its `event`
@@ -168,14 +174,16 @@ every event but the one for the target the tool acts on carries the argument key
 in `tool.argument`.
 
 `event.id` is Beacon's own identity for the event: a deterministic UUID, so the same event is
-named the same way in any process and any release. Where the runtime named the action itself, the
-UUID is derived from the session, action, target (with `tool.argument`, when the event carries
-one), and call ID, and nothing else, so the hook's report and the collector's report of one action
-carry one `event.id` even though they are written seconds apart with different fields. Session
-sync names its lines by their place in the transcript instead, so its report of a call carries an
-`event.id` of its own. The target is compared without case or surrounding space; `tool.argument`
-keeps apart the targets of one call that differ only in those. Otherwise it is derived from the
-event's own content, which makes re-reading a log produce the IDs it already had.
+named the same way in any process and any release. Where the runtime named the call itself, with a
+call ID its runtime is known to keep to one call (see Action identity; on a runtime that reuses
+call IDs, only with the `gen_ai.tool.call.uid` naming the call), the UUID is derived from the
+session, action, target (with `tool.argument`, when the event carries one), and call, and nothing
+else, so the hook's report and the collector's report of one action carry one `event.id` even
+though they are written seconds apart with different fields. Session sync names its lines by their
+place in the transcript instead, so its report of a call carries an `event.id` of its own. The
+target is compared without case or surrounding space; `tool.argument` keeps apart the targets of
+one call that differ only in those. Otherwise it is derived from the event's own content, which
+makes re-reading a log produce the IDs it already had.
 
 ## Action identity
 

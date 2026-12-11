@@ -92,18 +92,6 @@
     return !!(event.error && str(event.error.type));
   }
 
-  // The server and tool a Claude-style name carries: mcp__<server>__<tool>, or MCP:<tool>.
-  function fromName(name) {
-    var text = str(name);
-    var lower = text.toLowerCase();
-    if (lower.indexOf("mcp__") === 0) {
-      var parts = text.split("__");
-      return parts.length >= 3 ? { server: parts[1], tool: parts.slice(2).join("__") } : { server: "", tool: "" };
-    }
-    if (lower.indexOf("mcp:") === 0) return { server: "", tool: text.slice(4).trim() };
-    return null;
-  }
-
   // Arguments as text with sorted keys, so the same arguments compare equal whatever their order.
   function canonical(value) {
     if (value === undefined || value === null) return "";
@@ -115,16 +103,16 @@
   }
 
   // What a call was, from every event reported for it: the pre-call event often names what the
-  // result does not.
+  // result does not. An MCP call's server and tool come from its mcp block, which Beacon fills from
+  // an mcp__<server>__<tool> name as well as from what the runtime reported.
   function absorb(f, event) {
     var command = event.command || {};
     var tool = event.tool || {};
     var mcp = event.mcp || {};
-    var named = fromName(tool.name);
     if (!f.command) f.command = str(command.command) || str(tool.command);
-    if (str(mcp.server) || str(mcp.tool) || named || event.type === "mcp") f.mcp = true;
-    if (!f.server) f.server = str(mcp.server) || (named ? named.server : "");
-    if (!f.mcpTool) f.mcpTool = str(mcp.tool) || (named ? named.tool : "");
+    if (event.mcp || event.type === "mcp") f.mcp = true;
+    if (!f.server) f.server = str(mcp.server);
+    if (!f.mcpTool) f.mcpTool = str(mcp.tool);
     if (!f.name) f.name = str(tool.name);
     if (!f.path) f.path = str(tool.path);
     if (f.args === undefined && tool.arguments !== undefined && tool.arguments !== null) f.args = tool.arguments;
