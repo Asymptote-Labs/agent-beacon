@@ -461,11 +461,13 @@ func (p *Proxy) intercept(client net.Conn, info *connInfo) {
 			return
 		}
 		if p.bypass.add(info.bypassKey()) {
-			p.log.Warn("app refused the proxy's certificate; tunneling this host for it without decryption",
-				"host", info.host, "client", info.client, "app", info.peer.Executable, "err", err)
+			// Notify the tap before logging so anything waiting on the warning (and then shutting
+			// the daemon down) finds the proxy.bypassed event already queued for flush.
 			if p.tap != nil {
 				p.notifyBypass(info, err)
 			}
+			p.log.Warn("app refused the proxy's certificate; tunneling this host for it without decryption",
+				"host", info.host, "client", info.client, "app", info.peer.Executable, "err", err)
 		}
 		return
 	}
