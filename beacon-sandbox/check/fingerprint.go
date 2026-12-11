@@ -26,7 +26,7 @@ type Fingerprint struct {
 	// that catches silent regressions -- an action can keep firing while the field threat
 	// rules match on goes empty.
 	PopulatedFields map[string]int `json:"populated_fields"`
-	// EventCount is the total number of lines.
+	// EventCount is the number of events captured: the lines, less repeats of a report.
 	EventCount int `json:"event_count"`
 	// QuiescenceSeconds is how long the log took to stop growing after the session, i.e.
 	// telemetry arrival latency. Recorded because Beacon sets no explicit OTel export
@@ -66,13 +66,13 @@ func (v Verdict) Fingerprint(log Log) Fingerprint {
 		Actions:           log.ActionHistogram(),
 		Harnesses:         log.HarnessNames(),
 		PopulatedFields:   map[string]int{},
-		EventCount:        len(log.Events),
+		EventCount:        log.EventCount(),
 		QuiescenceSeconds: v.Meta["quiescence_seconds"],
 	}
 	for _, f := range TrackedFields {
 		n := 0
 		for _, e := range log.Events {
-			if e.ParseErr != nil {
+			if e.ParseErr != nil || e.Repeat {
 				continue
 			}
 			if _, ok := e.Field(f); ok {

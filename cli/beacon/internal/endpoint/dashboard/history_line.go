@@ -9,19 +9,17 @@ import (
 )
 
 // historyRawKeysVersion names the raw-key set kept by storedLine. Bumping it tags newly stored
-// event rows with the new version while older rows default to 1, so callers know whether
+// report rows with the new version while older rows default to 1, so callers know whether
 // token-aggregation raw keys were preserved on every row of a trace.
 const historyRawKeysVersion = 2
 
-// historyRawKeys are the keys of an event's raw payload that the trace projection and token
-// aggregator read. The raw
-// payload is the runtime's own record of the event, usually as large as everything else in the
-// line together, and the rest of the event already holds what Beacon kept from it, redacted and
-// bounded. The store keeps these keys and drops the rest, which halves what it stores. A test fails
-// if the dashboard package reads a raw key that is missing here.
+// historyRawKeys are the keys of an event's raw payload that the trace projection and its token
+// total (TraceTokenUsage) read. The raw payload is the runtime's own record of the event, usually
+// as large as everything else in the line together, and the rest of the event already holds what
+// Beacon kept from it, redacted and bounded. The store keeps these keys and drops the rest, which
+// halves what it stores. A test fails if the dashboard package reads a raw key that is missing here.
 var historyRawKeys = map[string]bool{
 	"codex_session":        true,
-	"first_prompt":         true,
 	"last_refreshed_at":    true,
 	"metric_name":          true,
 	"metric_temporality":   true,

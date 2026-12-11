@@ -114,7 +114,7 @@ func TestTraceHistoryPromptRemembersNotNow(t *testing.T) {
 
 func TestTraceHistoryResetNeedsConfirmation(t *testing.T) {
 	logPath, historyPath, _ := traceHistoryFixture(t, false, "")
-	if err := dashboard.ReindexTraceStore(logPath); err != nil {
+	if _, err := dashboard.EnableHistoryStore(logPath, dashboard.HistoryOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
@@ -137,7 +137,7 @@ func TestTraceHistoryResetNeedsConfirmation(t *testing.T) {
 func TestTraceHistoryResetRejectsTraceID(t *testing.T) {
 	logPath, historyPath, _ := traceHistoryFixture(t, false, "")
 	t.Setenv("BEACON_TELEMETRY", "0")
-	if err := dashboard.ReindexTraceStore(logPath); err != nil {
+	if _, err := dashboard.EnableHistoryStore(logPath, dashboard.HistoryOptions{}); err != nil {
 		t.Fatal(err)
 	}
 

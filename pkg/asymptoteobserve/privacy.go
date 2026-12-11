@@ -2390,6 +2390,12 @@ func CleanString(value string, limit int, redactSecrets bool) string {
 	return TruncateString(redactBeforeCut(value, limit), limit)
 }
 
+// Cleaned reports a value CleanString changed on its way to a line: it holds a redaction, or ends
+// with the mark of a cut. What it held cannot be read back from it.
+func Cleaned(value string) bool {
+	return strings.Contains(value, redactedValue) || strings.HasSuffix(value, truncatedMark)
+}
+
 // redactBeforeCut redacts value as far as a cut at limit needs: the whole of it, or a window past
 // the limit that still holds redactWindow bytes there once redacted. Everything up to the cut is
 // then redacted text.

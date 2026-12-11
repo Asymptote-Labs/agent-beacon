@@ -128,11 +128,16 @@ with older smoke-test settings, the generated smoke script normalizes one traili
 `/runtime` or `/inventory` back to the shared root before uploading.
 
 The Vector template is intentionally simple and expects a Vector version with
-the `file` source, `remap` transform, and `gcp_cloud_storage` sink. It parses
-each Beacon JSONL line and re-encodes the original Beacon event as NDJSON so GCS
-receives one Beacon event per line, without a Vector wrapper. Runtime activity
-is written under `${BEACON_GCS_PREFIX}/runtime/date=.../`; inventory telemetry
-is written under `${BEACON_GCS_PREFIX}/inventory/date=.../`.
+the `file` source, `remap`, `route` and `filter` transforms, and
+`gcp_cloud_storage` sink. It parses each Beacon JSONL line and re-encodes the
+original Beacon event as NDJSON so GCS receives one Beacon event per line,
+without a Vector wrapper. When two of a runtime's capture paths each log a
+report of one prompt, one approval or one phase of a tool call, Beacon marks the line that
+repeats another path's report with `event.repeat: true`, and the template drops
+marked lines, so it sends one report per prompt, approval and call phase. Every other
+line is sent. Runtime activity is written under
+`${BEACON_GCS_PREFIX}/runtime/date=.../`; inventory telemetry is written under
+`${BEACON_GCS_PREFIX}/inventory/date=.../`.
 
 When an event contains token or runtime-reported cost attribution, the Vector
 template preserves the canonical nested `gen_ai.usage` payload without adding
@@ -153,6 +158,8 @@ If you adapt the config or use another forwarder, it should:
 
 - checkpoint file offsets,
 - batch newline-delimited JSON records,
+- drop lines whose `event.repeat` is `true`, to send one report per prompt and
+  call phase,
 - use non-overwriting object keys,
 - retry transient failures without duplicating the whole file,
 - keep Google credentials, service-account bindings, bucket IAM, lifecycle,

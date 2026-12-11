@@ -36,7 +36,7 @@ func DiscoverPi() Harness {
 	// opencode, Cursor and Hermes probes make for the same reason.
 	if !h.Detected {
 		if home, err := os.UserHomeDir(); err == nil {
-			if agentDir, err := pisession.AgentDir(home); err == nil && dirExists(agentDir) {
+			if agentDir, err := pisession.Runtime.AgentDir(home); err == nil && dirExists(agentDir) {
 				h.Detected = true
 			}
 		}

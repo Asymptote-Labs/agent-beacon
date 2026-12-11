@@ -25,7 +25,7 @@ func buildTokenCoverage(events []schema.Event, harness string) tokens.CoverageRe
 	if want != "" {
 		scoped := make([]schema.Event, 0, len(events))
 		for _, event := range events {
-			if strings.EqualFold(asymptoteobserve.NormalizeHarnessName(event.Harness.Name), want) {
+			if strings.EqualFold(asymptoteobserve.EventHarness(&event), want) {
 				scoped = append(scoped, event)
 			}
 		}

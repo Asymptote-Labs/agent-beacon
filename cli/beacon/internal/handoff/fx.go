@@ -3,6 +3,7 @@ package handoff
 import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/fxsession"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // fx keeps one directory per session: an append-only events.jsonl and a session.json manifest that
@@ -41,7 +42,7 @@ func (s *fxSource) List() ([]Session, error) {
 		// The manifest is fx's own projection of the session. Its workspace follows a session that
 		// was rebound to another directory, which the log's first event does not.
 		if m := ref.Manifest; m != nil {
-			if dir := firstNonEmpty(m.WorkspaceRoot, m.OriginWorkspaceRoot); dir != "" {
+			if dir := asymptoteobserve.FirstNonEmpty(m.WorkspaceRoot, m.OriginWorkspaceRoot); dir != "" {
 				session.Directory = dir
 			}
 			if m.UpdatedAtMS > 0 {
@@ -95,7 +96,7 @@ func readFxHead(path string) fxHead {
 			return false
 		}
 		if started := event.SessionStarted; started != nil && head.Workspace == "" {
-			head.Workspace = firstNonEmpty(started.WorkspaceRoot.String(), started.OriginWorkspaceRoot.String())
+			head.Workspace = asymptoteobserve.FirstNonEmpty(started.WorkspaceRoot.String(), started.OriginWorkspaceRoot.String())
 		}
 		if turn := event.TurnCommitted; turn != nil && turn.Turn.User != nil {
 			head.FirstPrompt = turn.Turn.User.Text.String()

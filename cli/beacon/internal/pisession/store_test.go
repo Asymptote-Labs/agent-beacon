@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/piformat"
 )
 
 // List resolves the fields `beacon endpoint pi status` reports, and Workspace is
@@ -20,7 +22,7 @@ func TestListResolvesSessionIdentityAndWorkspace(t *testing.T) {
 		`{"type":"message","message":{"role":"user","content":[{"text":"hi"}]}}`,
 	})
 
-	store, err := NewStore(sessions)
+	store, err := Runtime.NewStore(sessions, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +34,7 @@ func TestListResolvesSessionIdentityAndWorkspace(t *testing.T) {
 		t.Fatalf("len(refs) = %d, want 2", len(refs))
 	}
 
-	byID := map[string]SessionRef{}
+	byID := map[string]piformat.SessionRef{}
 	for _, ref := range refs {
 		byID[ref.ID] = ref
 	}
@@ -57,7 +59,7 @@ func TestListResolvesSessionIdentityAndWorkspace(t *testing.T) {
 
 func TestListReturnsNothingForAMissingSessionsDir(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "absent")
-	store, err := NewStore(missing)
+	store, err := Runtime.NewStore(missing, "")
 	if err != nil {
 		t.Fatal(err)
 	}

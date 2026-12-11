@@ -167,62 +167,36 @@ func TestClaudeShapedRuntimesTakeSessionAndWorkspaceFromTheEnvelope(t *testing.T
 	}
 }
 
-// Cline hooks get no transcript path. Asserted rather than assumed: the default branch would look
-// for `transcript_path`, and a future reader could "fix" the missing value by adding a key that
-// Cline never sends.
-func TestResolveSessionIDWithTranscript_Cline(t *testing.T) {
-	sessionID, transcriptPath := resolveSessionIDWithTranscript(
-		map[string]interface{}{"taskId": "task_abc123", "transcript_path": "/not/sent/by/cline"},
-		"cline",
-	)
-	if sessionID != "task_abc123" {
-		t.Errorf("sessionID = %q, want %q", sessionID, "task_abc123")
+func TestResolveTranscriptPath(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    map[string]interface{}
+		platform string
+		want     string
+	}{
+		{"cursor snake case", map[string]interface{}{"transcript_path": "/path/to/transcript.jsonl"}, "cursor", "/path/to/transcript.jsonl"},
+		{"copilot camel case", map[string]interface{}{"transcriptPath": "/t/abc.jsonl"}, "copilot", "/t/abc.jsonl"},
+		{"blank snake case gives way to camel case", map[string]interface{}{"transcript_path": " ", "transcriptPath": "/t/x.jsonl"}, "claude", "/t/x.jsonl"},
+		{"hermes nests it under extra", map[string]interface{}{"extra": map[string]interface{}{"transcript_path": "/h/t.jsonl"}}, "hermes", "/h/t.jsonl"},
+		{"none", map[string]interface{}{"session_id": "s"}, "cline", ""},
 	}
-	if transcriptPath != "" {
-		t.Errorf("transcriptPath = %q, want empty -- Cline does not expose a transcript to hooks", transcriptPath)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := resolveTranscriptPath(tt.input, tt.platform); got != tt.want {
+				t.Errorf("resolveTranscriptPath = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }
 
-func TestResolveSessionIDWithTranscript_Cursor(t *testing.T) {
-	tests := []struct {
-		name               string
-		input              map[string]interface{}
-		platform           string
-		wantSessionID      string
-		wantTranscriptPath string
-	}{
-		{
-			name: "cursor extracts both conversation_id and transcript_path",
-			input: map[string]interface{}{
-				"conversation_id": "conv_abc123",
-				"transcript_path": "/path/to/transcript.jsonl",
-			},
-			platform:           "cursor",
-			wantSessionID:      "conv_abc123",
-			wantTranscriptPath: "/path/to/transcript.jsonl",
-		},
-		{
-			name: "claude extracts session_id and transcript_path",
-			input: map[string]interface{}{
-				"session_id":      "sess_123",
-				"transcript_path": "/path/to/transcript.jsonl",
-			},
-			platform:           "claude",
-			wantSessionID:      "sess_123",
-			wantTranscriptPath: "/path/to/transcript.jsonl",
-		},
+// A session id is trimmed where it is read, and a blank one gives way to the next spelling, so
+// one session cannot be filed under two ids that differ only by whitespace.
+func TestResolveSessionIDTrimsAtTheSource(t *testing.T) {
+	if got := resolveSessionID(map[string]interface{}{"session_id": " s1 "}, "claude"); got != "s1" {
+		t.Errorf("claude session id = %q, want s1", got)
 	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			sessionID, transcriptPath := resolveSessionIDWithTranscript(tt.input, tt.platform)
-			if sessionID != tt.wantSessionID {
-				t.Errorf("sessionID = %q, want %q", sessionID, tt.wantSessionID)
-			}
-			if transcriptPath != tt.wantTranscriptPath {
-				t.Errorf("transcriptPath = %q, want %q", transcriptPath, tt.wantTranscriptPath)
-			}
-		})
+	if got := resolveSessionID(map[string]interface{}{"sessionId": "  ", "session_id": "pi-1"}, "pi"); got != "pi-1" {
+		t.Errorf("pi session id = %q, want pi-1", got)
 	}
 }
 

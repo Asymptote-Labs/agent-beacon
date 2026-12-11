@@ -132,7 +132,7 @@ func (m *mapper) emitCodexFileChange(line Line, id string, item map[string]inter
 func (m *mapper) emitCodexMCP(line Line, id string, item map[string]interface{}) {
 	server, tool := str(item, "server"), str(item, "tool")
 	ev := m.base(line, 0, "mcp.tool_invoked", "mcp", schema.SeverityInfo, schema.FidelityObserved, "Harness² executor MCP tool invoked")
-	ev.Tool = &schema.ToolInfo{Name: firstNonEmpty(tool, "unknown")}
+	ev.Tool = &schema.ToolInfo{Name: asymptoteobserve.FirstNonEmpty(tool, "unknown")}
 	ev.MCP = &schema.MCPInfo{Server: server, Tool: tool}
 	var result interface{}
 	if value, ok := item["result"]; ok && value != nil {
@@ -152,7 +152,7 @@ func (m *mapper) emitCodexMCP(line Line, id string, item map[string]interface{})
 // send_input, wait, close_agent). The agents it reaches run as their own threads, which this stream
 // does not contain, so the call is recorded as a tool call with the thread ids it names.
 func (m *mapper) emitCodexCollab(line Line, id string, item map[string]interface{}) {
-	tool := firstNonEmpty(str(item, "tool"), "collab")
+	tool := asymptoteobserve.FirstNonEmpty(str(item, "tool"), "collab")
 	action, severity := "tool.completed", schema.SeverityInfo
 	if str(item, "status") == "failed" {
 		action, severity = "tool.failed", schema.SeverityHigh

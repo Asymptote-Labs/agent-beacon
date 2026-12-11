@@ -121,3 +121,47 @@ func TestForkOfAForkNamesEachThreadsCalls(t *testing.T) {
 		t.Fatalf("calls mapped = %v, want all of %v", seen, want)
 	}
 }
+
+// A token_usage_record the fork copied from its parent carries the parent's session id; it names
+// the parent as the writer of what follows, never moves the fork's events into the parent's session.
+func TestForkedRolloutCopiedTokenUsageRecordKeepsTheForksSession(t *testing.T) {
+	const forkedAt = "2026-09-19T22:30:00Z"
+	parentTurn := turnContextLine(uuidV7At(t, "2026-09-19T22:00:00Z"), "gpt-6")
+	ownTurn := turnContextLine(uuidV7At(t, "2026-09-19T22:31:00Z"), "gpt-6")
+	usage := `{"timestamp":"2026-09-19T22:00:05.000Z","type":"token_usage_record","payload":{"thread_id":"parent","session_id":"parent","turn_id":"t1","usage":{"input_tokens":3,"output_tokens":4,"total_tokens":7}}}`
+	copied := append(append([]string{sessionMetaLine("parent", "/tmp/repo"), parentTurn}, shellCallLines("call_parent", "go test ./...")...), usage)
+	own := shellCallLines("call_own", "go vet ./...")
+
+	for name, lines := range map[string][]string{
+		"settings boundary": append(append(append([]string{forkMetaLine("child", "parent", forkedAt)}, copied...), settingsAppliedLine("child"), ownTurn), own...),
+		"turn boundary":     append(append(append([]string{forkMetaLine("child", "parent", forkedAt)}, copied...), ownTurn), own...),
+	} {
+		t.Run(name, func(t *testing.T) {
+			mapped := MapSession(SessionRef{ID: "child", Path: "/tmp/child.jsonl"}, decodeFixture(t, lines), MapOptions{})
+			sawUsage, sawOwn := false, false
+			for _, item := range mapped {
+				ev := item.Event
+				if ev.Session == nil || ev.Session.ID != "child" {
+					t.Fatalf("%s session = %+v, want the fork's own", ev.Event.Action, ev.Session)
+				}
+				if ev.Event.Action == "token.usage" {
+					sawUsage = true
+				}
+				switch asymptoteobserve.ToolCallID(&ev) {
+				case "call_parent":
+					if ev.Action == nil || ev.Action.ReplayOf != "parent" {
+						t.Fatalf("copied %s action = %+v, want a replay of the parent", ev.Event.Action, ev.Action)
+					}
+				case "call_own":
+					sawOwn = true
+					if ev.Action != nil {
+						t.Fatalf("own %s action = %+v, want no replay stamp", ev.Event.Action, ev.Action)
+					}
+				}
+			}
+			if !sawUsage || !sawOwn {
+				t.Fatalf("mapped %d events without the copied usage or the fork's own call", len(mapped))
+			}
+		})
+	}
+}

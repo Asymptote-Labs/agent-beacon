@@ -23,10 +23,7 @@ func TestInstallKiloPluginWritesManagedPlugin(t *testing.T) {
 	// TestOpenCodeEmbeddedPluginMatchesRootSource, since Kilo renders the OpenCode template.
 	for _, want := range []string{
 		KiloManagedPluginMarker,
-		"--platform kilo",
-		"kilo-event",
-		"--log '/tmp/runtime.jsonl'",
-		"--config '/tmp/config.json'",
+		`const beaconArgv: string[] = ["/tmp/beacon-hooks","--platform","kilo","--log","/tmp/runtime.jsonl","--config","/tmp/config.json","kilo-event"]`,
 		// The rebrand must be complete: no OpenCode naming may survive into a Kilo plugin.
 		"beacon.kilo.cleanupSession",
 		"BEACON_KILO_DEBUG",

@@ -20,6 +20,7 @@ import (
 	"go.opentelemetry.io/collector/processor/processorhelper"
 
 	"github.com/asymptote-labs/agent-beacon/collector-builder/exporter/beaconjsonexporter/internal/beaconevent"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 var componentType = component.MustNewType("beacon_forward_filter")
@@ -41,7 +42,7 @@ type filter map[string]bool
 func newFilter(cfg component.Config) filter {
 	allowed := filter{}
 	for _, name := range cfg.(*Config).Harnesses {
-		if normalized := beaconevent.NormalizeHarnessName(name); normalized != "" {
+		if normalized := asymptoteobserve.NormalizeHarnessName(name); normalized != "" {
 			allowed[normalized] = true
 		}
 	}

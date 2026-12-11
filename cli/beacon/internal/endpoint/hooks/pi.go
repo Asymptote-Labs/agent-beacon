@@ -48,6 +48,7 @@ type PiStatus struct {
 var piExtension = managedExtension{
 	platform:    "pi",
 	displayName: "Pi",
+	kind:        "extension",
 	marker:      PiManagedExtensionMarker,
 	template:    piextension.Template,
 	configPath:  PiExtensionPath,
@@ -88,14 +89,6 @@ func piStatusFromRuntime(status runtimeStatus) PiStatus {
 		ExtensionPath: status.ConfigPath,
 		Message:       status.Message,
 	}
-}
-
-func piEmbeddedExtensionSourcePath() string {
-	return filepath.Clean(filepath.Join("assets", "pi", "beacon.ts"))
-}
-
-func piRootExtensionSourcePath() string {
-	return filepath.Clean(filepath.Join("..", "..", "..", "..", "..", "plugins", "pi-beacon", "src", "beacon.ts"))
 }
 
 // PiExtensionPath returns the extension file Beacon manages for a given install level.
@@ -141,10 +134,10 @@ func PiExtensionPathForHome(home string) (string, error) {
 	return filepath.Join(dir, piExtensionFileName), nil
 }
 
-// piUserExtensionDir is the extensions directory in Pi's agent directory (pisession.AgentDir), which
-// PI_CODING_AGENT_DIR moves.
+// piUserExtensionDir is the extensions directory in Pi's agent directory
+// (pisession.Runtime.AgentDir), which PI_CODING_AGENT_DIR moves.
 func piUserExtensionDir(home string) (string, error) {
-	agentDir, err := pisession.AgentDir(home)
+	agentDir, err := pisession.Runtime.AgentDir(home)
 	if err != nil {
 		return "", fmt.Errorf("resolve the Pi extension path: %w", err)
 	}

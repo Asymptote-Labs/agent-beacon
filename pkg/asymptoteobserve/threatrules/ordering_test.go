@@ -118,17 +118,18 @@ func TestSortEventsTransitiveWithMixedSequences(t *testing.T) {
 	}
 }
 
-func TestSortEventsKeepsUnstampedEventsBesideTheirNeighbours(t *testing.T) {
-	// An event with no parseable timestamp inherits the last one seen, so it stays where
-	// it arrived instead of collapsing to the epoch and jumping to the front.
+func TestSortEventsPutsUnstampedEventsAfterTimedOnes(t *testing.T) {
+	// An event with no parseable timestamp cannot be placed in time: it comes after every timed
+	// event, as every reader of the log orders it (asymptoteobserve.OrderKey), keeping its place
+	// among other untimed events.
 	events := []asymptoteobserve.Event{
 		corrEvent("2026-08-21T10:00:05.000000000Z", "late", "s1", nil),
 		corrEvent("2026-08-21T10:00:01.000000000Z", "early", "s1", nil),
-		corrEvent("", "early-companion", "s1", nil),
-		corrEvent("not-a-timestamp", "early-companion-2", "s1", nil),
+		corrEvent("", "untimed", "s1", nil),
+		corrEvent("not-a-timestamp", "untimed-2", "s1", nil),
 	}
 	SortEvents(events)
-	want := []string{"early", "early-companion", "early-companion-2", "late"}
+	want := []string{"early", "late", "untimed", "untimed-2"}
 	if got := actions(events); !equalStrings(got, want) {
 		t.Fatalf("order = %v, want %v", got, want)
 	}

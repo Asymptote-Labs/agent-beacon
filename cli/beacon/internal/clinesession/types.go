@@ -6,7 +6,11 @@
 // Code extension's global storage. Every event emitted here is marked harness.collection_method=poll.
 package clinesession
 
-import "encoding/json"
+import (
+	"encoding/json"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+)
 
 const Harness = "cline"
 
@@ -76,9 +80,9 @@ func parseEntry(data map[string]interface{}, order int) Entry {
 	entry.Content = data["content"]
 	entry.Text = stringValue(data["text"])
 	entry.Message = stringValue(data["message"])
-	entry.ID = firstNonEmpty(stringValue(data["id"]), stringValue(data["uuid"]), stringValue(data["messageId"]))
+	entry.ID = asymptoteobserve.FirstNonEmpty(stringValue(data["id"]), stringValue(data["uuid"]), stringValue(data["messageId"]))
 	entry.Model = stringValue(data["model"])
-	entry.ModelID = firstNonEmpty(stringValue(data["modelId"]), stringValue(data["model_id"]))
+	entry.ModelID = asymptoteobserve.FirstNonEmpty(stringValue(data["modelId"]), stringValue(data["model_id"]))
 	entry.ModelInfo, _ = data["modelInfo"].(map[string]interface{})
 	if entry.ModelInfo == nil {
 		entry.ModelInfo, _ = data["model_info"].(map[string]interface{})

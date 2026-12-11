@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 func RecordsFromEntries(ref TraceRef, entries []Entry) []Record {
@@ -20,7 +22,7 @@ func RecordsFromEntries(ref TraceRef, entries []Entry) []Record {
 		if role != "user" && role != "assistant" {
 			continue
 		}
-		model := firstNonEmpty(entry.ModelID, entry.Model, stringValue(entry.ModelInfo["modelId"]), stringValue(entry.ModelInfo["model"]), stringValue(entry.ModelInfo["id"]), lastModel)
+		model := asymptoteobserve.FirstNonEmpty(entry.ModelID, entry.Model, stringValue(entry.ModelInfo["modelId"]), stringValue(entry.ModelInfo["model"]), stringValue(entry.ModelInfo["id"]), lastModel)
 		if model != "" {
 			lastModel = model
 		}
@@ -39,7 +41,7 @@ func RecordsFromEntries(ref TraceRef, entries []Entry) []Record {
 			}
 		}
 		if len(records) == before {
-			text := extractVisibleText(role, firstNonEmpty(extractText(entry.Content), entry.Text, entry.Message))
+			text := extractVisibleText(role, asymptoteobserve.FirstNonEmpty(extractText(entry.Content), entry.Text, entry.Message))
 			if text != "" {
 				typ := "agent_text"
 				if role == "user" {
@@ -74,19 +76,19 @@ func recordFromContentBlock(role string, block interface{}, calls map[string]too
 	}
 	typ := strings.ToLower(strings.TrimSpace(stringValue(obj["type"])))
 	if typ == "" || typ == "text" {
-		text := firstNonEmpty(extractText(obj["text"]), extractText(obj["content"]), extractText(obj["value"]), extractText(obj["message"]))
+		text := asymptoteobserve.FirstNonEmpty(extractText(obj["text"]), extractText(obj["content"]), extractText(obj["value"]), extractText(obj["message"]))
 		return recordFromText(role, text, calls, entry, model, ts, order), nil
 	}
 	if typ == "thinking" || typ == "reasoning" || typ == "redacted_thinking" {
-		text := firstNonEmpty(extractText(obj["thinking"]), extractText(obj["text"]), extractText(obj["content"]))
+		text := asymptoteobserve.FirstNonEmpty(extractText(obj["thinking"]), extractText(obj["text"]), extractText(obj["content"]))
 		if role == "assistant" && strings.TrimSpace(text) != "" {
 			return &Record{Order: order, Type: "agent_reasoning", TimestampMS: ts, Content: text, ModelID: model, Raw: entry.Raw}, nil
 		}
 		return nil, nil
 	}
 	if typ == "tool_use" || typ == "tool-call" || typ == "tool_call" {
-		callID := firstNonEmpty(stringValue(obj["id"]), stringValue(obj["tool_use_id"]), stringValue(obj["callId"]), fmt.Sprintf("entry-%d-call-%d", entry.Order, order))
-		name := firstNonEmpty(stringValue(obj["name"]), stringValue(obj["toolName"]), "unknown")
+		callID := asymptoteobserve.FirstNonEmpty(stringValue(obj["id"]), stringValue(obj["tool_use_id"]), stringValue(obj["callId"]), fmt.Sprintf("entry-%d-call-%d", entry.Order, order))
+		name := asymptoteobserve.FirstNonEmpty(stringValue(obj["name"]), stringValue(obj["toolName"]), "unknown")
 		args := parseToolArgs(firstNonNil(obj["input"], obj["args"], obj["arguments"]))
 		calls[callID] = toolState{Name: name, Args: args}
 		record := &Record{Order: order, Type: "tool_call", TimestampMS: ts, ModelID: model, ToolName: name, CallID: callID, Args: args, Raw: entry.Raw}
@@ -99,9 +101,9 @@ func recordFromContentBlock(role string, block interface{}, calls map[string]too
 		return record, extra
 	}
 	if typ == "tool_result" || typ == "tool-result" || typ == "tool_response" {
-		callID := firstNonEmpty(stringValue(obj["tool_use_id"]), stringValue(obj["callId"]), stringValue(obj["id"]), fmt.Sprintf("entry-%d-call", entry.Order))
+		callID := asymptoteobserve.FirstNonEmpty(stringValue(obj["tool_use_id"]), stringValue(obj["callId"]), stringValue(obj["id"]), fmt.Sprintf("entry-%d-call", entry.Order))
 		state := calls[callID]
-		name := firstNonEmpty(state.Name, stringValue(obj["name"]), stringValue(obj["toolName"]), "unknown")
+		name := asymptoteobserve.FirstNonEmpty(state.Name, stringValue(obj["name"]), stringValue(obj["toolName"]), "unknown")
 		args := state.Args
 		if args == nil {
 			args = map[string]interface{}{}
@@ -267,7 +269,7 @@ func extractText(value interface{}) string {
 		if stringValue(v["type"]) == "image" {
 			return ""
 		}
-		return firstNonEmpty(stringValue(v["text"]), stringValue(v["content"]), stringValue(v["message"]), stringValue(v["value"]), stringValue(v["output"]))
+		return asymptoteobserve.FirstNonEmpty(stringValue(v["text"]), stringValue(v["content"]), stringValue(v["message"]), stringValue(v["value"]), stringValue(v["output"]))
 	default:
 		return ""
 	}
@@ -410,15 +412,6 @@ func floatValue(value interface{}) float64 {
 	default:
 		return 0
 	}
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return strings.TrimSpace(value)
-		}
-	}
-	return ""
 }
 
 func firstNonNil(values ...interface{}) interface{} {

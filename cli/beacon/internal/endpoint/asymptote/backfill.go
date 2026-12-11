@@ -15,6 +15,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/siempack"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/vectorcheckpoint"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // BackfillLogName is the file a new connection stages what it sends from before it starts in,
@@ -229,12 +230,10 @@ func (h *historyLines) add(line []byte, session string, maxBytes int64) {
 func (h *historyLines) kept() []keptLine { return h.lines[h.start:] }
 
 type backfillLine struct {
-	Timestamp string `json:"timestamp"`
-	Harness   struct {
-		Name             string `json:"name"`
-		CollectionMethod string `json:"collection_method"`
-	} `json:"harness"`
-	Session *struct {
+	Timestamp string             `json:"timestamp"`
+	Harness   schema.HarnessInfo `json:"harness"`
+	Run       *schema.RunInfo    `json:"run"`
+	Session   *struct {
 		ID string `json:"id"`
 	} `json:"session"`
 }
@@ -243,7 +242,7 @@ func (l backfillLine) session() string {
 	if l.Session == nil || l.Session.ID == "" {
 		return ""
 	}
-	return l.Harness.Name + "\x00" + l.Session.ID
+	return asymptoteobserve.EventHarness(&schema.Event{Harness: l.Harness, Run: l.Run}) + "\x00" + l.Session.ID
 }
 
 // lineSession is the session a runtime log line belongs to, "" when it names none.

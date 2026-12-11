@@ -56,7 +56,7 @@ func (s *EventScanner) ScanPrepared(p *PreparedEvent) ([]Finding, error) {
 			return false
 		}
 		if held {
-			findings = append(findings, s.rules[r].newFinding([]asymptoteobserve.Event{p.event}))
+			findings = append(findings, s.rules[r].newFinding([]asymptoteobserve.Event{p.event}, []int{0}))
 		}
 		return true
 	})

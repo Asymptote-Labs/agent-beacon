@@ -11,16 +11,20 @@ import (
 // shareActivity decides which of a session's events count as activity that makes its shared trace
 // stale. Besides Beacon's own bookkeeping, a share made from inside the session is followed by
 // events about the share itself: the runtime's events for the `beacon share` command (its call and
-// its completion, matched by gen_ai.tool.call.id) and the agent's reply about it -- only when the
-// session itself holds that share call, in the reply's turn (prompt.id) or, for a runtime without
-// turn ids, between its last other activity and the record. Counting those
-// would leave a session shared or refreshed from inside itself stale forever. Anything else -- a
-// new prompt, another tool call, a file write, a command that is not the share -- still counts.
+// its completion, matched by the call the runtime's key contract says they report:
+// asymptoteobserve.CallKey) and the agent's reply about it -- only when the session itself holds
+// that share call, in the reply's turn (prompt.id) or, for a runtime without turn ids, between its
+// last other activity and the record. Counting those would leave a session shared or refreshed from
+// inside itself stale forever. Anything else -- a new prompt, another tool call, a file write, a
+// command that is not the share -- still counts.
 //
 // It is state carried across a session's events in log order, so the trace projection persists it
 // with the rest of its running state (traceAggregateState).
 type shareActivity struct {
-	// ShareCalls are the tool call ids of `beacon share` invocations.
+	// ShareCalls are the calls (CallKey) of `beacon share` invocations. A call id the runtime
+	// reuses names the share call only until it completes, so it is held per capture path, as the
+	// action layer counts such calls, and let go at that path's first report of it after the
+	// share: the next call under the id is another call, not the share's completion.
 	ShareCalls map[string]bool `json:"share_calls,omitempty"`
 	// SharePrompts are the turns (prompt.id) that ran `beacon share`.
 	SharePrompts map[string]bool `json:"share_prompts,omitempty"`
@@ -83,23 +87,28 @@ func (s *shareActivity) counts(event schema.Event) bool {
 		s.QuietSinceShare = s.ShareCallPending
 		return false
 	}
-	if shareBookkeeping(action) {
-		return false
-	}
 	// An event the share projection would not upload (status and idle lifecycle, metrics,
 	// token-only telemetry, ...) cannot make the shared trace out of date: a refresh would send
 	// nothing for it.
 	if !asymptoteobserve.ShareProjects(event) {
 		return false
 	}
-	callID := asymptoteobserve.ToolCallID(&event)
+	call, reused := asymptoteobserve.CallKey(&event)
+	switch {
+	case reused:
+		call += "\x00" + event.Harness.CollectionMethod
+	case call == "":
+		// A runtime whose key contract names no call still pairs its share call's reports by the
+		// id it wrote, as ShareEventsAfter does for an event with no action.
+		call = asymptoteobserve.ToolCallID(&event)
+	}
 	promptID := asymptoteobserve.PromptID(&event)
 	if isShareCallEvent(event) {
-		if callID != "" {
+		if call != "" {
 			if s.ShareCalls == nil {
 				s.ShareCalls = map[string]bool{}
 			}
-			s.ShareCalls[callID] = true
+			s.ShareCalls[call] = true
 		}
 		if promptID != "" {
 			if s.SharePrompts == nil {
@@ -110,7 +119,10 @@ func (s *shareActivity) counts(event schema.Event) bool {
 		s.ShareCallPending = true
 		return false
 	}
-	if callID != "" && s.ShareCalls[callID] {
+	if call != "" && s.ShareCalls[call] {
+		if reused {
+			delete(s.ShareCalls, call)
+		}
 		return false // the share call's completion, which may not repeat the command
 	}
 	if isAssistantOutput(event) {
@@ -152,49 +164,6 @@ func isAssistantOutput(event schema.Event) bool {
 		return false
 	}
 	return event.GenAI != nil && event.GenAI.Usage != nil
-}
-
-// shareRelevantRecord is the part of record that the sharing state reads (noteSharing and
-// shareActivity), so the unfiltered sharing pass can hold a session's records until it can fold
-// them in append order without holding their content.
-func shareRelevantRecord(record EventRecord) EventRecord {
-	e := record.Event
-	// Timestamp, Sequence and the record's ID are what SortRecordsAppendOrder reads, so the slim
-	// records sort exactly as ReadSessionDetail sorts the full ones.
-	slim := schema.Event{
-		Timestamp: e.Timestamp,
-		Sequence:  e.Sequence,
-		Event:     e.Event,
-		Harness:   e.Harness,
-		Session:   e.Session,
-		MCP:       e.MCP,
-	}
-	if e.Event.Action == "session.shared" {
-		slim.Raw = e.Raw
-	}
-	if e.Prompt != nil {
-		slim.Prompt = &schema.PromptInfo{ID: e.Prompt.ID}
-		if strings.TrimSpace(e.Prompt.Text) != "" {
-			slim.Prompt.Text = "-"
-		}
-	}
-	if e.Command != nil {
-		slim.Command = &schema.CommandInfo{Command: e.Command.Command}
-	}
-	if e.Tool != nil {
-		tool := *e.Tool
-		slim.Tool = &tool
-	}
-	if e.File != nil {
-		slim.File = &schema.FileInfo{Path: e.File.Path}
-	}
-	if e.GenAI != nil {
-		slim.GenAI = &schema.GenAIInfo{Usage: e.GenAI.Usage}
-		if id := asymptoteobserve.ToolCallID(&e); id != "" {
-			slim.GenAI.Tool = &asymptoteobserve.GenAIToolInfo{Call: &asymptoteobserve.GenAIToolCallInfo{ID: id}}
-		}
-	}
-	return EventRecord{ID: record.ID, Line: record.Line, Event: slim, Parsed: record.Parsed}
 }
 
 // isPayloadlessTurnEnd is a completion event that names no tool call: no call id and no tool,
