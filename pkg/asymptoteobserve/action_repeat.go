@@ -57,6 +57,14 @@ func (f *repeatFilter) check(event Event) (key, also string, name actionName, re
 	if name.kind == ActionKindReply || (name.kind == "" && stopReply(&event)) {
 		return f.checkReply(event, name, method)
 	}
+	if name.kind == ActionKindModelRequest {
+		key = modelRequestRepeatKey(name, event)
+		first, seen := f.state.RepeatFirst(key)
+		if !seen {
+			f.state.SetRepeatFirst(key, method)
+		}
+		return key, "", name, seen && first != method
+	}
 	if name.kind != ActionKindToolCall && name.kind != ActionKindPrompt && name.kind != ActionKindApproval {
 		return "", "", actionName{}, false
 	}
@@ -106,6 +114,17 @@ func (f *repeatFilter) checkReply(event Event, name actionName, method string) (
 		}
 	}
 	return key, also, name, false
+}
+
+// modelRequestRepeatKey is one key for every report of one model request in a session: a plugin's
+// response-completed event and the session sync's token.usage are the same request, even though the
+// event.action spelling differs.
+func modelRequestRepeatKey(name actionName, event Event) string {
+	var session string
+	if event.Session != nil {
+		session = jsonFieldString(event.Session.ID)
+	}
+	return name.id + "\x00model_request\x00" + session
 }
 
 // repeatKey is the key a report of name is compared under: the action, its event.action, its
@@ -169,6 +188,10 @@ func repeatScope(event Event) (string, bool) {
 		named := event.GenAI != nil && event.GenAI.Response != nil && jsonFieldString(event.GenAI.Response.ID) != ""
 		return "reply\x00" + session, session != "" && (named || stopReply(&event))
 	}
+	if event.GenAI != nil && event.GenAI.Response != nil && event.GenAI.Usage != nil {
+		id := jsonFieldString(event.GenAI.Response.ID)
+		return "request\x00" + id, id != ""
+	}
 	phase, ok := phaseOf(event.Event.Action)
 	if !ok {
 		return "", false
@@ -189,11 +212,11 @@ func reportsResult(r toolReport) bool {
 }
 
 // repeatCandidate is line decoded, and true, when a repeatFilter would compare it: it reports a
-// prompt, a reply, an approval or a phase of a tool call under an id (repeatScope), and no writer
-// marked it a repeat already. A line that holds neither a prompt.submitted, an agent.message nor a
-// gen_ai.tool.call block cannot be one, and is not decoded.
+// prompt, a reply, a model request, an approval or a phase of a tool call under an id
+// (repeatScope), and no writer marked it a repeat already. A line that holds none of those ids is
+// not decoded.
 func repeatCandidate(line []byte) (Event, bool) {
-	if !containsFold(line, "prompt.submitted") && !containsFold(line, "agent.message") && !bytes.Contains(line, []byte(`"call":{`)) {
+	if !containsFold(line, "prompt.submitted") && !containsFold(line, "agent.message") && !bytes.Contains(line, []byte(`"response":{`)) && !bytes.Contains(line, []byte(`"call":{`)) {
 		return Event{}, false
 	}
 	var event Event
