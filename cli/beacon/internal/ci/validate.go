@@ -88,7 +88,8 @@ func Validate(opts ValidationOptions) ValidationResult {
 
 // readStructuredEvents validates every line of the runtime log and its rotated archives, oldest
 // first, read as every reader of the log reads them (dashboard.EachLogLine): a line longer than any
-// event is malformed, and a final line still being written is not read yet.
+// event is malformed, and so is a final line without a newline that is not a whole event, since
+// validation runs after capture and no writer is still finishing it.
 func readStructuredEvents(path string, since time.Time) ([]schema.Event, []string) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, []string{err.Error()}

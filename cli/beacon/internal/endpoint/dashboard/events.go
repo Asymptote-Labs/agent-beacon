@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"sort"
 	"strconv"
@@ -199,6 +200,10 @@ func StreamReports(path string, fn func(schema.Event) error) error {
 // archive-1-line-4) and its bytes, nil for a line longer than any event. It is for a reader that
 // judges lines itself rather than reading the events they parse to (`beacon ci validate`). A
 // missing file is not an error; an error from fn stops the read and is returned.
+//
+// It gives a final line without a newline too, which eachLine leaves for a later read as a line
+// another process is still writing. A reader judging a log no one writes any more is judging a
+// write that never finished -- a killed writer, a full disk -- and must see it.
 func EachLogLine(path string, fn func(id string, line []byte) error) error {
 	for _, source := range oldestFirst(eventSources(path)) {
 		file, err := os.Open(source.path)
@@ -210,7 +215,7 @@ func EachLogLine(path string, fn func(id string, line []byte) error) error {
 		}
 		lineNo := 0
 		var fnErr error
-		_, err = eachLine(file, maxLogLineBytes, func(line []byte, _ int64, tooLong bool) bool {
+		read, err := eachLine(file, maxLogLineBytes, func(line []byte, _ int64, tooLong bool) bool {
 			lineNo++
 			if tooLong {
 				line = nil
@@ -218,6 +223,14 @@ func EachLogLine(path string, fn func(id string, line []byte) error) error {
 			fnErr = fn(source.lineID(lineNo), line)
 			return fnErr == nil
 		})
+		if err == nil && fnErr == nil {
+			var tail []byte
+			var unread bool
+			if tail, unread, err = unterminatedLine(file, read); err == nil && unread {
+				lineNo++
+				fnErr = fn(source.lineID(lineNo), tail)
+			}
+		}
 		file.Close()
 		if err == nil {
 			err = fnErr
@@ -227,6 +240,31 @@ func EachLogLine(path string, fn func(id string, line []byte) error) error {
 		}
 	}
 	return nil
+}
+
+// unterminatedLine is the line of file from offset read, where eachLine stopped, to its end:
+// unread reports whether there is one, and line is nil when it is longer than any event. A file
+// that grew since eachLine stopped has that line finished, so it ends at the first newline.
+func unterminatedLine(file *os.File, read int64) (line []byte, unread bool, err error) {
+	info, err := file.Stat()
+	if err != nil || info.Size() <= read {
+		return nil, false, err
+	}
+	n := info.Size() - read
+	if n > maxLogLineBytes+1 {
+		n = maxLogLineBytes + 1
+	}
+	line = make([]byte, n)
+	if _, err := file.ReadAt(line, read); err != nil && !errors.Is(err, io.EOF) {
+		return nil, false, err
+	}
+	if end := bytes.IndexByte(line, '\n'); end >= 0 {
+		return line[:end], true, nil
+	}
+	if len(line) > maxLogLineBytes {
+		return nil, true, nil
+	}
+	return line, true, nil
 }
 
 // oldestFirst orders sources listed as [active, archive1, archive2, ...] (archives ascending) oldest
