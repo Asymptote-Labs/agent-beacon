@@ -42,7 +42,7 @@ type memoryFindingsResult struct {
 type memoryFindingProjectGroup struct {
 	project  asymptoteobserve.LearningProjectV1
 	findings []threatrules.Finding
-	events   []asymptoteobserve.Event
+	phases   []asymptoteobserve.PhaseView
 }
 
 func runMemoryCandidatesFromFindings(cmd *cobra.Command, _ []string) error {
@@ -87,9 +87,10 @@ func runMemoryCandidatesFromFindings(cmd *cobra.Command, _ []string) error {
 		}
 		group.findings = append(group.findings, finding)
 	}
-	_, phases, _ := detect.JudgedEvents(reports)
-	phases = memoryReportsSince(phases, since)
-	for _, event := range phases {
+	phases, _, _ := detect.JudgedEvents(reports)
+	phases = memoryPhasesSince(phases, since)
+	for _, phase := range phases {
+		event := phase.Event
 		if !learning.DeniedFindingEvent(event) {
 			continue
 		}
@@ -97,7 +98,7 @@ func runMemoryCandidatesFromFindings(cmd *cobra.Command, _ []string) error {
 		if err != nil {
 			return err
 		}
-		group.events = append(group.events, event)
+		group.phases = append(group.phases, phase)
 	}
 
 	projectIDs := make([]string, 0, len(groups))
@@ -109,7 +110,7 @@ func runMemoryCandidatesFromFindings(cmd *cobra.Command, _ []string) error {
 	store := memoryStore()
 	for _, projectID := range projectIDs {
 		group := groups[projectID]
-		candidates, counts := learning.CandidatesFromFindings(group.project, group.findings, group.events)
+		candidates, counts := learning.CandidatesFromFindings(group.project, group.findings, group.phases)
 		result.Findings += counts.Findings
 		result.Denials += counts.Denials
 		droppedFindings += counts.DroppedFindings
@@ -152,15 +153,15 @@ func runMemoryCandidatesFromFindings(cmd *cobra.Command, _ []string) error {
 	return errors.Join(scanErrs...)
 }
 
-func memoryReportsSince(events []asymptoteobserve.Event, since time.Time) []asymptoteobserve.Event {
+func memoryPhasesSince(phases []asymptoteobserve.PhaseView, since time.Time) []asymptoteobserve.PhaseView {
 	if since.IsZero() {
-		return events
+		return phases
 	}
-	kept := events[:0]
-	for _, event := range events {
-		at, err := asymptoteobserve.ParseTimestamp(event.Timestamp)
+	kept := phases[:0]
+	for _, phase := range phases {
+		at, err := asymptoteobserve.ParseTimestamp(phase.Event.Timestamp)
 		if err == nil && !at.Before(since) {
-			kept = append(kept, event)
+			kept = append(kept, phase)
 		}
 	}
 	return kept

@@ -48,7 +48,7 @@ func TestCandidatesFromFindingsGroupsApprovalAndPolicyDenials(t *testing.T) {
 	two.Tool = &asymptoteobserve.ToolInfo{Name: "Read", Path: `C:\Users\dev\秘密.txt`}
 	two.Policy = &asymptoteobserve.PolicyInfo{Decision: "DENY", Enforcement: "Enforce"}
 
-	candidates, counts := CandidatesFromFindings(project, nil, []asymptoteobserve.Event{one, two, two})
+	candidates, counts := CandidatesFromFindings(project, nil, findingDenialPhases(one, two, two))
 	if len(candidates) != 1 {
 		t.Fatalf("candidates = %#v, want one", candidates)
 	}
@@ -83,7 +83,7 @@ func TestCandidatesFromFindingsGuardsIncompleteAndDuplicateInput(t *testing.T) {
 		{RuleID: "credential-file-read", Title: strings.Repeat("界", 500), Events: []asymptoteobserve.Event{valid}},
 		{RuleID: "credential-file-read", Title: strings.Repeat("界", 500), Events: []asymptoteobserve.Event{valid}},
 	}
-	candidates, counts := CandidatesFromFindings(project, findings, []asymptoteobserve.Event{{Event: asymptoteobserve.EventInfo{Action: "approval.denied"}}})
+	candidates, counts := CandidatesFromFindings(project, findings, findingDenialPhases(asymptoteobserve.Event{Event: asymptoteobserve.EventInfo{Action: "approval.denied"}}))
 	if len(candidates) != 1 {
 		t.Fatalf("candidates = %#v, want only the evidenced rule", candidates)
 	}
@@ -172,7 +172,7 @@ func TestCandidatesFromFindingsDeduplicatesDenialPhasesByCall(t *testing.T) {
 	policy.Policy = &asymptoteobserve.PolicyInfo{Decision: "deny", Enforcement: "enforce"}
 	policy.Command = &asymptoteobserve.CommandInfo{Command: "git status --short"}
 
-	candidates, counts := CandidatesFromFindings(project, nil, []asymptoteobserve.Event{approval, policy})
+	candidates, counts := CandidatesFromFindings(project, nil, findingDenialPhases(approval, policy))
 	if counts.Denials != 1 || len(candidates) != 1 || !strings.Contains(candidates[0].Body, "denied 1 attempt") || len(candidates[0].Evidence) != 1 || len(candidates[0].Evidence[0].EventIDs) != 2 {
 		t.Fatalf("candidates = %#v counts = %#v", candidates, counts)
 	}
@@ -191,7 +191,7 @@ func TestCandidatesFromFindingsScopesToolCallIDsToSessions(t *testing.T) {
 		event.GenAI = &asymptoteobserve.GenAIInfo{Tool: &asymptoteobserve.GenAIToolInfo{Call: &asymptoteobserve.GenAIToolCallInfo{ID: "call-1"}}}
 		return event
 	}
-	candidates, counts := CandidatesFromFindings(findingTestProject(), nil, []asymptoteobserve.Event{denial("one", "one"), denial("two", "two")})
+	candidates, counts := CandidatesFromFindings(findingTestProject(), nil, findingDenialPhases(denial("one", "one"), denial("two", "two")))
 	if counts.Denials != 2 || len(candidates) != 1 || len(candidates[0].Evidence) != 2 {
 		t.Fatalf("candidates = %#v counts = %#v", candidates, counts)
 	}
@@ -205,7 +205,7 @@ func TestCandidatesFromFindingsFallsBackToActionIDForDenialDedup(t *testing.T) {
 	two := one
 	two.Event.ID = "two"
 	two.Policy = &asymptoteobserve.PolicyInfo{Decision: "deny", Enforcement: "enforce"}
-	candidates, counts := CandidatesFromFindings(findingTestProject(), nil, []asymptoteobserve.Event{one, two})
+	candidates, counts := CandidatesFromFindings(findingTestProject(), nil, findingDenialPhases(one, two))
 	if counts.Denials != 1 || len(candidates) != 1 || len(candidates[0].Evidence[0].EventIDs) != 2 {
 		t.Fatalf("candidates = %#v counts = %#v", candidates, counts)
 	}
@@ -230,4 +230,12 @@ func findingTestEvent(session, eventID string) asymptoteobserve.Event {
 		Harness:   asymptoteobserve.HarnessInfo{Name: "codex"},
 		Session:   &asymptoteobserve.SessionInfo{ID: session, WorkingDirectory: "/repo"},
 	}
+}
+
+func findingDenialPhases(events ...asymptoteobserve.Event) []asymptoteobserve.PhaseView {
+	phases := make([]asymptoteobserve.PhaseView, len(events))
+	for i, event := range events {
+		phases[i] = asymptoteobserve.PhaseView{Event: event, Call: 1}
+	}
+	return phases
 }

@@ -3,6 +3,7 @@ package learning
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -25,7 +26,7 @@ type FindingCandidateCounts struct {
 // stable review candidates. Candidate IDs name the group, not the current evidence,
 // so Store.InsertCandidate makes regeneration idempotent and preserves any review.
 // Consequently, a later run that finds more evidence returns the first stored snapshot.
-func CandidatesFromFindings(project asymptoteobserve.LearningProjectV1, findings []threatrules.Finding, events []asymptoteobserve.Event) ([]asymptoteobserve.LearningCandidateV1, FindingCandidateCounts) {
+func CandidatesFromFindings(project asymptoteobserve.LearningProjectV1, findings []threatrules.Finding, phases []asymptoteobserve.PhaseView) ([]asymptoteobserve.LearningCandidateV1, FindingCandidateCounts) {
 	groups := make(map[string]*findingCandidateGroup)
 	counts := FindingCandidateCounts{}
 	for _, finding := range findings {
@@ -61,12 +62,13 @@ func CandidatesFromFindings(project asymptoteobserve.LearningProjectV1, findings
 	}
 
 	targets := make(map[string]denialTarget)
-	for _, event := range events {
+	for _, phase := range phases {
+		event := phase.Event
 		if !DeniedFindingEvent(event) {
 			continue
 		}
 		tool, target := deniedToolTarget(event)
-		occurrence := denialOccurrenceKey(event, tool, target)
+		occurrence := denialOccurrenceKey(event, phase.Call, tool, target)
 		resolved := targets[occurrence]
 		if resolved.tool == "" || resolved.tool == "unknown tool" && tool != "unknown tool" {
 			resolved.tool = tool
@@ -77,12 +79,13 @@ func CandidatesFromFindings(project asymptoteobserve.LearningProjectV1, findings
 		targets[occurrence] = resolved
 	}
 
-	for _, event := range events {
+	for _, phase := range phases {
+		event := phase.Event
 		if !DeniedFindingEvent(event) {
 			continue
 		}
 		tool, target := deniedToolTarget(event)
-		occurrence := denialOccurrenceKey(event, tool, target)
+		occurrence := denialOccurrenceKey(event, phase.Call, tool, target)
 		resolved := targets[occurrence]
 		tool, target = resolved.tool, resolved.target
 		key := "denial\x00" + tool + "\x00" + target
@@ -272,9 +275,13 @@ func deniedToolTarget(event asymptoteobserve.Event) (string, string) {
 	return safeFindingText(tool), safeFindingText(target)
 }
 
-func denialOccurrenceKey(event asymptoteobserve.Event, tool, target string) string {
-	if id := asymptoteobserve.ToolCallID(&event); id != "" {
-		return "tool-call\x00" + evidenceSessionID(event, evidenceTraceID(event)) + "\x00" + id
+func denialOccurrenceKey(event asymptoteobserve.Event, call int, tool, target string) string {
+	if key, reused := asymptoteobserve.CallKey(&event); key != "" {
+		occurrence := "tool-call\x00" + evidenceSessionID(event, evidenceTraceID(event)) + "\x00" + key
+		if reused {
+			occurrence += "\x00" + strconv.Itoa(call)
+		}
+		return occurrence
 	}
 	if event.Action != nil && strings.TrimSpace(event.Action.ID) != "" {
 		return "action\x00" + strings.TrimSpace(event.Action.ID)

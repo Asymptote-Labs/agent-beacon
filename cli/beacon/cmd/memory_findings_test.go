@@ -186,6 +186,34 @@ func TestMemoryCandidatesFromFindingsNormalizesAndDeduplicatesCommandDenials(t *
 	}
 }
 
+func TestMemoryCandidatesFromFindingsSeparatesReusedCallIDDenials(t *testing.T) {
+	denial := func(timestamp, eventID, action, path, policy string) string {
+		event := memoryFindingEvent(projectToken, timestamp, "one", eventID, action,
+			`,"tool":{"name":"Read","path":`+fmt.Sprintf("%q", path)+`},"gen_ai":{"tool":{"call":{"id":"call-1"}}}`+policy)
+		return strings.Replace(event, `"harness":{"name":"codex"}`, `"harness":{"name":"devin-cli"}`, 1)
+	}
+	logPath, project := memoryFindingsFixture(t, []string{
+		denial("2026-12-10T10:00:00Z", "deny-one", "approval.denied", "README.md", ""),
+		denial("2026-12-10T10:00:01Z", "policy-one", "tool.invoked", "README.md", `,"policy":{"decision":"deny","enforcement":"enforce"}`),
+		denial("2026-12-10T10:01:00Z", "deny-two", "approval.denied", "CONTRIBUTING.md", ""),
+	})
+	rewriteProjectToken(t, logPath, project)
+
+	result := runMemoryFindingsJSON(t, logPath, project, "")
+	if result.Denials != 2 || len(result.Candidates) != 2 {
+		t.Fatalf("result = %#v", result)
+	}
+	titles := []string{result.Candidates[0].Title, result.Candidates[1].Title}
+	if !strings.Contains(strings.Join(titles, "\n"), "README.md") || !strings.Contains(strings.Join(titles, "\n"), "CONTRIBUTING.md") {
+		t.Fatalf("candidate titles = %#v", titles)
+	}
+	for _, candidate := range result.Candidates {
+		if strings.Contains(candidate.Title, "README.md") && (len(candidate.Evidence) != 1 || len(candidate.Evidence[0].EventIDs) != 2) {
+			t.Fatalf("approval and tool-call phases did not merge: %#v", candidate)
+		}
+	}
+}
+
 func TestMemoryCandidatesFromFindingsSincePreservesCorrelationContext(t *testing.T) {
 	logPath, project := memoryFindingsFixture(t, []string{
 		memoryFindingEvent(projectToken, "2026-12-10T09:59:59Z", "one", "read", "file.read", `,"file":{"path":"README.md"}`),
@@ -233,17 +261,17 @@ func TestMemoryCandidatesFromFindingsEmptyTextAndInvalidSince(t *testing.T) {
 
 func TestMemoryFindingHelpersCoverProjectAndTimeGuards(t *testing.T) {
 	resetMemoryOpts(t)
-	events := []asymptoteobserve.Event{
-		{Timestamp: "bad"},
-		{Timestamp: "2026-12-10T09:59:59Z"},
-		{Timestamp: "2026-12-10T10:00:00Z"},
-		{Timestamp: "2026-12-10T10:00:01Z"},
+	phases := []asymptoteobserve.PhaseView{
+		{Event: asymptoteobserve.Event{Timestamp: "bad"}},
+		{Event: asymptoteobserve.Event{Timestamp: "2026-12-10T09:59:59Z"}},
+		{Event: asymptoteobserve.Event{Timestamp: "2026-12-10T10:00:00Z"}},
+		{Event: asymptoteobserve.Event{Timestamp: "2026-12-10T10:00:01Z"}},
 	}
 	since, err := asymptoteobserve.ParseTimestamp("2026-12-10T10:00:00Z")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := memoryReportsSince(events, since); len(got) != 2 || got[0].Timestamp != "2026-12-10T10:00:00Z" {
+	if got := memoryPhasesSince(phases, since); len(got) != 2 || got[0].Event.Timestamp != "2026-12-10T10:00:00Z" {
 		t.Fatalf("inclusive since result = %#v", got)
 	}
 
