@@ -659,7 +659,7 @@ pre {
 }
 
 .row-link:hover {
-  background: light-dark(rgba(125, 211, 252, 0.08), rgba(0, 64, 87, 0.08));
+  background: light-dark(rgba(125, 211, 252, 0.08), rgba(108, 184, 236, 0.08));
 }
 
 /* Findings: rule + session render as affordances; the whole row toggles an
@@ -4474,12 +4474,15 @@ pre {
   font-size: 0.78rem;
 }
 
+/* Lenses are light-only: the spec fixes the --beacon-* tokens to light values.
+   Pin the frame to light so a lens renders on white in either dashboard theme. */
 .lens-frame {
   display: block;
   width: 100%;
   height: 0;
   border: 0;
-  background: transparent;
+  color-scheme: light;
+  background: #ffffff;
 }
 
 

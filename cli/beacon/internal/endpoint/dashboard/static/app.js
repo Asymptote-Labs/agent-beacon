@@ -3267,12 +3267,11 @@ const themeIcons = {
 };
 
 // The theme follows the system until the person picks one; styles.css reads
-// data-theme through color-scheme and light-dark().
+// data-theme through color-scheme and light-dark(). theme.js applies a saved
+// choice in <head>, before first paint.
 function setupThemeToggle() {
   const root = document.documentElement;
   const system = matchMedia("(prefers-color-scheme: dark)");
-  const stored = localStorage.getItem(themeStorageKey);
-  if (stored === "light" || stored === "dark") root.dataset.theme = stored;
   const nav = $(".nav-toggle");
   if (!nav) return;
   const button = document.createElement("button");
