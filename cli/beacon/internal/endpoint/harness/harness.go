@@ -17,6 +17,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/devinsession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/hooks"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/integrations/cowork"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/rootexec"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/hermessession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/tomledit"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -827,7 +828,14 @@ func detectExecutable(h *Harness, names ...string) {
 	}
 }
 
+// commandVersion runs `path --version`. As root (sudo install, repair, status, doctor) it runs
+// only a program root owns in directories only root can write (rootexec.Check): the PATH sudo
+// keeps often names directories an ordinary account writes, and an agent CLI found there would
+// otherwise run as root. Such a program's version is reported as unknown.
 func commandVersion(path string) string {
+	if runningAsRoot() && rootexec.Check(path) != nil {
+		return "unknown"
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, path, "--version")
@@ -837,6 +845,9 @@ func commandVersion(path string) string {
 	}
 	return strings.TrimSpace(string(out))
 }
+
+// runningAsRoot is a variable so tests can stand in for it.
+var runningAsRoot = func() bool { return os.Geteuid() == 0 }
 
 // claudeModelContextContentLimit is the inline content limit Beacon sets for Claude Code with
 // --claude-capture-model-context. A request body lists the conversation and system prompt before

@@ -285,6 +285,9 @@ func (m Manager) WriteUnit(program, configPath string) (string, error) {
 	if !b.available() {
 		return "", fmt.Errorf("%s", b.unsupportedReason())
 	}
+	if err := checkSystemProgram(m.UserMode, program); err != nil {
+		return "", err
+	}
 	return b.writeUnit(m.UserMode, program, configPath)
 }
 

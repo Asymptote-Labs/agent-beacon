@@ -38,7 +38,11 @@ type runnerFunc func(ctx context.Context, name string, args ...string) (string, 
 var restoreScriptForwarders = service.RestoreScriptForwarders
 
 func execRun(ctx context.Context, name string, args ...string) (string, error) {
-	out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
+	path, err := systemToolPath(name)
+	if err != nil {
+		return "", err
+	}
+	out, err := exec.CommandContext(ctx, path, args...).CombinedOutput()
 	return string(out), err
 }
 
@@ -642,10 +646,10 @@ func installerCommand(pkgPath, prefix string) (string, []string) {
 
 // linuxPackageExt reports which native package format this host can install.
 func linuxPackageExt() string {
-	if _, err := exec.LookPath("dpkg"); err == nil {
+	if hasSystemTool("dpkg") {
 		return ".deb"
 	}
-	if _, err := exec.LookPath("rpm"); err == nil {
+	if hasSystemTool("rpm") {
 		return ".rpm"
 	}
 	// Neither is present, so no native install is possible. Assume deb so the resulting failure
@@ -656,11 +660,7 @@ func linuxPackageExt() string {
 
 // hasPackageManager reports whether this host has any native package tool.
 func hasPackageManager() bool {
-	if _, err := exec.LookPath("dpkg"); err == nil {
-		return true
-	}
-	_, err := exec.LookPath("rpm")
-	return err == nil
+	return hasSystemTool("dpkg") || hasSystemTool("rpm")
 }
 
 // installDir is the root of the installed tree under the active prefix.

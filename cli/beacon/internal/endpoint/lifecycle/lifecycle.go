@@ -697,6 +697,11 @@ func usableCollectorBinary(cfg endpointconfig.Config) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// A system collector runs as root, so one another account could replace (the collector beside
+	// a Homebrew beacon) is refused here, before install or repair changes anything.
+	if err := service.CheckSystemProgram(cfg.UserMode, collectorBinary); err != nil {
+		return "", err
+	}
 	if err := endpointcollector.CheckComponents(collectorBinary, cfg); err != nil {
 		return "", err
 	}

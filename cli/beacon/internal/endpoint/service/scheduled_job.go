@@ -196,6 +196,9 @@ func (m scheduledJob) WriteUnit(program, logPath string) (string, error) {
 	if !m.Supported() {
 		return "", fmt.Errorf("%s", m.UnsupportedReason())
 	}
+	if err := checkSystemProgram(m.userMode, program); err != nil {
+		return "", err
+	}
 	args := m.spec.args(m.userMode, logPath)
 	if m.resolvedKind() == KindWindowsService {
 		return m.writeTaskUnit(program, args)

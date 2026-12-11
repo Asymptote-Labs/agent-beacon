@@ -295,6 +295,9 @@ func (m ForwarderManager) WriteUnit(program, configPath string) (string, error) 
 	if !m.Supported() {
 		return "", fmt.Errorf("%s", m.UnsupportedReason())
 	}
+	if err := checkSystemProgram(m.UserMode, program); err != nil {
+		return "", err
+	}
 	path, err := m.UnitPath()
 	if err != nil {
 		return "", err
