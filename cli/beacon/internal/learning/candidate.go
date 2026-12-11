@@ -137,24 +137,11 @@ func ApproveCandidateWithEdits(store *Store, id, reason string, edits ApprovalEd
 	if !ok {
 		return asymptoteobserve.LearningCandidateV1{}, asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("candidate not found: %s", id)
 	}
-	if candidate.State != asymptoteobserve.LearningCandidateStateCandidate {
-		return asymptoteobserve.LearningCandidateV1{}, asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("candidate %s is %s, not candidate", id, candidate.State)
-	}
 	now := nowString()
-	memory := asymptoteobserve.LearningMemoryV1{
-		SchemaVersion: asymptoteobserve.LearningSchemaVersion,
-		CandidateID:   candidate.ID,
-		Kind:          asymptoteobserve.FirstNonEmpty(kind, candidate.Kind),
-		Title:         asymptoteobserve.FirstNonEmpty(edits.Title, candidate.Title),
-		Body:          asymptoteobserve.FirstNonEmpty(edits.Body, candidate.Body),
-		Applicability: asymptoteobserve.FirstNonEmpty(edits.Applicability, candidate.Applicability),
-		Tags:          approvedTags(edits.Tags, candidate.Tags),
-		Project:       candidate.Project,
-		Evidence:      append([]asymptoteobserve.LearningEvidenceV1(nil), candidate.Evidence...),
-		CreatedAt:     now,
-		UpdatedAt:     now,
+	memory, err := approvedMemory(candidate, edits, now)
+	if err != nil {
+		return asymptoteobserve.LearningCandidateV1{}, asymptoteobserve.LearningMemoryV1{}, err
 	}
-	memory.ID = MemoryID(memory)
 	candidate.State = asymptoteobserve.LearningCandidateStateApproved
 	candidate.MemoryID = memory.ID
 	candidate.ApprovedAt = now
@@ -169,6 +156,57 @@ func ApproveCandidateWithEdits(store *Store, id, reason string, edits ApprovalEd
 		return asymptoteobserve.LearningCandidateV1{}, asymptoteobserve.LearningMemoryV1{}, err
 	}
 	return candidate, memory, nil
+}
+
+// PreviewApproval returns the memory ApproveCandidateWithEdits would store for the same
+// candidate and edits, without writing anything, so a person can read exactly what they are
+// approving. It refuses what approval refuses.
+func PreviewApproval(store *Store, id string, edits ApprovalEdits) (asymptoteobserve.LearningMemoryV1, error) {
+	kind := strings.TrimSpace(edits.Kind)
+	if kind != "" && !ValidMemoryKind(kind) {
+		return asymptoteobserve.LearningMemoryV1{}, unknownMemoryKind(kind)
+	}
+	candidate, ok, err := store.GetCandidate(id)
+	if err != nil {
+		return asymptoteobserve.LearningMemoryV1{}, err
+	}
+	if !ok {
+		return asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("candidate not found: %s", id)
+	}
+	return approvedMemory(candidate, edits, nowString())
+}
+
+// approvedMemory builds the memory a candidate becomes with a reviewer's edits. The reviewed
+// fields must hold nothing a terminal hides (escape sequences, bidirectional overrides,
+// zero-width and tag characters): a person approves the memory from how it is shown, and the
+// same text later reaches every agent that recalls it or loads its skill. Evidence summaries are
+// trace titles, not reviewed text, so their hidden characters are removed instead.
+func approvedMemory(candidate asymptoteobserve.LearningCandidateV1, edits ApprovalEdits, now string) (asymptoteobserve.LearningMemoryV1, error) {
+	if candidate.State != asymptoteobserve.LearningCandidateStateCandidate {
+		return asymptoteobserve.LearningMemoryV1{}, fmt.Errorf("candidate %s is %s, not candidate", candidate.ID, candidate.State)
+	}
+	evidence := append([]asymptoteobserve.LearningEvidenceV1(nil), candidate.Evidence...)
+	for i := range evidence {
+		evidence[i].Summary = stripHiddenText(evidence[i].Summary)
+	}
+	memory := asymptoteobserve.LearningMemoryV1{
+		SchemaVersion: asymptoteobserve.LearningSchemaVersion,
+		CandidateID:   candidate.ID,
+		Kind:          asymptoteobserve.FirstNonEmpty(strings.TrimSpace(edits.Kind), candidate.Kind),
+		Title:         asymptoteobserve.FirstNonEmpty(edits.Title, candidate.Title),
+		Body:          asymptoteobserve.FirstNonEmpty(edits.Body, candidate.Body),
+		Applicability: asymptoteobserve.FirstNonEmpty(edits.Applicability, candidate.Applicability),
+		Tags:          approvedTags(edits.Tags, candidate.Tags),
+		Project:       candidate.Project,
+		Evidence:      evidence,
+		CreatedAt:     now,
+		UpdatedAt:     now,
+	}
+	if err := checkReviewedMemory(memory); err != nil {
+		return asymptoteobserve.LearningMemoryV1{}, err
+	}
+	memory.ID = MemoryID(memory)
+	return memory, nil
 }
 
 // approvedTags uses the reviewer's tags when any were given, trimmed and without

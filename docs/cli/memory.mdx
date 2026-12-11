@@ -279,8 +279,24 @@ beacon memory candidates approve <candidate-id> \
 | `--applicability <text>` | When the memory applies |
 | `--kind <kind>` | `workflow`, `correction`, `debugging_pattern`, `gotcha`, or `convention` |
 | `--tag <tag>` | Repeat or comma-separate. Replaces the candidate's tags |
+| `--yes` | Approve without asking. States that a person has read and approved this memory |
 
 Each flag left out keeps the candidate's value.
+
+Only a person approves memory. On a terminal, `approve` shows the memory exactly as it
+will be stored and asks before writing it. Without a terminal, or in CI, it refuses unless
+you pass `--yes`, which is how an agent records the approval you gave it after you read
+the draft. `--body-file -` reads the body from standard input, which the confirmation also
+needs, so it works only with `--yes`.
+
+Approval refuses any reviewed field (title, body, applicability, kind or tag) that holds
+text a terminal does not show as itself: control characters other than newline and tab
+(escape sequences, a carriage return that overwrites a line), bidirectional overrides,
+zero-width characters and Unicode tag characters, which can spell out a whole hidden
+message. A candidate drafted from a trace can carry such text from what the agent was
+shown, so rewrite it with `--title`, `--body` or the other flags. A body file saved with
+Windows line endings is read as plain newlines. Hidden characters in an evidence summary
+(the trace's title) are removed rather than refused.
 
 Reject or supersede candidates:
 
@@ -379,7 +395,18 @@ Beacon writes:
 .agents/skills/<slug>/SKILL.md
 ```
 
-Existing files are not overwritten unless you pass `--force`.
+Existing files are not overwritten unless you pass `--force`. On a terminal, `install`
+names the file and asks before writing it; without a terminal, or in CI, it needs
+`--yes`.
+
+The project's own files decide where `.agents/skills` leads, and a cloned repository is
+not trusted, so `install` writes only inside the project directory and refuses a symbolic
+link anywhere on the skill's path (`.agents`, `.agents/skills`, the skill's directory or
+`SKILL.md`). A memory's project is the repository its trace recorded, or the directory
+the session ran in; when that is your home directory (or above it), the skill would be
+loaded by every project under it, so `install` refuses unless `--project` names the
+destination. It also refuses a memory whose text holds characters a terminal hides, which
+memory approved by older releases can.
 
 Skill files include Beacon provenance under the frontmatter `metadata` map
 (`beacon_memory_id`, `beacon_candidate_id`, `beacon_memory_kind`, and `beacon_tags`), so

@@ -193,7 +193,13 @@ is not approval.
 
 ## Step 7: record the decisions
 
-Approve with the reviewed text. Pass the body on stdin so quoting stays safe:
+Approve with the reviewed text, and only the text the user said yes to. Pass the body on
+stdin so quoting stays safe. `approve` asks for confirmation on a terminal and refuses
+without one unless `--yes` is given; `--yes` states that a person approved this memory, so
+pass it only after the user confirmed this exact title, kind, applicability, tags and body.
+If they change anything, show the changed draft and ask again. Approval refuses text a
+terminal would not show (escape sequences, bidirectional overrides, zero-width or tag
+characters); rewrite such text in plain words rather than copying it from the trace:
 
 ```bash
 beacon memory candidates approve <candidate-id> \
@@ -202,7 +208,7 @@ beacon memory candidates approve <candidate-id> \
   --applicability "<when this applies>" \
   --tag <tag> --tag <tag> \
   --reason "Reviewed with the user; lesson drafted from trace events <n>-<m>" \
-  --body-file - --json <<'LESSON'
+  --body-file - --yes --json <<'LESSON'
 <body>
 LESSON
 ```

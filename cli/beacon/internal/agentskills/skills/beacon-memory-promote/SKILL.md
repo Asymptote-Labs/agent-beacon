@@ -78,11 +78,15 @@ Check the preview with the user:
 ## Step 3: install, after the user confirms
 
 ```bash
-beacon memory skills install <candidate-id>
+beacon memory skills install <candidate-id> --yes
 ```
 
+`install` asks for confirmation on a terminal and refuses without one unless `--yes` is
+given; pass `--yes` only after the user saw the preview and said yes to installing it here.
 This writes `.agents/skills/<slug>/SKILL.md` in the project (or the `--project` path). It
-refuses to overwrite an existing file; pass `--force` only when the user wants to replace
+refuses to write through a link on that path, and refuses a memory whose project is the home
+directory (a session started there) unless `--project` names a repository; ask the user which
+repository, never pass the home directory. It refuses to overwrite an existing file; pass `--force` only when the user wants to replace
 the generated skill, and never over a file a person has edited by hand without asking.
 
 For Claude Code, which reads `.claude/skills` rather than `.agents/skills`, offer to
