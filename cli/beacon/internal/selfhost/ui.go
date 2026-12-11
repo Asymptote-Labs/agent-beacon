@@ -1,0 +1,706 @@
+package selfhost
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"html/template"
+	"net/http"
+	"net/url"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/learning"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/mcpconnect"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
+)
+
+// The browser side. Sessions, token usage, inventory and detections are the local dashboard
+// itself, served over the unified log. The pages here are the ones only a service has, laid out
+// after Beacon Cloud's dashboard as its documentation describes it: Devices, MCP Access and API
+// Keys under Identity; Findings, Shared Traces, Memory and Lenses under Observe. They use the
+// dashboard's own stylesheet and carry no script.
+
+const (
+	sessionCookie = "beacon_server_session"
+	sessionTTL    = 12 * time.Hour
+	pageCSP       = "default-src 'none'; style-src 'self'; img-src 'self' data:; font-src 'self'; base-uri 'none'; frame-ancestors 'none'"
+)
+
+type adminSession struct {
+	csrf    string
+	expires time.Time
+}
+
+func (s *Server) adminSession(r *http.Request) (*adminSession, bool) {
+	cookie, err := r.Cookie(sessionCookie)
+	if err != nil || cookie.Value == "" {
+		return nil, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	session := s.sessions[hashSecret(cookie.Value)]
+	if session == nil || s.now().After(session.expires) {
+		return nil, false
+	}
+	return session, true
+}
+
+// requireAdmin returns the signed-in admin's session, or sends the browser to sign in first.
+func (s *Server) requireAdmin(w http.ResponseWriter, r *http.Request) (*adminSession, bool) {
+	if session, ok := s.adminSession(r); ok {
+		return session, true
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		s.renderStatus(w, r, http.StatusUnauthorized, "Sign in first", "Your session ended. Sign in and try again.")
+		return nil, false
+	}
+	http.Redirect(w, r, "/login?next="+url.QueryEscape(r.URL.RequestURI()), http.StatusSeeOther)
+	return nil, false
+}
+
+// admin wraps a page only the signed-in admin sees. A POST must carry the session's form token.
+func (s *Server) admin(next func(http.ResponseWriter, *http.Request, *adminSession)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		session, ok := s.requireAdmin(w, r)
+		if !ok {
+			return
+		}
+		if r.Method == http.MethodPost {
+			r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+			if err := r.ParseForm(); err != nil || !equalSecret(r.PostForm.Get("csrf"), session.csrf) {
+				s.renderStatus(w, r, http.StatusForbidden, "Request refused", "This form expired. Go back, reload the page and try again.")
+				return
+			}
+		}
+		next(w, r, session)
+	}
+}
+
+// localPath keeps a post-sign-in destination on this server.
+func localPath(next string) string {
+	if !strings.HasPrefix(next, "/") || strings.HasPrefix(next, "//") || strings.Contains(next, `\`) {
+		return "/"
+	}
+	return next
+}
+
+func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
+	next := localPath(r.FormValue("next"))
+	if r.Method != http.MethodPost {
+		if _, ok := s.adminSession(r); ok {
+			http.Redirect(w, r, next, http.StatusSeeOther)
+			return
+		}
+		s.render(w, r, http.StatusOK, "login", page{Title: "Sign in", Data: map[string]string{"Next": next}})
+		return
+	}
+	now := s.now()
+	s.mu.Lock()
+	locked := now.Before(s.lockUntil)
+	s.mu.Unlock()
+	if locked {
+		s.render(w, r, http.StatusTooManyRequests, "login", page{Title: "Sign in", Error: "Too many attempts. Wait a little and try again.", Data: map[string]string{"Next": next}})
+		return
+	}
+	if !s.store.checkAdmin(r.PostFormValue("secret")) {
+		s.mu.Lock()
+		s.failures++
+		if s.failures >= 5 {
+			wait := 30 * time.Second << min(s.failures-5, 5)
+			s.lockUntil = now.Add(wait)
+		}
+		s.mu.Unlock()
+		s.render(w, r, http.StatusUnauthorized, "login", page{Title: "Sign in", Error: "That is not the admin secret.", Data: map[string]string{"Next": next}})
+		return
+	}
+	value := randomString(32)
+	s.mu.Lock()
+	s.failures, s.lockUntil = 0, time.Time{}
+	s.sessions[hashSecret(value)] = &adminSession{csrf: randomString(24), expires: now.Add(sessionTTL)}
+	s.mu.Unlock()
+	http.SetCookie(w, &http.Cookie{
+		Name:     sessionCookie,
+		Value:    value,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   s.publicURL.Scheme == "https",
+		SameSite: http.SameSiteLaxMode,
+		MaxAge:   int(sessionTTL / time.Second),
+	})
+	http.Redirect(w, r, next, http.StatusSeeOther)
+}
+
+func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request, _ *adminSession) {
+	if r.Method == http.MethodPost {
+		if cookie, err := r.Cookie(sessionCookie); err == nil {
+			s.mu.Lock()
+			delete(s.sessions, hashSecret(cookie.Value))
+			s.mu.Unlock()
+		}
+		http.SetCookie(w, &http.Cookie{Name: sessionCookie, Path: "/", MaxAge: -1})
+	}
+	http.Redirect(w, r, "/login", http.StatusSeeOther)
+}
+
+func (s *Server) uiRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("/login", s.handleLogin)
+	mux.HandleFunc("/logout", s.admin(s.handleLogout))
+	mux.HandleFunc("/_server/server.css", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+		w.Header().Set("Cache-Control", "public, max-age=300")
+		_, _ = w.Write([]byte(serverCSS))
+	})
+	// The dashboard's stylesheet, fonts and marks hold no data, and the sign-in page and a shared
+	// trace opened by link need them before anyone has signed in.
+	for _, asset := range []string{"/styles.css", "/favicon.svg", "/logo.svg", "/fonts/"} {
+		mux.Handle(asset, s.dashboard)
+	}
+	redirect := func(to string) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, to, http.StatusSeeOther) }
+	}
+	mux.HandleFunc("/dashboard", redirect("/"))
+	mux.HandleFunc("/dashboard/sessions", redirect("/"))
+	mux.HandleFunc("/dashboard/devices", s.admin(s.pageDevices))
+	mux.HandleFunc("/dashboard/mcp", s.admin(s.pageMCP))
+	mux.HandleFunc("/dashboard/api-keys", s.admin(s.pageAPIKeys))
+	mux.HandleFunc("/dashboard/shared", s.admin(s.pageShared))
+	mux.HandleFunc("/dashboard/findings", s.admin(s.pageFindings))
+	mux.HandleFunc("/dashboard/memory", s.admin(s.pageMemory))
+	mux.HandleFunc("/dashboard/lenses", s.admin(s.pageLenses))
+	mux.HandleFunc("/", s.admin(s.serveDashboard))
+}
+
+// serveDashboard is the local dashboard over the unified log. Its pages get the server's sidebar
+// (nav.go); everything else it serves passes through untouched.
+func (s *Server) serveDashboard(w http.ResponseWriter, r *http.Request, session *adminSession) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		// The dashboard is read-only, and the server's own forms have routes of their own.
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if r.URL.Path != "/" && !strings.HasSuffix(r.URL.Path, ".html") {
+		s.dashboard.ServeHTTP(w, r)
+		return
+	}
+	rec := newCapture()
+	s.dashboard.ServeHTTP(rec, r)
+	body := rec.body.Bytes()
+	if strings.HasPrefix(rec.header.Get("Content-Type"), "text/html") {
+		body = withServerNav(body, r.URL.Path, session.csrf)
+		body = bytes.Replace(body, []byte(`<p class="eyebrow">Local-only</p>`), []byte(`<p class="eyebrow">Self-hosted</p>`), 1)
+	}
+	for key, values := range rec.header {
+		if key != "Content-Length" {
+			w.Header()[key] = values
+		}
+	}
+	w.WriteHeader(rec.status)
+	if r.Method != http.MethodHead {
+		_, _ = w.Write(body)
+	}
+}
+
+// --- rendering
+
+type page struct {
+	Title  string
+	Page   string
+	Admin  bool
+	CSRF   string
+	URL    string
+	Notice string
+	Error  string
+	Data   any
+}
+
+func (s *Server) render(w http.ResponseWriter, r *http.Request, status int, name string, p page) {
+	if session, ok := s.adminSession(r); ok {
+		p.Admin, p.CSRF = true, session.csrf
+	}
+	p.URL = s.PublicURL()
+	var buf bytes.Buffer
+	if err := pages.ExecuteTemplate(&buf, name, p); err != nil {
+		http.Error(w, "the page could not be rendered", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Content-Security-Policy", pageCSP)
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.WriteHeader(status)
+	_, _ = w.Write(buf.Bytes())
+}
+
+func (s *Server) renderStatus(w http.ResponseWriter, r *http.Request, status int, title, detail string) {
+	s.render(w, r, status, "status", page{Title: title, Data: detail})
+}
+
+func since(now, when time.Time) string {
+	if when.IsZero() {
+		return "never"
+	}
+	d := now.Sub(when)
+	switch {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return fmt.Sprintf("%d min ago", int(d/time.Minute))
+	case d < 48*time.Hour:
+		return fmt.Sprintf("%d h ago", int(d/time.Hour))
+	}
+	return when.Format("2006-01-02")
+}
+
+var pages = template.Must(template.New("pages").Funcs(template.FuncMap{
+	"ago": func(when time.Time) string { return since(time.Now().UTC(), when) },
+	"agoPtr": func(when *time.Time) string {
+		if when == nil {
+			return "never"
+		}
+		return when.Format("2006-01-02")
+	},
+	"date": func(when time.Time) string {
+		if when.IsZero() {
+			return ""
+		}
+		return when.UTC().Format("2006-01-02 15:04") + " UTC"
+	},
+	"day": func(value string) string {
+		if len(value) >= 16 {
+			return strings.Replace(value[:16], "T", " ", 1)
+		}
+		return value
+	},
+	"has": func(scopes []string, scope string) bool {
+		for _, s := range scopes {
+			if s == scope {
+				return true
+			}
+		}
+		return false
+	},
+	"navbar": func(active, csrf string) template.HTML { return template.HTML(navHTML(active, csrf)) },
+	"join":   strings.Join,
+}).Parse(pageTemplates))
+
+// --- approval of a CLI sign-in or a device
+
+var scopeMeaning = map[string]string{
+	scopeProfileRead:    "Read this account's name and email",
+	scopeDeviceEnroll:   "Connect this machine, so it forwards its sessions here",
+	scopeMCPTokenCreate: "Create personal MCP tokens",
+	scopeTracesWrite:    "Publish shared traces",
+	scopeFeedbackWrite:  "Send feedback reports",
+}
+
+func (s *Server) handleApproval(kind string) http.HandlerFunc {
+	return s.admin(func(w http.ResponseWriter, r *http.Request, _ *adminSession) {
+		state := r.FormValue("state")
+		port, _ := strconv.Atoi(r.FormValue("port"))
+		if r.Method == http.MethodPost {
+			if r.PostForm.Get("action") != "approve" {
+				if registered, ok := s.cancelFlow(kind, state); ok {
+					http.Redirect(w, r, callbackURL(registered, state, "", "access_denied"), http.StatusSeeOther)
+					return
+				}
+				s.renderStatus(w, r, http.StatusOK, "Cancelled", "Nothing was approved. You can close this tab.")
+				return
+			}
+			code, registered, err := s.approveFlow(kind, state)
+			if err != nil {
+				s.renderStatus(w, r, http.StatusBadRequest, "Request expired", "Run the command again in your terminal.")
+				return
+			}
+			http.Redirect(w, r, callbackURL(registered, state, code, ""), http.StatusSeeOther)
+			return
+		}
+		f, err := s.pendingFlow(kind, state, port)
+		if err != nil {
+			s.renderStatus(w, r, http.StatusBadRequest, "Request not found", err.Error())
+			return
+		}
+		var meanings []string
+		for _, scope := range f.scopes {
+			meanings = append(meanings, scopeMeaning[scope])
+		}
+		title := "Sign in to the Beacon CLI"
+		if kind == flowEnroll {
+			title = "Connect this device"
+		}
+		email, _ := s.store.identity()
+		s.render(w, r, http.StatusOK, "approve", page{Title: title, Data: map[string]any{
+			"Enroll": kind == flowEnroll, "Action": r.URL.Path, "State": state, "Port": f.port,
+			"Client": f.client, "Scopes": meanings, "Device": f.device, "Email": email,
+		}})
+	})
+}
+
+func (s *Server) renderOAuthApproval(w http.ResponseWriter, r *http.Request, _ *adminSession, req authorizeRequest, values url.Values) {
+	keep := map[string]string{}
+	for _, key := range []string{"response_type", "client_id", "redirect_uri", "state", "code_challenge", "code_challenge_method", "scope", "resource"} {
+		keep[key] = values.Get(key)
+	}
+	name := firstNonEmpty(req.client.Name, "An MCP client")
+	target := req.redirectURI
+	if u, err := url.Parse(req.redirectURI); err == nil {
+		target = u.Scheme + "://" + u.Host
+	}
+	s.render(w, r, http.StatusOK, "oauth", page{Title: "Connect to Beacon MCP", Data: map[string]any{
+		"Client": name, "Redirect": target, "OfferWrite": req.offerWrite, "Keep": keep,
+	}})
+}
+
+// --- Devices
+
+func (s *Server) pageDevices(w http.ResponseWriter, r *http.Request, _ *adminSession) {
+	p := page{Title: "Devices", Page: "devices"}
+	if r.Method == http.MethodPost {
+		if err := s.store.revokeDevice(r.PostForm.Get("device"), s.now()); err != nil {
+			p.Error = "That device does not exist."
+		} else {
+			p.Notice = "Device revoked. This server rejects its uploads from now on; history it already sent is kept."
+		}
+	}
+	p.Data = s.store.devices()
+	s.render(w, r, http.StatusOK, "devices", p)
+}
+
+// --- MCP Access
+
+type connectedApp struct {
+	ID       string
+	Name     string
+	Write    bool
+	Created  time.Time
+	LastUsed time.Time
+}
+
+func (s *Server) connectedApps() []connectedApp {
+	now := s.now()
+	apps := map[string]*connectedApp{}
+	for _, cred := range s.store.credentials(now, kindRefresh, kindOAuth) {
+		app := apps[cred.Grant]
+		if app == nil {
+			app = &connectedApp{Name: cred.Name, Created: cred.CreatedAt}
+			apps[cred.Grant] = app
+		}
+		if cred.Kind == kindRefresh {
+			app.ID = cred.ID
+		}
+		app.Write = app.Write || cred.has(scopeMCPWrite)
+		if cred.CreatedAt.Before(app.Created) {
+			app.Created = cred.CreatedAt
+		}
+		if cred.LastUsedAt.After(app.LastUsed) {
+			app.LastUsed = cred.LastUsedAt
+		}
+	}
+	var out []connectedApp
+	for _, app := range apps {
+		if app.ID != "" {
+			out = append(out, *app)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Created.After(out[j].Created) })
+	return out
+}
+
+// agentRow is one agent on the MCP Access page. Harness is empty when `beacon mcp connect` does
+// not know the agent, and Automatic is false when it only prints the steps for it.
+type agentRow struct {
+	Name      string
+	Harness   string
+	Automatic bool
+}
+
+func (s *Server) pageMCP(w http.ResponseWriter, r *http.Request, _ *adminSession) {
+	p := page{Title: "MCP Access", Page: "mcp"}
+	newToken := ""
+	if r.Method == http.MethodPost {
+		form := r.PostForm
+		switch form.Get("action") {
+		case "create":
+			scopes := []string{scopeMCPRead}
+			if form.Get("access") == "write" {
+				scopes = append(scopes, scopeMCPWrite)
+			}
+			days, _ := strconv.Atoi(form.Get("expires"))
+			token, _, err := s.mintMCPToken(form.Get("name"), days, scopes)
+			if err != nil {
+				p.Error = strings.ToUpper(err.Error()[:1]) + err.Error()[1:] + "."
+			} else {
+				newToken = token
+			}
+		case "revoke", "disconnect":
+			if err := s.store.revokeCredential(form.Get("id"), s.now()); err != nil {
+				p.Error = "That entry does not exist any more."
+			} else if form.Get("action") == "disconnect" {
+				p.Notice = "App disconnected."
+			} else {
+				p.Notice = "Token revoked."
+			}
+		}
+	}
+	// Each agent the devices have recorded, with the command that registers this server in it:
+	// the name `beacon mcp connect --harness` takes, where Beacon writes that agent's config.
+	harnesses := []agentRow{}
+	if all, err := s.summaries(sessionFilter{}, ""); err == nil {
+		seen := map[string]bool{}
+		for _, summary := range all {
+			name := summary.Harness.Name
+			if name == "" || seen[name] {
+				continue
+			}
+			seen[name] = true
+			row := agentRow{Name: name}
+			if target, ok := mcpconnect.Lookup(name); ok {
+				row.Name, row.Harness, row.Automatic = target.DisplayName, target.Name, target.Automatic
+			}
+			harnesses = append(harnesses, row)
+		}
+		sort.Slice(harnesses, func(i, j int) bool { return harnesses[i].Name < harnesses[j].Name })
+	}
+	p.Data = map[string]any{
+		"MCPURL": s.mcpURL(), "Apps": s.connectedApps(), "Tokens": s.store.credentials(s.now(), kindMCP),
+		"NewToken": newToken, "Harnesses": harnesses, "Write": scopeMCPWrite,
+	}
+	s.render(w, r, http.StatusOK, "mcp", p)
+}
+
+// --- API Keys
+
+func (s *Server) pageAPIKeys(w http.ResponseWriter, r *http.Request, _ *adminSession) {
+	p := page{Title: "API Keys", Page: "api-keys"}
+	newKey := ""
+	if r.Method == http.MethodPost {
+		form := r.PostForm
+		switch form.Get("action") {
+		case "create":
+			name := strings.TrimSpace(form.Get("name"))
+			days, _ := strconv.Atoi(form.Get("expires"))
+			switch {
+			case name == "":
+				p.Error = "An API key needs a name."
+			case days < 0 || days > 366:
+				p.Error = "Expiry must be between 0 (never) and 366 days."
+			default:
+				key, _, err := s.store.mint(kindAPI, prefixAPI, name, []string{scopeTracesWrite}, time.Duration(days)*24*time.Hour, "", "", s.now())
+				if err != nil {
+					p.Error = "The key could not be stored."
+				} else {
+					newKey = key
+				}
+			}
+		case "revoke":
+			if err := s.store.revokeCredential(form.Get("id"), s.now()); err != nil {
+				p.Error = "That key does not exist any more."
+			} else {
+				p.Notice = "Key revoked."
+			}
+		}
+	}
+	p.Data = map[string]any{"Keys": s.store.credentials(s.now(), kindAPI), "NewKey": newKey, "CLI": s.store.credentials(s.now(), kindCLI)}
+	s.render(w, r, http.StatusOK, "apikeys", p)
+}
+
+// --- Shared Traces
+
+type sharedRow struct {
+	SharedTrace
+	Link string
+}
+
+func (s *Server) pageShared(w http.ResponseWriter, r *http.Request, _ *adminSession) {
+	p := page{Title: "Shared Traces", Page: "shared"}
+	if r.Method == http.MethodPost {
+		form := r.PostForm
+		trace, ok := s.store.trace(form.Get("external_id"))
+		switch {
+		case !ok:
+			p.Error = "That trace does not exist any more."
+		case form.Get("action") == "unshare":
+			if err := s.unshare(trace); err != nil {
+				p.Error = "The trace could not be removed."
+			} else {
+				p.Notice = "Trace unshared. Its link no longer opens; the session itself is kept."
+			}
+		case asymptoteobserve.ValidShareVisibility(form.Get("visibility")):
+			visibility := form.Get("visibility")
+			if _, _, err := s.store.upsertTrace(trace.ExternalID, s.now(), func(trace *SharedTrace, _ bool) { trace.Visibility = visibility }); err != nil {
+				p.Error = "The trace could not be changed."
+			} else {
+				p.Notice = "Visibility changed."
+			}
+		}
+	}
+	rows := []sharedRow{}
+	for _, trace := range s.store.traces() {
+		rows = append(rows, sharedRow{SharedTrace: trace, Link: s.traceURL(trace)})
+	}
+	p.Data = rows
+	s.render(w, r, http.StatusOK, "shared", p)
+}
+
+// --- Findings
+
+func (s *Server) pageFindings(w http.ResponseWriter, r *http.Request, _ *adminSession) {
+	p := page{Title: "Findings", Page: "findings"}
+	if r.Method == http.MethodPost {
+		form := r.PostForm
+		var helpful *bool
+		switch form.Get("helpful") {
+		case "yes":
+			value := true
+			helpful = &value
+		case "no":
+			value := false
+			helpful = &value
+		}
+		if _, err := s.reviewFinding(form.Get("id"), form.Get("status"), helpful, form.Get("note")); err != nil {
+			p.Error = "That finding could not be updated."
+		} else {
+			p.Notice = "Finding updated."
+		}
+	}
+	query := r.URL.Query()
+	f := findingFilter{severity: query.Get("severity"), status: query.Get("status")}
+	all, notes, err := s.scanFindings()
+	if err != nil {
+		p.Error = "The scan could not run: " + err.Error()
+	}
+	rows := []findingView{}
+	open := 0
+	for _, view := range all {
+		if view.Status == statusOpen {
+			open++
+		}
+		if f.keep(view) && len(rows) < 300 {
+			rows = append(rows, view)
+		}
+	}
+	p.Data = map[string]any{"Findings": rows, "Total": len(all), "Open": open, "Scan": notes, "Severity": f.severity, "Status": f.status,
+		"Severities": []string{"critical", "high", "medium", "low", "info"}, "Statuses": []string{statusOpen, statusResolved, statusDismissed}}
+	s.render(w, r, http.StatusOK, "findings", p)
+}
+
+// --- Memory
+
+func (s *Server) pageMemory(w http.ResponseWriter, r *http.Request, _ *adminSession) {
+	p := page{Title: "Memory", Page: "memory"}
+	if r.Method == http.MethodPost {
+		form := r.PostForm
+		var err error
+		switch form.Get("action") {
+		case "approve":
+			_, _, err = learning.ApproveCandidateWithEdits(s.memory, form.Get("id"), form.Get("reason"), learning.ApprovalEdits{})
+			p.Notice = "Candidate approved. It is now memory on every connected machine."
+		case "reject":
+			_, err = learning.RejectCandidate(s.memory, form.Get("id"), form.Get("reason"))
+			p.Notice = "Candidate rejected."
+		case "retire":
+			_, err = learning.RetireMemory(s.memory, form.Get("id"), form.Get("reason"))
+			p.Notice = "Memory retired."
+		}
+		if err != nil {
+			p.Notice, p.Error = "", "That could not be done: "+err.Error()
+		}
+	}
+	candidates, err := s.candidates(args{})
+	if err != nil {
+		p.Error = "The memory store could not be read: " + err.Error()
+	}
+	memories, _ := s.memories(args{})
+	p.Data = map[string]any{"Candidates": candidates, "Memories": memories}
+	s.render(w, r, http.StatusOK, "memory", p)
+}
+
+// --- Lenses
+
+func (s *Server) pageLenses(w http.ResponseWriter, r *http.Request, _ *adminSession) {
+	p := page{Title: "Lenses", Page: "lenses"}
+	var listing struct {
+		Lenses []map[string]any `json:"lenses"`
+	}
+	if raw, err := s.dashboardJSON("/api/lenses"); err == nil {
+		_ = json.Unmarshal(raw, &listing)
+	}
+	type lens struct{ ID, Title, Description, Source string }
+	rows := []lens{}
+	for _, entry := range listing.Lenses {
+		text := func(key string) string { value, _ := entry[key].(string); return value }
+		rows = append(rows, lens{ID: text("id"), Title: firstNonEmpty(text("title"), text("name"), text("id")), Description: text("description"), Source: text("source")})
+	}
+	p.Data = rows
+	s.render(w, r, http.StatusOK, "lenses", p)
+}
+
+// --- a shared trace
+
+type messageView struct {
+	Role  string
+	Kind  string
+	Time  string
+	Model string
+	Text  string
+	Parts []partView
+}
+
+type partView struct {
+	Label string
+	Body  string
+}
+
+const (
+	maxShownMessages = 2000
+	maxShownPart     = 20000
+)
+
+func (s *Server) renderTrace(w http.ResponseWriter, r *http.Request, trace SharedTrace, bundle asymptoteobserve.TraceBundleV1, admin bool) {
+	messages := asymptoteobserve.TraceMessages(bundle)
+	cut := len(messages) > maxShownMessages
+	if cut {
+		messages = messages[:maxShownMessages]
+	}
+	views := make([]messageView, 0, len(messages))
+	for _, message := range messages {
+		view := messageView{Role: message.Role, Kind: message.Kind, Time: message.Timestamp, Model: message.Model, Text: message.Text}
+		for _, part := range message.Parts {
+			encoded, err := json.MarshalIndent(part.Content, "", "  ")
+			if err != nil {
+				continue
+			}
+			var fields map[string]any
+			_ = json.Unmarshal(encoded, &fields)
+			text, _ := fields["text"].(string)
+			switch part.Type {
+			case "text":
+				if view.Text == "" {
+					view.Text = text
+				}
+				continue
+			case "thinking":
+				view.Parts = append(view.Parts, partView{Label: "Reasoning", Body: asymptoteobserve.TruncateUTF8(text, maxShownPart)})
+				continue
+			}
+			label := strings.ReplaceAll(part.Type, "_", " ")
+			if name, _ := fields["name"].(string); name != "" {
+				label += ": " + name
+			}
+			view.Parts = append(view.Parts, partView{Label: label, Body: asymptoteobserve.TruncateUTF8(string(encoded), maxShownPart)})
+		}
+		views = append(views, view)
+	}
+	title := firstNonEmpty(trace.Title, bundle.Summary.Title, "Shared trace")
+	model := ""
+	if bundle.Summary.Model != nil {
+		model = bundle.Summary.Model.Primary
+	}
+	s.render(w, r, http.StatusOK, "trace", page{Title: title, Page: "shared", Data: map[string]any{
+		"Trace": trace, "Harness": firstNonEmpty(bundle.Summary.Harness.Name, trace.Harness), "Model": model,
+		"Project": repositoryName(bundle.Summary), "Events": len(bundle.Events), "Messages": views, "Cut": cut,
+		"Started": bundle.Summary.StartedAt, "JSON": "/t/" + trace.ID + ".json", "Owner": admin,
+	}})
+}

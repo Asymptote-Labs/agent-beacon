@@ -20,7 +20,6 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/activity"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/inventory"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/learning"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/version"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/intelapi"
 )
@@ -44,6 +43,10 @@ type Server struct {
 	// newIntel and inventory replace the Beacon Intel client and the inventory scan in tests.
 	newIntel  func() (*intelapi.Client, error)
 	inventory func(includeProject bool) inventory.Result
+	// name, protocolVersions and instructions are set only by a hosted server (hosted.go).
+	name             string
+	protocolVersions []string
+	instructions     string
 }
 
 type Tool struct {
@@ -228,17 +231,7 @@ func (s *Server) handle(ctx context.Context, data []byte) (rpcResponse, bool) {
 func (s *Server) dispatch(ctx context.Context, request rpcRequest) (interface{}, error) {
 	switch request.Method {
 	case "initialize":
-		return map[string]interface{}{
-			"protocolVersion": "2024-11-05",
-			"capabilities": map[string]interface{}{
-				"tools":   map[string]interface{}{},
-				"prompts": map[string]interface{}{},
-			},
-			"serverInfo": map[string]string{
-				"name":    "beacon",
-				"version": version.GetVersion(),
-			},
-		}, nil
+		return s.initializeResult(request.Params), nil
 	case "ping":
 		return map[string]interface{}{}, nil
 	case "tools/list":
