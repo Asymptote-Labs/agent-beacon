@@ -71,7 +71,8 @@ func TestDedupeShortcutsNeverChangeTheAnswer(t *testing.T) {
 		}
 		for i := 0; i < 20; i++ {
 			candidate := line()
-			got := IsDuplicateEndpointEvent(path, candidate, EndpointDuplicateWindow)
+			_, written := ScreenEndpointLine(path, candidate, EndpointDuplicateWindow)
+			got := !written
 			if want := isDuplicateEndpointEventReference(path, candidate, EndpointDuplicateWindow); got != want {
 				t.Fatalf("candidate %s against\n%s\nis a duplicate: %v, decoded whole: %v", candidate, log.String(), got, want)
 			}

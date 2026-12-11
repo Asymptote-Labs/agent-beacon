@@ -1,6 +1,14 @@
 package asymptoteobserve
 
-import "testing"
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
 
 func repeatReport(harness, method, action, id, callID string) Event {
 	e := withActionCall(actionEvent(harness, method, action, "s1"), callID)
@@ -229,5 +237,83 @@ func TestRepeatFilterListsAPromptOnceAcrossPaths(t *testing.T) {
 	}
 	if got, want := repeatsOf(log), []bool{false, true, true, false, false, false, false}; !sameRepeats(got, want) {
 		t.Fatalf("repeats = %v, want %v", got, want)
+	}
+}
+
+// screenedLine is event as a writer encodes it: event.id stamped by FitEventLine.
+func screenedLine(t *testing.T, event Event) []byte {
+	t.Helper()
+	data, err := json.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line, err := FitEventLine(data, DefaultMaxEventBytes, func(id string) ([]byte, error) {
+		event.Event.ID = id
+		return json.Marshal(event)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return append(line, '\n')
+}
+
+// Writers mark another path's repeat as it is appended, so a forwarder drops it without state:
+// the export's and the transcript's report of a prompt, the store's report of each call of a
+// reused Devin id, and nothing else. A marked line is the line its writer encodes with
+// event.repeat set, its content-keyed event.id derived again over it -- also when the line was cut
+// to fit, which sorts its keys.
+func TestScreenEndpointLineMarksAnotherPathsRepeat(t *testing.T) {
+	prompt := func(method string) Event {
+		e := actionEvent("claude_code", method, "prompt.submitted", "s1")
+		e.Prompt = &PromptInfo{ID: "p-1", Text: "fix it"}
+		return e
+	}
+	long := func(method string) Event {
+		e := prompt(method)
+		e.Prompt = &PromptInfo{ID: "p-2", Text: strings.Repeat("fix it ", 12000)}
+		return e
+	}
+	read := func(method string) Event {
+		e := withActionCall(actionEvent("devin-cli", method, "file.read", "s1"), "read_12")
+		e.File = &FileInfo{Path: "/repo/main.go"}
+		return e
+	}
+	log := []Event{
+		prompt(CollectionMethodHook), prompt(CollectionMethodOTLP), prompt(CollectionMethodPoll),
+		read(CollectionMethodHook), read(CollectionMethodHook),
+		read(CollectionMethodPoll), read(CollectionMethodPoll),
+		long(CollectionMethodHook), long(CollectionMethodOTLP),
+	}
+	path := filepath.Join(t.TempDir(), "runtime.jsonl")
+	var got []bool
+	for i, event := range log {
+		event.Timestamp = fmt.Sprintf("2026-05-01T10:00:%02dZ", i)
+		line, written := ScreenEndpointLine(path, screenedLine(t, event), EndpointDuplicateWindow)
+		if !written {
+			t.Fatalf("line %d was dropped as a duplicate", i)
+		}
+		var decoded Event
+		if err := json.Unmarshal(line, &decoded); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, decoded.Event.Repeat)
+		if decoded.Event.Repeat {
+			event.Event.Repeat = true
+			if want := screenedLine(t, event); !bytes.Equal(line, want) {
+				t.Fatalf("line %d marked as\n%s\nwant the writer's own encoding\n%s", i, line, want)
+			}
+		}
+		f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = f.Write(line)
+		f.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if want := []bool{false, true, true, false, false, true, true, false, true}; !sameRepeats(got, want) {
+		t.Fatalf("marked = %v, want %v", got, want)
 	}
 }

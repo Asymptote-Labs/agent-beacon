@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestIsDuplicateEndpointEvent(t *testing.T) {
+func TestScreenEndpointLineDropsDuplicates(t *testing.T) {
 	for _, tc := range []struct {
 		name                string
 		existing, candidate string
@@ -114,8 +114,8 @@ func TestIsDuplicateEndpointEvent(t *testing.T) {
 			if err := os.WriteFile(path, []byte(tc.existing+"\n"), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			if got := IsDuplicateEndpointEvent(path, []byte(tc.candidate), EndpointDuplicateWindow); got != tc.want {
-				t.Fatalf("IsDuplicateEndpointEvent = %v, want %v", got, tc.want)
+			if _, written := ScreenEndpointLine(path, []byte(tc.candidate), EndpointDuplicateWindow); written == tc.want {
+				t.Fatalf("ScreenEndpointLine wrote the line: %v, want a duplicate: %v", written, tc.want)
 			}
 		})
 	}

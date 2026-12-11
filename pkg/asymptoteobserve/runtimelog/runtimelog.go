@@ -15,7 +15,8 @@ import (
 const DefaultRotateArchives = asymptoteobserve.DefaultRuntimeLogRotateArchives
 
 // Append writes one line to the runtime log at path under its lock, rotating first when the line
-// would take the log past rotateBytes and dropping a line that duplicates a recent one.
+// would take the log past rotateBytes, dropping a line that duplicates a recent one and marking one
+// that repeats another capture path's report (asymptoteobserve.ScreenEndpointLine).
 //
 // Keep this file-mode contract mirrored with the endpoint CLI and hook writer; the rotation itself
 // is asymptoteobserve.RotateRuntimeLog for all three.
@@ -36,7 +37,8 @@ func Append(path string, line []byte, rotateBytes int64, rotateArchives int) err
 	// Unlock before closing: LIFO defer ordering means the close listed first runs last.
 	defer lock.Close()
 	defer held.Release()
-	if asymptoteobserve.IsDuplicateEndpointEvent(path, line, asymptoteobserve.EndpointDuplicateWindow) {
+	line, write := asymptoteobserve.ScreenEndpointLine(path, line, asymptoteobserve.EndpointDuplicateWindow)
+	if !write {
 		return nil
 	}
 	// A rotation that cannot happen now (another process holds the log open without delete sharing,

@@ -147,17 +147,17 @@ a runtime issues one call ID to several calls in a session (Devin CLI, Kimi Code
 oh-my-opencode Senpi, Vercel fx), readers tell the calls apart by order, so the ID's next call is
 not taken for a repeat.
 
-The Beacon Cloud forwarder and the SIEM packs that ship through Vector compare the same fields, read from the line's stamped
-`action`: a line whose `action.kind` is `prompt` or `tool_call` is sent unless a line with the same
-`action.id`, `event.action`, `session.id`, `file.path` and result flag was sent before it (Vector remembers the
-last 10,000 such lines until it restarts), and every other line is sent. They differ from Beacon's
-own readers in two ways. They do not track which capture path wrote a line, so they also fold a
-path's own second line. And Beacon stamps no `action` on the tool calls and approvals of the
-runtimes whose call IDs are reused (`devin-cli`, `kimi_code`, `hermes`, `omp`, `omo_senpi`,
-`vercel_fx`), because one ID there names several calls, so the packs send every
-tool call line of those runtimes. The Azure Monitor Agent path into Microsoft Sentinel, the Wazuh, Elastic
-and Datadog shippers, and a cloud agent's upload to S3 or GCS send every line;
-[Microsoft Sentinel](/log-forwarding/microsoft-sentinel#repeated-reports) shows the same fold in KQL.
+The writer marks each repeat as it writes it: a line that repeats another capture path's report of
+the same prompt or call phase carries `event.repeat: true`, the last key of its `event` block, and
+every other line, a path's own second report included, carries no `repeat` (it is never written
+`false`). Lines written by earlier Beacon versions never carry it; those writers dropped repeats
+rather than writing them. A consumer that drops marked lines sends one report per prompt and per
+call phase, including for the runtimes whose call IDs are reused. The Beacon Cloud forwarder and
+every content pack do: the Vector packs in Vector, the Datadog pack with a log processing rule, the
+Elastic pack in Filebeat, Elastic Agent and its ingest pipeline, the Wazuh pack with a level-0 rule,
+and the Microsoft Sentinel pack in the DCR transform both of its paths run. A cloud agent's upload
+to S3 or GCS carries every line, marks included. See
+[Repeated reports](/log-forwarding#repeated-reports).
 
 One call can name several targets: the LLM gateway records a call whose arguments hold
 a path under two of the keys a read tool takes as one event per path, each with the call's ID, and

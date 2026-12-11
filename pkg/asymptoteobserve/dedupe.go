@@ -26,18 +26,34 @@ type endpointDedupeEvent struct {
 	ts        time.Time
 }
 
-// IsDuplicateEndpointEvent reports whether candidateLine duplicates a recently
-// appended endpoint event in path. It is best called while the runtime log lock
-// is already held by the caller.
-func IsDuplicateEndpointEvent(path string, candidateLine []byte, window time.Duration) bool {
-	candidate, ok := endpointDedupeCandidate(candidateLine)
-	if !ok {
-		return false
+// ScreenEndpointLine is what a writer holding the runtime log's lock appends for line, and false
+// when it appends nothing because line duplicates a recent report (duplicateEndpointEvents).
+// Otherwise it is line itself, marked event.repeat when it repeats another capture path's report
+// that the log's tail already holds (repeatsTail, markRepeat). Both are decided over one read of
+// the tail, and a line that can be neither is written without reading it.
+func ScreenEndpointLine(path string, line []byte, window time.Duration) ([]byte, bool) {
+	candidate, dedupe := endpointDedupeCandidate(line)
+	event, repeatable := repeatCandidate(line)
+	if !dedupe && !repeatable {
+		return line, true
 	}
 	data, err := readEndpointDedupeTail(path)
 	if err != nil {
-		return false
+		return line, true
 	}
+	if dedupe && duplicatesTail(data, candidate, window) {
+		return nil, false
+	}
+	if repeatable && repeatsTail(data, event) {
+		if marked, ok := markRepeat(line); ok {
+			return marked, true
+		}
+	}
+	return line, true
+}
+
+// duplicatesTail reports whether candidate duplicates a line of the log's tail.
+func duplicatesTail(data []byte, candidate endpointDedupeEvent, window time.Duration) bool {
 	effectiveWindow := endpointDedupeWindow(candidate.action, window)
 	sessionBytes := dedupeSessionNeedle(candidate.sessionID)
 	for _, line := range bytes.Split(data, []byte{'\n'}) {

@@ -360,10 +360,10 @@ func TestRuntimeSinkShipsOnlyWhatTheValidationFilterAdmits(t *testing.T) {
 		if !strings.Contains(got, filter) {
 			t.Fatalf("%s config has no validation filter over the runtime and backfill sources:\n%s", mode, got)
 		}
-		// The fold reads only what the filter admits, and whatever ships reads only the fold.
-		if !strings.Contains(got, "[transforms.beacon_report]\ntype = \"remap\"\ninputs = [\"beacon_runtime_shippable\"]") ||
+		// The fragment reads only what the filter admits, and whatever ships reads only the fragment.
+		if !strings.Contains(got, "[transforms.beacon_report_compared]\ntype = \"route\"\ninputs = [\"beacon_runtime_shippable\"]") ||
 			strings.Count(got, `"beacon_runtime_shippable"`) != 1 {
-			t.Fatalf("%s config does not fold repeats over exactly the validation filter's lines:\n%s", mode, got)
+			t.Fatalf("%s config does not drop repeats over exactly the validation filter's lines:\n%s", mode, got)
 		}
 		folded := `inputs = ["beacon_report_once", "beacon_report_compared._unmatched"]`
 		sinkInput := "[sinks.asymptote_runtime]\ntype = \"http\"\n" + folded

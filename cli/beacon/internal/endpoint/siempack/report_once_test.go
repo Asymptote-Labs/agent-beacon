@@ -35,7 +35,7 @@ func vectorBinary(t *testing.T) string {
 }
 
 // TestReportOnceSendsEachToolCallReportOnce runs the shared fragment in Vector over a log in which
-// two capture paths report the same phases of one call, and checks what it sends.
+// the writer marked other capture paths' repeats, and checks that it drops exactly the marked lines.
 func TestReportOnceSendsEachToolCallReportOnce(t *testing.T) {
 	vector := vectorBinary(t)
 	harness := `data_dir = "` + siempack.TOMLEscape(t.TempDir()) + `"
@@ -66,36 +66,22 @@ encoding.codec = "json"
 		t.Fatal(err)
 	}
 	lines := []string{
-		// The hook's and the export's command.executed of one call: one is sent, though only one
-		// carries the exit code -- command.executed is a finished call's either way.
-		`{"n":"hook","harness":{"collection_method":"hook"},"action":{"kind":"tool_call","id":"a1"},"event":{"action":"command.executed","id":"e1"},"session":{"id":"s"}}`,
-		`{"n":"export","harness":{"collection_method":"otlp"},"action":{"kind":"tool_call","id":"a1"},"event":{"action":"Command.Executed","id":"e2"},"session":{"id":"s"},"command":{"exit_code":0}}`,
-		// The pre-tool hook's and the export's tool.invoked of one call: one is sent. A post-tool
-		// tool.invoked carries the finished call's evidence, so it is the call's result.
-		`{"n":"pre-hook","harness":{"collection_method":"hook"},"action":{"kind":"tool_call","id":"a2"},"event":{"action":"tool.invoked"},"session":{"id":"s"}}`,
-		`{"n":"pre-otlp","harness":{"collection_method":"otlp"},"action":{"kind":"tool_call","id":"a2"},"event":{"action":"tool.invoked"},"session":{"id":"s"},"command":{"output":""}}`,
-		`{"n":"post-hook","harness":{"collection_method":"hook"},"action":{"kind":"tool_call","id":"a2"},"event":{"action":"tool.invoked"},"session":{"id":"s"},"command":{"duration_ms":12}}`,
-		// A transcript's mcp.tool_invoked is the call and a hook's carries its result: both are sent.
-		`{"n":"mcp-call","harness":{"collection_method":"poll"},"action":{"kind":"tool_call","id":"a3"},"event":{"action":"mcp.tool_invoked"},"session":{"id":"s"}}`,
-		`{"n":"mcp-result","harness":{"collection_method":"hook"},"action":{"kind":"tool_call","id":"a3"},"event":{"action":"mcp.tool_invoked"},"session":{"id":"s"},"gen_ai":{"tool":{"call":{"result":{"ok":true}}}}}`,
-		// Another phase of the call, and each file it touched, are reports of their own.
-		`{"n":"completed","action":{"kind":"tool_call","id":"a1"},"event":{"action":"tool.completed","id":"e1"},"session":{"id":"s"}}`,
-		`{"n":"file-a","action":{"kind":"tool_call","id":"a1"},"event":{"action":"file.modified"},"session":{"id":"s"},"file":{"path":"/a"}}`,
-		`{"n":"file-b","action":{"kind":"tool_call","id":"a1"},"event":{"action":"file.modified"},"session":{"id":"s"},"file":{"path":"/b"}}`,
-		`{"n":"file-a-again","action":{"kind":"tool_call","id":"a1"},"event":{"action":"file.modified"},"session":{"id":"s"},"file":{"path":"/a"}}`,
-		// The same action id in another session is another call.
-		`{"n":"other-session","action":{"kind":"tool_call","id":"a1"},"event":{"action":"command.executed","id":"e1"},"session":{"id":"s2"}}`,
-		// A prompt's hook and transcript reports: one is sent. Another prompt is its own.
-		`{"n":"prompt-hook","harness":{"collection_method":"hook"},"action":{"kind":"prompt","id":"p1"},"event":{"action":"prompt.submitted"},"session":{"id":"s"}}`,
-		`{"n":"prompt-sync","harness":{"collection_method":"poll"},"action":{"kind":"prompt","id":"p1"},"event":{"action":"prompt.submitted"},"session":{"id":"s"}}`,
-		`{"n":"prompt-next","harness":{"collection_method":"hook"},"action":{"kind":"prompt","id":"p2"},"event":{"action":"prompt.submitted"},"session":{"id":"s"}}`,
-		// A runtime whose call ids are reused stamps no action: every line is sent, even under one event.id.
-		`{"n":"unstamped-1","event":{"action":"command.executed","id":"e9"},"session":{"id":"s"}}`,
-		`{"n":"unstamped-2","event":{"action":"command.executed","id":"e9"},"session":{"id":"s"}}`,
-		// Lines that report no tool call are never compared.
-		`{"n":"turn-1","action":{"kind":"turn","id":"t"},"event":{"action":"turn.completed"}}`,
-		`{"n":"turn-2","action":{"kind":"turn","id":"t"},"event":{"action":"turn.completed"}}`,
-		`not json`,
+		// The hook's command.executed of one call is sent; the export's and the transcript's, which
+		// the writer marked as its repeats, are not, whichever of the optional keys they carry.
+		`{"n":"hook","event":{"id":"e1","kind":"agent_runtime","action":"command.executed","category":"command","fidelity":"observed"},"action":{"kind":"tool_call","id":"a1"}}`,
+		`{"n":"export","event":{"id":"e1","kind":"agent_runtime","action":"command.executed","category":"command","fidelity":"observed","repeat":true},"action":{"kind":"tool_call","id":"a1"}}`,
+		`{"n":"sync","event":{"id":"e2","kind":"agent_runtime","action":"command.executed","repeat":true},"action":{"kind":"tool_call","id":"a1"}}`,
+		`{"n":"no-id","event":{"kind":"agent_runtime","action":"prompt.submitted","repeat":true}}`,
+		// A capture path's own second report, and every line of a runtime with no action contract,
+		// carry no mark and are sent.
+		`{"n":"hook-again","event":{"id":"e1","kind":"agent_runtime","action":"command.executed"},"action":{"kind":"tool_call","id":"a1"}}`,
+		`{"n":"unstamped-1","event":{"id":"e9","kind":"agent_runtime","action":"command.executed"}}`,
+		`{"n":"unstamped-2","event":{"id":"e9","kind":"agent_runtime","action":"command.executed"}}`,
+		// The marker's text anywhere but the line's own event block is not the mark.
+		`{"n":"tool-block","event":{"id":"e3","kind":"agent_runtime","action":"tool.invoked"},"tool":{"repeat":true}}`,
+		`{"n":"raw-event","event":{"id":"e4","kind":"agent_runtime","action":"tool.invoked"},"raw":{"event":{"kind":"x","action":"y","repeat":true}}}`,
+		`{"n":"quoted","event":{"id":"e5","kind":"agent_runtime","action":"command.executed"},"command":{"output":"{\"repeat\":true}"}}`,
+		`not json "repeat":true`,
 		`not json`,
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -116,17 +102,17 @@ encoding.codec = "json"
 		sent = append(sent, event.N+event.Unparsed)
 	}
 	slices.Sort(sent)
-	want := []string{"completed", "file-a", "file-b", "hook", "mcp-call", "mcp-result", "not json", "not json",
-		"other-session", "post-hook", "pre-hook", "prompt-hook", "prompt-next", "turn-1", "turn-2", "unstamped-1", "unstamped-2"}
+	want := []string{"hook", "hook-again", "not json", `not json "repeat":true`, "quoted", "raw-event", "tool-block",
+		"unstamped-1", "unstamped-2"}
 	if !slices.Equal(sent, want) {
 		t.Fatalf("sent %q, want %q", sent, want)
 	}
 }
 
 // TestVectorPacksForwardThroughReportOnce checks that each installed Vector pack reads its runtime
-// log only through the shared fragment, and forwards both what the dedupe kept and what it never
-// compared: a pack that read the log beside it would send every repeat, and one that took only the
-// dedupe's output would drop every line that reports no tool call.
+// log only through the shared fragment, and forwards both of its outputs: a pack that read the log
+// beside it would send every repeat, and one that took only beacon_report_once would drop every line
+// that cannot be marked.
 func TestVectorPacksForwardThroughReportOnce(t *testing.T) {
 	packs := []struct {
 		name    string
@@ -165,8 +151,8 @@ func TestVectorPacksForwardThroughReportOnce(t *testing.T) {
 					consumers[input] = append(consumers[input], name)
 				}
 			}
-			if got := consumers["beacon_runtime"]; !slices.Equal(got, []string{"beacon_report"}) {
-				t.Errorf("beacon_runtime is read by %q, want only the fragment's beacon_report", got)
+			if got := consumers["beacon_runtime"]; !slices.Equal(got, []string{"beacon_report_compared"}) {
+				t.Errorf("beacon_runtime is read by %q, want only the fragment's beacon_report_compared", got)
 			}
 			kept, uncompared := consumers["beacon_report_once"], consumers["beacon_report_compared._unmatched"]
 			if len(kept) != 1 || !slices.Equal(kept, uncompared) {

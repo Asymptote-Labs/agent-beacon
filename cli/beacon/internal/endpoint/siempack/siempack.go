@@ -23,7 +23,8 @@ const backfillLogPathToken = "{{BACKFILL_LOG_PATH}}"
 const retainedLogPathsToken = "{{RETAINED_LOG_PATHS}}"
 
 // reportOnceToken opens the marker where a Vector pack sends each report of a prompt or a tool call
-// once: {{REPORT_ONCE:<input>}}, <input> naming the component whose lines the fragment reads -- the
+// once, by dropping the lines the writer marked as another capture path's repeat (event.repeat):
+// {{REPORT_ONCE:<input>}}, <input> naming the component whose lines the fragment reads -- the
 // runtime log source for a SIEM pack, the validation filter over the live log and the backfill for
 // Beacon Cloud's. The fragment leaves the lines to send on beacon_report_once and
 // beacon_report_compared._unmatched, which the pack's next component takes as its inputs.

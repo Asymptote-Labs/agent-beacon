@@ -47,6 +47,13 @@ JSON. The transform parses each `RawData` line with `todynamic(RawData)`,
 projects stable columns for common hunting workflows, and preserves the original
 Beacon event in `RawData`.
 
+Beacon keeps every capture path's report of a prompt or a tool call (a hook, an
+OpenTelemetry export, a transcript sync) and marks the line that repeats another
+path's report with `event.repeat: true`. The transform drops marked lines, so
+the table holds one report per prompt and call phase whichever path sent it. A
+DCR deployed from an earlier pack keeps every line until you deploy it again
+with this pack's transform.
+
 ## Validate
 
 Write a fresh Beacon validation event:

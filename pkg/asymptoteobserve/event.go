@@ -76,6 +76,12 @@ type EventInfo struct {
 	// See FidelityObserved / FidelityInferred in provenance.go. Empty when the question does
 	// not apply, as it does not for events Beacon emits about itself.
 	Fidelity string `json:"fidelity,omitempty"`
+	// Repeat marks a line its writer judged to repeat another capture path's report of the same
+	// prompt or the same phase of a tool call, which the log already held (ScreenEndpointLine). A
+	// consumer that cannot follow the log in order drops marked lines to keep one report per prompt
+	// and per call phase; Beacon's own readers decide the same with a RepeatFilter. It is never
+	// written false.
+	Repeat bool `json:"repeat,omitempty"`
 }
 
 type EndpointInfo struct {

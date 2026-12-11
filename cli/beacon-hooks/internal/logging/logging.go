@@ -853,7 +853,8 @@ func appendEndpointJSONL(path string, line []byte, rotateBytes int64, rotateArch
 	// Unlock before closing: LIFO defer ordering means the close listed first runs last.
 	defer lock.Close()
 	defer held.Release()
-	if asymptoteobserve.IsDuplicateEndpointEvent(path, line, asymptoteobserve.EndpointDuplicateWindow) {
+	line, write := asymptoteobserve.ScreenEndpointLine(path, line, asymptoteobserve.EndpointDuplicateWindow)
+	if !write {
 		return nil
 	}
 	// A rotation that cannot happen now is deferred, never fatal, and the event is appended past the

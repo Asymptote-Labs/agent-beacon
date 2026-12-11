@@ -313,7 +313,8 @@ func appendJSONL(path string, line []byte, rotateBytes int64, rotateArchives int
 	// its error discarded.
 	defer lock.Close()
 	defer held.Release()
-	if asymptoteobserve.IsDuplicateEndpointEvent(path, line, asymptoteobserve.EndpointDuplicateWindow) {
+	line, write := asymptoteobserve.ScreenEndpointLine(path, line, asymptoteobserve.EndpointDuplicateWindow)
+	if !write {
 		return nil
 	}
 	// A replay adds no bytes. Reserve only after the duplicate check under the

@@ -87,8 +87,9 @@ if !contains(raw, "\"validation\"") {
 
 # A runtime reports a prompt or a phase of a tool call from up to three capture paths (Claude Code's
 # hook, its export and its transcript), and the transcript's lines carry event.ids of their own, so
-# the ingest service's event.id dedupe cannot fold them. The shared fold sends each report once,
-# across the live log and the backfill, by the fields Beacon's own views compare.
+# the ingest service's event.id dedupe cannot fold them. The writer marks every report that repeats
+# another path's with event.repeat, and the shared fragment drops the marked lines, across the live
+# log and the backfill, so one report per prompt and per call phase is sent.
 {{REPORT_ONCE:beacon_runtime_shippable}}
 
 # BEACON_PRIVACY_TRANSFORMS
