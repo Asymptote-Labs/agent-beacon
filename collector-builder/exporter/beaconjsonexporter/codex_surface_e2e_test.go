@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"go.opentelemetry.io/collector/component"
 	"go.opentelemetry.io/collector/exporter"
 	"go.opentelemetry.io/collector/pdata/plog"
@@ -68,7 +69,7 @@ func TestCollectorNamesCodexAppServerSessionsByOriginator(t *testing.T) {
 	ctx := context.Background()
 	cfg := &Config{
 		Path:          filepath.Join(t.TempDir(), "runtime.jsonl"),
-		MaxEventBytes: defaultMaxEventBytes,
+		MaxEventBytes: asymptoteobserve.DefaultMaxEventBytes,
 		RotateBytes:   defaultRotateBytes,
 		RedactSecrets: true,
 	}

@@ -64,43 +64,32 @@ func runPermissionRequest(cmd *cobra.Command, args []string) {
 		return
 	}
 
-	emitPreToolDecision(logger, input, sessionID, "approval.requested", "requested", "Permission request observed", asymptoteobserve.FidelityObserved)
+	emitPreToolDecision(logger, input, sessionID, asymptoteobserve.ApprovalDecisionRequested, "Permission request observed", asymptoteobserve.FidelityObserved)
 	outputJSON(emptyResponse)
 }
 
+// emitHermesApproval records Hermes' approval pair: the request it is about to put to the operator,
+// and post_approval_response carrying their choice. The choice is recorded verbatim -- "once",
+// "session" and "always" say how far an allow reaches -- and what it means is
+// asymptoteobserve.ApprovalOutcome's to say. Hermes itself grants every choice that is not deny or
+// timeout; a choice Beacon has never seen is a request until the shared table learns it, rather than
+// a guess that a tool ran.
 func emitHermesApproval(logger *logging.Logger, input map[string]interface{}, sessionID string) {
 	command := hermesFirstString(input, "command")
 	description := hermesFirstString(input, "description", "reason")
 	choice := hermesFirstString(input, "choice", "decision")
-	hookEvent := getFirstStr(input, "hook_event_name", "hookEventName")
-	if hookEvent == "" {
-		hookEvent = hermesFirstString(input, "hook_event_name", "hookEventName")
-	}
-	decision := "requested"
-	action := "approval.requested"
+	hookEvent := hermesFirstString(input, "hook_event_name", "hookEventName")
+	decision := asymptoteobserve.ApprovalDecisionRequested
 	message := "Permission request observed"
 	if hookEvent == "post_approval_response" || choice != "" {
-		decision = choice
-		if decision == "" {
-			decision = "unknown"
-		}
-		action = "approval.allowed"
+		decision = asymptoteobserve.FirstNonEmpty(choice, asymptoteobserve.ApprovalDecisionUnknown)
 		message = "Permission response observed"
-		if decision == "deny" || decision == "denied" || decision == "timeout" {
-			action = "approval.denied"
-		} else if decision == "unknown" {
-			action = "approval.requested"
-		}
 	}
 	fields := sessionFields(sessionID, input)
 	if command != "" {
 		fields["command"] = map[string]interface{}{"command": command}
 		fields["tool"] = mergeNested(fields["tool"], map[string]interface{}{"name": "terminal", "command": command})
 	}
-	fields["approval"] = map[string]interface{}{
-		"required": true,
-		"decision": decision,
-		"reason":   description,
-	}
+	action := setApproval(fields, decision, description)
 	emitHookEvent(logger, action, "approval", "info", message, input, fields)
 }

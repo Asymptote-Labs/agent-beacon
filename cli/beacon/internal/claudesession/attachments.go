@@ -41,7 +41,7 @@ func (m *mapper) consumeAttachment(record Record, attachment map[string]interfac
 		file := mapValue(attachment["content"])
 		m.emitContext(record, kind, asymptoteobserve.SystemContextInstructions,
 			[]string{stringValue(file["content"])}, map[string]interface{}{
-				"path":  firstNonEmpty(stringValue(attachment["path"]), stringValue(file["path"])),
+				"path":  asymptoteobserve.FirstNonEmpty(stringValue(attachment["path"]), stringValue(file["path"])),
 				"scope": stringValue(file["type"]), "is_rule": file["isRule"] == true,
 			})
 	case "hook_success", "hook_additional_context", "hook_blocking_error":
@@ -80,7 +80,7 @@ func (m *mapper) consumeAttachment(record Record, attachment map[string]interfac
 		file := mapValue(mapValue(attachment["content"])["file"])
 		m.emitContext(record, kind, asymptoteobserve.SystemContextAttachedFile,
 			[]string{stringValue(file["content"])}, map[string]interface{}{
-				"path": firstNonEmpty(stringValue(file["filePath"]), stringValue(attachment["filename"])),
+				"path": asymptoteobserve.FirstNonEmpty(stringValue(file["filePath"]), stringValue(attachment["filename"])),
 			})
 	}
 }

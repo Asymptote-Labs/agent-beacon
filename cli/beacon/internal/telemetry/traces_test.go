@@ -67,9 +67,19 @@ func TestRecordTracesSendsOnlyKnownHarnessNames(t *testing.T) {
 // Every name NormalizeHarnessName resolves to is a known one, so a runtime Beacon supports is never
 // reported as other.
 func TestTraceHarnessesCoverNormalizedNames(t *testing.T) {
-	for _, spelling := range []string{"claude", "codex", "codex_desktop", "gemini", "copilot", "vscode", "cowork", "claude_agent_sdk", "claude.ai", "chatgpt", "perplexity.ai", "perplexity-web", "claude_desktop", "chatgpt_desktop", "openclaw", "antigravity", "pi", "omp", "prime", "omo", "amp", "cline", "qwen", "kimi", "cortex", "muse", "dsh", "fx", "harness2", "goose", "kiro", "openhands", "cursor", "opencode", "devin", "devin-cli", "devin-desktop", "factory", "grok", "junie", "hermes", "auggie", "augment", "@augmentcode/auggie", "crush", "charm-crush", "kilo", "kilocode", "kilo-code"} {
+	for _, spelling := range []string{"claude", "codex", "codex_desktop", "gemini", "copilot", "vscode", "cowork", "claude_agent_sdk", "claude.ai", "chatgpt", "perplexity.ai", "perplexity-web", "claude_desktop", "chatgpt_desktop", "openclaw", "antigravity", "pi", "omp", "prime", "omo", "amp", "cline", "qwen", "kimi", "cortex", "muse", "dsh", "fx", "harness2", "goose", "kiro", "openhands", "cursor", "opencode", "devin", "devin-cli", "devin_cloud", "devin-desktop", "factory", "grok", "junie", "hermes", "auggie", "augment", "@augmentcode/auggie", "crush", "charm-crush", "kilo", "kilocode", "kilo-code"} {
 		if name := asymptoteobserve.NormalizeHarnessName(spelling); traceHarness(name) != name {
 			t.Errorf("%q normalizes to %q, which is reported as %q", spelling, name, TraceHarnessOther)
+		}
+	}
+}
+
+// Every known name is one NormalizeHarnessName resolves to, so none is unreachable: a runtime whose
+// name the table now spells another way would otherwise always be reported as other.
+func TestTraceHarnessesAreNormalizedNames(t *testing.T) {
+	for name := range traceHarnesses {
+		if got := asymptoteobserve.NormalizeHarnessName(name); got != name {
+			t.Errorf("%q is known, but a runtime log names it %q", name, got)
 		}
 	}
 }

@@ -97,10 +97,11 @@ func shareUpload(ctx context.Context, client *account.ShareClient, subject share
 	if err != nil {
 		return shareResult{}, subject, err
 	}
-	state, found, err := client.GetTrace(ctx, payload.ExternalID)
+	payload, state, found, err := sharedTrace(ctx, client, payload)
 	if err != nil {
 		return shareResult{}, subject, err
 	}
+	externalID := payload.ExternalID
 	pending := payload.Events
 	if found {
 		// covered: beacon.sh already holds everything the person was shown, and more (another
@@ -122,6 +123,7 @@ func shareUpload(ctx context.Context, client *account.ShareClient, subject share
 			if payload, err = plan.payload(); err != nil {
 				return shareResult{}, subject, err
 			}
+			payload.ExternalID = externalID
 		}
 		if opts.ExplicitVisibility && opts.Visibility != "" {
 			payload.Trace.Visibility = opts.Visibility

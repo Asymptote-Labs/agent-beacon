@@ -360,32 +360,11 @@ func recordLocalEdit(params *evaluationParams, input map[string]interface{}, log
 	if params.sessionID != "" {
 		fields["session"] = mergeNested(fields["session"], map[string]interface{}{"id": params.sessionID})
 	}
-	applyWorkspaceFields(fields, input, filepath.Dir(params.filePath))
-	// This emitter writes its event without going through emitHookEvent, so it
-	// has to promote the call ID itself. Every file edit in the log is recorded
-	// twice -- once here, once from OTLP -- and this is the field that lets the
-	// writer tell that the two are one edit.
-	applyToolCallID(fields, input)
-	// The same gap costs runtimes with raw payload retention their raw payload: emitHookEvent is
-	// what attaches it, and it lands on exactly the events these runtimes' taxonomies exist to
-	// produce. Successful Qwen, dsh and Junie edits are classified `file.modified` and routed here, so
-	// runtime-native context would survive on failed and non-edit tools and vanish on successful
-	// edits unless this path restores it.
-	//
-	// Scoped to runtimes with pinned raw payload fixtures rather than applied to every runtime with
-	// a raw convention. grok, hermes and vscode have the same gap on this path, and closing it would
-	// change their recorded event shape with no fixture here to say what it should become; that is
-	// a stated limit rather than a silent one.
-	if platformFlag == "qwen" {
-		fields["raw"] = mergeNested(fields["raw"], map[string]interface{}{"qwen": input})
-	}
-	if platformFlag == "dsh" {
-		fields["raw"] = mergeNested(fields["raw"], map[string]interface{}{"dsh": input})
-	}
-	if platformFlag == juniePlatform {
-		fields["raw"] = mergeNested(fields["raw"], map[string]interface{}{"junie": input})
-	}
-	applyPromptID(fields, input)
+	// This emitter writes its event without going through emitHookEvent, so it takes the shared
+	// enrichment step itself. Every file edit in the log is recorded twice -- once here, once from
+	// OTLP -- and the call ID that step promotes is what lets the writer tell that the two are one
+	// edit. The edit's own directory seeds the branch when the payload names no working directory.
+	enrichHookFields(fields, input, platformFlag, filepath.Dir(params.filePath))
 	logger.EndpointEvent("file.modified", "file", "info", "File edit observed", fields)
 }
 

@@ -139,7 +139,7 @@ func loadPackForDiff(cmd *cobra.Command, path string) ([]*threatrules.Rule, erro
 }
 
 // diffSequences returns what the given packs are asked about: their fixtures and their
-// predicates' and, with --log-path, that log, in the order a scan reads it.
+// predicates' and, with --log-path, that log as a scan judges it (detect.JudgedEvents).
 func diffSequences(packs ...[]*threatrules.Rule) ([]threatrules.EventSequence, error) {
 	var all []*threatrules.Rule
 	for _, rules := range packs {
@@ -147,15 +147,15 @@ func diffSequences(packs ...[]*threatrules.Rule) ([]threatrules.EventSequence, e
 	}
 	sequences := threatrules.FixtureSequences(all)
 	if path := strings.TrimSpace(rulesDiffOpts.logPath); path != "" {
-		var events []asymptoteobserve.Event
-		err := dashboard.StreamEvents(path, func(e schema.Event) error {
-			events = append(events, e)
+		var reports []asymptoteobserve.Event
+		err := dashboard.StreamReports(path, func(e schema.Event) error {
+			reports = append(reports, e)
 			return nil
 		})
 		if err != nil {
 			return nil, fmt.Errorf("read telemetry %s: %w", path, err)
 		}
-		threatrules.SortEvents(events)
+		_, events, _ := detect.JudgedEvents(reports)
 		sequences = append(sequences, threatrules.EventSequence{Label: path, Events: events})
 	}
 	return sequences, nil

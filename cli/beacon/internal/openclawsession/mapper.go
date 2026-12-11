@@ -1,11 +1,8 @@
 package openclawsession
 
 import (
-	"crypto/sha1"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"path/filepath"
 	"strings"
 	"time"
@@ -139,7 +136,7 @@ func (m *mapper) emitReasoning(record Record) {
 }
 
 func (m *mapper) emitToolCall(record Record) {
-	name := firstNonEmpty(record.ToolName, "unknown")
+	name := asymptoteobserve.FirstNonEmpty(record.ToolName, "unknown")
 	ev := m.base(record, "tool.invoked", "tool", schema.SeverityInfo, "OpenClaw tool invoked")
 	ev.Tool = &schema.ToolInfo{Name: name}
 	applyToolCall(&ev, name, record)
@@ -148,7 +145,7 @@ func (m *mapper) emitToolCall(record Record) {
 }
 
 func (m *mapper) emitToolResult(record Record) {
-	name := firstNonEmpty(record.ToolName, "unknown")
+	name := asymptoteobserve.FirstNonEmpty(record.ToolName, "unknown")
 	action, category, severity, message := classifyTool(name, record)
 	ev := m.base(record, action, category, severity, message)
 	ev.Tool = &schema.ToolInfo{Name: name}
@@ -159,8 +156,9 @@ func (m *mapper) emitToolResult(record Record) {
 	case "file":
 		applyFile(&ev, name, record)
 	case "mcp":
-		server, tool := openClawMCPServerTool(name)
-		ev.MCP = &schema.MCPInfo{Server: server, Tool: firstNonEmpty(tool, name)}
+		// classifyTool files a call under mcp only when its name splits.
+		server, tool, _ := asymptoteobserve.SplitOpenClawMCPToolName(name)
+		ev.MCP = &schema.MCPInfo{Server: server, Tool: tool}
 	}
 	if record.Status == "error" || record.Status == "failed" || record.Status == "failure" {
 		ev.Error = &schema.ErrorInfo{Type: "tool_error"}
@@ -177,7 +175,7 @@ func (m *mapper) emitContext(record Record) {
 
 func (m *mapper) emitError(record Record) {
 	ev := m.base(record, "session.error", "session", schema.SeverityHigh, "OpenClaw session error")
-	ev.Error = &schema.ErrorInfo{Type: firstNonEmpty(record.Content, "session_error")}
+	ev.Error = &schema.ErrorInfo{Type: asymptoteobserve.FirstNonEmpty(record.Content, "session_error")}
 	ev.Raw = mergeRaw(ev.Raw, record.Raw)
 	m.append(record, "error", ev)
 }
@@ -328,36 +326,12 @@ var openClawIDNamespace = [16]byte{
 }
 
 func openClawEventID(dedupID string) string {
-	digest := sha1.New()
-	digest.Write(openClawIDNamespace[:])
-	io.WriteString(digest, dedupID)
-	var id [16]byte
-	copy(id[:], digest.Sum(nil))
-	id[6] = (id[6] & 0x0f) | 0x50
-	id[8] = (id[8] & 0x3f) | 0x80
-	out := make([]byte, 32)
-	hex.Encode(out, id[:])
-	return fmt.Sprintf("%s-%s-%s-%s-%s", out[0:8], out[8:12], out[12:16], out[16:20], out[20:32])
+	return asymptoteobserve.NamespacedUUID(openClawIDNamespace, dedupID)
 }
 
 func isOpenClawMCPTool(name string) bool {
-	server, tool := openClawMCPServerTool(name)
-	return server != "" || tool != ""
-}
-
-func openClawMCPServerTool(toolName string) (string, string) {
-	trimmed := strings.TrimSpace(toolName)
-	if strings.HasPrefix(trimmed, "mcp__") {
-		parts := strings.Split(trimmed, "__")
-		if len(parts) >= 3 {
-			return parts[1], strings.Join(parts[2:], "__")
-		}
-	}
-	server, tool, ok := strings.Cut(trimmed, "__")
-	if !ok || server == "" || tool == "" {
-		return "", ""
-	}
-	return server, tool
+	_, _, ok := asymptoteobserve.SplitOpenClawMCPToolName(name)
+	return ok
 }
 
 func toolNameHasToken(name, token string) bool {

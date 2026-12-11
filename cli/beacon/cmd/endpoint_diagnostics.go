@@ -1130,7 +1130,13 @@ func hookStatusesWithConfig(targets []string, cfg endpointconfig.Config) map[str
 			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.ExtensionPath, Raw: status}
 		case "omp":
 			status := endpointhooks.OmpHookStatus(endpointhooks.OmpOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
-			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.ExtensionPath, Raw: status}
+			result := hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.ExtensionPath, Raw: status}
+			// Installed stays true for an older extension so repair rewrites it, but it logs a
+			// device's repeated tool calls twice, so it must not read as configured.
+			if status.NeedsReinstall {
+				result.Status = "needs_reinstall"
+			}
+			statuses[name] = result
 		case "prime":
 			status := endpointhooks.PrimeHookStatus(endpointhooks.PrimeOptions{Level: endpointhooks.Level(endpointOpts.hookLevel), LogPath: cfg.LogPath, UserMode: cfg.UserMode})
 			statuses[name] = hookTargetResult{Target: name, Status: targetStatus(status.Installed), Installed: status.Installed, Message: status.Message, Path: status.ExtensionPath, Raw: status}
@@ -2112,7 +2118,7 @@ func writeEventBundleFiles(out, logPath string, includeRaw bool, lineHash func(s
 			"category":  event.Event.Category,
 			"action":    event.Event.Action,
 			"severity":  event.Severity,
-			"harness":   event.Harness.Name,
+			"harness":   asymptoteobserve.EventHarness(&event),
 		}
 		if hash := lineHash(line); hash != "" {
 			summary["hash"] = hash

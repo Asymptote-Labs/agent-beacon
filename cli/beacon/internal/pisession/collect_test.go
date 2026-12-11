@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/piformat"
 )
 
 func TestCollectOncePrintsAndAdvancesCursor(t *testing.T) {
@@ -21,7 +23,7 @@ func TestCollectOncePrintsAndAdvancesCursor(t *testing.T) {
 	})
 	statePath := filepath.Join(dir, "state.json")
 	var out bytes.Buffer
-	summary, err := CollectOnce(CollectOptions{
+	summary, err := Runtime.CollectOnce(piformat.CollectOptions{
 		SessionsDir: sessions,
 		StatePath:   statePath,
 		Print:       true,
@@ -38,7 +40,7 @@ func TestCollectOncePrintsAndAdvancesCursor(t *testing.T) {
 	}
 
 	out.Reset()
-	summary, err = CollectOnce(CollectOptions{
+	summary, err = Runtime.CollectOnce(piformat.CollectOptions{
 		SessionsDir: sessions,
 		StatePath:   statePath,
 		Print:       true,

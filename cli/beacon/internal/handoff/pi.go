@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/piformat"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/pisession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/primesession"
 )
@@ -19,7 +20,7 @@ type piSource struct{ dir string }
 func (s *piSource) Harness() string { return HarnessPi }
 
 // store reads dir as Pi's sessions directory, as `beacon endpoint pi sync --sessions-dir` does.
-func (s *piSource) store() (*pisession.Store, error) { return pisession.NewStore(s.dir) }
+func (s *piSource) store() (*piformat.Store, error) { return pisession.Runtime.NewStore(s.dir, "") }
 
 func (s *piSource) List() ([]Session, error) {
 	store, err := s.store()
@@ -65,7 +66,7 @@ func (s *piSource) Events(session Session) ([]schema.Event, error) {
 		if err != nil {
 			return nil, err
 		}
-		mapped := pisession.MapSession(ref, entries, pisession.MapOptions{})
+		mapped := pisession.Runtime.MapSession(ref, entries, piformat.MapOptions{})
 		events := make([]schema.Event, 0, len(mapped))
 		for _, m := range mapped {
 			events = append(events, m.Event)
@@ -81,11 +82,11 @@ func (s *primeSource) Harness() string { return HarnessPrime }
 
 // store reads dir as Prime Agent's agent directory, which holds both of its session roots. Empty
 // means the default, honouring PRIME_AGENT_CODING_AGENT_DIR as `beacon endpoint prime sync` does.
-func (s *primeSource) store() (*primesession.Store, error) {
+func (s *primeSource) store() (*piformat.Store, error) {
 	if s.dir == "" {
-		return primesession.NewStore("", "")
+		return primesession.Runtime.NewStore("", "")
 	}
-	return primesession.NewStore(filepath.Join(s.dir, "sessions"), filepath.Join(s.dir, "session-artifacts"))
+	return primesession.Runtime.NewStore(filepath.Join(s.dir, "sessions"), filepath.Join(s.dir, primesession.Runtime.ArtifactsSubdir))
 }
 
 func (s *primeSource) List() ([]Session, error) {
@@ -107,20 +108,18 @@ func (s *primeSource) List() ([]Session, error) {
 			Harness:    HarnessPrime,
 			ID:         ref.ID,
 			Title:      oneLine(readPiFirstPrompt(ref.Path)),
-			Directory:  piHeaderString(ref.Header, "cwd"),
+			Directory:  ref.Workspace,
 			Branch:     piHeaderBranch(ref.Header),
 			SourcePath: ref.Path,
 			Store:      ref.Kind,
 			UpdatedAt:  unixMS(ref.ModTimeMS),
 			// Subagent transcripts live under session-artifacts and name the session that spawned them.
-			Subagent: ref.Kind == primeArtifactKind || parent != "",
+			Subagent: ref.Kind == piformat.KindArtifact || parent != "",
 			ParentID: parent,
 		})
 	}
 	return sessions, nil
 }
-
-const primeArtifactKind = "artifact"
 
 func (s *primeSource) Events(session Session) ([]schema.Event, error) {
 	store, err := s.store()
@@ -139,7 +138,7 @@ func (s *primeSource) Events(session Session) ([]schema.Event, error) {
 		if err != nil {
 			return nil, err
 		}
-		mapped := primesession.MapSession(ref, entries, primesession.MapOptions{
+		mapped := primesession.Runtime.MapSession(ref, entries, piformat.MapOptions{
 			SubagentOf: piHeaderString(ref.Header, "parentSession"),
 		})
 		events := make([]schema.Event, 0, len(mapped))

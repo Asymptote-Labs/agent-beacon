@@ -3,11 +3,11 @@ package beaconjsonexporter
 import (
 	"fmt"
 
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/runtimelog"
 )
 
 const (
-	defaultMaxEventBytes  = 64 * 1024
 	defaultRotateBytes    = 10 * 1024 * 1024
 	defaultRotateArchives = runtimelog.DefaultRotateArchives
 )
@@ -36,7 +36,7 @@ type Config struct {
 
 func createDefaultConfig() *Config {
 	return &Config{
-		MaxEventBytes:  defaultMaxEventBytes,
+		MaxEventBytes:  asymptoteobserve.DefaultMaxEventBytes,
 		RotateBytes:    defaultRotateBytes,
 		RotateArchives: defaultRotateArchives,
 		RedactSecrets:  true,

@@ -699,7 +699,7 @@ func SanitizeGenAI(in *GenAIInfo, opts PrivacyOptions) *GenAIInfo {
 		}
 		if c := t.Call; c != nil {
 			read := newGenericSanitizer(PrivacyOptions{RedactSecrets: opts.RedactSecrets, StringLimit: DefaultStringLimit})
-			out.Tool.Call = &GenAIToolCallInfo{Arguments: g.field(c.Arguments), ID: g.text(c.ID), Result: read.field(c.Result)}
+			out.Tool.Call = &GenAIToolCallInfo{Arguments: g.field(c.Arguments), ID: g.text(c.ID), UID: g.text(c.UID), Result: read.field(c.Result)}
 		}
 	}
 	if u := in.Usage; u != nil {

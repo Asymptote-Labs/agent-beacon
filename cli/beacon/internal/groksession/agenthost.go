@@ -165,7 +165,7 @@ func (s *AgentHostStore) List() ([]AgentHostRef, error) {
 		if err != nil {
 			continue
 		}
-		id := firstNonEmpty(strings.TrimSpace(meta.SessionID), entry.Name())
+		id := asymptoteobserve.FirstNonEmpty(strings.TrimSpace(meta.SessionID), entry.Name())
 		transcript := transcripts[id]
 		ref := AgentHostRef{ID: id, SessionDir: dir, TranscriptPath: transcript.path, ParentID: transcript.parent, ModTimeUnixMS: meta.UpdatedAtMS, Meta: *meta}
 		if len(meta.WorkspacePaths) > 0 {
@@ -288,7 +288,7 @@ func (data AgentHostData) turns() (own, report []AgentHostTurnUsage) {
 		return nil, nil
 	}
 	ref := data.Ref
-	fileSession := firstNonEmpty(ref.ParentID, ref.ID)
+	fileSession := asymptoteobserve.FirstNonEmpty(ref.ParentID, ref.ID)
 	for _, turn := range data.Usage.Turns {
 		if turn.owner(fileSession) == ref.ID {
 			own = append(own, turn)

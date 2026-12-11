@@ -72,6 +72,11 @@ CrowdStrike.
 Vector topologies follow Vector's source/transform/sink model:
 
 - `sources.beacon_runtime`: tails Beacon JSONL.
+- `transforms.beacon_report_compared` and `transforms.beacon_report_once`: when
+  two of a runtime's capture paths each log a report of one prompt, one approval or one phase
+  of a tool call, Beacon marks the line that repeats another path's report with
+  `event.repeat: true`; these drop marked lines, so one report per prompt and
+  call phase is sent. Every other line is sent.
 - `transforms.beacon_json`: parses Beacon JSON and wraps it in HEC shape.
 - `sinks.falcon_hec`: sends newline-delimited JSON to CrowdStrike.
 

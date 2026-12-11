@@ -23,19 +23,7 @@ func init() {
 }
 
 func runOpenCodeEvent(cmd *cobra.Command, args []string) {
-	input, err := readStdinJSON()
-	if err != nil {
-		outputJSON(emptyResponse)
-		return
-	}
-	sessionID := resolveSessionID(input, "opencode")
-	logger := newHookLogger("opencode-event", "opencode", sessionID)
-	for _, event := range opencodeEndpointEvents(input, sessionID) {
-		if event.action == "" {
-			continue
-		}
-		_ = logger.EndpointEvent(event.action, event.category, event.severity, event.message, event.fields)
-	}
+	recordRuntimeEnvelope("opencode", opencodeEndpointEvents)
 	outputJSON(emptyResponse)
 }
 
@@ -124,14 +112,14 @@ func opencodeEndpointEventsFor(input map[string]interface{}, sessionID, platform
 			fields["error"] = map[string]interface{}{"type": "retry"}
 			return one("model.retry", "session", "medium", platform+" model retry", fields)
 		default:
-			return one("session.status", "session", "info", platform+" session "+firstNonEmpty(statusType, "status updated"), fields)
+			return one("session.status", "session", "info", platform+" session "+asymptoteobserve.FirstNonEmpty(statusType, "status updated"), fields)
 		}
 	case "session.idle":
 		return one("session.status", "session", "info", platform+" session idle", fields)
 	case "session.error":
 		errorInfo := firstMap(opencodeProperties(input), "error")
 		if len(errorInfo) > 0 {
-			fields["error"] = map[string]interface{}{"type": firstNonEmpty(getFirstStr(errorInfo, "name", "type"), "session_error")}
+			fields["error"] = map[string]interface{}{"type": asymptoteobserve.FirstNonEmpty(getFirstStr(errorInfo, "name", "type"), "session_error")}
 		}
 		return one("session.error", "session", "high", platform+" session error", fields)
 	case "session.diff":
@@ -150,54 +138,26 @@ func opencodeEndpointEventsFor(input map[string]interface{}, sessionID, platform
 		return one("command.executed", "command", "info", platform+" command executed", fields)
 	case "permission.asked", "permission.v2.asked":
 		properties := opencodeProperties(input)
-		fields["approval"] = map[string]interface{}{"required": true, "decision": "requested"}
-		if permission := getFirstStr(properties, "permission"); permission != "" {
-			fields["approval"].(map[string]interface{})["reason"] = permission
-		}
+		action := setApproval(fields, asymptoteobserve.ApprovalDecisionRequested, getFirstStr(properties, "permission"))
 		if tool := opencodeToolName(input); tool != "" {
 			fields["tool"] = map[string]interface{}{"name": tool}
 		}
 		mergeMap(fields, opencodePermissionCorrelation(properties))
-		return one("approval.requested", "approval", "info", platform+" permission requested", fields)
+		return one(action, "approval", "info", platform+" permission requested", fields)
 	case "permission.replied", "permission.updated", "permission.v2.replied":
 		properties := opencodeProperties(input)
-		decision := opencodeDecision(input)
+		decision := strings.TrimSpace(opencodeDecision(input))
 		if decision == "" {
-			decision = "unknown"
+			decision = asymptoteobserve.ApprovalDecisionUnknown
 		}
-		fields["approval"] = map[string]interface{}{"required": true, "decision": decision}
+		action := setApproval(fields, decision, "")
 		if tool := opencodeToolName(input); tool != "" {
 			fields["tool"] = map[string]interface{}{"name": tool}
 		}
 		mergeMap(fields, opencodePermissionCorrelation(properties))
-		action := opencodeApprovalAction(decision)
 		return one(action, "approval", "info", platform+" permission "+decision, fields)
 	default:
 		return nil
-	}
-}
-
-func supportedOpenCodeEventTypes() []string {
-	return []string{
-		"chat.message",
-		"command.execute.before",
-		"command.executed",
-		"message.part.delta",
-		"message.part.updated",
-		"message.updated",
-		"permission.asked",
-		"permission.replied",
-		"permission.updated",
-		"permission.v2.asked",
-		"permission.v2.replied",
-		"session.created",
-		"session.deleted",
-		"session.diff",
-		"session.error",
-		"session.idle",
-		"session.status",
-		"tool.execute.after",
-		"tool.execute.before",
 	}
 }
 
@@ -206,8 +166,7 @@ func opencodeBaseFields(input map[string]interface{}, sessionID string) map[stri
 }
 
 func opencodeBaseFieldsFor(input map[string]interface{}, sessionID, platform string) map[string]interface{} {
-	fields := sessionFields(sessionID, input)
-	applyWorkspaceFields(fields, input, "")
+	fields := sessionFieldsForPlatform(sessionID, input, platform)
 	fields["raw"] = map[string]interface{}{platform: input}
 	if model := opencodeModel(input); model != "" {
 		fields["model"] = model
@@ -263,7 +222,7 @@ func opencodeModel(input map[string]interface{}) string {
 	name := getFirstStr(model, "modelID", "model_id")
 	if name == "" {
 		nested := firstMap(model, "model")
-		provider = firstNonEmpty(provider, getFirstStr(nested, "providerID", "provider_id", "provider"))
+		provider = asymptoteobserve.FirstNonEmpty(provider, getFirstStr(nested, "providerID", "provider_id", "provider"))
 		name = getFirstStr(nested, "modelID", "model_id", "id", "name")
 	}
 	if provider != "" && name != "" {
@@ -277,7 +236,6 @@ func opencodeToolFields(input map[string]interface{}, completed bool) map[string
 	toolInput := firstMap(input, "tool_input", "toolInput")
 	toolResponse := firstMap(input, "tool_response", "toolResponse")
 	fields := toolFieldsWithResponse(toolName, toolInput, toolResponse)
-	callID := toolCallIDFromEnvelope(input)
 	call := map[string]interface{}{}
 	if len(toolInput) > 0 {
 		call["arguments"] = toolInput
@@ -289,9 +247,6 @@ func opencodeToolFields(input map[string]interface{}, completed bool) map[string
 			call["result"] = toolResponse
 		}
 	}
-	if callID != "" {
-		call["id"] = callID
-	}
 	genAI := map[string]interface{}{
 		"operation": map[string]interface{}{"name": "execute_tool"},
 		"tool": map[string]interface{}{
@@ -300,6 +255,7 @@ func opencodeToolFields(input map[string]interface{}, completed bool) map[string
 		},
 	}
 	fields["gen_ai"] = genAI
+	applyToolCallID(fields, input, "opencode")
 	if duration, ok := firstToolIntAcross([]map[string]interface{}{input}, "duration_ms", "durationMs"); ok {
 		fields["tool"] = mergeNested(fields["tool"], map[string]interface{}{"duration_ms": duration})
 	}
@@ -469,7 +425,7 @@ func opencodeAssistantFields(info map[string]interface{}) map[string]interface{}
 		fields["gen_ai"] = genAI
 	}
 	if errInfo := firstMap(info, "error"); len(errInfo) > 0 {
-		fields["error"] = map[string]interface{}{"type": firstNonEmpty(getFirstStr(errInfo, "name", "type"), "assistant_error")}
+		fields["error"] = map[string]interface{}{"type": asymptoteobserve.FirstNonEmpty(getFirstStr(errInfo, "name", "type"), "assistant_error")}
 	}
 	return fields
 }
@@ -587,9 +543,9 @@ func opencodePartEventsFor(base map[string]interface{}, part map[string]interfac
 		}
 		toolPayload := map[string]interface{}{
 			"type":          "tool.execute.after",
-			"session_id":    getFirstStr(part, "sessionID", "session_id"),
+			"session_id":    getFirstID(part, "sessionID", "session_id"),
 			"tool_name":     getFirstStr(part, "tool"),
-			"call_id":       getFirstStr(part, "callID", "call_id"),
+			"call_id":       getFirstID(part, "callID", "call_id"),
 			"tool_input":    toolInput,
 			"tool_response": response,
 		}
@@ -685,7 +641,7 @@ func opencodeFileMutationEventsFor(input map[string]interface{}, base map[string
 			continue
 		}
 		path := getFirstStr(mutation, "path", "file", "filePath", "file_path")
-		operation := firstNonEmpty(getFirstStr(mutation, "operation"), "modify")
+		operation := asymptoteobserve.FirstNonEmpty(getFirstStr(mutation, "operation"), "modify")
 		if path == "" {
 			continue
 		}
@@ -704,20 +660,9 @@ func opencodeFileMutationEventsFor(input map[string]interface{}, base map[string
 	return events
 }
 
-func opencodeApprovalAction(decision string) string {
-	switch strings.ToLower(strings.TrimSpace(decision)) {
-	case "once", "always", "accepted", "accept", "allow", "allowed", "approve", "approved":
-		return "approval.allowed"
-	case "reject", "rejected", "deny", "denied", "timeout":
-		return "approval.denied"
-	default:
-		return "approval.requested"
-	}
-}
-
 func opencodePermissionCorrelation(properties map[string]interface{}) map[string]interface{} {
 	toolRef := firstMap(properties, "tool")
-	callID := getFirstStr(toolRef, "callID", "call_id")
+	callID := getFirstID(toolRef, "callID", "call_id")
 	if callID == "" {
 		return nil
 	}

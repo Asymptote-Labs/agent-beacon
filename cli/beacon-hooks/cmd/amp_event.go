@@ -8,7 +8,6 @@ import (
 	"github.com/spf13/cobra"
 
 	hookdiff "github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/diff"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/logging"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
@@ -41,23 +40,7 @@ func init() {
 // and replies {"recorded": n}: a hook that fails must not fail the run it observes, and the plugin
 // never acts on the reply.
 func runAmpEvent(cmd *cobra.Command, args []string) {
-	input, err := readStdinJSON()
-	if err != nil {
-		outputJSON(map[string]interface{}{"recorded": 0})
-		return
-	}
-	sessionID := resolveSessionID(input, ampPlatform)
-	logger := newHookLogger("amp-event", ampPlatform, sessionID)
-	recorded := 0
-	for _, event := range ampEndpointEvents(input, sessionID) {
-		if event.action == "" {
-			continue
-		}
-		if logger.EndpointEvent(event.action, event.category, event.severity, event.message, event.fields) == nil && logging.EndpointLogConfigured() {
-			recorded++
-		}
-	}
-	outputJSON(map[string]interface{}{"recorded": recorded})
+	outputJSON(map[string]interface{}{"recorded": recordRuntimeEnvelope(ampPlatform, ampEndpointEvents)})
 }
 
 // supportedAmpEventTypes is every Amp plugin event this mapper handles. These strings are the
@@ -88,7 +71,7 @@ func ampEndpointEvents(input map[string]interface{}, sessionID string) []normali
 			return nil
 		}
 		setPromptFields(fields, prompt)
-		applyPromptID(fields, input)
+		applyPromptID(fields, input, ampPlatform)
 		if workflow := getFirstStr(input, "changesWorkflow"); workflow != "" {
 			// Ship and Push to Branch start a turn with a prompt the client wrote, not the operator.
 			fields["raw"] = mergeNested(fields["raw"], map[string]interface{}{"amp_changes_workflow": workflow})
@@ -106,7 +89,7 @@ func ampEndpointEvents(input map[string]interface{}, sessionID string) []normali
 		name := getFirstStr(input, "tool")
 		toolInput := firstMap(input, "input")
 		mergeMap(fields, toolFieldsWithResponse(name, toolInput, nil))
-		applyToolCallID(fields, input)
+		applyToolCallID(fields, input, ampPlatform)
 		return ampOne("tool.invoked", "tool", "info", "tool invoked", fields)
 
 	case "tool.result":
@@ -132,7 +115,7 @@ func ampBaseFields(input map[string]interface{}, sessionID string) map[string]in
 		raw = map[string]interface{}{"type": "agent.end", "status": input["status"], "promptId": input["promptId"]}
 	}
 	fields["raw"] = map[string]interface{}{ampPlatform: raw}
-	applyPromptID(fields, input)
+	applyPromptID(fields, input, ampPlatform)
 	return fields
 }
 
@@ -203,7 +186,7 @@ func ampToolResultEvents(input, fields map[string]interface{}) []normalizedEvent
 	output := input["output"]
 	response := ampToolResponse(output)
 	mergeMap(fields, toolFieldsWithResponse(name, toolInput, response))
-	applyToolCallID(fields, input)
+	applyToolCallID(fields, input, ampPlatform)
 	kind, _ := ampToolKindFor(name)
 
 	if kind == ampKindShell {

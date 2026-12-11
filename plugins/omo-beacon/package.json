@@ -5,8 +5,8 @@
   "description": "Beacon endpoint telemetry extension for Senpi (the standalone edition of oh-my-openagent)",
   "type": "module",
   "scripts": {
-    "check": "bun ../shared/sync-safe-clone.ts --check src/beacon.ts && bun build --no-bundle src/beacon.ts >/dev/null && cmp src/beacon.ts ../../cli/beacon/internal/endpoint/hooks/assets/omo/beacon.ts",
-    "sync": "bun ../shared/sync-safe-clone.ts src/beacon.ts && cp src/beacon.ts ../../cli/beacon/internal/endpoint/hooks/assets/omo/beacon.ts",
+    "check": "bun ../shared/sync-shared.ts --check src/beacon.ts && bun build --no-bundle src/beacon.ts >/dev/null && cmp src/beacon.ts ../../cli/beacon/internal/endpoint/hooks/assets/omo/beacon.ts",
+    "sync": "bun ../shared/sync-shared.ts src/beacon.ts && cp src/beacon.ts ../../cli/beacon/internal/endpoint/hooks/assets/omo/beacon.ts",
     "test": "bun test src/beacon.test.ts"
   },
   "exports": {

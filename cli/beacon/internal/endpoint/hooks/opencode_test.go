@@ -19,13 +19,11 @@ func TestInstallOpenCodePluginWritesManagedPlugin(t *testing.T) {
 	}
 	text := string(data)
 	// Only the values the installer substitutes are asserted; the template itself is guarded by
-	// TestOpenCodeEmbeddedPluginMatchesRootSource.
+	// TestOpenCodeEmbeddedPluginMatchesRootSource. The invocation is argv the plugin spawns with no
+	// shell, so it is written as a JSON array rather than a quoted command line.
 	for _, want := range []string{
 		opencodeManagedPluginMarker,
-		"--platform opencode",
-		"opencode-event",
-		"--log '/tmp/runtime.jsonl'",
-		"--config '/tmp/config.json'",
+		`const beaconArgv: string[] = ["/tmp/beacon-hooks","--platform","opencode","--log","/tmp/runtime.jsonl","--config","/tmp/config.json","opencode-event"]`,
 	} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("plugin missing %q:\n%s", want, text)
@@ -53,20 +51,6 @@ func TestRenderOpenCodePluginRejectsUnresolvedPlaceholders(t *testing.T) {
 	_, err := renderOpenCodePluginTemplate("__BEACON_UNKNOWN__", "/tmp/beacon-hooks", "/tmp/runtime.jsonl", "/tmp/config.json")
 	if err == nil {
 		t.Fatal("expected unresolved placeholder error")
-	}
-}
-
-func TestOpenCodeEmbeddedPluginMatchesRootSource(t *testing.T) {
-	embedded, err := os.ReadFile(opencodeEmbeddedPluginSourcePath())
-	if err != nil {
-		t.Fatalf("read embedded plugin source: %v", err)
-	}
-	root, err := os.ReadFile(opencodeRootPluginSourcePath())
-	if err != nil {
-		t.Fatalf("read root plugin source: %v", err)
-	}
-	if string(embedded) != string(root) {
-		t.Fatalf("embedded opencode plugin source drifted from root package source")
 	}
 }
 

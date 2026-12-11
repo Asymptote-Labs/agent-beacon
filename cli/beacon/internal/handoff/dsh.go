@@ -3,6 +3,7 @@ package handoff
 import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/dshsession"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 )
 
 // DeepSeek Harness keeps one directory per session under $DSH_HOME/sessions, holding a record
@@ -37,7 +38,7 @@ func (s *dshSource) List() ([]Session, error) {
 			UpdatedAt:  unixMS(ref.ModTimeUnixMS),
 		}
 		if meta := ref.Meta; meta != nil {
-			session.Title = oneLine(firstNonEmpty(meta.Title, meta.FirstPrompt))
+			session.Title = oneLine(asymptoteobserve.FirstNonBlank(meta.Title, meta.FirstPrompt))
 			session.Directory = meta.CWD
 			// A fork names its parent session too, but is a session of its own; only a session DSH
 			// spawned for delegated work is a subagent.

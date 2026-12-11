@@ -314,7 +314,7 @@ func TestQwenStopContextIsNormalizedIntoContextNotUsage(t *testing.T) {
 	logPath := setupQwenHook(t)
 
 	input := readHookFixture(t, "qwen", "stop.json")
-	sessionID, _ := resolveSessionIDWithTranscript(input, platformFlag)
+	sessionID := resolveSessionID(input, platformFlag)
 	if sessionID == "" {
 		t.Fatal("stop fixture has no session id; the mapping under test would not run")
 	}

@@ -5,7 +5,7 @@ description: "How Beacon collects, normalizes, stores, correlates, and detects a
 
 ## Overview
 
-Beacon is the open-source telemetry layer for AI agents wherever they run: on laptops, in the browser, inside application code, in [CI](/concepts/core-concepts#ci-telemetry), in [provider-managed cloud sandboxes](/concepts/core-concepts#cloud-agent-telemetry), and at the [LLM gateways](/runtimes/llm-gateway) that carry agents' model traffic. Each surface reports activity differently, so Beacon extends OpenTelemetry where a runtime emits it and instruments custom hooks, plugins, and adapters where it does not, then normalizes what it captures into a single [event model](/telemetry-schema/event-schema).
+Beacon is the open-source telemetry layer for AI agents wherever they run: on laptops, in the browser, in AI apps that offer no telemetry of their own, inside application code, in [CI](/concepts/core-concepts#ci-telemetry), in [provider-managed cloud sandboxes](/concepts/core-concepts#cloud-agent-telemetry), and at the [LLM gateways](/runtimes/llm-gateway) that carry agents' model traffic. Each surface reports activity differently, so Beacon extends OpenTelemetry where a runtime emits it, instruments custom hooks, plugins, and adapters where it does not, and reads an app's own traffic through a local network proxy where the app offers nothing, then normalizes what it captures into a single [event model](/telemetry-schema/event-schema).
 
 <img src="/images/beacon-architecture.png" alt="Beacon architecture. Seven source surfaces (local agents, browser, agents in code, CI pipelines, cloud agents, LLM gateways, and third-party AI SaaS) feed a Beacon layer that collects, normalizes, stores, correlates, and detects. The resulting unified AI telemetry flows to observability, SIEM, search, data platform, object storage, and security platform destinations." />
 
@@ -25,6 +25,7 @@ The endpoint architecture is local-first. Collection, normalization, storage, co
 | --- | --- | --- |
 | [Local agents](#local-agents) | Native hooks, managed plugins and extensions, local [OTLP](/concepts/core-concepts#otlp), or a poll of the runtime's own session store | Persistent local [runtime JSONL log](/concepts/core-concepts#runtime-jsonl-log) |
 | [Browser](#browser) | Optional MV3 extension for Chromium browsers and beta Firefox, posting OTLP to the local collector | Persistent local runtime JSONL log |
+| [AI apps](#ai-apps) | `beacon-netd`, a local network proxy that reads each chosen app's conversations from its own traffic | Persistent local runtime JSONL log, marked `harness.collection_method: proxy` |
 | [Agents in code](#agents-in-code) | [Observe SDK](/concepts/core-concepts#observe-sdk) instrumentation exporting OpenTelemetry spans | Customer-managed OTLP collector or hosted Observe |
 | [CI pipelines](#ci-pipelines) | Temporary collector wrapped around the job | Completed `runtime.jsonl` as a build artifact or upload |
 | [Cloud agents](#cloud-agents) | Sandbox hooks running `beacon-hooks` inside the provider environment | `/tmp/beacon/runtime.jsonl`, uploaded per run to customer-managed storage |
@@ -39,6 +40,10 @@ The endpoint package installs the CLI, runs the [local collector](/concepts/core
 ### Browser
 
 Chat activity on supported sites is collected by an optional MV3 extension for Chromium browsers and beta Firefox. It reads the page's chat stream and posts OTLP logs to the local collector on `127.0.0.1:4318`. It writes no files and contacts no remote endpoint. Coverage is deliberately narrow: only the supported chat origins, never general browsing. See [Browser Extension](/runtimes/browser-extension).
+
+### AI apps
+
+AI apps such as the Claude and ChatGPT desktop apps, Granola, and AI chat sites offer no hooks, plugins or telemetry. On macOS and Windows, [`beacon-netd`](/runtimes/network-proxy), Beacon's network proxy, records them from the connection each app already makes to its vendor. The machine's proxy auto-configuration sends only the chosen apps' hosts to it, and every other site connects directly. It decrypts that traffic with a certificate authority created on the machine and limited to those apps' domains, relays it unchanged, and writes prompt, reasoning, tool and reply events, attributed to the account and app the operating system names for each connection. It is off until an administrator turns it on, and each newly supported app needs only an adapter. Beacon does not sign in to these apps' accounts or read their audit logs: it reads their traffic on the machines where it is turned on. See [Network proxy](/runtimes/network-proxy).
 
 ### Agents in code
 
@@ -57,10 +62,6 @@ Provider-managed cloud agents run `beacon-hooks` inside the sandbox, write `/tmp
 Teams that route agents' model traffic through an LLM gateway can record it there, with nothing installed on developer machines. `beacon-gateway` attaches to the gateway's hook (the LiteLLM and Portkey guardrail callouts, or the Envoy `ext_proc` filter used by Envoy, Envoy Gateway, and Istio), decodes Anthropic Messages, OpenAI Chat Completions, and OpenAI Responses calls, and writes events in the same schema with `harness.collection_method: gateway`. Its `endpoint` is the gateway host and its `user` is the identity the gateway resolved.
 
 A gateway sees the conversation as the model receives it: system prompt, tool catalog, user turns and tool results on the way in, and the model's text, token counts, and tool calls on the way out. It sees a tool call before the harness acts on it, so a rule can judge a read or a command before it happens. It does not see the agent's own lifecycle (approvals, hooks, files written without a tool call), so gateway events complement endpoint collection rather than replace it. See [LLM Gateways](/runtimes/llm-gateway).
-
-<Note>
-  Third-party AI SaaS appears on the diagram as a source category. The open-source build ships no collection path for it today: Beacon does not authenticate to SaaS accounts or read their audit logs. See [Scope boundaries](#scope-boundaries).
-</Note>
 
 ## The Beacon pipeline
 
@@ -145,7 +146,7 @@ See [SIEM forwarding](/log-forwarding) for destination-specific setup.
 
 ## End-to-end flow
 
-1. A supported runtime emits activity through hooks, a plugin, OTLP, a session store, or the SDK, or its model calls pass through an LLM gateway.
+1. A supported runtime emits activity through hooks, a plugin, OTLP, a session store, or the SDK, its model calls pass through an LLM gateway, or an AI app's traffic passes through the network proxy.
 2. Beacon receives the signal locally and attaches endpoint and harness context.
 3. Beacon normalizes surface-specific payloads into the endpoint event schema.
 4. Beacon writes the event to the active `runtime.jsonl` file.
@@ -153,7 +154,7 @@ See [SIEM forwarding](/log-forwarding) for destination-specific setup.
 
 ## Scope boundaries
 
-Beacon collects agent runtime telemetry and local endpoint configuration context. It does not do kernel or process monitoring, shell history collection, cloud audit ingestion, general browser or SaaS activity monitoring outside the supported chat surfaces, or credential-use attribution. See [Data flow and threat model](/security/data-flow-threat-model).
+Beacon collects agent runtime telemetry and local endpoint configuration context. It does not do kernel or process monitoring, shell history collection, cloud audit ingestion, general browser or SaaS activity monitoring outside the supported chat sites and AI apps, or credential-use attribution. See [Data flow and threat model](/security/data-flow-threat-model).
 
 ## Related
 

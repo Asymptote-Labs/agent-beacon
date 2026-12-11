@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
 	"io"
 	"net/http"
 	"os"
@@ -366,7 +367,7 @@ func explainEnterpriseRefusal(dashboard string, err error) error {
 		return fmt.Errorf("%s did not accept this machine's device key (revoked or expired?). Reconnect with:\n  %s",
 			dashboard, privilegedCommand(selfupdate.SystemBeaconPath(), "endpoint connect --system --dashboard-url "+dashboard))
 	case http.StatusForbidden, http.StatusNotFound:
-		return fmt.Errorf("%s refused: %s", dashboard, firstNonEmpty(refused.Detail, "policy enforcement is not available for this organization"))
+		return fmt.Errorf("%s refused: %s", dashboard, asymptoteobserve.FirstNonEmpty(refused.Detail, "policy enforcement is not available for this organization"))
 	default:
 		return fmt.Errorf("%s could not provide the enterprise edition: %v", dashboard, refused)
 	}

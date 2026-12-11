@@ -36,8 +36,8 @@ func TestMappedEventsCarryTheirPromptsID(t *testing.T) {
 		"session.started=",
 		"prompt.submitted=p-1",
 		"tool.invoked=p-1",
-		"agent.message=p-1",
 		"token.usage=p-1",
+		"agent.message=p-1",
 		"command.executed=p-1",
 		"prompt.submitted=p-2",
 	}
@@ -67,5 +67,58 @@ func TestIncrementalMapKeepsThePromptFromBeforeTheCursor(t *testing.T) {
 		if item.Event.Prompt == nil || item.Event.Prompt.ID != "p-1" {
 			t.Fatalf("%s prompt = %#v, want p-1", item.Event.Event.Action, item.Event.Prompt)
 		}
+	}
+}
+
+// A message the user queues while a turn runs keeps the turn's promptId, and is told apart by its
+// record uuid, the message.uuid its OTLP user_prompt carries; the prompt's first message carries
+// none, so every path names it by the prompt id alone. A sync resumed past the first message still
+// knows a later one is queued.
+func TestAQueuedMessageIsNamedByItsRecordUUID(t *testing.T) {
+	ref := SessionRef{ID: "sess-1", Path: "/tmp/sess-1.jsonl", ProjectPath: "/tmp/repo"}
+	records := decodeFixture(t, []string{
+		withPromptID(userLine("sess-1", "u1", "add a health endpoint"), "p-1"),
+		assistantLine("sess-1", "a1"),
+		withPromptID(userLine("sess-1", "u2", "and test it"), "p-1"),
+		withPromptID(userLine("sess-1", "u3", "now document it"), "p-2"),
+	})
+	for _, minLine := range []int{0, 2} {
+		var got []string
+		for _, item := range MapSession(ref, records, MapOptions{MinLine: minLine, SkipSessionStarted: true}) {
+			if item.Event.Event.Action == "prompt.submitted" {
+				got = append(got, item.Event.Prompt.ID+"/"+item.Event.Prompt.MessageID)
+			}
+		}
+		want := []string{"p-1/", "p-1/u2", "p-2/"}
+		if minLine > 0 {
+			want = want[1:]
+		}
+		if strings.Join(got, ",") != strings.Join(want, ",") {
+			t.Fatalf("from line %d: prompts = %v, want %v", minLine, got, want)
+		}
+	}
+}
+
+// Claude Code writes user records of its own inside a turn: the marker an interrupt leaves, and the
+// summary a compacted conversation continues from. Neither is a prompt or a queued message, and a
+// message the user queues after them is still the turn's first queued one.
+func TestClaudesOwnUserRecordsAreNotPrompts(t *testing.T) {
+	ref := SessionRef{ID: "sess-1", Path: "/tmp/sess-1.jsonl", ProjectPath: "/tmp/repo"}
+	compacted := strings.Replace(userLine("sess-1", "c1", "This session is being continued from a previous conversation."), `"type":"user"`, `"type":"user","isCompactSummary":true`, 1)
+	records := decodeFixture(t, []string{
+		withPromptID(userLine("sess-1", "u1", "add a health endpoint"), "p-1"),
+		assistantLine("sess-1", "a1"),
+		withPromptID(userLine("sess-1", "i1", "[Request interrupted by user for tool use]"), "p-1"),
+		withPromptID(compacted, "p-1"),
+		withPromptID(userLine("sess-1", "u2", "and test it"), "p-1"),
+	})
+	var got []string
+	for _, item := range MapSession(ref, records, MapOptions{SkipSessionStarted: true}) {
+		if item.Event.Event.Action == "prompt.submitted" {
+			got = append(got, item.Event.Prompt.ID+"/"+item.Event.Prompt.MessageID)
+		}
+	}
+	if want := []string{"p-1/", "p-1/u2"}; strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("prompts = %v, want the typed prompt and the queued message only", got)
 	}
 }

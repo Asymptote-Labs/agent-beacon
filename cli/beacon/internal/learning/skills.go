@@ -50,7 +50,7 @@ func RenderSkill(candidate asymptoteobserve.LearningCandidateV1, memory asymptot
 
 func InstallSkill(projectPath string, candidate asymptoteobserve.LearningCandidateV1, memory asymptoteobserve.LearningMemoryV1, force bool) (SkillInstallResult, error) {
 	if strings.TrimSpace(projectPath) == "" {
-		projectPath = firstNonEmpty(memory.Project.Path, candidate.Project.Path)
+		projectPath = asymptoteobserve.FirstNonEmpty(memory.Project.Path, candidate.Project.Path)
 	}
 	if strings.TrimSpace(projectPath) == "" {
 		return SkillInstallResult{}, fmt.Errorf("project path is required to install a skill")
@@ -182,7 +182,7 @@ func ListInstalledSkills(store *Store, projectPath string) ([]InstalledSkill, er
 			skill.Status = SkillStatusRetired
 			skill.RetiredReason = memory.RetiredReason
 		default:
-			skill.CandidateID = firstNonEmpty(candidateID, memory.CandidateID)
+			skill.CandidateID = asymptoteobserve.FirstNonEmpty(candidateID, memory.CandidateID)
 			// The renderer reads only the candidate's ID, so a candidate missing from the
 			// store still renders the same file.
 			candidate, found, err := store.GetCandidate(skill.CandidateID)
