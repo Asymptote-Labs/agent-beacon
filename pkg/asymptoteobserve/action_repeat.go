@@ -157,6 +157,10 @@ func repeatsTail(tail []byte, event Event) bool {
 // trade.
 func markRepeat(line []byte) ([]byte, bool) {
 	body := bytes.TrimRight(line, "\n")
+	// The mark only lengthens a line, so one already past the limit can never be written marked.
+	if len(body) > DefaultMaxEventBytes {
+		return nil, false
+	}
 	_, start, end, ok := objectMember(body, "event")
 	if !ok || body[start] != '{' {
 		return nil, false
@@ -185,8 +189,7 @@ func markRepeat(line []byte) ([]byte, bool) {
 	}
 	marked = append(marked, `"repeat":true}`...)
 	splice := func(block []byte) []byte {
-		out := make([]byte, 0, len(body)+len(block)-len(rest)+64)
-		out = append(out, body[:start]...)
+		out := append([]byte(nil), body[:start]...)
 		out = append(out, block...)
 		return append(out, body[end:]...)
 	}
