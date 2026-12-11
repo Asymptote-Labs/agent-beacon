@@ -22,6 +22,8 @@ beacon git pr-summary [<base>..<head>] [flags]
 
 A link names a session by its harness and session id, for example `beacon:claude_code/0f8e2c1a-…`. The note carries identifiers only, never prompts, output, or diffs: notes can be shared with a remote, and the session's content stays in the local runtime log. `beacon handoff export <session-id>` reads a linked session back.
 
+To read these links back the other way — the agent session and prompt behind each line of a file — use [`beacon blame`](#beacon-blame).
+
 ## How sessions are matched to a commit
 
 Beacon already records every file a supported runtime writes, so matching a commit to its sessions is a read of the local runtime log. No state file is kept and nothing touches the network.
@@ -259,6 +261,53 @@ Quoted text such as `echo "go test ./..."` therefore does not count as a verific
 
 See [Comment a PR summary from GitHub Actions](/sharing/github-actions-pr-summary) for a workflow
 that fetches shared notes and updates a pull request comment.
+
+## `beacon blame`
+
+`beacon blame` answers "why is this line like this?" for agent-written code: for each line of a file it shows the git commit that wrote it, the agent session that produced it, and the prompt it was answering. It is a top-level command (`beacon blame`, not `beacon git blame`) that reads the links [`beacon git link`](#beacon-git-link) wrote.
+
+```bash title="Command syntax"
+beacon blame <file>[:<line>[-<line>]] [flags]
+```
+
+```bash
+beacon blame internal/tokens/cost.go:120-128
+```
+
+```text title="Example output"
+a1b2c3d4e5f6  2026-11-02  claude_code  "make cache writes price at the 1h rate when…"   → https://beacon.sh/s/k3x7q9m2
+a1b2c3d4e5f6  2026-11-02  claude_code  (same session)
+9f8e7d6c5b4a  2026-10-14  (no agent session linked)
+```
+
+Each row is a line: its commit, the commit's date, and the session behind it — the harness, the first line of the prompt that opened the turn, and the session's [share URL](#share-urls-in-notes) when the note carries one. A run of lines from the same session and turn shows `(same session)` after the first. A line whose commit has no Beacon note shows `(no agent session linked)`, and a line not yet committed shows `(uncommitted)`. Blaming the whole file needs no range.
+
+### How a line is attributed
+
+1. `git blame --porcelain` resolves the commit behind each line, exactly as `git blame` does (so a rebased or merged line resolves to the commit that introduced it; links survive rebase through `notes.rewriteRef`).
+2. The commit's note names every session linked to it, read from your local links and the teammates' links `beacon git notes` unions in.
+3. When a commit links several sessions, blame keeps those the runtime log shows wrote **this** file (the same evidence [`beacon git link`](#how-sessions-are-matched-to-a-commit) uses), and prefers, among them, the session whose recorded diff added the line's own text, then the most recent such write. When no linked session has local evidence for the file — a teammate's link, or evidence that has rotated out of the log — blame lists every linked session instead of guessing.
+4. The prompt is the turn that write belonged to: the submitted prompt with the write's `prompt.id`, or else the nearest preceding prompt in the session.
+
+### `--show`
+
+`--show <line>` prints the full turn behind one line instead of the table: the commit, the whole prompt, and — read from the local trace exactly as [`beacon endpoint traces show`](/cli/endpoint-traces) reads it, scoped to that turn — the agent's reply and the commands it ran.
+
+```bash
+beacon blame internal/tokens/cost.go --show 124
+```
+
+A session that is only a teammate's link, with no events in the local log, shows its harness, id and share URL alone; there is nothing local to expand.
+
+Nothing in `beacon blame` touches the network. A session's share URL is printed from the note, never fetched.
+
+| Flag | Description |
+|------|-------------|
+| `--show <line>` | Print the full prompt, reply and commands for the turn behind this line |
+| `--rev <revision>` | Blame the file as of a revision, rather than the working tree |
+| `--log-path <path>` | Runtime JSONL log to read sessions and prompts from (default the local runtime log) |
+| `-C`, `--cwd <dir>` | Repository to operate on |
+| `--json` | Print every line with its commit, session, prompt id, prompt text and share URL as JSON |
 
 ## Runtime log events
 
