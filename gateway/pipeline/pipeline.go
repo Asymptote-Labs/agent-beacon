@@ -366,7 +366,7 @@ func (p *Pipeline) run(ctx context.Context, c *gateway.Call) gateway.Verdict {
 			retries := named && !c.Request.Stateful()
 			in := deltaInput{
 				store: p.cfg.Store, seen: p.seen, chains: p.chains, scope: callScope(&c.Client), session: t.SessionID,
-				ttl: p.cfg.SeenTTL, retries: retries, protocol: c.Protocol,
+				ttl: p.cfg.SeenTTL, retries: retries, protocol: c.Protocol, replyUnseen: c.ReplyUnseen,
 			}
 			var err error
 			if t.New, t.claims, err = requestDelta(ctx, &in, c.Request); err != nil {
@@ -388,6 +388,10 @@ func (p *Pipeline) run(ctx context.Context, c *gateway.Call) gateway.Verdict {
 			p.countHistory(&t.New)
 		case gateway.PhaseResponse:
 			t.New = Delta{Output: c.Response}
+			var err error
+			if t.claims, err = p.markReply(ctx, c); err != nil {
+				errs = append(errs, err)
+			}
 		}
 		for _, a := range p.cfg.Analyzers {
 			rep, err := a.Analyze(ctx, t)
@@ -438,6 +442,34 @@ func (p *Pipeline) run(ctx context.Context, c *gateway.Call) gateway.Verdict {
 	}
 	p.out.emit(append(recs, report...)...)
 	return v
+}
+
+// markReply marks, in the caller's scope, each text and tool call of the call's reply as said by
+// the model (appendReplyEntries), so a later request resending the reply as a model turn is
+// taken as the model's, and one resending what no reply said is recorded as a turn the client
+// wrote. The marks are claimed with the reply's records: a reply whose records are dropped is
+// recorded, as client-sent, when a request resends it. A reply resent before this ran (a client
+// faster than the reply's analysis) is recorded that way too: twice rather than never.
+func (p *Pipeline) markReply(ctx context.Context, c *gateway.Call) (*claims, error) {
+	r := c.Response
+	if r == nil {
+		return nil, nil
+	}
+	entries := appendReplyEntries(nil, callScope(&c.Client), p.cfg.SeenTTL, r.Parts)
+	if len(entries) == 0 {
+		return nil, nil
+	}
+	added, err := p.cfg.Store.Add(ctx, entries...)
+	if err != nil {
+		return nil, fmt.Errorf("store: %w", err)
+	}
+	cl := &claims{store: p.cfg.Store, seen: p.seen, chains: p.chains}
+	for i, ok := range added {
+		if ok {
+			cl.keys = append(cl.keys, entries[i].Key)
+		}
+	}
+	return cl, nil
 }
 
 // decode fills the call's Request or Response from its Body when the adapter left decoding to

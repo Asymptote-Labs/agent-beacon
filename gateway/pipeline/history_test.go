@@ -33,6 +33,19 @@ func delta(t *testing.T, in *deltaInput, body string) (Delta, *claims) {
 	return d, cl
 }
 
+// replied marks texts as replies the model sent in in's scope, as recording a reply does
+// (Pipeline.markReply).
+func replied(t *testing.T, in *deltaInput, texts ...string) {
+	t.Helper()
+	parts := make([]llm.Part, 0, len(texts))
+	for _, x := range texts {
+		parts = append(parts, llm.Part{Kind: llm.PartText, Text: x})
+	}
+	if _, err := in.store.Add(context.Background(), appendReplyEntries(nil, in.scope, in.ttl, parts)...); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // honest renders the request of call k (from 1) of a conversation whose last turn carries a
 // cache_control marker, which the next request moves on, as Claude Code's does; with
 // markAssistant, its last assistant turn carries one too, as Claude Code's does with telemetry on.
@@ -65,6 +78,7 @@ func TestHistoryChainSteadyState(t *testing.T) {
 		in := newDeltaInput(store.NewMemory(1<<16), noScope)
 		for k := 1; k <= 30; k++ {
 			d, _ := delta(t, in, honest(k, markAssistant))
+			replied(t, in, fmt.Sprintf("turn %d", 2*k-1))
 			if len(d.History) != 0 || d.HistoryAssistant != 0 {
 				t.Fatalf("assistant marked %t, call %d: history %d, model turns %d", markAssistant, k, len(d.History), d.HistoryAssistant)
 			}
@@ -229,6 +243,7 @@ func undecodable(t *testing.T, body string) *llm.Request {
 func TestUndecodableHistoryReportedOnce(t *testing.T) {
 	in := newDeltaInput(store.NewMemory(1<<16), "a")
 	ctx := context.Background()
+	replied(t, in, "turn 5", "turn 7")
 	first := withCatalog(honest(3, false))
 	d, cl, err := requestDelta(ctx, in, undecodable(t, first))
 	if err == nil || d.undecoded != 1 || d.undecodedErr == nil {

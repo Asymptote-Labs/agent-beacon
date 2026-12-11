@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"hash"
+	"slices"
 	"time"
 	"unsafe"
 
@@ -127,6 +128,10 @@ type deltaInput struct {
 	ttl      time.Duration
 	retries  bool
 	protocol llm.Protocol // the request's, to decode more of it (codec.Expand)
+	// replyUnseen reports that the adapter will not hand the pipeline this call's reply
+	// (gateway.Call.ReplyUnseen): the model turn that follows the request in the next one cannot
+	// be checked against a recorded reply (unseenEntry).
+	replyUnseen bool
 }
 
 // requestDelta computes what a request adds, and the marks it added that say so (claims, nil when
@@ -227,7 +232,9 @@ func requestDelta(ctx context.Context, in *deltaInput, r *llm.Request) (Delta, *
 						reports = append(reports, len(entries)+1)
 						entries = append(entries, judged, reported)
 					}
-				case m.Role != llm.RoleAssistant:
+				case m.Role == llm.RoleAssistant:
+					entries = appendReplyEntries(entries, in.scope, in.ttl, m.Parts)
+				default:
 					entries = append(entries, msgEntry(in.scope, in.ttl, m))
 				}
 			}
@@ -245,6 +252,13 @@ func requestDelta(ctx context.Context, in *deltaInput, r *llm.Request) (Delta, *
 		headsAt = len(entries)
 		for _, h := range hc.heads[:hc.n] {
 			entries = append(entries, store.Entry{Key: chainKey(h.stable), Value: seenValue, TTL: in.ttl})
+		}
+		if in.replyUnseen {
+			for _, h := range hc.heads[:hc.n] {
+				if h.at == len(r.Messages) {
+					entries = append(entries, unseenEntry(h.stable, in.ttl))
+				}
+			}
 		}
 	}
 	if len(entries) == 0 && region < 0 {
@@ -306,8 +320,24 @@ func requestDelta(ctx context.Context, in *deltaInput, r *llm.Request) (Delta, *
 		// what follows it the first time the scope judges it is taken as following unrecorded
 		// history, and after that as following any history the scope recorded, so the model
 		// turns after it are judged once, whether or not its report was written.
+		//
+		// A model turn after history the scope recorded is the model's only when replies the
+		// scope recorded said every text and call it holds (appendReplyEntries): replies are
+		// marked as they are recorded, so one no reply said is a turn the client wrote, after a
+		// "please continue" it sent before as surely as after a turn it never sent. Taken on
+		// trust, as it once was, a client that had once sent any user turn could follow it with
+		// any model text or call it liked, and nothing was recorded. The one exception is the run
+		// of model turns where an earlier request whose reply the gateway never saw ended
+		// (unseenEntry): nothing can check that run, so it is taken as the reply, as before.
 		after, k := !hc.found, region
 		judged, reported := false, false
+		type pick struct {
+			i int
+			// unmarked: a model turn after recorded history that no recorded reply said.
+			unmarked, firstRun bool
+		}
+		var picks []pick
+		firstRun := true
 		for i := hc.from; i < start; i++ {
 			m := &r.Messages[i]
 			switch {
@@ -321,18 +351,43 @@ func requestDelta(ctx context.Context, in *deltaInput, r *llm.Request) (Delta, *
 					d.undecoded++
 				}
 				after = judged
+				firstRun = false
 			case m.Role == llm.RoleAssistant:
-				if after {
-					d.HistoryAssistant++
-					d.History = append(d.History, *m)
+				n := replyParts(m.Parts)
+				unmarked := false
+				for j := k; j < k+n; j++ {
+					unmarked = unmarked || isNew(j)
+				}
+				k += n
+				if after || unmarked {
+					picks = append(picks, pick{i: i, unmarked: !after, firstRun: firstRun})
 				}
 			default:
 				after = isNew(k)
 				if after {
-					d.History = append(d.History, *m)
+					picks = append(picks, pick{i: i})
 				}
 				k++
+				firstRun = false
 			}
+		}
+		unseen := false
+		if hc.found && slices.ContainsFunc(picks, func(p pick) bool { return p.unmarked && p.firstRun }) {
+			vals, gerr := in.store.Get(ctx, unseenEntry(hc.fromStable, in.ttl).Key)
+			if gerr != nil {
+				errs = append(errs, fmt.Errorf("store: %w", gerr))
+			}
+			unseen = gerr == nil && vals[0] != nil
+		}
+		for _, p := range picks {
+			m := &r.Messages[p.i]
+			if p.unmarked && p.firstRun && unseen {
+				continue
+			}
+			if m.Role == llm.RoleAssistant {
+				d.HistoryAssistant++
+			}
+			d.History = append(d.History, *m)
 		}
 	}
 	if err == nil {

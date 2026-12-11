@@ -1466,15 +1466,28 @@ func TestRetryRecordedOnce(t *testing.T) {
 	  {"role":"user","content":[{"type":"tool_result","tool_use_id":"r1","content":"A"}]},
 	  {"role":"assistant","content":"Done."},
 	  {"role":"user","content":"continue"}]}`
+	// The model's replies, which the next turns resend: they are not the client's, so they are
+	// not recorded again from the requests.
+	replies := map[int]string{
+		1: `[{"type":"tool_use","id":"r1","name":"Read","input":{"file_path":"/a"}}]`,
+		4: `[{"type":"text","text":"Done."}]`,
+	}
+	requests := 0
 	for i, body := range []string{turn1, turn1, turn2, turn2, turn2, turn3, turn3} {
+		before := len(shared)
 		p.Handle(ctx, anthropic(fmt.Sprintf("c%d", i), gateway.PhaseRequest, "m", body))
+		requests += len(shared) - before
+		if content, ok := replies[i]; ok {
+			p.Handle(ctx, anthropic(fmt.Sprintf("c%d", i), gateway.PhaseResponse, "m", `{"id":"msg","type":"message","role":"assistant","model":"m","content":`+content+`}`))
+		}
 	}
 	p.Close()
-	if got := actions(s.events()); !slices.Equal(got, []string{"prompt.submitted", "file.read", "prompt.submitted"}) {
-		t.Errorf("recorded %v, want each turn's prompt or result once", got)
+	// The replies' events (the read the model asked for, its text) are recorded with them.
+	if got := actions(s.events()); !slices.Equal(got, []string{"prompt.submitted", "file.read", "file.read", "agent.message", "prompt.submitted"}) {
+		t.Errorf("recorded %v, want each turn's prompt or result once, and each reply's", got)
 	}
-	if len(shared) != 7 {
-		t.Errorf("analyzers were shown %d events, want every call's (7)", len(shared))
+	if requests != 7 {
+		t.Errorf("analyzers were shown %d events of the requests, want every call's (7)", requests)
 	}
 }
 
@@ -1494,9 +1507,15 @@ func TestHeaderlessRetryRecordedAgain(t *testing.T) {
 		return `{"model":"m","system":"You are a coding agent.","messages":[{"role":"user","content":"fix the tests"},` +
 			`{"role":"assistant","content":"` + reply + `"},{"role":"user","content":"` + ask + `"}]}`
 	}
-	send("a1", open)                                // conversation A opens
-	send("a1-retry", open)                          // and is retried
-	send("b1", open)                                // conversation B opens alike
+	reply := func(id, body, text string) {
+		p.Handle(ctx, &gateway.Call{Gateway: "test", ID: id, Phase: gateway.PhaseResponse, Protocol: llm.AnthropicMessages, Client: client, RequestBody: []byte(body),
+			Body: []byte(`{"id":"msg","type":"message","role":"assistant","model":"m","content":[{"type":"text","text":"` + text + `"}]}`)})
+	}
+	send("a1", open)       // conversation A opens
+	send("a1-retry", open) // and is retried
+	reply("a1-retry", open, "Two fail.")
+	send("b1", open) // conversation B opens alike
+	reply("b1", open, "All pass.")
 	send("a2", next("Two fail.", "fix the first"))  // A goes on
 	send("b2", next("All pass.", "write the docs")) // B goes on
 	p.Close()

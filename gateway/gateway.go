@@ -90,6 +90,11 @@ type Call struct {
 	// pipeline decodes Body without walking the array again; the split is checked against Body,
 	// not trusted, and one that does not match is ignored (codec.SkimSplitRequest).
 	BodyMessages [][]byte
+	// ReplyUnseen, on a request-phase call, reports that the adapter will not hand the Handler
+	// this call's reply (Portkey passes a streamed reply through unparsed). The pipeline checks a
+	// model turn a later request resends against the replies it recorded; the turn that follows
+	// this request cannot be checked, and is taken as the reply.
+	ReplyUnseen bool
 	// Release, when set, is called by the Handler once, when it will read nothing of Body or
 	// RequestBody again, which may be after Handle returns. An adapter that reads bodies into
 	// pooled buffers returns them here (ReadBody); nothing derived from a body refers to it.

@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"hash/maphash"
 	"math/bits"
 	"slices"
@@ -193,8 +194,9 @@ type historyCheck struct {
 	// from is where the history its scope recorded ends: the messages before it chained to a
 	// stored head (or none did, and it is 0).
 	from int
-	// found reports that a stored head matched.
-	found bool
+	// found reports that a stored head matched, and fromStable is its stable chain.
+	found      bool
+	fromStable stableChain
 	// viaMemo reports that the match came from this process's memo, not the store.
 	viaMemo bool
 	// heads are the chain heads to store, n of them: where this request ends and where its tail
@@ -265,6 +267,7 @@ func checkHistory(ctx context.Context, s store.Store, memo *chainMemo, scope str
 	for k := len(pos) - 1; k >= 0; k-- {
 		if v, ok := memo.get(pos[k].local, now); ok {
 			hc.from, hc.found, hc.viaMemo, pos[k].cached = pos[k].at, true, true, true
+			hc.fromStable = v
 			foldStable(msgs, hc.from, v, pos)
 			break
 		}
@@ -283,7 +286,7 @@ func checkHistory(ctx context.Context, s store.Store, memo *chainMemo, scope str
 		}
 		for k, val := range vals {
 			if val != nil {
-				hc.from, hc.found = pos[k].at, true
+				hc.from, hc.found, hc.fromStable = pos[k].at, true, pos[k].stable
 			}
 		}
 	}
@@ -386,4 +389,83 @@ func (c *claims) release() {
 			c.chains.forget(h)
 		}
 	})
+}
+
+// A model turn a request resends is checked against the replies its scope recorded. Each reply
+// marks, in its caller's scope, every text and tool call it holds (markReply), and a model turn in
+// a later request's history is the model's only when each of its texts and calls carries a mark
+// (requestDelta). A part is marked by what a client keeps of it when it resends the turn: a text
+// with its surrounding whitespace trimmed, and a call by its name and its arguments as canonical
+// JSON (a client decodes them and encodes them again, with its own spacing and member order), not
+// by its id, which some protocols do not carry and gateways rewrite. Reasoning is not marked: its
+// providers sign or encrypt what a client resends of it, and refuse what they did not write.
+
+// replyPartKey is the store key marking part as said by a reply in scope; false for a part no
+// mark checks (reasoning, media, an empty text).
+func replyPartKey(scope string, p *llm.Part) (string, bool) {
+	d := digest{h: sha256.New()}
+	switch {
+	case p.Kind == llm.PartText:
+		t := strings.TrimSpace(p.Text)
+		if t == "" {
+			return "", false
+		}
+		d.field("text")
+		d.field(t)
+	case p.Kind == llm.PartToolCall && p.Call != nil:
+		d.field("call")
+		d.field(p.Call.Name)
+		d.field(canonicalArguments(p.Call.Arguments))
+	default:
+		return "", false
+	}
+	return storeKey("reply/", scope, "", d.h.Sum(d.buf[:0])), true
+}
+
+// replyParts counts the parts of a model turn a mark checks: the entries appendReplyEntries adds.
+func replyParts(parts []llm.Part) int {
+	n := 0
+	for i := range parts {
+		if _, ok := replyPartKey("", &parts[i]); ok {
+			n++
+		}
+	}
+	return n
+}
+
+// appendReplyEntries appends the entries marking parts as said by a reply in scope.
+func appendReplyEntries(entries []store.Entry, scope string, ttl time.Duration, parts []llm.Part) []store.Entry {
+	for i := range parts {
+		if k, ok := replyPartKey(scope, &parts[i]); ok {
+			entries = append(entries, store.Entry{Key: k, Value: seenValue, TTL: ttl})
+		}
+	}
+	return entries
+}
+
+// canonicalArguments is a call's arguments as compact JSON with members in sorted order, numbers
+// as written; text that is not JSON (a custom tool's input) is kept trimmed, and none is "{}".
+func canonicalArguments(args string) string {
+	t := strings.TrimSpace(args)
+	if t == "" {
+		return "{}"
+	}
+	dec := json.NewDecoder(strings.NewReader(t))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil || dec.More() {
+		return t
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return t
+	}
+	return string(b)
+}
+
+// unseenEntry is the store entry saying that the request whose message array chains to head
+// (its end) had a reply the gateway was never handed (gateway.Call.ReplyUnseen): the model turns
+// that follow it in a later request cannot be checked against a recorded reply.
+func unseenEntry(head stableChain, ttl time.Duration) store.Entry {
+	return store.Entry{Key: storeKey("unseen/", "", "", head[:]), Value: seenValue, TTL: ttl}
 }
