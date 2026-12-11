@@ -6,7 +6,6 @@ import (
 	"github.com/spf13/cobra"
 
 	hookdiff "github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/diff"
-	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/policycontract"
 )
 
 // Mistral Vibe (the `vibe` coding agent) exposes its observation surface as engine hooks: a
@@ -58,12 +57,11 @@ import (
 //     call the agent is about to make, and the only approval signal is a `notification` of type
 //     "approval_requested" that carries the request but never its outcome. Synthesizing an
 //     approval.allowed/denied from either would put a decision in the log that no operator made, the
-//     call Cline, Pi, Amp and OpenHands already settled the same way. The optional policy seam still
-//     refuses a call in the pre_tool phase (vibePolicyDenial).
+//     call Cline, Pi, Amp and OpenHands already settled the same way.
 //
 //   - No stdout on the observing path. Vibe treats any non-JSON stdout from a hook as a failure and,
 //     when the entry is `strict`, denies the call or ends the turn; Beacon never installs a strict
-//     entry and writes nothing to stdout except the policy seam's deny object.
+//     entry and writes nothing to stdout.
 //
 //   - No turn-end from `notification` of type "turn_completed": `post_agent` already records the
 //     turn's normal end, so recording the notification too would count one turn end twice. Only
@@ -88,8 +86,7 @@ func init() {
 //
 // It writes nothing to stdout on the observing path and does not fail the run it observes: a hook
 // that errors must not take the agent down, and on a non-strict Vibe entry a non-zero exit or
-// non-JSON stdout is discarded anyway. The one thing written to stdout is the policy seam's deny
-// object, in the pre_tool phase only.
+// non-JSON stdout is discarded anyway.
 func runVibeEvent(cmd *cobra.Command, args []string) {
 	input, err := readStdinJSON()
 	if err != nil {
@@ -98,15 +95,6 @@ func runVibeEvent(cmd *cobra.Command, args []string) {
 	sessionID := resolveSessionID(input, vibePlatform)
 	hookEvent := getFirstStr(input, "hook_event_name")
 	logger := newHookLogger("vibe-event", vibePlatform, sessionID)
-
-	if hookEvent == "pre_tool" {
-		if denial := enforcePolicy(logger, input, sessionID, policycontract.PhasePreTool); denial != nil {
-			// emitPolicyDenied inside enforcePolicy has already recorded the refusal; the observing
-			// event below would describe a call that is not going to happen, so it is skipped.
-			denial.emit()
-			return
-		}
-	}
 
 	for _, event := range vibeEndpointEvents(input, sessionID, hookEvent) {
 		if event.action == "" {
@@ -307,9 +295,7 @@ func vibeFileOperation(toolName string) string {
 // vibeToolFields builds the tool, command, file and mcp fields for a Vibe tool call. It is the
 // shared builder: the Vibe branches in fileOperation and mcpToolFields teach it Vibe's group-qualified
 // built-in names (so file.operation comes from the taxonomy, not a guess from the qualified name) and
-// Vibe's `<group>.<tool>` connector spelling (so a provided tool gets its mcp block). The policy
-// candidate goes through the same shared builder (newPolicyCandidate -> toolFields), so the recorded
-// event and the policy candidate carry the same mcp and file fields and a rule keyed on either matches.
+// Vibe's `<group>.<tool>` connector spelling (so a provided tool gets its mcp block).
 func vibeToolFields(toolName string, toolInput, toolResponse map[string]interface{}) map[string]interface{} {
 	return toolFieldsWithResponse(toolName, toolInput, toolResponse)
 }
@@ -319,8 +305,7 @@ func vibeToolFields(toolName string, toolInput, toolResponse map[string]interfac
 // runtime's pre-tool path uses (see emitPreToolObserved). The call's real action
 // (command.executed, file.modified, mcp.tool_invoked, ...) is left to the post_tool event, so a
 // shell command or a file write is not recorded twice, and a call that is then denied or fails is
-// never recorded as having run. The policy seam still matches on the real action: it is computed
-// separately by newPolicyCandidate -> actionForTool, which classifies Vibe's names in its own right.
+// never recorded as having run.
 func vibeToolCallEvents(input map[string]interface{}, sessionID string) []normalizedEvent {
 	toolName := getFirstStr(input, "tool_name")
 	toolInput := resolveToolInput(input)
@@ -524,15 +509,4 @@ func vibeMessageSuffix(action string) string {
 		return "tool invoked"
 	}
 	return "tool completed"
-}
-
-// vibePolicyDenial is the deny shape for Vibe: a JSON stdout object `{"decision":"deny"}` with the
-// reason, which Vibe reads as a deny for the call. Only the pre_tool phase can refuse a call, so
-// every other phase returns nil, as the other object-shaped runtimes do for the phases they cannot
-// block.
-func vibePolicyDenial(reason string, phase policycontract.Phase) *policyDenial {
-	if phase != policycontract.PhasePreTool {
-		return nil
-	}
-	return &policyDenial{response: map[string]interface{}{"decision": "deny", "reason": reason}}
 }

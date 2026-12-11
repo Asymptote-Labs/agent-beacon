@@ -107,7 +107,7 @@ The sweep is local and offline. It reads files already on this machine and write
 
 - **No approvals.** fx persists permission feedback as text rather than a per-call decision, so there is nothing to record as an approval. Beacon does not synthesize one, matching the [Cline](/runtimes/cline) and [Pi](/runtimes/pi) posture.
 - **No session end.** fx sessions are resumable, so there is no point at which fx declares one over. Beacon does not invent a `session.ended` for a session that may be resumed tomorrow.
-- **No enforcement, and none possible on this path.** A poll sees a committed record. Even the optional, off-by-default policy provider seam (`BEACON_POLICY_PROVIDER`) has nothing to attach to here, because the tool call already ran.
+- **No enforcement, and none possible on this path.** A poll sees a committed record, after the tool call already ran.
 - **Events land a turn late.** fx commits a turn when it finishes, so telemetry arrives at turn granularity rather than as the agent works, and no sooner than the next sweep.
 - **Nothing sweeps automatically.** `beacon endpoint fx sync` runs when you run it. Schedule it, or leave `--watch` running, or the runtime log stops at the last sweep.
 - **Unknown record kinds are skipped by name.** A kind fx adds later is skipped as unknown rather than mistaken for one Beacon maps, so new fx behavior needs a Beacon update before it appears.

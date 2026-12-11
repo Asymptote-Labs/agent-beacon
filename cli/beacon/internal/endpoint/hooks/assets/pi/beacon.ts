@@ -260,8 +260,7 @@ export function createBeaconExtension() {
         // Every handler returns undefined. Beacon observes; it never blocks a tool call, rewrites a
         // prompt, transforms input, or replaces a message. Pi reads a returned object as a request
         // to change behavior -- `{ block: true }` on tool_call, `{ action: "transform" }` on input
-        // -- so returning nothing is what keeps this extension an observer. Enforcement lives
-        // behind the policy provider seam in the hook adapter, not here.
+        // -- so returning nothing is what keeps this extension an observer.
         pi.on(name, forward)
       }
     },

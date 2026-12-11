@@ -8,8 +8,6 @@ import (
 	"sort"
 	"strings"
 	"testing"
-
-	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/policycontract"
 )
 
 // Crush hook payloads live in testdata/crush: `source-derived/` is written from the v0.105.0
@@ -98,24 +96,14 @@ func runCrushRaw(t *testing.T, stdin []byte) (stdout, stderr string, code int) {
 	go func() { b, _ := io.ReadAll(stdoutR); outDone <- string(b) }()
 	go func() { b, _ := io.ReadAll(stderrR); errDone <- string(b) }()
 
-	restoreExit := policyExit
-	exits := []int{}
-	policyExit = func(status int) { exits = append(exits, status) }
 	runCrushEvent(nil, nil)
-	policyExit = restoreExit
 
 	_ = stdoutW.Close()
 	_ = stderrW.Close()
 	os.Stdin, os.Stdout, os.Stderr = origIn, origOut, origErr
 	stdout, stderr = <-outDone, <-errDone
 	_ = stdinR.Close()
-	if len(exits) > 1 {
-		t.Fatalf("exit requested %d times: %v", len(exits), exits)
-	}
-	if len(exits) == 1 {
-		code = exits[0]
-	}
-	return stdout, stderr, code
+	return stdout, stderr, 0
 }
 
 func crushEventsWritten(t *testing.T, logPath string) []map[string]interface{} {
@@ -221,55 +209,9 @@ func TestCrushEventNamesNormalizeLikeCrush(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// Policy seam
-// ---------------------------------------------------------------------------
-
-func TestCrushPolicyDenyExitsTwoWithReasonOnStderr(t *testing.T) {
-	logPath := setupPolicyTest(t, crushPlatform, denyResponse)
-	t.Setenv("BEACON_ENDPOINT_MODE", "1")
-	stdout, stderr, code := runCrushRaw(t, crushFixtureBytes(t, "pre_tool_use_bash"))
-	if code != crushBlockExitCode {
-		t.Fatalf("exit = %d, want 2", code)
-	}
-	if !strings.Contains(stderr, "blocked by test") {
-		t.Fatalf("stderr = %q, want the provider's reason", stderr)
-	}
-	if stdout != "" {
-		t.Fatalf("stdout = %q, want zero bytes", stdout)
-	}
-	assertDenialEvent(t, logPath)
-	for _, event := range crushEventsWritten(t, logPath) {
-		if leaf(event, "event", "action") == "tool.invoked" {
-			t.Fatal("a denied call was also recorded as invoked")
-		}
-	}
-}
-
-// PermissionRequest is observe-only on Crush; a provider deny there could not be enforced, so it
-// must neither exit non-zero nor be recorded as enforced.
-func TestCrushPermissionRequestNeverDenies(t *testing.T) {
-	if denial := crushPolicyDenial("no", policycontract.PhasePermissionRequest); denial != nil {
-		t.Fatalf("crushPolicyDenial(permission_request) = %#v, want nil", denial)
-	}
-	logPath := setupPolicyTest(t, crushPlatform, denyResponse)
-	t.Setenv("BEACON_ENDPOINT_MODE", "1")
-	stdout, _, code := runCrushRaw(t, crushFixtureBytes(t, "permission_request_bash"))
-	if code != 0 || stdout != "" {
-		t.Fatalf("exit = %d, stdout = %q; want 0 and nothing", code, stdout)
-	}
-	event := crushOnly(t, logPath, "approval.requested")
-	if leaf(event, "approval", "decision") != "requested" {
-		t.Fatalf("approval.decision = %q, want requested", leaf(event, "approval", "decision"))
-	}
-	if _, ok := event["policy"]; ok {
-		t.Fatalf("permission request carries a policy block %v; nothing was enforced", event["policy"])
-	}
-}
-
-// With a provider that allows, PreToolUse records the call and exits 0.
-func TestCrushPolicyAllowRecordsTheCall(t *testing.T) {
-	logPath := setupPolicyTest(t, crushPlatform, `{"decision":"allow"}`)
+// PreToolUse records the call and exits 0 with nothing on stdout.
+func TestCrushPreToolRecordsTheCall(t *testing.T) {
+	logPath := setupHookLog(t, crushPlatform)
 	t.Setenv("BEACON_ENDPOINT_MODE", "1")
 	stdout, _, code := runCrushRaw(t, crushFixtureBytes(t, "pre_tool_use_bash"))
 	if code != 0 || stdout != "" {

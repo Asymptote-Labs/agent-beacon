@@ -61,7 +61,7 @@
     return { kind: "other", label: raw || "requested" };
   }
 
-  // Who decided: a policy provider when the event carries one, otherwise the operator.
+  // Who decided: a policy when the event carries one, otherwise the operator.
   function decider(event) {
     var p = event.policy;
     if (p && (p.enforcement || p.decision)) {

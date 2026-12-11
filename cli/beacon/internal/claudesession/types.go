@@ -3,8 +3,7 @@
 //
 // This is an after-the-fact collection path. Claude has already committed the JSONL row before
 // Beacon sees it, so every mapped event carries harness.collection_method=poll. That is
-// deliberately different from the Claude hook adapter, which observes hooks as they fire and can
-// participate in the optional policy seam.
+// deliberately different from the Claude hook adapter, which observes hooks as they fire.
 package claudesession
 
 import (

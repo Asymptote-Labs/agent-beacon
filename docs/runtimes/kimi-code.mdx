@@ -214,11 +214,7 @@ Two details with no schema field of their own survive under `raw.kimi`: `scope`,
 
 ### Enforcement
 
-Enforcement stays behind the optional, off-by-default policy provider seam (`BEACON_POLICY_PROVIDER`), which is inert unless it names an executable and fails open on any error. On Kimi Code a provider deny is **exit code 2 with the reason on stderr**, which the runtime checks before it parses stdout at all.
-
-<Warning>
-**A deny raised while answering `PermissionRequest` has no effect.** Only three Kimi Code events are blockable — `PreToolUse`, `Stop`, and `UserPromptSubmit` — and `PermissionRequest` is observation-only: its return value is discarded. Beacon does not pretend otherwise; the seam returns no denial in that phase, so no denial telemetry is written for a call that was not in fact denied. A provider that denies at the pre-tool phase, which runs on every tool call whether or not an approval follows, takes effect normally.
-</Warning>
+Beacon never blocks or changes a tool call on Kimi Code.
 
 ## Data handling
 

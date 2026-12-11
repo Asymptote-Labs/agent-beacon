@@ -61,7 +61,7 @@ OpenHands exposes six lifecycle events and Beacon registers all six. Nothing is 
 **OpenHands hook timeouts are seconds, not milliseconds.** The same `timeout` field is milliseconds on [Qwen Code](/runtimes/qwen-code), in a hooks file that looks similar. OpenHands' own default is 60 seconds; Beacon writes explicit lower values, because 60 seconds is a long time to hold an agent turn for a hook that finishes in milliseconds. These are ceilings on a hang, not budgets.
 </Warning>
 
-Hooks are registered synchronously rather than with `"async": true`. An async hook is fire-and-forget with its stdout discarded, which would make the [policy seam](#approvals-and-enforcement) unable to deny on the one event that can block.
+Hooks are registered synchronously rather than with `"async": true`, so each event is written before the agent moves on.
 
 ### The file format fails silently
 
@@ -153,7 +153,7 @@ A failed edit is never recorded as an edit. The editor reports a failed `str_rep
 
 Beacon's `pre_tool_use` hook answers with an empty object. OpenHands reads `decision`, `reason`, `additionalContext`, and `continue` from a hook's stdout; a speculative `allow` carries none of those and is inert today, but the raw string is shown in the conversation as a decision Beacon did not make, and would begin taking effect if OpenHands ever read that key.
 
-Enforcement stays behind the optional, off-by-default policy provider seam (`BEACON_POLICY_PROVIDER`), which is inert unless it names an executable and fails open on any error. OpenHands is one of the runtimes where a provider deny does take effect: `pre_tool_use` can block, and Beacon answers a deny with `{"decision": "deny", "reason": "..."}`. The reason is sent because OpenHands surfaces it in the conversation as the explanation for the block and hands it to the agent as the tool's failure — without it, the operator and the model both see a call refused with no account of why.
+Beacon never blocks or changes a tool call on OpenHands.
 
 ## Data handling
 

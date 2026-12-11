@@ -261,9 +261,7 @@ export function createBeaconPlugin() {
       //
       // tool.call is a request: Amp runs the tool on `allow`, and reads `error` as a reason to stop
       // the thread. So the handler catches everything and always answers `allow` -- a Beacon that
-      // cannot record must never stop the agent it observes. Beacon has no policy decision to make
-      // here; the policy provider seam lives in the hook adapter's pre-tool path, which Amp does
-      // not call.
+      // cannot record must never stop the agent it observes.
       amp.on("session.start", async (event) => {
         await forward(amp, "session.start", event)
       })

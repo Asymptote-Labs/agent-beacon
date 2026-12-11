@@ -7,7 +7,6 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/config"
 	hookdiff "github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/diff"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/logging"
-	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/policycontract"
 )
 
 // JetBrains Junie CLI payload readers and tool taxonomy.
@@ -15,7 +14,7 @@ import (
 // Junie's hook runner was written to Claude Code's wire protocol on purpose -- its own reference
 // says a Claude-style hook script can be reused -- so it rides the shared subcommands, the way
 // Kimi Code, Kiro and DeepSeek Harness do and for the same reason: the shared path already carries
-// log rotation, session state, the policy seam, content retention and the tool call id. What a
+// log rotation, session state, content retention and the tool call id. What a
 // hook reads on stdin is:
 //
 //	{"hook_event_name": "PostToolUse", "session_id": "...", "cwd": "...", "project_path": "...",
@@ -54,14 +53,6 @@ import (
 // PostToolUseFailure event will cover failures later.
 
 const juniePlatform = "junie"
-
-// junieBlockExitCode is how a Junie hook refuses the event that triggered it.
-//
-// Junie reads exit code 2 as a block with stderr as the reason, whatever is on stdout, and any
-// other non-zero code as a hook failure that lets the action proceed. The object-shaped deny it
-// also accepts would have to be printed, and Junie appends a hook's plain stdout to the model's
-// context on PreToolUse, so Beacon prints nothing on this runtime and refuses by exit code.
-const junieBlockExitCode = 2
 
 // junieToolKind is what one Junie tool does, as far as the endpoint schema is concerned.
 type junieToolKind int
@@ -400,31 +391,6 @@ func junieApplyPatchEdits(input map[string]interface{}, toolName string, toolInp
 	return edits
 }
 
-// junieApplyPatchCandidates is the policy seam's view of an `apply_patch` call: one candidate per
-// file it changes, each carrying that file's path, operation and diff, so a rule that denies a
-// write to a path denies it whether the agent used Write, Edit or a patch. Nil when the call is not
-// a Junie patch, and the caller asks about the call as a whole.
-func junieApplyPatchCandidates(input map[string]interface{}, base policyCandidate) []policyCandidate {
-	if platformFlag != juniePlatform || !strings.EqualFold(strings.TrimSpace(getFirstStr(input, "tool_name", "toolName")), "apply_patch") {
-		return nil
-	}
-	var candidates []policyCandidate
-	for _, change := range junieApplyPatchChanges(input, resolveToolInput(input)) {
-		fields := map[string]interface{}{}
-		for key, value := range base.fields {
-			fields[key] = value
-		}
-		for key, value := range diffFields(change.path, change.diff) {
-			fields[key] = value
-		}
-		if file, ok := fields["file"].(map[string]interface{}); ok {
-			file["operation"] = change.operation
-		}
-		candidates = append(candidates, policyCandidate{action: "file.modified", category: "file", fields: fields})
-	}
-	return candidates
-}
-
 // junieSection is one file's part of an apply_patch body.
 type junieSection struct {
 	operation string
@@ -515,16 +481,4 @@ func junieFileHeader(trimmed string) (operation, path string, ok bool) {
 		}
 	}
 	return "", "", false
-}
-
-// juniePolicyDenial is the policy seam's denial on Junie: exit code 2 with the reason on stderr.
-//
-// Only the pre-tool phase can reach it. Beacon registers no PermissionRequest hook on this runtime
-// (see the note at the top of this file), and a denial in a phase Beacon never runs in is nil
-// rather than an exit the runtime would never see.
-func juniePolicyDenial(reason string, phase policycontract.Phase) *policyDenial {
-	if phase != policycontract.PhasePreTool {
-		return nil
-	}
-	return &policyDenial{exitCode: junieBlockExitCode, stderr: reason}
 }

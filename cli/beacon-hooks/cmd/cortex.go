@@ -11,7 +11,6 @@ import (
 	hookdiff "github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/diff"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/logging"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/hookcmd"
-	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/policycontract"
 )
 
 // Snowflake Cortex Code ("CoCo") payload readers and tool taxonomy.
@@ -57,14 +56,6 @@ import (
 // runsUnderCortex for what that does to Beacon's Claude Code hooks.
 
 const cortexPlatform = "cortex"
-
-// cortexBlockExitCode is how a Cortex Code hook refuses the event that triggered it.
-//
-// Cortex Code reads exit code 2 as a block with stderr as the reason, and any other non-zero code
-// as a logged hook failure that lets the action proceed. It also accepts a JSON deny, but it reads
-// the first `{...}` in stdout as one and appends a hook's plain stdout to the model's context on
-// UserPromptSubmit and SessionStart, so Beacon prints nothing on this runtime.
-const cortexBlockExitCode = 2
 
 type cortexToolKind int
 
@@ -310,19 +301,6 @@ func cortexDiffToolName(toolName string) string {
 	}
 }
 
-// cortexPolicyDenial is the deny shape for Cortex Code in both phases: exit code 2 with the reason
-// on stderr.
-//
-// Beacon's own Cortex Code hooks register no PermissionRequest hook, but Beacon's Claude Code
-// install does (matcher `*`), and Cortex Code runs it, with platformFlag switched to cortex by
-// runsUnderCortex. For tools outside Claude's PreToolUse matcher (`sql_execute`, `Task`) that hook
-// is the only place the policy seam sees the call, so its deny must be one Cortex Code honours.
-// Cortex Code reads exit code 2 from any hook as `blocked` (aggregateResults in the 1.2.58 hook
-// service), and promptUser answers a blocked PermissionRequest as denied without asking.
-func cortexPolicyDenial(reason string, _ policycontract.Phase) *policyDenial {
-	return &policyDenial{exitCode: cortexBlockExitCode, stderr: reason}
-}
-
 // runsUnderCortex reports whether a hook installed for Claude Code is being run by Cortex Code.
 //
 // Cortex Code loads hooks from ~/.claude/settings.json as well as its own files (and, in a trusted
@@ -444,7 +422,7 @@ var ownHookBinary = func() string {
 // repository can commit `.cortex/settings.json` or `.grok/hooks/*.json` written on another machine
 // (another home, another install prefix), and a dotfiles sync can carry a user hooks file the same
 // way. On this machine such an entry fails to start, so the Claude Code run is the only one that
-// records the event and asks the policy provider. A path that is relative, names `~` or a
+// records the event. A path that is relative, names `~` or a
 // variable, or does not resolve is likewise not this binary: a duplicate beats a lost event.
 func entryRunsThisBinary(command string) bool {
 	self := ownHookBinary()

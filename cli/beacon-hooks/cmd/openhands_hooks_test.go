@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	hookconfig "github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/config"
-	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/policycontract"
 )
 
 // OpenHands hook payloads are the SDK's HookEvent model, and the fixtures below are that model's
@@ -222,32 +221,6 @@ func TestOpenHandsPreToolObservesWithoutSynthesizingAnApproval(t *testing.T) {
 	}
 	if got := leaf(event, "event", "fidelity"); got != "observed" {
 		t.Fatalf("event.fidelity = %q, want observed -- OpenHands named this tool call", got)
-	}
-}
-
-// The policy seam must not reclassify a file_editor call as command.executed. The upgrade from
-// tool.invoked to command.executed fires when fields carry a command block, so the fix is to not
-// set that block for editor tools whose `command` argument names an operation, not a shell command.
-func TestOpenHandsPolicyCandidateDoesNotUpgradeFileEditorToCommand(t *testing.T) {
-	origPlatform := platformFlag
-	t.Cleanup(func() { platformFlag = origPlatform })
-	platformFlag = openHandsPlatform
-
-	input := map[string]interface{}{
-		"event_type":  "PreToolUse",
-		"session_id":  "oh-session-1",
-		"working_dir": "/workspace/project",
-		"tool_name":   "file_editor",
-		"tool_input": map[string]interface{}{
-			"kind": "FileEditorAction", "command": "view", "path": "/workspace/project/main.go",
-		},
-	}
-	candidate := newPolicyCandidate(input, "oh-session-1")
-	if candidate.action == "command.executed" {
-		t.Fatalf("policy candidate action = command.executed; file_editor view is not a shell command")
-	}
-	if _, ok := candidate.fields["command"]; ok {
-		t.Fatalf("policy candidate carried a command block: %#v", candidate.fields["command"])
 	}
 }
 
@@ -942,35 +915,6 @@ func TestOpenHandsDoesNotRetainTheRawPayload(t *testing.T) {
 	if raw, ok := event["raw"].(map[string]interface{}); ok {
 		if _, present := raw[openHandsPlatform]; present {
 			t.Fatalf("event carried raw.openhands: %#v", raw[openHandsPlatform])
-		}
-	}
-}
-
-// ---------------------------------------------------------------------------
-// Policy seam
-// ---------------------------------------------------------------------------
-
-// The seam is off by default and fails open, but when a provider does deny, the response has to be
-// the shape OpenHands reads or the deny is silently dropped and the tool runs anyway.
-//
-// The reason is worth sending alongside the decision: OpenHands surfaces it in the conversation as
-// the explanation for the block and hands it to the agent as the tool's failure, so without it the
-// operator and the model both see a call refused with no account of why.
-func TestOpenHandsPolicyDenyCarriesADecisionAndAReason(t *testing.T) {
-	origPlatform := platformFlag
-	t.Cleanup(func() { platformFlag = origPlatform })
-	platformFlag = openHandsPlatform
-
-	for _, phase := range []policycontract.Phase{policycontract.PhasePreTool, policycontract.PhasePermissionRequest} {
-		deny := policyDenyResponse("rm -rf is blocked", phase)
-		if deny == nil {
-			t.Fatalf("policyDenyResponse(%v) = nil; OpenHands has a confirmed deny shape", phase)
-		}
-		if got, _ := deny["decision"].(string); got != "deny" {
-			t.Fatalf("decision = %q, want deny", got)
-		}
-		if got, _ := deny["reason"].(string); got != "rm -rf is blocked" {
-			t.Fatalf("reason = %q, want the provider's reason", got)
 		}
 	}
 }

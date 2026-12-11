@@ -9,7 +9,6 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/config"
 	hookdiff "github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/diff"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/logging"
-	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/policycontract"
 )
 
 // Kimi Code payload readers, tool taxonomy and approval mapping.
@@ -25,7 +24,7 @@ import (
 //
 // That envelope is close enough to Claude Code's that Kimi Code rides the shared subcommands, the
 // way Kiro, OpenHands and DeepSeek Harness do and for the same reason: the shared path already
-// carries log rotation, session state, the policy seam, content retention and the tool call id,
+// carries log rotation, session state, content retention and the tool call id,
 // and a second implementation of those is the thing that drifts. `session_id` and `cwd` resolve
 // through the shared default cases, `tool_call_id` is already in the shared alias list, and MCP
 // tools arrive as `mcp__<server>__<tool>`, which the shared detection and server/tool split
@@ -66,17 +65,6 @@ import (
 // channel Beacon does not read), and the model's assistant text.
 
 const kimiPlatform = "kimi"
-
-// kimiBlockExitCode is how a Kimi Code hook refuses the event that triggered it.
-//
-// Kimi Code reads exit code 2 as an intentional block with stderr as the reason, and reads it
-// before it looks at stdout at all -- so this is the one shape that cannot be confused with a hook
-// that merely produced output. Every other non-zero code, a timeout and a crash are fail-open.
-//
-// Only three events are blockable: PreToolUse, Stop and UserPromptSubmit. The seam runs in the
-// pre-tool and permission-request phases, and only the first of those is blockable here; see
-// kimiPolicyDenial.
-const kimiBlockExitCode = 2
 
 // kimiToolKind is what one Kimi Code tool does, as far as the endpoint schema is concerned.
 type kimiToolKind int
@@ -575,30 +563,4 @@ func emitKimiApproval(logger *logging.Logger, input map[string]interface{}, sess
 	fields["approval"] = approval
 
 	emitHookEvent(logger, action, "approval", "info", message, input, fields)
-}
-
-// kimiPolicyDenial is how the optional policy seam refuses a call on Kimi Code, or nil when the
-// phase it is running in cannot be refused.
-//
-// Kimi Code reads a deny from two places -- exit code 2 with the reason on stderr, and a stdout
-// object carrying `hookSpecificOutput.permissionDecision` -- and the exit code is checked first,
-// before stdout is parsed at all. The exit code is what Beacon uses, because stdout on Kimi Code
-// is not free: hookStdoutIsConsumedAsAgentContext reports this runtime, so outputJSON writes
-// nothing here and a stdout deny would never reach the runtime at all.
-//
-// Only three events are blockable, and only one of them is a phase the seam runs in. A deny raised
-// while answering `PermissionRequest` cannot take effect: that event is observation-only, its
-// return value is discarded, and Beacon does not pretend otherwise -- returning nil there makes
-// enforcePolicy fall back to "no deny shape, allow", which is the seam's documented fail-open
-// behavior and writes no denial telemetry for a call that was not in fact denied.
-//
-// The cost of that is bounded and worth stating: a provider that only denies at the permission
-// phase has no effect on Kimi Code. It is not a gap that can be closed here -- the runtime
-// discards the answer -- and the pre-tool phase, which runs on every tool call on this runtime
-// whether or not an approval follows, is where a deny belongs anyway.
-func kimiPolicyDenial(reason string, phase policycontract.Phase) *policyDenial {
-	if phase != policycontract.PhasePreTool {
-		return nil
-	}
-	return &policyDenial{exitCode: kimiBlockExitCode, stderr: reason}
 }

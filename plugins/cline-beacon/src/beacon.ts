@@ -229,8 +229,7 @@ export function createBeaconPlugin() {
 
     hooks: {
       // Every handler returns undefined. Beacon observes; it never cancels a tool call, modifies a
-      // prompt, or rewrites a tool result. Enforcement lives behind the policy provider seam in the
-      // hook adapter, not here.
+      // prompt, or rewrites a tool result.
       beforeRun: (context: HookContext) => forward("beforeRun", context),
       beforeTool: (context: HookContext) => forward("beforeTool", context),
       afterTool: (context: HookContext) => forward("afterTool", context),

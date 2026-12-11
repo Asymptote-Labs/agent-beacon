@@ -204,8 +204,8 @@ type TraceApprovalV1 struct {
 	Reason   string `json:"reason,omitempty"`
 }
 
-// TracePolicyV1 is the policy decision an event recorded, such as a deny from the policy seam's
-// provider (policy.enforcement "enforce") or an audit-only verdict.
+// TracePolicyV1 is the policy decision an event recorded, such as an enforced deny
+// (policy.enforcement "enforce") or an audit-only verdict.
 type TracePolicyV1 struct {
 	ID          string `json:"id,omitempty"`
 	Name        string `json:"name,omitempty"`

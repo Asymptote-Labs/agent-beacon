@@ -86,8 +86,8 @@ const kimiManagedComment = "# Beacon endpoint telemetry. Managed by `beacon endp
 // Kimi Code validates the field as an integer in 1..600 and refuses to load the whole config file
 // if it is outside that range, which is the other reason none of these is left implicit.
 //
-// The two long ones are long for a reason: the closing events flush cloud telemetry, which has a
-// ten-second timeout of its own, and prompt submission can wait on the policy seam.
+// The long ones leave room for the closing events, which flush cloud telemetry with a ten-second
+// timeout of its own.
 const (
 	kimiSessionStartTimeoutSeconds = 10
 	kimiPromptSubmitTimeoutSeconds = 30

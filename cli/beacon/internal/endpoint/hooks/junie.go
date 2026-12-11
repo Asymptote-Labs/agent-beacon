@@ -41,9 +41,8 @@ const (
 	junieConfigName  = "config.json"
 
 	// Junie's own defaults are 10 seconds for the pre-tool and prompt hooks and 2 for SessionEnd.
-	// Beacon's hooks append one line to a local log and normally finish in milliseconds, but the
-	// pre-tool hook also consults the optional policy provider, and a session's last event is the
-	// one most worth not losing to a cold start. SessionEnd's total budget is capped by Junie at
+	// Beacon's hooks append one line to a local log and normally finish in milliseconds, but a
+	// session's last event is the one most worth not losing to a cold start. SessionEnd's total budget is capped by Junie at
 	// 10 seconds across every hook, so its timeout stays well inside that.
 	junieTimeoutSeconds           = 30
 	junieSessionEndTimeoutSeconds = 5

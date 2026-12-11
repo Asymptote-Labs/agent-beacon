@@ -209,17 +209,7 @@ An edit whose `before` and `after` are identical produces no diff, for the same 
 
 goose genuinely does ask the operator — `ToolApprovalOperation` runs the permission judge, marks calls that need a person as not executable, and stops the turn for an answer — and exposes none of that to a hook. Its `HookEvent` set has no approval event at all, and `PreToolUse` fires identically whether the call was pre-approved by `goose_mode`, waved through, or already confirmed by somebody. An `approval.allowed` derived from it would claim a decision in exactly the cases where none was made. This is the same call already settled for [Cline](/runtimes/cline), [Pi](/runtimes/pi), [OpenHands](/runtimes/openhands), [Kiro](/runtimes/kiro), and [fx](/runtimes/vercel-fx).
 
-Enforcement stays behind the optional, off-by-default policy provider seam (`BEACON_POLICY_PROVIDER`), which is inert unless it names an executable and fails open on any error. goose is a runtime where a provider deny does take effect, and its deny shape is distinctive:
-
-```json
-{"decision": "block", "reason": "..."}
-```
-
-<Warning>
-**On goose the deny value is `block`, not `deny`.** goose's classifier accepts the literal strings `allow` and `block` and nothing else. `deny` — the word every other runtime's deny shape uses — reads to goose as a hook that exited 0 without a verdict, which it treats as a *failed* hook and, on a rule not configured to block on failure, waves the tool call straight through. A seam that meant to deny would have allowed.
-</Warning>
-
-The reason rides along because goose puts it in front of both the operator and the model, prefixed with "Tool call denied by policy hook" and an instruction not to retry.
+Beacon never blocks or changes a tool call on goose.
 
 ## Data handling
 

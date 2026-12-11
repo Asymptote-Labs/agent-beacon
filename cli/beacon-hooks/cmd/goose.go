@@ -15,7 +15,7 @@ import (
 // with the event as JSON on stdin, and the events line up closely enough with the subcommands this
 // binary already has that goose rides them rather than getting a mapper of its own. That is the
 // OpenHands and Kiro shape, and it is chosen for the same reason: the shared path already carries
-// the inventory heartbeat, log rotation, session state, the policy seam, content retention and the
+// the inventory heartbeat, log rotation, session state, content retention and the
 // tool call id, and a second implementation of those is the thing that drifts.
 //
 // The envelope is goose's HookContext:

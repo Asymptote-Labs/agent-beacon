@@ -263,8 +263,7 @@ func openClawEndpointEvents(input map[string]interface{}, sessionID string) []no
 // searchable and cannot be mistaken for consent.
 //
 // So approvals are not synthesized here, matching the Cline, Pi, goose, OpenHands and Kiro
-// decision. The endpoint policy seam is the supported way to gate an OpenClaw tool call, and it
-// records its own decisions with `policy.enforcement` rather than borrowing this vocabulary.
+// decision.
 
 // openClawOne wraps a single event, prefixing the runtime's name onto the message.
 func openClawOne(action, category, severity, messageSuffix string, values map[string]interface{}) []normalizedEvent {

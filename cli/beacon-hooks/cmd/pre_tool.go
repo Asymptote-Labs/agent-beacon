@@ -12,7 +12,6 @@ import (
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/logging"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon-hooks/internal/state"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
-	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve/policycontract"
 )
 
 var preToolCmd = &cobra.Command{
@@ -44,14 +43,6 @@ func runPreTool(cmd *cobra.Command, args []string) {
 	logger := newHookLogger("pre-tool", platformFlag, sessionID)
 
 	logger.Debug("Pre-tool observed")
-	if denial := enforcePolicy(logger, input, sessionID, policycontract.PhasePreTool); denial != nil {
-		// emit does not return on a runtime that blocks by exit status, so nothing after this line
-		// runs there -- which is correct: the telemetry for the denial has already been written by
-		// enforcePolicy, and the observing event below would describe a call that is not going to
-		// happen.
-		denial.emit()
-		return
-	}
 	if platformFlag == "cursor" && emitCursorPreHook(logger, input, sessionID) {
 		maybeUploadCursorCloudTelemetry(logger)
 	} else if platformFlag == "antigravity" {
@@ -175,8 +166,7 @@ func emitPreToolDecision(logger *logging.Logger, input map[string]interface{}, s
 //
 // The rule every branch below follows is that a telemetry hook never answers "allow" where the
 // runtime reads that as a pre-approval, because an observing hook that approved would silently
-// disarm the user's own confirmation prompts for every tool call. A provider deny from the policy
-// seam is not this function's business; policyDenyFor answers that in each runtime's deny shape.
+// disarm the user's own confirmation prompts for every tool call.
 func preToolResponse() map[string]interface{} {
 	// Antigravity gets no output at all. Its documented PreToolUse contract
 	// (https://antigravity.google/docs/hooks/) makes `decision` a required field, and its values
