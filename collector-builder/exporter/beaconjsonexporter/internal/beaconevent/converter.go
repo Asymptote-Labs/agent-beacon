@@ -1305,8 +1305,10 @@ func (c Converter) PopulateCommon(event *Event, attrs map[string]interface{}) {
 		}
 		// An approval's action names the decision it records, as on every capture path
 		// (asymptoteobserve.ApprovalAction), so an approval that states a decision is not left
-		// requested. A normalizer that knows its runtime's events decides after this.
-		if strings.HasPrefix(event.Event.Action, "approval.") {
+		// requested. Only a decision Beacon reads as allowed or denied says so: a word it does not
+		// know says nothing, and an action the sender stated (approval.denied with "user_rejected")
+		// stands. A normalizer that knows its runtime's events decides after this.
+		if strings.HasPrefix(event.Event.Action, "approval.") && asymptoteobserve.ApprovalOutcome(decision) != asymptoteobserve.ApprovalOutcomeRequested {
 			event.Event.Action = asymptoteobserve.ApprovalAction(decision)
 		}
 	}

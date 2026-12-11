@@ -1308,6 +1308,20 @@ func TestGenericApprovalActionFollowsItsDecision(t *testing.T) {
 	}
 }
 
+// A decision word Beacon does not know says nothing about the outcome, so a sender's own stated
+// approval.denied stands beside it instead of falling back to requested.
+func TestStatedApprovalActionStandsBesideAnUnknownDecision(t *testing.T) {
+	record := plog.NewLogRecord()
+	record.Body().SetStr("approval")
+	record.Attributes().PutStr("service.name", "some-agent")
+	record.Attributes().PutStr("event.action", "approval.denied")
+	record.Attributes().PutStr("decision", "user_rejected")
+	event := NewConverter(Options{}).EventFromLog(nil, record)
+	if event.Event.Action != "approval.denied" || event.Approval == nil || event.Approval.Decision != "user_rejected" {
+		t.Fatalf("event = %#v approval %#v, want the stated approval.denied", event.Event, event.Approval)
+	}
+}
+
 func TestClaudeToolResultOperandPrecedenceAndCoercion(t *testing.T) {
 	event := NewEvent("tool.invoked", "tool", "info", "claude_code", time.Now())
 	NormalizeClaudeToolResult(&event, map[string]interface{}{
