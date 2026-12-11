@@ -14,7 +14,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
-	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/writer"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/gitlink"
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/handoff"
 	"github.com/asymptote-labs/agent-beacon/pkg/asymptoteobserve"
@@ -328,7 +327,7 @@ func populateGitPRSummarySession(repo gitlink.Repo, summary *gitPRSummarySession
 	seenFiles := map[string]bool{}
 	home, _ := os.UserHomeDir()
 	for _, raw := range events {
-		event := writer.SanitizeEvent(raw, writer.MaxLineBytes)
+		event := asymptoteobserve.SanitizeEvent(raw, asymptoteobserve.DefaultMaxEventBytes)
 		workingDirectory := ""
 		if event.Session != nil {
 			workingDirectory = event.Session.WorkingDirectory
