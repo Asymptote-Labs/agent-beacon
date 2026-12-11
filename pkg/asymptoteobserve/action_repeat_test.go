@@ -336,9 +336,11 @@ func TestRepeatFilterListsAPromptOnceAcrossPaths(t *testing.T) {
 	}
 }
 
-// screenedLine is event as a writer encodes it: event.id stamped by FitEventLine.
+// screenedLine is event as a writer encodes it: its action stamped (PrepareEventForWrite) and
+// event.id stamped by FitEventLine.
 func screenedLine(t *testing.T, event Event) []byte {
 	t.Helper()
+	StampAction(&event)
 	data, err := json.Marshal(event)
 	if err != nil {
 		t.Fatal(err)

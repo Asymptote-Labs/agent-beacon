@@ -272,12 +272,16 @@ func stampedAction(event Event) *ActionInfo {
 // stamps a line before sanitizing it (PrepareEventForWrite), under the key contract of its day.
 // Where the line's identifiers were redacted or cut on the way to the log, its stamp stands, since
 // only its writer saw them whole, and a line without one names nothing: a damaged id names every
-// call whose id damages alike. Every other stamp gives way to what today's contract names, so a
-// contract narrowed since (request ids a runtime was once trusted with) no longer merges what it
-// no longer trusts, and an action is named alike under every spelling of its runtime.
+// call whose id damages alike. A line its writer cut down to fit (field_truncated) keeps its stamp
+// too, since a line cut to its minimal form loses its prompt and a call's uid without a mark of
+// either (FitEventLine); one written before writers stamped is named from what it still holds.
+// Every other stamp gives way to what today's contract names, so a contract narrowed since (request
+// ids a runtime was once trusted with) no longer merges what it no longer trusts, and an action is
+// named alike under every spelling of its runtime.
 func LineAction(event Event) *ActionInfo {
-	if identifiersDamaged(&event) {
-		if event.Action.Valid() || event.Action.ReplayMark() {
+	stamped := event.Action.Valid() || event.Action.ReplayMark()
+	if identifiersDamaged(&event) || (event.Truncated && stamped) {
+		if stamped {
 			return event.Action
 		}
 		return nil

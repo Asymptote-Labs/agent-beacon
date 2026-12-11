@@ -260,6 +260,37 @@ func TestFitEventLineKeepsTheAction(t *testing.T) {
 	}
 }
 
+// A line cut to its minimal form keeps its writer's stamp but loses its prompt block, prompt id and
+// all, with no mark on the id. A reader takes the stamp: the identifiers it was derived from are no
+// longer on the line to name the action again.
+func TestACutDownLineKeepsItsWritersAction(t *testing.T) {
+	e := actionEvent("claude_code", CollectionMethodHook, "prompt.submitted", "s1")
+	// A long message id outlasts the cut that drops the prompt's text, so only the minimal form fits.
+	e.Prompt = &PromptInfo{ID: "p-1", MessageID: strings.Repeat("u", 400), Text: strings.Repeat("x", 3*DefaultMaxEventBytes)}
+	StampAction(&e)
+	if e.Action == nil {
+		t.Fatal("the prompt names no action")
+	}
+	data, err := json.Marshal(e)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line, err := FitEventLine(data, 700, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cut Event
+	if err := json.Unmarshal(line, &cut); err != nil {
+		t.Fatal(err)
+	}
+	if cut.Prompt != nil {
+		t.Fatalf("the line was not cut to its minimal form: %s", line)
+	}
+	if got := LineAction(cut); got == nil || got.ID != e.Action.ID {
+		t.Fatalf("a reader names the cut line %+v, want its writer's %+v", got, e.Action)
+	}
+}
+
 // One account's reports of a call name one action whichever encoding wrote them -- the export's
 // event and the hook adapter's map, each under the process's account -- and another account's
 // report of the same session and call names another.
