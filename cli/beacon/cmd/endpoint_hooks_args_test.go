@@ -34,3 +34,22 @@ func TestUserConfigHarnessDefaultDoesNotReachHooksCommands(t *testing.T) {
 		t.Errorf("hooks --harness = %q after user-config repair's flag was set, want cursor", got)
 	}
 }
+
+func TestHooksRepairHarnessDefaultDoesNotReachHooksCommands(t *testing.T) {
+	hooks := endpointHooksInstallCmd.Flags().Lookup("harness")
+	repair := endpointHooksRepairInstalledCmd.Flags().Lookup("harness")
+	old, oldRepair := hooks.Value.String(), repair.Value.String()
+	t.Cleanup(func() {
+		_ = hooks.Value.Set(old)
+		_ = repair.Value.Set(oldRepair)
+	})
+	if err := hooks.Value.Set("cursor"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repair.Value.Set(""); err != nil {
+		t.Fatal(err)
+	}
+	if got := hooks.Value.String(); got != "cursor" {
+		t.Errorf("hooks --harness = %q after hooks repair-installed's flag was set, want cursor", got)
+	}
+}

@@ -1218,7 +1218,7 @@ func TestRepairInstalledEndpointHooksUsesExplicitHarnesses(t *testing.T) {
 		return nil
 	}
 	endpointOpts.logPath = logPath
-	endpointOpts.hookHarnesses = "claude,codex,cursor"
+	endpointOpts.repairHookHarnesses = "claude,codex,cursor"
 	endpointOpts.hookLevel = "user"
 
 	result, err := repairInstalledEndpointHooks()
@@ -1262,7 +1262,7 @@ func TestRepairInstalledEndpointHooksDetectsAlreadyInstalledBeaconHooks(t *testi
 		return nil
 	}
 	endpointOpts.logPath = logPath
-	endpointOpts.hookHarnesses = ""
+	endpointOpts.repairHookHarnesses = ""
 	endpointOpts.hookLevel = "user"
 
 	result, err := repairInstalledEndpointHooks()

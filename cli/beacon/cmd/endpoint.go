@@ -25,6 +25,7 @@ var endpointOpts struct {
 	harnesses                 string
 	hookHarnesses             string
 	userConfigHarnesses       string
+	repairHookHarnesses       string
 	configAccounts            []string
 	outputDir                 string
 	jsonOutput                bool
@@ -618,7 +619,7 @@ func init() {
 	endpointHooksRepairInstalledCmd.Flags().BoolVar(&endpointOpts.userMode, "user", true, "Use per-user endpoint paths")
 	endpointHooksRepairInstalledCmd.Flags().BoolVar(&endpointOpts.systemMode, "system", false, "Use system endpoint paths and the system collector service")
 	endpointHooksRepairInstalledCmd.Flags().StringVar(&endpointOpts.logPath, "log-path", "", "Runtime JSONL log path")
-	endpointHooksRepairInstalledCmd.Flags().StringVar(&endpointOpts.hookHarnesses, "harness", "", "Comma-separated hook harnesses to refresh; empty refreshes already-installed Beacon hooks")
+	endpointHooksRepairInstalledCmd.Flags().StringVar(&endpointOpts.repairHookHarnesses, "harness", "", "Comma-separated hook harnesses to refresh; empty refreshes already-installed Beacon hooks")
 	endpointHooksRepairInstalledCmd.Flags().StringVar(&endpointOpts.hookLevel, "level", "user", "Hook install level: user or project")
 	endpointHooksRepairInstalledCmd.Flags().BoolVar(&endpointOpts.jsonOutput, "json", false, "Print repair result as JSON")
 	endpointUserConfigRepairInstalledCmd.Flags().StringVar(&endpointOpts.userConfigHarnesses, "harness", "claude,codex,cursor", "Comma-separated user runtime configs to repair")

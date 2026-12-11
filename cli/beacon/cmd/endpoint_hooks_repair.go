@@ -99,8 +99,8 @@ func repairHookTargetsForUser(info consoleUserInfo, logPath string, requestedTar
 		for _, target := range requestedTargets {
 			targetSet[target] = true
 		}
-	} else if strings.TrimSpace(endpointOpts.hookHarnesses) != "" {
-		targets, err := canonicalHookTargets(splitCSV(endpointOpts.hookHarnesses))
+	} else if strings.TrimSpace(endpointOpts.repairHookHarnesses) != "" {
+		targets, err := canonicalHookTargets(splitCSV(endpointOpts.repairHookHarnesses))
 		if err != nil {
 			return nil, err
 		}
