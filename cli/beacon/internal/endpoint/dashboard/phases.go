@@ -1,6 +1,8 @@
 package dashboard
 
 import (
+	"errors"
+	"sort"
 	"strings"
 
 	"github.com/asymptote-labs/agent-beacon/cli/beacon/internal/endpoint/schema"
@@ -52,28 +54,102 @@ func (p *RecordPhase) refs() []asymptoteobserve.ReportRef {
 // A filter matches the merged event, so a phase is counted and listed once with what every path
 // said of it. q matches when the merged event or any one report matches it: a term only one
 // path's line holds still finds the phase.
+//
+// It reads the log twice and never holds it: the first read finds where each phase's last report
+// is, and the second merges each phase there, lists it or not, and lets its reports go. What it
+// holds is a key per phase, the phases still open, and the page -- a dashboard poll or an activity
+// search of fifty events costs as much memory on a large log as on a small one. A line appended
+// between the two reads is left for the next one.
 func ReadEvents(path string, query EventQuery) (EventResult, error) {
-	result, _, err := readPhases(path, query)
-	return result, err
+	query, err := resolveSessionState(path, query)
+	if err != nil {
+		return EventResult{}, err
+	}
+	var last []int
+	assigner := asymptoteobserve.NewPhaseAssigner()
+	read := 0
+	err = scanRecords(path, false, nil, func(record EventRecord, _ []byte) error {
+		if !inPhaseScope(record, query) {
+			return nil
+		}
+		if n, _ := assigner.Add(record.Event); n == len(last) {
+			last = append(last, read)
+		} else {
+			last[n] = read
+		}
+		read++
+		return nil
+	})
+	if err != nil {
+		return EventResult{}, err
+	}
+	list := newPhaseList(query)
+	open := map[int]*openPhase{}
+	assigner = asymptoteobserve.NewPhaseAssigner()
+	seen := 0
+	finish := func(n int) {
+		phase := open[n]
+		delete(open, n)
+		phase.view.Merge()
+		list.add(phaseRecord(phase.view, phase.reports), phase.reports)
+	}
+	err = scanRecords(path, false, func() { list.result.MalformedLines++ }, func(record EventRecord, line []byte) error {
+		if !inPhaseScope(record, query) {
+			return nil
+		}
+		if seen == read {
+			return errScanDone
+		}
+		n, first := assigner.Add(record.Event)
+		if first != nil {
+			open[n] = &openPhase{view: *first, reports: []EventRecord{withLine(record, line)}}
+		} else if phase := open[n]; phase != nil {
+			phase.view.Reports = append(phase.view.Reports, record.Event)
+			phase.reports = append(phase.reports, withTime(record))
+		}
+		if open[n] != nil && n < len(last) && last[n] == seen {
+			finish(n)
+		}
+		seen++
+		return nil
+	})
+	if err != nil && !errors.Is(err, errScanDone) {
+		return EventResult{}, err
+	}
+	// A phase the second read did not see to its end -- the log rotated between the reads -- is
+	// merged from what it did see.
+	remaining := make([]int, 0, len(open))
+	for n := range open {
+		remaining = append(remaining, n)
+	}
+	sort.Ints(remaining)
+	for _, n := range remaining {
+		finish(n)
+	}
+	return list.done(), nil
+}
+
+// errScanDone stops a scan that has read every line it was after.
+var errScanDone = errors.New("scan done")
+
+// openPhase is a phase ReadEvents has read the first report of and not yet the last.
+type openPhase struct {
+	view    asymptoteobserve.PhaseView
+	reports []EventRecord
 }
 
 // readPhases is ReadEvents, and every report of the phases it read, in the order they were
 // written: what reads each report rather than each phase (token usage, the rules) takes these.
+// It holds the whole log it reads, which those readers need whole.
 func readPhases(path string, query EventQuery) (EventResult, []EventRecord, error) {
-	limit := normalizeLimit(query.Limit)
 	query, err := resolveSessionState(path, query)
 	if err != nil {
 		return EventResult{}, nil, err
 	}
-	result := EventResult{Limit: limit, Query: strings.TrimSpace(query.Q), Filters: activeFilters(query)}
-	// Every report of a phase shares its session and its runtime, so a line outside the queried
-	// ones belongs to no phase the query can match, and is left out before grouping.
+	list := newPhaseList(query)
 	var records []EventRecord
-	err = scanRecords(path, false, func() { result.MalformedLines++ }, func(record EventRecord, line []byte) error {
-		if query.Session != "" && (record.Event.Session == nil || !containsFold(record.Event.Session.ID, query.Session)) {
-			return nil
-		}
-		if query.Harness != "" && !strings.EqualFold(asymptoteobserve.NormalizeHarnessName(record.Event.Harness.Name), asymptoteobserve.NormalizeHarnessName(query.Harness)) {
+	err = scanRecords(path, false, func() { list.result.MalformedLines++ }, func(record EventRecord, line []byte) error {
+		if !inPhaseScope(record, query) {
 			return nil
 		}
 		if record.Repeat {
@@ -92,41 +168,90 @@ func readPhases(path string, query EventQuery) (EventResult, []EventRecord, erro
 	for i := range records {
 		events[i] = records[i].Event
 	}
-	filters, freeText := query, query.Q
-	filters.Q = ""
 	for _, view := range asymptoteobserve.ProjectPhases(events) {
-		record := records[view.Indexes[0]]
-		record.Event = view.Event
-		record.Parsed, _ = asymptoteobserve.ParseTimestamp(view.Event.Timestamp)
-		record.WazuhLevel = WazuhLevel(view.Event.Event.Action)
-		if !matchesQuery(record, filters) || (freeText != "" && !phaseMatchesFreeText(record, records, view.Indexes, freeText)) {
-			continue
-		}
-		phase := &RecordPhase{ActionID: view.ActionID, Kind: view.Kind, Outcome: view.Outcome, Reports: make([]PhaseReport, len(view.Indexes))}
+		reports := make([]EventRecord, len(view.Indexes))
 		for k, i := range view.Indexes {
-			phase.Reports[k] = PhaseReport{ID: records[i].ID, ReportRef: asymptoteobserve.RefOf(records[i].Event)}
+			reports[k] = records[i]
 		}
-		record.Phase = phase
-		result.TotalMatched++
-		if query.NoLimit {
-			result.Events = append(result.Events, record)
-		} else {
-			result.Events = insertEventRecord(result.Events, record, limit)
-		}
+		list.add(phaseRecord(view, reports), reports)
 	}
-	sortNewestFirst(result.Events)
-	result.Returned = len(result.Events)
-	result.Truncated = result.TotalMatched > len(result.Events)
-	return result, records, nil
+	return list.done(), records, nil
+}
+
+// inPhaseScope reports whether record can be a report of a phase query matches. Every report of a
+// phase shares its session and its runtime, so a line outside the queried ones belongs to no phase
+// the query can match, and is left out before grouping.
+func inPhaseScope(record EventRecord, query EventQuery) bool {
+	if query.Session != "" && (record.Event.Session == nil || !containsFold(record.Event.Session.ID, query.Session)) {
+		return false
+	}
+	return query.Harness == "" || strings.EqualFold(asymptoteobserve.NormalizeHarnessName(record.Event.Harness.Name), asymptoteobserve.NormalizeHarnessName(query.Harness))
+}
+
+// phaseRecord is the record a phase is listed as: its first report's record, with the merged event
+// and the phase naming every report.
+func phaseRecord(view asymptoteobserve.PhaseView, reports []EventRecord) EventRecord {
+	record := reports[0]
+	record.Event = view.Event
+	record.Parsed, _ = asymptoteobserve.ParseTimestamp(view.Event.Timestamp)
+	record.WazuhLevel = WazuhLevel(view.Event.Event.Action)
+	phase := &RecordPhase{ActionID: view.ActionID, Kind: view.Kind, Outcome: view.Outcome, Reports: make([]PhaseReport, len(reports))}
+	for k, report := range reports {
+		phase.Reports[k] = PhaseReport{ID: report.ID, ReportRef: asymptoteobserve.RefOf(report.Event)}
+	}
+	record.Phase = phase
+	return record
+}
+
+// phaseList is a query's result as phases are added to it: every match counted, the newest up to
+// the limit kept (all of them with NoLimit).
+type phaseList struct {
+	result   EventResult
+	query    EventQuery
+	filters  EventQuery
+	freeText string
+}
+
+func newPhaseList(query EventQuery) *phaseList {
+	filters := query
+	filters.Q = ""
+	limit := normalizeLimit(query.Limit)
+	return &phaseList{
+		result:   EventResult{Limit: limit, Query: strings.TrimSpace(query.Q), Filters: activeFilters(query)},
+		query:    query,
+		filters:  filters,
+		freeText: query.Q,
+	}
+}
+
+// add counts and keeps record, a phase merged from reports, when the query matches it.
+func (l *phaseList) add(record EventRecord, reports []EventRecord) {
+	if !matchesQuery(record, l.filters) || (l.freeText != "" && !phaseMatchesFreeText(record, reports, l.freeText)) {
+		return
+	}
+	l.result.TotalMatched++
+	if l.query.NoLimit {
+		l.result.Events = append(l.result.Events, record)
+	} else {
+		l.result.Events = insertEventRecord(l.result.Events, record, l.result.Limit)
+	}
+}
+
+// done is the result, newest first.
+func (l *phaseList) done() EventResult {
+	sortNewestFirst(l.result.Events)
+	l.result.Returned = len(l.result.Events)
+	l.result.Truncated = l.result.TotalMatched > len(l.result.Events)
+	return l.result
 }
 
 // phaseMatchesFreeText reports whether q matches the merged record or any one report of its phase.
-func phaseMatchesFreeText(merged EventRecord, records []EventRecord, reports []int, q string) bool {
+func phaseMatchesFreeText(merged EventRecord, reports []EventRecord, q string) bool {
 	if matchesFreeText(merged, q) {
 		return true
 	}
-	for _, i := range reports {
-		if matchesFreeText(records[i], q) {
+	for _, report := range reports {
+		if matchesFreeText(report, q) {
 			return true
 		}
 	}
@@ -134,18 +259,30 @@ func phaseMatchesFreeText(merged EventRecord, records []EventRecord, reports []i
 }
 
 // FindPhase returns the phase a report belongs to, by the report's record ID (line-12,
-// archive-1-line-4) or the event.id of any of its reports. It reads the log as ReadEvents does,
-// within the session of the report a record ID names.
+// archive-1-line-4) or the event.id of any of its reports. It finds the report first -- a record ID
+// by its line, an event.id by one read of the log that stops at it -- and reads only that report's
+// session, or its runtime's lines when it has none; an ID no report carries is not found without
+// reading any phase.
 func FindPhase(path, id string) (EventRecord, bool, error) {
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return EventRecord{}, false, nil
 	}
-	query := EventQuery{NoLimit: true}
-	if report, ok, err := FindEvent(path, id); err != nil {
+	report, ok, err := FindEvent(path, id)
+	if err != nil {
 		return EventRecord{}, false, err
-	} else if ok && report.Event.Session != nil && report.Event.Session.ID != "" {
+	}
+	if !ok {
+		report, ok, err = findReportByEventID(path, id)
+		if err != nil || !ok {
+			return EventRecord{}, false, err
+		}
+	}
+	query := EventQuery{NoLimit: true}
+	if report.Event.Session != nil && report.Event.Session.ID != "" {
 		query.Session = report.Event.Session.ID
+	} else {
+		query.Harness = report.Event.Harness.Name
 	}
 	result, err := ReadEvents(path, query)
 	if err != nil {
@@ -159,4 +296,20 @@ func FindPhase(path, id string) (EventRecord, bool, error) {
 		}
 	}
 	return EventRecord{}, false, nil
+}
+
+// findReportByEventID is the first report whose event.id is id, read as far as it.
+func findReportByEventID(path, id string) (EventRecord, bool, error) {
+	var found EventRecord
+	err := scanRecords(path, false, nil, func(record EventRecord, _ []byte) error {
+		if record.Event.Event.ID != id {
+			return nil
+		}
+		found = record
+		return errScanDone
+	})
+	if err != nil && !errors.Is(err, errScanDone) {
+		return EventRecord{}, false, err
+	}
+	return found, found.ID != "", nil
 }

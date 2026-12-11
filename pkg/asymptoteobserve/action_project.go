@@ -145,56 +145,88 @@ func RefOf(report Event) ReportRef {
 // phase was first reported. events is a log's reports in the order they were written; the phases
 // are the lines a RepeatFilter keeps, one for one.
 func ProjectPhases(events []Event) []PhaseView {
-	filter := NewRepeatFilter()
-	index := map[string]int{}
-	// named counts the phases each ID base has named so far (PhaseView.ID).
-	named := map[string]int{}
+	assigner := NewPhaseAssigner()
 	var phases []PhaseView
 	for i, event := range events {
-		key, name, repeat := filter.check(event)
-		if repeat {
-			phase := &phases[index[key]]
-			phase.Reports = append(phase.Reports, event)
-			phase.Indexes = append(phase.Indexes, i)
+		n, first := assigner.Add(event)
+		if first != nil {
+			first.Indexes = []int{i}
+			phases = append(phases, *first)
 			continue
 		}
-		if key == "" {
-			name = filter.grouper.add(event)
-		} else if _, ok := index[key]; !ok {
-			index[key] = len(phases)
-		}
-		base := key
-		if key == "" {
-			base = "report\x00" + name.id
-			if name.kind != "" {
-				base = "action\x00" + name.id
-			}
-		}
-		named[base]++
-		id := base
-		if n := named[base]; n > 1 {
-			id += "#" + strconv.Itoa(n)
-		}
-		phases = append(phases, PhaseView{ID: id, Key: key, ActionID: name.id, Kind: name.kind, Call: name.call, Reports: []Event{event}, Indexes: []int{i}})
+		phases[n].Reports = append(phases[n].Reports, event)
+		phases[n].Indexes = append(phases[n].Indexes, i)
 	}
 	for i := range phases {
-		phase := &phases[i]
-		first := phase.Reports[0]
-		var sources map[string][]int
-		phase.Event, sources = mergeReports(first.Event.ID, phase.Reports)
-		phase.Provenance = newProvenance(phase.Reports, sources)
-		phase.Event.Sequence = first.Sequence
-		phase.Outcome = Outcome(phase.Kind, phase.Reports)
-		if phase.Kind == "" {
-			continue
-		}
-		named := &ActionInfo{ID: phase.ActionID, Kind: phase.Kind}
-		if phase.Event.Action != nil {
-			named.ReplayOf = phase.Event.Action.ReplayOf
-		}
-		phase.Event.Action = named
+		phases[i].Merge()
 	}
 	return phases
+}
+
+// PhaseAssigner places a log's reports into phases one at a time, in the order they were written,
+// as ProjectPhases places them, so a reader can project a log it does not hold: it keeps a key per
+// phase, never a report. A reader that knows where each phase's last report is (a first read of
+// the log) merges each phase as soon as it is whole and lets its reports go.
+type PhaseAssigner struct {
+	filter *RepeatFilter
+	// index is the phase each repeat key was first reported under, which its repeats join.
+	index map[string]int
+	// named counts the phases each ID base has named so far (PhaseView.ID).
+	named  map[string]int
+	phases int
+}
+
+// NewPhaseAssigner is an assigner at the start of a log.
+func NewPhaseAssigner() *PhaseAssigner {
+	return &PhaseAssigner{filter: NewRepeatFilter(), index: map[string]int{}, named: map[string]int{}}
+}
+
+// Add places event, the log's next report, and returns the position of its phase among the phases
+// in the order they were first reported. For the first report of a phase it also returns the phase,
+// holding that report alone: give it the phase's other reports in order, then Merge it.
+func (a *PhaseAssigner) Add(event Event) (int, *PhaseView) {
+	key, name, repeat := a.filter.check(event)
+	if repeat {
+		return a.index[key], nil
+	}
+	if key == "" {
+		name = a.filter.grouper.add(event)
+	} else if _, ok := a.index[key]; !ok {
+		a.index[key] = a.phases
+	}
+	base := key
+	if key == "" {
+		base = "report\x00" + name.id
+		if name.kind != "" {
+			base = "action\x00" + name.id
+		}
+	}
+	a.named[base]++
+	id := base
+	if n := a.named[base]; n > 1 {
+		id += "#" + strconv.Itoa(n)
+	}
+	a.phases++
+	return a.phases - 1, &PhaseView{ID: id, Key: key, ActionID: name.id, Kind: name.kind, Call: name.call, Reports: []Event{event}}
+}
+
+// Merge sees the phase whole from its reports (MergeReports), under its first report's event.id and
+// sequence, with its provenance, its outcome and the action it is part of.
+func (v *PhaseView) Merge() {
+	first := v.Reports[0]
+	var sources map[string][]int
+	v.Event, sources = mergeReports(first.Event.ID, v.Reports)
+	v.Provenance = newProvenance(v.Reports, sources)
+	v.Event.Sequence = first.Sequence
+	v.Outcome = Outcome(v.Kind, v.Reports)
+	if v.Kind == "" {
+		return
+	}
+	named := &ActionInfo{ID: v.ActionID, Kind: v.Kind}
+	if v.Event.Action != nil {
+		named.ReplayOf = v.Event.Action.ReplayOf
+	}
+	v.Event.Action = named
 }
 
 // ActionGrouper names the action each report of a log describes, one report at a time in the
