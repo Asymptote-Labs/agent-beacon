@@ -77,7 +77,7 @@ CI jobs and provider-managed cloud agents use the same methods in a short-lived 
 
 ### Can a method stop an action?
 
-Only hooks, in runtimes whose hooks can deny an action, and only when something decides to: [policy enforcement](https://docs.asymptotelabs.ai/manage/policy-enforcement) in Asymptote's enterprise platform does it in Claude Code, Cursor and Codex, and the open build lets a policy provider you configure deny tool calls through hooks (`BEACON_POLICY_PROVIDER`; see each runtime's page). Every other method records only. The network proxy and the LLM gateway relay traffic unchanged and never block it.
+Only hooks, with [policy enforcement](https://docs.asymptotelabs.ai/manage/policy-enforcement) in Asymptote's enterprise platform, which blocks prompts and tool calls in Claude Code, Cursor and Codex. Every other method records only. The network proxy and the LLM gateway relay traffic unchanged and never block it.
 
 ## Which method Beacon uses
 
