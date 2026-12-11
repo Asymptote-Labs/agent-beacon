@@ -391,7 +391,7 @@ func (m *mapper) mapToolResult(row Row, msg map[string]interface{}) {
 	} else if failure.present {
 		success = false
 	}
-	exitCode, hasExit := intField(jsonmap.Map(terminal["exit"]), "exit_code")
+	exitCode, hasExit := jsonmap.ExitCode(jsonmap.Map(terminal["exit"])["exit_code"])
 	// The runtime's own success flag says whether the call failed; a command that ran and exited
 	// non-zero is still a command, marked with the error its exit code names.
 	failed := !success || (hasExit && exitCode != 0)
@@ -483,7 +483,7 @@ func (m *mapper) mapSystem(row Row, msg map[string]interface{}) {
 		// other collectors do for summaries.
 		raw["summary"] = text
 	}
-	if summarized, ok := intField(nodeMetadata(row), "summarized_from"); ok {
+	if summarized, ok := numberField(nodeMetadata(row), "summarized_from"); ok {
 		raw["summarized_from"] = summarized
 	}
 	ev.Raw = map[string]interface{}{"devin": raw}
@@ -842,11 +842,6 @@ func numberField(m map[string]interface{}, key string) (int64, bool) {
 		return 0, false
 	}
 	return jsonmap.Int64(value)
-}
-
-func intField(m map[string]interface{}, key string) (int, bool) {
-	v, ok := numberField(m, key)
-	return int(v), ok
 }
 
 var devinIDNamespace = [16]byte{
