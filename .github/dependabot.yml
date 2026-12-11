@@ -31,6 +31,7 @@ updates:
   - package-ecosystem: npm
     directories:
       - /browser-extension
+      - /browser-extension/release/web-ext
       - /packages/asymptote-sdk-js
       - /cli/beacon/internal/endpoint/dashboard/testdata/lens-e2e
     schedule:

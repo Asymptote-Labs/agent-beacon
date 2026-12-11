@@ -74,8 +74,9 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: browser-extension/package-lock.json
+          # No cache in a release job: CI on main writes the Actions cache, and a poisoned npm
+          # cache would land in the zip the sign job signs or beside the AMO keys.
+          package-manager-cache: false
 
       - name: Install extension dependencies
         working-directory: browser-extension
@@ -233,6 +234,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
+          package-manager-cache: false
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -379,6 +381,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22
+          package-manager-cache: false
 
       - name: Publish updates.xml
         shell: bash
@@ -472,10 +475,9 @@ jobs:
       REPO: ${{ github.repository }}
       TAG: ${{ github.ref_name }}
       VERSION: ${{ needs.build.outputs.version }}
-      # web-ext reads these two names directly.
-      WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
-      WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
       GH_TOKEN: ${{ github.token }}
+      # The AMO keys are set only on the two steps that read them, never on the job: `npm ci` and
+      # the Firefox build run the extension's whole dependency tree, which must not see them.
     steps:
       # Every later step is conditional on this one. AMO accepts each version
       # exactly once, so a re-run of a release whose .xpi is already attached
@@ -483,6 +485,9 @@ jobs:
       - name: Decide whether to sign
         id: gate
         shell: bash
+        env:
+          WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
+          WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
         run: |
           set -euo pipefail
           name="agent-beacon-browser-extension-${VERSION}-firefox.xpi"
@@ -508,8 +513,9 @@ jobs:
         if: steps.gate.outputs.sign == 'true'
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: browser-extension/package-lock.json
+          # No cache in a release job: CI on main writes the Actions cache, and a poisoned npm
+          # cache would land in the zip the sign job signs or beside the AMO keys.
+          package-manager-cache: false
 
       - name: Install extension dependencies
         if: steps.gate.outputs.sign == 'true'
@@ -529,6 +535,10 @@ jobs:
         if: steps.gate.outputs.sign == 'true'
         working-directory: browser-extension
         shell: bash
+        env:
+          # web-ext reads these two names directly.
+          WEB_EXT_API_KEY: ${{ secrets.AMO_JWT_ISSUER }}
+          WEB_EXT_API_SECRET: ${{ secrets.AMO_JWT_SECRET }}
         run: |
           set -euo pipefail
           manifest_version="$(node -p "require('./dist-firefox/manifest.json').version")"
@@ -540,8 +550,11 @@ jobs:
           git -C .. archive --format=zip -o "$RUNNER_TEMP/browser-extension-source.zip" HEAD browser-extension
           # web-ext is not a devDependency: it pulls in @devicefarmer/adbkit and
           # node-forge (Android debugging only, never loaded by `sign`), and the
-          # PR lint gate calls addons-linter directly. Pinned exactly here.
-          npx --yes web-ext@10.7.0 sign \
+          # PR lint gate calls addons-linter directly. It runs beside the AMO keys,
+          # so its whole tree comes from its own lockfile (release/web-ext), not
+          # from whatever `npx` resolves on the day, and runs no install scripts.
+          npm ci --ignore-scripts --no-audit --no-fund --prefix release/web-ext
+          release/web-ext/node_modules/.bin/web-ext sign \
             --source-dir dist-firefox \
             --artifacts-dir web-ext-artifacts \
             --channel unlisted \

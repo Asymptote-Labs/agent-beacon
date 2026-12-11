@@ -37,7 +37,11 @@ The **Agent Beacon CI Telemetry** GitHub Action uploads the CI runtime log as a 
     upload-artifact: "true"
 ```
 
-Use the workflow artifact path when a security team or downstream job will retrieve the completed JSONL file after the run. Artifact access, retention, and download permissions stay under GitHub Actions controls. Set `artifact-name` to choose another name. A job that uses the action more than once in `exec` or `finish` mode needs a distinct `artifact-name` for each use, because GitHub rejects a second artifact with the same name in a run.
+Use the workflow artifact path when a security team or downstream job will retrieve the completed JSONL file after the run. Artifact access, retention, and download permissions stay under GitHub Actions controls.
+
+<Warning>
+  The log holds the agent's prompts, replies, commands and their output, after Beacon's redaction, which catches common credential shapes but not everything sensitive. Anyone with read access to the repository's Actions can download the artifact; in a public repository that is any signed-in GitHub user, for the artifact's retention period. In a public repository, or whenever the agent handles content that readers of the repository should not see, set `upload-artifact: "false"` and export the log with `upload` or `forward` instead.
+</Warning> Set `artifact-name` to choose another name. A job that uses the action more than once in `exec` or `finish` mode needs a distinct `artifact-name` for each use, because GitHub rejects a second artifact with the same name in a run.
 
 ### Object storage upload
 

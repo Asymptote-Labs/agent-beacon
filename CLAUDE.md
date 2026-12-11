@@ -396,11 +396,15 @@ A pushed `v*` tag runs the full release end-to-end via
    Upload order is pool, index, then `Release.gpg`/`Release`/`InRelease` with `Acquire-By-Hash`.
    Skipped with a notice until every `APT_*` setting exists, and for prerelease (`-`) tags.
 
-Every third-party action in `release.yml`, `release-extension.yml` and
-`npm-publish-sdk.yml` is pinned to a full commit SHA with the version in a
-trailing comment, because these jobs hold the signing secrets or, for the SDK,
-the `id-token` npm's trusted publisher accepts. Bump them by SHA, never back to
-a tag.
+Every third-party action in `.github/workflows/`, `.github/actions/` and the
+public `action.yml` is pinned to a full commit SHA with the version in a trailing
+comment: the release jobs hold the signing secrets or, for the SDK, the `id-token`
+npm's trusted publisher accepts, and the CI jobs on `main` write the Actions
+cache. Bump them by SHA, never back to a tag. A job that holds a signing secret
+restores no cache (`cache: false` on setup-go, `package-manager-cache: false` on
+setup-node), the AMO keys are set only on the steps of `release-extension.yml`'s
+`firefox` job that read them, and web-ext runs from its own lockfile in
+`browser-extension/release/web-ext`, installed without scripts.
 
 Required `release`-environment secrets: `HOMEBREW_TAP_TOKEN`,
 `DEVELOPER_ID_APP_CERT_P12`, `DEVELOPER_ID_APP_CERT_PASSWORD`,

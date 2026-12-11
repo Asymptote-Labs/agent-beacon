@@ -51,7 +51,7 @@ runs:
     # Only pushes to main save. A pull request restores main's entries and
     # writes nothing: per-PR entries of 500-800 MB each are what kept the
     # repository at its 10 GB cache limit and evicting main's.
-    - uses: actions/setup-go@v7
+    - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
       with:
         go-version-file: ${{ inputs.go-version-file }}
         cache: false
@@ -85,13 +85,13 @@ runs:
         } >> "$GITHUB_OUTPUT"
 
     - if: github.ref == 'refs/heads/main'
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.keys.outputs.gomodcache }}
         key: ${{ steps.keys.outputs.mod-key }}
         restore-keys: ${{ steps.keys.outputs.mod-prefix }}
     - if: github.ref != 'refs/heads/main'
-      uses: actions/cache/restore@v6
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.keys.outputs.gomodcache }}
         key: ${{ steps.keys.outputs.mod-key }}
@@ -100,13 +100,13 @@ runs:
     # A borrowed build cache (cache-job) is only ever restored, on any ref: a manual dispatch on main
     # would otherwise save this job's build under the other job's key and could take its entry.
     - if: github.ref == 'refs/heads/main' && inputs.cache-job == ''
-      uses: actions/cache@v6
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.keys.outputs.gocache }}
         key: ${{ steps.keys.outputs.build-key }}
         restore-keys: ${{ steps.keys.outputs.build-prefix }}
     - if: github.ref != 'refs/heads/main' || inputs.cache-job != ''
-      uses: actions/cache/restore@v6
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ steps.keys.outputs.gocache }}
         key: ${{ steps.keys.outputs.build-key }}

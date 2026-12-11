@@ -1,0 +1,8 @@
+{
+  "name": "agent-beacon-web-ext-sign",
+  "private": true,
+  "description": "web-ext for the release workflow's Firefox signing step only, locked here so every package it runs beside the AMO keys is the one this lockfile names. Not a devDependency of the extension: it pulls in Android debugging packages the extension's own tree has no use for.",
+  "dependencies": {
+    "web-ext": "10.7.0"
+  }
+}
