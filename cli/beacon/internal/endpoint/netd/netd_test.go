@@ -920,6 +920,10 @@ func TestParseApps(t *testing.T) {
 		!slices.Equal(HostsFor(got), []string{"chatgpt.com", "www.perplexity.ai", "gemini.google.com", "geminiweb-pa.clients6.google.com"}) {
 		t.Fatalf("%v %v %v", got, err, HostsFor(got))
 	}
+	got, err = ParseApps([]string{"grok", "chatgpt"})
+	if err != nil || !slices.Equal(got, []string{"chatgpt", "grok"}) || !slices.Equal(HostsFor(got), []string{"chatgpt.com", "grok.com"}) {
+		t.Fatalf("%v %v %v", got, err, HostsFor(got))
+	}
 }
 
 // Every app beacon-netd records only when named is left out of the defaults, and no two apps

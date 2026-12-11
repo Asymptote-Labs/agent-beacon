@@ -90,6 +90,7 @@ AI apps that offer no hooks, plugins or telemetry are recorded by [`beacon-netd`
 | [Granola](/runtimes/ai-apps#granola) (opt-in) | `beacon-netd` reading Granola's traffic to stream.api.granola.ai | Each question asked about a meeting and its answer, with the meeting's title, start time and participants. Never the transcript or notes (`granola`) |
 | [Perplexity](/runtimes/ai-apps#perplexity) (opt-in) | `beacon-netd` reading the browser's traffic to www.perplexity.ai | Questions, the web searches run for them, and answers (`perplexity_web`) |
 | [Gemini](/runtimes/ai-apps#gemini) (opt-in) | `beacon-netd` reading the browser's traffic to gemini.google.com | Prompts and replies (`gemini_web`) |
+| [Grok](/runtimes/ai-apps#grok) (opt-in) | `beacon-netd` reading the browser's traffic to grok.com | Prompts, reasoning when streamed, and replies (`grok_web`) |
 
 `beacon-netd` is off until an administrator turns it on, and records every account on the machine. Claude and ChatGPT are recorded by default, and the others only when named with `--apps`. None of them records token usage, which the apps' traffic does not carry. See [Network proxy](/runtimes/network-proxy) for how it works.
 

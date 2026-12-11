@@ -1,7 +1,7 @@
 // Command beacon-netd is Beacon's local network proxy. It decrypts the listed hosts, reads the chats
 // of the apps it has an adapter for (Claude on claude.ai, ChatGPT on chatgpt.com, Granola's
 // questions about a meeting on stream.api.granola.ai, Perplexity on www.perplexity.ai, Gemini on
-// gemini.google.com and its WebChannel host), and writes Beacon events.
+// gemini.google.com and its WebChannel host, Grok on grok.com), and writes Beacon events.
 //
 // Installed, it runs as a root launchd daemon from the settings file `beacon endpoint proxy`
 // writes (`beacon-netd --config <path>`), takes its listening socket from launchd, and appends to
@@ -37,6 +37,7 @@ import (
 	"github.com/asymptote-labs/agent-beacon/netproxy/adapter/claude"
 	"github.com/asymptote-labs/agent-beacon/netproxy/adapter/gemini"
 	"github.com/asymptote-labs/agent-beacon/netproxy/adapter/granola"
+	"github.com/asymptote-labs/agent-beacon/netproxy/adapter/grok"
 	"github.com/asymptote-labs/agent-beacon/netproxy/adapter/perplexity"
 	"github.com/asymptote-labs/agent-beacon/netproxy/attribution"
 	"github.com/asymptote-labs/agent-beacon/netproxy/ca"
@@ -205,6 +206,7 @@ func serve(ctx context.Context, args []string, stdout, stderr io.Writer) error {
 		granola:    granola.New(granola.Config{Sink: events, Logger: log}),
 		perplexity: perplexity.New(perplexity.Config{Sink: events, Logger: log}),
 		gemini:     gemini.New(gemini.Config{Sink: events, Logger: log}),
+		grok:       grok.New(grok.Config{Sink: events, Logger: log}),
 		events:     events,
 	}
 	if *trace {
@@ -270,6 +272,7 @@ type tap struct {
 	granola    *granola.Adapter
 	perplexity *perplexity.Adapter
 	gemini     *gemini.Adapter
+	grok       *grok.Adapter
 	events     *emit.Writer
 	trace      *printer
 }
@@ -287,6 +290,8 @@ func (t *tap) Open(x *proxy.Exchange) proxy.Flow {
 		f = t.perplexity.Open(x)
 	case gemini.Host, gemini.ChannelHost:
 		f = t.gemini.Open(x)
+	case grok.Host:
+		f = t.grok.Open(x)
 	}
 	if t.trace == nil {
 		return f
@@ -313,6 +318,8 @@ func (t *tap) Bypassed(b proxy.Bypass) {
 		t.events.Bypassed(perplexity.Source(b.Host, b.Peer), proxy.DefaultBypassFor)
 	case gemini.Host, gemini.ChannelHost:
 		t.events.Bypassed(gemini.Source(b.Host, b.Peer), proxy.DefaultBypassFor)
+	case grok.Host:
+		t.events.Bypassed(grok.Source(b.Host, b.Peer), proxy.DefaultBypassFor)
 	}
 	if t.trace != nil {
 		t.trace.Bypassed(b)

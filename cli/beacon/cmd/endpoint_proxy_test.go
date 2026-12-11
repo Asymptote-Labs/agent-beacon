@@ -227,7 +227,9 @@ func TestProxyAppsListsWhatCanBeRecorded(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"claude", "chatgpt", "Decrypts chatgpt.com; recorded unless --apps leaves it out",
-		"granola", "Decrypts stream.api.granola.ai; recorded only when --apps names it", "never the transcript", "not enabled on this Mac", "--apps <app>,<app>"} {
+		"granola", "Decrypts stream.api.granola.ai; recorded only when --apps names it", "never the transcript",
+		"grok", "Decrypts grok.com; recorded only when --apps names it",
+		"not enabled on this Mac", "--apps <app>,<app>"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("apps output lacks %q:\n%s", want, out)
 		}

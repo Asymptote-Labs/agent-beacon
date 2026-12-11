@@ -9,7 +9,7 @@ Beacon records coding agents through the hooks, plugins, OpenTelemetry and sessi
 
 `beacon-netd`, Beacon's network proxy, closes that gap. It reads each conversation from the network connection the app already makes to its vendor and writes it to Beacon's runtime log as prompt, reasoning, tool and reply events, attributed to the account and the app that sent it. The app needs nothing installed and works the same with it on or off. It is the way Beacon records AI apps that have no other telemetry, and each new app it supports needs only an adapter in `beacon-netd`.
 
-Today it records Claude (the desktop app and claude.ai), ChatGPT (the desktop app and chatgpt.com), questions asked in Granola about a meeting, and www.perplexity.ai and gemini.google.com in a browser. See [Supported AI apps](/runtimes/ai-apps).
+Today it records Claude (the desktop app and claude.ai), ChatGPT (the desktop app and chatgpt.com), questions asked in Granola about a meeting, and www.perplexity.ai, gemini.google.com and grok.com in a browser. See [Supported AI apps](/runtimes/ai-apps).
 
 <Note>
 `beacon-netd` is in beta, on macOS with a system install of the signed Beacon package, and on Windows with a system install from the Beacon MSI. Linux is not supported. The apps' chat APIs are private and undocumented, so a change on a vendor's side can stop capture of that app until Beacon is updated. When that happens, Beacon records a `proxy.chat_unrecorded` event saying so.
@@ -78,8 +78,8 @@ The apps, `beacon-netd` and the runtime log are on the Mac or Windows PC. Read t
 | Where people use AI | Hooks, OpenTelemetry or session files | Browser extension | `beacon-netd` |
 |---|---|---|---|
 | Claude and ChatGPT desktop app chats, including web search, connectors and other tools | No | No | Yes |
-| claude.ai, chatgpt.com, Perplexity and Gemini in Safari | No | No | Yes, Perplexity and Gemini when named with `--apps` |
-| The same sites in Chrome, Edge, Arc or Brave | No | Yes, once installed in each browser | Yes, in every browser at once, Perplexity and Gemini when named with `--apps` |
+| claude.ai, chatgpt.com, Perplexity, Gemini and Grok in Safari | No | No | Yes, Perplexity, Gemini and Grok when named with `--apps` |
+| The same sites in Chrome, Edge, Arc or Brave | No | Yes (Claude, ChatGPT, Perplexity, Gemini), once installed in each browser | Yes, in every browser at once, Perplexity, Gemini and Grok when named with `--apps` |
 | Questions asked in Granola about a meeting | No | No | Yes, when named with `--apps` |
 | Claude Code, Codex and other coding agents | Yes | No | Not needed: their hooks, OpenTelemetry and session files record them |
 
@@ -111,7 +111,7 @@ Each event carries:
 
 | Field | Value |
 |-------|-------|
-| `harness.name` | `claude_desktop` or `chatgpt_desktop` for a desktop app; `claude_web`, `chatgpt_web`, `perplexity_web` or `gemini_web` for a browser; `granola` for Granola |
+| `harness.name` | `claude_desktop` or `chatgpt_desktop` for a desktop app; `claude_web`, `chatgpt_web`, `perplexity_web`, `gemini_web` or `grok_web` for a browser; `grok_desktop` when a program inside Grok Bot.app hits grok.com; `granola` for Granola |
 | `harness.collection_method` | `proxy` |
 | `harness.version`, `harness.executable_path` | The app's version and path |
 | `session.id` | The conversation's id, the same on every turn of a conversation |
