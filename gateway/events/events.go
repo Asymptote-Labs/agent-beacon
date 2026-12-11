@@ -343,9 +343,12 @@ func (b *builder) history() {
 	e.Event.Kind = obs.KindBeaconSystem
 	e.Severity = obs.SeverityLow
 	e.Message = fmt.Sprintf("request through %s carried history its caller's earlier calls did not: %d user turns or tool results and %d model turns the client sent, recorded now", b.t.Call.Gateway, len(d.History)-d.HistoryAssistant, d.HistoryAssistant)
-	if d.HistoryMatched {
+	switch {
+	case b.t.Call.Request != nil && b.t.Call.Request.Stateful():
+		e.Message = fmt.Sprintf("stateful request through %s carried, before the model turn it ends with, %d user turns or tool results and %d model turns the client sent, recorded now; the provider holds the conversation's earlier turns, so the client wrote these", b.t.Call.Gateway, len(d.History)-d.HistoryAssistant, d.HistoryAssistant)
+	case d.HistoryMatched:
 		e.Message += fmt.Sprintf("; its first %d messages matched what was recorded", d.HistoryFrom)
-	} else {
+	default:
 		e.Message += "; none of it matched what was recorded"
 	}
 	b.add(e, true)
