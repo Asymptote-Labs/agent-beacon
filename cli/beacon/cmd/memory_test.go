@@ -999,6 +999,7 @@ func resetMemoryOpts(t *testing.T) {
 		bodyFile     string
 		applies      string
 		tags         []string
+		history      bool
 	}{userMode: true, limit: 25, page: 1, costPerTrace: learning.DefaultCostPerTrace}
 	t.Cleanup(func() { memoryOpts = previous })
 }
@@ -1539,4 +1540,89 @@ func testMemoryListJSONIsAnEmptyArray(t *testing.T, run func(*cobra.Command, []s
 	}
 	memoryOpts.query = "no record mentions this"
 	list("existing store, no match")
+}
+
+func TestMemoryEditThenShowHistory(t *testing.T) {
+	logPath, projectPath := writeMemoryCommandFixture(t)
+	resetMemoryOpts(t)
+	memoryOpts.userMode = true
+	memoryOpts.logPath = logPath
+	memoryOpts.projectPath = projectPath
+	project, err := learning.ResolveProject(projectPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := memoryStore().PutMemory(asymptoteobserve.LearningMemoryV1{
+		ID: "memory_old", CandidateID: "candidate_old", Project: project,
+		Kind: asymptoteobserve.LearningMemoryKindGotcha, Title: "Old lesson", Body: "old",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	memoryOpts.title = "Sharper lesson"
+	memoryOpts.reason = "clearer title"
+	var editOut bytes.Buffer
+	editCmd := &cobra.Command{}
+	editCmd.SetOut(&editOut)
+	if err := runMemoryEdit(editCmd, []string{"memory_old"}); err != nil {
+		t.Fatalf("edit: %v", err)
+	}
+	latestID := learning.MemoryVersionID("memory_old", 2)
+	if want := "Edited memory_old as version 2: " + latestID + "\n"; editOut.String() != want {
+		t.Fatalf("edit output = %q, want %q", editOut.String(), want)
+	}
+
+	// The old ID now names the latest version, and the latest shows as usual.
+	memoryOpts.title, memoryOpts.reason = "", ""
+	if err := runMemoryShow(&cobra.Command{}, []string{"memory_old"}); err == nil || !strings.Contains(err.Error(), latestID) {
+		t.Fatalf("show of the old version: %v", err)
+	}
+	var showOut bytes.Buffer
+	showCmd := &cobra.Command{}
+	showCmd.SetOut(&showOut)
+	if err := runMemoryShow(showCmd, []string{latestID}); err != nil || !strings.Contains(showOut.String(), "Sharper lesson") {
+		t.Fatalf("show latest: %v %q", err, showOut.String())
+	}
+
+	// --history works from either version.
+	memoryOpts.history = true
+	for _, id := range []string{"memory_old", latestID} {
+		var out bytes.Buffer
+		cmd := &cobra.Command{}
+		cmd.SetOut(&out)
+		if err := runMemoryShow(cmd, []string{id}); err != nil {
+			t.Fatalf("show --history %s: %v", id, err)
+		}
+		text := out.String()
+		for _, want := range []string{"Lineage memory_old", "v1\tmemory_old", "superseded by " + latestID, "Old lesson", "v2\t" + latestID, "latest", "Sharper lesson", "Reason clearer title"} {
+			if !strings.Contains(text, want) {
+				t.Fatalf("show --history %s output lacks %q:\n%s", id, want, text)
+			}
+		}
+	}
+	memoryOpts.jsonOutput = true
+	var jsonOut bytes.Buffer
+	jsonCmd := &cobra.Command{}
+	jsonCmd.SetOut(&jsonOut)
+	if err := runMemoryShow(jsonCmd, []string{"memory_old"}); err != nil {
+		t.Fatal(err)
+	}
+	var history memoryHistoryResult
+	if err := json.Unmarshal(jsonOut.Bytes(), &history); err != nil {
+		t.Fatal(err)
+	}
+	if history.LineageID != "memory_old" || history.LatestID != latestID || len(history.Versions) != 2 {
+		t.Fatalf("history JSON = %#v", history)
+	}
+}
+
+func TestMemoryEditTakesTheStoreAndEditFlags(t *testing.T) {
+	for _, name := range []string{"user", "system", "log-path", "json", "project", "title", "body", "body-file", "applicability", "kind", "tag", "reason"} {
+		if memoryEditCmd.Flags().Lookup(name) == nil {
+			t.Errorf("memory edit has no --%s flag", name)
+		}
+	}
+	if memoryShowCmd.Flags().Lookup("history") == nil {
+		t.Error("memory show has no --history flag")
+	}
 }
