@@ -89,14 +89,20 @@ identity, or MDM/secret tooling. Do not store AWS destination secrets in Beacon
 endpoint configuration.
 
 The Vector template is intentionally simple and expects a Vector version with
-the `file` source, `remap` transform, and `aws_cloudwatch_logs` sink. It parses
-each Beacon JSONL line and re-encodes the original Beacon event as a JSON
-CloudWatch Logs event, without a Vector wrapper.
+the `file` source, `remap`, `route` and `filter` transforms, and
+`aws_cloudwatch_logs` sink. It parses each Beacon JSONL line and re-encodes the
+original Beacon event as a JSON CloudWatch Logs event, without a Vector wrapper.
+When two of a runtime's capture paths each log a report of one prompt or one
+phase of a tool call, Beacon marks the line that repeats another path's report
+with `event.repeat: true`, and the template drops marked lines, so it sends one
+report per prompt, approval and call phase. Every other line is sent.
 
 If you adapt the config or use another forwarder, it should:
 
 - checkpoint file offsets,
 - batch JSON records,
+- drop lines whose `event.repeat` is `true`, to send one report per prompt and
+  call phase,
 - use host-specific log streams,
 - retry transient failures without duplicating the whole file,
 - keep AWS credentials, IAM roles, log group retention, and encryption outside

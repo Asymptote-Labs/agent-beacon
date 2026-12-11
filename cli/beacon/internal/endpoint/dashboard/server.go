@@ -99,6 +99,9 @@ func Handler(opts Options) (http.Handler, error) {
 	runtimeLog := resolveRuntimeLog(requestedUserMode, requestedLogPath)
 	opts.LogPath = runtimeLog.EffectiveLogPath
 	opts.UserMode = runtimeLog.EffectiveUserMode
+	// Every page polls, and a poll reads the log several times: they share one read while the log
+	// is unchanged.
+	cacheLogViews(opts.LogPath)
 	staticRoot, err := fs.Sub(staticFiles, "static")
 	if err != nil {
 		return nil, err
@@ -370,11 +373,17 @@ func Handler(opts Options) (http.Handler, error) {
 		// unfiltered SessionStart context for user attribution. tokenOptions
 		// carries the session, so AggregateScopedWithContexts applies the exact
 		// session filter; the dashboard never scopes by run.
-		// since is applied by the aggregator rather than the reader (tokens.Options.Since): it
-		// needs the events before it to difference a cumulative counter's first in-window point.
-		query := parseQuery(r, maxEventLimit)
+		// Both bounds are applied by the aggregator rather than the reader: it needs the complete
+		// series to difference cumulative counters before dropping out-of-window contributions.
+		query, err := ResolveSessionState(opts.LogPath, parseQuery(r, maxEventLimit))
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, err)
+			return
+		}
 		since := query.Since
+		until := query.Until
 		query.Since = time.Time{}
+		query.Until = time.Time{}
 		events, contexts, err := ReadTokenEventsAppendOrder(opts.LogPath, query)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err)
@@ -382,6 +391,7 @@ func Handler(opts Options) (http.Handler, error) {
 		}
 		tokenOpts := tokenOptions(r)
 		tokenOpts.Since = since
+		tokenOpts.Until = until
 		// The same overrides file `beacon token-usage` reads by default, re-read on every request
 		// so an edit shows on the next reload. The dashboard only reads it. An invalid file does
 		// not fail the view: the estimate falls back to list prices and the response's
@@ -454,7 +464,7 @@ func Handler(opts Options) (http.Handler, error) {
 			return
 		}
 		id := r.URL.Query().Get("id")
-		record, ok, err := FindEvent(opts.LogPath, id)
+		record, ok, err := FindPhase(opts.LogPath, id)
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, err)
 			return
@@ -583,6 +593,7 @@ func parseQuery(r *http.Request, fallbackLimit int) EventQuery {
 		Command:      q.Get("command"),
 		MCP:          q.Get("mcp"),
 		Approval:     q.Get("approval"),
+		Outcome:      q.Get("outcome"),
 		Decision:     q.Get("decision"),
 		Policy:       q.Get("policy"),
 		Review:       q.Get("review"),

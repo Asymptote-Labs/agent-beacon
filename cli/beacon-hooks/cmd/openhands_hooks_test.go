@@ -894,7 +894,7 @@ func TestOpenHandsSessionLifecycleEvents(t *testing.T) {
 		"working_dir": "/workspace/project",
 		"metadata":    map[string]interface{}{"reason": "agent_finished"},
 	}
-	stopSession, _ := resolveSessionIDWithTranscript(stopInput, platformFlag)
+	stopSession := resolveSessionID(stopInput, platformFlag)
 	if stopSession != "oh-session-1" {
 		t.Fatalf("stop session id = %q; the mapping under test would not run", stopSession)
 	}

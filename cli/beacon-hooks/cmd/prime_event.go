@@ -30,33 +30,3 @@ func init() {
 func runPrimeEvent(cmd *cobra.Command, args []string) {
 	runPiFamilyEvent(primeRuntime)
 }
-
-// supportedPrimeEventTypes lists every Prime Agent event type this mapper handles.
-//
-// Like supportedPiEventTypes, this is the contract between the managed extension's subscription
-// list and the mapper: a typo on either side produces no telemetry rather than an error, so both
-// sides pin the list and a test asserts each entry still maps to an event.
-//
-// The list is Pi's exactly, and that is a finding rather than a copy. Prime Agent publishes more
-// than forty event types -- provider request and response internals, streaming message updates,
-// compaction, refinement and tree navigation signals, TUI plumbing -- and of the ones that describe
-// an agent action rather than how the runtime got its work done, these seven are what it exposes.
-//
-// Two absences are Prime Agent's own rather than a choice made here. It has no `user_python`: its
-// operator surface is `!` for bash, and Python is the agent's tool rather than a second operator
-// prefix, so there is nothing to subscribe to. And it has no approval event at all -- its
-// `tool_call` handler can block, but that is an extension deciding rather than an operator being
-// asked -- so Beacon records tool activity and leaves approval telemetry empty, exactly as it does
-// for Pi and Cline. Oh My Pi's three extra subscriptions are the ones Oh My Pi added; Prime Agent
-// forked pi-mono separately and did not.
-func supportedPrimeEventTypes() []string {
-	return []string{
-		"session_start",
-		"session_shutdown",
-		"input",
-		"tool_call",
-		"tool_result",
-		"user_bash",
-		"message_end",
-	}
-}

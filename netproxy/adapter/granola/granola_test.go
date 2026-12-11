@@ -154,7 +154,7 @@ func TestUnreadableTrafficIsReported(t *testing.T) {
 	s := newSink()
 	a := New(Config{Sink: s})
 	run(t, a, []byte("{nope"), "", nil)
-	run(t, a, granolafake.Request(meetingTurn), "br", []byte("x"))
+	run(t, a, granolafake.Request(meetingTurn), "compress", []byte("x"))
 	run(t, a, granolafake.Request(meetingTurn), "", []byte("not json-----CHUNK_BOUNDARY-----"))
 	if strings.Join(s.unrecorded, ",") != "unreadable,unsupported_encoding,unreadable" || len(s.replies) != 0 {
 		t.Fatalf("unrecorded %v replies %d", s.unrecorded, len(s.replies))

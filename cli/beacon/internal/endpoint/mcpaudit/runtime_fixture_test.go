@@ -32,7 +32,7 @@ func TestRuntimeSpellingFixture(t *testing.T) {
 		cfg("auggie", "bare", "auggie.json"),
 	}
 	read := func(fn func(schema.Event) error) error {
-		return dashboard.StreamEvents(filepath.Join("testdata", "runtime-spellings.jsonl"), fn)
+		return dashboard.StreamReports(filepath.Join("testdata", "runtime-spellings.jsonl"), fn)
 	}
 	r, err := Scan(config, "", cutoff, cutoff.Add(time.Hour), read, false)
 	if err != nil {

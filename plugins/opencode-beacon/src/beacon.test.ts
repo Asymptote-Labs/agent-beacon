@@ -154,12 +154,10 @@ describe("BeaconEndpointPlugin", () => {
     })
   })
 
-  // Kilo may load this same plugin file under Node, where Bun is undefined and the
-  // node:child_process fallback runs; under Bun the real spawn runs instead. Either
-  // way the plugin must never throw or hang when Beacon cannot be reached, so a
-  // failed send stays invisible to the runtime. The command here is the unreplaced
-  // placeholder, so the shell exits non-zero immediately; the Node fallback itself
-  // is untested under real Node.
+  // Kilo may load this same plugin file under Node rather than Bun. The plugin spawns the hook
+  // binary through node:child_process in both, and must never throw or hang when Beacon cannot be
+  // reached, so a failed send stays invisible to the runtime. The argv here is the unreplaced
+  // placeholder, so the spawn fails at once.
   test("fails open when the sender is missing, without throwing or hanging", async () => {
     delete (globalThis as any)[senderKey]
     const hooks = await plugin()
@@ -176,6 +174,25 @@ describe("BeaconEndpointPlugin", () => {
       })(),
     ).resolves.toBeUndefined()
     expect(payloads).toEqual([])
+  })
+
+  // chat.message forwards OpenCode's own input and output objects, which are live: a cycle or a
+  // function in either must cost that field, not the prompt.
+  test("forwards a chat.message whose live input carries a cycle and a function", async () => {
+    const hooks = await plugin()
+    const input: Record<string, unknown> = { sessionID: "ses_1", abort: () => {}, model: { providerID: "p", modelID: "m" } }
+    input.self = input
+
+    await hooks["chat.message"]!(input, { parts: [{ type: "text", text: "summarize" }] } as any)
+
+    expect(payloads).toEqual([
+      expect.objectContaining({
+        type: "chat.message",
+        session_id: "ses_1",
+        input: { sessionID: "ses_1", model: { providerID: "p", modelID: "m" } },
+        output: { parts: [{ type: "text", text: "summarize" }] },
+      }),
+    ])
   })
 
   test("forwards terminal text, errors, usage, and permission replies once", async () => {

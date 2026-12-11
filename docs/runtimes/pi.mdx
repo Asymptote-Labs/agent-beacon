@@ -91,7 +91,7 @@ Install writes one file and refuses to touch a `beacon.ts` it did not write, so 
 | Harness attribution | Supported. `pi`, `pi.dev`, `pi_cli`, `pi-cli`, `pi_agent`, `pi-agent`, and `pi agent` all normalize to `pi_cli` |
 | Extension install, status, uninstall, and repair | Supported |
 | Session-store sync | Supported through `beacon endpoint pi sync`, with `--print`, `--watch`, and `--sessions-dir` |
-| Session lifecycle | Supported. `session.started` and `session.ended`, carrying why the session started or stopped |
+| Session lifecycle | Supported. `session.started` and `session.ended`, carrying why the session started or stopped. A forked or branched session's events carry its parent as `raw.pi.parentSession`; session sync marks the entries a fork copied from its parent as replays (`action.replay_of`), so their work is counted once |
 | Prompts | Supported. `prompt.submitted`, with whether the input was typed, delivered over RPC, or injected by another extension |
 | Tool use | Supported. `tool.invoked` before execution, then `tool.completed` or `tool.failed` |
 | Commands | Supported. `command.executed` for the agent's `bash` tool, with its output in `command.output`, and for commands you run with Pi's `!` prefix, which are marked as operator-initiated |

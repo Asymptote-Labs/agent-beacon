@@ -226,7 +226,7 @@ func (t *stepTable) findings(rule *CompiledRule, fail func(event int, err error)
 	stopped := false
 	for k := range t.sessions {
 		session := &t.sessions[k]
-		seq := rule.matchSession(session, func(step, event int) bool {
+		at := rule.matchSession(session, func(step, event int) bool {
 			if stopped {
 				return false
 			}
@@ -244,8 +244,8 @@ func (t *stepTable) findings(rule *CompiledRule, fail func(event int, err error)
 		if stopped {
 			return findings, false
 		}
-		if seq != nil {
-			findings = append(findings, rule.newFinding(seq))
+		if at != nil {
+			findings = append(findings, rule.newFinding(t.events, session.positions(at)))
 		}
 	}
 	return findings, true

@@ -1,12 +1,10 @@
 package harness2session
 
 import (
-	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"math"
 	"strconv"
 	"strings"
@@ -175,7 +173,7 @@ func (m *mapper) emitText(line Line, timestampMS int64, action, suffix, text str
 
 func (m *mapper) emitError(line Line, timestampMS int64, severity schema.Severity, errorType, message string) {
 	ev := m.base(line, timestampMS, "session.error", "session", severity, schema.FidelityObserved, "Harness² executor error")
-	ev.Error = &schema.ErrorInfo{Type: firstNonEmpty(errorType, "session_error")}
+	ev.Error = &schema.ErrorInfo{Type: asymptoteobserve.FirstNonEmpty(errorType, "session_error")}
 	if message = strings.TrimSpace(message); message != "" {
 		ev.Raw["error_message"] = truncate(message, 2000)
 	}
@@ -220,16 +218,7 @@ var harness2IDNamespace = [16]byte{
 // the session id, the source line and what the event is. A re-read of the same stream names every
 // event the same way, so a resent line is recognized rather than duplicated.
 func harness2EventID(dedupID string) string {
-	digest := sha1.New()
-	digest.Write(harness2IDNamespace[:])
-	io.WriteString(digest, dedupID)
-	var id [16]byte
-	copy(id[:], digest.Sum(nil))
-	id[6] = (id[6] & 0x0f) | 0x50
-	id[8] = (id[8] & 0x3f) | 0x80
-	out := make([]byte, 32)
-	hex.Encode(out, id[:])
-	return fmt.Sprintf("%s-%s-%s-%s-%s", out[0:8], out[8:12], out[12:16], out[16:20], out[20:32])
+	return asymptoteobserve.NamespacedUUID(harness2IDNamespace, dedupID)
 }
 
 func object(m map[string]interface{}, key string) map[string]interface{} {
@@ -295,15 +284,6 @@ func truncate(s string, n int) string {
 		cut--
 	}
 	return s[:cut]
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return value
-		}
-	}
-	return ""
 }
 
 func outputText(value interface{}) string {

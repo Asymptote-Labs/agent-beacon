@@ -145,6 +145,10 @@ type Options struct {
 	// pre-window point, which a reader that drops pre-window events never hands over, so the
 	// counter's whole running total would land in the window as one interval.
 	Since time.Time
+	// Until, when set, reports only usage at or before it. Callers pass events from after it as
+	// well: the complete cumulative series is differenced before post-window contributions are
+	// dropped, just as pre-window events are retained until differencing for Since.
+	Until time.Time
 }
 
 type Report struct {
@@ -232,8 +236,8 @@ func aggregate(events []schema.Event, opts Options, contextEvents []schema.Event
 	if opts.NearLimitRatio <= 0 {
 		opts.NearLimitRatio = defaultNearLimitRatio
 	}
-	report := Report{TotalEvents: countSince(events, opts.Since)}
-	usageEvents, suppressed := resolveUsageEvents(events, sessionUserContexts(contextEvents), liveCaptureStarts(contextEvents, events), opts.Since)
+	report := Report{TotalEvents: countWindow(events, opts.Since, opts.Until)}
+	usageEvents, suppressed := resolveUsageEvents(events, sessionUserContexts(contextEvents), liveCaptureStarts(contextEvents, events), opts.Since, opts.Until)
 	report.SuppressedPollEvents = suppressed
 	// Last, on the final per-event deltas: an estimate made before the passes above would price
 	// tokens they are about to remove as duplicates, and price a cumulative counter's running
@@ -341,38 +345,41 @@ func AggregateScopedWithContexts(events, contextEvents []schema.Event, runID str
 // A non-zero since leaves out contributions before it, and poll events suppressed before it from
 // the count, but only after every pass has run, so a pre-window point still seeds its counter
 // series and still claims what it duplicates.
-func resolveUsageEvents(events []schema.Event, sessionUsers sessionUserIndex, liveStarts liveCaptureIndex, since time.Time) ([]*usageEvent, int) {
+func resolveUsageEvents(events []schema.Event, sessionUsers sessionUserIndex, liveStarts liveCaptureIndex, since, until time.Time) ([]*usageEvent, int) {
 	usageEvents := collectUsageEvents(events, sessionUsers)
 	usageEvents = preferCodexTurnSpans(usageEvents)
-	usageEvents, suppressed := preferLiveOverPoll(usageEvents, liveStarts, since)
+	usageEvents, suppressed := preferLiveOverPoll(usageEvents, liveStarts, since, until)
 	usageEvents = dedupeOverlappingChannels(usageEvents)
 	resolveCumulativeSeries(usageEvents)
-	if since.IsZero() {
+	if since.IsZero() && until.IsZero() {
 		return usageEvents, suppressed
 	}
 	inWindow := usageEvents[:0]
 	for _, ue := range usageEvents {
-		if inSince(ue.ts, since) {
+		if inWindowInclusive(ue.ts, since, until) {
 			inWindow = append(inWindow, ue)
 		}
 	}
 	return inWindow, suppressed
 }
 
-// inSince reports whether ts falls in a window starting at since. An unparsed timestamp falls in
-// no window, as the event reader treats it.
-func inSince(ts, since time.Time) bool {
-	return since.IsZero() || !ts.IsZero() && !ts.Before(since)
+// inWindowInclusive reports whether ts falls in the inclusive [since, until] window. An unparsed
+// timestamp falls in no bounded window, as the event reader treats it.
+func inWindowInclusive(ts, since, until time.Time) bool {
+	if since.IsZero() && until.IsZero() {
+		return true
+	}
+	return !ts.IsZero() && (since.IsZero() || !ts.Before(since)) && (until.IsZero() || !ts.After(until))
 }
 
-// countSince counts the events in a window starting at since.
-func countSince(events []schema.Event, since time.Time) int {
-	if since.IsZero() {
+// countWindow counts the events in the inclusive [since, until] window.
+func countWindow(events []schema.Event, since, until time.Time) int {
+	if since.IsZero() && until.IsZero() {
 		return len(events)
 	}
 	n := 0
 	for _, event := range events {
-		if ts, err := schema.ParseTimestamp(event.Timestamp); err == nil && inSince(ts, since) {
+		if ts, err := schema.ParseTimestamp(event.Timestamp); err == nil && inWindowInclusive(ts, since, until) {
 			n++
 		}
 	}
@@ -460,7 +467,7 @@ func sessionUserContexts(events []schema.Event) sessionUserIndex {
 func endpointKey(event schema.Event) endpointContextKey {
 	return endpointContextKey{
 		endpoint: strings.ToLower(strings.TrimSpace(event.Endpoint.Hostname)),
-		harness:  strings.ToLower(strings.TrimSpace(event.Harness.Name)),
+		harness:  asymptoteobserve.EventHarness(&event),
 	}
 }
 
@@ -533,6 +540,14 @@ func (index sessionModelIndex) modelAt(key sessionContextKey, order int) string 
 	return ""
 }
 
+// CarriesUsage reports whether event takes part in Aggregate as a usage event: it reports spend or
+// context occupancy (gen_ai.usage or gen_ai.context). A set of events' totals depend on these
+// events and on the earliest start of each live-capture key (LiveCaptureKey) and on nothing else,
+// so a reader keeping a running total recounts only when one of the two changes.
+func CarriesUsage(event schema.Event) bool {
+	return event.GenAI != nil && (event.GenAI.Usage != nil || event.GenAI.Context != nil)
+}
+
 func collectUsageEvents(events []schema.Event, sessionUsers sessionUserIndex) []*usageEvent {
 	sessionModels := sessionModelDeclarations(events)
 	var out []*usageEvent
@@ -541,7 +556,7 @@ func collectUsageEvents(events []schema.Event, sessionUsers sessionUserIndex) []
 		// reporting spend -- Qwen Code does exactly that -- and those events carry the whole of
 		// its context utilization. Gating on usage alone dropped them before they reached the
 		// utilization report, which is the one place they belong.
-		if event.GenAI == nil || (event.GenAI.Usage == nil && event.GenAI.Context == nil) {
+		if !CarriesUsage(event) {
 			continue
 		}
 		usage := event.GenAI.Usage
@@ -553,7 +568,7 @@ func collectUsageEvents(events []schema.Event, sessionUsers sessionUserIndex) []
 			action:   event.Event.Action,
 			name:     event.Message,
 			endpoint: event.Endpoint.Hostname,
-			harness:  event.Harness.Name,
+			harness:  asymptoteobserve.EventHarness(&event),
 			user:     userKey(event.User),
 			// Canonicalized on the way in, so every consumer downstream -- the by-model rollup,
 			// utilization, the coverage join, the Codex span preference that keys on model --
@@ -783,7 +798,7 @@ func LiveCaptureKey(event schema.Event) (string, time.Time, bool) {
 	if !isLiveCollectionMethod(method) || event.Session == nil {
 		return "", time.Time{}, false
 	}
-	scope, ok := liveScopeFor(event.Endpoint.Hostname, event.Harness.Name, event.Session.ID)
+	scope, ok := liveScopeFor(event.Endpoint.Hostname, asymptoteobserve.EventHarness(&event), event.Session.ID)
 	if !ok {
 		return "", time.Time{}, false
 	}
@@ -803,7 +818,7 @@ func liveCaptureStarts(sources ...[]schema.Event) liveCaptureIndex {
 	for _, events := range sources {
 		for _, event := range events {
 			if _, ts, ok := LiveCaptureKey(event); ok {
-				scope, _ := liveScopeFor(event.Endpoint.Hostname, event.Harness.Name, event.Session.ID)
+				scope, _ := liveScopeFor(event.Endpoint.Hostname, asymptoteobserve.EventHarness(&event), event.Session.ID)
 				method := strings.ToLower(strings.TrimSpace(event.Harness.CollectionMethod))
 				if index[scope] == nil {
 					index[scope] = map[string]time.Time{}
@@ -846,7 +861,7 @@ func liveCaptureStarts(sources ...[]schema.Event) liveCaptureIndex {
 //
 // Context-only live events do not count: occupancy is not spend, so a live channel that reports
 // only how full the window was is no authority on what the session cost.
-func preferLiveOverPoll(events []*usageEvent, liveStarts liveCaptureIndex, since time.Time) ([]*usageEvent, int) {
+func preferLiveOverPoll(events []*usageEvent, liveStarts liveCaptureIndex, since, until time.Time) ([]*usageEvent, int) {
 	type liveCoverage struct {
 		fields  usageFieldSet
 		methods map[string]bool
@@ -900,7 +915,7 @@ func preferLiveOverPoll(events []*usageEvent, liveStarts liveCaptureIndex, since
 			if scope, ok := liveScopeFor(ue.endpoint, ue.harness, ue.session); ok {
 				if c := coverage[scope]; c != nil && c.fields.any() && !c.cutover.IsZero() && !ue.ts.Before(c.cutover) {
 					if !c.fields.clear(&ue.usage) {
-						if inSince(ue.ts, since) {
+						if inWindowInclusive(ue.ts, since, until) {
 							suppressed++
 						}
 						continue

@@ -229,14 +229,17 @@ echo "FORWARD_VECTOR_EXE=$(readlink /proc/$pid/exe)"`,
 	return nil
 }
 
-// forwardCollect waits for the session's events to reach the stand-in, then brings its record
+// forwardCollect waits for everything the log holds to reach the stand-in, then brings its record
 // home.
 //
-// The pack batches for up to 10 seconds, so the wait is a poll for the two things the check needs,
-// bounded well past one batch. It is skipped when setup failed, since nothing is running to wait
-// for; whatever the stand-in and Vector wrote is still collected. Vector and the stand-in are
-// stopped afterwards; on a disposable sandbox that is tidiness, on a machine that outlives the run
-// it is required.
+// The wait ends at a barrier rather than at the first sign of the session: a second validation
+// event, written now, after the session and any session sync. Vector reads the log in order, so
+// once it arrives every line before it has been through the pack -- sent, or folded as a repeat.
+// Waiting for the canary alone would stop before a sync's lines, written last, had been read. The
+// pack batches for up to 10 seconds, so the wait is a poll bounded well past one batch. It is
+// skipped when setup failed, since nothing is running to wait for; whatever the stand-in and Vector
+// wrote is still collected. Vector and the stand-in are stopped afterwards; on a disposable sandbox
+// that is tidiness, on a machine that outlives the run it is required.
 func forwardCollect(ctx context.Context, g guest, agent sandbox.ExecOpts, logPath, canary, runDir string,
 	setupOK bool, art *Artifacts, logf func(string, ...any)) {
 
@@ -244,11 +247,14 @@ func forwardCollect(ctx context.Context, g guest, agent sandbox.ExecOpts, logPat
 		collectForwardArtifacts(ctx, g, agent, logPath, runDir, art, logf)
 		return
 	}
+	if r, err := g.Exec(ctx, fmt.Sprintf("beacon endpoint asymptote validate --user --log-path %s 2>&1", shq(logPath)), agent); err != nil || r.ExitCode != 0 {
+		logf("forwarding: the closing validation event could not be written (rc=%d): %v %s", r.ExitCode, err, oneLine(r.Stdout))
+	}
 	start := time.Now()
 	wait := fmt.Sprintf(`i=0
 f=%[1]s/runtime.ndjson
 while [ "$i" -lt 75 ]; do
-  if grep -q 'asymptote_managed_http' "$f" 2>/dev/null && grep -q -F %[2]s "$f" 2>/dev/null; then echo FORWARD_ARRIVED; break; fi
+  if [ "$(grep -c 'asymptote_managed_http' "$f" 2>/dev/null || true)" -ge 2 ] && grep -q -F %[2]s "$f" 2>/dev/null; then echo FORWARD_ARRIVED; break; fi
   i=$((i+1)); sleep 2
 done
 if [ -n "$(pgrep -n -x vector || true)" ]; then echo VECTOR_ALIVE=true; else echo VECTOR_ALIVE=false; fi`,

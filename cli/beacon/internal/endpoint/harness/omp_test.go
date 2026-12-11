@@ -90,6 +90,18 @@ func TestDiscoverOmpReportsAManagedExtensionAsEnabled(t *testing.T) {
 	}
 }
 
+// An extension an earlier Beacon wrote is Beacon's but not current: discovery reports it disabled
+// with the reinstall that replaces it, rather than as somebody else's file or as configured.
+func TestDiscoverOmpReportsAnOlderExtensionAsNeedingReinstall(t *testing.T) {
+	home := setupOmpDiscovery(t)
+	writeOmpExtension(t, home, "// beacon-managed-omp-extension:v1\nexport default function () {}\n")
+
+	h := DiscoverOmp()
+	if h.TelemetryStatus != TelemetryDisabled || h.Message != hooks.OmpOutdatedExtensionMessage(hooks.LevelUser) {
+		t.Fatalf("TelemetryStatus = %q, message = %q; want disabled with the reinstall message", h.TelemetryStatus, h.Message)
+	}
+}
+
 // Somebody else's extension can legitimately be called beacon.ts. Reporting it as enabled would
 // claim telemetry Beacon is not collecting -- and install refuses to overwrite it for the same
 // reason, so "disabled" is the honest reading rather than a pessimistic one.

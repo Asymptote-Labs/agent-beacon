@@ -17,6 +17,15 @@ type sessionEvents struct {
 // event returns the session's k-th event.
 func (s *sessionEvents) event(k int) *asymptoteobserve.Event { return &s.all[s.at[k]] }
 
+// positions returns where the session's events ks are among the scanned events.
+func (s *sessionEvents) positions(ks []int) []int {
+	out := make([]int, len(ks))
+	for n, k := range ks {
+		out[n] = s.at[k]
+	}
+	return out
+}
+
 // groupSessions returns the events of each session (session.id), in the order the sessions
 // first appear, and the number of each event's session.
 func groupSessions(events []asymptoteobserve.Event) (sessions []sessionEvents, of []int) {
@@ -50,25 +59,25 @@ func sessionOf(e *asymptoteobserve.Event) string {
 type stepEval func(step, event int) bool
 
 // matchSession returns the matched step events for the first alignment in one session
-// that satisfies the steps within the window, or nil if none. It dispatches on the
-// rule's order: sequence (the default) or any.
-func (c *CompiledRule) matchSession(s *sessionEvents, holds stepEval) []asymptoteobserve.Event {
+// that satisfies the steps within the window, or nil if none, each by its index in the
+// session. It dispatches on the rule's order: sequence (the default) or any.
+func (c *CompiledRule) matchSession(s *sessionEvents, holds stepEval) []int {
 	if c.anyOrder {
 		return c.matchSessionAnyOrder(s, holds)
 	}
 	return c.matchSessionInSequence(s, holds)
 }
 
-// matchSessionInSequence returns the matched step events (one per step, in step order)
-// for the first alignment in one session that satisfies the sequence within the window,
-// or nil if none.
+// matchSessionInSequence returns the matched step events (one per step, in step order, each by
+// its index in the session) for the first alignment in one session that satisfies the sequence
+// within the window, or nil if none.
 //
 // Steps must occur in order; the elapsed time from the first matched step to the final
 // matched step must not exceed the window. "In order" means the order of the slice, which
 // the caller is responsible for (see SortEvents); if a step's timestamp is absent the
 // window is not enforced against it (positive fixtures need not carry timestamps, while
 // window fixtures supply them).
-func (c *CompiledRule) matchSessionInSequence(s *sessionEvents, holds stepEval) []asymptoteobserve.Event {
+func (c *CompiledRule) matchSessionInSequence(s *sessionEvents, holds stepEval) []int {
 	// Try every step-0 match as a candidate anchor. A single greedy pass is not enough:
 	// an early anchor whose final step falls outside the window must not mask a later
 	// anchor that completes in-window with the same downstream event.
@@ -98,16 +107,16 @@ func (c *CompiledRule) matchSessionInSequence(s *sessionEvents, holds stepEval) 
 // time of the final step, so if the greedy-earliest final is outside the window no other
 // alignment from this anchor could do better — the anchor is abandoned and the caller
 // tries the next one.
-func (c *CompiledRule) completeFrom(s *sessionEvents, start int, cursors []stepCursor, holds stepEval) []asymptoteobserve.Event {
-	seq := make([]asymptoteobserve.Event, 1, len(c.steps))
-	seq[0] = *s.event(start)
+func (c *CompiledRule) completeFrom(s *sessionEvents, start int, cursors []stepCursor, holds stepEval) []int {
+	seq := make([]int, 1, len(c.steps))
+	seq[0] = start
 	prev := start
 	for step := 1; step < len(c.steps); step++ {
 		j := c.nextHit(&cursors[step], step, s, prev, holds)
 		if j < 0 {
 			return nil
 		}
-		seq = append(seq, *s.event(j))
+		seq = append(seq, j)
 		prev = j
 	}
 	startTime, startKnown := eventTime(s.event(start))
@@ -154,9 +163,9 @@ func (c *CompiledRule) nextHit(cur *stepCursor, step int, s *sessionEvents, afte
 	return -1
 }
 
-// matchSessionAnyOrder returns the matched events, in the order they occurred, for the
-// first set of distinct events in one session that satisfies every step within the
-// window regardless of which step's event came first, or nil if none.
+// matchSessionAnyOrder returns the matched events, in the order they occurred and each by its
+// index in the session, for the first set of distinct events in one session that satisfies every
+// step within the window regardless of which step's event came first, or nil if none.
 //
 // The window is measured from the earliest matched event, as it is for a sequence: every
 // matched event must fall within window of that anchor. Each event is evaluated against
@@ -164,7 +173,7 @@ func (c *CompiledRule) nextHit(cur *stepCursor, step int, s *sessionEvents, afte
 // anchor, and the steps are assigned distinct events at or after it by bipartite
 // matching, so one event never satisfies two steps and a step whose only candidate is
 // already taken can displace the earlier choice onto an alternative.
-func (c *CompiledRule) matchSessionAnyOrder(s *sessionEvents, holds stepEval) []asymptoteobserve.Event {
+func (c *CompiledRule) matchSessionAnyOrder(s *sessionEvents, holds stepEval) []int {
 	// hits[step] lists, ascending, the indices of the events that satisfy the step.
 	hits := make([][]int, len(c.steps))
 	anchorable := make([]bool, len(s.at))
@@ -185,11 +194,7 @@ func (c *CompiledRule) matchSessionAnyOrder(s *sessionEvents, holds stepEval) []
 		}
 		if picked := c.assignFrom(s, hits, start); picked != nil {
 			sort.Ints(picked)
-			seq := make([]asymptoteobserve.Event, len(picked))
-			for k, i := range picked {
-				seq[k] = *s.event(i)
-			}
-			return seq
+			return picked
 		}
 	}
 	return nil

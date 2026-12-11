@@ -272,6 +272,9 @@ func parseClaudeCopilotInput(input map[string]interface{}, logger *logging.Logge
 	if (platformFlag == "grok" || platformFlag == "claude") && reportedPostToolFailure(getFirstStr(input, "hook_event_name", "hookEventName"), input) {
 		return nil
 	}
+	if isDevinLikePlatform(platformFlag) && devinToolFailed(toolResponse) {
+		return nil
+	}
 
 	filePath := diff.GetStringFromMaps("file_path", toolInput, toolResponse)
 	if filePath == "" {
@@ -315,17 +318,25 @@ func parseClaudeCopilotInput(input map[string]interface{}, logger *logging.Logge
 	logger.Debug("Constructing diff", "tool_name", toolName, "file_path", filePath,
 		"has_tool_input", toolInput != nil, "has_tool_response", toolResponse != nil)
 
-	diffStr := diff.FromToolResponse(toolName, toolInput, toolResponse)
+	var diffStr string
+	var extraFields map[string]interface{}
+	if isDevinLikePlatform(platformFlag) {
+		diffStr = devinEditDiff(toolName, filePath, toolInput, toolResponse)
+		extraFields = devinEditExtraFields(toolName, toolResponse)
+	} else {
+		diffStr = diff.FromToolResponse(toolName, toolInput, toolResponse)
+	}
 	if diffStr == "" {
 		logger.Debug("Could not construct diff, skipping", "tool_name", toolName)
 		return nil
 	}
 
 	return &evaluationParams{
-		sessionID: sessionID,
-		toolName:  toolName,
-		filePath:  filePath,
-		diffStr:   diffStr,
+		sessionID:   sessionID,
+		toolName:    toolName,
+		filePath:    filePath,
+		diffStr:     diffStr,
+		extraFields: extraFields,
 	}
 }
 
@@ -349,32 +360,11 @@ func recordLocalEdit(params *evaluationParams, input map[string]interface{}, log
 	if params.sessionID != "" {
 		fields["session"] = mergeNested(fields["session"], map[string]interface{}{"id": params.sessionID})
 	}
-	applyWorkspaceFields(fields, input, filepath.Dir(params.filePath))
-	// This emitter writes its event without going through emitHookEvent, so it
-	// has to promote the call ID itself. Every file edit in the log is recorded
-	// twice -- once here, once from OTLP -- and this is the field that lets the
-	// writer tell that the two are one edit.
-	applyToolCallID(fields, input)
-	// The same gap costs runtimes with raw payload retention their raw payload: emitHookEvent is
-	// what attaches it, and it lands on exactly the events these runtimes' taxonomies exist to
-	// produce. Successful Qwen, dsh and Junie edits are classified `file.modified` and routed here, so
-	// runtime-native context would survive on failed and non-edit tools and vanish on successful
-	// edits unless this path restores it.
-	//
-	// Scoped to runtimes with pinned raw payload fixtures rather than applied to every runtime with
-	// a raw convention. grok, hermes and vscode have the same gap on this path, and closing it would
-	// change their recorded event shape with no fixture here to say what it should become; that is
-	// a stated limit rather than a silent one.
-	if platformFlag == "qwen" {
-		fields["raw"] = mergeNested(fields["raw"], map[string]interface{}{"qwen": input})
-	}
-	if platformFlag == "dsh" {
-		fields["raw"] = mergeNested(fields["raw"], map[string]interface{}{"dsh": input})
-	}
-	if platformFlag == juniePlatform {
-		fields["raw"] = mergeNested(fields["raw"], map[string]interface{}{"junie": input})
-	}
-	applyPromptID(fields, input)
+	// This emitter writes its event without going through emitHookEvent, so it takes the shared
+	// enrichment step itself. Every file edit in the log is recorded twice -- once here, once from
+	// OTLP -- and the call ID that step promotes is what lets the writer tell that the two are one
+	// edit. The edit's own directory seeds the branch when the payload names no working directory.
+	enrichHookFields(fields, input, platformFlag, filepath.Dir(params.filePath))
 	logger.EndpointEvent("file.modified", "file", "info", "File edit observed", fields)
 }
 
@@ -519,6 +509,10 @@ func emitPostToolObserved(logger *logging.Logger, input map[string]interface{}) 
 		emitHookEvent(logger, "command.executed", "command", "high", "Shell command failed", input, fields)
 		return
 	}
+	if isDevinLikePlatform(platformFlag) && applyDevinExecResult(fields, toolName, toolResponse) {
+		emitHookEvent(logger, "command.executed", "command", "high", "Shell command failed", input, fields)
+		return
+	}
 	// Kimi Code's result is read before the shared failure branch below, unlike every other
 	// runtime's, and the ordering is the whole point. Kimi Code reports a failure by sending
 	// `PostToolUseFailure` -- the exact spelling that branch matches -- so it is the branch that
@@ -576,6 +570,13 @@ func emitPostToolObserved(logger *logging.Logger, input map[string]interface{}) 
 	// the same question. Calling the predicate rather than restating its logic is what stops that
 	// pair drifting a second time.
 	if platformFlag == "qwen" && qwenToolFailed(input) {
+		emitHookEvent(logger, "tool.failed", "tool", "high", "Tool execution failed", input, fields)
+		return
+	}
+	// Devin reports a failed non-MCP, non-exec call via tool_response.success == false or
+	// tool_response.error. MCP failures stay mcp.tool_invoked with error.type already populated by
+	// mcpStandardFields so MCP rules and result_text still see the server's error text.
+	if isDevinLikePlatform(platformFlag) && fields["mcp"] == nil && devinToolFailed(toolResponse) {
 		emitHookEvent(logger, "tool.failed", "tool", "high", "Tool execution failed", input, fields)
 		return
 	}

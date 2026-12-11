@@ -144,7 +144,7 @@ func readClaudeRequest(body string) (sections []string, tools []claudeToolDefini
 					return nil
 				}
 				count, limit := &ownTools, maxClaudeToolsPerRequest
-				if _, leaf := deriveMCPServerToolFromName(tool.Name); leaf != "" {
+				if _, _, ok := asymptoteobserve.SplitMCPToolName(tool.Name); ok {
 					count, limit = &mcpTools, maxClaudeMCPToolsPerRequest
 				}
 				if *count < limit {

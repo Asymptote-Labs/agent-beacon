@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -54,6 +55,38 @@ func TestGitHookPostCommitIsQuietOutsideARepositoryAndWhenDisabled(t *testing.T)
 	t.Setenv(gitlink.DisableEnv, "0")
 	if out, err := runGit(t, "hook", "post-commit", "--cwd", dir, "--json"); err != nil || out != "" {
 		t.Fatalf("disabled: %v %q", err, out)
+	}
+}
+
+// The post-commit hook only links: usage is read when a person asks for it (git link, git notes),
+// never while git commit waits, and the link event carries no usage.
+func TestGitHookPostCommitNeverReadsUsage(t *testing.T) {
+	relaxGitBudgets(t)
+	root := gitCommandRepo(t)
+	top := mustGit(t, root, "rev-parse", "--show-toplevel")
+	logPath := filepath.Join(t.TempDir(), "runtime.jsonl")
+	if err := os.WriteFile(filepath.Join(root, "x.go"), []byte("1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeRuntimeEvent(t, logPath, top, "cur-1", "x.go")
+	mustGit(t, root, "add", "-A")
+	mustGit(t, root, "commit", "-q", "-m", "x")
+
+	old := readGitUsage
+	readGitUsage = func(context.Context, string, []gitlink.Link, time.Time, time.Time) (gitUsageLog, error) {
+		t.Error("the post-commit hook read the usage log")
+		return gitUsageLog{}, nil
+	}
+	t.Cleanup(func() { readGitUsage = old })
+
+	if _, err := runGit(t, "hook", "post-commit", "--cwd", root, "--log-path", logPath); err != nil {
+		t.Fatal(err)
+	}
+	if note := mustGit(t, root, "notes", "--ref="+gitlink.NotesRef, "show", "HEAD"); !strings.Contains(note, "beacon:cursor/cur-1") {
+		t.Fatalf("note = %q", note)
+	}
+	if events := linkEventsIn(t, logPath); len(events) != 1 {
+		t.Fatalf("got %d link events, want 1", len(events))
 	}
 }
 

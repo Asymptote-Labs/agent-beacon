@@ -23,6 +23,22 @@ const (
 	SeverityCritical Severity = "critical"
 )
 
+// Rank orders severities from info (0) to critical (4); an unknown value ranks as info. It is the
+// single ordering every reader compares severities by.
+func (s Severity) Rank() int {
+	switch s {
+	case SeverityLow:
+		return 1
+	case SeverityMedium:
+		return 2
+	case SeverityHigh:
+		return 3
+	case SeverityCritical:
+		return 4
+	}
+	return 0
+}
+
 type Origin string
 
 const (
@@ -60,6 +76,12 @@ type EventInfo struct {
 	// See FidelityObserved / FidelityInferred in provenance.go. Empty when the question does
 	// not apply, as it does not for events Beacon emits about itself.
 	Fidelity string `json:"fidelity,omitempty"`
+	// Repeat marks a line its writer judged to repeat another capture path's report of the same
+	// prompt or the same phase of a tool call, which the log already held (ScreenEndpointLine). A
+	// consumer that cannot follow the log in order drops marked lines to keep one report per prompt
+	// and per call phase; Beacon's own readers decide the same with a RepeatFilter. It is never
+	// written false.
+	Repeat bool `json:"repeat,omitempty"`
 }
 
 type EndpointInfo struct {
@@ -384,6 +406,11 @@ type PolicyInfo struct {
 type PromptInfo struct {
 	ID   string `json:"id,omitempty"`
 	Text string `json:"text,omitempty"`
+	// MessageID names a message the user queued into a prompt already running, among the messages
+	// its prompt id covers: Claude Code gives a mid-turn message the running turn's prompt.id and a
+	// record uuid of its own. It is set only on such a message, never on the prompt's first, so
+	// every path's report of the first -- the hook's carries no message id -- names one prompt.
+	MessageID string `json:"message_id,omitempty"`
 }
 
 // TurnInfo says how the agent's turn ended, as the runtime reported it on its turn-end hook.
@@ -598,7 +625,14 @@ type GenAITokenInfo struct {
 type GenAIToolCallInfo struct {
 	Arguments interface{} `json:"arguments,omitempty"`
 	ID        string      `json:"id,omitempty"`
-	Result    interface{} `json:"result,omitempty"`
+	// UID names one call, or one approval, among those a runtime gives one call ID -- a runtime
+	// whose call ids repeat within a session (actionContract.callUIDs): the runtime's own identifier
+	// for it (an approval's id, a record's place in the runtime's log), or one Beacon's plugin for
+	// the runtime mints when the call starts and sends with its result. It is part of the call's
+	// action and of its call-keyed event.id, so two calls under one id stay apart without counting
+	// them in log order. Rules do not read it.
+	UID    string      `json:"uid,omitempty" cel:"-"`
+	Result interface{} `json:"result,omitempty"`
 	// ResultText is Result as plain text, for the threat-rules engine only. Result is
 	// interface{} (a runtime may report a string, an object or a list of content
 	// blocks), and CEL cannot address an interface{} field, so without this no rule
@@ -893,11 +927,14 @@ type Event struct {
 	// loop, so neither can see the other's counter. Timestamp is the cross-writer
 	// ordering key and Sequence is the tiebreaker beneath it -- see
 	// threatrules.SortEvents, which is how correlation gets its ordered input.
-	Sequence      uint64                 `json:"sequence,omitempty"`
-	Vendor        string                 `json:"vendor"`
-	Product       string                 `json:"product"`
-	SchemaVersion string                 `json:"schema_version"`
-	Event         EventInfo              `json:"event"`
+	Sequence      uint64    `json:"sequence,omitempty"`
+	Vendor        string    `json:"vendor"`
+	Product       string    `json:"product"`
+	SchemaVersion string    `json:"schema_version"`
+	Event         EventInfo `json:"event"`
+	// Action names the real action this event is a report of, shared by every capture path's
+	// report of it; nil when no runtime identifier names one. See ActionInfo.
+	Action        *ActionInfo            `json:"action,omitempty"`
 	Severity      Severity               `json:"severity"`
 	Endpoint      EndpointInfo           `json:"endpoint"`
 	User          UserInfo               `json:"user,omitempty"`
@@ -958,10 +995,6 @@ type NewEventOptions struct {
 
 func NewEvent(opts NewEventOptions) Event {
 	hostname, _ := os.Hostname()
-	userName := os.Getenv("USER")
-	if userName == "" {
-		userName = os.Getenv("USERNAME")
-	}
 	severity := opts.Severity
 	if severity == "" {
 		severity = SeverityInfo
@@ -983,10 +1016,7 @@ func NewEvent(opts NewEventOptions) Event {
 			OS:           runtime.GOOS,
 			AgentVersion: opts.AgentVersion,
 		},
-		User: UserInfo{
-			Name: userName,
-			UID:  os.Getenv("UID"),
-		},
+		User:    ProcessUser(),
 		Harness: opts.Harness,
 		Origin:  opts.Origin,
 		Run:     opts.Run,
@@ -1035,6 +1065,9 @@ func (e Event) Validate() error {
 		default:
 			return errors.New("content.retention must be metadata, redacted, or full")
 		}
+	}
+	if e.Action != nil && !e.Action.Valid() && !e.Action.ReplayMark() {
+		return errors.New("action needs an id and a known kind, or a kind and replay_of")
 	}
 	return nil
 }

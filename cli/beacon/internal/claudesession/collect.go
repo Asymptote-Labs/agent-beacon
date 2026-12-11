@@ -204,7 +204,7 @@ func collectSession(store *Store, ref SessionRef, state *State, opts CollectOpti
 	if err != nil {
 		return false, err
 	}
-	mapped := MapSession(ref, records, MapOptions{MinLine: cursor.LastLine, SkipSessionStarted: cursor.Started, responses: responses})
+	mapped := MapSession(ref, records, MapOptions{MinLine: cursor.LastLine, SkipSessionStarted: cursor.Started, Sweep: true, responses: responses})
 	if len(mapped) == 0 {
 		advanceCursor(cursor, ref, stats.Lines)
 		return false, nil

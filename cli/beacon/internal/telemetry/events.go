@@ -197,7 +197,7 @@ const TraceHarnessOther = "other"
 var traceHarnesses = map[string]bool{
 	"antigravity_cli": true, "auggie": true, "chatgpt_desktop": true, "chatgpt_web": true, "claude_agent_sdk": true,
 	"claude_code": true, "claude_cowork": true, "claude_desktop": true, "claude_web": true, "cline": true, "codex_cli": true, "codex_desktop": true,
-	"copilot_cli": true, "cortex_code": true, "crush": true, "cursor": true, "deepseek_harness": true, "devin": true, "devin-cli": true,
+	"copilot_cli": true, "cortex_code": true, "crush": true, "cursor": true, "deepseek_harness": true, "devin-cli": true, "devin_cloud": true,
 	"devin-desktop": true, "factory": true, "gemini_cli": true, "goose": true, "grok": true,
 	"amp": true, "granola": true, "grok_bot": true, "harness2": true, "hermes": true, "junie_cli": true, "kimi_code": true, "kilo_code": true, "kiro": true,
 	"mistral_vibe": true, "muse_code": true, "omo_senpi": true, "omp": true, "openclaw_gateway": true, "opencode": true,

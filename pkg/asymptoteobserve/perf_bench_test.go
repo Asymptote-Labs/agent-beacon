@@ -84,7 +84,7 @@ func benchmarkDedupe(b *testing.B, sessions int) {
 	candidate := []byte(strings.TrimSpace(fmt.Sprintf(line, -1, 1, 0, "")))
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		IsDuplicateEndpointEvent(path, candidate, EndpointDuplicateWindow)
+		ScreenEndpointLine(path, candidate, EndpointDuplicateWindow)
 	}
 }
 

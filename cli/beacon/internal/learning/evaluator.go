@@ -236,7 +236,7 @@ func BuildProjection(show asymptoteobserve.TraceShowResultV1) Projection {
 		Harness: show.Trace.Harness.Name,
 	}
 	if show.Trace.Repository != nil {
-		projection.Repository = firstNonEmpty(show.Trace.Repository.RemoteURL, show.Trace.Repository.Path)
+		projection.Repository = asymptoteobserve.FirstNonEmpty(show.Trace.Repository.RemoteURL, show.Trace.Repository.Path)
 	}
 	for _, question := range RubricQuestions {
 		projection.Questions = append(projection.Questions, ProjectedQuestion{ID: question.ID, Prompt: question.Prompt})

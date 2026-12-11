@@ -72,6 +72,7 @@ type PrimeStatus struct {
 var primeExtension = managedExtension{
 	platform:    "prime",
 	displayName: "Prime Agent",
+	kind:        "extension",
 	marker:      PrimeManagedExtensionMarker,
 	template:    primeextension.Template,
 	configPath:  PrimeExtensionPath,
@@ -112,14 +113,6 @@ func primeStatusFromRuntime(status runtimeStatus) PrimeStatus {
 		ExtensionPath: status.ConfigPath,
 		Message:       status.Message,
 	}
-}
-
-func primeEmbeddedExtensionSourcePath() string {
-	return filepath.Clean(filepath.Join("assets", "prime", "beacon.ts"))
-}
-
-func primeRootExtensionSourcePath() string {
-	return filepath.Clean(filepath.Join("..", "..", "..", "..", "..", "plugins", "prime-beacon", "src", "beacon.ts"))
 }
 
 // PrimeExtensionPath returns the extension file Beacon manages for a given install level.

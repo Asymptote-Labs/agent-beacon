@@ -218,28 +218,13 @@ func installOpenClawPlugin(path, binaryPath, logPath, configPath string) error {
 	return os.WriteFile(path, []byte(entry), 0644)
 }
 
-// renderOpenClawEntry substitutes the hook invocation and the marker into the plugin source.
-//
-// Deliberately the same substitution managedExtension.render performs, spelled out here rather
-// than shared, because that type models a runtime whose whole install is one file and this one is
-// not. The argv goes in as a JSON array rather than a command line because the plugin spawns the
-// binary directly, which removes the shell -- and with it the per-shell quoting problem
-// endpointCommandPrefix documents -- from a gateway that runs on Windows as readily as on macOS.
+// renderOpenClawEntry substitutes the hook invocation and the marker into the plugin's entry
+// source, through the render every managed extension uses. Only the render is shared: that type
+// models a runtime whose whole install is one file, and this one writes two manifests beside the
+// entry.
 func renderOpenClawEntry(binaryPath, logPath, configPath string) (string, error) {
-	args := append(endpointCommandArgs(openClawPlatform, binaryPath, logPath, configPath), openClawPlatform+"-event")
-	argv, err := json.Marshal(args)
-	if err != nil {
-		return "", err
-	}
-	source := strings.ReplaceAll(openclawplugin.Template, managedMarkerPlaceholder, OpenClawManagedPluginMarker)
-	if !strings.Contains(source, argvPlaceholder) {
-		return "", fmt.Errorf("OpenClaw plugin template is missing the %s placeholder", argvPlaceholder)
-	}
-	source = strings.ReplaceAll(source, argvPlaceholder, string(argv))
-	if strings.Contains(source, "__BEACON_") {
-		return "", fmt.Errorf("OpenClaw plugin template contains unresolved Beacon placeholders")
-	}
-	return source, nil
+	return managedExtension{platform: openClawPlatform, kind: "plugin", marker: OpenClawManagedPluginMarker, template: openclawplugin.Template}.
+		render(binaryPath, logPath, configPath)
 }
 
 // removeOpenClawPlugin deletes the plugin directory, and only one Beacon wrote.
@@ -442,12 +427,4 @@ func openClawConfigPath() string {
 		return ""
 	}
 	return filepath.Join(stateDir, openClawConfigFileName)
-}
-
-func openClawEmbeddedPluginSourcePath() string {
-	return filepath.Clean(filepath.Join("assets", "openclaw", openClawEntryFileName))
-}
-
-func openClawRootPluginSourcePath() string {
-	return filepath.Clean(filepath.Join("..", "..", "..", "..", "..", "plugins", "openclaw-beacon", "src", openClawEntryFileName))
 }

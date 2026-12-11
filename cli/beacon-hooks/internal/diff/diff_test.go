@@ -381,3 +381,38 @@ func TestEditFragmentsDoNotClaimEndOfFile(t *testing.T) {
 		t.Fatalf("partial edit claims EOF: %s", got)
 	}
 }
+
+func TestFromDevinEditIncludesSnippetContext(t *testing.T) {
+	snippet := "The file /repo/src/notes.py has been updated. Here's the result of running `cat -n` on a snippet of the edited file:\n" +
+		"  4|# before\n" +
+		"  5|# Edited target line.\n" +
+		"  6|# Neighboring line."
+	got := FromDevinEdit("/repo/src/notes.py", "# Edit target line.", "# Edited target line.", snippet)
+	want := "--- a/notes.py\n+++ b/notes.py\n@@ -4,3 +4,3 @@\n # before\n-# Edit target line.\n+# Edited target line.\n # Neighboring line."
+	if got != want {
+		t.Fatalf("FromDevinEdit:\n%s\nwant:\n%s", got, want)
+	}
+	if !HasDevinEditSnippet(snippet) {
+		t.Fatal("HasDevinEditSnippet = false, want true")
+	}
+	if HasDevinEditSnippet("File updated.") {
+		t.Fatal("HasDevinEditSnippet = true for plain message, want false")
+	}
+	// Without a matching snippet, falls back cleanly to old_string/new_string.
+	fallback := FromDevinEdit("/repo/src/notes.py", "old", "new", "File updated.")
+	wantFallback := "--- a/notes.py\n+++ b/notes.py\n@@ -1,1 +1,1 @@\n-old\n+new"
+	if fallback != wantFallback {
+		t.Fatalf("fallback diff:\n%s\nwant:\n%s", fallback, wantFallback)
+	}
+	// When new_string appears more than once in the snippet (e.g. "return nil"), fall back rather
+	// than anchoring the diff at an ambiguous line.
+	ambiguous := "The file /repo/a.go has been updated. Here's the result of running `cat -n` on a snippet of the edited file:\n" +
+		"  1|\treturn nil\n" +
+		"  2|\tfoo()\n" +
+		"  3|\treturn nil"
+	gotAmbiguous := FromDevinEdit("/repo/a.go", "\treturn err", "\treturn nil", ambiguous)
+	wantAmbiguous := "--- a/a.go\n+++ b/a.go\n@@ -1,1 +1,1 @@\n-\treturn err\n+\treturn nil"
+	if gotAmbiguous != wantAmbiguous {
+		t.Fatalf("ambiguous diff:\n%s\nwant:\n%s", gotAmbiguous, wantAmbiguous)
+	}
+}

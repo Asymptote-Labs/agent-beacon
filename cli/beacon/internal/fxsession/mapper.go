@@ -1,11 +1,8 @@
 package fxsession
 
 import (
-	"crypto/sha1"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io"
 	"path/filepath"
 	"strings"
 	"time"
@@ -387,9 +384,16 @@ func (m *mapper) emitToolCallWithoutResult(event *Event, call ToolCall, reason s
 	name := call.Name.String()
 	ev := m.base(event, "tool.invoked", "tool", schema.SeverityInfo, schema.FidelityObserved, "fx tool invoked without a recorded result")
 	ev.Tool = &schema.ToolInfo{Name: name}
-	m.applyToolArguments(&ev, name, call)
+	m.applyToolArguments(&ev, name, call, m.callUID(event, stepIndex, callIndex))
 	ev.Raw = mergeRaw(ev.Raw, map[string]interface{}{"result_missing": reason})
 	m.append(event, fmt.Sprintf("turn.%d.step.%d.call.%d.invoked", m.turnIndex, stepIndex, callIndex), ev)
+}
+
+// callUID names one call among those fx gave one call id: the log record that holds it, and its
+// turn, step and place in the step. A call is recorded once, by its result or, without one, by its
+// invocation, so both name it alike.
+func (m *mapper) callUID(event *Event, stepIndex, callIndex int) string {
+	return fmt.Sprintf("%s:%d:turn.%d.step.%d.call.%d", event.LogGeneration, event.Seq, m.turnIndex, stepIndex, callIndex)
 }
 
 // emitToolOutcome maps one completed call onto the single event that best describes what it did.
@@ -402,7 +406,7 @@ func (m *mapper) emitToolCallWithoutResult(event *Event, call ToolCall, reason s
 // gives an exit code, so a command that ran and failed is still command.executed, with the exit
 // code and a failure marker on it.
 func (m *mapper) emitToolOutcome(event *Event, turn Turn, stepIndex, callIndex int, call ToolCall, result ToolResult) {
-	name := firstNonEmpty(result.ToolName.String(), call.Name.String())
+	name := asymptoteobserve.FirstNonEmpty(result.ToolName.String(), call.Name.String())
 	evidence := fileEvidenceFor(turn, result.ToolCallID.String(), name)
 
 	action, category, severity, message := classifyOutcome(name, result, evidence)
@@ -413,7 +417,7 @@ func (m *mapper) emitToolOutcome(event *Event, turn Turn, stepIndex, callIndex i
 		ev.Timestamp = schema.FormatTimestamp(millis(result.CreatedAtMS))
 	}
 	ev.Tool = &schema.ToolInfo{Name: name}
-	m.applyToolArguments(&ev, name, call)
+	m.applyToolArguments(&ev, name, call, m.callUID(event, stepIndex, callIndex))
 
 	switch action {
 	case "command.executed":
@@ -481,13 +485,14 @@ func isMCPServerTool(lower string) bool {
 //
 // gen_ai.tool.call.id is the field that links a call to its result, an approval to what it
 // approved, and one runtime's record to another's, so fx's call id goes there on every tool event.
-func (m *mapper) applyToolArguments(ev *schema.Event, name string, call ToolCall) {
+// fx gives a later call the id of an earlier one, so uid (callUID) names which call it is.
+func (m *mapper) applyToolArguments(ev *schema.Event, name string, call ToolCall, uid string) {
 	arguments := decodeArguments(call.ArgumentsJSON.String())
 	callID := call.ID.String()
 	ev.GenAI = m.withGenAI(ev.GenAI, func(genAI *schema.GenAIInfo) {
 		genAI.Operation = &schema.GenAIOperationInfo{Name: "execute_tool"}
 		tool := &schema.GenAIToolInfo{Name: name}
-		callInfo := &schema.GenAIToolCallInfo{ID: callID}
+		callInfo := &schema.GenAIToolCallInfo{ID: callID, UID: uid}
 		if arguments != nil {
 			callInfo.Arguments = arguments
 		}
@@ -904,15 +909,6 @@ func delta(current, previous int64) int64 {
 	return current - previous
 }
 
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return value
-		}
-	}
-	return ""
-}
-
 // fxIDNamespace is the fixed UUID namespace for fx dedup-coordinate event IDs.
 // It is distinct from the content-based namespace in asymptoteobserve so the two
 // derivations can never collide.
@@ -926,16 +922,7 @@ var fxIDNamespace = [16]byte{
 // read. The coordinate encodes session, generation, sequence and position within
 // the turn, which is everything that identifies one mapped event.
 func fxEventID(dedupID string) string {
-	digest := sha1.New()
-	digest.Write(fxIDNamespace[:])
-	io.WriteString(digest, dedupID)
-	var id [16]byte
-	copy(id[:], digest.Sum(nil))
-	id[6] = (id[6] & 0x0f) | 0x50 // version 5
-	id[8] = (id[8] & 0x3f) | 0x80 // RFC 4122 variant
-	out := make([]byte, 32)
-	hex.Encode(out, id[:])
-	return fmt.Sprintf("%s-%s-%s-%s-%s", out[0:8], out[8:12], out[12:16], out[16:20], out[20:32])
+	return asymptoteobserve.NamespacedUUID(fxIDNamespace, dedupID)
 }
 
 // millis converts fx's millisecond timestamps into the instant the event writers stamp events with.

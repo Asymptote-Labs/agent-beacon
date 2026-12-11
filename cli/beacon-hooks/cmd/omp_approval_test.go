@@ -14,7 +14,7 @@ func TestOmpApprovalRequestedIsRecorded(t *testing.T) {
 
 	runHookWithInput(t, runOmpEvent, map[string]interface{}{
 		"type": "tool_approval_requested", "sessionId": "sess-1",
-		"toolName": "bash", "toolCallId": "call-1",
+		"toolName": "bash", "toolCallId": "call-1", "approvalId": "ap-1",
 		"reason": "writes outside the workspace", "approvalMode": "always-ask",
 	})
 
@@ -38,6 +38,51 @@ func TestOmpApprovalRequestedIsRecorded(t *testing.T) {
 	if raw := nested(t, event, "raw"); raw["omp_approval_mode"] != "always-ask" {
 		t.Fatalf("raw.omp_approval_mode = %v, want always-ask", raw["omp_approval_mode"])
 	}
+	// approvalId names this approval among those under the call's id, which Oh My Pi reuses.
+	if got := leaf(event, "gen_ai", "tool", "call", "uid"); got != "ap-1" {
+		t.Fatalf("gen_ai.tool.call.uid = %q, want the approval id", got)
+	}
+	if got := leaf(event, "action", "kind"); got != "approval" {
+		t.Fatalf("action.kind = %q, want the approval named", got)
+	}
+}
+
+// Oh My Pi reuses call ids, so a call's line names no action unless the extension's uid says which
+// call it is: with one the line names the call, and without one readers count calls in log order.
+// The command names the runtime, so the uid is read under Oh My Pi's key contract even when the
+// binary runs under the default --platform.
+func TestOmpCallUIDNamesTheCall(t *testing.T) {
+	for name, tc := range map[string]struct {
+		uid      string
+		kind     string
+		platform string
+	}{
+		"with a uid":                   {uid: "u-1", kind: "tool_call"},
+		"without a uid":                {},
+		"under the default --platform": {uid: "u-1", kind: "tool_call", platform: "claude"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			logPath := ompTestLog(t)
+			if tc.platform != "" {
+				platformFlag = tc.platform
+			}
+			payload := map[string]interface{}{
+				"type": "tool_call", "sessionId": "sess-1", "toolName": "bash", "toolCallId": "call-1",
+				"input": map[string]interface{}{"command": "ls"},
+			}
+			if tc.uid != "" {
+				payload["beaconCallUid"] = tc.uid
+			}
+			runHookWithInput(t, runOmpEvent, payload)
+			event := lastEndpointEvent(t, logPath)
+			if got := leaf(event, "gen_ai", "tool", "call", "uid"); got != tc.uid {
+				t.Fatalf("gen_ai.tool.call.uid = %q, want %q", got, tc.uid)
+			}
+			if got := leaf(event, "action", "kind"); got != tc.kind {
+				t.Fatalf("action.kind = %q, want %q", got, tc.kind)
+			}
+		})
+	}
 }
 
 func TestOmpApprovalResolvedRecordsTheDecision(t *testing.T) {
@@ -46,7 +91,7 @@ func TestOmpApprovalResolvedRecordsTheDecision(t *testing.T) {
 		action   string
 		decision string
 	}{
-		{true, "approval.allowed", "approve"},
+		{true, "approval.allowed", "allow"},
 		{false, "approval.denied", "deny"},
 	} {
 		t.Run(tc.action, func(t *testing.T) {
@@ -105,7 +150,7 @@ func TestOmpApprovalJoinsToTheToolCallItDecided(t *testing.T) {
 		{"type": "tool_approval_resolved", "toolName": "bash", "toolCallId": "call-77", "approved": true},
 	} {
 		t.Run(payload["type"].(string), func(t *testing.T) {
-			events := ompRuntime.endpointEvents(payload, "sess-1")
+			events := envelopeEvents(ompRuntime.platform, ompRuntime.endpointEvents, payload, "sess-1")
 			if len(events) != 1 {
 				t.Fatalf("produced %d events, want 1", len(events))
 			}
@@ -234,35 +279,6 @@ func TestOmpMCPToolIsAttributedToTheServerTheRuntimeNames(t *testing.T) {
 		if meta := nested(t, event, "event"); meta["category"] != category {
 			t.Fatalf("isError=%v: category = %v, want %s", isError, meta["category"], category)
 		}
-	}
-}
-
-func TestPiMCPServerToolReadsOnlyWhatIsStated(t *testing.T) {
-	runtime := map[string]interface{}{"serverName": "beacon-managed", "mcpToolName": "beacon_lookup"}
-	for _, tc := range []struct {
-		name         string
-		call         piToolCall
-		server, tool string
-		isMCP        bool
-	}{
-		{"runtime details", piToolCall{name: "mcp__beacon_managed_beacon_lookup", details: runtime}, "beacon-managed", "beacon_lookup", true},
-		{"double-underscore spelling", piToolCall{name: "mcp__github__create_issue"}, "github", "create_issue", true},
-		// Oh My Pi's minted spelling cannot be split back into its halves, so it names no server --
-		// but it is still MCP activity, which is what the `mcp__` namespace means to the runtime.
-		{"minted spelling alone", piToolCall{name: "mcp__beacon_managed_beacon_lookup"}, "", "", true},
-		{"minted spelling, simple server", piToolCall{name: "mcp__github_create_issue"}, "", "", true},
-		{"bare prefix", piToolCall{name: "mcp__"}, "", "", false},
-		{"bash", piToolCall{name: "bash"}, "", "", false},
-		{"custom tool", piToolCall{name: "my_custom_tool"}, "", "", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if server, tool := piMCPServerTool(tc.call); server != tc.server || tool != tc.tool {
-				t.Fatalf("piMCPServerTool = (%q, %q), want (%q, %q)", server, tool, tc.server, tc.tool)
-			}
-			if got := piIsMCPTool(tc.call); got != tc.isMCP {
-				t.Fatalf("piIsMCPTool = %v, want %v", got, tc.isMCP)
-			}
-		})
 	}
 }
 

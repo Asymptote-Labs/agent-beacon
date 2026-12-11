@@ -82,7 +82,7 @@ func BenchmarkAuditRotatedLogs(b *testing.B) {
 	}
 	b.ReportAllocs()
 	for b.Loop() {
-		r, err := Scan(nil, "", cutoff, cutoff, func(fn func(schema.Event) error) error { return dashboard.StreamEvents(path, fn) }, false)
+		r, err := Scan(nil, "", cutoff, cutoff, func(fn func(schema.Event) error) error { return dashboard.StreamReports(path, fn) }, false)
 		if err != nil || len(r.OutsideConfig) != 1 || r.OutsideConfig[0].Calls != 10_000 {
 			b.Fatalf("unexpected audit: %+v, %v", r, err)
 		}
@@ -228,7 +228,7 @@ func TestJunieRecordedSpellingWithUniqueConfig(t *testing.T) {
 func TestExistingLocalLogFixture(t *testing.T) {
 	log := filepath.Join("..", "dashboard", "testdata", "lens-e2e", "fixtures", "runtime.jsonl")
 	config := []inventory.MCPServer{cfg("claude_code", "github", "config.json"), cfg("claude_code", "linear", "config.json")}
-	r, err := Scan(config, "", cutoff, cutoff.Add(48*time.Hour), func(fn func(schema.Event) error) error { return dashboard.StreamEvents(log, fn) }, false)
+	r, err := Scan(config, "", cutoff, cutoff.Add(48*time.Hour), func(fn func(schema.Event) error) error { return dashboard.StreamReports(log, fn) }, false)
 	if err != nil {
 		t.Fatal(err)
 	}
