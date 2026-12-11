@@ -137,9 +137,8 @@ func TestInstallOpenHandsBindsEveryEvent(t *testing.T) {
 
 // Every hook Beacon writes is a command hook with an explicit timeout and the marker name. The
 // timeout matters: OpenHands defaults to 60 seconds, which is a long time to hold an agent turn
-// for a hook that finishes in milliseconds. No hook is async: an async hook is fire-and-forget with
-// its stdout discarded, which would make the policy seam's deny unreachable on the one event that
-// can block.
+// for a hook that finishes in milliseconds. No hook is async, so each event is written before the
+// agent moves on.
 func TestInstallOpenHandsWritesTypedCommandHooks(t *testing.T) {
 	path := openHandsUserHooksPath(t)
 	installOpenHandsFixture(t, path)

@@ -16,8 +16,8 @@
 //
 // Unlike the cli/beacon `detect` adapter that wraps it, this package takes an
 // explicit store directory rather than resolving one from endpoint config, so it
-// can be imported from any module (beacon-hooks, an external policy provider, the
-// public CLI) without depending on cli/beacon internals.
+// can be imported from any module (beacon-hooks, the public CLI) without depending
+// on cli/beacon internals.
 package rulestore
 
 import (
