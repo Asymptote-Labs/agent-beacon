@@ -16,6 +16,16 @@ test.each([
   ["/", "gpt-5", "gpt-5"],
   ["anthropic", "  ", ""],
   ["anthropic", "anthropicx/claude", "anthropic/anthropicx/claude"],
+  ["a" + "/".repeat(4) + "b/", "m", "a////b/m"],
 ] as const)("joinModelProvider(%p, %p) = %p", (provider, model, joined) => {
   expect(joinModelProvider(provider, model)).toBe(joined)
+})
+
+// A provider is what a runtime sent, so a long run of slashes inside it must cost a pass over it,
+// not one per slash.
+test("a long run of slashes is trimmed in linear time", () => {
+  const provider = "x" + "/".repeat(200_000) + "y" + "/".repeat(200_000)
+  const started = performance.now()
+  expect(joinModelProvider(provider, "m")).toBe("x" + "/".repeat(200_000) + "y/m")
+  expect(performance.now() - started).toBeLessThan(1000)
 })

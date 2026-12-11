@@ -255,9 +255,15 @@ async function sendToBeacon(
 // `openrouter/anthropic/claude-sonnet-4-5`, whose provider reads back as `openrouter/anthropic` --
 // the router first, the model's own provider after it, both recoverable. A model that already
 // starts with the provider is not prefixed twice. An empty provider leaves the model as given; an
-// empty model is "".
+// empty model is "". The provider's slashes are trimmed by walking its ends: a pattern anchored only
+// at the end is tried from every slash of a long run, which is quadratic in what a runtime sent.
 function joinModelProvider(provider: string | undefined, model: string): string {
-  const prefix = (provider ?? "").trim().replace(/^\/+|\/+$/g, "")
+  const trimmed = (provider ?? "").trim()
+  let start = 0
+  let end = trimmed.length
+  while (start < end && trimmed[start] === "/") start++
+  while (end > start && trimmed[end - 1] === "/") end--
+  const prefix = trimmed.slice(start, end)
   const name = model.trim()
   if (!name || !prefix) return name
   const slash = name.indexOf("/")
